@@ -736,6 +736,7 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
         "/api/draw/state" => "画板自动同步编辑内容".into(),
         "/api/device/pointer-fire" => "低功率点射".into(),
         "/api/device/link-check" => "测通信速度（不运动、不出光）".into(),
+        "/api/machines" => "查看雕刻机名册".into(),
         "/api/jobs/acknowledge-stop" => "确认激光机已停机".into(),
         "/api/settings" => {
             let keys: Vec<&str> = body

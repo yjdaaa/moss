@@ -58,6 +58,7 @@ mod http;
 mod jobs;
 mod link_capacity;
 mod machine_profiles;
+mod machine_registry;
 mod material_lab;
 mod material_lab_patterns;
 mod materials;

@@ -97,6 +97,7 @@ impl ApiService {
             ("GET", "/api/device/link-check") => {
                 Some(http_json(200, success(self.link_capacity_status())))
             }
+            ("GET", "/api/machines") => Some(http_json(200, success(self.machines_status()))),
             _ => None,
         }
     }

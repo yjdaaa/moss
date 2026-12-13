@@ -7218,3 +7218,267 @@ fn link_check_measures_with_g4_only_and_raster_preview_warns_with_suggested_feed
             .is_none()
     );
 }
+
+#[test]
+fn machine_registry_merges_ip_and_serial_preserves_link_capacity_and_reassigns_address() {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    struct IdentityGrbl {
+        rx: Mutex<VecDeque<String>>,
+        machine_name: String,
+    }
+    impl laser_device::DeviceTransport for IdentityGrbl {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            let mut q = self.rx.lock().unwrap();
+            match line.trim() {
+                "$$" => {
+                    for s in ["$30=1000", "$32=1", "$130=300.0", "$131=200.0", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$CD" => {
+                    for s in ["axes:", "  x:", "    max_travel_mm: 300", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$I" => {
+                    q.push_back("[VER:4.1 FluidNC v4.1.1 (esp32-wifi) :bench]".to_owned());
+                    if !self.machine_name.is_empty() {
+                        q.push_back(format!("[MSG:Machine: {}]", self.machine_name));
+                    }
+                    q.push_back("ok".to_owned());
+                }
+                _ => q.push_back("ok".to_owned()),
+            }
+            Ok(())
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            if cmd == laser_device::RealtimeCommand::StatusQuery {
+                self.rx
+                    .lock()
+                    .unwrap()
+                    .push_back("<Idle|MPos:0.000,0.000,0.000|Bf:15,128>".to_owned());
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.rx
+                .lock()
+                .unwrap()
+                .pop_front()
+                .map(Some)
+                .ok_or_else(|| "timeout".into())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    image::GrayImage::from_fn(200, 100, |x, _| image::Luma([(x * 255 / 199) as u8]))
+        .save(gen_dir.join("ramp.png"))
+        .unwrap();
+
+    // 按当前测试阶段返回不同机器名，模拟换 IP、换串口与地址易主
+    let name_by_target: Arc<Mutex<std::collections::HashMap<String, String>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::from([
+            ("127.0.0.1:2491".to_owned(), "Bench-3020".to_owned()),
+            ("127.0.0.1:2492".to_owned(), "  bench-3020  ".to_owned()),
+            ("COM9@115200".to_owned(), "Bench-3020".to_owned()),
+        ])));
+    let names_factory = name_by_target.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf())
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir.clone()])
+    .with_persistent_transport_factory(Arc::new(move |spec| {
+        let name = names_factory
+            .lock()
+            .unwrap()
+            .get(&spec.describe())
+            .cloned()
+            .unwrap_or_default();
+        Ok(Box::new(IdentityGrbl {
+            rx: Mutex::new(VecDeque::new()),
+            machine_name: name,
+        }) as Box<dyn laser_device::DeviceTransport>)
+    }));
+
+    let check = |body: serde_json::Value| {
+        service.dispatch_json(
+            "POST",
+            "/api/connection/check",
+            &body,
+            laser_contracts::CallerContext::Desktop,
+        )
+    };
+    let preview = |extra: serde_json::Value| {
+        let mut body = serde_json::json!({
+            "action": "preview", "source_type": "image", "image_file": "ramp.png",
+            "material": "椴木", "thickness_mm": 3,
+            "manual_params": {"power_percent": 60, "feed_rate": 3000, "passes": 1}
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        post_json(&service, "/api/workflow", &body)
+    };
+
+    // 1. 旧 IP 握手登记
+    let old_net = serde_json::json!({
+        "connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 2491
+    });
+    let (st, res1) = check(old_net.clone());
+    assert_eq!(st, 200, "{res1}");
+    assert_eq!(res1["result"]["connected"], true, "{res1}");
+    let machine_id = res1["result"]["machine"]["id"]
+        .as_str()
+        .expect("machine.id")
+        .to_owned();
+    assert_eq!(res1["result"]["machine"]["display_name"], "Bench-3020");
+    assert_eq!(res1["result"]["machine"]["kind"], "network");
+    assert_eq!(
+        service.machine_for_target("127.0.0.1:2491"),
+        Some((machine_id.clone(), "network".to_owned()))
+    );
+
+    // 2. 在旧 IP 上测通信速度并记下一条较低上限（20 行/秒），便于预览稳定触发提示
+    let (st, lc_res) = service.dispatch_json(
+        "POST",
+        "/api/device/link-check",
+        &serde_json::json!({
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2491
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{lc_res}");
+    assert_eq!(lc_res["result"]["machine"]["id"], machine_id);
+    assert_eq!(lc_res["result"]["history"].as_array().unwrap().len(), 1);
+    update_runtime_settings(Some(temp.path()), |settings| {
+        crate::link_capacity::record(
+            settings,
+            "127.0.0.1:2491",
+            serde_json::json!({"lines_per_sec": 20.0, "measured_at": 100}),
+        );
+    })
+    .unwrap();
+    service.invalidate_runtime_settings_cache();
+
+    // 3. 同一台机器换新 IP 握手：归并到同一个 machine_id
+    let new_net = serde_json::json!({
+        "connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 2492
+    });
+    let (st, res2) = check(new_net.clone());
+    assert_eq!(st, 200, "{res2}");
+    assert_eq!(res2["result"]["machine"]["id"], machine_id);
+    assert_eq!(res2["result"]["machine"]["kind"], "network");
+
+    // 新 IP 没有重测通信速度，但生成预览仍按同一台机器 network 拿到 20 行/秒上限
+    let warned = preview(new_net.clone());
+    assert_eq!(warned["success"], true, "{warned}");
+    assert_eq!(
+        warned["result"]["artifacts"]["link_feed_limit"]["link_lines_per_sec"],
+        20.0
+    );
+    // GET /api/device/link-check 对新 IP 也带 machine 与 2 条历史
+    let (st, lc_status) = service.dispatch_json(
+        "GET",
+        "/api/device/link-check",
+        &serde_json::Value::Null,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{lc_status}");
+    let new_net_entry = lc_status["result"]["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["target"] == "127.0.0.1:2492")
+        .expect("new ip entry in GET /api/device/link-check");
+    assert_eq!(new_net_entry["machine"]["id"], machine_id);
+    assert_eq!(new_net_entry["machine"]["display_name"], "Bench-3020");
+    assert_eq!(new_net_entry["history"].as_array().unwrap().len(), 2);
+
+    // 4. 同一台机器改用 USB 串口握手：归并到同一 machine_id，但通信速度独立、不混用网络上限
+    let usb = serde_json::json!({
+        "connection_mode": "serial", "port": "COM9", "baudrate": 115200
+    });
+    let (st, res3) = check(usb.clone());
+    assert_eq!(st, 200, "{res3}");
+    assert_eq!(res3["result"]["machine"]["id"], machine_id);
+    assert_eq!(res3["result"]["machine"]["kind"], "serial");
+    let usb_preview_before = preview(usb.clone());
+    assert!(
+        usb_preview_before["result"]["artifacts"]
+            .get("link_feed_limit")
+            .is_none(),
+        "串口尚未测速，不得借用网络通信上限：{usb_preview_before}"
+    );
+    update_runtime_settings(Some(temp.path()), |settings| {
+        crate::link_capacity::record(
+            settings,
+            "COM9@115200",
+            serde_json::json!({"lines_per_sec": 18.0, "measured_at": 200}),
+        );
+    })
+    .unwrap();
+    service.invalidate_runtime_settings_cache();
+    let usb_preview_after = preview(usb);
+    assert_eq!(
+        usb_preview_after["result"]["artifacts"]["link_feed_limit"]["link_lines_per_sec"],
+        18.0
+    );
+    let net_preview_still = preview(new_net);
+    assert_eq!(
+        net_preview_still["result"]["artifacts"]["link_feed_limit"]["link_lines_per_sec"],
+        20.0
+    );
+
+    // 5. 旧 IP 易主给另一台机器 Bench-4040：新建机器并把旧 IP 从 Bench-3020 移除
+    name_by_target
+        .lock()
+        .unwrap()
+        .insert("127.0.0.1:2491".to_owned(), "Bench-4040".to_owned());
+    let (st, res4) = check(old_net);
+    assert_eq!(st, 200, "{res4}");
+    let other_id = res4["result"]["machine"]["id"]
+        .as_str()
+        .expect("other machine id")
+        .to_owned();
+    assert_ne!(other_id, machine_id);
+    assert_eq!(res4["result"]["machine"]["display_name"], "Bench-4040");
+
+    // GET /api/machines 列出两台机器且旧 IP 已从 Bench-3020 移到 Bench-4040
+    let (st, list) = service.dispatch_json(
+        "GET",
+        "/api/machines",
+        &serde_json::Value::Null,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{list}");
+    let machines = list["result"]["machines"].as_array().unwrap();
+    assert_eq!(machines.len(), 2, "{list}");
+    let m_a = machines.iter().find(|m| m["id"] == machine_id).unwrap();
+    let m_b = machines.iter().find(|m| m["id"] == other_id).unwrap();
+    assert!(
+        !m_a["addresses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["target"] == "127.0.0.1:2491"),
+        "{m_a}"
+    );
+    assert!(
+        m_b["addresses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["target"] == "127.0.0.1:2491"),
+        "{m_b}"
+    );
+}

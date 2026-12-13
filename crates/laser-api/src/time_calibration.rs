@@ -5,8 +5,10 @@
 //!   [`MIN_ACTUAL_SECONDS`] 秒或没有预估值的一律不计；单次比值超出 [`RATIO_SANITY`] 视为异常不计。
 //! - 至少 [`MIN_SAMPLES`] 次才开始校准；原始估算保留在 `raw_estimated_seconds`，`estimated_seconds` /
 //!   `estimated_minutes` 是校准后的值（各处显示的“预计用时”随之变准），`laser_seconds` 等分项保持原始值。
-//! - 存在运行目录 `settings.json` 的 `laser_time_calibration`：`{目标: {ratios: [...], updated_at}}`，
-//!   目标即发送时的连接描述（串口 `端口@波特率` / 网络 `主机:端口`），最多 [`MAX_TARGETS`] 台。
+//! - 存在运行目录 `settings.json`：已登记的机器按“机器 + 连接方式”写进
+//!   `laser_machines.machines.<id>.time_calibration.<kind>`（`{ratios: [...], updated_at}`，同样留最近
+//!   [`MAX_SAMPLES`] 次），同时照旧写旧键 `laser_time_calibration`（最多 [`MAX_TARGETS`] 台）兼容旧读法；
+//!   预览时先按机器 + 连接方式取，不够样本或未登记再回退旧键与 `latest_target`。
 use super::*;
 
 pub(crate) const SETTINGS_KEY: &str = "laser_time_calibration";
@@ -84,25 +86,29 @@ fn entry_ratios(entry: &serde_json::Value) -> Vec<f64> {
         .unwrap_or_default()
 }
 
-/// 把一个比值记进 `settings.json` 的映射（就地修改）：同一目标只留最近 [`MAX_SAMPLES`] 次，
-/// 目标超过 [`MAX_TARGETS`] 台时去掉最久没更新的。返回该目标现在的样本数。
+/// 把一个比值记进 `settings.json` 的映射（就地修改）：
+/// - 若该地址已登记到机器名册，写入 `laser_machines.machines.<id>.time_calibration.<kind>`（留最近 [`MAX_SAMPLES`] 次）；
+/// - 同时照旧写入旧键 `laser_time_calibration`（同一目标只留最近 [`MAX_SAMPLES`] 次，超过 [`MAX_TARGETS`] 台淘汰最久没更新的）。
+///
+/// 返回生效处的当前样本数（已登记时返回该机器该连接方式的样本数，否则返回旧键样本数）。
 pub(crate) fn record_ratio(
     settings: &mut serde_json::Map<String, serde_json::Value>,
     target: &str,
     ratio: f64,
     now: u64,
 ) -> usize {
+    let rounded = (ratio * 10_000.0).round() / 10_000.0;
     let mut store = settings
         .get(SETTINGS_KEY)
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
     let mut ratios = store.get(target).map(entry_ratios).unwrap_or_default();
-    ratios.push((ratio * 10_000.0).round() / 10_000.0);
+    ratios.push(rounded);
     if ratios.len() > MAX_SAMPLES {
         ratios.drain(..ratios.len() - MAX_SAMPLES);
     }
-    let samples = ratios.len();
+    let legacy_samples = ratios.len();
     store.insert(
         target.to_owned(),
         serde_json::json!({"ratios": ratios, "updated_at": now}),
@@ -120,19 +126,109 @@ pub(crate) fn record_ratio(
         }
     }
     settings.insert(SETTINGS_KEY.into(), serde_json::Value::Object(store));
-    samples
+
+    if let Some(machine) = crate::machine_registry::find_machine_for_target(settings, target)
+        && let Some(machine_obj) = settings
+            .get_mut(crate::machine_registry::SETTINGS_KEY)
+            .and_then(|v| v.get_mut("machines"))
+            .and_then(|v| v.get_mut(&machine.id))
+            .and_then(|v| v.as_object_mut())
+    {
+        let mut cal_by_kind = machine_obj
+            .get("time_calibration")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let mut machine_ratios = cal_by_kind
+            .get(&machine.kind)
+            .map(entry_ratios)
+            .unwrap_or_default();
+        machine_ratios.push(rounded);
+        if machine_ratios.len() > MAX_SAMPLES {
+            machine_ratios.drain(..machine_ratios.len() - MAX_SAMPLES);
+        }
+        let machine_samples = machine_ratios.len();
+        cal_by_kind.insert(
+            machine.kind,
+            serde_json::json!({"ratios": machine_ratios, "updated_at": now}),
+        );
+        machine_obj.insert(
+            "time_calibration".into(),
+            serde_json::Value::Object(cal_by_kind),
+        );
+        let prev_updated = machine_obj
+            .get("updated_at")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if now > prev_updated {
+            machine_obj.insert("updated_at".into(), serde_json::json!(now));
+        }
+        return machine_samples;
+    }
+
+    legacy_samples
 }
 
-/// 某台机器当前的校准：`(系数, 样本数)`；没有记录或样本不足时为 `None`。
+fn legacy_calibration_for(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    target: &str,
+) -> Option<(f64, usize)> {
+    let store = settings.get(SETTINGS_KEY)?.as_object()?;
+    let entry = store.get(target).or_else(|| {
+        store
+            .iter()
+            .find(|(k, _)| laser_device::targets_match_canonical(k, target))
+            .map(|(_, v)| v)
+    })?;
+    let ratios = entry_ratios(entry);
+    factor_from(&ratios).map(|factor| (factor, ratios.len()))
+}
+
+fn machine_calibration_for(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    target: &str,
+) -> Option<(f64, usize)> {
+    let machine = crate::machine_registry::find_machine_for_target(settings, target)?;
+    let entry = settings
+        .get(crate::machine_registry::SETTINGS_KEY)?
+        .get("machines")?
+        .get(&machine.id)?
+        .get("time_calibration")?
+        .get(&machine.kind)?;
+    let ratios = entry_ratios(entry);
+    factor_from(&ratios).map(|factor| (factor, ratios.len()))
+}
+
+/// 某台机器当前的校准：`(系数, 样本数)`；先按机器 + 连接方式取，不够样本或未登记再回退旧键。
 pub(crate) fn calibration_for(
     settings: &serde_json::Map<String, serde_json::Value>,
     target: &str,
 ) -> Option<(f64, usize)> {
-    let ratios = settings
-        .get(SETTINGS_KEY)
-        .and_then(|v| v.get(target))
-        .map(entry_ratios)?;
-    factor_from(&ratios).map(|factor| (factor, ratios.len()))
+    machine_calibration_for(settings, target).or_else(|| legacy_calibration_for(settings, target))
+}
+
+/// 名册中最近更新且已有足够样本的校准（当预览未指定目标且旧键无记录或更旧时兜底）。
+fn latest_machine_calibration(
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(u64, f64, usize)> {
+    let machines = settings
+        .get(crate::machine_registry::SETTINGS_KEY)?
+        .get("machines")?
+        .as_object()?;
+    machines
+        .values()
+        .filter_map(|m| m.get("time_calibration").and_then(|v| v.as_object()))
+        .flat_map(|by_kind| by_kind.values())
+        .filter_map(|entry| {
+            let ratios = entry_ratios(entry);
+            let factor = factor_from(&ratios)?;
+            let updated_at = entry
+                .get("updated_at")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            Some((updated_at, factor, ratios.len()))
+        })
+        .max_by_key(|(updated_at, _, _)| *updated_at)
 }
 
 /// 最近更新的目标（预览时不知道要发给哪台机器、也没有记住的连接时用它）。
@@ -199,16 +295,6 @@ pub(crate) fn record_raw_estimate(payload: &serde_json::Value) -> Option<f64> {
 }
 
 impl ApiService {
-    /// 预览时用哪台机器的校准：请求里给了连接就用它，否则用记住的连接，再否则用最近校准过的那台。
-    fn time_calibration_target(
-        &self,
-        request: &serde_json::Map<String, serde_json::Value>,
-        settings: &serde_json::Map<String, serde_json::Value>,
-    ) -> Option<String> {
-        self.machine_target_for_preview(request)
-            .or_else(|| latest_target(settings))
-    }
-
     /// 预览针对哪台机器（连接描述）：请求里给了连接就用它，否则用当前连着的，再否则用记住的连接。
     /// 工时自校准与通信上限（r108）共用。
     pub(crate) fn machine_target_for_preview(
@@ -263,13 +349,37 @@ impl ApiService {
             return;
         }
         let settings = read_runtime_settings(self.runtime_path.as_deref());
-        if !settings.contains_key(SETTINGS_KEY) {
+        if !settings.contains_key(SETTINGS_KEY)
+            && !settings.contains_key(crate::machine_registry::SETTINGS_KEY)
+        {
             return;
         }
-        let Some(target) = self.time_calibration_target(request, &settings) else {
-            return;
+        let resolved = if let Some(target) = self.machine_target_for_preview(request) {
+            calibration_for(&settings, &target)
+        } else {
+            let legacy_latest = latest_target(&settings).and_then(|target| {
+                let updated = settings
+                    .get(SETTINGS_KEY)
+                    .and_then(|v| v.get(&target))
+                    .and_then(|v| v.get("updated_at"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                calibration_for(&settings, &target).map(|(f, s)| (updated, f, s))
+            });
+            let machine_latest = latest_machine_calibration(&settings);
+            match (machine_latest, legacy_latest) {
+                (Some((m_ts, m_f, m_s)), Some((l_ts, l_f, l_s))) => {
+                    if m_ts >= l_ts {
+                        Some((m_f, m_s))
+                    } else {
+                        Some((l_f, l_s))
+                    }
+                }
+                (Some((_, f, s)), None) | (None, Some((_, f, s))) => Some((f, s)),
+                (None, None) => None,
+            }
         };
-        if let Some((factor, samples)) = calibration_for(&settings, &target) {
+        if let Some((factor, samples)) = resolved {
             apply_to_estimate(estimate, factor, samples);
         }
     }
@@ -286,13 +396,26 @@ impl ApiService {
                     .map(|(target, entry)| {
                         let ratios = entry_ratios(entry);
                         let factor = factor_from(&ratios);
-                        serde_json::json!({
+                        let mut item = serde_json::json!({
                             "target": target,
                             "samples": ratios.len(),
                             "factor": factor.map(|f| (f * 1000.0).round() / 1000.0),
                             "active": factor.is_some(),
                             "updated_at": entry.get("updated_at").cloned().unwrap_or(serde_json::Value::Null),
-                        })
+                        });
+                        if let Some(machine) =
+                            crate::machine_registry::find_machine_for_target(&settings, target)
+                            && let Some(map) = item.as_object_mut()
+                        {
+                            map.insert(
+                                "machine".into(),
+                                serde_json::json!({
+                                    "id": machine.id,
+                                    "display_name": machine.display_name,
+                                }),
+                            );
+                        }
+                        item
                     })
                     .collect()
             })
@@ -308,19 +431,58 @@ impl ApiService {
 
     /// `POST /api/time-calibration {action:"reset", target?}`：清除某台（不给 target 时全部）机器的校准。
     pub(crate) fn reset_time_calibration(&self, target: Option<&str>) -> Result<(), String> {
-        update_runtime_settings(self.runtime_path.as_deref(), |settings| match target {
+        let res = update_runtime_settings(self.runtime_path.as_deref(), |settings| match target {
             Some(target) => {
                 if let Some(store) = settings
                     .get_mut(SETTINGS_KEY)
                     .and_then(|v| v.as_object_mut())
                 {
                     store.remove(target);
+                    let matched: Vec<String> = store
+                        .keys()
+                        .filter(|k| laser_device::targets_match_canonical(k, target))
+                        .cloned()
+                        .collect();
+                    for key in matched {
+                        store.remove(&key);
+                    }
+                }
+                if let Some(machine) =
+                    crate::machine_registry::find_machine_for_target(settings, target)
+                    && let Some(machine_obj) = settings
+                        .get_mut(crate::machine_registry::SETTINGS_KEY)
+                        .and_then(|v| v.get_mut("machines"))
+                        .and_then(|v| v.get_mut(&machine.id))
+                        .and_then(|v| v.as_object_mut())
+                    && let Some(cal_by_kind) = machine_obj
+                        .get_mut("time_calibration")
+                        .and_then(|v| v.as_object_mut())
+                {
+                    cal_by_kind.remove(&machine.kind);
+                    if cal_by_kind.is_empty() {
+                        machine_obj.remove("time_calibration");
+                    }
                 }
             }
             None => {
                 settings.remove(SETTINGS_KEY);
+                if let Some(machines) = settings
+                    .get_mut(crate::machine_registry::SETTINGS_KEY)
+                    .and_then(|v| v.get_mut("machines"))
+                    .and_then(|v| v.as_object_mut())
+                {
+                    for machine_val in machines.values_mut() {
+                        if let Some(machine_obj) = machine_val.as_object_mut() {
+                            machine_obj.remove("time_calibration");
+                        }
+                    }
+                }
             }
-        })
+        });
+        if res.is_ok() {
+            self.invalidate_runtime_settings_cache();
+        }
+        res
     }
 }
 
@@ -351,5 +513,77 @@ pub(crate) fn record_job_timing(
             "factor": factor.map(|f| (f * 1000.0).round() / 1000.0),
         }),
         Err(_) => serde_json::json!({"recorded": false, "reason": "settings_write_failed"}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_time_calibration_merges_across_ip_separates_kind_and_falls_back_to_legacy() {
+        let mut settings = serde_json::Map::new();
+        let identity = laser_device::DeviceIdentity {
+            firmware: Some("FluidNC".into()),
+            version: Some("v4.1.1".into()),
+            machine_name: Some("Bench-Cal".into()),
+        };
+        let m1 = crate::machine_registry::register_machine(
+            &mut settings,
+            "10.0.0.10:23",
+            "network",
+            &identity,
+            100,
+            &[],
+        );
+        let m1_new = crate::machine_registry::register_machine(
+            &mut settings,
+            "10.0.0.20:23",
+            "network",
+            &identity,
+            200,
+            &[],
+        );
+        let m1_serial = crate::machine_registry::register_machine(
+            &mut settings,
+            "COM5@115200",
+            "serial",
+            &identity,
+            300,
+            &[],
+        );
+        assert_eq!(m1.id, m1_new.id);
+        assert_eq!(m1.id, m1_serial.id);
+
+        // 旧 IP 记 1 个样本、新 IP 记 1 个样本：机器名下 network 凑够 2 个样本，旧键两边各只有 1 个
+        assert_eq!(record_ratio(&mut settings, "10.0.0.10:23", 1.5, 1000), 1);
+        assert_eq!(calibration_for(&settings, "10.0.0.10:23"), None);
+        assert_eq!(record_ratio(&mut settings, "10.0.0.20:23", 1.3, 1100), 2);
+        // 新旧网络地址都取到该机器 network 的中位数 1.4
+        assert_eq!(calibration_for(&settings, "10.0.0.10:23"), Some((1.4, 2)));
+        assert_eq!(calibration_for(&settings, "10.0.0.20:23"), Some((1.4, 2)));
+        // 串口尚未记录样本，不借用网络样本
+        assert_eq!(calibration_for(&settings, "COM5@115200"), None);
+
+        // 写入超过 MAX_SAMPLES 只留最近 10 个
+        for i in 0..12 {
+            record_ratio(
+                &mut settings,
+                "10.0.0.20:23",
+                1.0 + i as f64 * 0.05,
+                2000 + i,
+            );
+        }
+        let ratios =
+            settings[crate::machine_registry::SETTINGS_KEY]["machines"][&m1.id]["time_calibration"]
+                ["network"]["ratios"]
+                .as_array()
+                .unwrap();
+        assert_eq!(ratios.len(), MAX_SAMPLES);
+
+        // 未登记旧键数据仍可回退读取
+        record_ratio(&mut settings, "10.0.0.88:23", 1.2, 3000);
+        record_ratio(&mut settings, "10.0.0.88:23", 1.6, 3100);
+        assert_eq!(calibration_for(&settings, "10.0.0.88:23"), Some((1.4, 2)));
     }
 }

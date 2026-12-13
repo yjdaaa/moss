@@ -28,10 +28,77 @@ export function linkCheckBody(form = {}) {
       };
 }
 
+function normalizeTargetCompare(raw) {
+  return String(raw ?? "").trim().toLowerCase();
+}
+
 /** 从 `GET /api/device/link-check` 的结果里找这台机器的记录。 */
 export function findLinkCapacity(status, target) {
   if (!target || !Array.isArray(status?.targets)) return null;
-  return status.targets.find((entry) => entry?.target === target) || null;
+  const exact = status.targets.find((entry) => entry?.target === target);
+  if (exact) return exact;
+  const norm = normalizeTargetCompare(target);
+  return status.targets.find((entry) => normalizeTargetCompare(entry?.target) === norm) || null;
+}
+
+/** 从 `GET /api/machines` 的结果里按连接描述查找已登记的机器摘要。 */
+export function findRegisteredMachine(machinesStatus, target) {
+  if (!target || !Array.isArray(machinesStatus?.machines)) return null;
+  const norm = normalizeTargetCompare(target);
+  for (const machine of machinesStatus.machines) {
+    const addresses = Array.isArray(machine?.addresses) ? machine.addresses : [];
+    const hit = addresses.some((addr) => normalizeTargetCompare(addr?.target) === norm);
+    if (hit) {
+      return {
+        id: String(machine?.id ?? ""),
+        display_name: String(machine?.display_name ?? "").trim(),
+      };
+    }
+  }
+  return null;
+}
+
+/** 机器体检卡标题旁显示的机器名：优先已登记机器名，没有就回退连接描述。 */
+export function linkMachineName(entry, fallbackTarget = "", machineHint = null) {
+  const fromEntry = typeof entry?.machine?.display_name === "string" ? entry.machine.display_name.trim() : "";
+  if (fromEntry) return fromEntry;
+  const fromHint = typeof machineHint?.display_name === "string" ? machineHint.display_name.trim() : "";
+  if (fromHint) return fromHint;
+  return String(fallbackTarget ?? "").trim();
+}
+
+/** 把秒级时间戳格式化为本地 `月/日 时:分`；无效时返回空串。 */
+export function formatLinkHistoryTime(measuredAtSec) {
+  const sec = Number(measuredAtSec);
+  if (!Number.isFinite(sec) || sec <= 0) return "";
+  const date = new Date(sec * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad2 = (n) => String(n).padStart(2, "0");
+  return `${date.getMonth() + 1}/${date.getDate()} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/**
+ * 格式化机器体检历史为一行“最近 N 次：月/日 时:分 约 X 行/秒 · …”：
+ * 最多显示最近 `maxItems`（默认 5）条，最新在前；没有有效历史时返回 null。
+ */
+export function linkHistoryText(entryOrHistory, { maxItems = 5 } = {}) {
+  const raw = Array.isArray(entryOrHistory)
+    ? entryOrHistory
+    : Array.isArray(entryOrHistory?.history)
+      ? entryOrHistory.history
+      : [];
+  const valid = raw
+    .map((item) => {
+      const lines = Number(item?.lines_per_sec);
+      const timeText = formatLinkHistoryTime(item?.measured_at);
+      if (!Number.isFinite(lines) || lines <= 0 || !timeText) return null;
+      return `${timeText} 约 ${Math.round(lines)} 行/秒`;
+    })
+    .filter(Boolean);
+  if (valid.length === 0) return null;
+  const limit = Math.max(1, Math.floor(Number(maxItems) || 5));
+  const recent = valid.slice(-limit).reverse();
+  return `最近 ${recent.length} 次：${recent.join(" · ")}`;
 }
 
 /** 体检结果的一行说明；没有记录时返回 null。 */

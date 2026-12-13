@@ -6,7 +6,16 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import { findLinkCapacity, linkCapacityText, linkCheckBody, linkCheckTarget } from "../src/linkCheck.js";
+import {
+  findLinkCapacity,
+  findRegisteredMachine,
+  formatLinkHistoryTime,
+  linkCapacityText,
+  linkCheckBody,
+  linkCheckTarget,
+  linkHistoryText,
+  linkMachineName,
+} from "../src/linkCheck.js";
 
 const FRONTEND_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -36,6 +45,67 @@ test("机器体检（r108）：按机器找记录，结果说明写清每秒行�
   );
   assert.equal(linkCapacityText(null), null);
   assert.equal(linkCapacityText({ lines_per_sec: 0 }), null);
+});
+
+test("机器体检（r109）：取机器名优先名册 display_name、无则回退连接描述，历史最多展示最近 5 条", () => {
+  assert.equal(
+    linkMachineName({ machine: { id: "m-1", display_name: "Bench-3020" } }, "10.0.0.5:23"),
+    "Bench-3020",
+  );
+  assert.equal(
+    linkMachineName(null, "10.0.0.5:23", { id: "m-1", display_name: "  Studio-A  " }),
+    "Studio-A",
+  );
+  assert.equal(linkMachineName({ machine: { display_name: "  " } }, "10.0.0.5:23"), "10.0.0.5:23");
+  assert.equal(linkMachineName(null, "COM3@115200"), "COM3@115200");
+
+  const registry = {
+    machines: [
+      {
+        id: "m-2",
+        display_name: "Workshop-Laser",
+        addresses: [
+          { target: "10.0.0.8:23", kind: "network", last_seen_at: 100 },
+          { target: "COM4@115200", kind: "serial", last_seen_at: 200 },
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(findRegisteredMachine(registry, "com4@115200"), {
+    id: "m-2",
+    display_name: "Workshop-Laser",
+  });
+  assert.equal(findRegisteredMachine(registry, "10.0.0.99:23"), null);
+
+  // 本地时间格式化：用本地构造器确保任意时区稳定断言
+  const ts = (month, day, hour, minute) => Math.floor(new Date(2026, month - 1, day, hour, minute, 0).getTime() / 1000);
+  assert.equal(formatLinkHistoryTime(ts(3, 5, 9, 4)), "3/5 09:04");
+  assert.equal(formatLinkHistoryTime(0), "");
+  assert.equal(formatLinkHistoryTime(null), "");
+
+  assert.equal(linkHistoryText(null), null);
+  assert.equal(linkHistoryText({ history: [] }), null);
+  assert.equal(linkHistoryText([{ measured_at: 0, lines_per_sec: 100 }]), null);
+
+  const two = linkHistoryText({
+    history: [
+      { measured_at: ts(12, 13, 14, 5), lines_per_sec: 802.4 },
+      { measured_at: ts(12, 13, 14, 30), lines_per_sec: 815.6 },
+    ],
+  });
+  assert.equal(two, "最近 2 次：12/13 14:30 约 816 行/秒 · 12/13 14:05 约 802 行/秒");
+
+  // 超过 5 条只取最近 5 条，最新在前
+  const seven = Array.from({ length: 7 }, (_, i) => ({
+    measured_at: ts(12, 13, 10, i),
+    lines_per_sec: 500 + i * 10,
+  }));
+  const formatted = linkHistoryText(seven);
+  assert.equal(
+    formatted,
+    "最近 5 次：12/13 10:06 约 560 行/秒 · 12/13 10:05 约 550 行/秒 · 12/13 10:04 约 540 行/秒 · 12/13 10:03 约 530 行/秒 · 12/13 10:02 约 520 行/秒",
+  );
+  assert.ok(!formatted.includes("约 500 行/秒") && !formatted.includes("约 510 行/秒"));
 });
 
 test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页两个分组渲染符合约定", async () => {
@@ -83,7 +153,25 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     );
     assert.match(connectedHtml, /id="ai-link-check-btn"/);
     assert.match(connectedHtml, /只发停顿 0 秒的指令（G4），激光头不动、不出光/);
+    assert.match(connectedHtml, />192\.168\.1\.10:23</);
+    assert.doesNotMatch(connectedHtml, /id="ai-link-check-history"/);
     assert.doesNotMatch(connectedHtml, /id="ai-link-check-btn"[^>]*disabled=""/);
+
+    // 已连接且带已登记机器名时，标题旁显示机器名并用 title 保留连接描述
+    const namedHtml = renderToStaticMarkup(
+      React.createElement(MachineCheckupCard, {
+        connectionStatus: {
+          connected: true,
+          targetKey: "network:192.168.1.10:23",
+          machine: { id: "m-1", display_name: "Studio-3020", kind: "network" },
+        },
+        hasActiveJob: false,
+      }),
+    );
+    assert.match(namedHtml, /title="192\.168\.1\.10:23"[^>]*>Studio-3020</);
+
+    const cardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/MachineCheckupCard.jsx"), "utf8");
+    assert.match(cardSrc, /id="ai-link-check-history"/);
 
     const busyHtml = renderToStaticMarkup(
       React.createElement(MachineCheckupCard, {

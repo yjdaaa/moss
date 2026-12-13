@@ -162,6 +162,7 @@ pub(crate) enum ConnectionProbeVerdict {
         spec: laser_device::ConnectionSpec,
         deferred_handshake: bool,
         session: Option<crate::service::PersistentTargetSession>,
+        identity: Option<laser_device::DeviceIdentity>,
     },
     Disconnected,
     Indeterminate {
@@ -1681,7 +1682,7 @@ impl ApiService {
             "homing_enabled": homing_enabled,
             "capabilities": capabilities_json,
             "capabilities_summary": capabilities_summary,
-            "identity": device_identity.map(|id| serde_json::json!({
+            "identity": device_identity.as_ref().map(|id| serde_json::json!({
                 "firmware": id.firmware,
                 "version": id.version,
                 "machine_name": id.machine_name,
@@ -1743,6 +1744,7 @@ impl ApiService {
                 spec,
                 deferred_handshake: verified_deferred,
                 session: verified_session,
+                identity: device_identity,
             }
         } else if let Some(target_key) = indeterminate_target {
             ConnectionProbeVerdict::Indeterminate {
@@ -2096,6 +2098,9 @@ impl ApiService {
                         limits_json.as_ref(),
                         Some(&air_json),
                     );
+                    if let Some(ref identity) = full_report.identity {
+                        let _ = self.register_machine_on_handshake(spec, identity);
+                    }
                 }
                 matches
             };

@@ -258,7 +258,7 @@ impl ApiService {
             self.clear_laser_connected_if_different_target(&req_target);
         }
         let retain_session = is_workbench && !self.has_custom_transport_factory;
-        let (result, verdict) = self.probe_connections(&object, retain_session);
+        let (mut result, verdict) = self.probe_connections(&object, retain_session);
         let summary = result["summary"].as_str().unwrap_or("").to_owned();
         if result["connected"].as_bool() == Some(true) {
             // 握手成功但有配置提醒（off_on_alarm、verbose_errors、$10 等）时记为警告
@@ -295,6 +295,7 @@ impl ApiService {
                     spec,
                     deferred_handshake,
                     session,
+                    identity,
                 } => {
                     self.set_laser_connected_spec_with_deferred(&spec, deferred_handshake);
                     if let Some(session) = session {
@@ -307,6 +308,16 @@ impl ApiService {
                             result.get("machine_limits"),
                             result.get("capabilities").and_then(|c| c.get("air_assist")),
                         );
+                        if let Some(ref id) = identity
+                            && let Some(machine) = self.register_machine_on_handshake(&spec, id)
+                            && let Some(map) = result.as_object_mut()
+                        {
+                            map.insert("machine".into(), machine.to_json());
+                        }
+                    } else if let Some(machine) = self.machine_summary_for_target(&spec.describe())
+                        && let Some(map) = result.as_object_mut()
+                    {
+                        map.insert("machine".into(), machine.to_json());
                     }
                 }
                 crate::connection::ConnectionProbeVerdict::Disconnected => {
@@ -318,6 +329,11 @@ impl ApiService {
                     }
                 }
             }
+        } else if let crate::connection::ConnectionProbeVerdict::Connected { spec, .. } = verdict
+            && let Some(machine) = self.machine_summary_for_target(&spec.describe())
+            && let Some(map) = result.as_object_mut()
+        {
+            map.insert("machine".into(), machine.to_json());
         }
         http_json(200, success(result))
     }

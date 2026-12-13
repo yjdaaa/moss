@@ -6,8 +6,10 @@
 //!   （[`RASTER_LINE_BYTES`]，含换行）相同：控制器接收缓冲区按字节记账，行太短会让同时在途的行数偏多，
 //!   在 Wi-Fi 这类按往返延迟受限的连接上把每秒行数测高。串口另按波特率折算上限，两者取小。
 //!   8 位 GRBL 的瓶颈可能在主板规划，这种测法会估高，精确体检（不出光小范围实走）另做。
-//! - 存在运行目录 `settings.json` 的 `laser_link_capacity`：`{目标: {lines_per_sec, ...}}`，目标与工时
-//!   自校准相同（连接描述：串口 `端口@波特率` / 网络 `主机:端口`），最多 [`MAX_TARGETS`] 台。
+//! - 存在运行目录 `settings.json`：已登记的机器按“机器 + 连接方式”写进
+//!   `laser_machines.machines.<id>.link_capacity.<kind>`（数组，最新在后，最多 [`MAX_HISTORY`] 条），
+//!   同时照旧写旧键 `laser_link_capacity`（最多 [`MAX_TARGETS`] 台）兼容旧读法；读时先按地址找机器取同连接方式最新一条，
+//!   没有登记或没有记录时回退读旧键。
 //! - 生成图片位图刀路时，需要的每秒行数超过上限的 [`SAFETY_RATIO`] 就给出提示与建议速度，**不改动**
 //!   本次速度（与 r66“超过固件最大速度只提示”同口径）。
 use super::*;
@@ -24,6 +26,8 @@ pub(crate) const PROBE_LINE: &str = "G4 P0.000000000";
 /// 只用上限的这一比例，留出余量。
 pub(crate) const SAFETY_RATIO: f64 = 0.85;
 pub(crate) const MAX_TARGETS: usize = 8;
+/// 每台机器每种连接方式保留的通信速度历史条数（最新在后）。
+pub(crate) const MAX_HISTORY: usize = 10;
 /// 建议速度不低于此值（mm/min）。
 const MIN_SUGGESTED_FEED: f64 = 100.0;
 
@@ -95,7 +99,9 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// 记一次测量结果（就地修改设置映射），超过 [`MAX_TARGETS`] 台时去掉最久没测的。
+/// 记一次测量结果（就地修改设置映射）：
+/// - 若该地址已登记到机器名册，追加写入 `laser_machines.machines.<id>.link_capacity.<kind>`（最新在后，最多 [`MAX_HISTORY`] 条）；
+/// - 同时照旧写入旧键 `laser_link_capacity`（超过 [`MAX_TARGETS`] 台时去掉最久没测的）以兼容旧读法。
 pub(crate) fn record(
     settings: &mut serde_json::Map<String, serde_json::Value>,
     target: &str,
@@ -106,7 +112,7 @@ pub(crate) fn record(
         .and_then(|v| v.as_object())
         .cloned()
         .unwrap_or_default();
-    store.insert(target.to_owned(), entry);
+    store.insert(target.to_owned(), entry.clone());
     while store.len() > MAX_TARGETS {
         let oldest = store
             .iter()
@@ -121,19 +127,228 @@ pub(crate) fn record(
         }
     }
     settings.insert(SETTINGS_KEY.into(), serde_json::Value::Object(store));
+
+    if let Some(machine) = crate::machine_registry::find_machine_for_target(settings, target)
+        && let Some(machine_obj) = settings
+            .get_mut(crate::machine_registry::SETTINGS_KEY)
+            .and_then(|v| v.get_mut("machines"))
+            .and_then(|v| v.get_mut(&machine.id))
+            .and_then(|v| v.as_object_mut())
+    {
+        let mut hist_item = entry.as_object().cloned().unwrap_or_default();
+        hist_item.insert("target".into(), serde_json::json!(target));
+        let measured_at = hist_item
+            .get("measured_at")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let mut capacity_by_kind = machine_obj
+            .get("link_capacity")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let mut list = capacity_by_kind
+            .get(&machine.kind)
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        list.push(serde_json::Value::Object(hist_item));
+        if list.len() > MAX_HISTORY {
+            list.drain(..list.len() - MAX_HISTORY);
+        }
+        capacity_by_kind.insert(machine.kind, serde_json::Value::Array(list));
+        machine_obj.insert(
+            "link_capacity".into(),
+            serde_json::Value::Object(capacity_by_kind),
+        );
+        let prev_updated = machine_obj
+            .get("updated_at")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if measured_at > prev_updated {
+            machine_obj.insert("updated_at".into(), serde_json::json!(measured_at));
+        }
+    }
 }
 
-/// 某台机器记下的有效每秒行数。
+fn machine_link_history_slice<'a>(
+    settings: &'a serde_json::Map<String, serde_json::Value>,
+    machine_id: &str,
+    kind: &str,
+) -> Option<&'a [serde_json::Value]> {
+    settings
+        .get(crate::machine_registry::SETTINGS_KEY)?
+        .get("machines")?
+        .get(machine_id)?
+        .get("link_capacity")?
+        .get(kind)?
+        .as_array()
+        .map(Vec::as_slice)
+}
+
+fn project_history(raw: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let items: Vec<serde_json::Value> = raw
+        .iter()
+        .filter_map(|entry| {
+            let lines = entry
+                .get("lines_per_sec")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v > 0.0)?;
+            let measured_at = entry
+                .get("measured_at")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            Some(serde_json::json!({
+                "measured_at": measured_at,
+                "lines_per_sec": lines,
+            }))
+        })
+        .collect();
+    if items.len() > MAX_HISTORY {
+        items[items.len() - MAX_HISTORY..].to_vec()
+    } else {
+        items
+    }
+}
+
+fn legacy_entry_for_target<'a>(
+    settings: &'a serde_json::Map<String, serde_json::Value>,
+    target: &str,
+) -> Option<&'a serde_json::Value> {
+    let store = settings.get(SETTINGS_KEY)?.as_object()?;
+    store.get(target).or_else(|| {
+        store
+            .iter()
+            .find(|(k, _)| laser_device::targets_match_canonical(k, target))
+            .map(|(_, v)| v)
+    })
+}
+
+/// 某台机器记下的有效每秒行数：先按地址查机器名册取该连接方式最新一条，没有登记或没有记录时回退旧键。
 pub(crate) fn lines_per_sec_for(
     settings: &serde_json::Map<String, serde_json::Value>,
     target: &str,
 ) -> Option<f64> {
-    settings
-        .get(SETTINGS_KEY)?
-        .get(target)?
+    if let Some(machine) = crate::machine_registry::find_machine_for_target(settings, target)
+        && let Some(history) = machine_link_history_slice(settings, &machine.id, &machine.kind)
+        && let Some(val) = history.iter().rev().find_map(|entry| {
+            entry
+                .get("lines_per_sec")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v > 0.0)
+        })
+    {
+        return Some(val);
+    }
+    legacy_entry_for_target(settings, target)?
         .get("lines_per_sec")?
         .as_f64()
         .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// 组装 `GET /api/device/link-check` 的返回体：已登记机器按“机器 + 连接方式”取最新一条并附 `machine` 与 `history`，
+/// 未登记或尚未在新结构里记录的目标回退旧键。
+pub(crate) fn link_capacity_status_from_settings(
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    let mut targets = Vec::new();
+    let mut seen_targets = std::collections::HashSet::new();
+
+    if let Some(machines) = settings
+        .get(crate::machine_registry::SETTINGS_KEY)
+        .and_then(|v| v.get("machines"))
+        .and_then(|v| v.as_object())
+    {
+        let mut ordered_machines: Vec<(&String, &serde_json::Value)> = machines.iter().collect();
+        ordered_machines.sort_by(|(id_a, a), (id_b, b)| {
+            let ts_a = a.get("updated_at").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ts_b = b.get("updated_at").and_then(|v| v.as_u64()).unwrap_or(0);
+            ts_b.cmp(&ts_a).then_with(|| id_a.cmp(id_b))
+        });
+
+        for (machine_id, machine_val) in ordered_machines {
+            let display_name = machine_val
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(machine_id.as_str());
+            let mut addrs: Vec<(&str, &str, u64)> = machine_val
+                .get("addresses")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|addr| {
+                            let target = addr.get("target").and_then(|v| v.as_str())?;
+                            let kind = addr
+                                .get("kind")
+                                .and_then(|v| v.as_str())
+                                .filter(|k| matches!(*k, "serial" | "network"))
+                                .unwrap_or_else(|| {
+                                    crate::machine_registry::infer_target_kind(target)
+                                });
+                            let seen = addr
+                                .get("last_seen_at")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            Some((target, kind, seen))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            addrs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(b.0)));
+
+            for (addr_target, kind, _) in addrs {
+                let canon = laser_device::canonicalize_target_key(addr_target);
+                if seen_targets.contains(&canon) {
+                    continue;
+                }
+                let raw_history = machine_link_history_slice(settings, machine_id, kind);
+                let latest_from_machine = raw_history
+                    .and_then(|arr| arr.last())
+                    .and_then(|v| v.as_object());
+                let (base_item, history) = if let Some(latest) = latest_from_machine {
+                    (
+                        Some(latest.clone()),
+                        project_history(raw_history.unwrap_or(&[])),
+                    )
+                } else if let Some(legacy) =
+                    legacy_entry_for_target(settings, addr_target).and_then(|v| v.as_object())
+                {
+                    (Some(legacy.clone()), Vec::new())
+                } else {
+                    (None, Vec::new())
+                };
+                if let Some(mut item) = base_item {
+                    item.insert("target".into(), serde_json::json!(addr_target));
+                    item.insert(
+                        "machine".into(),
+                        serde_json::json!({
+                            "id": machine_id,
+                            "display_name": display_name,
+                        }),
+                    );
+                    item.insert("history".into(), serde_json::Value::Array(history));
+                    targets.push(serde_json::Value::Object(item));
+                    seen_targets.insert(canon);
+                }
+            }
+        }
+    }
+
+    if let Some(store) = settings.get(SETTINGS_KEY).and_then(|v| v.as_object()) {
+        for (target, entry) in store {
+            let canon = laser_device::canonicalize_target_key(target);
+            if seen_targets.contains(&canon) {
+                continue;
+            }
+            let mut item = entry.as_object().cloned().unwrap_or_default();
+            item.insert("target".into(), serde_json::json!(target));
+            targets.push(serde_json::Value::Object(item));
+            seen_targets.insert(canon);
+        }
+    }
+
+    serde_json::json!({ "targets": targets })
 }
 
 impl ApiService {
@@ -144,7 +359,9 @@ impl ApiService {
     ) -> Option<f64> {
         self.runtime_path.as_ref()?;
         let settings = read_runtime_settings(self.runtime_path.as_deref());
-        if !settings.contains_key(SETTINGS_KEY) {
+        if !settings.contains_key(SETTINGS_KEY)
+            && !settings.contains_key(crate::machine_registry::SETTINGS_KEY)
+        {
             return None;
         }
         let target = self.machine_target_for_preview(request)?;
@@ -154,21 +371,7 @@ impl ApiService {
     /// `GET /api/device/link-check`：各台机器记下的通信上限。
     pub(crate) fn link_capacity_status(&self) -> serde_json::Value {
         let settings = read_runtime_settings(self.runtime_path.as_deref());
-        let targets: Vec<serde_json::Value> = settings
-            .get(SETTINGS_KEY)
-            .and_then(|v| v.as_object())
-            .map(|store| {
-                store
-                    .iter()
-                    .map(|(target, entry)| {
-                        let mut item = entry.as_object().cloned().unwrap_or_default();
-                        item.insert("target".into(), serde_json::json!(target));
-                        serde_json::Value::Object(item)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        serde_json::json!({ "targets": targets })
+        link_capacity_status_from_settings(&settings)
     }
 
     /// `POST /api/device/link-check`：测这台机器每秒能送多少行（不运动、不出光），结果按连接目标记下。
@@ -287,9 +490,24 @@ impl ApiService {
             entry["serial_lines_limit"] = serde_json::json!(round1(serial_lines_limit(baud)));
         }
         let target = spec.describe();
+        let mut machine_extra: Option<(serde_json::Value, Vec<serde_json::Value>)> = None;
         if self.runtime_path.is_some()
             && let Err(error) = update_runtime_settings(self.runtime_path.as_deref(), |settings| {
-                record(settings, &target, entry.clone())
+                record(settings, &target, entry.clone());
+                if let Some(machine) =
+                    crate::machine_registry::find_machine_for_target(settings, &target)
+                {
+                    let history = machine_link_history_slice(settings, &machine.id, &machine.kind)
+                        .map(project_history)
+                        .unwrap_or_default();
+                    machine_extra = Some((
+                        serde_json::json!({
+                            "id": machine.id,
+                            "display_name": machine.display_name,
+                        }),
+                        history,
+                    ));
+                }
             })
         {
             return http_json(
@@ -304,6 +522,10 @@ impl ApiService {
         let mut result = entry;
         result["target"] = serde_json::json!(target);
         result["job_id"] = serde_json::json!(job_id);
+        if let Some((machine, history)) = machine_extra {
+            result["machine"] = machine;
+            result["history"] = serde_json::Value::Array(history);
+        }
         http_json(200, success(result))
     }
 }
@@ -382,5 +604,144 @@ mod tests {
             Some(100.0 + (MAX_TARGETS + 1) as f64)
         );
         assert_eq!(lines_per_sec_for(&settings, "nobody:23"), None);
+    }
+
+    #[test]
+    fn machine_link_capacity_separates_kind_keeps_10_history_and_falls_back_to_legacy() {
+        let mut settings = serde_json::Map::new();
+        let identity = laser_device::DeviceIdentity {
+            firmware: Some("FluidNC".into()),
+            version: Some("v4.1.1".into()),
+            machine_name: Some("Bench-Dual".into()),
+        };
+        let m_net = crate::machine_registry::register_machine(
+            &mut settings,
+            "10.0.0.10:23",
+            "network",
+            &identity,
+            100,
+            &[],
+        );
+        let m_net_new = crate::machine_registry::register_machine(
+            &mut settings,
+            "10.0.0.20:23",
+            "network",
+            &identity,
+            200,
+            &[],
+        );
+        let m_serial = crate::machine_registry::register_machine(
+            &mut settings,
+            "COM4@115200",
+            "serial",
+            &identity,
+            300,
+            &[],
+        );
+        assert_eq!(m_net.id, m_net_new.id);
+        assert_eq!(m_net.id, m_serial.id);
+
+        // 连续写 12 条网络测速：只留最近 10 条且最新在后
+        for i in 0..12u64 {
+            let target = if i < 6 {
+                "10.0.0.10:23"
+            } else {
+                "10.0.0.20:23"
+            };
+            record(
+                &mut settings,
+                target,
+                serde_json::json!({
+                    "lines_per_sec": 300.0 + i as f64 * 10.0,
+                    "measured_lines_per_sec": 300.0 + i as f64 * 10.0,
+                    "probe_lines": 300,
+                    "probe_seconds": 0.5,
+                    "photo_feed_hint_mm_per_min": 2000.0,
+                    "measured_at": 1000 + i,
+                }),
+            );
+        }
+        // 串口独立写 1 条，与网络互不覆盖
+        record(
+            &mut settings,
+            "COM4@115200",
+            serde_json::json!({
+                "lines_per_sec": 720.0,
+                "measured_lines_per_sec": 1200.0,
+                "serial_lines_limit": 720.0,
+                "probe_lines": 300,
+                "probe_seconds": 0.25,
+                "photo_feed_hint_mm_per_min": 3670.0,
+                "measured_at": 2000,
+            }),
+        );
+        // 未登记的旧目标只存在于旧键
+        record(
+            &mut settings,
+            "10.0.0.99:23",
+            serde_json::json!({
+                "lines_per_sec": 250.0,
+                "measured_at": 1500,
+            }),
+        );
+
+        let net_hist =
+            settings[crate::machine_registry::SETTINGS_KEY]["machines"][&m_net.id]["link_capacity"]
+                ["network"]
+                .as_array()
+                .unwrap();
+        assert_eq!(net_hist.len(), MAX_HISTORY);
+        assert_eq!(net_hist[0]["lines_per_sec"], 320.0);
+        assert_eq!(net_hist[0]["measured_at"], 1002);
+        assert_eq!(net_hist[MAX_HISTORY - 1]["lines_per_sec"], 410.0);
+        assert_eq!(net_hist[MAX_HISTORY - 1]["target"], "10.0.0.20:23");
+
+        // 新旧网络地址都取到该机器 network 最新一条，串口取到 serial 最新一条，未登记旧目标回退旧键
+        assert_eq!(lines_per_sec_for(&settings, "10.0.0.10:23"), Some(410.0));
+        assert_eq!(lines_per_sec_for(&settings, "10.0.0.20:23"), Some(410.0));
+        assert_eq!(lines_per_sec_for(&settings, "com4@115200"), Some(720.0));
+        assert_eq!(lines_per_sec_for(&settings, "10.0.0.99:23"), Some(250.0));
+
+        // 即使旧键里不存在新 IP（如仅登记了新 IP），仍可按机器读到
+        settings[SETTINGS_KEY]
+            .as_object_mut()
+            .unwrap()
+            .remove("10.0.0.20:23");
+        assert_eq!(lines_per_sec_for(&settings, "10.0.0.20:23"), Some(410.0));
+
+        let status = link_capacity_status_from_settings(&settings);
+        let targets = status["targets"].as_array().unwrap();
+        let net_item = targets
+            .iter()
+            .find(|t| t["target"] == "10.0.0.20:23")
+            .unwrap();
+        assert_eq!(net_item["lines_per_sec"], 410.0);
+        assert_eq!(net_item["machine"]["id"], m_net.id);
+        assert_eq!(net_item["machine"]["display_name"], "Bench-Dual");
+        let projected = net_item["history"].as_array().unwrap();
+        assert_eq!(projected.len(), MAX_HISTORY);
+        assert_eq!(
+            projected[0],
+            serde_json::json!({"measured_at": 1002, "lines_per_sec": 320.0})
+        );
+        assert_eq!(
+            projected[MAX_HISTORY - 1],
+            serde_json::json!({"measured_at": 1011, "lines_per_sec": 410.0})
+        );
+
+        let serial_item = targets
+            .iter()
+            .find(|t| t["target"] == "COM4@115200")
+            .unwrap();
+        assert_eq!(serial_item["lines_per_sec"], 720.0);
+        assert_eq!(serial_item["history"].as_array().unwrap().len(), 1);
+
+        let legacy_item = targets
+            .iter()
+            .find(|t| t["target"] == "10.0.0.99:23")
+            .unwrap();
+        assert_eq!(legacy_item["lines_per_sec"], 250.0);
+        assert!(legacy_item.get("machine").is_none());
+        assert!(legacy_item.get("history").is_none());
     }
 }

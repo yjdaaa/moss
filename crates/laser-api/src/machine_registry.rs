@@ -1,0 +1,796 @@
+//! 机器名册（融合技术书 r108 / r109，2026-12-13）：按固件身份里的机器名自动认机器。
+//!
+//! - 同一台雕刻机不管 IP 变没变、用 USB 串口还是 Wi-Fi，都归到同一台 `machine_id` 名下；
+//! - 机器名有效（非空且非 FluidNC 出厂默认名）时按 `identity.machine_name`（大小写与首尾空白不敏感）归并，
+//!   否则按地址沿用或新建；
+//! - 存在运行目录 `settings.json` 的 `laser_machines` 键下，最多保留 [`MAX_MACHINES`] 台，
+//!   超出按 `updated_at` 淘汰最旧且不在用的。
+
+use super::*;
+
+pub(crate) const SETTINGS_KEY: &str = "laser_machines";
+pub(crate) const MAX_MACHINES: usize = 16;
+const MAX_ADDRESSES_PER_MACHINE: usize = 16;
+
+/// 登记或查询后返回给路由的机器摘要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MachineSummary {
+    pub id: String,
+    pub display_name: String,
+    pub kind: String,
+}
+
+impl MachineSummary {
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "display_name": self.display_name,
+            "kind": self.kind,
+        })
+    }
+}
+
+/// 判断固件 `$I` 报出的机器名是否有效、可作为跨地址归并依据：
+/// 非空，且不是 FluidNC 出厂默认这类通用名（不区分大小写包含 `default` 或 `test drive`）。
+pub(crate) fn is_valid_machine_name(name: Option<&str>) -> bool {
+    let Some(trimmed) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    !lower.contains("default") && !lower.contains("test drive")
+}
+
+fn normalized_machine_name(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// 按目标描述推断连接方式（`"serial"` / `"network"`）。
+pub(crate) fn infer_target_kind(target: &str) -> &'static str {
+    let trimmed = target.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("serial:") || lower.starts_with("serial://") {
+        return "serial";
+    }
+    if lower.starts_with("network:") || lower.starts_with("tcp://") {
+        return "network";
+    }
+    let canon = laser_device::canonicalize_target_key(trimmed);
+    let stripped_win = canon.strip_prefix(r"\\.\").unwrap_or(&canon);
+    let is_com = stripped_win.len() >= 4
+        && stripped_win
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case("com"))
+        && stripped_win[3..].bytes().all(|b| b.is_ascii_digit());
+    if canon.contains('@') || canon.starts_with('/') || is_com {
+        "serial"
+    } else {
+        "network"
+    }
+}
+
+fn normalized_kind(raw: Option<&str>, target: &str) -> String {
+    match raw.map(str::trim) {
+        Some("serial") => "serial".to_owned(),
+        Some("network") => "network".to_owned(),
+        _ => infer_target_kind(target).to_owned(),
+    }
+}
+
+fn machine_identity_json(identity: &laser_device::DeviceIdentity) -> serde_json::Value {
+    serde_json::json!({
+        "firmware": identity.firmware,
+        "version": identity.version,
+        "machine_name": identity.machine_name.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    })
+}
+
+fn parse_machine_id_seq(id: &str) -> Option<u64> {
+    id.strip_prefix("m-")?.parse::<u64>().ok()
+}
+
+fn allocate_machine_id(
+    root: &mut serde_json::Map<String, serde_json::Value>,
+    machines: &serde_json::Map<String, serde_json::Value>,
+) -> String {
+    let max_existing = machines
+        .keys()
+        .filter_map(|k| parse_machine_id_seq(k))
+        .max()
+        .unwrap_or(0);
+    let mut seq = root
+        .get("next_id")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .max(max_existing.saturating_add(1))
+        .max(1);
+    while machines.contains_key(&format!("m-{seq}")) {
+        seq = seq.saturating_add(1);
+    }
+    root.insert("next_id".into(), serde_json::json!(seq.saturating_add(1)));
+    format!("m-{seq}")
+}
+
+fn find_id_by_valid_name(
+    machines: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Option<String> {
+    let wanted = normalized_machine_name(name);
+    machines
+        .iter()
+        .filter_map(|(id, entry)| {
+            let stored = entry
+                .get("identity")
+                .and_then(|v| v.get("machine_name"))
+                .and_then(|v| v.as_str())?;
+            if is_valid_machine_name(Some(stored)) && normalized_machine_name(stored) == wanted {
+                let updated = entry
+                    .get("updated_at")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                Some((updated, id.clone()))
+            } else {
+                None
+            }
+        })
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)))
+        .map(|(_, id)| id)
+}
+
+fn find_id_and_kind_by_address(
+    machines: &serde_json::Map<String, serde_json::Value>,
+    target: &str,
+) -> Option<(String, String)> {
+    let mut best: Option<(u64, String, String)> = None;
+    for (id, entry) in machines {
+        let Some(addresses) = entry.get("addresses").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for addr in addresses {
+            let Some(addr_target) = addr.get("target").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if laser_device::targets_match_canonical(addr_target, target) {
+                let seen = addr
+                    .get("last_seen_at")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let kind = normalized_kind(addr.get("kind").and_then(|v| v.as_str()), addr_target);
+                let replace = match &best {
+                    None => true,
+                    Some((best_seen, best_id, _)) => {
+                        seen > *best_seen || (seen == *best_seen && id < best_id)
+                    }
+                };
+                if replace {
+                    best = Some((seen, id.clone(), kind));
+                }
+            }
+        }
+    }
+    best.map(|(_, id, kind)| (id, kind))
+}
+
+fn remove_address_from_other_machines(
+    machines: &mut serde_json::Map<String, serde_json::Value>,
+    keep_id: &str,
+    target: &str,
+) {
+    for (id, entry) in machines.iter_mut() {
+        if id == keep_id {
+            continue;
+        }
+        let Some(addresses) = entry.get_mut("addresses").and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        addresses.retain(|addr| {
+            addr.get("target")
+                .and_then(|v| v.as_str())
+                .is_none_or(|t| !laser_device::targets_match_canonical(t, target))
+        });
+    }
+}
+
+fn upsert_machine_address(
+    entry: &mut serde_json::Map<String, serde_json::Value>,
+    target: &str,
+    kind: &str,
+    now: u64,
+) {
+    let mut addresses = entry
+        .get("addresses")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let new_item = serde_json::json!({
+        "target": target,
+        "kind": kind,
+        "last_seen_at": now,
+    });
+    if let Some(existing) = addresses.iter_mut().find(|addr| {
+        addr.get("target")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| laser_device::targets_match_canonical(t, target))
+    }) {
+        *existing = new_item;
+    } else {
+        addresses.push(new_item);
+    }
+    while addresses.len() > MAX_ADDRESSES_PER_MACHINE {
+        let drop_idx = addresses
+            .iter()
+            .enumerate()
+            .filter(|(_, addr)| {
+                addr.get("target")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|t| !laser_device::targets_match_canonical(t, target))
+            })
+            .min_by_key(|(_, addr)| {
+                addr.get("last_seen_at")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0)
+            })
+            .map(|(idx, _)| idx);
+        match drop_idx {
+            Some(idx) => {
+                addresses.remove(idx);
+            }
+            None => break,
+        }
+    }
+    entry.insert("addresses".into(), serde_json::Value::Array(addresses));
+}
+
+fn machine_matches_any_target(entry: &serde_json::Value, targets: &[String]) -> bool {
+    if targets.is_empty() {
+        return false;
+    }
+    let Some(addresses) = entry.get("addresses").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    addresses.iter().any(|addr| {
+        addr.get("target")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| {
+                targets
+                    .iter()
+                    .any(|active| laser_device::targets_match_canonical(t, active))
+            })
+    })
+}
+
+fn evict_overflow_machines(
+    machines: &mut serde_json::Map<String, serde_json::Value>,
+    keep_id: &str,
+    in_use_targets: &[String],
+) {
+    while machines.len() > MAX_MACHINES {
+        let candidate = machines
+            .iter()
+            .filter(|(id, entry)| {
+                id.as_str() != keep_id && !machine_matches_any_target(entry, in_use_targets)
+            })
+            .min_by(|(id_a, a), (id_b, b)| {
+                let ts_a = a.get("updated_at").and_then(|v| v.as_u64()).unwrap_or(0);
+                let ts_b = b.get("updated_at").and_then(|v| v.as_u64()).unwrap_or(0);
+                ts_a.cmp(&ts_b).then_with(|| id_a.cmp(id_b))
+            })
+            .map(|(id, _)| id.clone())
+            .or_else(|| {
+                machines
+                    .iter()
+                    .filter(|(id, _)| id.as_str() != keep_id)
+                    .min_by(|(id_a, a), (id_b, b)| {
+                        let ts_a = a.get("updated_at").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let ts_b = b.get("updated_at").and_then(|v| v.as_u64()).unwrap_or(0);
+                        ts_a.cmp(&ts_b).then_with(|| id_a.cmp(id_b))
+                    })
+                    .map(|(id, _)| id.clone())
+            });
+        match candidate {
+            Some(id) => {
+                machines.remove(&id);
+            }
+            None => break,
+        }
+    }
+}
+
+/// 按地址查找已登记的机器摘要（大小写与端口规范化复用 `targets_match_canonical`）。
+pub(crate) fn find_machine_for_target(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    target_describe: &str,
+) -> Option<MachineSummary> {
+    let machines = settings.get(SETTINGS_KEY)?.get("machines")?.as_object()?;
+    let (id, kind) = find_id_and_kind_by_address(machines, target_describe)?;
+    let display_name = machines
+        .get(&id)?
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(target_describe)
+        .to_owned();
+    Some(MachineSummary {
+        id,
+        display_name,
+        kind,
+    })
+}
+
+/// 握手读到身份后把该地址登记或归并到机器名册（就地修改 `settings` 映射）。
+pub(crate) fn register_machine(
+    settings: &mut serde_json::Map<String, serde_json::Value>,
+    target: &str,
+    kind: &str,
+    identity: &laser_device::DeviceIdentity,
+    now: u64,
+    in_use_targets: &[String],
+) -> MachineSummary {
+    let mut root = settings
+        .get(SETTINGS_KEY)
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mut machines = root
+        .get("machines")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let kind_norm = normalized_kind(Some(kind), target);
+    let valid_name = identity
+        .machine_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| is_valid_machine_name(Some(name)));
+
+    let (machine_id, display_name) = if let Some(name) = valid_name {
+        let id = match find_id_by_valid_name(&machines, name) {
+            Some(existing_id) => existing_id,
+            None => {
+                let new_id = allocate_machine_id(&mut root, &machines);
+                machines.insert(
+                    new_id.clone(),
+                    serde_json::json!({
+                        "display_name": name,
+                        "identity": machine_identity_json(identity),
+                        "addresses": [],
+                        "created_at": now,
+                        "updated_at": now,
+                    }),
+                );
+                new_id
+            }
+        };
+        remove_address_from_other_machines(&mut machines, &id, target);
+        let mut display = name.to_owned();
+        if let Some(entry) = machines.get_mut(&id).and_then(|v| v.as_object_mut()) {
+            display = entry
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(name)
+                .to_owned();
+            entry.insert("display_name".into(), serde_json::json!(display));
+            entry.insert("identity".into(), machine_identity_json(identity));
+            upsert_machine_address(entry, target, &kind_norm, now);
+            entry.insert("updated_at".into(), serde_json::json!(now));
+        }
+        (id, display)
+    } else {
+        let existing_id = find_id_and_kind_by_address(&machines, target).map(|(id, _)| id);
+        let id = match existing_id {
+            Some(id) => id,
+            None => {
+                let new_id = allocate_machine_id(&mut root, &machines);
+                machines.insert(
+                    new_id.clone(),
+                    serde_json::json!({
+                        "display_name": target,
+                        "identity": machine_identity_json(identity),
+                        "addresses": [],
+                        "created_at": now,
+                        "updated_at": now,
+                    }),
+                );
+                new_id
+            }
+        };
+        let mut display = target.to_owned();
+        if let Some(entry) = machines.get_mut(&id).and_then(|v| v.as_object_mut()) {
+            display = entry
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(target)
+                .to_owned();
+            let mut next_identity = machine_identity_json(identity);
+            // 原机器已有有效机器名、本次同固件但偶发未报 Machine 行时，保留原机器名避免丢失归并键
+            if identity.machine_name.is_none()
+                && let Some(prev_id) = entry.get("identity")
+                && let Some(prev_name) = prev_id.get("machine_name").and_then(|v| v.as_str())
+                && is_valid_machine_name(Some(prev_name))
+                && prev_id.get("firmware").and_then(|v| v.as_str()) == identity.firmware.as_deref()
+                && let Some(obj) = next_identity.as_object_mut()
+            {
+                obj.insert("machine_name".into(), serde_json::json!(prev_name));
+            }
+            entry.insert("identity".into(), next_identity);
+            upsert_machine_address(entry, target, &kind_norm, now);
+            entry.insert("updated_at".into(), serde_json::json!(now));
+        }
+        (id, display)
+    };
+
+    evict_overflow_machines(&mut machines, &machine_id, in_use_targets);
+    root.insert("machines".into(), serde_json::Value::Object(machines));
+    settings.insert(SETTINGS_KEY.into(), serde_json::Value::Object(root));
+
+    MachineSummary {
+        id: machine_id,
+        display_name,
+        kind: kind_norm,
+    }
+}
+
+/// 列出名册中全部机器（按 `updated_at` 降序），供 `GET /api/machines` 返回。
+pub(crate) fn list_machines_json(
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    let mut items: Vec<(u64, String, serde_json::Value)> = settings
+        .get(SETTINGS_KEY)
+        .and_then(|v| v.get("machines"))
+        .and_then(|v| v.as_object())
+        .map(|machines| {
+            machines
+                .iter()
+                .map(|(id, entry)| {
+                    let updated = entry
+                        .get("updated_at")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let mut obj = serde_json::Map::new();
+                    obj.insert("id".into(), serde_json::json!(id));
+                    obj.insert(
+                        "display_name".into(),
+                        entry
+                            .get("display_name")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!("")),
+                    );
+                    obj.insert(
+                        "identity".into(),
+                        entry
+                            .get("identity")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                    );
+                    obj.insert(
+                        "addresses".into(),
+                        entry
+                            .get("addresses")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!([])),
+                    );
+                    if let Some(lc) = entry.get("link_capacity") {
+                        obj.insert("link_capacity".into(), lc.clone());
+                    }
+                    if let Some(tc) = entry.get("time_calibration") {
+                        obj.insert("time_calibration".into(), tc.clone());
+                    }
+                    obj.insert(
+                        "created_at".into(),
+                        entry
+                            .get("created_at")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!(0)),
+                    );
+                    obj.insert(
+                        "updated_at".into(),
+                        entry
+                            .get("updated_at")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!(0)),
+                    );
+                    (updated, id.clone(), serde_json::Value::Object(obj))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let list: Vec<serde_json::Value> = items.into_iter().map(|(_, _, v)| v).collect();
+    serde_json::json!({ "machines": list })
+}
+
+impl ApiService {
+    /// 收集当前正在使用（已连接、记住的连接、运行中或待确认停止任务）的目标描述，供名册淘汰时避让。
+    fn active_machine_targets(&self) -> Vec<String> {
+        let mut targets = Vec::new();
+        if let Some(spec) = self.connected_target_snapshot().and_then(|s| s.spec) {
+            targets.push(spec.describe());
+        }
+        if let Some(fields) = self
+            .verified_connection()
+            .and_then(|v| v.get("fields").and_then(|f| f.as_object()).cloned())
+            && let Ok(spec) = self.connection_spec_from_request(&fields)
+        {
+            targets.push(spec.describe());
+        }
+        if let Ok(jobs) = self.active_jobs.lock() {
+            for job in jobs.values() {
+                targets.push(job.target.clone());
+            }
+        }
+        if let Ok(uncertain) = self.uncertain_jobs.lock() {
+            for job in uncertain.values() {
+                targets.push(job.target.clone());
+            }
+        }
+        targets
+    }
+
+    /// 按连接描述查询已登记的机器编号与连接方式（`machine_id`, `"serial"|"network"`）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn machine_for_target(&self, target_describe: &str) -> Option<(String, String)> {
+        let summary = self.machine_summary_for_target(target_describe)?;
+        Some((summary.id, summary.kind))
+    }
+
+    /// 按连接描述只读查询已登记的机器摘要。
+    pub(crate) fn machine_summary_for_target(
+        &self,
+        target_describe: &str,
+    ) -> Option<MachineSummary> {
+        self.runtime_path.as_ref()?;
+        let settings = read_runtime_settings(self.runtime_path.as_deref());
+        find_machine_for_target(&settings, target_describe)
+    }
+
+    /// 握手成功且读到身份后登记进机器名册，返回登记后的机器摘要（无运行目录或写盘失败时返回 `None`）。
+    pub(crate) fn register_machine_on_handshake(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+        identity: &laser_device::DeviceIdentity,
+    ) -> Option<MachineSummary> {
+        if identity.is_empty() || self.runtime_path.is_none() {
+            return None;
+        }
+        let target = spec.describe();
+        let kind = spec.mode();
+        let now = unix_seconds();
+        let in_use = self.active_machine_targets();
+        let mut registered = None;
+        if update_runtime_settings(self.runtime_path.as_deref(), |settings| {
+            registered = Some(register_machine(
+                settings, &target, kind, identity, now, &in_use,
+            ));
+        })
+        .is_ok()
+        {
+            self.invalidate_runtime_settings_cache();
+            registered
+        } else {
+            None
+        }
+    }
+
+    /// `GET /api/machines`：列出已登记的雕刻机名册（只读）。
+    pub(crate) fn machines_status(&self) -> serde_json::Value {
+        let settings = read_runtime_settings(self.runtime_path.as_deref());
+        list_machines_json(&settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id_with_name(name: Option<&str>) -> laser_device::DeviceIdentity {
+        laser_device::DeviceIdentity {
+            firmware: Some("FluidNC".into()),
+            version: Some("v4.1.1".into()),
+            machine_name: name.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn machine_name_validity_rejects_empty_and_default_names() {
+        assert!(!is_valid_machine_name(None));
+        assert!(!is_valid_machine_name(Some("")));
+        assert!(!is_valid_machine_name(Some("   ")));
+        assert!(!is_valid_machine_name(Some("Default")));
+        assert!(!is_valid_machine_name(Some("FluidNC Default Machine")));
+        assert!(!is_valid_machine_name(Some("Test Drive")));
+        assert!(!is_valid_machine_name(Some("ESP32 test drive - No Motors")));
+        assert!(is_valid_machine_name(Some("Workshop-3020")));
+        assert!(is_valid_machine_name(Some("  Laser-A1  ")));
+        assert!(is_valid_machine_name(Some("雕刻机一号")));
+    }
+
+    #[test]
+    fn same_machine_name_merges_across_ip_and_serial_and_moves_reassigned_address() {
+        let mut settings = serde_json::Map::new();
+        // 1. 同一台机器用旧 IP、大小写不同机器名的新 IP、以及 USB 串口连上来，归到同一 machine_id
+        let m1 = register_machine(
+            &mut settings,
+            "10.0.0.10:23",
+            "network",
+            &id_with_name(Some("Bench-Alpha")),
+            100,
+            &[],
+        );
+        let m1_new_ip = register_machine(
+            &mut settings,
+            "10.0.0.20:23",
+            "network",
+            &id_with_name(Some("  bench-alpha  ")),
+            200,
+            &[],
+        );
+        let m1_serial = register_machine(
+            &mut settings,
+            "COM4@115200",
+            "serial",
+            &id_with_name(Some("Bench-Alpha")),
+            300,
+            &[],
+        );
+        assert_eq!(m1.id, m1_new_ip.id);
+        assert_eq!(m1.id, m1_serial.id);
+        assert_eq!(m1_serial.kind, "serial");
+        assert_eq!(
+            find_machine_for_target(&settings, "10.0.0.10:23")
+                .unwrap()
+                .id,
+            m1.id
+        );
+        assert_eq!(
+            find_machine_for_target(&settings, "10.0.0.20:23")
+                .unwrap()
+                .id,
+            m1.id
+        );
+        assert_eq!(
+            find_machine_for_target(&settings, "com4@115200")
+                .unwrap()
+                .id,
+            m1.id
+        );
+        assert_eq!(
+            find_machine_for_target(&settings, "com4@115200")
+                .unwrap()
+                .kind,
+            "serial"
+        );
+
+        // 2. 旧 IP 被另一台机器 B 接管：地址从 A 移到 B，A 仍保留新 IP 与串口
+        let m2 = register_machine(
+            &mut settings,
+            "10.0.0.10:23",
+            "network",
+            &id_with_name(Some("Bench-Beta")),
+            400,
+            &[],
+        );
+        assert_ne!(m2.id, m1.id);
+        assert_eq!(
+            find_machine_for_target(&settings, "10.0.0.10:23")
+                .unwrap()
+                .id,
+            m2.id
+        );
+        assert_eq!(
+            find_machine_for_target(&settings, "10.0.0.20:23")
+                .unwrap()
+                .id,
+            m1.id
+        );
+        let m1_addrs = settings[SETTINGS_KEY]["machines"][&m1.id]["addresses"]
+            .as_array()
+            .unwrap();
+        assert_eq!(m1_addrs.len(), 2, "{m1_addrs:?}");
+        assert!(
+            !m1_addrs
+                .iter()
+                .any(|a| a["target"].as_str() == Some("10.0.0.10:23")),
+            "被移走的地址不得残留在旧机器名下"
+        );
+
+        // 3. 把 B 的另一个地址（或 B 再次接管 A 的新 IP）并入已有机器 B
+        let m2_moved = register_machine(
+            &mut settings,
+            "10.0.0.20:23",
+            "network",
+            &id_with_name(Some("Bench-Beta")),
+            500,
+            &[],
+        );
+        assert_eq!(m2_moved.id, m2.id);
+        assert_eq!(
+            find_machine_for_target(&settings, "10.0.0.20:23")
+                .unwrap()
+                .id,
+            m2.id
+        );
+    }
+
+    #[test]
+    fn unnamed_or_default_named_machines_match_by_address() {
+        let mut settings = serde_json::Map::new();
+        let a = register_machine(
+            &mut settings,
+            "10.0.0.30:23",
+            "network",
+            &id_with_name(Some("FluidNC Default")),
+            100,
+            &[],
+        );
+        assert_eq!(a.display_name, "10.0.0.30:23");
+        // 同地址再次连接（无 machine_name）沿用同一台
+        let a_again = register_machine(
+            &mut settings,
+            "10.0.0.30:23",
+            "network",
+            &id_with_name(None),
+            200,
+            &[],
+        );
+        assert_eq!(a_again.id, a.id);
+        assert_eq!(a_again.display_name, "10.0.0.30:23");
+
+        // 另一地址的无名机器不合并，新建独立条目
+        let b = register_machine(
+            &mut settings,
+            "10.0.0.31:23",
+            "network",
+            &id_with_name(Some("Test Drive")),
+            300,
+            &[],
+        );
+        assert_ne!(b.id, a.id);
+        assert_eq!(b.display_name, "10.0.0.31:23");
+    }
+
+    #[test]
+    fn eviction_caps_at_max_machines_and_skips_in_use_targets() {
+        let mut settings = serde_json::Map::new();
+        let pinned_target = "10.0.1.0:23".to_owned();
+        let first = register_machine(
+            &mut settings,
+            &pinned_target,
+            "network",
+            &id_with_name(Some("Pinned-0")),
+            10,
+            &[],
+        );
+        let second = register_machine(
+            &mut settings,
+            "10.0.1.1:23",
+            "network",
+            &id_with_name(Some("Oldest-Unused-1")),
+            20,
+            &[],
+        );
+        for i in 2..=MAX_MACHINES {
+            register_machine(
+                &mut settings,
+                &format!("10.0.1.{i}:23"),
+                "network",
+                &id_with_name(Some(&format!("Unit-{i}"))),
+                100 + i as u64,
+                std::slice::from_ref(&pinned_target),
+            );
+        }
+        let machines = settings[SETTINGS_KEY]["machines"].as_object().unwrap();
+        assert_eq!(machines.len(), MAX_MACHINES);
+        assert!(
+            machines.contains_key(&first.id),
+            "最旧但在用的机器不得被淘汰"
+        );
+        assert!(
+            !machines.contains_key(&second.id),
+            "应淘汰最旧且不在用的机器"
+        );
+    }
+}

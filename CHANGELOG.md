@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 按固件机器名认机器：同一台换 IP 或换 USB / Wi-Fi 后通信速度与工时校准照常接上（2026-12-13）
+
+- **现象**：通信速度与工时校准按连接地址保存，路由器换了 IP、或同一台改用 USB 连接，就被当成新机器，之前测的数据接不上；通信速度只留最近一次，看不出变化。
+- **根因与修复**：新增机器名册 `laser_machines`（`machine_registry.rs`）：工作台完整握手读到身份时按 FluidNC 机器名归并地址，名字无效时按地址；通信速度按“机器 + 连接方式”各留最近 10 次，工时校准同样跟着机器走，旧的按地址记录照写照读并作回退；新增只读 `GET /api/machines`，连接检查与 `/api/device/link-check` 返回 `machine` 与 `history`；AI 中心体检卡显示机器名与最近几次结果（融合技术书 r110）。
+- **验证**：新增名册归并（换 IP、换串口、地址易主、无名按地址、淘汰）、通信速度历史与回退、换 IP 后预览仍取到上限、工时校准跟随机器与重置等测试；浏览器截图确认机器名与历史显示；`node scripts/verify.mjs --finish` 全部通过（2080 项 Rust 测试、676 项前端单测、浏览器测试、回环 E2E 与本机快更）。实现由 agy（Gemini 4 Neon XHigh）完成、Claude 审查。未实机验证。
+- **关联**：`crates/laser-api/src/{machine_registry,link_capacity,time_calibration,connection}.rs`、`crates/laser-api/src/routes/{device,system}.rs`、`frontend/src/{linkCheck,deviceConnection}.js`、`frontend/src/components/ai/MachineCheckupCard.jsx`、`docs/developer/{api-contracts,frontend-behavior}.md`。
+
 ### 材料实验室新增综合测试卡：功率×速度格子、抖动灰阶条与四角定位标记一次烧出（2026-12-13）
 
 - **现象**：按机器定制参数要分别烧矩阵、再凭感觉调中间调，且没有给拍照读卡用的定位与位置数据。

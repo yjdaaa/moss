@@ -985,6 +985,13 @@ export async function probeControllerConnection(postJsonFn, form, now) {
       const deferredHandshake = Boolean(result.deferred_handshake);
       const liveStatus = normalizeLiveMachineStatus(result.live_status);
       const errorCode = typeof result.error_code === "string" ? result.error_code : "";
+      const machine = result.machine && typeof result.machine === "object" && typeof result.machine.id === "string"
+        ? {
+            id: result.machine.id,
+            display_name: String(result.machine.display_name || ""),
+            kind: String(result.machine.kind || mode),
+          }
+        : null;
       const baseConnectText = connected
         ? deferredHandshake
           ? `已接入：${summary}`
@@ -1007,6 +1014,7 @@ export async function probeControllerConnection(postJsonFn, form, now) {
           capabilities: result.capabilities || null,
           airAssist,
           identity,
+          machine,
           softLimitsEnabled,
           homingEnabled,
           deferredHandshake,

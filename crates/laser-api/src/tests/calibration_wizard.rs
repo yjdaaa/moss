@@ -655,3 +655,128 @@ fn time_calibration_is_persisted_per_machine_and_applied_to_new_previews() {
     );
     assert_eq!(code, 400);
 }
+
+#[test]
+fn time_calibration_follows_registered_machine_across_ip_change_and_resets_cleanly() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = wizard_service(&temp);
+    let runtime = temp.path().join("runtime");
+
+    let raw = post_json(
+        &service,
+        "/api/text-task/generate",
+        &text_body(serde_json::json!({})),
+    );
+    let raw_seconds = raw["result"]["artifacts"]["time_estimate"]["estimated_seconds"]
+        .as_f64()
+        .unwrap();
+
+    // 同一台机器先后用两个网络 IP 与一个串口登记进名册
+    let identity = laser_device::DeviceIdentity {
+        firmware: Some("FluidNC".into()),
+        version: Some("v4.1.1".into()),
+        machine_name: Some("Bench-Cal-Route".into()),
+    };
+    let old_net = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.0.10".into(),
+        port: 23,
+    };
+    let new_net = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.0.20".into(),
+        port: 23,
+    };
+    let usb = laser_device::ConnectionSpec::Serial {
+        port: "COM6".into(),
+        baud_rate: 115_200,
+    };
+    let m1 = service
+        .register_machine_on_handshake(&old_net, &identity)
+        .unwrap();
+    let m2 = service
+        .register_machine_on_handshake(&new_net, &identity)
+        .unwrap();
+    let m3 = service
+        .register_machine_on_handshake(&usb, &identity)
+        .unwrap();
+    assert_eq!(m1.id, m2.id);
+    assert_eq!(m1.id, m3.id);
+
+    // 在旧 IP 完成 2 次作业
+    for actual in [300.0, 260.0] {
+        let note = record_job_timing(
+            Some(&runtime),
+            "10.0.0.10:23",
+            &JobTiming {
+                status: "completed",
+                resumed: false,
+                sd_offline: false,
+                actual_seconds: actual,
+                estimated_seconds: Some(200.0),
+            },
+        );
+        assert_eq!(note["recorded"], true, "{note}");
+    }
+
+    // 预览针对新 IP（从未在旧键上记过样本）时，按同一台机器 network 套用 1.4 系数
+    let new_ip_preview = post_json(
+        &service,
+        "/api/text-task/generate",
+        &text_body(serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "10.0.0.20",
+            "network_telnet_port": 23
+        })),
+    );
+    let est = &new_ip_preview["result"]["artifacts"]["time_estimate"];
+    assert_eq!(est["raw_estimated_seconds"], raw_seconds, "{est}");
+    assert_eq!(est["calibration"]["factor"], 1.4, "{est}");
+    assert_eq!(est["calibration"]["samples"], 2, "{est}");
+
+    // 预览针对同一台机器的串口（serial 尚无样本）时不套用 network 校准
+    let serial_preview = post_json(
+        &service,
+        "/api/text-task/generate",
+        &text_body(serde_json::json!({
+            "connection_mode": "serial",
+            "port": "COM6",
+            "baudrate": 115200
+        })),
+    );
+    assert!(
+        serial_preview["result"]["artifacts"]["time_estimate"]
+            .get("calibration")
+            .is_none(),
+        "{serial_preview}"
+    );
+
+    // GET /api/time-calibration 保留旧字段并多带 machine
+    let status = get(&service, "/api/time-calibration");
+    let first = &status["result"]["targets"][0];
+    assert_eq!(first["target"], "10.0.0.10:23");
+    assert_eq!(first["factor"], 1.4);
+    assert_eq!(first["machine"]["id"], m1.id);
+    assert_eq!(first["machine"]["display_name"], "Bench-Cal-Route");
+
+    // 按新 IP 重置也能清掉该机器 network 校准
+    let (code, _) = post_status(
+        &service,
+        "/api/time-calibration",
+        &serde_json::json!({"action": "reset", "target": "10.0.0.20:23"}),
+    );
+    assert_eq!(code, 200);
+    let after_reset = post_json(
+        &service,
+        "/api/text-task/generate",
+        &text_body(serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "10.0.0.20",
+            "network_telnet_port": 23
+        })),
+    );
+    assert!(
+        after_reset["result"]["artifacts"]["time_estimate"]
+            .get("calibration")
+            .is_none(),
+        "{after_reset}"
+    );
+}
