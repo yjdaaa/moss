@@ -1,0 +1,178 @@
+import React, { useEffect, useRef, useState } from "react";
+import { emitDeviceLog } from "../deviceConnection.js";
+import { voiceApi } from "../voiceApi.js";
+import { requestVoiceGoto } from "../voiceFocus.js";
+import {
+  VOICE_GOTO_EVENT,
+  VoiceDirtyProvider,
+  VoiceGroup,
+  setVoiceGroupOpen,
+  useVoiceSurfaceVisible,
+} from "../components/VoiceLayout.jsx";
+import { AiBenchAssistantCard, useBuiltinStatus } from "../components/VoiceBuiltinCard.jsx";
+import { MachineCheckupCard } from "../components/ai/MachineCheckupCard.jsx";
+
+const NOOP_DIRTY_REPORT = () => {};
+
+/** 桌面端且为内置语音链路时才挂载并轮询内置语音状态，随页面与分组可见性启停。 */
+function BuiltinAiTestingPanel({
+  connectionStatus,
+  dryRunStatus,
+  onDryRunChange,
+  onOpenConnection,
+}) {
+  const surfaceVisible = useVoiceSurfaceVisible();
+  const builtin = useBuiltinStatus({ pollEnabled: surfaceVisible });
+  const hasBenchWindow = Boolean(
+    Array.isArray(builtin.status?.sessions)
+    && builtin.status.sessions.some((s) => s?.bench_window?.active === true),
+  );
+
+  useEffect(() => {
+    if (hasBenchWindow) {
+      setVoiceGroupOpen("ai-testing", true, { persist: false });
+    }
+  }, [hasBenchWindow]);
+
+  return (
+    <AiBenchAssistantCard
+      mode="builtin"
+      builtin={builtin}
+      active={surfaceVisible}
+      connectionStatus={connectionStatus}
+      dryRunStatus={dryRunStatus}
+      onDryRunChange={onDryRunChange}
+      onOpenConnection={onOpenConnection}
+    />
+  );
+}
+
+/**
+ * AI 中心（/ai）：所有环境都显示，集中放 AI 调机与测试相关功能（激光与语音都在这里）。
+ * - 「AI 调机」：机器体检 · 通信速度；
+ * - 「AI 测试与验收」：原语音中心「AI 联调与测试」（桌面内置语音显示语音与激光两块；非桌面或官方链路仅显示激光雕刻机测试）。
+ */
+export function AiCenterPage({
+  onNavigate = null,
+  voiceEnabled = false,
+  voiceMode = null,
+  connectionStatus = null,
+  hasActiveJob = false,
+  dryRunStatus = null,
+  onDryRunChange = null,
+  onOpenConnection = null,
+  onLog = emitDeviceLog,
+}) {
+  const [resolvedVoiceMode, setResolvedVoiceMode] = useState(() => (voiceEnabled ? voiceMode : null));
+  const forwardingGotoRef = useRef(false);
+
+  useEffect(() => {
+    if (!voiceEnabled) {
+      setResolvedVoiceMode(null);
+      return;
+    }
+    if (voiceMode) setResolvedVoiceMode(voiceMode);
+  }, [voiceEnabled, voiceMode]);
+
+  useEffect(() => {
+    if (!voiceEnabled) return undefined;
+    let alive = true;
+    voiceApi
+      .status()
+      .then((res) => {
+        if (alive && res?.mode) setResolvedVoiceMode(res.mode);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [voiceEnabled]);
+
+  useEffect(() => {
+    if (dryRunStatus?.enabled) {
+      setVoiceGroupOpen("ai-testing", true, { persist: false });
+    }
+  }, [dryRunStatus?.enabled]);
+
+  // 卡片里的“去连接 / 去标记”按钮仍调用 gotoVoiceGroup，在这里转发到语音中心对应位置
+  useEffect(() => {
+    if (!voiceEnabled || typeof onNavigate !== "function") return undefined;
+    const onVoiceGoto = (event) => {
+      if (forwardingGotoRef.current) return;
+      const detail = event?.detail;
+      if (!detail || typeof detail.tab !== "string") return;
+      forwardingGotoRef.current = true;
+      try {
+        requestVoiceGoto({
+          tab: detail.tab,
+          group: detail.group || "",
+          target: detail.target || "",
+        });
+        onNavigate("/voice");
+      } finally {
+        forwardingGotoRef.current = false;
+      }
+    };
+    window.addEventListener(VOICE_GOTO_EVENT, onVoiceGoto);
+    return () => window.removeEventListener(VOICE_GOTO_EVENT, onVoiceGoto);
+  }, [voiceEnabled, onNavigate]);
+
+  const isDesktopBuiltin = Boolean(voiceEnabled && resolvedVoiceMode === "builtin");
+  const testingSummary = isDesktopBuiltin
+    ? "小智语音联调与激光雕刻机测试"
+    : "激光雕刻机测试（空跑开关与测试提示词）";
+
+  return (
+    <VoiceDirtyProvider report={NOOP_DIRTY_REPORT}>
+      <div className="ob-page ai-center-page" id="ai-center-page">
+        <section className="ob-card ai-center-shell">
+          <p className="ai-center-lead" id="ai-center-lead">
+            AI 中心集中放 AI 调机与测试相关功能，激光与语音都在这里。
+          </p>
+          <div className="voice-stack">
+            <VoiceGroup
+              id="ai-tuning"
+              title="AI 调机"
+              summary="机器体检 · 通信速度"
+              defaultOpen
+            >
+              <MachineCheckupCard
+                connectionStatus={connectionStatus}
+                hasActiveJob={hasActiveJob}
+                onOpenConnection={onOpenConnection}
+                onLog={onLog}
+              />
+            </VoiceGroup>
+            <VoiceGroup
+              id="ai-testing"
+              title="AI 测试与验收"
+              summary={testingSummary}
+              defaultOpen
+            >
+              {isDesktopBuiltin ? (
+                <BuiltinAiTestingPanel
+                  connectionStatus={connectionStatus}
+                  dryRunStatus={dryRunStatus}
+                  onDryRunChange={onDryRunChange}
+                  onOpenConnection={onOpenConnection}
+                />
+              ) : (
+                <AiBenchAssistantCard
+                  mode="official"
+                  builtin={null}
+                  active
+                  connectionStatus={connectionStatus}
+                  dryRunStatus={dryRunStatus}
+                  onDryRunChange={onDryRunChange}
+                  onOpenConnection={onOpenConnection}
+                />
+              )}
+            </VoiceGroup>
+          </div>
+        </section>
+      </div>
+    </VoiceDirtyProvider>
+  );
+}
+
+export default AiCenterPage;

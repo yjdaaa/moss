@@ -1090,13 +1090,35 @@ try {
       if (typeof body.laser_dry_run_enabled === "boolean") dryRunState.enabled = body.laser_dry_run_enabled;
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result: { ...dryRunPayload(), message: "已保存" } }) });
     }
+    if (target.hostname === "127.0.0.1" && target.port === "9666" && target.pathname === "/api/device/link-check") {
+      if (route.request().method() === "POST") {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            success: true,
+            result: {
+              target: "192.0.2.88:23",
+              lines_per_sec: 800,
+              measured_lines_per_sec: 800,
+              photo_feed_hint_mm_per_min: 4000,
+            },
+          }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ success: true, result: { targets: [] } }),
+      });
+    }
     if (target.hostname === "127.0.0.1" && target.port === "9666") {
       return route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
           success: true,
-          result: { mcp: {}, approvals: [], can_edit_operator_settings: true, ...dryRunPayload() },
+          result: { mcp: {}, voice: { mode: state.mode }, approvals: [], can_edit_operator_settings: true, ...dryRunPayload() },
         }),
       });
     }
@@ -1158,12 +1180,17 @@ try {
     "LD：偏好设置中不再出现激光测试卡片与空跑开关",
   );
   await page.locator(".settings-modal .mat-modal-close").click();
-  // LD：非 builtin（官方小智）模式下，记录与诊断最上方仍显示 AI 联调与测试分组，但只渲染激光雕刻机测试子块且开启空跑须二次确认并点亮顶栏标记
+  // LD / AI 中心：语音中心记录与诊断原位置显示已搬迁提示，点按钮跳到左侧「AI 中心」；官方链路下仅渲染激光雕刻机测试子块，开启空跑须二次确认并点亮顶栏标记
   await tab("记录与诊断").click();
-  const officialRecordsGroupIds = await page
-    .locator("#voice-panel-records .voice-group")
-    .evaluateAll((els) => els.map((el) => el.id));
-  assert.equal(officialRecordsGroupIds[0], "voice-group-ai-bench-hub", "LD：非 builtin 模式下 AI 联调与测试仍在记录与诊断最上方");
+  assert.ok(await page.locator("#voice-panel-records #voice-ai-bench-moved").isVisible(), "记录与诊断显示已移到 AI 中心的提示");
+  assert.match(await page.locator("#voice-ai-bench-moved").innerText(), /AI 联调与测试已移到左侧「AI 中心」/);
+  assert.equal(await page.locator("#voice-panel-records #voice-group-ai-bench-hub").count(), 0, "语音中心记录与诊断不再直接挂载 AI 联调与测试");
+  await page.locator("#voice-ai-bench-moved-open").click();
+  await page.locator("#ai-center-page").waitFor();
+  assert.ok(await page.locator("#voice-group-ai-tuning").isVisible(), "AI 中心显示 AI 调机分组");
+  assert.ok(await page.locator("#voice-group-ai-testing").isVisible(), "AI 中心显示 AI 测试与验收分组");
+  assert.ok(await page.locator("#ai-link-check-connect").isVisible(), "未连接激光机时机器体检卡片显示连接设备入口");
+  await page.locator("#voice-group-ai-bench-hub").waitFor();
   assert.match(await page.locator("#voice-group-ai-bench-hub > .voice-group-h").innerText(), /激光雕刻机测试 ·/, "LD：非 builtin 模式摘要调整为激光状态");
   assert.equal(
     await page.locator("#voice-group-ai-bench-hub > .voice-group-h").getAttribute("aria-expanded"),
@@ -1192,8 +1219,11 @@ try {
   await connModal.locator("#conn-network-host").fill("192.0.2.88");
   await connModal.locator("#conn-probe-btn").click();
   await connModal.locator("#conn-probe-status").filter({ hasText: /Idle/ }).waitFor();
+  assert.ok(await connModal.locator("#conn-link-check-goto").isVisible(), "设备连接面板已连接时只保留「去 AI 中心体检」入口");
+  assert.equal(await connModal.locator("#conn-link-check-btn").count(), 0, "设备连接面板不再直接提供测通信速度按钮");
   await page.keyboard.press("Escape");
   await connModal.waitFor({ state: "detached" });
+  assert.ok(await page.locator("#ai-link-check-btn").isVisible(), "连接后 AI 中心机器体检卡片显示测通信速度按钮");
   assert.equal(await officialDryRunToggle.isDisabled(), false, "r79：激光机握手连通后空跑开关解锁");
   await officialDryRunToggle.click();
   await confirmDialog("开启空跑");
@@ -1209,6 +1239,8 @@ try {
   await page.waitForFunction(() => document.querySelector("#voice-laser-dry-run-toggle")?.checked === false);
   await page.locator("#nav-dry-run-badge").waitFor({ state: "detached" });
   await page.locator("#voice-group-ai-bench-hub > .voice-group-h").click();
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "语音中心" }).click();
+  await page.locator("#voice-mode-card").waitFor();
   await tab("服务").click();
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-mode"), "official", "语音状态条默认跟随官方链路");
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "false", "非对话时默认收成单行状态条");
@@ -2323,24 +2355,30 @@ try {
   await page.locator("#voice-group-device-firmware #voice-firmware-card").waitFor();
   assert.ok(calls.some((call) => call.command === "voice_firmware_status"), "展开后在主窗口直接读取固件状态");
   await tab("记录与诊断").click();
-  // 记录与诊断：内置链路最上方默认展开高频“对话记录与排障”，AI 联调与测试紧随其后（无测试锁定时默认折叠）
+  // 记录与诊断：内置链路最上方默认展开高频“对话记录与排障”，AI 联调与测试已移到左侧「AI 中心」并在原位置显示搬迁提示
   const recordsGroupIds = await page
     .locator("#voice-panel-records .voice-group")
     .evaluateAll((els) => els.map((el) => el.id));
   assert.equal(recordsGroupIds[0], "voice-group-live-debug-traces", "内置链路下对话记录与排障须排在记录与诊断最上方");
-  assert.equal(recordsGroupIds[1], "voice-group-ai-bench-hub", "AI 联调与测试排在第二位");
+  assert.equal(recordsGroupIds.includes("voice-group-ai-bench-hub"), false, "AI 联调与测试已移到左侧 AI 中心");
   assert.equal(recordsGroupIds.includes("voice-group-asr-corpus"), false, "VD6：识别语料不再在记录与诊断单独列一组");
+  assert.ok(await page.locator("#voice-panel-records #voice-ai-bench-moved").isVisible(), "内置链路下记录与诊断原位置显示已移到 AI 中心的提示");
   assert.equal(
     await page.locator("#voice-group-live-debug-traces > .voice-group-h").getAttribute("aria-expanded"),
     "true",
     "对话记录与排障默认展开",
   );
+  // 跳到左侧「AI 中心」检查内置链路下的 AI 联调与测试分组（无活跃测试锁定时默认收起）
+  await page.locator("#voice-ai-bench-moved-open").click();
+  await page.locator("#ai-center-page").waitFor();
+  await page.locator("#voice-group-ai-bench-hub > .voice-group-h").filter({ hasText: /小智语音联调/ }).waitFor();
   assert.equal(
     await page.locator("#voice-group-ai-bench-hub > .voice-group-h").getAttribute("aria-expanded"),
     "false",
     "无活跃联调窗口或空跑时 AI 联调与测试默认收起",
   );
   await openGroup("ai-bench-hub");
+  await page.locator("#voice-ai-bench-checklist").waitFor();
   // UI 布局与防穿模回归断言：3 列状态卡零溢出/零重叠、提示不单行截断、可选录音折叠栏带卡片边框与内边距
   const benchLayout = await page.evaluate(() => {
     const hub = document.getElementById("voice-group-ai-bench-hub");
@@ -2481,6 +2519,10 @@ try {
   }
   await debugSwitch.click();
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === false);
+  // 返回语音中心「记录与诊断」继续检查审批记录、事件记录与对话记录
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "语音中心" }).click();
+  await page.locator("#voice-mode-card").waitFor();
+  await tab("记录与诊断").click();
   // 8a. n68：服务事件带级别 / 分类 / 怎么办 / 技术细节，可只看错误和警告，覆盖计数明确提示，可导出诊断包
   await openGroup("approvals");
   await page.locator("#voice-approvals-card").getByText("原因：控制器忙，未开始加工（错误码 controller_busy）").waitFor();
@@ -2543,11 +2585,11 @@ try {
   await page.locator('#voice-live-debug .voice-issue-editor input[aria-label="应调用的工具名"]').fill("laser_workflow_tool");
   await page.locator('#voice-live-debug button[data-action="save-issue"]').click();
   await page.locator("#voice-live-debug").getByText(/问题：回答或动作不对 · 已入回归集/).waitFor();
-  assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
+  assert.equal(state.builtin.regression.total_cases, 1, "标记后自动收入本机回归集");
   await page.locator('#voice-live-debug button[data-action="unmark-issue"]').first().click();
   await page.locator(".app-dialog").getByRole("button", { name: "保留在回归集" }).click();
   await page.locator("#voice-live-debug").getByText(/回归集用例已保留/).waitFor();
-  assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
+  assert.equal(state.builtin.regression.total_cases, 1, "选择保留在回归集时计数不变");
   // n152 / n153：不选类型只写原话也能保存——“小智不出声”自动归到「没出声 / 没回应」并要求应答
   const editor = page.locator("#voice-live-debug .voice-issue-editor");
   const shouldReplySel = page.locator('#voice-live-debug .voice-issue-editor select[aria-label="这句是否应该回答"]');
@@ -2596,6 +2638,17 @@ try {
   assert.equal(await editor.locator('input[aria-label="期望说明"]').inputValue(), "草稿：收起再展开不能丢", "草稿内容还在");
   await editor.getByRole("button", { name: /^取消$/ }).click();
   await editor.waitFor({ state: "detached" });
+  // 跳到 AI 中心核对问题回归集状态卡同步显示已保留的回归用例数，再返回语音中心继续
+  await page.locator("#voice-ai-bench-moved-open").click();
+  await page.locator("#ai-center-page").waitFor();
+  await page.locator("#voice-group-ai-bench-hub > .voice-group-h").filter({ hasText: /小智语音联调/ }).waitFor();
+  await openGroup("ai-bench-hub");
+  await page.locator("#voice-ai-bench-item-regression").waitFor();
+  assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "语音中心" }).click();
+  await page.locator("#voice-mode-card").waitFor();
+  await tab("记录与诊断").click();
+  await openGroup("live-debug-traces");
   // 8b-3. n213：对话记录永久保存、保留时长、统计行、单条删除可撤销、缩短保留前确认并可先导出、导出 JSON / Markdown、清空二次确认
   const chatLogOldRow = (id, at_ms, text) => ({ id, at_ms, date: "2026-11-10", has_audio: false, device_id: "aa:bb:cc:11:22:33", session_id: `s-old-${id}`, turn: 1, at: Math.floor(at_ms / 1000), raw_asr: text, corrected_asr: text, tools: [], reply: "旧回复。", spoken: "旧回复。", outcome: "done" });
   state.builtin.debug_traces.push(chatLogOldRow(11, 1_789_000_000_000, "很久以前的一句"), chatLogOldRow(12, 1_788_000_000_000, "更早的一句"));

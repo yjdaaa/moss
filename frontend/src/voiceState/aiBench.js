@@ -501,7 +501,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
 
   const debugStateText = view.debugEnabled
     ? "已开启"
-    : "未开启（需用户在「语音中心 › 记录与诊断 › AI 联调与测试」开启）";
+    : "未开启（需用户在「AI 中心 › AI 测试与验收」开启）";
   const deviceStateText =
     view.onlineDevices.length === 0
       ? "暂无在线小智（端到端回放需 1 台小智在线；离线仅测识别层可用 --asr-only）"

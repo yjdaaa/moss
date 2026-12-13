@@ -308,7 +308,7 @@ export function resolveDebugConnection(opts = {}) {
   const metaFile = join(runtimeDir, "debug", "voice-debug.json");
   if (!existsSync(tokenFile)) {
     throw new Error(
-      `找不到调试令牌文件（${redactText(tokenFile, { paths: [runtimeDir, homedir()] })}）；请先在桌面端“语音中心 › 记录与诊断 › AI 联调与测试”开启“允许本机 AI 调试注入”`,
+      `找不到调试令牌文件（${redactText(tokenFile, { paths: [runtimeDir, homedir()] })}）；请先在桌面端“AI 中心 › AI 测试与验收”开启“允许本机 AI 调试注入”`,
     );
   }
   const token = readFileSync(tokenFile, "utf8").trim();

@@ -5,7 +5,6 @@ import { showAlert, showConfirm } from "../appDialog.js";
 import { kindLabel, sourceLabel } from "../approvalState.js";
 import { voiceApi } from "../voiceApi.js";
 import {
-  AiBenchAssistantCard,
   BuiltinDevicesPanel,
   BuiltinEvents,
   BuiltinJevModelGroup,
@@ -31,7 +30,7 @@ import { JevSettingsSection } from "../components/JevSettingsSection.jsx";
 import VoiceWakeWordSection from "../components/VoiceWakeWordSection.jsx";
 import { USB_PROVISION_GROUP_ID, useUsbProvisionPlacement } from "../components/voice-builtin/useUsbProvisionPlacement.js";
 import { SaveBar, VOICE_GOTO_EVENT, VoiceDirtyProvider, VoiceGroup, VoiceTabPanel, focusVoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../components/VoiceLayout.jsx";
-import { HOME_APPROVALS, LASER_BENCH, VOICE_FOCUS_EVENT, clearVoiceFocus, peekVoiceFocus, takeVoiceGoto } from "../voiceFocus.js";
+import { HOME_APPROVALS, VOICE_FOCUS_EVENT, peekVoiceFocus, takeVoiceGoto } from "../voiceFocus.js";
 import { MossVoiceTwin } from "../components/MossVoiceTwin.jsx";
 import { hardwarePillView } from "../state/hardwareStatus.js";
 import { voiceServicePillView } from "../state/mcpStatus.js";
@@ -317,12 +316,11 @@ function DevicesTabContent({ mode, builtin, active }) {
 }
 
 export function VoicePage({
+  onNavigate = null,
   mcpStatus = null,
   approvalCount = 0,
   connectionStatus = null,
   laserPillStatus = null,
-  dryRunStatus = null,
-  onDryRunChange = null,
   onOpenConnection = null,
 }) {
   const [status, setStatus] = useState(null);
@@ -335,29 +333,18 @@ export function VoicePage({
   const [tab, setTab] = useState(
     () =>
       normalizeVoiceTab(pendingGoto?.tab) ||
-      (peekVoiceFocus() === HOME_APPROVALS ? "privacy" : peekVoiceFocus() === LASER_BENCH ? "records" : readTab()),
+      (peekVoiceFocus() === HOME_APPROVALS ? "privacy" : readTab()),
   );
   // n69 页面内“去设置”跳转：先切标签，等标签面板显示后再展开并滚动到目标分组
   const [gotoTarget, setGotoTarget] = useState(() =>
     pendingGoto && normalizeVoiceTab(pendingGoto.tab)
       ? { group: pendingGoto.group, target: pendingGoto.target }
-      : peekVoiceFocus() === LASER_BENCH
-        ? { group: "ai-bench-hub", target: "voice-laser-bench-box" }
-        : null,
+      : null,
   );
-  // 全局审批卡“去家居审批”与顶栏空跑标记跳到“记录与诊断 › AI 联调与测试”
+  // 全局审批卡“去家居审批”跳到隐私与家居
   useEffect(() => {
-    if (peekVoiceFocus() === LASER_BENCH) {
-      clearVoiceFocus(LASER_BENCH);
-    }
     const onFocus = (event) => {
       if (event.detail === HOME_APPROVALS) setTab("privacy");
-      if (event.detail === LASER_BENCH) {
-        clearVoiceFocus(LASER_BENCH);
-        setTab("records");
-        writeTab("records");
-        setGotoTarget({ group: "ai-bench-hub", target: "voice-laser-bench-box" });
-      }
     };
     window.addEventListener(VOICE_FOCUS_EVENT, onFocus);
     return () => window.removeEventListener(VOICE_FOCUS_EVENT, onFocus);
@@ -995,20 +982,29 @@ export function VoicePage({
               parts={[
                 // 内置链路日常最高频是回看与搜索语音对话记录，置顶默认展开；AI 联调、审批与服务事件按需展开
                 { key: "debug-traces", modes: ["builtin"], node: <LiveDebugTraces builtin={builtin} active={activeTab === "records"} /> },
-                // VD6 / LD：所有语音链路均显示；有测试时间窗或空跑激活时自动展开
+                // AI 联调与测试已迁至左侧「AI 中心」，原位置保留直达提示
                 {
-                  key: "ai-bench-hub",
+                  key: "ai-bench-moved",
                   modes: ["official", "builtin"],
                   node: (
-                    <AiBenchAssistantCard
-                      mode={mode}
-                      builtin={builtin}
-                      active={activeTab === "records"}
-                      connectionStatus={connectionStatus}
-                      dryRunStatus={dryRunStatus}
-                      onDryRunChange={onDryRunChange}
-                      onOpenConnection={onOpenConnection}
-                    />
+                    <div className="voice-hint ai-bench-moved-bar" id="voice-ai-bench-moved">
+                      <span>AI 联调与测试已移到左侧「AI 中心」</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost voice-inline-btn"
+                        id="voice-ai-bench-moved-open"
+                        onClick={() => {
+                          if (typeof onNavigate === "function") {
+                            onNavigate("/ai");
+                          } else if (typeof window !== "undefined") {
+                            window.history.pushState({}, "", "/ai");
+                            window.dispatchEvent(new PopStateEvent("popstate"));
+                          }
+                        }}
+                      >
+                        打开 AI 中心
+                      </button>
+                    </div>
                   ),
                 },
                 {

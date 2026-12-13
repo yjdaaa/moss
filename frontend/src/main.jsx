@@ -47,7 +47,7 @@ import { clearRemoteOrigin } from "./remoteHost.js";
 import { HomePage } from "./pages/HomePage.jsx";
 import { VoiceErrorBoundary } from "./components/VoiceErrorBoundary.jsx";
 import { isVoiceCenterAvailable } from "./voiceApi.js";
-import { LASER_BENCH, requestVoiceFocus, requestVoiceGoto } from "./voiceFocus.js";
+import { requestVoiceGoto } from "./voiceFocus.js";
 import { AlertStack } from "./components/AlertStack.jsx";
 import { dismissOnAction, visibleAlerts } from "./alertsState.js";
 import { useAlerts } from "./useAlerts.js";
@@ -84,6 +84,8 @@ const ROUTE_LOADERS = {
     loadRouteModule("/draw", () => import("./pages/DrawPage.jsx").then((m) => ({ default: m.DrawPage }))),
   "/twin": () =>
     loadRouteModule("/twin", () => import("./pages/TwinPage.jsx").then((m) => ({ default: m.TwinPage }))),
+  "/ai": () =>
+    loadRouteModule("/ai", () => import("./pages/AiCenterPage.jsx").then((m) => ({ default: m.AiCenterPage }))),
   "/camera": () =>
     loadRouteModule("/camera", () => import("./pages/CameraPage.jsx").then((m) => ({ default: m.CameraPage }))),
   "/voice": () =>
@@ -93,6 +95,7 @@ const ROUTE_LOADERS = {
 const MaterialLabPage = lazy(ROUTE_LOADERS["/material-lab"]);
 const DrawPage = lazy(ROUTE_LOADERS["/draw"]);
 const TwinPage = lazy(ROUTE_LOADERS["/twin"]);
+const AiCenterPage = lazy(ROUTE_LOADERS["/ai"]);
 const CameraPage = lazy(ROUTE_LOADERS["/camera"]);
 const VoicePage = lazy(ROUTE_LOADERS["/voice"]);
 
@@ -108,6 +111,7 @@ function pathToRoute(pathname, voiceEnabled) {
   if (pathname.startsWith("/material-lab")) return "/material-lab";
   if (pathname.startsWith("/draw")) return "/draw";
   if (pathname.startsWith("/twin")) return "/twin";
+  if (pathname.startsWith("/ai")) return "/ai";
   // 摄像头与语音中心只在 MOSS 桌面端可用（技术书 §9.4.7）；其他环境回到工作台
   if (pathname.startsWith("/camera") && voiceEnabled) return "/camera";
   if (pathname.startsWith("/voice") && voiceEnabled) return "/voice";
@@ -625,6 +629,7 @@ function App() {
         void preloadRoute("/camera");
       }
       void preloadRoute("/material-lab");
+      void preloadRoute("/ai");
     }, 800);
     return () => {
       clearTimeout(timer);
@@ -805,14 +810,9 @@ function App() {
           onApprovalsClick={openApprovals}
           hideStatusPills={hideTopPills}
           dryRunStatus={dryRunStatus}
-          onDryRunClick={
-            voiceEnabled
-              ? () => {
-                  requestVoiceFocus(LASER_BENCH);
-                  navigateTo("/voice");
-                }
-              : null
-          }
+          onDryRunClick={() => {
+            navigateTo("/ai");
+          }}
           compact={topCompact}
           onToggleCompact={toggleTopCompact}
           updateNotice={
@@ -911,6 +911,21 @@ function App() {
                 onOpenConnection={openConnectionModal}
               />
             )}
+            {currentPath === "/ai" && (
+              <VoiceErrorBoundary onBack={navigateTo}>
+                <AiCenterPage
+                  onNavigate={navigateTo}
+                  voiceEnabled={voiceEnabled}
+                  voiceMode={voiceStatus?.mode ?? null}
+                  connectionStatus={connectionStatus}
+                  hasActiveJob={hasInflightJob}
+                  dryRunStatus={dryRunStatus}
+                  onDryRunChange={setDryRunStatus}
+                  onOpenConnection={openConnectionModal}
+                  onLog={emitDeviceLog}
+                />
+              </VoiceErrorBoundary>
+            )}
             {currentPath === "/camera" && voiceEnabled && (
               <VoiceErrorBoundary onBack={navigateTo}>
                 <CameraPage onNavigate={navigateTo} />
@@ -919,12 +934,11 @@ function App() {
             {currentPath === "/voice" && voiceEnabled && (
               <VoiceErrorBoundary onBack={navigateTo}>
                 <VoicePage
+                  onNavigate={navigateTo}
                   mcpStatus={mcpStatus}
                   approvalCount={approvalCount}
                   connectionStatus={connectionStatus}
                   laserPillStatus={topbarConnectionStatus}
-                  dryRunStatus={dryRunStatus}
-                  onDryRunChange={setDryRunStatus}
                   onOpenConnection={openConnectionModal}
                 />
               </VoiceErrorBoundary>
@@ -955,6 +969,7 @@ function App() {
       <DeviceConnectionModal
         visible={showConnectionModal}
         onClose={() => setShowConnectionModal(false)}
+        onNavigate={navigateTo}
         connectionStatus={connectionStatus}
         setConnectionStatus={setConnectionStatus}
         onLog={emitDeviceLog}

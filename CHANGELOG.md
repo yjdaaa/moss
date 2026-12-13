@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 左侧导航新增「AI 中心」，机器体检与 AI 联调测试集中到这里（2026-12-13）
+
+- **现象**：AI 相关功能分散：激光的 AI 测试与空跑开关放在语音中心「记录与诊断」里，官方链路与网页端用户不容易找到；机器体检挤在设备连接面板里。
+- **根因与修复**：新增 `/ai` 页面与左侧「AI 中心」（所有环境可见），分「AI 调机」（机器体检 `MachineCheckupCard`）与「AI 测试与验收」（原 `AiBenchAssistantCard` 整卡搬入；非桌面或官方链路只显示激光测试）；语音中心原位置与设备连接面板改为结果加跳转入口，顶栏空跑标记跳到 AI 中心；脚本与文档里的旧路径同步改正。后端不变（融合技术书 r109）。
+- **验证**：更新导航、源码守卫与提示词单测，`voice-center.browser.mjs` 改为在 AI 中心操作；浏览器截图确认未连接 / 已连接两种状态与面板跳转；`node scripts/verify.mjs --finish` 全部通过（674 项前端单测、24 项浏览器测试、前端构建与本机快更）。实现由 agy（Gemini 4 Neon XHigh）完成、Claude 审查与补改。
+- **关联**：`frontend/src/pages/AiCenterPage.jsx`、`frontend/src/components/ai/MachineCheckupCard.jsx`、`frontend/src/{main.jsx,components/{SideNav,Navbar,DeviceConnectionModal}.jsx,pages/VoicePage.jsx}`、`scripts/{laser-bench,voice-bench}/`、`docs/developer/{frontend-behavior,api-contracts,safety}.md`。
+
 ### 设备连接面板新增机器体检：实测通信速度，照片雕刻会走走停停时提示建议速度（2026-12-13）
 
 - **现象**：抖动照片每段像素一行 G-code，串口或 Wi-Fi 送不过来时机器走走停停、停顿处烧深；每台机器、每种连接方式的上限不同，生成时没有据此提醒。

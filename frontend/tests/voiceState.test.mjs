@@ -3245,8 +3245,12 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.match(tracesSrc, /取消标记/);
 
   const pageSrc = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
-  assert.match(pageSrc, /<AiBenchAssistantCard/);
-  assert.match(pageSrc, /key:\s*"ai-bench-hub",\s*modes:\s*\["official",\s*"builtin"\]/);
+  assert.doesNotMatch(pageSrc, /<AiBenchAssistantCard/);
+  assert.match(pageSrc, /id="voice-ai-bench-moved"/);
+
+  const aiCenterSrc = readFileSync(new URL("../src/pages/AiCenterPage.jsx", import.meta.url), "utf8");
+  assert.match(aiCenterSrc, /<AiBenchAssistantCard/);
+  assert.match(aiCenterSrc, /id="ai-testing"/);
 });
 
 test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/削顶校验、权限指引与删除前确认", async () => {

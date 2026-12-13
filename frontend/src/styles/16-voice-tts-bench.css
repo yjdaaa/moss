@@ -874,3 +874,45 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* AI 中心（/ai）与语音中心搬迁提示条 */
+.ai-center-page,
+.ai-center-page > .ob-card {
+  min-width: 0;
+  max-width: 100%;
+}
+.ai-center-page .mono {
+  font-family: var(--ob-mono);
+}
+.ai-center-lead {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ob-ink-2);
+}
+.ai-checkup-card {
+  padding: 2px 0;
+}
+.ai-checkup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+.ai-checkup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ai-bench-moved-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.ai-bench-moved-bar > .voice-inline-btn {
+  margin-left: 0;
+}

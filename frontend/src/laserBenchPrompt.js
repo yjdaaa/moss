@@ -69,7 +69,7 @@ export function buildLaserBenchPrompt(options = {}) {
     "## 命令与用途",
     `- L0 模拟机全自动（隔离运行目录 + 回环模拟器，零硬件风险）：\`node scripts/laser-bench/laser-sim-bench.mjs${profileArg}\``,
     "- L1 真机只读核对（白名单仅握手与状态查询，前提：用户已在 App 连接机器）：`node scripts/laser-bench/laser-readonly-check.mjs`",
-    "- L2 真机空跑（后端强制不出光、限速；前提：用户已在 App 连接机器并在「语音中心 › 记录与诊断 › AI 联调与测试 › 激光雕刻机测试」打开空跑开关；出光永远由用户手动）：`node scripts/laser-bench/laser-dryrun-bench.mjs`",
+    "- L2 真机空跑（后端强制不出光、限速；前提：用户已在 App 连接机器并在「AI 中心 › AI 测试与验收 › 激光雕刻机测试」打开空跑开关；出光永远由用户手动）：`node scripts/laser-bench/laser-dryrun-bench.mjs`",
     "- 归档位置：`<runtime>/laser-bench/{sim,readonly,dryrun}-<run-id>/`，字段见 `scripts/laser-bench/README.md`。",
     "",
     "## 流程",
@@ -86,7 +86,7 @@ export function buildLaserBenchPrompt(options = {}) {
     "- 随后列出通过率、问题清单与证据、每轮修复与复测结论，以及仍需用户决定的项。",
     "",
     "## 收尾",
-    "- 提醒用户到「语音中心 › 记录与诊断 › AI 联调与测试 › 激光雕刻机测试」关闭空跑开关（虽然 60 分钟后会自动关闭）。",
+    "- 提醒用户到「AI 中心 › AI 测试与验收 › 激光雕刻机测试」关闭空跑开关（虽然 60 分钟后会自动关闭）。",
   ].join("\n");
 
   return stripSecretsPathsAndAddrs(prompt);

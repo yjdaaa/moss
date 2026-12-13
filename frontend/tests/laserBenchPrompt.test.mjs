@@ -22,7 +22,7 @@ import {
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_ROOT = path.resolve(TEST_DIR, "..");
 
-test("LB5/LD: buildLaserBenchPrompt 内容精简、指向语音中心开关位置、完整覆盖 L0/L1/L2 且零敏感泄露", () => {
+test("LB5/LD: buildLaserBenchPrompt 内容精简、指向 AI 中心开关位置、完整覆盖 L0/L1/L2 且零敏感泄露", () => {
   const prompt = buildLaserBenchPrompt();
   assert.ok(
     prompt.length > 200 && prompt.length <= LASER_BENCH_PROMPT_MAX_LENGTH,
@@ -40,7 +40,7 @@ test("LB5/LD: buildLaserBenchPrompt 内容精简、指向语音中心开关位�
   assert.match(prompt, /node scripts\/laser-bench\/laser-sim-bench\.mjs/);
   assert.match(prompt, /node scripts\/laser-bench\/laser-readonly-check\.mjs/);
   assert.match(prompt, /node scripts\/laser-bench\/laser-dryrun-bench\.mjs/);
-  assert.match(prompt, /语音中心 › 记录与诊断 › AI 联调与测试 › 激光雕刻机测试/);
+  assert.match(prompt, /AI 中心 › AI 测试与验收 › 激光雕刻机测试/);
   assert.match(prompt, /打开空跑开关/);
   assert.doesNotMatch(prompt, /偏好设置/);
   assert.match(prompt, /出光永远由用户手动/);
@@ -59,7 +59,7 @@ test("LB5/LD: buildLaserBenchPrompt 内容精简、指向语音中心开关位�
   assert.match(prompt, /3\. 独立复测[\s\S]*verify\.mjs --finish[\s\S]*重启 MOSS[\s\S]*空跑开关[\s\S]*纯脚本或测试改动免快更重启/);
   assert.match(prompt, /4\. 提交前审查/);
   assert.match(prompt, /最多 3 轮/);
-  assert.match(prompt, /## 收尾[\s\S]*语音中心 › 记录与诊断 › AI 联调与测试 › 激光雕刻机测试[\s\S]*关闭空跑开关/);
+  assert.match(prompt, /## 收尾[\s\S]*AI 中心 › AI 测试与验收 › 激光雕刻机测试[\s\S]*关闭空跑开关/);
 
   // 绝不含令牌、绝对路径或真实设备地址
   assert.doesNotMatch(prompt, /\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/i);
@@ -242,10 +242,14 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       "非 builtin 模式下不渲染语音联调子块",
     );
 
-    // 7) VoicePage 在所有语音模式下均挂载 ai-bench-hub
+    // 7) AI 中心挂载 ai-bench-hub（桌面内置与非内置两种分支），语音中心记录与诊断改为搬迁提示
+    const aiCenterSrc = readFileSync(path.join(FRONTEND_ROOT, "src/pages/AiCenterPage.jsx"), "utf8");
+    assert.match(aiCenterSrc, /id="ai-testing"/);
+    assert.match(aiCenterSrc, /<AiBenchAssistantCard/);
     const voicePageSrc = readFileSync(path.join(FRONTEND_ROOT, "src/pages/VoicePage.jsx"), "utf8");
     const recordsTab = voicePageSrc.split('<VoiceTabPanel tab="records"')[1].split("</VoiceTabPanel>")[0];
-    assert.match(recordsTab, /key:\s*"ai-bench-hub",\s*modes:\s*\["official",\s*"builtin"\]/);
+    assert.match(recordsTab, /id="voice-ai-bench-moved"/);
+    assert.doesNotMatch(recordsTab, /<AiBenchAssistantCard/);
 
     // 8) 顶栏在空跑开启时显示醒目标记，关闭时不显示
     const navOn = renderToStaticMarkup(

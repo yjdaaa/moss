@@ -19,7 +19,7 @@ import {
   syncHardwareWorkspaceLimits,
 } from "../deviceConnection.js";
 import { writeMachineMotion } from "../fillOptions.js";
-import { findLinkCapacity, linkCapacityText, linkCheckBody, linkCheckTarget } from "../linkCheck.js";
+import { findLinkCapacity, linkCapacityText, linkCheckTarget } from "../linkCheck.js";
 import { clearTargetMachineProfile } from "../machineProfileSync.js";
 import { defaultSerialPortHint } from "../platform.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
@@ -41,6 +41,7 @@ export function DeviceConnectionModal(props) {
 
 function DeviceConnectionModalBody({
   onClose,
+  onNavigate = null,
   connectionStatus,
   setConnectionStatus,
   onLog = null,
@@ -96,9 +97,8 @@ function DeviceConnectionModalBody({
   const hostInputRef = useRef(null);
   const backdropPressRef = useRef(false);
   const mountedRef = useRef(true);
-  const [linkChecking, setLinkChecking] = useState(false);
   const [linkStatus, setLinkStatus] = useState(null);
-  const modalBusy = discovering || probing || disconnecting || linkChecking;
+  const modalBusy = discovering || probing || disconnecting;
   const editLocked = modalBusy || Boolean(hasActiveJob);
 
   useModalFocusTrap({
@@ -299,7 +299,7 @@ function DeviceConnectionModalBody({
     serialAvailable,
   });
 
-  // 机器体检 · 通信速度（r108）：连上这台机器时读一次记下的结果
+  // 机器体检 · 通信速度（r108）：连上这台机器时读一次记下的结果，测量入口在左侧「AI 中心」
   const linkTarget = linkCheckTarget(currentModalTarget);
   useEffect(() => {
     if (!isCurrentTargetConnected) return undefined;
@@ -313,31 +313,14 @@ function DeviceConnectionModalBody({
   }, [isCurrentTargetConnected]);
   const linkEntry = findLinkCapacity(linkStatus, linkTarget);
   const linkText = linkCapacityText(linkEntry);
-  const handleLinkCheck = async () => {
-    if (modalBusy || hasActiveJob || !linkTarget) return;
-    setLinkChecking(true);
-    setNotice({ tone: "info", text: "正在测通信速度（只发不运动、不出光的同步指令，几秒钟）…" });
-    try {
-      const res = await postJson("/api/device/link-check", linkCheckBody(currentModalTarget));
-      if (!mountedRef.current) return;
-      if (res.ok && res.data?.success) {
-        const entry = res.data.result;
-        setLinkStatus((prev) => ({
-          targets: [
-            ...(Array.isArray(prev?.targets) ? prev.targets.filter((item) => item?.target !== entry.target) : []),
-            entry,
-          ],
-        }));
-        const text = `通信速度已测好：${linkCapacityText(entry) || "结果无效"}`;
-        setNotice({ tone: "ok", text });
-        onLog?.("DEVICE", text, "ok");
-      } else {
-        const text = `测通信速度没有完成：${res.data?.result || "未知原因"}`;
-        setNotice({ tone: "bad", text });
-        onLog?.("DEVICE", text, "error");
-      }
-    } finally {
-      if (mountedRef.current) setLinkChecking(false);
+  const handleGotoAiCheckup = () => {
+    if (modalBusy) return;
+    onClose?.();
+    if (typeof onNavigate === "function") {
+      onNavigate("/ai");
+    } else if (typeof window !== "undefined") {
+      window.history.pushState({}, "", "/ai");
+      window.dispatchEvent(new PopStateEvent("popstate"));
     }
   };
 
@@ -733,19 +716,18 @@ function DeviceConnectionModalBody({
               <div className="device-conn-checkup-text">
                 <strong>机器体检 · 通信速度</strong>
                 <span id="conn-link-check-result">
-                  {linkText || "还没测过。测一下，生成照片时会按这台机器的通信能力提示合适的速度。"}
+                  {linkText || "还没测过"}
                 </span>
               </div>
               <button
                 type="button"
-                id="conn-link-check-btn"
+                id="conn-link-check-goto"
                 className="btn btn-ghost"
-                onClick={handleLinkCheck}
-                disabled={editLocked}
-                title="只发停顿 0 秒的指令（G4），激光头不动、不出光，几秒钟测完"
+                onClick={handleGotoAiCheckup}
+                disabled={modalBusy}
               >
-                <Activity size={13} className={`wb-icon${linkChecking ? " spin" : ""}`} />
-                <span>{linkChecking ? "测量中…" : linkText ? "重新测" : "测通信速度"}</span>
+                <Activity size={13} className="wb-icon" aria-hidden="true" />
+                <span>去 AI 中心体检</span>
               </button>
             </div>
           ) : null}

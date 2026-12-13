@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Cpu, Layers, PenTool, Settings, KeyRound, ShieldCheck, AudioLines, Box, Camera, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Cpu, Layers, PenTool, Settings, KeyRound, ShieldCheck, AudioLines, Box, Camera, Sparkles, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { readAuthToken } from "../api/client.js";
 import { globalEyeSensorView } from "../voiceState.js";
 import { MossEye } from "./MossEye.jsx";
@@ -10,6 +10,7 @@ export const NAV_ITEMS = [
   { path: "/draw", label: "创作画板", icon: PenTool },
   { path: "/material-lab", label: "材料实验室", icon: Layers },
   { path: "/twin", label: "数字孪生", icon: Box },
+  { path: "/ai", label: "AI 中心", icon: Sparkles },
   // 摄像头画面来自连到 MOSS 内置语音服务的小智（ESP32 摄像头），官方链路下用不了：
   // 只在当前是内置链路时显示（2026-11-26 导航减负，避免误以为是激光机对位相机）
   { path: "/camera", label: "摄像头", icon: Camera, desktopOnly: true, builtinVoiceOnly: true },

@@ -236,12 +236,20 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   const serviceTab = page.split('<VoiceTabPanel tab="service"')[1].split("</VoiceTabPanel>")[0];
   assert.doesNotMatch(serviceTab, /AiBenchAssistantCard/, "VD6：AI 联调卡片不再放在服务标签");
   const recordsTab = page.split('<VoiceTabPanel tab="records"')[1].split("</VoiceTabPanel>")[0];
-  assert.match(recordsTab, /key:\s*"ai-bench-hub",\s*modes:\s*\["official",\s*"builtin"\]/, "LD：AI 联调与测试在所有语音链路下均显示（非 builtin 仅显示激光子块）");
+  assert.doesNotMatch(recordsTab, /<AiBenchAssistantCard/, "AI 联调与测试已移至 AI 中心，语音中心记录与诊断不再直接挂载");
+  assert.match(recordsTab, /id="voice-ai-bench-moved"/, "记录与诊断原位置保留已移到 AI 中心的提示与跳转入口");
   assert.ok(
-    recordsTab.indexOf('key: "ai-bench-hub"') < recordsTab.indexOf('key: "approvals"'),
-    "VD6：AI 联调与测试须位于记录与诊断最上方",
+    recordsTab.indexOf('id="voice-ai-bench-moved"') < recordsTab.indexOf('key: "approvals"'),
+    "搬迁提示保持在记录与诊断原位置（审批记录之前）",
   );
   assert.doesNotMatch(recordsTab, /key:\s*"asr-corpus"/, "VD6：识别语料不再在记录与诊断单独列一组");
+
+  const aiCenterPage = frontend("src/pages/AiCenterPage.jsx");
+  assert.match(aiCenterPage, /id="ai-tuning"/, "AI 中心包含 AI 调机分组");
+  assert.match(aiCenterPage, /id="ai-testing"/, "AI 中心包含 AI 测试与验收分组");
+  assert.match(aiCenterPage, /<MachineCheckupCard/, "AI 调机挂载机器体检卡片");
+  assert.match(aiCenterPage, /<AiBenchAssistantCard/, "AI 测试与验收挂载原 AI 联调与测试卡片");
+  assert.match(aiCenterPage, /useBuiltinStatus\(\{\s*pollEnabled:\s*surfaceVisible\s*\}\)/, "内置语音状态仅在桌面内置分支且页面可见时轮询");
 });
 
 test("C9：唤醒词卡与固件卡在不可见（收起分组或离开标签仍保持挂载）时实际清除轮询定时器、恢复可见后重开轮询", async () => {

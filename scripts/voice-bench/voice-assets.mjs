@@ -48,7 +48,7 @@ export const DEFAULT_WAKE_TIMEOUT_MS = 15_000;
 export const DEFAULT_WAKE_RETRIES = 2;
 export const ONLINE_REQUIRED_META_FIELDS = ["text", "dataset", "license", "source_url"];
 export const RECORDING_APP_HINT =
-  "请打开 MOSS 桌面端「语音中心 › 记录与诊断 › AI 联调与测试 › 录制测试语料」录制真人录音后再运行整体测试。";
+  "请打开 MOSS 桌面端「AI 中心 › AI 测试与验收 › 录制测试语料」录制真人录音后再运行整体测试。";
 
 /** 判断语料条目是否为唤醒词用途（不计入 13 句标准语料，也不当作普通对话轮次执行）。 */
 export function isWakeCorpusItem(item) {
