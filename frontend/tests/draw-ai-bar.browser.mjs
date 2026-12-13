@@ -1,0 +1,260 @@
+// 创作画板底部选中浮条（DA-05）真实浏览器实测：
+// 1. 未选中不显示；多选只提示“请单选 1 个图形再微调”；矢量单选时「去杂点」禁用。
+// 2. 矢量「加粗线条」直接改线宽；Ctrl/⌘+Z 原生撤销能找回（DA-05a：updateScene 带 captureUpdate IMMEDIATELY）。
+// 3. 「撤回本次修改」还原元素；之后又改了画布（方向键挪一下）按钮立即作废。
+// 4. 位图「加粗线条」走 /api/draw/local-op（带按图片分辨率算的半径与 mm 尺寸），换成新图且按补边比例放大、中心不动；撤回换回原图。
+// 5. 位图「加切割外框」：外框作为闭合红线落画布；原来没分层时原图进图片雕刻层、外框进切割层；撤回后外框删除、图层还原。
+// Run: node scripts/test-frontend-browser.mjs tests/draw-ai-bar.browser.mjs (from repo root)
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { createServer } from "vite";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+
+// 不透明 8×8 PNG（Excalidraw 对 image 元素按像素 alpha 做命中检测）
+const PNG_8 =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
+
+const base = {
+  angle: 0,
+  strokeStyle: "solid",
+  roughness: 0,
+  opacity: 100,
+  groupIds: [],
+  frameId: null,
+  roundness: null,
+  seed: 1,
+  version: 1,
+  versionNonce: 1,
+  isDeleted: false,
+  boundElements: null,
+  updated: 1,
+  link: null,
+  locked: false,
+};
+
+const INITIAL_SCENE = JSON.stringify({
+  version: 1,
+  elements: [
+    {
+      ...base,
+      id: "bmp-1",
+      type: "image",
+      fileId: "file-bmp-1",
+      status: "saved",
+      scale: [1, 1],
+      x: 600,
+      y: 160,
+      width: 80,
+      height: 80,
+      strokeColor: "transparent",
+      backgroundColor: "transparent",
+      fillStyle: "solid",
+      strokeWidth: 1,
+    },
+    {
+      ...base,
+      id: "vec-1",
+      type: "rectangle",
+      x: 760,
+      y: 160,
+      width: 80,
+      height: 80,
+      strokeColor: "#1971c2",
+      backgroundColor: "#1971c2",
+      fillStyle: "solid",
+      strokeWidth: 2,
+    },
+  ],
+  appState: { viewBackgroundColor: "#ffffff", scrollX: 0, scrollY: 0, zoom: { value: 1 } },
+  files: { "file-bmp-1": { id: "file-bmp-1", mimeType: "image/png", dataURL: PNG_8, created: 1700000000000 } },
+  filesDropped: false,
+});
+
+const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
+
+let browser;
+try {
+  await vite.listen();
+  const local = vite.resolvedUrls?.local?.[0];
+  if (!local) throw new Error("Vite loopback server URL unavailable");
+
+  const localOps = [];
+  browser = await chromium.launch({
+    headless: true,
+    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
+  });
+  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  await page.addInitScript(({ initialScene }) => {
+    localStorage.setItem("laser-forge-conn-mode", "network");
+    localStorage.setItem("laser-forge-host", "127.0.0.1");
+    if (!localStorage.getItem("moss.draw.scene.v1")) localStorage.setItem("moss.draw.scene.v1", initialScene);
+  }, { initialScene: INITIAL_SCENE });
+
+  let savedDrawState = { exists: true, scene: INITIAL_SCENE, last_preview: null, form: { material: "椴木", thickness_mm: "3" }, last_accepted_fingerprint: null };
+  await context.route("**/*", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (url.pathname === "/api/draw/local-op") {
+      const body = JSON.parse(req.postData() || "{}");
+      localOps.push(body);
+      if (body.action === "add_cut_frame") {
+        return json({
+          success: true,
+          result: {
+            action: "add_cut_frame",
+            cut_frame: [[[-2, -2], [22, -2], [22, 22], [-2, 22], [-2, -2]]],
+            stats: { island_count: 0, removed_island_count: 0, dropout_count: 0 },
+            warnings: [],
+          },
+        });
+      }
+      // 模拟加粗补了白边：8×8 → 10×10
+      return json({
+        success: true,
+        result: {
+          action: body.action,
+          bitmap: { image_data_url: PNG_8, width_px: 10, height_px: 10 },
+          stats: { island_count: 1, removed_island_count: 0, dropout_count: 0 },
+          warnings: [],
+        },
+      });
+    }
+    if (url.pathname === "/api/draw/state") {
+      if (req.method() === "GET") return json({ success: true, result: savedDrawState });
+      const patch = JSON.parse(req.postData() || "{}");
+      savedDrawState = { ...savedDrawState, ...(typeof patch.scene === "string" ? { scene: patch.scene } : {}) };
+      return json({ success: true, result: savedDrawState });
+    }
+    if (url.pathname === "/api/system/info") {
+      return json({ success: true, result: { version: "0.4.0", can_edit_operator_settings: true, can_write_reference_data: true, machine_profiles: { targets: {} }, mcp: {}, voice: { mode: "official" } } });
+    }
+    if (url.pathname === "/api/ui/material-options") {
+      return json({ success: true, result: { power_scale: 1000, materials: [{ name: "椴木", thicknesses: [3], surface: false }] } });
+    }
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {
+      return json({ success: true, result: { approvals: [], items: [], workflows: [], jobs: [] } });
+    }
+    if (url.origin === new URL(local).origin) return route.continue();
+    return route.abort("blockedbyclient");
+  });
+
+  await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
+  const canvas = page.locator(".ob-board-stage .excalidraw canvas.interactive");
+  await canvas.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(850);
+
+  const clickAt = async (x, y, modifiers = []) => {
+    await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      window.dispatchEvent(new Event("resize"));
+    });
+    await page.waitForTimeout(160);
+    const box = await canvas.boundingBox();
+    for (const key of modifiers) await page.keyboard.down(key);
+    await page.mouse.click(box.x + x, box.y + y);
+    for (const key of modifiers) await page.keyboard.up(key);
+  };
+  // 读本机保存的画布（onChange 后 600 ms 防抖写入）
+  const savedScene = () => page.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}"));
+  const waitScene = async (predicate, label) => {
+    const deadline = Date.now() + 6_000;
+    let scene;
+    while (Date.now() < deadline) {
+      scene = await savedScene();
+      if (predicate(scene)) return scene;
+      await page.waitForTimeout(80);
+    }
+    throw new Error(`等待画布状态超时：${label}\n${JSON.stringify(scene).slice(0, 600)}`);
+  };
+  const byId = (scene, id) => (scene.elements || []).find((el) => el.id === id);
+  const bar = page.locator("#draw-ai-bar");
+
+  // 1. 未选中不显示；多选提示；矢量单选去杂点禁用
+  assert.equal(await bar.count(), 0, "未选中时不显示浮条");
+  await clickAt(800, 200);
+  await bar.waitFor({ state: "visible" });
+  assert.equal(await page.locator("#draw-ai-bar-denoise").isDisabled(), true, "矢量不能去杂点");
+  assert.match(await page.locator("#draw-ai-bar-denoise").getAttribute("title"), /只用于位图/);
+  await clickAt(640, 200, ["Shift"]);
+  await page.locator("#draw-ai-bar-hint").waitFor({ state: "visible" });
+  assert.match(await page.locator("#draw-ai-bar-hint").innerText(), /请单选 1 个图形/);
+  assert.equal(await page.locator("#draw-ai-bar-thicken").count(), 0);
+
+  // 2. 矢量加粗 + 原生撤销
+  await clickAt(800, 200);
+  await page.locator("#draw-ai-bar-thicken").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-bar-thicken").click();
+  await waitScene((s) => byId(s, "vec-1")?.strokeWidth === 3, "矢量线宽 2 → 3");
+  assert.equal(localOps.length, 0, "矢量加粗不调后端");
+  await page.locator("#draw-ai-bar-undo").waitFor({ state: "visible" });
+  await clickAt(800, 200);
+  await page.keyboard.press("ControlOrMeta+z");
+  await waitScene((s) => byId(s, "vec-1")?.strokeWidth === 2, "Ctrl/⌘+Z 原生撤销找回线宽");
+
+  // 3. 浮条撤回，以及之后又改画布就作废
+  await clickAt(800, 200);
+  await page.locator("#draw-ai-bar-thicken").click();
+  await waitScene((s) => byId(s, "vec-1")?.strokeWidth === 3, "再次加粗");
+  await page.locator("#draw-ai-bar-undo").click();
+  await waitScene((s) => byId(s, "vec-1")?.strokeWidth === 2, "浮条撤回");
+  await clickAt(800, 200);
+  await page.locator("#draw-ai-bar-thicken").click();
+  await waitScene((s) => byId(s, "vec-1")?.strokeWidth === 3, "第三次加粗");
+  await page.locator("#draw-ai-bar-undo").waitFor({ state: "visible" });
+  await clickAt(800, 200);
+  await page.keyboard.press("ArrowRight");
+  await waitScene((s) => byId(s, "vec-1")?.x === 761, "方向键挪 1 个单位");
+  await page.locator("#draw-ai-bar-undo").waitFor({ state: "detached", timeout: 3_000 });
+
+  // 4. 位图加粗：调后端、换图、补边放大且中心不动；撤回换回原图
+  await clickAt(640, 200);
+  await page.locator("#draw-ai-bar-denoise").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#draw-ai-bar-denoise").isDisabled(), false);
+  await page.locator("#draw-ai-bar-thicken").click();
+  let scene = await waitScene((s) => byId(s, "bmp-1")?.fileId !== "file-bmp-1", "位图换成新图");
+  assert.equal(localOps.length, 1);
+  assert.equal(localOps[0].action, "thicken");
+  assert.equal(localOps[0].radius_px, 1, "8 像素 / 20 mm 的小图半径取 1");
+  assert.deepEqual(localOps[0].size, { width_mm: 20, height_mm: 20 }, "80 画布单位 = 20 mm");
+  assert.match(localOps[0].image_data_url, /^data:image\/png;base64,/);
+  const grown = byId(scene, "bmp-1");
+  assert.deepEqual([grown.x, grown.y, grown.width, grown.height], [590, 150, 100, 100], "8→10 像素按比例放大、中心不动");
+  await page.locator("#draw-ai-bar-undo").click();
+  scene = await waitScene((s) => byId(s, "bmp-1")?.fileId === "file-bmp-1", "撤回换回原图");
+  assert.deepEqual([byId(scene, "bmp-1").x, byId(scene, "bmp-1").width], [600, 80]);
+
+  // 5. 位图加切割外框：外框落画布并分层；撤回删外框、还原图层
+  await clickAt(640, 200);
+  await page.locator("#draw-ai-bar-cut-frame").click();
+  scene = await waitScene((s) => (s.elements || []).some((el) => el.customData?.moss_cut_frame && !el.isDeleted), "外框落画布");
+  const cutOp = localOps.at(-1);
+  assert.equal(cutOp.action, "add_cut_frame");
+  assert.equal(cutOp.offset_mm, 2);
+  const frame = scene.elements.find((el) => el.customData?.moss_cut_frame);
+  assert.equal(frame.type, "line");
+  assert.deepEqual([frame.x, frame.y], [592, 152], "(-2 mm, -2 mm) → 元素左上角外 8 个单位");
+  assert.deepEqual(frame.points.at(-1), [0, 0], "闭合");
+  assert.deepEqual(scene.layers?.cut?.elementIds, [frame.id], "外框进切割层");
+  assert.deepEqual(scene.layers?.image?.elementIds, ["bmp-1"], "原来没分层时原图进图片雕刻层");
+  await page.locator("#draw-ai-bar-undo").click();
+  scene = await waitScene(
+    (s) => !(s.elements || []).some((el) => el.customData?.moss_cut_frame && !el.isDeleted),
+    "撤回删外框",
+  );
+  assert.ok(!scene.layers || (!scene.layers.cut?.elementIds?.length && !scene.layers.image?.elementIds?.length), `图层还原：${JSON.stringify(scene.layers)}`);
+
+  assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
+  console.log("draw-ai-bar browser test passed");
+} finally {
+  await browser?.close();
+  await vite.close();
+}

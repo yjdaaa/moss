@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增创作画板选中浮条：一键加粗线条、去杂点、加切割外框并可撤回（2026-12-13）
+
+- **现象**：AI 生图设计（`docs/integration/draw-ai-design.md`）阶段 1。此前画板里的图片想加粗线条、去掉杂点或加一圈切割外框，只能回到外部软件重做；交给图像模型重画又慢又花钱，还会让主体走形。
+- **根因与修复**：新增 `laser_core::craft_post`（限尺寸解码、裁白边、重采样、二值化去杂点、形态学加粗 / 变细 / 补断线、外扩切割框与挂孔、掉块统计）与 `POST /api/draw/local-op`（不联网、不需要开启 AI，局域网可调，过程记录只记字节数）；画板单选图形时画布下方出现浮条：矢量直接改线宽，位图与外框走后端，外框以闭合红线落画布并自动放进切割层（原来没分层时原图同时放进对应雕刻层）。改动进 Excalidraw 原生撤销（`captureUpdate: IMMEDIATELY`，Cmd / Ctrl+Z 可找回），浮条另有「撤回本次修改」（连图层一起还原，之后又改了画布即作废）。新契约 `laser_contracts::draw_ai`；不改现有路由与默认值。
+- **验证**：`craft_post` 单测 32 个、`draw_ai` 契约单测 14 个、路由单测 5 个（含局域网放行、8 类非法输入、过程记录不含图片）、前端单测 `tests/drawAiEdit.test.mjs` 8 个、浏览器测试 `tests/draw-ai-bar.browser.mjs`（含原生撤销实测）；`node scripts/verify.mjs --finish` 全部通过。未实机出光验证切割外框。
+- **关联**：`crates/laser-core/src/craft_post.rs`、`crates/laser-contracts/src/draw_ai.rs`、`crates/laser-api/src/{draw_ai,process_trace,routes}.rs`、`frontend/src/drawAiEdit.js`、`frontend/src/components/draw/{DrawSelectionAiBar.jsx,useDrawSelectionAiEdit.js}`、`frontend/src/pages/DrawPage.jsx`、`docs/developer/{api-contracts,frontend-behavior}.md`。
+
 ### 修复语音中心卡片、过程记录、审批红标、远程模型列表与雕刻路线等 5 类显示滞后（2026-12-13）
 
 - **现象**：视觉理解 / 长期记忆卡片常驻后不随状态刷新；在偏好设置清空过程记录后底下仍显示「听录音」并报 404；家居审批与顶栏红标、严格模式提示、唤醒词卡片滞后数秒，声纹下拉只显示裸设备编号；换 API 密钥后模型列表仍是旧账号；雕刻路线与文字起点多窗口不联动，画板重启丢自定义功率速度，清工时校准后旧说明不刷新。

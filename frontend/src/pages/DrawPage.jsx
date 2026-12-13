@@ -90,6 +90,8 @@ import { DrawSendCard, isDrawJobActive } from "../components/draw/DrawSendCard.j
 import { SendConfirmDialog } from "../components/draw/SendConfirmDialog.jsx";
 import { blobToDataUrl, useDrawBoardIO } from "../components/draw/useDrawBoardIO.js";
 import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
+import { DrawSelectionAiBar } from "../components/draw/DrawSelectionAiBar.jsx";
+import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdit.js";
 import { DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY } from "../workbenchLayout.js";
 import {
   assignElementsToDrawLayer,
@@ -547,6 +549,20 @@ export function DrawPage({
   const flushSceneRef = useRef(flushScene);
   useEffect(() => {
     flushSceneRef.current = flushScene;
+  });
+  // 底部选中浮条：加粗线条 / 去杂点 / 加切割外框 + 撤回本次修改（DA-05，设计文档 §2.3 / §1.6）
+  const selectionAi = useDrawSelectionAiEdit({
+    excalidrawAPI,
+    canvasElements,
+    selectionKey,
+    sceneRev,
+    layersStateRef,
+    persistLayersWithScene,
+    sceneDirtyRef,
+    setCanvasElements,
+    setSceneRev,
+    setStatus,
+    surfaceOnlyMaterial: isSurfaceOnlyLibMat,
   });
   useEffect(() => {
     const onHide = () => flushSceneRef.current({ keepalive: true });
@@ -1899,6 +1915,14 @@ export function DrawPage({
               }}
             />
           </div>
+          <DrawSelectionAiBar
+            selection={selectionAi.selection}
+            working={selectionAi.working}
+            canUndo={selectionAi.canUndo}
+            undoLabel={selectionAi.undoLabel}
+            onAction={(action) => void selectionAi.runAction(action)}
+            onUndo={selectionAi.undoLast}
+          />
           <div className="draw-board-action-bar" id="draw-board-action-bar" role="toolbar" aria-label="画布底部快捷操作">
             <button
               type="button"

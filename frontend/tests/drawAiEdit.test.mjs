@@ -1,0 +1,150 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import {
+  aiEditUndoValid,
+  bitmapThickenRadiusPx,
+  createAiEditUndo,
+  CUT_FRAME_STROKE_COLOR,
+  cutFrameSkeletons,
+  DRAW_AI_CANVAS_PX_PER_MM,
+  drawAiElementKind,
+  elementSizeMm,
+  MAX_VECTOR_STROKE_WIDTH,
+  resizedBitmapGeometry,
+  resolveDrawAiSelection,
+  restoreFromAiEditUndo,
+  thickerStrokeWidth,
+} from "../src/drawAiEdit.js";
+
+const rect = (id, extra = {}) => ({ id, type: "rectangle", x: 0, y: 0, width: 40, height: 20, strokeWidth: 2, ...extra });
+const bitmap = (id, extra = {}) => ({ id, type: "image", fileId: `f-${id}`, x: 10, y: 20, width: 200, height: 100, ...extra });
+const svgImage = (id) => bitmap(id, { customData: { moss_vector: { version: 1 } } });
+
+test("element kinds separate bitmap, imported vector, plain vector, text and reference photos", () => {
+  assert.equal(drawAiElementKind(bitmap("a")), "bitmap");
+  assert.equal(drawAiElementKind(svgImage("b")), "vector_image");
+  assert.equal(drawAiElementKind(rect("c")), "vector");
+  assert.equal(drawAiElementKind({ id: "d", type: "freedraw" }), "vector");
+  assert.equal(drawAiElementKind({ id: "e", type: "text" }), "text");
+  assert.equal(drawAiElementKind(rect("f", { isDeleted: true })), "other");
+});
+
+test("selection: none hides, multi hints, single enables per kind with reasons", () => {
+  const elements = [bitmap("bmp"), rect("vec"), svgImage("svg"), { id: "txt", type: "text" }, rect("gone", { isDeleted: true })];
+  assert.equal(resolveDrawAiSelection(elements, []).mode, "none");
+  assert.equal(resolveDrawAiSelection(elements, ["gone"]).mode, "none", "已删除的不算选中");
+  assert.equal(resolveDrawAiSelection(elements, ["bmp", "vec"]).mode, "multi");
+
+  const bmp = resolveDrawAiSelection(elements, ["bmp"]);
+  assert.equal(bmp.mode, "single");
+  assert.deepEqual(bmp.actions, { thicken: "", denoise: "", cut_frame: "" });
+
+  const vec = resolveDrawAiSelection(elements, ["vec"]);
+  assert.equal(vec.actions.thicken, "");
+  assert.match(vec.actions.denoise, /只用于位图/);
+  assert.equal(vec.actions.cut_frame, "");
+
+  const svg = resolveDrawAiSelection(elements, ["svg"]);
+  assert.match(svg.actions.thicken, /SVG/);
+  assert.equal(svg.actions.cut_frame, "", "导入 SVG 也能加外框（前端导出成位图再算）");
+
+  assert.match(resolveDrawAiSelection(elements, ["txt"]).actions.thicken, /字号/);
+  const thickest = resolveDrawAiSelection([rect("max", { strokeWidth: MAX_VECTOR_STROKE_WIDTH })], ["max"]);
+  assert.match(thickest.actions.thicken, /最粗/);
+});
+
+test("a shape with its bound text counts as one selection", () => {
+  const elements = [rect("box"), { id: "label", type: "text", containerId: "box" }];
+  const sel = resolveDrawAiSelection(elements, ["box", "label"]);
+  assert.equal(sel.mode, "single");
+  assert.equal(sel.element.id, "box");
+});
+
+test("sizes, radius and stroke width conversions", () => {
+  assert.deepEqual(elementSizeMm({ width: 200, height: -100 }), {
+    width_mm: 200 / DRAW_AI_CANVAS_PX_PER_MM,
+    height_mm: 100 / DRAW_AI_CANVAS_PX_PER_MM,
+  });
+  assert.equal(bitmapThickenRadiusPx(2000, 50), 8, "40 px/mm × 0.2 mm");
+  assert.equal(bitmapThickenRadiusPx(100, 50), 1, "至少 1 像素");
+  assert.equal(bitmapThickenRadiusPx(20000, 10), 20, "封顶 20");
+  assert.equal(bitmapThickenRadiusPx(0, 50), 1);
+  assert.equal(thickerStrokeWidth(1), 2);
+  assert.equal(thickerStrokeWidth(4), 6);
+  assert.equal(thickerStrokeWidth(15), MAX_VECTOR_STROKE_WIDTH);
+});
+
+test("padded bitmap grows around its centre", () => {
+  const geo = resizedBitmapGeometry({ x: 10, y: 20, width: 100, height: 50 }, { width: 200, height: 100 }, { width: 220, height: 120 });
+  assert.deepEqual(geo, { x: 5, y: 15, width: 110, height: 60 });
+  assert.deepEqual(
+    resizedBitmapGeometry({ x: 1, y: 2, width: 3, height: 4 }, { width: 0, height: 0 }, { width: 10, height: 10 }),
+    { x: 1, y: 2, width: 3, height: 4 },
+    "原尺寸未知时不变",
+  );
+});
+
+test("cut frame mm paths become closed red lines on the canvas, honouring rotation", () => {
+  const square = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]];
+  const [line] = cutFrameSkeletons([square], { x: 100, y: 50, width: 40, height: 40 });
+  assert.equal(line.type, "line");
+  assert.equal(line.strokeColor, CUT_FRAME_STROKE_COLOR);
+  assert.deepEqual([line.x, line.y], [100, 50]);
+  assert.deepEqual(line.points, [[0, 0], [40, 0], [40, 40], [0, 40], [0, 0]], "1 mm = 4 画布单位，首尾闭合");
+  assert.equal(line.customData.moss_cut_frame, true);
+
+  const [turned] = cutFrameSkeletons([square], { x: 100, y: 50, width: 40, height: 40, angle: Math.PI / 2 });
+  // 绕元素中心 (120, 70) 转 90°：左上角 (100, 50) → (140, 50)
+  assert.ok(Math.abs(turned.x - 140) < 1e-9 && Math.abs(turned.y - 50) < 1e-9, `${turned.x}, ${turned.y}`);
+  assert.deepEqual(turned.points.at(-1), [0, 0]);
+  assert.equal(cutFrameSkeletons([[[0, 0], [1, 1]]], { x: 0, y: 0, width: 4, height: 4 }).length, 0, "点太少的路径丢弃");
+});
+
+test("undo snapshot is valid only until the canvas changes again, and restores originals", () => {
+  const original = rect("vec", { strokeWidth: 2, version: 3 });
+  const edited = { ...original, strokeWidth: 4, version: 4 };
+  const frame = { id: "frame", type: "line", version: 1 };
+  const undo = createAiEditUndo({ before: [original], addedIds: ["frame"], layers: { a: 1 }, sceneRevAfter: "rev-2", label: "加粗线条" });
+  assert.equal(aiEditUndoValid(undo, "rev-2"), true);
+  assert.equal(aiEditUndoValid(undo, "rev-3"), false, "之后又画了东西就作废");
+  assert.equal(aiEditUndoValid(null, "rev-2"), false);
+  const restored = restoreFromAiEditUndo(undo, [edited, frame, rect("other")], () => 7);
+  assert.equal(restored[0].strokeWidth, 2);
+  assert.equal(restored[0].version, 5, "版本号继续往上加");
+  assert.equal(restored[0].versionNonce, 7);
+  assert.equal(restored[1].isDeleted, true, "新加的外框删掉");
+  assert.equal(restored[2].id, "other");
+  assert.equal(restored[2].version, undefined, "无关元素不动");
+});
+
+test("selection bar renders by mode", async () => {
+  const server = await createServer({
+    root: new URL("..", import.meta.url).pathname,
+    logLevel: "error",
+    server: { middlewareMode: true, hmr: false },
+    appType: "custom",
+  });
+  try {
+    const { DrawSelectionAiBar } = await server.ssrLoadModule("/src/components/draw/DrawSelectionAiBar.jsx");
+    const render = (props) =>
+      renderToStaticMarkup(React.createElement(DrawSelectionAiBar, { onAction() {}, onUndo() {}, working: "", ...props }));
+    const none = resolveDrawAiSelection([], []);
+    assert.equal(render({ selection: none, canUndo: false }), "", "未选中且没有可撤回的修改时不显示");
+    assert.match(render({ selection: none, canUndo: true, undoLabel: "去杂点" }), /撤回本次修改（去杂点）/);
+    const multi = resolveDrawAiSelection([rect("a"), rect("b")], ["a", "b"]);
+    const multiHtml = render({ selection: multi, canUndo: false });
+    assert.match(multiHtml, /请单选 1 个图形再微调/);
+    assert.doesNotMatch(multiHtml, /加粗线条/);
+    const vec = resolveDrawAiSelection([rect("a")], ["a"]);
+    const html = render({ selection: vec, canUndo: false });
+    assert.match(html, /id="draw-ai-bar-thicken"/);
+    assert.match(html, /id="draw-ai-bar-denoise"[^>]*disabled=""/, "矢量的去杂点禁用");
+    assert.match(html, /id="draw-ai-bar-cut-frame"/);
+    assert.match(render({ selection: vec, canUndo: false, working: "thicken" }), /加粗线条中\.\.\./);
+  } finally {
+    await server.close();
+  }
+});

@@ -1,0 +1,167 @@
+// 创作画板选中元素的本地微调（设计文档 docs/integration/draw-ai-design.md §2.3，DA-05）。
+// 纯函数：选中判断、毫米与画布单位换算、切割外框路径落画布、位图换图后的几何、撤回快照与作废规则。
+// 画布约定沿用导入 SVG：1 mm 放成 SVG_CANVAS_PX_PER_MM 个画布单位（成品尺寸仍由「宽 / 高」决定）。
+
+import { isDrawReferenceElement } from "./drawReference.js";
+import { isVectorImageElement, SVG_CANVAS_PX_PER_MM } from "./svgImport.js";
+
+/** 画布单位 / mm。 */
+export const DRAW_AI_CANVAS_PX_PER_MM = SVG_CANVAS_PX_PER_MM;
+/** 可以直接改线宽的矢量图形类型。 */
+const STROKE_TYPES = new Set(["rectangle", "ellipse", "diamond", "line", "arrow", "freedraw"]);
+/** 加粗线条时矢量线宽的上限（画布单位）。 */
+export const MAX_VECTOR_STROKE_WIDTH = 16;
+/** 位图加粗的目标量（mm），按图片分辨率换成像素半径。 */
+const BITMAP_THICKEN_MM = 0.2;
+/** 外扩切割框默认距离（mm）。 */
+export const DEFAULT_CUT_FRAME_OFFSET_MM = 2;
+/** 切割外框线条颜色（与图层面板切割层同色系）。 */
+export const CUT_FRAME_STROKE_COLOR = "#e03131";
+
+/** 选中的元素属于哪一类，决定浮条亮哪些按钮。 */
+export function drawAiElementKind(el) {
+  if (!el || el.isDeleted) return "other";
+  if (el.type === "image") {
+    if (isDrawReferenceElement(el)) return "other";
+    return isVectorImageElement(el) ? "vector_image" : "bitmap";
+  }
+  if (STROKE_TYPES.has(el.type)) return "vector";
+  if (el.type === "text") return "text";
+  return "other";
+}
+
+/**
+ * 浮条状态：未选中隐藏，多选只提示，单选按元素类型给出可用按钮与不可用原因。
+ * @returns {{ mode: "none" | "multi" | "single", element: object | null, kind: string,
+ *   actions: { thicken: string, denoise: string, cut_frame: string } }}
+ *   `actions` 的值为空串表示可用，否则是不可用原因。
+ */
+export function resolveDrawAiSelection(elements, selectedIds) {
+  const ids = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const chosen = (Array.isArray(elements) ? elements : []).filter((el) => el && !el.isDeleted && ids.has(el.id));
+  const none = { thicken: "", denoise: "", cut_frame: "" };
+  if (chosen.length === 0) return { mode: "none", element: null, kind: "other", actions: none };
+  // 带文字的图形：文字元素与容器同属一个选中，按容器算一个
+  const roots = chosen.filter((el) => !(el.containerId && ids.has(el.containerId)));
+  if (roots.length > 1) return { mode: "multi", element: null, kind: "other", actions: none };
+  const element = roots[0];
+  const kind = drawAiElementKind(element);
+  const actions = {
+    thicken: "",
+    denoise: kind === "bitmap" ? "" : "去杂点只用于位图（AI 生成或导入的图片）",
+    cut_frame: kind === "other" ? "这个元素不能加切割外框" : "",
+  };
+  if (kind === "vector_image") actions.thicken = "导入的 SVG / DXF 线宽由原文件决定，不能在这里加粗";
+  else if (kind === "text") actions.thicken = "文字请改字号或换粗体，不能在这里加粗";
+  else if (kind === "other") actions.thicken = "这个元素不能加粗";
+  else if (kind === "vector" && (Number(element.strokeWidth) || 0) >= MAX_VECTOR_STROKE_WIDTH) {
+    actions.thicken = "线条已经最粗了";
+  }
+  return { mode: "single", element, kind, actions };
+}
+
+/** 元素在画布上的物理尺寸（mm）。 */
+export function elementSizeMm(el) {
+  return {
+    width_mm: Math.max(Math.abs(Number(el?.width) || 0), 1) / DRAW_AI_CANVAS_PX_PER_MM,
+    height_mm: Math.max(Math.abs(Number(el?.height) || 0), 1) / DRAW_AI_CANVAS_PX_PER_MM,
+  };
+}
+
+/** 位图加粗的像素半径：约 0.2 mm，按图片每毫米像素数换算，限 1～20。 */
+export function bitmapThickenRadiusPx(naturalWidth, widthMm) {
+  const pxPerMm = Number(naturalWidth) / Number(widthMm);
+  if (!Number.isFinite(pxPerMm) || pxPerMm <= 0) return 1;
+  return Math.min(20, Math.max(1, Math.round(pxPerMm * BITMAP_THICKEN_MM)));
+}
+
+/** 矢量加粗后的线宽：约 1.5 倍、至少 +1，不超过上限。 */
+export function thickerStrokeWidth(strokeWidth) {
+  const current = Math.max(Number(strokeWidth) || 1, 0.5);
+  return Math.min(MAX_VECTOR_STROKE_WIDTH, Math.max(current + 1, Math.round(current * 1.5)));
+}
+
+/**
+ * 位图换成后端返回的新图后的几何：加粗补白边时像素变多，按新旧像素比例放大并保持中心不动。
+ */
+export function resizedBitmapGeometry(el, oldPx, newPx) {
+  const known = oldPx?.width > 0 && oldPx?.height > 0 && newPx?.width > 0 && newPx?.height > 0;
+  const width = known ? (el.width * newPx.width) / oldPx.width : el.width;
+  const height = known ? (el.height * newPx.height) / oldPx.height : el.height;
+  return {
+    x: el.x + (el.width - width) / 2,
+    y: el.y + (el.height - height) / 2,
+    width,
+    height,
+  };
+}
+
+/**
+ * 后端外框路径（mm，以区域左上角为原点）→ Excalidraw 闭合折线骨架。
+ * `region` 是送给后端那张图在画布上的范围（位图为元素本身，可带旋转；矢量为导出时的包围盒，angle 为 0）。
+ */
+export function cutFrameSkeletons(paths, region) {
+  const { x, y, width, height, angle = 0 } = region;
+  const sizeMm = elementSizeMm({ width, height });
+  const sx = Math.abs(width) / sizeMm.width_mm;
+  const sy = Math.abs(height) / sizeMm.height_mm;
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const toCanvas = ([mx, my]) => {
+    const px = x + mx * sx - cx;
+    const py = y + my * sy - cy;
+    return [cx + px * cos - py * sin, cy + px * sin + py * cos];
+  };
+  return (Array.isArray(paths) ? paths : [])
+    .filter((path) => Array.isArray(path) && path.length >= 4)
+    .map((path) => {
+      const points = path.map(toCanvas);
+      const [ox, oy] = points[0];
+      const relative = points.map(([px, py]) => [px - ox, py - oy]);
+      // 后端保证首尾相同；浮点误差下强制闭合，让后端按闭合图形切割
+      relative[relative.length - 1] = [0, 0];
+      return {
+        type: "line",
+        x: ox,
+        y: oy,
+        points: relative,
+        strokeColor: CUT_FRAME_STROKE_COLOR,
+        backgroundColor: "transparent",
+        strokeWidth: 1,
+        roughness: 0,
+        customData: { moss_cut_frame: true },
+      };
+    });
+}
+
+/**
+ * 撤回快照：改动前的元素（按 id）、新增的元素 id、改动前的图层，以及改动后的画布版本。
+ * 之后画布版本一变（用户又改了别的）就作废，避免一键撤回把之后画的东西一起抹掉（§1.6）。
+ */
+export function createAiEditUndo({ before, addedIds = [], layers, sceneRevAfter, label }) {
+  return {
+    before: new Map((before || []).map((el) => [el.id, el])),
+    addedIds: new Set(addedIds),
+    layers,
+    sceneRevAfter,
+    label,
+  };
+}
+
+/** 当前画布版本下撤回快照是否仍然有效。 */
+export function aiEditUndoValid(undo, sceneRev) {
+  return Boolean(undo && undo.sceneRevAfter && undo.sceneRevAfter === sceneRev);
+}
+
+/** 按快照还原：改过的元素换回原样（版本号往上加，让画布认作新改动），新增的元素标删除。 */
+export function restoreFromAiEditUndo(undo, currentElements, nonce = () => Math.floor(Math.random() * 2 ** 31)) {
+  const now = Date.now();
+  return (Array.isArray(currentElements) ? currentElements : []).map((el) => {
+    const bump = { version: (Number(el.version) || 0) + 1, versionNonce: nonce(), updated: now };
+    if (undo.addedIds.has(el.id)) return { ...el, ...bump, isDeleted: true };
+    const original = undo.before.get(el.id);
+    return original ? { ...original, ...bump } : el;
+  });
+}

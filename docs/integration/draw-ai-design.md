@@ -74,6 +74,7 @@
 ### 1.6 撤销栈与画布兼容
 - MOSS 创作画板基于 Excalidraw 0.18。现有 `DrawPage.jsx` 注释记录“经 `updateScene` 的改动进不了 Excalidraw 自己的撤销历史”，那是**未传 `captureUpdate` 时**的实测结论（0.18 默认按 `EVENTUALLY` 处理）。0.18 已导出 `CaptureUpdateAction`，`updateScene({ elements, captureUpdate: CaptureUpdateAction.IMMEDIATELY })` 会立即进入原生撤销栈，Cmd/Ctrl+Z 理论上可直接找回。
 - MOSS 的图层归属（`layersStateRef`）在 Excalidraw 之外，原生撤销恢复不了它。因此方案是：**元素变更优先走原生撤销，图层归属另存外部快照**；DA-05a 先实测确认原生撤销可用，不可用再退回全量外部快照。
+- **DA-05a 实测结论（2026-12-13）**：带 `captureUpdate: CaptureUpdateAction.IMMEDIATELY` 的 `updateScene` 确实进入原生撤销栈，浏览器测试里 Cmd / Ctrl+Z 能找回加粗前的线宽。浮条的「撤回本次修改」另存“改动前元素 + 新增元素 id + 改动前图层”，连图层一起还原；原生撤销只还原元素，撤掉新增的外框时图层随 `pruneDeletedLayerElements` 自动清理，再重做时外框不会自动回到切割层（需要重新归层），属已知限制。
 - 外部「撤回本次 AI 修改」沿用现有「撤销清空」的作废规则（`DrawPage.jsx` 中清空后又画了东西即作废）：AI 改动之后用户又在画布上做了别的修改，按钮自动失效，避免一键撤回把用户之后画的东西一起抹掉。
 
 ---
@@ -224,16 +225,18 @@
     - 挂孔改为优先挂在面积最大的一块上：写路由测试时发现，角落一个离主体较远的杂点会单独成块，而它恰好是全图最高点，孔就挂到了杂点上。若大块上方的孔位离别的内容太近，退回全图最高点（那里上方一定没有内容），孔边离内容的保证不变。
     - 本动作在 HTTP 处理线程同步执行；2048 像素以内的形态学 / 距离变换是亚秒级，不占急停通道（`server.rs` 每个连接一个线程，回环连接另有预留名额，急停在自己的连接上处理）。
   - 检查：路由单测 5 个（三种位图动作与统计、灰度输入提示与重调低分辨率提示、切割框闭合 mm 路径与局域网放行与分块提示、8 类非法输入的状态码与错误码、过程记录只有字节数不含图片正文）；`craft_post` 单测 32 个（新增去杂点、挂孔挂大块与被挡回退）；契约单测新增请求校验。
-- [ ] **DA-05a 撤销方案实测（小验证，先于浮条）**
+- [x] **DA-05a 撤销方案实测（小验证，先于浮条）**（2026-12-13 完成，结论见 §1.6）
   - 做：在 `DrawPage.jsx` 试 `updateScene` 带 `captureUpdate: CaptureUpdateAction.IMMEDIATELY`，确认 Cmd/Ctrl+Z 能找回元素；图层归属另存快照；按 §1.6 实现“之后又改了画布就作废”。原生撤销不可用时退回全量外部快照，并更新本文 §1.6。
   - 检查：浏览器测试覆盖“AI 改动 → 撤回 → 元素与图层逐项一致”“AI 改动 → 再画一笔 → 撤回按钮失效”。
-- [ ] **DA-05b 底部选中浮条 `DrawSelectionAiBar.jsx`（3 个按钮）**
+- [x] **DA-05b 底部选中浮条 `DrawSelectionAiBar.jsx`（3 个按钮）**（2026-12-13 完成）
+  - 实现：纯逻辑 `frontend/src/drawAiEdit.js`（选中判断、mm 换算、外框落画布、补边几何、撤回快照与作废），动作 `components/draw/useDrawSelectionAiEdit.js`，界面 `components/draw/DrawSelectionAiBar.jsx`。矢量加外框时先用 `exportToBlob` 按画布外观导出白底 PNG（包围盒由 `getCommonBounds` 给出，已含旋转），位图直接送原图、外框按元素旋转换回画布坐标；外框默认外扩 2 mm，进切割层，原来没分层时原图形一并进对应雕刻层，否则它会变成“未归层、不雕刻”。
+  - 检查：前端单测 8 个、浏览器测试 `tests/draw-ai-bar.browser.mjs`（未选 / 多选 / 单选、矢量加粗与原生撤销、浮条撤回与作废、位图加粗请求与补边几何、外框落画布与分层及撤回）；原有画板浏览器测试全部通过。
   - 做：复用 `selectedElementIds` 实现单选亮起、多选提示、未选隐藏；按钮只做 `加粗线条`、`去杂点`、`加切割外框` + 「撤回本次修改」；矢量前端直改，位图走 `/api/draw/local-op`。
   - 检查：前端单测与浏览器测试覆盖单选 / 多选 / 未选切换、三个按钮各一次、撤回，且现有预览与发送不受影响（改后预览自动标过期）。
-- [ ] **DA-05c 浮条补充按钮（可选）**
+- [-] **DA-05c 浮条补充按钮（可选，暂不做）**：按“界面先简单”的原则先不加；移图层已有图层面板，后端已支持 `thin`，以后有需要再加按钮。
   - 做：`变细线条`、`移到雕刻层 / 切割层`（复用图层面板逻辑）；先确认画板已有对齐能力，`居中幅面` 已有就不做。
   - 检查：同 DA-05b；位图点“移到切割层”时给出与图层面板一致的提示。
-- [ ] **DA-06 阶段 1 收尾与定锚**
+- [x] **DA-06 阶段 1 收尾与定锚**（2026-12-13 完成：`frontend-behavior.md` 与 `CHANGELOG.md` 已同步，`--finish` 通过）
   - 做：同步 `api-contracts.md`、`frontend-behavior.md` 与 `CHANGELOG.md`，跑 `node scripts/verify.mjs --finish`。
 
 ### 阶段 2：顶栏「AI 生图」弹窗 + 6 工艺预设 + 模型配置
