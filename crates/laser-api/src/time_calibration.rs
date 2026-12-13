@@ -1,8 +1,8 @@
 //! 工时自校准（r40，2026-11-16）：加工正常完成后比较“实际用时 / 预估用时”，按机器目标保留最近
 //! [`MAX_SAMPLES`] 次比值，取中位数（限制在 [`FACTOR_RANGE`]）作为校准系数，乘到之后预览的工时估算上。
 //!
-//! - 只收正常完成的整件作业：取消、失败、急停、断点续雕、SD 脱机（含上传与校验时间）、实际用时不足
-//!   [`MIN_ACTUAL_SECONDS`] 秒或没有预估值的一律不计；单次比值超出 [`RATIO_SANITY`] 视为异常不计。
+//! - 只收正常完成的整件作业：取消、失败、急停、断点续雕、SD 脱机（含上传与校验时间）、空跑模式（`dry_run`）、
+//!   实际用时不足 [`MIN_ACTUAL_SECONDS`] 秒或没有预估值的一律不计；单次比值超出 [`RATIO_SANITY`] 视为异常不计。
 //! - 至少 [`MIN_SAMPLES`] 次才开始校准；原始估算保留在 `raw_estimated_seconds`，`estimated_seconds` /
 //!   `estimated_minutes` 是校准后的值（各处显示的“预计用时”随之变准），`laser_seconds` 等分项保持原始值。
 //! - 存在运行目录 `settings.json`：已登记的机器按“机器 + 连接方式”写进
@@ -25,6 +25,7 @@ pub(crate) struct JobTiming<'a> {
     pub status: &'a str,
     pub resumed: bool,
     pub sd_offline: bool,
+    pub dry_run: bool,
     pub actual_seconds: f64,
     pub estimated_seconds: Option<f64>,
 }
@@ -39,6 +40,9 @@ pub(crate) fn sample_ratio(timing: &JobTiming<'_>) -> Result<f64, &'static str> 
     }
     if timing.sd_offline {
         return Err("sd_offline");
+    }
+    if timing.dry_run {
+        return Err("dry_run");
     }
     if !timing.actual_seconds.is_finite() || timing.actual_seconds < MIN_ACTUAL_SECONDS {
         return Err("too_short");
@@ -169,17 +173,24 @@ pub(crate) fn record_ratio(
     legacy_samples
 }
 
-fn legacy_calibration_for(
-    settings: &serde_json::Map<String, serde_json::Value>,
+fn legacy_entry_for_target<'a>(
+    settings: &'a serde_json::Map<String, serde_json::Value>,
     target: &str,
-) -> Option<(f64, usize)> {
+) -> Option<&'a serde_json::Value> {
     let store = settings.get(SETTINGS_KEY)?.as_object()?;
-    let entry = store.get(target).or_else(|| {
+    store.get(target).or_else(|| {
         store
             .iter()
             .find(|(k, _)| laser_device::targets_match_canonical(k, target))
             .map(|(_, v)| v)
-    })?;
+    })
+}
+
+fn legacy_calibration_for(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    target: &str,
+) -> Option<(f64, usize)> {
+    let entry = legacy_entry_for_target(settings, target)?;
     let ratios = entry_ratios(entry);
     factor_from(&ratios).map(|factor| (factor, ratios.len()))
 }
@@ -292,6 +303,155 @@ pub(crate) fn record_raw_estimate(payload: &serde_json::Value) -> Option<f64> {
             .and_then(|v| v.as_f64())
     })
     .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn status_item_from_entry(
+    target: &str,
+    entry: &serde_json::Value,
+    machine: Option<(&str, &str)>,
+) -> Option<serde_json::Value> {
+    let ratios = entry_ratios(entry);
+    if ratios.is_empty() {
+        return None;
+    }
+    let factor = factor_from(&ratios);
+    let mut item = serde_json::json!({
+        "target": target,
+        "samples": ratios.len(),
+        "factor": factor.map(|f| (f * 1000.0).round() / 1000.0),
+        "active": factor.is_some(),
+        "updated_at": entry.get("updated_at").cloned().unwrap_or(serde_json::Value::Null),
+    });
+    if let Some((machine_id, display_name)) = machine
+        && let Some(map) = item.as_object_mut()
+    {
+        map.insert(
+            "machine".into(),
+            serde_json::json!({
+                "id": machine_id,
+                "display_name": display_name,
+            }),
+        );
+    }
+    Some(item)
+}
+
+/// 组装 `GET /api/time-calibration` 的返回体（对齐 `link_capacity_status_from_settings`）：
+/// 先遍历机器名册，把已登记机器按“机器 + 连接方式”的工时校准投影到名下全部同连接方式地址；
+/// 再补齐旧表 `laser_time_calibration` 里尚未出现的目标。
+pub(crate) fn time_calibration_status_from_settings(
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    let mut targets = Vec::new();
+    let mut seen_targets = std::collections::HashSet::new();
+
+    if let Some(machines) = settings
+        .get(crate::machine_registry::SETTINGS_KEY)
+        .and_then(|v| v.get("machines"))
+        .and_then(|v| v.as_object())
+    {
+        let mut ordered_machines: Vec<(&String, &serde_json::Value)> = machines.iter().collect();
+        ordered_machines.sort_by(|(id_a, a), (id_b, b)| {
+            let ts_a = a.get("updated_at").and_then(|v| v.as_u64()).unwrap_or(0);
+            let ts_b = b.get("updated_at").and_then(|v| v.as_u64()).unwrap_or(0);
+            ts_b.cmp(&ts_a).then_with(|| id_a.cmp(id_b))
+        });
+
+        for (machine_id, machine_val) in ordered_machines {
+            let display_name = machine_val
+                .get("display_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(machine_id.as_str());
+            let mut addrs: Vec<(&str, &str, u64)> = machine_val
+                .get("addresses")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|addr| {
+                            let target = addr.get("target").and_then(|v| v.as_str())?;
+                            let kind = addr
+                                .get("kind")
+                                .and_then(|v| v.as_str())
+                                .filter(|k| matches!(*k, "serial" | "network"))
+                                .unwrap_or_else(|| {
+                                    crate::machine_registry::infer_target_kind(target)
+                                });
+                            let seen = addr
+                                .get("last_seen_at")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            Some((target, kind, seen))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            addrs.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(b.0)));
+
+            for (addr_target, kind, _) in addrs {
+                let canon = laser_device::canonicalize_target_key(addr_target);
+                if seen_targets.contains(&canon) {
+                    continue;
+                }
+                let machine_entry = machine_val
+                    .get("time_calibration")
+                    .and_then(|v| v.get(kind));
+                let legacy_entry = legacy_entry_for_target(settings, addr_target);
+                let chosen = match (machine_entry, legacy_entry) {
+                    (Some(m), Some(l)) => {
+                        let m_ratios = entry_ratios(m);
+                        let l_ratios = entry_ratios(l);
+                        if factor_from(&m_ratios).is_some()
+                            || (factor_from(&l_ratios).is_none() && !m_ratios.is_empty())
+                        {
+                            Some(m)
+                        } else if !l_ratios.is_empty() {
+                            Some(l)
+                        } else {
+                            None
+                        }
+                    }
+                    (Some(m), None) => Some(m),
+                    (None, Some(l)) => Some(l),
+                    (None, None) => None,
+                };
+                if let Some(entry) = chosen
+                    && let Some(item) =
+                        status_item_from_entry(addr_target, entry, Some((machine_id, display_name)))
+                {
+                    targets.push(item);
+                    seen_targets.insert(canon);
+                }
+            }
+        }
+    }
+
+    if let Some(store) = settings.get(SETTINGS_KEY).and_then(|v| v.as_object()) {
+        for (target, entry) in store {
+            let canon = laser_device::canonicalize_target_key(target);
+            if seen_targets.contains(&canon) {
+                continue;
+            }
+            let machine_summary =
+                crate::machine_registry::find_machine_for_target(settings, target);
+            let machine_ref = machine_summary
+                .as_ref()
+                .map(|m| (m.id.as_str(), m.display_name.as_str()));
+            if let Some(item) = status_item_from_entry(target, entry, machine_ref) {
+                targets.push(item);
+                seen_targets.insert(canon);
+            }
+        }
+    }
+
+    serde_json::json!({
+        "targets": targets,
+        "min_samples": MIN_SAMPLES,
+        "max_samples": MAX_SAMPLES,
+        "min_actual_seconds": MIN_ACTUAL_SECONDS,
+        "factor_range": [FACTOR_RANGE.0, FACTOR_RANGE.1],
+    })
 }
 
 impl ApiService {
@@ -422,66 +582,14 @@ impl ApiService {
     /// `GET /api/time-calibration`：各台机器的校准系数与样本数（只读，不含比值明细以外的数据）。
     pub(crate) fn time_calibration_status(&self) -> serde_json::Value {
         let settings = read_runtime_settings(self.runtime_path.as_deref());
-        let targets: Vec<serde_json::Value> = settings
-            .get(SETTINGS_KEY)
-            .and_then(|v| v.as_object())
-            .map(|store| {
-                store
-                    .iter()
-                    .map(|(target, entry)| {
-                        let ratios = entry_ratios(entry);
-                        let factor = factor_from(&ratios);
-                        let mut item = serde_json::json!({
-                            "target": target,
-                            "samples": ratios.len(),
-                            "factor": factor.map(|f| (f * 1000.0).round() / 1000.0),
-                            "active": factor.is_some(),
-                            "updated_at": entry.get("updated_at").cloned().unwrap_or(serde_json::Value::Null),
-                        });
-                        if let Some(machine) =
-                            crate::machine_registry::find_machine_for_target(&settings, target)
-                            && let Some(map) = item.as_object_mut()
-                        {
-                            map.insert(
-                                "machine".into(),
-                                serde_json::json!({
-                                    "id": machine.id,
-                                    "display_name": machine.display_name,
-                                }),
-                            );
-                        }
-                        item
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        serde_json::json!({
-            "targets": targets,
-            "min_samples": MIN_SAMPLES,
-            "max_samples": MAX_SAMPLES,
-            "min_actual_seconds": MIN_ACTUAL_SECONDS,
-            "factor_range": [FACTOR_RANGE.0, FACTOR_RANGE.1],
-        })
+        time_calibration_status_from_settings(&settings)
     }
 
     /// `POST /api/time-calibration {action:"reset", target?}`：清除某台（不给 target 时全部）机器的校准。
     pub(crate) fn reset_time_calibration(&self, target: Option<&str>) -> Result<(), String> {
         let res = update_runtime_settings(self.runtime_path.as_deref(), |settings| match target {
             Some(target) => {
-                if let Some(store) = settings
-                    .get_mut(SETTINGS_KEY)
-                    .and_then(|v| v.as_object_mut())
-                {
-                    store.remove(target);
-                    let matched: Vec<String> = store
-                        .keys()
-                        .filter(|k| laser_device::targets_match_canonical(k, target))
-                        .cloned()
-                        .collect();
-                    for key in matched {
-                        store.remove(&key);
-                    }
-                }
+                let mut targets_to_clear: Vec<String> = vec![target.to_owned()];
                 if let Some(machine) =
                     crate::machine_registry::find_machine_for_target(settings, target)
                     && let Some(machine_obj) = settings
@@ -489,13 +597,52 @@ impl ApiService {
                         .and_then(|v| v.get_mut("machines"))
                         .and_then(|v| v.get_mut(&machine.id))
                         .and_then(|v| v.as_object_mut())
-                    && let Some(cal_by_kind) = machine_obj
+                {
+                    if let Some(addresses) = machine_obj.get("addresses").and_then(|v| v.as_array())
+                    {
+                        for addr in addresses {
+                            let Some(addr_target) = addr.get("target").and_then(|v| v.as_str())
+                            else {
+                                continue;
+                            };
+                            let kind = addr
+                                .get("kind")
+                                .and_then(|v| v.as_str())
+                                .filter(|k| matches!(*k, "serial" | "network"))
+                                .unwrap_or_else(|| {
+                                    crate::machine_registry::infer_target_kind(addr_target)
+                                });
+                            if kind == machine.kind {
+                                targets_to_clear.push(addr_target.to_owned());
+                            }
+                        }
+                    }
+                    if let Some(cal_by_kind) = machine_obj
                         .get_mut("time_calibration")
                         .and_then(|v| v.as_object_mut())
+                    {
+                        cal_by_kind.remove(&machine.kind);
+                        if cal_by_kind.is_empty() {
+                            machine_obj.remove("time_calibration");
+                        }
+                    }
+                }
+                if let Some(store) = settings
+                    .get_mut(SETTINGS_KEY)
+                    .and_then(|v| v.as_object_mut())
                 {
-                    cal_by_kind.remove(&machine.kind);
-                    if cal_by_kind.is_empty() {
-                        machine_obj.remove("time_calibration");
+                    let matched: Vec<String> = store
+                        .keys()
+                        .filter(|k| {
+                            targets_to_clear.iter().any(|needle| {
+                                k.as_str() == needle.as_str()
+                                    || laser_device::targets_match_canonical(k, needle)
+                            })
+                        })
+                        .cloned()
+                        .collect();
+                    for key in matched {
+                        store.remove(&key);
                     }
                 }
             }

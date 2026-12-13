@@ -7621,3 +7621,209 @@ fn active_laser_serial_port_covers_deferred_handshake_inflight_jobs_and_explicit
         "当前连接的是 Wi-Fi 激光机时不应封锁历史串口"
     );
 }
+
+#[test]
+fn send_and_short_job_handshakes_register_machine_without_blocking_on_identity_failure() {
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::{Arc, Mutex};
+
+    struct HandshakeIdentityGrbl {
+        rx: Mutex<VecDeque<String>>,
+        /// `Some(name)` 时 `$I` 返回该机器名，`None` 时模拟旧固件返回 `error:3`。
+        machine_name: Option<String>,
+    }
+    impl laser_device::DeviceTransport for HandshakeIdentityGrbl {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            let mut q = self.rx.lock().unwrap();
+            match line.trim() {
+                "$$" => {
+                    for s in ["$30=1000", "$32=1", "$130=300.0", "$131=200.0", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$CD" => {
+                    for s in ["axes:", "  x:", "    max_travel_mm: 300", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$I" => match &self.machine_name {
+                    Some(name) => {
+                        q.push_back("[VER:4.1 FluidNC v4.1.1 (esp32-wifi) :bench]".to_owned());
+                        q.push_back(format!("[MSG:Machine: {name}]"));
+                        q.push_back("ok".to_owned());
+                    }
+                    None => q.push_back("error:3".to_owned()),
+                },
+                _ => q.push_back("ok".to_owned()),
+            }
+            Ok(())
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            if cmd == laser_device::RealtimeCommand::StatusQuery {
+                self.rx
+                    .lock()
+                    .unwrap()
+                    .push_back("<Idle|MPos:0.000,0.000,0.000|Bf:15,128>".to_owned());
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            Ok(self.rx.lock().unwrap().pop_front())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let gcode_file = gen_dir.join("send_handshake_test.gcode");
+    std::fs::write(
+        &gcode_file,
+        "G21\nG90\nG0 X10 Y10\nG1 X20 F1200 S200\nM5 S0\nM2\n",
+    )
+    .unwrap();
+    let target_identities: Arc<HashMap<String, Option<String>>> = Arc::new(HashMap::from([
+        (
+            "127.0.0.1:2501".to_owned(),
+            Some("SendOnly-Laser".to_owned()),
+        ),
+        (
+            "127.0.0.1:2502".to_owned(),
+            Some("FrameOnly-Laser".to_owned()),
+        ),
+        ("127.0.0.1:2503".to_owned(), None),
+    ]));
+    let factory_map = target_identities.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf())
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir])
+    .with_transport_factory(Arc::new(move |spec| {
+        let machine_name = factory_map.get(&spec.describe()).cloned().flatten();
+        Ok(Box::new(HandshakeIdentityGrbl {
+            rx: Mutex::new(VecDeque::new()),
+            machine_name,
+        }) as Box<dyn laser_device::DeviceTransport>)
+    }));
+
+    // 1. 从未调用 /api/connection/check，直接经发送路径握手完成作业 -> 登记进机器名册
+    let preview = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": gcode_file.to_string_lossy()
+        }),
+    );
+    assert_eq!(preview["success"], true, "{preview}");
+    let wf_id = preview["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send_res = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2501
+        }),
+    );
+    assert_eq!(send_res["success"], true, "{send_res}");
+    let done = wait_for_status(&service, &wf_id, "completed");
+    assert_eq!(done["result"]["status"], "completed", "{done}");
+
+    // 2. 从未调用 /api/connection/check，直接经短作业（走边框）握手完成 -> 登记进机器名册
+    let framing_res = post_json(
+        &service,
+        "/api/device/framing",
+        &serde_json::json!({
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 20,
+            "max_y": 20,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2502
+        }),
+    );
+    assert_eq!(framing_res["success"], true, "{framing_res}");
+
+    // 3. $I 返回 error:3（无法读取固件身份）时，不得阻断发送或短作业
+    let preview_no_id = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": gcode_file.to_string_lossy()
+        }),
+    );
+    assert_eq!(preview_no_id["success"], true, "{preview_no_id}");
+    let wf_no_id = preview_no_id["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send_no_id = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_no_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2503
+        }),
+    );
+    assert_eq!(send_no_id["success"], true, "{send_no_id}");
+    let done_no_id = wait_for_status(&service, &wf_no_id, "completed");
+    assert_eq!(done_no_id["result"]["status"], "completed", "{done_no_id}");
+
+    let no_id_framing = post_json(
+        &service,
+        "/api/device/framing",
+        &serde_json::json!({
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 15,
+            "max_y": 15,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2503
+        }),
+    );
+    assert_eq!(no_id_framing["success"], true, "{no_id_framing}");
+
+    let (st, machines) = service.dispatch_json(
+        "GET",
+        "/api/machines",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{machines}");
+    let list = machines["result"]["machines"].as_array().unwrap();
+    let find_by_addr = |addr: &str| {
+        list.iter().find(|m| {
+            m["addresses"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|item| item["target"] == addr))
+        })
+    };
+    let send_machine = find_by_addr("127.0.0.1:2501")
+        .unwrap_or_else(|| panic!("仅经发送握手的机器应登记到 GET /api/machines: {machines}"));
+    assert_eq!(send_machine["display_name"], "SendOnly-Laser");
+    let frame_machine = find_by_addr("127.0.0.1:2502")
+        .unwrap_or_else(|| panic!("仅经短作业握手的机器应登记到 GET /api/machines: {machines}"));
+    assert_eq!(frame_machine["display_name"], "FrameOnly-Laser");
+    assert!(
+        find_by_addr("127.0.0.1:2503").is_none(),
+        "未返回固件身份的旧固件不应写入空记录: {machines}"
+    );
+}

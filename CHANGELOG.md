@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复换 IP 后工时校准状态显示为空、空跑耗时污染校准、只经发送连上的机器不进名册与「套用最近」读错线距（2026-12-13）
+
+- **现象**：同一台机器换 IP 后向导显示“暂无工时校准”，预览却已按校准系数估时；空跑限速拉长的耗时被记成校准样本；只经发送或走边框握手的机器不出现在机器名册；材料实验室「套用最近」总把线距填 0.1、阈值 -1 并残留上一个条目标题。
+- **根因与修复**：`GET /api/time-calibration` 先按机器名册把校准投影到名下全部同通道地址再补旧表，清除时一并清名册与旧表同通道地址；空跑任务不记工时样本；发送与短作业完整握手后，地址未登记时补读只读 `$I` 登记名册（已登记不重复读，失败不阻断）；「套用最近」优先从 `artifacts` 顶层（及 `raster`）读线距与阈值，并清空条目标题。
+- **验证**：新增 `time_calibration_status_projects_registered_machine_addresses_and_reset_clears_all_same_kind`、`completed_dry_run_job_never_records_time_calibration_sample`、`send_and_short_job_handshakes_register_machine_without_blocking_on_identity_failure`、`material_lab_recent_reads_top_level_and_nested_pixel_size_and_threshold` 与前端单测，修前均失败；`node scripts/verify.mjs --finish` 全部通过（2152 项 Rust 测试、701 项前端单测、浏览器测试、回环 E2E 与本机快更）。未实机验证。
+- **关联**：`crates/laser-api/src/{time_calibration,send,safe_action,machine_registry}.rs`、`crates/laser-api/src/material_lab/mod.rs`、`frontend/src/{materialLabState.js,pages/MaterialLabPage.jsx}`、`docs/developer/{api-contracts,frontend-behavior}.md`。
+
 ### 修复画板图片 + 切割层漏传扫描参数并清零切缝补偿、填充设置跨页不同步、机器档案键不统一等 6 处显示与实际下发不一致（2026-12-13）
 
 - **现象**：画板“图片层 + 切割层”时双向扫描偏移失效、材料库切缝补偿被 0 覆盖；工作台改的填充设置常驻画板与材料实验室看不到，还会被反向覆盖；改线距或用语音改材料库后旧预览不标过期；同一串口 / 主机写法不同时机器档案裂成两份；材料实验室换机器或改行程后旧标定矩阵不标过期。

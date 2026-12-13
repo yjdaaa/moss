@@ -3279,6 +3279,8 @@ fn build_fluidnc_fake_grbl_responses(cd_lines: &[&str], gcode_line_count: usize)
     responses.extend(cd_lines.iter().map(|s| (*s).to_owned()));
     // Idle 预检 `?`
     responses.push("<Idle|MPos:0,0,0|Bf:15,128>".to_owned());
+    // 完整握手后补读固件身份 `$I`
+    responses.push("ok".to_owned());
     // FluidNC 开启自动上报 `$RI=200`（若为 GRBL error:3 则无此条）
     let is_fluidnc = !cd_lines
         .first()
@@ -3697,7 +3699,7 @@ fn fake_grbl_e2e_layered_air_assist_order_dry_run_and_preflight_recheck() {
     );
 
     let wire = fake_e2e.lines();
-    assert_eq!(&wire[..3], &["$$", "$CD", "$RI=200"]);
+    assert_eq!(&wire[..4], &["$$", "$CD", "$I", "$RI=200"]);
     let gcode_wire: Vec<&str> = wire
         .iter()
         .map(String::as_str)

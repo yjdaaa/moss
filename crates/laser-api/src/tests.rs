@@ -54,8 +54,8 @@ fn fake_transport_factory_with_settings(
             if line == "$$" {
                 responses.extend(self.extra_settings.iter().cloned());
                 responses.extend(["$30=1000", "$32=1", "ok"].map(str::to_owned));
-            } else if line == "$CD" || line.starts_with("$RI=") {
-                // 模拟 FluidNC：配置读取与自动上报设置都只回 ok，不占用 G-code 行的 ack 配额
+            } else if line == "$CD" || line == "$I" || line.starts_with("$RI=") {
+                // 模拟 FluidNC：配置读取、身份查询与自动上报设置都只回 ok，不占用 G-code 行的 ack 配额
                 responses.push_back("ok".into());
             } else if line == "G4 P0"
                 || self
@@ -109,6 +109,7 @@ fn recording_transport_factory(
             if line == "$$" {
                 responses.extend(["$30=1000", "$32=1", "ok"].map(str::to_owned));
             } else if line == "$CD"
+                || line == "$I"
                 || line.starts_with("$RI=")
                 || line == "$X"
                 || line == "G4 P0"

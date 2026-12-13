@@ -1121,18 +1121,47 @@ impl ApiService {
         let now = unix_seconds();
         let in_use = self.active_machine_targets();
         let mut registered = None;
-        if update_runtime_settings(self.runtime_path.as_deref(), |settings| {
+        match update_runtime_settings(self.runtime_path.as_deref(), |settings| {
             registered = Some(register_machine(
                 settings, &target, kind, identity, now, &in_use,
             ));
-        })
-        .is_ok()
-        {
-            self.invalidate_runtime_settings_cache();
-            registered
-        } else {
-            None
+        }) {
+            Ok(()) => {
+                self.invalidate_runtime_settings_cache();
+                registered
+            }
+            Err(err) => {
+                eprintln!("[laser-api] 机器名册登记写入失败 ({target}): {err}");
+                None
+            }
         }
+    }
+
+    /// 发送或短作业完整握手成功后查询固件身份（`$I`）并登记进机器名册。
+    /// 无运行目录、固件未返回身份或写盘失败时只记日志，不阻断后续发送或运动。
+    pub(crate) fn query_and_register_machine_on_handshake<T: laser_device::DeviceTransport>(
+        &self,
+        device: &mut laser_device::DeviceConnection<T>,
+        spec: &laser_device::ConnectionSpec,
+    ) {
+        if self.runtime_path.is_none() {
+            return;
+        }
+        // 已登记的地址不在每次发送 / 走边框前重复读身份（最多多等 0.5 s）；
+        // 同一地址换了另一台机器由连接检查的握手识别并改登记。
+        if self.machine_for_target(&spec.describe()).is_some() {
+            return;
+        }
+        let Some(identity) = device.query_identity(std::time::Duration::from_millis(500)) else {
+            if !device.is_channel_clean_for_reuse() {
+                eprintln!(
+                    "[laser-api] 握手后读取固件身份 $I 未收齐应答 ({})，跳过机器名册登记",
+                    spec.describe()
+                );
+            }
+            return;
+        };
+        let _ = self.register_machine_on_handshake(spec, &identity);
     }
 
     /// 按连接描述查询已登记机器保存的激光器类型（未登记或未设置返回 `None`）。

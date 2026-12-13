@@ -807,3 +807,54 @@ test("A2-6：标定矩阵与向导图案签名纳入有效幅面、运动参数�
   assert.match(pageSrc, /isWizardPatternStale/);
   assert.match(pageSrc, /workspaceLimits=\{effectiveWorkspaceLimits\}/);
 });
+
+test("B-3：套用最近工作流映射真实线距/阈值并清空条目标题与备注", () => {
+  assert.equal(typeof materialLabMod.recentWorkflowToEditorState, "function");
+  const mapped = materialLabMod.recentWorkflowToEditorState(
+    {
+      material: "椴木",
+      thickness_mm: 3,
+      laser_mode: "engrave",
+      engraving_mode: "raster",
+      params: {
+        laser_min_power: 0,
+        laser_max_power: 550,
+        feed_rate: 1600,
+        travel_rate: 3000,
+        passes: 2,
+        pixel_size_mm: 0.08,
+        threshold: 142,
+      },
+    },
+    {
+      materials: { 椴木: { aliases: ["椴木板", "basswood"] } },
+      fallbackMaterial: "胡桃木",
+      fallbackThickness: "5",
+    },
+  );
+  assert.equal(mapped.material, "椴木");
+  assert.equal(mapped.thickness, "3");
+  assert.equal(mapped.mode, "raster");
+  assert.equal(mapped.aliases, "椴木板, basswood");
+  assert.equal(mapped.entryTitle, "");
+  assert.equal(mapped.notes, "");
+  assert.equal(mapped.hasSavedCell, false);
+  assert.deepEqual(mapped.params, {
+    minPower: 0,
+    maxPower: 550,
+    feedRate: 1600,
+    travelRate: 3000,
+    passes: 2,
+    pixelSize: 0.08,
+    threshold: 142,
+  });
+
+  // 页面 handleSaveRecent 必须清空 entryTitle，避免残留上一条目的标题
+  const pageSrc = readPageSource("pages/MaterialLabPage.jsx");
+  const recentBlock = pageSrc.slice(
+    pageSrc.indexOf("const handleSaveRecent"),
+    pageSrc.indexOf("// Export JSON"),
+  );
+  assert.match(recentBlock, /recentWorkflowToEditorState/);
+  assert.match(recentBlock, /setEntryTitle\(/);
+});

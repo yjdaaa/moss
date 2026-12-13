@@ -31,6 +31,7 @@ import {
   MATERIAL_LAB_INTENT_EVENT,
   resolveMaterialLabSelection,
   resolveCellEditorValues,
+  recentWorkflowToEditorState,
   isCellEditorDirty,
   resolveMatrixModeParams,
   matrixInputSignature,
@@ -814,26 +815,27 @@ export function MaterialLabPage({
     try {
       const res = await postJson("/api/material-lab/recent", {});
       if (res.ok && res.data?.success) {
-        const p = res.data.result;
-        const nextMat = p.material || selectedMaterial;
-        const nextThick = String(p.thickness_mm || selectedThickness);
-        const mode = p.laser_mode === "cut" ? "cut" : p.engraving_mode || "raster";
-        setSelectedMaterial(nextMat);
-        setSelectedThickness(nextThick);
-        setActiveMode(mode);
-        changeMatrixMode(mode);
-        const existingAliases = materials[nextMat]?.aliases;
-        setAliases(Array.isArray(existingAliases) ? existingAliases.join(", ") : "");
-        setNotes("");
-        setHasSavedCell(false);
-        if (p.params) {
-          setMinPower(p.params.laser_min_power ?? 0);
-          setMaxPower(p.params.laser_max_power ?? 400);
-          setFeedRate(p.params.feed_rate ?? 1200);
-          setTravelRate(p.params.travel_rate ?? 3000);
-          setPasses(p.params.passes ?? 1);
-          setPixelSize(p.params.pixel_size_mm ?? 0.1);
-          setThreshold(p.params.threshold ?? -1);
+        const next = recentWorkflowToEditorState(res.data.result, {
+          materials,
+          fallbackMaterial: selectedMaterial,
+          fallbackThickness: selectedThickness,
+        });
+        setSelectedMaterial(next.material);
+        setSelectedThickness(next.thickness);
+        setActiveMode(next.mode);
+        changeMatrixMode(next.mode);
+        setAliases(next.aliases);
+        setEntryTitle(next.entryTitle);
+        setNotes(next.notes);
+        setHasSavedCell(next.hasSavedCell);
+        if (next.params) {
+          setMinPower(next.params.minPower);
+          setMaxPower(next.params.maxPower);
+          setFeedRate(next.params.feedRate);
+          setTravelRate(next.params.travelRate);
+          setPasses(next.params.passes);
+          setPixelSize(next.params.pixelSize);
+          setThreshold(next.params.threshold);
         }
         flashEditorStatus("已提取最近工作流真实参数（点下方保存即可入库）", 4000);
       } else {

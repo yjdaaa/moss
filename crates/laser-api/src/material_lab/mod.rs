@@ -284,9 +284,10 @@ impl ApiService {
                     .and_then(|v| v.as_i64())
                     .unwrap_or(3000)
                     .max(1) as i32;
-                let threshold = actual
-                    .get("threshold")
+                let threshold = artifacts
+                    .and_then(|a| a.get("threshold"))
                     .and_then(|v| v.as_i64())
+                    .or_else(|| actual.get("threshold").and_then(|v| v.as_i64()))
                     .unwrap_or(-1)
                     .clamp(-1, 255) as i32;
                 let passes = actual
@@ -294,10 +295,23 @@ impl ApiService {
                     .and_then(|v| v.as_i64())
                     .unwrap_or(1)
                     .max(1) as i32;
-                let pixel_size_mm = actual
-                    .get("pixel_size_mm")
+                let pixel_size_mm = artifacts
+                    .and_then(|a| a.get("pixel_size_mm"))
                     .and_then(|v| v.as_f64())
                     .filter(|v| v.is_finite() && *v > 0.0)
+                    .or_else(|| {
+                        artifacts
+                            .and_then(|a| a.get("raster"))
+                            .and_then(|r| r.get("pixel_size_mm"))
+                            .and_then(|v| v.as_f64())
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                    })
+                    .or_else(|| {
+                        actual
+                            .get("pixel_size_mm")
+                            .and_then(|v| v.as_f64())
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                    })
                     .unwrap_or(0.1);
                 serde_json::json!({
                     "laser_min_power": min_power,

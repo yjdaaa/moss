@@ -176,6 +176,41 @@ export function resolveCellEditorValues(materialsMap, materialName, thicknessKey
 }
 
 /**
+ * 将 `/api/material-lab/recent` 返回的最近工作流参数映射为材料参数编辑器字段。
+ * 套用最近参数时不继承上一条目的备注与标题（统一清空），避免保存时误覆盖目标条目标题。
+ */
+export function recentWorkflowToEditorState(
+  recent,
+  { materials = {}, fallbackMaterial = "", fallbackThickness = "3" } = {},
+) {
+  const material = recent?.material || fallbackMaterial;
+  const thickness = String(recent?.thickness_mm || fallbackThickness);
+  const mode = recent?.laser_mode === "cut" ? "cut" : recent?.engraving_mode || "raster";
+  const existingAliases = materials?.[material]?.aliases;
+  const params = recent?.params && typeof recent.params === "object" ? recent.params : null;
+  return {
+    material,
+    thickness,
+    mode,
+    aliases: Array.isArray(existingAliases) ? existingAliases.join(", ") : "",
+    entryTitle: "",
+    notes: "",
+    hasSavedCell: false,
+    params: params
+      ? {
+          minPower: params.laser_min_power ?? 0,
+          maxPower: params.laser_max_power ?? 400,
+          feedRate: params.feed_rate ?? 1200,
+          travelRate: params.travel_rate ?? 3000,
+          passes: params.passes ?? 1,
+          pixelSize: params.pixel_size_mm ?? 0.1,
+          threshold: params.threshold ?? -1,
+        }
+      : null,
+  };
+}
+
+/**
  * 判断材料参数面板当前编辑值是否相对于材料库已存值（或未存模式的初始默认值）有未保存修改。
  */
 export function isCellEditorDirty(materialsMap, materialName, thicknessKey, mode = "raster", current = {}) {

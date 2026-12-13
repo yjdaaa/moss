@@ -1319,3 +1319,129 @@ fn system_info_reports_material_write_generation_on_db_and_file_writes() {
     );
     assert!(lan_info["result"]["material_write_generation"].is_null());
 }
+
+#[test]
+fn material_lab_recent_reads_top_level_and_nested_pixel_size_and_threshold() {
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let img_path = gen_dir.join("recent_threshold.png");
+    image::GrayImage::from_fn(48, 32, |x, y| {
+        image::Luma([if (x + y) % 2 == 0 { 40 } else { 220 }])
+    })
+    .save(&img_path)
+    .unwrap();
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir]);
+
+    // 1. 图片预览将 pixel_size_mm 与 threshold 写在 artifacts 顶层：套用最近必须读到真实值而非 0.1 / -1
+    let preview = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": "recent_threshold.png",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 24.0,
+            "image_mode": "threshold",
+            "threshold": 142,
+            "pixel_size_mm": 0.08,
+            "manual_params": { "power_percent": 55, "feed_rate": 1600, "passes": 2 }
+        }),
+    );
+    assert_eq!(preview["success"], true, "{preview}");
+    let recent_img = post_json(&service, "/api/material-lab/recent", &serde_json::json!({}));
+    assert_eq!(recent_img["success"], true, "{recent_img}");
+    assert_eq!(recent_img["result"]["params"]["laser_max_power"], 550);
+    assert_eq!(recent_img["result"]["params"]["feed_rate"], 1600);
+    assert_eq!(recent_img["result"]["params"]["passes"], 2);
+    assert!(
+        (recent_img["result"]["params"]["pixel_size_mm"]
+            .as_f64()
+            .unwrap()
+            - 0.08)
+            .abs()
+            < 1e-6,
+        "图片预览顶层 pixel_size_mm 不得退回默认 0.1: {recent_img}"
+    );
+    assert_eq!(
+        recent_img["result"]["params"]["threshold"], 142,
+        "图片预览顶层 threshold 不得退回默认 -1: {recent_img}"
+    );
+
+    // 2. 文字转图片预览把 pixel_size_mm 写在 artifacts.raster.pixel_size_mm：套用最近同样能读到
+    service.workflows.lock().unwrap().clear();
+    let text_raster = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "text_fill": "fill",
+            "engrave_route": "image",
+            "pixel_size_mm": 0.07,
+            "manual_params": { "power_percent": 45, "feed_rate": 1800, "passes": 1 }
+        }),
+    );
+    assert_eq!(text_raster["success"], true, "{text_raster}");
+    let recent_text = post_json(&service, "/api/material-lab/recent", &serde_json::json!({}));
+    assert_eq!(recent_text["success"], true, "{recent_text}");
+    assert!(
+        (recent_text["result"]["params"]["pixel_size_mm"]
+            .as_f64()
+            .unwrap()
+            - 0.07)
+            .abs()
+            < 1e-6,
+        "文字光栅 artifacts.raster.pixel_size_mm 必须被读取: {recent_text}"
+    );
+
+    // 3. 兼容旧数据：仅在 artifacts.actual_params 里保存 pixel_size_mm / threshold 时仍能回退读取
+    service.workflows.lock().unwrap().clear();
+    service.workflows.lock().unwrap().insert(
+        "wf-legacy-actual".into(),
+        serde_json::json!({
+            "workflow_id": "wf-legacy-actual",
+            "status": "completed",
+            "updated_at": 9_999_999_999u64,
+            "input": {
+                "material": "椴木",
+                "thickness_mm": 3.0,
+            },
+            "artifacts": {
+                "laser_mode": "engrave",
+                "engraving_mode": "raster",
+                "actual_params": {
+                    "laser_min_power": 0,
+                    "laser_max_power": 620,
+                    "feed_rate": 1400,
+                    "travel_rate": 3000,
+                    "passes": 1,
+                    "pixel_size_mm": 0.12,
+                    "threshold": 165
+                }
+            }
+        }),
+    );
+    let recent_legacy = post_json(&service, "/api/material-lab/recent", &serde_json::json!({}));
+    assert_eq!(recent_legacy["success"], true, "{recent_legacy}");
+    assert_eq!(recent_legacy["result"]["workflow_id"], "wf-legacy-actual");
+    assert!(
+        (recent_legacy["result"]["params"]["pixel_size_mm"]
+            .as_f64()
+            .unwrap()
+            - 0.12)
+            .abs()
+            < 1e-6,
+        "旧数据 actual_params.pixel_size_mm 必须兼容回退: {recent_legacy}"
+    );
+    assert_eq!(recent_legacy["result"]["params"]["threshold"], 165);
+}

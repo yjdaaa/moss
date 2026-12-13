@@ -429,6 +429,7 @@ fn time_calibration_math_and_exclusion_rules() {
         status: "completed",
         resumed: false,
         sd_offline: false,
+        dry_run: false,
         actual_seconds: 120.0,
         estimated_seconds: Some(100.0),
     };
@@ -461,6 +462,13 @@ fn time_calibration_math_and_exclusion_rules() {
                 ..ok.clone()
             },
             "sd_offline",
+        ),
+        (
+            JobTiming {
+                dry_run: true,
+                ..ok.clone()
+            },
+            "dry_run",
         ),
         (
             JobTiming {
@@ -562,6 +570,7 @@ fn time_calibration_is_persisted_per_machine_and_applied_to_new_previews() {
             status: "completed",
             resumed: true,
             sd_offline: false,
+            dry_run: false,
             actual_seconds: 300.0,
             estimated_seconds: Some(200.0),
         },
@@ -581,6 +590,7 @@ fn time_calibration_is_persisted_per_machine_and_applied_to_new_previews() {
                 status: "completed",
                 resumed: false,
                 sd_offline: false,
+                dry_run: false,
                 actual_seconds: actual,
                 estimated_seconds: Some(200.0),
             },
@@ -710,6 +720,7 @@ fn time_calibration_follows_registered_machine_across_ip_change_and_resets_clean
                 status: "completed",
                 resumed: false,
                 sd_offline: false,
+                dry_run: false,
                 actual_seconds: actual,
                 estimated_seconds: Some(200.0),
             },
@@ -749,13 +760,18 @@ fn time_calibration_follows_registered_machine_across_ip_change_and_resets_clean
         "{serial_preview}"
     );
 
-    // GET /api/time-calibration 保留旧字段并多带 machine
+    // GET /api/time-calibration 保留旧字段、附带 machine 并投影到名下所有同连接方式地址
     let status = get(&service, "/api/time-calibration");
-    let first = &status["result"]["targets"][0];
-    assert_eq!(first["target"], "10.0.0.10:23");
-    assert_eq!(first["factor"], 1.4);
-    assert_eq!(first["machine"]["id"], m1.id);
-    assert_eq!(first["machine"]["display_name"], "Bench-Cal-Route");
+    let targets = status["result"]["targets"].as_array().unwrap();
+    for expected_addr in ["10.0.0.10:23", "10.0.0.20:23"] {
+        let item = targets
+            .iter()
+            .find(|t| t["target"] == expected_addr)
+            .unwrap_or_else(|| panic!("应投影 {expected_addr}: {status}"));
+        assert_eq!(item["factor"], 1.4);
+        assert_eq!(item["machine"]["id"], m1.id);
+        assert_eq!(item["machine"]["display_name"], "Bench-Cal-Route");
+    }
 
     // 按新 IP 重置也能清掉该机器 network 校准
     let (code, _) = post_status(
@@ -1020,5 +1036,127 @@ fn preview_explicit_connection_mode_with_empty_port_never_borrows_other_channel_
     assert_eq!(
         same_mode_preview["result"]["artifacts"]["time_estimate"]["calibration"]["factor"],
         1.6
+    );
+}
+
+#[test]
+fn time_calibration_status_projects_registered_machine_addresses_and_reset_clears_all_same_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("runtime");
+    std::fs::create_dir_all(&runtime).unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(runtime.clone());
+
+    let identity = laser_device::DeviceIdentity {
+        firmware: Some("FluidNC".into()),
+        version: Some("v4.1.1".into()),
+        machine_name: Some("Bench-Status-Proj".into()),
+    };
+    let old_net = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.1.10".into(),
+        port: 23,
+    };
+    let new_net = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.1.20".into(),
+        port: 23,
+    };
+    let usb = laser_device::ConnectionSpec::Serial {
+        port: "COM8".into(),
+        baud_rate: 115200,
+    };
+    let m1 = service
+        .register_machine_on_handshake(&old_net, &identity)
+        .unwrap();
+    let m2 = service
+        .register_machine_on_handshake(&new_net, &identity)
+        .unwrap();
+    let m3 = service
+        .register_machine_on_handshake(&usb, &identity)
+        .unwrap();
+    assert_eq!(m1.id, m2.id);
+    assert_eq!(m1.id, m3.id);
+
+    // 仅在旧 IP 上完成 2 次正常作业（新 IP 从未出现在旧表 laser_time_calibration）
+    for actual in [300.0, 260.0] {
+        let note = record_job_timing(
+            Some(&runtime),
+            "10.0.1.10:23",
+            &JobTiming {
+                status: "completed",
+                resumed: false,
+                sd_offline: false,
+                dry_run: false,
+                actual_seconds: actual,
+                estimated_seconds: Some(200.0),
+            },
+        );
+        assert_eq!(note["recorded"], true, "{note}");
+    }
+    // 另写一台未登记在机器名册里的旧表目标
+    for actual in [240.0, 240.0] {
+        let note = record_job_timing(
+            Some(&runtime),
+            "10.0.1.99:23",
+            &JobTiming {
+                status: "completed",
+                resumed: false,
+                sd_offline: false,
+                dry_run: false,
+                actual_seconds: actual,
+                estimated_seconds: Some(200.0),
+            },
+        );
+        assert_eq!(note["recorded"], true, "{note}");
+    }
+
+    let status = get(&service, "/api/time-calibration");
+    let targets = status["result"]["targets"].as_array().unwrap();
+    let new_ip_entry = targets
+        .iter()
+        .find(|item| item["target"] == "10.0.1.20:23")
+        .unwrap_or_else(|| panic!("换 IP 后的新地址必须从机器名册投影到状态列表: {status}"));
+    assert_eq!(new_ip_entry["factor"], 1.4);
+    assert_eq!(new_ip_entry["samples"], 2);
+    assert_eq!(new_ip_entry["active"], true);
+    assert_eq!(new_ip_entry["machine"]["id"], m1.id);
+    assert_eq!(new_ip_entry["machine"]["display_name"], "Bench-Status-Proj");
+
+    assert!(
+        targets.iter().any(|item| item["target"] == "10.0.1.10:23"),
+        "旧 IP 仍在名下且有效: {status}"
+    );
+    assert!(
+        targets
+            .iter()
+            .any(|item| item["target"] == "10.0.1.99:23" && item["factor"] == 1.2),
+        "未登记的旧表目标必须保留回退展示: {status}"
+    );
+    assert!(
+        !targets.iter().any(|item| item["target"] == "COM8@115200"),
+        "同机串口无样本不得借用网络校准: {status}"
+    );
+
+    // 按新 IP 重置：必须同时清掉名册 network 校准与名下旧 IP 在旧表里的残留
+    let (code, reset_resp) = post_status(
+        &service,
+        "/api/time-calibration",
+        &serde_json::json!({"action": "reset", "target": "10.0.1.20:23"}),
+    );
+    assert_eq!(code, 200, "{reset_resp}");
+    let after_targets = reset_resp["result"]["targets"].as_array().unwrap();
+    assert!(
+        !after_targets
+            .iter()
+            .any(|item| item["target"] == "10.0.1.20:23" || item["target"] == "10.0.1.10:23"),
+        "按新 IP 重置后该机器同连接方式新旧 IP 校准均须清空: {reset_resp}"
+    );
+    assert!(
+        after_targets
+            .iter()
+            .any(|item| item["target"] == "10.0.1.99:23"),
+        "无关目标不得被误删: {reset_resp}"
     );
 }

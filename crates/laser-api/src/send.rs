@@ -853,6 +853,7 @@ fn build_terminal_send_outcome(
                 status,
                 resumed: params.start_from_line > 0,
                 sd_offline: params.is_offline_sd,
+                dry_run: is_dry_run,
                 actual_seconds: elapsed_ms as f64 / 1000.0,
                 estimated_seconds: params.raw_estimate,
             },
@@ -2143,16 +2144,20 @@ impl ApiService {
                     .as_ref()
                     .is_some_and(|cur| cur.target_key != our_key)
         };
-        if mark_connected && !other_target_connected {
-            // 预检已完整通过，必须在启动后台发送线程前写入连通态与记住的能力：
-            // 防止极快完结的 worker 在 `recycle_clean_raw_transport` 时读到旧的未连通/旧目标而丢弃持久句柄，
-            // 也防止 worker 启动后立即失联却被父线程稍后反向覆写回已连接。
-            self.set_laser_connected_spec(&plan.spec);
-            self.remember_verified_connection_with_capabilities(
-                &plan.spec,
-                verified_limits_json.as_ref(),
-                verified_air_json.as_ref(),
-            );
+        if mark_connected {
+            if !other_target_connected {
+                // 预检已完整通过，必须在启动后台发送线程前写入连通态与记住的能力：
+                // 防止极快完结的 worker 在 `recycle_clean_raw_transport` 时读到旧的未连通/旧目标而丢弃持久句柄，
+                // 也防止 worker 启动后立即失联却被父线程稍后反向覆写回已连接。
+                self.set_laser_connected_spec(&plan.spec);
+                self.remember_verified_connection_with_capabilities(
+                    &plan.spec,
+                    verified_limits_json.as_ref(),
+                    verified_air_json.as_ref(),
+                );
+            }
+            // 完整握手后补读固件身份并登记机器名册（失败只记日志，不阻断发送）
+            self.query_and_register_machine_on_handshake(&mut device, &plan.spec);
         }
         std::thread::Builder::new()
             .name(format!("laser-send-{workflow_id}"))
@@ -2342,4 +2347,105 @@ fn send_approval_summary(
         parts.push(format!("从第 {line} 行继续"));
     }
     parts.join("；")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_dry_run_job_never_records_time_calibration_sample() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+
+        let fake: std::sync::Arc<dyn laser_device::DeviceTransport> =
+            std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+        let dry_state = std::sync::Arc::new(laser_device::DryRunState::new(1000));
+        dry_state.enable(Some(1000)).unwrap();
+        let dry_transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
+            std::sync::Arc::new(laser_device::DryRunTransport::wrap(fake, dry_state));
+        let cancel = laser_device::CancellationToken::default();
+        let progress = std::sync::Arc::new(laser_device::JobProgress::default());
+        progress
+            .lines_completed
+            .store(10, std::sync::atomic::Ordering::Release);
+        let job = std::sync::Arc::new(ActiveJob {
+            workflow_id: "wf-dry-cal".into(),
+            mode: "network",
+            target: "10.0.2.10:23".into(),
+            progress: progress.clone(),
+            cancel: cancel.clone(),
+            transport: dry_transport,
+            started_at: std::time::Instant::now() - std::time::Duration::from_secs(25),
+            spec: None,
+        });
+        let params = SendWorkerParams {
+            kind: laser_runtime::RecordKind::Workflow,
+            workflow_id: "wf-dry-cal".into(),
+            mode: "network",
+            target: "10.0.2.10:23".into(),
+            spec: laser_device::ConnectionSpec::Tcp {
+                host: "10.0.2.10".into(),
+                port: 23,
+            },
+            is_offline_sd: false,
+            sd_http_port: 80,
+            sd_upload_bytes: Vec::new(),
+            sd_upload_sha: String::new(),
+            lines: vec!["G0 X0 Y0".into(); 10],
+            scale_factor: 1.0,
+            start_from_line: 0,
+            origin_mpos: None,
+            current_mpos: None,
+            warnings: Vec::new(),
+            air_assist_notice: None,
+            // 实际 25 秒、预估 10 秒：比值 2.5 落在 RATIO_SANITY (0.2..=5.0) 之内，若不排除空跑必被收录
+            raw_estimate: Some(10.0),
+            runtime_path: Some(runtime.clone()),
+            object: serde_json::Map::new(),
+            cancel,
+            progress,
+            job,
+            voice_permit: None,
+            on_terminal: None,
+            store: None,
+            process_trace: None,
+            trace_bench_source: None,
+            trace_dry_run: true,
+            dry_run: true,
+            workflows: Default::default(),
+            calibrations: Default::default(),
+            active_jobs: Default::default(),
+            uncertain_jobs: Default::default(),
+            manual_air_off_alerts: Default::default(),
+            target_estop_epochs: Default::default(),
+            estop_epoch: 0,
+            shutdown_requested: Default::default(),
+            event_sink: Default::default(),
+            recyclable_raw_transport: None,
+            persistent_session: Default::default(),
+            laser_connected: Default::default(),
+            laser_connected_target: Default::default(),
+            short_io_targets: Default::default(),
+            target_open_locks: Default::default(),
+            guardian_wake: std::sync::Arc::new(crate::guardian::GuardianWake::new()),
+            twin_event_wake: std::sync::Arc::new(crate::guardian::GuardianWake::new()),
+        };
+
+        let (status, send_result, _, _) =
+            build_terminal_send_outcome(&params, "network", Ok(10), 10);
+        assert_eq!(status, "completed");
+        assert_eq!(send_result["dry_run"], true);
+        assert_eq!(
+            send_result["time_calibration"],
+            serde_json::json!({"recorded": false, "reason": "dry_run"}),
+            "空跑任务完工不得写入工时校准样本: {send_result}"
+        );
+        let settings = read_runtime_settings(Some(&runtime));
+        assert!(
+            !settings.contains_key(crate::time_calibration::SETTINGS_KEY),
+            "空跑任务不得污染 settings.json 工时校准表: {settings:?}"
+        );
+    }
 }

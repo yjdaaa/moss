@@ -2517,6 +2517,8 @@ impl ApiService {
                     Some(&air),
                 );
             }
+            // 完整握手后补读固件身份并登记机器名册（失败只记日志，不阻断短作业）
+            self.query_and_register_machine_on_handshake(&mut device, &spec);
         }
         let (outcome, channel_clean) = {
             let mut worker =
