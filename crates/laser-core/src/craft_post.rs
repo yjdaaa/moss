@@ -165,7 +165,7 @@ pub fn clean(gray: &GrayImage, options: CleanOptions) -> Result<CleanOutput, Cra
     }
     let threshold_used = options
         .binary
-        .then(|| options.threshold.unwrap_or_else(|| otsu_threshold(gray)));
+        .then(|| options.threshold.unwrap_or_else(|| binary_threshold(gray)));
     let content_level = threshold_used.unwrap_or(NEAR_WHITE_LEVEL);
     let bounds = content_bounds(gray, content_level).ok_or(CraftPostError::Blank)?;
     let full = Bounds {
@@ -226,6 +226,20 @@ pub fn clean(gray: &GrayImage, options: CleanOptions) -> Result<CleanOutput, Cra
             dropout_count,
         },
     })
+}
+
+/// 纯黑白输入缩小后的分界：一个输出像素里墨色占到约 1/4 就算黑，1 像素细线跨两格时也不会丢。
+const BINARY_INPUT_LEVEL: u8 = 191;
+
+/// 自动阈值：Otsu；图本来就是纯黑白时 Otsu 会落在 0 或 255 附近，缩小后被细线变成的灰点会全判成白，
+/// 这时改用 [`BINARY_INPUT_LEVEL`]。
+fn binary_threshold(gray: &GrayImage) -> u8 {
+    let level = otsu_threshold(gray);
+    if level <= 1 || level >= 254 {
+        BINARY_INPUT_LEVEL
+    } else {
+        level
+    }
 }
 
 /// 按物理面积换算的默认去杂点像素数（至少 2 像素）。
@@ -384,6 +398,13 @@ pub fn centerline(gray: &GrayImage, px_per_mm: f64) -> Result<Paths, CraftPostEr
     let (w, h) = binary.dimensions();
     if ink_bounds(&binary).is_none() {
         return Err(CraftPostError::Blank);
+    }
+    // 大面积实心块不是线稿，细化又慢又没意义：墨色超过一半直接拒绝
+    let ink_pixels = binary.as_raw().iter().filter(|&&p| p == 0).count();
+    if ink_pixels * 2 > binary.as_raw().len() {
+        return Err(CraftPostError::InvalidOptions(
+            "图里大块实心太多，不像线稿，不能转成单线矢量",
+        ));
     }
     // 四周补 1 像素空白，邻域查询不越界
     let (gw, gh) = (w as usize + 2, h as usize + 2);
@@ -710,24 +731,33 @@ pub fn morph(gray: &GrayImage, op: MorphOp, radius_px: u8) -> Result<MorphOutput
     let Some(ink) = ink_bounds(&binary) else {
         return Err(CraftPostError::Blank);
     };
-    let pad_px = if op == MorphOp::Thicken {
-        let (w, h) = binary.dimensions();
-        let room = ink
-            .x
-            .min(ink.y)
-            .min(w - ink.x - ink.width)
-            .min(h - ink.y - ink.height);
-        u32::from(radius_px).saturating_sub(room)
-    } else {
-        0
+    let (w, h) = binary.dimensions();
+    let room = ink
+        .x
+        .min(ink.y)
+        .min(w - ink.x - ink.width)
+        .min(h - ink.y - ink.height);
+    // imageproc 算距离时不把图外当白：内容离边缘不足半径时，加粗会被截断、补断线会把边上窄白边填黑。
+    // 加粗补边后保留（返回 pad_px 让调用方放大元素）；补断线补边算完再裁回原尺寸。
+    // 补断线要在内容外留出比半径宽的白边，先膨胀后腐蚀时才有白色可以“长回来”
+    let work_pad = match op {
+        MorphOp::Thicken => u32::from(radius_px).saturating_sub(room),
+        MorphOp::CloseGaps => (u32::from(radius_px) + 1).saturating_sub(room),
+        MorphOp::Thin => 0,
     };
-    let source = if pad_px > 0 {
+    let pad_px = if op == MorphOp::Thicken { work_pad } else { 0 };
+    let source = if work_pad > 0 {
         let mut padded = GrayImage::from_pixel(
-            binary.width() + 2 * pad_px,
-            binary.height() + 2 * pad_px,
+            binary.width() + 2 * work_pad,
+            binary.height() + 2 * work_pad,
             Luma([255]),
         );
-        image::imageops::replace(&mut padded, &binary, i64::from(pad_px), i64::from(pad_px));
+        image::imageops::replace(
+            &mut padded,
+            &binary,
+            i64::from(work_pad),
+            i64::from(work_pad),
+        );
         padded
     } else {
         binary.clone()
@@ -737,6 +767,11 @@ pub fn morph(gray: &GrayImage, op: MorphOp, radius_px: u8) -> Result<MorphOutput
         MorphOp::Thicken => erode(&source, Norm::L2, radius_px),
         MorphOp::Thin => dilate(&source, Norm::L2, radius_px),
         MorphOp::CloseGaps => open(&source, Norm::L2, radius_px),
+    };
+    let image = if op == MorphOp::CloseGaps && work_pad > 0 {
+        crop(&image, work_pad, work_pad, w, h)
+    } else {
+        image
     };
     let island_count = count_components(&image, Ink::Black);
     if island_count == 0 {
@@ -907,7 +942,9 @@ pub fn cut_frame(
 
     let hole_center_px = hole.map(|hole| {
         let lift = (hole.clearance_mm + hole.radius_mm) * ppm;
-        let center_above = |(x, y): (u32, u32)| (f64::from(x + pad), f64::from(y + pad) - lift);
+        // 从最高格子的上边缘（中心上方半格）再往上量，另留半格余量，保证孔边离内容 ≥ 承诺的距离
+        let center_above =
+            |(x, y): (u32, u32)| (f64::from(x + pad), f64::from(y + pad) - 1.0 - lift);
         // 优先挂在面积最大的一块上；若那里的孔会离别的内容太近，退回全图最高点（那里上方一定没有内容）。
         let pieces = components(&inside, Ink::Black);
         let largest = (1..pieces.area.len()).max_by_key(|&label| pieces.area[label]);
@@ -920,13 +957,21 @@ pub fn cut_frame(
             .map(center_above)
             .filter(|&(cx, cy)| {
                 let (px, py) = (cx.round() as u32, cy.round().max(0.0) as u32);
-                let needed = (lift - 1.0).max(0.0);
+                let needed = lift + 0.5;
                 distance2.get_pixel(px.min(fw - 1), py.min(fh - 1)).0[0] >= needed * needed
             });
         let center = on_largest
             .or_else(|| topmost_ink(&grid, |_, _| true).map(center_above))
             .unwrap_or((f64::from(pad), f64::from(pad) - lift));
-        paint_disc(&mut inside, center, (hole.radius_mm + hole.wall_mm) * ppm);
+        let tab_radius = (hole.radius_mm + hole.wall_mm) * ppm;
+        paint_disc(&mut inside, center, tab_radius);
+        // 挂耳与外扩区域之间补一段竖颈：低分辨率下取整误差也不会让挂耳脱开成单独一块
+        paint_stem(
+            &mut inside,
+            center,
+            tab_radius * 0.6,
+            center.1 + tab_radius + 2.0 * lift,
+        );
         center
     });
 
@@ -985,6 +1030,25 @@ fn topmost_ink(grid: &GrayImage, keep: impl Fn(u32, u32) -> bool) -> Option<(u32
         .filter(|&x| is_ink(x, min_y))
         .min_by_key(|&x| (2 * x).abs_diff(center2))
         .map(|x| (x, min_y))
+}
+
+/// 从挂耳圆心往下涂一段竖条（区域内 = 0），直到碰到已在区域内的像素或到 `max_y`。
+fn paint_stem(inside: &mut GrayImage, center: Point, half_width: f64, max_y: f64) {
+    let (w, h) = inside.dimensions();
+    let x0 = ((center.0 - half_width).floor().max(0.0) as u32).min(w - 1);
+    let x1 = ((center.0 + half_width).ceil().max(0.0) as u32).min(w - 1);
+    let mid = (center.0.round().max(0.0) as u32).min(w - 1);
+    let start = (center.1.round().max(0.0) as u32).min(h - 1);
+    let end = (max_y.ceil().max(0.0) as u32).min(h - 1);
+    for y in start..=end {
+        let reached = inside.get_pixel(mid, y).0[0] == 0 && f64::from(y) > center.1 + half_width;
+        for x in x0..=x1 {
+            inside.put_pixel(x, y, Luma([0]));
+        }
+        if reached {
+            break;
+        }
+    }
 }
 
 /// 在区域图上把圆盘涂成区域内（0）。
@@ -1068,7 +1132,8 @@ fn content_bounds(gray: &GrayImage, level: u8) -> Option<Bounds> {
         let scale = f64::from(TRIM_DETECT_MAX_LONG_PX) / f64::from(long);
         let dw = ((f64::from(w) * scale).round() as u32).max(1);
         let dh = ((f64::from(h) * scale).round() as u32).max(1);
-        detect_owned = resize_area(gray, dw, dh);
+        // 取区域内最暗值缩小：1～2 像素的细线缩小后仍在，不会被当成白边裁掉
+        detect_owned = resize_darkest(gray, dw, dh);
         &detect_owned
     } else {
         gray
@@ -1859,6 +1924,96 @@ mod tests {
         assert_eq!(centerline(&white(10, 10), 10.0), Err(CraftPostError::Blank));
         assert!(matches!(
             centerline(&img, 0.0),
+            Err(CraftPostError::InvalidOptions(_))
+        ));
+    }
+
+    #[test]
+    fn big_image_trim_and_pure_binary_threshold_keep_hairlines() {
+        // 审查发现：4096² 图缩小检测用面积平均会把 1 像素细边框当白边裁掉
+        let mut img = white(4096, 4096);
+        fill_rect(&mut img, 1800, 1800, 500, 500, 0);
+        fill_rect(&mut img, 40, 40, 4000, 1, 0);
+        fill_rect(&mut img, 40, 4040, 4000, 1, 0);
+        let out = clean(
+            &img,
+            CleanOptions {
+                target_long_side_mm: 400.0,
+                ..binary_opts()
+            },
+        )
+        .unwrap();
+        assert!(
+            out.image.width() > 1500,
+            "细边框还在，没被裁掉：{:?}",
+            out.image.dimensions()
+        );
+        // 纯黑白输入：Otsu 落在 0，缩小后细线全变白；改用中灰分界
+        let mut lines = white(1024, 1024);
+        fill_rect(&mut lines, 100, 100, 200, 200, 0);
+        for i in 0..8 {
+            fill_rect(&mut lines, 400 + i * 60, 50, 1, 900, 0);
+        }
+        let out = clean(
+            &lines,
+            CleanOptions {
+                target_long_side_mm: 40.0,
+                ..binary_opts()
+            },
+        )
+        .unwrap();
+        assert!(
+            out.stats.island_count >= 9,
+            "细线保留：{}",
+            out.stats.island_count
+        );
+    }
+
+    #[test]
+    fn close_gaps_near_the_edge_does_not_fill_the_margin() {
+        let mut img = white(100, 100);
+        fill_rect(&mut img, 3, 10, 3, 80, 0);
+        let out = morph(&img, MorphOp::CloseGaps, 8).unwrap();
+        assert_eq!(out.image.dimensions(), (100, 100), "补断线不改尺寸");
+        assert_eq!(out.pad_px, 0);
+        let margin_black = (0..3)
+            .flat_map(|x| (0..100).map(move |y| (x, y)))
+            .filter(|&(x, y)| out.image.get_pixel(x, y).0[0] == 0)
+            .count();
+        assert_eq!(margin_black, 0, "线左边 3 像素宽的白边不被填黑");
+    }
+
+    #[test]
+    fn hang_hole_keeps_its_clearance_even_on_huge_signs() {
+        for (size_mm, offset) in [(40.0, 0.5), (600.0, 0.5)] {
+            let mut img = white(400, 400);
+            fill_rect(&mut img, 100, 100, 200, 200, 0);
+            let out = cut_frame(
+                &img,
+                CutFrameOptions {
+                    hang_hole_diameter_mm: Some(3.0),
+                    ..frame_opts(size_mm, size_mm, offset)
+                },
+            )
+            .unwrap();
+            assert_eq!(out.piece_count, 1, "{size_mm} mm 挂耳连成一块");
+            let (cx, cy) = out.hang_hole_center_mm.unwrap();
+            let ink_top = size_mm / 4.0;
+            let clearance = ink_top - (cy + 1.5);
+            assert!(
+                clearance >= 1.0 - 1e-6,
+                "{size_mm} mm：孔边离内容 {clearance} mm，应 ≥ 1 mm"
+            );
+            assert!((cx - size_mm / 2.0).abs() < size_mm * 0.02);
+        }
+    }
+
+    #[test]
+    fn centerline_rejects_solid_blobs_quickly() {
+        let mut img = white(400, 400);
+        fill_rect(&mut img, 0, 0, 400, 300, 0);
+        assert!(matches!(
+            centerline(&img, 10.0),
             Err(CraftPostError::InvalidOptions(_))
         ));
     }

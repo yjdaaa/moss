@@ -471,11 +471,11 @@ impl DrawAiGenerateRequest {
             ));
         }
         if let Some(v) = self.target_long_side_mm
-            && (!v.is_finite() || v <= 0.0)
+            && (!v.is_finite() || v <= 0.0 || v > 10_000.0)
         {
             return Err(DrawAiError::new(
                 DrawAiErrorCode::InvalidRequest,
-                "target_long_side_mm 必须是正数",
+                "target_long_side_mm 应在 0～10000",
             ));
         }
         if let Some(area) = self.work_area {

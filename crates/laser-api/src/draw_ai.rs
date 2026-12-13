@@ -15,9 +15,45 @@ use crate::http::{failure, http_json, success, take_or_parse_json_object};
 
 /// `local-op` 请求体上限，与 `/api/draw/preview` 同档（服务器整体上限也是 20 MiB）。
 pub(crate) const LOCAL_OP_BODY_LIMIT: usize = 20 * 1024 * 1024;
+/// 同时进行的本地微调上限：一张 4096² 图每次连通域标记约 64 MB，局域网多台同时调用时防止内存堆起来。
+pub(crate) const LOCAL_OP_MAX_INFLIGHT: usize = 4;
+
+/// 占一个本地微调名额（计数器在 `ApiService::draw_local_op_inflight`），离开作用域释放。
+struct InflightSlot<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl<'a> InflightSlot<'a> {
+    fn acquire(counter: &'a std::sync::atomic::AtomicUsize) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        let mut current = counter.load(Ordering::Acquire);
+        loop {
+            if current >= LOCAL_OP_MAX_INFLIGHT {
+                return None;
+            }
+            match counter.compare_exchange(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(counter)),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+impl Drop for InflightSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
 
 /// `POST /api/draw/local-op`：解析、校验、执行一个本地微调动作。
-pub(crate) fn handle_local_op(body: &[u8], pre_parsed: Option<serde_json::Value>) -> Vec<u8> {
+pub(crate) fn handle_local_op(
+    body: &[u8],
+    pre_parsed: Option<serde_json::Value>,
+    inflight: &std::sync::atomic::AtomicUsize,
+) -> Vec<u8> {
     if body.len() > LOCAL_OP_BODY_LIMIT {
         return error_response(&DrawAiError::new(
             DrawAiErrorCode::ImageTooLarge,
@@ -40,6 +76,12 @@ pub(crate) fn handle_local_op(body: &[u8], pre_parsed: Option<serde_json::Value>
                 ));
             }
         };
+    let Some(_slot) = InflightSlot::acquire(inflight) else {
+        return error_response(&DrawAiError::new(
+            DrawAiErrorCode::DrawAiBusy,
+            "正在处理的图片太多，请稍后再试",
+        ));
+    };
     match run_local_op(&request) {
         Ok(result) => match serde_json::to_value(&result) {
             Ok(value) => http_json(200, success(value)),

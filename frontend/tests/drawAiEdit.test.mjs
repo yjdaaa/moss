@@ -20,6 +20,9 @@ import {
   thinnerStrokeWidth,
   parseDrawAiInstruction,
   fitInsideBox,
+  vectorExportScale,
+  isTransformedBitmap,
+  assignUnlayeredToDefaultLayers,
 } from "../src/drawAiEdit.js";
 
 const rect = (id, extra = {}) => ({ id, type: "rectangle", x: 0, y: 0, width: 40, height: 20, strokeWidth: 2, ...extra });
@@ -116,6 +119,11 @@ test("undo snapshot is valid only until the canvas changes again, and restores o
   assert.equal(aiEditUndoValid(undo, "rev-2"), true);
   assert.equal(aiEditUndoValid(undo, "rev-3"), false, "之后又画了东西就作废");
   assert.equal(aiEditUndoValid(null, "rev-2"), false);
+  const withLayers = createAiEditUndo({ before: [], sceneRevAfter: "rev-2", layersKeyAfter: "L1", label: "x" });
+  assert.equal(aiEditUndoValid(withLayers, "rev-2", "L1"), true);
+  assert.equal(aiEditUndoValid(withLayers, "rev-2", "L2"), false, "之后在图层面板改过也作废");
+  original.x = 999;
+  assert.equal(undo.before.get("vec").x, 0, "快照存副本，不受原对象原地修改影响");
   const restored = restoreFromAiEditUndo(undo, [edited, frame, rect("other")], () => 7);
   assert.equal(restored[0].strokeWidth, 2);
   assert.equal(restored[0].version, 5, "版本号继续往上加");
@@ -158,9 +166,9 @@ test("one-line instructions: local rules first, everything else goes to AI edit"
   assert.equal(parseDrawAiInstruction("   "), null);
   assert.equal(parseDrawAiInstruction("线条加粗一点").action, "thicken");
   assert.equal(parseDrawAiInstruction("太细了").action, "thicken");
-  assert.equal(parseDrawAiInstruction("太粗了，细一点").action, "thin");
+  assert.equal(parseDrawAiInstruction("太粗了细一点").action, "thin");
   assert.equal(parseDrawAiInstruction("去掉杂点").action, "denoise");
-  assert.equal(parseDrawAiInstruction("加个外框，要能挂起来").action, "cut_frame");
+  assert.equal(parseDrawAiInstruction("加个外框要能挂起来").action, "cut_frame");
   assert.deepEqual(parseDrawAiInstruction(" 给它戴顶帽子 "), { action: "ai_edit", instruction: "给它戴顶帽子" });
   assert.equal(thinnerStrokeWidth(3), 2);
   assert.equal(thinnerStrokeWidth(6), 4);
@@ -170,4 +178,32 @@ test("one-line instructions: local rules first, everything else goes to AI edit"
 test("AI edit result fits inside the original box, centred", () => {
   assert.deepEqual(fitInsideBox({ x: 0, y: 0, width: 200, height: 100 }, 50, 50), { x: 50, y: 0, width: 100, height: 100 });
   assert.deepEqual(fitInsideBox({ x: 10, y: 10, width: 100, height: 100 }, 0, 5), { x: 10, y: 10, width: 100, height: 100 });
+});
+
+test("negation, rewrites and compound sentences are not grabbed by local rules", () => {
+  for (const text of ["去掉外框", "把边框改成花边", "不要加粗", "背景弄干净一点再加只猫", "别加外框", "加粗一点，然后加个外框"]) {
+    assert.equal(parseDrawAiInstruction(text).action, "ai_edit", text);
+  }
+  assert.equal(parseDrawAiInstruction("去掉杂点").action, "denoise", "“去掉杂点”仍是本地去杂点");
+});
+
+test("export scale stays under the backend pixel limit and transformed bitmaps are restricted", () => {
+  assert.equal(vectorExportScale(200, 100), 3);
+  assert.ok(vectorExportScale(1600, 400) * 1600 <= 4000, "400 mm 长的矢量导出后不超过 4000 px");
+  assert.equal(isTransformedBitmap(bitmap("a")), false);
+  assert.equal(isTransformedBitmap(bitmap("b", { crop: { x: 0, y: 0, width: 4, height: 4 } })), true);
+  assert.equal(isTransformedBitmap(bitmap("c", { scale: [-1, 1] })), true);
+  const sel = resolveDrawAiSelection([bitmap("c", { scale: [-1, 1] })], ["c"]);
+  assert.match(sel.actions.thicken, /裁剪或翻转/);
+  assert.equal(sel.actions.cut_frame, "", "外框仍可加（走导出图）");
+});
+
+test("switching to layered mode puts every existing shape into its default layer", () => {
+  const elements = [bitmap("bmp"), rect("vec"), { id: "label", type: "text", containerId: "vec", x: 0, y: 0, width: 1, height: 1 }];
+  const { state, count } = assignUnlayeredToDefaultLayers(null, elements);
+  assert.equal(count, 2, "绑定文字跟随容器，不单独计");
+  assert.deepEqual(state.image.elementIds, ["bmp"]);
+  assert.deepEqual(state.engrave.elementIds, ["vec"]);
+  const [line] = cutFrameSkeletons([[[0, 0], [10, 0], [10, 5], [0, 5], [0, 0]]], { x: 0, y: 0, width: 40, height: 40 });
+  assert.deepEqual([line.width, line.height], [40, 20], "外框线的宽高按点的范围给出");
 });

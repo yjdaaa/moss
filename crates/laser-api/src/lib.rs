@@ -219,6 +219,8 @@ pub struct ApiService {
     guardian_config: guardian::GuardianConfig,
     /// 创作画板 AI 生图同一时刻只允许一个上游请求（第二个返回 409 `draw_ai_busy`，DA-08a）。
     draw_ai_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 同时进行的画板本地微调数（上限 `draw_ai::LOCAL_OP_MAX_INFLIGHT`，防止局域网并发把内存堆起来）。
+    draw_local_op_inflight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     pub(crate) jev_endpoint_override: Option<String>,
     #[cfg(test)]

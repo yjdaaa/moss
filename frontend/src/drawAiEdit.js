@@ -3,6 +3,13 @@
 // 画布约定沿用导入 SVG：1 mm 放成 SVG_CANVAS_PX_PER_MM 个画布单位（成品尺寸仍由「宽 / 高」决定）。
 
 import { isDrawReferenceElement } from "./drawReference.js";
+import {
+  assignElementsToDrawLayer,
+  isBitmapDrawElement,
+  isLaserCanvasElement,
+  resolveDrawLayersMembership,
+  serializeDrawLayersState,
+} from "./drawLayers.js";
 import { isVectorImageElement, SVG_CANVAS_PX_PER_MM } from "./svgImport.js";
 
 /** 画布单位 / mm。 */
@@ -17,6 +24,48 @@ const BITMAP_THICKEN_MM = 0.2;
 export const DEFAULT_CUT_FRAME_OFFSET_MM = 2;
 /** 切割外框线条颜色（与图层面板切割层同色系）。 */
 export const CUT_FRAME_STROKE_COLOR = "#e03131";
+/** 导出成位图求外框时的放大倍数上限（画布 4 单位 / mm × 3 ≈ 12 px/mm）。 */
+const VECTOR_EXPORT_MAX_SCALE = 3;
+/** 导出图长边上限（后端解码上限 4096 px，留余量）。 */
+const VECTOR_EXPORT_MAX_PX = 4000;
+
+/** 导出放大倍数：默认 3 倍，大图缩小到长边不超过 4000 px。 */
+export function vectorExportScale(width, height) {
+  const long = Math.max(Number(width) || 0, Number(height) || 0, 1);
+  return Math.min(VECTOR_EXPORT_MAX_SCALE, VECTOR_EXPORT_MAX_PX / long);
+}
+
+/** 裁剪过或翻转过的图片：像素级微调与原图对不上，这类只允许加外框（走导出图）。 */
+export function isTransformedBitmap(el) {
+  const scale = Array.isArray(el?.scale) ? el.scale : [1, 1];
+  return Boolean(el?.crop) || scale.some((v) => Number(v) < 0);
+}
+
+/** 图层状态的比较键（撤回快照判断“之后图层改过没有”）。 */
+export function drawLayersKey(layersState) {
+  return JSON.stringify(serializeDrawLayersState(layersState) ?? null);
+}
+
+/**
+ * 画布从“不分层”切到“分层”时，把还没归层的可雕刻图形放进各自默认的层（位图 → 图片雕刻，其余 → 矢量雕刻），
+ * 免得它们变成“未归层、不会雕刻”。绑定在图形里的文字跟随容器，不单独放。
+ */
+export function assignUnlayeredToDefaultLayers(layersState, elements) {
+  const membership = resolveDrawLayersMembership(layersState, elements);
+  const pending = membership.unassignedElements.filter((el) => isLaserCanvasElement(el) && !el.containerId);
+  let state = layersState;
+  let count = 0;
+  for (const kind of ["image", "engrave"]) {
+    const ids = pending.filter((el) => (kind === "image") === isBitmapDrawElement(el)).map((el) => el.id);
+    if (ids.length === 0) continue;
+    const outcome = assignElementsToDrawLayer(state, elements, ids, kind);
+    if (!outcome.error) {
+      state = outcome.state;
+      count += outcome.assignedCount;
+    }
+  }
+  return { state, count };
+}
 
 /** 选中的元素属于哪一类，决定浮条亮哪些按钮。 */
 export function drawAiElementKind(el) {
@@ -54,7 +103,13 @@ export function resolveDrawAiSelection(elements, selectedIds) {
     ai_edit: kind === "bitmap" ? "" : "AI 改图只能用在图片（位图）上",
   };
   const strokeWidth = Number(element.strokeWidth) || 0;
-  if (kind === "vector_image") {
+  if (kind === "bitmap" && isTransformedBitmap(element)) {
+    const reason = "裁剪或翻转过的图片不能直接改像素，请先还原；加切割外框可以用";
+    actions.thicken = reason;
+    actions.thin = reason;
+    actions.denoise = reason;
+    actions.ai_edit = reason;
+  } else if (kind === "vector_image") {
     actions.thicken = "导入的 SVG / DXF 线宽由原文件决定，不能在这里加粗";
     actions.thin = "导入的 SVG / DXF 线宽由原文件决定，不能在这里变细";
   } else if (kind === "text") {
@@ -97,7 +152,10 @@ export function thinnerStrokeWidth(strokeWidth) {
   return Math.max(1, Math.min(current - 1, Math.round(current / 1.5)));
 }
 
-/** 浮条一句话输入的本地规则（§2.3 A 路优先）：能直接做的不调模型，其余才走 AI 改图。 */
+/** 浮条一句话输入的本地规则（§2.3 A 路优先）：能直接做的不调模型，其余才走 AI 改图。
+ * 只认短命令；带否定、“改成 / 换成”、或几件事连在一起的句子不套本地规则，交给 AI 改图（“去掉外框”不会反而加外框）。 */
+const LOCAL_RULE_MAX_CHARS = 12;
+const NOT_LOCAL_PATTERN = /不要|不用|别|勿|取消|去掉外框|去掉边框|删|改成|换成|变成|再|然后|并且|同时|和|，|,|。|；|;/;
 const INSTRUCTION_RULES = [
   { action: "cut_frame", pattern: /外框|切割框|加框|边框|挂孔|切下来/ },
   { action: "denoise", pattern: /杂点|噪点|去噪|脏点|干净/ },
@@ -109,7 +167,8 @@ const INSTRUCTION_RULES = [
 export function parseDrawAiInstruction(text) {
   const trimmed = String(text || "").trim();
   if (!trimmed) return null;
-  const rule = INSTRUCTION_RULES.find((r) => r.pattern.test(trimmed));
+  const local = trimmed.length <= LOCAL_RULE_MAX_CHARS && !NOT_LOCAL_PATTERN.test(trimmed);
+  const rule = local ? INSTRUCTION_RULES.find((r) => r.pattern.test(trimmed)) : null;
   return rule ? { action: rule.action, instruction: trimmed } : { action: "ai_edit", instruction: trimmed };
 }
 
@@ -168,10 +227,15 @@ export function cutFrameSkeletons(paths, region) {
       const relative = points.map(([px, py]) => [px - ox, py - oy]);
       // 后端保证首尾相同；浮点误差下强制闭合，让后端按闭合图形切割
       relative[relative.length - 1] = [0, 0];
+      const xs = relative.map((p) => p[0]);
+      const ys = relative.map((p) => p[1]);
       return {
         type: "line",
         x: ox,
         y: oy,
+        // 线条的宽高按点的范围给出（不给时 Excalidraw 留默认值，别处按 x + width 排位置会算错）
+        width: Math.max(...xs) - Math.min(...xs),
+        height: Math.max(...ys) - Math.min(...ys),
         points: relative,
         strokeColor: CUT_FRAME_STROKE_COLOR,
         backgroundColor: "transparent",
@@ -186,19 +250,22 @@ export function cutFrameSkeletons(paths, region) {
  * 撤回快照：改动前的元素（按 id）、新增的元素 id、改动前的图层，以及改动后的画布版本。
  * 之后画布版本一变（用户又改了别的）就作废，避免一键撤回把之后画的东西一起抹掉（§1.6）。
  */
-export function createAiEditUndo({ before, addedIds = [], layers, sceneRevAfter, label }) {
+export function createAiEditUndo({ before, addedIds = [], layers, sceneRevAfter, layersKeyAfter = "", label }) {
   return {
-    before: new Map((before || []).map((el) => [el.id, el])),
+    // 存副本：Excalidraw 挪动元素时会原地改对象
+    before: new Map((before || []).map((el) => [el.id, { ...el }])),
     addedIds: new Set(addedIds),
     layers,
     sceneRevAfter,
+    layersKeyAfter,
     label,
   };
 }
 
-/** 当前画布版本下撤回快照是否仍然有效。 */
-export function aiEditUndoValid(undo, sceneRev) {
-  return Boolean(undo && undo.sceneRevAfter && undo.sceneRevAfter === sceneRev);
+/** 撤回快照是否仍然有效：画布版本没变，且（给了图层键时）图层也没再改过。 */
+export function aiEditUndoValid(undo, sceneRev, layersKey) {
+  if (!undo || !undo.sceneRevAfter || undo.sceneRevAfter !== sceneRev) return false;
+  return layersKey === undefined || !undo.layersKeyAfter || undo.layersKeyAfter === layersKey;
 }
 
 /** 按快照还原：改过的元素换回原样（版本号往上加，让画布认作新改动），新增的元素标删除。 */

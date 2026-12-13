@@ -86,10 +86,20 @@ export function drawAiPlacementOrigin(elements) {
 }
 
 /**
- * 生成结果要不要放进图层（§2.2）：画布已分层、画布上没有别的图形、或结果必须是矢量层（切割 / 矢量雕刻）时放；
- * 画布没分层且已有别的图形、结果是图片雕刻时不放——单一刻法照常把它刻出来，也不会让别的图形变成“未归层”。
+ * 生成结果要不要放进图层（§2.2）：画布已分层时放进对应层；没分层时只有切割结果必须分层（切割只能靠切割层），
+ * 图片雕刻与矢量雕刻结果照单一刻法刻，不强行分层——否则之后画的图形都会变成“未归层、不雕刻”。
+ * 需要分层而画布原来没分层时，调用方先把已有图形放进默认层。
  */
-export function shouldAssignDrawAiLayer({ layered, hasOtherLaserElements, layer }) {
-  if (layered || !hasOtherLaserElements) return true;
-  return layer !== "image";
+export function shouldAssignDrawAiLayer({ layered, layer }) {
+  return Boolean(layered) || layer === "cut";
+}
+
+/** 位图结果落画布的尺寸：长边取建议尺寸的长边，宽高比按实际像素（本地重调后宽高比可能变）。 */
+export function drawAiBitmapSizeMm(result) {
+  const size = result?.size || {};
+  const long = Math.max(Number(size.width_mm) || 0, Number(size.height_mm) || 0);
+  const w = Number(result?.output?.width_px);
+  const h = Number(result?.output?.height_px);
+  if (!(long > 0) || !(w > 0) || !(h > 0)) return size;
+  return w >= h ? { width_mm: long, height_mm: (long * h) / w } : { width_mm: (long * w) / h, height_mm: long };
 }

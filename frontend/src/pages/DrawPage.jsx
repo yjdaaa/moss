@@ -96,17 +96,18 @@ import { AiGenerateModal } from "../components/draw/AiGenerateModal.jsx";
 import {
   canvasSizeFromMm,
   DRAW_AI_LAYER_LABELS,
+  drawAiBitmapSizeMm,
   drawAiPlacementOrigin,
   drawAiPreset,
   shouldAssignDrawAiLayer,
 } from "../drawAiGenerate.js";
+import { assignUnlayeredToDefaultLayers } from "../drawAiEdit.js";
 import { extractSvgVectors } from "../svgImport.js";
 import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdit.js";
 import { DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY } from "../workbenchLayout.js";
 import {
   assignElementsToDrawLayer,
   buildDrawPreviewRequest,
-  isLaserCanvasElement,
   clearDrawLayerElements,
   drawLayersFillSignature,
   drawLayersSignature,
@@ -414,7 +415,7 @@ export function DrawPage({
   const {
     handleImportSceneFile,
     handleImportSvgFile,
-    placeImportedVector,
+    buildImportedVectorElement,
     clearReferenceElements,
     exportScene,
     downloadPng,
@@ -585,22 +586,21 @@ export function DrawPage({
     const before = api.getSceneElements();
     const layersBefore = layersStateRef.current;
     const layered = resolveDrawLayersMembership(layersBefore, before).hasAssignedLayers;
-    const hasOtherLaserElements = before.some(isLaserCanvasElement);
     let element;
+    let placedSize = result.size;
     if (result.output?.kind === "svg") {
       const parsed = extractSvgVectors(result.output.svg);
-      element = placeImportedVector({
+      // 只建元素、不写回；下面经撤销入口一次写回，原生撤销才能单独撤掉这一步
+      element = buildImportedVectorElement({
         name: `AI ${preset.label}.svg`,
-        kind: "SVG",
         data: parsed.data,
         sizeMm: { width: result.size.width_mm, height: result.size.height_mm },
-        ignored: parsed.ignored,
-        report: parsed.report || null,
         svg: parsed.svg,
         api,
       });
       if (!element) throw new Error("矢量没能放到画布上");
     } else {
+      placedSize = drawAiBitmapSizeMm(result);
       const fileId = `moss-ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       api.addFiles([{ id: fileId, dataURL: result.output.image_data_url, mimeType: "image/png", created: Date.now() }]);
       const at = drawAiPlacementOrigin(before);
@@ -609,17 +609,22 @@ export function DrawPage({
           type: "image",
           x: at.x,
           y: at.y,
-          ...canvasSizeFromMm(result.size),
+          ...canvasSizeFromMm(placedSize),
           fileId,
           status: "saved",
           customData: { moss_ai: { preset: result.preset } },
         },
       ]);
     }
-    const next = result.output?.kind === "svg" ? api.getSceneElements() : [...before, element];
+    const next = [...before, element];
     let layers = layersBefore;
     const notes = [];
-    if (shouldAssignDrawAiLayer({ layered, hasOtherLaserElements, layer: result.layer })) {
+    if (shouldAssignDrawAiLayer({ layered, layer: result.layer })) {
+      if (!layered) {
+        const placed = assignUnlayeredToDefaultLayers(layers, before);
+        layers = placed.state;
+        if (placed.count > 0) notes.push(`画布改为分层加工：原有 ${placed.count} 个图形放进了默认的雕刻层，可在图层面板调整`);
+      }
       const outcome = assignElementsToDrawLayer(layers, next, [element.id], result.layer, {
         surfaceOnlyMaterial: isSurfaceOnlyLibMat,
       });
@@ -629,15 +634,12 @@ export function DrawPage({
         notes.push(`放入「${DRAW_AI_LAYER_LABELS[result.layer]}」图层`);
       }
     }
-    selectionAi.commitWithUndo(next, { before: [], addedIds: [element.id], layersBefore, label: "AI 生图" });
-    if (layers !== layersBefore) {
-      persistLayersWithScene(layers);
-      setLayersPanelOpen(true);
-    }
+    selectionAi.commitWithUndo(next, { before: [], addedIds: [element.id], layersBefore, layersAfter: layers, label: "AI 生图" });
+    if (layers !== layersBefore) setLayersPanelOpen(true);
     setHasSceneImages(hasSceneImageElements(next));
     setTimeout(() => api.scrollToContent?.([element], { fitToContent: true }), 40);
     const text = [
-      `已放到画布：${preset.label}（${Number(result.size.width_mm).toFixed(0)}×${Number(result.size.height_mm).toFixed(0)} mm）`,
+      `已放到画布：${preset.label}（${Number(placedSize.width_mm).toFixed(0)}×${Number(placedSize.height_mm).toFixed(0)} mm）`,
       ...notes,
       "不满意可点「撤回本次修改」",
     ].join("；");

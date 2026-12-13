@@ -131,6 +131,16 @@ try {
         },
       });
     }
+    if (url.pathname === "/api/draw/ai-settings") {
+      return json({
+        success: true,
+        result: {
+          settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "vendor/img", edit_model: "", svg_model: "" },
+          has_key: true,
+          can_edit: true,
+        },
+      });
+    }
     if (url.pathname === "/api/draw/ai-edit") {
       const body = JSON.parse(req.postData() || "{}");
       aiEdits.push(body);
@@ -264,6 +274,7 @@ try {
   assert.deepEqual(frame.points.at(-1), [0, 0], "闭合");
   assert.deepEqual(scene.layers?.cut?.elementIds, [frame.id], "外框进切割层");
   assert.deepEqual(scene.layers?.image?.elementIds, ["bmp-1"], "原来没分层时原图进图片雕刻层");
+  assert.deepEqual(scene.layers?.engrave?.elementIds, ["vec-1"], "其余矢量图形自动进矢量雕刻层，不会变成不雕刻");
   await page.locator("#draw-ai-bar-undo").click();
   scene = await waitScene(
     (s) => !(s.elements || []).some((el) => el.customData?.moss_cut_frame && !el.isDeleted),

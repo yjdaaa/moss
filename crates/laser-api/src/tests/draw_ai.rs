@@ -318,3 +318,36 @@ fn process_trace_records_only_sizes_never_image_bodies() {
     assert!(!timeline.contains(&reply_payload), "结果图片不进记录");
     assert!(!day.join("laser-files").exists(), "不另存图片附件");
 }
+
+#[test]
+fn local_op_refuses_when_too_many_are_in_flight() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = service_at(&temp);
+    service.draw_local_op_inflight.store(
+        crate::draw_ai::LOCAL_OP_MAX_INFLIGHT,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    let (status, body) = post(
+        &service,
+        request(serde_json::json!({"action": "denoise"})),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["detail"]["error_code"], "draw_ai_busy");
+    service
+        .draw_local_op_inflight
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let (status, _) = post(
+        &service,
+        request(serde_json::json!({"action": "denoise"})),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(status, 200, "名额释放后照常处理");
+    assert_eq!(
+        service
+            .draw_local_op_inflight
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "处理完归还名额"
+    );
+}

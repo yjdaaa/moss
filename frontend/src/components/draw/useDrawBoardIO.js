@@ -145,14 +145,14 @@ export function useDrawBoardIO({
     };
   }, [excalidrawAPI, sceneDirtyRef, setSceneRev, setStatus]);
 
-  const placeImportedVector = useCallback(
-    ({ name, kind = "SVG", data, sizeMm, ignored, report = null, svg, units = null, fromWorkbench = false, api: apiOverride = null }) => {
+  /** 只建导入矢量元素（加文件、排位置），不写回画布；AI 生图用它，再经撤销入口一次写回。 */
+  const buildImportedVectorElement = useCallback(
+    ({ name, data, sizeMm, svg, api: apiOverride = null }) => {
       const api = apiOverride || excalidrawApiRef.current;
-      if (!api) return false;
+      if (!api) return null;
       const fileId = `moss-svg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       api.addFiles([{ id: fileId, dataURL: svgDataUrl(svg), mimeType: "image/svg+xml", created: Date.now() }]);
-      const current = api.getSceneElements();
-      const live = current.filter((el) => !el.isDeleted);
+      const live = api.getSceneElements().filter((el) => !el.isDeleted);
       let x = 0;
       let y = 0;
       if (live.length > 0) {
@@ -171,6 +171,17 @@ export function useDrawBoardIO({
           customData: { moss_vector: { ...data, canvas_mm_per_unit: 1 / SVG_CANVAS_PX_PER_MM }, source_name: name },
         },
       ]);
+      return element;
+    },
+    [excalidrawApiRef],
+  );
+
+  const placeImportedVector = useCallback(
+    ({ name, kind = "SVG", data, sizeMm, ignored, report = null, svg, units = null, fromWorkbench = false, api: apiOverride = null }) => {
+      const api = apiOverride || excalidrawApiRef.current;
+      if (!api) return false;
+      const element = buildImportedVectorElement({ name, data, sizeMm, svg, api });
+      const current = api.getSceneElements();
       const next = [...current, element];
       sceneDirtyRef.current = true;
       api.updateScene({ elements: next });
@@ -189,7 +200,7 @@ export function useDrawBoardIO({
       }
       return element;
     },
-    [excalidrawApiRef, sceneDirtyRef, setHasSceneImages, setSceneRev, setStatus],
+    [excalidrawApiRef, buildImportedVectorElement, sceneDirtyRef, setHasSceneImages, setSceneRev, setStatus],
   );
 
   // 工作台直接导入 .svg（r80）：前端本地解析清洗后经内存移交到画板
@@ -363,7 +374,7 @@ export function useDrawBoardIO({
   return {
     handleImportSceneFile,
     handleImportSvgFile,
-    placeImportedVector,
+    buildImportedVectorElement,
     clearReferenceElements,
     exportScene,
     downloadPng,

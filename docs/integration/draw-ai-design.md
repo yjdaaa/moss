@@ -229,7 +229,7 @@
   - 做：在 `DrawPage.jsx` 试 `updateScene` 带 `captureUpdate: CaptureUpdateAction.IMMEDIATELY`，确认 Cmd/Ctrl+Z 能找回元素；图层归属另存快照；按 §1.6 实现“之后又改了画布就作废”。原生撤销不可用时退回全量外部快照，并更新本文 §1.6。
   - 检查：浏览器测试覆盖“AI 改动 → 撤回 → 元素与图层逐项一致”“AI 改动 → 再画一笔 → 撤回按钮失效”。
 - [x] **DA-05b 底部选中浮条 `DrawSelectionAiBar.jsx`（3 个按钮）**（2026-12-13 完成）
-  - 实现：纯逻辑 `frontend/src/drawAiEdit.js`（选中判断、mm 换算、外框落画布、补边几何、撤回快照与作废），动作 `components/draw/useDrawSelectionAiEdit.js`，界面 `components/draw/DrawSelectionAiBar.jsx`。矢量加外框时先用 `exportToBlob` 按画布外观导出白底 PNG（包围盒由 `getCommonBounds` 给出，已含旋转），位图直接送原图、外框按元素旋转换回画布坐标；外框默认外扩 2 mm，进切割层，原来没分层时原图形一并进对应雕刻层，否则它会变成“未归层、不雕刻”。
+  - 实现：纯逻辑 `frontend/src/drawAiEdit.js`（选中判断、mm 换算、外框落画布、补边几何、撤回快照与作废），动作 `components/draw/useDrawSelectionAiEdit.js`，界面 `components/draw/DrawSelectionAiBar.jsx`。矢量加外框时先用 `exportToBlob` 按画布外观导出白底 PNG（包围盒由 `getCommonBounds` 给出，已含旋转），位图直接送原图、外框按元素旋转换回画布坐标；外框默认外扩 2 mm，进切割层，原来没分层时画布上所有未归层图形一并进各自默认的雕刻层（审查后修订：最初只放原图形，别的图形会变成“未归层、不雕刻”）。
   - 检查：前端单测 8 个、浏览器测试 `tests/draw-ai-bar.browser.mjs`（未选 / 多选 / 单选、矢量加粗与原生撤销、浮条撤回与作废、位图加粗请求与补边几何、外框落画布与分层及撤回）；原有画板浏览器测试全部通过。
   - 做：复用 `selectedElementIds` 实现单选亮起、多选提示、未选隐藏；按钮只做 `加粗线条`、`去杂点`、`加切割外框` + 「撤回本次修改」；矢量前端直改，位图走 `/api/draw/local-op`。
   - 检查：前端单测与浏览器测试覆盖单选 / 多选 / 未选切换、三个按钮各一次、撤回，且现有预览与发送不受影响（改后预览自动标过期）。
@@ -258,7 +258,7 @@
   - 做：新增 `DrawAiSettingsPanel.jsx`，作为「AI 生图」弹窗里的「模型设置」页：开关、密钥（只显示是否已填，参照 `JevSettingsSection.jsx`）、生图与 SVG 模型名（给默认值）、「测试连接」；接口地址收在“高级”；非桌面主窗口只读显示是否已配置。弹窗未配置时直接停在这一页。
   - 检查：前端单测覆盖未配置、已配置、无权限修改三种显示。
 - [x] **DA-09b 顶栏「AI 生图」弹窗**（2026-12-13 完成）
-  - 实现：`AiGenerateModal.jsx` + 纯逻辑 `drawAiGenerate.js`；落画布在 `DrawPage.jsx::placeAiResult`：位图按建议尺寸（1 mm = 4 单位）放在现有内容右侧，SVG 复用 `useDrawBoardIO.placeImportedVector`（导入 SVG 同一清洗链）；经浮条的 `commitWithUndo` 进原生撤销与「撤回本次修改（AI 生图）」。归层规则：画布已分层、画布为空、或结果是切割 / 矢量雕刻层时放进对应图层；画布没分层且已有别的图形、结果是图片雕刻时不归层（单一刻法照常刻，不让别的图形变成“未归层”）。原图只保存在弹窗里用于阈值滑块重调，不随元素存进画布（避免撑爆 `MAX_FILES_CHARS`）；关掉页面后要重调需重新生成。
+  - 实现：`AiGenerateModal.jsx` + 纯逻辑 `drawAiGenerate.js`；落画布在 `DrawPage.jsx::placeAiResult`：位图按建议尺寸（1 mm = 4 单位）放在现有内容右侧，SVG 复用 `useDrawBoardIO.placeImportedVector`（导入 SVG 同一清洗链）；经浮条的 `commitWithUndo` 进原生撤销与「撤回本次修改（AI 生图）」。归层规则（审查后修订）：画布已分层时放进对应图层；没分层时只有切割结果要分层，并先把已有图形放进默认层；图片雕刻与矢量雕刻结果不强行分层（否则之后画的图形都会变成“未归层”）。原图只保存在弹窗里用于阈值滑块重调，不随元素存进画布（避免撑爆 `MAX_FILES_CHARS`）；关掉页面后要重调需重新生成。
   - 检查完成：浏览器测试 `tests/draw-ai-generate.browser.mjs`（未配置进设置页、保存后不回显密钥、生成请求带幅面、滑块只调 `local-op`、空画布线稿进图片层且尺寸正确、剪影 SVG 进切割层、「再来一张」并排、撤回）。刷新后图片仍在由既有画布保存机制保证（位图为黑白 PNG，体积远低于上限）。
   - 做：`DrawPage.jsx` 顶栏紧挨「导入 SVG/DXF」加按钮与 `AiGenerateModal.jsx`（6 预设卡 + 提示词 + 生成 1 张 / 「再来一张」并排比较 + 黑白阈值与去杂点滑块本地重调 + 取消 + 一键落画布）；按 §2.2 归入图层、按 §2.6 定尺寸并提示分辨率；落画布进撤销（§1.6）；未开启或未配置时直接切到弹窗内「模型设置」页（桌面），网页 / 手机提示“请在电脑端的创作画板里配置”。
   - 检查：浏览器测试覆盖未配置时进入模型设置页、mock 生图落画布、6 个预设各自落对图层、尺寸不超幅面、滑块重调不发网络请求、落画布后刷新页面图片仍在（未超 `MAX_FILES_CHARS`）、撤回。
@@ -284,5 +284,9 @@
   - 做：为 `line_art` 新增单线骨架提取：移植 skeleton-tracing 的 Zhang-Suen 细化与分治追踪（§1.7，MIT），学 KDRAW 剪掉短毛刺，再做节点简化、用 `path_opt` 排序；结果作为矢量落 `engrave` 层；`line_art` 预设在弹窗里多一个“转成单线矢量”选项。
   - 检查：单测用合成细线图验证输出路径数为 1、带毛刺的线剪完仍为 1 条、节点数在预算内，且经 `/api/draw/preview` 正常出 G-code。
 - [x] **DA-14 阶段 3 收尾与交付验证**（2026-12-13 软件部分完成，结果状态 `unverified`：未用真实密钥联调、未实机出光）
+  - 收尾审查（2026-12-13，两个独立审查代理分别通读后端与前端，结论逐条复核后修复）：
+    - 后端：大图裁白边改用“区域最暗”缩小检测，细线不再被当成白边裁掉；纯黑白输入 Otsu 落到 0 / 255 时改用 191 分界，缩小后 1 像素细线不丢；补断线在内容贴边时补 `半径 + 1` 白边算完再裁回，不再把窄白边填黑；`simple_svg` 遇到弯引号的 `viewBox` 不再按字节切片崩溃，且只取第一段 `<svg>`；挂孔从最高格子的上边缘量起、去掉 1 像素宽限，另补一段竖颈保证低分辨率下挂耳不脱开；`target_long_side_mm` 上限 10000；密钥只收可见 ASCII；中心线遇到墨色过半的实心图直接拒绝；`local-op` 每个服务同时最多 4 个（409 `draw_ai_busy`）。
+    - 前端：AI 放 SVG 改为只建元素、经撤销入口一次写回（之前原生撤销会撤掉上一步）；切到分层时把已有图形放进默认层；撤回快照同时比较图层；阈值重调序号与置灰；外框导出倍数随尺寸收缩；一句话本地规则排除否定与复合句；AI 改图先查配置再问外发；请求回来重新取元素；裁剪 / 翻转图片限制；外框线宽高；取消文案；改图模型输入框。
+    - 已知限制（未改）：原生撤销撤掉新增元素后再重做，图层归属不会自动恢复；外扩距离按画布 1 mm = 4 单位算，成品若在「宽 / 高」里整体缩放，外扩距离随之等比变化。
   - 原型 `frontend/prototypes/draw-ai-prototype.html` 保留为设计参照（本文与 `docs/README.md` 引用它，不参与构建、不随产品发布）；文档与 `CHANGELOG.md` 已同步，`--finish` 通过。交付级验证（`--full --e2e` 与安装包）按 AGENTS.md 在阶段性发版时另跑。
   - 做：同步文档与 `CHANGELOG.md`，决定 `frontend/prototypes/draw-ai-prototype.html` 归档或清理，跑 `node scripts/verify.mjs --finish`。

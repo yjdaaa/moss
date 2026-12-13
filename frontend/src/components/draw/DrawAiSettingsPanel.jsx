@@ -30,6 +30,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
           <li>AI 生图：{settings.enabled ? "已开启" : "未开启"}</li>
           <li>OpenRouter 密钥：{status.has_key ? "已填写" : "未填写"}</li>
           <li>生图模型：{settings.image_model || "未选择"}</li>
+          <li>改图模型：{settings.edit_model || "同生图模型"}</li>
           <li>SVG 文本模型：{settings.svg_model || "未选择"}</li>
         </ul>
       </div>
@@ -102,7 +103,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
         <input
           type="password"
           id="draw-ai-api-key"
-          autoComplete="off"
+          autoComplete="new-password"
           value={apiKey}
           placeholder={status.has_key ? "已填写（不显示；要更换再填）" : "sk-or-..."}
           onChange={(e) => setApiKey(e.target.value)}
@@ -123,6 +124,17 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
             <option key={m.id} value={m.id}>{`${m.name}${m.supports_edit ? "（可改图）" : ""}`}</option>
           ))}
         </datalist>
+      </label>
+      <label className="draw-ai-field">
+        <span>改图模型（可选，空着就用生图模型；要选列表里标“可改图”的）</span>
+        <input
+          type="text"
+          id="draw-ai-edit-model"
+          list="draw-ai-image-models"
+          value={draft.edit_model || ""}
+          placeholder="空着用生图模型"
+          onChange={(e) => update("edit_model", e.target.value)}
+        />
       </label>
       <label className="draw-ai-field">
         <span>SVG 文本模型（几何标牌用）</span>

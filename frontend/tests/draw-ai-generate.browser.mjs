@@ -1,8 +1,9 @@
 // 创作画板「AI 生图」弹窗（DA-09）真实浏览器实测（后端全部 mock，不连真实模型）：
 // 1. 未配置时打开弹窗直接停在「模型设置」页；保存开关、密钥、模型后回「生成」页可用，密钥输入框不回显。
 // 2. 黑白线稿生成 → 结果卡片 → 拖阈值滑块只调 /api/draw/local-op（reprocess），不再调用生图接口。
-// 3. 「放到画布」：空画布上线稿位图进图片雕刻层、尺寸按后端建议（1 mm = 4 单位）；剪影 SVG 走导入清洗并进切割层。
-// 4. 「再来一张」并排保留两张；放置后底部浮条出现「撤回本次修改（AI 生图）」，撤回后元素删除、图层还原。
+// 3. 「放到画布」：空画布上线稿位图照单一刻法放（不强行分层）、尺寸按后端建议（1 mm = 4 单位）；剪影 SVG 走导入清洗，
+//    切割必须分层：剪影进切割层，原有线稿自动进图片雕刻层（不变成“未归层、不雕刻”）。
+// 4. 「再来一张」并排保留两张；Ctrl/⌘+Z 原生撤销只撤掉刚放的剪影；再放一次后用浮条「撤回本次修改（AI 生图）」，图层还原。
 // Run: node scripts/test-frontend-browser.mjs tests/draw-ai-generate.browser.mjs (from repo root)
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -161,7 +162,7 @@ try {
   let scene = await waitScene((s) => live(s).some((el) => el.type === "image"), "线稿落画布");
   const bitmap = live(scene).find((el) => el.type === "image");
   assert.deepEqual([bitmap.width, bitmap.height], [160, 80]);
-  assert.deepEqual(scene.layers?.image?.elementIds, [bitmap.id], "空画布上直接进图片雕刻层");
+  assert.ok(!scene.layers?.image?.elementIds?.length, "没分层的画布放图片不强行分层");
   assert.match(await page.locator("#draw-ai-message").innerText(), /已放到画布：黑白线稿/);
 
   // 4. 再来一张剪影 → 并排两张；SVG 清洗后落画布并进切割层
@@ -176,16 +177,30 @@ try {
   assert.ok(vector, "剪影作为导入矢量落画布");
   assert.deepEqual([vector.width, vector.height], [120, 120]);
   assert.deepEqual(scene.layers?.cut?.elementIds, [vector.id]);
+  assert.deepEqual(scene.layers?.image?.elementIds, [bitmap.id], "切换成分层时原有线稿自动进图片雕刻层");
+  assert.match(await page.locator("#draw-ai-message").innerText(), /画布改为分层加工/);
 
-  // 撤回本次修改：剪影删除、切割层还原
+  // 原生撤销：只撤掉刚放的剪影（审查发现过撤成上一步的线稿）
+  await page.locator("#draw-ai-modal .icon-button").click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "detached" });
+  const canvasBox = await page.locator(".ob-board-stage .excalidraw canvas.interactive").boundingBox();
+  await page.mouse.click(canvasBox.x + canvasBox.width - 60, canvasBox.y + canvasBox.height - 60);
+  await page.keyboard.press("ControlOrMeta+z");
+  scene = await waitScene((s) => live(s).length === 1, "原生撤销剪影");
+  assert.equal(live(scene)[0].id, bitmap.id, "留下的是之前的线稿");
+
+  // 再放一次剪影，用浮条撤回：剪影删除、图层还原到放之前
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  await page.locator(".draw-ai-place").first().click();
+  scene = await waitScene((s) => live(s).some((el) => el.customData?.moss_vector), "再次放剪影");
   await page.locator("#draw-ai-modal .icon-button").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "detached" });
   await page.locator("#draw-ai-bar-undo").waitFor({ state: "visible" });
   assert.match(await page.locator("#draw-ai-bar-undo").innerText(), /AI 生图/);
   await page.locator("#draw-ai-bar-undo").click();
-  scene = await waitScene((s) => live(s).length === 1, "撤回剪影");
+  scene = await waitScene((s) => live(s).length === 1, "浮条撤回剪影");
   assert.deepEqual(scene.layers?.cut?.elementIds || [], []);
-  assert.deepEqual(scene.layers?.image?.elementIds, [bitmap.id], "之前放的线稿不受影响");
 
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-generate browser test passed");

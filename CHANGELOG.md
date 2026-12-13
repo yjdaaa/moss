@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复创作画板 AI 生图与选中浮条收尾审查发现的问题：撤销撤错、其他图形被挤出雕刻、细线被裁掉等（2026-12-13）
+
+- **现象**：AI 放剪影后按 Ctrl/⌘+Z 撤掉的是上一张线稿；没分层的画布加切割外框或放剪影后，其余图形变成“未归层、不雕刻”；在图层面板改过后点「撤回本次修改」会冲掉改动；4096 像素大图的 1 像素细边框被当白边裁掉、纯黑白图缩小后细线消失；贴边线条补断线会把边上白边填黑；模型回弯引号的 SVG 让请求崩掉；大尺寸挂孔离内容不足 1 mm；“去掉外框”“不要加粗”反被当成加外框 / 加粗；未配置时仍先问要不要外发图片。
+- **根因与修复**：SVG 只建元素、经撤销入口一次写回；切到分层时把已有图形放进默认层，图片 / 矢量结果不强行分层；撤回快照同时比较图层；裁白边检测改“区域最暗”缩小、纯黑白输入改用 191 分界、补断线补 `半径 + 1` 白边后裁回；`viewBox` 按字符取引号且只取第一段 `<svg>`；挂孔从格子上边缘量起并补竖颈；一句话本地规则只认 12 字内短命令、排除否定与复合句；AI 改图先查配置再确认；请求回来按 id 重取元素；另加 `local-op` 每服务最多 4 个并发（409 `draw_ai_busy`）、`target_long_side_mm` ≤ 10000、密钥只收可见 ASCII、中心线拒绝实心大块、外框导出长边 ≤ 4000 px、阈值重调防迟到回复、改图模型输入框。
+- **验证**：为审查确认的问题补测试（与修复同时写，未在修复前单独跑过）：`big_image_trim_and_pure_binary_threshold_keep_hairlines`、`close_gaps_near_the_edge_does_not_fill_the_margin`、`hang_hole_keeps_its_clearance_even_on_huge_signs`、`local_op_refuses_when_too_many_are_in_flight`、弯引号与多段 SVG 单测、前端否定句 / 分层 / 快照副本单测，浏览器测试新增原生撤销只撤剪影、切分层后其他图形仍雕刻；`node scripts/verify.mjs --finish` 全部通过。未用真实模型联调、未实机出光。
+- **关联**：`crates/laser-core/src/craft_post.rs`、`crates/laser-api/src/{draw_ai,draw_ai_cloud,lib,service}.rs`、`crates/laser-contracts/src/draw_ai.rs`、`frontend/src/{drawAiEdit,drawAiGenerate}.js`、`frontend/src/components/draw/{useDrawSelectionAiEdit.js,useDrawBoardIO.js,AiGenerateModal.jsx,DrawAiSettingsPanel.jsx}`、`frontend/src/pages/DrawPage.jsx`。
+
 ### 新增创作画板选中图片一句话 AI 改图与线稿单线矢量，粗线稿不再刻成双线（2026-12-13）
 
 - **现象**：AI 生图设计（`docs/integration/draw-ai-design.md`）阶段 3。画板里的图片只能用固定按钮微调，想“给它戴顶帽子”只能重新生成；黑白线稿按矢量轮廓刻时，每条粗线会沿两侧边缘刻成双线。

@@ -48,6 +48,7 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
   const [placing, setPlacing] = useState("");
   const requestSeqRef = useRef(0);
   const reprocessTimersRef = useRef(new Map());
+  const reprocessSeqRef = useRef(new Map());
   const backdropRef = useRef(null);
   const dialogRef = useRef(null);
   const closeBtnRef = useRef(null);
@@ -120,11 +121,14 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
   const cancel = () => {
     requestSeqRef.current += 1;
     setRunning(false);
-    setMessage("已取消：这一张的结果会被丢弃（模型那边可能已经计费）");
+    setMessage("已取消：这一张的结果会被丢弃（模型那边可能已经计费）。后台还在等它返回，最多约 90 秒内再生成可能提示“上一张还在生成”");
   };
 
+  // 阈值滑块：防抖 0.3 秒后用原图本地重调；每张结果带序号，迟到的旧回复丢掉；重调完成前不让放到画布
   const reprocess = (item, threshold) => {
-    setResults((prev) => prev.map((r) => (r.id === item.id ? { ...r, threshold } : r)));
+    const seq = (reprocessSeqRef.current.get(item.id) || 0) + 1;
+    reprocessSeqRef.current.set(item.id, seq);
+    setResults((prev) => prev.map((r) => (r.id === item.id ? { ...r, threshold, pending: true } : r)));
     const timers = reprocessTimersRef.current;
     clearTimeout(timers.get(item.id));
     timers.set(
@@ -136,7 +140,9 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
           action: "reprocess",
           threshold,
         });
+        if (reprocessSeqRef.current.get(item.id) !== seq) return;
         if (!res.ok || !res.data?.success) {
+          setResults((prev) => prev.map((r) => (r.id === item.id ? { ...r, pending: false } : r)));
           setMessage(`重新处理失败：${drawAiErrorMessage(res)}`);
           return;
         }
@@ -145,7 +151,12 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
           prev.map((r) => {
             if (r.id !== item.id) return r;
             const output = { ...r.result.output, ...bitmap };
-            return { ...r, result: { ...r.result, output, stats: res.data.result.stats }, preview: { src: bitmap.image_data_url, error: "" } };
+            return {
+              ...r,
+              pending: false,
+              result: { ...r.result, output, stats: res.data.result.stats },
+              preview: { src: bitmap.image_data_url, error: "" },
+            };
           }),
         );
       }, 300),
@@ -309,10 +320,10 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
                         <button
                           type="button"
                           className="btn btn-ghost draw-ai-place"
-                          disabled={Boolean(placing) || !item.preview.src}
+                          disabled={Boolean(placing) || !item.preview.src || Boolean(item.pending)}
                           onClick={() => void place(item)}
                         >
-                          {placing === item.id ? "放置中…" : "放到画布"}
+                          {placing === item.id ? "放置中…" : item.pending ? "重新处理中…" : "放到画布"}
                         </button>
                       </figure>
                     );

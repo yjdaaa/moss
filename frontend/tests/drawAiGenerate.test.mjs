@@ -9,6 +9,7 @@ import {
   drawAiPreset,
   drawAiReadiness,
   shouldAssignDrawAiLayer,
+  drawAiBitmapSizeMm,
 } from "../src/drawAiGenerate.js";
 
 const ready = {
@@ -66,10 +67,19 @@ test("placement helpers: size, origin and when to assign a layer", () => {
     drawAiPlacementOrigin([{ x: 10, y: 30, width: 100 }, { x: 200, y: 5, width: -20 }, { x: 999, y: 0, width: 1, isDeleted: true }]),
     { x: 260, y: 5 },
   );
-  assert.equal(shouldAssignDrawAiLayer({ layered: false, hasOtherLaserElements: false, layer: "image" }), true, "空画布直接归层");
-  assert.equal(shouldAssignDrawAiLayer({ layered: false, hasOtherLaserElements: true, layer: "image" }), false, "单一刻法照常刻图片");
-  assert.equal(shouldAssignDrawAiLayer({ layered: false, hasOtherLaserElements: true, layer: "cut" }), true);
-  assert.equal(shouldAssignDrawAiLayer({ layered: true, hasOtherLaserElements: true, layer: "image" }), true);
+  assert.equal(shouldAssignDrawAiLayer({ layered: false, layer: "image" }), false, "没分层时图片照单一刻法刻，之后画的也照常刻");
+  assert.equal(shouldAssignDrawAiLayer({ layered: false, layer: "engrave" }), false);
+  assert.equal(shouldAssignDrawAiLayer({ layered: false, layer: "cut" }), true, "切割只能靠切割层");
+  assert.equal(shouldAssignDrawAiLayer({ layered: true, layer: "image" }), true);
+  // 本地重调后宽高比可能变：长边保持、按实际像素比例
+  assert.deepEqual(
+    drawAiBitmapSizeMm({ size: { width_mm: 40, height_mm: 20 }, output: { width_px: 100, height_px: 100 } }),
+    { width_mm: 40, height_mm: 40 },
+  );
+  assert.deepEqual(
+    drawAiBitmapSizeMm({ size: { width_mm: 40, height_mm: 20 }, output: { width_px: 50, height_px: 200 } }),
+    { width_mm: 10, height_mm: 40 },
+  );
 });
 
 test("error message prefers backend Chinese text", () => {

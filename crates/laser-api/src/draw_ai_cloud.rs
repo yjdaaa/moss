@@ -363,13 +363,10 @@ impl ApiService {
             None | Some(serde_json::Value::Null) => None,
             Some(serde_json::Value::String(key)) => {
                 let key = key.trim().to_owned();
-                if key.is_empty()
-                    || key.chars().count() > 300
-                    || key.chars().any(|c| c.is_whitespace() || c.is_control())
-                {
+                if key.is_empty() || key.len() > 300 || !key.chars().all(|c| c.is_ascii_graphic()) {
                     return Err(DrawAiError::new(
                         DrawAiErrorCode::InvalidSettings,
-                        "密钥为空、过长或含空白字符",
+                        "密钥为空、过长或含空白、中文等非常规字符",
                     ));
                 }
                 Some(key)
@@ -947,9 +944,9 @@ fn extract_svg(content: &str) -> Result<String, DrawAiError> {
     let start = lower
         .find("<svg")
         .ok_or_else(|| invalid_output("模型没有返回 SVG，换个描述再试"))?;
-    let end = lower
-        .rfind("</svg>")
-        .filter(|&end| end > start)
+    let end = lower[start..]
+        .find("</svg>")
+        .map(|offset| start + offset)
         .ok_or_else(|| invalid_output("模型返回的 SVG 不完整"))?
         + "</svg>".len();
     let svg = content[start..end].trim().to_owned();
@@ -965,9 +962,9 @@ fn svg_size(svg: &str, long_side_mm: f64) -> DrawAiSizeMm {
         .to_ascii_lowercase()
         .find("viewbox=")
         .and_then(|at| {
-            let rest = &svg[at + "viewbox=".len()..];
-            let quote = rest.chars().next()?;
-            let inner = rest[1..].split(quote).next()?;
+            let rest = svg.get(at + "viewbox=".len()..)?;
+            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let inner = rest[quote.len_utf8()..].split(quote).next()?;
             let nums: Vec<f64> = inner
                 .split(|c: char| c.is_whitespace() || c == ',')
                 .filter(|s| !s.is_empty())
@@ -1025,6 +1022,11 @@ mod tests {
         assert_eq!((size.width_mm, size.height_mm), (50.0, 25.0));
         let tall = svg_size("<svg viewBox='0,0,10,40'></svg>", 40.0);
         assert_eq!((tall.width_mm, tall.height_mm), (10.0, 40.0));
+        // 审查发现：模型回弯引号时按字节切片会崩；现在按正方形兜底
+        let curly = svg_size("<svg viewBox=\u{201c}0 0 200 100\u{201d}></svg>", 30.0);
+        assert_eq!((curly.width_mm, curly.height_mm), (30.0, 30.0));
+        let two = extract_svg("A: <svg><path/></svg> B: <svg><rect/></svg>").unwrap();
+        assert_eq!(two, "<svg><path/></svg>", "只取第一段");
         assert_eq!(svg_size("<svg></svg>", 30.0).width_mm, 30.0);
         assert!(extract_svg("no svg here").is_err());
         assert!(extract_svg("<svg>never closed").is_err());

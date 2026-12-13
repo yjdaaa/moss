@@ -411,9 +411,11 @@ impl ApiService {
                 ))
             }
             ("POST", "/api/draw/preview") => Some(self.handle_draw_preview(body, pre_parsed_body)),
-            ("POST", "/api/draw/local-op") => {
-                Some(crate::draw_ai::handle_local_op(body, pre_parsed_body))
-            }
+            ("POST", "/api/draw/local-op") => Some(crate::draw_ai::handle_local_op(
+                body,
+                pre_parsed_body,
+                &self.draw_local_op_inflight,
+            )),
             ("GET", "/api/draw/ai-settings") => Some(self.handle_draw_ai_settings_get(ctx)),
             ("POST", "/api/draw/ai-settings") => Some(self.handle_draw_ai_settings_post(body, ctx)),
             ("POST", "/api/draw/ai-test") => Some(self.handle_draw_ai_test(body, ctx)),
