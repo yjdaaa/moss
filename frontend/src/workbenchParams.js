@@ -60,10 +60,31 @@ export const DEFAULT_IMAGE_EXTRAS = {
   grayMinPowerPercent: "",
   // 行间距 = 材料推荐线距 × 倍数；留空 = 1（均衡）
   intervalScale: "",
+  // 中间调伽马（融合技术书 r107）：留空 = 1 不改；大于 1 中间调更深、多出光
+  midtoneGamma: "",
 };
 
 /** 行间距倍数范围，与后端 `line_interval_scale` 一致。 */
 export const IMAGE_INTERVAL_SCALE_LIMITS = { min: 0.5, max: 3 };
+
+/** 界面“中间调”滑块范围（后端 `midtone_gamma` 允许 0.4 ~ 2.5，界面取常用的一段）。 */
+export const IMAGE_MIDTONE_LIMITS = { min: 0.5, max: 2, step: 0.05 };
+
+/** 中间调输入框原始值 → 数值；留空为 1（不改）。 */
+export function midtoneGammaValue(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return 1;
+  const val = Number(trimmed);
+  return Number.isFinite(val) ? Math.round(val * 1000) / 1000 : NaN;
+}
+
+/** 中间调滑块旁的说明文字。 */
+export function midtoneLabel(raw) {
+  const val = midtoneGammaValue(raw);
+  if (!Number.isFinite(val)) return "?";
+  if (val === 1) return "1.00 · 不调整";
+  return `${val.toFixed(2)} · ${val > 1 ? "更深" : "更浅"}`;
+}
 
 /** 图片“高级设置”折叠时的一行摘要：转换方式、行间距倍数与打开的开关。 */
 export function imageAdvancedSummary(imageMode, extras = {}) {
@@ -74,6 +95,8 @@ export function imageAdvancedSummary(imageMode, extras = {}) {
   else parts.push(`行间距 ×${Number.isFinite(scale) ? scale : "?"}`);
   if (extras.negative) parts.push("反相");
   if (String(extras.dotWidthMm ?? "").trim() && Number(extras.dotWidthMm) > 0) parts.push(`点宽 ${extras.dotWidthMm} mm`);
+  const midtone = midtoneGammaValue(extras.midtoneGamma);
+  if (Number.isFinite(midtone) && midtone !== 1) parts.push(`中间调${midtone > 1 ? "更深" : "更浅"} ${midtone.toFixed(2)}`);
   return parts.join(" · ");
 }
 
@@ -114,6 +137,12 @@ function imageExtrasPayload(imageMode, extras = {}) {
   const dot = parse(extras.dotWidthMm, (v) => v >= 0 && v < 1, "点宽补偿要是 0 ~ 1 mm 的数字，且须小于行间距（留空不补偿）");
   if (dot.error) return { error: dot.error };
   if (!dot.empty && dot.value > 0) payload.dot_width_mm = dot.value;
+  // 中间调：为 1 时不提交（与以前的请求完全相同）
+  const midtone = midtoneGammaValue(extras.midtoneGamma);
+  if (!Number.isFinite(midtone) || midtone < IMAGE_MIDTONE_LIMITS.min || midtone > IMAGE_MIDTONE_LIMITS.max) {
+    return { error: `中间调要在 ${IMAGE_MIDTONE_LIMITS.min} ~ ${IMAGE_MIDTONE_LIMITS.max} 之间（留空为 1，不调整）` };
+  }
+  if (midtone !== 1) payload.midtone_gamma = midtone;
   if (fields.halftone) {
     const cell = parse(extras.halftoneCellMm, (v) => v > 0 && v <= 10, "网点网格要是大于 0、不超过 10 mm 的数字（留空自动）");
     if (cell.error) return { error: cell.error };
@@ -349,6 +378,8 @@ function imageExtrasSignature(imageMode, extras = {}) {
     extras.passThrough ? "" : `x${intervalScaleValue(extras.intervalScale)}`,
     fields.halftone ? `${text(extras.halftoneCellMm)}@${text(extras.halftoneAngleDeg)}` : "",
     fields.grayscale ? text(extras.grayMinPowerPercent) : "",
+    // 中间调为 1 时不写入，旧签名不变
+    ...(midtoneGammaValue(extras.midtoneGamma) !== 1 ? [`g${midtoneGammaValue(extras.midtoneGamma)}`] : []),
   ].join("|");
 }
 
@@ -911,6 +942,7 @@ export function recentTaskRecall(workflow) {
         halftoneAngleDeg: optNumText(input.halftone_angle_deg),
         grayMinPowerPercent: optNumText(input.gray_min_power_percent),
         intervalScale: Number(input.line_interval_scale) > 0 ? String(input.line_interval_scale) : "",
+        midtoneGamma: Number(input.midtone_gamma) > 0 && Number(input.midtone_gamma) !== 1 ? String(input.midtone_gamma) : "",
       };
     }
   } else if (workflow.source_type === "gcode") {

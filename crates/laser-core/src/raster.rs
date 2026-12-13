@@ -2,6 +2,8 @@ use std::ops::Index;
 
 use rayon::prelude::*;
 
+use crate::safety::SafetyError;
+
 /// 行优先连续扁平灰度/二值/分级网格，消除 `Vec<Vec<u8>>` 的逐行堆分配与指针追逐。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlatGrid {
@@ -740,6 +742,73 @@ pub fn dither_u8_flat(
     dither_slice_generic(src, width, height, algorithm, threshold)
 }
 
+/// 蛇形误差扩散（2026-12-13 起照片抖动的默认走法，融合技术书 r107）：偶数行从左往右、奇数行从右往左，
+/// 奇数行的扩散核左右镜像，减轻误差总往同一侧推出来的成串斜纹与竖纹；每次累加后仍把像素值截到 0–255，
+/// 与 [`dither_u8_flat`] 相同。相邻两行方向相反，下一行要等上一行整行算完，所以单线程逐行扫描。
+/// 阈值模式没有扩散，直接交给 [`dither_u8_flat`]。
+pub fn dither_u8_flat_serpentine(
+    src: &[u8],
+    width: usize,
+    height: usize,
+    algorithm: DitherAlgorithm,
+    threshold: f64,
+) -> FlatGrid {
+    if algorithm == DitherAlgorithm::Threshold || width == 0 || height == 0 {
+        return dither_slice_generic(src, width, height, algorithm, threshold);
+    }
+    let kernel = diffusion_kernel(algorithm);
+    let mut work: Vec<f64> = src.iter().map(|&v| f64::from(v)).collect();
+    let mut data = vec![0_u8; width * height];
+    for y in 0..height {
+        let right_to_left = y % 2 == 1;
+        for step in 0..width {
+            let x = if right_to_left {
+                width - 1 - step
+            } else {
+                step
+            };
+            let old = work[y * width + x];
+            let new = if old < 128.0 { 0_u8 } else { 255_u8 };
+            data[y * width + x] = new;
+            let error = old - f64::from(new);
+            for &(dx, dy, weight) in kernel {
+                let dx = if right_to_left { -dx } else { dx };
+                let nx = x as isize + dx;
+                let ny = y + dy as usize;
+                if nx < 0 || nx as usize >= width || ny >= height {
+                    continue;
+                }
+                let slot = &mut work[ny * width + nx as usize];
+                *slot = (*slot + error * weight).clamp(0.0, 255.0);
+            }
+        }
+    }
+    FlatGrid {
+        width,
+        height,
+        data,
+    }
+}
+
+/// 中间调伽马：`out = 255 × (v / 255)^gamma`，0 与 255 不变。`gamma > 1` 中间调变暗（多出光），
+/// `gamma < 1` 中间调变亮（少出光）；`gamma == 1` 原样返回。材料变黑程度与功率不成正比，
+/// 用它把中间调拉回来。`gamma` 须为有限正数。
+pub fn apply_tone_gamma(src: &[u8], gamma: f64) -> Result<Vec<u8>, SafetyError> {
+    if !gamma.is_finite() || gamma <= 0.0 {
+        return Err(SafetyError("伽马须为有限正数"));
+    }
+    if (gamma - 1.0).abs() < 1e-12 {
+        return Ok(src.to_vec());
+    }
+    let mut lut = [0_u8; 256];
+    for (v, slot) in lut.iter_mut().enumerate() {
+        *slot = (255.0 * (v as f64 / 255.0).powf(gamma))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+    Ok(src.iter().map(|&v| lut[usize::from(v)]).collect())
+}
+
 pub fn dither(input: &[Vec<f32>], algorithm: DitherAlgorithm, threshold: f32) -> Vec<Vec<u8>> {
     let h = input.len();
     let w = input.first().map_or(0, Vec::len);
@@ -1343,6 +1412,95 @@ pub fn otsu_threshold(input: &[Vec<u8>]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pseudo_photo(width: usize, height: usize) -> Vec<u8> {
+        let mut state: u32 = 0x2545_f491;
+        (0..width * height)
+            .map(|i| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                let (x, y) = (i % width, i / width);
+                let base = (x * 255 / width.max(1) + y * 97 / height.max(1)) % 256;
+                ((base as u32 + (state & 31)) % 256) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn serpentine_first_row_matches_left_to_right_dither() {
+        // 第 0 行两种走法都从左往右；单行图逐位一致，阈值模式不受影响
+        let src = pseudo_photo(301, 1);
+        for algorithm in [
+            DitherAlgorithm::FloydSteinberg,
+            DitherAlgorithm::JarvisJudiceNinke,
+            DitherAlgorithm::Atkinson,
+            DitherAlgorithm::Stucki,
+            DitherAlgorithm::Threshold,
+        ] {
+            assert_eq!(
+                dither_u8_flat_serpentine(&src, 301, 1, algorithm, 128.0),
+                dither_u8_flat(&src, 301, 1, algorithm, 128.0),
+                "{algorithm:?}"
+            );
+        }
+        let photo = pseudo_photo(120, 90);
+        assert_eq!(
+            dither_u8_flat_serpentine(&photo, 120, 90, DitherAlgorithm::Threshold, 100.0),
+            dither_u8_flat(&photo, 120, 90, DitherAlgorithm::Threshold, 100.0)
+        );
+    }
+
+    #[test]
+    fn serpentine_scans_odd_rows_right_to_left_with_mirrored_kernel() {
+        // 2×2 全 100 灰、Floyd–Steinberg 手算：第 0 行两种走法相同得 [0, 255]；
+        // 第 1 行从左往右得 [0, 0]，蛇形从右往左时右下先算、误差镜像推到左下，得 [255, 0]
+        let src = [100_u8; 4];
+        let fs = DitherAlgorithm::FloydSteinberg;
+        assert_eq!(dither_u8_flat(&src, 2, 2, fs, 128.0).data, [0, 255, 0, 0]);
+        assert_eq!(
+            dither_u8_flat_serpentine(&src, 2, 2, fs, 128.0).data,
+            [0, 255, 255, 0]
+        );
+    }
+
+    #[test]
+    fn serpentine_keeps_burn_density_close_to_gray_level() {
+        // 平涂灰：出光点占比应接近 1 - v/255
+        let (w, h) = (128, 128);
+        for algorithm in [
+            DitherAlgorithm::FloydSteinberg,
+            DitherAlgorithm::JarvisJudiceNinke,
+        ] {
+            for v in [6_u8, 24, 64, 128, 192, 232, 250] {
+                let src = vec![v; w * h];
+                let out = dither_u8_flat_serpentine(&src, w, h, algorithm, 128.0);
+                let burned = out.data.iter().filter(|&&p| p == 0).count() as f64 / (w * h) as f64;
+                let expected = 1.0 - f64::from(v) / 255.0;
+                assert!(
+                    (burned - expected).abs() < 0.01,
+                    "{algorithm:?} 灰度 {v}：出光占比 {burned:.4}，应接近 {expected:.4}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tone_gamma_keeps_endpoints_and_moves_midtones() {
+        let ramp: Vec<u8> = (0..=255).collect();
+        assert_eq!(apply_tone_gamma(&ramp, 1.0).unwrap(), ramp);
+        let darker = apply_tone_gamma(&ramp, 2.0).unwrap();
+        let lighter = apply_tone_gamma(&ramp, 0.5).unwrap();
+        for out in [&darker, &lighter] {
+            assert_eq!((out[0], out[255]), (0, 255));
+            assert!(out.windows(2).all(|p| p[0] <= p[1]), "必须单调不减");
+        }
+        assert_eq!(darker[128], 64); // 255 × (128/255)² ≈ 64.25
+        assert_eq!(lighter[64], 128); // 255 × (64/255)^0.5 ≈ 127.75
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(apply_tone_gamma(&ramp, bad).is_err());
+        }
+    }
     #[test]
     fn all_dither_algorithms_are_binary_and_deterministic() {
         let input = vec![vec![0.0, 64.0, 128.0, 255.0]; 4];

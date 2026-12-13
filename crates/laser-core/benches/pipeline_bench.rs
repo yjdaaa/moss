@@ -89,6 +89,7 @@ fn bench_raster(label: &str, size: u32, target_mm: f64, mode: ToneMode) {
         halftone_angle_deg: 45.0,
         gray_levels: 16,
         pass_through: false,
+        midtone_gamma: 1.0,
     };
     let t = Instant::now();
     let prepared = prepare_raster(&luma, &opts).expect("prepare_raster");

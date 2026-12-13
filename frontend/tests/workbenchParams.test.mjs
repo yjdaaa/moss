@@ -5,7 +5,9 @@ import {
   checkDerivedWorkbenchAdoption,
   DEFAULT_IMAGE_EXTRAS,
   IMAGE_MODE_OPTIONS,
+  imageAdvancedSummary,
   imageModeFields,
+  midtoneLabel,
   imageParamsPayload,
   isWorkbenchPreviewStale,
   manualParamsPayload,
@@ -131,6 +133,8 @@ test("图片高级项改动使预览过期，隐藏模式的输入不影响签�
   assert.equal(changed({ halftoneCellMm: "0.8" }), true, "网点网格");
   assert.equal(changed({ halftoneAngleDeg: "30" }), true, "网点角度");
   assert.equal(changed({ grayMinPowerPercent: "10" }), false, "网点模式下灰度最小功率不生效");
+  assert.equal(changed({ midtoneGamma: "1.25" }), true, "中间调");
+  assert.equal(changed({ midtoneGamma: "1" }), false, "中间调为 1 与留空相同，旧签名不变");
   assert.equal(
     isWorkbenchPreviewStale(sig, workbenchInputSignature({ ...base, imageMode: "grayscale" })),
     true,
@@ -753,4 +757,18 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
   } finally {
     await ssrServer.close();
   }
+});
+
+test("中间调（r107）：为 1 不提交，越界报错，摘要与回填一致", () => {
+  const payload = (midtoneGamma) => imageParamsPayload({ imageMode: "jarvis", extras: { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma } });
+  assert.deepEqual(payload(""), { image_mode: "jarvis" });
+  assert.deepEqual(payload("1"), { image_mode: "jarvis" });
+  assert.deepEqual(payload("1.25"), { image_mode: "jarvis", midtone_gamma: 1.25 });
+  assert.deepEqual(payload("0.7"), { image_mode: "jarvis", midtone_gamma: 0.7 });
+  for (const bad of ["0.3", "2.5", "abc"]) assert.match(payload(bad).error, /中间调/, bad);
+  assert.equal(midtoneLabel(""), "1.00 · 不调整");
+  assert.equal(midtoneLabel("1.3"), "1.30 · 更深");
+  assert.equal(midtoneLabel("0.8"), "0.80 · 更浅");
+  assert.doesNotMatch(imageAdvancedSummary("jarvis", DEFAULT_IMAGE_EXTRAS), /中间调/);
+  assert.match(imageAdvancedSummary("jarvis", { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: "0.8" }), /中间调更浅 0\.80/);
 });

@@ -7,9 +7,12 @@ import { handleWorkbenchSvgFile, isSvgFile } from "../../svgImport.js";
 import {
   IMAGE_ENGRAVING_MODE_OPTIONS,
   IMAGE_INTERVAL_SCALE_LIMITS,
+  IMAGE_MIDTONE_LIMITS,
   IMAGE_MODE_OPTIONS,
   beginOwnedUpload,
   imageAdvancedSummary,
+  midtoneGammaValue,
+  midtoneLabel,
 } from "../../workbenchParams.js";
 import QualityPresetBar from "../QualityPresetBar.jsx";
 import FillOptionsPanel from "../FillOptionsPanel.jsx";
@@ -287,6 +290,25 @@ export function WorkbenchImageTool({
                 value={imageExtras.grayMinPowerPercent}
                 onChange={(e) => setImageExtra("grayMinPowerPercent", e.target.value)}
                 className="text-input"
+              />
+            </label>
+          )}
+          {/* 中间调只作用于位图扫描；矢量轮廓描边不用灰度，隐藏 */}
+          {!isOutline && (
+            <label
+              className="wb-image-midtone"
+              title="烧出来中间调太深就往左（更浅），太浅就往右（更深）；不同材料合适的值不一样"
+            >
+              <span>中间调 <em id="wb-image-midtone-value">{midtoneLabel(imageExtras.midtoneGamma)}</em></span>
+              <input
+                id="wb-image-midtone"
+                type="range"
+                min={IMAGE_MIDTONE_LIMITS.min}
+                max={IMAGE_MIDTONE_LIMITS.max}
+                step={IMAGE_MIDTONE_LIMITS.step}
+                value={Number.isFinite(midtoneGammaValue(imageExtras.midtoneGamma)) ? midtoneGammaValue(imageExtras.midtoneGamma) : 1}
+                onChange={(e) => setImageExtra("midtoneGamma", Number(e.target.value) === 1 ? "" : e.target.value)}
+                aria-valuetext={midtoneLabel(imageExtras.midtoneGamma)}
               />
             </label>
           )}

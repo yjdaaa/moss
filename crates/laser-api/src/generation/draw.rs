@@ -574,6 +574,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             halftone_angle_deg: extras.halftone_angle_deg,
             gray_levels: extras.gray_levels,
             pass_through: false,
+            midtone_gamma: extras.midtone_gamma,
         };
         let stage0 = stage0.as_ref().expect("光栅模式已解码并合成灰度图");
         let (spec, stage2) = super::image_upload::resolve_stage2_raster(

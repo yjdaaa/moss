@@ -1133,8 +1133,38 @@ fn image_preview_supports_lightburn_image_modes() {
     assert_eq!(artifacts["negative"], false);
     assert_eq!(artifacts["pass_through"], false);
     assert_eq!(artifacts["dot_width_mm"], 0.0);
+    assert_eq!(artifacts["midtone_gamma"], 1.0);
     assert!(artifacts.get("gray_levels").is_none() && artifacts.get("halftone_cell_mm").is_none());
     assert_eq!(s_values(&gcode_of(&plain)), [0, 600].into());
+
+    // 中间调（r107）：> 1 中间调更深、出光点更多，< 1 更浅；回显所用的值
+    let burned_pixels = |res: &serde_json::Value| {
+        let file = res["result"]["artifacts"]["image_file"].as_str().unwrap();
+        image::open(gen_dir.join(file))
+            .unwrap()
+            .to_luma8()
+            .pixels()
+            .filter(|p| p.0[0] < 128)
+            .count()
+    };
+    let deeper = preview(serde_json::json!({"midtone_gamma": 1.8}));
+    let lighter = preview(serde_json::json!({"midtone_gamma": 0.5}));
+    assert_eq!(deeper["success"], true, "{deeper}");
+    assert_eq!(lighter["success"], true, "{lighter}");
+    assert_eq!(deeper["result"]["artifacts"]["midtone_gamma"], 1.8);
+    let (base_n, deep_n, light_n) = (
+        burned_pixels(&plain),
+        burned_pixels(&deeper),
+        burned_pixels(&lighter),
+    );
+    assert!(
+        light_n < base_n && base_n < deep_n,
+        "出光点数应随中间调单调变化：浅 {light_n} / 默认 {base_n} / 深 {deep_n}"
+    );
+    assert_ne!(
+        plain["result"]["artifacts"]["image_file"], deeper["result"]["artifacts"]["image_file"],
+        "改中间调绝不能命中旧预览图"
+    );
 
     // 灰度：S 值有界、级数受限、最大功率 = 本次功率
     let gray = preview(serde_json::json!({
@@ -1224,6 +1254,8 @@ fn image_preview_supports_lightburn_image_modes() {
             serde_json::json!({"pass_through": true, "width_mm": 5}),
             "直通模式",
         ),
+        (serde_json::json!({"midtone_gamma": 3}), "midtone_gamma"),
+        (serde_json::json!({"midtone_gamma": 0}), "midtone_gamma"),
         (
             serde_json::json!({"line_interval_scale": 5}),
             "line_interval_scale",

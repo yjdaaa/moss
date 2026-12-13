@@ -17,8 +17,8 @@ use rayon::prelude::*;
 
 use crate::image::{resize, resize_area};
 use crate::raster::{
-    DitherAlgorithm, FlatGrid, dither_u8_flat, halftone_screen_u8_flat, ordered_dither_u8_flat,
-    quantize_levels_u8_flat, sketch_edges_u8_flat,
+    DitherAlgorithm, FlatGrid, apply_tone_gamma, dither_u8_flat, dither_u8_flat_serpentine,
+    halftone_screen_u8_flat, ordered_dither_u8_flat, quantize_levels_u8_flat, sketch_edges_u8_flat,
 };
 
 /// 像素间距允许范围（mm）。小于 0.05 mm 超出 5 W 二极管光斑能力，大于 1 mm 已无图像意义。
@@ -115,6 +115,9 @@ const NEWSPRINT_ANGLE_DEG: f64 = 45.0;
 pub const DEFAULT_GRAY_LEVELS: u8 = 16;
 pub const MIN_GRAY_LEVELS: u8 = 2;
 pub const MAX_GRAY_LEVELS: u8 = 64;
+/// 中间调伽马允许范围（融合技术书 r107）：`1` 不改，`> 1` 中间调变深（多出光），`< 1` 变浅。
+pub const MIN_MIDTONE_GAMMA: f64 = 0.4;
+pub const MAX_MIDTONE_GAMMA: f64 = 2.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageRasterOptions {
@@ -140,6 +143,9 @@ pub struct ImageRasterOptions {
     pub gray_levels: u8,
     /// 直通（LightBurn Pass-Through）：不重采样，按原图像素逐点雕刻，行间距 = 成品宽度 / 原图像素宽
     pub pass_through: bool,
+    /// 中间调伽马（`MIN_MIDTONE_GAMMA ~ MAX_MIDTONE_GAMMA`，默认 1 不改）：在重采样与反相之后、
+    /// 所有处理方式之前按 `255 × (v / 255)^gamma` 调整，`> 1` 中间调更深、多出光（融合技术书 r107）。
+    pub midtone_gamma: f64,
 }
 
 impl ImageRasterOptions {
@@ -159,6 +165,7 @@ impl ImageRasterOptions {
             halftone_angle_deg: DEFAULT_HALFTONE_ANGLE_DEG,
             gray_levels: DEFAULT_GRAY_LEVELS,
             pass_through: false,
+            midtone_gamma: 1.0,
         }
     }
 }
@@ -623,7 +630,20 @@ pub fn prepare_raster_from_stage1(
     let angle = options.halftone_angle_deg;
     let grid_w = spec.grid_width;
     let grid_h = spec.grid_height;
-    let raw = resampled.data.as_slice();
+    if !(MIN_MIDTONE_GAMMA..=MAX_MIDTONE_GAMMA).contains(&options.midtone_gamma) {
+        return Err(format!(
+            "中间调须在 {MIN_MIDTONE_GAMMA} ~ {MAX_MIDTONE_GAMMA} 之间，当前 {}",
+            options.midtone_gamma
+        ));
+    }
+    let adjusted;
+    let raw = if (options.midtone_gamma - 1.0).abs() < 1e-12 {
+        resampled.data.as_slice()
+    } else {
+        adjusted =
+            apply_tone_gamma(&resampled.data, options.midtone_gamma).map_err(|e| e.0.to_owned())?;
+        adjusted.as_slice()
+    };
     let mode = match options.mode {
         ToneMode::Auto if midtone_ratio_raw(raw) > PHOTO_MIDTONE_RATIO => ToneMode::Dither,
         ToneMode::Auto => ToneMode::Threshold,
@@ -646,7 +666,8 @@ pub fn prepare_raster_from_stage1(
     let (w, h) = (grid_w as usize, grid_h as usize);
     let mut threshold = None;
     let mut levels = None;
-    let diffuse = |algorithm| dither_u8_flat(raw, w, h, algorithm, 128.0);
+    // 误差扩散一律蛇形扫描（2026-12-13 起，融合技术书 r107），减轻成串斜纹
+    let diffuse = |algorithm| dither_u8_flat_serpentine(raw, w, h, algorithm, 128.0);
     let bitmap = match mode {
         ToneMode::Dither => diffuse(DitherAlgorithm::FloydSteinberg),
         ToneMode::Atkinson => diffuse(DitherAlgorithm::Atkinson),

@@ -16,6 +16,8 @@ pub(super) struct ImageModeExtras {
     pub(super) gray_levels: u8,
     pub(super) gray_min_power_percent: f64,
     pub(super) dot_width_mm: f64,
+    /// 中间调伽马（默认 1 不改；`> 1` 中间调更深，融合技术书 r107）
+    pub(super) midtone_gamma: f64,
     /// 可选实验性紧缩模态 G-code v2 开关（默认 false，不影响默认逐字节输出；待真机实测评估）。
     pub(super) compact_modal: bool,
 }
@@ -68,6 +70,23 @@ impl ImageModeExtras {
             Some(value) if value >= 0.0 => value,
             Some(_) => return Err("dot_width_mm 不能为负数".into()),
         };
+        let midtone_gamma = match number("midtone_gamma")? {
+            None => 1.0,
+            Some(value)
+                if (laser_core::image_job::MIN_MIDTONE_GAMMA
+                    ..=laser_core::image_job::MAX_MIDTONE_GAMMA)
+                    .contains(&value) =>
+            {
+                value
+            }
+            Some(_) => {
+                return Err(format!(
+                    "midtone_gamma 必须在 {} ~ {} 之间",
+                    laser_core::image_job::MIN_MIDTONE_GAMMA,
+                    laser_core::image_job::MAX_MIDTONE_GAMMA
+                ));
+            }
+        };
         Ok(Self {
             negative: flag("negative")?,
             pass_through: flag("pass_through")?,
@@ -77,6 +96,7 @@ impl ImageModeExtras {
             gray_levels,
             gray_min_power_percent,
             dot_width_mm,
+            midtone_gamma,
             compact_modal: flag("compact_modal")?,
         })
     }
@@ -563,6 +583,10 @@ pub(super) fn insert_raster_fields_meta(
         "dot_width_mm".into(),
         serde_json::json!(extras.dot_width_mm),
     );
+    res.insert(
+        "midtone_gamma".into(),
+        serde_json::json!(extras.midtone_gamma),
+    );
     if extras.compact_modal {
         res.insert("compact_modal".into(), serde_json::json!(true));
     }
@@ -759,6 +783,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
             halftone_angle_deg: extras.halftone_angle_deg,
             gray_levels: extras.gray_levels,
             pass_through: extras.pass_through,
+            midtone_gamma: extras.midtone_gamma,
         };
         let id = next_artifact_id("img");
         let gcode_name = format!("{id}.gcode");

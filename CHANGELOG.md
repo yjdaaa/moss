@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 照片抖动改为蛇形扫描减轻斜纹，图片高级设置新增中间调滑块（2026-12-13）
+
+- **现象**：照片用 Floyd–Steinberg、Jarvis 等误差扩散时每行都从左往右扫，大片中间调里会拉出成串的斜纹与竖纹；灰度到功率、像素到出光都是直线映射，材料烧出来中间调偏深或偏浅时没有办法调。
+- **根因与修复**：新增 `dither_u8_flat_serpentine`，奇数行从右往左、扩散核镜像，`dither` / `jarvis` / `stucki` / `atkinson` 一律改用；新增 `apply_tone_gamma` 与请求字段 `midtone_gamma`（0.4～2.5，默认 1），重采样与反相后调整并进光栅缓存键，工作台图片高级设置加 0.5～2 的滑块。行为变更：误差扩散类输出与旧版本不再逐点相同；`midtone_gamma` 为 1 时请求与预览签名不变（融合技术书 r107）。
+- **验证**：新增蛇形手算 2×2、首行与旧算法一致、平涂灰出光占比、伽马端点与单调、缓存键区分、接口越界拒绝与出光点随中间调单调变化、前端提交 / 摘要 / 回填等测试；基准 2000×2000 Jarvis 端到端 52→72 ms；浏览器截图确认滑块显示与描边模式隐藏；`node scripts/verify.mjs --finish` 全部通过（2061 项 Rust 测试、672 项前端单测、浏览器测试、回环 E2E 与本机快更）。未实机烧制，合适的中间调随材料不同。
+- **关联**：`crates/laser-core/src/{raster,image_job}.rs`、`crates/laser-api/src/{raster_dag_cache.rs,generation/{image_upload,draw,draw_layers}.rs}`、`frontend/src/workbenchParams.js`、`frontend/src/components/workbench/WorkbenchImageTool.jsx`、`docs/developer/{api-contracts,frontend-behavior}.md`。
+
 ### 刀路 `$` 系统指令改为默认拒绝，`/`、行内 `%` 与控制字符拒发，`G92 Z0` 不再挪 XY 原点，并修复复审查出的确认目标、点动解锁、预览恢复与状态胶囊问题（2026-12-12）
 
 - **现象**：FluidNC 无 `=` 长命令（`$Settings/Erase`、`$WiFi/Disconnect` 等）、刀路内嵌 `$I` 与单轴 `$MD=X` 能穿过前缀黑名单；`/$20=0`、`X5/00` 在 GRBL 上丢掉 `/` 后执行，范围少算；注释里的单独 `\r` 在 SD 脱机原样上传时会被当换行；`G92 Z0` 让范围、预览、走边框与工时挪了 XY 原点；开刻确认框等刀路落盘后仍显示旧目标；点动解锁后换目标方向键不再确认；本轮中途被取代的预览会被弹回；语音中心雕刻机胶囊在有在途任务时仍显示已连接。

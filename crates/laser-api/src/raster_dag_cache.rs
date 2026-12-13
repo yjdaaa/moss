@@ -3,7 +3,7 @@
 //! 三个阶段全部以强类型不可变 Key 索引，所有影响输出的字段均进入对应阶段 Key，杜绝参数串图：
 //! - `Stage 0`（`raw_sha256`）：原始图片解码并展平白底后的灰度 `FlatGrid`（跳过重复读盘与 PNG/JPEG 解码）；
 //! - `Stage 1`（`raw_sha256, grid_w, grid_h, negative`）：重采样与按需反相后的 `FlatGrid`；
-//! - `Stage 2`（`Stage1Key, requested_mode, threshold, halftone_params, gray_levels`）：
+//! - `Stage 2`（`Stage1Key, requested_mode, threshold, halftone_params, gray_levels, midtone_gamma`）：
 //!   二值/灰度图 + `RasterPlan` + 1-bit/8-bit 预览 PNG（调功率/速度/遍数/过扫描/双向偏移直命中 Stage 2）。
 //!
 //! 全表共享单把 `RwLock` + 原子递增 LRU 时钟：并发读取仅持共享读锁，写入时按全局最久未用跨阶段淘汰，
@@ -58,6 +58,8 @@ pub(crate) struct Stage2Key {
     pub halftone_angle_deg_bits: Option<u64>,
     pub halftone_pixel_mm_bits: Option<u64>,
     pub gray_levels: Option<u8>,
+    /// 中间调伽马对所有处理方式都生效，必须进键（融合技术书 r107）
+    pub midtone_gamma_bits: u64,
 }
 
 impl Stage2Key {
@@ -95,6 +97,7 @@ impl Stage2Key {
             halftone_angle_deg_bits,
             halftone_pixel_mm_bits,
             gray_levels,
+            midtone_gamma_bits: canonical_f64_bits(options.midtone_gamma),
         }
     }
 }
@@ -606,6 +609,23 @@ mod tests {
             Stage2Key::from_options(base_s1, &opt_gray1, 0.1),
             Stage2Key::from_options(base_s1, &opt_gray2, 0.1),
             "Jarvis 模式下无关的 gray_levels 不应分裂缓存"
+        );
+
+        // 中间调伽马对所有处理方式都生效：改了必须换键，阈值模式也一样
+        let mut opt_mid = opt_gray1.clone();
+        opt_mid.midtone_gamma = 1.3;
+        assert_ne!(
+            Stage2Key::from_options(base_s1, &opt_gray1, 0.1),
+            Stage2Key::from_options(base_s1, &opt_mid, 0.1),
+            "midtone_gamma 变更必须区分 Stage2Key"
+        );
+        let mut opt_b_mid = opt_b.clone();
+        opt_b_mid.midtone_gamma = 0.7;
+        assert_eq!(opt_b.mode, ToneMode::Threshold);
+        assert_ne!(
+            Stage2Key::from_options(base_s1, &opt_b, 0.1),
+            Stage2Key::from_options(base_s1, &opt_b_mid, 0.1),
+            "阈值模式下 midtone_gamma 变更同样必须区分 Stage2Key"
         );
     }
 

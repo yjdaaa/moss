@@ -175,6 +175,10 @@ button.conn-pill:hover {
 .fill-options-summary { font-weight: 400; font-size: 11px; opacity: 0.8; min-width: 0; overflow-wrap: anywhere; }
 #wb-image-advanced > .wb-params-grid,
 .wb-recent-body { margin-top: 8px; }
+/* 图片高级设置 · 中间调滑块（r107）：占满一行，数值跟在标题后 */
+#wb-image-advanced .wb-params-grid > label.wb-image-midtone { grid-column: 1 / -1; }
+.wb-image-midtone em { font-style: normal; font-family: var(--ob-mono); color: var(--ob-ink); margin-left: 6px; }
+.wb-image-midtone input[type="range"] { width: 100%; accent-color: var(--ob-accent); }
 .fill-options-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .fill-options-body label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--ob-ink-2); min-width: 0; }
 .fill-options-body label.checkbox-row { flex-direction: row; align-items: center; gap: 6px; grid-column: 1 / -1; }

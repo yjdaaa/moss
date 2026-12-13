@@ -670,6 +670,7 @@ pub(super) fn generate_draw_layers_artifacts(
             halftone_angle_deg: extras.halftone_angle_deg,
             gray_levels: extras.gray_levels,
             pass_through: false,
+            midtone_gamma: extras.midtone_gamma,
         };
         // 复用三级内容寻址 DAG 缓存（Stage 0/1/2 + RasterPlan），调功率/速度/遍数或矢量层参数免重算位图
         let (spec, stage2) = resolve_stage2_raster(

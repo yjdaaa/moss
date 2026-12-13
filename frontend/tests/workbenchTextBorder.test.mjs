@@ -130,6 +130,7 @@ test("最近任务：文字任务回填文字、刻法、外框与实际参数�
       image_mode: "jarvis",
       negative: true,
       line_interval_scale: 1.5,
+      midtone_gamma: 1.3,
     },
     artifacts: { actual_params: { laser_max_power: 500, power_scale: 1000, feed_rate: 2000, passes: 1 } },
   };
@@ -151,6 +152,7 @@ test("最近任务：文字任务回填文字、刻法、外框与实际参数�
       halftoneAngleDeg: "",
       grayMinPowerPercent: "",
       intervalScale: "1.5",
+      midtoneGamma: "1.3",
     },
     custom: { power: "50", feed: "2000", passes: "1" },
   });
