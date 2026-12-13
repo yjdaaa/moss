@@ -1,0 +1,2059 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MOSS 创作画板 · AI 布局对比原型</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #09090b;
+    --panel: #111117;
+    --panel-2: #171720;
+    --panel-glass: rgba(17, 17, 23, 0.92);
+    --raise: rgba(255, 255, 255, 0.045);
+    --raise-2: rgba(255, 255, 255, 0.085);
+    --line: rgba(255, 255, 255, 0.08);
+    --line-2: rgba(255, 255, 255, 0.14);
+    --line-3: rgba(255, 255, 255, 0.24);
+    --ink: #fafafa;
+    --ink-2: #b4b4bd;
+    --ink-3: #7a7a85;
+    --accent: #8b7bff;
+    --accent-2: #b7acff;
+    --accent-bg: rgba(139, 123, 255, 0.15);
+    --accent-grad: linear-gradient(135deg, #a78bfa 0%, #7c6cff 50%, #5b8cff 100%);
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #ff3b5c;
+    --cut: #ff4d79;
+    --outline: #60a5fa;
+    --fill: #34d399;
+    --raster: #fbbf24;
+    --radius: 12px;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --font: "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font-family: var(--font); font-size: 13px; -webkit-font-smoothing: antialiased; }
+  button, input, textarea { font-family: inherit; color: inherit; }
+  button { cursor: pointer; border: none; background: none; }
+
+  /* 整体框架 */
+  .app { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+
+  /* 顶部方案切换条（仅原型对比用） */
+  .proto-bar {
+    height: 46px;
+    flex-shrink: 0;
+    background: #0d0d12;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    padding: 0 14px;
+    gap: 12px;
+    z-index: 40;
+  }
+  .proto-title {
+    font-weight: 700;
+    font-size: 13.5px;
+    letter-spacing: 0.02em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  .proto-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 10px rgba(139, 123, 255, 0.8);
+  }
+  .mode-tabs {
+    display: inline-flex;
+    background: rgba(255,255,255,0.035);
+    border: 1px solid var(--line-2);
+    border-radius: 10px;
+    padding: 3px;
+    gap: 3px;
+  }
+  .mode-tab {
+    padding: 5px 12px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-2);
+    transition: all 0.18s var(--ease);
+    white-space: nowrap;
+  }
+  .mode-tab:hover { color: var(--ink); background: var(--raise); }
+  .mode-tab.active {
+    background: var(--accent-grad);
+    color: #fff;
+    box-shadow: 0 2px 10px rgba(124, 108, 255, 0.35);
+  }
+  .proto-hint {
+    color: var(--ink-3);
+    font-size: 12px;
+    margin-left: auto;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 通用按钮 */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 600;
+    border: 1px solid var(--line-2);
+    background: var(--raise);
+    color: var(--ink);
+    transition: all 0.16s var(--ease);
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { background: var(--raise-2); border-color: var(--line-3); }
+  .btn:disabled { opacity: 0.38; cursor: not-allowed; }
+  .btn.active { background: var(--accent-bg); border-color: rgba(139,123,255,0.55); color: var(--accent-2); }
+  .btn-ai {
+    background: var(--accent-grad);
+    border-color: rgba(183,172,255,0.35);
+    color: #fff;
+    box-shadow: 0 2px 12px rgba(124, 108, 255, 0.3);
+  }
+  .btn-ai:hover:not(:disabled) { filter: brightness(1.08); border-color: rgba(255,255,255,0.45); }
+  .btn-ghost { border-color: transparent; background: transparent; color: var(--ink-2); }
+  .btn-ghost:hover:not(:disabled) { background: var(--raise); color: var(--ink); }
+  .btn-sm { height: 27px; padding: 0 9px; font-size: 12px; border-radius: 7px; }
+  .btn-icon { width: 32px; padding: 0; }
+  .btn-danger:hover:not(:disabled) { border-color: rgba(255,59,92,0.5); color: #ff8298; background: rgba(255,59,92,0.12); }
+
+  /* 画板顶部工具条 */
+  .draw-topbar {
+    height: 48px;
+    flex-shrink: 0;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    padding: 0 14px;
+    gap: 8px;
+    z-index: 25;
+  }
+  .sep { width: 1px; height: 20px; background: var(--line-2); margin: 0 2px; flex-shrink: 0; }
+  .tool-group { display: inline-flex; align-items: center; gap: 4px; }
+  .status-pill {
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--ink-2);
+    max-width: 340px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 主体工作区 */
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* 方案 B 左侧竖向工具栏 */
+  .left-rail {
+    width: 62px;
+    flex-shrink: 0;
+    background: var(--panel);
+    border-right: 1px solid var(--line);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    padding: 10px 6px;
+    gap: 6px;
+    z-index: 22;
+  }
+  .app[data-layout="B"] .left-rail { display: flex; }
+  .rail-btn {
+    width: 48px;
+    height: 46px;
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 10.5px;
+    color: var(--ink-2);
+    border: 1px solid transparent;
+    transition: all 0.16s var(--ease);
+  }
+  .rail-btn:hover { background: var(--raise); color: var(--ink); }
+  .rail-btn.active { background: var(--accent-bg); border-color: rgba(139,123,255,0.5); color: var(--accent-2); }
+  .rail-btn.rail-ai {
+    background: linear-gradient(160deg, rgba(167,139,250,0.22), rgba(91,140,255,0.18));
+    border-color: rgba(139,123,255,0.45);
+    color: #e3dcff;
+  }
+  .rail-btn.rail-ai.active, .rail-btn.rail-ai:hover {
+    background: var(--accent-grad);
+    color: #fff;
+  }
+  .rail-sep { width: 28px; height: 1px; background: var(--line-2); margin: 4px 0; }
+
+  /* 方案 B 左侧滑出面板（AImake 生图 / 选中图二级编辑） */
+  .left-drawer {
+    width: 312px;
+    flex-shrink: 0;
+    background: var(--panel);
+    border-right: 1px solid var(--line-2);
+    display: none;
+    flex-direction: column;
+    z-index: 21;
+    overflow: hidden;
+  }
+  .app[data-layout="B"] .left-drawer.open { display: flex; }
+  .drawer-head {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 700;
+    font-size: 13.5px;
+  }
+  .drawer-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* 中央画布舞台 */
+  .stage-wrap {
+    flex: 1;
+    min-width: 0;
+    position: relative;
+    background:
+      radial-gradient(circle at 20% 15%, rgba(139,123,255,0.06), transparent 45%),
+      #0c0c10;
+    overflow: hidden;
+    user-select: none;
+  }
+  svg#canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: default;
+  }
+  svg#canvas.mode-draw { cursor: crosshair; }
+
+  /* 底部画布状态角标 */
+  .canvas-meta {
+    position: absolute;
+    left: 14px;
+    bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--ink-3);
+    pointer-events: none;
+  }
+  .layer-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+
+  /* ================= 方案 A：选中底部浮条 ================= */
+  .dock-edit-bar {
+    position: absolute;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%) translateY(16px);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.22s var(--ease);
+    width: min(760px, calc(100% - 28px));
+    background: var(--panel-glass);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(139,123,255,0.38);
+    border-radius: 15px;
+    padding: 10px 12px;
+    box-shadow: 0 14px 40px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.04) inset;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 30;
+  }
+  .app[data-layout="A"] .dock-edit-bar { display: flex; }
+  .app[data-layout="A"] .dock-edit-bar.visible {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(-50%) translateY(0);
+  }
+  .dock-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .sel-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: var(--accent-bg);
+    color: var(--accent-2);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .sel-chip.warn { background: rgba(251,191,36,0.14); color: var(--amber); }
+  .quick-chip {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 7px;
+    font-size: 12px;
+    border: 1px solid var(--line-2);
+    background: var(--raise);
+    color: var(--ink-2);
+    transition: all 0.14s;
+  }
+  .quick-chip:hover { color: var(--ink); background: var(--raise-2); border-color: rgba(139,123,255,0.45); }
+  .prompt-row { display: flex; align-items: center; gap: 8px; width: 100%; }
+  .text-input {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    padding: 0 11px;
+    border-radius: 9px;
+    border: 1px solid var(--line-2);
+    background: rgba(0,0,0,0.38);
+    color: var(--ink);
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.16s;
+  }
+  .text-input:focus { border-color: var(--accent); }
+  .text-input::placeholder { color: var(--ink-3); }
+
+  /* ================= 方案 B：选中元素正上方小浮条 ================= */
+  .obj-popover {
+    position: absolute;
+    display: none;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 6px;
+    border-radius: 11px;
+    background: var(--panel-glass);
+    backdrop-filter: blur(14px);
+    border: 1px solid var(--line-2);
+    box-shadow: 0 10px 28px rgba(0,0,0,0.52);
+    transform: translate(-50%, -100%);
+    z-index: 28;
+    white-space: nowrap;
+  }
+  .app[data-layout="B"] .obj-popover.visible { display: inline-flex; }
+
+  /* ================= 方案 C：右侧常驻可折叠 AI 抽屉 ================= */
+  .right-assistant {
+    width: 344px;
+    flex-shrink: 0;
+    background: var(--panel);
+    border-left: 1px solid var(--line-2);
+    display: none;
+    flex-direction: column;
+    z-index: 22;
+    transition: width 0.2s var(--ease);
+  }
+  .app[data-layout="C"] .right-assistant { display: flex; }
+  .app[data-layout="C"] .right-assistant.collapsed { width: 44px; }
+  .right-assistant.collapsed .asst-body,
+  .right-assistant.collapsed .asst-foot,
+  .right-assistant.collapsed .asst-title-text { display: none; }
+  .asst-head {
+    height: 44px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 700;
+    gap: 8px;
+  }
+  .asst-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .msg {
+    padding: 9px 11px;
+    border-radius: 11px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    max-width: 96%;
+  }
+  .msg.user {
+    align-self: flex-end;
+    background: rgba(139,123,255,0.2);
+    border: 1px solid rgba(139,123,255,0.35);
+    color: #efeaff;
+  }
+  .msg.ai {
+    align-self: flex-start;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    color: var(--ink-2);
+  }
+  .msg-actions { margin-top: 7px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .asst-foot {
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: #0f0f15;
+  }
+
+  /* 工艺预设网格 */
+  .preset-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 7px;
+  }
+  .preset-grid.cols-2 { grid-template-columns: repeat(2, 1fr); }
+  .preset-card {
+    padding: 8px 9px;
+    border-radius: 10px;
+    border: 1px solid var(--line-2);
+    background: var(--raise);
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    transition: all 0.15s;
+  }
+  .preset-card:hover { border-color: var(--line-3); background: var(--raise-2); }
+  .preset-card.active {
+    border-color: var(--accent);
+    background: var(--accent-bg);
+    box-shadow: 0 0 0 1px rgba(139,123,255,0.35) inset;
+  }
+  .preset-name { font-weight: 700; font-size: 12.5px; color: var(--ink); display: flex; align-items: center; justify-content: space-between; }
+  .preset-tag { font-size: 10.5px; color: var(--ink-3); }
+  .preset-card.active .preset-tag { color: var(--accent-2); }
+
+  /* 方案 A 顶栏触发的「AI 生图」弹窗 */
+  .modal-mask {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.62);
+    backdrop-filter: blur(6px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 60;
+    padding: 16px;
+  }
+  .modal-mask.open { display: flex; }
+  .modal-card {
+    width: min(560px, 100%);
+    background: var(--panel);
+    border: 1px solid var(--line-2);
+    border-radius: 16px;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.65);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .modal-head {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 700;
+    font-size: 14.5px;
+  }
+  .modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .modal-foot {
+    padding: 12px 18px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .field-label { font-size: 12px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px; display: block; }
+  .sample-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sample-pill {
+    font-size: 11.5px;
+    padding: 4px 9px;
+    border-radius: 99px;
+    border: 1px solid var(--line);
+    background: rgba(255,255,255,0.03);
+    color: var(--ink-2);
+  }
+  .sample-pill:hover { border-color: var(--accent); color: var(--ink); }
+
+  /* 预览候选框 */
+  .gen-preview-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 10px;
+  }
+  .gen-option {
+    border: 1px solid var(--line-2);
+    border-radius: 11px;
+    background: #0c0c11;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    transition: all 0.16s;
+  }
+  .gen-option:hover { border-color: var(--accent); background: rgba(139,123,255,0.08); }
+  .gen-option svg { width: 100%; height: 118px; background: #14141c; border-radius: 8px; }
+  .gen-option-cap { width: 100%; display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--ink-2); }
+
+  /* 方案 B 仅隐藏顶栏里的重复绘图/AI 按钮 */
+  .app[data-layout="B"] .only-non-b { display: none !important; }
+  .app[data-layout="C"] .only-a { display: none !important; }
+  .app[data-layout="B"] .only-a { display: none !important; }
+
+  /* 方案 B 滑块 */
+  .slider-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--ink-2); }
+  .slider-row input[type="range"] { flex: 1; accent-color: var(--accent); }
+
+  /* 加载动画 */
+  .spinner {
+    width: 13px; height: 13px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.25);
+    border-top-color: #fff;
+    animation: spin 0.65s linear infinite;
+    display: inline-block;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 轻提示 */
+  .toast {
+    position: fixed;
+    top: 104px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-8px);
+    background: rgba(20, 20, 30, 0.96);
+    border: 1px solid rgba(139,123,255,0.45);
+    color: var(--ink);
+    padding: 7px 14px;
+    border-radius: 99px;
+    font-size: 12.5px;
+    box-shadow: 0 10px 26px rgba(0,0,0,0.45);
+    opacity: 0;
+    pointer-events: none;
+    transition: all 0.2s var(--ease);
+    z-index: 80;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* 图层切换条 */
+  .layer-pills { display: inline-flex; gap: 4px; }
+  .layer-pill {
+    height: 26px; padding: 0 8px; border-radius: 7px; font-size: 11.5px;
+    border: 1px solid var(--line); color: var(--ink-2); display: inline-flex; align-items: center; gap: 4px;
+  }
+  .layer-pill.active { border-color: var(--line-3); background: var(--raise-2); color: var(--ink); }
+</style>
+</head>
+<body>
+<div class="app" id="app" data-layout="A">
+  <!-- 顶部：3 种布局实时切换 -->
+  <header class="proto-bar">
+    <div class="proto-title"><span class="proto-dot"></span>创作画板 AI 交互原型</div>
+    <div class="mode-tabs" role="tablist" aria-label="布局方案切换">
+      <button class="mode-tab active" data-layout-btn="A" role="tab">方案 A · 顶栏生图 + 选中底部浮条</button>
+      <button class="mode-tab" data-layout-btn="B" role="tab">方案 B · 左侧竖栏 + 元素浮条（xTool 风）</button>
+      <button class="mode-tab" data-layout-btn="C" role="tab">方案 C · 右侧常驻 AI 抽屉（对话流）</button>
+    </div>
+    <div class="proto-hint" id="proto-hint">点画布上的小猫试试「选中微调」，或点「AI 生图」</div>
+  </header>
+
+  <!-- 画板顶部工具条 -->
+  <div class="draw-topbar">
+    <div class="tool-group only-non-b">
+      <button class="btn btn-icon active" data-tool="select" title="选择 / 拖动 (V)">↖</button>
+      <button class="btn btn-icon" data-tool="rect" title="画矩形 (R)">□</button>
+      <button class="btn btn-icon" data-tool="circle" title="画圆形 (O)">○</button>
+      <button class="btn btn-icon" data-tool="pen" title="自由手绘 (P)">✎</button>
+      <button class="btn btn-icon" data-tool="text" title="添加文字 (T)">T</button>
+    </div>
+
+    <div class="sep only-non-b"></div>
+
+    <button class="btn only-non-b" id="btn-import-sample" title="模拟导入一张外部 SVG">导入示例图</button>
+    <button class="btn btn-ai only-a" id="btn-open-ai-modal">✦ AI 生图</button>
+
+    <div class="sep"></div>
+
+    <button class="btn btn-sm" id="btn-undo" disabled title="撤销上一步 (Ctrl/Cmd+Z)">↶ 撤销</button>
+    <button class="btn btn-sm" id="btn-undo-ai" style="display:none; border-color: rgba(251,191,36,0.45); color: var(--amber);">↶ 撤回本次 AI 修改</button>
+    <button class="btn btn-sm btn-danger" id="btn-delete" disabled title="删除选中 (Delete)">删除</button>
+    <button class="btn btn-sm btn-ghost" id="btn-reset-demo" title="重置为初始演示画布">重置演示</button>
+
+    <span class="status-pill" id="status-pill">已加载演示画布 · 点击图形可选中</span>
+  </div>
+
+  <!-- 主工作区 -->
+  <div class="workspace">
+    <!-- 方案 B：左侧竖栏 -->
+    <aside class="left-rail" aria-label="画布工具栏">
+      <button class="rail-btn rail-ai" id="rail-aimake" title="打开 AI 生图抽屉">
+        <span style="font-size:15px">✦</span><span>AI 生图</span>
+      </button>
+      <button class="rail-btn" id="rail-edit" title="编辑选中图形">
+        <span style="font-size:14px">⚙</span><span>编辑</span>
+      </button>
+      <div class="rail-sep"></div>
+      <button class="rail-btn active" data-tool="select"><span>↖</span><span>选择</span></button>
+      <button class="rail-btn" data-tool="rect"><span>□</span><span>矩形</span></button>
+      <button class="rail-btn" data-tool="circle"><span>○</span><span>圆形</span></button>
+      <button class="rail-btn" data-tool="pen"><span>✎</span><span>手绘</span></button>
+      <button class="rail-btn" data-tool="text"><span>T</span><span>文字</span></button>
+      <div class="rail-sep"></div>
+      <button class="rail-btn" id="rail-import"><span>↥</span><span>导入</span></button>
+    </aside>
+
+    <!-- 方案 B：左侧二级抽屉（AImake / 选中图编辑） -->
+    <aside class="left-drawer" id="b-drawer">
+      <div class="drawer-head">
+        <span id="b-drawer-title">AI 生图</span>
+        <button class="btn btn-ghost btn-sm" id="b-drawer-close">✕</button>
+      </div>
+      <div class="drawer-body" id="b-drawer-body"></div>
+    </aside>
+
+    <!-- 中央画布舞台 -->
+    <main class="stage-wrap" id="stage-wrap">
+      <svg id="canvas" viewBox="0 0 900 620" preserveAspectRatio="xMidYMid meet">
+        <defs>
+          <pattern id="grid-10" width="24" height="24" patternUnits="userSpaceOnUse">
+            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="rgba(255,255,255,0.035)" stroke-width="1" />
+          </pattern>
+          <pattern id="grid-50" width="120" height="120" patternUnits="userSpaceOnUse">
+            <rect width="120" height="120" fill="url(#grid-10)" />
+            <path d="M 120 0 L 0 0 0 120" fill="none" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
+          </pattern>
+          <!-- 光栅点阵抖动模拟纹理 -->
+          <pattern id="dither-pat" width="6" height="6" patternUnits="userSpaceOnUse">
+            <circle cx="1.5" cy="1.5" r="1.1" fill="#fbbf24" opacity="0.85" />
+            <circle cx="4.5" cy="4.5" r="0.8" fill="#fbbf24" opacity="0.55" />
+          </pattern>
+          <!-- 木刻斜纹模拟 -->
+          <pattern id="woodcut-pat" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+            <line x1="0" y1="0" x2="0" y2="7" stroke="#f59e0b" stroke-width="2.4" opacity="0.85" />
+          </pattern>
+        </defs>
+
+        <!-- 背景点击区 -->
+        <rect id="bg-rect" x="0" y="0" width="900" height="620" fill="url(#grid-50)" />
+        <!-- 100×100mm 激光幅面参考框 -->
+        <g pointer-events="none">
+          <rect x="130" y="50" width="640" height="480" rx="4" fill="rgba(255,255,255,0.012)" stroke="rgba(139,123,255,0.22)" stroke-dasharray="6 5" />
+          <text x="138" y="42" fill="rgba(180,180,195,0.45)" font-size="11" font-family="ui-monospace, monospace">激光幅面参考 · 160 × 120 mm</text>
+        </g>
+
+        <!-- 动态图形层 -->
+        <g id="elements-layer"></g>
+        <!-- 手绘预览层 -->
+        <g id="draft-layer" pointer-events="none"></g>
+        <!-- 选中高亮框层 -->
+        <g id="selection-layer"></g>
+      </svg>
+
+      <!-- 方案 B：被选元素正上方的小浮条 -->
+      <div class="obj-popover" id="b-popover">
+        <button class="btn btn-ai btn-sm" id="b-pop-edit">✦ AI 改图 / 编辑</button>
+        <button class="btn btn-sm" data-quick="cut_outline">加切割外框</button>
+        <button class="btn btn-sm" data-quick="thicken">加粗</button>
+        <button class="btn btn-sm" data-quick="denoise">去杂点</button>
+        <button class="btn btn-sm btn-danger" id="b-pop-del">删除</button>
+      </div>
+
+      <!-- 方案 A：选中后在画布底部浮出的微调条 -->
+      <div class="dock-edit-bar" id="a-dock-bar">
+        <div class="dock-row">
+          <span class="sel-chip" id="a-sel-label">已选：线稿小猫</span>
+          <div class="dock-row" id="a-quick-group">
+            <button class="quick-chip" data-quick="thicken">加粗线条</button>
+            <button class="quick-chip" data-quick="cut_outline">加切割外框</button>
+            <button class="quick-chip" data-quick="denoise">去杂点</button>
+            <button class="quick-chip" data-quick="toggle_fill">轮廓 / 填充切换</button>
+            <button class="quick-chip" data-quick="glasses">戴副墨镜</button>
+          </div>
+          <button class="btn btn-sm btn-ghost" id="a-dock-close" style="margin-left:auto" title="取消选中">✕</button>
+        </div>
+        <div class="prompt-row" id="a-prompt-row">
+          <input class="text-input" id="a-edit-input" placeholder="一句话微调选中图形，例如：把线条加粗、戴墨镜、加个带挂孔的切割框、居中、去杂点..." />
+          <button class="btn btn-ai" id="a-edit-submit">微调</button>
+        </div>
+      </div>
+
+      <!-- 画布左下角图层色标 -->
+      <div class="canvas-meta">
+        <span><i class="layer-dot" style="background:var(--cut)"></i>切割</span>
+        <span><i class="layer-dot" style="background:var(--outline)"></i>轮廓</span>
+        <span><i class="layer-dot" style="background:var(--fill)"></i>填充</span>
+        <span><i class="layer-dot" style="background:var(--raster)"></i>光栅</span>
+        <span style="margin-left:8px;opacity:0.75">Shift+点击可测试多选防呆</span>
+      </div>
+    </main>
+
+    <!-- 方案 C：右侧常驻可折叠 AI 抽屉 -->
+    <aside class="right-assistant" id="c-assistant">
+      <div class="asst-head">
+        <span class="asst-title-text">✦ AI 绘图助手</span>
+        <button class="btn btn-ghost btn-sm" id="c-toggle" title="折叠 / 展开助手">⇥</button>
+      </div>
+      <div class="asst-body" id="c-messages"></div>
+      <div class="asst-foot">
+        <div id="c-context-bar" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+          <span class="sel-chip" id="c-context-chip">当前模式：新建生图</span>
+          <div id="c-preset-mini" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+        </div>
+        <div id="c-quick-bar" style="display:none;gap:5px;flex-wrap:wrap">
+          <button class="quick-chip" data-quick="thicken">加粗线条</button>
+          <button class="quick-chip" data-quick="cut_outline">加切割外框</button>
+          <button class="quick-chip" data-quick="denoise">去杂点</button>
+          <button class="quick-chip" data-quick="glasses">戴墨镜</button>
+        </div>
+        <div class="prompt-row">
+          <input class="text-input" id="c-input" placeholder="描述你想刻什么，或先点选图形再微调..." />
+          <button class="btn btn-ai" id="c-send">发送</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- 方案 A 弹窗：AI 生图 -->
+<div class="modal-mask" id="ai-modal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <span>✦ AI 生图（按激光工艺约束生成）</span>
+      <button class="btn btn-ghost btn-sm" id="modal-close">✕</button>
+    </div>
+    <div class="modal-body">
+      <div>
+        <span class="field-label">1. 选择激光工艺预设</span>
+        <div class="preset-grid" id="modal-presets"></div>
+      </div>
+      <div>
+        <span class="field-label">2. 描述要刻的图案</span>
+        <div class="prompt-row">
+          <input class="text-input" id="modal-prompt" placeholder="例如：一只坐着的小猫、复古山脉徽章、咖啡杯印章、樱花挂件..." />
+          <button class="btn btn-ai" id="modal-gen-btn">生成</button>
+        </div>
+        <div class="sample-pills" style="margin-top:8px">
+          <button class="sample-pill" data-sample="坐着的萌猫">坐着的萌猫</button>
+          <button class="sample-pill" data-sample="复古山脉太阳徽章">复古山脉太阳徽章</button>
+          <button class="sample-pill" data-sample="手冲咖啡杯印章">手冲咖啡杯印章</button>
+          <button class="sample-pill" data-sample="六瓣花朵钥匙扣">六瓣花朵钥匙扣</button>
+        </div>
+      </div>
+      <div id="modal-results" style="display:none">
+        <span class="field-label">3. 选一个落到画布（自动归入对应工艺图层）</span>
+        <div class="gen-preview-grid" id="modal-preview-grid"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <span style="font-size:12px;color:var(--ink-3)" id="modal-preset-tip">生成后自动走闭合轮廓清理，不直接出光</span>
+      <button class="btn btn-ghost" id="modal-cancel">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  /* ==================== 1. 工艺预设与图层配色 ==================== */
+  const LAYER_COLOR = {
+    cut: "#ff4d79",
+    outline: "#60a5fa",
+    fill: "#34d399",
+    raster: "#fbbf24",
+  };
+  const LAYER_NAME = {
+    cut: "切割层",
+    outline: "轮廓层",
+    fill: "填充层",
+    raster: "光栅层",
+  };
+
+  const PRESETS = [
+    { id: "line_art", name: "黑白线稿", tag: "轮廓层 · 闭合粗线", layer: "outline", tip: "生成白底高对比闭合线稿，直接进轮廓层" },
+    { id: "cut_silhouette", name: "剪影切割", tag: "切割层 · 无碎块", layer: "cut", tip: "生成连通外轮廓剪影，自动剔除悬空碎点" },
+    { id: "stamp_seal", name: "印章徽章", tag: "填充层 · 粗边框", layer: "fill", tip: "带双环边框与高反差图形，适合木牌/印章" },
+    { id: "woodcut", name: "木刻版画", tag: "光栅层 · 强黑白", layer: "raster", tip: "刀刻黑白版画质感，适合木板表面雕刻" },
+    { id: "photo_engrave", name: "点阵雕绘", tag: "光栅层 · 抖动灰度", layer: "raster", tip: "细腻灰度点阵模拟，自动规避大片死黑" },
+    { id: "badge_tag", name: "几何挂牌", tag: "切割+轮廓 · 带挂孔", layer: "cut", tip: "直出毫米级 SVG 挂牌与顶部挂孔，零锯齿" },
+  ];
+
+  /* ==================== 2. 矢量图件库（纯前端可真实变体） ==================== */
+  function buildArtworkPaths(kind, variant = 0) {
+    // 坐标基准统一在 0..160 × 0..160 内
+    if (kind === "cat") {
+      return {
+        label: variant === 0 ? "线稿小猫" : "翘尾小猫",
+        mainPaths: variant === 0
+          ? [
+              // 头部与双耳
+              "M 44 68 L 40 30 L 66 48 Q 80 44 94 48 L 120 30 L 116 68 Q 126 88 118 110 Q 108 134 80 134 Q 52 134 42 110 Q 34 88 44 68 Z",
+              // 眼睛鼻子胡须
+              "M 62 78 A 5 5 0 1 0 62.1 78 Z",
+              "M 98 78 A 5 5 0 1 0 98.1 78 Z",
+              "M 74 90 L 86 90 L 80 97 Z",
+              "M 80 97 Q 74 106 67 103 M 80 97 Q 86 106 93 103",
+              "M 28 86 L 52 90 M 26 96 L 51 96 M 108 90 L 132 86 M 109 96 L 134 96",
+            ]
+          : [
+              "M 48 64 L 46 32 L 70 48 Q 84 44 98 48 L 118 32 L 116 64 Q 126 86 114 108 L 126 132 L 42 132 L 48 108 Q 36 86 48 64 Z",
+              "M 118 122 Q 146 112 142 82 Q 138 66 128 74",
+              "M 64 76 Q 70 70 76 76 M 88 76 Q 94 70 100 76",
+              "M 76 88 L 88 88 L 82 95 Z",
+            ],
+        noisePaths: [
+          "M 22 44 L 25 46", "M 136 42 L 140 40", "M 24 128 L 28 130",
+          "M 134 124 L 137 127", "M 80 22 L 82 25"
+        ],
+      };
+    }
+    if (kind === "mountain") {
+      return {
+        label: variant === 0 ? "山脉日落徽章" : "雪峰星月徽章",
+        mainPaths: [
+          "M 80 14 A 66 66 0 1 0 80.1 14 Z",
+          "M 24 104 L 58 54 L 82 88 L 104 62 L 136 104 Z",
+          variant === 0
+            ? "M 102 44 A 13 13 0 1 0 102.1 44 Z"
+            : "M 106 34 A 14 14 0 1 0 116 54 A 11 11 0 1 1 106 34 Z",
+          "M 34 118 Q 58 110 80 118 Q 102 126 126 118",
+        ],
+        noisePaths: ["M 36 52 L 39 50", "M 122 50 L 126 52", "M 48 130 L 52 132"],
+      };
+    }
+    if (kind === "coffee") {
+      return {
+        label: variant === 0 ? "手冲咖啡印章" : "拿铁杯徽章",
+        mainPaths: [
+          "M 38 64 L 112 64 L 106 122 Q 104 134 90 134 L 60 134 Q 46 134 44 122 Z",
+          "M 112 74 Q 134 74 134 94 Q 134 114 108 114",
+          "M 30 140 L 122 140",
+          "M 60 52 Q 52 38 62 24 M 78 52 Q 70 38 80 22 M 96 52 Q 88 38 98 26",
+        ],
+        noisePaths: ["M 24 70 L 27 72", "M 138 60 L 141 63"],
+      };
+    }
+    if (kind === "flower") {
+      return {
+        label: variant === 0 ? "六瓣花挂件" : "太阳花钥匙扣",
+        mainPaths: [
+          "M 80 24 Q 100 32 92 56 Q 118 48 124 72 Q 130 94 104 96 Q 118 118 96 130 Q 80 138 72 114 Q 50 132 36 114 Q 24 96 50 90 Q 26 76 40 56 Q 54 40 72 56 Q 62 32 80 24 Z",
+          "M 80 66 A 16 16 0 1 0 80.1 66 Z",
+          "M 80 34 A 4.5 4.5 0 1 0 80.1 34 Z",
+        ],
+        noisePaths: ["M 20 34 L 24 36", "M 138 134 L 142 131"],
+      };
+    }
+    // 默认几何挂牌 / 通用图形
+    return {
+      label: variant === 0 ? "MOSS 圆形挂牌" : "六角星标牌",
+      mainPaths: variant === 0
+        ? [
+            "M 80 18 A 62 62 0 1 0 80.1 18 Z",
+            "M 80 28 A 52 52 0 1 0 80.1 28 Z",
+            "M 80 32 A 5 5 0 1 0 80.1 32 Z",
+            "M 46 92 L 58 64 L 72 86 L 86 64 L 98 92 M 106 78 A 8 8 0 1 0 106.1 78 Z",
+          ]
+        : [
+            "M 80 14 L 136 46 L 136 114 L 80 146 L 24 114 L 24 46 Z",
+            "M 80 30 A 5 5 0 1 0 80.1 30 Z",
+            "M 80 50 L 90 72 L 114 74 L 96 90 L 102 114 L 80 100 L 58 114 L 64 90 L 46 74 L 70 72 Z",
+          ],
+      noisePaths: ["M 18 20 L 22 22", "M 142 140 L 145 142"],
+    };
+  }
+
+  function inferKindFromPrompt(prompt) {
+    const p = (prompt || "").toLowerCase();
+    if (/猫|狗|宠|狐|兔|cat|dog|pet/.test(p)) return "cat";
+    if (/山|峰|日落|太阳|风景|星|月|mountain|sun/.test(p)) return "mountain";
+    if (/咖啡|茶|杯|印章|店标|coffee|cup/.test(p)) return "coffee";
+    if (/花|樱|瓣|叶|玫瑰|钥匙扣|flower|petal/.test(p)) return "flower";
+    return "tag";
+  }
+
+  /* ==================== 3. 状态管理与撤销栈 ==================== */
+  let idSeq = 1;
+  const nextId = () => `el_${idSeq++}`;
+
+  const state = {
+    layout: "A", // A | B | C
+    tool: "select", // select | rect | circle | pen | text
+    elements: [],
+    selectedIds: [],
+    history: [], // 常规撤销栈
+    aiSnapshot: null, // 专门记录「本次 AI 修改前」快照
+    selectedPreset: "line_art",
+    bDrawerMode: null, // null | "aimake" | "edit"
+    cCollapsed: false,
+    cMessages: [
+      {
+        role: "ai",
+        text: "直接打字就能按激光工艺生成图案；先点选画布里的图形再打字，就会只微调选中的那一个。",
+      },
+    ],
+  };
+
+  function cloneElements(els) {
+    return JSON.parse(JSON.stringify(els));
+  }
+
+  function pushHistory(isAiAction = false) {
+    const snap = cloneElements(state.elements);
+    state.history.push(snap);
+    if (state.history.length > 40) state.history.shift();
+    if (isAiAction) {
+      state.aiSnapshot = snap;
+    }
+    syncUndoButtons();
+  }
+
+  function createDemoElements() {
+    const cat = buildArtworkPaths("cat", 0);
+    const tag = buildArtworkPaths("tag", 0);
+    return [
+      {
+        id: nextId(),
+        type: "artwork",
+        name: "线稿小猫",
+        x: 200, y: 155, w: 185, h: 185,
+        layer: "outline",
+        styleMode: "outline", // outline | fill | cut | woodcut | dither
+        strokeWidth: 2.6,
+        mainPaths: cat.mainPaths,
+        noisePaths: cat.noisePaths,
+        hasNoise: true,
+        hasCutFrame: false,
+        hasHole: false,
+        hasGlasses: false,
+        hasStars: false,
+        inverted: false,
+        textBadge: "",
+      },
+      {
+        id: nextId(),
+        type: "artwork",
+        name: "MOSS 圆形挂牌",
+        x: 490, y: 170, w: 175, h: 175,
+        layer: "cut",
+        styleMode: "cut",
+        strokeWidth: 2.2,
+        mainPaths: tag.mainPaths,
+        noisePaths: [],
+        hasNoise: false,
+        hasCutFrame: false,
+        hasHole: false,
+        hasGlasses: false,
+        hasStars: false,
+        inverted: false,
+        textBadge: "",
+      },
+    ];
+  }
+
+  /* ==================== 4. DOM 引用 ==================== */
+  const appEl = document.getElementById("app");
+  const svgEl = document.getElementById("canvas");
+  const elementsLayer = document.getElementById("elements-layer");
+  const draftLayer = document.getElementById("draft-layer");
+  const selectionLayer = document.getElementById("selection-layer");
+  const stageWrap = document.getElementById("stage-wrap");
+  const statusPill = document.getElementById("status-pill");
+  const protoHint = document.getElementById("proto-hint");
+  const toastEl = document.getElementById("toast");
+
+  const aDockBar = document.getElementById("a-dock-bar");
+  const aSelLabel = document.getElementById("a-sel-label");
+  const aQuickGroup = document.getElementById("a-quick-group");
+  const aPromptRow = document.getElementById("a-prompt-row");
+  const aEditInput = document.getElementById("a-edit-input");
+
+  const bDrawer = document.getElementById("b-drawer");
+  const bDrawerTitle = document.getElementById("b-drawer-title");
+  const bDrawerBody = document.getElementById("b-drawer-body");
+  const bPopover = document.getElementById("b-popover");
+
+  const cAssistant = document.getElementById("c-assistant");
+  const cMessages = document.getElementById("c-messages");
+  const cContextChip = document.getElementById("c-context-chip");
+  const cPresetMini = document.getElementById("c-preset-mini");
+  const cQuickBar = document.getElementById("c-quick-bar");
+  const cInput = document.getElementById("c-input");
+
+  const aiModal = document.getElementById("ai-modal");
+  const modalPresets = document.getElementById("modal-presets");
+  const modalPrompt = document.getElementById("modal-prompt");
+  const modalResults = document.getElementById("modal-results");
+  const modalPreviewGrid = document.getElementById("modal-preview-grid");
+  const modalPresetTip = document.getElementById("modal-preset-tip");
+
+  let toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2200);
+  }
+
+  function setStatus(msg) {
+    statusPill.textContent = msg;
+  }
+
+  function syncUndoButtons() {
+    document.getElementById("btn-undo").disabled = state.history.length === 0;
+    document.getElementById("btn-delete").disabled = state.selectedIds.length === 0;
+    const undoAiBtn = document.getElementById("btn-undo-ai");
+    undoAiBtn.style.display = state.aiSnapshot ? "inline-flex" : "none";
+  }
+
+  /* ==================== 5. 画布 SVG 渲染 ==================== */
+  function svgNode(tag, attrs = {}) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined && v !== null) el.setAttribute(k, String(v));
+    }
+    return el;
+  }
+
+  function renderElementContent(el, parentG) {
+    const color = LAYER_COLOR[el.layer] || "#60a5fa";
+    const sw = el.strokeWidth || 2.4;
+
+    // 外框切割边（如果触发了「加切割外框」）
+    if (el.hasCutFrame) {
+      const pad = 12;
+      parentG.appendChild(svgNode("rect", {
+        x: el.x - pad,
+        y: el.y - pad,
+        width: el.w + pad * 2,
+        height: el.h + pad * 2,
+        rx: 18,
+        fill: "none",
+        stroke: LAYER_COLOR.cut,
+        "stroke-width": 2.2,
+        "stroke-dasharray": "7 4",
+      }));
+      if (el.hasHole) {
+        parentG.appendChild(svgNode("circle", {
+          cx: el.x + el.w / 2,
+          cy: el.y - pad + 9,
+          r: 5.5,
+          fill: "none",
+          stroke: LAYER_COLOR.cut,
+          "stroke-width": 2,
+        }));
+      }
+    }
+
+    if (el.type === "rect") {
+      parentG.appendChild(svgNode("rect", {
+        x: el.x, y: el.y, width: el.w, height: el.h, rx: 4,
+        fill: el.styleMode === "fill" ? "rgba(52,211,153,0.28)" : "rgba(255,255,255,0.01)",
+        stroke: color,
+        "stroke-width": sw,
+      }));
+    } else if (el.type === "circle") {
+      parentG.appendChild(svgNode("ellipse", {
+        cx: el.x + el.w / 2, cy: el.y + el.h / 2, rx: el.w / 2, ry: el.h / 2,
+        fill: el.styleMode === "fill" ? "rgba(52,211,153,0.28)" : "rgba(255,255,255,0.01)",
+        stroke: color,
+        "stroke-width": sw,
+      }));
+    } else if (el.type === "text") {
+      const txt = svgNode("text", {
+        x: el.x + el.w / 2,
+        y: el.y + el.h * 0.72,
+        "text-anchor": "middle",
+        "font-size": Math.max(16, Math.round(el.h * 0.68)),
+        "font-weight": 700,
+        fill: el.styleMode === "outline" ? "none" : color,
+        stroke: color,
+        "stroke-width": el.styleMode === "outline" ? sw * 0.65 : sw * 0.2,
+      });
+      txt.textContent = el.text || "MOSS";
+      parentG.appendChild(txt);
+    } else if (el.type === "pen") {
+      const sx = el.w / Math.max(1, el.origW);
+      const sy = el.h / Math.max(1, el.origH);
+      const d = el.points.map((pt, idx) =>
+        `${idx === 0 ? "M" : "L"} ${(el.x + pt[0] * sx).toFixed(1)} ${(el.y + pt[1] * sy).toFixed(1)}`
+      ).join(" ");
+      parentG.appendChild(svgNode("path", {
+        d, fill: "none", stroke: color, "stroke-width": sw, "stroke-linecap": "round", "stroke-linejoin": "round",
+      }));
+    } else if (el.type === "artwork") {
+      const g = svgNode("g", {
+        transform: `translate(${el.x}, ${el.y}) scale(${(el.w / 160).toFixed(4)}, ${(el.h / 160).toFixed(4)})`,
+      });
+
+      // 反相底框（印章/反相效果）
+      if (el.inverted) {
+        g.appendChild(svgNode("rect", {
+          x: 6, y: 6, width: 148, height: 148, rx: 14,
+          fill: "rgba(52,211,153,0.18)",
+          stroke: color,
+          "stroke-width": 2,
+        }));
+      }
+
+      // 隐形点击热区，确保线条细也容易点中
+      g.appendChild(svgNode("rect", {
+        x: 0, y: 0, width: 160, height: 160, fill: "rgba(0,0,0,0.001)",
+      }));
+
+      el.mainPaths.forEach((d, idx) => {
+        let fill = "none";
+        if (el.styleMode === "fill") {
+          fill = idx === 0 ? "rgba(52,211,153,0.3)" : "rgba(12,12,18,0.65)";
+        } else if (el.styleMode === "dither") {
+          fill = idx === 0 ? "url(#dither-pat)" : "none";
+        } else if (el.styleMode === "woodcut") {
+          fill = idx === 0 ? "url(#woodcut-pat)" : "rgba(12,12,18,0.75)";
+        }
+        g.appendChild(svgNode("path", {
+          d,
+          fill,
+          stroke: color,
+          "stroke-width": sw,
+          "stroke-linecap": "round",
+          "stroke-linejoin": "round",
+        }));
+      });
+
+      // 杂点（用于演示「去杂点」）
+      if (el.hasNoise && el.noisePaths?.length) {
+        el.noisePaths.forEach((d) => {
+          g.appendChild(svgNode("path", {
+            d,
+            fill: "none",
+            stroke: "rgba(255, 255, 255, 0.55)",
+            "stroke-width": 2.2,
+            "stroke-linecap": "round",
+          }));
+        });
+      }
+
+      // 彩蛋微调：戴墨镜
+      if (el.hasGlasses) {
+        g.appendChild(svgNode("rect", { x: 46, y: 68, width: 28, height: 16, rx: 4, fill: "#111117", stroke: "#fafafa", "stroke-width": 2.4 }));
+        g.appendChild(svgNode("rect", { x: 86, y: 68, width: 28, height: 16, rx: 4, fill: "#111117", stroke: "#fafafa", "stroke-width": 2.4 }));
+        g.appendChild(svgNode("line", { x1: 74, y1: 75, x2: 86, y2: 75, stroke: "#fafafa", "stroke-width": 2.4 }));
+      }
+
+      // 彩蛋微调：加星星装饰
+      if (el.hasStars) {
+        const star = "M 0 -8 L 2.2 -2.2 L 8 0 L 2.2 2.2 L 0 8 L -2.2 2.2 L -8 0 L -2.2 -2.2 Z";
+        [[18, 26], [142, 30], [22, 134], [138, 130]].forEach(([sx, sy]) => {
+          g.appendChild(svgNode("path", {
+            d: star,
+            transform: `translate(${sx}, ${sy})`,
+            fill: color,
+            opacity: 0.9,
+          }));
+        });
+      }
+
+      parentG.appendChild(g);
+    }
+  }
+
+  function renderCanvas() {
+    elementsLayer.innerHTML = "";
+    selectionLayer.innerHTML = "";
+
+    state.elements.forEach((el) => {
+      const g = svgNode("g", { "data-id": el.id, style: "cursor: move" });
+      renderElementContent(el, g);
+      elementsLayer.appendChild(g);
+    });
+
+    // 绘制选中框 + 缩放手柄
+    const selected = state.elements.filter((el) => state.selectedIds.includes(el.id));
+    selected.forEach((el) => {
+      const pad = el.hasCutFrame ? 16 : 6;
+      selectionLayer.appendChild(svgNode("rect", {
+        x: el.x - pad,
+        y: el.y - pad,
+        width: el.w + pad * 2,
+        height: el.h + pad * 2,
+        rx: 6,
+        fill: "none",
+        stroke: "#8b7bff",
+        "stroke-width": 1.6,
+        "stroke-dasharray": selected.length > 1 ? "4 3" : "none",
+        "pointer-events": "none",
+      }));
+      // 标签
+      const tag = svgNode("text", {
+        x: el.x - pad,
+        y: el.y - pad - 6,
+        fill: "#b7acff",
+        "font-size": 11,
+        "pointer-events": "none",
+      });
+      tag.textContent = `${el.name} · ${LAYER_NAME[el.layer]} · ${Math.round(el.w * 0.25)}×${Math.round(el.h * 0.25)}mm`;
+      selectionLayer.appendChild(tag);
+
+      if (selected.length === 1) {
+        selectionLayer.appendChild(svgNode("rect", {
+          x: el.x + el.w + pad - 5,
+          y: el.y + el.h + pad - 5,
+          width: 10,
+          height: 10,
+          rx: 2,
+          fill: "#fafafa",
+          stroke: "#8b7bff",
+          "stroke-width": 2,
+          "data-resize-id": el.id,
+          style: "cursor: nwse-resize",
+        }));
+      }
+    });
+
+    syncSelectionUI();
+    syncUndoButtons();
+  }
+
+  /* ==================== 6. 同步三种布局的选中交互区 ==================== */
+  function getSingleSelected() {
+    if (state.selectedIds.length !== 1) return null;
+    return state.elements.find((e) => e.id === state.selectedIds[0]) || null;
+  }
+
+  function svgPointToScreen(x, y) {
+    const pt = svgEl.createSVGPoint();
+    pt.x = x; pt.y = y;
+    const screenPt = pt.matrixTransform(svgEl.getScreenCTM());
+    const rect = stageWrap.getBoundingClientRect();
+    return { x: screenPt.x - rect.left, y: screenPt.y - rect.top };
+  }
+
+  function syncSelectionUI() {
+    const count = state.selectedIds.length;
+    const single = getSingleSelected();
+
+    // ---- 方案 A：画布底部浮条 ----
+    if (state.layout === "A" && count > 0) {
+      aDockBar.classList.add("visible");
+      if (single) {
+        aSelLabel.className = "sel-chip";
+        aSelLabel.textContent = `已选：${single.name}（${LAYER_NAME[single.layer]}）`;
+        aQuickGroup.style.display = "flex";
+        aPromptRow.style.display = "flex";
+      } else {
+        aSelLabel.className = "sel-chip warn";
+        aSelLabel.textContent = `已框选 ${count} 个图形 · 请单选 1 个图形再做 AI 局部微调`;
+        aQuickGroup.style.display = "none";
+        aPromptRow.style.display = "none";
+      }
+    } else {
+      aDockBar.classList.remove("visible");
+    }
+
+    // ---- 方案 B：元素正上方浮条 + 编辑抽屉联动 ----
+    if (state.layout === "B" && single) {
+      const pad = single.hasCutFrame ? 16 : 6;
+      const pos = svgPointToScreen(single.x + single.w / 2, single.y - pad - 18);
+      bPopover.style.left = `${Math.max(170, Math.min(stageWrap.clientWidth - 170, pos.x))}px`;
+      bPopover.style.top = `${Math.max(52, pos.y)}px`;
+      bPopover.classList.add("visible");
+    } else {
+      bPopover.classList.remove("visible");
+    }
+    if (state.layout === "B" && state.bDrawerMode === "edit") {
+      renderBDrawer();
+    }
+
+    // ---- 方案 C：右侧助手上下文切换 ----
+    if (single) {
+      cContextChip.className = "sel-chip";
+      cContextChip.textContent = `微调已选：${single.name}`;
+      cPresetMini.style.display = "none";
+      cQuickBar.style.display = "flex";
+      cInput.placeholder = `对「${single.name}」说：加粗、加切割框、戴墨镜、去杂点...`;
+    } else if (count > 1) {
+      cContextChip.className = "sel-chip warn";
+      cContextChip.textContent = `已多选 ${count} 项 · 单选可局部微调`;
+      cPresetMini.style.display = "none";
+      cQuickBar.style.display = "none";
+      cInput.placeholder = "请单选 1 个图形微调，或点击空白处新建生图...";
+    } else {
+      cContextChip.className = "sel-chip";
+      cContextChip.textContent = "新建生图";
+      cPresetMini.style.display = "flex";
+      cQuickBar.style.display = "none";
+      cInput.placeholder = "描述想刻的图案（如：坐着的萌猫、复古山脉徽章）...";
+    }
+  }
+
+  /* ==================== 7. 模拟 AI 生图与局部微调核心引擎 ==================== */
+  function createGeneratedElement(promptText, presetId, variant = 0) {
+    const preset = PRESETS.find((p) => p.id === presetId) || PRESETS[0];
+    const kind = presetId === "badge_tag" ? "tag" : inferKindFromPrompt(promptText);
+    const art = buildArtworkPaths(kind, variant);
+    const styleMap = {
+      line_art: "outline",
+      cut_silhouette: "cut",
+      stamp_seal: "fill",
+      woodcut: "woodcut",
+      photo_engrave: "dither",
+      badge_tag: "cut",
+    };
+    const title = promptText.trim() ? promptText.trim().slice(0, 10) : art.label;
+    const offset = (state.elements.length % 4) * 24;
+    return {
+      id: nextId(),
+      type: "artwork",
+      name: `${title}·${preset.name}`,
+      x: 340 + offset,
+      y: 170 + offset,
+      w: 185,
+      h: 185,
+      layer: preset.layer,
+      styleMode: styleMap[presetId] || "outline",
+      strokeWidth: presetId === "stamp_seal" ? 3.2 : 2.5,
+      mainPaths: art.mainPaths,
+      noisePaths: art.noisePaths,
+      hasNoise: presetId === "line_art" || presetId === "woodcut",
+      hasCutFrame: presetId === "badge_tag",
+      hasHole: presetId === "badge_tag",
+      hasGlasses: /墨镜|眼镜/.test(promptText),
+      hasStars: /星|饰|闪/.test(promptText),
+      inverted: presetId === "stamp_seal",
+    };
+  }
+
+  function insertElementToCanvas(el, note) {
+    pushHistory(true);
+    state.elements.push(el);
+    state.selectedIds = [el.id];
+    renderCanvas();
+    setStatus(note || `已插入「${el.name}」（${LAYER_NAME[el.layer]}）`);
+    showToast(note || `已生成并落到画布：${el.name}`);
+  }
+
+  function applyQuickAction(action, targetId) {
+    const el = state.elements.find((e) => e.id === targetId);
+    if (!el) return null;
+    pushHistory(true);
+    let summary = "";
+
+    if (action === "thicken") {
+      el.strokeWidth = Math.min(7, Number((el.strokeWidth + 1.2).toFixed(1)));
+      summary = `已加粗「${el.name}」线条至 ${el.strokeWidth}px（本地零漂移）`;
+    } else if (action === "thin") {
+      el.strokeWidth = Math.max(1.2, Number((el.strokeWidth - 1.0).toFixed(1)));
+      summary = `已将「${el.name}」线条变细至 ${el.strokeWidth}px`;
+    } else if (action === "cut_outline") {
+      el.hasCutFrame = !el.hasCutFrame;
+      summary = el.hasCutFrame ? `已为「${el.name}」外圈添加切割外框` : `已移除「${el.name}」的切割外框`;
+    } else if (action === "add_hole") {
+      el.hasCutFrame = true;
+      el.hasHole = true;
+      summary = `已添加带顶部挂孔的切割外框`;
+    } else if (action === "denoise") {
+      if (el.hasNoise) {
+        el.hasNoise = false;
+        summary = `已清理「${el.name}」周边细碎杂点`;
+      } else {
+        summary = `「${el.name}」已很干净，无多余杂点`;
+      }
+    } else if (action === "toggle_fill") {
+      const order = ["outline", "fill", "cut", "dither", "woodcut"];
+      const next = order[(order.indexOf(el.styleMode) + 1) % order.length];
+      el.styleMode = next;
+      el.layer = next === "cut" ? "cut" : next === "fill" ? "fill" : (next === "dither" || next === "woodcut") ? "raster" : "outline";
+      summary = `已切换为「${LAYER_NAME[el.layer]} / ${next}」`;
+    } else if (action === "glasses") {
+      el.hasGlasses = !el.hasGlasses;
+      summary = el.hasGlasses ? `AI 语义重绘：已给「${el.name}」戴上墨镜` : `已去掉墨镜`;
+    } else if (action === "stars") {
+      el.hasStars = !el.hasStars;
+      summary = el.hasStars ? `AI 语义重绘：已添加星芒装饰` : `已去掉星芒装饰`;
+    } else if (action === "center") {
+      el.x = Math.round(450 - el.w / 2);
+      el.y = Math.round(290 - el.h / 2);
+      summary = `已将「${el.name}」居中到激光幅面正中`;
+    } else if (action === "scale_up") {
+      el.w = Math.min(360, Math.round(el.w * 1.2));
+      el.h = Math.min(360, Math.round(el.h * 1.2));
+      summary = `已等比放大至 ${Math.round(el.w * 0.25)}×${Math.round(el.h * 0.25)}mm`;
+    } else if (action === "scale_down") {
+      el.w = Math.max(60, Math.round(el.w * 0.82));
+      el.h = Math.max(60, Math.round(el.h * 0.82));
+      summary = `已等比缩小至 ${Math.round(el.w * 0.25)}×${Math.round(el.h * 0.25)}mm`;
+    } else if (action === "invert") {
+      el.inverted = !el.inverted;
+      summary = el.inverted ? `已开启反相印章效果` : `已关闭反相效果`;
+    }
+
+    renderCanvas();
+    setStatus(summary);
+    showToast(summary);
+    return summary;
+  }
+
+  function applyNaturalLanguageEdit(prompt, targetId, cb) {
+    const text = prompt.trim();
+    if (!text) return;
+    const el = state.elements.find((e) => e.id === targetId);
+    if (!el) return;
+
+    // 模拟 380ms 请求响应
+    setStatus(`正在微调「${el.name}」...`);
+    setTimeout(() => {
+      let summary = "";
+      if (/加粗|粗一点|更粗/.test(text)) {
+        summary = applyQuickAction("thicken", targetId);
+      } else if (/变细|细一点/.test(text)) {
+        summary = applyQuickAction("thin", targetId);
+      } else if (/挂孔|打孔|钥匙扣/.test(text)) {
+        summary = applyQuickAction("add_hole", targetId);
+      } else if (/外框|切下来|切割框|描边切/.test(text)) {
+        summary = applyQuickAction("cut_outline", targetId);
+      } else if (/杂点|噪点|背景|干净|简化/.test(text)) {
+        summary = applyQuickAction("denoise", targetId);
+      } else if (/墨镜|眼镜/.test(text)) {
+        summary = applyQuickAction("glasses", targetId);
+      } else if (/星|装饰|好看|点缀/.test(text)) {
+        summary = applyQuickAction("stars", targetId);
+      } else if (/居中|中间/.test(text)) {
+        summary = applyQuickAction("center", targetId);
+      } else if (/放大|大一点/.test(text)) {
+        summary = applyQuickAction("scale_up", targetId);
+      } else if (/缩小|小一点/.test(text)) {
+        summary = applyQuickAction("scale_down", targetId);
+      } else if (/反相|印章/.test(text)) {
+        summary = applyQuickAction("invert", targetId);
+      } else if (/填充|实心|剪影|切割|版画|点阵|木刻/.test(text)) {
+        pushHistory(true);
+        if (/版画|木刻/.test(text)) { el.styleMode = "woodcut"; el.layer = "raster"; }
+        else if (/点阵|照片/.test(text)) { el.styleMode = "dither"; el.layer = "raster"; }
+        else if (/切割|剪影/.test(text)) { el.styleMode = "cut"; el.layer = "cut"; }
+        else { el.styleMode = "fill"; el.layer = "fill"; }
+        renderCanvas();
+        summary = `已按「${text}」调整为 ${LAYER_NAME[el.layer]}`;
+        setStatus(summary);
+        showToast(summary);
+      } else {
+        // 兜底：组合优化（清理杂点 + 微调线宽）让任意指令都有直观反馈
+        pushHistory(true);
+        el.hasNoise = false;
+        el.strokeWidth = Math.min(6, Number((el.strokeWidth + 0.6).toFixed(1)));
+        renderCanvas();
+        summary = `模拟 AI 已按「${text}」优化轮廓，不满意可一键撤回`;
+        setStatus(summary);
+        showToast(summary);
+      }
+      cb?.(summary);
+    }, 360);
+  }
+
+  /* ==================== 8. 画布鼠标交互（选/拖/缩放/绘制） ==================== */
+  let pointerState = null;
+
+  function clientToSvg(e) {
+    const pt = svgEl.createSVGPoint();
+    pt.x = e.clientX; pt.y = e.clientY;
+    const p = pt.matrixTransform(svgEl.getScreenCTM().inverse());
+    return { x: p.x, y: p.y };
+  }
+
+  svgEl.addEventListener("pointerdown", (e) => {
+    const p = clientToSvg(e);
+
+    // 缩放手柄
+    const resizeId = e.target.getAttribute?.("data-resize-id");
+    if (resizeId) {
+      const el = state.elements.find((item) => item.id === resizeId);
+      if (el) {
+        pushHistory(false);
+        pointerState = { mode: "resize", id: resizeId, startX: p.x, startY: p.y, origW: el.w, origH: el.h };
+        svgEl.setPointerCapture(e.pointerId);
+      }
+      return;
+    }
+
+    // 绘图工具模式
+    if (state.tool !== "select") {
+      if (state.tool === "text") {
+        const val = window.prompt("输入要放到画布的文字：", "MOSS");
+        if (val && val.trim()) {
+          pushHistory(false);
+          const el = {
+            id: nextId(), type: "text", name: `文字「${val.trim().slice(0, 6)}」`,
+            x: p.x - 60, y: p.y - 24, w: Math.max(80, val.trim().length * 24), h: 48,
+            layer: "fill", styleMode: "fill", strokeWidth: 2, text: val.trim(),
+          };
+          state.elements.push(el);
+          state.selectedIds = [el.id];
+          setTool("select");
+          renderCanvas();
+        }
+        return;
+      }
+      pointerState = {
+        mode: "draw", tool: state.tool, startX: p.x, startY: p.y,
+        points: [[p.x, p.y]],
+      };
+      svgEl.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // 选择模式：找点击到的图形
+    const hitGroup = e.target.closest?.("g[data-id]");
+    if (hitGroup) {
+      const id = hitGroup.getAttribute("data-id");
+      if (e.shiftKey) {
+        if (state.selectedIds.includes(id)) {
+          state.selectedIds = state.selectedIds.filter((i) => i !== id);
+        } else {
+          state.selectedIds = [...state.selectedIds, id];
+        }
+      } else if (!state.selectedIds.includes(id)) {
+        state.selectedIds = [id];
+      }
+      renderCanvas();
+      const origins = state.elements
+        .filter((el) => state.selectedIds.includes(el.id))
+        .map((el) => ({ id: el.id, x: el.x, y: el.y }));
+      pointerState = { mode: "drag", startX: p.x, startY: p.y, origins, moved: false };
+      svgEl.setPointerCapture(e.pointerId);
+    } else {
+      state.selectedIds = [];
+      renderCanvas();
+    }
+  });
+
+  svgEl.addEventListener("pointermove", (e) => {
+    if (!pointerState) return;
+    const p = clientToSvg(e);
+
+    if (pointerState.mode === "drag") {
+      const dx = p.x - pointerState.startX;
+      const dy = p.y - pointerState.startY;
+      if (!pointerState.moved && Math.hypot(dx, dy) > 3) {
+        pushHistory(false);
+        pointerState.moved = true;
+      }
+      if (pointerState.moved) {
+        pointerState.origins.forEach((o) => {
+          const el = state.elements.find((item) => item.id === o.id);
+          if (el) { el.x = o.x + dx; el.y = o.y + dy; }
+        });
+        renderCanvas();
+      }
+    } else if (pointerState.mode === "resize") {
+      const el = state.elements.find((item) => item.id === pointerState.id);
+      if (el) {
+        const delta = Math.max(p.x - pointerState.startX, p.y - pointerState.startY);
+        const ratio = pointerState.origH / Math.max(1, pointerState.origW);
+        el.w = Math.max(48, Math.round(pointerState.origW + delta));
+        el.h = Math.max(48, Math.round(el.w * ratio));
+        renderCanvas();
+      }
+    } else if (pointerState.mode === "draw") {
+      draftLayer.innerHTML = "";
+      if (pointerState.tool === "rect") {
+        const x = Math.min(pointerState.startX, p.x);
+        const y = Math.min(pointerState.startY, p.y);
+        const w = Math.abs(p.x - pointerState.startX);
+        const h = Math.abs(p.y - pointerState.startY);
+        draftLayer.appendChild(svgNode("rect", { x, y, width: w, height: h, fill: "rgba(96,165,250,0.08)", stroke: "#60a5fa", "stroke-width": 2, "stroke-dasharray": "4 3" }));
+      } else if (pointerState.tool === "circle") {
+        const x = Math.min(pointerState.startX, p.x);
+        const y = Math.min(pointerState.startY, p.y);
+        const w = Math.abs(p.x - pointerState.startX);
+        const h = Math.abs(p.y - pointerState.startY);
+        draftLayer.appendChild(svgNode("ellipse", { cx: x + w / 2, cy: y + h / 2, rx: w / 2, ry: h / 2, fill: "rgba(96,165,250,0.08)", stroke: "#60a5fa", "stroke-width": 2, "stroke-dasharray": "4 3" }));
+      } else if (pointerState.tool === "pen") {
+        pointerState.points.push([p.x, p.y]);
+        const d = pointerState.points.map((pt, i) => `${i === 0 ? "M" : "L"} ${pt[0].toFixed(1)} ${pt[1].toFixed(1)}`).join(" ");
+        draftLayer.appendChild(svgNode("path", { d, fill: "none", stroke: "#60a5fa", "stroke-width": 2.4, "stroke-linecap": "round" }));
+      }
+    }
+  });
+
+  svgEl.addEventListener("pointerup", (e) => {
+    if (!pointerState) return;
+    const p = clientToSvg(e);
+    if (pointerState.mode === "draw") {
+      draftLayer.innerHTML = "";
+      if (pointerState.tool === "rect" || pointerState.tool === "circle") {
+        const x = Math.min(pointerState.startX, p.x);
+        const y = Math.min(pointerState.startY, p.y);
+        const w = Math.abs(p.x - pointerState.startX);
+        const h = Math.abs(p.y - pointerState.startY);
+        if (w > 10 && h > 10) {
+          pushHistory(false);
+          const el = {
+            id: nextId(), type: pointerState.tool, name: pointerState.tool === "rect" ? "矩形" : "圆形",
+            x, y, w, h, layer: "outline", styleMode: "outline", strokeWidth: 2.4,
+          };
+          state.elements.push(el);
+          state.selectedIds = [el.id];
+          setTool("select");
+          renderCanvas();
+        }
+      } else if (pointerState.tool === "pen" && pointerState.points.length > 2) {
+        const xs = pointerState.points.map((pt) => pt[0]);
+        const ys = pointerState.points.map((pt) => pt[1]);
+        const minX = Math.min(...xs), minY = Math.min(...ys);
+        const w = Math.max(12, Math.max(...xs) - minX);
+        const h = Math.max(12, Math.max(...ys) - minY);
+        pushHistory(false);
+        const el = {
+          id: nextId(), type: "pen", name: "手绘笔画",
+          x: minX, y: minY, w, h, origW: w, origH: h,
+          points: pointerState.points.map(([px, py]) => [px - minX, py - minY]),
+          layer: "outline", styleMode: "outline", strokeWidth: 2.6,
+        };
+        state.elements.push(el);
+        state.selectedIds = [el.id];
+        setTool("select");
+        renderCanvas();
+      }
+    }
+    pointerState = null;
+  });
+
+  /* ==================== 9. 工具、布局切换与弹窗渲染 ==================== */
+  function setTool(tool) {
+    state.tool = tool;
+    document.querySelectorAll("[data-tool]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-tool") === tool);
+    });
+    svgEl.classList.toggle("mode-draw", tool !== "select");
+  }
+
+  function setLayout(layout) {
+    state.layout = layout;
+    appEl.setAttribute("data-layout", layout);
+    document.querySelectorAll("[data-layout-btn]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-layout-btn") === layout);
+    });
+    const hints = {
+      A: "方案 A：顶栏点「AI 生图」弹窗出图；选中图形后画布底部自动浮出微调条",
+      B: "方案 B（xTool 风）：左侧竖栏开生图抽屉；选中图形在元素正上方浮小条",
+      C: "方案 C（对话流）：右侧常驻可折叠 AI 抽屉，未选中=生图，选中=微调当前图",
+    };
+    protoHint.textContent = hints[layout];
+    if (layout !== "B") {
+      state.bDrawerMode = null;
+      bDrawer.classList.remove("open");
+    }
+    renderCanvas();
+  }
+
+  // 渲染小预览图 SVG 字符串
+  function previewSvgHtml(el) {
+    const tmp = svgNode("svg", { viewBox: "0 0 160 160" });
+    const clone = { ...el, x: 10, y: 10, w: 140, h: 140 };
+    renderElementContent(clone, tmp);
+    return tmp.outerHTML;
+  }
+
+  // ---- 方案 A：弹窗 ----
+  function renderModalPresets() {
+    modalPresets.innerHTML = PRESETS.map((p) => `
+      <button class="preset-card ${state.selectedPreset === p.id ? "active" : ""}" data-preset="${p.id}">
+        <span class="preset-name">${p.name}</span>
+        <span class="preset-tag">${p.tag}</span>
+      </button>
+    `).join("");
+    const active = PRESETS.find((p) => p.id === state.selectedPreset);
+    modalPresetTip.textContent = active ? active.tip : "";
+  }
+
+  function openAiModal() {
+    renderModalPresets();
+    modalResults.style.display = "none";
+    aiModal.classList.add("open");
+    setTimeout(() => modalPrompt.focus(), 60);
+  }
+
+  function runModalGenerate() {
+    const prompt = modalPrompt.value.trim() || "坐着的萌猫";
+    const btn = document.getElementById("modal-gen-btn");
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner"></span> 生成中`;
+    setTimeout(() => {
+      btn.disabled = false;
+      btn.textContent = "生成";
+      const candidates = [0, 1].map((v) => createGeneratedElement(prompt, state.selectedPreset, v));
+      modalPreviewGrid.innerHTML = candidates.map((c, idx) => `
+        <button class="gen-option" data-pick-idx="${idx}">
+          ${previewSvgHtml(c)}
+          <div class="gen-option-cap">
+            <span>方案 ${idx + 1} · ${LAYER_NAME[c.layer]}</span>
+            <span style="color:var(--accent-2);font-weight:600">落到画布 →</span>
+          </div>
+        </button>
+      `).join("");
+      modalResults.style.display = "block";
+      modalPreviewGrid.querySelectorAll("[data-pick-idx]").forEach((opt) => {
+        opt.onclick = () => {
+          const picked = candidates[Number(opt.getAttribute("data-pick-idx"))];
+          aiModal.classList.remove("open");
+          insertElementToCanvas(picked);
+        };
+      });
+    }, 420);
+  }
+
+  // ---- 方案 B：左侧二级抽屉 ----
+  function openBDrawer(mode) {
+    state.bDrawerMode = mode;
+    bDrawer.classList.add("open");
+    document.getElementById("rail-aimake").classList.toggle("active", mode === "aimake");
+    document.getElementById("rail-edit").classList.toggle("active", mode === "edit");
+    renderBDrawer();
+  }
+
+  function renderBDrawer() {
+    if (state.bDrawerMode === "aimake") {
+      bDrawerTitle.textContent = "✦ AI 生图（AImake 风格）";
+      bDrawerBody.innerHTML = `
+        <div>
+          <span class="field-label">工艺风格</span>
+          <div class="preset-grid cols-2">
+            ${PRESETS.map((p) => `
+              <button class="preset-card ${state.selectedPreset === p.id ? "active" : ""}" data-b-preset="${p.id}">
+                <span class="preset-name">${p.name}</span>
+                <span class="preset-tag">${p.tag}</span>
+              </button>
+            `).join("")}
+          </div>
+        </div>
+        <div>
+          <span class="field-label">描述你想刻的内容</span>
+          <div class="prompt-row">
+            <input class="text-input" id="b-gen-input" placeholder="如：复古山脉徽章、咖啡杯..." />
+          </div>
+          <div class="sample-pills" style="margin-top:8px">
+            <button class="sample-pill" data-b-sample="坐着的萌猫">萌猫</button>
+            <button class="sample-pill" data-b-sample="复古山脉徽章">山脉徽章</button>
+            <button class="sample-pill" data-b-sample="六瓣花钥匙扣">花朵挂件</button>
+          </div>
+          <button class="btn btn-ai" id="b-gen-run" style="width:100%;margin-top:10px">✦ 生成候选图</button>
+        </div>
+        <div id="b-gen-out" style="display:flex;flex-direction:column;gap:8px"></div>
+      `;
+      bDrawerBody.querySelectorAll("[data-b-preset]").forEach((btn) => {
+        btn.onclick = () => { state.selectedPreset = btn.getAttribute("data-b-preset"); renderBDrawer(); };
+      });
+      bDrawerBody.querySelectorAll("[data-b-sample]").forEach((btn) => {
+        btn.onclick = () => { bDrawerBody.querySelector("#b-gen-input").value = btn.getAttribute("data-b-sample"); };
+      });
+      bDrawerBody.querySelector("#b-gen-run").onclick = () => {
+        const input = bDrawerBody.querySelector("#b-gen-input");
+        const prompt = input.value.trim() || "复古山脉徽章";
+        const runBtn = bDrawerBody.querySelector("#b-gen-run");
+        runBtn.disabled = true;
+        runBtn.innerHTML = `<span class="spinner"></span> 生成中`;
+        setTimeout(() => {
+          runBtn.disabled = false;
+          runBtn.textContent = "✦ 重新生成";
+          const cands = [0, 1].map((v) => createGeneratedElement(prompt, state.selectedPreset, v));
+          const out = bDrawerBody.querySelector("#b-gen-out");
+          out.innerHTML = `<span class="field-label">点击插入画布</span>` + cands.map((c, idx) => `
+            <button class="gen-option" data-b-pick="${idx}">
+              ${previewSvgHtml(c)}
+              <div class="gen-option-cap"><span>方案 ${idx + 1} · ${LAYER_NAME[c.layer]}</span><span style="color:var(--accent-2)">插入 →</span></div>
+            </button>
+          `).join("");
+          out.querySelectorAll("[data-b-pick]").forEach((o) => {
+            o.onclick = () => insertElementToCanvas(cands[Number(o.getAttribute("data-b-pick"))]);
+          });
+        }, 420);
+      };
+    } else if (state.bDrawerMode === "edit") {
+      bDrawerTitle.textContent = "⚙ 编辑选中图形";
+      const single = getSingleSelected();
+      if (!single) {
+        bDrawerBody.innerHTML = `<div style="color:var(--ink-3);line-height:1.6">请在画布中<b style="color:var(--ink)">单选一个图形</b>，这里会展开它的 AI 局部微调、去杂点、外框切割与线宽调节。</div>`;
+        return;
+      }
+      bDrawerBody.innerHTML = `
+        <div class="sel-chip">当前选中：${single.name}（${LAYER_NAME[single.layer]}）</div>
+        <div>
+          <span class="field-label">AI 一句话改图</span>
+          <div class="prompt-row">
+            <input class="text-input" id="b-edit-input" placeholder="如：戴墨镜、加挂孔切割框..." />
+            <button class="btn btn-ai" id="b-edit-go">改</button>
+          </div>
+        </div>
+        <div>
+          <span class="field-label">常用激光快捷处理</span>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            <button class="quick-chip" data-b-q="cut_outline">${single.hasCutFrame ? "移除切割外框" : "加切割外框"}</button>
+            <button class="quick-chip" data-b-q="add_hole">加带孔挂牌框</button>
+            <button class="quick-chip" data-b-q="denoise">清理杂点</button>
+            <button class="quick-chip" data-b-q="toggle_fill">切换刻法</button>
+            <button class="quick-chip" data-b-q="glasses">戴墨镜</button>
+            <button class="quick-chip" data-b-q="stars">加星芒</button>
+            <button class="quick-chip" data-b-q="center">居中幅面</button>
+          </div>
+        </div>
+        <div>
+          <span class="field-label">线条粗细实时微调</span>
+          <div class="slider-row">
+            <span>线宽</span>
+            <input type="range" id="b-stroke-range" min="1.2" max="6.5" step="0.2" value="${single.strokeWidth}" />
+            <span style="font-family:var(--mono);width:36px;text-align:right">${single.strokeWidth}px</span>
+          </div>
+        </div>
+      `;
+      bDrawerBody.querySelectorAll("[data-b-q]").forEach((btn) => {
+        btn.onclick = () => applyQuickAction(btn.getAttribute("data-b-q"), single.id);
+      });
+      const doEdit = () => {
+        const inp = bDrawerBody.querySelector("#b-edit-input");
+        if (!inp.value.trim()) return;
+        applyNaturalLanguageEdit(inp.value, single.id, () => { inp.value = ""; });
+      };
+      bDrawerBody.querySelector("#b-edit-go").onclick = doEdit;
+      bDrawerBody.querySelector("#b-edit-input").onkeydown = (ev) => { if (ev.key === "Enter") doEdit(); };
+      bDrawerBody.querySelector("#b-stroke-range").oninput = (ev) => {
+        single.strokeWidth = Number(ev.target.value);
+        renderCanvas();
+      };
+    }
+  }
+
+  // ---- 方案 C：右侧常驻对话抽屉 ----
+  function renderCPresetMini() {
+    cPresetMini.innerHTML = PRESETS.slice(0, 4).map((p) => `
+      <button class="quick-chip ${state.selectedPreset === p.id ? "active" : ""}" style="${state.selectedPreset === p.id ? "border-color:var(--accent);color:var(--accent-2);background:var(--accent-bg)" : ""}" data-c-preset="${p.id}">${p.name}</button>
+    `).join("");
+    cPresetMini.querySelectorAll("[data-c-preset]").forEach((b) => {
+      b.onclick = () => { state.selectedPreset = b.getAttribute("data-c-preset"); renderCPresetMini(); };
+    });
+  }
+
+  function renderCMessages() {
+    cMessages.innerHTML = state.cMessages.map((m, idx) => `
+      <div class="msg ${m.role}">
+        <div>${m.text}</div>
+        ${m.snapshot ? `<div class="msg-actions"><button class="quick-chip" data-c-revert="${idx}">↶ 回退到此步前</button></div>` : ""}
+      </div>
+    `).join("");
+    cMessages.scrollTop = cMessages.scrollHeight;
+    cMessages.querySelectorAll("[data-c-revert]").forEach((btn) => {
+      btn.onclick = () => {
+        const m = state.cMessages[Number(btn.getAttribute("data-c-revert"))];
+        if (m?.snapshot) {
+          state.elements = cloneElements(m.snapshot);
+          state.selectedIds = [];
+          renderCanvas();
+          showToast("已回退到该步骤之前");
+        }
+      };
+    });
+  }
+
+  function handleCSend() {
+    const text = cInput.value.trim();
+    if (!text) return;
+    cInput.value = "";
+    const single = getSingleSelected();
+    const beforeSnap = cloneElements(state.elements);
+
+    state.cMessages.push({ role: "user", text: single ? `[微调 ${single.name}] ${text}` : `[生图] ${text}` });
+    renderCMessages();
+
+    if (single) {
+      applyNaturalLanguageEdit(text, single.id, (summary) => {
+        state.cMessages.push({ role: "ai", text: summary, snapshot: beforeSnap });
+        renderCMessages();
+      });
+    } else if (state.selectedIds.length > 1) {
+      state.cMessages.push({ role: "ai", text: "当前框选了多个图形，请单选 1 个再微调，或点画布空白处直接生成新图。" });
+      renderCMessages();
+    } else {
+      setTimeout(() => {
+        const created = createGeneratedElement(text, state.selectedPreset, 0);
+        insertElementToCanvas(created);
+        state.cMessages.push({
+          role: "ai",
+          text: `已按「${PRESETS.find((p) => p.id === state.selectedPreset)?.name}」生成「${created.name}」并放进画布。你可以继续直接打字微调它（例如“加粗线条”或“加切割外框”）。`,
+          snapshot: beforeSnap,
+        });
+        renderCMessages();
+      }, 380);
+    }
+  }
+
+  /* ==================== 10. 全局事件绑定 ==================== */
+  document.querySelectorAll("[data-layout-btn]").forEach((btn) => {
+    btn.onclick = () => setLayout(btn.getAttribute("data-layout-btn"));
+  });
+
+  document.querySelectorAll("[data-tool]").forEach((btn) => {
+    btn.onclick = () => setTool(btn.getAttribute("data-tool"));
+  });
+
+  // 顶栏与侧栏导入示例图
+  const doImportSample = () => {
+    const sample = createGeneratedElement("六瓣花朵钥匙扣", "line_art", 0);
+    sample.name = "导入的矢量花朵";
+    sample.x = 260 + (state.elements.length % 3) * 40;
+    sample.y = 220;
+    insertElementToCanvas(sample, "已模拟导入 SVG 矢量图");
+  };
+  document.getElementById("btn-import-sample").onclick = doImportSample;
+  document.getElementById("rail-import").onclick = doImportSample;
+
+  // 方案 A 弹窗事件
+  document.getElementById("btn-open-ai-modal").onclick = openAiModal;
+  document.getElementById("modal-close").onclick = () => aiModal.classList.remove("open");
+  document.getElementById("modal-cancel").onclick = () => aiModal.classList.remove("open");
+  aiModal.onclick = (e) => { if (e.target === aiModal) aiModal.classList.remove("open"); };
+  modalPresets.onclick = (e) => {
+    const card = e.target.closest("[data-preset]");
+    if (card) { state.selectedPreset = card.getAttribute("data-preset"); renderModalPresets(); }
+  };
+  document.querySelectorAll("[data-sample]").forEach((btn) => {
+    btn.onclick = () => { modalPrompt.value = btn.getAttribute("data-sample"); runModalGenerate(); };
+  });
+  document.getElementById("modal-gen-btn").onclick = runModalGenerate;
+  modalPrompt.onkeydown = (e) => { if (e.key === "Enter") runModalGenerate(); };
+
+  // 方案 A 底部浮条
+  document.getElementById("a-dock-close").onclick = () => { state.selectedIds = []; renderCanvas(); };
+  const submitAEdit = () => {
+    const single = getSingleSelected();
+    if (!single || !aEditInput.value.trim()) return;
+    const text = aEditInput.value;
+    aEditInput.value = "";
+    applyNaturalLanguageEdit(text, single.id);
+  };
+  document.getElementById("a-edit-submit").onclick = submitAEdit;
+  aEditInput.onkeydown = (e) => { if (e.key === "Enter") submitAEdit(); };
+
+  // 快捷微调胶囊（方案 A / B / C 共用）
+  document.querySelectorAll("[data-quick]").forEach((btn) => {
+    btn.onclick = () => {
+      const single = getSingleSelected();
+      if (!single) return showToast("请先单选一个图形");
+      const beforeSnap = cloneElements(state.elements);
+      const summary = applyQuickAction(btn.getAttribute("data-quick"), single.id);
+      if (state.layout === "C" && summary) {
+        state.cMessages.push({ role: "ai", text: summary, snapshot: beforeSnap });
+        renderCMessages();
+      }
+    };
+  });
+
+  // 方案 B 竖栏与上方浮条
+  document.getElementById("rail-aimake").onclick = () => {
+    if (state.bDrawerMode === "aimake" && bDrawer.classList.contains("open")) {
+      bDrawer.classList.remove("open"); state.bDrawerMode = null;
+      document.getElementById("rail-aimake").classList.remove("active");
+    } else openBDrawer("aimake");
+  };
+  document.getElementById("rail-edit").onclick = () => openBDrawer("edit");
+  document.getElementById("b-pop-edit").onclick = () => openBDrawer("edit");
+  document.getElementById("b-drawer-close").onclick = () => {
+    bDrawer.classList.remove("open"); state.bDrawerMode = null;
+    document.getElementById("rail-aimake").classList.remove("active");
+    document.getElementById("rail-edit").classList.remove("active");
+  };
+
+  // 方案 C 右侧抽屉
+  document.getElementById("c-toggle").onclick = () => {
+    state.cCollapsed = !state.cCollapsed;
+    cAssistant.classList.toggle("collapsed", state.cCollapsed);
+    document.getElementById("c-toggle").textContent = state.cCollapsed ? "⇤" : "⇥";
+  };
+  document.getElementById("c-send").onclick = handleCSend;
+  cInput.onkeydown = (e) => { if (e.key === "Enter") handleCSend(); };
+
+  // 撤销 / 撤回 AI / 删除 / 重置
+  const doUndo = () => {
+    if (state.history.length === 0) return;
+    state.elements = state.history.pop();
+    state.selectedIds = [];
+    renderCanvas();
+    setStatus("已撤销上一步");
+  };
+  const doDelete = () => {
+    if (state.selectedIds.length === 0) return;
+    pushHistory(false);
+    state.elements = state.elements.filter((el) => !state.selectedIds.includes(el.id));
+    state.selectedIds = [];
+    renderCanvas();
+    setStatus("已删除选中图形");
+  };
+  document.getElementById("btn-undo").onclick = doUndo;
+  document.getElementById("btn-undo-ai").onclick = () => {
+    if (!state.aiSnapshot) return;
+    state.elements = cloneElements(state.aiSnapshot);
+    state.aiSnapshot = null;
+    state.selectedIds = [];
+    renderCanvas();
+    showToast("已撤回本次 AI 修改");
+  };
+  document.getElementById("btn-delete").onclick = doDelete;
+  document.getElementById("b-pop-del").onclick = doDelete;
+  document.getElementById("btn-reset-demo").onclick = () => {
+    state.history = [];
+    state.aiSnapshot = null;
+    state.elements = createDemoElements();
+    state.selectedIds = [state.elements[0].id];
+    renderCanvas();
+    showToast("已重置演示画布");
+  };
+
+  // 键盘快捷键
+  window.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); doUndo(); }
+    else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); doDelete(); }
+    else if (e.key === "Escape") { aiModal.classList.remove("open"); state.selectedIds = []; renderCanvas(); }
+    else if (e.key.toLowerCase() === "v") setTool("select");
+    else if (e.key.toLowerCase() === "r") setTool("rect");
+    else if (e.key.toLowerCase() === "o") setTool("circle");
+    else if (e.key.toLowerCase() === "p") setTool("pen");
+    else if (e.key.toLowerCase() === "t") setTool("text");
+  });
+
+  window.addEventListener("resize", () => syncSelectionUI());
+
+  /* ==================== 11. 初始化 ==================== */
+  state.elements = createDemoElements();
+  state.selectedIds = [state.elements[0].id]; // 默认选中“线稿小猫”，一打开就能直接试微调
+  renderCPresetMini();
+  renderCMessages();
+  renderCanvas();
+})();
+</script>
+</body>
+</html>
