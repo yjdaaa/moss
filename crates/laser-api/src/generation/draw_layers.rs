@@ -205,7 +205,7 @@ fn power_percent_json(power: i32) -> Value {
 pub(super) fn generate_draw_layers_artifacts(
     object: &Map<String, Value>,
     generated_root: Option<&std::path::Path>,
-    library: &laser_contracts::MaterialLibrary,
+    materials: DrawMaterialLibraries<'_>,
     known_air: AirAssistCapability,
     caches: GenerationCaches<'_>,
 ) -> Result<Map<String, Value>, String> {
@@ -457,18 +457,19 @@ pub(super) fn generate_draw_layers_artifacts(
     };
 
     let image_setup = if let Some((spec, elem_count)) = &active_image {
-        let rec = laser_core::material::recommend_in_library(
-            library,
-            material,
-            thickness,
-            "engrave",
-            Some("raster"),
-            1000.0,
-        );
+        let (rec, rec_origin) =
+            match materials
+                .photo
+                .recommend(material, thickness, "engrave", Some("raster"), 1000.0)
+            {
+                Some((r, o)) => (Some(r), o),
+                None => (None, None),
+            };
         let params = resolve_params(rec.as_ref(), &spec.raw_item)?;
         let scan = raster_scan_options(object, params.feed, &motion, rec.as_ref())?;
         let number = |key: &str| crate::http::parse_optional_float(object.get(key), key);
-        let extras = ImageModeExtras::parse(object, &number)?;
+        let machine_midtone_gamma = rec_origin.and_then(|o| o.midtone_gamma);
+        let extras = ImageModeExtras::parse(object, &number, machine_midtone_gamma)?;
         if extras.pass_through {
             return Err("画板图片雕刻层不支持直通（pass_through），请去掉".into());
         }
@@ -491,6 +492,7 @@ pub(super) fn generate_draw_layers_artifacts(
         let tone_mode = laser_core::image_job::ToneMode::parse(
             object.get("image_mode").and_then(Value::as_str),
         )?;
+        let param_source = materials.photo.param_source_json(rec_origin);
         Some((
             *elem_count,
             params,
@@ -500,6 +502,7 @@ pub(super) fn generate_draw_layers_artifacts(
             threshold,
             base_spacing,
             tone_mode,
+            param_source,
         ))
     } else {
         None
@@ -511,14 +514,16 @@ pub(super) fn generate_draw_layers_artifacts(
         } else {
             "outline"
         };
-        let rec = laser_core::material::recommend_in_library(
-            library,
+        let (rec, rec_origin) = match materials.general.recommend(
             material,
             thickness,
             "engrave",
             Some(rec_mode),
             1000.0,
-        );
+        ) {
+            Some((r, o)) => (Some(r), o),
+            None => (None, None),
+        };
         let params = resolve_params(rec.as_ref(), &spec.raw_item)?;
         let fill_spacing = rec
             .as_ref()
@@ -535,6 +540,7 @@ pub(super) fn generate_draw_layers_artifacts(
         );
         let mut fill = parse_fill_options(fill_req.as_ref(), params.feed, motion.overscan_accel())?;
         fill.from_material = fill_from_mat;
+        let param_source = materials.general.param_source_json(rec_origin);
         Some((
             spec.vector_style,
             *elem_count,
@@ -542,15 +548,20 @@ pub(super) fn generate_draw_layers_artifacts(
             params,
             fill_spacing,
             fill,
+            param_source,
         ))
     } else {
         None
     };
 
     let cut_setup = if let Some((spec, elem_count, sketch)) = &active_cut {
-        let rec = laser_core::material::recommend_in_library(
-            library, material, thickness, "cut", None, 1000.0,
-        );
+        let (rec, rec_origin) = match materials
+            .general
+            .recommend(material, thickness, "cut", None, 1000.0)
+        {
+            Some((r, o)) => (Some(r), o),
+            None => (None, None),
+        };
         if rec.is_none() {
             return Err(format!(
                 "材料库里还没有「{material} {thickness}mm」的切割参数，请先在材料实验室做切割标定并保存"
@@ -567,7 +578,15 @@ pub(super) fn generate_draw_layers_artifacts(
         );
         let cut_opts = parse_cut_options(cut_req.as_ref())?;
         cut_opts.validate().map_err(|e| e.to_string())?;
-        Some((*elem_count, sketch, params, cut_opts, cut_from_mat))
+        let param_source = materials.general.param_source_json(rec_origin);
+        Some((
+            *elem_count,
+            sketch,
+            params,
+            cut_opts,
+            cut_from_mat,
+            param_source,
+        ))
     } else {
         None
     };
@@ -576,17 +595,19 @@ pub(super) fn generate_draw_layers_artifacts(
     if let Some((_, _, _, (fx, fy, fw, fh))) = &raster_decoded {
         bounds = union_bounds(bounds, Some((*fx, *fy, fx + fw, fy + fh)));
     }
-    if let Some((_, _, sketch, _, _, _)) = &engrave_setup {
+    if let Some((_, _, sketch, _, _, _, _)) = &engrave_setup {
         bounds = union_bounds(bounds, sketch.bounds());
     }
-    if let Some((_, sketch, _, _, _)) = &cut_setup {
+    if let Some((_, sketch, _, _, _, _)) = &cut_setup {
         bounds = union_bounds(bounds, sketch.bounds());
     }
     let bounds = bounds.ok_or("图层里没有可排版的图形外框")?;
 
     let image_overscan = image_setup
         .as_ref()
-        .map_or(0.0, |(_, _, scan, _, _, _, _, _)| scan.options.overscan_mm);
+        .map_or(0.0, |(_, _, scan, _, _, _, _, _, _)| {
+            scan.options.overscan_mm
+        });
     let (engrave_ext_x, engrave_ext_y) = engrave_setup.as_ref().map_or((0.0, 0.0), |s| {
         if s.2.has_fills() {
             s.5.options.extension_mm()
@@ -594,7 +615,7 @@ pub(super) fn generate_draw_layers_artifacts(
             (0.0, 0.0)
         }
     });
-    let cut_ext = cut_setup.as_ref().map_or(0.0, |(_, _, _, cut_opts, _)| {
+    let cut_ext = cut_setup.as_ref().map_or(0.0, |(_, _, _, cut_opts, _, _)| {
         if cut_opts.is_active() {
             cut_opts.extension_mm()
         } else {
@@ -641,6 +662,22 @@ pub(super) fn generate_draw_layers_artifacts(
         ParsedFill,
     )> = None;
 
+    let mut top_param_source: Option<Value> = None;
+    let mut record_layer_param_source = |meta: &mut Map<String, Value>, ps: Option<Value>| {
+        if let Some(ps) = ps {
+            meta.insert("param_source".into(), ps.clone());
+            let is_machine = ps.get("kind").and_then(Value::as_str) == Some("machine");
+            let current_is_machine = top_param_source
+                .as_ref()
+                .and_then(|v| v.get("kind"))
+                .and_then(Value::as_str)
+                == Some("machine");
+            if top_param_source.is_none() || (is_machine && !current_is_machine) {
+                top_param_source = Some(ps);
+            }
+        }
+    };
+
     if let (
         Some((
             elem_count,
@@ -651,6 +688,7 @@ pub(super) fn generate_draw_layers_artifacts(
             threshold,
             base_spacing,
             tone_mode,
+            param_source,
         )),
         Some((_, raster_raw_sha256, stage0, frame)),
     ) = (image_setup, &raster_decoded)
@@ -750,6 +788,7 @@ pub(super) fn generate_draw_layers_artifacts(
         );
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
+        record_layer_param_source(&mut meta, param_source);
         layer_meta.push(meta);
         layer_bodies.push(
             CompactLayerBody::untrusted(
@@ -767,7 +806,9 @@ pub(super) fn generate_draw_layers_artifacts(
 
     let mut engrave_preview_paths = Vec::new();
     let mut engrave_extra: Option<(Option<Value>, usize, Value)> = None;
-    if let Some((style, elem_count, sketch, params, fill_spacing, fill)) = engrave_setup {
+    if let Some((style, elem_count, sketch, params, fill_spacing, fill, param_source)) =
+        engrave_setup
+    {
         let mm = sketch.map(|p| layout.point(p));
         let effective_fill = laser_core::vector_plan::FillOptions {
             spacing: fill_spacing,
@@ -834,6 +875,7 @@ pub(super) fn generate_draw_layers_artifacts(
         );
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
+        record_layer_param_source(&mut meta, param_source);
         layer_meta.push(meta);
         layer_bodies.push(
             CompactLayerBody::untrusted(
@@ -852,7 +894,7 @@ pub(super) fn generate_draw_layers_artifacts(
     let mut cut_preview_paths = Vec::new();
     let mut cut_json: Option<Value> = None;
     let has_cut = cut_setup.is_some();
-    if let Some((elem_count, sketch, params, cut_opts, cut_from_mat)) = cut_setup {
+    if let Some((elem_count, sketch, params, cut_opts, cut_from_mat, param_source)) = cut_setup {
         let mm = sketch.map(|p| layout.point(p));
         let (planned, cut_report) = plan_cut(&mm, current_start, &path_options, &cut_opts)?;
         let power = params.power as i32;
@@ -907,6 +949,7 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
         meta.insert("cut_options".into(), cut_val.clone());
+        record_layer_param_source(&mut meta, param_source);
         cut_json = Some(cut_val);
         layer_meta.push(meta);
         layer_bodies.push(
@@ -1094,6 +1137,9 @@ pub(super) fn generate_draw_layers_artifacts(
     );
     if !warnings.is_empty() {
         res_map.insert("warnings".into(), json!(warnings));
+    }
+    if let Some(param_source) = top_param_source {
+        res_map.insert("param_source".into(), param_source);
     }
     res_map.insert("fingerprint".into(), Value::String(fingerprint));
 

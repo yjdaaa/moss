@@ -407,7 +407,7 @@ impl ApiService {
             generate.insert("machine_motion".into(), motion.clone());
         }
         let generate_with_defaults = self.with_remembered_work_area(&generate);
-        let library = match self.effective_material_library() {
+        let library = match self.material_library_for_request(&generate, MaterialPurpose::General) {
             Ok(library) => library,
             Err(error) => {
                 return http_json(

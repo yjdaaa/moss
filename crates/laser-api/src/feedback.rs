@@ -966,15 +966,31 @@ impl ApiService {
         if let std::borrow::Cow::Owned(with_limits) = self.with_remembered_work_area(&input) {
             input = with_limits;
         }
-        let effective_library = self.effective_material_library()?;
+        const CONN_HINT_KEYS: &[&str] = &[
+            "target",
+            "connection_mode",
+            "preferred_mode",
+            "port",
+            "serial_port",
+            "network_host",
+            "host",
+        ];
+        let use_object_target = CONN_HINT_KEYS
+            .iter()
+            .any(|k| object.get(*k).is_some_and(|v| !v.is_null()));
         let mut artifacts = match workflow["source_type"].as_str() {
-            Some("text") => generate_text_artifacts(
-                &input,
-                self.generated_root.as_deref(),
-                &effective_library,
-                self.engrave_route(),
-                self.text_origin(),
-            )?,
+            Some("text") => {
+                let target_req = if use_object_target { object } else { &input };
+                let general_library =
+                    self.material_library_for_request(target_req, MaterialPurpose::General)?;
+                generate_text_artifacts(
+                    &input,
+                    self.generated_root.as_deref(),
+                    &general_library,
+                    self.engrave_route(),
+                    self.text_origin(),
+                )?
+            }
             Some("draw") => {
                 let file = workflow["artifacts"]["source_image_file"]
                     .as_str()
@@ -1032,10 +1048,18 @@ impl ApiService {
                         draw_roots.push(extra.clone());
                     }
                 }
+                let target_req = if use_object_target { object } else { &input };
+                let general_library =
+                    self.material_library_for_request(target_req, MaterialPurpose::General)?;
+                let photo_library =
+                    self.material_library_for_request(target_req, MaterialPurpose::Photo)?;
                 generate_draw_artifacts_with_caches(
                     &input,
                     Some(root),
-                    &effective_library,
+                    DrawMaterialLibraries {
+                        general: &general_library,
+                        photo: &photo_library,
+                    },
                     self.engrave_route(),
                     self.remembered_air_assist(&input),
                     GenerationCaches {
@@ -1071,12 +1095,15 @@ impl ApiService {
                     }
                 }
                 input.remove("defer_gcode");
+                let target_req = if use_object_target { object } else { &input };
+                let photo_library =
+                    self.material_library_for_request(target_req, MaterialPurpose::Photo)?;
                 generate_image_or_gcode_artifacts_with_caches(
                     &input,
                     self.upload_root.as_deref(),
                     self.generated_root.as_deref(),
                     &roots,
-                    &effective_library,
+                    &photo_library,
                     None,
                     GenerationCaches {
                         twin_bundle: Some(&self.twin_bundle_cache),

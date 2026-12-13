@@ -17,27 +17,27 @@ impl ApiService {
     ) -> Result<serde_json::Value, (u16, serde_json::Value)> {
         use laser_core::wizard_patterns::{ScanSquareSpec, kerf_square_gcode, scan_squares_gcode};
         let invalid = |message: String| (400, failure(message, None));
-        let library = self.effective_material_library().map_err(|error| {
-            (
-                500,
-                failure(
-                    "读取材料库失败",
-                    Some(serde_json::json!({ "error": error })),
-                ),
-            )
-        })?;
+        let resolved_library = self
+            .material_library_for_request(object, MaterialPurpose::General)
+            .map_err(|error| {
+                (
+                    500,
+                    failure(
+                        "读取材料库失败",
+                        Some(serde_json::json!({ "error": error })),
+                    ),
+                )
+            })?;
         let motion =
             crate::generation::parse_machine_motion(object).map_err(|e| (400, failure(e, None)))?;
         let is_kerf = test_type == "kerf";
-        let recommendation = laser_core::material::recommend_in_library(
-            &library,
+        let Some((recommendation, rec_origin)) = resolved_library.recommend(
             material,
             thickness_mm,
             if is_kerf { "cut" } else { "engrave" },
             if is_kerf { None } else { Some("raster") },
             1000.0,
-        );
-        let Some(recommendation) = recommendation else {
+        ) else {
             return Err(invalid(if is_kerf {
                 format!(
                     "材料库里还没有「{material} {thickness_mm}mm」的切割参数，请先做切割标定并保存后再测切缝"
@@ -334,6 +334,12 @@ impl ApiService {
                 map.insert("warnings".into(), serde_json::json!([warning.clone()]));
                 if let Some(art) = map.get_mut("artifacts").and_then(|v| v.as_object_mut()) {
                     art.insert("warnings".into(), serde_json::json!([warning]));
+                }
+            }
+            if let Some(param_source) = resolved_library.param_source_json(rec_origin) {
+                map.insert("param_source".into(), param_source.clone());
+                if let Some(art) = map.get_mut("artifacts").and_then(|v| v.as_object_mut()) {
+                    art.insert("param_source".into(), param_source);
                 }
             }
         }

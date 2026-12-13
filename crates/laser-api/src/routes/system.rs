@@ -1311,14 +1311,29 @@ impl ApiService {
                 ),
             );
         }
-        let mut object = match parse_json_object(body, 4 * 1024) {
+        let mut object = match parse_json_object(body, 16 * 1024) {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
         strip_identity_fields(&mut object);
-        if object.get("action").and_then(|v| v.as_str()) != Some("set_laser_class") {
-            return http_json(400, failure("action 只能是 set_laser_class", None));
+        match object.get("action").and_then(|v| v.as_str()) {
+            Some("set_laser_class") => self.handle_machines_set_laser_class(&object),
+            Some("set_material_params") => self.handle_machines_set_material_params(&object),
+            Some("clear_material_params") => self.handle_machines_clear_material_params(&object),
+            _ => http_json(
+                400,
+                failure(
+                    "action 只能是 set_laser_class、set_material_params 或 clear_material_params",
+                    None,
+                ),
+            ),
         }
+    }
+
+    fn handle_machines_set_laser_class(
+        &self,
+        object: &serde_json::Map<String, serde_json::Value>,
+    ) -> Vec<u8> {
         let Some(target) = object
             .get("target")
             .and_then(|v| v.as_str())
@@ -1351,6 +1366,258 @@ impl ApiService {
             ),
             Err(crate::machine_registry::SetLaserClassError::Storage(error)) => {
                 http_json(500, failure(format!("保存激光器类型失败：{error}"), None))
+            }
+        }
+    }
+
+    fn handle_machines_set_material_params(
+        &self,
+        object: &serde_json::Map<String, serde_json::Value>,
+    ) -> Vec<u8> {
+        use crate::machine_registry::{
+            MachineLibrarySync, MachineMaterialEntry, MachineMaterialError, MachineMaterialMode,
+            SetMachineMaterialInput, normalize_thickness_key_for_machine, parse_strict_f64,
+            parse_strict_i32,
+        };
+        let Some(target) = object
+            .get("target")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return http_json(400, failure("target 不能为空", None));
+        };
+        let Some(material) = object
+            .get("material")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return http_json(400, failure("material 不能为空", None));
+        };
+        let Some(mode) = object
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .and_then(MachineMaterialMode::parse)
+        else {
+            return http_json(
+                400,
+                failure(
+                    "mode 只能是 raster、outline、cut 或 photo",
+                    Some(serde_json::json!({"error_code": "invalid_material_mode"})),
+                ),
+            );
+        };
+        let surface = crate::materials::is_surface_request(object);
+        let thickness_key =
+            match normalize_thickness_key_for_machine(object.get("thickness_mm"), surface, mode) {
+                Ok(key) => key,
+                Err(error) => return http_json(400, failure(error, None)),
+            };
+        let Some(params_obj) = object.get("params").and_then(|v| v.as_object()) else {
+            return http_json(400, failure("params 必须是对象", None));
+        };
+        if let Some(unknown) = params_obj.keys().find(|k| {
+            !matches!(
+                k.as_str(),
+                "laser_max_power" | "feed_rate" | "passes" | "line_interval_mm" | "midtone_gamma"
+            )
+        }) {
+            return http_json(400, failure(format!("params 不支持字段 {unknown}"), None));
+        }
+        let req_i32 = |key: &str| -> Result<i32, String> {
+            let value = params_obj
+                .get(key)
+                .filter(|v| !v.is_null())
+                .ok_or_else(|| format!("params.{key} 不能为空"))?;
+            parse_strict_i32(value).map_err(|e| format!("params.{key} {e}"))
+        };
+        let laser_max_power = match req_i32("laser_max_power") {
+            Ok(v) => v,
+            Err(error) => return http_json(400, failure(error, None)),
+        };
+        let feed_rate = match req_i32("feed_rate") {
+            Ok(v) => v,
+            Err(error) => return http_json(400, failure(error, None)),
+        };
+        let passes = match req_i32("passes") {
+            Ok(v) => v,
+            Err(error) => return http_json(400, failure(error, None)),
+        };
+        let line_interval_mm = match params_obj.get("line_interval_mm") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => match parse_strict_f64(v) {
+                Ok(n) => Some(n),
+                Err(e) => {
+                    return http_json(400, failure(format!("params.line_interval_mm {e}"), None));
+                }
+            },
+        };
+        let midtone_gamma = match params_obj.get("midtone_gamma") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => match parse_strict_f64(v) {
+                Ok(n) => Some(n),
+                Err(e) => {
+                    return http_json(400, failure(format!("params.midtone_gamma {e}"), None));
+                }
+            },
+        };
+        let source = match object.get("source") {
+            None | Some(serde_json::Value::Null) => "manual".to_owned(),
+            Some(serde_json::Value::String(s)) => {
+                let norm = s.trim().to_ascii_lowercase();
+                if matches!(norm.as_str(), "test_card" | "select_cell" | "manual") {
+                    norm
+                } else {
+                    return http_json(
+                        400,
+                        failure(
+                            "source 只能是 test_card、select_cell 或 manual",
+                            Some(serde_json::json!({"error_code": "invalid_material_source"})),
+                        ),
+                    );
+                }
+            }
+            Some(_) => {
+                return http_json(
+                    400,
+                    failure(
+                        "source 只能是 test_card、select_cell 或 manual",
+                        Some(serde_json::json!({"error_code": "invalid_material_source"})),
+                    ),
+                );
+            }
+        };
+        let calibration_id = match object.get("calibration_id") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            Some(_) => return http_json(400, failure("calibration_id 必须是字符串", None)),
+        };
+        let also_update_library = match object.get("also_update_library") {
+            None | Some(serde_json::Value::Null) => false,
+            Some(serde_json::Value::Bool(flag)) => *flag,
+            Some(_) => return http_json(400, failure("also_update_library 必须是布尔值", None)),
+        };
+        let entry = MachineMaterialEntry {
+            laser_max_power,
+            feed_rate,
+            passes,
+            line_interval_mm,
+            midtone_gamma,
+            source: source.clone(),
+            calibration_id,
+            updated_at: 0,
+        };
+        let library_sync = also_update_library.then_some(MachineLibrarySync {
+            source: &source,
+            notes: None,
+            title: None,
+        });
+        match self.set_machine_material_params(SetMachineMaterialInput {
+            target,
+            material,
+            thickness_key: &thickness_key,
+            mode,
+            entry,
+            library_sync,
+        }) {
+            Ok(outcome) => {
+                let mut res = serde_json::json!({
+                    "machine": {
+                        "id": outcome.summary.id,
+                        "display_name": outcome.summary.display_name,
+                        "kind": outcome.summary.kind,
+                        "materials": outcome.machine_materials,
+                    },
+                    "key": outcome.key,
+                    "entry": outcome.entry.to_json(),
+                    "library_updated": outcome.updated_library.is_some(),
+                    "machines": outcome.machines,
+                });
+                if let Some(lib) = outcome.updated_library
+                    && let Some(map) = res.as_object_mut()
+                {
+                    map.insert("materials".into(), serde_json::json!(lib));
+                }
+                http_json(200, success(res))
+            }
+            Err(MachineMaterialError::Invalid { message, code }) => http_json(
+                400,
+                failure(message, code.map(|c| serde_json::json!({"error_code": c}))),
+            ),
+            Err(MachineMaterialError::NotRegistered) => http_json(
+                404,
+                failure(
+                    "未找到已登记的机器，请先连接一次雕刻机",
+                    Some(serde_json::json!({"error_code": "machine_not_registered"})),
+                ),
+            ),
+            Err(MachineMaterialError::Storage(error)) => {
+                http_json(500, failure(format!("保存机器材料参数失败：{error}"), None))
+            }
+        }
+    }
+
+    fn handle_machines_clear_material_params(
+        &self,
+        object: &serde_json::Map<String, serde_json::Value>,
+    ) -> Vec<u8> {
+        use crate::machine_registry::{
+            MachineMaterialError, MachineMaterialMode, normalize_thickness_key_for_machine,
+        };
+        let Some(target) = object
+            .get("target")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return http_json(400, failure("target 不能为空", None));
+        };
+        let Some(material) = object
+            .get("material")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return http_json(400, failure("material 不能为空", None));
+        };
+        let Some(mode) = object
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .and_then(MachineMaterialMode::parse)
+        else {
+            return http_json(
+                400,
+                failure(
+                    "mode 只能是 raster、outline、cut 或 photo",
+                    Some(serde_json::json!({"error_code": "invalid_material_mode"})),
+                ),
+            );
+        };
+        let surface = crate::materials::is_surface_request(object);
+        let thickness_key =
+            match normalize_thickness_key_for_machine(object.get("thickness_mm"), surface, mode) {
+                Ok(key) => key,
+                Err(error) => return http_json(400, failure(error, None)),
+            };
+        match self.clear_machine_material_params(target, material, &thickness_key, mode) {
+            Ok(result) => http_json(200, success(result)),
+            Err(MachineMaterialError::Invalid { message, code }) => http_json(
+                400,
+                failure(message, code.map(|c| serde_json::json!({"error_code": c}))),
+            ),
+            Err(MachineMaterialError::NotRegistered) => http_json(
+                404,
+                failure(
+                    "未找到已登记的机器，请先连接一次雕刻机",
+                    Some(serde_json::json!({"error_code": "machine_not_registered"})),
+                ),
+            ),
+            Err(MachineMaterialError::Storage(error)) => {
+                http_json(500, failure(format!("清除机器材料参数失败：{error}"), None))
             }
         }
     }

@@ -305,6 +305,34 @@ impl ApiService {
                 ),
             ));
         }
+        let save_to = match object.get("save_to") {
+            None | Some(serde_json::Value::Null) => "library".to_owned(),
+            Some(serde_json::Value::String(raw)) => {
+                let norm = raw.trim().to_ascii_lowercase();
+                if norm.is_empty() {
+                    "library".to_owned()
+                } else if matches!(norm.as_str(), "library" | "machine" | "both") {
+                    norm
+                } else {
+                    return Err((
+                        400,
+                        failure(
+                            "save_to 只能是 library、machine 或 both",
+                            Some(serde_json::json!({"error_code": "invalid_save_to"})),
+                        ),
+                    ));
+                }
+            }
+            Some(_) => {
+                return Err((
+                    400,
+                    failure(
+                        "save_to 只能是 library、machine 或 both",
+                        Some(serde_json::json!({"error_code": "invalid_save_to"})),
+                    ),
+                ));
+            }
+        };
         let test_type = record.get("test_type").and_then(|v| v.as_str());
         let is_interval_test = test_type == Some("interval");
         let test_label = match test_type {
@@ -326,6 +354,203 @@ impl ApiService {
                     "{test_label} {calibration_id} 单元格 #{cell_number}（功率 S{power}、速度 {speed} mm/min、{passes} 遍{interval}）"
                 )
             });
+
+        if save_to != "library" {
+            use crate::machine_registry::{
+                MachineLibrarySync, MachineMaterialEntry, MachineMaterialError,
+                MachineMaterialMode, SetMachineMaterialInput, normalize_thickness_key_for_machine,
+                parse_strict_f64,
+            };
+            let machine_mode = if let Some(raw_mode) = object
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                MachineMaterialMode::parse(raw_mode).ok_or_else(|| {
+                    (
+                        400,
+                        failure(
+                            "mode 只能是 raster、outline、cut 或 photo",
+                            Some(serde_json::json!({"error_code": "invalid_material_mode"})),
+                        ),
+                    )
+                })?
+            } else if laser_mode == "cut" {
+                MachineMaterialMode::Cut
+            } else if laser_mode == "engrave" {
+                MachineMaterialMode::parse(&engraving_mode)
+                    .ok_or_else(|| (400, failure("laser_mode 或 engraving_mode 无效", None)))?
+            } else {
+                return Err((400, failure("laser_mode 或 engraving_mode 无效", None)));
+            };
+            let thickness_key = normalize_thickness_key_for_machine(
+                Some(&serde_json::json!(thickness_mm)),
+                to_surface,
+                machine_mode,
+            )
+            .map_err(|e| (400, failure(e, None)))?;
+            let midtone_gamma = match object.get("midtone_gamma") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(v) => Some(
+                    parse_strict_f64(v)
+                        .map_err(|e| (400, failure(format!("midtone_gamma {e}"), None)))?,
+                ),
+            };
+            let title_str = match object.get("title") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err((400, failure("title 必须是文字", None))),
+            };
+            let entry = MachineMaterialEntry {
+                laser_max_power: power as i32,
+                feed_rate: speed as i32,
+                passes: passes.max(1) as i32,
+                line_interval_mm,
+                midtone_gamma,
+                source: "select_cell".to_owned(),
+                calibration_id: Some(calibration_id.clone()),
+                updated_at: 0,
+            };
+            // 先校验条目合法性，再解析机器目标（参数错误 400 优先于未登记 404）
+            if let Err(err) = validate_material_safety(&material) {
+                return Err((
+                    400,
+                    failure(
+                        err,
+                        Some(serde_json::json!({"error_code": "material_safety_blocked"})),
+                    ),
+                ));
+            }
+            if let Err(err) = entry.validate(machine_mode) {
+                return Err((400, failure(err, None)));
+            }
+            let explicit_target = object
+                .get("target")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let target = match explicit_target {
+                Some(t) => Some(t),
+                None => self.machine_target_for_preview(object).or_else(|| {
+                    record
+                        .pointer("/send_result/target")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                }),
+            };
+            let Some(target) = target else {
+                return Err((
+                    404,
+                    failure(
+                        "未找到已登记的机器，请先连接一次雕刻机",
+                        Some(serde_json::json!({"error_code": "machine_not_registered"})),
+                    ),
+                ));
+            };
+            let lib_source = if is_interval_test {
+                "interval_test"
+            } else {
+                "calibration"
+            };
+            let library_sync = (save_to == "both").then_some(MachineLibrarySync {
+                source: lib_source,
+                notes: Some(&notes),
+                title: title_str,
+            });
+            let outcome = self
+                .set_machine_material_params(SetMachineMaterialInput {
+                    target: &target,
+                    material: &material,
+                    thickness_key: &thickness_key,
+                    mode: machine_mode,
+                    entry,
+                    library_sync,
+                })
+                .map_err(|err| match err {
+                    MachineMaterialError::Invalid { message, code } => (
+                        400,
+                        failure(message, code.map(|c| serde_json::json!({"error_code": c}))),
+                    ),
+                    MachineMaterialError::NotRegistered => (
+                        404,
+                        failure(
+                            "未找到已登记的机器，请先连接一次雕刻机",
+                            Some(serde_json::json!({"error_code": "machine_not_registered"})),
+                        ),
+                    ),
+                    MachineMaterialError::Storage(error) => {
+                        (500, failure(format!("保存机器材料参数失败: {error}"), None))
+                    }
+                })?;
+            let now = unix_seconds();
+            if let Some(map) = record.as_object_mut() {
+                map.insert(
+                    "selected_cell".into(),
+                    serde_json::json!({
+                        "cell_number": cell_number,
+                        "id": cell.get("id").cloned().unwrap_or(serde_json::Value::Null),
+                        "power": power,
+                        "speed": speed,
+                        "passes": passes,
+                        "line_interval_mm": line_interval_mm,
+                        "surface": to_surface,
+                        "material": material,
+                        "thickness_mm": thickness_mm,
+                        "laser_mode": laser_mode,
+                        "engraving_mode": engraving_mode,
+                        "mode": machine_mode.as_str(),
+                        "save_to": save_to,
+                        "machine_id": outcome.summary.id,
+                        "machine_name": outcome.summary.display_name,
+                        "selected_at": now,
+                    }),
+                );
+                map.insert(
+                    "selected_cell_number".into(),
+                    serde_json::json!(cell_number),
+                );
+                map.insert("updated_at".into(), serde_json::json!(now));
+            }
+            self.save_calibration(&record)
+                .map_err(|e| (500, failure(format!("保存标定矩阵失败: {e}"), None)))?;
+            let save_desc = if save_to == "both" {
+                format!("这台机器（{}）与通用材料库", outcome.summary.display_name)
+            } else {
+                format!("这台机器（{}）", outcome.summary.display_name)
+            };
+            let speech = match line_interval_mm {
+                Some(interval) => format!(
+                    "已将单元格 #{cell_number} 的功率 {power} / 速度 {speed} / {passes} 遍 / 线距 {interval} mm 保存到{save_desc}"
+                ),
+                None => format!(
+                    "已将单元格 #{cell_number} 的功率 {power} / 速度 {speed} 保存到{save_desc}"
+                ),
+            };
+            return Ok(serde_json::json!({
+                "calibration_id": calibration_id,
+                "selected_cell": record.get("selected_cell").cloned().unwrap_or(serde_json::Value::Null),
+                "cell_number": cell_number,
+                "save_to": save_to,
+                "machine": {
+                    "id": outcome.summary.id,
+                    "display_name": outcome.summary.display_name,
+                    "kind": outcome.summary.kind,
+                    "key": outcome.key,
+                    "entry": outcome.entry.to_json(),
+                    "materials": outcome.machine_materials,
+                },
+                "materials": outcome
+                    .updated_library
+                    .map(|lib| serde_json::json!(lib))
+                    .unwrap_or(serde_json::Value::Null),
+                "speech": speech,
+            }));
+        }
+
         let mut save = serde_json::Map::new();
         save.insert("action".into(), serde_json::Value::String("save".into()));
         save.insert(

@@ -85,7 +85,7 @@ fn append_stage_program(first: &str, second: &str) -> String {
 pub(crate) fn generate_text_artifacts(
     object: &serde_json::Map<String, serde_json::Value>,
     generated_root: Option<&std::path::Path>,
-    library: &laser_contracts::MaterialLibrary,
+    materials: &ResolvedMaterialLibrary,
     // 全局雕刻路线（r45）：请求没写 `engrave_route` 时按它
     default_route: crate::engrave_route::EngraveRoute,
     // 全局对刀起点（r48）：请求没写 `origin` 时按它
@@ -154,24 +154,17 @@ pub(crate) fn generate_text_artifacts(
         return Err("开启“切下外框”需要先选择外框样式（矩形框、圆角矩形框、圆牌或椭圆牌）".into());
     }
     let border_cut = border_cut_requested && !is_cut;
-    let border_cut_rec = if border_cut {
-        Some(
-            laser_core::material::recommend_in_library(
-                library,
-                material,
-                thickness,
-                "cut",
-                None,
-                1000.0,
-            )
+    let (border_cut_rec, border_cut_origin) = if border_cut {
+        let (rec, origin) = materials
+            .recommend(material, thickness, "cut", None, 1000.0)
             .ok_or_else(|| {
                 format!(
                     "材料库里还没有「{material} {thickness}mm」的切割参数，无法切下外框；请换用支持切割的厚度或先在材料实验室保存切割参数"
                 )
-            })?,
-        )
+            })?;
+        (Some(rec), origin)
     } else {
-        None
+        (None, None)
     };
     // 文字刻法（2026-11-06）：默认只描轮廓（用户决定）；fill 实心填充用材料库 raster 参数
     // （2026-11-16 起改为矢量密排线，行距、速度与扫描填充同档），outline / hatch 用 outline 参数；
@@ -201,15 +194,15 @@ pub(crate) fn generate_text_artifacts(
     } else {
         ("engrave", Some("outline"))
     };
-    let recommendation = laser_core::material::recommend_in_library(
-        library,
-        material,
-        thickness,
-        rec_laser_mode,
-        rec_engraving_mode,
-        1000.0,
-    )
-    .ok_or("读取材料推荐失败")?;
+    let (recommendation, rec_origin) = materials
+        .recommend(
+            material,
+            thickness,
+            rec_laser_mode,
+            rec_engraving_mode,
+            1000.0,
+        )
+        .ok_or("读取材料推荐失败")?;
 
     let params = feedback::generation_params(
         object,
@@ -334,15 +327,19 @@ pub(crate) fn generate_text_artifacts(
         } else {
             stage2
         };
+        let mut cut_params_json = serde_json::json!({
+            "laser_max_power": cut_power,
+            "feed_rate": cut_feed,
+            "passes": cut_passes,
+            "power_scale": 1000.0
+        });
+        if let Some(ps) = materials.param_source_json(border_cut_origin) {
+            cut_params_json["param_source"] = ps;
+        }
         (
             pair.summary,
             combined,
-            Some(serde_json::json!({
-                "laser_max_power": cut_power,
-                "feed_rate": cut_feed,
-                "passes": cut_passes,
-                "power_scale": 1000.0
-            })),
+            Some(cut_params_json),
             pair.outer_cut_report,
         )
     } else {
@@ -447,6 +444,9 @@ pub(crate) fn generate_text_artifacts(
     }).as_object().cloned().unwrap_or_default();
     if !speed_warnings.is_empty() {
         map.insert("warnings".into(), serde_json::json!(speed_warnings));
+    }
+    if let Some(param_source) = materials.param_source_json(rec_origin) {
+        map.insert("param_source".into(), param_source);
     }
     Ok(map)
 }

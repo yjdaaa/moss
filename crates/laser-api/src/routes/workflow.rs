@@ -473,18 +473,19 @@ impl ApiService {
         }
         let mut pending_gcode_job: Option<crate::gcode_materializer::PendingGcodeJob> = None;
         if route == "/api/text-task/generate" {
-            let effective_library = match self.effective_material_library() {
-                Ok(lib) => lib,
-                Err(error) => {
-                    return http_json(
-                        500,
-                        failure(
-                            "读取材料库失败",
-                            Some(serde_json::json!({ "error": error })),
-                        ),
-                    );
-                }
-            };
+            let effective_library =
+                match self.material_library_for_request(&object, MaterialPurpose::General) {
+                    Ok(lib) => lib,
+                    Err(error) => {
+                        return http_json(
+                            500,
+                            failure(
+                                "读取材料库失败",
+                                Some(serde_json::json!({ "error": error })),
+                            ),
+                        );
+                    }
+                };
             let generation_input = self.with_remembered_work_area(&object);
             match generate_text_artifacts(
                 &generation_input,
@@ -630,18 +631,24 @@ impl ApiService {
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 if source_type == "image" || source_type == "gcode" {
-                    let effective_library = match self.effective_material_library() {
-                        Ok(lib) => lib,
-                        Err(error) => {
-                            return http_json(
-                                500,
-                                failure(
-                                    "读取材料库失败",
-                                    Some(serde_json::json!({ "error": error })),
-                                ),
-                            );
-                        }
+                    let purpose = if source_type == "image" {
+                        MaterialPurpose::Photo
+                    } else {
+                        MaterialPurpose::General
                     };
+                    let effective_library =
+                        match self.material_library_for_request(&object, purpose) {
+                            Ok(lib) => lib,
+                            Err(error) => {
+                                return http_json(
+                                    500,
+                                    failure(
+                                        "读取材料库失败",
+                                        Some(serde_json::json!({ "error": error })),
+                                    ),
+                                );
+                            }
+                        };
                     let mut generation_input = self.with_remembered_work_area(&object);
                     // r108：这台机器实测的通信上限只由后端注入，客户端带来的同名内部字段一律丢弃
                     let link_capacity = self.link_capacity_for_request(&object);
@@ -839,7 +846,21 @@ impl ApiService {
         {
             fill.remove("_scan_offset_origin");
         }
-        let effective_library = match self.effective_material_library() {
+        let general_library =
+            match self.material_library_for_request(&object, MaterialPurpose::General) {
+                Ok(lib) => lib,
+                Err(error) => {
+                    return http_json(
+                        500,
+                        failure(
+                            "读取材料库失败",
+                            Some(serde_json::json!({ "error": error })),
+                        ),
+                    );
+                }
+            };
+        let photo_library = match self.material_library_for_request(&object, MaterialPurpose::Photo)
+        {
             Ok(lib) => lib,
             Err(error) => {
                 return http_json(
@@ -889,7 +910,10 @@ impl ApiService {
             self.generated_root
                 .as_deref()
                 .or(self.upload_root.as_deref()),
-            &effective_library,
+            DrawMaterialLibraries {
+                general: &general_library,
+                photo: &photo_library,
+            },
             self.engrave_route(),
             known_air,
             GenerationCaches {

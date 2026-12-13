@@ -192,18 +192,19 @@ impl ApiService {
         } else if !(1..=25).contains(&rows) || !(1..=25).contains(&columns) {
             return Err((400, failure("rows/columns 必须在 1..25 之间", None)));
         }
-        // 区间缺省（-1 或缺失）时以材料推荐参数为中心取 ±40% 区间
-        let effective_library = self.effective_material_library().map_err(|error| {
-            (
-                500,
-                failure(
-                    "读取材料库失败",
-                    Some(serde_json::json!({ "error": error })),
-                ),
-            )
-        })?;
-        let recommendation = laser_core::material::recommend_in_library(
-            &effective_library,
+        // 区间缺省（-1 或缺失）时以材料推荐参数为中心取 ±40% 区间（按机器实测叠加通用库）
+        let resolved_library = self
+            .material_library_for_request(object, MaterialPurpose::General)
+            .map_err(|error| {
+                (
+                    500,
+                    failure(
+                        "读取材料库失败",
+                        Some(serde_json::json!({ "error": error })),
+                    ),
+                )
+            })?;
+        let (recommendation, rec_origin) = match resolved_library.recommend(
             material,
             thickness_mm,
             &laser_mode,
@@ -213,7 +214,10 @@ impl ApiService {
                 Some(engraving_mode.as_str())
             },
             1000.0,
-        );
+        ) {
+            Some((rec, origin)) => (Some(rec), origin),
+            None => (None, None),
+        };
         let (base_power, base_speed, base_passes) = recommendation
             .as_ref()
             .map(|r| {
@@ -723,6 +727,12 @@ impl ApiService {
             }
             if let Some(card_json) = card_layout_json {
                 map.insert("card_layout".into(), card_json);
+            }
+            if let Some(param_source) = resolved_library.param_source_json(rec_origin) {
+                map.insert("param_source".into(), param_source.clone());
+                if let Some(art) = map.get_mut("artifacts").and_then(|v| v.as_object_mut()) {
+                    art.insert("param_source".into(), param_source);
+                }
             }
             let speed_warning = if laser_mode == "cut" {
                 crate::generation::cut_feed_exceeds_max_rate_warning(speed_max as f64, &motion)

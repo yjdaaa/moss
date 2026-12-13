@@ -18,6 +18,8 @@ pub(super) struct ImageModeExtras {
     pub(super) dot_width_mm: f64,
     /// 中间调伽马（默认 1 不改；`> 1` 中间调更深，融合技术书 r107）
     pub(super) midtone_gamma: f64,
+    /// 中间调伽马来源（r111：`"request"` | `"machine"` | `"default"`）
+    pub(super) midtone_gamma_source: &'static str,
     /// 可选实验性紧缩模态 G-code v2 开关（默认 false，不影响默认逐字节输出；待真机实测评估）。
     pub(super) compact_modal: bool,
 }
@@ -26,6 +28,7 @@ impl ImageModeExtras {
     pub(super) fn parse(
         object: &serde_json::Map<String, serde_json::Value>,
         number: &dyn Fn(&str) -> Result<Option<f64>, String>,
+        machine_midtone_gamma: Option<f64>,
     ) -> Result<Self, String> {
         let flag = |key: &str| match object.get(key) {
             None | Some(serde_json::Value::Null) => Ok(false),
@@ -70,14 +73,13 @@ impl ImageModeExtras {
             Some(value) if value >= 0.0 => value,
             Some(_) => return Err("dot_width_mm 不能为负数".into()),
         };
-        let midtone_gamma = match number("midtone_gamma")? {
-            None => 1.0,
+        let (midtone_gamma, midtone_gamma_source) = match number("midtone_gamma")? {
             Some(value)
                 if (laser_core::image_job::MIN_MIDTONE_GAMMA
                     ..=laser_core::image_job::MAX_MIDTONE_GAMMA)
                     .contains(&value) =>
             {
-                value
+                (value, "request")
             }
             Some(_) => {
                 return Err(format!(
@@ -86,6 +88,15 @@ impl ImageModeExtras {
                     laser_core::image_job::MAX_MIDTONE_GAMMA
                 ));
             }
+            None => match machine_midtone_gamma.filter(|v| {
+                v.is_finite()
+                    && (laser_core::image_job::MIN_MIDTONE_GAMMA
+                        ..=laser_core::image_job::MAX_MIDTONE_GAMMA)
+                        .contains(v)
+            }) {
+                Some(value) => (value, "machine"),
+                None => (1.0, "default"),
+            },
         };
         Ok(Self {
             negative: flag("negative")?,
@@ -97,6 +108,7 @@ impl ImageModeExtras {
             gray_min_power_percent,
             dot_width_mm,
             midtone_gamma,
+            midtone_gamma_source,
             compact_modal: flag("compact_modal")?,
         })
     }
@@ -587,6 +599,10 @@ pub(super) fn insert_raster_fields_meta(
         "midtone_gamma".into(),
         serde_json::json!(extras.midtone_gamma),
     );
+    res.insert(
+        "midtone_gamma_source".into(),
+        serde_json::json!(extras.midtone_gamma_source),
+    );
     if extras.compact_modal {
         res.insert("compact_modal".into(), serde_json::json!(true));
     }
@@ -623,7 +639,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
     upload_root: Option<&std::path::Path>,
     generated_root: Option<&std::path::Path>,
     preview_roots: &[std::path::PathBuf],
-    library: &laser_contracts::MaterialLibrary,
+    materials: &ResolvedMaterialLibrary,
     uploaded_gcode_known_air: Option<laser_contracts::AirAssistCapability>,
     caches: GenerationCaches<'_>,
 ) -> Result<Option<GeneratedArtifacts>, String> {
@@ -688,8 +704,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
         let is_cut =
             laser_mode.eq_ignore_ascii_case("cut") || engraving_mode.eq_ignore_ascii_case("cut");
         let is_outline = is_cut || engraving_mode.eq_ignore_ascii_case("outline");
-        let recommendation = laser_core::material::recommend_in_library(
-            library,
+        let (recommendation, rec_origin) = match materials.recommend(
             material,
             thickness,
             if is_cut { "cut" } else { laser_mode },
@@ -703,7 +718,10 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
                 })
             },
             1000.0,
-        );
+        ) {
+            Some((rec, origin)) => (Some(rec), origin),
+            None => (None, None),
+        };
         let power = recommendation
             .as_ref()
             .map(|r| r.params.laser_max_power)
@@ -740,8 +758,14 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
             Some(v) if (0.0..=255.0).contains(&v) => Some(v.round() as u8),
             Some(_) => return Err("threshold 必须在 0 ~ 255 之间".into()),
         };
-        // 2026-11-16（技术书 r38）对齐 LightBurn Image Mode 的可选项，全部缺省时与旧行为一致
-        let extras = ImageModeExtras::parse(object, &optional_number)?;
+        // 2026-11-16（技术书 r38）对齐 LightBurn Image Mode 的可选项，全部缺省时与旧行为一致；
+        // r111：图片位图模式且请求未显式传 midtone_gamma 时，回退到该机器 photo 实测的 midtone_gamma
+        let machine_midtone_gamma = if is_outline || is_cut {
+            None
+        } else {
+            rec_origin.and_then(|o| o.midtone_gamma)
+        };
+        let extras = ImageModeExtras::parse(object, &optional_number, machine_midtone_gamma)?;
         // 2026-11-16（技术书 r41）质量预设“快速 / 均衡 / 精细”：行间距 = 材料推荐线距 × line_interval_scale
         let interval_scale = optional_number("line_interval_scale")?;
         let base_pixel_mm = match (optional_number("pixel_size_mm")?, interval_scale) {
@@ -1138,6 +1162,9 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
         }
         if !warnings.is_empty() {
             res.insert("warnings".into(), serde_json::json!(warnings));
+        }
+        if let Some(param_source) = materials.param_source_json(rec_origin) {
+            res.insert("param_source".into(), param_source);
         }
         return Ok(Some(GeneratedArtifacts {
             artifacts: res,

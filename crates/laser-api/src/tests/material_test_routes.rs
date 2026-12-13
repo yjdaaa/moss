@@ -1184,3 +1184,1176 @@ fn machines_set_laser_class_validation_auth_and_test_card_resolution() {
     assert_eq!(desk_st, 200, "{desk_body}");
     assert_eq!(desk_body["result"]["machine"]["laser_class"], "diode_low");
 }
+
+fn get_json_status(service: &ApiService, path: &str) -> (u16, serde_json::Value) {
+    let raw =
+        service.handle_http(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
+    let status = String::from_utf8_lossy(&raw[..12])
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap();
+    (status, parse_json_response(&raw))
+}
+
+fn register_test_machine(
+    service: &ApiService,
+    host: &str,
+    port: u16,
+    name: &str,
+) -> crate::machine_registry::MachineSummary {
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: host.into(),
+        port,
+    };
+    let identity = laser_device::DeviceIdentity {
+        firmware: Some("FluidNC".into()),
+        version: Some("v4.1.1".into()),
+        machine_name: Some(name.into()),
+    };
+    service
+        .register_machine_on_handshake(&spec, &identity)
+        .expect("register test machine")
+}
+
+#[test]
+fn machine_materials_overlay_priority_clear_and_no_machine_parity() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp).with_runtime_path(runtime_dir);
+    let font_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/fonts/geometry.ttf"
+    );
+
+    // 通用库先给椴木 3mm raster 保存一条 fill_options，验证机器叠加只覆写功率/速度/遍数/线距、不丢图层设置
+    let saved_opts = post_json(
+        &service,
+        "/api/material-lab/manage",
+        &serde_json::json!({
+            "action": "save_layer_options",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "laser_mode": "engrave",
+            "engraving_mode": "raster",
+            "fill_options": {"angle_deg": 45}
+        }),
+    );
+    assert_eq!(saved_opts["success"], true, "{saved_opts}");
+
+    // 1. 没登记机器时：推荐与预览均不带 param_source，使用通用库默认参数
+    let rec_url = "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=raster";
+    let (st, no_machine_rec) = get_json_status(&service, rec_url);
+    assert_eq!(st, 200, "{no_machine_rec}");
+    assert!(no_machine_rec["result"].get("param_source").is_none());
+    let lib_power = no_machine_rec["result"]["laser_max_power"]
+        .as_i64()
+        .unwrap();
+    let lib_feed = no_machine_rec["result"]["feed_rate"].as_i64().unwrap();
+
+    let no_machine_text = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "font_path": font_path,
+            "material": "椴木",
+            "thickness_mm": 3,
+            "text_fill": "fill"
+        }),
+    );
+    assert_eq!(no_machine_text["success"], true, "{no_machine_text}");
+    assert!(
+        no_machine_text["result"]["artifacts"]
+            .get("param_source")
+            .is_none()
+    );
+    assert_eq!(
+        no_machine_text["result"]["artifacts"]["actual_params"]["laser_max_power"],
+        lib_power as f64
+    );
+
+    // 2. 登记机器但尚未保存实测参数：输出值与通用库相同，param_source.kind=library
+    let machine = register_test_machine(&service, "10.0.6.10", 23, "Bench-Overlay");
+    let rec_target_url = format!("{rec_url}&target=10.0.6.10:23");
+    let (st, empty_machine_rec) = get_json_status(&service, &rec_target_url);
+    assert_eq!(st, 200, "{empty_machine_rec}");
+    assert_eq!(empty_machine_rec["result"]["laser_max_power"], lib_power);
+    assert_eq!(empty_machine_rec["result"]["feed_rate"], lib_feed);
+    assert_eq!(
+        empty_machine_rec["result"]["param_source"]["kind"],
+        "library"
+    );
+
+    // 3. 写入机器实测参数：推荐、文字预览、矩阵、向导均切到机器值，并标明 param_source.kind=machine
+    let (st, set_res) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.6.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster",
+            "params": {
+                "laser_max_power": 530,
+                "feed_rate": 2100,
+                "passes": 2,
+                "line_interval_mm": 0.12
+            },
+            "source": "test_card"
+        }),
+    );
+    assert_eq!(st, 200, "{set_res}");
+    assert_eq!(set_res["result"]["key"], "椴木|3|raster");
+    assert_eq!(set_res["result"]["machine"]["id"], machine.id);
+    assert_eq!(set_res["result"]["library_updated"], false);
+
+    let (st, rec_after) = get_json_status(&service, &rec_target_url);
+    assert_eq!(st, 200, "{rec_after}");
+    assert_eq!(rec_after["result"]["laser_max_power"], 530);
+    assert_eq!(rec_after["result"]["feed_rate"], 2100);
+    assert_eq!(rec_after["result"]["passes"], 2);
+    assert_eq!(rec_after["result"]["fill_options"]["angle_deg"], 45);
+    assert_eq!(rec_after["result"]["param_source"]["kind"], "machine");
+    assert_eq!(
+        rec_after["result"]["param_source"]["machine_name"],
+        "Bench-Overlay"
+    );
+    assert_eq!(rec_after["result"]["param_source"]["source"], "test_card");
+    assert!(
+        rec_after["result"]["param_source"]["updated_at"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+
+    // 文字预览（自动命中请求指定的机器）
+    let text_preview = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "font_path": font_path,
+            "material": "椴木",
+            "thickness_mm": 3,
+            "text_fill": "fill",
+            "connection_mode": "network",
+            "network_host": "10.0.6.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(text_preview["success"], true, "{text_preview}");
+    let art = &text_preview["result"]["artifacts"];
+    assert_eq!(art["actual_params"]["laser_max_power"], 530.0);
+    assert_eq!(art["actual_params"]["feed_rate"], 2100.0);
+    assert_eq!(art["actual_params"]["passes"], 2);
+    assert_eq!(art["fill_options"]["angle_deg"], 45.0);
+    assert_eq!(art["param_source"]["kind"], "machine");
+    assert_eq!(art["param_source"]["machine_name"], "Bench-Overlay");
+
+    // 标定矩阵缺省区间以机器实测值为中心（530 * 0.6 = 318，530 * 1.4 = 742）
+    let matrix = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "rows": 3,
+            "columns": 3,
+            "connection_mode": "network",
+            "network_host": "10.0.6.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(matrix["success"], true, "{matrix}");
+    assert_eq!(matrix["result"]["power_min"], 318);
+    assert_eq!(matrix["result"]["power_max"], 742);
+    assert_eq!(matrix["result"]["fixed"]["line_interval_mm"], 0.12);
+    assert_eq!(matrix["result"]["param_source"]["kind"], "machine");
+
+    // 向导图案（overscan）同样以机器实测值生成
+    let wizard = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "overscan",
+            "connection_mode": "network",
+            "network_host": "10.0.6.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(wizard["success"], true, "{wizard}");
+    assert_eq!(wizard["result"]["power_min"], 530);
+    assert_eq!(wizard["result"]["speed_min"], 2100);
+    assert_eq!(wizard["result"]["param_source"]["kind"], "machine");
+
+    // 4. 手填 manual_params 仍然最高优先（覆盖机器实测值）
+    let manual_text = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "font_path": font_path,
+            "material": "椴木",
+            "thickness_mm": 3,
+            "text_fill": "fill",
+            "manual_params": {"power_percent": 75, "feed_rate": 900, "passes": 1},
+            "connection_mode": "network",
+            "network_host": "10.0.6.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(manual_text["success"], true, "{manual_text}");
+    assert_eq!(
+        manual_text["result"]["artifacts"]["actual_params"]["laser_max_power"],
+        750.0
+    );
+    assert_eq!(
+        manual_text["result"]["artifacts"]["actual_params"]["feed_rate"],
+        900.0
+    );
+    assert_eq!(
+        manual_text["result"]["artifacts"]["actual_params"]["passes"],
+        1
+    );
+
+    // 5. 清除机器实测后回到通用库
+    let (st, cleared) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "clear_material_params",
+            "target": "10.0.6.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster"
+        }),
+    );
+    assert_eq!(st, 200, "{cleared}");
+    assert_eq!(cleared["result"]["removed"], true);
+    assert_eq!(
+        cleared["result"]["machine"]["materials"],
+        serde_json::json!({})
+    );
+
+    let (st, rec_cleared) = get_json_status(&service, &rec_target_url);
+    assert_eq!(st, 200, "{rec_cleared}");
+    assert_eq!(rec_cleared["result"]["laser_max_power"], lib_power);
+    assert_eq!(rec_cleared["result"]["feed_rate"], lib_feed);
+    assert_eq!(rec_cleared["result"]["param_source"]["kind"], "library");
+}
+
+#[test]
+fn machine_materials_photo_midtone_gamma_and_raster_cache_invalidation() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    let uploads_dir = temp.path().join("uploads");
+    let gen_dir = temp.path().join("gen");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    std::fs::create_dir_all(&uploads_dir).unwrap();
+    std::fs::create_dir_all(&gen_dir).unwrap();
+
+    // 生成一张 48x48 中间调渐变图（对 midtone_gamma 变化敏感）
+    let mut grad = image::GrayImage::new(48, 48);
+    for y in 0..48 {
+        for x in 0..48 {
+            let v = (40 + (x * 170) / 47) as u8;
+            grad.put_pixel(x, y, image::Luma([v]));
+        }
+    }
+    grad.save(uploads_dir.join("grad.png")).unwrap();
+
+    let mut settings = test_loopback_settings();
+    settings.material_params_file = Some(temp.path().join("materials.json").display().to_string());
+    let service = ApiService::new(settings, laser_contracts::builtin_material_library())
+        .with_runtime_path(runtime_dir)
+        .with_upload_root(uploads_dir.clone())
+        .with_generated_root(gen_dir.clone())
+        .with_preview_roots(vec![uploads_dir, gen_dir.clone()]);
+
+    register_test_machine(&service, "10.0.7.10", 23, "Bench-Photo");
+    let conn = serde_json::json!({
+        "connection_mode": "network",
+        "network_host": "10.0.7.10",
+        "network_telnet_port": 23
+    });
+
+    let preview_image = |extra: serde_json::Value| {
+        let mut body = serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": "grad.png",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "width_mm": 12.0,
+            "image_mode": "jarvis"
+        });
+        for (k, v) in conn.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        post_json(&service, "/api/workflow", &body)
+    };
+    let burned_pixels = |res: &serde_json::Value| {
+        let file = res["result"]["artifacts"]["image_file"].as_str().unwrap();
+        image::open(gen_dir.join(file))
+            .unwrap()
+            .to_luma8()
+            .pixels()
+            .filter(|p| p.0[0] < 128)
+            .count()
+    };
+
+    // 1. 只设 raster（无 photo）时：图片生成回退用 raster，midtone_gamma 为默认 1.0
+    let (st, _) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.7.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster",
+            "params": {"laser_max_power": 480, "feed_rate": 1700, "passes": 1, "line_interval_mm": 0.1}
+        }),
+    );
+    assert_eq!(st, 200);
+    let from_raster = preview_image(serde_json::json!({}));
+    assert_eq!(from_raster["success"], true, "{from_raster}");
+    let art_r = &from_raster["result"]["artifacts"];
+    assert_eq!(art_r["actual_params"]["laser_max_power"], 480.0);
+    assert_eq!(art_r["actual_params"]["feed_rate"], 1700.0);
+    assert_eq!(art_r["param_source"]["kind"], "machine");
+    assert_eq!(art_r["midtone_gamma"], 1.0);
+    assert_eq!(art_r["midtone_gamma_source"], "default");
+
+    // 2. 设置 photo（含 midtone_gamma=1.4）：图片用 photo，文字填充仍用 raster
+    let (st, _) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.7.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "photo",
+            "params": {
+                "laser_max_power": 360,
+                "feed_rate": 2200,
+                "passes": 1,
+                "line_interval_mm": 0.1,
+                "midtone_gamma": 1.4
+            },
+            "source": "test_card"
+        }),
+    );
+    assert_eq!(st, 200);
+
+    // 推荐接口：默认(General)查到 raster，purpose=photo 查到 photo + midtone_gamma
+    let (_, rec_gen) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=raster&target=10.0.7.10:23",
+    );
+    assert_eq!(rec_gen["result"]["laser_max_power"], 480);
+    assert!(rec_gen["result"].get("midtone_gamma").is_none());
+    let (_, rec_photo) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=raster&purpose=photo&target=10.0.7.10:23",
+    );
+    assert_eq!(rec_photo["result"]["laser_max_power"], 360);
+    assert_eq!(rec_photo["result"]["feed_rate"], 2200);
+    assert_eq!(rec_photo["result"]["midtone_gamma"], 1.4);
+    assert_eq!(rec_photo["result"]["param_source"]["kind"], "machine");
+
+    let hits_before = service.raster_dag_cache.stage2_hits();
+    let photo_1 = preview_image(serde_json::json!({}));
+    assert_eq!(photo_1["success"], true, "{photo_1}");
+    let art1 = &photo_1["result"]["artifacts"];
+    assert_eq!(art1["actual_params"]["laser_max_power"], 360.0);
+    assert_eq!(art1["actual_params"]["feed_rate"], 2200.0);
+    assert_eq!(art1["midtone_gamma"], 1.4);
+    assert_eq!(art1["midtone_gamma_source"], "machine");
+    assert_eq!(art1["param_source"]["kind"], "machine");
+    assert_eq!(service.raster_dag_cache.stage2_hits(), hits_before);
+
+    // 同参数再跑一次：应命中 Stage 2 缓存
+    let photo_1_cached = preview_image(serde_json::json!({}));
+    assert_eq!(photo_1_cached["success"], true);
+    assert_eq!(service.raster_dag_cache.stage2_hits(), hits_before + 1);
+
+    // 3. 请求显式传 midtone_gamma 优先于机器值，来源为 request
+    let photo_req = preview_image(serde_json::json!({"midtone_gamma": 0.6}));
+    assert_eq!(photo_req["success"], true, "{photo_req}");
+    assert_eq!(photo_req["result"]["artifacts"]["midtone_gamma"], 0.6);
+    assert_eq!(
+        photo_req["result"]["artifacts"]["midtone_gamma_source"],
+        "request"
+    );
+    assert!(burned_pixels(&photo_req) < burned_pixels(&photo_1));
+
+    // 4. 修改机器 photo 的 midtone_gamma 到 2.2：绝不能命中旧光栅缓存，且点阵更深
+    let (st, _) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.7.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "photo",
+            "params": {
+                "laser_max_power": 360,
+                "feed_rate": 2200,
+                "passes": 1,
+                "line_interval_mm": 0.1,
+                "midtone_gamma": 2.2
+            },
+            "source": "test_card"
+        }),
+    );
+    assert_eq!(st, 200);
+    let hits_before_change = service.raster_dag_cache.stage2_hits();
+    let photo_2 = preview_image(serde_json::json!({}));
+    assert_eq!(photo_2["success"], true, "{photo_2}");
+    assert_eq!(
+        service.raster_dag_cache.stage2_hits(),
+        hits_before_change,
+        "修改机器 midtone_gamma 后不得命中旧 Stage 2 缓存"
+    );
+    assert_eq!(photo_2["result"]["artifacts"]["midtone_gamma"], 2.2);
+    assert_eq!(
+        photo_2["result"]["artifacts"]["midtone_gamma_source"],
+        "machine"
+    );
+    assert_ne!(
+        photo_1["result"]["artifacts"]["image_file"],
+        photo_2["result"]["artifacts"]["image_file"]
+    );
+    assert!(burned_pixels(&photo_2) > burned_pixels(&photo_1));
+}
+
+#[test]
+fn machine_materials_custom_entry_not_in_library_does_not_leak_to_library_management() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp).with_runtime_path(runtime_dir);
+    let font_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/fonts/geometry.ttf"
+    );
+
+    register_test_machine(&service, "10.0.7.20", 23, "Bench-Custom");
+
+    // 1. 通用库里不存在的新材料 "冷杉木" 4mm raster 和 椴木 7mm cut 只存到这台机器
+    for body in [
+        serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.7.20:23",
+            "material": "冷杉木",
+            "thickness_mm": 4,
+            "mode": "raster",
+            "params": {"laser_max_power": 410, "feed_rate": 1650, "passes": 1, "line_interval_mm": 0.11}
+        }),
+        serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.7.20:23",
+            "material": "椴木",
+            "thickness_mm": 7,
+            "mode": "cut",
+            "params": {"laser_max_power": 920, "feed_rate": 240, "passes": 3}
+        }),
+    ] {
+        let (st, res) = post_status(&service, "/api/machines", &body);
+        assert_eq!(st, 200, "{res}");
+    }
+
+    // 2. 该机器上推荐与生成均可用
+    let (st, rec_new) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E5%86%B7%E6%9D%89%E6%9C%A8&thickness_mm=4&laser_mode=engrave&engraving_mode=raster&target=10.0.7.20:23",
+    );
+    assert_eq!(st, 200, "{rec_new}");
+    assert_eq!(rec_new["result"]["material"], "冷杉木");
+    assert_eq!(rec_new["result"]["laser_max_power"], 410);
+    assert_eq!(rec_new["result"]["param_source"]["kind"], "machine");
+
+    let text_cut = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "font_path": font_path,
+            "material": "basswood",
+            "thickness_mm": 7,
+            "laser_mode": "cut",
+            "connection_mode": "network",
+            "network_host": "10.0.7.20",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(text_cut["success"], true, "{text_cut}");
+    assert_eq!(
+        text_cut["result"]["artifacts"]["actual_params"]["laser_max_power"],
+        920.0
+    );
+    assert_eq!(
+        text_cut["result"]["artifacts"]["actual_params"]["feed_rate"],
+        240.0
+    );
+    assert_eq!(
+        text_cut["result"]["artifacts"]["actual_params"]["passes"],
+        3
+    );
+    assert_eq!(
+        text_cut["result"]["artifacts"]["param_source"]["kind"],
+        "machine"
+    );
+
+    // 3. 通用库管理与导出不受影响：冷杉木与椴木 7mm 均不出现在通用库接口里
+    let (_, options) = get_json_status(&service, "/api/ui/material-options");
+    let mat_list = options["result"]["materials"].as_array().unwrap();
+    assert!(!mat_list.iter().any(|m| m["name"] == "冷杉木"), "{options}");
+    let basswood = mat_list.iter().find(|m| m["name"] == "椴木").unwrap();
+    assert!(
+        !basswood["thicknesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t.as_f64() == Some(7.0)),
+        "{basswood}"
+    );
+    let (_, exported) = get_json_status(&service, "/api/material-lab/export");
+    assert!(
+        exported["result"]["library"]["materials"]
+            .get("冷杉木")
+            .is_none(),
+        "{exported}"
+    );
+    assert!(
+        exported["result"]["library"]["materials"]["椴木"]["thicknesses"]
+            .get("7")
+            .is_none(),
+        "{exported}"
+    );
+    let (_, bootstrap) = get_json_status(&service, "/v1/material-lab/bootstrap");
+    assert!(
+        bootstrap["result"]["materials"]["materials"]
+            .get("冷杉木")
+            .is_none(),
+        "{bootstrap}"
+    );
+
+    // 没连这台机器时查不到冷杉木
+    let (st, no_rec) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E5%86%B7%E6%9D%89%E6%9C%A8&thickness_mm=4&laser_mode=engrave&engraving_mode=raster",
+    );
+    assert_eq!(st, 400, "{no_rec}");
+}
+
+#[test]
+fn machine_materials_api_validation_auth_404_and_also_update_library_atomicity() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open_memory().unwrap(),
+    ));
+    let service = lab_service(&temp)
+        .with_runtime_path(runtime_dir)
+        .with_runtime_db(db.clone());
+
+    let valid_set = serde_json::json!({
+        "action": "set_material_params",
+        "target": "10.0.8.10:23",
+        "material": "椴木",
+        "thickness_mm": 3,
+        "mode": "raster",
+        "params": {"laser_max_power": 490, "feed_rate": 1600, "passes": 1}
+    });
+
+    // 1. 权限：局域网只读 / MCP 桥 / 网关被拒
+    let (lan_st, lan_body) = service.dispatch_json(
+        "POST",
+        "/api/machines",
+        &valid_set,
+        laser_contracts::CallerContext::Lan {
+            pairing_id: "pair-1".into(),
+        },
+    );
+    assert_eq!(lan_st, 403, "{lan_body}");
+    assert_eq!(lan_body["detail"]["error_code"], "lan_read_only");
+
+    for ctx in [
+        laser_contracts::CallerContext::McpBridge,
+        laser_contracts::CallerContext::Gateway {
+            session_id: "gw-1".into(),
+        },
+    ] {
+        let (st, body) = service.dispatch_json("POST", "/api/machines", &valid_set, ctx);
+        assert_eq!(st, 403, "{body}");
+        assert_eq!(body["detail"]["error_code"], "machine_update_not_allowed");
+    }
+
+    // 2. 参数非法返回 400（早于 404）
+    for bad in [
+        serde_json::json!({"action": "set_material_params", "target": "", "material": "椴木", "thickness_mm": 3, "mode": "raster", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "PVC板", "thickness_mm": 3, "mode": "raster", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "木|板", "thickness_mm": 3, "mode": "raster", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": 0, "mode": "raster", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": "surface", "mode": "cut", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": 3, "mode": "engrave", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": 3, "mode": "raster", "params": {"laser_max_power": 1200, "feed_rate": 1200, "passes": 1}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": 3, "mode": "raster", "params": {"laser_max_power": 400, "feed_rate": 0, "passes": 1}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": 3, "mode": "raster", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 0}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": 3, "mode": "raster", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1, "midtone_gamma": 1.2}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": 3, "mode": "photo", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1, "midtone_gamma": 3.5}}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": 3, "mode": "raster", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1}, "source": "guess"}),
+        serde_json::json!({"action": "set_material_params", "target": "10.0.8.10:23", "material": "椴木", "thickness_mm": 3, "mode": "raster", "params": {"laser_max_power": 400, "feed_rate": 1200, "passes": 1}, "also_update_library": "yes"}),
+    ] {
+        let (st, res) = post_status(&service, "/api/machines", &bad);
+        assert_eq!(st, 400, "input={bad} -> {res}");
+    }
+
+    // 3. 未登记地址返回 404 machine_not_registered（且 also_update_library=true 时不写通用库）
+    let mut missing_both = valid_set.clone();
+    missing_both["also_update_library"] = serde_json::json!(true);
+    let (st, missing_res) = post_status(&service, "/api/machines", &missing_both);
+    assert_eq!(st, 404, "{missing_res}");
+    assert_eq!(
+        missing_res["detail"]["error_code"],
+        "machine_not_registered"
+    );
+    assert_ne!(
+        service.effective_material_library().unwrap().materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .laser_max_power,
+        490
+    );
+
+    let (st, missing_clear) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "clear_material_params",
+            "target": "10.0.8.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster"
+        }),
+    );
+    assert_eq!(st, 404, "{missing_clear}");
+    assert_eq!(
+        missing_clear["detail"]["error_code"],
+        "machine_not_registered"
+    );
+
+    // 4. 登记机器后，also_update_library=true 同时写机器与通用库，且 GET /api/machines 带 materials
+    let m = register_test_machine(&service, "10.0.8.10", 23, "Bench-Both");
+    let (st, saved) = post_status(&service, "/api/machines", &missing_both);
+    assert_eq!(st, 200, "{saved}");
+    assert_eq!(saved["result"]["library_updated"], true);
+    assert_eq!(
+        service.effective_material_library().unwrap().materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .laser_max_power,
+        490
+    );
+    assert_eq!(
+        db.lock()
+            .unwrap()
+            .export_material_library()
+            .unwrap()
+            .materials["椴木"]
+            .thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .laser_max_power,
+        490
+    );
+    let (_, list) = get_json_status(&service, "/api/machines");
+    let entry = list["result"]["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == m.id)
+        .unwrap();
+    assert_eq!(entry["materials"]["椴木|3|raster"]["laser_max_power"], 490);
+
+    // 5. 写通用库失败时整体报错 500，且机器名册不留半截
+    std::fs::write(temp.path().join("materials.json"), "{corrupt").unwrap();
+    let (st, failed_atomic) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.8.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster",
+            "params": {"laser_max_power": 777, "feed_rate": 1999, "passes": 2},
+            "also_update_library": true
+        }),
+    );
+    assert_eq!(st, 500, "{failed_atomic}");
+    let (_, list_after_fail) = get_json_status(&service, "/api/machines");
+    assert_eq!(
+        list_after_fail["result"]["machines"][0]["materials"]["椴木|3|raster"]["laser_max_power"],
+        490,
+        "写通用库失败时机器名册不得留下 777 半截"
+    );
+
+    // 6. 桌面会话开启后，无会话回环被拒，桌面会话放行
+    let _ = service.desktop_session.set("session-mat".into());
+    let (loop_st, loop_res) = service.dispatch_json(
+        "POST",
+        "/api/machines",
+        &serde_json::json!({
+            "action": "clear_material_params",
+            "target": "10.0.8.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster"
+        }),
+        laser_contracts::CallerContext::Loopback,
+    );
+    assert_eq!(loop_st, 403, "{loop_res}");
+    assert_eq!(loop_res["detail"]["error_code"], "desktop_session_required");
+    let (desk_st, desk_res) = service.dispatch_json(
+        "POST",
+        "/api/machines",
+        &serde_json::json!({
+            "action": "clear_material_params",
+            "target": "10.0.8.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster"
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(desk_st, 200, "{desk_res}");
+    assert_eq!(desk_res["result"]["removed"], true);
+}
+
+#[test]
+fn material_lab_select_cell_save_to_library_machine_and_both() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp).with_runtime_path(runtime_dir);
+
+    let preview = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "laser_mode": "engrave",
+            "engraving_mode": "raster",
+            "rows": 3,
+            "columns": 3,
+            "power_min": 200,
+            "power_max": 600,
+            "speed_min": 1000,
+            "speed_max": 2000
+        }),
+    );
+    assert_eq!(preview["success"], true, "{preview}");
+    let cal_id = preview["result"]["calibration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 1. 非法 save_to 返回 400 invalid_save_to
+    let (st, bad_save_to) = post_status(
+        &service,
+        "/api/material-lab/select-cell",
+        &serde_json::json!({"calibration_id": cal_id, "cell_number": 1, "save_to": "cloud"}),
+    );
+    assert_eq!(st, 400, "{bad_save_to}");
+    assert_eq!(bad_save_to["detail"]["error_code"], "invalid_save_to");
+
+    // 2. 未登记机器时 save_to=machine 与 save_to=both 均 404 machine_not_registered，且不改通用库
+    let orig_power =
+        service.effective_material_library().unwrap().materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .laser_max_power;
+    for mode in ["machine", "both"] {
+        let (st, missing) = post_status(
+            &service,
+            "/api/material-lab/select-cell",
+            &serde_json::json!({
+                "calibration_id": cal_id,
+                "cell_number": 9,
+                "save_to": mode,
+                "target": "10.0.9.99:23"
+            }),
+        );
+        assert_eq!(st, 404, "{mode}: {missing}");
+        assert_eq!(missing["detail"]["error_code"], "machine_not_registered");
+    }
+    assert_eq!(
+        service.effective_material_library().unwrap().materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .laser_max_power,
+        orig_power
+    );
+
+    // 3. 登记机器后：save_to=machine 只写机器（source=select_cell，带 calibration_id），不改通用库
+    register_test_machine(&service, "10.0.9.10", 23, "Bench-Cell");
+    let (st, to_machine) = post_status(
+        &service,
+        "/api/material-lab/select-cell",
+        &serde_json::json!({
+            "calibration_id": cal_id,
+            "cell_number": 5,
+            "save_to": "machine",
+            "target": "10.0.9.10:23"
+        }),
+    );
+    assert_eq!(st, 200, "{to_machine}");
+    assert_eq!(to_machine["result"]["save_to"], "machine");
+    assert_eq!(
+        to_machine["result"]["machine"]["entry"]["laser_max_power"],
+        400
+    );
+    assert_eq!(to_machine["result"]["machine"]["entry"]["feed_rate"], 1500);
+    assert_eq!(
+        to_machine["result"]["machine"]["entry"]["source"],
+        "select_cell"
+    );
+    assert_eq!(
+        to_machine["result"]["machine"]["entry"]["calibration_id"],
+        cal_id
+    );
+    // 通用库未被改动
+    assert_eq!(
+        service.effective_material_library().unwrap().materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .laser_max_power,
+        orig_power
+    );
+
+    // 4. save_to=both 同时写机器与通用库
+    let (st, to_both) = post_status(
+        &service,
+        "/api/material-lab/select-cell",
+        &serde_json::json!({
+            "calibration_id": cal_id,
+            "cell_number": 9,
+            "save_to": "both",
+            "target": "10.0.9.10:23"
+        }),
+    );
+    assert_eq!(st, 200, "{to_both}");
+    assert_eq!(to_both["result"]["save_to"], "both");
+    assert_eq!(
+        to_both["result"]["machine"]["entry"]["laser_max_power"],
+        600
+    );
+    assert_eq!(to_both["result"]["machine"]["entry"]["feed_rate"], 2000);
+    assert_eq!(
+        to_both["result"]["machine"]["entry"]["source"],
+        "select_cell"
+    );
+    assert_eq!(
+        to_both["result"]["machine"]["entry"]["calibration_id"],
+        cal_id
+    );
+    assert_eq!(
+        service.effective_material_library().unwrap().materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .laser_max_power,
+        600
+    );
+
+    // 5. 缺省 save_to（等价 library）：只写通用库，不动机器实测值
+    let (st, to_lib) = post_status(
+        &service,
+        "/api/material-lab/select-cell",
+        &serde_json::json!({
+            "calibration_id": cal_id,
+            "cell_number": 1
+        }),
+    );
+    assert_eq!(st, 200, "{to_lib}");
+    assert_eq!(
+        service.effective_material_library().unwrap().materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .laser_max_power,
+        200
+    );
+    let (_, list) = get_json_status(&service, "/api/machines");
+    assert_eq!(
+        list["result"]["machines"][0]["materials"]["椴木|3|raster"]["laser_max_power"], 600,
+        "save_to=library 不应改写机器实测表"
+    );
+}
+
+#[test]
+fn machine_materials_follow_machine_across_ip_and_serial_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp).with_runtime_path(runtime_dir);
+
+    // 1. 机器 A 用旧 IP 登记并写入机器材料参数
+    let m_old = register_test_machine(&service, "10.0.10.10", 23, "Bench-Mat-Follow");
+    let (st, _) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.10.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "outline",
+            "params": {"laser_max_power": 345, "feed_rate": 1850, "passes": 1},
+            "source": "manual"
+        }),
+    );
+    assert_eq!(st, 200);
+
+    // 2. 同机器名换新 IP 与 USB 串口重新握手归并
+    let m_new = register_test_machine(&service, "10.0.10.20", 23, "bench-mat-follow");
+    assert_eq!(m_old.id, m_new.id);
+    let serial_spec = laser_device::ConnectionSpec::Serial {
+        port: "COM8".into(),
+        baud_rate: 115_200,
+    };
+    let m_serial = service
+        .register_machine_on_handshake(
+            &serial_spec,
+            &laser_device::DeviceIdentity {
+                firmware: Some("FluidNC".into()),
+                version: Some("v4.1.1".into()),
+                machine_name: Some("Bench-Mat-Follow".into()),
+            },
+        )
+        .unwrap();
+    assert_eq!(m_old.id, m_serial.id);
+
+    // 新 IP 与串口均查到同一份机器参数
+    for target in ["10.0.10.20:23", "COM8@115200"] {
+        let (st, rec) = get_json_status(
+            &service,
+            &format!(
+                "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=outline&target={target}"
+            ),
+        );
+        assert_eq!(st, 200, "{target}: {rec}");
+        assert_eq!(rec["result"]["laser_max_power"], 345, "{target}: {rec}");
+        assert_eq!(rec["result"]["feed_rate"], 1850, "{target}: {rec}");
+        assert_eq!(rec["result"]["param_source"]["kind"], "machine");
+        assert_eq!(
+            rec["result"]["param_source"]["machine_name"],
+            "Bench-Mat-Follow"
+        );
+    }
+
+    // 3. 旧 IP 易主给另一台机器后，旧 IP 回到通用库，新 IP 仍保留机器 A 的参数
+    let m_other = register_test_machine(&service, "10.0.10.10", 23, "Bench-Mat-Other");
+    assert_ne!(m_other.id, m_old.id);
+    let (_, rec_other) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=outline&target=10.0.10.10:23",
+    );
+    assert_eq!(rec_other["result"]["param_source"]["kind"], "library");
+    assert_ne!(rec_other["result"]["laser_max_power"], 345);
+    let (_, rec_still) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=outline&target=10.0.10.20:23",
+    );
+    assert_eq!(rec_still["result"]["laser_max_power"], 345);
+    assert_eq!(rec_still["result"]["param_source"]["kind"], "machine");
+}
+
+#[test]
+fn machine_materials_draw_single_and_multilayer_use_photo_and_general_overlays() {
+    use base64::Engine as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp).with_runtime_path(runtime_dir);
+    register_test_machine(&service, "10.0.11.10", 23, "Bench-Draw");
+
+    for body in [
+        serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.11.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "photo",
+            "params": {"laser_max_power": 320, "feed_rate": 2400, "passes": 1, "line_interval_mm": 0.1, "midtone_gamma": 1.35},
+            "source": "test_card"
+        }),
+        serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.11.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "outline",
+            "params": {"laser_max_power": 430, "feed_rate": 1750, "passes": 1},
+            "source": "manual"
+        }),
+        serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.11.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "cut",
+            "params": {"laser_max_power": 880, "feed_rate": 290, "passes": 2},
+            "source": "select_cell"
+        }),
+    ] {
+        let (st, res) = post_status(&service, "/api/machines", &body);
+        assert_eq!(st, 200, "{res}");
+    }
+
+    let mut img = image::GrayImage::new(24, 24);
+    for y in 0..24 {
+        for x in 0..24 {
+            let v = if (4..20).contains(&x) && (4..20).contains(&y) {
+                80
+            } else {
+                255
+            };
+            img.put_pixel(x, y, image::Luma([v]));
+        }
+    }
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageLuma8(img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let data_url = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+
+    // 1. 画板单模式光栅：使用机器 photo 参数与 midtone_gamma
+    let single_raster = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": data_url,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "mode": "raster",
+            "width_mm": 20.0,
+            "connection_mode": "network",
+            "network_host": "10.0.11.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(single_raster["success"], true, "{single_raster}");
+    let art_single = &single_raster["result"]["artifacts"];
+    assert_eq!(art_single["actual_params"]["laser_max_power"], 320.0);
+    assert_eq!(art_single["actual_params"]["feed_rate"], 2400.0);
+    assert_eq!(art_single["midtone_gamma"], 1.35);
+    assert_eq!(art_single["midtone_gamma_source"], "machine");
+    assert_eq!(art_single["param_source"]["kind"], "machine");
+    assert_eq!(art_single["param_source"]["machine_name"], "Bench-Draw");
+
+    // 2. 画板多图层（未手填各层参数）：image 用 photo，engrave(outline) 用 outline，cut 用 cut
+    let scene = serde_json::json!({
+        "elements": [
+            {"id": "img-1", "type": "image", "x": 10, "y": 10, "width": 40, "height": 40, "isDeleted": false},
+            {"id": "eng-1", "type": "rectangle", "x": 60, "y": 10, "width": 30, "height": 30, "strokeColor": "#000000", "backgroundColor": "transparent", "isDeleted": false},
+            {"id": "cut-1", "type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 60, "strokeColor": "#000000", "backgroundColor": "transparent", "isDeleted": false}
+        ]
+    });
+    let layered = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": data_url,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 60.0,
+            "connection_mode": "network",
+            "network_host": "10.0.11.10",
+            "network_telnet_port": 23,
+            "layers": {
+                "version": 1,
+                "raster_image_data_url": data_url,
+                "raster_frame": {"x": 10, "y": 10, "width": 40, "height": 40},
+                "items": [
+                    {"kind": "image", "element_ids": ["img-1"]},
+                    {"kind": "engrave", "element_ids": ["eng-1"], "vector_style": "outline"},
+                    {"kind": "cut", "element_ids": ["cut-1"]}
+                ]
+            }
+        }),
+    );
+    assert_eq!(layered["success"], true, "{layered}");
+    let art_layers = &layered["result"]["artifacts"];
+    assert_eq!(art_layers["param_source"]["kind"], "machine");
+    assert_eq!(art_layers["midtone_gamma"], 1.35);
+    assert_eq!(art_layers["midtone_gamma_source"], "machine");
+    let items = art_layers["layers"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert_eq!(items[0]["kind"], "image");
+    assert_eq!(items[0]["power"], 320);
+    assert_eq!(items[0]["feed_rate"], 2400);
+    assert_eq!(items[0]["param_source"]["kind"], "machine");
+    assert_eq!(items[1]["kind"], "engrave");
+    assert_eq!(items[1]["power"], 430);
+    assert_eq!(items[1]["feed_rate"], 1750);
+    assert_eq!(items[1]["param_source"]["kind"], "machine");
+    assert_eq!(items[2]["kind"], "cut");
+    assert_eq!(items[2]["power"], 880);
+    assert_eq!(items[2]["feed_rate"], 290);
+    assert_eq!(items[2]["passes"], 2);
+    assert_eq!(items[2]["param_source"]["kind"], "machine");
+}

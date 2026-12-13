@@ -10,10 +10,14 @@ pub(crate) fn generate_draw_artifacts(
     default_route: crate::engrave_route::EngraveRoute,
     known_air: laser_contracts::AirAssistCapability,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let resolved = ResolvedMaterialLibrary::from_library(std::sync::Arc::new(library.clone()));
     generate_draw_artifacts_with_caches(
         object,
         generated_root,
-        library,
+        DrawMaterialLibraries {
+            general: &resolved,
+            photo: &resolved,
+        },
         default_route,
         known_air,
         GenerationCaches::default(),
@@ -92,7 +96,7 @@ pub(super) fn read_draw_image_file_ref(
 pub(crate) fn generate_draw_artifacts_with_caches(
     object: &serde_json::Map<String, serde_json::Value>,
     generated_root: Option<&std::path::Path>,
-    library: &laser_contracts::MaterialLibrary,
+    materials: DrawMaterialLibraries<'_>,
     // 全局雕刻路线（r45）：请求没写 `mode` 时，矢量 → vector，转图片 → raster
     default_route: crate::engrave_route::EngraveRoute,
     known_air: laser_contracts::AirAssistCapability,
@@ -103,7 +107,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
         return super::draw_layers::generate_draw_layers_artifacts(
             object,
             generated_root,
-            library,
+            materials,
             known_air,
             caches,
         )
@@ -296,14 +300,21 @@ pub(crate) fn generate_draw_artifacts_with_caches(
         return Err("图像尺寸为 0".into());
     }
 
-    let recommendation = laser_core::material::recommend_in_library(
-        library,
+    let active_materials = if mode == "raster" {
+        materials.photo
+    } else {
+        materials.general
+    };
+    let (recommendation, rec_origin) = match active_materials.recommend(
         material,
         thickness,
         if is_cut { "cut" } else { "engrave" },
         if is_cut { None } else { Some(recommend_mode) },
         1000.0,
-    );
+    ) {
+        Some((rec, origin)) => (Some(rec), origin),
+        None => (None, None),
+    };
     // 切割必须有该厚度的切割参数，不能拿默认值去切
     if is_cut && recommendation.is_none() {
         return Err(format!(
@@ -543,7 +554,9 @@ pub(crate) fn generate_draw_artifacts_with_caches(
         // 过扫描按速度自动、双向扫描偏移
         let scan = raster_scan.as_ref().expect("光栅模式已解析扫描设置");
         let number = |key: &str| crate::http::parse_optional_float(object.get(key), key);
-        let extras = super::image_upload::ImageModeExtras::parse(object, &number)?;
+        let machine_midtone_gamma = rec_origin.and_then(|o| o.midtone_gamma);
+        let extras =
+            super::image_upload::ImageModeExtras::parse(object, &number, machine_midtone_gamma)?;
         if extras.pass_through {
             return Err("画板转图片不支持直通（pass_through），请去掉".into());
         }
@@ -799,6 +812,9 @@ pub(crate) fn generate_draw_artifacts_with_caches(
     };
     if let Some(warning) = speed_warning {
         res_map.insert("warnings".into(), serde_json::json!([warning]));
+    }
+    if let Some(param_source) = active_materials.param_source_json(rec_origin) {
+        res_map.insert("param_source".into(), param_source);
     }
     res_map.insert("fingerprint".into(), serde_json::Value::String(fingerprint));
 

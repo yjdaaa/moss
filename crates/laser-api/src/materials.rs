@@ -48,7 +48,448 @@ fn material_file_stamp(path: &std::path::Path) -> Option<MaterialFileStamp> {
     }
 }
 
+/// 叠加查找的用途分类（r111）：图片位图优先用机器 `photo` 覆盖 `raster`，其余保持 `raster`/`outline`/`cut`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MaterialPurpose {
+    General,
+    Photo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MaterialOverrideKey {
+    material: String,
+    thickness_key: String,
+    slot: &'static str,
+}
+
+/// 单条机器实测材料参数的来源元信息（用于回填 `param_source` 与图片 `midtone_gamma`）。
+#[derive(Debug, Clone)]
+pub(crate) struct MachineMaterialOrigin {
+    pub machine_name: String,
+    pub source: String,
+    pub updated_at: u64,
+    pub midtone_gamma: Option<f64>,
+}
+
+/// 通用材料库叠加目标机器实测参数后的只读视图（叠加条目不写回通用库）。
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedMaterialLibrary {
+    pub library: std::sync::Arc<laser_contracts::MaterialLibrary>,
+    /// 本次请求命中的已登记机器（未确定连接目标或地址未登记时为 `None`）。
+    pub machine: Option<crate::machine_registry::MachineSummary>,
+    overrides: std::collections::HashMap<MaterialOverrideKey, MachineMaterialOrigin>,
+}
+
+/// 画板预览同时可能存在图片层（`photo` 优先）与矢量/切割层（通用模式），统一传双视图。
+#[derive(Clone, Copy)]
+pub(crate) struct DrawMaterialLibraries<'a> {
+    pub general: &'a ResolvedMaterialLibrary,
+    pub photo: &'a ResolvedMaterialLibrary,
+}
+
+fn thickness_keys_match(stored: &str, surface: bool, matched_mm: f64) -> bool {
+    if surface {
+        stored == laser_contracts::SURFACE_THICKNESS_KEY
+    } else {
+        stored != laser_contracts::SURFACE_THICKNESS_KEY
+            && stored
+                .trim()
+                .parse::<f64>()
+                .is_ok_and(|v| v.is_finite() && (v - matched_mm).abs() <= 1e-9)
+    }
+}
+
+impl ResolvedMaterialLibrary {
+    #[cfg(test)]
+    pub(crate) fn from_library(library: std::sync::Arc<laser_contracts::MaterialLibrary>) -> Self {
+        Self {
+            library,
+            machine: None,
+            overrides: std::collections::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn recommend(
+        &self,
+        material: &str,
+        thickness_mm: f64,
+        laser_mode: &str,
+        engraving_mode: Option<&str>,
+        power_scale: f64,
+    ) -> Option<(
+        laser_core::material::Recommendation,
+        Option<&MachineMaterialOrigin>,
+    )> {
+        let rec = laser_core::material::recommend_in_library(
+            &self.library,
+            material,
+            thickness_mm,
+            laser_mode,
+            engraving_mode,
+            power_scale,
+        )?;
+        let origin = self.origin_for(&rec);
+        Some((rec, origin))
+    }
+
+    pub(crate) fn origin_for(
+        &self,
+        rec: &laser_core::material::Recommendation,
+    ) -> Option<&MachineMaterialOrigin> {
+        if self.overrides.is_empty() {
+            return None;
+        }
+        let slot = if rec.laser_mode == "cut" {
+            "cut"
+        } else if rec.engraving_mode.as_deref() == Some("outline") {
+            "outline"
+        } else {
+            "raster"
+        };
+        self.overrides.iter().find_map(|(key, origin)| {
+            (key.material == rec.material
+                && key.slot == slot
+                && thickness_keys_match(&key.thickness_key, rec.surface, rec.matched_thickness_mm))
+            .then_some(origin)
+        })
+    }
+
+    /// 构造响应中的 `param_source` 字段：未命中已登记机器时返回 `None`（保持旧输出不变），
+    /// 已登记机器命中实测时返回 `kind="machine"`，未实测或已清除时返回 `kind="library"`。
+    pub(crate) fn param_source_json(
+        &self,
+        origin: Option<&MachineMaterialOrigin>,
+    ) -> Option<serde_json::Value> {
+        self.machine.as_ref()?;
+        Some(match origin {
+            Some(o) => serde_json::json!({
+                "kind": "machine",
+                "machine_name": o.machine_name,
+                "source": o.source,
+                "updated_at": o.updated_at,
+            }),
+            None => serde_json::json!({
+                "kind": "library",
+            }),
+        })
+    }
+}
+
+/// 在材料库里按名称或别名（不区分大小写）解析规范材料名；库里没有时返回去首尾空白的原名。
+pub(crate) fn canonical_material_name_in_library(
+    library: &laser_contracts::MaterialLibrary,
+    material: &str,
+) -> String {
+    let trimmed = material.trim();
+    library
+        .materials
+        .iter()
+        .find(|(name, entry)| {
+            name.eq_ignore_ascii_case(trimmed)
+                || entry
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(trimmed))
+        })
+        .map(|(name, _)| name.clone())
+        .unwrap_or_else(|| trimmed.to_owned())
+}
+
+fn find_matching_thickness_key(
+    thicknesses: &std::collections::BTreeMap<String, laser_contracts::ThicknessEntry>,
+    thickness_key: &str,
+) -> Option<String> {
+    if thicknesses.contains_key(thickness_key) {
+        return Some(thickness_key.to_owned());
+    }
+    if thickness_key == laser_contracts::SURFACE_THICKNESS_KEY {
+        return None;
+    }
+    let target = thickness_key.trim().parse::<f64>().ok()?;
+    thicknesses
+        .keys()
+        .find(|k| {
+            k.trim()
+                .parse::<f64>()
+                .is_ok_and(|ev| (ev - target).abs() <= 1e-9)
+        })
+        .cloned()
+}
+
+fn apply_machine_entry_to_library(
+    merged: &mut laser_contracts::MaterialLibrary,
+    overrides: &mut std::collections::HashMap<MaterialOverrideKey, MachineMaterialOrigin>,
+    machine_name: &str,
+    material_name: &str,
+    thickness_key: &str,
+    mode: crate::machine_registry::MachineMaterialMode,
+    entry: &crate::machine_registry::MachineMaterialEntry,
+) {
+    let canonical_mat = canonical_material_name_in_library(merged, material_name);
+    let mat_entry = merged.materials.entry(canonical_mat.clone()).or_default();
+    let actual_thick_key = find_matching_thickness_key(&mat_entry.thicknesses, thickness_key)
+        .unwrap_or_else(|| thickness_key.to_owned());
+    let thick_entry = mat_entry
+        .thicknesses
+        .entry(actual_thick_key.clone())
+        .or_default();
+    let slot = mode.library_slot();
+    let target_slot = match slot {
+        "cut" => &mut thick_entry.cut,
+        "outline" => {
+            &mut thick_entry
+                .engrave
+                .get_or_insert_with(Default::default)
+                .outline
+        }
+        _ => {
+            &mut thick_entry
+                .engrave
+                .get_or_insert_with(Default::default)
+                .raster
+        }
+    };
+    let next_cell = match target_slot.as_ref() {
+        Some(existing) => {
+            let mut updated = existing.clone();
+            updated.laser_max_power = entry.laser_max_power;
+            if updated.laser_min_power > updated.laser_max_power {
+                updated.laser_min_power = updated.laser_max_power;
+            }
+            updated.feed_rate = entry.feed_rate;
+            updated.passes = entry.passes;
+            if let Some(interval) = entry.line_interval_mm {
+                updated.pixel_size_mm = interval;
+            }
+            updated.power_scale = Some(1000);
+            updated
+        }
+        None => laser_contracts::ParamCell {
+            laser_min_power: 0,
+            laser_max_power: entry.laser_max_power,
+            feed_rate: entry.feed_rate,
+            travel_rate: 3000,
+            threshold: -1,
+            passes: entry.passes,
+            pixel_size_mm: entry.line_interval_mm.unwrap_or(0.1),
+            power_scale: Some(1000),
+            source: Some(entry.source.clone()),
+            notes: None,
+            updated_at: Some(entry.updated_at as f64),
+            extra: std::collections::BTreeMap::new(),
+        },
+    };
+    *target_slot = Some(next_cell);
+    overrides.insert(
+        MaterialOverrideKey {
+            material: canonical_mat,
+            thickness_key: actual_thick_key,
+            slot,
+        },
+        MachineMaterialOrigin {
+            machine_name: machine_name.to_owned(),
+            source: entry.source.clone(),
+            updated_at: entry.updated_at,
+            midtone_gamma: if mode == crate::machine_registry::MachineMaterialMode::Photo {
+                entry.midtone_gamma
+            } else {
+                None
+            },
+        },
+    );
+}
+
+fn overlay_machine_materials(
+    base: std::sync::Arc<laser_contracts::MaterialLibrary>,
+    machine: crate::machine_registry::MachineSummary,
+    entries: &[crate::machine_registry::ParsedMachineMaterial],
+    purpose: MaterialPurpose,
+) -> ResolvedMaterialLibrary {
+    let has_applicable = entries.iter().any(|item| {
+        purpose == MaterialPurpose::Photo
+            || item.mode != crate::machine_registry::MachineMaterialMode::Photo
+    });
+    if !has_applicable {
+        return ResolvedMaterialLibrary {
+            library: base,
+            machine: Some(machine),
+            overrides: std::collections::HashMap::new(),
+        };
+    }
+    let mut merged = (*base).clone();
+    let mut overrides = std::collections::HashMap::new();
+    // 第一遍先叠 raster / outline / cut，保证同材料厚度同时存在 raster 与 photo 时由第二遍 photo 覆盖
+    for item in entries {
+        if item.mode == crate::machine_registry::MachineMaterialMode::Photo {
+            continue;
+        }
+        apply_machine_entry_to_library(
+            &mut merged,
+            &mut overrides,
+            &machine.display_name,
+            &item.material,
+            &item.thickness_key,
+            item.mode,
+            &item.entry,
+        );
+    }
+    if purpose == MaterialPurpose::Photo {
+        for item in entries {
+            if item.mode != crate::machine_registry::MachineMaterialMode::Photo {
+                continue;
+            }
+            apply_machine_entry_to_library(
+                &mut merged,
+                &mut overrides,
+                &machine.display_name,
+                &item.material,
+                &item.thickness_key,
+                item.mode,
+                &item.entry,
+            );
+        }
+    }
+    ResolvedMaterialLibrary {
+        library: std::sync::Arc::new(merged),
+        machine: Some(machine),
+        overrides,
+    }
+}
+
+/// 供机器参数同步写通用库与 `select-cell(save_to="both")` 复用的单条材料写入规格。
+pub(crate) struct MaterialLibrarySingleSave<'a> {
+    pub material: &'a str,
+    pub thickness_key: &'a str,
+    pub mode: crate::machine_registry::MachineMaterialMode,
+    pub laser_max_power: i32,
+    pub feed_rate: i32,
+    pub passes: i32,
+    pub pixel_size_mm: Option<f64>,
+    pub source: &'a str,
+    pub notes: Option<&'a str>,
+    pub title: Option<&'a str>,
+}
+
+/// 按通用材料库 `manage(save)` 同样口径校验并就地更新一条材料参数（保留原有图层设置与未覆盖字段）。
+pub(crate) fn apply_single_save_to_library(
+    library: &mut laser_contracts::MaterialLibrary,
+    req: &MaterialLibrarySingleSave<'_>,
+) -> Result<String, String> {
+    let trimmed = req.material.trim();
+    if trimmed.is_empty() {
+        return Err("material 不能为空".into());
+    }
+    validate_material_safety(trimmed)?;
+    let is_cut = req.mode.is_cut();
+    if req.thickness_key == laser_contracts::SURFACE_THICKNESS_KEY && is_cut {
+        return Err("表面通用条目只能存雕刻参数，切割必须按真实厚度保存".into());
+    }
+    if req.thickness_key != laser_contracts::SURFACE_THICKNESS_KEY
+        && !req
+            .thickness_key
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && v > 0.0)
+    {
+        return Err("thickness_mm 必须是大于 0 的数字".into());
+    }
+    let canonical_mat = canonical_material_name_in_library(library, trimmed);
+    let mat_entry = library.materials.entry(canonical_mat.clone()).or_default();
+    let actual_thick_key = find_matching_thickness_key(&mat_entry.thicknesses, req.thickness_key)
+        .unwrap_or_else(|| req.thickness_key.to_owned());
+    let thick_entry = mat_entry.thicknesses.entry(actual_thick_key).or_default();
+    let slot = match req.mode.library_slot() {
+        "cut" => &mut thick_entry.cut,
+        "outline" => {
+            &mut thick_entry
+                .engrave
+                .get_or_insert_with(Default::default)
+                .outline
+        }
+        _ => {
+            &mut thick_entry
+                .engrave
+                .get_or_insert_with(Default::default)
+                .raster
+        }
+    };
+    let existing = slot.as_ref();
+    let mut cell = laser_contracts::ParamCell {
+        laser_min_power: existing
+            .map(|c| c.laser_min_power.min(req.laser_max_power))
+            .unwrap_or(0),
+        laser_max_power: req.laser_max_power,
+        feed_rate: req.feed_rate,
+        travel_rate: existing.map(|c| c.travel_rate).unwrap_or(3000),
+        threshold: existing.map(|c| c.threshold).unwrap_or(-1),
+        passes: req.passes,
+        pixel_size_mm: req
+            .pixel_size_mm
+            .or_else(|| existing.map(|c| c.pixel_size_mm))
+            .unwrap_or(0.1),
+        power_scale: Some(1000),
+        source: Some(req.source.to_owned()),
+        notes: req
+            .notes
+            .map(str::to_owned)
+            .or_else(|| existing.and_then(|c| c.notes.clone())),
+        updated_at: Some(unix_seconds() as f64),
+        extra: existing.map(|c| c.extra.clone()).unwrap_or_default(),
+    };
+    if let Some(title) = req.title {
+        cell.set_title(Some(title));
+    }
+    validate_entry_title(&mut cell, &canonical_mat, req.thickness_key)?;
+    validate_layer_options(&mut cell, is_cut, &canonical_mat, req.thickness_key)?;
+    cell.validate(1000, 100)
+        .map_err(|err| format!("材料参数超出允许范围: {err}"))?;
+    *slot = Some(cell);
+    Ok(canonical_mat)
+}
+
 impl ApiService {
+    /// 获取本次请求对应的有效材料库（r111）：先取通用库，再按请求目标机器叠加该机器名册里的 `materials`
+    /// （`purpose == Photo` 时 `photo` 覆盖 `raster`），叠加条目不写回通用库。
+    pub(crate) fn material_library_for_request(
+        &self,
+        object: &serde_json::Map<String, serde_json::Value>,
+        purpose: MaterialPurpose,
+    ) -> Result<ResolvedMaterialLibrary, String> {
+        let base = self.effective_material_library()?;
+        if self.runtime_path.is_none() {
+            return Ok(ResolvedMaterialLibrary {
+                library: base,
+                machine: None,
+                overrides: std::collections::HashMap::new(),
+            });
+        }
+        let target = object
+            .get("target")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.machine_target_for_preview(object));
+        let Some(target) = target else {
+            return Ok(ResolvedMaterialLibrary {
+                library: base,
+                machine: None,
+                overrides: std::collections::HashMap::new(),
+            });
+        };
+        let settings = self.read_runtime_settings_cached();
+        let Some((machine, entries)) =
+            crate::machine_registry::find_machine_materials_for_target(&settings, &target)
+        else {
+            return Ok(ResolvedMaterialLibrary {
+                library: base,
+                machine: None,
+                overrides: std::collections::HashMap::new(),
+            });
+        };
+        Ok(overlay_machine_materials(base, machine, &entries, purpose))
+    }
+
     pub(crate) fn effective_material_library(
         &self,
     ) -> Result<std::sync::Arc<laser_contracts::MaterialLibrary>, String> {
@@ -512,7 +953,7 @@ fn number_i32(
         .map_err(|error| error.to_string())
 }
 
-fn sync_library_to_db(
+pub(crate) fn sync_library_to_db(
     db: Option<&std::sync::Arc<std::sync::Mutex<laser_runtime::RuntimeDb>>>,
     library: &laser_contracts::MaterialLibrary,
 ) -> Result<(), String> {
@@ -533,7 +974,7 @@ fn sync_library_to_db(
         .map_err(|error| format!("{error:?}"))
 }
 
-fn replace_library_in_db(
+pub(crate) fn replace_library_in_db(
     db: Option<&std::sync::Arc<std::sync::Mutex<laser_runtime::RuntimeDb>>>,
     library: &laser_contracts::MaterialLibrary,
 ) -> Result<(), String> {
@@ -551,7 +992,7 @@ fn replace_library_in_db(
 }
 
 /// 先将新材料库写入同目录临时文件验证可写且不破坏正式镜像，随后提交 SQLite 单事务，最后原子改名替换正式镜像。
-fn persist_material_library(
+pub(crate) fn persist_material_library(
     settings: &laser_runtime::LaserSettings,
     db: Option<&std::sync::Arc<std::sync::Mutex<laser_runtime::RuntimeDb>>>,
     library: &laser_contracts::MaterialLibrary,

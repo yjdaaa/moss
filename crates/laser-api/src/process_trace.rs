@@ -738,6 +738,8 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
         "/api/device/link-check" => "测通信速度（不运动、不出光）".into(),
         "/api/machines" => match (method, action) {
             ("POST", "set_laser_class") => "设置机器激光器类型".into(),
+            ("POST", "set_material_params") => "保存机器材料参数".into(),
+            ("POST", "clear_material_params") => "清除机器材料参数".into(),
             ("POST", "") => "修改雕刻机名册".into(),
             ("POST", other) => format!("修改雕刻机名册：{other}"),
             _ => "查看雕刻机名册".into(),

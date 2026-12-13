@@ -302,6 +302,492 @@ pub(crate) enum SetLaserClassError {
     Storage(String),
 }
 
+/// 机器材料参数表的用途（r111）：与材料库模式一致，另加图片专用 `photo`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum MachineMaterialMode {
+    Raster,
+    Outline,
+    Cut,
+    Photo,
+}
+
+impl MachineMaterialMode {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "raster" => Some(Self::Raster),
+            "outline" => Some(Self::Outline),
+            "cut" => Some(Self::Cut),
+            "photo" => Some(Self::Photo),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Raster => "raster",
+            Self::Outline => "outline",
+            Self::Cut => "cut",
+            Self::Photo => "photo",
+        }
+    }
+
+    /// 映射到通用材料库槽位（`photo` 覆盖 `raster`）。
+    pub(crate) const fn library_slot(self) -> &'static str {
+        match self {
+            Self::Raster | Self::Photo => "raster",
+            Self::Outline => "outline",
+            Self::Cut => "cut",
+        }
+    }
+
+    pub(crate) const fn is_cut(self) -> bool {
+        matches!(self, Self::Cut)
+    }
+}
+
+/// 机器名册中单条材料实测参数值（功率按 0..=1000 标尺）。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MachineMaterialEntry {
+    pub laser_max_power: i32,
+    pub feed_rate: i32,
+    pub passes: i32,
+    pub line_interval_mm: Option<f64>,
+    pub midtone_gamma: Option<f64>,
+    pub source: String,
+    pub calibration_id: Option<String>,
+    pub updated_at: u64,
+}
+
+impl MachineMaterialEntry {
+    pub(crate) fn validate(&self, mode: MachineMaterialMode) -> Result<(), String> {
+        if !matches!(self.source.as_str(), "test_card" | "select_cell" | "manual") {
+            return Err("source 只能是 test_card、select_cell 或 manual".into());
+        }
+        if let Some(gamma) = self.midtone_gamma {
+            if mode != MachineMaterialMode::Photo {
+                return Err("midtone_gamma 仅适用于 photo 用途".into());
+            }
+            if !gamma.is_finite()
+                || !(laser_core::image_job::MIN_MIDTONE_GAMMA
+                    ..=laser_core::image_job::MAX_MIDTONE_GAMMA)
+                    .contains(&gamma)
+            {
+                return Err(format!(
+                    "midtone_gamma 必须在 {} ~ {} 之间",
+                    laser_core::image_job::MIN_MIDTONE_GAMMA,
+                    laser_core::image_job::MAX_MIDTONE_GAMMA
+                ));
+            }
+        }
+        let cell = laser_contracts::ParamCell {
+            laser_min_power: 0,
+            laser_max_power: self.laser_max_power,
+            feed_rate: self.feed_rate,
+            travel_rate: 3000,
+            threshold: -1,
+            passes: self.passes,
+            pixel_size_mm: self.line_interval_mm.unwrap_or(0.1),
+            power_scale: Some(1000),
+            source: Some(self.source.clone()),
+            notes: None,
+            updated_at: Some(self.updated_at as f64),
+            extra: std::collections::BTreeMap::new(),
+        };
+        cell.validate(1000, 100)
+            .map_err(|err| format!("材料参数超出允许范围: {err}"))
+    }
+
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "laser_max_power".into(),
+            serde_json::json!(self.laser_max_power),
+        );
+        obj.insert("feed_rate".into(), serde_json::json!(self.feed_rate));
+        obj.insert("passes".into(), serde_json::json!(self.passes));
+        if let Some(interval) = self.line_interval_mm {
+            obj.insert("line_interval_mm".into(), serde_json::json!(interval));
+        }
+        if let Some(gamma) = self.midtone_gamma {
+            obj.insert("midtone_gamma".into(), serde_json::json!(gamma));
+        }
+        obj.insert("source".into(), serde_json::json!(self.source));
+        if let Some(cal_id) = &self.calibration_id {
+            obj.insert("calibration_id".into(), serde_json::json!(cal_id));
+        }
+        obj.insert("updated_at".into(), serde_json::json!(self.updated_at));
+        serde_json::Value::Object(obj)
+    }
+
+    fn from_json(mode: MachineMaterialMode, value: &serde_json::Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let laser_max_power = parse_strict_i32(obj.get("laser_max_power")?).ok()?;
+        let feed_rate = parse_strict_i32(obj.get("feed_rate")?).ok()?;
+        let passes = parse_strict_i32(obj.get("passes")?).ok()?;
+        let line_interval_mm = match obj.get("line_interval_mm") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(v.as_f64().filter(|n| n.is_finite() && *n > 0.0)?),
+        };
+        let midtone_gamma = match obj.get("midtone_gamma") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(v.as_f64().filter(|n| n.is_finite())?),
+        };
+        let source = obj
+            .get("source")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("manual")
+            .to_owned();
+        let calibration_id = obj
+            .get("calibration_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let updated_at = obj
+            .get("updated_at")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let entry = Self {
+            laser_max_power,
+            feed_rate,
+            passes,
+            line_interval_mm,
+            midtone_gamma,
+            source,
+            calibration_id,
+            updated_at,
+        };
+        entry.validate(mode).ok()?;
+        Some(entry)
+    }
+}
+
+/// 从名册中解析出的机器材料条目（供叠加查找使用）。
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedMachineMaterial {
+    pub material: String,
+    pub thickness_key: String,
+    pub mode: MachineMaterialMode,
+    pub entry: MachineMaterialEntry,
+}
+
+/// 写入或清除机器材料参数时的错误分类。
+#[derive(Debug)]
+pub(crate) enum MachineMaterialError {
+    Invalid {
+        message: String,
+        code: Option<&'static str>,
+    },
+    NotRegistered,
+    Storage(String),
+}
+
+/// 写入机器材料参数时可选的“同时更新通用库”规格。
+pub(crate) struct MachineLibrarySync<'a> {
+    pub source: &'a str,
+    pub notes: Option<&'a str>,
+    pub title: Option<&'a str>,
+}
+
+/// 写入单条机器材料参数的入参。
+pub(crate) struct SetMachineMaterialInput<'a> {
+    pub target: &'a str,
+    pub material: &'a str,
+    pub thickness_key: &'a str,
+    pub mode: MachineMaterialMode,
+    pub entry: MachineMaterialEntry,
+    pub library_sync: Option<MachineLibrarySync<'a>>,
+}
+
+/// 写入机器材料参数成功后的结构化结果。
+pub(crate) struct SetMachineMaterialOutcome {
+    pub summary: MachineSummary,
+    pub key: String,
+    pub entry: MachineMaterialEntry,
+    pub machine_materials: serde_json::Value,
+    pub machines: serde_json::Value,
+    pub updated_library: Option<laser_contracts::MaterialLibrary>,
+}
+
+pub(crate) fn parse_strict_i32(value: &serde_json::Value) -> Result<i32, String> {
+    if let Some(n) = value.as_i64() {
+        return i32::try_from(n).map_err(|_| "整数超出范围".to_owned());
+    }
+    if let Some(f) = value.as_f64()
+        && f.is_finite()
+        && f.fract() == 0.0
+        && f >= f64::from(i32::MIN)
+        && f <= f64::from(i32::MAX)
+    {
+        return Ok(f as i32);
+    }
+    Err("必须是整数".to_owned())
+}
+
+pub(crate) fn parse_strict_f64(value: &serde_json::Value) -> Result<f64, String> {
+    match value {
+        serde_json::Value::Number(num) => num
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| "必须是有限数字".to_owned()),
+        _ => Err("必须是有限数字".to_owned()),
+    }
+}
+
+/// 规范化机器材料键的厚度段（与材料库一致：`"surface"` 或正有限数字的 `f64::to_string()`）。
+pub(crate) fn normalize_thickness_key_for_machine(
+    thickness_value: Option<&serde_json::Value>,
+    surface: bool,
+    mode: MachineMaterialMode,
+) -> Result<String, String> {
+    let is_surface = surface
+        || thickness_value
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| s.trim() == laser_contracts::SURFACE_THICKNESS_KEY);
+    if is_surface {
+        if mode.is_cut() {
+            return Err("表面通用条目只能存雕刻参数，切割必须按真实厚度保存".into());
+        }
+        return Ok(laser_contracts::SURFACE_THICKNESS_KEY.to_owned());
+    }
+    let parsed = match thickness_value {
+        Some(serde_json::Value::Number(n)) => n.as_f64(),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    match parsed.filter(|v| v.is_finite() && *v > 0.0) {
+        Some(v) => Ok(v.to_string()),
+        None => Err("thickness_mm 必须是大于 0 的数字".into()),
+    }
+}
+
+pub(crate) fn machine_material_key(
+    material: &str,
+    thickness_key: &str,
+    mode: MachineMaterialMode,
+) -> String {
+    format!("{material}|{thickness_key}|{}", mode.as_str())
+}
+
+pub(crate) fn parse_machine_material_key(
+    key: &str,
+) -> Option<(String, String, MachineMaterialMode)> {
+    let (head, mode_raw) = key.rsplit_once('|')?;
+    let (mat_raw, thick_raw) = head.rsplit_once('|')?;
+    let material = mat_raw.trim();
+    if material.is_empty() || material.contains('|') {
+        return None;
+    }
+    let mode = MachineMaterialMode::parse(mode_raw)?;
+    let thick = thick_raw.trim();
+    if thick == laser_contracts::SURFACE_THICKNESS_KEY {
+        if mode.is_cut() {
+            return None;
+        }
+        return Some((material.to_owned(), thick.to_owned(), mode));
+    }
+    let value = thick
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)?;
+    Some((material.to_owned(), value.to_string(), mode))
+}
+
+fn thickness_str_equivalent(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if a == laser_contracts::SURFACE_THICKNESS_KEY || b == laser_contracts::SURFACE_THICKNESS_KEY {
+        return false;
+    }
+    match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+        (Ok(va), Ok(vb)) if va.is_finite() && vb.is_finite() => (va - vb).abs() <= 1e-9,
+        _ => false,
+    }
+}
+
+fn remove_equivalent_material_keys(
+    materials: &mut serde_json::Map<String, serde_json::Value>,
+    material_names: &[&str],
+    thickness_key: &str,
+    mode: MachineMaterialMode,
+) -> bool {
+    let matched: Vec<String> = materials
+        .keys()
+        .filter(|k| {
+            let Some((stored_mat, stored_thick, stored_mode)) = parse_machine_material_key(k)
+            else {
+                return false;
+            };
+            stored_mode == mode
+                && thickness_str_equivalent(&stored_thick, thickness_key)
+                && material_names
+                    .iter()
+                    .any(|cand| stored_mat.eq_ignore_ascii_case(cand))
+        })
+        .cloned()
+        .collect();
+    let removed = !matched.is_empty();
+    for k in matched {
+        materials.remove(&k);
+    }
+    removed
+}
+
+/// 按地址查询已登记机器摘要及其全部合法 `materials` 条目（供叠加查找使用）。
+pub(crate) fn find_machine_materials_for_target(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    target_describe: &str,
+) -> Option<(MachineSummary, Vec<ParsedMachineMaterial>)> {
+    let machines = settings.get(SETTINGS_KEY)?.get("machines")?.as_object()?;
+    let (id, kind) = find_id_and_kind_by_address(machines, target_describe)?;
+    let entry = machines.get(&id)?;
+    let display_name = entry
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(target_describe)
+        .to_owned();
+    let parsed = entry
+        .get("materials")
+        .and_then(|v| v.as_object())
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| {
+                    let (material, thickness_key, mode) = parse_machine_material_key(k)?;
+                    let entry = MachineMaterialEntry::from_json(mode, v)?;
+                    Some(ParsedMachineMaterial {
+                        material,
+                        thickness_key,
+                        mode,
+                        entry,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((
+        MachineSummary {
+            id,
+            display_name,
+            kind,
+        },
+        parsed,
+    ))
+}
+
+/// 就地给已登记机器写入一条材料实测参数；地址未登记返回 `None`。
+pub(crate) fn set_machine_material_in_settings(
+    settings: &mut serde_json::Map<String, serde_json::Value>,
+    target_describe: &str,
+    canonical_material: &str,
+    raw_material: &str,
+    thickness_key: &str,
+    mode: MachineMaterialMode,
+    entry: &MachineMaterialEntry,
+    now: u64,
+) -> Option<(MachineSummary, String, serde_json::Value)> {
+    let machines = settings
+        .get_mut(SETTINGS_KEY)?
+        .get_mut("machines")?
+        .as_object_mut()?;
+    let (id, kind) = find_id_and_kind_by_address(machines, target_describe)?;
+    let machine_obj = machines.get_mut(&id)?.as_object_mut()?;
+    let mut materials = machine_obj
+        .get("materials")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let candidates = [canonical_material, raw_material];
+    remove_equivalent_material_keys(&mut materials, &candidates, thickness_key, mode);
+    let key = machine_material_key(canonical_material, thickness_key, mode);
+    materials.insert(key.clone(), entry.to_json());
+    let materials_val = serde_json::Value::Object(materials);
+    machine_obj.insert("materials".into(), materials_val.clone());
+    let prev_updated = machine_obj
+        .get("updated_at")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if now > prev_updated {
+        machine_obj.insert("updated_at".into(), serde_json::json!(now));
+    }
+    let display_name = machine_obj
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(target_describe)
+        .to_owned();
+    Some((
+        MachineSummary {
+            id,
+            display_name,
+            kind,
+        },
+        key,
+        materials_val,
+    ))
+}
+
+/// 就地清除已登记机器的一条材料实测参数；地址未登记返回 `None`。
+pub(crate) fn clear_machine_material_in_settings(
+    settings: &mut serde_json::Map<String, serde_json::Value>,
+    target_describe: &str,
+    canonical_material: &str,
+    raw_material: &str,
+    thickness_key: &str,
+    mode: MachineMaterialMode,
+    now: u64,
+) -> Option<(MachineSummary, String, bool, serde_json::Value)> {
+    let machines = settings
+        .get_mut(SETTINGS_KEY)?
+        .get_mut("machines")?
+        .as_object_mut()?;
+    let (id, kind) = find_id_and_kind_by_address(machines, target_describe)?;
+    let machine_obj = machines.get_mut(&id)?.as_object_mut()?;
+    let mut materials = machine_obj
+        .get("materials")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let candidates = [canonical_material, raw_material];
+    let removed = remove_equivalent_material_keys(&mut materials, &candidates, thickness_key, mode);
+    let key = machine_material_key(canonical_material, thickness_key, mode);
+    let materials_val = serde_json::Value::Object(materials.clone());
+    if materials.is_empty() {
+        machine_obj.remove("materials");
+    } else {
+        machine_obj.insert("materials".into(), materials_val.clone());
+    }
+    if removed {
+        let prev_updated = machine_obj
+            .get("updated_at")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if now > prev_updated {
+            machine_obj.insert("updated_at".into(), serde_json::json!(now));
+        }
+    }
+    let display_name = machine_obj
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(target_describe)
+        .to_owned();
+    Some((
+        MachineSummary {
+            id,
+            display_name,
+            kind,
+        },
+        key,
+        removed,
+        materials_val,
+    ))
+}
+
 /// 按地址查询已登记机器保存的激光器类型（未登记或未设置时返回 `None`）。
 pub(crate) fn find_machine_laser_class(
     settings: &serde_json::Map<String, serde_json::Value>,
@@ -546,6 +1032,14 @@ pub(crate) fn list_machines_json(
                         );
                     }
                     obj.insert(
+                        "materials".into(),
+                        entry
+                            .get("materials")
+                            .and_then(|v| v.as_object())
+                            .map(|m| serde_json::Value::Object(m.clone()))
+                            .unwrap_or_else(|| serde_json::json!({})),
+                    );
+                    obj.insert(
                         "created_at".into(),
                         entry
                             .get("created_at")
@@ -686,6 +1180,212 @@ impl ApiService {
     pub(crate) fn machines_status(&self) -> serde_json::Value {
         let settings = read_runtime_settings(self.runtime_path.as_deref());
         list_machines_json(&settings)
+    }
+
+    /// 写入已登记机器的单条材料实测参数；当 `library_sync` 为 `Some` 时同步写入通用材料库，
+    /// 任一步骤失败整体报错且不留半截（锁序固定：`material_write_lock` → `settings_store::lock`）。
+    pub(crate) fn set_machine_material_params(
+        &self,
+        input: SetMachineMaterialInput<'_>,
+    ) -> Result<SetMachineMaterialOutcome, MachineMaterialError> {
+        let target = input.target.trim();
+        if target.is_empty() {
+            return Err(MachineMaterialError::Invalid {
+                message: "target 不能为空".into(),
+                code: None,
+            });
+        }
+        let raw_material = input.material.trim();
+        if raw_material.is_empty() {
+            return Err(MachineMaterialError::Invalid {
+                message: "material 不能为空".into(),
+                code: None,
+            });
+        }
+        if raw_material.contains('|') {
+            return Err(MachineMaterialError::Invalid {
+                message: "material 名称不能包含 |".into(),
+                code: None,
+            });
+        }
+        if let Err(err) = validate_material_safety(raw_material) {
+            return Err(MachineMaterialError::Invalid {
+                message: err,
+                code: Some("material_safety_blocked"),
+            });
+        }
+        if let Err(err) = input.entry.validate(input.mode) {
+            return Err(MachineMaterialError::Invalid {
+                message: err,
+                code: None,
+            });
+        }
+
+        let _mat_guard = input.library_sync.as_ref().map(|_| {
+            self.material_write_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        });
+
+        let Some(runtime_path) = self.runtime_path.as_deref() else {
+            return Err(MachineMaterialError::NotRegistered);
+        };
+        let settings_file = laser_runtime::settings_store::settings_path(runtime_path);
+        let lock = laser_runtime::settings_store::lock(&settings_file);
+        let mut root = lock.read_checked().map_err(MachineMaterialError::Storage)?;
+        if find_machine_for_target(&root, target).is_none() {
+            return Err(MachineMaterialError::NotRegistered);
+        }
+
+        // 先按通用库解析规范材料名（如别名 "basswood" → "椴木"）；若需同步写通用库，则在此完成写入，
+        // 写通用库失败时绝不触碰 settings.json，杜绝留半截。
+        let (canonical_material, previous_library, updated_library) =
+            if let Some(sync_spec) = input.library_sync {
+                let prev = load_effective_material_library(
+                    &self.settings,
+                    self.runtime_db.as_ref(),
+                    &self.materials,
+                )
+                .map_err(MachineMaterialError::Storage)?;
+                let mut next = prev.clone();
+                let canonical = apply_single_save_to_library(
+                    &mut next,
+                    &MaterialLibrarySingleSave {
+                        material: raw_material,
+                        thickness_key: input.thickness_key,
+                        mode: input.mode,
+                        laser_max_power: input.entry.laser_max_power,
+                        feed_rate: input.entry.feed_rate,
+                        passes: input.entry.passes,
+                        pixel_size_mm: input.entry.line_interval_mm,
+                        source: sync_spec.source,
+                        notes: sync_spec.notes,
+                        title: sync_spec.title,
+                    },
+                )
+                .map_err(|message| MachineMaterialError::Invalid {
+                    message,
+                    code: None,
+                })?;
+                persist_material_library(&self.settings, self.runtime_db.as_ref(), &next, || {
+                    sync_library_to_db(self.runtime_db.as_ref(), &next)
+                })
+                .map_err(MachineMaterialError::Storage)?;
+                (canonical, Some(prev), Some(next))
+            } else {
+                let canonical = self
+                    .effective_material_library()
+                    .ok()
+                    .map(|lib| canonical_material_name_in_library(&lib, raw_material))
+                    .unwrap_or_else(|| raw_material.to_owned());
+                (canonical, None, None)
+            };
+
+        let now = unix_seconds();
+        let mut entry = input.entry;
+        entry.updated_at = now;
+        let Some((summary, key, machine_materials)) = set_machine_material_in_settings(
+            &mut root,
+            target,
+            &canonical_material,
+            raw_material,
+            input.thickness_key,
+            input.mode,
+            &entry,
+            now,
+        ) else {
+            return Err(MachineMaterialError::NotRegistered);
+        };
+        if let Err(err) = lock.write(&root) {
+            if let Some(prev) = previous_library {
+                let _ = persist_material_library(
+                    &self.settings,
+                    self.runtime_db.as_ref(),
+                    &prev,
+                    || replace_library_in_db(self.runtime_db.as_ref(), &prev),
+                );
+            }
+            return Err(MachineMaterialError::Storage(err));
+        }
+        self.invalidate_runtime_settings_cache();
+        let list = list_machines_json(&root);
+        Ok(SetMachineMaterialOutcome {
+            summary,
+            key,
+            entry,
+            machine_materials,
+            machines: list["machines"].clone(),
+            updated_library,
+        })
+    }
+
+    /// 清除已登记机器的单条材料实测参数，回到通用推荐。
+    pub(crate) fn clear_machine_material_params(
+        &self,
+        target: &str,
+        material: &str,
+        thickness_key: &str,
+        mode: MachineMaterialMode,
+    ) -> Result<serde_json::Value, MachineMaterialError> {
+        let target = target.trim();
+        if target.is_empty() {
+            return Err(MachineMaterialError::Invalid {
+                message: "target 不能为空".into(),
+                code: None,
+            });
+        }
+        let raw_material = material.trim();
+        if raw_material.is_empty() {
+            return Err(MachineMaterialError::Invalid {
+                message: "material 不能为空".into(),
+                code: None,
+            });
+        }
+        if raw_material.contains('|') {
+            return Err(MachineMaterialError::Invalid {
+                message: "material 名称不能包含 |".into(),
+                code: None,
+            });
+        }
+        let Some(runtime_path) = self.runtime_path.as_deref() else {
+            return Err(MachineMaterialError::NotRegistered);
+        };
+        let settings_file = laser_runtime::settings_store::settings_path(runtime_path);
+        let lock = laser_runtime::settings_store::lock(&settings_file);
+        let mut root = lock.read_checked().map_err(MachineMaterialError::Storage)?;
+        let canonical = self
+            .effective_material_library()
+            .ok()
+            .map(|lib| canonical_material_name_in_library(&lib, raw_material))
+            .unwrap_or_else(|| raw_material.to_owned());
+        let now = unix_seconds();
+        let Some((summary, key, removed, machine_materials)) = clear_machine_material_in_settings(
+            &mut root,
+            target,
+            &canonical,
+            raw_material,
+            thickness_key,
+            mode,
+            now,
+        ) else {
+            return Err(MachineMaterialError::NotRegistered);
+        };
+        if removed {
+            lock.write(&root).map_err(MachineMaterialError::Storage)?;
+            self.invalidate_runtime_settings_cache();
+        }
+        let list = list_machines_json(&root);
+        Ok(serde_json::json!({
+            "machine": {
+                "id": summary.id,
+                "display_name": summary.display_name,
+                "kind": summary.kind,
+                "materials": machine_materials,
+            },
+            "key": key,
+            "removed": removed,
+            "machines": list["machines"],
+        }))
     }
 }
 

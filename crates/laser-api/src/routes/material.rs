@@ -40,7 +40,52 @@ impl ApiService {
         let power_scale = query_param(query, "power_scale")
             .and_then(|value| value.parse::<f64>().ok())
             .unwrap_or(1000.0);
-        let effective_library = match self.effective_material_library() {
+        let raw_purpose = query_param(query, "purpose")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty());
+        let is_photo_engraving = engraving_mode
+            .as_deref()
+            .is_some_and(|m| m.trim().eq_ignore_ascii_case("photo"));
+        let purpose = match raw_purpose.as_deref() {
+            None | Some("general") => {
+                if is_photo_engraving && laser_mode.trim().eq_ignore_ascii_case("engrave") {
+                    MaterialPurpose::Photo
+                } else {
+                    MaterialPurpose::General
+                }
+            }
+            Some("photo") => MaterialPurpose::Photo,
+            Some(_) => {
+                return http_json(400, failure("purpose 只能是 general 或 photo", None));
+            }
+        };
+        let lookup_engraving_mode = if is_photo_engraving {
+            Some("raster".to_owned())
+        } else {
+            engraving_mode
+        };
+        let mut req_map = serde_json::Map::new();
+        for key in [
+            "target",
+            "connection_mode",
+            "preferred_mode",
+            "port",
+            "serial_port",
+            "baudrate",
+            "baud",
+            "network_host",
+            "host",
+            "network_telnet_port",
+            "telnet_port",
+        ] {
+            if let Some(val) = query_param(query, key)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+            {
+                req_map.insert(key.into(), serde_json::Value::String(val));
+            }
+        }
+        let resolved = match self.material_library_for_request(&req_map, purpose) {
             Ok(lib) => lib,
             Err(error) => {
                 return http_json(
@@ -52,15 +97,13 @@ impl ApiService {
                 );
             }
         };
-        let recommendation = laser_core::material::recommend_in_library(
-            &effective_library,
+        let Some((recommendation, origin)) = resolved.recommend(
             &material,
             thickness_mm,
             &laser_mode,
-            engraving_mode.as_deref(),
+            lookup_engraving_mode.as_deref(),
             power_scale,
-        );
-        let Some(recommendation) = recommendation else {
+        ) else {
             return http_json(400, failure("读取材料推荐失败", None));
         };
         let match_name = if recommendation.surface {
@@ -97,6 +140,14 @@ impl ApiService {
         }
         if let Some(mode) = recommendation.engraving_mode {
             result["engraving_mode"] = serde_json::Value::String(mode);
+        }
+        if let Some(param_source) = resolved.param_source_json(origin) {
+            result["param_source"] = param_source;
+        }
+        if purpose == MaterialPurpose::Photo
+            && let Some(gamma) = origin.and_then(|o| o.midtone_gamma)
+        {
+            result["midtone_gamma"] = serde_json::json!(gamma);
         }
         http_json(200, success(result))
     }

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 每台机器一张材料参数表：生成刀路按本次手填、这台机器实测、通用材料库的顺序取值并标明来源（2026-12-13）
+
+- **现象**：材料参数只有一份全局材料库，同一种材料在不同雕刻机上需要的功率、速度不同，但无法按机器分别保存，生成刀路时也看不出参数从哪来。
+- **根因与修复**：机器名册加 `materials`（材料 | 厚度 | 用途，用途含 `photo` 与其中间调）；新增 `material_library_for_request` 把这台机器的实测值叠加到通用库副本上，文字、图片、画板、反馈调参、两点对位与材料实验室取推荐值都改用它，返回 `param_source` / `midtone_gamma_source`；`POST /api/machines` 加设置 / 清除实测值（可同时更新通用库，失败整体回滚），`select-cell` 加 `save_to`（缺省仍写通用库）。材料库管理与导出仍只看通用库（融合技术书 r111）。
+- **验证**：新增 7 个接口测试（取值顺序与清除、手填优先、照片优先与回退、中间调来源与缓存失效、画板多图层、机器独有材料不进通用库、写入校验与原子性、三种 `save_to`、换 IP 仍取同一份）；没有机器实测时原有黄金样本输出不变；`node scripts/verify.mjs --finish` 全部通过（2089 项 Rust 测试、浏览器测试、回环 E2E 与本机快更）。实现由 agy（Gemini 4 Neon XHigh）完成、Claude 审查。未实机验证。
+- **关联**：`crates/laser-api/src/{materials,machine_registry,feedback,registration}.rs`、`crates/laser-api/src/generation/{text,image_upload,draw,draw_layers}.rs`、`crates/laser-api/src/routes/{material,system,workflow}.rs`、`crates/laser-api/src/material_lab/{preview,dispatch}.rs`、`docs/developer/api-contracts.md`。
+
 ### 材料实验室可选综合测试卡，AI 中心可设每台机器的激光器类型并一键跳去烧卡（2026-12-13）
 
 - **现象**：综合测试卡只有后端接口，界面上选不到；激光器类型每次要自己记，换了机器不会自动带上。
