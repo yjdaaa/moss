@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### AI 中心新增拍照读卡：手机或电脑上传测试卡照片，看推荐格与深浅表，可人工改选，确认后存到这台机器（2026-12-13）
+
+- **现象**：读卡算法只有接口，用户没有地方上传照片、看结果和确认保存；电脑上烧的卡在手机上也选不到。
+- **根因与修复**：AI 中心「AI 调机」加「拍照读卡」卡片：按新的只读接口 `GET /api/material-lab/calibrations?test_type=card` 列出最近测试卡（手机与电脑同一份），上传后显示摆正图与推荐格描框、雕刻 / 照片推荐、警告和 5×5 深浅表，可点格改选；保存按雕刻（`select-cell`）→ 照片（`set_material_params`，只存这台机器）顺序，部分失败分别说明。“同时更新通用推荐”只作用于雕刻参数，照片参数不写通用库；读卡返回补 `met_target`（融合技术书 r108 第 3 步、r111）。
+- **验证**：新增 `cardRead.test.mjs` 与列表接口、`met_target` 接口测试；浏览器截图用按真实卡片 G-code 渲染的照片读数确认描框落在正确格子、保存请求体正确；`node scripts/verify.mjs --finish` 全部通过（2106 项 Rust 测试、690 项前端单测、浏览器测试、回环 E2E 与本机快更）。未用真实照片实测。实现由 agy（Gemini 4 Neon XHigh）完成、Claude 审查。
+- **关联**：`frontend/src/{cardRead.js,components/ai/CardReadCard.jsx,pages/AiCenterPage.jsx}`、`crates/laser-api/src/material_lab/{mod,card_read}.rs`、`crates/laser-api/src/routes/material.rs`、`docs/developer/{api-contracts,frontend-behavior}.md`。
+
 ### 综合测试卡拍照读卡：认定位块摆正照片、量每格与灰阶条深浅，给出雕刻、照片推荐格与中间调（2026-12-13）
 
 - **现象**：烧完综合测试卡后只能肉眼挑格子，中间调也无从标定。

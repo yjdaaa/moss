@@ -13,6 +13,9 @@ impl ApiService {
             ("GET", "/api/ui/material-recommendation") => {
                 Some(self.handle_material_recommendation(path))
             }
+            ("GET", "/api/material-lab/calibrations") => {
+                Some(self.handle_material_lab_calibrations(path))
+            }
             ("POST", "/api/material-lab/preview") => Some(self.handle_material_lab_preview(body)),
             ("POST", "/api/material-lab/read-card") => {
                 Some(self.handle_material_lab_read_card(body))
@@ -153,6 +156,56 @@ impl ApiService {
             result["midtone_gamma"] = serde_json::json!(gamma);
         }
         http_json(200, success(result))
+    }
+
+    fn handle_material_lab_calibrations(&self, path: &str) -> Vec<u8> {
+        let query = path.split_once('?').map(|(_, value)| value).unwrap_or("");
+        let test_type = match query_param(query, "test_type")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
+        {
+            None => None,
+            Some(t)
+                if matches!(
+                    t.as_str(),
+                    "matrix" | "interval" | "card" | "scan_offset" | "overscan" | "kerf"
+                ) =>
+            {
+                Some(t)
+            }
+            Some(_) => {
+                return http_json(
+                    400,
+                    failure(
+                        "test_type 只能是 matrix、interval、card、scan_offset、overscan 或 kerf",
+                        Some(serde_json::json!({"error_code": "invalid_test_type"})),
+                    ),
+                );
+            }
+        };
+        let limit = match query_param(query, "limit")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => 10usize,
+            Some(raw) => match raw.parse::<usize>() {
+                Ok(n) if (1..=50).contains(&n) => n,
+                _ => {
+                    return http_json(
+                        400,
+                        failure(
+                            "limit 必须是 1 到 50 之间的整数",
+                            Some(serde_json::json!({"error_code": "invalid_limit"})),
+                        ),
+                    );
+                }
+            },
+        };
+        let calibrations = self.list_recent_calibrations(test_type.as_deref(), limit);
+        http_json(
+            200,
+            success(serde_json::json!({ "calibrations": calibrations })),
+        )
     }
 
     fn handle_material_lab_preview(&self, body: &[u8]) -> Vec<u8> {

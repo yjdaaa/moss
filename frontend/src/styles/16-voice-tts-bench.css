@@ -936,3 +936,404 @@
 .ai-bench-moved-bar > .voice-inline-btn {
   margin-left: 0;
 }
+
+/* AI 调机 · 拍照读卡（r108 第 3 步 / r111） */
+.ai-card-read {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ai-card-read-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--ob-line-2);
+  background: var(--ob-well);
+  font-size: 12.5px;
+  color: var(--ob-ink-2);
+}
+.ai-card-read-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ai-card-read-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 10px;
+}
+.ai-card-read-select-field {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.ai-card-read-select {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 24px 6px 8px;
+  font-size: 12px;
+}
+.ai-card-read-upload-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.ai-card-read-upload-btn.is-disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.ai-card-read-error {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ai-card-read-advice {
+  color: var(--ob-ink-2);
+}
+.ai-card-read-result {
+  display: grid;
+  grid-template-columns: minmax(220px, 320px) minmax(0, 1fr);
+  gap: 14px 16px;
+  align-items: start;
+  padding-top: 6px;
+  border-top: 1px solid var(--ob-line);
+}
+@media (max-width: 820px) {
+  .ai-card-read-result {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.ai-card-read-visual {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.ai-card-read-stage {
+  position: relative;
+  display: inline-block;
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--ob-line-2);
+  background: var(--ob-well);
+}
+.ai-card-read-img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.ai-card-read-img-empty {
+  padding: 48px 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ob-ink-3);
+}
+.ai-card-read-overlays {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.ai-card-read-box {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 3px;
+}
+.ai-card-read-box--raster {
+  border: 2px solid #38bdf8;
+  box-shadow: 0 0 0 1px rgba(9, 9, 11, 0.72);
+}
+.ai-card-read-box--photo {
+  border: 2px solid var(--ob-amber);
+  box-shadow: 0 0 0 1px rgba(9, 9, 11, 0.72);
+}
+.ai-card-read-box--both {
+  border: 2px solid #38bdf8;
+  outline: 2px solid var(--ob-amber);
+  outline-offset: 1px;
+}
+.ai-card-read-box-tag {
+  position: absolute;
+  top: -15px;
+  left: -1px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: #09090b;
+  background: #38bdf8;
+}
+.ai-card-read-box--photo .ai-card-read-box-tag {
+  background: var(--ob-amber);
+}
+.ai-card-read-box--both .ai-card-read-box-tag {
+  background: linear-gradient(90deg, #38bdf8 0%, var(--ob-amber) 100%);
+}
+.ai-card-read-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 11.5px;
+  color: var(--ob-ink-2);
+}
+.ai-card-read-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ai-card-read-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.ai-card-read-swatch.is-raster {
+  background: #38bdf8;
+}
+.ai-card-read-swatch.is-photo {
+  background: var(--ob-amber);
+}
+.ai-card-read-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.ai-card-read-recs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-card-read-rec {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-line);
+  background: var(--ob-well);
+}
+.ai-card-read-rec--raster {
+  border-left: 3px solid #38bdf8;
+}
+.ai-card-read-rec--photo {
+  border-left: 3px solid var(--ob-amber);
+}
+.ai-card-read-rec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ai-card-read-rec-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.ai-card-read-rec-line {
+  font-size: 12.5px;
+  color: var(--ob-ink);
+  word-break: break-word;
+}
+.ai-card-read-unmet {
+  font-size: 12px;
+  color: var(--ob-amber);
+  line-height: 1.45;
+}
+.ai-card-read-mini-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+  min-height: 24px;
+}
+.ai-card-read-quality {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 12px;
+  color: var(--ob-ink-2);
+}
+.ai-card-read-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-amber-bd);
+  background: var(--ob-amber-bg);
+  color: var(--ob-amber);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ai-card-read-warnings-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+.ai-card-read-warnings ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.ai-card-read-grid-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ai-card-read-grid-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.ai-card-read-pick-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ai-card-read-table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.ai-card-read-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 4px;
+  font-size: 11.5px;
+}
+.ai-card-read-table th {
+  padding: 3px 4px;
+  font-weight: 500;
+  color: var(--ob-ink-3);
+  text-align: center;
+  white-space: nowrap;
+}
+.ai-card-read-table tbody th {
+  text-align: right;
+  padding-right: 6px;
+}
+.ai-card-read-table td {
+  padding: 0;
+}
+.ai-card-read-cell {
+  position: relative;
+  width: 100%;
+  min-width: 48px;
+  padding: 6px 4px;
+  border-radius: 6px;
+  border: 1px solid var(--ob-line);
+  background: var(--ob-raise);
+  color: var(--ob-ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.ai-card-read-cell:hover {
+  border-color: var(--ob-line-3);
+  background: var(--ob-raise-2);
+}
+.ai-card-read-cell.is-raster {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+}
+.ai-card-read-cell.is-photo {
+  border-color: var(--ob-amber);
+  background: var(--ob-amber-bg);
+}
+.ai-card-read-cell.is-both {
+  border-color: #38bdf8;
+  box-shadow: inset 0 0 0 1px var(--ob-amber);
+  background: rgba(56, 189, 248, 0.14);
+}
+.ai-card-read-cell.is-uneven::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ob-red-2);
+}
+.ai-card-read-cell-val {
+  font-size: 11.5px;
+  line-height: 1.2;
+}
+.ai-card-read-cell-badge {
+  font-size: 9.5px;
+  line-height: 1.1;
+  font-weight: 600;
+  color: var(--ob-ink-2);
+}
+.ai-card-read-cell.is-raster .ai-card-read-cell-badge {
+  color: #7dd3fc;
+}
+.ai-card-read-cell.is-photo .ai-card-read-cell-badge {
+  color: var(--ob-amber);
+}
+.ai-card-read-save {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ob-line);
+}
+.ai-card-read-need-machine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  font-size: 12.5px;
+  color: var(--ob-ink-2);
+}
+.ai-card-read-save-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-card-read-save-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.ai-card-read-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ob-ink);
+  cursor: pointer;
+}
+.ai-card-read-save-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+#ai-card-read-save-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

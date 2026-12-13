@@ -145,6 +145,7 @@ impl ApiService {
             "feed_rate": photo.feed_rate,
             "passes": photo.passes,
             "darkness": round4(photo.darkness),
+            "met_target": photo.met_target,
         });
         if let Some(gamma) = photo.midtone_gamma {
             photo_json["midtone_gamma"] = serde_json::json!(round2(gamma));
@@ -183,6 +184,7 @@ impl ApiService {
                     "feed_rate": raster.feed_rate,
                     "passes": raster.passes,
                     "darkness": round4(raster.darkness),
+                    "met_target": raster.met_target,
                 },
                 "photo": photo_json,
             },

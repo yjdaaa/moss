@@ -32,6 +32,121 @@ impl ApiService {
             .map_err(|e| format!("{e:?}"))
     }
 
+    /// 列出最近的标定记录轻量摘要（`GET /api/material-lab/calibrations`）：
+    /// 按 `test_type` 过滤、按 `created_at`（回退 `updated_at`）降序且同秒按 `calibration_id` 降序，
+    /// 不返回 G-code、单元格数组、排版或读卡明细等大块字段。
+    pub(crate) fn list_recent_calibrations(
+        &self,
+        test_type_filter: Option<&str>,
+        limit: usize,
+    ) -> Vec<serde_json::Value> {
+        let fetch_limit = limit.saturating_mul(10).clamp(50, 200);
+        let mut records = if let Some(store) = self.store.as_ref() {
+            store
+                .list_recent(laser_runtime::RecordKind::Calibration, fetch_limit)
+                .ok()
+                .map(|items| items.into_iter().map(|r| r.payload).collect::<Vec<_>>())
+                .unwrap_or_default()
+        } else {
+            self.calibrations
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .values()
+                .cloned()
+                .collect()
+        };
+
+        records.retain(|record| {
+            let has_id = record
+                .get("calibration_id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_id {
+                return false;
+            }
+            let Some(wanted) = test_type_filter else {
+                return true;
+            };
+            let actual = record
+                .get("test_type")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("matrix");
+            actual.eq_ignore_ascii_case(wanted)
+        });
+
+        let sort_ts = |v: &serde_json::Value| -> u64 {
+            v.get("created_at")
+                .and_then(serde_json::Value::as_u64)
+                .or_else(|| v.get("updated_at").and_then(serde_json::Value::as_u64))
+                .unwrap_or(0)
+        };
+        records.sort_by(|a, b| {
+            sort_ts(b).cmp(&sort_ts(a)).then_with(|| {
+                let id_a = a
+                    .get("calibration_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let id_b = b
+                    .get("calibration_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                id_b.cmp(id_a)
+            })
+        });
+        records.truncate(limit);
+
+        records
+            .into_iter()
+            .map(|record| {
+                let calibration_id = record
+                    .get("calibration_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let material = record
+                    .get("material")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let thickness_mm = record
+                    .get("thickness_mm")
+                    .and_then(serde_json::Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
+                let surface_entry = record
+                    .get("surface_entry")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let test_type = record
+                    .get("test_type")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("matrix");
+                let created_at = sort_ts(&record);
+                let status = record
+                    .get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("prepared");
+                let has_card_reading = record
+                    .get("card_reading")
+                    .is_some_and(serde_json::Value::is_object);
+                serde_json::json!({
+                    "calibration_id": calibration_id,
+                    "material": material,
+                    "thickness_mm": thickness_mm,
+                    "surface_entry": surface_entry,
+                    "test_type": test_type,
+                    "created_at": created_at,
+                    "status": status,
+                    "has_card_reading": has_card_reading,
+                })
+            })
+            .collect()
+    }
+
     pub fn find_recent_material_workflow(&self) -> Option<serde_json::Value> {
         let mut workflows = if let Some(store) = self.store.as_ref() {
             store

@@ -547,7 +547,7 @@ Rust 实现：`cell_number` 必须在 1..cell_count；缺省的 material/thickne
 - **中间调（`midtone_gamma`）**：灰阶条第 `i` 级设定深浅 `t_i = 1 − gray_i / 255`，实测深浅 `m_i` 除以第 9 级归一化后做分段线性插值 `m(t)`，在 `0.50..=2.00` 以 `0.01` 步长最小化 `Σ (m(1 − (1 − t_i)^g) − t_i)^2`（与 `laser_core::raster::apply_tone_gamma` 同向：`out = 255 × (v / 255)^g`，`g > 1` 中间调更深），结果夹到 `MIN_MIDTONE_GAMMA..=MAX_MIDTONE_GAMMA`（`0.4..=2.5`）。灰阶条动态范围 `< 0.20`、第 0 级过深（`> 0.25`）或非单调回落过大（最大回落 `> 0.05` 或显著回落超过 2 处）时不返回 `midtone_gamma` 并在 `warnings` 说明原因；`quality.midtone_note` 始终注明“中间调按灰阶条的功率 / 速度标定”。
 
 **成功响应 `result`**：
-`{calibration_id, material, thickness_mm, rectified_image_file, rectified_image_url, source_image_file, read_at, cells:[{cell_number, power, speed, darkness, uneven}], gray_strip:[{index, gray, darkness}], recommendations:{raster:{cell_number, laser_max_power, feed_rate, passes, darkness}, photo:{cell_number, laser_max_power, feed_rate, passes, darkness, midtone_gamma?}}, warnings:[], quality:{confidence("high"|"medium"|"low"), summary, orientation_mark_error_mm, max_angle_deviation_deg, min_px_per_mm, background_mean, background_uniformity, glare_detected, midtone_fit_rmse?, midtone_note}}`。
+`{calibration_id, material, thickness_mm, rectified_image_file, rectified_image_url, source_image_file, read_at, cells:[{cell_number, power, speed, darkness, uneven}], gray_strip:[{index, gray, darkness}], recommendations:{raster:{cell_number, laser_max_power, feed_rate, passes, darkness, met_target}, photo:{cell_number, laser_max_power, feed_rate, passes, darkness, met_target, midtone_gamma?}}, warnings:[], quality:{confidence("high"|"medium"|"low"), summary, orientation_mark_error_mm, max_angle_deviation_deg, min_px_per_mm, background_mean, background_uniformity, glare_detected, midtone_fit_rmse?, midtone_note}}`。
 
 **错误码（`detail.error_code`）**：
 
@@ -564,6 +564,15 @@ Rust 实现：`cell_number` 必须在 1..cell_count；缺省的 material/thickne
 | 400 | `card_mirrored` | 照片被镜像拍摄 |
 | 400 | `card_too_skewed` | 透视变形过大（四角偏离 90° > 25°、对边比 > 1.65 或长宽比畸变 > 1.55） |
 | 400 | `card_low_resolution` | 卡片在照片中过小（缩放后有效分辨率 < 3 px/mm） |
+
+### 3.9b `GET /api/material-lab/calibrations`（标定记录摘要列表，r108 第 3 步）
+
+只读列出最近的标定记录摘要，供桌面端与局域网已配对手机在 AI 中心「拍照读卡」里选卡（电脑上生成的测试卡可在手机端直接选到）。非回环请求须携带已配对 Bearer token（未鉴权 401，非公开路由），不计入 `is_reference_data_write`，不进入过程记录时间线。
+
+- **查询参数**：
+  - `test_type`（可选）：省略时返回全部标定类型；提供时须为 `matrix` / `interval` / `card` / `scan_offset` / `overscan` / `kerf`，非法值返回 400 `invalid_test_type`。
+  - `limit`（可选）：1～50 的整数，默认 10；非法或越界返回 400 `invalid_limit`。
+- **排序与返回**：经 `RuntimeStore::list_recent(RecordKind::Calibration, …)`（无持久化 store 时走内存兼容表）筛选后按 `created_at`（回退 `updated_at`）降序、同秒按 `calibration_id` 降序截断至 `limit` 条。返回 `{calibrations:[{calibration_id, material, thickness_mm, surface_entry, test_type, created_at, status, has_card_reading}]}`，无记录时为空数组 `[]`；不返回 `gcode_file`、`cells`、`card_layout`、`card_reading` 或 `confirmation_snapshot` 等大块字段（需完整布局或历史读卡明细时再按单条 `calibration_id` 调 `/api/material-lab/status`）。
 
 ### 3.10 `/api/material-lab/manage`
 

@@ -2774,6 +2774,8 @@ fn test_card_read_api_succeeds_writes_rectified_png_and_card_reading_without_mut
             > 0
     );
     assert_eq!(r["recommendations"]["raster"]["passes"], 1);
+    assert_eq!(r["recommendations"]["raster"]["met_target"], true);
+    assert_eq!(r["recommendations"]["photo"]["met_target"], true);
     let gamma = r["recommendations"]["photo"]["midtone_gamma"]
         .as_f64()
         .expect("应返回 midtone_gamma");
@@ -2840,5 +2842,326 @@ fn test_card_read_api_succeeds_writes_rectified_png_and_card_reading_without_mut
     assert_eq!(
         machines_after, machines_before,
         "读卡不得修改机器名册或机器材料参数"
+    );
+}
+
+#[test]
+fn test_card_read_api_outputs_met_target_false_when_cells_too_light() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    let uploads_dir = temp.path().join("uploads");
+    let gen_dir = temp.path().join("gen");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    std::fs::create_dir_all(&uploads_dir).unwrap();
+    std::fs::create_dir_all(&gen_dir).unwrap();
+
+    let mut settings = test_loopback_settings();
+    settings.material_params_file = Some(temp.path().join("materials.json").display().to_string());
+    let service = ApiService::new(settings, laser_contracts::builtin_material_library())
+        .with_runtime_path(runtime_dir)
+        .with_upload_root(uploads_dir.clone())
+        .with_generated_root(gen_dir.clone())
+        .with_preview_roots(vec![uploads_dir.clone(), gen_dir]);
+
+    let card_rec = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card"
+        }),
+    );
+    assert_eq!(card_rec["success"], true, "{card_rec}");
+    let cal_id = card_rec["result"]["calibration_id"].as_str().unwrap();
+    let card_layout = &card_rec["result"]["card_layout"];
+
+    // 合成定位标记清晰但所有单元格偏浅（最高深浅约 0.45，远低于 0.70 / 0.85 门槛）的测试卡照片
+    let width_mm = card_layout["width_mm"].as_f64().unwrap();
+    let height_mm = card_layout["height_mm"].as_f64().unwrap();
+    let px_per_mm = 10.0_f64;
+    let margin_px = 50_u32;
+    let card_w = (width_mm * px_per_mm).round() as u32;
+    let card_h = (height_mm * px_per_mm).round() as u32;
+    let bg = 215.0_f64;
+    let mut img = image::GrayImage::from_pixel(
+        card_w + margin_px * 2,
+        card_h + margin_px * 2,
+        image::Luma([bg as u8]),
+    );
+    let mut fill = |x_mm: f64, y_mm: f64, w_mm: f64, h_mm: f64, darkness: f64| {
+        let luma = (bg * (1.0 - darkness.clamp(0.0, 1.0))).round() as u8;
+        let x0 = margin_px + (x_mm * px_per_mm).floor() as u32;
+        let x1 = margin_px + ((x_mm + w_mm) * px_per_mm).ceil() as u32;
+        let y0 = margin_px + ((height_mm - (y_mm + h_mm)) * px_per_mm).floor() as u32;
+        let y1 = margin_px + ((height_mm - y_mm) * px_per_mm).ceil() as u32;
+        for py in y0..y1.min(img.height()) {
+            for px in x0..x1.min(img.width()) {
+                img.put_pixel(px, py, image::Luma([luma]));
+            }
+        }
+    };
+    for fid in card_layout["fiducials"].as_array().unwrap() {
+        fill(
+            fid["x_mm"].as_f64().unwrap(),
+            fid["y_mm"].as_f64().unwrap(),
+            fid["size_mm"].as_f64().unwrap(),
+            fid["size_mm"].as_f64().unwrap(),
+            0.86,
+        );
+    }
+    let om = &card_layout["orientation_mark"];
+    fill(
+        om["x_mm"].as_f64().unwrap(),
+        om["y_mm"].as_f64().unwrap(),
+        om["size_mm"].as_f64().unwrap(),
+        om["size_mm"].as_f64().unwrap(),
+        0.86,
+    );
+    for (idx, cell) in card_layout["cells"].as_array().unwrap().iter().enumerate() {
+        let sz = cell["size_mm"].as_f64().unwrap();
+        let d = 0.12 + 0.30 * (idx as f64 / 24.0);
+        fill(
+            cell["x_mm"].as_f64().unwrap(),
+            cell["y_mm"].as_f64().unwrap(),
+            sz,
+            sz,
+            d,
+        );
+    }
+    let rgb = image::DynamicImage::ImageLuma8(img).to_rgb8();
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+        .encode_image(&rgb)
+        .unwrap();
+    std::fs::write(uploads_dir.join("light_card.jpg"), &bytes).unwrap();
+
+    let (st, res) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({"calibration_id": cal_id, "image_file": "light_card.jpg"}),
+    );
+    assert_eq!(st, 200, "{res}");
+    assert_eq!(
+        res["result"]["recommendations"]["raster"]["met_target"],
+        false
+    );
+    assert_eq!(
+        res["result"]["recommendations"]["photo"]["met_target"],
+        false
+    );
+}
+
+#[test]
+fn test_material_lab_calibrations_list_filters_sorts_limits_and_allows_paired_lan() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    let uploads_dir = temp.path().join("uploads");
+    let gen_dir = temp.path().join("gen");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    std::fs::create_dir_all(&uploads_dir).unwrap();
+    std::fs::create_dir_all(&gen_dir).unwrap();
+
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open(runtime_dir.join("runtime.db")).unwrap(),
+    ));
+    let auth = std::sync::Arc::new(crate::AuthManager::new());
+    let challenge = auth.issue_code(1_734_000_000).unwrap();
+    let (lan_token, _) = auth
+        .pair("192.168.1.99", &challenge.code, 1_734_000_001)
+        .unwrap();
+
+    let mut settings = test_loopback_settings();
+    settings.material_params_file = Some(temp.path().join("materials.json").display().to_string());
+    let service = ApiService::new(settings, laser_contracts::builtin_material_library())
+        .with_runtime_path(runtime_dir)
+        .with_store(db.clone())
+        .with_runtime_db(db)
+        .with_auth(auth)
+        .with_upload_root(uploads_dir.clone())
+        .with_generated_root(gen_dir.clone())
+        .with_preview_roots(vec![uploads_dir.clone(), gen_dir]);
+
+    // 1. 无记录时返回空数组
+    let (st, empty_res) = get_json_status(
+        &service,
+        "/api/material-lab/calibrations?test_type=card&limit=10",
+    );
+    assert_eq!(st, 200, "{empty_res}");
+    assert_eq!(empty_res["success"], true);
+    assert_eq!(empty_res["result"]["calibrations"], serde_json::json!([]));
+
+    // 2. 混合生成普通矩阵、线距测试与 3 张综合测试卡（含 1 张表面通用）
+    let matrix_res = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "matrix", "rows": 2, "columns": 2}),
+    );
+    assert_eq!(matrix_res["success"], true, "{matrix_res}");
+
+    let interval_res = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "interval", "columns": 3}),
+    );
+    assert_eq!(interval_res["success"], true, "{interval_res}");
+
+    let card1 = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card"}),
+    );
+    let card2 = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "牛皮纸", "thickness_mm": 1, "surface": true, "test_type": "card"}),
+    );
+    let card3 = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 5, "test_type": "card"}),
+    );
+    for r in [&card1, &card2, &card3] {
+        assert_eq!(r["success"], true, "{r}");
+    }
+    let id1 = card1["result"]["calibration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id2 = card2["result"]["calibration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id3 = card3["result"]["calibration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 对 card1 执行一次读卡，验证 has_card_reading 会变成 true
+    let (jpg, _) =
+        synthesize_card_jpeg_from_layout(&card1["result"]["card_layout"], false, false, false);
+    std::fs::write(uploads_dir.join("card1.jpg"), &jpg).unwrap();
+    let (st, read_res) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({"calibration_id": id1, "image_file": "card1.jpg"}),
+    );
+    assert_eq!(st, 200, "{read_res}");
+
+    // 3. test_type=card 只返回 3 张综合测试卡、按最新在前倒序、不含重字段
+    let (st, list_res) = get_json_status(
+        &service,
+        "/api/material-lab/calibrations?test_type=card&limit=10",
+    );
+    assert_eq!(st, 200, "{list_res}");
+    let items = list_res["result"]["calibrations"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{list_res}");
+    let ids: Vec<&str> = items
+        .iter()
+        .map(|it| it["calibration_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![id3.as_str(), id2.as_str(), id1.as_str()]);
+
+    // 检查摘要字段完备且不含 G-code / 布局 / cells / card_reading
+    assert_eq!(items[0]["material"], "椴木");
+    assert_eq!(items[0]["thickness_mm"], 5.0);
+    assert_eq!(items[0]["surface_entry"], false);
+    assert_eq!(items[0]["test_type"], "card");
+    assert_eq!(items[0]["status"], "prepared");
+    assert_eq!(items[0]["has_card_reading"], false);
+    assert!(items[0]["created_at"].as_u64().unwrap() > 0);
+    for heavy_key in [
+        "gcode_file",
+        "gcode_sha256",
+        "cells",
+        "card_layout",
+        "card_reading",
+        "confirmation_snapshot",
+    ] {
+        assert!(
+            items[0].get(heavy_key).is_none(),
+            "摘要不得包含大字段 {heavy_key}"
+        );
+    }
+    assert_eq!(items[1]["surface_entry"], true);
+    assert_eq!(items[2]["has_card_reading"], true);
+
+    // 4. limit 截断上限与省略 test_type 返回全部类型
+    let (st, lim_res) = get_json_status(
+        &service,
+        "/api/material-lab/calibrations?test_type=card&limit=2",
+    );
+    assert_eq!(st, 200, "{lim_res}");
+    let lim_items = lim_res["result"]["calibrations"].as_array().unwrap();
+    assert_eq!(lim_items.len(), 2);
+    assert_eq!(lim_items[0]["calibration_id"], id3);
+    assert_eq!(lim_items[1]["calibration_id"], id2);
+
+    let (st, all_res) = get_json_status(&service, "/api/material-lab/calibrations");
+    assert_eq!(st, 200, "{all_res}");
+    assert_eq!(
+        all_res["result"]["calibrations"].as_array().unwrap().len(),
+        5
+    );
+
+    // 5. 非法参数返回 400
+    let (st, bad_type) =
+        get_json_status(&service, "/api/material-lab/calibrations?test_type=unknown");
+    assert_eq!(st, 400, "{bad_type}");
+    assert_eq!(bad_type["detail"]["error_code"], "invalid_test_type");
+
+    for bad_lim in ["0", "51", "abc"] {
+        let (st, res) = get_json_status(
+            &service,
+            &format!("/api/material-lab/calibrations?limit={bad_lim}"),
+        );
+        assert_eq!(st, 400, "limit={bad_lim}: {res}");
+        assert_eq!(res["detail"]["error_code"], "invalid_limit");
+    }
+
+    // 6. 局域网鉴权：未配对 401，已配对 Bearer 可读
+    let unauth_req = b"GET /api/material-lab/calibrations?test_type=card&limit=10 HTTP/1.1\r\nHost: 192.168.1.10:9666\r\n\r\n";
+    let unauth_resp = service.handle_http_from(unauth_req, false, "192.168.1.99", None);
+    assert!(
+        String::from_utf8_lossy(&unauth_resp).starts_with("HTTP/1.1 401"),
+        "未鉴权局域网请求应返回 401"
+    );
+
+    let lan_req = format!(
+        "GET /api/material-lab/calibrations?test_type=card&limit=10 HTTP/1.1\r\nHost: 192.168.1.10:9666\r\nAuthorization: Bearer {lan_token}\r\n\r\n"
+    );
+    let lan_resp = service.handle_http_from(lan_req.as_bytes(), false, "192.168.1.99", None);
+    let lan_text = String::from_utf8_lossy(&lan_resp);
+    assert!(lan_text.starts_with("HTTP/1.1 200 OK"), "{lan_text}");
+    assert!(lan_text.contains(&id3), "{lan_text}");
+}
+
+#[test]
+fn test_material_lab_calibrations_list_memory_fallback_without_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("gen");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(gen_dir);
+
+    let (st, empty) = get_json_status(&service, "/api/material-lab/calibrations?test_type=card");
+    assert_eq!(st, 200, "{empty}");
+    assert_eq!(empty["result"]["calibrations"], serde_json::json!([]));
+
+    let c1 = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card"}),
+    );
+    assert_eq!(c1["success"], true, "{c1}");
+    let (st, list) = get_json_status(&service, "/api/material-lab/calibrations?test_type=card");
+    assert_eq!(st, 200, "{list}");
+    assert_eq!(list["result"]["calibrations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        list["result"]["calibrations"][0]["calibration_id"],
+        c1["result"]["calibration_id"]
     );
 }
