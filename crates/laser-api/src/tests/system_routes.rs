@@ -7025,7 +7025,7 @@ fn manual_framing_reconnect_refreshes_verified_capabilities_and_clears_deferred_
     assert_eq!(service.verified_connection_target_key(), Some(other_key));
 }
 
-/// 融合技术书 r108：测通信速度只发 `G4 P0`（不运动、不出光），结果按连接目标记下；图片位图预览在
+/// 融合技术书 r108：测通信速度只发补长的 `G4` 停顿（不运动、不出光），结果按连接目标记下；图片位图预览在
 /// 需要的每秒行数超过上限时给提示与建议速度、不改本次速度；客户端伪造的内部字段不起作用；只给界面的人手动用。
 #[test]
 fn link_check_measures_with_g4_only_and_raster_preview_warns_with_suggested_feed() {
@@ -7168,12 +7168,13 @@ fn link_check_measures_with_g4_only_and_raster_preview_warns_with_suggested_feed
         "网络连接没有串口字节上限"
     );
     let sent = written.lock().unwrap().clone();
-    // 300 行测量 + 发送线程结束时自己补的一行同步
-    let g4 = sent.iter().filter(|l| *l == "G4 P0").count();
-    assert!((300..=301).contains(&g4), "{g4}: {sent:?}");
+    // 300 行补长的测试行；另有发送线程结束时自己补的一行 G4 P0 同步
+    let probe = crate::link_capacity::PROBE_LINE;
+    assert_eq!(sent.iter().filter(|l| *l == probe).count(), 300, "{sent:?}");
     assert!(
-        sent.iter().all(|l| l == "G4 P0" || l.starts_with('$')),
-        "只允许握手查询与 G4 P0：{sent:?}"
+        sent.iter()
+            .all(|l| l == probe || l == "G4 P0" || l.starts_with('$')),
+        "只允许握手查询与停顿指令：{sent:?}"
     );
     let status = service.link_capacity_status();
     assert_eq!(status["targets"][0]["target"], target.as_str(), "{status}");

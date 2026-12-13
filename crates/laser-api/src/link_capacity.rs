@@ -1,9 +1,11 @@
 //! 通信上限实测（融合技术书 r108，2026-12-13）：照片抖动刀路每个像素段都是一行 G-code，串口或 Wi-Fi
 //! 送不过来时机器会走走停停，停顿处容易烧深。
 //!
-//! - 测法（不运动、不出光）：经短作业执行器连发 [`PROBE_LINES`] 行 `G4 P0`（项目已用它做缓冲区同步），
-//!   按“行数 / 用时”得出每秒能送多少行；串口另按波特率折算抖动刀路平均行长（[`RASTER_LINE_BYTES`]）的上限，
-//!   两者取小。8 位 GRBL 的瓶颈可能在主板规划，这种测法会估高，精确体检（不出光小范围实走）另做。
+//! - 测法（不运动、不出光）：经短作业执行器连发 [`PROBE_LINES`] 行 [`PROBE_LINE`]（停顿 0 秒；项目已用
+//!   `G4 P0` 做缓冲区同步），按“行数 / 用时”得出每秒能送多少行。测试行用补零补到与抖动刀路平均行长
+//!   （[`RASTER_LINE_BYTES`]，含换行）相同：控制器接收缓冲区按字节记账，行太短会让同时在途的行数偏多，
+//!   在 Wi-Fi 这类按往返延迟受限的连接上把每秒行数测高。串口另按波特率折算上限，两者取小。
+//!   8 位 GRBL 的瓶颈可能在主板规划，这种测法会估高，精确体检（不出光小范围实走）另做。
 //! - 存在运行目录 `settings.json` 的 `laser_link_capacity`：`{目标: {lines_per_sec, ...}}`，目标与工时
 //!   自校准相同（连接描述：串口 `端口@波特率` / 网络 `主机:端口`），最多 [`MAX_TARGETS`] 台。
 //! - 生成图片位图刀路时，需要的每秒行数超过上限的 [`SAFETY_RATIO`] 就给出提示与建议速度，**不改动**
@@ -13,10 +15,12 @@ use super::*;
 pub(crate) const SETTINGS_KEY: &str = "laser_link_capacity";
 /// 后端注入生成请求的内部字段（行 / 秒），客户端带来的同名字段会被丢弃。
 pub(crate) const INTERNAL_KEY: &str = "_link_lines_per_sec";
-/// 一次测量发多少行 `G4 P0`。
+/// 一次测量发多少行。
 pub(crate) const PROBE_LINES: usize = 300;
-/// 抖动照片刀路平均每行字节数（含换行），串口按波特率折算上限时用。
+/// 抖动照片刀路平均每行字节数（含换行）：测试行按它补长，串口按它折算上限。
 pub(crate) const RASTER_LINE_BYTES: f64 = 16.0;
+/// 测试行：停顿 0 秒（GRBL / FluidNC 读数时多余的小数位不影响取值），15 个字符加换行 = 16 字节。
+pub(crate) const PROBE_LINE: &str = "G4 P0.000000000";
 /// 只用上限的这一比例，留出余量。
 pub(crate) const SAFETY_RATIO: f64 = 0.85;
 pub(crate) const MAX_TARGETS: usize = 8;
@@ -224,7 +228,20 @@ impl ApiService {
                 );
             }
         };
-        let lines = vec!["G4 P0".to_owned(); PROBE_LINES];
+        // 走一遍与走边框相同的刀路门禁，确认测试行原样下发
+        let lines =
+            match laser_device::prepare_gcode_lines(&vec![PROBE_LINE; PROBE_LINES].join("\n")) {
+                Ok(prepared) if prepared.lines.len() == PROBE_LINES => prepared.lines,
+                Ok(_) | Err(_) => {
+                    return http_json(
+                        500,
+                        failure(
+                            "测通信速度的测试指令没有通过刀路门禁",
+                            Some(serde_json::json!({"error_code": "link_check_failed"})),
+                        ),
+                    );
+                }
+            };
         let elapsed = std::sync::Mutex::new(None);
         let job = ShortDeviceJob {
             label: "测通信速度",
@@ -294,6 +311,19 @@ impl ApiService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_line_matches_raster_line_length_and_passes_gcode_gate() {
+        assert_eq!(
+            PROBE_LINE.len() + 1,
+            RASTER_LINE_BYTES as usize,
+            "测试行加换行须与刀路平均行长相同"
+        );
+        let prepared = laser_device::prepare_gcode_lines(PROBE_LINE).unwrap();
+        assert_eq!(prepared.lines, [PROBE_LINE], "门禁不得改动测试行");
+        // 只有停顿：没有坐标、功率或模态改变
+        assert!(!PROBE_LINE.contains(['X', 'Y', 'Z', 'S', 'F', 'M']));
+    }
 
     #[test]
     fn serial_limit_and_effective_rate_take_the_smaller() {

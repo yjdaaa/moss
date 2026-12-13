@@ -742,7 +742,7 @@ function DeviceConnectionModalBody({
                 className="btn btn-ghost"
                 onClick={handleLinkCheck}
                 disabled={editLocked}
-                title="只发停顿 0 秒的同步指令（G4 P0），激光头不动、不出光，几秒钟测完"
+                title="只发停顿 0 秒的指令（G4），激光头不动、不出光，几秒钟测完"
               >
                 <Activity size={13} className={`wb-icon${linkChecking ? " spin" : ""}`} />
                 <span>{linkChecking ? "测量中…" : linkText ? "重新测" : "测通信速度"}</span>
