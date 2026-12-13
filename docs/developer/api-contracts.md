@@ -360,6 +360,17 @@ Rust 实现复刻这些规则（`parse_bool` / `parse_float` / `parse_int`），
 
 IPv6 网络目标显示为 `[<device-ip>]:<端口>`。续雕比对同一地址和端口，也接受早期记录的同目标无括号格式。
 
+### 3.2b 创作画板 AI 生图与局部微调（规划中，DA-04 / DA-07 / DA-08a / DA-11 实现时启用，融合技术书 r113）
+
+设计见 [创作画板 AI 生图与局部微调设计](../integration/draw-ai-design.md)。字段与错误码由 `laser_contracts::draw_ai` 定义（DA-02 已落地类型与单测），路由尚未注册；实现某条路由时把本节对应条目改为正式契约，并在文首路由总表登记。
+
+- **通用**：图片一律以 `data:image/...;base64,` 数据 URL 传递（`image_data_url`），与 Excalidraw `addFiles` 的 `dataURL` 同形；输入解码前不超过 20 MiB、长边不超过 4096 px，处理后长边不超过 2048 px。失败统一返回 `{ code, message }`，`message` 为简短中文，不含密钥、完整 URL 或上游原文。三条生成 / 微调路由只产生画布素材，不接触设备，局域网与配对手机都可调用（r113 ⑤）；过程记录只记摘要。
+- **`GET / POST /api/draw/ai-settings`**（DA-07）：`GET` 返回 `DrawAiSettingsStatus` `{ settings, has_key, can_edit }`；`settings` 为 `{ enabled（默认 false）, provider（"openrouter"）, base_url（默认 https://openrouter.ai/api/v1）, image_model, edit_model, svg_model }`，未知字段拒绝，密钥不出现在 `settings` 里。`POST` 只允许经来源校验的桌面主窗口，其余返回 403 `settings_read_only`；局域网只读模式按写入拦截。地址只接受 `https://`（本机测试另允许 `http://127.0.0.1` / `http://localhost`），不得带账号密码或查询参数，否则 400 `invalid_settings`。密钥另存 `app_secrets` 的 `draw_ai_api_key`。
+- **`POST /api/draw/local-op`**（DA-04）：请求 `{ image_data_url, size: { width_mm, height_mm }, action, ...动作参数 }`，`action` 为 `denoise { min_area_px? }`、`thicken { radius_px }`、`thin { radius_px }`、`close_gaps { radius_px }`（半径 1～20）、`add_cut_frame { offset_mm（0.5～20）, hang_hole_diameter_mm?（2～10） }`、`reprocess { threshold?, min_area_px? }`；未知动作 400。响应 `DrawLocalOpResult` `{ action, bitmap?, cut_frame?（mm 路径，以元素左上角为原点）, stats: { island_count, removed_island_count, dropout_count }, warnings }`。不需要 AI 开启。
+- **`POST /api/draw/ai-generate`**（DA-08a）：请求 `{ preset, prompt（≤ 500 字）, target_long_side_mm?（默认 50）, work_area?, raster_px_per_mm?（1～50，默认 10） }`，`preset` 取 `line_art` / `cut_silhouette` / `stamp_seal` / `woodcut` / `photo_engrave` / `simple_svg`。落画布长边 = 请求值与幅面短边 × 80% 取小。响应 `DrawAiGenerateResult` `{ preset, layer（image / engrave / cut）, size, output, stats, model, warnings }`，`output` 为 `{ kind: "bitmap", image_data_url, width_px, height_px, original_data_url? }` 或 `{ kind: "svg", svg }`（前端走「导入 SVG」同一清洗链）。
+- **`POST /api/draw/ai-edit`**（DA-11）：请求 `{ image_data_url, instruction（≤ 200 字）, size, preset? }`，响应同 `ai-generate`，前端按原包围盒原位替换。
+- **错误码**：`draw_ai_disabled`（409，未开启）、`draw_ai_not_configured`（409，缺密钥或模型）、`draw_ai_busy`（409，已有 AI 请求在进行）、`invalid_request` / `prompt_too_long` / `invalid_settings`（400）、`settings_read_only`（403）、`image_too_large`（413）、`draw_ai_upstream_failed` / `draw_ai_invalid_output`（502）、`draw_ai_upstream_timeout`（504，上游超时 90 秒）。
+
 ### 3.3 `/api/connection/check`
 
 | 字段 | 类型 | 默认 |

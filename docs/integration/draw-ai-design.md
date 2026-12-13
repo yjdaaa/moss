@@ -185,13 +185,14 @@
 - [x] **DA-01 补充技术书修订记录**（2026-12-13）
   - 做：在 [融合技术书修订记录](revisions/fusion-technical-spec.md) 顶部追加 r113（方案 A 交互决策与本文链接）；在 [融合实施 TODO](moss-fusion-implementation-todo.md) 加 §3e 入口。
   - 检查：不覆盖其他会话条目，`node scripts/check-repo-hygiene.mjs` 通过。
-- [ ] **DA-02 在 `laser-contracts` 定义强类型契约**
-  - 做：定义 `CraftStylePreset`（6 类预设）、`LocalEditAction`、`DrawAiProviderKind`、`DrawAiSettings`（不含密钥）、`DrawAiGenerateRequest/Result`、`DrawAiEditRequest/Result`、`DrawLocalOpRequest/Result`；同步写 `api-contracts.md` 草案。
-  - 检查：`cargo test -p laser-contracts`（含 `type_boundary`）通过。
+- [x] **DA-02 在 `laser-contracts` 定义强类型契约**（2026-12-13）
+  - 做：新增 `crates/laser-contracts/src/draw_ai.rs`：`CraftStylePreset`（含 `default_layer` / `channel` / `is_binary`）、`DrawLayerTarget`、`DrawAiProviderKind`（仅 `openrouter`）、`DrawAiSettings`（默认关闭、未知字段拒绝、地址与模型名校验）、`DrawAiSettingsStatus`、`LocalEditAction`（只含需后端算的位图动作，含本地重调 `reprocess`；缩放、描边宽度、换图层留在前端）、`DrawLocalOpRequest/Result`、`DrawAiGenerateRequest`、`DrawAiEditRequest`、`DrawAiGenerateResult` + `DrawAiOutput`（`bitmap` / `svg`）、`CraftPostStats`、`DrawAiErrorCode`（字符串与 HTTP 状态固定）、上限常量与 `draw_ai_target_long_side_mm`；`api-contracts.md` §3.2b 写草案。
+  - 检查：`cargo test -p laser-contracts`（含 `type_boundary`）通过，draw_ai 单测 13 个；clippy 零警告。
+  - 备注：默认模型名未写死，DA-07 / DA-09a 用 OpenRouter 的图片模型列表接口给出可选项后再定默认值。
 - [x] **DA-02b 核实协议（只读调研）**（2026-12-13）
   - 做：OpenRouter Images API 已对照官方 API 参考核实并写入 §1.5；OpenAI 兼容与 DashScope 不在第一版，接入时再核实。
-- [ ] **DA-00 原型文件去留**
-  - 做：建议原型随本文一起提交（本文多处引用它），保留到 DA-14 再决定归档或删除；提交前由用户确认。
+- [x] **DA-00 原型文件去留**（2026-12-13 用户同意随文档提交，`2d18e17`）
+  - 做：原型随本文一起提交（本文多处引用它），保留到 DA-14 再决定归档或删除。
   - 检查：`node scripts/check-repo-hygiene.mjs` 通过（原型里不含真实地址、密钥或本机路径）。
 
 ### 阶段 1：画板底部选中浮条 + 本地确定性微调（零外部模型依赖）

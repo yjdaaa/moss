@@ -1,0 +1,948 @@
+//! 创作画板 AI 生图与局部微调的跨 crate 契约（设计见 `docs/integration/draw-ai-design.md`，融合技术书 r113）。
+//!
+//! 只放请求 / 响应结构、枚举与上限常量；提示词模板与上游适配在 `laser-api`，
+//! 图像后处理在 `laser-core::craft_post`。图片一律以 `data:image/...;base64,` 数据 URL 传递，
+//! 与 Excalidraw `addFiles` 的 `dataURL` 同形，前端拿到结果可直接落画布。
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::geometry::Paths;
+
+/// OpenRouter 默认接口地址（第一版只接 OpenRouter，r113 ⑧）。
+pub const DRAW_AI_DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+/// 生图提示词最大字符数（按 Unicode 标量计）。
+pub const DRAW_AI_PROMPT_MAX_CHARS: usize = 500;
+/// 改图指令最大字符数。
+pub const DRAW_AI_INSTRUCTION_MAX_CHARS: usize = 200;
+/// 模型名最大字符数。
+pub const DRAW_AI_MODEL_MAX_CHARS: usize = 120;
+/// 接口地址最大字符数。
+pub const DRAW_AI_BASE_URL_MAX_CHARS: usize = 300;
+/// 单张输入图片解码前的最大字节数（与 `/api/draw/preview` 的 20 MiB 请求上限一致）。
+pub const DRAW_AI_MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+/// 输入或上游返回图片的最大长边像素，超过直接拒绝（先读头部再解码）。
+pub const DRAW_AI_MAX_INPUT_LONG_SIDE_PX: u32 = 4096;
+/// 后处理重采样后的最大长边像素（设计文档 §2.6，控制画板本机保存体积）。
+pub const DRAW_AI_MAX_OUTPUT_LONG_SIDE_PX: u32 = 2048;
+/// 落画布默认长边（mm，§2.7 ③ 用户确认）。
+pub const DRAW_AI_DEFAULT_LONG_SIDE_MM: f64 = 50.0;
+/// 落画布长边不超过幅面的比例（§2.7 ③）。
+pub const DRAW_AI_MAX_WORK_AREA_FRACTION: f64 = 0.8;
+/// 上游请求超时（秒）。
+pub const DRAW_AI_UPSTREAM_TIMEOUT_SECS: u64 = 90;
+/// 形态学半径上限（像素）：加粗 / 变细 / 补断线。
+pub const DRAW_AI_MAX_MORPH_RADIUS_PX: u8 = 20;
+/// 切割外框外扩距离范围（mm）。
+pub const DRAW_AI_CUT_FRAME_OFFSET_MM: (f64, f64) = (0.5, 20.0);
+/// 挂孔直径范围（mm）。
+pub const DRAW_AI_HANG_HOLE_DIAMETER_MM: (f64, f64) = (2.0, 10.0);
+
+/// 六类工艺预设（设计文档 §2.2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CraftStylePreset {
+    LineArt,
+    CutSilhouette,
+    StampSeal,
+    Woodcut,
+    PhotoEngrave,
+    SimpleSvg,
+}
+
+/// 生成通道：图片模型出位图，文本模型直出 SVG。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawAiChannel {
+    ImageModel,
+    TextModel,
+}
+
+/// 结果落入的画板图层，取值与前端 `DRAW_LAYER_KINDS` 一致。
+/// 位图只能落 `image`，矢量落 `engrave` / `cut`（`frontend/src/drawLayers.js`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawLayerTarget {
+    Image,
+    Engrave,
+    Cut,
+}
+
+impl DrawLayerTarget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Engrave => "engrave",
+            Self::Cut => "cut",
+        }
+    }
+}
+
+impl CraftStylePreset {
+    pub const ALL: [Self; 6] = [
+        Self::LineArt,
+        Self::CutSilhouette,
+        Self::StampSeal,
+        Self::Woodcut,
+        Self::PhotoEngrave,
+        Self::SimpleSvg,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LineArt => "line_art",
+            Self::CutSilhouette => "cut_silhouette",
+            Self::StampSeal => "stamp_seal",
+            Self::Woodcut => "woodcut",
+            Self::PhotoEngrave => "photo_engrave",
+            Self::SimpleSvg => "simple_svg",
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::LineArt => "黑白线稿",
+            Self::CutSilhouette => "剪影切割",
+            Self::StampSeal => "印章徽章",
+            Self::Woodcut => "木刻版画",
+            Self::PhotoEngrave => "写实雕绘",
+            Self::SimpleSvg => "几何标牌",
+        }
+    }
+
+    pub fn channel(self) -> DrawAiChannel {
+        match self {
+            Self::SimpleSvg => DrawAiChannel::TextModel,
+            _ => DrawAiChannel::ImageModel,
+        }
+    }
+
+    /// 默认落入的图层（§2.2）。`line_art` 在阶段 2 落二值位图；阶段 3 的单线矢量另由选项决定。
+    pub fn default_layer(self) -> DrawLayerTarget {
+        match self {
+            Self::LineArt | Self::Woodcut | Self::PhotoEngrave => DrawLayerTarget::Image,
+            Self::StampSeal | Self::SimpleSvg => DrawLayerTarget::Engrave,
+            Self::CutSilhouette => DrawLayerTarget::Cut,
+        }
+    }
+
+    /// 结果是否会二值化（决定能否存成黑白 PNG、能否用阈值滑块重调）。
+    pub fn is_binary(self) -> bool {
+        matches!(self, Self::LineArt | Self::CutSilhouette | Self::StampSeal)
+    }
+}
+
+/// 上游协议。第一版只有 OpenRouter（r113 ⑧），以后按需扩展。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum DrawAiProviderKind {
+    #[default]
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+}
+
+impl DrawAiProviderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter",
+        }
+    }
+}
+
+/// `settings.json` 的 `draw_ai` 段（不含密钥；密钥只存 `app_secrets` 的 `draw_ai_api_key`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DrawAiSettings {
+    /// 默认关闭（AGENTS.md 外部能力规则）。
+    pub enabled: bool,
+    pub provider: DrawAiProviderKind,
+    pub base_url: String,
+    /// 生图模型；空表示尚未选择。
+    pub image_model: String,
+    /// 改图模型；空表示沿用 `image_model`。
+    pub edit_model: String,
+    /// `simple_svg` 用的文本模型；空表示尚未选择。
+    pub svg_model: String,
+}
+
+impl Default for DrawAiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: DrawAiProviderKind::OpenRouter,
+            base_url: DRAW_AI_DEFAULT_BASE_URL.to_owned(),
+            image_model: String::new(),
+            edit_model: String::new(),
+            svg_model: String::new(),
+        }
+    }
+}
+
+impl DrawAiSettings {
+    /// 实际用于改图的模型名。
+    pub fn effective_edit_model(&self) -> &str {
+        if self.edit_model.trim().is_empty() {
+            self.image_model.trim()
+        } else {
+            self.edit_model.trim()
+        }
+    }
+
+    /// 某一通道是否已选模型。
+    pub fn has_model_for(&self, channel: DrawAiChannel) -> bool {
+        match channel {
+            DrawAiChannel::ImageModel => !self.image_model.trim().is_empty(),
+            DrawAiChannel::TextModel => !self.svg_model.trim().is_empty(),
+        }
+    }
+
+    /// 保存前校验：地址只接受 `https://`，本机测试另允许 `http://127.0.0.1` / `http://localhost`；
+    /// 地址不得带账号密码、查询串或片段；模型名限长且只含常见字符。
+    pub fn validate(&self) -> Result<(), DrawAiError> {
+        validate_base_url(&self.base_url)?;
+        for (field, value) in [
+            ("image_model", &self.image_model),
+            ("edit_model", &self.edit_model),
+            ("svg_model", &self.svg_model),
+        ] {
+            validate_model_name(field, value)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_base_url(raw: &str) -> Result<(), DrawAiError> {
+    let invalid = |detail: &str| DrawAiError::new(DrawAiErrorCode::InvalidSettings, detail);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > DRAW_AI_BASE_URL_MAX_CHARS {
+        return Err(invalid("接口地址为空或过长"));
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| invalid("接口地址格式不对"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(invalid("接口地址不能包含账号密码"));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(invalid("接口地址不能带查询参数"));
+    }
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    match parsed.scheme() {
+        "https" if !host.is_empty() => Ok(()),
+        "http" if host == "127.0.0.1" || host == "localhost" => Ok(()),
+        _ => Err(invalid(
+            "接口地址只支持 https（本机测试可用 http://127.0.0.1）",
+        )),
+    }
+}
+
+fn validate_model_name(field: &str, value: &str) -> Result<(), DrawAiError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let ok_len = trimmed.chars().count() <= DRAW_AI_MODEL_MAX_CHARS;
+    let ok_chars = trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | ':' | '@'));
+    if ok_len && ok_chars {
+        Ok(())
+    } else {
+        Err(DrawAiError::new(
+            DrawAiErrorCode::InvalidSettings,
+            format!("{field} 模型名过长或含不支持的字符"),
+        ))
+    }
+}
+
+/// `GET` 配置接口的响应：设置本身 + 是否已填密钥 + 当前调用方能否修改（§2.7 ①）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DrawAiSettingsStatus {
+    pub settings: DrawAiSettings,
+    pub has_key: bool,
+    /// 只有经来源校验的桌面主窗口为 `true`；网页 / 手机只读显示。
+    pub can_edit: bool,
+}
+
+/// 本地确定性微调动作（A 路，`POST /api/draw/local-op`，设计文档 §2.3）。
+/// 只覆盖需要后端算的位图操作；矢量描边宽度、缩放、换图层在前端直接改。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum LocalEditAction {
+    /// 去杂点：去掉面积小于阈值的前景孤岛；`None` 由后端按图片尺寸取默认值。
+    Denoise {
+        #[serde(default)]
+        min_area_px: Option<u32>,
+    },
+    /// 加粗线条（形态学膨胀）。
+    Thicken { radius_px: u8 },
+    /// 变细线条（形态学腐蚀）。
+    Thin { radius_px: u8 },
+    /// 补小断线（形态学闭运算）。
+    CloseGaps { radius_px: u8 },
+    /// 加切割外框：前景外扩后取最外层轮廓，可选顶部挂孔。
+    AddCutFrame {
+        offset_mm: f64,
+        #[serde(default)]
+        hang_hole_diameter_mm: Option<f64>,
+    },
+    /// 用保存的原图按新阈值与去杂点强度重新处理（§2.2 本地重调，不调用模型）。
+    Reprocess {
+        #[serde(default)]
+        threshold: Option<u8>,
+        #[serde(default)]
+        min_area_px: Option<u32>,
+    },
+}
+
+impl LocalEditAction {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Denoise { .. } => "denoise",
+            Self::Thicken { .. } => "thicken",
+            Self::Thin { .. } => "thin",
+            Self::CloseGaps { .. } => "close_gaps",
+            Self::AddCutFrame { .. } => "add_cut_frame",
+            Self::Reprocess { .. } => "reprocess",
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), DrawAiError> {
+        let invalid = |detail: String| DrawAiError::new(DrawAiErrorCode::InvalidRequest, detail);
+        match *self {
+            Self::Thicken { radius_px }
+            | Self::Thin { radius_px }
+            | Self::CloseGaps { radius_px } => {
+                if radius_px == 0 || radius_px > DRAW_AI_MAX_MORPH_RADIUS_PX {
+                    return Err(invalid(format!(
+                        "radius_px 应在 1～{DRAW_AI_MAX_MORPH_RADIUS_PX}"
+                    )));
+                }
+            }
+            Self::AddCutFrame {
+                offset_mm,
+                hang_hole_diameter_mm,
+            } => {
+                let (lo, hi) = DRAW_AI_CUT_FRAME_OFFSET_MM;
+                if !offset_mm.is_finite() || !(lo..=hi).contains(&offset_mm) {
+                    return Err(invalid(format!("offset_mm 应在 {lo}～{hi}")));
+                }
+                if let Some(d) = hang_hole_diameter_mm {
+                    let (lo, hi) = DRAW_AI_HANG_HOLE_DIAMETER_MM;
+                    if !d.is_finite() || !(lo..=hi).contains(&d) {
+                        return Err(invalid(format!("hang_hole_diameter_mm 应在 {lo}～{hi}")));
+                    }
+                }
+            }
+            Self::Denoise { .. } | Self::Reprocess { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+/// 元素在画布上的物理尺寸（mm）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawAiSizeMm {
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+impl DrawAiSizeMm {
+    pub fn validate(self) -> Result<(), DrawAiError> {
+        let ok = |v: f64| v.is_finite() && v > 0.0 && v <= 10_000.0;
+        if ok(self.width_mm) && ok(self.height_mm) {
+            Ok(())
+        } else {
+            Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidRequest,
+                "width_mm / height_mm 必须是正数",
+            ))
+        }
+    }
+}
+
+/// `POST /api/draw/local-op` 请求。动作字段与本结构平铺在同一层（serde `flatten` 不能与
+/// `deny_unknown_fields` 同用，多余字段被忽略；未知 `action` 仍拒绝）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DrawLocalOpRequest {
+    /// 选中位图的数据 URL；`reprocess` 时传保存的原图。
+    pub image_data_url: String,
+    /// 元素当前在画布上的尺寸，用于毫米与像素换算（外框外扩、挂孔）。
+    pub size: DrawAiSizeMm,
+    #[serde(flatten)]
+    pub action: LocalEditAction,
+}
+
+/// 后处理统计，前端据此给出提示（§2.2）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct CraftPostStats {
+    /// 去杂点后保留的前景连通块数。
+    pub island_count: u32,
+    /// 去掉的小孤岛数。
+    pub removed_island_count: u32,
+    /// 切割时会掉出来的内部块数（`trace_binary` 的内孔里再包着的前景）。
+    pub dropout_count: u32,
+}
+
+/// 位图结果（落 `image` 层，或供前端换成矢量前预览）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DrawAiBitmap {
+    /// 处理后的图片（二值预设为黑白 PNG）。
+    pub image_data_url: String,
+    pub width_px: u32,
+    pub height_px: u32,
+}
+
+/// `POST /api/draw/local-op` 响应。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DrawLocalOpResult {
+    pub action: String,
+    /// 位图类动作的结果；`add_cut_frame` 为空。
+    #[serde(default)]
+    pub bitmap: Option<DrawAiBitmap>,
+    /// `add_cut_frame` 的闭合路径（mm，以元素左上角为原点），落 `cut` 层。
+    #[serde(default)]
+    pub cut_frame: Option<Paths>,
+    pub stats: CraftPostStats,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// `POST /api/draw/ai-generate` 请求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawAiGenerateRequest {
+    pub preset: CraftStylePreset,
+    pub prompt: String,
+    /// 计划落画布的长边（mm）；不传按 50 mm，后端仍按幅面 80% 封顶（§2.6）。
+    #[serde(default)]
+    pub target_long_side_mm: Option<f64>,
+    /// 当前幅面（mm），用于封顶；前端按“手填 → 固件 → 默认 100 mm”取值。
+    #[serde(default)]
+    pub work_area: Option<DrawAiSizeMm>,
+    /// `image` 层每毫米像素数（由当前行距换算），用于重采样；不传按 10 px/mm。
+    #[serde(default)]
+    pub raster_px_per_mm: Option<f64>,
+}
+
+/// 计算落画布长边：请求值（默认 50 mm）与幅面短边 × 80% 取小。
+pub fn draw_ai_target_long_side_mm(requested: Option<f64>, work_area: Option<DrawAiSizeMm>) -> f64 {
+    let wanted = requested
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(DRAW_AI_DEFAULT_LONG_SIDE_MM);
+    match work_area {
+        Some(area) if area.validate().is_ok() => {
+            wanted.min(area.width_mm.min(area.height_mm) * DRAW_AI_MAX_WORK_AREA_FRACTION)
+        }
+        _ => wanted,
+    }
+}
+
+impl DrawAiGenerateRequest {
+    pub fn validate(&self) -> Result<(), DrawAiError> {
+        validate_text("prompt", &self.prompt, DRAW_AI_PROMPT_MAX_CHARS)?;
+        if let Some(v) = self.target_long_side_mm
+            && (!v.is_finite() || v <= 0.0)
+        {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidRequest,
+                "target_long_side_mm 必须是正数",
+            ));
+        }
+        if let Some(area) = self.work_area {
+            area.validate()?;
+        }
+        if let Some(v) = self.raster_px_per_mm
+            && (!v.is_finite() || !(1.0..=50.0).contains(&v))
+        {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidRequest,
+                "raster_px_per_mm 应在 1～50",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn validate_text(field: &str, value: &str, max_chars: usize) -> Result<(), DrawAiError> {
+    if value.trim().is_empty() {
+        return Err(DrawAiError::new(
+            DrawAiErrorCode::InvalidRequest,
+            format!("{field} 不能为空"),
+        ));
+    }
+    if value.chars().count() > max_chars {
+        return Err(DrawAiError::new(
+            DrawAiErrorCode::PromptTooLong,
+            format!("{field} 不能超过 {max_chars} 个字"),
+        ));
+    }
+    Ok(())
+}
+
+/// 生成结果：位图或 SVG。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DrawAiOutput {
+    Bitmap {
+        #[serde(flatten)]
+        bitmap: DrawAiBitmap,
+        /// 后处理前的原图（已按体积上限压缩），供本地重调；放不下时为空并附提示。
+        #[serde(default)]
+        original_data_url: Option<String>,
+    },
+    /// 矢量结果（剪影、印章描边或 `simple_svg`），前端走与「导入 SVG」相同的清洗与导入链。
+    Svg { svg: String },
+}
+
+/// `POST /api/draw/ai-generate` 与 `/api/draw/ai-edit` 的响应。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DrawAiGenerateResult {
+    pub preset: CraftStylePreset,
+    pub layer: DrawLayerTarget,
+    /// 建议落画布的尺寸（§2.6）。
+    pub size: DrawAiSizeMm,
+    pub output: DrawAiOutput,
+    pub stats: CraftPostStats,
+    /// 实际调用的模型名，便于用户对比效果。
+    pub model: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// `POST /api/draw/ai-edit` 请求（B 路，阶段 3）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawAiEditRequest {
+    pub image_data_url: String,
+    pub instruction: String,
+    /// 选中元素当前尺寸；结果按原包围盒原位替换。
+    pub size: DrawAiSizeMm,
+    /// 生成该图时用的预设，决定后处理；不传按 `photo_engrave`（只裁白边，不二值化）。
+    #[serde(default)]
+    pub preset: Option<CraftStylePreset>,
+}
+
+impl DrawAiEditRequest {
+    pub fn validate(&self) -> Result<(), DrawAiError> {
+        validate_text(
+            "instruction",
+            &self.instruction,
+            DRAW_AI_INSTRUCTION_MAX_CHARS,
+        )?;
+        self.size.validate()?;
+        if self.image_data_url.trim().is_empty() {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidRequest,
+                "image_data_url 不能为空",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 错误码（写入 `docs/developer/api-contracts.md`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawAiErrorCode {
+    /// AI 生图未开启（默认关闭）。
+    DrawAiDisabled,
+    /// 未填密钥或未选模型。
+    DrawAiNotConfigured,
+    /// 已有一个 AI 请求在进行。
+    DrawAiBusy,
+    /// 请求字段不合法。
+    InvalidRequest,
+    /// 提示词或指令过长。
+    PromptTooLong,
+    /// 图片体积或像素超限、格式不支持。
+    ImageTooLarge,
+    /// 配置不合法（地址、模型名）。
+    InvalidSettings,
+    /// 当前调用方无权修改配置。
+    SettingsReadOnly,
+    /// 上游超时。
+    DrawAiUpstreamTimeout,
+    /// 上游返回错误（额度、鉴权、内容策略等），正文已脱敏。
+    DrawAiUpstreamFailed,
+    /// 上游返回的内容无法使用（没有图片、SVG 不合法等）。
+    DrawAiInvalidOutput,
+}
+
+impl DrawAiErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DrawAiDisabled => "draw_ai_disabled",
+            Self::DrawAiNotConfigured => "draw_ai_not_configured",
+            Self::DrawAiBusy => "draw_ai_busy",
+            Self::InvalidRequest => "invalid_request",
+            Self::PromptTooLong => "prompt_too_long",
+            Self::ImageTooLarge => "image_too_large",
+            Self::InvalidSettings => "invalid_settings",
+            Self::SettingsReadOnly => "settings_read_only",
+            Self::DrawAiUpstreamTimeout => "draw_ai_upstream_timeout",
+            Self::DrawAiUpstreamFailed => "draw_ai_upstream_failed",
+            Self::DrawAiInvalidOutput => "draw_ai_invalid_output",
+        }
+    }
+
+    /// 对应的 HTTP 状态码。
+    pub fn http_status(self) -> u16 {
+        match self {
+            Self::InvalidRequest | Self::PromptTooLong | Self::InvalidSettings => 400,
+            Self::SettingsReadOnly => 403,
+            Self::DrawAiDisabled | Self::DrawAiNotConfigured | Self::DrawAiBusy => 409,
+            Self::ImageTooLarge => 413,
+            Self::DrawAiUpstreamFailed | Self::DrawAiInvalidOutput => 502,
+            Self::DrawAiUpstreamTimeout => 504,
+        }
+    }
+}
+
+/// 带错误码的失败结果；`message` 是给用户看的简短中文，不含密钥、完整 URL 或上游原文。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DrawAiError {
+    pub code: DrawAiErrorCode,
+    pub message: String,
+}
+
+impl DrawAiError {
+    pub fn new(code: DrawAiErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for DrawAiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code.as_str(), self.message)
+    }
+}
+
+impl std::error::Error for DrawAiError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_ids_round_trip_and_match_as_str() {
+        for preset in CraftStylePreset::ALL {
+            let json = serde_json::to_string(&preset).unwrap();
+            assert_eq!(json, format!("\"{}\"", preset.as_str()));
+            let back: CraftStylePreset = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, preset);
+        }
+    }
+
+    #[test]
+    fn bitmap_presets_only_land_on_image_layer() {
+        for preset in CraftStylePreset::ALL {
+            let layer = preset.default_layer();
+            match preset {
+                CraftStylePreset::LineArt
+                | CraftStylePreset::Woodcut
+                | CraftStylePreset::PhotoEngrave => assert_eq!(layer, DrawLayerTarget::Image),
+                CraftStylePreset::CutSilhouette => assert_eq!(layer, DrawLayerTarget::Cut),
+                CraftStylePreset::StampSeal | CraftStylePreset::SimpleSvg => {
+                    assert_eq!(layer, DrawLayerTarget::Engrave)
+                }
+            }
+        }
+        assert_eq!(
+            CraftStylePreset::SimpleSvg.channel(),
+            DrawAiChannel::TextModel
+        );
+        assert_eq!(
+            CraftStylePreset::Woodcut.channel(),
+            DrawAiChannel::ImageModel
+        );
+    }
+
+    #[test]
+    fn settings_default_is_disabled_openrouter() {
+        let settings = DrawAiSettings::default();
+        assert!(!settings.enabled);
+        assert_eq!(settings.provider, DrawAiProviderKind::OpenRouter);
+        assert_eq!(settings.base_url, DRAW_AI_DEFAULT_BASE_URL);
+        assert!(settings.validate().is_ok());
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["provider"], "openrouter");
+        // 旧配置缺字段时按默认值补齐
+        let partial: DrawAiSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(partial.enabled);
+        assert_eq!(partial.base_url, DRAW_AI_DEFAULT_BASE_URL);
+    }
+
+    #[test]
+    fn settings_reject_unknown_fields_so_keys_never_land_in_settings_json() {
+        let err = serde_json::from_str::<DrawAiSettings>(r#"{"api_key":"<token>"}"#);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn settings_base_url_rules() {
+        let with = |url: &str| DrawAiSettings {
+            base_url: url.into(),
+            ..DrawAiSettings::default()
+        };
+        assert!(with("https://openrouter.ai/api/v1").validate().is_ok());
+        assert!(with("http://127.0.0.1:18090/v1").validate().is_ok());
+        assert!(with("http://localhost:8080").validate().is_ok());
+        for bad in [
+            "",
+            "http://openrouter.ai/api/v1",
+            "ftp://example.com",
+            "https://user:pass@openrouter.ai/api/v1",
+            "https://openrouter.ai/api/v1?key=x",
+            "not a url",
+        ] {
+            let err = with(bad).validate().unwrap_err();
+            assert_eq!(err.code, DrawAiErrorCode::InvalidSettings, "{bad}");
+        }
+    }
+
+    #[test]
+    fn settings_model_name_rules_and_edit_fallback() {
+        let mut settings = DrawAiSettings {
+            image_model: "vendor/image-model-1".into(),
+            ..DrawAiSettings::default()
+        };
+        assert!(settings.validate().is_ok());
+        assert_eq!(settings.effective_edit_model(), "vendor/image-model-1");
+        assert!(settings.has_model_for(DrawAiChannel::ImageModel));
+        assert!(!settings.has_model_for(DrawAiChannel::TextModel));
+        settings.edit_model = "vendor/edit:free".into();
+        assert_eq!(settings.effective_edit_model(), "vendor/edit:free");
+        settings.svg_model = "bad model; rm".into();
+        assert_eq!(
+            settings.validate().unwrap_err().code,
+            DrawAiErrorCode::InvalidSettings
+        );
+    }
+
+    #[test]
+    fn local_op_request_parses_flattened_action() {
+        let req: DrawLocalOpRequest = serde_json::from_str(
+            r#"{"image_data_url":"data:image/png;base64,AA==","size":{"width_mm":40,"height_mm":30},"action":"add_cut_frame","offset_mm":2.0,"hang_hole_diameter_mm":4}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            req.action,
+            LocalEditAction::AddCutFrame {
+                offset_mm: 2.0,
+                hang_hole_diameter_mm: Some(4.0)
+            }
+        );
+        assert!(req.action.validate().is_ok());
+        assert_eq!(req.action.as_str(), "add_cut_frame");
+
+        let denoise: DrawLocalOpRequest = serde_json::from_str(
+            r#"{"image_data_url":"x","size":{"width_mm":1,"height_mm":1},"action":"denoise"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            denoise.action,
+            LocalEditAction::Denoise { min_area_px: None }
+        );
+
+        assert!(
+            serde_json::from_str::<DrawLocalOpRequest>(
+                r#"{"image_data_url":"x","size":{"width_mm":1,"height_mm":1},"action":"repaint"}"#,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn local_op_limits() {
+        let bad = [
+            LocalEditAction::Thicken { radius_px: 0 },
+            LocalEditAction::Thin {
+                radius_px: DRAW_AI_MAX_MORPH_RADIUS_PX + 1,
+            },
+            LocalEditAction::AddCutFrame {
+                offset_mm: 0.1,
+                hang_hole_diameter_mm: None,
+            },
+            LocalEditAction::AddCutFrame {
+                offset_mm: f64::NAN,
+                hang_hole_diameter_mm: None,
+            },
+            LocalEditAction::AddCutFrame {
+                offset_mm: 2.0,
+                hang_hole_diameter_mm: Some(50.0),
+            },
+        ];
+        for action in bad {
+            assert_eq!(
+                action.validate().unwrap_err().code,
+                DrawAiErrorCode::InvalidRequest,
+                "{action:?}"
+            );
+        }
+        assert!(
+            LocalEditAction::CloseGaps { radius_px: 2 }
+                .validate()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn generate_request_validation() {
+        let base = DrawAiGenerateRequest {
+            preset: CraftStylePreset::CutSilhouette,
+            prompt: "一只坐着的猫".into(),
+            target_long_side_mm: None,
+            work_area: None,
+            raster_px_per_mm: None,
+        };
+        assert!(base.validate().is_ok());
+        let empty = DrawAiGenerateRequest {
+            prompt: "   ".into(),
+            ..base.clone()
+        };
+        assert_eq!(
+            empty.validate().unwrap_err().code,
+            DrawAiErrorCode::InvalidRequest
+        );
+        let long = DrawAiGenerateRequest {
+            prompt: "猫".repeat(DRAW_AI_PROMPT_MAX_CHARS + 1),
+            ..base.clone()
+        };
+        assert_eq!(
+            long.validate().unwrap_err().code,
+            DrawAiErrorCode::PromptTooLong
+        );
+        let exact = DrawAiGenerateRequest {
+            prompt: "猫".repeat(DRAW_AI_PROMPT_MAX_CHARS),
+            ..base.clone()
+        };
+        assert!(exact.validate().is_ok());
+        let bad_density = DrawAiGenerateRequest {
+            raster_px_per_mm: Some(0.0),
+            ..base
+        };
+        assert!(bad_density.validate().is_err());
+    }
+
+    #[test]
+    fn target_long_side_defaults_and_caps_to_work_area() {
+        assert_eq!(draw_ai_target_long_side_mm(None, None), 50.0);
+        let small = DrawAiSizeMm {
+            width_mm: 100.0,
+            height_mm: 40.0,
+        };
+        assert!((draw_ai_target_long_side_mm(None, Some(small)) - 32.0).abs() < 1e-9);
+        let big = DrawAiSizeMm {
+            width_mm: 400.0,
+            height_mm: 400.0,
+        };
+        assert_eq!(draw_ai_target_long_side_mm(Some(120.0), Some(big)), 120.0);
+        assert_eq!(draw_ai_target_long_side_mm(Some(-1.0), None), 50.0);
+    }
+
+    #[test]
+    fn output_serializes_with_kind_tag() {
+        let result = DrawAiGenerateResult {
+            preset: CraftStylePreset::LineArt,
+            layer: DrawLayerTarget::Image,
+            size: DrawAiSizeMm {
+                width_mm: 50.0,
+                height_mm: 40.0,
+            },
+            output: DrawAiOutput::Bitmap {
+                bitmap: DrawAiBitmap {
+                    image_data_url: "data:image/png;base64,AA==".into(),
+                    width_px: 500,
+                    height_px: 400,
+                },
+                original_data_url: None,
+            },
+            stats: CraftPostStats::default(),
+            model: "vendor/image-model-1".into(),
+            warnings: vec![],
+        };
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["output"]["kind"], "bitmap");
+        assert_eq!(json["output"]["width_px"], 500);
+        assert_eq!(json["layer"], "image");
+        let back: DrawAiGenerateResult = serde_json::from_value(json).unwrap();
+        assert_eq!(back, result);
+
+        let svg = serde_json::to_value(DrawAiOutput::Svg {
+            svg: "<svg/>".into(),
+        })
+        .unwrap();
+        assert_eq!(svg["kind"], "svg");
+    }
+
+    #[test]
+    fn edit_request_validation() {
+        let req = DrawAiEditRequest {
+            image_data_url: "data:image/png;base64,AA==".into(),
+            instruction: "去掉背景里的树".into(),
+            size: DrawAiSizeMm {
+                width_mm: 50.0,
+                height_mm: 50.0,
+            },
+            preset: None,
+        };
+        assert!(req.validate().is_ok());
+        let too_long = DrawAiEditRequest {
+            instruction: "改".repeat(DRAW_AI_INSTRUCTION_MAX_CHARS + 1),
+            ..req.clone()
+        };
+        assert_eq!(
+            too_long.validate().unwrap_err().code,
+            DrawAiErrorCode::PromptTooLong
+        );
+        let zero = DrawAiEditRequest {
+            size: DrawAiSizeMm {
+                width_mm: 0.0,
+                height_mm: 10.0,
+            },
+            ..req
+        };
+        assert!(zero.validate().is_err());
+    }
+
+    #[test]
+    fn error_codes_have_stable_strings_and_statuses() {
+        let codes = [
+            (DrawAiErrorCode::DrawAiDisabled, "draw_ai_disabled", 409),
+            (
+                DrawAiErrorCode::DrawAiNotConfigured,
+                "draw_ai_not_configured",
+                409,
+            ),
+            (DrawAiErrorCode::DrawAiBusy, "draw_ai_busy", 409),
+            (DrawAiErrorCode::InvalidRequest, "invalid_request", 400),
+            (DrawAiErrorCode::PromptTooLong, "prompt_too_long", 400),
+            (DrawAiErrorCode::ImageTooLarge, "image_too_large", 413),
+            (DrawAiErrorCode::InvalidSettings, "invalid_settings", 400),
+            (DrawAiErrorCode::SettingsReadOnly, "settings_read_only", 403),
+            (
+                DrawAiErrorCode::DrawAiUpstreamTimeout,
+                "draw_ai_upstream_timeout",
+                504,
+            ),
+            (
+                DrawAiErrorCode::DrawAiUpstreamFailed,
+                "draw_ai_upstream_failed",
+                502,
+            ),
+            (
+                DrawAiErrorCode::DrawAiInvalidOutput,
+                "draw_ai_invalid_output",
+                502,
+            ),
+        ];
+        for (code, text, status) in codes {
+            assert_eq!(code.as_str(), text);
+            assert_eq!(serde_json::to_value(code).unwrap(), text);
+            assert_eq!(code.http_status(), status);
+        }
+    }
+}

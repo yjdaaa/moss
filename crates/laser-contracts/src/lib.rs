@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub mod approval;
+pub mod draw_ai;
 pub mod geometry;
 pub mod risk;
 
