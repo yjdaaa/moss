@@ -1201,11 +1201,19 @@ button.conn-pill:hover {
 }
 @media (max-width: 1120px) {
   /* 中窄屏不把底栏压进 Excalidraw 左下 248px 缩放/撤销区，直接上移避让；并禁用并排图钉防压扁画布 */
-  .draw-bottom-dock-wrap,
-  .ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-bottom-dock-wrap {
+  .draw-bottom-dock-wrap {
     left: 12px;
     right: 12px;
     bottom: 62px;
+  }
+  /* 窄屏悬浮抽屉展开时收起底部重复药丸，避免 392px 抽屉盖住药丸右半截（抽屉脚栏已提供重算与发送） */
+  .ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-bottom-dock-wrap {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-board-action-bar {
+    pointer-events: none;
   }
   .draw-dock-origin > span {
     display: none;

@@ -342,10 +342,22 @@ export function DrawPage({
   const drawerOpen = drawer.open;
   const drawerTab = drawer.tab;
   const [drawerPinned, setDrawerPinned] = useState(false);
+  const drawerPinnedRef = useRef(false);
+  drawerPinnedRef.current = drawerPinned;
+  const prevExOverlayOpenRef = useRef(false);
   const drawerRef = useRef(null);
+  const drawJobUnknown = Boolean((jobStatusUnknown && workflowId) || result?.result?.status === "unknown");
+  const prevJobUnknownRef = useRef(false);
   const openDrawer = useCallback((tab) => {
     setDrawer({ open: true, tab });
   }, []);
+  useEffect(() => {
+    // 轮询失联或任务转入未知态时自动滑出「刀路与发送」，确保“状态未知，请到设备旁确认”告警不被收起抽屉的 inert 隐藏
+    if (drawJobUnknown && !prevJobUnknownRef.current) {
+      openDrawer("send");
+    }
+    prevJobUnknownRef.current = drawJobUnknown;
+  }, [drawJobUnknown, openDrawer]);
   const setDrawerTab = useCallback((tab) => {
     setDrawer((prev) => (prev.tab === tab ? prev : { ...prev, tab }));
   }, []);
@@ -381,6 +393,16 @@ export function DrawPage({
     }
     el.inert = !drawerOpen;
   }, [drawerOpen, drawerTab]);
+  useEffect(() => {
+    // 打开浮动抽屉时若 Excalidraw 右侧原面板（搜索/素材库）仍开着，主动收起它避免双层叠压
+    if (!drawerOpen) return;
+    const isFloating = !drawerPinned || (typeof window !== "undefined" && window.innerWidth <= 1120);
+    if (!isFloating) return;
+    const api = excalidrawApiRef.current;
+    if (api?.getAppState?.()?.openSidebar) {
+      api.updateScene?.({ appState: { openSidebar: null } });
+    }
+  }, [drawerOpen, drawerPinned]);
   useEffect(() => {
     // 固定并排切换改变了画布宽度，下一帧通知 Excalidraw 重算交互坐标与视口
     if (!active || typeof window === "undefined") return undefined;
@@ -2035,7 +2057,9 @@ export function DrawPage({
         onClick={() => toggleDrawer("send")}
         title="打开或收起「刀路与发送」抽屉"
       >
-        {drawJobActive ? (
+        {drawJobUnknown ? (
+          <span className="draw-top-tab-dot is-warn" aria-hidden="true" />
+        ) : drawJobActive ? (
           <span className="draw-top-tab-dot is-running" aria-hidden="true" />
         ) : previewStale ? (
           <span className="draw-top-tab-dot is-warn" aria-hidden="true" />
@@ -2131,6 +2155,15 @@ export function DrawPage({
               setHasSceneImages((prev) => (prev === nextHasImages ? prev : nextHasImages));
               const nextSelection = selectedElementIds(appState).join(",");
               setSelectionKey((prev) => (prev === nextSelection ? prev : nextSelection));
+              // Excalidraw 自带右侧栏（搜索/素材库）或帮助弹窗打开时自动收起浮动 MOSS 抽屉，避免被画布层叠上下文压住
+              const exOverlayOpen = Boolean(appState?.openSidebar || appState?.openDialog);
+              if (exOverlayOpen && !prevExOverlayOpenRef.current) {
+                const isFloating = !drawerPinnedRef.current || (typeof window !== "undefined" && window.innerWidth <= 1120);
+                if (isFloating) {
+                  setDrawer((prev) => (prev.open ? { ...prev, open: false } : prev));
+                }
+              }
+              prevExOverlayOpenRef.current = exOverlayOpen;
             }}
           >
             <MainMenu>
@@ -2431,7 +2464,7 @@ export function DrawPage({
           aria-hidden={!drawerOpen}
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
-            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+            if (event.defaultPrevented || event.nativeEvent?.isComposing || event.keyCode === 229) return;
             if (document.querySelector(".ob-select-popover, .mat-modal-backdrop, .modal-backdrop, .send-overlay.show")) return;
             event.stopPropagation();
             closeDrawer({ restoreFocus: true });

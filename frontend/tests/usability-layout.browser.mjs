@@ -39,6 +39,7 @@ try {
     lastDrawPreviewBody: null,
     lastTextBody: null,
     serveRecent: false,
+    savedExports: [],
   };
   const mockVoice = {
     mode: "official",
@@ -82,6 +83,14 @@ try {
         events: [],
         devices: [],
       };
+    }
+    if (command === "save_export_file") {
+      apiCalls.savedExports.push({
+        filename: args.filename,
+        size: Array.isArray(args.bytes) ? args.bytes.length : 0,
+        text: Array.isArray(args.bytes) ? Buffer.from(args.bytes).toString("utf8") : "",
+      });
+      return `<path>/${args.filename || "export.json"}`;
     }
     return {};
   });
@@ -613,6 +622,26 @@ try {
     buffer: Buffer.from(scenePayload, "utf8"),
   });
   await page.getByText(/已导入场景：dock-test\.excalidraw\.json/).waitFor({ timeout: 10_000 });
+
+  // 实点 <MainMenu>「保存场景（含图层）」验证导出确实触发且含画布图形；再验浮动抽屉与 Excalidraw 原生右侧搜索栏双向互斥防叠压
+  await exMenuBtn.click();
+  await page.locator("#draw-save-scene").click();
+  await page.getByRole("button", { name: "关闭" }).waitFor({ state: "visible", timeout: 5_000 });
+  assert.equal(apiCalls.savedExports.length, 1, "点击主菜单「保存场景」应触发一次导出调用");
+  assert.equal(apiCalls.savedExports[0].filename, "excalidraw-laser-lab.excalidraw.json", "导出文件名应为 .excalidraw.json");
+  assert.ok(JSON.parse(apiCalls.savedExports[0].text).elements.some((el) => el.id === "dock-rect-1"), "导出的场景 JSON 应包含当前画布图形");
+  await page.getByRole("button", { name: "关闭" }).click();
+  await page.locator("#draw-tab-craft-btn").click();
+  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
+  await exMenuBtn.click();
+  await page.locator(".ob-board-stage .excalidraw .dropdown-menu-container button").filter({ hasText: /Find on canvas|搜索/ }).first().click();
+  await page.locator("#draw-drawer:not(.is-open)").waitFor({ timeout: 5_000 });
+  await page.locator(".ob-board-stage .excalidraw .sidebar").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator("#draw-dock-material").click();
+  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator(".ob-board-stage .excalidraw .sidebar").waitFor({ state: "detached", timeout: 5_000 });
+  await page.locator("#draw-drawer-close").click();
+  await page.locator("#draw-drawer:not(.is-open)").waitFor({ timeout: 5_000 });
 
   // 2026-11-26 导入 SVG：真实画板里清洗、测量后作为带矢量轮廓的图片元素加入场景，生成预览时随 scene_json 发给后端
   await page.locator("#draw-import-svg-input").waitFor({ state: "attached" });

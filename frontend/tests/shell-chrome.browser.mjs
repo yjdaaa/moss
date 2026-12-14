@@ -139,15 +139,15 @@ try {
   // 精简顶栏下，右上抽屉开关下移避开顶栏且不得与 Excalidraw 中央图形工具栏重叠
   const craftTabBox = await page.locator("#draw-tab-craft-btn").boundingBox();
   const exToolbarBox = await page.locator(".ob-board-stage .excalidraw .App-toolbar").boundingBox();
-  if (craftTabBox && exToolbarBox) {
-    const collides = !(
-      craftTabBox.x + craftTabBox.width <= exToolbarBox.x + 1
-      || craftTabBox.x >= exToolbarBox.x + exToolbarBox.width - 1
-      || craftTabBox.y + craftTabBox.height <= exToolbarBox.y + 1
-      || craftTabBox.y >= exToolbarBox.y + exToolbarBox.height - 1
-    );
-    assert.equal(collides, false, "精简顶栏下画板右上抽屉入口不得叠压 Excalidraw 中央工具栏");
-  }
+  assert.ok(craftTabBox, "画板右上「工艺与图层」抽屉入口必须可见");
+  assert.ok(exToolbarBox, "Excalidraw 中央图形工具栏必须可见");
+  const collides = !(
+    craftTabBox.x + craftTabBox.width <= exToolbarBox.x + 1
+    || craftTabBox.x >= exToolbarBox.x + exToolbarBox.width - 1
+    || craftTabBox.y + craftTabBox.height <= exToolbarBox.y + 1
+    || craftTabBox.y >= exToolbarBox.y + exToolbarBox.height - 1
+  );
+  assert.equal(collides, false, "精简顶栏下画板右上抽屉入口不得叠压 Excalidraw 中央工具栏");
   await page.locator("#draw-tab-craft-btn").click();
   await page.locator("#draw-drawer.is-open").waitFor({ timeout: 5_000 });
   await settle();
@@ -160,7 +160,7 @@ try {
   await page.locator(".ob-select-popover").waitFor({ timeout: 5_000 });
   await page.keyboard.press("Escape");
   await page.locator(".ob-select-popover").waitFor({ state: "detached", timeout: 5_000 });
-  // 精简顶栏下固定并排抽屉时，抽屉关闭钮仍不得被右上精简顶栏遮挡；缩窄到 901–1120px 退回悬浮态后内容区不坍塌且顶栏不遮挡
+  // 精简顶栏下固定并排抽屉时，抽屉关闭钮仍不得被右上精简顶栏遮挡；缩窄到 901–1120px 退回悬浮态后内容区不坍塌、顶栏不遮挡且隐藏重复底栏
   await page.locator("#draw-drawer-pin").click();
   await settle();
   await page.setViewportSize({ width: 1040, height: 760 });
@@ -170,16 +170,21 @@ try {
   const narrowPaneBox = await page.locator("#draw-drawer.is-open .draw-drawer-pane-host:not([hidden])").boundingBox();
   const narrowCloseBox = await page.locator("#draw-drawer-close").boundingBox();
   const narrowCraftTabBox = await page.locator("#draw-tab-craft-btn").boundingBox();
+  assert.ok(compactTopBox, "精简顶栏必须可见");
   assert.ok(narrowDrawerBox && narrowDrawerBox.height >= 400, `901–1120px 精简顶栏+图钉态抽屉不得坍塌（height=${narrowDrawerBox?.height}）`);
   assert.ok(narrowPaneBox && narrowPaneBox.height >= 200, `901–1120px 精简顶栏+图钉态抽屉内容区不得为 0（height=${narrowPaneBox?.height}）`);
-  if (compactTopBox && narrowCloseBox && narrowCraftTabBox) {
-    assert.ok(narrowCloseBox.y >= compactTopBox.y + compactTopBox.height - 2, "901–1120px 退回悬浮抽屉后关闭钮须位于精简顶栏下方");
-    assert.ok(narrowCraftTabBox.y >= compactTopBox.y + compactTopBox.height - 2, "901–1120px 精简顶栏下右上抽屉开关须回到下移避让位");
-  }
+  assert.ok(narrowCloseBox && narrowCraftTabBox, "901–1120px 下关闭钮与右上抽屉入口必须可见");
+  assert.ok(narrowCloseBox.y >= compactTopBox.y + compactTopBox.height - 2, "901–1120px 退回悬浮抽屉后关闭钮须位于精简顶栏下方");
+  assert.ok(narrowCraftTabBox.y >= compactTopBox.y + compactTopBox.height - 2, "901–1120px 精简顶栏下右上抽屉开关须回到下移避让位");
+  assert.equal(await page.locator("#draw-board-action-bar").isVisible(), false, "901–1120px 悬浮抽屉展开时须隐藏底部重复药丸避免右半截被压住");
   await page.setViewportSize({ width: 1280, height: 760 });
   await settle();
-  await page.locator("#draw-drawer-close").click();
+  // 在抽屉内按 Escape 收起抽屉，校验 inert 生效且焦点归还至对应触发按钮
+  await page.locator("#draw-drawer-tab-craft").focus();
+  await page.keyboard.press("Escape");
   await page.locator("#draw-drawer:not(.is-open)").waitFor({ timeout: 5_000 });
+  assert.equal(await page.evaluate(() => Boolean(document.getElementById("draw-drawer")?.inert)), true, "抽屉收起后须设置 inert 防止隐藏焦点滞留");
+  await page.waitForFunction(() => document.activeElement?.id === "draw-tab-craft-btn", null, { timeout: 5_000 });
   await page.locator('.ob-nav-item[title="雕刻工作台"], .ob-nav-item:has-text("雕刻工作台")').first().click();
   await page.evaluate(() => window.scrollTo(0, 0));
   await settle();

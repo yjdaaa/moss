@@ -311,25 +311,23 @@ try {
   await noHorizontalOverflow("画板 700px");
   assert.equal(await page.locator("#draw-drawer-pin").isVisible(), false, "窄屏 <= 760px 隐藏图钉按钮防画布归零");
   const mobileAiBox = await page.locator("#draw-ai-generate-btn").boundingBox();
+  assert.ok(mobileAiBox, "700px 窄屏下 AI 生图按钮必须可见");
   const mobileExToolbar = page.locator(".ob-board-stage .excalidraw--mobile .App-toolbar").first();
-  if (await mobileExToolbar.count()) {
-    const tbBox = await mobileExToolbar.boundingBox();
-    if (tbBox && mobileAiBox) {
-      assert.ok(
-        mobileAiBox.y >= tbBox.y + tbBox.height - 2,
-        `窄屏 mobile 模式下 AI 生图按钮须位于 Excalidraw 顶部图形栏下方（ai=${JSON.stringify(mobileAiBox)} toolbar=${JSON.stringify(tbBox)}）`,
-      );
-    }
-  }
+  await mobileExToolbar.waitFor({ state: "visible", timeout: 5_000 });
+  const tbBox = await mobileExToolbar.boundingBox();
+  assert.ok(tbBox, "700px 窄屏下 Excalidraw 顶部图形栏必须可见");
+  assert.ok(
+    mobileAiBox.y >= tbBox.y + tbBox.height - 2,
+    `窄屏 mobile 模式下 AI 生图按钮须位于 Excalidraw 顶部图形栏下方（ai=${JSON.stringify(mobileAiBox)} toolbar=${JSON.stringify(tbBox)}）`,
+  );
   const mobileTabsBox = await page.locator(".ob-board-stage .draw-top-right-tabs").boundingBox();
-  if (mobileTabsBox && mobileAiBox) {
-    const overlapX = mobileAiBox.x < mobileTabsBox.x + mobileTabsBox.width && mobileAiBox.x + mobileAiBox.width > mobileTabsBox.x;
-    const overlapY = mobileAiBox.y < mobileTabsBox.y + mobileTabsBox.height && mobileAiBox.y + mobileAiBox.height > mobileTabsBox.y;
-    assert.ok(
-      !(overlapX && overlapY),
-      `窄屏 mobile 模式下 AI 生图按钮不得与右侧抽屉切换按钮重叠（ai=${JSON.stringify(mobileAiBox)} tabs=${JSON.stringify(mobileTabsBox)}）`,
-    );
-  }
+  assert.ok(mobileTabsBox, "700px 窄屏下右侧抽屉切换按钮必须可见");
+  const overlapX = mobileAiBox.x < mobileTabsBox.x + mobileTabsBox.width && mobileAiBox.x + mobileAiBox.width > mobileTabsBox.x;
+  const overlapY = mobileAiBox.y < mobileTabsBox.y + mobileTabsBox.height && mobileAiBox.y + mobileAiBox.height > mobileTabsBox.y;
+  assert.ok(
+    !(overlapX && overlapY),
+    `窄屏 mobile 模式下 AI 生图按钮不得与右侧抽屉切换按钮重叠（ai=${JSON.stringify(mobileAiBox)} tabs=${JSON.stringify(mobileTabsBox)}）`,
+  );
   await page.goto(new URL("index.html", local).href, { waitUntil: "domcontentloaded" });
   await page.locator(".ob-canvas").waitFor({ timeout: 20_000 });
   assert.equal(await page.locator(".ob-canvas--two").count(), 0, "手机宽度不进两栏");

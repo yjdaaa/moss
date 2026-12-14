@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复创作画板异构交叉复核发现的 4 项细节：窄屏开抽屉不压底栏、任务状态未知自动弹告警抽屉、抽屉与原生侧栏互斥（2026-12-14）
+
+- **现象**：在 `901–1120px` 宽下展开右侧悬浮抽屉会压住底部悬浮药丸右半截；任务轮询失联进入未知态时右上「刀路与发送」亮绿点且抽屉收起会藏住告警；`.ob-board-stage` 的 `contain: layout paint` 令悬浮抽屉压住 Excalidraw 自带搜索/素材库侧边栏与帮助弹窗；React 18 `onKeyDown` 合成事件未读 `nativeEvent.isComposing`；4 处浏览器测试断言带 `if (box)` 条件跳过。
+- **根因与修复**：`<= 1120px` 下悬浮抽屉展开时隐藏底部重复药丸（抽屉脚栏保留重算与发送）；`DrawPage` 新增 `drawJobUnknown`（状态未知时页签圆点改 `is-warn` 并自动滑出「刀路与发送」）；为浮动抽屉与 Excalidraw `openSidebar` / `openDialog` 增加双向互斥收起；`Escape` 监听改读 `event.nativeEvent?.isComposing`；不改接口、默认值与安全门禁。
+- **验证**：将 `shell-chrome`、`workbench-layout` 4 处守卫断言改为严格非空校验，补充 `1040×760` 底栏隐藏、`Escape` 收起抽屉还原焦点与 `inert`、`usability-layout` 实点主菜单「保存场景」导出及抽屉与原生搜索栏双向互斥；通过 `node scripts/verify.mjs --finish`（141 项脚本单测、前端 ESLint、760 项前端单测、26 项 Playwright 浏览器测试、前端生产构建与本机桌面程序快更，未改 Rust 与发送路由未重跑 Rust 单测及 E2E）。未实机连接硬件。
+- **关联**：`frontend/src/pages/DrawPage.jsx`、`frontend/src/styles/15-workbench-draw-lab.css`、`frontend/tests/{shell-chrome,usability-layout,workbench-layout}.browser.mjs`。
+
 ### 重构创作画板为全屏纯画布与右侧按需双抽屉，保留全部原生图形交互与加工功能（2026-12-14）
 
 - **现象**：创作画板此前上下堆叠 7 层栏位与画布下方两张常驻自由拖拽大卡，首屏画布被压扁且选中图形会触发画布高度跳动；顶部自建按钮与 Excalidraw 原生左上菜单功能重叠，工艺图层与刀路发送区表单重复且嵌套滚动。
