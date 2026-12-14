@@ -458,12 +458,19 @@
   gap: 7px;
   font-size: 12.5px;
   font-weight: 500;
+  line-height: 18px;
   font-family: inherit;
   padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid transparent;
   background: var(--ob-raise);
   white-space: nowrap;
+}
+.ob-pill--sm {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 16px;
+  gap: 5px;
 }
 button.ob-pill {
   cursor: pointer;

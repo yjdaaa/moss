@@ -690,7 +690,7 @@ export function BuiltinModelGroups({ builtin }) {
               <div className="voice-chain-meta" id="voice-builtin-chain-meta">
                 {pipeline.chainMeta.firstAudioText && (
                   <span
-                    className="ob-pill ob-pill--info"
+                    className="ob-pill ob-pill--sm ob-pill--info"
                     id="voice-chain-first-audio"
                     title={pipeline.chainMeta.firstAudioHint}
                   >

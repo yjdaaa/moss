@@ -95,10 +95,10 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
         <label className="voice-check"><input type="checkbox" checked={form.enabled} onChange={(e) => change("enabled", e.target.checked)} id="voice-mcp-enabled" /><span>保存后启用此服务</span></label>
       </div>
       <h4>{form.type === "stdio" ? "环境变量凭据" : "请求头凭据"}</h4>
-      {form.credentials.map((item, index) => <div className="voice-form-grid" key={index}>
+      {form.credentials.map((item, index) => <div className="voice-mcp-cred-row" key={index}>
         <label><span>{form.type === "stdio" ? "环境变量名" : "请求头名（小写）"}</span><input className="text-input mono" value={item.key} onChange={(e) => credential(index, "key", e.target.value)} aria-label={`凭据名称 ${index + 1}`} /></label>
         <label><span>{item.saved ? "已保存；留空不变" : "凭据值"}</span><input type="password" className="text-input" value={item.value} onChange={(e) => credential(index, "value", e.target.value)} autoComplete="new-password" aria-label={`凭据值 ${index + 1}`} /></label>
-        <button className="btn btn-ghost" disabled={busy} onClick={() => change("credentials", form.credentials.filter((_, i) => i !== index))}>移除此凭据</button>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => change("credentials", form.credentials.filter((_, i) => i !== index))}>移除此凭据</button>
       </div>)}
       <div className="voice-actions"><button className="btn btn-ghost" disabled={busy || form.credentials.length >= 32} onClick={() => change("credentials", [...form.credentials, { key: "", value: "", saved: false, reference: "" }])} id="voice-mcp-add-secret">添加凭据</button></div>
       {mcpFormError(form) && <p className="voice-hint voice-hint--warn">{mcpFormError(form)}</p>}
@@ -115,7 +115,7 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
           ? "ob-pill--ok"
           : "ob-pill--warn";
       return <div className="voice-builtin-models" key={config.name} id={`voice-mcp-server-${config.name}`}>
-        <h3>{config.name} <span className={`ob-pill ${pillTone}`}>{config.enabled ? mcpConnectionText(connection) : "已停用"}</span></h3>
+        <h3 className="voice-mcp-server-head">{config.name} <span className={`ob-pill ob-pill--sm ${pillTone}`}>{config.enabled ? mcpConnectionText(connection) : "已停用"}</span></h3>
         <p className="voice-muted">{config.transport?.type === "stdio" ? "本机程序" : "Streamable HTTP"} · 连接成功 {connection?.connections || 0} 次{connection?.retry_seconds ? ` · ${connection.retry_seconds} 秒退避重连` : ""}</p>
         {connection?.last_error && <p className="voice-hint voice-hint--warn">{connection.last_error}</p>}
         <div className="voice-actions"><button className="btn btn-ghost" disabled={busy || Boolean(form)} onClick={() => { setNote(""); edit(record); }}>编辑设置</button><button className="btn btn-ghost" disabled={busy || !config.enabled} onClick={() => reconnect(config.name)}><RefreshCw size={14} />重新连接</button><button className="btn btn-ghost" disabled={busy} onClick={() => remove(record)}><Trash2 size={14} />移除</button></div>

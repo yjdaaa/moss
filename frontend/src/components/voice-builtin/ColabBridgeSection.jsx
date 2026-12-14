@@ -376,7 +376,7 @@ function ColabBridgeSection({ builtin }) {
             )}
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-ghost btn-icon"
               disabled={Boolean(busy || cliBusy)}
               onClick={() => runCliAction("refresh")}
               id="voice-colab-cli-refresh"
@@ -553,27 +553,27 @@ function ColabBridgeSection({ builtin }) {
           )}
         </div>
       )}
-      <div className="voice-actions" style={{ marginTop: 6, flexWrap: "wrap", gap: 8 }}>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={handleTest}
-          disabled={Boolean(busy || testing || runnerBusy)}
-          id="voice-colab-test"
-        >
-          <FlaskConical size={13} /> {testing ? "正在测试三项…" : "测试联动（对话 + 看图 + 克隆声）"}
-        </button>
-        <SaveBar
-          id="voice-colab-save"
-          target="Colab T4 专属联动"
-          dirty={dirty}
-          busy={Boolean(busy || testing || cliBusy)}
-          saving={busy === "local-save-colab"}
-          blocked={validationError ? "请先登录 Colab CLI 或补齐地址与密钥" : ""}
-          result={saveResult}
-          onSave={() => commitColab(form)}
-        />
-      </div>
+      <SaveBar
+        id="voice-colab-save"
+        target="Colab T4 专属联动"
+        dirty={dirty}
+        busy={Boolean(busy || testing || cliBusy)}
+        saving={busy === "local-save-colab"}
+        blocked={validationError ? "请先登录 Colab CLI 或补齐地址与密钥" : ""}
+        result={saveResult}
+        onSave={() => commitColab(form)}
+        extra={(
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={handleTest}
+            disabled={Boolean(busy || testing || runnerBusy)}
+            id="voice-colab-test"
+          >
+            <FlaskConical size={13} /> {testing ? "正在测试三项…" : "测试联动（对话 + 看图 + 克隆声）"}
+          </button>
+        )}
+      />
       </div>
     </details>
   );

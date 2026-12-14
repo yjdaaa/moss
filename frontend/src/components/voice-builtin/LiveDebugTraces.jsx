@@ -947,7 +947,7 @@ function LiveDebugTracesInner({ builtin }) {
             />
             <span>同时保存完整过程记录与原始录音（按音源打标，供离线识别测评复用）</span>
           </label>
-          <label className="voice-check">
+          <label className="voice-inline-field">
             <span>保留时长</span>
             <select
               className="text-input"
@@ -1252,7 +1252,7 @@ function LiveDebugTracesInner({ builtin }) {
                   )}
                   <span className="voice-muted mono">{formatTime(trace.at)}</span>
                   {trace.device_id && <span className="voice-muted">{deviceLabel(trace.device_id)}</span>}
-                  <span className={`ob-pill ob-pill--${voiceOutcomeLabel(trace.outcome).tone}`}>{voiceOutcomeLabel(trace.outcome).text}</span>
+                  <span className={`ob-pill ob-pill--${voiceOutcomeLabel(trace.outcome).tone} voice-tag`}>{voiceOutcomeLabel(trace.outcome).text}</span>
                   {v2vText && (
                     <span
                       className="ob-pill ob-pill--info voice-tag"
@@ -1271,7 +1271,7 @@ function LiveDebugTracesInner({ builtin }) {
                     </span>
                   )}
                   {refText && (
-                    <span className="ob-pill ob-pill--ok" title="已写入过程记录真值标注，可直接用于离线识别测评">
+                    <span className="ob-pill ob-pill--ok voice-tag" title="已写入过程记录真值标注，可直接用于离线识别测评">
                       测评真值：{refText}
                     </span>
                   )}
@@ -1291,7 +1291,7 @@ function LiveDebugTracesInner({ builtin }) {
                     </span>
                   )}
                   {trace.truncated && (
-                    <span className="ob-pill ob-pill--warn" title="超长文本或过多工具调用已按上限裁剪">
+                    <span className="ob-pill ob-pill--warn voice-tag" title="超长文本或过多工具调用已按上限裁剪">
                       已截断{trace.tools_dropped ? `（另有 ${trace.tools_dropped} 个工具调用未保留）` : ""}
                     </span>
                   )}
@@ -1535,13 +1535,13 @@ function LiveDebugTracesInner({ builtin }) {
                 {trace.reply && (
                   <div className="voice-debug-line">
                     <span className="voice-muted">MOSS 回复：</span>
-                    <span>{trace.reply}</span>
+                    <span className="voice-debug-text">{trace.reply}</span>
                   </div>
                 )}
                 {spokenDiffers && (
                   <div className="voice-debug-line">
                     <span className="voice-muted">屏幕已播：</span>
-                    <span>{trace.spoken}</span>
+                    <span className="voice-debug-text">{trace.spoken}</span>
                   </div>
                 )}
                 {unspokenReply && (

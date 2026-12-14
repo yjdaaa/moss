@@ -100,7 +100,20 @@
 .voice-debug-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
+}
+.voice-debug-head .ob-pill {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 16px;
+  gap: 5px;
+}
+.voice-debug-head .voice-inline-btn {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+  line-height: 1;
+  border-radius: 7px;
 }
 /* n68 服务事件列表：级别 / 分类胶囊、下一步与可展开的技术细节 */
 .voice-event-list {
@@ -130,9 +143,19 @@
 .voice-debug-line {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   line-height: 1.5;
+}
+.voice-debug-line > .voice-muted,
+.voice-debug-line > .voice-ok,
+.voice-debug-line > .voice-warn {
+  flex: none;
+}
+.voice-debug-text {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .voice-debug-asr {
   padding: 2px 6px;
@@ -1032,7 +1055,7 @@
 .voice-device-allow-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: start;
+  align-items: center;
   gap: 6px 8px;
 }
 .voice-device-allow-head-main {
@@ -1052,7 +1075,7 @@
 .voice-device-allow-close {
   grid-column: 3;
   grid-row: 1;
-  align-self: start;
+  align-self: center;
 }
 .voice-device-allow-subtitle {
   margin: 3px 0 0;

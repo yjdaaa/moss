@@ -219,8 +219,11 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 10px !important;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 10px !important;
   font-size: 11.5px !important;
+  line-height: 1 !important;
 }
 
 .drawer-fold-chevron {

@@ -232,6 +232,12 @@
   gap: 6px;
   font-size: 12.5px;
 }
+.tts-lang-card-head .ob-pill,
+.tts-speaker-title .ob-pill {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 16px;
+}
 .tts-lang-sample {
   font-size: 11px;
   color: var(--ob-fg-3, #94a3b8);
@@ -254,14 +260,24 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.tts-filter-pills .btn {
+  height: 30px;
+  padding: 0 10px;
+  line-height: 1;
+}
 .tts-filter-pills .btn.is-selected {
   border-color: rgba(139, 92, 246, 0.7);
   background: rgba(139, 92, 246, 0.18);
   color: #f8fafc;
 }
-.tts-search-input {
+.tts-filter-bar .tts-search-input {
   flex: 1 1 220px;
   max-width: 300px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 20px;
 }
 .tts-speaker-list {
   display: flex;
@@ -700,6 +716,9 @@
 .ai-bench-speaker-add .btn {
   height: 32px;
   box-sizing: border-box;
+  padding: 0 11px;
+  font-size: 12.5px;
+  line-height: 1;
 }
 .ai-bench-recorder-card {
   gap: 10px;
@@ -923,8 +942,11 @@
 .ai-laser-class-select {
   width: 100%;
   min-width: 0;
-  padding: 6px 24px 6px 8px;
-  font-size: 12px;
+  height: 38px;
+  box-sizing: border-box;
+  padding: 7px 30px 7px 10px;
+  font-size: 12.5px;
+  line-height: 22px;
 }
 /* AI 调机 · 拍照读卡（r108 第 3 步 / r111） */
 .ai-card-read {
@@ -965,8 +987,11 @@
 .ai-card-read-select {
   width: 100%;
   min-width: 0;
-  padding: 6px 24px 6px 8px;
-  font-size: 12px;
+  height: 38px;
+  box-sizing: border-box;
+  padding: 7px 30px 7px 10px;
+  font-size: 12.5px;
+  line-height: 22px;
 }
 .ai-card-read-upload-btn {
   position: relative;
@@ -1134,6 +1159,14 @@
   gap: 6px;
   font-size: 12.5px;
 }
+.ai-card-read-rec-title .ob-pill {
+  padding: 2px 7px;
+  font-size: 11px;
+  line-height: 16px;
+}
+.ai-card-read-rec-title .wb-hint {
+  margin-top: 0;
+}
 .ai-card-read-rec-line {
   font-size: 12.5px;
   color: var(--ob-ink);
@@ -1191,6 +1224,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px 10px;
+}
+.ai-card-read-grid-bar > .lab-label-3 {
+  margin-bottom: 0;
 }
 .ai-card-read-pick-switch {
   display: inline-flex;

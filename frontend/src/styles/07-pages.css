@@ -179,8 +179,9 @@ input:not([type]) {
   border: 1px solid var(--ob-line-2) !important;
   border-radius: 10px;
   color: var(--ob-ink) !important;
-  padding: 9px 12px;
+  padding: 8px 12px;
   font-size: 13.5px;
+  line-height: 20px;
   outline: none;
 }
 input:not([type]):focus {
@@ -305,8 +306,9 @@ input:not([type]):focus {
 }
 .ob-draw-page .primary-button,
 .ob-draw-page .secondary-button,
-.ob-draw-page .ghost-button,
+.ob-draw-page .ghost-button:not(.icon-button),
 .ob-draw-page .danger-button,
+.send-confirm-dialog .primary-button,
 .send-confirm-dialog .secondary-button,
 .send-confirm-dialog .danger-button {
   display: inline-flex;
@@ -314,8 +316,9 @@ input:not([type]):focus {
   justify-content: center;
   gap: 8px;
   border-radius: 11px;
-  padding: 9px 14px;
+  padding: 8px 15px;
   font-size: 13.5px;
+  line-height: 20px;
   font-weight: 600;
   cursor: pointer;
   transition: transform 0.2s var(--ob-ease), filter 0.2s, border-color 0.2s;
@@ -324,6 +327,7 @@ input:not([type]):focus {
 .ob-draw-page .secondary-button:hover:not(:disabled),
 .ob-draw-page .ghost-button:hover:not(:disabled),
 .ob-draw-page .danger-button:hover:not(:disabled),
+.send-confirm-dialog .primary-button:hover:not(:disabled),
 .send-confirm-dialog .secondary-button:hover:not(:disabled),
 .send-confirm-dialog .danger-button:hover:not(:disabled) {
   transform: translateY(-1px);

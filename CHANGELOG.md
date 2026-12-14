@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复「对话记录与排障」及全站 7 页 28 处界面控件上下错位与高度不齐（2026-12-14）
+
+- **现象**：「对话记录与排障」的“保留时长”文字飘在下拉顶边、胶囊与按钮高度参差、长回复换行跑偏；全站标准 `.btn` / `input` / `select` 盒高各不相同（39px / 40.5px / 37.8px），`select` 带 `padding !important` 挤压紧凑下拉框，另有摄像头横幅变纵排、Portal 弹窗主按钮塌陷、数字孪生时间轴与语音中心多处表单高低不齐。
+- **根因与修复**：公共底座统一标准 `.btn` / 单行 `input`（含无 `type` 输入）/ `select` 为 38px 并去掉 `select` 的 `padding !important`，新增低权重 `.btn-icon`（显式挂 7 处纯图标按钮）、`.btn-sm`、`.btn-secondary`、`.ob-pill--sm` 与全局 `.checkbox-row`；「对话记录与排障」改用 `.voice-inline-field`、`.voice-debug-text` 与 `.voice-tag`，并收口语音中心（Colab 联动按钮并入 `SaveBar`、第三方 MCP 凭据改 3 列网格、服务事件 / 声纹克隆 / 音色弹窗 / 记忆列表）、顶栏胶囊字号、摄像头横幅横排、材料实验室与校准向导、数字孪生时间轴、AI 中心、创作画板、偏好设置弹窗与底部日志抽屉的同类错位；不改业务接口与默认值。
+- **验证**：新增 `uiModalAndScrollFixes.test.mjs` 对齐与 `:only-child` 回归守卫；`node scripts/verify.mjs --finish` 全部通过（含前端 ESLint、760 项前端单测、Playwright 浏览器交互测试、前端构建与本机快更）。未连接真实硬件。
+- **关联**：`frontend/src/styles/{02-controls,04-draw-workspace,05-console,06-shell,07-pages,08-dialogs-approval,09-voice-center,10-component-inline,11-twin,13-voice-devices,14-app-update-camera,15-workbench-draw-lab,16-voice-tts-bench}.css`、`frontend/src/components/voice-builtin/{LiveDebugTraces,BuiltinDevicesPanel,BuiltinEvents,BuiltinModelGroups,ColabBridgeSection}.jsx`、`frontend/src/components/VoiceMcpCard.jsx`、`frontend/src/pages/TwinPage.jsx`、`frontend/tests/uiModalAndScrollFixes.test.mjs`。
+
 ### 语音中心「记录与诊断」去掉“AI 联调与测试已移到 AI 中心”的提示条（2026-12-14）
 
 - **现象**：AI 联调与测试搬到左侧「AI 中心」后，语音中心原位置一直留着一行搬迁提示和跳转按钮，多余占位。

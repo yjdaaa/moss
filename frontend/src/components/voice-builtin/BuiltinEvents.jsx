@@ -87,7 +87,7 @@ function BuiltinEventsInner({ builtin }) {
             />
             <span>只看错误和警告</span>
           </label>
-          <button type="button" className="btn btn-ghost" disabled={exporting} onClick={exportBundle} id="voice-diagnostics-export">
+          <button type="button" className="btn btn-ghost btn-sm" disabled={exporting} onClick={exportBundle} id="voice-diagnostics-export">
             <Download size={13} /> {exporting ? "正在导出…" : "导出诊断包"}
           </button>
         </div>
@@ -110,8 +110,8 @@ function BuiltinEventsInner({ builtin }) {
               <li key={view.key} className={`voice-event voice-event--${view.level}`} data-level={view.level} data-category={view.category} data-source={view.source}>
                 <div className="voice-event-head">
                   <span className={`voice-event-source voice-event-source--${view.source}`}>{view.sourceLabel}</span>
-                  <span className={`ob-pill ob-pill--${view.tone}`}>{view.levelText}</span>
-                  <span className="ob-pill ob-pill--off" title={view.cause || undefined}>{view.categoryLabel}</span>
+                  <span className={`ob-pill ob-pill--sm ob-pill--${view.tone}`}>{view.levelText}</span>
+                  <span className="ob-pill ob-pill--sm ob-pill--off" title={view.cause || undefined}>{view.categoryLabel}</span>
                   <span className="voice-muted mono">{view.time}</span>
                 </div>
                 <div className="voice-event-text">{view.text}</div>

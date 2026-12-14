@@ -569,3 +569,25 @@ test("n134：BuiltinDevicesPanel 仅在 allowed / pending 设备显示移除按�
     await server.close();
   }
 });
+
+test("全站基础控件等高对齐与「对话记录与排障」样式回归守卫", () => {
+  const css = readStylesheet(path.join(SRC_DIR, "styles.css"));
+  assert.doesNotMatch(
+    css,
+    /:has\(\s*>\s*svg:only-child\s*\)/,
+    ":only-child 忽略纯文本节点，会误伤 <Icon /> + 裸文本按钮；纯图标按钮须显式使用 .btn-icon",
+  );
+  assert.match(css, /\.btn\s*\{[^}]*line-height:\s*20px;[^}]*padding:\s*8px 15px;/s, "标准 .btn 应为 38px 盒高");
+  assert.match(
+    css,
+    /select,\s*select\.text-input,\s*\.select-input\s*\{[^}]*padding:\s*8px 34px 8px 12px;\s*font-size:\s*13\.5px;\s*font-weight:\s*500;\s*line-height:\s*20px;/s,
+    "标准 select 应与 .btn / input 同为 38px，且 padding 不加 !important 避免压死紧凑下拉框",
+  );
+  assert.match(css, /\.btn-icon\s*\{[^}]*width:\s*38px;[^}]*height:\s*38px;[^}]*padding:\s*0;/s, "纯图标按钮应使用低权重 .btn-icon");
+  assert.match(css, /\.camera-banner\s*\{[^}]*flex-direction:\s*row;/s, ".camera-banner 须显式横排以免被 .ob-card 覆盖为纵排");
+
+  const tracesSrc = fs.readFileSync(path.join(SRC_DIR, "components/voice-builtin/LiveDebugTraces.jsx"), "utf8");
+  assert.match(tracesSrc, /<label className="voice-inline-field">[\s\S]*?保留时长/, "保留时长下拉不得套在顶部对齐的 .voice-check 中");
+  assert.match(tracesSrc, /className="voice-debug-text"/, "对话正文须包裹 .voice-debug-text 防长文折行错位");
+  assert.match(tracesSrc, /voice-tag/, "对话记录标题栏胶囊须使用统一高度 .voice-tag");
+});

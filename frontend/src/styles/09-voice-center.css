@@ -2,7 +2,8 @@
 .voice-page .mono { font-family: var(--ob-mono); }
 .voice-muted { color: var(--ob-ink-3); font-size: 12px; }
 .voice-ok { color: var(--ob-green); font-size: 12px; font-weight: 600; }
-.voice-bad { color: var(--ob-red-2); }
+.voice-warn { color: var(--ob-amber); font-size: 12px; }
+.voice-bad, .voice-err { color: var(--ob-red-2); font-size: 12px; }
 .voice-break { word-break: break-all; }
 .voice-push { margin-left: auto; }
 /* 语音链路两选一（2026-11-17：删除自建后两张卡平分一行，带图标、当前使用标记与特点） */
@@ -231,7 +232,7 @@
 /* 本地模型（NV6） */
 .voice-local-group { display: flex; flex-direction: column; gap: 6px; }
 .voice-model-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; cursor: pointer; }
-.voice-tag { font-size: 10.5px; padding: 1px 7px; }
+.voice-tag { font-size: 11px; line-height: 16px; padding: 2px 8px; gap: 5px; }
 .voice-model-cell { min-width: 220px; }
 .voice-size { white-space: nowrap; }
 .voice-status { min-width: 96px; max-width: 200px; }
@@ -266,7 +267,10 @@
 .voice-local-tts-trial small { font-size: 12px; }
 .voice-local-tts-trial .voice-local-tts-trial-bad { color: var(--ob-red-2); }
 .voice-check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: var(--ob-ink-2); cursor: pointer; }
-.voice-check input { margin-top: 2px; }
+.voice-check input { margin: 2px 0 0; flex: none; }
+.voice-inline-field { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ob-ink-2); }
+.voice-inline-field > span { white-space: nowrap; }
+.voice-inline-field > select.text-input { height: 32px; padding: 4px 28px 4px 10px; font-size: 12.5px; line-height: 20px; box-sizing: border-box; }
 .voice-check.is-disabled,
 .voice-check:has(input:disabled),
 .settings-label.is-disabled,
@@ -292,7 +296,7 @@
 /* 语音中心分组与保存（UI-3，技术书 §9.5.1 r15） */
 .voice-statusline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 /* 严格模式改为可点击开关（n27）：外观与状态胶囊一致，点击即切换并写入 .env */
-.voice-strict-toggle { font: inherit; cursor: pointer; border: 1px solid transparent; }
+.voice-strict-toggle { cursor: pointer; }
 .voice-strict-toggle:hover:not(:disabled) { border-color: var(--ob-accent-2); }
 .voice-strict-toggle:disabled { cursor: default; opacity: 0.6; }
 .voice-page, .voice-page > .ob-card { min-width: 0; max-width: 100%; }
@@ -302,6 +306,7 @@
 .voice-mode-compact-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--ob-ink); white-space: nowrap; }
 .voice-mode-compact-label svg { color: var(--ob-accent); }
 .voice-mode-toggle { margin-left: auto; flex: none; }
+.voice-mode-compact-bar .voice-mode-toggle { height: 30px; padding: 0 11px; border-radius: 999px; line-height: 1; }
 /* 标签栏吸顶（2026-11-07 布局优化）：长设置页往下翻时仍能直接切换标签；提高不透明度并给组内锚点预留额外滚动间距防遮挡 */
 .voice-pagetabs {
   display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 18px;
@@ -328,6 +333,8 @@
 .voice-tab-dot { color: var(--ob-amber); font-size: 10px; line-height: 1; }
 .voice-tabpanel[hidden], .voice-part[hidden], .voice-group-body[hidden] { display: none !important; }
 .voice-stack, .voice-modesplit { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.voice-stack > p { margin: 0; }
+.voice-stack > .voice-private-more { margin-top: 0; }
 .voice-part { min-width: 0; }
 .voice-section-h {
   display: flex;
@@ -375,7 +382,7 @@
   backface-visibility: hidden;
 }
 .voice-savebar [role="status"], .voice-savebar [role="alert"] { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
-.voice-inline-btn { padding: 3px 10px; font-size: 12px; }
+.voice-inline-btn { padding: 3px 10px; font-size: 12px; line-height: 18px; border-radius: 8px; gap: 5px; }
 .voice-hint > .voice-inline-btn { margin-left: 10px; }
 .voice-inline { display: flex; gap: 8px; align-items: center; }
 .voice-inline .text-input { flex: 1; min-width: 0; }
@@ -395,8 +402,13 @@
 @media (max-width: 720px) {
   .voice-mode-row { grid-template-columns: minmax(0, 1fr); }
 }
+.voice-mcp-server-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-mcp-cred-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px 14px; align-items: end; }
+.voice-mcp-cred-row > label { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 12px; color: var(--ob-ink-2); }
+.voice-mcp-cred-row .text-input { width: 100%; box-sizing: border-box; }
 @media (max-width: 720px) {
   .voice-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .voice-mcp-cred-row { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
   .voice-group-summary, .voice-private-item > summary small { display: none; }
 }
 
@@ -522,12 +534,16 @@
 
 /* 本机声音克隆（曜石统一表单与上传/试听舱） */
 .voice-managed-clone > p { margin: 0; line-height: 1.55; }
-.voice-clone-upload-box {
+.voice-clone-upload-box,
+.voice-form-grid .voice-clone-upload-box {
   position: relative;
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 10px;
-  min-height: 36px;
+  height: 38px;
+  min-height: 38px;
+  box-sizing: border-box;
   padding: 4px 10px 4px 6px;
   border-radius: 10px;
   border: 1px dashed var(--ob-line-3);

@@ -38,7 +38,6 @@
 
 /* 路由分包载入骨架与 Colab T4 联动栏样式统一（2026-11-10） */
 button.conn-pill {
-  font: inherit;
   cursor: pointer;
 }
 button.conn-pill:hover {
@@ -118,6 +117,7 @@ button.conn-pill:hover {
 .wb-secondary-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-bottom: 8px;
 }
@@ -313,6 +313,12 @@ button.conn-pill:hover {
 .draw-send-secondary .wb-sec-btn { flex: 1 1 110px; justify-content: center; gap: 6px; padding: 6px 10px; font-size: 12px; }
 .draw-send-secondary .wb-sec-btn.is-warn { color: var(--ob-amber, #fbbf24); border-color: var(--ob-amber-bd, rgba(245, 158, 11, 0.35)); }
 .draw-send-secondary .wb-framing-shape { flex: 0 0 auto; font-size: 12px; }
+.ob-draw-page .control-panel .draw-send-secondary label.checkbox-row.wb-framing-shape {
+  margin-top: 0;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+}
 @media (max-width: 520px) {
   .draw-send-card .draw-send-primary { grid-template-columns: 1fr; }
 }
@@ -595,13 +601,25 @@ button.conn-pill:hover {
 }
 .draw-ai-bar-form {
   display: flex;
+  align-items: center;
   flex: 1 1 260px;
   gap: 6px;
   min-width: 0;
 }
-.draw-ai-bar-input {
+.draw-ai-bar-form .draw-ai-bar-input {
   flex: 1 1 auto;
   min-width: 0;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 20px;
+}
+.draw-ai-bar .draw-dock-chip {
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px !important;
+  line-height: 1;
 }
 /* 「AI 生图」弹窗（DA-09） */
 .send-confirm-dialog.draw-ai-modal {
@@ -897,6 +915,9 @@ button.conn-pill:hover {
   font-size: 11.5px !important;
 }
 .lab-wizard-actions { align-items: center; }
+.lab-wizard-measure:not(:has(.lab-wizard-field)) { align-items: center; }
+.lab-wizard-measure > p { flex: 1 0 100%; margin: 0; }
+.lab-wizard-measure > span { min-height: 38px; display: inline-flex; align-items: center; }
 .lab-conn-summary { margin: 8px 0 4px; }
 
 /* 折叠成标题行的工作台卡片：标题行垂直居中，满足紧凑高度与无空白间隙 */
@@ -999,8 +1020,9 @@ button.conn-pill:hover {
 .wb-jog-step-label select {
   width: auto !important;
   min-width: 72px;
-  padding: 5px 24px 5px 8px !important;
+  padding: 4px 24px 4px 8px !important;
   font-size: 12px !important;
+  line-height: 20px;
 }
 .wb-jog-dirs,
 .wb-jog-origin-actions {
@@ -1431,6 +1453,18 @@ button.conn-pill:hover {
   height: 36px;
   box-sizing: border-box;
 }
+.ob-draw-page .control-panel .material-library-row > .icon-button {
+  padding: 0;
+}
+.ob-draw-page .control-panel .material-library-row > select,
+.ob-draw-page .control-panel > .wb-card-body select.select-input {
+  padding: 6px 32px 6px 12px;
+  line-height: 22px;
+}
+.ob-draw-page .control-panel > .wb-card-body input.text-input {
+  padding: 6px 12px;
+  line-height: 22px;
+}
 .ob-draw-page .control-panel .dimension-grid {
   align-items: stretch;
 }
@@ -1457,6 +1491,11 @@ button.conn-pill:hover {
 .lab-grid .lab-field-3.lab-field-3 {
   height: 36px;
   box-sizing: border-box;
+  padding: 6px 12px;
+  line-height: 22px;
+}
+.lab-grid select.lab-field-3.lab-field-3 {
+  padding-right: 32px;
 }
 .lab-grid-2 {
   grid-template-columns: repeat(auto-fit, minmax(124px, 1fr));
@@ -1516,6 +1555,15 @@ button.conn-pill:hover {
 .twin-row-actions > .twin-select + .btn {
   height: 36px;
   box-sizing: border-box;
+}
+.twin-row-actions > .twin-select + .btn.btn-icon {
+  width: 36px;
+  min-width: 36px;
+  padding: 0;
+}
+.twin-row-actions > .twin-select {
+  padding: 6px 32px 6px 12px;
+  line-height: 22px;
 }
 
 /* 2026-11-26 工作台矢量文字：多行输入（最多 3 行）与外框 / 铭牌行 */
@@ -1678,16 +1726,25 @@ button.conn-pill:hover {
   padding: 0 7px;
   font-size: 11px;
 }
-.control-panel label.draw-layer-air {
+.draw-layer-manual-tag {
+  padding: 2px 7px;
+  font-size: 11px;
+  line-height: 16px;
+}
+.ob-draw-page .control-panel label.checkbox-row.draw-layer-air {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   font-size: 11.5px;
   font-weight: 500;
   color: var(--ob-ink-2, var(--ink-dim));
 }
-.control-panel label.draw-layer-air.is-disabled {
+.ob-draw-page .control-panel label.checkbox-row.draw-layer-air.is-disabled {
   opacity: 0.6;
 }
 .draw-layer-row-params {
@@ -1700,10 +1757,11 @@ button.conn-pill:hover {
   gap: 4px;
   font-size: 11px;
 }
-.draw-layer-row-params input.text-input {
+.ob-draw-page .control-panel > .wb-card-body .draw-layer-row-params input.text-input {
   height: 30px;
   padding: 4px 7px;
   font-size: 12px;
+  line-height: 20px;
 }
 .draw-layer-error {
   font-size: 11px;

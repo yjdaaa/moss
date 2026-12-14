@@ -287,10 +287,10 @@ export function BuiltinDevicesPanel({ builtin }) {
                   }}
                   aria-label="设备名称"
                 />
-                <button type="button" className="btn btn-ghost" onClick={saveName} title="保存设备名称">
+                <button type="button" className="btn btn-ghost btn-icon" onClick={saveName} title="保存设备名称">
                   <Check size={13} />
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={() => setEditing({ id: "", name: "" })} title="取消">
+                <button type="button" className="btn btn-ghost btn-icon" onClick={() => setEditing({ id: "", name: "" })} title="取消">
                   <X size={13} />
                 </button>
               </span>

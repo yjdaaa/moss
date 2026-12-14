@@ -1135,7 +1135,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
 
                     <button
                       type="button"
-                      className="btn btn-ghost"
+                      className="btn btn-ghost btn-icon"
                       onClick={() => {
                         setSimPlaying(false);
                         setSimProgressImmediate(0);
@@ -1147,7 +1147,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
 
                     <button
                       type="button"
-                      className="btn btn-ghost"
+                      className="btn btn-ghost btn-icon"
                       onClick={() => stepByLine(-1)}
                       title="退回上一段轨迹"
                     >
@@ -1156,7 +1156,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
 
                     <button
                       type="button"
-                      className="btn btn-ghost"
+                      className="btn btn-ghost btn-icon"
                       onClick={() => stepByLine(1)}
                       title="步进下一段轨迹"
                     >
@@ -1372,7 +1372,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
 
                 <button
                   type="button"
-                  className="btn btn-ghost"
+                  className="btn btn-ghost btn-icon"
                   onClick={fetchRecentWorkflows}
                   disabled={loadingWorkflow}
                   title="刷新工作流任务列表"
@@ -1861,7 +1861,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                 ) : null}
                 <button
                   type="button"
-                  className="btn btn-ghost"
+                  className="btn btn-ghost twin-speed-btn"
                   onClick={handleSyncMachineCapabilities}
                   disabled={probingDevice}
                   id="btn-twin-sync-limits"
