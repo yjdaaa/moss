@@ -1025,11 +1025,42 @@ try {
   });
   await context.route("**/*", async (route) => {
     const target = new URL(route.request().url());
-    if (target.origin === new URL(local).origin) return route.continue();
+    if (target.origin === new URL(local).origin && !target.pathname.startsWith("/api/") && !target.pathname.startsWith("/v1/")) {
+      return route.continue();
+    }
     if (target.hostname === "127.0.0.1" && target.port === "9666" && target.pathname === "/v1/approvals" && target.searchParams.get("status") === "all") {
       // n68：失败的审批显示原因与错误码；标题按后端 limit 写“最近 N 条”
       const approvals = [{ approval_id: "apr_fail", status: "failed", kind: "laser_job", summary: "椴木书签", source: "voice", created_at: 1_790_000_000, outcome: { success: false, message: "控制器忙，未开始加工", error_code: "controller_busy" } }];
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result: { approvals, limit: 50, server_time: 1_790_000_100, ttl_seconds: 120 } }) });
+    }
+    if (target.hostname === "127.0.0.1" && target.port === "9666" && target.pathname === "/api/workflow" && route.request().method() === "POST") {
+      const body = route.request().postDataJSON?.() || {};
+      if (body.action === "recent") {
+        const workflows = [
+          {
+            workflow_id: "wf_ai_voice_1",
+            origin: "voice",
+            status: "completed",
+            created_at: 1_790_000_200,
+            input: { text: "小智刻字", material: "椴木", thickness_mm: 3 },
+          },
+          {
+            workflow_id: "wf_ai_mcp_2",
+            origin: "mcp_bridge",
+            status: "preview_ready",
+            created_at: 1_790_000_300,
+            input: { text: "接入点标牌", material: "亚克力", thickness_mm: 3 },
+          },
+          {
+            workflow_id: "wf_manual_skip",
+            origin: "desktop",
+            status: "completed",
+            created_at: 1_790_000_400,
+            input: { text: "手工任务不应出现在AI记录", material: "椴木", thickness_mm: 3 },
+          },
+        ];
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result: { workflows } }) });
+      }
     }
     if (target.hostname === "127.0.0.1" && target.port === "9666" && target.pathname === "/api/connection/check" && route.request().method() === "POST") {
       dryRunState.laserConnected = true;
@@ -1188,6 +1219,53 @@ try {
   await page.locator("#ai-center-page").waitFor();
   assert.ok(await page.locator("#voice-group-ai-tuning").isVisible(), "AI 中心显示 AI 调机分组");
   assert.ok(await page.locator("#voice-group-ai-testing").isVisible(), "AI 中心显示 AI 测试与验收分组");
+  assert.ok(await page.locator("#voice-group-ai-records").isVisible(), "AI 中心显示 AI 任务记录分组");
+  // r109 二期：待实机验收清单勾选备忘、脱敏复制提示语与重置
+  await page.locator("#ai-hardware-acceptance > summary").click();
+  await page.locator("#ai-hw-list").waitFor({ state: "visible" });
+  await page.locator("#ai-hw-check-hw-link-check").check();
+  assert.match(await page.locator("#ai-hw-progress-pill").innerText(), /剩余 5 \/ 6/);
+  await page.evaluate(() => {
+    window.__copiedText = "";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (txt) => { window.__copiedText = String(txt); } },
+    });
+  });
+  await page.locator("#ai-hw-note").fill("测试机 192.168.1.77");
+  await page.locator("#ai-hw-copy-pending").click();
+  await page.locator("#ai-hw-copy-pending").filter({ hasText: /已复制提示语/ }).waitFor();
+  const hwCopied = await page.evaluate(() => window.__copiedText || "");
+  assert.match(hwCopied, /未勾选的 5 项/);
+  assert.doesNotMatch(hwCopied, /192\.168\.1\.77/);
+  await page.locator("#ai-hw-reset").click();
+  assert.match(await page.locator("#ai-hw-progress-pill").innerText(), /剩余 6 \/ 6/);
+  await page.locator("#ai-hardware-acceptance > summary").click();
+  // r109 二期：AI 任务记录分组默认折叠，展开后按来源显示 AI 任务与审批记录（过滤手工任务，纯只读）
+  assert.equal(
+    await page.locator("#voice-group-ai-records > .voice-group-h").getAttribute("aria-expanded"),
+    "false",
+    "AI 任务记录分组默认收起",
+  );
+  await openGroup("ai-records");
+  await page.locator("#ai-records-list").waitFor({ state: "visible" });
+  const allRecordsText = await page.locator("#ai-records-list").innerText();
+  assert.match(allRecordsText, /小智刻字/);
+  assert.match(allRecordsText, /接入点标牌/);
+  assert.match(allRecordsText, /椴木书签/);
+  assert.match(allRecordsText, /控制器忙，未开始加工（错误码 controller_busy）/);
+  assert.doesNotMatch(allRecordsText, /手工任务不应出现在AI记录/, "手工任务不得混入 AI 任务记录");
+  assert.equal(await page.locator("#ai-records-list button").count(), 0, "AI 任务记录列表内不得渲染任何批准、拒绝或发送按钮");
+  await page.locator("#ai-records-source").selectOption("mcp_bridge");
+  const mcpOnlyText = await page.locator("#ai-records-list").innerText();
+  assert.match(mcpOnlyText, /接入点标牌/);
+  assert.doesNotMatch(mcpOnlyText, /小智刻字/);
+  await page.locator("#ai-records-source").selectOption("all");
+  await page.locator("#ai-records-tab-approvals").click();
+  const aprOnlyText = await page.locator("#ai-records-list").innerText();
+  assert.match(aprOnlyText, /椴木书签/);
+  assert.doesNotMatch(aprOnlyText, /接入点标牌/);
+  await page.locator("#ai-records-tab-all").click();
   assert.ok(await page.locator("#ai-link-check-connect").isVisible(), "未连接激光机时机器体检卡片显示连接设备入口");
   await page.locator("#voice-group-ai-bench-hub").waitFor();
   assert.match(await page.locator("#voice-group-ai-bench-hub > .voice-group-h").innerText(), /激光雕刻机测试 ·/, "LD：非 builtin 模式摘要调整为激光状态");
@@ -3830,6 +3908,51 @@ try {
   await shot("voice-close-exit");
 
   assert.deepEqual(errors, [], "不应有前端未处理异常");
+
+  // 11. r109 二期非桌面环境（无桌面会话）：展开 AI 任务记录时不请求 /v1/approvals，仅展示 AI 任务与桌面限定提示
+  const webCtx = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1280, height: 800 } });
+  let webApprovalsHits = 0;
+  await webCtx.route("**/*", async (route) => {
+    const target = new URL(route.request().url());
+    if (target.origin === new URL(local).origin && !target.pathname.startsWith("/api/") && !target.pathname.startsWith("/v1/")) {
+      return route.continue();
+    }
+    if (target.pathname.startsWith("/v1/approvals")) {
+      webApprovalsHits += 1;
+      return route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ success: false, result: "desktop_session_required" }) });
+    }
+    if (target.pathname === "/api/workflow" && route.request().method() === "POST") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          result: {
+            workflows: [{ workflow_id: "wf_web_voice", origin: "voice", status: "completed", created_at: 1_790_000_500, input: { text: "网页只读验证", material: "椴木", thickness_mm: 3 } }],
+          },
+        }),
+      });
+    }
+    if (target.pathname === "/api/system/info") {
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result: { version: "0.4.0" } }) });
+    }
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, result: {} }) });
+  });
+  const webPage = await webCtx.newPage();
+  const webErrors = [];
+  webPage.on("pageerror", (error) => webErrors.push(error.message));
+  await webPage.goto(new URL("ai", local).href, { waitUntil: "domcontentloaded" });
+  await webPage.locator("#ai-center-page").waitFor();
+  await webPage.locator("#voice-group-ai-records > .voice-group-h").click();
+  await webPage.locator("#ai-records-list").waitFor({ state: "visible" });
+  assert.equal(webApprovalsHits, 0, "非桌面环境展开 AI 任务记录不得请求 /v1/approvals");
+  assert.equal(await webPage.locator("#ai-records-tab-approvals").count(), 0, "非桌面环境隐藏审批记录页签");
+  assert.match(await webPage.locator("#ai-records-meta").innerText(), /审批记录仅在电脑端桌面窗口可见/);
+  assert.match(await webPage.locator("#ai-records-list").innerText(), /网页只读验证/);
+  assert.equal(await webPage.locator("#ai-records-list button").count(), 0, "非桌面环境列表同样严格只读");
+  assert.deepEqual(webErrors, [], "非桌面环境不应有未处理前端异常");
+  await webCtx.close();
+
   console.log(`VOICE_CENTER_BROWSER_TEST=PASS calls=${calls.length}`);
   await context.close();
 } finally {

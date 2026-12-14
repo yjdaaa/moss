@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 完成 AI 中心二期（r109）：新增待实机验收清单与只读 AI 任务记录，并清理实施 TODO 重复占位行（2026-12-14）
+
+- **现象**：AI 中心缺少待实机验收清单、脱敏提示语复制及按 AI 来源汇看的任务与审批记录；实施 TODO 残留两行重复旧 `[ ]`；`approvalHistoryStatus` 会将 `status:"failed" + phase:"unknown"` 的中断审批标成“失败”。
+- **根因与修复**：后端零改动，新增 `aiCenterState.js` 与两张只读卡片：`HardwareAcceptanceCard` 挂入「AI 测试与验收」，以 `moss_ai_hardware_acceptance_v1` 记录 6 项真机待验备忘并提供脱敏引导提示语（复用 `stripSecretsAndPaths` 并补全密钥、MAC、串口、路径与非回环 IPv4/IPv6）；`AiTaskRecordsCard` 挂入默认收起的新分组「AI 任务记录」，展开/可见时只读拉取 `/api/workflow {action:"recent"}`（`isAiOrigin`）与桌面端 `/v1/approvals?status=all`（非桌面端跳过审批接口），与后端 `is_workflow_result_unknown` 对齐识别 `status:"failed" + send_result.phase:"result_unknown"` 为“状态未知”，并修正 `diagnostics.js::approvalHistoryStatus` 优先判 `phase:"unknown" / error_code:"result_unknown"` 为“结果未知”；同步文档并清掉 TODO 重复旧行。
+- **验证**：新增 `tests/aiCenterRecords.test.mjs` 单测与 SSR 校验，更新 `voiceState.test.mjs` 与 `voice-center.browser.mjs`（含脱敏边界、`result_unknown`、列表零按钮及非桌面端零 `/v1/approvals` 请求）；通过 `node scripts/verify.mjs --finish`（141 项脚本单测、前端 ESLint、764 项前端单测、26 项 Playwright 浏览器测试、前端构建与本机快更，未改 Rust 未跑 Rust 单测）。未实机验收。
+- **关联**：`frontend/src/aiCenterState.js`、`frontend/src/components/ai/{HardwareAcceptanceCard,AiTaskRecordsCard}.jsx`、`frontend/src/pages/AiCenterPage.jsx`、`frontend/src/voiceState/diagnostics.js`、`frontend/src/styles/16-voice-tts-bench.css`、`frontend/tests/{aiCenterRecords.test,voiceState.test,voice-center.browser}.mjs`、`docs/developer/frontend-behavior.md`、`docs/integration/moss-fusion-implementation-todo.md`。
+
 ### 修复创作画板异构交叉复核发现的 4 项细节：窄屏开抽屉不压底栏、任务状态未知自动弹告警抽屉、抽屉与原生侧栏互斥（2026-12-14）
 
 - **现象**：在 `901–1120px` 宽下展开右侧悬浮抽屉会压住底部悬浮药丸右半截；任务轮询失联进入未知态时右上「刀路与发送」亮绿点且抽屉收起会藏住告警；`.ob-board-stage` 的 `contain: layout paint` 令悬浮抽屉压住 Excalidraw 自带搜索/素材库侧边栏与帮助弹窗；React 18 `onKeyDown` 合成事件未读 `nativeEvent.isComposing`；4 处浏览器测试断言带 `if (box)` 条件跳过。

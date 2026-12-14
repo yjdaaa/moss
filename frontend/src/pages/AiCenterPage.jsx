@@ -13,6 +13,8 @@ import { AiBenchAssistantCard, useBuiltinStatus } from "../components/VoiceBuilt
 import { MachineCheckupCard } from "../components/ai/MachineCheckupCard.jsx";
 import { TestCardCard } from "../components/ai/TestCardCard.jsx";
 import { CardReadCard } from "../components/ai/CardReadCard.jsx";
+import { HardwareAcceptanceCard } from "../components/ai/HardwareAcceptanceCard.jsx";
+import { AiTaskRecordsCard } from "../components/ai/AiTaskRecordsCard.jsx";
 
 const NOOP_DIRTY_REPORT = () => {};
 
@@ -50,9 +52,10 @@ function BuiltinAiTestingPanel({
 }
 
 /**
- * AI 中心（/ai）：所有环境都显示，集中放 AI 调机与测试相关功能（激光与语音都在这里）。
+ * AI 中心（/ai）：所有环境都显示，集中放 AI 调机、测试验收与任务记录（激光与语音都在这里，r109）。
  * - 「AI 调机」：机器体检 · 通信速度、综合测试卡、拍照读卡；
- * - 「AI 测试与验收」：原语音中心「AI 联调与测试」（桌面内置语音显示语音与激光两块；非桌面或官方链路仅显示激光雕刻机测试）。
+ * - 「AI 测试与验收」：原语音中心「AI 联调与测试」（桌面内置语音显示语音与激光两块；非桌面或官方链路仅显示激光雕刻机测试）+「待实机验收」清单与提示语复制；
+ * - 「AI 任务记录」：按 AI 来源查看最近生成的任务与桌面审批记录（只读，审批与开刻仍在操作发生处）。
  */
 export function AiCenterPage({
   onNavigate = null,
@@ -180,6 +183,15 @@ export function AiCenterPage({
                   onOpenConnection={onOpenConnection}
                 />
               )}
+              <HardwareAcceptanceCard />
+            </VoiceGroup>
+            <VoiceGroup
+              id="ai-records"
+              title="AI 任务记录"
+              summary="按 AI 来源查看最近生成的任务与审批记录（只读）"
+              defaultOpen={false}
+            >
+              <AiTaskRecordsCard />
             </VoiceGroup>
           </div>
         </section>

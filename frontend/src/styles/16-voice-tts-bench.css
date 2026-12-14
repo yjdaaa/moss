@@ -1362,3 +1362,231 @@
   align-items: center;
   gap: 6px;
 }
+
+/* AI 中心二期（r109）：待实机验收清单 & AI 任务记录 */
+.ai-hw-card {
+  margin-top: 10px;
+  border: 1px solid var(--ob-line);
+  border-radius: 12px;
+  background: var(--ob-well);
+}
+.ai-hw-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 11px 14px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  color: var(--ob-ink);
+}
+.ai-hw-summary::-webkit-details-marker {
+  display: none;
+}
+.ai-hw-summary-left {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ai-hw-summary-hint {
+  font-size: 12px;
+  color: var(--ob-ink-3);
+}
+.ai-hw-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--ob-line);
+}
+.ai-hw-lead {
+  margin: 10px 0 0;
+}
+.ai-hw-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-hw-item {
+  border: 1px solid var(--ob-line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  padding: 9px 11px;
+}
+.ai-hw-item.is-done {
+  opacity: 0.72;
+}
+.ai-hw-check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.ai-hw-check-label input[type="checkbox"] {
+  flex: none;
+  margin-top: 3px;
+}
+.ai-hw-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.ai-hw-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 13px;
+  color: var(--ob-ink);
+}
+.ai-hw-item.is-done .ai-hw-item-head strong {
+  text-decoration: line-through;
+}
+.ai-hw-stage {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ob-line-2);
+  font-size: 11px;
+  color: var(--ob-ink-2);
+}
+.ai-hw-detail {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ob-ink-2);
+}
+.ai-hw-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+.ai-hw-note-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.ai-hw-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ai-records-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ai-records-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.ai-records-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ai-records-tabs .ob-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ai-records-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ai-records-source-select {
+  width: auto;
+  min-width: 144px;
+}
+.ai-records-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 12px;
+  color: var(--ob-ink-2);
+}
+.ai-records-empty {
+  padding: 16px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--ob-line-2);
+  background: var(--ob-well);
+  font-size: 12.5px;
+  color: var(--ob-ink-2);
+  text-align: center;
+}
+.ai-records-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-record-row {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-line);
+  background: var(--ob-well);
+}
+.ai-record-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ai-record-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 12px;
+}
+.ai-record-type {
+  font-weight: 600;
+  color: var(--ob-ink);
+}
+.ai-record-source {
+  color: var(--ob-ink-2);
+}
+.ai-record-time {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--ob-ink-3);
+}
+.ai-record-title {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ob-ink);
+  word-break: break-word;
+}
+.ai-record-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 11.5px;
+  color: var(--ob-ink-3);
+}
+.ai-record-note {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ob-ink-2);
+}
+.ai-record-note.is-bad {
+  color: var(--ob-red, #fb7185);
+}

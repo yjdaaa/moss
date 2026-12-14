@@ -199,6 +199,8 @@ test("审批记录状态", () => {
   assert.equal(approvalHistoryStatus({ status: "executed", outcome: { phase: "cancelled", message: "用户急停" } }).text, "急停");
   assert.equal(approvalHistoryStatus({ status: "executed", outcome: { phase: "cancelled", message: "取消后续发送" } }).text, "已取消");
   assert.equal(approvalHistoryStatus({ status: "executed", outcome: { phase: "unknown" } }).text, "结果未知");
+  assert.equal(approvalHistoryStatus({ status: "failed", outcome: { phase: "unknown", error_code: "result_unknown" } }).text, "结果未知");
+  assert.equal(approvalHistoryStatus({ status: "failed", outcome: { phase: "unknown", error_code: "result_unknown" } }).tone, "warn");
   assert.equal(approvalHistoryStatus({ status: "failed", outcome: { message: "设备未连接" } }).text, "失败");
 });
 

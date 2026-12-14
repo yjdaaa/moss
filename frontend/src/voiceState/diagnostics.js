@@ -391,9 +391,11 @@ export function approvalHistoryStatus(record) {
   if (phase === "cancelled" || status === "cancelled") {
     return /急停|0x18|estop/i.test(message) ? { text: "急停", tone: "bad" } : { text: "已取消", tone: "warn" };
   }
+  if (phase === "unknown" || outcome.error_code === "result_unknown") {
+    return { text: "结果未知", tone: "warn" };
+  }
   if (status === "executed" || phase === "completed") {
     if (phase === "failed") return { text: "失败", tone: "bad" };
-    if (phase === "unknown") return { text: "结果未知", tone: "warn" };
     return { text: "已完成", tone: "ok" };
   }
   if (status === "failed") return { text: "失败", tone: "bad" };
