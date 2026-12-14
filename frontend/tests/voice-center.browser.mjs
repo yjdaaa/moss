@@ -1180,12 +1180,11 @@ try {
     "LD：偏好设置中不再出现激光测试卡片与空跑开关",
   );
   await page.locator(".settings-modal .mat-modal-close").click();
-  // LD / AI 中心：语音中心记录与诊断原位置显示已搬迁提示，点按钮跳到左侧「AI 中心」；官方链路下仅渲染激光雕刻机测试子块，开启空跑须二次确认并点亮顶栏标记
+  // LD / AI 中心：语音中心记录与诊断不再挂载 AI 联调与测试、也不显示搬迁提示，经左侧「AI 中心」进入；官方链路下仅渲染激光雕刻机测试子块，开启空跑须二次确认并点亮顶栏标记
   await tab("记录与诊断").click();
-  assert.ok(await page.locator("#voice-panel-records #voice-ai-bench-moved").isVisible(), "记录与诊断显示已移到 AI 中心的提示");
-  assert.match(await page.locator("#voice-ai-bench-moved").innerText(), /AI 联调与测试已移到左侧「AI 中心」/);
+  assert.equal(await page.locator("#voice-ai-bench-moved").count(), 0, "不再显示“已移到 AI 中心”的提示条");
   assert.equal(await page.locator("#voice-panel-records #voice-group-ai-bench-hub").count(), 0, "语音中心记录与诊断不再直接挂载 AI 联调与测试");
-  await page.locator("#voice-ai-bench-moved-open").click();
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "AI 中心" }).click();
   await page.locator("#ai-center-page").waitFor();
   assert.ok(await page.locator("#voice-group-ai-tuning").isVisible(), "AI 中心显示 AI 调机分组");
   assert.ok(await page.locator("#voice-group-ai-testing").isVisible(), "AI 中心显示 AI 测试与验收分组");
@@ -2355,21 +2354,21 @@ try {
   await page.locator("#voice-group-device-firmware #voice-firmware-card").waitFor();
   assert.ok(calls.some((call) => call.command === "voice_firmware_status"), "展开后在主窗口直接读取固件状态");
   await tab("记录与诊断").click();
-  // 记录与诊断：内置链路最上方默认展开高频“对话记录与排障”，AI 联调与测试已移到左侧「AI 中心」并在原位置显示搬迁提示
+  // 记录与诊断：内置链路最上方默认展开高频“对话记录与排障”，AI 联调与测试已移到左侧「AI 中心」（不再显示搬迁提示）
   const recordsGroupIds = await page
     .locator("#voice-panel-records .voice-group")
     .evaluateAll((els) => els.map((el) => el.id));
   assert.equal(recordsGroupIds[0], "voice-group-live-debug-traces", "内置链路下对话记录与排障须排在记录与诊断最上方");
   assert.equal(recordsGroupIds.includes("voice-group-ai-bench-hub"), false, "AI 联调与测试已移到左侧 AI 中心");
   assert.equal(recordsGroupIds.includes("voice-group-asr-corpus"), false, "VD6：识别语料不再在记录与诊断单独列一组");
-  assert.ok(await page.locator("#voice-panel-records #voice-ai-bench-moved").isVisible(), "内置链路下记录与诊断原位置显示已移到 AI 中心的提示");
+  assert.equal(await page.locator("#voice-ai-bench-moved").count(), 0, "内置链路下也不再显示搬迁提示");
   assert.equal(
     await page.locator("#voice-group-live-debug-traces > .voice-group-h").getAttribute("aria-expanded"),
     "true",
     "对话记录与排障默认展开",
   );
   // 跳到左侧「AI 中心」检查内置链路下的 AI 联调与测试分组（无活跃测试锁定时默认收起）
-  await page.locator("#voice-ai-bench-moved-open").click();
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "AI 中心" }).click();
   await page.locator("#ai-center-page").waitFor();
   await page.locator("#voice-group-ai-bench-hub > .voice-group-h").filter({ hasText: /小智语音联调/ }).waitFor();
   assert.equal(
@@ -2639,7 +2638,7 @@ try {
   await editor.getByRole("button", { name: /^取消$/ }).click();
   await editor.waitFor({ state: "detached" });
   // 跳到 AI 中心核对问题回归集状态卡同步显示已保留的回归用例数，再返回语音中心继续
-  await page.locator("#voice-ai-bench-moved-open").click();
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "AI 中心" }).click();
   await page.locator("#ai-center-page").waitFor();
   await page.locator("#voice-group-ai-bench-hub > .voice-group-h").filter({ hasText: /小智语音联调/ }).waitFor();
   await openGroup("ai-bench-hub");

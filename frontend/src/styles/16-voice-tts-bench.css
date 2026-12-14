@@ -926,17 +926,6 @@
   padding: 6px 24px 6px 8px;
   font-size: 12px;
 }
-.ai-bench-moved-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-.ai-bench-moved-bar > .voice-inline-btn {
-  margin-left: 0;
-}
-
 /* AI 调机 · 拍照读卡（r108 第 3 步 / r111） */
 .ai-card-read {
   display: flex;

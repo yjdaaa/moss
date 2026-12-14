@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 语音中心「记录与诊断」去掉“AI 联调与测试已移到 AI 中心”的提示条（2026-12-14）
+
+- **现象**：AI 联调与测试搬到左侧「AI 中心」后，语音中心原位置一直留着一行搬迁提示和跳转按钮，多余占位。
+- **根因与修复**：按用户决定删除 `#voice-ai-bench-moved` 提示条、按钮及其样式，并去掉只为它加的 `VoicePage` 的 `onNavigate` 参数；入口只在左侧导航「AI 中心」（内置语音技术书 n228）。
+- **验证**：单元测试改为断言提示条不存在，浏览器测试改经左侧导航进入 AI 中心；`node scripts/verify.mjs --finish` 全部通过（759 项前端单测、浏览器测试、前端构建与本机快更）。
+- **关联**：`frontend/src/pages/VoicePage.jsx`、`frontend/src/main.jsx`、`frontend/src/styles/16-voice-tts-bench.css`、`frontend/tests/{voice-center.browser,voicePrivacyAcl.test,voiceState.test,laserBenchPrompt.test}.mjs`、`docs/developer/frontend-behavior.md`。
+
 ### 修复创作画板 AI 生图审查发现的 8 处问题：剪影切割大图不再扣费后必报错，未分层画布放 AI 结果自动分层（2026-12-14）
 
 - **现象**：剪影切割 / 印章出 2048×2048 图时超过描矢量像素上限，已扣费仍 502；未分层画布放中心线矢量会被当位图甚至描成双线，位图与矢量混放整幅退回光栅；表面材料加切割外框后外框不加工；细扁图形外框外扩缩水、挂孔切穿挂耳；生图与重调阈值没按画板行距算像素；多个前端测试在 Windows 上取错路径；模型回复前言提到 `<svg>` 时截坏；改了密钥没保存就测试会测旧配置。

@@ -316,7 +316,6 @@ function DevicesTabContent({ mode, builtin, active }) {
 }
 
 export function VoicePage({
-  onNavigate = null,
   mcpStatus = null,
   approvalCount = 0,
   connectionStatus = null,
@@ -985,31 +984,6 @@ export function VoicePage({
               parts={[
                 // 内置链路日常最高频是回看与搜索语音对话记录，置顶默认展开；AI 联调、审批与服务事件按需展开
                 { key: "debug-traces", modes: ["builtin"], node: <LiveDebugTraces builtin={builtin} active={activeTab === "records"} /> },
-                // AI 联调与测试已迁至左侧「AI 中心」，原位置保留直达提示
-                {
-                  key: "ai-bench-moved",
-                  modes: ["official", "builtin"],
-                  node: (
-                    <div className="voice-hint ai-bench-moved-bar" id="voice-ai-bench-moved">
-                      <span>AI 联调与测试已移到左侧「AI 中心」</span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost voice-inline-btn"
-                        id="voice-ai-bench-moved-open"
-                        onClick={() => {
-                          if (typeof onNavigate === "function") {
-                            onNavigate("/ai");
-                          } else if (typeof window !== "undefined") {
-                            window.history.pushState({}, "", "/ai");
-                            window.dispatchEvent(new PopStateEvent("popstate"));
-                          }
-                        }}
-                      >
-                        打开 AI 中心
-                      </button>
-                    </div>
-                  ),
-                },
                 {
                   key: "approvals",
                   modes: ["official", "builtin"],

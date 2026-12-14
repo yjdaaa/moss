@@ -237,11 +237,7 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   assert.doesNotMatch(serviceTab, /AiBenchAssistantCard/, "VD6：AI 联调卡片不再放在服务标签");
   const recordsTab = page.split('<VoiceTabPanel tab="records"')[1].split("</VoiceTabPanel>")[0];
   assert.doesNotMatch(recordsTab, /<AiBenchAssistantCard/, "AI 联调与测试已移至 AI 中心，语音中心记录与诊断不再直接挂载");
-  assert.match(recordsTab, /id="voice-ai-bench-moved"/, "记录与诊断原位置保留已移到 AI 中心的提示与跳转入口");
-  assert.ok(
-    recordsTab.indexOf('id="voice-ai-bench-moved"') < recordsTab.indexOf('key: "approvals"'),
-    "搬迁提示保持在记录与诊断原位置（审批记录之前）",
-  );
+  assert.doesNotMatch(recordsTab, /voice-ai-bench-moved/, "用户决定（2026-12-14）：不再保留“已移到 AI 中心”的提示条");
   assert.doesNotMatch(recordsTab, /key:\s*"asr-corpus"/, "VD6：识别语料不再在记录与诊断单独列一组");
 
   const aiCenterPage = frontend("src/pages/AiCenterPage.jsx");

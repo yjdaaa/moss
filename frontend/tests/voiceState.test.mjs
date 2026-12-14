@@ -3247,7 +3247,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
 
   const pageSrc = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(pageSrc, /<AiBenchAssistantCard/);
-  assert.match(pageSrc, /id="voice-ai-bench-moved"/);
+  assert.doesNotMatch(pageSrc, /voice-ai-bench-moved/);
 
   const aiCenterSrc = readFileSync(new URL("../src/pages/AiCenterPage.jsx", import.meta.url), "utf8");
   assert.match(aiCenterSrc, /<AiBenchAssistantCard/);

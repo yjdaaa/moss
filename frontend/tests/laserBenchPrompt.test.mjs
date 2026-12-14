@@ -248,7 +248,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     assert.match(aiCenterSrc, /<AiBenchAssistantCard/);
     const voicePageSrc = readFileSync(path.join(FRONTEND_ROOT, "src/pages/VoicePage.jsx"), "utf8");
     const recordsTab = voicePageSrc.split('<VoiceTabPanel tab="records"')[1].split("</VoiceTabPanel>")[0];
-    assert.match(recordsTab, /id="voice-ai-bench-moved"/);
+    assert.doesNotMatch(recordsTab, /voice-ai-bench-moved/);
     assert.doesNotMatch(recordsTab, /<AiBenchAssistantCard/);
 
     // 8) 顶栏在空跑开启时显示醒目标记，关闭时不显示

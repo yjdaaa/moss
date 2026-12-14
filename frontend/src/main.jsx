@@ -998,7 +998,6 @@ function App() {
             {currentPath === "/voice" && voiceEnabled && (
               <VoiceErrorBoundary onBack={navigateTo}>
                 <VoicePage
-                  onNavigate={navigateTo}
                   mcpStatus={mcpStatus}
                   approvalCount={approvalCount}
                   connectionStatus={connectionStatus}
