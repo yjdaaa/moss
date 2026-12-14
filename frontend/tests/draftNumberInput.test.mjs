@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
@@ -54,7 +55,7 @@ function createFunctionComponentDriver(Component) {
 
 test("DraftNumberInput：输入草稿保留小数点、清空上报 NaN 不回弹 0、外部值变化丢弃旧草稿、失焦归一化", async () => {
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true },
   });

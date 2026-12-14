@@ -6,6 +6,8 @@ use rayon::prelude::*;
 use crate::safety::SafetyError;
 
 const MAX_PIXELS: usize = 4_000_000;
+/// `trace_binary` / `trace_grayscale_flat` 接受的最大像素数（保持全局上限不变，供调用方按比例预缩放）。
+pub const TRACE_MAX_PIXELS: usize = MAX_PIXELS;
 pub const TRACE_OUTPUT_POINT_BUDGET: usize = 2500;
 
 fn dimensions(bitmap: &[Vec<u8>]) -> Result<(usize, usize), SafetyError> {

@@ -874,19 +874,67 @@ fn original_png(gray: &GrayImage) -> Result<String, DrawAiError> {
 }
 
 /// 黑白图描成 SVG（mm 单位，`evenodd` 保留内孔），给剪影切割与印章用。
+/// 像素总数超过 `laser_core::trace::TRACE_MAX_PIXELS`（如 2048×2048）时按比例缩小到上限内再描，
+/// 并用实际描摹尺寸换算回毫米坐标，不放宽 `trace_binary` 全局上限。
 fn trace_to_svg(binary: &GrayImage, size: DrawAiSizeMm) -> Result<String, DrawAiError> {
-    let px_per_mm = f64::from(binary.width()) / size.width_mm;
-    let bitmap: Vec<Vec<u8>> = binary
+    let (w, h) = binary.dimensions();
+    if w == 0
+        || h == 0
+        || !size.width_mm.is_finite()
+        || !size.height_mm.is_finite()
+        || size.width_mm <= 0.0
+        || size.height_mm <= 0.0
+    {
+        return Err(DrawAiError::new(
+            DrawAiErrorCode::DrawAiInvalidOutput,
+            "图片里没有能描成矢量的内容",
+        ));
+    }
+    let resized_holder: Option<GrayImage> =
+        if (w as usize).saturating_mul(h as usize) > laser_core::trace::TRACE_MAX_PIXELS {
+            let scale =
+                (laser_core::trace::TRACE_MAX_PIXELS as f64 / (f64::from(w) * f64::from(h))).sqrt();
+            let mut tw = ((f64::from(w) * scale).floor() as u32).max(1);
+            let mut th = ((f64::from(h) * scale).floor() as u32).max(1);
+            while (tw as usize).saturating_mul(th as usize) > laser_core::trace::TRACE_MAX_PIXELS {
+                if tw >= th && tw > 1 {
+                    tw -= 1;
+                } else if th > 1 {
+                    th -= 1;
+                } else {
+                    break;
+                }
+            }
+            Some(laser_core::image::resize_area(binary, tw, th))
+        } else {
+            None
+        };
+    let (traced, was_resized) = match resized_holder.as_ref() {
+        Some(img) => (img, true),
+        None => (binary, false),
+    };
+    let px_per_mm_x = f64::from(traced.width()) / size.width_mm;
+    let px_per_mm_y = f64::from(traced.height()) / size.height_mm;
+    let bitmap: Vec<Vec<u8>> = traced
         .rows()
-        .map(|row| row.map(|p| 255 - p.0[0]).collect())
+        .map(|row| {
+            row.map(|p| {
+                if was_resized {
+                    if p.0[0] < 128 { 255 } else { 0 }
+                } else {
+                    255 - p.0[0]
+                }
+            })
+            .collect()
+        })
         .collect();
-    let tolerance = (TRACE_SIMPLIFY_MM * px_per_mm).max(0.5);
+    let tolerance = (TRACE_SIMPLIFY_MM * px_per_mm_x.min(px_per_mm_y)).max(0.5);
     let contours = laser_core::trace::trace_binary(&bitmap, tolerance)
         .map_err(|_| DrawAiError::new(DrawAiErrorCode::DrawAiInvalidOutput, "图片描成矢量失败"))?;
     let mut d = String::new();
     for contour in contours.iter().filter(|c| c.points.len() >= 4) {
         for (i, (x, y)) in contour.points.iter().enumerate() {
-            let (mx, my) = ((x + 0.5) / px_per_mm, (y + 0.5) / px_per_mm);
+            let (mx, my) = ((x + 0.5) / px_per_mm_x, (y + 0.5) / px_per_mm_y);
             d.push_str(&format!(
                 "{}{:.3} {:.3} ",
                 if i == 0 { "M" } else { "L" },
@@ -936,20 +984,163 @@ fn centerline_svg(binary: &GrayImage, size: DrawAiSizeMm) -> Result<String, Draw
     ))
 }
 
-/// 从模型回复里取出唯一一段 `<svg …</svg>`；前端仍会走「导入 SVG」同一套清洗（§2.5）。
+fn is_svg_open_at(bytes: &[u8], pos: usize) -> bool {
+    let Some(head) = bytes.get(pos..pos + 4) else {
+        return false;
+    };
+    if !head.eq_ignore_ascii_case(b"<svg") {
+        return false;
+    }
+    matches!(
+        bytes.get(pos + 4),
+        Some(b' ' | b'\t' | b'\r' | b'\n' | b'>')
+    )
+}
+
+/// 从 `open_pos`（指向 `<`）扫描到对应标签闭合 `>`，跳过单双引号内的字符；返回 `(gt_pos, self_closing)`。
+fn scan_tag_end(bytes: &[u8], open_pos: usize) -> Option<(usize, bool)> {
+    let mut i = open_pos + 1;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            let mut prev = i;
+            while prev > open_pos + 1 && bytes[prev - 1].is_ascii_whitespace() {
+                prev -= 1;
+            }
+            let self_closing = prev > open_pos + 1 && bytes[prev - 1] == b'/';
+            return Some((i, self_closing));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 若 `pos` 处是 `</svg>`（允许闭合前有空白），返回闭合 `>` 的字节索引。
+fn match_svg_close_at(bytes: &[u8], pos: usize) -> Option<usize> {
+    let head = bytes.get(pos..pos + 5)?;
+    if !head.eq_ignore_ascii_case(b"</svg") {
+        return None;
+    }
+    let mut i = pos + 5;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    (bytes.get(i) == Some(&b'>')).then_some(i)
+}
+
+/// 按 `<svg` / `</svg>` 嵌套深度从文本中提取第一段配对完整的外层 SVG。
+/// 返回 `(found_any_open, Option<matched_svg>)`。
+fn extract_balanced_svg(text: &str) -> (bool, Option<&str>) {
+    let bytes = text.as_bytes();
+    let mut found_open = false;
+    let mut scan = 0;
+    while scan < bytes.len() {
+        let Some(rel) = bytes[scan..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        let start = scan + rel;
+        if !is_svg_open_at(bytes, start) {
+            scan = start + 1;
+            continue;
+        }
+        found_open = true;
+        let Some((open_gt, self_closing)) = scan_tag_end(bytes, start) else {
+            scan = start + 4;
+            continue;
+        };
+        if self_closing {
+            return (true, Some(text[start..=open_gt].trim()));
+        }
+        let mut depth: usize = 1;
+        let mut cursor = open_gt + 1;
+        while cursor < bytes.len() && depth > 0 {
+            let Some(next_rel) = bytes[cursor..].iter().position(|&b| b == b'<') else {
+                break;
+            };
+            let pos = cursor + next_rel;
+            if is_svg_open_at(bytes, pos) {
+                let Some((gt, sc)) = scan_tag_end(bytes, pos) else {
+                    break;
+                };
+                if !sc {
+                    depth += 1;
+                }
+                cursor = gt + 1;
+            } else if let Some(close_gt) = match_svg_close_at(bytes, pos) {
+                depth -= 1;
+                cursor = close_gt + 1;
+                if depth == 0 {
+                    return (true, Some(text[start..cursor].trim()));
+                }
+            } else {
+                cursor = pos + 1;
+            }
+        }
+        // 前言顺口提到未闭合 `<svg>` 时，跳过它继续尝试后续真正的 `<svg` 起点
+        scan = open_gt + 1;
+    }
+    (found_open, None)
+}
+
+/// 提取 Markdown fenced code block（```` ```svg ```` / ```` ```xml ```` / ```` ``` ````）正文列表。
+fn extract_svg_fenced_blocks(content: &str) -> Vec<&str> {
+    let mut blocks = Vec::new();
+    let mut offset = 0usize;
+    let mut in_block: Option<(bool, usize)> = None;
+    for raw_line in content.split_inclusive('\n') {
+        let line_start = offset;
+        offset += raw_line.len();
+        let trimmed = raw_line.trim();
+        if let Some((eligible, body_start)) = in_block {
+            if trimmed.starts_with("```") {
+                if eligible && line_start >= body_start {
+                    blocks.push(&content[body_start..line_start]);
+                }
+                in_block = None;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("```") {
+            let lang = rest
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let eligible = matches!(lang.as_str(), "" | "svg" | "xml");
+            in_block = Some((eligible, offset));
+        }
+    }
+    blocks
+}
+
+/// 从模型回复里取出唯一一段 `<svg …</svg>`；优先从 fenced code block（svg / xml / 无语言）提取，
+/// 并按 `<svg` / `</svg>` 嵌套深度配对外层闭合；前端仍会走「导入 SVG」同一套清洗（§2.5）。
 fn extract_svg(content: &str) -> Result<String, DrawAiError> {
     let invalid_output =
         |message: &str| DrawAiError::new(DrawAiErrorCode::DrawAiInvalidOutput, message);
-    let lower = content.to_ascii_lowercase();
-    let start = lower
-        .find("<svg")
-        .ok_or_else(|| invalid_output("模型没有返回 SVG，换个描述再试"))?;
-    let end = lower[start..]
-        .find("</svg>")
-        .map(|offset| start + offset)
-        .ok_or_else(|| invalid_output("模型返回的 SVG 不完整"))?
-        + "</svg>".len();
-    let svg = content[start..end].trim().to_owned();
+    let mut saw_open = false;
+    for block in extract_svg_fenced_blocks(content) {
+        let (opened, matched) = extract_balanced_svg(block);
+        saw_open |= opened;
+        if let Some(svg) = matched {
+            if svg.len() > SVG_MAX_BYTES {
+                return Err(invalid_output("模型返回的 SVG 太大"));
+            }
+            return Ok(svg.to_owned());
+        }
+    }
+    let (opened, matched) = extract_balanced_svg(content);
+    saw_open |= opened;
+    let svg = match matched {
+        Some(value) => value.to_owned(),
+        None if saw_open => return Err(invalid_output("模型返回的 SVG 不完整")),
+        None => return Err(invalid_output("模型没有返回 SVG，换个描述再试")),
+    };
     if svg.len() > SVG_MAX_BYTES {
         return Err(invalid_output("模型返回的 SVG 太大"));
     }
@@ -1030,6 +1221,79 @@ mod tests {
         assert_eq!(svg_size("<svg></svg>", 30.0).width_mm, 30.0);
         assert!(extract_svg("no svg here").is_err());
         assert!(extract_svg("<svg>never closed").is_err());
+    }
+
+    #[test]
+    fn g1_2048_square_silhouette_traces_to_svg_with_accurate_mm_size() {
+        // 2048x2048 = 4_194_304 > trace::MAX_PIXELS (4_000_000)
+        let mut img = GrayImage::from_pixel(2048, 2048, image::Luma([255]));
+        for y in 256..1792 {
+            for x in 256..1792 {
+                img.put_pixel(x, y, image::Luma([0]));
+            }
+        }
+        let size = DrawAiSizeMm {
+            width_mm: 50.0,
+            height_mm: 50.0,
+        };
+        let svg = trace_to_svg(&img, size).expect("2048x2048 剪影应按比例缩小后成功描成 SVG");
+        assert!(svg.contains(r#"width="50.000mm""#), "{svg}");
+        assert!(svg.contains(r#"height="50.000mm""#), "{svg}");
+        assert!(svg.contains(r#"viewBox="0 0 50.000 50.000""#), "{svg}");
+
+        // 验证描出的外框坐标近似落在 [6.25, 43.75] mm 区间（256/2048*50 ~ 1792/2048*50）
+        let d_start = svg.find(r#"d=""#).unwrap() + 3;
+        let d_end = svg[d_start..].find('"').unwrap() + d_start;
+        let nums: Vec<f64> = svg[d_start..d_end]
+            .split(|c: char| !matches!(c, '0'..='9' | '.' | '-'))
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        assert!(nums.len() >= 8, "至少应有 4 个顶点：{nums:?}");
+        let xs: Vec<f64> = nums.iter().step_by(2).copied().collect();
+        let ys: Vec<f64> = nums.iter().skip(1).step_by(2).copied().collect();
+        let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (min_x - 6.25).abs() < 0.3 && (max_x - 43.75).abs() < 0.3,
+            "X 范围应贴近 [6.25, 43.75] mm，实际 [{min_x:.3}, {max_x:.3}]"
+        );
+        assert!(
+            (min_y - 6.25).abs() < 0.3 && (max_y - 43.75).abs() < 0.3,
+            "Y 范围应贴近 [6.25, 43.75] mm，实际 [{min_y:.3}, {max_y:.3}]"
+        );
+    }
+
+    #[test]
+    fn g7_extract_svg_handles_preamble_mention_fenced_blocks_and_nested_svg() {
+        // 1. 正常输出
+        let normal =
+            extract_svg(r#"<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="10"/></svg>"#)
+                .unwrap();
+        assert_eq!(
+            normal,
+            r#"<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="10"/></svg>"#
+        );
+
+        // 2. 前言提到 <svg> 或 <svg></svg>，正文在 fenced code block（svg / xml / 无语言）里
+        let preamble_fenced = "好的，我为你生成了 <svg></svg> 标牌，标签 <svg-demo> 不要误认：\n```xml\n<svg viewBox=\"0 0 50 50\"><rect width=\"50\" height=\"50\"/></svg>\n```";
+        assert_eq!(
+            extract_svg(preamble_fenced).unwrap(),
+            r#"<svg viewBox="0 0 50 50"><rect width="50" height="50"/></svg>"#
+        );
+
+        // 3. 无 fenced block，但前言里顺口提到了未闭合的 `<svg>` 与 `<svgx>`
+        let preamble_plain = "下面是用 `<svg>` 和 <svgx> 写的图形：\n<svg viewBox=\"0 0 20 20\"><path d=\"M0 0 L20 20\"/></svg>";
+        assert_eq!(
+            extract_svg(preamble_plain).unwrap(),
+            r#"<svg viewBox="0 0 20 20"><path d="M0 0 L20 20"/></svg>"#
+        );
+
+        // 4. 嵌套 <svg> 必须匹配到最外层 </svg>
+        let nested = r#"<svg viewBox="0 0 60 60"><svg x="10" y="10" width="20" height="20"><rect width="20" height="20"/></svg><path d="M0 0 L60 60"/></svg>"#;
+        assert_eq!(extract_svg(nested).unwrap(), nested);
     }
 
     #[test]

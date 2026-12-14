@@ -37,6 +37,11 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
     );
   }
 
+  const hasUnsavedConnChanges =
+    Boolean(apiKey.trim()) ||
+    String(draft.base_url || "").trim() !== String(settings.base_url || "").trim();
+  const testDisabledReason = hasUnsavedConnChanges ? "请先保存修改再测试" : undefined;
+
   const update = (key, value) => setDraft((prev) => ({ ...prev, [key]: value }));
   const run = async (label, fn) => {
     setBusy(label);
@@ -70,13 +75,22 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
       setMessage("已删除密钥");
       onSaved?.(res.data.result);
     });
-  const test = () =>
-    run("test", async () => {
+  const test = () => {
+    if (hasUnsavedConnChanges) {
+      setMessage("请先保存修改再测试");
+      return;
+    }
+    return run("test", async () => {
       const res = await postJson("/api/draw/ai-test", { action: "test" }, { timeoutMs: 30_000 });
       setMessage(res.ok && res.data?.success ? res.data.result.message : `连接失败：${drawAiErrorMessage(res)}`);
     });
-  const loadModels = () =>
-    run("models", async () => {
+  };
+  const loadModels = () => {
+    if (hasUnsavedConnChanges) {
+      setMessage("请先保存修改再测试");
+      return;
+    }
+    return run("models", async () => {
       const res = await postJson("/api/draw/ai-test", { action: "models" }, { timeoutMs: 30_000 });
       if (!res.ok || !res.data?.success) {
         setMessage(`读取模型失败：${drawAiErrorMessage(res)}`);
@@ -86,6 +100,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
       setModels(list);
       setMessage(`读到 ${list.length} 个图片模型，可在“生图模型”里下拉选择`);
     });
+  };
 
   return (
     <div className="draw-ai-settings" id="draw-ai-settings">
@@ -162,10 +177,24 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
         <button type="button" id="draw-ai-settings-save" className="primary-button" disabled={Boolean(busy)} onClick={save}>
           {busy === "save" ? "保存中…" : "保存"}
         </button>
-        <button type="button" id="draw-ai-settings-test" className="btn btn-ghost" disabled={Boolean(busy) || !status.has_key} onClick={test}>
+        <button
+          type="button"
+          id="draw-ai-settings-test"
+          className="btn btn-ghost"
+          disabled={Boolean(busy) || !status.has_key || hasUnsavedConnChanges}
+          title={testDisabledReason}
+          onClick={test}
+        >
           {busy === "test" ? "测试中…" : "测试连接"}
         </button>
-        <button type="button" id="draw-ai-settings-models" className="btn btn-ghost" disabled={Boolean(busy) || !status.has_key} onClick={loadModels}>
+        <button
+          type="button"
+          id="draw-ai-settings-models"
+          className="btn btn-ghost"
+          disabled={Boolean(busy) || !status.has_key || hasUnsavedConnChanges}
+          title={testDisabledReason}
+          onClick={loadModels}
+        >
           {busy === "models" ? "读取中…" : "读取可用模型"}
         </button>
         {status.has_key ? (
@@ -174,6 +203,11 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
           </button>
         ) : null}
       </div>
+      {hasUnsavedConnChanges ? (
+        <p className="wb-stale-notice" id="draw-ai-settings-unsaved-hint" role="note">
+          请先保存修改再测试
+        </p>
+      ) : null}
       {message ? <p className="draw-ai-message" id="draw-ai-settings-message" role="status">{message}</p> : null}
       <p className="draw-ai-muted">测试连接与读取模型只查询账户和模型列表，不产生费用；生成图片按所选模型计费。</p>
     </div>

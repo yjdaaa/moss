@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复创作画板 AI 生图审查发现的 8 处问题：剪影切割大图不再扣费后必报错，未分层画布放 AI 结果自动分层（2026-12-14）
+
+- **现象**：剪影切割 / 印章出 2048×2048 图时超过描矢量像素上限，已扣费仍 502；未分层画布放中心线矢量会被当位图甚至描成双线，位图与矢量混放整幅退回光栅；表面材料加切割外框后外框不加工；细扁图形外框外扩缩水、挂孔切穿挂耳；生图与重调阈值没按画板行距算像素；多个前端测试在 Windows 上取错路径；模型回复前言提到 `<svg>` 时截坏；改了密钥没保存就测试会测旧配置。
+- **根因与修复**：描摹前超像素上限按比例缩小（全局上限不变）；新放 AI 元素与当前刻法不匹配或会混放时自动分层并提示；表面材料禁用切割外框并说明；`cut_frame` 回毫米统一按工作栅格比例；生图与 `reprocess` 带 `raster_px_per_mm` 并显示重调后的提示与尺寸；测试统一 `fileURLToPath`；`extract_svg` 优先代码块并按嵌套配对；设置面板有未保存改动时禁用测试。
+- **验证**：每项先写修前失败的测试；收尾验证发现 DrawPage 在声明前使用 `aiGenerateOpen` 导致画板白屏（8 项浏览器测试失败），已把声明前移后全部通过；`node scripts/verify.mjs --finish` 全部通过（2232 项 Rust 测试、759 项前端单测、浏览器测试、回环 E2E 与本机快更）。未用真实 OpenRouter 出图验证。
+- **关联**：`crates/laser-api/src/draw_ai_cloud.rs`、`crates/laser-core/src/{craft_post,trace}.rs`、`frontend/src/{drawAiGenerate,drawAiEdit}.js`、`frontend/src/components/draw/{AiGenerateModal,DrawAiSettingsPanel}.jsx`、`frontend/src/components/draw/useDrawSelectionAiEdit.js`、`frontend/src/pages/DrawPage.jsx`、`frontend/tests/*.test.mjs`。
+
 ### 修复代码审查发现的 14 处问题：按 A 机器参数生成的预览不能再发到 B 机器，发送前读机器身份不再可能误打急停（2026-12-14）
 
 - **现象**：预览按 A 机器实测参数生成后可直接发到 B 机器（含同址换机）；发送前读 `$I` 在预检守卫解除后，控制器不应答会被当中途故障；机器只存部分用途参数后同材料其他用途 400；同址换上出厂默认名机器漏判并覆写机器名；读卡可把 A 机器烧的卡存到 B；未连机仍用旧机器参数；读卡照片顶替语音“最近上传”；`/ai` 刷新 404；Jev 查看 / 删除密钥与状态不一致；IPv6 键不匹配；读卡大图无像素上限等。

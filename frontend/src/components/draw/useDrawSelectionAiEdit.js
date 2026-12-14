@@ -15,7 +15,11 @@ import {
 import { getJson, postJson } from "../../api/client.js";
 import { showConfirm } from "../../appDialog.js";
 import { computeSceneRevision, selectedElementIds } from "../../drawConnection.js";
-import { assignElementsToDrawLayer, resolveDrawLayersMembership } from "../../drawLayers.js";
+import {
+  assignElementsToDrawLayer,
+  resolveDrawLayersMembership,
+  SURFACE_CUT_DISABLED_REASON,
+} from "../../drawLayers.js";
 import {
   AI_EDIT_CONSENT_KEY,
   aiEditUndoValid,
@@ -124,14 +128,16 @@ export function useDrawSelectionAiEdit({
   const [undo, setUndo] = useState(null);
   const undoRef = useRef(null);
   undoRef.current = undo;
+  const surfaceOnlyRef = useRef(Boolean(surfaceOnlyMaterial));
+  surfaceOnlyRef.current = Boolean(surfaceOnlyMaterial);
 
   const selection = useMemo(() => {
     const appState = excalidrawAPI?.getAppState?.();
     const elements = excalidrawAPI?.getSceneElements?.() || canvasElements;
-    return resolveDrawAiSelection(elements, selectedElementIds(appState));
+    return resolveDrawAiSelection(elements, selectedElementIds(appState), { surfaceOnlyMaterial });
     // selectionKey / canvasElements 变化时重算（appState 不是 React 状态）
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [excalidrawAPI, canvasElements, selectionKey]);
+  }, [excalidrawAPI, canvasElements, selectionKey, surfaceOnlyMaterial]);
 
   const canUndo = aiEditUndoValid(undo, sceneRev, drawLayersKey(layersStateRef.current));
 
@@ -268,6 +274,9 @@ export function useDrawSelectionAiEdit({
       const skeletons = cutFrameSkeletons(result.cut_frame, moved);
       if (skeletons.length === 0) throw new Error("没有算出外框");
       const added = convertToExcalidrawElements(skeletons);
+      if (surfaceOnlyRef.current) {
+        throw new Error(SURFACE_CUT_DISABLED_REASON);
+      }
       const scene = excalidrawAPI.getSceneElements();
       const next = [...scene, ...added];
       const layersBefore = layersStateRef.current;
@@ -279,16 +288,18 @@ export function useDrawSelectionAiEdit({
         layers = placed.state;
         if (placed.count > 0) notes.push(`画布改为分层加工：原有 ${placed.count} 个图形放进了默认的雕刻层，可在图层面板调整`);
       }
-      const cut = assignElementsToDrawLayer(layers, next, added.map((el) => el.id), "cut", { surfaceOnlyMaterial });
-      if (cut.error) notes.push(`外框没放进切割层：${cut.error}`);
-      else {
-        layers = cut.state;
-        notes.push("外框放入「切割」图层");
+      const cut = assignElementsToDrawLayer(layers, next, added.map((el) => el.id), "cut", {
+        surfaceOnlyMaterial: surfaceOnlyRef.current,
+      });
+      if (cut.error) {
+        throw new Error(cut.error);
       }
+      layers = cut.state;
+      notes.push("外框放入「切割」图层");
       commit(next, { before: [], addedIds: added.map((el) => el.id), layersBefore, layersAfter: layers, label: "加切割外框" });
       return [`已加切割外框（外扩 ${DEFAULT_CUT_FRAME_OFFSET_MM} mm）`, ...notes, ...(result.warnings || [])].join("；");
     },
-    [excalidrawAPI, liveElement, commit, layersStateRef, surfaceOnlyMaterial],
+    [excalidrawAPI, liveElement, commit, layersStateRef],
   );
 
   /** B 路：把选中位图和一句话发给模型改图，结果按原包围盒原位替换（§2.3）。先确认模型已配好，再在第一次外发前确认（§2.5）。 */

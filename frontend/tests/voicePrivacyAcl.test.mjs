@@ -258,7 +258,7 @@ test("C9：唤醒词卡与固件卡在不可见（收起分组或离开标签仍
     import("react"),
   ]);
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true },
   });

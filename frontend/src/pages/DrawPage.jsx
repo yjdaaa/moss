@@ -99,7 +99,8 @@ import {
   drawAiBitmapSizeMm,
   drawAiPlacementOrigin,
   drawAiPreset,
-  shouldAssignDrawAiLayer,
+  effectiveDrawAiRasterPxPerMm,
+  planDrawAiLayerAssignment,
 } from "../drawAiGenerate.js";
 import { assignUnlayeredToDefaultLayers } from "../drawAiEdit.js";
 import { extractSvgVectors } from "../svgImport.js";
@@ -375,6 +376,7 @@ export function DrawPage({
 
   const vectorRasterFallback = !hasAssignedLayers && drawMode === "vector" && hasSceneImages;
   const engraveLayerStyle = resolveEngraveLayerVectorStyle(form.vector_style);
+  const [aiGenerateOpen, setAiGenerateOpen] = useState(false);
   const {
     materialLibrary,
     materialMode,
@@ -403,7 +405,7 @@ export function DrawPage({
     vectorRasterFallback,
     applyRecommendationLayer,
     clearRecommendationLayer,
-    layersActive: layersPanelOpen || hasAssignedLayers,
+    layersActive: layersPanelOpen || hasAssignedLayers || aiGenerateOpen,
     hasAssignedLayers,
     layersCounts: layersMembership.counts,
     engraveLayerStyle,
@@ -578,8 +580,8 @@ export function DrawPage({
     setStatus,
     surfaceOnlyMaterial: isSurfaceOnlyLibMat,
   });
-  // 顶栏「AI 生图」弹窗（DA-09，设计 §2.1 / §2.2 / §2.6）：结果按预设落对图层、按建议尺寸落画布，进撤销
-  const [aiGenerateOpen, setAiGenerateOpen] = useState(false);
+  // 顶栏「AI 生图」弹窗（DA-09，设计 §2.1 / §2.2 / §2.6）：结果按预设落对图层、按建议尺寸落画布，进撤销；
+  // 弹窗开关状态声明在 useDrawMaterials 之前（它用开关决定是否按多图层查推荐，见上方）
   const placeAiResult = async (result) => {
     const api = excalidrawAPI;
     if (!api) throw new Error("画板还没有加载完成");
@@ -587,6 +589,38 @@ export function DrawPage({
     const before = api.getSceneElements();
     const layersBefore = layersStateRef.current;
     const layered = resolveDrawLayersMembership(layersBefore, before).hasAssignedLayers;
+    let plan = planDrawAiLayerAssignment({
+      layered,
+      layer: result.layer,
+      engraveRoute,
+      existingElements: before,
+      surfaceOnlyMaterial: isSurfaceOnlyLibMat,
+    });
+    let convertedFromCut = false;
+    if (plan.needsCutFallbackConfirm) {
+      const ok = await showConfirm(
+        `${plan.blockedReason}。是否改为放入「${DRAW_AI_LAYER_LABELS[plan.fallbackLayer]}」？（取消则不放到画布，不改动现有图层）`,
+        {
+          title: "当前材料不支持切割",
+          tone: "warning",
+          confirmText: `改为${DRAW_AI_LAYER_LABELS[plan.fallbackLayer]}`,
+          cancelText: "取消",
+        },
+      );
+      if (!ok) {
+        const msg = `未放到画布：${plan.blockedReason}`;
+        setStatus(msg);
+        return msg;
+      }
+      convertedFromCut = true;
+      plan = planDrawAiLayerAssignment({
+        layered,
+        layer: plan.fallbackLayer,
+        engraveRoute,
+        existingElements: before,
+        surfaceOnlyMaterial: isSurfaceOnlyLibMat,
+      });
+    }
     let element;
     let placedSize = result.size;
     if (result.output?.kind === "svg") {
@@ -620,19 +654,33 @@ export function DrawPage({
     const next = [...before, element];
     let layers = layersBefore;
     const notes = [];
-    if (shouldAssignDrawAiLayer({ layered, layer: result.layer })) {
+    if (convertedFromCut) notes.push("表面通用材料不支持切割，已按确认改为矢量雕刻");
+    if (plan.assign) {
+      let existingAssignedCount = 0;
       if (!layered) {
         const placed = assignUnlayeredToDefaultLayers(layers, before);
         layers = placed.state;
-        if (placed.count > 0) notes.push(`画布改为分层加工：原有 ${placed.count} 个图形放进了默认的雕刻层，可在图层面板调整`);
+        existingAssignedCount = placed.count;
       }
-      const outcome = assignElementsToDrawLayer(layers, next, [element.id], result.layer, {
+      const outcome = assignElementsToDrawLayer(layers, next, [element.id], plan.targetLayer, {
         surfaceOnlyMaterial: isSurfaceOnlyLibMat,
       });
-      if (outcome.error) notes.push(`没放进图层：${outcome.error}`);
-      else {
-        layers = outcome.state;
-        notes.push(`放入「${DRAW_AI_LAYER_LABELS[result.layer]}」图层`);
+      if (outcome.error) {
+        throw new Error(outcome.error);
+      }
+      layers = outcome.state;
+      const layerLabel = DRAW_AI_LAYER_LABELS[plan.targetLayer];
+      if (!layered) {
+        const existingPart = existingAssignedCount > 0 ? `原有 ${existingAssignedCount} 个图形放进了默认的雕刻层，` : "";
+        const reasonPart =
+          plan.autoLayerReason === "route_mismatch"
+            ? "当前路线为转图片，避免矢量被转成位图，"
+            : plan.autoLayerReason === "mixed_media"
+              ? "画布同时含位图与矢量，"
+              : "";
+        notes.push(`已自动分层：画布改为分层加工，${reasonPart}${existingPart}本次结果放入「${layerLabel}」图层`);
+      } else {
+        notes.push(`放入「${layerLabel}」图层`);
       }
     }
     selectionAi.commitWithUndo(next, { before: [], addedIds: [element.id], layersBefore, layersAfter: layers, label: "AI 生图" });
@@ -2024,6 +2072,12 @@ export function DrawPage({
             open={aiGenerateOpen}
             onClose={() => setAiGenerateOpen(false)}
             workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
+            rasterPxPerMm={effectiveDrawAiRasterPxPerMm({
+              pixelSizeMm: (layersPanelOpen || hasAssignedLayers || aiGenerateOpen)
+                ? (layerRecs?.image?.pixelSizeMm ?? recPixelSizeMm)
+                : recPixelSizeMm,
+              lineIntervalScale: form.line_interval_scale,
+            })}
             onPlace={placeAiResult}
           />
           <DrawSelectionAiBar

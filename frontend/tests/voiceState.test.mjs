@@ -1,6 +1,7 @@
 // Voice settings and diagnostics are exercised with synthetic values only.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 
 test("NV8a 热词规范化、Unicode 长度、数量和字节上限", () => {
   const form = localSettingsForm({ custom_hotwords: ["椴木", "亚克力"] });
@@ -1889,7 +1890,7 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
   const prevWindow = globalThis.window;
   globalThis.window = globalThis.window || { localStorage: { getItem: () => null, setItem() {} } };
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true },
   });
@@ -3598,7 +3599,7 @@ test("n166 云端大模型预设同步与小智测速报告首字参考小字（
     removeEventListener() {},
   };
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true },
   });
@@ -3750,7 +3751,7 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
     removeEventListener() {},
   };
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true },
   });
@@ -3887,7 +3888,7 @@ test("n185 本地模型附加插件区只剩命令词抗噪，不再出现前端
   const prevWindow = globalThis.window;
   globalThis.window = globalThis.window || { localStorage: { getItem: () => null, setItem() {} } };
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true },
   });
@@ -4289,7 +4290,7 @@ test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默
     },
   };
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true },
   });
@@ -4796,7 +4797,6 @@ test("设备标签提前 USB 一键配网：只在状态已读到且没有任何
 test("C2-1：Jev 加工反馈文案显示实际模型名，自定义中转无官方 OpenRouter 密钥时不显示就绪", async () => {
   const { readFileSync } = await import("node:fs");
   const path = await import("node:path");
-  const { fileURLToPath } = await import("node:url");
   const { builtinJevSummary, jevFeedbackView } = await import("../src/voiceState.js");
 
   assert.equal(typeof jevFeedbackView, "function", "须提供统一的加工反馈视图解析函数");

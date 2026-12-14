@@ -336,7 +336,7 @@ test("n199 三档耗时优先级：真机实测（取最近窗口最长值）自
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { createServer } = await import("vite");
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true },
   });

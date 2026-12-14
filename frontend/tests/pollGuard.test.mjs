@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { createPollRunner } from "../src/pollGuard.js";
 
 test("轮询守卫：请求未返回时跳过节拍，不叠加并发请求", async () => {
@@ -52,7 +53,7 @@ test("轮询守卫：invalidate 之后返回的旧响应被识别为过期；任
 test("ApprovalCenter / AiPreviewCenter 签名门控轮询：sig 为 null 照常拉取、空闲且未变跳过、变化或退回 null 立即拉取", async () => {
   const { createServer } = await import("vite");
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true, hmr: false, watch: null },
   });

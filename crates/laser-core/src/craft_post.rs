@@ -919,7 +919,7 @@ pub fn cut_frame(
     if ink_bounds(&grid).is_none() {
         return Err(CraftPostError::Blank);
     }
-    let pad = (reach_mm * ppm).ceil() as u32 + 1;
+    let pad = (reach_mm * ppm).ceil() as u32 + 3;
     let (fw, fh) = (gw + 2 * pad, gh + 2 * pad);
     let mut foreground = GrayImage::new(fw, fh);
     for (x, y, pixel) in grid.enumerate_pixels() {
@@ -928,7 +928,8 @@ pub fn cut_frame(
         }
     }
     let distance2 = euclidean_squared_distance_transform(&foreground);
-    let offset_px = options.offset_mm * ppm;
+    // 轮廓描摹取边界像素中心，加 0.5 像素补偿消除像素格向下取整偏差
+    let offset_px = options.offset_mm * ppm + 0.5;
     // 外扩区域：0 = 区域内（按黑色 8 连通分块，与 trace_binary 一致），255 = 区域外。
     let mut inside = GrayImage::from_fn(fw, fh, |x, y| {
         Luma(
@@ -963,7 +964,7 @@ pub fn cut_frame(
         let center = on_largest
             .or_else(|| topmost_ink(&grid, |_, _| true).map(center_above))
             .unwrap_or((f64::from(pad), f64::from(pad) - lift));
-        let tab_radius = (hole.radius_mm + hole.wall_mm) * ppm;
+        let tab_radius = (hole.radius_mm + hole.wall_mm) * ppm + 1.0;
         paint_disc(&mut inside, center, tab_radius);
         // 挂耳与外扩区域之间补一段竖颈：低分辨率下取整误差也不会让挂耳脱开成单独一块
         paint_stem(
@@ -988,11 +989,12 @@ pub fn cut_frame(
         .collect();
     outers.sort_by(|a, b| b.area.abs().total_cmp(&a.area.abs()));
 
-    // 工作栅格像素中心 → 元素坐标（mm）；宽高分别换算，兼容元素被非等比拉伸。
-    let sx = f64::from(gw) / options.width_mm;
-    let sy = f64::from(gh) / options.height_mm;
+    // 工作栅格像素中心 → 元素坐标（mm）：统一按工作栅格比例 ppm 换算，
+    // 元素区域按像素中心对齐 [0, width_mm] × [0, height_mm]，避免细扁图形取整 gw/gh 失配。
     let pad_f = f64::from(pad);
-    let to_mm = |(x, y): Point| ((x - pad_f + 0.5) / sx, (y - pad_f + 0.5) / sy);
+    let ox = pad_f + (f64::from(gw) - options.width_mm * ppm) * 0.5;
+    let oy = pad_f + (f64::from(gh) - options.height_mm * ppm) * 0.5;
+    let to_mm = |(x, y): Point| ((x - ox + 0.5) / ppm, (y - oy + 0.5) / ppm);
     let mut paths: Paths = Vec::with_capacity(outers.len() + 1);
     for contour in &outers {
         let points = downsample_closed_path(&contour.points, CUT_FRAME_POINT_BUDGET)
@@ -2032,5 +2034,64 @@ mod tests {
         .unwrap();
         assert_eq!(out.piece_count, 1);
         assert!(out.paths[0].len() <= CUT_FRAME_POINT_BUDGET);
+    }
+
+    #[test]
+    fn g4_thin_strip_cut_frame_keeps_y_offset_and_hang_hole_wall_at_ppm() {
+        // 500x0.25 mm 细条，offset_mm=2，挂孔直径 4 mm（wall_mm = max(2.0, 1.5) = 2.0 mm）
+        let img = GrayImage::from_pixel(500, 4, Luma([0]));
+        let out = cut_frame(
+            &img,
+            CutFrameOptions {
+                hang_hole_diameter_mm: Some(4.0),
+                ..frame_opts(500.0, 0.25, 2.0)
+            },
+        )
+        .unwrap();
+        assert_eq!(out.piece_count, 1, "挂耳应与外框连成一块");
+        assert_eq!(out.paths.len(), 2);
+        let (frame, hole) = (&out.paths[0], &out.paths[1]);
+        let (_, frame_top, _, frame_bottom) = bbox(frame);
+        let (cx, cy) = out.hang_hole_center_mm.unwrap();
+
+        // 下边缘在主体底边 (0.25 mm) 下方外扩约 2 mm
+        let bottom_expand = frame_bottom - 0.25;
+        assert!(
+            (bottom_expand - 2.0).abs() < 0.4,
+            "细条 Y 向外扩应约 2 mm，实际 bottom_expand={bottom_expand:.3} mm (frame_bottom={frame_bottom:.3})"
+        );
+        // 挂孔所有顶点必须完全位于外框内，且挂孔上壁厚至少保留 wall_mm (2.0 mm)
+        for &p in hole {
+            assert!(
+                inside(frame, p),
+                "挂孔点 {p:?} 不得切穿挂耳（center=({cx:.3},{cy:.3}), frame_top={frame_top:.3}）"
+            );
+        }
+        let (_, hole_top, _, _) = bbox(hole);
+        let top_wall = hole_top - frame_top;
+        assert!(
+            top_wall >= 2.0 - 0.05,
+            "挂孔上方壁厚应至少保留 wall_mm=2.0 mm，实际 {top_wall:.3} mm"
+        );
+        // 核验挂孔四周到外框任意边段的最小距离都至少保留 wall_mm（2.0 mm）
+        let point_seg_dist = |p: Point, a: Point, b: Point| -> f64 {
+            let (vx, vy) = (b.0 - a.0, b.1 - a.1);
+            let len2 = vx * vx + vy * vy;
+            let t = if len2 > 0.0 {
+                (((p.0 - a.0) * vx + (p.1 - a.1) * vy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            ((p.0 - (a.0 + t * vx)).powi(2) + (p.1 - (a.1 + t * vy)).powi(2)).sqrt()
+        };
+        let min_center_to_wall = frame
+            .windows(2)
+            .map(|seg| point_seg_dist((cx, cy), seg[0], seg[1]))
+            .fold(f64::INFINITY, f64::min);
+        let min_wall = min_center_to_wall - 2.0;
+        assert!(
+            min_wall >= 2.0 - 0.15,
+            "挂孔与挂耳外壁最小壁厚应至少保留 wall_mm=2.0 mm，实际 {min_wall:.3} mm"
+        );
     }
 }

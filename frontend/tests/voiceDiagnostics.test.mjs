@@ -1,6 +1,7 @@
 // n68（2026-11-07）记录与诊断：大白话映射、错误文字兜底、结果标签、事件筛选与覆盖提示。全部用合成数据。
 import test from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import {
   VOICE_DIAG_CATEGORIES,
   VOICE_OUTCOMES,
@@ -233,7 +234,7 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
     removeEventListener() {},
   };
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true },
   });

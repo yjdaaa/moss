@@ -1,6 +1,7 @@
 // 设备推送共用逻辑（n213 ④）：确认框正文、画风包目标、本机偏好。逐台确认的流程由 voice-center.browser.mjs 覆盖。
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   firmwareOfferText,
   quickPackTarget,
@@ -92,7 +93,7 @@ test("唤醒词卡有未保存修改时广播草稿待保存，设备行据此�
 test("USB 配网排位只在进入标签时判定，且设备推送面板切离可见表面时停止轮询", async () => {
   const { createServer } = await import("vite");
   const server = await createServer({
-    root: new URL("../", import.meta.url).pathname,
+    root: fileURLToPath(new URL("../", import.meta.url)),
     logLevel: "silent",
     server: { middlewareMode: true, hmr: false, watch: null },
   });

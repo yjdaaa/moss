@@ -1,6 +1,12 @@
 // 创作画板「AI 生图」弹窗的纯逻辑（设计文档 docs/integration/draw-ai-design.md §2.1 / §2.2 / §2.6，DA-09）。
 
 import { DRAW_AI_CANVAS_PX_PER_MM } from "./drawAiEdit.js";
+import { intervalScaleValue } from "./qualityPresets.js";
+import {
+  isBitmapDrawElement,
+  isLaserCanvasElement,
+  SURFACE_CUT_DISABLED_REASON,
+} from "./drawLayers.js";
 
 /** 六类工艺预设（与后端 `CraftStylePreset` 一一对应）。 */
 export const DRAW_AI_PRESETS = Object.freeze([
@@ -53,6 +59,19 @@ export function drawAiErrorMessage(res) {
   return res?.status ? `HTTP ${res.status}` : "请求失败";
 }
 
+/**
+ * 按当前图片层有效线距（材料推荐 `pixel_size_mm × line_interval_scale`，缺省 0.1 mm）
+ * 换算每毫米像素数 `1 / 线距` 并夹到 1～50（G5）。
+ */
+export function effectiveDrawAiRasterPxPerMm({ pixelSizeMm = null, lineIntervalScale = "" } = {}) {
+  const rawPx = Number(pixelSizeMm);
+  const baseMm = Number.isFinite(rawPx) && rawPx > 0 ? rawPx : 0.1;
+  const rawScale = intervalScaleValue(lineIntervalScale);
+  const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+  const ppm = 1 / (baseMm * scale);
+  return Math.min(50, Math.max(1, Math.round(ppm * 1000) / 1000));
+}
+
 /** 生成请求体（§2.6：长边默认 50 mm，后端再按幅面 80% 封顶）。 */
 export function buildDrawAiGenerateRequest({ preset, prompt, longSideMm, workArea, rasterPxPerMm, centerline = false }) {
   const body = { preset, prompt: String(prompt || "").trim() };
@@ -86,12 +105,66 @@ export function drawAiPlacementOrigin(elements) {
 }
 
 /**
- * 生成结果要不要放进图层（§2.2）：画布已分层时放进对应层；没分层时只有切割结果必须分层（切割只能靠切割层），
- * 图片雕刻与矢量雕刻结果照单一刻法刻，不强行分层——否则之后画的图形都会变成“未归层、不雕刻”。
- * 需要分层而画布原来没分层时，调用方先把已有图形放进默认层。
+ * 生成结果要不要放进图层（§2.2 + G2）：
+ * - 画布已分层时放进对应层；
+ * - 没分层时：切割结果必须分层；矢量结果遇全局路线“转图片”必须分层（防被当位图/双线）；
+ *   放下后画布同时出现位图与矢量时必须分层（防整幅退回光栅）。
+ * 其余单一同类不强行分层；需要分层而画布原来没分层时，调用方先把已有图形放进默认层。
  */
-export function shouldAssignDrawAiLayer({ layered, layer }) {
-  return Boolean(layered) || layer === "cut";
+export function shouldAssignDrawAiLayer({
+  layered = false,
+  layer,
+  engraveRoute = "vector",
+  existingElements = [],
+} = {}) {
+  if (Boolean(layered) || layer === "cut") return true;
+  const newIsVector = layer === "engrave";
+  const newIsBitmap = layer === "image";
+  if (newIsVector && engraveRoute === "image") return true;
+  const live = (Array.isArray(existingElements) ? existingElements : []).filter(isLaserCanvasElement);
+  if (live.length === 0) return false;
+  const hasExistingBitmap = live.some(isBitmapDrawElement);
+  const hasExistingVector = live.some((el) => !isBitmapDrawElement(el));
+  return (newIsBitmap && hasExistingVector) || (newIsVector && hasExistingBitmap);
+}
+
+/**
+ * 规划 AI 结果落画布时的图层处理（G2 / G3）：
+ * - 表面通用材料遇到切割结果时，不先改动现有分层，交由界面提示或经确认改放矢量雕刻层；
+ * - 未分层画布需自动开启分层时，同时给出自动分层原因（cut / route_mismatch / mixed_media）。
+ */
+export function planDrawAiLayerAssignment({
+  layered = false,
+  layer,
+  engraveRoute = "vector",
+  existingElements = [],
+  surfaceOnlyMaterial = false,
+} = {}) {
+  if (layer === "cut" && surfaceOnlyMaterial) {
+    return {
+      needsCutFallbackConfirm: true,
+      blockedReason: SURFACE_CUT_DISABLED_REASON,
+      fallbackLayer: "engrave",
+      assign: false,
+      autoLayerReason: "",
+      targetLayer: layer,
+    };
+  }
+  const assign = shouldAssignDrawAiLayer({ layered, layer, engraveRoute, existingElements });
+  let autoLayerReason = "";
+  if (!layered && assign) {
+    if (layer === "cut") autoLayerReason = "cut";
+    else if (layer === "engrave" && engraveRoute === "image") autoLayerReason = "route_mismatch";
+    else autoLayerReason = "mixed_media";
+  }
+  return {
+    needsCutFallbackConfirm: false,
+    blockedReason: "",
+    fallbackLayer: "",
+    assign,
+    autoLayerReason,
+    targetLayer: layer,
+  };
 }
 
 /** 位图结果落画布的尺寸：长边取建议尺寸的长边，宽高比按实际像素（本地重调后宽高比可能变）。 */

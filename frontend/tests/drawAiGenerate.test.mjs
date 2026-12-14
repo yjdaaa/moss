@@ -120,3 +120,464 @@ test("settings panel renders unconfigured, configured and read-only states", asy
     await server.close();
   }
 });
+
+test("G2：未分层画布遇路线“转图片”放矢量或放后位图与矢量混排时自动开启分层", async () => {
+  const fs = await import("node:fs");
+  const path = (await import("node:path")).default;
+  const { fileURLToPath } = await import("node:url");
+
+  const bmp = { id: "bmp-1", type: "image", fileId: "f1", x: 0, y: 0, width: 100, height: 100 };
+  const vec = { id: "vec-1", type: "rectangle", x: 0, y: 0, width: 40, height: 40 };
+  const svgVec = { id: "svg-1", type: "image", fileId: "f2", customData: { moss_vector: { version: 1 } } };
+  const refPhoto = { id: "ref-1", type: "image", fileId: "f3", customData: { moss_reference: true } };
+
+  // 1) 未分层画布 + 全局路线“转图片” + 放矢量（如中心线或印章）→ 必须自动分层，避免被当位图/双线
+  assert.equal(
+    shouldAssignDrawAiLayer({ layered: false, layer: "engrave", engraveRoute: "image", existingElements: [] }),
+    true,
+    "路线为“转图片”时放矢量结果必须自动开启分层",
+  );
+  // 2) 未分层画布已有位图 + 新放矢量 → 自动分层，避免整幅退回光栅
+  assert.equal(
+    shouldAssignDrawAiLayer({ layered: false, layer: "engrave", engraveRoute: "vector", existingElements: [bmp] }),
+    true,
+    "已有位图再放矢量时必须自动分层",
+  );
+  // 3) 未分层画布已有矢量 + 新放位图 → 自动分层
+  assert.equal(
+    shouldAssignDrawAiLayer({ layered: false, layer: "image", engraveRoute: "vector", existingElements: [vec] }),
+    true,
+    "已有矢量再放位图时必须自动分层",
+  );
+  assert.equal(
+    shouldAssignDrawAiLayer({ layered: false, layer: "image", engraveRoute: "vector", existingElements: [svgVec] }),
+    true,
+    "已有导入 SVG 矢量再放位图时必须自动分层",
+  );
+  // 4) 仅参考底图不参与雕刻，不算位图冲突；纯同类不强行分层
+  assert.equal(
+    shouldAssignDrawAiLayer({ layered: false, layer: "engrave", engraveRoute: "vector", existingElements: [refPhoto] }),
+    false,
+    "参考底图不算位图元素",
+  );
+  assert.equal(
+    shouldAssignDrawAiLayer({ layered: false, layer: "image", engraveRoute: "vector", existingElements: [bmp] }),
+    false,
+    "同为位图不强行分层",
+  );
+
+  // 5) DrawPage.placeAiResult 必须把 engraveRoute 与已有元素传给自动分层判断，并输出“已自动分层：”提示
+  const { planDrawAiLayerAssignment } = await import("../src/drawAiGenerate.js");
+  const { SURFACE_CUT_DISABLED_REASON } = await import("../src/drawLayers.js");
+
+  const cutPlan = planDrawAiLayerAssignment({
+    layered: false,
+    layer: "cut",
+    engraveRoute: "vector",
+    existingElements: [],
+    surfaceOnlyMaterial: true,
+  });
+  assert.equal(cutPlan.needsCutFallbackConfirm, true, "表面通用材料放切割结果须先征求确认或提示");
+  assert.equal(cutPlan.blockedReason, SURFACE_CUT_DISABLED_REASON);
+  assert.equal(cutPlan.fallbackLayer, "engrave");
+  assert.equal(cutPlan.assign, false, "未确认前不得先开启分层");
+
+  const drawPageSrc = fs.readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/pages/DrawPage.jsx"),
+    "utf8",
+  );
+  const placeStart = drawPageSrc.indexOf("const placeAiResult =");
+  const placeBlock = drawPageSrc.slice(placeStart, drawPageSrc.indexOf("useEffect(() => {", placeStart));
+  assert.match(placeBlock, /engraveRoute/, "placeAiResult 必须传入当前雕刻路线 engraveRoute");
+  assert.match(placeBlock, /已自动分层：/, "自动开启分层后必须给出“已自动分层：…”提示");
+});
+
+test("G3：表面通用材料放剪影切割不先开分层也不留未归层元素，先提示或经确认改放矢量雕刻层", async () => {
+  const fs = await import("node:fs");
+  const path = (await import("node:path")).default;
+  const { fileURLToPath } = await import("node:url");
+
+  const { planDrawAiLayerAssignment } = await import("../src/drawAiGenerate.js");
+  const { SURFACE_CUT_DISABLED_REASON } = await import("../src/drawLayers.js");
+
+  const cutPlan = planDrawAiLayerAssignment({
+    layered: false,
+    layer: "cut",
+    engraveRoute: "vector",
+    existingElements: [],
+    surfaceOnlyMaterial: true,
+  });
+  assert.equal(cutPlan.needsCutFallbackConfirm, true, "表面通用材料放切割结果须先征求确认或提示");
+  assert.equal(cutPlan.blockedReason, SURFACE_CUT_DISABLED_REASON);
+  assert.equal(cutPlan.fallbackLayer, "engrave");
+  assert.equal(cutPlan.assign, false, "未确认前不得先开启分层");
+
+  const drawPageSrc = fs.readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/pages/DrawPage.jsx"),
+    "utf8",
+  );
+  const placeStart = drawPageSrc.indexOf("const placeAiResult =");
+  const placeBlock = drawPageSrc.slice(placeStart, drawPageSrc.indexOf("useEffect(() => {", placeStart));
+  assert.match(
+    placeBlock,
+    /isSurfaceOnlyLibMat[\s\S]{0,400}showConfirm|needsCutFallbackConfirm[\s\S]{0,400}showConfirm/,
+    "表面通用材料放切割结果时须在改图层前弹窗提示或询问改放矢量雕刻层",
+  );
+  assert.doesNotMatch(
+    placeBlock,
+    /if \(outcome\.error\) notes\.push\(`没放进图层/,
+    "图层归层失败时不得继续提交半成品分层与未归层元素",
+  );
+});
+
+/** 驱动真实 React 函数组件（支持 useState / useRef / useCallback / useEffect）用于节点单测。 */
+function createReactComponentDriver(React, Component) {
+  const internals = React.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED;
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+
+  const depsChanged = (prev, next) => {
+    if (!prev || !next || prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  };
+
+  const dispatcher = {
+    useState(initial) {
+      const idx = cursor++;
+      if (!(idx in slots)) {
+        slots[idx] = typeof initial === "function" ? initial() : initial;
+      }
+      const setState = (updater) => {
+        const prev = slots[idx];
+        slots[idx] = typeof updater === "function" ? updater(prev) : updater;
+      };
+      return [slots[idx], setState];
+    },
+    useRef(initial) {
+      const idx = cursor++;
+      if (!(idx in slots)) slots[idx] = { current: initial };
+      return slots[idx];
+    },
+    useCallback(fn, deps) {
+      const idx = cursor++;
+      if (!(idx in slots) || depsChanged(slots[idx].deps, deps)) {
+        slots[idx] = { fn, deps };
+      }
+      return slots[idx].fn;
+    },
+    useMemo(fn, deps) {
+      const idx = cursor++;
+      if (!(idx in slots) || depsChanged(slots[idx].deps, deps)) {
+        slots[idx] = { value: fn(), deps };
+      }
+      return slots[idx].value;
+    },
+    useEffect(fn, deps) {
+      const idx = cursor++;
+      const prev = slots[idx];
+      if (!prev || depsChanged(prev.deps, deps)) {
+        slots[idx] = { deps, cleanup: prev?.cleanup };
+        effects.push({ idx, fn });
+      }
+    },
+  };
+
+  const render = (props) => {
+    const prevDispatcher = internals.ReactCurrentDispatcher.current;
+    internals.ReactCurrentDispatcher.current = dispatcher;
+    let tree;
+    try {
+      cursor = 0;
+      tree = Component(props);
+    } finally {
+      internals.ReactCurrentDispatcher.current = prevDispatcher;
+    }
+    while (effects.length) {
+      const eff = effects.shift();
+      if (typeof slots[eff.idx]?.cleanup === "function") slots[eff.idx].cleanup();
+      const cleanup = eff.fn();
+      if (typeof cleanup === "function") slots[eff.idx].cleanup = cleanup;
+    }
+    return tree;
+  };
+
+  const cleanupAll = () => {
+    for (const slot of slots) {
+      if (slot && typeof slot.cleanup === "function") slot.cleanup();
+    }
+  };
+
+  return { render, cleanupAll };
+}
+
+function findElement(node, predicate) {
+  if (!node || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = findElement(child, predicate);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (predicate(node)) return node;
+  if (node.children) {
+    const hit = findElement(node.children, predicate);
+    if (hit) return hit;
+  }
+  if (node.props?.children) {
+    return findElement(node.props.children, predicate);
+  }
+  return null;
+}
+
+function textContent(node) {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textContent).join("");
+  if (typeof node === "object") {
+    return textContent(node.props?.children ?? node.children ?? "");
+  }
+  return "";
+}
+
+test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图与 reprocess 都携带且 reprocess 展示 warnings 并更新卡片尺寸", async () => {
+  const fs = await import("node:fs");
+  const path = (await import("node:path")).default;
+  const { fileURLToPath } = await import("node:url");
+  const React = (await import("react")).default;
+  const { createServer } = await import("vite");
+  const mod = await import("../src/drawAiGenerate.js");
+
+  assert.equal(typeof mod.effectiveDrawAiRasterPxPerMm, "function", "应导出 effectiveDrawAiRasterPxPerMm 计算有效像素密度");
+  assert.equal(mod.effectiveDrawAiRasterPxPerMm({}), 10, "缺省 0.1 mm → 10 px/mm");
+  assert.equal(mod.effectiveDrawAiRasterPxPerMm({ pixelSizeMm: 0.1, lineIntervalScale: "0.8" }), 12.5);
+  assert.ok(
+    Math.abs(mod.effectiveDrawAiRasterPxPerMm({ pixelSizeMm: 0.08, lineIntervalScale: "1.5" }) - 1 / 0.12) < 0.01,
+    "0.08 × 1.5 = 0.12 mm → ~8.333 px/mm",
+  );
+  assert.equal(mod.effectiveDrawAiRasterPxPerMm({ pixelSizeMm: 0.005, lineIntervalScale: "1" }), 50, "上限夹紧到 50");
+  assert.equal(mod.effectiveDrawAiRasterPxPerMm({ pixelSizeMm: 2, lineIntervalScale: "2" }), 1, "下限夹紧到 1");
+
+  const drawPageSrc = fs.readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/pages/DrawPage.jsx"),
+    "utf8",
+  );
+  assert.match(drawPageSrc, /<AiGenerateModal[\s\S]{0,260}rasterPxPerMm=/, "DrawPage 必须把计算好的 rasterPxPerMm 传给 AiGenerateModal");
+
+  const server = await createServer({
+    root: fileURLToPath(new URL("..", import.meta.url)),
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  const prevFetch = globalThis.fetch;
+  const prevDoc = globalThis.document;
+  const prevWindow = globalThis.window;
+  const prevSetTimeout = globalThis.setTimeout;
+  const prevClearTimeout = globalThis.clearTimeout;
+  const posted = [];
+  const pendingTimers = [];
+  try {
+    globalThis.document = { body: { nodeType: 1 }, activeElement: null, addEventListener() {}, removeEventListener() {} };
+    globalThis.setTimeout = (fn) => {
+      const id = pendingTimers.length + 1;
+      pendingTimers.push({ id, fn, cancelled: false });
+      return id;
+    };
+    globalThis.clearTimeout = (id) => {
+      const item = pendingTimers.find((t) => t.id === id);
+      if (item) item.cancelled = true;
+    };
+    globalThis.window = {
+      location: { origin: "http://127.0.0.1:8080" },
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    };
+    globalThis.fetch = async (url, opts = {}) => {
+      const target = String(url);
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      if (opts.method === "POST") posted.push({ url: target, body });
+      if (target.endsWith("/api/draw/ai-settings")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({ success: true, result: ready }),
+          text: async () => JSON.stringify({ success: true, result: ready }),
+        };
+      }
+      if (target.endsWith("/api/draw/ai-generate")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            success: true,
+            result: {
+              preset: "line_art",
+              layer: "image",
+              size: { width_mm: 40, height_mm: 20 },
+              output: {
+                kind: "bitmap",
+                image_data_url: "data:image/png;base64,AA==",
+                original_data_url: "data:image/png;base64,ORIG==",
+                width_px: 400,
+                height_px: 200,
+              },
+              stats: { island_count: 1, removed_island_count: 0, dropout_count: 0 },
+              model: "vendor/img",
+              warnings: [],
+            },
+          }),
+          text: async () => "",
+        };
+      }
+      if (target.endsWith("/api/draw/local-op")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            success: true,
+            result: {
+              action: "reprocess",
+              bitmap: {
+                image_data_url: "data:image/png;base64,REPROC==",
+                width_px: 200,
+                height_px: 400,
+              },
+              stats: { island_count: 1, removed_island_count: 0, dropout_count: 0 },
+              warnings: ["原图分辨率不够，按这个尺寸雕刻会有点糊"],
+            },
+          }),
+          text: async () => "",
+        };
+      }
+      throw new Error(`unexpected fetch: ${target}`);
+    };
+
+    const { AiGenerateModal } = await server.ssrLoadModule("/src/components/draw/AiGenerateModal.jsx");
+    const props = { open: true, onClose() {}, workArea: { width_mm: 300, height_mm: 200 }, rasterPxPerMm: 12.5, onPlace: async () => "" };
+    const driver = createReactComponentDriver(React, AiGenerateModal);
+    try {
+      let tree = driver.render(props);
+      await new Promise((resolve) => prevSetTimeout(resolve, 0));
+      tree = driver.render(props);
+
+      const promptInput = findElement(tree, (n) => n.props?.id === "draw-ai-prompt");
+      assert.ok(promptInput, "应渲染提示词输入框");
+      promptInput.props.onChange({ target: { value: "一只猫" } });
+      tree = driver.render(props);
+
+      const genBtn = findElement(tree, (n) => n.props?.id === "draw-ai-generate");
+      await genBtn.props.onClick();
+      tree = driver.render(props);
+
+      const genPost = posted.find((p) => p.url.endsWith("/api/draw/ai-generate"));
+      assert.ok(genPost, "应发起生图请求");
+      assert.equal(genPost.body.raster_px_per_mm, 12.5, "生图请求必须携带 raster_px_per_mm");
+
+      const slider = findElement(tree, (n) => n.props?.className === "draw-ai-threshold");
+      assert.ok(slider, "应渲染黑白阈值滑块");
+      slider.props.onChange({ target: { value: "90" } });
+      tree = driver.render(props);
+      for (const t of pendingTimers.filter((x) => !x.cancelled)) {
+        await t.fn();
+      }
+      tree = driver.render(props);
+
+      const reprocPost = posted.find((p) => p.url.endsWith("/api/draw/local-op"));
+      assert.ok(reprocPost, "滑块防抖后应发起 local-op reprocess 请求");
+      assert.equal(reprocPost.body.raster_px_per_mm, 12.5, "reprocess 请求必须携带 raster_px_per_mm");
+
+      const msgEl = findElement(tree, (n) => n.props?.id === "draw-ai-message");
+      assert.match(textContent(msgEl), /原图分辨率不够/, "reprocess 后必须显示返回的 warnings");
+
+      const caption = findElement(tree, (n) => n.type === "figcaption");
+      assert.match(textContent(caption), /20×40 mm/, "reprocess 改变像素宽高比后，卡片尺寸显示应更新为 20×40 mm");
+    } finally {
+      driver.cleanupAll();
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.document = prevDoc;
+    globalThis.window = prevWindow;
+    globalThis.setTimeout = prevSetTimeout;
+    globalThis.clearTimeout = prevClearTimeout;
+    await server.close();
+  }
+});
+
+test("G8：模型设置改了接口地址或填了未保存新密钥时，测试连接与读取可用模型禁用并提示先保存", async () => {
+  const { fileURLToPath } = await import("node:url");
+  const React = (await import("react")).default;
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    root: fileURLToPath(new URL("..", import.meta.url)),
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
+    const status = {
+      settings: {
+        enabled: true,
+        provider: "openrouter",
+        base_url: "https://openrouter.ai/api/v1",
+        image_model: "vendor/img",
+        edit_model: "",
+        svg_model: "vendor/txt",
+      },
+      has_key: true,
+      can_edit: true,
+    };
+    const props = { status, onSaved() {} };
+    const driver = createReactComponentDriver(React, DrawAiSettingsPanel);
+    try {
+      let tree = driver.render(props);
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-test").props.disabled, false);
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-models").props.disabled, false);
+      assert.doesNotMatch(textContent(tree), /请先保存修改再测试/);
+
+      // 1) 输入未保存新密钥 → 两个按钮禁用并提示“请先保存修改再测试”
+      findElement(tree, (n) => n.props?.id === "draw-ai-api-key").props.onChange({ target: { value: "sk-or-unsaved" } });
+      tree = driver.render(props);
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-test").props.disabled, true, "新密钥未保存时测试连接应禁用");
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-models").props.disabled, true, "新密钥未保存时读取模型应禁用");
+      assert.match(textContent(tree), /请先保存修改再测试/);
+
+      // 清空新密钥恢复可用
+      findElement(tree, (n) => n.props?.id === "draw-ai-api-key").props.onChange({ target: { value: "" } });
+      tree = driver.render(props);
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-test").props.disabled, false);
+
+      // 2) 修改接口地址未保存 → 两个按钮禁用并提示“请先保存修改再测试”
+      findElement(tree, (n) => n.props?.id === "draw-ai-base-url").props.onChange({ target: { value: "https://proxy.example/v1" } });
+      tree = driver.render(props);
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-test").props.disabled, true, "base_url 未保存时测试连接应禁用");
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-models").props.disabled, true, "base_url 未保存时读取模型应禁用");
+      assert.match(textContent(tree), /请先保存修改再测试/);
+
+      // 改回已存地址恢复可用；仅修改模型名不禁用读取可用模型
+      findElement(tree, (n) => n.props?.id === "draw-ai-base-url").props.onChange({ target: { value: "https://openrouter.ai/api/v1" } });
+      findElement(tree, (n) => n.props?.id === "draw-ai-image-model").props.onChange({ target: { value: "vendor/img-2" } });
+      tree = driver.render(props);
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-test").props.disabled, false);
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-models").props.disabled, false);
+      assert.doesNotMatch(textContent(tree), /请先保存修改再测试/);
+    } finally {
+      driver.cleanupAll();
+    }
+  } finally {
+    await server.close();
+  }
+});

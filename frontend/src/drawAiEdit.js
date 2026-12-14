@@ -9,6 +9,7 @@ import {
   isLaserCanvasElement,
   resolveDrawLayersMembership,
   serializeDrawLayersState,
+  SURFACE_CUT_DISABLED_REASON,
 } from "./drawLayers.js";
 import { isVectorImageElement, SVG_CANVAS_PX_PER_MM } from "./svgImport.js";
 
@@ -85,7 +86,7 @@ export function drawAiElementKind(el) {
  *   actions: { thicken: string, denoise: string, cut_frame: string } }}
  *   `actions` 的值为空串表示可用，否则是不可用原因。
  */
-export function resolveDrawAiSelection(elements, selectedIds) {
+export function resolveDrawAiSelection(elements, selectedIds, { surfaceOnlyMaterial = false } = {}) {
   const ids = new Set(Array.isArray(selectedIds) ? selectedIds : []);
   const chosen = (Array.isArray(elements) ? elements : []).filter((el) => el && !el.isDeleted && ids.has(el.id));
   const none = { thicken: "", thin: "", denoise: "", cut_frame: "", ai_edit: "" };
@@ -99,7 +100,12 @@ export function resolveDrawAiSelection(elements, selectedIds) {
     thicken: "",
     thin: "",
     denoise: kind === "bitmap" ? "" : "去杂点只用于位图（AI 生成或导入的图片）",
-    cut_frame: kind === "other" ? "这个元素不能加切割外框" : "",
+    cut_frame:
+      kind === "other"
+        ? "这个元素不能加切割外框"
+        : surfaceOnlyMaterial
+          ? SURFACE_CUT_DISABLED_REASON
+          : "",
     ai_edit: kind === "bitmap" ? "" : "AI 改图只能用在图片（位图）上",
   };
   const strokeWidth = Number(element.strokeWidth) || 0;

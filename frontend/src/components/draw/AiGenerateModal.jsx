@@ -9,6 +9,7 @@ import {
   DRAW_AI_MAX_RESULTS,
   DRAW_AI_PRESETS,
   DRAW_AI_PROMPT_MAX,
+  drawAiBitmapSizeMm,
   drawAiErrorMessage,
   drawAiPreset,
   drawAiReadiness,
@@ -35,7 +36,7 @@ function resultPreview(result) {
  * 创作画板「AI 生图」弹窗（DA-09b，设计 §2.1 / §2.2 / §2.6）：选预设 → 写描述 → 生成 1 张，可「再来一张」并排比较；
  * 黑白预设可拖阈值滑块用原图在本地重新处理（调 /api/draw/local-op，不再调用模型）；点「放到画布」由画板落图与归层。
  */
-export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
+export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlace }) {
   const [tab, setTab] = useState("generate");
   const [status, setStatus] = useState(null);
   const [presetId, setPresetId] = useState(DRAW_AI_PRESETS[0].id);
@@ -103,7 +104,14 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
     setMessage(`正在生成「${preset.label}」，一般要 10～60 秒…`);
     const res = await postJson(
       "/api/draw/ai-generate",
-      buildDrawAiGenerateRequest({ preset: presetId, prompt, longSideMm: longSide, workArea, centerline }),
+      buildDrawAiGenerateRequest({
+        preset: presetId,
+        prompt,
+        longSideMm: longSide,
+        workArea,
+        rasterPxPerMm,
+        centerline,
+      }),
       { timeoutMs: 120_000 },
     );
     if (seq !== requestSeqRef.current) return;
@@ -134,12 +142,17 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
     timers.set(
       item.id,
       setTimeout(async () => {
-        const res = await postJson("/api/draw/local-op", {
+        const payload = {
           image_data_url: item.result.output.original_data_url,
           size: item.result.size,
           action: "reprocess",
           threshold,
-        });
+        };
+        const ppm = Number(rasterPxPerMm);
+        if (Number.isFinite(ppm) && ppm >= 1 && ppm <= 50) {
+          payload.raster_px_per_mm = ppm;
+        }
+        const res = await postJson("/api/draw/local-op", payload);
         if (reprocessSeqRef.current.get(item.id) !== seq) return;
         if (!res.ok || !res.data?.success) {
           setResults((prev) => prev.map((r) => (r.id === item.id ? { ...r, pending: false } : r)));
@@ -147,18 +160,23 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
           return;
         }
         const bitmap = res.data.result.bitmap;
+        const warnings = Array.isArray(res.data.result.warnings)
+          ? res.data.result.warnings.filter(Boolean)
+          : [];
         setResults((prev) =>
           prev.map((r) => {
             if (r.id !== item.id) return r;
             const output = { ...r.result.output, ...bitmap };
+            const size = drawAiBitmapSizeMm({ size: r.result.size, output });
             return {
               ...r,
               pending: false,
-              result: { ...r.result, output, stats: res.data.result.stats },
+              result: { ...r.result, output, size, stats: res.data.result.stats, warnings },
               preview: { src: bitmap.image_data_url, error: "" },
             };
           }),
         );
+        setMessage(warnings.join("；"));
       }, 300),
     );
   };
@@ -294,6 +312,7 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
                   {results.map((item) => {
                     const p = drawAiPreset(item.result.preset);
                     const canReprocess = item.result.output.kind === "bitmap" && Boolean(item.result.output.original_data_url);
+                    const displaySize = item.result.output.kind === "bitmap" ? drawAiBitmapSizeMm(item.result) : item.result.size;
                     return (
                       <figure key={item.id} className="draw-ai-result" data-result-id={item.id}>
                         {item.preview.src ? (
@@ -302,7 +321,7 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
                           <p className="draw-ai-muted">SVG 无法使用：{item.preview.error}</p>
                         )}
                         <figcaption>
-                          {p.label} · {DRAW_AI_LAYER_LABELS[item.result.layer]}层 · {Number(item.result.size.width_mm).toFixed(0)}×{Number(item.result.size.height_mm).toFixed(0)} mm
+                          {p.label} · {DRAW_AI_LAYER_LABELS[item.result.layer]}层 · {Number(displaySize.width_mm).toFixed(0)}×{Number(displaySize.height_mm).toFixed(0)} mm
                         </figcaption>
                         {canReprocess ? (
                           <label className="draw-ai-field draw-ai-field-inline">

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
@@ -135,7 +136,7 @@ test("undo snapshot is valid only until the canvas changes again, and restores o
 
 test("selection bar renders by mode", async () => {
   const server = await createServer({
-    root: new URL("..", import.meta.url).pathname,
+    root: fileURLToPath(new URL("..", import.meta.url)),
     logLevel: "error",
     server: { middlewareMode: true, hmr: false },
     appType: "custom",
@@ -206,4 +207,40 @@ test("switching to layered mode puts every existing shape into its default layer
   assert.deepEqual(state.engrave.elementIds, ["vec"]);
   const [line] = cutFrameSkeletons([[[0, 0], [10, 0], [10, 5], [0, 5], [0, 0]]], { x: 0, y: 0, width: 40, height: 40 });
   assert.deepEqual([line.width, line.height], [40, 20], "外框线的宽高按点的范围给出");
+});
+
+test("G3：表面通用材料时浮条禁用“加切割外框”并说明原因，runCutFrame 不改动现有分层", async () => {
+  const fs = await import("node:fs");
+  const path = (await import("node:path")).default;
+  const { SURFACE_CUT_DISABLED_REASON } = await import("../src/drawLayers.js");
+
+  const selBmp = resolveDrawAiSelection([bitmap("bmp")], ["bmp"], { surfaceOnlyMaterial: true });
+  assert.equal(selBmp.actions.cut_frame, SURFACE_CUT_DISABLED_REASON, "表面通用材料时位图必须禁用加切割外框并复用标准原因");
+  const selVec = resolveDrawAiSelection([rect("vec")], ["vec"], { surfaceOnlyMaterial: true });
+  assert.equal(selVec.actions.cut_frame, SURFACE_CUT_DISABLED_REASON, "表面通用材料时矢量必须禁用加切割外框并复用标准原因");
+
+  const hookSrc = fs.readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/components/draw/useDrawSelectionAiEdit.js"),
+    "utf8",
+  );
+  assert.match(hookSrc, /resolveDrawAiSelection\([\s\S]{0,120}surfaceOnlyMaterial/, "useDrawSelectionAiEdit 必须向 resolveDrawAiSelection 传入 surfaceOnlyMaterial");
+  assert.doesNotMatch(hookSrc, /if \(cut\.error\) notes\.push\(`外框没放进切割层/, "切割层校验失败时不得先开分层并留下未归层外框");
+});
+
+test("G6：frontend/tests 所有 Vite root 必须用 fileURLToPath 转换，不能直接取 URL.pathname", async () => {
+  const fs = await import("node:fs");
+  const path = (await import("node:path")).default;
+  const testsDir = path.dirname(fileURLToPath(import.meta.url));
+  const files = fs.readdirSync(testsDir).filter((name) => name.endsWith(".mjs"));
+  const bad = [];
+  for (const name of files) {
+    const content = fs.readFileSync(path.join(testsDir, name), "utf8");
+    const lines = content.split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      if (/root\s*:\s*new URL\(/.test(line) && /\.pathname\b/.test(line)) {
+        bad.push(`${name}:${idx + 1}: ${line.trim()}`);
+      }
+    });
+  }
+  assert.deepEqual(bad, [], `发现未使用 fileURLToPath 的 Vite root（Windows / 含空格路径会取错）：\n${bad.join("\n")}`);
 });
