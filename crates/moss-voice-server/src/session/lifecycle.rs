@@ -296,6 +296,8 @@ impl<'a> Session<'a> {
                 last_loud: None,
                 last_utterance: None,
                 last_utterance_bench_window: false,
+                follow_up_merges: 0,
+                follow_up_cap_logged: false,
                 last_silenced_utterance: None,
                 addressed_peaks: std::collections::VecDeque::new(),
             },

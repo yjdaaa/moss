@@ -1615,7 +1615,19 @@ impl BuiltinVoice {
             None
         };
 
-        // 2) 全部构造成果就绪，原子切入运行中 VoiceServer
+        // 2) 全部构造成果就绪，先记录旧运行态标签再原子切入运行中 VoiceServer（供日志明确写出谁切到了谁）
+        let mut old_asr_label: Option<String> = None;
+        let mut old_llm_label: Option<String> = None;
+        let mut old_jev_label: Option<String> = None;
+        let mut old_tts_label: Option<String> = None;
+        let new_asr_label = next_pipeline.as_ref().and_then(|p| p.asr_label.clone());
+        let new_llm_label = next_pipeline.as_ref().and_then(|p| p.llm_label.clone());
+        let new_jev_label = next_pipeline
+            .as_ref()
+            .and_then(|p| p.jev_label.clone().flatten());
+        let new_tts_label = built_tts
+            .as_ref()
+            .and_then(|(bundle, ..)| bundle.label.clone());
         let old_tts_weak = {
             let guard = self
                 .server
@@ -1636,6 +1648,14 @@ impl BuiltinVoice {
                 }
                 return Ok(HotSwapOutcome::FallbackToRestart);
             };
+            if let Some(prev_pipe) = server.snapshot_pipeline() {
+                old_asr_label = prev_pipe.asr_label.clone();
+                old_llm_label = prev_pipe.llm_label.clone();
+                old_jev_label = prev_pipe.jev_label.clone().flatten();
+            }
+            if let Some(prev_tts) = server.snapshot_tts() {
+                old_tts_label = prev_tts.label.clone();
+            }
             if let Some(pipeline) = next_pipeline
                 && !server.replace_pipeline(pipeline)
             {
@@ -1715,20 +1735,39 @@ impl BuiltinVoice {
             self.retire_tts_resources(old_weak, retiring);
         }
 
-        let mut parts = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
+        let mut changes = serde_json::Map::new();
+        let mut push_change =
+            |kind_zh: &str, key: &str, from: Option<String>, to: Option<String>| {
+                let desc = match (from.as_deref(), to.as_deref()) {
+                    (Some(f), Some(t)) if f != t => format!("{kind_zh} {f} → {t}"),
+                    (Some(f), Some(_)) => format!("{kind_zh} {f}（参数/地址/密钥更新）"),
+                    (None, Some(t)) => format!("{kind_zh} → {t}"),
+                    (Some(f), None) => format!("{kind_zh} {f} → 关闭"),
+                    (None, None) => format!("{kind_zh}（未启用）"),
+                };
+                parts.push(desc);
+                changes.insert(
+                    key.to_owned(),
+                    json!({
+                        "from": from,
+                        "to": to,
+                    }),
+                );
+            };
         if swap_asr {
-            parts.push("识别");
+            push_change("识别", "asr", old_asr_label, new_asr_label);
         }
         if swap_jev {
-            parts.push("Jev");
+            push_change("Jev", "jev", old_jev_label, new_jev_label);
         }
         if swap_llm {
-            parts.push("大模型");
+            push_change("大模型", "llm", old_llm_label, new_llm_label);
         }
         if swap_tts {
-            parts.push("合成");
+            push_change("合成", "tts", old_tts_label, new_tts_label);
         }
-        let summary = parts.join(" / ");
+        let summary = parts.join("；");
         self.diagnostics.push_from(
             moss_voice_server::DiagSource::Moss,
             EventRecord::info(
@@ -1747,6 +1786,7 @@ impl BuiltinVoice {
                     "asr": swap_asr,
                     "llm": swap_llm,
                     "jev": swap_jev,
+                    "changes": changes,
                 }),
             );
         }

@@ -1856,7 +1856,7 @@ impl BuiltinVoice {
             }
             ProviderKind::Edge => {
                 let edge = EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed).map_err(invalid)?;
-                Ok((Arc::new(edge), false, format!("TTS:edge/{}", cloud.voice)))
+                Ok((Arc::new(edge), true, format!("TTS:edge/{}", cloud.voice)))
             }
             ProviderKind::GptSovits => {
                 let secret = key()?;

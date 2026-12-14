@@ -361,3 +361,192 @@ async fn n167_fake_ws_returns_clear_errors_when_rejected_closed_or_empty() {
         err_empty.message
     );
 }
+
+#[tokio::test]
+async fn n230_edge_synthesize_stream_delivers_first_chunk_before_turn_end_and_stops_on_cancel() {
+    use tokio::sync::Notify;
+
+    // 提取纯音频帧（模拟微软 Edge 实际发送的无 Xing/VBR 头的原始 CBR MP3 流），跨 WebSocket 分包发送，
+    // 验证在 turn.end 到达前即流式吐出解码后的 PCM，且总采样与整段解码逐样一致
+    let raw_mp3: Vec<u8> = nanomp3::frames(FIXTURE_MP3)
+        .filter(|f| nanomp3::VbrTag::parse(f.data).is_none())
+        .flat_map(|f| f.data.iter().copied())
+        .collect();
+    let split = raw_mp3.len() / 2;
+    let part1 = raw_mp3[..split].to_vec();
+    let part2 = raw_mp3[split..].to_vec();
+    let release_tail = Arc::new(Notify::new());
+    let release_for_srv = release_tail.clone();
+
+    let stream_srv = serve_edge(None, move |mut ws, _| {
+        let part1 = part1.clone();
+        let part2 = part2.clone();
+        let release_for_srv = release_for_srv.clone();
+        async move {
+            let _ = ws.next().await;
+            let _ = ws.next().await;
+            let _ = ws
+                .send(WsMessage::Binary(
+                    make_audio_binary_frame("rs", "audio/mpeg", &part1).into(),
+                ))
+                .await;
+            // 卡住尾包与 turn.end，直到客户端确认已经收到第一批流式 PCM
+            release_for_srv.notified().await;
+            let _ = ws
+                .send(WsMessage::Binary(
+                    make_audio_binary_frame("rs", "audio/mpeg", &part2).into(),
+                ))
+                .await;
+            let _ = ws
+                .send(WsMessage::Text(
+                    "X-RequestId:rs\r\nPath:turn.end\r\n\r\n{}".into(),
+                ))
+                .await;
+        }
+    })
+    .await;
+
+    let edge = EdgeTts::new(&stream_srv.url, "zh-CN-XiaoxiaoNeural", 1.0).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let job = tokio::spawn(async move { edge.synthesize_stream("测试流式", tx).await });
+
+    let first_chunk = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("必须在 turn.end 之前收到首段流式音频")
+        .expect("首段流式音频不应为空");
+    assert!(!first_chunk.samples.is_empty());
+    assert_eq!(first_chunk.sample_rate, 48_000);
+
+    release_tail.notify_one();
+    let mut streamed_samples = first_chunk.samples;
+    while let Some(chunk) = rx.recv().await {
+        assert_eq!(chunk.sample_rate, 48_000);
+        streamed_samples.extend_from_slice(&chunk.samples);
+    }
+    job.await.unwrap().unwrap();
+    let full = decode_edge_audio(EdgeOutputFormat::Mp3_24k48k, &raw_mp3).unwrap();
+    assert_eq!(
+        streamed_samples, full.samples,
+        "流式增量解码采样数据应与整段解码逐样完全一致"
+    );
+
+    // 2. 流式播报中途插话取消（收到首段后服务端卡顿 30 秒、此时接收端 drop）须立即退出
+    let stall_srv = serve_edge(None, move |mut ws, _| async move {
+        let _ = ws.next().await;
+        let _ = ws.next().await;
+        let _ = ws
+            .send(WsMessage::Binary(
+                make_audio_binary_frame("rc", "audio/mpeg", FIXTURE_MP3).into(),
+            ))
+            .await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    })
+    .await;
+    let edge_cancel = EdgeTts::new(&stall_srv.url, "zh-CN-XiaoxiaoNeural", 1.0).unwrap();
+    let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+    let cancel_job =
+        tokio::spawn(async move { edge_cancel.synthesize_stream("取消测试", tx2).await });
+    let first_before_cancel = tokio::time::timeout(Duration::from_secs(3), rx2.recv())
+        .await
+        .expect("取消前应先收到首段流式音频")
+        .expect("首段流式音频不应为空");
+    assert!(!first_before_cancel.samples.is_empty());
+    drop(rx2);
+    let res = tokio::time::timeout(Duration::from_secs(2), cancel_job)
+        .await
+        .expect("接收端中途关闭后流式合成必须立即退出")
+        .unwrap();
+    assert!(res.is_ok(), "{res:?}");
+}
+
+#[test]
+fn n230_streaming_decoder_handles_byte_by_byte_mp3_split_id3_and_odd_raw_pcm() {
+    // 1. 原始无标签 MP3 逐字节喂入：输出必须与整段 decode_edge_audio 逐样一致
+    let raw_mp3: Vec<u8> = nanomp3::frames(FIXTURE_MP3)
+        .filter(|f| nanomp3::VbrTag::parse(f.data).is_none())
+        .flat_map(|f| f.data.iter().copied())
+        .collect();
+    let mut dec_raw = StreamingEdgeDecoder::new(EdgeOutputFormat::Mp3_24k48k);
+    let mut byte_by_byte = Vec::new();
+    let mut rate = 0;
+    for byte in &raw_mp3 {
+        if let Some(pcm) = dec_raw.push(&[*byte]).unwrap() {
+            rate = pcm.sample_rate;
+            byte_by_byte.extend_from_slice(&pcm.samples);
+        }
+    }
+    if let Some(tail) = dec_raw.finish().unwrap() {
+        rate = tail.sample_rate;
+        byte_by_byte.extend_from_slice(&tail.samples);
+    }
+    let whole_raw = decode_edge_audio(EdgeOutputFormat::Mp3_24k48k, &raw_mp3).unwrap();
+    assert_eq!(rate, whole_raw.sample_rate);
+    assert_eq!(
+        byte_by_byte, whole_raw.samples,
+        "逐字节流式 MP3 解码必须与整段解码逐样一致"
+    );
+
+    // 2. 带 Xing/VBR 头的 FIXTURE_MP3 逐字节喂入 vs 整块流式解码完全一致
+    let mut dec_xing_byte = StreamingEdgeDecoder::new(EdgeOutputFormat::Mp3_24k48k);
+    let mut xing_byte_samples = Vec::new();
+    for byte in FIXTURE_MP3 {
+        if let Some(pcm) = dec_xing_byte.push(&[*byte]).unwrap() {
+            xing_byte_samples.extend_from_slice(&pcm.samples);
+        }
+    }
+    if let Some(tail) = dec_xing_byte.finish().unwrap() {
+        xing_byte_samples.extend_from_slice(&tail.samples);
+    }
+    let mut dec_xing_bulk = StreamingEdgeDecoder::new(EdgeOutputFormat::Mp3_24k48k);
+    let mut xing_bulk_samples = Vec::new();
+    if let Some(pcm) = dec_xing_bulk.push(FIXTURE_MP3).unwrap() {
+        xing_bulk_samples.extend_from_slice(&pcm.samples);
+    }
+    if let Some(tail) = dec_xing_bulk.finish().unwrap() {
+        xing_bulk_samples.extend_from_slice(&tail.samples);
+    }
+    assert_eq!(
+        xing_byte_samples, xing_bulk_samples,
+        "带 Xing/VBR 头的 MP3 逐字节喂入须与整块喂入完全一致"
+    );
+    assert!(!xing_byte_samples.is_empty());
+
+    // 3. 跨包拆分的 ID3v2 头（10 字节头 + 10 字节负载，按 4 字节分片）后接 MP3 音频帧：完整跳过并无损解码
+    let mut id3_and_mp3 = vec![b'I', b'D', b'3', 3, 0, 0, 0, 0, 0, 10];
+    id3_and_mp3.extend_from_slice(&[0u8; 10]);
+    id3_and_mp3.extend_from_slice(&raw_mp3);
+    let mut dec_id3 = StreamingEdgeDecoder::new(EdgeOutputFormat::Mp3_24k48k);
+    let mut id3_samples = Vec::new();
+    for chunk in id3_and_mp3.chunks(4) {
+        if let Some(pcm) = dec_id3.push(chunk).unwrap() {
+            id3_samples.extend_from_slice(&pcm.samples);
+        }
+    }
+    if let Some(tail) = dec_id3.finish().unwrap() {
+        id3_samples.extend_from_slice(&tail.samples);
+    }
+    assert_eq!(
+        id3_samples, whole_raw.samples,
+        "跨包拆分的 ID3v2 标签跳过后音频解码须逐样一致"
+    );
+
+    // 4. 原始 PCM 末尾出现 1 字节奇尾时：已吐出有效采样则丢弃尾字节正常结束；整段仅 1 字节无有效采样仍报错
+    let mut dec_odd = StreamingEdgeDecoder::new(EdgeOutputFormat::Raw24k16BitMonoPcm);
+    let p1 = dec_odd
+        .push(&[0x34, 0x12, 0x00, 0x80, 0xFF])
+        .unwrap()
+        .expect("前 4 字节应立即吐出 2 个采样");
+    assert_eq!(p1.sample_rate, TTS_SAMPLE_RATE);
+    assert_eq!(p1.samples, vec![0x1234, i16::MIN]);
+    assert!(
+        dec_odd.finish().unwrap().is_none(),
+        "已有输出时丢弃 1 字节奇尾不应报错打断已播句子"
+    );
+
+    let mut dec_only_one = StreamingEdgeDecoder::new(EdgeOutputFormat::Raw24k16BitMonoPcm);
+    assert!(dec_only_one.push(&[0x7F]).unwrap().is_none());
+    assert!(
+        dec_only_one.finish().is_err(),
+        "整段只有 1 字节、未产出任何采样时必须报错"
+    );
+}

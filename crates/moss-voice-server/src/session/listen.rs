@@ -18,6 +18,8 @@ impl<'a> Session<'a> {
 
     pub(super) fn start_listening(&mut self, manual: bool) {
         self.listen.barge_resumed = false;
+        self.listen.follow_up_merges = 0;
+        self.listen.follow_up_cap_logged = false;
         self.recording_started = Instant::now();
         self.recording_marks = BTreeMap::from([("recording_start".into(), 0)]);
         self.vad.reset();

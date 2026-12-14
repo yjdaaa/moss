@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 限制思考中续说合并上限、实现 Edge 流式合成并补齐热替换模型日志（n230，2026-12-14）
+
+- **现象**：Windows 实机 44 轮日志暴露 3 处体验与可观测性短板：思考中「用户接着说」无合并上限，连续背景/长话滚雪球到 29.3 秒把本地识别拖慢并致小智超时无回应；微软 Edge TTS 非流式整句缓冲且关闭握手慢，首句延迟 2.5～4.1 秒；`service_hot_swap` 日志未记录切换前后的具体模型名。
+- **根因与修复**：`moss-voice-server` 在 `session/input.rs` 为续说合并加 `MAX_FOLLOW_UP_MERGES = 3` 与 `MAX_FOLLOW_UP_AUDIO_MS = 15_000` 上限（封顶后不丢弃当前思考回答、经 `stop_watch` 保留喊「停」急停通道、开播恢复插话，并写 `follow_probe` 封顶记录）；`EdgeTts` 新增 `StreamingEdgeDecoder` 实现 `synthesize_stream`（`nanomp3::frames` 帧前瞻增量解码 MP3/PCM，原始 PCM 已有输出时丢弃末尾 1 字节奇尾，`select!` 响应取消并先吐尾帧再异步短关 WS；行为变化：Edge 句中推流后断连按流式口径播完已收音频并继续下一句，不再整句回退本地重播）；`Conversation::new` 预填初始标签，`try_hot_swap_locked` 输出 `旧 → 新`、`旧 → 关闭`、同模型「参数/地址/密钥更新」与 `changes` 字段（同步 `native-voice-spec.md` n230；第 44 轮中间分句口语退出按防误退原则不扩快路径）。
+- **验证**：新增 `n230_follow_up_caps_*`、`n230_follow_up_cap_restores_barge_in_when_speaking_and_resets_next_turn`、`n230_edge_synthesize_stream_*`、`n230_streaming_decoder_handles_*`，扩展 `n229_p1_hot_swap_*`（含 Jev 开→关）与 `follow_probe` 轨迹断言；经 2 轮异构交叉复核清零与 `node scripts/verify.mjs --finish`（141 项脚本单测、全工作区 clippy 与 Rust 单测、本机正式版快更验签，补完最后一条单测后复跑 `--affected` 全部通过；Windows 小智真机 Edge 首帧延迟与续说封顶待实测，状态 `unverified`）。
+- **关联**：`crates/moss-voice-server/src/{conversation.rs,session.rs,session/{input,listen,lifecycle,trace}.rs}`、`crates/moss-voice-providers/src/edge.rs`、`crates/moss-voice-host/src/builtin/{conversation,lifecycle}.rs`、`docs/integration/revisions/native-voice-spec.md`。
+
 ### 支持内置语音 TTS 与云端链路不断连热替换，及视觉默认自动继承与 32×32 探针缓存（n229 P1，2026-12-14）
 
 - **现象**：切换语音合成（如 Qwen3-TTS 与 Edge 互切）或云端大模型 / 识别 / Jev 时均会触发整服重启、小智断连并冷重载 1 GB 本地模型，且前端切换期间缺少进行中反馈；新配置开启视觉理解时无法自动继承多模态对话大模型，且纯文本对话模型接收图片或勾选留图入历史会反复 400 失败。

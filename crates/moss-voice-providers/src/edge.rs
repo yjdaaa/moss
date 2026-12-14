@@ -123,7 +123,11 @@ impl EdgeTts {
         self
     }
 
-    async fn speak(&self, text: &str) -> Result<Pcm, ProviderError> {
+    async fn speak_stream(
+        &self,
+        text: &str,
+        chunks: tokio::sync::mpsc::UnboundedSender<Pcm>,
+    ) -> Result<(), ProviderError> {
         let clean = sanitize_ssml_text(text);
         if clean.is_empty() {
             return Err(ProviderError::with_category(
@@ -132,13 +136,16 @@ impl EdgeTts {
             ));
         }
         let started = Instant::now();
-        match self.speak_once(&clean, self.output_format, started).await {
-            Ok(pcm) => Ok(pcm),
+        match self
+            .speak_once_stream(&clean, self.output_format, started, &chunks)
+            .await
+        {
+            Ok(()) => Ok(()),
             Err(err)
                 if self.output_format == EdgeOutputFormat::Raw24k16BitMonoPcm
                     && err.is_format_rejected =>
             {
-                self.speak_once(&clean, EdgeOutputFormat::Mp3_24k48k, started)
+                self.speak_once_stream(&clean, EdgeOutputFormat::Mp3_24k48k, started, &chunks)
                     .await
                     .map_err(|e| e.error)
             }
@@ -146,12 +153,13 @@ impl EdgeTts {
         }
     }
 
-    async fn speak_once(
+    async fn speak_once_stream(
         &self,
         escaped_text: &str,
         format: EdgeOutputFormat,
         started: Instant,
-    ) -> Result<Pcm, AttemptError> {
+        chunks: &tokio::sync::mpsc::UnboundedSender<Pcm>,
+    ) -> Result<(), AttemptError> {
         let mut ws = self.connect().await.map_err(|error| AttemptError {
             error,
             is_format_rejected: false,
@@ -174,9 +182,15 @@ impl EdgeTts {
                 is_format_rejected: false,
             })?;
 
-        let mut audio_bytes: Vec<u8> = Vec::new();
+        let mut total_audio_bytes: usize = 0;
+        let mut decoder = StreamingEdgeDecoder::new(format);
         let mut saw_turn_end = false;
+        let mut receiver_closed = false;
         loop {
+            if chunks.is_closed() {
+                receiver_closed = true;
+                break;
+            }
             let remaining = TTS_TOTAL_TIMEOUT
                 .checked_sub(started.elapsed())
                 .filter(|d| !d.is_zero())
@@ -188,15 +202,22 @@ impl EdgeTts {
                     is_format_rejected: false,
                 })?;
             let wait = remaining.min(TTS_IDLE_TIMEOUT);
-            let next = tokio::time::timeout(wait, ws.next())
-                .await
-                .map_err(|_| AttemptError {
-                    error: ProviderError::with_category(
-                        DiagCategory::Network,
-                        "等待微软 Edge 合成音频超时",
-                    ),
-                    is_format_rejected: false,
-                })?;
+            let next = tokio::select! {
+                biased;
+                () = chunks.closed() => {
+                    receiver_closed = true;
+                    break;
+                }
+                res = tokio::time::timeout(wait, ws.next()) => {
+                    res.map_err(|_| AttemptError {
+                        error: ProviderError::with_category(
+                            DiagCategory::Network,
+                            "等待微软 Edge 合成音频超时",
+                        ),
+                        is_format_rejected: false,
+                    })?
+                }
+            };
             let Some(frame) = next else {
                 break;
             };
@@ -226,7 +247,8 @@ impl EdgeTts {
                         is_format_rejected: false,
                     })?;
                     if !slice.is_empty() {
-                        if audio_bytes.len() + slice.len() > MAX_AUDIO_BYTES {
+                        total_audio_bytes = total_audio_bytes.saturating_add(slice.len());
+                        if total_audio_bytes > MAX_AUDIO_BYTES {
                             return Err(AttemptError {
                                 error: ProviderError::with_category(
                                     DiagCategory::Model,
@@ -235,7 +257,14 @@ impl EdgeTts {
                                 is_format_rejected: false,
                             });
                         }
-                        audio_bytes.extend_from_slice(slice);
+                        if let Some(pcm) = decoder.push(slice).map_err(|error| AttemptError {
+                            error,
+                            is_format_rejected: false,
+                        })? && chunks.send(pcm).is_err()
+                        {
+                            receiver_closed = true;
+                            break;
+                        }
                     }
                 }
                 WsMessage::Close(close) => {
@@ -251,7 +280,9 @@ impl EdgeTts {
                                         "微软 Edge 合成被服务端关闭（状态码 {code}，非官方接口可能已调整）{hint}"
                                     ),
                                 ),
-                                is_format_rejected: code == 1007 && audio_bytes.is_empty(),
+                                is_format_rejected: code == 1007
+                                    && total_audio_bytes == 0
+                                    && !decoder.emitted_any(),
                             });
                         }
                     }
@@ -267,9 +298,14 @@ impl EdgeTts {
                 WsMessage::Pong(_) | WsMessage::Frame(_) => {}
             }
         }
-        let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
-
-        if audio_bytes.is_empty() {
+        if receiver_closed {
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_millis(200), ws.close(None)).await;
+            });
+            return Ok(());
+        }
+        if total_audio_bytes == 0 {
+            let _ = tokio::time::timeout(Duration::from_millis(200), ws.close(None)).await;
             let reason = if saw_turn_end {
                 "微软 Edge 合成未返回任何音频数据"
             } else {
@@ -280,10 +316,18 @@ impl EdgeTts {
                 is_format_rejected: false,
             });
         }
-        decode_edge_audio(format, &audio_bytes).map_err(|error| AttemptError {
+        // 先把尾部剩余帧解码并立刻发给播放泵，随后后台短时关闭 WebSocket，
+        // 让 synthesize_stream 立即返回并关闭通道，不让关闭握手拖慢下一句衔接。
+        if let Some(tail) = decoder.finish().map_err(|error| AttemptError {
             error,
             is_format_rejected: false,
-        })
+        })? {
+            let _ = chunks.send(tail);
+        }
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_millis(200), ws.close(None)).await;
+        });
+        Ok(())
     }
 
     async fn connect(&self) -> Result<Ws, ProviderError> {
@@ -332,7 +376,36 @@ impl EdgeTts {
 
 impl Tts for EdgeTts {
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
-        Box::pin(self.speak(text))
+        Box::pin(async move {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            self.speak_stream(text, tx).await?;
+            let mut samples = Vec::new();
+            let mut sample_rate = TTS_SAMPLE_RATE;
+            while let Some(chunk) = rx.recv().await {
+                if samples.is_empty() && chunk.sample_rate > 0 {
+                    sample_rate = chunk.sample_rate;
+                }
+                samples.extend_from_slice(&chunk.samples);
+            }
+            if samples.is_empty() {
+                return Err(ProviderError::with_category(
+                    DiagCategory::Model,
+                    "微软 Edge 合成未返回任何音频数据",
+                ));
+            }
+            Ok(Pcm {
+                samples,
+                sample_rate,
+            })
+        })
+    }
+
+    fn synthesize_stream<'a>(
+        &'a self,
+        text: &'a str,
+        chunks: tokio::sync::mpsc::UnboundedSender<Pcm>,
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(self.speak_stream(text, chunks))
     }
 
     fn model_name(&self) -> Option<String> {
@@ -552,6 +625,235 @@ fn extract_audio_chunk(frame: &[u8]) -> Result<&[u8], ProviderError> {
         return Ok(&[]);
     }
     Ok(&frame[body_offset..])
+}
+
+/// 增量流式解码器（n230）：Edge WebSocket 每收到一段二进制音频帧立即解码已完整的帧并推给播放泵，
+/// 避免等整句 `turn.end` + 关闭握手才出第一帧声音。
+enum StreamingEdgeDecoder {
+    RawPcm {
+        pending: Vec<u8>,
+        emitted_any: bool,
+    },
+    Mp3 {
+        decoder: nanomp3::Decoder,
+        pending: Vec<u8>,
+        checked_id3: bool,
+        saw_first_frame: bool,
+        sample_rate: u32,
+        emitted_any: bool,
+    },
+}
+
+impl StreamingEdgeDecoder {
+    fn new(format: EdgeOutputFormat) -> Self {
+        match format {
+            EdgeOutputFormat::Raw24k16BitMonoPcm => Self::RawPcm {
+                pending: Vec::new(),
+                emitted_any: false,
+            },
+            EdgeOutputFormat::Mp3_24k48k => Self::Mp3 {
+                decoder: nanomp3::Decoder::new(),
+                pending: Vec::new(),
+                checked_id3: false,
+                saw_first_frame: false,
+                sample_rate: 0,
+                emitted_any: false,
+            },
+        }
+    }
+
+    fn emitted_any(&self) -> bool {
+        match self {
+            Self::RawPcm { emitted_any, .. } | Self::Mp3 { emitted_any, .. } => *emitted_any,
+        }
+    }
+
+    fn push(&mut self, slice: &[u8]) -> Result<Option<Pcm>, ProviderError> {
+        match self {
+            Self::RawPcm {
+                pending,
+                emitted_any,
+            } => {
+                pending.extend_from_slice(slice);
+                let even = pending.len() & !1;
+                if even < 2 {
+                    return Ok(None);
+                }
+                let samples: Vec<i16> = pending[..even]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[lo, hi]| i16::from_le_bytes([lo, hi]))
+                    .collect();
+                pending.drain(..even);
+                *emitted_any = true;
+                Ok(Some(Pcm {
+                    samples,
+                    sample_rate: TTS_SAMPLE_RATE,
+                }))
+            }
+            Self::Mp3 { .. } => {
+                if let Self::Mp3 { pending, .. } = self {
+                    pending.extend_from_slice(slice);
+                }
+                self.drain_mp3(false)
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Result<Option<Pcm>, ProviderError> {
+        match self {
+            Self::RawPcm {
+                pending,
+                emitted_any,
+            } => {
+                if !*emitted_any {
+                    return Err(ProviderError::with_category(
+                        DiagCategory::Audio,
+                        "微软 Edge 合成返回的原始 PCM 字节长度异常",
+                    ));
+                }
+                if !pending.is_empty() {
+                    eprintln!(
+                        "[moss-voice-providers/edge] 微软 Edge 原始 PCM 末尾多出 {} 字节奇尾，已丢弃",
+                        pending.len()
+                    );
+                    pending.clear();
+                }
+                Ok(None)
+            }
+            Self::Mp3 { .. } => {
+                let tail = self.drain_mp3(true)?;
+                if tail.is_none() && !self.emitted_any() {
+                    return Err(ProviderError::with_category(
+                        DiagCategory::Audio,
+                        "微软 Edge 合成返回的 MP3 音频无法解码",
+                    ));
+                }
+                Ok(tail)
+            }
+        }
+    }
+
+    fn drain_mp3(&mut self, flush: bool) -> Result<Option<Pcm>, ProviderError> {
+        let Self::Mp3 {
+            decoder,
+            pending,
+            checked_id3,
+            saw_first_frame,
+            sample_rate,
+            emitted_any,
+        } = self
+        else {
+            return Ok(None);
+        };
+        if !*checked_id3 {
+            if pending.len() < 10 {
+                if !flush {
+                    return Ok(None);
+                }
+                *checked_id3 = true;
+            } else if pending.starts_with(b"ID3") {
+                let id3_len = nanomp3::id3v2_len(pending);
+                if id3_len == 0 {
+                    *checked_id3 = true;
+                } else if pending.len() < id3_len {
+                    if !flush {
+                        return Ok(None);
+                    }
+                    pending.clear();
+                    *checked_id3 = true;
+                } else {
+                    pending.drain(..id3_len);
+                    *checked_id3 = true;
+                }
+            } else {
+                *checked_id3 = true;
+            }
+        }
+        if pending.is_empty() {
+            return Ok(None);
+        }
+        if flush {
+            let trimmed_len = nanomp3::strip_trailing_tags(pending).len();
+            pending.truncate(trimmed_len);
+            if pending.is_empty() {
+                return Ok(None);
+            }
+        }
+        // 非 flush 时通过只读帧扫描确认至少已有 2 个完整 MP3 帧，只解码到最后一帧起始处（留末尾帧做头同步前瞻，绝不误丢跨块拆分的帧）
+        let safe_end = if flush {
+            pending.len()
+        } else {
+            let mut last_offset = None;
+            let mut count = 0usize;
+            for frame in nanomp3::frames(pending) {
+                last_offset = Some(frame.offset);
+                count += 1;
+            }
+            if count < 2 {
+                return Ok(None);
+            }
+            last_offset.unwrap_or(0)
+        };
+        let mut frame_pcm = [0i16; nanomp3::MAX_SAMPLES_PER_FRAME];
+        let mut out_samples = Vec::new();
+        let mut pos = 0usize;
+        while pos < safe_end {
+            if !*saw_first_frame
+                && let Some(first) = nanomp3::frames(&pending[pos..]).next()
+                && first.offset == 0
+                && nanomp3::VbrTag::parse(first.data).is_some()
+            {
+                pos += first.data.len();
+                *saw_first_frame = true;
+                continue;
+            }
+            let (consumed, res) = decoder.decode(&pending[pos..], &mut frame_pcm);
+            if consumed == 0 {
+                break;
+            }
+            pos += consumed;
+            *saw_first_frame = true;
+            if let Ok(info) = res
+                && info.samples_produced > 0
+                && info.sample_rate > 0
+            {
+                if *sample_rate == 0 {
+                    *sample_rate = info.sample_rate;
+                }
+                if info.sample_rate != *sample_rate {
+                    continue;
+                }
+                match info.channels {
+                    nanomp3::Channels::Stereo => {
+                        let interleaved = &frame_pcm[..info.samples_produced * 2];
+                        out_samples.extend(
+                            interleaved
+                                .as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|&[l, r]| ((i32::from(l) + i32::from(r)) / 2) as i16),
+                        );
+                    }
+                    nanomp3::Channels::Mono => {
+                        out_samples.extend_from_slice(&frame_pcm[..info.samples_produced]);
+                    }
+                }
+            }
+        }
+        if pos > 0 {
+            pending.drain(..pos.min(pending.len()));
+        }
+        if out_samples.is_empty() {
+            return Ok(None);
+        }
+        *emitted_any = true;
+        Ok(Some(Pcm {
+            samples: out_samples,
+            sample_rate: *sample_rate,
+        }))
+    }
 }
 
 /// 解码 Edge WebSocket 返回的音频字节（支持 24 kHz 16-bit 小端裸 PCM 与 MP3 两种格式）。

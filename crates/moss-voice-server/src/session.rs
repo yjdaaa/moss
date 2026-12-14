@@ -1140,6 +1140,10 @@ struct ListenAndBargeState {
     last_utterance: Option<Vec<i16>>,
     /// `last_utterance` 捕获时是否处于测试时间窗（`take_over` 合并续话时继承）
     last_utterance_bench_window: bool,
+    /// 当前连续「思考中用户接着说」已合并的次数（n230：超过 [`MAX_FOLLOW_UP_MERGES`] 或累计时长达 [`MAX_FOLLOW_UP_AUDIO_MS`] 时封顶，避免滚雪球拖超时）
+    follow_up_merges: u8,
+    /// 当前轮次达到续说合并上限时是否已写过一次提示事件（避免每帧刷屏）
+    follow_up_cap_logged: bool,
     /// 最近一次被 `stay_silent` 判定为“不是对小智说的”而未回应的原话与时刻：
     /// 若用户在 20 秒内紧接着追问“为啥不回答 / 怎么不说话”，将该原话作为临时兜底上下文补给大模型，避免失忆答非所问。
     last_silenced_utterance: Option<(String, Instant)>,

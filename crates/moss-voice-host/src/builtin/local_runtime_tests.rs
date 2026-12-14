@@ -2293,7 +2293,10 @@ fn n167_edge_tts_keeps_existing_doubao_secret_across_switch_and_builds_conversat
         )
         .unwrap()
         .unwrap();
-    assert!(!streaming_tts);
+    assert!(
+        streaming_tts,
+        "n230 起 Edge TTS 支持真流式增量解码与边收边播"
+    );
     assert!(
         conv.settings
             .model_labels
@@ -2605,16 +2608,76 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
             .as_deref(),
         Some("LLM:deepseek-chat")
     );
+    let diag_events = builtin
+        .server
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .status()
+        .events;
+    assert!(
+        diag_events
+            .iter()
+            .any(|e| e.text.contains("TTS:tts-1 → TTS:edge/zh-CN-XiaoxiaoNeural")),
+        "热替换日志必须记录 TTS 从旧模型切到新模型：{:?}",
+        diag_events.iter().map(|e| &e.text).collect::<Vec<_>>()
+    );
+    assert!(
+        diag_events
+            .iter()
+            .any(|e| e.text.contains("LLM:gpt-4o-mini → LLM:deepseek-chat")),
+        "热替换日志必须记录 LLM 从旧模型切到新模型：{:?}",
+        diag_events.iter().map(|e| &e.text).collect::<Vec<_>>()
+    );
 
-    // 3) 切换 Jev 开关走热替换不重启
-    let jev_swapped = builtin
-        .local_save(&serde_json::json!({ "jev_filter_enabled": true }))
+    // 3) 切换云端 Jev 开启与关闭均走热替换不重启，且诊断日志明确写出「→ 模型」与「模型 → 关闭」
+    let jev_on = builtin
+        .jev_save(
+            Some(&serde_json::json!({
+                "voice_enabled": true,
+                "model": "typesafe/jev-1.5-mini",
+                "api_key": "sk-or-test-jev",
+            })),
+            false,
+        )
         .unwrap();
-    assert_eq!(jev_swapped["hot_applied"], true);
-    assert_eq!(jev_swapped["restarted"], false);
+    assert_eq!(jev_on["hot_applied"], true);
+    assert_eq!(jev_on["restarted"], false);
     assert_eq!(
         builtin.server.lock().unwrap().as_ref().unwrap().ws_port(),
         initial_ws_port
+    );
+    let jev_off = builtin
+        .local_save(&serde_json::json!({ "jev_filter_enabled": false }))
+        .unwrap();
+    assert_eq!(jev_off["hot_applied"], true);
+    assert_eq!(jev_off["restarted"], false);
+    assert_eq!(
+        builtin.server.lock().unwrap().as_ref().unwrap().ws_port(),
+        initial_ws_port
+    );
+    let jev_events = builtin
+        .server
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .status()
+        .events;
+    assert!(
+        jev_events
+            .iter()
+            .any(|e| e.text.contains("Jev → Jev:typesafe/jev-1.5-mini")),
+        "开启 Jev 热替换日志必须记录新模型：{:?}",
+        jev_events.iter().map(|e| &e.text).collect::<Vec<_>>()
+    );
+    assert!(
+        jev_events
+            .iter()
+            .any(|e| e.text.contains("Jev Jev:typesafe/jev-1.5-mini → 关闭")),
+        "关闭 Jev 热替换日志必须记录旧模型 → 关闭：{:?}",
+        jev_events.iter().map(|e| &e.text).collect::<Vec<_>>()
     );
 
     // 4) 分类边界验证：重型 GPU 互换、本地 ASR、活动轮次切换不同 Helper TTS 均须回退 FullRestart

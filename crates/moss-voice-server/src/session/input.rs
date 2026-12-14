@@ -2,12 +2,30 @@
 
 use super::*;
 
+/// 思考中「用户接着说」连续合并上限：最多连续合并 3 次，或累计语音达到 15 秒即封顶先回答（n230），
+/// 防止持续背景人声/长连说把单段识别越滚越长直至设备超时断开。
+const MAX_FOLLOW_UP_MERGES: u8 = 3;
+const MAX_FOLLOW_UP_AUDIO_MS: u64 = 15_000;
+
 impl<'a> Session<'a> {
-    /// 思考期间是否继续听“用户接着说”：还没开口、没开始执行工具的普通回答轮次。
+    fn last_utterance_ms(&self) -> u64 {
+        self.listen.last_utterance.as_ref().map_or(0, |pcm| {
+            pcm.len() as u64 * 1000 / u64::from(self.uplink_rate.max(1))
+        })
+    }
+
+    pub(super) fn follow_up_capped(&self) -> bool {
+        self.listen.last_utterance.is_some()
+            && (self.listen.follow_up_merges >= MAX_FOLLOW_UP_MERGES
+                || self.last_utterance_ms() >= MAX_FOLLOW_UP_AUDIO_MS)
+    }
+
+    /// 思考期间是否继续听“用户接着说”：还没开口、没开始执行工具且未达合并上限的普通回答轮次。
     pub(super) fn may_follow_up(&self) -> bool {
         matches!(self.phase, Phase::Thinking)
             && !self.listen.listen_manual
             && self.listen.paused.is_none()
+            && !self.follow_up_capped()
             // 主动播报轮次没有前半句，但播报还没开口时用户说话也要接住（自动模式下设备此刻仍在上传）
             && (self.listen.last_utterance.is_some() || self.turn.as_ref().is_some_and(|turn| turn.report))
             && self.turn.as_ref().is_some_and(|turn| {
@@ -33,8 +51,10 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         let listening = matches!(self.phase, Phase::Listening(_));
+        let follow_up_capped = matches!(self.phase, Phase::Thinking) && self.follow_up_capped();
         let may_interrupt = self.shared.config.barge_in
             && self.listen.listen_realtime
+            && !follow_up_capped
             && matches!(self.phase, Phase::Thinking | Phase::Speaking { .. })
             && !self.turn.as_ref().is_some_and(|turn| turn.fast_stop)
             && (self.turn.as_ref().is_some_and(|turn| {
@@ -105,7 +125,35 @@ impl<'a> Session<'a> {
                     self.check_for_stop_word(probe.head, probe.bench_window);
                 }
             } else if let Some(head) = self.listen.follow.accept(&pcm, false) {
-                self.event("工具执行中听到人声：听听是不是“停”".to_owned());
+                if self.follow_up_capped()
+                    && !self.turn.as_ref().is_some_and(|turn| {
+                        turn.tools_started
+                            || turn
+                                .tool_latch
+                                .as_ref()
+                                .is_some_and(|latch| latch.tools_started())
+                    })
+                {
+                    if !self.listen.follow_up_cap_logged {
+                        self.listen.follow_up_cap_logged = true;
+                        let audio_ms = self.last_utterance_ms();
+                        let secs = audio_ms as f64 / 1000.0;
+                        self.event(format!(
+                            "思考中续说已达合并上限（连续合并 {} 次 / 累计 {:.1} 秒），先回答当前内容；说“停”仍可随时中止",
+                            self.listen.follow_up_merges, secs
+                        ));
+                        self.trace_record(
+                            "follow_probe",
+                            serde_json::json!({
+                                "phase": "capped",
+                                "merges": self.listen.follow_up_merges,
+                                "audio_ms": audio_ms,
+                            }),
+                        );
+                    }
+                } else {
+                    self.event("工具执行中听到人声：听听是不是“停”".to_owned());
+                }
                 let probe = FollowProbe {
                     head,
                     until: Instant::now(),
@@ -226,7 +274,8 @@ impl<'a> Session<'a> {
                         || turn
                             .tool_latch
                             .as_ref()
-                            .is_some_and(|latch| latch.tools_started()))
+                            .is_some_and(|latch| latch.tools_started())
+                        || self.follow_up_capped())
             })
     }
 
@@ -436,7 +485,13 @@ impl<'a> Session<'a> {
                 self.tts(socket, TtsState::Stop, None).await?;
             }
         }
+        let next_follow_up_merges = if follow_up {
+            self.listen.follow_up_merges.saturating_add(1)
+        } else {
+            0
+        };
         self.start_listening(false);
+        self.listen.follow_up_merges = next_follow_up_merges;
         // 暂停与思考中接着说都没有发 tts stop，设备不会重发 listen start
         self.listen.barge_resumed = !follow_up && !pause;
         // 判停器只需要后半句的开头来进入“说话中”；交给识别的是前半句 + 后半句

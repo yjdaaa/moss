@@ -393,6 +393,11 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
             "confirmed" => {
                 "判停模型确认是人声：用户接着说，放弃还没开口的回答、与前半句合并重听".to_owned()
             }
+            "capped" => format!(
+                "思考中续说已达合并上限（连续合并 {} 次 / 累计 {} ms），先回答当前内容；说“停”仍可随时中止",
+                data.get("merges").and_then(Value::as_u64).unwrap_or(0),
+                ms_of(data, "audio_ms")
+            ),
             _ => "判停模型认为那阵声音不是人声，照常回答".to_owned(),
         },
         "jev_hold_check" => format!(
@@ -1514,6 +1519,13 @@ mod tests {
                 serde_json::json!({"phase": "start", "head_ms": 420})
             )
             .starts_with("思考中听到一阵声音（420 ms）")
+        );
+        assert_eq!(
+            text(
+                "follow_probe",
+                serde_json::json!({"phase": "capped", "merges": 3, "audio_ms": 15200})
+            ),
+            "思考中续说已达合并上限（连续合并 3 次 / 累计 15200 ms），先回答当前内容；说“停”仍可随时中止"
         );
         assert_eq!(
             text(

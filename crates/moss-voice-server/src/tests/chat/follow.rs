@@ -723,3 +723,275 @@ fn a_keyword_that_arrives_after_the_utterance_ended_still_counts() {
     assert_eq!(items[0], "听:退下", "{items:?}");
     expect_closed(&mut device);
 }
+
+/// n230：思考中「用户接着说」连续合并达到 3 次后封顶（即便开了 barge_in 也不丢弃本轮思考中的回答），
+/// 防止持续背景人声或长连说滚雪球拖超时。
+#[test]
+fn n230_follow_up_caps_after_three_merges_even_with_barge_in_enabled() {
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            Round::Reply {
+                deltas: vec!["不该播出1。"],
+                calls: Vec::new(),
+                delay_ms: 1500,
+            },
+            Round::Reply {
+                deltas: vec!["不该播出2。"],
+                calls: Vec::new(),
+                delay_ms: 1500,
+            },
+            Round::Reply {
+                deltas: vec!["不该播出3。"],
+                calls: Vec::new(),
+                delay_ms: 1500,
+            },
+            Round::Reply {
+                deltas: vec!["合并三次后的正式回答。"],
+                calls: Vec::new(),
+                delay_ms: 900,
+            },
+            // 下一轮（3 次合并计数归零后）：前半句被续说取代，再播合并后的回答
+            Round::Reply {
+                deltas: vec!["下一轮被续说取代的旧回答。"],
+                calls: Vec::new(),
+                delay_ms: 1500,
+            },
+            Round::Reply {
+                deltas: vec!["三次封顶后下一轮计数归零合并成功。"],
+                calls: Vec::new(),
+                delay_ms: 150,
+            },
+        ])),
+        ..FakeLlm::default()
+    };
+    let (server, registry, _asr) = start_with_model_vad_config(
+        llm,
+        &[
+            "第一段",
+            "第一段第二段",
+            "第一段第二段第三段",
+            "第一段第二段第三段第四段",
+            "杂音不是停",
+            "下一轮第一段",
+            "下一轮第一段加第二段",
+        ],
+        true,
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"realtime"}"#,
+    );
+    let mut seg = tone(UP, 300.0, 600, 8000.0);
+    seg.extend(silence(UP, 700));
+    // 初始 1 段 + 连续 3 次思考中接着说合并（共 4 段语音）
+    for expected in [
+        "第一段",
+        "第一段第二段",
+        "第一段第二段第三段",
+        "第一段第二段第三段第四段",
+    ] {
+        send_audio(&mut device, 1, &uplink(&seg));
+        assert_eq!(read_json(&mut device)["text"], expected);
+    }
+    // 已合并 3 次封顶：此时思考中再传来人声不得再作废第 4 轮（仅走 stop_watch 检查是不是“停”）
+    send_audio(&mut device, 1, &uplink(&seg));
+    assert_eq!(
+        texts(&collect_items(&mut device)),
+        vec!["tts:start", "句:合并三次后的正式回答。", "tts:stop"]
+    );
+    let events = server.status().events;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.text.contains("思考中续说已达合并上限")),
+        "{:?}",
+        events.iter().map(|e| &e.text).collect::<Vec<_>>()
+    );
+    // 复审 M3：上一轮达到 3 次合并封顶并播完后，下一轮重新拾音计数归零，须能再次正常续说合并
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"realtime"}"#,
+    );
+    send_audio(&mut device, 1, &uplink(&seg));
+    assert_eq!(read_json(&mut device)["text"], "下一轮第一段");
+    send_audio(&mut device, 1, &uplink(&seg));
+    assert_eq!(read_json(&mut device)["text"], "下一轮第一段加第二段");
+    assert_eq!(
+        texts(&collect_items(&mut device)),
+        vec![
+            "tts:start",
+            "句:三次封顶后下一轮计数归零合并成功。",
+            "tts:stop"
+        ]
+    );
+}
+
+/// n230：单段累计音频达到 15 秒即封顶不再合并，但思考期间喊“停”仍通过 stop_watch 立即中止。
+#[test]
+fn n230_follow_up_caps_at_15s_utterance_and_still_honors_stop() {
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([Round::Reply {
+            deltas: vec!["这句应该被停打断。"],
+            calls: Vec::new(),
+            delay_ms: 2500,
+        }])),
+        ..FakeLlm::default()
+    };
+    let (server, registry, _asr) =
+        start_with_model_vad_config(llm, &["这是一段很长很长的连续语音", "停"], true);
+    let mut device = chat_device(&server, &registry, 1);
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"realtime"}"#,
+    );
+    let mut long_utt = tone(UP, 300.0, 15_200, 8000.0);
+    long_utt.extend(silence(UP, 700));
+    send_audio(&mut device, 1, &uplink(&long_utt));
+    assert_eq!(read_json(&mut device)["text"], "这是一段很长很长的连续语音");
+    // 已满 15 秒封顶：此时喊一声“停”，不走合并重听，而是由 stop_watch 立即触发急停
+    let mut stop_utt = tone(UP, 300.0, 400, 8000.0);
+    stop_utt.extend(silence(UP, 400));
+    send_audio(&mut device, 1, &uplink(&stop_utt));
+    let items = texts(&collect_items(&mut device));
+    assert!(
+        !items.contains(&"句:这句应该被停打断。".into()),
+        "封顶期间喊“停”必须立即中止回答：{items:?}"
+    );
+    let events = server.status().events;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.text.contains("思考中续说已达合并上限")),
+        "{:?}",
+        events.iter().map(|e| &e.text).collect::<Vec<_>>()
+    );
+    assert!(
+        events.iter().any(|e| e.text.starts_with("思考中听到“停”")),
+        "{:?}",
+        events.iter().map(|e| &e.text).collect::<Vec<_>>()
+    );
+}
+
+/// n230（复审 M3）：封顶只在思考阶段拦住续说/插话；一旦进入 Speaking 开播，自然插话立即恢复生效，
+/// 且下一轮重新拾音后合并计数归零、可再次正常续说合并。
+#[test]
+fn n230_follow_up_cap_restores_barge_in_when_speaking_and_resets_next_turn() {
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            // 第 1 轮（已达 15 秒封顶）：输出多句，给 Speaking 阶段留出插话窗口
+            Round::Reply {
+                deltas: vec![
+                    "第一句先播出来。",
+                    "第二句应该在插话后被截断。",
+                    "第三句绝不该播出来。",
+                ],
+                calls: Vec::new(),
+                delay_ms: 900,
+            },
+            // 第 2 轮（Speaking 插话打断第 1 轮后的正常短回复）
+            Round::Reply {
+                deltas: vec!["已切到新话题。"],
+                calls: Vec::new(),
+                delay_ms: 150,
+            },
+            // 第 3 轮前半句：思考中被接着说取代
+            Round::Reply {
+                deltas: vec!["被续说取代的旧回答。"],
+                calls: Vec::new(),
+                delay_ms: 1600,
+            },
+            // 第 3 轮续说合并后的最终回答
+            Round::Reply {
+                deltas: vec!["下一轮计数归零后合并成功。"],
+                calls: Vec::new(),
+                delay_ms: 150,
+            },
+        ])),
+        ..FakeLlm::default()
+    };
+    let (server, registry, _asr) = start_with_model_vad_config(
+        llm,
+        &[
+            "这是一段超过十五秒直接封顶的长问题",
+            "切到新话题",
+            "第三轮前半句",
+            "第三轮前半句加上后半句",
+        ],
+        true,
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"realtime"}"#,
+    );
+
+    // 1) 发一段 > 15s 的长语音直接进入封顶思考态
+    let mut long_utt = tone(UP, 300.0, 15_200, 8000.0);
+    long_utt.extend(silence(UP, 700));
+    send_audio(&mut device, 1, &uplink(&long_utt));
+    assert_eq!(
+        read_json(&mut device)["text"],
+        "这是一段超过十五秒直接封顶的长问题"
+    );
+
+    let next_json = |dev: &mut Device| -> Value {
+        loop {
+            match dev.read().unwrap() {
+                Message::Text(text) => return serde_json::from_str(&text).unwrap(),
+                Message::Binary(_) | Message::Ping(_) | Message::Pong(_) => continue,
+                other => panic!("期望文本消息，收到 {other:?}"),
+            }
+        }
+    };
+
+    // 2) 等回答真正进入 Speaking 并开始播第一句（跳过 300ms 回声保护窗）
+    loop {
+        let msg = next_json(&mut device);
+        if msg["type"] == "tts" && msg["state"] == "sentence_start" {
+            assert_eq!(msg["text"], "第一句先播出来。");
+            break;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(380));
+
+    // 3) Speaking 阶段立即插话：应直接打断旧播报（不会播出第三句），并播完第 2 轮回复
+    let mut seg = tone(UP, 300.0, 600, 8000.0);
+    seg.extend(silence(UP, 700));
+    send_audio(&mut device, 1, &uplink(&seg));
+
+    let mut saw_third = false;
+    let mut saw_turn2_reply = false;
+    loop {
+        let msg = next_json(&mut device);
+        if msg["type"] == "tts" && msg["state"] == "sentence_start" {
+            if msg["text"] == "第三句绝不该播出来。" {
+                saw_third = true;
+            }
+            if msg["text"] == "已切到新话题。" {
+                saw_turn2_reply = true;
+            }
+        }
+        if saw_turn2_reply && msg["type"] == "tts" && msg["state"] == "stop" {
+            break;
+        }
+    }
+    assert!(
+        !saw_third,
+        "封顶轮进入 Speaking 后必须恢复正常 barge_in 插话打断"
+    );
+
+    // 4) 第 3 轮重新拾音并思考中续说：合并计数已在重新拾音时归零，能够正常合并并播最终回答
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"realtime"}"#,
+    );
+    send_audio(&mut device, 1, &uplink(&seg));
+    assert_eq!(next_json(&mut device)["text"], "第三轮前半句");
+    send_audio(&mut device, 1, &uplink(&seg));
+    assert_eq!(next_json(&mut device)["text"], "第三轮前半句加上后半句");
+    assert_eq!(
+        texts(&collect_items(&mut device)),
+        vec!["tts:start", "句:下一轮计数归零后合并成功。", "tts:stop"]
+    );
+}

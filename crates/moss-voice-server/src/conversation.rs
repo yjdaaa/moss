@@ -1439,10 +1439,34 @@ impl Conversation {
         } else {
             WaitCueStyle::Off
         };
+        let mut initial_tts = TtsBundle::new(tts);
+        initial_tts.label = settings
+            .model_labels
+            .iter()
+            .find(|l| l.starts_with("TTS:"))
+            .cloned();
+        let mut initial_pipeline = PipelineBundle::new(asr, llm);
+        initial_pipeline.asr_label = settings
+            .model_labels
+            .iter()
+            .find(|l| l.starts_with("ASR:"))
+            .cloned();
+        initial_pipeline.llm_label = settings
+            .model_labels
+            .iter()
+            .find(|l| l.starts_with("LLM:"))
+            .cloned();
+        initial_pipeline.jev_label = Some(
+            settings
+                .model_labels
+                .iter()
+                .find(|l| l.starts_with("Jev:"))
+                .cloned(),
+        );
         Self {
-            tts_slot: RwLock::new(Arc::new(TtsBundle::new(tts))),
+            tts_slot: RwLock::new(Arc::new(initial_tts)),
             tts_generation: std::sync::atomic::AtomicU64::new(0),
-            pipeline_slot: RwLock::new(Arc::new(PipelineBundle::new(asr, llm))),
+            pipeline_slot: RwLock::new(Arc::new(initial_pipeline)),
             tools,
             settings,
             memory: None,
