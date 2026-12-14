@@ -407,6 +407,7 @@ try {
 
   // 真实在画布点选 rect-1 放入切割层（使旧预览自然过期）并重新生成多图层合成预览
   state.useLayeredPreviewResponse = true;
+  await page.locator("#draw-drawer-tab-craft").click();
   await page.locator("#draw-layers-summary").click();
   await page.evaluate(() => {
     window.scrollTo(0, 0);

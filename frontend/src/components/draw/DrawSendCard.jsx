@@ -10,10 +10,8 @@ import {
 import { REGISTRATION_DRAW_SESSION_KEY, drawOriginNote, resolveLiveOverrideTarget } from "../../registrationState.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { FeedbackPanel } from "../FeedbackPanel.jsx";
-import { FoldHeader } from "../FoldHeader.jsx";
 import { OriginBadge } from "../OriginBadge.jsx";
 import RegistrationPanel from "../RegistrationPanel.jsx";
-import { WbCard } from "../WorkbenchCanvas.jsx";
 import { WorkbenchHeadJogPanel } from "../workbench/WorkbenchHeadJogPanel.jsx";
 import { LiveOverrideBar } from "../workbench/WorkbenchMonitorCard.jsx";
 import { JobSummaryCard } from "./JobSummaryCard.jsx";
@@ -169,24 +167,208 @@ export function DrawSendCard({
     ? Math.max(0, Math.min(100, Math.round((sendProgress.sent / sendProgress.total) * 100)))
     : 0;
   return (
-    <WbCard id="draw-send" className="hud-card ob-card control-panel result-panel draw-send-card" label="预览与发送">
-      <FoldHeader id="draw-send" title="预览与发送" />
+    <div className="control-panel result-panel draw-send-card draw-drawer-section draw-send-drawer" data-wb-card="draw-send" id="draw-send-pane">
+      <div className="wb-card-body draw-send-scroll">
+        {/* 顶部置顶深色刀路预览，右上角收进下载 G-code */}
+        <div className="draw-preview-stage">
+          <PreviewImage
+            url={pathUrl}
+            stale={previewStale}
+            tone="dark"
+            invert={result?.result?.artifacts?.mode === "raster"}
+            layered={result?.result?.artifacts?.mode === "layers"}
+            empty="生成预览后在这里看实际要刻的刀路"
+          />
+          {canActOnWorkflow && web.gcode_download_url ? (
+            <button
+              type="button"
+              id="draw-download-gcode-btn"
+              className="btn btn-ghost draw-preview-gcode-btn"
+              onClick={() => downloadFromUrl(web.gcode_download_url, "laser-job.gcode", "G-code ")}
+              title="下载当前生成的 G-code 文件"
+            >
+              <Save size={12} aria-hidden="true" />
+              <span>G-code</span>
+            </button>
+          ) : null}
+        </div>
 
-      <WorkbenchHeadJogPanel
-        idPrefix="draw"
-        foldId="draw-head-jog"
-        connectionForm={form}
-        connectionStatus={connectionStatus}
-        busy={busy}
-        framingBusy={framingBusy}
-        overlayStatus={jobActive ? "running" : "pending"}
-        activeJobs={activeJobs}
-        onLog={(_tag, text) => setStatus?.(text)}
-      />
+        {/* 统一状态 / 告警 / 实时进度与倍率槽 */}
+        {notice ? (
+          <div className={`draw-send-notice is-${notice.tone}`} id={notice.id} role="status">
+            {notice.text}
+          </div>
+        ) : null}
+        {dryRunResumeBlocked ? (
+          <div className="draw-send-notice is-warn" id="draw-dry-run-resume-notice" role="status">
+            {dryRunResumeBlocked}
+          </div>
+        ) : null}
+        {canActOnWorkflow && !previewStale ? (
+          <div className="draw-send-origin wb-origin-inline" id="draw-origin-note">
+            <OriginBadge origin={result?.result?.registration ? "point2" : "lower_left"} />
+            <span>{drawOriginNote(result?.result)}</span>
+          </div>
+        ) : null}
+        {framingNote ? (
+          <div className="draw-send-status" id="draw-send-status" role="status">
+            {framingNote}
+          </div>
+        ) : null}
+        {showProgress ? (
+          <div className="draw-send-progress" id="draw-send-progress" role={jobUnknown ? "alert" : "status"}>
+            <div className="draw-send-progress-head">
+              <span>
+                {jobUnknown
+                  ? "状态未知，请到设备旁确认"
+                  : jobActive
+                    ? "正在流式下发刀路"
+                    : status === "completed"
+                      ? "本次下发已完成"
+                      : "下发进度记录"}
+              </span>
+              <span className="mono">
+                {sendProgress && sendProgress.total > 0
+                  ? `${progressPct}% · ${sendProgress.sent} / ${sendProgress.total} 行`
+                  : jobUnknown
+                    ? "进度未知"
+                    : "连接与准备中…"}
+              </span>
+            </div>
+            <div className="draw-send-progress-track">
+              <div
+                className={`draw-send-progress-fill${jobActive && !jobUnknown && (!sendProgress || sendProgress.total === 0) ? " is-indeterminate" : ""}`}
+                style={{ width: sendProgress && sendProgress.total > 0 ? `${progressPct}%` : "35%" }}
+              />
+            </div>
+          </div>
+        ) : null}
+        {canLiveOverride ? (
+          <LiveOverrideBar
+            idPrefix="draw"
+            target={liveOverrideTarget}
+            onLog={(_tag, text) => setStatus?.(text)}
+          />
+        ) : null}
 
-      <div className="draw-send-primary">
+        <JobSummaryCard summary={jobSummary} compact />
+
+        {canActOnWorkflow ? (
+          <div className="draw-send-secondary" role="toolbar" aria-label="预览后的操作">
+            <button
+              type="button"
+              id="draw-framing-btn"
+              className="btn btn-ghost wb-sec-btn"
+              onClick={runFraming}
+              disabled={busy || externalBusy || previewStale || !hostReady || !jobSummary?.actual_width_mm}
+              title={externalBusy ? externalReason : "从激光头当前位置（左下角起点）沿作品外框绕一圈对位，不出光"}
+            >
+              <Eye size={14} aria-hidden="true" />
+              <span>先走边框</span>
+            </button>
+            {Array.isArray(result?.result?.artifacts?.frame_hull_mm) && result.result.artifacts.frame_hull_mm.length >= 3 ? (
+              <label
+                className="checkbox-row wb-framing-shape"
+                title={
+                  framingShapeReadOnly
+                    ? "手机 / 局域网只读，请在电脑主窗口修改走边框方式"
+                    : "沿图形外轮廓（橡皮筋）走，而不是外接矩形"
+                }
+              >
+                <input
+                  type="checkbox"
+                  id="draw-framing-hull"
+                  checked={framingShape === "hull"}
+                  disabled={framingShapeReadOnly}
+                  onChange={(event) => {
+                    if (framingShapeReadOnly) return;
+                    const next = event.target.checked ? "hull" : "box";
+                    setFramingShape(next);
+                  }}
+                />
+                <span>沿外轮廓</span>
+              </label>
+            ) : null}
+            {canResume && resumeWorkflow ? (
+              <button
+                type="button"
+                id="draw-resume-send-btn"
+                className="btn btn-hud-fire btn-resume wb-sec-btn"
+                onClick={resumeWorkflow}
+                disabled={busy}
+                title="从上次安全停机记录的断点行继续流式下发剩余 G-code"
+              >
+                <Flame size={14} aria-hidden="true" />
+                <span>{formatResumeActionLabel(sendProgress)}</span>
+              </button>
+            ) : null}
+            {jobActive ? (
+              <button
+                type="button"
+                id="draw-cancel-job-btn"
+                className="btn btn-ghost wb-sec-btn is-warn"
+                onClick={cancelWorkflow}
+                disabled={busy}
+                title="停止后续发送并请求安全停机；紧急情况请按顶栏急停"
+              >
+                <Square size={14} aria-hidden="true" />
+                <span>取消任务</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* 3 项低频进阶区默认折叠，保持抽屉主次清晰 */}
+        <WorkbenchHeadJogPanel
+          idPrefix="draw"
+          foldId="draw-head-jog"
+          connectionForm={form}
+          connectionStatus={connectionStatus}
+          busy={busy}
+          framingBusy={framingBusy}
+          overlayStatus={jobActive ? "running" : "pending"}
+          activeJobs={activeJobs}
+          onLog={(_tag, text) => setStatus?.(text)}
+        />
+        {canActOnWorkflow ? (
+          <RegistrationPanel
+            workflow={result?.result}
+            connectionForm={form}
+            connectionStatus={connectionStatus}
+            machineMotion={motionPayload.machine_motion}
+            workArea={workArea}
+            disabled={busy || previewStale || jobActive || externalBusy}
+            onLog={(_tag, text) => setStatus(text)}
+            onRegistered={adoptRegistered}
+            idPrefix="draw-reg"
+            rootId="draw-registration"
+            sessionKey={REGISTRATION_DRAW_SESSION_KEY}
+            externalJog={DRAW_REGISTRATION_JOG}
+          />
+        ) : null}
+        {canActOnWorkflow ? (
+          <details className="fill-options draw-feedback-fold" id="draw-feedback-fold">
+            <summary>
+              <span className="fill-options-title">刻完反馈与调参</span>
+              <span className="fill-options-summary">刻太浅 / 过焦 / 没切透</span>
+            </summary>
+            <div className="draw-feedback-fold-body">
+              <FeedbackPanel
+                workflowId={workflowId}
+                origin={result?.result?.feedback_origin}
+                showHeading={false}
+                disabled={busy || previewStale || jobActive}
+                onAdopt={adoptFeedbackWorkflow}
+              />
+            </div>
+          </details>
+        ) : null}
+      </div>
+
+      {/* 抽屉底部吸底主操作：随时可重算或确认发送 */}
+      <div className="draw-send-primary draw-send-footer">
         <button type="button" className="primary-button" onClick={generatePreview} disabled={busy || !excalidrawAPI}>
-          <UploadCloud size={18} />
+          <UploadCloud size={16} />
           {busy ? "正在解算..." : workflowId ? "重新生成预览" : "生成预览"}
         </button>
         <button
@@ -197,181 +379,10 @@ export function DrawSendCard({
           disabled={busy || externalBusy || !canConfirmSend}
           title={externalBusy ? externalReason : undefined}
         >
-          <Send size={18} />
+          <Send size={16} />
           {externalBusy ? "激光机运行中" : previewStale ? "参数已改 · 请先重算" : "确认发送"}
         </button>
       </div>
-
-      {canLiveOverride ? (
-        <LiveOverrideBar
-          idPrefix="draw"
-          target={liveOverrideTarget}
-          onLog={(_tag, text) => setStatus?.(text)}
-        />
-      ) : null}
-
-      {showProgress ? (
-        <div className="draw-send-progress" id="draw-send-progress" role={jobUnknown ? "alert" : "status"}>
-          <div className="draw-send-progress-head">
-            <span>
-              {jobUnknown
-                ? "状态未知，请到设备旁确认"
-                : jobActive
-                  ? "正在流式下发刀路"
-                  : status === "completed"
-                    ? "本次下发已完成"
-                    : "下发进度记录"}
-            </span>
-            <span className="mono">
-              {sendProgress && sendProgress.total > 0
-                ? `${progressPct}% · ${sendProgress.sent} / ${sendProgress.total} 行`
-                : jobUnknown
-                  ? "进度未知"
-                  : "连接与准备中…"}
-            </span>
-          </div>
-          <div className="draw-send-progress-track">
-            <div
-              className={`draw-send-progress-fill${jobActive && !jobUnknown && (!sendProgress || sendProgress.total === 0) ? " is-indeterminate" : ""}`}
-              style={{ width: sendProgress && sendProgress.total > 0 ? `${progressPct}%` : "35%" }}
-            />
-          </div>
-        </div>
-      ) : null}
-      {framingNote ? (
-        <div className="draw-send-status" id="draw-send-status" role="status">
-          {framingNote}
-        </div>
-      ) : null}
-
-      {notice ? (
-        <div className={`draw-send-notice is-${notice.tone}`} id={notice.id} role="status">
-          {notice.text}
-        </div>
-      ) : null}
-      {dryRunResumeBlocked ? (
-        <div className="draw-send-notice is-warn" id="draw-dry-run-resume-notice" role="status">
-          {dryRunResumeBlocked}
-        </div>
-      ) : null}
-      {canActOnWorkflow && !previewStale ? (
-        <div className="draw-send-origin wb-origin-inline" id="draw-origin-note">
-          <OriginBadge origin={result?.result?.registration ? "point2" : "lower_left"} />
-          <span>{drawOriginNote(result?.result)}</span>
-        </div>
-      ) : null}
-
-      <PreviewImage
-        url={pathUrl}
-        stale={previewStale}
-        tone="dark"
-        invert={result?.result?.artifacts?.mode === "raster"}
-        layered={result?.result?.artifacts?.mode === "layers"}
-        empty="生成预览后在这里看实际要刻的刀路"
-      />
-
-      <JobSummaryCard summary={jobSummary} compact />
-
-      {canActOnWorkflow ? (
-        <div className="draw-send-secondary" role="toolbar" aria-label="预览后的操作">
-          <button
-            type="button"
-            id="draw-framing-btn"
-            className="btn btn-ghost wb-sec-btn"
-            onClick={runFraming}
-            disabled={busy || externalBusy || previewStale || !hostReady || !jobSummary?.actual_width_mm}
-            title={externalBusy ? externalReason : "从激光头当前位置（左下角起点）沿作品外框绕一圈对位，不出光"}
-          >
-            <Eye size={14} aria-hidden="true" />
-            <span>先走边框</span>
-          </button>
-          {Array.isArray(result?.result?.artifacts?.frame_hull_mm) && result.result.artifacts.frame_hull_mm.length >= 3 ? (
-            <label
-              className="checkbox-row wb-framing-shape"
-              title={
-                framingShapeReadOnly
-                  ? "手机 / 局域网只读，请在电脑主窗口修改走边框方式"
-                  : "沿图形外轮廓（橡皮筋）走，而不是外接矩形"
-              }
-            >
-              <input
-                type="checkbox"
-                id="draw-framing-hull"
-                checked={framingShape === "hull"}
-                disabled={framingShapeReadOnly}
-                onChange={(event) => {
-                  if (framingShapeReadOnly) return;
-                  const next = event.target.checked ? "hull" : "box";
-                  setFramingShape(next);
-                }}
-              />
-              <span>沿外轮廓</span>
-            </label>
-          ) : null}
-          {web.gcode_download_url ? (
-            <button
-              type="button"
-              className="btn btn-ghost wb-sec-btn"
-              onClick={() => downloadFromUrl(web.gcode_download_url, "laser-job.gcode", "G-code ")}
-            >
-              <Save size={14} aria-hidden="true" />
-              <span>下载 G-code</span>
-            </button>
-          ) : null}
-          {canResume && resumeWorkflow ? (
-            <button
-              type="button"
-              id="draw-resume-send-btn"
-              className="btn btn-hud-fire btn-resume wb-sec-btn"
-              onClick={resumeWorkflow}
-              disabled={busy}
-              title="从上次安全停机记录的断点行继续流式下发剩余 G-code"
-            >
-              <Flame size={14} aria-hidden="true" />
-              <span>{formatResumeActionLabel(sendProgress)}</span>
-            </button>
-          ) : null}
-          {jobActive ? (
-            <button
-              type="button"
-              id="draw-cancel-job-btn"
-              className="btn btn-ghost wb-sec-btn is-warn"
-              onClick={cancelWorkflow}
-              disabled={busy}
-              title="停止后续发送并请求安全停机；紧急情况请按顶栏急停"
-            >
-              <Square size={14} aria-hidden="true" />
-              <span>取消任务</span>
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* 两点对位（默认收起）：对位结果是新的画板任务，发送仍走本页确认框 */}
-      {canActOnWorkflow ? (
-        <RegistrationPanel
-          workflow={result?.result}
-          connectionForm={form}
-          connectionStatus={connectionStatus}
-          machineMotion={motionPayload.machine_motion}
-          workArea={workArea}
-          disabled={busy || previewStale || jobActive || externalBusy}
-          onLog={(_tag, text) => setStatus(text)}
-          onRegistered={adoptRegistered}
-          idPrefix="draw-reg"
-          rootId="draw-registration"
-          sessionKey={REGISTRATION_DRAW_SESSION_KEY}
-          externalJog={DRAW_REGISTRATION_JOG}
-        />
-      ) : null}
-      {canActOnWorkflow ? (
-        <FeedbackPanel
-          workflowId={workflowId}
-          origin={result?.result?.feedback_origin}
-          disabled={busy || previewStale || jobActive}
-          onAdopt={adoptFeedbackWorkflow}
-        />
-      ) : null}
-    </WbCard>
+    </div>
   );
 }

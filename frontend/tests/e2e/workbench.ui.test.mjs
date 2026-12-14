@@ -271,14 +271,16 @@ test("[UI-05] 画板: 自动继承工作台设备 + 导入场景与自定义参�
       ],
       appState: { viewBackgroundColor: "#ffffff" },
     });
-    await page.locator('[data-wb-card="board"] input[type="file"], .topbar-actions input[type="file"]').first().setInputFiles({
+    await page.locator("#draw-import-scene-input").setInputFiles({
       name: "e2e-box.excalidraw.json",
       mimeType: "application/json",
       buffer: Buffer.from(scenePayload, "utf8"),
     });
     await page.getByText(/已导入场景：e2e-box\.excalidraw\.json/).waitFor({ timeout: STEP_TIMEOUT_MS });
 
-    // 开启本次自定义功率和速度并生成预览
+    // 打开「工艺与图层」抽屉，开启本次自定义功率和速度并生成预览（自动滑出「刀路与发送」抽屉）
+    await page.locator("#draw-tab-craft-btn").click();
+    await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: STEP_TIMEOUT_MS });
     await page.locator("#draw-custom-params").check();
     await page.locator("#draw-custom-power").fill("45");
     await page.locator("#draw-custom-feed").fill("1400");
@@ -297,8 +299,10 @@ test("[UI-05] 画板: 自动继承工作台设备 + 导入场景与自定义参�
     await page.getByRole("dialog", { name: "确认开始雕刻" }).getByRole("button", { name: "在线流式发送" }).waitFor({ timeout: 5000 });
     await page.getByRole("dialog", { name: "确认开始雕刻" }).getByRole("button", { name: "取消" }).click();
 
-    // 修改左侧成品宽度，立即标过期并禁用发送与走边框
+    // 切到「工艺与图层」修改成品宽度，切回「刀路与发送」确认立即标过期并禁用发送与走边框
+    await page.locator("#draw-drawer-tab-craft").click();
     await page.locator('[data-wb-card="draw-material"] .dimension-grid input').first().fill("40");
+    await page.locator("#draw-drawer-tab-send").click();
     await page.locator("#draw-stale-notice").waitFor({ timeout: 5000 });
     assert.equal(await page.locator("#draw-confirm-send-btn").isDisabled(), true, "改尺寸后必须禁用旧预览发送");
     assert.equal(await page.locator("#draw-framing-btn").isDisabled(), true, "改尺寸后必须禁用旧边框对位");

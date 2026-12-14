@@ -25,8 +25,6 @@ import {
 import EngraveRouteSwitch from "../EngraveRouteSwitch.jsx";
 import FillOptionsPanel from "../FillOptionsPanel.jsx";
 import QualityPresetBar from "../QualityPresetBar.jsx";
-import { FoldHeader } from "../FoldHeader.jsx";
-import { WbCard } from "../WorkbenchCanvas.jsx";
 import { DrawLayersPanel } from "./DrawLayersPanel.jsx";
 import {
   CUT_MATERIAL_SETTING_KEYS,
@@ -122,50 +120,74 @@ export function DrawMaterialCard({
     ? (layersMembership?.counts?.image || 0) > 0
     : drawMode === "raster";
   return (
-    <WbCard id="draw-material" className="hud-card ob-card control-panel" label="材料与尺寸">
-      <FoldHeader id="draw-material" title="材料与尺寸" />
-      <div className="material-library-label">
-        <span>材料库</span>
-        <div className="material-library-row">
-          <select
-            className="select-input"
-            value={materialSelectValue}
-            onChange={(event) => handleMaterialSelectChange(event.target.value)}
-          >
-            {materialLibrary.map((item) => (
-              <option key={item.name} value={item.name}>
-                {item.name}
-              </option>
-            ))}
-            <option value={CUSTOM_OPTION_VALUE}>{CUSTOM_OPTION_LABEL}</option>
-          </select>
+    <div className="control-panel draw-drawer-section" data-wb-card="draw-material" id="draw-material-pane">
+      <div className="wb-card-body">
+        <div className={`draw-material-top-grid${matchedMaterial && !isSurfaceOnly ? " has-thickness" : ""}`}>
+          <div className="material-library-label">
+            <span>材料库</span>
+            <select
+              className="select-input"
+              value={materialSelectValue}
+              onChange={(event) => handleMaterialSelectChange(event.target.value)}
+            >
+              {materialLibrary.map((item) => (
+                <option key={item.name} value={item.name}>
+                  {item.name}
+                </option>
+              ))}
+              <option value={CUSTOM_OPTION_VALUE}>{CUSTOM_OPTION_LABEL}</option>
+            </select>
+          </div>
+
+          {matchedMaterial ? (() => {
+            if (isSurfaceOnly) return null;
+            const thicknesses = matchedMaterial.thicknesses || [];
+            return (
+              <label className="draw-thickness-field">
+                厚度 mm
+                <select
+                  className="select-input"
+                  value={form.thickness_mm}
+                  onChange={(event) => handleThicknessSelectChange(event.target.value)}
+                >
+                  {thicknesses.length > 0 ? (
+                    thicknesses.map((value) => (
+                      <option key={String(value)} value={String(value)}>
+                        {value}
+                      </option>
+                    ))
+                  ) : (
+                    <option value={String(form.thickness_mm || 3)}>
+                      {`${form.thickness_mm || 3} mm`}
+                    </option>
+                  )}
+                </select>
+              </label>
+            );
+          })() : null}
+
           <button
             type="button"
-            className="btn btn-ghost ghost-button icon-button"
+            className="btn btn-ghost ghost-button icon-button draw-material-refresh-btn"
             title="刷新材料库"
             aria-label="刷新材料库"
             disabled={materialRefreshBusy}
             onClick={refreshMaterialLibrary}
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={15} />
           </button>
         </div>
-      </div>
 
-      {materialMode === "custom" ? (
-        <label>
-          材料名称
-          <input
-            className="text-input"
-            value={form.material}
-            onChange={(event) => updateForm("material", event.target.value)}
-          />
-        </label>
-      ) : null}
-
-      {(() => {
-        if (!matchedMaterial) {
-          return (
+        {materialMode === "custom" ? (
+          <div className="dimension-grid">
+            <label>
+              材料名称
+              <input
+                className="text-input"
+                value={form.material}
+                onChange={(event) => updateForm("material", event.target.value)}
+              />
+            </label>
             <label>
               厚度 mm
               <input
@@ -177,39 +199,26 @@ export function DrawMaterialCard({
                 onChange={(event) => updateForm("thickness_mm", event.target.value)}
               />
             </label>
-          );
-        }
-        if (isSurfaceOnly) return null;
-        const thicknesses = matchedMaterial.thicknesses || [];
-        return (
+          </div>
+        ) : !matchedMaterial ? (
           <label>
             厚度 mm
-            <select
-              className="select-input"
+            <input
+              className="text-input"
+              type="number"
+              min="0"
+              step="0.1"
               value={form.thickness_mm}
-              onChange={(event) => handleThicknessSelectChange(event.target.value)}
-            >
-              {thicknesses.length > 0 ? (
-                thicknesses.map((value) => (
-                  <option key={String(value)} value={String(value)}>
-                    {value}
-                  </option>
-                ))
-              ) : (
-                <option value={String(form.thickness_mm || 3)}>
-                  {`${form.thickness_mm || 3} mm`}
-                </option>
-              )}
-            </select>
+              onChange={(event) => updateForm("thickness_mm", event.target.value)}
+            />
           </label>
-        );
-      })()}
+        ) : null}
 
-      {materialMode === "custom" && materialLibrary.length > 0 ? (
-        <button type="button" className="btn btn-ghost ghost-button" onClick={handleReturnToLibrary}>
-          返回材料库
-        </button>
-      ) : null}
+        {materialMode === "custom" && materialLibrary.length > 0 ? (
+          <button type="button" className="btn btn-ghost ghost-button" onClick={handleReturnToLibrary}>
+            返回材料库
+          </button>
+        ) : null}
 
       <div className="dimension-grid">
         <label>
@@ -605,6 +614,7 @@ export function DrawMaterialCard({
       </div>
       ) : null}
 
-    </WbCard>
+      </div>
+    </div>
   );
 }

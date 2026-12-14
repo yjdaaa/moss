@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   DRAW_LAYER_SPECS,
   effectiveLayerAir,
@@ -32,6 +32,7 @@ export function DrawLayersPanel({
   onUpdateLayerParam,
   onResetLayerParams,
 }) {
+  const [expandedEmpty, setExpandedEmpty] = useState({});
   const airView = resolveAirAssistToggleView(airCapability);
   const summaryParts = DRAW_LAYER_SPECS
     .filter((spec) => (membership?.counts?.[spec.kind] || 0) > 0)
@@ -113,11 +114,13 @@ export function DrawLayersPanel({
             const validation = validateLayerParams(entry, rec);
             const airChecked = effectiveLayerAir(spec.kind, entry?.air, airCapability);
             const modeDesc = layerModeReadonlyLabel(spec.kind, { engraveVectorStyle });
+            const isCollapsedEmpty = count === 0 && !isManual && !expandedEmpty[spec.kind];
 
             return (
               <div
                 key={spec.kind}
-                className={`draw-layer-row${count > 0 ? " is-active" : ""}`}
+                className={`draw-layer-row${count > 0 ? " is-active" : ""}${isCollapsedEmpty ? " is-empty" : ""}`}
+                data-layer-kind={spec.kind}
                 id={`draw-layer-row-${spec.kind}`}
               >
                 <div className="draw-layer-row-head">
@@ -125,9 +128,11 @@ export function DrawLayersPanel({
                   <span className="draw-layer-count mono" id={`draw-layer-count-${spec.kind}`}>
                     {count} 个
                   </span>
-                  <span className="draw-layer-mode" id={`draw-layer-mode-${spec.kind}`}>
-                    {modeDesc}
-                  </span>
+                  {!isCollapsedEmpty ? (
+                    <span className="draw-layer-mode" id={`draw-layer-mode-${spec.kind}`}>
+                      {modeDesc}
+                    </span>
+                  ) : null}
                   {isManual ? (
                     <span className="ob-pill ob-pill--warn draw-layer-manual-tag" id={`draw-layer-manual-${spec.kind}`}>
                       已手动改
@@ -152,6 +157,15 @@ export function DrawLayersPanel({
                     >
                       清空
                     </button>
+                  ) : !isManual ? (
+                    <button
+                      type="button"
+                      id={`draw-layer-expand-${spec.kind}`}
+                      className="btn btn-ghost draw-layer-clear-btn"
+                      onClick={() => setExpandedEmpty((prev) => ({ ...prev, [spec.kind]: !prev[spec.kind] }))}
+                    >
+                      {isCollapsedEmpty ? "+ 参数" : "收起"}
+                    </button>
                   ) : null}
                   <label
                     className={`checkbox-row draw-layer-air${!airView.canEnable ? " is-disabled" : ""}`}
@@ -168,48 +182,50 @@ export function DrawLayersPanel({
                   </label>
                 </div>
 
-                <div className="draw-layer-row-params">
-                  <label>
-                    <span>功率 %</span>
-                    <input
-                      className="text-input"
-                      id={`draw-layer-power-${spec.kind}`}
-                      type="number"
-                      inputMode="decimal"
-                      min={MANUAL_LIMITS.power.min}
-                      max={MANUAL_LIMITS.power.max}
-                      value={validation.inputs.power}
-                      onChange={(event) => onUpdateLayerParam?.(spec.kind, { power: event.target.value })}
-                    />
-                  </label>
-                  <label>
-                    <span>速度 mm/min</span>
-                    <input
-                      className="text-input"
-                      id={`draw-layer-feed-${spec.kind}`}
-                      type="number"
-                      inputMode="numeric"
-                      step="10"
-                      min={MANUAL_LIMITS.feed.min}
-                      max={MANUAL_LIMITS.feed.max}
-                      value={validation.inputs.feed}
-                      onChange={(event) => onUpdateLayerParam?.(spec.kind, { feed: event.target.value })}
-                    />
-                  </label>
-                  <label>
-                    <span>遍数</span>
-                    <input
-                      className="text-input"
-                      id={`draw-layer-passes-${spec.kind}`}
-                      type="number"
-                      inputMode="numeric"
-                      min={MANUAL_LIMITS.passes.min}
-                      max={MANUAL_LIMITS.passes.max}
-                      value={validation.inputs.passes}
-                      onChange={(event) => onUpdateLayerParam?.(spec.kind, { passes: event.target.value })}
-                    />
-                  </label>
-                </div>
+                {!isCollapsedEmpty ? (
+                  <div className="draw-layer-row-params">
+                    <label>
+                      <span>功率 %</span>
+                      <input
+                        className="text-input"
+                        id={`draw-layer-power-${spec.kind}`}
+                        type="number"
+                        inputMode="decimal"
+                        min={MANUAL_LIMITS.power.min}
+                        max={MANUAL_LIMITS.power.max}
+                        value={validation.inputs.power}
+                        onChange={(event) => onUpdateLayerParam?.(spec.kind, { power: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      <span>速度 mm/min</span>
+                      <input
+                        className="text-input"
+                        id={`draw-layer-feed-${spec.kind}`}
+                        type="number"
+                        inputMode="numeric"
+                        step="10"
+                        min={MANUAL_LIMITS.feed.min}
+                        max={MANUAL_LIMITS.feed.max}
+                        value={validation.inputs.feed}
+                        onChange={(event) => onUpdateLayerParam?.(spec.kind, { feed: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      <span>遍数</span>
+                      <input
+                        className="text-input"
+                        id={`draw-layer-passes-${spec.kind}`}
+                        type="number"
+                        inputMode="numeric"
+                        min={MANUAL_LIMITS.passes.min}
+                        max={MANUAL_LIMITS.passes.max}
+                        value={validation.inputs.passes}
+                        onChange={(event) => onUpdateLayerParam?.(spec.kind, { passes: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                ) : null}
 
                 {!rec.hasRec && !isManual ? (
                   <div className="draw-layers-hint is-warn" id={`draw-layer-no-rec-${spec.kind}`}>

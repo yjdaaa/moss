@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { convertToExcalidrawElements, Excalidraw, newElementWith } from "@excalidraw/excalidraw";
+import { convertToExcalidrawElements, Excalidraw, MainMenu, newElementWith } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import {
   Download,
@@ -7,12 +7,17 @@ import {
   FileJson,
   ImageOff,
   Layers,
+  Pin,
+  PinOff,
+  Route,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
   Upload,
   UploadCloud,
+  X,
 } from "lucide-react";
 import {
   DRAW_LAST_PREVIEW_KEY,
@@ -65,7 +70,6 @@ import {
 } from "../deviceConnection.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
-import { FoldHeader } from "../components/FoldHeader.jsx";
 import { OriginBadge } from "../components/OriginBadge.jsx";
 import {
   adoptRegisteredDrawRecord,
@@ -85,7 +89,6 @@ import {
   timeEstimateNote,
 } from "../fillOptions.js";
 import { isDrawReferenceElement } from "../drawReference.js";
-import { WbCard, WorkbenchCanvas } from "../components/WorkbenchCanvas.jsx";
 import { DrawMaterialCard } from "../components/draw/DrawMaterialCard.jsx";
 import { DrawSendCard, isDrawJobActive } from "../components/draw/DrawSendCard.jsx";
 import { SendConfirmDialog } from "../components/draw/SendConfirmDialog.jsx";
@@ -105,7 +108,6 @@ import {
 import { assignUnlayeredToDefaultLayers } from "../drawAiEdit.js";
 import { extractSvgVectors } from "../svgImport.js";
 import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdit.js";
-import { DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY } from "../workbenchLayout.js";
 import {
   assignElementsToDrawLayer,
   buildDrawPreviewRequest,
@@ -154,6 +156,16 @@ import {
 const BACKEND_CONFIG_KEYS = DRAW_BACKEND_CONFIG_KEYS;
 const CONFIG_KEYS = BACKEND_CONFIG_KEYS;
 const EXCALIDRAW_LANG_CODE = "zh-CN";
+// 由 MOSS 主菜单接管打开 / 保存 / 导出 / 清空，避免 Excalidraw 原生菜单绕过图层保存与撤销清空保护
+const DRAW_EXCALIDRAW_UI_OPTIONS = {
+  canvasActions: {
+    loadScene: false,
+    saveToActiveFile: false,
+    export: false,
+    saveAsImage: false,
+    clearCanvas: false,
+  },
+};
 
 export function DrawPage({
   onNavigate,
@@ -325,6 +337,56 @@ export function DrawPage({
   const layersMembership = resolveDrawLayersMembership(layersState, canvasElements);
   const hasAssignedLayers = layersMembership.hasAssignedLayers;
   const [layersPanelOpen, setLayersPanelOpen] = useState(() => hasAssignedLayers);
+  // 2026-12-14：全屏纯画布 + 右侧按需滑出双抽屉（工艺与图层 / 刀路与发送），支持图钉固定并排
+  const [drawer, setDrawer] = useState({ open: false, tab: "craft" });
+  const drawerOpen = drawer.open;
+  const drawerTab = drawer.tab;
+  const [drawerPinned, setDrawerPinned] = useState(false);
+  const drawerRef = useRef(null);
+  const openDrawer = useCallback((tab) => {
+    setDrawer({ open: true, tab });
+  }, []);
+  const setDrawerTab = useCallback((tab) => {
+    setDrawer((prev) => (prev.tab === tab ? prev : { ...prev, tab }));
+  }, []);
+  const closeDrawer = useCallback(({ restoreFocus = false } = {}) => {
+    const insideDrawer = Boolean(
+      typeof document !== "undefined"
+      && drawerRef.current
+      && drawerRef.current.contains(document.activeElement),
+    );
+    setDrawer((prev) => {
+      if (!prev.open) return prev;
+      if (restoreFocus || insideDrawer) {
+        const triggerId = prev.tab === "send" ? "draw-tab-send-btn" : "draw-tab-craft-btn";
+        window.requestAnimationFrame(() => document.getElementById(triggerId)?.focus?.());
+      }
+      return { ...prev, open: false };
+    });
+  }, []);
+  const toggleDrawer = useCallback((tab) => {
+    setDrawer((prev) => {
+      if (prev.open && prev.tab === tab) {
+        return { ...prev, open: false };
+      }
+      return { open: true, tab };
+    });
+  }, []);
+  useEffect(() => {
+    const el = drawerRef.current;
+    if (!el) return;
+    if (!drawerOpen && el.contains(document.activeElement)) {
+      const triggerId = drawerTab === "send" ? "draw-tab-send-btn" : "draw-tab-craft-btn";
+      document.getElementById(triggerId)?.focus?.();
+    }
+    el.inert = !drawerOpen;
+  }, [drawerOpen, drawerTab]);
+  useEffect(() => {
+    // 固定并排切换改变了画布宽度，下一帧通知 Excalidraw 重算交互坐标与视口
+    if (!active || typeof window === "undefined") return undefined;
+    const raf = window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+    return () => window.cancelAnimationFrame(raf);
+  }, [active, drawerPinned, drawerOpen]);
   const prevHasAssignedRef = useRef(hasAssignedLayers);
   useEffect(() => {
     if (hasAssignedLayers && !prevHasAssignedRef.current) {
@@ -1347,6 +1409,7 @@ export function DrawPage({
       setConfirmOpen(false);
       if (res.ok && data.success) {
         setPreviewSnap({ sceneRev: revSnapshot, formSig: formSigSnapshot });
+        openDrawer("send");
         const fingerprint = data?.result?.draw_lab?.content_fingerprint || "";
         setRepeatSend((current) => applyPreviewFingerprintSuccess(current, fingerprint));
         // 未填尺寸且超出机器幅面时后端会等比缩小，并说明缩到多大（2026-11-06）
@@ -1874,11 +1937,12 @@ export function DrawPage({
 
   const hasReferenceBackdrop = canvasElements.some((el) => !el?.isDeleted && isDrawReferenceElement(el));
   const dockConn = connectionSummaryView(form, connectionStatus);
-  const dockMaterialText = `${form.material || "未选材料"} · ${form.thickness_mm === "surface" ? "表面通用" : `${form.thickness_mm || "-"}mm`}`;
-  const scrollToCard = (cardId) => {
-    const el = typeof document !== "undefined" ? document.querySelector(`[data-wb-card="${cardId}"]`) : null;
-    el?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-  };
+  const activeLayerCount = ["image", "engrave", "cut"].filter(
+    (kind) => (layersMembership?.counts?.[kind] || 0) > 0,
+  ).length;
+  const dockMaterialText = `${form.material || "未选材料"} · ${
+    form.thickness_mm === "surface" ? "表面通用" : `${form.thickness_mm || "-"}mm`
+  }${activeLayerCount > 0 ? ` · ${activeLayerCount} 层` : ""}`;
   const dockNeedsConn = canActOnWorkflow && !previewStale && summaryAllowsSend && !hostReady;
   const dockPreviewSize = (() => {
     const w = Number(jobSummary?.actual_width_mm ?? result?.result?.artifacts?.width_mm);
@@ -1887,469 +1951,674 @@ export function DrawPage({
   })();
   const dockPreviewSeconds = Number(jobSummary?.estimated_seconds ?? result?.result?.artifacts?.time_estimate?.estimated_seconds);
   const dockSummaryText = previewStale
-    ? "预览已过期 · 查看刀路 ↓"
+    ? "预览已过期 · 重算"
     : [
         dockPreviewSize,
         Number.isFinite(dockPreviewSeconds) && dockPreviewSeconds > 0 ? `约 ${Math.round(dockPreviewSeconds)}s` : "",
-        "查看刀路/走边框 ↓",
-      ].filter(Boolean).join(" · ");
+      ].filter(Boolean).join(" · ") || "查看刀路";
+  const drawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
+  const hasSelection = Boolean(selectionAi.selection?.mode && selectionAi.selection.mode !== "none");
+  const selectedLayerKind = (() => {
+    if (!selectedIdsList.length) return "";
+    const byId = new Map(canvasElements.map((el) => [el?.id, el]));
+    const kinds = new Set();
+    for (const id of selectedIdsList) {
+      const el = byId.get(id);
+      const effectiveId = el?.type === "text" && el?.containerId ? el.containerId : id;
+      const hit = ["image", "engrave", "cut"].find((kind) =>
+        (layersState?.[kind]?.elementIds || []).includes(effectiveId),
+      );
+      if (!hit) return "";
+      kinds.add(hit);
+    }
+    return kinds.size === 1 ? [...kinds][0] : "";
+  })();
+
+  const handleAssignLayer = (targetKind) => {
+    const liveEls = excalidrawAPI?.getSceneElements?.() || canvasElements;
+    const liveSelected = selectedElementIds(excalidrawAPI?.getAppState?.());
+    const outcome = assignElementsToDrawLayer(
+      layersStateRef.current,
+      liveEls,
+      liveSelected,
+      targetKind,
+      { surfaceOnlyMaterial: isSurfaceOnlyLibMat },
+    );
+    if (outcome.error) {
+      setStatus(outcome.error);
+      return;
+    }
+    setCanvasElements(liveEls);
+    persistLayersWithScene(outcome.state);
+    setLayersPanelOpen(true);
+    const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
+    setStatus(`已将 ${outcome.assignedCount} 个元素放入「${labelMap[targetKind] || targetKind}」图层`);
+  };
+  const handleUnassignSelected = () => {
+    const liveEls = excalidrawAPI?.getSceneElements?.() || canvasElements;
+    const liveSelected = selectedElementIds(excalidrawAPI?.getAppState?.());
+    const nextLayers = removeElementsFromDrawLayers(layersStateRef.current, liveSelected, liveEls);
+    persistLayersWithScene(nextLayers);
+    setStatus("已将选中元素移出图层");
+  };
+  const handleClearSelection = () => {
+    // 交给 Excalidraw updateScene 异步落定并经 onChange 刷新 selectionKey，
+    // 避免同步抢先清空 selectionKey 时 useDrawSelectionAiEdit 读到旧 appState.selectedElementIds 后被去重卡死。
+    excalidrawApiRef.current?.updateScene?.({
+      appState: {
+        selectedElementIds: {},
+        selectedGroupIds: {},
+        editingGroupId: null,
+      },
+    });
+  };
+
+  const renderDrawTopRightUI = () => (
+    <div className="draw-top-right-tabs" role="toolbar" aria-label="画板右侧抽屉入口">
+      <button
+        type="button"
+        id="draw-tab-craft-btn"
+        className={`draw-top-tab${drawerOpen && drawerTab === "craft" ? " is-open" : ""}`}
+        aria-expanded={drawerOpen && drawerTab === "craft"}
+        onClick={() => toggleDrawer("craft")}
+        title="打开或收起「工艺与图层」抽屉"
+      >
+        <SlidersHorizontal size={13} aria-hidden="true" />
+        <span>工艺与图层</span>
+        {activeLayerCount > 0 ? <span className="draw-top-tab-count mono">{activeLayerCount}</span> : null}
+      </button>
+      <button
+        type="button"
+        id="draw-tab-send-btn"
+        className={`draw-top-tab${drawerOpen && drawerTab === "send" ? " is-open" : ""}`}
+        aria-expanded={drawerOpen && drawerTab === "send"}
+        onClick={() => toggleDrawer("send")}
+        title="打开或收起「刀路与发送」抽屉"
+      >
+        {drawJobActive ? (
+          <span className="draw-top-tab-dot is-running" aria-hidden="true" />
+        ) : previewStale ? (
+          <span className="draw-top-tab-dot is-warn" aria-hidden="true" />
+        ) : canActOnWorkflow ? (
+          <span className="draw-top-tab-dot is-ok" aria-hidden="true" />
+        ) : null}
+        <Route size={13} aria-hidden="true" />
+        <span>刀路与发送</span>
+      </button>
+    </div>
+  );
 
   return (
     <div className="app-shell ob-page ob-draw-page">
+      {/* 隐藏文件选择输入常驻挂载，保证菜单收起时也能直接唤起或被触发 */}
+      <div className="draw-file-inputs">
+        <input
+          ref={importInputRef}
+          id="draw-import-scene-input"
+          type="file"
+          accept=".json,.excalidraw,application/json"
+          className="sr-only-file"
+          onChange={handleImportSceneFile}
+          aria-label="导入场景文件"
+        />
+        <input
+          ref={importSvgInputRef}
+          id="draw-import-svg-input"
+          type="file"
+          accept=".svg,.dxf,image/svg+xml,image/vnd.dxf,application/dxf"
+          className="sr-only-file"
+          onChange={handleImportSvgFile}
+          aria-label="导入 SVG / DXF 文件"
+        />
+      </div>
 
-      {/* 大画布占满整行，下方三张卡并排：材料与尺寸、设备、预览与发送（技术书 §9.5.5 B、r25；支持自由缩放/拖动/折叠） */}
-      <section className="workspace ob-draw">
-        <WorkbenchCanvas
-          defaultLayout={DRAW_DEFAULT_LAYOUT}
-          storageKey={DRAW_STORAGE_KEY}
-          active={active}
-          toolbarStart={
-            <>
-              <div className="topbar-actions">
-                <button
-                  type="button"
-                  id="draw-import-scene"
-                  className="btn btn-ghost"
-                  onClick={() => importInputRef.current?.click()}
-                  disabled={busy || !excalidrawAPI}
-                  title="导入之前保存的 .excalidraw.json 场景继续编辑"
-                >
-                  <Upload size={14} aria-hidden="true" />
-                  导入场景
-                </button>
-                <input
-                  ref={importInputRef}
-                  type="file"
-                  accept=".json,.excalidraw,application/json"
-                  className="sr-only-file"
-                  onChange={handleImportSceneFile}
-                />
-                <button
-                  type="button"
+      {/* 全屏纯画布 + 右侧按需滑出（可固定并排）双抽屉（2026-12-14 用户确认 v4 极简沉浸方案） */}
+      <section className={`workspace ob-draw ob-draw-stage-shell${drawerPinned && drawerOpen ? " is-drawer-pinned" : ""}`}>
+        <div className="canvas-panel ob-board ob-board-stage" ref={boardStageRef}>
+          <Excalidraw
+            excalidrawAPI={setExcalidrawAPI}
+            theme="dark"
+            langCode={EXCALIDRAW_LANG_CODE}
+            UIOptions={DRAW_EXCALIDRAW_UI_OPTIONS}
+            renderTopRightUI={renderDrawTopRightUI}
+            initialData={initialScene ? {
+              elements: initialScene.elements,
+              appState: initialScene.appState,
+              files: initialScene.files,
+            } : undefined}
+            onChange={(elements, appState, files) => {
+              if (applyingRemoteSceneRef.current) return;
+              const prunedLayers = pruneDeletedLayerElements(layersStateRef.current, elements);
+              if (prunedLayers !== layersStateRef.current) {
+                layersStateRef.current = prunedLayers;
+                setLayersState(prunedLayers);
+              }
+              const next = snapshotDrawScene(elements, appState, files, prunedLayers);
+              // Excalidraw 先给 API，initialData 恢复后才发第一次 onChange。
+              if (!canvasReadyRef.current) {
+                canvasReadyRef.current = true;
+                appliedSceneRef.current = next;
+                setCanvasElements(elements);
+                if (applyPendingRemoteScene(excalidrawApiRef.current)) return;
+              }
+              if (pendingRemoteSceneRef.current) return;
+              const changes = drawSceneChanges(appliedSceneRef.current, next);
+              appliedSceneRef.current = next;
+              if (changes.content) {
+                sceneDirtyRef.current = true;
+                setCanvasElements(elements);
+              }
+              if (changes.content || changes.view) {
+                pendingSceneRef.current = {
+                  elements,
+                  appState,
+                  files,
+                  layers: prunedLayers,
+                  syncRemote: changes.content || Boolean(pendingSceneRef.current?.syncRemote),
+                };
+                clearTimeout(sceneSaveTimerRef.current);
+                sceneSaveTimerRef.current = setTimeout(() => flushSceneRef.current(), 600);
+              }
+              const nextRev = next.sceneRev;
+              // 清空后又画了东西（或已恢复）：撤销清空作废
+              if (clearedSceneRef.current && elements.some((el) => !el.isDeleted)) {
+                clearedSceneRef.current = null;
+                clearedLayersRef.current = null;
+                setCanUndoClear(false);
+              }
+              setSceneRev((prev) => (prev === nextRev ? prev : nextRev));
+              const nextHasImages = hasSceneImageElements(elements);
+              setHasSceneImages((prev) => (prev === nextHasImages ? prev : nextHasImages));
+              const nextSelection = selectedElementIds(appState).join(",");
+              setSelectionKey((prev) => (prev === nextSelection ? prev : nextSelection));
+            }}
+          >
+            <MainMenu>
+              <MainMenu.Group title="导入到画布">
+                <MainMenu.Item
                   id="draw-import-svg"
-                  className="btn btn-ghost"
-                  onClick={() => importSvgInputRef.current?.click()}
+                  icon={<Upload size={14} aria-hidden="true" />}
                   disabled={busy || !excalidrawAPI}
-                  title="导入 SVG / DXF 矢量图（Logo、轮廓、CAD 零件图），按矢量路径雕刻或切割"
+                  onSelect={() => importSvgInputRef.current?.click()}
                 >
-                  <Upload size={14} aria-hidden="true" />
-                  导入 SVG/DXF
-                </button>
-                <input
-                  ref={importSvgInputRef}
-                  type="file"
-                  accept=".svg,.dxf,image/svg+xml,image/vnd.dxf,application/dxf"
-                  className="sr-only-file"
-                  onChange={handleImportSvgFile}
-                  aria-label="导入 SVG / DXF 文件"
-                />
-                <button
-                  type="button"
-                  id="draw-ai-generate-btn"
-                  className="btn btn-ghost"
-                  onClick={() => setAiGenerateOpen(true)}
+                  导入 SVG / DXF
+                </MainMenu.Item>
+                <MainMenu.Item
+                  id="draw-import-scene"
+                  icon={<Upload size={14} aria-hidden="true" />}
                   disabled={busy || !excalidrawAPI}
-                  title="用 AI 按描述生成线稿、剪影、印章等图案，按工艺放进对应图层（需要先在弹窗里配好 OpenRouter）"
+                  onSelect={() => importInputRef.current?.click()}
                 >
-                  <Sparkles size={14} aria-hidden="true" />
-                  AI 生图
-                </button>
-                <button type="button" className="btn btn-ghost" onClick={downloadScene} disabled={busy || !excalidrawAPI} title="将当前画布保存为 .excalidraw.json 场景文件">
-                  <FileJson size={14} aria-hidden="true" />
-                  保存场景
-                </button>
-                <button type="button" className="btn btn-ghost" onClick={downloadPng} disabled={busy || !excalidrawAPI} title="将当前画布导出为 PNG 图片">
-                  <Download size={14} aria-hidden="true" />
-                  导出 PNG
-                </button>
+                  导入场景 (.excalidraw)
+                </MainMenu.Item>
+              </MainMenu.Group>
+              <MainMenu.Separator />
+              <MainMenu.Group title="保存与导出">
+                <MainMenu.Item
+                  id="draw-save-scene"
+                  icon={<FileJson size={14} aria-hidden="true" />}
+                  disabled={busy || !excalidrawAPI}
+                  onSelect={downloadScene}
+                >
+                  保存场景（含图层）
+                </MainMenu.Item>
+                <MainMenu.Item
+                  id="draw-export-png"
+                  icon={<Download size={14} aria-hidden="true" />}
+                  disabled={busy || !excalidrawAPI}
+                  onSelect={downloadPng}
+                >
+                  导出 PNG 图片
+                </MainMenu.Item>
+              </MainMenu.Group>
+              <MainMenu.Separator />
+              <MainMenu.Group title="画布清理">
                 {hasReferenceBackdrop ? (
-                  <button
-                    type="button"
+                  <MainMenu.Item
                     id="draw-clear-reference"
-                    className="btn btn-ghost"
-                    onClick={clearReferenceElements}
+                    icon={<ImageOff size={14} aria-hidden="true" />}
                     disabled={busy || !excalidrawAPI}
-                    title="移除从摄像头垫入的摆位参考底图"
+                    onSelect={clearReferenceElements}
                   >
-                    <ImageOff size={14} aria-hidden="true" />
-                    移除底图
-                  </button>
+                    移除参考底图
+                  </MainMenu.Item>
                 ) : null}
                 {canUndoClear ? (
-                  <button
-                    type="button"
+                  <MainMenu.Item
                     id="draw-undo-clear"
-                    className="btn btn-ghost draw-clear-btn"
-                    onClick={undoClearCanvas}
+                    icon={<Undo2 size={14} aria-hidden="true" />}
                     disabled={busy || !excalidrawAPI}
-                    title="恢复刚才清空的全部图形"
+                    onSelect={undoClearCanvas}
                   >
-                    <Undo2 size={14} aria-hidden="true" />
                     撤销清空
-                  </button>
+                  </MainMenu.Item>
                 ) : (
+                  <MainMenu.Item
+                    id="draw-clear-canvas"
+                    icon={<Trash2 size={14} aria-hidden="true" />}
+                    disabled={busy || !excalidrawAPI}
+                    onSelect={clearCanvas}
+                  >
+                    清空画布
+                  </MainMenu.Item>
+                )}
+              </MainMenu.Group>
+              <MainMenu.Separator />
+              <MainMenu.DefaultItems.SearchMenu />
+              <MainMenu.DefaultItems.ChangeCanvasBackground />
+              <MainMenu.DefaultItems.Help />
+            </MainMenu>
+          </Excalidraw>
+
+          {/* 左上紧邻 Excalidraw ☰ 菜单：只留「AI 生图」；清空或垫参考底图后临时浮出快捷恢复/移除 */}
+          <div className="draw-floating-top-left" role="toolbar" aria-label="创作画板快捷入口">
+            <button
+              type="button"
+              id="draw-ai-generate-btn"
+              className="btn draw-ai-entry-btn"
+              onClick={() => setAiGenerateOpen(true)}
+              disabled={busy || !excalidrawAPI}
+              title="用 AI 按描述生成线稿、剪影、印章等图案，按工艺放进对应图层"
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              <span>AI 生图</span>
+            </button>
+            {canUndoClear ? (
+              <button
+                type="button"
+                id="draw-undo-clear-chip"
+                className="btn btn-ghost draw-clear-btn draw-floating-chip"
+                onClick={undoClearCanvas}
+                disabled={busy || !excalidrawAPI}
+                title="恢复刚才清空的全部图形与图层"
+              >
+                <Undo2 size={13} aria-hidden="true" />
+                <span>撤销清空</span>
+              </button>
+            ) : null}
+            {hasReferenceBackdrop ? (
+              <button
+                type="button"
+                id="draw-clear-reference-chip"
+                className="btn btn-ghost draw-floating-chip"
+                onClick={clearReferenceElements}
+                disabled={busy || !excalidrawAPI}
+                title="移除从摄像头垫入的摆位参考底图"
+              >
+                <ImageOff size={13} aria-hidden="true" />
+                <span>移除底图</span>
+              </button>
+            ) : null}
+          </div>
+
+          {/* 顶部非阻塞状态提示（pointer-events: none，不拦截画布绘拖操作） */}
+          <div className="draw-status-stack" aria-live="polite">
+            {status ? (
+              <span className="draw-note draw-status-pill" title={status} role="status">{status}</span>
+            ) : null}
+            {drawSyncWarning ? (
+              <span className="draw-note draw-status-pill is-warn" role="alert">{drawSyncWarning}</span>
+            ) : null}
+          </div>
+
+          {/* 底部唯一悬浮药丸：平时极简操作，选中图形原地变形为微调与归层，避开 Excalidraw 左下缩放/撤销 */}
+          <div className="draw-bottom-dock-wrap">
+            <div
+              className={`draw-board-action-bar${hasSelection ? " is-selection" : ""}`}
+              id="draw-board-action-bar"
+              role="toolbar"
+              aria-label="画布底部快捷操作"
+            >
+              {hasSelection ? (
+                <DrawSelectionAiBar
+                  selection={selectionAi.selection}
+                  working={selectionAi.working}
+                  canUndo={selectionAi.canUndo}
+                  undoLabel={selectionAi.undoLabel}
+                  onAction={(action) => void selectionAi.runAction(action)}
+                  onInstruction={(text) => void selectionAi.runInstruction(text)}
+                  onUndo={selectionAi.undoLast}
+                  layerAssignButtons={layerAssignButtons}
+                  selectedLayerKind={selectedLayerKind}
+                  onAssignLayer={handleAssignLayer}
+                  onUnassignSelected={handleUnassignSelected}
+                  onPreview={generatePreview}
+                  previewDisabled={busy || !excalidrawAPI}
+                  previewBusy={busy}
+                  hasWorkflow={Boolean(workflowId)}
+                  onClearSelection={handleClearSelection}
+                />
+              ) : (
+                <>
                   <button
                     type="button"
-                    id="draw-clear-canvas"
-                    className="btn btn-ghost draw-clear-btn"
-                    onClick={clearCanvas}
-                    disabled={busy || !excalidrawAPI}
-                    title="清空画布上的全部图形（先确认，清空后可撤销）"
+                    id="draw-dock-material"
+                    className="btn btn-ghost draw-dock-chip"
+                    onClick={() => openDrawer("craft")}
+                    title="滑出「工艺与图层」抽屉调整材料、尺寸与图层"
                   >
-                    <Trash2 size={14} aria-hidden="true" />
-                    清空画布
+                    <Layers size={14} aria-hidden="true" />
+                    <span>{dockMaterialText}</span>
                   </button>
-                )}
-              </div>
-              <div className="ob-canvasbar">
-                <span className="draw-note" title={status} role="status">{status}</span>
-              </div>
-              {drawSyncWarning && <p className="draw-note" role="alert">{drawSyncWarning}</p>}
-            </>
-          }
+                  <button
+                    type="button"
+                    id="draw-dock-connection"
+                    className="btn btn-ghost draw-dock-chip"
+                    onClick={onOpenConnection}
+                    title="点击打开统一设备连接面板"
+                  >
+                    <span className={`conn-summary-dot is-${dockConn.statusTone}`} aria-hidden="true" />
+                    <span>{dockConn.modeLabel} · {dockConn.targetText} · {dockConn.statusText}</span>
+                  </button>
+                  <span
+                    className="draw-dock-origin"
+                    id="draw-dock-origin"
+                    title={drawOriginNote(result?.result)}
+                  >
+                    <OriginBadge origin={result?.result?.registration ? "point2" : "lower_left"} />
+                    <span>{result?.result?.registration ? "第 2 标记起点" : "左下角起点"}</span>
+                  </span>
+                  {canActOnWorkflow ? (
+                    <button
+                      type="button"
+                      id="draw-dock-preview-summary"
+                      className={`btn btn-ghost draw-dock-chip draw-dock-summary${previewStale ? " is-stale" : ""}`}
+                      onClick={() => openDrawer("send")}
+                      title={`${drawOriginNote(result?.result)}；点击滑出「刀路与发送」抽屉`}
+                    >
+                      <span>{dockSummaryText}</span>
+                    </button>
+                  ) : null}
+                  {selectionAi.canUndo ? (
+                    <button
+                      type="button"
+                      id="draw-ai-bar-undo"
+                      className="btn btn-ghost draw-dock-chip"
+                      disabled={Boolean(selectionAi.working)}
+                      onClick={selectionAi.undoLast}
+                      title="撤回刚才这一次修改；之后又改了画布就不能用这个按钮撤回了"
+                    >
+                      <Undo2 size={13} aria-hidden="true" />
+                      <span>撤回本次修改{selectionAi.undoLabel ? `（${selectionAi.undoLabel}）` : ""}</span>
+                    </button>
+                  ) : null}
+                  <span className="draw-dock-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    id="draw-dock-preview-btn"
+                    className="primary-button draw-dock-btn"
+                    onClick={generatePreview}
+                    disabled={busy || !excalidrawAPI}
+                  >
+                    <UploadCloud size={15} aria-hidden="true" />
+                    <span>{busy ? "正在解算..." : workflowId ? "重新生成预览" : "生成预览"}</span>
+                  </button>
+                  {canActOnWorkflow && !previewStale && Boolean(jobSummary?.actual_width_mm) ? (
+                    <button
+                      type="button"
+                      id="draw-dock-framing-btn"
+                      className="btn btn-ghost draw-dock-btn"
+                      onClick={() => {
+                        if (!hostReady && onOpenConnection) {
+                          onOpenConnection();
+                        } else {
+                          void runFraming();
+                        }
+                      }}
+                      disabled={busy || externalBusy || (!hostReady && !onOpenConnection)}
+                      title={
+                        externalBusy
+                          ? externalReason
+                          : hostReady
+                            ? "激光头沿作品外框绕一圈核对位置（不出光）"
+                            : `${drawTargetMissingText(form)}（点击配置连接）`
+                      }
+                    >
+                      <Eye size={14} aria-hidden="true" />
+                      <span>先走边框</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    id="draw-dock-send-btn"
+                    className={dockNeedsConn ? "btn btn-ghost draw-dock-btn" : "btn btn-hud-fire draw-dock-btn"}
+                    onClick={() => {
+                      if (dockNeedsConn) {
+                        if (onOpenConnection) onOpenConnection();
+                        else openSendConfirmation();
+                      } else {
+                        openSendConfirmation();
+                      }
+                    }}
+                    disabled={busy || externalBusy || (!canConfirmSend && !dockNeedsConn)}
+                    title={
+                      externalBusy
+                        ? externalReason
+                        : !canActOnWorkflow
+                          ? "请先点击「生成预览」"
+                          : previewStale
+                            ? "画布或参数已修改，请先重新生成预览"
+                            : dockNeedsConn
+                              ? `${drawTargetMissingText(form)}（点击打开设备连接面板）`
+                              : !summaryAllowsSend
+                                ? "当前不可发送：请检查材料厚度参数与确认权限"
+                                : undefined
+                    }
+                  >
+                    <Send size={15} aria-hidden="true" />
+                    <span>
+                      {externalBusy
+                        ? "激光机运行中"
+                        : previewStale
+                          ? "参数已改 · 请先重算"
+                          : dockNeedsConn
+                            ? "请先配置连接"
+                            : "确认发送"}
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 右侧按需滑出双抽屉（常驻挂载保持表单与折叠态，收起时不占画布宽度并置 inert 防焦点滞留） */}
+        <aside
+          ref={drawerRef}
+          className={`draw-drawer${drawerOpen ? " is-open" : ""}${drawerPinned ? " is-pinned" : ""}`}
+          id="draw-drawer"
+          aria-label="创作画板配置与刀路抽屉"
+          aria-hidden={!drawerOpen}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+            if (document.querySelector(".ob-select-popover, .mat-modal-backdrop, .modal-backdrop, .send-overlay.show")) return;
+            event.stopPropagation();
+            closeDrawer({ restoreFocus: true });
+          }}
         >
-        <WbCard id="board" className="hud-card ob-card canvas-panel ob-board" label="画布">
-          <FoldHeader id="draw-board" title="创作画布" />
-          <div className="ob-board-stage" ref={boardStageRef}>
-            <Excalidraw
-              excalidrawAPI={setExcalidrawAPI}
-              theme="dark"
-              langCode={EXCALIDRAW_LANG_CODE}
-              initialData={initialScene ? {
-                elements: initialScene.elements,
-                appState: initialScene.appState,
-                files: initialScene.files,
-              } : undefined}
-              onChange={(elements, appState, files) => {
-                if (applyingRemoteSceneRef.current) return;
-                const prunedLayers = pruneDeletedLayerElements(layersStateRef.current, elements);
-                if (prunedLayers !== layersStateRef.current) {
-                  layersStateRef.current = prunedLayers;
-                  setLayersState(prunedLayers);
-                }
-                const next = snapshotDrawScene(elements, appState, files, prunedLayers);
-                // Excalidraw 先给 API，initialData 恢复后才发第一次 onChange。
-                if (!canvasReadyRef.current) {
-                  canvasReadyRef.current = true;
-                  appliedSceneRef.current = next;
-                  setCanvasElements(elements);
-                  if (applyPendingRemoteScene(excalidrawApiRef.current)) return;
-                }
-                if (pendingRemoteSceneRef.current) return;
-                const changes = drawSceneChanges(appliedSceneRef.current, next);
-                appliedSceneRef.current = next;
-                if (changes.content) {
-                  sceneDirtyRef.current = true;
-                  setCanvasElements(elements);
-                }
-                if (changes.content || changes.view) {
-                  pendingSceneRef.current = {
-                    elements,
-                    appState,
-                    files,
-                    layers: prunedLayers,
-                    syncRemote: changes.content || Boolean(pendingSceneRef.current?.syncRemote),
-                  };
-                  clearTimeout(sceneSaveTimerRef.current);
-                  sceneSaveTimerRef.current = setTimeout(() => flushSceneRef.current(), 600);
-                }
-                const nextRev = next.sceneRev;
-                // 清空后又画了东西（或已恢复）：撤销清空作废
-                if (clearedSceneRef.current && elements.some((el) => !el.isDeleted)) {
-                  clearedSceneRef.current = null;
-                  clearedLayersRef.current = null;
-                  setCanUndoClear(false);
-                }
-                setSceneRev((prev) => (prev === nextRev ? prev : nextRev));
-                const nextHasImages = hasSceneImageElements(elements);
-                setHasSceneImages((prev) => (prev === nextHasImages ? prev : nextHasImages));
-                const nextSelection = selectedElementIds(appState).join(",");
-                setSelectionKey((prev) => (prev === nextSelection ? prev : nextSelection));
+          <div className="draw-drawer-head">
+            <div className="draw-drawer-tabs" role="tablist" aria-label="画板抽屉页签">
+              <button
+                type="button"
+                role="tab"
+                id="draw-drawer-tab-craft"
+                aria-selected={drawerTab === "craft"}
+                className={`draw-drawer-tab${drawerTab === "craft" ? " is-active" : ""}`}
+                onClick={() => setDrawerTab("craft")}
+              >
+                工艺与图层
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="draw-drawer-tab-send"
+                aria-selected={drawerTab === "send"}
+                className={`draw-drawer-tab${drawerTab === "send" ? " is-active" : ""}`}
+                onClick={() => setDrawerTab("send")}
+              >
+                刀路与发送
+              </button>
+            </div>
+            <button
+              type="button"
+              id="draw-drawer-pin"
+              className={`btn btn-ghost draw-drawer-icon-btn${drawerPinned ? " is-active" : ""}`}
+              aria-pressed={drawerPinned}
+              onClick={() => setDrawerPinned((p) => !p)}
+              title={drawerPinned ? "取消固定并排，切回悬浮覆盖" : "固定并排显示，不遮挡画布右侧"}
+              aria-label={drawerPinned ? "取消固定抽屉" : "固定抽屉并排"}
+            >
+              {drawerPinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              id="draw-drawer-close"
+              className="btn btn-ghost draw-drawer-icon-btn"
+              onClick={() => closeDrawer({ restoreFocus: true })}
+              title="收起抽屉"
+              aria-label="收起抽屉"
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="draw-drawer-pane-host" hidden={drawerTab !== "craft"}>
+            <DrawMaterialCard
+              form={form}
+              updateForm={updateForm}
+              drawMode={drawMode}
+              engraveRoute={engraveRoute}
+              setEngraveRoute={setEngraveRoute}
+              engraveRouteSaving={engraveRouteSaving}
+              engraveRouteReadOnly={engraveRouteReadOnly}
+              applyImageQualityPreset={(key) => {
+                const next = applyImagePreset(key);
+                if (!next) return;
+                dirtyFormKeysRef.current.add("image_mode");
+                dirtyFormKeysRef.current.add("line_interval_scale");
+                setForm((current) => ({ ...current, image_mode: next.imageMode, line_interval_scale: next.intervalScale }));
+              }}
+              materialLibrary={materialLibrary}
+              materialMode={materialMode}
+              materialSelectValue={materialSelectValue}
+              handleMaterialSelectChange={handleMaterialSelectChange}
+              handleThicknessSelectChange={handleThicknessSelectChange}
+              handleReturnToLibrary={handleReturnToLibrary}
+              materialRefreshBusy={materialRefreshBusy}
+              refreshMaterialLibrary={refreshMaterialLibrary}
+              selectedOnly={selectedOnly}
+              setSelectedOnly={setSelectedOnly}
+              selectionKey={selectionKey}
+              hasSceneImages={hasSceneImages}
+              fillSettings={fillSettings}
+              updateFillSettings={updateFillSettings}
+              materialApplied={materialApplied}
+              materialLayer={materialLayer}
+              saveFillToMaterial={saveFillToMaterial}
+              hasRec={hasRec}
+              recPowerPct={recPowerPct}
+              recFeedMpm={recFeedMpm}
+              recPasses={recPasses}
+              recParamSource={recParamSource}
+              customParams={customParams}
+              setCustomParams={setCustomParams}
+              customPower={customPower}
+              setCustomPower={setCustomPower}
+              customFeed={customFeed}
+              setCustomFeed={setCustomFeed}
+              customPasses={customPasses}
+              setCustomPasses={setCustomPasses}
+              maxWidthMm={maxWidthMm}
+              maxHeightMm={maxHeightMm}
+              workspaceLimits={effectiveWorkspaceLimits}
+              onResetManualLimits={canEditProfiles ? handleResetManualLimits : null}
+              layersPanelOpen={layersPanelOpen}
+              onToggleLayersPanel={setLayersPanelOpen}
+              layersState={layersState}
+              layersMembership={layersMembership}
+              layerAssignButtons={layerAssignButtons}
+              layerRecs={layerRecs}
+              airCapability={airCapability}
+              onAssignLayer={handleAssignLayer}
+              onUnassignSelected={handleUnassignSelected}
+              onClearLayer={(kind) => {
+                const nextLayers = clearDrawLayerElements(layersStateRef.current, kind);
+                persistLayersWithScene(nextLayers);
+                const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
+                setStatus(`已清空「${labelMap[kind] || kind}」图层`);
+              }}
+              onUpdateLayerParam={(kind, patch) => {
+                const prev = layersStateRef.current;
+                const nextLayers = {
+                  ...prev,
+                  [kind]: {
+                    ...prev[kind],
+                    ...patch,
+                  },
+                };
+                persistLayersWithScene(nextLayers);
+              }}
+              onResetLayerParams={(kind) => {
+                const nextLayers = resetDrawLayerParams(layersStateRef.current, kind);
+                persistLayersWithScene(nextLayers);
+                const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
+                setStatus(`已恢复「${labelMap[kind] || kind}」图层推荐参数`);
               }}
             />
           </div>
-          <AiGenerateModal
-            open={aiGenerateOpen}
-            onClose={() => setAiGenerateOpen(false)}
-            workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
-            rasterPxPerMm={effectiveDrawAiRasterPxPerMm({
-              pixelSizeMm: (layersPanelOpen || hasAssignedLayers || aiGenerateOpen)
-                ? (layerRecs?.image?.pixelSizeMm ?? recPixelSizeMm)
-                : recPixelSizeMm,
-              lineIntervalScale: form.line_interval_scale,
-            })}
-            onPlace={placeAiResult}
-          />
-          <DrawSelectionAiBar
-            selection={selectionAi.selection}
-            working={selectionAi.working}
-            canUndo={selectionAi.canUndo}
-            undoLabel={selectionAi.undoLabel}
-            onAction={(action) => void selectionAi.runAction(action)}
-            onInstruction={(text) => void selectionAi.runInstruction(text)}
-            onUndo={selectionAi.undoLast}
-          />
-          <div className="draw-board-action-bar" id="draw-board-action-bar" role="toolbar" aria-label="画布底部快捷操作">
-            <button
-              type="button"
-              id="draw-dock-material"
-              className="btn btn-ghost draw-dock-chip"
-              onClick={() => scrollToCard("draw-material")}
-              title="点击滚动定位到下方「材料与尺寸」卡"
-            >
-              <Layers size={14} aria-hidden="true" />
-              <span>{dockMaterialText}</span>
-            </button>
-            <button
-              type="button"
-              id="draw-dock-connection"
-              className="btn btn-ghost draw-dock-chip"
-              onClick={onOpenConnection}
-              title="点击打开统一设备连接面板"
-            >
-              <span className={`conn-summary-dot is-${dockConn.statusTone}`} aria-hidden="true" />
-              <span>{dockConn.modeLabel} · {dockConn.targetText} · {dockConn.statusText}</span>
-            </button>
-            <span
-              className="draw-dock-origin"
-              id="draw-dock-origin"
-              title={drawOriginNote(result?.result)}
-            >
-              <OriginBadge origin={result?.result?.registration ? "point2" : "lower_left"} />
-              <span>{result?.result?.registration ? "第 2 标记起点" : "左下角起点"}</span>
-            </span>
-            {canActOnWorkflow ? (
-              <button
-                type="button"
-                id="draw-dock-preview-summary"
-                className={`btn btn-ghost draw-dock-chip draw-dock-summary${previewStale ? " is-stale" : ""}`}
-                onClick={() => scrollToCard("draw-send")}
-                title={`${drawOriginNote(result?.result)}；点击向下滚动查看刀路预览图与走边框`}
-              >
-                <span>{dockSummaryText}</span>
-              </button>
-            ) : null}
-            <div className="draw-dock-spacer" />
-            <button
-              type="button"
-              id="draw-dock-preview-btn"
-              className="primary-button draw-dock-btn"
-              onClick={generatePreview}
-              disabled={busy || !excalidrawAPI}
-            >
-              <UploadCloud size={16} aria-hidden="true" />
-              <span>{busy ? "正在解算..." : workflowId ? "重新生成预览" : "生成预览"}</span>
-            </button>
-            {canActOnWorkflow && !previewStale && Boolean(jobSummary?.actual_width_mm) ? (
-              <button
-                type="button"
-                id="draw-dock-framing-btn"
-                className="btn btn-ghost draw-dock-btn"
-                onClick={() => {
-                  if (!hostReady && onOpenConnection) {
-                    onOpenConnection();
-                  } else {
-                    void runFraming();
-                  }
-                }}
-                disabled={busy || externalBusy || (!hostReady && !onOpenConnection)}
-                title={
-                  externalBusy
-                    ? externalReason
-                    : hostReady
-                      ? "激光头沿作品外框绕一圈核对位置（不出光）"
-                      : `${drawTargetMissingText(form)}（点击配置连接）`
-                }
-              >
-                <Eye size={15} aria-hidden="true" />
-                <span>先走边框</span>
-              </button>
-            ) : null}
-            <button
-              type="button"
-              id="draw-dock-send-btn"
-              className={dockNeedsConn ? "btn btn-ghost draw-dock-btn" : "btn btn-hud-fire draw-dock-btn"}
-              onClick={() => {
-                if (dockNeedsConn) {
-                  if (onOpenConnection) onOpenConnection();
-                  else openSendConfirmation();
-                } else {
-                  openSendConfirmation();
-                }
-              }}
-              disabled={busy || externalBusy || (!canConfirmSend && !dockNeedsConn)}
-              title={
-                externalBusy
-                  ? externalReason
-                  : !canActOnWorkflow
-                    ? "请先点击「生成预览」"
-                    : previewStale
-                      ? "画布或参数已修改，请先重新生成预览"
-                      : dockNeedsConn
-                        ? `${drawTargetMissingText(form)}（点击打开设备连接面板）`
-                        : !summaryAllowsSend
-                          ? "当前不可发送：请检查材料厚度参数与确认权限"
-                          : undefined
-              }
-            >
-              <Send size={16} aria-hidden="true" />
-              <span>
-                {externalBusy
-                  ? "激光机运行中"
-                  : previewStale
-                    ? "参数已改 · 请先重算"
-                    : dockNeedsConn
-                      ? "请先配置连接"
-                      : "确认发送"}
-              </span>
-            </button>
+
+          <div className="draw-drawer-pane-host" hidden={drawerTab !== "send"}>
+            <DrawSendCard
+              form={form}
+              busy={busy}
+              framingBusy={framingBusy}
+              excalidrawAPI={excalidrawAPI}
+              workflowId={workflowId}
+              result={result}
+              web={web}
+              jobSummary={jobSummary}
+              previewStale={previewStale}
+              hostReady={hostReady}
+              canActOnWorkflow={canActOnWorkflow}
+              canConfirmSend={canConfirmSend}
+              summaryAllowsSend={summaryAllowsSend}
+              framingShape={framingShape}
+              setFramingShape={handleFramingShapeChange}
+              framingShapeReadOnly={!canEditProfiles}
+              motionPayload={motionPayload}
+              workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
+              setStatus={setStatus}
+              generatePreview={generatePreview}
+              openSendConfirmation={openSendConfirmation}
+              resumeWorkflow={resumeWorkflow}
+              runFraming={runFraming}
+              cancelWorkflow={cancelWorkflow}
+              adoptRegistered={adoptRegistered}
+              adoptFeedbackWorkflow={adoptFeedbackWorkflow}
+              downloadFromUrl={downloadFromUrl}
+              jobStatusUnknown={jobStatusUnknown}
+              activeJobs={activeJobs}
+              framingNote={canActOnWorkflow && !previewStale ? framingNote : ""}
+              connectionStatus={connectionStatus}
+              dryRunEnabled={dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined}
+            />
           </div>
-        </WbCard>
-
-        <DrawMaterialCard
-          form={form}
-          updateForm={updateForm}
-          drawMode={drawMode}
-          engraveRoute={engraveRoute}
-          setEngraveRoute={setEngraveRoute}
-          engraveRouteSaving={engraveRouteSaving}
-          engraveRouteReadOnly={engraveRouteReadOnly}
-          applyImageQualityPreset={(key) => {
-            const next = applyImagePreset(key);
-            if (!next) return;
-            dirtyFormKeysRef.current.add("image_mode");
-            dirtyFormKeysRef.current.add("line_interval_scale");
-            setForm((current) => ({ ...current, image_mode: next.imageMode, line_interval_scale: next.intervalScale }));
-          }}
-          materialLibrary={materialLibrary}
-          materialMode={materialMode}
-          materialSelectValue={materialSelectValue}
-          handleMaterialSelectChange={handleMaterialSelectChange}
-          handleThicknessSelectChange={handleThicknessSelectChange}
-          handleReturnToLibrary={handleReturnToLibrary}
-          materialRefreshBusy={materialRefreshBusy}
-          refreshMaterialLibrary={refreshMaterialLibrary}
-          selectedOnly={selectedOnly}
-          setSelectedOnly={setSelectedOnly}
-          selectionKey={selectionKey}
-          hasSceneImages={hasSceneImages}
-          fillSettings={fillSettings}
-          updateFillSettings={updateFillSettings}
-          materialApplied={materialApplied}
-          materialLayer={materialLayer}
-          saveFillToMaterial={saveFillToMaterial}
-          hasRec={hasRec}
-          recPowerPct={recPowerPct}
-          recFeedMpm={recFeedMpm}
-          recPasses={recPasses}
-          recParamSource={recParamSource}
-          customParams={customParams}
-          setCustomParams={setCustomParams}
-          customPower={customPower}
-          setCustomPower={setCustomPower}
-          customFeed={customFeed}
-          setCustomFeed={setCustomFeed}
-          customPasses={customPasses}
-          setCustomPasses={setCustomPasses}
-          maxWidthMm={maxWidthMm}
-          maxHeightMm={maxHeightMm}
-          workspaceLimits={effectiveWorkspaceLimits}
-          onResetManualLimits={canEditProfiles ? handleResetManualLimits : null}
-          layersPanelOpen={layersPanelOpen}
-          onToggleLayersPanel={setLayersPanelOpen}
-          layersState={layersState}
-          layersMembership={layersMembership}
-          layerAssignButtons={layerAssignButtons}
-          layerRecs={layerRecs}
-          airCapability={airCapability}
-          onAssignLayer={(targetKind) => {
-            const liveEls = excalidrawAPI?.getSceneElements?.() || canvasElements;
-            const liveSelected = selectedElementIds(excalidrawAPI?.getAppState?.());
-            const outcome = assignElementsToDrawLayer(
-              layersStateRef.current,
-              liveEls,
-              liveSelected,
-              targetKind,
-              { surfaceOnlyMaterial: isSurfaceOnlyLibMat },
-            );
-            if (outcome.error) {
-              setStatus(outcome.error);
-              return;
-            }
-            setCanvasElements(liveEls);
-            persistLayersWithScene(outcome.state);
-            setLayersPanelOpen(true);
-            const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
-            setStatus(`已将 ${outcome.assignedCount} 个元素放入「${labelMap[targetKind] || targetKind}」图层`);
-          }}
-          onUnassignSelected={() => {
-            const liveEls = excalidrawAPI?.getSceneElements?.() || canvasElements;
-            const liveSelected = selectedElementIds(excalidrawAPI?.getAppState?.());
-            const nextLayers = removeElementsFromDrawLayers(layersStateRef.current, liveSelected, liveEls);
-            persistLayersWithScene(nextLayers);
-            setStatus("已将选中元素移出图层");
-          }}
-          onClearLayer={(kind) => {
-            const nextLayers = clearDrawLayerElements(layersStateRef.current, kind);
-            persistLayersWithScene(nextLayers);
-            const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
-            setStatus(`已清空「${labelMap[kind] || kind}」图层`);
-          }}
-          onUpdateLayerParam={(kind, patch) => {
-            const prev = layersStateRef.current;
-            const nextLayers = {
-              ...prev,
-              [kind]: {
-                ...prev[kind],
-                ...patch,
-              },
-            };
-            persistLayersWithScene(nextLayers);
-          }}
-          onResetLayerParams={(kind) => {
-            const nextLayers = resetDrawLayerParams(layersStateRef.current, kind);
-            persistLayersWithScene(nextLayers);
-            const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
-            setStatus(`已恢复「${labelMap[kind] || kind}」图层推荐参数`);
-          }}
-        />
-
-        <DrawSendCard
-          form={form}
-          busy={busy}
-          framingBusy={framingBusy}
-          excalidrawAPI={excalidrawAPI}
-          workflowId={workflowId}
-          result={result}
-          web={web}
-          jobSummary={jobSummary}
-          previewStale={previewStale}
-          hostReady={hostReady}
-          canActOnWorkflow={canActOnWorkflow}
-          canConfirmSend={canConfirmSend}
-          summaryAllowsSend={summaryAllowsSend}
-          framingShape={framingShape}
-          setFramingShape={handleFramingShapeChange}
-          framingShapeReadOnly={!canEditProfiles}
-          motionPayload={motionPayload}
-          workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
-          setStatus={setStatus}
-          generatePreview={generatePreview}
-          openSendConfirmation={openSendConfirmation}
-          resumeWorkflow={resumeWorkflow}
-          runFraming={runFraming}
-          cancelWorkflow={cancelWorkflow}
-          adoptRegistered={adoptRegistered}
-          adoptFeedbackWorkflow={adoptFeedbackWorkflow}
-          downloadFromUrl={downloadFromUrl}
-          jobStatusUnknown={jobStatusUnknown}
-          activeJobs={activeJobs}
-          framingNote={canActOnWorkflow && !previewStale ? framingNote : ""}
-          connectionStatus={connectionStatus}
-          dryRunEnabled={dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined}
-        />
-        </WorkbenchCanvas>
+        </aside>
       </section>
+
+      <AiGenerateModal
+        open={aiGenerateOpen}
+        onClose={() => setAiGenerateOpen(false)}
+        workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
+        rasterPxPerMm={effectiveDrawAiRasterPxPerMm({
+          pixelSizeMm: (layersPanelOpen || hasAssignedLayers || aiGenerateOpen)
+            ? (layerRecs?.image?.pixelSizeMm ?? recPixelSizeMm)
+            : recPixelSizeMm,
+          lineIntervalScale: form.line_interval_scale,
+        })}
+        onPlace={placeAiResult}
+      />
 
       {confirmOpen && (
         <SendConfirmDialog

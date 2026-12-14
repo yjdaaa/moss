@@ -573,53 +573,232 @@ button.conn-pill:hover {
   margin-bottom: 10px;
 }
 
-/* 3. 创作画板：画布卡首屏上下分栏，底部快捷操作条不叠压画布内缩放/撤销按钮 */
+/* 3. 创作画板（2026-12-14 v4 极简沉浸版）：全屏画布 + 左上精简入口 + 右上抽屉开关 + 底部唯一变形药丸 + 右侧滑出双抽屉 */
 .ob-draw-page .ob-board-stage {
   flex: 1 1 0;
-  min-height: 160px;
+  min-height: 240px;
   min-width: 0;
   contain: layout paint inline-size;
 }
-/* 选中图形快捷修改浮条（DA-05b）：紧贴底部操作栏上方，未选中时不渲染 */
-.draw-ai-bar {
-  flex: 0 0 auto;
-  display: flex;
-  flex-wrap: wrap;
+/* 左上紧邻 Excalidraw ☰ 菜单的轻量浮条（z-index: 3 位于交互画布 z=2 之上、Excalidraw 菜单/属性栏 z=4 之下，绝不压死原生浮层） */
+.draw-floating-top-left {
+  position: absolute;
+  top: 16px;
+  left: 60px;
+  z-index: 3;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  pointer-events: none;
+}
+.draw-floating-top-left > * {
+  pointer-events: auto;
+}
+.draw-ai-entry-btn {
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1;
+  gap: 6px;
+  color: #e9e4ff;
+  border-color: rgba(139, 123, 255, 0.5);
+  background: linear-gradient(135deg, rgba(167, 139, 250, 0.24), rgba(91, 140, 255, 0.2));
+  box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.65);
+}
+.draw-ai-entry-btn:hover:not(:disabled) {
+  color: #fff;
+  border-color: rgba(167, 139, 250, 0.8);
+  background: linear-gradient(135deg, rgba(167, 139, 250, 0.36), rgba(91, 140, 255, 0.3));
+}
+.draw-floating-chip {
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1;
+  gap: 5px;
+  background: rgba(18, 18, 25, 0.94) !important;
+  box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.65);
+}
+/* Excalidraw 原生右上槽：工艺与图层 / 刀路与发送抽屉开关 */
+.draw-top-right-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(18, 18, 25, 0.94);
+  border: 1px solid var(--ob-line-2);
+  box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.65);
+}
+.draw-top-tab {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ob-ink-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+.draw-top-tab:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+.draw-top-tab.is-open {
+  background: var(--ob-accent-bg);
+  border-color: rgba(139, 123, 255, 0.48);
+  color: #fff;
+}
+.draw-top-tab-count {
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ob-accent-2);
+}
+.draw-top-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.draw-top-tab-dot.is-ok { background: var(--ob-green, #34d399); }
+.draw-top-tab-dot.is-warn { background: var(--ob-amber, #fbbf24); }
+.draw-top-tab-dot.is-running {
+  background: var(--ob-green, #34d399);
+  animation: drawDotPulse 1.4s ease-in-out infinite;
+}
+@keyframes drawDotPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+/* 顶部非阻塞状态胶囊（位于 Excalidraw 顶部工具栏与操作提示下方，z-index: 3 不压菜单，pointer-events: none 不挡画布） */
+.draw-status-stack {
+  position: absolute;
+  top: 90px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: min(580px, calc(100% - 140px));
+  pointer-events: none;
+  transition: left 0.22s var(--ob-ease), max-width 0.22s var(--ob-ease);
+}
+.ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-status-stack {
+  left: calc(50% - 196px);
+  max-width: min(520px, calc(100% - 440px));
+}
+@media (min-width: 1121px) {
+  .ob-draw-stage-shell.is-drawer-pinned .draw-status-stack {
+    left: 50%;
+    max-width: min(580px, calc(100% - 140px));
+  }
+}
+.draw-status-pill {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: rgba(14, 14, 21, 0.88);
+  border: 1px solid var(--ob-line);
+  color: var(--ob-ink-2);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draw-status-pill.is-warn {
+  color: var(--ob-amber, #fbbf24);
+  background: rgba(28, 22, 10, 0.92);
+  border-color: var(--ob-amber-bd, rgba(245, 158, 11, 0.42));
+  border-radius: 10px;
+  white-space: normal;
+  text-align: center;
+}
+/* 选中图形快捷修改（原地融入底部悬浮药丸，零双层边框与零画布跳动） */
+.draw-ai-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 5px 6px;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 6px 12px;
-  border-radius: 12px;
-  background: rgba(14, 14, 22, 0.92);
-  border: 1px solid rgba(255, 196, 0, 0.35);
+  padding: 0;
+  background: transparent;
+  border: 0;
 }
 .draw-ai-bar-hint {
   font-size: 12px;
-  color: var(--text-secondary, #b8b8c8);
+  color: var(--ob-ink-2, #b8b8c8);
+  white-space: nowrap;
+  padding: 0 4px;
+}
+.draw-ai-bar .draw-ai-bar-layer-select {
+  width: auto;
+  min-width: 92px;
+  max-width: 126px;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 3px 24px 3px 9px;
+  font-size: 12px;
+  line-height: 22px;
+  border-radius: 8px;
+  border-color: rgba(139, 123, 255, 0.42) !important;
+  background-position: right 7px center, 0 0 !important;
+  flex: none;
 }
 .draw-ai-bar-form {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  flex: 1 1 260px;
-  gap: 6px;
-  min-width: 0;
+  flex: 1 1 180px;
+  gap: 5px;
+  min-width: 140px;
 }
 .draw-ai-bar-form .draw-ai-bar-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 32px;
+  flex: 1 1 140px;
+  min-width: 110px;
+  max-width: 210px;
+  height: 30px;
   box-sizing: border-box;
   padding: 4px 10px;
   font-size: 12px;
   line-height: 20px;
+  border-radius: 8px;
 }
 .draw-ai-bar .draw-dock-chip {
-  height: 32px;
+  height: 30px;
   box-sizing: border-box;
-  padding: 0 10px !important;
+  padding: 0 9px !important;
   line-height: 1;
+  border-radius: 8px;
+}
+.draw-dock-close-sel {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 !important;
+  border-radius: 8px;
+  flex: none;
 }
 /* 「AI 生图」弹窗（DA-09） */
 .send-confirm-dialog.draw-ai-modal {
@@ -737,30 +916,85 @@ button.conn-pill:hover {
   padding-left: 18px;
   font-size: 13px;
 }
-.draw-board-action-bar {
-  flex: 0 0 auto;
+/* 底部唯一悬浮药丸安全区容器：z-index: 3 位于画布交互层之上、Excalidraw 菜单/属性栏/取色器之下；左让缩放/撤销（256px），右让帮助钮（64px） */
+.draw-bottom-dock-wrap {
+  position: absolute;
+  left: 256px;
+  right: 64px;
+  bottom: 14px;
+  z-index: 3;
   display: flex;
+  justify-content: center;
+  pointer-events: none;
+  transition: left 0.22s var(--ob-ease), right 0.22s var(--ob-ease), bottom 0.22s var(--ob-ease);
+}
+/* 右侧抽屉展开时，底栏向中间上方避让：左让 Excalidraw 属性栏（224px）、右让悬浮抽屉（414px）、底让缩放/撤销（62px） */
+.ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-bottom-dock-wrap {
+  left: 224px;
+  right: 414px;
+  bottom: 62px;
+}
+@media (min-width: 1121px) {
+  .ob-draw-stage-shell.is-drawer-pinned .draw-bottom-dock-wrap {
+    left: 224px;
+    right: 16px;
+    bottom: 62px;
+  }
+}
+.draw-board-action-bar {
+  pointer-events: auto;
+  display: inline-flex;
   flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
-  gap: 8px;
+  gap: 5px 6px;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 8px 12px;
-  border-radius: 12px;
-  background: rgba(14, 14, 22, 0.92);
-  border: 1px solid rgba(139, 123, 255, 0.3);
+  padding: 5px 8px;
+  border-radius: 20px;
+  background: rgba(15, 15, 22, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 16px 38px -8px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.draw-board-action-bar.is-selection {
+  border-radius: 14px;
+  border-color: rgba(139, 123, 255, 0.54);
+}
+.draw-dock-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--ob-line-2);
+  flex: none;
 }
 .draw-dock-chip {
+  flex: 0 1 auto;
+  height: 30px;
+  box-sizing: border-box;
   min-width: 0;
-  padding: 6px 10px !important;
+  padding: 0 9px !important;
   font-size: 12px !important;
-  gap: 6px !important;
-  max-width: 100%;
+  line-height: 1;
+  border-radius: 999px;
+  gap: 5px !important;
+  max-width: 185px;
+}
+#draw-dock-material {
+  max-width: 156px;
 }
 .draw-dock-chip > span {
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draw-dock-origin {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 3px;
+  font-size: 11.5px;
+  color: var(--ob-ink-2);
   white-space: nowrap;
 }
 .draw-dock-summary {
@@ -773,12 +1007,222 @@ button.conn-pill:hover {
   color: var(--ob-amber, #fbbf24) !important;
   background: var(--ob-amber-bg, rgba(245, 158, 11, 0.12)) !important;
 }
-.draw-dock-spacer { flex: 1 1 auto; }
 .draw-dock-btn {
-  padding: 7px 14px !important;
-  font-size: 13px !important;
+  flex: none;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 13px !important;
+  font-size: 12.5px !important;
+  line-height: 1;
+  border-radius: 999px !important;
   gap: 6px !important;
   white-space: nowrap;
+}
+.draw-dock-btn--compact {
+  padding: 0 11px !important;
+  font-size: 12px !important;
+}
+
+/* 右侧按需滑出双抽屉（默认收起零占位；支持图钉固定并排；不加 backdrop-filter 严守渲染预算） */
+.draw-drawer {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 20;
+  width: 392px;
+  max-width: calc(100% - 20px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  border: 1px solid var(--ob-line-2);
+  background: rgba(15, 15, 22, 0.97);
+  box-shadow: -16px 0 44px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+  transform: translateX(calc(100% + 24px));
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 0.22s var(--ob-ease), opacity 0.18s ease, visibility 0.22s;
+}
+.draw-drawer.is-open {
+  transform: translateX(0);
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+@media (min-width: 1121px) {
+  .ob-draw-stage-shell.is-drawer-pinned .draw-drawer.is-open {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    height: 100%;
+    border-radius: 0;
+    border-top: 0;
+    border-right: 0;
+    border-bottom: 0;
+    box-shadow: none;
+    flex: none;
+  }
+}
+.draw-drawer-head {
+  flex: none;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--ob-line);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.draw-drawer-tabs {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--ob-line);
+}
+.draw-drawer-tab {
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ob-ink-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.draw-drawer-tab:hover {
+  color: #fff;
+}
+.draw-drawer-tab.is-active {
+  background: var(--ob-accent-bg);
+  color: #fff;
+}
+.draw-drawer-icon-btn {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 !important;
+  border-radius: 8px;
+  flex: none;
+}
+.draw-drawer-icon-btn.is-active {
+  border-color: rgba(139, 123, 255, 0.65) !important;
+  color: var(--ob-accent-2) !important;
+}
+.draw-drawer-pane-host {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.draw-drawer-pane-host[hidden] {
+  display: none;
+}
+/* 工艺与图层抽屉顶部紧凑材料+厚度+刷新行（高特异性压过下方通用 select 规则，防 88px 厚度框截断） */
+.draw-material-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  gap: 8px;
+  align-items: end;
+}
+.draw-material-top-grid.has-thickness {
+  grid-template-columns: minmax(0, 1fr) 88px 36px;
+}
+.draw-material-top-grid .material-library-label,
+.draw-material-top-grid .draw-thickness-field {
+  margin-bottom: 0;
+  min-width: 0;
+}
+.ob-draw-page .control-panel > .wb-card-body .draw-material-top-grid select.select-input {
+  width: 100%;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 6px 26px 6px 9px;
+  line-height: 22px;
+  background-position: right 8px center, 0 0 !important;
+}
+.draw-material-refresh-btn.icon-button {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  flex: none;
+}
+/* 刀路与发送抽屉：置顶预览 + 右上角 G-code + 底部吸底主操作 */
+.draw-preview-stage {
+  position: relative;
+}
+.draw-preview-gcode-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 9px !important;
+  font-size: 11.5px !important;
+  line-height: 1;
+  border-radius: 7px;
+  gap: 5px !important;
+  background: rgba(12, 12, 18, 0.88) !important;
+}
+.draw-feedback-fold-body {
+  margin-top: 8px;
+}
+.draw-feedback-fold .feedback-panel {
+  padding: 0;
+  border-top: 0;
+}
+.draw-send-footer {
+  flex: none;
+  padding: 10px 14px;
+  border-top: 1px solid var(--ob-line);
+  background: rgba(12, 12, 18, 0.96);
+}
+/* 容器进入 Excalidraw 窄屏布局（< 730px，.excalidraw--mobile）时，左上浮条下移至顶部图形工具栏下方，防重叠 */
+.ob-board-stage:has(.excalidraw--mobile) .draw-floating-top-left {
+  top: 66px;
+  left: 12px;
+}
+.ob-board-stage:has(.excalidraw--mobile) .draw-status-stack {
+  top: 108px;
+  max-width: calc(100% - 24px);
+}
+.ob-board-stage:has(.excalidraw--mobile) .draw-bottom-dock-wrap {
+  left: 10px;
+  right: 10px;
+  bottom: 62px;
+}
+@media (max-width: 1120px) {
+  /* 中窄屏不把底栏压进 Excalidraw 左下 248px 缩放/撤销区，直接上移避让；并禁用并排图钉防压扁画布 */
+  .draw-bottom-dock-wrap,
+  .ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-bottom-dock-wrap {
+    left: 12px;
+    right: 12px;
+    bottom: 62px;
+  }
+  .draw-dock-origin > span {
+    display: none;
+  }
+  #draw-drawer-pin {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .draw-drawer {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    border-radius: 0;
+  }
 }
 
 /* 4. 右上角紧凑“布局”下拉菜单（省去工作台与画板原本占满整行的布局提示条） */
@@ -976,18 +1420,6 @@ button.conn-pill:hover {
   display: flex;
   align-items: center;
   gap: 7px;
-}
-.draw-dock-origin {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--ob-line);
-  background: rgba(255, 255, 255, 0.03);
-  font-size: 12px;
-  color: var(--ob-ink-2);
-  white-space: nowrap;
 }
 
 /* ============================================================
@@ -1695,9 +2127,24 @@ button.conn-pill:hover {
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--ob-line, var(--line));
 }
+.draw-layer-row[data-layer-kind="image"] {
+  border-left: 3px solid #94a3b8;
+}
+.draw-layer-row[data-layer-kind="engrave"] {
+  border-left: 3px solid #38bdf8;
+}
+.draw-layer-row[data-layer-kind="cut"] {
+  border-left: 3px solid #ff3b5c;
+}
 .draw-layer-row.is-active {
   border-color: var(--ob-line-2, rgba(255, 255, 255, 0.24));
   background: rgba(255, 255, 255, 0.04);
+}
+.draw-layer-row.is-empty {
+  border-style: dashed;
+  border-left-style: solid;
+  padding: 6px 9px;
+  opacity: 0.82;
 }
 .draw-layer-row-head {
   display: flex;

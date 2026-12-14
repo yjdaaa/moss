@@ -163,39 +163,99 @@ try {
   await drag("link", 0, 320);
   assert.equal(await gridOf("link"), initialLinkRow, "锁定时拖动不应改变布局");
 
-  // 7. 创作画板（/draw）同样支持缩放面板、折叠收起与独立布局记忆
+  // 7. 创作画板（/draw）2026-12-14 v4 全屏纯画布 + 右侧滑出可固定双抽屉 + 原生图形拖拽平移
   await page.goto(new URL("draw", local).href, { waitUntil: "domcontentloaded" });
-  await page.locator(".ob-draw-page .ob-canvas").waitFor({ timeout: 20_000 });
-  for (const id of ["board", "draw-material", "draw-send"]) {
-    assert.equal(await card(id).count(), 1, `创作画板 ${id} 应在画布里`);
-  }
-  // 画布占满整行，设置卡在画布下方两张并排
-  assert.equal(await colOf("board"), "1 / span 48", "创作画布默认占满整行");
-  assert.deepEqual(
-    await Promise.all(["draw-material", "draw-send"].map(colOf)),
-    ["1 / span 24", "25 / span 24"],
-    "两张对称设置卡在画布下方并排",
-  );
-  const wideBoard = await card("board").boundingBox();
-  assert.ok((await card("draw-send").boundingBox()).y >= wideBoard.y + wideBoard.height, "预览与发送在画布下方");
-  const boardFoldBtn = page.locator('[data-wb-card="board"] .ob-card-h button');
-  await boardFoldBtn.click();
-  assert.match(await gridOf("board"), /span 8$/, "创作画布折叠后高度应收到标题条");
-  assert.equal(await card("board").getAttribute("data-wb-collapsed"), "true", "创作画布折叠后标记 data-wb-collapsed=true");
-  await boardFoldBtn.click();
-  assert.match(await gridOf("board"), /span 62$/, "创作画布展开应恢复原来的高度");
+  await page.locator(".ob-draw-page .ob-board-stage").waitFor({ timeout: 20_000 });
+  const fullStageBox = await page.locator(".ob-draw-page .ob-board-stage").boundingBox();
+  assert.ok(fullStageBox && fullStageBox.height >= 640, `全屏画板应铺满剩余视口高度（实际 ${fullStageBox?.height}）`);
+  assert.equal(await page.locator("#draw-drawer.is-open").count(), 0, "默认打开画板右侧抽屉应收起，画布零挤占");
 
-  const beforeBoardRows = await gridOf("board");
-  const boardSouthHandle = page.locator('[data-wb-card="board"] [data-wb-resize="s"]');
-  await boardSouthHandle.scrollIntoViewIfNeeded();
-  const southBox = await boardSouthHandle.boundingBox();
-  await page.mouse.move(southBox.x + southBox.width / 2, southBox.y + southBox.height / 2);
+  // 打开抽屉、切页、固定并排（画布自动让宽）、取消固定并收起恢复全宽
+  await page.locator("#draw-tab-craft-btn").click();
+  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
+  assert.equal(await page.locator("#draw-drawer-tab-craft").getAttribute("aria-selected"), "true");
+  await page.locator("#draw-drawer-tab-send").click();
+  assert.equal(await page.locator("#draw-drawer-tab-send").getAttribute("aria-selected"), "true");
+  await page.locator("#draw-drawer-pin").click();
+  await page.waitForTimeout(260);
+  const pinnedStageBox = await page.locator(".ob-draw-page .ob-board-stage").boundingBox();
+  assert.ok(pinnedStageBox.width < fullStageBox.width - 200, "固定并排后画布应自动让出右侧抽屉宽度");
+  await page.locator("#draw-drawer-pin").click();
+  await page.locator("#draw-drawer-close").click();
+  await page.waitForTimeout(260);
+  const restoredStageBox = await page.locator(".ob-draw-page .ob-board-stage").boundingBox();
+  assert.ok(Math.abs(restoredStageBox.width - fullStageBox.width) <= 4, "收起抽屉后画布应恢复全宽");
+
+  // 验证原生 Excalidraw 图形拖拽平移不受浮层遮挡或拦截
+  await page.locator("#draw-import-scene-input").setInputFiles({
+    name: "drag-move-check.excalidraw.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({
+      type: "excalidraw",
+      version: 2,
+      elements: [{
+        id: "drag-rect-1",
+        type: "rectangle",
+        x: 240,
+        y: 180,
+        width: 120,
+        height: 80,
+        angle: 0,
+        strokeColor: "#e2e8f0",
+        backgroundColor: "#38bdf8",
+        fillStyle: "solid",
+        strokeWidth: 2,
+        strokeStyle: "solid",
+        roughness: 0,
+        opacity: 100,
+        groupIds: [],
+        frameId: null,
+        roundness: null,
+        seed: 7,
+        version: 1,
+        versionNonce: 7,
+        isDeleted: false,
+        boundElements: null,
+        updated: 1,
+        link: null,
+        locked: false,
+      }],
+      appState: { viewBackgroundColor: "#121212", scrollX: 0, scrollY: 0, zoom: { value: 1 } },
+    }), "utf8"),
+  });
+  await page.getByText(/已导入场景：drag-move-check\.excalidraw\.json/).waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(300);
+  const canvasBox = await page.locator(".ob-board-stage .excalidraw canvas.interactive").boundingBox();
+  const cx = canvasBox.x + canvasBox.width / 2;
+  const cy = canvasBox.y + canvasBox.height / 2;
+  await page.mouse.move(cx, cy);
   await page.mouse.down();
-  await page.mouse.move(southBox.x + southBox.width / 2, southBox.y - 240, { steps: 8 });
+  await page.mouse.move(cx + 120, cy + 80, { steps: 10 });
   await page.mouse.up();
-  assert.notEqual(await gridOf("board"), beforeBoardRows, "拖底边框应能缩小创作画布高度");
-  const drawStored = await page.evaluate(() => globalThis.localStorage.getItem("moss_draw_layout_v2"));
-  assert.ok(drawStored && drawStored.includes("version"), "创作画板布局应写进 moss_draw_layout_v2");
+  let movedEl = null;
+  for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
+    movedEl = await page.evaluate(() => {
+      const s = JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}");
+      return (s.elements || []).find((el) => el.id === "drag-rect-1") || null;
+    });
+    if (movedEl && movedEl.x > 260 && movedEl.y > 200) break;
+    await page.waitForTimeout(80);
+  }
+  assert.ok(movedEl && movedEl.x > 260 && movedEl.y > 200, `原生图形拖拽平移必须生效（实际 x=${movedEl?.x}, y=${movedEl?.y}）`);
+
+  // 拖完后图形处于选中态：验证底部药丸就地归层下拉（#draw-ai-bar-layer）与取消选中钮（#draw-ai-bar-clear-sel），以及空图层「+ 参数」展开
+  await page.locator("#draw-ai-bar-layer").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator("#draw-ai-bar-layer").selectOption("cut");
+  await page.locator("#draw-ai-bar-clear-sel").click();
+  await page.locator("#draw-ai-bar").waitFor({ state: "detached", timeout: 5_000 });
+  await page.locator("#draw-tab-craft-btn").click();
+  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
+  assert.equal((await page.locator("#draw-layer-count-cut").innerText()).trim(), "1 个", "就地归层下拉应把图形放入切割层");
+  // 空图层图片雕刻默认折叠，点「+ 参数」可展开输入
+  assert.equal(await page.locator("#draw-layer-power-image").count(), 0, "空图层默认折叠不铺开空输入框");
+  await page.locator("#draw-layer-expand-image").click();
+  await page.locator("#draw-layer-power-image").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator("#draw-drawer-close").click();
 
   // 8. 窄窗口（761–1200px）自动两栏并排，不再整页竖排；手机宽度才单列；拉宽后回到自由布局（2026-11-07 用户决定）
   const sideBySide = async (leftId, rightId, label) => {
@@ -240,29 +300,36 @@ try {
     assert.ok(expandedCards.every((c) => c.south === 1), `两栏模式每张展开的卡都有下边框把手：${JSON.stringify(handleReport)}`);
     await noHorizontalOverflow(`工作台 ${width}px`);
     await page.goto(new URL("draw", local).href, { waitUntil: "domcontentloaded" });
-    await page.locator(".ob-draw-page .ob-canvas.ob-canvas--two").waitFor({ timeout: 20_000 });
-    const board = await card("board").boundingBox();
-    const drawMaterial = await card("draw-material").boundingBox();
-    assert.ok(drawMaterial.y >= board.y + board.height, `画板 ${width}px：设置卡在画布下方`);
-    await sideBySide("draw-material", "draw-send", `画板 ${width}px`);
-    // 用户反馈：窄窗口下画板也要能拖上下边框放大缩小
-    for (const [dir, dy, grow] of [["s", 160, true], ["n", -120, true], ["s", -200, false]]) {
-      const handle = card("board").locator(`[data-wb-resize="${dir}"]`);
-      await handle.scrollIntoViewIfNeeded();
-      const hb = await handle.boundingBox();
-      const before = (await card("board").boundingBox()).height;
-      await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2 + dy, { steps: 8 });
-      await page.mouse.up();
-      await page.waitForTimeout(200);
-      const after = (await card("board").boundingBox()).height;
-      assert.ok(grow ? after > before + 60 : after < before - 60, `画板 ${width}px：拖${dir === "s" ? "下" : "上"}边框 ${dy}px 高度应${grow ? "变大" : "变小"}（${before} → ${after}）`);
-    }
-    assert.ok(await card("board").evaluate((el) => el.style.gridColumn === "1 / -1"), `画板 ${width}px：调完高度仍占满整行`);
+    await page.locator(".ob-draw-page .ob-board-stage").waitFor({ timeout: 20_000 });
+    const narrowStage = await page.locator(".ob-draw-page .ob-board-stage").boundingBox();
+    assert.ok(narrowStage && narrowStage.height >= 640, `画板 ${width}px：画布应铺满视口高度（实际 ${narrowStage?.height}）`);
     await noHorizontalOverflow(`画板 ${width}px`);
   }
   await page.setViewportSize({ width: 700, height: 900 });
+  await page.goto(new URL("draw", local).href, { waitUntil: "domcontentloaded" });
+  await page.locator(".ob-draw-page .ob-board-stage").waitFor({ timeout: 20_000 });
+  await noHorizontalOverflow("画板 700px");
+  assert.equal(await page.locator("#draw-drawer-pin").isVisible(), false, "窄屏 <= 760px 隐藏图钉按钮防画布归零");
+  const mobileAiBox = await page.locator("#draw-ai-generate-btn").boundingBox();
+  const mobileExToolbar = page.locator(".ob-board-stage .excalidraw--mobile .App-toolbar").first();
+  if (await mobileExToolbar.count()) {
+    const tbBox = await mobileExToolbar.boundingBox();
+    if (tbBox && mobileAiBox) {
+      assert.ok(
+        mobileAiBox.y >= tbBox.y + tbBox.height - 2,
+        `窄屏 mobile 模式下 AI 生图按钮须位于 Excalidraw 顶部图形栏下方（ai=${JSON.stringify(mobileAiBox)} toolbar=${JSON.stringify(tbBox)}）`,
+      );
+    }
+  }
+  const mobileTabsBox = await page.locator(".ob-board-stage .draw-top-right-tabs").boundingBox();
+  if (mobileTabsBox && mobileAiBox) {
+    const overlapX = mobileAiBox.x < mobileTabsBox.x + mobileTabsBox.width && mobileAiBox.x + mobileAiBox.width > mobileTabsBox.x;
+    const overlapY = mobileAiBox.y < mobileTabsBox.y + mobileTabsBox.height && mobileAiBox.y + mobileAiBox.height > mobileTabsBox.y;
+    assert.ok(
+      !(overlapX && overlapY),
+      `窄屏 mobile 模式下 AI 生图按钮不得与右侧抽屉切换按钮重叠（ai=${JSON.stringify(mobileAiBox)} tabs=${JSON.stringify(mobileTabsBox)}）`,
+    );
+  }
   await page.goto(new URL("index.html", local).href, { waitUntil: "domcontentloaded" });
   await page.locator(".ob-canvas").waitFor({ timeout: 20_000 });
   assert.equal(await page.locator(".ob-canvas--two").count(), 0, "手机宽度不进两栏");

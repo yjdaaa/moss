@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 重构创作画板为全屏纯画布与右侧按需双抽屉，保留全部原生图形交互与加工功能（2026-12-14）
+
+- **现象**：创作画板此前上下堆叠 7 层栏位与画布下方两张常驻自由拖拽大卡，首屏画布被压扁且选中图形会触发画布高度跳动；顶部自建按钮与 Excalidraw 原生左上菜单功能重叠，工艺图层与刀路发送区表单重复且嵌套滚动。
+- **根因与修复**：按用户确认的 v4 模板（融合技术书 r114）撤掉画板页 48 列自由拖拽网格与常驻底卡，Excalidraw 铺满除顶栏外的全部视口并保留 100% 原生缩放、拖拽平移图形与任意倍率绘图；由 Excalidraw 原生 `<MainMenu>` 接管导入 SVG/DXF、导入/保存场景、导出 PNG 与清空/撤销清空（屏蔽冲突的原生打开/保存/导出/重置项），左上紧邻 `☰` 仅留「AI 生图」与临时浮出的撤销清空/移除底图；底部安全区单枚悬浮药丸 `#draw-board-action-bar` 在选中图形时原地变形为 `#draw-ai-bar`（集成就地归层下拉、快捷预览与取消选中，零画布跳动）；右侧新增按需滑出、宽屏（`>= 1121px`）可图钉固定并排的双抽屉 `#draw-drawer`（默认收起零占位，右上 `renderTopRightUI` 与底栏触发，精简顶栏自动下移避让），「工艺与图层」压缩材料/厚度/刷新为首行并将空图层默认折成单行虚线槽，「刀路与发送」置顶深色刀路预览（右上收进 G-code 下载）+ 统一状态槽 + 3 块默认折叠进阶区（现场移头、两点对位、刻完反馈）+ 吸底发送脚栏；不新增 `backdrop-filter`，全部后端接口、参数默认值与发送/急停安全门禁不变。
+- **验证**：同步并加固 6 项画板相关浏览器与 E2E 测试（含原生图形拖拽平移、`#draw-ai-bar-layer` / `#draw-ai-bar-clear-sel`、空图层展开、`<MainMenu>` 5 项、700px 窄屏与 901–1120px 精简顶栏+图钉不坍塌回归）；通过 `node scripts/verify.mjs --finish`（141 项脚本单测、前端 ESLint、760 项前端单测、26 项 Playwright 浏览器交互测试、前端生产构建、41 项回环 E2E 与本机桌面程序快更，未改 Rust 源码未跑 Rust 单测）。未连接真实激光机实测出光。
+- **关联**：`frontend/src/pages/DrawPage.jsx`、`frontend/src/components/draw/{DrawSelectionAiBar,DrawMaterialCard,DrawLayersPanel,DrawSendCard}.jsx`、`frontend/src/styles/{06-shell,07-pages,15-workbench-draw-lab}.css`、`frontend/tests/{draw-layers,layered-s4,shell-chrome,usability-layout,workbench-layout}.browser.mjs`、`frontend/tests/e2e/workbench.ui.test.mjs`、`docs/developer/frontend-behavior.md`、`docs/integration/revisions/fusion-technical-spec.md`。
+
 ### 修复「对话记录与排障」及全站 7 页 28 处界面控件上下错位与高度不齐（2026-12-14）
 
 - **现象**：「对话记录与排障」的“保留时长”文字飘在下拉顶边、胶囊与按钮高度参差、长回复换行跑偏；全站标准 `.btn` / `input` / `select` 盒高各不相同（39px / 40.5px / 37.8px），`select` 带 `padding !important` 挤压紧凑下拉框，另有摄像头横幅变纵排、Portal 弹窗主按钮塌陷、数字孪生时间轴与语音中心多处表单高低不齐。

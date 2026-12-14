@@ -1,11 +1,30 @@
 import React, { useState } from "react";
+import { Sparkles, Undo2, UploadCloud, X } from "lucide-react";
 
 /**
- * 画布底部选中浮条（DA-05b）：未选中且没有可撤回的改动时隐藏；多选只提示；单选亮起三个快捷按钮。
- * 按钮不可用时仍显示，鼠标悬停说明原因。单选时另有一句话输入框（DA-12）：
- * “加粗一点 / 去杂点 / 加个外框”等本地规则直接做，其余句子对位图走 AI 改图。
+ * 画布底部选中图形微调与就地归层条（DA-05b / DA-12，原地融入底部悬浮药丸，零画布跳动）：
+ * - 未选中且无撤回时不渲染；多选只提示单选微调但支持就地批量归层；
+ * - 单选亮起加粗 / 去杂点 / 切割框 + 就地归层下拉 + 一句话改图 + 撤回；
+ * - 按钮不可用时仍显示，鼠标悬停说明原因。
  */
-export function DrawSelectionAiBar({ selection, working, canUndo, undoLabel, onAction, onInstruction, onUndo }) {
+export function DrawSelectionAiBar({
+  selection,
+  working,
+  canUndo,
+  undoLabel,
+  onAction,
+  onInstruction,
+  onUndo,
+  layerAssignButtons = null,
+  selectedLayerKind = "",
+  onAssignLayer = null,
+  onUnassignSelected = null,
+  onPreview = null,
+  previewDisabled = false,
+  previewBusy = false,
+  hasWorkflow = false,
+  onClearSelection = null,
+}) {
   const [text, setText] = useState("");
   const mode = selection?.mode || "none";
   if (mode === "none" && !canUndo) return null;
@@ -23,16 +42,52 @@ export function DrawSelectionAiBar({ selection, working, canUndo, undoLabel, onA
       {working === action ? `${label}中...` : label}
     </button>
   );
+  const layerPicker = layerAssignButtons && onAssignLayer && mode !== "none" ? (
+    <select
+      id="draw-ai-bar-layer"
+      className="select-input draw-ai-bar-layer-select"
+      value={selectedLayerKind}
+      disabled={Boolean(working)}
+      aria-label="将选中图形归入图层"
+      title={layerAssignButtons.disableNotice || "直接将选中图形归入对应加工图层"}
+      onChange={(event) => {
+        const nextKind = event.target.value;
+        if (!nextKind || nextKind === "__unassign__") {
+          onUnassignSelected?.();
+        } else {
+          onAssignLayer(nextKind);
+        }
+      }}
+    >
+      <option value="">{selectedLayerKind ? "移出图层" : "归层…"}</option>
+      <option value="image" disabled={Boolean(layerAssignButtons.image?.disabled)}>
+        图片雕刻层
+      </option>
+      <option value="engrave" disabled={Boolean(layerAssignButtons.engrave?.disabled)}>
+        矢量雕刻层
+      </option>
+      <option value="cut" disabled={Boolean(layerAssignButtons.cut?.disabled)}>
+        切割层
+      </option>
+      {layerAssignButtons.hasAssignedInSelection && !selectedLayerKind ? (
+        <option value="__unassign__">移出图层</option>
+      ) : null}
+    </select>
+  ) : null;
   return (
     <div className="draw-ai-bar" id="draw-ai-bar" role="toolbar" aria-label="选中图形快捷修改">
       {mode === "multi" ? (
-        <span className="draw-ai-bar-hint" id="draw-ai-bar-hint">请单选 1 个图形再微调</span>
+        <>
+          <span className="draw-ai-bar-hint" id="draw-ai-bar-hint">请单选 1 个图形再微调</span>
+          {layerPicker}
+        </>
       ) : null}
       {mode === "single" ? (
         <>
           {button("thicken", "加粗线条")}
           {button("denoise", "去杂点")}
           {button("cut_frame", "加切割外框")}
+          {layerPicker}
           <form
             className="draw-ai-bar-form"
             onSubmit={(e) => {
@@ -54,7 +109,8 @@ export function DrawSelectionAiBar({ selection, working, canUndo, undoLabel, onA
               aria-label="一句话修改选中图形"
             />
             <button type="submit" id="draw-ai-bar-run" className="btn btn-ghost draw-dock-chip" disabled={Boolean(working) || !text.trim()}>
-              {working === "ai_edit" ? "AI 改图中..." : "执行"}
+              <Sparkles size={13} aria-hidden="true" />
+              <span>{working === "ai_edit" ? "AI 改图中..." : "执行"}</span>
             </button>
           </form>
         </>
@@ -68,7 +124,35 @@ export function DrawSelectionAiBar({ selection, working, canUndo, undoLabel, onA
           onClick={onUndo}
           title="撤回刚才这一次修改；之后又改了画布就不能用这个按钮撤回了"
         >
-          撤回本次修改{undoLabel ? `（${undoLabel}）` : ""}
+          <Undo2 size={13} aria-hidden="true" />
+          <span>撤回本次修改{undoLabel ? `（${undoLabel}）` : ""}</span>
+        </button>
+      ) : null}
+      {onPreview ? (
+        <>
+          <span className="draw-dock-sep" aria-hidden="true" />
+          <button
+            type="button"
+            id="draw-dock-preview-btn"
+            className="primary-button draw-dock-btn draw-dock-btn--compact"
+            onClick={onPreview}
+            disabled={previewDisabled}
+          >
+            <UploadCloud size={14} aria-hidden="true" />
+            <span>{previewBusy ? "解算中..." : hasWorkflow ? "重算预览" : "生成预览"}</span>
+          </button>
+        </>
+      ) : null}
+      {mode !== "none" && onClearSelection ? (
+        <button
+          type="button"
+          id="draw-ai-bar-clear-sel"
+          className="btn btn-ghost draw-dock-close-sel"
+          onClick={onClearSelection}
+          title="取消选中并返回默认画布操作栏"
+          aria-label="取消选中"
+        >
+          <X size={14} aria-hidden="true" />
         </button>
       ) : null}
     </div>

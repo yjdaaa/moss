@@ -190,69 +190,44 @@ input:not([type]):focus {
 }
 
 /* ============================================================
-   UI-2 创作画板（UI-05）：左侧大画布 + 右侧三卡
+   UI-2 创作画板（2026-12-14 v4 极简沉浸版：全屏纯画布 + 右侧滑出双抽屉）
    ============================================================ */
 .ob-draw-page.app-shell {
-  height: auto;
-  display: flex;
-  overflow: visible;
-}
-.ob-draw-page .ob-canvasbar {
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-.ob-draw-page .ob-canvasbar h1 {
-  font-family: var(--ob-font-display);
-  font-size: 16px !important;
-}
-.ob-draw-page .ob-canvasbar .draw-note {
-  max-width: 420px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.ob-canvas-tools-start .topbar-actions { display: flex; gap: 6px; }
-.ob-draw-page .workspace.ob-draw {
-  height: auto;
-  overflow: visible;
-  display: block;
-}
-.ob-draw-page .canvas-panel.ob-board {
-  min-height: 0;
-  padding: 14px 18px 18px;
-  overflow: hidden;
-  background: #0b0b0e !important;
-  border: 1px solid var(--ob-line-2) !important;
-  box-shadow: 0 30px 80px -30px rgba(124, 108, 255, 0.35);
-}
-.ob-draw-page .canvas-panel.ob-board[data-wb-collapsed="true"] {
-  padding: 18px;
-}
-.ob-draw-page .canvas-panel.ob-board > .wb-card-body,
-.ob-draw-page .canvas-panel.ob-board > .wb-card-body > .wb-card-content {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  flex: 1 1 0;
   height: 100%;
   min-height: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
-.ob-draw-page .ob-board-stage {
+.ob-draw-page .draw-file-inputs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ob-draw-page .workspace.ob-draw {
+  flex: 1 1 0;
+  height: 100%;
+  min-height: 0;
   position: relative;
-  flex: 1 1 auto;
-  min-height: 120px;
-  width: 100%;
-  border-radius: 10px;
+  display: flex;
   overflow: hidden;
 }
-@media (max-width: 760px) {
-  .ob-draw-page .canvas-panel.ob-board:not([data-wb-collapsed="true"]) .ob-board-stage {
-    min-height: 520px;
-  }
+.ob-draw-page .canvas-panel.ob-board {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  position: relative;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0;
+  box-shadow: none;
+  background: #0d0d11 !important;
+  overflow: hidden;
 }
 .ob-draw-page .canvas-panel.ob-board::before,
 .ob-draw-page .canvas-panel.ob-board::after {
@@ -264,18 +239,26 @@ input:not([type]):focus {
 }
 .ob-draw-page .control-panel,
 .ob-draw-page .result-panel {
+  flex: 1 1 0;
   min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
-  padding: 18px;
-  border: 1px solid var(--ob-line) !important;
-  border-radius: var(--ob-radius);
-  background: linear-gradient(180deg, var(--ob-panel-2), var(--ob-panel)) !important;
+  padding: 0;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
 }
 .ob-draw-page .control-panel > .wb-card-body,
 .ob-draw-page .result-panel > .wb-card-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 .ob-draw-page .control-panel label {
   margin-bottom: 0;

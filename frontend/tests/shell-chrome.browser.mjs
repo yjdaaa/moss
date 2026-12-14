@@ -136,7 +136,22 @@ try {
   }
   await page.locator('.ob-nav-item[title="创作画板"], .ob-nav-item:has-text("创作画板")').first().click();
   await settle();
-  const drawLabel = page.locator(".ob-draw-page label").filter({ has: page.locator("select") }).first();
+  // 精简顶栏下，右上抽屉开关下移避开顶栏且不得与 Excalidraw 中央图形工具栏重叠
+  const craftTabBox = await page.locator("#draw-tab-craft-btn").boundingBox();
+  const exToolbarBox = await page.locator(".ob-board-stage .excalidraw .App-toolbar").boundingBox();
+  if (craftTabBox && exToolbarBox) {
+    const collides = !(
+      craftTabBox.x + craftTabBox.width <= exToolbarBox.x + 1
+      || craftTabBox.x >= exToolbarBox.x + exToolbarBox.width - 1
+      || craftTabBox.y + craftTabBox.height <= exToolbarBox.y + 1
+      || craftTabBox.y >= exToolbarBox.y + exToolbarBox.height - 1
+    );
+    assert.equal(collides, false, "精简顶栏下画板右上抽屉入口不得叠压 Excalidraw 中央工具栏");
+  }
+  await page.locator("#draw-tab-craft-btn").click();
+  await page.locator("#draw-drawer.is-open").waitFor({ timeout: 5_000 });
+  await settle();
+  const drawLabel = page.locator("#draw-material-pane label").filter({ has: page.locator("select") }).first();
   await drawLabel.scrollIntoViewIfNeeded();
   // 滚动事件在下一帧才派发，而下拉框收到滚动即关闭：等两帧让滚动事件先派发完再点，避免刚弹出就被迟到的 scroll 关掉
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -145,6 +160,26 @@ try {
   await page.locator(".ob-select-popover").waitFor({ timeout: 5_000 });
   await page.keyboard.press("Escape");
   await page.locator(".ob-select-popover").waitFor({ state: "detached", timeout: 5_000 });
+  // 精简顶栏下固定并排抽屉时，抽屉关闭钮仍不得被右上精简顶栏遮挡；缩窄到 901–1120px 退回悬浮态后内容区不坍塌且顶栏不遮挡
+  await page.locator("#draw-drawer-pin").click();
+  await settle();
+  await page.setViewportSize({ width: 1040, height: 760 });
+  await settle();
+  const compactTopBox = await top.boundingBox();
+  const narrowDrawerBox = await page.locator("#draw-drawer.is-open").boundingBox();
+  const narrowPaneBox = await page.locator("#draw-drawer.is-open .draw-drawer-pane-host:not([hidden])").boundingBox();
+  const narrowCloseBox = await page.locator("#draw-drawer-close").boundingBox();
+  const narrowCraftTabBox = await page.locator("#draw-tab-craft-btn").boundingBox();
+  assert.ok(narrowDrawerBox && narrowDrawerBox.height >= 400, `901–1120px 精简顶栏+图钉态抽屉不得坍塌（height=${narrowDrawerBox?.height}）`);
+  assert.ok(narrowPaneBox && narrowPaneBox.height >= 200, `901–1120px 精简顶栏+图钉态抽屉内容区不得为 0（height=${narrowPaneBox?.height}）`);
+  if (compactTopBox && narrowCloseBox && narrowCraftTabBox) {
+    assert.ok(narrowCloseBox.y >= compactTopBox.y + compactTopBox.height - 2, "901–1120px 退回悬浮抽屉后关闭钮须位于精简顶栏下方");
+    assert.ok(narrowCraftTabBox.y >= compactTopBox.y + compactTopBox.height - 2, "901–1120px 精简顶栏下右上抽屉开关须回到下移避让位");
+  }
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await settle();
+  await page.locator("#draw-drawer-close").click();
+  await page.locator("#draw-drawer:not(.is-open)").waitFor({ timeout: 5_000 });
   await page.locator('.ob-nav-item[title="雕刻工作台"], .ob-nav-item:has-text("雕刻工作台")').first().click();
   await page.evaluate(() => window.scrollTo(0, 0));
   await settle();

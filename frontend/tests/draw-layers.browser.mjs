@@ -307,7 +307,9 @@ try {
   assert.equal("layers" in previewRequests[0], false, "无元素归层时不得发送 layers 字段");
   assert.equal(previewRequests[0].mode, "vector");
 
-  // 2. 展开图层面板：验证气泵三态禁用原因与开启能力（Unknown -> Absent -> Present M8）
+  // 2. 滑出「工艺与图层」抽屉并展开图层面板：验证气泵三态禁用原因与开启能力（Unknown -> Absent -> Present M8）
+  await page.locator("#draw-tab-craft-btn").click();
+  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
   await page.locator("#draw-layers-summary").click();
   assert.equal(await page.locator("#draw-layers-panel").evaluate((el) => el.open), true);
   assert.equal(await page.locator("#draw-layer-air-cut").isDisabled(), true);
@@ -448,7 +450,7 @@ try {
   const storedScene = await page.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}"));
   assert.deepEqual(storedScene.layers?.cut?.elementIds, ["cut-1"], "图层归属应随画布保存在本地状态");
 
-  // 刷新页面后：有元素归层时图层面板应自动展开，且成员数完整恢复
+  // 刷新页面后：有元素归层时图层面板应自动展开，打开「工艺与图层」抽屉可见成员数完整恢复
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#draw-layers-panel").waitFor({ state: "attached", timeout: 15_000 });
   await canvas.waitFor({ state: "visible", timeout: 15_000 });
@@ -458,6 +460,8 @@ try {
     true,
     "有元素归层时图层面板应自动展开",
   );
+  await page.locator("#draw-tab-craft-btn").click();
+  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
   assert.equal((await page.locator("#draw-layer-count-cut").innerText()).trim(), "1 个");
 
   // 5. 在画布上删除已归层的 cut-1 元素：图层成员数立即变 0，再次生成请求不再含 cut 层

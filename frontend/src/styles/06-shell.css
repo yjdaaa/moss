@@ -7,6 +7,24 @@
   flex-direction: initial !important;
   transition: grid-template-columns 0.28s var(--ob-ease);
 }
+/* 2026-12-14：创作画板激活时视口铺满全屏无外层滚动，保留 AlertStack 与顶栏弹性扣减 */
+.ob-shell:has(#draw-keepalive:not([aria-hidden="true"])) {
+  height: 100vh;
+  overflow: hidden;
+}
+.ob-shell:has(#draw-keepalive:not([aria-hidden="true"])) > .ob-main {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+#draw-keepalive.main-content-viewport:not([aria-hidden="true"]) {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .ob-main {
   position: relative;
   min-width: 0;
@@ -385,6 +403,24 @@
   }
   .ob-main:has(> .ob-top--compact) .voice-pagetabs {
     top: 8px;
+  }
+  /* 精简顶栏浮在右上时，把 Excalidraw 右上抽屉开关与悬浮抽屉下移避开顶栏胶囊（不左推撞中央工具栏） */
+  .ob-main:has(> .ob-top--compact) .ob-draw-page .excalidraw .layer-ui__wrapper__top-right {
+    margin-top: 46px;
+    transition: margin-top 0.2s var(--ob-ease);
+  }
+  .ob-main:has(> .ob-top--compact) .ob-draw-page .draw-drawer {
+    top: 58px;
+  }
+}
+@media (min-width: 1121px) {
+  /* 仅在允许图钉并排固定的宽屏下生效：精简顶栏落在右侧固定抽屉上方，抽屉留顶距且右上开关回到顶齐 */
+  .ob-main:has(> .ob-top--compact) .ob-draw-page .ob-draw-stage-shell.is-drawer-pinned .excalidraw .layer-ui__wrapper__top-right {
+    margin-top: 0;
+  }
+  .ob-main:has(> .ob-top--compact) .ob-draw-page .ob-draw-stage-shell.is-drawer-pinned .draw-drawer.is-open {
+    top: auto;
+    padding-top: 58px;
   }
 }
 @media (min-width: 901px) {

@@ -530,20 +530,47 @@ try {
 
   const stageBox = await page.locator(".ob-draw-page .ob-board-stage").boundingBox();
   const dockBarBox = await page.locator("#draw-board-action-bar").boundingBox();
-  assert.ok(dockBarBox && dockBarBox.y >= 0 && dockBarBox.y + dockBarBox.height <= 760, `创作画板 1280×760 首屏必须看到底部操作条，实际 bottom=${dockBarBox && dockBarBox.y + dockBarBox.height}`);
-  assert.ok(stageBox && dockBarBox && stageBox.y + stageBox.height <= dockBarBox.y + 1, `创作画板画布与底部操作条须上下分栏不叠压（stageBottom=${stageBox && stageBox.y + stageBox.height}, dockTop=${dockBarBox?.y}）`);
+  assert.ok(stageBox && stageBox.height >= 640, `创作画板 1280×760 首屏画布应铺满剩余视口高度，实际 height=${stageBox?.height}`);
+  assert.ok(dockBarBox && dockBarBox.y >= 0 && dockBarBox.y + dockBarBox.height <= 760, `创作画板 1280×760 首屏必须看到底部悬浮药丸，实际 bottom=${dockBarBox && dockBarBox.y + dockBarBox.height}`);
+  assert.equal(
+    await page.evaluate(() => document.scrollingElement.scrollHeight <= document.documentElement.clientHeight),
+    true,
+    "全屏极简画板不应出现外层页面纵向滚动",
+  );
 
-  // 验证 Excalidraw 自带的左下缩放/撤销按钮在 1280×760 首屏完全不被 #draw-board-action-bar 遮挡
-  const excalidrawFooterBtn = page.locator(".ob-board-stage .excalidraw .App-bottom-bar button, .ob-board-stage .excalidraw .zoom-actions button").first();
-  if (await excalidrawFooterBtn.count()) {
-    const zBox = await excalidrawFooterBtn.boundingBox();
-    assert.ok(zBox && zBox.y + zBox.height <= dockBarBox.y, "Excalidraw 底部缩放/撤销栏必须位于快捷操作条上方");
+  // 验证 Excalidraw 左下全部缩放/撤销/重做按钮及右下帮助钮在 1280×760 首屏均不被 #draw-board-action-bar 遮挡或拦截，且底栏本身无横向裁切
+  const dockClipCheck = await page.locator("#draw-board-action-bar").evaluate((el) => ({
+    sw: el.scrollWidth,
+    cw: el.clientWidth,
+  }));
+  assert.ok(dockClipCheck.sw <= dockClipCheck.cw + 1, `底部悬浮药丸不得静默横向裁切按钮（scrollWidth=${dockClipCheck.sw} > clientWidth=${dockClipCheck.cw}）`);
+  const exFooterBtns = page.locator(".ob-board-stage .excalidraw .zoom-actions button, .ob-board-stage .excalidraw .undo-redo-buttons button, .ob-board-stage .excalidraw .help-icon");
+  const footerCount = await exFooterBtns.count();
+  assert.ok(footerCount >= 4, `应检测到 Excalidraw 左下缩放/撤销与右下帮助按钮，实际 ${footerCount}`);
+  for (let i = 0; i < footerCount; i += 1) {
+    const zBox = await exFooterBtns.nth(i).boundingBox();
+    if (!zBox) continue;
+    const overlap = !(
+      zBox.x + zBox.width <= dockBarBox.x + 1
+      || zBox.x >= dockBarBox.x + dockBarBox.width - 1
+      || zBox.y + zBox.height <= dockBarBox.y + 1
+      || zBox.y >= dockBarBox.y + dockBarBox.height - 1
+    );
+    assert.equal(overlap, false, `Excalidraw 底部按钮 #${i} 不得与 #draw-board-action-bar 重叠`);
     const zHit = await page.evaluate(([x, y]) => {
       const el = document.elementFromPoint(x, y);
       return Boolean(el && !el.closest("#draw-board-action-bar") && el.closest(".excalidraw"));
     }, [zBox.x + zBox.width / 2, zBox.y + zBox.height / 2]);
-    assert.equal(zHit, true, "1280×760 首屏 Excalidraw 底部工具按钮中心点不得被操作条拦截");
+    assert.equal(zHit, true, `Excalidraw 底部按钮 #${i} 中心点不得被操作条拦截`);
   }
+
+  // 验证 Excalidraw 原生左上 ☰ 菜单已被 MOSS 文件项接管（导入 SVG/DXF、导入/保存场景、导出 PNG、清空画布）
+  const exMenuBtn = page.locator(".ob-board-stage .excalidraw .dropdown-menu-button").first();
+  await exMenuBtn.click();
+  for (const menuId of ["#draw-import-svg", "#draw-import-scene", "#draw-save-scene", "#draw-export-png", "#draw-clear-canvas"]) {
+    await page.locator(menuId).waitFor({ state: "visible", timeout: 5_000 });
+  }
+  await exMenuBtn.click();
 
   // 导入图形 -> 未配连接时点吸底条「生成预览」：出现尺寸耗时摘要胶囊，且右侧按钮显示「请先配置连接」可点打开连接面板
   const scenePayload = JSON.stringify({
@@ -580,7 +607,7 @@ try {
     ],
     appState: { viewBackgroundColor: "#ffffff" },
   });
-  await page.locator(".topbar-actions input[accept*='.excalidraw']").setInputFiles({
+  await page.locator("#draw-import-scene-input").setInputFiles({
     name: "dock-test.excalidraw.json",
     mimeType: "application/json",
     buffer: Buffer.from(scenePayload, "utf8"),
@@ -588,7 +615,7 @@ try {
   await page.getByText(/已导入场景：dock-test\.excalidraw\.json/).waitFor({ timeout: 10_000 });
 
   // 2026-11-26 导入 SVG：真实画板里清洗、测量后作为带矢量轮廓的图片元素加入场景，生成预览时随 scene_json 发给后端
-  await page.locator("#draw-import-svg").waitFor();
+  await page.locator("#draw-import-svg-input").waitFor({ state: "attached" });
   await page.getByLabel("导入 SVG / DXF 文件").setInputFiles({
     name: "ring.svg",
     mimeType: "image/svg+xml",
@@ -649,12 +676,12 @@ try {
   assert.match(await page.locator("#draw-dock-connection").innerText(), /192\.0\.2\.88:2323/, "画板吸底条应看到同一份连接设置");
   assert.match(await page.locator("#draw-dock-send-btn").innerText(), /确认发送/, "配好连接后吸底条按钮立即变为确认发送");
 
-  // 点击材料胶囊滚动定位到材料与尺寸卡，再滚回顶部测确认发送弹窗
+  // 点击材料胶囊滑出「工艺与图层」抽屉（无外层页面滚动），再收起抽屉测确认发送弹窗
   await page.locator("#draw-dock-material").click();
-  await page.waitForTimeout(350);
-  const scrolledY = await page.evaluate(() => window.scrollY);
-  assert.ok(scrolledY > 80, "点击吸底条材料胶囊应向下滚动定位到材料卡");
-  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
+  assert.equal(await page.locator("#draw-drawer-tab-craft").getAttribute("aria-selected"), "true", "点击底部材料胶囊应打开工艺与图层抽屉");
+  assert.equal(await page.evaluate(() => window.scrollY), 0, "全屏画板打开抽屉不产生页面滚动");
+  await page.locator("#draw-drawer-close").click();
 
   await page.locator("#draw-dock-send-btn").click();
   const sendDialog = page.getByRole("dialog", { name: "确认开始雕刻" });
