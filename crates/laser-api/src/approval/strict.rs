@@ -205,7 +205,7 @@ impl crate::ApiService {
                     },
                 };
                 if let Err(error) = service.audit(&entry) {
-                    eprintln!("[laser-api] {}", error.message());
+                    laser_runtime::app_log::warn("laser-api", error.message());
                 }
             }
             return Err(strict_blocked());
@@ -275,7 +275,7 @@ impl crate::ApiService {
                 },
             };
             if let Err(error) = service.audit(&entry) {
-                eprintln!("[laser-api] {}", error.message());
+                laser_runtime::app_log::warn("laser-api", error.message());
             }
         }
         Err(strict_blocked())
@@ -335,10 +335,13 @@ impl crate::ApiService {
             },
         };
         if let Err(error) = service.record_outcome(&record.approval_id, outcome) {
-            eprintln!(
-                "[laser-api] 审批 {} 记录执行结果失败: {}",
-                record.approval_id,
-                error.message()
+            laser_runtime::app_log::warn(
+                "laser-api",
+                format!(
+                    "审批 {} 记录执行结果失败: {}",
+                    record.approval_id,
+                    error.message()
+                ),
             );
             self.emit_event(crate::LaserEvent {
                 level: crate::LaserEventLevel::Warn,

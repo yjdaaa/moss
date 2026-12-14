@@ -1341,7 +1341,10 @@ impl ApiService {
                 outcome
             }
             Err(err) => {
-                eprintln!("[laser-api] 机器名册登记写入失败 ({target}): {err}");
+                laser_runtime::app_log::warn(
+                    "laser-api",
+                    format!("机器名册登记写入失败 ({target}): {err}"),
+                );
                 None
             }
         }

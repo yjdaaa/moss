@@ -368,6 +368,7 @@ impl<'a> Session<'a> {
                 .or_else(|| conversation.process_trace.as_ref().map(|t| t.scoped())),
             flow: turn_flow(self.device_id, self.turn_number),
             turn: self.turn_number,
+            llm_dedup: Some(self.llm_request_dedup.clone()),
         };
         let live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>> =
             if kind == TurnKind::Answer {

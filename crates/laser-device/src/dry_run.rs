@@ -434,11 +434,6 @@ impl<T: DeviceTransport> DeviceTransport for DryRunTransport<T> {
             if let Some(hit) = detect_dry_run_blocked_line_for_transport(line) {
                 if let Some(handler) = &self.on_blocked {
                     handler(&hit);
-                } else {
-                    eprintln!(
-                        "[laser-device][dry-run] 传输层兜底拦截 {}: {}",
-                        hit.code, hit.original_line
-                    );
                 }
                 return self.inner.write_line(&hit.blocked_comment());
             }

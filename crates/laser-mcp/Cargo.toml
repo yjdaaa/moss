@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 laser-tools = { path = "../laser-tools" }
 laser-contracts = { path = "../laser-contracts" }
+laser-runtime = { path = "../laser-runtime" }
 serde.workspace = true
 serde_json.workspace = true
 # 小智 MCP_ENDPOINT 为 wss://，同步客户端 + rustls（ring）+ 内置根证书，无需系统 OpenSSL

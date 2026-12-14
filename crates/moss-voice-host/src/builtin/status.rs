@@ -19,6 +19,8 @@ pub(super) struct StatusProbeCache {
 
 /// 诊断包里的审批记录条数（与 `/v1/approvals` 列表上限一致）。
 pub(super) const APPROVALS_IN_BUNDLE: usize = 50;
+/// 诊断包附带的运行日志尾部上限（256 KiB，合并 `moss.1.log` 与 `moss.log`）。
+pub(super) const APP_LOG_TAIL_BYTES: usize = 256 * 1024;
 /// 诊断包自带的“包含 / 不包含”说明，拿到文件的人不用翻文档也知道里面有什么。
 pub(super) const BUNDLE_INCLUDED: &[&str] = &[
     "MOSS 版本、操作系统与 CPU 架构",
@@ -31,6 +33,7 @@ pub(super) const BUNDLE_INCLUDED: &[&str] = &[
     "在线会话与已登记设备（设备编号、名称、型号、固件版本、授权状态；IP 换成 <ip>）",
     "最近 50 条审批记录及执行结果说明与错误码",
     "最近一次启动失败原因与当前降级提示",
+    "最近运行日志（已脱敏）",
 ];
 pub(super) const BUNDLE_EXCLUDED: &[&str] = &[
     "任何密钥、令牌、密码（只记录是否填过）",
@@ -43,6 +46,22 @@ pub(super) const BUNDLE_EXCLUDED: &[&str] = &[
     "家居地址与令牌、固件文件",
     "设备上报的原始状态快照（可能含 Wi-Fi 名称等）",
 ];
+
+/// 对附带的运行日志尾部逐行脱敏（遮 IP、密钥、URL 凭据与主目录前缀），且保留完整 256 KiB 不按单字段 2000 字截断。
+pub(super) fn scrub_app_log_tail(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    raw.lines()
+        .map(|line| {
+            let line = moss_voice::redact::redact_line(line);
+            let (scrubbed, _) =
+                moss_voice_providers::scrub_text_with_options(&line, true, 0, false);
+            laser_runtime::redact::redact_home_dir(&scrubbed)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 /// 诊断包整体脱敏：每个字符串先过 `moss_voice::redact::redact_line`（`api_key: …`、`Authorization: …` 一类），
 /// 再过 [`moss_voice_providers::scrub_diagnostic_text`]（疑似密钥、带凭据或查询参数的地址、IPv4 地址）。
@@ -668,9 +687,11 @@ impl BuiltinVoice {
                     .collect()
             })
             .unwrap_or_default();
+        let raw_app_log_tail =
+            laser_runtime::app_log::read_tail(&self.host.runtime_root.path, APP_LOG_TAIL_BYTES);
         let mut bundle = serde_json::json!({
             "format": "moss-voice-diagnostics",
-            "format_version": 1,
+            "format_version": 2,
             "generated_at_ms": (now() * 1000.0) as u64,
             "app": {
                 "name": "MOSS",
@@ -752,10 +773,12 @@ impl BuiltinVoice {
                 "items": approvals,
                 "error": approvals_error,
             },
+            "app_log_tail": "",
             "included": BUNDLE_INCLUDED,
             "excluded": BUNDLE_EXCLUDED,
         });
         scrub_bundle(&mut bundle);
+        bundle["app_log_tail"] = Value::String(scrub_app_log_tail(&raw_app_log_tail));
         bundle
     }
 }

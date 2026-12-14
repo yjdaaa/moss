@@ -435,6 +435,8 @@ pub struct EventRecord {
     pub text: String,
     pub hint: Option<String>,
     pub detail: Option<String>,
+    /// 写入 `logs/app/moss.log` 时的脱敏替换文案（例如去掉提醒正文等用户输入）；`None` 时沿用 `text`。
+    pub app_log_text: Option<String>,
 }
 
 impl EventRecord {
@@ -451,6 +453,7 @@ impl EventRecord {
             text: text.into(),
             hint: None,
             detail: None,
+            app_log_text: None,
         }
     }
     pub fn info(category: DiagCategory, text: impl Into<String>) -> Self {
@@ -478,6 +481,12 @@ impl EventRecord {
         self.detail = (!detail.trim().is_empty()).then_some(detail);
         self
     }
+    /// 为运行日志指定不含用户原话的简化文案。
+    pub fn app_log_text(mut self, text: impl Into<String>) -> Self {
+        let text = text.into();
+        self.app_log_text = (!text.trim().is_empty()).then_some(text);
+        self
+    }
     /// 由提供方错误生成：沿用它的分类、建议与技术细节。
     pub fn from_provider(
         level: EventLevel,
@@ -491,6 +500,7 @@ impl EventRecord {
             text: format!("{prefix}{}", error.message),
             hint: error.hint.clone(),
             detail: error.detail.clone(),
+            app_log_text: None,
         }
     }
 }
@@ -544,6 +554,54 @@ pub struct DiagnosticsLog {
     timing_observer: std::sync::OnceLock<Arc<dyn Fn(&TurnTiming) + Send + Sync>>,
 }
 
+fn format_app_log_event(record: &EventRecord) -> Option<(laser_runtime::app_log::Level, String)> {
+    const MAX_APP_LOG_EVENT_CHARS: usize = 300;
+    let should_write = match record.level {
+        EventLevel::Warn | EventLevel::Error => true,
+        EventLevel::Info => match record.source {
+            DiagSource::Moss | DiagSource::Laser => true,
+            DiagSource::Xiaozhi => matches!(
+                record.category,
+                DiagCategory::Device | DiagCategory::Firmware | DiagCategory::Config
+            ),
+        },
+    };
+    if !should_write {
+        return None;
+    }
+    let level = match record.level {
+        EventLevel::Info => laser_runtime::app_log::Level::Info,
+        EventLevel::Warn => laser_runtime::app_log::Level::Warn,
+        EventLevel::Error => laser_runtime::app_log::Level::Error,
+    };
+    let source = match record.source {
+        DiagSource::Xiaozhi => "xiaozhi",
+        DiagSource::Laser => "laser",
+        DiagSource::Moss => "moss",
+    };
+    let category = match record.category {
+        DiagCategory::General => "general",
+        DiagCategory::Network => "network",
+        DiagCategory::Auth => "auth",
+        DiagCategory::Quota => "quota",
+        DiagCategory::Model => "model",
+        DiagCategory::Audio => "audio",
+        DiagCategory::Device => "device",
+        DiagCategory::Config => "config",
+        DiagCategory::Firmware => "firmware",
+        DiagCategory::Internal => "internal",
+    };
+    let raw_text = record.app_log_text.as_deref().unwrap_or(&record.text);
+    let trimmed: String = if raw_text.chars().count() > MAX_APP_LOG_EVENT_CHARS {
+        let mut cut: String = raw_text.chars().take(MAX_APP_LOG_EVENT_CHARS).collect();
+        cut.push('…');
+        cut
+    } else {
+        raw_text.to_owned()
+    };
+    Some((level, format!("[{source}/{category}] {trimmed}")))
+}
+
 impl Default for DiagnosticsLog {
     fn default() -> Self {
         Self {
@@ -594,6 +652,7 @@ impl DiagnosticsLog {
     /// 同 [`Self::push`]；`flow` 为完整过程记录里这条事件所属的流程（会话事件带上“语音·设备·第几轮”）。
     pub fn push_in_flow(&self, record: impl Into<EventRecord>, flow: Option<String>) {
         let record = record.into();
+        let app_log_entry = format_app_log_event(&record);
         let at_ms = crate::unix_now_ms();
         let mut inner = self.lock();
         inner.next_seq += 1;
@@ -625,6 +684,9 @@ impl DiagnosticsLog {
             }
         }
         drop(inner);
+        if let Some((level, line)) = app_log_entry {
+            laser_runtime::app_log::write_silent(level, "diag", &line);
+        }
         if let Some((trace, Ok(mut value))) = traced {
             crate::session::scrub_trace_value(&mut value);
             let step = crate::session::event_step_text(&value);
@@ -1739,5 +1801,80 @@ mod tests {
                 .any(|e| e["source"] == "laser"),
             "{json}"
         );
+    }
+
+    #[test]
+    fn r115_app_log_event_filter_truncates_and_honors_privacy_override() {
+        // 1. Warn / Error 一律落盘，忽略 detail / hint
+        let err_rec = EventRecord::error(DiagCategory::Auth, "密钥校验失败")
+            .hint("重填密钥")
+            .detail("raw detail");
+        let (lvl, line) = format_app_log_event(&err_rec).unwrap();
+        assert!(matches!(lvl, laser_runtime::app_log::Level::Error));
+        assert_eq!(line, "[xiaozhi/auth] 密钥校验失败");
+
+        // 2. Moss / Laser 的 Info 一律落盘
+        let moss_info =
+            EventRecord::info(DiagCategory::Model, "热替换完成").source(DiagSource::Moss);
+        assert_eq!(
+            format_app_log_event(&moss_info).unwrap().1,
+            "[moss/model] 热替换完成"
+        );
+        let laser_info =
+            EventRecord::info(DiagCategory::General, "加工完成").source(DiagSource::Laser);
+        assert_eq!(
+            format_app_log_event(&laser_info).unwrap().1,
+            "[laser/general] 加工完成"
+        );
+
+        // 3. Xiaozhi 的 Info 只写 Device / Firmware / Config，不写 General / Audio / Model
+        let xz_device =
+            EventRecord::info(DiagCategory::Device, "设备已连接").source(DiagSource::Xiaozhi);
+        assert!(format_app_log_event(&xz_device).is_some());
+        let xz_audio =
+            EventRecord::info(DiagCategory::Audio, "命令词命中").source(DiagSource::Xiaozhi);
+        assert!(format_app_log_event(&xz_audio).is_none());
+        let xz_general =
+            EventRecord::info(DiagCategory::General, "普通对话步骤").source(DiagSource::Xiaozhi);
+        assert!(format_app_log_event(&xz_general).is_none());
+
+        // 4. app_log_text 替换用户敏感原话且按 300 字截断
+        let timer_rec = EventRecord::warn(DiagCategory::Device, "计时提醒已到期：提醒我去拿快递")
+            .app_log_text("计时提醒已到期（设备不在线，未播报）");
+        let (_, timer_line) = format_app_log_event(&timer_rec).unwrap();
+        assert!(!timer_line.contains("拿快递"));
+        assert!(timer_line.contains("计时提醒已到期（设备不在线，未播报）"));
+
+        // 5. notify 待机播报与 TTS 降级告警均不得将对话原文写入运行日志
+        let notify_rec = EventRecord::info(
+            DiagCategory::Device,
+            "常连待机：已让设备直接说出通知（notify）：记得下午三点开会",
+        )
+        .source(DiagSource::Xiaozhi)
+        .app_log_text("常连待机：已让设备直接说出通知");
+        let (_, notify_line) = format_app_log_event(&notify_rec).unwrap();
+        assert!(!notify_line.contains("三点开会"));
+        assert_eq!(
+            notify_line,
+            "[xiaozhi/device] 常连待机：已让设备直接说出通知"
+        );
+
+        let mut tts_err = moss_voice_providers::ProviderError::with_category(
+            DiagCategory::Network,
+            "连接超时",
+        )
+        .prefixed(
+            "主语音合成失败（类别：超时），本句及本轮剩余句子已自动降级为本地语音合成；原因：",
+        );
+        tts_err.detail = Some("原文摘要：「这是助手回复的隐私正文」".to_owned());
+        let tts_rec = EventRecord::from_provider(EventLevel::Warn, "", &tts_err);
+        let (_, tts_line) = format_app_log_event(&tts_rec).unwrap();
+        assert!(tts_line.contains("主语音合成失败（类别：超时）"));
+        assert!(!tts_line.contains("隐私正文"));
+
+        let long_rec = EventRecord::warn(DiagCategory::Model, "字".repeat(400));
+        let (_, long_line) = format_app_log_event(&long_rec).unwrap();
+        assert!(long_line.ends_with('…'));
+        assert!(long_line.chars().count() < 330);
     }
 }

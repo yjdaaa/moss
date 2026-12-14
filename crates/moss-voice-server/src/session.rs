@@ -1252,6 +1252,8 @@ struct Session<'a> {
     tts_prefetch_disabled: Arc<crate::conversation::TtsPrefetchGate>,
     /// n186 本会话的固定话术随机不连重选择器
     phrase_picker: Arc<crate::conversation::PhrasePicker>,
+    /// 本会话 `llm_request` 系统提示词与工具定义去重缓存
+    llm_request_dedup: crate::conversation::LlmRequestDedupCache,
     /// 最近一次收到设备任意上行报文（含音频、JSON、WS Pong、MQTT 心跳）的时刻
     last_inbound: Instant,
     /// 已发出的会话存活探测时刻与响应截止时刻（超时未收到任何上行报文即断开半开死连接）

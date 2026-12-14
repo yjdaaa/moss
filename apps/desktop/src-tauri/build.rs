@@ -17,6 +17,8 @@ fn main() {
         "pick_process_trace_dir",
         "reset_process_trace_dir",
         "open_process_trace_dir",
+        "report_frontend_error",
+        "open_app_log_dir",
         "minimize_to_tray",
         "exit_application",
         // 应用内更新（2026-11-07）：命令内只认受信任主窗口

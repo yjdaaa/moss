@@ -1,4 +1,5 @@
 import React from "react";
+import { reportBoundaryError } from "../errorReport.js";
 
 /**
  * Prevent a voice plug-in/card render error from unmounting the entire desktop
@@ -17,6 +18,7 @@ export class VoiceErrorBoundary extends React.Component {
   componentDidCatch(error) {
     // Log only the error class, never raw message/stack/voice credentials.
     console.error("语音中心渲染异常，已隔离该页面：", error?.name || "RenderError");
+    reportBoundaryError(error);
   }
 
   render() {

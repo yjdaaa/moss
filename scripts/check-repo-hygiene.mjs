@@ -99,6 +99,135 @@ export function checkRustInnerAllow(relPath, text) {
   return violations;
 }
 
+/** 去掉单行 Rust 源码中的 // 注释（跳过普通/原始字符串与字符字面量，避免误截断 "http://..."）。 */
+function stripRustLineComment(line) {
+  let inString = false;
+  let rawHashes = -1;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (rawHashes >= 0) {
+      if (ch === '"') {
+        let hashes = 0;
+        while (hashes < rawHashes && line[i + 1 + hashes] === "#") hashes += 1;
+        if (hashes === rawHashes) {
+          i += hashes;
+          rawHashes = -1;
+        }
+      }
+      continue;
+    }
+    if (inString) {
+      if (ch === "\\") {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === "/" && line[i + 1] === "/") {
+      return line.slice(0, i);
+    }
+    if (ch === "'" && line[i + 1] === '"' && line[i + 2] === "'") {
+      i += 2;
+      continue;
+    }
+    if (ch === "'" && line[i + 1] === "\\" && line[i + 2] && line[i + 3] === "'") {
+      i += 3;
+      continue;
+    }
+    if (ch === "r" && (i === 0 || !/[A-Za-z0-9_]/.test(line[i - 1]))) {
+      let j = i + 1;
+      while (line[j] === "#") j += 1;
+      if (line[j] === '"') {
+        rawHashes = j - (i + 1);
+        i = j;
+        continue;
+      }
+    }
+    if (ch === '"') {
+      inString = true;
+    }
+  }
+  return line;
+}
+
+/** 禁止 crates/ 与 apps/ 生产 Rust 代码直接调用 eprintln!（须改用 laser_runtime::app_log）。 */
+export function checkRustNoEprintln(relPath, text) {
+  const norm = normalizeRelPath(relPath);
+  if (!/^(crates|apps)\/.*\.rs$/.test(norm)) return [];
+  if (
+    norm === "crates/laser-runtime/src/app_log.rs" ||
+    norm.startsWith("apps/moss-voice-local/") ||
+    norm.startsWith("apps/desktop/src-tauri/gen/") ||
+    /(^|\/)(tests\/|tests\.rs$|.*_tests?\.rs$|build\.rs$)/.test(norm)
+  ) {
+    return [];
+  }
+  const violations = [];
+  const lines = text.split(/\r?\n/);
+  let pendingCfgTest = false;
+  let inCfgTest = false;
+  let cfgTestDepth = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const code = stripRustLineComment(lines[i]);
+    if (!inCfgTest) {
+      const cfgMatch = code.match(/^\s*#\[cfg\(\s*(?:all\([^)]*\btest\b[^)]*\)|test)\s*\)\](.*)$/);
+      if (cfgMatch) {
+        const rest = cfgMatch[1].trim();
+        if (!rest) {
+          pendingCfgTest = true;
+        } else {
+          const opens = (rest.match(/\{/g) || []).length;
+          const closes = (rest.match(/\}/g) || []).length;
+          if (opens > 0) {
+            cfgTestDepth = opens - closes;
+            inCfgTest = cfgTestDepth > 0;
+            pendingCfgTest = false;
+          } else if (/;\s*$/.test(rest)) {
+            pendingCfgTest = false;
+          } else {
+            pendingCfgTest = true;
+          }
+        }
+        continue;
+      }
+    }
+    if (pendingCfgTest) {
+      const opens = (code.match(/\{/g) || []).length;
+      const closes = (code.match(/\}/g) || []).length;
+      if (opens > 0) {
+        cfgTestDepth = opens - closes;
+        inCfgTest = cfgTestDepth > 0;
+        pendingCfgTest = false;
+        continue;
+      }
+      if (/;\s*$/.test(code)) {
+        pendingCfgTest = false;
+      }
+      continue;
+    }
+    if (inCfgTest) {
+      const opens = (code.match(/\{/g) || []).length;
+      const closes = (code.match(/\}/g) || []).length;
+      cfgTestDepth += opens - closes;
+      if (cfgTestDepth <= 0) {
+        inCfgTest = false;
+        cfgTestDepth = 0;
+      }
+      continue;
+    }
+    if (/\beprintln!\s*\(/.test(code)) {
+      violations.push({
+        file: norm,
+        line: i + 1,
+        reason: "生产代码禁止直接调用 eprintln!，请改用 laser_runtime::app_log::{info,warn,error}",
+      });
+    }
+  }
+  return violations;
+}
+
 /** 检查待跟踪/暂存路径是否误纳了 .env、运行目录或私钥文件。 */
 export function checkTrackedPathPolicy(relPath) {
   const norm = normalizeRelPath(relPath);
@@ -361,6 +490,7 @@ export function checkRepoHygiene({ root = REPO_ROOT, files = null, stagedOnly = 
       violations.push(...checkPs1Ascii(relPath, text));
     }
     violations.push(...checkRustInnerAllow(relPath, text));
+    violations.push(...checkRustNoEprintln(relPath, text));
     violations.push(...checkSensitiveContent(relPath, text, { homeDir }));
     if (relPath === PROMPT_DOC_PATH) {
       violations.push(...checkPromptBudget(text, relPath));

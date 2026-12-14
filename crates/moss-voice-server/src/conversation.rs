@@ -2292,11 +2292,113 @@ pub enum TurnEvent {
     },
 }
 
+#[derive(Default)]
+struct LlmRequestDedupState {
+    date: Option<chrono::NaiveDate>,
+    dir: Option<std::path::PathBuf>,
+    clear_epoch: Option<u64>,
+    system_sha256: Option<String>,
+    tools_sha256: Option<String>,
+}
+
+/// 会话级 `llm_request` 去重缓存：同一会话同一天内首条静态系统提示词（`messages[0]`）或工具定义未变时
+/// 仅记录 SHA-256 哈希；跨零点、换过程记录目录、清空过程记录或内容变化时重新写出全量，其余动态系统消息照常原位保留。
+#[derive(Clone, Default)]
+pub(crate) struct LlmRequestDedupCache {
+    inner: Arc<Mutex<LlmRequestDedupState>>,
+}
+
+fn sha256_hex_json(value: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    let digest = Sha256::digest(&bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+fn build_llm_request_trace_payload_with(
+    round: u32,
+    fallback: bool,
+    messages: &[ChatMessage],
+    tools: &[ToolSpec],
+    today: chrono::NaiveDate,
+    trace_dir: Option<std::path::PathBuf>,
+    clear_epoch: Option<u64>,
+    dedup: Option<&LlmRequestDedupCache>,
+) -> Value {
+    // 仅对 messages[0]（n175 保证同会话逐字不变的静态主系统提示词）做哈希去重；
+    // messages[1..] 中的时钟行、检索摘要等动态 system 消息与对话历史照常原位记录。
+    let first_system = messages
+        .first()
+        .filter(|m| m.role == moss_voice_providers::Role::System);
+    let tools_json: Vec<Value> = tools.iter().map(ToolSpec::to_openai).collect();
+    let system_sha256 = first_system
+        .map(|m| sha256_hex_json(&serde_json::to_value(m).unwrap_or(Value::Null)))
+        .unwrap_or_else(|| sha256_hex_json(&Value::Null));
+    let tools_sha256 = sha256_hex_json(&Value::Array(tools_json.clone()));
+
+    let (system_same, tools_same) = if let Some(cache) = dedup {
+        let mut guard = cache
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let same_context =
+            guard.date == Some(today) && guard.dir == trace_dir && guard.clear_epoch == clear_epoch;
+        let sys_same = same_context
+            && first_system.is_some()
+            && guard.system_sha256.as_deref() == Some(system_sha256.as_str());
+        let tl_same = same_context
+            && !tools_json.is_empty()
+            && guard.tools_sha256.as_deref() == Some(tools_sha256.as_str());
+        guard.date = Some(today);
+        guard.dir = trace_dir;
+        guard.clear_epoch = clear_epoch;
+        guard.system_sha256 = first_system.map(|_| system_sha256.clone());
+        guard.tools_sha256 = (!tools_json.is_empty()).then(|| tools_sha256.clone());
+        (sys_same, tl_same)
+    } else {
+        (false, false)
+    };
+
+    let logged_messages: &[ChatMessage] = if system_same {
+        &messages[1..]
+    } else {
+        messages
+    };
+
+    let mut map = serde_json::Map::new();
+    map.insert("round".into(), Value::from(round));
+    map.insert("fallback".into(), Value::from(fallback));
+    map.insert("message_count".into(), Value::from(messages.len()));
+    map.insert("tool_count".into(), Value::from(tools.len()));
+    map.insert("system_sha256".into(), Value::from(system_sha256));
+    map.insert("tools_sha256".into(), Value::from(tools_sha256));
+    if system_same {
+        map.insert("system_same".into(), Value::from(true));
+    }
+    if tools_same {
+        map.insert("tools_same".into(), Value::from(true));
+    }
+    map.insert(
+        "messages".into(),
+        serde_json::to_value(logged_messages).unwrap_or(Value::Array(Vec::new())),
+    );
+    if !tools_same {
+        map.insert("tools".into(), Value::Array(tools_json));
+    }
+    Value::Object(map)
+}
+
 #[derive(Clone)]
 pub(crate) struct TurnTrace {
     pub trace: Option<laser_runtime::ProcessTrace>,
     pub flow: String,
     pub turn: u64,
+    pub llm_dedup: Option<LlmRequestDedupCache>,
 }
 
 impl TurnTrace {
@@ -2452,6 +2554,33 @@ impl Turn {
             .process_trace
             .as_ref()
             .is_some_and(laser_runtime::ProcessTrace::enabled)
+    }
+
+    fn build_llm_request_trace_payload(
+        &self,
+        round: u32,
+        fallback: bool,
+        messages: &[ChatMessage],
+        tools: &[ToolSpec],
+    ) -> Value {
+        let today = chrono::Local::now().date_naive();
+        let trace = self.turn_trace.as_ref().and_then(|tt| tt.trace.as_ref());
+        let trace_dir = trace.map(laser_runtime::ProcessTrace::dir);
+        let clear_epoch = trace.map(laser_runtime::ProcessTrace::clear_epoch);
+        let dedup = self
+            .turn_trace
+            .as_ref()
+            .and_then(|tt| tt.llm_dedup.as_ref());
+        build_llm_request_trace_payload_with(
+            round,
+            fallback,
+            messages,
+            tools,
+            today,
+            trace_dir,
+            clear_epoch,
+            dedup,
+        )
     }
 
     fn emit_trace(&self, kind: &'static str, data: Value) {
@@ -2999,10 +3128,20 @@ impl Turn {
             .unwrap_or_default();
         let summary = clip_tts_summary(sentence, 40);
         let prefix = format!(
-            "主语音合成失败（类别：{}），本句及本轮剩余句子已自动降级为本地语音合成{model_note}；原文摘要：「{summary}」；原因：",
+            "主语音合成失败（类别：{}），本句及本轮剩余句子已自动降级为本地语音合成{model_note}；原因：",
             category.label()
         );
-        self.send(TurnEvent::Warning(error.clone().prefixed(&prefix)));
+        let mut warned = error.clone().prefixed(&prefix);
+        // 原文摘要放入 detail（前端事件面板可见，但不镜像到运行日志 moss.log）
+        let summary_detail = format!("原文摘要：「{summary}」");
+        let combined = match warned.detail.take() {
+            Some(existing) if !existing.trim().is_empty() => {
+                format!("{summary_detail}；{existing}")
+            }
+            _ => summary_detail,
+        };
+        warned.detail = Some(moss_voice_providers::scrub_diagnostic_text(&combined));
+        self.send(TurnEvent::Warning(warned));
     }
 
     async fn speak_fixed(&self, text: &str) -> bool {
@@ -3730,18 +3869,10 @@ impl Turn {
             + 1;
         let trace_on = self.trace_on();
         if trace_on {
-            // 请求发出时就记：发给模型的完整内容（系统提示词、历史、本句、工具定义）
-            self.emit_trace(
-                "llm_request",
-                serde_json::json!({
-                    "round": round,
-                    "fallback": already_fallen_back,
-                    "message_count": messages.len(),
-                    "tool_count": tools.len(),
-                    "messages": messages,
-                    "tools": tools.iter().map(ToolSpec::to_openai).collect::<Vec<_>>(),
-                }),
-            );
+            // 请求发出时就记：同会话同日未变的系统提示词与工具定义仅写哈希，变化或首次写全量
+            let payload =
+                self.build_llm_request_trace_payload(round, already_fallen_back, messages, tools);
+            self.emit_trace("llm_request", payload);
         }
         let trace_began = Instant::now();
         // 这一轮大模型吐出第一个字的时刻（毫秒，从请求发出算起）；没吐字为 u64::MAX
@@ -3876,17 +4007,8 @@ impl Turn {
             }
             let allow_fb_search = fb_wants_search || fb_gate_released;
             if trace_on {
-                self.emit_trace(
-                    "llm_request",
-                    serde_json::json!({
-                        "round": fb_round,
-                        "fallback": true,
-                        "message_count": messages.len(),
-                        "tool_count": tools.len(),
-                        "messages": messages,
-                        "tools": tools.iter().map(ToolSpec::to_openai).collect::<Vec<_>>(),
-                    }),
-                );
+                let payload = self.build_llm_request_trace_payload(fb_round, true, messages, tools);
+                self.emit_trace("llm_request", payload);
             }
             let fb_began = Instant::now();
             let fb_reply = fb
@@ -5600,5 +5722,153 @@ mod tool_latch_tests {
             fuse_command_keyword_hint(CommandKeyword::Stop, "没有，没有，退一下吧。"),
             None
         );
+    }
+
+    #[test]
+    fn r115_llm_request_trace_deduplicates_unchanged_system_and_tools() {
+        use super::{
+            ChatMessage, LlmRequestDedupCache, ToolSpec, build_llm_request_trace_payload_with,
+        };
+        let cache = LlmRequestDedupCache::default();
+        let day1 = chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let day2 = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let dir_a = Some(std::path::PathBuf::from("logs/process-trace"));
+        let dir_b = Some(std::path::PathBuf::from("custom/trace"));
+        let turn1_msgs = vec![
+            ChatMessage::system("你是 MOSS 语音助手。"),
+            ChatMessage::system("当前时间：2026-12-14 10:00"),
+            ChatMessage::user("现在几点了？"),
+        ];
+        let tools = vec![ToolSpec {
+            name: "laser_status".into(),
+            description: "查询状态".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        }];
+
+        // 1) 同会话首次：写全量 messages 与 tools 及双哈希
+        let first = build_llm_request_trace_payload_with(
+            1,
+            false,
+            &turn1_msgs,
+            &tools,
+            day1,
+            dir_a.clone(),
+            Some(0),
+            Some(&cache),
+        );
+        assert_eq!(first["message_count"], 3);
+        assert_eq!(first["tool_count"], 1);
+        assert_eq!(first["messages"].as_array().unwrap().len(), 3);
+        assert_eq!(first["tools"].as_array().unwrap().len(), 1);
+        assert!(first.get("system_same").is_none());
+        assert!(first.get("tools_same").is_none());
+        let sys_hash = first["system_sha256"].as_str().unwrap().to_owned();
+        let tools_hash = first["tools_sha256"].as_str().unwrap().to_owned();
+        assert_eq!(sys_hash.len(), 64);
+        assert_eq!(tools_hash.len(), 64);
+
+        // 2) 下一轮只有动态时钟行（messages[1]）变了、messages[0] 与 tools 未变：
+        // 必须命中 system_same=true 且原位保留动态 system 与用户消息
+        let turn2_msgs = vec![
+            ChatMessage::system("你是 MOSS 语音助手。"),
+            ChatMessage::system("当前时间：2026-12-14 10:01"),
+            ChatMessage::user("过了一分钟吗？"),
+        ];
+        let second = build_llm_request_trace_payload_with(
+            2,
+            false,
+            &turn2_msgs,
+            &tools,
+            day1,
+            dir_a.clone(),
+            Some(0),
+            Some(&cache),
+        );
+        assert_eq!(second["message_count"], 3);
+        assert_eq!(second["tool_count"], 1);
+        assert_eq!(second["system_same"], true);
+        assert_eq!(second["tools_same"], true);
+        assert_eq!(second["system_sha256"], sys_hash);
+        assert_eq!(second["tools_sha256"], tools_hash);
+        assert!(second.get("tools").is_none());
+        let second_msgs = second["messages"].as_array().unwrap();
+        assert_eq!(second_msgs.len(), 2);
+        assert_eq!(second_msgs[0]["role"], "system");
+        assert!(
+            second_msgs[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("10:01"),
+            "动态时钟 system 消息必须原位保留"
+        );
+        assert_eq!(second_msgs[1]["role"], "user");
+
+        // 3) 首条静态系统提示词变化：重写全量 messages，工具未变继续省略
+        let changed_sys_msgs = vec![
+            ChatMessage::system("你是 MOSS 新人设。"),
+            ChatMessage::user("继续聊"),
+        ];
+        let third = build_llm_request_trace_payload_with(
+            3,
+            false,
+            &changed_sys_msgs,
+            &tools,
+            day1,
+            dir_a.clone(),
+            Some(0),
+            Some(&cache),
+        );
+        assert!(third.get("system_same").is_none());
+        assert_eq!(third["tools_same"], true);
+        assert_eq!(third["messages"].as_array().unwrap().len(), 2);
+        assert!(third.get("tools").is_none());
+
+        // 4) 用户清空过程记录（clear_epoch 递增）：强制重写全量 system 与 tools
+        let after_clear = build_llm_request_trace_payload_with(
+            4,
+            false,
+            &changed_sys_msgs,
+            &tools,
+            day1,
+            dir_a.clone(),
+            Some(2),
+            Some(&cache),
+        );
+        assert!(after_clear.get("system_same").is_none());
+        assert!(after_clear.get("tools_same").is_none());
+        assert_eq!(after_clear["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(after_clear["tools"].as_array().unwrap().len(), 1);
+
+        // 5) 跨零点：重写全量
+        let next_day = build_llm_request_trace_payload_with(
+            5,
+            false,
+            &changed_sys_msgs,
+            &tools,
+            day2,
+            dir_a,
+            Some(2),
+            Some(&cache),
+        );
+        assert!(next_day.get("system_same").is_none());
+        assert!(next_day.get("tools_same").is_none());
+        assert_eq!(next_day["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(next_day["tools"].as_array().unwrap().len(), 1);
+
+        // 6) 切换过程记录目录：重写全量
+        let switched_dir = build_llm_request_trace_payload_with(
+            6,
+            false,
+            &changed_sys_msgs,
+            &tools,
+            day2,
+            dir_b,
+            Some(2),
+            Some(&cache),
+        );
+        assert!(switched_dir.get("system_same").is_none());
+        assert!(switched_dir.get("tools_same").is_none());
+        assert_eq!(switched_dir["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(switched_dir["tools"].as_array().unwrap().len(), 1);
     }
 }

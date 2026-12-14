@@ -714,9 +714,12 @@ impl StreamingEdgeDecoder {
                     ));
                 }
                 if !pending.is_empty() {
-                    eprintln!(
-                        "[moss-voice-providers/edge] 微软 Edge 原始 PCM 末尾多出 {} 字节奇尾，已丢弃",
-                        pending.len()
+                    laser_runtime::app_log::warn(
+                        "edge-tts",
+                        format!(
+                            "微软 Edge 原始 PCM 末尾多出 {} 字节奇尾，已丢弃",
+                            pending.len()
+                        ),
                     );
                     pending.clear();
                 }

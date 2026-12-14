@@ -1135,7 +1135,7 @@ impl IndexWorker {
         let (load_timeout, memory_note) =
             index_load_budget(moss_process::sysmem::memory_fit(index_memory_need()))?;
         if let Some(note) = &memory_note {
-            eprintln!("[moss-desktop] IndexTTS：{note}");
+            laser_runtime::app_log::info("voice", format!("IndexTTS：{note}"));
         }
         let with_note = |message: String| match &memory_note {
             Some(note) => format!("{message}（{note}）"),

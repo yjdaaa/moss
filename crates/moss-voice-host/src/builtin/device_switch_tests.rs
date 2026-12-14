@@ -260,9 +260,20 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
         "停止服务不清空诊断记录"
     );
 
-    // 诊断包：整份记录 + 不含任何密钥
+    // 诊断包：整份记录 + 附带脱敏运行日志尾部 + 不含任何密钥与 IP
+    let app_log_dir = laser_runtime::app_log::log_dir(&builtin.host.runtime_root.path);
+    std::fs::create_dir_all(&app_log_dir).unwrap();
+    let filler = "运行日志条目：正常启动完成。".repeat(200);
+    std::fs::write(
+        app_log_dir.join(laser_runtime::app_log::APP_LOG_FILE),
+        format!(
+            "2026-12-14 10:00:00.000 WARN [desktop] 连接 192.168.31.88 失败 api_key=sk-bundlelogsecret999\n{filler}\n"
+        ),
+    )
+    .unwrap();
     let bundle = builtin.diagnostics_bundle();
     assert_eq!(bundle["format"], "moss-voice-diagnostics");
+    assert_eq!(bundle["format_version"], 2);
     assert_eq!(bundle["app"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(bundle["events"].as_array().unwrap().len(), events.len());
     assert_eq!(bundle["events_dropped"]["info"], 0);
@@ -270,6 +281,25 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
     assert!(bundle["approvals"]["items"].is_array() && bundle["approvals"]["error"].is_null());
     assert_eq!(bundle["models"]["llm"]["model"], "gpt-test");
     assert_eq!(bundle["models"]["llm"]["key_set"], true);
+    let log_tail = bundle["app_log_tail"].as_str().unwrap();
+    assert!(
+        log_tail.len() > 2500,
+        "app_log_tail 不应被 scrub_diagnostic_text 按 2000 字截断：len={}",
+        log_tail.len()
+    );
+    assert!(
+        log_tail.contains("<ip>"),
+        "导出诊断包须遮盖运行日志中的 IP：{log_tail}"
+    );
+    assert!(!log_tail.contains("192.168.31.88"));
+    assert!(!log_tail.contains("sk-bundlelogsecret999"));
+    assert!(
+        bundle["included"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str() == Some("最近运行日志（已脱敏）"))
+    );
     let text = bundle.to_string();
     for secret in ["sk-test-llm", "sk-test-asr", "sk-test-tts"] {
         assert!(!text.contains(secret), "诊断包泄露了 {secret}");

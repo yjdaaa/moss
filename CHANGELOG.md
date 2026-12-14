@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 补齐运行日志与崩溃同步落盘、前端异常上报、诊断包日志尾部及 llm_request 去重（r115，2026-12-14）
+
+- **现象**：Windows GUI 正式版无控制台窗口，程序崩溃或后台 `eprintln!` 报错硬盘零痕迹；前端未捕获异常不落盘；关闭「完整过程记录」后服务启停与告警也停止落盘；诊断包缺运行日志且启动失败页无法直接打开日志目录；`llm_request` 每轮重复写完整提示词与工具 schema。
+- **根因与修复**：下沉脱敏至 `laser_runtime::redact`（同替 `HOME`/`USERPROFILE`）并新增 `app_log`（`<runtime_root>/logs/app/moss.log`，2 MiB × 5 轮转，改名失败保历史退避且 2 倍上限原地截断；有界通道异步写盘 + 崩溃钩子先发 `0x18` 再无锁同步落盘），替换生产 `eprintln!` 并设 `check-repo-hygiene.mjs` 门禁；新增 `errorReport.js` + `report_frontend_error` / `open_app_log_dir`（主窗口来源校验含启动失败页、脱敏限流）；`DiagnosticsLog::push_in_flow` 无条件镜像不含对话原话的系统事件；诊断包 `format_version` 升 `2` 并附 256 KiB 脱敏 `app_log_tail`（契约变更）；`llm_request` 按会话/日期/目录/`clear_epoch` 对首条静态 `system` 与 `tools` 做哈希去重，动态系统消息原位保留（同步 `safety.md`、`api-contracts.md`、`fusion-technical-spec.md` r115）。
+- **验证**：新增 `app_log`（含轮转改名失败保历史与 2 倍原地截断）、`redact`、崩溃钩子顺序、`format_app_log_event`、`llm_request` 去重、`client_log`、`errorReport.test.mjs` 与 `checkRustNoEprintln` 单测并扩展诊断包与 Tauri 门禁断言；经 2 轮异构复核清零（0 Blocker / 0 Important）与 `node scripts/verify.mjs --finish`（142 项脚本单测、全工作区 clippy 与 2260 项 Rust 单测、767 项前端单测、26 项浏览器测试、前端构建、41 项回环 E2E 与本机 `MOSS.app` 快更验签）全绿；涉及 Windows/Android 分支、`windows-schema.json` 与 Windows 实机轮转/打包页待 CI 与实机复测，状态 `partial`。
+- **关联**：`crates/laser-runtime/src/{redact,app_log,process_trace}.rs`、`crates/laser-host/src/lib.rs`、`crates/moss-voice-server/src/{state,conversation,session.rs,session/{lifecycle,notify,turn}.rs}`、`crates/moss-voice-host/src/builtin/status.rs`、`apps/desktop/src-tauri/src/{client_log,lib}.rs`、`frontend/src/{errorReport.js,main.jsx,components/{VoiceErrorBoundary,ProcessTraceSection}.jsx}`、`scripts/check-repo-hygiene.mjs`。
+
 ### 限制思考中续说合并上限、实现 Edge 流式合成并补齐热替换模型日志（n230，2026-12-14）
 
 - **现象**：Windows 实机 44 轮日志暴露 3 处体验与可观测性短板：思考中「用户接着说」无合并上限，连续背景/长话滚雪球到 29.3 秒把本地识别拖慢并致小智超时无回应；微软 Edge TTS 非流式整句缓冲且关闭握手慢，首句延迟 2.5～4.1 秒；`service_hot_swap` 日志未记录切换前后的具体模型名。

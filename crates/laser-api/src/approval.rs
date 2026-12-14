@@ -173,9 +173,9 @@ fn audit_entry(
 /// 降低风险的状态变化（拒绝、过期、失败）不因审计写入失败而回退，只记录到错误输出。
 fn audit_best_effort(db: &RuntimeDb, entry: &AuditEntry) {
     if let Err(error) = db.append_audit(entry) {
-        eprintln!(
-            "[laser-api] 审计记录写入失败（{}）: {error:?}",
-            entry.action.as_str()
+        laser_runtime::app_log::warn(
+            "laser-api",
+            format!("审计记录写入失败（{}）: {error:?}", entry.action.as_str()),
         );
     }
 }

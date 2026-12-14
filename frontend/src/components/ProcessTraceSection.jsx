@@ -71,6 +71,9 @@ function ProcessTracePanel({ hasVoice = true }) {
     requestSeq.current += 1;
     try {
       const result = await tauriInvoke()(command);
+      if (command === "open_app_log_dir") {
+        return;
+      }
       if (command !== "pick_process_trace_dir" || result !== null) {
         const next = await call({});
         if (command !== "open_process_trace_dir") {
@@ -82,7 +85,8 @@ function ProcessTracePanel({ hasVoice = true }) {
         }
       }
     } catch (error) {
-      await showAlert(String(error?.message ?? error), { title: "保存位置设置失败", tone: "error" });
+      const title = command === "open_app_log_dir" ? "打开运行日志文件夹失败" : "保存位置设置失败";
+      await showAlert(String(error?.message ?? error), { title, tone: "error" });
     } finally {
       setBusy(false);
     }
@@ -187,6 +191,9 @@ function ProcessTracePanel({ hasVoice = true }) {
             </button>
             <button type="button" className="btn btn-ghost" id="settings-process-trace-open" disabled={busy || !status || status.available === false} onClick={() => void directoryCommand("open_process_trace_dir")}>
               <FolderOpen size={14} /> 打开文件夹
+            </button>
+            <button type="button" className="btn btn-ghost" id="settings-app-log-open" disabled={busy} onClick={() => void directoryCommand("open_app_log_dir")}>
+              <FolderOpen size={14} /> 打开运行日志
             </button>
           </div>
           <div className="settings-box-4">自选位置会使用其中的 moss-process-trace 文件夹；更换后旧记录留在原处，需自行清理。</div>

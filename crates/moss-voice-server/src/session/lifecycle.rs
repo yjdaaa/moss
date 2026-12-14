@@ -343,6 +343,7 @@ impl<'a> Session<'a> {
             pending_timers: VecDeque::new(),
             speaking_timer_turn: None,
             tts_prefetch_disabled: Arc::new(crate::conversation::TtsPrefetchGate::default()),
+            llm_request_dedup: crate::conversation::LlmRequestDedupCache::default(),
             last_inbound: Instant::now(),
             probe_sent_at: None,
             probe_deadline: None,
@@ -867,6 +868,7 @@ impl<'a> Session<'a> {
                         DiagCategory::Device,
                         format!("计时提醒已到期，正在播报：{}", timer.speech),
                     )
+                    .app_log_text("计时提醒已到期，正在播报")
                     .source(crate::DiagSource::Xiaozhi),
                     device_flow(self.device_id),
                 );
@@ -894,6 +896,10 @@ impl<'a> Session<'a> {
                             dropped.attempts, dropped.speech
                         ),
                     )
+                    .app_log_text(format!(
+                        "计时提醒已到期（连续 {} 次被打断或合成失败，未播报）",
+                        dropped.attempts
+                    ))
                     .source(crate::DiagSource::Xiaozhi),
                     device_flow(self.device_id),
                 );
@@ -949,6 +955,7 @@ impl<'a> Session<'a> {
                         DiagCategory::Device,
                         format!("计时提醒已到期（常连待机：先试让设备直接说出来，用不了改发屏幕提示）：{speech}"),
                     )
+                    .app_log_text("计时提醒已到期（常连待机待播报）")
                     .source(crate::DiagSource::Xiaozhi),
                     device_flow(self.device_id),
                 );
@@ -964,6 +971,10 @@ impl<'a> Session<'a> {
                             self.device_id
                         ),
                     )
+                    .app_log_text(format!(
+                        "计时提醒已到期（设备 {} 发送失败，未播报）",
+                        self.device_id
+                    ))
                     .source(crate::DiagSource::Xiaozhi),
                     device_flow(self.device_id),
                 );
@@ -975,6 +986,7 @@ impl<'a> Session<'a> {
                     DiagCategory::Device,
                     format!("计时提醒已到期（已在屏幕提示）：{speech}"),
                 )
+                .app_log_text("计时提醒已到期（已在屏幕提示）")
                 .source(crate::DiagSource::Xiaozhi),
                 device_flow(self.device_id),
             );
@@ -1012,6 +1024,10 @@ impl<'a> Session<'a> {
                         self.device_id, timer.speech
                     ),
                 )
+                .app_log_text(format!(
+                    "计时提醒已到期（设备 {} {reason}，未播报）",
+                    self.device_id
+                ))
                 .source(crate::DiagSource::Xiaozhi),
                 device_flow(self.device_id),
             );
@@ -1053,6 +1069,7 @@ impl<'a> Session<'a> {
                                 timer.speech
                             ),
                         )
+                        .app_log_text("计时提醒已到期（连接即将关闭，已在屏幕提示）")
                         .source(crate::DiagSource::Xiaozhi),
                         device_flow(self.device_id),
                     );
@@ -1068,6 +1085,10 @@ impl<'a> Session<'a> {
                         self.device_id, timer.speech
                     ),
                 )
+                .app_log_text(format!(
+                    "计时提醒已到期（设备 {} {reason}，未播报）",
+                    self.device_id
+                ))
                 .source(crate::DiagSource::Xiaozhi),
                 device_flow(self.device_id),
             );

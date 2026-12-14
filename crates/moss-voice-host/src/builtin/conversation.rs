@@ -1549,7 +1549,7 @@ impl BuiltinVoice {
         let warning = format!(
             "本地合成（{label}）在这台电脑上没能启动（{error}），已临时改用备用本地合成出声，音色会不同"
         );
-        eprintln!("[moss-desktop] {warning}");
+        laser_runtime::app_log::warn("voice", &warning);
         self.diagnostics.push_from(
             moss_voice_server::DiagSource::Moss,
             EventRecord::warn(DiagCategory::Model, warning.clone())
@@ -2320,7 +2320,7 @@ impl BuiltinVoice {
                     "主语音合成初始化失败（{}），已临时改用备用本地合成出声，服务照常运行",
                     err.message
                 );
-                eprintln!("[moss-desktop] {warning}");
+                laser_runtime::app_log::warn("voice", &warning);
                 self.diagnostics.push_from(
                     moss_voice_server::DiagSource::Moss,
                     EventRecord::warn(DiagCategory::Model, warning.clone())
@@ -2449,7 +2449,7 @@ impl BuiltinVoice {
                         "声纹按人记忆暂未生效（{}）：当前按未知身份处理、不会回退共享设备记忆，请下载声纹模型后重启内置服务",
                         error.message
                     );
-                    eprintln!("[moss-desktop] {warning}");
+                    laser_runtime::app_log::warn("voice", &warning);
                     self.diagnostics.push_from(
                         moss_voice_server::DiagSource::Moss,
                         EventRecord::warn(DiagCategory::Model, warning.clone())

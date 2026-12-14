@@ -560,7 +560,10 @@ fn strict_bridge_gate(
         },
     };
     if let Err(error) = backend.audit(&entry) {
-        eprintln!("[laser-mcp] 审计记录写入失败（拒绝照常生效）: {error}");
+        laser_runtime::app_log::warn(
+            "laser-mcp",
+            format!("审计记录写入失败（拒绝照常生效）: {error}"),
+        );
     }
     Some(result)
 }

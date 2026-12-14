@@ -850,7 +850,7 @@ impl BuiltinVoice {
                         let note = format!(
                             "本地 Laya 在 {device} 上启动后提前退出（可能是显存不足或驱动不兼容），已自动改用 CPU 重新启动"
                         );
-                        eprintln!("[moss-desktop] {note}");
+                        laser_runtime::app_log::warn("voice-jev", &note);
                         self.diagnostics.push_from(
                             moss_voice_server::DiagSource::Moss,
                             EventRecord::warn(DiagCategory::Model, note),
@@ -920,12 +920,52 @@ impl BuiltinVoice {
                 let id_owned = canonical_id.to_owned();
                 drop(start_guard);
                 let _ = std::thread::Builder::new()
-                        .name(format!("onejev-start-{canonical_id}"))
-                        .spawn(move || {
-                            let _bg_guard = start_lock
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    .name(format!("onejev-start-{canonical_id}"))
+                    .spawn(move || {
+                        let _bg_guard = start_lock
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                            if let Ok(mut r) = laya_slot.lock() {
+                                if r.generation == start_generation {
+                                    r.starting_model = None;
+                                    r.starting_cancel = None;
+                                }
+                                if r.cancelling_model.as_deref() == Some(id_owned.as_str()) {
+                                    r.cancelling_model = None;
+                                }
+                            }
+                            return;
+                        }
+                        match moss_voice::onejev::OneJevGateway::start_with_cancel(
+                            &id_owned,
+                            &model_dir,
+                            &models_root,
+                            addr,
+                            mirror_hint.as_deref(),
+                            &cancel,
+                        ) {
+                            Ok(mut gw) => {
+                                if let Ok(mut r) = laya_slot.lock() {
+                                    if r.cancelling_model.as_deref() == Some(id_owned.as_str()) {
+                                        r.cancelling_model = None;
+                                    }
+                                    if r.generation != start_generation
+                                        || cancel.load(std::sync::atomic::Ordering::SeqCst)
+                                    {
+                                        gw.stop();
+                                    } else {
+                                        r.starting_model = None;
+                                        r.starting_cancel = None;
+                                        r.onejev = Some(gw);
+                                        r.active_model = Some(id_owned);
+                                        r.last_failure = None;
+                                    }
+                                } else {
+                                    gw.stop();
+                                }
+                            }
+                            Err(err) => {
                                 if let Ok(mut r) = laya_slot.lock() {
                                     if r.generation == start_generation {
                                         r.starting_model = None;
@@ -935,60 +975,27 @@ impl BuiltinVoice {
                                         r.cancelling_model = None;
                                     }
                                 }
-                                return;
-                            }
-                            match moss_voice::onejev::OneJevGateway::start_with_cancel(
-                                &id_owned,
-                                &model_dir,
-                                &models_root,
-                                addr,
-                                mirror_hint.as_deref(),
-                                &cancel,
-                            ) {
-                                Ok(mut gw) => {
-                                    if let Ok(mut r) = laya_slot.lock() {
-                                        if r.cancelling_model.as_deref() == Some(id_owned.as_str())
-                                        {
-                                            r.cancelling_model = None;
-                                        }
-                                        if r.generation != start_generation
-                                            || cancel.load(std::sync::atomic::Ordering::SeqCst)
-                                        {
-                                            gw.stop();
-                                        } else {
-                                            r.starting_model = None;
-                                            r.starting_cancel = None;
-                                            r.onejev = Some(gw);
-                                            r.active_model = Some(id_owned);
-                                            r.last_failure = None;
-                                        }
-                                    } else {
-                                        gw.stop();
-                                    }
-                                }
-                                Err(err) => {
-                                    if let Ok(mut r) = laya_slot.lock() {
-                                        if r.generation == start_generation {
-                                            r.starting_model = None;
-                                            r.starting_cancel = None;
-                                        }
-                                        if r.cancelling_model.as_deref() == Some(id_owned.as_str())
-                                        {
-                                            r.cancelling_model = None;
-                                        }
-                                    }
-                                    if !cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                                        eprintln!("[moss-desktop] 本地 OneJev ({id_owned}) 后台启动失败：{err}");
-                                        diagnostics.push_from(moss_voice_server::DiagSource::Moss, local_jev_failure(&format!("本地 OneJev（{id_owned}）后台启动失败"), &err));
-                                        if let Ok(mut r) = laya_slot.lock()
-                                            && r.generation == start_generation
-                                        {
-                                            r.last_failure = Some((id_owned.clone(), err));
-                                        }
+                                if !cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                                    laser_runtime::app_log::warn(
+                                        "voice-jev",
+                                        format!("本地 OneJev ({id_owned}) 后台启动失败：{err}"),
+                                    );
+                                    diagnostics.push_from(
+                                        moss_voice_server::DiagSource::Moss,
+                                        local_jev_failure(
+                                            &format!("本地 OneJev（{id_owned}）后台启动失败"),
+                                            &err,
+                                        ),
+                                    );
+                                    if let Ok(mut r) = laya_slot.lock()
+                                        && r.generation == start_generation
+                                    {
+                                        r.last_failure = Some((id_owned.clone(), err));
                                     }
                                 }
                             }
-                        });
+                        }
+                    });
                 return Ok(());
             }
 
@@ -1753,7 +1760,10 @@ impl BuiltinVoice {
         match laya_action {
             LayaAction::Start => {
                 if let Err(err) = self.ensure_laya_running(false) {
-                    eprintln!("[moss-desktop] 本地 Jev 决策服务启动失败：{err}");
+                    laser_runtime::app_log::warn(
+                        "voice-jev",
+                        format!("本地 Jev 决策服务启动失败：{err}"),
+                    );
                     self.diagnostics.push_from(
                         moss_voice_server::DiagSource::Moss,
                         local_jev_failure("切换 Jev 设置后本地 Jev 决策服务启动失败", &err),

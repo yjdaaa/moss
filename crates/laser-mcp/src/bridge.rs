@@ -98,13 +98,18 @@ pub(crate) fn run_bridge_timed(
             timing,
         );
         match &outcome {
-            Ok(()) => eprintln!("[mcp-bridge] 连接正常关闭: {redacted}"),
+            Ok(()) => {
+                laser_runtime::app_log::info("mcp-bridge", format!("连接正常关闭: {redacted}"))
+            }
             Err(error) => {
                 let error = scrub_token(error, endpoint);
                 telemetry_for(backend.as_deref()).link_down(link_id, Some(&error));
-                eprintln!(
-                    "[mcp-bridge] 连接失败/断开 ({redacted}): {error}；{}s 后重连",
-                    backoff.as_secs()
+                laser_runtime::app_log::warn(
+                    "mcp-bridge",
+                    format!(
+                        "连接失败/断开 ({redacted}): {error}；{}s 后重连",
+                        backoff.as_secs()
+                    ),
                 );
             }
         }
@@ -218,7 +223,10 @@ fn serve_one_connection(
     use tungstenite::{Message, stream::MaybeTlsStream};
     let (mut socket, _response) = tungstenite::connect(endpoint).map_err(|e| e.to_string())?;
     stats.connections.fetch_add(1, Ordering::Relaxed);
-    eprintln!("[mcp-bridge] 已连接 {}", redact_endpoint(endpoint));
+    laser_runtime::app_log::info(
+        "mcp-bridge",
+        format!("已连接 {}", redact_endpoint(endpoint)),
+    );
     let telemetry = telemetry_for(backend);
     // 顶栏“小智”状态的来源：连接期间该接入点为已连接，函数以任何方式返回时由守卫置为断开。
     let _link = LinkGuard::connect(telemetry, link_id, &redact_endpoint(endpoint));

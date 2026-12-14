@@ -750,6 +750,10 @@ pub(crate) fn dispatch_fired_timer_to(
                     fired.device_id
                 ),
             )
+            .app_log_text(format!(
+                "计时提醒已到期（设备 {} 不在线，未播报）",
+                fired.device_id
+            ))
             .source(DiagSource::Xiaozhi),
             session::device_flow(&fired.device_id),
         );
@@ -2592,6 +2596,10 @@ impl VoiceServer {
                         pending.device_id
                     ),
                 )
+                .app_log_text(format!(
+                    "内置语音服务已停止，未到期计时提醒已丢失（设备 {}，剩余约 {rem}）",
+                    pending.device_id
+                ))
                 .source(DiagSource::Xiaozhi),
                 session::device_flow(&pending.device_id),
             );

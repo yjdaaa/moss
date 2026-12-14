@@ -1,4 +1,5 @@
 pub mod agent_store;
+pub mod app_log;
 pub mod config;
 pub mod context_store;
 pub mod db;
@@ -8,6 +9,7 @@ pub mod jev_feedback;
 pub mod knowledge_store;
 pub mod paths;
 pub mod process_trace;
+pub mod redact;
 pub mod retention;
 pub mod root;
 pub mod settings_store;

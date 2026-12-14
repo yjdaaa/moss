@@ -23,6 +23,8 @@
     "allow-pick-process-trace-dir",
     "allow-reset-process-trace-dir",
     "allow-open-process-trace-dir",
+    "allow-report-frontend-error",
+    "allow-open-app-log-dir",
     "allow-minimize-to-tray",
     "allow-exit-application",
     "allow-app-update-status",

@@ -423,7 +423,10 @@ pub(crate) fn finalize_workflow_record(
                 map.insert("send_result".into(), send_result);
             }
             if let Err(error) = effective_store.put(&stored) {
-                eprintln!("[laser-api] 任务 {workflow_id} 终态落库失败: {error:?}");
+                laser_runtime::app_log::warn(
+                    "laser-api",
+                    format!("任务 {workflow_id} 终态落库失败: {error:?}"),
+                );
                 emit_laser_event(
                     event_sink,
                     LaserEvent {
@@ -441,7 +444,10 @@ pub(crate) fn finalize_workflow_record(
         }
         Ok(None) => {}
         Err(error) => {
-            eprintln!("[laser-api] 任务 {workflow_id} 终态读取失败: {error:?}");
+            laser_runtime::app_log::warn(
+                "laser-api",
+                format!("任务 {workflow_id} 终态读取失败: {error:?}"),
+            );
             emit_laser_event(
                 event_sink,
                 LaserEvent {

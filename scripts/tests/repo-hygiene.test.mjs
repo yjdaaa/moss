@@ -9,6 +9,7 @@ import {
   checkPs1Ascii,
   checkRepoHygiene,
   checkRustInnerAllow,
+  checkRustNoEprintln,
   checkSensitiveContent,
   checkTrackedPathPolicy,
 } from "../check-repo-hygiene.mjs";
@@ -47,6 +48,55 @@ test("禁止 Rust 源码整文件 #![allow(clippy::...)]", () => {
   );
   assert.equal(multiLineHit.length, 1);
   assert.equal(multiLineHit[0].line, 2);
+});
+
+test("禁止 crates/ 与 apps/ 生产 Rust 代码直接调用 eprintln!，放行 app_log 与测试代码", () => {
+  const ep = "eprint" + "ln!";
+  assert.equal(
+    checkRustNoEprintln("crates/laser-api/src/lib.rs", `fn run() { ${ep}("oops"); }\n`).length,
+    1,
+  );
+  assert.deepEqual(
+    checkRustNoEprintln("crates/laser-runtime/src/app_log.rs", `fn log() { ${ep}("ok"); }\n`),
+    [],
+  );
+  assert.deepEqual(
+    checkRustNoEprintln("apps/moss-voice-local/src/main.rs", `fn main() { ${ep}("ok"); }\n`),
+    [],
+  );
+  assert.deepEqual(
+    checkRustNoEprintln("crates/laser-core/src/tests.rs", `fn t() { ${ep}("ok"); }\n`),
+    [],
+  );
+  const withCfgTest = [
+    "fn prod() {}",
+    "#[cfg(test)]",
+    "mod tests {",
+    `    fn t() { ${ep}("ok in test"); }`,
+    "}",
+  ].join("\n");
+  assert.deepEqual(checkRustNoEprintln("crates/laser-core/src/demo.rs", withCfgTest), []);
+
+  // 单行 #[cfg(test)] use ...; 不得吞掉紧随其后的生产代码块
+  const singleLineCfg = [
+    "#[cfg(test)] use std::fmt;",
+    "fn prod() {",
+    `    ${ep}("must catch");`,
+    "}",
+  ].join("\n");
+  const singleLineHits = checkRustNoEprintln("crates/laser-core/src/demo.rs", singleLineCfg);
+  assert.equal(singleLineHits.length, 1);
+  assert.equal(singleLineHits[0].line, 3);
+
+  // 字符串字面量中的 http:// 不得当作行注释截断同一行后续的 eprintln!
+  const urlLine = `fn prod() { let u = "http://127.0.0.1"; ${ep}("after url {u}"); }\n`;
+  assert.equal(checkRustNoEprintln("crates/laser-core/src/demo.rs", urlLine).length, 1);
+
+  // 注释里的 eprintln! 放行
+  assert.deepEqual(
+    checkRustNoEprintln("crates/laser-core/src/demo.rs", `fn prod() { // ${ep}("comment");\n}\n`),
+    [],
+  );
 });
 
 test("拒绝 .env、运行目录与私钥文件被跟踪", () => {

@@ -2143,11 +2143,12 @@ fn n147_in_turn_fallback_stays_pinned_and_next_turn_retries_primary() {
     assert_eq!(t1.tts_fallback_reasons, vec!["timeout".to_owned()]);
     let events = server.status().events;
     assert!(
-        events
-            .iter()
-            .any(|e| e.text.contains("主语音合成失败（类别：超时）")
-                && e.text.contains("第一句失败")),
-        "降级事件应写明主合成失败类别与原文摘要，实际事件：{events:?}"
+        events.iter().any(|e| {
+            e.text.contains("主语音合成失败（类别：超时）")
+                && !e.text.contains("第一句失败")
+                && e.detail.as_deref().unwrap_or("").contains("第一句失败")
+        }),
+        "降级事件应写明主合成失败类别，并将原文摘要放在 detail（避免落入运行日志），实际事件：{events:?}"
     );
 
     // 第 2 轮：下一轮重新先试主合成且不走兜底

@@ -1383,10 +1383,13 @@ impl GptSovitsWorker {
                     return Err(error);
                 }
                 Err(error) => {
-                    eprintln!(
-                        "[moss-desktop] {} 在 {} 上启动失败：{error}",
-                        variant.label(),
-                        attempt.device.as_str()
+                    laser_runtime::app_log::warn(
+                        "voice",
+                        format!(
+                            "{} 在 {} 上启动失败：{error}",
+                            variant.label(),
+                            attempt.device.as_str()
+                        ),
                     );
                     if attempt.device == Backend::Cuda {
                         cuda_failure = Some(error.clone());

@@ -893,7 +893,10 @@ impl ApiService {
         {
             Some(Ok(count)) => count,
             Some(Err(error)) => {
-                eprintln!("[laser-api] 启动时处理遗留审批失败: {}", error.message());
+                laser_runtime::app_log::warn(
+                    "laser-api",
+                    format!("启动时处理遗留审批失败: {}", error.message()),
+                );
                 0
             }
             None => 0,
@@ -969,11 +972,14 @@ impl ApiService {
         let event_sink = self.event_sink.clone();
         std::sync::Arc::new(move |hit: &laser_device::DryRunBlockedCommand| {
             let source_label = bench_source.map(|s| s.source_key()).unwrap_or("local");
-            eprintln!(
-                "[laser-api][dry-run][source={source_label}] 传输层兜底拦截 {}（已替换为 {}）：{}",
-                hit.code,
-                hit.blocked_comment(),
-                hit.original_line
+            laser_runtime::app_log::warn(
+                "laser-api",
+                format!(
+                    "[dry-run][source={source_label}] 传输层兜底拦截 {}（已替换为 {}）：{}",
+                    hit.code,
+                    hit.blocked_comment(),
+                    hit.original_line
+                ),
             );
             crate::process_trace::trace_dry_run_blocked_with_meta(
                 trace.as_ref(),

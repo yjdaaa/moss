@@ -968,8 +968,9 @@ impl BuiltinVoice {
                 self.ensure_laya_running(false)
                     .map_err(|msg| CenterError::new("laya_env_missing", 412, msg))?;
             } else if let Err(err) = self.ensure_laya_running(false) {
-                eprintln!(
-                    "[moss-desktop] 本地 Jev 决策服务未就绪（不影响其余本地设置保存）：{err}"
+                laser_runtime::app_log::warn(
+                    "voice-jev",
+                    format!("本地 Jev 决策服务未就绪（不影响其余本地设置保存）：{err}"),
                 );
                 self.diagnostics.push_from(
                     moss_voice_server::DiagSource::Moss,

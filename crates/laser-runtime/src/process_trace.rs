@@ -178,6 +178,8 @@ struct Inner {
     /// 占用统计缓存与代数：写入入队、清空、清理、换目录都会递增代数，遍历前后代数一致才写入缓存。
     usage_cache: Mutex<Option<UsageCache>>,
     usage_gen: AtomicU64,
+    /// `clear()` 调用代数：每次清空过程记录递增，供 `llm_request` 等会话级去重缓存失效重发全量。
+    clear_epoch: AtomicU64,
     #[cfg(test)]
     usage_scan_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// 上次读 `settings.json` 的时刻；谁拿到锁谁去刷新，其余线程直接用上次读数。
@@ -252,6 +254,7 @@ impl ProcessTrace {
                 loaded: AtomicBool::new(loaded),
                 usage_cache: Mutex::new(None),
                 usage_gen: AtomicU64::new(1),
+                clear_epoch: AtomicU64::new(0),
                 #[cfg(test)]
                 usage_scan_hook: Mutex::new(None),
                 checked: Mutex::new(None),
@@ -826,12 +829,19 @@ impl ProcessTrace {
         *lock(&self.inner.disk_checked) = None;
     }
 
+    /// 返回 `clear()` 清空代数，供会话级 `llm_request` 去重缓存感知清空并重新写出全量。
+    pub fn clear_epoch(&self) -> u64 {
+        self.inner.clear_epoch.load(Ordering::Acquire)
+    }
+
     /// 删除全部记录（设置页“清空过程记录”）。
     pub fn clear(&self) -> std::io::Result<()> {
         self.bump_usage_gen();
+        self.inner.clear_epoch.fetch_add(1, Ordering::AcqRel);
         let result = self.clear_now();
-        // 清完再递增代数：清的过程中并发的统计不会把旧结果留在缓存里
+        // 清完再递增代数：清的过程中并发的统计与去重缓存都不会把旧状态留在内存中
         self.bump_usage_gen();
+        self.inner.clear_epoch.fetch_add(1, Ordering::AcqRel);
         result
     }
 

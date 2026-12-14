@@ -6,6 +6,7 @@ use std::sync::{
 use tauri::{Emitter, Manager};
 
 mod app_update;
+mod client_log;
 mod export;
 mod notify;
 mod process_trace;
@@ -203,7 +204,7 @@ pub(crate) fn decide_window_close(window_label: &str, backend_ready: bool) -> Wi
     WindowCloseDecision::PromptFrontendClose
 }
 
-/// 主窗口生命周期守卫（仅用于 `minimize_to_tray` 与 `exit_application`）。
+/// 主窗口生命周期与低权限运行日志守卫（用于 `minimize_to_tray`、`exit_application`、`report_frontend_error` 与 `open_app_log_dir`）。
 pub(crate) fn require_window_lifecycle_access(
     window: &tauri::WebviewWindow,
     action: &str,
@@ -295,7 +296,10 @@ fn start_backend(
                 let origin = match host.spawn_http_server() {
                     Ok((_handle, port)) => Ok(loopback_origin(port)),
                     Err(e) => {
-                        eprintln!("警告: 后端服务监听启动失败: {e}");
+                        laser_runtime::app_log::error(
+                            "desktop",
+                            format!("后端服务监听启动失败: {e}"),
+                        );
                         Err(format!("后端服务无法监听本机端口: {e}"))
                     }
                 };
@@ -304,17 +308,23 @@ fn start_backend(
                 match moss_voice::settings::migrate_legacy_self_hosted(
                     &host.runtime_root.path.join("settings.json"),
                 ) {
-                    Ok(true) => eprintln!("提示：语音链路“自建服务端”已删除，已改为 MOSS 内置服务"),
+                    Ok(true) => laser_runtime::app_log::info(
+                        "desktop",
+                        "语音链路“自建服务端”已删除，已改为 MOSS 内置服务",
+                    ),
                     Ok(false) => {}
-                    Err(e) => eprintln!("警告: 迁移旧的自建语音链路设置失败: {e}"),
+                    Err(e) => laser_runtime::app_log::warn(
+                        "desktop",
+                        format!("迁移旧的自建语音链路设置失败: {e}"),
+                    ),
                 }
                 // 小智 MCP 桥接（MCP_ENDPOINT 未配置时静默跳过）
                 let _mcp_bridge = host.spawn_mcp_bridge();
                 (Some(host), origin)
             }
             Err(e) => {
-                eprintln!("警告: 后端服务进程内初始化提示: {e}");
-                // Windows 发行版与 Android 没有控制台，eprintln 看不到；把原因交给页面显示。
+                laser_runtime::app_log::error("desktop", format!("后端服务进程内初始化提示: {e}"));
+                // Windows 发行版与 Android 没有控制台，把原因写入运行日志并交给页面显示。
                 (None, Err(format!("后端服务初始化失败: {e}")))
             }
         };
@@ -375,6 +385,8 @@ pub fn run() {
             process_trace::pick_process_trace_dir,
             process_trace::reset_process_trace_dir,
             process_trace::open_process_trace_dir,
+            client_log::report_frontend_error,
+            client_log::open_app_log_dir,
             minimize_to_tray,
             exit_application,
             app_update::app_update_status,
@@ -622,7 +634,10 @@ pub fn run() {
                         api.prevent_close();
                         // 优先通知前端弹出“最小化到托盘 / 完全退出”选择框
                         if let Err(e) = window.emit("moss:close-requested", ()) {
-                            eprintln!("通知前端关闭弹窗失败，自动兜底最小化到系统托盘: {e}");
+                            laser_runtime::app_log::warn(
+                                "desktop",
+                                format!("通知前端关闭弹窗失败，自动兜底最小化到系统托盘: {e}"),
+                            );
                             let _ = window.hide();
                         }
                     }
@@ -693,6 +708,7 @@ mod tests {
         ]
         .into_iter()
         .chain(crate::app_update::COMMANDS)
+        .chain(crate::client_log::COMMANDS)
         .chain(crate::notify::COMMANDS)
         .chain(crate::voice::COMMANDS)
         .chain(crate::voice_builtin::COMMANDS)
@@ -1030,6 +1046,23 @@ mod tests {
             let start = lib_src.find(sig).expect(sig);
             let body = &lib_src[start..start + lib_src[start..].find("\n}\n").expect(sig)];
             assert!(body.contains(call), "{sig} 须校验主窗口来源");
+        }
+        let client_log_src = include_str!("client_log.rs");
+        for command in crate::client_log::COMMANDS {
+            let start = client_log_src
+                .find(&format!("pub fn {command}("))
+                .or_else(|| client_log_src.find(&format!("pub async fn {command}(")))
+                .expect(command);
+            let body = &client_log_src
+                [start..start + client_log_src[start..].find("\n}\n").expect(command)];
+            let open_brace = body.find("{\n").expect(command);
+            assert!(
+                body[open_brace..]
+                    .trim_start_matches("{\n")
+                    .trim_start()
+                    .starts_with("crate::require_window_lifecycle_access(&window,"),
+                "{command} 必须在函数首行固定受信任主窗口来源"
+            );
         }
         let lifecycle_guard = lib_src
             .find("pub(crate) fn require_window_lifecycle_access(")

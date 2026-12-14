@@ -17,7 +17,7 @@ pub(super) fn scan_music_for_start(
         Ok(found) => (Some(Arc::new(found)), None),
         Err(_) => {
             let warning = "本地音乐目录当前不可用（换电脑或移动盘拔出时请重新选择音乐文件夹），本次启动已跳过本地音乐".to_owned();
-            eprintln!("[moss-desktop] {warning}");
+            laser_runtime::app_log::warn("voice", &warning);
             (None, Some(warning))
         }
     }

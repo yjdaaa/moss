@@ -246,7 +246,10 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 setting_path.clone(),
                 vec![host.runtime_root.path.clone()],
             ) {
-                eprintln!("[moss-desktop] AgentRun 只读工具不可用：{error}");
+                laser_runtime::app_log::warn(
+                    "voice",
+                    format!("AgentRun 只读工具不可用：{error}"),
+                );
                 diagnostics.push_from(
                     moss_voice_server::DiagSource::Moss,
                     EventRecord::warn(
@@ -279,7 +282,10 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
             let cleaned = models.clean_leftovers();
             moss_usb_provision::sweep_usb_temp_dir(&host.runtime_root.path.join("usb-nvs-tmp"));
             if cleaned > 0 {
-                eprintln!("[moss-desktop] 已清理 {cleaned} 个本地模型下载残留");
+                laser_runtime::app_log::info(
+                    "voice",
+                    format!("已清理 {cleaned} 个本地模型下载残留"),
+                );
                 diagnostics.push_from(
                     moss_voice_server::DiagSource::Moss,
                     EventRecord::info(
@@ -298,8 +304,11 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 roots.dedup();
                 let reaped = moss_voice::onejev::reap_orphaned_llama_servers(&roots);
                 if reaped > 0 {
-                    eprintln!(
-                        "[moss-desktop] 已结束 {reaped} 个上次异常退出遗留的本地 OneJev 推理进程"
+                    laser_runtime::app_log::warn(
+                        "voice",
+                        format!(
+                            "已结束 {reaped} 个上次异常退出遗留的本地 OneJev 推理进程"
+                        ),
                     );
                     diagnostics.push_from(
                         moss_voice_server::DiagSource::Moss,
@@ -319,8 +328,11 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                     moss_voice::audio_cpp::reap_orphaned_audiocpp_servers(&audiocpp_roots);
                 let _ = moss_voice::audio_cpp::sweep_leftover_audiocpp_configs(&clone_root);
                 if reaped_audio > 0 {
-                    eprintln!(
-                        "[moss-desktop] 已结束 {reaped_audio} 个上次异常退出遗留的本地声音克隆推理进程"
+                    laser_runtime::app_log::warn(
+                        "voice",
+                        format!(
+                            "已结束 {reaped_audio} 个上次异常退出遗留的本地声音克隆推理进程"
+                        ),
                     );
                     diagnostics.push_from(
                         moss_voice_server::DiagSource::Moss,
@@ -380,7 +392,10 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
             if let Ok(db) = host.db.lock()
                 && let Err(error) = db.recover_firmware_downloads(now())
             {
-                eprintln!("[moss-desktop] 固件下载记录恢复失败，固件传输仍禁用");
+                laser_runtime::app_log::error(
+                    "voice",
+                    "固件下载记录恢复失败，固件传输仍禁用",
+                );
                 diagnostics.push_from(
                     moss_voice_server::DiagSource::Moss,
                     EventRecord::error(
@@ -425,7 +440,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 && let Some(event) = notice.event_record(&models, &initial_settings)
             {
                 if let Some(warn) = notice.warning_text(&models, &initial_settings) {
-                    eprintln!("[moss-desktop] {warn}");
+                    laser_runtime::app_log::warn("voice", &warn);
                 }
                 diagnostics.push_from(moss_voice_server::DiagSource::Moss, event);
             }
@@ -606,14 +621,20 @@ pub fn autostart(state: &BuiltinState) {
         .name("voice-builtin-autostart".into())
         .spawn(move || {
             if start_feedback_laya && let Err(err) = builtin.ensure_laya_running(false) {
-                eprintln!("[moss-desktop] 本地 Laya 决策服务自动启动失败：{err}");
+                laser_runtime::app_log::warn(
+                    "voice-jev",
+                    format!("本地 Laya 决策服务自动启动失败：{err}"),
+                );
                 builtin.diagnostics.push_from(
                     moss_voice_server::DiagSource::Moss,
                     local_jev_failure("MOSS 启动时自动拉起本地 Jev 决策服务失败", &err),
                 );
             }
             if start_voice && let Err(error) = builtin.start() {
-                eprintln!("[moss-desktop] 内置语音服务自动启动失败：{}", error.message);
+                laser_runtime::app_log::error(
+                    "voice",
+                    format!("内置语音服务自动启动失败：{}", error.message),
+                );
                 if let Ok(mut last) = builtin.last_error.lock() {
                     *last = Some(error.message);
                 }
@@ -883,7 +904,7 @@ impl BuiltinVoice {
         if self.should_run_local_laya()
             && let Err(err) = self.ensure_laya_running(false)
         {
-            eprintln!("[moss-desktop] 本地 Laya 决策服务启动失败：{err}");
+            laser_runtime::app_log::warn("voice-jev", format!("本地 Laya 决策服务启动失败：{err}"));
             self.diagnostics.push_from(
                 moss_voice_server::DiagSource::Moss,
                 local_jev_failure("开启内置语音时拉起本地 Jev 决策服务失败", &err),

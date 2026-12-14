@@ -772,9 +772,12 @@ fn build_terminal_send_outcome(
                 Ok(_) => "",
                 Err(ref estop_err) => {
                     fallback_estop_failed = true;
-                    eprintln!(
-                        "[laser-api] workflow {} 急停 0x18 兜底失败: {estop_err}",
-                        params.workflow_id
+                    laser_runtime::app_log::error(
+                        "laser-api",
+                        format!(
+                            "workflow {} 急停 0x18 兜底失败: {estop_err}",
+                            params.workflow_id
+                        ),
                     );
                     "；且急停 0x18 兜底发送失败，请立刻按物理急停"
                 }

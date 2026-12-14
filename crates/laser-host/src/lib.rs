@@ -160,7 +160,10 @@ impl ShutdownCoordinator {
 
         let elapsed = start.elapsed();
         if elapsed > Duration::from_secs(2) {
-            eprintln!("警告: 退出激光安全停机超时 (耗时 {:?})", elapsed);
+            laser_runtime::app_log::warn(
+                "laser-host",
+                format!("退出激光安全停机超时 (耗时 {elapsed:?})"),
+            );
         }
 
         true
@@ -181,11 +184,26 @@ pub fn install_panic_hook() {
     PANIC_HOOK_INSTALLED.get_or_init(|| {
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            // 第一时间脱离调度写入 0x18
-            global_shutdown_coordinator().trigger_panic_abort();
+            run_panic_sequence(
+                info,
+                || global_shutdown_coordinator().trigger_panic_abort(),
+                |i| {
+                    laser_runtime::app_log::write_panic_sync(i);
+                },
+            );
             default_hook(info);
         }));
     });
+}
+
+/// 崩溃收尾固定顺序：先脱离调度写入 `0x18` 急停，再无锁同步写崩溃日志，顺序不得颠倒。
+fn run_panic_sequence<T: ?Sized, A, W>(info: &T, abort_laser: A, write_log: W)
+where
+    A: FnOnce(),
+    W: FnOnce(&T),
+{
+    abort_laser();
+    write_log(info);
 }
 
 /// 路径 4 兜底: 注册 Windows 控制台关闭事件 (SetConsoleCtrlHandler)
@@ -647,7 +665,7 @@ pub fn voice_tool_call(
             },
         };
         if api.record_audit(&entry).is_err() {
-            eprintln!("[moss-host] voice stop audit write failed");
+            laser_runtime::app_log::warn("laser-host", "voice stop audit write failed");
         }
     }
     result
@@ -1007,6 +1025,8 @@ impl HostApplication {
             }
             other => format!("运行时目录初始化失败: {other:?}"),
         })?;
+        // 拿到运行目录排他锁后再初始化运行日志，避免多实例并发轮转同一日志文件
+        laser_runtime::app_log::init(&runtime_root.path);
         let settings = LaserSettings::from_env_with_runtime_dir(Some(&runtime_root.path))
             .map_err(|e| format!("配置读取失败: {e}"))?;
         // 浏览器额外允许来源（技术书 §6.5）；写了 `*` 时启动失败，不静默放开。
@@ -1068,10 +1088,16 @@ impl HostApplication {
         }
         let expired = api_service.recover_approvals_after_restart();
         if expired > 0 {
-            eprintln!("启动时已将 {expired} 个未完成的审批标记为过期");
+            laser_runtime::app_log::info(
+                "laser-host",
+                format!("启动时已将 {expired} 个未完成的审批标记为过期"),
+            );
         }
         if strict_mode {
-            eprintln!("严格模式已开启：运动或出光动作需要桌面会话或桌面审批");
+            laser_runtime::app_log::info(
+                "laser-host",
+                "严格模式已开启：运动或出光动作需要桌面会话或桌面审批",
+            );
         }
 
         // 五条退出路径统一兜底：正常退出走完整急停，Panic Hook 走 try_lock 非阻塞裸句柄急停
@@ -1122,7 +1148,10 @@ impl HostApplication {
     /// 返回是否启动了至少一条新桥。
     pub fn restart_mcp_bridge(&self) -> bool {
         if !self.stop_mcp_bridge(Duration::from_secs(5)) {
-            eprintln!("提示：旧的小智桥 5 秒内未退出，将在其下次检查时停止");
+            laser_runtime::app_log::warn(
+                "laser-host",
+                "旧的小智桥 5 秒内未退出，将在其下次检查时停止",
+            );
         }
         self.spawn_mcp_bridge() > 0
     }
@@ -1131,7 +1160,10 @@ impl HostApplication {
     pub fn restart_mcp_bridge_checked(&self) -> (bool, usize, usize) {
         let stopped_cleanly = self.stop_mcp_bridge(Duration::from_secs(5));
         if !stopped_cleanly {
-            eprintln!("提示：旧的小智桥 5 秒内未退出，将在其下次检查时停止");
+            laser_runtime::app_log::warn(
+                "laser-host",
+                "旧的小智桥 5 秒内未退出，将在其下次检查时停止",
+            );
         }
         let expected = configured_mcp_endpoints(&self.runtime_root.path).len();
         let spawned = self.spawn_mcp_bridge();
@@ -1203,8 +1235,9 @@ impl HostApplication {
         let (listener, actual_port) = match TcpListener::bind(format!("{host}:{preferred}")) {
             Ok(l) => (l, preferred),
             Err(e) => {
-                eprintln!(
-                    "提示: 首选端口 {host}:{preferred} 无法绑定 ({e})，正在自动搜寻可用端口..."
+                laser_runtime::app_log::info(
+                    "laser-host",
+                    format!("首选端口 {host}:{preferred} 无法绑定 ({e})，正在自动搜寻可用端口..."),
                 );
                 let mut found = None;
                 for p in (preferred + 1)..=(preferred + 50) {
@@ -2208,5 +2241,20 @@ mod tests {
                 "{send_res:?}"
             );
         }
+    }
+
+    #[test]
+    fn r115_panic_sequence_aborts_laser_before_writing_panic_log() {
+        let order = std::cell::RefCell::new(Vec::<&'static str>::new());
+        run_panic_sequence(
+            &(),
+            || order.borrow_mut().push("estop_0x18"),
+            |_| order.borrow_mut().push("write_panic_log"),
+        );
+        assert_eq!(
+            order.into_inner(),
+            vec!["estop_0x18", "write_panic_log"],
+            "崩溃钩子必须先执行 0x18 急停，再同步落盘崩溃日志"
+        );
     }
 }

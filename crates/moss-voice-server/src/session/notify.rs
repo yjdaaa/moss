@@ -22,10 +22,16 @@ fn send_to_current_session(requests: &DeviceRequests, device: &str, request: cra
     match sender {
         Some(sender) => {
             if sender.send(request).is_err() {
-                eprintln!("[moss-voice] 设备 {device} 的会话已关闭，待机通知未送达");
+                laser_runtime::app_log::warn(
+                    "moss-voice",
+                    format!("设备 {device} 的会话已关闭，待机通知未送达"),
+                );
             }
         }
-        None => eprintln!("[moss-voice] 设备 {device} 已离线，待机通知未送达"),
+        None => laser_runtime::app_log::warn(
+            "moss-voice",
+            format!("设备 {device} 已离线，待机通知未送达"),
+        ),
     }
 }
 
@@ -175,7 +181,8 @@ impl<'a> Session<'a> {
                 DiagCategory::Device,
                 format!("常连待机：已让设备直接说出通知（notify）：{speech}"),
             )
-            .source(crate::DiagSource::Xiaozhi),
+            .source(crate::DiagSource::Xiaozhi)
+            .app_log_text("常连待机：已让设备直接说出通知"),
             device_flow(self.device_id),
         );
         {

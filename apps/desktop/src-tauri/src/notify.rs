@@ -140,7 +140,7 @@ pub(crate) fn install_click_handler(app: &tauri::App) {
         );
     });
     if let Err(error) = result {
-        eprintln!("[moss-desktop] 登记系统通知点击处理失败：{error}");
+        laser_runtime::app_log::warn("desktop", format!("登记系统通知点击处理失败：{error}"));
     }
 }
 

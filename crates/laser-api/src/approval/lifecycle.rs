@@ -222,9 +222,9 @@ impl ApprovalService {
         let record = match self.get(approval_id) {
             Ok(record) => record,
             Err(error) => {
-                eprintln!(
-                    "[laser-api] 审批 {approval_id} 写回作业结果失败: {}",
-                    error.message()
+                laser_runtime::app_log::warn(
+                    "laser-api",
+                    format!("审批 {approval_id} 写回作业结果失败: {}", error.message()),
                 );
                 return;
             }
@@ -270,9 +270,9 @@ impl ApprovalService {
             },
         };
         if let Err(error) = self.record_outcome(approval_id, outcome) {
-            eprintln!(
-                "[laser-api] 审批 {approval_id} 写回作业结果失败: {}",
-                error.message()
+            laser_runtime::app_log::warn(
+                "laser-api",
+                format!("审批 {approval_id} 写回作业结果失败: {}", error.message()),
             );
         }
     }
