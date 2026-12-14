@@ -576,9 +576,21 @@ impl BuiltinVoice {
         let colab_raw = patch.get("colab");
         let mut should_auto_start_colab_cli = false;
         let mut should_cancel_colab_cli = false;
-        let (is_local_laya, laya_needed) = {
+        let (prev_settings, local_secret_changes, is_local_laya, laya_needed) = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
             let current_settings = self.settings();
+            let prev_settings = current_settings.clone();
+            let mut local_secret_changes = SecretChanges::default();
+            for (section, _) in &active_cloud_patches {
+                match section {
+                    Section::Asr => local_secret_changes.asr = true,
+                    Section::Llm => local_secret_changes.llm = true,
+                    Section::Tts => local_secret_changes.tts = true,
+                }
+            }
+            if jev_active_patch.is_some() {
+                local_secret_changes.jev = true;
+            }
             let mut colab_patch: Option<moss_voice::colab::BuiltinColab> = None;
             let mut colab_secret_changes: Vec<(String, Option<String>)> =
                 if !active_cloud_patches.is_empty() || jev_active_patch.is_some() {
@@ -935,7 +947,12 @@ impl BuiltinVoice {
             }
             let (is_local_jev, filter_on) = saved_pair;
             let jev_feedback_on = moss_voice::settings::jev_feedback_enabled(&self.settings_file());
-            (is_local_jev, filter_on || jev_feedback_on)
+            (
+                prev_settings,
+                local_secret_changes,
+                is_local_jev,
+                filter_on || jev_feedback_on,
+            )
         };
         if colab_raw.is_some() {
             if should_cancel_colab_cli {
@@ -1026,14 +1043,14 @@ impl BuiltinVoice {
                     )
                 })
         });
-        let restarted = if hot_only {
-            false
+        let applied = if hot_only {
+            AppliedMode::HotSwapped
         } else {
-            self.restart_if_running()?
+            self.apply_settings_change(&prev_settings, local_secret_changes)?
         };
         let mut status = self.status();
-        status["restarted"] = Value::Bool(restarted);
-        status["hot_applied"] = Value::Bool(hot_only);
+        status["restarted"] = Value::Bool(applied == AppliedMode::Restarted);
+        status["hot_applied"] = Value::Bool(applied == AppliedMode::HotSwapped);
         Ok(status)
     }
 
@@ -1118,6 +1135,16 @@ impl BuiltinVoice {
             .is_some_and(|spec| spec.engine.uses_speech_runtime());
         let is_audiocpp = local_models::spec_of(id, ModelKind::Tts)
             .is_some_and(|spec| spec.engine.uses_audiocpp_runtime());
+        self.reap_retired_tts(false);
+        if local_models::spec_of(id, ModelKind::Tts).is_some()
+            && self.has_retiring_tts_for_delete(is_speech_cpp, is_audiocpp)
+        {
+            return Err(CenterError::new(
+                "local_model_in_use",
+                409,
+                "该语音合成模型仍有在途播报未结束，请稍等几秒再删除",
+            ));
+        }
         let used_by_helper = id != local_models::XIAOZHI_NOTO_V1_FULL_ID
             && local_models::spec_of(id, ModelKind::Vision).is_none()
             && !is_speech_cpp
@@ -1705,11 +1732,27 @@ impl BuiltinVoice {
         input: &ModelsInput,
         clear: &[Section],
     ) -> Result<Value, CenterError> {
-        {
+        let (prev_settings, secret_changes) = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
             let settings = self.settings();
+            let prev_settings = settings.clone();
             let plan = builtin::plan_save(&settings.builtin_models, input, clear)
                 .map_err(|message| CenterError::new("model_input_invalid", 400, message))?;
+            let mut secret_changes = SecretChanges::default();
+            for (section, _) in &plan.keys {
+                match section {
+                    Section::Asr => secret_changes.asr = true,
+                    Section::Llm => secret_changes.llm = true,
+                    Section::Tts => secret_changes.tts = true,
+                }
+            }
+            for section in clear {
+                match section {
+                    Section::Asr => secret_changes.asr = true,
+                    Section::Llm => secret_changes.llm = true,
+                    Section::Tts => secret_changes.tts = true,
+                }
+            }
             let mut changes = super::settings::seed_legacy_default_secrets_locked(&db, &settings)?;
             let mut staged_profile_keys: std::collections::HashMap<
                 (Section, String),
@@ -1844,10 +1887,12 @@ impl BuiltinVoice {
                 })
                 .map_err(|message| CenterError::new("voice_settings_write_failed", 500, message))
             })?;
-        }
-        let restarted = self.restart_if_running()?;
+            (prev_settings, secret_changes)
+        };
+        let applied = self.apply_settings_change(&prev_settings, secret_changes)?;
         let mut status = self.status();
-        status["restarted"] = Value::Bool(restarted);
+        status["restarted"] = Value::Bool(applied == AppliedMode::Restarted);
+        status["hot_applied"] = Value::Bool(applied == AppliedMode::HotSwapped);
         Ok(status)
     }
 

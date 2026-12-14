@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use moss_voice_providers::text::{Segmenter, ThinkFilter, emotion_of, strip_think};
@@ -1300,19 +1300,94 @@ fn clip_tts_summary(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// 对话所需的模型与工具。整个服务共享一份，每台设备的历史在各自的会话里。
-pub struct Conversation {
+/// 语音合成链路快照：每轮对话开场抓一份 `Arc<TtsBundle>`，运行中热替换 TTS 不腰斩在途朗读；
+/// 所有在途轮次释放旧快照后，宿主凭 `Weak<TtsBundle>` 安全退出旧本地合成进程（n229 P1）。
+#[derive(Clone)]
+pub struct TtsBundle {
+    pub tts: Arc<dyn Tts>,
+    /// 主合成失败且未产出本句音频时的本地降级 TTS（如本机已安装的 Kokoro / Matcha）。
+    pub fallback_tts: Option<Arc<dyn Tts>>,
+    /// 覆盖本次合成的起播预缓冲（`None` 沿用 `ServerConfig::playback_start_ms`）。
+    pub playback_start_ms: Option<u32>,
+    /// 诊断耗时记录中的合成标签（例如 `"TTS:edge/zh-CN-XiaoxiaoNeural"`；`None` 沿用初始 `settings.model_labels`）。
+    pub label: Option<String>,
+    /// 单调递增代次（由 [`Conversation::replace_tts`] 写入，防止旧轮次或旧预热与新音色互相污染缓存）。
+    pub generation: u64,
+}
+
+impl TtsBundle {
+    pub fn new(tts: Arc<dyn Tts>) -> Self {
+        Self {
+            tts,
+            fallback_tts: None,
+            playback_start_ms: None,
+            label: None,
+            generation: 0,
+        }
+    }
+}
+
+/// 识别、大模型与 Jev 筛选链路快照：每轮对话开场抓一份 `Arc<PipelineBundle>`，
+/// 支持运行中热替换云端大模型 / 云端识别 / Jev 而不打断在途对话或断开设备（n229 P1）。
+#[derive(Clone)]
+pub struct PipelineBundle {
     pub asr: Arc<dyn Asr>,
-    /// 流式识别（NV7）；有时会话边说边识别，`asr` 作为它失败时的退路
+    /// 流式识别（NV7）；有时会话边说边识别，`asr` 作为它失败时的退路。
     pub streaming_asr: Option<Arc<dyn StreamingAsr>>,
     pub llm: Arc<dyn Llm>,
     /// 后台记忆整理与提取专用的无联网大模型（未设置时回退 `llm`）。
     pub background_llm: Option<Arc<dyn Llm>>,
     /// 主大模型首字 8 秒没回应时的备用大模型（如开启 Colab T4 接管时本机已保存的云端大模型）。
     pub fallback_llm: Option<Arc<dyn Llm>>,
-    pub tts: Arc<dyn Tts>,
-    /// 主云端 TTS 失败且未产出本句音频时的本地降级 TTS（如本机已安装的 Kokoro / Matcha）。
-    pub fallback_tts: Option<Arc<dyn Tts>>,
+    /// 主大模型首字超时阈值（`None` 沿用 `settings.llm_first_token_timeout`）。
+    pub llm_first_token_timeout: Option<Duration>,
+    /// 可选 Jev 信息筛选与快答分流器；默认未挂载，开启后不携带任何动作授权。
+    pub jev_filter: Option<Arc<crate::jev::VoiceJevFilter>>,
+    /// 诊断耗时记录中的识别标签（`None` 沿用初始 `settings.model_labels`）。
+    pub asr_label: Option<String>,
+    /// 诊断耗时记录中的大模型标签（`None` 沿用初始 `settings.model_labels`）。
+    pub llm_label: Option<String>,
+    /// 诊断耗时记录中的 Jev 标签（`Some(Some(s))` 覆写、`Some(None)` 移除、`None` 沿用初始 `settings.model_labels`）。
+    pub jev_label: Option<Option<String>>,
+}
+
+impl PipelineBundle {
+    pub fn new(asr: Arc<dyn Asr>, llm: Arc<dyn Llm>) -> Self {
+        Self {
+            asr,
+            streaming_asr: None,
+            llm,
+            background_llm: None,
+            fallback_llm: None,
+            llm_first_token_timeout: None,
+            jev_filter: None,
+            asr_label: None,
+            llm_label: None,
+            jev_label: None,
+        }
+    }
+}
+
+fn apply_model_label(labels: &mut Vec<String>, prefix: &str, value: Option<&str>) {
+    match value {
+        Some(next) => {
+            if let Some(slot) = labels.iter_mut().find(|item| item.starts_with(prefix)) {
+                *slot = next.to_owned();
+            } else {
+                labels.push(next.to_owned());
+            }
+        }
+        None => {
+            labels.retain(|item| !item.starts_with(prefix));
+        }
+    }
+}
+
+/// 对话所需的模型与工具。整个服务共享一份，每台设备的历史在各自的会话里。
+pub struct Conversation {
+    tts_slot: RwLock<Arc<TtsBundle>>,
+    tts_generation: std::sync::atomic::AtomicU64,
+    pipeline_slot: RwLock<Arc<PipelineBundle>>,
     pub tools: Arc<dyn ToolExecutor>,
     pub settings: ConversationSettings,
     pub memory: Option<Arc<crate::memory::MemoryService>>,
@@ -1322,8 +1397,6 @@ pub struct Conversation {
     pub context_retrieval: Option<crate::context::retrieve::ContextRetrieval>,
     /// NV19-03 会话结束后的候选提取；宿主不接入时为空
     pub context_extraction: Option<crate::context::extract::ContextExtraction>,
-    /// 可选 Jev 信息筛选与快答分流器；默认未挂载，开启后不携带任何动作授权。
-    pub jev_filter: Option<Arc<crate::jev::VoiceJevFilter>>,
     /// n59 当前说话角色；挂载后每轮用它的提示词代替 `settings.system_prompt`（可被语音或界面热切换）
     pub persona: Option<Arc<crate::persona::PersonaSwitch>>,
     /// n105 完整过程记录（默认关）：开着时每轮把大模型请求 / 回复、工具完整结果经 [`TurnEvent::Trace`]
@@ -1367,13 +1440,9 @@ impl Conversation {
             WaitCueStyle::Off
         };
         Self {
-            asr,
-            streaming_asr: None,
-            llm,
-            background_llm: None,
-            fallback_llm: None,
-            tts,
-            fallback_tts: None,
+            tts_slot: RwLock::new(Arc::new(TtsBundle::new(tts))),
+            tts_generation: std::sync::atomic::AtomicU64::new(0),
+            pipeline_slot: RwLock::new(Arc::new(PipelineBundle::new(asr, llm))),
             tools,
             settings,
             memory: None,
@@ -1381,7 +1450,6 @@ impl Conversation {
             personal_context: None,
             context_retrieval: None,
             context_extraction: None,
-            jev_filter: None,
             persona: None,
             process_trace: None,
             cache: Mutex::new(Vec::new()),
@@ -1392,6 +1460,82 @@ impl Conversation {
             phrase_seed: None,
             standalone_pickers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 抓一份当前生效的合成链路快照（无锁读或短读锁）。
+    pub fn snapshot_tts(&self) -> Arc<TtsBundle> {
+        self.tts_slot
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// 抓一份当前生效的识别 / 大模型 / Jev 链路快照。
+    pub fn snapshot_pipeline(&self) -> Arc<PipelineBundle> {
+        self.pipeline_slot
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// 热替换语音合成链路（n229 P1）：递增代次、清空旧音色固定话术缓存，并返回指向旧快照的 `Weak`
+    /// 供宿主在所有在途轮次自然释放后安全回收旧本地合成进程。
+    pub fn replace_tts(&self, mut bundle: TtsBundle) -> Weak<TtsBundle> {
+        let next_gen = self
+            .tts_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        bundle.generation = next_gen;
+        let old = {
+            let mut slot = self.tts_slot.write().unwrap_or_else(|p| p.into_inner());
+            std::mem::replace(&mut *slot, Arc::new(bundle))
+        };
+        self.invalidate_speech_cache();
+        Arc::downgrade(&old)
+    }
+
+    /// 热替换识别 / 大模型 / Jev 链路（n229 P1）：在途轮次继续使用开场快照，下一轮自动切到新快照。
+    pub fn replace_pipeline(&self, bundle: PipelineBundle) {
+        let mut slot = self
+            .pipeline_slot
+            .write()
+            .unwrap_or_else(|p| p.into_inner());
+        *slot = Arc::new(bundle);
+    }
+
+    /// 汇总当前生效的模型诊断标签（保留静态 `VAD:` / `Kws:`，叠加最新热替换的 `ASR:` / `LLM:` / `TTS:` / `Jev:`）。
+    pub fn model_labels(&self) -> Vec<String> {
+        let tts = self.snapshot_tts();
+        let pipeline = self.snapshot_pipeline();
+        self.model_labels_from(&tts, &pipeline)
+    }
+
+    pub(crate) fn model_labels_from(
+        &self,
+        tts: &TtsBundle,
+        pipeline: &PipelineBundle,
+    ) -> Vec<String> {
+        let mut labels = self.settings.model_labels.clone();
+        if let Some(asr_label) = pipeline.asr_label.as_deref() {
+            apply_model_label(&mut labels, "ASR:", Some(asr_label));
+        }
+        if let Some(llm_label) = pipeline.llm_label.as_deref() {
+            apply_model_label(&mut labels, "LLM:", Some(llm_label));
+        }
+        if let Some(tts_label) = tts.label.as_deref() {
+            apply_model_label(&mut labels, "TTS:", Some(tts_label));
+        }
+        if let Some(jev_override) = &pipeline.jev_label {
+            apply_model_label(&mut labels, "Jev:", jev_override.as_deref());
+        }
+        labels
+    }
+
+    /// 为初始 TTS 快照设置起播预缓冲（毫秒）。
+    pub fn with_playback_start_ms(mut self, start_ms: u32) -> Self {
+        Arc::make_mut(self.tts_slot.get_mut().unwrap_or_else(|p| p.into_inner()))
+            .playback_start_ms = Some(start_ms);
+        self
     }
 
     /// 注入固定话术随机种子（供测试复现确定序列）。
@@ -1457,7 +1601,12 @@ impl Conversation {
 
     /// 注入会话关闭后台总结/提取专用大模型（隔离服务端原生联网开关，防止后台总结触发搜索扣费或外发摘要）。
     pub fn with_background_llm(mut self, llm: Arc<dyn Llm>) -> Self {
-        self.background_llm = Some(llm);
+        Arc::make_mut(
+            self.pipeline_slot
+                .get_mut()
+                .unwrap_or_else(|p| p.into_inner()),
+        )
+        .background_llm = Some(llm);
         self
     }
 
@@ -1490,25 +1639,41 @@ impl Conversation {
         self
     }
     pub fn with_jev_filter(mut self, filter: Arc<crate::jev::VoiceJevFilter>) -> Self {
-        self.jev_filter = Some(filter);
+        Arc::make_mut(
+            self.pipeline_slot
+                .get_mut()
+                .unwrap_or_else(|p| p.into_inner()),
+        )
+        .jev_filter = Some(filter);
         self
     }
 
     /// 启用流式识别（NV7）。
     pub fn with_streaming_asr(mut self, streaming_asr: Arc<dyn StreamingAsr>) -> Self {
-        self.streaming_asr = Some(streaming_asr);
+        Arc::make_mut(
+            self.pipeline_slot
+                .get_mut()
+                .unwrap_or_else(|p| p.into_inner()),
+        )
+        .streaming_asr = Some(streaming_asr);
         self
     }
 
     /// 配置主大模型 8 秒首字未回应时的备用大模型（仅在 0 字输出首字超时时重试一次）。
     pub fn with_fallback_llm(mut self, fallback_llm: Arc<dyn Llm>) -> Self {
-        self.fallback_llm = Some(fallback_llm);
+        Arc::make_mut(
+            self.pipeline_slot
+                .get_mut()
+                .unwrap_or_else(|p| p.into_inner()),
+        )
+        .fallback_llm = Some(fallback_llm);
         self
     }
 
     /// 配置主 TTS 失败时的本地降级 TTS（当句尚未产出音频即报错时自动降级，避免整轮静音）。
     pub fn with_fallback_tts(mut self, fallback_tts: Arc<dyn Tts>) -> Self {
-        self.fallback_tts = Some(fallback_tts);
+        Arc::make_mut(self.tts_slot.get_mut().unwrap_or_else(|p| p.into_inner())).fallback_tts =
+            Some(fallback_tts);
         self
     }
 
@@ -1563,6 +1728,23 @@ impl Conversation {
                 .map(|(_, pcm)| pcm.clone())
         })
     }
+
+    /// 仅当当前合成代次仍与调用轮次快照一致时读取固定话术缓存，避免在途轮次混播热替换后的新音色。
+    fn cached_speech_if_ready_for_generation(&self, text: &str, generation: u64) -> Option<Pcm> {
+        if self
+            .tts_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            != generation
+        {
+            return None;
+        }
+        let pcm = self.cached_speech_if_ready(text)?;
+        (self
+            .tts_generation
+            .load(std::sync::atomic::Ordering::Acquire)
+            == generation)
+            .then_some(pcm)
+    }
     /// 整句退出意图：去掉称呼、起头词与句尾语气词后与退出词（或其连说两三遍，如“退下退下”“再见再见”）完全相等
     /// （“小智退下吧”“好了你退下”算，“不要退下”“退出登录”不算，留给正常对话）。
     pub(crate) fn is_exit(&self, text: &str) -> bool {
@@ -1599,11 +1781,12 @@ impl Conversation {
 
     /// n163 常连待机语音通知：主合成一句（失败时用备用合成），不进固定话术缓存。
     pub(crate) async fn notice_pcm(&self, text: &str) -> Result<Pcm, ProviderError> {
+        let bundle = self.snapshot_tts();
         let spoken = apply_tts_readings(text, &self.settings.tts_readings);
         let text = spoken.as_str();
-        match self.tts.synthesize(text).await {
+        match bundle.tts.synthesize(text).await {
             Ok(pcm) => Ok(Self::postprocess_fixed_pcm(pcm)),
-            Err(primary) => match &self.fallback_tts {
+            Err(primary) => match &bundle.fallback_tts {
                 Some(fallback) => Self::synthesize_fixed_fallback(fallback, text)
                     .await
                     .map_err(|_| primary),
@@ -1612,17 +1795,29 @@ impl Conversation {
         }
     }
 
+    #[cfg(test)]
     async fn cached_speech(&self, text: &str) -> Result<Pcm, ProviderError> {
-        self.cached_speech_detailed(text).await.map(|(pcm, _)| pcm)
+        let bundle = self.snapshot_tts();
+        self.cached_speech_detailed_with(text, &bundle)
+            .await
+            .map(|(pcm, _)| pcm)
     }
 
     /// 固定话术合成：返回 `(pcm, fallback_primary_error)`。
     /// 备用合成结果绝不写入缓存（n114）；若主合成失败并由备用合成完成，第二项返回主合成原始错误供本轮记录与锁定兜底。
-    async fn cached_speech_detailed(
+    async fn cached_speech_detailed_with(
         &self,
         text: &str,
+        bundle: &TtsBundle,
     ) -> Result<(Pcm, Option<ProviderError>), ProviderError> {
-        if let Ok(cache) = self.cache.lock()
+        let is_current_generation = || {
+            self.tts_generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                == bundle.generation
+        };
+        if is_current_generation()
+            && let Ok(cache) = self.cache.lock()
+            && is_current_generation()
             && let Some((_, pcm)) = cache.iter().find(|(key, _)| key == text)
         {
             return Ok((pcm.clone(), None));
@@ -1631,10 +1826,10 @@ impl Conversation {
         // 备用合成出的音色和主合成不同，只用这一次、不进缓存（n114）：启动预热时云端还连不上，
         // 否则固定话术会一直是本地音色，直到重启
         let spoken = apply_tts_readings(text, &self.settings.tts_readings);
-        let (pcm, fallback_primary_err) = match self.tts.synthesize(&spoken).await {
+        let (pcm, fallback_primary_err) = match bundle.tts.synthesize(&spoken).await {
             Ok(pcm) => (pcm, None),
             Err(primary_err) => {
-                if let Some(fallback) = &self.fallback_tts {
+                if let Some(fallback) = &bundle.fallback_tts {
                     let fb_pcm = fallback
                         .synthesize(&spoken)
                         .await
@@ -1647,8 +1842,10 @@ impl Conversation {
         };
         let pcm = Self::postprocess_fixed_pcm(pcm);
         if fallback_primary_err.is_none()
+            && is_current_generation()
             && self.cache_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch_before
             && let Ok(mut cache) = self.cache.lock()
+            && is_current_generation()
             && self.cache_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch_before
             && !cache.iter().any(|(key, _)| key == text)
         {
@@ -1724,18 +1921,30 @@ impl Conversation {
 
     /// 当前主合成提供方是否支持启动批量预合成（`gpt_sovits` 单卡克隆返回 `false`，固定话术改为按需现合成）。
     pub fn supports_startup_prewarm(&self) -> bool {
-        self.tts.supports_startup_prewarm()
+        self.snapshot_tts().tts.supports_startup_prewarm()
     }
 
     /// 提前合成高频固定话术与慢工具过渡垫音并写入内存缓存，返回成功缓存的条数。
     /// 单条合成失败不会中断其余条目，后续实际触发时仍会按需重试合成。
     pub async fn prewarm_cache(&self) -> usize {
-        if !self.tts.supports_startup_prewarm() {
+        let bundle = self.snapshot_tts();
+        if !bundle.tts.supports_startup_prewarm() {
             return 0;
         }
         let mut warmed = 0;
         for phrase in self.fixed_phrases() {
-            if self.cached_speech(&phrase).await.is_ok() {
+            if self
+                .tts_generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                != bundle.generation
+            {
+                break;
+            }
+            if self
+                .cached_speech_detailed_with(&phrase, &bundle)
+                .await
+                .is_ok()
+            {
                 warmed += 1;
             }
         }
@@ -2160,6 +2369,8 @@ struct Turn {
     started: Instant,
     measured: Mutex<std::collections::HashSet<&'static str>>,
     conversation: Arc<Conversation>,
+    tts: Arc<TtsBundle>,
+    pipeline: Arc<PipelineBundle>,
     context: ToolContext,
     events: UnboundedSender<TurnEvent>,
     device: Option<DeviceTools>,
@@ -2614,6 +2825,7 @@ impl Turn {
         let delay = self.conversation.settings.wait_cue_delay;
         let grace = self.conversation.settings.wait_cue_grace;
         let conversation = self.conversation.clone();
+        let tts_generation = self.tts.generation;
         let gate = self.gate.clone();
         let speech_gate = self.speech_gate.clone();
         let phrase_picker = self.phrase_picker.clone();
@@ -2668,9 +2880,9 @@ impl Turn {
                     THINKING_WAIT_CUE_TONE_LABEL,
                 ),
                 WaitCueStyle::Voice => {
-                    let Some((picked, pcm)) = phrase_picker
-                        .pick_ready(PhraseGroup::ThinkingWaitCue, |text| {
-                            conversation.cached_speech_if_ready(text)
+                    let Some((picked, pcm)) =
+                        phrase_picker.pick_ready(PhraseGroup::ThinkingWaitCue, |text| {
+                            conversation.cached_speech_if_ready_for_generation(text, tts_generation)
                         })
                     else {
                         return;
@@ -2734,7 +2946,7 @@ impl Turn {
     }
 
     fn fallback_model_name(&self) -> Option<String> {
-        self.conversation
+        self.tts
             .fallback_tts
             .as_ref()
             .and_then(|fb| fb.model_name())
@@ -2774,10 +2986,10 @@ impl Turn {
         let use_pinned_fallback = self
             .tts_fallen_back
             .load(std::sync::atomic::Ordering::Acquire)
-            && self.conversation.fallback_tts.is_some();
+            && self.tts.fallback_tts.is_some();
         let index = self.next_sentence(text, true, use_pinned_fallback);
         let began = Instant::now();
-        if use_pinned_fallback && let Some(fallback) = self.conversation.fallback_tts.clone() {
+        if use_pinned_fallback && let Some(fallback) = self.tts.fallback_tts.clone() {
             match Conversation::synthesize_fixed_fallback(&fallback, text).await {
                 Ok(pcm) => {
                     self.timing("first_synthesis_ready");
@@ -2803,7 +3015,11 @@ impl Turn {
                 }
             }
         }
-        match self.conversation.cached_speech_detailed(text).await {
+        match self
+            .conversation
+            .cached_speech_detailed_with(text, &self.tts)
+            .await
+        {
             Ok((pcm, primary_err)) => {
                 if let Some(primary_err) = primary_err {
                     self.tts_fallen_back
@@ -2946,7 +3162,7 @@ impl Turn {
         if self
             .tts_fallen_back
             .load(std::sync::atomic::Ordering::Acquire)
-            && let Some(fallback) = self.conversation.fallback_tts.clone()
+            && let Some(fallback) = self.tts.fallback_tts.clone()
         {
             return self.start_sentence_tts_with(
                 fallback,
@@ -2958,7 +3174,7 @@ impl Turn {
             );
         }
         self.start_sentence_tts_with(
-            self.conversation.tts.clone(),
+            self.tts.tts.clone(),
             text,
             display_subtitle,
             None,
@@ -3225,7 +3441,7 @@ impl Turn {
             let category = classify_tts_failure(&error);
             let will_fallback = allow_fallback
                 && !using_fallback
-                && self.conversation.fallback_tts.is_some()
+                && self.tts.fallback_tts.is_some()
                 && pending_text.is_some();
             self.trace_tts_failed(
                 index,
@@ -3240,7 +3456,7 @@ impl Turn {
             }
             if allow_fallback
                 && !using_fallback
-                && let Some(fallback) = self.conversation.fallback_tts.clone()
+                && let Some(fallback) = self.tts.fallback_tts.clone()
                 && let Some(retry_text) = pending_text.take()
             {
                 // n147：本轮一旦降级，立即锁定剩余句子使用同一兜底，并中止已预取的主合成任务改由兜底接手
@@ -3372,11 +3588,11 @@ impl Turn {
         let first_min = if self
             .tts_fallen_back
             .load(std::sync::atomic::Ordering::Acquire)
-            && let Some(fb) = &self.conversation.fallback_tts
+            && let Some(fb) = &self.tts.fallback_tts
         {
             fb.first_pause_min_chars()
         } else {
-            self.conversation.tts.first_pause_min_chars()
+            self.tts.tts.first_pause_min_chars()
         };
         Segmenter::new().with_min_chars(
             first_min,
@@ -3423,7 +3639,7 @@ impl Turn {
                 )),
             }
         }
-        self.conversation.asr.transcribe(pcm, sample_rate).await
+        self.pipeline.asr.transcribe(pcm, sample_rate).await
     }
 
     /// 让模型生成一轮回复，边生成边切句合成，等句子都合成完才返回。返回（回复或错误，是否已朗读过内容，
@@ -3456,8 +3672,8 @@ impl Turn {
         PendingSpeech<'s>,
     ) {
         let (delta_tx, mut delta_rx) = unbounded_channel::<String>();
-        let primary_llm = self.conversation.llm.clone();
-        let fallback_llm = self.conversation.fallback_llm.clone();
+        let primary_llm = self.pipeline.llm.clone();
+        let fallback_llm = self.pipeline.fallback_llm.clone();
         let already_fallen_back = self
             .llm_fallen_back
             .load(std::sync::atomic::Ordering::Acquire)
@@ -3480,7 +3696,10 @@ impl Turn {
         // 仅当本轮已通过 TurnGate（或原本无需 TurnGate）时才允许模型请求携带原生联网参数；
         // 若抢跑轮在上面判为关闭、跳过等待后用户在微秒间隙热打开联网开关，本轮强制封住不带搜索参数。
         let allow_initial_web_search = initial_wants_web_search || gate_already_released;
-        let first_timeout = self.conversation.settings.llm_first_token_timeout;
+        let first_timeout = self
+            .pipeline
+            .llm_first_token_timeout
+            .unwrap_or(self.conversation.settings.llm_first_token_timeout);
         let round = self
             .llm_rounds
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -4391,7 +4610,7 @@ impl Turn {
             .as_ref()
             .is_some_and(|retrieval| retrieval.retriever.enabled());
         let active_jev = self
-            .conversation
+            .pipeline
             .jev_filter
             .as_ref()
             .filter(|f| f.options().active());
@@ -5077,8 +5296,12 @@ pub fn spawn_turn_gated(
             ..
         }
     );
+    let tts = conversation.snapshot_tts();
+    let pipeline = conversation.snapshot_pipeline();
     spawn_turn_traced(
         conversation,
+        tts,
+        pipeline,
         context,
         input,
         history,
@@ -5098,6 +5321,8 @@ pub fn spawn_turn_gated(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_turn_traced(
     conversation: Arc<Conversation>,
+    tts: Arc<TtsBundle>,
+    pipeline: Arc<PipelineBundle>,
     context: ToolContext,
     input: TurnInput,
     history: Vec<ChatMessage>,
@@ -5135,6 +5360,8 @@ pub(crate) fn spawn_turn_traced(
         phrase_picker.unwrap_or_else(|| conversation.standalone_phrase_picker(&context.session_id));
     let turn = Turn {
         conversation,
+        tts,
+        pipeline,
         context,
         events,
         device,

@@ -244,7 +244,8 @@ impl<'a> Session<'a> {
             || self.turn.as_ref().is_some_and(|t| t.bench_window);
         let rate = self.uplink_rate;
         self.listen.stop_check = Some(tokio::spawn(async move {
-            let Some(text) = conversation.asr.transcribe(&head, rate).await.ok() else {
+            let asr = conversation.snapshot_pipeline().asr.clone();
+            let Some(text) = asr.transcribe(&head, rate).await.ok() else {
                 return (None, latched_bench);
             };
             let cleaned = crate::fast::strip_asr_control_tags(&text);

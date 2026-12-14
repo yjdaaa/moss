@@ -2,33 +2,304 @@
 
 use super::*;
 
+/// 对话大模型是否支持看图的内存探测结果（按 `(kind, url, model)` 哈希分键，不写死模型名，n229 P1）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum DialogVisionSupport {
+    #[default]
+    Unknown,
+    Supports,
+    TextOnly,
+}
+
+impl DialogVisionSupport {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Supports => "supports",
+            Self::TextOnly => "text_only",
+        }
+    }
+}
+
+const PROBE_FAILURE_BACKOFF: std::time::Duration = std::time::Duration::from_secs(600);
+
+#[derive(Default)]
+struct ProbeCacheState {
+    entries: std::collections::HashMap<u64, DialogVisionSupport>,
+    backoff_until: std::collections::HashMap<u64, std::time::Instant>,
+}
+
+#[derive(Default)]
+pub(super) struct DialogVisionProbeCache {
+    state: Mutex<ProbeCacheState>,
+}
+
+impl DialogVisionProbeCache {
+    pub(super) fn key(llm: &moss_voice::settings::BuiltinProvider) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::mem::discriminant(&llm.kind).hash(&mut hasher);
+        llm.url.trim().hash(&mut hasher);
+        llm.model.trim().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub(super) fn get(&self, llm: &moss_voice::settings::BuiltinProvider) -> DialogVisionSupport {
+        let key = Self::key(llm);
+        self.state
+            .lock()
+            .ok()
+            .and_then(|st| st.entries.get(&key).copied())
+            .unwrap_or(DialogVisionSupport::Unknown)
+    }
+
+    pub(super) fn set(
+        &self,
+        llm: &moss_voice::settings::BuiltinProvider,
+        support: DialogVisionSupport,
+    ) {
+        let key = Self::key(llm);
+        if let Ok(mut st) = self.state.lock() {
+            if st.entries.len() >= 64 && !st.entries.contains_key(&key) {
+                st.entries.clear();
+                st.backoff_until.clear();
+            }
+            st.entries.insert(key, support);
+            st.backoff_until.remove(&key);
+        }
+    }
+
+    /// 为后台异步探针申请单飞执行权，并预先写入 10 分钟退避窗口：
+    /// 若探针遇到瞬态网络/上游错误或被超时取消，10 分钟内不会重复向对话模型发探针；
+    /// 探针拿到明确 `Supports` / `TextOnly` 结论时由 `set()` 立即清除退避窗口。
+    pub(super) fn try_claim_background_probe(
+        &self,
+        llm: &moss_voice::settings::BuiltinProvider,
+    ) -> bool {
+        let key = Self::key(llm);
+        let Ok(mut st) = self.state.lock() else {
+            return false;
+        };
+        if st.entries.get(&key).copied().unwrap_or_default() != DialogVisionSupport::Unknown {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        if st.backoff_until.get(&key).is_some_and(|until| *until > now) {
+            return false;
+        }
+        if st.backoff_until.len() >= 64 && !st.backoff_until.contains_key(&key) {
+            st.backoff_until.retain(|_, until| *until > now);
+        }
+        st.backoff_until.insert(key, now + PROBE_FAILURE_BACKOFF);
+        true
+    }
+}
+
+/// 包装对话大模型视觉调用：在运行期拿到真实成功或 400/422 拒图结果时同步刷新探测缓存。
+struct ProbingVisionProvider {
+    inner: moss_voice_providers::vision::OpenAiVision,
+    llm: moss_voice::settings::BuiltinProvider,
+    probe_cache: Arc<DialogVisionProbeCache>,
+}
+
+impl moss_voice_providers::vision::VisionProvider for ProbingVisionProvider {
+    fn explain<'a>(
+        &'a self,
+        question: &'a str,
+        mime: &'a str,
+        image: &'a [u8],
+    ) -> moss_voice_providers::BoxFuture<
+        'a,
+        Result<String, moss_voice_providers::vision::VisionFailure>,
+    > {
+        Box::pin(async move {
+            let res = self.inner.explain(question, mime, image).await;
+            match &res {
+                Ok(_) => self
+                    .probe_cache
+                    .set(&self.llm, DialogVisionSupport::Supports),
+                Err(moss_voice_providers::vision::VisionFailure::UnsupportedImage) => {
+                    self.probe_cache
+                        .set(&self.llm, DialogVisionSupport::TextOnly);
+                }
+                Err(_) => {}
+            }
+            res
+        })
+    }
+}
+
+/// 视觉理解唯一生效目标解析结果（`vision_status`、`DesktopVisionFactory`、`sync_local_vision`、`vision_save`、`vision_test` 共用）。
+/// 绝不跨来源静默回退：明确配置了本地或云端专用视觉但不可用时直接返回 `Unconfigured`，不偷切到对话大模型或云端。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum EffectiveVisionTarget {
+    Disabled,
+    Colab {
+        url: String,
+        model: String,
+        key: String,
+    },
+    Local {
+        model: String,
+    },
+    Cloud {
+        url: String,
+        model: String,
+        key: String,
+    },
+    DialogLlm {
+        llm: moss_voice::settings::BuiltinProvider,
+        key: String,
+        support: DialogVisionSupport,
+    },
+    DialogTextOnly {
+        model: String,
+    },
+    Unconfigured {
+        reason: &'static str,
+    },
+}
+
+fn vision_endpoint_usable(url: &str, model: &str, key: &str) -> bool {
+    !model.trim().is_empty()
+        && !key.trim().is_empty()
+        && moss_voice_providers::vision::endpoint(url).is_ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_effective_vision_target(
+    setting: &moss_voice::settings::BuiltinVision,
+    colab: Option<(String, String, String)>,
+    installed_local_check: impl Fn(&str) -> bool,
+    first_installed_local: Option<String>,
+    vision_key: Option<&str>,
+    llm: Option<&moss_voice::settings::BuiltinProvider>,
+    llm_key: Option<&str>,
+    probe_cache: &DialogVisionProbeCache,
+) -> EffectiveVisionTarget {
+    use moss_voice::settings::VisionSource;
+
+    if let Some((url, model, key)) = colab {
+        return EffectiveVisionTarget::Colab { url, model, key };
+    }
+    if !setting.enabled {
+        return EffectiveVisionTarget::Disabled;
+    }
+    let resolve_dialog = || -> EffectiveVisionTarget {
+        let Some(llm_cfg) = llm.filter(|item| item.kind.is_openai()) else {
+            return EffectiveVisionTarget::Unconfigured {
+                reason: "dialog_not_configured",
+            };
+        };
+        let Some(key) = llm_key.filter(|k| vision_endpoint_usable(&llm_cfg.url, &llm_cfg.model, k))
+        else {
+            return EffectiveVisionTarget::Unconfigured {
+                reason: "dialog_not_configured",
+            };
+        };
+        let support = probe_cache.get(llm_cfg);
+        if support == DialogVisionSupport::TextOnly {
+            EffectiveVisionTarget::DialogTextOnly {
+                model: llm_cfg.model.clone(),
+            }
+        } else {
+            EffectiveVisionTarget::DialogLlm {
+                llm: llm_cfg.clone(),
+                key: key.to_owned(),
+                support,
+            }
+        }
+    };
+
+    match setting.resolved_source() {
+        VisionSource::Dedicated => {
+            if !setting.local_model.trim().is_empty() {
+                if installed_local_check(&setting.local_model) {
+                    EffectiveVisionTarget::Local {
+                        model: setting.local_model.clone(),
+                    }
+                } else {
+                    EffectiveVisionTarget::Unconfigured {
+                        reason: "local_not_installed",
+                    }
+                }
+            } else if let Some(key) =
+                vision_key.filter(|k| vision_endpoint_usable(&setting.url, &setting.model, k))
+            {
+                EffectiveVisionTarget::Cloud {
+                    url: setting.url.clone(),
+                    model: setting.model.clone(),
+                    key: key.to_owned(),
+                }
+            } else {
+                EffectiveVisionTarget::Unconfigured {
+                    reason: "cloud_not_configured",
+                }
+            }
+        }
+        VisionSource::DialogLlm => resolve_dialog(),
+        VisionSource::Auto => {
+            // 1) 专用本地视觉：若用户已指定某本地模型则严格按它（未下载也不偷切云端）；否则自动启用已安装的本地视觉模型
+            if !setting.local_model.trim().is_empty() {
+                if installed_local_check(&setting.local_model) {
+                    return EffectiveVisionTarget::Local {
+                        model: setting.local_model.clone(),
+                    };
+                }
+                return EffectiveVisionTarget::Unconfigured {
+                    reason: "local_not_installed",
+                };
+            }
+            if let Some(model) = first_installed_local {
+                return EffectiveVisionTarget::Local { model };
+            }
+            // 2) 专用云端视觉（已配置地址、模型与密钥）
+            if let Some(key) =
+                vision_key.filter(|k| vision_endpoint_usable(&setting.url, &setting.model, k))
+            {
+                return EffectiveVisionTarget::Cloud {
+                    url: setting.url.clone(),
+                    model: setting.model.clone(),
+                    key: key.to_owned(),
+                };
+            }
+            // 3) 自动继承 OpenAI 兼容对话大模型（若探测为纯文本则阻断并提示配专用视觉）
+            match resolve_dialog() {
+                EffectiveVisionTarget::Unconfigured { .. } => EffectiveVisionTarget::Unconfigured {
+                    reason: "auto_none_available",
+                },
+                other => other,
+            }
+        }
+    }
+}
+
 /// NV12: fresh signed-in device permission and fresh user configuration are
 /// consulted for every image; snapshots are never logged or stored as conversation history.
-/// 2026-10-16：`use_dialog_llm` 打开时改用当前对话大模型的地址 / 模型名与 `voice.llm.main` 密钥，
+/// 2026-10-16：`use_dialog_llm` / `Auto` 继承对话模型时使用 `builtin_models.llm` 与 `voice.llm.main`，
 /// 仍然只发这一次请求、不进对话历史；对话模型必须 OpenAI 兼容且支持看图。
+#[cfg(test)]
 fn vision_credentials(
     setting: &moss_voice::settings::BuiltinVision,
     llm: Option<&moss_voice::settings::BuiltinProvider>,
     vision_key: Option<&str>,
     llm_key: Option<&str>,
 ) -> Option<(String, String, String)> {
-    if !setting.enabled {
-        return None;
+    let empty_cache = DialogVisionProbeCache::default();
+    match resolve_effective_vision_target(
+        setting,
+        None,
+        |_| false,
+        None,
+        vision_key,
+        llm,
+        llm_key,
+        &empty_cache,
+    ) {
+        EffectiveVisionTarget::Cloud { url, model, key } => Some((url, model, key)),
+        EffectiveVisionTarget::DialogLlm { llm, key, .. } => Some((llm.url, llm.model, key)),
+        _ => None,
     }
-    let usable = |url: &str, model: &str, key: &str| {
-        !model.trim().is_empty()
-            && !key.trim().is_empty()
-            && moss_voice_providers::vision::endpoint(url).is_ok()
-    };
-    if setting.use_dialog_llm {
-        let llm = llm.filter(|llm| llm.kind.is_openai())?;
-        let key = llm_key?;
-        return usable(&llm.url, &llm.model, key)
-            .then(|| (llm.url.clone(), llm.model.clone(), key.to_owned()));
-    }
-    let key = vision_key?;
-    usable(&setting.url, &setting.model, key)
-        .then(|| (setting.url.clone(), setting.model.clone(), key.to_owned()))
 }
 /// 本地视觉模型要怎么启动（由 `BuiltinVoice::sync_local_vision` 按设置与安装情况给出）。
 #[derive(Clone, PartialEq, Eq)]
@@ -539,87 +810,166 @@ impl LocalVision {
 pub(super) struct DesktopVisionFactory {
     pub(super) host: Arc<laser_host::HostApplication>,
     pub(super) local: Arc<LocalVision>,
+    pub(super) probe_cache: Arc<DialogVisionProbeCache>,
+    pub(super) installed_local: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub(super) first_installed_local: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
+
+enum ResolvedVisionProfile {
+    Remote {
+        url: String,
+        model: String,
+        key: String,
+        dialog_llm: Option<moss_voice::settings::BuiltinProvider>,
+        generation: u64,
+    },
+    Local {
+        generation: u64,
+    },
+}
+
 impl DesktopVisionFactory {
-    fn vision_setting(&self) -> moss_voice::settings::BuiltinVision {
-        moss_voice::settings::load(&self.host.runtime_root.path.join("settings.json"))
-            .builtin_vision
+    fn colab_credentials(
+        &self,
+        settings: &moss_voice::settings::VoiceSettings,
+    ) -> Option<(String, String, String)> {
+        if !settings.builtin_colab.enabled {
+            return None;
+        }
+        let key = self
+            .host
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| {
+                db.get_secret(moss_voice::colab::COLAB_SECRET_NAME)
+                    .ok()
+                    .flatten()
+            })
+            .filter(|s| !s.trim().is_empty())?;
+        if !settings.builtin_colab.active(true) {
+            return None;
+        }
+        let url = moss_voice::colab::normalize_colab_url(&settings.builtin_colab.url).ok()?;
+        moss_voice_providers::vision::endpoint(&url).ok()?;
+        Some((url, settings.builtin_colab.llm_model.clone(), key))
     }
-    /// 返回（地址、模型、密钥、配置修订号）。
-    fn profile(&self) -> Option<(String, String, String, u64)> {
+
+    fn resolve_target(
+        &self,
+        settings: &moss_voice::settings::VoiceSettings,
+    ) -> EffectiveVisionTarget {
+        let colab = self.colab_credentials(settings);
+        let setting = &settings.builtin_vision;
+        let (vision_key, llm_key) = self
+            .host
+            .db
+            .lock()
+            .ok()
+            .map(|db| {
+                let active_vis = setting.active_profile.as_deref();
+                let vkey = match active_vis {
+                    Some(pid) => {
+                        super::settings::vision_profile_secret_locked(&db, pid, active_vis)
+                            .ok()
+                            .flatten()
+                    }
+                    None => db.get_secret("voice.vision.main").ok().flatten(),
+                };
+                let active_llm = settings.builtin_models.active_id(Section::Llm);
+                let lkey = match active_llm {
+                    Some(pid) => {
+                        super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)
+                            .ok()
+                            .flatten()
+                    }
+                    None => db.get_secret("voice.llm.main").ok().flatten(),
+                };
+                (vkey, lkey)
+            })
+            .unwrap_or((None, None));
+        resolve_effective_vision_target(
+            setting,
+            colab,
+            |id| (self.installed_local)(id),
+            (self.first_installed_local)(),
+            vision_key.as_deref(),
+            settings.builtin_models.llm.as_ref(),
+            llm_key.as_deref(),
+            &self.probe_cache,
+        )
+    }
+
+    /// 返回当前生效的远程/本地视觉配置及修订号。
+    fn profile(&self) -> Option<ResolvedVisionProfile> {
         use std::hash::{Hash, Hasher};
         let settings =
             moss_voice::settings::load(&self.host.runtime_root.path.join("settings.json"));
-        // n80：Colab T4 联动开启且密钥就绪时，临时接管摄像头看图（关闭开关即刻恢复下方原视觉配置）
-        if settings.builtin_colab.enabled
-            && let Some(key) = self
-                .host
-                .db
-                .lock()
-                .ok()
-                .and_then(|db| {
-                    db.get_secret(moss_voice::colab::COLAB_SECRET_NAME)
-                        .ok()
-                        .flatten()
+        let target = self.resolve_target(&settings);
+        match target {
+            EffectiveVisionTarget::Colab { url, model, key } => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                "colab".hash(&mut hasher);
+                url.hash(&mut hasher);
+                model.hash(&mut hasher);
+                key.hash(&mut hasher);
+                Some(ResolvedVisionProfile::Remote {
+                    url,
+                    model,
+                    key,
+                    dialog_llm: None,
+                    generation: hasher.finish(),
                 })
-                .filter(|s| !s.trim().is_empty())
-            && settings.builtin_colab.active(true)
-            && let Ok(url) = moss_voice::colab::normalize_colab_url(&settings.builtin_colab.url)
-            && moss_voice_providers::vision::endpoint(&url).is_ok()
-        {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            "colab".hash(&mut hasher);
-            url.hash(&mut hasher);
-            settings.builtin_colab.llm_model.hash(&mut hasher);
-            key.hash(&mut hasher);
-            return Some((url, settings.builtin_colab.llm_model, key, hasher.finish()));
+            }
+            EffectiveVisionTarget::Local { model } => {
+                // 本地视觉：地址在打开会话时才确定（推理进程按需启动），这里核对 local_vision 已指向该模型
+                let launch = self.local.launch().filter(|launch| launch.model == model)?;
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                "local".hash(&mut hasher);
+                launch.model.hash(&mut hasher);
+                launch.dir.hash(&mut hasher);
+                Some(ResolvedVisionProfile::Local {
+                    generation: hasher.finish(),
+                })
+            }
+            EffectiveVisionTarget::Cloud { url, model, key } => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                "cloud".hash(&mut hasher);
+                settings.builtin_vision.enabled.hash(&mut hasher);
+                std::mem::discriminant(&settings.builtin_vision.resolved_source())
+                    .hash(&mut hasher);
+                url.hash(&mut hasher);
+                model.hash(&mut hasher);
+                key.hash(&mut hasher);
+                Some(ResolvedVisionProfile::Remote {
+                    url,
+                    model,
+                    key,
+                    dialog_llm: None,
+                    generation: hasher.finish(),
+                })
+            }
+            EffectiveVisionTarget::DialogLlm { llm, key, .. } => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                "dialog".hash(&mut hasher);
+                settings.builtin_vision.enabled.hash(&mut hasher);
+                std::mem::discriminant(&settings.builtin_vision.resolved_source())
+                    .hash(&mut hasher);
+                llm.url.hash(&mut hasher);
+                llm.model.hash(&mut hasher);
+                key.hash(&mut hasher);
+                Some(ResolvedVisionProfile::Remote {
+                    url: llm.url.clone(),
+                    model: llm.model.clone(),
+                    key,
+                    dialog_llm: Some(llm),
+                    generation: hasher.finish(),
+                })
+            }
+            EffectiveVisionTarget::Disabled
+            | EffectiveVisionTarget::DialogTextOnly { .. }
+            | EffectiveVisionTarget::Unconfigured { .. } => None,
         }
-        let setting = settings.builtin_vision;
-        if setting.enabled && !setting.use_dialog_llm && !setting.local_model.is_empty() {
-            // 本地视觉：地址在打开会话时才确定（推理进程按需启动），这里只看是否已选好并下载
-            let launch = self
-                .local
-                .launch()
-                .filter(|launch| launch.model == setting.local_model)?;
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            "local".hash(&mut hasher);
-            launch.model.hash(&mut hasher);
-            launch.dir.hash(&mut hasher);
-            return Some((String::new(), launch.model, String::new(), hasher.finish()));
-        }
-        let (vision_key, llm_key) = {
-            let db = self.host.db.lock().ok()?;
-            let active_vis = setting.active_profile.as_deref();
-            let vkey = match active_vis {
-                Some(pid) => super::settings::vision_profile_secret_locked(&db, pid, active_vis)
-                    .ok()
-                    .flatten(),
-                None => db.get_secret("voice.vision.main").ok().flatten(),
-            };
-            let active_llm = settings.builtin_models.active_id(Section::Llm);
-            let lkey = match active_llm {
-                Some(pid) => {
-                    super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)
-                        .ok()
-                        .flatten()
-                }
-                None => db.get_secret("voice.llm.main").ok().flatten(),
-            };
-            (vkey, lkey)
-        };
-        let (url, model, key) = vision_credentials(
-            &setting,
-            settings.builtin_models.llm.as_ref(),
-            vision_key.as_deref(),
-            llm_key.as_deref(),
-        )?;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        setting.enabled.hash(&mut hasher);
-        setting.use_dialog_llm.hash(&mut hasher);
-        url.hash(&mut hasher);
-        model.hash(&mut hasher);
-        key.hash(&mut hasher);
-        Some((url, model, key, hasher.finish()))
     }
 }
 impl moss_voice_server::vision::VisionFactory for DesktopVisionFactory {
@@ -627,40 +977,152 @@ impl moss_voice_server::vision::VisionFactory for DesktopVisionFactory {
         self.profile().is_some()
     }
     fn open(&self) -> Option<moss_voice_server::vision::VisionSession> {
-        let (url, model, key, generation) = self.profile()?;
-        let (url, model, key) = if url.is_empty() {
-            // 本地视觉：在后台线程里调用，推理进程没在跑就等它加载好（服务启动时已预加载，通常立即可用）
-            (
-                self.local.ensure().ok()?,
-                moss_voice::local_vision::LOCAL_VISION_MODEL_NAME.to_owned(),
-                "local".to_owned(),
-            )
-        } else {
-            (url, model, key)
-        };
-        let provider = moss_voice_providers::vision::OpenAiVision::new(&url, &model, &key).ok()?;
-        Some(moss_voice_server::vision::VisionSession {
-            provider: Arc::new(provider),
-            generation,
-        })
+        match self.profile()? {
+            ResolvedVisionProfile::Local { generation } => {
+                let url = self.local.ensure().ok()?;
+                let provider = moss_voice_providers::vision::OpenAiVision::new(
+                    &url,
+                    moss_voice::local_vision::LOCAL_VISION_MODEL_NAME,
+                    "local",
+                )
+                .ok()?;
+                Some(moss_voice_server::vision::VisionSession {
+                    provider: Arc::new(provider),
+                    generation,
+                })
+            }
+            ResolvedVisionProfile::Remote {
+                url,
+                model,
+                key,
+                dialog_llm,
+                generation,
+            } => {
+                let inner =
+                    moss_voice_providers::vision::OpenAiVision::new(&url, &model, &key).ok()?;
+                let provider: Arc<dyn moss_voice_providers::vision::VisionProvider> =
+                    match dialog_llm {
+                        Some(llm) => Arc::new(ProbingVisionProvider {
+                            inner,
+                            llm,
+                            probe_cache: self.probe_cache.clone(),
+                        }),
+                        None => Arc::new(inner),
+                    };
+                Some(moss_voice_server::vision::VisionSession {
+                    provider,
+                    generation,
+                })
+            }
+        }
     }
     fn still_current(&self, generation: u64) -> bool {
-        self.profile()
-            .is_some_and(|(_, _, _, revision)| revision == generation)
+        self.profile().is_some_and(|p| match p {
+            ResolvedVisionProfile::Remote { generation: g, .. }
+            | ResolvedVisionProfile::Local { generation: g } => g == generation,
+        })
     }
-    /// 2026-10-16：视觉卡片打开“把照片留在对话上下文里”时，服务端才会把这张照片交给会话。
+    /// 2026-10-16 / n229 P1：视觉卡片打开“把照片留在对话上下文里”且当前对话模型已确认支持看图
+    /// （或处于 Colab 多模态接管）时，服务端才会把这张照片交给会话，防止纯文本对话模型因夹带图片持续 400 失败。
     fn keep_in_history(&self) -> bool {
-        let setting = self.vision_setting();
-        setting.enabled && setting.keep_in_history
+        let settings =
+            moss_voice::settings::load(&self.host.runtime_root.path.join("settings.json"));
+        let setting = &settings.builtin_vision;
+        if !setting.enabled || !setting.keep_in_history {
+            return false;
+        }
+        if self.colab_credentials(&settings).is_some() {
+            return true;
+        }
+        settings
+            .builtin_models
+            .llm
+            .as_ref()
+            .is_some_and(|llm| self.probe_cache.get(llm) == DialogVisionSupport::Supports)
+    }
+    fn dialog_history_probe(
+        &self,
+    ) -> Option<Arc<dyn moss_voice_providers::vision::VisionProvider>> {
+        let settings =
+            moss_voice::settings::load(&self.host.runtime_root.path.join("settings.json"));
+        let setting = &settings.builtin_vision;
+        if !setting.enabled || !setting.keep_in_history {
+            return None;
+        }
+        if self.colab_credentials(&settings).is_some() {
+            return None;
+        }
+        let llm = settings.builtin_models.llm.as_ref().filter(|llm| {
+            llm.kind.is_openai()
+                && !llm.model.trim().is_empty()
+                && moss_voice_providers::vision::endpoint(&llm.url).is_ok()
+        })?;
+        let llm_key = self
+            .host
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| {
+                let active_llm = settings.builtin_models.active_id(Section::Llm);
+                match active_llm {
+                    Some(pid) => {
+                        super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)
+                            .ok()
+                            .flatten()
+                    }
+                    None => db.get_secret("voice.llm.main").ok().flatten(),
+                }
+            })
+            .filter(|s| !s.trim().is_empty())?;
+        let inner =
+            moss_voice_providers::vision::OpenAiVision::new(&llm.url, &llm.model, &llm_key).ok()?;
+        if !self.probe_cache.try_claim_background_probe(llm) {
+            return None;
+        }
+        Some(Arc::new(ProbingVisionProvider {
+            inner,
+            llm: llm.clone(),
+            probe_cache: self.probe_cache.clone(),
+        }))
     }
 }
 
 impl BuiltinVoice {
+    pub(super) fn first_installed_local_vision_id(&self) -> Option<String> {
+        moss_voice::local_models::CATALOG
+            .iter()
+            .filter(|spec| spec.kind == moss_voice::local_models::ModelKind::Vision)
+            .find(|spec| self.models.path_if_installed(spec.id).is_some())
+            .map(|spec| spec.id.to_owned())
+    }
+
+    pub(super) fn vision_factory(&self) -> DesktopVisionFactory {
+        let weak_install = self.self_weak.clone();
+        let weak_first = self.self_weak.clone();
+        DesktopVisionFactory {
+            host: self.host.clone(),
+            local: self.local_vision.clone(),
+            probe_cache: self.vision_probe_cache.clone(),
+            installed_local: Arc::new(move |id| {
+                weak_install
+                    .upgrade()
+                    .is_some_and(|b| b.models.path_if_installed(id).is_some())
+            }),
+            first_installed_local: Arc::new(move || {
+                weak_first
+                    .upgrade()
+                    .and_then(|b| b.first_installed_local_vision_id())
+            }),
+        }
+    }
+
     /// NV12: private desktop-only settings and API-key presence. Never return the key.
     pub fn vision_status(&self) -> Value {
+        use moss_voice::settings::VisionSource;
         use moss_voice_server::vision::VisionFactory;
         let settings = self.settings();
         let vision = &settings.builtin_vision;
+        let resolved_source = vision.resolved_source();
         let active_vis = vision.active_profile.as_deref();
         let (key_configured, profiles_json, llm_has_key) = {
             let db = self.host.db.lock().ok();
@@ -710,6 +1172,12 @@ impl BuiltinVoice {
             (active_configured, list, lkey)
         };
         // 2026-10-16：只回对话模型的地址与模型名，用于卡片显示“照片会发给谁”，不回密钥。
+        let dialog_support = settings
+            .builtin_models
+            .llm
+            .as_ref()
+            .map(|llm| self.vision_probe_cache.get(llm))
+            .unwrap_or(DialogVisionSupport::Unknown);
         let dialog_llm = match settings.builtin_models.llm.as_ref() {
             Some(llm) => serde_json::json!({
                 "configured": llm.kind.is_openai()
@@ -718,14 +1186,72 @@ impl BuiltinVoice {
                     && llm_has_key,
                 "url": llm.url,
                 "model": llm.model,
+                "vision_support": dialog_support.as_str(),
             }),
-            None => serde_json::json!({"configured":false,"url":"","model":""}),
+            None => serde_json::json!({
+                "configured": false,
+                "url": "",
+                "model": "",
+                "vision_support": "unknown",
+            }),
         };
-        let ready = DesktopVisionFactory {
-            host: self.host.clone(),
-            local: self.local_vision.clone(),
-        }
-        .ready();
+        let factory = self.vision_factory();
+        let ready = factory.ready();
+        let resolved_target = factory.resolve_target(&settings);
+        let resolved_target_json = match &resolved_target {
+            EffectiveVisionTarget::Disabled => serde_json::json!({
+                "kind": "disabled",
+                "model": "",
+                "label": "未开启",
+                "reason": "disabled",
+            }),
+            EffectiveVisionTarget::Colab { model, .. } => serde_json::json!({
+                "kind": "colab",
+                "model": model,
+                "label": format!("Colab T4 · {model}"),
+                "reason": null,
+            }),
+            EffectiveVisionTarget::Local { model } => {
+                let label = moss_voice::local_models::spec_of(
+                    model,
+                    moss_voice::local_models::ModelKind::Vision,
+                )
+                .map(|s| s.label.to_owned())
+                .unwrap_or_else(|| model.clone());
+                serde_json::json!({
+                    "kind": "local",
+                    "model": model,
+                    "label": label,
+                    "reason": null,
+                })
+            }
+            EffectiveVisionTarget::Cloud { model, .. } => serde_json::json!({
+                "kind": "cloud",
+                "model": model,
+                "label": model,
+                "reason": null,
+            }),
+            EffectiveVisionTarget::DialogLlm { llm, support, .. } => serde_json::json!({
+                "kind": "dialog_llm",
+                "model": llm.model,
+                "label": llm.model,
+                "vision_support": support.as_str(),
+                "reason": null,
+            }),
+            EffectiveVisionTarget::DialogTextOnly { model } => serde_json::json!({
+                "kind": "dialog_text_only",
+                "model": model,
+                "label": model,
+                "vision_support": "text_only",
+                "reason": "dialog_text_only",
+            }),
+            EffectiveVisionTarget::Unconfigured { reason } => serde_json::json!({
+                "kind": "unconfigured",
+                "model": "",
+                "label": "",
+                "reason": reason,
+            }),
+        };
         let colab_active = self.active_colab(&settings).ok().flatten().is_some();
         let colab_override = serde_json::json!({
             "active": colab_active,
@@ -745,8 +1271,19 @@ impl BuiltinVoice {
                 })
             })
             .collect();
+        let source_str = match resolved_source {
+            VisionSource::Auto => "auto",
+            VisionSource::Dedicated => "dedicated",
+            VisionSource::DialogLlm => "dialog_llm",
+        };
+        let mut settings_json = serde_json::to_value(vision).unwrap_or(Value::Null);
+        if let Some(obj) = settings_json.as_object_mut() {
+            obj.insert("source".to_owned(), Value::String(source_str.to_owned()));
+        }
         serde_json::json!({
-            "settings": vision,
+            "settings": settings_json,
+            "source": source_str,
+            "resolved_target": resolved_target_json,
             "active_id": vision.active_profile,
             "active_profile": vision.active_profile,
             "profiles": profiles_json,
@@ -788,7 +1325,9 @@ impl BuiltinVoice {
                 ));
                 let prev_active = current_settings.builtin_vision.active_profile.clone();
                 next.sync_profiles();
-                let using_cloud = !next.use_dialog_llm && next.local_model.is_empty();
+                let using_cloud = next.resolved_source()
+                    == moss_voice::settings::VisionSource::Dedicated
+                    && next.local_model.is_empty();
                 if let Some(active_id) = next.active_profile.as_deref() {
                     let next_secret = super::settings::vision_profile_secret_locked(
                         &db,
@@ -876,7 +1415,16 @@ impl BuiltinVoice {
             Some(_) => return Err(invalid("供应商备注名称须为字符串")),
         };
 
-        let local = next.enabled && !next.use_dialog_llm && !next.local_model.is_empty();
+        if next.source.is_none()
+            && (explicit_active.is_some() || explicit_pid.is_some())
+            && !next.use_dialog_llm
+        {
+            next.source = Some(moss_voice::settings::VisionSource::Dedicated);
+        }
+        let source_mode = next.resolved_source();
+        let local = next.enabled
+            && source_mode == moss_voice::settings::VisionSource::Dedicated
+            && !next.local_model.is_empty();
         if !next.local_model.is_empty()
             && moss_voice::local_models::spec_of(
                 &next.local_model,
@@ -886,7 +1434,14 @@ impl BuiltinVoice {
         {
             return Err(invalid("未知的本地视觉模型"));
         }
-        let is_cloud_mode = !next.use_dialog_llm && next.local_model.is_empty();
+        let is_cloud_mode = source_mode == moss_voice::settings::VisionSource::Dedicated
+            && next.local_model.is_empty();
+        let is_dialog_mode = source_mode == moss_voice::settings::VisionSource::DialogLlm;
+        let is_auto_mode = source_mode == moss_voice::settings::VisionSource::Auto;
+        // 若前端旧版或脚本显式切换到了云端/本地且未传 `source`，锁定为 `Dedicated`；切到 `use_dialog_llm` 则锁定 `DialogLlm`
+        if next.source.is_none() {
+            next.source = Some(source_mode);
+        }
 
         // 若前端在来源下拉框显式切到某条已保存的云端条目且未单独传新 url/model，先从该条目加载 url/model
         if is_cloud_mode
@@ -976,41 +1531,60 @@ impl BuiltinVoice {
 
         next.sync_profiles();
 
+        if next.enabled
+            && next.keep_in_history
+            && current_settings
+                .builtin_models
+                .llm
+                .as_ref()
+                .is_some_and(|llm| {
+                    self.vision_probe_cache.get(llm) == DialogVisionSupport::TextOnly
+                })
+        {
+            return Err(invalid(
+                "当前对话模型不支持看图，不能把照片留进对话上下文；请取消勾选或改用多模态对话模型",
+            ));
+        }
+
+        let active_llm_key = {
+            let active_llm = current_settings.builtin_models.active_id(Section::Llm);
+            match active_llm {
+                Some(pid) => {
+                    super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)?
+                }
+                None => db
+                    .get_secret("voice.llm.main")
+                    .map_err(db_failure)?
+                    .filter(|s| !s.trim().is_empty()),
+            }
+        };
+
         // n74：本地视觉只要求模型已下载，不需要地址与密钥
         if local {
             if self.models.path_if_installed(&next.local_model).is_none() {
                 return Err(invalid("请先在“本地模型”里下载这个视觉模型"));
             }
-        } else if next.enabled && next.use_dialog_llm {
-            let llm_ok = current_settings
-                .builtin_models
-                .llm
-                .as_ref()
-                .is_some_and(|llm| {
-                    llm.kind.is_openai()
-                        && !llm.model.trim().is_empty()
-                        && moss_voice_providers::vision::endpoint(&llm.url).is_ok()
-                });
-            if !llm_ok {
+        } else if next.enabled && is_dialog_mode {
+            let Some(llm) = current_settings.builtin_models.llm.as_ref().filter(|llm| {
+                llm.kind.is_openai()
+                    && !llm.model.trim().is_empty()
+                    && moss_voice_providers::vision::endpoint(&llm.url).is_ok()
+            }) else {
                 return Err(invalid(
                     "请先在模型设置里填写 OpenAI 兼容的对话模型地址与模型名，再用它看照片",
                 ));
-            }
-            let active_llm = current_settings.builtin_models.active_id(Section::Llm);
-            let llm_key = match active_llm {
-                Some(pid) => {
-                    super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)?
-                        .is_some()
-                }
-                None => db
-                    .get_secret("voice.llm.main")
-                    .map_err(db_failure)?
-                    .is_some_and(|s| !s.trim().is_empty()),
             };
-            if !llm_key {
+            if active_llm_key.is_none() {
                 return Err(invalid("请先保存对话大模型的密钥"));
             }
+            if self.vision_probe_cache.get(llm) == DialogVisionSupport::TextOnly {
+                return Err(invalid(&format!(
+                    "当前对话模型（{}）不支持看图，请在上方配置专用视觉模型（本地或云端）",
+                    llm.model
+                )));
+            }
         } else if next.enabled
+            && is_cloud_mode
             && (next.model.trim().is_empty()
                 || moss_voice_providers::vision::endpoint(&next.url).is_err())
         {
@@ -1083,8 +1657,41 @@ impl BuiltinVoice {
         } else {
             None
         };
-        if next.enabled && !next.use_dialog_llm && !local && active_secret.is_none() {
+        if next.enabled && is_cloud_mode && active_secret.is_none() {
             return Err(invalid("启用视觉前必须保存对应模型密钥"));
+        }
+        if next.enabled && is_auto_mode {
+            let target = resolve_effective_vision_target(
+                &next,
+                None,
+                |id| self.models.path_if_installed(id).is_some(),
+                self.first_installed_local_vision_id(),
+                active_secret.as_deref(),
+                current_settings.builtin_models.llm.as_ref(),
+                active_llm_key.as_deref(),
+                &self.vision_probe_cache,
+            );
+            match target {
+                EffectiveVisionTarget::Local { .. }
+                | EffectiveVisionTarget::Cloud { .. }
+                | EffectiveVisionTarget::DialogLlm { .. }
+                | EffectiveVisionTarget::Colab { .. } => {}
+                EffectiveVisionTarget::DialogTextOnly { model } => {
+                    return Err(invalid(&format!(
+                        "当前对话模型（{model}）不支持看图，请在上方配置专用视觉模型（本地或云端）"
+                    )));
+                }
+                EffectiveVisionTarget::Unconfigured {
+                    reason: "local_not_installed",
+                } => {
+                    return Err(invalid("请先在“本地模型”里下载这个视觉模型"));
+                }
+                EffectiveVisionTarget::Disabled | EffectiveVisionTarget::Unconfigured { .. } => {
+                    return Err(invalid(
+                        "自动模式尚未找到可用的视觉模型：请先配好支持看图的对话大模型，或在上方配置本地 / 云端专用视觉模型",
+                    ));
+                }
+            }
         }
         if let Some(ref pid) = target_pid
             && (is_cloud_mode || action != "keep")
@@ -1109,24 +1716,24 @@ impl BuiltinVoice {
         Ok(self.vision_status())
     }
 
-    /// 按当前设置配置本地视觉模型：选了已下载的本地模型就记下启动方式（`preload` 时后台加载），
-    /// 否则停掉推理进程。服务启动 / 停止、保存视觉设置、删除模型后调用。
+    /// 按当前设置配置本地视觉模型：选了已下载的本地模型（或自动模式命中本地视觉）就记下启动方式
+    /// （`preload` 时后台加载），否则停掉推理进程。服务启动 / 停止、保存视觉设置、下载/删除模型后调用。
     pub(super) fn sync_local_vision(&self, preload: bool) {
         let settings = self.settings();
-        let colab_active = self.active_colab(&settings).ok().flatten().is_some();
-        let vision = settings.builtin_vision;
-        let launch = (!colab_active
-            && vision.enabled
-            && !vision.use_dialog_llm
-            && !vision.local_model.is_empty())
-        .then(|| self.models.path_if_installed(&vision.local_model))
-        .flatten()
-        .map(|dir| LocalVisionLaunch {
-            root: self.models.root_for(&vision.local_model).to_path_buf(),
-            model: vision.local_model.clone(),
-            dir,
-            mirror: settings.builtin_local.mirror,
-        });
+        let factory = self.vision_factory();
+        let launch = match factory.resolve_target(&settings) {
+            EffectiveVisionTarget::Local { model } => {
+                self.models
+                    .path_if_installed(&model)
+                    .map(|dir| LocalVisionLaunch {
+                        root: self.models.root_for(&model).to_path_buf(),
+                        model,
+                        dir,
+                        mirror: settings.builtin_local.mirror,
+                    })
+            }
+            _ => None,
+        };
         self.local_vision.configure(launch);
         if preload && self.running() {
             self.local_vision.preload();
@@ -1144,32 +1751,41 @@ impl BuiltinVoice {
         }
         use moss_voice_server::vision::VisionFactory;
         self.sync_local_vision(false);
-        let factory = DesktopVisionFactory {
-            host: self.host.clone(),
-            local: self.local_vision.clone(),
-        };
+        let factory = self.vision_factory();
         let settings = self.settings();
-        let colab_active = self.active_colab(&settings).ok().flatten().is_some();
-        let vision_setting = settings.builtin_vision;
-        if !colab_active
-            && vision_setting.enabled
-            && !vision_setting.use_dialog_llm
-            && !vision_setting.local_model.is_empty()
-        {
+        let target = factory.resolve_target(&settings);
+        if matches!(target, EffectiveVisionTarget::Local { .. }) {
             // 点测试时等本地模型加载完再测；加载失败直接说原因
             self.local_vision
                 .ensure()
                 .map_err(|error| CenterError::new("vision_local_failed", 502, error))?;
         }
-        let missing = if self.settings().builtin_vision.use_dialog_llm {
-            "请先启用视觉，并在模型设置里配好支持看图的对话模型与密钥"
-        } else {
-            "请先启用并保存视觉模型与密钥"
+        // 已缓存为纯文本对话模型时，用户主动点击「测试」允许重新发 8x8 探针复核
+        if let EffectiveVisionTarget::DialogTextOnly { .. } = &target
+            && let Some(llm) = settings.builtin_models.llm.as_ref()
+        {
+            self.vision_probe_cache
+                .set(llm, DialogVisionSupport::Unknown);
+        }
+        let missing = match settings.builtin_vision.resolved_source() {
+            moss_voice::settings::VisionSource::DialogLlm => {
+                "请先启用视觉，并在模型设置里配好支持看图的对话模型与密钥"
+            }
+            moss_voice::settings::VisionSource::Auto => {
+                "请先启用视觉，并配好专用视觉模型或支持看图的对话大模型"
+            }
+            moss_voice::settings::VisionSource::Dedicated => "请先启用并保存视觉模型与密钥",
         };
         let session = factory
             .open()
             .ok_or_else(|| CenterError::new("vision_disabled", 409, missing))?;
-        let (elapsed_ms, preview) = Self::run_synthetic_vision_test(session.provider.as_ref())?;
+        let dialog_model_name = match &target {
+            EffectiveVisionTarget::DialogLlm { llm, .. } => Some(llm.model.as_str()),
+            EffectiveVisionTarget::DialogTextOnly { model } => Some(model.as_str()),
+            _ => None,
+        };
+        let (elapsed_ms, preview) =
+            Self::run_synthetic_vision_test(session.provider.as_ref(), dialog_model_name)?;
         if !factory.still_current(session.generation) {
             return Err(CenterError::new(
                 "vision_settings_changed",
@@ -1177,29 +1793,122 @@ impl BuiltinVoice {
                 "测试中配置发生变化，请重试",
             ));
         }
+        if settings.builtin_vision.enabled
+            && settings.builtin_vision.keep_in_history
+            && dialog_model_name.is_none()
+            && !matches!(target, EffectiveVisionTarget::Colab { .. })
+        {
+            self.probe_dialog_llm_for_keep_in_history(&settings)?;
+        }
         Ok(serde_json::json!({
             "ok": true, "elapsed_ms": elapsed_ms, "preview": preview,
         }))
     }
 
+    /// 专用本地/云端视觉且勾选「把照片留进对话上下文」时，在测试按钮里顺手用 8×8 合成图探测一次对话模型，
+    /// 明确不支持图片时立即拦截提示；网络抖动等瞬态错误不阻断专用视觉测试（留待运行时再探）。
+    fn probe_dialog_llm_for_keep_in_history(
+        &self,
+        settings: &moss_voice::settings::VoiceSettings,
+    ) -> Result<(), CenterError> {
+        let Some(llm) = settings.builtin_models.llm.as_ref().filter(|llm| {
+            llm.kind.is_openai()
+                && !llm.model.trim().is_empty()
+                && moss_voice_providers::vision::endpoint(&llm.url).is_ok()
+        }) else {
+            return Ok(());
+        };
+        match self.vision_probe_cache.get(llm) {
+            DialogVisionSupport::Supports => return Ok(()),
+            DialogVisionSupport::TextOnly => {
+                return Err(CenterError::new(
+                    "vision_model_unsupported_image",
+                    400,
+                    format!(
+                        "当前对话模型（{}）不支持看图，不能把照片留进对话上下文；请取消勾选或改用多模态对话模型",
+                        llm.model
+                    ),
+                ));
+            }
+            DialogVisionSupport::Unknown => {}
+        }
+        let llm_key = self
+            .host
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| {
+                let active_llm = settings.builtin_models.active_id(Section::Llm);
+                match active_llm {
+                    Some(pid) => {
+                        super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)
+                            .ok()
+                            .flatten()
+                    }
+                    None => db.get_secret("voice.llm.main").ok().flatten(),
+                }
+            })
+            .filter(|s| !s.trim().is_empty());
+        let Some(llm_key) = llm_key else {
+            return Ok(());
+        };
+        let Ok(inner) =
+            moss_voice_providers::vision::OpenAiVision::new(&llm.url, &llm.model, &llm_key)
+        else {
+            return Ok(());
+        };
+        let provider = ProbingVisionProvider {
+            inner,
+            llm: llm.clone(),
+            probe_cache: self.vision_probe_cache.clone(),
+        };
+        if let Err(err) = Self::run_synthetic_vision_test(&provider, Some(&llm.model))
+            && err.code == "vision_model_unsupported_image"
+        {
+            return Err(CenterError::new(
+                &err.code,
+                400,
+                format!(
+                    "当前对话模型（{}）不支持看图，不能把照片留进对话上下文；请取消勾选或改用多模态对话模型",
+                    llm.model
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn run_synthetic_vision_test(
         provider: &dyn moss_voice_providers::vision::VisionProvider,
+        dialog_model_name: Option<&str>,
     ) -> Result<(u128, String), CenterError> {
         let mut output = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(8, 8)
+        // 32×32 满足主流多模态模型最小宽高限制（避免 8×8 被平台按最小尺寸拒收）
+        image::DynamicImage::new_rgb8(32, 32)
             .write_to(&mut output, image::ImageFormat::Png)
             .map_err(|_| internal("生成内存测试图片失败"))?;
         let png = output.into_inner();
         let started = std::time::Instant::now();
-        let text =
-            crate::block_on(provider.explain("请仅用一句话描述此测试图像。", "image/png", &png))
-                .map_err(|error| {
-                    CenterError::new(
-                        error.code(),
-                        502,
-                        "视觉模型连接或返回内容异常，请核对模型和密钥",
-                    )
-                })?;
+        let text = crate::block_on(provider.explain(
+            "请仅用一句话描述此测试图像。",
+            "image/png",
+            &png,
+        ))
+        .map_err(|error| {
+            if error == moss_voice_providers::vision::VisionFailure::UnsupportedImage {
+                let msg = match dialog_model_name {
+                    Some(model) if !model.trim().is_empty() => format!(
+                        "当前对话模型（{model}）不支持看图，请在上方配置专用视觉模型（本地或云端）"
+                    ),
+                    _ => "当前所选模型不支持看图，请改用支持视觉的多模态模型".to_owned(),
+                };
+                return CenterError::new(error.code(), 400, msg);
+            }
+            CenterError::new(
+                error.code(),
+                502,
+                "视觉模型连接或返回内容异常，请核对模型和密钥",
+            )
+        })?;
         Ok((
             started.elapsed().as_millis(),
             text.chars().take(160).collect::<String>(),
@@ -1271,15 +1980,22 @@ impl BuiltinVoice {
             return Err(invalid("模型名称或地址太长"));
         }
 
-        if !draft.use_dialog_llm && !draft.local_model.is_empty() {
-            let Some(dir) = self.models.path_if_installed(&draft.local_model) else {
+        if draft.source.is_none()
+            && (explicit_active.is_some() || explicit_pid.is_some())
+            && !draft.use_dialog_llm
+        {
+            draft.source = Some(moss_voice::settings::VisionSource::Dedicated);
+        }
+        let draft_source = draft.resolved_source();
+        let test_local_model = |model_id: &str| -> Result<Value, CenterError> {
+            let Some(dir) = self.models.path_if_installed(model_id) else {
                 return Err(invalid("请先在“本地模型”里下载这个视觉模型"));
             };
             let draft_launch = LocalVisionLaunch {
-                root: self.models.root_for(&draft.local_model).to_path_buf(),
-                model: draft.local_model.clone(),
+                root: self.models.root_for(model_id).to_path_buf(),
+                model: model_id.to_owned(),
                 dir,
-                mirror: current_settings.builtin_local.mirror,
+                mirror: current_settings.builtin_local.mirror.clone(),
             };
             let url = self
                 .local_vision
@@ -1296,23 +2012,34 @@ impl BuiltinVoice {
                 "local",
             )
             .map_err(|_| internal("初始化本地视觉请求失败"))?;
-            match Self::run_synthetic_vision_test(&provider) {
+            match Self::run_synthetic_vision_test(&provider, None) {
                 Ok((elapsed_ms, preview)) => {
-                    return Ok(serde_json::json!({
+                    if draft.enabled
+                        && draft.keep_in_history
+                        && let Err(err) =
+                            self.probe_dialog_llm_for_keep_in_history(&current_settings)
+                    {
+                        self.local_vision.evict_unconfigured_draft(&draft_launch);
+                        if self.running() {
+                            self.local_vision.preload();
+                        }
+                        return Err(err);
+                    }
+                    Ok(serde_json::json!({
                         "ok": true, "elapsed_ms": elapsed_ms, "preview": preview,
-                    }));
+                    }))
                 }
                 Err(err) => {
                     self.local_vision.evict_unconfigured_draft(&draft_launch);
                     if self.running() {
                         self.local_vision.preload();
                     }
-                    return Err(err);
+                    Err(err)
                 }
             }
-        }
+        };
 
-        if draft.use_dialog_llm {
+        let test_dialog_llm = || -> Result<Value, CenterError> {
             let Some(llm) = current_settings.builtin_models.llm.as_ref().filter(|llm| {
                 llm.kind.is_openai()
                     && !llm.model.trim().is_empty()
@@ -1338,13 +2065,77 @@ impl BuiltinVoice {
             let Some(llm_key) = llm_key else {
                 return Err(invalid("请先保存对话大模型的密钥"));
             };
-            let provider =
+            let inner =
                 moss_voice_providers::vision::OpenAiVision::new(&llm.url, &llm.model, &llm_key)
                     .map_err(|_| invalid("对话大模型地址、模型名或密钥格式无效"))?;
-            let (elapsed_ms, preview) = Self::run_synthetic_vision_test(&provider)?;
-            return Ok(serde_json::json!({
+            let provider = ProbingVisionProvider {
+                inner,
+                llm: llm.clone(),
+                probe_cache: self.vision_probe_cache.clone(),
+            };
+            let (elapsed_ms, preview) =
+                Self::run_synthetic_vision_test(&provider, Some(&llm.model))?;
+            Ok(serde_json::json!({
                 "ok": true, "elapsed_ms": elapsed_ms, "preview": preview,
-            }));
+            }))
+        };
+
+        if draft_source == moss_voice::settings::VisionSource::Dedicated
+            && !draft.local_model.is_empty()
+        {
+            return test_local_model(&draft.local_model);
+        }
+
+        if draft_source == moss_voice::settings::VisionSource::DialogLlm {
+            return test_dialog_llm();
+        }
+
+        if draft_source == moss_voice::settings::VisionSource::Auto {
+            if !draft.local_model.is_empty() {
+                return test_local_model(&draft.local_model);
+            }
+            if let Some(installed_local) = self.first_installed_local_vision_id() {
+                return test_local_model(&installed_local);
+            }
+            if draft.url.trim().is_empty() && draft.model.trim().is_empty() {
+                draft.url = current_settings.builtin_vision.url.clone();
+                draft.model = current_settings.builtin_vision.model.clone();
+            }
+            let has_usable_saved_cloud = !draft.url.trim().is_empty()
+                && !draft.model.trim().is_empty()
+                && moss_voice_providers::vision::endpoint(&draft.url).is_ok()
+                && {
+                    let act = input["key"]["action"].as_str().unwrap_or("keep");
+                    if act == "set" {
+                        !input["key"]["value"]
+                            .as_str()
+                            .unwrap_or("")
+                            .trim()
+                            .is_empty()
+                    } else if act == "clear" {
+                        false
+                    } else {
+                        self.host.db.lock().ok().is_some_and(|db| {
+                            let active_vis = prev_active.as_deref();
+                            match active_vis {
+                                Some(pid) => super::settings::vision_profile_secret_locked(
+                                    &db, pid, active_vis,
+                                )
+                                .ok()
+                                .flatten()
+                                .is_some(),
+                                None => db
+                                    .get_secret("voice.vision.main")
+                                    .ok()
+                                    .flatten()
+                                    .is_some_and(|s| !s.trim().is_empty()),
+                            }
+                        })
+                    }
+                };
+            if !has_usable_saved_cloud {
+                return test_dialog_llm();
+            }
         }
 
         if explicit_pid.is_none()
@@ -1460,7 +2251,10 @@ impl BuiltinVoice {
         let provider =
             moss_voice_providers::vision::OpenAiVision::new(&draft.url, &draft.model, &secret)
                 .map_err(|_| invalid("视觉模型地址、名称或密钥格式无效"))?;
-        let (elapsed_ms, preview) = Self::run_synthetic_vision_test(&provider)?;
+        let (elapsed_ms, preview) = Self::run_synthetic_vision_test(&provider, None)?;
+        if draft.enabled && draft.keep_in_history {
+            self.probe_dialog_llm_for_keep_in_history(&current_settings)?;
+        }
         Ok(serde_json::json!({
             "ok": true, "elapsed_ms": elapsed_ms, "preview": preview,
         }))
@@ -2066,10 +2860,7 @@ mod vision_credentials_tests {
             }))
             .unwrap();
 
-        let factory = super::DesktopVisionFactory {
-            host: Arc::clone(&host),
-            local: Arc::clone(&builtin.local_vision),
-        };
+        let factory = builtin.vision_factory();
         assert!(
             factory.ready(),
             "已安装且已启用本地视觉模型时 factory.ready() 应为 true"
@@ -2358,5 +3149,342 @@ mod vision_credentials_tests {
         );
         assert_eq!(max_live.load(Ordering::SeqCst), 1);
         assert!(inflight_shutdown.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn n229_p1_vision_auto_priority_no_silent_failover_and_probe_cache() {
+        use super::{
+            DialogVisionProbeCache, DialogVisionSupport, EffectiveVisionTarget,
+            resolve_effective_vision_target,
+        };
+        use crate::init;
+        use moss_voice::models::ProviderKind;
+        use moss_voice::settings::{BuiltinProvider, BuiltinVision, VisionSource};
+        use moss_voice_server::vision::VisionFactory;
+        use std::sync::Arc;
+
+        // 1) 新配置默认隐私总开关关闭；来源默认为 Auto；旧配置按字段兼容迁移
+        let fresh = BuiltinVision::default();
+        assert!(!fresh.enabled, "隐私总开关默认必须关闭");
+        assert_eq!(fresh.resolved_source(), VisionSource::Auto);
+        let legacy_cloud = BuiltinVision {
+            enabled: true,
+            url: "https://vision.example.test/v1".into(),
+            model: "qwen3-vl-plus".into(),
+            ..BuiltinVision::default()
+        };
+        assert_eq!(legacy_cloud.resolved_source(), VisionSource::Dedicated);
+        let legacy_dialog = BuiltinVision {
+            enabled: true,
+            use_dialog_llm: true,
+            ..BuiltinVision::default()
+        };
+        assert_eq!(legacy_dialog.resolved_source(), VisionSource::DialogLlm);
+
+        // 2) Auto 优先级链：Colab > 已安装本地 > 已配置云端 > 非 text_only 对话大模型
+        let llm = BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://llm.example.test/v1".into(),
+            model: "deepseek-chat".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        };
+        let cache = DialogVisionProbeCache::default();
+        let auto_on = BuiltinVision {
+            enabled: true,
+            source: Some(VisionSource::Auto),
+            url: "https://vision.example.test/v1".into(),
+            model: "vl-cloud".into(),
+            ..BuiltinVision::default()
+        };
+        assert!(matches!(
+            resolve_effective_vision_target(
+                &auto_on,
+                None,
+                |id| id == "qwen3_vl_4b",
+                Some("qwen3_vl_4b".into()),
+                Some("sk-vis"),
+                Some(&llm),
+                Some("sk-llm"),
+                &cache,
+            ),
+            EffectiveVisionTarget::Local { ref model } if model == "qwen3_vl_4b"
+        ));
+        assert!(matches!(
+            resolve_effective_vision_target(
+                &auto_on,
+                None,
+                |_| false,
+                None,
+                Some("sk-vis"),
+                Some(&llm),
+                Some("sk-llm"),
+                &cache,
+            ),
+            EffectiveVisionTarget::Cloud { ref model, .. } if model == "vl-cloud"
+        ));
+        let auto_empty = BuiltinVision {
+            enabled: true,
+            source: Some(VisionSource::Auto),
+            ..BuiltinVision::default()
+        };
+        assert!(matches!(
+            resolve_effective_vision_target(
+                &auto_empty,
+                None,
+                |_| false,
+                None,
+                None,
+                Some(&llm),
+                Some("sk-llm"),
+                &cache,
+            ),
+            EffectiveVisionTarget::DialogLlm {
+                support: DialogVisionSupport::Unknown,
+                ..
+            }
+        ));
+
+        // 3) 严禁跨来源静默回退：显式 Dedicated（本地未下载或云端缺密钥）绝不偷切到对话大模型
+        let dedicated_local = BuiltinVision {
+            enabled: true,
+            source: Some(VisionSource::Dedicated),
+            local_model: "qwen3_vl_2b".into(),
+            ..BuiltinVision::default()
+        };
+        assert_eq!(
+            resolve_effective_vision_target(
+                &dedicated_local,
+                None,
+                |_| false,
+                None,
+                Some("sk-vis"),
+                Some(&llm),
+                Some("sk-llm"),
+                &cache,
+            ),
+            EffectiveVisionTarget::Unconfigured {
+                reason: "local_not_installed"
+            }
+        );
+
+        // 4) 探针缓存：标记 TextOnly 后 Auto 与 DialogLlm 均阻断，换模型名则哈希键自动刷新为 Unknown
+        cache.set(&llm, DialogVisionSupport::TextOnly);
+        assert_eq!(
+            resolve_effective_vision_target(
+                &auto_empty,
+                None,
+                |_| false,
+                None,
+                None,
+                Some(&llm),
+                Some("sk-llm"),
+                &cache,
+            ),
+            EffectiveVisionTarget::DialogTextOnly {
+                model: "deepseek-chat".into()
+            }
+        );
+        let mut llm_v2 = llm.clone();
+        llm_v2.model = "qwen3-vl-max".into();
+        assert_eq!(cache.get(&llm_v2), DialogVisionSupport::Unknown);
+
+        // 5) 真实回环 HTTP 8x8 探针：400 拒图自动标 TextOnly，200 自动标 Supports，并管控 keep_in_history
+        let (bad_url, ok_url) = crate::block_on(async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let spawn_mock = |status: &'static str, body: &'static str| async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    while let Ok((mut socket, _)) = listener.accept().await {
+                        let mut buf = [0u8; 4096];
+                        let _ = socket.read(&mut buf).await;
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    }
+                });
+                format!("http://{addr}/v1")
+            };
+            let bad = spawn_mock(
+                "400 Bad Request",
+                r#"{"error":{"message":"messages[0].content: unknown variant `image_url`, expected `text`"}}"#,
+            )
+            .await;
+            let ok = spawn_mock(
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"这是一张纯黑小图"}}]}"#,
+            )
+            .await;
+            (bad, ok)
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        {
+            let db = host.db.lock().unwrap();
+            db.set_secret("voice.llm.main", "sk-llm-probe", 1.0)
+                .unwrap();
+        }
+        moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+            s.builtin_models.llm = Some(BuiltinProvider {
+                kind: ProviderKind::Openai,
+                url: bad_url.clone(),
+                model: "text-only-llm".into(),
+                voice: String::new(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            });
+            s.builtin_vision = BuiltinVision {
+                enabled: true,
+                source: Some(VisionSource::Auto),
+                keep_in_history: true,
+                ..BuiltinVision::default()
+            };
+            Ok(())
+        })
+        .unwrap();
+        let builtin = init(Some(host)).0.unwrap();
+        let factory = builtin.vision_factory();
+        assert!(
+            !factory.keep_in_history(),
+            "对话模型尚未确认支持看图前，keep_in_history 必须关闭"
+        );
+        // 触发 8x8 探针 -> 命中 400 拒图 -> 自动写入 TextOnly，ready 立即变 false
+        let err = builtin.vision_test(None).unwrap_err();
+        assert_eq!(err.code, "vision_model_unsupported_image");
+        assert!(err.message.contains("不支持看图"), "{}", err.message);
+        assert!(
+            !factory.ready(),
+            "缓存 TextOnly 后 ready() 必须立即返回 false"
+        );
+        assert!(!factory.keep_in_history());
+        let st_text_only = builtin.vision_status();
+        assert_eq!(st_text_only["dialog_llm"]["vision_support"], "text_only");
+        assert_eq!(st_text_only["resolved_target"]["kind"], "dialog_text_only");
+
+        // 切到多模态对话模型 -> 缓存键刷新为 Unknown -> 8x8 探针通过 -> Supports -> keep_in_history 生效
+        moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+            s.builtin_models.llm_profiles.clear();
+            s.builtin_models.llm_active = None;
+            s.builtin_models.llm = Some(BuiltinProvider {
+                kind: ProviderKind::Openai,
+                url: ok_url.clone(),
+                model: "multimodal-llm".into(),
+                voice: String::new(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let ok_res = builtin.vision_test(None).unwrap();
+        assert_eq!(ok_res["ok"], true);
+        assert!(factory.ready());
+        assert!(
+            factory.keep_in_history(),
+            "8x8 探针确认支持看图后，用户勾选的 keep_in_history 才生效"
+        );
+        let st_ok = builtin.vision_status();
+        assert_eq!(st_ok["dialog_llm"]["vision_support"], "supports");
+        assert_eq!(st_ok["resolved_target"]["kind"], "dialog_llm");
+
+        // 6) 专用云端视觉 + keep_in_history=true：dialog_history_probe 对 Unknown 对话模型按需探测一次；
+        //    支持时 keep_in_history 立即生效，不支持时草稿测试拦截并返回 400 且后续不再重复探测
+        {
+            let db = builtin.host.db.lock().unwrap();
+            db.set_secret("voice.vision.main", "sk-vis-dedicated", 1.0)
+                .unwrap();
+            db.set_secret("voice.vision.profile.default", "sk-vis-dedicated", 1.0)
+                .unwrap();
+        }
+        moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+            s.builtin_models.llm_profiles.clear();
+            s.builtin_models.llm_active = None;
+            s.builtin_models.llm = Some(BuiltinProvider {
+                kind: ProviderKind::Openai,
+                url: ok_url.clone(),
+                model: "multimodal-dedicated-check".into(),
+                voice: String::new(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            });
+            s.builtin_vision = BuiltinVision {
+                enabled: true,
+                source: Some(VisionSource::Dedicated),
+                url: ok_url.clone(),
+                model: "dedicated-vl".into(),
+                keep_in_history: true,
+                active_profile: Some("default".into()),
+                ..BuiltinVision::default()
+            };
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            !factory.keep_in_history(),
+            "新对话模型尚未探测前 keep_in_history 先为 false"
+        );
+        let probe = factory
+            .dialog_history_probe()
+            .expect("专用视觉 + keep_in_history=true 且对话模型 Unknown 时应提供异步探针");
+        assert!(
+            factory.dialog_history_probe().is_none(),
+            "后台探针已申领单飞与退避窗口，瞬态失败或未完成前不得重复派发探针"
+        );
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(32, 32)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        crate::block_on(probe.explain("probe", "image/png", &png.into_inner())).unwrap();
+        assert!(
+            factory.keep_in_history(),
+            "32x32 异步探针通过后，专用视觉模式的 keep_in_history 必须生效"
+        );
+        assert!(
+            factory.dialog_history_probe().is_none(),
+            "探针已命中缓存后不再重复生成探针"
+        );
+
+        // 切回纯文本对话模型：专用云端视觉草稿测试勾选 keep_in_history 时当场拦截并写入 TextOnly
+        moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+            s.builtin_models.llm_profiles.clear();
+            s.builtin_models.llm_active = None;
+            s.builtin_models.llm = Some(BuiltinProvider {
+                kind: ProviderKind::Openai,
+                url: bad_url.clone(),
+                model: "text-only-dedicated-check".into(),
+                voice: String::new(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let draft_err = builtin
+            .vision_test(Some(&serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "source": "dedicated",
+                    "url": ok_url,
+                    "model": "dedicated-vl",
+                    "use_dialog_llm": false,
+                    "local_model": "",
+                    "keep_in_history": true
+                },
+                "key": { "action": "keep", "value": "" }
+            })))
+            .unwrap_err();
+        assert_eq!(draft_err.code, "vision_model_unsupported_image");
+        assert_eq!(draft_err.status, 400);
+        assert!(
+            factory.dialog_history_probe().is_none(),
+            "已标记 TextOnly 后不再重复探测"
+        );
     }
 }

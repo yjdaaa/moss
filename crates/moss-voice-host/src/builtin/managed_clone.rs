@@ -942,6 +942,75 @@ impl BuiltinVoice {
         );
     }
 
+    /// 检查当前是否仍有存活或正在加载中的受管声音克隆子进程（保活槽或仍在运行的 IndexTTS / GPT-SoVITS 进程），
+    /// 供热替换拉起 `speech.cpp` / `audio.cpp` 前做 8 GB 显存互斥保护；
+    /// 所有外层与内层锁均使用 `try_lock`，遇 `WouldBlock` 保守判为存活，绝不在持有 `lifecycle` 锁时阻塞等待克隆加载。
+    pub(super) fn has_live_warm_clone(&self) -> bool {
+        match self.warm_clone.try_lock() {
+            Ok(slots) => {
+                if slots.active.as_ref().is_some_and(WarmCloneWorker::is_alive)
+                    || slots
+                        .tested
+                        .as_ref()
+                        .is_some_and(|tested| tested.worker.is_alive())
+                {
+                    return true;
+                }
+            }
+            Err(std::sync::TryLockError::WouldBlock) => return true,
+            Err(std::sync::TryLockError::Poisoned(p)) => {
+                let slots = p.into_inner();
+                if slots.active.as_ref().is_some_and(WarmCloneWorker::is_alive)
+                    || slots
+                        .tested
+                        .as_ref()
+                        .is_some_and(|tested| tested.worker.is_alive())
+                {
+                    return true;
+                }
+            }
+        }
+        let check_index =
+            |weak: &std::sync::Weak<Mutex<moss_voice::managed_clone::IndexWorker>>| {
+                weak.upgrade()
+                    .is_some_and(|worker| match worker.try_lock() {
+                        Ok(mut guard) => guard.is_alive(),
+                        Err(std::sync::TryLockError::WouldBlock) => true,
+                        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().is_alive(),
+                    })
+            };
+        match self.managed_index.try_lock() {
+            Ok(weak) => {
+                if check_index(&weak) {
+                    return true;
+                }
+            }
+            Err(std::sync::TryLockError::WouldBlock) => return true,
+            Err(std::sync::TryLockError::Poisoned(p)) => {
+                if check_index(&p.into_inner()) {
+                    return true;
+                }
+            }
+        }
+        let check_gpt = |workers: &[std::sync::Weak<
+            Mutex<moss_voice::managed_gpt_sovits::GptSovitsWorker>,
+        >]| {
+            workers.iter().any(|weak| {
+                weak.upgrade()
+                    .is_some_and(|worker| match worker.try_lock() {
+                        Ok(mut guard) => guard.is_alive(),
+                        Err(std::sync::TryLockError::WouldBlock) => true,
+                        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().is_alive(),
+                    })
+            })
+        };
+        match self.managed_gpt.try_lock() {
+            Ok(workers) => check_gpt(&workers),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+            Err(std::sync::TryLockError::Poisoned(p)) => check_gpt(&p.into_inner()),
+        }
+    }
+
     fn configured_managed_clone_engine(&self, settings: &VoiceSettings) -> Option<runtime::Engine> {
         if self.active_colab(settings).ok().flatten().is_some() {
             None
@@ -3877,7 +3946,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        let chat_tts = chat.tts.clone();
+        let chat_tts = chat.snapshot_tts().tts.clone();
         builtin.activate_managed_clone_load(parts.pending_clone_load.take());
 
         crate::block_on(async {

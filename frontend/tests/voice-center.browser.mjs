@@ -227,7 +227,9 @@ try {
         return structuredClone(state.vision);
       }
       const nextSettings = structuredClone(input.settings || {});
-      const isCloud = !nextSettings.use_dialog_llm && !nextSettings.local_model;
+      const nextSource = nextSettings.source || (nextSettings.use_dialog_llm ? "dialog_llm" : (nextSettings.local_model || nextSettings.url || nextSettings.model || profiles.length > 0 ? "dedicated" : "auto"));
+      nextSettings.source = nextSource;
+      const isCloud = nextSource === "dedicated" && !nextSettings.use_dialog_llm && !nextSettings.local_model;
       if (isCloud && (input.profile_id || nextSettings.url || nextSettings.model || input.active_profile)) {
         const hadProfilesBefore = profiles.length > 0;
         const prevActive = state.vision.active_id || state.vision.active_profile || profiles[0]?.id || "";
@@ -258,6 +260,7 @@ try {
         nextSettings.model = activeProf?.model || "";
       }
       state.vision.settings = nextSettings;
+      state.vision.source = nextSource;
       state.vision.ready = Boolean(nextSettings.enabled);
       return structuredClone(state.vision);
     },
@@ -1898,9 +1901,11 @@ try {
   await page.locator("#voice-experience-save").click();
   await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已立即生效，无需重启" }).waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { persona_risk_notes: false });
-  // 6f. n74：视觉理解可选本地视觉模型——云端地址与密钥栏隐藏，未下载给出去下载入口，保存只提交本地模型编号
+  // 6f. n74 / n229 P1：视觉理解默认 auto（优先专用本地/云端，未配继承对话大模型）；切云端显示地址与密钥，切本地隐藏并校验下载态
   await openGroup("vision");
-  assert.equal(await page.locator("#voice-vision-source").inputValue(), "cloud", "旧配置（无本地模型、未用对话模型）显示为云端");
+  assert.equal(await page.locator("#voice-vision-source").inputValue(), "auto", "未配置视觉时默认显示为自动模式（总开关仍关闭）");
+  await page.locator("#voice-vision-auto-resolved").filter({ hasText: /优先使用已下载的本地视觉模型.*Qwen3-VL · 4B/ }).waitFor();
+  await page.locator("#voice-vision-source").selectOption("cloud");
   assert.equal(await page.locator("#voice-vision-key-input").count(), 1, "云端视觉显示密钥输入框");
   assert.equal(await page.locator("#voice-vision-url").count(), 1, "云端视觉显示地址输入框");
   await page.locator("#voice-vision-source").selectOption("local");
@@ -1931,7 +1936,39 @@ try {
   assert.match(await page.locator("#voice-group-vision > .voice-group-h").innerText(), /本地 Qwen3-VL · 4B/);
   await page.locator("#voice-vision-source").selectOption("dialog");
   assert.equal(await page.locator("#voice-vision-local-model").count(), 0, "切到对话大模型后不再显示本地模型");
+  // n229 P1：曾勾过留图入上下文后，对话模型探针标为 text_only 时，测试后即时刷新提示不支持看图、禁用留图入上下文，
+  // 且保存其他改动时强制提交 keep_in_history: false，绝不会把用户死锁在 400
   await page.locator("#voice-vision-source").selectOption("local");
+  await page.locator("#voice-vision-keep-image").check();
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  assert.equal(last("voice_vision_save").args.input.settings.keep_in_history, true, "前置状态应真实保存过 keep_in_history=true");
+  const prevDialogLlm = structuredClone(state.vision.dialog_llm);
+  const prevResolvedTarget = structuredClone(state.vision.resolved_target);
+  state.vision.dialog_llm = { configured: true, url: "https://api.deepseek.com/v1", model: "deepseek-chat", vision_support: "text_only" };
+  state.vision.resolved_target = { kind: "dialog_text_only", model: "deepseek-chat", label: "deepseek-chat", vision_support: "text_only", reason: "dialog_text_only" };
+  await page.locator("#voice-vision-test").click();
+  await page.locator("#voice-vision-source").selectOption("dialog");
+  await page.locator("#voice-vision-dialog-status").filter({ hasText: /deepseek-chat.*不支持看图/ }).waitFor();
+  assert.equal(await page.locator("#voice-vision-keep-image").isDisabled(), true, "纯文本对话模型必须禁用把照片留在对话上下文");
+  assert.equal(await page.locator("#voice-vision-keep-image").isChecked(), false, "纯文本对话模型下留图勾选框必须显示为未勾选");
+  // 切回自动模式并点「只保存」：即使历史设置里曾存过 keep_in_history: true，提交负载仍必须覆盖为 false；
+  // 且后端返回 resolved_target 时，自动模式提示优先以后端 resolved_target 为准
+  state.vision.resolved_target = { kind: "cloud", model: "qwen3-vl-plus", label: "百炼专用视觉", reason: null };
+  await page.locator("#voice-vision-source").selectOption("auto");
+  await page.locator("#voice-vision-save-only").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  assert.equal(
+    last("voice_vision_save").args.input.settings.keep_in_history,
+    false,
+    "dialog_llm 为 text_only 时保存请求必须将 keep_in_history 强制清为 false，防止 400 死锁",
+  );
+  await page.locator("#voice-vision-auto-resolved").filter({ hasText: /优先使用已配置的专用云端视觉模型（百炼专用视觉）/ }).waitFor();
+  state.vision.dialog_llm = prevDialogLlm;
+  state.vision.resolved_target = prevResolvedTarget;
+  await page.locator("#voice-vision-source").selectOption("local");
+  await page.locator("#voice-vision-save-only").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
 
   // 6g. 点击合成模型包名称弹出语言包与本机缓存音色试听弹窗，支持筛选、播放缓存试听、一键选用音色且不误带未保存的 tts_speed 草稿，按 Escape 关闭
   await page.locator("#voice-local-tts-open-kokoro").click();

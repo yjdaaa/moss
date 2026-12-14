@@ -2132,7 +2132,7 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
         )
         .unwrap()
         .unwrap();
-    assert!(conv_cloud_only.fallback_llm.is_none());
+    assert!(conv_cloud_only.snapshot_pipeline().fallback_llm.is_none());
 
     let colab_cfg = (
         moss_voice::colab::BuiltinColab {
@@ -2157,6 +2157,7 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
         .unwrap();
     assert_eq!(
         conv_with_colab
+            .snapshot_pipeline()
             .fallback_llm
             .as_ref()
             .and_then(|fb| fb.model_name())
@@ -2477,4 +2478,387 @@ fn n178_wait_cue_style_hot_switches_all_three_modes_and_migrates_legacy_false() 
         .local_save(&serde_json::json!({ "wait_cue_style": "beep" }))
         .unwrap_err();
     assert_eq!(err.status, 400);
+}
+
+#[test]
+fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
+    use super::lifecycle::{SecretChanges, SettingsApplyKind};
+    use moss_voice::models::{ModelsInput, ProviderKind, Section, SectionInput};
+    use moss_voice_server::ServerMode;
+
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    {
+        let db = host.db.lock().unwrap();
+        db.set_secret("voice.llm.main", "sk-test-llm", 1.0).unwrap();
+        db.set_secret("voice.asr.main", "sk-test-asr", 1.0).unwrap();
+        db.set_secret("voice.tts.main", "sk-test-tts", 1.0).unwrap();
+    }
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_local.vad = false;
+        s.builtin_local.asr = false;
+        s.builtin_local.tts = false;
+        s.builtin_models.asr = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://api.openai.com/v1/audio/transcriptions".into(),
+            model: "whisper-1".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://api.openai.com/v1/chat/completions".into(),
+            model: "gpt-4o-mini".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        s.builtin_models.tts = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://api.openai.com/v1/audio/speech".into(),
+            model: "tts-1".into(),
+            voice: "alloy".into(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    let builtin = init(Some(host)).0.unwrap();
+    builtin.start().unwrap();
+    let initial_ws_port = builtin.server.lock().unwrap().as_ref().unwrap().ws_port();
+    assert!(initial_ws_port > 0);
+
+    // 1) 运行中从 OpenAI TTS 热切换到 Edge TTS：不重启服务（端口不变）、hot_applied=true、restarted=false
+    let tts_swapped = builtin
+        .models_save(
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    kind: ProviderKind::Edge,
+                    voice: "zh-CN-XiaoxiaoNeural".into(),
+                    speed: Some(1.0),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(tts_swapped["hot_applied"], true);
+    assert_eq!(tts_swapped["restarted"], false);
+    assert_eq!(
+        builtin.server.lock().unwrap().as_ref().unwrap().ws_port(),
+        initial_ws_port,
+        "热替换 TTS 不得重启监听端口"
+    );
+    assert_eq!(
+        builtin
+            .server
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .snapshot_tts()
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("TTS:edge/zh-CN-XiaoxiaoNeural")
+    );
+
+    // 2) 运行中热切换云端 LLM：不重启服务、PipelineBundle 同步更新
+    let llm_swapped = builtin
+        .models_save(
+            &ModelsInput {
+                llm: Some(SectionInput {
+                    kind: ProviderKind::Openai,
+                    url: "https://api.deepseek.com/v1/chat/completions".into(),
+                    model: "deepseek-chat".into(),
+                    api_key: "sk-deepseek".into(),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(llm_swapped["hot_applied"], true);
+    assert_eq!(llm_swapped["restarted"], false);
+    assert_eq!(
+        builtin.server.lock().unwrap().as_ref().unwrap().ws_port(),
+        initial_ws_port
+    );
+    assert_eq!(
+        builtin
+            .server
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .snapshot_pipeline()
+            .unwrap()
+            .llm_label
+            .as_deref(),
+        Some("LLM:deepseek-chat")
+    );
+
+    // 3) 切换 Jev 开关走热替换不重启
+    let jev_swapped = builtin
+        .local_save(&serde_json::json!({ "jev_filter_enabled": true }))
+        .unwrap();
+    assert_eq!(jev_swapped["hot_applied"], true);
+    assert_eq!(jev_swapped["restarted"], false);
+    assert_eq!(
+        builtin.server.lock().unwrap().as_ref().unwrap().ws_port(),
+        initial_ws_port
+    );
+
+    // 4) 分类边界验证：重型 GPU 互换、本地 ASR、活动轮次切换不同 Helper TTS 均须回退 FullRestart
+    let base = builtin.settings();
+    let mut barge_next = base.clone();
+    barge_next.builtin_local.barge_in = !base.builtin_local.barge_in;
+    assert_eq!(
+        builtin.classify_settings_change(
+            &base,
+            &barge_next,
+            SecretChanges::default(),
+            ServerMode::Chat,
+            false
+        ),
+        SettingsApplyKind::FullRestart
+    );
+    // 安装两个假 Helper TTS 与两个重型 GPU TTS 目录验证分流边界
+    let models_root = temp.path().join("models");
+    for id in ["kokoro", "matcha_zh_en", "qwen3_tts_0_6b", "qwen3_tts_1_7b"] {
+        let spec = local_models::spec(id).unwrap();
+        let target = local_models::install_path(&models_root, spec);
+        match spec.archive {
+            local_models::Archive::File => {
+                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                std::fs::File::create(&target)
+                    .unwrap()
+                    .set_len(spec.size)
+                    .unwrap();
+            }
+            local_models::Archive::TarBz2 { .. } | local_models::Archive::TarGz { .. } => {
+                std::fs::create_dir_all(&target).unwrap();
+                for req in spec.required {
+                    let p = target.join(req);
+                    if let Some(parent) = p.parent() {
+                        std::fs::create_dir_all(parent).unwrap();
+                    }
+                    std::fs::write(&p, b"stub").unwrap();
+                }
+            }
+            local_models::Archive::Directory { .. } => {
+                std::fs::create_dir_all(&target).unwrap();
+                for (rel, len) in std::iter::once((spec.path, spec.size))
+                    .chain(spec.extras.iter().map(|e| (e.path, e.size)))
+                {
+                    let rel_name = rel.rsplit('/').next().unwrap_or(rel);
+                    let p = target.join(rel_name);
+                    std::fs::File::create(&p).unwrap().set_len(len).unwrap();
+                }
+            }
+        }
+        assert!(
+            builtin.models.path_if_installed(id).is_some(),
+            "测试桩模型应识别为已安装：{id}"
+        );
+    }
+    let mut helper_a = base.clone();
+    helper_a.builtin_local.tts = true;
+    helper_a.builtin_local.tts_model = "kokoro".into();
+    let mut helper_b = helper_a.clone();
+    helper_b.builtin_local.tts_model = "matcha_zh_en".into();
+    assert_eq!(
+        builtin.classify_settings_change(
+            &helper_a,
+            &helper_b,
+            SecretChanges::default(),
+            ServerMode::Chat,
+            true
+        ),
+        SettingsApplyKind::FullRestart,
+        "在途播报期间切换不同 Helper TTS 必须退回 P0 护栏重启"
+    );
+    assert_eq!(
+        builtin.classify_settings_change(
+            &helper_a,
+            &helper_b,
+            SecretChanges::default(),
+            ServerMode::Chat,
+            false
+        ),
+        SettingsApplyKind::HotSwap {
+            tts: true,
+            asr: false,
+            llm: false,
+            jev: false
+        }
+    );
+    let mut gpu_a = base.clone();
+    gpu_a.builtin_local.tts = true;
+    gpu_a.builtin_local.tts_model = "qwen3_tts_0_6b".into();
+    let mut gpu_b = gpu_a.clone();
+    gpu_b.builtin_local.tts_model = "qwen3_tts_1_7b".into();
+    assert_eq!(
+        builtin.classify_settings_change(
+            &gpu_a,
+            &gpu_b,
+            SecretChanges::default(),
+            ServerMode::Chat,
+            false
+        ),
+        SettingsApplyKind::FullRestart,
+        "不同重型 GPU TTS 互换必须走 P0 护栏重启，避免 8 GB 显存双份常驻"
+    );
+    assert_eq!(
+        builtin.classify_settings_change(
+            &gpu_a,
+            &base,
+            SecretChanges::default(),
+            ServerMode::Chat,
+            true
+        ),
+        SettingsApplyKind::HotSwap {
+            tts: true,
+            asr: false,
+            llm: false,
+            jev: false
+        },
+        "Qwen3-TTS 切到云端 Edge 即使有在途对话也应走热替换"
+    );
+
+    // 4a) 主合成为云端时，改动本地兜底模型/音色必须分类为 HotSwap { tts: true } 并真正热换，不能返回 None 忽略
+    let mut fb_prev = base.clone();
+    fb_prev.builtin_local.tts = false;
+    fb_prev.builtin_local.tts_model = "kokoro".into();
+    fb_prev.builtin_local.tts_speaker = 50;
+    let mut fb_next_model = fb_prev.clone();
+    fb_next_model.builtin_local.tts_model = "matcha_zh_en".into();
+    assert_eq!(
+        builtin.classify_settings_change(
+            &fb_prev,
+            &fb_next_model,
+            SecretChanges::default(),
+            ServerMode::Chat,
+            false
+        ),
+        SettingsApplyKind::HotSwap {
+            tts: true,
+            asr: false,
+            llm: false,
+            jev: false,
+        },
+        "主合成为云端时修改本地兜底模型必须触发 TTS 热替换"
+    );
+    let mut fb_next_spk = fb_prev.clone();
+    fb_next_spk.builtin_local.tts_speaker = 45;
+    assert_eq!(
+        builtin.classify_settings_change(
+            &fb_prev,
+            &fb_next_spk,
+            SecretChanges::default(),
+            ServerMode::Chat,
+            false
+        ),
+        SettingsApplyKind::HotSwap {
+            tts: true,
+            asr: false,
+            llm: false,
+            jev: false,
+        },
+        "主合成为云端时修改本地兜底音色必须触发 TTS 热替换"
+    );
+    let fb_swapped = builtin
+        .local_save(&serde_json::json!({ "tts_model": "matcha_zh_en" }))
+        .unwrap();
+    assert_eq!(fb_swapped["hot_applied"], true);
+    assert_eq!(fb_swapped["restarted"], false);
+    assert_eq!(
+        builtin.server.lock().unwrap().as_ref().unwrap().ws_port(),
+        initial_ws_port
+    );
+
+    // 4b) 热替换构建失败（如缺少 Qwen3-TTS 推理引擎）时保留旧运行中 Edge TTS，绝不停服；
+    //     且 applied_runtime 基线停留在旧运行态，后续只改 LLM 时不会静默吞掉未生效的 TTS 差异
+    let failed_gpu_swap = builtin.local_save(&serde_json::json!({
+        "tts": true,
+        "tts_model": "qwen3_tts_0_6b"
+    }));
+    assert!(failed_gpu_swap.is_err(), "缺少 speech 二进制时热替换应报错");
+    assert!(builtin.running(), "热替换构建失败不得停掉正在运行的服务");
+    assert_eq!(
+        builtin
+            .server
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .snapshot_tts()
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("TTS:edge/zh-CN-XiaoxiaoNeural"),
+        "热替换构建失败时原运行中 Edge TTS 必须完整保留"
+    );
+    let drift_check = builtin.models_save(
+        &ModelsInput {
+            llm: Some(SectionInput {
+                kind: ProviderKind::Openai,
+                url: "https://api.deepseek.com/v1/chat/completions".into(),
+                model: "deepseek-reasoner".into(),
+                api_key: "sk-deepseek".into(),
+                ..SectionInput::default()
+            }),
+            ..ModelsInput::default()
+        },
+        &[],
+    );
+    assert!(
+        drift_check.is_err(),
+        "上次 TTS 热替换失败后，下次仅改 LLM 仍须以运行态基线尝试对齐未生效的 TTS，避免运行态与 settings.json 静默漂移"
+    );
+    // 恢复本地 tts=false 后，连带未生效的 LLM 改动一并热换成功且不断连
+    let recovered = builtin
+        .local_save(&serde_json::json!({ "tts": false }))
+        .unwrap();
+    assert_eq!(recovered["hot_applied"], true);
+    assert_eq!(recovered["restarted"], false);
+    assert_eq!(
+        builtin
+            .server
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .snapshot_pipeline()
+            .unwrap()
+            .llm_label
+            .as_deref(),
+        Some("LLM:deepseek-reasoner"),
+        "恢复有效 TTS 后，先前未生效的 LLM 改动也应按运行态基线一并热同步"
+    );
+    assert!(
+        !builtin.has_conflicting_heavy_gpu_tts(),
+        "无重型 GPU 合成、无加载中重型兜底、无保活受管克隆时无显存冲突"
+    );
+
+    // 5) 清理 TTS 退化为 Echo 模式必须走 FullRestart
+    let cleared_tts = builtin
+        .models_save(&ModelsInput::default(), &[Section::Tts])
+        .unwrap();
+    assert_eq!(cleared_tts["restarted"], true);
+    assert_eq!(cleared_tts["hot_applied"], false);
+    assert_eq!(
+        builtin.server.lock().unwrap().as_ref().unwrap().mode(),
+        ServerMode::Echo
+    );
+
+    builtin.stop();
 }

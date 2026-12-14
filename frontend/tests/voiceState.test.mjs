@@ -1946,17 +1946,21 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
   }
 });
 
-test("视觉理解看图来源：对话大模型优先、其次本地、否则云端；切到本地优先选已下载的模型（n74）", async () => {
+test("视觉理解看图来源：未配默认 auto，支持显式 dedicated / dialog_llm 迁移；切到本地优先选已下载的模型（n74 / n229 P1）", async () => {
   const { visionSource, visionSourcePatch, visionRuntimeText } = await import("../src/voiceState.js");
-  assert.equal(visionSource({}), "cloud");
+  assert.equal(visionSource({}), "auto");
+  assert.equal(visionSource({ source: "auto", local_model: "qwen3_vl_2b" }), "auto");
+  assert.equal(visionSource({ url: "https://vision.example.test/v1", model: "vl-1" }), "cloud");
   assert.equal(visionSource({ local_model: "qwen3_vl_2b" }), "local");
   assert.equal(visionSource({ local_model: "qwen3_vl_2b", use_dialog_llm: true }), "dialog");
+  assert.equal(visionSource({ source: "dialog_llm" }), "dialog");
   const models = [{ id: "qwen3_vl_2b", installed: false }, { id: "qwen3_vl_4b", installed: true }];
-  assert.deepEqual(visionSourcePatch("local", {}, models), { use_dialog_llm: false, local_model: "qwen3_vl_4b" });
-  assert.deepEqual(visionSourcePatch("local", { local_model: "qwen3_vl_2b" }, models), { use_dialog_llm: false, local_model: "qwen3_vl_2b" }, "已选的保留");
-  assert.deepEqual(visionSourcePatch("local", {}, [{ id: "qwen3_vl_2b", installed: false }]), { use_dialog_llm: false, local_model: "qwen3_vl_2b" });
-  assert.deepEqual(visionSourcePatch("dialog", { local_model: "qwen3_vl_2b" }, models), { use_dialog_llm: true, local_model: "" });
-  assert.deepEqual(visionSourcePatch("cloud", { local_model: "qwen3_vl_2b" }, models), { use_dialog_llm: false, local_model: "" });
+  assert.deepEqual(visionSourcePatch("auto", { local_model: "qwen3_vl_2b" }, models), { source: "auto", use_dialog_llm: false, local_model: "" });
+  assert.deepEqual(visionSourcePatch("local", {}, models), { source: "dedicated", use_dialog_llm: false, local_model: "qwen3_vl_4b" });
+  assert.deepEqual(visionSourcePatch("local", { local_model: "qwen3_vl_2b" }, models), { source: "dedicated", use_dialog_llm: false, local_model: "qwen3_vl_2b" }, "已选的保留");
+  assert.deepEqual(visionSourcePatch("local", {}, [{ id: "qwen3_vl_2b", installed: false }]), { source: "dedicated", use_dialog_llm: false, local_model: "qwen3_vl_2b" });
+  assert.deepEqual(visionSourcePatch("dialog", { local_model: "qwen3_vl_2b" }, models), { source: "dialog_llm", use_dialog_llm: true, local_model: "" });
+  assert.deepEqual(visionSourcePatch("cloud", { local_model: "qwen3_vl_2b" }, models), { source: "dedicated", use_dialog_llm: false, local_model: "" });
   assert.match(visionRuntimeText({ state: "ready", accelerator: "Apple Metal" }), /已就绪（Apple Metal）/);
   assert.match(visionRuntimeText({ state: "failed", error: "加载超时" }), /启动失败：加载超时/);
   assert.match(visionRuntimeText({ state: "starting" }), /正在加载/);
@@ -4069,6 +4073,7 @@ test("n189 五模块云端多供应商：厂商预设、自动命名、顶部下
   assert.equal(visionSource({ active_profile: "ark-vl" }, visionProfiles, false), "cloud:ark-vl");
   assert.equal(visionSource({ active_profile: "ark-vl" }, visionProfiles, true), "cloud:__new__");
   assert.deepEqual(visionSourcePatch("cloud:default", { active_profile: "ark-vl" }, [], visionProfiles), {
+    source: "dedicated",
     use_dialog_llm: false,
     local_model: "",
     active_profile: "default",

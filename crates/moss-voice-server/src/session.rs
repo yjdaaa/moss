@@ -427,6 +427,8 @@ struct ActiveTurn {
     /// 音频还没到就先发了 `tts start` 的时刻（n115，见 [`TurnEvent::SpeechSoon`]）：首帧不早于它加保护间隔；
     /// 这一轮最后没出声时要补发 `tts stop`
     tts_started_at: Option<Instant>,
+    /// 本轮开场捕获的 TTS 起播预缓冲（毫秒，`None` 沿用 `ServerConfig::playback_start_ms`）。
+    tts_playback_start_ms: Option<u32>,
     /// 这一轮执行过的每批工具调用与已收到的结果（调用 id → 结果文字），被打断时补记进历史（n114）
     tool_rounds: Vec<(Vec<moss_voice_providers::ToolCall>, Vec<(String, String)>)>,
     /// 与对话任务共享的工具执行闩（没有闸门的轮次为空）

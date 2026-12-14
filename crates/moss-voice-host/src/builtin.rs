@@ -172,6 +172,15 @@ pub struct BuiltinVoice {
     local_clone_io: Mutex<()>,
     /// 运行中的本地降级兜底合成句柄（用于停止服务与删除模型时隔离和回收延迟加载的子进程）
     fallback_tts: Mutex<Option<Arc<LazyLocalFallbackTts>>>,
+    /// n229 P1 热替换后等待在途轮次自然释放的旧 TTS 进程句柄（`Weak<TtsBundle>` 强引用归零后立即回收）
+    retiring_tts: Mutex<
+        Vec<(
+            std::sync::Weak<moss_voice_server::TtsBundle>,
+            RetiringTtsResources,
+        )>,
+    >,
+    /// n229 P1 当前运行中 VoiceServer 实际已生效的设置基线与待应用密钥标记（防热替换失败后磁盘设置与运行态静默漂移）
+    applied_runtime: Mutex<Option<AppliedRuntimeBaseline>>,
     /// n147 离线合成横评隔离控制器（卸载模型与停止服务时回收横评临时子进程）
     debug_tts_bench: Mutex<Option<Arc<tts_bench::DesktopTtsBenchControl>>>,
     /// 运行中 `helper` 已加载的本地模型规格快照（配置一致时供全链连贯试跑直接复用，免去另起子进程重载模型）
@@ -182,6 +191,8 @@ pub struct BuiltinVoice {
     jev_start_lock: Arc<Mutex<()>>,
     /// n74 本地视觉模型运行管理
     local_vision: Arc<LocalVision>,
+    /// n229 P1 对话大模型是否支持看图的内存探测缓存（按 `(kind, url, model)` 哈希分键，不写死模型名）
+    vision_probe_cache: Arc<DialogVisionProbeCache>,
     /// n80 Colab CLI 登录检测与后台云端 T4 会话托管
     colab_cli: Arc<Mutex<ColabCliState>>,
     /// 串行化本机 `moss_ref.wav` 原子落盘/删除与 `ref_sync_gen` 推进（锁序恒为 `colab_ref_io -> colab_cli`）

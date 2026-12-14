@@ -21,6 +21,25 @@ import { JEV_GROUP_TITLE, restartEffect, focusLocalModel } from "./shared.js";
 import { BuiltinModelGroup } from "./BuiltinModelGroup.jsx";
 import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
 
+function mixBusyLabel(section) {
+  switch (section) {
+    case "vad":
+      return "正在切换判停模型，若小智正在说话会等当前句播完再应用…";
+    case "asr":
+      return "正在切换语音识别，若小智正在说话会等当前句播完再应用…";
+    case "jev":
+      return "正在切换 Jev 粗筛…";
+    case "llm":
+      return "正在切换大模型…";
+    case "tts":
+      return "正在切换语音合成，当前正在播的句子不受影响…";
+    case "recommend":
+      return "正在应用推荐配置，若小智正在说话会等当前句播完再应用…";
+    default:
+      return "正在切换模型…";
+  }
+}
+
 function mixSourceBadge(key, view) {
   if (view.source === "colab") return { text: "Colab", tone: "info" };
   if (view.source === "managed_index") return { text: view.localReady ? "克隆" : "待准备", tone: view.localReady ? "info" : "warn" };
@@ -726,6 +745,11 @@ export function BuiltinModelGroups({ builtin }) {
                 </span>
               </div>
             )}
+          </div>
+        )}
+        {mixBusy && (
+          <div className="voice-hint" role="status" aria-live="polite" id="voice-builtin-mix-busy">
+            {mixBusyLabel(mixBusy)}
           </div>
         )}
         {mixNote && (

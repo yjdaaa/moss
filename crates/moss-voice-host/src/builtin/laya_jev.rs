@@ -1369,9 +1369,10 @@ impl BuiltinVoice {
             Start,
             Stop,
         }
-        let laya_action = {
+        let (prev_settings, laya_action) = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
             let snapshot = self.settings();
+            let prev_settings = snapshot.clone();
             let legacy_jev_set = db
                 .get_secret("jev_api_key")
                 .map_err(db_failure)?
@@ -1747,7 +1748,7 @@ impl BuiltinVoice {
                 )
                 .map_err(|message| CenterError::new("voice_settings_write_failed", 500, message))
             })?;
-            action
+            (prev_settings, action)
         };
         match laya_action {
             LayaAction::Start => {
@@ -1761,9 +1762,16 @@ impl BuiltinVoice {
             }
             LayaAction::Stop => self.stop_laya(),
         }
-        let restarted = self.restart_if_running()?;
+        let applied = self.apply_settings_change(
+            &prev_settings,
+            SecretChanges {
+                jev: true,
+                ..Default::default()
+            },
+        )?;
         let mut status = self.status();
-        status["restarted"] = Value::Bool(restarted);
+        status["restarted"] = Value::Bool(applied == AppliedMode::Restarted);
+        status["hot_applied"] = Value::Bool(applied == AppliedMode::HotSwapped);
         Ok(status)
     }
 }

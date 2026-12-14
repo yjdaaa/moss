@@ -12,6 +12,8 @@ pub enum VisionFailure {
     Configuration,
     Auth,
     Timeout,
+    /// 模型返回 400/422 明确拒绝图片/多模态输入（例如纯文本大模型不支持 `image_url`）
+    UnsupportedImage,
     Upstream,
     Malformed,
 }
@@ -21,10 +23,63 @@ impl VisionFailure {
             Self::Configuration => "vision_not_configured",
             Self::Auth => "vision_model_auth_failed",
             Self::Timeout => "vision_model_timeout",
+            Self::UnsupportedImage => "vision_model_unsupported_image",
             Self::Upstream => "vision_model_error",
             Self::Malformed => "vision_model_invalid_response",
         }
     }
+}
+
+/// 仅凭上游 HTTP 400/422 响应体识别纯文本模型拒收图片（不写死模型名黑名单，n229 P1）。
+/// 排除 MIME、base64、解码、尺寸/分辨率等单张图片格式错误，避免把多模态模型误判为纯文本。
+pub fn looks_like_unsupported_image_error(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    let is_payload_or_format_error = lower.contains("mime")
+        || lower.contains("base64")
+        || lower.contains("corrupt")
+        || lower.contains("decode")
+        || lower.contains("too large")
+        || lower.contains("file size")
+        || lower.contains("image size")
+        || lower.contains("image format")
+        || lower.contains("unsupported format")
+        || lower.contains("invalid image")
+        || lower.contains("resolution")
+        || lower.contains("dimensions")
+        || lower.contains("aspect ratio");
+    if is_payload_or_format_error {
+        return false;
+    }
+    let mentions_image_field = lower.contains("image_url")
+        && (lower.contains("unknown variant")
+            || lower.contains("not supported")
+            || lower.contains("does not support")
+            || lower.contains("doesn't support")
+            || lower.contains("only supports text")
+            || lower.contains("not allowed")
+            || lower.contains("unsupported content type")
+            || lower.contains("unsupported type"));
+    mentions_image_field
+        || lower.contains("does not support image")
+        || lower.contains("doesn't support image")
+        || lower.contains("do not support image")
+        || lower.contains("not support image")
+        || lower.contains("images are not supported")
+        || lower.contains("image input is not supported")
+        || lower.contains("image_url is not supported")
+        || lower.contains("not a multimodal")
+        || lower.contains("not support multimodal")
+        || lower.contains("does not support multimodal")
+        || lower.contains("multimodal is not supported")
+        || lower.contains("does not support vision")
+        || lower.contains("doesn't support vision")
+        || lower.contains("vision is not supported")
+        || lower.contains("not a vision model")
+        || lower.contains("text-only model")
+        || body.contains("不支持图片")
+        || body.contains("不支持图像")
+        || body.contains("不支持视觉")
+        || body.contains("不支持多模态")
 }
 pub trait VisionProvider: Send + Sync {
     fn explain<'a>(
@@ -138,10 +193,25 @@ impl VisionProvider for OpenAiVision {
                         VisionFailure::Upstream
                     }
                 })?;
-            if response.status().as_u16() == 401 || response.status().as_u16() == 403 {
+            let status = response.status().as_u16();
+            if status == 401 || status == 403 {
                 return Err(VisionFailure::Auth);
             }
             if !response.status().is_success() {
+                if status == 400 || status == 422 {
+                    let mut response = response;
+                    let mut err_bytes = Vec::new();
+                    while err_bytes.len() < 4096
+                        && let Ok(Some(chunk)) = response.chunk().await
+                    {
+                        let remaining = 4096 - err_bytes.len();
+                        err_bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                    }
+                    let err_text = String::from_utf8_lossy(&err_bytes);
+                    if looks_like_unsupported_image_error(&err_text) {
+                        return Err(VisionFailure::UnsupportedImage);
+                    }
+                }
                 return Err(VisionFailure::Upstream);
             }
             if response
@@ -337,5 +407,49 @@ mod tests {
         );
         assert!(request.get("tools").is_none());
         assert_eq!(request["stream"], false);
+    }
+
+    #[tokio::test]
+    async fn unsupported_image_400_is_classified_without_model_name_list() {
+        for (status, body, expected) in [
+            (
+                "400 Bad Request",
+                r#"{"error":{"message":"Failed to deserialize the JSON body into the target type: messages[0].content: unknown variant `image_url`, expected `text`"}}"#,
+                VisionFailure::UnsupportedImage,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"error":{"message":"Model does not support image input"}}"#,
+                VisionFailure::UnsupportedImage,
+            ),
+            (
+                "422 Unprocessable Entity",
+                r#"{"error":{"message":"当前模型不支持图片输入"}}"#,
+                VisionFailure::UnsupportedImage,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"error":{"message":"Invalid 'messages[0].content[1].image_url.url'. Expected a base64-encoded data URL with an image MIME type; unsupported MIME type."}}"#,
+                VisionFailure::Upstream,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"error":{"message":"invalid image_url: failed to decode corrupted image"}}"#,
+                VisionFailure::Upstream,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"error":{"message":"invalid temperature value"}}"#,
+                VisionFailure::Upstream,
+            ),
+        ] {
+            let (url, _) = fake_server(status, body).await;
+            let err = OpenAiVision::new(&url, "any-model", "secret")
+                .unwrap()
+                .explain("what", "image/png", b"x")
+                .await
+                .unwrap_err();
+            assert_eq!(err, expected, "body={body}");
+        }
     }
 }

@@ -207,6 +207,9 @@ impl<'a> Session<'a> {
                 (None, None, None)
             };
         let started_at_ms = crate::unix_now_ms();
+        let tts_bundle = conversation.snapshot_tts();
+        let pipeline_bundle = conversation.snapshot_pipeline();
+        let tts_playback_start_ms = tts_bundle.playback_start_ms;
         let timing = if kind == TurnKind::Answer {
             let mut stages = if is_text_inject || is_report {
                 self.recording_marks.clear();
@@ -227,7 +230,7 @@ impl<'a> Session<'a> {
                 device_id: self.device_id.into(),
                 at_ms: 0,
                 turn: self.turn_number,
-                models: conversation.settings.model_labels.clone(),
+                models: conversation.model_labels_from(&tts_bundle, &pipeline_bundle),
                 stages,
                 tools: Vec::new(),
                 outcome: "running".into(),
@@ -390,6 +393,8 @@ impl<'a> Session<'a> {
             };
         let (handle, events) = crate::conversation::spawn_turn_traced(
             conversation,
+            tts_bundle,
+            pipeline_bundle,
             context,
             input,
             history,
@@ -456,6 +461,7 @@ impl<'a> Session<'a> {
             listen_after: None,
             tools_started: false,
             tts_started_at: None,
+            tts_playback_start_ms,
             tool_rounds: Vec::new(),
             tool_latch,
             speculative: gated,
@@ -533,6 +539,8 @@ impl<'a> Session<'a> {
         }
         let mut resampler =
             Resampler::new(self.uplink_rate, self.shared.config.downlink_sample_rate);
+        self.pump
+            .set_start_buffer_ms(self.shared.config.playback_start_ms);
         self.pump.begin();
         self.listen.playback_started = None;
         self.pump
@@ -612,6 +620,8 @@ impl<'a> Session<'a> {
         let Some(music) = self.music.as_mut() else {
             return Ok(Some("本地音乐还没开启"));
         };
+        self.pump
+            .set_start_buffer_ms(self.shared.config.playback_start_ms);
         if music.start(file, &extension, &mut self.pump).is_err() {
             if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
                 return Ok(None);
@@ -1224,7 +1234,11 @@ impl<'a> Session<'a> {
                 turn.audio_started = true;
                 turn.playing_wait_cue = true;
                 let early_start = turn.tts_started_at;
+                let start_ms = turn
+                    .tts_playback_start_ms
+                    .unwrap_or(self.shared.config.playback_start_ms);
                 self.listen.playback_started = None;
+                self.pump.set_start_buffer_ms(start_ms);
                 self.pump.begin();
                 self.phase = match early_start {
                     Some(at) => Phase::speaking_after_tts_start_at(at),
@@ -1268,6 +1282,9 @@ impl<'a> Session<'a> {
                 turn.audio_started = true;
                 turn.reply_audio_started = true;
                 let early_start = turn.tts_started_at;
+                let start_ms = turn
+                    .tts_playback_start_ms
+                    .unwrap_or(self.shared.config.playback_start_ms);
                 if first_reply
                     && self
                         .bg
@@ -1284,6 +1301,7 @@ impl<'a> Session<'a> {
                 }
                 if first {
                     self.listen.playback_started = None;
+                    self.pump.set_start_buffer_ms(start_ms);
                     self.pump.begin();
                     self.phase = match early_start {
                         Some(at) => Phase::speaking_after_tts_start_at(at),

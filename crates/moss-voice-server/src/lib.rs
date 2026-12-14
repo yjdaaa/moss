@@ -91,10 +91,10 @@ pub fn sanitize_turn_id(session_id: &str, turn: u64) -> String {
     format!("{prefix}-t{turn}")
 }
 pub use conversation::{
-    Conversation, ConversationSettings, NoTools, PhraseGroup, PhrasePicker, THINKING_WAIT_CUE,
-    THINKING_WAIT_CUE_DELAY, THINKING_WAIT_CUE_GRACE, ToolContext, ToolExecutor, ToolOutcome,
-    TtsFailureCategory, WaitCueStyle, classify_tts_failure, generate_thinking_tone_pcm,
-    is_thinking_wait_cue,
+    Conversation, ConversationSettings, NoTools, PhraseGroup, PhrasePicker, PipelineBundle,
+    THINKING_WAIT_CUE, THINKING_WAIT_CUE_DELAY, THINKING_WAIT_CUE_GRACE, ToolContext, ToolExecutor,
+    ToolOutcome, TtsBundle, TtsFailureCategory, WaitCueStyle, classify_tts_failure,
+    generate_thinking_tone_pcm, is_thinking_wait_cue,
 };
 pub use debug_api::{
     BenchWindowCloseReason, BenchWindowCloseRecord, BenchWindowView, DEFAULT_BENCH_WINDOW_MINUTES,
@@ -2321,6 +2321,59 @@ impl VoiceServer {
         if rewarm {
             self.prewarm_speech_cache();
         }
+    }
+
+    /// 当前运行模式（`Echo` 或 `Chat`）。
+    pub fn mode(&self) -> ServerMode {
+        self.shared.config.mode
+    }
+
+    /// 读取当前对话链路的 TTS 快照（非对话模式返回 `None`）。
+    pub fn snapshot_tts(&self) -> Option<Arc<TtsBundle>> {
+        self.shared
+            .config
+            .conversation
+            .as_ref()
+            .map(|c| c.snapshot_tts())
+    }
+
+    /// 读取当前对话链路的识别 / 大模型 / Jev 快照（非对话模式返回 `None`）。
+    pub fn snapshot_pipeline(&self) -> Option<Arc<PipelineBundle>> {
+        self.shared
+            .config
+            .conversation
+            .as_ref()
+            .map(|c| c.snapshot_pipeline())
+    }
+
+    /// n229 P1 热替换 TTS 链路：在途轮次继续沿用开场快照，下一轮自动切到新音色并重新预热缓存；
+    /// 返回旧快照的 `Weak` 供宿主在在途轮次释放后回收旧本地合成进程。
+    pub fn replace_tts(
+        &self,
+        bundle: TtsBundle,
+        rewarm: bool,
+    ) -> Option<std::sync::Weak<TtsBundle>> {
+        if self.runtime.is_none() || self.shared.config.mode != ServerMode::Chat {
+            return None;
+        }
+        let conversation = self.shared.config.conversation.as_ref()?;
+        let old = conversation.replace_tts(bundle);
+        if rewarm {
+            self.prewarm_speech_cache();
+        }
+        Some(old)
+    }
+
+    /// n229 P1 热替换识别 / 大模型 / Jev 链路：在途轮次继续沿用开场快照，下一轮自动切到新配置。
+    pub fn replace_pipeline(&self, bundle: PipelineBundle) -> bool {
+        if self.runtime.is_none() || self.shared.config.mode != ServerMode::Chat {
+            return false;
+        }
+        let Some(conversation) = self.shared.config.conversation.as_ref() else {
+            return false;
+        };
+        conversation.replace_pipeline(bundle);
+        true
     }
 
     /// n162 / n177 / n178 热更新等待提示方式（`tone` 轻提示音 / `voice` 说一句“我想想” / `off` 不提示；立即生效，无需重启服务）。

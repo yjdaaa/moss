@@ -785,10 +785,11 @@ pub(crate) fn background_llm(
     device_id: &str,
     purpose: &'static str,
 ) -> Arc<dyn moss_voice_providers::Llm> {
-    let base = conversation
+    let pipeline = conversation.snapshot_pipeline();
+    let base = pipeline
         .background_llm
         .as_ref()
-        .unwrap_or(&conversation.llm)
+        .unwrap_or(&pipeline.llm)
         .clone();
     match conversation
         .process_trace

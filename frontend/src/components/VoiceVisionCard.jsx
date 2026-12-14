@@ -18,7 +18,16 @@ import {
 import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { AdvancedFold } from "./voice-builtin/AdvancedFold.jsx";
 
-const defaults = { enabled: false, url: "", model: "", use_dialog_llm: false, keep_in_history: false, local_model: "", active_profile: "" };
+const defaults = {
+  enabled: false,
+  source: "auto",
+  url: "",
+  model: "",
+  use_dialog_llm: false,
+  keep_in_history: false,
+  local_model: "",
+  active_profile: "",
+};
 
 /** 提取会影响视觉理解状态摘要与可用性的内置语音状态签名（大模型 / Colab / 本地模型安装态）。 */
 export function visionBuiltinSignal(builtinStatus) {
@@ -57,7 +66,8 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   const [loaded, setLoaded] = useState(false);
   const [hasKey, setHasKey] = useState(false);
   const [ready, setReady] = useState(false);
-  const [dialog, setDialog] = useState({ configured: false, url: "", model: "" });
+  const [dialog, setDialog] = useState({ configured: false, url: "", model: "", vision_support: "unknown" });
+  const [resolvedTarget, setResolvedTarget] = useState(null);
   const [colabOverride, setColabOverride] = useState({ active: false, url: "", model: "" });
   const [localModels, setLocalModels] = useState([]);
   const [runtime, setRuntime] = useState(null);
@@ -121,7 +131,8 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
 
   const applyReadOnly = useCallback((state) => {
     setReady(!!state.ready);
-    setDialog(state.dialog_llm || { configured: false, url: "", model: "" });
+    setDialog(state.dialog_llm || { configured: false, url: "", model: "", vision_support: "unknown" });
+    setResolvedTarget(state.resolved_target || null);
     setColabOverride(state.colab_override || { active: false, url: "", model: "" });
     setLocalModels(Array.isArray(state.local_models) ? state.local_models : []);
     setRuntime(state.local_runtime || null);
@@ -138,9 +149,18 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     const editProf = nextProfiles.find((p) => p.id === targetEditPid) || activeProf;
     const rawSettings = state.settings || {};
     const { profiles: _ignoredProfiles, ...cleanSettings } = rawSettings;
+    const derivedSource =
+      state.source ||
+      cleanSettings.source ||
+      (cleanSettings.use_dialog_llm
+        ? "dialog_llm"
+        : cleanSettings.local_model || cleanSettings.url || cleanSettings.model || nextProfiles.length > 0
+          ? "dedicated"
+          : "auto");
     const nextSaved = {
       ...defaults,
       ...cleanSettings,
+      source: derivedSource,
       active_profile: activePid || cleanSettings.active_profile || "",
     };
     const nextConfig = {
@@ -247,6 +267,8 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   }, [runtime?.state]);
   const source = visionSource(config, profiles, creatingNew);
   const isCloudSource = source === "cloud" || source.startsWith("cloud:");
+  const dialogSupport = dialog.vision_support || "unknown";
+  const dialogTextOnly = dialogSupport === "text_only";
   const presetsDisabledAtLimit = !creatingNew && Boolean(selectedProfile) && profiles.length >= 16;
   const localPicked = localModels.find((item) => item.id === config.local_model);
   const update = (field, value) => {
@@ -273,7 +295,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     setProfileName(prof.name || "");
     setConfig((current) => ({
       ...current,
-      ...(switchActive ? { use_dialog_llm: false, local_model: "", active_profile: prof.id } : {}),
+      ...(switchActive ? { source: "dedicated", use_dialog_llm: false, local_model: "", active_profile: prof.id } : {}),
       url: prof.url || "",
       model: prof.model || "",
     }));
@@ -301,6 +323,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     setProfileName("");
     setConfig((current) => ({
       ...current,
+      source: "dedicated",
       use_dialog_llm: false,
       local_model: "",
       url: "",
@@ -362,6 +385,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     setProfileName(nextName);
     setConfig((current) => ({
       ...current,
+      source: "dedicated",
       use_dialog_llm: false,
       local_model: "",
       url: nextUrl,
@@ -416,6 +440,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     config.enabled &&
     (!saved.enabled ||
       !ready ||
+      String(config.source || "") !== String(baselineConfig.source || "") ||
       config.use_dialog_llm !== baselineConfig.use_dialog_llm ||
       String(config.local_model || "") !== String(baselineConfig.local_model || "") ||
       String(config.active_profile || "") !== String(baselineConfig.active_profile || ""));
@@ -460,6 +485,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
             : "";
     const settingsPayload = {
       ...config,
+      keep_in_history: dialogTextOnly ? false : Boolean(config.keep_in_history),
       ...(targetCloudProf ? { url: targetCloudProf.url || "", model: targetCloudProf.model || "" } : {}),
     };
     delete settingsPayload.active_profile;
@@ -529,6 +555,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
       // 已经保存成功，只是读回状态失败：按提交的内容记为已保存，不能报“保存失败”
       setSaved((prev) => ({
         ...config,
+        keep_in_history: dialogTextOnly ? false : Boolean(config.keep_in_history),
         active_profile: explicitActive || prev.active_profile,
       }));
       setChosenPresetId("");
@@ -561,9 +588,15 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
         return false;
       }
       setTestResult({ ok: true, text: `测试通过（${outcome.elapsed_ms} ms）：${outcome.preview || "已返回结果"}` });
+      void voiceApi.visionStatus().then((st) => {
+        if (mountedRef.current) applyReadOnly(st);
+      }).catch(() => {});
       return true;
     } catch (e) {
       if (mountedRef.current) {
+        void voiceApi.visionStatus().then((st) => {
+          if (mountedRef.current) applyReadOnly(st);
+        }).catch(() => {});
         if (draftSnapshotRef.current !== snapshot) {
           if (forSave) {
             setTestResult({ ok: false, text: "测试期间表单已修改，未保存，请再点一次" });
@@ -632,6 +665,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
         profile_id: selectedProfile.id,
         settings: {
           ...cleanSettings,
+          keep_in_history: dialogTextOnly ? false : Boolean(cleanSettings.keep_in_history),
           use_dialog_llm: false,
           local_model: "",
           url: selectedProfile.url || "",
@@ -643,9 +677,115 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     }
     void runTest();
   };
+  const autoLocalModel =
+    localModels.find((item) => item.id === saved.local_model && item.installed) ||
+    localModels.find((item) => item.installed) ||
+    null;
+  const autoCloudProf =
+    profiles.find((p) => p.id === (saved.active_profile || profiles[0]?.id) && p.url && p.model && p.key_set) ||
+    null;
+  const autoResolved = (() => {
+    const useBackendTarget =
+      !dirty &&
+      savedSource === "auto" &&
+      saved.enabled &&
+      resolvedTarget &&
+      resolvedTarget.kind &&
+      resolvedTarget.kind !== "disabled";
+    if (useBackendTarget) {
+      if (resolvedTarget.kind === "colab") {
+        return {
+          tone: "ok",
+          text: `自动模式：当前由 Colab T4（${resolvedTarget.model || colabOverride.model || "qwen3-vl-8b"}）接管看图。`,
+        };
+      }
+      if (resolvedTarget.kind === "local") {
+        return {
+          tone: "ok",
+          text: `自动模式：优先使用已下载的本地视觉模型「${resolvedTarget.label || resolvedTarget.model}」，照片不出电脑。`,
+        };
+      }
+      if (resolvedTarget.kind === "cloud") {
+        return {
+          tone: "ok",
+          text: `自动模式：优先使用已配置的专用云端视觉模型（${resolvedTarget.label || resolvedTarget.model}）。`,
+        };
+      }
+      if (resolvedTarget.kind === "dialog_text_only") {
+        return {
+          tone: "bad",
+          text: `当前对话模型（${resolvedTarget.model || dialog.model}）不支持看图，请在上方选择并配置专用本地或云端视觉模型。`,
+        };
+      }
+      if (resolvedTarget.kind === "dialog_llm") {
+        const support = resolvedTarget.vision_support || dialogSupport;
+        const probeHint =
+          support === "supports"
+            ? "已确认支持看图"
+            : "测试或首次看图时将自动探测是否支持图片";
+        return {
+          tone: "ok",
+          text: `自动模式：未配置专用视觉模型，将自动继承当前对话大模型（${resolvedTarget.model || dialog.model}，${probeHint}）。`,
+        };
+      }
+      return {
+        tone: "warn",
+        text: "自动模式：尚未配置专用视觉模型或对话大模型；请先配好多模态对话模型，或在此切换配置本地 / 云端视觉模型。",
+      };
+    }
+    if (colabOverride.active) {
+      return {
+        tone: "ok",
+        text: `自动模式：当前由 Colab T4（${colabOverride.model || "qwen3-vl-8b"}）接管看图。`,
+      };
+    }
+    if (autoLocalModel) {
+      return {
+        tone: "ok",
+        text: `自动模式：优先使用已下载的本地视觉模型「${autoLocalModel.label}」，照片不出电脑。`,
+      };
+    }
+    if (autoCloudProf || (profiles.length === 0 && saved.url && saved.model && hasKey)) {
+      const label = autoCloudProf ? formatCloudProfileLabel(autoCloudProf, "vision") : saved.model;
+      return {
+        tone: "ok",
+        text: `自动模式：优先使用已配置的专用云端视觉模型（${label}）。`,
+      };
+    }
+    if (dialog.configured && dialogTextOnly) {
+      return {
+        tone: "bad",
+        text: `当前对话模型（${dialog.model}）不支持看图，请在上方选择并配置专用本地或云端视觉模型。`,
+      };
+    }
+    if (dialog.configured) {
+      const probeHint =
+        dialogSupport === "supports"
+          ? "已确认支持看图"
+          : "测试或首次看图时将自动探测是否支持图片";
+      return {
+        tone: "ok",
+        text: `自动模式：未配置专用视觉模型，将自动继承当前对话大模型（${dialog.model}，${probeHint}）。`,
+      };
+    }
+    return {
+      tone: "warn",
+      text: "自动模式：尚未配置专用视觉模型或对话大模型；请先配好多模态对话模型，或在此切换配置本地 / 云端视觉模型。",
+    };
+  })();
   const savedLocalLabel = localModels.find((item) => item.id === saved.local_model)?.label || saved.local_model;
   const activeSavedProf = profiles.find((p) => p.id === saved.active_profile) || profiles[0] || null;
   const multiSuffix = profiles.length > 1 ? `（已存 ${profiles.length} 套）` : "";
+  const autoSummaryTail = (() => {
+    if (resolvedTarget?.kind === "local") return `自动 · 本地 ${resolvedTarget.label || resolvedTarget.model}`;
+    if (resolvedTarget?.kind === "cloud") return `自动 · ${resolvedTarget.label || resolvedTarget.model}`;
+    if (resolvedTarget?.kind === "dialog_llm") return `自动 · 继承 ${resolvedTarget.model}`;
+    if (resolvedTarget?.kind === "dialog_text_only") return `自动 · ${resolvedTarget.model} 不支持看图`;
+    if (autoLocalModel) return `自动 · 本地 ${autoLocalModel.label}`;
+    if (autoCloudProf) return `自动 · ${formatCloudProfileLabel(autoCloudProf, "vision")}`;
+    if (dialog.configured) return `自动 · 继承 ${dialog.model}`;
+    return "自动 · 未就绪";
+  })();
   const summary = loadError
     ? "读取失败"
     : !loaded
@@ -654,13 +794,15 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
         ? `Colab T4 联动接管中 · ${colabOverride.model || "qwen3-vl-8b"}`
         : !saved.enabled
           ? "未开启"
-          : savedSource === "dialog"
-            ? `已开启 · 对话模型 ${dialog.model || "未配置"}`
-            : savedSource === "local"
-              ? `已开启 · 本地 ${savedLocalLabel}`
-              : activeSavedProf && (activeSavedProf.name || profiles.length > 1)
-                ? `已开启 · ${formatCloudProfileLabel(activeSavedProf, "vision")}${multiSuffix}`
-                : `已开启 · ${saved.model || "未填模型"}`;
+          : savedSource === "auto"
+            ? `已开启 · ${autoSummaryTail}`
+            : savedSource === "dialog"
+              ? `已开启 · 对话模型 ${dialog.model || "未配置"}`
+              : savedSource === "local"
+                ? `已开启 · 本地 ${savedLocalLabel}`
+                : activeSavedProf && (activeSavedProf.name || profiles.length > 1)
+                  ? `已开启 · ${formatCloudProfileLabel(activeSavedProf, "vision")}${multiSuffix}`
+                  : `已开启 · ${saved.model || "未填模型"}`;
   return (
     <VoiceGroup
       id="vision"
@@ -696,6 +838,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
             onChange={(e) => void handleSourceSelectChange(e.target.value)}
             id="voice-vision-source"
           >
+            <option value="auto">自动（优先专用视觉，未配时继承对话大模型）</option>
             <option value="local">本地视觉模型（断网可用，照片不出电脑）</option>
             {profiles.length > 0 ? (
               <>
@@ -712,6 +855,15 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
             <option value="dialog">当前对话大模型（需支持看图）</option>
           </select>
         </label>
+        {source === "auto" && (
+          <div
+            className={`voice-hint voice-wide voice-hint--${autoResolved.tone}`}
+            role={autoResolved.tone === "bad" ? "alert" : "status"}
+            id="voice-vision-auto-resolved"
+          >
+            {autoResolved.text}
+          </div>
+        )}
         {source === "local" && (
           <>
             <label className="voice-wide">
@@ -741,15 +893,33 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
           </>
         )}
         {source === "dialog" && (
-          <div className={`voice-hint voice-wide voice-hint--${dialog.configured ? "ok" : "bad"}`} role="status">
-            {dialog.configured
-              ? `照片会发给当前对话模型 ${dialog.model}（${dialog.url}）。`
-              : "还没有可用的对话模型：请先在“模型”里填好 OpenAI 兼容地址与模型名并保存密钥。"}
+          <div
+            className={`voice-hint voice-wide voice-hint--${!dialog.configured || dialogTextOnly ? "bad" : "ok"}`}
+            role={!dialog.configured || dialogTextOnly ? "alert" : "status"}
+            id="voice-vision-dialog-status"
+          >
+            {!dialog.configured
+              ? "还没有可用的对话模型：请先在“模型”里填好 OpenAI 兼容地址与模型名并保存密钥。"
+              : dialogTextOnly
+                ? `当前对话模型（${dialog.model}）不支持看图，请改用支持多模态的对话模型或在上方配置专用视觉模型。`
+                : `照片会发给当前对话模型 ${dialog.model}（${dialog.url}）${dialogSupport === "supports" ? " · 已确认支持看图" : ""}。`}
           </div>
         )}
         <label className="voice-check voice-wide">
-          <input type="checkbox" checked={config.keep_in_history} disabled={busy || testing || !config.enabled} onChange={(e) => update("keep_in_history", e.target.checked)} id="voice-vision-keep-image" />
-          <span>把照片留在对话上下文里（后续追问会重发此图，需对话模型支持看图{source === "local" ? "" : "，会增加费用"}）</span>
+          <input
+            type="checkbox"
+            checked={!dialogTextOnly && config.keep_in_history}
+            disabled={busy || testing || !config.enabled || dialogTextOnly}
+            onChange={(e) => update("keep_in_history", e.target.checked)}
+            id="voice-vision-keep-image"
+          />
+          <span>
+            把照片留在对话上下文里（
+            {dialogTextOnly
+              ? "当前对话模型不支持看图，已禁用"
+              : `后续追问会重发此图，需对话模型经测试确认支持看图后生效${source === "local" ? "" : "，会增加费用"}`}
+            ）
+          </span>
         </label>
         {isCloudSource && (
           <>
@@ -965,7 +1135,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
           <>
             {/* 需先测草稿时主按钮已含测试；启用且未标记清除密钥、未处于草稿待测态时单独给「测试模型」 */}
             {config.enabled && effectiveKeyAction !== "clear" && !(dirty && needsTest) && (
-              <button type="button" className="btn btn-ghost" disabled={busy || testing || !canTestCurrentView} onClick={test} title="只发送程序生成的小图，不调用摄像头">
+              <button type="button" className="btn btn-ghost" id="voice-vision-test" disabled={busy || testing || !canTestCurrentView} onClick={test} title="只发送程序生成的小图，不调用摄像头">
                 <FlaskConical size={13} /> {testing ? "测试中…" : "测试模型"}
               </button>
             )}

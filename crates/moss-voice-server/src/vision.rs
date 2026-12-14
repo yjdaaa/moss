@@ -43,6 +43,20 @@ pub trait VisionFactory: Send + Sync {
     fn keep_in_history(&self) -> bool {
         false
     }
+    /// 当用户勾选了「把照片留进对话上下文」、且当前对话模型的多模态支持度尚未探测时，
+    /// 返回用于异步执行一次 8×8 合成图探测的 `VisionProvider`（已有缓存结果或无需探测时返回 `None`）。
+    fn dialog_history_probe(&self) -> Option<Arc<dyn VisionProvider>> {
+        None
+    }
+}
+
+fn synthetic_probe_png() -> Option<Vec<u8>> {
+    let mut output = Cursor::new(Vec::new());
+    // 32×32 满足主流多模态模型最小宽高限制（如部分平台要求 ≥ 10×10 / ≥ 28×28 patch）
+    image::DynamicImage::new_rgb8(32, 32)
+        .write_to(&mut output, ImageFormat::Png)
+        .ok()?;
+    Some(output.into_inner())
 }
 
 #[derive(Default)]
@@ -125,6 +139,19 @@ impl VisionPhotos {
             return;
         };
         if photos.len() >= MAX_PHOTO_DEVICES && !photos.contains_key(device) {
+            return;
+        }
+        photos.insert(device.to_owned(), photo);
+    }
+
+    pub fn put_if_absent(&self, device: &str, photo: Photo) {
+        if photo.data_url.len() > MAX_PHOTO_DATA_URL {
+            return;
+        }
+        let Ok(mut photos) = self.0.lock() else {
+            return;
+        };
+        if photos.contains_key(device) || photos.len() >= MAX_PHOTO_DEVICES {
             return;
         }
         photos.insert(device.to_owned(), photo);
@@ -777,14 +804,6 @@ async fn explain(
     else {
         return fail(StatusCode::FORBIDDEN, "vision_disabled");
     };
-    // 只有用户显式打开“把照片留在对话上下文里”时才需要这张照片的 data URL。
-    let keep = {
-        let factory = factory.clone();
-        tokio::task::spawn_blocking(move || factory.keep_in_history())
-            .await
-            .ok()
-            .unwrap_or(false)
-    };
     // 看图要等视觉模型好几秒：先记“开始看图”，时间线上能看出它与对话的真实先后（属于设备正在进行的那一轮，没有就归设备）
     let trace_turn = shared
         .config
@@ -841,8 +860,9 @@ async fn explain(
         return fail(StatusCode::FORBIDDEN, "vision_revoked");
     }
     let generation = snapshot.generation;
+    let factory_for_current = factory.clone();
     if !matches!(
-        tokio::task::spawn_blocking(move || factory.still_current(generation)).await,
+        tokio::task::spawn_blocking(move || factory_for_current.still_current(generation)).await,
         Ok(true)
     ) {
         return fail(StatusCode::FORBIDDEN, "vision_disabled");
@@ -909,17 +929,27 @@ async fn explain(
         Ok(Ok(text)) if !text.trim().is_empty() => {
             let clean_text: String = text.chars().take(2000).collect();
             let url = moss_voice_providers::vision::data_url(&mime, &bytes);
-            if keep {
+            let photo_entry = Photo {
+                question: question.chars().take(200).collect(),
+                text: clean_text.chars().take(400).collect(),
+                data_url: url.clone(),
+            };
+            // 2026-10-16 / n229 P1：看图成功后再评估 keep_in_history，既让首次用对话模型看图写入的探针缓存当场生效，
+            // 又避免把专用视觉模式下的对话模型探测串在设备回包前造成额外延迟：先立即给设备回 200，
+            // 未探测时在后台异步跑 1 次 32×32 合成图探针（带退避防重试风暴），通过后再按原权限补入上下文。
+            let factory_check = factory.clone();
+            let already_allowed =
+                tokio::task::spawn_blocking(move || factory_check.keep_in_history())
+                    .await
+                    .ok()
+                    .unwrap_or(false);
+            let mut deferred_probe = None;
+            if already_allowed {
                 // 2026-10-16：只有用户明确打开“把照片留在对话上下文里”才交给会话；
                 // 只留内存、按设备只留最新一张，不落盘、不进日志与事件。
-                shared.vision_photos.put(
-                    &permit.device,
-                    Photo {
-                        question: question.chars().take(200).collect(),
-                        text: clean_text.chars().take(400).collect(),
-                        data_url: url.clone(),
-                    },
-                );
+                shared.vision_photos.put(&permit.device, photo_entry);
+            } else {
+                deferred_probe = Some(photo_entry);
             }
             shared.camera_preview.put_frame(
                 &permit.device,
@@ -941,6 +971,58 @@ async fn explain(
                 return fail(StatusCode::FORBIDDEN, "vision_revoked");
             }
             record_vision_trace(Some(clean_text.clone()), None);
+            if let Some(photo_entry) = deferred_probe {
+                let factory_probe = factory.clone();
+                let probe =
+                    tokio::task::spawn_blocking(move || factory_probe.dialog_history_probe())
+                        .await
+                        .ok()
+                        .flatten();
+                if let Some(probe_provider) = probe {
+                    let bg_shared = shared.clone();
+                    let bg_factory = factory.clone();
+                    let bg_permit = permit;
+                    tokio::spawn(async move {
+                        let Some(png) = synthetic_probe_png() else {
+                            return;
+                        };
+                        let probe_ok = matches!(
+                            tokio::time::timeout(
+                                Duration::from_secs(6),
+                                probe_provider.explain(
+                                    "请仅用一句话描述此测试图像。",
+                                    "image/png",
+                                    &png,
+                                ),
+                            )
+                            .await,
+                            Ok(Ok(_))
+                        );
+                        if !probe_ok || !bg_permit.current().await {
+                            return;
+                        }
+                        let f_cur = bg_factory.clone();
+                        let still_ok = matches!(
+                            tokio::task::spawn_blocking(move || f_cur.still_current(generation))
+                                .await,
+                            Ok(true)
+                        );
+                        if !still_ok {
+                            return;
+                        }
+                        let keep_now =
+                            tokio::task::spawn_blocking(move || bg_factory.keep_in_history())
+                                .await
+                                .ok()
+                                .unwrap_or(false);
+                        if keep_now && bg_permit.current().await {
+                            bg_shared
+                                .vision_photos
+                                .put_if_absent(&bg_permit.device, photo_entry);
+                        }
+                    });
+                }
+            }
             response(StatusCode::OK, json!({"success":true,"text":clean_text}))
         }
         Err(GuardedVisionError::Revoked) => fail(StatusCode::FORBIDDEN, "vision_revoked"),
@@ -948,6 +1030,10 @@ async fn explain(
         Err(GuardedVisionError::Timeout) | Ok(Err(VisionFailure::Timeout)) => {
             record_vision_trace(None, Some("timeout".into()));
             fail(StatusCode::GATEWAY_TIMEOUT, "vision_model_timeout")
+        }
+        Ok(Err(VisionFailure::UnsupportedImage)) => {
+            record_vision_trace(None, Some("unsupported_image".into()));
+            fail(StatusCode::BAD_REQUEST, "vision_model_unsupported_image")
         }
         other => {
             let detail = match other {
@@ -1529,6 +1615,153 @@ mod http_tests {
         assert_eq!(view["frame"]["source"], "voice");
         assert_eq!(view["frame"]["question"], "这是什么？");
         assert_eq!(view["frame"]["summary"], "这是一张测试图片。");
+    }
+
+    #[test]
+    fn n229_p1_keep_in_history_evaluates_after_explain_and_supports_lazy_dialog_probe() {
+        struct ProbingFlagProvider {
+            flag: Arc<AtomicBool>,
+            calls: Arc<AtomicUsize>,
+            reply: &'static str,
+        }
+        impl VisionProvider for ProbingFlagProvider {
+            fn explain<'a>(
+                &'a self,
+                _question: &'a str,
+                mime: &'a str,
+                data: &'a [u8],
+            ) -> BoxFuture<'a, Result<String, VisionFailure>> {
+                Box::pin(async move {
+                    assert_eq!(mime, "image/png");
+                    assert!(!data.is_empty());
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    self.flag.store(true, Ordering::Release);
+                    Ok(self.reply.into())
+                })
+            }
+        }
+        struct LazyKeepFactory {
+            vision_provider: Arc<dyn VisionProvider>,
+            probe_provider: Option<Arc<dyn VisionProvider>>,
+            keep_allowed: Arc<AtomicBool>,
+        }
+        impl VisionFactory for LazyKeepFactory {
+            fn ready(&self) -> bool {
+                true
+            }
+            fn open(&self) -> Option<VisionSession> {
+                Some(VisionSession {
+                    provider: self.vision_provider.clone(),
+                    generation: 1,
+                })
+            }
+            fn still_current(&self, revision: u64) -> bool {
+                revision == 1
+            }
+            fn keep_in_history(&self) -> bool {
+                self.keep_allowed.load(Ordering::Acquire)
+            }
+            fn dialog_history_probe(&self) -> Option<Arc<dyn VisionProvider>> {
+                if self.keep_allowed.load(Ordering::Acquire) {
+                    None
+                } else {
+                    self.probe_provider.clone()
+                }
+            }
+        }
+
+        // Case A：冷启动对话模型首次看图——explain 成功后才把探针标志置 true，首张照片必须立刻留进上下文
+        let flag_a = Arc::new(AtomicBool::new(false));
+        let calls_a = Arc::new(AtomicUsize::new(0));
+        let registry_a = Arc::new(TestRegistry::new());
+        let good_a = token();
+        let factory_a = Arc::new(LazyKeepFactory {
+            vision_provider: Arc::new(ProbingFlagProvider {
+                flag: flag_a.clone(),
+                calls: calls_a.clone(),
+                reply: "冷启动首图描述",
+            }),
+            probe_provider: None,
+            keep_allowed: flag_a.clone(),
+        });
+        let server_a = VoiceServer::start(
+            ServerConfig {
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ws_port: 0,
+                http_port: 0,
+                vision: Some(factory_a),
+                ..ServerConfig::default()
+            },
+            registry_a,
+        )
+        .unwrap();
+        let res_a = post(
+            server_a.http_port(),
+            Some(&good_a),
+            multipart(&png(), "image/png", false),
+        );
+        assert_eq!(res_a.status().as_u16(), 200);
+        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
+        let kept_a = server_a
+            .shared
+            .vision_photos
+            .take(DEVICE)
+            .expect("冷启动首次对话模型看图成功后应立即保留照片进上下文");
+        assert_eq!(kept_a.text, "冷启动首图描述");
+        server_a.stop();
+
+        // Case B：专用视觉模型 + 勾选留图入上下文——explain 立即回 200 不等探针，后台异步跑 1 次 32x32 探针后补留入上下文
+        let flag_b = Arc::new(AtomicBool::new(false));
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let registry_b = Arc::new(TestRegistry::new());
+        let good_b = token();
+        let factory_b = Arc::new(LazyKeepFactory {
+            vision_provider: Arc::new(FakeProvider {
+                calls: AtomicUsize::new(0),
+                wait: Duration::ZERO,
+            }),
+            probe_provider: Some(Arc::new(ProbingFlagProvider {
+                flag: flag_b.clone(),
+                calls: probe_calls.clone(),
+                reply: "探针通过",
+            })),
+            keep_allowed: flag_b.clone(),
+        });
+        let server_b = VoiceServer::start(
+            ServerConfig {
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ws_port: 0,
+                http_port: 0,
+                vision: Some(factory_b),
+                ..ServerConfig::default()
+            },
+            registry_b,
+        )
+        .unwrap();
+        let res_b = post(
+            server_b.http_port(),
+            Some(&good_b),
+            multipart(&png(), "image/png", false),
+        );
+        assert_eq!(res_b.status().as_u16(), 200);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let kept_b = loop {
+            if let Some(photo) = server_b.shared.vision_photos.take(DEVICE) {
+                break photo;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "后台 32x32 异步探针通过后首张专用视觉照片应补入上下文"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(
+            probe_calls.load(Ordering::SeqCst),
+            1,
+            "专用视觉首次留图时应后台执行 1 次 32x32 对话模型探针"
+        );
+        assert_eq!(kept_b.text, "这是一张测试图片。");
+        server_b.stop();
     }
 }
 

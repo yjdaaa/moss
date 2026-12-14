@@ -124,6 +124,11 @@ impl PlaybackPump {
         }
     }
 
+    /// 动态调整下一次起播前的预缓冲时长（热切换流式 / 非流式 TTS 后在下次 [`Self::begin`] 前生效）。
+    pub fn set_start_buffer_ms(&mut self, start_ms: u32) {
+        self.start_samples = self.sample_rate as usize * start_ms as usize / 1000;
+    }
+
     /// 开始新一段播放（上一段已结束或被打断）。
     pub fn begin(&mut self) {
         self.pending.clear();

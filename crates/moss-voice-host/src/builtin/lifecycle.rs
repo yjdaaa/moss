@@ -6,6 +6,104 @@ use serde_json::json;
 /// Tauri 托管状态：后端未启动时为空。
 pub struct BuiltinState(pub Option<Arc<BuiltinVoice>>);
 
+/// n229 P1 热替换后等待在途轮次自然释放的旧 TTS 进程句柄。
+#[derive(Default)]
+pub(super) struct RetiringTtsResources {
+    pub(super) speech_worker: Option<SpeechCppWorker>,
+    pub(super) audiocpp_worker: Option<AudioCppWorker>,
+    pub(super) fallback_tts: Option<Arc<LazyLocalFallbackTts>>,
+}
+
+impl RetiringTtsResources {
+    pub(super) fn is_empty(&self) -> bool {
+        self.speech_worker.is_none()
+            && self.audiocpp_worker.is_none()
+            && self.fallback_tts.is_none()
+    }
+
+    pub(super) fn terminate_all(mut self) {
+        if let Some(fb) = self.fallback_tts.take() {
+            fb.terminate_all();
+        }
+        if let Some(w) = self.speech_worker.take() {
+            w.terminate();
+        }
+        if let Some(w) = self.audiocpp_worker.take() {
+            w.terminate();
+        }
+    }
+}
+
+/// 标记本次设置保存是否修改了各环节对应密钥（即便配置结构体字段未变，换了密钥也须热替换）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SecretChanges {
+    pub(super) asr: bool,
+    pub(super) llm: bool,
+    pub(super) tts: bool,
+    pub(super) jev: bool,
+}
+
+impl SecretChanges {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.asr |= other.asr;
+        self.llm |= other.llm;
+        self.tts |= other.tts;
+        self.jev |= other.jev;
+    }
+}
+
+/// 当前运行中 `VoiceServer` 实际生效的设置快照与待生效密钥标记：
+/// 若一次热替换失败（磁盘已保存新配置但运行态保持旧组件），下次保存仍能以真实运行态为基线重新对齐，不静默漂移。
+#[derive(Clone)]
+pub(super) struct AppliedRuntimeBaseline {
+    pub(super) settings: moss_voice::settings::VoiceSettings,
+    pub(super) pending_secrets: SecretChanges,
+}
+
+/// 本次保存后运行态实际采取的生效方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppliedMode {
+    NotRunning,
+    HotSwapped,
+    Restarted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettingsApplyKind {
+    None,
+    HotSwap {
+        tts: bool,
+        asr: bool,
+        llm: bool,
+        jev: bool,
+    },
+    FullRestart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EffectiveTtsBackend {
+    None,
+    Cloud,
+    Helper(&'static str),
+    SpeechCpp(&'static str),
+    AudioCpp(&'static str),
+    ManagedClone,
+}
+
+impl EffectiveTtsBackend {
+    fn is_heavy_gpu(self) -> bool {
+        matches!(
+            self,
+            Self::SpeechCpp(_) | Self::AudioCpp(_) | Self::ManagedClone
+        )
+    }
+}
+
+enum HotSwapOutcome {
+    Applied,
+    FallbackToRestart,
+}
+
 /// 宿主持有的诊断记录本（内置语音初始化时登记），供更新模块、本地模型进程等写“MOSS 软件”事件。
 static HOST_LOG: std::sync::OnceLock<Arc<moss_voice_server::DiagnosticsLog>> =
     std::sync::OnceLock::new();
@@ -385,11 +483,14 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 audiocpp_worker: Mutex::new(None),
                 local_clone_io: Mutex::new(()),
                 fallback_tts: Mutex::new(None),
+                retiring_tts: Mutex::new(Vec::new()),
+                applied_runtime: Mutex::new(None),
                 debug_tts_bench: Mutex::new(None),
                 running_local: Mutex::new(None),
                 chain_test_lock: Mutex::new(()),
                 jev_start_lock: Arc::new(Mutex::new(())),
                 local_vision: Arc::new(LocalVision::default()),
+                vision_probe_cache: Arc::new(DialogVisionProbeCache::default()),
                 colab_cli: Arc::new(Mutex::new(ColabCliState::default())),
                 colab_ref_io: Mutex::new(()),
                 #[cfg(test)]
@@ -426,6 +527,8 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                                 "小智全量补字库（Noto v1 · 48,662 字）已就绪，生僻字与多语种动态补字已热生效",
                             ),
                         );
+                    } else if local_models::spec_of(installed_id, ModelKind::Vision).is_some() {
+                        target.sync_local_vision(true);
                     } else {
                         target.schedule_tts_preview_warmup(installed_id);
                     }
@@ -474,6 +577,7 @@ pub fn autostart(state: &BuiltinState) {
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 builtin.reap_expired_warm_clone(std::time::Instant::now());
+                builtin.reap_retired_tts(false);
                 builtin.screen_pack_auto_tick(now);
             }
         });
@@ -666,12 +770,11 @@ impl BuiltinVoice {
                 } else {
                     ServerMode::Echo
                 },
-                conversation: conversation.map(|(conversation, _)| Arc::new(conversation)),
+                conversation: conversation.map(|(conversation, _)| {
+                    Arc::new(conversation.with_playback_start_ms(playback_start_ms))
+                }),
                 music,
-                vision: Some(Arc::new(DesktopVisionFactory {
-                    host: self.host.clone(),
-                    local: self.local_vision.clone(),
-                })),
+                vision: Some(Arc::new(self.vision_factory())),
                 firmware: Some(Arc::new(DesktopFirmwareHost {
                     db: self.host.db.clone(),
                     dir: self.firmware_dir(),
@@ -752,6 +855,12 @@ impl BuiltinVoice {
             }
             if let Ok(mut slot) = self.running_local.lock() {
                 *slot = running_spec;
+            }
+            if let Ok(mut slot) = self.applied_runtime.lock() {
+                *slot = Some(AppliedRuntimeBaseline {
+                    settings: settings.clone(),
+                    pending_secrets: SecretChanges::default(),
+                });
             }
             local_cleanup.armed = false;
             if let Some(warning) = &next_music_warning {
@@ -840,6 +949,9 @@ impl BuiltinVoice {
         if let Ok(mut slot) = self.running_local.lock() {
             *slot = None;
         }
+        if let Ok(mut slot) = self.applied_runtime.lock() {
+            *slot = None;
+        }
         if let Ok(mut bench) = self.debug_tts_bench.lock()
             && let Some(ctrl) = bench.take()
             && ctrl.stop_cached_worker()
@@ -869,6 +981,9 @@ impl BuiltinVoice {
         {
             h.terminate();
             ended.push("本地模型程序");
+        }
+        if self.reap_retired_tts(true) > 0 {
+            ended.push("热替换遗留合成程序");
         }
         if !keep_local_jev && !self.should_run_local_laya_for_feedback() {
             let had_laya = self.laya.lock().ok().is_some_and(|st| {
@@ -994,6 +1109,648 @@ impl BuiltinVoice {
             return Err(err);
         }
         Ok(true)
+    }
+
+    /// 回收已完成全部在途朗读（`Weak::strong_count() == 0`）或停服强制清理（`force == true`）的旧 TTS 进程。
+    pub(super) fn reap_retired_tts(&self, force: bool) -> usize {
+        let to_terminate: Vec<RetiringTtsResources> = {
+            let Ok(mut list) = self.retiring_tts.lock() else {
+                return 0;
+            };
+            let mut ready = Vec::new();
+            let mut keep = Vec::with_capacity(list.len());
+            for (weak, res) in list.drain(..) {
+                if force || weak.strong_count() == 0 {
+                    ready.push(res);
+                } else {
+                    keep.push((weak, res));
+                }
+            }
+            *list = keep;
+            ready
+        };
+        let count = to_terminate.len();
+        for res in to_terminate {
+            res.terminate_all();
+        }
+        count
+    }
+
+    /// 检查是否仍有任何存活的重型 GPU TTS 进程（在途退役中的 `speech`/`audio` 或重型兜底、当前已加载的重型兜底、
+    /// 另一套仍在运行的 `speech`/`audio` 进程、或保活中的受管克隆），防止 8 GB 显存被双进程挤爆。
+    pub(super) fn has_conflicting_heavy_gpu_tts(&self) -> bool {
+        let retiring_heavy = self.retiring_tts.lock().ok().is_some_and(|list| {
+            list.iter().any(|(weak, res)| {
+                weak.strong_count() > 0
+                    && (res.speech_worker.is_some()
+                        || res.audiocpp_worker.is_some()
+                        || res
+                            .fallback_tts
+                            .as_ref()
+                            .is_some_and(|fb| fb.has_loaded_heavy_gpu_worker()))
+            })
+        });
+        if retiring_heavy {
+            return true;
+        }
+        if self
+            .fallback_tts
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .is_some_and(|fb| fb.has_loaded_heavy_gpu_worker())
+        {
+            return true;
+        }
+        if self
+            .speech_worker
+            .lock()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(SpeechCppWorker::is_alive))
+        {
+            return true;
+        }
+        if self
+            .audiocpp_worker
+            .lock()
+            .ok()
+            .is_some_and(|g| g.as_ref().is_some_and(AudioCppWorker::is_alive))
+        {
+            return true;
+        }
+        self.has_live_warm_clone()
+    }
+
+    pub(super) fn has_retiring_tts_for_delete(
+        &self,
+        is_speech_cpp: bool,
+        is_audiocpp: bool,
+    ) -> bool {
+        self.retiring_tts.lock().ok().is_some_and(|list| {
+            list.iter().any(|(weak, res)| {
+                weak.strong_count() > 0
+                    && ((is_speech_cpp && res.speech_worker.is_some())
+                        || (is_audiocpp && res.audiocpp_worker.is_some())
+                        || res.fallback_tts.is_some())
+            })
+        })
+    }
+
+    fn retire_tts_resources(
+        &self,
+        weak: std::sync::Weak<moss_voice_server::TtsBundle>,
+        res: RetiringTtsResources,
+    ) {
+        if res.is_empty() {
+            return;
+        }
+        if weak.strong_count() == 0 {
+            res.terminate_all();
+            return;
+        }
+        if let Ok(mut list) = self.retiring_tts.lock() {
+            list.push((weak, res));
+        }
+        // 挂一个短周期回收线程（最多 60s，每 200ms 扫一次），在途那一句一说完立刻释放旧本地合成显存/内存
+        let self_weak = self.self_weak.clone();
+        let _ = std::thread::Builder::new()
+            .name("voice-retiring-tts-reaper".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let Some(builtin) = self_weak.upgrade() else {
+                        break;
+                    };
+                    builtin.reap_retired_tts(false);
+                    let still_pending = builtin
+                        .retiring_tts
+                        .lock()
+                        .map(|list| !list.is_empty())
+                        .unwrap_or(false);
+                    if !still_pending {
+                        break;
+                    }
+                }
+            });
+    }
+
+    fn effective_tts_backend(
+        &self,
+        settings: &moss_voice::settings::VoiceSettings,
+    ) -> EffectiveTtsBackend {
+        let local = &settings.builtin_local;
+        if local.managed_clone_active() {
+            return EffectiveTtsBackend::ManagedClone;
+        }
+        if let Some(spec) = local
+            .selected(ModelKind::Tts)
+            .filter(|spec| self.models.path_if_installed(spec.id).is_some())
+        {
+            if spec.engine.uses_speech_runtime() {
+                return EffectiveTtsBackend::SpeechCpp(spec.id);
+            }
+            if spec.engine.uses_audiocpp_runtime() {
+                return EffectiveTtsBackend::AudioCpp(spec.id);
+            }
+            return EffectiveTtsBackend::Helper(spec.id);
+        }
+        if settings.builtin_models.tts.is_some() {
+            EffectiveTtsBackend::Cloud
+        } else {
+            EffectiveTtsBackend::None
+        }
+    }
+
+    fn effective_asr_is_local(
+        &self,
+        settings: &moss_voice::settings::VoiceSettings,
+    ) -> Option<&'static str> {
+        settings
+            .builtin_local
+            .selected(ModelKind::Asr)
+            .filter(|spec| self.models.path_if_installed(spec.id).is_some())
+            .map(|spec| spec.id)
+    }
+
+    /// 分类前后设置差异：能热替换的（TTS + 云端大模型 / 云端识别 / Jev）绝不重启服务不断连小智；
+    /// 涉及本地 ASR/VAD/KWS、端口/MQTT、重型 GPU TTS 互换、受管克隆或回声↔对话模式切换时回退 P0 护栏重启。
+    pub(super) fn classify_settings_change(
+        &self,
+        prev: &moss_voice::settings::VoiceSettings,
+        next: &moss_voice::settings::VoiceSettings,
+        secrets: SecretChanges,
+        server_mode: ServerMode,
+        has_active_turn: bool,
+    ) -> SettingsApplyKind {
+        if server_mode != ServerMode::Chat {
+            return SettingsApplyKind::FullRestart;
+        }
+        if prev.builtin_colab.enabled || next.builtin_colab.enabled {
+            return SettingsApplyKind::FullRestart;
+        }
+        let pl = &prev.builtin_local;
+        let nl = &next.builtin_local;
+        let infra_changed = prev.builtin_ws_port != next.builtin_ws_port
+            || prev.builtin_http_port != next.builtin_http_port
+            || prev.builtin_mqtt_enabled != next.builtin_mqtt_enabled
+            || prev.builtin_mqtt_port != next.builtin_mqtt_port
+            || prev.builtin_udp_port != next.builtin_udp_port
+            || prev.builtin_person_memory_enabled != next.builtin_person_memory_enabled
+            || prev.builtin_music.enabled != next.builtin_music.enabled
+            || prev.builtin_music.directory != next.builtin_music.directory
+            || pl.vad != nl.vad
+            || pl.vad_model != nl.vad_model
+            || pl.kws != nl.kws
+            || pl.kws_model != nl.kws_model
+            || pl.barge_in != nl.barge_in
+            || pl.barge_in_ms != nl.barge_in_ms
+            || pl.read_only_shortcuts != nl.read_only_shortcuts
+            || pl.job_done_announce != nl.job_done_announce
+            || pl.ignore_bystanders != nl.ignore_bystanders
+            || pl.screen_preview_sync != nl.screen_preview_sync
+            || pl.asr_homophone_fix != nl.asr_homophone_fix
+            || pl.asr_beam_search != nl.asr_beam_search
+            || pl.custom_hotwords != nl.custom_hotwords
+            || pl.custom_asr_corrections != nl.custom_asr_corrections
+            || pl.custom_tts_readings != nl.custom_tts_readings;
+        if infra_changed {
+            return SettingsApplyKind::FullRestart;
+        }
+
+        // 1) ASR
+        let prev_local_asr = self.effective_asr_is_local(prev);
+        let next_local_asr = self.effective_asr_is_local(next);
+        let asr_changed = if prev_local_asr != next_local_asr {
+            return SettingsApplyKind::FullRestart;
+        } else if next_local_asr.is_some() {
+            false
+        } else {
+            if next.builtin_models.asr.is_none() {
+                return SettingsApplyKind::FullRestart;
+            }
+            prev.builtin_models.asr != next.builtin_models.asr || secrets.asr
+        };
+
+        // 2) LLM
+        if next.builtin_models.llm.is_none() {
+            return SettingsApplyKind::FullRestart;
+        }
+        let llm_changed = prev.builtin_models.llm != next.builtin_models.llm
+            || pl.llm_fast_reply != nl.llm_fast_reply
+            || secrets.llm;
+
+        // 3) Jev
+        let jev_changed = pl.jev_filter_enabled != nl.jev_filter_enabled
+            || pl.jev_unfinished_hold != nl.jev_unfinished_hold
+            || pl.jev_fast_route != nl.jev_fast_route
+            || pl.jev_tool_prune != nl.jev_tool_prune
+            || pl.jev_memory_filter != nl.jev_memory_filter
+            || pl.jev_model != nl.jev_model
+            || prev.builtin_jev.active_profile != next.builtin_jev.active_profile
+            || prev.builtin_jev.active().map(|p| (&p.url, &p.model))
+                != next.builtin_jev.active().map(|p| (&p.url, &p.model))
+            || secrets.jev;
+
+        // 4) TTS
+        let prev_tts = self.effective_tts_backend(prev);
+        let next_tts = self.effective_tts_backend(next);
+        if matches!(prev_tts, EffectiveTtsBackend::ManagedClone)
+            || matches!(next_tts, EffectiveTtsBackend::ManagedClone)
+        {
+            let clone_changed = prev_tts != next_tts
+                || pl.managed_indextts != nl.managed_indextts
+                || pl.managed_gpt_sovits != nl.managed_gpt_sovits
+                || (pl.tts_speed - nl.tts_speed).abs() > f32::EPSILON;
+            if clone_changed {
+                return SettingsApplyKind::FullRestart;
+            }
+        }
+        if matches!(next_tts, EffectiveTtsBackend::None) {
+            return SettingsApplyKind::FullRestart;
+        }
+        let prev_fb_speed =
+            super::conversation::effective_fallback_tts_speed(&prev.builtin_models, pl, None);
+        let next_fb_speed =
+            super::conversation::effective_fallback_tts_speed(&next.builtin_models, nl, None);
+        let fallback_sig =
+            |local: &moss_voice::settings::BuiltinLocal| -> Vec<(&'static str, i32)> {
+                super::conversation::fallback_candidates_for_settings(local, false, |id| {
+                    self.models.path_if_installed(id)
+                })
+                .into_iter()
+                .map(|c| (c.id, c.preferred_speaker))
+                .collect()
+            };
+        let fallback_changed = fallback_sig(pl) != fallback_sig(nl);
+        let tts_changed = prev_tts != next_tts
+            || fallback_changed
+            || (prev_fb_speed - next_fb_speed).abs() > f32::EPSILON
+            || match next_tts {
+                EffectiveTtsBackend::Cloud => {
+                    prev.builtin_models.tts != next.builtin_models.tts || secrets.tts
+                }
+                EffectiveTtsBackend::Helper(_)
+                | EffectiveTtsBackend::SpeechCpp(_)
+                | EffectiveTtsBackend::AudioCpp(_) => {
+                    pl.tts_speaker != nl.tts_speaker
+                        || (pl.tts_speed - nl.tts_speed).abs() > f32::EPSILON
+                }
+                EffectiveTtsBackend::ManagedClone | EffectiveTtsBackend::None => false,
+            };
+        if tts_changed {
+            // 8 GB 显存不能同时常驻两个不同的重型 GPU 合成进程
+            if prev_tts.is_heavy_gpu() && next_tts.is_heavy_gpu() && prev_tts != next_tts {
+                return SettingsApplyKind::FullRestart;
+            }
+            // 同 helper 内切换不同 ONNX TTS 模型时若正在说话，退回护栏重启，避免覆盖在途朗读音色
+            if matches!(prev_tts, EffectiveTtsBackend::Helper(_))
+                && matches!(next_tts, EffectiveTtsBackend::Helper(_))
+                && prev_tts != next_tts
+                && has_active_turn
+            {
+                return SettingsApplyKind::FullRestart;
+            }
+        }
+
+        if !tts_changed && !asr_changed && !llm_changed && !jev_changed {
+            return SettingsApplyKind::None;
+        }
+        SettingsApplyKind::HotSwap {
+            tts: tts_changed,
+            asr: asr_changed,
+            llm: llm_changed,
+            jev: jev_changed,
+        }
+    }
+
+    /// 按前后配置差异优先执行热替换（不断连、不腰斩在途句、失败保留旧组件）；必须重启时退回 P0 护栏重启。
+    pub(super) fn apply_settings_change(
+        &self,
+        prev: &moss_voice::settings::VoiceSettings,
+        secrets: SecretChanges,
+    ) -> Result<AppliedMode, CenterError> {
+        if !self.running() {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !self.running() {
+                self.evict_unused_warm_clone(false);
+                return Ok(AppliedMode::NotRunning);
+            }
+        }
+        let fallback_to_restart = {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (server_mode, has_active_turn) = {
+                let guard = self
+                    .server
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let Some(server) = guard.as_ref() else {
+                    self.evict_unused_warm_clone(false);
+                    return Ok(AppliedMode::NotRunning);
+                };
+                (server.mode(), server.has_active_turn())
+            };
+            self.reap_retired_tts(false);
+            let next = self.settings();
+            let (effective_prev, effective_secrets) = {
+                let mut slot = self
+                    .applied_runtime
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match slot.as_mut() {
+                    Some(baseline) => {
+                        baseline.pending_secrets.merge(secrets);
+                        (baseline.settings.clone(), baseline.pending_secrets)
+                    }
+                    None => (prev.clone(), secrets),
+                }
+            };
+            match self.classify_settings_change(
+                &effective_prev,
+                &next,
+                effective_secrets,
+                server_mode,
+                has_active_turn,
+            ) {
+                SettingsApplyKind::None => {
+                    if let Ok(mut slot) = self.applied_runtime.lock() {
+                        *slot = Some(AppliedRuntimeBaseline {
+                            settings: next,
+                            pending_secrets: SecretChanges::default(),
+                        });
+                    }
+                    return Ok(AppliedMode::HotSwapped);
+                }
+                SettingsApplyKind::FullRestart => true,
+                SettingsApplyKind::HotSwap { tts, asr, llm, jev } => {
+                    match self.try_hot_swap_locked(&next, tts, asr, llm, jev, has_active_turn)? {
+                        HotSwapOutcome::Applied => {
+                            if let Ok(mut slot) = self.applied_runtime.lock() {
+                                *slot = Some(AppliedRuntimeBaseline {
+                                    settings: next,
+                                    pending_secrets: SecretChanges::default(),
+                                });
+                            }
+                            return Ok(AppliedMode::HotSwapped);
+                        }
+                        HotSwapOutcome::FallbackToRestart => true,
+                    }
+                }
+            }
+        };
+        if fallback_to_restart {
+            let restarted = self.restart_if_running()?;
+            return Ok(if restarted {
+                AppliedMode::Restarted
+            } else {
+                AppliedMode::NotRunning
+            });
+        }
+        Ok(AppliedMode::HotSwapped)
+    }
+
+    fn try_hot_swap_locked(
+        &self,
+        next: &moss_voice::settings::VoiceSettings,
+        swap_tts: bool,
+        swap_asr: bool,
+        swap_llm: bool,
+        swap_jev: bool,
+        has_active_turn: bool,
+    ) -> Result<HotSwapOutcome, CenterError> {
+        // 1) 先把所有新组件在内存里完整构造好；任何一步报错直接返回，旧运行态丝毫不动（零成本回滚）
+        let mut next_pipeline: Option<moss_voice_server::PipelineBundle> = None;
+        if swap_asr || swap_llm || swap_jev {
+            let current_pipe = {
+                let guard = self
+                    .server
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.as_ref().and_then(VoiceServer::snapshot_pipeline)
+            };
+            let Some(current_pipe) = current_pipe else {
+                return Ok(HotSwapOutcome::FallbackToRestart);
+            };
+            let mut updated = (*current_pipe).clone();
+            if swap_asr {
+                let Some(cloud_asr) = &next.builtin_models.asr else {
+                    return Ok(HotSwapOutcome::FallbackToRestart);
+                };
+                let hotwords = self.hotwords(&next.builtin_local);
+                let (asr, streaming_asr, asr_label) =
+                    self.build_cloud_asr_provider(cloud_asr, &hotwords)?;
+                updated.asr = asr;
+                updated.streaming_asr = streaming_asr;
+                updated.asr_label = Some(asr_label);
+            }
+            if swap_llm {
+                let Some(cloud_llm) = &next.builtin_models.llm else {
+                    return Ok(HotSwapOutcome::FallbackToRestart);
+                };
+                let llm_key = self.secret(Section::Llm)?.unwrap_or_default();
+                let (llm, background_llm, timeout) = self.build_llm_providers(
+                    &cloud_llm.url,
+                    &llm_key,
+                    &cloud_llm.model,
+                    next.builtin_local.llm_fast_reply,
+                )?;
+                updated.llm = llm;
+                updated.background_llm = Some(background_llm);
+                updated.fallback_llm = None;
+                updated.llm_first_token_timeout = Some(timeout);
+                updated.llm_label = Some(format!("LLM:{}", cloud_llm.model));
+            }
+            if swap_jev {
+                let (jev_filter, jev_label) =
+                    self.build_jev_filter_and_label(&next.builtin_local)?;
+                updated.jev_filter = jev_filter;
+                updated.jev_label = Some(jev_label);
+            }
+            next_pipeline = Some(updated);
+        }
+
+        let built_tts = if swap_tts {
+            // 热换 TTS 前先驱逐未使用的受管克隆保活进程（如试听残留的 3.8 GB IndexTTS），避免与新合成争显存
+            self.evict_unused_warm_clone(false);
+            match self.build_hot_swap_tts_bundle(next, has_active_turn) {
+                Ok(HotSwapTtsBuild::FallbackToRestart) => {
+                    return Ok(HotSwapOutcome::FallbackToRestart);
+                }
+                Ok(HotSwapTtsBuild::Ready {
+                    bundle,
+                    next_speech_worker,
+                    reused_speech_worker,
+                    next_audiocpp_worker,
+                    reused_audiocpp_worker,
+                    next_fallback_tts,
+                }) => Some((
+                    bundle,
+                    next_speech_worker,
+                    reused_speech_worker,
+                    next_audiocpp_worker,
+                    reused_audiocpp_worker,
+                    next_fallback_tts,
+                )),
+                Err(err) => {
+                    self.diagnostics.push_from(
+                        moss_voice_server::DiagSource::Moss,
+                        EventRecord::warn(
+                            DiagCategory::Model,
+                            format!(
+                                "热替换语音合成失败（{}），已保留原运行中合成组件，在线设备不受影响",
+                                err.message
+                            ),
+                        ),
+                    );
+                    return Err(err);
+                }
+            }
+        } else {
+            None
+        };
+
+        // 2) 全部构造成果就绪，原子切入运行中 VoiceServer
+        let old_tts_weak = {
+            let guard = self
+                .server
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(server) = guard.as_ref() else {
+                // 极罕见：构建期间服务被手动停掉，清理刚新起的 worker
+                if let Some((_, sw, _, aw, _, fb)) = built_tts {
+                    if let Some(fb) = fb {
+                        fb.terminate_all();
+                    }
+                    if let Some(w) = sw {
+                        w.terminate();
+                    }
+                    if let Some(w) = aw {
+                        w.terminate();
+                    }
+                }
+                return Ok(HotSwapOutcome::FallbackToRestart);
+            };
+            if let Some(pipeline) = next_pipeline
+                && !server.replace_pipeline(pipeline)
+            {
+                if let Some((_, sw, _, aw, _, fb)) = built_tts {
+                    if let Some(fb) = fb {
+                        fb.terminate_all();
+                    }
+                    if let Some(w) = sw {
+                        w.terminate();
+                    }
+                    if let Some(w) = aw {
+                        w.terminate();
+                    }
+                }
+                return Ok(HotSwapOutcome::FallbackToRestart);
+            }
+            if let Some((
+                bundle,
+                next_speech_worker,
+                reused_speech_worker,
+                next_audiocpp_worker,
+                reused_audiocpp_worker,
+                next_fallback_tts,
+            )) = built_tts
+            {
+                let Some(old_weak) = server.replace_tts(bundle, true) else {
+                    if let Some(fb) = next_fallback_tts {
+                        fb.terminate_all();
+                    }
+                    if let Some(w) = next_speech_worker {
+                        w.terminate();
+                    }
+                    if let Some(w) = next_audiocpp_worker {
+                        w.terminate();
+                    }
+                    return Ok(HotSwapOutcome::FallbackToRestart);
+                };
+                Some((
+                    old_weak,
+                    next_speech_worker,
+                    reused_speech_worker,
+                    next_audiocpp_worker,
+                    reused_audiocpp_worker,
+                    next_fallback_tts,
+                ))
+            } else {
+                None
+            }
+        };
+
+        // 3) 交换宿主持有的 TTS 进程句柄并将旧句柄交给 Weak 回收器
+        if let Some((
+            old_weak,
+            next_speech_worker,
+            reused_speech_worker,
+            next_audiocpp_worker,
+            reused_audiocpp_worker,
+            next_fallback_tts,
+        )) = old_tts_weak
+        {
+            let mut retiring = RetiringTtsResources::default();
+            if !reused_speech_worker && let Ok(mut slot) = self.speech_worker.lock() {
+                retiring.speech_worker = slot.take();
+                *slot = next_speech_worker;
+            }
+            if !reused_audiocpp_worker && let Ok(mut slot) = self.audiocpp_worker.lock() {
+                retiring.audiocpp_worker = slot.take();
+                *slot = next_audiocpp_worker;
+            }
+            if let Ok(mut slot) = self.fallback_tts.lock() {
+                retiring.fallback_tts = slot.take();
+                *slot = next_fallback_tts;
+            }
+            if let Ok(mut slot) = self.tts_warning.lock() {
+                *slot = None;
+            }
+            self.retire_tts_resources(old_weak, retiring);
+        }
+
+        let mut parts = Vec::new();
+        if swap_asr {
+            parts.push("识别");
+        }
+        if swap_jev {
+            parts.push("Jev");
+        }
+        if swap_llm {
+            parts.push("大模型");
+        }
+        if swap_tts {
+            parts.push("合成");
+        }
+        let summary = parts.join(" / ");
+        self.diagnostics.push_from(
+            moss_voice_server::DiagSource::Moss,
+            EventRecord::info(
+                DiagCategory::Model,
+                format!("已热替换语音组件（{summary}），在线设备不断连、下一轮对话自动生效"),
+            ),
+        );
+        if let Some(trace) = self.trace_on() {
+            trace.record(
+                "voice",
+                SERVICE_FLOW,
+                "service_hot_swap",
+                &format!("热替换语音组件（{summary}）"),
+                json!({
+                    "tts": swap_tts,
+                    "asr": swap_asr,
+                    "llm": swap_llm,
+                    "jev": swap_jev,
+                }),
+            );
+        }
+        Ok(HotSwapOutcome::Applied)
     }
 
     /// 完整过程记录打开时返回记录器（关着时为 `None`，调用方什么都不做）。

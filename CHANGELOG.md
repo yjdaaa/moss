@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 支持内置语音 TTS 与云端链路不断连热替换，及视觉默认自动继承与 32×32 探针缓存（n229 P1，2026-12-14）
+
+- **现象**：切换语音合成（如 Qwen3-TTS 与 Edge 互切）或云端大模型 / 识别 / Jev 时均会触发整服重启、小智断连并冷重载 1 GB 本地模型，且前端切换期间缺少进行中反馈；新配置开启视觉理解时无法自动继承多模态对话大模型，且纯文本对话模型接收图片或勾选留图入历史会反复 400 失败。
+- **根因与修复**：`moss-voice-server` 引入 `TtsBundle` / `PipelineBundle` 每轮开场快照与 `Weak` 回收柄，`PlaybackPump` 按快照调起播缓冲；宿主 `apply_settings_change` 优先热替换 TTS 及云端 LLM/ASR/Jev（构建失败保留旧态），重型 GPU 互换、受管克隆、本地 ASR/VAD/KWS、Colab 与在途换不同 `Helper` TTS 走 P0 护栏重启；视觉总开关维持默认关闭、默认来源改为 `VisionSource::Auto`（Colab → 本地 → 云端 → 非纯文本对话模型单入口解析，禁跨源回退），`OpenAiVision` 识别 400/422 拒图并按 `(kind, url, model)` 缓存探针状态，`TextOnly` 时阻断 `ready()` 并强制关闭 `keep_in_history()`；前端补 `#voice-builtin-mix-busy` 与 `VoiceVisionCard` 自动来源及纯文本禁留图提示（同步 `safety.md`、`frontend-behavior.md`、`native-voice-spec.md`）。
+- **验证**：新增 `n229_hot_swap_tts_*`、`n229_hot_swap_pipeline_*`、`n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries`、`unsupported_image_400_is_classified_without_model_name_list`、`n229_p1_keep_in_history_*`、`n229_p1_vision_auto_priority_no_silent_failover_and_probe_cache` 单测，更新 `voiceState.test.mjs` 与 `voice-center.browser.mjs`；通过 3 轮异构交叉复核（0 Blocker / 0 Important）与 `node scripts/verify.mjs --finish`（141 项脚本单测、全工作区 clippy 与 2244 项 Rust 单测、764 项前端单测、26 项浏览器测试、前端构建与本机快更；Windows 分支待 CI，真机待实测，状态 `partial` / `unverified`）。
+- **关联**：`crates/moss-voice/src/settings.rs`、`crates/moss-voice-providers/src/vision.rs`、`crates/moss-voice-server/src/{lib,conversation,vision,audio/pump,session.rs,session/{turn,listen,input,trace}.rs}`、`crates/moss-voice-host/src/builtin{,.rs,/{lifecycle,conversation,models,laya_jev,vision}.rs}`、`frontend/src/{voiceState/localModels.js,components/{VoiceVisionCard,voice-builtin/BuiltinModelGroups}.jsx}`。
+
 ### 加固内置语音重启护栏、免重启宽限期、兜底 TTS 选型与退出命令词快路径（n229 P0，2026-12-14）
 
 - **现象**：Windows 小智真机联调暴露 4 项问题：说话中途切模型立即掐断当前播报且重启偶发端口释放竞态、主 TTS 构造失败导致整服停摆；无 token 免重启宽限会话收到在线 MCP `self.get_system_info` 后改写 `info_at` 导致重启后误报宽限期失效；主用云端 TTS 失败时兜底优先拉起 3.8 GB 克隆模型压垮可用内存并刷 18 条重复 CUDA warmup 日志；命令词模型命中「退出」但带前置短语（如“没有，没有，退一下吧。”）因 4 字限制未走快路径多等约 8 秒。

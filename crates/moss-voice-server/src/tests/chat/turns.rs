@@ -3716,3 +3716,278 @@ fn n186_phrase_groups_prewarm_all_variants_and_never_repeat_consecutively_in_ses
         assert_eq!(tr.spoken, a, "等待提示语不得记入 spoken：{tr:?}");
     }
 }
+
+#[tokio::test]
+async fn n229_hot_swap_tts_preserves_in_flight_turn_drops_weak_and_invalidates_cache() {
+    use crate::conversation::{
+        Conversation, ConversationSettings, NoTools, ToolContext, TtsBundle, TurnEvent, TurnInput,
+        spawn_turn,
+    };
+
+    struct GatedTts {
+        said: Mutex<Vec<String>>,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        gate_first_only: std::sync::atomic::AtomicBool,
+    }
+
+    impl moss_voice_providers::Tts for GatedTts {
+        fn synthesize<'a>(
+            &'a self,
+            text: &'a str,
+        ) -> moss_voice_providers::BoxFuture<'a, Result<Pcm, moss_voice_providers::ProviderError>>
+        {
+            let text = text.to_owned();
+            Box::pin(async move {
+                self.said.lock().unwrap().push(text.clone());
+                if text.contains("第一句")
+                    && self
+                        .gate_first_only
+                        .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                Ok(Pcm {
+                    samples: vec![120; 2400],
+                    sample_rate: 24_000,
+                })
+            })
+        }
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let old_tts = Arc::new(GatedTts {
+        said: Mutex::new(Vec::new()),
+        entered: entered.clone(),
+        release: release.clone(),
+        gate_first_only: std::sync::atomic::AtomicBool::new(true),
+    });
+    let new_tts = Arc::new(FakeTts::default());
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            say(&["第一句旧音色。", "第二句仍用旧音色。"]),
+            say(&["下一轮改用新音色。"]),
+        ])),
+        ..Default::default()
+    });
+    let conv = Arc::new(Conversation::new(
+        Arc::new(FakeAsr::default()),
+        llm,
+        old_tts.clone(),
+        Arc::new(NoTools),
+        ConversationSettings {
+            wait_cue: false,
+            model_labels: vec![
+                "VAD:silero".into(),
+                "LLM:deepseek-chat".into(),
+                "ASR:qwen3-asr".into(),
+                "TTS:qwen3_tts".into(),
+            ],
+            ..Default::default()
+        },
+    ));
+    // 先预热一条旧缓存，验证热替换会清空它
+    conv.prewarm_or_speak_for_test("旧固定话术").await;
+    assert_eq!(conv.speech_cache_len_for_test(), 1);
+
+    let ctx = ToolContext {
+        device_id: "dev-hot".into(),
+        session_id: "sess-hot".into(),
+    };
+    let (h1, mut rx1) = spawn_turn(
+        conv.clone(),
+        ctx.clone(),
+        TurnInput::Text {
+            text: "说两句话".into(),
+            simulated: false,
+            device_silent: false,
+        },
+        Vec::new(),
+        None,
+    );
+    entered.notified().await;
+
+    // 正在合成第 1 句途中热替换 TTS：旧快照仍被在途轮次持有，新快照立刻更新标签与缓存
+    let mut next_bundle = TtsBundle::new(new_tts.clone());
+    next_bundle.playback_start_ms = Some(300);
+    next_bundle.label = Some("TTS:edge/zh-CN-XiaoxiaoNeural".into());
+    let old_weak = conv.replace_tts(next_bundle);
+
+    assert!(
+        old_weak.strong_count() >= 1,
+        "在途轮次尚未结束时旧 TTS 快照必须保活"
+    );
+    assert_eq!(
+        conv.speech_cache_len_for_test(),
+        0,
+        "热替换 TTS 必须立即清空旧音色固定话术缓存"
+    );
+    assert!(
+        conv.model_labels()
+            .contains(&"TTS:edge/zh-CN-XiaoxiaoNeural".to_owned())
+    );
+    assert_eq!(conv.snapshot_tts().playback_start_ms, Some(300));
+
+    // 放行旧轮次：本轮两句话全部走旧 TTS 完成，绝不混用新音色
+    release.notify_one();
+    while let Some(ev) = rx1.recv().await {
+        if matches!(ev, TurnEvent::Done { .. }) {
+            break;
+        }
+    }
+    h1.await.unwrap();
+    assert_eq!(
+        old_weak.strong_count(),
+        0,
+        "在途轮次结束后旧 TTS 快照计数必须归零以供宿主回收子进程"
+    );
+    assert!(
+        new_tts.said.lock().unwrap().is_empty(),
+        "旧轮次绝不能调到新 TTS"
+    );
+    assert!(
+        old_tts.said.lock().unwrap().len() >= 2,
+        "旧轮次两句都应由旧 TTS 合成：{:?}",
+        old_tts.said.lock().unwrap()
+    );
+
+    // 下一轮自动使用新 TTS
+    let (h2, mut rx2) = spawn_turn(
+        conv.clone(),
+        ctx,
+        TurnInput::Text {
+            text: "再来一句".into(),
+            simulated: false,
+            device_silent: false,
+        },
+        Vec::new(),
+        None,
+    );
+    while let Some(ev) = rx2.recv().await {
+        if matches!(ev, TurnEvent::Done { .. }) {
+            break;
+        }
+    }
+    h2.await.unwrap();
+    assert_eq!(
+        new_tts.said.lock().unwrap().as_slice(),
+        ["下一轮改用新音色。"]
+    );
+}
+
+#[tokio::test]
+async fn n229_hot_swap_pipeline_switches_llm_asr_and_labels_cleanly() {
+    use crate::conversation::{
+        Conversation, ConversationSettings, NoTools, PipelineBundle, ToolContext, TurnEvent,
+        TurnInput, spawn_turn,
+    };
+
+    let old_asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok("旧识别结果".into())])),
+        heard: Mutex::new(Vec::new()),
+    });
+    let new_asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok("新识别结果".into())])),
+        heard: Mutex::new(Vec::new()),
+    });
+    let old_llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["旧模型回答。"])])),
+        ..Default::default()
+    });
+    let new_llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["新模型回答。"])])),
+        ..Default::default()
+    });
+    let tts = Arc::new(FakeTts::default());
+    let conv = Arc::new(Conversation::new(
+        old_asr.clone(),
+        old_llm.clone(),
+        tts.clone(),
+        Arc::new(NoTools),
+        ConversationSettings {
+            wait_cue: false,
+            model_labels: vec![
+                "VAD:silero".into(),
+                "LLM:old-llm".into(),
+                "ASR:old-asr".into(),
+                "TTS:fake".into(),
+                "Jev:old-jev".into(),
+            ],
+            ..Default::default()
+        },
+    ));
+    let ctx = ToolContext {
+        device_id: "dev-pipe".into(),
+        session_id: "sess-pipe".into(),
+    };
+
+    // 第 1 轮走旧 ASR / LLM
+    let (h1, mut rx1) = spawn_turn(
+        conv.clone(),
+        ctx.clone(),
+        TurnInput::Utterance {
+            pcm: vec![3000; 1600],
+            sample_rate: 16_000,
+            stream: None,
+        },
+        Vec::new(),
+        None,
+    );
+    while let Some(ev) = rx1.recv().await {
+        if matches!(ev, TurnEvent::Done { .. }) {
+            break;
+        }
+    }
+    h1.await.unwrap();
+    assert_eq!(old_llm.seen.lock().unwrap().len(), 1);
+    assert!(new_llm.seen.lock().unwrap().is_empty());
+
+    // 热替换 Pipeline：切新云端 ASR + 新云端 LLM + 关闭 Jev
+    let mut next_pipe = PipelineBundle::new(new_asr.clone(), new_llm.clone());
+    next_pipe.asr_label = Some("ASR:new-cloud-asr".into());
+    next_pipe.llm_label = Some("LLM:new-cloud-llm".into());
+    next_pipe.jev_label = Some(None);
+    conv.replace_pipeline(next_pipe);
+
+    let labels = conv.model_labels();
+    assert!(
+        labels.contains(&"ASR:new-cloud-asr".to_owned()),
+        "{labels:?}"
+    );
+    assert!(
+        labels.contains(&"LLM:new-cloud-llm".to_owned()),
+        "{labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|l| l.starts_with("Jev:")),
+        "关闭 Jev 后应移除旧 Jev 标签：{labels:?}"
+    );
+    assert!(labels.contains(&"VAD:silero".to_owned()), "{labels:?}");
+
+    // 第 2 轮自动走新 ASR / LLM
+    let (h2, mut rx2) = spawn_turn(
+        conv.clone(),
+        ctx,
+        TurnInput::Utterance {
+            pcm: vec![3000; 1600],
+            sample_rate: 16_000,
+            stream: None,
+        },
+        Vec::new(),
+        None,
+    );
+    while let Some(ev) = rx2.recv().await {
+        if matches!(ev, TurnEvent::Done { .. }) {
+            break;
+        }
+    }
+    h2.await.unwrap();
+    assert_eq!(new_asr.heard.lock().unwrap().len(), 1);
+    assert_eq!(new_llm.seen.lock().unwrap().len(), 1);
+    assert_eq!(
+        tts.said.lock().unwrap().as_slice(),
+        ["旧模型回答。", "新模型回答。"]
+    );
+}

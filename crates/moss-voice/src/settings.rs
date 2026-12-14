@@ -1403,11 +1403,27 @@ pub struct VisionCloudProfile {
     pub model: String,
 }
 
+/// 视觉理解看图来源模式（n229 P1）：
+/// - `Auto`（新配置打开隐私总开关后的默认）：优先已配置/已安装的专用视觉模型（本地 → 云端），均未配时自动继承 OpenAI 兼容对话大模型；
+/// - `Dedicated`：明确指定专用视觉模型（本地或云端），绝不静默回退其他来源；
+/// - `DialogLlm`：明确指定使用当前对话大模型看图。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionSource {
+    #[default]
+    Auto,
+    Dedicated,
+    DialogLlm,
+}
+
 /// NV12 independent opt-in vision configuration. Credentials live in SQLite app_secrets.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BuiltinVision {
     pub enabled: bool,
+    /// 看图来源模式；缺失（旧配置或全新默认）由 [`Self::resolved_source`] 兼容推导。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<VisionSource>,
     pub url: String,
     pub model: String,
     /// 2026-10-16 用户要求：把照片交给“当前对话大模型”（多模态）看，而不是独立视觉模型。
@@ -1432,7 +1448,28 @@ pub struct BuiltinVision {
 }
 
 impl BuiltinVision {
+    /// 统一的来源解析：显式 `source` 优先；旧配置缺省时按既有字段兼容迁移，全新未配默认为 `Auto`。
+    pub fn resolved_source(&self) -> VisionSource {
+        if let Some(source) = self.source {
+            return source;
+        }
+        if self.use_dialog_llm {
+            VisionSource::DialogLlm
+        } else if !self.local_model.trim().is_empty()
+            || !self.url.trim().is_empty()
+            || !self.model.trim().is_empty()
+            || !self.profiles.is_empty()
+        {
+            VisionSource::Dedicated
+        } else {
+            VisionSource::Auto
+        }
+    }
+
     pub fn sync_profiles(&mut self) {
+        if let Some(source) = self.source {
+            self.use_dialog_llm = source == VisionSource::DialogLlm;
+        }
         if self.profiles.is_empty() {
             if !self.url.trim().is_empty() || !self.model.trim().is_empty() {
                 self.profiles.push(VisionCloudProfile {

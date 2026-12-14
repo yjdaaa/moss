@@ -52,6 +52,19 @@ pub(super) struct LocalParts {
     pub(super) pending_clone_load: Option<super::managed_clone::PendingManagedCloneLoad>,
 }
 
+/// n229 P1 热替换 TTS 构造结果。
+pub(super) enum HotSwapTtsBuild {
+    Ready {
+        bundle: moss_voice_server::TtsBundle,
+        next_speech_worker: Option<SpeechCppWorker>,
+        reused_speech_worker: bool,
+        next_audiocpp_worker: Option<AudioCppWorker>,
+        reused_audiocpp_worker: bool,
+        next_fallback_tts: Option<Arc<LazyLocalFallbackTts>>,
+    },
+    FallbackToRestart,
+}
+
 #[derive(Default)]
 pub(super) struct ChainTestLocalGuard {
     _helper: Option<LocalHelper>,
@@ -453,6 +466,31 @@ impl LazyLocalFallbackTts {
             guard.cancelled = true;
             guard.loaded = None;
         }
+    }
+
+    /// 检查该惰性兜底合成句柄当前是否已加载或正在拉起/回收重型 GPU 推理进程（`speech.cpp` / `audio.cpp`），
+    /// 供热替换新重型 GPU 合成前做 8 GB 显存互斥保护。
+    pub(super) fn has_loaded_heavy_gpu_worker(&self) -> bool {
+        let Ok(guard) = self.state.lock() else {
+            return false;
+        };
+        let loaded_heavy = guard
+            .loaded
+            .as_ref()
+            .is_some_and(|(_, loaded)| match loaded {
+                LoadedFallbackTts::SpeechCpp { worker, .. } => worker.is_alive(),
+                LoadedFallbackTts::AudioCpp { worker, .. } => worker.is_alive(),
+                _ => false,
+            });
+        let inflight_heavy = [guard.initializing, guard.reclaiming]
+            .into_iter()
+            .flatten()
+            .any(|id| {
+                moss_voice::local_models::spec(id).is_some_and(|spec| {
+                    spec.engine.uses_speech_runtime() || spec.engine.uses_audiocpp_runtime()
+                })
+            });
+        loaded_heavy || inflight_heavy
     }
 
     pub(super) fn invalidate_audiocpp(&self) {
@@ -1765,6 +1803,426 @@ impl BuiltinVoice {
         Ok((parts, guard))
     }
 
+    /// 构造云端识别提供方（`conversation()` 与 n229 P1 热替换共用同一套逻辑）。
+    pub(super) fn build_cloud_asr_provider(
+        &self,
+        cloud: &moss_voice::settings::BuiltinProvider,
+        hotwords: &[String],
+    ) -> Result<(Arc<dyn Asr>, Option<Arc<dyn StreamingAsr>>, String), CenterError> {
+        let secret = self.secret(Section::Asr)?.unwrap_or_default();
+        let invalid = |error: moss_voice_providers::ProviderError| {
+            CenterError::new("builtin_models_invalid", 400, error.to_string())
+        };
+        if cloud.kind == ProviderKind::Doubao {
+            let doubao = Arc::new(
+                DoubaoAsr::new(&cloud.url, &secret, &cloud.model)
+                    .map_err(invalid)?
+                    .with_hotwords(hotwords),
+            );
+            return Ok((doubao.clone(), Some(doubao), format!("ASR:{}", cloud.model)));
+        }
+        let asr = Arc::new(
+            OpenAiAsr::new(&cloud.url, &secret, &cloud.model, Some("zh"))
+                .map_err(invalid)?
+                .with_hotwords(hotwords),
+        );
+        Ok((asr, None, format!("ASR:{}", cloud.model)))
+    }
+
+    /// 构造云端语音合成提供方（`conversation()` 与 n229 P1 热替换共用）。
+    /// 返回 `(provider, streaming_tts, label)`。
+    pub(super) fn build_cloud_tts_provider(
+        &self,
+        cloud: &moss_voice::settings::BuiltinProvider,
+    ) -> Result<(Arc<dyn Tts>, bool, String), CenterError> {
+        let key = || self.secret(Section::Tts).map(Option::unwrap_or_default);
+        let invalid = |error: moss_voice_providers::ProviderError| {
+            CenterError::new("builtin_models_invalid", 400, error.to_string())
+        };
+        match cloud.kind {
+            ProviderKind::Doubao => {
+                let secret = key()?;
+                let doubao =
+                    DoubaoTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
+                        .map_err(invalid)?;
+                Ok((Arc::new(doubao), true, format!("TTS:{}", cloud.model)))
+            }
+            ProviderKind::Dashscope => {
+                let secret = key()?;
+                let dashscope =
+                    DashscopeTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
+                        .map_err(invalid)?;
+                Ok((Arc::new(dashscope), true, format!("TTS:{}", cloud.model)))
+            }
+            ProviderKind::Edge => {
+                let edge = EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed).map_err(invalid)?;
+                Ok((Arc::new(edge), false, format!("TTS:edge/{}", cloud.voice)))
+            }
+            ProviderKind::GptSovits => {
+                let secret = key()?;
+                let gpt_sovits = GptSovitsTts::new(
+                    &cloud.url,
+                    &secret,
+                    &cloud.model,
+                    &cloud.voice,
+                    &cloud.prompt_text,
+                    cloud.speed,
+                )
+                .map_err(invalid)?;
+                Ok((Arc::new(gpt_sovits), true, format!("TTS:{}", cloud.model)))
+            }
+            ProviderKind::Openai => {
+                let secret = key()?;
+                let openai =
+                    OpenAiTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
+                        .map_err(invalid)?;
+                Ok((Arc::new(openai), false, format!("TTS:{}", cloud.model)))
+            }
+        }
+    }
+
+    /// 构造主大模型与后台无联网总结大模型（`conversation()` 与 n229 P1 热替换共用）。
+    pub(super) fn build_llm_providers(
+        &self,
+        llm_url: &str,
+        llm_key: &str,
+        llm_model: &str,
+        fast_reply: bool,
+    ) -> Result<
+        (
+            Arc<dyn moss_voice_providers::Llm>,
+            Arc<dyn moss_voice_providers::Llm>,
+            std::time::Duration,
+        ),
+        CenterError,
+    > {
+        let invalid = |error: moss_voice_providers::ProviderError| {
+            CenterError::new("builtin_models_invalid", 400, error.to_string())
+        };
+        let llm = OpenAiLlm::new(llm_url, llm_key, llm_model)
+            .map_err(invalid)?
+            .with_fast_reply(fast_reply)
+            .with_web_search_gate(self.llm_web_search_enabled.clone());
+        let background_llm = OpenAiLlm::new(llm_url, llm_key, llm_model)
+            .map_err(invalid)?
+            .with_fast_reply(fast_reply);
+        let first_timeout = moss_voice_providers::openai::llm_first_token_timeout_for(llm_url);
+        Ok((Arc::new(llm), Arc::new(background_llm), first_timeout))
+    }
+
+    /// 按当前配置构造 Jev 筛选器与诊断标签（`conversation()` 与 n229 P1 热替换共用）。
+    pub(super) fn build_jev_filter_and_label(
+        &self,
+        experience: &BuiltinLocal,
+    ) -> Result<(Option<Arc<VoiceJevFilter>>, Option<String>), CenterError> {
+        let mut jev_options = JevFilterOptions {
+            enabled: experience.jev_filter_enabled,
+            unfinished_hold: experience.jev_unfinished_hold,
+            fast_route: experience.read_only_shortcuts && experience.jev_fast_route,
+            tool_prune: experience.jev_tool_prune,
+            memory_filter: experience.jev_memory_filter,
+        };
+        let jev_model = moss_voice::settings::validate_jev_model(&experience.jev_model)
+            .unwrap_or_else(|_| moss_voice::settings::default_jev_model());
+        let local_jev_id = moss_voice::settings::canonical_local_jev_model(&jev_model);
+        // 2026-11-07：本地 OneJev 按档位与是否有显卡加速决定等待预算；来不及时关闭“没说完”判断（界面另有说明）
+        let local_budget = local_jev_id
+            .and_then(|id| moss_voice::onejev::local_jev_budget(id, self.onejev_uses_gpu(id)));
+        if local_budget.is_some_and(|budget| budget.hold_ms.is_none()) {
+            jev_options.unfinished_hold = false;
+        }
+        let jev_ready = match local_jev_id {
+            Some(id) => self.models.path_if_installed(id).is_some(),
+            None => self.jev_effective_secret()?.is_some(),
+        };
+        let label = (jev_options.active() && jev_ready).then(|| format!("Jev:{jev_model}"));
+        if !jev_options.active() {
+            return Ok((None, None));
+        }
+        let filter = if let Some(local_id) = local_jev_id {
+            let reader: moss_voice_server::jev::SecretReader =
+                Arc::new(|| Some("moss-local-jev".to_owned()));
+            let upstream_model = moss_voice::settings::local_jev_upstream_model_name(local_id);
+            let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
+                moss_voice::models::DEFAULT_LOCAL_LAYA_DECISIONS_URL,
+                reader,
+                upstream_model,
+            ));
+            match local_budget {
+                Some(budget) => VoiceJevFilter::new(client, jev_options).with_timeouts(
+                    std::time::Duration::from_millis(budget.turn_ms),
+                    std::time::Duration::from_millis(budget.hold_ms.unwrap_or(0)),
+                ),
+                None => VoiceJevFilter::new(client, jev_options),
+            }
+        } else {
+            let db = self.host.db.clone();
+            let settings_file = self.settings_file();
+            let raw_jev_url = self
+                .settings()
+                .builtin_jev
+                .active()
+                .map(|p| p.url.clone())
+                .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
+            let active_jev_url = moss_voice::models::normalize_jev_decisions_url(&raw_jev_url)
+                .unwrap_or_else(|_| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
+            let expected_jev_url = active_jev_url.clone();
+            let reader = Arc::new(move || {
+                let guard = db.lock().ok()?;
+                let (current_url, secret, _) =
+                    super::settings::resolve_jev_endpoint_and_secret_locked(&guard, &settings_file)
+                        .ok()?;
+                if !moss_voice::models::same_cloud_origin_key(&current_url, &expected_jev_url) {
+                    return None;
+                }
+                secret
+            });
+            let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
+                active_jev_url,
+                reader,
+                jev_model,
+            ));
+            VoiceJevFilter::new(client, jev_options)
+        };
+        Ok((Some(Arc::new(filter)), label))
+    }
+
+    /// n229 P1 热替换期间构造新的 `TtsBundle`（调用方已持有 `lifecycle` 锁，且已完成重型 GPU / Colab / ManagedClone 前置分流）。
+    /// 若发现当前必须走完整重启（例如需要 `helper` 但无运行中 `helper`，或热换不同 `helper` TTS 时有在途轮次），返回 `FallbackToRestart`。
+    pub(super) fn build_hot_swap_tts_bundle(
+        &self,
+        settings: &moss_voice::settings::VoiceSettings,
+        has_active_turn: bool,
+    ) -> Result<HotSwapTtsBuild, CenterError> {
+        let local = &settings.builtin_local;
+        let models = &settings.builtin_models;
+        let fallback_speed = effective_fallback_tts_speed(models, local, None);
+        let selected_local_tts = local.selected(ModelKind::Tts).and_then(|spec| {
+            self.models
+                .path_if_installed(spec.id)
+                .map(|dir| (spec, dir))
+        });
+
+        let mut next_speech_worker: Option<SpeechCppWorker> = None;
+        let mut reused_speech_worker = false;
+        let mut next_audiocpp_worker: Option<AudioCppWorker> = None;
+        let mut reused_audiocpp_worker = false;
+
+        let (tts, streaming_tts, tts_label): (Arc<dyn Tts>, bool, String) = if let Some((
+            spec,
+            dir,
+        )) =
+            selected_local_tts
+        {
+            if spec.engine.uses_speech_runtime() {
+                if let Some(voices) = spec.voices
+                    && (local.tts_speaker < 0 || local.tts_speaker > voices.max)
+                {
+                    return Err(start_error(format!(
+                        "{} 的音色编号须在 0 ~ {} 之间",
+                        spec.label, voices.max
+                    )));
+                }
+                let model_file = resolve_model_entry_file(&dir, spec);
+                let existing = self.speech_worker.lock().ok().and_then(|g| {
+                    g.as_ref()
+                        .filter(|w| w.is_alive() && w.model_path() == model_file)
+                        .cloned()
+                });
+                let worker = match existing {
+                    Some(w) => {
+                        reused_speech_worker = true;
+                        w
+                    }
+                    None => {
+                        if self.has_conflicting_heavy_gpu_tts() {
+                            return Ok(HotSwapTtsBuild::FallbackToRestart);
+                        }
+                        let speech_exe = moss_voice::speech_cpp::resolve_speech_binary(
+                                self.models.root_for(spec.id),
+                            )
+                            .ok_or_else(|| {
+                                start_error(
+                                    "未找到 Qwen3-TTS 推理引擎 speech，请删除并重新下载 Qwen3-TTS 模型包",
+                                )
+                            })?;
+                        let spawned = SpeechCppWorker::spawn(&speech_exe, &model_file)
+                            .map_err(|e| start_error(format!("本地合成（{}）：{e}", spec.label)))?;
+                        next_speech_worker = Some(spawned.clone());
+                        spawned
+                    }
+                };
+                let voice =
+                    moss_voice::tts_voices::qwen3_tts_voice_slug(local.tts_speaker).to_owned();
+                let instructions =
+                    moss_voice::tts_voices::speech_tts_instructions(spec, local.tts_speed)
+                        .to_owned();
+                (
+                    Arc::new(SpeechCppTts {
+                        worker,
+                        voice,
+                        instructions,
+                    }),
+                    true,
+                    format!("TTS:{}", spec.id),
+                )
+            } else if spec.engine.uses_audiocpp_runtime() {
+                let model_file = resolve_model_entry_file(&dir, spec);
+                let voice_dir = moss_voice::audio_cpp::clone_voices_dir(&self.local_clone_root());
+                let existing = self.audiocpp_worker.lock().ok().and_then(|g| {
+                    g.as_ref()
+                        .filter(|w| {
+                            w.is_alive()
+                                && w.model_path() == model_file
+                                && w.voice_dir() == voice_dir
+                        })
+                        .cloned()
+                });
+                let worker = match existing {
+                    Some(w) => {
+                        reused_audiocpp_worker = true;
+                        w
+                    }
+                    None => {
+                        if self.has_conflicting_heavy_gpu_tts() {
+                            return Ok(HotSwapTtsBuild::FallbackToRestart);
+                        }
+                        let audiocpp_exe = moss_voice::audio_cpp::resolve_audiocpp_binary(
+                                self.models.root_for(spec.id),
+                            )
+                            .ok_or_else(|| {
+                                start_error(
+                                    "未找到声音克隆推理引擎 audiocpp_server，请删除并重新下载 Qwen3-TTS 声音克隆模型",
+                                )
+                            })?;
+                        let backend =
+                            moss_voice::audio_cpp::recommended_audiocpp_backend(&audiocpp_exe);
+                        let spawned =
+                            AudioCppWorker::spawn(&audiocpp_exe, &model_file, &voice_dir, backend)
+                                .map_err(|e| {
+                                    start_error(format!("本地合成（{}）：{e}", spec.label))
+                                })?;
+                        next_audiocpp_worker = Some(spawned.clone());
+                        spawned
+                    }
+                };
+                (
+                    Arc::new(AudioCppTts {
+                        worker,
+                        resolve_ref: self.clone_voice_ref_resolver(),
+                    }),
+                    true,
+                    format!("TTS:{}", spec.id),
+                )
+            } else {
+                if let Some(voices) = spec.voices
+                    && (local.tts_speaker < 0 || local.tts_speaker > voices.max)
+                {
+                    return Err(start_error(format!(
+                        "{} 的音色编号须在 0 ~ {} 之间",
+                        spec.label, voices.max
+                    )));
+                }
+                let engine = helper_tts_engine(spec.engine)
+                    .ok_or_else(|| start_error(format!("不支持的本地合成引擎：{}", spec.label)))?;
+                let helper = self
+                    .helper
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().filter(|h| h.is_alive()).cloned());
+                let Some(helper) = helper else {
+                    return Ok(HotSwapTtsBuild::FallbackToRestart);
+                };
+                let loaded_tts = self
+                    .running_local
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|s| s.tts.clone()));
+                let info = match loaded_tts {
+                    Some((loaded_id, loaded_dir, info))
+                        if loaded_id == spec.id && loaded_dir == dir =>
+                    {
+                        info
+                    }
+                    Some(_) if has_active_turn => {
+                        // helper 单 TTS 槽位在有在途对话时切换不同模型会改坏正在播的音色，退回 P0 护栏重启
+                        return Ok(HotSwapTtsBuild::FallbackToRestart);
+                    }
+                    _ => match helper.load_tts(&dir, engine) {
+                        Ok(info) => {
+                            // helper 进程内 TTS 槽位已实际切换，立即同步 running_local 避免后续校验失败时元数据失真
+                            if let Ok(mut slot) = self.running_local.lock()
+                                && let Some(running) = slot.as_mut()
+                            {
+                                running.tts = Some((spec.id, dir.clone(), info));
+                            }
+                            info
+                        }
+                        Err(error) => {
+                            if !helper.is_alive()
+                                && let Ok(mut slot) = self.running_local.lock()
+                                && let Some(running) = slot.as_mut()
+                            {
+                                running.tts = None;
+                            }
+                            return Err(start_error(format!(
+                                "本地合成（{}）：{error}",
+                                spec.label
+                            )));
+                        }
+                    },
+                };
+                let speaker = if info.speakers > 1 {
+                    if local.tts_speaker < 0 || local.tts_speaker as u32 >= info.speakers {
+                        return Err(start_error(format!(
+                            "{} 的音色编号须在 0 ~ {} 之间",
+                            spec.label,
+                            info.speakers - 1
+                        )));
+                    }
+                    local.tts_speaker
+                } else {
+                    0
+                };
+                (
+                    Arc::new(LocalTts {
+                        helper,
+                        speaker,
+                        speed: local.tts_speed,
+                    }),
+                    true,
+                    format!("TTS:{}", spec.id),
+                )
+            }
+        } else if let Some(cloud) = &models.tts {
+            self.build_cloud_tts_provider(cloud)?
+        } else {
+            return Ok(HotSwapTtsBuild::FallbackToRestart);
+        };
+
+        // 热替换后的兜底合成保持完全惰性、不复用运行中 helper 的主 TTS 槽位，避免在途轮次或下次热换相互覆盖
+        let next_fallback_tts = self.local_fallback_tts(local, None, false, fallback_speed);
+        let playback_start_ms = if streaming_tts {
+            STREAMING_PLAYBACK_START_MS
+        } else {
+            ServerConfig::default().playback_start_ms
+        };
+        let mut bundle = moss_voice_server::TtsBundle::new(tts);
+        bundle.fallback_tts = next_fallback_tts
+            .as_ref()
+            .map(|fb| fb.clone() as Arc<dyn Tts>);
+        bundle.playback_start_ms = Some(playback_start_ms);
+        bundle.label = Some(tts_label);
+        Ok(HotSwapTtsBuild::Ready {
+            bundle,
+            next_speech_worker,
+            reused_speech_worker,
+            next_audiocpp_worker,
+            reused_audiocpp_worker,
+            next_fallback_tts,
+        })
+    }
+
     /// 三个分区都可用时构造对话（本地识别 / 合成优先于云端；开启 Colab T4 联动时临时接管大模型与合成）；否则返回 `None`（回声模式）。
     /// 第二项为合成是否流式（豆包），用于缩短播放启动缓冲。
     pub(super) fn conversation(
@@ -1799,7 +2257,7 @@ impl BuiltinVoice {
             }
         };
         let hotwords = self.hotwords(experience);
-        let mut streaming_asr: Option<Arc<dyn StreamingAsr>> = None;
+        let streaming_asr: Option<Arc<dyn StreamingAsr>>;
         let mut local_asr_active = false;
         let asr: Arc<dyn Asr> = match (local.asr.take(), &models.asr) {
             (Some(local_asr), _) => {
@@ -1807,20 +2265,12 @@ impl BuiltinVoice {
                 streaming_asr = local.streaming_asr.take();
                 Arc::new(local_asr)
             }
-            (None, Some(cloud)) if cloud.kind == ProviderKind::Doubao => {
-                let doubao = Arc::new(
-                    DoubaoAsr::new(&cloud.url, &key(Section::Asr)?, &cloud.model)
-                        .map_err(invalid)?
-                        .with_hotwords(&hotwords),
-                );
-                streaming_asr = Some(doubao.clone());
-                doubao
+            (None, Some(cloud)) => {
+                let (cloud_asr, cloud_streaming, _) =
+                    self.build_cloud_asr_provider(cloud, &hotwords)?;
+                streaming_asr = cloud_streaming;
+                cloud_asr
             }
-            (None, Some(cloud)) => Arc::new(
-                OpenAiAsr::new(&cloud.url, &key(Section::Asr)?, &cloud.model, Some("zh"))
-                    .map_err(invalid)?
-                    .with_hotwords(&hotwords),
-            ),
             (None, None) => return Ok(None),
         };
         let primary_tts: Result<Option<(Arc<dyn Tts>, bool, String)>, CenterError> =
@@ -1854,80 +2304,7 @@ impl BuiltinVoice {
                         format!("TTS:{}", experience.tts_model.as_str())
                     },
                 ))),
-                (None, None, Some(cloud)) if cloud.kind == ProviderKind::Doubao => {
-                    key(Section::Tts).and_then(|secret| {
-                        DoubaoTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
-                            .map(|doubao| {
-                                Some((
-                                    Arc::new(doubao) as Arc<dyn Tts>,
-                                    true,
-                                    format!("TTS:{}", cloud.model),
-                                ))
-                            })
-                            .map_err(invalid)
-                    })
-                }
-                (None, None, Some(cloud)) if cloud.kind == ProviderKind::Dashscope => {
-                    key(Section::Tts).and_then(|secret| {
-                        DashscopeTts::new(
-                            &cloud.url,
-                            &secret,
-                            &cloud.model,
-                            &cloud.voice,
-                            cloud.speed,
-                        )
-                        .map(|dashscope| {
-                            Some((
-                                Arc::new(dashscope) as Arc<dyn Tts>,
-                                true,
-                                format!("TTS:{}", cloud.model),
-                            ))
-                        })
-                        .map_err(invalid)
-                    })
-                }
-                (None, None, Some(cloud)) if cloud.kind == ProviderKind::Edge => {
-                    EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed)
-                        .map(|edge| {
-                            Some((
-                                Arc::new(edge) as Arc<dyn Tts>,
-                                false,
-                                format!("TTS:edge/{}", cloud.voice),
-                            ))
-                        })
-                        .map_err(invalid)
-                }
-                (None, None, Some(cloud)) if cloud.kind == ProviderKind::GptSovits => {
-                    key(Section::Tts).and_then(|secret| {
-                        GptSovitsTts::new(
-                            &cloud.url,
-                            &secret,
-                            &cloud.model,
-                            &cloud.voice,
-                            &cloud.prompt_text,
-                            cloud.speed,
-                        )
-                        .map(|gpt_sovits| {
-                            Some((
-                                Arc::new(gpt_sovits) as Arc<dyn Tts>,
-                                true,
-                                format!("TTS:{}", cloud.model),
-                            ))
-                        })
-                        .map_err(invalid)
-                    })
-                }
-                (None, None, Some(cloud)) => key(Section::Tts).and_then(|secret| {
-                    OpenAiTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
-                        .map(|openai| {
-                            Some((
-                                Arc::new(openai) as Arc<dyn Tts>,
-                                false,
-                                format!("TTS:{}", cloud.model),
-                            ))
-                        })
-                        .map_err(invalid)
-                }),
+                (None, None, Some(cloud)) => self.build_cloud_tts_provider(cloud).map(Some),
                 (None, None, None) => Ok(None),
             };
         let (tts, streaming_tts, tts_label): (Arc<dyn Tts>, bool, String) = match primary_tts {
@@ -1955,26 +2332,7 @@ impl BuiltinVoice {
                 (fallback, true, "TTS:fallback".to_owned())
             }
         };
-        let mut jev_options = JevFilterOptions {
-            enabled: experience.jev_filter_enabled,
-            unfinished_hold: experience.jev_unfinished_hold,
-            fast_route: experience.read_only_shortcuts && experience.jev_fast_route,
-            tool_prune: experience.jev_tool_prune,
-            memory_filter: experience.jev_memory_filter,
-        };
-        let jev_model = moss_voice::settings::validate_jev_model(&experience.jev_model)
-            .unwrap_or_else(|_| moss_voice::settings::default_jev_model());
-        let local_jev_id = moss_voice::settings::canonical_local_jev_model(&jev_model);
-        // 2026-11-07：本地 OneJev 按档位与是否有显卡加速决定等待预算；来不及时关闭“没说完”判断（界面另有说明）
-        let local_budget = local_jev_id
-            .and_then(|id| moss_voice::onejev::local_jev_budget(id, self.onejev_uses_gpu(id)));
-        if local_budget.is_some_and(|budget| budget.hold_ms.is_none()) {
-            jev_options.unfinished_hold = false;
-        }
-        let jev_ready = match local_jev_id {
-            Some(id) => self.models.path_if_installed(id).is_some(),
-            None => self.jev_effective_secret()?.is_some(),
-        };
+        let (jev_filter, jev_label) = self.build_jev_filter_and_label(experience)?;
         let mut labels = vec![
             format!("VAD:{}", local.vad_active.unwrap_or("energy")),
             llm_label,
@@ -1992,19 +2350,14 @@ impl BuiltinVoice {
             ),
             tts_label,
         ];
-        if jev_options.active() && jev_ready {
-            labels.push(format!("Jev:{jev_model}"));
+        if let Some(jev_lbl) = jev_label {
+            labels.push(jev_lbl);
         }
         if let Some(kws_id) = local.kws_active {
             labels.push(format!("Kws:{kws_id}"));
         }
-        let llm = OpenAiLlm::new(llm_url, &llm_key, llm_model)
-            .map_err(invalid)?
-            .with_fast_reply(experience.llm_fast_reply)
-            .with_web_search_gate(self.llm_web_search_enabled.clone());
-        let background_llm = OpenAiLlm::new(llm_url, &llm_key, llm_model)
-            .map_err(invalid)?
-            .with_fast_reply(experience.llm_fast_reply);
+        let (llm, background_llm, llm_first_token_timeout) =
+            self.build_llm_providers(llm_url, &llm_key, llm_model, experience.llm_fast_reply)?;
         // n162：开启 Colab T4 接管且本机同时保存了有效云端大模型时，复用该云端大模型作为 8 秒无输出的备用大模型（不新造额外配置项）
         let fallback_llm: Option<Arc<dyn moss_voice_providers::Llm>> = if colab.is_some()
             && let Some(cloud_llm) = &models.llm
@@ -2038,7 +2391,7 @@ impl BuiltinVoice {
         );
         let mut conversation = Conversation::new(
             asr,
-            Arc::new(llm),
+            llm,
             tts,
             tools,
             ConversationSettings {
@@ -2057,13 +2410,11 @@ impl BuiltinVoice {
                     moss_voice::settings::effective_wait_cue_style(experience),
                 ),
                 model_labels: labels,
-                llm_first_token_timeout: moss_voice_providers::openai::llm_first_token_timeout_for(
-                    llm_url,
-                ),
+                llm_first_token_timeout,
                 ..Default::default()
             },
         )
-        .with_background_llm(Arc::new(background_llm))
+        .with_background_llm(background_llm)
         .with_memory(self.memory.clone())
         .with_speaker_enrollment(self.speaker.clone())
         .with_persona(self.persona.clone());
@@ -2075,56 +2426,8 @@ impl BuiltinVoice {
         if let Some(fallback_tts) = local.fallback_tts.take() {
             conversation = conversation.with_fallback_tts(fallback_tts);
         }
-        if jev_options.active() {
-            let filter = if let Some(local_id) = local_jev_id {
-                let reader: moss_voice_server::jev::SecretReader =
-                    Arc::new(|| Some("moss-local-jev".to_owned()));
-                let upstream_model = moss_voice::settings::local_jev_upstream_model_name(local_id);
-                let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
-                    moss_voice::models::DEFAULT_LOCAL_LAYA_DECISIONS_URL,
-                    reader,
-                    upstream_model,
-                ));
-                match local_budget {
-                    Some(budget) => VoiceJevFilter::new(client, jev_options).with_timeouts(
-                        std::time::Duration::from_millis(budget.turn_ms),
-                        std::time::Duration::from_millis(budget.hold_ms.unwrap_or(0)),
-                    ),
-                    None => VoiceJevFilter::new(client, jev_options),
-                }
-            } else {
-                let db = self.host.db.clone();
-                let settings_file = self.settings_file();
-                let raw_jev_url = self
-                    .settings()
-                    .builtin_jev
-                    .active()
-                    .map(|p| p.url.clone())
-                    .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
-                let active_jev_url = moss_voice::models::normalize_jev_decisions_url(&raw_jev_url)
-                    .unwrap_or_else(|_| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
-                let expected_jev_url = active_jev_url.clone();
-                let reader = Arc::new(move || {
-                    let guard = db.lock().ok()?;
-                    let (current_url, secret, _) =
-                        super::settings::resolve_jev_endpoint_and_secret_locked(
-                            &guard,
-                            &settings_file,
-                        )
-                        .ok()?;
-                    if !moss_voice::models::same_cloud_origin_key(&current_url, &expected_jev_url) {
-                        return None;
-                    }
-                    secret
-                });
-                let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
-                    active_jev_url,
-                    reader,
-                    jev_model,
-                ));
-                VoiceJevFilter::new(client, jev_options)
-            };
-            conversation = conversation.with_jev_filter(Arc::new(filter));
+        if let Some(filter) = jev_filter {
+            conversation = conversation.with_jev_filter(filter);
         }
         // NV19: both hooks stay inert until the user switches them on in the private window.
         let (retrieval, extraction) = self.context.hooks();

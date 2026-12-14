@@ -9,7 +9,8 @@ impl<'a> Session<'a> {
 
     /// 开始一段流式识别（没有配置流式识别时为空）。
     pub(super) fn open_stream(&self) -> Option<(AsrStream, Option<Resampler>)> {
-        let streaming = self.conversation.as_ref()?.streaming_asr.as_ref()?;
+        let pipeline = self.conversation.as_ref()?.snapshot_pipeline();
+        let streaming = pipeline.streaming_asr.as_ref()?;
         let resampler = (self.uplink_rate != STREAM_ASR_RATE)
             .then(|| Resampler::new(self.uplink_rate, STREAM_ASR_RATE));
         Some((streaming.start(), resampler))
@@ -369,6 +370,7 @@ impl<'a> Session<'a> {
                     prev.abort();
                 }
                 if let Some(jev) = conversation
+                    .snapshot_pipeline()
                     .jev_filter
                     .clone()
                     .filter(|f| f.options().enabled && f.options().unfinished_hold)
@@ -467,6 +469,7 @@ impl<'a> Session<'a> {
             && self.listen.hold_check.is_none()
             && let Some(conversation) = self.conversation.clone()
             && let Some(jev) = conversation
+                .snapshot_pipeline()
                 .jev_filter
                 .clone()
                 .filter(|f| f.options().enabled && f.options().unfinished_hold)
