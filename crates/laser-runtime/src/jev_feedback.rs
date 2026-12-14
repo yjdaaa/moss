@@ -9,6 +9,7 @@
 //!    再回退 LLM 供应商列表（含非激活条目）中同为官方 OpenRouter 的可用密钥。
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
@@ -62,9 +63,38 @@ impl JevFeedbackSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JevKeyOwner {
+    /// 来自 `jev_api_key`
+    Jev,
+    /// 来自语音中心 OpenRouter Jev 条目（`voice.jev.profile.<id>`）
+    VoiceProfile,
+    /// 复用对话大模型配置中的官方 OpenRouter 密钥（`voice.llm.*`）
+    LlmReuse,
+    /// 无密钥（本地 Jev 或未配置）
+    None,
+}
+
+impl JevKeyOwner {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Jev => "jev",
+            Self::VoiceProfile => "voice_profile",
+            Self::LlmReuse => "llm_reuse",
+            Self::None => "none",
+        }
+    }
+
+    /// 是否属于 Jev 自身管理的密钥（区别于复用对话大模型的 `LlmReuse`）。
+    pub const fn is_jev_owned(self) -> bool {
+        matches!(self, Self::Jev | Self::VoiceProfile)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JevFeedbackUnavailableReason {
     CustomRelayUnsupported,
     MissingOpenRouterKey,
+    LocalModelNotInstalled,
 }
 
 impl JevFeedbackUnavailableReason {
@@ -74,6 +104,7 @@ impl JevFeedbackUnavailableReason {
                 "加工反馈只支持官方 OpenRouter / 本地 Jev，当前自定义中转不用于加工反馈"
             }
             Self::MissingOpenRouterKey => "未配置官方 OpenRouter API Key",
+            Self::LocalModelNotInstalled => "本地 Jev 模型尚未下载",
         }
     }
 }
@@ -89,6 +120,8 @@ pub struct JevFeedbackConfig {
     pub model: String,
     pub upstream_model: String,
     api_key: Option<String>,
+    pub key_owner: JevKeyOwner,
+    key_secret_name: Option<String>,
     pub configured: bool,
     pub unavailable_reason: Option<JevFeedbackUnavailableReason>,
     pub active_cloud_is_custom_relay: bool,
@@ -105,6 +138,7 @@ impl fmt::Debug for JevFeedbackConfig {
             .field("model", &self.model)
             .field("upstream_model", &self.upstream_model)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("key_owner", &self.key_owner)
             .field("configured", &self.configured)
             .field("unavailable_reason", &self.unavailable_reason)
             .field(
@@ -122,6 +156,11 @@ impl fmt::Debug for JevFeedbackConfig {
 impl JevFeedbackConfig {
     pub fn api_key(&self) -> Option<&str> {
         self.api_key.as_deref()
+    }
+
+    /// 返回 Jev 自有密钥对应的 `app_secrets` 键名（仅当 `key_owner.is_jev_owned()` 时有值）。
+    pub fn key_secret_name(&self) -> Option<&str> {
+        self.key_secret_name.as_deref()
     }
 
     pub const fn is_local(&self) -> bool {
@@ -445,11 +484,181 @@ fn find_reusable_openrouter_llm_key(
     Ok(None)
 }
 
+struct LocalJevFileSpec {
+    rel_path: &'static str,
+    size: u64,
+    allow_json_config: bool,
+}
+
+fn local_jev_required_files(model_id: &str) -> Option<&'static [LocalJevFileSpec]> {
+    const ONEJEV_0_8B: [LocalJevFileSpec; 2] = [
+        LocalJevFileSpec {
+            rel_path: "OneJev1.6-0.8B.Q8_0.gguf",
+            size: 811_844_096,
+            allow_json_config: false,
+        },
+        LocalJevFileSpec {
+            rel_path: "OneJev1.6-0.8B.mmproj-Q8_0.gguf",
+            size: 115_923_712,
+            allow_json_config: false,
+        },
+    ];
+    const ONEJEV_4B: [LocalJevFileSpec; 2] = [
+        LocalJevFileSpec {
+            rel_path: "OneJev1.6-4B.Q4_K_M.gguf",
+            size: 2_708_805_024,
+            allow_json_config: false,
+        },
+        LocalJevFileSpec {
+            rel_path: "OneJev1.6-4B.mmproj-Q8_0.gguf",
+            size: 366_894_656,
+            allow_json_config: false,
+        },
+    ];
+    const ONEJEV_9B: [LocalJevFileSpec; 2] = [
+        LocalJevFileSpec {
+            rel_path: "OneJev1.6-9B.Q4_K_M.gguf",
+            size: 5_629_109_696,
+            allow_json_config: false,
+        },
+        LocalJevFileSpec {
+            rel_path: "OneJev1.6-9B.mmproj-Q8_0.gguf",
+            size: 624_229_728,
+            allow_json_config: false,
+        },
+    ];
+    const LAYA_MULTILINGUAL: [LocalJevFileSpec; 6] = [
+        LocalJevFileSpec {
+            rel_path: "model.safetensors",
+            size: 643_835_514,
+            allow_json_config: false,
+        },
+        LocalJevFileSpec {
+            rel_path: "config.json",
+            size: 160,
+            allow_json_config: true,
+        },
+        LocalJevFileSpec {
+            rel_path: "rl_agent_config.json",
+            size: 472,
+            allow_json_config: true,
+        },
+        LocalJevFileSpec {
+            rel_path: "encoder/config.json",
+            size: 1_938,
+            allow_json_config: true,
+        },
+        LocalJevFileSpec {
+            rel_path: "tokenizer/tokenizer_config.json",
+            size: 502,
+            allow_json_config: true,
+        },
+        LocalJevFileSpec {
+            rel_path: "tokenizer/tokenizer.json",
+            size: 34_363_188,
+            allow_json_config: false,
+        },
+    ];
+    match canonical_local_jev_model(model_id)? {
+        LOCAL_ONEJEV_0_8B_MODEL => Some(&ONEJEV_0_8B),
+        LOCAL_ONEJEV_4B_MODEL => Some(&ONEJEV_4B),
+        LOCAL_ONEJEV_9B_MODEL => Some(&ONEJEV_9B),
+        LOCAL_LAYA_JEV_MODEL => Some(&LAYA_MULTILINGUAL),
+        _ => None,
+    }
+}
+
+/// 检查指定本地 Jev 模型是否已在某个模型根目录（`models/`）中完整下载。
+/// 校验口径与 `moss_voice::local_models::installed` 保持一致。
+pub fn is_local_jev_model_installed_in_root(models_root: &Path, model_id: &str) -> bool {
+    let Some(canonical) = canonical_local_jev_model(model_id) else {
+        return false;
+    };
+    let Some(files) = local_jev_required_files(canonical) else {
+        return false;
+    };
+    let dir = models_root.join(canonical);
+    if !dir.is_dir() {
+        return false;
+    }
+    files.iter().all(|spec| {
+        let file_path = dir.join(spec.rel_path);
+        let Ok(meta) = file_path.metadata() else {
+            return false;
+        };
+        if !meta.is_file() {
+            return false;
+        }
+        if meta.len() == spec.size {
+            return true;
+        }
+        if spec.allow_json_config && (2..=65_536).contains(&meta.len()) {
+            return std::fs::read(&file_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
+                .is_some_and(|obj| !obj.is_empty());
+        }
+        false
+    })
+}
+
+/// 检查本地 Jev 模型是否在运行目录及标准模型回退目录中完整安装。
+pub fn is_local_jev_model_installed_in_runtime_dir(runtime_dir: &Path, model_id: &str) -> bool {
+    let mut roots: Vec<PathBuf> = vec![runtime_dir.join("models")];
+    if !cfg!(test) {
+        if let Some(env_root) = std::env::var_os("MOSS_LAYA_ROOT")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            roots.push(env_root.join("models"));
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(exe_dir) = exe.parent()
+        {
+            roots.push(exe_dir.join("models"));
+        }
+        if let Some(local_appdata) = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+        {
+            roots.push(local_appdata.join("MOSS").join("models"));
+        }
+    }
+    roots
+        .iter()
+        .any(|root| is_local_jev_model_installed_in_root(root, model_id))
+}
+
 /// 统一解析当前用于加工反馈的 Jev 配置（端点、密钥、实际模型名、来源与不可用原因）。
+/// 未提供本地模型安装状态时默认按未安装处理；调用方应优先使用
+/// [`resolve_jev_feedback_config_with`] 或 [`resolve_jev_feedback_config_in_runtime_dir`]。
 pub fn resolve_jev_feedback_config(
     settings: &Map<String, Value>,
     db: Option<&RuntimeDb>,
 ) -> Result<JevFeedbackConfig, SchemaError> {
+    resolve_jev_feedback_config_with(settings, db, |_| false)
+}
+
+/// 基于运行目录（`<runtime_dir>/models/...`）检查本地 Jev 安装状态并解析加工反馈配置。
+pub fn resolve_jev_feedback_config_in_runtime_dir(
+    settings: &Map<String, Value>,
+    db: Option<&RuntimeDb>,
+    runtime_dir: Option<&Path>,
+) -> Result<JevFeedbackConfig, SchemaError> {
+    resolve_jev_feedback_config_with(settings, db, |model_id| {
+        runtime_dir.is_some_and(|dir| is_local_jev_model_installed_in_runtime_dir(dir, model_id))
+    })
+}
+
+/// 统一解析当前用于加工反馈的 Jev 配置，并通过 `is_local_model_installed` 检查本地模型是否已下载。
+pub fn resolve_jev_feedback_config_with<F>(
+    settings: &Map<String, Value>,
+    db: Option<&RuntimeDb>,
+    is_local_model_installed: F,
+) -> Result<JevFeedbackConfig, SchemaError>
+where
+    F: FnOnce(&str) -> bool,
+{
     let enabled = settings
         .get("jev_enabled")
         .and_then(Value::as_bool)
@@ -469,6 +678,7 @@ pub fn resolve_jev_feedback_config(
         && let Some(local_id) = canonical_local_jev_model(raw)
         && let Some(upstream) = local_jev_upstream_model(local_id)
     {
+        let installed = is_local_model_installed(local_id);
         return Ok(JevFeedbackConfig {
             enabled,
             source: JevFeedbackSource::LocalJev,
@@ -477,8 +687,11 @@ pub fn resolve_jev_feedback_config(
             model: local_id.to_owned(),
             upstream_model: upstream.to_owned(),
             api_key: None,
-            configured: true,
-            unavailable_reason: None,
+            key_owner: JevKeyOwner::None,
+            key_secret_name: None,
+            configured: installed,
+            unavailable_reason: (!installed)
+                .then_some(JevFeedbackUnavailableReason::LocalModelNotInstalled),
             active_cloud_is_custom_relay: false,
             reusable_openrouter_llm_key_available,
         });
@@ -506,25 +719,40 @@ pub fn resolve_jev_feedback_config(
         DEFAULT_JEV_MODEL.to_owned()
     };
 
-    let (source, api_key) = match active_cloud {
+    let (source, api_key, key_owner, key_secret_name) = match active_cloud {
         Some(prof) if !active_cloud_is_custom_relay => {
             // 激活官方 OpenRouter Jev 配置优先：先读独立条目密钥，再回退镜像 jev_api_key
             let direct = if let Some(db) = db {
-                if let Some(val) =
-                    read_nonempty_secret(db, &format!("voice.jev.profile.{}", prof.id))?
-                {
-                    Some(val)
+                let profile_secret = format!("voice.jev.profile.{}", prof.id);
+                if let Some(val) = read_nonempty_secret(db, &profile_secret)? {
+                    Some((val, JevKeyOwner::VoiceProfile, profile_secret))
                 } else {
                     read_nonempty_secret(db, JEV_API_KEY_SECRET)?
+                        .map(|val| (val, JevKeyOwner::Jev, JEV_API_KEY_SECRET.to_owned()))
                 }
             } else {
                 None
             };
             match direct {
-                Some(k) => (JevFeedbackSource::OpenRouterActive, Some(k)),
+                Some((k, owner, secret_name)) => (
+                    JevFeedbackSource::OpenRouterActive,
+                    Some(k),
+                    owner,
+                    Some(secret_name),
+                ),
                 None => match reusable_openrouter_llm_key {
-                    Some(k) => (JevFeedbackSource::OpenRouterLlmReuse, Some(k)),
-                    None => (JevFeedbackSource::Unconfigured, None),
+                    Some(k) => (
+                        JevFeedbackSource::OpenRouterLlmReuse,
+                        Some(k),
+                        JevKeyOwner::LlmReuse,
+                        None,
+                    ),
+                    None => (
+                        JevFeedbackSource::Unconfigured,
+                        None,
+                        JevKeyOwner::None,
+                        None,
+                    ),
                 },
             }
         }
@@ -535,10 +763,25 @@ pub fn resolve_jev_feedback_config(
                 None => None,
             };
             match direct {
-                Some(k) => (JevFeedbackSource::OpenRouterActive, Some(k)),
+                Some(k) => (
+                    JevFeedbackSource::OpenRouterActive,
+                    Some(k),
+                    JevKeyOwner::Jev,
+                    Some(JEV_API_KEY_SECRET.to_owned()),
+                ),
                 None => match reusable_openrouter_llm_key {
-                    Some(k) => (JevFeedbackSource::OpenRouterLlmReuse, Some(k)),
-                    None => (JevFeedbackSource::Unconfigured, None),
+                    Some(k) => (
+                        JevFeedbackSource::OpenRouterLlmReuse,
+                        Some(k),
+                        JevKeyOwner::LlmReuse,
+                        None,
+                    ),
+                    None => (
+                        JevFeedbackSource::Unconfigured,
+                        None,
+                        JevKeyOwner::None,
+                        None,
+                    ),
                 },
             }
         }
@@ -547,15 +790,15 @@ pub fn resolve_jev_feedback_config(
             // 其他官方 OpenRouter Jev 条目或 OpenRouter LLM 条目）时回退走官方 OpenRouter
             let fallback_openrouter = if let Some(db) = db {
                 if let Some(val) = read_nonempty_secret(db, JEV_API_KEY_SECRET)? {
-                    Some(val)
+                    Some((val, JevKeyOwner::Jev, JEV_API_KEY_SECRET.to_owned()))
                 } else {
                     let mut found = None;
                     for prof in &jev_profiles {
+                        let profile_secret = format!("voice.jev.profile.{}", prof.id);
                         if is_openrouter_https_url(&prof.url)
-                            && let Some(val) =
-                                read_nonempty_secret(db, &format!("voice.jev.profile.{}", prof.id))?
+                            && let Some(val) = read_nonempty_secret(db, &profile_secret)?
                         {
-                            found = Some(val);
+                            found = Some((val, JevKeyOwner::VoiceProfile, profile_secret));
                             break;
                         }
                     }
@@ -565,10 +808,25 @@ pub fn resolve_jev_feedback_config(
                 None
             };
             match fallback_openrouter {
-                Some(k) => (JevFeedbackSource::OpenRouterSavedFallback, Some(k)),
+                Some((k, owner, secret_name)) => (
+                    JevFeedbackSource::OpenRouterSavedFallback,
+                    Some(k),
+                    owner,
+                    Some(secret_name),
+                ),
                 None => match reusable_openrouter_llm_key {
-                    Some(k) => (JevFeedbackSource::OpenRouterLlmReuse, Some(k)),
-                    None => (JevFeedbackSource::Unconfigured, None),
+                    Some(k) => (
+                        JevFeedbackSource::OpenRouterLlmReuse,
+                        Some(k),
+                        JevKeyOwner::LlmReuse,
+                        None,
+                    ),
+                    None => (
+                        JevFeedbackSource::Unconfigured,
+                        None,
+                        JevKeyOwner::None,
+                        None,
+                    ),
                 },
             }
         }
@@ -591,6 +849,8 @@ pub fn resolve_jev_feedback_config(
         model: chosen_model.clone(),
         upstream_model: chosen_model,
         api_key,
+        key_owner,
+        key_secret_name,
         configured,
         unavailable_reason,
         active_cloud_is_custom_relay,
@@ -684,5 +944,36 @@ mod tests {
             cfg.unavailable_reason,
             Some(JevFeedbackUnavailableReason::CustomRelayUnsupported)
         );
+    }
+
+    #[test]
+    fn f9_local_jev_installation_check_and_key_owner_resolution() {
+        let settings_local = json!({
+            "jev_enabled": true,
+            "voice": {
+                "builtin_local": { "jev_model": "onejev_1_6_4b" }
+            }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let uninstalled =
+            resolve_jev_feedback_config_with(&settings_local, None, |_| false).unwrap();
+        assert!(!uninstalled.configured);
+        assert_eq!(uninstalled.key_owner, JevKeyOwner::None);
+        assert_eq!(
+            uninstalled.unavailable_reason,
+            Some(JevFeedbackUnavailableReason::LocalModelNotInstalled)
+        );
+        assert_eq!(
+            uninstalled.unavailable_message(),
+            Some("本地 Jev 模型尚未下载")
+        );
+
+        let installed =
+            resolve_jev_feedback_config_with(&settings_local, None, |id| id == "onejev_1_6_4b")
+                .unwrap();
+        assert!(installed.configured);
+        assert_eq!(installed.unavailable_reason, None);
     }
 }

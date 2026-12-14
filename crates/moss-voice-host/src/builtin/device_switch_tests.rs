@@ -5173,3 +5173,106 @@ fn d3_speaker_manage_sessions_include_device_name() {
     drop(stream);
     builtin.stop();
 }
+
+#[test]
+fn f9_local_jev_uninstalled_status_matches_between_voice_and_api() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(Arc::clone(&host))).0.unwrap();
+
+    // 选择本地 Jev 模型，但磁盘未下载模型文件
+    let mut voice_settings = moss_voice::VoiceSettings::default();
+    voice_settings.builtin_local.jev_model = "onejev_1_6_4b".into();
+    moss_voice::settings::save_with_jev_feedback(
+        &temp.path().join("settings.json"),
+        &voice_settings,
+        Some(true),
+    )
+    .unwrap();
+
+    let voice_status = builtin.status();
+    let raw = host
+        .api_service
+        .handle_http(b"GET /api/jev/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let text = String::from_utf8_lossy(&raw);
+    let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    let api_status = serde_json::from_str::<serde_json::Value>(body).unwrap()["result"].clone();
+
+    assert_eq!(
+        voice_status["jev"]["feedback_ready"], false,
+        "{}",
+        voice_status["jev"]
+    );
+    assert_eq!(api_status["configured"], false, "{api_status}");
+    assert_eq!(
+        voice_status["jev"]["feedback_reason"], api_status["reason"],
+        "语音中心与 /api/jev/status 的未安装原因必须一致：voice={}, api={api_status}",
+        voice_status["jev"]
+    );
+    assert_eq!(
+        api_status["reason"], "本地 Jev 模型尚未下载",
+        "{api_status}"
+    );
+}
+
+/// `laser-runtime` 判断本地 Jev 是否已下载用的是自己抄的一份文件清单（激光域不能依赖语音域）；
+/// 这里按 `moss_voice::local_models` 的真实清单逐个建（稀疏）文件，要求两边对“已装好”和“缺任一文件”判断一致，
+/// 以后语音侧改了模型文件而激光侧没同步时这条测试会失败。
+#[test]
+fn local_jev_install_manifest_matches_moss_voice_model_specs() {
+    use laser_runtime::jev_feedback::{
+        LOCAL_LAYA_JEV_MODEL, LOCAL_ONEJEV_0_8B_MODEL, LOCAL_ONEJEV_4B_MODEL,
+        LOCAL_ONEJEV_9B_MODEL, is_local_jev_model_installed_in_root,
+    };
+    use moss_voice::local_models::{install_path, installed, installed_rel_path, spec};
+
+    for id in [
+        LOCAL_ONEJEV_0_8B_MODEL,
+        LOCAL_ONEJEV_4B_MODEL,
+        LOCAL_ONEJEV_9B_MODEL,
+        LOCAL_LAYA_JEV_MODEL,
+    ] {
+        let model = spec(id).unwrap_or_else(|| panic!("moss-voice 没有模型 {id}"));
+        let root = tempfile::tempdir().unwrap();
+        let dir = install_path(root.path(), model);
+        let mut files = vec![(dir.join(installed_rel_path(model.path)), model.size)];
+        files.extend(
+            model
+                .extras
+                .iter()
+                .map(|extra| (dir.join(installed_rel_path(extra.path)), extra.size)),
+        );
+        for (path, size) in &files {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::File::create(path).unwrap().set_len(*size).unwrap();
+        }
+        for item in model.required {
+            let path = dir.join(item);
+            if !path.exists() {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::File::create(&path).unwrap().set_len(1).unwrap();
+            }
+        }
+        assert!(
+            installed(root.path(), model),
+            "{id}: 按语音侧清单建好的文件应算已安装"
+        );
+        assert!(
+            is_local_jev_model_installed_in_root(root.path(), id),
+            "{id}: 激光侧清单与语音侧不一致（语音侧算已装好，激光侧不认）"
+        );
+        for (path, size) in &files {
+            std::fs::remove_file(path).unwrap();
+            assert!(
+                !installed(root.path(), model),
+                "{id}: 缺 {path:?} 语音侧应判未安装"
+            );
+            assert!(
+                !is_local_jev_model_installed_in_root(root.path(), id),
+                "{id}: 缺 {path:?} 时激光侧仍判已安装，清单漏了这个文件"
+            );
+            std::fs::File::create(path).unwrap().set_len(*size).unwrap();
+        }
+    }
+}

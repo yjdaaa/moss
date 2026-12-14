@@ -37,6 +37,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
   const [savedJevEnabled, setSavedJevEnabled] = useState(false);
   const [jevModel, setJevModel] = useState(DEFAULT_JEV_MODEL);
   const [jevSource, setJevSource] = useState("");
+  const [jevKeyOwner, setJevKeyOwner] = useState("");
   const [jevReason, setJevReason] = useState("");
   const [jevApiKeyInput, setJevApiKeyInput] = useState("");
   const [jevMaskedKey, setJevMaskedKey] = useState("");
@@ -54,6 +55,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
       setJevModel(jev.model.trim());
     }
     setJevSource(typeof jev.source === "string" ? jev.source : "");
+    setJevKeyOwner(typeof jev.key_owner === "string" ? jev.key_owner : "");
     setJevReason(typeof jev.reason === "string" ? jev.reason : "");
   }, []);
 
@@ -303,6 +305,8 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
     return () => observer.disconnect();
   }, [frame]);
 
+  const isLlmReuseKey =
+    jevKeyOwner === "llm_reuse" || (!jevKeyOwner && jevSource === "openrouter_llm_reuse");
   const summary = jevSettingsSummary({
     enabled: jevEnabled,
     maskedKey: jevMaskedKey || (jevSource === "local_jev" ? "本地模型" : ""),
@@ -370,11 +374,16 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
         模型：{jevModel}
         {jevSource === "local_jev"
           ? "（本地 Jev）"
-          : jevSource === "openrouter_llm_reuse"
-            ? "（复用大模型 OpenRouter 密钥）"
+          : isLlmReuseKey
+            ? "（来自对话大模型配置）"
             : ""}
       </div>
       {jevEnabled && jevReason && <div className="voice-hint voice-hint--warn">{jevReason}</div>}
+      {isLlmReuseKey && (
+        <div className="wb-hint" id={`${prefix}-llm-reuse-note`}>
+          当前密钥来自对话大模型配置；如需单独覆盖，可在下方输入独立 OpenRouter API Key。
+        </div>
+      )}
       <div className="settings-row-4">
         <input
           type={jevKeyVisible ? "text" : "password"}
@@ -388,30 +397,38 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
             }
           }}
           className="text-input settings-field-2"
-          placeholder={jevMaskedKey || "输入 OpenRouter API Key"}
+          placeholder={
+            isLlmReuseKey
+              ? "来自对话大模型配置（留空沿用，或输入独立 Key）"
+              : (jevMaskedKey || "输入 OpenRouter API Key")
+          }
           spellCheck="false"
           autoComplete="new-password"
           aria-label="Jev API Key"
         />
-        <button
-          type="button"
-          className="btn btn-ghost settings-btn-3"
-          onClick={handleRevealJevKey}
-          title={jevKeyVisible ? "隐藏 Jev API Key" : "查看 Jev API Key"}
-          aria-label={jevKeyVisible ? "隐藏 Jev API Key" : "查看 Jev API Key"}
-        >
-          {jevKeyVisible ? <EyeOff size={15} /> : <Eye size={15} />}
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost settings-btn-4"
-          onClick={handleDeleteJevKey}
-          disabled={busy}
-          title="删除 Jev API Key"
-          aria-label="删除 Jev API Key"
-        >
-          <Trash2 size={15} />
-        </button>
+        {!isLlmReuseKey && (
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost settings-btn-3"
+              onClick={handleRevealJevKey}
+              title={jevKeyVisible ? "隐藏 Jev API Key" : "查看 Jev API Key"}
+              aria-label={jevKeyVisible ? "隐藏 Jev API Key" : "查看 Jev API Key"}
+            >
+              {jevKeyVisible ? <EyeOff size={15} /> : <Eye size={15} />}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost settings-btn-4"
+              onClick={handleDeleteJevKey}
+              disabled={busy}
+              title="删除 Jev API Key"
+              aria-label="删除 Jev API Key"
+            >
+              <Trash2 size={15} />
+            </button>
+          </>
+        )}
       </div>
       <div className="settings-row-5">
         <button

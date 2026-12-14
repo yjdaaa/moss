@@ -138,6 +138,7 @@ impl ApiService {
             } else {
                 let from_machine = self
                     .machine_target_for_preview(object)
+                    .filter(|target| self.is_target_currently_connected(target))
                     .and_then(|target| self.machine_laser_class_for_target(&target));
                 match from_machine {
                     Some(class) => Some((class, "machine")),
@@ -732,6 +733,26 @@ impl ApiService {
                 map.insert("param_source".into(), param_source.clone());
                 if let Some(art) = map.get_mut("artifacts").and_then(|v| v.as_object_mut()) {
                     art.insert("param_source".into(), param_source);
+                }
+            }
+            if let Some(m) = resolved_library.machine.as_ref() {
+                map.insert("machine_id".into(), serde_json::json!(m.id));
+                map.insert("machine_name".into(), serde_json::json!(m.display_name));
+            }
+            let used_machine_laser_class =
+                laser_class.is_some_and(|(_, source)| source == "machine");
+            let used_machine_params = rec_origin.is_some();
+            if (used_machine_laser_class || used_machine_params)
+                && let Some(binding) = resolved_library.machine_binding()
+            {
+                if let Some(art) = map.get_mut("artifacts").and_then(|v| v.as_object_mut()) {
+                    art.insert("machine_binding".into(), binding.clone());
+                }
+                if let Some(snap) = map
+                    .get_mut("confirmation_snapshot")
+                    .and_then(|v| v.as_object_mut())
+                {
+                    snap.insert("machine_binding".into(), binding);
                 }
             }
             let speed_warning = if laser_mode == "cut" {

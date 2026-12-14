@@ -126,12 +126,14 @@ export function normalizeCalibrationSummaries(rawResult) {
       created_at: createdAt && createdAt > 0 ? Math.round(createdAt) : 0,
       status: String(item.status ?? "").trim() || "prepared",
       has_card_reading: item.has_card_reading === true,
+      machine_id: String(item.machine_id ?? "").trim(),
+      machine_name: String(item.machine_name ?? "").trim(),
     });
   }
   return list;
 }
 
-/** 格式化选卡下拉的显示文案：“材料 · 厚度 · 生成时间”。 */
+/** 格式化选卡下拉的显示文案：“材料 · 厚度 · 生成时间 · 机器名”。 */
 export function formatTestCardOptionLabel(card) {
   if (!card || typeof card !== "object") return "";
   const parts = [];
@@ -141,6 +143,8 @@ export function formatTestCardOptionLabel(card) {
   if (thick) parts.push(thick);
   const timeText = formatLinkHistoryTime(card.created_at);
   if (timeText) parts.push(timeText);
+  const machineName = String(card.machine_name ?? "").trim();
+  if (machineName) parts.push(machineName);
   return parts.join(" · ");
 }
 

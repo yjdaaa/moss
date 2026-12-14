@@ -8,6 +8,7 @@ import {
   previewResourcePath,
   uploadRawFile,
 } from "../../api/client.js";
+import { showConfirm } from "../../appDialog.js";
 import {
   isReadOnlyReferenceClient,
   isRemoteMode,
@@ -797,7 +798,7 @@ export function CardReadCard({
     setSaveFeedback(null);
 
     try {
-      const uploadRes = await uploadRawFile(file, file.name);
+      const uploadRes = await uploadRawFile(file, file.name, { purpose: "card" });
       if (!mountedRef.current || seq !== readSeqRef.current) return;
       if (!uploadRes.ok || !uploadRes.data?.success) {
         const errCode = uploadRes.data?.detail?.error_code || "";
@@ -932,12 +933,57 @@ export function CardReadCard({
     setSaveFeedback(null);
     const results = [];
     let latestMachines = null;
+    let confirmedOtherMachine = false;
+    let abortedByUser = false;
 
     try {
       for (const task of tasks) {
         try {
-          const res = await postJson(task.path, task.payload);
+          if (
+            task.key === "photo"
+            && !confirmedOtherMachine
+            && effectiveCardRecord?.machine_id
+            && registeredMachine?.id
+            && effectiveCardRecord.machine_id !== registeredMachine.id
+          ) {
+            const cardMachineLabel = String(effectiveCardRecord.machine_name || effectiveCardRecord.machine_id).trim();
+            const targetLabel = registeredMachine.display_name || machineLabel || linkTarget;
+            const ok = await showConfirm(
+              `这张卡是在「${cardMachineLabel}」上烧的，确定存到「${targetLabel}」？`,
+              { title: "测试卡机器不一致", tone: "warning", confirmText: "确定保存", cancelText: "取消" },
+            );
+            if (!mountedRef.current) return;
+            if (!ok) {
+              abortedByUser = true;
+              break;
+            }
+            confirmedOtherMachine = true;
+          }
+          let res = await postJson(task.path, task.payload);
           if (!mountedRef.current) return;
+          if (
+            task.key === "raster"
+            && res.status === 409
+            && res.data?.detail?.error_code === "card_machine_mismatch"
+          ) {
+            const promptMsg = typeof res.data?.result === "string" && res.data.result
+              ? res.data.result
+              : `这张卡是在「${res.data?.detail?.card_machine_name || "另一台机器"}」上烧的，确定存到「${res.data?.detail?.target_machine_name || registeredMachine.display_name || linkTarget}」？`;
+            const ok = await showConfirm(promptMsg, {
+              title: "测试卡机器不一致",
+              tone: "warning",
+              confirmText: "确定保存",
+              cancelText: "取消",
+            });
+            if (!mountedRef.current) return;
+            if (!ok) {
+              abortedByUser = true;
+              break;
+            }
+            confirmedOtherMachine = true;
+            res = await postJson(task.path, { ...task.payload, confirm_other_machine: true });
+            if (!mountedRef.current) return;
+          }
           if (res.ok && res.data?.success) {
             results.push({
               key: task.key,
@@ -965,6 +1011,11 @@ export function CardReadCard({
             error: error instanceof Error ? error.message : String(error),
           });
         }
+      }
+
+      if (abortedByUser && results.length === 0) {
+        setSaveFeedback({ tone: "warn", text: "已取消保存：测试卡与当前连接的机器不一致" });
+        return;
       }
 
       const displayName = registeredMachine.display_name || machineLabel || linkTarget;

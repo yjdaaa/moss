@@ -342,6 +342,19 @@ impl ApiService {
                     art.insert("param_source".into(), param_source);
                 }
             }
+            if rec_origin.is_some()
+                && let Some(binding) = resolved_library.machine_binding()
+            {
+                if let Some(art) = map.get_mut("artifacts").and_then(|v| v.as_object_mut()) {
+                    art.insert("machine_binding".into(), binding.clone());
+                }
+                if let Some(snap) = map
+                    .get_mut("confirmation_snapshot")
+                    .and_then(|v| v.as_object_mut())
+                {
+                    snap.insert("machine_binding".into(), binding);
+                }
+            }
         }
         self.apply_time_calibration(record.get_mut("time_estimate"), object);
         self.save_calibration(&record)

@@ -2013,6 +2013,38 @@ impl ApiService {
             &self.target_estop_epochs,
             estop_epoch,
         )?;
+        match self.preflight_query_and_register_identity(
+            &mut device,
+            &plan.spec,
+            &cancel,
+            estop_epoch,
+        ) {
+            crate::machine_registry::PreflightIdentityOutcome::Ok => {
+                // 读完身份后名册已反映这台真实机器（含同址换机），按实际目标再核对一次预览绑定的机器
+                if let Some(binding) = object.get(crate::materials::PREVIEW_MACHINE_BINDING_KEY) {
+                    let bound = serde_json::json!({ "artifacts": { "machine_binding": binding } });
+                    self.verify_preview_machine_binding(&bound, &plan.spec)?;
+                }
+            }
+            crate::machine_registry::PreflightIdentityOutcome::Cancelled => {
+                return Err((
+                    409,
+                    failure(
+                        "预检读取机器身份期间收到急停/取消，未启动发送线程",
+                        Some(serde_json::json!({"error_code": "workflow_cancelled"})),
+                    ),
+                ));
+            }
+            crate::machine_registry::PreflightIdentityOutcome::NotReady(msg) => {
+                return Err((
+                    400,
+                    failure(
+                        msg,
+                        Some(serde_json::json!({"error_code": "device_not_ready"})),
+                    ),
+                ));
+            }
+        }
         if cancel.is_cancelled()
             || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &plan.target)
                 != estop_epoch
@@ -2144,20 +2176,16 @@ impl ApiService {
                     .as_ref()
                     .is_some_and(|cur| cur.target_key != our_key)
         };
-        if mark_connected {
-            if !other_target_connected {
-                // 预检已完整通过，必须在启动后台发送线程前写入连通态与记住的能力：
-                // 防止极快完结的 worker 在 `recycle_clean_raw_transport` 时读到旧的未连通/旧目标而丢弃持久句柄，
-                // 也防止 worker 启动后立即失联却被父线程稍后反向覆写回已连接。
-                self.set_laser_connected_spec(&plan.spec);
-                self.remember_verified_connection_with_capabilities(
-                    &plan.spec,
-                    verified_limits_json.as_ref(),
-                    verified_air_json.as_ref(),
-                );
-            }
-            // 完整握手后补读固件身份并登记机器名册（失败只记日志，不阻断发送）
-            self.query_and_register_machine_on_handshake(&mut device, &plan.spec);
+        if mark_connected && !other_target_connected {
+            // 预检已完整通过，必须在启动后台发送线程前写入连通态与记住的能力：
+            // 防止极快完结的 worker 在 `recycle_clean_raw_transport` 时读到旧的未连通/旧目标而丢弃持久句柄，
+            // 也防止 worker 启动后立即失联却被父线程稍后反向覆写回已连接。
+            self.set_laser_connected_spec(&plan.spec);
+            self.remember_verified_connection_with_capabilities(
+                &plan.spec,
+                verified_limits_json.as_ref(),
+                verified_air_json.as_ref(),
+            );
         }
         std::thread::Builder::new()
             .name(format!("laser-send-{workflow_id}"))

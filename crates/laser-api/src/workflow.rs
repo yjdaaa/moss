@@ -797,12 +797,18 @@ impl Drop for PendingMaterializationCommit<'_> {
     }
 }
 
+pub(crate) type MachineBindingVerifier<'a> = &'a dyn Fn(
+    &serde_json::Value,
+    &laser_device::ConnectionSpec,
+) -> Result<(), (u16, serde_json::Value)>;
+
 pub(crate) struct WorkflowStoreRequestContext<'a> {
     pub(crate) send_roots: &'a [std::path::PathBuf],
     pub(crate) jobs: &'a ActiveJobs,
     pub(crate) reservations: &'a LaunchReservations,
     pub(crate) requested_spec: &'a Result<laser_device::ConnectionSpec, (u16, serde_json::Value)>,
     pub(crate) launch: SendLauncher<'a>,
+    pub(crate) verify_machine_binding: MachineBindingVerifier<'a>,
     pub(crate) pending_commit: Option<PendingMaterializationCommit<'a>>,
     pub(crate) dry_run_active: bool,
 }
@@ -996,6 +1002,12 @@ pub(crate) fn handle_workflow_store_request(
                 (air_notice.as_ref(), confirmation_snapshot.as_object_mut())
             {
                 snap.insert("air_assist_notice".into(), serde_json::json!(notice));
+            }
+            if let (Some(binding), Some(snap)) = (
+                artifacts.get("machine_binding").cloned(),
+                confirmation_snapshot.as_object_mut(),
+            ) {
+                snap.insert("machine_binding".into(), binding);
             }
 
             let explicit_id = requested_id.is_some();
@@ -1599,10 +1611,20 @@ pub(crate) fn handle_workflow_store_request(
                             ),
                         );
                     }
+                    if let Ok(send_spec) = requested_spec
+                        && let Err((status, body)) =
+                            (ctx.verify_machine_binding)(&stored.payload, send_spec)
+                    {
+                        return http_json(status, body);
+                    }
 
                     let gcode_path = preflight.gcode_path.clone().unwrap_or_default();
                     let snapshot_before_launch = stored.payload.clone();
                     let mut send_object = object.clone();
+                    crate::materials::attach_preview_machine_binding(
+                        &mut send_object,
+                        &stored.payload,
+                    );
                     let air_policy = crate::send::workflow_air_gate_policy(Some(&stored.payload));
                     send_object.insert(
                         "_air_gate_policy".into(),

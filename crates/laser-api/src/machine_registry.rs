@@ -27,6 +27,17 @@ pub(crate) struct MachineSwapInfo {
     pub new_label: String,
 }
 
+/// 预检阶段补读 `$I` 固件身份的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PreflightIdentityOutcome {
+    /// 无需读取或读取干净完成（含旧 GRBL 干净返回 `error:3` 且信道干净就绪）
+    Ok,
+    /// 读取期间收到取消或同目标急停纪元变化
+    Cancelled,
+    /// `$I` 无应答超时、返回半截后信道脏或状态非就绪（需在预检阶段干净失败）
+    NotReady(String),
+}
+
 /// 握手后登记机器名册的完整结果（含同地址换机与旧档案清理状态）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MachineHandshakeRegistration {
@@ -937,7 +948,9 @@ pub(crate) fn detect_same_address_machine_swap(
     };
     let prev_fw = non_empty_val("firmware");
     let prev_ver = non_empty_val("version");
-    let prev_valid_name = non_empty_val("machine_name").filter(|n| is_valid_machine_name(Some(n)));
+    let prev_raw_name = non_empty_val("machine_name");
+    let prev_valid_name = prev_raw_name.filter(|n| is_valid_machine_name(Some(n)));
+    let prev_placeholder_name = prev_raw_name.filter(|n| !is_valid_machine_name(Some(n)));
 
     let inc_fw = identity
         .firmware
@@ -949,14 +962,16 @@ pub(crate) fn detect_same_address_machine_swap(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let inc_valid_name = identity
+    let inc_raw_name = identity
         .machine_name
         .as_deref()
         .map(str::trim)
-        .filter(|n| is_valid_machine_name(Some(n)));
+        .filter(|s| !s.is_empty());
+    let inc_valid_name = inc_raw_name.filter(|n| is_valid_machine_name(Some(n)));
+    let inc_placeholder_name = inc_raw_name.filter(|n| !is_valid_machine_name(Some(n)));
 
-    let prev_has_valid = prev_fw.is_some() || prev_ver.is_some() || prev_valid_name.is_some();
-    let inc_has_valid = inc_fw.is_some() || inc_ver.is_some() || inc_valid_name.is_some();
+    let prev_has_valid = prev_fw.is_some() || prev_ver.is_some() || prev_raw_name.is_some();
+    let inc_has_valid = inc_fw.is_some() || inc_ver.is_some() || inc_raw_name.is_some();
     if !prev_has_valid || !inc_has_valid {
         return None;
     }
@@ -965,6 +980,10 @@ pub(crate) fn detect_same_address_machine_swap(
         (Some(prev_n), Some(inc_n)) => {
             normalized_machine_name(prev_n) != normalized_machine_name(inc_n)
         }
+        // 一侧是有效机器名、另一侧明确上报了占位名（非空但无效，如 Default / Test Drive）→ 判定换机；
+        // 只有一侧完全没上报机器名时才退回固件族比较。
+        (Some(_), None) if inc_placeholder_name.is_some() => true,
+        (None, Some(_)) if prev_placeholder_name.is_some() => true,
         _ => match (prev_fw, inc_fw) {
             (Some(pf), Some(inf)) => !pf.eq_ignore_ascii_case(inf),
             _ => false,
@@ -980,12 +999,17 @@ pub(crate) fn detect_same_address_machine_swap(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let previous_label = format_identity_label(
-        prev_valid_name.or(prev_display),
+        prev_valid_name.or(prev_placeholder_name).or(prev_display),
         prev_fw,
         prev_ver,
         &prev_id,
     );
-    let new_label = format_identity_label(inc_valid_name, inc_fw, inc_ver, target);
+    let new_label = format_identity_label(
+        inc_valid_name.or(inc_placeholder_name),
+        inc_fw,
+        inc_ver,
+        target,
+    );
     Some(MachineSwapInfo {
         previous_label,
         new_label,
@@ -1089,8 +1113,13 @@ pub(crate) fn register_machine(
                 .unwrap_or(target)
                 .to_owned();
             let mut next_identity = machine_identity_json(identity);
-            // 原机器已有有效机器名、本次同固件但偶发未报 Machine 行时，保留原机器名避免丢失归并键
-            if identity.machine_name.is_none()
+            // 原机器已有有效机器名、本次同固件但完全未报 Machine 行时，保留原机器名避免丢失归并键
+            let inc_has_machine_name = identity
+                .machine_name
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            if !inc_has_machine_name
                 && let Some(prev_id) = entry.get("identity")
                 && let Some(prev_name) = prev_id.get("machine_name").and_then(|v| v.as_str())
                 && is_valid_machine_name(Some(prev_name))
@@ -1328,31 +1357,69 @@ impl ApiService {
             .map(|reg| reg.machine)
     }
 
-    /// 发送或短作业完整握手成功后查询固件身份（`$I`）并登记进机器名册。
-    /// 无运行目录、固件未返回身份或写盘失败时只记日志，不阻断后续发送或运动。
-    pub(crate) fn query_and_register_machine_on_handshake<T: laser_device::DeviceTransport>(
+    /// 判断预检阶段是否需要补读 `$I` 固件身份：
+    /// - 无运行目录时不读；
+    /// - 该地址尚未在机器名册中登记，**或**本进程当前不是连着这个目标（未连接或已连着别的目标，即本次是新建连），都要读；
+    /// - 已连着同一已登记目标的连续操作不重复读。
+    pub(crate) fn should_query_identity_on_preflight(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+    ) -> bool {
+        if self.runtime_path.is_none() {
+            return false;
+        }
+        if self.machine_for_target(&spec.describe()).is_none() {
+            return true;
+        }
+        if !self.is_laser_connected() {
+            return true;
+        }
+        let our_key = crate::machine_profiles::connection_target_key(spec);
+        self.laser_connected_target_key().as_deref() != Some(our_key.as_str())
+    }
+
+    /// 预检阶段在 `$$`/`$CD` 之后、解除预检守卫与通知“开始”之前补读固件身份（`$I`）并登记进机器名册：
+    /// - 支持取消与急停纪元检测；
+    /// - 读完若顺序信道不干净或设备状态非就绪，返回 `NotReady` 让预检干净失败（不打 `0x18`、不置 failed、不进 uncertain_jobs）；
+    /// - 读到有效身份时走 `register_machine_on_handshake_detailed`（含同址换机检测与清旧档案）。
+    pub(crate) fn preflight_query_and_register_identity<T: laser_device::DeviceTransport>(
         &self,
         device: &mut laser_device::DeviceConnection<T>,
         spec: &laser_device::ConnectionSpec,
-    ) {
-        if self.runtime_path.is_none() {
-            return;
+        cancel: &laser_device::CancellationToken,
+        estop_epoch: u64,
+    ) -> PreflightIdentityOutcome {
+        if !self.should_query_identity_on_preflight(spec) {
+            return PreflightIdentityOutcome::Ok;
         }
-        // 已登记的地址不在每次发送 / 走边框前重复读身份（最多多等 0.5 s）；
-        // 同一地址换了另一台机器由连接检查的握手识别并改登记。
-        if self.machine_for_target(&spec.describe()).is_some() {
-            return;
+        let target = spec.describe();
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
+                != estop_epoch
+        {
+            cancel.cancel();
+            return PreflightIdentityOutcome::Cancelled;
         }
-        let Some(identity) = device.query_identity(std::time::Duration::from_millis(500)) else {
-            if !device.is_channel_clean_for_reuse() {
-                eprintln!(
-                    "[laser-api] 握手后读取固件身份 $I 未收齐应答 ({})，跳过机器名册登记",
-                    spec.describe()
-                );
-            }
-            return;
-        };
-        let _ = self.register_machine_on_handshake(spec, &identity);
+        let identity =
+            device.query_identity_cancellable(std::time::Duration::from_millis(500), Some(cancel));
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
+                != estop_epoch
+        {
+            cancel.cancel();
+            return PreflightIdentityOutcome::Cancelled;
+        }
+        if !device.is_channel_clean_for_reuse()
+            || device.state() != laser_device::DeviceState::Ready
+        {
+            return PreflightIdentityOutcome::NotReady(
+                "读取机器身份没有应答，请重新连接设备后再试".into(),
+            );
+        }
+        if let Some(identity) = identity {
+            let _ = self.register_machine_on_handshake_detailed(spec, &identity);
+        }
+        PreflightIdentityOutcome::Ok
     }
 
     /// 按连接描述查询已登记机器保存的激光器类型（未登记或未设置返回 `None`）。
@@ -1877,5 +1944,75 @@ mod tests {
         let first_machine = &listed["machines"][0];
         assert_eq!(first_machine["id"], m1.id);
         assert_eq!(first_machine["laser_class"], "diode_high");
+    }
+
+    #[test]
+    fn same_address_swap_between_valid_name_and_placeholder_both_directions() {
+        let mut settings = serde_json::Map::new();
+        let named = id_with_name(Some("Bench-Alpha"));
+        let placeholder_default = id_with_name(Some("Default"));
+        let placeholder_test_drive = id_with_name(Some("Test Drive"));
+        let unnamed = id_with_name(None);
+
+        // 方向 1：有效机器名 -> 同固件但明确报出厂占位名（Default / Test Drive）必须判换机，且不得覆写原机器名
+        let m_alpha = register_machine(&mut settings, "10.0.9.10:23", "network", &named, 100, &[]);
+        let swap_to_default =
+            detect_same_address_machine_swap(&settings, "10.0.9.10:23", &placeholder_default);
+        assert!(
+            swap_to_default.is_some(),
+            "有效机器名换成明确上报 Default 的机器必须判换机"
+        );
+        let m_default = register_machine(
+            &mut settings,
+            "10.0.9.10:23",
+            "network",
+            &placeholder_default,
+            200,
+            &[],
+        );
+        assert_ne!(
+            m_default.id, m_alpha.id,
+            "换成占位名机器应建新条目，不得覆盖原机器"
+        );
+        assert_eq!(
+            settings[SETTINGS_KEY]["machines"][&m_alpha.id]["identity"]["machine_name"].as_str(),
+            Some("Bench-Alpha"),
+            "原机器的 identity.machine_name 不得被覆写成 Default"
+        );
+
+        // 方向 2：占位名机器（Test Drive）-> 同固件但明确报有效机器名必须判换机
+        let m_td = register_machine(
+            &mut settings,
+            "10.0.9.20:23",
+            "network",
+            &placeholder_test_drive,
+            300,
+            &[],
+        );
+        let swap_to_named = detect_same_address_machine_swap(&settings, "10.0.9.20:23", &named);
+        assert!(
+            swap_to_named.is_some(),
+            "占位名机器换成有效机器名必须判换机"
+        );
+        let m_named_again =
+            register_machine(&mut settings, "10.0.9.20:23", "network", &named, 400, &[]);
+        assert_eq!(
+            m_named_again.id, m_alpha.id,
+            "有效机器名应归并回原 Bench-Alpha"
+        );
+        assert_ne!(m_named_again.id, m_td.id);
+
+        // 对照：完全没上报 machine_name（None）仍不判换机并保留原有效名
+        assert!(
+            detect_same_address_machine_swap(&settings, "10.0.9.20:23", &unnamed).is_none(),
+            "偶发未报 Machine 行不得误判换机"
+        );
+        let m_kept = register_machine(&mut settings, "10.0.9.20:23", "network", &unnamed, 500, &[]);
+        assert_eq!(m_kept.id, m_alpha.id);
+        assert_eq!(
+            settings[SETTINGS_KEY]["machines"][&m_alpha.id]["identity"]["machine_name"].as_str(),
+            Some("Bench-Alpha"),
+            "未报 Machine 行时应保留原有效名"
+        );
     }
 }

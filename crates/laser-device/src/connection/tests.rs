@@ -1439,6 +1439,31 @@ fn async_alarm_during_identity_cd_hash_and_auto_report_tracks_channel_cleanlines
         "$I 未收齐 ok 时必须标记顺序信道为脏"
     );
 
+    // 2b) 可取消 $I 读身份：超时阻塞期间收到 cancel 应立刻退出并把信道标脏
+    let cancel = CancellationToken::default();
+    let cancel_bg = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(35));
+        cancel_bg.cancel();
+    });
+    let fake_id_cancel = TimeoutAfterQueue(FakeGrbl::new(Vec::<String>::new()));
+    let mut dev_id_cancel = DeviceConnection::new(fake_id_cancel);
+    let started = std::time::Instant::now();
+    assert!(
+        dev_id_cancel
+            .query_identity_cancellable(Duration::from_millis(800), Some(&cancel))
+            .is_none()
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(350),
+        "取消应迅速中止 $I 读取，实际耗时 {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !dev_id_cancel.is_channel_clean_for_reuse(),
+        "$I 被取消中止后必须标记顺序信道为脏"
+    );
+
     // 3) $CD 读取期间触发 ALARM:2：必须标脏
     let fake_cd_alarm =
         FakeGrbl::new(["$30=1000", "$32=1", "ok", "axes:", "ALARM:2"].map(str::to_owned));

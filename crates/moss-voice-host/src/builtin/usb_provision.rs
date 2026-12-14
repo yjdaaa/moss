@@ -4,10 +4,12 @@
 use super::devices::ensure_device_token_secret;
 use super::*;
 
-/// 激光雕刻机当前真实占用的串口（已连接含忙碌柔和接入，或存在在途 / 待确认任务）；
-/// 已明确断开且无在途任务，或当前连着 Wi-Fi 时为空。
-fn active_laser_serial_port(host: &laser_host::HostApplication) -> Option<String> {
-    host.api_service.active_laser_serial_port()
+/// 激光雕刻机当前真实占用的全部串口集合（已连接含忙碌柔和接入，或存在在途 / 待确认 / 短 I/O / 长会话）；
+/// 已明确断开且无在途任务，或当前连着 Wi-Fi 时为空集合。
+fn active_laser_serial_ports(
+    host: &laser_host::HostApplication,
+) -> std::collections::BTreeSet<String> {
+    host.api_service.active_laser_serial_ports()
 }
 
 impl BuiltinVoice {
@@ -28,7 +30,7 @@ impl BuiltinVoice {
                 )
             })?)
         };
-        let laser_port = active_laser_serial_port(&self.host);
+        let laser_ports = active_laser_serial_ports(&self.host);
         let laser_busy = self.host.api_service.device_work_in_progress();
         let temp_dir = self.host.runtime_root.path.join("usb-nvs-tmp");
         let db = &self.host.db;
@@ -39,7 +41,7 @@ impl BuiltinVoice {
 
         let (result, write_audit) = moss_usb_provision::provision(
             input,
-            laser_port.as_deref(),
+            &laser_ports,
             laser_busy,
             db,
             &device_secret,
@@ -129,9 +131,8 @@ mod tests {
             !host.api_service.is_laser_connected(),
             "未连接或已断开时 laser_connected 必须为 false"
         );
-        assert_eq!(
-            active_laser_serial_port(&host),
-            None,
+        assert!(
+            active_laser_serial_ports(&host).is_empty(),
             "激光已明确断开且无在途任务时不得封锁历史 verified_connection 串口"
         );
     }

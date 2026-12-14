@@ -1,8 +1,22 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { JOB_WAKEUP_EVENT } from "../api/client.js";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../homeSettingsRules.js";
 import { useVoiceDirty } from "./VoiceLayout.jsx";
+
+function notifyHomeStateChanged(action) {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(JOB_WAKEUP_EVENT, {
+        detail: { reason: "home_settings", action, source: "voice-home-card" },
+      }),
+    );
+  } catch {
+    // 非浏览器环境忽略
+  }
+}
 
 // NV15 stores inert settings and a separate local token, never connecting to
 // HA or issuing control requests before the dedicated production gate.
@@ -232,6 +246,7 @@ export default function VoiceHomeCard({ active = true }) {
       setForm(restored);
       setBaselineForm(restored);
       setMessage("白名单配置已恢复为全部停用；旧令牌和全部家居授权已撤销。请重新输入令牌并逐项核对设备。");
+      notifyHomeStateChanged("restore_backup");
     } catch (e) {
       setCredentialConfigured(false);
       setToken("");
@@ -257,6 +272,7 @@ export default function VoiceHomeCard({ active = true }) {
     setChoices(null);
     setDiscovery(null);
     setToken("");
+    notifyHomeStateChanged(action === "clear" ? "revoke_token" : "save_token");
     return result.credential_revision;
   };
   const saveToken = async (action) => {
@@ -303,6 +319,7 @@ export default function VoiceHomeCard({ active = true }) {
         const perms = homeSavePermissionState(saved);
         setVoiceReadEnabled(perms.voiceReadEnabled);
         setVoiceControlEnabled(perms.voiceControlEnabled);
+        notifyHomeStateChanged("save_whitelist");
       }
       const listed = await voiceApi.homeListEntities();
       if (!Array.isArray(listed?.entities)) throw new Error("设备列表格式无效");
@@ -362,6 +379,7 @@ export default function VoiceHomeCard({ active = true }) {
       const result=await voiceApi.homeControlConsent({enabled,confirmed:true,policy_revision:revision,credential_revision:credentialRevision});
       setVoiceControlEnabled(!!result.voice_control_enabled);
       setMessage(enabled ? "已允许语音申请家居控制；每次都需独立桌面审批。" : "家居控制授权已撤销，旧审批无法执行。");
+      notifyHomeStateChanged(enabled ? "enable_control" : "disable_control");
     } catch (e) {setError(e?.message || "控制授权操作失败，请重新加载。");}
     finally {setBusy(false);}
   };
@@ -460,6 +478,7 @@ export default function VoiceHomeCard({ active = true }) {
       setDiscovery(null);
       setSyncEnabled(false);
       setMessage("白名单已保存。白名单或令牌变化会撤销旧授权；继续使用前请重新确认。");
+      notifyHomeStateChanged("save_whitelist");
     } catch (e) {
       setError(e?.code === "home_conflict" ? "白名单已在其他窗口更新。请点击重新加载，核对后再次保存。" : e?.message || "Home Assistant 白名单保存失败");
     } finally {

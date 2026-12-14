@@ -139,9 +139,12 @@ impl BuiltinVoice {
         let colab_key_configured = key_set(moss_voice::colab::COLAB_SECRET_NAME);
         let colab_active = settings.builtin_colab.active(colab_key_configured);
         let raw_settings = laser_runtime::settings_store::read(&self.settings_file());
-        let feedback_cfg =
-            laser_runtime::jev_feedback::resolve_jev_feedback_config(&raw_settings, db.as_deref())
-                .ok();
+        let feedback_cfg = laser_runtime::jev_feedback::resolve_jev_feedback_config_with(
+            &raw_settings,
+            db.as_deref(),
+            |id| self.models.path_if_installed(id).is_some(),
+        )
+        .ok();
         let openrouter_llm_key_set = feedback_cfg
             .as_ref()
             .is_some_and(|cfg| cfg.reusable_openrouter_llm_key_available);
@@ -178,12 +181,6 @@ impl BuiltinVoice {
         let is_local_jev = active_local_jev_id.is_some();
         let (feedback_ready, feedback_model, feedback_source, feedback_reason) =
             match feedback_cfg.as_ref() {
-                Some(cfg) if cfg.is_local() => (
-                    active_local_jev_installed,
-                    cfg.model.clone(),
-                    cfg.source.as_str(),
-                    (!active_local_jev_installed).then_some("本地 Jev 模型尚未下载"),
-                ),
                 Some(cfg) => (
                     cfg.configured,
                     cfg.model.clone(),

@@ -534,23 +534,33 @@ impl ApiService {
         )
     }
 
+    fn resolve_jev_feedback(
+        &self,
+        settings: &serde_json::Map<String, serde_json::Value>,
+        db: Option<&laser_runtime::RuntimeDb>,
+    ) -> Result<laser_runtime::jev_feedback::JevFeedbackConfig, String> {
+        laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir(
+            settings,
+            db,
+            self.runtime_path.as_deref(),
+        )
+        .map_err(|error| format!("{error:?}"))
+    }
+
     fn handle_jev_status(&self, ctx: &laser_contracts::CallerContext) -> Vec<u8> {
         let settings = read_runtime_settings(self.runtime_path.as_deref());
         let resolved = match self.runtime_db.as_ref() {
             Some(db) => match db
                 .lock()
                 .map_err(|_| "运行时数据库锁失败".to_owned())
-                .and_then(|db| {
-                    laser_runtime::jev_feedback::resolve_jev_feedback_config(&settings, Some(&db))
-                        .map_err(|error| format!("{error:?}"))
-                }) {
+                .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db)))
+            {
                 Ok(value) => value,
                 Err(error) => return http_json(500, failure(error, None)),
             },
-            None => match laser_runtime::jev_feedback::resolve_jev_feedback_config(&settings, None)
-            {
+            None => match self.resolve_jev_feedback(&settings, None) {
                 Ok(value) => value,
-                Err(error) => return http_json(500, failure(format!("{error:?}"), None)),
+                Err(error) => return http_json(500, failure(error, None)),
             },
         };
         let show_masked = self.require_operator_settings_access(ctx).is_none();
@@ -562,6 +572,7 @@ impl ApiService {
                 "model": resolved.model,
                 "provider": resolved.provider,
                 "source": resolved.source.as_str(),
+                "key_owner": resolved.key_owner.as_str(),
                 "configured": resolved.configured,
                 "masked_key": if show_masked {
                     resolved.api_key().map(mask_secret).unwrap_or_default()
@@ -584,10 +595,8 @@ impl ApiService {
         let resolved = match db
             .lock()
             .map_err(|_| "运行时数据库锁失败".to_owned())
-            .and_then(|db| {
-                laser_runtime::jev_feedback::resolve_jev_feedback_config(&settings, Some(&db))
-                    .map_err(|error| format!("{error:?}"))
-            }) {
+            .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db)))
+        {
             Ok(value) => value,
             Err(error) => return http_json(500, failure(error, None)),
         };
@@ -595,6 +604,17 @@ impl ApiService {
             "feedback_text": "效果正常，无需调整"
         });
         let outcome = if resolved.is_local() {
+            if !resolved.configured {
+                return http_json(
+                    404,
+                    failure(
+                        resolved
+                            .unavailable_message()
+                            .unwrap_or("本地 Jev 模型尚未下载"),
+                        None,
+                    ),
+                );
+            }
             feedback::call_jev_with_model(
                 &resolved.endpoint,
                 "moss-local-laya",
@@ -640,18 +660,27 @@ impl ApiService {
         let Some(db) = self.runtime_db.as_ref() else {
             return http_json(503, failure("运行时数据库未启用", None));
         };
-        let api_key = match db
+        let settings = read_runtime_settings(self.runtime_path.as_deref());
+        let resolved = match db
             .lock()
             .map_err(|_| "运行时数据库锁失败".to_owned())
-            .and_then(|db| {
-                db.get_secret(JEV_API_KEY_SECRET)
-                    .map_err(|error| format!("{error:?}"))
-            }) {
-            Ok(Some(value)) if !value.trim().is_empty() => value,
-            Ok(_) => return http_json(404, failure("Jev API Key 尚未配置", None)),
+            .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db)))
+        {
+            Ok(value) => value,
             Err(error) => return http_json(500, failure(error, None)),
         };
-        http_json(200, success(serde_json::json!({ "api_key": api_key })))
+        if resolved.key_owner.is_jev_owned()
+            && let Some(api_key) = resolved.api_key()
+        {
+            return http_json(200, success(serde_json::json!({ "api_key": api_key })));
+        }
+        if resolved.key_owner == laser_runtime::jev_feedback::JevKeyOwner::LlmReuse {
+            return http_json(
+                404,
+                failure("当前密钥来自对话大模型配置，请前往对话大模型设置查看", None),
+            );
+        }
+        http_json(404, failure("Jev API Key 尚未配置", None))
     }
 
     fn handle_settings_update(&self, body: &[u8], ctx: &laser_contracts::CallerContext) -> Vec<u8> {
@@ -1094,6 +1123,14 @@ impl ApiService {
                         .map_err(|error| format!("{error:?}"))?
                         .filter(|v| !v.trim().is_empty());
                     let mut changes = vec![(JEV_API_KEY_SECRET.to_owned(), None)];
+                    if let Ok(resolved) = self.resolve_jev_feedback(&current_settings, Some(&db))
+                        && resolved.key_owner
+                            == laser_runtime::jev_feedback::JevKeyOwner::VoiceProfile
+                        && let Some(secret_name) = resolved.key_secret_name()
+                        && secret_name != JEV_API_KEY_SECRET
+                    {
+                        changes.push((secret_name.to_owned(), None));
+                    }
                     if jev_profiles.is_empty() {
                         changes.push(("voice.jev.profile.default".to_owned(), None));
                     } else {

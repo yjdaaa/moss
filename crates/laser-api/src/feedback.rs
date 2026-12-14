@@ -659,14 +659,19 @@ impl ApiService {
             let resolved = match &self.runtime_db {
                 Some(db) => {
                     let guard = db.lock().map_err(|_| (500, "数据库锁失败".into()))?;
-                    laser_runtime::jev_feedback::resolve_jev_feedback_config(
+                    laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir(
                         &settings,
                         Some(&guard),
+                        self.runtime_path.as_deref(),
                     )
                     .map_err(|_| (500, "密钥读取失败".into()))?
                 }
-                None => laser_runtime::jev_feedback::resolve_jev_feedback_config(&settings, None)
-                    .map_err(|_| (500, "密钥读取失败".into()))?,
+                None => laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir(
+                    &settings,
+                    None,
+                    self.runtime_path.as_deref(),
+                )
+                .map_err(|_| (500, "密钥读取失败".into()))?,
             };
             let mut state = json!({"feedback_text": text, "original_params": params.json()});
             for key in ["material", "thickness_mm", "laser_mode", "engraving_mode"] {
@@ -683,14 +688,21 @@ impl ApiService {
             let is_local_jev = resolved.is_local();
             let decision = if resolved.enabled {
                 if is_local_jev {
-                    request_model = Some(resolved.upstream_model.as_str());
-                    call_jev_capture(
-                        &resolved.endpoint,
-                        "moss-local-laya",
-                        &resolved.upstream_model,
-                        &state,
-                        &mut raw_response,
-                    )
+                    if !resolved.configured {
+                        Err(resolved
+                            .unavailable_message()
+                            .unwrap_or("本地 Jev 模型尚未下载")
+                            .into())
+                    } else {
+                        request_model = Some(resolved.upstream_model.as_str());
+                        call_jev_capture(
+                            &resolved.endpoint,
+                            "moss-local-laya",
+                            &resolved.upstream_model,
+                            &state,
+                            &mut raw_response,
+                        )
+                    }
                 } else {
                     #[cfg(test)]
                     let openrouter_endpoint = self
@@ -912,17 +924,19 @@ impl ApiService {
                 _ => None,
             })
             .unwrap_or_else(|| self.text_origin());
-        let mut artifacts = match workflow["source_type"].as_str() {
+        let (mut artifacts, machine_binding) = match workflow["source_type"].as_str() {
             Some("text") => {
                 let general_library = self
                     .material_library_for_request(&target_req_snapshot, MaterialPurpose::General)?;
-                generate_text_artifacts(
+                let art = generate_text_artifacts(
                     &input,
                     self.generated_root.as_deref(),
                     &general_library,
                     inherited_route,
                     inherited_origin,
-                )?
+                )?;
+                let binding = general_library.machine_binding_if_used(&art);
+                (art, binding)
             }
             Some("draw") => {
                 let file = workflow["artifacts"]["source_image_file"]
@@ -985,7 +999,7 @@ impl ApiService {
                     .material_library_for_request(&target_req_snapshot, MaterialPurpose::General)?;
                 let photo_library = self
                     .material_library_for_request(&target_req_snapshot, MaterialPurpose::Photo)?;
-                generate_draw_artifacts_with_caches(
+                let art = generate_draw_artifacts_with_caches(
                     &input,
                     Some(root),
                     DrawMaterialLibraries {
@@ -1000,7 +1014,11 @@ impl ApiService {
                         image_roots: &draw_roots,
                     },
                 )?
-                .artifacts
+                .artifacts;
+                let binding = general_library
+                    .machine_binding_if_used(&art)
+                    .or_else(|| photo_library.machine_binding_if_used(&art));
+                (art, binding)
             }
             Some("image") => {
                 // 图片任务的预览是抖动后的黑白网格，优先用另存的原图按原抖动/阈值与像素间距重新处理
@@ -1029,7 +1047,7 @@ impl ApiService {
                 input.remove("defer_gcode");
                 let photo_library = self
                     .material_library_for_request(&target_req_snapshot, MaterialPurpose::Photo)?;
-                generate_image_or_gcode_artifacts_with_caches(
+                let art = generate_image_or_gcode_artifacts_with_caches(
                     &input,
                     self.upload_root.as_deref(),
                     self.generated_root.as_deref(),
@@ -1043,10 +1061,15 @@ impl ApiService {
                     },
                 )?
                 .map(|g| g.artifacts)
-                .ok_or_else(|| "图片预览生成失败".to_owned())?
+                .ok_or_else(|| "图片预览生成失败".to_owned())?;
+                let binding = photo_library.machine_binding_if_used(&art);
+                (art, binding)
             }
             _ => return Err("已有 G-code 不能自动改写，请重新生成素材任务".into()),
         };
+        if let Some(binding) = machine_binding.clone() {
+            artifacts.insert("machine_binding".into(), binding);
+        }
         self.apply_time_calibration(artifacts.get_mut("time_estimate"), &input);
         let new_id = next_workflow_id();
         let name = artifacts
@@ -1074,6 +1097,9 @@ impl ApiService {
             && let Some(snap_map) = snapshot.as_object_mut()
         {
             snap_map.insert("border_cut_params".into(), border_cut.clone());
+        }
+        if let (Some(binding), Some(snap_map)) = (machine_binding, snapshot.as_object_mut()) {
+            snap_map.insert("machine_binding".into(), binding);
         }
         let mut new_workflow = json!({
             "workflow_id": new_id, "source_type": workflow["source_type"], "status": "preview_ready",
@@ -2326,7 +2352,7 @@ mod tests {
             "自定义中转无法用于加工反馈时应给出明确原因：{fb}"
         );
 
-        // 切为本地 Jev 模型：/api/jev/status 必须如实报告本地模型与端点，而不是写死 OpenRouter 1.13
+        // 切为本地 Jev 模型：未下载时必须报告 configured=false 与原因，下载后报告就绪与真实模型
         std::fs::write(
             temp.path().join("settings.json"),
             json!({
@@ -2338,6 +2364,26 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        let (st_local_missing, local_missing) = get_json(&svc, "/api/jev/status");
+        assert_eq!(st_local_missing, 200, "{local_missing}");
+        assert_eq!(
+            local_missing["result"]["configured"], false,
+            "{local_missing}"
+        );
+        assert_eq!(
+            local_missing["result"]["reason"], "本地 Jev 模型尚未下载",
+            "{local_missing}"
+        );
+        let model_dir = temp.path().join("models").join("onejev_1_6_4b");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::File::create(model_dir.join("OneJev1.6-4B.Q4_K_M.gguf"))
+            .unwrap()
+            .set_len(2_708_805_024)
+            .unwrap();
+        std::fs::File::create(model_dir.join("OneJev1.6-4B.mmproj-Q8_0.gguf"))
+            .unwrap()
+            .set_len(366_894_656)
+            .unwrap();
         let (st_local, local_status) = get_json(&svc, "/api/jev/status");
         assert_eq!(st_local, 200, "{local_status}");
         assert_eq!(local_status["result"]["configured"], true, "{local_status}");
@@ -2354,5 +2400,153 @@ mod tests {
             "{local_status}"
         );
         assert_eq!(local_status["result"]["masked_key"], "", "{local_status}");
+    }
+
+    #[test]
+    fn f9_jev_status_reveal_delete_key_owner_and_uninstalled_local_jev() {
+        let temp = tempfile::tempdir().unwrap();
+        // 1. 仅配置对话大模型 OpenRouter 密钥（无 Jev 自身密钥）：
+        //    status 返回 key_owner = "llm_reuse"，reveal 拒绝泄露大模型密钥，delete 不删大模型密钥
+        std::fs::write(
+            temp.path().join("settings.json"),
+            json!({
+                "jev_enabled": true,
+                "voice": {
+                    "builtin_models": {
+                        "llm_active": "or",
+                        "llm_profiles": [
+                            { "id": "or", "kind": "openai", "url": "https://openrouter.ai/api/v1" }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let svc = service(temp.path(), true);
+        {
+            let db = svc.runtime_db.as_ref().unwrap().lock().unwrap();
+            db.set_secret("voice.llm.profile.or", "sk-or-llm-only-secret", 1.0)
+                .unwrap();
+        }
+        let (st, status) = get_json(&svc, "/api/jev/status");
+        assert_eq!(st, 200, "{status}");
+        assert_eq!(status["result"]["configured"], true, "{status}");
+        assert_eq!(
+            status["result"]["source"], "openrouter_llm_reuse",
+            "{status}"
+        );
+        assert_eq!(status["result"]["key_owner"], "llm_reuse", "{status}");
+
+        let (rev_st, rev_body) = post(&svc, "/api/jev/reveal", json!({}));
+        assert_eq!(
+            rev_st, 404,
+            "复用大模型密钥时 reveal 不应返回大模型明文：{rev_body}"
+        );
+        assert!(!rev_body.to_string().contains("sk-or-llm-only-secret"));
+
+        let (del_st, _) = post(&svc, "/api/settings", json!({ "jev_delete_api_key": true }));
+        assert_eq!(del_st, 200);
+        assert_eq!(
+            svc.runtime_db
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .get_secret("voice.llm.profile.or")
+                .unwrap()
+                .as_deref(),
+            Some("sk-or-llm-only-secret"),
+            "删除 Jev 密钥绝不能删掉对话大模型密钥"
+        );
+
+        // 2. 仅语音中心 OpenRouter Jev 条目有密钥（无 jev_api_key 镜像）：
+        //    status 返回 key_owner = "voice_profile"，reveal 可查看该 Jev 密钥，delete 后不再残留该条目密钥
+        std::fs::write(
+            temp.path().join("settings.json"),
+            json!({
+                "jev_enabled": true,
+                "voice": {
+                    "builtin_jev": {
+                        "active_profile": "or-custom",
+                        "profiles": [
+                            { "id": "or-custom", "name": "OR", "url": "https://openrouter.ai/api/alpha/decisions", "model": "typesafe/jev-1.14" }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        {
+            let db = svc.runtime_db.as_ref().unwrap().lock().unwrap();
+            db.delete_secret("voice.llm.profile.or").unwrap();
+            db.set_secret("voice.jev.profile.or-custom", "sk-or-profile-own-key", 1.0)
+                .unwrap();
+        }
+        let (st_prof, prof_status) = get_json(&svc, "/api/jev/status");
+        assert_eq!(st_prof, 200, "{prof_status}");
+        assert_eq!(
+            prof_status["result"]["key_owner"], "voice_profile",
+            "{prof_status}"
+        );
+        let (rev_prof_st, rev_prof) = post(&svc, "/api/jev/reveal", json!({}));
+        assert_eq!(
+            rev_prof_st, 200,
+            "voice_profile 属于 Jev 自身密钥，reveal 应与 status 一致：{rev_prof}"
+        );
+        assert_eq!(rev_prof["result"]["api_key"], "sk-or-profile-own-key");
+
+        let (del_prof_st, _) = post(&svc, "/api/settings", json!({ "jev_delete_api_key": true }));
+        assert_eq!(del_prof_st, 200);
+        let (_, after_del) = get_json(&svc, "/api/jev/status");
+        assert_eq!(after_del["result"]["configured"], false, "{after_del}");
+        assert_eq!(after_del["result"]["key_owner"], "none", "{after_del}");
+
+        // 3. 本地 Jev 模型未下载时必须报 configured = false 与“本地 Jev 模型尚未下载”
+        std::fs::write(
+            temp.path().join("settings.json"),
+            json!({
+                "jev_enabled": true,
+                "voice": {
+                    "builtin_local": { "jev_model": "onejev_1_6_4b" }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (st_uninstalled, uninstalled) = get_json(&svc, "/api/jev/status");
+        assert_eq!(st_uninstalled, 200, "{uninstalled}");
+        assert_eq!(uninstalled["result"]["configured"], false, "{uninstalled}");
+        assert_eq!(uninstalled["result"]["key_owner"], "none", "{uninstalled}");
+        assert_eq!(
+            uninstalled["result"]["reason"], "本地 Jev 模型尚未下载",
+            "{uninstalled}"
+        );
+        let (test_uninstalled_st, test_uninstalled) = post(&svc, "/api/jev/test", json!({}));
+        assert_eq!(test_uninstalled_st, 404, "{test_uninstalled}");
+        assert!(
+            test_uninstalled["result"]
+                .as_str()
+                .unwrap_or("")
+                .contains("本地 Jev 模型尚未下载"),
+            "{test_uninstalled}"
+        );
+
+        // 下载齐备后恢复 configured = true
+        let model_dir = temp.path().join("models").join("onejev_1_6_4b");
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::File::create(model_dir.join("OneJev1.6-4B.Q4_K_M.gguf"))
+            .unwrap()
+            .set_len(2_708_805_024)
+            .unwrap();
+        std::fs::File::create(model_dir.join("OneJev1.6-4B.mmproj-Q8_0.gguf"))
+            .unwrap()
+            .set_len(366_894_656)
+            .unwrap();
+        let (st_installed, installed) = get_json(&svc, "/api/jev/status");
+        assert_eq!(st_installed, 200, "{installed}");
+        assert_eq!(installed["result"]["configured"], true, "{installed}");
+        assert!(installed["result"]["reason"].is_null(), "{installed}");
     }
 }

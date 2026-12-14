@@ -138,7 +138,15 @@ fn static_routes_and_sse_have_safe_wire_contracts() {
     assert!(page.starts_with("HTTP/1.1 200 OK"));
     assert!(page.contains("<div id=\"root\"></div>"));
     assert!(page.contains("/assets/"));
-    for route in ["/draw", "/material-lab", "/voice", "/camera", "/twin"] {
+    for route in [
+        "/draw",
+        "/material-lab",
+        "/voice",
+        "/camera",
+        "/twin",
+        "/ai",
+        "/ai/card",
+    ] {
         // 在任一页面按 F5 刷新都应回到前端页面，而不是 404
         let index = service
             .handle_http(format!("GET {route} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes());
@@ -149,6 +157,22 @@ fn static_routes_and_sse_have_safe_wire_contracts() {
         assert!(
             String::from_utf8_lossy(&index).contains("text/html"),
             "{route}"
+        );
+        // 手机/局域网端直接刷新 SPA 路由也应返回前端页面，而不是 401
+        let remote_index = service.handle_http_from(
+            format!("GET {route} HTTP/1.1\r\nHost: 10.0.0.2\r\n\r\n").as_bytes(),
+            false,
+            "10.0.0.8",
+            None,
+        );
+        assert!(
+            String::from_utf8_lossy(&remote_index).starts_with("HTTP/1.1 200 OK"),
+            "remote {route}: {}",
+            String::from_utf8_lossy(&remote_index)
+        );
+        assert!(
+            String::from_utf8_lossy(&remote_index).contains("text/html"),
+            "remote {route}"
         );
     }
     let traversal =

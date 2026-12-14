@@ -2450,6 +2450,19 @@ impl ApiService {
         {
             return failed(400, format!("{error}（{target}）"), "job_exceeds_travel");
         }
+        match self.preflight_query_and_register_identity(&mut device, &spec, &cancel, estop_epoch) {
+            crate::machine_registry::PreflightIdentityOutcome::Ok => {}
+            crate::machine_registry::PreflightIdentityOutcome::Cancelled => {
+                return failed(
+                    409,
+                    format!("{label}在读取机器身份期间已取消，急停 0x18 已发送"),
+                    job_spec.cancelled_code,
+                );
+            }
+            crate::machine_registry::PreflightIdentityOutcome::NotReady(msg) => {
+                return failed(400, msg, "device_not_ready");
+            }
+        }
         if permit.as_ref().is_some_and(|p| !p.load(Ordering::Acquire)) {
             return failed(
                 403,
@@ -2536,8 +2549,6 @@ impl ApiService {
                     Some(&air),
                 );
             }
-            // 完整握手后补读固件身份并登记机器名册（失败只记日志，不阻断短作业）
-            self.query_and_register_machine_on_handshake(&mut device, &spec);
         }
         let (outcome, channel_clean) = {
             let mut worker =

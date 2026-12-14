@@ -7604,17 +7604,16 @@ fn active_laser_serial_port_covers_deferred_handshake_inflight_jobs_and_explicit
         host: "10.0.0.9".into(),
         port: 23,
     });
-    assert_eq!(
-        service.active_laser_serial_port(),
-        None,
+    assert!(
+        service.active_laser_serial_ports().is_empty(),
         "未连接且无在途任务时不应报告占用串口"
     );
 
     // 1. 忙碌柔和接入（deferred_handshake=true）串口激光机：不在 verified_connection 中，但必须返回真实占用串口
     service.set_laser_connected_spec_with_deferred(&busy_spec, true);
     assert_eq!(
-        service.active_laser_serial_port().as_deref(),
-        Some(busy_serial_port),
+        service.active_laser_serial_ports(),
+        std::collections::BTreeSet::from([busy_serial_port.to_owned()]),
         "忙碌柔和接入的串口激光机必须被保护，不能放行 espflash 探测"
     );
 
@@ -7622,8 +7621,8 @@ fn active_laser_serial_port_covers_deferred_handshake_inflight_jobs_and_explicit
     service.set_laser_connected_spec(&idle_spec);
     service.remember_verified_connection(&idle_spec);
     assert_eq!(
-        service.active_laser_serial_port().as_deref(),
-        Some(idle_serial_port)
+        service.active_laser_serial_ports(),
+        std::collections::BTreeSet::from([idle_serial_port.to_owned()])
     );
 
     let (st_disc, res_disc) = service.dispatch_json(
@@ -7637,9 +7636,8 @@ fn active_laser_serial_port_covers_deferred_handshake_inflight_jobs_and_explicit
         service.verified_connection().is_some(),
         "断开后历史 verified_connection 仍保留"
     );
-    assert_eq!(
-        service.active_laser_serial_port(),
-        None,
+    assert!(
+        service.active_laser_serial_ports().is_empty(),
         "主动断开且无在途任务后，历史 verified_connection 串口不得再被误拦"
     );
 
@@ -7666,8 +7664,8 @@ fn active_laser_serial_port_covers_deferred_handshake_inflight_jobs_and_explicit
         .unwrap()
         .insert("wf-active-serial".into(), active_job);
     assert_eq!(
-        service.active_laser_serial_port().as_deref(),
-        Some("/dev/cu.usbserial-ACTIVE"),
+        service.active_laser_serial_ports(),
+        std::collections::BTreeSet::from(["/dev/cu.usbserial-ACTIVE".to_owned()]),
         "存在在途串口作业时必须保护该串口"
     );
     service.active_jobs.lock().unwrap().clear();
@@ -7691,22 +7689,84 @@ fn active_laser_serial_port_covers_deferred_handshake_inflight_jobs_and_explicit
         UncertainJob::from_active(&active_for_uncertain, Some(uncertain_spec)),
     );
     assert_eq!(
-        service.active_laser_serial_port().as_deref(),
-        Some("/dev/cu.usbserial-UNCERTAIN"),
+        service.active_laser_serial_ports(),
+        std::collections::BTreeSet::from(["/dev/cu.usbserial-UNCERTAIN".to_owned()]),
         "存在待确认停机串口任务时必须保护该串口"
     );
     service.uncertain_jobs.lock().unwrap().clear();
-    assert_eq!(service.active_laser_serial_port(), None);
+    assert!(service.active_laser_serial_ports().is_empty());
 
-    // 4. 连着 Wi-Fi 激光机且无串口在途任务时，即使历史 verified_connection 是串口也必须返回 None
+    // 4. 连着 Wi-Fi 激光机且无串口在途任务时，即使历史 verified_connection 是串口也必须返回空集合
     service.set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {
         host: "10.0.0.10".into(),
         port: 23,
     });
-    assert_eq!(
-        service.active_laser_serial_port(),
-        None,
+    assert!(
+        service.active_laser_serial_ports().is_empty(),
         "当前连接的是 Wi-Fi 激光机时不应封锁历史串口"
+    );
+}
+
+#[test]
+fn f14_active_laser_serial_ports_collects_all_occupied_ports() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf());
+
+    // 1. 待确认停机任务占串口 A
+    let uncertain_spec = laser_device::ConnectionSpec::Serial {
+        port: "/dev/cu.usbserial-LASER-A".into(),
+        baud_rate: 115200,
+    };
+    let fake_transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
+        std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+    let active_for_uncertain = std::sync::Arc::new(ActiveJob {
+        workflow_id: "wf-uncertain-a".into(),
+        mode: "serial",
+        target: uncertain_spec.canonical_target_key(),
+        cancel: laser_device::CancellationToken::default(),
+        progress: std::sync::Arc::new(laser_device::JobProgress::default()),
+        transport: fake_transport,
+        started_at: std::time::Instant::now(),
+        spec: Some(uncertain_spec.clone()),
+    });
+    service.uncertain_jobs.lock().unwrap().insert(
+        "wf-uncertain-a".into(),
+        UncertainJob::from_active(&active_for_uncertain, Some(uncertain_spec)),
+    );
+
+    // 2. 短 I/O 占串口 B
+    let short_spec = laser_device::ConnectionSpec::Serial {
+        port: "/dev/cu.usbserial-LASER-B".into(),
+        baud_rate: 115200,
+    };
+    service.short_io_targets.lock().unwrap().insert(
+        short_spec.describe(),
+        ShortIoEntry {
+            id: 1,
+            transport: std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
+            estop_written_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        },
+    );
+
+    // 3. 当前已连接激光占串口 C
+    service.set_laser_connected_spec(&laser_device::ConnectionSpec::Serial {
+        port: "/dev/cu.usbserial-LASER-C".into(),
+        baud_rate: 115200,
+    });
+
+    let occupied = service.active_laser_serial_ports();
+    assert_eq!(
+        occupied,
+        std::collections::BTreeSet::from([
+            "/dev/cu.usbserial-LASER-A".to_owned(),
+            "/dev/cu.usbserial-LASER-B".to_owned(),
+            "/dev/cu.usbserial-LASER-C".to_owned(),
+        ]),
+        "必须同时收集全部占用串口，不能命中最前面一条就提前返回漏掉其余串口"
     );
 }
 
@@ -7913,6 +7973,336 @@ fn send_and_short_job_handshakes_register_machine_without_blocking_on_identity_f
     assert!(
         find_by_addr("127.0.0.1:2503").is_none(),
         "未返回固件身份的旧固件不应写入空记录: {machines}"
+    );
+}
+
+#[test]
+fn preflight_identity_timeout_half_read_and_timing_fail_cleanly_without_estop() {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    enum IdMode {
+        SilentTimeout,
+        HalfReadNoOk(String),
+        Valid(String),
+    }
+
+    struct ConfigurableIdGrbl {
+        rx: Mutex<VecDeque<String>>,
+        mode: IdMode,
+        estop_count: Arc<AtomicUsize>,
+        id_query_count: Arc<AtomicUsize>,
+    }
+
+    impl laser_device::DeviceTransport for ConfigurableIdGrbl {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            let mut q = self.rx.lock().unwrap();
+            match line.trim() {
+                "$$" => {
+                    for s in ["$30=1000", "$32=1", "$130=300.0", "$131=200.0", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$CD" => {
+                    for s in ["axes:", "  x:", "    max_travel_mm: 300", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$I" => {
+                    self.id_query_count.fetch_add(1, Ordering::SeqCst);
+                    match &self.mode {
+                        IdMode::SilentTimeout => {}
+                        IdMode::HalfReadNoOk(name) => {
+                            q.push_back("[VER:4.1 FluidNC v4.1.1 (esp32-wifi) :bench]".to_owned());
+                            q.push_back(format!("[MSG:Machine: {name}]"));
+                            // 故意不给 ok，制造返回半截后信道脏
+                        }
+                        IdMode::Valid(name) => {
+                            q.push_back("[VER:4.1 FluidNC v4.1.1 (esp32-wifi) :bench]".to_owned());
+                            q.push_back(format!("[MSG:Machine: {name}]"));
+                            q.push_back("ok".to_owned());
+                        }
+                    }
+                }
+                _ => q.push_back("ok".to_owned()),
+            }
+            Ok(())
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            if cmd == laser_device::RealtimeCommand::EmergencyStop {
+                self.estop_count.fetch_add(1, Ordering::SeqCst);
+            } else if cmd == laser_device::RealtimeCommand::StatusQuery {
+                self.rx
+                    .lock()
+                    .unwrap()
+                    .push_back("<Idle|MPos:0.000,0.000,0.000|Bf:15,128>".to_owned());
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            if let Some(line) = self.rx.lock().unwrap().pop_front() {
+                return Ok(Some(line));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            Err("read timeout".into())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let gcode_file = gen_dir.join("preflight_id_test.gcode");
+    std::fs::write(
+        &gcode_file,
+        "G21\nG90\nG0 X10 Y10\nG1 X20 F1200 S200\nM5 S0\nM2\n",
+    )
+    .unwrap();
+
+    let mode_slot: Arc<Mutex<IdMode>> = Arc::new(Mutex::new(IdMode::SilentTimeout));
+    let estop_count = Arc::new(AtomicUsize::new(0));
+    let id_query_count = Arc::new(AtomicUsize::new(0));
+    let mode_for_factory = mode_slot.clone();
+    let estop_for_factory = estop_count.clone();
+    let id_count_for_factory = id_query_count.clone();
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf())
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir])
+    .with_transport_factory(Arc::new(move |_spec| {
+        Ok(Box::new(ConfigurableIdGrbl {
+            rx: Mutex::new(VecDeque::new()),
+            mode: mode_for_factory.lock().unwrap().clone(),
+            estop_count: estop_for_factory.clone(),
+            id_query_count: id_count_for_factory.clone(),
+        }) as Box<dyn laser_device::DeviceTransport>)
+    }));
+
+    // 1. 发送路径：$I 无应答超时 & 返回半截信道脏 -> 预检干净失败，不打 0x18、不置 failed、不进 uncertain_jobs
+    for (case_label, case_mode, port) in [
+        ("silent_timeout", IdMode::SilentTimeout, 2511u16),
+        (
+            "half_read_dirty",
+            IdMode::HalfReadNoOk("Half-Laser".to_owned()),
+            2512u16,
+        ),
+    ] {
+        *mode_slot.lock().unwrap() = case_mode;
+        estop_count.store(0, Ordering::SeqCst);
+
+        let preview = post_json(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "preview",
+                "source_type": "gcode",
+                "gcode_file": gcode_file.to_string_lossy()
+            }),
+        );
+        let wf_id = preview["result"]["workflow_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (st, send_res) = service.dispatch_json(
+            "POST",
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": wf_id,
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1",
+                "network_telnet_port": port
+            }),
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st, 400, "{case_label}: 应在预检里失败: {send_res}");
+        assert_eq!(
+            send_res["detail"]["error_code"], "device_not_ready",
+            "{case_label}: {send_res}"
+        );
+        assert!(
+            send_res["result"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("读取机器身份没有应答，请重新连接设备后再试"),
+            "{case_label}: {send_res}"
+        );
+        assert_eq!(
+            estop_count.load(Ordering::SeqCst),
+            0,
+            "{case_label}: 预检失败不得打 0x18"
+        );
+        assert!(
+            service.uncertain_jobs.lock().unwrap().is_empty(),
+            "{case_label}: 预检失败不得进 uncertain_jobs"
+        );
+        assert!(
+            service.active_jobs.lock().unwrap().is_empty(),
+            "{case_label}: 预检失败应清理 active_jobs"
+        );
+        let status_after = post_json(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({"action": "status", "workflow_id": wf_id}),
+        );
+        assert_eq!(
+            status_after["result"]["status"], "preview_ready",
+            "{case_label}: 预检失败不得把预览记录置为 failed: {status_after}"
+        );
+
+        // 短作业（走边框）同样在预检里干净失败，且不得提前通知 ShortJobWatch Started
+        let watch = crate::ShortJobWatch::new();
+        let (frame_st, frame_res) = service.dispatch_json_with_watch(
+            "POST",
+            "/api/device/framing",
+            &serde_json::json!({
+                "min_x": 0,
+                "min_y": 0,
+                "max_x": 15,
+                "max_y": 15,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1",
+                "network_telnet_port": port
+            }),
+            laser_contracts::CallerContext::Desktop,
+            Some(&watch),
+        );
+        assert_eq!(frame_st, 400, "{case_label} framing: {frame_res}");
+        assert!(
+            frame_res["result"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("读取机器身份没有应答，请重新连接设备后再试"),
+            "{case_label} framing: {frame_res}"
+        );
+        assert_eq!(
+            estop_count.load(Ordering::SeqCst),
+            0,
+            "{case_label} framing: 预检失败不得打 0x18"
+        );
+        assert!(
+            service.uncertain_jobs.lock().unwrap().is_empty(),
+            "{case_label} framing: 不得进 uncertain_jobs"
+        );
+        assert!(
+            !matches!(watch.state(), crate::ShortJobStart::Started(_)),
+            "{case_label} framing: 预检未通过不得通知语音已开始"
+        );
+    }
+
+    // 半截未收齐 ok 的机器名不得误写入机器名册
+    assert!(
+        service.machine_for_target("127.0.0.1:2512").is_none(),
+        "返回半截的 $I 不得登记进机器名册"
+    );
+
+    // 2. 读身份时机：已连着同一已登记目标的连续操作不重复读 $I；断开后新建连（同址换机）重新读并清旧档案
+    *mode_slot.lock().unwrap() = IdMode::Valid("Bench-A".to_owned());
+    id_query_count.store(0, Ordering::SeqCst);
+    let (st1, res1) = service.dispatch_json(
+        "POST",
+        "/api/device/framing",
+        &serde_json::json!({
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 15,
+            "max_y": 15,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2515
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st1, 200, "{res1}");
+    assert_eq!(id_query_count.load(Ordering::SeqCst), 1, "首次建连应读 $I");
+    assert_eq!(
+        service
+            .machine_summary_for_target("127.0.0.1:2515")
+            .unwrap()
+            .display_name,
+        "Bench-A"
+    );
+
+    // 写入一份手填机器档案，验证连续操作不重复读 $I
+    let target_key = "network:127.0.0.1:2515";
+    let (ps, pres) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": target_key,
+                "manual_travel": { "x_travel_mm": 350, "y_travel_mm": 250 }
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(ps, 200, "{pres}");
+
+    let (st2, res2) = service.dispatch_json(
+        "POST",
+        "/api/device/framing",
+        &serde_json::json!({
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 15,
+            "max_y": 15,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2515
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st2, 200, "{res2}");
+    assert_eq!(
+        id_query_count.load(Ordering::SeqCst),
+        1,
+        "已连着同一已登记目标的连续操作不应重复读 $I"
+    );
+
+    // 断开连接，同地址换成 Bench-B，再发一次短作业 -> 属于新建连，必须重读 $I 并检测换机清旧档案
+    service.set_laser_connected(false);
+    *mode_slot.lock().unwrap() = IdMode::Valid("Bench-B".to_owned());
+    let (st3, res3) = service.dispatch_json(
+        "POST",
+        "/api/device/framing",
+        &serde_json::json!({
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 15,
+            "max_y": 15,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2515
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st3, 200, "{res3}");
+    assert_eq!(
+        id_query_count.load(Ordering::SeqCst),
+        2,
+        "断开后新建连必须重新读 $I 检测换机"
+    );
+    assert_eq!(
+        service
+            .machine_summary_for_target("127.0.0.1:2515")
+            .unwrap()
+            .display_name,
+        "Bench-B"
+    );
+    assert!(
+        service
+            .machine_profiles
+            .read()
+            .unwrap()
+            .get(target_key)
+            .is_none(),
+        "新建连检测到同址换机时必须走 register_machine_on_handshake_detailed 清掉旧档案"
     );
 }
 

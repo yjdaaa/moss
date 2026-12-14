@@ -858,3 +858,29 @@ test("B-3：套用最近工作流映射真实线距/阈值并清空条目标题�
   assert.match(recentBlock, /recentWorkflowToEditorState/);
   assert.match(recentBlock, /setEntryTitle\(/);
 });
+
+test("F6：未连接当前目标时，工作台、画板与材料实验室不带 target、不展示机器来源且不套用旧机激光器类型", () => {
+  const workbenchAssets = readPageSource("components/workbench/useWorkbenchAssets.js");
+  const drawMaterials = readPageSource("components/draw/useDrawMaterials.js");
+  const labPage = readPageSource("pages/MaterialLabPage.jsx");
+  assert.match(
+    workbenchAssets,
+    /target:\s*isCurrentTargetConnected\s*\?\s*currentTarget\s*:\s*""/,
+    "useWorkbenchAssets 只应在 isCurrentTargetConnected 时携带 target",
+  );
+  assert.match(
+    drawMaterials,
+    /isCurrentTargetConnected\s*&&\s*currentTarget/,
+    "useDrawMaterials 只应在 isCurrentTargetConnected 时携带 target",
+  );
+  assert.match(
+    labPage,
+    /if\s*\(\s*!isCurrentTargetConnected\s*\)\s*\{[\s\S]*?setMatrixLaserClass\(/,
+    "MaterialLabPage 未连接时不得保留旧机激光器类型预设",
+  );
+  assert.match(
+    labPage,
+    /isCurrentTargetConnected\s*\?\s*drawConnectionPayload\(labConnectionForm\)\s*:\s*\{\}/,
+    "MaterialLabPage 未连接时预览载荷不附带旧连接目标",
+  );
+});

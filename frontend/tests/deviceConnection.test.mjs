@@ -641,9 +641,9 @@ test("双通道并列视图（串口优先 + 单活连接标记）、主动断�
     "网络主机名忽略大小写匹配",
   );
   assert.equal(
-    backendTargetMatchesLocal("network:fe80::1:23", "network:[FE80::1]:23"),
+    backendTargetMatchesLocal("network:[fe80::1]:23", "network:[FE80::1]:23"),
     true,
-    "IPv6 方括号剥离与大小写规范化后一致匹配",
+    "IPv6 单层方括号与大小写规范化后一致匹配",
   );
   assert.equal(
     backendTargetMatchesLocal("serial:COM9:115200", "serial:COM8:115200", { allowEmptyLocalTarget: true }),
@@ -999,14 +999,14 @@ test("A2-5：前后端 target_key 规范化一致（剥 \\\\.\\ 与大写 COMn�
   );
   assert.equal(
     connectionTargetKey({ connection_mode: "network", network_host: "[FE80::1]", network_telnet_port: "23" }),
-    "network:fe80::1:23",
+    "network:[fe80::1]:23",
   );
   assert.equal(
     connectionTargetKey({ connection_mode: "network", network_host: "FluidNC.LOCAL", network_telnet_port: "23" }),
     "network:fluidnc.local:23",
   );
   assert.equal(connectionTargetKey("serial:\\\\.\\com7:115200"), "serial:COM7:115200");
-  assert.equal(connectionTargetKey("network:[FE80::1]:23"), "network:fe80::1:23");
+  assert.equal(connectionTargetKey("network:[FE80::1]:23"), "network:[fe80::1]:23");
 
   const ch = channelTargetKeys({
     mode: "serial",
@@ -1037,6 +1037,58 @@ test("A2-5：前后端 target_key 规范化一致（剥 \\\\.\\ 与大写 COMn�
   assert.equal(loaded.targets["serial:COM5:115200"].hardware.x, 300);
   assert.equal(loaded.targets["serial:COM5:115200"].hardware.y, 180);
   assert.equal(loaded.targets["serial:COM5:115200"].manual.y, 250);
+});
+
+test("F11：IPv6 目标键保留单层方括号，无括号多冒号旧键按无端口处理不乱拆端口", async () => {
+  const {
+    backendTargetMatchesLocal,
+    channelTargetKeys,
+    connectionTargetKey,
+    normalizeTargetKey,
+  } = await import("../src/deviceConnection.js");
+
+  assert.equal(
+    connectionTargetKey({ connection_mode: "network", network_host: "[FE80::1]", network_telnet_port: "23" }),
+    "network:[fe80::1]:23",
+  );
+  assert.equal(
+    connectionTargetKey({ connection_mode: "network", network_host: "fe80::1", network_telnet_port: "23" }),
+    "network:[fe80::1]:23",
+  );
+  assert.equal(normalizeTargetKey("network:[FE80::1]:23"), "network:[fe80::1]:23");
+  assert.equal(normalizeTargetKey("network:[[FE80::1]]:23"), "network:[fe80::1]:23");
+  assert.equal(
+    normalizeTargetKey("network:fe80::1"),
+    "network:[fe80::1]",
+    "无括号多冒号旧键应按无端口 IPv6 处理，绝不能把末段 1 拆成端口",
+  );
+  assert.equal(
+    normalizeTargetKey("network:2001:db8::23"),
+    "network:[2001:db8::23]",
+    "无括号多冒号旧键末段像端口号也不得误拆",
+  );
+  assert.equal(
+    backendTargetMatchesLocal("network:[fe80::1]:23", "network:[FE80::1]:23"),
+    true,
+  );
+  assert.equal(
+    backendTargetMatchesLocal("network:[fe80::1]:23", "network:fe80::1"),
+    false,
+    "无端口旧 IPv6 键不得误匹配带端口目标",
+  );
+  assert.equal(
+    backendTargetMatchesLocal("network:[fe80:]:1", "network:fe80::1"),
+    false,
+    "无端口旧 IPv6 键不得被拆成 host=fe80: port=1",
+  );
+  const ch = channelTargetKeys({
+    mode: "network",
+    serialPort: "",
+    baudrate: 115200,
+    networkHost: "FE80::1",
+    telnetPort: 23,
+  });
+  assert.equal(ch.networkKey, "network:[fe80::1]:23");
 });
 
 test("C1-2：resolveAirAssistCapability 刷新后回退本地缓存、跨通道不串台，且 system/info 补握手回传刷新本地能力缓存", async () => {

@@ -633,3 +633,40 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     else globalThis.localStorage = prevStorage;
   }
 });
+
+test("F5：读卡下拉展示机器名，保存遇 409 card_machine_mismatch 弹确认后带 confirm_other_machine 重发", () => {
+  const summaries = normalizeCalibrationSummaries({
+    calibrations: [
+      {
+        calibration_id: "cal-f5-1",
+        material: "椴木",
+        thickness_mm: 3,
+        surface_entry: false,
+        test_type: "card",
+        created_at: 1734078600,
+        status: "completed",
+        has_card_reading: false,
+        machine_id: "m-1",
+        machine_name: "Studio-3020",
+      },
+    ],
+  });
+  assert.equal(summaries[0].machine_id, "m-1");
+  assert.equal(summaries[0].machine_name, "Studio-3020");
+  const label = formatTestCardOptionLabel(summaries[0]);
+  assert.match(label, /^椴木 · 3 mm · .+ · Studio-3020$/, `下拉文案应为 材料 · 厚度 · 时间 · 机器名，实际: ${label}`);
+
+  const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/CardReadCard.jsx"), "utf8");
+  assert.match(cardReadSrc, /card_machine_mismatch/, "CardReadCard 必须处理 409 card_machine_mismatch");
+  assert.match(cardReadSrc, /confirm_other_machine:\s*true/, "确认后必须带 confirm_other_machine: true 重发");
+  assert.match(cardReadSrc, /showConfirm/, "必须使用 appDialog showConfirm 弹窗确认");
+});
+
+test("F7：CardReadCard 上传读卡照片必须携带 purpose=card 隔离最近上传图片", () => {
+  const cardReadSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/CardReadCard.jsx"), "utf8");
+  assert.match(
+    cardReadSrc,
+    /uploadRawFile\(\s*file,\s*file\.name,\s*\{\s*purpose:\s*"card"\s*\}\s*\)/,
+    "读卡上传照片必须传 { purpose: \"card\" }",
+  );
+});

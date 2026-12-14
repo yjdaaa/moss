@@ -154,8 +154,13 @@ impl ApiService {
                 ),
             )
         })?;
+        if let Ok(send_spec) = self.connection_spec_from_request(&request) {
+            self.verify_preview_machine_binding(&record, &send_spec)?;
+        }
         let gcode_path = preflight.gcode_path.clone().unwrap_or_default();
         let snapshot_before_launch = record.clone();
+        let mut request = request.clone();
+        crate::materials::attach_preview_machine_binding(&mut request, &record);
         let send_result = self.launch_send_job_for(
             laser_runtime::RecordKind::Calibration,
             &calibration_id,
@@ -165,6 +170,23 @@ impl ApiService {
             ctx,
         )?;
         if let Some(map) = record.as_object_mut() {
+            if let Some(sent_target) = send_result
+                .get("target")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Some(m) = self.machine_summary_for_target(sent_target) {
+                    map.insert("machine_id".into(), serde_json::json!(m.id));
+                    map.insert("machine_name".into(), serde_json::json!(m.display_name));
+                } else if map
+                    .get("machine_name")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|s| s.trim().is_empty())
+                {
+                    map.insert("machine_name".into(), serde_json::json!(sent_target));
+                }
+            }
             map.insert("status".into(), serde_json::Value::String("sending".into()));
             map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
             map.insert("send_result".into(), send_result);
@@ -451,6 +473,99 @@ impl ApiService {
                     ),
                 ));
             };
+            let Some(save_machine) = self.machine_summary_for_target(&target) else {
+                return Err((
+                    404,
+                    failure(
+                        "未找到已登记的机器，请先连接一次雕刻机",
+                        Some(serde_json::json!({"error_code": "machine_not_registered"})),
+                    ),
+                ));
+            };
+            // F5：核对测试卡实际烧制/绑定的机器与本次保存目标是否同一台，不一致返回 409 card_machine_mismatch
+            let confirm_other_machine = object
+                .get("confirm_other_machine")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !confirm_other_machine {
+                let sent_target = record
+                    .pointer("/send_result/target")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let bound_target = sent_target.clone().or_else(|| {
+                    record
+                        .pointer("/artifacts/machine_binding/target")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                });
+                let resolved_from_sent = sent_target
+                    .as_deref()
+                    .and_then(|t| self.machine_summary_for_target(t));
+                let card_machine_id = record
+                    .get("machine_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| resolved_from_sent.as_ref().map(|m| m.id.clone()))
+                    .or_else(|| {
+                        record
+                            .pointer("/artifacts/machine_binding/machine_id")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    });
+                let card_machine_name = record
+                    .get("machine_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| resolved_from_sent.as_ref().map(|m| m.display_name.clone()))
+                    .or_else(|| {
+                        record
+                            .pointer("/artifacts/machine_binding/display_name")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| bound_target.clone());
+                let is_mismatch = match card_machine_id.as_deref() {
+                    Some(cid) => cid != save_machine.id,
+                    None => bound_target
+                        .as_deref()
+                        .is_some_and(|ct| !laser_device::targets_match_canonical(ct, &target)),
+                };
+                if is_mismatch {
+                    let card_label = card_machine_name.as_deref().unwrap_or("原机器");
+                    let target_label = if save_machine.display_name.trim().is_empty() {
+                        target.as_str()
+                    } else {
+                        save_machine.display_name.as_str()
+                    };
+                    return Err((
+                        409,
+                        failure(
+                            format!(
+                                "这张卡是在「{card_label}」上烧的，确定存到「{target_label}」？"
+                            ),
+                            Some(serde_json::json!({
+                                "error_code": "card_machine_mismatch",
+                                "card_machine_id": card_machine_id,
+                                "card_machine_name": card_label,
+                                "target_machine_id": save_machine.id,
+                                "target_machine_name": target_label,
+                            })),
+                        ),
+                    ));
+                }
+            }
             let lib_source = if is_interval_test {
                 "interval_test"
             } else {

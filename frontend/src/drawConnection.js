@@ -367,12 +367,27 @@ export function computeSceneRevision(elements) {
 }
 
 /**
+ * 预览用到的“这台机器实测”来源签名（与后端 `machine_binding` 同一规则）：推荐参数来自某台机器的实测值时返回
+ * `machine:<机器名>`，来自通用材料库或没有推荐时返回空串。用于预览过期判断——只有预览确实用了机器专属参数，
+ * 换到另一台机器（或断开）才让预览过期；没用机器参数的预览换连接目标不必重新生成。
+ */
+export function machineParamSignature(...paramSources) {
+  const names = paramSources
+    .filter((src) => src && typeof src === "object" && src.kind === "machine")
+    .map((src) => String(src.machine_name || src.machine_id || "machine").trim())
+    .filter(Boolean);
+  return names.length ? `machine:${[...new Set(names)].sort().join(",")}` : "";
+}
+
+/**
  * 计算影响画板刀路生成的左侧参数签名（材料、厚度、宽高、雕刻路线与实际模式、转换方式与行间距、平滑度、
  * 填充 / 扫描设置与临时自定义功率速度）。`custom.fill` 由页面按实际模式给出（矢量填充设置或位图扫描设置）。
  */
 export function drawGenerationSignature(form, custom = {}, route = "vector") {
   const mode = drawRequestMode(route, form?.image_strategy);
   const effectiveMode = mode === "vector" && custom?.vectorRasterFallback ? "raster" : mode;
+  // targetKey 由页面传入“生效的机器实测来源”签名（见 machineParamSignature）；未传时不按连接目标判过期
+  const targetKey = String(custom?.targetKey || "").trim();
   return JSON.stringify({
     material: String(form?.material ?? "").trim(),
     thickness_mm: String(form?.thickness_mm ?? "").trim(),
@@ -405,6 +420,7 @@ export function drawGenerationSignature(form, custom = {}, route = "vector") {
       : {}),
     ...(custom?.workArea && custom.workArea !== "100x100" ? { work_area: String(custom.workArea) } : {}),
     ...(custom?.layersSig ? { layers: String(custom.layersSig) } : {}),
+    ...(targetKey ? { target_key: targetKey } : {}),
   });
 }
 

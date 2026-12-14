@@ -1146,6 +1146,214 @@ test("D-4b: JevSettingsSection 重新显示时重拉 /api/jev/status，有未保
   }
 });
 
+test("F9: JevSettingsSection 复用大模型密钥时隐藏查看与删除并提示“来自对话大模型配置”", async () => {
+  const server = await createViteSsr();
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevFetch = globalThis.fetch;
+
+  let serverJev = {
+    enabled: true,
+    configured: true,
+    masked_key: "sk-or-...llm1",
+    model: "typesafe/jev-1.14",
+    source: "openrouter_llm_reuse",
+    key_owner: "llm_reuse",
+    reason: "",
+  };
+  const mockWindow = createMockWindow({ invoke: async () => ({}) });
+  const docTarget = new EventTarget();
+  docTarget.hidden = false;
+  docTarget.visibilityState = "visible";
+  globalThis.window = mockWindow;
+  globalThis.document = docTarget;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/api/jev/status")) {
+      return new Response(JSON.stringify({ success: true, result: structuredClone(serverJev) }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ success: true, result: {} }), { status: 200 });
+  };
+
+  const cleanups = [];
+  try {
+    const { JevSettingsSection } = await server.ssrLoadModule("/src/components/JevSettingsSection.jsx");
+    const host = createHookHost(JevSettingsSection, { getSurfaceVisible: () => true });
+    cleanups.push(() => host.unmount());
+
+    host.render({ frame: "voice", builtin: { status: { jev: { active_id: "", key_set: false, feedback_ready: true } } } });
+    await tick(30);
+
+    const tree = host.tree();
+    const treeJson = JSON.stringify(tree);
+    assert.match(treeJson, /来自对话大模型配置/, "复用大模型密钥时应明示“来自对话大模型配置”");
+    const revealBtn = findElement(
+      tree,
+      (el) => el.type === "button" && /查看 Jev API Key|隐藏 Jev API Key/.test(String(el.props?.["aria-label"] || "")),
+    );
+    const deleteBtn = findElement(
+      tree,
+      (el) => el.type === "button" && el.props?.["aria-label"] === "删除 Jev API Key",
+    );
+    assert.equal(revealBtn, null, "复用大模型密钥时必须隐藏查看按钮");
+    assert.equal(deleteBtn, null, "复用大模型密钥时必须隐藏删除按钮");
+
+    // 切回 Jev 自身密钥（jev / voice_profile）时恢复显示查看与删除按钮
+    serverJev = {
+      ...serverJev,
+      source: "openrouter",
+      key_owner: "jev",
+      masked_key: "sk-or-...own9",
+    };
+    host.render({ frame: "voice", builtin: { status: { jev: { active_id: "default", key_set: true, feedback_ready: true } } } });
+    await tick(30);
+    const ownTree = host.tree();
+    assert.ok(
+      findElement(ownTree, (el) => el.type === "button" && el.props?.["aria-label"] === "查看 Jev API Key"),
+      "自有 Jev 密钥时应显示查看按钮",
+    );
+    assert.ok(
+      findElement(ownTree, (el) => el.type === "button" && el.props?.["aria-label"] === "删除 Jev API Key"),
+      "自有 Jev 密钥时应显示删除按钮",
+    );
+  } finally {
+    for (const fn of cleanups.reverse()) fn();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.fetch = prevFetch;
+    await server.close();
+  }
+});
+
+test("F14: VoiceHomeCard 保存白名单 / 令牌 / 控制授权 / 恢复备份成功后派发 JOB_WAKEUP_EVENT", async () => {
+  const server = await createViteSsr();
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+
+  let revision = 1;
+  let credRevision = 1;
+  let keyConfigured = true;
+  let voiceControlEnabled = false;
+  const baseSettings = {
+    enabled: false,
+    base_url: "https://ha.example.test:8123/",
+    entities: [{ entity_id: "light.desk", alias: "书桌灯", enabled: true, policy: "ask", media: [] }],
+  };
+  const wakeupDetails = [];
+  const mockWindow = createMockWindow({
+    invoke: async (cmd, args) => {
+      if (cmd === "voice_home_status") {
+        return {
+          revision,
+          credential_revision: credRevision,
+          key_configured: keyConfigured,
+          recovery_only: false,
+          voice_read_enabled: false,
+          voice_control_enabled: voiceControlEnabled,
+          settings: structuredClone(baseSettings),
+        };
+      }
+      if (cmd === "voice_home_save") {
+        revision += 1;
+        return {
+          revision,
+          settings: args?.input?.settings || structuredClone(baseSettings),
+          voice_read_enabled: false,
+          voice_control_enabled: false,
+        };
+      }
+      if (cmd === "voice_home_token_save") {
+        credRevision += 1;
+        keyConfigured = args?.input?.action === "set";
+        return {
+          credential_revision: credRevision,
+          key_configured: keyConfigured,
+        };
+      }
+      if (cmd === "voice_home_control_consent") {
+        voiceControlEnabled = Boolean(args?.input?.enabled);
+        return { voice_control_enabled: voiceControlEnabled };
+      }
+      if (cmd === "voice_home_backup_restore") {
+        revision += 1;
+        credRevision += 1;
+        keyConfigured = false;
+        voiceControlEnabled = false;
+        return {
+          revision,
+          credential_revision: credRevision,
+          settings: { enabled: false, base_url: "https://ha.example.test:8123/", entities: [] },
+        };
+      }
+      return {};
+    },
+  });
+  const docTarget = new EventTarget();
+  docTarget.hidden = false;
+  docTarget.visibilityState = "visible";
+  globalThis.window = mockWindow;
+  globalThis.document = docTarget;
+
+  const cleanups = [];
+  try {
+    const [{ default: VoiceHomeCard }, { JOB_WAKEUP_EVENT }, appDialog] = await Promise.all([
+      server.ssrLoadModule("/src/components/VoiceHomeCard.jsx"),
+      server.ssrLoadModule("/src/api/client.js"),
+      server.ssrLoadModule("/src/appDialog.js"),
+    ]);
+    const onWakeup = (ev) => wakeupDetails.push(ev?.detail || {});
+    mockWindow.addEventListener(JOB_WAKEUP_EVENT, onWakeup);
+    cleanups.push(() => mockWindow.removeEventListener(JOB_WAKEUP_EVENT, onWakeup));
+    cleanups.push(appDialog.subscribe((req) => {
+      if (req) appDialog.resolveDialog(req.id, true);
+    }));
+
+    const host = createHookHost(VoiceHomeCard);
+    cleanups.push(() => host.unmount());
+    host.render({ active: true });
+    await tick(30);
+
+    // 1. 保存白名单
+    const saveBtn = findElement(host.tree(), (el) => el.type === "button" && el.props?.id === "voice-home-save-entities");
+    assert.ok(saveBtn, "应找到保存所选设备按钮");
+    await saveBtn.props.onClick();
+    await tick(30);
+    assert.equal(wakeupDetails.length, 1, "保存白名单成功后应派发 JOB_WAKEUP_EVENT");
+
+    // 2. 开启/关闭控制授权
+    const consentBtn = findElement(host.tree(), (el) => el.type === "button" && el.props?.id === "voice-home-control-consent");
+    assert.ok(consentBtn, "应找到控制授权按钮");
+    await consentBtn.props.onClick();
+    await tick(30);
+    assert.equal(wakeupDetails.length, 2, "更改控制授权成功后应派发 JOB_WAKEUP_EVENT");
+
+    // 3. 撤销令牌
+    const revokeBtn = findElement(host.tree(), (el) => el.type === "button" && el.props?.children === "撤销令牌");
+    assert.ok(revokeBtn, "应找到撤销令牌按钮");
+    await revokeBtn.props.onClick();
+    await tick(30);
+    assert.equal(wakeupDetails.length, 3, "保存/撤销令牌成功后应派发 JOB_WAKEUP_EVENT");
+
+    // 4. 恢复备份
+    const backupArea = findElement(host.tree(), (el) => el.type === "textarea" && el.props?.rows === 5);
+    assert.ok(backupArea, "应找到备份 JSON 输入框");
+    backupArea.props.onChange({ target: { value: "{\"version\":1}" } });
+    await tick(20);
+    const restoreBtn = findElement(
+      host.tree(),
+      (el) => el.type === "button" && el.props?.children === "从粘贴的备份恢复（撤销旧令牌）",
+    );
+    assert.ok(restoreBtn, "应找到恢复备份按钮");
+    await restoreBtn.props.onClick();
+    await tick(30);
+    assert.equal(wakeupDetails.length, 4, "恢复备份成功后应派发 JOB_WAKEUP_EVENT");
+  } finally {
+    for (const fn of cleanups.reverse()) fn();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    await server.close();
+  }
+});
+
 test("D-4c: VoicePluginsCard 状态签名纳入 llm.key_set 与 llm.configured，改密钥后立即重拉", async () => {
   const server = await createViteSsr();
   const prevWindow = globalThis.window;

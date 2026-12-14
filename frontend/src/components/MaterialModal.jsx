@@ -256,6 +256,39 @@ function resolveInitialModalForm(initialData) {
   };
 }
 
+function resolveMachineEffectiveModalParams({ initialData, initialForm, connectedMachine }) {
+  if (!initialData || !connectedMachine) return null;
+  const trimmedName = String(initialData.name || "").trim();
+  if (!trimmedName) return null;
+  const parsedList = initialForm.isSurfaceOnly ? [] : parseThicknessList(initialForm.thicknessStr);
+  const rawTargetThick = initialForm.isSurfaceOnly
+    ? "surface"
+    : initialData.target_thickness != null && String(initialData.target_thickness).trim() !== ""
+      ? String(initialData.target_thickness).trim()
+      : parsedList[0] != null
+        ? String(parsedList[0])
+        : "";
+  if (!rawTargetThick) return null;
+  const targetMode = resolveMachineTargetMode({
+    machineMode: initialData.machine_mode,
+    laserMode: initialData.laser_mode,
+    engravingMode: initialData.engraving_mode,
+  });
+  const hit =
+    findMachineMaterialEntry(connectedMachine, trimmedName, initialData.aliases, rawTargetThick, targetMode)
+    || (targetMode === "photo"
+      ? findMachineMaterialEntry(connectedMachine, trimmedName, initialData.aliases, rawTargetThick, "raster")
+      : null);
+  if (!hit?.entry) return null;
+  const maxPower = Number(hit.entry.laser_max_power);
+  const feed = Number(hit.entry.feed_rate);
+  if (!Number.isFinite(maxPower) || !Number.isFinite(feed) || feed <= 0) return null;
+  return {
+    power: Math.max(1, Math.min(100, Math.round(maxPower / 10))),
+    feedRate: Math.round(feed),
+  };
+}
+
 function MaterialModalDialog({ initialData, connectedMachine = null, onClose, onSaved, onDeleted }) {
   const isEditing = Boolean(initialData && initialData.name);
   const hasConnectedMachine = Boolean(connectedMachine && connectedMachine.target);
@@ -267,6 +300,9 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
   const [thicknessStr, setThicknessStr] = useState(initialForm.thicknessStr);
   const [power, setPower] = useState(initialForm.power);
   const [feedRate, setFeedRate] = useState(initialForm.feedRate);
+  const [paramsEdited, setParamsEdited] = useState(false);
+  const [thicknessResetNotice, setThicknessResetNotice] = useState("");
+  const stashedLibraryThicknessRef = useRef(null);
   // r111：连着已登记机器编辑时必须明确选“只改这台机器”或“改通用推荐”，默认不预选，未选不能保存
   const [saveTarget, setSaveTarget] = useState("");
   const [busy, setBusy] = useState(false);
@@ -304,6 +340,9 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
     setThicknessStr(next.thicknessStr);
     setPower(next.power);
     setFeedRate(next.feedRate);
+    setParamsEdited(false);
+    setThicknessResetNotice("");
+    stashedLibraryThicknessRef.current = null;
     setSaveTarget("");
     setError("");
     setBusy(false);
@@ -570,9 +609,18 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
               placeholder="例如：2, 3, 5"
               value={thicknessStr}
               disabled={busy || isSurfaceOnly || (needsSaveTargetChoice && saveTarget === "machine")}
-              onChange={(e) => setThicknessStr(e.target.value)}
+              onChange={(e) => {
+                setThicknessStr(e.target.value);
+                setThicknessResetNotice("");
+                stashedLibraryThicknessRef.current = null;
+              }}
               autoComplete="off"
             />
+            {thicknessResetNotice ? (
+              <div className="voice-hint voice-hint--warn" id="mat-f-thick-reset-notice" role="status">
+                {thicknessResetNotice}
+              </div>
+            ) : null}
             {isSurfaceOnly ? (
               <small className="lab-s-hint" id="mat-f-surface-hint">
                 表面通用雕刻条目不分厚度，保存时原位更新表面参数（不会新建 3 mm 厚度档）。
@@ -591,7 +639,10 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
                 max="100"
                 step="1"
                 value={power}
-                onChange={(e) => setPower(e.target.value)}
+                onChange={(e) => {
+                  setPower(e.target.value);
+                  setParamsEdited(true);
+                }}
                 placeholder="10 - 100"
               />
             </div>
@@ -605,7 +656,10 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
                 max="36000"
                 step="10"
                 value={feedRate}
-                onChange={(e) => setFeedRate(e.target.value)}
+                onChange={(e) => {
+                  setFeedRate(e.target.value);
+                  setParamsEdited(true);
+                }}
                 placeholder="300 - 6000"
               />
               <small className="lab-s-hint" id="mat-f-speed-hint">
@@ -628,6 +682,26 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
                     onChange={() => {
                       setSaveTarget("machine");
                       setError("");
+                      if (!isSurfaceOnly && thicknessStr.trim() !== initialForm.thicknessStr.trim()) {
+                        stashedLibraryThicknessRef.current = thicknessStr;
+                        setThicknessStr(initialForm.thicknessStr);
+                        setThicknessResetNotice(
+                          "「只改这台机器」不支持增删厚度，已还原原厚度规格；如需保存新厚度请改选「改通用推荐」。",
+                        );
+                      } else {
+                        setThicknessResetNotice("");
+                      }
+                      if (!paramsEdited) {
+                        const machineEff = resolveMachineEffectiveModalParams({
+                          initialData,
+                          initialForm,
+                          connectedMachine,
+                        });
+                        if (machineEff) {
+                          setPower(machineEff.power);
+                          setFeedRate(machineEff.feedRate);
+                        }
+                      }
                     }}
                     className="close-confirm-field"
                     disabled={busy}
@@ -651,6 +725,15 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
                     onChange={() => {
                       setSaveTarget("library");
                       setError("");
+                      if (stashedLibraryThicknessRef.current != null) {
+                        setThicknessStr(stashedLibraryThicknessRef.current);
+                        stashedLibraryThicknessRef.current = null;
+                      }
+                      setThicknessResetNotice("");
+                      if (!paramsEdited) {
+                        setPower(initialForm.power);
+                        setFeedRate(initialForm.feedRate);
+                      }
                     }}
                     className="close-confirm-field"
                     disabled={busy}

@@ -12,7 +12,7 @@ import {
   disconnectControllerConnection,
   dualChannelCardsView,
   isHostSerialAvailable,
-  normalizeNetworkHost,
+  formatNetworkTargetHost,
   normalizeSerialPort,
   probeControllerConnection,
   readMachineFeaturesStore,
@@ -90,7 +90,7 @@ function DeviceConnectionModalBody({
   const targetKey =
     effectiveMode === "serial"
       ? `serial:${normalizeSerialPort(serialPort)}:${baudrate}`
-      : `network:${normalizeNetworkHost(networkHost)}:${telnetPort}`;
+      : `network:${formatNetworkTargetHost(networkHost)}:${telnetPort}`;
   const probeEpochRef = useRef(0);
   useEffect(() => {
     probeEpochRef.current += 1;

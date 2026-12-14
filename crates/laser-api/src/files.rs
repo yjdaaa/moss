@@ -4,8 +4,9 @@ use super::*;
 pub(crate) fn is_spa_route(route: &str) -> bool {
     matches!(
         route,
-        "/draw" | "/material-lab" | "/voice" | "/camera" | "/twin"
+        "/draw" | "/material-lab" | "/voice" | "/camera" | "/twin" | "/ai"
     ) || route.starts_with("/draw/")
+        || route.starts_with("/ai/")
 }
 
 const PREVIEW_SUFFIXES: [&str; 9] = [
@@ -359,8 +360,8 @@ pub fn find_latest_uploaded_image(
         let Some(filename) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        // 防御性纵深：画板内部导出的临时位图绝不顶替用户主动上传的“最近图片”
-        if filename.starts_with("draw-up-") {
+        // 防御性纵深：画板内部导图与读卡测试卡照片绝不顶替用户主动上传的“最近图片”
+        if filename.starts_with("draw-up-") || filename.starts_with("card-up-") {
             continue;
         }
         let suffix = path

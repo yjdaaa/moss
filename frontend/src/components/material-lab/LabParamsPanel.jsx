@@ -86,12 +86,16 @@ export function LabParamsPanel({
               onClick={() => {
                 const curMat = materials[selectedMaterial];
                 const thicks = curMat?.thicknesses ? Object.keys(curMat.thicknesses) : [selectedThickness];
+                const intervalNum = Number(pixelSize);
                 setMaterialModalData({
                   name: selectedMaterial,
                   thicknesses: thicks,
                   power_percent: Math.max(1, Math.min(100, Math.round(maxPower / 10))),
                   feed_rate: feedRate,
                   passes,
+                  ...(activeMode === "raster" && Number.isFinite(intervalNum) && intervalNum > 0
+                    ? { line_interval_mm: intervalNum }
+                    : {}),
                   laser_mode: activeMode === "cut" ? "cut" : "engrave",
                   engraving_mode: activeMode === "cut" ? "cut" : activeMode,
                   existing_thicknesses: curMat?.thicknesses,

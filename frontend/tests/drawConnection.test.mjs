@@ -423,3 +423,32 @@ test("C1-4：画板采用反馈回填左侧自定义参数，工作台派生资�
   );
   assert.match(derivedBlock, /setFillNote\(fillResultNote\(/, "工作台派生资产水合必须补刷 fillNote");
 });
+
+test("F2：画板预览按“生效的机器实测来源”判过期：用了机器参数时换机器即过期，没用时换连接不过期", async () => {
+  const { drawGenerationSignature, isDrawPreviewStale, machineParamSignature } = await import("../src/drawConnection.js");
+  const base = { material: "椴木", thickness_mm: "3", connection_mode: "network", network_host: "10.0.1.10", network_telnet_port: "23" };
+  const machineA = { kind: "machine", machine_name: "Bench-A" };
+  const machineB = { kind: "machine", machine_name: "Bench-B" };
+  const library = { kind: "library" };
+  assert.equal(machineParamSignature(library), "");
+  assert.equal(machineParamSignature(null, undefined), "");
+  assert.equal(machineParamSignature(machineA), "machine:Bench-A");
+  assert.equal(machineParamSignature(machineB, machineA, library), "machine:Bench-A,Bench-B", "多图层多来源排序去重");
+
+  const sigA = drawGenerationSignature(base, { enabled: false, targetKey: machineParamSignature(machineA) }, "vector");
+  const sigB = drawGenerationSignature({ ...base, network_host: "10.0.1.20" }, { enabled: false, targetKey: machineParamSignature(machineB) }, "vector");
+  assert.equal(isDrawPreviewStale({ sceneRev: "r1", formSig: sigA }, { sceneRev: "r1", formSig: sigB }), true, "按 A 机器实测参数的预览换到 B 机器必须过期");
+  const sigLibNoConn = drawGenerationSignature(base, { enabled: false, targetKey: machineParamSignature(library) }, "vector");
+  const sigLibOther = drawGenerationSignature({ ...base, network_host: "192.0.2.88" }, { enabled: false, targetKey: machineParamSignature(library) }, "vector");
+  assert.equal(
+    isDrawPreviewStale({ sceneRev: "r1", formSig: sigLibNoConn }, { sceneRev: "r1", formSig: sigLibOther }),
+    false,
+    "没用机器专属参数的预览，只改连接目标不必重新生成",
+  );
+  const sigAThenDisconnected = drawGenerationSignature(base, { enabled: false, targetKey: machineParamSignature(library) }, "vector");
+  assert.equal(isDrawPreviewStale({ sceneRev: "r1", formSig: sigA }, { sceneRev: "r1", formSig: sigAThenDisconnected }), true, "用了机器参数的预览断开后回到通用推荐也要过期");
+  const { readPageSource } = await import("./pageSource.mjs");
+  const drawSrc = readPageSource("pages/DrawPage.jsx");
+  assert.match(drawSrc, /targetKey:\s*machineParamSignature\(/, "DrawPage 签名按生效的机器实测来源");
+  assert.match(drawSrc, /preview_machine_mismatch/, "DrawPage 应处理 409 preview_machine_mismatch 提示");
+});

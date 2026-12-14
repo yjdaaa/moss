@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复代码审查发现的 14 处问题：按 A 机器参数生成的预览不能再发到 B 机器，发送前读机器身份不再可能误打急停（2026-12-14）
+
+- **现象**：预览按 A 机器实测参数生成后可直接发到 B 机器（含同址换机）；发送前读 `$I` 在预检守卫解除后，控制器不应答会被当中途故障；机器只存部分用途参数后同材料其他用途 400；同址换上出厂默认名机器漏判并覆写机器名；读卡可把 A 机器烧的卡存到 B；未连机仍用旧机器参数；读卡照片顶替语音“最近上传”；`/ai` 刷新 404；Jev 查看 / 删除密钥与状态不一致；IPv6 键不匹配；读卡大图无像素上限等。
+- **根因与修复**：用了机器专属数据的预览记 `machine_binding`，发送入口与预检读完身份后各核对一次，不一致 409 `preview_machine_mismatch`；读身份移进预检可取消，信道不干净就干净失败；雕刻按用途找最近厚度（切割仍精确）；占位名与有效名互判换机；测试卡绑机器、跨机保存 409 需确认；机器参数只在目标已连接时叠加；读卡上传 `purpose=card`；`/ai` 进 SPA 白名单；Jev 状态带 `key_owner` 并查本地模型是否已下载；IPv6 键保留方括号；读卡解码限 12000 px / 64 MP；USB 配网收集全部占用串口。前端预览只在用了机器参数时随换机过期。
+- **验证**：每项先写修前失败的测试，另加同址换机绕过入口核对的回归测试（去掉预检再核对后该测试失败、刀路确实发出）与本地 Jev 文件清单一致性测试；`node scripts/verify.mjs --finish` 全部通过（2229 项 Rust 测试、753 项前端单测、浏览器测试、回环 E2E 与本机快更）。`connection.rs`、`files.rs`、`materials.rs`、`moss-usb-provision` 有 Windows 分支待 CI（partial）。未实机验证。
+- **关联**：`crates/laser-api/src/{send,safe_action,machine_registry,materials,workflow,files,connection}.rs`、`crates/laser-api/src/material_lab/{dispatch,preview,card_read}.rs`、`crates/laser-core/src/{material,card_reader}.rs`、`crates/laser-device/src/connection.rs`、`crates/laser-runtime/src/jev_feedback.rs`、`frontend/src/{drawConnection,workbenchParams,cardRead}.js`、`docs/developer/{safety,api-contracts,frontend-behavior}.md`。
+
 ### 修复创作画板 AI 生图与选中浮条收尾审查发现的问题：撤销撤错、其他图形被挤出雕刻、细线被裁掉等（2026-12-13）
 
 - **现象**：AI 放剪影后按 Ctrl/⌘+Z 撤掉的是上一张线稿；没分层的画布加切割外框或放剪影后，其余图形变成“未归层、不雕刻”；在图层面板改过后点「撤回本次修改」会冲掉改动；4096 像素大图的 1 像素细边框被当白边裁掉、纯黑白图缩小后细线消失；贴边线条补断线会把边上白边填黑；模型回弯引号的 SVG 让请求崩掉；大尺寸挂孔离内容不足 1 mm；“去掉外框”“不要加粗”反被当成加外框 / 加粗；未配置时仍先问要不要外发图片。

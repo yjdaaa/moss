@@ -539,6 +539,7 @@ impl ApiService {
             "border_cut",
             "border_cut_params",
             "laser_mode",
+            "machine_binding",
         ] {
             if let Some(val) = source_artifacts.get(inherited_key).filter(|v| !v.is_null()) {
                 artifacts.insert(inherited_key.into(), val.clone());
@@ -646,6 +647,9 @@ impl ApiService {
         if let Some(notice) = air_notice {
             record["air_assist_notice"] = serde_json::json!(notice);
             record["confirmation_snapshot"]["air_assist_notice"] = serde_json::json!(notice);
+        }
+        if let Some(binding) = record.pointer("/artifacts/machine_binding").cloned() {
+            record["confirmation_snapshot"]["machine_binding"] = binding;
         }
         if let Some(view) = draw_lab {
             record["draw_lab"] = view;

@@ -1023,6 +1023,28 @@ test("C1-6：最近任务仅在手动或反馈调参时开启自定义、补回�
   };
   assert.deepEqual(recentTaskRecall(regenText).custom, { power: "52", feed: "1500", passes: "1" });
 
+  // F10: 铭牌“外框没切透”反馈任务只调了 border_cut，回填不得误开内文自定义参数
+  const borderCutFeedbackText = {
+    ...libraryText,
+    workflow_id: "wf-border-cut-fb",
+    regenerated_from: "wf-lib-text",
+    feedback_origin: {
+      feedback_id: "fb-1",
+      feedback_type: "not_cut_through",
+      target_stage: "border_cut",
+    },
+    artifacts: {
+      ...libraryText.artifacts,
+      actual_params: { laser_max_power: 420, power_scale: 1000, feed_rate: 1800, passes: 1 },
+      border_cut_params: { laser_max_power: 900, power_scale: 1000, feed_rate: 240, passes: 2 },
+    },
+  };
+  assert.equal(
+    recentTaskRecall(borderCutFeedbackText).custom,
+    undefined,
+    "外框没切透反馈任务回填不应开启内文自定义参数",
+  );
+
   // 3) G-code 任务不打开自定义，且 HomePage.handleRecallTask 无 recall.custom 时必须显式关闭 customParams
   const gcodeWf = {
     workflow_id: "wf-gcode",
@@ -1076,4 +1098,28 @@ test("C1-6：最近任务仅在手动或反馈调参时开启自定义、补回�
   assert.equal(untouched.sliderValue, 2);
   assert.equal(untouched.shouldSubmit, false);
   assert.equal(untouched.submitValue, null);
+});
+
+test("F2：工作台预览签名纳入生效的机器实测来源且处理 409 提示", async () => {
+  const { isWorkbenchPreviewStale, workbenchInputSignature } = await import("../src/workbenchParams.js");
+  const sigA = workbenchInputSignature({
+    activeTool: "text",
+    textContent: "MOSS",
+    selectedMaterial: "椴木",
+    selectedThickness: "3",
+    targetKey: "network:10.0.1.10:23",
+  });
+  const sigB = workbenchInputSignature({
+    activeTool: "text",
+    textContent: "MOSS",
+    selectedMaterial: "椴木",
+    selectedThickness: "3",
+    targetKey: "network:10.0.1.20:23",
+  });
+  assert.notEqual(sigA, sigB, "切换 targetKey 必须让工作台预览签名变化");
+  assert.equal(isWorkbenchPreviewStale(sigA, sigB), true);
+  const { readPageSource } = await import("./pageSource.mjs");
+  const homeSrc = readPageSource("pages/HomePage.jsx");
+  assert.match(homeSrc, /targetKey:\s*machineParamSignature\(paramSource\)/, "HomePage 签名按生效的机器实测来源，而不是裸连接目标");
+  assert.match(homeSrc, /preview_machine_mismatch/, "HomePage 应处理 409 preview_machine_mismatch 提示");
 });

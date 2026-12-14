@@ -348,12 +348,13 @@ impl ApiService {
             .and_then(|record| record["fields"].as_object().cloned())
     }
 
-    /// 激光雕刻机当前真实占用的串口（供小智 USB 配网防止 `espflash` 误探/复位激光机）：
-    /// 1. 存在在途活动作业、待确认停机任务、启动预约、短 I/O 占用或保持中的串口长会话时，返回该真实占用的串口；
-    /// 2. 激光已连接（`is_laser_connected()`，含忙碌柔和接入 `deferred_handshake`）时，从实时连接目标
-    ///    （`connected_target_snapshot` / `active_default_connection_fields`）提取串口；当前连着 Wi-Fi 时返回 `None`；
-    /// 3. 激光已明确断开且无在途 / 待确认任务时返回 `None`，不封锁历史 `verified_connection` 串口。
-    pub fn active_laser_serial_port(&self) -> Option<String> {
+    /// 激光雕刻机当前真实占用的全部串口集合（供小智 USB 配网防止 `espflash` 误探/复位任意激光机）：
+    /// 1. 收集所有在途活动作业、待确认停机任务、启动预约、短 I/O 占用与保持中的串口长会话对应的串口；
+    /// 2. 若激光已连接（`is_laser_connected()`，含忙碌柔和接入 `deferred_handshake`），再并入实时连接目标
+    ///    （`connected_target_snapshot` / `active_default_connection_fields`）的串口；当前连着 Wi-Fi 时不追加；
+    /// 3. 激光已明确断开且无在途 / 待确认任务时返回空集合，不封锁历史 `verified_connection` 串口。
+    pub fn active_laser_serial_ports(&self) -> std::collections::BTreeSet<String> {
+        let mut ports = std::collections::BTreeSet::new();
         let serial_from_spec = |spec: &laser_device::ConnectionSpec| -> Option<String> {
             match spec {
                 laser_device::ConnectionSpec::Serial { port, .. } => {
@@ -397,7 +398,7 @@ impl ApiService {
                         .then(|| serial_from_target(&job.target))
                         .flatten()
                 }) {
-                    return Some(port);
+                    ports.insert(port);
                 }
             }
         }
@@ -412,7 +413,7 @@ impl ApiService {
                         .then(|| serial_from_target(&job.target))
                         .flatten()
                 }) {
-                    return Some(port);
+                    ports.insert(port);
                 }
             }
         }
@@ -423,7 +424,7 @@ impl ApiService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             for target in launching.active_targets.values() {
                 if let Some(port) = serial_from_target(target) {
-                    return Some(port);
+                    ports.insert(port);
                 }
             }
         }
@@ -434,7 +435,7 @@ impl ApiService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             for target in short_io.keys() {
                 if let Some(port) = serial_from_target(target) {
-                    return Some(port);
+                    ports.insert(port);
                 }
             }
         }
@@ -447,34 +448,39 @@ impl ApiService {
                 && let Some(port) = serial_from_target(&session.target_key)
                     .or_else(|| serial_from_target(&session.canonical_target))
             {
-                return Some(port);
+                ports.insert(port);
             }
         }
 
         if !self.is_laser_connected() {
-            return None;
+            return ports;
         }
         if let Some(snapshot) = self.connected_target_snapshot() {
             if let Some(spec) = snapshot.spec.as_ref() {
-                return serial_from_spec(spec);
+                if let Some(port) = serial_from_spec(spec) {
+                    ports.insert(port);
+                }
+                return ports;
             }
             if let Some(port) = serial_from_target(&snapshot.target_key) {
-                return Some(port);
+                ports.insert(port);
+                return ports;
             }
             if snapshot.target_key.starts_with("network:") {
-                return None;
+                return ports;
             }
         }
-        let fields = self.active_default_connection_fields()?;
-        if fields.get("connection_mode").and_then(|v| v.as_str()) != Some("serial") {
-            return None;
+        if let Some(fields) = self.active_default_connection_fields()
+            && fields.get("connection_mode").and_then(|v| v.as_str()) == Some("serial")
+            && let Some(port) = fields
+                .get("port")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            ports.insert(port.to_owned());
         }
-        fields
-            .get("port")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+        ports
     }
 
     /// 当前是否已有可用的激光机连接目标（工作台当前已连接或握手记住的连接，或严格模式审批下 `.env` 合法默认连接）。

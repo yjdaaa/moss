@@ -133,7 +133,28 @@ impl ApiService {
                 let has_card_reading = record
                     .get("card_reading")
                     .is_some_and(serde_json::Value::is_object);
-                serde_json::json!({
+                let sent_target = record
+                    .pointer("/send_result/target")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let resolved_machine = sent_target.and_then(|t| self.machine_summary_for_target(t));
+                let machine_id = record
+                    .get("machine_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| resolved_machine.as_ref().map(|m| m.id.clone()));
+                let machine_name = record
+                    .get("machine_name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| resolved_machine.as_ref().map(|m| m.display_name.clone()))
+                    .or_else(|| sent_target.map(str::to_owned));
+                let mut item = serde_json::json!({
                     "calibration_id": calibration_id,
                     "material": material,
                     "thickness_mm": thickness_mm,
@@ -142,7 +163,16 @@ impl ApiService {
                     "created_at": created_at,
                     "status": status,
                     "has_card_reading": has_card_reading,
-                })
+                });
+                if let Some(obj) = item.as_object_mut() {
+                    if let Some(id) = machine_id {
+                        obj.insert("machine_id".into(), serde_json::json!(id));
+                    }
+                    if let Some(name) = machine_name {
+                        obj.insert("machine_name".into(), serde_json::json!(name));
+                    }
+                }
+                item
             })
             .collect()
     }

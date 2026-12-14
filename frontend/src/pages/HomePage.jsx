@@ -37,7 +37,7 @@ import {
   workbenchTextPayload,
 } from "../workbenchParams.js";
 import { framingRequest, framingShapeText } from "../aiPreviewState.js";
-import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../drawConnection.js";
+import { drawConnectionPayload, drawTargetLabel, drawTargetReady, machineParamSignature } from "../drawConnection.js";
 import { exportFile } from "../saveFile.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { estopTargetArgs, visibleEstopContext, withConnectedEstopTarget } from "../globalEstop.js";
@@ -72,7 +72,7 @@ import {
   connectionTargetKey,
   describeConnectedTargetKey,
   disconnectControllerConnection,
-  normalizeNetworkHost,
+  formatNetworkTargetHost,
   normalizeSerialPort,
   probeControllerConnection,
   readBufferedDeviceLogs,
@@ -395,6 +395,11 @@ export function HomePage({
   const [busy, setBusy] = useState(false);
   const [framingBusy, setFramingBusy] = useState(false);
 
+  const currentConnectionKey =
+    connectionMode === "serial"
+      ? `serial:${normalizeSerialPort(serialPort)}:${baudrate}`
+      : `network:${formatNetworkTargetHost(networkHost)}:${telnetPort}`;
+
   const signatureInputs = {
     activeTool,
     textContent,
@@ -430,6 +435,7 @@ export function HomePage({
       : "",
     pixelSizeMm: hasRecommendation ? recommendedPixelSizeMm : null,
     workArea: `${maxWidthMm}x${maxHeightMm}`,
+    targetKey: machineParamSignature(paramSource),
   };
   const currentSignature = workbenchInputSignature(signatureInputs);
   const previewStale = Boolean(currentWorkflow?.workflow_id) && isWorkbenchPreviewStale(previewSignature, currentSignature);
@@ -552,10 +558,6 @@ export function HomePage({
   // 切换连接方式、串口、波特率或网络控制器地址时作废进行中的握手探测（旧目标的结果不再回写）。
   // 连接状态的复位与断开统一由 main.jsx 按 connectedChannelTargetChanged 判断：只点另一张通道卡时后端仍连着原通道，
   // 这里不能再把状态置成未连接；所选通道没握手过的问题由开刻 / 续雕前的 connectedTargetMismatch 门禁拦截。
-  const currentConnectionKey =
-    connectionMode === "serial"
-      ? `serial:${normalizeSerialPort(serialPort)}:${baudrate}`
-      : `network:${normalizeNetworkHost(networkHost)}:${telnetPort}`;
   const prevConnectionKeyRef = useRef(currentConnectionKey);
   const probeEpochRef = useRef(0);
   useEffect(() => {
@@ -1283,10 +1285,14 @@ export function HomePage({
         showAlert(warn, { title: "发送结果未知 · 禁止盲目重发", tone: "warning" });
         startStatusPolling(currentWorkflow.workflow_id);
       } else {
-        setOverlayStatus("failed");
+        const isMachineMismatch = res.status === 409 && res.data?.detail?.error_code === "preview_machine_mismatch";
+        setOverlayStatus(isMachineMismatch ? "pending" : "failed");
         const reason = res.data?.result || "发送门禁拦截或连接失败";
-        addLog("DISPATCH", reason, "error");
-        showAlert(reason, { title: "发送失败", tone: "error" });
+        addLog("DISPATCH", reason, isMachineMismatch ? "warn" : "error");
+        showAlert(reason, {
+          title: isMachineMismatch ? "目标机器不一致 · 请重新生成预览" : "发送失败",
+          tone: isMachineMismatch ? "warning" : "error",
+        });
       }
     } catch (e) {
       const deviceConnection = deviceConnectionRef.current;

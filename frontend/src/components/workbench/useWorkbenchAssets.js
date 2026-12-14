@@ -297,7 +297,7 @@ export function useWorkbenchAssets({
         activeTool,
         textStyle: textStyleEffective,
         imageEngravingMode,
-        target: currentTarget,
+        target: isCurrentTargetConnected ? currentTarget : "",
       });
       const res = await getJson(`/api/ui/material-recommendation?${query.toString()}`, {
         signal: controller?.signal,
@@ -311,7 +311,11 @@ export function useWorkbenchAssets({
         setRecommendedPasses(Math.max(1, Math.round(rec.passes || 1)));
         const px = Number(rec.pixel_size_mm);
         setRecommendedPixelSizeMm(rec.pixel_size_mm != null && Number.isFinite(px) && px > 0 ? px : null);
-        setParamSource(rec.param_source && typeof rec.param_source === "object" ? rec.param_source : null);
+        setParamSource(
+          isCurrentTargetConnected && rec.param_source && typeof rec.param_source === "object"
+            ? rec.param_source
+            : null,
+        );
         const gamma = Number(rec.midtone_gamma);
         setRecommendedMidtoneGamma(
           rec.midtone_gamma != null && Number.isFinite(gamma) && gamma >= 0.4 && gamma <= 2.5 ? gamma : null,
@@ -338,6 +342,7 @@ export function useWorkbenchAssets({
     textStyleEffective,
     imageEngravingMode,
     currentTarget,
+    isCurrentTargetConnected,
     connectionStatus?.connected,
     connectionStatus?.targetKey,
     recRefreshTick,

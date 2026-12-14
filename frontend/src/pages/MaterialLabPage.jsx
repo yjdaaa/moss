@@ -459,11 +459,17 @@ export function MaterialLabPage({
     },
   );
 
-  // 读取当前连接机器在机器名册里的激光器类型与机器材料实测表（切换连接目标或连通态时重新同步）
+  // 读取当前连接机器在机器名册里的激光器类型与机器材料实测表（仅当目标已连接时同步，未连回到默认）
   useEffect(() => {
     if (prevLabTargetRef.current !== currentLabTarget) {
       prevLabTargetRef.current = currentLabTarget;
       laserClassEditedRef.current = false;
+    }
+    if (!isCurrentTargetConnected) {
+      if (!laserClassEditedRef.current) {
+        setMatrixLaserClass("diode_low");
+      }
+      return undefined;
     }
     let alive = true;
     getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
@@ -478,7 +484,7 @@ export function MaterialLabPage({
     return () => {
       alive = false;
     };
-  }, [currentLabTarget, connectionStatus?.connected, connectionStatus?.targetKey]);
+  }, [currentLabTarget, isCurrentTargetConnected, connectionStatus?.connected, connectionStatus?.targetKey]);
 
   // 页面已在材料实验室时，响应跨页一次性跳转意图；挂载携带意图时顺带滚动到校准矩阵卡
   useEffect(() => {
@@ -521,7 +527,7 @@ export function MaterialLabPage({
     const nextClass = normalizeLaserClass(nextValue);
     laserClassEditedRef.current = true;
     setMatrixLaserClass(nextClass);
-    if (readOnly || !currentLabTarget) return;
+    if (readOnly || !isCurrentTargetConnected || !currentLabTarget) return;
     postJson("/api/machines", {
       action: "set_laser_class",
       target: currentLabTarget,
@@ -998,7 +1004,7 @@ export function MaterialLabPage({
       ...built.payload,
       work_area_width_mm: effectiveWorkspaceLimits.x_travel_mm,
       work_area_height_mm: effectiveWorkspaceLimits.y_travel_mm,
-      ...drawConnectionPayload(labConnectionForm),
+      ...(isCurrentTargetConnected ? drawConnectionPayload(labConnectionForm) : {}),
       ...labMotionPayload,
     };
     const testLabel =
@@ -1161,6 +1167,12 @@ export function MaterialLabPage({
       if (outcome.sendState) setMatrixSendState(outcome.sendState);
       setMatrixStatus(outcome.status);
       if (outcome.poll) startMatrixPolling(matrixId);
+      if (res.status === 409 && res.data?.detail?.error_code === "preview_machine_mismatch") {
+        void showAlert(res.data?.result || outcome.status, {
+          title: "目标机器不一致 · 请重新生成预览",
+          tone: "warning",
+        });
+      }
     } catch (e) {
       setMatrixBusy(false);
       setMatrixStatus(`发送网络异常: ${e.message}`);

@@ -855,6 +855,14 @@ fn commit_frozen_gcode_to_store(
         {
             map.insert("air_assist_notice".into(), serde_json::json!(notice));
         }
+        if let (Some(binding), Some(map)) = (
+            root.get("artifacts")
+                .and_then(|v| v.get("machine_binding"))
+                .cloned(),
+            snapshot.as_object_mut(),
+        ) {
+            map.insert("machine_binding".into(), binding);
+        }
         root.insert("confirmation_snapshot".into(), snapshot);
         root.insert(
             "updated_at".into(),

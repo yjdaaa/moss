@@ -1096,7 +1096,24 @@ fn machines_set_laser_class_validation_auth_and_test_card_resolution() {
     assert_eq!(fallback_card["result"]["power_min"], 252);
     assert_eq!(fallback_card["result"]["power_max"], 588);
 
-    // 6. 综合测试卡预览：未传 laser_class，按目标命中已登记机器 -> machine (co2)
+    // 6. 综合测试卡预览：未连接该目标即使已登记，也退回 default（F6）；连接后再按目标命中 machine (co2)
+    let disconnected_card = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "connection_mode": "network",
+            "network_host": "10.0.5.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(disconnected_card["success"], true, "{disconnected_card}");
+    assert_eq!(disconnected_card["result"]["laser_class"], "diode_low");
+    assert_eq!(disconnected_card["result"]["laser_class_source"], "default");
+
+    service.set_laser_connected_spec_with_deferred(&spec, false);
     let machine_card = post_json(
         &service,
         "/api/material-lab/preview",
@@ -1118,7 +1135,6 @@ fn machines_set_laser_class_validation_auth_and_test_card_resolution() {
     assert_eq!(machine_card["result"]["speed_max"], 7200);
 
     // 7. 请求没给连接字段时，按当前已连接目标仍命中机器名册里的 laser_class
-    service.set_laser_connected_spec_with_deferred(&spec, false);
     let connected_card = post_json(
         &service,
         "/api/material-lab/preview",
@@ -1211,9 +1227,11 @@ fn register_test_machine(
         version: Some("v4.1.1".into()),
         machine_name: Some(name.into()),
     };
-    service
+    let registered = service
         .register_machine_on_handshake(&spec, &identity)
-        .expect("register test machine")
+        .expect("register test machine");
+    service.set_laser_connected_spec(&spec);
+    registered
 }
 
 #[test]
@@ -1751,6 +1769,7 @@ fn machine_materials_custom_entry_not_in_library_does_not_leak_to_library_manage
     );
 
     // 没连这台机器时查不到冷杉木
+    service.set_laser_connected(false);
     let (st, no_rec) = get_json_status(
         &service,
         "/api/ui/material-recommendation?material=%E5%86%B7%E6%9D%89%E6%9C%A8&thickness_mm=4&laser_mode=engrave&engraving_mode=raster",
@@ -2179,8 +2198,18 @@ fn machine_materials_follow_machine_across_ip_and_serial_change() {
         .unwrap();
     assert_eq!(m_old.id, m_serial.id);
 
-    // 新 IP 与串口均查到同一份机器参数
-    for target in ["10.0.10.20:23", "COM8@115200"] {
+    // 新 IP 与串口均查到同一份机器参数（各自连接后生效）
+    for (spec, target) in [
+        (
+            laser_device::ConnectionSpec::Tcp {
+                host: "10.0.10.20".into(),
+                port: 23,
+            },
+            "10.0.10.20:23",
+        ),
+        (serial_spec.clone(), "COM8@115200"),
+    ] {
+        service.set_laser_connected_spec(&spec);
         let (st, rec) = get_json_status(
             &service,
             &format!(
@@ -2206,6 +2235,10 @@ fn machine_materials_follow_machine_across_ip_and_serial_change() {
     );
     assert_eq!(rec_other["result"]["param_source"]["kind"], "library");
     assert_ne!(rec_other["result"]["laser_max_power"], 345);
+    service.set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {
+        host: "10.0.10.20".into(),
+        port: 23,
+    });
     let (_, rec_still) = get_json_status(
         &service,
         "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=outline&target=10.0.10.20:23",
@@ -3164,4 +3197,920 @@ fn test_material_lab_calibrations_list_memory_fallback_without_store() {
         list["result"]["calibrations"][0]["calibration_id"],
         c1["result"]["calibration_id"]
     );
+}
+
+#[test]
+fn f3_machine_partial_thickness_mode_falls_back_to_library_with_accurate_param_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp).with_runtime_path(runtime_dir);
+
+    // 通用库建立一种只有 3 mm 的新材料（raster/outline/cut 齐全）
+    for (laser_mode, engraving_mode, power, feed) in [
+        ("engrave", Some("raster"), 410, 1800),
+        ("engrave", Some("outline"), 360, 1600),
+        ("cut", None, 820, 300),
+    ] {
+        let mut body = serde_json::json!({
+            "action": "save",
+            "material": "枫木板",
+            "thickness_mm": 3,
+            "laser_mode": laser_mode,
+            "laser_max_power": power,
+            "feed_rate": feed,
+            "passes": 1
+        });
+        if let Some(em) = engraving_mode {
+            body["engraving_mode"] = serde_json::json!(em);
+        }
+        let saved = post_json(&service, "/api/material-lab/manage", &body);
+        assert_eq!(saved["success"], true, "{saved}");
+    }
+
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.14.10".into(),
+        port: 23,
+    };
+    let _m = register_test_machine(&service, "10.0.14.10", 23, "Bench-Partial");
+    service.set_laser_connected_spec(&spec);
+
+    // 机器只存 5 mm raster 与 7 mm cut
+    for (thick, mode, power, feed) in [(5.0, "raster", 520, 1500), (7.0, "cut", 900, 220)] {
+        let (st, res) = post_status(
+            &service,
+            "/api/machines",
+            &serde_json::json!({
+                "action": "set_material_params",
+                "target": "10.0.14.10:23",
+                "material": "枫木板",
+                "thickness_mm": thick,
+                "mode": mode,
+                "params": {"laser_max_power": power, "feed_rate": feed, "passes": 1},
+                "source": "manual"
+            }),
+        );
+        assert_eq!(st, 200, "{res}");
+    }
+
+    // 1. 5 mm outline：回退通用库最近厚度 3 mm，且 param_source 标 library（不 400）
+    let (st_out, rec_out) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%9E%AB%E6%9C%A8%E6%9D%BF&thickness_mm=5&laser_mode=engrave&engraving_mode=outline&target=10.0.14.10:23",
+    );
+    assert_eq!(st_out, 200, "5mm outline 不应 400: {rec_out}");
+    assert_eq!(rec_out["result"]["matched_thickness_mm"], 3.0);
+    assert_eq!(rec_out["result"]["laser_max_power"], 360);
+    assert_eq!(rec_out["result"]["param_source"]["kind"], "library");
+
+    // 2. 7 mm raster：跳过只有 cut 的 7 mm，命中机器的 5 mm raster 并标 machine；7 mm outline 命中通用库 3 mm 并标 library
+    let (st_7r, rec_7r) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%9E%AB%E6%9C%A8%E6%9D%BF&thickness_mm=7&laser_mode=engrave&engraving_mode=raster&target=10.0.14.10:23",
+    );
+    assert_eq!(st_7r, 200, "7mm raster 不应 400: {rec_7r}");
+    assert_eq!(rec_7r["result"]["matched_thickness_mm"], 5.0);
+    assert_eq!(rec_7r["result"]["laser_max_power"], 520);
+    assert_eq!(rec_7r["result"]["param_source"]["kind"], "machine");
+
+    let (st_7o, rec_7o) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%9E%AB%E6%9C%A8%E6%9D%BF&thickness_mm=7&laser_mode=engrave&engraving_mode=outline&target=10.0.14.10:23",
+    );
+    assert_eq!(st_7o, 200, "7mm outline 不应 400: {rec_7o}");
+    assert_eq!(rec_7o["result"]["matched_thickness_mm"], 3.0);
+    assert_eq!(rec_7o["result"]["laser_max_power"], 360);
+    assert_eq!(rec_7o["result"]["param_source"]["kind"], "library");
+
+    // 3. 5 mm cut：仍严格要求精确厚度 -> 404/400 无推荐
+    let (st_5c, _) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%9E%AB%E6%9C%A8%E6%9D%BF&thickness_mm=5&laser_mode=cut&target=10.0.14.10:23",
+    );
+    assert_ne!(st_5c, 200, "切割不得跨厚度回退");
+}
+
+#[test]
+fn f6_disconnected_machine_falls_back_to_library_and_default_laser_class() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp).with_runtime_path(runtime_dir);
+    let font_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/fonts/geometry.ttf"
+    );
+
+    let spec_a = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.15.10".into(),
+        port: 23,
+    };
+    let spec_b = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.15.20".into(),
+        port: 23,
+    };
+    let _ma = register_test_machine(&service, "10.0.15.10", 23, "Bench-Disc-A");
+    let _mb = register_test_machine(&service, "10.0.15.20", 23, "Bench-Disc-B");
+    service.set_laser_connected_spec(&spec_a);
+    service.remember_verified_connection(&spec_a);
+
+    let (st, _) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.15.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster",
+            "params": {"laser_max_power": 666, "feed_rate": 1666, "passes": 1},
+            "source": "test_card"
+        }),
+    );
+    assert_eq!(st, 200);
+    let (st_lc, _) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_laser_class",
+            "target": "10.0.15.10:23",
+            "laser_class": "co2"
+        }),
+    );
+    assert_eq!(st_lc, 200);
+
+    // 1. 已连接 A 时：推荐、文字预览与测试卡均使用 A 的实测值与 co2
+    let (st, rec_conn) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=raster&target=10.0.15.10:23",
+    );
+    assert_eq!(st, 200, "{rec_conn}");
+    assert_eq!(rec_conn["result"]["laser_max_power"], 666);
+    assert_eq!(rec_conn["result"]["param_source"]["kind"], "machine");
+
+    // 2. 断开连接（verified_connection 仍指向 A）：推荐、文字预览与测试卡均回退通用库 / default
+    service.set_laser_connected(false);
+    let (st, rec_disc) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=raster&target=10.0.15.10:23",
+    );
+    assert_eq!(st, 200, "{rec_disc}");
+    assert_ne!(
+        rec_disc["result"]["laser_max_power"], 666,
+        "未连机器时不得叠加旧机器实测功率: {rec_disc}"
+    );
+    assert_eq!(rec_disc["result"]["param_source"]["kind"], "library");
+
+    let text_disc = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "font_path": font_path,
+            "material": "椴木",
+            "thickness_mm": 3,
+            "text_fill": "fill"
+        }),
+    );
+    assert_eq!(text_disc["success"], true, "{text_disc}");
+    assert_ne!(
+        text_disc["result"]["artifacts"]["actual_params"]["laser_max_power"], 666.0,
+        "已断开时不得回退 verified_connection 套用旧机器参数: {text_disc}"
+    );
+    assert_eq!(
+        text_disc["result"]["artifacts"]["param_source"]["kind"],
+        "library"
+    );
+
+    let card_disc = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "connection_mode": "network",
+            "network_host": "10.0.15.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(card_disc["success"], true, "{card_disc}");
+    assert_eq!(card_disc["result"]["laser_class"], "diode_low");
+    assert_eq!(card_disc["result"]["laser_class_source"], "default");
+
+    // 3. 当前连着 B，却查询 target=A：A 未连接，仍用通用库并标 library
+    service.set_laser_connected_spec(&spec_b);
+    let (st, rec_other) = get_json_status(
+        &service,
+        "/api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=raster&target=10.0.15.10:23",
+    );
+    assert_eq!(st, 200, "{rec_other}");
+    assert_ne!(rec_other["result"]["laser_max_power"], 666);
+    assert_eq!(rec_other["result"]["param_source"]["kind"], "library");
+}
+
+#[test]
+fn f2_same_address_swap_detected_in_preflight_identity_blocks_bound_preview_without_writing_job() {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    // 同一地址上的控制器：`$I` 回报的机器名由测试切换（模拟没点“连接检查”就把串口 / IP 换接到另一台机器）
+    struct SwapGrbl {
+        rx: Mutex<VecDeque<String>>,
+        name: Arc<Mutex<String>>,
+        written: Arc<Mutex<Vec<String>>>,
+    }
+    impl laser_device::DeviceTransport for SwapGrbl {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            self.written.lock().unwrap().push(line.trim().to_owned());
+            let mut q = self.rx.lock().unwrap();
+            match line.trim() {
+                "$$" => {
+                    for s in ["$30=1000", "$32=1", "$130=300.0", "$131=200.0", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$CD" => q.push_back("error:3".to_owned()),
+                "$I" => {
+                    let name = self.name.lock().unwrap().clone();
+                    q.push_back("[VER:3.7 FluidNC v4.1.1:]".to_owned());
+                    q.push_back(format!("[MSG:Machine: {name}]"));
+                    q.push_back("ok".to_owned());
+                }
+                _ => q.push_back("ok".to_owned()),
+            }
+            Ok(())
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            if cmd == laser_device::RealtimeCommand::StatusQuery {
+                self.rx
+                    .lock()
+                    .unwrap()
+                    .push_back("<Idle|MPos:0.000,0.000,0.000|Bf:15,128>".to_owned());
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            Ok(self.rx.lock().unwrap().pop_front())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let device_name = Arc::new(Mutex::new("Bench-Swap-A".to_owned()));
+    let written = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (name_for_factory, written_for_factory) = (device_name.clone(), written.clone());
+    let service = lab_service(&temp)
+        .with_runtime_path(runtime_dir)
+        .with_transport_factory(Arc::new(move |_spec| {
+            Ok(Box::new(SwapGrbl {
+                rx: Mutex::new(VecDeque::new()),
+                name: name_for_factory.clone(),
+                written: written_for_factory.clone(),
+            }) as Box<dyn laser_device::DeviceTransport>)
+        }));
+    let font_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/fonts/geometry.ttf"
+    );
+
+    let m_a = register_test_machine(&service, "10.0.17.10", 23, "Bench-Swap-A");
+    let (st, _) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.17.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster",
+            "params": {"laser_max_power": 510, "feed_rate": 1700, "passes": 1},
+            "source": "test_card"
+        }),
+    );
+    assert_eq!(st, 200);
+
+    // 连着机器 A 生成预览：绑定 A
+    let preview = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "font_path": font_path,
+            "material": "椴木",
+            "thickness_mm": 3,
+            "text_fill": "fill"
+        }),
+    );
+    assert_eq!(preview["success"], true, "{preview}");
+    assert_eq!(
+        preview["result"]["artifacts"]["machine_binding"]["machine_id"], m_a.id,
+        "{preview}"
+    );
+    let wf = preview["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 断开后同一地址换接了机器 B（名册里该地址仍属 A，入口核对会放行），直接开刻：
+    // 预检新建连读 `$I` 发现换机后必须按真实机器再核对，拒发且不写任何刀路行
+    service.set_laser_connected(false);
+    *device_name.lock().unwrap() = "Bench-Swap-B".to_owned();
+    written.lock().unwrap().clear();
+    let (st_swap, res_swap) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "10.0.17.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(st_swap, 409, "{res_swap}");
+    assert_eq!(
+        res_swap["detail"]["error_code"], "preview_machine_mismatch",
+        "{res_swap}"
+    );
+    let lines = written.lock().unwrap().clone();
+    assert!(lines.iter().any(|l| l == "$I"), "预检应读身份: {lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("G1") || l.starts_with("M3") || l.starts_with("M4")),
+        "换机被拒时不得写出任何刀路行: {lines:?}"
+    );
+    // 预览记录不被作废：换回机器 A 并重新握手登记（相当于点“连接检查”）后仍可正常发送。
+    // 没重新握手时名册里这个地址属于 B，入口核对按 B 拒绝——不握手无法知道换回来的是 A，保守拒绝是对的。
+    *device_name.lock().unwrap() = "Bench-Swap-A".to_owned();
+    let (st_stale, _) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "10.0.17.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(st_stale, 409, "未重新握手前名册仍记着 B，应保守拒绝");
+    let m_a_again = register_test_machine(&service, "10.0.17.10", 23, "Bench-Swap-A");
+    assert_eq!(m_a_again.id, m_a.id, "按机器名归并回原机器 A");
+    let (st_back, res_back) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "10.0.17.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(st_back, 200, "换回原机器应能正常发送: {res_back}");
+    let _ = wait_for_status(&service, &wf, "completed");
+}
+
+#[test]
+fn f2_preview_machine_binding_blocks_cross_machine_send_and_allows_same_machine_or_library() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    struct SimpleOkGrbl {
+        rx: Mutex<VecDeque<String>>,
+    }
+    impl laser_device::DeviceTransport for SimpleOkGrbl {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            let mut q = self.rx.lock().unwrap();
+            match line.trim() {
+                "$$" => {
+                    for s in ["$30=1000", "$32=1", "$130=300.0", "$131=200.0", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$CD" | "$I" => q.push_back("error:3".to_owned()),
+                _ => q.push_back("ok".to_owned()),
+            }
+            Ok(())
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            if cmd == laser_device::RealtimeCommand::StatusQuery {
+                self.rx
+                    .lock()
+                    .unwrap()
+                    .push_back("<Idle|MPos:0.000,0.000,0.000|Bf:15,128>".to_owned());
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            Ok(self.rx.lock().unwrap().pop_front())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp)
+        .with_runtime_path(runtime_dir)
+        .with_transport_factory(std::sync::Arc::new(|_spec| {
+            Ok(Box::new(SimpleOkGrbl {
+                rx: Mutex::new(VecDeque::new()),
+            }) as Box<dyn laser_device::DeviceTransport>)
+        }));
+    let font_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/fonts/geometry.ttf"
+    );
+
+    let spec_a = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.16.10".into(),
+        port: 23,
+    };
+    let spec_a_alt = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.16.11".into(),
+        port: 23,
+    };
+    let spec_b = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.16.20".into(),
+        port: 23,
+    };
+
+    let m_a = register_test_machine(&service, "10.0.16.10", 23, "Bench-Bind-A");
+    let m_a_alt = register_test_machine(&service, "10.0.16.11", 23, "Bench-Bind-A");
+    assert_eq!(
+        m_a.id, m_a_alt.id,
+        "同机器名不同 IP 应归并为同一 machine_id"
+    );
+    let m_b = register_test_machine(&service, "10.0.16.20", 23, "Bench-Bind-B");
+    assert_ne!(m_a.id, m_b.id);
+
+    // 给机器 A 存实测材料参数（椴木 3mm raster）和激光器类型（co2）
+    let (st, _) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.16.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster",
+            "params": {"laser_max_power": 510, "feed_rate": 1700, "passes": 1},
+            "source": "test_card"
+        }),
+    );
+    assert_eq!(st, 200);
+    let (st, _) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_laser_class",
+            "target": "10.0.16.10:23",
+            "laser_class": "co2"
+        }),
+    );
+    assert_eq!(st, 200);
+
+    // 1. 连着机器 A 生成文字预览 -> artifacts 与 confirmation_snapshot 记录 machine_binding
+    service.set_laser_connected_spec(&spec_a);
+    let preview_a = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "font_path": font_path,
+            "material": "椴木",
+            "thickness_mm": 3,
+            "text_fill": "fill"
+        }),
+    );
+    assert_eq!(preview_a["success"], true, "{preview_a}");
+    let wf_a = preview_a["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let expected_binding = serde_json::json!({
+        "target": "10.0.16.10:23",
+        "machine_id": m_a.id,
+        "display_name": "Bench-Bind-A"
+    });
+    assert_eq!(
+        preview_a["result"]["artifacts"]["machine_binding"], expected_binding,
+        "{preview_a}"
+    );
+    assert_eq!(
+        preview_a["result"]["confirmation_snapshot"]["machine_binding"], expected_binding,
+        "{preview_a}"
+    );
+
+    // 发到机器 B -> 409 preview_machine_mismatch
+    service.set_laser_connected_spec(&spec_b);
+    let (st_mis, res_mis) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_a,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "10.0.16.20",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(st_mis, 409, "{res_mis}");
+    assert_eq!(
+        res_mis["detail"]["error_code"], "preview_machine_mismatch",
+        "{res_mis}"
+    );
+    assert_eq!(
+        res_mis["result"],
+        "这份预览按「Bench-Bind-A」的实测参数生成，现在连的是「Bench-Bind-B」，请重新生成预览"
+    );
+
+    // 换到同一台机器 A 的另一个 IP（同一 machine_id） -> 放行！
+    service.set_laser_connected_spec(&spec_a_alt);
+    let (st_same, res_same) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_a,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "10.0.16.11",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(st_same, 200, "同 machine_id 换 IP 不得拦: {res_same}");
+    let _ = wait_for_status(&service, &wf_a, "completed");
+
+    // 2. 测试卡仅用到了机器 A 的 laser_class（亚克力没有机器实测材料参数，但 laser_class_source == machine）
+    service.set_laser_connected_spec(&spec_a);
+    let card_a = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "亚克力",
+            "thickness_mm": 3,
+            "test_type": "card"
+        }),
+    );
+    assert_eq!(card_a["success"], true, "{card_a}");
+    assert_eq!(card_a["result"]["laser_class_source"], "machine");
+    assert_eq!(
+        card_a["result"]["artifacts"]["machine_binding"], expected_binding,
+        "{card_a}"
+    );
+    let cal_id = card_a["result"]["calibration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    service.set_laser_connected_spec(&spec_b);
+    let (st_card_mis, res_card_mis) = post_status(
+        &service,
+        "/api/material-lab/send",
+        &serde_json::json!({
+            "calibration_id": cal_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "10.0.16.20",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(st_card_mis, 409, "{res_card_mis}");
+    assert_eq!(
+        res_card_mis["detail"]["error_code"], "preview_machine_mismatch",
+        "{res_card_mis}"
+    );
+    assert_eq!(
+        res_card_mis["result"],
+        "这份预览按「Bench-Bind-A」的实测参数生成，现在连的是「Bench-Bind-B」，请重新生成预览"
+    );
+
+    // 3. 未用机器专属数据的预览（未连接生成通用库预览）不受影响，发到 B 正常放行
+    service.set_laser_connected(false);
+    let preview_lib = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "font_path": font_path,
+            "material": "椴木",
+            "thickness_mm": 3,
+            "text_fill": "fill"
+        }),
+    );
+    assert_eq!(preview_lib["success"], true, "{preview_lib}");
+    assert!(
+        preview_lib["result"]["artifacts"]
+            .get("machine_binding")
+            .is_none(),
+        "未用机器专属数据时不应写 machine_binding: {preview_lib}"
+    );
+    let wf_lib = preview_lib["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    service.set_laser_connected_spec(&spec_b);
+    let (st_lib, res_lib) = post_status(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_lib,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "10.0.16.20",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(st_lib, 200, "通用库预览不受跨机限制: {res_lib}");
+    let _ = wait_for_status(&service, &wf_lib, "completed");
+}
+
+#[test]
+fn f5_card_machine_id_summary_and_select_cell_mismatch_confirm() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    struct CardSendGrbl {
+        rx: Mutex<VecDeque<String>>,
+    }
+    impl laser_device::DeviceTransport for CardSendGrbl {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            let mut q = self.rx.lock().unwrap();
+            match line.trim() {
+                "$$" => {
+                    for s in ["$30=1000", "$32=1", "$130=300.0", "$131=200.0", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$CD" | "$I" => q.push_back("error:3".to_owned()),
+                _ => q.push_back("ok".to_owned()),
+            }
+            Ok(())
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            if cmd == laser_device::RealtimeCommand::StatusQuery {
+                self.rx
+                    .lock()
+                    .unwrap()
+                    .push_back("<Idle|MPos:0.000,0.000,0.000|Bf:15,128>".to_owned());
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            Ok(self.rx.lock().unwrap().pop_front())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp)
+        .with_runtime_path(runtime_dir)
+        .with_transport_factory(std::sync::Arc::new(|_spec| {
+            Ok(Box::new(CardSendGrbl {
+                rx: Mutex::new(VecDeque::new()),
+            }) as Box<dyn laser_device::DeviceTransport>)
+        }));
+
+    let spec_a = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.17.10".into(),
+        port: 23,
+    };
+    let m_a = register_test_machine(&service, "10.0.17.10", 23, "Bench-Card-A");
+    let m_b = register_test_machine(&service, "10.0.17.20", 23, "Bench-Card-B");
+    assert_ne!(m_a.id, m_b.id);
+
+    // 1. 连着机器 A 预览测试卡 -> 记录带 machine_id / machine_name，calibrations 摘要带 machine_name
+    service.set_laser_connected_spec(&spec_a);
+    let card_a = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card"}),
+    );
+    assert_eq!(card_a["success"], true, "{card_a}");
+    assert_eq!(card_a["result"]["machine_id"], m_a.id);
+    assert_eq!(card_a["result"]["machine_name"], "Bench-Card-A");
+    let cal_a = card_a["result"]["calibration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (st_list, list) = get_json_status(
+        &service,
+        "/api/material-lab/calibrations?test_type=card&limit=10",
+    );
+    assert_eq!(st_list, 200, "{list}");
+    let item_a = list["result"]["calibrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["calibration_id"] == cal_a)
+        .unwrap();
+    assert_eq!(item_a["machine_id"], m_a.id, "{item_a}");
+    assert_eq!(item_a["machine_name"], "Bench-Card-A", "{item_a}");
+
+    // 2. select-cell 试图存到机器 B（save_to=machine）-> 409 card_machine_mismatch
+    let (st_mis, res_mis) = post_status(
+        &service,
+        "/api/material-lab/select-cell",
+        &serde_json::json!({
+            "calibration_id": cal_a,
+            "cell_number": 1,
+            "save_to": "machine",
+            "target": "10.0.17.20:23"
+        }),
+    );
+    assert_eq!(st_mis, 409, "{res_mis}");
+    assert_eq!(
+        res_mis["detail"]["error_code"], "card_machine_mismatch",
+        "{res_mis}"
+    );
+    assert_eq!(
+        res_mis["result"],
+        "这张卡是在「Bench-Card-A」上烧的，确定存到「Bench-Card-B」？"
+    );
+
+    // 3. 带 confirm_other_machine=true 重发 -> 200 成功存进 B
+    let (st_ok, res_ok) = post_status(
+        &service,
+        "/api/material-lab/select-cell",
+        &serde_json::json!({
+            "calibration_id": cal_a,
+            "cell_number": 1,
+            "save_to": "machine",
+            "target": "10.0.17.20:23",
+            "confirm_other_machine": true
+        }),
+    );
+    assert_eq!(st_ok, 200, "{res_ok}");
+    assert_eq!(res_ok["result"]["machine"]["id"], m_b.id);
+
+    // 4. 预览时未连接，发送给 A 时补写 machine_id / machine_name -> 之后存到 B 同样返回 409
+    service.set_laser_connected(false);
+    let card_disc = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card"}),
+    );
+    let cal_disc = card_disc["result"]["calibration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(card_disc["result"].get("machine_id").is_none());
+
+    service.set_laser_connected_spec(&spec_a);
+    let (st_send, res_send) = post_status(
+        &service,
+        "/api/material-lab/send",
+        &serde_json::json!({
+            "calibration_id": cal_disc,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "10.0.17.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(st_send, 200, "{res_send}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while service.active_job_count() > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (st_list2, list2) = get_json_status(
+        &service,
+        "/api/material-lab/calibrations?test_type=card&limit=10",
+    );
+    assert_eq!(st_list2, 200, "{list2}");
+    let item_disc = list2["result"]["calibrations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["calibration_id"] == cal_disc)
+        .unwrap();
+    assert_eq!(item_disc["machine_name"], "Bench-Card-A", "{item_disc}");
+
+    let (st_mis2, res_mis2) = post_status(
+        &service,
+        "/api/material-lab/select-cell",
+        &serde_json::json!({
+            "calibration_id": cal_disc,
+            "cell_number": 1,
+            "save_to": "both",
+            "target": "10.0.17.20:23"
+        }),
+    );
+    assert_eq!(st_mis2, 409, "{res_mis2}");
+    assert_eq!(res_mis2["detail"]["error_code"], "card_machine_mismatch");
+}
+
+#[test]
+fn f7_upload_raw_purpose_card_isolates_from_latest_upload_and_rejects_heic() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    let upload_root = temp.path().join("uploads");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    std::fs::create_dir_all(&upload_root).unwrap();
+    let service = lab_service(&temp)
+        .with_runtime_path(runtime_dir)
+        .with_upload_root(upload_root.clone());
+
+    // 生成测试卡并合成真图
+    let card = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card"}),
+    );
+    assert_eq!(card["success"], true, "{card}");
+    let cal_id = card["result"]["calibration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (card_jpg, _) =
+        synthesize_card_jpeg_from_layout(&card["result"]["card_layout"], false, false, false);
+
+    // 1. 先上传一张普通用户图片
+    let raw_req = |url: &str, filename: &str, bytes: &[u8]| -> (u16, serde_json::Value) {
+        let mut req = format!(
+            "POST {url} HTTP/1.1\r\nHost: 127.0.0.1:9666\r\nContent-Type: application/octet-stream\r\nX-Upload-Filename: {filename}\r\nContent-Length: {}\r\n\r\n",
+            bytes.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(bytes);
+        let raw = service.handle_http(&req);
+        let head =
+            String::from_utf8_lossy(&raw[..raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap()]);
+        let status: u16 = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, parse_json_response(&raw))
+    };
+
+    let (st_user, user_up) = raw_req("/api/upload/raw", "user-photo.jpg", &card_jpg);
+    assert_eq!(st_user, 200, "{user_up}");
+    let user_file = user_up["result"]["filename"].as_str().unwrap().to_owned();
+
+    // 2. 用 ?purpose=card 上传测试卡照片：带 card-up- 前缀、不污染 latest_upload、读卡接口能正常解析
+    let (st_card, card_up) = raw_req("/api/upload/raw?purpose=card", "card-snap.jpg", &card_jpg);
+    assert_eq!(st_card, 200, "{card_up}");
+    let card_file = card_up["result"]["filename"].as_str().unwrap().to_owned();
+    assert!(
+        card_file.starts_with("card-up-"),
+        "purpose=card 文件名应带 card-up- 前缀: {card_file}"
+    );
+
+    let latest =
+        crate::files::find_latest_uploaded_image(&upload_root, crate::unix_seconds() + 10, 1800)
+            .expect("应仍返回用户主动上传的照片");
+    assert_eq!(latest.filename, user_file);
+
+    // 防御性测试：即便 uploads/ 里出现 card-up- 文件，find_latest_uploaded_image 也要跳过
+    std::fs::write(upload_root.join("card-up-9999999999-test.jpg"), &card_jpg).unwrap();
+    let latest_after =
+        crate::files::find_latest_uploaded_image(&upload_root, crate::unix_seconds() + 10, 1800)
+            .unwrap();
+    assert_eq!(latest_after.filename, user_file);
+
+    // 读卡接口能解析 purpose=card 上传的文件
+    let (st_read, read_res) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({
+            "calibration_id": cal_id,
+            "image_file": card_file
+        }),
+    );
+    assert_eq!(
+        st_read, 200,
+        "read-card 必须能解析 purpose=card 照片: {read_res}"
+    );
+
+    // 3. purpose=card 遇 .heic / .heif 返回 400 card_image_unsupported + “请把照片存成 JPG 再传”
+    for name in ["IMG_0001.heic", "IMG_0002.HEIF"] {
+        let (st_heic, heic_res) = raw_req("/api/upload/raw?purpose=card", name, b"fake-heic");
+        assert_eq!(st_heic, 400, "{name}: {heic_res}");
+        assert_eq!(
+            heic_res["detail"]["error_code"], "card_image_unsupported",
+            "{name}: {heic_res}"
+        );
+        assert!(
+            heic_res["result"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("请把照片存成 JPG 再传"),
+            "{name}: {heic_res}"
+        );
+    }
 }

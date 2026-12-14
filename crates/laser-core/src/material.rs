@@ -111,17 +111,26 @@ pub fn recommend_in_library(
     };
     let (matched_thickness_mm, params, surface) = if let Some(params) = surface_params {
         (thickness_mm, params, true)
-    } else {
+    } else if normalized_mode == "cut" {
         let (thickness, modes) = entry
             .thicknesses
             .iter()
             .filter_map(|(key, modes)| numeric(key).map(|v| (v, modes)))
+            .find(|(v, _)| (*v - thickness_mm).abs() <= 1e-9)?;
+        (thickness, pick(modes)?, false)
+    } else {
+        // 雕刻（raster / outline）找最近厚度时只在含该用途参数的厚度里找，
+        // 避免机器只存某厚度的部分用途（如只存 raster 或只存 cut）时阻断其他用途回退。
+        let (thickness, params) = entry
+            .thicknesses
+            .iter()
+            .filter_map(|(key, modes)| Some((numeric(key)?, pick(modes)?)))
             .min_by(|(a, _), (b, _)| {
                 (a - thickness_mm)
                     .abs()
                     .total_cmp(&(b - thickness_mm).abs())
             })?;
-        (thickness, pick(modes)?, false)
+        (thickness, params, false)
     };
     Some(Recommendation {
         material: name.to_owned(),
@@ -1114,5 +1123,86 @@ mod tests {
         assert_eq!(res.params.feed_rate, 320);
         assert_eq!(res.params.passes, 2);
         assert!(res.params.laser_max_power < 255);
+    }
+
+    #[test]
+    fn recommend_engrave_skips_partial_thickness_missing_mode_while_cut_stays_exact() {
+        let cell = |power: i32, feed: i32| ParamCell {
+            laser_min_power: 0,
+            laser_max_power: power,
+            feed_rate: feed,
+            travel_rate: 3000,
+            threshold: -1,
+            passes: 1,
+            pixel_size_mm: 0.1,
+            power_scale: Some(1000),
+            source: None,
+            notes: None,
+            updated_at: None,
+            extra: Default::default(),
+        };
+        let mut lib = builtin_material_library();
+        lib.materials.clear();
+        let mut entry = laser_contracts::MaterialEntry::default();
+        entry.thicknesses.insert(
+            "3".into(),
+            laser_contracts::ThicknessEntry {
+                engrave: Some(laser_contracts::EngraveModes {
+                    raster: Some(cell(400, 1800)),
+                    outline: Some(cell(350, 1600)),
+                }),
+                cut: Some(cell(800, 300)),
+            },
+        );
+        // 5 mm 只存了 raster，没存 outline/cut
+        entry.thicknesses.insert(
+            "5".into(),
+            laser_contracts::ThicknessEntry {
+                engrave: Some(laser_contracts::EngraveModes {
+                    raster: Some(cell(555, 1500)),
+                    outline: None,
+                }),
+                cut: None,
+            },
+        );
+        // 7 mm 只存了 cut，没存雕刻
+        entry.thicknesses.insert(
+            "7".into(),
+            laser_contracts::ThicknessEntry {
+                engrave: None,
+                cut: Some(cell(900, 200)),
+            },
+        );
+        lib.materials.insert("测试木板".into(), entry);
+
+        // 5 mm outline 应跳过只有 raster 的 5 mm，回退到含 outline 的最近厚度 3 mm
+        let rec_outline =
+            recommend_in_library(&lib, "测试木板", 5.0, "engrave", Some("outline"), 1000.0)
+                .expect("5mm outline 应回退到 3mm outline");
+        assert_eq!(rec_outline.matched_thickness_mm, 3.0);
+        assert_eq!(rec_outline.params.laser_max_power, 350);
+
+        // 7 mm raster / outline 应跳过只有 cut 的 7 mm，回退到最近含对应雕刻模式的厚度
+        let rec_7_raster =
+            recommend_in_library(&lib, "测试木板", 7.0, "engrave", Some("raster"), 1000.0)
+                .expect("7mm raster 应回退到 5mm raster");
+        assert_eq!(rec_7_raster.matched_thickness_mm, 5.0);
+        assert_eq!(rec_7_raster.params.laser_max_power, 555);
+
+        let rec_7_outline =
+            recommend_in_library(&lib, "测试木板", 7.0, "engrave", Some("outline"), 1000.0)
+                .expect("7mm outline 应回退到 3mm outline");
+        assert_eq!(rec_7_outline.matched_thickness_mm, 3.0);
+        assert_eq!(rec_7_outline.params.laser_max_power, 350);
+
+        // 切割仍必须精确厚度：5 mm 没有 cut，不得回退到 3 mm 或 7 mm
+        assert!(
+            recommend_in_library(&lib, "测试木板", 5.0, "cut", None, 1000.0).is_none(),
+            "切割必须保持精确厚度，不能跨厚度回退"
+        );
+        let rec_7_cut = recommend_in_library(&lib, "测试木板", 7.0, "cut", None, 1000.0)
+            .expect("7mm cut 精确命中");
+        assert_eq!(rec_7_cut.matched_thickness_mm, 7.0);
+        assert_eq!(rec_7_cut.params.laser_max_power, 900);
     }
 }

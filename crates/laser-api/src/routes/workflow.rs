@@ -538,6 +538,9 @@ impl ApiService {
             ) {
                 Ok(mut artifacts) => {
                     self.apply_time_calibration(artifacts.get_mut("time_estimate"), &object);
+                    if let Some(binding) = effective_library.machine_binding_if_used(&artifacts) {
+                        artifacts.insert("machine_binding".into(), binding);
+                    }
                     object.insert("_artifacts".into(), serde_json::Value::Object(artifacts));
                 }
                 Err(error) => {
@@ -726,6 +729,11 @@ impl ApiService {
                                 artifacts.get_mut("time_estimate"),
                                 &object,
                             );
+                            if let Some(binding) =
+                                effective_library.machine_binding_if_used(&artifacts)
+                            {
+                                artifacts.insert("machine_binding".into(), binding);
+                            }
                             if let Some(found) = latest_upload_meta {
                                 artifacts.insert(
                                     "uploaded_image".into(),
@@ -803,6 +811,10 @@ impl ApiService {
                 job: Some(job),
                 target: self.materialize_store_target(),
             });
+        let verify_machine_binding =
+            |record: &serde_json::Value, spec: &laser_device::ConnectionSpec| {
+                self.verify_preview_machine_binding(record, spec)
+            };
         let dry_run_active = self.is_dry_run_active();
         let response = self.with_effective_store(|store| {
             handle_workflow_store_request(
@@ -815,6 +827,7 @@ impl ApiService {
                     reservations: &self.launching_workflows,
                     requested_spec: &requested_spec,
                     launch: &launcher,
+                    verify_machine_binding: &verify_machine_binding,
                     pending_commit,
                     dry_run_active,
                 },
@@ -1002,6 +1015,12 @@ impl ApiService {
             .pending_gcode
             .map(|job| self.scope_pending_gcode_job(job, &object, "draw", generation_seq));
         self.apply_time_calibration(artifacts.get_mut("time_estimate"), &object);
+        let machine_binding = general_library
+            .machine_binding_if_used(&artifacts)
+            .or_else(|| photo_library.machine_binding_if_used(&artifacts));
+        if let Some(binding) = machine_binding.clone() {
+            artifacts.insert("machine_binding".into(), binding);
+        }
         let workflow_id = format!("draw-{}", next_workflow_id());
         let material = artifacts
             .get("material")
@@ -1023,7 +1042,7 @@ impl ApiService {
             .get("gcode_materializing")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let confirmation_snapshot = if !gcode_materializing && !gcode_sha.is_empty() {
+        let mut confirmation_snapshot = if !gcode_materializing && !gcode_sha.is_empty() {
             serde_json::json!({
                 "gcode_file": gcode_name,
                 "gcode_sha256": gcode_sha,
@@ -1034,6 +1053,11 @@ impl ApiService {
         } else {
             serde_json::Value::Null
         };
+        if let (Some(binding), Some(snap)) =
+            (machine_binding, confirmation_snapshot.as_object_mut())
+        {
+            snap.insert("machine_binding".into(), binding);
+        }
         let mut record = serde_json::json!({
             "workflow_id": workflow_id,
             "status": "preview_ready",
@@ -1182,20 +1206,28 @@ impl ApiService {
         let purpose = query_param(query, "purpose")
             .map(|s| s.trim().to_ascii_lowercase())
             .unwrap_or_default();
-        if !purpose.is_empty() && purpose != "draw" {
+        if !purpose.is_empty() && purpose != "draw" && purpose != "card" {
             return http_json(
                 400,
                 failure(format!("不支持的上传用途 purpose={purpose}"), None),
             );
         }
         let is_draw_purpose = purpose == "draw";
-        // 画板内部导图（?purpose=draw）落入 generated_assets/ 并加 draw-up- 前缀，
+        let is_card_purpose = purpose == "card";
+        // 画板内部导图（?purpose=draw）与测试卡读卡照片（?purpose=card）均落入 generated_assets/ 并加专用前缀，
         // 避免顶替 uploads/ 里用户主动上传的语音“最近图片（latest_upload）”。
-        let (root, name_prefix) = if is_draw_purpose {
+        let (root, name_prefix) = if is_draw_purpose || is_card_purpose {
             let Some(root) = self.generated_root.as_ref().or(self.upload_root.as_ref()) else {
                 return http_json(500, failure("上传目录未配置", None));
             };
-            (root, "draw-up-")
+            (
+                root,
+                if is_card_purpose {
+                    "card-up-"
+                } else {
+                    "draw-up-"
+                },
+            )
         } else {
             let Some(root) = self.upload_root.as_ref() else {
                 return http_json(500, failure("上传目录未配置", None));
@@ -1223,7 +1255,7 @@ impl ApiService {
                 ),
             );
         }
-        if is_draw_purpose {
+        if is_draw_purpose || is_card_purpose {
             let basename = filename.rsplit(['\\', '/']).next().unwrap_or(&filename);
             let cleaned: String = basename
                 .replace(['<', '>', ':', '"', '|', '?', '*'], "_")
@@ -1235,7 +1267,29 @@ impl ApiService {
                 .and_then(|v| v.to_str())
                 .map(|v| format!(".{}", v.to_ascii_lowercase()))
                 .unwrap_or_default();
-            if !IMAGE_UPLOAD_SUFFIXES.contains(&ext.as_str()) {
+            if is_card_purpose {
+                if matches!(ext.as_str(), ".heic" | ".heif") {
+                    return http_json(
+                        400,
+                        failure(
+                            "暂不支持 HEIC/HEIF 格式，请把照片存成 JPG 再传",
+                            Some(serde_json::json!({ "error_code": "card_image_unsupported" })),
+                        ),
+                    );
+                }
+                if !IMAGE_UPLOAD_SUFFIXES.contains(&ext.as_str()) {
+                    return http_json(
+                        400,
+                        failure(
+                            "读卡照片仅支持 JPG 或 PNG 格式，请把照片存成 JPG 再传",
+                            Some(serde_json::json!({
+                                "error_code": "card_image_unsupported",
+                                "allowed": IMAGE_UPLOAD_SUFFIXES,
+                            })),
+                        ),
+                    );
+                }
+            } else if !IMAGE_UPLOAD_SUFFIXES.contains(&ext.as_str()) {
                 return http_json(
                     400,
                     failure(

@@ -32,9 +32,21 @@ fn normalize_network_host(host: &str) -> String {
         .to_ascii_lowercase()
 }
 
+fn format_network_target_host(host: &str) -> String {
+    let bare = normalize_network_host(host);
+    if bare.is_empty() {
+        return bare;
+    }
+    if bare.contains(':') {
+        format!("[{bare}]")
+    } else {
+        bare
+    }
+}
+
 /// 连接规范 → 与前端 `connectionTargetKey` 一致的目标键：
 /// - 串口：`serial:<port>:<baud>`（Windows `\\.\comN` / `comN` 规范为 `COMN`，macOS / Linux 路径保留大小写）
-/// - 网络：`network:<host>:<port>`（主机名小写并剥除 IPv6 首尾方括号）
+/// - 网络：`network:<host>:<port>`（主机名小写；IPv6 保留单层方括号 `network:[<ipv6>]:<port>`，与 RFC 3986 及 `laser_device::parse_tcp_host_port` 对齐）
 pub(crate) fn connection_target_key(spec: &laser_device::ConnectionSpec) -> String {
     match spec {
         laser_device::ConnectionSpec::Serial { port, baud_rate } => {
@@ -44,7 +56,7 @@ pub(crate) fn connection_target_key(spec: &laser_device::ConnectionSpec) -> Stri
             )
         }
         laser_device::ConnectionSpec::Tcp { host, port } => {
-            format!("network:{}:{port}", normalize_network_host(host))
+            format!("network:{}:{port}", format_network_target_host(host))
         }
     }
 }
@@ -69,6 +81,32 @@ pub(crate) fn validate_target_key(raw: &str) -> Result<String, String> {
         return Ok(format!("serial:{norm_port}:{parsed_baud}"));
     }
     if let Some(rest) = key.strip_prefix("network:") {
+        let rest = rest.trim();
+        if rest.starts_with('[') {
+            let Some(close_idx) = rest.rfind(']') else {
+                return Err("network target_key 格式须为 network:<host>:<port>".into());
+            };
+            let inner = &rest[1..close_idx];
+            let after = &rest[close_idx + 1..];
+            let Some(port) = after.strip_prefix(':') else {
+                return Err("network target_key 格式须为 network:<host>:<port>".into());
+            };
+            let Some(parsed_port) = port.parse::<u16>().ok().filter(|&p| p > 0) else {
+                return Err("network target_key 格式须为 network:<host>:<port>".into());
+            };
+            let norm_host = normalize_network_host(inner);
+            if norm_host.is_empty()
+                || norm_host.contains('[')
+                || norm_host.contains(']')
+                || norm_host.chars().any(char::is_whitespace)
+            {
+                return Err("network target_key 格式须为 network:<host>:<port>".into());
+            }
+            return Ok(format!(
+                "network:{}:{parsed_port}",
+                format_network_target_host(&norm_host)
+            ));
+        }
         let Some((host, port)) = rest.rsplit_once(':') else {
             return Err("network target_key 格式须为 network:<host>:<port>".into());
         };
@@ -76,10 +114,21 @@ pub(crate) fn validate_target_key(raw: &str) -> Result<String, String> {
         let Some(parsed_port) = port.parse::<u16>().ok().filter(|&p| p > 0) else {
             return Err("network target_key 格式须为 network:<host>:<port>".into());
         };
-        if norm_host.is_empty() {
+        if norm_host.is_empty() || norm_host.chars().any(char::is_whitespace) {
             return Err("network target_key 格式须为 network:<host>:<port>".into());
         }
-        return Ok(format!("network:{norm_host}:{parsed_port}"));
+        if norm_host.contains(':') {
+            // 兼容旧 settings.json 遗留的去括号 IPv6+端口键（如 `network:fe80::1:23`），
+            // 同时拒绝无端口 IPv6（如 `network:fe80::1`）把末段误拆为端口。
+            let ipv6_candidate = norm_host.split('%').next().unwrap_or(&norm_host);
+            if ipv6_candidate.parse::<std::net::Ipv6Addr>().is_err() {
+                return Err("network target_key 格式须为 network:<host>:<port>".into());
+            }
+        }
+        return Ok(format!(
+            "network:{}:{parsed_port}",
+            format_network_target_host(&norm_host)
+        ));
     }
     Err("target_key 必须以 serial: 或 network: 开头".into())
 }
@@ -743,7 +792,7 @@ mod tests {
         );
         assert_eq!(
             validate_target_key("network:[FE80::1]:23").unwrap(),
-            "network:fe80::1:23"
+            "network:[fe80::1]:23"
         );
         assert_eq!(
             validate_target_key("network:FluidNC.LOCAL:23").unwrap(),
@@ -762,7 +811,7 @@ mod tests {
                 host: "[FE80::1]".into(),
                 port: 23,
             }),
-            "network:fe80::1:23"
+            "network:[fe80::1]:23"
         );
 
         // apply_patch 用等价但未规范化键写入时合并到同一个规范键，不裂变出多条档案
@@ -837,9 +886,41 @@ mod tests {
         assert_eq!(com5.scan_offset_mm, Some(0.08));
         assert_eq!(com5.updated_at, 200);
 
-        let ipv6 = loaded.targets.get("network:fe80::1:23").unwrap();
+        let ipv6 = loaded.targets.get("network:[fe80::1]:23").unwrap();
         assert_eq!(ipv6.scan_offset_mm, Some(0.05));
         assert_eq!(ipv6.manual_travel.x_travel_mm, Some(400.0));
         assert_eq!(ipv6.updated_at, 150);
+    }
+
+    #[test]
+    fn ipv6_target_key_keeps_single_brackets_and_matches_laser_device() {
+        let spec_bracketed = laser_device::ConnectionSpec::Tcp {
+            host: "[FE80::1]".into(),
+            port: 23,
+        };
+        let spec_bare = laser_device::ConnectionSpec::Tcp {
+            host: "FE80::1".into(),
+            port: 23,
+        };
+        let key_bracketed = connection_target_key(&spec_bracketed);
+        let key_bare = connection_target_key(&spec_bare);
+        assert_eq!(key_bracketed, "network:[fe80::1]:23");
+        assert_eq!(key_bare, "network:[fe80::1]:23");
+        assert_eq!(
+            validate_target_key("network:[FE80::1]:23").unwrap(),
+            "network:[fe80::1]:23"
+        );
+        assert_eq!(
+            validate_target_key("network:[[FE80::1]]:23").unwrap(),
+            "network:[fe80::1]:23"
+        );
+        assert!(
+            validate_target_key("network:fe80::1").is_err(),
+            "无端口无括号的 IPv6 不能把末段拆成端口"
+        );
+        assert!(
+            laser_device::targets_match_canonical(&key_bracketed, &spec_bracketed.describe()),
+            "目标键必须与 laser_device::canonicalize_target_key 对齐"
+        );
     }
 }

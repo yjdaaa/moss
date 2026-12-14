@@ -6,7 +6,7 @@
  * - 严格模式开启：AI 口头“确认”只会生成审批，必须在预览窗（或审批卡）点同意才开刻；
  * - 严格模式关闭：用户也可以对小智说“确认”，AI 调 confirm_send 后预览窗切到发送进度。
  */
-import { readUnifiedConnection } from "./deviceConnection.js";
+import { connectionTargetKey, readUnifiedConnection } from "./deviceConnection.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetMissingText, drawTargetReady } from "./drawConnection.js";
 import { extractUploadedAirAssistNotice } from "./jobSummaryView.js";
 import { normalizeWorkflowStatus } from "./state/statusNormalize.js";
@@ -60,6 +60,7 @@ export function connectionView(form) {
     ready,
     label: ready ? drawTargetLabel(form) : drawTargetMissingText(form),
     payload: ready ? drawConnectionPayload(form) : null,
+    targetKey: connectionTargetKey(form),
   };
 }
 
@@ -70,8 +71,8 @@ export function strictHintText(strict) {
   return "在这里点「同意开刻」开始；不想刻就点「取消这个任务」。";
 }
 
-export function canStartAiPreview({ checked, busy, targetReady }) {
-  return Boolean(checked && !busy && targetReady);
+export function canStartAiPreview({ checked, busy, targetReady, targetChanged = false }) {
+  return Boolean(checked && !busy && targetReady && !targetChanged);
 }
 
 const TEXT_FILL_LABEL = { outline: "只描轮廓", fill: "扫描填充", hatch: "排线填充" };

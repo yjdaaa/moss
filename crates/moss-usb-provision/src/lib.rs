@@ -2,7 +2,7 @@
 //!
 //! 宿主（桌面端）只负责并发锁、激光串口占用判断、设备令牌密钥与诊断记录，经 [`provision`] 传入。
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -466,7 +466,7 @@ fn is_likely_esp_usb(port_name: &str, vid: Option<u16>, desc: &str) -> bool {
 
 pub fn collect_serial_ports(
     raw_ports: Vec<serialport::SerialPortInfo>,
-    active_laser_port: Option<&str>,
+    active_laser_ports: &BTreeSet<String>,
 ) -> Vec<UsbSerialPortItem> {
     let cu_names: HashSet<String> = raw_ports
         .iter()
@@ -518,8 +518,9 @@ pub fn collect_serial_ports(
             SerialPortType::Unknown => (None, None, None, "串口设备".to_string(), false),
         };
 
-        let is_laser_port =
-            active_laser_port.is_some_and(|laser| port_matches(&p.port_name, laser));
+        let is_laser_port = active_laser_ports
+            .iter()
+            .any(|laser| port_matches(&p.port_name, laser));
         let is_likely_esp = is_likely_esp_usb(&p.port_name, vid, &description);
         items.push(UsbSerialPortItem {
             port_name: p.port_name,
@@ -556,7 +557,7 @@ fn any_firmware_downloading(db: &Mutex<RuntimeDb>) -> bool {
 
 fn preflight_usb_port(
     port_name: &str,
-    laser_port: Option<&str>,
+    laser_ports: &BTreeSet<String>,
     laser_busy: bool,
     available_ports: &[UsbSerialPortItem],
 ) -> Result<(), CenterError> {
@@ -575,9 +576,7 @@ fn preflight_usb_port(
             "激光雕刻机正在执行任务，为避免串口与供电干扰已禁止 USB 配网",
         ));
     }
-    if let Some(laser) = laser_port
-        && port_matches(trimmed, laser)
-    {
+    if laser_ports.iter().any(|laser| port_matches(trimmed, laser)) {
         return Err(CenterError::new(
             "usb_blocked_laser_port",
             409,
@@ -923,7 +922,7 @@ fn execute_write<S: UsbFlasherSession>(
 pub fn execute_usb_provision_with<S, F>(
     req: &UsbProvisionRequest,
     raw_ports: Vec<serialport::SerialPortInfo>,
-    laser_port: Option<&str>,
+    laser_ports: &BTreeSet<String>,
     laser_busy: bool,
     db: &Mutex<RuntimeDb>,
     device_secret: DeviceSecret,
@@ -933,7 +932,7 @@ where
     S: UsbFlasherSession,
     F: FnOnce(&str) -> Result<S, CenterError>,
 {
-    let ports = collect_serial_ports(raw_ports, laser_port);
+    let ports = collect_serial_ports(raw_ports, laser_ports);
     match req {
         UsbProvisionRequest::Ports {} => {
             Ok((json!({ "ports": ports, "laser_busy": laser_busy }), None))
@@ -948,7 +947,7 @@ where
         )),
         UsbProvisionRequest::Inspect { port } => {
             let port_name = port.trim();
-            preflight_usb_port(port_name, laser_port, laser_busy, &ports)?;
+            preflight_usb_port(port_name, laser_ports, laser_busy, &ports)?;
             if any_firmware_downloading(db) {
                 return Err(CenterError::new(
                     "usb_blocked_firmware_busy",
@@ -970,7 +969,7 @@ where
             patch,
         } => {
             let port_name = port.trim();
-            preflight_usb_port(port_name, laser_port, laser_busy, &ports)?;
+            preflight_usb_port(port_name, laser_ports, laser_busy, &ports)?;
             if any_firmware_downloading(db) {
                 return Err(CenterError::new(
                     "usb_blocked_firmware_busy",
@@ -999,10 +998,10 @@ where
 
 /// 处理一次界面请求（列端口 / 读取 / 写入）：枚举本机串口，必要时打开真实 espflash 会话。
 /// 返回界面结果，写入成功时另附 `(芯片信息, 写入的 OTA 地址, 是否已自动允许)` 供宿主记诊断。
-/// `laser_port`、`laser_busy` 由宿主按激光连接状态给出：激光正在用的串口与加工中一律拒绝读写。
+/// `laser_ports`、`laser_busy` 由宿主按激光连接与作业状态给出：激光占用的任意串口与加工中一律拒绝读写。
 pub fn provision(
     input: &Value,
-    laser_port: Option<&str>,
+    laser_ports: &BTreeSet<String>,
     laser_busy: bool,
     db: &Mutex<RuntimeDb>,
     device_secret: DeviceSecret,
@@ -1022,7 +1021,7 @@ pub fn provision(
     execute_usb_provision_with(
         &req,
         raw_ports,
-        laser_port,
+        laser_ports,
         laser_busy,
         db,
         device_secret,
@@ -1145,7 +1144,8 @@ mod tests {
 
     #[test]
     fn ports_filters_macos_tty_duplicate_and_marks_laser_port() {
-        let items = collect_serial_ports(fake_ports(), Some("/dev/cu.usbserial-LASER"));
+        let laser_ports = BTreeSet::from(["/dev/cu.usbserial-LASER".to_owned()]);
+        let items = collect_serial_ports(fake_ports(), &laser_ports);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].port_name, "/dev/cu.usbmodem14201");
         assert!(!items[0].is_laser_port);
@@ -1191,7 +1191,7 @@ mod tests {
         let err = execute_usb_provision_with(
             &req_inspect,
             fake_ports(),
-            Some("/dev/cu.usbserial-LASER"),
+            &BTreeSet::from(["/dev/cu.usbserial-LASER".to_owned()]),
             false,
             &db,
             &secret,
@@ -1208,7 +1208,7 @@ mod tests {
         let err_busy = execute_usb_provision_with(
             &req_busy,
             fake_ports(),
-            None,
+            &BTreeSet::new(),
             true,
             &db,
             &secret,
@@ -1218,8 +1218,14 @@ mod tests {
         assert_eq!(err_busy.code, "usb_blocked_laser_busy");
 
         // 2. Inspect hides Wi-Fi plaintext password.
-        let (inspect_val, _) =
-            execute_usb_provision_with(&req_busy, fake_ports(), None, false, &db, &secret, |_| {
+        let (inspect_val, _) = execute_usb_provision_with(
+            &req_busy,
+            fake_ports(),
+            &BTreeSet::new(),
+            false,
+            &db,
+            &secret,
+            |_| {
                 Ok(MockSession {
                     info: chip.clone(),
                     part_table: part_table.clone(),
@@ -1228,8 +1234,9 @@ mod tests {
                     reset_called: false,
                     writes: 0,
                 })
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         let dumped = inspect_val.to_string();
         assert!(!dumped.contains("keep-this-secret"));
         assert_eq!(inspect_val["nvs"]["wifi_slots"][0]["ssid"], "OldHome");
@@ -1248,7 +1255,7 @@ mod tests {
         let err_mac = execute_usb_provision_with(
             &bad_mac_req,
             fake_ports(),
-            None,
+            &BTreeSet::new(),
             false,
             &db,
             &secret,
@@ -1281,8 +1288,14 @@ mod tests {
             }
         }))
         .unwrap();
-        let (write_val, audit) =
-            execute_usb_provision_with(&write_req, fake_ports(), None, false, &db, &secret, |_| {
+        let (write_val, audit) = execute_usb_provision_with(
+            &write_req,
+            fake_ports(),
+            &BTreeSet::new(),
+            false,
+            &db,
+            &secret,
+            |_| {
                 Ok(MockSession {
                     info: chip.clone(),
                     part_table: part_table.clone(),
@@ -1291,8 +1304,9 @@ mod tests {
                     reset_called: false,
                     writes: 0,
                 })
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         assert!(audit.is_some());
         assert_eq!(write_val["auto_allowed"], true);
         assert_eq!(write_val["known_device"]["status"], "allowed");
@@ -1323,19 +1337,27 @@ mod tests {
                     self.inner.finish_reset()
                 }
             }
-            execute_usb_provision_with(&write_req, fake_ports(), None, false, &db, &secret, |_| {
-                Ok(CapturingSession {
-                    inner: MockSession {
-                        info: chip.clone(),
-                        part_table: part_table.clone(),
-                        nvs_offset: 0x9000,
-                        nvs_bytes: shared_flash.clone(),
-                        reset_called: false,
-                        writes: 0,
-                    },
-                    out: &mut holder,
-                })
-            })
+            execute_usb_provision_with(
+                &write_req,
+                fake_ports(),
+                &BTreeSet::new(),
+                false,
+                &db,
+                &secret,
+                |_| {
+                    Ok(CapturingSession {
+                        inner: MockSession {
+                            info: chip.clone(),
+                            part_table: part_table.clone(),
+                            nvs_offset: 0x9000,
+                            nvs_bytes: shared_flash.clone(),
+                            reset_called: false,
+                            writes: 0,
+                        },
+                        out: &mut holder,
+                    })
+                },
+            )
             .unwrap();
             holder
         };
@@ -1398,19 +1420,27 @@ mod tests {
                 self.inner.finish_reset()
             }
         }
-        execute_usb_provision_with(&write_req, fake_ports(), None, false, &db, &secret, |_| {
-            Ok(Capturing {
-                inner: MockSession {
-                    info: chip.clone(),
-                    part_table: part_table.clone(),
-                    nvs_offset: 0x9000,
-                    nvs_bytes: reflashed_nvs,
-                    reset_called: false,
-                    writes: 0,
-                },
-                out: &mut holder2,
-            })
-        })
+        execute_usb_provision_with(
+            &write_req,
+            fake_ports(),
+            &BTreeSet::new(),
+            false,
+            &db,
+            &secret,
+            |_| {
+                Ok(Capturing {
+                    inner: MockSession {
+                        info: chip.clone(),
+                        part_table: part_table.clone(),
+                        nvs_offset: 0x9000,
+                        nvs_bytes: reflashed_nvs,
+                        reset_called: false,
+                        writes: 0,
+                    },
+                    out: &mut holder2,
+                })
+            },
+        )
         .unwrap();
         let rebound_store = NvsStore::parse(&holder2).unwrap();
         assert_eq!(rebound_store.get_str("board", "uuid"), Some(client_id));
@@ -1504,7 +1534,7 @@ mod tests {
         let wrong = execute_usb_provision_with(
             &req_generic,
             fake_ports(),
-            None,
+            &BTreeSet::new(),
             false,
             &db,
             &secret,
@@ -1592,7 +1622,7 @@ mod tests {
         let (opt_out_val, _) = execute_usb_provision_with(
             &req_opt_out,
             fake_ports(),
-            None,
+            &BTreeSet::new(),
             false,
             &db,
             &secret,
@@ -1626,8 +1656,14 @@ mod tests {
             "patch": { "ota_url": "http://192.168.1.20:9666/xiaozhi/ota/" }
         }))
         .unwrap();
-        let (bound_val, _) =
-            execute_usb_provision_with(&req_bind, fake_ports(), None, false, &db, &secret, |_| {
+        let (bound_val, _) = execute_usb_provision_with(
+            &req_bind,
+            fake_ports(),
+            &BTreeSet::new(),
+            false,
+            &db,
+            &secret,
+            |_| {
                 Ok(MockSession {
                     info: chip.clone(),
                     part_table: xiaozhi_table.clone(),
@@ -1636,8 +1672,9 @@ mod tests {
                     reset_called: false,
                     writes: 0,
                 })
-            })
-            .unwrap();
+            },
+        )
+        .unwrap();
         assert_eq!(bound_val["auto_allowed"], true);
         assert_eq!(bound_val["known_device"]["model"], "bread-compact-wifi-lcd");
         assert_eq!(bound_val["known_device"]["status"], "allowed");
@@ -1692,7 +1729,7 @@ mod tests {
         let fw_err = execute_usb_provision_with(
             &req_inspect,
             fake_ports(),
-            None,
+            &BTreeSet::new(),
             false,
             &db,
             &secret,
@@ -1713,7 +1750,7 @@ mod tests {
         let after_cancel = execute_usb_provision_with(
             &req_inspect,
             fake_ports(),
-            None,
+            &BTreeSet::new(),
             false,
             &db,
             &secret,
@@ -1805,7 +1842,7 @@ mod tests {
         let (ext_val, _) = execute_usb_provision_with(
             &req_ext_with_flag,
             fake_ports(),
-            None,
+            &BTreeSet::new(),
             false,
             &db,
             &secret,
@@ -2136,7 +2173,7 @@ mod tests {
             execute_usb_provision_with(
                 &write_request(true, unrevoke),
                 fake_ports(),
-                None,
+                &BTreeSet::new(),
                 false,
                 &db,
                 &secret,
@@ -2207,7 +2244,7 @@ mod tests {
             let err = execute_usb_provision_with(
                 &req,
                 fake_ports(),
-                None,
+                &BTreeSet::new(),
                 false,
                 &db,
                 &secret,
@@ -2281,16 +2318,23 @@ mod tests {
                     .unwrap();
             }
             let req = write_request(true, unrevoke);
-            let err =
-                execute_usb_provision_with(&req, fake_ports(), None, false, &db, &secret, |_| {
+            let err = execute_usb_provision_with(
+                &req,
+                fake_ports(),
+                &BTreeSet::new(),
+                false,
+                &db,
+                &secret,
+                |_| {
                     Ok(RevokeMidWrite {
                         inner: flaky("esp32s3", 0, 0, false),
                         db: &db,
                         mac: "aa:bb:cc:00:11:22",
                         on_write_ts: 3.0,
                     })
-                })
-                .unwrap_err();
+                },
+            )
+            .unwrap_err();
             assert_eq!(err.code, "usb_device_revoked");
             assert!(
                 err.message.contains("取消勾选“自动允许”") && err.message.contains("重新刷写"),
@@ -2354,11 +2398,16 @@ mod tests {
             "patch": { "ota_url": "http://192.168.1.50:9666/xiaozhi/ota/" }
         }))
         .unwrap();
-        let err =
-            execute_usb_provision_with(&stale_req, fake_ports(), None, false, &db, &secret, |_| {
-                Ok(flaky("esp32s3", 0, 0, false))
-            })
-            .unwrap_err();
+        let err = execute_usb_provision_with(
+            &stale_req,
+            fake_ports(),
+            &BTreeSet::new(),
+            false,
+            &db,
+            &secret,
+            |_| Ok(flaky("esp32s3", 0, 0, false)),
+        )
+        .unwrap_err();
         assert_eq!(err.code, "usb_device_revoked");
         assert_eq!(
             db.lock()
@@ -2379,7 +2428,8 @@ mod tests {
             "/dev/tty.usbserial-LASER",
             "/dev/cu.usbserial-LASER"
         ));
-        let items = collect_serial_ports(fake_ports(), Some("/dev/tty.usbserial-LASER"));
+        let tty_set = BTreeSet::from(["/dev/tty.usbserial-LASER".to_owned()]);
+        let items = collect_serial_ports(fake_ports(), &tty_set);
         assert!(
             items
                 .iter()
@@ -2393,7 +2443,7 @@ mod tests {
         let err = execute_usb_provision_with(
             &inspect,
             fake_ports(),
-            Some("/dev/tty.usbserial-LASER"),
+            &tty_set,
             false,
             &db,
             &secret,
@@ -2401,6 +2451,64 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "usb_blocked_laser_port");
+    }
+
+    #[test]
+    fn f14_multiple_laser_ports_are_all_marked_and_blocked() {
+        let mut ports = fake_ports();
+        ports.push(serialport::SerialPortInfo {
+            port_name: "/dev/cu.usbserial-LASER2".into(),
+            port_type: SerialPortType::UsbPort(UsbPortInfo {
+                vid: 0x1A86,
+                pid: 0x7523,
+                serial_number: None,
+                manufacturer: Some("wch.cn".into()),
+                product: Some("USB-SERIAL CH340 #2".into()),
+            }),
+        });
+        let occupied = BTreeSet::from([
+            "/dev/cu.usbserial-LASER".to_owned(),
+            "/dev/cu.usbserial-LASER2".to_owned(),
+        ]);
+        let items = collect_serial_ports(ports.clone(), &occupied);
+        assert!(
+            items
+                .iter()
+                .any(|i| i.port_name == "/dev/cu.usbserial-LASER" && i.is_laser_port)
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i.port_name == "/dev/cu.usbserial-LASER2" && i.is_laser_port)
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i.port_name == "/dev/cu.usbmodem14201" && !i.is_laser_port)
+        );
+
+        let db = Mutex::new(RuntimeDb::open_memory().unwrap());
+        let secret = || Ok(vec![b'k'; 32]);
+        for blocked_port in ["/dev/cu.usbserial-LASER", "/dev/cu.usbserial-LASER2"] {
+            let req: UsbProvisionRequest = serde_json::from_value(json!({
+                "action": "inspect",
+                "port": blocked_port,
+            }))
+            .unwrap();
+            let err = execute_usb_provision_with(
+                &req,
+                ports.clone(),
+                &occupied,
+                false,
+                &db,
+                &secret,
+                |_| -> Result<FlakySession, CenterError> {
+                    unreachable!("任意被激光占用的串口都不得打开")
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "usb_blocked_laser_port", "{blocked_port}");
+        }
     }
 
     #[test]

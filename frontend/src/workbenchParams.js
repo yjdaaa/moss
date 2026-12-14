@@ -514,6 +514,7 @@ export function workbenchInputSignature({
   pixelSizeMm = null,
   workArea = "",
   textBorder = null,
+  targetKey = "",
 } = {}) {
   const effectiveWorkArea = workArea && workArea !== "100x100" ? { workArea } : {};
   const parsedPixelSize = Number(pixelSizeMm);
@@ -532,6 +533,7 @@ export function workbenchInputSignature({
           ? `preset:${presetParams}`
           : "preset",
     ...effectivePixelSize,
+    ...(targetKey ? { targetKey: String(targetKey) } : {}),
   };
   if (activeTool === "text") {
     return JSON.stringify({
@@ -1121,7 +1123,11 @@ function extractRecallCustomParams(workflow) {
     input.manual_params && typeof input.manual_params === "object" && !Array.isArray(input.manual_params)
       ? input.manual_params
       : null;
-  const isRegenerated = typeof workflow.regenerated_from === "string" && workflow.regenerated_from.trim() !== "";
+  const isBorderCutFeedback = workflow.feedback_origin?.target_stage === "border_cut";
+  const isRegenerated =
+    !isBorderCutFeedback
+    && typeof workflow.regenerated_from === "string"
+    && workflow.regenerated_from.trim() !== "";
   if (!manual && !isRegenerated) return null;
 
   const actual = workflow.artifacts?.actual_params;

@@ -144,6 +144,7 @@ import {
   hasSceneImageElements,
   isDrawPreviewStale,
   isSerial,
+  machineParamSignature,
   readDrawDefaultForm,
   safeBrowserStorage,
   validateDrawDimensions,
@@ -923,6 +924,10 @@ export function DrawPage({
       pixelSizeMm: !hasAssignedLayers && hasRec ? recPixelSizeMm : null,
       vectorRasterFallback,
       workArea: `${maxWidthMm}x${maxHeightMm}`,
+      targetKey: machineParamSignature(
+        recParamSource,
+        ...(hasAssignedLayers ? Object.values(layerRecs || {}).map((rec) => rec?.rawRec?.param_source) : []),
+      ),
       ...(layersSig ? { layersSig } : {}),
       // 矢量看填充设置与选区，光栅扫描（含插入图片触发光栅回退）看过扫描 / 双向 / 扫描偏移（自动过扫描随机器加速度变）
       fill: hasAssignedLayers
@@ -1427,7 +1432,10 @@ export function DrawPage({
         startDrawJobPolling(workflowId, inFlight);
       } else {
         setJobStatusUnknown(false);
-        setResult(data);
+        const isMachineMismatch = res.status === 409 && data?.detail?.error_code === "preview_machine_mismatch";
+        if (!isMachineMismatch) {
+          setResult(data);
+        }
         const safeData = res.ok ? data : { ...data, success: false };
         setRepeatSend((current) => applyConfirmSendResponse(current, safeData, safeBrowserStorage()));
         if (isNestedSenderAccepted(safeData)) {
@@ -1445,7 +1453,11 @@ export function DrawPage({
           setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
           startDrawJobPolling(workflowId, inFlight);
         } else {
-          setStatus((typeof data.result === "string" && data.result) || "发送被拒绝");
+          const msg = (typeof data.result === "string" && data.result) || "发送被拒绝";
+          setStatus(msg);
+          if (isMachineMismatch) {
+            void showAlert(msg, { title: "目标机器不一致 · 请重新生成预览", tone: "warning" });
+          }
         }
       }
     } catch (error) {

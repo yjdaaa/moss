@@ -15,7 +15,7 @@ use std::fmt;
 use std::io::Cursor;
 
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView, GrayImage, ImageFormat, Luma, Rgb, RgbImage};
+use image::{DynamicImage, GrayImage, ImageFormat, ImageReader, Limits, Luma, Rgb, RgbImage};
 use imageproc::geometric_transformations::{Interpolation, Projection, warp_into};
 use imageproc::region_labelling::{Connectivity, connected_components};
 
@@ -25,6 +25,10 @@ use crate::test_card::{FiducialCorner, FiducialMark, GrayStripLayout, SquareMark
 
 /// 读卡输入照片缩放后的最大边长（像素）。
 const MAX_INPUT_EDGE_PX: u32 = 2000;
+/// 读卡解码前单边尺寸硬上限（像素）与总像素硬上限（64 MP），防压缩炸弹耗尽内存。
+const MAX_INPUT_DIM_PX: u32 = 12_000;
+const MAX_INPUT_TOTAL_PIXELS: u64 = 64_000_000;
+const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 /// 摆正后默认分辨率（像素 / mm），大图按最大边长封顶。
 const DEFAULT_RECTIFIED_PX_PER_MM: f64 = 10.0;
 const MAX_RECTIFIED_EDGE_PX: f64 = 1600.0;
@@ -648,29 +652,66 @@ fn decode_and_prepare(image_bytes: &[u8]) -> Result<(RgbImage, GrayImage), CardR
             "暂不支持 HEIC/HEIF 格式，请把照片存成 JPG 再传",
         ));
     }
-    let decoded = image::load_from_memory(image_bytes).map_err(|_| {
-        CardReadError::new(
-            CardReadErrorCode::ImageUnsupported,
-            "无法解析照片格式，请把照片存成 JPG 或 PNG 再传",
-        )
-    })?;
-    let (w, h) = decoded.dimensions();
+    let (w, h) = ImageReader::new(Cursor::new(image_bytes))
+        .with_guessed_format()
+        .map_err(|_| {
+            CardReadError::new(
+                CardReadErrorCode::ImageUnsupported,
+                "无法解析照片格式，请把照片存成 JPG 或 PNG 再传",
+            )
+        })?
+        .into_dimensions()
+        .map_err(|_| {
+            CardReadError::new(
+                CardReadErrorCode::ImageUnsupported,
+                "无法解析照片格式，请把照片存成 JPG 或 PNG 再传",
+            )
+        })?;
     if w < 32 || h < 32 {
         return Err(CardReadError::new(
             CardReadErrorCode::LowResolution,
             "照片分辨率过低，请重新拍摄清晰的测试卡照片",
         ));
     }
-    let rgb = flatten_to_rgb_on_white(&decoded);
+    if w > MAX_INPUT_DIM_PX
+        || h > MAX_INPUT_DIM_PX
+        || u64::from(w) * u64::from(h) > MAX_INPUT_TOTAL_PIXELS
+    {
+        return Err(CardReadError::new(
+            CardReadErrorCode::ImageUnsupported,
+            "照片分辨率过大（单边不超过 12000 像素且总像素不超过 6400 万），请压缩后再传",
+        ));
+    }
+    let mut reader = ImageReader::new(Cursor::new(image_bytes))
+        .with_guessed_format()
+        .map_err(|_| {
+            CardReadError::new(
+                CardReadErrorCode::ImageUnsupported,
+                "无法解析照片格式，请把照片存成 JPG 或 PNG 再传",
+            )
+        })?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_INPUT_DIM_PX);
+    limits.max_image_height = Some(MAX_INPUT_DIM_PX);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|_| {
+        CardReadError::new(
+            CardReadErrorCode::ImageUnsupported,
+            "无法解析照片格式或尺寸超限，请把照片存成 JPG 或 PNG 再传",
+        )
+    })?;
+    // 超大图（含 RGBA）先缩到 <= 2000px 再展平白底，避免给整张大图分配双份 RGBA/RGB 缓冲
     let max_side = w.max(h);
-    let resized_rgb = if max_side > MAX_INPUT_EDGE_PX {
+    let scaled = if max_side > MAX_INPUT_EDGE_PX {
         let scale = f64::from(MAX_INPUT_EDGE_PX) / f64::from(max_side);
         let nw = (f64::from(w) * scale).round().max(1.0) as u32;
         let nh = (f64::from(h) * scale).round().max(1.0) as u32;
-        image::imageops::resize(&rgb, nw, nh, FilterType::Triangle)
+        decoded.resize_exact(nw, nh, FilterType::Triangle)
     } else {
-        rgb
+        decoded
     };
+    let resized_rgb = flatten_to_rgb_on_white(&scaled);
     let gray = DynamicImage::ImageRgb8(resized_rgb.clone()).to_luma8();
     Ok((resized_rgb, gray))
 }
@@ -2383,6 +2424,7 @@ mod tests {
         CARD_DEFAULT_CELL_GAP_MM, CARD_DEFAULT_CELL_SIZE_MM, CARD_DEFAULT_LABEL_HEIGHT_MM,
         layout_test_card,
     };
+    use image::GenericImageView;
     use image::codecs::jpeg::JpegEncoder;
 
     fn sample_test_card() -> TestCardLayout {
@@ -3180,5 +3222,49 @@ mod tests {
         assert!(warn.is_none());
         assert_eq!(rec.cell_number, 2);
         assert_eq!(rec.feed_rate, 2500);
+    }
+
+    #[test]
+    fn f12_decode_enforces_dimension_and_pixel_limits_and_resizes_rgba_before_flatten() {
+        use image::ImageEncoder;
+        let encode_luma_png = |w: u32, h: u32| -> Vec<u8> {
+            let mut buf = Vec::new();
+            let raw = vec![240u8; (w as usize) * (h as usize)];
+            image::codecs::png::PngEncoder::new(&mut buf)
+                .write_image(&raw, w, h, image::ExtendedColorType::L8)
+                .unwrap();
+            buf
+        };
+
+        // 1. 单边超 12000 px（12001 × 32）必须在解码前以 ImageUnsupported 拒绝
+        let wide_png = encode_luma_png(12_001, 32);
+        let err_wide = decode_and_prepare(&wide_png).expect_err("单边 > 12000 必须拒收");
+        assert_eq!(err_wide.code, CardReadErrorCode::ImageUnsupported);
+
+        // 2. 总像素超 64 MP（8001 × 8001 = 64.016 MP，单边均 <= 12000）必须以 ImageUnsupported 拒绝
+        let huge_png = encode_luma_png(8_001, 8_001);
+        let err_huge = decode_and_prepare(&huge_png).expect_err("总像素 > 64MP 必须拒收");
+        assert_eq!(err_huge.code, CardReadErrorCode::ImageUnsupported);
+
+        // 3. 大尺寸透明底 RGBA（2400 × 1200）正常缩放到 2000 × 1000 并展平到白底
+        let mut rgba_buf = Vec::new();
+        let mut rgba = image::RgbaImage::from_pixel(2400, 1200, image::Rgba([0, 0, 0, 0]));
+        for y in 400..800 {
+            for x in 800..1600 {
+                rgba.put_pixel(x, y, image::Rgba([20, 40, 60, 255]));
+            }
+        }
+        image::codecs::png::PngEncoder::new(&mut rgba_buf)
+            .write_image(rgba.as_raw(), 2400, 1200, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let (rgb, gray) = decode_and_prepare(&rgba_buf).expect("合法大 RGBA 应正常解码缩放");
+        assert_eq!(rgb.dimensions(), (2000, 1000));
+        assert_eq!(gray.dimensions(), (2000, 1000));
+        assert_eq!(
+            rgb.get_pixel(10, 10).0,
+            [255, 255, 255],
+            "透明底应展平为纯白"
+        );
+        assert!(rgb.get_pixel(1000, 500).0[0] < 40, "不透明深色块应保留");
     }
 }

@@ -384,6 +384,19 @@ impl<T: DeviceTransport> DeviceConnection<T> {
     /// 旧模拟固件未响应或返回 `error:3` 时静默返回 `None`；若未收齐终止应答则标记 `sequential_channel_dirty`
     /// 或 `Disconnected`，避免未排空通道被复用到持久连接。
     pub fn query_identity(&mut self, timeout: Duration) -> Option<crate::DeviceIdentity> {
+        self.query_identity_cancellable(timeout, None)
+    }
+
+    /// 可取消版本的 `$I` 固件身份查询（供发送与短作业预检阶段调用）。
+    /// 取消时立刻中止读取并标记顺序信道为脏，避免调用方在未响应设备上阻塞。
+    pub fn query_identity_cancellable(
+        &mut self,
+        timeout: Duration,
+        cancel: Option<&CancellationToken>,
+    ) -> Option<crate::DeviceIdentity> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return None;
+        }
         if self.transport.write_line("$I").is_err() {
             self.mark_write_failed();
             return None;
@@ -393,9 +406,16 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         let mut terminated = false;
         let mut saw_eof = false;
         while Instant::now() < deadline {
-            let rem = deadline
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                self.sequential_channel_dirty = true;
+                return None;
+            }
+            let mut rem = deadline
                 .saturating_duration_since(Instant::now())
                 .max(Duration::from_millis(20));
+            if cancel.is_some() {
+                rem = rem.min(Duration::from_millis(50));
+            }
             match self.transport.read_line_timeout(rem) {
                 Ok(Some(line)) => {
                     self.last_response_at = Instant::now();
@@ -426,6 +446,10 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                 }
                 Err(_) => continue,
             }
+        }
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            self.sequential_channel_dirty = true;
+            return None;
         }
         if saw_eof {
             self.state = DeviceState::Disconnected;

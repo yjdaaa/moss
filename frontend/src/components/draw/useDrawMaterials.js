@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, getJson } from "../../api/client.js";
+import { backendTargetMatchesLocal, connectionTargetKey } from "../../deviceConnection.js";
 import { drawRecommendEngravingMode, effectiveDrawVectorStyle } from "../../drawConnection.js";
 import { composeLayeredMaterialRecommendation } from "../../drawLayers.js";
 import { linkCheckTarget } from "../../linkCheck.js";
@@ -61,6 +62,15 @@ export function useDrawMaterials({
   });
   const [recRefreshTick, setRecRefreshTick] = useState(0);
   const currentTarget = linkCheckTarget(form);
+  const currentTargetKey = connectionTargetKey(form);
+  const isCurrentTargetConnected = Boolean(
+    connectionStatus?.connected
+    && Boolean(currentTarget)
+    && (
+      !connectionStatus.targetKey
+      || (Boolean(currentTargetKey) && backendTargetMatchesLocal(connectionStatus.targetKey, currentTargetKey))
+    ),
+  );
 
   const materialLibraryRef = useRef(materialLibrary);
   const materialModeRef = useRef(materialMode);
@@ -180,7 +190,7 @@ export function useDrawMaterials({
     if (recMode === "raster" && (drawMode === "raster" || vectorRasterFallback)) {
       query.set("purpose", "photo");
     }
-    if (currentTarget) {
+    if (isCurrentTargetConnected && currentTarget) {
       query.set("target", currentTarget);
     }
     getJson(`/api/ui/material-recommendation?${query.toString()}`).then((res) => {
@@ -198,7 +208,11 @@ export function useDrawMaterials({
       setRecPasses(Math.max(1, Math.round(rec.passes || 1)));
       const px = Number(rec.pixel_size_mm);
       setRecPixelSizeMm(rec.pixel_size_mm != null && Number.isFinite(px) && px > 0 ? px : null);
-      setRecParamSource(rec.param_source && typeof rec.param_source === "object" ? rec.param_source : null);
+      setRecParamSource(
+        isCurrentTargetConnected && rec.param_source && typeof rec.param_source === "object"
+          ? rec.param_source
+          : null,
+      );
       setHasRec(true);
       setSingleRec(rec);
     });
@@ -212,6 +226,7 @@ export function useDrawMaterials({
     effectiveVectorStyle,
     vectorRasterFallback,
     currentTarget,
+    isCurrentTargetConnected,
     connectionStatus?.connected,
     connectionStatus?.targetKey,
     recRefreshTick,
@@ -244,7 +259,7 @@ export function useDrawMaterials({
     const fetchRec = async (params) => {
       try {
         const search = new URLSearchParams(params);
-        if (currentTarget) search.set("target", currentTarget);
+        if (isCurrentTargetConnected && currentTarget) search.set("target", currentTarget);
         const res = await getJson(`/api/ui/material-recommendation?${search.toString()}`);
         if (res.ok && res.data?.success && res.data.result) {
           const rec = res.data.result;
@@ -282,7 +297,7 @@ export function useDrawMaterials({
     return () => {
       cancelled = true;
     };
-  }, [layersActive, form.material, form.thickness_mm, engraveLayerStyle, isSurfaceOnlyLibMat, currentTarget, connectionStatus?.connected, connectionStatus?.targetKey, recRefreshTick]);
+  }, [layersActive, form.material, form.thickness_mm, engraveLayerStyle, isSurfaceOnlyLibMat, currentTarget, isCurrentTargetConnected, connectionStatus?.connected, connectionStatus?.targetKey, recRefreshTick]);
 
   // 只依赖三个计数值，避免父组件每次重建 layersCounts 对象时重复套用推荐
   const imageLayerCount = layersCounts?.image;

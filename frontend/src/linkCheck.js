@@ -40,12 +40,29 @@ function normalizeTargetCompare(raw) {
     const baud = trimmed.slice(atIdx + 1).trim();
     return `${port}@${baud}`;
   }
-  const colonIdx = trimmed.lastIndexOf(":");
-  if (colonIdx > 0) {
-    const host = normalizeNetworkHost(trimmed.slice(0, colonIdx));
-    const port = trimmed.slice(colonIdx + 1).trim();
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.lastIndexOf("]");
+    if (closeIdx > 0) {
+      const host = normalizeNetworkHost(trimmed.slice(1, closeIdx));
+      const tail = trimmed.slice(closeIdx + 1).trim();
+      if (host && tail.startsWith(":")) {
+        const port = tail.slice(1).trim();
+        if (/^\d+$/.test(port)) {
+          return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
+        }
+      }
+      if (host && !tail) {
+        return host.includes(":") ? `[${host}]` : host;
+      }
+    }
+  }
+  const firstColon = trimmed.indexOf(":");
+  const lastColon = trimmed.lastIndexOf(":");
+  if (firstColon > 0 && firstColon === lastColon) {
+    const host = normalizeNetworkHost(trimmed.slice(0, firstColon));
+    const port = trimmed.slice(firstColon + 1).trim();
     if (host && /^\d+$/.test(port)) {
-      return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
+      return `${host}:${port}`;
     }
   }
   return trimmed.toLowerCase();

@@ -335,6 +335,18 @@ impl ApiService {
             .and_then(|slot| slot.clone())
     }
 
+    /// 判断指定连接目标是否正是本进程当前已连接的激光机（支持规范目标等价匹配）。
+    pub(crate) fn is_target_currently_connected(&self, target: &str) -> bool {
+        let Some(snap) = self.connected_target_snapshot() else {
+            return false;
+        };
+        if let Some(spec) = snap.spec.as_ref() {
+            laser_device::targets_match_canonical(&spec.describe(), target)
+        } else {
+            laser_device::targets_match_canonical(&snap.target_key, target)
+        }
+    }
+
     pub(crate) fn last_laser_disconnect(&self) -> Option<LaserDisconnectNotice> {
         self.last_laser_disconnect
             .read()

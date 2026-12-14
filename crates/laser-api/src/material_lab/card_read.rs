@@ -203,15 +203,12 @@ impl ApiService {
         Ok(result)
     }
 
-    /// 严格把 `image_file` 限制为上传目录（`upload_root`）内的相对路径，拒绝 `..`、绝对路径、
-    /// 盘符前缀与指向目录外的符号链接。
+    /// 严格把 `image_file` 限制为受控目录内的相对路径（`card-up-*` 允许从 `generated_root` 或 `upload_root` 读取，
+    /// 其余仅限 `upload_root`），拒绝 `..`、绝对路径、盘符前缀与指向目录外的符号链接。
     fn resolve_uploaded_card_image(
         &self,
         image_file: &str,
     ) -> Result<std::path::PathBuf, (u16, serde_json::Value)> {
-        let Some(upload_root) = self.upload_root.as_deref() else {
-            return Err((500, failure("上传目录未配置", None)));
-        };
         let invalid_path = || {
             (
                 400,
@@ -222,43 +219,56 @@ impl ApiService {
             )
         };
         let safe_rel = validate_relative_upload_path(image_file).ok_or_else(invalid_path)?;
+        let is_card_upload = std::path::Path::new(&safe_rel)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with("card-up-"));
+        let mut candidate_roots: Vec<&std::path::Path> = Vec::new();
+        if is_card_upload && let Some(gen_root) = self.generated_root.as_deref() {
+            candidate_roots.push(gen_root);
+        }
+        if let Some(upload_root) = self.upload_root.as_deref() {
+            candidate_roots.push(upload_root);
+        }
+        if candidate_roots.is_empty() {
+            return Err((500, failure("上传目录未配置", None)));
+        }
 
-        let canonical_root = std::fs::canonicalize(upload_root).map_err(|_| {
-            (
+        let mut found: Option<(std::path::PathBuf, std::fs::Metadata)> = None;
+        for root in candidate_roots {
+            let Ok(canonical_root) = std::fs::canonicalize(root) else {
+                continue;
+            };
+            let candidate = root.join(&safe_rel);
+            let meta = match std::fs::symlink_metadata(&candidate) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(invalid_path()),
+            };
+            let resolved = std::fs::canonicalize(&candidate).map_err(|_| invalid_path())?;
+            if !resolved.starts_with(&canonical_root) {
+                return Err(invalid_path());
+            }
+            let target_meta = if meta.file_type().is_symlink() {
+                std::fs::metadata(&resolved).map_err(|_| invalid_path())?
+            } else {
+                meta
+            };
+            if !target_meta.is_file() {
+                return Err(invalid_path());
+            }
+            found = Some((resolved, target_meta));
+            break;
+        }
+        let Some((resolved, target_meta)) = found else {
+            return Err((
                 404,
                 failure(
                     "找不到指定的上传照片文件",
                     Some(serde_json::json!({"error_code": "image_not_found"})),
                 ),
-            )
-        })?;
-        let candidate = upload_root.join(&safe_rel);
-        let meta = match std::fs::symlink_metadata(&candidate) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err((
-                    404,
-                    failure(
-                        "找不到指定的上传照片文件",
-                        Some(serde_json::json!({"error_code": "image_not_found"})),
-                    ),
-                ));
-            }
-            Err(_) => return Err(invalid_path()),
+            ));
         };
-
-        let resolved = std::fs::canonicalize(&candidate).map_err(|_| invalid_path())?;
-        if !resolved.starts_with(&canonical_root) {
-            return Err(invalid_path());
-        }
-        let target_meta = if meta.file_type().is_symlink() {
-            std::fs::metadata(&resolved).map_err(|_| invalid_path())?
-        } else {
-            meta
-        };
-        if !target_meta.is_file() {
-            return Err(invalid_path());
-        }
 
         let suffix = resolved
             .extension()

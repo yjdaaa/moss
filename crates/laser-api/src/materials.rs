@@ -85,8 +85,12 @@ pub(crate) struct MachineMaterialOrigin {
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedMaterialLibrary {
     pub library: std::sync::Arc<laser_contracts::MaterialLibrary>,
-    /// 本次请求命中的已登记机器（未确定连接目标或地址未登记时为 `None`）。
+    /// 本次请求命中的当前已连接已登记机器（未连接或地址未登记时为 `None`）。
     pub machine: Option<crate::machine_registry::MachineSummary>,
+    /// 本次命中的目标描述（与 `machine` 对应，供预览记录 `machine_binding`）。
+    pub target: Option<String>,
+    /// 请求解析出的目标不是当前已连接目标，已明确回退到通用库（`param_source` 标 `library`）。
+    disconnected_fallback: bool,
     overrides: std::collections::HashMap<MaterialOverrideKey, MachineMaterialOrigin>,
 }
 
@@ -115,6 +119,8 @@ impl ResolvedMaterialLibrary {
         Self {
             library,
             machine: None,
+            target: None,
+            disconnected_fallback: false,
             overrides: std::collections::HashMap::new(),
         }
     }
@@ -164,13 +170,15 @@ impl ResolvedMaterialLibrary {
         })
     }
 
-    /// 构造响应中的 `param_source` 字段：未命中已登记机器时返回 `None`（保持旧输出不变），
-    /// 已登记机器命中实测时返回 `kind="machine"`，未实测或已清除时返回 `kind="library"`。
+    /// 构造响应中的 `param_source` 字段：未命中机器且未显式回退时返回 `None`（保持旧输出不变），
+    /// 已连接已登记机器命中实测时返回 `kind="machine"`，未实测、已清除或目标未连接回退时返回 `kind="library"`。
     pub(crate) fn param_source_json(
         &self,
         origin: Option<&MachineMaterialOrigin>,
     ) -> Option<serde_json::Value> {
-        self.machine.as_ref()?;
+        if self.machine.is_none() && !self.disconnected_fallback {
+            return None;
+        }
         Some(match origin {
             Some(o) => serde_json::json!({
                 "kind": "machine",
@@ -183,6 +191,137 @@ impl ResolvedMaterialLibrary {
             }),
         })
     }
+
+    /// 当本次预览使用了机器专属数据（实测材料参数、照片中间调或测试卡机器激光器类型）时，
+    /// 返回写入 `artifacts` 与 `confirmation_snapshot` 的 `machine_binding`。
+    pub(crate) fn machine_binding_if_used(
+        &self,
+        artifacts: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<serde_json::Value> {
+        if !artifacts_use_machine_specific_data(artifacts) {
+            return None;
+        }
+        self.machine_binding()
+    }
+
+    /// 只要当前已命中已连接已登记机器就返回 `{target, machine_id, display_name}`。
+    pub(crate) fn machine_binding(&self) -> Option<serde_json::Value> {
+        let machine = self.machine.as_ref()?;
+        let target = self.target.as_deref()?;
+        Some(machine_binding_json(target, machine))
+    }
+}
+
+/// 判断预览产物是否烤进了机器专属数据（F2）：
+/// - `param_source.kind == "machine"`（含文字外框 `border_cut_params.param_source` 与多图层 `layers.items[*].param_source`）
+/// - `midtone_gamma_source == "machine"`
+/// - 测试卡 `laser_class_source == "machine"`
+pub(crate) fn artifacts_use_machine_specific_data(
+    artifacts: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let is_machine_ps = |v: Option<&serde_json::Value>| {
+        v.and_then(|p| p.get("kind")).and_then(|k| k.as_str()) == Some("machine")
+    };
+    if is_machine_ps(artifacts.get("param_source")) {
+        return true;
+    }
+    if is_machine_ps(
+        artifacts
+            .get("border_cut_params")
+            .and_then(|v| v.get("param_source")),
+    ) {
+        return true;
+    }
+    if artifacts
+        .get("midtone_gamma_source")
+        .and_then(|v| v.as_str())
+        == Some("machine")
+    {
+        return true;
+    }
+    if artifacts.get("laser_class_source").and_then(|v| v.as_str()) == Some("machine") {
+        return true;
+    }
+    if artifacts
+        .get("layers")
+        .and_then(|v| v.get("items"))
+        .and_then(|v| v.as_array())
+        .is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| is_machine_ps(item.get("param_source")))
+        })
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn machine_binding_json(
+    target: &str,
+    machine: &crate::machine_registry::MachineSummary,
+) -> serde_json::Value {
+    serde_json::json!({
+        "target": target,
+        "machine_id": machine.id,
+        "display_name": machine.display_name,
+    })
+}
+
+/// 从工作流或标定记录读取冻结的 `machine_binding`（优先 `confirmation_snapshot`，回退 `artifacts`）。
+/// 发送请求内部键：预览绑定的机器（见 [`attach_preview_machine_binding`]）。
+pub(crate) const PREVIEW_MACHINE_BINDING_KEY: &str = "_preview_machine_binding";
+
+/// 把预览记录里绑定的机器写进发送请求的内部键，供预检读完固件身份、确定真实目标后再核对一次
+/// （入口核对时请求可能没带连接字段，或同一地址刚换了机器、名册要到预检读身份后才更新）。
+/// 先删掉客户端可能带来的同名键，记录没有绑定时不写。
+pub(crate) fn attach_preview_machine_binding(
+    request: &mut serde_json::Map<String, serde_json::Value>,
+    record: &serde_json::Value,
+) {
+    request.remove(PREVIEW_MACHINE_BINDING_KEY);
+    if let Some(binding) = record
+        .pointer("/confirmation_snapshot/machine_binding")
+        .or_else(|| record.pointer("/artifacts/machine_binding"))
+        .filter(|v| v.is_object())
+    {
+        request.insert(PREVIEW_MACHINE_BINDING_KEY.into(), binding.clone());
+    }
+}
+
+pub(crate) fn extract_machine_binding(
+    record: &serde_json::Value,
+) -> Option<(String, String, String)> {
+    let binding = record
+        .pointer("/confirmation_snapshot/machine_binding")
+        .or_else(|| record.pointer("/artifacts/machine_binding"))
+        .and_then(|v| v.as_object())?;
+    let machine_id = binding
+        .get("machine_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let target = binding
+        .get("target")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let display_name = binding
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if !target.is_empty() {
+                target.clone()
+            } else {
+                machine_id.clone()
+            }
+        });
+    Some((target, machine_id, display_name))
 }
 
 /// 在材料库里按名称或别名（不区分大小写）解析规范材料名；库里没有时返回去首尾空白的原名。
@@ -312,6 +451,7 @@ fn apply_machine_entry_to_library(
 fn overlay_machine_materials(
     base: std::sync::Arc<laser_contracts::MaterialLibrary>,
     machine: crate::machine_registry::MachineSummary,
+    target: String,
     entries: &[crate::machine_registry::ParsedMachineMaterial],
     purpose: MaterialPurpose,
 ) -> ResolvedMaterialLibrary {
@@ -323,6 +463,8 @@ fn overlay_machine_materials(
         return ResolvedMaterialLibrary {
             library: base,
             machine: Some(machine),
+            target: Some(target),
+            disconnected_fallback: false,
             overrides: std::collections::HashMap::new(),
         };
     }
@@ -362,6 +504,8 @@ fn overlay_machine_materials(
     ResolvedMaterialLibrary {
         library: std::sync::Arc::new(merged),
         machine: Some(machine),
+        target: Some(target),
+        disconnected_fallback: false,
         overrides,
     }
 }
@@ -458,8 +602,8 @@ pub(crate) fn apply_single_save_to_library(
 }
 
 impl ApiService {
-    /// 获取本次请求对应的有效材料库（r111）：先取通用库，再按请求目标机器叠加该机器名册里的 `materials`
-    /// （`purpose == Photo` 时 `photo` 覆盖 `raster`），叠加条目不写回通用库。
+    /// 获取本次请求对应的有效材料库（r111 / F6）：先取通用库，仅当解析出的目标正是本进程当前已连接目标时
+    /// 才叠加该机器名册里的 `materials`（`purpose == Photo` 时 `photo` 覆盖 `raster`），否则退回通用库并标 `library`。
     pub(crate) fn material_library_for_request(
         &self,
         object: &serde_json::Map<String, serde_json::Value>,
@@ -470,6 +614,8 @@ impl ApiService {
             return Ok(ResolvedMaterialLibrary {
                 library: base,
                 machine: None,
+                target: None,
+                disconnected_fallback: false,
                 overrides: std::collections::HashMap::new(),
             });
         }
@@ -484,9 +630,20 @@ impl ApiService {
             return Ok(ResolvedMaterialLibrary {
                 library: base,
                 machine: None,
+                target: None,
+                disconnected_fallback: false,
                 overrides: std::collections::HashMap::new(),
             });
         };
+        if !self.is_target_currently_connected(&target) {
+            return Ok(ResolvedMaterialLibrary {
+                library: base,
+                machine: None,
+                target: None,
+                disconnected_fallback: true,
+                overrides: std::collections::HashMap::new(),
+            });
+        }
         let settings = self.read_runtime_settings_cached();
         let Some((machine, entries)) =
             crate::machine_registry::find_machine_materials_for_target(&settings, &target)
@@ -494,10 +651,75 @@ impl ApiService {
             return Ok(ResolvedMaterialLibrary {
                 library: base,
                 machine: None,
+                target: None,
+                disconnected_fallback: false,
                 overrides: std::collections::HashMap::new(),
             });
         };
-        Ok(overlay_machine_materials(base, machine, &entries, purpose))
+        Ok(overlay_machine_materials(
+            base, machine, target, &entries, purpose,
+        ))
+    }
+
+    /// 发送前核对预览绑定的目标机器（F2）：
+    /// - 未绑定（未使用机器专属数据）直接放行；
+    /// - 同一 `machine_id` 视为同一台机器（换 IP / 换通道但同名机器不拦）；
+    /// - 不一致返回 409 `preview_machine_mismatch`。
+    pub(crate) fn verify_preview_machine_binding(
+        &self,
+        record: &serde_json::Value,
+        send_spec: &laser_device::ConnectionSpec,
+    ) -> Result<(), (u16, serde_json::Value)> {
+        let Some((bound_target, bound_machine_id, bound_display_name)) =
+            extract_machine_binding(record)
+        else {
+            return Ok(());
+        };
+        let send_target = send_spec.describe();
+        if let Some(send_machine) = self.machine_summary_for_target(&send_target) {
+            if send_machine.id == bound_machine_id {
+                return Ok(());
+            }
+            let actual_name = if send_machine.display_name.trim().is_empty() {
+                send_target.clone()
+            } else {
+                send_machine.display_name.clone()
+            };
+            return Err((
+                409,
+                failure(
+                    format!(
+                        "这份预览按「{bound_display_name}」的实测参数生成，现在连的是「{actual_name}」，请重新生成预览"
+                    ),
+                    Some(serde_json::json!({
+                        "error_code": "preview_machine_mismatch",
+                        "expected_machine_id": bound_machine_id,
+                        "expected_machine_name": bound_display_name,
+                        "actual_machine_id": send_machine.id,
+                        "actual_machine_name": actual_name,
+                    })),
+                ),
+            ));
+        }
+        if !bound_target.is_empty()
+            && laser_device::targets_match_canonical(&bound_target, &send_target)
+        {
+            return Ok(());
+        }
+        Err((
+            409,
+            failure(
+                format!(
+                    "这份预览按「{bound_display_name}」的实测参数生成，现在连的是「{send_target}」，请重新生成预览"
+                ),
+                Some(serde_json::json!({
+                    "error_code": "preview_machine_mismatch",
+                    "expected_machine_id": bound_machine_id,
+                    "expected_machine_name": bound_display_name,
+                    "actual_target": send_target,
+                })),
+            ),
+        ))
     }
 
     pub(crate) fn effective_material_library(

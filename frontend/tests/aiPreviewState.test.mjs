@@ -171,3 +171,20 @@ test("橡皮筋走边框：选了沿外轮廓且预览给了轮廓才带 outline
   assert.equal(readFramingShape(store), "hull");
   assert.equal(readFramingShape({ getItem() { throw new Error("denied"); } }), "box");
 });
+
+test("F2：AiPreviewCenter 切换连接目标后禁止直接开刻并要求重新预览", async () => {
+  const { canStartAiPreview, connectionView } = await import("../src/aiPreviewState.js");
+  const vA = connectionView({ connection_mode: "network", network_host: "10.0.1.10", network_telnet_port: "23" });
+  const vB = connectionView({ connection_mode: "network", network_host: "10.0.1.20", network_telnet_port: "23" });
+  assert.equal(vA.targetKey, "network:10.0.1.10:23");
+  assert.equal(vB.targetKey, "network:10.0.1.20:23");
+  assert.equal(
+    canStartAiPreview({ checked: true, busy: false, targetReady: true, targetChanged: true }),
+    false,
+    "切换连接目标后即使重新勾选也不得允许直接开刻",
+  );
+  const { readPageSource } = await import("./pageSource.mjs");
+  const centerSrc = readPageSource("components/AiPreviewCenter.jsx");
+  assert.match(centerSrc, /targetChanged/, "AiPreviewCenter 必须追踪目标切换并阻断直接发送");
+  assert.match(centerSrc, /重新生成预览|重新预览/, "AiPreviewCenter 目标切换后应提示重新预览");
+});

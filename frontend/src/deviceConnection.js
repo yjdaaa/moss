@@ -124,9 +124,50 @@ export function normalizeSerialPort(port) {
   return trimmed;
 }
 
-/** 规范化网络主机（与后端一致）：去首尾空白与 IPv6 方括号并转小写。 */
+/** 规范化网络主机（去首尾空白与 IPv6 方括号并转小写，供比对与按需拼装）。 */
 export function normalizeNetworkHost(host) {
   return String(host ?? "").trim().replace(/^\[+/, "").replace(/\]+$/, "").toLowerCase();
+}
+
+/** 目标键里的网络主机段：IPv6 保留单层方括号 `[<ipv6小写>]`，与 RFC 3986 及后端一致。 */
+export function formatNetworkTargetHost(host) {
+  const bare = normalizeNetworkHost(host);
+  if (!bare) return "";
+  return bare.includes(":") ? `[${bare}]` : bare;
+}
+
+function parseNetworkTargetRest(rest) {
+  const s = String(rest ?? "").trim();
+  if (!s) return { host: "", port: null };
+  if (s.startsWith("[")) {
+    const closeIdx = s.lastIndexOf("]");
+    if (closeIdx <= 0) return null;
+    const host = normalizeNetworkHost(s.slice(1, closeIdx));
+    if (!host || /[[\]\s]/.test(host)) return null;
+    const tail = s.slice(closeIdx + 1).trim();
+    if (!tail) return { host, port: null };
+    if (!tail.startsWith(":")) return null;
+    const portStr = tail.slice(1).trim();
+    if (!/^\d+$/.test(portStr)) return null;
+    const num = Number(portStr);
+    if (!Number.isFinite(num) || num <= 0 || num > 65535) return null;
+    return { host, port: Math.round(num) };
+  }
+  const firstColon = s.indexOf(":");
+  const lastColon = s.lastIndexOf(":");
+  if (firstColon === -1) {
+    return { host: normalizeNetworkHost(s), port: null };
+  }
+  if (firstColon !== lastColon) {
+    // 无方括号且含多个冒号的旧键按“无端口 IPv6”处理，不把末段拆成端口
+    return { host: normalizeNetworkHost(s), port: null };
+  }
+  const host = normalizeNetworkHost(s.slice(0, firstColon));
+  const portStr = s.slice(firstColon + 1).trim();
+  if (!/^\d+$/.test(portStr)) return null;
+  const num = Number(portStr);
+  if (!Number.isFinite(num) || num <= 0 || num > 65535) return null;
+  return { host, port: Math.round(num) };
 }
 
 /** 规范化 `serial:<port>:<baud>` / `network:<host>:<port>` 目标键字符串。 */
@@ -134,25 +175,29 @@ export function normalizeTargetKey(raw) {
   const trimmed = String(raw ?? "").trim();
   if (!trimmed) return "";
   const firstColon = trimmed.indexOf(":");
-  const lastColon = trimmed.lastIndexOf(":");
-  if (firstColon <= 0 || lastColon <= firstColon) return trimmed;
+  if (firstColon <= 0) return trimmed;
   const mode = trimmed.slice(0, firstColon).toLowerCase();
-  const addr = trimmed.slice(firstColon + 1, lastColon);
-  const num = Number(trimmed.slice(lastColon + 1).trim());
-  if (!Number.isFinite(num) || num <= 0) return trimmed;
   if (mode === "serial") {
+    const lastColon = trimmed.lastIndexOf(":");
+    if (lastColon <= firstColon) return trimmed;
+    const addr = trimmed.slice(firstColon + 1, lastColon);
+    const num = Number(trimmed.slice(lastColon + 1).trim());
+    if (!Number.isFinite(num) || num <= 0) return trimmed;
     const port = normalizeSerialPort(addr);
     return `serial:${port}:${Math.round(num)}`;
   }
   if (mode === "network") {
-    const host = normalizeNetworkHost(addr);
-    return host ? `network:${host}:${Math.round(num)}` : "";
+    const parsed = parseNetworkTargetRest(trimmed.slice(firstColon + 1));
+    if (!parsed) return trimmed;
+    const formattedHost = formatNetworkTargetHost(parsed.host);
+    if (!formattedHost) return "";
+    return parsed.port !== null ? `network:${formattedHost}:${parsed.port}` : `network:${formattedHost}`;
   }
   return trimmed;
 }
 
 /**
- * 规范化当前连接目标键（串口 `serial:<port>:<baud>`，网络 `network:<host>:<telnetPort>`；未填目标返回 `""`）。
+ * 规范化当前连接目标键（串口 `serial:<port>:<baud>`，网络 `network:<host>:<telnetPort>`，IPv6 保留单层方括号；未填目标返回 `""`）。
  * 与后端 `machine_profiles::validate_target_key` 规则一致，用于将探测或手填机器档案严格绑定到同一设备。
  */
 export function connectionTargetKey(form) {
@@ -165,7 +210,7 @@ export function connectionTargetKey(form) {
     const baud = Number(form.baudrate) || Number(DEFAULT_BAUDRATE);
     return `serial:${port}:${baud}`;
   }
-  const host = normalizeNetworkHost(form.network_host);
+  const host = formatNetworkTargetHost(form.network_host);
   if (!host) return "";
   const telnet = Number(form.network_telnet_port) || Number(DEFAULT_TELNET_PORT);
   return `network:${host}:${telnet}`;
@@ -1254,7 +1299,7 @@ export function channelTargetKeys({ mode, serialPort, baudrate, networkHost, tel
   return {
     mode,
     serialKey: `serial:${normalizeSerialPort(serialPort)}:${baudrate}`,
-    networkKey: `network:${normalizeNetworkHost(networkHost)}:${telnetPort}`,
+    networkKey: `network:${formatNetworkTargetHost(networkHost)}:${telnetPort}`,
   };
 }
 
@@ -1364,7 +1409,7 @@ export function dualChannelCardsView(form, status, { serialAvailable = true } = 
   const host = String(form?.network_host ?? "").trim();
   const telnetPort = Number(form?.network_telnet_port) || Number(DEFAULT_TELNET_PORT);
   const serialKey = port ? `serial:${normalizeSerialPort(port)}:${baud}` : "";
-  const networkKey = host ? `network:${normalizeNetworkHost(host)}:${telnetPort}` : "";
+  const networkKey = host ? `network:${formatNetworkTargetHost(host)}:${telnetPort}` : "";
   const isConnected = Boolean(status?.connected);
   const statusTargetKey = String(status?.targetKey || "").trim();
   const serialConnected = isConnected && (
@@ -1417,17 +1462,22 @@ export function backendTargetMatchesLocal(
   if (!bRaw || !lRaw) return allowEmptyLocalTarget;
   const parseKey = (raw) => {
     const firstColon = raw.indexOf(":");
-    const lastColon = raw.lastIndexOf(":");
-    if (firstColon <= 0 || lastColon <= firstColon) return null;
+    if (firstColon <= 0) return null;
     const mode = raw.slice(0, firstColon).toLowerCase();
-    if (mode !== "serial" && mode !== "network") return null;
-    const addr = raw.slice(firstColon + 1, lastColon).trim();
-    const num = Number(raw.slice(lastColon + 1).trim());
-    if (!Number.isFinite(num) || num <= 0) return null;
     if (mode === "serial") {
+      const lastColon = raw.lastIndexOf(":");
+      if (lastColon <= firstColon) return null;
+      const addr = raw.slice(firstColon + 1, lastColon).trim();
+      const num = Number(raw.slice(lastColon + 1).trim());
+      if (!Number.isFinite(num) || num <= 0) return null;
       return { mode, addr: normalizeSerialPort(addr), num };
     }
-    return { mode, addr: normalizeNetworkHost(addr), num };
+    if (mode === "network") {
+      const parsed = parseNetworkTargetRest(raw.slice(firstColon + 1));
+      if (!parsed) return null;
+      return { mode, addr: parsed.host, num: parsed.port };
+    }
+    return null;
   };
   const b = parseKey(bRaw);
   const l = parseKey(lRaw);

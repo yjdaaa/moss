@@ -22,7 +22,7 @@ import {
   connectedChannelTargetChanged,
   disconnectControllerConnection,
   emitDeviceLog,
-  normalizeNetworkHost,
+  formatNetworkTargetHost,
   normalizeSerialPort,
   probeControllerConnection,
   readUnifiedConnection,
@@ -224,7 +224,7 @@ function App() {
   const globalTargetKey =
     globalConnMode === "serial"
       ? `serial:${normalizeSerialPort(globalSerialPort)}:${globalBaudrate}`
-      : `network:${normalizeNetworkHost(globalNetworkHost)}:${globalTelnetPort}`;
+      : `network:${formatNetworkTargetHost(globalNetworkHost)}:${globalTelnetPort}`;
   const globalTargetKeyRef = useRef(globalTargetKey);
   globalTargetKeyRef.current = globalTargetKey;
   const prevGlobalChannelKeysRef = useRef(null);

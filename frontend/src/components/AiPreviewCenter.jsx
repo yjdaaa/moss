@@ -172,6 +172,7 @@ export function AiPreviewCenter({
   const [previewUrl, setPreviewUrl] = useState("");
   const [strict, setStrict] = useState(null);
   const [connection, setConnection] = useState(() => connectionView(savedConnectionForm()));
+  const [previewTargetKey, setPreviewTargetKey] = useState("");
   const [job, setJob] = useState(null);
   const dismissedRef = useRef(new Set());
   const watchedRef = useRef(new Map());
@@ -202,8 +203,14 @@ export function AiPreviewCenter({
     const syncConn = () => {
       const latestConn = connectionView(savedConnectionForm());
       setConnection((prev) => {
-        if (prev.ready === latestConn.ready && prev.label === latestConn.label) return prev;
-        if (prev.ready && prev.label !== latestConn.label) setChecked(false);
+        if (
+          prev.ready === latestConn.ready
+          && prev.label === latestConn.label
+          && prev.targetKey === latestConn.targetKey
+        ) return prev;
+        if (prev.ready && (prev.label !== latestConn.label || prev.targetKey !== latestConn.targetKey)) {
+          setChecked(false);
+        }
         return latestConn;
       });
     };
@@ -242,8 +249,14 @@ export function AiPreviewCenter({
         // 同步工作台 / 画板刚刚填写或切换的最新设备连接目标（若机器目标变化则要求重新勾选现场确认）
         const latestConn = connectionView(savedConnectionForm());
         setConnection((prev) => {
-          if (prev.ready === latestConn.ready && prev.label === latestConn.label) return prev;
-          if (prev.ready && prev.label !== latestConn.label) setChecked(false);
+          if (
+            prev.ready === latestConn.ready
+            && prev.label === latestConn.label
+            && prev.targetKey === latestConn.targetKey
+          ) return prev;
+          if (prev.ready && (prev.label !== latestConn.label || prev.targetKey !== latestConn.targetKey)) {
+            setChecked(false);
+          }
           return latestConn;
         });
         setPending((previous) => {
@@ -288,11 +301,15 @@ export function AiPreviewCenter({
     setFailure("");
     setFramingStatus("");
     if (next) {
-      setConnection(connectionView(savedConnectionForm()));
+      const initConn = connectionView(savedConnectionForm());
+      setConnection(initConn);
+      setPreviewTargetKey(initConn.targetKey);
       voiceApi
         .status()
         .then((status) => setStrict(typeof status?.strict?.enabled === "boolean" ? status.strict.enabled : null))
         .catch(() => setStrict(null));
+    } else {
+      setPreviewTargetKey("");
     }
   }, [pending, shown?.workflow_id, failure, busy]);
 
@@ -351,20 +368,26 @@ export function AiPreviewCenter({
         return;
       }
       const liveConn = connectionView(savedConnectionForm());
-      if (liveConn.label !== connection.label || liveConn.ready !== connection.ready) {
+      const liveTargetChanged = Boolean(previewTargetKey && liveConn.targetKey !== previewTargetKey);
+      if (liveConn.label !== connection.label || liveConn.ready !== connection.ready || liveConn.targetKey !== connection.targetKey) {
         setConnection(liveConn);
-        if (!liveConn.ready || liveConn.label !== connection.label) {
-          setChecked(false);
-          setFailure(liveConn.ready ? `目标设备已变更为 ${liveConn.label}，请重新核对并勾选确认后再开刻` : liveConn.label);
-          return;
-        }
+      }
+      if (liveTargetChanged) {
+        setChecked(false);
+        setFailure("连接目标已切换，这份预览可能绑定了旧设备的实测参数，请取消任务后重新生成预览（或切回原设备）。");
+        return;
+      }
+      if (!liveConn.ready || liveConn.label !== connection.label) {
+        setChecked(false);
+        setFailure(liveConn.ready ? `目标设备已变更为 ${liveConn.label}，请重新核对并勾选确认后再开刻` : liveConn.label);
+        return;
       }
       const elsewhereStart = connectedElsewhereMessage(liveConn.label);
       if (elsewhereStart) {
         setFailure(elsewhereStart);
         return;
       }
-      if (!shown || !canStartAiPreview({ checked, busy: busyRef.current, targetReady: liveConn.ready })) return;
+      if (!shown || !canStartAiPreview({ checked, busy: busyRef.current, targetReady: liveConn.ready, targetChanged: liveTargetChanged })) return;
       const record = shown;
       busyRef.current = true;
       setBusy(true);
@@ -403,6 +426,9 @@ export function AiPreviewCenter({
         return;
       }
       if (!(res.ok && res.data?.success)) {
+        if (res.status === 409 && res.data?.detail?.error_code === "preview_machine_mismatch") {
+          setChecked(false);
+        }
         setFailure(typeof res.data?.result === "string" && res.data.result ? res.data.result : "没有开始加工，请检查设备连接后重试");
         return;
       }
@@ -603,6 +629,7 @@ export function AiPreviewCenter({
   const externalBusy = isExternalMachineBusy(connectionStatus, Boolean(job));
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
+  const targetChanged = Boolean(previewTargetKey && connection.targetKey !== previewTargetKey);
 
   const content = visible ? (
     <div
@@ -735,12 +762,17 @@ export function AiPreviewCenter({
                   ) : null}
                 </div>
               )}
+              {targetChanged && (
+                <div className="approval-error" role="alert" id="ai-preview-target-changed">
+                  连接目标已切换，当前预览可能使用了旧设备的实测参数，请取消任务后重新生成预览（或切回原设备）。
+                </div>
+              )}
               <label className="approval-check">
                 <input
                   type="checkbox"
                   id="ai-preview-site-check"
                   checked={checked}
-                  disabled={busy}
+                  disabled={busy || targetChanged}
                   onChange={(event) => setChecked(event.target.checked)}
                 />
                 <span>{SITE_CHECK_TEXT}</span>
@@ -780,15 +812,17 @@ export function AiPreviewCenter({
                 className="btn btn-primary"
                 id="ai-preview-start"
                 onClick={handleStart}
-                disabled={externalBusy || !canStartAiPreview({ checked, busy, targetReady: connection.ready })}
+                disabled={externalBusy || !canStartAiPreview({ checked, busy, targetReady: connection.ready, targetChanged })}
                 title={
                   externalBusy
                     ? externalReason
-                    : !connection.ready
-                      ? "请先配置目标设备连接"
-                      : !checked
-                        ? "请先勾选上方现场安全确认"
-                        : undefined
+                    : targetChanged
+                      ? "连接目标已切换，请取消后重新生成预览"
+                      : !connection.ready
+                        ? "请先配置目标设备连接"
+                        : !checked
+                          ? "请先勾选上方现场安全确认"
+                          : undefined
                 }
               >
                 {busy ? "正在处理…" : externalBusy ? "激光机运行中" : "同意开刻"}
