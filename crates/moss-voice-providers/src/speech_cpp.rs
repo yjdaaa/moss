@@ -310,6 +310,10 @@ fn estimated_vram_need_mb(model_path: &Path) -> u64 {
     weights_mb.saturating_mul(13) / 10 + 512
 }
 
+pub fn estimated_speech_need_bytes(model_path: &Path) -> u64 {
+    estimated_vram_need_mb(model_path).saturating_mul(1024 * 1024)
+}
+
 /// 运行 `speech devices`（3 秒超时，输出最多读 64 KiB）；失败或旧版不支持时返回空串，交给默认 `auto`。
 fn probe_speech_devices(exe: &Path) -> String {
     let mut cmd = Command::new(exe);
@@ -560,6 +564,18 @@ impl SpeechCppWorker {
                     use std::io::Read as _;
                     let mut reader = BufReader::new(stderr);
                     let mut chunk = Vec::new();
+                    let mut deduper = crate::local::StderrLineDeduper::new();
+                    let emit = |line: &str| {
+                        if let Some(ref obs) = observer {
+                            obs.stderr_line(role, line);
+                        }
+                        if let Ok(mut buf) = tail.lock() {
+                            if buf.len() >= STDERR_TAIL_LIMIT {
+                                buf.pop_front();
+                            }
+                            buf.push_back(line.trim().to_owned());
+                        }
+                    };
                     loop {
                         chunk.clear();
                         let mut limited = (&mut reader).take(crate::local::STDERR_CHUNK as u64);
@@ -569,19 +585,12 @@ impl SpeechCppWorker {
                                 let text = String::from_utf8_lossy(&chunk);
                                 let text = text.trim_end_matches(['\r', '\n']);
                                 if !text.trim().is_empty() {
-                                    if let Some(ref obs) = observer {
-                                        obs.stderr_line(role, text);
-                                    }
-                                    if let Ok(mut buf) = tail.lock() {
-                                        if buf.len() >= STDERR_TAIL_LIMIT {
-                                            buf.pop_front();
-                                        }
-                                        buf.push_back(text.trim().to_owned());
-                                    }
+                                    deduper.push(text, emit);
                                 }
                             }
                         }
                     }
+                    deduper.flush(emit);
                 })
                 .ok();
         }

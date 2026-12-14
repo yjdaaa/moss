@@ -329,10 +329,17 @@ impl<'a> Session<'a> {
             }
             Some(McpPending::Snapshot(kind)) if kind == crate::SNAPSHOT_INFO => {
                 // n161：`self.get_system_info` 回的是开机 OTA 上报的同一份 JSON（含开机以来最低剩余内存
-                // `minimum_free_heap_size`）；只认完整的 JSON 对象，报错或残缺时保留原快照
+                // `minimum_free_heap_size`）；只认完整的 JSON 对象，报错或残缺时保留原快照。
+                // 无 token 免重启宽限会话下改写 `SNAPSHOT_INFO_LIVE`，只更新 info_json、不改 info_at，
+                // 避免在线刷新设备信息把 n133 免重启宽限期提前关掉。
                 if let Some(text) = system_info_json(&payload) {
+                    let snapshot_kind = if self.vision_token.is_none() {
+                        crate::SNAPSHOT_INFO_LIVE
+                    } else {
+                        kind
+                    };
                     self.shared
-                        .schedule_device_snapshot(self.device_id, kind, text);
+                        .schedule_device_snapshot(self.device_id, snapshot_kind, text);
                 }
                 Ok(())
             }

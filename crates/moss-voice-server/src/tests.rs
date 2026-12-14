@@ -1132,6 +1132,7 @@ fn n84_active_session_ignores_stale_half_open_pre_reboot_session() {
         bench_window: None,
         latest_turn: 0,
         recent_peak_level: 0,
+        user_speaking: false,
     });
     server.shared.state.open(SessionView {
         session_id: "ffff_active".into(),
@@ -1159,6 +1160,7 @@ fn n84_active_session_ignores_stale_half_open_pre_reboot_session() {
         bench_window: None,
         latest_turn: 0,
         recent_peak_level: 0,
+        user_speaking: false,
     });
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     server.shared.device_requests.lock().unwrap().insert(
@@ -1264,5 +1266,98 @@ fn removed_device_old_valid_hmac_token_cannot_open_ws_session_and_staged_assets_
         Some(DeviceStatus::Pending),
         "移除后再来访须重新登记为 Pending"
     );
+    server.stop();
+}
+
+#[test]
+fn restart_bind_retries_transient_addr_in_use_while_cold_start_fails_immediately() {
+    let holder = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = holder.local_addr().unwrap().port();
+    let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    // 冷启动（0 次重试）：端口被占立刻报错
+    let cold_err = crate::bind(ip, port, "测试", 0).unwrap_err();
+    assert!(cold_err.contains("已被占用"), "cold_err={cold_err}");
+
+    // 重启路径（允许重试）：约 150 ms 后释放旧端口，应自动重试并绑定成功
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(holder);
+    });
+    let listener = crate::bind(ip, port, "测试", 5).expect("重启短重试应接住短暂端口释放延迟");
+    assert_eq!(listener.local_addr().unwrap().port(), port);
+    release.join().unwrap();
+}
+
+#[test]
+fn has_active_turn_waits_for_user_speaking_but_ignores_ambient_listening_noise() {
+    let (server, _registry) = start();
+    server.shared.state.open(SessionView {
+        session_id: "turn_s1".into(),
+        device_id: DEVICE.into(),
+        ip: "127.0.0.1".into(),
+        protocol_version: 1,
+        connected_at: 100,
+        state: "idle".into(),
+        level: 0,
+        emotion: String::new(),
+        active_tool: None,
+        utterance_chars: 0,
+        spoken_sentences: 0,
+        device_mcp_enabled: false,
+        device_tools_ready: true,
+        device_tools: vec![],
+        screen_monochrome: None,
+        screen_width: None,
+        screen_height: None,
+        screen_pack: false,
+        transport: "websocket".into(),
+        audio_channel_open: true,
+        text_font_size: None,
+        text_font_bpp: None,
+        bench_window: None,
+        latest_turn: 0,
+        recent_peak_level: 0,
+        user_speaking: false,
+    });
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    server.shared.device_requests.lock().unwrap().insert(
+        DEVICE.into(),
+        DeviceRequestHandle {
+            session_id: "turn_s1".into(),
+            supports_mcp: false,
+            permission: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            sender: tx,
+            turn: 0,
+        },
+    );
+
+    assert!(!server.has_active_turn(), "空闲态不阻塞重启");
+    // 自动监听有环境底噪（level > 0）但 VAD 未判开口：has_busy_voice_session=true，但 has_active_turn=false
+    server.shared.state.set_state("turn_s1", "listening");
+    server.shared.state.set_level("turn_s1", 35);
+    assert!(server.has_busy_voice_session());
+    assert!(
+        !server.has_active_turn(),
+        "安静监听的环境底噪不得让重启护栏空等"
+    );
+    // VAD 判定用户开口说话：护栏开始等待；同态重复 set_state("listening")（如插话 abandon_paused）须保留 user_speaking
+    server.shared.state.set_user_speaking("turn_s1", true);
+    assert!(server.has_active_turn());
+    server.shared.state.set_state("turn_s1", "listening");
+    assert!(
+        server.has_active_turn(),
+        "插话中途重复写 listening 不得误清 user_speaking"
+    );
+    // 监听中再次收到新 listen start(auto)：显式重置 user_speaking=false，避免重启护栏空等 15 秒
+    server.shared.state.set_user_speaking("turn_s1", false);
+    assert!(!server.has_active_turn());
+    // 进入思考与播报态持续等待，回 idle 后放行
+    server.shared.state.set_state("turn_s1", "thinking");
+    assert!(server.has_active_turn());
+    server.shared.state.set_state("turn_s1", "speaking");
+    assert!(server.has_active_turn());
+    server.shared.state.set_state("turn_s1", "idle");
+    assert!(!server.has_active_turn());
     server.stop();
 }

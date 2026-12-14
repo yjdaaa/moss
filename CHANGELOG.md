@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 加固内置语音重启护栏、免重启宽限期、兜底 TTS 选型与退出命令词快路径（n229 P0，2026-12-14）
+
+- **现象**：Windows 小智真机联调暴露 4 项问题：说话中途切模型立即掐断当前播报且重启偶发端口释放竞态、主 TTS 构造失败导致整服停摆；无 token 免重启宽限会话收到在线 MCP `self.get_system_info` 后改写 `info_at` 导致重启后误报宽限期失效；主用云端 TTS 失败时兜底优先拉起 3.8 GB 克隆模型压垮可用内存并刷 18 条重复 CUDA warmup 日志；命令词模型命中「退出」但带前置短语（如“没有，没有，退一下吧。”）因 4 字限制未走快路径多等约 8 秒。
+- **根因与修复**：`VoiceServer` 新增 `has_active_turn()`（含 `user_speaking` 开口说话、思考与播报，过滤安静底噪）与重启路径 `bind_retry_attempts`（5×200ms 短重试）；`restart_if_running` 停服前无锁等待活跃轮次结束（≤15s），主 TTS（云端或 `helper` 存活时的本地合成）构造失败改降级顶上，启动失败清空 `tts_warning`；新增 `SNAPSHOT_INFO_LIVE` 使无 token 会话刷新设备信息不改 `info_at`；兜底 TTS 统一按 `Helper → SpeechCpp → AudioCpp` 排序并两趟按 `available_memory_bytes()` 优先轻模型，`audio_cpp`/`speech_cpp` 共用 `StderrLineDeduper` 折叠重复 stderr；命令词命中「退出」时按标点取末分句走快路径并拦截多分句疑问与否定前分句（同步 `safety.md` §4.1、`native-voice-spec.md` n229）。
+- **验证**：新增 `info_live` 保 `info_at`、`has_active_turn` 抗底噪、重启端口短重试、云端主 TTS 降级与启动失败清 `tts_warning`、死 helper 中止启动、兜底轻量化排序与内存门禁、`StderrLineDeduper`、`kws_exit_trailing_clause_fast_path_and_false_positive_guards` 等单测；通过 `node scripts/verify.mjs --finish`（141 项脚本单测、全工作区 clippy 与 2238 项 Rust 单测、764 项前端单测、26 项浏览器测试、41 项回环 E2E 与本机快更；Windows 分支待 CI，真机待复测，状态 `partial` / `unverified`）。
+- **关联**：`crates/laser-runtime/src/db/{mod,voice}.rs`、`crates/moss-voice-server/src/{lib,state,conversation,session/{device,listen,connect}}.rs`、`crates/moss-voice-providers/src/{local,audio_cpp,speech_cpp}.rs`、`crates/moss-voice-host/src/builtin/{lifecycle,conversation}.rs`、`docs/developer/safety.md`、`docs/integration/revisions/native-voice-spec.md`。
+
 ### 完成 AI 中心二期（r109）：新增待实机验收清单与只读 AI 任务记录，并清理实施 TODO 重复占位行（2026-12-14）
 
 - **现象**：AI 中心缺少待实机验收清单、脱敏提示语复制及按 AI 来源汇看的任务与审批记录；实施 TODO 残留两行重复旧 `[ ]`；`approvalHistoryStatus` 会将 `status:"failed" + phase:"unknown"` 的中断审批标成“失败”。

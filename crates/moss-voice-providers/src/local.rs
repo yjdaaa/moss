@@ -43,6 +43,43 @@ const VAD_TIMEOUT: Duration = Duration::from_millis(500);
 /// 流式识别打开 / 送入一段音频（含解码）的往返上限
 const STREAM_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 连续重复的 stderr 输出折叠器（如 CUDA graph warmup 刷屏，供 `audio_cpp` 与 `speech_cpp` 共用）：
+/// 首行立即转发不拖慢日志，连续重复行在遇到不同行或流结束时合并为一条 `×N` 摘要。
+pub(crate) struct StderrLineDeduper {
+    last: Option<String>,
+    count: usize,
+}
+
+impl StderrLineDeduper {
+    pub(crate) fn new() -> Self {
+        Self {
+            last: None,
+            count: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, line: &str, mut emit: impl FnMut(&str)) {
+        if self.last.as_deref() == Some(line) {
+            self.count += 1;
+            return;
+        }
+        self.flush(&mut emit);
+        emit(line);
+        self.last = Some(line.to_owned());
+        self.count = 1;
+    }
+
+    pub(crate) fn flush(&mut self, mut emit: impl FnMut(&str)) {
+        if self.count > 1
+            && let Some(prev) = self.last.as_deref()
+        {
+            emit(&format!("{prev} ×{}", self.count));
+        }
+        self.last = None;
+        self.count = 0;
+    }
+}
+
 type Pending = Sender<(Reply, Vec<u8>)>;
 
 /// 本地模型程序的旁路观察者（完整过程记录用，n110）：进程启动、标准错误输出的每一行、意外退出或被 MOSS 结束。

@@ -82,6 +82,7 @@ impl<'a> Session<'a> {
             bench_window,
         });
         self.set_state("listening");
+        self.shared.state.set_user_speaking(self.session_id, manual);
     }
 
     /// 处理一帧上行 PCM；一段话结束时返回它。
@@ -226,12 +227,14 @@ impl<'a> Session<'a> {
             ));
         }
         if began || resumed {
+            self.shared.state.set_user_speaking(self.session_id, true);
             self.trace_record(
                 "speech_began",
                 serde_json::json!({"engine": self.vad_engine, "resumed": resumed}),
             );
         }
         if ended {
+            self.shared.state.set_user_speaking(self.session_id, false);
             self.trace_record("speech_end", serde_json::json!({"engine": self.vad_engine}));
         }
         if began {

@@ -608,6 +608,14 @@ pub(crate) fn command_hint_fits(
     {
         return false;
     }
+    // 退出类放行“不理下”等噪声错听，但明确否定词（不要/不用/别/勿/莫/甭）绝不改判为退下
+    if kind == moss_voice_providers::local::CommandKeyword::Exit
+        && (normalized.contains("不要")
+            || normalized.contains("不用")
+            || normalized.chars().any(|c| "别勿莫甭".contains(c)))
+    {
+        return false;
+    }
     // 单个字只放过“停”的同音 / 近音字：“好 / 嗯 / 对”这类单字回答不能被命令词模型误报改成急停
     if kind == moss_voice_providers::local::CommandKeyword::Stop
         && length == 1
@@ -627,17 +635,69 @@ pub(crate) fn command_hint_fits(
         })
 }
 
-/// 命令词模型命中后对识别文本做融合改判（供会话与全链路连贯试跑共用同一规则）：
-/// 已是明确停止 / 退出意图时不改；仅在识别文本为空或 ≤4 字且符合同字 / 近音条件时改判为“停”或“退下”。
-pub fn fuse_command_keyword_hint(
+fn split_speech_clauses(trimmed: &str) -> Vec<&str> {
+    trimmed
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '，' | '。' | '！' | '？' | '、' | '；' | ',' | '.' | '!' | '?' | ';'
+                )
+        })
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+fn prev_clause_is_pure_negation(clauses: &[&str]) -> bool {
+    if clauses.len() < 2 {
+        return false;
+    }
+    let prev = crate::fast::normalized(clauses[clauses.len() - 2]);
+    !prev.is_empty() && prev.chars().all(|c| "不别要用先千万勿莫甭".contains(c))
+}
+
+fn is_multi_clause_question_or_negated_prefix(trimmed: &str) -> bool {
+    let clauses = split_speech_clauses(trimmed);
+    if clauses.len() < 2 {
+        return false;
+    }
+    trimmed.ends_with('?') || trimmed.ends_with('？') || prev_clause_is_pure_negation(&clauses)
+}
+
+/// 命令词模型已命中退出词时，按标点/空白拆分原句并对最后一个分句做退出短语校验（不放宽 `MAX_COMMAND_FUSION_CHARS`）：
+/// 例如“没有，没有，退一下吧。”→ 末分句“退一下吧”命中退出快路径；
+/// 多分句疑问句（以 `?`/`？` 结尾）、单句长文、末分句含否定/反问（“不要，不要退下”“你说退下，我就退下吗”）
+/// 或前一小句全由否定字构成（“不，退下”“不不，退下”“不要，退下”“不要不要，退下”“别别，退下”“千万不要，退下”）均不触发。
+fn trailing_exit_clause_matches(text: &str, exit_words: &[String]) -> bool {
+    let trimmed = text.trim();
+    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return false;
+    }
+    let clauses = split_speech_clauses(trimmed);
+    if clauses.len() < 2 || prev_clause_is_pure_negation(&clauses) {
+        return false;
+    }
+    is_exit_phrase(clauses[clauses.len() - 1], exit_words)
+}
+
+fn fuse_command_keyword_hint_with(
     kind: moss_voice_providers::local::CommandKeyword,
     text: &str,
+    exit_words: &[String],
 ) -> Option<&'static str> {
-    if crate::fast::is_stop(text) {
+    if crate::fast::is_stop(text) || is_exit_phrase(text, exit_words) {
         return None;
     }
-    if is_default_exit_phrase(text) {
-        return None;
+    if kind == moss_voice_providers::local::CommandKeyword::Exit {
+        let trimmed = text.trim();
+        // 多分句疑问句（如“算了，退下？”）与纯否定前分句（如“不，退下”“不不，退下”）直接拦截不落入短句融合；
+        // 单句短错听（如“看一下？”“问一下？”）保留 n101/n115 改判
+        if is_multi_clause_question_or_negated_prefix(trimmed) {
+            return None;
+        }
+        if trailing_exit_clause_matches(trimmed, exit_words) {
+            return Some("退下");
+        }
     }
     let normalized = crate::fast::normalized(text);
     if !command_hint_fits(kind, &normalized) {
@@ -647,6 +707,17 @@ pub fn fuse_command_keyword_hint(
         moss_voice_providers::local::CommandKeyword::Stop => "停",
         moss_voice_providers::local::CommandKeyword::Exit => "退下",
     })
+}
+
+/// 命令词模型命中后对识别文本做融合改判（供会话与全链路连贯试跑共用同一规则）：
+/// 已是明确停止 / 退出意图时不改；命令词命中退出时支持多段语句的末分句精确命中退出短语，
+/// 其余仅在识别文本为空或 ≤4 字且符合同字 / 近音条件时改判为“停”或“退下”。
+pub fn fuse_command_keyword_hint(
+    kind: moss_voice_providers::local::CommandKeyword,
+    text: &str,
+) -> Option<&'static str> {
+    let defaults = ConversationSettings::default();
+    fuse_command_keyword_hint_with(kind, text, &defaults.exit_words)
 }
 
 /// 判断识别文本是否命中默认整句退出短令（如“退下 / 再见 / 退一下”，供会话与连贯试跑共用快路径判断）。
@@ -3919,12 +3990,17 @@ impl Turn {
         let normalized = crate::fast::normalized(&text);
         let read = || gate.command_hint.lock().ok().and_then(|slot| *slot);
         let mut hint = read();
-        // 命令词模型要在词说完后再听一小段才出结果，常比识别晚到：识别结果像被听错的命令时最多等一会儿
+        // 命令词模型要在词说完后再听一小段才出结果，常比识别晚到：识别结果像被听错的命令或末分句是退出短语时最多等一会儿
         // （“好的”这类不像命令的不等，不拖慢正常对话）
         if hint.is_none()
             && self.conversation.settings.command_keywords
             && (command_hint_fits(CommandKeyword::Stop, &normalized)
-                || command_hint_fits(CommandKeyword::Exit, &normalized))
+                || (!is_multi_clause_question_or_negated_prefix(text.trim())
+                    && (command_hint_fits(CommandKeyword::Exit, &normalized)
+                        || trailing_exit_clause_matches(
+                            &text,
+                            &self.conversation.settings.exit_words,
+                        ))))
         {
             let mut deadline = std::time::Instant::now() + COMMAND_HINT_WAIT;
             if let Some(tail_end) = gate.command_hint_until {
@@ -3938,12 +4014,10 @@ impl Turn {
         let Some(kind) = hint else {
             return (text, None);
         };
-        if !command_hint_fits(kind, &normalized) {
+        let Some(fused) =
+            fuse_command_keyword_hint_with(kind, &text, &self.conversation.settings.exit_words)
+        else {
             return (text, None);
-        }
-        let fused = match kind {
-            CommandKeyword::Stop => "停",
-            CommandKeyword::Exit => "退下",
         };
         (fused.into(), Some(kind))
     }
@@ -5206,5 +5280,74 @@ mod tool_latch_tests {
                 "abandoned={abandoned} entered={entered}"
             );
         }
+    }
+
+    #[test]
+    fn kws_exit_trailing_clause_fast_path_and_false_positive_guards() {
+        use super::{fuse_command_keyword_hint, is_default_exit_phrase};
+        use moss_voice_providers::local::CommandKeyword;
+
+        // 真实实机日志语料：命令词命中退出时，按标点取末分句“退一下吧”秒退
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Exit, "没有，没有，退一下吧。"),
+            Some("退下")
+        );
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Exit, "好的没事了，你先退下吧"),
+            Some("退下")
+        );
+        // 无命令词命中时原整句判断保持不变（不扩大无 KWS 时的范围）
+        assert!(!is_default_exit_phrase("没有，没有，退一下吧。"));
+        // 否定、反问、疑问句与无标点长句绝不误退
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Exit, "不要，不要退下"),
+            None
+        );
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Exit, "你说退下，我就退下吗"),
+            None
+        );
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Exit, "不要，退下"),
+            None
+        );
+        // 单字/叠词/强化否定前分句也不得落回短句融合误退
+        for neg in [
+            "不，退下",
+            "不不，退下",
+            "不要不要，退下",
+            "别别，退下",
+            "千万不要，退下",
+            "不用不用，退下",
+        ] {
+            assert_eq!(
+                fuse_command_keyword_hint(CommandKeyword::Exit, neg),
+                None,
+                "否定前分句不得误退：{neg}"
+            );
+        }
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Exit, "算了，退下？"),
+            None
+        );
+        // n101/n115 单句短错听带问号照常改判为退下
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Exit, "看一下？"),
+            Some("退下")
+        );
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Exit, "问一下？"),
+            Some("退下")
+        );
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Exit, "没有退一下吧"),
+            None,
+            "无标点分句的长句不触发末分句快路径"
+        );
+        // 停止命令词绝不走退出末分句规则
+        assert_eq!(
+            fuse_command_keyword_hint(CommandKeyword::Stop, "没有，没有，退一下吧。"),
+            None
+        );
     }
 }

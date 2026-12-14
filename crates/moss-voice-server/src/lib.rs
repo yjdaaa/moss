@@ -309,6 +309,8 @@ pub struct ServerConfig {
     pub debug_tts_bench: Option<Arc<dyn debug_api::DebugTtsBenchControl>>,
     /// r77 / n144 内置语音计时提醒存储（仅存内存，重启清空；与 `TimerTools` 共用同一实例）。
     pub timers: Arc<timer::TimerStore>,
+    /// 端口遇 `AddrInUse` 时的短重试次数（默认 0：冷启动立报冲突；重启路径设为 5、每次间隔 200ms 吸收 Windows 端口释放延迟）。
+    pub bind_retry_attempts: u8,
 }
 
 /// n71 常连模式的两个端口。MQTT 端口不能用 8883：官方固件见到 8883 会改走 TLS。
@@ -363,6 +365,7 @@ impl Default for ServerConfig {
             debug_process_trace: None,
             debug_tts_bench: None,
             timers: Arc::new(timer::TimerStore::new()),
+            bind_retry_attempts: 0,
             screen_card_style: ScreenCardStyle::MossHud,
             diagnostics: DiagnosticsLog::new(),
         }
@@ -396,6 +399,8 @@ pub struct ServerStatusView {
 
 /// 设备快照种类（与 `laser_runtime::VOICE_SNAPSHOT_*` 是同一组字符串）。
 pub const SNAPSHOT_INFO: &str = "info";
+/// 在线 MCP 刷新设备信息快照（仅更新 `info_json`，不改 `info_at`，避免破坏无 token 免重启宽限期）。
+pub const SNAPSHOT_INFO_LIVE: &str = "info_live";
 pub const SNAPSHOT_HELLO: &str = "hello";
 pub const SNAPSHOT_STATUS: &str = "status";
 /// 设备实际使用的拾音模式（`auto` / `manual` / `realtime`）。
@@ -1584,18 +1589,61 @@ pub struct VoiceServer {
     debug_listener: std::sync::Mutex<Option<(u16, tokio::sync::watch::Sender<bool>)>>,
 }
 
-fn bind(ip: IpAddr, port: u16, label: &str) -> Result<std::net::TcpListener, String> {
-    let listener = std::net::TcpListener::bind(SocketAddr::new(ip, port)).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::AddrInUse {
-            format!("{label}端口 {port} 已被占用（可能有外部 xiaozhi-server 正在运行），请先停止它或在设置中换端口")
-        } else {
-            format!("{label}端口 {port} 无法监听：{error}")
+const BIND_RETRY_INTERVAL: Duration = Duration::from_millis(200);
+
+fn bind(
+    ip: IpAddr,
+    port: u16,
+    label: &str,
+    retry_attempts: u8,
+) -> Result<std::net::TcpListener, String> {
+    let addr = SocketAddr::new(ip, port);
+    let mut attempt = 0u8;
+    let listener = loop {
+        match std::net::TcpListener::bind(addr) {
+            Ok(listener) => break listener,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AddrInUse && attempt < retry_attempts =>
+            {
+                attempt += 1;
+                std::thread::sleep(BIND_RETRY_INTERVAL);
+            }
+            Err(error) => {
+                return Err(if error.kind() == std::io::ErrorKind::AddrInUse {
+                    format!(
+                        "{label}端口 {port} 已被占用（可能有外部 xiaozhi-server 正在运行），请先停止它或在设置中换端口"
+                    )
+                } else {
+                    format!("{label}端口 {port} 无法监听：{error}")
+                });
+            }
         }
-    })?;
+    };
     listener
         .set_nonblocking(true)
         .map_err(|error| format!("{label}端口设置失败：{error}"))?;
     Ok(listener)
+}
+
+fn bind_udp(
+    ip: IpAddr,
+    port: u16,
+    retry_attempts: u8,
+) -> Result<std::net::UdpSocket, std::io::Error> {
+    let addr = SocketAddr::new(ip, port);
+    let mut attempt = 0u8;
+    loop {
+        match std::net::UdpSocket::bind(addr) {
+            Ok(socket) => return Ok(socket),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AddrInUse && attempt < retry_attempts =>
+            {
+                attempt += 1;
+                std::thread::sleep(BIND_RETRY_INTERVAL);
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 impl VoiceServer {
@@ -1611,8 +1659,18 @@ impl VoiceServer {
         if secret.len() < 16 {
             return Err("设备 token 密钥过短".into());
         }
-        let ws_listener = bind(config.bind, config.ws_port, "设备连接（WebSocket）")?;
-        let http_listener = bind(config.bind, config.http_port, "OTA ")?;
+        let ws_listener = bind(
+            config.bind,
+            config.ws_port,
+            "设备连接（WebSocket）",
+            config.bind_retry_attempts,
+        )?;
+        let http_listener = bind(
+            config.bind,
+            config.http_port,
+            "OTA ",
+            config.bind_retry_attempts,
+        )?;
         // n71 常连模式端口开不了时不影响主服务：记一条事件，OTA 照旧只下发 WebSocket
         let mut mqtt_error = None;
         let mqtt_sockets = match config.mqtt {
@@ -1621,8 +1679,13 @@ impl VoiceServer {
                 None
             }
             Some(mqtt) => match (
-                bind(config.bind, mqtt.port, "常连（MQTT）"),
-                std::net::UdpSocket::bind(SocketAddr::new(config.bind, mqtt.udp_port)),
+                bind(
+                    config.bind,
+                    mqtt.port,
+                    "常连（MQTT）",
+                    config.bind_retry_attempts,
+                ),
+                bind_udp(config.bind, mqtt.udp_port, config.bind_retry_attempts),
             ) {
                 (Ok(tcp), Ok(udp)) if udp.set_nonblocking(true).is_ok() => Some((tcp, udp)),
                 (Err(error), _) => {
@@ -1933,6 +1996,19 @@ impl VoiceServer {
     /// 每台在线设备的当前活跃会话（避免重启残留的半开旧连接遮蔽新连接状态）。
     pub fn active_device_sessions(&self) -> Vec<SessionView> {
         self.shared.active_device_sessions()
+    }
+
+    /// 是否有设备正处于活跃交互轮次（用户正在开口说话 `user_speaking`、思考推理或播报中），
+    /// 供重启护栏等待本轮自然播完再停服。与 [`Self::has_busy_voice_session`]（看 `level > 0` 让出后台预热 CPU）区分：
+    /// 自动/实时拾音下的环境底噪不会置位 `user_speaking`，避免安静监听时每次重启空等满 15 秒。
+    pub fn has_active_turn(&self) -> bool {
+        if self.runtime.is_none() {
+            return false;
+        }
+        self.shared.active_device_sessions().into_iter().any(|s| {
+            matches!(s.state.as_str(), "thinking" | "speaking")
+                || (s.state == "listening" && s.user_speaking)
+        })
     }
 
     /// 热更新小智全量动态补字分片目录（运行期卸载旧目录字库并重下到新主目录后立即生效）。

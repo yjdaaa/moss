@@ -2234,6 +2234,16 @@ fn auto_allow_devices_and_tokenless_grace_period_for_bound_allowed_device() {
         registry.allow_tokenless_session("aa:bb:cc:00:00:01", "client-uuid-a"),
         "撤销后再允许应重新打开免 token 宽限期"
     );
+    // 在线无 token 会话自动刷新 self.get_system_info 走 SNAPSHOT_INFO_LIVE：只更新 info_json，绝不关闭宽限期
+    registry.device_snapshot(
+        "aa:bb:cc:00:00:01",
+        moss_voice_server::SNAPSHOT_INFO_LIVE,
+        r#"{"minimum_free_heap_size":91234}"#,
+    );
+    assert!(
+        registry.allow_tokenless_session("aa:bb:cc:00:00:01", "client-uuid-a"),
+        "在线 MCP 刷新设备信息快照不得误关免重启宽限期"
+    );
     registry.device_snapshot(
         "aa:bb:cc:00:00:01",
         moss_voice_server::SNAPSHOT_INFO,

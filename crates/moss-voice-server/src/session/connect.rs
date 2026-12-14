@@ -459,6 +459,7 @@ pub(crate) async fn serve_session(
                 bench_window: None,
                 latest_turn: 0,
                 recent_peak_level: 0,
+                user_speaking: false,
             });
             // n150：若脚本在唤醒离线设备前已预开测试时间窗，须在回 hello（设备可发 listen start / 音频帧）之前立即激活锁定
             let _ = shared.activate_pending_bench_window(&device_id, &session_id);

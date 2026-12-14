@@ -190,8 +190,9 @@ pub(super) fn effective_fallback_tts_speed(
 }
 
 /// 按当前合成设置筛选本地降级候选：
-/// - 主用云端 / Colab 时保留 `ordered_local_tts_candidates` 全序（用户所选本地模型优先）；
-/// - 主合成本身就是本地模型时，排除该主模型自身并把轻量 `Helper` 模型排在前面。
+/// - 始终按「轻量 Helper（复用已运行 helper，几乎不增内存）→ SpeechCpp → AudioCpp（3.8 GB 重型克隆兜底垫底）」排序，
+///   同档内保持 `ordered_local_tts_candidates` 原序；
+/// - 主合成本身就是本地模型时，排除该主模型自身。
 pub(super) fn fallback_candidates_for_settings(
     local: &BuiltinLocal,
     colab_tts_override: bool,
@@ -201,9 +202,41 @@ pub(super) fn fallback_candidates_for_settings(
         ordered_local_tts_candidates(&local.tts_model, local.tts_speaker, path_if_installed);
     if local.tts && !colab_tts_override {
         cands.retain(|c| c.id != local.tts_model);
-        cands.sort_by_key(|c| !matches!(c.backend, FallbackTtsBackend::Helper(_)));
     }
+    cands.sort_by_key(|c| match c.backend {
+        FallbackTtsBackend::Helper(_) => 0u8,
+        FallbackTtsBackend::SpeechCpp { .. } => 1u8,
+        FallbackTtsBackend::AudioCpp { .. } => 2u8,
+        #[cfg(test)]
+        FallbackTtsBackend::Mock(_) => 0u8,
+    });
     cands
+}
+
+/// 仅当承载 VAD/ASR 的共享 helper 进程仍存活时，允许本地 helper TTS 加载失败降级到备用本地合成；
+/// 若加载失败导致 helper 进程已退出，必须中止启动以防 VAD/ASR 静默失效。
+fn allow_helper_tts_fallback_after_load_error(helper_alive: bool, for_chain_test: bool) -> bool {
+    !for_chain_test && helper_alive
+}
+
+fn fallback_candidate_memory_error(
+    id: &str,
+    need_bytes: u64,
+    available_bytes: Option<u64>,
+) -> Option<moss_voice_providers::ProviderError> {
+    const GIB: f64 = (1024 * 1024 * 1024) as f64;
+    let avail = available_bytes?;
+    if avail >= need_bytes {
+        return None;
+    }
+    Some(moss_voice_providers::ProviderError::with_category(
+        DiagCategory::Model,
+        format!(
+            "本机可用内存不足（{:.1} GB / 约需 {:.1} GB），跳过重型兜底合成模型 {id}",
+            avail as f64 / GIB,
+            need_bytes as f64 / GIB,
+        ),
+    ))
 }
 
 /// 按「用户指定模型优先 → 其余已安装本地 TTS 模型顺延」顺序生成候选列表。
@@ -675,160 +708,209 @@ impl LazyLocalFallbackTts {
             let mut helper_cache = OwnedHelperCache(reused);
             let mut last_err =
                 moss_voice_providers::ProviderError::new("没有可用的本地降级语音合成模型");
-            for (idx, cand) in candidates.iter().enumerate().take(end).skip(start_index) {
-                {
+            // 两趟扫描：首趟在可用内存吃紧时跳过重型 SpeechCpp/AudioCpp 候选并暂存到 deferred_tight，
+            // 优先尝试更轻的兜底模型；仅当首趟全部候选均未成功（如仅装了重型模型或轻模型损坏）时，
+            // 第二趟再放行重型候选，避免把“加载慢”变成“彻底失声”。
+            let mut deferred_tight: Vec<usize> = Vec::new();
+            for pass in 0..2 {
+                let enforce_mem_gate = pass == 0;
+                let pass_indices: Vec<usize> = if pass == 0 {
+                    (start_index..end).collect()
+                } else {
+                    if deferred_tight.is_empty() {
+                        break;
+                    }
+                    std::mem::take(&mut deferred_tight)
+                };
+                for idx in pass_indices {
+                    let cand = &candidates[idx];
+                    {
+                        let mut guard = state_slot.lock().map_err(|_| {
+                            moss_voice_providers::ProviderError::new("本地降级合成锁失败")
+                        })?;
+                        if guard.cancelled || guard.deleting.contains(cand.id) {
+                            continue;
+                        }
+                        guard.initializing = Some(cand.id);
+                    }
+                    let mut cand_init_guard = InitCandGuard {
+                        slot: &state_slot,
+                        active: true,
+                    };
+                    let blocked = || {
+                        state_slot
+                            .lock()
+                            .map(|g| g.cancelled || g.deleting.contains(cand.id))
+                            .unwrap_or(true)
+                    };
+                    let loaded_entry = match &cand.backend {
+                        FallbackTtsBackend::SpeechCpp { model_file } => {
+                            let Some(exe) = speech_exe.as_deref() else {
+                                continue;
+                            };
+                            let need =
+                                moss_voice_providers::speech_cpp::estimated_speech_need_bytes(
+                                    model_file,
+                                );
+                            if enforce_mem_gate
+                                && let Some(err) = fallback_candidate_memory_error(
+                                    cand.id,
+                                    need,
+                                    moss_voice::managed_clone::available_memory_bytes(),
+                                )
+                            {
+                                last_err = err;
+                                deferred_tight.push(idx);
+                                continue;
+                            }
+                            match SpeechCppWorker::spawn_as_cancellable(
+                                exe,
+                                model_file,
+                                "本地兜底 Qwen3-TTS",
+                                &blocked,
+                            ) {
+                                Ok(worker) => {
+                                    let voice = moss_voice::tts_voices::qwen3_tts_voice_slug(
+                                        cand.preferred_speaker,
+                                    )
+                                    .to_owned();
+                                    let instructions =
+                                        moss_voice::local_models::spec_of(cand.id, ModelKind::Tts)
+                                            .map(|spec| {
+                                                moss_voice::tts_voices::speech_tts_instructions(
+                                                    spec, speed,
+                                                )
+                                            })
+                                            .unwrap_or_default()
+                                            .to_owned();
+                                    LoadedFallbackTts::SpeechCpp {
+                                        worker,
+                                        voice,
+                                        instructions,
+                                    }
+                                }
+                                Err(err) => {
+                                    last_err = err;
+                                    continue;
+                                }
+                            }
+                        }
+                        FallbackTtsBackend::AudioCpp { model_file } => {
+                            let Some(exe) = audiocpp_exe.as_deref() else {
+                                continue;
+                            };
+                            if (audiocpp_resolve_ref)().is_err() {
+                                continue;
+                            }
+                            let need =
+                                moss_voice_providers::audio_cpp::estimated_audiocpp_need_bytes(
+                                    model_file,
+                                );
+                            if enforce_mem_gate
+                                && let Some(err) = fallback_candidate_memory_error(
+                                    cand.id,
+                                    need,
+                                    moss_voice::managed_clone::available_memory_bytes(),
+                                )
+                            {
+                                last_err = err;
+                                deferred_tight.push(idx);
+                                continue;
+                            }
+                            match AudioCppWorker::spawn_as_cancellable(
+                                exe,
+                                model_file,
+                                &audiocpp_voice_dir,
+                                audiocpp_backend,
+                                "本地兜底克隆合成",
+                                &blocked,
+                            ) {
+                                Ok(worker) => LoadedFallbackTts::AudioCpp {
+                                    worker,
+                                    resolve_ref: audiocpp_resolve_ref.clone(),
+                                },
+                                Err(err) => {
+                                    last_err = err;
+                                    continue;
+                                }
+                            }
+                        }
+                        FallbackTtsBackend::Helper(engine) => {
+                            let (helper, owns_helper) = match helper_cache.0.take() {
+                                Some((h, owns)) if h.is_alive() => (h, owns),
+                                old => {
+                                    if let Some((h, true)) = old {
+                                        h.terminate();
+                                    }
+                                    let Some(exe) = helper_exe.as_deref() else {
+                                        continue;
+                                    };
+                                    match LocalHelper::spawn(exe) {
+                                        Ok(h) => (h, true),
+                                        Err(err) => {
+                                            last_err = err;
+                                            continue;
+                                        }
+                                    }
+                                }
+                            };
+                            let res = helper.load_tts(&cand.dir, *engine);
+                            match res {
+                                Ok(info) => {
+                                    let speaker = if info.speakers > 1 {
+                                        if cand.preferred_speaker >= 0
+                                            && (cand.preferred_speaker as u32) < info.speakers
+                                        {
+                                            cand.preferred_speaker
+                                        } else {
+                                            cand.default_speaker
+                                                .clamp(0, (info.speakers as i32) - 1)
+                                        }
+                                    } else {
+                                        0
+                                    };
+                                    LoadedFallbackTts::Helper {
+                                        tts: LocalTts {
+                                            helper,
+                                            speaker,
+                                            speed,
+                                        },
+                                        owns_helper,
+                                    }
+                                }
+                                Err(err) => {
+                                    if helper.is_alive() {
+                                        helper_cache.0 = Some((helper, owns_helper));
+                                    } else if owns_helper {
+                                        helper.terminate();
+                                    }
+                                    last_err = err;
+                                    continue;
+                                }
+                            }
+                        }
+                        #[cfg(test)]
+                        FallbackTtsBackend::Mock(mock_tts) => {
+                            LoadedFallbackTts::Mock(mock_tts.clone())
+                        }
+                    };
                     let mut guard = state_slot.lock().map_err(|_| {
                         moss_voice_providers::ProviderError::new("本地降级合成锁失败")
                     })?;
-                    if guard.cancelled || guard.deleting.contains(cand.id) {
+                    cand_init_guard.active = false;
+                    guard.initializing = None;
+                    if guard.cancelled {
+                        return Err(moss_voice_providers::ProviderError::new(
+                            "本地降级合成已停止",
+                        ));
+                    }
+                    if guard.deleting.contains(cand.id) {
                         continue;
                     }
-                    guard.initializing = Some(cand.id);
+                    let tts = loaded_entry.to_arc_tts();
+                    guard.loaded = Some((idx, loaded_entry));
+                    return Ok((idx, tts));
                 }
-                let mut cand_init_guard = InitCandGuard {
-                    slot: &state_slot,
-                    active: true,
-                };
-                let blocked = || {
-                    state_slot
-                        .lock()
-                        .map(|g| g.cancelled || g.deleting.contains(cand.id))
-                        .unwrap_or(true)
-                };
-                let loaded_entry = match &cand.backend {
-                    FallbackTtsBackend::SpeechCpp { model_file } => {
-                        let Some(exe) = speech_exe.as_deref() else {
-                            continue;
-                        };
-                        match SpeechCppWorker::spawn_as_cancellable(
-                            exe,
-                            model_file,
-                            "本地兜底 Qwen3-TTS",
-                            &blocked,
-                        ) {
-                            Ok(worker) => {
-                                let voice = moss_voice::tts_voices::qwen3_tts_voice_slug(
-                                    cand.preferred_speaker,
-                                )
-                                .to_owned();
-                                let instructions =
-                                    moss_voice::local_models::spec_of(cand.id, ModelKind::Tts)
-                                        .map(|spec| {
-                                            moss_voice::tts_voices::speech_tts_instructions(
-                                                spec, speed,
-                                            )
-                                        })
-                                        .unwrap_or_default()
-                                        .to_owned();
-                                LoadedFallbackTts::SpeechCpp {
-                                    worker,
-                                    voice,
-                                    instructions,
-                                }
-                            }
-                            Err(err) => {
-                                last_err = err;
-                                continue;
-                            }
-                        }
-                    }
-                    FallbackTtsBackend::AudioCpp { model_file } => {
-                        let Some(exe) = audiocpp_exe.as_deref() else {
-                            continue;
-                        };
-                        if (audiocpp_resolve_ref)().is_err() {
-                            continue;
-                        }
-                        match AudioCppWorker::spawn_as_cancellable(
-                            exe,
-                            model_file,
-                            &audiocpp_voice_dir,
-                            audiocpp_backend,
-                            "本地兜底克隆合成",
-                            &blocked,
-                        ) {
-                            Ok(worker) => LoadedFallbackTts::AudioCpp {
-                                worker,
-                                resolve_ref: audiocpp_resolve_ref.clone(),
-                            },
-                            Err(err) => {
-                                last_err = err;
-                                continue;
-                            }
-                        }
-                    }
-                    FallbackTtsBackend::Helper(engine) => {
-                        let (helper, owns_helper) = match helper_cache.0.take() {
-                            Some((h, owns)) if h.is_alive() => (h, owns),
-                            old => {
-                                if let Some((h, true)) = old {
-                                    h.terminate();
-                                }
-                                let Some(exe) = helper_exe.as_deref() else {
-                                    continue;
-                                };
-                                match LocalHelper::spawn(exe) {
-                                    Ok(h) => (h, true),
-                                    Err(err) => {
-                                        last_err = err;
-                                        continue;
-                                    }
-                                }
-                            }
-                        };
-                        let res = helper.load_tts(&cand.dir, *engine);
-                        match res {
-                            Ok(info) => {
-                                let speaker = if info.speakers > 1 {
-                                    if cand.preferred_speaker >= 0
-                                        && (cand.preferred_speaker as u32) < info.speakers
-                                    {
-                                        cand.preferred_speaker
-                                    } else {
-                                        cand.default_speaker.clamp(0, (info.speakers as i32) - 1)
-                                    }
-                                } else {
-                                    0
-                                };
-                                LoadedFallbackTts::Helper {
-                                    tts: LocalTts {
-                                        helper,
-                                        speaker,
-                                        speed,
-                                    },
-                                    owns_helper,
-                                }
-                            }
-                            Err(err) => {
-                                if helper.is_alive() {
-                                    helper_cache.0 = Some((helper, owns_helper));
-                                } else if owns_helper {
-                                    helper.terminate();
-                                }
-                                last_err = err;
-                                continue;
-                            }
-                        }
-                    }
-                    #[cfg(test)]
-                    FallbackTtsBackend::Mock(mock_tts) => LoadedFallbackTts::Mock(mock_tts.clone()),
-                };
-                let mut guard = state_slot
-                    .lock()
-                    .map_err(|_| moss_voice_providers::ProviderError::new("本地降级合成锁失败"))?;
-                cand_init_guard.active = false;
-                guard.initializing = None;
-                if guard.cancelled {
-                    return Err(moss_voice_providers::ProviderError::new(
-                        "本地降级合成已停止",
-                    ));
-                }
-                if guard.deleting.contains(cand.id) {
-                    continue;
-                }
-                let tts = loaded_entry.to_arc_tts();
-                guard.loaded = Some((idx, loaded_entry));
-                return Ok((idx, tts));
             }
             Err(last_err)
         })
@@ -1340,30 +1422,58 @@ impl BuiltinVoice {
         if let Some((spec, dir)) = helper_tts {
             let engine = helper_tts_engine(spec.engine)
                 .ok_or_else(|| start_error(format!("不支持的本地合成引擎：{}", spec.label)))?;
-            let info = helper
-                .load_tts(&dir, engine)
-                .map_err(|error| start_error(format!("本地合成（{}）：{}", spec.label, error)))?;
-            running_spec.tts = Some((spec.id, dir, info));
-            // 单音色模型忽略音色编号
-            let speaker = if info.speakers > 1 {
-                if local.tts_speaker < 0 || local.tts_speaker as u32 >= info.speakers {
+            match helper.load_tts(&dir, engine) {
+                Ok(info) => {
+                    running_spec.tts = Some((spec.id, dir, info));
+                    // 单音色模型忽略音色编号
+                    let speaker = if info.speakers > 1 {
+                        if local.tts_speaker < 0 || local.tts_speaker as u32 >= info.speakers {
+                            return Err(start_error(format!(
+                                "{} 的音色编号须在 0 ~ {} 之间",
+                                spec.label,
+                                info.speakers - 1
+                            )));
+                        }
+                        local.tts_speaker
+                    } else {
+                        0
+                    };
+                    parts.tts = Some(Arc::new(LocalTts {
+                        helper: helper.clone(),
+                        speaker,
+                        speed: local.tts_speed,
+                    }));
+                    // 主合成已占用当前 helper 的 TTS 槽位，备用合成不共享该 helper，真触发降级时按需拉起独立进程
+                    self.attach_fallback_tts(
+                        &mut parts,
+                        local,
+                        None,
+                        colab_tts_override,
+                        fallback_speed,
+                    );
+                }
+                Err(error)
+                    if !allow_helper_tts_fallback_after_load_error(
+                        helper.is_alive(),
+                        for_chain_test,
+                    ) =>
+                {
                     return Err(start_error(format!(
-                        "{} 的音色编号须在 0 ~ {} 之间",
-                        spec.label,
-                        info.speakers - 1
+                        "本地合成（{}）：{}",
+                        spec.label, error
                     )));
                 }
-                local.tts_speaker
-            } else {
-                0
-            };
-            parts.tts = Some(Arc::new(LocalTts {
-                helper: helper.clone(),
-                speaker,
-                speed: local.tts_speed,
-            }));
-            // 主合成已占用当前 helper 的 TTS 槽位，备用合成不共享该 helper，真触发降级时按需拉起独立进程
-            self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
+                Err(error) => {
+                    primary_tts_failure = Some((spec.label, error.to_string()));
+                    self.attach_fallback_tts(
+                        &mut parts,
+                        local,
+                        Some(helper.clone()),
+                        colab_tts_override,
+                        fallback_speed,
+                    );
+                }
+            }
         } else {
             self.attach_fallback_tts(
                 &mut parts,
@@ -1713,25 +1823,29 @@ impl BuiltinVoice {
             ),
             (None, None) => return Ok(None),
         };
-        let (tts, streaming_tts, tts_label): (Arc<dyn Tts>, bool, String) =
+        let primary_tts: Result<Option<(Arc<dyn Tts>, bool, String)>, CenterError> =
             match (colab, local.tts.take(), &models.tts) {
                 (Some((c, c_key)), _, _) => {
-                    let openai =
-                        OpenAiTts::new(&c.url, c_key, &c.tts_model, &c.tts_voice, c.tts_speed);
-                    (
-                        Arc::new(openai.map_err(invalid)?),
-                        false,
-                        format!("TTS:colab/{}", c.tts_model),
-                    )
+                    OpenAiTts::new(&c.url, c_key, &c.tts_model, &c.tts_voice, c.tts_speed)
+                        .map(|openai| {
+                            Some((
+                                Arc::new(openai) as Arc<dyn Tts>,
+                                false,
+                                format!("TTS:colab/{}", c.tts_model),
+                            ))
+                        })
+                        .map_err(invalid)
                 }
                 (None, _, _) if experience.managed_clone_active() => {
-                    let (tts, label, pending_load) = self
-                        .prepare_managed_clone_for_service(experience)
-                        .ok_or_else(|| internal("未选中受管克隆引擎"))?;
-                    local.pending_clone_load = Some(pending_load);
-                    (tts, true, format!("TTS:{label}"))
+                    match self.prepare_managed_clone_for_service(experience) {
+                        Some((tts, label, pending_load)) => {
+                            local.pending_clone_load = Some(pending_load);
+                            Ok(Some((tts, true, format!("TTS:{label}"))))
+                        }
+                        None => Err(internal("未选中受管克隆引擎")),
+                    }
                 }
-                (None, Some(local_tts), _) => (
+                (None, Some(local_tts), _) => Ok(Some((
                     local_tts,
                     true,
                     if local.tts_promoted_fallback {
@@ -1739,74 +1853,108 @@ impl BuiltinVoice {
                     } else {
                         format!("TTS:{}", experience.tts_model.as_str())
                     },
-                ),
+                ))),
                 (None, None, Some(cloud)) if cloud.kind == ProviderKind::Doubao => {
-                    let doubao = DoubaoTts::new(
-                        &cloud.url,
-                        &key(Section::Tts)?,
-                        &cloud.model,
-                        &cloud.voice,
-                        cloud.speed,
-                    );
-                    (
-                        Arc::new(doubao.map_err(invalid)?),
-                        true,
-                        format!("TTS:{}", cloud.model),
-                    )
+                    key(Section::Tts).and_then(|secret| {
+                        DoubaoTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
+                            .map(|doubao| {
+                                Some((
+                                    Arc::new(doubao) as Arc<dyn Tts>,
+                                    true,
+                                    format!("TTS:{}", cloud.model),
+                                ))
+                            })
+                            .map_err(invalid)
+                    })
                 }
                 (None, None, Some(cloud)) if cloud.kind == ProviderKind::Dashscope => {
-                    let dashscope = DashscopeTts::new(
-                        &cloud.url,
-                        &key(Section::Tts)?,
-                        &cloud.model,
-                        &cloud.voice,
-                        cloud.speed,
-                    );
-                    (
-                        Arc::new(dashscope.map_err(invalid)?),
-                        true,
-                        format!("TTS:{}", cloud.model),
-                    )
+                    key(Section::Tts).and_then(|secret| {
+                        DashscopeTts::new(
+                            &cloud.url,
+                            &secret,
+                            &cloud.model,
+                            &cloud.voice,
+                            cloud.speed,
+                        )
+                        .map(|dashscope| {
+                            Some((
+                                Arc::new(dashscope) as Arc<dyn Tts>,
+                                true,
+                                format!("TTS:{}", cloud.model),
+                            ))
+                        })
+                        .map_err(invalid)
+                    })
                 }
                 (None, None, Some(cloud)) if cloud.kind == ProviderKind::Edge => {
-                    let edge = EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed);
-                    (
-                        Arc::new(edge.map_err(invalid)?),
-                        false,
-                        format!("TTS:edge/{}", cloud.voice),
-                    )
+                    EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed)
+                        .map(|edge| {
+                            Some((
+                                Arc::new(edge) as Arc<dyn Tts>,
+                                false,
+                                format!("TTS:edge/{}", cloud.voice),
+                            ))
+                        })
+                        .map_err(invalid)
                 }
                 (None, None, Some(cloud)) if cloud.kind == ProviderKind::GptSovits => {
-                    let gpt_sovits = GptSovitsTts::new(
-                        &cloud.url,
-                        &key(Section::Tts)?,
-                        &cloud.model,
-                        &cloud.voice,
-                        &cloud.prompt_text,
-                        cloud.speed,
-                    );
-                    (
-                        Arc::new(gpt_sovits.map_err(invalid)?),
-                        true,
-                        format!("TTS:{}", cloud.model),
-                    )
+                    key(Section::Tts).and_then(|secret| {
+                        GptSovitsTts::new(
+                            &cloud.url,
+                            &secret,
+                            &cloud.model,
+                            &cloud.voice,
+                            &cloud.prompt_text,
+                            cloud.speed,
+                        )
+                        .map(|gpt_sovits| {
+                            Some((
+                                Arc::new(gpt_sovits) as Arc<dyn Tts>,
+                                true,
+                                format!("TTS:{}", cloud.model),
+                            ))
+                        })
+                        .map_err(invalid)
+                    })
                 }
-                (None, None, Some(cloud)) => {
-                    let openai = OpenAiTts::new(
-                        &cloud.url,
-                        &key(Section::Tts)?,
-                        &cloud.model,
-                        &cloud.voice,
-                        cloud.speed,
-                    );
-                    (
-                        Arc::new(openai.map_err(invalid)?),
-                        false,
-                        format!("TTS:{}", cloud.model),
-                    )
-                }
-                (None, None, None) => return Ok(None),
+                (None, None, Some(cloud)) => key(Section::Tts).and_then(|secret| {
+                    OpenAiTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
+                        .map(|openai| {
+                            Some((
+                                Arc::new(openai) as Arc<dyn Tts>,
+                                false,
+                                format!("TTS:{}", cloud.model),
+                            ))
+                        })
+                        .map_err(invalid)
+                }),
+                (None, None, None) => Ok(None),
             };
+        let (tts, streaming_tts, tts_label): (Arc<dyn Tts>, bool, String) = match primary_tts {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) => return Ok(None),
+            Err(err) => {
+                // 启动/重启时主 TTS 构造失败不让整服停摆：若有备用本地合成，先降级顶上并写告警
+                let Some(fallback) = local.fallback_tts.take() else {
+                    return Err(err);
+                };
+                local.tts_promoted_fallback = true;
+                let warning = format!(
+                    "主语音合成初始化失败（{}），已临时改用备用本地合成出声，服务照常运行",
+                    err.message
+                );
+                eprintln!("[moss-desktop] {warning}");
+                self.diagnostics.push_from(
+                    moss_voice_server::DiagSource::Moss,
+                    EventRecord::warn(DiagCategory::Model, warning.clone())
+                        .hint("请检查当前合成配置与密钥，或切到可用的合成模型"),
+                );
+                if let Ok(mut slot) = self.tts_warning.lock() {
+                    *slot = Some(warning);
+                }
+                (fallback, true, "TTS:fallback".to_owned())
+            }
+        };
         let mut jev_options = JevFilterOptions {
             enabled: experience.jev_filter_enabled,
             unfinished_hold: experience.jev_unfinished_hold,
@@ -2504,9 +2652,93 @@ mod local_fallback_tests {
             "其余已安装模型均保留作顺延退路：{ids:?}"
         );
 
-        // Colab 接管主合成时仍保留用户选中的本地主模型作为第 0 候选
-        let colab_cands = fallback_candidates_for_settings(&local, true, installed);
-        assert_eq!(colab_cands[0].id, "qwen3_tts_1_7b");
+        // 无论主合成是 Colab 还是云端，兜底候选都把轻量 Helper 排在最前，3.8 GB 克隆模型垫底
+        let installed_with_clone = |id: &str| match id {
+            "qwen3_tts_1_7b_clone"
+            | "qwen3_tts_1_7b"
+            | "qwen3_tts_0_6b"
+            | "kokoro"
+            | "moss_vits" => Some(PathBuf::from(format!("/fake/models/{id}"))),
+            _ => None,
+        };
+        let colab_cands = fallback_candidates_for_settings(&local, true, installed_with_clone);
+        let colab_ids: Vec<&str> = colab_cands.iter().map(|c| c.id).collect();
+        assert!(
+            matches!(colab_cands[0].backend, FallbackTtsBackend::Helper(_)),
+            "Colab 接管时兜底仍应优先轻量 Helper：{colab_ids:?}"
+        );
+        assert!(
+            colab_ids.contains(&"qwen3_tts_1_7b"),
+            "Colab 接管时保留本地主模型作顺延退路：{colab_ids:?}"
+        );
+        assert_eq!(
+            colab_ids.last().copied(),
+            Some("qwen3_tts_1_7b_clone"),
+            "3.8 GB 克隆模型应排在兜底末尾：{colab_ids:?}"
+        );
+
+        let cloud_with_clone_pref = BuiltinLocal {
+            tts: false,
+            tts_model: "qwen3_tts_1_7b_clone".into(),
+            tts_speaker: 0,
+            ..BuiltinLocal::default()
+        };
+        let cloud_cands =
+            fallback_candidates_for_settings(&cloud_with_clone_pref, false, installed_with_clone);
+        assert!(
+            matches!(cloud_cands[0].backend, FallbackTtsBackend::Helper(_)),
+            "主用云端 TTS 时也不得先拉 3.8 GB 克隆模型兜底：{:?}",
+            cloud_cands.iter().map(|c| c.id).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            cloud_cands.last().map(|c| c.id),
+            Some("qwen3_tts_1_7b_clone")
+        );
+    }
+
+    #[test]
+    fn fallback_memory_gate_skips_heavy_model_when_ram_tight_and_allows_unknown() {
+        use super::fallback_candidate_memory_error;
+        let gib = 1024 * 1024 * 1024u64;
+        // 1.6 GB 可用内存装不下 3.8 GB 克隆模型：跳过
+        let err = fallback_candidate_memory_error(
+            "qwen3_tts_1_7b_clone",
+            3800 * 1024 * 1024,
+            Some(1600 * 1024 * 1024),
+        )
+        .expect("可用内存不足时应跳过重型兜底模型");
+        assert!(err.to_string().contains("可用内存不足"));
+        // 内存充足放行
+        assert!(
+            fallback_candidate_memory_error(
+                "qwen3_tts_1_7b_clone",
+                3800 * 1024 * 1024,
+                Some(6 * gib)
+            )
+            .is_none()
+        );
+        // 读不到可用内存按未知放行，不误杀
+        assert!(
+            fallback_candidate_memory_error("qwen3_tts_1_7b_clone", 3800 * 1024 * 1024, None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn dead_helper_after_tts_load_error_aborts_start_instead_of_promoting_fallback() {
+        use super::allow_helper_tts_fallback_after_load_error;
+        assert!(
+            !allow_helper_tts_fallback_after_load_error(false, false),
+            "helper 已退出时不得降级启动，否则同进程 VAD/ASR 全部失效"
+        );
+        assert!(
+            !allow_helper_tts_fallback_after_load_error(true, true),
+            "连贯试跑模式下加载失败应直接报错"
+        );
+        assert!(
+            allow_helper_tts_fallback_after_load_error(true, false),
+            "helper 仍存活且非试跑模式时才允许降级到备用本地合成"
+        );
     }
 
     #[test]

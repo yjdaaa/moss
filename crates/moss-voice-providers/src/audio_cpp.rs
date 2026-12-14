@@ -212,7 +212,7 @@ fn audiocpp_device_candidates(list_json: &str, backend: &str, need_bytes: u64) -
 }
 
 /// 估算加载克隆模型所需显存：权重文件 × 1.3 + 512 MB。只用来跳过明显装不下的显卡，估不准也会在启动失败后换下一个。
-fn estimated_audiocpp_need_bytes(model_path: &Path) -> u64 {
+pub fn estimated_audiocpp_need_bytes(model_path: &Path) -> u64 {
     let weights = fs::metadata(model_path).map(|m| m.len()).unwrap_or(0);
     weights.saturating_mul(13) / 10 + 512 * 1024 * 1024
 }
@@ -646,6 +646,18 @@ impl AudioCppWorker {
                 .spawn(move || {
                     let mut reader = BufReader::new(stderr);
                     let mut chunk = Vec::new();
+                    let mut deduper = crate::local::StderrLineDeduper::new();
+                    let emit = |line: &str| {
+                        if let Some(ref obs) = obs_clone {
+                            obs.stderr_line(role, line);
+                        }
+                        if let Ok(mut buf) = tail.lock() {
+                            if buf.len() >= STDERR_TAIL_LIMIT {
+                                buf.pop_front();
+                            }
+                            buf.push_back(line.trim().to_owned());
+                        }
+                    };
                     loop {
                         chunk.clear();
                         let mut limited = (&mut reader).take(crate::local::STDERR_CHUNK as u64);
@@ -655,19 +667,12 @@ impl AudioCppWorker {
                                 let text = String::from_utf8_lossy(&chunk);
                                 let text = text.trim_end_matches(['\r', '\n']);
                                 if !text.trim().is_empty() {
-                                    if let Some(ref obs) = obs_clone {
-                                        obs.stderr_line(role, text);
-                                    }
-                                    if let Ok(mut buf) = tail.lock() {
-                                        if buf.len() >= STDERR_TAIL_LIMIT {
-                                            buf.pop_front();
-                                        }
-                                        buf.push_back(text.trim().to_owned());
-                                    }
+                                    deduper.push(text, emit);
                                 }
                             }
                         }
                     }
+                    deduper.flush(emit);
                 })
                 .ok();
         }
@@ -1288,6 +1293,32 @@ mod tests {
             plan_audiocpp_attempts(missing, "cpu", model),
             vec![("cpu", 0)],
             "CPU 不重复"
+        );
+    }
+
+    #[test]
+    fn stderr_line_deduper_collapses_consecutive_duplicates_with_count() {
+        let mut out = Vec::new();
+        let mut deduper = crate::local::StderrLineDeduper::new();
+        deduper.push("load_backend: CUDA", |s| out.push(s.to_owned()));
+        for _ in 0..18 {
+            deduper.push(
+                "ggml_backend_cuda_graph_compute: CUDA graph warmup complete",
+                |s| out.push(s.to_owned()),
+            );
+        }
+        deduper.push("server ready", |s| out.push(s.to_owned()));
+        deduper.push("server ready", |s| out.push(s.to_owned()));
+        deduper.flush(|s| out.push(s.to_owned()));
+        assert_eq!(
+            out,
+            vec![
+                "load_backend: CUDA",
+                "ggml_backend_cuda_graph_compute: CUDA graph warmup complete",
+                "ggml_backend_cuda_graph_compute: CUDA graph warmup complete ×18",
+                "server ready",
+                "server ready ×2",
+            ]
         );
     }
 }

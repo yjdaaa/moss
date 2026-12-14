@@ -587,6 +587,26 @@ fn device_snapshot_keeps_raw_json_and_rejects_unknown_or_oversized() {
             .unwrap()
     );
     assert_eq!(db.voice_device("dev").unwrap().unwrap().info_at, Some(2.));
+    // 在线 MCP 刷新快照 `info_live` 仅更新 info_json，绝不推进 info_at（避免破坏免重启宽限期）
+    assert!(
+        db.voice_device_snapshot(
+            "dev",
+            "info_live",
+            r#"{"minimum_free_heap_size":81234}"#,
+            99.
+        )
+        .unwrap()
+    );
+    let after_live = db.voice_device("dev").unwrap().unwrap();
+    assert_eq!(
+        after_live.info_json.as_deref(),
+        Some(r#"{"minimum_free_heap_size":81234}"#)
+    );
+    assert_eq!(
+        after_live.info_at,
+        Some(2.),
+        "info_live 不得改写开机 OTA 的 info_at 时间戳"
+    );
 }
 
 #[test]

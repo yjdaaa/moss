@@ -189,8 +189,9 @@ pub const VOICE_DEVICE_PENDING: &str = "pending";
 pub const VOICE_DEVICE_ALLOWED: &str = "allowed";
 pub const VOICE_DEVICE_REVOKED: &str = "revoked";
 
-/// 设备快照种类（schema 14）：`info` 开机 OTA 上报、`hello` 连接握手、`status` 实时状态查询。
+/// 设备快照种类（schema 14）：`info` 开机 OTA 上报、`info_live` 在线 MCP 刷新（仅更新 `info_json`、不改 `info_at` 免破坏免重启宽限）、`hello` 连接握手、`status` 实时状态查询。
 pub const VOICE_SNAPSHOT_INFO: &str = "info";
+pub const VOICE_SNAPSHOT_INFO_LIVE: &str = "info_live";
 pub const VOICE_SNAPSHOT_HELLO: &str = "hello";
 pub const VOICE_SNAPSHOT_STATUS: &str = "status";
 

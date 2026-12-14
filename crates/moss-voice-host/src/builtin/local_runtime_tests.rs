@@ -1964,6 +1964,97 @@ fn n156_local_primary_tts_start_failure_promotes_fallback_instead_of_blocking_vo
         "{}",
         err.message
     );
+
+    // 云端主合成构造失败（例如 Edge 配置异常）时，若有备用本地合成，同样降级顶上而不停服
+    let bad_models = moss_voice::settings::BuiltinModels {
+        llm: Some(moss_voice::settings::BuiltinProvider {
+            kind: moss_voice::models::ProviderKind::Openai,
+            url: "https://api.example.com/v1".into(),
+            model: "gpt-test".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        }),
+        asr: Some(moss_voice::settings::BuiltinProvider {
+            kind: moss_voice::models::ProviderKind::Openai,
+            url: "https://api.example.com/v1".into(),
+            model: "whisper-1".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        }),
+        tts: Some(moss_voice::settings::BuiltinProvider {
+            kind: moss_voice::models::ProviderKind::Edge,
+            url: "http://invalid-scheme.example".into(),
+            model: "edge-tts".into(),
+            voice: "zh-CN-XiaoxiaoNeural".into(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        }),
+        ..Default::default()
+    };
+    {
+        let db = builtin.host.db.lock().unwrap();
+        db.set_secret("voice.llm.main", "sk-test-llm", 1.0).unwrap();
+        db.set_secret("voice.asr.main", "sk-test-asr", 1.0).unwrap();
+    }
+    let experience = moss_voice::settings::BuiltinLocal::default();
+    let mut parts_with_fb = LocalParts {
+        fallback_tts: Some(fallback.clone()),
+        ..LocalParts::default()
+    };
+    let (conv, streaming) = builtin
+        .conversation(
+            &bad_models,
+            &mut parts_with_fb,
+            &experience,
+            None,
+            Arc::new(moss_voice_server::TimerStore::new()),
+        )
+        .expect("云端主 TTS 构造失败但有本地兜底时不得令整服起不来")
+        .expect("应成功进入对话模式");
+    assert!(streaming);
+    assert!(parts_with_fb.tts_promoted_fallback);
+    assert!(
+        conv.settings
+            .model_labels
+            .iter()
+            .any(|l| l == "TTS:fallback"),
+        "模型标签应反映降级：{:?}",
+        conv.settings.model_labels
+    );
+    let warn = tts_warning().expect("应写入云端主合成降级提示");
+    assert!(warn.contains("备用本地合成"), "{warn}");
+
+    // 既无主合成也无备用兜底时才返回错误
+    let mut parts_empty = LocalParts::default();
+    let err = builtin
+        .conversation(
+            &bad_models,
+            &mut parts_empty,
+            &experience,
+            None,
+            Arc::new(moss_voice_server::TimerStore::new()),
+        )
+        .expect_err("无任何本地兜底时主 TTS 构造失败应返回错误");
+    assert_eq!(err.code, "builtin_models_invalid");
+
+    // 启动最终失败时（如端口被占）必须清掉中途写入的 tts_warning，避免停服页残留降级提示
+    let blocker = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let occupied_port = blocker.local_addr().unwrap().port();
+    moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+        s.builtin_ws_port = occupied_port;
+        s.builtin_http_port = 0;
+        Ok(())
+    })
+    .unwrap();
+    *builtin.tts_warning.lock().unwrap() = Some("旧降级提示".into());
+    assert!(builtin.start().is_err());
+    assert!(
+        tts_warning().is_none(),
+        "启动失败后必须清空 tts_warning，不得在停服状态显示降级告警"
+    );
+    drop(blocker);
 }
 
 #[test]

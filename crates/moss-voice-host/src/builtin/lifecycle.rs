@@ -517,10 +517,27 @@ pub fn autostart(state: &BuiltinState) {
         });
 }
 
+const RESTART_BIND_RETRY_ATTEMPTS: u8 = 5;
+const RESTART_ACTIVE_TURN_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(15);
+const RESTART_ACTIVE_TURN_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
 impl BuiltinVoice {
     pub(super) fn start_locked(&self) -> Result<(), CenterError> {
-        let result = self.start_locked_inner();
+        self.start_locked_with_bind_retries(0)
+    }
+
+    pub(super) fn start_locked_with_bind_retries(
+        &self,
+        bind_retry_attempts: u8,
+    ) -> Result<(), CenterError> {
+        let result = self.start_locked_inner(bind_retry_attempts);
         if let Err(error) = &result {
+            if let Ok(mut last) = self.last_error.lock() {
+                *last = Some(error.message.clone());
+            }
+            if let Ok(mut warn) = self.tts_warning.lock() {
+                *warn = None;
+            }
             self.diagnostics.push_from(
                 moss_voice_server::DiagSource::Moss,
                 start_failure_event("内置语音服务启动失败", error),
@@ -537,7 +554,7 @@ impl BuiltinVoice {
         result
     }
 
-    fn start_locked_inner(&self) -> Result<(), CenterError> {
+    fn start_locked_inner(&self, bind_retry_attempts: u8) -> Result<(), CenterError> {
         if !self.running() {
             let settings = self.settings();
             let colab = self.active_colab(&settings)?;
@@ -691,6 +708,7 @@ impl BuiltinVoice {
                 debug_process_trace: Some(debug_trace_control),
                 debug_tts_bench: Some(debug_tts_bench),
                 timers,
+                bind_retry_attempts,
                 ..defaults
             };
             let registry = Arc::new(DbRegistry {
@@ -902,7 +920,60 @@ impl BuiltinVoice {
         self.status()
     }
 
+    fn has_active_voice_turn(&self) -> bool {
+        self.server
+            .lock()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(VoiceServer::has_active_turn))
+            .unwrap_or(false)
+    }
+
+    /// 说话/播报途中触发设置重启时，不持 `lifecycle` 锁等待当前轮自然播完（上限 `max_wait`），
+    /// 既避免腰斩正在播的句子，也不阻塞用户手动点停止。
+    pub(super) fn wait_active_turns_before_restart(&self, max_wait: std::time::Duration) -> bool {
+        if !self.has_active_voice_turn() {
+            return false;
+        }
+        self.diagnostics.push_from(
+            moss_voice_server::DiagSource::Moss,
+            EventRecord::info(
+                DiagCategory::Device,
+                format!(
+                    "检测到设备正在对话，等待本轮播完后再重启内置语音服务（最多 {} 秒）",
+                    max_wait.as_secs().max(1)
+                ),
+            ),
+        );
+        let deadline = std::time::Instant::now() + max_wait;
+        while self.running() && self.has_active_voice_turn() {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                self.diagnostics.push_from(
+                    moss_voice_server::DiagSource::Moss,
+                    EventRecord::warn(
+                        DiagCategory::Device,
+                        "等待本轮对话结束已超时，立即按新设置重启内置语音服务",
+                    ),
+                );
+                return true;
+            }
+            std::thread::sleep(RESTART_ACTIVE_TURN_POLL.min(deadline - now));
+        }
+        true
+    }
+
     pub(super) fn restart_if_running(&self) -> Result<bool, CenterError> {
+        if !self.running() {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !self.running() {
+                self.evict_unused_warm_clone(false);
+                return Ok(false);
+            }
+        }
+        self.wait_active_turns_before_restart(RESTART_ACTIVE_TURN_WAIT_MAX);
         let _lifecycle = self
             .lifecycle
             .lock()
@@ -915,7 +986,7 @@ impl BuiltinVoice {
         // 先按最新设置固定正在使用的克隆子进程，再停止旧对话释放句柄，防止无关设置变更把即将复用的进程杀掉
         self.evict_unused_warm_clone(true);
         self.stop_locked_for(keep_local_jev, true);
-        if let Err(err) = self.start_locked() {
+        if let Err(err) = self.start_locked_with_bind_retries(RESTART_BIND_RETRY_ATTEMPTS) {
             self.evict_unused_warm_clone(false);
             if !self.should_run_local_laya_for_feedback() {
                 self.stop_laya();

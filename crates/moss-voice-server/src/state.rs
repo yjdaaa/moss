@@ -375,6 +375,9 @@ pub struct SessionView {
     /// 最近约 3 秒内上行拾音帧的峰值音量（0..=100，供整体测试校准判断摆放与音量）。
     #[serde(default)]
     pub recent_peak_level: u8,
+    /// VAD 判定用户正在开口说话或处于手动按键拾音中（环境底噪不会置位，供重启护栏区分安静监听与说话中途）。
+    #[serde(skip)]
+    pub user_speaking: bool,
 }
 
 /// 事件级别。
@@ -945,6 +948,9 @@ impl LiveState {
         if let Ok(mut sessions) = self.sessions.lock()
             && let Some(view) = sessions.get_mut(session_id)
         {
+            if view.state != state {
+                view.user_speaking = false;
+            }
             view.state = state.to_owned();
             if state == "idle" {
                 view.level = 0;
@@ -968,6 +974,14 @@ impl LiveState {
             && let Some(view) = sessions.get_mut(session_id)
         {
             view.level = level.min(100);
+        }
+    }
+
+    pub fn set_user_speaking(&self, session_id: &str, speaking: bool) {
+        if let Ok(mut sessions) = self.sessions.lock()
+            && let Some(view) = sessions.get_mut(session_id)
+        {
+            view.user_speaking = speaking;
         }
     }
 
@@ -1402,6 +1416,7 @@ mod tests {
             bench_window: None,
             latest_turn: 0,
             recent_peak_level: 0,
+            user_speaking: false,
         });
         assert_eq!(state.aggregate_pulse(), (Some("idle".into()), 0));
         state.set_state("s1", "listening");
@@ -1454,6 +1469,7 @@ mod tests {
             bench_window: None,
             latest_turn: 0,
             recent_peak_level: 0,
+            user_speaking: false,
         });
         state.set_level("s1", 10);
         assert_eq!(
