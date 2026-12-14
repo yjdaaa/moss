@@ -4,7 +4,7 @@
 
 > 备注：本设计仅作用于画布素材生成与编辑，不触碰发送链路；任何出光与运动仍须经现有预览、材料安全检查与 `confirm_send` 门禁。
 
-进度以本文第 3 节为准，[融合实施 TODO](moss-fusion-implementation-todo.md) §3e 只放入口与阶段状态。
+进度以本文第 3 节为准，[融合实施 TODO](revisions/moss-fusion-implementation-todo.md) §3e 只放入口与阶段状态。
 
 ---
 
@@ -184,7 +184,7 @@
 
 ### 阶段 0：前置对齐与强类型契约
 - [x] **DA-01 补充技术书修订记录**（2026-12-13）
-  - 做：在 [融合技术书修订记录](revisions/fusion-technical-spec.md) 顶部追加 r113（方案 A 交互决策与本文链接）；在 [融合实施 TODO](moss-fusion-implementation-todo.md) 加 §3e 入口。
+  - 做：在 [融合技术书修订记录](revisions/fusion-technical-spec.md) 顶部追加 r113（方案 A 交互决策与本文链接）；在 [融合实施 TODO](revisions/moss-fusion-implementation-todo.md) 加 §3e 入口。
   - 检查：不覆盖其他会话条目，`node scripts/check-repo-hygiene.mjs` 通过。
 - [x] **DA-02 在 `laser-contracts` 定义强类型契约**（2026-12-13）
   - 做：新增 `crates/laser-contracts/src/draw_ai.rs`：`CraftStylePreset`（含 `default_layer` / `channel` / `is_binary`）、`DrawLayerTarget`、`DrawAiProviderKind`（仅 `openrouter`）、`DrawAiSettings`（默认关闭、未知字段拒绝、地址与模型名校验）、`DrawAiSettingsStatus`、`LocalEditAction`（只含需后端算的位图动作，含本地重调 `reprocess`；缩放、描边宽度、换图层留在前端）、`DrawLocalOpRequest/Result`、`DrawAiGenerateRequest`、`DrawAiEditRequest`、`DrawAiGenerateResult` + `DrawAiOutput`（`bitmap` / `svg`）、`CraftPostStats`、`DrawAiErrorCode`（字符串与 HTTP 状态固定）、上限常量与 `draw_ai_target_long_side_mm`；`api-contracts.md` §3.2b 写草案。

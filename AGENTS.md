@@ -7,7 +7,7 @@
 
 ## 项目
 
-MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 FluidNC/GRBL 与 ESP32 下位机。激光主链路在 `crates/laser-*`，内置语音在 `crates/moss-voice*` 等，宿主是 `apps/desktop`（Tauri 2）与 `apps/moss-host`，前端在 `frontend/`（React + Vite）。`apps/moss-voice-local` 是 GPL 独立工作区，根工作区命令不覆盖它。文档入口 [`docs/README.md`](docs/README.md)，实施进度看 [实施 TODO](docs/integration/moss-fusion-implementation-todo.md)，结构以代码为准。
+MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 FluidNC/GRBL 与 ESP32 下位机。激光主链路在 `crates/laser-*`，内置语音在 `crates/moss-voice*` 等，宿主是 `apps/desktop`（Tauri 2）与 `apps/moss-host`，前端在 `frontend/`（React + Vite）。`apps/moss-voice-local` 是 GPL 独立工作区，根工作区命令不覆盖它。文档入口 [`docs/README.md`](docs/README.md)，设计修订与历史归档见 [`docs/integration/revisions/`](docs/integration/revisions/)，结构以代码为准。
 
 ## 工作方式
 

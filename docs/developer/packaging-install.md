@@ -1,6 +1,6 @@
 # 安装包、安装目录与卸载规范
 
-状态：通用 NSIS 已实施（2026-10-06，见 §2a），用户本机完成当时主程序安装 / 卸载测试；2026-10-10 新增 helper EXE sidecar 配置/脚本接线，源码/许可资源及新安装包验收未完成（见 §2b）。签名、干净虚拟机验收与 NV18 原生依赖许可闭环均未做，2026-11-15 用户决定不再排期（融合技术书 r31、[实施 TODO](../integration/moss-fusion-implementation-todo.md) §1）。本文定义安装、升级与卸载行为。与融合方案的关系见 [融合技术书](../integration/moss-desktop-fusion-technical-spec.md) §9.6。
+状态：通用 NSIS 已实施（2026-10-06，见 §2a），用户本机完成当时主程序安装 / 卸载测试；2026-10-10 新增 helper EXE sidecar 配置/脚本接线，源码/许可资源及新安装包验收未完成（见 §2b）。签名、干净虚拟机验收与 NV18 原生依赖许可闭环均未做，2026-11-15 用户决定不再排期（融合技术书 r31、[实施 TODO](../integration/revisions/moss-fusion-implementation-todo.md) §1）。本文定义安装、升级与卸载行为。与融合方案的关系见 [融合技术书](../integration/moss-desktop-fusion-technical-spec.md) §9.6。
 
 
 ## 0. 交付产物检查

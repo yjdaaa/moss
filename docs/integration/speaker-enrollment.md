@@ -2,7 +2,7 @@
 
 > **当前状态（2026-11-15 核对代码）**：下文是 2026-10-12 的实现记录。此后有两处变化：① 新增应用内**简易标定**——`voice_speaker_manage` 增加 `begin_test`、`calibrate`、`reset_calibration`；至少 2 名登记者、每人至少 3 段试说后由 `moss_voice_server::person_context::calibrate` 求阈值（下限 0.5、上限 0.95，余量与 top1/top2 差距各 0.05），结果存本机库；登记名单变化后需重新标定。`personal_mode` 开启只要求 `confirmed=true` 且有有效标定，否则返回 `speaker_calibration_required`。识别结果仍只作候选身份提示，不授权任何动作。② n67（2026-11-07）起独立 `voice-private` 窗口已取消，`voice_speaker_manage` 改由 `voice-private-main.json` 授权给本进程回环后端上的 `main` 窗口（见 [ACL 说明](voice-private-acl.md)）。首段与“软件验证”里的 `Calibration=None`、“本轮”等描述是 2026-10-12 当时状态。真人 FAR/FRR 标定与 `calibrate-speaker.mjs` 诊断报告的可信加载仍未做。
 
-本轮实现固定模型、协议、独立进程、三段登记、私有管理和删除；并实现当前句身份快照、按人历史/摘要隔离及桌面适配器。**生产身份识别与按人记忆注入仍关闭**：`Calibration=None`，真人标定缺失时不能由设置开关开启。不以姓名或向量授予加工、家居或 CLI 权限。进度以 [实施 TODO](moss-fusion-implementation-todo.md) 为准。
+本轮实现固定模型、协议、独立进程、三段登记、私有管理和删除；并实现当前句身份快照、按人历史/摘要隔离及桌面适配器。**生产身份识别与按人记忆注入仍关闭**：`Calibration=None`，真人标定缺失时不能由设置开关开启。不以姓名或向量授予加工、家居或 CLI 权限。进度以 [实施 TODO](revisions/moss-fusion-implementation-todo.md) 为准。
 
 ## 模型与协议
 

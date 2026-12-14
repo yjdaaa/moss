@@ -1,6 +1,8 @@
-# MOSS 融合实施 TODO
+# MOSS 融合实施 TODO（已归档）
 
-实施进度的**唯一记录处**。设计看 [融合技术书](moss-desktop-fusion-technical-spec.md)、[内置语音技术书](moss-native-voice-spec.md)；NV10～NV19 步骤看 [实施细则](moss-native-voice-implementation.md)。规则、验证与结果状态见 [`AGENTS.md`](../../AGENTS.md)。
+> **已归档（2026-12-14，只读留档）**：本清单全部 149 项软件实施任务均已勾选完成（0 项待办，1 项明确不做），不再作为日常入口维护。后续变更见 [`CHANGELOG.md`](../../../CHANGELOG.md) 与同目录两本技术书修订记录；真机验收按 [MOSS 实机验证顺序与操作手册](../moss-hardware-acceptance-plan.md) 与应用内「AI 中心 › 待实机验收清单」执行。
+
+原实施进度历史记录。设计看 [融合技术书](../moss-desktop-fusion-technical-spec.md)、[内置语音技术书](../moss-native-voice-spec.md)；NV10～NV19 步骤看 [实施细则](../moss-native-voice-implementation.md)。规则、验证与结果状态见 [`AGENTS.md`](../../../AGENTS.md)。
 
 ## 0. 开工前
 
@@ -15,7 +17,7 @@
 
 ## 1. 当前状态（2026-11-15）
 
-**2026-11-15 用户决定清空待办**：实际已完成的项一律勾选；下列不再排期并从本清单删除——外部自建链路的前置验证与联调（P0-01～04、P0-09、P2a-01～04/06、P2b、P3）、可选项（VO-2、VO-3、P5）、全部实机验收（原 §2a HW-01～21 与 §10 FINAL-01～05，以及 S1-09、UI-4 桌面验收、P1-13、NV8b-1、各 NV 的 -5 实机子项）、PKG-06 签名、PKG-07 干净机验收、NV18-3 原生依赖许可闭环与 NV18-4 安装验收。自建链路代码（P4）保留可用（**2026-11-17 用户决定已连代码删除**，见下表与 §9）。以后要做实机验证，按 [MOSS 实机验证顺序与操作手册](moss-hardware-acceptance-plan.md) 另起任务；设备运动、出光、急停实测、刷写等仍按 `AGENTS.md` 安全边界逐次取得同意。
+**2026-11-15 用户决定清空待办**：实际已完成的项一律勾选；下列不再排期并从本清单删除——外部自建链路的前置验证与联调（P0-01～04、P0-09、P2a-01～04/06、P2b、P3）、可选项（VO-2、VO-3、P5）、全部实机验收（原 §2a HW-01～21 与 §10 FINAL-01～05，以及 S1-09、UI-4 桌面验收、P1-13、NV8b-1、各 NV 的 -5 实机子项）、PKG-06 签名、PKG-07 干净机验收、NV18-3 原生依赖许可闭环与 NV18-4 安装验收。自建链路代码（P4）保留可用（**2026-11-17 用户决定已连代码删除**，见下表与 §9）。以后要做实机验证，按 [MOSS 实机验证顺序与操作手册](../moss-hardware-acceptance-plan.md) 另起任务；设备运动、出光、急停实测、刷写等仍按 `AGENTS.md` 安全边界逐次取得同意。
 
 | 工作包 | 状态 |
 | --- | --- |
@@ -28,13 +30,13 @@
 | NV0～NV19 内置语音 | 软件完成 |
 | VO-1 语义判停 | 已实现（n86、n93）；VO-2、VO-3 不做 |
 
-2026-10-16 以后的功能变更未逐条补记到本清单，以 [CHANGELOG](../../CHANGELOG.md) 与内置语音技术书修订记录为准。最近的交付构建见 [构建回执](../developer/build-receipts.md)。
+2026-10-16 以后的功能变更未逐条补记到本清单，以 [CHANGELOG](../../../CHANGELOG.md) 与内置语音技术书修订记录为准。最近的交付构建见 [构建回执](../../developer/build-receipts.md)。
 
 ---
 
 ## 2. 通用检查
 
-按 [`AGENTS.md`](../../AGENTS.md)“验证”执行：每个代码步骤跑受影响测试，阶段收尾跑三端 release 构建；改契约、表、工具、提示词时按融合技术书 §13 同步文档。
+按 [`AGENTS.md`](../../../AGENTS.md)“验证”执行：每个代码步骤跑受影响测试，阶段收尾跑三端 release 构建；改契约、表、工具、提示词时按融合技术书 §13 同步文档。
 
 ---
 
@@ -111,7 +113,7 @@
 - [x] **UI-05 创作画板改版**（左侧大画布 + 右侧 材料与尺寸 / 设备 / 预览与发送 三卡已完成；待按 D1–D21 真机核对）：D1–D21 逐项核对；重复发送防呆不变。检查：A-80 对应项。
 - [x] **UI-06 材料实验室改版**（材料库改为表格 + 厚度胶囊，三栏版面已完成；待按 L1–L15 真机核对）：材料库表格化，L1–L15 逐项核对；`BroadcastChannel` 同步不变。检查：A-80 对应项。
 - [x] **UI-07 弹窗改版**（弹窗统一曜石样式；待逐个核对 S1–S9、A1–A3、C1、O1）：偏好设置、配对、关闭窗口、材料编辑、确认发送、发送覆盖层（`STAGE_MAP` 不变）。检查：S1–S9、A1–A3、C1、O1。
-- [x] **UI-08 验收与构建**（视觉基线已生成于 `frontend/tests/visual-baseline/`；用户本机测试与构建通过；需实机的 HW-01、HW-02 见[实机验证手册](moss-hardware-acceptance-plan.md)，2026-11-15 不再排期）：更新 `frontend/tests/visual-baseline/`；E2E 不改断言通过；三端构建；CHANGELOG。检查：A-79、A-80、§2 全部检查。
+- [x] **UI-08 验收与构建**（视觉基线已生成于 `frontend/tests/visual-baseline/`；用户本机测试与构建通过；需实机的 HW-01、HW-02 见[实机验证手册](../moss-hardware-acceptance-plan.md)，2026-11-15 不再排期）：更新 `frontend/tests/visual-baseline/`；E2E 不改断言通过；三端构建；CHANGELOG。检查：A-79、A-80、§2 全部检查。
 
 ---
 
@@ -152,7 +154,7 @@
 
 ## 3e. DA 创作画板 AI 生图与局部微调（技术书 r113）
 
-设计、待确认决定与分步清单（DA-00～DA-14）都在 [创作画板 AI 生图与局部微调设计](draw-ai-design.md) 第 3 节，逐项勾选在那里进行；本节只记阶段状态。
+设计、待确认决定与分步清单（DA-00～DA-14）都在 [创作画板 AI 生图与局部微调设计](../draw-ai-design.md) 第 3 节，逐项勾选在那里进行；本节只记阶段状态。
 
 - [x] **阶段 0 前置对齐**：阶段 0 完成（2026-12-13）：DA-00 原型随文档提交、DA-01 修订记录、DA-02 契约类型（`laser_contracts::draw_ai`）、DA-02b 协议核实（第一版只接 OpenRouter）。
 - [x] **阶段 1 选中浮条 + 本地确定性微调**（不依赖外部模型，2026-12-13 完成）：`laser_core::craft_post`、`POST /api/draw/local-op`、画布底部选中浮条（加粗线条 / 去杂点 / 加切割外框 + 撤回本次修改，原生撤销实测可用）；DA-05c 补充按钮暂不做。下一步阶段 2（DA-07 配置与密钥）。
@@ -220,7 +222,7 @@
 - [x] **P1-08 审计**（2026-10-06 用户本机测试与构建通过）
   - 做：审批各状态、删除 `confirmed`、R4 拒绝、严格模式拦截写 `audit_log`；写入失败时 R3 拒绝、R2 照常。
   - 检查：A-34。
-- [x] **P1-09 前端**（2026-10-06 用户本机测试与构建通过；真实流程见[实机验证手册](moss-hardware-acceptance-plan.md) HW-07（2026-11-15 不再排期）；E2E 未加入——现有 `test_app_buttons.mjs` 依赖真实后端且无法在测试中开启严格模式与桌面会话，改用预览桩脚本验证）
+- [x] **P1-09 前端**（2026-10-06 用户本机测试与构建通过；真实流程见[实机验证手册](../moss-hardware-acceptance-plan.md) HW-07（2026-11-15 不再排期）；E2E 未加入——现有 `test_app_buttons.mjs` 依赖真实后端且无法在测试中开启严格模式与桌面会话，改用预览桩脚本验证）
   - 做：全局审批卡（技术书 §9.5.2）——挂在 `App` 根组件；每 4 秒轮询 `/v1/approvals?status=pending`；显示刀路预览、材料、功率/速度/遍数、目标设备（不显示 IP）、来源、摘要、120 秒倒计时；勾选现场确认后才能批准；`approval_mismatch` / `approval_expired` 在卡内显示原因；批准后接现有 `SendOverlay`（`STAGE_MAP` 不变），急停始终可见；顶栏“审批”按钮带红色数量角标。历史原型 TC-01..TC-04 可用 `git show 1e77350^:frontend/prototypes/voice-center.html` 查阅。
   - 检查：`npm test`、E2E 覆盖批准、拒绝、过期、摘要不一致；A-70、A-71、A-74。
 - [x] **P1-10 故障场景**（2026-10-06 修复启动恢复后用户本机测试通过）
@@ -243,7 +245,7 @@
   - A-35：`blank_serial_port_without_default_requires_target`；A-36：`caller_context_is_built_by_entry_never_from_body`
   - A-40：`strict_mode_off_keeps_existing_behavior`、`non_strict_bridge_behavior_is_unchanged` 与全量回归、E2E
   - A-41：`schema_v4_*`、`schema_v5_*`、`newer_schema_is_opened_without_changes`
-  - A-70 / A-71 / A-74：`tests/approvalState.test.mjs` + 预览桩脚本；真实流程见[实机验证手册](moss-hardware-acceptance-plan.md) HW-07（不再排期）
+  - A-70 / A-71 / A-74：`tests/approvalState.test.mjs` + 预览桩脚本；真实流程见[实机验证手册](../moss-hardware-acceptance-plan.md) HW-07（不再排期）
   - A-75 / A-76：`tests/authSession.test.mjs` 桌面会话用例、`approval_routes_require_desktop_session`
   - A-50：Android APK 构建与 E2E（用户本机）
   - 检查：§2 全部检查；A-10..A-28、A-35、A-36、A-40、A-41 通过；A-50 Android 构建。
@@ -294,7 +296,7 @@
 
 - [x] **LINK-1..LINK-5**：`web_host_from`（`LASER_WEB_HOST` > `lan_access` > `127.0.0.1`）、参考数据只读守卫与 `GET /api/system/lan-info`、前端远程模式（`remoteHost.js`、`PhoneLinkSection`、启动失败页）、Android 明文网络配置、CHANGELOG 与 quick-start §7 均已在代码中（见 CHANGELOG“手机 App 连接电脑 MOSS”）。检查：A-89..A-96 以该条 CHANGELOG 的验证记录为准；本清单未单独复核。
 
-**NV 内置语音服务**（技术书 [moss-native-voice-spec.md](moss-native-voice-spec.md) n19；决定 V1–V4 已于 2026-10-07 确认：密钥存 `app_secrets`；范围含第三方 MCP、记忆、插件（天气 / 新闻 / 农历 / 搜索 / RAGFlow / 音乐 / Home Assistant）、视觉、Claude Code·Codex、声纹、固件下发；端口 8000 / 8003；保留外部服务端链路）
+**NV 内置语音服务**（技术书 [moss-native-voice-spec.md](../moss-native-voice-spec.md) n19；决定 V1–V4 已于 2026-10-07 确认：密钥存 `app_secrets`；范围含第三方 MCP、记忆、插件（天气 / 新闻 / 农历 / 搜索 / RAGFlow / 音乐 / Home Assistant）、视觉、Claude Code·Codex、声纹、固件下发；端口 8000 / 8003；保留外部服务端链路）
 
 - [x] **NV0 前置**（2026-10-07 完成：依赖核实见技术书 §11.1；V5 已确认，本地模型放独立 GPL 辅助程序；本机实测见 §11.3——编译通过、Opus 默认纯 Rust 后端、SenseVoice 一句约 0.2 秒、Kokoro 首段 0.4–1.2 秒、辅助程序约 20 MB；`THIRD_PARTY_NOTICES.md`、`tools/nv0-probe` 已入库）
 - [x] **NV1 协议与 OTA**（2026-10-07 代码完成，见技术书 §13.1；本机 `cargo test --workspace`、`npm test` 已通过；待真实设备验收 HW-08）：`moss-xiaozhi-proto`、`moss-voice-server` 骨架、设备允许流程、token、回声模式。检查：真实设备 OTA 指向 MOSS 后连上并听到回声；未允许设备被拒。
@@ -320,22 +322,22 @@
   - [x] 连接维护：stdio / Streamable HTTP、独立有界队列、心跳／清单刷新、1–60 秒退避、故障不重放、全局预算和冲突提示。
   - [x] 持久审批与审计：external_tool、真实会话及当前目标／schema／凭据／参数校验、单次消费、配置变更及撤销失效、结果未知和审计失败路径。
   - [x] 语音聚合和统计页面：只进入内置语音、三档策略、参数审批卡、内存调用统计、持久审计；1280/960 像素假桥页面操作通过。
-- [x] **NV10 记忆**（[六项实施细则](moss-native-voice-implementation.md#nv10)；软件功能与发布构建已完成，实际 GUI/真实语音模型/设备留 FINAL）：
+- [x] **NV10 记忆**（[六项实施细则](../moss-native-voice-implementation.md#nv10)；软件功能与发布构建已完成，实际 GUI/真实语音模型/设备留 FINAL）：
   - [x] **NV10-1** schema v7、记忆表/CRUD、revision 条件更新、迁移与并发测试通过。
   - [x] **NV10-2** 已接入按设备摘要注入、会话断开后的有界后台总结，fake LLM 和过滤测试通过；真实模型质量另验。
   - [x] **NV10-3** 开关 generation、设备撤销 epoch、编辑/清空乐观锁，fake 竞态和隔离测试通过，旧结果不会覆盖清空。
   - [x] **NV10-4** 桌面记忆卡片、开关/列表/编辑/清空、主窗口专用 Tauri capability 均已开发；Rust 工作区 485/485、前端单测/构建、FakeGrbl E2E 32/32、Windows release/NSIS 与 Android release APK 构建通过。实际 GUI 按钮操作需 FINAL 验收，本项在此之前仍 partial。
-- [x] **NV11 信息插件**（[六项实施细则](moss-native-voice-implementation.md#nv11)；五种插件软件已接线，未完成项和真实环境留 FINAL）：
+- [x] **NV11 信息插件**（[六项实施细则](../moss-native-voice-implementation.md#nv11)；五种插件软件已接线，未完成项和真实环境留 FINAL）：
   - [x] **NV11-1（供应商软件验收）** 六类供应商固定依据/合成fixture、本机真实TLS请求响应、鉴权/额度/头与正文超时/跳转/有长度和chunked上限/准确1MiB/缺字段/空结果/缓存失效去重已补；HTTP3秒连接/10秒总时限/1MiB、转义后外层2000字符、禁跳转及自动重试；原急停raw保留。定向33 PASS、最终workspace710/7 ignored及本次三端通过，见§9；真实提供方另留NV11-5。
   - [x] **NV11-2** 和风当前天气（配置地址/坐标、API Key/Bearer）和本机农历（1900～2100、显式日期、时区、春节/闰月测试）已接线；真实天气提供方待 FINAL 验证。
   - [x] **NV11-3（供应商软件验收）** RSS/NewsNow、Tavily、Metaso和RAGFlow适配及固定官方SDK/类型依据、六家fixture/TLS矩阵已验；Metaso普通搜索无需专题ID，独立凭据、不暴露文件元数据、HTTP200应用错误分类；NewsNow数字/字符串时间、RSS完整XML/实体、RAG非空来源与响应数据集白名单复核。天气/新闻5分钟缓存、去重及配置/凭据隔离通过，最终回归/三端见§9本次回执；真实源质量另留NV11-5/FINAL。
   - [x] **NV11-4** 桌面配置卡/default off/独立Keep-Set-Clear与供应商选择已接线，实际React+假native验证旧配置、Metaso密钥隔离、失败草稿保留及窄屏；管理仅packaged voice-private（不是main主窗口直接管理）。最新测试/构建见本次§9回执；跨settings文件/多secret存储故障的原子性与真实WebView2操作仍待验收，假桥不证明DB故障回滚。2026-10-13：保存改为密钥事务后写设置、失败还原密钥（`commit_secrets_then_settings`，单测覆盖设置写入失败回滚）；真实 WebView2 操作仍待验。
-- [x] **NV12 视觉**（[实施细则](moss-native-voice-implementation.md#nv12)；软件与双端产物已验证，真实设备/模型留 FINAL）：
+- [x] **NV12 视觉**（[实施细则](../moss-native-voice-implementation.md#nv12)；软件与双端产物已验证，真实设备/模型留 FINAL）：
   - [x] **NV12-1** 独立视觉模型、非流式多模态请求/响应、独立配置及提供方本机 fake 4/4 通过；真实服务留 FINAL。
   - [x] **NV12-2** 8003 multipart、设备/client/token 只读鉴权与代次、图片体积/像素/MIME 门禁已实现；假设备 HTTP 5/5 通过，更全面的畸形上传、实际固件 fixture 待补。
   - [x] **NV12-3** MCP initialize 能力与真实端口、全局2/每设备1并发、撤销再允许不恢复旧请求均通过软件测试；超时/取消竞态与图片不落盘快照仍待更完整的覆盖。
   - [x] **NV12-4** 默认关闭的桌面模型、SQLite 密钥、合成图片连接测试及本地主窗口 ACL/React 卡已接线；Rust 511/511、前端测试/构建、FakeGrbl E2E 32/32、Windows EXE/普通 NSIS 通过；Android aarch64 编译完成，APK 内库与本轮新 `.so` 的 SHA-256 一致（Gradle 复用旧包时间戳）。
-- [x] **NV13 Claude Code / Codex**（[实施细则](moss-native-voice-implementation.md#nv13)；2026-10-15 起按用户决定可用：用户在语音中心开启，每次运行在桌面单独批准，且只在严格模式运行）：
+- [x] **NV13 Claude Code / Codex**（[实施细则](../moss-native-voice-implementation.md#nv13)；2026-10-15 起按用户决定可用：用户在语音中心开启，每次运行在桌面单独批准，且只在严格模式运行）：
   - [x] **NV13-1** 精确版本/help 参数检查、可执行文件与已有工作目录的 canonical/symlink/junction/敏感根校验、固定 argv+stdin 已用 fake 测试；本轮经用户授权真实探测本机 `codex-cli 0.157.1` 及 sandbox/help，详细结果见 NV13 设计 §5；真实沙箱负向测试**发现越界读取和本机网络风险**。
   - [x] **NV13-2** AgentRun 类别和专用执行路由、voice permit、指纹重算、桌面单次批准、原子消费与审计已写入，假执行器端到端通过；默认不暴露 Agent 工具。
   - [x] **NV13-3** Windows Job Object 独立进程夹具：挂起创建→分配 Job→恢复，kill-on-close、最多 8 个进程、300 秒上限、取消/撤销、父子树回收、stdout/stderr 同时 drain、64KiB 单行/256KiB 总输出和环境白名单；Windows fixture 通过，父子回收重复 5 次。该夹具**已接入生产 `AgentRunner`**（`production_runner()`）；非 Windows 平台没有验证过的进程树约束，仍返回 `agent_sandbox_unavailable` 不运行。Codex 真实目录读取与本机网络隔离在 Windows 上仍 FAIL，该边界按用户决定接受并在界面上写明。
@@ -349,13 +351,13 @@
   - **NV13 最新双端发布复核（2026-10-11）**：Runner 断线后重新编译，Windows release EXE/普通 NSIS 和 Android aarch64 APK **exit 0**，APK embedded `.so` 与最新 Rust ARM64 `.so` 哈希一致。实测构建产物 SHA-256 和字节数见 CHANGELOG；代理 23/23、Rust 555/555、FakeGrbl 32/32、前端回归及固定镜像 Docker 无模型探针通过。与生产执行器未对接，仍 fail-closed；同期存在 NV14 未提交开发改动，不能把构建通过等同于 NV14 验收。
   - **NV13 用户决定：开放真实执行（2026-10-15）**：用户要求完成 Agent 功能后，改按“用户自行开启 + 每次运行桌面批准 + 只在严格模式运行”落地，取代 NV13-5“不得开启”的结论。实现：`build_plan` 用 Codex `--sandbox workspace-write` / Claude Code `--restricted --tools Read,Glob,Grep,Edit,Write`（不开放 Bash 与网络工具），CLI 版本不再锁死但必须列出全部安全参数；`AgentCoordinator::prepare` 要求 `strict_mode`，批准后在后台线程运行并可 `stop`；配置里开启时必须填工作目录与至少一个 CLI。已告知用户：Windows 上 CLI 自身沙箱挡不住“读取工作目录以外的文件”，工作目录因此必须选可公开给模型的目录。测试：engine `running_task_can_be_stopped_from_desktop`、`fake_runner_is_not_spawned_until_trusted_desktop_approval_then_only_once`（含严格模式关闭时工具为空）、`voice_agent` 命令套件、前端 Agent 卡浏览器测试。实机与真实账号留 HW-19。
   - **NV13 实机第一步与白名单缺陷修复（2026-10-16，用户要求用本机 codex 实测）**：用用户本机 `codex-cli 0.162.0-alpha.17.2` 经生产 `JobRunner` 真实执行，发现任何任务都在 0.4 毫秒内以 `agent_run_failed` 结束——`windows_process::environment_block` 的允许列表比 `build_plan()` / `minimal_env()` 少 4 个键（`PATHEXT`、`ComSpec`、`HOMEDRIVE`、`HOMEPATH`），`run_fixture_process` 一律返回 `InvalidInput`，真实 CLI 永远起不来；夹具测试自建环境变量所以全绿也没暴露。已把允许列表收敛为 `voice_agent::CLI_ENV_KEYS` 单一常量并加回归测试（断言计划里的键全部被接受、探测与运行同源、`MOSS_API_TOKEN` / `MCP_URL` / `MOSS_DEVICE_TOKEN` 仍被拒）。实测：修后 codex 经生产 runner 跑通 31.4 秒任务并取回回答，8 秒处停止在 8.03 秒取消、无残留进程。仍阻塞：本机 codex 缺 `codex-code-mode-host.exe`（模型无法执行工具、改文件失败）、本机 Claude Code 组织禁用订阅 403；桌面审批卡与语音链路仍待真实窗口与设备。详见 CHANGELOG 2026-10-16 与 §NV13 2026-10-16 条。
-- [x] **NV14 音乐**（[六项实施细则](moss-native-voice-implementation.md#nv14)；真实会话和桌面配置已接线，格式与实体听音待验收）：
+- [x] **NV14 音乐**（[六项实施细则](../moss-native-voice-implementation.md#nv14)；真实会话和桌面配置已接线，格式与实体听音待验收）：
   - [x] **NV14-1** 显式本机目录、深度和文件限额、精确/模糊/歧义/随机选择，敏感目录/软链及重解析点排除；按文件句柄/size/mtime 复核。
   - [x] **NV14-2** Symphonia 逐包解码、24kHz mono 重采样、60ms Opus 和2秒内队列；有效纯合成 MP3/FLAC/Ogg Vorbis、WAV、Ogg Opus 不支持、损坏/截断数据和取消专项均通过。格式 fixture 与可重复生成脚本在 `crates/moss-voice-server/tests/fixtures/` 和 `scripts/generate-synthetic-audio-fixtures.ps1`；真人听音/长曲留 NV14-5。
   - [x] **NV14-3** 受控 PlayMusic 工具与会话、单设备一源/generation、切歌/abort/自然插话/撤销清泵，假小智 WebSocket 点歌/停止测试通过。
   - [x] **NV14-4** 默认关闭的配置卡/原生文件夹对话框、main-only Tauri ACL、Live PlayMusic、契约/CHANGELOG/提示词归档完成；Rust 572/572、前端单测/构建、FakeGrbl E2E 32/32、Windows EXE/普通 NSIS 与 Android APK release 均成功，Android 内嵌 .so 哈希一致。
   - **NV14 软件阶段已验（2026-10-11）**：合成 MP3/FLAC/Ogg Vorbis 正常 24kHz PCM，Ogg Opus 明确不支持与截断 FLAC 均覆盖；新解码专项 **6/6 PASS**。本轮 Rust workspace **587/587 PASS**，前端 `npm test` / `npm run build` 成功、FakeGrbl E2E **32/32 PASS**、Windows EXE/普通 NSIS 和 Android aarch64 release 均 exit0；Android APK 内原生库与本轮 .so SHA-256 一致，完整哈希见 CHANGELOG。NV14-1/2/3/4 软件完成；NV14-5 真实听音、长曲、设备插话/安装仍属 FINAL/unverified，未读取个人歌曲或连接激光机。
-- [x] **NV15 Home Assistant**（[六项实施细则](moss-native-voice-implementation.md#nv15)；仅 mock 安全核心，真实控制一律关闭）：
+- [x] **NV15 Home Assistant**（[六项实施细则](../moss-native-voice-implementation.md#nv15)；仅 mock 安全核心，真实控制一律关闭）：
    - [x] **NV15-1** 固定 states/services HTTPS、响应上限/无跳转/安全属性白名单、DPAPI 独立凭据、voice-private 配置和显式只读同步已实现，见后续软件回归；真实 HA DNS/TLS/凭据兼容尚未验收，不能从 mock 推定已连接。
   - [x] **NV15-2** 固定 light/switch/climate/lock/alarm/cover/media_player 服务映射和参数上限，未勾选实体/缺失服务/自定义 URL 和未批准媒体拒绝；只生成不会发送的控制计划。
    - [x] **NV15-3** HomeControl 独立类型、SQLite 单次消费/审计、设备/配置/密钥 revision 校验与私有审批收件箱已实现；批准执行仍锁定，生产 POST 未注册。不得复用激光/ExternalTool 免批策略，真实审批 WebView2 操作另验。
@@ -377,7 +379,7 @@
   - **Goal/源码核对补记：NV15-1（2026-10-11）**：当前 `moss-voice::home_readonly::pinned_client` 已固定 HA HTTPS DNS 解析结果，只接受私有/回环/Tailscale CGNAT/IPv6 ULA/回环地址并拒绝混合公网页面与元数据地址；`parse_snapshots` 对 `unknown/unavailable` 不再提供控制动作和过期属性，UI 同步失败清理状态缓存，不修改用户显式实体白名单。此次针对当前工作树重跑 `cargo test -p moss-voice nv15_ --lib` **12/12**、`cargo test -p laser-host voice_home --lib` **31/31**，另 NV14 `cargo test -p moss-voice-server music --lib` **19/19**。以上仅定向软件回归；真实 HA HTTPS/令牌兼容、WebView2 操作、令牌备份迁移、正式 HomeControl POST/审批及设备验收尚未通过，NV15 仍 `[~]`。Goal 的 NV16/NV17/NV18 后续步骤虽为 pending，源码/SQLite/mock/NSIS 已有部分成果，不能据此宣称零实现或整体完成；NV18 原生许可审查依旧 **14 blockers、release_ready=false**。
   - **NV15 凭据安全和模拟审批闭环补强（2026-10-11）**：专用 `moss-home-profile-v1` 备份仅含白名单不含密钥；voice-private 设置页支持二次确认恢复，恢复前清除 DPAPI token 与 HA voice grants，所有实体默认取消勾选。多 SQLite 连接并发更新令牌由 `BEGIN IMMEDIATE`+CAS 稳定串行化；旧只读/控制授权同事务撤销、未消费审批过期，HA GET 两次网络结果解析后仍重新核验权限。HomeControl 两个独立审批/跨设备/跨摘要及 Confirmed/Unknown/迟到回执均用假服务测试；最终结果与审计原子提交，审计写失败回滚，不自动重试已消费动作。**历史 WAL/旧备份不可自动宣称无密钥；真实连接、实机和 WebView2 人工操作仍未验收，NV15 维持 `[~]`。**
   - **NV15 四项优先安全修复（2026-10-11）**：迁移模板导出和旧版模板导入都剥离 HA URL、媒体库 ID 与实体启用/Allow 授权；跨 Windows 账户 DPAPI 无法解密时仍可受限启动，真实查询/控制禁用，仅隐私窗口可按 token revision 明确撤销迁移。HomeControl 按审批 ID 独立 active 标志，令牌/白名单/恢复/撤销与最后 POST 检查在 send_fence 线性化；假服务提交后撤销、受理后状态未确认，持久记录 Unknown 且不得被迟到 Completed 覆写。定向回归：RuntimeDb NV15 **6/6**、模拟 HomeControl **6/6**、moss-voice NV15 **19/19**、协调器撤销同步 **3/3** 和桌面编译通过。真实家居设备、WebView2 手动批准、旧 WAL/快照审计/安全销毁仍保留 FINAL；不能声称生产物理控制已实测。
-- [x] **NV16 声纹**（[六项实施细则](moss-native-voice-implementation.md#nv16)、[实际登记说明](speaker-enrollment.md)；本地模型/登记/按人软件接线已实现，生产识别待真人标定）：
+- [x] **NV16 声纹**（[六项实施细则](../moss-native-voice-implementation.md#nv16)、[实际登记说明](../speaker-enrollment.md)；本地模型/登记/按人软件接线已实现，生产识别待真人标定）：
   - **2026-10-12 标定准备**：新增`speaker/calibrate-speaker.mjs`，显式consent/本地WAV/实际helper生成匿名FAR/FRR/15组候选与Wilson上界；6项单测、3组合成参考/5测试片段通过。helper不继承凭据/用户profile，不从项目目录运行；报告不含音频/姓名/向量，不改设置，labels_verified=false/accepted_threshold=null/production_ready=false；真人数据、验收标准和可信报告加载仍未完成，不能开启识别。
   - [x] **NV16-1（本地软件）** CampPlus公开模型/URL/28,281,138字节/hash/Apache声明/16kHz/192维已核实，catalog/下载界面及协议4/独立helper已实现；实际模型+合成PCM通过。外部兼容为可选且未启用，未伪造契约。
   - [x] **NV16-2** 3段私有登记、embedding事务、取消/撤销/代次/1.5秒超时收尾、质量/重复输入、24/48kHz重采样和CAS删除已接入；识别与ASR并行、未知接口和helper适配已实现，生产Calibration=None，真实识别未开启。
@@ -386,7 +388,7 @@
   - **NV16 离线起步（2026-10-11）**：私有 `moss-voice-server::speaker` 纯合成策略，三段 2..10s 元数据、向量有限值与一致性、模型/generation 隔离、相似度/差距、全局2/设备1/队列16、1.5秒未知及删除失效；**永不授权加工、无真人录音与模型**，4/4 Rust 测试通过。NV16-1 模型校验/许可和 NV16-2..4 真实注册协议/持久化仍 `[ ]`，NV16-5 留真人 FINAL。
   - **NV16-3 离线隔离增量（2026-10-11）**：新增私有 SyntheticPersonMemory，模拟已登记身份的摘要隔离、未知者不可读取、expected revision 冲突和删除清除；`speaker` **5/5 PASS**。该 fixture 不是真实登记/SQLite 持久化或可信授权路径，NV16-3 尚未标完成。
   - **NV16 个人记忆持久操作（2026-10-11）**：RuntimeDb 新增个人摘要只读、按 revision 条件更新、删除声纹记录与记忆同事务清除，数据库专项3/3、workspace624/624；上层可信识别接口与真实向量、审批联动仍未实现，NV16 不提前标为完成。
-- [x] **NV17 固件下发**（[六项实施细则](moss-native-voice-implementation.md#nv17)；2026-10-15 起按用户决定落地：私密窗口导入、逐台确认推送、一次性令牌下载）：
+- [x] **NV17 固件下发**（[六项实施细则](../moss-native-voice-implementation.md#nv17)；2026-10-15 起按用户决定落地：私密窗口导入、逐台确认推送、一次性令牌下载）：
   - **2026-10-12 协议前置**：可信下载候选 v1 草案与 Ed25519/SHA 测试夹具 5 项通过（后因 2026-10-15 改走私密窗口逐台确认 + 一次性令牌方案，未接生产的候选协议稿与脚本测试已于 2026-11-28 n149 清退）；清单/票据/设备持钥证明防自报身份、篡改/重放/撤销。仍缺可信配对、具体小智固件实现/跨语言 fixture/下载路由和恢复验收；不是 FluidNC 固件，不推送或刷写，NV17-1 继续阻塞。
   - [x] **NV17-1** 官方固件下载本来是裸 GET、设备/client 信息自报。2026-10-15 用户决定不再要求固件端签名协议，改为：**只有用户在私密窗口对某台已允许设备确认过的推送**才下发；下载地址带 32 位一次性随机令牌、只对这台设备有效、24 小时到期、可取消；下载方必须是这台设备最近一次 OTA 请求的地址，且内容按 SHA-256 核对后才发送。历史上按“缺固件端鉴权/hash 协议”记录的阻塞从此不再是阻塞；真实设备拿包与刷写仍留 HW-20。
   - [x] **NV17-2** 默认无推送即不下发；推送前在私密窗口显示版本、项目名、SHA-256 与设备型号/当前版本并要求确认；`is_newer` 比较候选版本与设备上报版本，不比设备新时不推送。
@@ -398,7 +400,7 @@
   - **NV16/NV17 新增正式 SQLite 迁移 v9（2026-10-11）**：独立说话人表、按人记忆表和固件下载/设备上报分离状态表；`recover_firmware_downloads` 恢复中断状态为 Unknown、revision 递增、不自动重试。旧迁移兼容与 SQLite 重启集成测试通过；真正声纹模型连接器、设备下载鉴权/OTA 路由仍未接通，不应当作全功能完成。
   - **NV17 SQLite 条件状态更新（2026-10-11）**：`RuntimeDb::update_firmware_download_if_revision` 新增生产级状态前置条件和修订版本原子检查，防旧请求重放/Unknown 自动复活；SQLite 集成 2/2、Rust workspace 623/623、前端 103/103、FakeGrbl 32/32、Android APK 构建通过。Windows release 编译成功后 EXE 文件被运行中的 PID 49120 占用，Tauri 打包未完成，未关闭用户进程。正式 OTA 鉴权与下载路由仍未接线。
   - **NV17 用户决定：逐台确认推送（2026-10-15）**：用户要求把固件 OTA 做完，选定“导入自己编译的 ESP32 应用固件 → 选一台已允许设备确认推送 → 设备下次开机自动下载刷写 → 上报新版本才算升级”。实现：`moss-voice-server::firmware` 重写为 `FirmwareHost`（`offer`/`fetch`/`reported`）+ 应用镜像头校验（`0xE9`、偏移 32 的 `0xABCD5432`、1～5 段数字版本）+ `/xiaozhi/firmware/{token}.bin` 下载路由；OTA 回包在设备已允许且推送有效时给出 `firmware{version,url}`；桌面端 `voice_firmware_import` / `voice_firmware_manage` 只在私密窗口可用，固件文件存运行目录 `firmware/<sha256>.bin`，推送记录在 SQLite schema v13。测试：`laser-runtime` 固件 2 项、`moss-voice-server` 固件与 OTA 3 项（含真实回环 HTTP 下载、错误令牌 404、路径穿越 404）、`moss-desktop` 宿主 1 项（地址绑定与 SHA-256 篡改拒绝）、前端记录视图与浏览器测试。真实板子刷写与上报留 HW-20。
-- [x] **NV18 收尾**（[六项实施细则](moss-native-voice-implementation.md#nv18)；sidecar、helper 构建/源码暂存已接线，第三方静态依赖许可完整性和安装/升级验收待做）：
+- [x] **NV18 收尾**（[六项实施细则](../moss-native-voice-implementation.md#nv18)；sidecar、helper 构建/源码暂存已接线，第三方静态依赖许可完整性和安装/升级验收待做）：
   - **2026-10-12 递归候选补充**：解析固定ORT根tar，核对41个deps声明，35源码+3gitlink候选实际收集431,766,263字节、SHA/许可核对通过；6主机工具二进制不冒充源码。匿名release/attestation未取得实际构建证明，候选内部递归及预编译配置/链接集合还待对应审核，严格发行保持拒绝。新增`native-license-evidence/ort-dependency-evidence.json`随专用内部包收集，不能因此勾选NV18-3完成。
   - [x] **NV18-1** 安全无损构建入口、独立 helper / source / COPYING / 初版 notices、动态 sidecar overlay、新版 release-manifest 与哈希核对均实现；从封包暂存源码离线 release 重编译也通过。**原生第三方完整许可证归 NV18-3 未验收**。
   - [x] **NV18-2（本轮软件）** 2026-10-12阶段B：Rust workspace698 PASS/7 ignored、前端109 PASS、FakeGrbl32 PASS、前端构建、独立helper构建检查/实际合成推理、常规Windows EXE/NSIS、专用带helper NSIS及Android arm64 release均exit0；独立SHA/文件内容对照见§9。不等于许可闭环、安装或真实设备已验收。
@@ -406,10 +408,10 @@
 
   - **NV18 无损构建与实际 archive 核查（2026-10-11）**：独立 `scripts/voice-helper/build-sidecar-installer.ps1` 编译 helper 及带 voice sidecar 的 NSIS exit 0，按 GUID 创建暂存源码/许可证与 `target/nv18-.../release-manifest.json`，sha/bytes/协议3/schema8已与文件交叉核对。原 `build-windows-installer.ps1` 已转接到无损脚本，不再执行旧递归删除。新增 `scripts/voice-helper/verify-installer-in-docker.ps1`，官方 Ubuntu p7zip 断网/只读扫描生成 NSIS **22 个条目**，确定包内含 `moss-desktop.exe`、`moss-voice-local.exe`、COPYING、THIRD_PARTY_NOTICES 和 helper 对应源码。临时检查镜像已清理。**NV18-3 只有文件在包内通过；第三方原生许可完整性、对应源验证与干净机安装仍未通过，不得对外发布。**
   - **NV18-2 软件回归完整回执（2026-10-11）**：Rust workspace **609/609**，前端单测/构建、FakeGrbl **32/32**，独立 GPL helper 与专用 NSIS、常规 Windows EXE/NSIS、Android arm64 APK 全部 exit 0；APK 内 Rust `.so` 与本轮编译产物 SHA-256 一致，具体版本/字节/哈希见 CHANGELOG。
-  - **NV18-3 高强度内存解包对照**：NSIS 内 helper 完整 SHA-256 与清单一致；desktop 因 Tauri `__TAURI_BUNDLE_TYPE_VAR_UNK`→`NSS`，仅限 3 字节差异且在内存模拟该修补后 SHA-256 与解包内容一致；其余字节必须完全一致。已从封包暂存源码独立 offline release 重编译 helper（源码可编译，**二进制 SHA 不同**）。Cargo metadata **147 crates 全有 SPDX license 字段**，但 native sherpa/espeak-ng 完整源码与许可文本、干净系统安装仍未通过；详见 [审计](../developer/voice-helper-license-audit.md)。
-  - **NV18-3 原生许可审查新增自动门禁（2026-10-11）**：`sherpa-onnx-sys 1.13.8` 实际链接 13 个 native 静态库，使用的预编译 archive **123,206,268 字节**、SHA-256 `56ffcf3c454c1f14f7bc9887286cc8143e7e542dc632804e1c447d5f8d534eaf`；解包后共 14 个 `.lib`、许可证文本 **0**，现有初版 THIRD_PARTY_NOTICES 未逐项涵盖 12 个静态链接组件。新增只读 `scripts/voice-helper/audit-native-licenses.ps1`，诊断模式 **14 个阻塞**、`release_ready=false`，严格 `-RequireComplete` 已验证 fail-closed。对应原生源码/许可资料仍未补全，**不是只剩下设备手测，不可对外分发**。详见 [NV18 许可审计](../developer/voice-helper-license-audit.md)。
+  - **NV18-3 高强度内存解包对照**：NSIS 内 helper 完整 SHA-256 与清单一致；desktop 因 Tauri `__TAURI_BUNDLE_TYPE_VAR_UNK`→`NSS`，仅限 3 字节差异且在内存模拟该修补后 SHA-256 与解包内容一致；其余字节必须完全一致。已从封包暂存源码独立 offline release 重编译 helper（源码可编译，**二进制 SHA 不同**）。Cargo metadata **147 crates 全有 SPDX license 字段**，但 native sherpa/espeak-ng 完整源码与许可文本、干净系统安装仍未通过；详见 [审计](../../developer/voice-helper-license-audit.md)。
+  - **NV18-3 原生许可审查新增自动门禁（2026-10-11）**：`sherpa-onnx-sys 1.13.8` 实际链接 13 个 native 静态库，使用的预编译 archive **123,206,268 字节**、SHA-256 `56ffcf3c454c1f14f7bc9887286cc8143e7e542dc632804e1c447d5f8d534eaf`；解包后共 14 个 `.lib`、许可证文本 **0**，现有初版 THIRD_PARTY_NOTICES 未逐项涵盖 12 个静态链接组件。新增只读 `scripts/voice-helper/audit-native-licenses.ps1`，诊断模式 **14 个阻塞**、`release_ready=false`，严格 `-RequireComplete` 已验证 fail-closed。对应原生源码/许可资料仍未补全，**不是只剩下设备手测，不可对外分发**。详见 [NV18 许可审计](../../developer/voice-helper-license-audit.md)。
 
-- [x] **NV19 长期记忆与智能上下文**（[详细方案](moss-native-voice-implementation.md#nv19)；已确认纳入后续计划，NV19-01～08 软件已完成，真实验收待 HW-17 与 FINAL；先处理原 NV13/15/16/17/18 安全与交付阻塞，不更改旧进度）：
+- [x] **NV19 长期记忆与智能上下文**（[详细方案](../moss-native-voice-implementation.md#nv19)；已确认纳入后续计划，NV19-01～08 软件已完成，真实验收待 HW-17 与 FINAL；先处理原 NV13/15/16/17/18 安全与交付阻塞，不更改旧进度）：
   - [x] **NV19-01 结构化记忆模型**（2026-10-14：`crates/moss-voice-server/src/context.rs`，纯数据契约、未接存储与界面；契约见实施细则 i5 §11“NV19-01 已定契约”；`cargo test -p moss-voice-server --lib nv19_` 12 通过）：定义五类记忆、可信 scope、来源/版本/候选确认状态。验收：设备/个人/项目边界矩阵和来源契约单测通过。
   - [x] **NV19-02 SQLite 存储与 CRUD**（2026-10-14：schema v10 `laser-runtime/src/context_store.rs`、受信服务 `moss-voice-server/src/context/service.rs`；桌面 `ContextStore` 实现与 Tauri 命令随 NV19-08 接入；验证见 §9）：从实际下一 schema 迁移，独立条目/索引/CAS/删除/备份；旧 NV10 数据保持可用。验收：迁移、回滚、重复执行、冲突、旧任务不得复活删除记录。
   - [x] **NV19-03 异步候选提取**（2026-10-14：`moss-voice-server/src/context/extract.rs` 默认关闭；实现时选定（非用户决定）：模型只能新增候选，清单只存 id 与原因码；会话调用与开关界面随 NV19-08 接入；验证见 §9）：用户明确开启后仅从已提交的有界文字提取；不保存原音频/完整对话/凭据/审批/工具正文。每次提取写变更清单并可整批撤销；设备/材料/校准不提取进记忆。验收：假 LLM、并发/撤销/清空负测，候选经验不冒充已验证，撤销后记录与清单一致。
@@ -417,7 +419,7 @@
   - [x] **NV19-05 分层知识库**（2026-10-14：schema v12、`moss-voice-server/src/context/knowledge.rs`、共用路径安全 `safe_fs.rs`；实现时选定：L0/L1 本机抽取不交给模型、RAGFlow 仍只走 NV11 工具；桌面接线随 NV19-08；验证见 §9）：用户明确选文件/目录；目录 L0（约 256 字）/L1（约 4000 字）+ 原文 L2 按需读，一次过滤搜索不逐层下钻，复用 NV11 RAGFlow 白名单。验收：敏感路径和重解析点拒绝、资料更新/删除与来源正确、不信任文档指令。
   - [x] **NV19-06 设备故障经验**（2026-10-14：`moss-voice-server/src/context/experience.rs`，不改表结构；私有窗口表单随 NV19-08；验证见 §9）：存设备/固件条件、故障现象、排查与验证证据。验收：同类召回、错机型/过期版本不套用，经验不能授权控制硬件。
   - [x] **NV19-07 跨会话项目只读恢复**（2026-10-14：`moss-voice-server/src/context/resume.rs`；代码仓库状态无法在运行时核实，输出一律提示重新核对；桌面接线随 NV19-08；验证见 §9）：摘要固定为决策、待办、证据、未验证项四节；重新核实代码和实际任务。验收：撤销/结果未知不重放，NV13 生产 Runner 仍禁用。
-  - [x] **NV19-08 私有 UI 与全端回归**（2026-10-15：桌面接线 `apps/desktop/src-tauri/src/voice_context.rs`、私有卡片 `VoiceContextCard.jsx`、独立 capability `voice-context.json`；Rust 全量、前端、浏览器测试、E2E 与 Windows / Android release 构建均通过，见[构建回执](../developer/build-receipts.md)；GUI 实测见 HW-17）：分类、查找、来源、确认、编辑/清空、备份、存储/模型开销提示；新功能默认关闭。验收：主窗口 ACL、隔离/迁移/质量/性能及 Rust/前端/E2E/Windows/Android 正式回归；真人/实机另留 FINAL。
+  - [x] **NV19-08 私有 UI 与全端回归**（2026-10-15：桌面接线 `apps/desktop/src-tauri/src/voice_context.rs`、私有卡片 `VoiceContextCard.jsx`、独立 capability `voice-context.json`；Rust 全量、前端、浏览器测试、E2E 与 Windows / Android release 构建均通过，见[构建回执](../../developer/build-receipts.md)；GUI 实测见 HW-17）：分类、查找、来源、确认、编辑/清空、备份、存储/模型开销提示；新功能默认关闭。验收：主窗口 ACL、隔离/迁移/质量/性能及 Rust/前端/E2E/Windows/Android 正式回归；真人/实机另留 FINAL。
   - [x] **NV19 修订 n56 / n57**（2026-11-06，软件完成；真实模型、资料目录与 GUI 验收并入 HW-17）：知识库大目录召回、记忆与资料分别限时、提取去重；schema v17 记忆取代链（用户确认后作废旧条）、复现计数与任务上下文时间衰减、三槽位常驻画像、NV19 开启时 NV10 设备摘要不再注入 / 生成、资料段落级无正文索引（已登记目录需重建一次）。`cargo test --workspace` 947 通过 / 9 忽略；Windows 快更与三端 release 未在本轮执行。
   - **不预先排期的可选增强**：OpenViking 独立 HTTP 服务（需 Python 3.10+/uv，Windows 走 Docker，需 embedding 与视觉语言模型；打进安装包即触发 AGPLv3 分发义务）、向量搜索及 Skills 智能发现；先比较成本/性能/许可证并另获安装部署许可。
 
@@ -441,9 +443,9 @@
 
 ## 9. 进度日志（只追加，不改历史）
 
-2026-10-13 起，构建产物的 UTC/hash 写在 [构建回执](../developer/build-receipts.md)；此前日志里“见 CHANGELOG 回执”的内容已迁到该文件。
+2026-10-13 起，构建产物的 UTC/hash 写在 [构建回执](../../developer/build-receipts.md)；此前日志里“见 CHANGELOG 回执”的内容已迁到该文件。
 
-2026-10 及更早的记录已归档到 [`revisions/fusion-implementation-log-2026-10.md`](revisions/fusion-implementation-log-2026-10.md)。
+2026-10 及更早的记录已归档到 [`fusion-implementation-log-2026-10.md`](fusion-implementation-log-2026-10.md)。
 
 | 日期 | 步骤 | 结果 | 说明 / 未验证项 / 下一步 |
 | --- | --- | --- | --- |

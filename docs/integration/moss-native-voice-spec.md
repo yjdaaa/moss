@@ -1,6 +1,6 @@
 # MOSS 内置语音服务技术书（三项目融合）
 
-状态：技术书 n107（2026-11-22）。设计章节是拟实施方案，实际能力以 §13 实施记录和 [实施 TODO](moss-fusion-implementation-todo.md) 为准；NV10～NV19 步骤见 [实施细则](moss-native-voice-implementation.md)。本文取代 [融合技术书](moss-desktop-fusion-technical-spec.md) §1.3“不重写上游源码”的非目标；内置语音加工授权以 §5.2 / §13.6 为准，历史 n9 的“始终严格”已废止。
+状态：技术书 n107（2026-11-22）。设计章节是拟实施方案，实际能力以 §13 实施记录和 [实施 TODO](revisions/moss-fusion-implementation-todo.md) 为准；NV10～NV19 步骤见 [实施细则](moss-native-voice-implementation.md)。本文取代 [融合技术书](moss-desktop-fusion-technical-spec.md) §1.3“不重写上游源码”的非目标；内置语音加工授权以 §5.2 / §13.6 为准，历史 n9 的“始终严格”已废止。
 
 修订记录见 [`revisions/native-voice-spec.md`](revisions/native-voice-spec.md)，新的修订追加到该文件表格顶部。
 
@@ -829,7 +829,7 @@ Laya 优先复用已有 Python，缺少时准备私有 Python 3.12。已有 llam
 
 ## 15. NV19 长期记忆与智能上下文升级（2026-10-12 规划）
 
-**定位**：用户已确认列入后续开发；NV19-01 结构化模型、NV19-02 存储与受信 CRUD、NV19-03 候选提取、NV19-04 检索、NV19-01～08 软件已实施（2026-10-14）：桌面私有窗口提供管理页面，语音检索与自动提取默认关闭、须在私有窗口开启；真实 GUI、模型、设备与资料验收另行进行。原 NV10～NV18 的完成标记、NV13/15/16/17/18 安全与交付阻塞、当前实施优先级不因规划增加而改变。详见 [NV19 实施细则](moss-native-voice-implementation.md#nv19) 和 [唯一实施 TODO](moss-fusion-implementation-todo.md)。
+**定位**：用户已确认列入后续开发；NV19-01 结构化模型、NV19-02 存储与受信 CRUD、NV19-03 候选提取、NV19-04 检索、NV19-01～08 软件已实施（2026-10-14）：桌面私有窗口提供管理页面，语音检索与自动提取默认关闭、须在私有窗口开启；真实 GUI、模型、设备与资料验收另行进行。原 NV10～NV18 的完成标记、NV13/15/16/17/18 安全与交付阻塞、当前实施优先级不因规划增加而改变。详见 [NV19 实施细则](moss-native-voice-implementation.md#nv19) 和 [唯一实施 TODO](revisions/moss-fusion-implementation-todo.md)。
 
 ### 15.1 修改原因与目标
 

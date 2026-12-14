@@ -1,6 +1,6 @@
 # MOSS 自建小智语音链路与多项目融合技术书
 
-状态：技术书 r15（2026-10-14），修订记录续至 r60（2026-11-23）。r50 起自建服务端链路已连代码删除，本文有关自建链路、外部服务端进程管理与模型配置向导的章节只作历史记录。本文是拟实施方案，不代表当前能力：“现有”指已在代码中核实的行为，“拟新增”指未实现的契约。进度只看 [实施 TODO](moss-fusion-implementation-todo.md)；内置语音设计见 [内置语音技术书](moss-native-voice-spec.md)，r11 起它取代本文部分非目标与决定。外部服务端链路实施前须完成 §10 的 P0 前置验证。
+状态：技术书 r15（2026-10-14），修订记录续至 r60（2026-11-23）。r50 起自建服务端链路已连代码删除，本文有关自建链路、外部服务端进程管理与模型配置向导的章节只作历史记录。本文是拟实施方案，不代表当前能力：“现有”指已在代码中核实的行为，“拟新增”指未实现的契约。进度只看 [实施 TODO](revisions/moss-fusion-implementation-todo.md)；内置语音设计见 [内置语音技术书](moss-native-voice-spec.md)，r11 起它取代本文部分非目标与决定。外部服务端链路实施前须完成 §10 的 P0 前置验证。
 
 修订记录见 [`revisions/fusion-technical-spec.md`](revisions/fusion-technical-spec.md)，新的修订追加到该文件表格顶部。
 
@@ -769,7 +769,7 @@ Android 构建不编译进程管理代码（`cfg(not(target_os = "android"))`）
 
 ## 10. 实施阶段与工作包
 
-逐步执行清单与进度记录见 [实施 TODO](moss-fusion-implementation-todo.md)。每个阶段独立可验收；未完成上一阶段的退出条件不进入下一阶段。所有代码阶段遵守 `AGENTS.md` 的测试、CHANGELOG 与三端构建要求。
+逐步执行清单与进度记录见 [实施 TODO](revisions/moss-fusion-implementation-todo.md)。每个阶段独立可验收；未完成上一阶段的退出条件不进入下一阶段。所有代码阶段遵守 `AGENTS.md` 的测试、CHANGELOG 与三端构建要求。
 
 推荐顺序：**S1、S2（可与 P0 并行）→ P0 → P2a → P1 → P3 → P4（语音中心）→ P2b（可选）→ P5**；UI-2 前端整体改版在用户确认设计后可独立进行（建议早于 P1/P4，使新页面直接按新规范实现）。P2a 不改 MOSS 代码，先证明自建语音链路可行；P1 完成后同一条接入点链路即可承载经审批的加工。
 
@@ -812,7 +812,7 @@ Android 构建不编译进程管理代码（`cfg(not(target_os = "android"))`）
 
 | 工作包 | 内容 | 产出 | 退出条件 |
 | --- | --- | --- | --- |
-| P0-1 | **云端模型端点验证**（不评估本机硬件）：从将运行 xiaozhi-server 的机器上，用 OpenAI 协议逐项确认 ①`/chat/completions` 支持 `tools` 函数调用与流式；②是否提供 `/audio/transcriptions`（ASR）与 `/audio/speech`（TTS），以及支持的音频格式、`model`、`voice`；③各自首包与整句延迟。若云端没有 ASR/TTS 端点，记录替代方案（上游其他 provider） | `docs/integration/self-hosted-model-bench.md`（只写占位地址，不写密钥） | LLM 函数调用可用；ASR/TTS 各有一条可用路径；整轮延迟在用户可接受范围（建议 <8 s，用户可调整） |
+| P0-1 | **云端模型端点验证**（不评估本机硬件）：从将运行 xiaozhi-server 的机器上，用 OpenAI 协议逐项确认 ①`/chat/completions` 支持 `tools` 函数调用与流式；②是否提供 `/audio/transcriptions`（ASR）与 `/audio/speech`（TTS），以及支持的音频格式、`model`、`voice`；③各自首包与整句延迟。若云端没有 ASR/TTS 端点，记录替代方案（上游其他 provider） | `docs/integration/revisions/self-hosted-model-bench.md`（只写占位地址，不写密钥） | LLM 函数调用可用；ASR/TTS 各有一条可用路径；整轮延迟在用户可接受范围（建议 <8 s，用户可调整） |
 | P0-2 | 锁定版本：xiaozhi-esp32-server 已记录 `87c6df7`（MIT，r5）；补记 `mcp-endpoint-server` 的提交号与许可证；xiaozhi-client 视 P5 决定 | 锁定表 | 许可证允许本地部署 |
 | P0-3 | 确认实战派 ESP32-S3 当前固件版本，以及如何修改 OTA 接口地址（配网页配置或重新编译） | 操作记录 | 设备能连到自建服务端并完成一轮纯聊天 |
 | P0-4 | **已完成（r5，源码阅读）**：启动命令、配置文件与字段、端口、接入点协议与健康接口、插件接口均已核实（见 §2“上游源码核实”）。剩余：实际运行验证留给 P2a | 本文 §2 | — |

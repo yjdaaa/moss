@@ -1,6 +1,6 @@
 # MOSS 内置语音 NV10～NV19 实施细则
 
-状态：实施方案 i14（2026-11-06，NV19 记忆取代链、复现计数与时间衰减、常驻画像、NV10 摘要退场与资料段落级索引，见内置语音技术书 n57；i13 同日知识库大目录召回、检索分别限时与提取去重，n56；i12 2026-10-14 NV19-01～08 软件落地并接入桌面私有窗口；真实环境验收另见 TODO）。设计步骤不代表功能或真实验收已完成；进度只在 [实施 TODO](moss-fusion-implementation-todo.md) 维护，功能范围与已确认决定见 [内置语音技术书](moss-native-voice-spec.md)。
+状态：实施方案 i14（2026-11-06，NV19 记忆取代链、复现计数与时间衰减、常驻画像、NV10 摘要退场与资料段落级索引，见内置语音技术书 n57；i13 同日知识库大目录召回、检索分别限时与提取去重，n56；i12 2026-10-14 NV19-01～08 软件落地并接入桌面私有窗口；真实环境验收另见 TODO）。设计步骤不代表功能或真实验收已完成；进度只在 [实施 TODO](revisions/moss-fusion-implementation-todo.md) 维护，功能范围与已确认决定见 [内置语音技术书](moss-native-voice-spec.md)。
 
 ## 0. 开发入口与通用约束
 
@@ -794,7 +794,7 @@ CREATE INDEX context_memories_scope ON context_memories
 - **效果/成本**：固定中文问答集覆盖同义表达、两字短词、过时资料、冲突设备版本、找不到资料及来源核对；闲聊和急停轮次不得触发检索，快速模式不调用大模型；记录 Top-K 命中、来源正确、延迟 p50/p95、Token、内存/磁盘与原 NV10 对照，不能预填指标。
 - **软件/实机分离**：新功能开发后按 AGENTS.md 更新 CHANGELOG、Rust 全量、前端、适用 E2E、Windows/Android release 与关联权限文档；真实语音、模型、设备、安装和发布均另行验收，不从模拟通过推断 PASS。
 
-**关联**：[技术书 §15](moss-native-voice-spec.md)、[实施 TODO NV19](moss-fusion-implementation-todo.md)。本次只增加规划；原 NV10～NV18 既有进度保持不变。
+**关联**：[技术书 §15](moss-native-voice-spec.md)、[实施 TODO NV19](revisions/moss-fusion-implementation-todo.md)。本次只增加规划；原 NV10～NV18 既有进度保持不变。
 
 ## 12. 资料核验与实施时的再次确认
 
