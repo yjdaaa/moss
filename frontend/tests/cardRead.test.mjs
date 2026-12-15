@@ -573,6 +573,56 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     );
     assert.match(photoOnlyHtml, /id="ai-card-read-save-library"[^>]*disabled=""/);
 
+    // 缺失照片推荐时：禁用复选框不应仍显示勾选，且取消雕刻后保存按钮必须禁用并提示至少勾选一项（2026-12-15）
+    const missingPhotoReading = {
+      ...reading,
+      recommendations: { raster: reading.recommendations.raster, photo: null },
+    };
+    const missingPhotoUncheckedHtml = renderToStaticMarkup(
+      React.createElement(CardReadResultView, {
+        reading: missingPhotoReading,
+        cardRecord,
+        readOnly: false,
+        isConnected: true,
+        registeredMachine: { id: "m-1", display_name: "Studio-3020" },
+        saveRaster: false,
+        savePhoto: true,
+        alsoUpdateLibrary: false,
+      }),
+    );
+    assert.doesNotMatch(missingPhotoUncheckedHtml, /id="ai-card-read-save-photo"[^>]*checked=""/);
+    assert.match(missingPhotoUncheckedHtml, /id="ai-card-read-save-photo"[^>]*disabled=""/);
+    assert.match(missingPhotoUncheckedHtml, /id="ai-card-read-save-btn"[^>]*disabled=""/);
+    assert.match(missingPhotoUncheckedHtml, /请至少勾选一项要保存的参数/);
+
+    const neitherRecHtml = renderToStaticMarkup(
+      React.createElement(CardReadResultView, {
+        reading: { ...reading, recommendations: { raster: null, photo: null } },
+        cardRecord,
+        readOnly: false,
+        isConnected: true,
+        registeredMachine: { id: "m-1", display_name: "Studio-3020" },
+        saveRaster: true,
+        savePhoto: true,
+      }),
+    );
+    assert.match(neitherRecHtml, /id="ai-card-read-save-btn"[^>]*disabled=""/);
+    assert.match(neitherRecHtml, /请先在上方深浅表点选一格作为推荐/);
+
+    // 保存进行中须锁定选卡、刷新与重选照片控件，防止切卡串写保存反馈（2026-12-15）
+    const savingLockedHtml = renderToStaticMarkup(
+      React.createElement(CardReadControlsView, {
+        calibrations: [cardRecord],
+        listLoaded: true,
+        selectedCardId: cardRecord.calibration_id,
+        readingBusy: false,
+        savingBusy: true,
+      }),
+    );
+    assert.match(savingLockedHtml, /id="ai-card-read-select"[^>]*disabled=""/);
+    assert.match(savingLockedHtml, /id="ai-card-read-refresh"[^>]*disabled=""/);
+    assert.match(savingLockedHtml, /id="ai-card-read-file"[^>]*disabled=""/);
+
     const readOnlyHtml = renderToStaticMarkup(
       React.createElement(CardReadResultView, {
         reading,

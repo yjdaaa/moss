@@ -239,6 +239,7 @@ test("AiCenterPage SSR：渲染待实机验收清单与 AI 任务记录分组，
     assert.match(html, /id="voice-group-ai-records"/, "AI 中心包含第三分组「AI 任务记录」");
     assert.match(html, /id="ai-task-records"/, "AI 任务记录卡片已挂载");
     assert.match(html, /id="ai-records-source"/, "提供按 AI 来源筛选下拉");
+    assert.match(html, /class="ob-chip on"[^>]*id="ai-records-tab-all"|id="ai-records-tab-all"[^>]*class="ob-chip on"/, "默认选中的全部筛选标签使用全站高亮样式 .ob-chip.on");
     const recordsHtml = html.slice(html.indexOf('id="ai-task-records"'));
     assert.doesNotMatch(recordsHtml, /同意开刻|立即批准|确认发送|开始加工/, "AI 任务记录区严格只读，不放审批或下发按钮");
   } finally {

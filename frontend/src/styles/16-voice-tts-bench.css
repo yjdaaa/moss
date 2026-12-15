@@ -836,10 +836,20 @@
 }
 
 /* n151 联调区 3 卡主区、双按钮行、高级分组与对话记录问题标记表单 */
+.ai-bench-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.ai-bench-status-row > .voice-inline-btn {
+  margin-left: 0;
+}
 .ai-bench-checklist-grid.is-three-up {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-@media (max-width: 780px) {
+@media (max-width: 1080px) {
   .ai-bench-checklist-grid.is-three-up {
     grid-template-columns: minmax(0, 1fr);
   }

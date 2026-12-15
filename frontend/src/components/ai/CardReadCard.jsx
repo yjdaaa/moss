@@ -130,6 +130,7 @@ export function CardReadControlsView({
   listError = "",
   selectedCardId = "",
   readingBusy = false,
+  savingBusy = false,
   hasResultOrError = false,
   touchCamera = false,
   onSelectCardChange = null,
@@ -137,6 +138,7 @@ export function CardReadControlsView({
   onGoMaterialLab = null,
   onPhotoSelected = null,
 }) {
+  const controlsLocked = Boolean(readingBusy || savingBusy);
   if (listLoading && !listLoaded && calibrations.length === 0) {
     return (
       <div className="voice-hint" id="ai-card-read-list-loading" role="status">
@@ -170,7 +172,7 @@ export function CardReadControlsView({
         <button
           type="button"
           id="ai-card-read-go-lab"
-          className="btn btn-primary"
+          className="btn btn-ghost"
           onClick={() => onGoMaterialLab?.()}
         >
           <Grid size={13} className="wb-icon" aria-hidden="true" />
@@ -190,7 +192,7 @@ export function CardReadControlsView({
             className="select-input ai-card-read-select"
             value={selectedCardId}
             onChange={(e) => onSelectCardChange?.(e)}
-            disabled={readingBusy}
+            disabled={controlsLocked}
             aria-label="选择要读的测试卡"
           >
             {calibrations.map((card) => (
@@ -205,7 +207,7 @@ export function CardReadControlsView({
           id="ai-card-read-refresh"
           className="btn btn-ghost"
           onClick={() => onRefreshList?.()}
-          disabled={listLoading || readingBusy}
+          disabled={listLoading || controlsLocked}
           title="刷新综合测试卡列表"
           aria-label="刷新综合测试卡列表"
         >
@@ -214,7 +216,7 @@ export function CardReadControlsView({
         </button>
         <label
           id="ai-card-read-pick-btn"
-          className={`btn btn-primary ai-card-read-upload-btn${readingBusy ? " is-disabled" : ""}`}
+          className={`btn btn-primary ai-card-read-upload-btn${controlsLocked ? " is-disabled" : ""}`}
         >
           {readingBusy ? (
             <RefreshCw size={13} className="wb-icon spin" aria-hidden="true" />
@@ -227,7 +229,7 @@ export function CardReadControlsView({
             type="file"
             accept="image/jpeg,image/png"
             capture={touchCamera ? "environment" : undefined}
-            disabled={readingBusy}
+            disabled={controlsLocked}
             onChange={(e) => onPhotoSelected?.(e)}
             className="sr-only-file"
           />
@@ -289,7 +291,9 @@ export function CardReadResultView({
   const imageUrl = reading.rectified_image_url
     || (reading.rectified_image_file ? previewResourcePath(reading.rectified_image_file) : "");
   const canSaveToMachine = Boolean(isConnected && registeredMachine && !readOnly);
-  const nothingChecked = !saveRaster && !savePhoto;
+  const effectiveSaveRaster = Boolean(saveRaster && effective.raster);
+  const effectiveSavePhoto = Boolean(savePhoto && effective.photo);
+  const nothingChecked = !effectiveSaveRaster && !effectiveSavePhoto;
   const midtoneNote = typeof reading.quality?.midtone_note === "string" ? reading.quality.midtone_note.trim() : "";
 
   return (
@@ -506,7 +510,7 @@ export function CardReadResultView({
                   <input
                     type="checkbox"
                     id="ai-card-read-save-raster"
-                    checked={saveRaster}
+                    checked={effectiveSaveRaster}
                     disabled={saving || !effective.raster}
                     onChange={(e) => onSaveRasterChange?.(e.target.checked)}
                   />
@@ -516,7 +520,7 @@ export function CardReadResultView({
                   <input
                     type="checkbox"
                     id="ai-card-read-save-photo"
-                    checked={savePhoto}
+                    checked={effectiveSavePhoto}
                     disabled={saving || !effective.photo}
                     onChange={(e) => onSavePhotoChange?.(e.target.checked)}
                   />
@@ -526,8 +530,8 @@ export function CardReadResultView({
                   <input
                     type="checkbox"
                     id="ai-card-read-save-library"
-                    checked={Boolean(alsoUpdateLibrary && saveRaster)}
-                    disabled={saving || !saveRaster || !effective.raster}
+                    checked={Boolean(alsoUpdateLibrary && effectiveSaveRaster)}
+                    disabled={saving || !effectiveSaveRaster}
                     onChange={(e) => onAlsoUpdateLibraryChange?.(e.target.checked)}
                   />
                   <span>雕刻参数同时更新通用推荐</span>
@@ -552,7 +556,11 @@ export function CardReadResultView({
                   <span className="wb-hint">保存目标：{machineDisplayName}</span>
                 ) : null}
                 {nothingChecked ? (
-                  <span className="wb-hint">请至少勾选一项要保存的参数</span>
+                  <span className="wb-hint">
+                    {!effective.raster && !effective.photo
+                      ? "请先在上方深浅表点选一格作为推荐"
+                      : "请至少勾选一项要保存的参数"}
+                  </span>
                 ) : null}
               </div>
             </div>
@@ -642,7 +650,13 @@ export function CardReadCard({
   const mountedRef = useRef(true);
   const listSeqRef = useRef(0);
   const readSeqRef = useRef(0);
+  const saveSeqRef = useRef(0);
+  const savingRef = useRef(false);
+  const pendingCardResyncRef = useRef(false);
+  const selectedCardIdRef = useRef("");
   const userReadForCardRef = useRef("");
+  savingRef.current = saving;
+  selectedCardIdRef.current = selectedCardId;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -664,6 +678,10 @@ export function CardReadCard({
         setListLoaded(true);
         setSelectedCardId((prev) => {
           if (prev && items.some((c) => c.calibration_id === prev)) return prev;
+          if (savingRef.current && prev) {
+            pendingCardResyncRef.current = true;
+            return prev;
+          }
           return items[0]?.calibration_id || "";
         });
       } else {
@@ -760,6 +778,7 @@ export function CardReadCard({
     : "";
 
   const handleSelectCardChange = (event) => {
+    if (saving) return;
     const nextId = event.target.value;
     readSeqRef.current += 1;
     userReadForCardRef.current = "";
@@ -780,7 +799,7 @@ export function CardReadCard({
   const handlePhotoSelected = async (event) => {
     const file = event.target.files?.[0];
     event.target.value = "";
-    if (!file || !selectedCardId || readingBusy) return;
+    if (!file || !selectedCardId || readingBusy || saving) return;
 
     if (file.size > MAX_UPLOAD_PHOTO_BYTES) {
       setReadError(
@@ -871,13 +890,14 @@ export function CardReadCard({
     if (saving || readOnly || !isCurrentTargetConnected || !registeredMachine || !linkTarget || !readingResult) {
       return;
     }
-    if (!saveRaster && !savePhoto) return;
 
     const effective = resolveEffectiveRecommendations(readingResult, overrides, effectiveCardRecord);
+    if ((!saveRaster || !effective.raster) && (!savePhoto || !effective.photo)) return;
     const material = String(readingResult.material || effectiveCardRecord?.material || "").trim();
     const surfaceEntry = effectiveCardRecord?.surface_entry === true;
     const thicknessMm = readingResult.thickness_mm || effectiveCardRecord?.thickness_mm || null;
     const calId = readingResult.calibration_id || selectedCardId;
+    const targetCardId = selectedCardId;
 
     const tasks = [];
     // 按 雕刻 → 照片 顺序保存；“同时更新通用推荐”只作用于雕刻参数，照片参数永远只存这台机器
@@ -924,11 +944,12 @@ export function CardReadCard({
         syncedLibrary: false,
       });
     }
-    if (tasks.length === 0) {
-      setSaveFeedback({ tone: "bad", text: "没有可保存的推荐参数" });
-      return;
-    }
 
+    const saveSeq = ++saveSeqRef.current;
+    const isCurrentSave = () => (
+      mountedRef.current && saveSeq === saveSeqRef.current && selectedCardIdRef.current === targetCardId
+    );
+    savingRef.current = true;
     setSaving(true);
     setSaveFeedback(null);
     const results = [];
@@ -1014,7 +1035,9 @@ export function CardReadCard({
       }
 
       if (abortedByUser && results.length === 0) {
-        setSaveFeedback({ tone: "warn", text: "已取消保存：测试卡与当前连接的机器不一致" });
+        if (isCurrentSave()) {
+          setSaveFeedback({ tone: "warn", text: "已取消保存：测试卡与当前连接的机器不一致" });
+        }
         return;
       }
 
@@ -1037,10 +1060,19 @@ export function CardReadCard({
         notifyMaterialsUpdated();
       }
 
-      setSaveFeedback({ tone: outcome.tone, text: outcome.text });
+      if (isCurrentSave()) {
+        setSaveFeedback({ tone: outcome.tone, text: outcome.text });
+      }
       onLog?.("MATERIAL", outcome.text, outcome.tone === "ok" ? "ok" : "error");
     } finally {
-      if (mountedRef.current) setSaving(false);
+      if (mountedRef.current && saveSeq === saveSeqRef.current) {
+        savingRef.current = false;
+        setSaving(false);
+        if (pendingCardResyncRef.current) {
+          pendingCardResyncRef.current = false;
+          void loadCalibrations();
+        }
+      }
     }
   };
 
@@ -1079,6 +1111,7 @@ export function CardReadCard({
         listError={listError}
         selectedCardId={selectedCardId}
         readingBusy={readingBusy}
+        savingBusy={saving}
         hasResultOrError={Boolean(readingResult || readError)}
         touchCamera={touchCamera}
         onSelectCardChange={handleSelectCardChange}

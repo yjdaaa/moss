@@ -45,6 +45,8 @@ export function AiBenchAssistantCard({
   }, []);
 
   const isBuiltin = mode === "builtin";
+  const voiceStatusError = isBuiltin && status?.error ? String(status.error) : "";
+  const voiceStatusLoading = isBuiltin && !status;
   const showVoice = isBuiltin && Boolean(status && !status.error);
   const checklist = showVoice ? aiBenchChecklistView(status) : null;
   const debugInject = showVoice ? debugInjectStateView(status) : null;
@@ -62,9 +64,13 @@ export function AiBenchAssistantCard({
         : checklist.regression.totalCases > 0
           ? `小智语音联调 · ${checklist.regression.statusText}`
           : "小智语音联调与激光雕刻机测试（空跑开关、一键复制提示词）"
-    : `激光雕刻机测试 · ${laserStatusLine}`;
+    : voiceStatusError
+      ? `小智语音联调状态读取失败 · 激光雕刻机测试（${laserStatusLine}）`
+      : voiceStatusLoading
+        ? `小智语音联调（正在读取状态…） · 激光雕刻机测试（${laserStatusLine}）`
+        : `激光雕刻机测试 · ${laserStatusLine}`;
 
-  const groupTone = (showVoice && hasBenchWindow) || dryRunStatus?.enabled ? "warn" : undefined;
+  const groupTone = (showVoice && hasBenchWindow) || dryRunStatus?.enabled || Boolean(voiceStatusError) ? "warn" : undefined;
   const benchOrDryRunActive = Boolean((showVoice && hasBenchWindow) || dryRunStatus?.enabled);
   useEffect(() => {
     if (benchOrDryRunActive) {
@@ -147,6 +153,27 @@ export function AiBenchAssistantCard({
       defaultOpen={Boolean((showVoice && hasBenchWindow) || dryRunStatus?.enabled)}
     >
       <div className="voice-stack" id="voice-ai-bench-card">
+        {voiceStatusLoading && (
+          <div className="voice-hint" id="voice-ai-bench-voice-loading" role="status">
+            正在读取内置语音联调状态…
+          </div>
+        )}
+        {voiceStatusError && (
+          <div className="voice-hint voice-hint--bad ai-bench-status-row" id="voice-ai-bench-voice-error" role="alert">
+            <span>读取内置语音联调状态失败：{voiceStatusError}</span>
+            {typeof builtin?.refresh === "function" && (
+              <button
+                type="button"
+                id="voice-ai-bench-retry"
+                className="btn btn-ghost voice-inline-btn"
+                disabled={Boolean(busy)}
+                onClick={() => void builtin.refresh()}
+              >
+                重试
+              </button>
+            )}
+          </div>
+        )}
         {showVoice && (
           <div className="voice-stack" id="voice-ai-bench-voice-section">
             <div className="ai-bench-section-head">小智语音联调</div>
@@ -298,7 +325,7 @@ export function AiBenchAssistantCard({
                   </button>
                 </div>
                 <div className="voice-muted ai-bench-prompt-desc">
-                  平时和小智说话发现不对，可在上方「对话记录与排障」点“这轮有问题”收入回归集，或在上方写明症状点“检查最近语音（只读）”；提示词发给 AI 即可排查或回放（自动锁死激光动作，不含密钥或本机路径）。
+                  平时和小智说话发现不对，可在「语音中心 → 记录与诊断 › 对话记录与排障」点“这轮有问题”收入回归集，或在上方写明症状点“检查最近语音（只读）”；提示词发给 AI 即可排查或回放（自动锁死激光动作，不含密钥或本机路径）。
                 </div>
               </div>
             </div>
@@ -364,7 +391,7 @@ export function AiBenchAssistantCard({
         )}
 
         {/* 5. LD（2026-11-28 用户决定）：激光雕刻机测试子块，所有语音链路下始终显示 */}
-        <div className={showVoice ? "ai-bench-laser-divider" : undefined}>
+        <div className={showVoice || voiceStatusLoading || voiceStatusError ? "ai-bench-laser-divider" : undefined}>
           <LaserBenchSection
             embedded
             connectionStatus={connectionStatus}

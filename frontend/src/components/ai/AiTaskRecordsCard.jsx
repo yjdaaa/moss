@@ -132,7 +132,7 @@ export function AiTaskRecordsCard() {
                 role="tab"
                 id={`ai-records-tab-${item.id}`}
                 aria-selected={active}
-                className={`ob-chip${active ? " is-active" : ""}`}
+                className={`ob-chip${active ? " on" : ""}`}
                 onClick={() => setTab(item.id)}
               >
                 <span>{item.label}</span>

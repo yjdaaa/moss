@@ -391,7 +391,8 @@
     padding-top: 38px !important;
     transition: padding-top 0.2s var(--ob-ease);
   }
-  .ob-main:has(> .ob-top--compact) .camera-page {
+  .ob-main:has(> .ob-top--compact) .camera-page,
+  .ob-main:has(> .ob-top--compact) .ai-center-page {
     padding-top: 44px !important;
     transition: padding-top 0.2s var(--ob-ease);
   }

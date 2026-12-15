@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 AI 中心拍照读卡保存门禁、联调状态提示及筛选高亮与精简顶栏避让（2026-12-15）
+
+- **现象**：AI 中心（`/ai`）存在 3 处逻辑隐患与 4 处视觉/文案问题：拍照读卡缺某项推荐时禁用复选框仍打勾且绕过按钮禁用门禁；保存期间未锁定选卡/重传控件，后台切卡会导致反馈串写或半截中断；桌面内置语音拉状态失败时联调区静默消失；「AI 任务记录」筛选标签无高亮、精简顶栏压住首行文案、联调区仍残存旧“上方对话记录”文案且 940px 窗口下 3 列状态卡过挤、空态存在双主按钮抢焦。
+- **根因与修复**：`CardReadCard.jsx` 按 `effective.raster` / `effective.photo` 计算真实勾选态与保存门禁（双缺时引导点选上方深浅表），保存期间锁定选卡/刷新/选照片控件并经 `savingRef`/`pendingCardResyncRef` 防止后台刷新中途换卡（保留 `mountedRef` 让已定参数保存跑完且 `onLog` 必记、仅反馈按当前卡过滤），空态按钮降为 `btn-ghost`；`AiBenchAssistantCard.jsx` 在 `builtin` 模式下补 `#voice-ai-bench-voice-loading` / `#voice-ai-bench-voice-error` 与重试按钮并修正 `aiBench.js` 引导文案；`AiTaskRecordsCard.jsx` 筛选芯片 `is-active` 改为 `.on`；`06-shell.css` 给 `.ai-center-page` 补精简顶栏 `44px` 顶距、`16-voice-tts-bench.css` 放宽 `.is-three-up` 单列断点至 `1080px`（同步 `frontend-behavior.md`）。
+- **验证**：扩展 `cardRead.test.mjs`、`laserBenchPrompt.test.mjs` 与 `aiCenterRecords.test.mjs`，经 2 轮异构复审清零（0 Blocker / 0 Important）、Playwright 实屏截屏复核与 `node scripts/verify.mjs --finish --serial`（142 项脚本单测、ESLint、772 项前端单测、26 项浏览器测试、前端构建与本机 `MOSS.app` 快更验签）全绿；无硬件实机依赖变动，状态 `PASS`。
+- **关联**：`frontend/src/components/ai/{CardReadCard,AiTaskRecordsCard}.jsx`、`frontend/src/components/voice-builtin/AiBenchAssistantCard.jsx`、`frontend/src/voiceState/aiBench.js`、`frontend/src/styles/{06-shell,16-voice-tts-bench}.css`、`frontend/tests/{cardRead,laserBenchPrompt,aiCenterRecords}.test.mjs`、`docs/developer/frontend-behavior.md`。
+
 ### 修复摄像头页状态门禁、官方链路阻断与照片导出，并优化视口铺满与小图等比放大（2026-12-15）
 
 - **现象**：桌面端「摄像头」页此前存在 3 处逻辑缺陷与 4 处版面问题：设备断线或能力清单确认无拍照工具时抓拍按钮仍滞后可达 4 秒；切到官方小智链路后页内仍显示「启动内置语音服务」并继续轮询 `camera_frame`；无画面仅报错时点「清空画面」才可消错；ESP32-S3 低分辨率画面（320×240）偏小、底部留白过多、左侧服务状态折行，且窄宽精简顶栏会压住卡片顶边。

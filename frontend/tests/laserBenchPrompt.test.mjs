@@ -242,6 +242,30 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       "非 builtin 模式下不渲染语音联调子块",
     );
 
+    // builtin 模式下内置语音状态尚未返回或拉取失败时，显式给出加载/报错与重试入口而非静默退化（2026-12-15）
+    const builtinLoadingHtml = renderToStaticMarkup(
+      React.createElement(AiBenchAssistantCard, {
+        mode: "builtin",
+        builtin: { status: null, refresh: () => {} },
+        connectionStatus: { connected: false },
+        dryRunStatus: { enabled: false, max_feed_mm_min: 2000, remaining_seconds: 0 },
+      }),
+    );
+    assert.match(builtinLoadingHtml, /id="voice-ai-bench-voice-loading"/);
+    assert.match(builtinLoadingHtml, /小智语音联调（正在读取状态…）/);
+
+    const builtinErrorHtml = renderToStaticMarkup(
+      React.createElement(AiBenchAssistantCard, {
+        mode: "builtin",
+        builtin: { status: { error: "IPC 通道暂时不可用" }, refresh: () => {} },
+        connectionStatus: { connected: false },
+        dryRunStatus: { enabled: false, max_feed_mm_min: 2000, remaining_seconds: 0 },
+      }),
+    );
+    assert.match(builtinErrorHtml, /id="voice-ai-bench-voice-error"[\s\S]*?IPC 通道暂时不可用/);
+    assert.match(builtinErrorHtml, /id="voice-ai-bench-retry"/);
+    assert.match(builtinErrorHtml, /小智语音联调状态读取失败/);
+
     // 7) AI 中心挂载 ai-bench-hub（桌面内置与非内置两种分支），语音中心记录与诊断改为搬迁提示
     const aiCenterSrc = readFileSync(path.join(FRONTEND_ROOT, "src/pages/AiCenterPage.jsx"), "utf8");
     assert.match(aiCenterSrc, /id="ai-testing"/);
