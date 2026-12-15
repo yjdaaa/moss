@@ -31,11 +31,22 @@
   .app-update-bar[data-indeterminate="true"] > span, .spin { animation: none; }
 }
 
-/* 桌面端左侧栏「摄像头」页（2026-11-07） */
+/* 桌面端左侧栏「摄像头」页（2026-11-07；2026-12-15 撑满视口与低分图等比放大优化） */
+.main-content-viewport:has(> #camera-page) {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--ob-dock-clearance, 24px);
+}
+.ob-shell:has(.float-dock-stack .job-dock--pill) .main-content-viewport:has(> #camera-page),
+.ob-shell:has(.float-dock-stack .voice-dock--pill) .main-content-viewport:has(> #camera-page) {
+  padding-bottom: var(--ob-dock-clearance, 72px);
+}
 .camera-page {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  flex: 1;
+  min-height: 0;
 }
 .camera-empty-action {
   margin-top: 10px;
@@ -77,15 +88,18 @@
 }
 .camera-grid {
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-columns: 268px minmax(0, 1fr);
   gap: 16px;
   align-items: stretch;
+  flex: 1;
+  min-height: 0;
 }
 .camera-sidebar {
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 16px;
+  min-height: 0;
 }
 .camera-sidebar .camera-device-list,
 .camera-sidebar .camera-empty-devices {
@@ -103,9 +117,19 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   padding-top: 12px;
   border-top: 1px solid var(--ob-line);
+}
+.camera-service-row .ob-pill {
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.camera-jump-voice {
+  flex: none;
+  white-space: nowrap;
 }
 .camera-section-head {
   display: flex;
@@ -246,7 +270,7 @@
   color: var(--ob-ink);
 }
 .camera-icon-btn:disabled {
-  opacity: 0.4;
+  opacity: 0.52;
   cursor: not-allowed;
 }
 .camera-icon-btn:focus-visible {
@@ -273,8 +297,8 @@
   flex-direction: column;
   gap: 12px;
   padding: 14px 16px 16px;
-  /* 2026-11-07 用户反馈“布局还长了”：撤回按窗口撑满，恢复固定最小高度，一屏放得下不出滚动条 */
-  min-height: 560px;
+  flex: 1;
+  min-height: 0;
 }
 .camera-meta-chip {
   font-size: 11.5px;
@@ -307,41 +331,63 @@
 .camera-error {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px 9px 12px;
   border-radius: 10px;
   border: 1px solid rgba(255, 59, 92, 0.38);
   background: var(--ob-red-bg);
   color: var(--ob-red-2);
   font-size: 12.5px;
 }
-.camera-viewport {
-  position: relative;
-  flex: 1;
+.camera-error-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.camera-error-dismiss {
+  flex: none;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
-  min-height: 440px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ob-red-2);
+  cursor: pointer;
+}
+.camera-error-dismiss:hover {
+  background: rgba(255, 59, 92, 0.18);
+}
+.camera-viewport {
+  position: relative;
+  flex: 1 1 0;
+  display: grid;
+  place-items: center;
+  min-height: 360px;
   border-radius: 14px;
   border: 1px solid var(--ob-line-2);
   background: radial-gradient(circle at 50% 35%, rgba(139, 123, 255, 0.07), rgba(9, 9, 11, 0.96) 72%);
   overflow: hidden;
-  padding: 48px 12px;
+  padding: 14px;
 }
 .camera-frame-img {
+  width: 100%;
+  height: 100%;
   max-width: 100%;
-  max-height: 68vh;
-  width: auto;
-  height: auto;
+  max-height: 100%;
   object-fit: contain;
   border-radius: 8px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
   transition: transform 0.18s var(--ob-ease);
 }
-/* 换帧淡入（2026-11-09）：新旧两张叠在同一格，新图淡入后旧图移除 */
+/* 换帧淡入（2026-11-09）：绝对定位铺满视口内框，画面不撑大容器且横幅/提示出现时由视口弹性吸收不跳页 */
 .camera-frame-stack {
+  position: absolute;
+  inset: 14px;
   display: grid;
   place-items: center;
-  max-width: 100%;
 }
 .camera-frame-stack > .camera-frame-img {
   grid-area: 1 / 1;
@@ -410,6 +456,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .camera-viewport {
+    flex: none;
+    height: clamp(300px, 52vh, 520px);
     min-height: 300px;
   }
 }

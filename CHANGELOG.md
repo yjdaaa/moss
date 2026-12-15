@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复摄像头页状态门禁、官方链路阻断与照片导出，并优化视口铺满与小图等比放大（2026-12-15）
+
+- **现象**：桌面端「摄像头」页此前存在 3 处逻辑缺陷与 4 处版面问题：设备断线或能力清单确认无拍照工具时抓拍按钮仍滞后可达 4 秒；切到官方小智链路后页内仍显示「启动内置语音服务」并继续轮询 `camera_frame`；无画面仅报错时点「清空画面」才可消错；ESP32-S3 低分辨率画面（320×240）偏小、底部留白过多、左侧服务状态折行，且窄宽精简顶栏会压住卡片顶边。
+- **根因与修复**：`cameraState.js` 新增 `cameraEffectiveCaptureState` 合并 4 秒 `builtinStatus` 与高频 `frameMeta`（离线/确认无拍照工具/未开远程控制立即禁拍，`device_tools_ready=false` 保留手动抓拍触发后端 `tools/list` 自愈，按钮与 `shouldAutoCaptureNext` 共用同一门禁）；`main.jsx` 传入 `voiceMode`，官方链路下展示 `#camera-official-banner`、清缓存帧、停轮询并隐藏直启按钮；报错条增 `#camera-error-dismiss` 与 `#camera-clear-btn` 解耦；新增「保存」（`#camera-download-btn`）走纯本地 `dataUrlToBlob`（绕开 Tauri CSP）+ `exportFile`；样式改为弹性视口铺满、保留 `--ob-dock-clearance` 浮窗避让、低分图等比放大与精简顶栏让位（同步 `frontend-behavior.md`）。
+- **验证**：扩展 `cameraState.test.mjs` 与 `camera.browser.mjs`（含默认/翻转保存实调 `save_export_file`、跨轮询关错不反弹与新 `error_seq` 重现、能力同步自愈、官方链路 0 次 `camera_frame` / `voice_builtin_start` 调用）；经 3 轮异构复审清零（0 Blocker / 0 Important）、Playwright 实屏截屏指标复核与 `node scripts/verify.mjs --finish --serial`（142 项脚本单测、ESLint、772 项前端单测、26 项浏览器测试、前端构建与本机 `MOSS.app` 快更验签）全绿；`camera.browser.mjs` Windows 分支待 CI、真机 ESP32-S3 抓拍及真实桌面端默认保存待实机复测，状态 `partial / unverified`。
+- **关联**：`frontend/src/{cameraState.js,main.jsx,pages/CameraPage.jsx}`、`frontend/src/styles/{06-shell.css,14-app-update-camera.css}`、`frontend/tests/{cameraState.test.mjs,camera.browser.mjs}`、`docs/developer/frontend-behavior.md`。
+
 ### 按模块化零行为改动拆分 5 个超大单文件，降低维护耦合与修改风险（2026-12-15）
 
 - **现象**：`moss-voice` 的 `models.rs`（4451 行）与 `settings.rs`（3910 行）、`moss-voice-server` 的 `conversation.rs`（5874 行）、`moss-voice-host` 的 `managed_clone.rs`（4185 行）以及前端 `DrawPage.jsx`（2679 行）长期膨胀，单文件修改易牵连且阅读与审查成本高。

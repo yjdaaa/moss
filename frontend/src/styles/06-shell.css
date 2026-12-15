@@ -391,11 +391,13 @@
     padding-top: 38px !important;
     transition: padding-top 0.2s var(--ob-ease);
   }
+  .ob-main:has(> .ob-top--compact) .camera-page {
+    padding-top: 44px !important;
+    transition: padding-top 0.2s var(--ob-ease);
+  }
   .ob-main:has(> .ob-top--compact) .ob-canvas-tools,
   .ob-main:has(> .ob-top--compact) .ob-toolbar,
   .ob-main:has(> .ob-top--compact) .twin-header-bar,
-  .ob-main:has(> .ob-top--compact) .camera-page > .camera-banner:first-child,
-  .ob-main:has(> .ob-top--compact) .camera-page > .camera-grid:first-child .camera-toolbar,
   .ob-main:has(> .ob-top--compact) #voice-mode-card > .ob-card-h,
   .ob-main:has(> .ob-top--compact) .voice-pagetabs {
     padding-right: var(--ob-compact-top-w, 268px);

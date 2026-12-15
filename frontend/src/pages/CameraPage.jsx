@@ -4,6 +4,7 @@ import {
   RefreshCw,
   FlipHorizontal2,
   RotateCw,
+  Download,
   Trash2,
   ImagePlus,
   Radio,
@@ -12,9 +13,11 @@ import {
   AlertTriangle,
   Sparkles,
   ArrowUpRight,
+  X,
 } from "lucide-react";
 import { createPollRunner } from "../pollGuard.js";
 import { offerDrawReference } from "../drawReference.js";
+import { exportFile } from "../saveFile.js";
 import { voiceApi } from "../voiceApi.js";
 import { requestVoiceGoto } from "../voiceFocus.js";
 import { formatBytes, voiceErrorText } from "../voiceState.js";
@@ -25,9 +28,12 @@ import {
   CAMERA_FRAME_POLL_MS,
   CAMERA_STATUS_POLL_MS,
   cameraDevicesView,
+  cameraDownloadFilename,
+  cameraEffectiveCaptureState,
   cameraFpsView,
   cameraFrameSourceView,
   cameraTransformValue,
+  dataUrlToBlob,
   shouldAutoCaptureNext,
 } from "../cameraState.js";
 
@@ -125,7 +131,39 @@ function CameraFrame({ src, alt, transform }) {
   );
 }
 
-export function CameraPage({ onNavigate }) {
+async function exportOrientedFrameBlob(frame, viewPrefs) {
+  if (!frame?.data_url) return null;
+  if (!viewPrefs?.mirror && !viewPrefs?.flip180) {
+    return dataUrlToBlob(frame.data_url);
+  }
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = frame.data_url;
+    });
+    const w = img.naturalWidth || frame.width || 0;
+    const h = img.naturalHeight || frame.height || 0;
+    if (!w || !h) return dataUrlToBlob(frame.data_url);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return dataUrlToBlob(frame.data_url);
+    ctx.translate(w / 2, h / 2);
+    if (viewPrefs.flip180) ctx.rotate(Math.PI);
+    if (viewPrefs.mirror) ctx.scale(-1, 1);
+    ctx.drawImage(img, -w / 2, -h / 2);
+    const mime = frame.mime === "image/png" || frame.mime === "image/webp" ? frame.mime : "image/jpeg";
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, 0.94));
+    return blob || dataUrlToBlob(frame.data_url);
+  } catch {
+    return dataUrlToBlob(frame.data_url);
+  }
+}
+
+export function CameraPage({ onNavigate, voiceMode = null }) {
   const [builtinStatus, setBuiltinStatus] = useState(null);
   const [statusError, setStatusError] = useState("");
   const [selectedDeviceId, setSelectedDeviceId] = useState("");
@@ -135,6 +173,7 @@ export function CameraPage({ onNavigate }) {
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [actionError, setActionError] = useState("");
   const [startingServer, setStartingServer] = useState(false);
+  const [savingFrame, setSavingFrame] = useState(false);
   const [viewPrefs, setViewPrefs] = useState(() => readViewPrefs());
   const [fpsView, setFpsView] = useState(null);
   const [pageVisible, setPageVisible] = useState(() => (typeof document === "undefined" ? true : !document.hidden));
@@ -161,6 +200,23 @@ export function CameraPage({ onNavigate }) {
   }, []);
 
   const view = useMemo(() => cameraDevicesView(builtinStatus), [builtinStatus]);
+  const isOfficialMode = voiceMode === "official" || view.linkMode === "official";
+  const effectiveLinkMode = isOfficialMode ? "official" : view.linkMode;
+
+  useEffect(() => {
+    if (isOfficialMode) {
+      captureReqIdRef.current += 1;
+      activeFramePollRef.current?.invalidate?.();
+      frameSeqRef.current = null;
+      setCapturing(false);
+      setAutoRefresh(false);
+      setFrame(null);
+      setFrameMeta(null);
+      setActionError("");
+      arrivalsRef.current = [];
+      setFpsView(null);
+    }
+  }, [isOfficialMode]);
 
   useEffect(() => {
     if (!view.devices.length) {
@@ -228,7 +284,7 @@ export function CameraPage({ onNavigate }) {
   const isWaitingFrame = Boolean(capturing || frameMeta?.pending);
 
   useEffect(() => {
-    if (!selectedDeviceId || !pageVisible) {
+    if (!selectedDeviceId || !pageVisible || isOfficialMode) {
       activeFramePollRef.current = null;
       return undefined;
     }
@@ -276,7 +332,7 @@ export function CameraPage({ onNavigate }) {
         );
         if (!next?.unchanged) {
           if (next?.frame) {
-            if (frameSeqRef.current !== next.frame.seq) {
+            if (autoRefresh && frameSeqRef.current !== next.frame.seq) {
               arrivalsRef.current = [...arrivalsRef.current, Date.now()].slice(-CAMERA_FPS_WINDOW);
               setFpsView(cameraFpsView(arrivalsRef.current));
             }
@@ -306,7 +362,7 @@ export function CameraPage({ onNavigate }) {
       }
       clearInterval(timer);
     };
-  }, [selectedDeviceId, isWaitingFrame, autoRefresh, pageVisible]);
+  }, [selectedDeviceId, isWaitingFrame, autoRefresh, pageVisible, isOfficialMode]);
 
   const triggerCapture = useCallback(
     async ({ silent = false } = {}) => {
@@ -325,9 +381,10 @@ export function CameraPage({ onNavigate }) {
           selectedDeviceRef.current === targetId &&
           captureReqIdRef.current === reqId
         ) {
-          activeFramePollRef.current?.invalidate?.();
           setFrameMeta((prev) => ({ ...(prev || {}), pending: true, last_error: null }));
-          void activeFramePollRef.current?.();
+          if (!activeFramePollRef.current?.isPending?.()) {
+            void activeFramePollRef.current?.();
+          }
         }
         return true;
       } catch (err) {
@@ -349,19 +406,32 @@ export function CameraPage({ onNavigate }) {
     [],
   );
 
+  const captureState = useMemo(
+    () =>
+      cameraEffectiveCaptureState({
+        linkMode: effectiveLinkMode,
+        running: view.running,
+        device: activeDevice,
+        frameView: frameMeta,
+      }),
+    [effectiveLinkMode, view.running, activeDevice, frameMeta],
+  );
+
   const autoGate = useMemo(
     () =>
       shouldAutoCaptureNext({
         autoEnabled: autoRefresh,
         device: activeDevice,
         frameView: frameMeta,
+        linkMode: effectiveLinkMode,
+        captureState,
       }),
-    [autoRefresh, activeDevice, frameMeta],
+    [autoRefresh, activeDevice, frameMeta, effectiveLinkMode, captureState],
   );
 
   // 串行自动刷新：上一帧完成且满间隔、窗口可见且小智空闲时才触发下一帧（收进系统托盘时自动停拍省电）
   useEffect(() => {
-    if (!autoRefresh || !pageVisible || !autoGate.allow || capturing) return undefined;
+    if (!autoRefresh || !pageVisible || isOfficialMode || !autoGate.allow || capturing) return undefined;
     const elapsed = Date.now() - lastCaptureTriggeredAtRef.current;
     const waitMs = Math.max(CAMERA_AUTO_GAP_MS, CAMERA_AUTO_INTERVAL_MS - elapsed);
     const timer = setTimeout(() => {
@@ -370,7 +440,7 @@ export function CameraPage({ onNavigate }) {
       }
     }, waitMs);
     return () => clearTimeout(timer);
-  }, [autoRefresh, pageVisible, autoGate.allow, capturing, frame?.seq, triggerCapture]);
+  }, [autoRefresh, pageVisible, isOfficialMode, autoGate.allow, capturing, frame?.seq, triggerCapture]);
 
   const handleToggleAuto = useCallback(() => {
     if (autoRefresh) {
@@ -383,6 +453,33 @@ export function CameraPage({ onNavigate }) {
     setFrameMeta((meta) => (meta ? { ...meta, last_error: null } : meta));
     setAutoRefresh(true);
   }, [autoRefresh, frameMeta?.error_seq]);
+
+  const handleDismissError = useCallback(() => {
+    dismissedErrorSeqRef.current = frameMeta?.error_seq ?? dismissedErrorSeqRef.current;
+    setActionError("");
+    setStatusError("");
+    setFrameMeta((prev) => (prev ? { ...prev, last_error: null } : prev));
+  }, [frameMeta?.error_seq]);
+
+  const handleDownloadFrame = useCallback(async () => {
+    if (!frame?.data_url || savingFrame) return;
+    setSavingFrame(true);
+    setActionError("");
+    try {
+      const blob = await exportOrientedFrameBlob(frame, viewPrefs);
+      if (!blob) return;
+      const filename = cameraDownloadFilename(frame, activeDevice?.title || "", blob.type);
+      await exportFile(blob, filename, "摄像头照片");
+    } catch (err) {
+      if (mountedRef.current) {
+        setActionError(voiceErrorText(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSavingFrame(false);
+      }
+    }
+  }, [frame, viewPrefs, activeDevice?.title, savingFrame]);
 
   const handleClearFrame = useCallback(async () => {
     const targetId = selectedDeviceRef.current;
@@ -440,19 +537,36 @@ export function CameraPage({ onNavigate }) {
   const sourceBadge = cameraFrameSourceView(frame);
   const imgTransform = cameraTransformValue(viewPrefs);
   const displayError = actionError || frameMeta?.last_error || statusError;
-  const effectiveCanCapture = Boolean(
-    activeDevice?.canCapture && frameMeta?.has_camera_tool !== false,
-  );
-  const disabledHint =
-    frameMeta?.has_camera_tool === false
-      ? "该设备固件不支持拍照功能"
-      : activeDevice?.disabledReason || "";
+  const effectiveCanCapture = captureState.canCapture;
+  const disabledHint = captureState.disabledReason;
 
   // 2026-11-07 布局改版：去掉与顶栏重复的大标题和使用说明；左侧设备卡，右侧画面卡；
-  // 抓拍 / 连续刷新放在画面上方工具条，镜像 / 旋转 / 清空收成图标按钮，画面信息叠在画面角上
+  // 抓拍 / 连续刷新放在画面上方工具条，工具按钮居中易读，画面等比撑满视口
   return (
     <div className="ob-page camera-page" id="camera-page">
-      {!view.running && builtinStatus && (
+      {isOfficialMode && (
+        <section className="camera-banner ob-card" role="status" id="camera-official-banner">
+          <div className="camera-banner-text">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <span>当前处于「官方小智」链路，无法查看本机小智摄像头画面；切到「内置语音」后可用。</span>
+          </div>
+          {onNavigate && (
+            <button
+              type="button"
+              className="btn btn-hud-primary"
+              id="camera-switch-builtin-btn"
+              onClick={() => {
+                requestVoiceGoto({ tab: "service" });
+                onNavigate("/voice");
+              }}
+            >
+              前往语音中心切换
+            </button>
+          )}
+        </section>
+      )}
+
+      {!isOfficialMode && !view.running && builtinStatus && (
         <section className="camera-banner ob-card" role="status" id="camera-stopped-banner">
           <div className="camera-banner-text">
             <AlertTriangle size={16} aria-hidden="true" />
@@ -470,7 +584,7 @@ export function CameraPage({ onNavigate }) {
         </section>
       )}
 
-      {view.pendingCount > 0 && (
+      {!isOfficialMode && view.pendingCount > 0 && (
         <section className="camera-banner camera-banner--info ob-card" role="status">
           <div className="camera-banner-text">
             <Sparkles size={16} aria-hidden="true" />
@@ -519,6 +633,10 @@ export function CameraPage({ onNavigate }) {
             <div className="camera-device-list" role="listbox" aria-label="已允许的小智设备">
               {view.devices.map((dev) => {
                 const selected = dev.deviceId === selectedDeviceId;
+                const liveOnline = selected ? captureState.online : dev.online;
+                const liveCanCapture = selected ? captureState.canCapture : dev.canCapture;
+                const liveStateLabel = selected ? captureState.sessionStateLabel : (dev.online ? dev.sessionStateLabel : "离线");
+                const liveHasCamera = selected ? captureState.hasCameraTool : dev.hasCameraTool;
                 return (
                   <button
                     key={dev.deviceId}
@@ -532,17 +650,18 @@ export function CameraPage({ onNavigate }) {
                       <strong>{dev.title}</strong>
                       <span
                         className={`ob-pill ${
-                          dev.canCapture ? TONE_CLASS.ok : dev.online ? TONE_CLASS.warn : TONE_CLASS.off
+                          liveCanCapture ? TONE_CLASS.ok : liveOnline ? TONE_CLASS.warn : TONE_CLASS.off
                         }`}
                       >
-                        {dev.online ? dev.sessionStateLabel : "离线"}
+                        {liveOnline ? liveStateLabel : "离线"}
                       </span>
                     </div>
                     <div className="camera-device-meta">
                       {dev.ip && <span>{dev.ip}</span>}
                       {dev.model && <span>{dev.model}</span>}
-                      {dev.hasCameraTool === true && <span>支持拍照</span>}
-                      {dev.hasCameraTool === false && <span>不支持拍照</span>}
+                      {liveHasCamera === true && <span>支持拍照</span>}
+                      {liveHasCamera === false && <span>不支持拍照</span>}
+                      {liveOnline && liveHasCamera === null && <span>正在读取能力…</span>}
                     </div>
                   </button>
                 );
@@ -552,11 +671,18 @@ export function CameraPage({ onNavigate }) {
 
           <div className="camera-service-row">
             <span
-              className={`ob-pill ${view.running ? TONE_CLASS.ok : TONE_CLASS.off}`}
+              className={`ob-pill ${!isOfficialMode && view.running ? TONE_CLASS.ok : TONE_CLASS.off}`}
               id="camera-service-pill"
+              title={!isOfficialMode && view.running ? `内置语音端口 ${view.httpPort}` : undefined}
             >
               <Radio size={12} aria-hidden="true" />
-              <span>{view.running ? `内置语音运行中 · 端口 ${view.httpPort}` : "内置语音未启动"}</span>
+              <span>
+                {isOfficialMode
+                  ? "当前为官方链路"
+                  : view.running
+                    ? "内置语音运行中"
+                    : "内置语音未启动"}
+              </span>
             </span>
             {onNavigate && (
               <button
@@ -586,6 +712,8 @@ export function CameraPage({ onNavigate }) {
                     ? disabledHint || "请先选择在线且支持拍照的小智设备"
                     : isWaitingFrame
                     ? "正在等待上一张照片传回"
+                    : captureState.hasCameraTool === null
+                    ? "正在同步设备能力清单；点击抓拍会自动触发同步并拍照"
                     : "让小智拍一张当前画面"
                 }
               >
@@ -621,25 +749,39 @@ export function CameraPage({ onNavigate }) {
             <div className="camera-toolbar-tools">
               <button
                 type="button"
-                className={`camera-icon-btn${viewPrefs.mirror ? " is-on" : ""}`}
+                className={`camera-icon-btn camera-tool-chip${viewPrefs.mirror ? " is-on" : ""}`}
                 id="camera-mirror-btn"
                 aria-pressed={viewPrefs.mirror}
                 aria-label="水平镜像"
                 title="水平镜像"
                 onClick={() => updateViewPref("mirror")}
               >
-                <FlipHorizontal2 size={15} aria-hidden="true" />
+                <FlipHorizontal2 size={14} aria-hidden="true" />
+                <span>镜像</span>
               </button>
               <button
                 type="button"
-                className={`camera-icon-btn${viewPrefs.flip180 ? " is-on" : ""}`}
+                className={`camera-icon-btn camera-tool-chip${viewPrefs.flip180 ? " is-on" : ""}`}
                 id="camera-flip-btn"
                 aria-pressed={viewPrefs.flip180}
                 aria-label="旋转 180°"
                 title="旋转 180°（摄像头倒装时用）"
                 onClick={() => updateViewPref("flip180")}
               >
-                <RotateCw size={15} aria-hidden="true" />
+                <RotateCw size={14} aria-hidden="true" />
+                <span>旋转</span>
+              </button>
+              <button
+                type="button"
+                className="camera-icon-btn camera-tool-chip"
+                id="camera-download-btn"
+                aria-label="保存当前照片"
+                title={!frame?.data_url ? "请先抓拍一张画面" : "保存当前画面（含当前镜像与旋转方向）"}
+                disabled={!frame?.data_url || savingFrame}
+                onClick={() => void handleDownloadFrame()}
+              >
+                <Download size={14} aria-hidden="true" />
+                <span>保存</span>
               </button>
               {/* 2026-11-26：把当前画面送进创作画板当摆位参考底图（不参与雕刻；摄像头没有和激光平台标定） */}
               {onNavigate && (
@@ -673,16 +815,16 @@ export function CameraPage({ onNavigate }) {
                 className="camera-icon-btn"
                 id="camera-clear-btn"
                 aria-label="清空画面"
-                title={!frame && !displayError ? "当前没有画面需要清空" : "清空画面"}
-                disabled={!frame && !displayError}
+                title={!frame ? "当前没有画面需要清空" : "清空画面"}
+                disabled={!frame}
                 onClick={handleClearFrame}
               >
-                <Trash2 size={15} aria-hidden="true" />
+                <Trash2 size={14} aria-hidden="true" />
               </button>
             </div>
           </div>
 
-          {disabledHint && Boolean(frame?.data_url) && view.running && (
+          {disabledHint && Boolean(frame?.data_url) && !isOfficialMode && view.running && (
             <p className="camera-hint camera-hint--warn" id="camera-disabled-reason">
               {disabledHint}
             </p>
@@ -694,8 +836,20 @@ export function CameraPage({ onNavigate }) {
           )}
           {displayError && (
             <div className="camera-error" role="alert" id="camera-error-box">
-              <AlertTriangle size={15} aria-hidden="true" />
-              <span>{displayError}</span>
+              <div className="camera-error-body">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>{displayError}</span>
+              </div>
+              <button
+                type="button"
+                className="camera-error-dismiss"
+                id="camera-error-dismiss"
+                aria-label="关闭错误提示"
+                title="关闭错误提示"
+                onClick={handleDismissError}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
             </div>
           )}
 

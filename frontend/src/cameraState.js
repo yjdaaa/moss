@@ -37,6 +37,7 @@ function parseJsonSafe(raw) {
 export function cameraDevicesView(builtinStatus) {
   const running = Boolean(builtinStatus?.running);
   const mode = builtinStatus?.mode === "chat" ? "chat" : "echo";
+  const linkMode = builtinStatus?.link_mode === "official" ? "official" : "builtin";
   const httpPort = Number(builtinStatus?.http_port) || 8003;
   const wsPort = Number(builtinStatus?.ws_port) || 8000;
   const otaUrl = builtinStatus?.ota_ip_url || builtinStatus?.ota_url || "";
@@ -63,13 +64,29 @@ export function cameraDevicesView(builtinStatus) {
     const session = sessionByDevice.get(d.device_id) || null;
     const helloObj = parseJsonSafe(d.hello_json);
     const tools = Array.isArray(session?.device_tools) ? session.device_tools : [];
-    const toolListReady = tools.length > 0;
+    const toolListReady = typeof session?.device_tools_ready === "boolean"
+      ? session.device_tools_ready
+      : tools.length > 0;
     const online = Boolean(session);
-    const mcpSupported = online && (toolListReady || helloObj?.mcp !== false);
-    const hasCameraTool = toolListReady ? tools.includes("self.camera.take_photo") : null;
-    const canCapture = Boolean(running && online && mcpSupported && hasCameraTool !== false);
+    const mcpSupported = online && (
+      typeof session?.device_mcp_enabled === "boolean"
+        ? session.device_mcp_enabled
+        : (toolListReady || helloObj?.mcp !== false)
+    );
+    const hasCameraTool = !mcpSupported
+      ? false
+      : toolListReady
+        ? tools.includes("self.camera.take_photo")
+        : null;
+    // 后端在 device_tools_ready=false（hasCameraTool===null）时允许手动抓拍并自动重发 tools/list 自愈（device.rs），
+    // 因此仅在确认不支持拍照（hasCameraTool===false）或未开启远程控制时禁用抓拍
+    const canCapture = Boolean(
+      linkMode !== "official" && running && online && mcpSupported && hasCameraTool !== false,
+    );
     let disabledReason = "";
-    if (!running) {
+    if (linkMode === "official") {
+      disabledReason = "当前为官方小智链路，摄像头仅支持内置语音链路";
+    } else if (!running) {
       disabledReason = "内置语音服务未运行";
     } else if (!online) {
       disabledReason = "设备当前离线";
@@ -99,6 +116,7 @@ export function cameraDevicesView(builtinStatus) {
 
   devices.sort((a, b) => {
     if (a.canCapture !== b.canCapture) return a.canCapture ? -1 : 1;
+    if ((a.hasCameraTool === true) !== (b.hasCameraTool === true)) return a.hasCameraTool === true ? -1 : 1;
     if (a.online !== b.online) return a.online ? -1 : 1;
     return b.lastSeenAt - a.lastSeenAt;
   });
@@ -112,6 +130,7 @@ export function cameraDevicesView(builtinStatus) {
   return {
     running,
     mode,
+    linkMode,
     httpPort,
     wsPort,
     otaUrl,
@@ -121,22 +140,124 @@ export function cameraDevicesView(builtinStatus) {
   };
 }
 
+/** 合并 4 秒设备列表与高频 frameMeta，立即反映设备断线、模式切换与拍照能力同步结果。 */
+export function cameraEffectiveCaptureState({ linkMode = "builtin", running = false, device = null, frameView = null } = {}) {
+  const isOfficial = linkMode === "official";
+  const effectiveRunning = !isOfficial && Boolean(running) && frameView?.running !== false;
+  const effectiveOnline = Boolean(
+    effectiveRunning && device && (frameView ? frameView.online !== false : device.online),
+  );
+  const effectiveSessionState = effectiveOnline
+    ? (frameView?.session_state || device?.sessionState || null)
+    : null;
+  const effectiveSessionStateLabel = effectiveOnline
+    ? (effectiveSessionState ? SESSION_PHASE_TEXT[effectiveSessionState] || effectiveSessionState : "在线")
+    : "离线";
+  const effectiveHasCameraTool = frameView?.online === true
+    ? (frameView.has_camera_tool ?? null)
+    : (frameView && typeof frameView.has_camera_tool === "boolean"
+      ? frameView.has_camera_tool
+      : (device?.hasCameraTool ?? null));
+
+  if (isOfficial) {
+    return {
+      online: false,
+      sessionState: null,
+      sessionStateLabel: "离线",
+      hasCameraTool: null,
+      canCapture: false,
+      disabledReason: "当前为官方小智链路，摄像头仅支持内置语音链路",
+    };
+  }
+  if (!device) {
+    return {
+      online: false,
+      sessionState: null,
+      sessionStateLabel: "离线",
+      hasCameraTool: null,
+      canCapture: false,
+      disabledReason: "请先选择在线且支持拍照的小智设备",
+    };
+  }
+  if (!effectiveRunning) {
+    return {
+      online: false,
+      sessionState: null,
+      sessionStateLabel: "离线",
+      hasCameraTool: effectiveHasCameraTool,
+      canCapture: false,
+      disabledReason: "内置语音服务未运行",
+    };
+  }
+  if (!effectiveOnline) {
+    return {
+      online: false,
+      sessionState: null,
+      sessionStateLabel: "离线",
+      hasCameraTool: effectiveHasCameraTool,
+      canCapture: false,
+      disabledReason: "设备当前离线",
+    };
+  }
+  if (device.online && device.mcpSupported === false && effectiveHasCameraTool !== true) {
+    return {
+      online: true,
+      sessionState: effectiveSessionState,
+      sessionStateLabel: effectiveSessionStateLabel,
+      hasCameraTool: false,
+      canCapture: false,
+      disabledReason: "设备固件未开启远程控制能力",
+    };
+  }
+  if (effectiveHasCameraTool === false) {
+    return {
+      online: true,
+      sessionState: effectiveSessionState,
+      sessionStateLabel: effectiveSessionStateLabel,
+      hasCameraTool: false,
+      canCapture: false,
+      disabledReason: "该设备固件不支持拍照功能（未上报 self.camera.take_photo）",
+    };
+  }
+  return {
+    online: true,
+    sessionState: effectiveSessionState,
+    sessionStateLabel: effectiveSessionStateLabel,
+    hasCameraTool: effectiveHasCameraTool,
+    canCapture: true,
+    disabledReason: "",
+  };
+}
+
 /** 判断自动刷新下一拍是否允许发起抓拍，或在对话占线/等待回传时自动让路。 */
-export function shouldAutoCaptureNext({ autoEnabled, device, frameView }) {
+export function shouldAutoCaptureNext({
+  autoEnabled,
+  device,
+  frameView,
+  linkMode = "builtin",
+  captureState = null,
+}) {
   if (!autoEnabled) {
     return { allow: false, pausedReason: "" };
+  }
+  if (linkMode === "official") {
+    return { allow: false, pausedReason: "当前为官方小智链路，摄像头仅支持内置语音链路" };
   }
   if (!device) {
     return { allow: false, pausedReason: "未选择小智设备" };
   }
-  if (!device.canCapture) {
-    return { allow: false, pausedReason: device.disabledReason || "当前设备暂不可抓拍" };
+  if (frameView?.online === false) {
+    return { allow: false, pausedReason: "设备刚刚离线，等待重连…" };
   }
   if (frameView?.has_camera_tool === false) {
     return { allow: false, pausedReason: "该设备固件不支持拍照功能（未上报 self.camera.take_photo）" };
   }
-  if (frameView?.online === false) {
-    return { allow: false, pausedReason: "设备刚刚离线，等待重连…" };
+  if (captureState) {
+    if (!captureState.canCapture) {
+      return { allow: false, pausedReason: captureState.disabledReason || "当前设备暂不可抓拍" };
+    }
+  } else if (!device.canCapture) {
+    return { allow: false, pausedReason: device.disabledReason || "当前设备暂不可抓拍" };
   }
   if (frameView?.pending) {
     return { allow: false, pausedReason: "等待上一帧画面回传…" };
@@ -144,7 +265,7 @@ export function shouldAutoCaptureNext({ autoEnabled, device, frameView }) {
   if (frameView?.last_error) {
     return { allow: false, pausedReason: "最近一次抓拍未成功，自动刷新已暂停" };
   }
-  const liveState = frameView?.session_state || device.sessionState || "idle";
+  const liveState = captureState?.sessionState || frameView?.session_state || device.sessionState || "idle";
   if (liveState !== "idle") {
     return {
       allow: false,
@@ -181,4 +302,51 @@ export function cameraFpsView(arrivals) {
   if (span <= 0) return null;
   const fps = ((list.length - 1) * 1000) / span;
   return { fps, text: fps >= 1 ? `约 ${fps.toFixed(1)} 帧/秒` : `约 ${(1 / fps).toFixed(1)} 秒一张` };
+}
+
+/** 生成保存当前摄像头照片的安全文件名（mimeOverride 优先，匹配实际导出字节格式）。 */
+export function cameraDownloadFilename(frame, deviceTitle = "", mimeOverride = "") {
+  const mime = String(mimeOverride || frame?.mime || "").toLowerCase();
+  const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+  const cleaned = Array.from(String(deviceTitle || "").trim(), (ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 32 || code === 127 ? "-" : ch;
+  }).join("");
+  const safeDevice = cleaned
+    .replace(/[\\/:*?"<>|\s-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24);
+  const ts = frame?.captured_at ? new Date(frame.captured_at * 1000) : new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${ts.getFullYear()}${pad(ts.getMonth() + 1)}${pad(ts.getDate())}-${pad(ts.getHours())}${pad(ts.getMinutes())}${pad(ts.getSeconds())}`;
+  return safeDevice ? `moss-camera-${safeDevice}-${stamp}.${ext}` : `moss-camera-${stamp}.${ext}`;
+}
+
+/** 纯本地解码 data URL 为 Blob，不走 fetch（桌面端 Tauri CSP connect-src 不放行 data:）。 */
+export function dataUrlToBlob(dataUrl) {
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) {
+    throw new Error("无效的图片数据格式");
+  }
+  const comma = dataUrl.indexOf(",");
+  if (comma === -1) {
+    throw new Error("无效的图片数据格式");
+  }
+  const meta = dataUrl.slice(5, comma);
+  const payload = dataUrl.slice(comma + 1);
+  const parts = meta
+    .split(";")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const isBase64 = parts.some((p) => p.toLowerCase() === "base64");
+  const mimePart = parts.find((p) => !p.includes("=") && p.toLowerCase() !== "base64");
+  const type = mimePart || "application/octet-stream";
+  if (isBase64) {
+    const bin = atob(payload.replace(/\s+/g, ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return new Blob([bytes], { type });
+  }
+  return new Blob([decodeURIComponent(payload)], { type });
 }

@@ -45,6 +45,13 @@ try {
     window.__CAM_STATE__ = {
       captureCount: 0,
       clearCount: 0,
+      framePollCount: 0,
+      builtinStartCount: 0,
+      exports: [],
+      online: true,
+      toolsReady: true,
+      hasCameraTool: true,
+      linkMode: sessionStorage.getItem("__cam_test_link_mode") || "builtin",
       sessionState: "idle",
       frame: null,
       lastError: null,
@@ -61,16 +68,27 @@ try {
           }
           if (cmd === "voice_status") {
             return {
-              mode: "builtin",
+              mode: window.__CAM_STATE__.linkMode,
               strict: { enabled: true, from_env: false },
               mcp: { endpoints: [], tools: [], max_extra_endpoints: 4 },
             };
           }
+          if (cmd === "save_export_file") {
+            window.__CAM_STATE__.exports.push({
+              filename: args?.filename || "",
+              byteLen: Array.isArray(args?.bytes) ? args.bytes.length : 0,
+            });
+            return `/tmp/${args?.filename || "photo.jpg"}`;
+          }
+          if (cmd === "voice_builtin_start") {
+            window.__CAM_STATE__.builtinStartCount += 1;
+            return { running: true };
+          }
           if (cmd === "voice_builtin_status") {
             return {
-              running: true,
+              running: window.__CAM_STATE__.linkMode === "builtin",
               mode: "chat",
-              link_mode: "builtin",
+              link_mode: window.__CAM_STATE__.linkMode,
               ws_port: 8000,
               http_port: 8003,
               models: {},
@@ -82,7 +100,11 @@ try {
                   ip: "192.168.31.88",
                   state: window.__CAM_STATE__.sessionState,
                   level: 0,
-                  device_tools: ["self.get_device_status", "self.camera.take_photo"],
+                  device_mcp_enabled: true,
+                  device_tools_ready: window.__CAM_STATE__.toolsReady,
+                  device_tools: window.__CAM_STATE__.toolsReady
+                    ? ["self.get_device_status", "self.camera.take_photo"]
+                    : [],
                 },
               ],
               events: [],
@@ -123,14 +145,15 @@ try {
               return { requested: "capture_photo", ticket_seq: window.__CAM_STATE__.seq };
             }
             if (req === "camera_frame") {
+              window.__CAM_STATE__.framePollCount += 1;
               const afterSeq = args?.value?.after_seq ?? null;
               const current = window.__CAM_STATE__.frame;
               const unchanged = Boolean(current && afterSeq === current.seq);
               return {
-                running: true,
-                online: true,
-                session_state: window.__CAM_STATE__.sessionState,
-                has_camera_tool: true,
+                running: window.__CAM_STATE__.linkMode === "builtin",
+                online: window.__CAM_STATE__.online,
+                session_state: window.__CAM_STATE__.online ? window.__CAM_STATE__.sessionState : null,
+                has_camera_tool: window.__CAM_STATE__.toolsReady ? window.__CAM_STATE__.hasCameraTool : null,
                 unchanged,
                 pending: false,
                 last_error: window.__CAM_STATE__.lastError,
@@ -189,19 +212,43 @@ try {
   assert.equal(initialCaptures, 0, "仅切换到摄像头页时严禁自动触发硬件拍照");
   assert.equal(await page.locator("#camera-placeholder").count(), 1);
 
-  // 2. 点击「抓拍一张」：调用 capture_photo 并显示画面与分辨率
+  // 2. 点击「抓拍」：调用 capture_photo 并显示画面与分辨率，低分辨率小图也应等比撑满视口且支持保存
+  assert.equal(await page.locator("#camera-download-btn").isDisabled(), true, "没有画面时保存按钮禁用");
   await page.locator("#camera-capture-btn").click();
   await page.locator("#camera-frame-img").waitFor({ state: "visible", timeout: 5000 });
   assert.equal((await page.locator("#camera-resolution").innerText()).trim(), "320 × 240");
   assert.equal((await page.locator("#camera-source-pill").innerText()).trim(), "桌面抓拍");
+  assert.equal(await page.locator("#camera-download-btn").isDisabled(), false, "有画面后保存按钮启用");
+  const frameBox = await page.locator("#camera-frame-img").boundingBox();
+  assert.ok(frameBox && frameBox.width >= 400 && frameBox.height >= 360, `小分辨率画面应等比放大充满视口（实测 ${JSON.stringify(frameBox)}）`);
 
-  // 3. 镜像与旋转 180° 切换
+  // 2b. 默认（无镜像/无旋转）直接点「保存」：走纯本地 dataUrlToBlob 解码 + save_export_file，不依赖 fetch(data:)
+  await page.locator("#camera-download-btn").click();
+  await page.waitForFunction(() => window.__CAM_STATE__.exports.length === 1, null, { timeout: 5000 });
+  const rawExported = await page.evaluate(() => window.__CAM_STATE__.exports[0]);
+  assert.match(rawExported.filename, /^moss-camera-实战派小智S3-\d{8}-\d{6}\.png$/);
+  assert.ok(rawExported.byteLen > 0, `默认保存字节应大于 0（实测 ${rawExported.byteLen}）`);
+  const closeRawExportModal = page.getByRole("button", { name: "关闭" });
+  if (await closeRawExportModal.isVisible().catch(() => false)) {
+    await closeRawExportModal.click();
+  }
+
+  // 3. 镜像与旋转 180° 切换，并实测「保存」走离屏 canvas + 宿主 save_export_file 导出实际字节
   await page.locator("#camera-mirror-btn").click();
   await page.locator("#camera-flip-btn").click();
   const transformStyle = await page
     .locator("#camera-frame-img")
     .evaluate((el) => el.style.transform);
   assert.equal(transformStyle, "scaleX(-1) rotate(180deg)");
+  await page.locator("#camera-download-btn").click();
+  await page.waitForFunction(() => window.__CAM_STATE__.exports.length === 2, null, { timeout: 5000 });
+  const exported = await page.evaluate(() => window.__CAM_STATE__.exports[1]);
+  assert.match(exported.filename, /^moss-camera-实战派小智S3-\d{8}-\d{6}\.(jpg|png)$/);
+  assert.ok(exported.byteLen > 0, `导出照片字节应大于 0（实测 ${exported.byteLen}）`);
+  const closeExportModal = page.getByRole("button", { name: "关闭" });
+  if (await closeExportModal.isVisible().catch(() => false)) {
+    await closeExportModal.click();
+  }
 
   // 4. 自动刷新在小智 speaking 时自动让路暂缓
   await page.evaluate(() => {
@@ -270,6 +317,52 @@ try {
   await page.locator("#camera-placeholder").waitFor({ state: "visible", timeout: 5000 });
   const clearCount = await page.evaluate(() => window.__CAM_STATE__.clearCount);
   assert.equal(clearCount, 1);
+
+  // 5b. 无画面仅报错时：清空画面按钮应保持禁用；关闭报错条跨下一轮轮询不反弹，新 error_seq 仍正常展示
+  await page.evaluate(() => {
+    window.__CAM_STATE__.seq += 1;
+    window.__CAM_STATE__.errorSeq = window.__CAM_STATE__.seq;
+    window.__CAM_STATE__.lastError = "等待设备回传画面超时";
+  });
+  await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
+  assert.equal(await page.locator("#camera-clear-btn").isDisabled(), true, "无画面仅报错时清空画面按钮应保持禁用");
+  await page.locator("#camera-error-dismiss").click();
+  await page.locator("#camera-error-box").waitFor({ state: "hidden", timeout: 5000 });
+  assert.equal(await page.evaluate(() => window.__CAM_STATE__.clearCount), 1, "关闭报错条不得触发 clear_camera_frame");
+  const pollsAtDismiss = await page.evaluate(() => window.__CAM_STATE__.framePollCount);
+  await page.waitForFunction((prev) => window.__CAM_STATE__.framePollCount > prev + 1, pollsAtDismiss, { timeout: 6000 });
+  assert.equal(await page.locator("#camera-error-box").count(), 0, "关闭报错条后经下一轮轮询不应反弹重现");
+  await page.evaluate(() => {
+    window.__CAM_STATE__.seq += 1;
+    window.__CAM_STATE__.errorSeq = window.__CAM_STATE__.seq;
+    window.__CAM_STATE__.lastError = "摄像头排线接触不良";
+  });
+  await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
+  assert.match(await page.locator("#camera-error-box").innerText(), /排线接触不良/);
+  await page.locator("#camera-error-dismiss").click();
+  await page.locator("#camera-error-box").waitFor({ state: "hidden", timeout: 5000 });
+
+  // 5c. frameMeta 率先报离线时，不必等 4 秒设备轮询即禁用抓拍按钮；恢复在线后重新可用
+  await page.evaluate(() => {
+    window.__CAM_STATE__.online = false;
+  });
+  await page.waitForFunction(() => document.querySelector("#camera-capture-btn")?.disabled === true, null, { timeout: 5000 });
+  await page.evaluate(() => {
+    window.__CAM_STATE__.online = true;
+  });
+  await page.waitForFunction(() => document.querySelector("#camera-capture-btn")?.disabled === false, null, { timeout: 5000 });
+
+  // 5d. 能力清单同步卡住（has_camera_tool=null）时仍保留手动抓拍触发后端重拉 tools/list 自愈
+  await page.evaluate(() => {
+    window.__CAM_STATE__.toolsReady = false;
+  });
+  const pollsBeforeSyncCheck = await page.evaluate(() => window.__CAM_STATE__.framePollCount);
+  await page.waitForFunction((prev) => window.__CAM_STATE__.framePollCount > prev, pollsBeforeSyncCheck, { timeout: 5000 });
+  assert.equal(await page.locator("#camera-capture-btn").isDisabled(), false, "能力同步中不得锁死手动抓拍自愈入口");
+  await page.evaluate(() => {
+    window.__CAM_STATE__.toolsReady = true;
+  });
+
   // 6. 2026-11-26 设为画板参考底图：重拍一张后送进创作画板，锁定半透明、不参与雕刻
   assert.equal(await page.locator("#camera-to-draw-btn").isDisabled(), true, "没有画面时不能设为底图");
   await page.locator("#camera-capture-btn").click();
@@ -277,6 +370,22 @@ try {
   await page.locator("#camera-to-draw-btn").click();
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
   await page.getByText(/已放入摄像头参考底图（锁定、半透明、不参与雕刻）/).waitFor({ timeout: 20_000 });
+
+  // 7. 切到官方小智链路后停留在 /camera：提示切回内置语音，不显示“启动内置语音服务”按钮，且 0 次 camera_frame / builtin_start 调用
+  await page.evaluate(() => {
+    sessionStorage.setItem("__cam_test_link_mode", "official");
+  });
+  await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await page.locator("#camera-official-banner").waitFor({ state: "visible", timeout: 5000 });
+  await page.waitForTimeout(600);
+  assert.equal(await page.locator("#camera-start-builtin-btn").count(), 0, "官方链路下不得提供绕过模式直启内置语音服务按钮");
+  assert.equal(await page.locator("#camera-capture-btn").isDisabled(), true, "官方链路下抓拍按钮禁用");
+  const officialStats = await page.evaluate(() => ({
+    framePollCount: window.__CAM_STATE__.framePollCount,
+    builtinStartCount: window.__CAM_STATE__.builtinStartCount,
+  }));
+  assert.equal(officialStats.framePollCount, 0, "官方链路下不得轮询 camera_frame");
+  assert.equal(officialStats.builtinStartCount, 0, "官方链路下不得触发 voice_builtin_start");
 
   assert.deepEqual(errors, [], "摄像头页不应产生前端异常");
   console.log("CAMERA_BROWSER_TEST=PASS");

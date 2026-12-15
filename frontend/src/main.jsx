@@ -993,7 +993,7 @@ function App() {
             )}
             {currentPath === "/camera" && voiceEnabled && (
               <VoiceErrorBoundary onBack={navigateTo}>
-                <CameraPage onNavigate={navigateTo} />
+                <CameraPage onNavigate={navigateTo} voiceMode={voiceStatus?.mode ?? null} />
               </VoiceErrorBoundary>
             )}
             {currentPath === "/voice" && voiceEnabled && (
