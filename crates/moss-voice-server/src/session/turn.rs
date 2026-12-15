@@ -20,6 +20,33 @@ fn tool_screen_progress_subtitle(name: &str) -> Option<&'static str> {
 }
 
 impl<'a> Session<'a> {
+    /// 无锁同步全局清图代次（`replace_pipeline` 热换大模型时递增），有变化时原地清空本地暂存与历史图片。
+    pub(super) fn sync_strip_images_epoch(&mut self) {
+        let epoch = self
+            .shared
+            .strip_images_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        if epoch != self.seen_strip_images_epoch {
+            self.seen_strip_images_epoch = epoch;
+            self.strip_local_history_images();
+        }
+    }
+
+    /// 原地剥离本会话全部暂存与历史图片（含在途/暂停轮次的 `pending_photo`），防止打断或重开开关时复活旧照片。
+    pub(super) fn strip_local_history_images(&mut self) {
+        self.carried_photo = None;
+        let _ = self.shared.vision_photos.take(self.device_id);
+        for msg in &mut self.history {
+            msg.images.clear();
+        }
+        if let Some(turn) = self.turn.as_mut() {
+            turn.pending_photo = None;
+        }
+        if let Some(paused) = self.listen.paused.as_mut() {
+            paused.pending_photo = None;
+        }
+    }
+
     pub(super) fn start_turn(&mut self, input: TurnInput, kind: TurnKind) {
         let Some(conversation) = self.conversation.clone() else {
             return;
@@ -246,8 +273,10 @@ impl<'a> Session<'a> {
             device_id: self.device_id.to_owned(),
             session_id: self.session_id.to_owned(),
         };
-        // 2026-10-16：视觉卡片打开“把照片留在对话上下文里”时，把这一张作为多模态用户消息
-        // 接进历史；只在会话内存里，随历史截断丢弃，不落盘。
+        // 仅做无锁原子检查：若热换对话大模型已递增 `strip_images_epoch`，立即清空本地暂存与历史图片；
+        // `keep_in_history()` 的磁盘/SQLite 复核放到 `Turn::answer` / `Turn::report` 的 `spawn_blocking` 中执行，
+        // 避免阻塞 Tokio 音频主循环与 `FastStop` 急停快路径。
+        self.sync_strip_images_epoch();
         let mut pending_photo = None;
         let history = if kind == TurnKind::Answer {
             if simulated {
@@ -409,6 +438,7 @@ impl<'a> Session<'a> {
             Some(repeatable_reply.clone()),
             recent_silenced,
             Some(self.phrase_picker.clone()),
+            self.shared.config.vision.clone(),
         );
         if let Some((ref stop_text, stop_source)) = fast_stop_meta {
             trace_audio_file = self.trace_fast_stop_input(
@@ -764,6 +794,7 @@ impl<'a> Session<'a> {
                     | TurnEvent::SpeechSoon
                     | TurnEvent::WaitCue { .. }
                     | TurnEvent::MarkTurnFailed
+                    | TurnEvent::StripHistoryImages
                     | TurnEvent::Warning(_)
                     | TurnEvent::TtsFallback { .. }
                     | TurnEvent::RuntimeModelFallback(_)
@@ -773,6 +804,9 @@ impl<'a> Session<'a> {
                         && let Some(turn) = self.turn.as_mut()
                     {
                         turn.turn_failed = true;
+                    }
+                    if matches!(event, Some(TurnEvent::StripHistoryImages)) {
+                        self.strip_local_history_images();
                     }
                     if matches!(event, Some(TurnEvent::WaitCue { .. })) {
                         return Ok(());
@@ -1218,6 +1252,9 @@ impl<'a> Session<'a> {
                 if let Some(turn) = self.turn.as_mut() {
                     turn.turn_failed = true;
                 }
+            }
+            TurnEvent::StripHistoryImages => {
+                self.strip_local_history_images();
             }
             TurnEvent::WaitCue { text, pcm, .. } => {
                 if self.current_turn_silent()
@@ -1890,6 +1927,7 @@ impl<'a> Session<'a> {
     /// 交给插话这一轮的临时历史：原回答按“用户实际听到的部分 + 没说出口的”记上，但还不写进会话历史——
     /// 大模型判断不是对小智说的、原回答接着说时，会话历史保持原样。
     fn offer_provisional_history(&mut self) {
+        self.sync_strip_images_epoch();
         let Some(paused) = self.listen.paused.as_ref() else {
             return;
         };

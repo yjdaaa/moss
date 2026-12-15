@@ -325,6 +325,9 @@ impl<'a> Session<'a> {
             last_repeatable_reply: None,
             turn: None,
             carried_photo: None,
+            seen_strip_images_epoch: shared
+                .strip_images_epoch
+                .load(std::sync::atomic::Ordering::Acquire),
             last_verified_person: None,
             vision_host: None,
             vision_token: None,
@@ -531,6 +534,7 @@ impl<'a> Session<'a> {
 
     /// 暂停中的回答确定被打断并作废后，把更新后的历史（或尚未提交给任何说话人的视觉照片）交给等放行的插话轮。
     pub(super) fn sync_fresh_history_after_abandon_paused(&mut self) {
+        self.sync_strip_images_epoch();
         if let Some(turn) = self.turn.as_ref()
             && let Ok(mut slot) = turn.repeatable_reply.lock()
         {

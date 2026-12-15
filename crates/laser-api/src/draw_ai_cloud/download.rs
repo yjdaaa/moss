@@ -125,6 +125,7 @@ pub(super) fn image_bytes(
 
     // 不借用带密钥的请求，不让代理或二次解析绕开上面的 IP 检查。
     let mut builder = reqwest::blocking::Client::builder()
+        .user_agent(concat!("moss/", env!("CARGO_PKG_VERSION")))
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none());
     if let Some(domain) = url.domain() {

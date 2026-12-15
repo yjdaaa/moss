@@ -1669,3 +1669,61 @@ fn local_llm_addresses_get_a_longer_first_token_window() {
         );
     }
 }
+
+#[test]
+fn thinking_off_and_max_completion_tokens_cover_gemini_and_gpt5_series() {
+    let gemini = "https://generativelanguage.googleapis.com/v1beta/openai";
+    assert_eq!(
+        thinking_off_params(gemini, "gemini-2.5-flash").unwrap()["reasoning_effort"],
+        "none"
+    );
+    assert!(
+        thinking_off_params(gemini, "gemini-2.5-pro").is_none(),
+        "Gemini 2.5 Pro 不可强关思考"
+    );
+    assert_eq!(
+        thinking_off_params(gemini, "gemini-3-flash-preview").unwrap()["reasoning_effort"],
+        "minimal"
+    );
+    assert_eq!(
+        thinking_off_params(gemini, "gemini-3-pro-preview").unwrap()["reasoning_effort"],
+        "low"
+    );
+
+    let openai = "https://api.openai.com/v1";
+    assert_eq!(
+        thinking_off_params(openai, "gpt-5.2").unwrap()["reasoning_effort"],
+        "none"
+    );
+    assert_eq!(
+        thinking_off_params(openai, "gpt-5.1-mini").unwrap()["reasoning_effort"],
+        "none"
+    );
+    assert_eq!(
+        thinking_off_params(openai, "gpt-5").unwrap()["reasoning_effort"],
+        "minimal"
+    );
+
+    assert!(prefers_max_completion_tokens(openai, "gpt-5.2"));
+    assert!(prefers_max_completion_tokens(openai, "o3"));
+    assert!(prefers_max_completion_tokens(openai, "o4-mini"));
+    assert!(!prefers_max_completion_tokens(openai, "gpt-4o-mini"));
+    assert!(!prefers_max_completion_tokens(
+        "https://relay.example.test/v1",
+        "gpt-5.2"
+    ));
+
+    let mut acc = StreamAccumulator::default();
+    let delta = serde_json::json!({
+        "choices": [{
+            "delta": {
+                "content": [
+                    {"type": "thinking", "text": "内部推理不应进入正文"},
+                    {"type": "text", "text": "你好"}
+                ]
+            }
+        }]
+    });
+    assert_eq!(acc.apply(&delta).unwrap().as_deref(), Some("你好"));
+    assert_eq!(acc.finish().text, "你好");
+}

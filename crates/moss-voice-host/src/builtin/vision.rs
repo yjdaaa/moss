@@ -179,11 +179,11 @@ pub(super) fn resolve_effective_vision_target(
 ) -> EffectiveVisionTarget {
     use moss_voice::settings::VisionSource;
 
-    if let Some((url, model, key)) = colab {
-        return EffectiveVisionTarget::Colab { url, model, key };
-    }
     if !setting.enabled {
         return EffectiveVisionTarget::Disabled;
+    }
+    if let Some((url, model, key)) = colab {
+        return EffectiveVisionTarget::Colab { url, model, key };
     }
     let resolve_dialog = || -> EffectiveVisionTarget {
         let Some(llm_cfg) = llm.filter(|item| item.kind.is_openai()) else {
@@ -855,9 +855,10 @@ impl DesktopVisionFactory {
         Some((url, settings.builtin_colab.llm_model.clone(), key))
     }
 
-    fn resolve_target(
+    fn resolve_target_with_cache(
         &self,
         settings: &moss_voice::settings::VoiceSettings,
+        probe_cache: &DialogVisionProbeCache,
     ) -> EffectiveVisionTarget {
         let colab = self.colab_credentials(settings);
         let setting = &settings.builtin_vision;
@@ -896,16 +897,29 @@ impl DesktopVisionFactory {
             vision_key.as_deref(),
             settings.builtin_models.llm.as_ref(),
             llm_key.as_deref(),
-            &self.probe_cache,
+            probe_cache,
         )
     }
 
-    /// 返回当前生效的远程/本地视觉配置及修订号。
-    fn profile(&self) -> Option<ResolvedVisionProfile> {
+    fn resolve_target(
+        &self,
+        settings: &moss_voice::settings::VoiceSettings,
+    ) -> EffectiveVisionTarget {
+        self.resolve_target_with_cache(settings, &self.probe_cache)
+    }
+
+    /// 返回当前生效的远程/本地视觉配置及修订号；`ignore_text_only` 仅用于 `still_current()`，
+    /// 避免在途请求刚发现对话模型不支持看图写入 `TextOnly` 缓存就把 400 拒图覆盖成 403 `vision_disabled`。
+    fn profile_with(&self, ignore_text_only: bool) -> Option<ResolvedVisionProfile> {
         use std::hash::{Hash, Hasher};
         let settings =
             moss_voice::settings::load(&self.host.runtime_root.path.join("settings.json"));
-        let target = self.resolve_target(&settings);
+        let empty_cache = DialogVisionProbeCache::default();
+        let target = if ignore_text_only {
+            self.resolve_target_with_cache(&settings, &empty_cache)
+        } else {
+            self.resolve_target(&settings)
+        };
         match target {
             EffectiveVisionTarget::Colab { url, model, key } => {
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -974,10 +988,10 @@ impl DesktopVisionFactory {
 }
 impl moss_voice_server::vision::VisionFactory for DesktopVisionFactory {
     fn ready(&self) -> bool {
-        self.profile().is_some()
+        self.profile_with(false).is_some()
     }
     fn open(&self) -> Option<moss_voice_server::vision::VisionSession> {
-        match self.profile()? {
+        match self.profile_with(false)? {
             ResolvedVisionProfile::Local { generation } => {
                 let url = self.local.ensure().ok()?;
                 let provider = moss_voice_providers::vision::OpenAiVision::new(
@@ -1017,7 +1031,7 @@ impl moss_voice_server::vision::VisionFactory for DesktopVisionFactory {
         }
     }
     fn still_current(&self, generation: u64) -> bool {
-        self.profile().is_some_and(|p| match p {
+        self.profile_with(true).is_some_and(|p| match p {
             ResolvedVisionProfile::Remote { generation: g, .. }
             | ResolvedVisionProfile::Local { generation: g } => g == generation,
         })
@@ -1074,8 +1088,9 @@ impl moss_voice_server::vision::VisionFactory for DesktopVisionFactory {
                 }
             })
             .filter(|s| !s.trim().is_empty())?;
-        let inner =
-            moss_voice_providers::vision::OpenAiVision::new(&llm.url, &llm.model, &llm_key).ok()?;
+        let inner = moss_voice_providers::vision::OpenAiVision::new(&llm.url, &llm.model, &llm_key)
+            .ok()?
+            .without_length_retry();
         if !self.probe_cache.try_claim_background_probe(llm) {
             return None;
         }
@@ -1252,7 +1267,7 @@ impl BuiltinVoice {
                 "reason": reason,
             }),
         };
-        let colab_active = self.active_colab(&settings).ok().flatten().is_some();
+        let colab_active = vision.enabled && self.active_colab(&settings).ok().flatten().is_some();
         let colab_override = serde_json::json!({
             "active": colab_active,
             "url": if colab_active { settings.builtin_colab.url.clone() } else { String::new() },
@@ -3547,5 +3562,114 @@ mod vision_credentials_tests {
         assert_eq!(unsupported.status, 400);
         assert_eq!(unsupported.code, "vision_model_unsupported_image");
         assert!(unsupported.message.contains("my-llm"));
+    }
+
+    #[test]
+    fn disabled_master_switch_beats_colab_and_still_current_preserves_400_after_text_only() {
+        use super::{
+            DialogVisionProbeCache, DialogVisionSupport, EffectiveVisionTarget,
+            resolve_effective_vision_target,
+        };
+        use moss_voice::settings::VisionSource;
+        use moss_voice_server::vision::VisionFactory;
+
+        // 1) 总开关关闭时，即使 Colab 生效也必须返回 Disabled
+        let disabled = BuiltinVision {
+            enabled: false,
+            source: Some(VisionSource::Auto),
+            ..BuiltinVision::default()
+        };
+        let cache = DialogVisionProbeCache::default();
+        let target = resolve_effective_vision_target(
+            &disabled,
+            Some((
+                "https://colab.example.test/v1".into(),
+                "qwen3-vl".into(),
+                "sk-colab".into(),
+            )),
+            |_| true,
+            Some("qwen3_vl_4b".into()),
+            Some("sk-vis"),
+            None,
+            None,
+            &cache,
+        );
+        assert_eq!(
+            target,
+            EffectiveVisionTarget::Disabled,
+            "视觉总开关关闭时 Colab 不得绕过总开关"
+        );
+
+        // 2) 在途请求发现对话模型拒图写入 TextOnly 后，still_current() 仍返回 true（保留 400 而非误盖成 403），
+        //    同时 ready() 立即变为 false 拦截后续拍照请求。
+        let temp = tempfile::tempdir().unwrap();
+        let host = std::sync::Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        {
+            let db = host.db.lock().unwrap();
+            db.set_secret("voice.llm.main", "sk-llm-secret", 1.0)
+                .unwrap();
+        }
+        moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+            s.builtin_vision.enabled = true;
+            s.builtin_vision.source = Some(VisionSource::DialogLlm);
+            s.builtin_models.llm = Some(BuiltinProvider {
+                kind: ProviderKind::Openai,
+                url: "https://llm.example.test/v1".into(),
+                model: "text-only-check".into(),
+                voice: String::new(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            });
+            Ok(())
+        })
+        .unwrap();
+        let builtin = super::init(Some(host)).0.unwrap();
+        let factory = builtin.vision_factory();
+        assert!(factory.ready());
+        let session = factory.open().expect("初始 Unknown 态应允许打开视觉会话");
+        let llm = moss_voice::settings::load(&temp.path().join("settings.json"))
+            .builtin_models
+            .llm
+            .unwrap();
+        builtin
+            .vision_probe_cache
+            .set(&llm, DialogVisionSupport::TextOnly);
+        assert!(
+            !factory.ready(),
+            "标为 TextOnly 后 ready() 必须立即返回 false 拦截后续请求"
+        );
+        assert!(
+            factory.still_current(session.generation),
+            "在途刚写入 TextOnly 时 still_current 须保持 true，避免把 400 拒图覆盖成 403 vision_disabled"
+        );
+        // 一旦用户关闭总开关，still_current 立即返回 false；且即使 Colab 开启，vision_status 的 colab_override.active 也必须为 false
+        {
+            let db = builtin.host.db.lock().unwrap();
+            db.set_secret("voice.colab.key", "sk-colab-secret", 1.0)
+                .unwrap();
+        }
+        moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+            s.builtin_vision.enabled = false;
+            s.builtin_colab.enabled = true;
+            s.builtin_colab.url = "https://colab.example.test/v1".into();
+            s.builtin_colab.llm_model = "qwen-vl-colab".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            !factory.still_current(session.generation),
+            "关闭视觉总开关后 still_current 必须立即失效"
+        );
+        let status = builtin.vision_status();
+        assert_eq!(
+            status["ready"], false,
+            "关闭视觉总开关时 ready 须为 false：{status}"
+        );
+        assert_eq!(
+            status["colab_override"]["active"], false,
+            "关闭视觉总开关时 colab_override.active 不得为 true 误导前端显示接管中：{status}"
+        );
     }
 }

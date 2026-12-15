@@ -51,15 +51,17 @@ impl Turn {
         let (delta_tx, mut delta_rx) = unbounded_channel::<String>();
         let primary_llm = self.pipeline.llm.clone();
         let fallback_llm = self.pipeline.fallback_llm.clone();
+        let has_images = messages.iter().any(|m| !m.images.is_empty());
         let already_fallen_back = self
             .llm_fallen_back
             .load(std::sync::atomic::Ordering::Acquire)
             && fallback_llm.is_some();
+        let use_fallback = already_fallen_back && !has_images;
         let gate_already_released = self
             .gate
             .as_ref()
             .is_none_or(|g| *g.release.borrow() && !g.tool_latch.is_abandoned());
-        let initial_wants_web_search = if already_fallen_back {
+        let initial_wants_web_search = if use_fallback {
             fallback_llm
                 .as_ref()
                 .is_some_and(|fb| fb.uses_native_web_search())
@@ -85,7 +87,7 @@ impl Turn {
         if trace_on {
             // 请求发出时就记：同会话同日未变的系统提示词与工具定义仅写哈希，变化或首次写全量
             let payload =
-                self.build_llm_request_trace_payload(round, already_fallen_back, messages, tools);
+                self.build_llm_request_trace_payload(round, use_fallback, messages, tools);
             self.emit_trace("llm_request", payload);
         }
         let trace_began = Instant::now();
@@ -94,7 +96,7 @@ impl Turn {
         let first_delta = &*first_delta_ms;
         let speaking_first_delta = first_delta_ms.clone();
         let generation = async move {
-            if already_fallen_back && let Some(fb) = fallback_llm {
+            if use_fallback && let Some(fb) = fallback_llm {
                 let reply = fb
                     .chat_dialog_gated(
                         messages,
@@ -146,10 +148,21 @@ impl Turn {
                     err.first_token_timeout
                         && first_delta.load(std::sync::atomic::Ordering::SeqCst) == u64::MAX
                         && fallback_llm.is_some()
+                        && !has_images
                 }
                 Ok(_) => false,
             };
             if !can_retry_fallback {
+                if has_images
+                    && fallback_llm.is_some()
+                    && matches!(&reply, Err(err) if err.first_token_timeout)
+                {
+                    self.send(TurnEvent::Warning(
+                        moss_voice_providers::ProviderError::new(
+                            "主大模型首字超时；本轮含照片附件，按隐私门禁不向备用云端模型重发",
+                        ),
+                    ));
+                }
                 drop(fallback_tx.take());
                 self.timing_overwrite("llm_done");
                 if let Ok(ref r) = reply

@@ -148,6 +148,9 @@ try {
       if (body.instruction.includes("模拟解析失败")) {
         return json({ success: false, result: "模型服务出错（HTTP 502）", detail: { error_code: "draw_ai_upstream_failed" } }, 502);
       }
+      if (body.instruction.includes("模拟异常路由")) {
+        return json({ success: true, result: { route: "unexpected_route" } });
+      }
       if (body.instruction.includes("80mm") && body.instruction.includes("切割层")) {
         return json({
           success: true,
@@ -362,12 +365,18 @@ try {
   await waitScene((s) => byId(s, "bmp-1")?.fileId !== "file-bmp-1", "第二次直接改图");
   assert.equal(aiEdits.length, 2, "第二次不再询问");
 
-  // 文本模型解析接口出错时直接报错，绝不静默升级为付费云端语义重绘
+  // 文本模型解析接口出错或返回未知 route 时直接报错，绝不静默升级为付费云端语义重绘
   await clickAt(640, 200);
   await page.locator("#draw-ai-bar-input").fill("模拟解析失败宽度改80");
   await page.locator("#draw-ai-bar-run").click();
   await page.waitForFunction(() => /解析指令失败：模型服务出错（HTTP 502）/.test(document.body.innerText));
   assert.equal(aiEdits.length, 2, "解析接口报错绝不静默发图重绘");
+
+  await clickAt(640, 200);
+  await page.locator("#draw-ai-bar-input").fill("模拟异常路由宽度改80");
+  await page.locator("#draw-ai-bar-run").click();
+  await page.waitForFunction(() => /模型没有返回有效的微调指令，未发起重绘/.test(document.body.innerText));
+  assert.equal(aiEdits.length, 2, "解析返回非法 route 绝不静默发图重绘");
 
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-bar browser test passed");

@@ -25,11 +25,11 @@ const ready = {
 
 test("协议切换替换旧默认地址并清空旧模型名，保留自定义中转", () => {
   assert.deepEqual(
-    DRAW_AI_PROVIDERS.map(({ id, baseUrl }) => [id, baseUrl]),
+    DRAW_AI_PROVIDERS.map(({ id, baseUrl, imageModel, editModel }) => [id, baseUrl, imageModel, editModel]),
     [
-      ["openrouter", "https://openrouter.ai/api/v1"],
-      ["openai_compat", "https://api.openai.com/v1"],
-      ["dashscope", "https://dashscope.aliyuncs.com"],
+      ["openrouter", "https://openrouter.ai/api/v1", "google/gemini-2.5-flash-image", "google/gemini-2.5-flash-image"],
+      ["openai_compat", "https://api.openai.com/v1", "gpt-image-2.6-flare", "gpt-image-2.6-flare"],
+      ["dashscope", "https://dashscope.aliyuncs.com", "qwen-image-2.0-pro", "qwen-image-2.0-pro"],
     ],
   );
   assert.equal(drawAiProvider().id, "openrouter");
@@ -627,7 +627,7 @@ test("G8：模型设置改了接口地址或填了未保存新密钥时，测试
       assert.equal(field("api-key").value, "", "改到另一个中转站也不能沿用未保存的密钥");
       change("provider", "dashscope");
       assert.equal(field("base-url").value, "https://relay.example/v1");
-      assert.match(field("edit-model").placeholder, /qwen-image-edit/);
+      assert.match(field("edit-model").placeholder, /qwen-image-2\.0/);
       assert.match(field("svg-model").placeholder, /qwen-/);
       change("base-url", status.settings.base_url);
       assert.equal(field("settings-test").disabled, true, "只改协议但地址不变也必须先保存");

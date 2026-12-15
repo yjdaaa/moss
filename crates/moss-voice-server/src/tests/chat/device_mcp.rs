@@ -908,3 +908,172 @@ fn vision_disabled_403_records_failure_and_photo_free_trace() {
     );
     server.stop();
 }
+
+/// P0 隐私回归：视觉看图发生 `Malformed` 失败时，过程记录只记尺寸/字节数与封闭失败枚举，
+/// 严禁落盘失败照片附件，也严禁在 `vision_start` 或 `vision` 中记录问题原文。
+#[test]
+fn vision_failure_trace_omits_photo_file_and_raw_question() {
+    use crate::vision::{VisionFactory, VisionSession};
+    use moss_voice_providers::vision::{
+        MalformedDetail, MalformedKind, VisionContentType, VisionFailure, VisionFinishReason,
+        VisionProvider,
+    };
+    struct FailingProvider;
+    impl VisionProvider for FailingProvider {
+        fn explain<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a [u8],
+        ) -> BoxFuture<'a, Result<String, VisionFailure>> {
+            Box::pin(async {
+                Err(VisionFailure::Malformed(MalformedDetail {
+                    kind: MalformedKind::EmptyContent,
+                    finish_reason: VisionFinishReason::Length,
+                    has_reasoning: true,
+                    content_type: VisionContentType::Json,
+                }))
+            })
+        }
+    }
+    struct FailingFactory;
+    impl VisionFactory for FailingFactory {
+        fn ready(&self) -> bool {
+            true
+        }
+        fn open(&self) -> Option<VisionSession> {
+            Some(VisionSession {
+                provider: Arc::new(FailingProvider),
+                generation: 1,
+            })
+        }
+        fn still_current(&self, revision: u64) -> bool {
+            revision == 1
+        }
+    }
+
+    let runtime = tempfile::tempdir().unwrap();
+    laser_runtime::settings_store::update(
+        &laser_runtime::settings_store::settings_path(runtime.path()),
+        |map| {
+            map.insert(
+                laser_runtime::process_trace::SETTING_KEY.into(),
+                Value::Bool(true),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    let trace = laser_runtime::ProcessTrace::new(runtime.path());
+    let mut conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    );
+    conversation.process_trace = Some(trace);
+    let registry = Arc::new(FakeRegistry::default());
+    registry
+        .devices
+        .lock()
+        .unwrap()
+        .insert(DEVICE.into(), (CLIENT.into(), DeviceStatus::Allowed));
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            vision: Some(Arc::new(FailingFactory)),
+            conversation: Some(Arc::new(conversation)),
+            ..ServerConfig::default()
+        },
+        registry,
+    )
+    .unwrap();
+    let token = TokenSigner::new(SECRET.to_vec()).issue(CLIENT, DEVICE, unix_now());
+    let mut jpg = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(8, 8)
+        .write_to(&mut jpg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        b"--boundary\r\nContent-Disposition: form-data; name=\"question\"\r\n\r\n\xe7\xa7\x81\xe5\xaf\x86\xe7\x85\xa7\xe7\x89\x87\xe9\x97\xae\xe9\xa2\x98\xe6\xa0\x87\xe8\xae\xb0\r\n",
+    );
+    body.extend_from_slice(
+        b"--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"camera.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n",
+    );
+    body.extend_from_slice(&jpg.into_inner());
+    body.extend_from_slice(b"\r\n--boundary--\r\n");
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let resp = client
+        .post(format!(
+            "http://127.0.0.1:{}/mcp/vision/explain",
+            server.http_port()
+        ))
+        .header("Device-Id", DEVICE)
+        .header("Client-Id", CLIENT)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "multipart/form-data; boundary=boundary")
+        .body(body)
+        .send()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 502);
+
+    let trace_dir = runtime.path().join(laser_runtime::process_trace::TRACE_DIR);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut timeline = String::new();
+    while Instant::now() < deadline {
+        timeline.clear();
+        if let Ok(days) = std::fs::read_dir(&trace_dir) {
+            for day in days.flatten() {
+                if let Ok(text) = std::fs::read_to_string(
+                    day.path()
+                        .join(laser_runtime::process_trace::TIMELINE_JSONL),
+                ) {
+                    timeline.push_str(&text);
+                }
+            }
+        }
+        if timeline.contains("\"kind\":\"vision\"") && timeline.contains("Malformed") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        timeline.contains("\"kind\":\"vision\"") && timeline.contains("Malformed"),
+        "应记录结构化失败枚举：{timeline}"
+    );
+    assert!(
+        !timeline.contains("私密照片问题标记"),
+        "失败与开始记录均不得落盘问题原文：{timeline}"
+    );
+    let mut non_timeline_files = Vec::new();
+    let mut stack = vec![trace_dir];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).ok().into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if !matches!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some(
+                    laser_runtime::process_trace::TIMELINE_JSONL
+                        | laser_runtime::process_trace::TIMELINE_TXT
+                )
+            ) {
+                non_timeline_files.push(path);
+            }
+        }
+    }
+    assert!(
+        non_timeline_files.is_empty(),
+        "看图失败严禁落盘照片附件：{non_timeline_files:?}"
+    );
+    server.stop();
+}

@@ -665,16 +665,45 @@ pub enum DrawAiParseInstructionResult {
 }
 
 impl DrawAiParseInstructionResult {
-    /// 任何一步无效都放弃整组，不能截取或执行局部结果。
-    pub fn from_model(content: &str) -> Self {
-        match serde_json::from_str::<Self>(content) {
+    /// 严格校验模型输出：仅接受合法的 `local`（1..=3 步有效动作）或显式 `semantic_edit`；
+    /// 空正文、坏 JSON、越界参数或未知字段一律报错中止，绝不静默降级为付费云端重绘（r117）。
+    pub fn from_model(content: &str) -> Result<Self, DrawAiError> {
+        let invalid = || {
+            DrawAiError::new(
+                DrawAiErrorCode::DrawAiInvalidOutput,
+                "模型没有返回有效的微调指令，未发起重绘，请换个说法重试",
+            )
+        };
+        let value: serde_json::Value = serde_json::from_str(content).map_err(|_| invalid())?;
+        let Some(obj) = value.as_object() else {
+            return Err(invalid());
+        };
+        match obj.get("route").and_then(serde_json::Value::as_str) {
+            Some("semantic_edit") => {
+                if obj.len() != 1 {
+                    return Err(invalid());
+                }
+            }
+            Some("local") => {
+                let Some(actions) = obj.get("actions").and_then(serde_json::Value::as_array) else {
+                    return Err(invalid());
+                };
+                // 防止 serde 内部标签枚举把数组元组（如 ["thicken"]）当合法对象接受。
+                if !actions.iter().all(serde_json::Value::is_object) {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+        match serde_json::from_value::<Self>(value) {
             Ok(Self::Local { actions })
                 if (1..=3).contains(&actions.len())
                     && actions.iter().all(DrawParsedEditAction::valid) =>
             {
-                Self::Local { actions }
+                Ok(Self::Local { actions })
             }
-            _ => Self::SemanticEdit {},
+            Ok(Self::SemanticEdit {}) => Ok(Self::SemanticEdit {}),
+            _ => Err(invalid()),
         }
     }
 }
@@ -886,12 +915,30 @@ mod tests {
             r#"[{"action":"move_to_layer","layer":"anything"}]"#,
         ] {
             let output = format!(r#"{{"route":"local","actions":{bad}}}"#);
+            let err = parse(&output).unwrap_err();
             assert_eq!(
-                parse(&output),
-                DrawAiParseInstructionResult::SemanticEdit {},
-                "{bad}"
+                err.code,
+                DrawAiErrorCode::DrawAiInvalidOutput,
+                "非法动作组合必须报错中止而非静默重绘：{bad}"
             );
         }
+        for bad_raw in [
+            "",
+            "   ",
+            "不是 JSON",
+            r#"{"route":"unknown"}"#,
+            r#"["semantic_edit"]"#,
+            r#"["local",[{"action":"thicken"}]]"#,
+            r#"{"route":"semantic_edit","extra":1}"#,
+            r#"{"route":"local","actions":[["thicken"]]}"#,
+        ] {
+            let err = parse(bad_raw).unwrap_err();
+            assert_eq!(err.code, DrawAiErrorCode::DrawAiInvalidOutput, "{bad_raw}");
+        }
+        assert_eq!(
+            parse(r#"{"route":"semantic_edit"}"#).unwrap(),
+            DrawAiParseInstructionResult::SemanticEdit {}
+        );
         for good in [
             r#"[{"action":"thicken"},{"action":"thin"},{"action":"denoise"}]"#,
             r#"[{"action":"cut_frame","offset_mm":0.5,"hang_hole":true},{"action":"cut_frame","offset_mm":20.0}]"#,
@@ -899,7 +946,7 @@ mod tests {
         ] {
             let output = format!(r#"{{"route":"local","actions":{good}}}"#);
             assert_eq!(
-                serde_json::to_value(parse(&output)).unwrap(),
+                serde_json::to_value(parse(&output).unwrap()).unwrap(),
                 serde_json::from_str::<serde_json::Value>(&output).unwrap()
             );
         }

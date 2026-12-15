@@ -963,7 +963,10 @@ fn openai_compat_supports_test_models_generate_b64_and_url_edit_multipart_and_sv
         }
         if req.method == "POST" && req.path == "/api/v1/images/generations" {
             assert_eq!(req.body["size"], "1024x1024");
-            assert_eq!(req.body["response_format"], "b64_json");
+            assert!(
+                req.body.get("response_format").is_none(),
+                "gpt-image-* 首请求须省略 response_format"
+            );
             if *return_url_ref.lock().unwrap() {
                 let origin = origin_ref.lock().unwrap().clone();
                 return (
@@ -992,7 +995,10 @@ fn openai_compat_supports_test_models_generate_b64_and_url_edit_multipart_and_sv
             let raw_lossy = String::from_utf8_lossy(&req.raw_body);
             assert!(raw_lossy.contains("name=\"model\"\r\n\r\ngpt-image-edit"));
             assert!(raw_lossy.contains("name=\"n\"\r\n\r\n1"));
-            assert!(raw_lossy.contains("name=\"response_format\"\r\n\r\nb64_json"));
+            assert!(
+                !raw_lossy.contains("name=\"response_format\""),
+                "gpt-image-* 改图首请求须省略 response_format"
+            );
             assert!(raw_lossy.contains("name=\"image\"; filename=\"image.png\""));
             assert!(req.raw_body.windows(8).any(|w| w == b"\x89PNG\r\n\x1a\n"));
             return (
@@ -1427,9 +1433,27 @@ fn ai_parse_instruction_parses_compound_actions_downgrades_invalid_and_redacts_t
         "绝不能落盘指令原文：{trace_text}"
     );
 
-    // 3. 模型返回坏 JSON / 越界尺寸 / 超过 3 步 / 未知字段 → 整组降级为 semantic_edit
+    // 3. 显式返回 {"route":"semantic_edit"} 时正常返回 200 semantic_edit
+    *reply_content.lock().unwrap() = r#"{"route":"semantic_edit"}"#.to_owned();
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &serde_json::json!({
+            "instruction": "把猫变可爱",
+            "is_bitmap": true,
+            "surface_only_material": false,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["route"], "semantic_edit");
+
+    // 4. 模型返回空正文 / 坏 JSON / 越界尺寸 / 超过 3 步 / 未知字段 → 一律 502 draw_ai_invalid_output 中止，绝不静默升级收费重绘
     for bad in [
+        "",
         "不是 JSON",
+        r#"["semantic_edit"]"#,
+        r#"{"route":"local","actions":[["thicken"]]}"#,
         r#"{"route":"local","actions":[{"action":"scale_to_mm","width_mm":5000}]}"#,
         r#"{"route":"local","actions":[{"action":"thicken"},{"action":"thin"},{"action":"denoise"},{"action":"thicken"}]}"#,
         r#"{"route":"local","actions":[{"action":"thicken","extra":1}]}"#,
@@ -1445,7 +1469,506 @@ fn ai_parse_instruction_parses_compound_actions_downgrades_invalid_and_redacts_t
             }),
             DESKTOP,
         );
-        assert_eq!(status, 200, "{bad}: {body}");
-        assert_eq!(body["result"]["route"], "semantic_edit", "{bad}");
+        assert_eq!(status, 502, "{bad}: {body}");
+        assert_eq!(
+            body["detail"]["error_code"], "draw_ai_invalid_output",
+            "{bad}"
+        );
     }
+}
+
+#[test]
+fn corrupted_draw_ai_settings_refuses_outbound_requests_without_leaking_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let mock = MockUpstream::start(|_| (200, r#"{"data":[]}"#.to_owned(), 0));
+    let service = service_with_db(&temp);
+    configure(&service, &mock.base_url);
+
+    // 破坏 settings.json 中的 draw_ai 段：不得静默回退默认 OpenRouter 并外发旧密钥
+    let settings_path = laser_runtime::settings_store::settings_path(temp.path());
+    std::fs::write(
+        &settings_path,
+        r#"{"draw_ai":{"provider":"corrupted_vendor"}}"#,
+    )
+    .unwrap();
+
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-test",
+        &serde_json::json!({"action": "test"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["detail"]["error_code"], "invalid_settings");
+    assert_eq!(
+        mock.requests().len(),
+        0,
+        "配置损坏时严禁携带已有密钥向任何远端发请求"
+    );
+
+    let (status_parse, body_parse) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &serde_json::json!({
+            "instruction": "宽改成 80mm",
+            "is_bitmap": false,
+            "surface_only_material": false,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status_parse, 400, "{body_parse}");
+    assert_eq!(body_parse["detail"]["error_code"], "invalid_settings");
+    assert_eq!(mock.requests().len(), 0);
+
+    // 原 draw_ai 段损坏且已有旧密钥时，直接保存默认 OpenRouter 而不换/不删密钥必须拒绝，杜绝旧密钥留给新服务
+    let (status_save_keep, body_save_keep) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &serde_json::json!({
+            "settings": {
+                "enabled": true,
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "image_model": "model-a",
+                "edit_model": "",
+                "svg_model": "model-b",
+            }
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status_save_keep, 400, "{body_save_keep}");
+    assert_eq!(body_save_keep["detail"]["error_code"], "invalid_settings");
+
+    // 仅传新密钥而不修复损坏的 draw_ai 段也必须拒绝
+    let (status_key_only, body_key_only) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &serde_json::json!({"api_key": "sk-new-only"}),
+        DESKTOP,
+    );
+    assert_eq!(status_key_only, 400, "{body_key_only}");
+    assert_eq!(body_key_only["detail"]["error_code"], "invalid_settings");
+
+    // 同时传入有效新配置与新密钥（或显式 delete_api_key）允许安全恢复
+    let (status_recover, body_recover) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &serde_json::json!({
+            "settings": {
+                "enabled": true,
+                "provider": "openrouter",
+                "base_url": mock.base_url,
+                "image_model": "model-a",
+                "edit_model": "",
+                "svg_model": "model-b",
+            },
+            "api_key": "sk-fresh-recovered-key",
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status_recover, 200, "{body_recover}");
+    assert_eq!(body_recover["result"]["has_key"], true);
+}
+
+#[test]
+fn draw_ai_text_and_images_handle_thinking_max_completion_gpt_image_and_http_200_errors() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let temp = tempfile::tempdir().unwrap();
+    let png_b64 = draw_png_placeholder()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap()
+        .to_owned();
+    let call_idx = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(Mutex::new("parse_max_comp".to_owned()));
+    let mode_ref = mode.clone();
+    let idx_ref = call_idx.clone();
+    let png_ref = png_b64.clone();
+
+    let mock = MockUpstream::start(move |_req| {
+        let n = idx_ref.fetch_add(1, Ordering::SeqCst);
+        let cur_mode = mode_ref.lock().unwrap().clone();
+        match cur_mode.as_str() {
+            "parse_max_comp" => {
+                if n == 0 {
+                    (
+                        400,
+                        r#"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported. Use 'max_completion_tokens' instead."}}"#.to_owned(),
+                        0,
+                    )
+                } else {
+                    (
+                        200,
+                        serde_json::json!({
+                            "choices": [{
+                                "finish_reason": "stop",
+                                "message": {
+                                    "content": [
+                                        {"type": "thinking", "text": "先分析一下用户要求"},
+                                        {"type": "text", "text": "<think>再想一步</think>{\"route\":\"local\",\"actions\":[{\"action\":\"scale_to_mm\",\"width_mm\":80}]}"}
+                                    ]
+                                }
+                            }]
+                        })
+                        .to_string(),
+                        0,
+                    )
+                }
+            }
+            "parse_length_retry" => {
+                if n == 0 {
+                    (
+                        200,
+                        r#"{"choices":[{"finish_reason":"length","message":{"content":""}}],"usage":{"completion_tokens_details":{"reasoning_tokens":512}}}"#.to_owned(),
+                        0,
+                    )
+                } else {
+                    (
+                        200,
+                        r#"{"choices":[{"finish_reason":"stop","message":{"content":"{\"route\":\"local\",\"actions\":[{\"action\":\"denoise\"}]}"}}]}"#.to_owned(),
+                        0,
+                    )
+                }
+            }
+            "http_200_error" => (
+                200,
+                r#"{"error":{"message":"invalid api key"}}"#.to_owned(),
+                0,
+            ),
+            "svg_with_think" => (
+                200,
+                serde_json::json!({
+                    "choices": [{
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": "<THINK>示例 <svg viewBox=\"0 0 1 1\"><rect width=\"1\" height=\"1\"/></svg></THINK><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\"><circle cx=\"20\" cy=\"20\" r=\"15\" fill=\"none\" stroke=\"#000\"/></svg>"
+                        }
+                    }]
+                })
+                .to_string(),
+                0,
+            ),
+            "test_ok_code_zero" => (
+                200,
+                r#"{"code":"0","message":"ok","error":null,"data":[]}"#.to_owned(),
+                0,
+            ),
+            "test_ok_code_200" => (
+                200,
+                r#"{"code":"200","message":"success","data":[]}"#.to_owned(),
+                0,
+            ),
+            "test_err_numeric_code" => (
+                200,
+                r#"{"code":401,"message":"invalid api key"}"#.to_owned(),
+                0,
+            ),
+            "test_err_output_null" => (
+                200,
+                r#"{"output":null,"code":"InvalidApiKey","message":"bad key"}"#.to_owned(),
+                0,
+            ),
+            "test_err_success_false" => (
+                200,
+                r#"{"success":false,"message":"unauthorized"}"#.to_owned(),
+                0,
+            ),
+            "gpt_image_direct" => (
+                200,
+                serde_json::json!({"data": [{"b64_json": png_ref}]}).to_string(),
+                0,
+            ),
+            "compat_resp_fmt_retry" => {
+                if n == 0 {
+                    (
+                        400,
+                        r#"{"error":{"message":"Unknown parameter: 'response_format'."}}"#
+                            .to_owned(),
+                        0,
+                    )
+                } else {
+                    (
+                        200,
+                        serde_json::json!({"data": [{"b64_json": png_ref}]}).to_string(),
+                        0,
+                    )
+                }
+            }
+            "compat_500_no_retry" => (500, r#"{"error":{"message":"internal"}}"#.to_owned(), 0),
+            _ => (500, "{}".to_owned(), 0),
+        }
+    });
+
+    let service = service_with_db(&temp);
+    let save_compat = |image_model: &str, svg_model: &str| {
+        let (st, b) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-settings",
+            &serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "provider": "openai_compat",
+                    "base_url": mock.base_url,
+                    "image_model": image_model,
+                    "edit_model": image_model,
+                    "svg_model": svg_model,
+                },
+                "api_key": "sk-test-compat-key",
+            }),
+            DESKTOP,
+        );
+        assert_eq!(st, 200, "{b}");
+    };
+    save_compat("gpt-image-2.6-flare", "think-model-unique-1");
+
+    // 1) ai-parse-instruction：不带 temperature，512 起步，400 max_tokens 切 max_completion_tokens，
+    //    并正确解析数组 content + 剥离 <think>
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &serde_json::json!({
+            "instruction": "宽改成 80mm",
+            "is_bitmap": false,
+            "surface_only_material": false,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["actions"][0]["width_mm"], 80.0);
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 2);
+    let r0 = &reqs[0].body;
+    let r1 = &reqs[1].body;
+    assert!(
+        r0.get("temperature").is_none(),
+        "解析请求不得硬传 temperature"
+    );
+    assert_eq!(r0["max_tokens"], 512);
+    assert!(r1.get("max_tokens").is_none());
+    assert_eq!(r1["max_completion_tokens"], 512);
+
+    // 2) 隐藏推理耗尽 512 → 放宽至 2048 重试 1 次成功
+    *mode.lock().unwrap() = "parse_length_retry".to_owned();
+    call_idx.store(0, Ordering::SeqCst);
+    let before = mock.requests().len();
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &serde_json::json!({
+            "instruction": "去杂点",
+            "is_bitmap": true,
+            "surface_only_material": false,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["actions"][0]["action"], "denoise");
+    let reqs = mock.requests();
+    assert_eq!(reqs.len() - before, 2);
+    let r_len = &reqs[before + 1].body;
+    assert_eq!(r_len["max_completion_tokens"], 2048);
+
+    // 3) HTTP 200 内嵌 error：测试连接和指令解析均返回 502 draw_ai_upstream_failed（绝不误报可用或升级重绘）
+    *mode.lock().unwrap() = "http_200_error".to_owned();
+    call_idx.store(0, Ordering::SeqCst);
+    let (st_test, body_test) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-test",
+        &serde_json::json!({"action": "test"}),
+        DESKTOP,
+    );
+    assert_eq!(st_test, 502, "{body_test}");
+    assert_eq!(body_test["detail"]["error_code"], "draw_ai_upstream_failed");
+    let (st_parse, body_parse) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &serde_json::json!({
+            "instruction": "加粗",
+            "is_bitmap": true,
+            "surface_only_material": false,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_parse, 502, "{body_parse}");
+    assert_eq!(
+        body_parse["detail"]["error_code"],
+        "draw_ai_upstream_failed"
+    );
+
+    // 4) SimpleSvg 剥离 <think> 里的示例 <svg>，正确提取真实输出 <circle>
+    *mode.lock().unwrap() = "svg_with_think".to_owned();
+    let (st_svg, body_svg) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &serde_json::json!({
+            "preset": "simple_svg",
+            "prompt": "一个圆环",
+            "target_long_side_mm": 40.0,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_svg, 200, "{body_svg}");
+    let svg = body_svg["result"]["output"]["svg"].as_str().unwrap();
+    assert!(
+        svg.contains("<circle"),
+        "应跳过 <think> 内假示例提取真实 SVG：{svg}"
+    );
+    assert!(
+        !svg.contains("<rect"),
+        "不得把 <think> 内的示例 SVG 误当成品：{svg}"
+    );
+
+    // 5) OpenAiCompat + gpt-image-2.6-flare：首请求即省略 response_format（仅 1 次请求）
+    *mode.lock().unwrap() = "gpt_image_direct".to_owned();
+    let before = mock.requests().len();
+    let (st_img, body_img) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &serde_json::json!({
+            "preset": "photo_engrave",
+            "prompt": "小猫",
+            "target_long_side_mm": 50.0,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_img, 200, "{body_img}");
+    let reqs = mock.requests();
+    assert_eq!(reqs.len() - before, 1);
+    let img_req = &reqs[before].body;
+    assert!(
+        img_req.get("response_format").is_none(),
+        "gpt-image-* 首请求应直接省略 response_format"
+    );
+
+    // 6) 未知兼容生图模型遇 400 Unknown parameter response_format → 去参重试 1 次成功；500 绝不重试防重复计费
+    save_compat("custom-flux-proxy", "think-model-unique-1");
+    *mode.lock().unwrap() = "compat_resp_fmt_retry".to_owned();
+    call_idx.store(0, Ordering::SeqCst);
+    let before = mock.requests().len();
+    let (st_retry, body_retry) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &serde_json::json!({
+            "preset": "photo_engrave",
+            "prompt": "小狗",
+            "target_long_side_mm": 50.0,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_retry, 200, "{body_retry}");
+    let reqs = mock.requests();
+    assert_eq!(reqs.len() - before, 2);
+    let r_a = &reqs[before].body;
+    let r_b = &reqs[before + 1].body;
+    assert_eq!(r_a["response_format"], "b64_json");
+    assert!(r_b.get("response_format").is_none());
+
+    *mode.lock().unwrap() = "compat_500_no_retry".to_owned();
+    call_idx.store(0, Ordering::SeqCst);
+    let before = mock.requests().len();
+    let (st_500, _) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &serde_json::json!({
+            "preset": "photo_engrave",
+            "prompt": "小鸟",
+            "target_long_side_mm": 50.0,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_500, 502);
+    assert_eq!(
+        mock.requests().len() - before,
+        1,
+        "生图遇到 500 绝不得自动重试，避免重复计费"
+    );
+
+    // 7) edit_multipart 遇 400 Unknown parameter response_format → 重建 multipart 去参重试 1 次成功
+    *mode.lock().unwrap() = "compat_resp_fmt_retry".to_owned();
+    call_idx.store(0, Ordering::SeqCst);
+    let before = mock.requests().len();
+    let (st_edit_retry, body_edit_retry) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &serde_json::json!({
+            "image_data_url": draw_png_placeholder(),
+            "instruction": "加一顶帽子",
+            "size": {"width_mm": 40.0, "height_mm": 40.0},
+            "expected_provider": "openai_compat",
+            "expected_base_url": mock.base_url,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_edit_retry, 200, "{body_edit_retry}");
+    assert_eq!(
+        mock.requests().len() - before,
+        2,
+        "edit_multipart 遇 400 response_format 应去参重试 1 次"
+    );
+
+    // 8) HTTP 200 内嵌错误分类：成功码 "0"/"200" 与 error:null 不误杀；数值错误码 401、output:null+code 与 success:false 必拦
+    for ok_mode in ["test_ok_code_zero", "test_ok_code_200"] {
+        *mode.lock().unwrap() = ok_mode.to_owned();
+        let (st, b) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-test",
+            &serde_json::json!({"action": "test"}),
+            DESKTOP,
+        );
+        assert_eq!(st, 200, "{ok_mode} 不应被误杀：{b}");
+    }
+    for err_mode in [
+        "test_err_numeric_code",
+        "test_err_output_null",
+        "test_err_success_false",
+    ] {
+        *mode.lock().unwrap() = err_mode.to_owned();
+        let (st, b) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-test",
+            &serde_json::json!({"action": "test"}),
+            DESKTOP,
+        );
+        assert_eq!(st, 502, "{err_mode} 必须被拒收：{b}");
+        assert_eq!(b["detail"]["error_code"], "draw_ai_upstream_failed");
+    }
+
+    // 9) summary_only 非 2xx 过程记录仅附白名单 error_code，不含提示词与上游原文
+    let trace_dir = service.process_trace().expect("默认启用过程记录").dir();
+    *mode.lock().unwrap() = "compat_500_no_retry".to_owned();
+    let (st_traced, _) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &serde_json::json!({
+            "preset": "photo_engrave",
+            "prompt": "秘密画布描述不要落盘",
+            "target_long_side_mm": 50.0,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_traced, 502);
+    let mut trace_dump = String::new();
+    for _ in 0..40 {
+        let mut found = String::new();
+        if let Ok(days) = std::fs::read_dir(&trace_dir) {
+            for day in days.flatten() {
+                if let Ok(text) = std::fs::read_to_string(day.path().join("timeline.jsonl")) {
+                    found.push_str(&text);
+                }
+            }
+        }
+        if found.contains("\"error_code\":\"draw_ai_upstream_failed\"") {
+            trace_dump = found;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        trace_dump.contains("\"error_code\":\"draw_ai_upstream_failed\""),
+        "summary_only 非 2xx 应写入白名单 error_code：{trace_dump}"
+    );
+    assert!(
+        !trace_dump.contains("秘密画布描述"),
+        "不得落盘提示词原文：{trace_dump}"
+    );
 }

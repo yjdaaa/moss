@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 补齐视觉与画板 AI 的 P0 隐私/防乱扣费门禁及 P1 跨平台协议兼容加固（n233 / r117，2026-12-15）
+
+- **现象**：视觉与画板 AI 经官方文档核查与架构审计暴露出 P0 隐私/防乱扣费缺口与跨平台协议隐患：视觉总开关关闭时 Colab 可绕过或误显接管中、失败追踪仍存照片/原文、在途拒图写 `TextOnly` 后被 `still_current` 覆写为 403、含图轮次可能切到备用模型或跨热换/声纹残留历史照片；画板 `/api/draw/ai-parse-instruction` 对异常输出静默降级 `semantic_edit` 易触发付费重绘、损坏配置或并发保存存在错发旧密钥风险，且多平台思考/推理模型与 `gpt-image-*` 存在参数兼容缺口。
+- **根因与修复**：① 视觉与语音（`n233`）：总开关优先于 Colab；`still_current` 解耦 `TextOnly` 保 400；`Turn::answer`/`report` 异步复核 `keep_in_history()` 并原地清普通/个人历史图，`replace_pipeline` 清图并递增无锁代次；含图轮禁切 `fallback_llm`；失败追踪仅记元数据；补 Gemini/GPT-5.1+ 关思考、`max_completion_tokens` 切换、共享超时/2 次上限、成功后写缓存、大小写不敏感剥 `<think>`、省略 `content` 2048 重试与数组 `delta`。② 画板 AI（`r117`，收紧 `r116`）：`ai-parse-instruction` 仅显式对象 `{"route":"semantic_edit"}` 路由重绘，异常一律 502；配置/密钥加锁原子读写且损坏 400；新建 `draw_ai_cloud/text.rs`，`gpt-image-*` 省 `response_format` 且仅 400/422 拒参重试一次，补 HTTP 200 错严判、`User-Agent`、摘要 `error_code` 与现役模型示例。
+- **验证**：补齐 6 个 Rust crate 与 `draw-ai-bar.browser.mjs` 回归测试；经 Codex 报出 2 处真实缺陷并补修后再经独立上下文 2 轮只读复审清零（0 Blocker / 0 Important / 0 Minor）；`node scripts/verify.mjs --finish --serial`（142 项脚本、全工作区 clippy 与 Rust nextest、ESLint、772 项前端单测、26/26 项 Playwright 浏览器测试、前端生产构建、41 项回环 E2E 与本机 `MOSS.app` 快更验签）全绿并完成 `/draw` 实屏核验；Android/Windows 平台分支待 CI，真机与云端模型待实测，状态 `partial / unverified`。
+- **关联**：`crates/laser-contracts/src/draw_ai.rs`、`crates/laser-api/src/{lib,service,process_trace,draw_ai_cloud}.rs`、`crates/laser-api/src/draw_ai_cloud/{text,images,download}.rs`、`crates/moss-voice/src/models/probe.rs`、`crates/moss-voice-providers/src/{openai,text,vision}.rs`、`crates/moss-voice-server/src/{lib,vision,person_context,session/,conversation/}`、`crates/moss-voice-host/src/builtin/vision.rs`、`frontend/src/{drawAiGenerate.js,components/draw/useDrawSelectionAiEdit.js}`、`docs/developer/{api-contracts,safety}.md`、`docs/integration/revisions/`。
+
 ### 修复视觉看图响应兼容与结构化诊断，并改写小智拍照上传误报（n232，2026-12-15）
 
 - **现象**：Windows 实机对话中设备成功把照片传到 `/mcp/vision/explain`，但思考型或非标准 OpenAI 兼容视觉模型返回 HTTP 200 后被判为无细项的 `Malformed`；服务端回 502 后，ESP32-S3 固件向 `self.camera.take_photo` 固定回复 `Failed to upload photo`，误导对话大模型判断为摄像头故障并让用户重启小智；403 `vision_disabled` 也缺少无图时间线记录。

@@ -273,6 +273,7 @@ impl ApiService {
             guardian_started: std::sync::atomic::AtomicBool::new(false),
             guardian_config: guardian::GuardianConfig::default(),
             draw_ai_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            draw_ai_config_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             draw_local_op_inflight: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             jev_endpoint_override: None,

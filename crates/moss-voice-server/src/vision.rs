@@ -311,6 +311,12 @@ impl VisionPhotos {
         self.0.lock().ok()?.remove(device)
     }
 
+    pub fn clear_all(&self) {
+        if let Ok(mut map) = self.0.lock() {
+            map.clear();
+        }
+    }
+
     /// 预览待接进下一轮上下文的照片文本摘要（不消费照片、不克隆大图字节），供 Jev 预热对齐正式轮历史。
     pub fn peek_message(&self, device: &str) -> Option<moss_voice_providers::ChatMessage> {
         let photos = self.0.lock().ok()?;
@@ -1095,7 +1101,6 @@ async fn explain(
             let mut data = json!({
                 "device_id": permit.device,
                 "turn": turn,
-                "question": question,
                 "mime": mime,
                 "width": w,
                 "height": h,
@@ -1103,13 +1108,8 @@ async fn explain(
             });
             crate::session::scrub_trace_value(&mut data);
             let step = format!(
-                "设备拍了照片（{w}×{h}），开始请视觉模型看图：「{}」",
-                data["question"]
-                    .as_str()
-                    .unwrap_or("")
-                    .chars()
-                    .take(60)
-                    .collect::<String>()
+                "设备拍了照片（{w}×{h}，{} B），开始请视觉模型看图",
+                bytes.len()
             );
             trace.record("voice", &flow, "vision_start", &step, data);
             (trace, turn, flow)
@@ -1164,38 +1164,56 @@ async fn explain(
         if !trace.enabled() {
             return;
         }
-        let ext = if mime == "image/png" { "png" } else { "jpg" };
-        let file = trace.save_file("voice", "camera-photo", ext, &bytes);
-        let mut data = json!({
-            "device_id": permit.device,
-            "turn": turn,
-            "question": question,
-            "mime": mime,
-            "width": w,
-            "height": h,
-            "file": file,
-            "answer": answer,
-            "error": error,
-        });
-        crate::session::scrub_trace_value(&mut data);
-        let safe_q: String = data["question"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .take(40)
-            .collect();
-        let file_label = data["file"].as_str().unwrap_or("未保存");
-        let step = match (data["answer"].as_str(), data["error"].as_str()) {
-            (Some(text), _) => format!(
+        // 看图失败时不落盘照片附件、不记录问题原文（只记尺寸、字节数与封闭失败枚举），守住失败诊断隐私边界。
+        if let Some(answer_text) = answer {
+            let ext = if mime == "image/png" { "png" } else { "jpg" };
+            let file = trace.save_file("voice", "camera-photo", ext, &bytes);
+            let mut data = json!({
+                "device_id": permit.device,
+                "turn": turn,
+                "question": question,
+                "mime": mime,
+                "width": w,
+                "height": h,
+                "file": file,
+                "answer": answer_text,
+                "error": Value::Null,
+            });
+            crate::session::scrub_trace_value(&mut data);
+            let safe_q: String = data["question"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(40)
+                .collect();
+            let file_label = data["file"].as_str().unwrap_or("未保存");
+            let step = format!(
                 "设备拍照请 MOSS 看图（{w}×{h}），问题「{safe_q}」→ 回答「{}」，照片：{file_label}",
-                text.chars().take(80).collect::<String>()
-            ),
-            (None, err) => format!(
-                "设备拍照请 MOSS 看图失败：{}，照片：{file_label}",
-                err.unwrap_or("未知原因")
-            ),
-        };
-        trace.record("voice", &flow, "vision", &step, data);
+                data["answer"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
+            );
+            trace.record("voice", &flow, "vision", &step, data);
+        } else {
+            let mut data = json!({
+                "device_id": permit.device,
+                "turn": turn,
+                "mime": mime,
+                "width": w,
+                "height": h,
+                "bytes": bytes.len(),
+                "error": error,
+            });
+            crate::session::scrub_trace_value(&mut data);
+            let step = format!(
+                "设备拍照请 MOSS 看图失败：{}",
+                data["error"].as_str().unwrap_or("未知原因")
+            );
+            trace.record("voice", &flow, "vision", &step, data);
+        }
     };
     match result {
         Ok(Ok(text)) if !text.trim().is_empty() => {

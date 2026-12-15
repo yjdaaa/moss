@@ -503,6 +503,7 @@ pub fn thinking_off_params(base_url: &str, model: &str) -> Option<serde_json::Ma
         .host_str()?
         .to_ascii_lowercase();
     let model = model.trim().to_ascii_lowercase();
+    let base_model = model.rsplit('/').next().unwrap_or(model.as_str());
     let on = |suffix: &str| host == suffix || host.ends_with(&format!(".{suffix}"));
     let value = if is_alibaba_compat_host(&host) || on("siliconflow.cn") || on("siliconflow.com") {
         json!({"enable_thinking": false})
@@ -510,8 +511,31 @@ pub fn thinking_off_params(base_url: &str, model: &str) -> Option<serde_json::Ma
         json!({"thinking": {"type": "disabled"}})
     } else if on("openrouter.ai") {
         json!({"reasoning": {"enabled": false}})
-    } else if on("api.openai.com") && model.starts_with("gpt-5") {
-        json!({"reasoning_effort": "minimal"})
+    } else if on("generativelanguage.googleapis.com") {
+        // Google Gemini OpenAI 兼容接口分型号控制思考：2.5 Flash 支持 none，2.5 Pro 不可强关，
+        // 3/4 代 Flash 用 minimal、Pro 等其余用 low。
+        if base_model.starts_with("gemini-2.5-flash") {
+            json!({"reasoning_effort": "none"})
+        } else if base_model.starts_with("gemini-3") || base_model.starts_with("gemini-4") {
+            if base_model.contains("flash") {
+                json!({"reasoning_effort": "minimal"})
+            } else {
+                json!({"reasoning_effort": "low"})
+            }
+        } else {
+            return None;
+        }
+    } else if on("api.openai.com") && base_model.starts_with("gpt-5") {
+        // GPT-5.1 / 5.2+ 支持 reasoning_effort: "none"（旧 minimal 在新系列有兼容问题）；初代 gpt-5* 保持 minimal。
+        if base_model
+            .strip_prefix("gpt-5.")
+            .and_then(|rest| rest.chars().next())
+            .is_some_and(|c| c.is_ascii_digit() && c != '0')
+        {
+            json!({"reasoning_effort": "none"})
+        } else {
+            json!({"reasoning_effort": "minimal"})
+        }
     } else {
         return None;
     };
@@ -524,6 +548,13 @@ fn thinking_unsupported() -> &'static std::sync::Mutex<std::collections::HashSet
     SET.get_or_init(Default::default)
 }
 
+fn max_completion_tokens_required() -> &'static std::sync::Mutex<std::collections::HashSet<String>>
+{
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
 fn thinking_key(base_url: &str, model: &str) -> String {
     format!("{}|{}", llm_base_url(base_url), model.trim())
 }
@@ -531,8 +562,88 @@ fn thinking_key(base_url: &str, model: &str) -> String {
 /// 这个地址与模型已证实不认“关闭思考”参数（本次运行内有效）。
 pub fn mark_thinking_off_unsupported(base_url: &str, model: &str) {
     if let Ok(mut set) = thinking_unsupported().lock() {
+        if set.len() >= 256 && !set.contains(&thinking_key(base_url, model)) {
+            set.clear();
+        }
         set.insert(thinking_key(base_url, model));
     }
+}
+
+/// 这个地址与模型已证实要求用 `max_completion_tokens` 替代已废弃的 `max_tokens`（独立缓存，本次运行内有效）。
+pub fn mark_max_completion_tokens_required(base_url: &str, model: &str) {
+    if let Ok(mut set) = max_completion_tokens_required().lock() {
+        let key = thinking_key(base_url, model);
+        if set.len() >= 256 && !set.contains(&key) {
+            set.clear();
+        }
+        set.insert(key);
+    }
+}
+
+/// 判断是否应直接发送 `max_completion_tokens`（官方 OpenAI gpt-5/o1/o3/o4 或本次运行已观察到拒收 `max_tokens`）。
+pub fn prefers_max_completion_tokens(base_url: &str, model: &str) -> bool {
+    let key = thinking_key(base_url, model);
+    if max_completion_tokens_required()
+        .lock()
+        .is_ok_and(|set| set.contains(&key))
+    {
+        return true;
+    }
+    let normalized = llm_base_url(base_url);
+    let Some(host) = reqwest::Url::parse(&normalized)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+    else {
+        return false;
+    };
+    if host != "api.openai.com" && !host.ends_with(".api.openai.com") {
+        return false;
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    let base_model = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    base_model.starts_with("gpt-5")
+        || base_model.starts_with("o1")
+        || base_model.starts_with("o3")
+        || base_model.starts_with("o4")
+}
+
+/// 判断 HTTP 400/422 响应体是否明确拒绝旧参数 `max_tokens`（要求换 `max_completion_tokens`）。
+pub fn error_rejects_max_tokens(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    if !lower.contains("max_tokens") {
+        return false;
+    }
+    lower.contains("max_completion_tokens")
+        || lower.contains("unsupported parameter")
+        || lower.contains("not supported")
+        || lower.contains("does not support")
+        || lower.contains("unknown parameter")
+        || lower.contains("unrecognized")
+        || lower.contains("extra_forbidden")
+        || body.contains("不支持")
+}
+
+/// 判断 HTTP 400/422 响应体是否明确拒绝关思考附加参数（避免无关 400 误写全局缓存）。
+pub fn error_rejects_thinking_param(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    let mentions_param = lower.contains("enable_thinking")
+        || lower.contains("reasoning_effort")
+        || lower.contains("thinking")
+        || lower.contains("reasoning");
+    let mentions_rejection = lower.contains("unsupported")
+        || lower.contains("unknown")
+        || lower.contains("unrecognized")
+        || lower.contains("unexpected")
+        || lower.contains("not supported")
+        || lower.contains("does not support")
+        || lower.contains("not allowed")
+        || lower.contains("invalid")
+        || lower.contains("extra_forbidden")
+        || lower.contains("additional properties")
+        || body.contains("不支持")
+        || body.contains("未知参数")
+        || body.contains("无效参数");
+    mentions_param && mentions_rejection
 }
 
 /// 开启“快速回答”时本次请求要附带的参数：服务商不在表里或已证实不支持时为 `None`。
@@ -1208,15 +1319,43 @@ impl StreamAccumulator {
                 }
             }
         }
-        match delta.get("content").and_then(Value::as_str) {
-            Some(text) if !text.is_empty() => {
+        let content_delta = match delta.get("content") {
+            Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+            Some(Value::Array(items)) => {
+                let mut combined = String::new();
+                for item in items {
+                    match item {
+                        Value::String(s) => combined.push_str(s),
+                        Value::Object(map) => {
+                            let kind = map
+                                .get("type")
+                                .and_then(Value::as_str)
+                                .map(|s| s.to_ascii_lowercase());
+                            if matches!(kind.as_deref(), Some("thinking" | "reasoning")) {
+                                continue;
+                            }
+                            if matches!(kind.as_deref(), None | Some("text" | "output_text"))
+                                && let Some(s) = map.get("text").and_then(Value::as_str)
+                            {
+                                combined.push_str(s);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                (!combined.is_empty()).then_some(combined)
+            }
+            _ => None,
+        };
+        match content_delta {
+            Some(text) => {
                 if self.text.len() + text.len() > MAX_STREAM_TEXT_BYTES {
                     return Err(ProviderError::new("大模型单轮返回的正文长度超出安全上限"));
                 }
-                self.text.push_str(text);
-                Ok(Some(text.to_owned()))
+                self.text.push_str(&text);
+                Ok(Some(text))
             }
-            _ => Ok(None),
+            None => Ok(None),
         }
     }
 

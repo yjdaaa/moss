@@ -2,8 +2,8 @@
 
 use super::{
     DRAW_AI_MAX_IMAGE_BYTES, DrawAiError, DrawAiErrorCode, DrawAiProviderKind, DrawAiSizeMm,
-    GrayImage, UPSTREAM_MAX_RESPONSE_BYTES, Upstream, download, encode_png, nearest_aspect_ratio,
-    png_bytes, read_json,
+    GrayImage, UPSTREAM_MAX_RESPONSE_BYTES, Upstream, UpstreamReadError, download, encode_png,
+    nearest_aspect_ratio, png_bytes, read_json_detailed, remaining_timeout,
 };
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -11,6 +11,27 @@ use std::time::{Duration, Instant};
 
 fn invalid_output(message: &str) -> DrawAiError {
     DrawAiError::new(DrawAiErrorCode::DrawAiInvalidOutput, message)
+}
+
+/// GPT Image 系列（`gpt-image-*`）原生返回 base64 且不支持 `response_format`，首请求直接省略。
+fn is_gpt_image_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    base.starts_with("gpt-image-")
+}
+
+/// 判断 HTTP 400/422 响应体是否明确拒绝 `response_format` 参数（仅在此时才允许去参重试一次，防重复计费）。
+fn error_rejects_response_format(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("response_format")
+        && (lower.contains("unknown parameter")
+            || lower.contains("unsupported parameter")
+            || lower.contains("not supported")
+            || lower.contains("does not support")
+            || lower.contains("unrecognized")
+            || lower.contains("extra_forbidden")
+            || lower.contains("invalid")
+            || body.contains("不支持"))
 }
 
 impl Upstream<'_> {
@@ -34,18 +55,67 @@ impl Upstream<'_> {
                         "type": "image_url", "image_url": {"url": encode_png(image)?}
                     }]);
                 }
-                self.post_json("images", &body)?
+                self.post_json_detailed("images", &body, UPSTREAM_MAX_RESPONSE_BYTES, deadline)
+                    .map_err(UpstreamReadError::into_draw_error)?
             }
-            DrawAiProviderKind::OpenAiCompat => match reference {
-                Some((image, _)) => self.edit_multipart(model, prompt, image)?,
-                None => self.post_json(
-                    "images/generations",
-                    &json!({
-                        "model": model, "prompt": prompt, "n": 1,
-                        "size": "1024x1024", "response_format": "b64_json",
-                    }),
-                )?,
-            },
+            DrawAiProviderKind::OpenAiCompat => {
+                let omit_response_format = is_gpt_image_model(model);
+                match reference {
+                    Some((image, _)) => {
+                        match self.edit_multipart(
+                            model,
+                            prompt,
+                            image,
+                            !omit_response_format,
+                            deadline,
+                        ) {
+                            Ok(val) => val,
+                            Err(UpstreamReadError::HttpStatus { status, body })
+                                if !omit_response_format
+                                    && matches!(status, 400 | 422)
+                                    && error_rejects_response_format(&body) =>
+                            {
+                                self.edit_multipart(model, prompt, image, false, deadline)
+                                    .map_err(UpstreamReadError::into_draw_error)?
+                            }
+                            Err(err) => return Err(err.into_draw_error()),
+                        }
+                    }
+                    None => {
+                        let build_body = |with_response_format: bool| {
+                            let mut body = json!({
+                                "model": model, "prompt": prompt, "n": 1, "size": "1024x1024",
+                            });
+                            if with_response_format && let Some(obj) = body.as_object_mut() {
+                                obj.insert("response_format".into(), json!("b64_json"));
+                            }
+                            body
+                        };
+                        match self.post_json_detailed(
+                            "images/generations",
+                            &build_body(!omit_response_format),
+                            UPSTREAM_MAX_RESPONSE_BYTES,
+                            deadline,
+                        ) {
+                            Ok(val) => val,
+                            Err(UpstreamReadError::HttpStatus { status, body })
+                                if !omit_response_format
+                                    && matches!(status, 400 | 422)
+                                    && error_rejects_response_format(&body) =>
+                            {
+                                self.post_json_detailed(
+                                    "images/generations",
+                                    &build_body(false),
+                                    UPSTREAM_MAX_RESPONSE_BYTES,
+                                    deadline,
+                                )
+                                .map_err(UpstreamReadError::into_draw_error)?
+                            }
+                            Err(err) => return Err(err.into_draw_error()),
+                        }
+                    }
+                }
+            }
             DrawAiProviderKind::DashScope => {
                 let (content, parameters) = match reference {
                     Some((image, _)) => (
@@ -57,14 +127,17 @@ impl Upstream<'_> {
                         json!({"n": 1, "size": "1024*1024", "prompt_extend": false, "watermark": false}),
                     ),
                 };
-                self.post_json(
+                self.post_json_detailed(
                     "api/v1/services/aigc/multimodal-generation/generation",
                     &json!({
                         "model": model,
                         "input": {"messages": [{"role": "user", "content": content}]},
                         "parameters": parameters,
                     }),
-                )?
+                    UPSTREAM_MAX_RESPONSE_BYTES,
+                    deadline,
+                )
+                .map_err(UpstreamReadError::into_draw_error)?
             }
         };
         let bytes = self.image_bytes(&value, deadline)?;
@@ -78,29 +151,42 @@ impl Upstream<'_> {
         model: &str,
         prompt: &str,
         image: &GrayImage,
-    ) -> Result<Value, DrawAiError> {
+        include_response_format: bool,
+        deadline: Instant,
+    ) -> Result<Value, UpstreamReadError> {
+        let remaining =
+            remaining_timeout(deadline, self.timeout_secs).map_err(UpstreamReadError::Fatal)?;
         let mut nonce = [0; 24];
         getrandom::fill(&mut nonce).map_err(|_| {
-            DrawAiError::new(DrawAiErrorCode::DrawAiUpstreamFailed, "准备改图请求失败")
+            UpstreamReadError::Fatal(DrawAiError::new(
+                DrawAiErrorCode::DrawAiUpstreamFailed,
+                "准备改图请求失败",
+            ))
         })?;
         let boundary = format!("moss-{}", hex::encode(nonce));
         let mut body = Vec::new();
-        for (name, value) in [
-            ("model", model),
-            ("prompt", prompt),
-            ("n", "1"),
-            ("response_format", "b64_json"),
-        ] {
-            body.extend_from_slice(format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
-            ).as_bytes());
+        let mut fields: Vec<(&str, &str)> = vec![("model", model), ("prompt", prompt), ("n", "1")];
+        if include_response_format {
+            fields.push(("response_format", "b64_json"));
         }
-        body.extend_from_slice(format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"image.png\"\r\nContent-Type: image/png\r\n\r\n"
-        ).as_bytes());
-        body.extend(png_bytes(image)?);
+        for (name, value) in fields {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"image.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend(png_bytes(image).map_err(UpstreamReadError::Fatal)?);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let request = Self::client(self.timeout_secs)?
+        let request = Self::client(remaining)
+            .map_err(UpstreamReadError::Fatal)?
             .post(self.url("images/edits"))
             .bearer_auth(self.api_key)
             .header(
@@ -108,7 +194,12 @@ impl Upstream<'_> {
                 format!("multipart/form-data; boundary={boundary}"),
             )
             .body(body);
-        read_json(request, UPSTREAM_MAX_RESPONSE_BYTES, self.timeout_secs)
+        read_json_detailed(
+            request,
+            UPSTREAM_MAX_RESPONSE_BYTES,
+            deadline,
+            self.timeout_secs,
+        )
     }
 
     fn image_bytes(&self, value: &Value, deadline: Instant) -> Result<Vec<u8>, DrawAiError> {

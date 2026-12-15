@@ -1416,6 +1416,166 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
     );
     assert!(!marked_failed3, "推理思考中不应触发 8 秒无输出失败");
     assert_eq!(spoken3, vec!["思考完的正文。".to_owned()]);
+
+    // 4. P0 隐私门禁：本轮历史含照片附件时，主模型首字超时绝不把照片跨来源转发给备用云端模型
+    let primary4 = Arc::new(HungLlm {
+        calls: AtomicUsize::new(0),
+    });
+    let backup4 = Arc::new(NamedBackupLlm {
+        calls: AtomicUsize::new(0),
+    });
+    let conv_photo = Arc::new(
+        Conversation::new(
+            Arc::new(FakeAsr {
+                replies: Mutex::new(VecDeque::from([Ok("这张图是什么材质".into())])),
+                ..Default::default()
+            }),
+            primary4.clone(),
+            Arc::new(FakeTts::default()),
+            Arc::new(FakeTools::default()),
+            ConversationSettings {
+                llm_first_token_timeout: Duration::from_millis(80),
+                ..ConversationSettings::default()
+            },
+        )
+        .with_fallback_llm(backup4.clone()),
+    );
+    let mut photo_msg = moss_voice_providers::ChatMessage::user("照片上下文");
+    photo_msg
+        .images
+        .push("data:image/jpeg;base64,/9j/4AAQ".into());
+    let (h4, mut rx4) = spawn_turn(
+        conv_photo,
+        ToolContext {
+            device_id: "dev-photo-privacy".into(),
+            session_id: "s-photo-privacy".into(),
+        },
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![photo_msg],
+        None,
+    );
+    let mut warnings4 = Vec::new();
+    while let Some(ev) = rx4.recv().await {
+        if let TurnEvent::Warning(err) = ev {
+            warnings4.push(err.message);
+        }
+    }
+    h4.await.unwrap();
+    assert_eq!(primary4.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        backup4.calls.load(Ordering::SeqCst),
+        0,
+        "含照片的历史消息超时时严禁跨来源转发给备用云端模型"
+    );
+    assert!(
+        warnings4
+            .iter()
+            .any(|w| w.contains("照片") && w.contains("不向备用")),
+        "应提示因隐私门禁未切备用模型：{warnings4:?}"
+    );
+
+    // 5) keep_in_history() 为 false 时，Turn::answer 在发往大模型前剥离历史图片并发出 StripHistoryImages 事件
+    struct CapturingLlm {
+        saw_images: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl Llm for CapturingLlm {
+        fn chat<'a>(
+            &'a self,
+            messages: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            delta: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            if messages.iter().any(|m| !m.images.is_empty()) {
+                self.saw_images.store(true, Ordering::SeqCst);
+            }
+            Box::pin(async move {
+                let _ = delta.send("收到。".into());
+                Ok(LlmReply {
+                    text: "收到。".into(),
+                    ..LlmReply::default()
+                })
+            })
+        }
+    }
+    struct DenyKeepHistoryVision;
+    impl crate::vision::VisionFactory for DenyKeepHistoryVision {
+        fn ready(&self) -> bool {
+            false
+        }
+        fn open(&self) -> Option<crate::vision::VisionSession> {
+            None
+        }
+        fn still_current(&self, _: u64) -> bool {
+            false
+        }
+        fn keep_in_history(&self) -> bool {
+            false
+        }
+    }
+    let saw_images = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let conv_strip = Arc::new(Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("刚才那张图怎么样".into())])),
+            ..Default::default()
+        }),
+        Arc::new(CapturingLlm {
+            saw_images: saw_images.clone(),
+        }),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    ));
+    let mut old_photo = moss_voice_providers::ChatMessage::user("旧照片");
+    old_photo
+        .images
+        .push("data:image/jpeg;base64,/9j/4AAQ".into());
+    let tts_b = conv_strip.snapshot_tts();
+    let pipe_b = conv_strip.snapshot_pipeline();
+    let (h5, mut rx5) = crate::conversation::spawn_turn_traced(
+        conv_strip,
+        tts_b,
+        pipe_b,
+        ToolContext {
+            device_id: "dev-strip".into(),
+            session_id: "s-strip".into(),
+        },
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![old_photo],
+        None,
+        None,
+        None,
+        None,
+        false,
+        None,
+        Arc::new(crate::conversation::TtsPrefetchGate::default()),
+        None,
+        None,
+        None,
+        Some(Arc::new(DenyKeepHistoryVision)),
+    );
+    let mut saw_strip_event = false;
+    while let Some(ev) = rx5.recv().await {
+        if matches!(ev, TurnEvent::StripHistoryImages) {
+            saw_strip_event = true;
+        }
+    }
+    h5.await.unwrap();
+    assert!(
+        !saw_images.load(Ordering::SeqCst),
+        "keep_in_history() 为 false 时严禁将历史照片送入大模型"
+    );
+    assert!(
+        saw_strip_event,
+        "keep_in_history() 拒绝时应向会话发出 StripHistoryImages 就地清理本地缓存"
+    );
 }
 
 #[test]

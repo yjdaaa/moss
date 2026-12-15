@@ -144,6 +144,8 @@ struct Turn {
     recent_silenced: Option<String>,
     /// n186 本会话的固定话术随机不连重选择器。
     phrase_picker: Arc<PhrasePicker>,
+    /// n233 用于在 `Turn::answer` / `Turn::report` 异步后台线程复查 `keep_in_history()`，避免在 Tokio 音频主循环同步读盘。
+    vision: Option<Arc<dyn crate::vision::VisionFactory>>,
 }
 
 /// 命令词类别的中文名（完整过程记录用）。

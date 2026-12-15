@@ -228,7 +228,7 @@ try {
   await provider.selectOption("dashscope");
   assert.equal(await key.inputValue(), "");
   assert.equal(await base.inputValue(), "https://dashscope.aliyuncs.com");
-  assert.match(await page.locator("#draw-ai-edit-model").getAttribute("placeholder"), /qwen-image-edit/);
+  assert.match(await page.locator("#draw-ai-edit-model").getAttribute("placeholder"), /qwen-image-2\.0/);
   await base.fill("https://relay.example/v1");
   await provider.selectOption("openai_compat");
   assert.equal(await base.inputValue(), "https://relay.example/v1");

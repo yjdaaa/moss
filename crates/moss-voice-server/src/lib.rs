@@ -678,6 +678,8 @@ pub(crate) struct Shared {
     pub vision_quotas: Arc<vision::VisionQuotas>,
     /// 2026-10-16：待接进对话上下文的照片（只在用户打开对应开关时写入）。
     pub vision_photos: Arc<vision::VisionPhotos>,
+    /// 2026-12-15：热替换对话大模型时递增，通知各活跃会话在下一轮无锁清空本地 `history` 与 `carried_photo` 里的旧图片。
+    pub strip_images_epoch: std::sync::atomic::AtomicU64,
     /// 2026-12-15：按设备暂存最近一次 `/mcp/vision/explain` 失败原因码，供本轮 `self.camera.take_photo` 报错改写，避免固件固定文案 `Failed to upload photo` 误导大模型。
     pub vision_failures: Arc<vision::VisionFailureStore>,
     /// 2026-11-07：桌面端「摄像头」标签页的内存帧与一次性抓拍票据。
@@ -1741,6 +1743,7 @@ impl VoiceServer {
             mqtt_ports,
             vision_quotas: Arc::new(vision::VisionQuotas::default()),
             vision_photos: Arc::new(vision::VisionPhotos::default()),
+            strip_images_epoch: std::sync::atomic::AtomicU64::new(0),
             vision_failures: Arc::new(vision::VisionFailureStore::default()),
             camera_preview: Arc::new(vision::CameraPreviewStore::default()),
             preview_store: Arc::new(preview_push::PreviewStore::default()),
@@ -2392,6 +2395,14 @@ impl VoiceServer {
             return false;
         };
         conversation.replace_pipeline(bundle);
+        // 切换/热替换对话大模型时清掉暂存照片、声纹个人历史图片，并递增代次通知全部活跃会话清空本地历史图片
+        self.shared.vision_photos.clear_all();
+        self.shared
+            .strip_images_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        if let Some(personal) = &conversation.personal_context {
+            personal.strip_all_images();
+        }
         true
     }
 

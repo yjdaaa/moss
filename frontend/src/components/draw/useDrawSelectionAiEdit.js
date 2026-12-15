@@ -124,8 +124,11 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
       throw new Error(drawAiErrorMessage(response));
     }
     result = response.data.result;
+    if (result?.route === "local") return result;
+    if (result?.route !== "semantic_edit") {
+      throw new Error("模型没有返回有效的微调指令，未发起重绘，请换个说法重试");
+    }
   }
-  if (result?.route === "local") return result;
   if (selection.actions.ai_edit) throw new Error(selection.actions.ai_edit);
   if (!settings) throw new Error("读不到 AI 模型设置");
   if (!enabled || !(settings.edit_model?.trim() || settings.image_model?.trim())) {

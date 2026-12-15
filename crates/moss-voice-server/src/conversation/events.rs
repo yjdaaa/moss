@@ -170,6 +170,8 @@ pub enum TurnEvent {
     },
     /// n162 标记本轮因识别、大模型、工具轮数超限等原因整体失败（会话收尾 `outcome` 记为 `"failed"`）。
     MarkTurnFailed,
+    /// n233 `keep_in_history()` 复核不通过时通知会话原地清空 `self.history`、`carried_photo` 与待消费照片，避免打断或重开开关时复活旧照片。
+    StripHistoryImages,
     /// 出错（记入事件；不含密钥与地址）。带诊断分类、建议与技术细节（2026-11-07 n68）。
     Failed(ProviderError),
     /// 出了问题但已自动补救（如流式识别失败改整段识别、主合成失败降级本地合成），记为警告。

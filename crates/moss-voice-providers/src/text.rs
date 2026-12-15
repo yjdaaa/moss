@@ -286,17 +286,40 @@ pub struct ThinkFilter {
     pending: String,
 }
 
+/// 在 UTF-8 字符串中按 ASCII 大小写不敏感查找纯 ASCII 标签，返回字节偏移（必落在 UTF-8 字符边界）。
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let n = needle.as_bytes();
+    if n.is_empty() || haystack.len() < n.len() {
+        return None;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .position(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn ends_with_ascii_ci(haystack: &str, suffix: &str) -> bool {
+    let h = haystack.as_bytes();
+    let s = suffix.as_bytes();
+    h.len() >= s.len() && h[h.len() - s.len()..].eq_ignore_ascii_case(s)
+}
+
+/// 文本是否含 `<think>` 起始标签（ASCII 大小写不敏感）。
+pub fn contains_think_open(text: &str) -> bool {
+    find_ascii_ci(text, ThinkFilter::OPEN).is_some()
+}
+
 impl ThinkFilter {
     const OPEN: &'static str = "<think>";
     const CLOSE: &'static str = "</think>";
 
-    /// 送入一段流式文字，返回去掉思考内容后能放出去的部分。
+    /// 送入一段流式文字，返回去掉思考内容后能放出去的部分（ASCII 大小写不敏感）。
     pub fn push(&mut self, delta: &str) -> String {
         self.pending.push_str(delta);
         let mut out = String::new();
         loop {
             let tag = if self.inside { Self::CLOSE } else { Self::OPEN };
-            if let Some(at) = self.pending.find(tag) {
+            if let Some(at) = find_ascii_ci(&self.pending, tag) {
                 if !self.inside {
                     out.push_str(&self.pending[..at]);
                 }
@@ -307,7 +330,7 @@ impl ThinkFilter {
             // 结尾可能是半个标签（标签全是 ASCII，按字节切不会切坏汉字）
             let keep = (1..tag.len())
                 .rev()
-                .find(|&n| self.pending.ends_with(&tag[..n]))
+                .find(|&n| ends_with_ascii_ci(&self.pending, &tag[..n]))
                 .unwrap_or(0);
             let split = self.pending.len() - keep;
             if !self.inside {
@@ -325,9 +348,9 @@ impl ThinkFilter {
     }
 }
 
-/// 一次性去掉整段文字里的 `<think>…</think>`（见 [`ThinkFilter`]）。
+/// 一次性去掉整段文字里的 `<think>…</think>`（ASCII 大小写不敏感，见 [`ThinkFilter`]）。
 pub fn strip_think(text: &str) -> String {
-    if !text.contains(ThinkFilter::OPEN) {
+    if !contains_think_open(text) {
         return text.to_owned();
     }
     let mut filter = ThinkFilter::default();

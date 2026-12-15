@@ -394,3 +394,115 @@ fn llm_thinking_off_param_is_sent_and_dropped_when_rejected() {
         "重测去掉参数"
     );
 }
+
+#[test]
+fn llm_probe_switches_to_max_completion_tokens_when_max_tokens_is_rejected() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    let tool = tool_call_chunk();
+    std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buffer).to_string();
+                if let Some(pos) = text.find("\r\n\r\n") {
+                    let length = text[..pos]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if buffer.len() >= pos + 4 + length {
+                        let parsed =
+                            serde_json::from_slice(&buffer[pos + 4..pos + 4 + length]).unwrap();
+                        let _ = tx.send(parsed);
+                        break;
+                    }
+                }
+            }
+            let reply = if attempt == 0 {
+                let body = r#"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported. Use 'max_completion_tokens' instead."}}"#;
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {tool}\n\ndata: [DONE]\n\n"
+                )
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    let resolved = resolve(
+        Section::Llm,
+        &input(&format!("http://127.0.0.1:{port}/v1"), "", "gpt-5.2-relay"),
+    )
+    .unwrap()
+    .unwrap();
+    let result = test_section_with(&resolved, None);
+    assert!(result.ok, "{result:?}");
+    let first = rx.recv().unwrap();
+    let second = rx.recv().unwrap();
+    assert_eq!(first["max_tokens"], 512);
+    assert!(first.get("max_completion_tokens").is_none());
+    assert!(second.get("max_tokens").is_none());
+    assert_eq!(second["max_completion_tokens"], 512);
+}
+
+#[test]
+fn llm_probe_retry_stream_error_does_not_mark_thinking_off_unsupported() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let reply = if attempt == 0 {
+                let body = r#"{"error":{"message":"unknown parameter enable_thinking"}}"#;
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                let body = r#"{"error":{"message":"rate limit exceeded"}}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    let off = serde_json::json!({"enable_thinking": false})
+        .as_object()
+        .cloned()
+        .unwrap();
+    let resolved = resolve(
+        Section::Llm,
+        &input(&format!("http://127.0.0.1:{port}/v1"), "", "qwen-test"),
+    )
+    .unwrap()
+    .unwrap();
+    let result = test_section_with(&resolved, Some(&off));
+    assert!(!result.ok, "{result:?}");
+    assert_eq!(
+        result.thinking_off, None,
+        "重试返回 HTTP 200 流式报错时绝不得标记 thinking_off=unsupported 污染全局缓存"
+    );
+}

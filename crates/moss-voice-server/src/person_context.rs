@@ -558,6 +558,17 @@ impl PersonContext {
         .ok()
         .flatten()
     }
+    /// 热替换对话模型或关闭 `keep_in_history` 时清空全部说话人内存历史中的图片，防止旧照片流入不兼容或未授权的新模型。
+    pub fn strip_all_images(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            for messages in state.histories.values_mut() {
+                for msg in messages {
+                    msg.images.clear();
+                }
+            }
+        }
+    }
+
     pub fn person_deleted(
         &self,
         id: &str,

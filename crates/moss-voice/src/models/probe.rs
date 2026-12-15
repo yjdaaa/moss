@@ -13,9 +13,45 @@ pub(super) fn chat_completions_payload(value: &serde_json::Value) -> &serde_json
     }
 }
 
+fn probe_prefers_max_completion_tokens(url: &str, model: &str) -> bool {
+    let Some(host) = reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+    else {
+        return false;
+    };
+    if host != "api.openai.com" && !host.ends_with(".api.openai.com") {
+        return false;
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    let base_model = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    base_model.starts_with("gpt-5")
+        || base_model.starts_with("o1")
+        || base_model.starts_with("o3")
+        || base_model.starts_with("o4")
+}
+
+fn probe_error_rejects_max_tokens(body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body);
+    let lower = text.to_ascii_lowercase();
+    lower.contains("max_tokens")
+        && (lower.contains("max_completion_tokens")
+            || lower.contains("unsupported parameter")
+            || lower.contains("not supported")
+            || lower.contains("does not support")
+            || lower.contains("unknown parameter")
+            || lower.contains("unrecognized")
+            || lower.contains("extra_forbidden")
+            || text.contains("不支持"))
+}
+
 /// 用一个最小测试工具定义流式请求大模型，收到首个 `tool_calls` 分片即判定成功并断开（对齐 magpie 探针）。
 pub fn llm_request_body(model: &str) -> serde_json::Value {
-    serde_json::json!({
+    llm_request_body_with_tokens(model, false)
+}
+
+fn llm_request_body_with_tokens(model: &str, use_max_completion_tokens: bool) -> serde_json::Value {
+    let mut body = serde_json::json!({
         "model": model,
         "messages": [
             {"role": "system", "content": "你是连接测试助手。收到消息后立即调用 get_time 工具，禁止思考或直接回答。"},
@@ -30,9 +66,17 @@ pub fn llm_request_body(model: &str) -> serde_json::Value {
             }
         }],
         "tool_choice": "auto",
-        "max_tokens": 512,
         "stream": true
-    })
+    });
+    if let Some(obj) = body.as_object_mut() {
+        let key = if use_max_completion_tokens {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        obj.insert(key.into(), serde_json::json!(512));
+    }
+    body
 }
 
 /// 大模型探针的分段计时（毫秒，自发出请求起算；2026-11-08 n73）：分清慢在网络 / 排队还是模型思考。
@@ -410,8 +454,11 @@ pub fn test_section_with(
         Ok(client) => client,
         Err(detail) => return finish(false, None, detail),
     };
-    let llm_body = |extra: Option<&serde_json::Map<String, serde_json::Value>>| {
-        let mut body = llm_request_body(&resolved.model);
+    let use_max_completion = section == Section::Llm
+        && probe_prefers_max_completion_tokens(&request_url, &resolved.model);
+    let llm_body = |extra: Option<&serde_json::Map<String, serde_json::Value>>,
+                    max_completion: bool| {
+        let mut body = llm_request_body_with_tokens(&resolved.model, max_completion);
         if let (Some(extra), Some(map)) = (extra, body.as_object_mut()) {
             for (key, value) in extra {
                 map.insert(key.clone(), value.clone());
@@ -428,7 +475,7 @@ pub fn test_section_with(
     let request = match section {
         Section::Llm => {
             with_openai_compat(client.post(&request_url), &request_url, &resolved.api_key)
-                .json(&llm_body(thinking_off))
+                .json(&llm_body(thinking_off, use_max_completion))
         }
         Section::Asr => {
             let boundary = format!(
@@ -455,23 +502,69 @@ pub fn test_section_with(
             }))
         }
     };
-    let mut response = match request.send() {
+    let deadline = started + TEST_TIMEOUT;
+    let remaining_budget = || deadline.checked_duration_since(Instant::now());
+    let Some(first_timeout) = remaining_budget() else {
+        return finish(false, None, "连接超时（15 秒内没有返回）".into());
+    };
+    let mut response = match request.timeout(first_timeout).send() {
         Ok(response) => response,
         Err(error) => return finish(false, None, describe_send_error(&error)),
     };
-    if thinking_off.is_some() && matches!(response.status().as_u16(), 400 | 422) {
-        // 服务不认“关闭思考”参数：去掉后按默认方式重测一次
-        let retry = with_openai_compat(client.post(&request_url), &request_url, &resolved.api_key)
-            .json(&llm_body(None))
-            .send();
-        response = match retry {
-            Ok(response) => response,
-            Err(error) => return finish(false, None, describe_send_error(&error)),
+    if section == Section::Llm && matches!(response.status().as_u16(), 400 | 422) {
+        let first_code = response.status().as_u16();
+        let err_bytes = match read_limited(response) {
+            Ok(bytes) => bytes,
+            Err(detail) => return finish(false, Some(first_code), detail),
         };
-        if response.status().is_success() {
-            thinking_note = Some("unsupported");
+        let switch_max_completion =
+            !use_max_completion && probe_error_rejects_max_tokens(&err_bytes);
+        let retry_without_thinking = thinking_off.is_some();
+        if switch_max_completion || retry_without_thinking {
+            let next_max_completion = use_max_completion || switch_max_completion;
+            let next_extra = if switch_max_completion {
+                let lower = String::from_utf8_lossy(&err_bytes).to_ascii_lowercase();
+                if lower.contains("thinking") || lower.contains("reasoning") {
+                    None
+                } else {
+                    thinking_off
+                }
+            } else {
+                None
+            };
+            let Some(retry_timeout) = remaining_budget() else {
+                return finish(false, None, "连接超时（15 秒内没有返回）".into());
+            };
+            let retry =
+                with_openai_compat(client.post(&request_url), &request_url, &resolved.api_key)
+                    .timeout(retry_timeout)
+                    .json(&llm_body(next_extra, next_max_completion))
+                    .send();
+            response = match retry {
+                Ok(response) => response,
+                Err(error) => return finish(false, None, describe_send_error(&error)),
+            };
+            if next_extra.is_none() && thinking_off.is_some() {
+                if response.status().is_success() {
+                    thinking_note = Some("unsupported");
+                } else {
+                    thinking_note = None;
+                }
+            }
         } else {
-            thinking_note = None;
+            let mut detail = http_error_detail_for_url(
+                first_code,
+                &err_bytes,
+                Some(&resolved.api_key),
+                Some(&request_url),
+            );
+            if resolved
+                .model
+                .eq_ignore_ascii_case("decision-model-preview")
+            {
+                detail.push_str("（decision-model-preview 为千问 System One 路由模型，不能作为对话大模型，请改选 qwen3.8-flash、qwen3.7-plus 等对话模型）");
+            }
+            return finish(false, Some(first_code), detail);
         }
     }
     let headers_ms = started.elapsed().as_millis() as u64;
@@ -518,7 +611,13 @@ pub fn test_section_with(
             started,
             &mut stats,
         );
-        let timing = llm_timing_text(&stats, thinking_note);
+        let valid_reply = matches!(
+            outcome,
+            Ok(LlmProbeOutcome::ToolCall | LlmProbeOutcome::MessageWithoutToolCall)
+        );
+        // 仅在重试收到有效模型回复时才标记 thinking_off=unsupported，防止 HTTP 200 流式报错/坏格式污染全局缓存
+        let effective_thinking_note = if valid_reply { thinking_note } else { None };
+        let timing = llm_timing_text(&stats, effective_thinking_note);
         let mut result = match outcome {
             Ok(LlmProbeOutcome::ToolCall) => finish(
                 true,
@@ -545,7 +644,7 @@ pub fn test_section_with(
             ),
             Err(detail) => finish(false, Some(code), detail),
         };
-        result.thinking_off = thinking_note.map(str::to_owned);
+        result.thinking_off = effective_thinking_note.map(str::to_owned);
         return result;
     }
     let bytes = match read_limited(response) {

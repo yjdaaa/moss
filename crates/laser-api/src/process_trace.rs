@@ -1369,7 +1369,23 @@ impl ApiService {
             format!("失败（HTTP {status}）：{detail}")
         };
         let reply = if begun.summary_only {
-            serde_json::json!({"body_bytes": response.len() - body_start})
+            let error_code = parsed
+                .pointer("/detail/error_code")
+                .and_then(|v| v.as_str())
+                .filter(|code| {
+                    !code.is_empty()
+                        && code.len() <= 64
+                        && code
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                });
+            match error_code {
+                Some(code) => serde_json::json!({
+                    "body_bytes": response.len() - body_start,
+                    "error_code": code,
+                }),
+                None => serde_json::json!({"body_bytes": response.len() - body_start}),
+            }
         } else if response.len() > LARGE_BODY_BYTES {
             save_large_body(
                 trace,

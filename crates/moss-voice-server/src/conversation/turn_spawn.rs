@@ -75,6 +75,7 @@ pub fn spawn_turn_gated(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -96,6 +97,7 @@ pub(crate) fn spawn_turn_traced(
     repeatable_reply: Option<crate::session::RepeatableSlot>,
     recent_silenced: Option<String>,
     phrase_picker: Option<Arc<PhrasePicker>>,
+    vision: Option<Arc<dyn crate::vision::VisionFactory>>,
 ) -> (
     tokio::task::JoinHandle<()>,
     tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
@@ -143,6 +145,7 @@ pub(crate) fn spawn_turn_traced(
         repeatable_reply,
         recent_silenced,
         phrase_picker,
+        vision,
     };
     let handle = tokio::spawn(async move {
         match input {

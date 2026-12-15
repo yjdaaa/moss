@@ -1225,6 +1225,8 @@ struct Session<'a> {
     turn: Option<ActiveTurn>,
     /// 个人模式下尚未提交到任何说话人历史的视觉照片上下文（被 Ignored / 暂停切回 / 思考合并 / 打断且未识别出原话时暂存到下一轮）
     carried_photo: Option<ChatMessage>,
+    /// 已同步的全局清图代次（对应 `Shared::strip_images_epoch`，热换大模型时无锁清空本地历史图片与暂存照片）
+    seen_strip_images_epoch: u64,
     last_verified_person: Option<VerifiedPersonHint>,
     vision_host: Option<String>,
     vision_token: Option<String>,

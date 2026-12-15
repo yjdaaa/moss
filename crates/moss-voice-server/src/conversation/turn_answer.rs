@@ -50,13 +50,47 @@ impl Turn {
         (fused.into(), Some(kind))
     }
 
+    /// 仅当消息携带历史/待注入图片时，在后台阻塞池复核 `VisionFactory::keep_in_history()`；
+    /// 一旦关闭视觉、关闭留图或当前模型被标为 `TextOnly`，就地剥离全部 `images`（含声纹个人历史）并通知会话清理本地缓存，
+    /// 绝不阻塞 Tokio 音频主循环或 `FastStop` 急停快路径。
+    async fn enforce_history_photo_gate(
+        &self,
+        primary: &mut [ChatMessage],
+        extra: &mut [ChatMessage],
+    ) {
+        let has_images = primary.iter().any(|m| !m.images.is_empty())
+            || extra.iter().any(|m| !m.images.is_empty());
+        if !has_images {
+            return;
+        }
+        let Some(factory) = self.vision.clone() else {
+            return;
+        };
+        let allow = tokio::task::spawn_blocking(move || factory.keep_in_history())
+            .await
+            .unwrap_or(false);
+        if !allow {
+            for msg in primary.iter_mut() {
+                msg.images.clear();
+            }
+            for msg in extra.iter_mut() {
+                msg.images.clear();
+            }
+            if let Some(personal) = &self.conversation.personal_context {
+                personal.strip_all_images();
+            }
+            self.send(TurnEvent::StripHistoryImages);
+        }
+    }
+
     /// 后台查询结果出来后的主动播报：不给工具，只让大模型把结果说成一两句话。
     pub(super) async fn report(
         &self,
         question: String,
         results: String,
-        history: Vec<ChatMessage>,
+        mut history: Vec<ChatMessage>,
     ) {
+        self.enforce_history_photo_gate(&mut history, &mut []).await;
         let settings = &self.conversation.settings;
         let system = build_session_system_prompt(&self.conversation.system_prompt(), false, false);
         let mut messages = vec![ChatMessage::system(system)];
@@ -322,6 +356,8 @@ impl Turn {
                         } else {
                             Vec::new()
                         };
+                    self.enforce_history_photo_gate(&mut done_msgs, &mut [])
+                        .await;
                     done_msgs.push(ChatMessage::user(text));
                     done_msgs.push(ChatMessage::assistant(repeat_speech));
                     self.send(TurnEvent::Done {
@@ -360,13 +396,15 @@ impl Turn {
             };
             scope
         };
-        let (history, personal_turn_prefix) = if self.simulated {
+        let (mut history, mut personal_turn_prefix) = if self.simulated {
             (history, Vec::new())
         } else if let Some(personal) = &self.conversation.personal_context {
             (personal.history(&self.context, scope.as_ref()), history)
         } else {
             (history, Vec::new())
         };
+        self.enforce_history_photo_gate(&mut history, &mut personal_turn_prefix)
+            .await;
         let tool_executor = self.conversation.tools.clone();
         let mut tools = tokio::task::spawn_blocking(move || tool_executor.tools())
             .await
