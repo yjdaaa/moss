@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 优化 TTS 引号与书名号流式分句，并细化第三方 MCP 停用态权限展示与重连提示（n234，2026-12-15）
+
+- **现象**：TTS 流式分句器此前遇标点直接切句，会把紧随的右引号/括号残留在下一句开头、把短书名号 `《你好，李焕英》` 从中间劈开，且英文 `"OK." Then` 遇闭引号无法在句点切分；第三方 MCP 卡片在服务停用时把工具权限下拉框误显为「禁用」，且修改已启用服务的单工具权限时未提示重连或本机程序重启。
+- **根因与修复**：`moss-voice-providers/src/text.rs` 新增 `absorb_closers`（吸收标点后已到达缓冲的闭合引号/括号及句末连标，不跨 `\n` 且冒号后不吞对称直引号 `"`/`'`；英文句点跳过闭引号遇空白正常切句），在 `clean_for_speech` 中剥除跨块残留的句首非对称闭合符（保留英文对称开引号），并由 `Segmenter::find_cut`、`last_pause` 与 `find_display_cut` 共用 `BookTitleGuard`（`《》` 上限 12 字、支持嵌套、超长或遇 `\n` 归零，严守 `Segmenter cut <= DisplaySentenceTracker cut`）；`VoiceMcpCard.jsx` 工具下拉框改读已保存 `config.policies?.[tool.original]`（默认 `ask`），停用时旁注「服务已停用」并支持预改，改权限弹窗按启用/停用及 `stdio` 区分重连/重启提示（同步 `n234` 与 `moss-external-mcp.md`）。
+- **验证**：`text.rs` 新增覆盖 13 类引号/书名号/字幕联动/超时与冒号边界的回归测试，`voiceMcp.browser.mjs` 补齐 `streamable_http` 启用/停用与 `stdio` 三态弹窗及停用态策略编辑断言；经 2 轮独立上下文只读复审清零（0 Blocker / 0 Important / 0 Minor）；`node scripts/verify.mjs --finish --serial`（142 项脚本、全工作区 clippy 与 2299 项 Rust 单测、ESLint、772 项前端单测、26/26 项 Playwright 浏览器测试、前端构建与本机 `MOSS.app` 快更验签）全绿；`voiceMcp.browser.mjs` Windows 分支待 CI、真机语音待实测，状态 `partial / unverified`。
+- **关联**：`crates/moss-voice-providers/src/text.rs`、`frontend/src/components/VoiceMcpCard.jsx`、`frontend/tests/voiceMcp.browser.mjs`、`docs/integration/moss-external-mcp.md`、`docs/integration/revisions/native-voice-spec.md`。
+
 ### 补齐视觉与画板 AI 的 P0 隐私/防乱扣费门禁及 P1 跨平台协议兼容加固（n233 / r117，2026-12-15）
 
 - **现象**：视觉与画板 AI 经官方文档核查与架构审计暴露出 P0 隐私/防乱扣费缺口与跨平台协议隐患：视觉总开关关闭时 Colab 可绕过或误显接管中、失败追踪仍存照片/原文、在途拒图写 `TextOnly` 后被 `still_current` 覆写为 403、含图轮次可能切到备用模型或跨热换/声纹残留历史照片；画板 `/api/draw/ai-parse-instruction` 对异常输出静默降级 `semantic_edit` 易触发付费重绘、损坏配置或并发保存存在错发旧密钥风险，且多平台思考/推理模型与 `gpt-image-*` 存在参数兼容缺口。

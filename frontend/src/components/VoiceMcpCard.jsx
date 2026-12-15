@@ -61,7 +61,14 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
   const policy = async (record, tool, value) => {
     const next = mcpForm(record);
     next.policies[tool.original] = value;
-    const message = value === "allow" ? `把 ${tool.name} 设为免批准？仅在你确认服务可信且工具只读时使用；服务可能谎报能力。` : `把 ${tool.name} 设为“${MCP_POLICIES[value]}”？此服务旧审批将失效。`;
+    const effectNote = record.config.enabled
+      ? next.type === "stdio"
+        ? "此服务旧审批将失效，服务会重新连接，本机程序会重启。"
+        : "此服务旧审批将失效，服务会重新连接。"
+      : "服务当前已停用，修改将在重新启用后生效。";
+    const message = value === "allow"
+      ? `把 ${tool.name} 设为免批准？仅在你确认服务可信且工具只读时使用；服务可能谎报能力。${effectNote}`
+      : `把 ${tool.name} 设为“${MCP_POLICIES[value]}”？${effectNote}`;
     if (!(await showConfirm(message, { title: "修改工具权限？", tone: "warning", confirmText: "确认修改" }))) return;
     await act(() => voiceApi.mcpSave(mcpSavePayload(next, status.revision)));
   };
@@ -119,7 +126,10 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
         <p className="voice-muted">{config.transport?.type === "stdio" ? "本机程序" : "Streamable HTTP"} · 连接成功 {connection?.connections || 0} 次{connection?.retry_seconds ? ` · ${connection.retry_seconds} 秒退避重连` : ""}</p>
         {connection?.last_error && <p className="voice-hint voice-hint--warn">{connection.last_error}</p>}
         <div className="voice-actions"><button className="btn btn-ghost" disabled={busy || Boolean(form)} onClick={() => { setNote(""); edit(record); }}>编辑设置</button><button className="btn btn-ghost" disabled={busy || !config.enabled} onClick={() => reconnect(config.name)}><RefreshCw size={14} />重新连接</button><button className="btn btn-ghost" disabled={busy} onClick={() => remove(record)}><Trash2 size={14} />移除</button></div>
-        {Array.isArray(connection?.tools) && connection.tools.length > 0 && <div className="ob-tbl voice-tbl"><table><thead><tr><th>工具</th><th>权限</th><th>本次运行</th><th>最近调用</th></tr></thead><tbody>{connection.tools.map((tool) => <tr key={tool.name}><td className="voice-mcp-cell"><b>{tool.name}</b><div className="ob-sub">{tool.description}</div>{tool.blocked_reason && <div className="voice-bad">{tool.blocked_reason}</div>}</td><td><select className="text-input" value={tool.permission} disabled={busy || Boolean(form)} aria-label={`${tool.name} 权限`} onChange={(e) => policy(record, tool, e.target.value)}>{Object.entries(MCP_POLICIES).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select></td><td>调用 {tool.stats.calls} 次<br />失败 {tool.stats.failures} 次</td><td>{time(tool.stats.last_call_at)}</td></tr>)}</tbody></table></div>}
+        {Array.isArray(connection?.tools) && connection.tools.length > 0 && <div className="ob-tbl voice-tbl"><table><thead><tr><th>工具</th><th>权限</th><th>本次运行</th><th>最近调用</th></tr></thead><tbody>{connection.tools.map((tool) => {
+          const savedPolicy = Object.hasOwn(MCP_POLICIES, config.policies?.[tool.original]) ? config.policies[tool.original] : "ask";
+          return <tr key={tool.name}><td className="voice-mcp-cell"><b>{tool.name}</b><div className="ob-sub">{tool.description}</div>{tool.blocked_reason && <div className="voice-bad">{tool.blocked_reason}</div>}</td><td><select className="text-input" value={savedPolicy} disabled={busy || Boolean(form)} aria-label={`${tool.name} 权限`} onChange={(e) => policy(record, tool, e.target.value)}>{Object.entries(MCP_POLICIES).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select>{!config.enabled && <div className="ob-sub">服务已停用</div>}</td><td>调用 {tool.stats.calls} 次<br />失败 {tool.stats.failures} 次</td><td>{time(tool.stats.last_call_at)}</td></tr>;
+        })}</tbody></table></div>}
       </div>;
     })}
     {audit.length > 0 && <details className="voice-fold voice-builtin-models"><summary>最近审批与审计（最多 50 条）</summary><div className="ob-tbl voice-tbl"><table><thead><tr><th>时间</th><th>操作</th><th>工具／服务</th><th>结果</th></tr></thead><tbody>{audit.map((entry, index) => <tr key={index}><td>{time(entry.at)}</td><td>{AUDIT[entry.action] || entry.action}<div className="ob-sub">{entry.detail?.reason}</div></td><td className="voice-mcp-cell-2">{entry.target}</td><td>{entry.result === "ok" ? "已记录" : entry.result === "denied" ? "已拒绝" : "未完成"}</td></tr>)}</tbody></table></div></details>}

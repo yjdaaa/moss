@@ -54,13 +54,13 @@ try {
         status.servers=status.servers.filter(r=>r.config.name!==config.name);
         status.servers.push({config,secret_set:Object.fromEntries(Object.values(refs).map(ref=>[ref,true]))});
         status.connections=status.connections.filter(r=>r.name!==config.name);
-        status.connections.push({name:config.name,state:config.enabled?'connected':'disabled',connections:1,last_error:null,retry_seconds:null,tools:[{name:`${config.name}__read`,original:'read',description:'测试用只读工具，不访问文件或网络',permission:config.policies.read || 'ask',stats:{calls:2,failures:0,last_call_at:1791620000},blocked_reason:null}]});
+        status.connections.push({name:config.name,state:config.enabled?'connected':'disabled',connections:1,last_error:null,retry_seconds:null,tools:[{name:`${config.name}__read`,original:'read',description:'测试用只读工具，不访问文件或网络',permission:config.enabled?(config.policies.read || 'ask'):'disabled',stats:{calls:2,failures:0,last_call_at:1791620000},blocked_reason:null}]});
         status.revision=`r${++serial}`;
         status.audit=[{at:1791620000,action:'external_mcp_config_changed',target:config.name,result:'ok',detail:{reason:old?'配置已更新':'配置已保存'}}];
         return structuredClone(status);
       }
       if(command==='voice_mcp_reconnect'){assert.equal(args.confirmed,true);return structuredClone(status);}
-      if(command==='voice_mcp_delete'){assert.equal(args.confirmed,true);assert.equal(args.revision,status.revision);status={...status,revision:`r${++serial}`,servers:[],connections:[]};keys.clear();return structuredClone(status);}
+      if(command==='voice_mcp_delete'){assert.equal(args.confirmed,true);assert.equal(args.revision,status.revision);status={...status,revision:`r${++serial}`,servers:status.servers.filter(r=>r.config.name!==args.name),connections:status.connections.filter(c=>c.name!==args.name)};if(!status.servers.length)keys.clear();return structuredClone(status);}
       throw Error(`Unexpected command ${command}`);
     });
     await page.route('**/*',route=>new URL(route.request().url()).origin===base?route.continue():route.abort());
@@ -92,15 +92,48 @@ try {
     assert.deepEqual(calls.filter(c=>c.command==='voice_mcp_save')[1].args.input.secrets,{});
     await page.getByLabel('notes__read 权限',{exact:true}).selectOption('allow');
     await page.waitForFunction(()=>document.querySelector('select[aria-label="notes__read 权限"]')?.value==='allow');
-    assert.ok(dialogs.some(text=>text.includes('免批准')&&text.includes('只读')));
+    const httpAllowDialog=dialogs.at(-1)||'';
+    assert.ok(httpAllowDialog.includes('免批准')&&httpAllowDialog.includes('只读')&&httpAllowDialog.includes('服务会重新连接'));
+    assert.ok(!httpAllowDialog.includes('本机程序会重启'),'Streamable HTTP 服务切权限不应提示本机程序重启');
+    // 停用服务后仍展示已保存的工具策略（并提示服务已停用），修改后立即可见
+    await page.getByRole('button',{name:'编辑设置',exact:true}).click();
+    await page.locator('#voice-mcp-enabled').uncheck();
+    await page.locator('#voice-mcp-save').click();
+    await page.waitForFunction(()=>!document.querySelector('#voice-mcp-form'));
+    assert.equal(await page.getByLabel('notes__read 权限',{exact:true}).inputValue(),'allow','停用服务时下拉框应保持展示已保存的权限');
+    assert.ok(await page.locator('#voice-mcp-server-notes').innerText().then(t=>t.includes('服务已停用')));
+    await page.getByLabel('notes__read 权限',{exact:true}).selectOption('ask');
+    await page.waitForFunction(()=>document.querySelector('select[aria-label="notes__read 权限"]')?.value==='ask');
+    const disabledDialog=dialogs.at(-1)||'';
+    assert.ok(disabledDialog.includes('服务当前已停用'));
+    assert.ok(!disabledDialog.includes('服务会重新连接')&&!disabledDialog.includes('本机程序会重启'));
+    await page.getByRole('button',{name:'编辑设置',exact:true}).click();
+    await page.locator('#voice-mcp-enabled').check();
+    await page.locator('#voice-mcp-save').click();
+    await page.waitForFunction(()=>!document.querySelector('#voice-mcp-form'));
+    // stdio 服务启用态切权限应明确提示本机程序会重启
+    await page.locator('#voice-mcp-add').click();
+    await page.locator('#voice-mcp-name').fill('localtool');
+    await page.locator('#voice-mcp-type').selectOption('stdio');
+    await page.locator('#voice-mcp-command').fill('node');
+    await page.locator('#voice-mcp-args').fill('["helper.mjs"]');
+    await page.locator('#voice-mcp-enabled').check();
+    await page.locator('#voice-mcp-save').click();
+    await page.locator('#voice-mcp-server-localtool').waitFor();
+    await page.getByLabel('localtool__read 权限',{exact:true}).selectOption('disabled');
+    await page.waitForFunction(()=>document.querySelector('select[aria-label="localtool__read 权限"]')?.value==='disabled');
+    const stdioDialog=dialogs.at(-1)||'';
+    assert.ok(stdioDialog.includes('服务会重新连接')&&stdioDialog.includes('本机程序会重启'));
+    await page.locator('#voice-mcp-server-localtool').getByRole('button',{name:'移除',exact:true}).click();
+    await page.waitForFunction(()=>!document.querySelector('#voice-mcp-server-localtool'));
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,'desktop width should not overflow');
     await page.getByText('最近审批与审计（最多 50 条）',{exact:true}).click();
     await page.screenshot({path:path.join(output,`nv9-${width}.png`),fullPage:true});
-    await page.getByRole('button',{name:'重新连接',exact:true}).click();
-    await page.getByRole('button',{name:'移除',exact:true}).click();
+    await page.locator('#voice-mcp-server-notes').getByRole('button',{name:'重新连接',exact:true}).click();
+    await page.locator('#voice-mcp-server-notes').getByRole('button',{name:'移除',exact:true}).click();
     await page.waitForFunction(()=>!document.querySelector('#voice-mcp-server-notes'));
     assert.equal(calls.filter(c=>c.command==='voice_mcp_reconnect').length,1);
-    assert.equal(calls.filter(c=>c.command==='voice_mcp_delete').length,1);
+    assert.equal(calls.filter(c=>c.command==='voice_mcp_delete').length,2);
     assert.deepEqual(errors,[]);
     console.log(`PASS NV9 ${width}px: add, separate password save, blank preserve, HTTPS check, policy warning, reconnect, remove, stats/audit, no overflow`);
     await page.close();

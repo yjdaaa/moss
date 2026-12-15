@@ -414,7 +414,9 @@ pub fn clean_for_speech(text: &str) -> String {
     }
     lines
         .join("，")
-        .trim_start_matches(|c: char| is_pause(c) || c == '、' || c.is_whitespace())
+        .trim_start_matches(|c: char| {
+            is_pause(c) || c == '、' || c.is_whitespace() || is_asymmetric_closing_quote(c)
+        })
         .to_owned()
 }
 
@@ -548,10 +550,12 @@ impl Segmenter {
         }
     }
 
-    /// 下一个切点（字节位置，含标点本身）。
+    /// 下一个切点（字节位置，含标点本身与缓冲区内已紧跟到达的闭合引号/括号）。
     fn find_cut(&self) -> Option<usize> {
         let mut chars = self.buffer.char_indices().peekable();
+        let mut book_title = BookTitleGuard::default();
         while let Some((at, c)) = chars.next() {
+            let in_protected_book_title = book_title.step(c);
             let end = at + c.len_utf8();
             let (boundary, min_chars) = if self.sent_any {
                 if is_end(c) {
@@ -574,6 +578,9 @@ impl Segmenter {
                 (false, self.min_first_chars)
             };
             if boundary {
+                if in_protected_book_title && c != '\n' {
+                    continue;
+                }
                 // 保护数字千分位（1,200）与时间（14:30）：紧跟在数字后的半角逗号/冒号若后续是数字或尚未收齐则不切
                 if matches!(c, ',' | ':')
                     && self.buffer[..at].ends_with(|ch: char| ch.is_ascii_digit())
@@ -581,8 +588,13 @@ impl Segmenter {
                 {
                     continue;
                 }
+                let cut_end = if c == '\n' {
+                    end
+                } else {
+                    absorb_closers(&self.buffer, end, is_end(c), !matches!(c, '：' | ':'))
+                };
                 // 有足够可读内容才切（避免开头的孤立标点或句首/句中 1~2 字碎句单独发起 TTS 导致播完断流；换行符保持分行）
-                let count = speakable_char_count(&self.buffer[..end]);
+                let count = speakable_char_count(&self.buffer[..cut_end]);
                 if count >= min_chars
                     || (c == '\n' && count >= 1)
                     || (c == '\n' && !self.buffer[..at].trim().is_empty())
@@ -590,7 +602,7 @@ impl Segmenter {
                     // 首句已送出（喇叭正在播放）时，若逗号后还没流够 8 个字就暂缓切分观察；一旦 ≤8 字内即见句号便合并整句送出，
                     // 超过 8 字或遇到新逗号则立即在当前逗号切开。首句未送出时保持 6 字首逗快切，保证冷启动首声延迟最低。
                     if self.sent_any && is_clause_pause(c) {
-                        match inspect_clause_tail(&self.buffer[end..], 8) {
+                        match inspect_clause_tail(&self.buffer[cut_end..], 8) {
                             ClauseTailState::NearSentenceEnd => continue,
                             ClauseTailState::Undecided
                                 if self.buffer.chars().count() <= MAX_CHARS =>
@@ -602,32 +614,32 @@ impl Segmenter {
                     } else if !self.sent_any
                         && self.min_first_chars >= QWEN3_FIRST_PAUSE_MIN_CHARS
                         && is_clause_pause(c)
-                        && inspect_clause_tail(&self.buffer[end..], 8)
+                        && inspect_clause_tail(&self.buffer[cut_end..], 8)
                             == ClauseTailState::NearSentenceEnd
                     {
                         continue;
                     }
-                    return Some(end);
+                    return Some(cut_end);
                 }
                 if count == 0 && c == '\n' {
                     return Some(end);
                 }
                 continue;
             }
-            if c == '.' {
+            if c == '.' && !in_protected_book_title {
                 let period_min = if self.sent_any {
                     self.min_next_chars
                 } else {
                     self.min_first_end_chars
                 };
-                match chars.peek() {
-                    Some((_, next))
-                        if next.is_whitespace()
-                            && speakable_char_count(&self.buffer[..end]) >= period_min =>
-                    {
-                        return Some(end);
-                    }
-                    _ => {}
+                let after_closers = absorb_closers(&self.buffer, end, false, true);
+                if self.buffer[after_closers..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace)
+                    && speakable_char_count(&self.buffer[..after_closers]) >= period_min
+                {
+                    return Some(after_closers);
                 }
             }
         }
@@ -635,30 +647,98 @@ impl Segmenter {
     }
 
     fn last_pause(&self) -> Option<usize> {
-        self.buffer
-            .char_indices()
-            .rev()
-            .find(|&(at, c)| {
-                if !is_pause(c) {
-                    return false;
-                }
-                if matches!(c, ',' | ':')
-                    && self.buffer[..at].ends_with(|ch: char| ch.is_ascii_digit())
-                    && self.buffer[at + c.len_utf8()..]
-                        .chars()
-                        .next()
-                        .is_none_or(|next| next.is_ascii_digit())
-                {
-                    return false;
-                }
-                true
-            })
-            .map(|(at, c)| at + c.len_utf8())
+        let mut book_title = BookTitleGuard::default();
+        let mut chars = self.buffer.char_indices().peekable();
+        let mut last = None;
+        while let Some((at, c)) = chars.next() {
+            let in_protected_book_title = book_title.step(c);
+            if !is_pause(c) || in_protected_book_title {
+                continue;
+            }
+            if matches!(c, ',' | ':')
+                && self.buffer[..at].ends_with(|ch: char| ch.is_ascii_digit())
+                && chars.peek().is_none_or(|(_, next)| next.is_ascii_digit())
+            {
+                continue;
+            }
+            let end = at + c.len_utf8();
+            last = Some(if c == '\n' {
+                end
+            } else {
+                absorb_closers(&self.buffer, end, is_end(c), !matches!(c, '：' | ':'))
+            });
+        }
+        last
     }
 }
 
+/// 书名号 `《》` 内允许跳过内部标点切分的最大可读字符数；超过则兜底恢复正常切分，防未闭合书名号拖慢首句。
+const BOOK_TITLE_MAX_PROTECT_CHARS: usize = 12;
+
+/// 书名号 `《》` 保护状态机：`find_cut`、`last_pause` 与 `find_display_cut` 共用，
+/// 支持嵌套并在超长或遇换行时归零，保证任意合法切点处 `depth == 0`，维持 `Segmenter cut <= DisplaySentenceTracker cut`。
+#[derive(Default)]
+struct BookTitleGuard {
+    depth: usize,
+    chars: usize,
+}
+
+impl BookTitleGuard {
+    fn step(&mut self, c: char) -> bool {
+        if c == '\n' {
+            self.depth = 0;
+            self.chars = 0;
+            return false;
+        }
+        if c == '《' {
+            if self.depth == 0 {
+                self.chars = 0;
+            }
+            self.depth += 1;
+        } else if c == '》' {
+            self.depth = self.depth.saturating_sub(1);
+            if self.depth == 0 {
+                self.chars = 0;
+            }
+        } else if self.depth > 0 && c.is_alphanumeric() {
+            self.chars += 1;
+            if self.chars > BOOK_TITLE_MAX_PROTECT_CHARS {
+                self.depth = 0;
+                self.chars = 0;
+            }
+        }
+        self.depth > 0
+    }
+}
+
+/// 非对称右闭合符号：流式切分跨分块残留于下一句开头时可安全裁掉，不误伤英文对称开引号 `"` / `'`。
+fn is_asymmetric_closing_quote(c: char) -> bool {
+    matches!(c, '”' | '’' | '）' | ')' | '」' | '』' | '》')
+}
+
 fn is_closing_quote(c: char) -> bool {
-    matches!(c, '”' | '’' | '"' | '）' | ')' | '」' | '』' | '》')
+    is_asymmetric_closing_quote(c) || matches!(c, '"' | '\'')
+}
+
+fn absorb_closers(
+    buf: &str,
+    mut end: usize,
+    after_sentence_end: bool,
+    allow_symmetric_quotes: bool,
+) -> usize {
+    for c in buf[end..].chars() {
+        let is_closer = if allow_symmetric_quotes {
+            is_closing_quote(c)
+        } else {
+            is_asymmetric_closing_quote(c)
+        };
+        if is_closer || (after_sentence_end && is_sentence_punct(c)) {
+            end += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
 }
 
 fn is_sentence_punct(c: char) -> bool {
@@ -666,31 +746,30 @@ fn is_sentence_punct(c: char) -> bool {
 }
 
 fn find_display_cut(raw: &str) -> Option<usize> {
-    let mut chars = raw.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        let mut end = at + c.len_utf8();
+    let mut book_title = BookTitleGuard::default();
+    for (at, c) in raw.char_indices() {
+        let in_protected_book_title = book_title.step(c);
+        let end = at + c.len_utf8();
         if c == '\n' {
             return Some(end);
         }
-        if is_sentence_punct(c) {
-            if speakable_char_count(&raw[..end]) >= DEFAULT_NEXT_END_MIN_CHARS {
-                while let Some(&(_, next)) = chars.peek() {
-                    if is_sentence_punct(next) || is_closing_quote(next) {
-                        end += next.len_utf8();
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                return Some(end);
+        if is_sentence_punct(c) && !in_protected_book_title {
+            let cut_end = absorb_closers(raw, end, true, true);
+            if speakable_char_count(&raw[..cut_end]) >= DEFAULT_NEXT_END_MIN_CHARS {
+                return Some(cut_end);
             }
             continue;
         }
-        if c == '.'
-            && chars.peek().is_some_and(|(_, next)| next.is_whitespace())
-            && speakable_char_count(&raw[..end]) >= DEFAULT_NEXT_END_MIN_CHARS
-        {
-            return Some(end);
+        if c == '.' && !in_protected_book_title {
+            let after_closers = absorb_closers(raw, end, false, true);
+            if raw[after_closers..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace)
+                && speakable_char_count(&raw[..after_closers]) >= DEFAULT_NEXT_END_MIN_CHARS
+            {
+                return Some(after_closers);
+            }
         }
     }
     None
@@ -1285,6 +1364,209 @@ mod tests {
         assert_eq!(
             run_qwen(&["三毫米东北椴木板推荐功率百分之六十，别切不透。"]),
             vec!["三毫米东北椴木板推荐功率百分之六十，别切不透。"]
+        );
+    }
+
+    #[test]
+    fn segmenter_handles_closing_quotes_stray_closers_and_book_titles() {
+        let run = |deltas: &[&str]| -> Vec<String> {
+            let mut seg = Segmenter::new();
+            let now = Instant::now();
+            let mut out = Vec::new();
+            for d in deltas {
+                out.extend(seg.push(d, now));
+            }
+            out.extend(seg.finish());
+            out
+        };
+
+        // 1. 整块推入：标点后已到达的右引号一并吸进当前分句，不留给下一句
+        assert_eq!(
+            run(&["他说：“你好，我是小智。”然后走了。"]),
+            vec!["他说：“你好，我是小智。”", "然后走了。"]
+        );
+
+        // 2. 逐字推入（” 晚一拍到）：不干等也不在下一段开头留下落单 ”
+        let streamed: Vec<String> = "他说：“你好，我是小智。”然后走了。"
+            .chars()
+            .map(|c| c.to_string())
+            .collect();
+        let streamed_refs: Vec<&str> = streamed.iter().map(String::as_str).collect();
+        let streamed_out = run(&streamed_refs);
+        assert_eq!(streamed_out, vec!["他说：“你好，我是小智。", "然后走了。"]);
+        assert!(streamed_out.iter().all(|s| !s.starts_with('”')));
+
+        // 3. 。与 ” 分块到达 + DisplaySentenceTracker 联动：屏幕字幕无落单 ”，分句与显示句一一对应
+        let mut seg = Segmenter::new();
+        let mut tracker = DisplaySentenceTracker::new();
+        let t0 = Instant::now();
+        let c1 = seg.push_clauses("他说：“你好，我是小智。", t0);
+        tracker.push("他说：“你好，我是小智。");
+        assert_eq!(c1.len(), 1);
+        assert_eq!(c1[0].text, "他说：“你好，我是小智。");
+        let sub1 = tracker.take_for_clause_end(c1[0].end_byte).unwrap();
+        assert_eq!(sub1, "他说：“你好，我是小智。");
+
+        let c2 = seg.push_clauses("”然后走了。", t0);
+        tracker.push("”然后走了。");
+        assert_eq!(c2.len(), 1);
+        assert_eq!(c2[0].text, "然后走了。");
+        let sub2 = tracker.take_for_clause_end(c2[0].end_byte).unwrap();
+        assert_eq!(sub2, "然后走了。");
+        assert!(!sub2.starts_with('”'));
+
+        // 4. 逗号后紧跟闭引号、括号与连打感叹号+闭引号
+        assert_eq!(
+            run(&["“你好，欢迎你过来，”他说，今天天气真好。"]),
+            vec!["“你好，欢迎你过来，”", "他说，今天天气真好。"]
+        );
+        assert_eq!(
+            run(&["（详见说明书。）下一句。"]),
+            vec!["（详见说明书。）", "下一句。"]
+        );
+        assert_eq!(
+            run(&["太好了！！”然后继续。"]),
+            vec!["太好了！！”", "然后继续。"]
+        );
+
+        // 5. 英文引号、句点跳过闭引号、撇号不误伤、开头的对称直引号保留
+        assert_eq!(
+            run(&["\"Really?\" she asked."]),
+            vec!["\"Really?\"", "she asked."]
+        );
+        assert_eq!(
+            run(&["\"OK.\" Then continue."]),
+            vec!["\"OK.\"", "Then continue."]
+        );
+        assert_eq!(
+            run(&["I'm fine. Don't worry, it’s OK."]),
+            vec!["I'm fine.", "Don't worry, it’s OK."]
+        );
+        assert_eq!(
+            clean_for_speech("\"Hello,\" he said."),
+            "\"Hello,\" he said."
+        );
+
+        // 6. 漏打右引号：不阻塞首句，切分与首句延迟不变
+        let mut unclosed = Segmenter::new();
+        assert_eq!(
+            unclosed.push("他说：“第一句。", t0),
+            vec!["他说：“第一句。"]
+        );
+        assert_eq!(unclosed.push("第二句。", t0), vec!["第二句。"]);
+
+        // 7. 工具调用前的应答：句号到达后立即送出，不等后续字符
+        let mut before_tool = Segmenter::new();
+        assert_eq!(
+            before_tool.push("好的，我查一下。", t0),
+            vec!["好的，我查一下。"]
+        );
+
+        // 8. 超过 180 字强制切分：短逗号不到 40 字跳过 find_cut，走 last_pause 同样吸收标点后闭引号，不给尾巴留落单 ”
+        let mut seg_len = Segmenter::new();
+        assert_eq!(
+            seg_len.push("先说第一小段吧，", t0),
+            vec!["先说第一小段吧，"]
+        );
+        let long_tail = "稳".repeat(190);
+        assert_eq!(
+            seg_len.push(&format!("引用句短逗号，”{long_tail}"), t0),
+            vec!["引用句短逗号，”"]
+        );
+        assert_eq!(seg_len.finish().as_deref(), Some(long_tail.as_str()));
+
+        // 9. 只有 “好的。” 分块到达然后流结束：绝不产生只含 ” 的空分句
+        assert_eq!(run(&["“好的。", "”"]), vec!["“好的。"]);
+
+        // 10. 书名号《》轻量保护：不在书名中间切分，且漏闭合超 12 字后自动放开
+        let book_sample = "我推荐你看《你好，李焕英》，很感人。";
+        assert_eq!(
+            run(&[book_sample]),
+            vec!["我推荐你看《你好，李焕英》，", "很感人。"]
+        );
+        let book_chars: Vec<String> = book_sample.chars().map(|c| c.to_string()).collect();
+        let book_refs: Vec<&str> = book_chars.iter().map(String::as_str).collect();
+        assert_eq!(
+            run(&book_refs),
+            vec!["我推荐你看《你好，李焕英》，", "很感人。"]
+        );
+        // 书名号内带感叹号：Segmenter 与 DisplaySentenceTracker 均不在书名号内提前切断
+        let mut book_seg = Segmenter::new();
+        let mut book_tracker = DisplaySentenceTracker::new();
+        let title_excl = "我推荐你看《你好，李焕英！》太感人了。";
+        let bc = book_seg.push_clauses(title_excl, t0);
+        book_tracker.push(title_excl);
+        assert_eq!(bc.len(), 1);
+        assert_eq!(bc[0].text, title_excl);
+        assert_eq!(
+            book_tracker.take_for_clause_end(bc[0].end_byte).unwrap(),
+            title_excl
+        );
+        // 漏闭合书名号超过 12 个可读字后恢复正常切分，且不污染后续正常书名号（Segmenter 与 DisplaySentenceTracker 严格同步）
+        let mut unclosed_book = Segmenter::new();
+        assert_eq!(
+            unclosed_book.push("推荐《这是一本名字非常长但忘了闭合的书，后面继续。", t0),
+            vec!["推荐《这是一本名字非常长但忘了闭合的书，", "后面继续。"]
+        );
+        let desync_case = "先提《一二三四五六七八九十甲乙丙，再看《你好！》很棒。";
+        let mut desync_seg = Segmenter::new();
+        let mut desync_tracker = DisplaySentenceTracker::new();
+        let dc = desync_seg.push_clauses(desync_case, t0);
+        desync_tracker.push(desync_case);
+        assert_eq!(dc.len(), 2);
+        assert_eq!(dc[0].text, "先提《一二三四五六七八九十甲乙丙，");
+        assert_eq!(dc[1].text, "再看《你好！》很棒。");
+        assert_eq!(
+            desync_tracker
+                .take_for_clause_end(dc[0].end_byte)
+                .as_deref(),
+            Some(desync_case)
+        );
+        assert_eq!(desync_tracker.take_for_clause_end(dc[1].end_byte), None);
+        assert_eq!(
+            run(&["先提《一二三四五六七八九十甲乙丙再看《你好，李焕英》很棒。"]),
+            vec!["先提《一二三四五六七八九十甲乙丙再看《你好，李焕英》很棒。"]
+        );
+
+        // 11. 嵌套书名号《《...》...》外层仍受保护，直到最外层 》 闭合
+        assert_eq!(
+            run(&["我推荐《《你好，李焕英》影评，很棒》很好。"]),
+            vec!["我推荐《《你好，李焕英》影评，很棒》很好。"]
+        );
+
+        // 12. last_pause（6 秒超时与超 180 字强切）同样尊重书名号保护，不从书名中间劈开
+        let mut stall_seg = Segmenter::new();
+        assert!(stall_seg.push("推荐《你好，李焕英》", t0).is_empty());
+        assert_eq!(
+            stall_seg.push("不错", t0 + Duration::from_secs(7)),
+            vec!["推荐《你好，李焕英》不错"]
+        );
+        let mut long_book_seg = Segmenter::new();
+        assert_eq!(
+            long_book_seg.push("先说第一小段吧，", t0),
+            vec!["先说第一小段吧，"]
+        );
+        let long_book_tail = "稳".repeat(185);
+        assert_eq!(
+            long_book_seg.push(
+                &format!("先说一句，再推荐《你好，李焕英》{long_book_tail}"),
+                t0
+            ),
+            vec!["先说一句，"]
+        );
+        assert_eq!(
+            long_book_seg.finish().as_deref(),
+            Some(format!("再推荐《你好，李焕英》{long_book_tail}").as_str())
+        );
+
+        // 13. 冒号后紧跟对称直引号（" / '）属于引语开引号，绝不吸收到前句末尾
+        assert_eq!(
+            run(&["老板对我说道：\"你好，我是小智。\""]),
+            vec!["老板对我说道：", "\"你好，我是小智。\""]
+        );
+        assert_eq!(
+            run(&["He replied: 'OK.' Then left."]),
+            vec!["He replied:", "'OK.'", "Then left."]
         );
     }
 }
