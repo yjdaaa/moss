@@ -543,7 +543,10 @@ struct DeviceMcp {
 enum McpPending {
     Initialize,
     ToolsList,
-    Call(oneshot::Sender<String>),
+    Call {
+        reply: oneshot::Sender<String>,
+        camera_dispatched_at: Option<std::time::Instant>,
+    },
     /// 桌面端请求 `self.get_device_status`：结果不交给模型，直接写成设备快照
     Snapshot(&'static str),
     /// 上位机调参/预览推送：回包只检查是否报错记事件，不覆盖设备状态快照
@@ -795,7 +798,7 @@ impl DeviceMcp {
                     return None;
                 }
                 let keep = now.saturating_duration_since(*at) < ttl
-                    && !matches!(pending, McpPending::Call(reply) if reply.is_closed());
+                    && !matches!(pending, McpPending::Call { reply, .. } if reply.is_closed());
                 (!keep).then_some(*id)
             })
             .collect();
@@ -1341,12 +1344,23 @@ mod device_mcp_pending_tests {
             start,
         );
         let (reply, waiting) = oneshot::channel();
-        let call = device.request_at("tools/call", json!({}), McpPending::Call(reply), start);
+        let call = device.request_at(
+            "tools/call",
+            json!({}),
+            McpPending::Call {
+                reply,
+                camera_dispatched_at: None,
+            },
+            start,
+        );
         let (dropped_reply, dropped) = oneshot::channel();
         let abandoned = device.request_at(
             "tools/call",
             json!({}),
-            McpPending::Call(dropped_reply),
+            McpPending::Call {
+                reply: dropped_reply,
+                camera_dispatched_at: None,
+            },
             start,
         );
         drop(dropped);

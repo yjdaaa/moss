@@ -541,3 +541,370 @@ fn n61_wake_word_package_is_pushed_by_url_then_reboot_and_served_once_staged() {
         .replacen(".bin", "", 1);
     assert_eq!(reqwest::blocking::get(&wrong).unwrap().status(), 404);
 }
+
+/// 端到端回归：设备已把照片上传到 `/mcp/vision/explain` 但视觉模型失败（502 Malformed）后，
+/// 固件向 `self.camera.take_photo` 回 `Failed to upload photo` 时，服务端消费一次性失败记录改写为
+/// 准确中文原因（不再甩锅摄像头/重启小智）；且下一轮真正没连上服务器时旧失败不串轮、原样保留上传失败，
+/// 传感器本地失败 `Failed to capture photo` 也不被改写。
+#[test]
+fn camera_tool_failure_rewrites_upload_error_from_server_vision_failure_without_leaking_across_turns()
+ {
+    use crate::vision::{VisionFactory, VisionFailKind, VisionSession};
+    use moss_voice_providers::vision::{
+        MalformedDetail, MalformedKind, VisionContentType, VisionFailure, VisionFinishReason,
+        VisionProvider,
+    };
+
+    struct MalformedProvider;
+    impl VisionProvider for MalformedProvider {
+        fn explain<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a [u8],
+        ) -> BoxFuture<'a, Result<String, VisionFailure>> {
+            Box::pin(async {
+                Err(VisionFailure::Malformed(MalformedDetail {
+                    kind: MalformedKind::EmptyContent,
+                    finish_reason: VisionFinishReason::Length,
+                    has_reasoning: true,
+                    content_type: VisionContentType::Json,
+                }))
+            })
+        }
+    }
+    struct MalformedFactory;
+    impl VisionFactory for MalformedFactory {
+        fn ready(&self) -> bool {
+            true
+        }
+        fn open(&self) -> Option<VisionSession> {
+            Some(VisionSession {
+                provider: Arc::new(MalformedProvider),
+                generation: 1,
+            })
+        }
+        fn still_current(&self, revision: u64) -> bool {
+            revision == 1
+        }
+    }
+
+    let take_call = |id: &str| Round::Reply {
+        deltas: Vec::new(),
+        calls: vec![ToolCall::new(
+            id,
+            "device__self_camera_take_photo",
+            r#"{"question":"看看桌上有什么"}"#,
+        )],
+        delay_ms: 0,
+    };
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            take_call("cam1"),
+            say(&["视觉模型没返回描述。"]),
+            take_call("cam2"),
+            say(&["网络传图没连上。"]),
+            take_call("cam3"),
+            say(&["摄像头没拍成。"]),
+        ])),
+        ..FakeLlm::default()
+    };
+    let (server, registry, fakes) = start_chat_with(
+        llm,
+        &["看看桌上有什么", "再看一次", "第三次看"],
+        Duration::from_secs(120),
+        Some(Arc::new(MalformedFactory)),
+    );
+    let mut device = allowed_device_with(&server, &registry, 1, true);
+
+    let init = read_mcp(&mut device);
+    assert_eq!(init["method"], "initialize");
+    let explain_url = init["params"]["capabilities"]["vision"]["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let explain_token = init["params"]["capabilities"]["vision"]["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    reply_mcp(
+        &mut device,
+        &init["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(read_mcp(&mut device)["method"], "notifications/initialized");
+    let list = read_mcp(&mut device);
+    assert_eq!(list["method"], "tools/list");
+    reply_mcp(
+        &mut device,
+        &list["id"],
+        serde_json::json!({
+            "tools": [
+                {"name": "self.camera.take_photo", "description": "拍照", "inputSchema": {"type": "object", "properties": {"question": {"type": "string"}}}}
+            ]
+        }),
+    );
+
+    let mut jpg = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(16, 12)
+        .write_to(&mut jpg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let jpg = jpg.into_inner();
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        b"--boundary\r\nContent-Disposition: form-data; name=\"question\"\r\n\r\n\xe7\x9c\x8b\xe7\x9c\x8b\xe6\xa1\x8c\xe4\xb8\x8a\xe6\x9c\x89\xe4\xbb\x80\xe4\xb9\x88\r\n",
+    );
+    body.extend_from_slice(
+        b"--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"camera.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n",
+    );
+    body.extend_from_slice(&jpg);
+    body.extend_from_slice(b"\r\n--boundary--\r\n");
+
+    // 拍照前服务端可能先播一句过渡语（如「让我看看」「好，我看一眼」），它与正式回答可能合并在同一次
+    // `tts:stop` 中，也可能分成两段播报；最多收两段即可稳定等到正式回复并排空本轮 TTS。
+    let wait_reply_sentence = |device: &mut Device, expected: &str| {
+        let mut seen_texts = Vec::new();
+        for _ in 0..2 {
+            let burst = texts(&collect_items(device));
+            let hit = burst.iter().any(|t| t == expected);
+            seen_texts.extend(burst);
+            if hit {
+                return;
+            }
+        }
+        panic!("未收到预期播报 {expected}，实际收到：{seen_texts:?}");
+    };
+
+    // 第 1 轮：设备成功上传照片到 /mcp/vision/explain，但视觉模型返回 502 Malformed，
+    // 固件随后对 take_photo 回 `Failed to upload photo` → 大模型必须看到改写后的中文原因。
+    speak_manual(&mut device, 1, 600);
+    assert_eq!(read_json(&mut device)["text"], "看看桌上有什么");
+    let call1 = read_mcp(&mut device);
+    assert_eq!(call1["params"]["name"], "self.camera.take_photo");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let upload = client
+        .post(&explain_url)
+        .header("Device-Id", DEVICE)
+        .header("Client-Id", CLIENT)
+        .header("Authorization", format!("Bearer {explain_token}"))
+        .header("Content-Type", "multipart/form-data; boundary=boundary")
+        .body(body)
+        .send()
+        .unwrap();
+    assert_eq!(upload.status().as_u16(), 502);
+    reply_mcp(
+        &mut device,
+        &call1["id"],
+        serde_json::json!({"content": [{"type": "text", "text": "Failed to upload photo"}], "isError": true}),
+    );
+    wait_reply_sentence(&mut device, "句:视觉模型没返回描述。");
+
+    // 第 2 轮：预先塞入一条旧失败记录，模拟“没连上 MOSS”的真上传失败（不发 HTTP），
+    // 下发 take_photo 前须清掉旧记录，因此大模型应看到原始 `Failed to upload photo`，不得串轮误报。
+    server
+        .shared
+        .vision_failures
+        .record(DEVICE, VisionFailKind::Timeout, Instant::now());
+    speak_manual(&mut device, 1, 600);
+    assert_eq!(read_json(&mut device)["text"], "再看一次");
+    let call2 = read_mcp(&mut device);
+    assert_eq!(call2["params"]["name"], "self.camera.take_photo");
+    reply_mcp(
+        &mut device,
+        &call2["id"],
+        serde_json::json!({"content": [{"type": "text", "text": "Failed to upload photo"}], "isError": true}),
+    );
+    wait_reply_sentence(&mut device, "句:网络传图没连上。");
+
+    // 第 3 轮：设备本地传感器拍照失败 `Failed to capture photo`，即使有记录也不应改写。
+    speak_manual(&mut device, 1, 600);
+    assert_eq!(read_json(&mut device)["text"], "第三次看");
+    let call3 = read_mcp(&mut device);
+    assert_eq!(call3["params"]["name"], "self.camera.take_photo");
+    server
+        .shared
+        .vision_failures
+        .record(DEVICE, VisionFailKind::Upstream, Instant::now());
+    reply_mcp(
+        &mut device,
+        &call3["id"],
+        serde_json::json!({"content": [{"type": "text", "text": "Failed to capture photo"}], "isError": true}),
+    );
+    wait_reply_sentence(&mut device, "句:摄像头没拍成。");
+
+    let seen = fakes.llm.seen.lock().unwrap();
+    let tool1 = seen[1].0.last().unwrap();
+    assert_eq!(tool1.role, Role::Tool);
+    let msg1 = tool1.content.as_deref().unwrap_or("");
+    assert!(
+        msg1.contains("照片已传到 MOSS，摄像头正常")
+            && msg1.contains("视觉模型未返回可用描述")
+            && msg1.contains("不要让用户重启小智"),
+        "第 1 轮应改写为准确的模型失败原因：{msg1}"
+    );
+    assert!(!msg1.contains("Failed to upload photo"));
+
+    let tool2 = seen[3].0.last().unwrap();
+    assert_eq!(
+        (tool2.role, tool2.content.as_deref()),
+        (Role::Tool, Some("设备工具执行失败：Failed to upload photo")),
+        "第 2 轮真上传失败应保留原始错误，旧失败不得串轮"
+    );
+
+    let tool3 = seen[5].0.last().unwrap();
+    assert_eq!(
+        (tool3.role, tool3.content.as_deref()),
+        (
+            Role::Tool,
+            Some("设备工具执行失败：Failed to capture photo")
+        ),
+        "第 3 轮传感器采集失败应原样保留"
+    );
+}
+
+#[test]
+fn vision_disabled_403_records_failure_and_photo_free_trace() {
+    use crate::vision::VisionFailKind;
+
+    let runtime = tempfile::tempdir().unwrap();
+    laser_runtime::settings_store::update(
+        &laser_runtime::settings_store::settings_path(runtime.path()),
+        |map| {
+            map.insert(
+                laser_runtime::process_trace::SETTING_KEY.into(),
+                Value::Bool(true),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    let trace = laser_runtime::ProcessTrace::new(runtime.path());
+    let mut conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    );
+    conversation.process_trace = Some(trace);
+    let registry = Arc::new(FakeRegistry::default());
+    registry
+        .devices
+        .lock()
+        .unwrap()
+        .insert(DEVICE.into(), (CLIENT.into(), DeviceStatus::Allowed));
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            vision: None,
+            conversation: Some(Arc::new(conversation)),
+            ..ServerConfig::default()
+        },
+        registry,
+    )
+    .unwrap();
+    let token = TokenSigner::new(SECRET.to_vec()).issue(CLIENT, DEVICE, unix_now());
+    let mut jpg = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(8, 8)
+        .write_to(&mut jpg, image::ImageFormat::Jpeg)
+        .unwrap();
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        b"--boundary\r\nContent-Disposition: form-data; name=\"question\"\r\n\r\n\xe8\xbf\x99\xe6\x98\xaf\xe4\xbb\x80\xe4\xb9\x88\r\n",
+    );
+    body.extend_from_slice(
+        b"--boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"camera.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n",
+    );
+    body.extend_from_slice(&jpg.into_inner());
+    body.extend_from_slice(b"\r\n--boundary--\r\n");
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let before_req = Instant::now();
+    let resp = client
+        .post(format!(
+            "http://127.0.0.1:{}/mcp/vision/explain",
+            server.http_port()
+        ))
+        .header("Device-Id", DEVICE)
+        .header("Client-Id", CLIENT)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "multipart/form-data; boundary=boundary")
+        .body(body)
+        .send()
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert_eq!(
+        resp.json::<Value>().unwrap()["error"]["code"],
+        "vision_disabled"
+    );
+    assert_eq!(
+        server
+            .shared
+            .vision_failures
+            .take(DEVICE, before_req, Instant::now()),
+        Some(VisionFailKind::Disabled)
+    );
+
+    let trace_dir = runtime.path().join(laser_runtime::process_trace::TRACE_DIR);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut found = false;
+    while Instant::now() < deadline {
+        if let Ok(days) = std::fs::read_dir(&trace_dir) {
+            for day in days.flatten() {
+                if let Ok(text) = std::fs::read_to_string(
+                    day.path()
+                        .join(laser_runtime::process_trace::TIMELINE_JSONL),
+                ) && text.lines().any(|line| {
+                    serde_json::from_str::<Value>(line).is_ok_and(|entry| {
+                        entry["kind"] == "vision"
+                            && entry["error"] == "vision_disabled"
+                            && entry.get("file").is_none()
+                    })
+                }) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if found {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        found,
+        "403 vision_disabled 应写入不含照片的 vision 时间线记录"
+    );
+    let mut non_timeline_files = Vec::new();
+    let mut stack = vec![trace_dir];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).ok().into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if !matches!(
+                path.file_name().and_then(|n| n.to_str()),
+                Some(
+                    laser_runtime::process_trace::TIMELINE_JSONL
+                        | laser_runtime::process_trace::TIMELINE_TXT
+                )
+            ) {
+                non_timeline_files.push(path);
+            }
+        }
+    }
+    assert!(
+        non_timeline_files.is_empty(),
+        "403 vision_disabled 严禁落盘照片附件：{non_timeline_files:?}"
+    );
+    server.stop();
+}

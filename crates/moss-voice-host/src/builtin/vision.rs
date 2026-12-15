@@ -95,7 +95,7 @@ impl DialogVisionProbeCache {
     }
 }
 
-/// 包装对话大模型视觉调用：在运行期拿到真实成功或 400/422 拒图结果时同步刷新探测缓存。
+/// 包装对话大模型视觉调用：在运行期拿到真实成功或 400/422 / HTTP 200 内嵌严判拒图结果时同步刷新探测缓存。
 struct ProbingVisionProvider {
     inner: moss_voice_providers::vision::OpenAiVision,
     llm: moss_voice::settings::BuiltinProvider,
@@ -1888,27 +1888,9 @@ impl BuiltinVoice {
             .map_err(|_| internal("生成内存测试图片失败"))?;
         let png = output.into_inner();
         let started = std::time::Instant::now();
-        let text = crate::block_on(provider.explain(
-            "请仅用一句话描述此测试图像。",
-            "image/png",
-            &png,
-        ))
-        .map_err(|error| {
-            if error == moss_voice_providers::vision::VisionFailure::UnsupportedImage {
-                let msg = match dialog_model_name {
-                    Some(model) if !model.trim().is_empty() => format!(
-                        "当前对话模型（{model}）不支持看图，请在上方配置专用视觉模型（本地或云端）"
-                    ),
-                    _ => "当前所选模型不支持看图，请改用支持视觉的多模态模型".to_owned(),
-                };
-                return CenterError::new(error.code(), 400, msg);
-            }
-            CenterError::new(
-                error.code(),
-                502,
-                "视觉模型连接或返回内容异常，请核对模型和密钥",
-            )
-        })?;
+        let text =
+            crate::block_on(provider.explain("请仅用一句话描述此测试图像。", "image/png", &png))
+                .map_err(|error| synthetic_vision_error(error, dialog_model_name))?;
         Ok((
             started.elapsed().as_millis(),
             text.chars().take(160).collect::<String>(),
@@ -2258,6 +2240,43 @@ impl BuiltinVoice {
         Ok(serde_json::json!({
             "ok": true, "elapsed_ms": elapsed_ms, "preview": preview,
         }))
+    }
+}
+
+fn synthetic_vision_error(
+    error: moss_voice_providers::vision::VisionFailure,
+    dialog_model_name: Option<&str>,
+) -> CenterError {
+    use moss_voice_providers::vision::{VisionFailure, VisionFinishReason};
+    match error {
+        VisionFailure::UnsupportedImage => {
+            let msg = match dialog_model_name {
+                Some(model) if !model.trim().is_empty() => format!(
+                    "当前对话模型（{model}）不支持看图，请在上方配置专用视觉模型（本地或云端）"
+                ),
+                _ => "当前所选模型不支持看图，请改用支持视觉的多模态模型".to_owned(),
+            };
+            CenterError::new(error.code(), 400, msg)
+        }
+        VisionFailure::Malformed(detail) => {
+            let msg = if detail.finish_reason == VisionFinishReason::ContentFilter {
+                "视觉模型触发内容审核未返回描述，请更换测试或视觉模型"
+            } else if detail.has_reasoning && detail.finish_reason == VisionFinishReason::Length {
+                "视觉模型思考内容过长导致正文为空，请换非思考视觉模型或关闭思考模式"
+            } else if detail.finish_reason == VisionFinishReason::Length {
+                "视觉模型输出长度不足导致正文为空，请更换响应更简洁的视觉模型"
+            } else if detail.has_reasoning {
+                "视觉模型只返回了思考内容、未返回正文，请关闭思考模式或换多模态视觉模型"
+            } else {
+                "视觉模型返回格式异常（未提取到有效文本），请核对模型是否支持看图与接口格式"
+            };
+            CenterError::new(error.code(), 502, msg)
+        }
+        _ => CenterError::new(
+            error.code(),
+            502,
+            "视觉模型连接或返回内容异常，请核对模型和密钥",
+        ),
     }
 }
 
@@ -3486,5 +3505,47 @@ mod vision_credentials_tests {
             factory.dialog_history_probe().is_none(),
             "已标记 TextOnly 后不再重复探测"
         );
+    }
+
+    #[test]
+    fn synthetic_vision_error_distinguishes_malformed_details() {
+        use super::synthetic_vision_error;
+        use moss_voice_providers::vision::{
+            MalformedDetail, MalformedKind, VisionContentType, VisionFailure, VisionFinishReason,
+        };
+        let mk = |finish_reason, has_reasoning| {
+            synthetic_vision_error(
+                VisionFailure::Malformed(MalformedDetail {
+                    kind: MalformedKind::EmptyContent,
+                    finish_reason,
+                    has_reasoning,
+                    content_type: VisionContentType::Json,
+                }),
+                None,
+            )
+        };
+        let cf = mk(VisionFinishReason::ContentFilter, false);
+        assert_eq!(cf.code, "vision_model_invalid_response");
+        assert_eq!(cf.status, 502);
+        assert!(cf.message.contains("内容审核"));
+
+        let reasoning_len = mk(VisionFinishReason::Length, true);
+        assert!(reasoning_len.message.contains("思考内容过长"));
+
+        let len_only = mk(VisionFinishReason::Length, false);
+        assert!(len_only.message.contains("输出长度不足"));
+        assert!(!len_only.message.contains("思考"));
+
+        let reasoning_stop = mk(VisionFinishReason::Stop, true);
+        assert!(reasoning_stop.message.contains("只返回了思考内容"));
+        assert!(!reasoning_stop.message.contains("过长"));
+
+        let plain = mk(VisionFinishReason::Stop, false);
+        assert!(plain.message.contains("返回格式异常"));
+
+        let unsupported = synthetic_vision_error(VisionFailure::UnsupportedImage, Some("my-llm"));
+        assert_eq!(unsupported.status, 400);
+        assert_eq!(unsupported.code, "vision_model_unsupported_image");
+        assert!(unsupported.message.contains("my-llm"));
     }
 }

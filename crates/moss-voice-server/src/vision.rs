@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{DefaultBodyLimit, Multipart, State};
 use axum::http::{
@@ -14,7 +14,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router, middleware};
 use image::{ImageFormat, ImageReader, Limits};
-use moss_voice_providers::vision::{VisionFailure, VisionProvider};
+use moss_voice_providers::vision::{
+    MalformedDetail, MalformedKind, VisionContentType, VisionFailure, VisionFinishReason,
+    VisionProvider,
+};
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -28,6 +31,153 @@ const MODEL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const CAMERA_PREVIEW_PREFIX: &str = "__moss_camera_preview__:";
 const CAMERA_TICKET_TTL_SECS: u64 = 15;
 const MAX_CAMERA_DEVICES: usize = 8;
+const VISION_FAILURE_TTL_SECS: u64 = 60;
+
+/// 服务端在 `/mcp/vision/explain` 收到设备拍照后记录的最近一次失败类别（不含上游原文，仅封闭枚举）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VisionFailKind {
+    Busy,
+    Disabled,
+    Configuration,
+    InvalidImage,
+    Timeout,
+    UnsupportedImage,
+    Auth,
+    Upstream,
+    Malformed(MalformedDetail),
+}
+
+impl VisionFailKind {
+    pub(crate) fn to_llm_message(self) -> &'static str {
+        match self {
+            Self::Busy => {
+                "照片已传到 MOSS，摄像头正常；当前已有另一张照片正在处理，请稍后再试，不要让用户重启小智。"
+            }
+            Self::Disabled => {
+                "照片已传到 MOSS，摄像头正常；但电脑端 MOSS 视觉看图未开启，或当前对话模型已被判定不支持看图，请引导用户在电脑 MOSS 语音中心检查视觉模型配置，不要让用户重启小智。"
+            }
+            Self::Configuration => {
+                "照片已传到 MOSS，摄像头正常；但视觉模型配置无效，请引导用户在电脑 MOSS 语音中心检查视觉模型地址、模型名与密钥，不要让用户重启小智。"
+            }
+            Self::InvalidImage => {
+                "照片已传到 MOSS，但上传内容不符合格式或大小要求，请重拍一次，不要让用户重启小智。"
+            }
+            Self::Timeout => {
+                "照片已传到 MOSS，摄像头正常；但视觉模型响应超时，请稍后再试或更换更快的视觉模型，不要让用户重启小智。"
+            }
+            Self::UnsupportedImage => {
+                "照片已传到 MOSS，摄像头正常；但当前使用的模型不支持看图，请引导用户在电脑 MOSS 语音中心配置多模态视觉模型，不要让用户重启小智。"
+            }
+            Self::Auth => {
+                "照片已传到 MOSS，摄像头正常；但视觉模型鉴权失败，请引导用户在电脑 MOSS 语音中心核对视觉模型密钥，不要让用户重启小智。"
+            }
+            Self::Upstream => {
+                "照片已传到 MOSS，摄像头正常；但视觉模型服务返回异常，请稍后再试或检查电脑 MOSS 视觉模型配置，不要让用户重启小智。"
+            }
+            Self::Malformed(detail)
+                if detail.finish_reason == VisionFinishReason::ContentFilter =>
+            {
+                "照片已传到 MOSS，摄像头正常；但视觉模型因内容审核未返回描述，请换个角度或说明想看的具体物体，不要让用户重启小智。"
+            }
+            Self::Malformed(_) => {
+                "照片已传到 MOSS，摄像头正常；但视觉模型未返回可用描述，请稍后再试或在电脑 MOSS 语音中心检查视觉模型配置，不要让用户重启小智。"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VisionLastFailure {
+    kind: VisionFailKind,
+    started_at: Instant,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct VisionFailureStore(Mutex<std::collections::HashMap<String, VisionLastFailure>>);
+
+impl VisionFailureStore {
+    pub(crate) fn record(&self, device: &str, kind: VisionFailKind, started_at: Instant) {
+        let Ok(mut map) = self.0.lock() else { return };
+        if map
+            .get(device)
+            .is_some_and(|current| started_at < current.started_at)
+        {
+            return;
+        }
+        if !map.contains_key(device) && map.len() >= MAX_CAMERA_DEVICES {
+            let oldest = map
+                .iter()
+                .min_by_key(|(_, entry)| entry.started_at)
+                .map(|(k, _)| k.clone());
+            if let Some(key) = oldest {
+                map.remove(&key);
+            }
+        }
+        map.insert(device.to_owned(), VisionLastFailure { kind, started_at });
+    }
+
+    pub(crate) fn clear(&self, device: &str) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(device);
+        }
+    }
+
+    /// 消费一次失败记录；要求该次看图请求的起始时间不早于本轮 `take_photo` 下发时刻且未超过兜底 TTL，
+    /// 避免上一轮迟到的 30 秒看图超时覆盖下一轮真实上传失败。
+    pub(crate) fn take(
+        &self,
+        device: &str,
+        dispatched_at: Instant,
+        now: Instant,
+    ) -> Option<VisionFailKind> {
+        let mut map = self.0.lock().ok()?;
+        let entry = map.remove(device)?;
+        if entry.started_at < dispatched_at {
+            return None;
+        }
+        (now.saturating_duration_since(entry.started_at)
+            <= Duration::from_secs(VISION_FAILURE_TTL_SECS))
+        .then_some(entry.kind)
+    }
+}
+
+/// 403 `vision_disabled` 时补写一条不含照片附件的时间线记录，避免视觉看图静默失败难以排障。
+fn record_vision_disabled_trace(shared: &Shared, device_id: &str) {
+    let Some(trace) = shared
+        .config
+        .conversation
+        .as_ref()
+        .and_then(|conversation| conversation.process_trace.clone())
+        .filter(laser_runtime::ProcessTrace::enabled)
+    else {
+        return;
+    };
+    let trace = trace.scoped();
+    let turn = shared
+        .device_requests
+        .lock()
+        .ok()
+        .and_then(|map| map.get(device_id).map(|handle| handle.turn))
+        .unwrap_or(0);
+    let flow = if turn > 0 {
+        crate::session::turn_flow(device_id, turn)
+    } else {
+        crate::session::device_flow(device_id)
+    };
+    let mut data = json!({
+        "device_id": device_id,
+        "turn": turn,
+        "error": "vision_disabled",
+    });
+    crate::session::scrub_trace_value(&mut data);
+    trace.record(
+        "voice",
+        &flow,
+        "vision",
+        "设备拍照请 MOSS 看图失败：vision_disabled（视觉看图未开启或当前模型已被判定不支持看图）",
+        data,
+    );
+}
 
 /// The host rechecks settings/credentials on every call; never holds a globally
 /// privileged vision model or shares its key with the text LLM.
@@ -223,7 +373,25 @@ struct CameraPreviewInner {
     next_seq: u64,
     frames: std::collections::HashMap<String, CameraFrame>,
     tickets: std::collections::HashMap<String, PendingCapture>,
+    recent_ticket_expiry: std::collections::HashMap<String, u64>,
     errors: std::collections::HashMap<String, (u64, String)>,
+}
+
+fn remember_expired_ticket(
+    map: &mut std::collections::HashMap<String, u64>,
+    device: String,
+    expires_at: u64,
+) {
+    if !map.contains_key(&device)
+        && map.len() >= MAX_CAMERA_DEVICES
+        && let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, ts)| **ts)
+            .map(|(k, _)| k.clone())
+    {
+        map.remove(&oldest);
+    }
+    map.insert(device, expires_at);
 }
 
 #[derive(Default)]
@@ -249,7 +417,16 @@ impl CameraPreviewStore {
             .0
             .lock()
             .map_err(|_| "摄像头预览状态锁失败".to_owned())?;
-        inner.tickets.retain(|_, item| now <= item.expires_at);
+        let expired: Vec<(String, u64)> = inner
+            .tickets
+            .iter()
+            .filter(|(_, item)| now > item.expires_at)
+            .map(|(k, item)| (k.clone(), item.expires_at))
+            .collect();
+        for (dev, exp) in expired {
+            inner.tickets.remove(&dev);
+            remember_expired_ticket(&mut inner.recent_ticket_expiry, dev, exp);
+        }
         if inner.tickets.len() >= MAX_CAMERA_DEVICES
             && !inner.tickets.contains_key(device)
             && let Some(oldest) = inner
@@ -283,6 +460,25 @@ impl CameraPreviewStore {
             .is_some_and(|item| now <= item.expires_at)
     }
 
+    /// 判断设备当前是否存在刚过期的桌面预览抓拍票据（15 秒宽限窗，跨 `snapshot()` 清理保持有效），
+    /// 仅用于在 `http_guard` 跳过 403 `vision_disabled` 失败表与时间线记录，绝不放行鉴权。
+    pub(crate) fn has_recent_expired_ticket(&self, device: &str, now: u64) -> bool {
+        let Ok(inner) = self.0.lock() else {
+            return false;
+        };
+        let in_window = |expires_at: u64| {
+            now > expires_at && now <= expires_at.saturating_add(CAMERA_TICKET_TTL_SECS)
+        };
+        inner
+            .tickets
+            .get(device)
+            .is_some_and(|item| in_window(item.expires_at))
+            || inner
+                .recent_ticket_expiry
+                .get(device)
+                .is_some_and(|expires_at| in_window(*expires_at))
+    }
+
     pub fn has_matching_ticket(&self, device: &str, candidate: &str, now: u64) -> bool {
         let Ok(inner) = self.0.lock() else {
             return false;
@@ -300,7 +496,9 @@ impl CameraPreviewStore {
             return false;
         };
         if now > existing.expires_at {
+            let exp = existing.expires_at;
             inner.tickets.remove(device);
+            remember_expired_ticket(&mut inner.recent_ticket_expiry, device.to_owned(), exp);
             return false;
         }
         if !constant_time_ticket_eq(&existing.ticket, candidate) {
@@ -413,6 +611,7 @@ impl CameraPreviewStore {
         if let Ok(mut inner) = self.0.lock() {
             inner.frames.remove(device);
             inner.tickets.remove(device);
+            inner.recent_ticket_expiry.remove(device);
             inner.errors.remove(device);
         }
     }
@@ -421,6 +620,7 @@ impl CameraPreviewStore {
         if let Ok(mut inner) = self.0.lock() {
             inner.frames.clear();
             inner.tickets.clear();
+            inner.recent_ticket_expiry.clear();
             inner.errors.clear();
         }
     }
@@ -436,12 +636,14 @@ impl CameraPreviewStore {
                 frame: None,
             };
         };
-        if inner
+        if let Some(exp) = inner
             .tickets
             .get(device)
-            .is_some_and(|item| now > item.expires_at)
+            .filter(|item| now > item.expires_at)
+            .map(|item| item.expires_at)
         {
             inner.tickets.remove(device);
+            remember_expired_ticket(&mut inner.recent_ticket_expiry, device.to_owned(), exp);
             inner.next_seq = inner.next_seq.saturating_add(1);
             let seq = inner.next_seq;
             inner.errors.insert(
@@ -492,6 +694,8 @@ pub struct HttpDevicePermit {
     pub device: String,
     client: String,
     generation: u64,
+    started_at: Instant,
+    preview_window: bool,
     registry: Arc<dyn DeviceRegistry>,
 }
 impl HttpDevicePermit {
@@ -570,6 +774,8 @@ async fn http_guard(
         device,
         client,
         generation,
+        started_at: Instant::now(),
+        preview_window: has_preview_ticket,
         registry: shared.registry.clone(),
     };
     // Settings/SQLite access belongs on a blocking worker, not an audio thread.
@@ -580,6 +786,17 @@ async fn http_guard(
                 .await,
             Ok(true)
         ) {
+            if !shared
+                .camera_preview
+                .has_recent_expired_ticket(&permit.device, now)
+            {
+                shared.vision_failures.record(
+                    &permit.device,
+                    VisionFailKind::Disabled,
+                    permit.started_at,
+                );
+                record_vision_disabled_trace(&shared, &permit.device);
+            }
             return fail(StatusCode::FORBIDDEN, "vision_disabled");
         }
     }
@@ -682,20 +899,42 @@ async fn explain(
     mut multipart: Multipart,
 ) -> Response {
     let Some(guard) = shared.vision_quotas.take(&permit.device) else {
+        if !permit.preview_window {
+            shared
+                .vision_failures
+                .record(&permit.device, VisionFailKind::Busy, permit.started_at);
+        }
         return retry();
     };
     let _guard = guard;
     let mut question: Option<String> = None;
     let mut image: Option<(String, Vec<u8>)> = None;
     let mut count = 0;
+    let record_bad_image = |q: Option<&str>| {
+        let is_preview = match q {
+            Some(text) => text.trim().starts_with(CAMERA_PREVIEW_PREFIX),
+            None => permit.preview_window,
+        };
+        if !is_preview {
+            shared.vision_failures.record(
+                &permit.device,
+                VisionFailKind::InvalidImage,
+                permit.started_at,
+            );
+        }
+    };
     loop {
         let field = match multipart.next_field().await {
             Ok(field) => field,
-            Err(_) => return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_multipart_invalid"),
+            Err(_) => {
+                record_bad_image(question.as_deref());
+                return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_multipart_invalid");
+            }
         };
         let Some(field) = field else { break };
         count += 1;
         if count > 2 {
+            record_bad_image(question.as_deref());
             return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_multipart_fields");
         }
         match field.name() {
@@ -703,10 +942,12 @@ async fn explain(
                 let text = match field.text().await {
                     Ok(text) => text,
                     Err(_) => {
+                        record_bad_image(None);
                         return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_question_invalid");
                     }
                 };
                 if text.trim().is_empty() || text.chars().count() > MAX_QUESTION_CHARS {
+                    record_bad_image(Some(&text));
                     return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_question_invalid");
                 }
                 question = Some(text);
@@ -716,21 +957,34 @@ async fn explain(
             Some("image") | Some("file") if image.is_none() => {
                 let mime = field.content_type().unwrap_or("").to_owned();
                 if !matches!(mime.as_str(), "image/png" | "image/jpeg") {
+                    record_bad_image(question.as_deref());
                     return fail(StatusCode::UNSUPPORTED_MEDIA_TYPE, "vision_image_format");
                 }
                 let bytes = match field.bytes().await {
                     Ok(bytes) => bytes,
-                    Err(_) => return image_error(StatusCode::PAYLOAD_TOO_LARGE),
+                    Err(_) => {
+                        record_bad_image(question.as_deref());
+                        return image_error(StatusCode::PAYLOAD_TOO_LARGE);
+                    }
                 };
                 if bytes.len() > MAX_IMAGE_BYTES {
+                    record_bad_image(question.as_deref());
                     return image_error(StatusCode::PAYLOAD_TOO_LARGE);
                 }
                 image = Some((mime, bytes.to_vec()));
             }
-            _ => return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_multipart_fields"),
+            _ => {
+                record_bad_image(question.as_deref());
+                return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_multipart_fields");
+            }
         }
     }
-    let (Some(question), Some((mime, bytes))) = (question, image) else {
+    let Some(question) = question else {
+        record_bad_image(None);
+        return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_multipart_missing");
+    };
+    let Some((mime, bytes)) = image else {
+        record_bad_image(Some(&question));
         return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_multipart_missing");
     };
     // CPU/image decoding is also isolated from the audio event loop.
@@ -742,8 +996,14 @@ async fn explain(
     .await;
     let (w, h) = match validated {
         Ok(Ok(dim)) => dim,
-        Ok(Err(status)) => return image_error(status),
-        Err(_) => return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_image_invalid"),
+        Ok(Err(status)) => {
+            record_bad_image(Some(&question));
+            return image_error(status);
+        }
+        Err(_) => {
+            record_bad_image(Some(&question));
+            return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_image_invalid");
+        }
     };
     if !permit.current().await {
         return fail(StatusCode::FORBIDDEN, "vision_revoked");
@@ -797,11 +1057,19 @@ async fn explain(
         );
     }
     let Some(factory) = shared.config.vision.clone() else {
+        shared
+            .vision_failures
+            .record(&permit.device, VisionFailKind::Disabled, permit.started_at);
+        record_vision_disabled_trace(&shared, &permit.device);
         return fail(StatusCode::FORBIDDEN, "vision_disabled");
     };
     let factory_for_open = factory.clone();
     let Ok(Some(snapshot)) = tokio::task::spawn_blocking(move || factory_for_open.open()).await
     else {
+        shared
+            .vision_failures
+            .record(&permit.device, VisionFailKind::Disabled, permit.started_at);
+        record_vision_disabled_trace(&shared, &permit.device);
         return fail(StatusCode::FORBIDDEN, "vision_disabled");
     };
     // 看图要等视觉模型好几秒：先记“开始看图”，时间线上能看出它与对话的真实先后（属于设备正在进行的那一轮，没有就归设备）
@@ -865,6 +1133,10 @@ async fn explain(
         tokio::task::spawn_blocking(move || factory_for_current.still_current(generation)).await,
         Ok(true)
     ) {
+        shared
+            .vision_failures
+            .record(&permit.device, VisionFailKind::Disabled, permit.started_at);
+        record_vision_disabled_trace(&shared, &permit.device);
         return fail(StatusCode::FORBIDDEN, "vision_disabled");
     }
     // 只有设备仍被允许且看图开关未关闭时才允许写入过程记录与照片附件，先脱敏再拼可读 step；
@@ -971,6 +1243,7 @@ async fn explain(
                 return fail(StatusCode::FORBIDDEN, "vision_revoked");
             }
             record_vision_trace(Some(clean_text.clone()), None);
+            shared.vision_failures.clear(&permit.device);
             if let Some(photo_entry) = deferred_probe {
                 let factory_probe = factory.clone();
                 let probe =
@@ -1026,23 +1299,70 @@ async fn explain(
             response(StatusCode::OK, json!({"success":true,"text":clean_text}))
         }
         Err(GuardedVisionError::Revoked) => fail(StatusCode::FORBIDDEN, "vision_revoked"),
-        Err(GuardedVisionError::Disabled) => fail(StatusCode::FORBIDDEN, "vision_disabled"),
+        Err(GuardedVisionError::Disabled) => {
+            shared.vision_failures.record(
+                &permit.device,
+                VisionFailKind::Disabled,
+                permit.started_at,
+            );
+            record_vision_disabled_trace(&shared, &permit.device);
+            fail(StatusCode::FORBIDDEN, "vision_disabled")
+        }
         Err(GuardedVisionError::Timeout) | Ok(Err(VisionFailure::Timeout)) => {
+            shared.vision_failures.record(
+                &permit.device,
+                VisionFailKind::Timeout,
+                permit.started_at,
+            );
             record_vision_trace(None, Some("timeout".into()));
             fail(StatusCode::GATEWAY_TIMEOUT, "vision_model_timeout")
         }
         Ok(Err(VisionFailure::UnsupportedImage)) => {
+            shared.vision_failures.record(
+                &permit.device,
+                VisionFailKind::UnsupportedImage,
+                permit.started_at,
+            );
             record_vision_trace(None, Some("unsupported_image".into()));
             fail(StatusCode::BAD_REQUEST, "vision_model_unsupported_image")
         }
         other => {
-            let detail = match other {
-                Ok(Ok(_)) => "empty_answer".to_owned(),
-                Ok(Err(failure)) => format!("{failure:?}"),
-                Err(guard) => format!("{guard:?}"),
+            let (detail, code, kind) = match other {
+                Ok(Ok(_)) => {
+                    let detail = MalformedDetail {
+                        kind: MalformedKind::EmptyContent,
+                        finish_reason: VisionFinishReason::Unknown,
+                        has_reasoning: false,
+                        content_type: VisionContentType::Unknown,
+                    };
+                    (
+                        "empty_answer".to_owned(),
+                        "vision_model_invalid_response",
+                        VisionFailKind::Malformed(detail),
+                    )
+                }
+                Ok(Err(failure)) => {
+                    let kind = match failure {
+                        VisionFailure::Configuration => VisionFailKind::Configuration,
+                        VisionFailure::Auth => VisionFailKind::Auth,
+                        VisionFailure::Timeout => VisionFailKind::Timeout,
+                        VisionFailure::UnsupportedImage => VisionFailKind::UnsupportedImage,
+                        VisionFailure::Upstream => VisionFailKind::Upstream,
+                        VisionFailure::Malformed(d) => VisionFailKind::Malformed(d),
+                    };
+                    (format!("{failure:?}"), failure.code(), kind)
+                }
+                Err(guard) => (
+                    format!("{guard:?}"),
+                    "vision_model_error",
+                    VisionFailKind::Upstream,
+                ),
             };
+            shared
+                .vision_failures
+                .record(&permit.device, kind, permit.started_at);
             record_vision_trace(None, Some(detail));
-            fail(StatusCode::BAD_GATEWAY, "vision_model_error")
+            fail(StatusCode::BAD_GATEWAY, code)
         }
     }
 }
@@ -1438,6 +1758,8 @@ mod http_tests {
             device: DEVICE.into(),
             client: CLIENT.into(),
             generation: 1,
+            started_at: Instant::now(),
+            preview_window: false,
             registry,
         };
         let quotas = Arc::new(VisionQuotas::default());
@@ -1763,6 +2085,145 @@ mod http_tests {
         assert_eq!(kept_b.text, "这是一张测试图片。");
         server_b.stop();
     }
+
+    #[test]
+    fn malformed_returns_502_with_structured_code_and_records_failure() {
+        use moss_voice_providers::vision::{MalformedKind, VisionContentType};
+        struct FailingProvider(VisionFailure);
+        impl VisionProvider for FailingProvider {
+            fn explain<'a>(
+                &'a self,
+                _: &'a str,
+                _: &'a str,
+                _: &'a [u8],
+            ) -> BoxFuture<'a, Result<String, VisionFailure>> {
+                let err = self.0;
+                Box::pin(async move { Err(err) })
+            }
+        }
+        struct StaticFailFactory(VisionFailure);
+        impl VisionFactory for StaticFailFactory {
+            fn ready(&self) -> bool {
+                true
+            }
+            fn open(&self) -> Option<VisionSession> {
+                Some(VisionSession {
+                    provider: Arc::new(FailingProvider(self.0)),
+                    generation: 1,
+                })
+            }
+            fn still_current(&self, revision: u64) -> bool {
+                revision == 1
+            }
+        }
+
+        let detail = MalformedDetail {
+            kind: MalformedKind::EmptyContent,
+            finish_reason: VisionFinishReason::Length,
+            has_reasoning: true,
+            content_type: VisionContentType::Json,
+        };
+        let registry = Arc::new(TestRegistry::new());
+        let server = VoiceServer::start(
+            ServerConfig {
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ws_port: 0,
+                http_port: 0,
+                vision: Some(Arc::new(StaticFailFactory(VisionFailure::Malformed(
+                    detail,
+                )))),
+                ..ServerConfig::default()
+            },
+            registry,
+        )
+        .unwrap();
+        let good = token();
+        let before = Instant::now();
+        let resp = post(server.http_port(), Some(&good), firmware_multipart(&jpeg()));
+        assert_eq!(resp.status().as_u16(), 502);
+        let body: Value = resp.json().unwrap();
+        assert_eq!(body["error"]["code"], "vision_model_invalid_response");
+        assert_eq!(
+            server
+                .shared
+                .vision_failures
+                .take(DEVICE, before, Instant::now()),
+            Some(VisionFailKind::Malformed(detail))
+        );
+        server.stop();
+
+        // 200 成功后清空已有失败记录
+        let (ok_server, _, _) = start_server(0);
+        let t0 = Instant::now();
+        ok_server
+            .shared
+            .vision_failures
+            .record(DEVICE, VisionFailKind::Timeout, t0);
+        let ok_resp = post(
+            ok_server.http_port(),
+            Some(&good),
+            firmware_multipart(&jpeg()),
+        );
+        assert_eq!(ok_resp.status().as_u16(), 200);
+        assert_eq!(
+            ok_server
+                .shared
+                .vision_failures
+                .take(DEVICE, t0, Instant::now()),
+            None,
+            "看图 200 成功后必须清除残留失败记录"
+        );
+        ok_server.stop();
+
+        // 桌面预览票据刚过期且已被 snapshot() 清理后，仍在 15 秒宽限窗内：403 仍拒权但不污染失败表
+        let disabled_reg = Arc::new(TestRegistry::new());
+        let disabled_server = VoiceServer::start(
+            ServerConfig {
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ws_port: 0,
+                http_port: 0,
+                vision: None,
+                ..ServerConfig::default()
+            },
+            disabled_reg,
+        )
+        .unwrap();
+        let now_unix = crate::unix_now();
+        let _ = disabled_server
+            .shared
+            .camera_preview
+            .issue_ticket(DEVICE, now_unix.saturating_sub(CAMERA_TICKET_TTL_SECS + 1))
+            .unwrap();
+        // 模拟前端摄像头页轮询 snapshot() 清掉过期票据
+        let snap = disabled_server
+            .shared
+            .camera_preview
+            .snapshot(DEVICE, None, now_unix);
+        assert!(!snap.pending);
+        assert!(
+            disabled_server
+                .shared
+                .camera_preview
+                .has_recent_expired_ticket(DEVICE, now_unix),
+            "过期票据被 snapshot 清理后 15 秒宽限窗仍应有效"
+        );
+        let before_403 = Instant::now();
+        let resp_403 = post(
+            disabled_server.http_port(),
+            Some(&good),
+            firmware_multipart(&jpeg()),
+        );
+        assert_eq!(resp_403.status().as_u16(), 403);
+        assert_eq!(
+            disabled_server
+                .shared
+                .vision_failures
+                .take(DEVICE, before_403, Instant::now()),
+            None,
+            "刚过期的桌面预览 403 不应污染语音拍照失败表"
+        );
+        disabled_server.stop();
+    }
 }
 
 #[cfg(test)]
@@ -1844,5 +2305,113 @@ mod tests {
             },
         );
         assert!(photos.take("big").is_none());
+    }
+
+    #[test]
+    fn vision_failure_store_records_consumes_once_expires_and_evicts_oldest() {
+        let store = VisionFailureStore::default();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(5);
+        store.record("d1", VisionFailKind::Timeout, t1);
+        assert_eq!(
+            store.take("d1", t0, t1 + Duration::from_secs(10)),
+            Some(VisionFailKind::Timeout)
+        );
+        assert_eq!(
+            store.take("d1", t0, t1 + Duration::from_secs(10)),
+            None,
+            "失败记录只消费一次"
+        );
+
+        // 迟到的旧请求失败（started_at < dispatched_at）不得污染新的一轮 take_photo
+        let prev_started = t0;
+        let next_dispatched = t0 + Duration::from_secs(10);
+        store.record("d1", VisionFailKind::Upstream, prev_started);
+        assert_eq!(
+            store.take(
+                "d1",
+                next_dispatched,
+                next_dispatched + Duration::from_secs(2)
+            ),
+            None,
+            "早于本轮下发时刻开始的旧看图失败不得被消费"
+        );
+
+        // 更早开始的迟到失败不得覆盖较晚开始的记录
+        let newer = t0 + Duration::from_secs(12);
+        let older = t0 + Duration::from_secs(4);
+        store.record("d1", VisionFailKind::Timeout, newer);
+        store.record("d1", VisionFailKind::Upstream, older);
+        assert_eq!(
+            store.take("d1", t0, newer + Duration::from_secs(1)),
+            Some(VisionFailKind::Timeout),
+            "更早开始的迟到记录不得覆盖更新的失败记录"
+        );
+
+        store.record("d1", VisionFailKind::Auth, t0);
+        assert_eq!(
+            store.take(
+                "d1",
+                t0,
+                t0 + Duration::from_secs(VISION_FAILURE_TTL_SECS + 1)
+            ),
+            None,
+            "超时过期记录不可误用到后续轮次"
+        );
+
+        store.record("d1", VisionFailKind::Upstream, t0);
+        store.clear("d1");
+        assert_eq!(store.take("d1", t0, t0 + Duration::from_secs(1)), None);
+
+        for i in 0..=MAX_CAMERA_DEVICES {
+            store.record(
+                &format!("dev-{i}"),
+                VisionFailKind::Busy,
+                t0 + Duration::from_secs(i as u64),
+            );
+        }
+        assert_eq!(
+            store.take("dev-0", t0, t0 + Duration::from_secs(20)),
+            None,
+            "超出容量上限应淘汰最早一条设备记录"
+        );
+        assert_eq!(
+            store.take(
+                &format!("dev-{MAX_CAMERA_DEVICES}"),
+                t0,
+                t0 + Duration::from_secs(20)
+            ),
+            Some(VisionFailKind::Busy)
+        );
+
+        let filter_msg = VisionFailKind::Malformed(MalformedDetail {
+            kind: MalformedKind::EmptyContent,
+            finish_reason: VisionFinishReason::ContentFilter,
+            has_reasoning: false,
+            content_type: VisionContentType::Json,
+        })
+        .to_llm_message();
+        assert!(filter_msg.contains("内容审核") && filter_msg.contains("不要让用户重启小智"));
+
+        let generic_msg = VisionFailKind::Malformed(MalformedDetail {
+            kind: MalformedKind::EmptyContent,
+            finish_reason: VisionFinishReason::Length,
+            has_reasoning: true,
+            content_type: VisionContentType::Json,
+        })
+        .to_llm_message();
+        assert!(
+            generic_msg.contains("未返回可用描述") && generic_msg.contains("不要让用户重启小智")
+        );
+        assert!(
+            VisionFailKind::Configuration
+                .to_llm_message()
+                .contains("配置无效")
+        );
+        assert!(
+            !VisionFailKind::InvalidImage
+                .to_llm_message()
+                .contains("光线")
+        );
     }
 }

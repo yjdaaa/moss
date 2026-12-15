@@ -678,6 +678,8 @@ pub(crate) struct Shared {
     pub vision_quotas: Arc<vision::VisionQuotas>,
     /// 2026-10-16：待接进对话上下文的照片（只在用户打开对应开关时写入）。
     pub vision_photos: Arc<vision::VisionPhotos>,
+    /// 2026-12-15：按设备暂存最近一次 `/mcp/vision/explain` 失败原因码，供本轮 `self.camera.take_photo` 报错改写，避免固件固定文案 `Failed to upload photo` 误导大模型。
+    pub vision_failures: Arc<vision::VisionFailureStore>,
     /// 2026-11-07：桌面端「摄像头」标签页的内存帧与一次性抓拍票据。
     pub camera_preview: Arc<vision::CameraPreviewStore>,
     pub preview_store: Arc<preview_push::PreviewStore>,
@@ -1739,6 +1741,7 @@ impl VoiceServer {
             mqtt_ports,
             vision_quotas: Arc::new(vision::VisionQuotas::default()),
             vision_photos: Arc::new(vision::VisionPhotos::default()),
+            vision_failures: Arc::new(vision::VisionFailureStore::default()),
             camera_preview: Arc::new(vision::CameraPreviewStore::default()),
             preview_store: Arc::new(preview_push::PreviewStore::default()),
             assets_store: wake_assets::AssetsStore::default(),

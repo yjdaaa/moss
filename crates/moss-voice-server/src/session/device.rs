@@ -323,8 +323,30 @@ impl<'a> Session<'a> {
                     }
                 }
             }
-            Some(McpPending::Call(reply)) => {
-                let _ = reply.send(device_result_text(&payload));
+            Some(McpPending::Call {
+                reply,
+                camera_dispatched_at,
+            }) => {
+                let mut text = device_result_text(&payload);
+                if let Some(dispatched_at) = camera_dispatched_at {
+                    let is_err = payload.get("error").is_some()
+                        || payload
+                            .pointer("/result/isError")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    if is_err && !text.contains("Failed to capture photo") {
+                        if let Some(fail) = self.shared.vision_failures.take(
+                            self.device_id,
+                            dispatched_at,
+                            std::time::Instant::now(),
+                        ) {
+                            text = fail.to_llm_message().to_owned();
+                        }
+                    } else if !is_err {
+                        self.shared.vision_failures.clear(self.device_id);
+                    }
+                }
+                let _ = reply.send(text);
                 Ok(())
             }
             Some(McpPending::Snapshot(kind)) if kind == crate::SNAPSHOT_INFO => {
@@ -2668,8 +2690,20 @@ impl<'a> Session<'a> {
         let (Some(call), Some(device)) = (call, self.device_mcp.as_mut()) else {
             return Ok(());
         };
+        let camera_dispatched_at =
+            (call.name == "self.camera.take_photo").then(std::time::Instant::now);
+        if camera_dispatched_at.is_some() {
+            self.shared.vision_failures.clear(self.device_id);
+        }
         let params = json!({"name": call.name, "arguments": call.arguments});
-        let payload = device.request("tools/call", params, McpPending::Call(call.reply));
+        let payload = device.request(
+            "tools/call",
+            params,
+            McpPending::Call {
+                reply: call.reply,
+                camera_dispatched_at,
+            },
+        );
         self.send_mcp(socket, payload).await
     }
 }

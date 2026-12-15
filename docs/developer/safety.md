@@ -176,7 +176,7 @@
 
 - **语音组件热替换不放宽安全边界**：`Conversation` 通过 `RwLock<Arc<TtsBundle>>` 与 `RwLock<Arc<PipelineBundle>>` 支持运行中热替换 TTS 及云端 LLM / ASR / Jev（不重启服务、不断连小智、不重载本地 VAD/KWS/ASR）；每轮开场抓一份不可变快照，在途轮次不腰斩、不混用新旧音色，旧本地合成进程仅在 `Weak<TtsBundle>` 强引用归零后由回收器终止（停服强制回收）。新组件构建失败直接保留原运行态报错。重型 GPU TTS 互换（`SpeechCpp` / `AudioCpp`）、受管克隆变更、本地 ASR/VAD/KWS、Colab 接管、端口/MQTT 与在途期切换不同 `Helper` TTS 仍走 P0 护栏重启。
 - **视觉隐私总开关、自动继承与严禁跨来源静默回退**：`BuiltinVision.enabled` 仍默认 `false`（主窗口显式开启）；开启后新配置默认 `source = Auto`，严格按 `Colab T4 接管 > 显式来源 > Auto（已安装/已选专用本地 → 已配置带密钥的专用云端 → OpenAI 兼容对话大模型）` 单入口解析（`resolve_effective_vision_target`）。**严禁跨来源静默回退**：用户选定本地视觉（或 `Auto` 命中本地/云端专用模型）失败或未安装时直接报错，绝不把本地照片静默上传云端或改发他处。
-- **32×32 探针缓存与 `keep_in_history` 门禁**：对话模型是否支持看图按 `(kind, url, model)` 哈希在内存缓存（`Unknown / Supports / TextOnly`，不硬编码模型名），仅由 32×32 合成测试图与运行期 HTTP 400/422 拒图响应（`VisionFailure::UnsupportedImage`，排除 MIME/解码/尺寸等载荷错误）写入，瞬态失败自动退避 10 分钟；一旦标为 `TextOnly`，`ready()` 立即返回 `false` 阻断拍照请求，`DesktopVisionFactory::keep_in_history()` 仅在对话模型已确认 `Supports`（或 Colab 多模态接管）时允许将照片留进会话历史（专用视觉首次勾选留图时后台异步探测，不拖慢设备回包）。
+- **32×32 探针缓存与 `keep_in_history` 门禁**：对话模型是否支持看图按 `(kind, url, model)` 哈希在内存缓存（`Unknown / Supports / TextOnly`，不硬编码模型名），仅由 32×32 合成测试图与运行期 HTTP 400/422 或 HTTP 200 内嵌严判拒图响应（`VisionFailure::UnsupportedImage`，排除 MIME/解码/尺寸等载荷错误）写入，瞬态失败自动退避 10 分钟；一旦标为 `TextOnly`，`ready()` 立即返回 `false` 阻断拍照请求，`DesktopVisionFactory::keep_in_history()` 仅在对话模型已确认 `Supports`（或 Colab 多模态接管）时允许将照片留进会话历史（专用视觉首次勾选留图时后台异步探测，不拖慢设备回包）。`VisionFailure::Malformed(MalformedDetail)`、403 `vision_disabled` 时间线与 `VisionFailureStore` 拍照报错改写均只使用封闭枚举与固定安全中文文案，不落盘照片附件、不记录问题原文、不回显上游响应正文或密钥（n232）。
 
 ## 5. 测试要求
 

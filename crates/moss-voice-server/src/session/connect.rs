@@ -534,6 +534,7 @@ pub(crate) async fn serve_session(
         session.conversation_closed();
     } else {
         shared.camera_preview.clear_device(&device_id);
+        shared.vision_failures.clear(&device_id);
         let _ = shared.vision_photos.take(&device_id);
     }
     let mut was_active_device_handle = false;
@@ -544,6 +545,9 @@ pub(crate) async fn serve_session(
     {
         map.remove(&device_id);
         was_active_device_handle = true;
+    }
+    if was_active_device_handle {
+        shared.vision_failures.clear(&device_id);
     }
     if was_active_device_handle && permission.load(std::sync::atomic::Ordering::Acquire) {
         shared

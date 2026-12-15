@@ -1,21 +1,61 @@
 //! NV12: isolated vision model. Images never enter the text-only LLM/history API.
 use crate::BoxFuture;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use std::time::Duration;
 
 pub const MAX_RESULT_CHARS: usize = 2000;
 pub const MAX_REPLY_BYTES: usize = 1024 * 1024;
+
+/// 视觉模型返回 HTTP 2xx 但无法提取正文时的结构化脱敏原因（不含上游原文，防止日志泄漏密钥或地址）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MalformedKind {
+    Oversize,
+    InvalidJson,
+    MissingContent,
+    NonStringContent,
+    EmptyContent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisionFinishReason {
+    Unknown,
+    Stop,
+    Length,
+    ContentFilter,
+    ToolCalls,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisionContentType {
+    Unknown,
+    Json,
+    Html,
+    EventStream,
+    Text,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MalformedDetail {
+    pub kind: MalformedKind,
+    pub finish_reason: VisionFinishReason,
+    pub has_reasoning: bool,
+    pub content_type: VisionContentType,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VisionFailure {
     Configuration,
     Auth,
     Timeout,
-    /// 模型返回 400/422 明确拒绝图片/多模态输入（例如纯文本大模型不支持 `image_url`）
+    /// 模型返回 400/422（或 HTTP 200 内嵌明确拒图错误）拒绝图片/多模态输入（例如纯文本大模型不支持 `image_url`）
     UnsupportedImage,
     Upstream,
-    Malformed,
+    Malformed(MalformedDetail),
 }
 impl VisionFailure {
     pub fn code(self) -> &'static str {
@@ -25,7 +65,7 @@ impl VisionFailure {
             Self::Timeout => "vision_model_timeout",
             Self::UnsupportedImage => "vision_model_unsupported_image",
             Self::Upstream => "vision_model_error",
-            Self::Malformed => "vision_model_invalid_response",
+            Self::Malformed(_) => "vision_model_invalid_response",
         }
     }
 }
@@ -92,19 +132,23 @@ pub trait VisionProvider: Send + Sync {
 #[derive(Clone)]
 pub struct OpenAiVision {
     client: Client,
+    base_url: String,
     url: Url,
     model: String,
     key: String,
 }
 pub fn endpoint(base: &str) -> Result<Url, VisionFailure> {
-    let mut url = Url::parse(base.trim()).map_err(|_| VisionFailure::Configuration)?;
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.query().is_some()
+    let raw = base.trim();
+    let parsed_raw = Url::parse(raw).map_err(|_| VisionFailure::Configuration)?;
+    if !parsed_raw.username().is_empty()
+        || parsed_raw.password().is_some()
+        || parsed_raw.fragment().is_some()
+        || parsed_raw.query().is_some()
     {
         return Err(VisionFailure::Configuration);
     }
+    let normalized = crate::openai::llm_base_url(raw);
+    let mut url = Url::parse(&normalized).map_err(|_| VisionFailure::Configuration)?;
     match url.scheme() {
         "https" => {}
         "http" => {
@@ -136,13 +180,190 @@ pub fn data_url(mime: &str, image: &[u8]) -> String {
     format!("data:{mime};base64,{}", STANDARD.encode(image))
 }
 
+fn classify_content_type(header: Option<&reqwest::header::HeaderValue>) -> VisionContentType {
+    let Some(raw) = header.and_then(|h| h.to_str().ok()) else {
+        return VisionContentType::Unknown;
+    };
+    let mime = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "" => VisionContentType::Unknown,
+        "application/json" | "text/json" => VisionContentType::Json,
+        "text/html" | "application/xhtml+xml" => VisionContentType::Html,
+        "text/event-stream" => VisionContentType::EventStream,
+        "text/plain" => VisionContentType::Text,
+        other if other.ends_with("+json") => VisionContentType::Json,
+        _ => VisionContentType::Other,
+    }
+}
+
+fn classify_finish_reason(raw: Option<&str>) -> VisionFinishReason {
+    let Some(reason) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return VisionFinishReason::Unknown;
+    };
+    match reason.to_ascii_lowercase().as_str() {
+        "stop" | "end_turn" => VisionFinishReason::Stop,
+        "length" | "max_tokens" => VisionFinishReason::Length,
+        "content_filter" | "safety" => VisionFinishReason::ContentFilter,
+        "tool_calls" | "function_call" => VisionFinishReason::ToolCalls,
+        _ => VisionFinishReason::Other,
+    }
+}
+
+fn choice_has_reasoning(choice: Option<&Value>) -> bool {
+    let Some(message) = choice.and_then(|c| c.get("message")) else {
+        return false;
+    };
+    for key in [
+        "reasoning_content",
+        "reasoning",
+        "reasoning_details",
+        "thinking",
+    ] {
+        match message.get(key) {
+            Some(Value::String(text)) if !text.trim().is_empty() => return true,
+            Some(Value::Array(items)) if !items.is_empty() => return true,
+            _ => {}
+        }
+    }
+    if let Some(Value::Array(parts)) = message.get("content") {
+        for part in parts {
+            let kind = part
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|s| s.to_ascii_lowercase());
+            if matches!(kind.as_deref(), Some("thinking" | "reasoning")) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn extract_embedded_error_text(value: &Value) -> Option<String> {
+    let err = value
+        .get("error")
+        .or_else(|| value.pointer("/data/error"))
+        .filter(|v| !v.is_null() && v.as_bool() != Some(false))?;
+    match err {
+        Value::String(s) => {
+            if s.trim().is_empty() {
+                None
+            } else {
+                Some(s.chars().take(1024).collect())
+            }
+        }
+        Value::Number(n) => {
+            if n.as_i64() == Some(0) || n.as_u64() == Some(0) || n.as_f64() == Some(0.0) {
+                None
+            } else {
+                Some(n.to_string())
+            }
+        }
+        Value::Array(items) if items.is_empty() => None,
+        Value::Object(map) => {
+            if let Some(msg) = map.get("message").and_then(Value::as_str)
+                && !msg.trim().is_empty()
+            {
+                return Some(msg.chars().take(1024).collect());
+            }
+            if !map.is_empty() {
+                return Some(err.to_string().chars().take(1024).collect());
+            }
+            None
+        }
+        other => Some(other.to_string().chars().take(1024).collect()),
+    }
+}
+
+fn extract_content_text(content: &Value) -> Result<String, MalformedKind> {
+    match content {
+        Value::String(text) => {
+            if text.trim().is_empty() {
+                Err(MalformedKind::EmptyContent)
+            } else {
+                Ok(text.chars().take(MAX_RESULT_CHARS).collect())
+            }
+        }
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Err(MalformedKind::EmptyContent);
+            }
+            let mut out = String::new();
+            let mut saw_text_slot = false;
+            for item in items {
+                match item {
+                    Value::String(s) => {
+                        saw_text_slot = true;
+                        if !s.trim().is_empty() {
+                            if !out.is_empty() {
+                                out.push('\n');
+                            }
+                            out.push_str(s.trim());
+                        }
+                    }
+                    Value::Object(map) => {
+                        let kind = map
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .map(|s| s.to_ascii_lowercase());
+                        if matches!(kind.as_deref(), Some("thinking" | "reasoning")) {
+                            continue;
+                        }
+                        if matches!(kind.as_deref(), None | Some("text" | "output_text"))
+                            && let Some(text) = map.get("text").and_then(Value::as_str)
+                        {
+                            saw_text_slot = true;
+                            if !text.trim().is_empty() {
+                                if !out.is_empty() {
+                                    out.push('\n');
+                                }
+                                out.push_str(text.trim());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if out.trim().is_empty() {
+                Err(if saw_text_slot {
+                    MalformedKind::EmptyContent
+                } else {
+                    MalformedKind::NonStringContent
+                })
+            } else {
+                Ok(out.chars().take(MAX_RESULT_CHARS).collect())
+            }
+        }
+        Value::Null => Err(MalformedKind::EmptyContent),
+        _ => Err(MalformedKind::NonStringContent),
+    }
+}
+
+async fn read_bounded_error_text(mut response: reqwest::Response) -> String {
+    let mut err_bytes = Vec::new();
+    while err_bytes.len() < 4096
+        && let Ok(Some(chunk)) = response.chunk().await
+    {
+        let remaining = 4096 - err_bytes.len();
+        err_bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+    String::from_utf8_lossy(&err_bytes).into_owned()
+}
+
 impl OpenAiVision {
     pub fn new(base: &str, model: &str, key: &str) -> Result<Self, VisionFailure> {
         if model.trim().is_empty() || model.len() > 200 || key.trim().is_empty() || key.len() > 8192
         {
             return Err(VisionFailure::Configuration);
         }
+        let url = endpoint(base)?;
         let client = Client::builder()
+            .user_agent(concat!("moss/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(3))
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
@@ -150,16 +371,64 @@ impl OpenAiVision {
             .map_err(|_| VisionFailure::Configuration)?;
         Ok(Self {
             client,
-            url: endpoint(base)?,
+            base_url: crate::openai::llm_base_url(base),
+            url,
             model: model.into(),
             key: key.into(),
         })
     }
-    fn body(&self, question: &str, mime: &str, image: &[u8]) -> Value {
+    fn body_with_extra(
+        &self,
+        question: &str,
+        mime: &str,
+        image: &[u8],
+        extra: Option<&serde_json::Map<String, Value>>,
+    ) -> Value {
         let data = data_url(mime, image);
-        json!({"model":self.model,"stream":false,"messages":[{"role":"user","content":[
+        let mut body = json!({"model":self.model,"stream":false,"messages":[{"role":"user","content":[
    {"type":"text","text":question},{"type":"image_url","image_url":{"url":data}}
-  ]}],"max_tokens":512})
+  ]}],"max_tokens":512});
+        if let (Some(map), Some(obj)) = (extra, body.as_object_mut()) {
+            for (k, v) in map {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        body
+    }
+    #[cfg(test)]
+    fn body(&self, question: &str, mime: &str, image: &[u8]) -> Value {
+        self.body_with_extra(question, mime, image, None)
+    }
+    async fn send_once(
+        &self,
+        question: &str,
+        mime: &str,
+        image: &[u8],
+        extra: Option<&serde_json::Map<String, Value>>,
+    ) -> Result<reqwest::Response, VisionFailure> {
+        let mut request = self.client.post(self.url.clone()).bearer_auth(&self.key);
+        if self.url.host_str().is_some_and(|h| {
+            let lower = h.to_ascii_lowercase();
+            lower == "cline.bot" || lower.ends_with(".cline.bot")
+        }) {
+            request = request
+                .header("X-Response-Format", "openai")
+                .header("HTTP-Referer", "https://cline.bot")
+                .header("X-Title", "Cline")
+                .header("X-IS-MULTIROOT", "false")
+                .header("X-CLIENT-TYPE", "cline-desktop");
+        }
+        request
+            .json(&self.body_with_extra(question, mime, image, extra))
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    VisionFailure::Timeout
+                } else {
+                    VisionFailure::Upstream
+                }
+            })
     }
 }
 impl VisionProvider for OpenAiVision {
@@ -170,57 +439,64 @@ impl VisionProvider for OpenAiVision {
         image: &'a [u8],
     ) -> BoxFuture<'a, Result<String, VisionFailure>> {
         Box::pin(async move {
-            let mut request = self.client.post(self.url.clone()).bearer_auth(&self.key);
-            if self.url.host_str().is_some_and(|h| {
-                let lower = h.to_ascii_lowercase();
-                lower == "cline.bot" || lower.ends_with(".cline.bot")
-            }) {
-                request = request
-                    .header("X-Response-Format", "openai")
-                    .header("HTTP-Referer", "https://cline.bot")
-                    .header("X-Title", "Cline")
-                    .header("X-IS-MULTIROOT", "false")
-                    .header("X-CLIENT-TYPE", "cline-desktop");
-            }
-            let response = request
-                .json(&self.body(question, mime, image))
-                .send()
-                .await
-                .map_err(|e| {
-                    if e.is_timeout() {
-                        VisionFailure::Timeout
-                    } else {
-                        VisionFailure::Upstream
-                    }
-                })?;
+            let extra = crate::openai::fast_reply_params(&self.base_url, &self.model);
+            let mut response = self
+                .send_once(question, mime, image, extra.as_ref())
+                .await?;
             let status = response.status().as_u16();
             if status == 401 || status == 403 {
                 return Err(VisionFailure::Auth);
             }
             if !response.status().is_success() {
                 if status == 400 || status == 422 {
-                    let mut response = response;
-                    let mut err_bytes = Vec::new();
-                    while err_bytes.len() < 4096
-                        && let Ok(Some(chunk)) = response.chunk().await
-                    {
-                        let remaining = 4096 - err_bytes.len();
-                        err_bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-                    }
-                    let err_text = String::from_utf8_lossy(&err_bytes);
+                    let err_text = read_bounded_error_text(response).await;
+                    // 先判拒图（命中直接返 UnsupportedImage，不白跑重试）；未命中且带了关思考参数才去参重试一次
                     if looks_like_unsupported_image_error(&err_text) {
                         return Err(VisionFailure::UnsupportedImage);
                     }
+                    if extra.is_some() {
+                        let retry = self.send_once(question, mime, image, None).await?;
+                        let retry_status = retry.status().as_u16();
+                        if retry_status == 401 || retry_status == 403 {
+                            return Err(VisionFailure::Auth);
+                        }
+                        if !retry.status().is_success() {
+                            if retry_status == 400 || retry_status == 422 {
+                                let retry_err = read_bounded_error_text(retry).await;
+                                if looks_like_unsupported_image_error(&retry_err) {
+                                    return Err(VisionFailure::UnsupportedImage);
+                                }
+                            }
+                            return Err(VisionFailure::Upstream);
+                        }
+                        crate::openai::mark_thinking_off_unsupported(&self.base_url, &self.model);
+                        response = retry;
+                    } else {
+                        return Err(VisionFailure::Upstream);
+                    }
+                } else {
+                    return Err(VisionFailure::Upstream);
                 }
-                return Err(VisionFailure::Upstream);
             }
+            let content_type = classify_content_type(response.headers().get(CONTENT_TYPE));
+            let malformed = |kind, finish_reason, has_reasoning| {
+                VisionFailure::Malformed(MalformedDetail {
+                    kind,
+                    finish_reason,
+                    has_reasoning,
+                    content_type,
+                })
+            };
             if response
                 .content_length()
                 .is_some_and(|v| v > MAX_REPLY_BYTES as u64)
             {
-                return Err(VisionFailure::Malformed);
+                return Err(malformed(
+                    MalformedKind::Oversize,
+                    VisionFinishReason::Unknown,
+                    false,
+                ));
             }
-            let mut response = response;
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|error| {
                 if error.is_timeout() {
@@ -230,21 +506,47 @@ impl VisionProvider for OpenAiVision {
                 }
             })? {
                 if bytes.len().saturating_add(chunk.len()) > MAX_REPLY_BYTES {
-                    return Err(VisionFailure::Malformed);
+                    return Err(malformed(
+                        MalformedKind::Oversize,
+                        VisionFinishReason::Unknown,
+                        false,
+                    ));
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            let value: Value =
-                serde_json::from_slice(&bytes).map_err(|_| VisionFailure::Malformed)?;
-            let answer = value
-                .pointer("/choices/0/message/content")
-                .or_else(|| value.pointer("/data/choices/0/message/content"))
-                .and_then(Value::as_str)
-                .ok_or(VisionFailure::Malformed)?;
-            if answer.trim().is_empty() {
-                return Err(VisionFailure::Malformed);
+            let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+                malformed(
+                    MalformedKind::InvalidJson,
+                    VisionFinishReason::Unknown,
+                    false,
+                )
+            })?;
+            let choice = value
+                .pointer("/choices/0")
+                .or_else(|| value.pointer("/data/choices/0"));
+            if choice.is_none()
+                && let Some(err_text) = extract_embedded_error_text(&value)
+            {
+                if looks_like_unsupported_image_error(&err_text) {
+                    return Err(VisionFailure::UnsupportedImage);
+                }
+                return Err(VisionFailure::Upstream);
             }
-            Ok(answer.chars().take(MAX_RESULT_CHARS).collect())
+            let finish_reason = classify_finish_reason(
+                choice
+                    .and_then(|c| c.get("finish_reason"))
+                    .and_then(Value::as_str),
+            );
+            let has_reasoning = choice_has_reasoning(choice);
+            let Some(content) = choice.and_then(|c| c.pointer("/message/content")) else {
+                return Err(malformed(
+                    MalformedKind::MissingContent,
+                    finish_reason,
+                    has_reasoning,
+                ));
+            };
+            extract_content_text(content)
+                .map_err(|kind| malformed(kind, finish_reason, has_reasoning))
         })
     }
 }
@@ -360,18 +662,37 @@ mod tests {
         let client = OpenAiVision::new(&url, "vision-test", "secret").unwrap();
         assert_eq!(
             client.explain("what", "image/png", b"x").await.unwrap_err(),
-            VisionFailure::Malformed
+            VisionFailure::Malformed(MalformedDetail {
+                kind: MalformedKind::EmptyContent,
+                finish_reason: VisionFinishReason::Unknown,
+                has_reasoning: false,
+                content_type: VisionContentType::Json,
+            })
         );
         for (status, reply, expected) in [
             ("403 Forbidden", "{}", VisionFailure::Auth),
             ("302 Found", "{}", VisionFailure::Upstream),
             ("429 Too Many Requests", "{}", VisionFailure::Upstream),
             ("500 Internal Server Error", "{}", VisionFailure::Upstream),
-            ("200 OK", "not json", VisionFailure::Malformed),
+            (
+                "200 OK",
+                "not json",
+                VisionFailure::Malformed(MalformedDetail {
+                    kind: MalformedKind::InvalidJson,
+                    finish_reason: VisionFinishReason::Unknown,
+                    has_reasoning: false,
+                    content_type: VisionContentType::Json,
+                }),
+            ),
             (
                 "200 OK",
                 r#"{"choices":[{"message":{"content":"  "}}]}"#,
-                VisionFailure::Malformed,
+                VisionFailure::Malformed(MalformedDetail {
+                    kind: MalformedKind::EmptyContent,
+                    finish_reason: VisionFinishReason::Unknown,
+                    has_reasoning: false,
+                    content_type: VisionContentType::Json,
+                }),
             ),
         ] {
             let (url, _) = fake_server(status, reply).await;
@@ -451,5 +772,324 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err, expected, "body={body}");
         }
+    }
+
+    async fn fake_server_seq(
+        replies: Vec<(&'static str, &'static str, &'static str)>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_bg = seen.clone();
+        tokio::spawn(async move {
+            for (status, content_type, body_text) in replies {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut bytes = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let end = loop {
+                    let n = socket.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    bytes.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&bytes[..end]).to_string();
+                let len = head
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                while bytes.len() < end + len {
+                    let n = socket.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    bytes.extend_from_slice(&tmp[..n]);
+                }
+                let body = serde_json::from_slice(&bytes[end..end + len]).unwrap();
+                seen_bg.lock().unwrap().push((head, body));
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body_text}",
+                    body_text.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        (base, seen)
+    }
+
+    #[tokio::test]
+    async fn malformed_reply_carries_structured_detail_for_reasoning_length_and_content_filter() {
+        let (url, _) = fake_server_seq(vec![
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"先仔细思考图里是什么"}}]}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"finish_reason":"content_filter","message":{"content":null}}]}"#,
+            ),
+            (
+                "200 OK",
+                "text/html; charset=utf-8",
+                "<html><body>gateway error</body></html>",
+            ),
+        ])
+        .await;
+        let client = OpenAiVision::new(&url, "vision-detail-test", "secret").unwrap();
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::Malformed(MalformedDetail {
+                kind: MalformedKind::EmptyContent,
+                finish_reason: VisionFinishReason::Length,
+                has_reasoning: true,
+                content_type: VisionContentType::Json,
+            })
+        );
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::Malformed(MalformedDetail {
+                kind: MalformedKind::EmptyContent,
+                finish_reason: VisionFinishReason::ContentFilter,
+                has_reasoning: false,
+                content_type: VisionContentType::Json,
+            })
+        );
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::Malformed(MalformedDetail {
+                kind: MalformedKind::InvalidJson,
+                finish_reason: VisionFinishReason::Unknown,
+                has_reasoning: false,
+                content_type: VisionContentType::Html,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn array_content_extracts_text_and_skips_thinking_blocks() {
+        let (url, _) = fake_server_seq(vec![
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"finish_reason":"stop","message":{"content":[{"type":"thinking","text":"内部思考不应输出"},{"type":"text","text":"桌上有一块木板"},{"type":"output_text","text":"旁边放着游标卡尺"}]}}]}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"finish_reason":"stop","message":{"content":[{"type":"thinking","text":"只思考不输出正文"}]}}]}"#,
+            ),
+        ])
+        .await;
+        let client = OpenAiVision::new(&url, "vision-array-test", "secret").unwrap();
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap(),
+            "桌上有一块木板\n旁边放着游标卡尺"
+        );
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::Malformed(MalformedDetail {
+                kind: MalformedKind::NonStringContent,
+                finish_reason: VisionFinishReason::Stop,
+                has_reasoning: true,
+                content_type: VisionContentType::Json,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn http_200_embedded_error_is_classified_as_upstream_or_unsupported_image() {
+        let (url, _) = fake_server_seq(vec![
+            (
+                "200 OK",
+                "application/json",
+                r#"{"error":{"message":"rate limit exceeded"}}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"data":{"error":{"message":"Model does not support image input"}}}"#,
+            ),
+            ("200 OK", "application/json", r#"{"error":""}"#),
+            ("200 OK", "application/json", r#"{"error":0}"#),
+        ])
+        .await;
+        let client = OpenAiVision::new(&url, "vision-200-err-test", "secret").unwrap();
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::Upstream
+        );
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::UnsupportedImage
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                client.explain("看图", "image/png", b"x").await.unwrap_err(),
+                VisionFailure::Malformed(MalformedDetail {
+                    kind: MalformedKind::MissingContent,
+                    finish_reason: VisionFinishReason::Unknown,
+                    has_reasoning: false,
+                    content_type: VisionContentType::Json,
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn thinking_off_422_retry_handles_auth_unsupported_and_oversize() {
+        let (url, seen) = fake_server_seq(vec![
+            (
+                "422 Unprocessable Entity",
+                "application/json",
+                r#"{"error":{"message":"unsupported field enable_thinking"}}"#,
+            ),
+            ("401 Unauthorized", "application/json", r#"{"error":"bad"}"#),
+            (
+                "422 Unprocessable Entity",
+                "application/json",
+                r#"{"error":{"message":"unsupported field enable_thinking"}}"#,
+            ),
+            (
+                "400 Bad Request",
+                "application/json",
+                r#"{"error":{"message":"Model does not support image input"}}"#,
+            ),
+        ])
+        .await;
+        let mut client =
+            OpenAiVision::new(&url, "vision-422-retry-outcomes-unique-3", "secret").unwrap();
+        client.base_url = "https://maas.qianwenaiapi.com/compatible-mode/v1".into();
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::Auth
+        );
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::UnsupportedImage
+        );
+        assert_eq!(seen.lock().unwrap().len(), 4);
+
+        // Oversize 响应体直接判 Malformed(Oversize)
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let over_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_REPLY_BYTES + 1
+            );
+            let _ = socket.write_all(header.as_bytes()).await;
+        });
+        let over_client = OpenAiVision::new(&over_url, "vision-oversize-test", "secret").unwrap();
+        assert_eq!(
+            over_client
+                .explain("看图", "image/png", b"x")
+                .await
+                .unwrap_err(),
+            VisionFailure::Malformed(MalformedDetail {
+                kind: MalformedKind::Oversize,
+                finish_reason: VisionFinishReason::Unknown,
+                has_reasoning: false,
+                content_type: VisionContentType::Json,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn thinking_off_400_retries_once_and_caches_unsupported_per_model() {
+        let (url, seen) = fake_server_seq(vec![
+            (
+                "400 Bad Request",
+                "application/json",
+                r#"{"error":{"message":"unknown parameter enable_thinking"}}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"第一张图"}}]}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"第二张图"}}]}"#,
+            ),
+        ])
+        .await;
+        let mut client =
+            OpenAiVision::new(&url, "vision-thinking-retry-unique-1", "secret").unwrap();
+        client.base_url = "https://maas.qianwenaiapi.com/compatible-mode/v1".into();
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap(),
+            "第一张图"
+        );
+        assert_eq!(
+            client.explain("再看", "image/png", b"y").await.unwrap(),
+            "第二张图"
+        );
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 3, "首轮 400 重试 1 次，第二轮直接无参发送");
+        assert!(
+            calls[0]
+                .0
+                .to_ascii_lowercase()
+                .contains(&format!("user-agent: moss/{}", env!("CARGO_PKG_VERSION"))),
+            "应携带显式 User-Agent 避免云网关拦无 UA 请求"
+        );
+        assert_eq!(calls[0].1["enable_thinking"], false);
+        assert_eq!(calls[0].1["max_tokens"], 512);
+        assert!(calls[1].1.get("enable_thinking").is_none());
+        assert!(calls[2].1.get("enable_thinking").is_none());
+    }
+
+    #[tokio::test]
+    async fn unsupported_image_400_short_circuits_without_thinking_off_retry() {
+        let (url, seen) = fake_server_seq(vec![(
+            "400 Bad Request",
+            "application/json",
+            r#"{"error":{"message":"Model does not support image input"}}"#,
+        )])
+        .await;
+        let mut client =
+            OpenAiVision::new(&url, "vision-img-shortcircuit-unique-2", "secret").unwrap();
+        client.base_url = "https://maas.qianwenaiapi.com/compatible-mode/v1".into();
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::UnsupportedImage
+        );
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "命中纯文本拒图后须直接返回 UnsupportedImage，不得再去掉关思考参数重试"
+        );
+    }
+
+    #[test]
+    fn endpoint_normalizes_bare_alibaba_host() {
+        assert_eq!(
+            endpoint("https://dashscope.aliyuncs.com").unwrap().path(),
+            "/compatible-mode/v1/chat/completions"
+        );
+        assert_eq!(
+            endpoint("https://maas.qianwenaiapi.com").unwrap().path(),
+            "/compatible-mode/v1/chat/completions"
+        );
     }
 }

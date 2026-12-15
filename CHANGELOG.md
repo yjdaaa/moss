@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复视觉看图响应兼容与结构化诊断，并改写小智拍照上传误报（n232，2026-12-15）
+
+- **现象**：Windows 实机对话中设备成功把照片传到 `/mcp/vision/explain`，但思考型或非标准 OpenAI 兼容视觉模型返回 HTTP 200 后被判为无细项的 `Malformed`；服务端回 502 后，ESP32-S3 固件向 `self.camera.take_photo` 固定回复 `Failed to upload photo`，误导对话大模型判断为摄像头故障并让用户重启小智；403 `vision_disabled` 也缺少无图时间线记录。
+- **根因与修复**：`OpenAiVision` 复用 `openai::fast_reply_params` 跨服务商关思考（保持 `max_tokens: 512`）并附带 `User-Agent: moss/<ver>`，400/422 先判拒图再去参重试并记忆 `mark_thinking_off_unsupported`，支持数组 `content`（跳过 `thinking`/`reasoning` 块）与 HTTP 200 内嵌 `error`（忽略空串与 `0`，严判拒图同步写 `TextOnly` 缓存），`endpoint()` 归一化裸阿里兼容域名；`VisionFailure::Malformed(MalformedDetail)` 携带封闭脱敏枚举；服务端保留 502（按类别返回细化 `error.code`）、403 补无图无原文 `vision` 时间线，并新增 `VisionFailureStore`（上限 8、60s TTL、绑定请求起始与下发时刻防串轮，桌面预览不污染），在 `self.camera.take_photo` 报非 `Failed to capture photo` 错时改写为固定安全中文说明（同步 `api-contracts.md`、`safety.md` §4.12 与 `n232`）。
+- **验证**：新增 `moss-voice-providers` 7 项、`moss-voice-server` 4 项与 `moss-voice-host` 1 项单元/集成回归（覆盖 `MalformedDetail`、数组 `content`、HTTP 200 内嵌错、400/422 重试缓存与拒图短路、裸域名归一化、`Oversize`、`VisionFailureStore` 时刻防串轮、502/403 无图时间线、预览过期宽限窗与 WebSocket+HTTP+LLM 改写）；经 2 轮 Claude 异构复审清零（0 Blocker / 0 Important）并顺手补齐末轮 2 项 Minor，`node scripts/verify.mjs --finish --serial`（142 项脚本、全工作区 clippy、2286 项 Rust 单测与本机 `MOSS.app` 快更验签）全绿；`builtin/vision.rs` 含 Windows 分支待 CI、真机 ESP32-S3 与云端视觉模型待实机复测，状态 `partial / unverified`。
+- **关联**：`crates/moss-voice-providers/src/vision.rs`、`crates/moss-voice-server/src/{vision,lib,session,session/device,session/connect,tests/chat/device_mcp}.rs`、`crates/moss-voice-host/src/builtin/vision.rs`、`docs/developer/{api-contracts,safety}.md`、`docs/integration/revisions/native-voice-spec.md`。
+
 ### 修复 AI 中心拍照读卡保存门禁、联调状态提示及筛选高亮与精简顶栏避让（2026-12-15）
 
 - **现象**：AI 中心（`/ai`）存在 3 处逻辑隐患与 4 处视觉/文案问题：拍照读卡缺某项推荐时禁用复选框仍打勾且绕过按钮禁用门禁；保存期间未锁定选卡/重传控件，后台切卡会导致反馈串写或半截中断；桌面内置语音拉状态失败时联调区静默消失；「AI 任务记录」筛选标签无高亮、精简顶栏压住首行文案、联调区仍残存旧“上方对话记录”文案且 940px 窗口下 3 列状态卡过挤、空态存在双主按钮抢焦。
