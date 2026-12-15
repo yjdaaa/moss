@@ -165,12 +165,12 @@
 - **按需请求权限**：窗口在前台时不发；需要时先查再请求系统通知权限，被拒绝或平台不支持就静默返回，应用内提示照常。「桌面通知」总开关默认开启，可在偏好设置关闭。点通知回到主窗口并只向页面发 `{category}`，导航由页面按已记下的目标完成。
 - 检测逻辑只用只读数据（系统信息、任务列表、工作流状态查询、内置语音状态、固件与唤醒词状态读取）；真实后端终态之外不猜（运行中任务消失后查不到最终状态不弹；后端明确报告的 `state:"unknown"` 先按“状态未知”提示，再用只读状态查询改成取消 / 失败口径，查不到仍保持“状态未知”，不降级为“已停止”）。Windows / macOS 上真实系统通知的显示与点击回到窗口需在本机实测，自动化测试只覆盖到命令入参、ACL 与页面行为。
 
-### 4.11 创作画板 AI 生图（联网生图，r113，2026-12-13）
+### 4.11 创作画板 AI 生图与微调（联网生图 / 指令解析，r113 / r116，2026-12-13 / 2026-12-15）
 
-- **只改画布，不出光**：`/api/draw/local-op`、`/api/draw/ai-generate`、`/api/draw/ai-edit` 只产生画布素材，不接触 `laser-device`、不创建发送任务；生成结果落画布后仍走 `/api/draw/preview` → 材料安全校验 → 确认发送链。
-- **默认关闭与改配置门禁**：`settings.json::draw_ai.enabled` 默认 `false`；开关、接口地址、模型名与密钥只能经 `/api/draw/ai-settings` 的 `POST` 修改，门禁同 `/api/settings`（`require_operator_settings_access`：桌面会话启用时只认桌面主窗口；局域网先被 `is_reference_data_write` 403 `lan_read_only`；语音、MCP 桥、审批、网关 403）。`/api/draw/ai-test` 带着密钥访问外网，门禁同上。生成本身局域网与配对手机可调（只产生素材）。
-- **密钥与外发内容**：密钥只存 SQLite `app_secrets` 的 `draw_ai_api_key`，不进 `settings.json`、接口与过程记录，不读取其他功能的密钥。生图只发用户写的描述加预设约束；改图（`ai-edit`）另发选中图片的灰度 PNG，前端第一次外发前弹确认（写明发给 OpenRouter、按模型计费），确认记在本机 `moss.draw.aiEditConsent.v1`；浮条一句话输入先走本地规则，“加粗 / 变细 / 去杂点 / 外框”类不外发。过程记录对 `ai-generate` / `ai-edit` 只记字节数，不记提示词、指令全文与图片。
-- **网络边界**：接口地址只接受 `https://`（本机测试另允许 `http://127.0.0.1` / `localhost`），不带账号密码、查询参数；不跟随重定向；上游超时 90 秒，同一时刻只处理一个请求；只收 `b64_json` 图片、不下载 URL；返回图片解码前 ≤ 20 MiB、长边 ≤ 4096；错误只回简短中文，不回显上游正文、密钥或完整地址。SVG 结果在前端走「导入 SVG」同一套清洗（见上文 SVG 不可信输入边界）。
+- **只改画布，不出光**：`/api/draw/local-op`、`/api/draw/ai-generate`、`/api/draw/ai-parse-instruction`、`/api/draw/ai-edit` 只产生画布素材或解析确定性画布操作，不接触 `laser-device`、不创建发送任务；生成与微调结果落画布后仍走 `/api/draw/preview` → 材料安全校验 → 确认发送链。
+- **默认关闭与改配置门禁**：`settings.json::draw_ai.enabled` 默认 `false`（支持 `openrouter` / `openai_compat` / `dashscope` 三种协议，缺省 `openrouter`）；开关、协议、接口地址、模型名与密钥只能经 `/api/draw/ai-settings` 的 `POST` 修改，门禁同 `/api/settings`（`require_operator_settings_access`：桌面会话启用时只认桌面主窗口；局域网先被 `is_reference_data_write` 403 `lan_read_only`；语音、MCP 桥、审批、网关 403）。已有密钥时切换协议或源站须同时提供新密钥或显式删除旧密钥（先清旧密钥再写配置、最后写新密钥并带失败回滚），杜绝旧密钥发往新服务。`/api/draw/ai-test` 带着密钥访问外网，门禁同上。生成、解析与改图局域网与配对手机可调（只产生画布素材）。
+- **密钥与外发内容**：密钥只存 SQLite `app_secrets` 的 `draw_ai_api_key`，不进 `settings.json`、接口与过程记录，不读取其他功能的密钥。生图只发用户写的描述加预设约束；浮条一句话输入先走本地规则（不联网），未命中且已配 `svg_model` 时仅将指令文字与选区最小摘要（是否位图、当前毫米宽高、是否表面通用材料，不含图片或画布数据）发给 `ai-parse-instruction`（事先不弹窗确认，按文本模型计费；解析接口报错时直接中止提示，绝不静默升级为付费发图重绘）；改图（`ai-edit`）另发选中图片的灰度 PNG，前端按「协议 + 服务地址」分桶首次外发前弹确认（写明发给对应服务、按模型计费，记住于 `moss.draw.aiEditConsent.v1` 或带 `:<provider>:<base_url>` 后缀键），并随请求带 `expected_provider` / `expected_base_url` 由后端复核防切换期间错发。过程记录对 `ai-parse-instruction` 只记指令字符数与解析动作类型，对 `ai-generate` / `ai-edit` 只记字节数，均不记提示词、指令原文与图片。
+- **网络与临时图片下载边界**：接口地址只接受 `https://`（本机测试另允许 `http://127.0.0.1` / `localhost`），不带账号密码、查询参数；不跟随重定向；生图 / 改图上游超时 90 秒、指令解析 15 秒，同一时刻共用单并发锁；OpenRouter 仅收 `b64_json` 不下载 URL，OpenAI 兼容与 DashScope 下载上游临时图片链接时使用独立客户端（不携带 `Authorization`、`.no_proxy()`、不跟随跳转、仅允许 HTTPS 公网地址［仅本机 HTTP 测试桩放行同源回环］、DNS 有界超时解析后检查全部 IP 排除全部 IANA 特殊/私网/回环/映射地址并用 `resolve_to_addrs` 固定连接地址防 DNS 重绑定、共用 90 秒总预算与 20 MiB 上限）；返回图片解码前 ≤ 20 MiB、长边 ≤ 4096；错误只回简短中文，不回显上游正文、密钥或完整签名地址。SVG 结果在前端走「导入 SVG」同一套清洗（见上文 SVG 不可信输入边界）。
 
 ### 4.12 内置语音热替换与视觉来源门禁（n229 P1，2026-12-14）
 

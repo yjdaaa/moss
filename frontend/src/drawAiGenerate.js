@@ -8,6 +8,65 @@ import {
   SURFACE_CUT_DISABLED_REASON,
 } from "./drawLayers.js";
 
+/** 模型名只作占位提示，实际模型由用户选择。 */
+export const DRAW_AI_PROVIDERS = Object.freeze([
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    imageModel: "google/gemini-2.5-flash-image",
+    editModel: "google/gemini-2.5-flash-image",
+    textModel: "openai/gpt-4o-mini",
+  },
+  {
+    id: "openai_compat",
+    label: "OpenAI 兼容中转",
+    baseUrl: "https://api.openai.com/v1",
+    imageModel: "gpt-image-1",
+    editModel: "gpt-image-1",
+    textModel: "gpt-4o-mini",
+  },
+  {
+    id: "dashscope",
+    label: "阿里云百炼 DashScope",
+    baseUrl: "https://dashscope.aliyuncs.com",
+    imageModel: "qwen-image-plus",
+    editModel: "qwen-image-edit-plus",
+    textModel: "qwen-turbo",
+  },
+]);
+
+export function drawAiProvider(id) {
+  return DRAW_AI_PROVIDERS.find((p) => p.id === id) || DRAW_AI_PROVIDERS[0];
+}
+
+export function switchDrawAiProvider(draft, provider) {
+  const from = drawAiProvider(draft.provider);
+  const to = drawAiProvider(provider);
+  const url = draft.base_url?.trim().replace(/\/+$/, "");
+  const useDefault = !url || url === from.baseUrl;
+  const changed = from.id !== to.id;
+  return {
+    ...draft,
+    provider: to.id,
+    base_url: useDefault ? to.baseUrl : draft.base_url,
+    ...(changed ? { image_model: "", edit_model: "", svg_model: "" } : {}),
+  };
+}
+
+/** 服务或源站改变时，密钥不能带到新地址。地址输入期间可能不完整。 */
+export function drawAiServiceChanged(saved, draft) {
+  const from = drawAiProvider(saved.provider);
+  const to = drawAiProvider(draft.provider);
+  if (from.id !== to.id) return true;
+  if (saved.base_url === draft.base_url) return false;
+  try {
+    return new URL(saved.base_url ?? from.baseUrl).origin !== new URL(draft.base_url ?? to.baseUrl).origin;
+  } catch {
+    return true;
+  }
+}
+
 /** 六类工艺预设（与后端 `CraftStylePreset` 一一对应）。 */
 export const DRAW_AI_PRESETS = Object.freeze([
   { id: "line_art", label: "黑白线稿", hint: "白底粗黑线，放图片雕刻层", layer: "image", binary: true },
@@ -39,7 +98,7 @@ export function drawAiReadiness(status, presetId) {
   const canEdit = Boolean(status.can_edit);
   const missing = (() => {
     if (!settings.enabled) return "AI 生图还没开启";
-    if (!status.has_key) return "还没填 OpenRouter 密钥";
+    if (!status.has_key) return "还没填 AI 生图密钥";
     if (presetId === "simple_svg" && !String(settings.svg_model || "").trim()) return "还没选 SVG 文本模型";
     if (presetId !== "simple_svg" && !String(settings.image_model || "").trim()) return "还没选生图模型";
     return "";

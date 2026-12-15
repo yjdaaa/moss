@@ -36,14 +36,14 @@
   - 只有对选中图片做**内容级语义增删改**（如“去掉背景树”“戴副墨镜”“简化毛发纹理”）才调用云端图像编辑接口，并按原包围盒坐标与尺寸原地替换。
 
 ### 1.5 主流图像生成 / 编辑接口协议差异
-国内外常见云端生图/改图接口并非统一格式。**第一版只接 OpenRouter**（2026-12-13 用户确认网络稳定、先接 OpenRouter，r113 ⑧）：它的统一图片接口一个端点同时管生图与改图，默认直接返回 base64，后续换模型（Gemini、Seedream、gpt-image、Flux 等）只改模型名。其余两类协议留作以后按需接入，接入前再核实。
+国内外常见云端生图/改图接口并非统一格式。第一版先接了 OpenRouter（2026-12-13，r113 ⑧）；2026-12-15 按用户确认补齐 **OpenAI Images 兼容中转**（`openai_compat`）与 **阿里云百炼 DashScope 原生同步多模态**（`dashscope`，`qwen-image` / `qwen-image-edit`）。
 
 | 协议类型 | 代表服务 | 文生图入口 | 选图编辑方式 | 返回形态与注意 | 核实状态 |
 | --- | --- | --- | --- | --- | --- |
 | **OpenRouter Images** | OpenRouter（多家图片模型） | `POST /api/v1/images`（JSON：`model`、`prompt`、`n`、`size` / `aspect_ratio`、`response_format`） | 同一端点传 `input_references`：`[{ "type": "image_url", "image_url": { "url": "data:image/png;base64,..." } }]`，最多 16 张 | `response_format` 默认 `b64_json`；`url` 是 24 小时内有效的签名链接。`n` 为 1～10，但只支持单张的服务商会拒绝 `n > 1`。新图片模型只上这个端点，旧模型也可走 `/api/v1/chat/completions` 带 `modalities` | 2026-12-13 对照官方 API 参考核实 |
-| **OpenRouter 文本模型**（`simple_svg`） | 同一个 OpenRouter 密钥 | `POST /api/v1/chat/completions` | — | 返回文本，从中提取 `<svg>` | 沿用 `feedback.rs` 现有调用方式 |
-| **OpenAI Images 兼容**（以后按需） | OpenAI、兼容中转 | `POST /v1/images/generations` | `POST /v1/images/edits`（`multipart/form-data`，`image` + 可选透明 `mask` + `prompt`） | 一般返回 base64；部分中转只给 URL | 未核实 |
-| **阿里云百炼 DashScope**（以后按需） | Qwen-Image / Wanx | Qwen-Image 同步：`POST /api/v1/services/aigc/multimodal-generation/generation`；Wanx 通常是异步任务 + 轮询 | `input.messages` 的 `content` 数组内并排传 `{"image": ...}` 与 `{"text": ...}` | 只返回图片 URL，24 小时后自动删除，需立即下载（§2.5 下载策略） | 2026-12-13 部分核实（中文 API 参考写明 24 小时） |
+| **OpenRouter 文本模型**（`simple_svg` / 一句话解析） | 同一个 OpenRouter 密钥 | `POST /api/v1/chat/completions` | — | 返回文本，从中提取 `<svg>` 或严格 JSON 动作计划 | 沿用 `feedback.rs` 现有调用方式 |
+| **OpenAI Images 兼容**（`openai_compat`） | OpenAI、国内兼容中转站 | `POST <base_url>/images/generations`（JSON，`size: "1024x1024"`、`response_format: "b64_json"`） | `POST <base_url>/images/edits`（`multipart/form-data`，`image` PNG + `model`/`prompt`/`n`/`response_format`） | 优先读 `data[0].b64_json`；仅返回 `data[0].url` 时经独立无鉴权 SSRF 防护客户端下载（禁代理、禁跳转、检公网 IP 并固定连接地址）；文本通道走 `<base_url>/chat/completions` | 2026-12-15 对照官方 API 文档核实并实现（真密钥待联调） |
+| **阿里云百炼 DashScope**（`dashscope`） | Qwen-Image / Qwen-Image-Edit（同步） | `POST <origin>/api/v1/services/aigc/multimodal-generation/generation`（`size: "1024*1024"`、`prompt_extend: false`、`watermark: false`） | 同一端点 `input.messages[0].content` 并排传 `{"image": "data:image/png;base64,..."}` 与 `{"text": ...}`（`watermark: false`） | 从 `output.choices[0].message.content[].image` 取 `data:image/...` 或 24 小时临时 HTTPS URL 并经 SSRF 防护下载；文本通道与模型列表走 `<origin>/compatible-mode/v1/{chat/completions,models}` | 2026-12-15 对照阿里云官方文档核实并实现（真密钥待联调） |
 
 ### 1.7 可以直接参考的已有做法
 
@@ -87,7 +87,7 @@
 | --- | --- | --- |
 | **创作画板 `/draw` · 顶栏 `topbar-actions`** | 「AI 生图」按钮（紧邻「导入场景」「导入 SVG/DXF」） | 点击弹出居中模态框：选工艺预设 → 输提示词 → 生成（默认一次 1 张，可点「再来一张」并排比较，省钱也避开部分模型拒绝 `n > 1`）→ 点击落画布并按 §2.2 归入对应图层、按 §2.6 定物理尺寸 |
 | **创作画板 `/draw` · 画布底部浮条** | 选中元素上下文条（浮于 `draw-board-action-bar` 正上方） | **未选中时完全隐藏**；单选 1 个元素时亮起（快捷按钮 + 撤回本次修改；一句话输入框阶段 3 才加）；多选时仅提示“请单选 1 个图形再微调” |
-| **创作画板 `/draw` · 「AI 生图」弹窗内「模型设置」** | 开关与模型配置（2026-12-13 用户确认放在创作画板，r113） | 第一版只有 OpenRouter，不显示协议选择：填密钥、选生图模型与 SVG 文本模型（给默认值），点「测试连接」；接口地址默认 `https://openrouter.ai/api/v1`，收在“高级”里。所有环境都能看到是否已配置，修改权限见 §2.5。不放 AI 中心，用户在画板里就能配完直接用 |
+| **创作画板 `/draw` · 「AI 生图」弹窗内「模型设置」** | 开关与模型配置（2026-12-13 用户确认放在创作画板，r113；2026-12-15 r116 扩展协议选择） | 支持选择接口协议（OpenRouter / OpenAI 兼容中转 / 阿里云百炼 DashScope）：切换协议时自动切换默认地址并清空旧模型名，填密钥、选生图 / 改图 / SVG 文本模型、点「测试连接」或「读取可用模型」；自定义地址收在“高级”里（非默认协议自动展开）。所有环境都能看到是否已配置，修改权限见 §2.5。不放 AI 中心，用户在画板里就能配完直接用 |
 
 ### 2.2 六类工艺风格预设（`CraftStylePreset`）
 
@@ -133,7 +133,7 @@
 | --- | --- | --- |
 | `crates/laser-contracts` | `src/draw_ai.rs`（在 `lib.rs` 导出） | `CraftStylePreset`、`LocalEditAction`、`DrawAiProviderKind`、`DrawAiSettings`（不含密钥）、`DrawAiGenerateRequest/Result`、`DrawAiEditRequest/Result`、`DrawLocalOpRequest/Result` |
 | `crates/laser-core` | `src/craft_post.rs` | 纯算法：白边自动裁切、Otsu 二值化、连通域小孤岛清理、镂空掉块统计、形态学膨胀 / 腐蚀 / 闭运算、外扩切割框、按目标尺寸重采样、（阶段 3）中心线骨架提取。尽量组合 §1.7 列出的现有函数与 `imageproc` |
-| `crates/laser-api` | `src/draw_ai.rs`（适配层）；路由分发接在 `src/routes/workflow.rs` 现有 `/api/draw/*` 分支旁 | 第一版只接 OpenRouter（Images API 生图 / 改图、chat/completions 出 SVG），`DrawAiProviderKind` 留出以后扩展的枚举位；读写密钥；HTTPS / 私网 / 禁止重定向 / 错误脱敏复用 `feedback.rs` 现有做法（`call_jev_capture` 的 `redirect::Policy::none()`、`is_openrouter_https_url`）；`/api/draw/ai-generate`、`/api/draw/ai-edit`、`/api/draw/local-op` 与配置接口 |
+| `crates/laser-api` | `src/draw_ai.rs`、`src/draw_ai_cloud.rs` 与 `src/draw_ai_cloud/{download,images}.rs`；路由分发接在 `src/routes/workflow.rs` | 支持 `openrouter`、`openai_compat`（`/images/generations`、multipart `/images/edits`、`/models`、`/chat/completions`）与 `dashscope`（源站多模态同步生图/改图 + `/compatible-mode/v1` 文本与模型列表）；读写密钥与切服务防旧密钥泄露；SSRF 防护无鉴权图片下载器；`/api/draw/ai-generate`、`/api/draw/ai-parse-instruction`、`/api/draw/ai-edit`、`/api/draw/local-op` 与配置/测试接口 |
 | `crates/laser-api` 其他登记点 | `src/routes.rs`、`src/access.rs`、`src/process_trace.rs` | 见 §2.5「新路由登记清单」 |
 | `crates/laser-runtime` | `settings.json` + `app_secrets`（`db/secrets.rs`） | `settings.json` 新增 `draw_ai`（`enabled` 默认 `false`、`provider` 默认 `openrouter`、`base_url` 默认 `https://openrouter.ai/api/v1`、`image_model`、`edit_model`、`svg_model`）；密钥只存 `app_secrets`，键名 `draw_ai_api_key`（与现有 `jev_api_key` 同一命名风格），不进 `settings.json` |
 | `frontend/src` | `components/draw/AiGenerateModal.jsx`、`components/draw/DrawAiSettingsPanel.jsx`、`components/draw/DrawSelectionAiBar.jsx` | 接入 `DrawPage.jsx` 顶栏、弹窗内模型设置与底部选中浮条、撤销（§1.6）；落画布复用 `useDrawBoardIO.js`（拆出 `insertSvgText`） |
@@ -143,7 +143,7 @@
 - **默认关闭与隐私**：AI 生图会把提示词、B 路还会把画布图片发给第三方服务，按 AGENTS.md「外部控制与隐私能力」处理——`draw_ai.enabled` 默认关闭；配置入口在创作画板（§2.7 ①），开启开关、修改接口地址与密钥按 AGENTS.md 只允许在经来源校验的桌面主窗口进行，网页 / 手机的画板只显示是否已配置；B 路第一次上传前弹确认，写明“会把选中图片发给 <服务名>”。
 - **SVG 安全清洗**：`simple_svg` 的结果走前端现有 `sanitizeSvgText`（已剥离脚本、事件属性、外链等，与用户导入 SVG 同一套）；后端只检查大小上限与根元素为 `<svg>`，不另写第二套清洗器。
 - **网络边界**：沿用 `feedback.rs` 规则——仅允许 `https://`（本地测试允许 `http://127.0.0.1` / `localhost`），禁止自动跟随 HTTP 重定向，报错信息不回显密钥、完整 URL 或上游原始错误正文。
-- **返回图片是 URL 时的下载策略**：第一版固定请求 `response_format: "b64_json"`（OpenRouter 默认值，无法签发 URL 时也回退为 base64），不下载 URL。以后接 DashScope 等只给 URL 的服务时再按此策略：只下载 `https://`、主机在该协议预置的域名白名单内、不跟随重定向；限制下载体积（建议 20 MiB）、像素（建议长边 ≤ 4096）、格式（PNG / JPEG / WebP），先读头部再解码，超限直接拒绝。
+- **返回图片是 URL 时的下载策略（2026-12-15 r116 更新）**：OpenRouter 固定收 `b64_json`、不下载 URL；OpenAI 兼容中转（域名无法预置）与 DashScope 需下载上游临时图片链接时，改用**独立无鉴权 SSRF 防护下载器**（替代早期草案里的固定域名白名单）：仅允许 `https://`（本机回环测试桩除外）、不带 `Authorization` 头、`.no_proxy()`、不跟随跳转、有界超时 DNS 解析后检查全部 IP 排除全部 IANA 特殊/私网/回环/链路本地/映射地址并用 `resolve_to_addrs` 固定连接地址防 DNS 重绑定；与上游请求共用 90 秒总预算、下载体积上限 20 MiB、先读头部再解码（长边 ≤ 4096，PNG / JPEG / WebP），超限或报错直接拒绝且不回显签名链接。
 - **长请求与急停优先**：生图 / 改图常需 10～60 秒。设上游超时（建议 90 秒）；同一时刻只允许一个 AI 请求，第二个返回 409 `draw_ai_busy`；前端提供“取消”（只丢弃结果，上游可能已计费，文案写明）。实现前先确认 `laser-api` 的请求处理线程模型，**长请求不得占住急停、停止等路由的处理**；如有占用风险，AI 请求改到独立工作线程排队。
 - **失败不破坏画布**：任何模型超时、额度不足或格式异常时保持原画布元素不变，给出简明中文提示，不写撤销快照。
 
@@ -174,7 +174,8 @@
 2. **局域网与手机可以调用**生图、改图与本地微调（包括局域网只读模式，因为不改设置）；单并发与超时限制照常。
 3. **落画布默认尺寸按 §2.6**：长边 50 mm、不超过幅面 80%、分辨率不够时提示。
 4. **不沿用已有的 OpenRouter 密钥**：AI 生图用自己的 `draw_ai_api_key`，不读语音设置或 AI 反馈的密钥（不照搬 `feedback.rs` 的 `can_reuse_openrouter_llm_key`）。
-5. **第一版只接 OpenRouter**（同日补充，原话：“稳定，先接OpenRouter，写进文档吧”）：生图、改图与 `simple_svg` 共用一个 OpenRouter 密钥；OpenAI 兼容与 DashScope 以后按需再接。
+5. **第一版只接 OpenRouter**（2026-12-13，原话：“稳定，先接OpenRouter，写进文档吧”）：生图、改图与 `simple_svg` 共用一个 OpenRouter 密钥。
+6. **补齐国内双协议与一句话轻量模型解析**（2026-12-15，融合技术书 r116）：用户确认同时接入 `openai_compat`（OpenAI Images 兼容中转）与 `dashscope`（阿里云百炼 DashScope 同步多模态），并复用 `svg_model` 为一句话微调做 1～3 步确定性动作解析；未命中确定性操作且选中位图时按原逻辑走云端重绘并在界面明示已走云端语义重绘，解析接口报错直接中止提示而不静默升级重绘。
 
 ---
 
@@ -252,8 +253,9 @@
   - 检查完成：本机回环 HTTP 桩覆盖成功（校验请求体与 Bearer）、剪影描边与掉块提示、`simple_svg`、401 / 402 / 500 / 302 不跟随 / 只给 URL / 超大图、超时 504、并发 409 且其他路由 0.5 秒内照常响应、未开启 / 未配置、局域网可调用。
   - 做：`laser-api/src/draw_ai.rs` 只接 OpenRouter：`POST /api/v1/images`（`n: 1`、`response_format: "b64_json"`）生图，`/api/v1/chat/completions` 直出 SVG；内置 6 类预设的正 / 负向提示词模板；返回图经 `craft_post` 清理并重采样，同时返回原图供本地重调（§2.2）；超时、单并发（409 `draw_ai_busy`）、错误脱敏；新增 `POST /api/draw/ai-generate` 并完成 §2.5 登记清单。
   - 检查：本地 mock HTTP 桩覆盖成功、超时、4xx / 5xx 脱敏、重定向不跟随、超大图拒绝；急停等路由在 AI 请求进行中仍即时响应。
-- [-] **DA-08b 其他协议（暂不做，以后按需）**
-  - 做：需要时再接 OpenAI 兼容与 DashScope（异步轮询、结果 URL 下载按 §2.5 策略），接入前先核实 §1.5 对应行。
+- [x] **DA-08b 国内双协议（OpenAI Images 兼容中转 + 阿里云百炼 DashScope Qwen-Image 同步）与一句话轻量模型确定性解析**（2026-12-15 完成，结果状态 `unverified`：未用真实密钥联调）
+  - 实现：`crates/laser-contracts/src/draw_ai.rs` 扩展 `DrawAiProviderKind::{OpenRouter, OpenAiCompat, DashScope}`、`DrawAiParseInstructionRequest/Result`、`DrawParsedEditAction` 及 `DrawAiEditRequest::{expected_provider, expected_base_url}`；`crates/laser-api/src/draw_ai_cloud/{download,images}.rs` 与 `draw_ai_cloud.rs` 实现多协议生图/改图/测连/模型列表、独立无鉴权 SSRF 防护下载器（`no_proxy` + 禁重定向 + 禁私网/特殊段 IP + `resolve_to_addrs` 固定解析地址 + 共用 90 秒预算）、切换协议/源站防旧密钥泄露校验，以及 `POST /api/draw/ai-parse-instruction`（复用 `svg_model`，15 秒超时，最多 3 步确定性动作，非 JSON/越界整组降级 `semantic_edit`，过程记录只记指令字符数与动作类型）；前端 `DrawAiSettingsPanel` 开放三协议下拉与自动默认地址切换，`useDrawSelectionAiEdit` 实现“本地关键词 → 文本模型解析（单次原子撤回执行 `scale_to_mm`/`move_to_layer` 等 1～3 步）→ 位图云端语义重绘（按协议+地址分桶确认并明示已走云端重绘）”。
+  - 检查完成：回环桩覆盖 `openai_compat`（`b64_json` + URL 无鉴权下载 + multipart 改图 + SVG）、`dashscope`（源站规范化 + 同步多模态生图/改图 + 兼容文本）、SSRF 特殊 IP / 302 禁跳 / 20 MiB 截断 / 预算超时、切协议防旧密钥泄露与 `expected_provider`/`expected_base_url` 校验、`/api/draw/ai-parse-instruction` 复合动作与过程记录脱敏；前端单测与 `draw-ai-bar.browser.mjs` / `draw-ai-generate.browser.mjs` 浏览器实测全绿。
 - [x] **DA-09a 创作画板内的模型设置**（2026-12-13 完成：`DrawAiSettingsPanel.jsx`，SSR 单测覆盖未配置 / 已配置 / 只读）
   - 做：新增 `DrawAiSettingsPanel.jsx`，作为「AI 生图」弹窗里的「模型设置」页：开关、密钥（只显示是否已填，参照 `JevSettingsSection.jsx`）、生图与 SVG 模型名（给默认值）、「测试连接」；接口地址收在“高级”；非桌面主窗口只读显示是否已配置。弹窗未配置时直接停在这一页。
   - 检查：前端单测覆盖未配置、已配置、无权限修改三种显示。
@@ -273,8 +275,8 @@
   - 检查完成：回环桩校验 `input_references` 是 PNG 数据 URL、模型与比例正确、局域网可调；矢量预设 400；超大图 413 且未外发；上游 500 时 502 且不含结果、随后可再试。
   - 做：在 `draw_ai.rs` 用 OpenRouter Images 的 `input_references`（选中图片转 data URL）做图生图；只接受位图；返回图经 `craft_post` 清理；完成 §2.5 登记清单。
   - 检查：mock 桩覆盖成功、超大图拦截、失败时不返回半成品。
-- [x] **DA-12 前端 B 路原地替换 + 一句话输入框**（2026-12-13 完成）
-  - 实现：浮条单选时多一个输入框 `#draw-ai-bar-input`。本地规则（`drawAiEdit.js::parseDrawAiInstruction`）命中“加粗 / 变细 / 去杂点 / 外框”就直接做（变细对位图走 `local-op` 的 `thin`、对矢量减线宽），其余句子对位图走 `/api/draw/ai-edit`，矢量提示“AI 改图只能用在图片上”。第一次外发图片前弹确认（写明发给 OpenRouter、按模型计费），确认后记在本机 `moss.draw.aiEditConsent.v1`，以后不再问。结果按宽高比放进原包围盒、居中，经 `commitWithUndo` 进撤销。可选的“文本 LLM 受限枚举”没做：本地规则已覆盖常用说法，未命中就是语义改图。
+- [x] **DA-12 前端 B 路原地替换 + 一句话输入框**（2026-12-13 完成；2026-12-15 r116 升级三段分流）
+  - 实现：浮条单选时提供输入框 `#draw-ai-bar-input`。本地规则（`drawAiEdit.js::parseDrawAiInstruction`）先命中常见短指令（加粗 / 变细 / 去杂点 / 外框 / 单步毫米尺寸 / 单步换层）；未命中且已配 `svg_model` 时先调 `POST /api/draw/ai-parse-instruction` 解析 1～3 步确定性动作并在单次原子 `commit()` 内执行（支持复合句如“缩到 80mm 宽并挪到切割层”，一次撤回还原尺寸与图层；解析接口报错直接提示失败，绝不静默发图重绘）；模型判定 `semantic_edit` 或未配文本模型时，仅对位图进入 `POST /api/draw/ai-edit`（矢量明确提示仅支持确定性操作）。第一次外发图片前按「协议 + 服务地址」分桶弹确认（默认 OpenRouter 沿用 `moss.draw.aiEditConsent.v1`，其余带 `:<provider>:<base_url>` 后缀），并随请求带 `expected_provider` / `expected_base_url` 由后端复核；完成后状态文案明示“已走云端语义重绘”，结果按宽高比放进原包围盒居中原位替换并进撤销。
   - 检查完成：前端单测（规则命中与优先级、变细线宽、原位适配）；浏览器测试（“加粗一点”不调改图、矢量说语义指令被拦、第一次先确认且确认前不外发、原位替换几何、撤回、第二次不再询问）。
   - 做：浮条加一句话输入框：本地关键词规则 → （可选）文本 LLM 受限枚举 `LocalEditAction` → 仍未命中且选中位图才走 B 路；B 路第一次上传前按 §2.5 弹确认；返回后按原包围盒原位替换并进撤销。
   - 检查：浏览器测试验证“加粗一点”类指令走 A 路不调用 `ai-edit`、语义指令走 B 路、替换后位置 / 尺寸不变、撤回后元素与图层逐项一致。

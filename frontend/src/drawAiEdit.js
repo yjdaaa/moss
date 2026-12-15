@@ -5,6 +5,9 @@
 import { isDrawReferenceElement } from "./drawReference.js";
 import {
   assignElementsToDrawLayer,
+  computeDrawElementsBounds,
+  DRAW_LAYER_KINDS,
+  resolveLayerAssignmentButtons,
   isBitmapDrawElement,
   isLaserCanvasElement,
   resolveDrawLayersMembership,
@@ -106,7 +109,7 @@ export function resolveDrawAiSelection(elements, selectedIds, { surfaceOnlyMater
         : surfaceOnlyMaterial
           ? SURFACE_CUT_DISABLED_REASON
           : "",
-    ai_edit: kind === "bitmap" ? "" : "AI 改图只能用在图片（位图）上",
+    ai_edit: kind === "bitmap" ? "" : "矢量仅支持确定性操作，如调整尺寸、换层或加外框。云端语义重绘只能用在图片（位图）上",
   };
   const strokeWidth = Number(element.strokeWidth) || 0;
   if (kind === "bitmap" && isTransformedBitmap(element)) {
@@ -158,10 +161,11 @@ export function thinnerStrokeWidth(strokeWidth) {
   return Math.max(1, Math.min(current - 1, Math.round(current / 1.5)));
 }
 
-/** 浮条一句话输入的本地规则（§2.3 A 路优先）：能直接做的不调模型，其余才走 AI 改图。
- * 只认短命令；带否定、“改成 / 换成”、或几件事连在一起的句子不套本地规则，交给 AI 改图（“去掉外框”不会反而加外框）。 */
-const LOCAL_RULE_MAX_CHARS = 12;
-const NOT_LOCAL_PATTERN = /不要|不用|别|勿|取消|去掉外框|去掉边框|删|改成|换成|变成|再|然后|并且|同时|和|，|,|。|；|;/;
+/** 只识别完整的尺寸和图层短句，避免把复合指令截成第一步。 */
+const LOCAL_SIZE = /^(?:缩到|放大到|缩小到|调到|改为|调整到|设为)?(\d+(?:\.\d+)?)(?:mm|毫米)(宽|高)$/i;
+const LOCAL_LAYER = /^(?:挪到|放到|移到|移入|放入|转到)(图片雕刻|矢量雕刻|切割)层$/;
+const LAYERS = { 图片雕刻: "image", 矢量雕刻: "engrave", 切割: "cut" };
+const NOT_LOCAL_PATTERN = /不要|不用|别|勿|取消|去掉外框|去掉边框|删|改成|换成|变成|再|然后|并|同时|和|，|,|。|；|;|层|mm|毫米/i;
 const INSTRUCTION_RULES = [
   { action: "cut_frame", pattern: /外框|切割框|加框|边框|挂孔|切下来/ },
   { action: "denoise", pattern: /杂点|噪点|去噪|脏点|干净/ },
@@ -169,13 +173,86 @@ const INSTRUCTION_RULES = [
   { action: "thicken", pattern: /加粗|粗一点|粗一些|粗些|变粗|太细/ },
 ];
 
-/** 一句话 → 本地动作或 `ai_edit`（空串返回 null）。 */
+/** 一句话 → 本地动作。未命中时先尝试文本解析，再由位图走语义改图。 */
 export function parseDrawAiInstruction(text) {
-  const trimmed = String(text || "").trim();
-  if (!trimmed) return null;
-  const local = trimmed.length <= LOCAL_RULE_MAX_CHARS && !NOT_LOCAL_PATTERN.test(trimmed);
-  const rule = local ? INSTRUCTION_RULES.find((r) => r.pattern.test(trimmed)) : null;
-  return rule ? { action: rule.action, instruction: trimmed } : { action: "ai_edit", instruction: trimmed };
+  const instruction = String(text || "").trim();
+  if (!instruction) return null;
+  const compact = instruction.replace(/\s+/g, "");
+  const size = compact.match(LOCAL_SIZE);
+  if (size) {
+    const field = size[2] === "宽" ? "width_mm" : "height_mm";
+    return { action: "scale_to_mm", [field]: Number(size[1]), instruction };
+  }
+  const layer = compact.match(LOCAL_LAYER);
+  if (layer) return { action: "move_to_layer", layer: LAYERS[layer[1]], instruction };
+  if (compact.length <= 12 && !NOT_LOCAL_PATTERN.test(compact)) {
+    const hits = INSTRUCTION_RULES.filter((r) => r.pattern.test(compact));
+    if (hits.length === 1) {
+      const action = hits[0].action;
+      if (action === "cut_frame" && /挂孔|挂起来/.test(compact)) return { action, hang_hole: true, instruction };
+      return { action, instruction };
+    }
+  }
+  return { action: "ai_edit", instruction };
+}
+
+/** 围绕原中心缩放。折线以首点为原点，必须连同相对坐标一起缩放。 */
+export function scaledElementGeometry(el, { width_mm: w, height_mm: h }) {
+  const valid = (mm) => Number.isFinite(mm) && mm >= 1 && mm <= 2000;
+  if ((w == null && h == null) || (w != null && !valid(w)) || (h != null && !valid(h))) {
+    throw new Error("请指定 1～2000 mm 的宽或高");
+  }
+  const sx = w == null ? null : w * DRAW_AI_CANVAS_PX_PER_MM / Math.abs(el.width);
+  const sy = h == null ? null : h * DRAW_AI_CANVAS_PX_PER_MM / Math.abs(el.height);
+  const scaleX = sx ?? sy;
+  const scaleY = sy ?? sx;
+  const width = el.width * scaleX;
+  const height = el.height * scaleY;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || Math.max(Math.abs(width), Math.abs(height)) > 2000 * DRAW_AI_CANVAS_PX_PER_MM) {
+    throw new Error("这个图形无法按指定尺寸缩放，请检查原始宽高和比例");
+  }
+  const out = { x: el.x + (el.width - width) / 2, y: el.y + (el.height - height) / 2, width, height };
+  if (el.points?.length) {
+    const bounds = computeDrawElementsBounds([{ ...el, angle: 0 }]);
+    out.x = el.x + (bounds.x - el.x + el.width / 2) * (1 - scaleX);
+    out.y = el.y + (bounds.y - el.y + el.height / 2) * (1 - scaleY);
+    out.points = el.points.map(([x, y]) => [x * scaleX, y * scaleY]);
+  }
+  if (el.type === "text") {
+    if (Math.abs(scaleX - scaleY) > 1e-6) throw new Error("文字只能等比缩放，请只指定宽或高");
+    out.fontSize = el.fontSize * scaleY;
+  }
+  return out;
+}
+
+/** 模型只提供建议动作。操作对象和材料限制始终以当前画布为准。 */
+export function validateDrawAiActions(actions, element, surfaceOnlyMaterial) {
+  if (!Array.isArray(actions) || actions.length < 1 || actions.length > 3) throw new Error("一次只能执行 1～3 步修改");
+  if (drawAiElementKind(element) === "other") throw new Error("这个元素不能微调");
+  for (const step of actions) {
+    switch (step.action) {
+      case "move_to_layer": {
+        if (!DRAW_LAYER_KINDS.includes(step.layer)) throw new Error("无法识别目标图层");
+        const buttons = resolveLayerAssignmentButtons([element], [element.id], null, { surfaceOnlyMaterial });
+        if (buttons[step.layer].disabled) throw new Error(buttons[step.layer].reason);
+        break;
+      }
+      case "cut_frame":
+        if (surfaceOnlyMaterial) throw new Error(SURFACE_CUT_DISABLED_REASON);
+        if (step.offset_mm != null && (!Number.isFinite(step.offset_mm) || step.offset_mm < 0.5 || step.offset_mm > 20)) {
+          throw new Error("切割外框的外扩距离应为 0.5～20 mm");
+        }
+        if (step.hang_hole != null && typeof step.hang_hole !== "boolean") throw new Error("挂孔选项无效");
+        break;
+      case "scale_to_mm":
+      case "thicken":
+      case "thin":
+      case "denoise":
+        break;
+      default:
+        throw new Error("无法识别微调动作");
+    }
+  }
 }
 
 /** 第一次把图片发给模型前的确认已做过（本机记住，§2.5）。 */

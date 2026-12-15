@@ -422,6 +422,9 @@ impl ApiService {
             ("POST", "/api/draw/ai-generate") => {
                 Some(self.handle_draw_ai_generate(body, pre_parsed_body))
             }
+            ("POST", "/api/draw/ai-parse-instruction") => {
+                Some(self.handle_draw_ai_parse_instruction(body, pre_parsed_body))
+            }
             ("POST", "/api/draw/ai-edit") => Some(self.handle_draw_ai_edit(body, pre_parsed_body)),
             ("POST", "/api/upload") => Some(self.handle_upload(body, pre_parsed_body)),
             ("POST", "/api/upload/raw") => {

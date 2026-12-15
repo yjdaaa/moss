@@ -4,6 +4,7 @@
 // 3. 「放到画布」：空画布上线稿位图照单一刻法放（不强行分层）、尺寸按后端建议（1 mm = 4 单位）；剪影 SVG 走导入清洗，
 //    切割必须分层：剪影进切割层，原有线稿自动进图片雕刻层（不变成“未归层、不雕刻”）。
 // 4. 「再来一张」并排保留两张；Ctrl/⌘+Z 原生撤销只撤掉刚放的剪影；再放一次后用浮条「撤回本次修改（AI 生图）」，图层还原。
+// 5. 切换协议跟随默认地址、保留自定义地址，换服务必须重填密钥，测试与模型列表只读已保存的设置。
 // Run: node scripts/test-frontend-browser.mjs tests/draw-ai-generate.browser.mjs (from repo root)
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -41,6 +42,7 @@ try {
     can_edit: true,
   };
   const settingsPosts = [];
+  const testRequests = [];
   const generateRequests = [];
   const localOps = [];
 
@@ -72,6 +74,14 @@ try {
         if (patch.api_key) aiStatus = { ...aiStatus, has_key: true };
       }
       return json({ success: true, result: aiStatus });
+    }
+    if (url.pathname === "/api/draw/ai-test") {
+      const request = body();
+      testRequests.push(request);
+      const result = request.action === "models"
+        ? { models: [{ id: "qwen-turbo", name: "qwen-turbo", supports_edit: false }] }
+        : { message: "连接正常，密钥可用" };
+      return json({ success: true, result });
     }
     if (url.pathname === "/api/draw/ai-generate") {
       const request = body();
@@ -201,6 +211,53 @@ try {
   await page.locator("#draw-ai-bar-undo").click();
   scene = await waitScene((s) => live(s).length === 1, "浮条撤回剪影");
   assert.deepEqual(scene.layers?.cut?.elementIds || [], []);
+
+  // 5. 跨协议、跨源切换，不能带上旧服务的已存或未保存密钥。
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-tab-settings").click();
+  const provider = page.locator("#draw-ai-provider");
+  const base = page.locator("#draw-ai-base-url");
+  const key = page.locator("#draw-ai-api-key");
+  assert.equal(await provider.inputValue(), "openrouter");
+  await provider.selectOption("openai_compat");
+  assert.equal(await base.inputValue(), "https://api.openai.com/v1");
+  assert.match(await page.locator("#draw-ai-image-model").getAttribute("placeholder"), /gpt-image/);
+  assert.equal(await page.locator("#draw-ai-settings-save").isDisabled(), true);
+  assert.equal(await page.locator("#draw-ai-settings-test").isDisabled(), true);
+  await key.fill("mock-compat-key");
+  await provider.selectOption("dashscope");
+  assert.equal(await key.inputValue(), "");
+  assert.equal(await base.inputValue(), "https://dashscope.aliyuncs.com");
+  assert.match(await page.locator("#draw-ai-edit-model").getAttribute("placeholder"), /qwen-image-edit/);
+  await base.fill("https://relay.example/v1");
+  await provider.selectOption("openai_compat");
+  assert.equal(await base.inputValue(), "https://relay.example/v1");
+  await provider.selectOption("dashscope");
+  await base.fill("https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
+  await key.fill("mock-dashscope-key");
+  await page.locator("#draw-ai-image-model").fill("qwen-image-plus");
+  await page.locator("#draw-ai-edit-model").fill("qwen-image-edit-plus");
+  await page.locator("#draw-ai-svg-model").fill("qwen-turbo");
+  await page.locator("#draw-ai-settings-save").click();
+  await page.locator("#draw-ai-settings-message").filter({ hasText: "已保存" }).waitFor();
+  assert.equal(await key.inputValue(), "");
+  assert.equal(settingsPosts.length, 2);
+  assert.deepEqual(settingsPosts[1], {
+    settings: {
+      enabled: true, provider: "dashscope", base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+      image_model: "qwen-image-plus", edit_model: "qwen-image-edit-plus", svg_model: "qwen-turbo",
+    },
+    api_key: "mock-dashscope-key",
+  });
+  await page.locator("#draw-ai-settings-test").click();
+  await page.locator("#draw-ai-settings-message").filter({ hasText: "连接正常" }).waitFor();
+  await page.locator("#draw-ai-settings-models").click();
+  await page.locator("#draw-ai-image-models option[value='qwen-turbo']").waitFor({ state: "attached" });
+  assert.deepEqual(testRequests, [{ action: "test" }, { action: "models" }]);
+  await provider.selectOption("openrouter");
+  assert.equal(await page.locator("#draw-ai-image-models option").count(), 0, "切换服务后不保留旧列表");
+  assert.equal(await page.locator("#draw-ai-image-model").inputValue(), "", "切换协议后清空旧模型名");
+  assert.equal(await page.locator("#draw-ai-svg-model").inputValue(), "", "切换协议后清空旧文本模型名");
 
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-generate browser test passed");

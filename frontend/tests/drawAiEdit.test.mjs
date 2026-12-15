@@ -20,6 +20,8 @@ import {
   thickerStrokeWidth,
   thinnerStrokeWidth,
   parseDrawAiInstruction,
+  scaledElementGeometry,
+  validateDrawAiActions,
   fitInsideBox,
   vectorExportScale,
   isTransformedBitmap,
@@ -171,9 +173,37 @@ test("one-line instructions: local rules first, everything else goes to AI edit"
   assert.equal(parseDrawAiInstruction("去掉杂点").action, "denoise");
   assert.equal(parseDrawAiInstruction("加个外框要能挂起来").action, "cut_frame");
   assert.deepEqual(parseDrawAiInstruction(" 给它戴顶帽子 "), { action: "ai_edit", instruction: "给它戴顶帽子" });
+  assert.deepEqual(parseDrawAiInstruction("缩到 80 mm 宽"), { action: "scale_to_mm", width_mm: 80, instruction: "缩到 80 mm 宽" });
+  assert.deepEqual(parseDrawAiInstruction("挪到切割层"), { action: "move_to_layer", layer: "cut", instruction: "挪到切割层" });
+  assert.equal(parseDrawAiInstruction("缩到 80mm 宽并挪到切割层").action, "ai_edit", "复合尺寸+换层交给文本模型解析");
   assert.equal(thinnerStrokeWidth(3), 2);
   assert.equal(thinnerStrokeWidth(6), 4);
   assert.equal(thinnerStrokeWidth(1), 1);
+});
+
+test("scaledElementGeometry scales around center for shapes, polylines and text, and validates bounds", () => {
+  const geo = scaledElementGeometry({ id: "r1", type: "rectangle", x: 100, y: 50, width: 80, height: 40 }, { width_mm: 40 });
+  assert.deepEqual(geo, { x: 60, y: 30, width: 160, height: 80 }, "20mm → 40mm 宽，绕中心等比放大 2 倍");
+  const line = scaledElementGeometry(
+    { id: "l1", type: "line", x: 10, y: 10, width: 40, height: 20, points: [[0, 0], [40, 20]] },
+    { width_mm: 20 },
+  );
+  assert.deepEqual(line.points, [[0, 0], [80, 40]]);
+  const txt = scaledElementGeometry({ id: "t1", type: "text", x: 0, y: 0, width: 40, height: 20, fontSize: 16 }, { width_mm: 20 });
+  assert.equal(txt.fontSize, 32);
+  assert.throws(
+    () => scaledElementGeometry({ id: "t1", type: "text", x: 0, y: 0, width: 40, height: 20, fontSize: 16 }, { width_mm: 20, height_mm: 20 }),
+    /等比/,
+  );
+  assert.throws(() => scaledElementGeometry(rect("r"), { width_mm: 2500 }), /1～2000/);
+});
+
+test("validateDrawAiActions enforces step count, material surface limit, and bitmap layer constraints", () => {
+  validateDrawAiActions([{ action: "scale_to_mm", width_mm: 80 }, { action: "move_to_layer", layer: "cut" }], rect("v"), false);
+  assert.throws(() => validateDrawAiActions([], rect("v"), false), /1～3/);
+  assert.throws(() => validateDrawAiActions([{ action: "move_to_layer", layer: "cut" }], bitmap("b"), false));
+  assert.throws(() => validateDrawAiActions([{ action: "move_to_layer", layer: "cut" }], rect("v"), true));
+  assert.throws(() => validateDrawAiActions([{ action: "cut_frame", offset_mm: 30 }], rect("v"), false), /0\.5～20/);
 });
 
 test("AI edit result fits inside the original box, centred", () => {

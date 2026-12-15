@@ -4,6 +4,10 @@ import {
   buildDrawAiGenerateRequest,
   canvasSizeFromMm,
   DRAW_AI_PRESETS,
+  DRAW_AI_PROVIDERS,
+  drawAiProvider,
+  switchDrawAiProvider,
+  drawAiServiceChanged,
   drawAiErrorMessage,
   drawAiPlacementOrigin,
   drawAiPreset,
@@ -17,6 +21,43 @@ const ready = {
   has_key: true,
   can_edit: true,
 };
+
+test("协议切换替换旧默认地址并清空旧模型名，保留自定义中转", () => {
+  assert.deepEqual(
+    DRAW_AI_PROVIDERS.map(({ id, baseUrl }) => [id, baseUrl]),
+    [
+      ["openrouter", "https://openrouter.ai/api/v1"],
+      ["openai_compat", "https://api.openai.com/v1"],
+      ["dashscope", "https://dashscope.aliyuncs.com"],
+    ],
+  );
+  assert.equal(drawAiProvider().id, "openrouter");
+  const legacy = { enabled: true, base_url: " https://openrouter.ai/api/v1/ ", image_model: "vendor/img", edit_model: "vendor/edit", svg_model: "vendor/txt" };
+  const compat = switchDrawAiProvider(legacy, "openai_compat");
+  assert.deepEqual(compat, {
+    enabled: true,
+    provider: "openai_compat",
+    base_url: "https://api.openai.com/v1",
+    image_model: "",
+    edit_model: "",
+    svg_model: "",
+  });
+  const compatWithModels = { ...compat, image_model: "gpt-image-1", svg_model: "gpt-4o-mini" };
+  assert.equal(switchDrawAiProvider(compatWithModels, "openai_compat").image_model, "gpt-image-1", "未换协议时保留模型名");
+  const dashFromCompat = switchDrawAiProvider(compatWithModels, "dashscope");
+  assert.equal(dashFromCompat.base_url, "https://dashscope.aliyuncs.com");
+  assert.equal(dashFromCompat.image_model, "");
+  assert.equal(dashFromCompat.svg_model, "");
+  const custom = { ...compatWithModels, base_url: "https://proxy.example/v1" };
+  const dashscope = switchDrawAiProvider(custom, "dashscope");
+  assert.equal(dashscope.base_url, custom.base_url);
+  assert.equal(dashscope.image_model, "");
+  assert.equal(drawAiServiceChanged(custom, dashscope), true, "同源换协议也不能沿用旧密钥");
+  assert.equal(drawAiServiceChanged(custom, compat), true);
+  assert.equal(drawAiServiceChanged(custom, { ...custom, base_url: "https://proxy.example:443/v2" }), false);
+  assert.equal(drawAiServiceChanged(custom, { ...custom, base_url: "https://proxy.example:8443/v1" }), true);
+  assert.equal(drawAiServiceChanged(custom, { ...custom, base_url: "https://" }), true);
+});
 
 test("six presets match the backend ids and land on the documented layers", () => {
   assert.deepEqual(
@@ -42,6 +83,7 @@ test("readiness explains what is missing and only desktop is sent to settings", 
   assert.match(drawAiReadiness({ ...ready, has_key: false }, "line_art").reason, /密钥/);
   assert.match(drawAiReadiness({ ...ready, settings: { ...ready.settings, svg_model: "" } }, "simple_svg").reason, /SVG 文本模型/);
   assert.equal(drawAiReadiness({ ...ready, settings: { ...ready.settings, svg_model: "" } }, "line_art").ready, true);
+  assert.match(drawAiReadiness({ ...ready, has_key: false, settings: { ...ready.settings, provider: "dashscope" } }, "line_art").reason, /还没填 AI 生图密钥/);
   const phone = drawAiReadiness({ ...ready, has_key: false, can_edit: false }, "line_art");
   assert.equal(phone.openSettings, false);
   assert.match(phone.reason, /电脑端/);
@@ -92,7 +134,9 @@ test("settings panel renders unconfigured, configured and read-only states", asy
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { createServer } = await import("vite");
+  const { fileURLToPath } = await import("node:url");
   const server = await createServer({
+    root: fileURLToPath(new URL("..", import.meta.url)),
     configFile: false,
     appType: "custom",
     logLevel: "silent",
@@ -106,6 +150,14 @@ test("settings panel renders unconfigured, configured and read-only states", asy
     assert.match(empty, /id="draw-ai-api-key"[^>]*placeholder="sk-or-\.\.\."/);
     assert.match(empty, /id="draw-ai-settings-test"[^>]*disabled=""/, "没密钥不能测试连接");
     assert.doesNotMatch(empty, /删除密钥/);
+    assert.match(empty, /id="draw-ai-provider"/);
+    for (const { id, label } of DRAW_AI_PROVIDERS) {
+      assert.ok(empty.includes(label));
+      const readonly = render({ settings: { ...base, provider: id }, has_key: true, can_edit: false });
+      assert.ok(readonly.includes(label + " 密钥：已填写"));
+      assert.doesNotMatch(readonly, /draw-ai-provider|draw-ai-api-key/);
+    }
+    assert.match(empty, /一句话微调/);
     const done = render({ settings: { ...base, enabled: true, image_model: "vendor/img" }, has_key: true, can_edit: true });
     assert.match(done, /已填写（不显示/);
     assert.match(done, /id="draw-ai-enabled"[^>]*checked=""/);
@@ -574,6 +626,30 @@ test("G8：模型设置改了接口地址或填了未保存新密钥时，测试
       assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-test").props.disabled, false);
       assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-settings-models").props.disabled, false);
       assert.doesNotMatch(textContent(tree), /请先保存修改再测试/);
+
+      const field = (id) => findElement(tree, (n) => n.props?.id === "draw-ai-" + id).props;
+      const change = (id, value) => {
+        field(id).onChange({ target: { value } });
+        tree = driver.render(props);
+      };
+      change("api-key", "draft-key");
+      change("provider", "openai_compat");
+      assert.equal(field("base-url").value, "https://api.openai.com/v1");
+      assert.equal(field("api-key").value, "", "切换协议应清掉尚未保存的密钥");
+      assert.match(field("image-model").placeholder, /gpt-image/);
+      assert.equal(field("settings-save").disabled, true, "不可带已存旧密钥跨服务保存");
+      assert.match(textContent(tree), /重新填写密钥/);
+      change("api-key", "new-key");
+      assert.equal(field("settings-save").disabled, false);
+      change("base-url", "https://relay.example/v1");
+      assert.equal(field("api-key").value, "", "改到另一个中转站也不能沿用未保存的密钥");
+      change("provider", "dashscope");
+      assert.equal(field("base-url").value, "https://relay.example/v1");
+      assert.match(field("edit-model").placeholder, /qwen-image-edit/);
+      assert.match(field("svg-model").placeholder, /qwen-/);
+      change("base-url", status.settings.base_url);
+      assert.equal(field("settings-test").disabled, true, "只改协议但地址不变也必须先保存");
+      assert.equal(field("settings-models").disabled, true);
     } finally {
       driver.cleanupAll();
     }

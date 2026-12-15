@@ -4,14 +4,13 @@ use super::*;
 use image::{GrayImage, Luma};
 use std::sync::{Arc, Mutex};
 
-type Handler = dyn Fn(&Recorded) -> (u16, String, u64) + Send + Sync;
-
 #[derive(Debug, Clone)]
 struct Recorded {
     method: String,
     path: String,
     headers: String,
     body: serde_json::Value,
+    raw_body: Vec<u8>,
 }
 
 /// 回环 HTTP 桩：每个连接一个线程，按处理函数返回 (状态码, 正文, 延迟毫秒)。
@@ -22,13 +21,23 @@ struct MockUpstream {
 
 impl MockUpstream {
     fn start(handler: impl Fn(&Recorded) -> (u16, String, u64) + Send + Sync + 'static) -> Self {
+        Self::start_bytes(move |req| {
+            let (status, body, delay) = handler(req);
+            (status, "application/json", body.into_bytes(), delay)
+        })
+    }
+
+    fn start_bytes(
+        handler: impl Fn(&Recorded) -> (u16, &'static str, Vec<u8>, u64) + Send + Sync + 'static,
+    ) -> Self {
+        type BytesHandler = dyn Fn(&Recorded) -> (u16, &'static str, Vec<u8>, u64) + Send + Sync;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base_url = format!(
             "http://127.0.0.1:{}/api/v1",
             listener.local_addr().unwrap().port()
         );
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let handler: Arc<Handler> = Arc::new(handler);
+        let handler: Arc<BytesHandler> = Arc::new(handler);
         let log = requests.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -65,26 +74,29 @@ impl MockUpstream {
                     let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
                     let first = head.lines().next().unwrap_or_default().to_owned();
                     let mut parts = first.split_whitespace();
+                    let raw_body =
+                        buf[head_end..head_end + length.min(buf.len() - head_end)].to_vec();
                     let recorded = Recorded {
                         method: parts.next().unwrap_or_default().to_owned(),
                         path: parts.next().unwrap_or_default().to_owned(),
                         headers: head.to_lowercase(),
-                        body: serde_json::from_slice(&buf[head_end..])
-                            .unwrap_or(serde_json::Value::Null),
+                        body: serde_json::from_slice(&raw_body).unwrap_or(serde_json::Value::Null),
+                        raw_body,
                     };
                     log.lock().unwrap().push(recorded.clone());
-                    let (status, body, delay) = handler(&recorded);
+                    let (status, content_type, body, delay) = handler(&recorded);
                     std::thread::sleep(std::time::Duration::from_millis(delay));
                     let location = if (300..400).contains(&status) {
                         "Location: /api/v1/elsewhere\r\n"
                     } else {
                         ""
                     };
-                    let reply = format!(
-                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    let head_reply = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
-                    let _ = stream.write_all(reply.as_bytes());
+                    let _ = stream.write_all(head_reply.as_bytes());
+                    let _ = stream.write_all(&body);
                 });
             }
         });
@@ -914,4 +926,526 @@ fn line_art_centerline_becomes_single_stroke_vector_and_generates_gcode() {
         .filter(|l| l.starts_with("G1") && l.contains('S') && !l.contains("S0"))
         .count();
     assert!(burns >= 2, "L 形至少两段出光移动：{burns}");
+}
+
+#[test]
+fn openai_compat_supports_test_models_generate_b64_and_url_edit_multipart_and_svg() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut png_raw = std::io::Cursor::new(Vec::new());
+    ring_image()
+        .write_to(&mut png_raw, image::ImageFormat::Png)
+        .unwrap();
+    let png_bytes = Arc::new(png_raw.into_inner());
+    let return_url = Arc::new(Mutex::new(false));
+    let return_url_ref = return_url.clone();
+    let png_ref = png_bytes.clone();
+    let origin_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let origin_ref = origin_holder.clone();
+    let mock = MockUpstream::start_bytes(move |req| {
+        if req.method == "GET" && req.path == "/api/v1/models" {
+            assert!(req.headers.contains("authorization: bearer sk-compat-key"));
+            return (
+                200,
+                "application/json",
+                serde_json::json!({"data": [{"id": "gpt-image-1"}, {"id": "gpt-4o-mini"}]})
+                    .to_string()
+                    .into_bytes(),
+                0,
+            );
+        }
+        if req.method == "GET" && req.path == "/img/out.png?sig=1" {
+            assert!(
+                !req.headers.contains("authorization:"),
+                "图片下载绝不能携带 API Key：{:?}",
+                req.headers
+            );
+            return (200, "image/png", (*png_ref).clone(), 0);
+        }
+        if req.method == "POST" && req.path == "/api/v1/images/generations" {
+            assert_eq!(req.body["size"], "1024x1024");
+            assert_eq!(req.body["response_format"], "b64_json");
+            if *return_url_ref.lock().unwrap() {
+                let origin = origin_ref.lock().unwrap().clone();
+                return (
+                    200,
+                    "application/json",
+                    serde_json::json!({"data": [{"url": format!("{origin}/img/out.png?sig=1")}]})
+                        .to_string()
+                        .into_bytes(),
+                    0,
+                );
+            }
+            return (
+                200,
+                "application/json",
+                images_reply(&ring_image()).into_bytes(),
+                0,
+            );
+        }
+        if req.method == "POST" && req.path == "/api/v1/images/edits" {
+            assert!(
+                req.headers
+                    .contains("content-type: multipart/form-data; boundary=moss-"),
+                "改图应走 multipart/form-data：{:?}",
+                req.headers
+            );
+            let raw_lossy = String::from_utf8_lossy(&req.raw_body);
+            assert!(raw_lossy.contains("name=\"model\"\r\n\r\ngpt-image-edit"));
+            assert!(raw_lossy.contains("name=\"n\"\r\n\r\n1"));
+            assert!(raw_lossy.contains("name=\"response_format\"\r\n\r\nb64_json"));
+            assert!(raw_lossy.contains("name=\"image\"; filename=\"image.png\""));
+            assert!(req.raw_body.windows(8).any(|w| w == b"\x89PNG\r\n\x1a\n"));
+            return (
+                200,
+                "application/json",
+                images_reply(&ring_image()).into_bytes(),
+                0,
+            );
+        }
+        if req.method == "POST" && req.path == "/api/v1/chat/completions" {
+            return (
+                200,
+                "application/json",
+                serde_json::json!({
+                    "choices": [{"message": {"content": "<svg viewBox=\"0 0 100 50\"><rect width=\"100\" height=\"50\"/></svg>"}}]
+                })
+                .to_string()
+                .into_bytes(),
+                0,
+            );
+        }
+        (404, "application/json", b"{}".to_vec(), 0)
+    });
+    let origin = reqwest::Url::parse(&mock.base_url)
+        .unwrap()
+        .origin()
+        .ascii_serialization();
+    *origin_holder.lock().unwrap() = origin;
+
+    let service = service_with_db(&temp);
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &serde_json::json!({
+            "settings": {
+                "enabled": true,
+                "provider": "openai_compat",
+                "base_url": mock.base_url,
+                "image_model": "gpt-image-1",
+                "edit_model": "gpt-image-edit",
+                "svg_model": "gpt-4o-mini",
+            },
+            "api_key": "sk-compat-key",
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-test",
+        &serde_json::json!({"action": "test"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-test",
+        &serde_json::json!({"action": "models"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["models"].as_array().unwrap().len(), 2);
+
+    // b64_json 生图
+    let (status, body) = generate(
+        &service,
+        serde_json::json!({"preset": "woodcut", "prompt": "猫"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["output"]["kind"], "bitmap");
+
+    // URL 兜底下载生图
+    *return_url.lock().unwrap() = true;
+    let (status, body) = generate(
+        &service,
+        serde_json::json!({"preset": "woodcut", "prompt": "狗"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["output"]["kind"], "bitmap");
+
+    // multipart 改图
+    let source = format!("data:image/png;base64,{}", png_b64(&ring_image()));
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &serde_json::json!({
+            "image_data_url": source,
+            "instruction": "加一顶帽子",
+            "size": {"width_mm": 40.0, "height_mm": 40.0},
+            "expected_provider": "openai_compat",
+            "expected_base_url": mock.base_url,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["model"], "gpt-image-edit");
+
+    // simple_svg
+    let (status, body) = generate(
+        &service,
+        serde_json::json!({"preset": "simple_svg", "prompt": "门牌"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["output"]["kind"], "svg");
+}
+
+#[test]
+fn dashscope_normalizes_origin_and_supports_multimodal_gen_edit_and_compatible_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut png_raw = std::io::Cursor::new(Vec::new());
+    ring_image()
+        .write_to(&mut png_raw, image::ImageFormat::Png)
+        .unwrap();
+    let png_bytes = Arc::new(png_raw.into_inner());
+    let png_ref = png_bytes.clone();
+    let origin_holder: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let origin_ref = origin_holder.clone();
+
+    let mock = MockUpstream::start_bytes(move |req| {
+        if req.method == "GET" && req.path == "/compatible-mode/v1/models" {
+            assert!(req.headers.contains("authorization: bearer sk-dash-key"));
+            return (
+                200,
+                "application/json",
+                serde_json::json!({"data": [{"id": "qwen-image-plus"}, {"id": "qwen-turbo"}]})
+                    .to_string()
+                    .into_bytes(),
+                0,
+            );
+        }
+        if req.method == "GET" && req.path == "/oss/dash.png?Expires=1" {
+            assert!(!req.headers.contains("authorization:"));
+            return (200, "image/png", (*png_ref).clone(), 0);
+        }
+        if req.method == "POST"
+            && req.path == "/api/v1/services/aigc/multimodal-generation/generation"
+        {
+            let content = req
+                .body
+                .pointer("/input/messages/0/content")
+                .and_then(serde_json::Value::as_array)
+                .unwrap();
+            assert_eq!(req.body["parameters"]["watermark"], false);
+            if content.len() == 1 {
+                // 文生图：返回临时 URL
+                assert_eq!(req.body["parameters"]["size"], "1024*1024");
+                assert_eq!(req.body["parameters"]["prompt_extend"], false);
+                let origin = origin_ref.lock().unwrap().clone();
+                return (
+                    200,
+                    "application/json",
+                    serde_json::json!({
+                        "output": {
+                            "choices": [{
+                                "message": {"content": [{"image": format!("{origin}/oss/dash.png?Expires=1")}]}
+                            }]
+                        }
+                    })
+                    .to_string()
+                    .into_bytes(),
+                    0,
+                );
+            }
+            // 图生图：返回 data URL
+            assert!(
+                content[0]["image"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("data:image/png;base64,")
+            );
+            let data_url = format!("data:image/png;base64,{}", png_b64(&ring_image()));
+            return (
+                200,
+                "application/json",
+                serde_json::json!({
+                    "output": {
+                        "choices": [{
+                            "message": {"content": [{"image": data_url}]}
+                        }]
+                    }
+                })
+                .to_string()
+                .into_bytes(),
+                0,
+            );
+        }
+        if req.method == "POST" && req.path == "/compatible-mode/v1/chat/completions" {
+            return (
+                200,
+                "application/json",
+                serde_json::json!({
+                    "choices": [{"message": {"content": "<svg viewBox=\"0 0 60 60\"><circle cx=\"30\" cy=\"30\" r=\"20\"/></svg>"}}]
+                })
+                .to_string()
+                .into_bytes(),
+                0,
+            );
+        }
+        (404, "application/json", b"{}".to_vec(), 0)
+    });
+    let origin = reqwest::Url::parse(&mock.base_url)
+        .unwrap()
+        .origin()
+        .ascii_serialization();
+    *origin_holder.lock().unwrap() = origin.clone();
+
+    let service = service_with_db(&temp);
+    // 故意传入带 /compatible-mode/v1 后缀的 base_url，后端按源站自动规范化
+    let base_with_suffix = format!("{origin}/compatible-mode/v1");
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &serde_json::json!({
+            "settings": {
+                "enabled": true,
+                "provider": "dashscope",
+                "base_url": base_with_suffix,
+                "image_model": "qwen-image-plus",
+                "edit_model": "qwen-image-edit-plus",
+                "svg_model": "qwen-turbo",
+            },
+            "api_key": "sk-dash-key",
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-test",
+        &serde_json::json!({"action": "test"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = generate(
+        &service,
+        serde_json::json!({"preset": "line_art", "prompt": "祥云"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["output"]["kind"], "bitmap");
+
+    let source = format!("data:image/png;base64,{}", png_b64(&ring_image()));
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &serde_json::json!({
+            "image_data_url": source,
+            "instruction": "去掉多余背景",
+            "size": {"width_mm": 50.0, "height_mm": 50.0},
+            "expected_provider": "dashscope",
+            "expected_base_url": base_with_suffix,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["model"], "qwen-image-edit-plus");
+
+    let (status, body) = generate(
+        &service,
+        serde_json::json!({"preset": "simple_svg", "prompt": "圆形徽章"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["output"]["kind"], "svg");
+}
+
+#[test]
+fn service_change_guards_old_key_and_edit_rejects_mismatched_expected_service() {
+    let temp = tempfile::tempdir().unwrap();
+    let mock = MockUpstream::start(|_| (200, images_reply(&ring_image()), 0));
+    let service = service_with_db(&temp);
+    configure(&service, &mock.base_url);
+
+    // 已有密钥时直接切换协议不换密钥 / 不删旧密钥 → 400 拦截，防旧密钥发给新服务
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &serde_json::json!({
+            "settings": {
+                "enabled": true,
+                "provider": "dashscope",
+                "base_url": "https://dashscope.aliyuncs.com",
+                "image_model": "qwen-image-plus",
+                "edit_model": "",
+                "svg_model": "qwen-turbo",
+            },
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["detail"]["error_code"], "invalid_settings");
+
+    // 显式删除旧密钥并切换协议 → 成功且 has_key=false
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &serde_json::json!({
+            "settings": {
+                "enabled": true,
+                "provider": "openai_compat",
+                "base_url": mock.base_url,
+                "image_model": "gpt-image-1",
+                "edit_model": "",
+                "svg_model": "gpt-4o-mini",
+            },
+            "delete_api_key": true,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["has_key"], false);
+
+    // 重新写密钥后，带错 expected_provider 或 expected_base_url 调 ai-edit → 400 且零上游请求
+    let (status, _) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &serde_json::json!({"api_key": "sk-new"}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200);
+    let source = format!("data:image/png;base64,{}", png_b64(&ring_image()));
+    let before = mock.requests().len();
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &serde_json::json!({
+            "image_data_url": source,
+            "instruction": "加顶帽子",
+            "size": {"width_mm": 40.0, "height_mm": 40.0},
+            "expected_provider": "openrouter",
+            "expected_base_url": mock.base_url,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(mock.requests().len(), before, "服务不匹配不得外发图片");
+
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &serde_json::json!({
+            "image_data_url": source,
+            "instruction": "加顶帽子",
+            "size": {"width_mm": 40.0, "height_mm": 40.0},
+            "expected_provider": "openai_compat",
+            "expected_base_url": "https://other.example.com/v1",
+        }),
+        DESKTOP,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(mock.requests().len(), before);
+}
+
+#[test]
+fn ai_parse_instruction_parses_compound_actions_downgrades_invalid_and_redacts_trace() {
+    let temp = tempfile::tempdir().unwrap();
+    let reply_content = Arc::new(Mutex::new(
+        "```json\n{\"route\":\"local\",\"actions\":[{\"action\":\"scale_to_mm\",\"width_mm\":80},{\"action\":\"move_to_layer\",\"layer\":\"cut\"}]}\n```".to_owned(),
+    ));
+    let reply_ref = reply_content.clone();
+    let mock = MockUpstream::start(move |req| {
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path, "/api/v1/chat/completions");
+        let content = reply_ref.lock().unwrap().clone();
+        (
+            200,
+            serde_json::json!({"choices": [{"message": {"content": content}}]}).to_string(),
+            0,
+        )
+    });
+    let service = service_with_db(&temp);
+    let trace_dir = service.process_trace().expect("默认启用过程记录").dir();
+    configure(&service, &mock.base_url);
+
+    // 1. 复合指令（含 markdown 代码块围栏）+ 局域网允许调用
+    let secret_phrase = "缩到 80mm 宽并挪到切割层-私密描述";
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &serde_json::json!({
+            "instruction": secret_phrase,
+            "is_bitmap": false,
+            "current_width_mm": 40.0,
+            "current_height_mm": 20.0,
+            "surface_only_material": false,
+        }),
+        lan(),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["route"], "local");
+    let actions = body["result"]["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 2);
+    assert_eq!(actions[0]["action"], "scale_to_mm");
+    assert_eq!(actions[0]["width_mm"], 80.0);
+    assert_eq!(actions[1]["action"], "move_to_layer");
+    assert_eq!(actions[1]["layer"], "cut");
+
+    // 2. 验证过程记录只记指令字符数与解析动作类型，不落盘指令原文
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut trace_text = String::new();
+    while std::time::Instant::now() < deadline {
+        trace_text.clear();
+        if let Ok(entries) = std::fs::read_dir(&trace_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path().join("timeline.jsonl");
+                if let Ok(text) = std::fs::read_to_string(p) {
+                    trace_text.push_str(&text);
+                }
+            }
+        }
+        if trace_text.contains("\"scale_to_mm\"") && trace_text.contains("\"instruction_chars\"") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        trace_text.contains("\"instruction_chars\""),
+        "应记录指令字符数：{trace_text}"
+    );
+    assert!(
+        trace_text.contains("\"scale_to_mm\"") && trace_text.contains("\"move_to_layer\""),
+        "应记录动作类型：{trace_text}"
+    );
+    assert!(
+        !trace_text.contains("私密描述"),
+        "绝不能落盘指令原文：{trace_text}"
+    );
+
+    // 3. 模型返回坏 JSON / 越界尺寸 / 超过 3 步 / 未知字段 → 整组降级为 semantic_edit
+    for bad in [
+        "不是 JSON",
+        r#"{"route":"local","actions":[{"action":"scale_to_mm","width_mm":5000}]}"#,
+        r#"{"route":"local","actions":[{"action":"thicken"},{"action":"thin"},{"action":"denoise"},{"action":"thicken"}]}"#,
+        r#"{"route":"local","actions":[{"action":"thicken","extra":1}]}"#,
+    ] {
+        *reply_content.lock().unwrap() = bad.to_owned();
+        let (status, body) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-parse-instruction",
+            &serde_json::json!({
+                "instruction": "把猫变可爱",
+                "is_bitmap": true,
+                "surface_only_material": false,
+            }),
+            DESKTOP,
+        );
+        assert_eq!(status, 200, "{bad}: {body}");
+        assert_eq!(body["result"]["route"], "semantic_edit", "{bad}");
+    }
 }

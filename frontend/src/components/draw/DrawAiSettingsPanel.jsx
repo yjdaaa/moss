@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from "react";
 import { postJson } from "../../api/client.js";
-import { drawAiErrorMessage } from "../../drawAiGenerate.js";
+import {
+  DRAW_AI_PROVIDERS,
+  drawAiErrorMessage,
+  drawAiProvider,
+  drawAiServiceChanged,
+  switchDrawAiProvider,
+} from "../../drawAiGenerate.js";
 
-/**
- * 「AI 生图」弹窗里的「模型设置」页（DA-09a，设计 §2.1）。只接 OpenRouter：开关、密钥（只显示是否已填）、
- * 生图模型与 SVG 文本模型（可从 OpenRouter 读取图片模型列表）、测试连接；接口地址收在“高级”里。
- * 不是桌面主窗口时只读显示是否已配置。
- */
+/** 只有桌面主窗口可改设置、测试连接和读取模型，其他端只显示配置状态。 */
 export function DrawAiSettingsPanel({ status, onSaved }) {
   const settings = status?.settings || {};
   const canEdit = Boolean(status?.can_edit);
@@ -18,6 +20,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
 
   useEffect(() => {
     setDraft(status?.settings || {});
+    setApiKey("");
   }, [status]);
 
   if (!status) return <p className="draw-ai-muted">正在读取模型设置…</p>;
@@ -28,7 +31,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
         <p className="draw-ai-muted">模型设置只能在电脑端的创作画板里修改，这里只显示是否已配置。</p>
         <ul className="draw-ai-settings-summary">
           <li>AI 生图：{settings.enabled ? "已开启" : "未开启"}</li>
-          <li>OpenRouter 密钥：{status.has_key ? "已填写" : "未填写"}</li>
+          <li>{drawAiProvider(settings.provider).label} 密钥：{status.has_key ? "已填写" : "未填写"}</li>
           <li>生图模型：{settings.image_model || "未选择"}</li>
           <li>改图模型：{settings.edit_model || "同生图模型"}</li>
           <li>SVG 文本模型：{settings.svg_model || "未选择"}</li>
@@ -37,12 +40,23 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
     );
   }
 
+  const provider = drawAiProvider(draft.provider);
+  const serviceChanged = drawAiServiceChanged(settings, draft);
+  const needsNewKey = status.has_key && serviceChanged && !apiKey.trim();
+  const keyPlaceholder = provider.id === "openrouter" ? "sk-or-..." : "填写服务商提供的密钥";
   const hasUnsavedConnChanges =
+    serviceChanged ||
     Boolean(apiKey.trim()) ||
     String(draft.base_url || "").trim() !== String(settings.base_url || "").trim();
   const testDisabledReason = hasUnsavedConnChanges ? "请先保存修改再测试" : undefined;
 
   const update = (key, value) => setDraft((prev) => ({ ...prev, [key]: value }));
+  const changeConnection = (next) => {
+    if (drawAiServiceChanged(draft, next)) setApiKey("");
+    setDraft(next);
+    setModels([]);
+    setMessage("");
+  };
   const run = async (label, fn) => {
     setBusy(label);
     setMessage("");
@@ -61,18 +75,22 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
         setMessage(`保存失败：${drawAiErrorMessage(res)}`);
         return;
       }
+      if (apiKey.trim()) setModels([]);
       setApiKey("");
       setMessage("已保存");
       onSaved?.(res.data.result);
     });
   const deleteKey = () =>
     run("delete", async () => {
-      const res = await postJson("/api/draw/ai-settings", { delete_api_key: true });
+      const payload = { delete_api_key: true };
+      if (serviceChanged) payload.settings = draft;
+      const res = await postJson("/api/draw/ai-settings", payload);
       if (!res.ok || !res.data?.success) {
         setMessage(`删除失败：${drawAiErrorMessage(res)}`);
         return;
       }
-      setMessage("已删除密钥");
+      setModels([]);
+      setMessage(serviceChanged ? "已删除旧密钥并保存新设置" : "已删除密钥");
       onSaved?.(res.data.result);
     });
   const test = () => {
@@ -98,7 +116,9 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
       }
       const list = Array.isArray(res.data.result?.models) ? res.data.result.models : [];
       setModels(list);
-      setMessage(`读到 ${list.length} 个图片模型，可在“生图模型”里下拉选择`);
+      setMessage(provider.id === "openrouter"
+        ? `读到 ${list.length} 个图片模型，可在“生图模型”里下拉选择`
+        : `读到 ${list.length} 个模型，请按用途选择图片或文本模型`);
     });
   };
 
@@ -111,19 +131,49 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
           checked={Boolean(draft.enabled)}
           onChange={(e) => update("enabled", e.target.checked)}
         />
-        开启 AI 生图（提示词会发给 OpenRouter，按模型计费）
+        开启 AI 生图（提示词会发给所选服务，按模型计费）
       </label>
       <label className="draw-ai-field">
-        <span>OpenRouter 密钥</span>
+        <span>接口协议</span>
+        <select
+          className="select-input"
+          id="draw-ai-provider"
+          value={provider.id}
+          disabled={Boolean(busy)}
+          onChange={(e) => changeConnection(switchDrawAiProvider(draft, e.target.value))}
+        >
+          {DRAW_AI_PROVIDERS.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </label>
+      <details className="draw-ai-advanced" open={provider.id !== "openrouter" || draft.base_url !== provider.baseUrl}>
+        <summary>高级</summary>
+        <label className="draw-ai-field">
+          <span>接口地址</span>
+          <input
+            type="text"
+            id="draw-ai-base-url"
+            value={draft.base_url ?? provider.baseUrl}
+            placeholder={provider.baseUrl}
+            disabled={Boolean(busy)}
+            onChange={(e) => changeConnection({ ...draft, base_url: e.target.value })}
+          />
+        </label>
+      </details>
+      <label className="draw-ai-field">
+        <span>{provider.label} 密钥</span>
         <input
           type="password"
           id="draw-ai-api-key"
           autoComplete="new-password"
           value={apiKey}
-          placeholder={status.has_key ? "已填写（不显示；要更换再填）" : "sk-or-..."}
+          disabled={Boolean(busy)}
+          placeholder={status.has_key && !serviceChanged ? "已填写（不显示；要更换再填）" : keyPlaceholder}
           onChange={(e) => setApiKey(e.target.value)}
         />
       </label>
+      {needsNewKey ? (
+        <p className="wb-stale-notice" role="note">已切换服务，请重新填写密钥，或删除旧密钥后保存。</p>
+      ) : null}
       <label className="draw-ai-field">
         <span>生图模型</span>
         <input
@@ -131,7 +181,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
           id="draw-ai-image-model"
           list="draw-ai-image-models"
           value={draft.image_model || ""}
-          placeholder="点「读取可用模型」后下拉选择"
+          placeholder={`例如 ${provider.imageModel}`}
           onChange={(e) => update("image_model", e.target.value)}
         />
         <datalist id="draw-ai-image-models">
@@ -141,40 +191,30 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
         </datalist>
       </label>
       <label className="draw-ai-field">
-        <span>改图模型（可选，空着就用生图模型；要选列表里标“可改图”的）</span>
+        <span>改图模型（留空用生图模型）</span>
         <input
           type="text"
           id="draw-ai-edit-model"
           list="draw-ai-image-models"
           value={draft.edit_model || ""}
-          placeholder="空着用生图模型"
+          placeholder={`例如 ${provider.editModel}`}
           onChange={(e) => update("edit_model", e.target.value)}
         />
       </label>
       <label className="draw-ai-field">
-        <span>SVG 文本模型（几何标牌用）</span>
+        <span>SVG 文本模型（几何标牌与一句话微调）</span>
         <input
           type="text"
           id="draw-ai-svg-model"
           value={draft.svg_model || ""}
-          placeholder="填 OpenRouter 上的文本模型名"
+          list={provider.id === "openrouter" ? undefined : "draw-ai-image-models"}
+          placeholder={`例如 ${provider.textModel}`}
           onChange={(e) => update("svg_model", e.target.value)}
         />
       </label>
-      <details className="draw-ai-advanced">
-        <summary>高级</summary>
-        <label className="draw-ai-field">
-          <span>接口地址</span>
-          <input
-            type="text"
-            id="draw-ai-base-url"
-            value={draft.base_url || ""}
-            onChange={(e) => update("base_url", e.target.value)}
-          />
-        </label>
-      </details>
+      <p className="draw-ai-muted">本地规则没识别的微调指令会发给已配置的文本模型解析。首次发送图片重绘前会请你确认。</p>
       <div className="draw-ai-actions">
-        <button type="button" id="draw-ai-settings-save" className="primary-button" disabled={Boolean(busy)} onClick={save}>
+        <button type="button" id="draw-ai-settings-save" className="primary-button" disabled={Boolean(busy) || needsNewKey} onClick={save}>
           {busy === "save" ? "保存中…" : "保存"}
         </button>
         <button
@@ -199,7 +239,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
         </button>
         {status.has_key ? (
           <button type="button" id="draw-ai-settings-delete-key" className="btn btn-ghost" disabled={Boolean(busy)} onClick={deleteKey}>
-            删除密钥
+            {serviceChanged ? "删除旧密钥并保存" : "删除密钥"}
           </button>
         ) : null}
       </div>
@@ -209,7 +249,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
         </p>
       ) : null}
       {message ? <p className="draw-ai-message" id="draw-ai-settings-message" role="status">{message}</p> : null}
-      <p className="draw-ai-muted">测试连接与读取模型只查询账户和模型列表，不产生费用；生成图片按所选模型计费。</p>
+      <p className="draw-ai-muted">测试连接和读取模型只查询账户或模型列表。</p>
     </div>
   );
 }

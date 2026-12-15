@@ -234,7 +234,7 @@ export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlac
               status={status}
               onSaved={(next) => {
                 setStatus(next);
-                if (drawAiReadiness(next, presetId).ready) setMessage("模型已配好，可以回「生成」页开始了");
+                setMessage(drawAiReadiness(next, presetId).ready ? "模型已配好，可以回「生成」页开始了" : "");
               }}
             />
           ) : (

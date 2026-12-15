@@ -1,6 +1,6 @@
 // 创作画板底部选中浮条的动作（DA-05 / DA-12）：加粗 / 变细线条、去杂点、加切割外框、一句话 AI 改图，以及「撤回本次修改」。
 // 矢量直接改线宽；位图与切割外框调 POST /api/draw/local-op（laser-core 纯算法，不联网、不需要开启 AI）；
-// AI 改图调 POST /api/draw/ai-edit（第一次外发图片前确认）。
+// 未命中短句时用文本模型解析 1～3 个本地动作；只有位图能回退到云端语义重绘，首次发图前确认。
 // 撤回（§1.6）：所有改动只经 commit() 用 captureUpdate IMMEDIATELY 写进 Excalidraw 原生撤销栈（Cmd/Ctrl+Z 可找回元素），
 // 同时自存一份“改动前元素 + 图层”快照给浮条的撤回按钮用；之后画布或图层又变了就作废。
 // 异步请求回来后按 id 重新取元素：已删除或换了图就放弃结果，只是挪了位置就跟着新位置走。
@@ -14,11 +14,12 @@ import {
 } from "@excalidraw/excalidraw";
 import { getJson, postJson } from "../../api/client.js";
 import { showConfirm } from "../../appDialog.js";
+import { drawAiErrorMessage, drawAiProvider, DRAW_AI_LAYER_LABELS } from "../../drawAiGenerate.js";
+import { blobToDataUrl } from "./useDrawBoardIO.js";
 import { computeSceneRevision, selectedElementIds } from "../../drawConnection.js";
 import {
   assignElementsToDrawLayer,
   resolveDrawLayersMembership,
-  SURFACE_CUT_DISABLED_REASON,
 } from "../../drawLayers.js";
 import {
   AI_EDIT_CONSENT_KEY,
@@ -36,8 +37,10 @@ import {
   resizedBitmapGeometry,
   resolveDrawAiSelection,
   restoreFromAiEditUndo,
+  scaledElementGeometry,
   thickerStrokeWidth,
   thinnerStrokeWidth,
+  validateDrawAiActions,
   vectorExportScale,
 } from "../../drawAiEdit.js";
 
@@ -46,26 +49,36 @@ const ACTION_LABELS = {
   thin: "变细线条",
   denoise: "去杂点",
   cut_frame: "加切割外框",
-  ai_edit: "AI 改图",
+  move_to_layer: "移动图层",
+  scale_to_mm: "调整尺寸",
+  ai_edit: "云端语义重绘",
+  parse: "解析指令",
 };
-/** 本地规则能直接做的动作（一句话没命中这些才走 AI 改图）。 */
-const LOCAL_ACTION_HINT = "加粗、变细、去杂点、加切割外框";
-const GONE_MESSAGE = "处理期间这个图形被删除或换了图，已放弃这次结果";
 
-function readConsent() {
+async function confirmImageUpload(settings, instruction) {
+  const provider = drawAiProvider(settings.provider);
+  const baseUrl = (settings.base_url || provider.baseUrl).trim().replace(/\/+$/, "");
+  // 旧确认只适用于原来的 OpenRouter 默认服务，切换协议或自定义中转需单独确认。
+  const key = provider.id === "openrouter" && baseUrl === provider.baseUrl
+    ? AI_EDIT_CONSENT_KEY
+    : `${AI_EDIT_CONSENT_KEY}:${provider.id}:${baseUrl}`;
   try {
-    return globalThis.localStorage?.getItem(AI_EDIT_CONSENT_KEY) === "1";
+    if (globalThis.localStorage?.getItem(key) === "1") return true;
   } catch {
-    return false;
+    // 无法读存储时仍需本次确认
   }
-}
-
-function writeConsent() {
+  const service = baseUrl === provider.baseUrl ? provider.label : `${provider.label}（${new URL(baseUrl).host}）`;
+  const ok = await showConfirm(
+    `会把选中的图片和“${instruction}”发给 ${service} 进行云端语义重绘，按模型计费。本机下次使用同一服务时不再询问。继续吗？`,
+    { title: "把图片发给 AI 修改", tone: "warning", confirmText: "发送并修改", cancelText: "取消" },
+  );
+  if (!ok) return false;
   try {
-    globalThis.localStorage?.setItem(AI_EDIT_CONSENT_KEY, "1");
+    globalThis.localStorage?.setItem(key, "1");
   } catch {
     // 存不下就下次再问
   }
+  return true;
 }
 
 function loadImageSize(dataURL) {
@@ -77,20 +90,11 @@ function loadImageSize(dataURL) {
   });
 }
 
-function blobToDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(reader.error || new Error("读取图片失败"));
-    reader.readAsDataURL(blob);
-  });
-}
-
 function newFileId() {
   return `moss-ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-async function callLocalOp(body, route = "/api/draw/local-op", timeoutMs = 60_000) {
+async function callDrawOp(body, route = "/api/draw/local-op", timeoutMs = 60_000) {
   const res = await postJson(route, body, { timeoutMs });
   const data = res.data || {};
   if (!res.ok || !data.success) {
@@ -99,16 +103,160 @@ async function callLocalOp(body, route = "/api/draw/local-op", timeoutMs = 60_00
   return data.result;
 }
 
-/** AI 改图前确认模型已配好（不然先别问用户要不要外发）。返回不能用的原因，空串表示可以。 */
-async function aiEditBlockedReason() {
-  const res = await getJson("/api/draw/ai-settings");
+async function resolveInstruction(selection, element, instruction, surfaceOnlyMaterial, setStatus) {
+  setStatus("正在读取模型设置…");
+  const res = await getJson("/api/draw/ai-settings", { timeoutMs: 15_000 });
   const status = res.ok && res.data?.success ? res.data.result : null;
-  if (!status) return "读不到 AI 模型设置";
-  const settings = status.settings || {};
-  if (!settings.enabled) return "AI 生图还没开启";
-  if (!status.has_key) return "还没填 OpenRouter 密钥";
-  if (!String(settings.edit_model || settings.image_model || "").trim()) return "还没选生图（改图）模型";
-  return "";
+  const settings = status?.settings;
+  const enabled = settings?.enabled && status.has_key;
+  let result;
+  if (enabled && settings.svg_model?.trim()) {
+    setStatus("正在用文本模型解析指令…");
+    const size = elementSizeMm(element);
+    const response = await postJson("/api/draw/ai-parse-instruction", {
+      instruction,
+      is_bitmap: selection.kind === "bitmap",
+      current_width_mm: size.width_mm,
+      current_height_mm: size.height_mm,
+      surface_only_material: surfaceOnlyMaterial,
+    }, { timeoutMs: 20_000 });
+    if (!response.ok || !response.data?.success) {
+      throw new Error(drawAiErrorMessage(response));
+    }
+    result = response.data.result;
+  }
+  if (result?.route === "local") return result;
+  if (selection.actions.ai_edit) throw new Error(selection.actions.ai_edit);
+  if (!settings) throw new Error("读不到 AI 模型设置");
+  if (!enabled || !(settings.edit_model?.trim() || settings.image_model?.trim())) {
+    const missing = !settings.enabled ? "AI 生图还没开启" : !status.has_key ? "还没填 AI 生图密钥" : "还没选改图模型";
+    throw new Error(`${missing}，请在顶栏「AI 生图」弹窗的「模型设置」里配置`);
+  }
+  return { route: "semantic_edit", settings };
+}
+
+async function prepareSemanticEdit(element, instruction, settings, file) {
+  const provider = drawAiProvider(settings.provider);
+  const body = {
+    image_data_url: file.dataURL,
+    instruction,
+    size: elementSizeMm(element),
+    expected_provider: provider.id,
+    expected_base_url: settings.base_url || provider.baseUrl,
+  };
+  const preset = element.customData?.moss_ai?.preset;
+  if (["line_art", "woodcut", "photo_engrave"].includes(preset)) body.preset = preset;
+  const edited = await callDrawOp(body, "/api/draw/ai-edit", 120_000);
+  const output = edited.output;
+  if (output?.kind !== "bitmap" || !output.image_data_url) throw new Error("模型没有返回图片");
+  return {
+    updates: {
+      ...fitInsideBox(element, output.width_px, output.height_px),
+      customData: { ...element.customData, moss_ai: { preset: edited.preset } },
+    },
+    dataURL: output.image_data_url,
+    frames: [],
+    notes: ["已走云端语义重绘，原位置已更新", ...(edited.warnings || [])],
+  };
+}
+
+function checkedElement(api, original) {
+  const current = api.getSceneElements().find((el) => el.id === original.id && !el.isDeleted);
+  if (!current || current.fileId !== original.fileId) throw new Error("处理期间这个图形被删除或换了图，已放弃这次结果");
+  if (["type", "width", "height", "angle", "strokeWidth", "points", "text", "crop", "scale"].some((key) => current[key] !== original[key])) {
+    throw new Error("处理期间这个图形已改变，已放弃这次结果，请重试");
+  }
+  return current;
+}
+
+async function prepareCutFrame(element, kind, files, dataURL, step) {
+  let region = element;
+  if (kind !== "bitmap" || isTransformedBitmap(element)) {
+    // 裁剪、翻转及矢量按画布外观导出，包围盒已含旋转。
+    const [minX, minY, maxX, maxY] = getCommonBounds([element]);
+    const width = Math.max(maxX - minX, 1);
+    const height = Math.max(maxY - minY, 1);
+    const blob = await exportToBlob({
+      elements: [element],
+      files,
+      appState: {
+        exportBackground: true,
+        viewBackgroundColor: "#ffffff",
+        exportWithDarkMode: false,
+        exportScale: vectorExportScale(width, height),
+      },
+      exportPadding: 0,
+      mimeType: "image/png",
+    });
+    dataURL = await blobToDataUrl(blob);
+    region = { x: minX, y: minY, width, height, angle: 0 };
+  }
+  const offset = step.offset_mm ?? DEFAULT_CUT_FRAME_OFFSET_MM;
+  const result = await callDrawOp({
+    image_data_url: dataURL,
+    size: elementSizeMm(region),
+    action: "add_cut_frame",
+    offset_mm: offset,
+    ...(step.hang_hole ? { hang_hole_diameter_mm: 4 } : {}),
+  });
+  const skeletons = cutFrameSkeletons(result.cut_frame, region);
+  if (skeletons.length === 0) throw new Error("没有算出外框");
+  const message = `已加切割外框（外扩 ${offset} mm${step.hang_hole ? "，带挂孔" : ""}）`;
+  return { skeletons, notes: [message, ...(result.warnings || [])] };
+}
+
+/** 后续步骤使用前一步的几何和像素，所有步骤成功前不写画布、文件或图层。 */
+async function prepareLocalEdits(original, kind, actions, files, surfaceOnly) {
+  validateDrawAiActions(actions, original, surfaceOnly);
+  const draft = { updates: {}, frames: [], notes: [] };
+  let dataURL = files[original.fileId]?.dataURL;
+  let pixels;
+  for (const step of actions) {
+    const element = { ...original, ...draft.updates };
+    const reason = resolveDrawAiSelection([element], [element.id], { surfaceOnlyMaterial: surfaceOnly }).actions[step.action];
+    if (reason) throw new Error(reason);
+    if (step.action === "move_to_layer") {
+      draft.layer = step.layer;
+      draft.notes.push(`已移到${DRAW_AI_LAYER_LABELS[step.layer]}层`);
+      continue;
+    }
+    if (step.action === "scale_to_mm") {
+      Object.assign(draft.updates, scaledElementGeometry(element, step));
+      const dimensions = [];
+      if (step.width_mm) dimensions.push(`宽 ${step.width_mm} mm`);
+      if (step.height_mm) dimensions.push(`高 ${step.height_mm} mm`);
+      draft.notes.push(`已调整尺寸（${dimensions.join("，")}）`);
+      continue;
+    }
+    if (kind === "bitmap" && !dataURL) throw new Error("找不到这张图片的数据，请重新导入后再试");
+    if (step.action === "cut_frame") {
+      const frame = await prepareCutFrame(element, kind, files, dataURL, step);
+      draft.frames.push(...frame.skeletons);
+      draft.notes.push(...frame.notes);
+      continue;
+    }
+    const thin = step.action === "thin";
+    if (kind === "vector") {
+      draft.updates.strokeWidth = thin ? thinnerStrokeWidth(element.strokeWidth) : thickerStrokeWidth(element.strokeWidth);
+    } else {
+      const size = elementSizeMm(element);
+      pixels ??= await loadImageSize(dataURL);
+      const body = { image_data_url: dataURL, size, action: step.action };
+      if (step.action !== "denoise") body.radius_px = bitmapThickenRadiusPx(pixels.width, size.width_mm);
+      const result = await callDrawOp(body);
+      const bitmap = result.bitmap;
+      if (!bitmap?.image_data_url) throw new Error("后端没有返回处理后的图片");
+      const nextPx = { width: bitmap.width_px, height: bitmap.height_px };
+      Object.assign(draft.updates, resizedBitmapGeometry(element, pixels, nextPx));
+      pixels = nextPx;
+      dataURL = bitmap.image_data_url;
+      draft.dataURL = dataURL;
+      if (step.action === "denoise") draft.notes.push(`已去掉 ${result.stats?.removed_island_count || 0} 处杂点`);
+      draft.notes.push(...(result.warnings || []));
+    }
+    if (step.action !== "denoise") draft.notes.push(thin ? "线条已变细" : "线条已加粗");
+  }
+  return draft;
 }
 
 export function useDrawSelectionAiEdit({
@@ -141,12 +289,6 @@ export function useDrawSelectionAiEdit({
 
   const canUndo = aiEditUndoValid(undo, sceneRev, drawLayersKey(layersStateRef.current));
 
-  /** 按 id 取画布上的当前元素；已删除返回 null。 */
-  const liveElement = useCallback(
-    (id) => excalidrawAPI.getSceneElements().find((el) => el.id === id && !el.isDeleted) || null,
-    [excalidrawAPI],
-  );
-
   /**
    * 唯一的写回入口：新元素列表经 IMMEDIATELY 进原生撤销栈，图层有变化时一并保存，并记下撤回快照。
    * 新增元素也必须走这里（不能先用别的 updateScene 加进去），否则原生撤销会把它和上一步混在一起。
@@ -175,201 +317,97 @@ export function useDrawSelectionAiEdit({
     [excalidrawAPI, sceneDirtyRef, persistLayersWithScene, setCanvasElements, setSceneRev],
   );
 
-  const runStrokeVector = useCallback(
-    (element, action) => {
-      const current = excalidrawAPI.getSceneElements();
-      const width = action === "thin" ? thinnerStrokeWidth : thickerStrokeWidth;
-      const next = current.map((el) =>
-        el.id === element.id ? newElementWith(el, { strokeWidth: width(el.strokeWidth) }) : el,
-      );
-      commit(next, { before: [element], layersBefore: layersStateRef.current, label: ACTION_LABELS[action] });
-      return action === "thin" ? "线条已变细" : "线条已加粗";
-    },
-    [excalidrawAPI, commit, layersStateRef],
-  );
-
-  /** 把后端返回的新图换到元素上（按 id 重新取元素，换图前后中心不动或放进原框）。 */
-  const swapBitmap = useCallback(
-    (elementId, fileIdBefore, dataURL, geometryOf, extra, label) => {
-      const current = liveElement(elementId);
-      if (!current || current.fileId !== fileIdBefore) throw new Error(GONE_MESSAGE);
-      const fileId = newFileId();
-      excalidrawAPI.addFiles([{ id: fileId, dataURL, mimeType: "image/png", created: Date.now() }]);
-      const updates = { fileId, status: "saved", ...geometryOf(current), ...(extra ? extra(current) : {}) };
-      const next = excalidrawAPI.getSceneElements().map((el) => (el.id === elementId ? newElementWith(el, updates) : el));
-      commit(next, { before: [current], layersBefore: layersStateRef.current, label });
-    },
-    [excalidrawAPI, liveElement, commit, layersStateRef],
-  );
-
-  const runBitmapOp = useCallback(
-    async (element, action) => {
-      const file = (excalidrawAPI.getFiles?.() || {})[element.fileId];
-      if (!file?.dataURL) throw new Error("找不到这张图片的数据，请重新导入后再试");
-      const oldPx = await loadImageSize(file.dataURL);
-      const size = elementSizeMm(element);
-      const body = { image_data_url: file.dataURL, size, action };
-      if (action === "thicken" || action === "thin") body.radius_px = bitmapThickenRadiusPx(oldPx.width, size.width_mm);
-      const result = await callLocalOp(body);
-      const bitmap = result.bitmap;
-      if (!bitmap?.image_data_url) throw new Error("后端没有返回处理后的图片");
-      swapBitmap(
-        element.id,
-        element.fileId,
-        bitmap.image_data_url,
-        (current) => resizedBitmapGeometry(current, oldPx, { width: bitmap.width_px, height: bitmap.height_px }),
-        null,
-        ACTION_LABELS[action],
-      );
-      const stats = result.stats || {};
-      const done = { thicken: "线条已加粗", thin: "线条已变细" };
-      const parts = [done[action] || `已去掉 ${stats.removed_island_count || 0} 处杂点`];
-      return [...parts, ...(result.warnings || [])].join("；");
-    },
-    [excalidrawAPI, swapBitmap],
-  );
-
-  const runCutFrame = useCallback(
-    async (element, kind) => {
-      let region;
-      let imageDataUrl;
-      if (kind === "bitmap" && !isTransformedBitmap(element)) {
-        const file = (excalidrawAPI.getFiles?.() || {})[element.fileId];
-        if (!file?.dataURL) throw new Error("找不到这张图片的数据，请重新导入后再试");
-        imageDataUrl = file.dataURL;
-        region = { x: element.x, y: element.y, width: element.width, height: element.height, angle: element.angle || 0 };
-      } else {
-        // 矢量（含导入 SVG）与裁剪 / 翻转过的图片：按画布外观导出白底位图，导出范围就是元素包围盒（已含旋转）
-        const [minX, minY, maxX, maxY] = getCommonBounds([element]);
-        const width = Math.max(maxX - minX, 1);
-        const height = Math.max(maxY - minY, 1);
-        const blob = await exportToBlob({
-          elements: [element],
-          files: excalidrawAPI.getFiles?.() || {},
-          appState: {
-            exportBackground: true,
-            viewBackgroundColor: "#ffffff",
-            exportWithDarkMode: false,
-            exportScale: vectorExportScale(width, height),
-          },
-          exportPadding: 0,
-          mimeType: "image/png",
-        });
-        imageDataUrl = await blobToDataUrl(blob);
-        region = { x: minX, y: minY, width, height, angle: 0 };
-      }
-      const result = await callLocalOp({
-        image_data_url: imageDataUrl,
-        size: elementSizeMm(region),
-        action: "add_cut_frame",
-        offset_mm: DEFAULT_CUT_FRAME_OFFSET_MM,
-      });
-      // 回来后核对：删了就放弃；改了大小或角度也放弃；只是挪了位置就整体平移外框
-      const current = liveElement(element.id);
-      if (!current) throw new Error(GONE_MESSAGE);
-      if (current.width !== element.width || current.height !== element.height || (current.angle || 0) !== (element.angle || 0)) {
-        throw new Error("处理期间这个图形改了大小或角度，已放弃这次结果，请再点一次");
-      }
-      const moved = { ...region, x: region.x + current.x - element.x, y: region.y + current.y - element.y };
-      const skeletons = cutFrameSkeletons(result.cut_frame, moved);
-      if (skeletons.length === 0) throw new Error("没有算出外框");
-      const added = convertToExcalidrawElements(skeletons);
-      if (surfaceOnlyRef.current) {
-        throw new Error(SURFACE_CUT_DISABLED_REASON);
-      }
+  const applyEdits = useCallback(
+    (original, draft, label) => {
+      const current = checkedElement(excalidrawAPI, original);
+      const dx = current.x - original.x;
+      const dy = current.y - original.y;
+      const { updates, frames, notes, layer, dataURL } = draft;
+      if (updates.x != null) updates.x += dx;
+      if (updates.y != null) updates.y += dy;
+      if (dataURL) Object.assign(updates, { fileId: newFileId(), status: "saved" });
       const scene = excalidrawAPI.getSceneElements();
-      const next = [...scene, ...added];
+      const added = frames.length
+        ? convertToExcalidrawElements(frames.map((line) => ({ ...line, x: line.x + dx, y: line.y + dy })))
+        : [];
+      const addedIds = added.map((el) => el.id);
+      const edited = newElementWith(current, updates);
+      const next = scene.map((el) => el.id === current.id ? edited : el).concat(added);
       const layersBefore = layersStateRef.current;
       let layers = layersBefore;
-      const notes = [];
-      // 画布原来没分层：外框要进切割层就得分层，先把已有图形都放进各自默认的雕刻层，免得它们变成“未归层、不雕刻”
-      if (!resolveDrawLayersMembership(layersBefore, scene).hasAssignedLayers) {
+      if ((layer || added.length) && !resolveDrawLayersMembership(layers, scene).hasAssignedLayers) {
         const placed = assignUnlayeredToDefaultLayers(layers, scene);
         layers = placed.state;
-        if (placed.count > 0) notes.push(`画布改为分层加工：原有 ${placed.count} 个图形放进了默认的雕刻层，可在图层面板调整`);
+        if (placed.count > 0) notes.push("画布已分层，其他图形放进了默认的雕刻层");
       }
-      const cut = assignElementsToDrawLayer(layers, next, added.map((el) => el.id), "cut", {
-        surfaceOnlyMaterial: surfaceOnlyRef.current,
-      });
-      if (cut.error) {
-        throw new Error(cut.error);
+      const assign = (ids, target) => {
+        const result = assignElementsToDrawLayer(layers, next, ids, target, { surfaceOnlyMaterial: surfaceOnlyRef.current });
+        if (result.error) throw new Error(result.error);
+        layers = result.state;
+      };
+      if (layer) assign([current.id], layer);
+      if (added.length) {
+        assign(addedIds, "cut");
+        notes.push("外框放入「切割」图层");
       }
-      layers = cut.state;
-      notes.push("外框放入「切割」图层");
-      commit(next, { before: [], addedIds: added.map((el) => el.id), layersBefore, layersAfter: layers, label: "加切割外框" });
-      return [`已加切割外框（外扩 ${DEFAULT_CUT_FRAME_OFFSET_MM} mm）`, ...notes, ...(result.warnings || [])].join("；");
+      if (dataURL) excalidrawAPI.addFiles([{ id: updates.fileId, dataURL, mimeType: "image/png", created: Date.now() }]);
+      commit(next, { before: edited === current ? [] : [current], addedIds, layersBefore, layersAfter: layers, label });
+      setStatus(`${notes.join("；")}。不满意可点「撤回本次修改」`);
     },
-    [excalidrawAPI, liveElement, commit, layersStateRef],
-  );
-
-  /** B 路：把选中位图和一句话发给模型改图，结果按原包围盒原位替换（§2.3）。先确认模型已配好，再在第一次外发前确认（§2.5）。 */
-  const runAiEdit = useCallback(
-    async (element, instruction) => {
-      const blocked = await aiEditBlockedReason();
-      if (blocked) throw new Error(`${blocked}，请在顶栏「AI 生图」弹窗的「模型设置」里配置`);
-      if (!readConsent()) {
-        const ok = await showConfirm(
-          `会把选中的图片和“${instruction}”发给 OpenRouter 上你选的模型修改，按模型计费。以后不再询问。继续吗？`,
-          { title: "把图片发给 AI 修改", tone: "warning", confirmText: "发送并修改", cancelText: "取消" },
-        );
-        if (!ok) return "";
-        writeConsent();
-      }
-      const file = (excalidrawAPI.getFiles?.() || {})[element.fileId];
-      if (!file?.dataURL) throw new Error("找不到这张图片的数据，请重新导入后再试");
-      const preset = element.customData?.moss_ai?.preset;
-      const body = { image_data_url: file.dataURL, instruction, size: elementSizeMm(element) };
-      if (["line_art", "woodcut", "photo_engrave"].includes(preset)) body.preset = preset;
-      const result = await callLocalOp(body, "/api/draw/ai-edit", 120_000);
-      const output = result.output || {};
-      if (output.kind !== "bitmap" || !output.image_data_url) throw new Error("模型没有返回图片");
-      swapBitmap(
-        element.id,
-        element.fileId,
-        output.image_data_url,
-        (current) => fitInsideBox(current, output.width_px, output.height_px),
-        (current) => ({ customData: { ...(current.customData || {}), moss_ai: { preset: result.preset } } }),
-        "AI 改图",
-      );
-      return ["已按“" + instruction + "”改好并原位替换", ...(result.warnings || [])].join("；");
-    },
-    [excalidrawAPI, swapBitmap],
+    [excalidrawAPI, layersStateRef, commit, setStatus],
   );
 
   const runAction = useCallback(
-    async (action, instruction = "") => {
+    async (action, parsed = { action }) => {
       if (!excalidrawAPI || working || selection.mode !== "single") return;
-      const reason = selection.actions[action];
-      if (reason) {
-        setStatus(action === "ai_edit" ? `${reason}；能直接做的有：${LOCAL_ACTION_HINT}` : reason);
-        return;
-      }
-      const { element, kind } = selection;
-      setWorking(action);
-      setStatus(`${ACTION_LABELS[action]}中...`);
+      const { kind } = selection;
+      // Excalidraw 可能原地改坐标，保留请求发起时的几何。
+      const element = { ...selection.element };
+      const { instruction } = parsed;
+      let actions = [parsed];
+      let label = ACTION_LABELS[action];
+      setWorking(action === "ai_edit" ? "parse" : action);
       try {
-        let message;
-        if (action === "cut_frame") message = await runCutFrame(element, kind);
-        else if (action === "ai_edit") message = await runAiEdit(element, instruction);
-        else if (kind === "vector") message = runStrokeVector(element, action);
-        else message = await runBitmapOp(element, action);
-        if (message) setStatus(`${message}。不满意可点「撤回本次修改」或按 Ctrl/⌘+Z`);
-        else setStatus("已取消，没有发送图片");
+        if (kind === "other") throw new Error("这个元素不能微调");
+        if (action === "ai_edit") {
+          label = ACTION_LABELS.parse;
+          const result = await resolveInstruction(selection, element, instruction, surfaceOnlyRef.current, setStatus);
+          checkedElement(excalidrawAPI, element);
+          if (result.route === "semantic_edit") {
+            const file = excalidrawAPI.getFiles()[element.fileId];
+            if (!file?.dataURL) throw new Error("找不到这张图片的数据，请重新导入后再试");
+            if (!await confirmImageUpload(result.settings, instruction)) {
+              setStatus("已取消，没有发送图片");
+              return;
+            }
+            checkedElement(excalidrawAPI, element);
+            label = ACTION_LABELS.ai_edit;
+            setWorking("ai_edit");
+            setStatus("正在进行云端语义重绘…");
+            const draft = await prepareSemanticEdit(element, instruction, result.settings, file);
+            applyEdits(element, draft, label);
+            return;
+          }
+          actions = result.actions;
+          label = "一句话微调";
+        }
+        setWorking(actions?.length === 1 ? actions[0].action : "local");
+        setStatus(`正在${label}…`);
+        const draft = await prepareLocalEdits(element, kind, actions, excalidrawAPI.getFiles(), surfaceOnlyRef.current);
+        applyEdits(element, draft, label);
       } catch (error) {
-        setStatus(`${ACTION_LABELS[action]}失败：${error?.message || error}`);
+        setStatus(`${label}失败：${error?.message || error}`);
       } finally {
         setWorking("");
       }
     },
-    [excalidrawAPI, working, selection, setStatus, runCutFrame, runAiEdit, runStrokeVector, runBitmapOp],
+    [excalidrawAPI, working, selection, setStatus, applyEdits],
   );
 
-  /** 浮条一句话输入：本地规则命中就直接做，否则走 AI 改图。 */
   const runInstruction = useCallback(
-    async (text) => {
+    (text) => {
       const parsed = parseDrawAiInstruction(text);
-      if (!parsed) return;
-      await runAction(parsed.action, parsed.instruction);
+      if (parsed) return runAction(parsed.action, parsed);
     },
     [runAction],
   );

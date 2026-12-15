@@ -222,6 +222,7 @@ const SUMMARY_ONLY_ROUTES: &[&str] = &[
     "/api/upload/raw",
     "/api/draw/local-op",
     "/api/draw/ai-generate",
+    "/api/draw/ai-parse-instruction",
     "/api/draw/ai-edit",
 ];
 
@@ -742,6 +743,7 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
         "/api/draw/state" => "画板自动同步编辑内容".into(),
         "/api/draw/local-op" => "画板本地微调图片（去杂点 / 加粗变细 / 切割外框）".into(),
         "/api/draw/ai-generate" => "创作画板 AI 生图（调用云端模型）".into(),
+        "/api/draw/ai-parse-instruction" => "创作画板 AI 指令解析（文本模型）".into(),
         "/api/draw/ai-edit" => "创作画板 AI 改图（把选中图片发给云端模型）".into(),
         "/api/draw/ai-settings" => "修改创作画板 AI 生图的模型设置".into(),
         "/api/draw/ai-test" => "测试创作画板 AI 生图的模型连接".into(),
@@ -1100,16 +1102,33 @@ impl ApiService {
             let late = received_at
                 .map(|at| format!("，先执行后补记，收到于 {}", at.format("%H:%M:%S%.3f")))
                 .unwrap_or_default();
-            let summary_note = if route == "/api/upload/raw" {
-                "原始二进制上传：只记字节数，不落盘日志体"
-            } else if route == "/api/draw/local-op" {
-                "画板本地微调：请求与结果都是图片，只记大小，不另存图片"
-            } else if route == "/api/draw/ai-generate" {
-                "AI 生图：不记提示词全文与生成的图片，只记大小"
-            } else if route == "/api/draw/ai-edit" {
-                "AI 改图：不记指令全文、上传的图片与结果图片，只记大小"
+            let summary_request = if route == "/api/draw/ai-parse-instruction" {
+                let parsed_req = match pre_parsed {
+                    Some(opt) => opt.cloned(),
+                    None => serde_json::from_slice::<serde_json::Value>(body).ok(),
+                };
+                let instruction_chars = parsed_req
+                    .as_ref()
+                    .and_then(|v| v.get("instruction"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().chars().count());
+                serde_json::json!({
+                    "instruction_chars": instruction_chars,
+                    "note": "AI 指令解析：只记指令字符数与解析出的动作类型，不记指令原文",
+                })
             } else {
-                "画板自动同步：只记大小，作品在生成预览时整份另存"
+                let summary_note = if route == "/api/upload/raw" {
+                    "原始二进制上传：只记字节数，不落盘日志体"
+                } else if route == "/api/draw/local-op" {
+                    "画板本地微调：请求与结果都是图片，只记大小，不另存图片"
+                } else if route == "/api/draw/ai-generate" {
+                    "AI 生图：不记提示词全文与生成的图片，只记大小"
+                } else if route == "/api/draw/ai-edit" {
+                    "AI 改图：不记指令全文、上传的图片与结果图片，只记大小"
+                } else {
+                    "画板自动同步：只记大小，作品在生成预览时整份另存"
+                };
+                serde_json::json!({"body_bytes": body.len(), "note": summary_note})
             };
             let mut fields = serde_json::json!({
                 "call": call,
@@ -1117,7 +1136,7 @@ impl ApiService {
                 "route": route,
                 "origin": origin,
                 "received_at": received_at.map(laser_runtime::process_trace::format_timestamp),
-                "request": {"body_bytes": body.len(), "note": summary_note},
+                "request": summary_request,
             });
             let step = apply_laser_trace_tags(
                 &format!(
@@ -1270,13 +1289,38 @@ impl ApiService {
             .map_or(0, |p| p + 4);
         let dry_run = begun.dry_run || self.is_dry_run_active();
         if begun.summary_only && (200..300).contains(&status) {
+            let summary_response = if route == "/api/draw/ai-parse-instruction" {
+                let parsed = response_body(response).unwrap_or(serde_json::Value::Null);
+                let route_kind = parsed
+                    .pointer("/result/route")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unknown");
+                let actions: Vec<&str> = parsed
+                    .pointer("/result/actions")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
+                                item.get("action").and_then(serde_json::Value::as_str)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                serde_json::json!({
+                    "route": route_kind,
+                    "actions": actions,
+                })
+            } else {
+                serde_json::json!({"body_bytes": response.len() - body_start})
+            };
             let mut fields = serde_json::json!({
                 "call": begun.call,
                 "method": method,
                 "route": route,
                 "origin": begun.origin,
                 "status": status,
-                "response": {"body_bytes": response.len() - body_start},
+                "response": summary_response,
                 "elapsed_ms": elapsed_ms,
             });
             let step = apply_laser_trace_tags(

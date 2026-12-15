@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::Paths;
 
-/// OpenRouter 默认接口地址（第一版只接 OpenRouter，r113 ⑧）。
+/// OpenRouter 默认接口地址，兼容未指定协议的旧配置。
 pub const DRAW_AI_DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 /// 生图提示词最大字符数（按 Unicode 标量计）。
 pub const DRAW_AI_PROMPT_MAX_CHARS: usize = 500;
@@ -134,25 +134,40 @@ impl CraftStylePreset {
     }
 }
 
-/// 上游协议。第一版只有 OpenRouter（r113 ⑧），以后按需扩展。
+/// 画板专用的上游协议。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum DrawAiProviderKind {
     #[default]
     #[serde(rename = "openrouter")]
     OpenRouter,
+    #[serde(rename = "openai_compat")]
+    OpenAiCompat,
+    #[serde(rename = "dashscope")]
+    DashScope,
 }
 
 impl DrawAiProviderKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::OpenRouter => "openrouter",
+            Self::OpenAiCompat => "openai_compat",
+            Self::DashScope => "dashscope",
+        }
+    }
+
+    pub fn default_base_url(self) -> &'static str {
+        match self {
+            Self::OpenRouter => DRAW_AI_DEFAULT_BASE_URL,
+            Self::OpenAiCompat => "https://api.openai.com/v1",
+            Self::DashScope => "https://dashscope.aliyuncs.com",
         }
     }
 }
 
 /// `settings.json` 的 `draw_ai` 段（不含密钥；密钥只存 `app_secrets` 的 `draw_ai_api_key`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "DrawAiSettingsInput")]
+#[schemars(default, deny_unknown_fields)]
 pub struct DrawAiSettings {
     /// 默认关闭（AGENTS.md 外部能力规则）。
     pub enabled: bool,
@@ -162,20 +177,41 @@ pub struct DrawAiSettings {
     pub image_model: String,
     /// 改图模型；空表示沿用 `image_model`。
     pub edit_model: String,
-    /// `simple_svg` 用的文本模型；空表示尚未选择。
+    /// 几何标牌和一句话解析共用的文本模型；空表示尚未选择。
     pub svg_model: String,
+}
+
+// 缺省地址取决于同一对象的 provider，不能用固定的字段默认值。
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct DrawAiSettingsInput {
+    enabled: bool,
+    provider: DrawAiProviderKind,
+    base_url: Option<String>,
+    image_model: String,
+    edit_model: String,
+    svg_model: String,
+}
+
+impl From<DrawAiSettingsInput> for DrawAiSettings {
+    fn from(input: DrawAiSettingsInput) -> Self {
+        let provider = input.provider;
+        Self {
+            enabled: input.enabled,
+            provider,
+            base_url: input
+                .base_url
+                .unwrap_or_else(|| provider.default_base_url().to_owned()),
+            image_model: input.image_model,
+            edit_model: input.edit_model,
+            svg_model: input.svg_model,
+        }
+    }
 }
 
 impl Default for DrawAiSettings {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            provider: DrawAiProviderKind::OpenRouter,
-            base_url: DRAW_AI_DEFAULT_BASE_URL.to_owned(),
-            image_model: String::new(),
-            edit_model: String::new(),
-            svg_model: String::new(),
-        }
+        DrawAiSettingsInput::default().into()
     }
 }
 
@@ -541,6 +577,108 @@ pub struct DrawAiGenerateResult {
     pub warnings: Vec<String>,
 }
 
+/// 解析只接收最小选区摘要，不收图片或画布数据。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawAiParseInstructionRequest {
+    pub instruction: String,
+    pub is_bitmap: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_width_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_height_mm: Option<f64>,
+    pub surface_only_material: bool,
+}
+
+impl DrawAiParseInstructionRequest {
+    pub fn validate(&self) -> Result<(), DrawAiError> {
+        validate_text(
+            "instruction",
+            &self.instruction,
+            DRAW_AI_INSTRUCTION_MAX_CHARS,
+        )?;
+        if [self.current_width_mm, self.current_height_mm]
+            .into_iter()
+            .flatten()
+            .any(|mm| !mm.is_finite() || mm <= 0.0 || mm > 10_000.0)
+        {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidRequest,
+                "选区尺寸必须大于 0 且不超过 10000 mm",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// 文本模型只能选择画板已有的确定性动作。空结构变体也要拒绝多余参数。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DrawParsedEditAction {
+    Thicken {},
+    Thin {},
+    Denoise {},
+    CutFrame {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        offset_mm: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hang_hole: Option<bool>,
+    },
+    ScaleToMm {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        width_mm: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        height_mm: Option<f64>,
+    },
+    MoveToLayer {
+        layer: DrawLayerTarget,
+    },
+}
+
+impl DrawParsedEditAction {
+    fn valid(&self) -> bool {
+        match *self {
+            Self::ScaleToMm {
+                width_mm,
+                height_mm,
+            } => {
+                (width_mm.is_some() || height_mm.is_some())
+                    && [width_mm, height_mm]
+                        .into_iter()
+                        .flatten()
+                        .all(|mm| (1.0..=2000.0).contains(&mm))
+            }
+            Self::CutFrame { offset_mm, .. } => {
+                let (min, max) = DRAW_AI_CUT_FRAME_OFFSET_MM;
+                offset_mm.is_none_or(|mm| (min..=max).contains(&mm))
+            }
+            Self::Thicken {} | Self::Thin {} | Self::Denoise {} | Self::MoveToLayer { .. } => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "route", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DrawAiParseInstructionResult {
+    Local { actions: Vec<DrawParsedEditAction> },
+    SemanticEdit {},
+}
+
+impl DrawAiParseInstructionResult {
+    /// 任何一步无效都放弃整组，不能截取或执行局部结果。
+    pub fn from_model(content: &str) -> Self {
+        match serde_json::from_str::<Self>(content) {
+            Ok(Self::Local { actions })
+                if (1..=3).contains(&actions.len())
+                    && actions.iter().all(DrawParsedEditAction::valid) =>
+            {
+                Self::Local { actions }
+            }
+            _ => Self::SemanticEdit {},
+        }
+    }
+}
+
 /// `POST /api/draw/ai-edit` 请求（B 路，阶段 3）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -552,6 +690,11 @@ pub struct DrawAiEditRequest {
     /// 生成该图时用的预设，决定后处理；不传按 `photo_engrave`（只裁白边，不二值化）。
     #[serde(default)]
     pub preset: Option<CraftStylePreset>,
+    /// 确认时看到的服务，避免用户确认期间切换服务导致图片发错。旧客户端可不传。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_provider: Option<DrawAiProviderKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_base_url: Option<String>,
 }
 
 impl DrawAiEditRequest {
@@ -705,6 +848,61 @@ mod tests {
         let partial: DrawAiSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert!(partial.enabled);
         assert_eq!(partial.base_url, DRAW_AI_DEFAULT_BASE_URL);
+    }
+
+    #[test]
+    fn omitted_base_url_uses_selected_provider() {
+        for (provider, url) in [
+            ("openrouter", DRAW_AI_DEFAULT_BASE_URL),
+            ("openai_compat", "https://api.openai.com/v1"),
+            ("dashscope", "https://dashscope.aliyuncs.com"),
+        ] {
+            let settings: DrawAiSettings =
+                serde_json::from_value(serde_json::json!({"provider":provider})).unwrap();
+            assert_eq!(settings.provider.as_str(), provider);
+            assert_eq!(settings.base_url, url);
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["provider"],
+                provider
+            );
+        }
+    }
+
+    #[test]
+    fn parsed_actions_are_strict_bounded_and_all_or_nothing() {
+        let parse = DrawAiParseInstructionResult::from_model;
+        for bad in [
+            r#"[]"#,
+            r#"[{"action":"thin"},{"action":"thin"},{"action":"thin"},{"action":"thin"}]"#,
+            r#"[{"action":"thicken","command":"extra"}]"#,
+            r#"[{"action":"thin"},{"action":"unexpected"}]"#,
+            r#"[{"action":"scale_to_mm"}]"#,
+            r#"[{"action":"scale_to_mm","width_mm":0}]"#,
+            r#"[{"action":"scale_to_mm","width_mm":80,"height_mm":2001}]"#,
+            r#"[{"action":"scale_to_mm","height_mm":1e999}]"#,
+            r#"[{"action":"cut_frame","offset_mm":0.49}]"#,
+            r#"[{"action":"cut_frame","offset_mm":20.1}]"#,
+            r#"[{"action":"cut_frame","hang_hole":1}]"#,
+            r#"[{"action":"move_to_layer","layer":"anything"}]"#,
+        ] {
+            let output = format!(r#"{{"route":"local","actions":{bad}}}"#);
+            assert_eq!(
+                parse(&output),
+                DrawAiParseInstructionResult::SemanticEdit {},
+                "{bad}"
+            );
+        }
+        for good in [
+            r#"[{"action":"thicken"},{"action":"thin"},{"action":"denoise"}]"#,
+            r#"[{"action":"cut_frame","offset_mm":0.5,"hang_hole":true},{"action":"cut_frame","offset_mm":20.0}]"#,
+            r#"[{"action":"scale_to_mm","width_mm":1.0,"height_mm":2000.0},{"action":"move_to_layer","layer":"cut"}]"#,
+        ] {
+            let output = format!(r#"{{"route":"local","actions":{good}}}"#);
+            assert_eq!(
+                serde_json::to_value(parse(&output)).unwrap(),
+                serde_json::from_str::<serde_json::Value>(&output).unwrap()
+            );
+        }
     }
 
     #[test]
@@ -961,6 +1159,8 @@ mod tests {
                 height_mm: 50.0,
             },
             preset: None,
+            expected_provider: None,
+            expected_base_url: None,
         };
         assert!(req.validate().is_ok());
         let too_long = DrawAiEditRequest {

@@ -1,19 +1,25 @@
-//! 创作画板 AI 生图：配置、密钥、测试连接与云端生成（设计文档 `docs/integration/draw-ai-design.md`
-//! §2.1 / §2.2 / §2.4 / §2.5，DA-07 / DA-08a）。第一版只接 OpenRouter（r113 ⑧）。
+//! 创作画板 AI 生图：配置、密钥、测试连接、指令解析与云端生成（设计文档
+//! `docs/integration/draw-ai-design.md` §2.1 / §2.2 / §2.3 / §2.4 / §2.5，DA-07 / DA-08a / DA-11）。
+//! 支持 OpenRouter、OpenAI 兼容中转与阿里云百炼 DashScope 同步多模态协议。
 //!
 //! - 配置存 `settings.json` 的 `draw_ai` 段（默认关闭），密钥只存 SQLite `app_secrets` 的
 //!   `draw_ai_api_key`，接口只回 `has_key`，不读取其他功能的密钥（§2.7 ④）。
-//! - 改配置、测试连接只允许经来源校验的桌面主窗口（与 `/api/settings` 同一门禁）；生成只产生画布素材，
+//! - 改配置、测试连接只允许经来源校验的桌面主窗口（与 `/api/settings` 同一门禁）；生成、解析与改图只处理画布素材，
 //!   局域网与配对手机都能调用（r113 ⑤）。
-//! - 上游请求禁止跟随重定向、90 秒超时、同一时刻只允许一个；错误只回简短中文，不含密钥、完整地址或上游原文。
+//! - 上游请求禁止跟随重定向、90 秒超时（指令解析 15 秒）、同一时刻只允许一个；错误只回简短中文，不含密钥、完整地址或上游原文。
+
+mod download;
+mod images;
 
 use base64::Engine as _;
 use image::GrayImage;
 use laser_contracts::draw_ai::{
     CraftPostStats, CraftStylePreset, DRAW_AI_DEFAULT_RASTER_PX_PER_MM, DRAW_AI_MAX_IMAGE_BYTES,
     DRAW_AI_UPSTREAM_TIMEOUT_SECS, DrawAiBitmap, DrawAiChannel, DrawAiEditRequest, DrawAiError,
-    DrawAiErrorCode, DrawAiGenerateRequest, DrawAiGenerateResult, DrawAiOutput, DrawAiSettings,
-    DrawAiSettingsStatus, DrawAiSizeMm, DrawLayerTarget, draw_ai_target_long_side_mm,
+    DrawAiErrorCode, DrawAiGenerateRequest, DrawAiGenerateResult, DrawAiOutput,
+    DrawAiParseInstructionRequest, DrawAiParseInstructionResult, DrawAiProviderKind,
+    DrawAiSettings, DrawAiSettingsStatus, DrawAiSizeMm, DrawLayerTarget,
+    draw_ai_target_long_side_mm,
 };
 use laser_core::craft_post::{self, CleanOptions};
 
@@ -116,6 +122,25 @@ fn image_prompt(preset: CraftStylePreset, user: &str) -> String {
 
 const SVG_SYSTEM_PROMPT: &str = "You output exactly one standalone SVG document and nothing else. Use only svg, g, path, rect, circle, ellipse, line, polyline and polygon elements with a viewBox. Black strokes or fills on a transparent background. No text elements, no images, no scripts, no style elements, no gradients, no external references. Keep the design simple enough for laser engraving.";
 
+const PARSE_INSTRUCTION_SYSTEM_PROMPT: &str = r#"You translate a laser canvas tweak instruction into strict JSON and output ONLY the JSON object with no explanation.
+Return either:
+{"route":"local","actions":[...]} (1 to 3 deterministic actions in execution order)
+or:
+{"route":"semantic_edit"} (when the instruction asks to change visual content, redraw, add/remove objects, or cannot be expressed with the allowed actions).
+
+Allowed action objects (no extra keys):
+- {"action":"thicken"}
+- {"action":"thin"}
+- {"action":"denoise"}
+- {"action":"cut_frame","offset_mm":2,"hang_hole":false} (offset_mm optional 0.5..20, hang_hole optional bool)
+- {"action":"scale_to_mm","width_mm":80} or {"action":"scale_to_mm","height_mm":50} or both (each 1..2000)
+- {"action":"move_to_layer","layer":"image"|"engrave"|"cut"}
+
+Rules:
+- Never invent new actions or keys.
+- Prefer "local" whenever the user only asks for sizing, moving layers, thickening/thinning, denoising, or adding a cut frame.
+- If the user asks to modify image content (e.g. add a hat, remove background, simplify fur), return {"route":"semantic_edit"}."#;
+
 /// 读配置（缺省或格式不对时用默认值，即关闭）。
 pub(crate) fn read_draw_ai_settings(
     map: &serde_json::Map<String, serde_json::Value>,
@@ -162,17 +187,60 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
-/// OpenRouter 客户端：禁止重定向；错误按状态码给简短中文，不回显上游正文。
+/// 上游协议客户端：禁止重定向；错误按状态码给简短中文，不回显上游正文。
 struct Upstream<'a> {
-    base_url: &'a str,
+    provider: DrawAiProviderKind,
+    base_url: String,
     api_key: &'a str,
-    /// 生成请求的超时（秒），正式为 [`DRAW_AI_UPSTREAM_TIMEOUT_SECS`]，测试可调短。
+    /// 请求超时（秒），生图/改图正式为 [`DRAW_AI_UPSTREAM_TIMEOUT_SECS`]，指令解析上限 15 秒，测试可调短。
     timeout_secs: u64,
 }
 
-impl Upstream<'_> {
+impl<'a> Upstream<'a> {
+    fn new(
+        provider: DrawAiProviderKind,
+        raw_base_url: &str,
+        api_key: &'a str,
+        timeout_secs: u64,
+    ) -> Self {
+        let base_url = normalized_upstream_base(provider, raw_base_url);
+        Self {
+            provider,
+            base_url,
+            api_key,
+            timeout_secs,
+        }
+    }
+
     fn url(&self, path: &str) -> String {
-        format!("{}/{}", self.base_url.trim().trim_end_matches('/'), path)
+        format!(
+            "{}/{}",
+            self.base_url.trim().trim_end_matches('/'),
+            path.trim_start_matches('/')
+        )
+    }
+
+    fn text_chat_path(&self) -> &'static str {
+        match self.provider {
+            DrawAiProviderKind::DashScope => "compatible-mode/v1/chat/completions",
+            DrawAiProviderKind::OpenRouter | DrawAiProviderKind::OpenAiCompat => "chat/completions",
+        }
+    }
+
+    fn test_path(&self) -> &'static str {
+        match self.provider {
+            DrawAiProviderKind::OpenRouter => "key",
+            DrawAiProviderKind::OpenAiCompat => "models",
+            DrawAiProviderKind::DashScope => "compatible-mode/v1/models",
+        }
+    }
+
+    fn models_path(&self) -> &'static str {
+        match self.provider {
+            DrawAiProviderKind::OpenRouter => "images/models",
+            DrawAiProviderKind::OpenAiCompat => "models",
+            DrawAiProviderKind::DashScope => "compatible-mode/v1/models",
+        }
     }
 
     fn client(timeout_secs: u64) -> Result<reqwest::blocking::Client, DrawAiError> {
@@ -202,6 +270,39 @@ impl Upstream<'_> {
             .bearer_auth(self.api_key)
             .json(body);
         read_json(request, UPSTREAM_MAX_RESPONSE_BYTES, self.timeout_secs)
+    }
+}
+
+/// DashScope 统一按源站拼接原生多模态与兼容文本路径；其余协议保留中转自定义路径前缀。
+fn normalized_upstream_base(provider: DrawAiProviderKind, raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if provider == DrawAiProviderKind::DashScope
+        && let Ok(parsed) = reqwest::Url::parse(trimmed)
+    {
+        return parsed.origin().ascii_serialization();
+    }
+    trimmed.to_owned()
+}
+
+fn normalized_base_url_for_compare(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_owned()
+}
+
+fn service_origin_changed(saved: &DrawAiSettings, next: &DrawAiSettings) -> bool {
+    if saved.provider != next.provider {
+        return true;
+    }
+    if normalized_base_url_for_compare(&saved.base_url)
+        == normalized_base_url_for_compare(&next.base_url)
+    {
+        return false;
+    }
+    match (
+        reqwest::Url::parse(saved.base_url.trim()),
+        reqwest::Url::parse(next.base_url.trim()),
+    ) {
+        (Ok(a), Ok(b)) => a.origin() != b.origin(),
+        _ => true,
     }
 }
 
@@ -403,23 +504,34 @@ impl ApiService {
         let Some(runtime) = self.runtime_path.as_deref() else {
             return Err(invalid("没有运行目录，无法保存"));
         };
-        if api_key.is_some() || delete_key {
+        let previous_settings = read_draw_ai_settings(&read_runtime_settings(Some(runtime)));
+        let previous_key = self.draw_ai_api_key()?;
+        let service_changed = settings
+            .as_ref()
+            .is_some_and(|next| service_origin_changed(&previous_settings, next));
+        if service_changed && previous_key.is_some() && api_key.is_none() && !delete_key {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "已有密钥时切换协议或服务地址，请同时填写新密钥或删除旧密钥",
+            ));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs_f64())
+            .unwrap_or(0.0);
+        let write_secret = |next_key: Option<&str>| -> Result<(), DrawAiError> {
             let Some(db) = self.runtime_db.as_ref() else {
                 return Err(invalid("运行时数据库未启用，无法保存密钥"));
             };
             let db = db.lock().map_err(|_| invalid("运行时数据库锁失败"))?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|duration| duration.as_secs_f64())
-                .unwrap_or(0.0);
-            let result = match api_key.as_deref() {
+            let result = match next_key {
                 Some(key) => db.set_secret(DRAW_AI_API_KEY_SECRET, key, now),
                 None => db.delete_secret(DRAW_AI_API_KEY_SECRET).map(|_| ()),
             };
-            result.map_err(|_| invalid("保存密钥失败"))?;
-        }
-        if let Some(settings) = settings {
-            let value = serde_json::to_value(&settings).map_err(|_| invalid("设置无法保存"))?;
+            result.map_err(|_| invalid("保存密钥失败"))
+        };
+        let write_settings = |target: &DrawAiSettings| -> Result<(), DrawAiError> {
+            let value = serde_json::to_value(target).map_err(|_| invalid("设置无法保存"))?;
             laser_runtime::settings_store::update(
                 &laser_runtime::settings_store::settings_path(runtime),
                 |map| {
@@ -427,7 +539,46 @@ impl ApiService {
                     Ok(())
                 },
             )
-            .map_err(|_| invalid("写入 settings.json 失败"))?;
+            .map_err(|_| invalid("写入 settings.json 失败"))
+        };
+        // 切换服务并更换密钥时先清旧密钥、再写设置、最后写新密钥；任一步失败尽量回滚，杜绝把新旧密钥错发到另一端。
+        if service_changed && api_key.is_some() {
+            if previous_key.is_some() {
+                write_secret(None)?;
+            }
+            if let Some(next) = settings.as_ref()
+                && let Err(err) = write_settings(next)
+            {
+                if let Some(old) = previous_key.as_deref() {
+                    let _ = write_secret(Some(old));
+                }
+                return Err(err);
+            }
+            if let Err(err) = write_secret(api_key.as_deref()) {
+                let settings_restored =
+                    settings.is_none() || write_settings(&previous_settings).is_ok();
+                if settings_restored && let Some(old) = previous_key.as_deref() {
+                    let _ = write_secret(Some(old));
+                }
+                return Err(err);
+            }
+        } else if delete_key {
+            write_secret(None)?;
+            if let Some(next) = settings.as_ref() {
+                write_settings(next)?;
+            }
+        } else {
+            if let Some(next) = settings.as_ref() {
+                write_settings(next)?;
+            }
+            if let Some(key) = api_key.as_deref()
+                && let Err(err) = write_secret(Some(key))
+            {
+                if settings.is_some() {
+                    let _ = write_settings(&previous_settings);
+                }
+                return Err(err);
+            }
         }
         self.draw_ai_status(ctx)
     }
@@ -462,21 +613,23 @@ impl ApiService {
         let Some(api_key) = self.draw_ai_api_key()? else {
             return Err(DrawAiError::new(
                 DrawAiErrorCode::DrawAiNotConfigured,
-                "请先填写并保存 OpenRouter 密钥",
+                "请先填写并保存 AI 生图密钥",
             ));
         };
-        let upstream = Upstream {
-            base_url: &settings.base_url,
-            api_key: &api_key,
-            timeout_secs: self.draw_ai_timeout_secs(),
-        };
+        let upstream = Upstream::new(
+            settings.provider,
+            &settings.base_url,
+            &api_key,
+            self.draw_ai_timeout_secs(),
+        );
         match action {
             "test" => {
-                upstream.get_json("key")?;
+                upstream.get_json(upstream.test_path())?;
                 Ok(serde_json::json!({"message": "连接正常，密钥可用"}))
             }
             "models" => {
-                let value = upstream.get_json("images/models")?;
+                let value = upstream.get_json(upstream.models_path())?;
+                let is_openrouter = settings.provider == DrawAiProviderKind::OpenRouter;
                 let models: Vec<serde_json::Value> = value
                     .get("data")
                     .and_then(serde_json::Value::as_array)
@@ -492,10 +645,11 @@ impl ApiService {
                                     .get("name")
                                     .and_then(serde_json::Value::as_str)
                                     .unwrap_or(id);
-                                let supports_edit = item
-                                    .pointer("/supported_parameters/input_references/max")
-                                    .and_then(serde_json::Value::as_u64)
-                                    .is_some_and(|max| max > 0);
+                                let supports_edit = is_openrouter
+                                    && item
+                                        .pointer("/supported_parameters/input_references/max")
+                                        .and_then(serde_json::Value::as_u64)
+                                        .is_some_and(|max| max > 0);
                                 Some(serde_json::json!({
                                     "id": id,
                                     "name": name.chars().take(80).collect::<String>(),
@@ -512,8 +666,89 @@ impl ApiService {
         }
     }
 
-    /// `POST /api/draw/ai-edit`（DA-11，B 路）：选中位图 + 一句话指令，经 OpenRouter Images 的
-    /// `input_references` 图生图，结果按预设清理后原位替换。只改位图；失败不返回半成品。
+    /// `POST /api/draw/ai-parse-instruction`：用已配 `svg_model` 解析一句话微调为 1～3 步确定性动作。
+    pub(crate) fn handle_draw_ai_parse_instruction(
+        &self,
+        body: &[u8],
+        pre_parsed: Option<serde_json::Value>,
+    ) -> Vec<u8> {
+        let object = match take_or_parse_json_object(body, GENERATE_BODY_LIMIT, pre_parsed) {
+            Ok(object) => object,
+            Err(error) => return error_response(&invalid(error)),
+        };
+        let request: DrawAiParseInstructionRequest =
+            match serde_json::from_value(serde_json::Value::Object(object)) {
+                Ok(request) => request,
+                Err(error) => {
+                    return error_response(&invalid(format!("请求字段不合法：{error}")));
+                }
+            };
+        match self.draw_ai_parse_instruction(&request) {
+            Ok(result) => http_json(
+                200,
+                success(serde_json::to_value(result).unwrap_or_default()),
+            ),
+            Err(error) => error_response(&error),
+        }
+    }
+
+    fn draw_ai_parse_instruction(
+        &self,
+        request: &DrawAiParseInstructionRequest,
+    ) -> Result<DrawAiParseInstructionResult, DrawAiError> {
+        request.validate()?;
+        let settings = read_draw_ai_settings(&read_runtime_settings(self.runtime_path.as_deref()));
+        if !settings.enabled {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::DrawAiDisabled,
+                "AI 生图还没开启，请在「AI 生图」弹窗的「模型设置」里打开",
+            ));
+        }
+        settings.validate()?;
+        let api_key = self.draw_ai_api_key()?;
+        let (Some(api_key), true) = (api_key, settings.has_model_for(DrawAiChannel::TextModel))
+        else {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::DrawAiNotConfigured,
+                "还没填密钥或没选 SVG 文本模型",
+            ));
+        };
+        let Some(_busy) = BusyGuard::acquire(&self.draw_ai_busy) else {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::DrawAiBusy,
+                "上一个 AI 请求还在处理，请等它完成",
+            ));
+        };
+        let model = settings.svg_model.trim().to_owned();
+        let timeout = self.draw_ai_timeout_secs().min(SMALL_TIMEOUT_SECS);
+        let upstream = Upstream::new(settings.provider, &settings.base_url, &api_key, timeout);
+        let user_summary = serde_json::json!({
+            "instruction": request.instruction.trim(),
+            "is_bitmap": request.is_bitmap,
+            "current_width_mm": request.current_width_mm,
+            "current_height_mm": request.current_height_mm,
+            "surface_only_material": request.surface_only_material,
+        });
+        let payload = serde_json::json!({
+            "model": model,
+            "temperature": 0,
+            "max_tokens": 256,
+            "messages": [
+                {"role": "system", "content": PARSE_INSTRUCTION_SYSTEM_PROMPT},
+                {"role": "user", "content": user_summary.to_string()},
+            ],
+        });
+        let value = upstream.post_json(upstream.text_chat_path(), &payload)?;
+        let content = value
+            .pointer("/choices/0/message/content")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        Ok(DrawAiParseInstructionResult::from_model(
+            strip_json_code_fence(content),
+        ))
+    }
+
+    /// `POST /api/draw/ai-edit`（DA-11，B 路）：选中位图 + 一句话指令，按所选协议图生图，结果按预设清理后原位替换。只改位图；失败不返回半成品。
     pub(crate) fn handle_draw_ai_edit(
         &self,
         body: &[u8],
@@ -564,6 +799,19 @@ impl ApiService {
             ));
         }
         settings.validate()?;
+        if request
+            .expected_provider
+            .is_some_and(|expected| expected != settings.provider)
+            || request
+                .expected_base_url
+                .as_deref()
+                .is_some_and(|expected| {
+                    normalized_base_url_for_compare(expected)
+                        != normalized_base_url_for_compare(&settings.base_url)
+                })
+        {
+            return Err(invalid("AI 服务配置已变化，请重新确认后再发送图片"));
+        }
         let model = settings.effective_edit_model().to_owned();
         let (Some(api_key), false) = (self.draw_ai_api_key()?, model.is_empty()) else {
             return Err(DrawAiError::new(
@@ -590,21 +838,17 @@ impl ApiService {
         } else {
             source
         };
-        let payload = serde_json::json!({
-            "model": model,
-            "prompt": edit_prompt(preset, &request.instruction),
-            "n": 1,
-            "response_format": "b64_json",
-            "aspect_ratio": nearest_aspect_ratio(request.size.width_mm, request.size.height_mm),
-            "input_references": [{"type": "image_url", "image_url": {"url": encode_png(&upload)?}}],
-        });
-        let upstream = Upstream {
-            base_url: &settings.base_url,
-            api_key: &api_key,
-            timeout_secs: self.draw_ai_timeout_secs(),
-        };
-        let value = upstream.post_json("images", &payload)?;
-        let gray = image_from_response(&value)?;
+        let upstream = Upstream::new(
+            settings.provider,
+            &settings.base_url,
+            &api_key,
+            self.draw_ai_timeout_secs(),
+        );
+        let gray = upstream.image(
+            &model,
+            &edit_prompt(preset, &request.instruction),
+            Some((&upload, request.size)),
+        )?;
         let mut result = post_process(
             preset,
             &gray,
@@ -672,11 +916,12 @@ impl ApiService {
                 "上一张还在生成，请等它完成",
             ));
         };
-        let upstream = Upstream {
-            base_url: &settings.base_url,
-            api_key: &api_key,
-            timeout_secs: self.draw_ai_timeout_secs(),
-        };
+        let upstream = Upstream::new(
+            settings.provider,
+            &settings.base_url,
+            &api_key,
+            self.draw_ai_timeout_secs(),
+        );
         let target_long_side_mm =
             draw_ai_target_long_side_mm(request.target_long_side_mm, request.work_area);
         let px_per_mm = request
@@ -685,15 +930,8 @@ impl ApiService {
         match channel {
             DrawAiChannel::ImageModel => {
                 let model = settings.image_model.trim().to_owned();
-                let payload = serde_json::json!({
-                    "model": model,
-                    "prompt": image_prompt(request.preset, &request.prompt),
-                    "n": 1,
-                    "response_format": "b64_json",
-                    "aspect_ratio": "1:1",
-                });
-                let value = upstream.post_json("images", &payload)?;
-                let gray = image_from_response(&value)?;
+                let gray =
+                    upstream.image(&model, &image_prompt(request.preset, &request.prompt), None)?;
                 let mut result = post_process(
                     request.preset,
                     &gray,
@@ -716,7 +954,7 @@ impl ApiService {
                         )},
                     ],
                 });
-                let value = upstream.post_json("chat/completions", &payload)?;
+                let value = upstream.post_json(upstream.text_chat_path(), &payload)?;
                 let content = value
                     .pointer("/choices/0/message/content")
                     .and_then(serde_json::Value::as_str)
@@ -737,24 +975,20 @@ impl ApiService {
     }
 }
 
-/// 取 `data[0].b64_json`，限体积后限尺寸解码。只给了 URL 时不去下载（§2.5：第一版固定 b64_json）。
-fn image_from_response(value: &serde_json::Value) -> Result<GrayImage, DrawAiError> {
-    let invalid_output =
-        |message: &str| DrawAiError::new(DrawAiErrorCode::DrawAiInvalidOutput, message);
-    let first = value
-        .pointer("/data/0")
-        .ok_or_else(|| invalid_output("模型没有返回图片（可能被内容策略拦下），换个描述再试"))?;
-    let Some(encoded) = first.get("b64_json").and_then(serde_json::Value::as_str) else {
-        return Err(invalid_output("模型只返回了下载链接，没有返回图片数据"));
+/// 剥掉模型偶尔包裹在 JSON 外的单个 Markdown 代码块围栏。
+fn strip_json_code_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let Some(after_open) = trimmed.strip_prefix("```") else {
+        return trimmed;
     };
-    if encoded.len() / 4 * 3 > DRAW_AI_MAX_IMAGE_BYTES {
-        return Err(invalid_output("模型返回的图片超过 20 MiB"));
+    let Some(newline) = after_open.find('\n') else {
+        return trimmed;
+    };
+    let rest = &after_open[newline + 1..];
+    match rest.trim_end().strip_suffix("```") {
+        Some(inner) => inner.trim(),
+        None => trimmed,
     }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded.trim())
-        .map_err(|_| invalid_output("模型返回的图片数据不是合法的 base64"))?;
-    craft_post::decode_limited(&bytes)
-        .map_err(|error| DrawAiError::new(DrawAiErrorCode::DrawAiInvalidOutput, error.to_string()))
 }
 
 /// 按预设后处理（§2.2），供生图与改图共用。`centerline` 只对线稿生效：提取单线中心线落矢量雕刻层（DA-13）。
@@ -838,14 +1072,18 @@ pub(crate) fn post_process(
     })
 }
 
-fn encode_png(image: &GrayImage) -> Result<String, DrawAiError> {
+fn png_bytes(image: &GrayImage) -> Result<Vec<u8>, DrawAiError> {
     let mut png = std::io::Cursor::new(Vec::new());
     image
         .write_to(&mut png, image::ImageFormat::Png)
         .map_err(|_| invalid("生成 PNG 失败"))?;
+    Ok(png.into_inner())
+}
+
+fn encode_png(image: &GrayImage) -> Result<String, DrawAiError> {
     Ok(format!(
         "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+        base64::engine::general_purpose::STANDARD.encode(png_bytes(image)?)
     ))
 }
 

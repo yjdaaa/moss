@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 画板 AI 补齐 OpenAI 兼容与阿里云百炼协议，并支持文本模型解析一句话本地微调（r116，2026-12-15）
+
+- **现象**：创作画板 AI 生图此前仅支持 OpenRouter，国内用户无法直连常见 OpenAI 兼容中转或阿里云百炼；选中浮条「一句话微调」仅靠本地固定短句规则，稍复杂的尺寸缩放与图层组合表达就会退回收费云端改图（矢量图还无法走云端改图）。
+- **根因与修复**：`DrawAiProviderKind` 扩为 `openrouter` / `openai_compat` / `dashscope`（默认 `openrouter` 兼容旧配置），新增 `draw_ai_cloud/{images,download}.rs` 支持 OpenAI Images（含 multipart 改图）、百炼同步多模态接口与防 SSRF 无鉴权图片下载（禁代理/重定向、私有网段拦截、`resolve_to_addrs` 绑定、20 MiB 与共享 90 秒上限）；换服务强制先删旧密钥再写配置（写新密钥失败仅在回滚设置成功后恢复旧密钥），改图校验 `expected_provider`/`expected_base_url`；新增 `POST /api/draw/ai-parse-instruction` 复用 `svg_model` 解析 1～3 步本地动作（15 秒超时，过程记录只记字数与动作类型）；前端三段路由（解析报错中止不转付费重绘、单次原子撤回、按服务分键确认、切协议清模型名）并同步安全/接口/设计文档与 r116。
+- **验证**：新增 `laser-contracts` 协议/解析单测、`download` SSRF 单测、`laser-api` 4 项回环集成测试及前端单测与 2 项浏览器测试（含解析 502 不调重绘、切协议清模型名）；经 2 轮异构复审清零（0 Blocker / 0 Important）与 `node scripts/verify.mjs --finish --serial`（142 项脚本、全工作区 clippy 与 2274 项 Rust、770 项前端、26 项浏览器、前端构建、41 项 E2E、本机 `MOSS.app` 快更验签）全绿；Windows 浏览器测试分支待 CI、三协议真实密钥（含 `gpt-image-1` `response_format`）未联调，状态 `partial / unverified`。
+- **关联**：`crates/laser-contracts/src/draw_ai.rs`、`crates/laser-api/src/{draw_ai_cloud.rs,draw_ai_cloud/{download,images}.rs,routes.rs,routes/workflow.rs,process_trace.rs,tests/draw_ai_cloud.rs}`、`frontend/src/{drawAiGenerate.js,drawAiEdit.js,components/draw/{DrawAiSettingsPanel,AiGenerateModal,DrawSelectionAiBar}.jsx,components/draw/useDrawSelectionAiEdit.js}`、`frontend/tests/{drawAiEdit.test,drawAiGenerate.test,draw-ai-generate.browser,draw-ai-bar.browser}.mjs`。
+
 ### 全组合语音开口耗时改真机中位数优先并在链路栏展示，同步排除模拟轮次（n231，2026-12-15）
 
 - **现象**：云端 / Edge / Colab / 受管克隆混搭组合无法记录真机开口耗时；顶部「当前语音链路」栏不展示当前组合耗时；4 张方案卡按最近 10 轮最大值展示易受单次冷启动拉高；全服 `latency_summary` 未过滤模拟测试轮次。

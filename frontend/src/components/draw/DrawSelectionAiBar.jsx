@@ -29,6 +29,7 @@ export function DrawSelectionAiBar({
   const mode = selection?.mode || "none";
   if (mode === "none" && !canUndo) return null;
   const actions = selection?.actions || {};
+  const progress = { parse: "解析中…", local: "微调中…", ai_edit: "云端重绘中…" };
   const button = (action, label) => (
     <button
       key={action}
@@ -103,14 +104,15 @@ export function DrawSelectionAiBar({
               className="draw-ai-bar-input"
               value={text}
               maxLength={200}
-              placeholder={selection?.kind === "bitmap" ? "说一句怎么改，如：加粗一点 / 给它戴顶帽子" : "说一句怎么改，如：加粗一点 / 加个外框"}
+              placeholder={selection?.kind === "bitmap" ? "加粗一点 / 给它戴顶帽子" : "缩到 80 mm 宽 / 挪到切割层"}
+              title="短指令优先本地处理，复杂指令可由文本模型解析。只有位图可用云端重绘。"
               onChange={(e) => setText(e.target.value)}
               disabled={Boolean(working)}
               aria-label="一句话修改选中图形"
             />
             <button type="submit" id="draw-ai-bar-run" className="btn btn-ghost draw-dock-chip" disabled={Boolean(working) || !text.trim()}>
               <Sparkles size={13} aria-hidden="true" />
-              <span>{working === "ai_edit" ? "AI 改图中..." : "执行"}</span>
+              <span>{progress[working] || "执行"}</span>
             </button>
           </form>
         </>

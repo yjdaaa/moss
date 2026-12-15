@@ -87,6 +87,7 @@ try {
 
   const localOps = [];
   const aiEdits = [];
+  const aiParses = [];
   browser = await chromium.launch({
     headless: true,
     channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
@@ -135,11 +136,31 @@ try {
       return json({
         success: true,
         result: {
-          settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "vendor/img", edit_model: "", svg_model: "" },
+          settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "vendor/img", edit_model: "", svg_model: "vendor/text" },
           has_key: true,
           can_edit: true,
         },
       });
+    }
+    if (url.pathname === "/api/draw/ai-parse-instruction") {
+      const body = JSON.parse(req.postData() || "{}");
+      aiParses.push(body);
+      if (body.instruction.includes("模拟解析失败")) {
+        return json({ success: false, result: "模型服务出错（HTTP 502）", detail: { error_code: "draw_ai_upstream_failed" } }, 502);
+      }
+      if (body.instruction.includes("80mm") && body.instruction.includes("切割层")) {
+        return json({
+          success: true,
+          result: {
+            route: "local",
+            actions: [
+              { action: "scale_to_mm", width_mm: 80 },
+              { action: "move_to_layer", layer: "cut" },
+            ],
+          },
+        });
+      }
+      return json({ success: true, result: { route: "semantic_edit" } });
     }
     if (url.pathname === "/api/draw/ai-edit") {
       const body = JSON.parse(req.postData() || "{}");
@@ -282,12 +303,30 @@ try {
   );
   assert.ok(!scene.layers || (!scene.layers.cut?.elementIds?.length && !scene.layers.image?.elementIds?.length), `图层还原：${JSON.stringify(scene.layers)}`);
 
-  // 6. 一句话输入
+  // 6. 一句话输入：本地规则 → 轻量文本模型解析确定性复合动作 → 位图语义重绘
   await clickAt(800, 200);
   await page.locator("#draw-ai-bar-input").fill("线条加粗一点");
   await page.locator("#draw-ai-bar-run").click();
   await waitScene((s) => byId(s, "vec-1")?.strokeWidth === 5, "一句话加粗矢量 3 → 5（约 1.5 倍）");
   assert.equal(aiEdits.length, 0, "本地规则命中不调 AI 改图");
+  assert.equal(aiParses.length, 0, "本地规则命中不调文本解析");
+
+  // 复合指令：经 /api/draw/ai-parse-instruction 返回 2 步本地动作并在单次原子撤回内完成
+  await clickAt(800, 200);
+  await page.locator("#draw-ai-bar-input").fill("缩到 80mm 宽并挪到切割层");
+  await page.locator("#draw-ai-bar-run").click();
+  scene = await waitScene(
+    (s) => byId(s, "vec-1")?.width === 320 && s.layers?.cut?.elementIds?.includes("vec-1"),
+    "文本模型解析复合指令：80mm 宽(320)并移到切割层",
+  );
+  assert.equal(aiParses.length, 1);
+  assert.equal(aiParses[0].is_bitmap, false);
+  assert.equal(aiEdits.length, 0, "确定性复合操作不走云端重绘");
+  await page.locator("#draw-ai-bar-undo").click();
+  scene = await waitScene(
+    (s) => byId(s, "vec-1")?.width === 80 && !s.layers?.cut?.elementIds?.includes("vec-1"),
+    "一次撤回同时还原尺寸与图层",
+  );
 
   await clickAt(800, 200);
   await page.locator("#draw-ai-bar-input").fill("给它戴顶帽子");
@@ -304,8 +343,11 @@ try {
   assert.equal(aiEdits.length, 0, "确认前不外发图片");
   await confirmBtn.click();
   scene = await waitScene((s) => byId(s, "bmp-1")?.fileId !== "file-bmp-1", "AI 改图原位替换");
+  await page.waitForFunction(() => /已走云端语义重绘/.test(document.body.innerText));
   assert.equal(aiEdits.length, 1);
   assert.equal(aiEdits[0].instruction, "给它戴顶帽子");
+  assert.equal(aiEdits[0].expected_provider, "openrouter");
+  assert.equal(aiEdits[0].expected_base_url, "https://openrouter.ai/api/v1");
   assert.deepEqual(aiEdits[0].size, { width_mm: 20, height_mm: 20 });
   assert.match(aiEdits[0].image_data_url, /^data:image\/png;base64,/);
   assert.equal(localOps.length, lastOps, "AI 改图不经本地微调");
@@ -319,6 +361,13 @@ try {
   await page.locator("#draw-ai-bar-run").click();
   await waitScene((s) => byId(s, "bmp-1")?.fileId !== "file-bmp-1", "第二次直接改图");
   assert.equal(aiEdits.length, 2, "第二次不再询问");
+
+  // 文本模型解析接口出错时直接报错，绝不静默升级为付费云端语义重绘
+  await clickAt(640, 200);
+  await page.locator("#draw-ai-bar-input").fill("模拟解析失败宽度改80");
+  await page.locator("#draw-ai-bar-run").click();
+  await page.waitForFunction(() => /解析指令失败：模型服务出错（HTTP 502）/.test(document.body.innerText));
+  assert.equal(aiEdits.length, 2, "解析接口报错绝不静默发图重绘");
 
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-bar browser test passed");
