@@ -1,0 +1,70 @@
+// 创作画板左上悬浮快捷入口（AI 生图 / 撤销清空 / 移除参考底图）与顶部非阻塞状态提示。
+import React from "react";
+import { ImageOff, Sparkles, Undo2 } from "lucide-react";
+
+export function DrawFloatingToolbar({
+  busy,
+  excalidrawAPI,
+  onOpenAiGenerate,
+  canUndoClear,
+  undoClearCanvas,
+  hasReferenceBackdrop,
+  clearReferenceElements,
+  status,
+  drawSyncWarning,
+}) {
+  return (
+    <>
+      {/* 左上紧邻 Excalidraw ☰ 菜单：只留「AI 生图」；清空或垫参考底图后临时浮出快捷恢复/移除 */}
+      <div className="draw-floating-top-left" role="toolbar" aria-label="创作画板快捷入口">
+        <button
+          type="button"
+          id="draw-ai-generate-btn"
+          className="btn draw-ai-entry-btn"
+          onClick={onOpenAiGenerate}
+          disabled={busy || !excalidrawAPI}
+          title="用 AI 按描述生成线稿、剪影、印章等图案，按工艺放进对应图层"
+        >
+          <Sparkles size={14} aria-hidden="true" />
+          <span>AI 生图</span>
+        </button>
+        {canUndoClear ? (
+          <button
+            type="button"
+            id="draw-undo-clear-chip"
+            className="btn btn-ghost draw-clear-btn draw-floating-chip"
+            onClick={undoClearCanvas}
+            disabled={busy || !excalidrawAPI}
+            title="恢复刚才清空的全部图形与图层"
+          >
+            <Undo2 size={13} aria-hidden="true" />
+            <span>撤销清空</span>
+          </button>
+        ) : null}
+        {hasReferenceBackdrop ? (
+          <button
+            type="button"
+            id="draw-clear-reference-chip"
+            className="btn btn-ghost draw-floating-chip"
+            onClick={clearReferenceElements}
+            disabled={busy || !excalidrawAPI}
+            title="移除从摄像头垫入的摆位参考底图"
+          >
+            <ImageOff size={13} aria-hidden="true" />
+            <span>移除底图</span>
+          </button>
+        ) : null}
+      </div>
+
+      {/* 顶部非阻塞状态提示（pointer-events: none，不拦截画布绘拖操作） */}
+      <div className="draw-status-stack" aria-live="polite">
+        {status ? (
+          <span className="draw-note draw-status-pill" title={status} role="status">{status}</span>
+        ) : null}
+        {drawSyncWarning ? (
+          <span className="draw-note draw-status-pill is-warn" role="alert">{drawSyncWarning}</span>
+        ) : null}
+      </div>
+    </>
+  );
+}

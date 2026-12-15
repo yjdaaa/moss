@@ -424,7 +424,7 @@ export function buildPrioritizedRecommendations(turns) {
       stage: "意图工具",
       issue: `有 ${intentFails.length}/${executed.length} 轮未命中预期路由/工具或门禁验证未通过`,
       action:
-        "检查 `crates/moss-voice-server/src/fast.rs` 快路径规则、`crates/moss-voice-server/src/jev.rs` 路由粗筛、`crates/moss-voice-server/src/sim_guard.rs` 模拟门禁表以及 `conversation.rs` 中的 `LASER_TOOL_GUIDE` 提示词。",
+        "检查 `crates/moss-voice-server/src/fast.rs` 快路径规则、`crates/moss-voice-server/src/jev.rs` 路由粗筛、`crates/moss-voice-server/src/sim_guard.rs` 模拟门禁表以及 `conversation/tool_api.rs` 中的 `LASER_TOOL_GUIDE` 提示词。",
       affected: intentFails.map((t) => t.id),
     });
   }
@@ -446,7 +446,7 @@ export function buildPrioritizedRecommendations(turns) {
         missedTerms.length ? `，漏认术语：${missedTerms.join("、")}` : ""
       }）`,
       action:
-        "先运行 `node scripts/voice-bench/asr-bench.mjs` 复核候选，再视需要更新 `crates/moss-voice-server/src/conversation.rs` 同音纠错表（`DEFAULT_ASR_CORRECTIONS`）与 `crates/moss-voice/src/settings.rs` 热词（`normalize_hotwords` / `custom_hotwords`）；候选严禁自动生效且不得触碰停止/退出命令词。",
+        "先运行 `node scripts/voice-bench/asr-bench.mjs` 复核候选，再视需要更新 `crates/moss-voice/src/settings/corrections.rs` 同音纠错表（`BUILTIN_ASR_CORRECTIONS`）与 `crates/moss-voice/src/settings/tuning.rs` 热词（`normalize_hotwords` / `custom_hotwords`）；候选严禁自动生效且不得触碰停止/退出命令词。",
       affected: highCer.map((t) => t.id),
     });
   }

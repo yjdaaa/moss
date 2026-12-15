@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { readPageSource } from "./pageSource.mjs";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -195,7 +196,7 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.match(monitorHtml, /id="btn-estop-trigger"[^>]*>.*紧急停止（软件复位）<\/span><\/button>/);
     assert.match(monitorHtml, /title="发送 0x18 软件复位；紧急情况请按机器实体急停"/);
 
-    const drawSrc = readFileSync(path.join(srcRoot, "pages/DrawPage.jsx"), "utf8");
+    const drawSrc = readPageSource("pages/DrawPage.jsx");
     assert.doesNotMatch(drawSrc, /onClick=\{\(\) => onNavigate\("\/"\)\}/, "画板顶部工具栏去掉与侧栏重复的工作台跳转按钮");
 
     const twinSrc = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");

@@ -1,0 +1,283 @@
+use super::*;
+
+/// 抢跑闸门：会话在确认用户这句话说完之前先让对话任务开跑，用它控制哪些事必须等确认。
+#[derive(Clone)]
+pub struct TurnGate {
+    /// 变为 `true` 即放行；发送端被丢弃表示这一轮已作废，任务原地等待被中止。
+    /// 放行后会话仍可把它置回 `false`（插话时暂停回答）：任务在下一批工具调用前会停下来等
+    pub release: tokio::sync::watch::Receiver<bool>,
+    /// 这一轮“开始执行工具”与“被会话作废重来”只能发生其一（见 [`ToolLatch`]）
+    pub tool_latch: Arc<ToolLatch>,
+    /// 这一轮是在静音判停时抢跑开始的
+    pub speculative: bool,
+    /// 为真时连大模型请求也等放行（对正在播的回答的插话：先只做识别）；
+    /// 为假时只有大模型发起的工具调用等放行
+    pub hold_llm: bool,
+    /// `hold_llm` 放行时会话给的最新历史（被打断的回答此时才进历史）
+    pub fresh_history: Arc<Mutex<Option<Vec<ChatMessage>>>>,
+    /// 自动 / 实时拾音（不是按键说话）：给大模型“这句不是对我说的”的选项（[`STAY_SILENT_TOOL`]，n100）
+    pub allow_silent: bool,
+    /// 会话能接收后台查询结果并主动播报（[`TurnEvent::Background`]，n100）
+    pub allow_background: bool,
+    /// 命令词检测模型在这句话里听到的停止 / 退出命令词（协议 7，n101）：通用识别把它听成了
+    /// 别的短话（如“问一下”“跪下”）时，按命令词纠正。判停流是异步的、这一轮还可能抢跑开始，
+    /// 命令词结果常比“这段话结束”晚一点到，会话收到后补写进来；任务在识别完成后才读
+    pub command_hint: Arc<Mutex<Option<moss_voice_providers::local::CommandKeyword>>>,
+    /// 这句话的尾音什么时候送完（之后命令词结果不会再来）；没有尾音窗口时为空（n115）
+    pub command_hint_until: Option<std::time::Instant>,
+    /// 这台设备最近几句被回应的话的峰值中位数（不足 3 句为空）：极低电平远场档据此按比例下调（n211）
+    pub far_field_reference_peak: Option<f32>,
+}
+
+/// 一轮对话的工具执行闩：任务开始执行工具与会话把这一轮作废重来（思考中用户接着说）互斥，
+/// 由原子比较交换决出先后——否则会话可能在任务已经发起工具调用的瞬间把它中止，再让合并后的新一轮
+/// 把同一个工具执行第二遍。状态只会从“未定”走向“已开始执行工具”或“已作废”，不会回退。
+#[derive(Debug, Default)]
+pub struct ToolLatch(std::sync::atomic::AtomicU8);
+
+pub(super) const LATCH_OPEN: u8 = 0;
+pub(super) const LATCH_TOOLS_STARTED: u8 = 1;
+pub(super) const LATCH_ABANDONED: u8 = 2;
+
+impl ToolLatch {
+    /// 任务调用工具前：成功（或之前已开始过）返回 `true`；这一轮已被作废返回 `false`。
+    pub fn enter_tools(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        match self.0.compare_exchange(
+            LATCH_OPEN,
+            LATCH_TOOLS_STARTED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => true,
+            Err(state) => state == LATCH_TOOLS_STARTED,
+        }
+    }
+
+    /// 会话要把这一轮作废重来：工具还没开始执行才成功。
+    pub fn try_abandon(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.0
+            .compare_exchange(
+                LATCH_OPEN,
+                LATCH_ABANDONED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    pub fn tools_started(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == LATCH_TOOLS_STARTED
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == LATCH_ABANDONED
+    }
+}
+
+impl Turn {
+    pub(super) async fn wait_release(&self) {
+        if let Some(mut release) = self.gate.as_ref().map(|gate| gate.release.clone())
+            && release.wait_for(|released| *released).await.is_err()
+        {
+            // 会话已放弃这一轮（用户接着说了）：绝不能往下执行工具，等任务被中止
+            std::future::pending::<()>().await;
+        }
+    }
+
+    pub(super) async fn wait_release_for_web_search(&self) {
+        self.wait_release().await;
+        if self
+            .gate
+            .as_ref()
+            .is_some_and(|gate| gate.tool_latch.is_abandoned())
+        {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    pub(super) async fn run_tools(&self, calls: &[ToolCall]) -> Vec<(ToolCall, ToolOutcome)> {
+        self.tools_future(calls.to_vec()).await
+    }
+
+    /// 立即开始执行这批工具，返回一个不借用本轮的等待结果的 future（可以交给后台任务继续等）。
+    pub(super) fn tools_future(
+        &self,
+        calls: Vec<ToolCall>,
+    ) -> impl std::future::Future<Output = Vec<(ToolCall, ToolOutcome)>> + Send + 'static {
+        let mut set = tokio::task::JoinSet::new();
+        let trace_on = self.trace_on();
+        for (index, call) in calls.iter().cloned().enumerate() {
+            let description = if trace_on {
+                self.tool_descriptions
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&call.function.name).cloned())
+            } else {
+                None
+            };
+            let tools = self.conversation.tools.clone();
+            let device = self.device.clone();
+            let context = self.context.clone();
+            let timeout = self.conversation.settings.tool_timeout;
+            let events = self.events.clone();
+            let turn_trace = self.turn_trace.clone();
+            let simulated = self.simulated;
+            let live_bench_window = self.live_bench_window.clone();
+            set.spawn(async move {
+                let began = Instant::now();
+                let device_target = device
+                    .as_ref()
+                    .filter(|_| call.function.name != "play_music")
+                    .and_then(|device| {
+                        device
+                            .original(&call.function.name)
+                            .map(|name| (device, name))
+                    });
+                let effective_simulated =
+                    simulated || live_bench_window.as_ref().is_some_and(|check| check());
+                let blocked_reason = if effective_simulated {
+                    let trusted_ro = tools.trusted_read_only(&call.function.name);
+                    crate::sim_guard::check_simulated_tool(
+                        &call.function.name,
+                        device_target.map(|(_, original)| original),
+                        &call.function.arguments,
+                        trusted_ro,
+                    )
+                    .err()
+                } else {
+                    None
+                };
+                let mut simulated_preview_cancel_id: Option<String> = None;
+                let outcome = if let Some(ref reason) = blocked_reason {
+                    ToolOutcome::Reply(crate::sim_guard::blocked_tool_reply(
+                        &call.function.name,
+                        reason,
+                    ))
+                } else if effective_simulated
+                    && device_target.is_none()
+                    && is_simulated_preview_tool(&call.function.name, &call.function.arguments)
+                {
+                    // 模拟预览走 call_raw 获取未截断的完整 detail，避免 HostTools 1500 字符截断导致提取不到 workflow_id
+                    let raw = tokio::time::timeout(
+                        timeout,
+                        tools.call_raw(&context, &call.function.name, &call.function.arguments),
+                    )
+                    .await;
+                    match raw {
+                        Ok(host_res) => {
+                            simulated_preview_cancel_id =
+                                extract_preview_workflow_id_from_host_result(&host_res);
+                            match crate::tools::approval_speech(&host_res) {
+                                Some(speech) => ToolOutcome::Speak(speech),
+                                None => ToolOutcome::Reply(crate::tools::outcome_for_model(
+                                    &call.function.name,
+                                    &host_res,
+                                )),
+                            }
+                        }
+                        Err(_) => {
+                            ToolOutcome::Reply(format!("工具 {} 执行超时", call.function.name))
+                        }
+                    }
+                } else {
+                    let work = async {
+                        match device_target {
+                            Some((device, original)) => {
+                                device.call(original, &call.function.arguments).await
+                            }
+                            None => {
+                                tools
+                                    .call(&context, &call.function.name, &call.function.arguments)
+                                    .await
+                            }
+                        }
+                    };
+                    tokio::time::timeout(timeout, work)
+                        .await
+                        .unwrap_or_else(|_| {
+                            ToolOutcome::Reply(format!("工具 {} 执行超时", call.function.name))
+                        })
+                };
+                let elapsed_ms = began.elapsed().as_millis() as u64;
+                if let Some(wf_id) = simulated_preview_cancel_id {
+                    // 模拟联调/测试时间窗生成的预览仅供校验对话与参数解析，在记录完原工具耗时后自动静默取消，
+                    // 避免残留在桌面 AI 预览弹窗中且不污染预览工具自身耗时。
+                    let cancel_args = serde_json::json!({
+                        "action": "cancel",
+                        "workflow_id": wf_id,
+                    })
+                    .to_string();
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        tools.call(&context, "laser_workflow_tool", &cancel_args),
+                    )
+                    .await;
+                }
+                let _ = events.send(TurnEvent::ToolTiming {
+                    name: call.function.name.clone(),
+                    ms: elapsed_ms,
+                });
+                let out_preview = match &outcome {
+                    ToolOutcome::Reply(s) | ToolOutcome::Speak(s) => s.chars().take(1200).collect(),
+                    ToolOutcome::PlayMusic { title, .. } => format!("播放本地音乐：{title}"),
+                };
+                let _ = events.send(TurnEvent::ToolDebug {
+                    name: call.function.name.clone(),
+                    arguments: call.function.arguments.chars().take(1200).collect(),
+                    result: out_preview,
+                    ms: elapsed_ms,
+                    blocked: blocked_reason.is_some(),
+                    block_reason: blocked_reason.clone(),
+                });
+                if trace_on {
+                    let (result_kind, result) = match &outcome {
+                        ToolOutcome::Reply(s) => ("reply", s.clone()),
+                        ToolOutcome::Speak(s) => ("speak", s.clone()),
+                        ToolOutcome::PlayMusic { title, .. } => ("play_music", title.clone()),
+                    };
+                    let data = serde_json::json!({
+                        "name": call.function.name,
+                        "description": description,
+                        "call_id": call.id,
+                        "arguments": call.function.arguments,
+                        "result_kind": result_kind,
+                        "result": result,
+                        "elapsed_ms": elapsed_ms,
+                        "blocked": blocked_reason.is_some(),
+                        "block_reason": blocked_reason,
+                    });
+                    if let Some(ref tt) = turn_trace {
+                        let _ = tt.emit(&context, "tool_call", data);
+                    } else {
+                        let _ = events.send(TurnEvent::Trace {
+                            kind: "tool_call",
+                            data,
+                        });
+                    }
+                }
+                (index, call.id, outcome)
+            });
+        }
+        async move {
+            let mut outcomes: Vec<Option<ToolOutcome>> = vec![None; calls.len()];
+            while let Some(joined) = set.join_next().await {
+                if let Ok((index, _, outcome)) = joined {
+                    outcomes[index] = Some(outcome);
+                }
+            }
+            // 工具任务 panic 时没有结果：补“执行失败”，保证每个调用都有对应结果（否则模型接口会拒绝下一轮请求）
+            calls
+                .into_iter()
+                .zip(outcomes)
+                .map(|(call, outcome)| {
+                    let outcome = outcome.unwrap_or_else(|| {
+                        ToolOutcome::Reply(format!("工具 {} 执行失败", call.function.name))
+                    });
+                    (call, outcome)
+                })
+                .collect()
+        }
+    }
+}

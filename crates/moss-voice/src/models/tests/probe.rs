@@ -1,0 +1,396 @@
+use super::*;
+
+#[test]
+fn llm_test_streams_and_stops_at_first_tool_call_delta() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        let head = concat!(
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Type: text/event-stream\r\n",
+            "Cache-Control: no-cache\r\n",
+            "Connection: close\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"thinking...\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"\"}}]}}]}\n\n"
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.flush();
+        // 故意延迟后续 chunk：探针应在收到首个 tool_calls 分片后立即断开返回，不等待此处 5 秒
+        std::thread::sleep(Duration::from_secs(5));
+        let _ = stream.write_all(b"data: [DONE]\n\n");
+    });
+    let base = format!("http://127.0.0.1:{port}/v1");
+    let resolved = resolve(
+        Section::Llm,
+        &input(&base, "sk-stream-secret", "deepseek-reasoner"),
+    )
+    .unwrap()
+    .unwrap();
+    // 同上：先建好共享客户端，计时只量流式提前结束
+    client().unwrap();
+    let result = test_section(&resolved);
+    assert!(result.ok, "{result:?}");
+    assert!(
+        result.elapsed_ms < 2_000,
+        "应在首包 tool_calls 到达时立即结束，实际耗时 {} ms",
+        result.elapsed_ms
+    );
+    assert!(
+        !serde_json::to_string(&result)
+            .unwrap()
+            .contains("sk-stream-secret")
+    );
+
+    // SSE 流内返回 error 事件时按失败报告且脱敏
+    let sse_err = b"data: {\"error\":{\"message\":\"Rate limit exceeded for sk-stream-secret\"}}\n\ndata: [DONE]\n\n";
+    let (err_base, _rx) = serve_once(
+        "HTTP/1.1 200 OK",
+        "Content-Type: text/event-stream\r\n",
+        sse_err.to_vec(),
+    );
+    let err_resolved = resolve(
+        Section::Llm,
+        &input(&format!("{err_base}/v1"), "sk-stream-secret", "m"),
+    )
+    .unwrap()
+    .unwrap();
+    let err_res = test_section(&err_resolved);
+    assert!(!err_res.ok, "{err_res:?}");
+    assert!(
+        err_res.detail.contains("Rate limit exceeded"),
+        "{err_res:?}"
+    );
+    assert!(!err_res.detail.contains("sk-stream-secret"));
+
+    // Jev Decisions 探针：校验 noul 响应且绝不泄露密钥
+    let (jev_ok_url, _rx) = serve_once(
+        "HTTP/1.1 200 OK",
+        "Content-Type: application/json\r\n",
+        br#"{"answers":{"probe":{"type":"noul","noul":0.92}}}"#.to_vec(),
+    );
+    let jev_ok = test_jev_decisions(
+        &format!("{jev_ok_url}/api/alpha/decisions"),
+        "sk-jev-secret",
+        "typesafe/jev-1.14",
+    );
+    assert_eq!(jev_ok["ok"], true, "{jev_ok}");
+    assert!(!jev_ok.to_string().contains("sk-jev-secret"));
+
+    let (jev_err_url, _rx) = serve_once(
+        "HTTP/1.1 401 Unauthorized",
+        "Content-Type: application/json\r\n",
+        br#"{"error":{"message":"Invalid key sk-jev-secret"}}"#.to_vec(),
+    );
+    let jev_err = test_jev_decisions(
+        &format!("{jev_err_url}/api/alpha/decisions"),
+        "sk-jev-secret",
+        "typesafe/jev-1.14",
+    );
+    assert_eq!(jev_err["ok"], false);
+    assert!(!jev_err.to_string().contains("sk-jev-secret"));
+}
+#[test]
+fn truncation_redacts_before_slicing_and_openrouter_origin_is_exact() {
+    // 160 字符截断点恰好落在测试密钥内部时，必须在截断前完成脱敏，绝不泄露前半截密钥片段
+    let boundary_secret = format!("firsthalf_{}_secondhalf", "a".repeat(14));
+    let prefix = "Upstream gateway rejected request with diagnostic context: ".to_owned()
+        + &"x".repeat(80)
+        + " Invalid key ";
+    assert!(prefix.chars().count() < 155 && prefix.chars().count() + boundary_secret.len() > 168);
+    let body =
+        serde_json::json!({"error": {"message": format!("{prefix}{boundary_secret}")}}).to_string();
+    let (trunc_url, _rx) = serve_once(
+        "HTTP/1.1 401 Unauthorized",
+        "Content-Type: application/json\r\n",
+        body.into_bytes(),
+    );
+    let trunc_err = test_jev_decisions(
+        &format!("{trunc_url}/api/alpha/decisions"),
+        &boundary_secret,
+        "typesafe/jev-1.14",
+    );
+    let trunc_str = trunc_err.to_string();
+    assert!(
+        !trunc_str.contains("firsthalf_"),
+        "密钥前缀片段不得因截断泄漏: {trunc_str}"
+    );
+    assert!(
+        !trunc_str.contains("_secondhalf"),
+        "密钥后段不得泄漏: {trunc_str}"
+    );
+
+    // HTTP 200 SSE 流内错误在 160 字符边界截断前同样须传入当前密钥脱敏，不得回显密钥前缀
+    let sse_line = format!(
+        "data: {}\n\ndata: [DONE]\n\n",
+        serde_json::json!({"error": {"message": format!("{prefix}{boundary_secret}")}})
+    );
+    let (sse_trunc_base, _rx) = serve_once(
+        "HTTP/1.1 200 OK",
+        "Content-Type: text/event-stream\r\n",
+        sse_line.into_bytes(),
+    );
+    let sse_resolved = resolve(
+        Section::Llm,
+        &input(&format!("{sse_trunc_base}/v1"), &boundary_secret, "m"),
+    )
+    .unwrap()
+    .unwrap();
+    let sse_res = test_section(&sse_resolved);
+    assert!(!sse_res.ok, "{sse_res:?}");
+    assert!(
+        !sse_res.detail.contains("firsthalf_"),
+        "SSE 流内错误不得泄露密钥前缀: {:?}",
+        sse_res.detail
+    );
+    assert!(
+        !sse_res.detail.contains("_secondhalf"),
+        "SSE 流内错误不得泄露密钥后段: {:?}",
+        sse_res.detail
+    );
+
+    // OpenRouter origin 严格校验：拒绝伪后缀域名、userinfo、http、非标端口及路径/query 伪装
+    assert!(is_openrouter_https_url("https://openrouter.ai/api/v1"));
+    assert!(is_openrouter_https_url(
+        "https://OPENROUTER.AI:443/api/v1/chat/completions"
+    ));
+    for bad in [
+        "https://openrouter.ai.example/v1",
+        "https://evil-openrouter.ai/v1",
+        "https://sub.openrouter.ai/v1",
+        "http://openrouter.ai/api/v1",
+        "https://openrouter.ai:8443/api/v1",
+        "https://user:pass@openrouter.ai/api/v1",
+        "https://example.com/v1?redirect=https://openrouter.ai",
+        "https://example.com/openrouter.ai/v1",
+    ] {
+        assert!(!is_openrouter_https_url(bad), "{bad} must be rejected");
+    }
+}
+
+/// 本机 SSE 服务：按顺序写出各段（每段之间停 `gap_ms`），最后停 `tail_ms` 再结束，模拟慢速流。
+fn serve_sse(chunks: Vec<String>, gap_ms: u64, tail_ms: u64) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut buf = [0u8; 8192];
+        let _ = stream.read(&mut buf);
+        let _ = stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        );
+        for chunk in chunks {
+            let _ = stream.write_all(format!("data: {chunk}\n\n").as_bytes());
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(gap_ms));
+        }
+        std::thread::sleep(Duration::from_millis(tail_ms));
+        let _ = stream.write_all(b"data: [DONE]\n\n");
+    });
+    format!("http://127.0.0.1:{port}/v1")
+}
+
+fn delta(node: serde_json::Value) -> String {
+    serde_json::json!({"choices": [{"delta": node}]}).to_string()
+}
+
+fn tool_call_chunk() -> String {
+    delta(
+        serde_json::json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "get_time", "arguments": ""}}]}),
+    )
+}
+
+/// n73：测试结果拆开显示首次响应 / 思考 / 工具调用耗时；检测到先思考时提示每轮都会多等。
+#[test]
+fn llm_probe_reports_thinking_time_and_hint() {
+    let base = serve_sse(
+        vec![
+            delta(serde_json::json!({"reasoning_content": "先想一想"})),
+            delta(serde_json::json!({"reasoning_content": "再想一想"})),
+            tool_call_chunk(),
+        ],
+        300,
+        0,
+    );
+    let resolved = resolve(Section::Llm, &input(&base, "", "qwen3"))
+        .unwrap()
+        .unwrap();
+    let result = test_section(&resolved);
+    assert!(result.ok, "{result:?}");
+    assert!(result.detail.contains("首次响应"), "{}", result.detail);
+    assert!(result.detail.contains("先思考约"), "{}", result.detail);
+    assert!(result.detail.contains("工具调用"), "{}", result.detail);
+    assert!(result.detail.contains("思考型模型"), "{}", result.detail);
+    assert_eq!(result.thinking_off, None);
+
+    // 不思考的模型：只有首次响应与工具调用，不出现思考提示
+    let base = serve_sse(vec![tool_call_chunk()], 0, 0);
+    let resolved = resolve(Section::Llm, &input(&base, "", "fast"))
+        .unwrap()
+        .unwrap();
+    let result = test_section(&resolved);
+    assert!(
+        result.ok && !result.detail.contains("思考"),
+        "{}",
+        result.detail
+    );
+}
+
+/// 模型直接回文字、迟迟不调工具：读够几十个字就判定，不等整段回答（服务端故意再拖 5 秒）。
+#[test]
+fn llm_probe_stops_early_when_model_answers_without_tool() {
+    let base = serve_sse(
+        vec![
+            delta(
+                serde_json::json!({"content": "现在是下午三点整，我无法调用工具，但可以直接告诉你大概的时间。"}),
+            ),
+            delta(
+                serde_json::json!({"content": "如果需要更准确的时间，请查看设备上的时钟或者联网同步一下系统时间。"}),
+            ),
+        ],
+        10,
+        5_000,
+    );
+    let resolved = resolve(Section::Llm, &input(&base, "", "chatty"))
+        .unwrap()
+        .unwrap();
+    // 计时只量流式提前结束：先建好共享客户端。nextest 每个测试独立进程，首次建客户端要读系统根证书，
+    // 多进程并发时可达数秒，会被算进 elapsed_ms。
+    client().unwrap();
+    let result = test_section(&resolved);
+    assert!(!result.ok);
+    assert!(
+        result.detail.contains("没有返回工具调用"),
+        "{}",
+        result.detail
+    );
+    assert!(
+        result.elapsed_ms < 2_000,
+        "应提前判定，实际 {} ms",
+        result.elapsed_ms
+    );
+
+    // `<think>` 包裹在正文里的推理不算作答：后面照常等到工具调用
+    let thinking = "思".repeat(80);
+    let base = serve_sse(
+        vec![
+            delta(serde_json::json!({"content": format!("<think>{thinking}")})),
+            delta(serde_json::json!({"content": "</think>"})),
+            tool_call_chunk(),
+        ],
+        10,
+        0,
+    );
+    let resolved = resolve(Section::Llm, &input(&base, "", "think-tag"))
+        .unwrap()
+        .unwrap();
+    let result = test_section(&resolved);
+    assert!(result.ok, "{result:?}");
+    assert!(result.detail.contains("先思考约"), "{}", result.detail);
+}
+
+/// 快速回答：带上关闭思考参数；服务返回 400 时去掉参数重测，结果标记 `unsupported`。
+#[test]
+fn llm_thinking_off_param_is_sent_and_dropped_when_rejected() {
+    use std::io::{Read, Write};
+    let off = serde_json::json!({"enable_thinking": false})
+        .as_object()
+        .cloned()
+        .unwrap();
+
+    let (base, received) = serve_once(
+        "HTTP/1.1 200 OK",
+        "Content-Type: text/event-stream\r\n",
+        format!("data: {}\n\ndata: [DONE]\n\n", tool_call_chunk()).into_bytes(),
+    );
+    let resolved = resolve(Section::Llm, &input(&format!("{base}/v1"), "", "qwen3"))
+        .unwrap()
+        .unwrap();
+    let result = test_section_with(&resolved, Some(&off));
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.thinking_off.as_deref(), Some("applied"));
+    let body: serde_json::Value = serde_json::from_slice(&received.recv().unwrap().body).unwrap();
+    assert_eq!(body["enable_thinking"], false);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let tool = tool_call_chunk();
+    std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = stream.read(&mut chunk).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buffer).to_string();
+                if let Some(pos) = text.find("\r\n\r\n") {
+                    let length = text[..pos]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap())
+                        })
+                        .unwrap_or(0);
+                    if buffer.len() >= pos + 4 + length {
+                        let _ = tx.send(
+                            String::from_utf8_lossy(&buffer[pos + 4..pos + 4 + length]).to_string(),
+                        );
+                        break;
+                    }
+                }
+            }
+            let reply = if attempt == 0 {
+                let body = r#"{"error":{"message":"unknown field enable_thinking"}}"#;
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {tool}\n\ndata: [DONE]\n\n"
+                )
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    let resolved = resolve(
+        Section::Llm,
+        &input(&format!("http://127.0.0.1:{port}/v1"), "", "qwen3"),
+    )
+    .unwrap()
+    .unwrap();
+    let result = test_section_with(&resolved, Some(&off));
+    assert!(result.ok, "{result:?}");
+    assert_eq!(result.thinking_off.as_deref(), Some("unsupported"));
+    assert!(
+        result.detail.contains("不认关闭思考参数"),
+        "{}",
+        result.detail
+    );
+    assert!(
+        rx.recv().unwrap().contains("enable_thinking"),
+        "第一次带参数"
+    );
+    assert!(
+        !rx.recv().unwrap().contains("enable_thinking"),
+        "重测去掉参数"
+    );
+}

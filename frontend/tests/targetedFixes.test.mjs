@@ -594,6 +594,6 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
     assert.match(src, /const liveRef = ownerMountedRef \|\| localMountedRef;/, `${name} 优先用拥有者的存活标志`);
     assert.doesNotMatch(src, /mountedRef\.current \|\| seq/, `${name} 不得再按自身挂载状态丢弃切标签期间完成的上传`);
   }
-  const drawSrc = readFileSync(path.join(srcRoot, "pages/DrawPage.jsx"), "utf8");
+  const drawSrc = readPageSource("pages/DrawPage.jsx");
   assert.match(drawSrc, /uploadRawFile\(srcBlob,\s*filename,\s*\{\s*purpose:\s*"draw"\s*\}\)/, "画板大导图直传须携带 purpose: draw 避免顶替语音最近上传");
 });

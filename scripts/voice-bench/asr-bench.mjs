@@ -115,7 +115,7 @@ export function noiseLabel(level) {
   return `白噪 (${level})`;
 }
 
-/** 对齐 moss-voice-server/src/fast.rs、conversation.rs 与 moss-voice/src/settings.rs 的停止/退出与安全保护词。 */
+/** 对齐 moss-voice-server/src/fast.rs、conversation/command_hint.rs 与 moss-voice/src/settings/corrections.rs 的停止/退出与安全保护词。 */
 const STOP_CORE_WORDS = ["停", "停止", "停下", "停机", "急停", "快停", "别打了", "关掉激光"];
 const STOP_SUFFIXES = ["吧", "啊", "了", "一下", "快"];
 const EXIT_CORE_WORDS = [
@@ -338,7 +338,7 @@ function touchesProtectedCommandFragment(norm) {
 }
 
 /**
- * VB3 命令词保护安全规则（对齐 settings.rs PROTECTED_STOP_WORDS 与 conversation.rs 急停原样保护）：
+ * VB3 命令词保护安全规则（对齐 settings/corrections.rs PROTECTED_STOP_WORDS 与 conversation/ 急停原样保护）：
  * - 严禁把任何内容映射成停止、退出、确认或开始等命令词（含可拼成复合命令词的片段）；
  * - 严禁改写命令词本身；
  * - 严禁包含 `=`、控制字符、危险 G-code / GRBL `$n=` 指令。

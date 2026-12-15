@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { readPageSource } from "./pageSource.mjs";
 import {
   drawSceneChanges,
   drawSceneToRestore,
@@ -106,7 +106,7 @@ test("#24 桌面端口切换时按后端数据目录恢复画板，首次迁移�
 });
 
 test("#23/#24 DrawPage 接线守护：接入后端 /api/draw/state 且恢复未落定不写空指针", () => {
-  const src = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
+  const src = readPageSource("pages/DrawPage.jsx");
   assert.match(src, /\/api\/draw\/state/, "DrawPage 必须通过同源后端 /api/draw/state 持久化画板状态");
   assert.match(src, /shouldPersistLastPreview\(/, "写入上次预览前必须经过 shouldPersistLastPreview");
   assert.match(src, /shouldApplyRestoredPreview\(/, "应用恢复查询结果前必须经过 shouldApplyRestoredPreview");

@@ -1,0 +1,589 @@
+use super::*;
+
+pub(super) fn chat_completions_payload(value: &serde_json::Value) -> &serde_json::Value {
+    if value.get("choices").is_some() {
+        value
+    } else if let Some(inner) = value
+        .get("data")
+        .filter(|inner| inner.get("choices").is_some())
+    {
+        inner
+    } else {
+        value
+    }
+}
+
+/// 用一个最小测试工具定义流式请求大模型，收到首个 `tool_calls` 分片即判定成功并断开（对齐 magpie 探针）。
+pub fn llm_request_body(model: &str) -> serde_json::Value {
+    serde_json::json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": "你是连接测试助手。收到消息后立即调用 get_time 工具，禁止思考或直接回答。"},
+            {"role": "user", "content": "现在几点？请调用工具查询。"}
+        ],
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "get_time",
+                "description": "查询当前时间",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        }],
+        "tool_choice": "auto",
+        "max_tokens": 512,
+        "stream": true
+    })
+}
+
+/// 大模型探针的分段计时（毫秒，自发出请求起算；2026-11-08 n73）：分清慢在网络 / 排队还是模型思考。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ProbeStats {
+    /// 收到响应头
+    headers_ms: Option<u64>,
+    /// 第一段推理内容（`reasoning_content` / `reasoning` / `<think>`）
+    first_reasoning_ms: Option<u64>,
+    /// 最后一段推理内容
+    last_reasoning_ms: Option<u64>,
+    /// 收到工具调用
+    tool_call_ms: Option<u64>,
+}
+
+/// 模型只回文字、不调工具时，正文累计到这么多字就判定，不等整段回答结束。
+pub(super) const TEXT_WITHOUT_TOOL_LIMIT: usize = 60;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LlmProbeOutcome {
+    ToolCall,
+    MessageWithoutToolCall,
+    InvalidFormat,
+    NotJson,
+    StreamError(String),
+}
+
+pub(super) fn inspect_llm_chunk(
+    value: &serde_json::Value,
+    secret: Option<&str>,
+) -> (bool, bool, Option<String>) {
+    let payload = chat_completions_payload(value);
+    if value.get("type").and_then(serde_json::Value::as_str) == Some("error")
+        || value.get("error").is_some_and(|err| !err.is_null())
+        || payload.get("error").is_some_and(|err| !err.is_null())
+    {
+        let raw = serde_json::to_vec(value).unwrap_or_default();
+        let hint = error_hint(&raw, secret);
+        return (
+            false,
+            false,
+            Some(if hint.is_empty() {
+                "流式响应返回错误".into()
+            } else {
+                hint
+            }),
+        );
+    }
+    let Some(choice) = payload.get("choices").and_then(|choices| choices.get(0)) else {
+        return (false, false, None);
+    };
+    let Some(node) = choice.get("delta").or_else(|| choice.get("message")) else {
+        return (false, false, None);
+    };
+    let has_tool_call = node
+        .get("tool_calls")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|calls| !calls.is_empty());
+    (has_tool_call, true, None)
+}
+
+/// 一个流式分片里的推理文字与正文文字（`<think>` 包裹的正文按推理算）。
+pub(super) fn chunk_texts(value: &serde_json::Value) -> (bool, String) {
+    let payload = chat_completions_payload(value);
+    let Some(node) = payload
+        .get("choices")
+        .and_then(|choices| choices.get(0))
+        .and_then(|choice| choice.get("delta").or_else(|| choice.get("message")))
+    else {
+        return (false, String::new());
+    };
+    let text = |key: &str| {
+        node.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let reasoning = !text("reasoning_content").is_empty()
+        || !text("reasoning").is_empty()
+        || node
+            .get("reasoning_details")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+    (reasoning, text("content"))
+}
+
+pub(super) fn parse_sse_lines<R: BufRead>(
+    mut reader: R,
+    secret: Option<&str>,
+    started: Instant,
+    stats: &mut ProbeStats,
+) -> Result<LlmProbeOutcome, String> {
+    let mut total_bytes: u64 = 0;
+    let mut line = String::new();
+    let mut saw_sse = false;
+    let mut saw_message = false;
+    let mut raw_fallback = String::new();
+    let mut answer_chars = 0usize;
+    let mut in_think_tag = false;
+    loop {
+        line.clear();
+        let count = reader
+            .read_line(&mut line)
+            .map_err(|_| "响应读取失败".to_owned())?;
+        if count == 0 {
+            break;
+        }
+        total_bytes += count as u64;
+        if total_bytes > MAX_RESPONSE_BYTES {
+            return Err("响应内容过大".into());
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(':') || trimmed.starts_with("event:") {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("data:") {
+            saw_sse = true;
+            let data = rest.trim();
+            if data.is_empty() {
+                continue;
+            }
+            if data == "[DONE]" {
+                break;
+            }
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(data) {
+                let (has_tool_call, saw_choice, err) = inspect_llm_chunk(&value, secret);
+                if let Some(err) = err {
+                    return Ok(LlmProbeOutcome::StreamError(err));
+                }
+                let now = started.elapsed().as_millis() as u64;
+                if has_tool_call {
+                    // 首包见到 tool_calls 立即返回，不再等待后续分片与流结束
+                    stats.tool_call_ms = Some(now);
+                    return Ok(LlmProbeOutcome::ToolCall);
+                }
+                let (reasoning, content) = chunk_texts(&value);
+                if content.contains("<think>") {
+                    in_think_tag = true;
+                }
+                if reasoning || in_think_tag {
+                    stats.first_reasoning_ms.get_or_insert(now);
+                    stats.last_reasoning_ms = Some(now);
+                } else {
+                    answer_chars += content.chars().count();
+                }
+                if content.contains("</think>") {
+                    in_think_tag = false;
+                }
+                if saw_choice {
+                    saw_message = true;
+                }
+                // 已经在正文里作答却迟迟不调工具：读够几十个字就判定，不等整段回答
+                if answer_chars >= TEXT_WITHOUT_TOOL_LIMIT {
+                    return Ok(LlmProbeOutcome::MessageWithoutToolCall);
+                }
+            }
+        } else if !saw_sse {
+            raw_fallback.push_str(&line);
+        }
+    }
+    if saw_sse {
+        return Ok(if saw_message {
+            LlmProbeOutcome::MessageWithoutToolCall
+        } else {
+            LlmProbeOutcome::InvalidFormat
+        });
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw_fallback.trim()) else {
+        return Ok(LlmProbeOutcome::NotJson);
+    };
+    let (has_tool_call, saw_choice, err) = inspect_llm_chunk(&value, secret);
+    if let Some(err) = err {
+        Ok(LlmProbeOutcome::StreamError(err))
+    } else if has_tool_call {
+        Ok(LlmProbeOutcome::ToolCall)
+    } else if saw_choice {
+        Ok(LlmProbeOutcome::MessageWithoutToolCall)
+    } else {
+        Ok(LlmProbeOutcome::InvalidFormat)
+    }
+}
+
+pub(super) fn probe_llm_response(
+    response: reqwest::blocking::Response,
+    content_type: &str,
+    secret: Option<&str>,
+    started: Instant,
+    stats: &mut ProbeStats,
+) -> Result<LlmProbeOutcome, String> {
+    if content_type.contains("text/event-stream") {
+        return parse_sse_lines(
+            BufReader::new(response.take(MAX_RESPONSE_BYTES + 1)),
+            secret,
+            started,
+            stats,
+        );
+    }
+    let bytes = read_limited(response)?;
+    let trimmed_ascii = bytes
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(5)
+        .collect::<Vec<_>>();
+    if trimmed_ascii.eq_ignore_ascii_case(b"data:") || trimmed_ascii.starts_with(b"event") {
+        return parse_sse_lines(
+            BufReader::new(std::io::Cursor::new(bytes)),
+            secret,
+            started,
+            stats,
+        );
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(LlmProbeOutcome::NotJson);
+    };
+    let (has_tool_call, saw_choice, err) = inspect_llm_chunk(&value, secret);
+    if let Some(err) = err {
+        Ok(LlmProbeOutcome::StreamError(err))
+    } else if has_tool_call {
+        Ok(LlmProbeOutcome::ToolCall)
+    } else if saw_choice {
+        Ok(LlmProbeOutcome::MessageWithoutToolCall)
+    } else {
+        Ok(LlmProbeOutcome::InvalidFormat)
+    }
+}
+
+/// 内置的一段短音频（1 秒、16 kHz、16 位单声道的低音量 440 Hz 正弦波 WAV）。
+pub fn test_wav() -> Vec<u8> {
+    let rate: u32 = 16_000;
+    let samples = rate as usize;
+    let data_len = (samples * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // 单声道
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for index in 0..samples {
+        let t = index as f64 / rate as f64;
+        let value = ((t * 440.0 * std::f64::consts::TAU).sin() * 1200.0) as i16;
+        wav.extend_from_slice(&value.to_le_bytes());
+    }
+    wav
+}
+
+pub(super) fn multipart_body(boundary: &str, model: &str, wav: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(wav.len() + 512);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"moss-test.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(wav);
+    body.extend_from_slice(
+        format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nzh\r\n--{boundary}--\r\n"
+        )
+        .as_bytes(),
+    );
+    body
+}
+
+pub(super) fn with_auth(
+    builder: reqwest::blocking::RequestBuilder,
+    api_key: &str,
+) -> reqwest::blocking::RequestBuilder {
+    if api_key.is_empty() {
+        builder
+    } else {
+        builder.bearer_auth(api_key)
+    }
+}
+
+pub(super) fn with_openai_compat(
+    builder: reqwest::blocking::RequestBuilder,
+    url: &str,
+    api_key: &str,
+) -> reqwest::blocking::RequestBuilder {
+    let builder = with_auth(builder, api_key);
+    if is_cline_api_url(url) {
+        builder
+            .header("X-Response-Format", "openai")
+            .header("HTTP-Referer", "https://cline.bot")
+            .header("X-Title", "Cline")
+            .header("X-IS-MULTIROOT", "false")
+            .header("X-CLIENT-TYPE", "cline-desktop")
+    } else {
+        builder
+    }
+}
+
+pub(super) fn seconds(ms: u64) -> String {
+    format!("{:.1} 秒", ms as f64 / 1000.0)
+}
+
+/// 分段计时与思考提示，附在大模型测试结论后面（空串表示没有可说的）。
+pub(super) fn llm_timing_text(stats: &ProbeStats, thinking_note: Option<&str>) -> String {
+    let mut parts = Vec::new();
+    if let Some(ms) = stats.headers_ms {
+        parts.push(format!("首次响应 {}", seconds(ms)));
+    }
+    let thought_ms = match (
+        stats.first_reasoning_ms,
+        stats.last_reasoning_ms.or(stats.tool_call_ms),
+    ) {
+        (Some(first), Some(last)) => Some(last.saturating_sub(first)),
+        _ => None,
+    };
+    if let Some(ms) = thought_ms {
+        parts.push(format!("先思考约 {}", seconds(ms.max(100))));
+    }
+    if let Some(ms) = stats.tool_call_ms {
+        parts.push(format!("工具调用 {}", seconds(ms)));
+    }
+    let mut text = if parts.is_empty() {
+        String::new()
+    } else {
+        format!("；{}", parts.join("，"))
+    };
+    if thought_ms.is_some() {
+        text.push_str(match thinking_note {
+            Some("applied") => "。已请求关闭思考，但这个模型仍会先思考（推理专用模型关不掉），每轮对话都要多等这么久，建议换非思考模型",
+            _ => "。这是思考型模型，每轮对话都要多等这么久；“对话体验”里的快速回答会对常见服务商自动关闭思考，这家不支持时建议换非思考模型",
+        });
+    } else if thinking_note == Some("unsupported") {
+        text.push_str("。这个服务不认关闭思考参数，已按默认方式测试");
+    }
+    text
+}
+
+/// 执行一次测试连接。密钥只在本函数内使用，返回值不含密钥。
+pub fn test_section(resolved: &ResolvedSection) -> TestResult {
+    test_section_with(resolved, None)
+}
+
+/// 同 [`test_section`]；大模型分区可附带 `thinking_off`（“快速回答”的关闭思考参数，由调用方按服务商给出）。
+/// 服务返回 400 / 422 时去掉参数重测一次，结果 `thinking_off = "unsupported"`。
+pub fn test_section_with(
+    resolved: &ResolvedSection,
+    thinking_off: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> TestResult {
+    let started = Instant::now();
+    let section = resolved.section;
+    let request_url = match section {
+        Section::Llm => format!("{}/chat/completions", resolved.url),
+        _ => resolved.url.clone(),
+    };
+    let finish = |ok: bool, http_status: Option<u16>, detail: String| {
+        let detail = if resolved.api_key.is_empty() {
+            detail
+        } else {
+            detail.replace(&resolved.api_key, "***")
+        };
+        TestResult {
+            section,
+            ok,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            http_status,
+            final_url: resolved.url.clone(),
+            detail,
+            audio_data_url: None,
+            thinking_off: None,
+        }
+    };
+    let client = match client() {
+        Ok(client) => client,
+        Err(detail) => return finish(false, None, detail),
+    };
+    let llm_body = |extra: Option<&serde_json::Map<String, serde_json::Value>>| {
+        let mut body = llm_request_body(&resolved.model);
+        if let (Some(extra), Some(map)) = (extra, body.as_object_mut()) {
+            for (key, value) in extra {
+                map.insert(key.clone(), value.clone());
+            }
+        }
+        body
+    };
+    let thinking_off = if section == Section::Llm {
+        thinking_off
+    } else {
+        None
+    };
+    let mut thinking_note = thinking_off.map(|_| "applied");
+    let request = match section {
+        Section::Llm => {
+            with_openai_compat(client.post(&request_url), &request_url, &resolved.api_key)
+                .json(&llm_body(thinking_off))
+        }
+        Section::Asr => {
+            let boundary = format!(
+                "moss-voice-test-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_nanos())
+                    .unwrap_or(0)
+            );
+            with_auth(client.post(&request_url), &resolved.api_key)
+                .header(
+                    "Content-Type",
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(multipart_body(&boundary, &resolved.model, &test_wav()))
+        }
+        Section::Tts => {
+            with_auth(client.post(&request_url), &resolved.api_key).json(&serde_json::json!({
+                "model": resolved.model,
+                "input": "你好，我是 MOSS。",
+                "voice": resolved.voice,
+                "speed": resolved.speed,
+                "response_format": "mp3"
+            }))
+        }
+    };
+    let mut response = match request.send() {
+        Ok(response) => response,
+        Err(error) => return finish(false, None, describe_send_error(&error)),
+    };
+    if thinking_off.is_some() && matches!(response.status().as_u16(), 400 | 422) {
+        // 服务不认“关闭思考”参数：去掉后按默认方式重测一次
+        let retry = with_openai_compat(client.post(&request_url), &request_url, &resolved.api_key)
+            .json(&llm_body(None))
+            .send();
+        response = match retry {
+            Ok(response) => response,
+            Err(error) => return finish(false, None, describe_send_error(&error)),
+        };
+        if response.status().is_success() {
+            thinking_note = Some("unsupported");
+        } else {
+            thinking_note = None;
+        }
+    }
+    let headers_ms = started.elapsed().as_millis() as u64;
+    let status = response.status();
+    let code = status.as_u16();
+    if status.is_redirection() {
+        return finish(
+            false,
+            Some(code),
+            format!("服务器返回重定向（HTTP {code}），按规则不跟随，请填写最终地址"),
+        );
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !status.is_success() {
+        let bytes = match read_limited(response) {
+            Ok(bytes) => bytes,
+            Err(detail) => return finish(false, Some(code), detail),
+        };
+        let mut detail =
+            http_error_detail_for_url(code, &bytes, Some(&resolved.api_key), Some(&request_url));
+        if section == Section::Llm
+            && resolved
+                .model
+                .eq_ignore_ascii_case("decision-model-preview")
+        {
+            detail.push_str("（decision-model-preview 为千问 System One 路由模型，不能作为对话大模型，请改选 qwen3.8-flash、qwen3.7-plus 等对话模型）");
+        }
+        return finish(false, Some(code), detail);
+    }
+    if section == Section::Llm {
+        let mut stats = ProbeStats {
+            headers_ms: Some(headers_ms),
+            ..ProbeStats::default()
+        };
+        let outcome = probe_llm_response(
+            response,
+            &content_type,
+            Some(&resolved.api_key),
+            started,
+            &mut stats,
+        );
+        let timing = llm_timing_text(&stats, thinking_note);
+        let mut result = match outcome {
+            Ok(LlmProbeOutcome::ToolCall) => finish(
+                true,
+                Some(code),
+                format!("连接成功，模型返回了工具调用（tool_calls）{timing}"),
+            ),
+            Ok(LlmProbeOutcome::MessageWithoutToolCall) => finish(
+                false,
+                Some(code),
+                format!(
+                    "连接成功，但模型没有返回工具调用；MOSS 的工具需要支持函数调用的模型{timing}"
+                ),
+            ),
+            Ok(LlmProbeOutcome::StreamError(err)) => {
+                finish(false, Some(code), format!("模型流式响应报错：{err}"))
+            }
+            Ok(LlmProbeOutcome::InvalidFormat) => {
+                finish(false, Some(code), "返回格式不是 chat/completions".into())
+            }
+            Ok(LlmProbeOutcome::NotJson) => finish(
+                false,
+                Some(code),
+                "返回的不是 JSON（地址可能不是 OpenAI 兼容接口）".into(),
+            ),
+            Err(detail) => finish(false, Some(code), detail),
+        };
+        result.thinking_off = thinking_note.map(str::to_owned);
+        return result;
+    }
+    let bytes = match read_limited(response) {
+        Ok(bytes) => bytes,
+        Err(detail) => return finish(false, Some(code), detail),
+    };
+    match section {
+        Section::Llm => unreachable!(),
+        Section::Asr => {
+            let value: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
+            match value.as_ref().and_then(|value| value.get("text")) {
+                Some(serde_json::Value::String(_)) => {
+                    finish(true, Some(code), "连接成功，识别接口已返回结果".into())
+                }
+                _ => finish(
+                    false,
+                    Some(code),
+                    "返回中没有 text 字段（地址可能不是 /audio/transcriptions）".into(),
+                ),
+            }
+        }
+        Section::Tts => {
+            let looks_json = content_type.contains("json") || bytes.first() == Some(&b'{');
+            if bytes.is_empty() || looks_json {
+                finish(
+                    false,
+                    Some(code),
+                    "没有返回音频数据（地址可能不是 /audio/speech）".into(),
+                )
+            } else {
+                let mut res = finish(
+                    true,
+                    Some(code),
+                    format!("连接成功，合成了 {} 字节音频", bytes.len()),
+                );
+                res.audio_data_url = Some(audio_data_url(&bytes, &content_type));
+                res
+            }
+        }
+    }
+}

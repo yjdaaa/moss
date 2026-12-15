@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 按模块化零行为改动拆分 5 个超大单文件，降低维护耦合与修改风险（2026-12-15）
+
+- **现象**：`moss-voice` 的 `models.rs`（4451 行）与 `settings.rs`（3910 行）、`moss-voice-server` 的 `conversation.rs`（5874 行）、`moss-voice-host` 的 `managed_clone.rs`（4185 行）以及前端 `DrawPage.jsx`（2679 行）长期膨胀，单文件修改易牵连且阅读与审查成本高。
+- **根因与修复**：保留全部原有公开导出、接口、默认值与安全门禁不变，零行为改写拆分为子模块目录：`models.rs` 拆为根模块 + 10 个子文件 + 4 个测试文件；`settings.rs` 拆为根模块 + 11 个子文件 + 5 个测试文件；`conversation.rs` 拆为根模块 + 16 个子文件（含 `gate.rs` 原样保留 `TurnGate`/`ToolLatch`、`tools_future` 与快照边界）；`managed_clone.rs` 拆为根模块 + 7 个子文件 + 5 个测试文件（原 `pub(super)` 严格收口为 `pub(in crate::builtin)`、锁顺序与守卫变量原样保留）；`DrawPage.jsx` 完成 D0（13 处源码测试改用 `readPageSource`，断言不变）、D1（4 个顶层 JSX 组件）与 D2（`useDrawDrawer` / `useDrawScenePersistence`），未触碰 D3 预览与发送/急停链路；同步 `architecture.md`、`moss-native-voice-spec.md` 与 `scripts/voice-bench/` 路径注释。
+- **验证**：各 crate 拆前后测试总数零变化（`moss-voice` 178、`moss-voice-server` 534、`moss-voice-host` 133）；`conversation.rs`、`managed_clone.rs`、`DrawPage.jsx`（D0–D2）3 项高风险拆分全部经全新上下文异构复审首轮签收（0 Blocker / 0 Important）；`node scripts/verify.mjs --finish --serial --e2e`（142 项脚本、全工作区 clippy 与 2274 项 Rust 单测、ESLint、770 项前端单测、26 项浏览器测试、前端构建、41 项回环 E2E 与本机 `MOSS.app` 快更验签）全绿；`managed_clone/tests.rs` 与 `asr-bench.mjs` 的 Windows 分支待 CI、真实小智与声音克隆待实机复测，状态 `partial / unverified`。
+- **关联**：`crates/moss-voice/src/{models.rs,models/,settings.rs,settings/}`、`crates/moss-voice-server/src/{conversation.rs,conversation/}`、`crates/moss-voice-host/src/builtin/{managed_clone.rs,managed_clone/}`、`frontend/src/{pages/DrawPage.jsx,components/draw/{DrawBoardCanvas,DrawFloatingToolbar,DrawBottomDock,DrawDrawer}.jsx,components/draw/{useDrawDrawer,useDrawScenePersistence}.js}`、`frontend/tests/*.test.mjs`。
+
 ### 画板 AI 补齐 OpenAI 兼容与阿里云百炼协议，并支持文本模型解析一句话本地微调（r116，2026-12-15）
 
 - **现象**：创作画板 AI 生图此前仅支持 OpenRouter，国内用户无法直连常见 OpenAI 兼容中转或阿里云百炼；选中浮条「一句话微调」仅靠本地固定短句规则，稍复杂的尺寸缩放与图层组合表达就会退回收费云端改图（矢量图还无法走云端改图）。

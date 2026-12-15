@@ -287,7 +287,8 @@ test("#16/#17 画板派生预览沿用原快照、拦截过期采用，且严格
   assert.equal(accepted.inheritedSnap, snap);
 
   const { readFileSync } = await import("node:fs");
-  const drawPageSrc = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
+  const { readPageSource } = await import("./pageSource.mjs");
+  const drawPageSrc = readPageSource("pages/DrawPage.jsx");
   const drawSendCardSrc = readFileSync(new URL("../src/components/draw/DrawSendCard.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(drawPageSrc, /setSceneRev\(revSnapshot\)/, "异步导出画板后不得回写旧 sceneRev 盖掉实时改动");
   assert.match(drawPageSrc, /isApprovalRequiredResponse\(res\)/, "画板发送前必须识别 202 待审批");
@@ -295,7 +296,6 @@ test("#16/#17 画板派生预览沿用原快照、拦截过期采用，且严格
 });
 
 test("画板矢量刻法不覆盖已保存切割选择：含位图或表面通用材料临时回退轮廓，移除限制后自动恢复切割", async () => {
-  const { readFileSync } = await import("node:fs");
   const {
     availableDrawVectorStyles,
     effectiveDrawVectorStyle,
@@ -322,7 +322,8 @@ test("画板矢量刻法不覆盖已保存切割选择：含位图或表面通�
   assert.equal(effectiveDrawVectorStyle(savedStyle, { hasSceneImages: false, surfaceOnly: false }), "cut");
   assert.equal(effectiveDrawVectorStyle("fill", { hasSceneImages: true, surfaceOnly: true }), "fill");
 
-  const drawPageSrc = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
+  const { readPageSource } = await import("./pageSource.mjs");
+  const drawPageSrc = readPageSource("pages/DrawPage.jsx");
   assert.doesNotMatch(
     drawPageSrc,
     /setForm\([^)]*vector_style:\s*"outline"/,

@@ -309,7 +309,7 @@ test("r47 / r72 精简：画板发送卡、连接条与工作台监视舱去掉�
   const monitor = read("components/workbench/WorkbenchMonitorCard.jsx");
   assert.doesNotMatch(monitor, />\s*(物理 SHA-256|刀路总行数)\s*</, "监视舱不再显示 SHA-256 与总行数");
   assert.match(monitor, /预估耗时/);
-  const page = read("pages/DrawPage.jsx");
+  const page = readPageSource("pages/DrawPage.jsx");
   assert.match(page, /id="draw-dock-connection"/, "画板连接入口收口在画布底部常驻连接条");
   assert.doesNotMatch(page, /DrawDeviceCard|onClick=\{saveConfiguration\}|>\s*保存配置\s*</, "画板不再渲染独立设备卡或保存配置按钮");
   assert.doesNotMatch(page, /\blightOn\b|弱光/, "画板走边框一律不出光");
@@ -384,14 +384,13 @@ test("r49 画板：画布与上次预览本机保存、切页面常驻、发送�
   const main = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
   assert.match(main, /id="draw-keepalive"/, "创作画板常驻");
   assert.match(main, /style=\{drawActive \? undefined : \{ display: "none" \}\}/, "切走只隐藏不卸载");
-  const page = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
+  const page = readPageSource("pages/DrawPage.jsx");
   assert.match(page, /initialData=\{initialScene \?/, "打开时恢复上次的画布");
   assert.match(page, /DRAW_LAST_PREVIEW_KEY/, "记住上次预览");
 });
 
 test("画板一键清空画布：工具栏按钮、先确认、可撤销清空", async () => {
-  const { readFileSync } = await import("node:fs");
-  const page = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
+  const page = readPageSource("pages/DrawPage.jsx");
   assert.match(page, /id="draw-clear-canvas"/, "工具栏有清空画布按钮");
   assert.match(page, /id="draw-undo-clear"/, "清空后有撤销清空按钮");
   const fn = page.slice(page.indexOf("async function clearCanvas()"), page.indexOf("function undoClearCanvas()"));

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { readPageSource } from "./pageSource.mjs";
 import { onEmergencyStop, requestEmergencyStop } from "../src/estopBus.js";
 import {
   claimEstopContext,
@@ -491,7 +492,7 @@ test("双设备切页急停：隐藏画板有在途任务时补发，空闲时�
 });
 
 test("DrawPage 隐藏时沿用提交时的目标，当前浏览器设置仅供空闲可见画板使用", () => {
-  const drawSource = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
+  const drawSource = readPageSource("pages/DrawPage.jsx");
   const mainSource = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
   assert.match(mainSource, /<DrawPage[^>]*\bactive=\{drawActive\}/);
   assert.match(drawSource, /usePageEmergencyStop\(\s*\(\) => drawEstopContexts\(\{[^}]*inFlight: inFlightJobsRef\.current\.values/);
@@ -591,7 +592,7 @@ test("同一作业编号和两个明确目标时，各只向匹配的设备写�
 });
 
 test("确认发送的响应丢失时，画板继续轮询原任务并保留急停目标", () => {
-  const source = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
+  const source = readPageSource("pages/DrawPage.jsx");
   assert.match(source, /else if \(res.status === 0\) \{[^}]*startDrawJobPolling\(workflowId, inFlight\);/);
   assert.match(source, /if \(!inFlight.stop\) inFlightJobsRef.current.delete\(workflowId\)/);
 });

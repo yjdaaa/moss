@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readPageSource } from "./pageSource.mjs";
 import {
   buildDrawAiGenerateRequest,
   canvasSizeFromMm,
@@ -174,10 +175,6 @@ test("settings panel renders unconfigured, configured and read-only states", asy
 });
 
 test("G2：未分层画布遇路线“转图片”放矢量或放后位图与矢量混排时自动开启分层", async () => {
-  const fs = await import("node:fs");
-  const path = (await import("node:path")).default;
-  const { fileURLToPath } = await import("node:url");
-
   const bmp = { id: "bmp-1", type: "image", fileId: "f1", x: 0, y: 0, width: 100, height: 100 };
   const vec = { id: "vec-1", type: "rectangle", x: 0, y: 0, width: 40, height: 40 };
   const svgVec = { id: "svg-1", type: "image", fileId: "f2", customData: { moss_vector: { version: 1 } } };
@@ -234,10 +231,7 @@ test("G2：未分层画布遇路线“转图片”放矢量或放后位图与矢
   assert.equal(cutPlan.fallbackLayer, "engrave");
   assert.equal(cutPlan.assign, false, "未确认前不得先开启分层");
 
-  const drawPageSrc = fs.readFileSync(
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/pages/DrawPage.jsx"),
-    "utf8",
-  );
+  const drawPageSrc = readPageSource("pages/DrawPage.jsx");
   const placeStart = drawPageSrc.indexOf("const placeAiResult =");
   const placeBlock = drawPageSrc.slice(placeStart, drawPageSrc.indexOf("useEffect(() => {", placeStart));
   assert.match(placeBlock, /engraveRoute/, "placeAiResult 必须传入当前雕刻路线 engraveRoute");
@@ -245,10 +239,6 @@ test("G2：未分层画布遇路线“转图片”放矢量或放后位图与矢
 });
 
 test("G3：表面通用材料放剪影切割不先开分层也不留未归层元素，先提示或经确认改放矢量雕刻层", async () => {
-  const fs = await import("node:fs");
-  const path = (await import("node:path")).default;
-  const { fileURLToPath } = await import("node:url");
-
   const { planDrawAiLayerAssignment } = await import("../src/drawAiGenerate.js");
   const { SURFACE_CUT_DISABLED_REASON } = await import("../src/drawLayers.js");
 
@@ -264,10 +254,7 @@ test("G3：表面通用材料放剪影切割不先开分层也不留未归层元
   assert.equal(cutPlan.fallbackLayer, "engrave");
   assert.equal(cutPlan.assign, false, "未确认前不得先开启分层");
 
-  const drawPageSrc = fs.readFileSync(
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/pages/DrawPage.jsx"),
-    "utf8",
-  );
+  const drawPageSrc = readPageSource("pages/DrawPage.jsx");
   const placeStart = drawPageSrc.indexOf("const placeAiResult =");
   const placeBlock = drawPageSrc.slice(placeStart, drawPageSrc.indexOf("useEffect(() => {", placeStart));
   assert.match(
@@ -397,8 +384,6 @@ function textContent(node) {
 }
 
 test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图与 reprocess 都携带且 reprocess 展示 warnings 并更新卡片尺寸", async () => {
-  const fs = await import("node:fs");
-  const path = (await import("node:path")).default;
   const { fileURLToPath } = await import("node:url");
   const React = (await import("react")).default;
   const { createServer } = await import("vite");
@@ -414,10 +399,7 @@ test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图
   assert.equal(mod.effectiveDrawAiRasterPxPerMm({ pixelSizeMm: 0.005, lineIntervalScale: "1" }), 50, "上限夹紧到 50");
   assert.equal(mod.effectiveDrawAiRasterPxPerMm({ pixelSizeMm: 2, lineIntervalScale: "2" }), 1, "下限夹紧到 1");
 
-  const drawPageSrc = fs.readFileSync(
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/pages/DrawPage.jsx"),
-    "utf8",
-  );
+  const drawPageSrc = readPageSource("pages/DrawPage.jsx");
   assert.match(drawPageSrc, /<AiGenerateModal[\s\S]{0,260}rasterPxPerMm=/, "DrawPage 必须把计算好的 rasterPxPerMm 传给 AiGenerateModal");
 
   const server = await createServer({
