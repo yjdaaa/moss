@@ -1829,6 +1829,95 @@ impl BuiltinVoice {
         Ok((asr, None, format!("ASR:{}", cloud.model)))
     }
 
+    /// 云端 TTS 的诊断标签值（不含 `TTS:` 前缀），`conversation()`、`chain_test` 与 `status` 共用。
+    pub(super) fn cloud_tts_model_tag(cloud: &moss_voice::settings::BuiltinProvider) -> String {
+        match cloud.kind {
+            ProviderKind::Edge => {
+                let voice = cloud.voice.trim();
+                if voice.is_empty() {
+                    String::new()
+                } else {
+                    format!("edge/{voice}")
+                }
+            }
+            ProviderKind::Doubao
+            | ProviderKind::Dashscope
+            | ProviderKind::GptSovits
+            | ProviderKind::Openai => cloud.model.clone(),
+        }
+    }
+
+    /// 受管 IndexTTS 诊断标签常量（`managed_clone_model_tag`、`prepare_managed_clone_for_service` 与 `managed_clone_tts` 共用）。
+    pub(super) const MANAGED_INDEXTTS_LABEL: &'static str = "IndexTTS 2.5";
+
+    /// 受管本机声音克隆的诊断标签值（不含 `TTS:` 前缀），与 `prepare_managed_clone_for_service` 同源。
+    pub(super) fn managed_clone_model_tag(local: &BuiltinLocal) -> Option<&'static str> {
+        if let Some(variant) = local.managed_gpt_sovits {
+            Some(variant.label())
+        } else if local.managed_indextts {
+            Some(Self::MANAGED_INDEXTTS_LABEL)
+        } else {
+            None
+        }
+    }
+
+    /// 按当前已保存设置推导对话组合键（供内置服务未运行时展示当前组合的已记录实测或试跑耗时）。
+    pub(super) fn configured_combo_key(
+        &self,
+        settings: &moss_voice::VoiceSettings,
+        colab_active: bool,
+    ) -> Option<String> {
+        let experience = &settings.builtin_local;
+        let models = &settings.builtin_models;
+        let vad = if experience.vad
+            && self
+                .models
+                .path_if_installed(&experience.vad_model)
+                .is_some()
+        {
+            experience.vad_model.as_str()
+        } else {
+            "energy"
+        };
+        let kws = (experience.vad
+            && experience.kws
+            && self
+                .models
+                .path_if_installed(&experience.kws_model)
+                .is_some())
+        .then_some(experience.kws_model.as_str());
+        let llm = if colab_active {
+            format!("colab/{}", settings.builtin_colab.llm_model)
+        } else {
+            models.llm.as_ref()?.model.clone()
+        };
+        let asr = if experience.asr
+            && self
+                .models
+                .path_if_installed(&experience.asr_model)
+                .is_some()
+        {
+            experience.asr_model.clone()
+        } else {
+            models.asr.as_ref()?.model.clone()
+        };
+        let tts = if colab_active {
+            format!("colab/{}", settings.builtin_colab.tts_model)
+        } else if let Some(clone_label) = Self::managed_clone_model_tag(experience) {
+            clone_label.to_owned()
+        } else if experience.tts
+            && self
+                .models
+                .path_if_installed(&experience.tts_model)
+                .is_some()
+        {
+            experience.tts_model.clone()
+        } else {
+            Self::cloud_tts_model_tag(models.tts.as_ref()?)
+        };
+        super::scheme_latency::SchemeLatencyStore::combo_key(vad, kws, &asr, &tts, &llm)
+    }
+
     /// 构造云端语音合成提供方（`conversation()` 与 n229 P1 热替换共用）。
     /// 返回 `(provider, streaming_tts, label)`。
     pub(super) fn build_cloud_tts_provider(
@@ -1839,24 +1928,25 @@ impl BuiltinVoice {
         let invalid = |error: moss_voice_providers::ProviderError| {
             CenterError::new("builtin_models_invalid", 400, error.to_string())
         };
+        let label = format!("TTS:{}", Self::cloud_tts_model_tag(cloud));
         match cloud.kind {
             ProviderKind::Doubao => {
                 let secret = key()?;
                 let doubao =
                     DoubaoTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
                         .map_err(invalid)?;
-                Ok((Arc::new(doubao), true, format!("TTS:{}", cloud.model)))
+                Ok((Arc::new(doubao), true, label))
             }
             ProviderKind::Dashscope => {
                 let secret = key()?;
                 let dashscope =
                     DashscopeTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
                         .map_err(invalid)?;
-                Ok((Arc::new(dashscope), true, format!("TTS:{}", cloud.model)))
+                Ok((Arc::new(dashscope), true, label))
             }
             ProviderKind::Edge => {
                 let edge = EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed).map_err(invalid)?;
-                Ok((Arc::new(edge), true, format!("TTS:edge/{}", cloud.voice)))
+                Ok((Arc::new(edge), true, label))
             }
             ProviderKind::GptSovits => {
                 let secret = key()?;
@@ -1869,14 +1959,14 @@ impl BuiltinVoice {
                     cloud.speed,
                 )
                 .map_err(invalid)?;
-                Ok((Arc::new(gpt_sovits), true, format!("TTS:{}", cloud.model)))
+                Ok((Arc::new(gpt_sovits), true, label))
             }
             ProviderKind::Openai => {
                 let secret = key()?;
                 let openai =
                     OpenAiTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
                         .map_err(invalid)?;
-                Ok((Arc::new(openai), false, format!("TTS:{}", cloud.model)))
+                Ok((Arc::new(openai), false, label))
             }
         }
     }

@@ -8,8 +8,10 @@ import {
   SCHEME_NEED_DOWNLOAD_TEXT,
   SCHEME_REAL_WINDOW,
   VOICE_SCHEME_CARDS,
+  comboLatencyView,
   comboModelIds,
   comboPatch,
+  currentComboLatencyView,
   readSchemeLatencies,
   schemeCardView,
   schemeComboKey,
@@ -76,7 +78,7 @@ test("n165 / n199 方案卡片映射的模型 ID 全部存在于后端本地模�
   assert.equal(byId.ten.title, "安静环境 · 超轻判停");
 });
 
-test("n199 三档耗时优先级：真机实测（取最近窗口最长值）自动覆盖试跑估算、动态滑出旧峰值并按大模型隔离", async () => {
+test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位数）自动覆盖试跑估算、动态滑出旧峰值并按大模型隔离", async () => {
   const ten = VOICE_SCHEME_CARDS.find((c) => c.id === "ten");
   assert.ok(ten);
 
@@ -195,7 +197,7 @@ test("n199 三档耗时优先级：真机实测（取最近窗口最长值）自
     "大模型：沿用当前",
   ]);
 
-  // 5) 真机对话轮次到达后：自动替换估算，取最近窗口内的最慢一轮作基准，再点试跑也不冲掉真机实测
+  // 5) 真机对话轮次到达后：自动替换估算，取最近窗口内的中位数作主显示（悬停保留最快/最慢与估算），再点试跑也不冲掉真机实测
   const statusWithRealTurns = {
     ...activeStatus,
     timings: [
@@ -240,25 +242,26 @@ test("n199 三档耗时优先级：真机实测（取最近窗口最长值）自
   const afterRetest = writeSchemeLatency(comboKey, 720, fakeStorage, syncedMap);
   const v5 = schemeCardView(ten, activeStatus, { latencies: afterRetest });
   assert.equal(v5.measuredSource, "real");
-  assert.equal(v5.measuredMs, 1940, "取最近 3 轮真机对话中的最长时间作基准");
-  assert.equal(v5.measuredText, "真机实测：约 1.9 秒开口（最近 3 轮最长）");
-  assert.match(v5.measuredHint, /最快约 1\.3 秒.*本机试跑估算约 0\.7 秒/);
+  assert.equal(v5.measuredMs, 1420, "取最近 3 轮真机对话中位数（1280 / 1420 / 1940 → 1420）作主显示");
+  assert.equal(v5.measuredText, "真机实测：约 1.4 秒开口（最近 3 轮中位数）");
+  assert.match(v5.measuredHint, /最快约 1\.3 秒.*最慢约 1\.9 秒.*本机试跑估算约 0\.7 秒/);
 
-  // 6) 动态滑动窗口：再新增 10 轮 1.3～1.5s 真机对话后，早先的 1.94s 峰值自动滑出窗口，基准动态更新为 1.5s
+  // 6) 动态滑动窗口：再新增 10 轮 1.32～1.50s 真机对话后，早先的 1.94s 自动滑出窗口，中位数更新为 1410ms (1.4s)
   const newerTimings = [];
   for (let i = SCHEME_REAL_WINDOW; i >= 1; i -= 1) {
     newerTimings.push({
       session_id: "s2",
       turn: i,
       at_ms: 10_000 + i * 100,
-      voice_to_voice_ms: 1300 + i * 20, // max = 1500
+      voice_to_voice_ms: 1300 + i * 20, // 1320..1500, median = (1400+1420)/2 = 1410
       models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
     });
   }
   const slidMap = syncSchemeLatenciesFromStatus(afterRetest, { ...activeStatus, timings: newerTimings }, fakeStorage);
   const v6 = schemeCardView(ten, activeStatus, { latencies: slidMap });
-  assert.equal(v6.measuredMs, 1500);
-  assert.equal(v6.measuredText, `真机实测：约 1.5 秒开口（最近 ${SCHEME_REAL_WINDOW} 轮最长）`);
+  assert.equal(v6.measuredMs, 1410);
+  assert.equal(v6.measuredText, `真机实测：约 1.4 秒开口（最近 ${SCHEME_REAL_WINDOW} 轮中位数）`);
+  assert.match(v6.measuredHint, /最慢约 1\.5 秒/);
 
   // 7) 切换到另一家大模型后，旧大模型的耗时与旧版 v1 裸 scheme.id 键均不会串过去冒充新大模型
   fakeStorage.setItem(
@@ -370,4 +373,48 @@ test("n199 三档耗时优先级：真机实测（取最近窗口最长值）自
   } finally {
     await server.close();
   }
+
+  // 9) n231：顶部当前语音链路栏按后端 current_combo_key 展示（真机中位数优先、估算兜底、无 key 不展示）
+  const edgeKey = "silero_vad_v6|-|qwen3_asr_0_6b|edge/zh-CN-XiaoxiaoNeural@deepseek-chat";
+  const mixEst = currentComboLatencyView({
+    current_combo_key: edgeKey,
+    scheme_latencies: {
+      [edgeKey]: { estimate_ms: 1_240, estimate_updated_at_ms: 1000 },
+    },
+  });
+  assert.equal(mixEst.source, "estimate");
+  assert.equal(mixEst.mixPillText, "本机试跑约 1.2 秒（估算）");
+
+  const mixReal = currentComboLatencyView({
+    current_combo_key: edgeKey,
+    scheme_latencies: {
+      [edgeKey]: {
+        estimate_ms: 1_240,
+        estimate_updated_at_ms: 1000,
+        // 含 1 次冷启动 9800ms 偶发峰值，中位数稳健保持 1850ms，悬停仍可看到最慢约 9.8 秒
+        real_samples_ms: [9_800, 1_850, 1_700],
+        real_updated_at_ms: 2000,
+      },
+    },
+  });
+  assert.equal(mixReal.source, "real");
+  assert.equal(mixReal.measuredMs, 1_850);
+  assert.equal(mixReal.mixPillText, "这套组合真机约 1.9 秒（最近 3 轮）");
+  assert.match(mixReal.hintText, /最快约 1\.7 秒.*最慢约 9\.8 秒.*本机试跑估算约 1\.2 秒/);
+
+  // 共享 comboLatencyView 与方案卡/链路栏口径完全一致
+  assert.equal(comboLatencyView({ real_samples_ms: [1_800] }).mixPillText, "这套组合真机约 1.8 秒（最近 1 轮）");
+  assert.equal(currentComboLatencyView({ current_combo_key: null, scheme_latencies: {} }).mixPillText, "");
+
+  // 受管克隆规范化键（GPT-SoVITS_v2ProPlus）经后端 scheme_latencies 直接命中
+  const cloneKey = "silero_vad_v6|-|qwen3_asr_0_6b|GPT-SoVITS_v2ProPlus@deepseek-chat";
+  const mixClone = currentComboLatencyView({
+    current_combo_key: cloneKey,
+    scheme_latencies: {
+      [cloneKey]: { real_samples_ms: [1_620], real_updated_at_ms: 3000 },
+    },
+  });
+  assert.equal(mixClone.source, "real");
+  assert.equal(mixClone.measuredMs, 1_620);
+  assert.equal(mixClone.mixPillText, "这套组合真机约 1.6 秒（最近 1 轮）");
 });

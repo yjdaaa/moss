@@ -1,6 +1,7 @@
-//! 本地模型一键套用方案的真机实测与试跑估算耗时持久化（`<runtime_root>/voice-scheme-latencies.json`）。
+//! 语音链路模型组合的真机实测与试跑估算耗时持久化（`<runtime_root>/voice-scheme-latencies.json`）。
 //!
-//! 仅记录方案模型组合标识（`{vad}|{kws}|{asr}|{tts}@{llm}`）与纯数值毫秒耗时，绝不保存任何对话文本、音频、设备地址或密钥。
+//! 覆盖全部本地预设与云端 / Edge / Colab / 受管声音克隆混搭组合；仅记录脱敏后的组合标识
+//! （`{vad}|{kws}|{asr}|{tts}@{llm}`）与纯数值毫秒耗时，绝不保存任何对话文本、音频、设备地址或密钥。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -44,38 +45,57 @@ pub(super) struct SchemeLatencyStore {
     save_lock: Mutex<()>,
 }
 
-fn is_safe_llm_id(llm: &str) -> bool {
-    if llm.is_empty() || llm.len() > 120 {
-        return false;
+/// 校验并规范化模型标签（允许可选折叠连续空白为 `_` 以兼容受管声音克隆展示名如 `GPT-SoVITS v2ProPlus`）。
+/// 折叠空白前先做脱敏一致性核验，确保 `Bearer ...` / `token ...` / URL / IP / 路径 / 密钥一概拦截，
+/// 同时显式拒绝 `fallback` 与 `unknown` 防止降级或未配置轮次污染真机统计。
+fn normalize_safe_model_tag(raw: &str, collapse_whitespace: bool) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 120 {
+        return None;
     }
-    if llm.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
+    if trimmed.chars().any(char::is_control) {
+        return None;
     }
-    if llm.contains("://")
-        || llm.contains("..")
-        || llm.contains(['?', '&', '=', '#', '\\', '@', '|'])
-        || llm.starts_with(['/', '~'])
+    if !collapse_whitespace && trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let redacted = moss_voice::redact::redact_line(trimmed);
+    let scrubbed = moss_voice_providers::scrub_diagnostic_text(&redacted);
+    if scrubbed != trimmed {
+        return None;
+    }
+    let normalized = if collapse_whitespace {
+        trimmed.split_whitespace().collect::<Vec<_>>().join("_")
+    } else {
+        trimmed.to_owned()
+    };
+    if normalized.is_empty() || normalized.len() > 120 {
+        return None;
+    }
+    if normalized.contains("://")
+        || normalized.contains("..")
+        || normalized.contains(['?', '&', '=', '#', '\\', '@', '|'])
+        || normalized.starts_with(['/', '~'])
     {
-        return false;
+        return None;
     }
-    let bytes = llm.as_bytes();
+    let bytes = normalized.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
         // 拦截类似 C:... 的盘符路径前缀，但放行 qwen3:8b 等含单字符前缀外带冒号的正常标签
         if bytes.len() == 2 || matches!(bytes[2], b'/' | b'\\') {
-            return false;
+            return None;
         }
     }
-    let lower = llm.to_ascii_lowercase();
+    let lower = normalized.to_ascii_lowercase();
     if lower == "fallback"
+        || lower == "unknown"
         || lower.starts_with("sk-")
         || lower.starts_with("bearer")
         || lower.contains("api_key")
     {
-        return false;
+        return None;
     }
-    let redacted = moss_voice::redact::redact_line(llm);
-    let scrubbed = moss_voice_providers::scrub_diagnostic_text(&redacted);
-    scrubbed == llm
+    Some(normalized)
 }
 
 impl SchemeLatencyStore {
@@ -156,30 +176,33 @@ impl SchemeLatencyStore {
             Some(_) => return None,
             None => "-",
         };
-        let asr = asr.trim();
-        local_models::spec_of(asr, ModelKind::Asr)?;
-        let tts = tts.trim();
-        local_models::spec_of(tts, ModelKind::Tts)?;
-        let llm_clean = llm.trim();
-        if !is_safe_llm_id(llm_clean) {
-            return None;
-        }
-        Some(format!("{vad}|{kws_str}|{asr}|{tts}@{llm_clean}"))
+        let asr_trimmed = asr.trim();
+        let asr_clean = if local_models::spec_of(asr_trimmed, ModelKind::Asr).is_some() {
+            asr_trimmed.to_owned()
+        } else {
+            normalize_safe_model_tag(asr_trimmed, true)?
+        };
+        let tts_trimmed = tts.trim();
+        let tts_clean = if local_models::spec_of(tts_trimmed, ModelKind::Tts).is_some() {
+            tts_trimmed.to_owned()
+        } else {
+            normalize_safe_model_tag(tts_trimmed, true)?
+        };
+        let llm_clean = normalize_safe_model_tag(llm, false)?;
+        Some(format!(
+            "{vad}|{kws_str}|{asr_clean}|{tts_clean}@{llm_clean}"
+        ))
     }
 
-    pub(super) fn combo_key_from_timing(
-        timing: &moss_voice_server::TurnTiming,
-    ) -> Option<(String, u64)> {
-        if timing.simulated {
-            return None;
-        }
-        let ms = timing.voice_to_voice_ms?;
+    /// 从一组标准诊断标签（`VAD:` / `Kws:` / `ASR:` / `TTS:` / `LLM:`）构造组合键；
+    /// 运行中 `Conversation::model_labels()`、`TurnTiming.models` 与停止态配置推断共用同一入口。
+    pub(super) fn combo_key_from_labels(labels: &[String]) -> Option<String> {
         let mut vad = None;
         let mut kws = None;
         let mut asr = None;
         let mut tts = None;
         let mut llm = None;
-        for item in &timing.models {
+        for item in labels {
             if let Some(v) = item.strip_prefix("VAD:") {
                 vad = Some(v);
             } else if let Some(v) = item.strip_prefix("Kws:") {
@@ -192,7 +215,17 @@ impl SchemeLatencyStore {
                 llm = Some(v);
             }
         }
-        let key = Self::combo_key(vad?, kws, asr?, tts?, llm?)?;
+        Self::combo_key(vad?, kws, asr?, tts?, llm?)
+    }
+
+    pub(super) fn combo_key_from_timing(
+        timing: &moss_voice_server::TurnTiming,
+    ) -> Option<(String, u64)> {
+        if timing.simulated {
+            return None;
+        }
+        let ms = timing.voice_to_voice_ms?;
+        let key = Self::combo_key_from_labels(&timing.models)?;
         Some((key, ms))
     }
 

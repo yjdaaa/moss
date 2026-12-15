@@ -5,6 +5,7 @@ import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../V
 import {
   MIX_SECTIONS,
   chainTestPipelineView,
+  currentComboLatencyView,
   encodeMonoWavDataUrl,
   pipelineTestOutcome,
   pipelineTestPlan,
@@ -227,6 +228,9 @@ export function BuiltinModelGroups({ builtin }) {
       }
       if (mountedRef.current) {
         setPipeline(chainTestPipelineView(res, err, voiceErrorText));
+        if (res?.ok) {
+          void builtin.refresh?.();
+        }
       }
     } finally {
       builtin.setBusy("");
@@ -555,6 +559,12 @@ export function BuiltinModelGroups({ builtin }) {
     locateMissing();
   };
 
+  const comboLatency = currentComboLatencyView(status);
+  // 刚跑完连贯试跑且仅有估算时，下方 chainMeta 已显示本次估算胶囊，避免顶部栏头重复展示（n159）
+  const showComboLatencyPill = Boolean(
+    comboLatency.mixPillText && !(comboLatency.source === "estimate" && pipeline?.chainMeta?.firstAudioText),
+  );
+
   return (
     <>
       <div className="voice-mix-bar" id="voice-builtin-mix-bar">
@@ -562,6 +572,16 @@ export function BuiltinModelGroups({ builtin }) {
           <div className="voice-mix-title-wrap">
             <b>当前语音链路</b>
             <span className="voice-muted">按收音到播报顺序排列，下拉切换立即生效</span>
+            {showComboLatencyPill && (
+              <span
+                className={`ob-pill ob-pill--sm ${comboLatency.source === "real" ? "ob-pill--ok" : "ob-pill--info"}`}
+                id="voice-builtin-combo-latency"
+                data-source={comboLatency.source}
+                title={comboLatency.hintText || undefined}
+              >
+                {comboLatency.mixPillText}
+              </span>
+            )}
           </div>
           <div className="voice-mix-actions">
             {hasRecommendation ? (

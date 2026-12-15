@@ -3515,8 +3515,14 @@ try {
   await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "本机试跑：约 0.9 秒（估算，不含小智收发音）" }).waitFor();
   assert.equal(last("voice_builtin_models_test").args.section, "chain");
   assert.equal(last("voice_builtin_models_test").args.input.local_override.asr_model, "sense_voice");
-  // 真机对话轮次到达后自动顶掉试跑估算，并取最近轮次的最长时间作基准；再点测一下也不冲掉真机实测
+  // n231：真机对话轮次到达后自动顶掉试跑估算，取最近轮次中位数作主显示（悬停看最慢与估算）；再点测一下也不冲掉真机实测
   const activeLlmModel = state.builtin.models.llm.model;
+  const echokitComboKey = `silero_vad_v6|-|sense_voice|kokoro@${activeLlmModel}`;
+  state.builtin.current_combo_key = echokitComboKey;
+  state.builtin.scheme_latencies = {
+    [echokitComboKey]: { estimate_ms: 900, estimate_updated_at_ms: 1764668000000 },
+  };
+  await page.locator("#voice-builtin-combo-latency").filter({ hasText: "本机试跑约 0.9 秒（估算）" }).waitFor();
   state.builtin.timings = [
     {
       session_id: "sess-real-1",
@@ -3541,9 +3547,18 @@ try {
       voice_to_voice_ms: 1580,
     },
   ];
-  await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 2.1 秒开口（最近 2 轮最长）" }).waitFor();
+  state.builtin.scheme_latencies = {
+    [echokitComboKey]: {
+      estimate_ms: 900,
+      estimate_updated_at_ms: 1764668000000,
+      real_samples_ms: [1580, 2140],
+      real_updated_at_ms: 1764668002000,
+    },
+  };
+  await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 1.9 秒开口（最近 2 轮中位数）" }).waitFor();
+  await page.locator("#voice-builtin-combo-latency").filter({ hasText: "这套组合真机约 1.9 秒（最近 2 轮）" }).waitFor();
   await page.locator("#voice-scheme-test-echokit").click();
-  await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 2.1 秒开口（最近 2 轮最长）" }).waitFor();
+  await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 1.9 秒开口（最近 2 轮中位数）" }).waitFor();
   assert.equal(await page.locator("#voice-builtin-mix-select-asr").inputValue(), "local:sense_voice", "套用方案后顶部链路栏同步显示所选识别模型");
 
   // 8b. n189：云端多供应商保存、厂商预设一键填入与最上方下拉框直接切换（不覆盖原有供应商）

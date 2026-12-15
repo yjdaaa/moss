@@ -4552,7 +4552,7 @@ fn device_control_does_not_persist_fake_prefs_when_device_unreachable() {
 }
 
 #[test]
-fn scheme_latencies_persist_across_restart_slide_max_window_and_ignore_simulated_turns() {
+fn scheme_latencies_persist_across_restart_slide_window_and_ignore_simulated_turns() {
     let temp = tempfile::tempdir().unwrap();
     let host = std::sync::Arc::new(
         laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
@@ -4572,27 +4572,77 @@ fn scheme_latencies_persist_across_restart_slide_max_window_and_ignore_simulated
         .scheme_latencies
         .record_estimate(key.to_owned(), 910, 1_000);
 
-    // 模拟轮次、未出声轮次及误填密钥/URL/路径的大模型名绝不落盘
-    for bad_llm in [
-        "LLM:sk-secret-key-123456",
-        "LLM:https://192.168.1.2:8000/v1?token=abc",
-        "LLM:/Users/demo/model",
-        "LLM:C:\\models\\secret",
-        "LLM:fallback",
+    // 模拟轮次、未出声轮次及误填密钥/URL/路径/unknown/fallback 的字段绝不落盘
+    for bad_models in [
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:sk-secret-key-123456".into(),
+            "ASR:qwen3_asr_0_6b".into(),
+            "TTS:qwen3_tts_1_7b".into(),
+        ],
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:https://192.168.1.2:8000/v1?token=abc".into(),
+            "ASR:qwen3_asr_0_6b".into(),
+            "TTS:qwen3_tts_1_7b".into(),
+        ],
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:/Users/demo/model".into(),
+            "ASR:qwen3_asr_0_6b".into(),
+            "TTS:qwen3_tts_1_7b".into(),
+        ],
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:C:\\models\\secret".into(),
+            "ASR:qwen3_asr_0_6b".into(),
+            "TTS:qwen3_tts_1_7b".into(),
+        ],
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:fallback".into(),
+            "ASR:qwen3_asr_0_6b".into(),
+            "TTS:qwen3_tts_1_7b".into(),
+        ],
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:deepseek-chat".into(),
+            "ASR:unknown".into(),
+            "TTS:qwen3_tts_1_7b".into(),
+        ],
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:deepseek-chat".into(),
+            "ASR:qwen3_asr_0_6b".into(),
+            "TTS:fallback".into(),
+        ],
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:deepseek-chat".into(),
+            "ASR:Bearer secret-token".into(),
+            "TTS:edge/zh-CN-XiaoxiaoNeural".into(),
+        ],
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:deepseek-chat".into(),
+            "ASR:qwen3_asr_0_6b".into(),
+            "TTS:token my-secret-val".into(),
+        ],
+        vec![
+            "VAD:silero_vad_v6".into(),
+            "LLM:deepseek-chat".into(),
+            "ASR:qwen3_asr_0_6b".into(),
+            "TTS:192.168.1.9".into(),
+        ],
     ] {
         builtin
             .diagnostics
             .finish_timing(moss_voice_server::TurnTiming {
-                session_id: "s-bad-llm".into(),
+                session_id: "s-bad-model".into(),
                 device_id: "dev-1".into(),
                 at_ms: 1_050,
                 turn: 99,
-                models: vec![
-                    "VAD:silero_vad_v6".into(),
-                    bad_llm.into(),
-                    "ASR:qwen3_asr_0_6b".into(),
-                    "TTS:qwen3_tts_1_7b".into(),
-                ],
+                models: bad_models,
                 stages: std::collections::BTreeMap::new(),
                 tools: vec![],
                 outcome: "done".into(),
@@ -4608,10 +4658,10 @@ fn scheme_latencies_persist_across_restart_slide_max_window_and_ignore_simulated
             .unwrap()
             .len(),
         1,
-        "误填密钥/URL/本机路径的大模型字段必须拦截不落盘"
+        "误填密钥/URL/路径/unknown/fallback/IP 的标签必须拦截不落盘"
     );
 
-    // 模拟轮次与未出声轮次绝不计入真机实测
+    // 模拟轮次与未出声轮次绝不计入真机实测与全服汇总
     builtin
         .diagnostics
         .finish_timing(moss_voice_server::TurnTiming {
@@ -4650,6 +4700,16 @@ fn scheme_latencies_persist_across_restart_slide_max_window_and_ignore_simulated
             .as_array()
             .is_none_or(|a| a.is_empty()),
         "模拟与静音轮次不得污染真机实测记录"
+    );
+    assert_eq!(
+        builtin.status()["latency_summary"]["sample_count"],
+        10,
+        "全服开口耗时汇总只计前 10 轮非模拟轮次，不得计入模拟轮次"
+    );
+    assert_eq!(
+        builtin.status()["latency_summary"]["latest_ms"],
+        1_100,
+        "模拟轮次 420ms 不得覆盖全服汇总最新耗时"
     );
     assert_eq!(
         builtin.status()["scheme_latencies"][key]["estimate_ms"],
@@ -4697,7 +4757,73 @@ fn scheme_latencies_persist_across_restart_slide_max_window_and_ignore_simulated
             });
     }
 
-    // 重启 BuiltinVoice 实例：落盘文件完整保留最近 10 轮真机耗时与试跑估算，且不进入诊断包
+    // n231：云端 / Edge / Colab / 受管克隆（带空格折叠为下划线）混搭组合同样落盘并持久化
+    for (combo_models, expected_key, ms) in [
+        (
+            vec![
+                "VAD:silero_vad_v6".to_owned(),
+                "LLM:deepseek-chat".to_owned(),
+                "ASR:qwen3_asr_0_6b".to_owned(),
+                "TTS:edge/zh-CN-XiaoxiaoNeural".to_owned(),
+            ],
+            "silero_vad_v6|-|qwen3_asr_0_6b|edge/zh-CN-XiaoxiaoNeural@deepseek-chat",
+            2_850u64,
+        ),
+        (
+            vec![
+                "VAD:energy".to_owned(),
+                "LLM:colab/qwen3-8b".to_owned(),
+                "ASR:whisper-1".to_owned(),
+                "TTS:colab/cosyvoice".to_owned(),
+            ],
+            "energy|-|whisper-1|colab/cosyvoice@colab/qwen3-8b",
+            1_720u64,
+        ),
+        (
+            vec![
+                "VAD:silero_vad_v6".to_owned(),
+                "LLM:deepseek-chat".to_owned(),
+                "ASR:qwen3_asr_0_6b".to_owned(),
+                "TTS:GPT-SoVITS v2ProPlus".to_owned(),
+            ],
+            "silero_vad_v6|-|qwen3_asr_0_6b|GPT-SoVITS_v2ProPlus@deepseek-chat",
+            1_490u64,
+        ),
+        (
+            vec![
+                "VAD:silero_vad_v6".to_owned(),
+                "LLM:deepseek-chat".to_owned(),
+                "ASR:qwen3_asr_0_6b".to_owned(),
+                "TTS:IndexTTS 2.5".to_owned(),
+            ],
+            "silero_vad_v6|-|qwen3_asr_0_6b|IndexTTS_2.5@deepseek-chat",
+            1_880u64,
+        ),
+    ] {
+        builtin
+            .diagnostics
+            .finish_timing(moss_voice_server::TurnTiming {
+                session_id: "s-mix".into(),
+                device_id: "dev-1".into(),
+                at_ms: 5_000,
+                turn: 1,
+                models: combo_models,
+                stages: std::collections::BTreeMap::new(),
+                tools: vec![],
+                outcome: "done".into(),
+                voice_to_voice_ms: Some(ms),
+                prompt_tokens: None,
+                cached_prompt_tokens: None,
+                simulated: false,
+            });
+        assert_eq!(
+            builtin.status()["scheme_latencies"][expected_key]["real_samples_ms"],
+            serde_json::json!([ms]),
+            "混搭组合 {expected_key} 必须落盘真机耗时"
+        );
+    }
+
+    // 重启 BuiltinVoice 实例：落盘文件完整保留本地预设与云端/克隆混搭耗时，且不进入诊断包
     let restarted = init(Some(host)).0.unwrap();
     let after = restarted.status();
     let samples: Vec<u64> = after["scheme_latencies"][key]["real_samples_ms"]
@@ -4713,12 +4839,348 @@ fn scheme_latencies_persist_across_restart_slide_max_window_and_ignore_simulated
     );
     assert_eq!(samples.iter().copied().max(), Some(1_670));
     assert_eq!(after["scheme_latencies"][key]["estimate_ms"], 910);
+    assert_eq!(
+        after["scheme_latencies"]["silero_vad_v6|-|qwen3_asr_0_6b|edge/zh-CN-XiaoxiaoNeural@deepseek-chat"]
+            ["real_samples_ms"],
+        serde_json::json!([2_850])
+    );
+    assert_eq!(
+        after["scheme_latencies"]["silero_vad_v6|-|qwen3_asr_0_6b|GPT-SoVITS_v2ProPlus@deepseek-chat"]
+            ["real_samples_ms"],
+        serde_json::json!([1_490])
+    );
     assert!(
         restarted
             .diagnostics_bundle()
             .get("scheme_latencies")
             .is_none(),
         "本地偏好耗时表不混入诊断包契约"
+    );
+    assert!(
+        restarted
+            .diagnostics_bundle()
+            .get("current_combo_key")
+            .is_none(),
+        "当前组合键不混入诊断包契约"
+    );
+
+    // 配置云端 ASR + Edge TTS + 云端 LLM 后（服务未运行时），status.current_combo_key 由后端统一推导
+    restarted
+        .models_save(
+            &moss_voice::models::ModelsInput {
+                llm: Some(moss_voice::models::SectionInput {
+                    url: "https://api.example.com/v1".into(),
+                    api_key: "sk-test-llm".into(),
+                    model: "deepseek-chat".into(),
+                    ..Default::default()
+                }),
+                asr: Some(moss_voice::models::SectionInput {
+                    url: "https://api.example.com/v1".into(),
+                    api_key: "sk-test-asr".into(),
+                    model: "whisper-1".into(),
+                    ..Default::default()
+                }),
+                tts: Some(moss_voice::models::SectionInput {
+                    kind: moss_voice::models::ProviderKind::Edge,
+                    voice: "zh-CN-XiaoxiaoNeural".into(),
+                    ..Default::default()
+                }),
+            },
+            &[],
+        )
+        .unwrap();
+    restarted
+        .local_save(&serde_json::json!({
+            "vad": false,
+            "asr": false,
+            "tts": false,
+        }))
+        .unwrap();
+    assert_eq!(
+        restarted.status()["current_combo_key"],
+        serde_json::json!("energy|-|whisper-1|edge/zh-CN-XiaoxiaoNeural@deepseek-chat"),
+        "停止态须按当前生效配置下发标准 current_combo_key"
+    );
+}
+
+#[test]
+fn n231_live_current_combo_key_matches_turn_timing_before_and_after_tts_hot_swap() {
+    use moss_voice::models::{ModelsInput, ProviderKind, SectionInput};
+
+    let temp = tempfile::tempdir().unwrap();
+    let host = std::sync::Arc::new(
+        laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+    );
+    {
+        let db = host.db.lock().unwrap();
+        db.set_secret("voice.llm.main", "sk-test-llm", 1.0).unwrap();
+        db.set_secret("voice.asr.main", "sk-test-asr", 1.0).unwrap();
+        db.set_secret("voice.tts.main", "sk-test-tts", 1.0).unwrap();
+    }
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_local.vad = false;
+        s.builtin_local.asr = false;
+        s.builtin_local.tts = false;
+        s.builtin_models.asr = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "http://127.0.0.1:1/v1/audio/transcriptions".into(),
+            model: "whisper-1".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "http://127.0.0.1:1/v1/chat/completions".into(),
+            model: "gpt-4o-mini".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        s.builtin_models.tts = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "http://127.0.0.1:1/v1/audio/speech".into(),
+            model: "tts-1".into(),
+            voice: "alloy".into(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    let builtin = init(Some(host)).0.unwrap();
+    builtin.start().unwrap();
+
+    // 1) 热替换前：运行中 status.current_combo_key 与实时 model_labels / TurnTiming 键完全一致
+    let live_labels_before = builtin
+        .server
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .model_labels()
+        .expect("对话模式必须返回实时 model_labels");
+    let before_key = builtin.status()["current_combo_key"]
+        .as_str()
+        .expect("运行中对话模式必须返回 current_combo_key")
+        .to_owned();
+    assert_eq!(before_key, "energy|-|whisper-1|tts-1@gpt-4o-mini");
+    let timing_before = moss_voice_server::TurnTiming {
+        session_id: "s-live".into(),
+        device_id: "dev-1".into(),
+        at_ms: 1_000,
+        turn: 1,
+        models: live_labels_before,
+        stages: std::collections::BTreeMap::new(),
+        tools: vec![],
+        outcome: "done".into(),
+        voice_to_voice_ms: Some(1_550),
+        prompt_tokens: None,
+        cached_prompt_tokens: None,
+        simulated: false,
+    };
+    builtin.diagnostics.finish_timing(timing_before);
+    assert_eq!(
+        builtin.status()["scheme_latencies"][&before_key]["real_samples_ms"],
+        serde_json::json!([1_550]),
+        "热替换前 TurnTiming 落盘键必须精确命中 status.current_combo_key"
+    );
+
+    // 2) 运行中热替换 TTS 为 Edge（显式指向本机关闭端口，避免预热触发外网连接）：
+    //    不断服，current_combo_key 立即切到新组合并与下一轮 TurnTiming 对齐
+    let swapped = builtin
+        .models_save(
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    kind: ProviderKind::Edge,
+                    url: "ws://127.0.0.1:1".into(),
+                    voice: "zh-CN-XiaoxiaoNeural".into(),
+                    speed: Some(1.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(swapped["hot_applied"], true);
+    assert_eq!(swapped["restarted"], false);
+    let after_key = swapped["current_combo_key"]
+        .as_str()
+        .expect("热替换后 current_combo_key 立即更新")
+        .to_owned();
+    assert_eq!(
+        after_key,
+        "energy|-|whisper-1|edge/zh-CN-XiaoxiaoNeural@gpt-4o-mini"
+    );
+    let live_labels_after = builtin
+        .server
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .model_labels()
+        .unwrap();
+    builtin
+        .diagnostics
+        .finish_timing(moss_voice_server::TurnTiming {
+            session_id: "s-live".into(),
+            device_id: "dev-1".into(),
+            at_ms: 2_000,
+            turn: 2,
+            models: live_labels_after,
+            stages: std::collections::BTreeMap::new(),
+            tools: vec![],
+            outcome: "done".into(),
+            voice_to_voice_ms: Some(2_420),
+            prompt_tokens: None,
+            cached_prompt_tokens: None,
+            simulated: false,
+        });
+    assert_eq!(
+        builtin.status()["scheme_latencies"][&after_key]["real_samples_ms"],
+        serde_json::json!([2_420]),
+        "热替换后 TurnTiming 落盘键必须精确命中新的 current_combo_key"
+    );
+
+    let _ = builtin.stop();
+}
+
+#[test]
+fn n231_managed_clone_and_colab_shared_tags_align_combo_keys() {
+    use super::scheme_latency::SchemeLatencyStore;
+    use moss_voice::managed_gpt_sovits::GptSovitsVariant;
+    use moss_voice::models::ProviderKind;
+
+    let temp = tempfile::tempdir().unwrap();
+    let host = std::sync::Arc::new(
+        laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+    );
+    {
+        let db = host.db.lock().unwrap();
+        db.set_secret("voice.llm.main", "sk-test-llm", 1.0).unwrap();
+        db.set_secret("voice.asr.main", "sk-test-asr", 1.0).unwrap();
+        db.set_secret(moss_voice::colab::COLAB_SECRET_NAME, "sk-colab", 1.0)
+            .unwrap();
+    }
+    let builtin = init(Some(host)).0.unwrap();
+
+    // 1) 受管 GPT-SoVITS v2ProPlus 与 IndexTTS 2.5：停止态推导与共享标签常量产出的组合键一致
+    for (gpt_variant, use_index, expected_tts_tag) in [
+        (
+            Some(GptSovitsVariant::V2ProPlus),
+            false,
+            "GPT-SoVITS v2ProPlus",
+        ),
+        (None, true, BuiltinVoice::MANAGED_INDEXTTS_LABEL),
+    ] {
+        moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+            s.builtin_colab.enabled = false;
+            s.builtin_local.vad = false;
+            s.builtin_local.asr = false;
+            s.builtin_local.tts = false;
+            s.builtin_local.managed_gpt_sovits = gpt_variant;
+            s.builtin_local.managed_indextts = use_index;
+            s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
+                kind: ProviderKind::Openai,
+                url: "http://127.0.0.1:1/v1".into(),
+                model: "deepseek-chat".into(),
+                voice: String::new(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            });
+            s.builtin_models.asr = Some(moss_voice::settings::BuiltinProvider {
+                kind: ProviderKind::Openai,
+                url: "http://127.0.0.1:1/v1".into(),
+                model: "whisper-1".into(),
+                voice: String::new(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        let stopped_key = builtin.status()["current_combo_key"]
+            .as_str()
+            .expect("受管克隆停止态必须产出组合键")
+            .to_owned();
+        let label_key = SchemeLatencyStore::combo_key_from_labels(&[
+            "VAD:energy".into(),
+            "LLM:deepseek-chat".into(),
+            "ASR:whisper-1".into(),
+            format!("TTS:{expected_tts_tag}"),
+        ])
+        .unwrap();
+        let shared_tag_key = SchemeLatencyStore::combo_key(
+            "energy",
+            None,
+            "whisper-1",
+            BuiltinVoice::managed_clone_model_tag(&builtin.settings().builtin_local).unwrap(),
+            "deepseek-chat",
+        )
+        .unwrap();
+        assert_eq!(stopped_key, label_key);
+        assert_eq!(shared_tag_key, label_key);
+    }
+
+    // 2) Colab 接管：有效 URL 时共享标签组合键一致；非法 URL 时停止态与 active_colab() 一致回退非 Colab
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_local.managed_gpt_sovits = None;
+        s.builtin_local.managed_indextts = false;
+        s.builtin_colab.enabled = true;
+        s.builtin_colab.url = "https://demo.trycloudflare.com".into();
+        s.builtin_colab.llm_model = "qwen3-8b".into();
+        s.builtin_colab.tts_model = "cosyvoice".into();
+        Ok(())
+    })
+    .unwrap();
+    let colab_stopped = builtin.status()["current_combo_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let colab_label_key = SchemeLatencyStore::combo_key_from_labels(&[
+        "VAD:energy".into(),
+        "LLM:colab/qwen3-8b".into(),
+        "ASR:whisper-1".into(),
+        "TTS:colab/cosyvoice".into(),
+    ])
+    .unwrap();
+    assert_eq!(colab_stopped, colab_label_key);
+    assert_eq!(
+        colab_stopped,
+        "energy|-|whisper-1|colab/cosyvoice@colab/qwen3-8b"
+    );
+
+    // 非法 Colab URL（active_colab() 返回 None）：无其他 TTS 时返回 null，有云端 TTS 时回退非 Colab 组合键
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_colab.url = "http://not-https.invalid".into();
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        builtin.status()["current_combo_key"].is_null(),
+        "Colab URL 无法规范化且无其他 TTS 时，停止态与运行时均应返回 null"
+    );
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_models.tts = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Edge,
+            url: "ws://127.0.0.1:1".into(),
+            model: String::new(),
+            voice: "zh-CN-XiaoxiaoNeural".into(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        builtin.status()["current_combo_key"],
+        serde_json::json!("energy|-|whisper-1|edge/zh-CN-XiaoxiaoNeural@deepseek-chat"),
+        "Colab URL 无效但存在云端 TTS 时，停止态须回退非 Colab 组合键"
     );
 }
 

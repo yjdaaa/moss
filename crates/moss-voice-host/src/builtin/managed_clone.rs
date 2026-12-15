@@ -1283,7 +1283,7 @@ impl BuiltinVoice {
                 if pin_warm {
                     self.pin_active_warm_clone(WarmCloneWorker::Index(tts.worker.clone()));
                 }
-                (tts as Arc<dyn Tts>, "IndexTTS 2.5".to_owned())
+                (tts as Arc<dyn Tts>, Self::MANAGED_INDEXTTS_LABEL.to_owned())
             })
         })
     }
@@ -1865,7 +1865,7 @@ impl BuiltinVoice {
         let (engine, label) = if let Some(variant) = local.managed_gpt_sovits {
             (runtime::Engine::from_variant(variant), variant.label())
         } else if local.managed_indextts {
-            (runtime::Engine::IndexTts, "IndexTTS 2.5")
+            (runtime::Engine::IndexTts, Self::MANAGED_INDEXTTS_LABEL)
         } else {
             return None;
         };

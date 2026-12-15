@@ -2350,6 +2350,18 @@ impl VoiceServer {
             .map(|c| c.snapshot_pipeline())
     }
 
+    /// 返回当前对话链路实时生效的模型诊断标签（含热替换结果；非对话模式返回 `None`）。
+    pub fn model_labels(&self) -> Option<Vec<String>> {
+        if self.shared.config.mode != ServerMode::Chat {
+            return None;
+        }
+        self.shared
+            .config
+            .conversation
+            .as_ref()
+            .map(|c| c.model_labels())
+    }
+
     /// n229 P1 热替换 TTS 链路：在途轮次继续沿用开场快照，下一轮自动切到新音色并重新预热缓存；
     /// 返回旧快照的 `Weak` 供宿主在在途轮次释放后回收旧本地合成进程。
     pub fn replace_tts(

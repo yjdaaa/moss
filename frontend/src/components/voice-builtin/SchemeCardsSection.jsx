@@ -9,7 +9,6 @@ import {
   readSchemeLatencies,
   schemeCardView,
   schemeComboKey,
-  syncSchemeLatenciesFromStatus,
   voiceErrorText,
   writeSchemeLatency,
 } from "../../voiceState.js";
@@ -35,12 +34,6 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
   const applyingGuardRef = useRef(false);
   const onAppliedRef = useRef(onApplied);
   onAppliedRef.current = onApplied;
-
-  // 将真机对话新增的有效轮次耗时同步写入浏览器本地记录（与后端落盘文件双保险）
-  useEffect(() => {
-    if (!Array.isArray(status?.timings) || status.timings.length === 0) return;
-    setLatencies((prev) => syncSchemeLatenciesFromStatus(prev, status));
-  }, [status]);
 
   const applySchemeNow = async (scheme) => {
     if (applyingGuardRef.current) return;
@@ -191,8 +184,15 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
     try {
       const res = await voiceApi.builtinModelsTest("chain", { local_override: comboPatch(scheme) });
       if (res?.ok && typeof res.first_audio_ms === "number" && Number.isFinite(res.first_audio_ms)) {
-        const key = schemeComboKey(scheme, status);
-        setLatencies((prev) => writeSchemeLatency(key, res.first_audio_ms, globalThis.localStorage, prev));
+        // 优先以后端实际落盘的 combo_key 为准；显式返回 null 时说明后端未落盘（如降级或无效键），不写假内存态
+        const key = typeof res.combo_key === "string" && res.combo_key.trim()
+          ? res.combo_key.trim()
+          : res.combo_key === null
+            ? ""
+            : schemeComboKey(scheme, status);
+        if (key) {
+          setLatencies((prev) => writeSchemeLatency(key, res.first_audio_ms, null, prev));
+        }
         void refresh?.();
       } else {
         setErrors((prev) => ({

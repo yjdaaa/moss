@@ -741,7 +741,9 @@ impl DiagnosticsLog {
             observer(&timing);
         }
         let mut inner = self.lock();
-        if let Some(ms) = timing.voice_to_voice_ms {
+        if !timing.simulated
+            && let Some(ms) = timing.voice_to_voice_ms
+        {
             inner.voice_to_voice_samples.push_back(ms);
             while inner.voice_to_voice_samples.len() > LATENCY_SUMMARY_WINDOW {
                 inner.voice_to_voice_samples.pop_front();
@@ -1876,5 +1878,32 @@ mod tests {
         let (_, long_line) = format_app_log_event(&long_rec).unwrap();
         assert!(long_line.ends_with('…'));
         assert!(long_line.chars().count() < 330);
+    }
+
+    #[test]
+    fn latency_summary_ignores_simulated_turns() {
+        let log = DiagnosticsLog::new();
+        let make = |turn: u64, ms: u64, simulated: bool| TurnTiming {
+            session_id: "s1".into(),
+            device_id: "dev-1".into(),
+            at_ms: 1_000 + turn,
+            turn,
+            models: vec!["LLM:test".into()],
+            stages: BTreeMap::new(),
+            tools: Vec::new(),
+            outcome: "done".into(),
+            voice_to_voice_ms: Some(ms),
+            prompt_tokens: None,
+            cached_prompt_tokens: None,
+            simulated,
+        };
+        log.finish_timing(make(1, 1_200, false));
+        log.finish_timing(make(2, 9_500, true));
+        log.finish_timing(make(3, 1_600, false));
+        let summary = log.latency_summary();
+        assert_eq!(summary.sample_count, 2, "模拟轮次不得计入全服开口耗时汇总");
+        assert_eq!(summary.latest_ms, Some(1_600));
+        assert_eq!(summary.median_ms, Some(1_400));
+        assert_eq!(summary.p90_ms, Some(1_600));
     }
 }

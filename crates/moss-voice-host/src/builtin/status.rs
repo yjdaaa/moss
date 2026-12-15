@@ -111,9 +111,13 @@ impl BuiltinVoice {
             .server
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (view, active_sessions) = match guard.as_ref() {
-            Some(server) => (Some(server.status()), server.active_device_sessions()),
-            None => (None, Vec::new()),
+        let (view, active_sessions, running_model_labels) = match guard.as_ref() {
+            Some(server) => (
+                Some(server.status()),
+                server.active_device_sessions(),
+                server.model_labels(),
+            ),
+            None => (None, Vec::new(), None),
         };
         drop(guard);
         let db = self.host.db.lock().ok();
@@ -316,6 +320,15 @@ impl BuiltinVoice {
             } else {
                 (None, None, None)
             };
+        let current_combo_key = if let Some(ref labels) = running_model_labels {
+            super::scheme_latency::SchemeLatencyStore::combo_key_from_labels(labels)
+        } else if view.is_some() {
+            None
+        } else {
+            let colab_ready = colab_active
+                && moss_voice::colab::normalize_colab_url(&settings.builtin_colab.url).is_ok();
+            self.configured_combo_key(&settings, colab_ready)
+        };
         let mut root = serde_json::json!({
             "running": view.is_some(),
             "mode": mode,
@@ -405,6 +418,7 @@ impl BuiltinVoice {
             "timings": self.diagnostics.timings(),
             "latency_summary": self.diagnostics.latency_summary(),
             "scheme_latencies": self.scheme_latencies.snapshot_json(),
+            "current_combo_key": current_combo_key,
             "warnings": self.warnings(&settings),
             "debug_enabled": settings.builtin_local.chat_log_enabled,
             "process_trace_enabled": self

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 全组合语音开口耗时改真机中位数优先并在链路栏展示，同步排除模拟轮次（n231，2026-12-15）
+
+- **现象**：云端 / Edge / Colab / 受管克隆混搭组合无法记录真机开口耗时；顶部「当前语音链路」栏不展示当前组合耗时；4 张方案卡按最近 10 轮最大值展示易受单次冷启动拉高；全服 `latency_summary` 未过滤模拟测试轮次。
+- **根因与修复**：`SchemeLatencyStore` 放宽 `ASR`/`TTS` 为“本地 spec 或安全标签”（先脱敏校验再折空白为 `_`，拒绝 `fallback`/`unknown`/密钥/URL/IP/路径），与 `chain_test` 共用标签规则并由 `voice_builtin_status.current_combo_key` 下发当前组合键（不入诊断包；降级回老版本时老版本会忽略新云端键）；`DiagnosticsLog::finish_timing` 写入全服汇总前过滤 `simulated`；前端 `comboLatencyView` / `currentComboLatencyView` 统一改为最近 10 轮中位数（悬停保留最快/最慢与试跑估算），顶部链路栏新增单一 `#voice-builtin-combo-latency` 胶囊，`SchemeCardsSection` 停止写 `localStorage`（仅只读兼容旧缓存；同步 `native-voice-spec.md` n231、`api-contracts.md`、`frontend-behavior.md`）。
+- **验证**：新增 `latency_summary_ignores_simulated_turns`、`n231_live_current_combo_key_matches_turn_timing_before_and_after_tts_hot_swap`、`n231_managed_clone_and_colab_shared_tags_align_combo_keys` 并扩展 `scheme_latencies_*`、`n165_chain_test_local_override_*`、`voiceSchemeCards.test.mjs` 与 `voice-center.browser.mjs`；经 3 轮异构复审闭环与 `node scripts/verify.mjs --finish`（142 项脚本单测、全工作区 clippy 与 2263 项 Rust 单测、767 项前端单测、26 项浏览器测试、前端构建与本机 `MOSS.app` 快更验签，单测改本机回环后复跑 `--affected` 全绿）；涉及 `managed_clone.rs` / `voice-center.browser.mjs` 的 Windows 分支待 CI、真机小智待复测，状态 `partial`。
+- **关联**：`crates/moss-voice-server/src/{lib,state}.rs`、`crates/moss-voice-host/src/builtin/{scheme_latency,conversation,chain_test,status,device_switch_tests}.rs`、`frontend/src/{voiceState/schemeCards.js,components/voice-builtin/{BuiltinModelGroups,SchemeCardsSection}.jsx}`、`frontend/tests/{voiceSchemeCards.test.mjs,voice-center.browser.mjs}`。
+
 ### 补齐运行日志与崩溃同步落盘、前端异常上报、诊断包日志尾部及 llm_request 去重（r115，2026-12-14）
 
 - **现象**：Windows GUI 正式版无控制台窗口，程序崩溃或后台 `eprintln!` 报错硬盘零痕迹；前端未捕获异常不落盘；关闭「完整过程记录」后服务启停与告警也停止落盘；诊断包缺运行日志且启动失败页无法直接打开日志目录；`llm_request` 每轮重复写完整提示词与工具 schema。

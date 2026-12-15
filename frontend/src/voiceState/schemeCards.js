@@ -7,7 +7,7 @@ import { CHAIN_FIRST_AUDIO_HINT } from "./pipelineTest.js";
 
 export const SCHEME_LATENCY_STORAGE_KEY = "moss_voice_scheme_latency_v1";
 export const SCHEME_NEED_DOWNLOAD_TEXT = "请先点「一键下载并使用」下载";
-/** 真机实测滑动窗口：保留最近 10 轮有效对话，取窗口内最慢一轮（最大值）作稳妥基准，随新对话动态更新。 */
+/** 真机实测滑动窗口：保留最近 10 轮有效对话，取窗口内中位数作主显示（悬停看最快/最慢与试跑估算），随新对话动态更新。 */
 export const SCHEME_REAL_WINDOW = 10;
 /** 已处理轮次去重表容量（严格大于后端 `DiagnosticsLog::MAX_TIMINGS = 50`，防止旧轮次挤出后倒灌重复写盘）。 */
 const MAX_SEEN_TURNS = 128;
@@ -68,10 +68,14 @@ function isFiniteNonNeg(v) {
   return typeof v === "number" && Number.isFinite(v) && v >= 0;
 }
 
-function sanitizeSchemeLlmId(raw) {
-  const s = String(raw || "").trim();
+function sanitizeModelTag(raw, collapseWhitespace = false) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed || trimmed.length > 120) return "";
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return "";
+  if (!collapseWhitespace && /\s/.test(trimmed)) return "";
+  if (/\b(?:bearer|token|api_key|secret|password)\b\s+\S/i.test(trimmed)) return "";
+  const s = collapseWhitespace ? trimmed.replace(/\s+/g, "_") : trimmed;
   if (!s || s.length > 120) return "";
-  if (/[\s\u0000-\u001f\u007f]/.test(s)) return "";
   if (
     s.includes("://") ||
     s.includes("..") ||
@@ -83,13 +87,23 @@ function sanitizeSchemeLlmId(raw) {
     return "";
   }
   const lower = s.toLowerCase();
-  if (lower === "fallback" || lower.startsWith("sk-") || lower.startsWith("bearer") || lower.includes("api_key")) {
+  if (
+    lower === "fallback" ||
+    lower === "unknown" ||
+    lower.startsWith("sk-") ||
+    lower.startsWith("bearer") ||
+    lower.includes("api_key")
+  ) {
     return "";
   }
   if (/\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(s)) {
     return "";
   }
   return s;
+}
+
+function sanitizeSchemeLlmId(raw) {
+  return sanitizeModelTag(raw, false);
 }
 
 function isComboStructuredKey(key) {
@@ -242,21 +256,23 @@ function parseTimingComboKey(item) {
   const models = Array.isArray(item.models) ? item.models : [];
   let vad = "";
   let kws = "-";
-  let asr = "";
-  let tts = "";
+  let rawAsr = "";
+  let rawTts = "";
   let rawLlm = "";
   let hasLlmTag = false;
   for (const raw of models) {
     const s = String(raw || "");
     if (s.startsWith("VAD:")) vad = s.slice(4).trim();
     else if (s.startsWith("Kws:")) kws = s.slice(4).trim() || "-";
-    else if (s.startsWith("ASR:")) asr = s.slice(4).trim();
-    else if (s.startsWith("TTS:")) tts = s.slice(4).trim();
+    else if (s.startsWith("ASR:")) rawAsr = s.slice(4).trim();
+    else if (s.startsWith("TTS:")) rawTts = s.slice(4).trim();
     else if (s.startsWith("LLM:")) {
       hasLlmTag = true;
       rawLlm = s.slice(4).trim();
     }
   }
+  const asr = sanitizeModelTag(rawAsr, true);
+  const tts = sanitizeModelTag(rawTts, true);
   if (!vad || !asr || !tts) return null;
   const llm = sanitizeSchemeLlmId(rawLlm);
   if (hasLlmTag && !llm) return null;
@@ -392,44 +408,124 @@ function resolveSchemeLatencyRecord(scheme, status, localMap) {
   return { realSamplesMs, estimateMs };
 }
 
-/**
- * 生成方案卡片耗时文案：
- * - 有真机对话样本时优先展示真机实测（取最近 N 轮中的最慢值作稳妥基准，自动顶掉试跑估算）；
- * - 尚无真机样本但点过「测一下」时展示本机试跑估算；
- * - 均无记录时展示「本机耗时：还没测」。
- */
-export function schemeMeasuredText(recordOrEstimateMs) {
-  if (isFiniteNonNeg(recordOrEstimateMs)) {
-    return `本机试跑：约 ${formatVoiceSeconds(recordOrEstimateMs)} 秒（估算，不含小智收发音）`;
-  }
-  const rec = normalizeRecord(recordOrEstimateMs);
-  if (rec?.realSamplesMs?.length > 0) {
-    const maxMs = Math.max(...rec.realSamplesMs);
-    const count = rec.realSamplesMs.length;
-    return count === 1
-      ? `真机实测：约 ${formatVoiceSeconds(maxMs)} 秒开口（最近 1 轮）`
-      : `真机实测：约 ${formatVoiceSeconds(maxMs)} 秒开口（最近 ${count} 轮最长）`;
-  }
-  if (rec && isFiniteNonNeg(rec.estimateMs)) {
-    return `本机试跑：约 ${formatVoiceSeconds(rec.estimateMs)} 秒（估算，不含小智收发音）`;
-  }
-  return "本机耗时：还没测";
+function medianMs(samples) {
+  const sorted = [...samples].sort((a, b) => a - b);
+  const n = sorted.length;
+  const mid = Math.floor(n / 2);
+  return n % 2 === 0 ? Math.floor((sorted[mid - 1] + sorted[mid]) / 2) : sorted[mid];
 }
 
-function buildMeasuredHint(realSamplesMs, estimateMs) {
+/**
+ * 统一的组合耗时统计与文案视图（4 张本地预设方案卡与顶部当前语音链路栏共用，确保口径一致）：
+ * - 有真机对话样本时优先展示真机实测中位数（自动顶掉试跑估算；悬停保留最快/最慢与试跑估算）；
+ * - 尚无真机样本但有试跑估算时展示估算；
+ * - 均无记录时卡片显示「本机耗时：还没测」，顶部链路栏不展示胶囊。
+ */
+export function comboLatencyView(recordOrEstimateMs) {
+  const rec = isFiniteNonNeg(recordOrEstimateMs)
+    ? { realSamplesMs: [], estimateMs: Math.round(recordOrEstimateMs) }
+    : normalizeRecord(recordOrEstimateMs);
+  const realSamplesMs = rec?.realSamplesMs || [];
+  const estimateMs = rec && isFiniteNonNeg(rec.estimateMs) ? rec.estimateMs : null;
+
   if (realSamplesMs.length > 0) {
-    const minSec = formatVoiceSeconds(Math.min(...realSamplesMs));
-    const base = realSamplesMs.length === 1
+    const med = medianMs(realSamplesMs);
+    const min = Math.min(...realSamplesMs);
+    const max = Math.max(...realSamplesMs);
+    const count = realSamplesMs.length;
+    const medSec = formatVoiceSeconds(med);
+    const cardText = count === 1
+      ? `真机实测：约 ${medSec} 秒开口（最近 1 轮）`
+      : `真机实测：约 ${medSec} 秒开口（最近 ${count} 轮中位数）`;
+    const mixPillText = count === 1
+      ? `这套组合真机约 ${medSec} 秒（最近 1 轮）`
+      : `这套组合真机约 ${medSec} 秒（最近 ${count} 轮）`;
+    const baseHint = count === 1
       ? "最近 1 轮小智真机对话从说完到出声的实际用时"
-      : `最近 ${realSamplesMs.length} 轮小智真机对话取最慢一轮作基准（最快约 ${minSec} 秒，随新对话动态更新）`;
-    return isFiniteNonNeg(estimateMs)
-      ? `${base}；本机试跑估算约 ${formatVoiceSeconds(estimateMs)} 秒`
-      : base;
+      : `最近 ${count} 轮小智真机对话中位数（最快约 ${formatVoiceSeconds(min)} 秒 · 最慢约 ${formatVoiceSeconds(max)} 秒，随新对话动态更新）`;
+    const hintText = estimateMs !== null
+      ? `${baseHint}；本机试跑估算约 ${formatVoiceSeconds(estimateMs)} 秒`
+      : baseHint;
+    return {
+      source: "real",
+      measured: true,
+      measuredMs: med,
+      sampleCount: count,
+      minMs: min,
+      maxMs: max,
+      estimateMs,
+      cardText,
+      mixPillText,
+      hintText,
+    };
   }
-  if (isFiniteNonNeg(estimateMs)) {
-    return `${CHAIN_FIRST_AUDIO_HINT}；用这套方案跟小智真机对话后会自动替换为真机实测`;
+
+  if (estimateMs !== null) {
+    const estSec = formatVoiceSeconds(estimateMs);
+    return {
+      source: "estimate",
+      measured: true,
+      measuredMs: estimateMs,
+      sampleCount: 0,
+      minMs: null,
+      maxMs: null,
+      estimateMs,
+      cardText: `本机试跑：约 ${estSec} 秒（估算，不含小智收发音）`,
+      mixPillText: `本机试跑约 ${estSec} 秒（估算）`,
+      hintText: `${CHAIN_FIRST_AUDIO_HINT}；用这套组合跟小智真机对话后会自动替换为真机实测`,
+    };
   }
-  return "点「测一下」先估算，套用后跟小智真机对话自动记录真实耗时";
+
+  return {
+    source: "none",
+    measured: false,
+    measuredMs: null,
+    sampleCount: 0,
+    minMs: null,
+    maxMs: null,
+    estimateMs: null,
+    cardText: "本机耗时：还没测",
+    mixPillText: "",
+    hintText: "点「测一下」先估算，套用后跟小智真机对话自动记录真实耗时",
+  };
+}
+
+/** 方案卡片耗时文案（复用 `comboLatencyView`）。 */
+export function schemeMeasuredText(recordOrEstimateMs) {
+  return comboLatencyView(recordOrEstimateMs).cardText;
+}
+
+/**
+ * 读取顶部「当前语音链路」生效组合的开口耗时视图（n231）：
+ * 严格以后端下发的 `status.current_combo_key` 为键读取 `status.scheme_latencies`（后端在 `finish_timing` 内同步更新，已是完整数据源），
+ * 仅保留旧版 `localMap` 的只读兼容回退。
+ */
+export function currentComboLatencyView(status, localMap = null) {
+  const key = typeof status?.current_combo_key === "string" ? status.current_combo_key.trim() : "";
+  if (!key) return comboLatencyView(null);
+
+  const backendMap = status?.scheme_latencies && typeof status.scheme_latencies === "object"
+    ? status.scheme_latencies
+    : null;
+  const backendRec = backendMap ? normalizeRecord(backendMap[key]) : null;
+  const localRec = localMap && typeof localMap === "object" ? normalizeRecord(localMap[key]) : null;
+
+  const realSamplesMs = backendRec?.realSamplesMs?.length
+    ? [...backendRec.realSamplesMs].slice(-SCHEME_REAL_WINDOW)
+    : localRec?.realSamplesMs?.length
+      ? [...localRec.realSamplesMs].slice(-SCHEME_REAL_WINDOW)
+      : [];
+
+  let estimateMs = null;
+  const bEst = backendRec?.estimateMs ?? null;
+  const lEst = localRec?.estimateMs ?? null;
+  if (bEst !== null && lEst !== null) {
+    estimateMs = (localRec?.estimateUpdatedAtMs || 0) > (backendRec?.estimateUpdatedAtMs || 0) ? lEst : bEst;
+  } else {
+    estimateMs = bEst ?? lEst;
+  }
+
+  return comboLatencyView({ realSamplesMs, estimateMs });
 }
 
 export function schemeDownloadProgress(scheme, models = [], batchIds = null) {
@@ -517,10 +613,7 @@ export function schemeCardView(scheme, status, opts = {}) {
       };
 
   const { realSamplesMs, estimateMs } = resolveSchemeLatencyRecord(scheme, status, opts.latencies);
-  const hasReal = realSamplesMs.length > 0;
-  const hasEstimate = isFiniteNonNeg(estimateMs);
-  const measuredSource = hasReal ? "real" : hasEstimate ? "estimate" : "none";
-  const measuredMs = hasReal ? Math.max(...realSamplesMs) : hasEstimate ? estimateMs : null;
+  const latency = comboLatencyView({ realSamplesMs, estimateMs });
 
   const modelSegments = Array.isArray(scheme.modelSegments)
     ? scheme.modelSegments.filter(Boolean)
@@ -537,13 +630,13 @@ export function schemeCardView(scheme, status, opts = {}) {
     active,
     missingModels,
     patch: comboPatch(scheme),
-    measured: measuredSource !== "none",
-    measuredSource,
-    measuredMs,
-    realSampleCount: realSamplesMs.length,
-    estimateMs: hasEstimate ? estimateMs : null,
-    measuredText: schemeMeasuredText({ realSamplesMs, estimateMs }),
-    measuredHint: buildMeasuredHint(realSamplesMs, estimateMs),
+    measured: latency.measured,
+    measuredSource: latency.source,
+    measuredMs: latency.measuredMs,
+    realSampleCount: latency.sampleCount,
+    estimateMs: latency.estimateMs,
+    measuredText: latency.cardText,
+    measuredHint: latency.hintText,
     primaryButton,
     testButton,
     errorText,

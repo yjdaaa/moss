@@ -181,12 +181,18 @@ impl BuiltinVoice {
         };
 
         // 提前构造主 TTS（第 5 棒必用；免麦模式下第 0 棒也可借它生成真实中文人声种子录音）
+        // 返回 `(tts, 中文展示标签, 用于组合键的诊断标签)`；兜底降级时诊断标签为 `None` 以防误记估算。
         let local_tts_taken = local_parts.tts.take();
-        let build_main_tts = || -> Result<(Arc<dyn Tts>, String), String> {
+        let tts_promoted_fallback = local_parts.tts_promoted_fallback;
+        let build_main_tts = || -> Result<(Arc<dyn Tts>, String, Option<String>), String> {
             if colab_takes_tts && let Some((c, c_key)) = colab.as_ref() {
                 let tts = OpenAiTts::new(&c.url, c_key, &c.tts_model, &c.tts_voice, c.tts_speed)
                     .map_err(|e| e.to_string())?;
-                return Ok((Arc::new(tts), format!("Colab {}", c.tts_model)));
+                return Ok((
+                    Arc::new(tts),
+                    format!("Colab {}", c.tts_model),
+                    Some(format!("colab/{}", c.tts_model)),
+                ));
             }
             if let Some(managed) = self.managed_clone_tts(
                 experience,
@@ -197,7 +203,7 @@ impl BuiltinVoice {
                     .managed_gpt_sovits
                     .map_or("IndexTTS", |variant| variant.label());
                 return match managed {
-                    Ok((tts, label)) => Ok((tts, format!("本地 {label}"))),
+                    Ok((tts, label)) => Ok((tts, format!("本地 {label}"), Some(label))),
                     Err(error) => local_parts
                         .fallback_tts
                         .clone()
@@ -205,6 +211,7 @@ impl BuiltinVoice {
                             (
                                 tts,
                                 format!("本地备用合成（{engine} 启动失败：{}）", error.message),
+                                None,
                             )
                         })
                         .ok_or(error.message),
@@ -220,7 +227,8 @@ impl BuiltinVoice {
                         "本地语音合成模型“{label}”尚未下载：请到下方“本地模型”下载，或在顶部切换为云端"
                     ));
                 };
-                return Ok((t.clone(), format!("本地 {label}")));
+                let diag_tag = (!tts_promoted_fallback).then(|| experience.tts_model.clone());
+                return Ok((t.clone(), format!("本地 {label}"), diag_tag));
             }
             let Some(cloud) = models.tts.as_ref() else {
                 if let Some(label) = &missing_tts {
@@ -231,12 +239,14 @@ impl BuiltinVoice {
                 return Err("云端语音合成尚未配置：请到下方“语音合成”卡片填写并保存，或在顶部切换为本地模型".into());
             };
             let key = secret_of(Section::Tts)?;
+            let diag_tag = Some(Self::cloud_tts_model_tag(cloud));
             if cloud.kind == ProviderKind::Doubao {
                 let tts = DoubaoTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, cloud.speed)
                     .map_err(|e| e.to_string())?;
                 Ok((
                     Arc::new(tts),
                     format!("豆包 {}{}", cloud.model, fallback_note(&missing_tts)),
+                    diag_tag,
                 ))
             } else if cloud.kind == ProviderKind::Dashscope {
                 let tts =
@@ -245,6 +255,7 @@ impl BuiltinVoice {
                 Ok((
                     Arc::new(tts),
                     format!("千问 {}{}", cloud.model, fallback_note(&missing_tts)),
+                    diag_tag,
                 ))
             } else if cloud.kind == ProviderKind::Edge {
                 let tts = EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed)
@@ -252,6 +263,7 @@ impl BuiltinVoice {
                 Ok((
                     Arc::new(tts),
                     format!("微软 Edge {}{}", cloud.voice, fallback_note(&missing_tts)),
+                    diag_tag,
                 ))
             } else if cloud.kind == ProviderKind::GptSovits {
                 let tts = GptSovitsTts::new(
@@ -266,6 +278,7 @@ impl BuiltinVoice {
                 Ok((
                     Arc::new(tts),
                     format!("自建克隆 {}{}", cloud.model, fallback_note(&missing_tts)),
+                    diag_tag,
                 ))
             } else {
                 let tts = OpenAiTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, cloud.speed)
@@ -273,6 +286,7 @@ impl BuiltinVoice {
                 Ok((
                     Arc::new(tts),
                     format!("云端 {}{}", cloud.model, fallback_note(&missing_tts)),
+                    diag_tag,
                 ))
             }
         };
@@ -344,7 +358,7 @@ impl BuiltinVoice {
             )
         } else {
             let seed_tts: Arc<dyn Tts> = match (&main_tts, &fallback_seed_tts) {
-                (Ok((t, _)), _) => t.clone(),
+                (Ok((t, _, _)), _) => t.clone(),
                 (Err(_), Some(fb)) => fb.clone(),
                 (Err(err_msg), None) => {
                     steps.insert(
@@ -605,7 +619,8 @@ impl BuiltinVoice {
         let asr_started = std::time::Instant::now();
         let hotwords = self.hotwords(experience);
         let mut streaming_asr: Option<Arc<dyn StreamingAsr>> = None;
-        let (asr_provider, asr_label): (Arc<dyn Asr>, String) = if experience.asr
+        let (asr_provider, asr_label, asr_diag_tag): (Arc<dyn Asr>, String, String) = if experience
+            .asr
             && missing_asr.is_none()
         {
             let spec = local_models::spec_of(&experience.asr_model, ModelKind::Asr);
@@ -634,7 +649,11 @@ impl BuiltinVoice {
                 ));
             };
             streaming_asr = local_parts.streaming_asr.take();
-            (Arc::new(local_asr), format!("本地 {label}"))
+            (
+                Arc::new(local_asr),
+                format!("本地 {label}"),
+                experience.asr_model.clone(),
+            )
         } else {
             let Some(cloud) = models.asr.as_ref() else {
                 let msg = match &missing_asr {
@@ -681,7 +700,7 @@ impl BuiltinVoice {
                     ));
                 }
             };
-            let built: Result<(Arc<dyn Asr>, String), String> =
+            let built: Result<(Arc<dyn Asr>, String, String), String> =
                 if cloud.kind == ProviderKind::Doubao {
                     DoubaoAsr::new(&cloud.url, &key, &cloud.model)
                         .map(|d| {
@@ -690,6 +709,7 @@ impl BuiltinVoice {
                             (
                                 arc as Arc<dyn Asr>,
                                 format!("豆包 {}{}", cloud.model, fallback_note(&missing_asr)),
+                                cloud.model.clone(),
                             )
                         })
                         .map_err(|e| e.to_string())
@@ -699,12 +719,13 @@ impl BuiltinVoice {
                             (
                                 Arc::new(o.with_hotwords(&hotwords)) as Arc<dyn Asr>,
                                 format!("云端 {}{}", cloud.model, fallback_note(&missing_asr)),
+                                cloud.model.clone(),
                             )
                         })
                         .map_err(|e| e.to_string())
                 };
             match built {
-                Ok(pair) => pair,
+                Ok(triple) => triple,
                 Err(msg) => {
                     steps.insert(
                             "asr".into(),
@@ -1176,7 +1197,7 @@ impl BuiltinVoice {
         ];
         let first_pause_min = main_tts
             .as_ref()
-            .map(|(tts, _)| tts.first_pause_min_chars())
+            .map(|(tts, _, _)| tts.first_pause_min_chars())
             .unwrap_or(moss_voice_providers::text::DEFAULT_FIRST_PAUSE_MIN_CHARS);
         let (llm_outcome, first_delta_ms, first_sentence_ms, segmented_sentences) =
             crate::block_on(async {
@@ -1304,8 +1325,8 @@ impl BuiltinVoice {
 
         // ---------------- 第 5 棒：5. 语音合成 (TTS：对齐真机按 Segmenter 分句流式合成与边界淡入淡出) ----------------
         let tts_started = std::time::Instant::now();
-        let (tts_provider, tts_label) = match main_tts {
-            Ok(pair) => pair,
+        let (tts_provider, tts_label, tts_diag_tag) = match main_tts {
+            Ok(triple) => triple,
             Err(msg) => {
                 steps.insert(
                         "tts".into(),
@@ -1496,31 +1517,29 @@ impl BuiltinVoice {
                 }),
             );
         }
-        if experience.asr
-            && missing_asr.is_none()
-            && !colab_takes_tts
-            && experience.tts
-            && missing_tts.is_none()
-            && !local_parts.tts_promoted_fallback
-        {
+        let recorded_combo_key = tts_diag_tag.and_then(|tts_tag| {
             let vad_id = local_parts.vad_active.unwrap_or("energy");
             let llm_id = match colab.as_ref() {
                 Some((c, _)) => format!("colab/{}", c.llm_model),
                 None => llm_model.clone(),
             };
-            if let Some(combo_key) = SchemeLatencyStore::combo_key(
+            SchemeLatencyStore::combo_key(
                 vad_id,
                 local_parts.kws_active,
-                experience.asr_model.as_str(),
-                experience.tts_model.as_str(),
+                &asr_diag_tag,
+                &tts_tag,
                 &llm_id,
-            ) {
-                self.scheme_latencies.record_estimate(
-                    combo_key,
-                    first_audio_ms,
-                    (now() * 1000.0) as u64,
-                );
-            }
+            )
+        });
+        if let Some(ref combo_key) = recorded_combo_key {
+            self.scheme_latencies.record_estimate(
+                combo_key.clone(),
+                first_audio_ms,
+                (now() * 1000.0) as u64,
+            );
+        }
+        if let Some(obj) = response.as_object_mut() {
+            obj.insert("combo_key".into(), serde_json::json!(recorded_combo_key));
         }
         Ok(response)
     }
@@ -1575,6 +1594,7 @@ fn apply_chain_test_local_override(
     if let Some(v) = map.get("tts").and_then(Value::as_bool) {
         out.tts = v;
         out.managed_indextts = false;
+        out.managed_gpt_sovits = None;
         force_local_tts = v;
     }
     if let Some(id) = map.get("tts_model").and_then(Value::as_str) {
@@ -1609,12 +1629,16 @@ mod scheme_override_tests {
             tts: true,
             tts_model: "kokoro".into(),
             tts_speaker: 50,
+            managed_indextts: true,
+            managed_gpt_sovits: Some(moss_voice::managed_gpt_sovits::GptSovitsVariant::V2ProPlus),
             ..Default::default()
         };
         let (same, forced) =
             apply_chain_test_local_override(&base, &serde_json::json!({})).unwrap();
         assert_eq!(same.vad_model, "silero_vad_v6");
         assert!(!forced);
+        assert!(same.managed_indextts);
+        assert!(same.managed_gpt_sovits.is_some());
 
         let (ten, forced_tts) = apply_chain_test_local_override(
             &base,
@@ -1636,6 +1660,14 @@ mod scheme_override_tests {
         assert!(!ten.kws);
         assert_eq!(ten.asr_model, "x_asr_streaming");
         assert_eq!(ten.tts_model, "qwen3_tts_1_7b");
+        assert!(
+            !ten.managed_indextts,
+            "方案卡覆盖 tts 时必须清零受管 IndexTTS"
+        );
+        assert!(
+            ten.managed_gpt_sovits.is_none(),
+            "方案卡覆盖 tts 时必须同步清零受管 GPT-SoVITS，避免误测成受管克隆"
+        );
         assert_eq!(ten.tts_speaker, 0, "切换合成模型时默认音色同步归位");
 
         let err = apply_chain_test_local_override(
