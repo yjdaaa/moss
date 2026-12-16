@@ -456,6 +456,23 @@ sequenceDiagram
 
 ## 6. 分期实施路线图（Phase 1 → Phase 4）与验收基线
 
+> **唯一进度真源**：本规划不另建独立 `*-todo.md`，所有实施项统一在下表按 `PR-01`～`PR-12` 勾选追踪（状态约定：`[ ]` 待开始 / `[~]` 进行中 / `[x]` 已完成 / `[-]` 暂缓）；每完成一小步顺手更新状态与对应提交号。
+
+| 编号 | 阶段 | 任务摘要 | 状态 | 对应提交 |
+| --- | --- | --- | :---: | --- |
+| `PR-01` | Phase 1 | `check-crate-layers.mjs` 登记并新建 Rank 0 `crates/moss-ai-protocol`（6 项公共方言、无鉴权防 SSRF 下载器与三级 `ModelCapability` 能力打标） | `[ ]` | — |
+| `PR-02` | Phase 1 | 激光域（`draw_ai_cloud`、`feedback.rs`）与语音域（`moss-voice-providers`、`moss-voice`）切换复用 `moss-ai-protocol`，修复 `dashscope.rs` UA/IPv6 口径漂移 | `[ ]` | — |
+| `PR-03` | Phase 1 | Phase 1 单测与双域零回归验证、增量复审、同步 `architecture.md` / `CHANGELOG.md` 并 `--finish` 定锚 | `[ ]` | — |
+| `PR-04` | Phase 2 | `laser-runtime::provider_registry` 落地 `ai_registry` 与 `app_secrets` 事务读写、三道防误带密钥门禁与存量配置非破坏聚类导入 | `[ ]` | — |
+| `PR-05` | Phase 2 | 接入 `/api/ai/providers*` 桌面独占路由、`local_gateway`（Magpie / Ollama `/api/show` / One-API）预设及画板/语音槽位引用解析 | `[ ]` | — |
+| `PR-06` | Phase 2 | 前端供应商账本界面、画板与语音中心能力分组 Combobox 与手填兜底、浏览器回归、增量复审并 `--finish` 定锚 | `[ ]` | — |
+| `PR-07` | Phase 3 | 落地 Chat 多模态出图（`chat/completions` + `modalities`）与 Google `gemini_native`（`x-goog-api-key` + `:generateContent`）协议 | `[ ]` | — |
+| `PR-08` | Phase 3 | 落地百炼 `X-DashScope-Async: enable` 与通用可取消异步任务轮询器（90 秒共享总预算、`task_id` 白名单与前端取消联动） | `[ ]` | — |
+| `PR-09` | Phase 3 | Phase 3 回环桩单测、同步 `api-contracts.md` / `safety.md` / `draw-ai-design.md`、增量复审并 `--finish` 定锚（真密钥联调另待授权实测） | `[ ]` | — |
+| `PR-10` | Phase 4 | 内置语音对话/视觉/云端合成与识别全面接入账本热替换管线（改密不断连、切槽清内存暂存图与历史图） | `[ ]` | — |
+| `PR-11` | Phase 4 | 无状态文本槽（`voice_llm` / `draw_text`）开放单层可选 `fallback`（严守 `400/401/403` 不盲试、付费生图不重发、含图轮不降级纯文本红线） | `[ ]` | — |
+| `PR-12` | Phase 4 | Phase 4 切备红线与热替换回归矩阵、同步文档与 `CHANGELOG.md`、增量复审并 `--finish` 全量收口 | `[ ]` | — |
+
 分四期小步推进，每期结束均保证工作区独立编译全绿、契约自洽，可按仓库规则跑过 `node scripts/verify.mjs --finish`、经异构子代理增量复审（≤ 3 轮）后做一次本地 `git commit` 定锚。
 
 ### Phase 1：Rank 0 公共协议层 `moss-ai-protocol` 与双域重复方言收口
