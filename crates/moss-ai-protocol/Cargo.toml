@@ -1,0 +1,22 @@
+[package]
+name = "moss-ai-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "MOSS Rank 0 公共 AI 协议层：纯协议类型、凭据绑定范围与 URL 归一化、结构化上游错误、方言适配与能力判定（零工作区 crate 依赖，网络客户端按可选特征启用）。"
+
+[features]
+default = []
+blocking = ["dep:reqwest", "reqwest/blocking"]
+async = ["dep:reqwest", "dep:tokio"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+reqwest = { workspace = true, optional = true, features = ["json", "rustls"] }
+tokio = { workspace = true, optional = true, features = ["net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

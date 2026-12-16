@@ -16,7 +16,7 @@
 
 | 层 | crate | 可依赖 |
 | --- | --- | --- |
-| 0 边界与通用库 | `laser-contracts`、`moss-xiaozhi-proto`、`moss-voice-local-proto`、`moss-mcp-client`、`moss-process` | 仓库内无 |
+| 0 边界与通用库 | `laser-contracts`、`moss-ai-protocol`、`moss-xiaozhi-proto`、`moss-voice-local-proto`、`moss-mcp-client`、`moss-process` | 仓库内无（且禁止 `laser-core` / `laser-device` / `laser-tools` 依赖 `moss-ai-protocol`） |
 | 1 共享运行时 | `laser-runtime`（运行目录、配置、SQLite 与各类存储、密钥，激光与语音共用） | 第 0 层 |
 | 2 激光域 | `laser-core`、`laser-device`、`laser-tools`、`laser-mcp`、`laser-api` | 第 0、1 层与本域 |
 | 2 语音域 | `moss-voice`、`moss-voice-providers`、`moss-xiaozhi-display`、`moss-voice-server`、`moss-usb-provision` | 第 0、1 层与本域 |
@@ -38,6 +38,7 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 | crate | 职责 | 关键符号 |
 | --- | --- | --- |
 | `laser-contracts` | 纯数据模型与 JSON Schema：材料库、workflow / job / text_task / calibration 记录、工具参数与 `ToolCallResult`、MCP 遥测单例、内置材料库；调用方上下文、审批与审计类型、工具风险分级 | `MaterialLibrary`、`WorkflowRecord`、`ToolCallResult`、`builtin_material_library`、`CallerContext`、`ApprovalRecord`、`AuditEntry`、`tool_risk` |
+| `moss-ai-protocol` | Rank 0 公共 AI 协议层（`default = []` 零网络核心，可选 `blocking` / `async` 客户端基线）：供应商与槽位纯类型、`CredentialBindingScope` 与百炼中转前缀保留归一化、结构化 `UpstreamError`、防投毒 `DialectCapabilityCache`、SSRF 公网单播/同源回环校验与三级模型能力/端点纯函数 | `ProviderProtocolFamily`、`CredentialBindingScope`、`UpstreamError`、`DialectCapabilityCache`、`compute_effective_request_scope`、`infer_from_model_id` |
 | `laser-core` | 纯算法：字体轮廓（`ttf-parser`）、位图抖动与光栅规划、矢量描边与填充、G-code 生成与时间估算、材料推荐与标定矩阵、参数安全范围 | `gcode::write_raster` / `write_outline` / `generate_framing_gcode`、`raster::dither`、`material::calibration_matrix`、`safety::validate_core_job` / `evaluate_material` |
 | `laser-device` | 硬件通信：串口与 TCP 传输、有界握手、FluidNC `$CD` 配置解析、Idle 与引脚预检、字符计数流控与 `Bf:` 自适应窗口、S 值按 `$30` 换算、实时字节、mDNS 发现、SD 卡 HTTP 上传、错误码翻译、`FakeGrbl` 测试桩 | `DeviceTransport`、`ConnectionSpec`、`DeviceConnection`、`JobWorker`、`authorize_send`、`RealtimeCommand`、`discover_controllers` |
 | `laser-runtime` | 配置与持久化：`.env` 读取、运行目录解析与实例锁、`settings.json` 唯一读写入口（进程内写锁 + 原子替换，激光后端、语音中心、启动编排与桌面壳导出设置共用）、SQLite schema 与迁移（`db/` 按域分文件）、`RuntimeStore` 抽象 | `LaserSettings`、`RuntimeRoot`、`settings_store::{update, lock, read}`、`RuntimeDb`、`RuntimeStore`（`SqliteStore` / `MemoryStore`） |

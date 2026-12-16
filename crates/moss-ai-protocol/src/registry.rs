@@ -1,0 +1,380 @@
+//! 统一供应商账本与用途槽位的纯协议数据类型及校验函数。
+
+use crate::capability::ProviderModelEntry;
+use serde::{Deserialize, Serialize};
+
+pub const MAX_PROVIDERS: usize = 32;
+pub const MAX_MODELS_PER_PROVIDER: usize = 1000;
+pub const MAX_PROVIDER_ID_LEN: usize = 48;
+pub const MAX_PROVIDER_NAME_CHARS: usize = 40;
+pub const MAX_MODEL_ID_CHARS: usize = 120;
+pub const MAX_BASE_URL_CHARS: usize = 512;
+pub const MAX_TASK_ID_LEN: usize = 128;
+
+/// 上游协议族（逐项显式命名，决定鉴权头、端点拼接、模型发现与报文格式）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProviderProtocolFamily {
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    #[serde(rename = "openai_compat")]
+    OpenAiCompat,
+    #[serde(rename = "dashscope")]
+    DashScope,
+    #[serde(rename = "gemini_native")]
+    GeminiNative,
+    #[serde(rename = "local_gateway")]
+    LocalGateway,
+}
+
+impl ProviderProtocolFamily {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter",
+            Self::OpenAiCompat => "openai_compat",
+            Self::DashScope => "dashscope",
+            Self::GeminiNative => "gemini_native",
+            Self::LocalGateway => "local_gateway",
+        }
+    }
+
+    /// 鉴权请求头格式由协议族确定性决定，不允许客户端任意覆盖。
+    pub const fn auth_header_scheme(self) -> AuthHeaderScheme {
+        match self {
+            Self::GeminiNative => AuthHeaderScheme::XGoogApiKey,
+            Self::OpenRouter | Self::OpenAiCompat | Self::DashScope | Self::LocalGateway => {
+                AuthHeaderScheme::AuthorizationBearer
+            }
+        }
+    }
+
+    pub const fn allows_optional_key(self) -> bool {
+        matches!(self, Self::LocalGateway)
+    }
+
+    pub const fn default_base_url(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "https://openrouter.ai/api/v1",
+            Self::OpenAiCompat => "https://api.openai.com/v1",
+            Self::DashScope => "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            Self::GeminiNative => "https://generativelanguage.googleapis.com",
+            Self::LocalGateway => "http://127.0.0.1:3425/v1",
+        }
+    }
+}
+
+/// 本机聚合网关预设。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LocalGatewayPreset {
+    #[serde(rename = "magpie")]
+    Magpie,
+    #[serde(rename = "ollama")]
+    Ollama,
+    #[serde(rename = "one_api")]
+    OneApi,
+    #[serde(rename = "custom_loopback")]
+    CustomLoopback,
+}
+
+impl LocalGatewayPreset {
+    pub const fn default_base_url(self) -> &'static str {
+        match self {
+            Self::Magpie => "http://127.0.0.1:3425/v1",
+            Self::Ollama => "http://127.0.0.1:11434/v1",
+            Self::OneApi => "http://127.0.0.1:3000/v1",
+            Self::CustomLoopback => "http://127.0.0.1:8080/v1",
+        }
+    }
+
+    pub const fn default_key_requirement(self) -> KeyRequirement {
+        match self {
+            Self::Magpie | Self::Ollama | Self::CustomLoopback => KeyRequirement::Optional,
+            Self::OneApi => KeyRequirement::Required,
+        }
+    }
+}
+
+/// 密钥是否必需（与鉴权请求头格式解耦）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KeyRequirement {
+    #[serde(rename = "required")]
+    Required,
+    #[serde(rename = "optional")]
+    Optional,
+}
+
+/// 鉴权请求头格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AuthHeaderScheme {
+    #[serde(rename = "authorization_bearer")]
+    AuthorizationBearer,
+    #[serde(rename = "x_goog_api_key")]
+    XGoogApiKey,
+}
+
+/// 密钥归属分类：账本密钥实行只进不出，严禁被旧接口回读、掩码、删除或跨槽嗅探。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KeyOwnership {
+    #[serde(rename = "legacy_voice_main")]
+    LegacyVoiceMain,
+    #[serde(rename = "legacy_voice_profile")]
+    LegacyVoiceProfile,
+    #[serde(rename = "legacy_vision")]
+    LegacyVision,
+    #[serde(rename = "legacy_draw_ai")]
+    LegacyDrawAi,
+    #[serde(rename = "legacy_jev")]
+    LegacyJev,
+    #[serde(rename = "legacy_colab")]
+    LegacyColab,
+    #[serde(rename = "registry")]
+    Registry,
+}
+
+impl KeyOwnership {
+    /// 仅历史独立 Jev 归属允许兼容 `/api/jev/reveal`；`Registry` 永远返回 `false`。
+    pub const fn allows_legacy_jev_reveal(self) -> bool {
+        matches!(self, Self::LegacyJev | Self::LegacyVoiceProfile)
+    }
+}
+
+/// 唯一凭据绑定范围（仅由后端从最终有效请求 URL 确定性计算，客户端不得提交派生字段）。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialBindingScope {
+    pub protocol: ProviderProtocolFamily,
+    /// `<scheme>://<ascii-lowercase-host>:<effective-port>`（IPv6 保留方括号如 `http://[::1]:11434`）
+    pub canonical_origin: String,
+    /// 已剥离协议操作后缀后的服务路径/租户前缀（例如 `""`、`"/tenant-a"`、`"/api/coding"`）
+    pub approved_service_path_prefix: String,
+}
+
+/// 单条模型供应商账本记录（上限 32 条；不含任何明文或掩码密钥）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelProviderRecord {
+    pub id: String,
+    pub name: String,
+    pub protocol: ProviderProtocolFamily,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_preset: Option<LocalGatewayPreset>,
+    pub enabled: bool,
+    pub base_url: String,
+    pub binding_scope: CredentialBindingScope,
+    pub key_requirement: KeyRequirement,
+    pub auth_header_scheme: AuthHeaderScheme,
+    pub key_revision: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ProviderModelEntry>,
+    pub created_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+/// 8 个正交业务用途槽位（将语音 Jev 与激光加工反馈拆分为独立槽位）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ModelSlotKind {
+    #[serde(rename = "draw_image")]
+    DrawImage,
+    #[serde(rename = "draw_text")]
+    DrawText,
+    #[serde(rename = "laser_feedback")]
+    LaserFeedback,
+    #[serde(rename = "voice_llm")]
+    VoiceLlm,
+    #[serde(rename = "voice_vision")]
+    VoiceVision,
+    #[serde(rename = "voice_tts")]
+    VoiceTts,
+    #[serde(rename = "voice_asr")]
+    VoiceAsr,
+    #[serde(rename = "voice_jev")]
+    VoiceJev,
+}
+
+impl ModelSlotKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DrawImage => "draw_image",
+            Self::DrawText => "draw_text",
+            Self::LaserFeedback => "laser_feedback",
+            Self::VoiceLlm => "voice_llm",
+            Self::VoiceVision => "voice_vision",
+            Self::VoiceTts => "voice_tts",
+            Self::VoiceAsr => "voice_asr",
+            Self::VoiceJev => "voice_jev",
+        }
+    }
+
+    /// 首版严格仅允许无状态文本槽（`voice_llm` 与 `draw_text`）配置单层备用槽。
+    pub const fn allows_fallback(self) -> bool {
+        matches!(self, Self::VoiceLlm | Self::DrawText)
+    }
+}
+
+/// 生图接口方言选择。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ImageApiDialect {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "images_endpoint")]
+    ImagesEndpoint,
+    #[serde(rename = "chat_multimodal")]
+    ChatMultimodal,
+    #[serde(rename = "async_task")]
+    AsyncTask,
+}
+
+/// 单层可选备用槽位引用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FallbackSlotRef {
+    pub provider_id: String,
+    pub model_id: String,
+    pub expected_binding_scope: CredentialBindingScope,
+}
+
+/// 槽位可选业务附加参数（含浮点语速，派生 `PartialEq` 而不错误派生 `Eq`）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotExtras {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_dialect: Option<ImageApiDialect>,
+}
+
+impl SlotExtras {
+    pub fn is_empty(&self) -> bool {
+        self.voice.is_none()
+            && self.speed.is_none()
+            && self.edit_model_id.is_none()
+            && self.image_dialect.is_none()
+    }
+}
+
+/// 槽位绑定状态（含浮点附加参数，派生 `PartialEq` 而非 `Eq`）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", deny_unknown_fields)]
+pub enum SlotBinding {
+    /// 使用空结构体变体以配合内部标签 `deny_unknown_fields` 拒绝多余未知字段。
+    #[serde(rename = "legacy_standalone")]
+    LegacyStandalone {},
+    #[serde(rename = "registry_ref")]
+    RegistryRef {
+        provider_id: String,
+        model_id: String,
+        expected_binding_scope: CredentialBindingScope,
+        #[serde(default, skip_serializing_if = "SlotExtras::is_empty")]
+        extras: SlotExtras,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback: Option<FallbackSlotRef>,
+    },
+}
+
+/// 四态 Fail-Closed 账本生命周期判定结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RegistryLifecycleState {
+    #[serde(rename = "uninitialized")]
+    Uninitialized,
+    #[serde(rename = "explicit_legacy")]
+    ExplicitLegacy,
+    #[serde(rename = "registry_active")]
+    RegistryActive,
+    #[serde(rename = "corrupted_or_inconsistent")]
+    CorruptedOrInconsistent,
+}
+
+/// 校验供应商不可变主键（`1..=48` 位 ASCII `[a-z0-9_-]`）。
+pub fn validate_provider_id(id: &str) -> Result<(), &'static str> {
+    if id.is_empty() || id.len() > MAX_PROVIDER_ID_LEN {
+        return Err("供应商 ID 长度必须在 1 到 48 个字符之间");
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return Err("供应商 ID 仅允许小写字母、数字、下划线与短横线");
+    }
+    Ok(())
+}
+
+/// 校验供应商显示名（`1..=40` 个字符，禁控制字符）。
+pub fn validate_provider_name(name: &str) -> Result<(), &'static str> {
+    let trimmed = name.trim();
+    let count = trimmed.chars().count();
+    if count == 0 || count > MAX_PROVIDER_NAME_CHARS {
+        return Err("供应商名称长度必须在 1 到 40 个字符之间");
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("供应商名称不能包含控制字符");
+    }
+    Ok(())
+}
+
+/// 校验通用模型 ID（`1..=120` 字符，仅允许 `[A-Za-z0-9/_.:@-]`，拒绝首尾 `/` 及空段、`.`、`..` 段防路由路径穿越）。
+pub fn validate_model_id(id: &str) -> Result<&str, &'static str> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_MODEL_ID_CHARS {
+        return Err("模型 ID 不能为空且不能超过 120 个字符");
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b':' | b'@' | b'-'))
+    {
+        return Err("模型 ID 包含非法字符");
+    }
+    if trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err("模型 ID 不能包含空段或路径跳转片段");
+    }
+    Ok(trimmed)
+}
+
+/// 校验并规范化 Gemini 原生 URL 路径内嵌的单段 `model_id`：
+/// 剥离可选前导 `"models/"` 后，要求首字符为 ASCII 字母或数字，其余仅允许 `[A-Za-z0-9_.-]` 且严禁 `..`、`/`、`:`，防路径穿越与 `:action` 注入。
+pub fn validate_gemini_model_id(raw: &str) -> Result<&str, &'static str> {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix("models/").unwrap_or(trimmed);
+    if stripped.is_empty() || stripped.len() > MAX_MODEL_ID_CHARS {
+        return Err("Gemini 模型 ID 为空或过长");
+    }
+    if !stripped
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+    {
+        return Err("Gemini 模型 ID 必须以 ASCII 字母或数字开头");
+    }
+    if stripped.contains("..") {
+        return Err("Gemini 模型 ID 不能包含路径跳转片段");
+    }
+    if !stripped
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+    {
+        return Err("Gemini 模型 ID 仅允许单段 ASCII 字母、数字、下划线、点号与短横线");
+    }
+    Ok(stripped)
+}
+
+/// 校验异步任务 `task_id` 白名单（`1..=128` 字符，仅 ASCII `[A-Za-z0-9_-]`），防止拼入轮询路径穿越。
+pub fn validate_task_id(task_id: &str) -> Result<&str, &'static str> {
+    if task_id.is_empty() || task_id.len() > MAX_TASK_ID_LEN {
+        return Err("异步任务 ID 为空或过长");
+    }
+    if !task_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("异步任务 ID 包含非法字符");
+    }
+    Ok(task_id)
+}

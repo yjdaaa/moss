@@ -12,6 +12,7 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const LAYERS = {
   // 0 边界与通用库：只放类型、协议和无业务的客户端，谁都可以依赖，自身不依赖仓库内任何 crate
   "laser-contracts": { rank: 0 },
+  "moss-ai-protocol": { rank: 0 },
   "moss-xiaozhi-proto": { rank: 0 },
   "moss-voice-local-proto": { rank: 0 },
   "moss-mcp-client": { rank: 0 },
@@ -133,6 +134,9 @@ export function parseManifest(text, known) {
   };
 }
 
+// 激光底层算法与硬件层禁止引入 AI 协议栈（正式与测试依赖一并封禁）。
+const AI_PROTOCOL_FORBIDDEN_CALLERS = new Set(["laser-core", "laser-device", "laser-tools"]);
+
 /** 判定一条依赖边是否合规；返回违规原因，合规返回 null。 */
 export function edgeViolation(from, to, devOnly, layers = LAYERS) {
   const a = layers[from];
@@ -141,7 +145,10 @@ export function edgeViolation(from, to, devOnly, layers = LAYERS) {
   if (!b) return `${to} 未登记分层`;
   if (from === to) return null;
   if (b.shell) return "应用壳不能被依赖";
-  // 测试依赖只需不依赖应用壳（测试可以借用其他域的实现做集成）
+  if (to === "moss-ai-protocol" && AI_PROTOCOL_FORBIDDEN_CALLERS.has(from)) {
+    return "底层算法与硬件层禁止依赖 moss-ai-protocol";
+  }
+  // 测试依赖只需不依赖应用壳与显式封禁边（测试可以借用其他域的实现做集成）
   if (devOnly) return null;
   if (b.rank > a.rank) return `向上依赖（第 ${a.rank} 层 → 第 ${b.rank} 层）`;
   if (b.rank === a.rank && a.rank !== 2) return `同层依赖（第 ${a.rank} 层）`;

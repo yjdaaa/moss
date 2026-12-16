@@ -1,0 +1,782 @@
+use moss_ai_protocol::capability::{
+    CapabilityProvenance, ModelCapability, ModelEndpointKind, ProviderModelEntry,
+    ProviderModelSource, infer_from_model_id, merge_model_catalog, parse_compat_model_entry,
+    parse_ollama_show_capabilities, parse_openrouter_models,
+};
+use moss_ai_protocol::dialect::{
+    CacheRequestMode, CacheResponseSignal, DialectCacheKey, DialectCapabilityCache,
+    EmbeddedErrorDecision, choice_has_reasoning, classify_embedded_upstream_error,
+    error_rejects_max_tokens, error_rejects_thinking_param, has_embedded_upstream_error,
+    looks_like_unsupported_image_error, prefers_max_completion_tokens_pure, strip_think_tags,
+    thinking_off_params_pure,
+};
+use moss_ai_protocol::registry::ProviderProtocolFamily;
+use serde_json::json;
+use std::collections::HashSet;
+
+#[test]
+fn thinking_off_params_covers_all_six_platform_families() {
+    assert_eq!(
+        thinking_off_params_pure(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen3-max"
+        )
+        .unwrap()
+        .get("enable_thinking"),
+        Some(&json!(false))
+    );
+    assert_eq!(
+        thinking_off_params_pure("https://api.siliconflow.cn/v1", "Qwen/Qwen3-32B")
+            .unwrap()
+            .get("enable_thinking"),
+        Some(&json!(false))
+    );
+    assert_eq!(
+        thinking_off_params_pure("https://ark.cn-beijing.volces.com/api/v3", "doubao-seed")
+            .unwrap()
+            .get("thinking"),
+        Some(&json!({"type": "disabled"}))
+    );
+    assert_eq!(
+        thinking_off_params_pure("https://open.bigmodel.cn/api/paas/v4", "glm-4.5")
+            .unwrap()
+            .get("thinking"),
+        Some(&json!({"type": "disabled"}))
+    );
+    assert_eq!(
+        thinking_off_params_pure("https://api.z.ai/api/paas/v4", "glm-4.5")
+            .unwrap()
+            .get("thinking"),
+        Some(&json!({"type": "disabled"}))
+    );
+    assert_eq!(
+        thinking_off_params_pure("https://openrouter.ai/api/v1", "google/gemini-3-pro")
+            .unwrap()
+            .get("reasoning"),
+        Some(&json!({"enabled": false}))
+    );
+    assert_eq!(
+        thinking_off_params_pure(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-2.5-flash"
+        )
+        .unwrap()
+        .get("reasoning_effort"),
+        Some(&json!("none"))
+    );
+    assert_eq!(
+        thinking_off_params_pure(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-3-flash"
+        )
+        .unwrap()
+        .get("reasoning_effort"),
+        Some(&json!("minimal"))
+    );
+    assert_eq!(
+        thinking_off_params_pure(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-4-pro"
+        )
+        .unwrap()
+        .get("reasoning_effort"),
+        Some(&json!("low"))
+    );
+    assert_eq!(
+        thinking_off_params_pure("https://api.openai.com/v1", "gpt-5")
+            .unwrap()
+            .get("reasoning_effort"),
+        Some(&json!("minimal"))
+    );
+    assert_eq!(
+        thinking_off_params_pure("https://api.openai.com/v1", "gpt-5.2")
+            .unwrap()
+            .get("reasoning_effort"),
+        Some(&json!("none"))
+    );
+    assert!(prefers_max_completion_tokens_pure(
+        "https://api.openai.com/v1",
+        "o4-mini"
+    ));
+    assert!(!prefers_max_completion_tokens_pure(
+        "https://api.openai.com/v1",
+        "gpt-4o"
+    ));
+}
+
+#[test]
+fn embedded_errors_and_think_strip_and_dialect_cache_edge_cases() {
+    // 3 类伪 200 错误 + HTTP 200 混合 error & choices 脏响应（B2）
+    assert!(has_embedded_upstream_error(
+        &json!({"error": {"message": "bad key"}})
+    ));
+    assert!(has_embedded_upstream_error(
+        &json!({"code": "InvalidApiKey", "message": "API Key invalid"})
+    ));
+    assert!(has_embedded_upstream_error(&json!({"success": false})));
+    assert_eq!(
+        classify_embedded_upstream_error(&json!({
+            "error": {"message": "partial fault"},
+            "choices": [{"message": {"content": "hello"}}]
+        })),
+        EmbeddedErrorDecision::AmbiguousErrorWithPayload
+    );
+    assert_eq!(
+        classify_embedded_upstream_error(&json!({
+            "choices": [{"message": {"content": "ok"}}]
+        })),
+        EmbeddedErrorDecision::Ok
+    );
+
+    assert!(error_rejects_max_tokens(
+        "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens'"
+    ));
+    assert!(error_rejects_thinking_param(
+        "unknown parameter: enable_thinking"
+    ));
+    assert!(looks_like_unsupported_image_error(
+        "This model does not support image input"
+    ));
+    assert!(!looks_like_unsupported_image_error(
+        "invalid image: base64 decode failed"
+    ));
+
+    let (clean, had) = strip_think_tags("<THINK>hidden</think>答案<think>truncated");
+    assert!(had);
+    assert_eq!(clean, "答案");
+
+    let reasoned = json!({
+        "choices": [{"message": {"content": "", "reasoning_content": "step1"}}],
+        "usage": {"completion_tokens_details": {"reasoning_tokens": 120}}
+    });
+    assert!(choice_has_reasoning(
+        reasoned.pointer("/choices/0"),
+        &reasoned
+    ));
+
+    // DialectCapabilityCache：五维键隔离 + 4 类边缘响应禁投毒
+    let cache = DialectCapabilityCache::with_capacity(4);
+    let key_chat = DialectCacheKey::new(
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://api.openai.com/v1",
+        "gpt-5",
+        CacheRequestMode::StreamChat,
+        1,
+    );
+    let key_draw = DialectCacheKey::new(
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://api.openai.com/v1",
+        "gpt-5",
+        CacheRequestMode::DrawText,
+        1,
+    );
+    let key_rev2 = DialectCacheKey::new(
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://api.openai.com/v1",
+        "gpt-5",
+        CacheRequestMode::StreamChat,
+        2,
+    );
+
+    // 4 类异常信号均不得污染缓存
+    for bad in [
+        CacheResponseSignal::EmptyWithoutToolCalls,
+        CacheResponseSignal::MixedErrorAndChoices,
+        CacheResponseSignal::SseMidStreamFailure,
+        CacheResponseSignal::UpstreamError,
+    ] {
+        assert!(!cache.record_thinking_unsupported(key_chat.clone(), bad));
+    }
+    assert_eq!(cache.thinking_unsupported_len(), 0);
+
+    // 合法纯工具调用允许写入，且只命中同五维键，不污染 DrawText 或 key_revision=2
+    assert!(
+        cache
+            .record_thinking_unsupported(key_chat.clone(), CacheResponseSignal::ValidPureToolCalls)
+    );
+    assert!(
+        cache
+            .thinking_off_params(&key_chat, "https://api.openai.com/v1", "gpt-5")
+            .is_none()
+    );
+    assert!(
+        cache
+            .thinking_off_params(&key_draw, "https://api.openai.com/v1", "gpt-5")
+            .is_some()
+    );
+    assert!(
+        cache
+            .thinking_off_params(&key_rev2, "https://api.openai.com/v1", "gpt-5")
+            .is_some()
+    );
+}
+
+#[test]
+fn model_id_heuristics_cover_40_plus_models_and_never_guess_unknown_tool_use() {
+    // 1) 完整 ID 含命名空间的专用排除项先于剥离前缀命中（I6）
+    let jev = infer_from_model_id("typesafe/jev-2.5:free");
+    assert!(jev.capabilities.is_empty());
+    assert_eq!(jev.provenance, CapabilityProvenance::HeuristicRule);
+
+    // 2) 未知模型必须保持 Unknown 空能力，绝不默认给 tool_use（I6）
+    for unknown in [
+        "acme/my-custom-ft-v1",
+        "local-unnamed-gguf:latest",
+        "mystery-model-2026",
+    ] {
+        let profile = infer_from_model_id(unknown);
+        assert!(
+            profile.capabilities.is_empty(),
+            "未知模型不应默认赋予能力: {unknown}"
+        );
+        assert_eq!(profile.provenance, CapabilityProvenance::Unknown);
+    }
+
+    // 3) 40+ 真实模型家族覆盖
+    let checks: &[(&str, &[ModelCapability], &[ModelEndpointKind])] = &[
+        ("text-embedding-3-large", &[], &[]),
+        ("BAAI/bge-m3", &[], &[]),
+        ("BAAI/bge-reranker-v2-m3", &[], &[]),
+        ("omni-moderation-latest", &[], &[]),
+        (
+            "whisper-1",
+            &[ModelCapability::Asr],
+            &[ModelEndpointKind::AudioTranscriptions],
+        ),
+        (
+            "FunAudioLLM/SenseVoiceSmall",
+            &[ModelCapability::Asr],
+            &[ModelEndpointKind::AudioTranscriptions],
+        ),
+        (
+            "fun-asr-realtime",
+            &[ModelCapability::Asr],
+            &[ModelEndpointKind::AudioTranscriptions],
+        ),
+        (
+            "paraformer-v2",
+            &[ModelCapability::Asr],
+            &[ModelEndpointKind::AudioTranscriptions],
+        ),
+        (
+            "qwen3-asr-flash",
+            &[ModelCapability::Asr],
+            &[ModelEndpointKind::AudioTranscriptions],
+        ),
+        (
+            "gpt-4o-transcribe",
+            &[ModelCapability::Asr],
+            &[ModelEndpointKind::AudioTranscriptions],
+        ),
+        (
+            "tts-1-hd",
+            &[ModelCapability::Tts],
+            &[ModelEndpointKind::AudioSpeech],
+        ),
+        (
+            "cosyvoice-v2",
+            &[ModelCapability::Tts],
+            &[ModelEndpointKind::AudioSpeech],
+        ),
+        (
+            "fish-speech-1.5",
+            &[ModelCapability::Tts],
+            &[ModelEndpointKind::AudioSpeech],
+        ),
+        (
+            "kokoro-82m",
+            &[ModelCapability::Tts],
+            &[ModelEndpointKind::AudioSpeech],
+        ),
+        (
+            "seed-tts-2.0",
+            &[ModelCapability::Tts],
+            &[ModelEndpointKind::AudioSpeech],
+        ),
+        (
+            "qwen3-tts-flash",
+            &[ModelCapability::Tts],
+            &[ModelEndpointKind::DashscopeSpeechSse],
+        ),
+        (
+            "gpt-image-1",
+            &[ModelCapability::ImageGen, ModelCapability::ImageEdit],
+            &[
+                ModelEndpointKind::ImagesGenerations,
+                ModelEndpointKind::ImagesEdits,
+            ],
+        ),
+        (
+            "google/gemini-2.5-flash-image",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::Vision,
+                ModelCapability::ImageGen,
+                ModelCapability::ImageEdit,
+            ],
+            &[
+                ModelEndpointKind::GeminiGenerateContent,
+                ModelEndpointKind::ChatCompletions,
+            ],
+        ),
+        (
+            "nano-banana-pro",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::Vision,
+                ModelCapability::ImageGen,
+                ModelCapability::ImageEdit,
+            ],
+            &[
+                ModelEndpointKind::GeminiGenerateContent,
+                ModelEndpointKind::ChatCompletions,
+            ],
+        ),
+        (
+            "qwen-image-2.0-pro",
+            &[ModelCapability::ImageGen],
+            &[ModelEndpointKind::DashscopeMultimodal],
+        ),
+        (
+            "qwen-image-edit",
+            &[ModelCapability::ImageEdit],
+            &[ModelEndpointKind::DashscopeMultimodal],
+        ),
+        (
+            "wan2.6-t2i",
+            &[ModelCapability::ImageGen],
+            &[ModelEndpointKind::DashscopeImageGenAsync],
+        ),
+        (
+            "wan2.5-t2i-preview",
+            &[ModelCapability::ImageGen],
+            &[ModelEndpointKind::DashscopeText2ImageAsync],
+        ),
+        (
+            "wanx2.1-t2i-turbo",
+            &[ModelCapability::ImageGen],
+            &[ModelEndpointKind::DashscopeText2ImageAsync],
+        ),
+        ("wanx2.1-imageedit", &[ModelCapability::ImageEdit], &[]),
+        (
+            "flux-kontext-pro",
+            &[ModelCapability::ImageGen, ModelCapability::ImageEdit],
+            &[],
+        ),
+        (
+            "dall-e-3",
+            &[ModelCapability::ImageGen],
+            &[ModelEndpointKind::ImagesGenerations],
+        ),
+        ("seedream-3.0", &[ModelCapability::ImageGen], &[]),
+        (
+            "deepseek-r1-distill-qwen-32b",
+            &[ModelCapability::Chat, ModelCapability::Reasoning],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "qwq-32b",
+            &[ModelCapability::Chat, ModelCapability::Reasoning],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "o1-mini",
+            &[ModelCapability::Chat, ModelCapability::Reasoning],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "deepseek-reasoner",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Reasoning,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "openai/gpt-5.2",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Reasoning,
+                ModelCapability::Vision,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "o3-mini",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Reasoning,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "o4-mini",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Reasoning,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "anthropic/claude-sonnet-4.5",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Reasoning,
+                ModelCapability::Vision,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "google/gemini-2.5-pro",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Reasoning,
+                ModelCapability::Vision,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "qwen3-max",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Reasoning,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "qwen2.5-vl-72b",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Vision,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "gpt-4o",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Vision,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "glm-4.5v",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Reasoning,
+                ModelCapability::Vision,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+        (
+            "kimi-k2.5",
+            &[
+                ModelCapability::Chat,
+                ModelCapability::ToolUse,
+                ModelCapability::Vision,
+            ],
+            &[ModelEndpointKind::ChatCompletions],
+        ),
+    ];
+    for &(id, expected_caps, expected_eps) in checks {
+        let p = infer_from_model_id(id);
+        assert_eq!(
+            p.provenance,
+            CapabilityProvenance::HeuristicRule,
+            "model={id}"
+        );
+        for cap in expected_caps {
+            assert!(
+                p.capabilities.contains(cap),
+                "model={id} 应包含能力 {cap:?}, 实际 {:?}",
+                p.capabilities
+            );
+        }
+        assert_eq!(
+            p.capabilities.len(),
+            expected_caps.len(),
+            "model={id} 能力集合不匹配: {:?}",
+            p.capabilities
+        );
+        for ep in expected_eps {
+            assert!(
+                p.endpoints.contains(ep),
+                "model={id} 应包含端点 {ep:?}, 实际 {:?}",
+                p.endpoints
+            );
+        }
+    }
+}
+
+#[test]
+fn openrouter_ollama_magpie_metadata_and_catalog_merge_retention() {
+    // OpenRouter：读 architecture.{input,output}_modalities，不把对话 audio 模态误标为 /audio/{transcriptions,speech}
+    let models = json!({
+        "data": [
+            {
+                "id": "openai/gpt-4o-audio-preview",
+                "architecture": {
+                    "input_modalities": ["text", "audio"],
+                    "output_modalities": ["text", "audio"]
+                },
+                "supported_parameters": ["tools"]
+            },
+            {
+                "id": "google/gemini-2.5-flash-image",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text", "image"]
+                },
+                "supported_parameters": []
+            }
+        ]
+    });
+    let images = json!({
+        "data": [
+            {
+                "id": "google/gemini-2.5-flash-image",
+                "supported_parameters": { "input_references": { "max": 4 } }
+            }
+        ]
+    });
+    let parsed = parse_openrouter_models(Some(&models), Some(&images));
+    let audio_chat = parsed
+        .iter()
+        .find(|m| m.id == "openai/gpt-4o-audio-preview")
+        .unwrap();
+    assert!(
+        audio_chat
+            .detected_capabilities
+            .contains(&ModelCapability::Chat)
+    );
+    assert!(
+        audio_chat
+            .detected_capabilities
+            .contains(&ModelCapability::ToolUse)
+    );
+    assert!(
+        !audio_chat
+            .supported_endpoints
+            .contains(&ModelEndpointKind::AudioTranscriptions)
+    );
+    assert!(
+        !audio_chat
+            .supported_endpoints
+            .contains(&ModelEndpointKind::AudioSpeech)
+    );
+
+    let img_model = parsed
+        .iter()
+        .find(|m| m.id == "google/gemini-2.5-flash-image")
+        .unwrap();
+    assert!(
+        img_model
+            .detected_capabilities
+            .contains(&ModelCapability::ImageGen)
+    );
+    assert!(
+        img_model
+            .detected_capabilities
+            .contains(&ModelCapability::ImageEdit)
+    );
+    assert!(
+        img_model
+            .supported_endpoints
+            .contains(&ModelEndpointKind::ImagesGenerations)
+    );
+    assert!(
+        img_model
+            .supported_endpoints
+            .contains(&ModelEndpointKind::ImagesEdits)
+    );
+
+    // Ollama /api/show 原生 capabilities
+    let ollama = parse_ollama_show_capabilities(
+        "my-local-quant:q4",
+        &json!({"capabilities": ["completion", "tools", "vision", "thinking"]}),
+    );
+    assert_eq!(ollama.provenance, CapabilityProvenance::UpstreamMetadata);
+    assert_eq!(ollama.effective_capabilities().len(), 4);
+
+    // Magpie kind=image 路由到 ImagesGenerations，不走 Chat
+    let magpie_img = parse_compat_model_entry(&json!({"id": "custom-flux"}), true).unwrap();
+    assert_eq!(
+        magpie_img.supported_endpoints,
+        vec![ModelEndpointKind::ImagesGenerations]
+    );
+    assert!(
+        !magpie_img
+            .detected_capabilities
+            .contains(&ModelCapability::Chat)
+    );
+
+    // 目录合并：手工条目 & 覆写不丢、分页失败不删旧模型、上限按 4 档优先级保留（M2）
+    let existing = vec![
+        ProviderModelEntry {
+            id: "bound-model".to_owned(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: vec![ModelCapability::Chat],
+            supported_endpoints: vec![ModelEndpointKind::ChatCompletions],
+            provenance: CapabilityProvenance::UpstreamMetadata,
+            capability_overrides: None,
+        },
+        ProviderModelEntry {
+            id: "manual-model".to_owned(),
+            display_name: None,
+            source: ProviderModelSource::Manual,
+            detected_capabilities: vec![ModelCapability::ImageGen],
+            supported_endpoints: vec![ModelEndpointKind::DashscopeMultimodal],
+            provenance: CapabilityProvenance::HeuristicRule,
+            capability_overrides: None,
+        },
+        ProviderModelEntry {
+            id: "overridden-model".to_owned(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: vec![],
+            supported_endpoints: vec![],
+            provenance: CapabilityProvenance::Unknown,
+            capability_overrides: Some(vec![ModelCapability::Chat, ModelCapability::ToolUse]),
+        },
+        ProviderModelEntry {
+            id: "page2-old-model".to_owned(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: vec![ModelCapability::Chat],
+            supported_endpoints: vec![],
+            provenance: CapabilityProvenance::UpstreamMetadata,
+            capability_overrides: None,
+        },
+    ];
+    let discovered = vec![
+        ProviderModelEntry {
+            id: "overridden-model".to_owned(),
+            display_name: Some("Fresh Name".to_owned()),
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: vec![ModelCapability::Chat],
+            supported_endpoints: vec![ModelEndpointKind::ChatCompletions],
+            provenance: CapabilityProvenance::UpstreamMetadata,
+            capability_overrides: None,
+        },
+        ProviderModelEntry {
+            id: "upstream-new-1".to_owned(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: vec![ModelCapability::Chat],
+            supported_endpoints: vec![],
+            provenance: CapabilityProvenance::UpstreamMetadata,
+            capability_overrides: None,
+        },
+    ];
+    let bound: HashSet<String> = ["bound-model".to_owned()].into_iter().collect();
+
+    // partial_refresh = true 时，page2-old-model 必须保留
+    let partial = merge_model_catalog(&existing, &discovered, &bound, true, 10);
+    assert!(partial.iter().any(|m| m.id == "page2-old-model"));
+    let ov = partial.iter().find(|m| m.id == "overridden-model").unwrap();
+    assert_eq!(
+        ov.effective_capabilities(),
+        &[ModelCapability::Chat, ModelCapability::ToolUse]
+    );
+    assert_eq!(
+        ov.effective_provenance(),
+        CapabilityProvenance::UserOverride
+    );
+
+    // 截断到 max_models = 3：必须按 bound > manual > overridden > upstream 留下前 3 档
+    let capped = merge_model_catalog(&existing, &discovered, &bound, true, 3);
+    let ids: HashSet<&str> = capped.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["bound-model", "manual-model", "overridden-model"]
+            .into_iter()
+            .collect()
+    );
+}
+
+#[test]
+fn coarse_chat_metadata_enriches_known_families_and_o1_o4_claude4_are_recognized() {
+    // 硅基流动等粗粒度 sub_type="chat" 不得遮蔽已知模型的 tool_use / vision / reasoning
+    let qwen_vl = parse_compat_model_entry(
+        &json!({"id": "Qwen/Qwen2.5-VL-72B-Instruct", "sub_type": "chat"}),
+        false,
+    )
+    .unwrap();
+    assert!(
+        qwen_vl
+            .detected_capabilities
+            .contains(&ModelCapability::Chat)
+    );
+    assert!(
+        qwen_vl
+            .detected_capabilities
+            .contains(&ModelCapability::ToolUse)
+    );
+    assert!(
+        qwen_vl
+            .detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+
+    let qwen3 =
+        parse_compat_model_entry(&json!({"id": "Qwen/Qwen3-32B", "sub_type": "chat"}), false)
+            .unwrap();
+    assert!(
+        qwen3
+            .detected_capabilities
+            .contains(&ModelCapability::ToolUse)
+    );
+    assert!(
+        qwen3
+            .detected_capabilities
+            .contains(&ModelCapability::Reasoning)
+    );
+
+    // 粗粒度 chat 下的未知模型仍只保留 Chat，不臆断 ToolUse
+    let unknown_chat = parse_compat_model_entry(
+        &json!({"id": "acme/private-chat-v1", "sub_type": "chat"}),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        unknown_chat.detected_capabilities,
+        vec![ModelCapability::Chat]
+    );
+
+    // 显式非生成类型（embedding）绝不被合并回 chat 能力
+    let embed = parse_compat_model_entry(
+        &json!({"id": "Qwen/Qwen3-Embedding", "sub_type": "embedding"}),
+        false,
+    )
+    .unwrap();
+    assert!(embed.detected_capabilities.is_empty());
+
+    // 补齐 o1 / o1-pro / o4 / claude-4-* 家族
+    for id in ["o1", "openai/o1-2024-12-17", "o1-pro", "o4", "o4-high"] {
+        let p = infer_from_model_id(id);
+        assert_eq!(
+            p.provenance,
+            CapabilityProvenance::HeuristicRule,
+            "model={id}"
+        );
+        assert!(p.capabilities.contains(&ModelCapability::Chat));
+        assert!(p.capabilities.contains(&ModelCapability::ToolUse));
+        assert!(p.capabilities.contains(&ModelCapability::Reasoning));
+    }
+    let claude4 = infer_from_model_id("anthropic/claude-4-sonnet");
+    assert_eq!(claude4.provenance, CapabilityProvenance::HeuristicRule);
+    assert!(claude4.capabilities.contains(&ModelCapability::ToolUse));
+    assert!(claude4.capabilities.contains(&ModelCapability::Vision));
+    assert!(claude4.capabilities.contains(&ModelCapability::Reasoning));
+}

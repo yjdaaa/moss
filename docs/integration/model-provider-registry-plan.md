@@ -284,9 +284,9 @@ pub struct ModelProviderRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", deny_unknown_fields)]
 pub enum SlotBinding {
-    /// 显式声明使用该模块旧独立配置与旧密钥
+    /// 显式声明使用该模块旧独立配置与旧密钥（空结构体变体确保 serde 内部标签 deny_unknown_fields 生效）
     #[serde(rename = "legacy_standalone")]
-    LegacyStandalone,
+    LegacyStandalone {},
     /// 显式引用统一账本中的某家供应商与具体模型
     #[serde(rename = "registry_ref")]
     RegistryRef {
@@ -583,7 +583,7 @@ sequenceDiagram
 
 | 编号 | 阶段 | 收紧后的范围与随 PR 同步交付的必选验收项 | 状态 | 对应提交 |
 | --- | --- | --- | :---: | --- |
-| `PR-01` | Phase 1 | 登记并新建 Rank 0 `crates/moss-ai-protocol`（`default = []`）：纯协议类型（显式 `serde(rename)`）、URL 与 `CredentialBindingScope` 归一化（保留中转前缀）、结构化 `UpstreamError`、三级能力/端点纯函数；新增禁止 `laser-core/device/tools` 依赖该 crate 的机器检查，独立通过 4 种特征组合编译与纯函数单测 | `[ ]` | — |
+| `PR-01` | Phase 1 | 登记并新建 Rank 0 `crates/moss-ai-protocol`（`default = []`）：纯协议类型（显式 `serde(rename)`）、URL 与 `CredentialBindingScope` 归一化（保留中转前缀）、结构化 `UpstreamError`、三级能力/端点纯函数；新增禁止 `laser-core/device/tools` 依赖该 crate 的机器检查，独立通过 4 种特征组合编译与纯函数单测 | `[x]` | 本提交（PR-01） |
 | `PR-02` | Phase 1 | 分三批切换调用方（① 画板 `draw_ai_cloud` & `feedback.rs` → ② 语音 `openai.rs` / `vision.rs` / `dashscope.rs` / `models/{gateway,listing,url,probe}.rs` / `builtin/models.rs` → ③ 无鉴权防 SSRF 媒体下载）；**保留各调用方既有重试次数与中转路径前缀语义**，显式修正 UA 大小写与 IPv6 白名单漂移，每批以报文/次数/超时/缓存一致性测试验证 | `[ ]` | — |
 | `PR-03` | Phase 1 | `moss-host` 独立构建依赖树与 release 产物体积基线对比、双域 `DialectCapabilityCache` 键隔离与 4 类边缘响应缓存验证、同步 `architecture.md` / `CHANGELOG.md`、增量复审并 `--finish` 定锚 | `[ ]` | — |
 | `PR-04` | Phase 2 | `laser-runtime::provider_registry` 落地 SQLite 单一事务真源（`ai_registry_meta` / `ai_providers` / `ai_slots` + `app_secrets`）、统一锁顺序（含 `draw_ai_config_lock`）、`registry_revision` 乐观锁、四态 fail-closed、基于最终有效 URL 的 `CredentialBindingScope` 核验、只读旧配置导入预览（含 `LegacyVoiceProjection` 与真实 `moss-voice` 一致性测试；**严禁提前切换语音槽**）与崩溃/并发回归测试 | `[ ]` | — |

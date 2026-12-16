@@ -35,6 +35,14 @@ test("拒绝跨业务域、向上、同层与依赖应用壳", () => {
   assert.match(edgeViolation("laser-core", "laser-host", false), /向上依赖/);
   assert.match(edgeViolation("laser-runtime", "moss-voice", false), /向上依赖/);
   assert.match(edgeViolation("laser-contracts", "moss-mcp-client", false), /同层依赖/);
+  assert.match(edgeViolation("moss-ai-protocol", "laser-contracts", false), /同层依赖/);
+  assert.match(edgeViolation("moss-ai-protocol", "laser-core", false), /向上依赖/);
+  assert.match(edgeViolation("laser-core", "moss-ai-protocol", false), /禁止依赖 moss-ai-protocol/);
+  assert.match(edgeViolation("laser-core", "moss-ai-protocol", true), /禁止依赖 moss-ai-protocol/);
+  assert.match(edgeViolation("laser-device", "moss-ai-protocol", false), /禁止依赖 moss-ai-protocol/);
+  assert.match(edgeViolation("laser-device", "moss-ai-protocol", true), /禁止依赖 moss-ai-protocol/);
+  assert.match(edgeViolation("laser-tools", "moss-ai-protocol", false), /禁止依赖 moss-ai-protocol/);
+  assert.match(edgeViolation("laser-tools", "moss-ai-protocol", true), /禁止依赖 moss-ai-protocol/);
   assert.match(edgeViolation("laser-host", "moss-desktop", false), /应用壳/);
   assert.match(edgeViolation("laser-api", "moss-host", true), /应用壳/);
   assert.match(edgeViolation("laser-api", "new-crate", false), /未登记/);
@@ -42,6 +50,10 @@ test("拒绝跨业务域、向上、同层与依赖应用壳", () => {
 
 test("允许向下、同域与测试依赖跨域", () => {
   assert.equal(edgeViolation("laser-api", "laser-core", false), null);
+  assert.equal(edgeViolation("laser-runtime", "moss-ai-protocol", false), null);
+  assert.equal(edgeViolation("laser-api", "moss-ai-protocol", false), null);
+  assert.equal(edgeViolation("moss-voice", "moss-ai-protocol", false), null);
+  assert.equal(edgeViolation("moss-voice-providers", "moss-ai-protocol", false), null);
   assert.equal(edgeViolation("moss-voice-server", "laser-runtime", false), null);
   assert.equal(edgeViolation("moss-voice", "laser-contracts", false), null);
   assert.equal(edgeViolation("laser-host", "moss-voice", false), null);

@@ -3374,6 +3374,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "moss-ai-protocol"
+version = "0.5.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "moss-desktop"
 version = "0.5.0"
 dependencies = [

@@ -12,6 +12,7 @@ members = [
     "crates/laser-runtime",
     "crates/laser-tools",
     "crates/moss-agent",
+    "crates/moss-ai-protocol",
     "crates/moss-home",
     "crates/moss-mcp-client",
     "crates/moss-process",
