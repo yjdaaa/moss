@@ -2,6 +2,21 @@
 
 阶段收尾或交付时的构建证据：时间、大小、SHA-256 与核对说明。规则见 [`AGENTS.md`](../../AGENTS.md)。新回执追加在最前面；历史条目内嵌的 hash 仍保留在 `CHANGELOG.md` 原条目中。
 
+## `v0.5.0` 本机 macOS 通用发布包与 Apple Silicon 离线语音自用包（2026-12-16）
+
+工作区版本升至 `0.5.0` 并将 `0.5.0` 更新记录归档至 `docs/changelog/0.5.md`，在 macOS 开发机上通过 `node scripts/verify.mjs --full --e2e --serial` 全量交付验证（142 项脚本单测、根工作区与 `moss-voice-local` 格式/clippy/单测、前端 ESLint、777 项前端单测、26 项 Playwright 浏览器交互测试、前端构建与 41 项回环 E2E 测试全部通过，另通过 11 项发版门禁测试 `release-gates.test.mjs`）。随后以 `CI=true MOSS_MACOS_TARGET=universal-apple-darwin scripts/build-macos-installer.sh --without-voice-sidecar` 构建对齐云端公开版的通用架构 DMG（`arm64` + `x86_64`），并以 `--with-voice-sidecar`（`MOSS_ALLOW_UNAUDITED_SIDECAR=1`，临时移出本地许可证据归档并于退出时还原）构建仅供本机内部自用的 Apple Silicon 含离线语音辅助程序（协议 12、数据库 schema 24）完整 DMG，同时用 `scripts/quick-update-desktop.sh --with-voice-helper --with-host --version 0.5.0` 快更本机 `/Applications/MOSS.app`。交付文件与 `SHA256SUMS.txt` 位于 `target/moss-v0.5.0-local-release/`。
+
+| 产物 | UTC 时间（2026-12-16） | 字节 | SHA-256 |
+| --- | --- | ---: | --- |
+| `MOSS_0.5.0_macos_universal.dmg`（公开版同规格，不含未审计 sidecar） | 11:40:45 | 88,723,440 | `cedf169195f61664c7115fbe36112404d76744965eba447364a8d3122bd1ee99` |
+| `MOSS_0.5.0_macos_aarch64_offline_voice_internal.dmg`（本机自用，含 `moss-voice-local` 协议 12，禁止对外分发） | 11:40:45 | 53,213,322 | `c048adeeef07c4ff12bbd0ad993309f796d9b562034b60f8c3482c1a24874d61` |
+| 自用 `.app` 内 `moss-desktop`（`aarch64`） | 11:38:25 | 105,699,856 | `79ea61eeceda7be0bd05400d087a62ad1d8735d1c6fc64ba06248603a4ceb903` |
+| 自用 `.app` 内 `moss-voice-local`（`0.5.0`，协议 12） | 11:38:25 | 28,735,024 | `e0ac29d96d58ac1b6f5eb558bbc0222d8b02c6a698fe8c54a0e878f0321682fc` |
+
+核对：两份 `.app` 及 `/Applications/MOSS.app` 的 `Info.plist` `CFBundleShortVersionString` 均为 `0.5.0`，`codesign --verify --deep --strict` 与两份 DMG 的 `hdiutil verify` 均通过；尚未推送远端或创建 `v0.5.0` 标签。
+
+**未验证（`partial / unverified`）**：Windows 与 Android 安装包及 Windows/Android 平台分支以远端 GitHub Actions CI/Release 结果为准；未从新生成的两份 DMG 挂载重装验证；macOS 采用 ad-hoc 签名、未公证；带 `moss-voice-local` 的内部自用包未完成上游原生依赖许可闭环，禁止对外分发；未连接真实激光雕刻机、真实 USB/局域网摄像头与小智硬件设备。
+
 ## GitHub 仓库 `v0.4.0` 三端正式发布（2026-12-07）
 
 从 `main` 的 `9aee190` 推送附注标签 `v0.4.0`，触发 `.github/workflows/release.yml` [Run `47749740798`](https://github.com/yjdaaa/moss/actions/runs/47749740798)，Windows、macOS、Android 与发布任务全部成功。Android 固定使用 Build Tools 36.0.0 完成正式证书校验，离线语音版按原生许可门禁跳过；归档后的超长更新记录截断尾注正确指向 `docs/changelog/0.4.md`。[Release v0.4.0](https://github.com/yjdaaa/moss/releases/tag/v0.4.0) 于 05:07:33 UTC 公开并设为最新版本。
