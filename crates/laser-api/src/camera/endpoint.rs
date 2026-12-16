@@ -2,20 +2,27 @@
 //!
 //! 安全边界（全部默认拒绝）：
 //! - 仅允许规范点分十进制 IPv4（解析前逐段检验，阻止十六进制/八进制/整数/短格式/IPv6/域名/DNS 重绑定）；
-//! - 仅允许 RFC1918 私网且归属本机有效局域网网卡直连子网的目标（排除本机网卡 IP、网络地址、广播地址、回环、169.254.0.0/16、CGNAT、TUN）；
-//! - 仅允许固定端口（80 / 81 / 8080 / 8081 / 443 / 8443）与固定路径（/video / /stream / /mjpeg / /mjpeg/1 / /cam.mjpeg）；
+//! - 仅允许 RFC1918 私网且归属本机有效局域网网卡直连子网的目标（排除本机网卡 IP、网络地址、广播地址、回环、169.254.0.0/16、CGNAT、VPN/TUN 隧道接口，并经内核路由表复核出站接口）；
+//! - 仅允许固定端口（80 / 81 / 8080 / 8081 / 443 / 8443）与固定路径（/video / /videofeed / /stream / /live / /mjpeg / /mjpeg/1 / /cam.mjpeg）；
 //! - 禁止 URL 内嵌凭据、查询参数、片段、反斜杠、控制字符与百分号编码；
 //! - 仅 HTTPS 允许携带 Basic Auth，明文 HTTP 只支持匿名流；
 //! - 独立 `reqwest::Client`：禁代理、禁跳转、禁重试、不转发 MOSS 鉴权/来源头。
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, USER_AGENT};
 
 pub(crate) const ALLOWED_PORTS: &[u16] = &[80, 81, 8080, 8081, 443, 8443];
-pub(crate) const ALLOWED_PATHS: &[&str] =
-    &["/video", "/stream", "/mjpeg", "/mjpeg/1", "/cam.mjpeg"];
+pub(crate) const ALLOWED_PATHS: &[&str] = &[
+    "/video",
+    "/videofeed",
+    "/stream",
+    "/live",
+    "/mjpeg",
+    "/mjpeg/1",
+    "/cam.mjpeg",
+];
 pub(crate) const MAX_CAMERA_URL_LEN: usize = 512;
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -173,45 +180,147 @@ pub(crate) fn parse_strict_ipv4(host: &str) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(octets))
 }
 
-/// 枚举本机可用于直连局域网摄像头的 RFC1918 私网 IPv4 网卡子网。
-pub(crate) fn system_local_lan_subnets() -> Vec<LocalLanSubnet> {
-    let Ok(ifaces) = if_addrs::get_if_addrs() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
+/// 由 CIDR 前缀长度构造 IPv4 掩码（仅接受 `1..=31`，拒绝 `/0` 与 `/32`）。
+pub(crate) fn mask_from_prefixlen(prefixlen: u8) -> Option<Ipv4Addr> {
+    if !(1..=31).contains(&prefixlen) {
+        return None;
+    }
+    let bits = u32::MAX.checked_shl(32 - u32::from(prefixlen))?;
+    Some(Ipv4Addr::from(bits))
+}
+
+/// 跨平台计算网卡实际子网掩码：Windows 下 `if-addrs` 的 `netmask` 可能命中主机 `/32` 前缀，优先由 `prefixlen`（`OnLinkPrefixLength`）还原。
+pub(crate) fn effective_ipv4_netmask_for_platform(
+    netmask: Ipv4Addr,
+    prefixlen: u8,
+    prefer_prefixlen: bool,
+) -> Ipv4Addr {
+    if prefer_prefixlen {
+        return mask_from_prefixlen(prefixlen).unwrap_or(netmask);
+    }
+    let mask_u32 = u32::from(netmask);
+    if mask_u32 == 0 || mask_u32 == u32::MAX {
+        return mask_from_prefixlen(prefixlen).unwrap_or(netmask);
+    }
+    netmask
+}
+
+/// 识别并排除 VPN / TUN / 代理 / 容器 / 点对点虚拟隧道网卡，避免把跨网 VPN 路由误认作本机直连局域网。
+pub(crate) fn is_excluded_tunnel_interface(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const PREFIXES: &[&str] = &[
+        "utun",
+        "tun",
+        "tap",
+        "wg",
+        "ppp",
+        "ipsec",
+        "gif",
+        "stf",
+        "llw",
+        "awdl",
+        "anpi",
+        "docker",
+        "veth",
+        "virbr",
+        "cni",
+        "flannel",
+        "podman",
+        "zt",
+        "tailscale",
+    ];
+    if PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    const SUBSTRINGS: &[&str] = &[
+        "tailscale",
+        "wireguard",
+        "wintun",
+        "openvpn",
+        "tap-windows",
+        "zerotier",
+        "clash",
+        "mihomo",
+        "sing-box",
+        "nordlynx",
+        "mullvad",
+        "cloudflare",
+        "warp",
+        "vpn",
+        "vethernet (wsl",
+        "vethernet (default switch",
+    ];
+    SUBSTRINGS.iter().any(|s| lower.contains(s))
+}
+
+struct LanInterfaceSnapshot {
+    all_local_ipv4s: Vec<Ipv4Addr>,
+    lan_subnets: Vec<LocalLanSubnet>,
+}
+
+/// 单次网卡快照：同时收集全部本机 IPv4（含隧道/虚拟网卡，防止指向本机任何接口）与可用于直连局域网的非隧道私网子网；
+/// 枚举失败一律 fail-closed 拒绝，避免分两次枚举产生竞态或漏判。
+fn system_lan_snapshot() -> Result<LanInterfaceSnapshot, CameraError> {
+    let ifaces = if_addrs::get_if_addrs().map_err(|_| {
+        CameraError::address_blocked("无法读取本机网卡列表，已按安全策略拒绝连接局域网摄像头")
+    })?;
+    let prefer_prefixlen = cfg!(windows);
+    let mut all_local_ipv4s = Vec::new();
+    let mut lan_subnets = Vec::new();
     for iface in ifaces {
-        if iface.is_loopback() {
-            continue;
-        }
-        if let if_addrs::IfAddr::V4(v4) = iface.addr {
+        if let if_addrs::IfAddr::V4(ref v4) = iface.addr {
             let ip = v4.ip;
-            let mask = v4.netmask;
+            if !all_local_ipv4s.contains(&ip) {
+                all_local_ipv4s.push(ip);
+            }
+            if iface.is_loopback() || is_excluded_tunnel_interface(&iface.name) {
+                continue;
+            }
             if is_rfc1918_private_ipv4(ip) {
+                let netmask =
+                    effective_ipv4_netmask_for_platform(v4.netmask, v4.prefixlen, prefer_prefixlen);
                 let subnet = LocalLanSubnet {
                     local_ip: ip,
-                    netmask: mask,
+                    netmask,
                 };
-                if !out.contains(&subnet) {
-                    out.push(subnet);
+                if !lan_subnets.contains(&subnet) {
+                    lan_subnets.push(subnet);
                 }
             }
         }
     }
-    out
+    Ok(LanInterfaceSnapshot {
+        all_local_ipv4s,
+        lan_subnets,
+    })
 }
 
-/// 收集本机全部已配置的 IPv4 地址（防止指向本机其他虚拟/物理网卡地址）。
-fn system_all_local_ipv4s() -> Vec<Ipv4Addr> {
-    let Ok(ifaces) = if_addrs::get_if_addrs() else {
-        return Vec::new();
+/// 通过内核路由表（无包外发的 UDP `connect`）复核目标 IP 的实际出站源地址确实落在已放行的直连局域网接口上。
+fn verify_outbound_lan_route(
+    target: Ipv4Addr,
+    port: u16,
+    matching_subnets: &[LocalLanSubnet],
+) -> Result<(), CameraError> {
+    let sock = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .map_err(|_| CameraError::address_blocked("无法校验局域网出站路由，已拒绝连接"))?;
+    sock.connect((target, port)).map_err(|_| {
+        CameraError::address_blocked("目标 IP 不可经由本机直连局域网路由到达，已拦截")
+    })?;
+    let Ok(std::net::SocketAddr::V4(local_v4)) = sock.local_addr() else {
+        return Err(CameraError::address_blocked(
+            "无法确认目标 IP 的局域网出站接口，已拦截",
+        ));
     };
-    let mut ips = Vec::new();
-    for iface in ifaces {
-        if let IpAddr::V4(ip) = iface.ip() {
-            ips.push(ip);
-        }
+    let src_ip = *local_v4.ip();
+    if !matching_subnets.iter().any(|sub| sub.local_ip == src_ip) {
+        return Err(CameraError::address_blocked(
+            "目标 IP 的实际出站网卡不是允许的直连局域网接口（可能经由 VPN/隧道路由），已拦截",
+        ));
     }
-    ips
+    Ok(())
 }
 
 /// 按严格白名单校验并规范化局域网 MJPEG 地址（保存配置与每次建立连接时各调用一次）。
@@ -260,13 +369,13 @@ pub(crate) fn validate_camera_endpoint(
 
     let Some((authority, path_tail)) = rest.split_once('/') else {
         return Err(CameraError::address_blocked(
-            "视频地址必须包含固定视频路径（仅支持 /video、/stream、/mjpeg、/mjpeg/1、/cam.mjpeg）",
+            "视频地址必须包含固定视频路径（仅支持 /video、/videofeed、/stream、/live、/mjpeg、/mjpeg/1、/cam.mjpeg）",
         ));
     };
     let path = format!("/{path_tail}");
     if !ALLOWED_PATHS.contains(&path.as_str()) {
         return Err(CameraError::address_blocked(
-            "视频路径不在允许范围内（仅支持 /video、/stream、/mjpeg、/mjpeg/1、/cam.mjpeg）",
+            "视频路径不在允许范围内（仅支持 /video、/videofeed、/stream、/live、/mjpeg、/mjpeg/1、/cam.mjpeg）",
         ));
     }
     if authority.is_empty() || authority.contains('[') || authority.contains(']') {
@@ -349,23 +458,33 @@ fn validate_ip_and_port(
                     "仅允许访问局域网私网 IPv4（10.x / 172.16-31.x / 192.168.x），已拦截公网、回环及保留地址",
                 ));
             }
-            let local_ips = system_all_local_ipv4s();
-            if local_ips.contains(&ip) {
+            let snapshot = system_lan_snapshot()?;
+            if snapshot.all_local_ipv4s.contains(&ip) {
                 return Err(CameraError::address_blocked(
                     "不允许将本机自身 IP 作为局域网摄像头上游地址",
                 ));
             }
-            let subnets = system_local_lan_subnets();
-            if subnets.iter().any(|sub| sub.is_network_or_broadcast(ip)) {
+            if snapshot
+                .lan_subnets
+                .iter()
+                .any(|sub| sub.is_network_or_broadcast(ip))
+            {
                 return Err(CameraError::address_blocked(
                     "目标 IP 属于本机直连子网的网络地址或广播地址，已拦截",
                 ));
             }
-            if !subnets.iter().any(|sub| sub.contains_peer(ip)) {
+            let matching_subnets: Vec<LocalLanSubnet> = snapshot
+                .lan_subnets
+                .iter()
+                .copied()
+                .filter(|sub| sub.contains_peer(ip))
+                .collect();
+            if matching_subnets.is_empty() {
                 return Err(CameraError::address_blocked(
                     "目标 IP 不在本机当前直连的局域网子网内（或为网络/广播地址），已拦截",
                 ));
             }
+            verify_outbound_lan_route(ip, port, &matching_subnets)?;
             Ok(())
         }
         #[cfg(test)]

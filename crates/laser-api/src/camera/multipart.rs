@@ -33,6 +33,14 @@ pub(crate) struct ValidatedJpegFrame {
     pub(crate) height: u32,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum ParsedFrame {
+    /// 已通过体积、SOI/EOI 与分辨率/像素头校验的 JPEG 帧（交付前再由调用方做完整像素解码校验）。
+    HeaderValid(ValidatedJpegFrame),
+    /// 合法 `image/jpeg` 分片在传输中出现截断或内容损坏（由上游决定首次拒连还是流中有限丢帧）。
+    CorruptJpeg(&'static str),
+}
+
 fn is_rfc2046_bchar(b: u8) -> bool {
     b.is_ascii_alphanumeric()
         || matches!(
@@ -123,8 +131,16 @@ pub(crate) fn parse_multipart_boundaries(
     Ok(delims)
 }
 
-/// 严格校验单帧 JPEG：SOI/EOI 标记、尺寸上限（防解压炸弹）与真实可解码性。
-pub(crate) fn validate_jpeg_frame(bytes: Vec<u8>) -> Result<ValidatedJpegFrame, MultipartError> {
+fn jpeg_decode_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_FRAME_SIDE_PX);
+    limits.max_image_height = Some(MAX_FRAME_SIDE_PX);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    limits
+}
+
+/// 校验单帧 JPEG 的体积、SOI/EOI 与头部分辨率/像素安全上限（区分致命超限与偶发传输损坏）。
+pub(crate) fn validate_jpeg_header(bytes: Vec<u8>) -> Result<ParsedFrame, MultipartError> {
     if bytes.len() > MAX_JPEG_FRAME_BYTES {
         return Err(MultipartError::FrameTooLarge);
     }
@@ -134,21 +150,23 @@ pub(crate) fn validate_jpeg_frame(bytes: Vec<u8>) -> Result<ValidatedJpegFrame, 
         || bytes[bytes.len() - 2] != 0xFF
         || bytes[bytes.len() - 1] != 0xD9
     {
-        return Err(MultipartError::InvalidStream(
-            "单帧数据不是完整的 JPEG 图片",
-        ));
+        return Ok(ParsedFrame::CorruptJpeg("单帧数据不是完整的 JPEG 图片"));
     }
 
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_FRAME_SIDE_PX);
-    limits.max_image_height = Some(MAX_FRAME_SIDE_PX);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
-
+    let limits = jpeg_decode_limits();
     let mut reader = ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Jpeg);
-    reader.limits(limits.clone());
-    let (width, height) = reader
-        .into_dimensions()
-        .map_err(|_| MultipartError::InvalidStream("JPEG 图片头损坏或尺寸超限"))?;
+    reader.limits(limits);
+    let (width, height) = match reader.into_dimensions() {
+        Ok(dims) => dims,
+        Err(image::ImageError::Limits(_)) => {
+            return Err(MultipartError::InvalidStream(
+                "视频帧分辨率超出安全上限（长边 ≤ 4096 且像素 ≤ 400 万）",
+            ));
+        }
+        Err(_) => {
+            return Ok(ParsedFrame::CorruptJpeg("JPEG 图片头损坏或尺寸异常"));
+        }
+    };
     if width == 0
         || height == 0
         || width > MAX_FRAME_SIDE_PX
@@ -160,19 +178,23 @@ pub(crate) fn validate_jpeg_frame(bytes: Vec<u8>) -> Result<ValidatedJpegFrame, 
         ));
     }
 
-    let mut decoder = ImageReader::with_format(Cursor::new(&bytes), image::ImageFormat::Jpeg);
-    decoder.limits(limits);
-    decoder
-        .decode()
-        .map_err(|_| MultipartError::InvalidStream("JPEG 图片内容损坏，无法解码"))?;
-
-    Ok(ValidatedJpegFrame {
+    Ok(ParsedFrame::HeaderValid(ValidatedJpegFrame {
         bytes,
         #[cfg(test)]
         width,
         #[cfg(test)]
         height,
-    })
+    }))
+}
+
+/// 完整解码校验 JPEG 像素内容（用于首帧与所有真正发布下发给客户端的帧）。
+pub(crate) fn verify_jpeg_full_decode(bytes: &[u8]) -> Result<(), &'static str> {
+    let mut decoder = ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
+    decoder.limits(jpeg_decode_limits());
+    decoder
+        .decode()
+        .map(|_| ())
+        .map_err(|_| "JPEG 图片内容损坏，无法解码")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,14 +315,20 @@ fn match_delimiter_at_start(buf: &[u8], delims: &[Vec<u8>]) -> DelimLineMatch {
         if rest.is_empty() {
             return DelimLineMatch::NeedMore;
         }
-        // 结束分隔符 `--<boundary>--`（等待后续字节再判定，确保单块与多块切分行为完全一致；无尾换行由 finish_eof 收尾）
+        // 结束分隔符 `--<boundary>--`：仅收到单个 `-` 时需继续等待，避免拆包误判 NoMatch（I7）
+        if rest == b"-" {
+            need_more = true;
+            continue;
+        }
         if rest.starts_with(b"--") {
             if rest.len() == 2 {
-                return DelimLineMatch::NeedMore;
+                need_more = true;
+                continue;
             }
             if rest[2] == b'\r' {
                 if rest.len() < 4 {
-                    return DelimLineMatch::NeedMore;
+                    need_more = true;
+                    continue;
                 }
                 if rest[3] == b'\n' {
                     return DelimLineMatch::EndStream(delim.len() + 4);
@@ -346,54 +374,84 @@ fn match_delimiter_at_start(buf: &[u8], delims: &[Vec<u8>]) -> DelimLineMatch {
     }
 }
 
+/// 逐行识别分片头结束空行：统一支持 `\r\n\r\n`、`\n\n`、`\r\n\n` 及混用的 `\n\r\n`（M1）。
+/// 返回 `(header_end, body_start)`，其中 `header_end` 不含末尾换行与终止空行。
 fn find_header_end(buf: &[u8]) -> Option<(usize, usize)> {
-    let mut i = 0;
-    while i < buf.len() {
-        if i + 3 < buf.len() && &buf[i..i + 4] == b"\r\n\r\n" {
-            return Some((i, i + 4));
+    let mut line_start = 0usize;
+    while line_start < buf.len() {
+        let rel_nl = buf[line_start..].iter().position(|&b| b == b'\n')?;
+        let nl = line_start + rel_nl;
+        let line_end = if nl > line_start && buf[nl - 1] == b'\r' {
+            nl - 1
+        } else {
+            nl
+        };
+        if line_end == line_start {
+            let mut header_end = line_start;
+            if header_end > 0 && buf[header_end - 1] == b'\n' {
+                header_end -= 1;
+                if header_end > 0 && buf[header_end - 1] == b'\r' {
+                    header_end -= 1;
+                }
+            }
+            return Some((header_end, nl + 1));
         }
-        if i + 1 < buf.len() && &buf[i..i + 2] == b"\n\n" {
-            return Some((i, i + 2));
-        }
-        i += 1;
+        line_start = nl + 1;
     }
     None
 }
 
-fn find_delimited_body_end(buf: &[u8], delims: &[Vec<u8>]) -> Option<(usize, usize, bool)> {
-    // 扫描 `\r\n<delim>` 或 `\n<delim>`
-    let mut i = 0;
+enum DelimScan {
+    Found {
+        body_end: usize,
+        next_start: usize,
+        is_end: bool,
+    },
+    /// 在 `resume_pos` 遇到不完整分隔线前缀或行尾，下次从 `resume_pos` 续扫（O(n)，I8）。
+    Pending(usize),
+}
+
+fn find_delimited_body_end(buf: &[u8], delims: &[Vec<u8>], start_pos: usize) -> DelimScan {
+    // 仅从上次扫描游标 `start_pos` 向前查找 `\r\n<delim>` 或 `\n<delim>`
+    let mut i = start_pos.min(buf.len());
     while i < buf.len() {
-        let (body_end, delim_start) = if buf[i] == b'\n' {
-            let be = if i > 0 && buf[i - 1] == b'\r' {
-                i - 1
-            } else {
-                i
-            };
-            (be, i + 1)
-        } else {
-            i += 1;
-            continue;
+        let Some(rel_nl) = buf[i..].iter().position(|&b| b == b'\n') else {
+            return DelimScan::Pending(buf.len());
         };
+        let nl = i + rel_nl;
+        let body_end = if nl > 0 && buf[nl - 1] == b'\r' {
+            nl - 1
+        } else {
+            nl
+        };
+        let delim_start = nl + 1;
         match match_delimiter_at_start(&buf[delim_start..], delims) {
             DelimLineMatch::NextPart(consumed) => {
-                return Some((body_end, delim_start + consumed, false));
+                return DelimScan::Found {
+                    body_end,
+                    next_start: delim_start + consumed,
+                    is_end: false,
+                };
             }
             DelimLineMatch::EndStream(consumed) => {
-                return Some((body_end, delim_start + consumed, true));
+                return DelimScan::Found {
+                    body_end,
+                    next_start: delim_start + consumed,
+                    is_end: true,
+                };
             }
             DelimLineMatch::NeedMore => {
-                // 等待后续网络分块，避免把不完整分隔线误判为未命中
-                return None;
+                // 等待后续分块并把游标停在当前 `\n`，不回头重扫已跳过字节
+                return DelimScan::Pending(nl);
             }
             DelimLineMatch::NoMatch => {}
         }
-        i += 1;
+        i = nl + 1;
     }
-    None
+    DelimScan::Pending(buf.len())
 }
 
-/// 有界流式 MJPEG 解析器：每次喂入网络分块，产出 0..N 张已验证完整的 JPEG 帧。
+/// 有界流式 MJPEG 解析器：按状态增量消费任意网络分块，O(n) 扫描边界，产出帧校验结果。
 pub(crate) struct MultipartParser {
     delims: Vec<Vec<u8>>,
     max_delim_len: usize,
@@ -401,6 +459,7 @@ pub(crate) struct MultipartParser {
     buf: Vec<u8>,
     preamble_bytes_seen: usize,
     post_fixed_blank_lines: u8,
+    delim_scan_pos: usize,
 }
 
 impl MultipartParser {
@@ -414,6 +473,7 @@ impl MultipartParser {
             buf: Vec::with_capacity(64 * 1024),
             preamble_bytes_seen: 0,
             post_fixed_blank_lines: 0,
+            delim_scan_pos: 0,
         })
     }
 
@@ -421,28 +481,95 @@ impl MultipartParser {
         self.state == ParserState::Finished
     }
 
+    /// 严格全解码接口（供单测与全校验调用方使用）：任意损坏帧直接返回 `Err`。
+    #[cfg(test)]
     pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<Vec<ValidatedJpegFrame>, MultipartError> {
+        let outcomes = self.push_outcomes(chunk)?;
+        let mut out = Vec::with_capacity(outcomes.len());
+        for item in outcomes {
+            match item {
+                ParsedFrame::HeaderValid(frame) => {
+                    verify_jpeg_full_decode(&frame.bytes).map_err(MultipartError::InvalidStream)?;
+                    out.push(frame);
+                }
+                ParsedFrame::CorruptJpeg(msg) => return Err(MultipartError::InvalidStream(msg)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// 严格全解码收尾接口（单测使用）。
+    #[cfg(test)]
+    pub(crate) fn finish_eof(&mut self) -> Result<Vec<ValidatedJpegFrame>, MultipartError> {
+        let outcomes = self.finish_eof_outcomes()?;
+        let mut out = Vec::with_capacity(outcomes.len());
+        for item in outcomes {
+            match item {
+                ParsedFrame::HeaderValid(frame) => {
+                    verify_jpeg_full_decode(&frame.bytes).map_err(MultipartError::InvalidStream)?;
+                    out.push(frame);
+                }
+                ParsedFrame::CorruptJpeg(msg) => return Err(MultipartError::InvalidStream(msg)),
+            }
+        }
+        Ok(out)
+    }
+
+    fn current_buffer_cap(&self) -> usize {
+        match self.state {
+            ParserState::SeekFirstBoundary => MAX_PART_HEADER_BYTES + self.max_delim_len + 128,
+            ParserState::ReadHeaders => MAX_PART_HEADER_BYTES + 16,
+            ParserState::ReadFixedBody { expected_len } => expected_len,
+            ParserState::ExpectDelimiterAfterFixed => self.max_delim_len + 128,
+            ParserState::ReadDelimitedBody => MAX_JPEG_FRAME_BYTES + self.max_delim_len + 128,
+            ParserState::Finished => 0,
+        }
+    }
+
+    /// 增量喂入网络分块：按当前解析状态分段入缓冲，避免合法 2 MiB 帧与下一帧同块到达时误报 `FrameTooLarge`（I7）。
+    pub(crate) fn push_outcomes(
+        &mut self,
+        chunk: &[u8],
+    ) -> Result<Vec<ParsedFrame>, MultipartError> {
         if self.state == ParserState::Finished || chunk.is_empty() {
             return Ok(Vec::new());
         }
-        // 硬保护：任何状态下缓冲区都不能突破单帧上限 + 分隔头余量
-        let hard_cap = MAX_JPEG_FRAME_BYTES + MAX_PART_HEADER_BYTES + self.max_delim_len + 128;
-        if self.buf.len().saturating_add(chunk.len()) > hard_cap {
-            return Err(match self.state {
-                ParserState::ReadDelimitedBody | ParserState::ReadFixedBody { .. } => {
-                    MultipartError::FrameTooLarge
-                }
-                _ => MultipartError::InvalidStream("视频流分隔头超过安全长度上限"),
-            });
-        }
-        self.buf.extend_from_slice(chunk);
-
         let mut frames = Vec::new();
+        let mut rest = chunk;
+
+        while !rest.is_empty() && self.state != ParserState::Finished {
+            let cap = self.current_buffer_cap();
+            let avail = cap.saturating_sub(self.buf.len());
+            if avail > 0 {
+                let take = rest.len().min(avail);
+                self.buf.extend_from_slice(&rest[..take]);
+                rest = &rest[take..];
+            }
+            let prev_len = self.buf.len();
+            let prev_state = self.state;
+            self.advance_state(&mut frames)?;
+            if avail == 0
+                && self.state == prev_state
+                && self.buf.len() == prev_len
+                && self.state != ParserState::Finished
+            {
+                return Err(match self.state {
+                    ParserState::ReadDelimitedBody | ParserState::ReadFixedBody { .. } => {
+                        MultipartError::FrameTooLarge
+                    }
+                    _ => MultipartError::InvalidStream("视频流分隔头超过安全长度上限"),
+                });
+            }
+        }
+
+        Ok(frames)
+    }
+
+    fn advance_state(&mut self, frames: &mut Vec<ParsedFrame>) -> Result<(), MultipartError> {
         loop {
             match self.state {
                 ParserState::Finished => break,
                 ParserState::SeekFirstBoundary => {
-                    // 支持直接从第 0 字节开始或有可选 preamble
                     match match_delimiter_at_start(&self.buf, &self.delims) {
                         DelimLineMatch::NextPart(consumed) => {
                             self.buf.drain(..consumed);
@@ -457,7 +584,6 @@ impl MultipartParser {
                         DelimLineMatch::NeedMore => break,
                         DelimLineMatch::NoMatch => {}
                     }
-                    // 在前导区按行向前查找首个分隔线（累计前导总字节同样受 8 KiB 上限约束，防无限空行前导 DoS）
                     if let Some(nl) = self.buf.iter().position(|&b| b == b'\n') {
                         self.preamble_bytes_seen = self.preamble_bytes_seen.saturating_add(nl + 1);
                         self.buf.drain(..=nl);
@@ -479,7 +605,8 @@ impl MultipartParser {
                 }
                 ParserState::ReadHeaders => {
                     let Some((header_end, body_start)) = find_header_end(&self.buf) else {
-                        if self.buf.len() > MAX_PART_HEADER_BYTES {
+                        // 预留最多 4 字节给未完整到达的 `\r\n\r\n` 终止符（I7）
+                        if self.buf.len() > MAX_PART_HEADER_BYTES + 4 {
                             return Err(MultipartError::InvalidStream("单帧头部超过 8 KiB 上限"));
                         }
                         break;
@@ -489,6 +616,7 @@ impl MultipartParser {
                     }
                     let headers = parse_part_headers(&self.buf[..header_end])?;
                     self.buf.drain(..body_start);
+                    self.delim_scan_pos = 0;
                     self.state = match headers.content_length {
                         Some(expected_len) => ParserState::ReadFixedBody { expected_len },
                         None => ParserState::ReadDelimitedBody,
@@ -499,12 +627,12 @@ impl MultipartParser {
                         break;
                     }
                     let body: Vec<u8> = self.buf.drain(..expected_len).collect();
-                    frames.push(validate_jpeg_frame(body)?);
+                    // 先推进状态再校验 JPEG，确保流中丢弃单帧坏图时解析器保持同步
                     self.post_fixed_blank_lines = 0;
                     self.state = ParserState::ExpectDelimiterAfterFixed;
+                    frames.push(validate_jpeg_header(body)?);
                 }
                 ParserState::ExpectDelimiterAfterFixed => {
-                    // 跳过帧尾可选 CRLF/LF（最多跳过 2 行空行，防无限空行 DoS）
                     while self.post_fixed_blank_lines < 2 {
                         if self.buf.starts_with(b"\r\n") {
                             self.buf.drain(..2);
@@ -540,40 +668,50 @@ impl MultipartParser {
                     }
                 }
                 ParserState::ReadDelimitedBody => {
-                    let Some((body_end, next_start, is_end)) =
-                        find_delimited_body_end(&self.buf, &self.delims)
-                    else {
-                        if self.buf.len() > MAX_JPEG_FRAME_BYTES + self.max_delim_len + 16 {
-                            return Err(MultipartError::FrameTooLarge);
+                    match find_delimited_body_end(&self.buf, &self.delims, self.delim_scan_pos) {
+                        DelimScan::Pending(resume_pos) => {
+                            self.delim_scan_pos = resume_pos;
+                            // 仅当已扫过的纯帧体字节必然超过 2 MiB + 1 组可选空行与换行时判超限（I7）
+                            if resume_pos > MAX_JPEG_FRAME_BYTES + 3 {
+                                return Err(MultipartError::FrameTooLarge);
+                            }
+                            break;
                         }
-                        break;
-                    };
-                    if body_end > MAX_JPEG_FRAME_BYTES {
-                        return Err(MultipartError::FrameTooLarge);
+                        DelimScan::Found {
+                            body_end,
+                            next_start,
+                            is_end,
+                        } => {
+                            let mut trimmed_end = body_end;
+                            if trimmed_end >= 2
+                                && &self.buf[trimmed_end - 2..trimmed_end] == b"\r\n"
+                            {
+                                trimmed_end -= 2;
+                            } else if trimmed_end >= 1 && self.buf[trimmed_end - 1] == b'\n' {
+                                trimmed_end -= 1;
+                            }
+                            if trimmed_end > MAX_JPEG_FRAME_BYTES {
+                                return Err(MultipartError::FrameTooLarge);
+                            }
+                            let body = self.buf[..trimmed_end].to_vec();
+                            self.buf.drain(..next_start);
+                            self.delim_scan_pos = 0;
+                            self.state = if is_end {
+                                ParserState::Finished
+                            } else {
+                                ParserState::ReadHeaders
+                            };
+                            frames.push(validate_jpeg_header(body)?);
+                        }
                     }
-                    let mut trimmed_end = body_end;
-                    // 无 Content-Length 推流端常在 JPEG 帧尾与分隔线之间多发 1 个空行（`\r\n` 或 `\n`），至多剥离 1 组
-                    if trimmed_end >= 2 && &self.buf[trimmed_end - 2..trimmed_end] == b"\r\n" {
-                        trimmed_end -= 2;
-                    } else if trimmed_end >= 1 && self.buf[trimmed_end - 1] == b'\n' {
-                        trimmed_end -= 1;
-                    }
-                    let body = self.buf[..trimmed_end].to_vec();
-                    self.buf.drain(..next_start);
-                    frames.push(validate_jpeg_frame(body)?);
-                    self.state = if is_end {
-                        ParserState::Finished
-                    } else {
-                        ParserState::ReadHeaders
-                    };
                 }
             }
         }
-        Ok(frames)
+        Ok(())
     }
 
     /// 上游流正常到达 EOF 时收尾：若缓冲恰好停在无尾换行的 `--<boundary>--`（固定或无 Content-Length 末帧），补足结束判定并产出末帧。
-    pub(crate) fn finish_eof(&mut self) -> Result<Vec<ValidatedJpegFrame>, MultipartError> {
+    pub(crate) fn finish_eof_outcomes(&mut self) -> Result<Vec<ParsedFrame>, MultipartError> {
         if self.state == ParserState::Finished || self.buf.is_empty() {
             return Ok(Vec::new());
         }
@@ -584,7 +722,7 @@ impl MultipartParser {
             }
         });
         if ends_with_bare_close {
-            return self.push(b"\r\n");
+            return self.push_outcomes(b"\r\n");
         }
         Ok(Vec::new())
     }

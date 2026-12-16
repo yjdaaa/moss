@@ -1,10 +1,76 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isTauriHost } from "./authSession.js";
 import {
   CAMERA_WINDOW_HIDDEN_EVENT,
+  DEFAULT_USB_CAMERA_PREFS,
+  USB_CAMERA_PREFS_KEY,
+  normalizeUsbCameraPrefs,
   normalizeVideoInputDevices,
+  resolveUsbVideoConstraints,
   usbCameraErrorText,
   usbCameraSupportView,
 } from "./cameraState.js";
+
+function readUsbCameraPrefs() {
+  try {
+    const raw = globalThis.localStorage?.getItem(USB_CAMERA_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_USB_CAMERA_PREFS };
+    return normalizeUsbCameraPrefs(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_USB_CAMERA_PREFS };
+  }
+}
+
+function writeUsbCameraPrefs(next) {
+  try {
+    globalThis.localStorage?.setItem(
+      USB_CAMERA_PREFS_KEY,
+      JSON.stringify(normalizeUsbCameraPrefs(next)),
+    );
+  } catch {
+    // 存储受限时仅在当前会话生效
+  }
+}
+
+const EMPTY_HW_CONTROLS = Object.freeze({
+  canLockFocus: false,
+  canLockExposure: false,
+  focusLocked: false,
+  exposureLocked: false,
+  focusAutoMode: "continuous",
+  exposureAutoMode: "continuous",
+});
+
+function pickAutoControlMode(modes) {
+  if (modes.includes("continuous")) return "continuous";
+  if (modes.includes("single-shot")) return "single-shot";
+  const fallback = modes.find((m) => m && m !== "manual");
+  return fallback || "continuous";
+}
+
+function readTrackHardwareControls(track) {
+  if (!track || typeof track.getCapabilities !== "function") {
+    return { ...EMPTY_HW_CONTROLS };
+  }
+  try {
+    const caps = track.getCapabilities() || {};
+    const settings = typeof track.getSettings === "function" ? (track.getSettings() || {}) : {};
+    const focusModes = Array.isArray(caps.focusMode) ? caps.focusMode : [];
+    const exposureModes = Array.isArray(caps.exposureMode) ? caps.exposureMode : [];
+    const canLockFocus = focusModes.includes("manual");
+    const canLockExposure = exposureModes.includes("manual");
+    return {
+      canLockFocus,
+      canLockExposure,
+      focusLocked: canLockFocus && settings.focusMode === "manual",
+      exposureLocked: canLockExposure && settings.exposureMode === "manual",
+      focusAutoMode: pickAutoControlMode(focusModes),
+      exposureAutoMode: pickAutoControlMode(exposureModes),
+    };
+  } catch {
+    return { ...EMPTY_HW_CONTROLS };
+  }
+}
 
 function stopMediaStream(stream) {
   if (!stream) return;
@@ -22,23 +88,6 @@ function stopMediaStream(stream) {
   }
 }
 
-function buildVideoConstraints(deviceId, strictFramerate = true) {
-  const video = strictFramerate
-    ? {
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 30, max: 30 },
-      }
-    : {};
-  if (deviceId) {
-    video.deviceId = { exact: deviceId };
-  }
-  return {
-    audio: false,
-    video: Object.keys(video).length > 0 ? video : true,
-  };
-}
-
 /**
  * 本机 USB 摄像头采集生命周期 Hook（Phase 1）：
  * - 打开页面绝不自动调用 `getUserMedia`；
@@ -50,9 +99,15 @@ export function useUsbCamera({
   isRemote = false,
   isAndroid = false,
 } = {}) {
+  const initialPrefs = useMemo(() => readUsbCameraPrefs(), []);
   const [status, setStatus] = useState("idle"); // idle | starting | live | error
   const [devices, setDevices] = useState([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState("");
+  const [devicesEnumerated, setDevicesEnumerated] = useState(false);
+  const [devicesRedacted, setDevicesRedacted] = useState(false);
+  const [selectedDeviceId, setSelectedDeviceId] = useState(initialPrefs.deviceId);
+  const [resolutionPreset, setResolutionPresetState] = useState(initialPrefs.resolution);
+  const [fpsPreset, setFpsPresetState] = useState(initialPrefs.fps);
+  const [hardwareControls, setHardwareControls] = useState(() => ({ ...EMPTY_HW_CONTROLS }));
   const [activeDeviceLabel, setActiveDeviceLabel] = useState("");
   const [resolution, setResolution] = useState(null); // { width, height } | null
   const [fps, setFps] = useState(null);
@@ -65,13 +120,24 @@ export function useUsbCamera({
   const enumGenRef = useRef(0);
   const mountedRef = useRef(true);
   const activeRef = useRef(active);
-  const selectedDeviceRef = useRef("");
+  const selectedDeviceRef = useRef(initialPrefs.deviceId);
+  const resolutionPresetRef = useRef(initialPrefs.resolution);
+  const fpsPresetRef = useRef(initialPrefs.fps);
   const statusRef = useRef("idle");
   const vfcIdRef = useRef(null);
   const fpsWindowRef = useRef({ startedAt: 0, frames: 0 });
   const hideListenerRef = useRef({ required: false, ready: false, promise: null });
 
   activeRef.current = active;
+
+  const persistPrefs = useCallback((patch = {}) => {
+    const next = normalizeUsbCameraPrefs({
+      deviceId: patch.deviceId !== undefined ? patch.deviceId : selectedDeviceRef.current,
+      resolution: patch.resolution !== undefined ? patch.resolution : resolutionPresetRef.current,
+      fps: patch.fps !== undefined ? patch.fps : fpsPresetRef.current,
+    });
+    writeUsbCameraPrefs(next);
+  }, []);
 
   const setStatusSync = useCallback((next) => {
     statusRef.current = next;
@@ -81,6 +147,14 @@ export function useUsbCamera({
   useEffect(() => {
     selectedDeviceRef.current = selectedDeviceId;
   }, [selectedDeviceId]);
+
+  useEffect(() => {
+    resolutionPresetRef.current = resolutionPreset;
+  }, [resolutionPreset]);
+
+  useEffect(() => {
+    fpsPresetRef.current = fpsPreset;
+  }, [fpsPreset]);
 
   const support = useMemo(() => {
     const nav = typeof navigator !== "undefined" ? navigator : null;
@@ -113,11 +187,22 @@ export function useUsbCamera({
     enumGenRef.current += 1;
     const enumGen = enumGenRef.current;
     try {
-      const list = normalizeVideoInputDevices(await md.enumerateDevices());
+      const rawList = await md.enumerateDevices();
+      const list = normalizeVideoInputDevices(rawList);
       if (!mountedRef.current || enumGenRef.current !== enumGen) {
         return null;
       }
+      const hasRedactedVideoInput =
+        list.length === 0
+        && Array.isArray(rawList)
+        && rawList.some((d) => d?.kind === "videoinput" && !String(d?.deviceId || "").trim());
       setDevices(list);
+      setDevicesEnumerated(true);
+      setDevicesRedacted(hasRedactedVideoInput);
+      if (!selectedDeviceRef.current && list.length > 0) {
+        selectedDeviceRef.current = list[0].deviceId;
+        setSelectedDeviceId(list[0].deviceId);
+      }
       return list;
     } catch {
       return null;
@@ -145,6 +230,7 @@ export function useUsbCamera({
     setResolution(null);
     setFps(null);
     setActiveDeviceLabel("");
+    setHardwareControls({ ...EMPTY_HW_CONTROLS });
     if (!keepError) setError("");
     setNotice(reasonNotice || "");
   }, [cancelFpsLoop, setStatusSync]);
@@ -186,13 +272,15 @@ export function useUsbCamera({
     vfcIdRef.current = videoEl.requestVideoFrameCallback(onFrame);
   }, [cancelFpsLoop]);
 
-  const start = useCallback(async (requestedDeviceId = undefined) => {
+  const start = useCallback(async (requestedDeviceId = undefined, overrides = {}) => {
     if (!support.supported) {
       setError(support.reason || "当前环境不支持本机摄像头预览");
       setStatusSync("error");
       return false;
     }
     const targetId = requestedDeviceId !== undefined ? requestedDeviceId : selectedDeviceRef.current;
+    const targetResolution = overrides.resolution ?? resolutionPresetRef.current;
+    const targetFps = overrides.fps ?? fpsPresetRef.current;
     // 启动或切设备前先彻底停止旧流，防止多流并存或被系统拒绝打开
     reqGenRef.current += 1;
     const gen = reqGenRef.current;
@@ -215,8 +303,9 @@ export function useUsbCamera({
     setResolution(null);
     setFps(null);
     setActiveDeviceLabel("");
+    setHardwareControls({ ...EMPTY_HW_CONTROLS });
 
-    // 桌面 Tauri 环境必须确认托盘停流监听已就绪，防止监听失败或竞态时窗口隐藏后继续采集
+    // 桌面 Tauri 环境必须确认托盘停流监听已就绪，防止监听接口缺失或注册失败时窗口隐藏后继续采集（修复 I12）
     const hideListener = hideListenerRef.current;
     if (hideListener.required) {
       if (hideListener.promise) {
@@ -232,7 +321,7 @@ export function useUsbCamera({
       }
       if (!hideListenerRef.current.ready) {
         setStatusSync("error");
-        setError("桌面托盘停流监听初始化失败，为保护隐私已阻止开启本机摄像头，请刷新页面或重启应用。");
+        setError("桌面托盘停流监听初始化失败（接口缺失或注册异常），为保护隐私已阻止开启本机摄像头，请刷新页面或重启应用。");
         return false;
       }
     }
@@ -241,7 +330,14 @@ export function useUsbCamera({
     try {
       const md = navigator.mediaDevices;
       try {
-        stream = await md.getUserMedia(buildVideoConstraints(targetId, true));
+        stream = await md.getUserMedia(
+          resolveUsbVideoConstraints({
+            deviceId: targetId,
+            resolution: targetResolution,
+            fps: targetFps,
+            strict: true,
+          }),
+        );
       } catch (firstErr) {
         // 首次请求返回前若已停止、切源、隐藏或卸载，禁止再发第二次降级请求
         if (
@@ -261,7 +357,14 @@ export function useUsbCamera({
           !deviceIdFailed
           && (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError")
         ) {
-          stream = await md.getUserMedia(buildVideoConstraints(targetId, false));
+          stream = await md.getUserMedia(
+            resolveUsbVideoConstraints({
+              deviceId: targetId,
+              resolution: targetResolution,
+              fps: targetFps,
+              strict: false,
+            }),
+          );
         } else {
           throw firstErr;
         }
@@ -293,6 +396,7 @@ export function useUsbCamera({
       if (actualDeviceId) {
         setSelectedDeviceId(actualDeviceId);
         selectedDeviceRef.current = actualDeviceId;
+        persistPrefs({ deviceId: actualDeviceId, resolution: targetResolution, fps: targetFps });
       }
       if (Number(settings.width) > 0 && Number(settings.height) > 0) {
         setResolution({ width: Math.round(settings.width), height: Math.round(settings.height) });
@@ -300,6 +404,7 @@ export function useUsbCamera({
       if (Number(settings.frameRate) > 0) {
         setFps(Math.round(settings.frameRate * 10) / 10);
       }
+      setHardwareControls(readTrackHardwareControls(videoTrack));
 
       videoTrack.onended = () => {
         if (!mountedRef.current || reqGenRef.current !== gen) return;
@@ -320,8 +425,9 @@ export function useUsbCamera({
         setResolution(null);
         setFps(null);
         setActiveDeviceLabel("");
+        setHardwareControls({ ...EMPTY_HW_CONTROLS });
         setNotice("");
-        setError("所选摄像头已断开连接，请检查 USB 接线后重新开始预览。");
+        setError("所选摄像头已断开连接，请检查 USB 接线后重新开始预览（重新插回后将自动识别）。");
         void refreshDevices();
       };
 
@@ -386,44 +492,156 @@ export function useUsbCamera({
       }
       return false;
     }
-  }, [attachFpsLoop, cancelFpsLoop, refreshDevices, setStatusSync, support]);
+  }, [attachFpsLoop, cancelFpsLoop, persistPrefs, refreshDevices, setStatusSync, support]);
 
   const selectDevice = useCallback((nextId) => {
     const normalized = String(nextId || "");
     setSelectedDeviceId(normalized);
     selectedDeviceRef.current = normalized;
+    persistPrefs({ deviceId: normalized });
     if (statusRef.current === "live" || statusRef.current === "starting") {
       void start(normalized);
     }
-  }, [start]);
+  }, [persistPrefs, start]);
 
-  // 切离本机摄像头标签时立即停流释放设备
+  const selectResolutionPreset = useCallback((nextResolution) => {
+    const normalized = normalizeUsbCameraPrefs({
+      deviceId: selectedDeviceRef.current,
+      resolution: nextResolution,
+      fps: fpsPresetRef.current,
+    }).resolution;
+    setResolutionPresetState(normalized);
+    resolutionPresetRef.current = normalized;
+    persistPrefs({ resolution: normalized });
+    if (statusRef.current === "live" || statusRef.current === "starting") {
+      void start(undefined, { resolution: normalized, fps: fpsPresetRef.current });
+    }
+  }, [persistPrefs, start]);
+
+  const selectFpsPreset = useCallback((nextFps) => {
+    const normalized = normalizeUsbCameraPrefs({
+      deviceId: selectedDeviceRef.current,
+      resolution: resolutionPresetRef.current,
+      fps: nextFps,
+    }).fps;
+    setFpsPresetState(normalized);
+    fpsPresetRef.current = normalized;
+    persistPrefs({ fps: normalized });
+    if (statusRef.current === "live" || statusRef.current === "starting") {
+      void start(undefined, { resolution: resolutionPresetRef.current, fps: normalized });
+    }
+  }, [persistPrefs, start]);
+
+  const hwLockBusyRef = useRef(false);
+
+  const toggleHardwareLock = useCallback(async (kind) => {
+    const track = streamRef.current?.getVideoTracks?.()[0];
+    if (!track || typeof track.applyConstraints !== "function") return false;
+    const isFocus = kind === "focus";
+    const capKey = isFocus ? "canLockFocus" : "canLockExposure";
+    const lockKey = isFocus ? "focusLocked" : "exposureLocked";
+    const otherLockKey = isFocus ? "exposureLocked" : "focusLocked";
+    if (!hardwareControls[capKey] || hwLockBusyRef.current) return false;
+    const gen = reqGenRef.current;
+    const nextLocked = !hardwareControls[lockKey];
+    const nextFocusLocked = isFocus ? nextLocked : hardwareControls.focusLocked;
+    const nextExposureLocked = isFocus ? hardwareControls.exposureLocked : nextLocked;
+
+    // 保留现有分辨率/帧率/deviceId 约束，并同时携带对焦与曝光两项期望模式，防止 applyConstraints 整套替换清掉既有约束
+    const currentConstraints =
+      typeof track.getConstraints === "function" ? (track.getConstraints() || {}) : {};
+    const { advanced: _ignoredAdvanced, ...preservedTrackConstraints } = currentConstraints;
+    const fallbackBase = resolveUsbVideoConstraints({
+      deviceId: selectedDeviceRef.current,
+      resolution: resolutionPresetRef.current,
+      fps: fpsPresetRef.current,
+      strict: true,
+    }).video;
+    const baseConstraints =
+      Object.keys(preservedTrackConstraints).length > 0
+        ? preservedTrackConstraints
+        : fallbackBase;
+
+    const mergedAdvanced = {};
+    if (hardwareControls.canLockFocus) {
+      mergedAdvanced.focusMode = nextFocusLocked ? "manual" : hardwareControls.focusAutoMode;
+    }
+    if (hardwareControls.canLockExposure) {
+      mergedAdvanced.exposureMode = nextExposureLocked ? "manual" : hardwareControls.exposureAutoMode;
+    }
+
+    hwLockBusyRef.current = true;
+    try {
+      await track.applyConstraints({ ...baseConstraints, advanced: [mergedAdvanced] });
+      if (
+        !mountedRef.current
+        || reqGenRef.current !== gen
+        || streamRef.current?.getVideoTracks?.()[0] !== track
+      ) {
+        return false;
+      }
+      const latestSettings = typeof track.getSettings === "function" ? (track.getSettings() || {}) : {};
+      const reportedMode = isFocus ? latestSettings.focusMode : latestSettings.exposureMode;
+      const otherReportedMode = isFocus ? latestSettings.exposureMode : latestSettings.focusMode;
+      const driverReportedTarget = typeof reportedMode === "string" && reportedMode.length > 0;
+      const driverReportedOther = typeof otherReportedMode === "string" && otherReportedMode.length > 0;
+      const refreshed = readTrackHardwareControls(track);
+      if (!driverReportedTarget) {
+        refreshed[lockKey] = nextLocked;
+      }
+      if (!driverReportedOther) {
+        refreshed[otherLockKey] = hardwareControls[otherLockKey];
+      }
+      setHardwareControls(refreshed);
+      if (driverReportedTarget && refreshed[lockKey] !== nextLocked) {
+        setNotice(isFocus ? "当前摄像头驱动不支持手动锁定对焦。" : "当前摄像头驱动不支持手动锁定曝光。");
+        return false;
+      }
+      return true;
+    } catch {
+      if (
+        mountedRef.current
+        && reqGenRef.current === gen
+        && streamRef.current?.getVideoTracks?.()[0] === track
+      ) {
+        setNotice(isFocus ? "当前摄像头驱动不支持手动锁定对焦。" : "当前摄像头驱动不支持手动锁定曝光。");
+      }
+      return false;
+    } finally {
+      hwLockBusyRef.current = false;
+    }
+  }, [hardwareControls]);
+
+  const toggleFocusLock = useCallback(() => toggleHardwareLock("focus"), [toggleHardwareLock]);
+  const toggleExposureLock = useCallback(() => toggleHardwareLock("exposure"), [toggleHardwareLock]);
+
+  // 切入 USB 标签时主动枚举已授权设备（绝不调用 getUserMedia）；切离时立即停流并作废未完成的枚举（修复 I11）
   useEffect(() => {
-    if (!active && (statusRef.current === "live" || statusRef.current === "starting")) {
+    if (active) {
+      if (support.supported) {
+        void refreshDevices();
+      }
+      return;
+    }
+    enumGenRef.current += 1;
+    if (statusRef.current === "live" || statusRef.current === "starting") {
       stop();
     }
-  }, [active, stop]);
+  }, [active, refreshDevices, stop, support.supported]);
 
-  // 监听设备插拔（仅在 USB 源活跃且已授权或正在使用时刷新下拉列表，不自动开流）
+  // 监听设备插拔（USB 源活跃时立刻刷新下拉列表，重插已记设备后自然恢复可选，不自动开流）
   useEffect(() => {
     const md = typeof navigator !== "undefined" ? navigator.mediaDevices : null;
     if (!md || typeof md.addEventListener !== "function") return undefined;
     const handleDeviceChange = () => {
-      if (!activeRef.current) return;
-      if (
-        devices.length > 0
-        || Boolean(selectedDeviceRef.current)
-        || statusRef.current === "live"
-        || statusRef.current === "starting"
-      ) {
-        void refreshDevices();
-      }
+      if (!activeRef.current || !support.supported) return;
+      void refreshDevices();
     };
     md.addEventListener("devicechange", handleDeviceChange);
     return () => {
       md.removeEventListener("devicechange", handleDeviceChange);
     };
-  }, [devices.length, refreshDevices]);
+  }, [refreshDevices, support.supported]);
 
   // 页面隐藏、离开、桌面收进托盘（moss:window-hidden）与组件卸载时立即停流释放摄像头
   useEffect(() => {
@@ -453,30 +671,36 @@ export function useUsbCamera({
     }
     let disposed = false;
     let unlistenTauri = null;
-    if (typeof window !== "undefined" && typeof window.__TAURI__?.event?.listen === "function") {
-      const listenPromise = Promise.resolve()
-        .then(() => window.__TAURI__.event.listen(CAMERA_WINDOW_HIDDEN_EVENT, stopOnHide))
-        .then((unlisten) => {
-          if (disposed) {
-            unlisten?.();
-            return false;
-          }
-          unlistenTauri = unlisten;
-          hideListenerRef.current = { required: true, ready: true, promise: null };
-          return true;
-        })
-        .catch(() => {
-          if (!disposed) {
-            hideListenerRef.current = { required: true, ready: false, promise: null };
-            if (statusRef.current === "live" || statusRef.current === "starting") {
-              stop({ keepError: true });
-              setStatusSync("error");
-              setError("桌面托盘停流监听初始化失败，已自动停止本机摄像头预览。");
+    const desktopTauri = !isRemote && !isAndroid && isTauriHost();
+    if (desktopTauri) {
+      if (typeof window?.__TAURI__?.event?.listen === "function") {
+        const listenPromise = Promise.resolve()
+          .then(() => window.__TAURI__.event.listen(CAMERA_WINDOW_HIDDEN_EVENT, stopOnHide))
+          .then((unlisten) => {
+            if (disposed) {
+              unlisten?.();
+              return false;
             }
-          }
-          return false;
-        });
-      hideListenerRef.current = { required: true, ready: false, promise: listenPromise };
+            unlistenTauri = unlisten;
+            hideListenerRef.current = { required: true, ready: true, promise: null };
+            return true;
+          })
+          .catch(() => {
+            if (!disposed) {
+              hideListenerRef.current = { required: true, ready: false, promise: null };
+              if (statusRef.current === "live" || statusRef.current === "starting") {
+                stop({ keepError: true });
+                setStatusSync("error");
+                setError("桌面托盘停流监听初始化失败，已自动停止本机摄像头预览。");
+              }
+            }
+            return false;
+          });
+        hideListenerRef.current = { required: true, ready: false, promise: listenPromise };
+      } else {
+        // 桌面 Tauri 宿主缺少 event.listen 接口时 fail-closed 禁止启动（修复 I12）
+        hideListenerRef.current = { required: true, ready: false, promise: null };
+      }
     } else {
       hideListenerRef.current = { required: false, ready: true, promise: null };
     }
@@ -498,7 +722,7 @@ export function useUsbCamera({
       stopMediaStream(streamRef.current);
       streamRef.current = null;
     };
-  }, [cancelFpsLoop, setStatusSync, stop]);
+  }, [cancelFpsLoop, isAndroid, isRemote, setStatusSync, stop]);
 
   const dismissError = useCallback(() => {
     setError("");
@@ -521,7 +745,12 @@ export function useUsbCamera({
     isLive: status === "live",
     isStarting: status === "starting",
     devices,
+    devicesEnumerated,
+    devicesRedacted,
     selectedDeviceId,
+    resolutionPreset,
+    fpsPreset,
+    hardwareControls,
     activeDeviceLabel,
     resolution,
     fps,
@@ -531,6 +760,10 @@ export function useUsbCamera({
     start,
     stop,
     selectDevice,
+    selectResolutionPreset,
+    selectFpsPreset,
+    toggleFocusLock,
+    toggleExposureLock,
     dismissError,
     syncVideoMetadata,
   };

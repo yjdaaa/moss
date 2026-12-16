@@ -4,6 +4,7 @@
 //! - 上游运行在独立单线程 Tokio runtime 中，支持异步即时取消、8 秒首帧截止、5 秒帧停滞断开与 16 MiB/s 持续超速断流；
 //! - 下行使用 `[4 字节大端无符号长度][完整已校验 JPEG]` 连续二进制帧，桌面 ≤ 30 FPS、手机 ≤ 10 FPS，慢客户端直接跳旧帧，单帧写超时 2 秒。
 
+use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -14,7 +15,7 @@ use super::endpoint::{
     CameraError, CameraScheme, ValidatedCameraEndpoint, build_restricted_camera_client,
     map_reqwest_error,
 };
-use super::multipart::{MultipartError, MultipartParser};
+use super::multipart::{MultipartError, MultipartParser, ParsedFrame, verify_jpeg_full_decode};
 
 pub(crate) const SESSION_TTL: Duration = Duration::from_secs(5);
 pub(crate) const FIRST_FRAME_DEADLINE: Duration = Duration::from_secs(8);
@@ -24,6 +25,8 @@ pub(crate) const DESKTOP_MIN_FRAME_INTERVAL: Duration = Duration::from_micros(33
 pub(crate) const LAN_MIN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
 pub(crate) const OLD_WORKER_RELEASE_WAIT: Duration = Duration::from_millis(1500);
 pub(crate) const MAX_UPSTREAM_BYTES_PER_SEC: u64 = 16 * 1024 * 1024;
+/// 流中偶发 Wi-Fi 丢包/截断 JPEG 帧的最大连续容忍次数（首帧永不容忍，非 JPEG / 超尺寸立即断流）。
+pub(crate) const MAX_CONSECUTIVE_CORRUPT_FRAMES: u8 = 3;
 
 #[derive(Debug, Clone)]
 pub(crate) struct BasicCredentials {
@@ -42,7 +45,35 @@ struct PendingSession {
     session_id: String,
     expected_revision: u64,
     share_lan: bool,
+    share_epoch: u64,
     created_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+struct StartingSlot {
+    ticket: u64,
+    session_id: String,
+    share_lan: bool,
+    share_epoch: u64,
+}
+
+/// 已通过鉴权并消费一次性票据的桌面启动凭证（在释放 HTTP 并发槽后由 `complete_desktop_start` 阻塞等待首帧，修复 B1）。
+pub(crate) struct ClaimedDesktopStart {
+    hub: Arc<CameraMjpegHub>,
+    ticket: u64,
+    stop_epoch: u64,
+    session_id: String,
+    endpoint: ValidatedCameraEndpoint,
+    credentials: Option<BasicCredentials>,
+    completed: bool,
+}
+
+impl Drop for ClaimedDesktopStart {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.hub.release_starting_ticket(self.ticket);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +92,8 @@ struct ActiveStreamState {
     latest_frame: Option<SharedJpegFrame>,
     frame_seq: u64,
     lan_viewers: usize,
+    desktop_socket: Option<Arc<TcpStream>>,
+    lan_viewer_socket: Option<Arc<TcpStream>>,
     cancel: Arc<AtomicBool>,
     cancel_tx: watch::Sender<bool>,
     worker_exited: bool,
@@ -69,13 +102,21 @@ struct ActiveStreamState {
 #[derive(Default)]
 struct HubInner {
     generation: u64,
-    /// 每次 `stop_all` 单调递增：用于拦截正在释放锁等待旧上游退出的 `start_desktop_stream` 复活连接。
+    /// 每次 `stop_all` 单调递增：用于拦截正在释放锁等待旧上游退出的启动流程复活连接。
     stop_epoch: u64,
+    /// 每次撤销配对令牌单调递增：同步作废待消费票据与启动中的 `share_lan` 授权（修复 I2）。
+    share_revoke_epoch: u64,
     next_start_ticket: u64,
-    /// 当前正在等待旧上游退出的唯一启动请求 `(ticket, session_id)`（支持 `stop_session` 精准取消与新会话抢占）。
-    starting: Option<(u64, String)>,
+    /// 当前正在等待旧上游退出的唯一启动请求（支持 `stop_session` 精准取消、新会话抢占与撤销清分享）。
+    starting: Option<StartingSlot>,
     pending_session: Option<PendingSession>,
     active: Option<ActiveStreamState>,
+}
+
+fn shutdown_sockets(sockets: Vec<Arc<TcpStream>>) {
+    for sock in sockets {
+        let _ = sock.shutdown(Shutdown::Both);
+    }
 }
 
 /// 进程内唯一 MJPEG 代理枢纽：绝不持有激光设备锁、作业表锁或数据库锁。
@@ -117,6 +158,8 @@ impl CameraMjpegHub {
             latest_frame: None,
             frame_seq: 0,
             lan_viewers: 0,
+            desktop_socket: None,
+            lan_viewer_socket: None,
             cancel: Arc::new(AtomicBool::new(false)),
             cancel_tx,
             worker_exited: false,
@@ -129,13 +172,24 @@ impl CameraMjpegHub {
         self.inner
             .lock()
             .ok()
-            .and_then(|g| g.starting.as_ref().map(|(_, s)| s == session_id))
+            .and_then(|g| g.starting.as_ref().map(|s| s.session_id == session_id))
             .unwrap_or(false)
     }
 
     #[cfg(test)]
     pub(crate) fn finish_busy_worker_for_test(&self, stream_gen: u64) {
         self.mark_worker_finished(stream_gen, None);
+    }
+
+    fn release_starting_ticket(&self, ticket: u64) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.starting.as_ref().is_some_and(|s| s.ticket == ticket) {
+            guard.starting = None;
+            self.cond.notify_all();
+        }
     }
 
     fn effective_timeouts(&self) -> (Duration, Duration) {
@@ -162,25 +216,27 @@ impl CameraMjpegHub {
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let share_epoch = guard.share_revoke_epoch;
         guard.pending_session = Some(PendingSession {
             session_id: session_id.clone(),
             expected_revision,
             share_lan,
+            share_epoch,
             created_at: Instant::now(),
         });
         Ok((session_id, SESSION_TTL.as_millis() as u64))
     }
 
-    /// 消费桌面会话票据、取消并等待旧上游退出、建立唯一新上游并等待首张完整 JPEG。
-    pub(crate) fn start_desktop_stream(
+    /// 阶段 1（非阻塞，在持有 HTTP 并发槽期间毫秒级完成）：校验并一次性消费票据、登记独立启动名额并立即触发旧上游取消（B1）。
+    pub(crate) fn claim_desktop_start(
         self: &Arc<Self>,
         session_id: &str,
         config_revision: u64,
         endpoint: ValidatedCameraEndpoint,
         credentials: Option<BasicCredentials>,
-    ) -> Result<(DesktopStreamGuard, SharedJpegFrame), CameraError> {
-        let (first_frame_deadline, stall_timeout) = self.effective_timeouts();
-        let (stream_gen, cancel, cancel_rx) = {
+    ) -> Result<ClaimedDesktopStart, CameraError> {
+        let mut sockets_to_close = Vec::new();
+        let claimed = {
             let mut guard = self
                 .inner
                 .lock()
@@ -218,29 +274,71 @@ impl CameraMjpegHub {
                 ));
             }
 
-            // 2) 登记本线程为唯一在途启动槽（自动作废更早的等待者），随后取消并等待旧上游退出
+            // 2) 登记本请求为唯一在途启动槽（自动作废更早等待者）并立即通知旧上游与旧下行退出
             let my_epoch = guard.stop_epoch;
             guard.next_start_ticket = guard.next_start_ticket.saturating_add(1);
             let my_ticket = guard.next_start_ticket;
-            guard.starting = Some((my_ticket, pending.session_id.clone()));
-            self.cond.notify_all();
-
+            let effective_share =
+                pending.share_lan && pending.share_epoch == guard.share_revoke_epoch;
+            guard.starting = Some(StartingSlot {
+                ticket: my_ticket,
+                session_id: pending.session_id.clone(),
+                share_lan: effective_share,
+                share_epoch: guard.share_revoke_epoch,
+            });
             if let Some(old) = guard.active.as_mut() {
                 old.cancel.store(true, Ordering::Release);
                 let _ = old.cancel_tx.send(true);
                 old.share_lan = false;
                 old.latest_frame = None;
                 old.phase = StreamPhase::Stopped;
-                self.cond.notify_all();
+                if let Some(sock) = old.lan_viewer_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+                if let Some(sock) = old.desktop_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+            }
+            self.cond.notify_all();
+
+            ClaimedDesktopStart {
+                hub: Arc::clone(self),
+                ticket: my_ticket,
+                stop_epoch: my_epoch,
+                session_id: pending.session_id,
+                endpoint,
+                credentials,
+                completed: false,
+            }
+        };
+        shutdown_sockets(sockets_to_close);
+        Ok(claimed)
+    }
+
+    /// 阶段 2（已在 HTTP 接入层归还连接槽后执行）：等待旧上游退出、拉起唯一新上游并等待首张完整 JPEG（B1）。
+    pub(crate) fn complete_desktop_start(
+        self: &Arc<Self>,
+        mut claimed: ClaimedDesktopStart,
+    ) -> Result<(DesktopStreamGuard, SharedJpegFrame), CameraError> {
+        let (first_frame_deadline, stall_timeout) = self.effective_timeouts();
+        let my_ticket = claimed.ticket;
+        let my_epoch = claimed.stop_epoch;
+        let (stream_gen, cancel, cancel_rx) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            if guard.active.as_ref().is_some_and(|a| !a.worker_exited) {
                 let wait_until = Instant::now() + OLD_WORKER_RELEASE_WAIT;
                 while guard.active.as_ref().is_some_and(|a| !a.worker_exited) {
-                    // 每次释放互斥锁前后严格复核：若期间发生 stop_all、stop_session(self) 或新会话抢占，绝不复活
                     if guard.stop_epoch != my_epoch
                         || !guard
                             .starting
                             .as_ref()
-                            .is_some_and(|(t, _)| *t == my_ticket)
+                            .is_some_and(|s| s.ticket == my_ticket)
                     {
+                        claimed.completed = true;
                         return Err(CameraError::new(
                             410,
                             "camera_session_expired",
@@ -251,10 +349,11 @@ impl CameraMjpegHub {
                         if guard
                             .starting
                             .as_ref()
-                            .is_some_and(|(t, _)| *t == my_ticket)
+                            .is_some_and(|s| s.ticket == my_ticket)
                         {
                             guard.starting = None;
                         }
+                        claimed.completed = true;
                         return Err(CameraError::new(
                             429,
                             "camera_busy",
@@ -265,10 +364,11 @@ impl CameraMjpegHub {
                         if guard
                             .starting
                             .as_ref()
-                            .is_some_and(|(t, _)| *t == my_ticket)
+                            .is_some_and(|s| s.ticket == my_ticket)
                         {
                             guard.starting = None;
                         }
+                        claimed.completed = true;
                         return Err(CameraError::new(
                             429,
                             "camera_busy",
@@ -283,34 +383,38 @@ impl CameraMjpegHub {
                 }
             }
 
-            // 退出等待循环后再次复核，避免恰好在最后一次唤醒期间被 stop_all / stop_session / 新会话作废
             if guard.stop_epoch != my_epoch
                 || !guard
                     .starting
                     .as_ref()
-                    .is_some_and(|(t, _)| *t == my_ticket)
+                    .is_some_and(|s| s.ticket == my_ticket)
             {
+                claimed.completed = true;
                 return Err(CameraError::new(
                     410,
                     "camera_session_expired",
                     "视频连接已取消或配置已变更，请重新点击连接",
                 ));
             }
-            guard.starting = None;
+            let slot = guard.starting.take().unwrap();
+            claimed.completed = true;
+            // 登记新上游前再次核验分享撤销代次，确保等待旧流退出期间若执行了撤销令牌，新连接绝不带旧分享授权（I2）
+            let share_lan = slot.share_lan && slot.share_epoch == guard.share_revoke_epoch;
 
-            // 3) 登记唯一新会话
             guard.generation = guard.generation.saturating_add(1);
             let stream_gen = guard.generation;
             let cancel = Arc::new(AtomicBool::new(false));
             let (cancel_tx, cancel_rx) = watch::channel(false);
             guard.active = Some(ActiveStreamState {
                 generation: stream_gen,
-                session_id: pending.session_id,
-                share_lan: pending.share_lan,
+                session_id: claimed.session_id.clone(),
+                share_lan,
                 phase: StreamPhase::Connecting,
                 latest_frame: None,
                 frame_seq: 0,
                 lan_viewers: 0,
+                desktop_socket: None,
+                lan_viewer_socket: None,
                 cancel: cancel.clone(),
                 cancel_tx,
                 worker_exited: false,
@@ -320,6 +424,8 @@ impl CameraMjpegHub {
         };
 
         // 4) 启动独立上游拉流线程（单线程 Tokio runtime，支持瞬时取消）
+        let endpoint = claimed.endpoint.clone();
+        let credentials = claimed.credentials.clone();
         let hub_clone = Arc::clone(self);
         let spawn_res = std::thread::Builder::new()
             .name("moss-cam-mjpeg".into())
@@ -351,7 +457,7 @@ impl CameraMjpegHub {
             ));
         }
 
-        // 5) 在返回 HTTP 200 前等待第一张完整校验通过的 JPEG 帧（绝对截止时间）
+        // 5) 等待第一张完整校验通过的 JPEG 帧（绝对截止时间）
         let deadline = Instant::now() + first_frame_deadline;
         let mut guard = self
             .inner
@@ -439,10 +545,22 @@ impl CameraMjpegHub {
         }
     }
 
-    /// 已配对手机订阅当前由桌面显式开启分享的画面（绝不启动上游，最多 1 台手机同时观看）。
-    pub(crate) fn subscribe_lan_viewer(
+    /// 供单测直接串行调用的便捷入口（内部走与生产完全一致的 claim + complete 两段流程）。
+    #[cfg(test)]
+    pub(crate) fn start_desktop_stream(
         self: &Arc<Self>,
-    ) -> Result<(LanStreamGuard, SharedJpegFrame), CameraError> {
+        session_id: &str,
+        config_revision: u64,
+        endpoint: ValidatedCameraEndpoint,
+        credentials: Option<BasicCredentials>,
+    ) -> Result<(DesktopStreamGuard, SharedJpegFrame), CameraError> {
+        let claimed =
+            self.claim_desktop_start(session_id, config_revision, endpoint, credentials)?;
+        self.complete_desktop_start(claimed)
+    }
+
+    /// 占用唯一手机观看名额（绝不启动上游；不提前克隆未复核首帧，首帧在写流前统一复核，修复 I1）。
+    pub(crate) fn claim_lan_viewer(self: &Arc<Self>) -> Result<LanStreamGuard, CameraError> {
         let mut guard = self
             .inner
             .lock()
@@ -475,22 +593,92 @@ impl CameraMjpegHub {
                 "已有另一台已配对手机正在观看画面（首版最多支持 1 台手机旁观）",
             ));
         }
-        let Some(frame) = active.latest_frame.clone() else {
+        if active.latest_frame.is_none() {
             return Err(CameraError::new(
                 409,
                 "camera_not_streaming",
                 "电脑端尚未收到可分享的画面",
             ));
-        };
+        }
         active.lan_viewers += 1;
         let stream_gen = active.generation;
-        Ok((
-            LanStreamGuard {
-                hub: Arc::clone(self),
-                generation: stream_gen,
-            },
-            frame,
-        ))
+        Ok(LanStreamGuard {
+            hub: Arc::clone(self),
+            generation: stream_gen,
+        })
+    }
+
+    /// 登记桌面下行 socket 以便停流/隐藏时主动唤醒阻塞写（I3）。
+    pub(crate) fn attach_desktop_socket(&self, generation: u64, sock: Arc<TcpStream>) -> bool {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(active) = guard.active.as_mut() else {
+            return false;
+        };
+        if active.generation != generation || active.phase != StreamPhase::Streaming {
+            return false;
+        }
+        active.desktop_socket = Some(sock);
+        true
+    }
+
+    /// 登记手机下行 socket 以便撤销/停流/隐藏时主动关闭慢连接（I3）。
+    pub(crate) fn attach_lan_viewer_socket(&self, generation: u64, sock: Arc<TcpStream>) -> bool {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(active) = guard.active.as_mut() else {
+            return false;
+        };
+        if active.generation != generation
+            || active.phase != StreamPhase::Streaming
+            || !active.share_lan
+        {
+            return false;
+        }
+        active.lan_viewer_socket = Some(sock);
+        true
+    }
+
+    /// 在真正写出 HTTP 200 与首帧前复核流态与分享权限，并即时提取最新帧（修复 I1 首帧竞态）。
+    pub(crate) fn snapshot_frame_if_allowed(
+        &self,
+        generation: u64,
+        require_lan_share: bool,
+    ) -> Option<SharedJpegFrame> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let active = guard.active.as_ref()?;
+        if active.generation != generation || active.phase != StreamPhase::Streaming {
+            return None;
+        }
+        if require_lan_share && !active.share_lan {
+            return None;
+        }
+        active.latest_frame.clone()
+    }
+
+    /// 快速核对当前连接代次与分享权限是否仍有效（供整帧写循环和每帧发送前统一复核）。
+    pub(crate) fn is_stream_allowed(&self, generation: u64, require_lan_share: bool) -> bool {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(active) = guard.active.as_ref() else {
+            return false;
+        };
+        if active.generation != generation || active.phase != StreamPhase::Streaming {
+            return false;
+        }
+        if require_lan_share && !active.share_lan {
+            return false;
+        }
+        true
     }
 
     /// 等待指定代次的下一张更新帧（若会话已停止、被替换、或手机分享已关闭则返回 `None`）。
@@ -535,77 +723,114 @@ impl CameraMjpegHub {
         }
     }
 
-    /// 停止指定会话 ID（绝不误停之后新建的其他会话）。
+    /// 停止指定会话 ID（绝不误停之后新建的其他会话），并主动关闭活跃下行 socket（I3）。
     pub(crate) fn stop_session(&self, session_id: &str) -> bool {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut stopped = false;
-        if guard
-            .pending_session
-            .as_ref()
-            .is_some_and(|p| p.session_id == session_id)
-        {
-            guard.pending_session = None;
-            stopped = true;
-        }
-        if guard
-            .starting
-            .as_ref()
-            .is_some_and(|(_, sid)| sid == session_id)
-        {
-            guard.starting = None;
-            stopped = true;
-            self.cond.notify_all();
-        }
-        if let Some(active) = guard.active.as_mut()
-            && active.session_id == session_id
-        {
-            active.cancel.store(true, Ordering::Release);
-            let _ = active.cancel_tx.send(true);
-            active.share_lan = false;
-            active.latest_frame = None;
-            if active.phase == StreamPhase::Connecting || active.phase == StreamPhase::Streaming {
-                active.phase = StreamPhase::Stopped;
+        let mut sockets_to_close = Vec::new();
+        let stopped = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut stopped = false;
+            if guard
+                .pending_session
+                .as_ref()
+                .is_some_and(|p| p.session_id == session_id)
+            {
+                guard.pending_session = None;
                 stopped = true;
             }
-            self.cond.notify_all();
-        }
+            if guard
+                .starting
+                .as_ref()
+                .is_some_and(|s| s.session_id == session_id)
+            {
+                guard.starting = None;
+                stopped = true;
+                self.cond.notify_all();
+            }
+            if let Some(active) = guard.active.as_mut()
+                && active.session_id == session_id
+            {
+                active.cancel.store(true, Ordering::Release);
+                let _ = active.cancel_tx.send(true);
+                active.share_lan = false;
+                active.latest_frame = None;
+                if let Some(sock) = active.lan_viewer_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+                if let Some(sock) = active.desktop_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+                if active.phase == StreamPhase::Connecting || active.phase == StreamPhase::Streaming
+                {
+                    active.phase = StreamPhase::Stopped;
+                    stopped = true;
+                }
+                self.cond.notify_all();
+            }
+            stopped
+        };
+        shutdown_sockets(sockets_to_close);
         stopped
     }
 
-    /// 立即停止所有待消费与活跃视频会话（配置保存/遗忘、托盘隐藏、进程退出与配对撤销共用；绝不阻塞）。
+    /// 立即停止所有待消费与活跃视频会话（配置保存/遗忘、托盘隐藏、进程退出共用；绝不阻塞），并主动关闭下行 socket（I3）。
     pub(crate) fn stop_all(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.stop_epoch = guard.stop_epoch.saturating_add(1);
-        guard.pending_session = None;
-        guard.starting = None;
-        if let Some(active) = guard.active.as_mut() {
-            active.cancel.store(true, Ordering::Release);
-            let _ = active.cancel_tx.send(true);
-            active.share_lan = false;
-            active.latest_frame = None;
-            if active.phase == StreamPhase::Connecting || active.phase == StreamPhase::Streaming {
-                active.phase = StreamPhase::Stopped;
+        let mut sockets_to_close = Vec::new();
+        {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.stop_epoch = guard.stop_epoch.saturating_add(1);
+            guard.pending_session = None;
+            guard.starting = None;
+            if let Some(active) = guard.active.as_mut() {
+                active.cancel.store(true, Ordering::Release);
+                let _ = active.cancel_tx.send(true);
+                active.share_lan = false;
+                active.latest_frame = None;
+                if let Some(sock) = active.lan_viewer_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+                if let Some(sock) = active.desktop_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+                if active.phase == StreamPhase::Connecting || active.phase == StreamPhase::Streaming
+                {
+                    active.phase = StreamPhase::Stopped;
+                }
             }
+            self.cond.notify_all();
         }
-        self.cond.notify_all();
+        shutdown_sockets(sockets_to_close);
     }
 
-    /// 仅唤醒并关闭正在旁观的手机订阅（例如全部配对令牌被撤销时立刻断流，不打断桌面本地观看）。
+    /// 立即切断当前手机旁观、主动关闭其下行 socket，并同步作废待消费票据与启动中的分享授权（修复 I2 / I3；不打断桌面观看）。
     pub(crate) fn kick_lan_viewers(&self) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(active) = guard.active.as_mut() {
-            active.share_lan = false;
+        let mut sockets_to_close = Vec::new();
+        {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.share_revoke_epoch = guard.share_revoke_epoch.saturating_add(1);
+            if let Some(pending) = guard.pending_session.as_mut() {
+                pending.share_lan = false;
+            }
+            if let Some(starting) = guard.starting.as_mut() {
+                starting.share_lan = false;
+            }
+            if let Some(active) = guard.active.as_mut() {
+                active.share_lan = false;
+                if let Some(sock) = active.lan_viewer_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+            }
+            self.cond.notify_all();
         }
-        self.cond.notify_all();
+        shutdown_sockets(sockets_to_close);
     }
 
     /// 供状态检查与测试确认当前是否处于流式分享状态。
@@ -623,22 +848,33 @@ impl CameraMjpegHub {
     }
 
     fn cancel_generation(&self, generation: u64) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(active) = guard.active.as_mut()
-            && active.generation == generation
+        let mut sockets_to_close = Vec::new();
         {
-            active.cancel.store(true, Ordering::Release);
-            let _ = active.cancel_tx.send(true);
-            active.share_lan = false;
-            active.latest_frame = None;
-            if active.phase == StreamPhase::Connecting || active.phase == StreamPhase::Streaming {
-                active.phase = StreamPhase::Stopped;
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(active) = guard.active.as_mut()
+                && active.generation == generation
+            {
+                active.cancel.store(true, Ordering::Release);
+                let _ = active.cancel_tx.send(true);
+                active.share_lan = false;
+                active.latest_frame = None;
+                if let Some(sock) = active.lan_viewer_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+                if let Some(sock) = active.desktop_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+                if active.phase == StreamPhase::Connecting || active.phase == StreamPhase::Streaming
+                {
+                    active.phase = StreamPhase::Stopped;
+                }
+                self.cond.notify_all();
             }
-            self.cond.notify_all();
         }
+        shutdown_sockets(sockets_to_close);
     }
 
     fn release_lan_viewer(&self, generation: u64) {
@@ -650,6 +886,7 @@ impl CameraMjpegHub {
             && active.generation == generation
         {
             active.lan_viewers = active.lan_viewers.saturating_sub(1);
+            active.lan_viewer_socket = None;
             self.cond.notify_all();
         }
     }
@@ -676,24 +913,34 @@ impl CameraMjpegHub {
     }
 
     fn mark_worker_finished(&self, generation: u64, error: Option<CameraError>) {
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(active) = guard.active.as_mut()
-            && active.generation == generation
+        let mut sockets_to_close = Vec::new();
         {
-            active.worker_exited = true;
-            active.share_lan = false;
-            active.latest_frame = None;
-            if active.phase != StreamPhase::Stopped {
-                active.phase = match error {
-                    Some(err) => StreamPhase::Failed(err),
-                    None => StreamPhase::Stopped,
-                };
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(active) = guard.active.as_mut()
+                && active.generation == generation
+            {
+                active.worker_exited = true;
+                active.share_lan = false;
+                active.latest_frame = None;
+                if let Some(sock) = active.lan_viewer_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+                if let Some(sock) = active.desktop_socket.take() {
+                    sockets_to_close.push(sock);
+                }
+                if active.phase != StreamPhase::Stopped {
+                    active.phase = match error {
+                        Some(err) => StreamPhase::Failed(err),
+                        None => StreamPhase::Stopped,
+                    };
+                }
             }
+            self.cond.notify_all();
         }
-        self.cond.notify_all();
+        shutdown_sockets(sockets_to_close);
     }
 }
 
@@ -842,11 +1089,12 @@ async fn upstream_loop(
 
     let status = resp.status().as_u16();
     if status == 401 || status == 403 {
-        return Err(CameraError::new(
-            502,
-            "camera_auth_failed",
-            "局域网摄像头拒绝访问或账号密码错误",
-        ));
+        let msg = if endpoint.scheme == CameraScheme::Http {
+            "该 HTTP 摄像头要求身份验证；当前明文 HTTP 仅支持匿名访问，请关闭设备密码或改用受信任的 HTTPS 端点"
+        } else {
+            "局域网摄像头拒绝访问或账号密码错误"
+        };
+        return Err(CameraError::new(502, "camera_auth_failed", msg));
     }
     if (300..400).contains(&status) {
         return Err(CameraError::new(
@@ -863,19 +1111,25 @@ async fn upstream_loop(
         ));
     }
 
-    if let Some(enc) = resp
-        .headers()
-        .get(reqwest::header::CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        && !enc.is_empty()
-        && !enc.eq_ignore_ascii_case("identity")
-    {
-        return Err(CameraError::new(
-            502,
-            "camera_invalid_stream",
-            "不支持压缩编码的视频流响应",
-        ));
+    // 遍历全部 Content-Encoding 头：拒绝不可解析或任何非 identity 编码（M2）
+    for raw_val in resp.headers().get_all(reqwest::header::CONTENT_ENCODING) {
+        let Ok(val) = raw_val.to_str() else {
+            return Err(CameraError::new(
+                502,
+                "camera_invalid_stream",
+                "视频流响应包含非法的 Content-Encoding 头",
+            ));
+        };
+        for token in val.split(',') {
+            let tok = token.trim();
+            if !tok.is_empty() && !tok.eq_ignore_ascii_case("identity") {
+                return Err(CameraError::new(
+                    502,
+                    "camera_invalid_stream",
+                    "不支持压缩编码的视频流响应",
+                ));
+            }
+        }
     }
 
     let content_type = resp
@@ -890,6 +1144,35 @@ async fn upstream_loop(
     let mut rate_window_start = Instant::now();
     let mut rate_window_bytes: u64 = 0;
     let mut consecutive_over_rate: u8 = 0;
+    let mut consecutive_corrupt: u8 = 0;
+
+    /// 按流到达顺序完整解码并发布一帧：首帧绝不容忍损坏；流中偶发 Wi-Fi 截断帧连续至多容忍 3 帧后仍 fail-closed。
+    /// 每帧严格按流序判定，确保任意 TCP 分包合并或拆包方式下好坏帧计数与断流结果完全一致，并零重编码直通原 JPEG 字节。
+    #[allow(clippy::too_many_arguments)]
+    fn try_publish_verified(
+        hub: &CameraMjpegHub,
+        generation: u64,
+        bytes: Vec<u8>,
+        stall_timeout: Duration,
+        received_first: &mut bool,
+        frame_deadline: &mut tokio::time::Instant,
+        consecutive_corrupt: &mut u8,
+    ) -> Result<bool, CameraError> {
+        if let Err(msg) = verify_jpeg_full_decode(&bytes) {
+            if !*received_first {
+                return Err(CameraError::new(502, "camera_invalid_stream", msg));
+            }
+            *consecutive_corrupt = consecutive_corrupt.saturating_add(1);
+            if *consecutive_corrupt > MAX_CONSECUTIVE_CORRUPT_FRAMES {
+                return Err(CameraError::new(502, "camera_invalid_stream", msg));
+            }
+            return Ok(true);
+        }
+        *consecutive_corrupt = 0;
+        *received_first = true;
+        *frame_deadline = tokio::time::Instant::now() + stall_timeout;
+        Ok(hub.publish_frame(generation, bytes))
+    }
 
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -918,11 +1201,31 @@ async fn upstream_loop(
         };
 
         let Some(chunk) = chunk_opt else {
-            let tail_frames = parser.finish_eof().map_err(map_multipart_error)?;
-            for frame in tail_frames {
-                received_first = true;
-                if !hub.publish_frame(generation, frame.bytes) {
-                    return Ok(());
+            let tail_outcomes = parser.finish_eof_outcomes().map_err(map_multipart_error)?;
+            for item in tail_outcomes {
+                match item {
+                    ParsedFrame::HeaderValid(frame) => {
+                        if !try_publish_verified(
+                            hub,
+                            generation,
+                            frame.bytes,
+                            stall_timeout,
+                            &mut received_first,
+                            &mut frame_deadline,
+                            &mut consecutive_corrupt,
+                        )? {
+                            return Ok(());
+                        }
+                    }
+                    ParsedFrame::CorruptJpeg(msg) => {
+                        if !received_first {
+                            return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                        }
+                        consecutive_corrupt = consecutive_corrupt.saturating_add(1);
+                        if consecutive_corrupt > MAX_CONSECUTIVE_CORRUPT_FRAMES {
+                            return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                        }
+                    }
                 }
             }
             if !received_first {
@@ -963,12 +1266,31 @@ async fn upstream_loop(
             rate_window_bytes = 0;
         }
 
-        let frames = parser.push(&chunk).map_err(map_multipart_error)?;
-        for frame in frames {
-            received_first = true;
-            frame_deadline = tokio::time::Instant::now() + stall_timeout;
-            if !hub.publish_frame(generation, frame.bytes) {
-                return Ok(());
+        let outcomes = parser.push_outcomes(&chunk).map_err(map_multipart_error)?;
+        for item in outcomes {
+            match item {
+                ParsedFrame::CorruptJpeg(msg) => {
+                    if !received_first {
+                        return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                    }
+                    consecutive_corrupt = consecutive_corrupt.saturating_add(1);
+                    if consecutive_corrupt > MAX_CONSECUTIVE_CORRUPT_FRAMES {
+                        return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                    }
+                }
+                ParsedFrame::HeaderValid(frame) => {
+                    if !try_publish_verified(
+                        hub,
+                        generation,
+                        frame.bytes,
+                        stall_timeout,
+                        &mut received_first,
+                        &mut frame_deadline,
+                        &mut consecutive_corrupt,
+                    )? {
+                        return Ok(());
+                    }
+                }
             }
         }
         if parser.is_finished() {

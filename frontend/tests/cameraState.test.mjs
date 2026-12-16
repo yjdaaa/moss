@@ -4,6 +4,10 @@ import {
   CAMERA_SOURCE_MJPEG,
   CAMERA_SOURCE_USB,
   CAMERA_SOURCE_XIAOZHI,
+  MJPEG_ALLOWED_PATHS,
+  MJPEG_ALLOWED_PORTS,
+  MJPEG_QUICK_PRESETS,
+  applyMjpegQuickPreset,
   availableCameraSources,
   cameraDevicesView,
   cameraDownloadFilename,
@@ -11,13 +15,17 @@ import {
   cameraFrameSourceView,
   cameraPageAvailable,
   cameraTransformValue,
+  createBinaryJpegFrameReader,
   dataUrlToBlob,
   isPngBytes,
   mjpegCapabilitiesView,
   mjpegErrorText,
+  normalizeSourceViewPrefs,
+  normalizeUsbCameraPrefs,
   normalizeVideoInputDevices,
   parseBinaryJpegFrames,
   resolveInitialCameraSource,
+  resolveUsbVideoConstraints,
   shouldAutoCaptureNext,
   usbCameraErrorText,
   usbCameraSupportView,
@@ -423,4 +431,101 @@ test("局域网 MJPEG 能力矩阵、三视频源选择、二进制分帧与错�
 
   assert.match(mjpegErrorText("camera_sharing_disabled"), /本次允许已配对手机观看/);
   assert.equal(mjpegErrorText("camera_busy", "自定义错误原文"), "自定义错误原文");
+});
+
+test("I8 增量二进制帧读取器在 1 KiB 小块下 O(n) 零二次方复制，且支持 USB 清晰度/帧率/分源翻转与局域网预设（2026-12-16）", () => {
+  // 1) I8：1 MiB 帧按 1 KiB 切片喂入，统计 Uint8Array.prototype.set 累计复制字节必须为 O(n)（约 1 MiB，绝非 513 MiB）
+  const frameLen = 1024 * 1024;
+  const rawFrame = new Uint8Array(frameLen);
+  rawFrame[0] = 0xff;
+  rawFrame[1] = 0xd8;
+  for (let i = 2; i < frameLen - 2; i += 1) rawFrame[i] = i & 0xff;
+  rawFrame[frameLen - 2] = 0xff;
+  rawFrame[frameLen - 1] = 0xd9;
+
+  const wire = new Uint8Array(4 + frameLen);
+  wire[0] = (frameLen >>> 24) & 0xff;
+  wire[1] = (frameLen >>> 16) & 0xff;
+  wire[2] = (frameLen >>> 8) & 0xff;
+  wire[3] = frameLen & 0xff;
+  wire.set(rawFrame, 4);
+
+  const origSet = Uint8Array.prototype.set;
+  let copiedBytes = 0;
+  Uint8Array.prototype.set = function patchedSet(src, offset) {
+    copiedBytes += src?.length || 0;
+    return origSet.call(this, src, offset);
+  };
+  const frames = [];
+  try {
+    const reader = createBinaryJpegFrameReader();
+    for (let off = 0; off < wire.length; off += 1024) {
+      reader.push(wire.subarray(off, Math.min(wire.length, off + 1024)), (f) => frames.push(f));
+    }
+    assert.equal(reader.hasPartial(), false);
+  } finally {
+    Uint8Array.prototype.set = origSet;
+  }
+  assert.equal(frames.length, 1);
+  assert.equal(frames[0].length, frameLen);
+  assert.equal(frames[0][0], 0xff);
+  assert.equal(frames[0][frameLen - 1], 0xd9);
+  assert.ok(
+    copiedBytes <= frameLen + 16,
+    `1 MiB 帧小块解析累计复制应为 O(n)（<= 1 MiB），实际 ${copiedBytes}`,
+  );
+
+  // 2) USB 分辨率/帧率偏好与约束解析（默认 720p/30，用户选 1080p/15 生效，降级保留精确 deviceId）
+  assert.deepEqual(normalizeUsbCameraPrefs(null), { deviceId: "", resolution: "720p", fps: 30 });
+  assert.deepEqual(
+    normalizeUsbCameraPrefs({ deviceId: "cam-usb-2", resolution: "1080p", fps: 15 }),
+    { deviceId: "cam-usb-2", resolution: "1080p", fps: 15 },
+  );
+  assert.deepEqual(
+    resolveUsbVideoConstraints({ deviceId: "cam-usb-2", resolution: "1080p", fps: 15, strict: true }),
+    {
+      audio: false,
+      video: {
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        frameRate: { ideal: 15, max: 15 },
+        deviceId: { exact: "cam-usb-2" },
+      },
+    },
+  );
+  assert.deepEqual(
+    resolveUsbVideoConstraints({ deviceId: "cam-usb-2", resolution: "1080p", fps: 15, strict: false }),
+    {
+      audio: false,
+      video: { deviceId: { exact: "cam-usb-2" } },
+    },
+  );
+
+  // 3) 分源镜像与 180° 翻转偏好独立且兼容旧版全局键迁移
+  const migrated = normalizeSourceViewPrefs(null, { mirror: true, flip180: false });
+  assert.deepEqual(migrated, {
+    [CAMERA_SOURCE_USB]: { mirror: true, flip180: false },
+    [CAMERA_SOURCE_MJPEG]: { mirror: true, flip180: false },
+    [CAMERA_SOURCE_XIAOZHI]: { mirror: true, flip180: false },
+  });
+  const perSource = normalizeSourceViewPrefs(
+    { usb: { mirror: true, flip180: true }, mjpeg: { mirror: false, flip180: false } },
+    { mirror: false, flip180: true },
+  );
+  assert.deepEqual(perSource.usb, { mirror: true, flip180: true });
+  assert.deepEqual(perSource.mjpeg, { mirror: false, flip180: false });
+  assert.deepEqual(perSource.xiaozhi, { mirror: false, flip180: true });
+
+  // 4) 局域网设备快捷预设与前端允许白名单保持一致，保留已填 IPv4 主机，空白时填安全占位符
+  for (const preset of MJPEG_QUICK_PRESETS) {
+    assert.ok(MJPEG_ALLOWED_PORTS.includes(preset.port), `预设端口应在白名单内：${preset.port}`);
+    assert.ok(MJPEG_ALLOWED_PATHS.includes(preset.path), `预设路径应在白名单内：${preset.path}`);
+  }
+  const videofeedPreset = MJPEG_QUICK_PRESETS.find((p) => p.id === "ipwebcam-videofeed");
+  const espPreset = MJPEG_QUICK_PRESETS.find((p) => p.id === "esp32-stream");
+  assert.equal(applyMjpegQuickPreset("", espPreset), "http://<device-ip>:81/stream");
+  assert.equal(
+    applyMjpegQuickPreset("http://192.168.1.55:81/stream", videofeedPreset),
+    "http://192.168.1.55:8080/videofeed",
+  );
 });

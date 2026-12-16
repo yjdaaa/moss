@@ -3,7 +3,10 @@
 // flushScene / persistLayersWithScene 保持普通函数并由同 hook 内无依赖 useEffect 刷新 flushSceneRef。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, getJson, postJson } from "../../api/client.js";
-import { isTemporaryDrawReferenceElement } from "../../drawReference.js";
+import {
+  isDrawReferenceElement,
+  isTemporaryDrawReferenceElement,
+} from "../../drawReference.js";
 import {
   DRAW_LAST_PREVIEW_KEY,
   DRAW_SCENE_KEY,
@@ -128,13 +131,17 @@ export function useDrawScenePersistence({
       parsed.elements || [],
     );
     layersStateRef.current = restoredLayers;
-    // 保留画布上已垫入的临时 USB 摄像头参考底图（置底），防止晚到的远端画布恢复把它冲掉
+    // 保留画布上已垫入的临时摄像头参考底图（置底），并与手动垫图共用单底图替换规则：
+    // 若当前已有活跃临时底图，则过滤远端恢复场景中的旧参考底图，防止叠加两张半透明底图（修复 I13）。
     const liveTempRefs = (api.getSceneElements?.() || []).filter(
       (el) => el && !el.isDeleted && isTemporaryDrawReferenceElement(el),
     );
-    const mergedElements = liveTempRefs.length > 0
-      ? [...liveTempRefs, ...(parsed.elements || [])]
+    const restoredElements = liveTempRefs.length > 0
+      ? (parsed.elements || []).filter((el) => !isDrawReferenceElement(el))
       : (parsed.elements || []);
+    const mergedElements = liveTempRefs.length > 0
+      ? [...liveTempRefs, ...restoredElements]
+      : restoredElements;
     // 恢复时 0.6 秒内排队的旧视图和同步触发的回调都不能写回去。
     pendingSceneRef.current = null;
     applyingRemoteSceneRef.current = true;

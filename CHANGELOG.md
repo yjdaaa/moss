@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复摄像头两期审查全部 21 项缺陷并补齐 USB/局域网实用优化（r120，2026-12-16）
+
+- **现象**：Codex GPT-6.3 对摄像头两期改动（`r118`/`r119`）复审揪出 3 处 Blocker、13 处 Important 与 5 处 Minor 缺陷，涵盖桌面建连等待首帧阻塞 HTTP 急停并发槽、手机分享勾选跨连接残留、改 URL 误带旧凭据、单令牌淘汰/断流窗口、Windows 网卡掩码与 VPN 网卡误判、分包边界与二次方复制及画板延迟恢复叠图；同时缺少 USB 分辨率/帧率与对焦曝光锁、三源独立翻转记忆、`/videofeed`/`/live` 模板与可选退避自动重连。
+- **根因与修复**：① 后端（`laser-api`）：`POST /stream` 消费票据即归还 HTTP 槽再等首帧；`endpoint.rs` 单快照+Windows `prefixlen`+排 VPN/TUN+UDP 内核路由校验并扩 `/videofeed`/`/live`；`multipart.rs` 修 3 处分包边界、混用 `\n\r\n` 与 `O(n)` 扫描；`stream.rs` 查全部 `Content-Encoding`、明文 HTTP 401/403 专提示、首/每帧复核 `is_pairing_active`、撤配对作废在途授权并主动 `shutdown` 套接字、2 秒整帧写截止、Wi-Fi 连续 ≤3 帧截断容错且按流序逐帧完整解码防分块漂移；`GET /stream` 入口校分帧、凭据空值判损坏。② 前端：一次性消费复位 `shareLan`、改地址清表单凭据、损坏态给显式恢复、首帧实绘才入 `live`、`O(n)` 解包、USB 可选 480p/720p/1080p 与 15/30 FPS+持久 `deviceId`+对焦/曝光锁、三源独立方向、局域网 4 模板与默认关 2s/4s/8s 自动重连（强 `share_lan:false`）、画板防临时/持久底图叠加；另归档画板透视标定规划文档。
+- **验证**：新增 `laser-api` 13 项摄像头单元/集成测试（含 B1/I1–I8/M1–M5 及分块不变性回归）与前端 `cameraState.test.mjs` / `drawScenePersist.test.mjs` / `camera.browser.mjs` 回归；经第 2 轮独立复审（含 Codex 发现分块时序问题与 Carbon High 揪出 5 项前端状态机/约束缺陷）补修后第 3 轮清零签收（0 Blocker / 0 Important / 0 Minor）；`node scripts/verify.mjs --finish --serial`（142 项脚本、全工作区 clippy 与 Rust nextest、ESLint、777 项前端单测、26/26 项浏览器测试、前端构建、41 项回环 E2E 与本机 `MOSS.app` 快更验签）全绿并完成 `/camera` 实屏核验；`endpoint.rs`/`server.rs`/`camera.browser.mjs` 的 Windows 分支待 CI、真实 USB/局域网摄像头待实机验证，状态 `partial / unverified`。
+- **关联**：`crates/laser-api/src/{auth,server,camera/{endpoint,multipart,stream,mod},tests/camera}.rs`、`frontend/src/{cameraApi,cameraState,useUsbCamera,useMjpegCamera}.js`、`frontend/src/{pages/CameraPage.jsx,components/draw/useDrawScenePersistence.js,styles/14-app-update-camera.css}`、`frontend/tests/{camera.browser,cameraState.test,drawScenePersist.test}.mjs`、`docs/`。
+
 ### 摄像头页新增受控局域网 MJPEG 视频流代理与手机按次只读分享（r119，2026-12-16）
 
 - **现象**：此前 `/camera` 仅支持本机 USB 摄像头与小智单帧抓拍，无法流畅接入闲置手机（IP Webcam）或 ESP32-CAM 等局域网 MJPEG 视频流；直接从前端连接外部局域网地址会破坏 Tauri CSP 边界，且存在 SSRF、凭据泄露、多路拉流拖死设备或占用急停连接槽的风险。

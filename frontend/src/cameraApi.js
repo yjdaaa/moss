@@ -1,5 +1,5 @@
 import { DEFAULT_READ_TIMEOUT_MS, apiFetch, getJson, postJson } from "./api/client.js";
-import { MJPEG_MAX_FRAME_BYTES, mjpegErrorText, parseBinaryJpegFrames } from "./cameraState.js";
+import { MJPEG_MAX_FRAME_BYTES, createBinaryJpegFrameReader, mjpegErrorText } from "./cameraState.js";
 
 function extractApiError(status, data, fallback = "") {
   const code = data?.detail?.error_code || data?.error_code || "";
@@ -90,15 +90,6 @@ export async function stopMjpegSession(sessionId, { keepalive = false } = {}) {
   }
 }
 
-function concatBytes(a, b) {
-  if (!a || a.length === 0) return b;
-  if (!b || b.length === 0) return a;
-  const out = new Uint8Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
-}
-
 /**
  * 打开二进制 MJPEG 代理长流（`[4 字节大端长度][完整已校验 JPEG]`）：
  * - `mode === "desktop"`：`POST /api/camera/mjpeg/stream` 消费一次性 `sessionId`；
@@ -154,7 +145,8 @@ export async function openMjpegBinaryStream({
 
     onConnected?.();
     reader = response.body.getReader();
-    let pending = new Uint8Array(0);
+    // 使用 O(n) 精确预分配帧读取器，消除小块传输下的二次方内存复制（修复 I8）
+    const frameReader = createBinaryJpegFrameReader(MJPEG_MAX_FRAME_BYTES);
 
     while (true) {
       const { value, done } = await reader.read();
@@ -163,21 +155,17 @@ export async function openMjpegBinaryStream({
         return;
       }
       if (value && value.byteLength > 0) {
-        if (pending.length + value.byteLength > (MJPEG_MAX_FRAME_BYTES + 4) * 8) {
-          throw new Error("局域网视频接收缓冲超过安全上限，已断开");
-        }
-        pending = concatBytes(pending, value);
-        const parsed = parseBinaryJpegFrames(pending, MJPEG_MAX_FRAME_BYTES);
-        pending = parsed.remainder;
-        if (pending.length > MJPEG_MAX_FRAME_BYTES + 4) {
-          throw new Error("局域网视频单帧缓冲超过安全上限，已断开");
-        }
-        for (const jpegBytes of parsed.frames) {
+        let aborted = false;
+        frameReader.push(value, (jpegBytes) => {
           if (signal?.aborted) {
-            onClose?.({ aborted: true });
+            aborted = true;
             return;
           }
           onFrame?.(new Blob([jpegBytes], { type: "image/jpeg" }));
+        });
+        if (aborted || signal?.aborted) {
+          onClose?.({ aborted: true });
+          return;
         }
       }
       if (done) {

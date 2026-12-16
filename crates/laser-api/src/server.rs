@@ -90,7 +90,7 @@ impl ApiService {
                         {
                             match cam_outcome {
                                 Ok(cam_plan) => {
-                                    // 升级为独立局域网视频流后立即归还 HTTP 并发槽，绝不挤占本机急停预留名额
+                                    // 仅完成鉴权与非阻塞票据/名额登记，立即归还 HTTP 并发槽后再等待旧流退出与首帧，绝不挤占本机急停预留名额（B1）
                                     drop(permit.take());
                                     service.run_camera_stream(&mut stream, cam_plan);
                                 }

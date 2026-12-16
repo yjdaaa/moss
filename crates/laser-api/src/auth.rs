@@ -151,6 +151,13 @@ impl AuthManager {
             .unwrap_or(false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn evict_pairing_for_test(&self, pairing_id: &str) {
+        if let Ok(mut s) = self.state.lock() {
+            s.tokens.retain(|_, id| id != pairing_id);
+        }
+    }
+
     /// 撤销所有已配对设备的长久连接 Token（在 state 锁内同步写盘，防止与并发配对互相覆盖）。
     pub fn revoke_all_tokens(&self) -> Result<usize, String> {
         let mut state = self

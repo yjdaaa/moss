@@ -12,8 +12,104 @@ export const CAMERA_SOURCE_MJPEG = "mjpeg";
 export const CAMERA_SOURCE_XIAOZHI = "xiaozhi";
 export const CAMERA_WINDOW_HIDDEN_EVENT = "moss:window-hidden";
 export const MJPEG_MAX_FRAME_BYTES = 2 * 1024 * 1024;
+export const USB_CAMERA_PREFS_KEY = "moss_camera_usb_prefs_v1";
+export const CAMERA_VIEW_PREFS_V2_KEY = "moss_camera_view_prefs_v2";
+
+export const USB_RESOLUTION_PRESETS = [
+  { id: "480p", label: "640 × 480（流畅）", width: 640, height: 480 },
+  { id: "720p", label: "1280 × 720（标准）", width: 1280, height: 720 },
+  { id: "1080p", label: "1920 × 1080（高清）", width: 1920, height: 1080 },
+];
+export const USB_FPS_PRESETS = [15, 30];
+export const DEFAULT_USB_CAMERA_PREFS = Object.freeze({
+  deviceId: "",
+  resolution: "720p",
+  fps: 30,
+});
+
+export const MJPEG_QUICK_PRESETS = [
+  { id: "ipwebcam-video", label: "IP Webcam", port: 8080, path: "/video" },
+  { id: "ipwebcam-videofeed", label: "IP Webcam 备用", port: 8080, path: "/videofeed" },
+  { id: "esp32-stream", label: "ESP32-CAM", port: 81, path: "/stream" },
+  { id: "ios-live", label: "iOS 推流", port: 8080, path: "/live" },
+];
+
+const USB_RESOLUTION_MAP = Object.fromEntries(USB_RESOLUTION_PRESETS.map((p) => [p.id, p]));
+
+/** 归一化持久化的 USB 摄像头偏好（设备 ID、分辨率与帧率档位）。 */
+export function normalizeUsbCameraPrefs(raw) {
+  const obj = raw && typeof raw === "object" ? raw : {};
+  const deviceId = typeof obj.deviceId === "string" && obj.deviceId.trim().length <= 256
+    ? obj.deviceId.trim()
+    : "";
+  const resolution = typeof obj.resolution === "string" && USB_RESOLUTION_MAP[obj.resolution]
+    ? obj.resolution
+    : DEFAULT_USB_CAMERA_PREFS.resolution;
+  const rawFps = Number(obj.fps);
+  const fps = USB_FPS_PRESETS.includes(rawFps) ? rawFps : DEFAULT_USB_CAMERA_PREFS.fps;
+  return { deviceId, resolution, fps };
+}
+
+/** 构造 `getUserMedia` 视频约束：分辨率/帧率用 `ideal` 兼容廉价镜头，指定设备始终用 `exact` 不静默切回内置镜头。 */
+export function resolveUsbVideoConstraints({
+  deviceId = "",
+  resolution = DEFAULT_USB_CAMERA_PREFS.resolution,
+  fps = DEFAULT_USB_CAMERA_PREFS.fps,
+  strict = true,
+} = {}) {
+  const prefs = normalizeUsbCameraPrefs({ deviceId, resolution, fps });
+  const preset = USB_RESOLUTION_MAP[prefs.resolution] || USB_RESOLUTION_MAP["720p"];
+  const video = strict
+    ? {
+        width: { ideal: preset.width },
+        height: { ideal: preset.height },
+        frameRate: { ideal: prefs.fps, max: prefs.fps },
+      }
+    : {};
+  if (prefs.deviceId) {
+    video.deviceId = { exact: prefs.deviceId };
+  }
+  return {
+    audio: false,
+    video: Object.keys(video).length > 0 ? video : true,
+  };
+}
+
+/** 按视频源归一化镜像与 180° 翻转偏好，向下兼容旧版单份全局偏好。 */
+export function normalizeSourceViewPrefs(rawV2, legacyRaw = null) {
+  const legacy = legacyRaw && typeof legacyRaw === "object"
+    ? { mirror: Boolean(legacyRaw.mirror), flip180: Boolean(legacyRaw.flip180) }
+    : { mirror: false, flip180: false };
+  const map = rawV2 && typeof rawV2 === "object" ? rawV2 : {};
+  const pick = (key) => {
+    const item = map[key];
+    if (item && typeof item === "object") {
+      return { mirror: Boolean(item.mirror), flip180: Boolean(item.flip180) };
+    }
+    return { ...legacy };
+  };
+  return {
+    [CAMERA_SOURCE_USB]: pick(CAMERA_SOURCE_USB),
+    [CAMERA_SOURCE_MJPEG]: pick(CAMERA_SOURCE_MJPEG),
+    [CAMERA_SOURCE_XIAOZHI]: pick(CAMERA_SOURCE_XIAOZHI),
+  };
+}
+
+/** 套用常见局域网设备快捷预设：若当前输入已含规范 IPv4 主机则保留该主机，只替换端口与路径。 */
+export function applyMjpegQuickPreset(currentUrl, preset) {
+  if (!preset || !preset.path) return String(currentUrl || "");
+  const trimmed = String(currentUrl || "").trim();
+  const match = trimmed.match(/^(https?):\/\/(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/.*)?$/i);
+  const host = match ? match[2] : "<device-ip>";
+  const scheme = match && preset.port !== 80 && preset.port !== 81 && preset.port !== 8080 && preset.port !== 8081
+    ? match[1].toLowerCase()
+    : "http";
+  const defaultPort = scheme === "https" ? 443 : 80;
+  const portPart = preset.port && preset.port !== defaultPort ? `:${preset.port}` : "";
+  return `${scheme}://${host}${portPart}${preset.path}`;
+}
 export const MJPEG_ALLOWED_PORTS = [80, 81, 8080, 8081, 443, 8443];
-export const MJPEG_ALLOWED_PATHS = ["/video", "/stream", "/mjpeg", "/mjpeg/1", "/cam.mjpeg"];
+export const MJPEG_ALLOWED_PATHS = ["/video", "/videofeed", "/stream", "/live", "/mjpeg", "/mjpeg/1", "/cam.mjpeg"];
 
 // 2026-11-09 用户反馈“一卡一卡的”：官方小智固件只有拍照、没有视频流，连续刷新就是逐张抓拍。
 // 原先固定 1.6 秒一张、0.32 秒取一次图，约 0.6 帧/秒；改为上一张回来后歇一小会儿就拍下一张（仍一次只拍一张），
@@ -450,6 +546,61 @@ export function resolveInitialCameraSource({
   return CAMERA_SOURCE_USB;
 }
 
+/**
+ * O(n) 增量二进制帧读取器（修复 I8 二次方复制）：
+ * 读完 4 字节大端长度头后一次性按精确长度预分配目标缓冲，每个分块只拷贝 1 次。
+ */
+export function createBinaryJpegFrameReader(maxFrameBytes = MJPEG_MAX_FRAME_BYTES) {
+  const headerBuf = new Uint8Array(4);
+  let headerFilled = 0;
+  let frameBuf = null;
+  let frameFilled = 0;
+
+  return {
+    push(chunk, onFrame) {
+      const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk || 0);
+      let offset = 0;
+      while (offset < bytes.length) {
+        if (!frameBuf) {
+          const needHeader = 4 - headerFilled;
+          const takeHeader = Math.min(needHeader, bytes.length - offset);
+          headerBuf.set(bytes.subarray(offset, offset + takeHeader), headerFilled);
+          headerFilled += takeHeader;
+          offset += takeHeader;
+          if (headerFilled < 4) {
+            break;
+          }
+          const len =
+            ((headerBuf[0] << 24) >>> 0)
+            + (headerBuf[1] << 16)
+            + (headerBuf[2] << 8)
+            + headerBuf[3];
+          headerFilled = 0;
+          if (len === 0 || len > maxFrameBytes) {
+            throw new Error("收到的视频帧长度异常，已断开连接");
+          }
+          frameBuf = new Uint8Array(len);
+          frameFilled = 0;
+        }
+        const needBody = frameBuf.length - frameFilled;
+        const takeBody = Math.min(needBody, bytes.length - offset);
+        frameBuf.set(bytes.subarray(offset, offset + takeBody), frameFilled);
+        frameFilled += takeBody;
+        offset += takeBody;
+        if (frameFilled === frameBuf.length) {
+          const completed = frameBuf;
+          frameBuf = null;
+          frameFilled = 0;
+          onFrame?.(completed);
+        }
+      }
+    },
+    hasPartial() {
+      return headerFilled > 0 || frameBuf !== null;
+    },
+  };
+}
+
 /** 解析后端 `[4 字节大端无符号长度][JPEG 字节]` 二进制流分帧，返回全部完整帧与剩余未满字节。 */
 export function parseBinaryJpegFrames(buffer, maxFrameBytes = MJPEG_MAX_FRAME_BYTES) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer || 0);
@@ -477,7 +628,7 @@ export function parseBinaryJpegFrames(buffer, maxFrameBytes = MJPEG_MAX_FRAME_BY
 }
 
 const MJPEG_ERROR_FALLBACK = {
-  camera_address_blocked: "视频地址不在局域网白名单内（仅支持同子网私网 IPv4、指定端口与路径）。",
+  camera_address_blocked: "视频地址不在局域网白名单内（仅支持同子网私网 IPv4、指定端口与路径 /video、/videofeed、/stream、/live、/mjpeg、/mjpeg/1、/cam.mjpeg）。",
   camera_credentials_require_https: "明文 HTTP 视频流不允许保存账号密码，请改用 HTTPS 或匿名访问。",
   camera_not_configured: "尚未保存局域网视频地址，请先填写并保存设置。",
   camera_config_changed: "配置已更新，请重新核对设置后再操作。",
@@ -485,7 +636,7 @@ const MJPEG_ERROR_FALLBACK = {
   camera_busy: "已有其他观看连接正在占用，请稍后再试。",
   camera_not_streaming: "电脑端当前未开启局域网视频流，请先在电脑桌面端点击连接。",
   camera_sharing_disabled: "电脑端未开启「本次允许已配对手机观看」。",
-  camera_auth_failed: "局域网摄像头拒绝访问或账号密码错误。",
+  camera_auth_failed: "局域网摄像头拒绝访问；明文 HTTP 仅支持匿名，需登录认证请改用受信任的 HTTPS 端点。",
   camera_timeout: "连接摄像头或等待画面超时，请检查推流设备是否在线。",
   camera_frame_too_large: "摄像头单帧超过 2 MiB 安全上限，已自动断开。",
   camera_invalid_stream: "目标地址返回的不是有效的 MJPEG 视频流（或触发了跳转/压缩），已拒绝。",

@@ -161,6 +161,52 @@
   width: 100%;
   min-height: 34px;
 }
+.camera-usb-preset-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr);
+  gap: 8px;
+}
+.camera-usb-hw-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.camera-mjpeg-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.camera-preset-chip {
+  padding: 4px 8px;
+  min-height: 26px;
+  border-radius: 999px;
+  border: 1px solid var(--ob-line);
+  background: var(--ob-well);
+  color: var(--ob-ink-2);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.camera-preset-chip:hover:not(:disabled) {
+  border-color: rgba(139, 123, 255, 0.45);
+  color: var(--ob-ink);
+  background: var(--ob-accent-bg);
+}
+.camera-preset-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.camera-mjpeg-corrupt-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-amber-bd);
+  background: var(--ob-amber-bg);
+}
 .camera-usb-note {
   margin: 0;
   font-size: 12px;

@@ -20,14 +20,13 @@ use self::endpoint::{
     validate_camera_endpoint,
 };
 use self::stream::{
-    BasicCredentials, CameraMjpegHub, DESKTOP_MIN_FRAME_INTERVAL, DesktopStreamGuard,
+    BasicCredentials, CameraMjpegHub, ClaimedDesktopStart, DESKTOP_MIN_FRAME_INTERVAL,
     FrameWaitOutcome, LAN_MIN_FRAME_INTERVAL, LanStreamGuard, SLOW_CLIENT_WRITE_TIMEOUT,
-    SharedJpegFrame,
 };
 use crate::http::{
     RawHttpResponse, failure, header_value, http_json, parse_content_length, request_head, success,
 };
-use crate::server::{is_tcp_peer_closed, missing_host_rejection};
+use crate::server::{is_tcp_peer_closed, missing_host_rejection, write_http_response_vectored};
 use crate::{ApiService, caller_context_for, is_allowed_loopback_host, is_allowed_origin};
 
 pub(crate) const CAMERA_MJPEG_SETTINGS_KEY: &str = "camera_mjpeg";
@@ -135,13 +134,11 @@ struct SessionIdRequest {
 
 pub(crate) enum CameraStreamPlan {
     Desktop {
-        guard: DesktopStreamGuard,
-        first_frame: SharedJpegFrame,
+        claimed: ClaimedDesktopStart,
         allowed_origin: Option<String>,
     },
     Lan {
         guard: LanStreamGuard,
-        first_frame: SharedJpegFrame,
         pairing_id: String,
         allowed_origin: Option<String>,
     },
@@ -413,15 +410,22 @@ impl ApiService {
         let Some(text) = raw.filter(|s| !s.trim().is_empty()) else {
             return Ok(None);
         };
-        serde_json::from_str::<StoredCameraBasicSecret>(&text)
-            .map(Some)
-            .map_err(|_| {
-                CameraError::new(
-                    400,
-                    "invalid_settings",
-                    "已保存的摄像头凭据已损坏，请重新填写或删除",
-                )
-            })
+        let parsed = serde_json::from_str::<StoredCameraBasicSecret>(&text).map_err(|_| {
+            CameraError::new(
+                400,
+                "invalid_settings",
+                "已保存的摄像头凭据已损坏，请重新填写或删除",
+            )
+        })?;
+        // 读取时复用完整字段校验，拦截空用户名/空密码/非法控制字符的坏凭据（修复 I6）
+        validate_credentials_input(&parsed.username, &parsed.password).map_err(|_| {
+            CameraError::new(
+                400,
+                "invalid_settings",
+                "已保存的摄像头凭据内容不合法，请重新填写或删除",
+            )
+        })?;
+        Ok(Some(parsed))
     }
 
     fn write_camera_secret(
@@ -1008,49 +1012,51 @@ impl ApiService {
             )));
         }
 
+        // 5) GET 与 POST 共用请求分帧校验（先于业务鉴权分发，GET 明确限制为空请求体，修复 M3）
+        let Some(sep) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return Some(Err(with_optional_cors(
+                RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
+                    400,
+                    "invalid_settings",
+                    "请求格式错误",
+                ))),
+                allowed_origin.as_deref(),
+            )));
+        };
+        let content_len = match parse_content_length(&head) {
+            Ok(n) => n,
+            Err(crate::http::BodyFramingError::TransferEncodingUnsupported) => {
+                return Some(Err(with_optional_cors(
+                    RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
+                        501,
+                        "transfer_encoding_unsupported",
+                        "不支持 Transfer-Encoding 分块传输，请使用 Content-Length",
+                    ))),
+                    allowed_origin.as_deref(),
+                )));
+            }
+            Err(crate::http::BodyFramingError::InvalidContentLength) => {
+                return Some(Err(with_optional_cors(
+                    RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
+                        400,
+                        "invalid_settings",
+                        "Content-Length 不合法",
+                    ))),
+                    allowed_origin.as_deref(),
+                )));
+            }
+        };
+        let body = &request[sep + 4..];
+
         match method {
             "POST" => {
-                // 桌面端消费一次性会话并连接唯一上游
+                // 桌面端消费一次性会话并登记独立启动槽，毫秒级返回让 server.rs 立刻归还 HTTP 并发槽（修复 B1）
                 if let Some(reject) = self.require_camera_desktop_only(&ctx) {
                     return Some(Err(with_optional_cors(
                         RawHttpResponse::from_combined(reject),
                         allowed_origin.as_deref(),
                     )));
                 }
-                let Some(sep) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
-                    return Some(Err(with_optional_cors(
-                        RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
-                            400,
-                            "invalid_settings",
-                            "请求格式错误",
-                        ))),
-                        allowed_origin.as_deref(),
-                    )));
-                };
-                let content_len = match parse_content_length(&head) {
-                    Ok(n) => n,
-                    Err(crate::http::BodyFramingError::TransferEncodingUnsupported) => {
-                        return Some(Err(with_optional_cors(
-                            RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
-                                501,
-                                "transfer_encoding_unsupported",
-                                "不支持 Transfer-Encoding 分块传输，请使用 Content-Length",
-                            ))),
-                            allowed_origin.as_deref(),
-                        )));
-                    }
-                    Err(crate::http::BodyFramingError::InvalidContentLength) => {
-                        return Some(Err(with_optional_cors(
-                            RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
-                                400,
-                                "invalid_settings",
-                                "Content-Length 不合法",
-                            ))),
-                            allowed_origin.as_deref(),
-                        )));
-                    }
-                };
-                let body = &request[sep + 4..];
                 if body.len() < content_len {
                     return Some(Err(with_optional_cors(
                         RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
@@ -1079,15 +1085,14 @@ impl ApiService {
                         )));
                     }
                 };
-                match self.camera_mjpeg.start_desktop_stream(
+                match self.camera_mjpeg.claim_desktop_start(
                     req.session_id.trim(),
                     revision,
                     endpoint,
                     creds,
                 ) {
-                    Ok((guard, first_frame)) => Some(Ok(CameraStreamPlan::Desktop {
-                        guard,
-                        first_frame,
+                    Ok(claimed) => Some(Ok(CameraStreamPlan::Desktop {
+                        claimed,
                         allowed_origin,
                     })),
                     Err(err) => Some(Err(with_optional_cors(
@@ -1097,6 +1102,16 @@ impl ApiService {
                 }
             }
             "GET" => {
+                if content_len != 0 || !body.is_empty() {
+                    return Some(Err(with_optional_cors(
+                        RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
+                            400,
+                            "invalid_settings",
+                            "GET 视频订阅接口不允许携带请求体",
+                        ))),
+                        allowed_origin.as_deref(),
+                    )));
+                }
                 // 已配对手机订阅：仅允许有效配对 LAN 调用方（拒绝未配对、桌面、普通回环等）
                 let laser_contracts::CallerContext::Lan { pairing_id } = ctx else {
                     return Some(Err(with_optional_cors(
@@ -1117,10 +1132,9 @@ impl ApiService {
                         allowed_origin.as_deref(),
                     )));
                 }
-                match self.camera_mjpeg.subscribe_lan_viewer() {
-                    Ok((guard, first_frame)) => Some(Ok(CameraStreamPlan::Lan {
+                match self.camera_mjpeg.claim_lan_viewer() {
+                    Ok(guard) => Some(Ok(CameraStreamPlan::Lan {
                         guard,
-                        first_frame,
                         pairing_id,
                         allowed_origin,
                     })),
@@ -1135,6 +1149,7 @@ impl ApiService {
     }
 
     /// 持续向浏览器/手机写入 `[4 字节大端长度][完整已校验 JPEG]` 二进制流（退出时守卫自动停流/释槽）。
+    /// 注意：调用此函数前 `server.rs` 已释放普通 HTTP 连接槽，等待首帧绝不挤占本机急停名额（B1）。
     pub(crate) fn run_camera_stream(
         &self,
         stream: &mut std::net::TcpStream,
@@ -1151,11 +1166,28 @@ impl ApiService {
             _lan_guard,
         ) = match plan {
             CameraStreamPlan::Desktop {
-                guard,
-                first_frame,
+                claimed,
                 allowed_origin,
             } => {
+                let (guard, first_frame) = match self.camera_mjpeg.complete_desktop_start(claimed) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        let resp = with_optional_cors(
+                            RawHttpResponse::from_combined(camera_error_json(&err)),
+                            allowed_origin.as_deref(),
+                        );
+                        let _ = write_http_response_vectored(stream, &resp, false);
+                        return;
+                    }
+                };
                 let stream_gen = guard.generation();
+                if let Ok(cloned) = stream.try_clone()
+                    && !self
+                        .camera_mjpeg
+                        .attach_desktop_socket(stream_gen, Arc::new(cloned))
+                {
+                    return;
+                }
                 (
                     allowed_origin,
                     first_frame,
@@ -1168,11 +1200,58 @@ impl ApiService {
             }
             CameraStreamPlan::Lan {
                 guard,
-                first_frame,
                 pairing_id,
                 allowed_origin,
             } => {
                 let stream_gen = guard.generation();
+                if let Ok(cloned) = stream.try_clone()
+                    && !self
+                        .camera_mjpeg
+                        .attach_lan_viewer_socket(stream_gen, Arc::new(cloned))
+                {
+                    let resp = with_optional_cors(
+                        RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
+                            403,
+                            "camera_sharing_disabled",
+                            "电脑端分享已关闭或视频流已停止",
+                        ))),
+                        allowed_origin.as_deref(),
+                    );
+                    let _ = write_http_response_vectored(stream, &resp, false);
+                    return;
+                }
+                // 首帧发送前统一复核退出态、配对令牌、连接代次与分享开关（修复 I1 首帧竞态）
+                if self.is_shutdown_requested()
+                    || !self
+                        .auth
+                        .as_ref()
+                        .is_some_and(|auth| auth.is_pairing_active(&pairing_id))
+                {
+                    let resp = with_optional_cors(
+                        RawHttpResponse::from_combined(http_json(
+                            401,
+                            failure("配对令牌已失效，请重新配对", None),
+                        )),
+                        allowed_origin.as_deref(),
+                    );
+                    let _ = write_http_response_vectored(stream, &resp, false);
+                    return;
+                }
+                let Some(first_frame) = self
+                    .camera_mjpeg
+                    .snapshot_frame_if_allowed(stream_gen, true)
+                else {
+                    let resp = with_optional_cors(
+                        RawHttpResponse::from_combined(camera_error_json(&CameraError::new(
+                            403,
+                            "camera_sharing_disabled",
+                            "电脑端分享已关闭或视频流已停止",
+                        ))),
+                        allowed_origin.as_deref(),
+                    );
+                    let _ = write_http_response_vectored(stream, &resp, false);
+                    return;
+                };
                 (
                     allowed_origin,
                     first_frame,
@@ -1185,6 +1264,28 @@ impl ApiService {
             }
         };
 
+        let still_allowed = || -> bool {
+            if self.is_shutdown_requested() {
+                return false;
+            }
+            if !self.camera_mjpeg.is_stream_allowed(generation, is_lan) {
+                return false;
+            }
+            if let Some(ref pid) = pairing_id
+                && !self
+                    .auth
+                    .as_ref()
+                    .is_some_and(|auth| auth.is_pairing_active(pid))
+            {
+                return false;
+            }
+            true
+        };
+
+        if !still_allowed() {
+            return;
+        }
+
         let mut head = String::from("HTTP/1.1 200 OK\r\n");
         if let Some(ref origin) = allowed_origin {
             head.push_str(&format!(
@@ -1194,10 +1295,23 @@ impl ApiService {
         head.push_str(
             "Content-Type: application/octet-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         );
-        if stream.write_all(head.as_bytes()).is_err() {
+        let head_deadline = Instant::now() + SLOW_CLIENT_WRITE_TIMEOUT;
+        if write_all_with_deadline(stream, head.as_bytes(), head_deadline, &still_allowed).is_err()
+        {
             return;
         }
-        if write_binary_jpeg_frame(stream, &first_frame.bytes).is_err() {
+        if !still_allowed() {
+            return;
+        }
+        let first_deadline = Instant::now() + SLOW_CLIENT_WRITE_TIMEOUT;
+        if write_binary_jpeg_frame_deadline(
+            stream,
+            &first_frame.bytes,
+            first_deadline,
+            &still_allowed,
+        )
+        .is_err()
+        {
             return;
         }
 
@@ -1209,16 +1323,8 @@ impl ApiService {
         let mut last_seq = first_frame.seq;
         let mut last_sent = Instant::now();
 
-        while !self.is_shutdown_requested() {
+        while still_allowed() {
             if is_tcp_peer_closed(stream) {
-                break;
-            }
-            if let Some(ref pid) = pairing_id
-                && !self
-                    .auth
-                    .as_ref()
-                    .is_some_and(|auth| auth.is_pairing_active(pid))
-            {
                 break;
             }
             match self.camera_mjpeg.wait_next_frame(
@@ -1233,17 +1339,8 @@ impl ApiService {
                     let elapsed = last_sent.elapsed();
                     if elapsed < min_interval {
                         let sleep_for = min_interval - elapsed;
-                        // 等待节流窗口同时保持快速感知断流与退出
                         std::thread::sleep(sleep_for.min(std::time::Duration::from_millis(100)));
-                        if self.is_shutdown_requested() || is_tcp_peer_closed(stream) {
-                            break;
-                        }
-                        if let Some(ref pid) = pairing_id
-                            && !self
-                                .auth
-                                .as_ref()
-                                .is_some_and(|auth| auth.is_pairing_active(pid))
-                        {
+                        if !still_allowed() || is_tcp_peer_closed(stream) {
                             break;
                         }
                     }
@@ -1258,7 +1355,19 @@ impl ApiService {
                         FrameWaitOutcome::Frame(newer) => newer,
                         FrameWaitOutcome::Tick => frame,
                     };
-                    if write_binary_jpeg_frame(stream, &to_send.bytes).is_err() {
+                    // 发送前无条件复核退出态、代次、分享开关与配对令牌（含 64 令牌淘汰场景，修复 I1）
+                    if !still_allowed() || is_tcp_peer_closed(stream) {
+                        break;
+                    }
+                    let frame_deadline = Instant::now() + SLOW_CLIENT_WRITE_TIMEOUT;
+                    if write_binary_jpeg_frame_deadline(
+                        stream,
+                        &to_send.bytes,
+                        frame_deadline,
+                        &still_allowed,
+                    )
+                    .is_err()
+                    {
                         break;
                     }
                     last_seq = to_send.seq;
@@ -1269,12 +1378,72 @@ impl ApiService {
     }
 }
 
-fn write_binary_jpeg_frame(stream: &mut std::net::TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+fn write_all_with_deadline<F>(
+    stream: &mut std::net::TcpStream,
+    mut buf: &[u8],
+    deadline: Instant,
+    still_allowed: &F,
+) -> std::io::Result<()>
+where
+    F: Fn() -> bool,
+{
+    while !buf.is_empty() {
+        if !still_allowed() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "camera stream cancelled or revoked",
+            ));
+        }
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "camera frame write deadline exceeded",
+            ));
+        };
+        if rem.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "camera frame write deadline exceeded",
+            ));
+        }
+        let slice_timeout = rem.min(std::time::Duration::from_millis(200));
+        let _ = stream.set_write_timeout(Some(slice_timeout));
+        match stream.write(buf) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "camera downstream closed",
+                ));
+            }
+            Ok(n) => buf = &buf[n..],
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut
+                    || err.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+/// 长度头与 JPEG 共用单一整帧绝对截止时间（2 秒），期间持续复核取消/撤销态（修复 I3）。
+fn write_binary_jpeg_frame_deadline<F>(
+    stream: &mut std::net::TcpStream,
+    bytes: &[u8],
+    deadline: Instant,
+    still_allowed: &F,
+) -> std::io::Result<()>
+where
+    F: Fn() -> bool,
+{
     let len = u32::try_from(bytes.len()).map_err(|_| {
         std::io::Error::new(std::io::ErrorKind::InvalidData, "frame length overflow")
     })?;
-    stream.write_all(&len.to_be_bytes())?;
-    stream.write_all(bytes)?;
+    write_all_with_deadline(stream, &len.to_be_bytes(), deadline, still_allowed)?;
+    write_all_with_deadline(stream, bytes, deadline, still_allowed)?;
     stream.flush()
 }
 
