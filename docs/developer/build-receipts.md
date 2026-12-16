@@ -2,6 +2,23 @@
 
 阶段收尾或交付时的构建证据：时间、大小、SHA-256 与核对说明。规则见 [`AGENTS.md`](../../AGENTS.md)。新回执追加在最前面；历史条目内嵌的 hash 仍保留在 `CHANGELOG.md` 原条目中。
 
+## GitHub 仓库 `v0.5.0` 三端正式发布（2026-12-16）
+
+从 `main` 的 `28981f5` 推送附注标签 `v0.5.0`，触发 `.github/workflows/release.yml` [Run `49791172298`](https://github.com/yjdaaa/moss/actions/runs/49791172298)，Windows、macOS、Android 与发布任务全部成功。Android 固定使用 Build Tools 36.0.0 完成正式证书校验，Windows 离线语音版按原生许可门禁跳过；归档自 `docs/changelog/0.5.md` 的更新说明正文共 90,926 字符，完整写入发布页。[Release v0.5.0](https://github.com/yjdaaa/moss/releases/tag/v0.5.0) 于 12:38:05 UTC 公开并设为最新版本。
+
+| 产物 | 上传时间（UTC） | 字节 | SHA-256 |
+| --- | --- | ---: | --- |
+| `MOSS_0.5.0_android_aarch64.apk` | 12:38:03 | 49,059,178 | `10a9e581624cc496a4afd6c18ba1e8b11acc6fc0cc7c6a7dbcaeea2dcfb86dfc` |
+| `MOSS_0.5.0_macos_universal.dmg` | 12:38:04 | 88,805,161 | `6483060f5d0dae06260cd71f36f6ccc5f07b8db2840f44b9312ac83bb32aa6e4` |
+| `MOSS_0.5.0_windows_x64_portable.exe` | 12:38:05 | 103,521,792 | `1217d1b9bc54b5ffdc876f6ffe3e01a2e03e03a1794b151282c75ce547f3ebd3` |
+| `MOSS_0.5.0_x64-lite-setup.exe` | 12:38:02 | 31,685,227 | `50268d68d35454e17b05a6293daaf89673c462a08b378fbc87b943b83575f568` |
+| `SHA256SUMS.txt` | 12:38:00 | 470 | `e1973e741bdb3fb79c44751b711779f39ffd9e6bb2c74162b30f56520f903a93` |
+| `latest.json` | 12:38:01 | 1,298 | `740cce08f6a19742f6e79ee88ab142a749d5d443c164a9477fbbfa885837f55c` |
+
+核对：六个公开下载地址 HEAD 均返回 HTTP 200；四份安装包与 `latest.json` 的 GitHub 资产摘要与下载复算的 `SHA256SUMS.txt` 逐项一致，`SHA256SUMS.txt` 与 `latest.json` 本地复算 SHA-256 与资产摘要一致；`latest.json` 版本为 `0.5.0`，包含 `windows-x86_64-lite` 与 `android-aarch64` 的 `v0.5.0` 下载地址及 minisign 签名。
+
+**未验证（`unverified`）**：未下载云端大体积安装包到干净机器实装运行，未实测从 `v0.4.0` 经应用内更新升级到 `v0.5.0`；Windows 无 OV/EV 代码签名，macOS 采用 ad-hoc 签名且未公证；未连接真实激光雕刻机、真实 USB/局域网摄像头与小智硬件设备。
+
 ## `v0.5.0` 本机 macOS 通用发布包与 Apple Silicon 离线语音自用包（2026-12-16）
 
 工作区版本升至 `0.5.0` 并将 `0.5.0` 更新记录归档至 `docs/changelog/0.5.md`，在 macOS 开发机上通过 `node scripts/verify.mjs --full --e2e --serial` 全量交付验证（142 项脚本单测、根工作区与 `moss-voice-local` 格式/clippy/单测、前端 ESLint、777 项前端单测、26 项 Playwright 浏览器交互测试、前端构建与 41 项回环 E2E 测试全部通过，另通过 11 项发版门禁测试 `release-gates.test.mjs`）。随后以 `CI=true MOSS_MACOS_TARGET=universal-apple-darwin scripts/build-macos-installer.sh --without-voice-sidecar` 构建对齐云端公开版的通用架构 DMG（`arm64` + `x86_64`），并以 `--with-voice-sidecar`（`MOSS_ALLOW_UNAUDITED_SIDECAR=1`，临时移出本地许可证据归档并于退出时还原）构建仅供本机内部自用的 Apple Silicon 含离线语音辅助程序（协议 12、数据库 schema 24）完整 DMG，同时用 `scripts/quick-update-desktop.sh --with-voice-helper --with-host --version 0.5.0` 快更本机 `/Applications/MOSS.app`。交付文件与 `SHA256SUMS.txt` 位于 `target/moss-v0.5.0-local-release/`。
