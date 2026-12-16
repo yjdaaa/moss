@@ -35,6 +35,7 @@
 - [融合技术书](integration/moss-desktop-fusion-technical-spec.md)：外部自建链路（2026-11-17 起已删除，仅作历史）、审批、CORS、语音中心、安装、导出、手机连接的设计。
 - [创作画板 AI 生图与局部微调设计](integration/draw-ai-design.md)：业界方案调研、用户选定的方案 A（顶栏生图弹窗 + 选中底部浮条）、6 类工艺预设与 MOSS 分层落地路线。
 - [摄像头画板「透视 / 标定垫图」后续规划](integration/camera-calibration-plan.md)：面向固定机位 USB / 局域网摄像头的 4 点单应性矩阵（Phase A）与可选广角去畸变（Phase B）垫图对位路线图与安全红线（规划稿，暂未编码）。
+- [统一模型供应商账本、能力标签与多协议适配规划](integration/model-provider-registry-plan.md)：跨画板与语音的双域分层收口（Rank 0 `moss-ai-protocol` + Rank 1 `laser-runtime`）、统一供应商账本与源站密钥隔离、三级模型能力打标、Chat 多模态 / Gemini 原生 / 百炼异步轮询生图与本机网关直连分期路线图（规划稿，暂未编码）。
 - [内置语音技术书](integration/moss-native-voice-spec.md)：内置语音总体设计与安全边界（含 NV19 长期记忆与智能上下文）。
 - [NV10～NV19 实施细则](integration/moss-native-voice-implementation.md)：各 NV 的模块、接口、安全与验收标准。
 - [第三方 MCP](integration/moss-external-mcp.md)：NV9 语音中心接入 stdio / Streamable HTTP 服务的用法与契约。
