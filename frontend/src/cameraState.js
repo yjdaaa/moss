@@ -1,10 +1,15 @@
 /**
- * 桌面端「摄像头」标签页纯状态与轮询门禁计算（无 DOM 依赖，供单测直接验证）。
+ * 「摄像头」标签页纯状态、设备能力、错误映射与轮询门禁计算（无 DOM 依赖，供单测直接验证）。
  *
  * 原则：
- * 1. 打开页面绝不自动触发硬件拍照，必须由用户点击「抓拍一张」或显式开启「自动刷新」。
- * 2. 自动刷新为串行节拍（上一帧未回传前绝不叠发第二帧），且设备处于拾音/思考/播报时自动让路。
+ * 1. 打开页面绝不自动开本机摄像头、也绝不自动触发小智硬件拍照，必须由用户主动点击开始/抓拍。
+ * 2. 本机 USB 摄像头直接走 WebView `getUserMedia` 实时预览，独立于内置语音服务与官方小智链路。
+ * 3. 小智自动刷新为串行节拍（上一帧未回传前绝不叠发第二帧），且设备处于拾音/思考/播报时自动让路。
  */
+
+export const CAMERA_SOURCE_USB = "usb";
+export const CAMERA_SOURCE_XIAOZHI = "xiaozhi";
+export const CAMERA_WINDOW_HIDDEN_EVENT = "moss:window-hidden";
 
 // 2026-11-09 用户反馈“一卡一卡的”：官方小智固件只有拍照、没有视频流，连续刷新就是逐张抓拍。
 // 原先固定 1.6 秒一张、0.32 秒取一次图，约 0.6 帧/秒；改为上一张回来后歇一小会儿就拍下一张（仍一次只拍一张），
@@ -349,4 +354,118 @@ export function dataUrlToBlob(dataUrl) {
     return new Blob([bytes], { type });
   }
   return new Blob([decodeURIComponent(payload)], { type });
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** 判断字节序列头部是否为合法 PNG 文件签名。 */
+export function isPngBytes(bytes) {
+  if (!bytes || bytes.length < PNG_SIGNATURE.length) return false;
+  for (let i = 0; i < PNG_SIGNATURE.length; i += 1) {
+    if (bytes[i] !== PNG_SIGNATURE[i]) return false;
+  }
+  return true;
+}
+
+/** 当前环境是否支持通过 WebView / 浏览器采集本机 USB 摄像头。 */
+export function usbCameraSupportView({
+  remote = false,
+  isAndroid = false,
+  isSecureContext = true,
+  hasMediaDevices = false,
+} = {}) {
+  if (isAndroid) {
+    return { supported: false, reason: "Android 端首版暂不开启本机摄像头采集，请在电脑桌面端使用。" };
+  }
+  if (remote) {
+    return { supported: false, reason: "当前处于远程访问模式，不支持打开本机摄像头。" };
+  }
+  if (!isSecureContext) {
+    return {
+      supported: false,
+      reason: "当前页面不是安全上下文（需通过桌面端或本机 localhost / HTTPS 打开），浏览器禁止访问摄像头。",
+    };
+  }
+  if (!hasMediaDevices) {
+    return { supported: false, reason: "当前浏览器或运行环境不支持摄像头视频采集（缺少 mediaDevices.getUserMedia）。" };
+  }
+  return { supported: true, reason: "" };
+}
+
+/** 左侧导航与 `/camera` 路由在当前环境是否可见：桌面端全链路可见，本机安全浏览器满足 USB 采集条件亦可见。 */
+export function cameraPageAvailable({
+  desktop = false,
+  remote = false,
+  isAndroid = false,
+  isSecureContext = false,
+  hasMediaDevices = false,
+} = {}) {
+  if (desktop) return true;
+  return usbCameraSupportView({ remote, isAndroid, isSecureContext, hasMediaDevices }).supported;
+}
+
+/** 决定摄像头页默认展示的视频源（不持久化具体摄像头设备 ID，仅记住上次选中的来源标签）。 */
+export function resolveInitialCameraSource({
+  savedSource = "",
+  hasXiaozhi = false,
+  usbSupported = true,
+} = {}) {
+  if (savedSource === CAMERA_SOURCE_XIAOZHI && hasXiaozhi) {
+    return CAMERA_SOURCE_XIAOZHI;
+  }
+  if (savedSource === CAMERA_SOURCE_USB && usbSupported) {
+    return CAMERA_SOURCE_USB;
+  }
+  if (usbSupported) {
+    return CAMERA_SOURCE_USB;
+  }
+  if (hasXiaozhi) {
+    return CAMERA_SOURCE_XIAOZHI;
+  }
+  return CAMERA_SOURCE_USB;
+}
+
+/** 清洗 `enumerateDevices()` 返回的摄像头列表，仅保留 `videoinput` 并补齐友好名称。 */
+export function normalizeVideoInputDevices(rawDevices) {
+  const list = Array.isArray(rawDevices) ? rawDevices : [];
+  const seen = new Set();
+  const result = [];
+  for (const item of list) {
+    if (!item || item.kind !== "videoinput") continue;
+    const deviceId = String(item.deviceId || "").trim();
+    if (!deviceId || seen.has(deviceId)) continue;
+    seen.add(deviceId);
+    const rawLabel = String(item.label || "").trim();
+    result.push({
+      deviceId,
+      label: rawLabel || `本机摄像头 ${result.length + 1}`,
+    });
+  }
+  return result;
+}
+
+/** 将 `getUserMedia` 标准 DOMException 转成面向用户的清晰中文提示。 */
+export function usbCameraErrorText(err) {
+  const name = String(err?.name || "");
+  const constraint = String(err?.constraint || "");
+  if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+    return "摄像头权限被拒绝，请在系统隐私设置（macOS 隐私与安全性 / Windows 摄像头权限）或浏览器地址栏允许 MOSS 访问摄像头后重试。";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "未检测到可用的本机摄像头，请检查 USB 摄像头是否已插稳。";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "摄像头正被其他软件占用或硬件打开失败，请关闭占用摄像头的程序后重试。";
+  }
+  if (name === "OverconstrainedError" || name === "ConstraintNotSatisfiedError") {
+    if (constraint === "deviceId") {
+      return "所选摄像头已断开或不可用，请重新选择设备后再试。";
+    }
+    return "摄像头不支持当前视频参数，请重试或切换其他摄像头。";
+  }
+  if (name === "AbortError") {
+    return "打开摄像头过程被中断，请重新点击「开始预览」。";
+  }
+  const msg = String(err?.message || "").trim();
+  return msg ? `打开本机摄像头失败：${msg}` : "打开本机摄像头失败，请检查设备连接后重试。";
 }

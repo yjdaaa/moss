@@ -6,6 +6,7 @@
 import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
 import { readUnifiedConnection } from "./deviceConnection.js";
 import { normalizeEngraveRoute } from "./engraveRoute.js";
+import { isTemporaryDrawReferenceElement } from "./drawReference.js";
 import { intervalScaleValue } from "./qualityPresets.js";
 import { imageParamsPayload, normalizeImageMode } from "./workbenchParams.js";
 import { isVectorImageElement } from "./svgImport.js";
@@ -355,12 +356,12 @@ export function framingConfirmText(form, width, height, outlinePoints = 0, regis
   return `将连接 ${drawTargetLabel(form)}，机器会实际移动，从激光头当前位置（${start}）沿 ${size}走一圈再回到原处。激光保持关闭，只移动激光头。\n请确认行程内无遮挡、手已离开机台；随时可按顶栏急停。`;
 }
 
-/** 计算当前 Excalidraw 画布有效元素的轻量修订签名，用于感知增删改笔迹而无需整图重导出。 */
+/** 计算当前 Excalidraw 画布有效元素的轻量修订签名，用于感知增删改笔迹而无需整图重导出（排除临时摄像头参考底图）。 */
 export function computeSceneRevision(elements) {
   if (!Array.isArray(elements) || elements.length === 0) return "empty";
   const parts = [];
   for (const el of elements) {
-    if (!el || el.isDeleted) continue;
+    if (!el || el.isDeleted || isTemporaryDrawReferenceElement(el)) continue;
     parts.push(`${el.id || ""}:${el.version || 0}:${el.versionNonce || 0}`);
   }
   return parts.length === 0 ? "empty" : parts.join("|");

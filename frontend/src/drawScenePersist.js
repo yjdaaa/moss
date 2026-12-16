@@ -1,5 +1,6 @@
 import { computeSceneRevision } from "./drawConnection.js";
 import { normalizeDrawLayersState, serializeDrawLayersState } from "./drawLayers.js";
+import { isTemporaryDrawReferenceElement } from "./drawReference.js";
 
 // 创作画板的画布与上次预览本机保存（2026-11-17 用户决定，技术书 r49：“我希望我做的这些设置以及画板文字这些东西
 // 都要保持上一次”）。切页面时画板常驻（main.jsx），这里负责关掉 MOSS 再打开也能接着画：
@@ -17,7 +18,9 @@ const APP_STATE_KEYS = ["viewBackgroundColor", "scrollX", "scrollY", "zoom", "gr
 
 /** 画布 → 要保存的字符串；没有元素时返回 ""（表示清掉保存）。图层归属与每层参数随画布一并保存。 */
 export function serializeDrawScene(elements, appState = {}, files = {}, layers = null) {
-  const live = (Array.isArray(elements) ? elements : []).filter((el) => el && !el.isDeleted);
+  const live = (Array.isArray(elements) ? elements : []).filter(
+    (el) => el && !el.isDeleted && !isTemporaryDrawReferenceElement(el),
+  );
   if (!live.length) return "";
   const usedFileIds = new Set(live.map((el) => el.fileId).filter(Boolean));
   const keptFiles = {};
@@ -83,8 +86,15 @@ export function takePendingDrawScene(pending, { apiReady, canvasReady, sceneDirt
 }
 
 export function snapshotDrawScene(elements, appState = {}, files = {}, layers = null) {
+  const all = Array.isArray(elements) ? elements : [];
+  const persistable = all.filter((element) => !isTemporaryDrawReferenceElement(element));
+  const tempRefParts = [];
+  for (const element of all) {
+    if (!element || element.isDeleted || !isTemporaryDrawReferenceElement(element)) continue;
+    tempRefParts.push(`${element.id || ""}:${element.fileId || ""}:${element.version || 0}`);
+  }
   const referencedFiles = new Map();
-  for (const element of elements || []) {
+  for (const element of persistable) {
     if (element?.isDeleted || !element?.fileId) continue;
     const file = files?.[element.fileId];
     if (typeof file?.dataURL === "string") {
@@ -93,7 +103,8 @@ export function snapshotDrawScene(elements, appState = {}, files = {}, layers = 
   }
   const serializedLayers = serializeDrawLayersState(layers);
   return {
-    sceneRev: computeSceneRevision(elements),
+    sceneRev: computeSceneRevision(persistable),
+    tempRefSig: tempRefParts.join("|"),
     layersRev: serializedLayers ? JSON.stringify(serializedLayers) : "",
     referencedFiles,
     view: APP_STATE_KEYS.map((key) => key === "zoom" ? appState?.zoom?.value : appState?.[key]),
@@ -109,6 +120,10 @@ export function drawSceneChanges(previous, next) {
       return old?.dataURL !== file.dataURL || old.mimeType !== file.mimeType;
     });
   return { content, view: next.view.some((value, index) => value !== previous.view[index]) };
+}
+
+export function drawTempReferenceChanged(previous, next) {
+  return (previous?.tempRefSig || "") !== (next?.tempRefSig || "");
 }
 
 /** 上次成功预览 → 字符串。 */

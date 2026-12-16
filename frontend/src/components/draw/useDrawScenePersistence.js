@@ -3,10 +3,12 @@
 // flushScene / persistLayersWithScene 保持普通函数并由同 hook 内无依赖 useEffect 刷新 flushSceneRef。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, getJson, postJson } from "../../api/client.js";
+import { isTemporaryDrawReferenceElement } from "../../drawReference.js";
 import {
   DRAW_LAST_PREVIEW_KEY,
   DRAW_SCENE_KEY,
   drawSceneChanges,
+  drawTempReferenceChanged,
   drawSceneToRestore,
   parseLastPreview,
   planDrawHydration,
@@ -126,12 +128,19 @@ export function useDrawScenePersistence({
       parsed.elements || [],
     );
     layersStateRef.current = restoredLayers;
+    // 保留画布上已垫入的临时 USB 摄像头参考底图（置底），防止晚到的远端画布恢复把它冲掉
+    const liveTempRefs = (api.getSceneElements?.() || []).filter(
+      (el) => el && !el.isDeleted && isTemporaryDrawReferenceElement(el),
+    );
+    const mergedElements = liveTempRefs.length > 0
+      ? [...liveTempRefs, ...(parsed.elements || [])]
+      : (parsed.elements || []);
     // 恢复时 0.6 秒内排队的旧视图和同步触发的回调都不能写回去。
     pendingSceneRef.current = null;
     applyingRemoteSceneRef.current = true;
     try {
       if (fileEntries.length > 0) api.addFiles?.(fileEntries);
-      api.updateScene({ elements: parsed.elements, appState: parsed.appState });
+      api.updateScene({ elements: mergedElements, appState: parsed.appState });
       appliedSceneRef.current = snapshotDrawScene(
         api.getSceneElements(),
         api.getAppState(),
@@ -142,7 +151,7 @@ export function useDrawScenePersistence({
       applyingRemoteSceneRef.current = false;
     }
     setLayersState(restoredLayers);
-    setCanvasElements(parsed.elements || []);
+    setCanvasElements(mergedElements);
     setSceneRev(appliedSceneRef.current.sceneRev);
     setHasSceneImages(hasSceneImageElements(parsed.elements));
     setStatus(
@@ -216,6 +225,10 @@ export function useDrawScenePersistence({
   }, [initialScene, setStatus]);
 
   const applyPendingRemoteScene = useCallback((api) => {
+    if (sceneDirtyRef.current) {
+      pendingRemoteSceneRef.current = null;
+      return false;
+    }
     const pending = takePendingDrawScene(pendingRemoteSceneRef.current, {
       apiReady: Boolean(api), canvasReady: canvasReadyRef.current, sceneDirty: sceneDirtyRef.current,
     });
@@ -431,10 +444,15 @@ export function useDrawScenePersistence({
       if (applyPendingRemoteScene(excalidrawApiRef.current)) return;
     }
     if (pendingRemoteSceneRef.current) return;
-    const changes = drawSceneChanges(appliedSceneRef.current, next);
+    const prevScene = appliedSceneRef.current;
+    const changes = drawSceneChanges(prevScene, next);
+    const tempRefChanged = drawTempReferenceChanged(prevScene, next);
     appliedSceneRef.current = next;
     if (changes.content) {
       sceneDirtyRef.current = true;
+      setCanvasElements(elements);
+    } else if (tempRefChanged) {
+      // 临时 USB 参考底图增删需立即同步界面（如“移除底图”按钮），但不触发持久化或后端存档
       setCanvasElements(elements);
     }
     if (changes.content || changes.view) {

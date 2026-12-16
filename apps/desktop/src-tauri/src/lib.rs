@@ -2,8 +2,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use tauri::Emitter;
 #[cfg(desktop)]
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 mod app_update;
 mod client_log;
@@ -239,11 +240,43 @@ pub(crate) fn require_window_lifecycle_access(
     }
 }
 
+/// 隐藏主窗口到系统托盘前先向前端广播停流事件（如释放本机 USB 摄像头轨道），避免 WebView 漏发 visibilitychange。
+const WINDOW_HIDDEN_EVENT: &str = "moss:window-hidden";
+
+trait MainWindowHide {
+    fn emit_window_hidden(&self) -> tauri::Result<()>;
+    fn hide_window(&self) -> tauri::Result<()>;
+}
+impl MainWindowHide for tauri::WebviewWindow {
+    fn emit_window_hidden(&self) -> tauri::Result<()> {
+        self.emit(WINDOW_HIDDEN_EVENT, ())
+    }
+    fn hide_window(&self) -> tauri::Result<()> {
+        self.hide()
+    }
+}
+impl MainWindowHide for tauri::Window {
+    fn emit_window_hidden(&self) -> tauri::Result<()> {
+        self.emit(WINDOW_HIDDEN_EVENT, ())
+    }
+    fn hide_window(&self) -> tauri::Result<()> {
+        self.hide()
+    }
+}
+
+fn hide_main_window(window: &impl MainWindowHide) -> Result<(), String> {
+    window
+        .emit_window_hidden()
+        .map_err(|e| format!("通知前端释放媒体设备失败，已保持窗口可见: {e}"))?;
+    window
+        .hide_window()
+        .map_err(|e| format!("隐藏主窗口失败: {e}"))
+}
+
 #[tauri::command]
 fn minimize_to_tray(window: tauri::WebviewWindow) -> Result<(), String> {
     require_window_lifecycle_access(&window, "最小化到托盘")?;
-    let _ = window.hide();
-    Ok(())
+    hide_main_window(&window)
 }
 
 /// 完全退出。顺序不变：先急停（`ShutdownState::request` → `ShutdownCoordinator`），
@@ -598,7 +631,9 @@ pub fn run() {
                         let app = tray.app_handle();
                         if let Some(window) = app.get_webview_window("main") {
                             if window.is_visible().unwrap_or(false) {
-                                let _ = window.hide();
+                                if let Err(e) = hide_main_window(&window) {
+                                    laser_runtime::app_log::warn("desktop", e);
+                                }
                             } else {
                                 let _ = window.show();
                                 let _ = window.unminimize();
@@ -636,9 +671,11 @@ pub fn run() {
                         if let Err(e) = window.emit("moss:close-requested", ()) {
                             laser_runtime::app_log::warn(
                                 "desktop",
-                                format!("通知前端关闭弹窗失败，自动兜底最小化到系统托盘: {e}"),
+                                format!("通知前端关闭弹窗失败，尝试兜底最小化到系统托盘: {e}"),
                             );
-                            let _ = window.hide();
+                            if let Err(hide_err) = hide_main_window(window) {
+                                laser_runtime::app_log::warn("desktop", hide_err);
+                            }
                         }
                     }
                 }
@@ -1345,6 +1382,91 @@ mod tests {
         assert!(
             plist.contains("用于录制本机语音测试语料"),
             "NSMicrophoneUsageDescription 必须包含本机语音测试语料说明"
+        );
+        assert!(
+            plist.contains("<key>NSCameraUsageDescription</key>"),
+            "macOS Info.plist 必须声明 NSCameraUsageDescription"
+        );
+        assert!(
+            plist.contains("用于预览连接到电脑的摄像头"),
+            "NSCameraUsageDescription 必须包含本机摄像头用途说明"
+        );
+    }
+
+    #[test]
+    fn desktop_window_hide_paths_emit_window_hidden_event() {
+        use super::{MainWindowHide, hide_main_window};
+        use std::cell::RefCell;
+
+        struct FakeWindow {
+            fail_emit: bool,
+            events: RefCell<Vec<&'static str>>,
+        }
+        impl MainWindowHide for FakeWindow {
+            fn emit_window_hidden(&self) -> tauri::Result<()> {
+                self.events.borrow_mut().push("emit");
+                if self.fail_emit {
+                    return Err(tauri::Error::Io(std::io::Error::other("emit failed")));
+                }
+                Ok(())
+            }
+            fn hide_window(&self) -> tauri::Result<()> {
+                self.events.borrow_mut().push("hide");
+                Ok(())
+            }
+        }
+
+        // 1) 正常隐藏：必须先发送 moss:window-hidden 再隐藏窗口
+        let ok_win = FakeWindow {
+            fail_emit: false,
+            events: RefCell::new(Vec::new()),
+        };
+        assert!(hide_main_window(&ok_win).is_ok());
+        assert_eq!(*ok_win.events.borrow(), vec!["emit", "hide"]);
+
+        // 2) 发送事件失败：绝不继续隐藏窗口，返回错误保持可见
+        let fail_win = FakeWindow {
+            fail_emit: true,
+            events: RefCell::new(Vec::new()),
+        };
+        assert!(hide_main_window(&fail_win).is_err());
+        assert_eq!(*fail_win.events.borrow(), vec!["emit"]);
+
+        // 3) 静态守门：全部主窗口隐藏路径必须收敛到 hide_main_window，且三处入口均直接调用
+        let src = include_str!("lib.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(
+            prod.contains("WINDOW_HIDDEN_EVENT: &str = \"moss:window-hidden\""),
+            "主窗口隐藏事件名必须固定为 moss:window-hidden"
+        );
+        assert_eq!(
+            prod.matches("self.emit(WINDOW_HIDDEN_EVENT, ())").count(),
+            2,
+            "WebviewWindow 与 Window 两处实现都必须实际发射 WINDOW_HIDDEN_EVENT"
+        );
+        assert_eq!(
+            prod.matches(".hide()").count(),
+            2,
+            "生产代码只允许在 MainWindowHide 适配实现里调用 .hide()，全部主窗口隐藏路径必须收敛到 hide_main_window"
+        );
+        // 排除 fn hide_main_window( 定义本身，精确核验 3 处生产调用点
+        let call_count = prod.matches("hide_main_window(").count()
+            - prod.matches("fn hide_main_window(").count();
+        assert_eq!(
+            call_count, 3,
+            "minimize_to_tray、托盘左键切换与关闭兜底三处必须全部调用 hide_main_window"
+        );
+        assert!(
+            prod.contains("fn minimize_to_tray(window: tauri::WebviewWindow) -> Result<(), String> {\n    require_window_lifecycle_access(&window, \"最小化到托盘\")?;\n    hide_main_window(&window)\n}"),
+            "minimize_to_tray 必须直接经 hide_main_window 隐藏并透传错误"
+        );
+        assert!(
+            prod.contains("if let Err(e) = hide_main_window(&window)"),
+            "托盘左键切换隐藏必须经 hide_main_window 并记录失败"
+        );
+        assert!(
+            prod.contains("if let Err(hide_err) = hide_main_window(window)"),
+            "关闭弹窗失败兜底必须经 hide_main_window 并处理失败"
         );
     }
 

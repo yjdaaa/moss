@@ -101,6 +101,69 @@
   padding: 16px;
   min-height: 0;
 }
+.camera-source-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-line);
+  background: var(--ob-well);
+}
+.camera-source-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ob-ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.camera-source-tab:hover {
+  color: var(--ob-ink);
+  background: var(--ob-raise);
+}
+.camera-source-tab.is-active {
+  background: var(--ob-accent-bg);
+  border-color: rgba(139, 123, 255, 0.45);
+  color: var(--ob-ink);
+}
+.camera-source-tab:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 1px;
+}
+.camera-usb-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+}
+.camera-usb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ob-ink-2);
+}
+.camera-usb-select {
+  width: 100%;
+  min-height: 34px;
+}
+.camera-usb-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ob-ink-3);
+}
 .camera-sidebar .camera-device-list,
 .camera-sidebar .camera-empty-devices {
   flex: 1;
@@ -381,6 +444,16 @@
   object-fit: contain;
   border-radius: 8px;
   transition: transform 0.18s var(--ob-ease);
+}
+.camera-usb-video {
+  position: absolute;
+  inset: 14px;
+  width: calc(100% - 28px);
+  height: calc(100% - 28px);
+  background: transparent;
+}
+.camera-usb-video[hidden] {
+  display: none;
 }
 /* 换帧淡入（2026-11-09）：绝对定位铺满视口内框，画面不撑大容器且横幅/提示出现时由视口弹性吸收不跳页 */
 .camera-frame-stack {

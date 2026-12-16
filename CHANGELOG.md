@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 摄像头页新增本机 USB 实时预览，并统一真实 PNG 导出与画板临时参考底图隔离（r118，2026-12-16）
+
+- **现象**：此前 `/camera` 仅支持小智单帧抓拍且绑定桌面内置语音服务，连续刷新卡顿（约 0.8～1.5 帧/秒）、官方链路无法进入；保存照片可能生成 `.jpg`/`.webp` 文件名与桌面端 `export.rs` 扩展名白名单冲突；桌面藏进托盘时 WebView 可能漏发 `visibilitychange` 导致媒体轨道未即时释放。
+- **根因与修复**：① 入口与双源：`/camera` 解耦内置语音服务，对桌面端（含官方链路）与本机回环安全浏览器开放（经 `isReadOnlyReferenceClient()` 拦远程、局域网与 Android），新增符合 WAI-ARIA Tabs 语义的「本机摄像头 / 小智抓拍」切换（仅存 `moss_camera_source_v1`），USB 源下页面停轮询小智；② 本机采集与托盘停流：新增 `useUsbCamera.js`（720p/30 FPS、不自启、同步 `statusRef` + 代次/枚举锁防竞态、切设备先停旧流、`play()` 失败停轨且启动期可取消、拔出保留禁用占位不回退内置镜头），macOS `Info.plist` 增 `NSCameraUsageDescription`，`lib.rs` 3 处隐藏路径统一先发 `moss:window-hidden` 再隐藏（失败保可见），前端等监听就绪再采集；③ PNG 与底图隔离：新增 `cameraFrame.js` 统一真实 PNG 导出，USB 垫图标记 `temporary: true` 仅留内存并剥离存档、孤儿文件、预览 `scene_json` 与修订签名（同步 `frontend-behavior.md`、`feature-glossary.md`、`r118`）。
+- **验证**：补齐 `cameraState.test.mjs`、`sideNavItems.test.mjs`、`drawScenePersist.test.mjs`、`lib.rs` 托盘隐藏顺序/失败单测及 `camera.browser.mjs` 四角像素 PNG 解码、真 JPEG 重编码、拔出/取消/`play()` 拒绝/托盘监听失败实测；经 3 轮只读复审（含 Codex 6.3 异构首轮 + 独立上下文复核）清零（0 Blocker / 0 Important / 0 Minor）；`node scripts/verify.mjs --finish --serial`（142 项脚本、全工作区 clippy 与 Rust nextest、ESLint、775 项前端单测、26/26 项浏览器测试、前端构建、41 项回环 E2E 与本机 `MOSS.app` 快更验签）全绿并完成 `/camera` 实屏核验；`camera.browser.mjs` Windows 分支及 `lib.rs` Windows/Android 分支待 CI、真实 USB 摄像头待实机验证，状态 `partial / unverified`。
+- **关联**：`apps/desktop/src-tauri/{Info.plist,src/lib.rs}`、`frontend/src/{cameraFrame.js,useUsbCamera.js,cameraState.js,drawReference.js,drawConnection.js,drawScenePersist.js,main.jsx}`、`frontend/src/components/{SideNav.jsx,draw/useDrawBoardIO.js,draw/useDrawScenePersistence.js}`、`frontend/src/pages/CameraPage.jsx`、`frontend/src/styles/14-app-update-camera.css`、`frontend/tests/{camera.browser.mjs,cameraState.test.mjs,drawScenePersist.test.mjs,sideNavItems.test.mjs}`、`docs/`。
+
 ### 优化 TTS 引号与书名号流式分句，并细化第三方 MCP 停用态权限展示与重连提示（n234，2026-12-15）
 
 - **现象**：TTS 流式分句器此前遇标点直接切句，会把紧随的右引号/括号残留在下一句开头、把短书名号 `《你好，李焕英》` 从中间劈开，且英文 `"OK." Then` 遇闭引号无法在句点切分；第三方 MCP 卡片在服务停用时把工具权限下拉框误显为「禁用」，且修改已启用服务的单工具权限时未提示重连或本机程序重启。

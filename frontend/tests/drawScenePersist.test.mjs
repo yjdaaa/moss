@@ -3,13 +3,22 @@ import test from "node:test";
 import { readPageSource } from "./pageSource.mjs";
 import {
   drawSceneChanges,
+  drawTempReferenceChanged,
   drawSceneToRestore,
   planDrawHydration,
+  serializeDrawScene,
   snapshotDrawScene,
   takePendingDrawScene,
   shouldApplyRestoredPreview,
   shouldPersistLastPreview,
 } from "../src/drawScenePersist.js";
+import {
+  drawReferenceSkeleton,
+  isDrawReferenceElement,
+  isTemporaryDrawReferenceElement,
+  stripTemporaryDrawReferences,
+} from "../src/drawReference.js";
+import { computeSceneRevision } from "../src/drawConnection.js";
 
 test("#23 画板恢复查询未落定前不清空指针，迟到响应不覆写用户新建/采纳的预览", () => {
   assert.equal(
@@ -145,4 +154,81 @@ test("重新打开时保留同一内容的本地视图，远端清空仍优先",
   assert.equal(planDrawHydration({ localSceneRaw, remoteState: { scene: make(1, 0) } }).sceneToApply, localSceneRaw);
   assert.equal(planDrawHydration({ localSceneRaw, remoteState: { scene: make(2, 0) } }).sceneToApply, make(2, 0));
   assert.equal(planDrawHydration({ localSceneRaw, remoteState: { scene: "" } }).sceneToApply, "");
+});
+
+test("本机摄像头临时参考底图不进入自动存档、快照差异或场景导出（含替换后残留文件）", () => {
+  const rect = { id: "r1", type: "rectangle", version: 1, versionNonce: 10, isDeleted: false };
+  const oldTempRef = {
+    ...drawReferenceSkeleton({ fileId: "temp-old", naturalWidth: 640, naturalHeight: 480, device: "本机摄像头", temporary: true }),
+    id: "ref-old",
+    version: 1,
+    versionNonce: 11,
+    isDeleted: true,
+  };
+  const liveTempRef = {
+    ...drawReferenceSkeleton({ fileId: "temp-live", naturalWidth: 640, naturalHeight: 480, mirror: true, device: "USB 镜头", temporary: true }),
+    id: "ref-live",
+    version: 1,
+    versionNonce: 12,
+    isDeleted: false,
+  };
+  const normalRef = {
+    ...drawReferenceSkeleton({ fileId: "xz-ref", naturalWidth: 320, naturalHeight: 240, device: "小智" }),
+    id: "ref-xz",
+    version: 1,
+    versionNonce: 13,
+    isDeleted: false,
+  };
+
+  assert.equal(isDrawReferenceElement(liveTempRef), true);
+  assert.equal(isTemporaryDrawReferenceElement(liveTempRef), true);
+  assert.equal(isDrawReferenceElement(normalRef), true);
+  assert.equal(isTemporaryDrawReferenceElement(normalRef), false);
+
+  const normalImg = {
+    id: "img-user",
+    type: "image",
+    fileId: "user-img-1",
+    version: 1,
+    versionNonce: 14,
+    isDeleted: false,
+  };
+  const files = {
+    "temp-old": { id: "temp-old", mimeType: "image/png", dataURL: "data:image/png;base64,OLD" },
+    "temp-orphan": { id: "temp-orphan", mimeType: "image/png", dataURL: "data:image/png;base64,ORPHAN" },
+    "temp-live": { id: "temp-live", mimeType: "image/png", dataURL: "data:image/png;base64,LIVE" },
+    "xz-ref": { id: "xz-ref", mimeType: "image/png", dataURL: "data:image/png;base64,XZ" },
+    "user-img-1": { id: "user-img-1", mimeType: "image/png", dataURL: "data:image/png;base64,USER" },
+  };
+
+  assert.equal(serializeDrawScene([oldTempRef, liveTempRef], {}, files), "");
+
+  const raw = serializeDrawScene([rect, oldTempRef, liveTempRef], {}, files);
+  const parsed = JSON.parse(raw);
+  assert.deepEqual(parsed.elements.map((e) => e.id), ["r1"]);
+  assert.deepEqual(Object.keys(parsed.files), []);
+
+  // 真实 Excalidraw getSceneElements() 不含已删除元素，但 getFiles() 仍可能保留孤儿 temp-orphan / temp-old
+  const strippedOrphan = stripTemporaryDrawReferences([rect, liveTempRef, normalRef, normalImg], files);
+  assert.deepEqual(strippedOrphan.elements.map((e) => e.id), ["r1", "ref-xz", "img-user"]);
+  assert.deepEqual(Object.keys(strippedOrphan.files).sort(), ["user-img-1", "xz-ref"]);
+
+  const strippedWithDeleted = stripTemporaryDrawReferences([rect, oldTempRef, liveTempRef, normalRef], files);
+  assert.deepEqual(strippedWithDeleted.elements.map((e) => e.id), ["r1", "ref-xz"]);
+  assert.deepEqual(Object.keys(strippedWithDeleted.files), ["xz-ref"]);
+
+  // 预览签名统一排除临时底图，垫图后生成预览不会立刻判过期；修改真实图形后才变化
+  assert.equal(computeSceneRevision([rect, liveTempRef]), computeSceneRevision([rect]));
+  const rectEdited = { ...rect, version: 2, versionNonce: 99 };
+  assert.notEqual(computeSceneRevision([rectEdited, liveTempRef]), computeSceneRevision([rect, liveTempRef]));
+
+  // 单独增删临时底图：不触发持久化 content 变化，但触发 drawTempReferenceChanged 以便画板刷新“移除底图”按钮
+  const before = snapshotDrawScene([rect], { scrollX: 0 }, {});
+  const withTemp = snapshotDrawScene([rect, liveTempRef], { scrollX: 0 }, files);
+  const afterRemove = snapshotDrawScene([rect], { scrollX: 0 }, files);
+  assert.deepEqual(drawSceneChanges(before, withTemp), { content: false, view: false });
+  assert.equal(drawTempReferenceChanged(before, withTemp), true);
+  assert.deepEqual(drawSceneChanges(withTemp, afterRemove), { content: false, view: false });
+  assert.equal(drawTempReferenceChanged(withTemp, afterRemove), true);
+  assert.equal(drawTempReferenceChanged(before, afterRemove), false);
 });

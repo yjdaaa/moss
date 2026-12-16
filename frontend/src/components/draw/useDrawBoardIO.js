@@ -8,7 +8,14 @@ import {
   hasSceneImageElements,
   parseImportedSceneJson,
 } from "../../drawConnection.js";
-import { DRAW_REFERENCE_EVENT, drawReferenceSkeleton, isDrawReferenceElement, takeDrawReference } from "../../drawReference.js";
+import {
+  DRAW_REFERENCE_EVENT,
+  drawReferenceSkeleton,
+  isDrawReferenceElement,
+  isTemporaryDrawReferenceElement,
+  stripTemporaryDrawReferences,
+  takeDrawReference,
+} from "../../drawReference.js";
 import { computeDrawElementsBounds, serializeDrawLayersState } from "../../drawLayers.js";
 import { extractDxfVectors, ignoredDxfSummary } from "../../dxfImport.js";
 import { getLaserExportDimensions } from "../../laserExportDimensions.js";
@@ -124,17 +131,27 @@ export function useDrawBoardIO({
           mirror: reference.mirror,
           flip180: reference.flip180,
           device: reference.device,
+          temporary: Boolean(reference.temporary),
           at,
         }),
       ]);
       // 替换上一张摄像头参考底图，避免多张锁定底图重复叠压
+      const hadPersistentRef = current.some(
+        (el) => isDrawReferenceElement(el) && !isTemporaryDrawReferenceElement(el) && !el.isDeleted,
+      );
       const cleaned = current.map((el) => (isDrawReferenceElement(el) && !el.isDeleted ? newElementWith(el, { isDeleted: true }) : el));
       const next = [element, ...cleaned];
-      sceneDirtyRef.current = true;
+      if (!reference.temporary || hadPersistentRef) {
+        sceneDirtyRef.current = true;
+      }
       excalidrawAPI.updateScene({ elements: next });
       setTimeout(() => excalidrawAPI.scrollToContent?.(next.filter((el) => !el.isDeleted), { fitToContent: true }), 40);
       setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
-      setStatus("已放入摄像头参考底图（锁定、半透明、不参与雕刻）：照片没有和激光平台标定，只能看着摆位置，开刻前请用“走边框”核对；不需要时右键解锁后删除");
+      setStatus(
+        reference.temporary
+          ? "已放入摄像头临时参考底图（锁定、半透明、不参与雕刻，也不会自动存盘）：照片没有和激光平台标定，只能看着摆位置，开刻前请用“走边框”核对；需要保存照片请在摄像头页点「保存」"
+          : "已放入摄像头参考底图（锁定、半透明、不参与雕刻）：照片没有和激光平台标定，只能看着摆位置，开刻前请用“走边框”核对；不需要时右键解锁后删除",
+      );
     };
     void place();
     const onOffer = () => void place();
@@ -305,17 +322,18 @@ export function useDrawBoardIO({
       });
     }
     const serializedLayers = !forLaser ? serializeDrawLayersState(layersState) : null;
+    const stripped = stripTemporaryDrawReferences(elements, files);
     const scene = {
       type: "excalidraw",
       version: 2,
       source: "excalidraw-laser-lab",
-      elements,
+      elements: stripped.elements,
       appState: {
         gridSize: appState.gridSize,
         name: appState.name,
         viewBackgroundColor: appState.viewBackgroundColor,
       },
-      files,
+      files: stripped.files,
       ...(serializedLayers ? { moss_layers: serializedLayers } : {}),
     };
     return { blob, scene, activeElements, rasterBlob, rasterFrame };
@@ -364,8 +382,13 @@ export function useDrawBoardIO({
     if (!excalidrawAPI) return;
     const current = excalidrawAPI.getSceneElements();
     if (!current.some((el) => isDrawReferenceElement(el) && !el.isDeleted)) return;
+    const hasPersistentRef = current.some(
+      (el) => isDrawReferenceElement(el) && !isTemporaryDrawReferenceElement(el) && !el.isDeleted,
+    );
     const next = current.map((el) => (isDrawReferenceElement(el) && !el.isDeleted ? newElementWith(el, { isDeleted: true }) : el));
-    sceneDirtyRef.current = true;
+    if (hasPersistentRef) {
+      sceneDirtyRef.current = true;
+    }
     excalidrawAPI.updateScene({ elements: next });
     setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
     setStatus("已移除摄像头参考底图");

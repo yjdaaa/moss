@@ -1,14 +1,24 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  CAMERA_SOURCE_USB,
+  CAMERA_SOURCE_XIAOZHI,
   cameraDevicesView,
   cameraDownloadFilename,
   cameraEffectiveCaptureState,
   cameraFrameSourceView,
+  cameraPageAvailable,
   cameraTransformValue,
   dataUrlToBlob,
+  isPngBytes,
+  normalizeVideoInputDevices,
+  resolveInitialCameraSource,
   shouldAutoCaptureNext,
+  usbCameraErrorText,
+  usbCameraSupportView,
 } from "../src/cameraState.js";
+import { orientPixelCoords } from "../src/cameraFrame.js";
+import { isReadOnlyReferenceClient } from "../src/authSession.js";
 
 test("cameraDevicesView 按在线与拍照能力排序，并跳过未允许设备", () => {
   const view = cameraDevicesView({
@@ -233,4 +243,90 @@ test("dataUrlToBlob 纯本地解码 base64 与非 base64 data URL，不依赖 fe
   assert.equal(await rawBlob.text(), "<svg/>");
 
   assert.throws(() => dataUrlToBlob("https://example.com/a.jpg"), /无效的图片数据格式/);
+});
+
+test("本机 USB 摄像头可用性矩阵、初始来源解析、设备清洗与错误映射（2026-12-16 Phase 1）", () => {
+  assert.deepEqual(
+    usbCameraSupportView({ remote: false, isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
+    { supported: true, reason: "" },
+  );
+  assert.equal(
+    usbCameraSupportView({ remote: false, isAndroid: true, isSecureContext: true, hasMediaDevices: true }).supported,
+    false,
+  );
+  assert.equal(
+    usbCameraSupportView({ remote: true, isAndroid: false, isSecureContext: true, hasMediaDevices: true }).supported,
+    false,
+  );
+  assert.equal(
+    usbCameraSupportView({ remote: false, isAndroid: false, isSecureContext: false, hasMediaDevices: true }).supported,
+    false,
+  );
+  assert.equal(
+    usbCameraSupportView({ remote: false, isAndroid: false, isSecureContext: true, hasMediaDevices: false }).supported,
+    false,
+  );
+
+  assert.equal(cameraPageAvailable({ desktop: true, remote: false, isAndroid: false, isSecureContext: false, hasMediaDevices: false }), true);
+  assert.equal(cameraPageAvailable({ desktop: false, remote: false, isAndroid: false, isSecureContext: true, hasMediaDevices: true }), true);
+  assert.equal(cameraPageAvailable({ desktop: false, remote: true, isAndroid: false, isSecureContext: true, hasMediaDevices: true }), false);
+  assert.equal(cameraPageAvailable({ desktop: false, remote: false, isAndroid: true, isSecureContext: true, hasMediaDevices: true }), false);
+  // HTTPS 局域网/非回环浏览器经 isReadOnlyReferenceClient() 识别为远程只读端，必须禁止进入本机摄像头页
+  const lanHttpsWin = { location: { protocol: "https:", hostname: "moss.lan" } };
+  const lanIpHttpsWin = { location: { protocol: "https:", hostname: "192.168.31.10" } };
+  const localLoopbackWin = { location: { protocol: "http:", hostname: "127.0.0.1" } };
+  const tauriWin = { location: { protocol: "tauri:", hostname: "localhost" } };
+  assert.equal(
+    cameraPageAvailable({ desktop: false, remote: isReadOnlyReferenceClient(lanHttpsWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
+    false,
+  );
+  assert.equal(
+    cameraPageAvailable({ desktop: false, remote: isReadOnlyReferenceClient(lanIpHttpsWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
+    false,
+  );
+  assert.equal(
+    cameraPageAvailable({ desktop: false, remote: isReadOnlyReferenceClient(localLoopbackWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
+    true,
+  );
+  assert.equal(
+    cameraPageAvailable({ desktop: false, remote: isReadOnlyReferenceClient(tauriWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
+    true,
+  );
+
+  assert.equal(resolveInitialCameraSource({ savedSource: "", hasXiaozhi: true, usbSupported: true }), CAMERA_SOURCE_USB);
+  assert.equal(resolveInitialCameraSource({ savedSource: CAMERA_SOURCE_XIAOZHI, hasXiaozhi: true, usbSupported: true }), CAMERA_SOURCE_XIAOZHI);
+  assert.equal(resolveInitialCameraSource({ savedSource: CAMERA_SOURCE_XIAOZHI, hasXiaozhi: false, usbSupported: true }), CAMERA_SOURCE_USB);
+  assert.equal(resolveInitialCameraSource({ savedSource: "", hasXiaozhi: true, usbSupported: false }), CAMERA_SOURCE_XIAOZHI);
+
+  assert.deepEqual(
+    normalizeVideoInputDevices([
+      { kind: "audioinput", deviceId: "mic-1", label: "麦克风" },
+      { kind: "videoinput", deviceId: "cam-1", label: "USB 台面镜头" },
+      { kind: "videoinput", deviceId: "cam-1", label: "重复项" },
+      { kind: "videoinput", deviceId: "cam-2", label: "" },
+      { kind: "videoinput", deviceId: "   ", label: "空ID" },
+    ]),
+    [
+      { deviceId: "cam-1", label: "USB 台面镜头" },
+      { deviceId: "cam-2", label: "本机摄像头 2" },
+    ],
+  );
+
+  assert.match(usbCameraErrorText({ name: "NotAllowedError" }), /权限被拒绝/);
+  assert.match(usbCameraErrorText({ name: "NotFoundError" }), /未检测到/);
+  assert.match(usbCameraErrorText({ name: "NotReadableError" }), /被其他软件占用/);
+  assert.match(usbCameraErrorText({ name: "OverconstrainedError", constraint: "deviceId" }), /所选摄像头已断开/);
+  assert.match(usbCameraErrorText({ name: "OverconstrainedError", constraint: "frameRate" }), /不支持当前视频参数/);
+  assert.match(usbCameraErrorText({ name: "AbortError" }), /被中断/);
+
+  assert.equal(isPngBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])), true);
+  assert.equal(isPngBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46])), false);
+  assert.equal(isPngBytes(new Uint8Array([0x89, 0x50])), false);
+});
+
+test("orientPixelCoords 四种镜像/180°组合映射准确（2026-12-16 Phase 1）", () => {
+  assert.deepEqual(orientPixelCoords(0, 0, 10, 8, { mirror: false, flip180: false }), { x: 0, y: 0 });
+  assert.deepEqual(orientPixelCoords(0, 0, 10, 8, { mirror: true, flip180: false }), { x: 9, y: 0 });
+  assert.deepEqual(orientPixelCoords(0, 0, 10, 8, { mirror: false, flip180: true }), { x: 9, y: 7 });
+  assert.deepEqual(orientPixelCoords(0, 0, 10, 8, { mirror: true, flip180: true }), { x: 0, y: 7 });
 });

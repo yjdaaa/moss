@@ -27,6 +27,40 @@ export function isDrawReferenceElement(element) {
   return Boolean(element && element.customData?.moss_reference === true);
 }
 
+/**
+ * 是否为临时摄像头参考底图（本机 USB / 局域网视频源）：
+ * 仅用于当前会话摆位参考，绝不写入本机自动存档、后端画板同步或加工预览 `scene_json`。
+ */
+export function isTemporaryDrawReferenceElement(element) {
+  return Boolean(isDrawReferenceElement(element) && element.customData?.temporary === true);
+}
+
+/**
+ * 从元素列表与文件表中彻底剥离临时摄像头参考底图，并仅保留未删除非临时元素实际引用的文件
+ *（同时清掉 Excalidraw `getFiles()` 中已删除/被替换临时底图留下的孤儿文件）。
+ */
+export function stripTemporaryDrawReferences(elements, files = {}) {
+  const list = Array.isArray(elements) ? elements : [];
+  const keptElements = [];
+  const keptFileIds = new Set();
+  for (const el of list) {
+    if (isTemporaryDrawReferenceElement(el)) {
+      continue;
+    }
+    keptElements.push(el);
+    if (el && !el.isDeleted && el.fileId) {
+      keptFileIds.add(el.fileId);
+    }
+  }
+  const sourceFiles = files && typeof files === "object" ? files : {};
+  const keptFiles = {};
+  for (const [id, file] of Object.entries(sourceFiles)) {
+    if (!keptFileIds.has(id)) continue;
+    keptFiles[id] = file;
+  }
+  return { elements: keptElements, files: keptFiles };
+}
+
 /** 参考图在画布上的显示宽度（画布像素）。 */
 export const DRAW_REFERENCE_WIDTH = 480;
 
@@ -34,7 +68,16 @@ export const DRAW_REFERENCE_WIDTH = 480;
  * 参考底图元素的骨架（交给 `convertToExcalidrawElements`）：按摄像头页的镜像 / 旋转 180° 摆正，
  * 锁定、45% 透明度，放在现有内容左上方。
  */
-export function drawReferenceSkeleton({ fileId, naturalWidth, naturalHeight, mirror = false, flip180 = false, device = "", at = { x: 0, y: 0 } }) {
+export function drawReferenceSkeleton({
+  fileId,
+  naturalWidth,
+  naturalHeight,
+  mirror = false,
+  flip180 = false,
+  device = "",
+  temporary = false,
+  at = { x: 0, y: 0 },
+}) {
   const ratio = naturalWidth > 0 && naturalHeight > 0 ? naturalHeight / naturalWidth : 0.75;
   const width = DRAW_REFERENCE_WIDTH;
   const height = Math.round(width * ratio);
@@ -50,6 +93,11 @@ export function drawReferenceSkeleton({ fileId, naturalWidth, naturalHeight, mir
     opacity: 45,
     angle: flip180 ? Math.PI : 0,
     scale: [mirror ? -1 : 1, 1],
-    customData: { moss_reference: true, source: "camera", device: String(device || "") },
+    customData: {
+      moss_reference: true,
+      ...(temporary ? { temporary: true } : {}),
+      source: "camera",
+      device: String(device || ""),
+    },
   };
 }

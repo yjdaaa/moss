@@ -11,16 +11,16 @@ export const NAV_ITEMS = [
   { path: "/material-lab", label: "材料实验室", icon: Layers },
   { path: "/twin", label: "数字孪生", icon: Box },
   { path: "/ai", label: "AI 中心", icon: Sparkles },
-  // 摄像头画面来自连到 MOSS 内置语音服务的小智（ESP32 摄像头），官方链路下用不了：
-  // 只在当前是内置链路时显示（2026-11-26 导航减负，避免误以为是激光机对位相机）
-  { path: "/camera", label: "摄像头", icon: Camera, desktopOnly: true, builtinVoiceOnly: true },
+  // 摄像头支持本机 USB 实时预览（不依赖内置语音链路）与小智抓拍（桌面端内置语音链路）；
+  // 桌面端全链路均可见，本机安全浏览器满足 USB 采集条件时也可进入（2026-12-16 Phase 1）
+  { path: "/camera", label: "摄像头", icon: Camera, cameraOnly: true },
   { path: "/voice", label: "语音中心", icon: AudioLines, desktopOnly: true },
 ];
 
-/** 当前环境可见的导航项；`voiceMode` 未读到（null）时先不显示摄像头，避免闪一下。 */
-export function visibleNavItems(showVoice, voiceMode = null) {
+/** 当前环境可见的导航项；`showCamera` 默认跟随桌面端 `showVoice`。 */
+export function visibleNavItems(showVoice, _voiceMode = null, showCamera = showVoice) {
   return NAV_ITEMS.filter(
-    (item) => (!item.desktopOnly || showVoice) && (!item.builtinVoiceOnly || voiceMode === "builtin"),
+    (item) => (!item.desktopOnly || showVoice) && (!item.cameraOnly || Boolean(showCamera)),
   );
 }
 
@@ -31,6 +31,7 @@ export function SideNav({
   onAuthClick,
   onSettingsClick,
   showVoice = false,
+  showCamera = showVoice,
   mcpStatus = null,
   voiceStatus = null,
   approvalCount = 0,
@@ -145,7 +146,7 @@ export function SideNav({
       </button>
       <div className="ob-nav-label">工作区</div>
       <nav className="ob-nav">
-        {visibleNavItems(showVoice, voiceStatus?.mode ?? null).map((item) => {
+        {visibleNavItems(showVoice, voiceStatus?.mode ?? null, showCamera).map((item) => {
           const Icon = item.icon;
           const active = currentPath === item.path;
           const voiceApprovals = item.path === "/voice" && approvalCount > 0 ? approvalCount : 0;

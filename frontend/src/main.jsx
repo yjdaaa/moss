@@ -47,7 +47,7 @@ import { AppDialogHost } from "./components/AppDialog.jsx";
 import { ObsidianSelectHost } from "./components/ObsidianSelectHost.jsx";
 import { showAlert, showConfirm } from "./appDialog.js";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, getJson, postJson } from "./api/client.js";
-import { backendStartupErrorText, hasDesktopSession, initializeBackendOrigin, isRemoteMode, refreshDesktopSession } from "./authSession.js";
+import { backendStartupErrorText, hasDesktopSession, initializeBackendOrigin, isReadOnlyReferenceClient, isRemoteMode, refreshDesktopSession } from "./authSession.js";
 import { ApprovalCenter } from "./components/ApprovalCenter.jsx";
 import { AiPreviewCenter } from "./components/AiPreviewCenter.jsx";
 import { VoiceDeviceAllowModal } from "./components/VoiceDeviceAllowModal.jsx";
@@ -58,6 +58,7 @@ import { HomePage } from "./pages/HomePage.jsx";
 import { VoiceErrorBoundary } from "./components/VoiceErrorBoundary.jsx";
 import { installErrorReporter } from "./errorReport.js";
 import { isVoiceCenterAvailable } from "./voiceApi.js";
+import { cameraPageAvailable } from "./cameraState.js";
 import { requestVoiceGoto } from "./voiceFocus.js";
 import { AlertStack } from "./components/AlertStack.jsx";
 import { dismissOnAction, visibleAlerts } from "./alertsState.js";
@@ -118,13 +119,31 @@ function preloadRoute(path) {
   return Promise.resolve();
 }
 
-function pathToRoute(pathname, voiceEnabled) {
+function isAndroidClient() {
+  return typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent || "");
+}
+
+function detectCameraEnabled(voiceEnabled) {
+  return cameraPageAvailable({
+    desktop: voiceEnabled,
+    remote: isReadOnlyReferenceClient(),
+    isAndroid: isAndroidClient(),
+    isSecureContext: typeof window !== "undefined" && Boolean(window.isSecureContext),
+    hasMediaDevices: Boolean(
+      typeof navigator !== "undefined"
+      && navigator.mediaDevices
+      && typeof navigator.mediaDevices.getUserMedia === "function",
+    ),
+  });
+}
+
+function pathToRoute(pathname, voiceEnabled, cameraEnabled = voiceEnabled) {
   if (pathname.startsWith("/material-lab")) return "/material-lab";
   if (pathname.startsWith("/draw")) return "/draw";
   if (pathname.startsWith("/twin")) return "/twin";
   if (pathname.startsWith("/ai")) return "/ai";
-  // 摄像头与语音中心只在 MOSS 桌面端可用（技术书 §9.4.7）；其他环境回到工作台
-  if (pathname.startsWith("/camera") && voiceEnabled) return "/camera";
+  // 摄像头支持桌面端全链路与本机安全浏览器 USB 实时预览；语音中心只在桌面端可用
+  if (pathname.startsWith("/camera") && cameraEnabled) return "/camera";
   if (pathname.startsWith("/voice") && voiceEnabled) return "/voice";
   return "/";
 }
@@ -132,7 +151,8 @@ function pathToRoute(pathname, voiceEnabled) {
 function App() {
   // 桌面会话在首次渲染前已取得（见文件末尾），这里只需判断一次
   const voiceEnabled = isVoiceCenterAvailable();
-  const [currentPath, setCurrentPath] = useState(() => pathToRoute(window.location.pathname, voiceEnabled));
+  const cameraEnabled = detectCameraEnabled(voiceEnabled);
+  const [currentPath, setCurrentPath] = useState(() => pathToRoute(window.location.pathname, voiceEnabled, cameraEnabled));
 
   const [connectionStatus, setConnectionStatus] = useState({
     connected: false,
@@ -388,7 +408,7 @@ function App() {
 
   useEffect(() => {
     const handlePopState = () => {
-      const nextPath = pathToRoute(window.location.pathname, voiceEnabled);
+      const nextPath = pathToRoute(window.location.pathname, voiceEnabled, cameraEnabled);
       void preloadRoute(nextPath);
       setCurrentPath(nextPath);
     };
@@ -423,7 +443,7 @@ function App() {
       window.removeEventListener("moss:close-requested", triggerCloseHandling);
       if (unlistenTauri) unlistenTauri();
     };
-  }, [triggerCloseHandling, voiceEnabled]);
+  }, [triggerCloseHandling, voiceEnabled, cameraEnabled]);
 
   // 定期同步小智 MCP、语音遥测与激光机多设备实时状态（活跃语音 240ms，激光机非空闲 600ms，已连接空闲 1500ms，未连接 3000ms）
   const activeVoicePhase = voiceStatus?.phase === "listening" || voiceStatus?.phase === "thinking" || voiceStatus?.phase === "speaking";
@@ -689,6 +709,8 @@ function App() {
     const timer = setTimeout(() => {
       if (voiceEnabled) {
         void preloadRoute("/voice");
+      }
+      if (cameraEnabled) {
         void preloadRoute("/camera");
       }
       void preloadRoute("/material-lab");
@@ -697,7 +719,7 @@ function App() {
     return () => {
       clearTimeout(timer);
     };
-  }, [voiceEnabled]);
+  }, [voiceEnabled, cameraEnabled]);
 
   // 顶栏急停先读后端全局任务（含执行结果未知的作业），跨页面也可停止原目标；
   // 若后端仅有 unknown 待确认旧记录、停止失败、多任务无法确定或停的是其他设备，同时向当前页面的设备发送 0x18。
@@ -849,6 +871,7 @@ function App() {
         onAuthClick={() => setShowAuthModal(true)}
         onSettingsClick={() => setShowSettingsModal(true)}
         showVoice={voiceEnabled}
+        showCamera={cameraEnabled}
         mcpStatus={mcpStatus}
         voiceStatus={voiceStatus}
         approvalCount={approvalCount}
@@ -991,9 +1014,15 @@ function App() {
                 />
               </VoiceErrorBoundary>
             )}
-            {currentPath === "/camera" && voiceEnabled && (
+            {currentPath === "/camera" && cameraEnabled && (
               <VoiceErrorBoundary onBack={navigateTo}>
-                <CameraPage onNavigate={navigateTo} voiceMode={voiceStatus?.mode ?? null} />
+                <CameraPage
+                  onNavigate={navigateTo}
+                  voiceMode={voiceStatus?.mode ?? null}
+                  hasXiaozhi={voiceEnabled}
+                  isRemote={isReadOnlyReferenceClient()}
+                  isAndroid={isAndroidClient()}
+                />
               </VoiceErrorBoundary>
             )}
             {currentPath === "/voice" && voiceEnabled && (
@@ -1132,7 +1161,10 @@ const root = createRoot(document.getElementById("root"));
 initializeBackendOrigin()
   // 桌面会话取不到（浏览器、Android、后端未开启会话）不影响启动
   .then(() => refreshDesktopSession())
-  .then(() => preloadRoute(pathToRoute(window.location.pathname, isVoiceCenterAvailable())))
+  .then(() => {
+    const ve = isVoiceCenterAvailable();
+    return preloadRoute(pathToRoute(window.location.pathname, ve, detectCameraEnabled(ve)));
+  })
   .then(() => root.render(<App />))
   .catch((error) => {
     console.error("后端启动失败", error);
