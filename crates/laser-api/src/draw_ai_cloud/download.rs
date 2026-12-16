@@ -1,10 +1,12 @@
 //! 上游图片链接不可信。下载和模型调用使用独立客户端，签名只出现在 GET 目标中。
 
 use std::io::Read;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use laser_contracts::draw_ai::{DRAW_AI_MAX_IMAGE_BYTES, DrawAiError, DrawAiErrorCode};
+use moss_ai_protocol::http_client::{HttpClientOptions, blocking_client_builder};
+use moss_ai_protocol::ssrf::{allowed_resolved_addresses, is_loopback_host};
 use reqwest::Url;
 
 fn invalid_link() -> DrawAiError {
@@ -35,49 +37,8 @@ fn remaining(deadline: Instant) -> Result<Duration, DrawAiError> {
         .ok_or_else(timeout)
 }
 
-// 排除 IANA 特殊用途地址。IPv6 只接收 2000::/3 内的普通单播，排除映射、转换与隧道地址。
-fn public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            !v4.is_loopback()
-                && !v4.is_private()
-                && !v4.is_link_local()
-                && !v4.is_documentation()
-                && !matches!(
-                    v4.octets(),
-                    [0 | 224..=255, ..]
-                        | [100, 64..=127, ..]
-                        | [192, 0, 0, _]
-                        | [192, 31, 196, _]
-                        | [192, 52, 193, _]
-                        | [192, 88, 99, _]
-                        | [192, 175, 48, _]
-                        | [198, 18 | 19, ..]
-                )
-        }
-        IpAddr::V6(v6) => {
-            let [a, b, c, ..] = v6.segments();
-            (0x2000..=0x3fff).contains(&a)
-                && !matches!(
-                    (a, b, c),
-                    (0x2001, 0..=0x01ff | 0x0db8, _)
-                        | (0x2002, _, _)
-                        | (0x2620, 0x004f, 0x8000)
-                        | (0x3fff, 0..=0x0fff, _)
-                )
-        }
-    }
-}
-
 fn allowed_addresses(addresses: &[SocketAddr], local_stub: bool) -> bool {
-    !addresses.is_empty()
-        && addresses.iter().all(|addr| {
-            if local_stub {
-                addr.ip().is_loopback()
-            } else {
-                public_ip(addr.ip())
-            }
-        })
+    allowed_resolved_addresses(addresses, local_stub)
 }
 
 fn resolve(url: &Url, deadline: Instant) -> Result<Vec<SocketAddr>, DrawAiError> {
@@ -109,7 +70,7 @@ pub(super) fn image_bytes(
 ) -> Result<Vec<u8>, DrawAiError> {
     let url = Url::parse(raw).map_err(|_| invalid_link())?;
     let local_stub = url.scheme() == "http"
-        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        && url.host_str().is_some_and(is_loopback_host)
         && Url::parse(base_url).is_ok_and(|base| base.origin() == url.origin());
     if !url.username().is_empty()
         || url.password().is_some()
@@ -124,10 +85,11 @@ pub(super) fn image_bytes(
     }
 
     // 不借用带密钥的请求，不让代理或二次解析绕开上面的 IP 检查。
-    let mut builder = reqwest::blocking::Client::builder()
-        .user_agent(concat!("moss/", env!("CARGO_PKG_VERSION")))
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none());
+    let mut builder = blocking_client_builder(HttpClientOptions {
+        connect_timeout: remaining(deadline)?,
+        no_proxy: true,
+        disable_retries: true,
+    });
     if let Some(domain) = url.domain() {
         builder = builder.resolve_to_addrs(domain, &addresses);
     }

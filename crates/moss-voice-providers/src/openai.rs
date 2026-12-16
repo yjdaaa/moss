@@ -74,15 +74,7 @@ pub fn llm_first_token_timeout_error(timeout: Duration) -> ProviderError {
 }
 
 fn is_alibaba_compat_host(host: &str) -> bool {
-    let lower = host.to_ascii_lowercase();
-    lower == "dashscope.aliyuncs.com"
-        || lower == "dashscope-intl.aliyuncs.com"
-        || lower == "qianwenaiapi.com"
-        || lower.ends_with(".qianwenaiapi.com")
-        || lower == "qwencloudapi.com"
-        || lower.ends_with(".qwencloudapi.com")
-        || lower == "maas.aliyuncs.com"
-        || lower.ends_with(".maas.aliyuncs.com")
+    moss_ai_protocol::url::is_alibaba_compat_host(host)
 }
 
 /// 已知支持流式 `"stream_options": {"include_usage": true}` 的服务端主机后缀白名单（n175）：
@@ -122,95 +114,84 @@ pub fn supports_stream_usage(base_url: &str) -> bool {
 }
 
 pub(crate) fn clean_scheme_and_whitespace(input: &str) -> String {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let matched_scheme = ["https://", "http://", "wss://", "ws://"]
-        .into_iter()
-        .find(|scheme| {
-            trimmed
-                .get(..scheme.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
-        });
-    let cleaned = if let Some(scheme) = matched_scheme
-        && !trimmed.contains(['<', '>'])
-    {
-        let rest: String = trimmed[scheme.len()..]
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        format!("{scheme}{rest}")
-    } else {
-        trimmed.to_owned()
-    };
-    cleaned.trim_end_matches('/').to_owned()
-}
-
-fn complete_alibaba_bare_root(base: &str) -> String {
-    if (base.starts_with("http://") || base.starts_with("https://"))
-        && let Ok(parsed) = reqwest::Url::parse(base)
-        && parsed.path() == "/"
-        && parsed.query().is_none()
-        && parsed.fragment().is_none()
-        && parsed.host_str().is_some_and(is_alibaba_compat_host)
-    {
-        return format!("{base}/compatible-mode/v1");
-    }
-    base.to_owned()
+    moss_ai_protocol::url::clean_scheme_and_whitespace(input)
 }
 
 fn normalize_service_url(input: &str) -> String {
-    complete_alibaba_bare_root(&clean_scheme_and_whitespace(input))
+    moss_ai_protocol::url::clean_url_input(input)
 }
 
 /// 大模型基础地址；清理粘贴换行空格与大写协议头、去掉误填的 `/chat/completions`，再补齐千问/百炼裸域名 `/compatible-mode/v1`。
 pub fn llm_base_url(input: &str) -> String {
-    let cleaned = clean_scheme_and_whitespace(input);
-    let stripped = cleaned
-        .strip_suffix("/chat/completions")
-        .unwrap_or(&cleaned)
-        .trim_end_matches('/');
-    complete_alibaba_bare_root(stripped)
-}
-
-fn full_url(input: &str, suffix: &str) -> String {
-    let cleaned = clean_scheme_and_whitespace(input);
-    if cleaned.is_empty() {
-        return String::new();
-    }
-    let stripped = cleaned
-        .strip_suffix(suffix)
-        .unwrap_or(&cleaned)
-        .trim_end_matches('/');
-    let base = complete_alibaba_bare_root(stripped);
-    format!("{base}{suffix}")
+    moss_ai_protocol::url::llm_base_url(input)
 }
 
 pub fn asr_full_url(input: &str) -> String {
-    full_url(input, "/audio/transcriptions")
+    moss_ai_protocol::url::asr_full_url(input)
 }
 
 pub fn tts_full_url(input: &str) -> String {
-    full_url(input, "/audio/speech")
+    moss_ai_protocol::url::tts_full_url(input)
+}
+
+fn build_async_client(no_proxy: bool, disable_retries: bool) -> Result<reqwest::Client, String> {
+    moss_ai_protocol::http_client::async_client_builder(
+        moss_ai_protocol::http_client::HttpClientOptions {
+            connect_timeout: CONNECT_TIMEOUT,
+            no_proxy,
+            disable_retries,
+        },
+    )
+    .tcp_nodelay(true)
+    .pool_max_idle_per_host(8)
+    .build()
+    .map_err(|_| "无法创建网络客户端".to_owned())
 }
 
 pub(crate) fn client() -> Result<reqwest::Client, ProviderError> {
     static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
         std::sync::OnceLock::new();
     CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent(concat!("moss/", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(CONNECT_TIMEOUT)
-                .tcp_nodelay(true)
-                .pool_max_idle_per_host(8)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|_| "无法创建网络客户端".to_owned())
-        })
+        .get_or_init(|| build_async_client(false, false))
         .clone()
         .map_err(ProviderError::new)
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host))
+        .unwrap_or(false)
+}
+
+pub(crate) fn client_for_url(url: &str) -> Result<reqwest::Client, ProviderError> {
+    if !is_loopback_url(url) {
+        return client();
+    }
+    static LOOPBACK_CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    LOOPBACK_CLIENT
+        .get_or_init(|| build_async_client(true, false))
+        .clone()
+        .map_err(ProviderError::new)
+}
+
+pub(crate) fn no_retry_client_for_url(url: &str) -> Result<reqwest::Client, ProviderError> {
+    if is_loopback_url(url) {
+        static LOOPBACK_NO_RETRY: std::sync::OnceLock<Result<reqwest::Client, String>> =
+            std::sync::OnceLock::new();
+        LOOPBACK_NO_RETRY
+            .get_or_init(|| build_async_client(true, true))
+            .clone()
+            .map_err(ProviderError::new)
+    } else {
+        static NO_RETRY: std::sync::OnceLock<Result<reqwest::Client, String>> =
+            std::sync::OnceLock::new();
+        NO_RETRY
+            .get_or_init(|| build_async_client(false, true))
+            .clone()
+            .map_err(ProviderError::new)
+    }
 }
 
 /// 不使用 reqwest 的原始描述（它会带上完整地址）；只取底层原因链（DNS / 拒绝连接 / 证书……）判断具体原因，
@@ -490,172 +471,130 @@ fn with_auth(builder: reqwest::RequestBuilder, api_key: &str) -> reqwest::Reques
     }
 }
 
-/// “快速回答”：让思考型模型跳过推理直接回答的请求参数（2026-11-08，n73）。
-///
-/// 语音对话每轮都要等大模型开口，思考型模型（Qwen3、豆包 Seed、GLM-4.5+、GPT-5 等）默认先推理
-/// 数秒；动机器前的复述确认、桌面审批与急停都由代码把关，不依赖模型推理。各家参数写法不同，
-/// 只对认识的服务商给参数；服务不认（返回 400 / 422）时由调用方去掉参数重试一次并记入
-/// [`mark_thinking_off_unsupported`]，之后同一地址与模型不再携带。推理专用模型（如 DeepSeek-R1）关不掉，照常运行。
+/// “快速回答”：让思考型模型跳过推理直接回答的请求参数（复用 Rank 0 `moss-ai-protocol::dialect`）。
 pub fn thinking_off_params(base_url: &str, model: &str) -> Option<serde_json::Map<String, Value>> {
     let normalized = llm_base_url(base_url);
-    let host = reqwest::Url::parse(&normalized)
-        .ok()?
-        .host_str()?
-        .to_ascii_lowercase();
-    let model = model.trim().to_ascii_lowercase();
-    let base_model = model.rsplit('/').next().unwrap_or(model.as_str());
-    let on = |suffix: &str| host == suffix || host.ends_with(&format!(".{suffix}"));
-    let value = if is_alibaba_compat_host(&host) || on("siliconflow.cn") || on("siliconflow.com") {
-        json!({"enable_thinking": false})
-    } else if on("volces.com") || on("bigmodel.cn") || on("z.ai") {
-        json!({"thinking": {"type": "disabled"}})
-    } else if on("openrouter.ai") {
-        json!({"reasoning": {"enabled": false}})
-    } else if on("generativelanguage.googleapis.com") {
-        // Google Gemini OpenAI 兼容接口分型号控制思考：2.5 Flash 支持 none，2.5 Pro 不可强关，
-        // 3/4 代 Flash 用 minimal、Pro 等其余用 low。
-        if base_model.starts_with("gemini-2.5-flash") {
-            json!({"reasoning_effort": "none"})
-        } else if base_model.starts_with("gemini-3") || base_model.starts_with("gemini-4") {
-            if base_model.contains("flash") {
-                json!({"reasoning_effort": "minimal"})
-            } else {
-                json!({"reasoning_effort": "low"})
-            }
-        } else {
-            return None;
-        }
-    } else if on("api.openai.com") && base_model.starts_with("gpt-5") {
-        // GPT-5.1 / 5.2+ 支持 reasoning_effort: "none"（旧 minimal 在新系列有兼容问题）；初代 gpt-5* 保持 minimal。
-        if base_model
-            .strip_prefix("gpt-5.")
-            .and_then(|rest| rest.chars().next())
-            .is_some_and(|c| c.is_ascii_digit() && c != '0')
-        {
-            json!({"reasoning_effort": "none"})
-        } else {
-            json!({"reasoning_effort": "minimal"})
-        }
+    moss_ai_protocol::dialect::thinking_off_params_pure(&normalized, model)
+}
+
+fn dialect_cache() -> &'static moss_ai_protocol::dialect::DialectCapabilityCache {
+    static CACHE: std::sync::OnceLock<moss_ai_protocol::dialect::DialectCapabilityCache> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(moss_ai_protocol::dialect::DialectCapabilityCache::default)
+}
+
+fn voice_dialect_key(
+    base_url: &str,
+    model: &str,
+    mode: moss_ai_protocol::dialect::CacheRequestMode,
+) -> moss_ai_protocol::dialect::DialectCacheKey {
+    let normalized = llm_base_url(base_url);
+    let protocol = if moss_ai_protocol::url::is_openrouter_https_url(&normalized) {
+        moss_ai_protocol::registry::ProviderProtocolFamily::OpenRouter
+    } else if reqwest::Url::parse(&normalized)
+        .ok()
+        .and_then(|u| u.host_str().map(is_alibaba_compat_host))
+        .unwrap_or(false)
+    {
+        moss_ai_protocol::registry::ProviderProtocolFamily::DashScope
     } else {
-        return None;
+        moss_ai_protocol::registry::ProviderProtocolFamily::OpenAiCompat
     };
-    value.as_object().cloned()
-}
-
-fn thinking_unsupported() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    SET.get_or_init(Default::default)
-}
-
-fn max_completion_tokens_required() -> &'static std::sync::Mutex<std::collections::HashSet<String>>
-{
-    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    SET.get_or_init(Default::default)
+    moss_ai_protocol::dialect::DialectCacheKey::new(protocol, &normalized, model, mode, 0)
 }
 
 fn thinking_key(base_url: &str, model: &str) -> String {
     format!("{}|{}", llm_base_url(base_url), model.trim())
 }
 
-/// 这个地址与模型已证实不认“关闭思考”参数（本次运行内有效）。
-pub fn mark_thinking_off_unsupported(base_url: &str, model: &str) {
-    if let Ok(mut set) = thinking_unsupported().lock() {
-        if set.len() >= 256 && !set.contains(&thinking_key(base_url, model)) {
-            set.clear();
-        }
-        set.insert(thinking_key(base_url, model));
-    }
+pub(crate) fn mark_thinking_off_unsupported_for(
+    base_url: &str,
+    model: &str,
+    mode: moss_ai_protocol::dialect::CacheRequestMode,
+) {
+    let key = voice_dialect_key(base_url, model, mode);
+    dialect_cache().record_thinking_unsupported(
+        key,
+        moss_ai_protocol::dialect::CacheResponseSignal::ValidTextContent,
+    );
 }
 
-/// 这个地址与模型已证实要求用 `max_completion_tokens` 替代已废弃的 `max_tokens`（独立缓存，本次运行内有效）。
+/// 这个地址与模型已证实不认“关闭思考”参数（本次运行内有效，写入统一 `DialectCapabilityCache`）。
+pub fn mark_thinking_off_unsupported(base_url: &str, model: &str) {
+    mark_thinking_off_unsupported_for(
+        base_url,
+        model,
+        moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+    );
+}
+
+pub(crate) fn mark_max_completion_tokens_required_for(
+    base_url: &str,
+    model: &str,
+    mode: moss_ai_protocol::dialect::CacheRequestMode,
+) {
+    let key = voice_dialect_key(base_url, model, mode);
+    dialect_cache().record_max_completion_required(
+        key,
+        moss_ai_protocol::dialect::CacheResponseSignal::ValidTextContent,
+    );
+}
+
+/// 这个地址与模型已证实要求用 `max_completion_tokens` 替代已废弃的 `max_tokens`（写入统一 `DialectCapabilityCache`）。
 pub fn mark_max_completion_tokens_required(base_url: &str, model: &str) {
-    if let Ok(mut set) = max_completion_tokens_required().lock() {
-        let key = thinking_key(base_url, model);
-        if set.len() >= 256 && !set.contains(&key) {
-            set.clear();
-        }
-        set.insert(key);
-    }
+    mark_max_completion_tokens_required_for(
+        base_url,
+        model,
+        moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+    );
+}
+
+pub(crate) fn prefers_max_completion_tokens_for(
+    base_url: &str,
+    model: &str,
+    mode: moss_ai_protocol::dialect::CacheRequestMode,
+) -> bool {
+    let normalized = llm_base_url(base_url);
+    let key = voice_dialect_key(base_url, model, mode);
+    dialect_cache().prefers_max_completion_tokens(&key, &normalized, model)
 }
 
 /// 判断是否应直接发送 `max_completion_tokens`（官方 OpenAI gpt-5/o1/o3/o4 或本次运行已观察到拒收 `max_tokens`）。
 pub fn prefers_max_completion_tokens(base_url: &str, model: &str) -> bool {
-    let key = thinking_key(base_url, model);
-    if max_completion_tokens_required()
-        .lock()
-        .is_ok_and(|set| set.contains(&key))
-    {
-        return true;
-    }
-    let normalized = llm_base_url(base_url);
-    let Some(host) = reqwest::Url::parse(&normalized)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-    else {
-        return false;
-    };
-    if host != "api.openai.com" && !host.ends_with(".api.openai.com") {
-        return false;
-    }
-    let lower = model.trim().to_ascii_lowercase();
-    let base_model = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    base_model.starts_with("gpt-5")
-        || base_model.starts_with("o1")
-        || base_model.starts_with("o3")
-        || base_model.starts_with("o4")
+    prefers_max_completion_tokens_for(
+        base_url,
+        model,
+        moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+    )
 }
 
 /// 判断 HTTP 400/422 响应体是否明确拒绝旧参数 `max_tokens`（要求换 `max_completion_tokens`）。
 pub fn error_rejects_max_tokens(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    if !lower.contains("max_tokens") {
-        return false;
-    }
-    lower.contains("max_completion_tokens")
-        || lower.contains("unsupported parameter")
-        || lower.contains("not supported")
-        || lower.contains("does not support")
-        || lower.contains("unknown parameter")
-        || lower.contains("unrecognized")
-        || lower.contains("extra_forbidden")
-        || body.contains("不支持")
+    moss_ai_protocol::dialect::error_rejects_max_tokens(body)
 }
 
 /// 判断 HTTP 400/422 响应体是否明确拒绝关思考附加参数（避免无关 400 误写全局缓存）。
 pub fn error_rejects_thinking_param(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    let mentions_param = lower.contains("enable_thinking")
-        || lower.contains("reasoning_effort")
-        || lower.contains("thinking")
-        || lower.contains("reasoning");
-    let mentions_rejection = lower.contains("unsupported")
-        || lower.contains("unknown")
-        || lower.contains("unrecognized")
-        || lower.contains("unexpected")
-        || lower.contains("not supported")
-        || lower.contains("does not support")
-        || lower.contains("not allowed")
-        || lower.contains("invalid")
-        || lower.contains("extra_forbidden")
-        || lower.contains("additional properties")
-        || body.contains("不支持")
-        || body.contains("未知参数")
-        || body.contains("无效参数");
-    mentions_param && mentions_rejection
+    moss_ai_protocol::dialect::error_rejects_thinking_param(body)
+}
+
+pub(crate) fn fast_reply_params_for(
+    base_url: &str,
+    model: &str,
+    mode: moss_ai_protocol::dialect::CacheRequestMode,
+) -> Option<serde_json::Map<String, Value>> {
+    let normalized = llm_base_url(base_url);
+    let key = voice_dialect_key(base_url, model, mode);
+    dialect_cache().thinking_off_params(&key, &normalized, model)
 }
 
 /// 开启“快速回答”时本次请求要附带的参数：服务商不在表里或已证实不支持时为 `None`。
 pub fn fast_reply_params(base_url: &str, model: &str) -> Option<serde_json::Map<String, Value>> {
-    let unsupported = thinking_unsupported()
-        .lock()
-        .map(|set| set.contains(&thinking_key(base_url, model)))
-        .unwrap_or(false);
-    if unsupported {
-        return None;
-    }
-    thinking_off_params(base_url, model)
+    fast_reply_params_for(
+        base_url,
+        model,
+        moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+    )
 }
 
 /// 大模型服务端自带联网搜索（2026-12-02，n203）：仅覆盖单次 `/chat/completions` 请求即可由服务端完成检索的已知平台，
@@ -942,10 +881,11 @@ impl OpenAiAsr {
         model: &str,
         language: Option<&str>,
     ) -> Result<Self, ProviderError> {
+        let full = asr_full_url(url);
         Ok(Self {
             prompt: None,
-            client: client()?,
-            url: asr_full_url(url),
+            client: client_for_url(&full)?,
+            url: full,
             api_key: api_key.trim().to_owned(),
             model: model.trim().to_owned(),
             language: language
@@ -1054,9 +994,10 @@ impl OpenAiTts {
         voice: &str,
         speed: f32,
     ) -> Result<Self, ProviderError> {
+        let full = tts_full_url(url);
         Ok(Self {
-            client: client()?,
-            url: tts_full_url(url),
+            client: client_for_url(&full)?,
+            url: full,
             api_key: api_key.trim().to_owned(),
             model: model.trim().to_owned(),
             voice: voice.trim().to_owned(),
@@ -1266,11 +1207,25 @@ impl StreamAccumulator {
         } else {
             chunk.get("data").unwrap_or(chunk)
         };
-        if let Some(error) = payload.get("error") {
+        if let Some(error) = payload
+            .get("error")
+            .filter(|v| !v.is_null() && v.as_bool() != Some(false))
+        {
             let message = error
                 .get("message")
                 .and_then(Value::as_str)
+                .or_else(|| error.as_str())
                 .unwrap_or("未知错误");
+            let scrubbed = crate::scrub_diagnostic_text(message);
+            let short: String = scrubbed.chars().take(120).collect();
+            return Err(ProviderError::new(format!("大模型返回错误：{short}")));
+        }
+        if moss_ai_protocol::dialect::has_embedded_upstream_error(chunk) {
+            let message = chunk
+                .get("message")
+                .or_else(|| payload.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("上游返回内嵌错误");
             let scrubbed = crate::scrub_diagnostic_text(message);
             let short: String = scrubbed.chars().take(120).collect();
             return Err(ProviderError::new(format!("大模型返回错误：{short}")));
@@ -1403,9 +1358,10 @@ pub struct OpenAiLlm {
 
 impl OpenAiLlm {
     pub fn new(base_url: &str, api_key: &str, model: &str) -> Result<Self, ProviderError> {
+        let normalized = llm_base_url(base_url);
         Ok(Self {
-            client: client()?,
-            base_url: llm_base_url(base_url),
+            client: client_for_url(&normalized)?,
+            base_url: normalized,
             api_key: api_key.trim().to_owned(),
             model: model.trim().to_owned(),
             thinking_off: None,
@@ -1473,11 +1429,12 @@ impl OpenAiLlm {
     }
 
     fn extra_params(&self) -> Option<serde_json::Map<String, Value>> {
-        let unsupported = thinking_unsupported()
-            .lock()
-            .map(|set| set.contains(&thinking_key(&self.base_url, &self.model)))
-            .unwrap_or(false);
-        if unsupported {
+        let key = voice_dialect_key(
+            &self.base_url,
+            &self.model,
+            moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+        );
+        if dialect_cache().is_thinking_unsupported(&key) {
             None
         } else {
             self.thinking_off.clone()
@@ -1609,6 +1566,8 @@ impl OpenAiLlm {
                 first_deadline,
             )
             .await?;
+        let mut mark_web_search_on_valid = false;
+        let mut mark_thinking_on_valid = false;
         if matches!(response.status().as_u16(), 400 | 422) {
             if search.is_some() {
                 let first_err_body = match read_body_until(
@@ -1628,7 +1587,7 @@ impl OpenAiLlm {
                 };
                 let rejected_search_param = error_explicitly_rejects_web_search(&first_err_body);
                 // 先单独去掉原生联网参数重试（OpenRouter 转为显式 enabled:false）：
-                // 仅当服务商明确拒绝联网参数且重试成功时，才把联网记为不支持；
+                // 仅当服务商明确拒绝联网参数且重试拿到有效正文/工具调用时，才把联网记为不支持；
                 // 单次搜索结果命中内容风控（如百炼 DataInspectionFailed）退回无搜索答复，不误关后续轮次的联网能力。
                 let retry_no_search = self
                     .send_once(
@@ -1639,38 +1598,89 @@ impl OpenAiLlm {
                     .await?;
                 if retry_no_search.status().is_success() {
                     if rejected_search_param {
-                        mark_web_search_unsupported(&self.base_url, &self.model);
+                        mark_web_search_on_valid = true;
                     }
                     response = retry_no_search;
                 } else if extra.is_some() && matches!(retry_no_search.status().as_u16(), 400 | 422)
                 {
-                    let retry_plain = self
+                    let second_status = retry_no_search.status().as_u16();
+                    let second_err_body = match read_body_until(
+                        LABEL,
+                        retry_no_search,
+                        MAX_ERROR_BYTES,
+                        first_deadline,
+                        deadline,
+                    )
+                    .await
+                    {
+                        Ok(bytes) => bytes,
+                        Err(err) if err.first_token_timeout || Instant::now() >= deadline => {
+                            return Err(err);
+                        }
+                        Err(_) => Vec::new(),
+                    };
+                    if error_rejects_thinking_param(&String::from_utf8_lossy(&second_err_body)) {
+                        let retry_plain = self
+                            .send_once(
+                                &endpoint,
+                                &self.request_body_with(messages, tools, None, None),
+                                first_deadline,
+                            )
+                            .await?;
+                        if retry_plain.status().is_success() {
+                            mark_thinking_on_valid = true;
+                            if rejected_search_param {
+                                mark_web_search_on_valid = true;
+                            }
+                        }
+                        response = retry_plain;
+                    } else {
+                        return Err(classify_http_status(
+                            LABEL,
+                            second_status,
+                            error_upstream(&second_err_body),
+                        ));
+                    }
+                } else {
+                    response = retry_no_search;
+                }
+            } else if extra.is_some() {
+                // 仅当 400/422 明确拒绝关思考参数时才剥离 extra 重试并标记缓存，避免无关 400 永久污染能力缓存
+                let first_status = response.status().as_u16();
+                let first_err_body = match read_body_until(
+                    LABEL,
+                    response,
+                    MAX_ERROR_BYTES,
+                    first_deadline,
+                    deadline,
+                )
+                .await
+                {
+                    Ok(bytes) => bytes,
+                    Err(err) if err.first_token_timeout || Instant::now() >= deadline => {
+                        return Err(err);
+                    }
+                    Err(_) => Vec::new(),
+                };
+                if error_rejects_thinking_param(&String::from_utf8_lossy(&first_err_body)) {
+                    let retry = self
                         .send_once(
                             &endpoint,
                             &self.request_body_with(messages, tools, None, None),
                             first_deadline,
                         )
                         .await?;
-                    if retry_plain.status().is_success() {
-                        mark_thinking_off_unsupported(&self.base_url, &self.model);
+                    if retry.status().is_success() {
+                        mark_thinking_on_valid = true;
                     }
-                    response = retry_plain;
+                    response = retry;
                 } else {
-                    response = retry_no_search;
+                    return Err(classify_http_status(
+                        LABEL,
+                        first_status,
+                        error_upstream(&first_err_body),
+                    ));
                 }
-            } else if extra.is_some() {
-                // 服务不认“关闭思考”参数：去掉 extra 重试一次（OpenRouter 仍保持显式关闭搜索参数不剥离）
-                let retry = self
-                    .send_once(
-                        &endpoint,
-                        &self.request_body_with(messages, tools, None, None),
-                        first_deadline,
-                    )
-                    .await?;
-                if retry.status().is_success() {
-                    mark_thinking_off_unsupported(&self.base_url, &self.model);
-                }
-                response = retry;
             }
         }
         let mut response = check_status_until(LABEL, response, first_deadline, deadline).await?;
@@ -1679,16 +1689,36 @@ impl OpenAiLlm {
         let mut got_first_output = false;
         let mut raw = Vec::new();
         let mut saw_event = false;
+        let mut sse_finished_cleanly = false;
+        let mut saw_ambiguous_error = false;
         let handle = |payload: &str,
                       accumulator: &mut StreamAccumulator,
-                      got_first_output: &mut bool|
+                      got_first_output: &mut bool,
+                      sse_finished_cleanly: &mut bool,
+                      saw_ambiguous_error: &mut bool|
          -> Result<bool, ProviderError> {
             if payload.trim() == "[DONE]" {
+                *sse_finished_cleanly = true;
                 return Ok(true);
             }
             let Ok(value) = serde_json::from_str::<Value>(payload) else {
                 return Ok(false);
             };
+            if moss_ai_protocol::dialect::classify_embedded_upstream_error(&value)
+                == moss_ai_protocol::dialect::EmbeddedErrorDecision::AmbiguousErrorWithPayload
+            {
+                *saw_ambiguous_error = true;
+            }
+            let choice = value
+                .pointer("/choices/0")
+                .or_else(|| value.pointer("/data/choices/0"));
+            if choice
+                .and_then(|c| c.get("finish_reason"))
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.trim().is_empty())
+            {
+                *sse_finished_cleanly = true;
+            }
             if chunk_has_any_model_delta(&value) {
                 *got_first_output = true;
             }
@@ -1733,24 +1763,80 @@ impl OpenAiLlm {
             }
             for payload in decoder.push(&chunk) {
                 saw_event = true;
-                if handle(&payload, &mut accumulator, &mut got_first_output)? {
+                if handle(
+                    &payload,
+                    &mut accumulator,
+                    &mut got_first_output,
+                    &mut sse_finished_cleanly,
+                    &mut saw_ambiguous_error,
+                )? {
                     break 'stream;
                 }
             }
         }
         if let Some(payload) = decoder.finish() {
             saw_event = true;
-            handle(&payload, &mut accumulator, &mut got_first_output)?;
+            handle(
+                &payload,
+                &mut accumulator,
+                &mut got_first_output,
+                &mut sse_finished_cleanly,
+                &mut saw_ambiguous_error,
+            )?;
         }
         if !saw_event {
             // 服务忽略了 stream=true，直接返回完整 JSON
             let value: Value = serde_json::from_slice(&raw)
                 .map_err(|_| ProviderError::new("大模型返回的数据无法解析"))?;
+            match moss_ai_protocol::dialect::classify_embedded_upstream_error(&value) {
+                moss_ai_protocol::dialect::EmbeddedErrorDecision::AmbiguousErrorWithPayload => {
+                    saw_ambiguous_error = true;
+                }
+                moss_ai_protocol::dialect::EmbeddedErrorDecision::EmbeddedError => {
+                    let message = value
+                        .pointer("/error/message")
+                        .or_else(|| value.pointer("/data/error/message"))
+                        .or_else(|| value.get("message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("上游返回内嵌错误");
+                    let scrubbed = crate::scrub_diagnostic_text(message);
+                    let short: String = scrubbed.chars().take(120).collect();
+                    return Err(ProviderError::new(format!("大模型返回错误：{short}")));
+                }
+                moss_ai_protocol::dialect::EmbeddedErrorDecision::Ok => {}
+            }
             if let Some(text) = accumulator.apply(&value)? {
                 let _ = deltas.send(text);
             }
         }
-        Ok(accumulator.finish())
+        let reply = accumulator.finish();
+        // 仅在流式正常完结/整包拿到剥离 <think> 后的有效可见正文或纯工具调用、且未出现混合脏错误时才写入能力缓存（B2）。
+        let (visible_text, _) = moss_ai_protocol::dialect::strip_think_tags(&reply.text);
+        let signal = if saw_ambiguous_error {
+            moss_ai_protocol::dialect::CacheResponseSignal::MixedErrorAndChoices
+        } else if saw_event && !sse_finished_cleanly {
+            moss_ai_protocol::dialect::CacheResponseSignal::SseMidStreamFailure
+        } else if !visible_text.trim().is_empty() {
+            moss_ai_protocol::dialect::CacheResponseSignal::ValidTextContent
+        } else if !reply.tool_calls.is_empty() {
+            moss_ai_protocol::dialect::CacheResponseSignal::ValidPureToolCalls
+        } else {
+            moss_ai_protocol::dialect::CacheResponseSignal::EmptyWithoutToolCalls
+        };
+        if signal.allows_cache_write() {
+            if mark_web_search_on_valid {
+                mark_web_search_unsupported(&self.base_url, &self.model);
+            }
+            if mark_thinking_on_valid {
+                let key = voice_dialect_key(
+                    &self.base_url,
+                    &self.model,
+                    moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+                );
+                dialect_cache().record_thinking_unsupported(key, signal);
+            }
+        }
+        Ok(reply)
     }
 }
 

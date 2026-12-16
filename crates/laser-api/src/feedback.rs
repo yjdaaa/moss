@@ -225,7 +225,7 @@ fn request_payload_for(model: &str, state: &Value) -> Value {
 }
 
 fn parse_answer(value: &Value) -> Result<Value, String> {
-    if value.get("error").is_some() {
+    if moss_ai_protocol::dialect::has_embedded_upstream_error(value) {
         return Err("Jev 返回错误".into());
     }
     let answer = &value["answers"]["feedback_type"];
@@ -279,11 +279,17 @@ fn call_jev_capture(
         "OpenRouter"
     };
     let timeout_secs = if local { 12 } else { 5 };
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "无法创建网络客户端")?;
+    let timeout = std::time::Duration::from_secs(timeout_secs);
+    let client = moss_ai_protocol::http_client::blocking_client_builder(
+        moss_ai_protocol::http_client::HttpClientOptions {
+            connect_timeout: timeout,
+            no_proxy: local,
+            disable_retries: true,
+        },
+    )
+    .timeout(timeout)
+    .build()
+    .map_err(|_| "无法创建网络客户端")?;
     let response = client
         .post(endpoint)
         .bearer_auth(api_key)
@@ -307,9 +313,13 @@ fn call_jev_capture(
     parse_answer(&value)
 }
 
-/// 本机回环上的 Jev 决策服务（OneJev 网关或 Laya）；用于放宽超时与在提示里写对服务名。
+/// 本机回环上的 Jev 决策服务（OneJev 网关或 Laya）；用于放宽超时、跳过系统代理与在提示里写对服务名。
 fn is_local_jev_endpoint(endpoint: &str) -> bool {
-    endpoint.starts_with("http://127.0.0.1:")
+    reqwest::Url::parse(endpoint.trim()).ok().is_some_and(|u| {
+        u.scheme() == "http"
+            && u.host_str()
+                .is_some_and(moss_ai_protocol::ssrf::is_loopback_host)
+    })
 }
 
 /// 反馈记录的分类来源（2026-11-07）：本机 Jev 与 OpenRouter 分开记，界面不再把本机模型标成 OpenRouter。
@@ -2548,5 +2558,72 @@ mod tests {
         assert_eq!(st_installed, 200, "{installed}");
         assert_eq!(installed["result"]["configured"], true, "{installed}");
         assert!(installed["result"]["reason"].is_null(), "{installed}");
+    }
+
+    #[test]
+    fn call_jev_capture_sends_unified_lowercase_moss_user_agent() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = r#"{"choices":[{"message":{"content":"{\"class\":\"too_light\"}"}}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            req
+        });
+        let mut raw = None;
+        let _ = call_jev_capture(
+            &format!("http://{addr}/decisions"),
+            "sk-test",
+            "typesafe/jev-2.5",
+            &json!({"issue": "light"}),
+            &mut raw,
+        );
+        let req = handle.join().unwrap();
+        let lower = req.to_ascii_lowercase();
+        let expected = format!("user-agent: {}", moss_ai_protocol::USER_AGENT);
+        assert!(
+            lower.contains(&expected),
+            "call_jev_capture 必须携带统一小写 User-Agent ({expected})，实际请求头:\n{req}"
+        );
+    }
+
+    #[test]
+    fn jev_parse_answer_and_local_loopback_detection_handle_edge_cases() {
+        let ok_with_null_error = json!({
+            "error": null,
+            "model": "typesafe/jev-2.5",
+            "answers": {
+                "feedback_type": {
+                    "type": "choice",
+                    "choice": "too_dark",
+                    "confidence": 0.91
+                }
+            }
+        });
+        assert_eq!(
+            parse_answer(&ok_with_null_error).unwrap()["feedback_type"],
+            "too_dark"
+        );
+        assert!(parse_answer(&json!({"code": "BadRequest", "message": "denied"})).is_err());
+        assert!(parse_answer(&json!({"success": false, "message": "failed"})).is_err());
+
+        assert!(is_local_jev_endpoint("http://127.0.0.1:8080/decisions"));
+        assert!(is_local_jev_endpoint("http://localhost:8080/decisions"));
+        assert!(is_local_jev_endpoint("http://[::1]:8080/decisions"));
+        assert!(!is_local_jev_endpoint(
+            "https://openrouter.ai/api/alpha/decisions"
+        ));
+        assert!(!is_local_jev_endpoint("http://192.168.1.5:8080/decisions"));
     }
 }

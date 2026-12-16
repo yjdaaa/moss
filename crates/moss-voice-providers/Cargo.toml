@@ -14,6 +14,7 @@ serde_json.workspace = true
 reqwest = { workspace = true, features = ["json", "rustls"] }
 tokio = { workspace = true, features = ["sync", "time", "rt", "net", "macros"] }
 # 本地模型辅助程序的帧协议（NV6）
+moss-ai-protocol = { path = "../moss-ai-protocol", features = ["async"] }
 moss-voice-local-proto = { path = "../moss-voice-local-proto" }
 moss-process = { path = "../moss-process" }
 laser-runtime = { path = "../laser-runtime" }

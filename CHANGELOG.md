@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 双域画板、语音与防 SSRF 下载统一复用 `moss-ai-protocol`（PR-02 / PR-03，Phase 1 收口）
+
+- **现象**：激光域（`draw_ai_cloud`、`feedback.rs`）与语音域（`moss-voice`、`moss-voice-providers`）存在 800 余行重复的 URL 归一化、关思考参数、能力缓存与 SSRF IP 判定代码，且出现 `dashscope.rs` 大写 `"MOSS/"` User-Agent、IPv6 黑名单漂移、`feedback.rs` 漏带 User-Agent、画板百炼剥丢中转租户前缀与语音 SSE 空包提前写缓存等漂移。
+- **根因与修复**：分三批将画板/反馈、语音模型/视觉/向导探针与无鉴权防 SSRF 媒体下载统一切换至 Rank 0 `moss-ai-protocol`：保留各域原有重试预算（画板 2 次、语音联网搜索 3 次、视觉独立预算），画板与语音百炼均保留多租户中转路径前缀，统一 `User-Agent: moss/<ver>` 与 IPv6 `2000::/3` 公网单播白名单；全双域回环客户端统一启用 `.no_proxy()`（含 `vision.rs` `[::1]` 方括号与大小写修复、`dashscope.rs` 回环同源校验与全 DNS IP 核验、`OpenAiVision` 与 `enroll_voice` 禁用底层重试）；画板/语音/视觉/向导均接入五维 `DialectCapabilityCache`（`DrawText` / `StreamChat` / `Vision` 独立隔离）并在拿到非空可见正文或纯工具调用、正常完结且无混合脏错误时才写缓存。对外路由与旧配置契约零变更。
+- **验证**：`moss-host` 独立构建 `cargo tree` 确认仅经 `laser-api`/`moss-voice` 引入且 release 体积基线 31M；新增 10 项跨双域回归单测（百炼中转前缀、Jev/DashScope 小写 UA 与伪 200 拦截、DashScope IPv6 白名单与跨端口回环 SSRF、Vision `[::1]` 与跨模式缓存隔离、OpenAI 空 SSE / 半途 EOF / 纯 `<think>` 禁写与纯工具调用正常写、向导空 delta 与无关 400 门控）及 `verify.mjs --finish` 全绿。
+- **关联**：`crates/moss-ai-protocol/src/dialect.rs`、`crates/laser-api/src/{draw_ai_cloud.rs,draw_ai_cloud/{text,images,download}.rs,feedback.rs}`、`crates/moss-voice/src/models/{gateway,url,http,probe,listing,jev}.rs`、`crates/moss-voice-providers/src/{openai,vision,dashscope}.rs`。
+
 ### 新增 Rank 0 公共 AI 协议层 `moss-ai-protocol` 与分层防污染门禁（PR-01）
 
 - **现象**：激光画板与内置语音此前受分层约束各自维护上游方言、URL 归一化、能力判定与 SSRF 校验逻辑，尚无共享的 Rank 0 协议层基础，也缺少禁止底层激光算法/硬件 crate 引入 AI 协议栈的机器门禁。

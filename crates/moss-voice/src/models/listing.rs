@@ -368,7 +368,7 @@ pub fn list_models(resolved: &ResolvedListRequest) -> ModelsListResult {
         }
         None
     };
-    let client = match client() {
+    let client = match client_for_url(&resolved.url) {
         Ok(client) => client,
         Err(detail) => {
             return finish(

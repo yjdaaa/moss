@@ -17,177 +17,40 @@ pub(super) fn validate_http_url(url: &str) -> Result<(), String> {
 }
 
 pub(super) fn clean_scheme_and_whitespace(input: &str) -> String {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let matched_scheme = ["https://", "http://", "wss://", "ws://"]
-        .into_iter()
-        .find(|scheme| {
-            trimmed
-                .get(..scheme.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
-        });
-    let cleaned = if let Some(scheme) = matched_scheme
-        && !trimmed.contains(['<', '>'])
-    {
-        let rest: String = trimmed[scheme.len()..]
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        format!("{scheme}{rest}")
-    } else {
-        trimmed.to_owned()
-    };
-    cleaned.trim_end_matches('/').to_owned()
-}
-
-pub(super) fn complete_alibaba_bare_root(base: &str) -> String {
-    if (base.starts_with("http://") || base.starts_with("https://"))
-        && let Ok(parsed) = reqwest::Url::parse(base)
-        && parsed.path() == "/"
-        && parsed.query().is_none()
-        && parsed.fragment().is_none()
-        && parsed.host_str().is_some_and(is_alibaba_compat_host)
-    {
-        return format!("{base}/compatible-mode/v1");
-    }
-    base.to_owned()
+    moss_ai_protocol::url::clean_scheme_and_whitespace(input)
 }
 
 /// 清理复制多行折行带入的空白字符、统一小写协议头（保留 `<` `>` 以便拦截占位符），并为千问 / 百炼裸根域名自动补齐 `/compatible-mode/v1`。
 pub fn clean_url_input(input: &str) -> String {
-    complete_alibaba_bare_root(&clean_scheme_and_whitespace(input))
+    moss_ai_protocol::url::clean_url_input(input)
 }
 
 pub(super) fn base_service_url(input: &str) -> String {
-    let cleaned = clean_scheme_and_whitespace(input);
-    if cleaned.is_empty() {
-        return String::new();
-    }
-    let stripped = [
-        "/chat/completions",
-        "/audio/transcriptions",
-        "/audio/speech",
-        "/models",
-    ]
-    .into_iter()
-    .fold(cleaned.as_str(), |current, suffix| {
-        current
-            .strip_suffix(suffix)
-            .unwrap_or(current)
-            .trim_end_matches('/')
-    });
-    complete_alibaba_bare_root(stripped)
+    moss_ai_protocol::url::base_service_url(input)
 }
 
 /// 大模型写入 `url` 的基础地址（如 `https://<host>/v1`）；误填了完整 `/chat/completions` 时先去掉再做裸根补齐。
 pub fn llm_base_url(input: &str) -> String {
-    let cleaned = clean_scheme_and_whitespace(input);
-    if cleaned.is_empty() {
-        return String::new();
-    }
-    let stripped = cleaned
-        .strip_suffix("/chat/completions")
-        .unwrap_or(&cleaned)
-        .trim_end_matches('/');
-    complete_alibaba_bare_root(stripped)
-}
-
-pub(super) fn full_url(input: &str, suffix: &str) -> String {
-    let cleaned = clean_scheme_and_whitespace(input);
-    if cleaned.is_empty() {
-        return String::new();
-    }
-    let stripped = cleaned
-        .strip_suffix(suffix)
-        .unwrap_or(&cleaned)
-        .trim_end_matches('/');
-    let base = complete_alibaba_bare_root(stripped);
-    format!("{base}{suffix}")
+    moss_ai_protocol::url::llm_base_url(input)
 }
 
 /// 语音识别 `base_url` 必须是完整的 `/audio/transcriptions` 地址；填基础地址时自动补全。
 pub fn asr_full_url(input: &str) -> String {
-    full_url(input, "/audio/transcriptions")
+    moss_ai_protocol::url::asr_full_url(input)
 }
 
 /// 语音合成 `api_url` 必须是完整的 `/audio/speech` 地址；填基础地址时自动补全。
 pub fn tts_full_url(input: &str) -> String {
-    full_url(input, "/audio/speech")
+    moss_ai_protocol::url::tts_full_url(input)
 }
 
 pub fn is_loopback_host(host: &str) -> bool {
-    let clean = host.trim_matches(['[', ']']);
-    clean.eq_ignore_ascii_case("127.0.0.1")
-        || clean.eq_ignore_ascii_case("localhost")
-        || clean == "::1"
+    moss_ai_protocol::ssrf::is_loopback_host(host)
 }
 
-/// 规范化千问 AI / 阿里云百炼原生 `/api/v1` 基础地址：
-/// - 留空默认 `https://maas.qianwenaiapi.com/api/v1`；
-/// - 填入根域名、`.../compatible-mode/v1`、`.../v1` 或完整语音端点时，统一收敛到 `<origin>/api/v1`；
-/// - 含账号密码、查询参数或 `#` 片段的输入原样返回，由后续校验明确拦截，绝不拼接畸形路径。
+/// 规范化千问 AI / 阿里云百炼原生 `/api/v1` 基础地址（保留中转租户路径前缀）。
 pub fn dashscope_api_base_url(input: &str) -> String {
-    let cleaned = clean_scheme_and_whitespace(input);
-    if cleaned.is_empty() {
-        return DASHSCOPE_API_BASE_URL.to_owned();
-    }
-    if !(cleaned.starts_with("http://") || cleaned.starts_with("https://"))
-        || cleaned
-            .chars()
-            .any(|c| c.is_whitespace() || c == '<' || c == '>')
-    {
-        return cleaned;
-    }
-    let Ok(parsed) = reqwest::Url::parse(&cleaned) else {
-        return cleaned;
-    };
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || parsed.host_str().is_none()
-    {
-        return cleaned;
-    }
-    let origin = match parsed.port() {
-        Some(port) => format!(
-            "{}://{}:{port}",
-            parsed.scheme(),
-            parsed.host_str().unwrap_or_default()
-        ),
-        None => format!(
-            "{}://{}",
-            parsed.scheme(),
-            parsed.host_str().unwrap_or_default()
-        ),
-    };
-    let mut path = parsed.path().trim_end_matches('/');
-    loop {
-        let next = [
-            "/services/audio/tts/SpeechSynthesizer",
-            "/services/audio/tts/speechsynthesizer",
-            "/services/audio/tts/customization",
-            "/services/aigc/multimodal-generation/generation",
-            "/services/aigc/text2audio/generation",
-            "/chat/completions",
-            "/audio/transcriptions",
-            "/audio/speech",
-            "/models",
-            "/compatible-mode/v1",
-            "/api/v1",
-            "/v1",
-        ]
-        .into_iter()
-        .find_map(|suffix| path.strip_suffix(suffix))
-        .map(|s| s.trim_end_matches('/'));
-        match next {
-            Some(stripped) if stripped != path => path = stripped,
-            _ => break,
-        }
-    }
-    format!("{origin}{path}/api/v1")
+    moss_ai_protocol::url::dashscope_api_base_url(input)
 }
 
 /// 校验千问 / 百炼端点地址：禁止账号密码、查询参数与片段，公网必须使用 `https://`（仅本机回环测试允许 `http://`）。
@@ -214,22 +77,12 @@ pub fn validate_dashscope_url(url: &str) -> Result<(), String> {
 
 /// 千问 / 百炼原生语音合成完整端点（`.../api/v1/services/audio/tts/SpeechSynthesizer`）。
 pub fn dashscope_tts_url(input: &str) -> String {
-    let base = dashscope_api_base_url(input);
-    if base.ends_with("/api/v1") {
-        format!("{base}/services/audio/tts/SpeechSynthesizer")
-    } else {
-        base
-    }
+    moss_ai_protocol::url::dashscope_tts_url(input)
 }
 
 /// 千问 / 百炼声音复刻完整端点（`.../api/v1/services/audio/tts/customization`）。
 pub fn dashscope_customization_url(input: &str) -> String {
-    let base = dashscope_api_base_url(input);
-    if base.ends_with("/api/v1") {
-        format!("{base}/services/audio/tts/customization")
-    } else {
-        base
-    }
+    moss_ai_protocol::url::dashscope_customization_url(input)
 }
 
 /// 若克隆音色 ID 带有明确的模型前缀（`<target_model>-...`），返回其绑定的目标模型名。

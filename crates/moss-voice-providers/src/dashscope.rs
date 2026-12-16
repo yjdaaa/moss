@@ -15,8 +15,8 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::time::Instant;
 
 use crate::openai::{
-    AUDIO_TIMEOUT, MAX_AUDIO_BYTES, MAX_ERROR_BYTES, SseDecoder, check_status,
-    clean_scheme_and_whitespace, client, describe_send_error, read_body,
+    AUDIO_TIMEOUT, MAX_AUDIO_BYTES, MAX_ERROR_BYTES, SseDecoder, check_status, client_for_url,
+    describe_send_error, no_retry_client_for_url, read_body,
 };
 use crate::wav::decode_wav;
 use crate::{BoxFuture, DiagCategory, Pcm, ProviderError, Tts};
@@ -35,68 +35,16 @@ const MAX_CLONE_RAW_BYTES: usize = 7 * 1024 * 1024;
 const MAX_SSE_STREAM_BYTES: usize = MAX_AUDIO_BYTES * 2;
 
 fn is_loopback_host(host: &str) -> bool {
-    let clean = host.trim_matches(['[', ']']);
-    clean.eq_ignore_ascii_case("127.0.0.1")
-        || clean.eq_ignore_ascii_case("localhost")
-        || clean == "::1"
+    moss_ai_protocol::ssrf::is_loopback_host(host)
 }
 
 fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => v4.is_loopback(),
-        std::net::IpAddr::V6(v6) => v6.is_loopback(),
-    }
+    ip.is_loopback()
 }
 
-fn is_private_or_internal_v4(v4: std::net::Ipv4Addr) -> bool {
-    let octets = v4.octets();
-    let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
-    let is_benchmark = octets[0] == 198 && (octets[1] == 18 || octets[1] == 19);
-    let is_ietf_or_testnet1 =
-        octets[0] == 192 && octets[1] == 0 && (octets[2] == 0 || octets[2] == 2);
-    let is_testnet2 = octets[0] == 198 && octets[1] == 51 && octets[2] == 100;
-    let is_testnet3 = octets[0] == 203 && octets[1] == 0 && octets[2] == 113;
-    let is_reserved = octets[0] == 0 || octets[0] >= 240;
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || v4.is_unspecified()
-        || v4.is_broadcast()
-        || v4.is_multicast()
-        || is_cgnat
-        || is_benchmark
-        || is_ietf_or_testnet1
-        || is_testnet2
-        || is_testnet3
-        || is_reserved
-}
-
+/// 统一复用 Rank 0 `moss-ai-protocol::ssrf::is_public_ip` 最严公网单播白名单（IPv6 仅认 `2000::/3` 普通单播）。
 fn is_private_or_internal_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => is_private_or_internal_v4(v4),
-        std::net::IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_private_or_internal_v4(mapped);
-            }
-            let seg = v6.segments();
-            if seg[0] == 0x0064 && seg[1] == 0xff9b {
-                let nat64 = std::net::Ipv4Addr::new(
-                    (seg[6] >> 8) as u8,
-                    seg[6] as u8,
-                    (seg[7] >> 8) as u8,
-                    seg[7] as u8,
-                );
-                return is_private_or_internal_v4(nat64);
-            }
-            let is_doc = seg[0] == 0x2001 && seg[1] == 0x0db8;
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_doc
-                || (seg[0] & 0xfe00) == 0xfc00
-                || (seg[0] & 0xffc0) == 0xfe80
-        }
-    }
+    !moss_ai_protocol::ssrf::is_public_ip(ip)
 }
 
 fn is_private_or_internal_host(host: &str) -> bool {
@@ -127,85 +75,17 @@ fn sanitize_short_token(raw: &str, fallback: &str) -> String {
     }
 }
 
-/// 规范化千问 / 百炼 `/api/v1` 基础地址（与 `moss_voice::models::dashscope_api_base_url` 规则一致）。
+/// 规范化千问 / 百炼 `/api/v1` 基础地址（统一复用 Rank 0 `moss-ai-protocol::url`，保留中转租户路径前缀）。
 pub fn dashscope_api_base_url(input: &str) -> String {
-    let cleaned = clean_scheme_and_whitespace(input);
-    if cleaned.is_empty() {
-        return DEFAULT_API_BASE_URL.to_owned();
-    }
-    if !(cleaned.starts_with("http://") || cleaned.starts_with("https://"))
-        || cleaned
-            .chars()
-            .any(|c| c.is_whitespace() || c == '<' || c == '>')
-    {
-        return cleaned;
-    }
-    let Ok(parsed) = reqwest::Url::parse(&cleaned) else {
-        return cleaned;
-    };
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || parsed.host_str().is_none()
-    {
-        return cleaned;
-    }
-    let origin = match parsed.port() {
-        Some(port) => format!(
-            "{}://{}:{port}",
-            parsed.scheme(),
-            parsed.host_str().unwrap_or_default()
-        ),
-        None => format!(
-            "{}://{}",
-            parsed.scheme(),
-            parsed.host_str().unwrap_or_default()
-        ),
-    };
-    let mut path = parsed.path().trim_end_matches('/');
-    loop {
-        let next = [
-            "/services/audio/tts/SpeechSynthesizer",
-            "/services/audio/tts/speechsynthesizer",
-            "/services/audio/tts/customization",
-            "/services/aigc/multimodal-generation/generation",
-            "/services/aigc/text2audio/generation",
-            "/chat/completions",
-            "/audio/transcriptions",
-            "/audio/speech",
-            "/models",
-            "/compatible-mode/v1",
-            "/api/v1",
-            "/v1",
-        ]
-        .into_iter()
-        .find_map(|suffix| path.strip_suffix(suffix))
-        .map(|s| s.trim_end_matches('/'));
-        match next {
-            Some(stripped) if stripped != path => path = stripped,
-            _ => break,
-        }
-    }
-    format!("{origin}{path}/api/v1")
+    moss_ai_protocol::url::dashscope_api_base_url(input)
 }
 
 pub fn dashscope_tts_url(input: &str) -> String {
-    let base = dashscope_api_base_url(input);
-    if base.ends_with("/api/v1") {
-        format!("{base}/services/audio/tts/SpeechSynthesizer")
-    } else {
-        base
-    }
+    moss_ai_protocol::url::dashscope_tts_url(input)
 }
 
 pub fn dashscope_customization_url(input: &str) -> String {
-    let base = dashscope_api_base_url(input);
-    if base.ends_with("/api/v1") {
-        format!("{base}/services/audio/tts/customization")
-    } else {
-        base
-    }
+    moss_ai_protocol::url::dashscope_customization_url(input)
 }
 
 fn validate_endpoint_and_key(label: &str, url: &str, api_key: &str) -> Result<(), ProviderError> {
@@ -284,8 +164,9 @@ fn validate_audio_download_url(
             "千问语音合成返回的音频地址缺少主机名",
         ));
     };
-    let endpoint_is_loopback = reqwest::Url::parse(tts_endpoint)
-        .ok()
+    let parsed_endpoint = reqwest::Url::parse(tts_endpoint).ok();
+    let endpoint_is_loopback = parsed_endpoint
+        .as_ref()
         .and_then(|u| u.host_str().map(is_loopback_host))
         .unwrap_or(false);
     if endpoint_is_loopback && is_loopback_host(host) {
@@ -293,6 +174,16 @@ fn validate_audio_download_url(
             return Err(ProviderError::with_category(
                 DiagCategory::Model,
                 "千问语音合成返回的音频地址协议不受信任",
+            ));
+        }
+        // 回环下载必须与原 TTS 端点完全同源（scheme + host + port），阻断本机跨端口 SSRF
+        if parsed_endpoint
+            .as_ref()
+            .is_none_or(|ep| ep.origin() != parsed.origin())
+        {
+            return Err(ProviderError::with_category(
+                DiagCategory::Model,
+                "千问语音合成返回的回环音频地址与服务端点不同源，已拦截",
             ));
         }
         return Ok(parsed);
@@ -343,7 +234,7 @@ async fn download_fallback_audio(
         }
         (true, vec![std::net::SocketAddr::new(ip, port)])
     } else {
-        let addrs: Vec<std::net::SocketAddr> =
+        let mut addrs: Vec<std::net::SocketAddr> =
             tokio::time::timeout(lookup_budget, tokio::net::lookup_host((clean_host, port)))
                 .await
                 .map_err(|_| {
@@ -358,7 +249,6 @@ async fn download_fallback_audio(
                         "千问语音合成音频地址解析失败",
                     )
                 })?
-                .take(16)
                 .collect();
         if addrs.is_empty() {
             return Err(ProviderError::with_category(
@@ -366,12 +256,14 @@ async fn download_fallback_audio(
                 "千问语音合成音频地址未解析出可用 IP",
             ));
         }
+        // 先校验 DNS 返回的全部 IP 均满足公网单播/同源回环白名单，再截断上限供 resolve_to_addrs 绑定
         if addrs.iter().any(|addr| !ip_allowed(addr.ip())) {
             return Err(ProviderError::with_category(
                 DiagCategory::Model,
                 "千问语音合成返回的音频下载源解析到内网或本机地址，已拦截",
             ));
         }
+        addrs.truncate(16);
         (false, addrs)
     };
 
@@ -382,13 +274,16 @@ async fn download_fallback_audio(
             "千问语音合成总耗时超时",
         ));
     }
-    let mut builder = reqwest::Client::builder()
-        .user_agent(concat!("MOSS/", env!("CARGO_PKG_VERSION")))
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .https_only(safe_url.scheme() == "https")
-        .connect_timeout(Duration::from_secs(10).min(req_budget))
-        .timeout(req_budget);
+    // 统一使用 Rank 0 无鉴权防 SSRF 下载客户端基线（修复原先大写 "MOSS/" User-Agent 漂移，强制 no_proxy 与禁重定向）。
+    let mut builder = moss_ai_protocol::http_client::async_client_builder(
+        moss_ai_protocol::http_client::HttpClientOptions {
+            connect_timeout: Duration::from_secs(10).min(req_budget),
+            no_proxy: true,
+            disable_retries: true,
+        },
+    )
+    .https_only(safe_url.scheme() == "https")
+    .timeout(req_budget);
     if !is_ip_literal {
         builder = builder.resolve_to_addrs(clean_host, &addresses);
     }
@@ -531,7 +426,7 @@ impl DashscopeTts {
             model.to_owned()
         };
         Ok(Self {
-            client: client()?,
+            client: client_for_url(&tts_url)?,
             tts_url,
             api_key: api_key.trim().to_owned(),
             model,
@@ -1115,7 +1010,7 @@ pub async fn enroll_voice(
     validate_endpoint_and_key("千问声音克隆", &customization_url, api_key)?;
     let target_model = validate_clone_target_model(target_model)?;
     let prefix = sanitize_voice_prefix(prefix);
-    let http = client()?;
+    let http = no_retry_client_for_url(&customization_url)?;
     let deadline = Instant::now() + CLONE_TOTAL_TIMEOUT;
 
     let create_body = json!({
@@ -1205,7 +1100,7 @@ pub async fn list_cloned_voices(
 ) -> Result<Vec<ClonedVoiceInfo>, ProviderError> {
     let customization_url = dashscope_customization_url(url);
     validate_endpoint_and_key("千问声音克隆", &customization_url, api_key)?;
-    let http = client()?;
+    let http = client_for_url(&customization_url)?;
     let body = json!({
         "model": "voice-enrollment",
         "input": {
@@ -1640,5 +1535,81 @@ mod tests {
             .unwrap();
         assert!(cancel_res.is_ok());
         slow_server.abort();
+    }
+
+    #[tokio::test]
+    async fn pr02_fallback_audio_downloader_uses_lowercase_ua_and_strict_ipv6_whitelist() {
+        // IPv6 严格 2000::/3 白名单：拦 Teredo、6to4、文档段与映射私网
+        for blocked in [
+            "2001:0::1",
+            "2002:7f00:0001::1",
+            "2001:db8::1",
+            "::ffff:127.0.0.1",
+            "fe80::1",
+        ] {
+            assert!(
+                is_private_or_internal_ip(blocked.parse().unwrap()),
+                "应按 2000::/3 白名单拦截特殊 IPv6: {blocked}"
+            );
+        }
+        assert!(!is_private_or_internal_ip(
+            "2606:4700:4700::1111".parse().unwrap()
+        ));
+
+        // 验证非流式音频下载器发送小写 `moss/<ver>` User-Agent（修复原大写 "MOSS/" 漂移）
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA";
+            let _ = sock.write_all(resp.as_bytes()).await;
+            req
+        });
+        let endpoint = format!("http://{addr}/api/v1/services/audio/tts/SpeechSynthesizer");
+        let audio_url = format!("http://{addr}/fallback.wav");
+        let bytes = download_fallback_audio(
+            "测试",
+            &endpoint,
+            &audio_url,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bytes, b"DATA");
+        let req = server.await.unwrap();
+        let expected_ua = format!("user-agent: {}", moss_ai_protocol::USER_AGENT);
+        assert!(
+            req.to_ascii_lowercase().contains(&expected_ua),
+            "dashscope 下载器必须发送小写 User-Agent ({expected_ua})，实际:\n{req}"
+        );
+        assert!(
+            !req.contains("MOSS/"),
+            "不应再残留旧大写 MOSS/ User-Agent:\n{req}"
+        );
+    }
+
+    #[test]
+    fn loopback_audio_download_rejects_cross_port_ssrf() {
+        let ep = "http://127.0.0.1:18080/api/v1/services/audio/tts/SpeechSynthesizer";
+        assert!(validate_audio_download_url(ep, "http://127.0.0.1:18080/audio.wav").is_ok());
+        assert!(
+            validate_audio_download_url(ep, "http://127.0.0.1:19999/internal").is_err(),
+            "跨端口回环音频地址必须拦截，防本机 SSRF"
+        );
+        assert!(
+            validate_audio_download_url(ep, "http://[::1]:18080/audio.wav").is_err(),
+            "不同主机字面量的回环地址不同源，必须拦截"
+        );
+        assert!(
+            validate_audio_download_url(
+                "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+                "http://127.0.0.1:18080/audio.wav"
+            )
+            .is_err(),
+            "公网端点绝不允许下载回环地址"
+        );
     }
 }

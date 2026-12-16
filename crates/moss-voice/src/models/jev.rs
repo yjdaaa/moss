@@ -90,7 +90,7 @@ pub fn test_jev_decisions(endpoint: &str, api_key: &str, model: &str) -> serde_j
     if !is_local && api_key.is_empty() {
         return finish(false, None, "请先填写 OpenRouter API Key".into());
     }
-    let client = match client() {
+    let client = match client_for_url(endpoint) {
         Ok(c) => c,
         Err(detail) => return finish(false, None, detail),
     };
@@ -191,7 +191,7 @@ pub fn list_jev_models(models_url: &str, api_key: Option<&str>) -> serde_json::V
         "已列出内置常用 Jev 决策模型（也可直接手填新的 typesafe/jev-* 版本）".to_owned();
     let mut http_status = None;
     if !key.is_empty()
-        && let Ok(client) = client()
+        && let Ok(client) = client_for_url(models_url)
         && let Ok(resp) = with_auth(
             client
                 .get(models_url)

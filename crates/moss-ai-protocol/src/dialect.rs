@@ -449,6 +449,12 @@ impl DialectCapabilityCache {
         }
     }
 
+    pub fn is_thinking_unsupported(&self, key: &DialectCacheKey) -> bool {
+        self.thinking_unsupported
+            .lock()
+            .is_ok_and(|set| set.contains(key))
+    }
+
     /// 结合缓存查询关思考参数：若当前五维键已确认不支持关思考则返回 `None`。
     pub fn thinking_off_params(
         &self,
@@ -456,11 +462,7 @@ impl DialectCapabilityCache {
         url: &str,
         model: &str,
     ) -> Option<Map<String, Value>> {
-        if self
-            .thinking_unsupported
-            .lock()
-            .is_ok_and(|set| set.contains(key))
-        {
+        if self.is_thinking_unsupported(key) {
             return None;
         }
         thinking_off_params_pure(url, model)

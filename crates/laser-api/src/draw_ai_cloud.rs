@@ -261,6 +261,10 @@ impl<'a> Upstream<'a> {
         }
     }
 
+    pub(super) fn provider(&self) -> DrawAiProviderKind {
+        self.provider
+    }
+
     fn url(&self, path: &str) -> String {
         format!(
             "{}/{}",
@@ -292,22 +296,35 @@ impl<'a> Upstream<'a> {
         }
     }
 
-    fn client(timeout: std::time::Duration) -> Result<reqwest::blocking::Client, DrawAiError> {
-        reqwest::blocking::Client::builder()
-            .user_agent(concat!("moss/", env!("CARGO_PKG_VERSION")))
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| {
-                DrawAiError::new(DrawAiErrorCode::DrawAiUpstreamFailed, "无法创建网络客户端")
-            })
+    fn is_loopback(&self) -> bool {
+        reqwest::Url::parse(self.base_url.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host))
+            .unwrap_or(false)
+    }
+
+    fn client(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<reqwest::blocking::Client, DrawAiError> {
+        moss_ai_protocol::http_client::blocking_client_builder(
+            moss_ai_protocol::http_client::HttpClientOptions {
+                connect_timeout: timeout,
+                no_proxy: self.is_loopback(),
+                disable_retries: true,
+            },
+        )
+        .timeout(timeout)
+        .build()
+        .map_err(|_| DrawAiError::new(DrawAiErrorCode::DrawAiUpstreamFailed, "无法创建网络客户端"))
     }
 
     fn get_json(&self, path: &str) -> Result<serde_json::Value, DrawAiError> {
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(SMALL_TIMEOUT_SECS);
         let remaining = remaining_timeout(deadline, SMALL_TIMEOUT_SECS)?;
-        let request = Self::client(remaining)?
+        let request = self
+            .client(remaining)?
             .get(self.url(path))
             .bearer_auth(self.api_key);
         read_json_detailed(request, SMALL_RESPONSE_BYTES, deadline, SMALL_TIMEOUT_SECS)
@@ -323,7 +340,8 @@ impl<'a> Upstream<'a> {
     ) -> Result<serde_json::Value, UpstreamReadError> {
         let remaining =
             remaining_timeout(deadline, self.timeout_secs).map_err(UpstreamReadError::Fatal)?;
-        let request = Self::client(remaining)
+        let request = self
+            .client(remaining)
             .map_err(UpstreamReadError::Fatal)?
             .post(self.url(path))
             .bearer_auth(self.api_key)
@@ -368,79 +386,20 @@ pub(super) fn remaining_timeout(
         })
 }
 
-/// 识别 HTTP 200 响应里的内嵌错误（OpenAI `error`、DashScope/中转 `code`+`message` 或 `success: false` 且缺少正常数据）。
+/// 识别 HTTP 200 响应里的内嵌错误（统一复用 Rank 0 `moss-ai-protocol::dialect`）。
 fn has_embedded_upstream_error(value: &serde_json::Value) -> bool {
-    let has_openai_error = |err: &serde_json::Value| match err {
-        serde_json::Value::Null | serde_json::Value::Bool(false) => false,
-        serde_json::Value::String(s) => !s.trim().is_empty(),
-        serde_json::Value::Number(n) => {
-            n.as_i64() != Some(0) && n.as_u64() != Some(0) && n.as_f64() != Some(0.0)
-        }
-        serde_json::Value::Array(items) => !items.is_empty(),
-        serde_json::Value::Object(map) => !map.is_empty(),
-        serde_json::Value::Bool(true) => true,
-    };
-    let is_error_code = |code: &serde_json::Value| match code {
-        serde_json::Value::String(s) => {
-            let trimmed = s.trim();
-            !trimmed.is_empty()
-                && !trimmed.eq_ignore_ascii_case("0")
-                && !trimmed.eq_ignore_ascii_case("200")
-                && !trimmed.eq_ignore_ascii_case("ok")
-                && !trimmed.eq_ignore_ascii_case("success")
-        }
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                i != 0 && i != 200
-            } else if let Some(u) = n.as_u64() {
-                u != 0 && u != 200
-            } else if let Some(f) = n.as_f64() {
-                f != 0.0 && f != 200.0
-            } else {
-                false
-            }
-        }
-        _ => false,
-    };
-    let has_choices_or_data = value.pointer("/choices/0").is_some()
-        || value.pointer("/data/choices/0").is_some()
-        || value.pointer("/data/0").is_some()
-        || value.pointer("/output/choices/0").is_some();
-    let has_non_empty_output = value
-        .get("output")
-        .is_some_and(|v| !v.is_null() && v.as_object().is_none_or(|m| !m.is_empty()));
-    if !has_choices_or_data
-        && let Some(err) = value.get("error").or_else(|| value.pointer("/data/error"))
-        && has_openai_error(err)
-    {
-        return true;
-    }
-    if !has_non_empty_output
-        && !has_choices_or_data
-        && value.get("code").is_some_and(is_error_code)
-        && value
-            .get("message")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|m| !m.trim().is_empty())
-    {
-        return true;
-    }
-    if !has_non_empty_output
-        && !has_choices_or_data
-        && value.get("success") == Some(&serde_json::Value::Bool(false))
-    {
-        return true;
-    }
-    false
+    moss_ai_protocol::dialect::has_embedded_upstream_error(value)
 }
 
-/// DashScope 统一按源站拼接原生多模态与兼容文本路径；其余协议保留中转自定义路径前缀。
+/// DashScope 规范化基础地址：统一剥离尾部 `/compatible-mode/v1`、`/api/v1`、`/v1` 等协议后缀并保留中转租户路径前缀；
+/// 官方裸域仍收敛为 `https://dashscope.aliyuncs.com`，其余协议保留原始路径前缀。
 fn normalized_upstream_base(provider: DrawAiProviderKind, raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
-    if provider == DrawAiProviderKind::DashScope
-        && let Ok(parsed) = reqwest::Url::parse(trimmed)
-    {
-        return parsed.origin().ascii_serialization();
+    if provider == DrawAiProviderKind::DashScope {
+        let api_base = moss_ai_protocol::url::dashscope_api_base_url(trimmed);
+        if let Some(prefix) = api_base.strip_suffix("/api/v1") {
+            return prefix.to_owned();
+        }
     }
     trimmed.to_owned()
 }
@@ -1802,5 +1761,23 @@ mod tests {
         assert_eq!(upstream_status_message(402), "账户额度不足");
         assert!(upstream_status_message(302).contains("拒绝跟随"));
         assert_eq!(upstream_status_message(500), "模型服务出错（HTTP 500）");
+    }
+
+    #[test]
+    fn dashscope_upstream_base_preserves_relay_prefix_and_keeps_official_origin() {
+        assert_eq!(
+            normalized_upstream_base(
+                DrawAiProviderKind::DashScope,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            ),
+            "https://dashscope.aliyuncs.com"
+        );
+        assert_eq!(
+            normalized_upstream_base(
+                DrawAiProviderKind::DashScope,
+                "https://relay.example/tenant-a/compatible-mode/v1"
+            ),
+            "https://relay.example/tenant-a"
+        );
     }
 }

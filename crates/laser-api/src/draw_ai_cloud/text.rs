@@ -1,247 +1,47 @@
 //! 画板文本模型调用辅助（服务于 `/api/draw/ai-parse-instruction` 与 `SimpleSvg`）。
-//! 遵循域隔离约束，不依赖 `moss-voice-providers`；统一处理已知平台关思考参数、
-//! `max_completion_tokens` 切换、数组形式 `content`、`<think>` 剥离、隐藏推理统计与共享截止时间。
+//! 复用 Rank 0 `moss-ai-protocol::dialect` 统一处理已知平台关思考参数、
+//! `max_completion_tokens` 切换、五维防投毒能力缓存、`<think>` 剥离与隐藏推理统计；
+//! 画板侧仍独立坚守硬上限 2 次发送与共享截止时间。
 
 use super::{
     DrawAiError, DrawAiErrorCode, UPSTREAM_MAX_RESPONSE_BYTES, Upstream, UpstreamReadError,
     upstream_status_message,
 };
+use laser_contracts::draw_ai::DrawAiProviderKind;
+use moss_ai_protocol::dialect::{
+    CacheRequestMode, CacheResponseSignal, DialectCacheKey, DialectCapabilityCache,
+    EmbeddedErrorDecision, choice_has_reasoning, classify_embedded_upstream_error,
+    error_rejects_max_tokens, error_rejects_thinking_param, strip_think_tags,
+};
+use moss_ai_protocol::registry::ProviderProtocolFamily;
 use serde_json::{Value, json};
-use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-const THINK_OPEN: &str = "<think>";
-const THINK_CLOSE: &str = "</think>";
 const LENGTH_RETRY_TOKENS: u32 = 2048;
 const LENGTH_RETRY_MIN_REMAINING: Duration = Duration::from_secs(4);
 
-fn is_alibaba_compat_host(host: &str) -> bool {
-    let lower = host.to_ascii_lowercase();
-    lower == "dashscope.aliyuncs.com"
-        || lower == "dashscope-intl.aliyuncs.com"
-        || lower == "qianwenaiapi.com"
-        || lower.ends_with(".qianwenaiapi.com")
-        || lower == "qwencloudapi.com"
-        || lower.ends_with(".qwencloudapi.com")
-        || lower == "maas.aliyuncs.com"
-        || lower.ends_with(".maas.aliyuncs.com")
+fn dialect_cache() -> &'static DialectCapabilityCache {
+    static CACHE: OnceLock<DialectCapabilityCache> = OnceLock::new();
+    CACHE.get_or_init(DialectCapabilityCache::default)
 }
 
-fn cache_key(url: &str, model: &str) -> String {
-    format!("{}|{}", url.trim().trim_end_matches('/'), model.trim())
-}
-
-fn thinking_unsupported() -> &'static Mutex<HashSet<String>> {
-    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    SET.get_or_init(Default::default)
-}
-
-fn max_completion_required() -> &'static Mutex<HashSet<String>> {
-    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    SET.get_or_init(Default::default)
-}
-
-fn mark_cached(cache: &Mutex<HashSet<String>>, key: String) {
-    if let Ok(mut set) = cache.lock() {
-        if set.len() >= 256 && !set.contains(&key) {
-            set.clear();
-        }
-        set.insert(key);
+fn protocol_family(provider: DrawAiProviderKind) -> ProviderProtocolFamily {
+    match provider {
+        DrawAiProviderKind::OpenRouter => ProviderProtocolFamily::OpenRouter,
+        DrawAiProviderKind::OpenAiCompat => ProviderProtocolFamily::OpenAiCompat,
+        DrawAiProviderKind::DashScope => ProviderProtocolFamily::DashScope,
     }
 }
 
-pub(super) fn thinking_off_params(
-    url: &str,
-    model: &str,
-) -> Option<serde_json::Map<String, Value>> {
-    let key = cache_key(url, model);
-    if thinking_unsupported()
-        .lock()
-        .is_ok_and(|set| set.contains(&key))
-    {
-        return None;
-    }
-    let host = reqwest::Url::parse(url.trim())
-        .ok()?
-        .host_str()?
-        .to_ascii_lowercase();
-    let lower = model.trim().to_ascii_lowercase();
-    let base_model = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    let on = |suffix: &str| host == suffix || host.ends_with(&format!(".{suffix}"));
-    let value = if is_alibaba_compat_host(&host) || on("siliconflow.cn") || on("siliconflow.com") {
-        json!({"enable_thinking": false})
-    } else if on("volces.com") || on("bigmodel.cn") || on("z.ai") {
-        json!({"thinking": {"type": "disabled"}})
-    } else if on("openrouter.ai") {
-        json!({"reasoning": {"enabled": false}})
-    } else if on("generativelanguage.googleapis.com") {
-        if base_model.starts_with("gemini-2.5-flash") {
-            json!({"reasoning_effort": "none"})
-        } else if base_model.starts_with("gemini-3") || base_model.starts_with("gemini-4") {
-            if base_model.contains("flash") {
-                json!({"reasoning_effort": "minimal"})
-            } else {
-                json!({"reasoning_effort": "low"})
-            }
-        } else {
-            return None;
-        }
-    } else if on("api.openai.com") && base_model.starts_with("gpt-5") {
-        if base_model
-            .strip_prefix("gpt-5.")
-            .and_then(|rest| rest.chars().next())
-            .is_some_and(|c| c.is_ascii_digit() && c != '0')
-        {
-            json!({"reasoning_effort": "none"})
-        } else {
-            json!({"reasoning_effort": "minimal"})
-        }
-    } else {
-        return None;
-    };
-    value.as_object().cloned()
-}
-
-pub(super) fn prefers_max_completion_tokens(url: &str, model: &str) -> bool {
-    let key = cache_key(url, model);
-    if max_completion_required()
-        .lock()
-        .is_ok_and(|set| set.contains(&key))
-    {
-        return true;
-    }
-    let Some(host) = reqwest::Url::parse(url.trim())
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-    else {
-        return false;
-    };
-    if host != "api.openai.com" && !host.ends_with(".api.openai.com") {
-        return false;
-    }
-    let lower = model.trim().to_ascii_lowercase();
-    let base_model = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    base_model.starts_with("gpt-5")
-        || base_model.starts_with("o1")
-        || base_model.starts_with("o3")
-        || base_model.starts_with("o4")
-}
-
-pub(super) fn error_rejects_max_tokens(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    lower.contains("max_tokens")
-        && (lower.contains("max_completion_tokens")
-            || lower.contains("unsupported parameter")
-            || lower.contains("not supported")
-            || lower.contains("does not support")
-            || lower.contains("unknown parameter")
-            || lower.contains("unrecognized")
-            || lower.contains("extra_forbidden")
-            || body.contains("不支持"))
-}
-
-pub(super) fn error_rejects_thinking_param(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    let mentions_param = lower.contains("enable_thinking")
-        || lower.contains("reasoning_effort")
-        || lower.contains("thinking")
-        || lower.contains("reasoning");
-    let mentions_rejection = lower.contains("unsupported")
-        || lower.contains("unknown")
-        || lower.contains("unrecognized")
-        || lower.contains("unexpected")
-        || lower.contains("not supported")
-        || lower.contains("does not support")
-        || lower.contains("not allowed")
-        || lower.contains("invalid")
-        || lower.contains("extra_forbidden")
-        || lower.contains("additional properties")
-        || body.contains("不支持")
-        || body.contains("未知参数")
-        || body.contains("无效参数");
-    mentions_param && mentions_rejection
-}
-
-/// 在字符串中按 ASCII 大小写不敏感查找纯 ASCII 标签，返回字节偏移（必落在 UTF-8 字符边界）。
-fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
-    let n = needle.as_bytes();
-    if n.is_empty() || haystack.len() < n.len() {
-        return None;
-    }
-    haystack
-        .as_bytes()
-        .windows(n.len())
-        .position(|w| w.eq_ignore_ascii_case(n))
-}
-
-/// 剥离 `<think>...</think>`（ASCII 大小写不敏感，含未闭合 `<think>` 截断段）；返回 `(剥离后文本, 是否出现过 think 标签)`。
-pub(super) fn strip_think_tags(raw: &str) -> (String, bool) {
-    if find_ascii_ci(raw, THINK_OPEN).is_none() {
-        return (raw.to_owned(), false);
-    }
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    loop {
-        match find_ascii_ci(rest, THINK_OPEN) {
-            Some(start) => {
-                out.push_str(&rest[..start]);
-                let after_open = &rest[start + THINK_OPEN.len()..];
-                match find_ascii_ci(after_open, THINK_CLOSE) {
-                    Some(end) => {
-                        rest = &after_open[end + THINK_CLOSE.len()..];
-                    }
-                    None => break,
-                }
-            }
-            None => {
-                out.push_str(rest);
-                break;
-            }
-        }
-    }
-    (out.trim().to_owned(), true)
-}
-
-fn choice_has_reasoning(choice: Option<&Value>, root: &Value) -> bool {
-    if let Some(message) = choice.and_then(|c| c.get("message")) {
-        for key in [
-            "reasoning_content",
-            "reasoning",
-            "reasoning_details",
-            "thinking",
-        ] {
-            match message.get(key) {
-                Some(Value::String(text)) if !text.trim().is_empty() => return true,
-                Some(Value::Array(items)) if !items.is_empty() => return true,
-                _ => {}
-            }
-        }
-        if let Some(Value::Array(parts)) = message.get("content") {
-            for part in parts {
-                let kind = part
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .map(|s| s.to_ascii_lowercase());
-                if matches!(kind.as_deref(), Some("thinking" | "reasoning")) {
-                    return true;
-                }
-            }
-        }
-    }
-    for ptr in [
-        "/usage/completion_tokens_details/reasoning_tokens",
-        "/data/usage/completion_tokens_details/reasoning_tokens",
-    ] {
-        if root
-            .pointer(ptr)
-            .and_then(Value::as_u64)
-            .is_some_and(|n| n > 0)
-        {
-            return true;
-        }
-    }
-    false
+fn draw_cache_key(provider: DrawAiProviderKind, target_url: &str, model: &str) -> DialectCacheKey {
+    DialectCacheKey::new(
+        protocol_family(provider),
+        target_url,
+        model,
+        CacheRequestMode::DrawText,
+        0,
+    )
 }
 
 enum ExtractedText {
@@ -368,9 +168,10 @@ pub(super) fn chat_text(
 ) -> Result<String, DrawAiError> {
     let path = upstream.text_chat_path();
     let target_url = upstream.url(path);
-    let mut extra = thinking_off_params(&target_url, opts.model);
-    let mut use_max_completion =
-        opts.max_tokens.is_some() && prefers_max_completion_tokens(&target_url, opts.model);
+    let key = draw_cache_key(upstream.provider(), &target_url, opts.model);
+    let mut extra = dialect_cache().thinking_off_params(&key, &target_url, opts.model);
+    let mut use_max_completion = opts.max_tokens.is_some()
+        && dialect_cache().prefers_max_completion_tokens(&key, &target_url, opts.model);
     let mut attempts: u8 = 1;
     let mut mark_thinking_on_valid = false;
     let mut mark_max_completion_on_valid = false;
@@ -438,12 +239,19 @@ pub(super) fn chat_text(
 
     match extract_chat_text(&value) {
         ExtractedText::Ok(text) => {
-            let key = cache_key(&target_url, opts.model);
+            // HTTP 200 同时混有 error 与 choices 视为脏响应，禁止写入能力缓存（B2）。
+            let signal = match classify_embedded_upstream_error(&value) {
+                EmbeddedErrorDecision::Ok => CacheResponseSignal::ValidTextContent,
+                EmbeddedErrorDecision::AmbiguousErrorWithPayload => {
+                    CacheResponseSignal::MixedErrorAndChoices
+                }
+                EmbeddedErrorDecision::EmbeddedError => CacheResponseSignal::UpstreamError,
+            };
             if mark_thinking_on_valid {
-                mark_cached(thinking_unsupported(), key.clone());
+                dialect_cache().record_thinking_unsupported(key.clone(), signal);
             }
             if mark_max_completion_on_valid {
-                mark_cached(max_completion_required(), key);
+                dialect_cache().record_max_completion_required(key, signal);
             }
             Ok(text)
         }

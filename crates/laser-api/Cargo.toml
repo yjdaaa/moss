@@ -24,6 +24,7 @@ laser-runtime = { path = "../laser-runtime" }
 laser-core = { path = "../laser-core" }
 laser-device = { path = "../laser-device" }
 laser-tools = { path = "../laser-tools" }
+moss-ai-protocol = { path = "../moss-ai-protocol", features = ["blocking"] }
 reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 
 [dev-dependencies]

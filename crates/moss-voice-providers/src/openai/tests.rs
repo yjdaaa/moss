@@ -1727,3 +1727,173 @@ fn thinking_off_and_max_completion_tokens_cover_gemini_and_gpt5_series() {
     assert_eq!(acc.apply(&delta).unwrap().as_deref(), Some("你好"));
     assert_eq!(acc.finish().text, "你好");
 }
+
+#[tokio::test]
+async fn pr02_empty_or_errored_thinking_retry_does_not_poison_dialect_cache() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let req_counter = requests.clone();
+    let server = tokio::spawn(async move {
+        // 第 1 轮：带 enable_thinking -> 400；重试无参 -> 200 但返回空 SSE（无内容无工具），不应写缓存！
+        // 第 2 轮：带 enable_thinking 必须再次出现（证明第 1 轮未投毒缓存）-> 400；重试无参 -> 200 合法正文 -> 写入缓存！
+        // 第 3 轮：不再携带 enable_thinking -> 200 合法正文
+        for step in 0..5 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            req_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let has_thinking = req.contains("enable_thinking");
+            let resp = match step {
+                0 => {
+                    assert!(has_thinking, "step 0 应带 enable_thinking");
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 29\r\nConnection: close\r\n\r\nunknown param enable_thinking"
+                }
+                1 => {
+                    assert!(!has_thinking, "step 1 重试应去掉 enable_thinking");
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: [DONE]\n\n"
+                }
+                2 => {
+                    assert!(
+                        has_thinking,
+                        "空 SSE 重试不得写缓存，step 2 必须仍带 enable_thinking"
+                    );
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 29\r\nConnection: close\r\n\r\nunknown param enable_thinking"
+                }
+                3 => {
+                    assert!(!has_thinking, "step 3 重试应去掉 enable_thinking");
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"好了\"}}]}\n\ndata: [DONE]\n\n"
+                }
+                _ => {
+                    assert!(
+                        !has_thinking,
+                        "拿到有效正文后应写缓存，step 4 不再带 enable_thinking"
+                    );
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"第二次\"}}]}\n\ndata: [DONE]\n\n"
+                }
+            };
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let base_url = format!("http://{addr}/v1");
+    let model = "pr02-cache-guard-model";
+    let mut extra = serde_json::Map::new();
+    extra.insert("enable_thinking".into(), serde_json::json!(false));
+    let mut llm = OpenAiLlm::new(&base_url, "sk-test", model).unwrap();
+    llm.thinking_off = Some(extra);
+
+    let msg = [ChatMessage::user("你好")];
+    let (tx1, _) = tokio::sync::mpsc::unbounded_channel();
+    let r1 = llm.chat(&msg, &[], tx1).await.unwrap();
+    assert!(r1.text.is_empty());
+
+    let (tx2, _) = tokio::sync::mpsc::unbounded_channel();
+    let r2 = llm.chat(&msg, &[], tx2).await.unwrap();
+    assert_eq!(r2.text, "好了");
+
+    let (tx3, _) = tokio::sync::mpsc::unbounded_channel();
+    let r3 = llm.chat(&msg, &[], tx3).await.unwrap();
+    assert_eq!(r3.text, "第二次");
+
+    server.await.unwrap();
+    assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 5);
+}
+
+#[tokio::test]
+async fn pr02_sse_mid_stream_eof_and_pure_think_do_not_poison_cache_while_pure_tool_calls_do() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        // 第 1 轮：400 拒 thinking -> 重试返 SSE 半途断流（无 [DONE] 且无 finish_reason）-> 不得写缓存
+        // 第 2 轮：仍带 enable_thinking -> 400 -> 重试返纯 <think>...</think> 无可见正文 + [DONE] -> 不得写缓存
+        // 第 3 轮：仍带 enable_thinking -> 400 -> 重试返合法纯 tool_calls + [DONE] -> 必须写缓存
+        // 第 4 轮：命中缓存不再带 enable_thinking -> 返回非流式伪 200 (code+message) -> 必须报错而非静默空 Ok
+        for step in 0..7 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let has_thinking = req.contains("enable_thinking");
+            let resp = match step {
+                0 => {
+                    assert!(has_thinking, "step 0 应带 enable_thinking");
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 29\r\nConnection: close\r\n\r\nunknown param enable_thinking"
+                }
+                1 => {
+                    assert!(!has_thinking, "step 1 重试去掉 enable_thinking");
+                    // 半途直接 EOF，无 finish_reason 也无 [DONE]
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"半截\"}}]}\n\n"
+                }
+                2 => {
+                    assert!(
+                        has_thinking,
+                        "SSE 半途断流不得写缓存，step 2 必须仍带 enable_thinking"
+                    );
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 29\r\nConnection: close\r\n\r\nunknown param enable_thinking"
+                }
+                3 => {
+                    assert!(!has_thinking, "step 3 重试去掉 enable_thinking");
+                    // 纯 <think> 无可见正文
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"<think>只有思考</think>\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                }
+                4 => {
+                    assert!(
+                        has_thinking,
+                        "纯 <think> 无可见正文不得写缓存，step 4 必须仍带 enable_thinking"
+                    );
+                    "HTTP/1.1 400 Bad Request\r\nContent-Length: 29\r\nConnection: close\r\n\r\nunknown param enable_thinking"
+                }
+                5 => {
+                    assert!(!has_thinking, "step 5 重试去掉 enable_thinking");
+                    // 纯 tool_calls 合法完结 -> 允许写缓存
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+                }
+                _ => {
+                    assert!(
+                        !has_thinking,
+                        "纯 tool_calls 正常完结后应写缓存，step 6 不再带 enable_thinking"
+                    );
+                    // 非流式伪 200 错误（code + message）必须报错，不得静默返空 Ok
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"code\":\"InvalidParameter\",\"message\":\"quota exceeded\"}"
+                }
+            };
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let base_url = format!("http://{addr}/v1");
+    let model = "pr02-sse-eof-think-tool-model";
+    let mut extra = serde_json::Map::new();
+    extra.insert("enable_thinking".into(), serde_json::json!(false));
+    let mut llm = OpenAiLlm::new(&base_url, "sk-test", model).unwrap();
+    llm.thinking_off = Some(extra);
+
+    let msg = [ChatMessage::user("hi")];
+    let (tx1, _) = tokio::sync::mpsc::unbounded_channel();
+    assert_eq!(llm.chat(&msg, &[], tx1).await.unwrap().text, "半截");
+
+    let (tx2, _) = tokio::sync::mpsc::unbounded_channel();
+    let r2 = llm.chat(&msg, &[], tx2).await.unwrap();
+    assert!(r2.text.contains("只有思考"));
+
+    let (tx3, _) = tokio::sync::mpsc::unbounded_channel();
+    let r3 = llm.chat(&msg, &[], tx3).await.unwrap();
+    assert_eq!(r3.tool_calls.len(), 1);
+
+    let (tx4, _) = tokio::sync::mpsc::unbounded_channel();
+    let err4 = llm.chat(&msg, &[], tx4).await.unwrap_err();
+    assert!(
+        err4.message.contains("quota exceeded"),
+        "伪 200 code+message 必须报错而非静默空 Ok: {err4:?}"
+    );
+
+    server.await.unwrap();
+}

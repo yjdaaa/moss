@@ -76,56 +76,9 @@ impl VisionFailure {
     }
 }
 
-/// 仅凭上游 HTTP 400/422 响应体识别纯文本模型拒收图片（不写死模型名黑名单，n229 P1）。
-/// 排除 MIME、base64、解码、尺寸/分辨率等单张图片格式错误，避免把多模态模型误判为纯文本。
+/// 仅凭上游 HTTP 400/422 响应体识别纯文本模型拒收图片（统一复用 Rank 0 `moss-ai-protocol::dialect`）。
 pub fn looks_like_unsupported_image_error(body: &str) -> bool {
-    let lower = body.to_ascii_lowercase();
-    let is_payload_or_format_error = lower.contains("mime")
-        || lower.contains("base64")
-        || lower.contains("corrupt")
-        || lower.contains("decode")
-        || lower.contains("too large")
-        || lower.contains("file size")
-        || lower.contains("image size")
-        || lower.contains("image format")
-        || lower.contains("unsupported format")
-        || lower.contains("invalid image")
-        || lower.contains("resolution")
-        || lower.contains("dimensions")
-        || lower.contains("aspect ratio");
-    if is_payload_or_format_error {
-        return false;
-    }
-    let mentions_image_field = lower.contains("image_url")
-        && (lower.contains("unknown variant")
-            || lower.contains("not supported")
-            || lower.contains("does not support")
-            || lower.contains("doesn't support")
-            || lower.contains("only supports text")
-            || lower.contains("not allowed")
-            || lower.contains("unsupported content type")
-            || lower.contains("unsupported type"));
-    mentions_image_field
-        || lower.contains("does not support image")
-        || lower.contains("doesn't support image")
-        || lower.contains("do not support image")
-        || lower.contains("not support image")
-        || lower.contains("images are not supported")
-        || lower.contains("image input is not supported")
-        || lower.contains("image_url is not supported")
-        || lower.contains("not a multimodal")
-        || lower.contains("not support multimodal")
-        || lower.contains("does not support multimodal")
-        || lower.contains("multimodal is not supported")
-        || lower.contains("does not support vision")
-        || lower.contains("doesn't support vision")
-        || lower.contains("vision is not supported")
-        || lower.contains("not a vision model")
-        || lower.contains("text-only model")
-        || body.contains("不支持图片")
-        || body.contains("不支持图像")
-        || body.contains("不支持视觉")
-        || body.contains("不支持多模态")
+    moss_ai_protocol::dialect::looks_like_unsupported_image_error(body)
 }
 pub trait VisionProvider: Send + Sync {
     fn explain<'a>(
@@ -160,8 +113,9 @@ pub fn endpoint(base: &str) -> Result<Url, VisionFailure> {
         "https" => {}
         "http" => {
             let host = url.host_str().ok_or(VisionFailure::Configuration)?;
-            let private = host == "localhost"
+            let private = moss_ai_protocol::ssrf::is_loopback_host(host)
                 || host
+                    .trim_matches(['[', ']'])
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|addr| match addr {
                         std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
@@ -219,52 +173,6 @@ fn classify_finish_reason(raw: Option<&str>) -> VisionFinishReason {
         "tool_calls" | "function_call" => VisionFinishReason::ToolCalls,
         _ => VisionFinishReason::Other,
     }
-}
-
-fn choice_has_reasoning(choice: Option<&Value>) -> bool {
-    let Some(message) = choice.and_then(|c| c.get("message")) else {
-        return false;
-    };
-    for key in [
-        "reasoning_content",
-        "reasoning",
-        "reasoning_details",
-        "thinking",
-    ] {
-        match message.get(key) {
-            Some(Value::String(text)) if !text.trim().is_empty() => return true,
-            Some(Value::Array(items)) if !items.is_empty() => return true,
-            _ => {}
-        }
-    }
-    if let Some(Value::Array(parts)) = message.get("content") {
-        for part in parts {
-            let kind = part
-                .get("type")
-                .and_then(Value::as_str)
-                .map(|s| s.to_ascii_lowercase());
-            if matches!(kind.as_deref(), Some("thinking" | "reasoning")) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn usage_has_reasoning_tokens(value: &Value) -> bool {
-    for ptr in [
-        "/usage/completion_tokens_details/reasoning_tokens",
-        "/data/usage/completion_tokens_details/reasoning_tokens",
-    ] {
-        if value
-            .pointer(ptr)
-            .and_then(Value::as_u64)
-            .is_some_and(|n| n > 0)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn extract_embedded_error_text(value: &Value) -> Option<String> {
@@ -404,13 +312,19 @@ impl OpenAiVision {
             return Err(VisionFailure::Configuration);
         }
         let url = endpoint(base)?;
-        let client = Client::builder()
-            .user_agent(concat!("moss/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(VISION_TOTAL_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| VisionFailure::Configuration)?;
+        let is_loopback = url
+            .host_str()
+            .is_some_and(moss_ai_protocol::ssrf::is_loopback_host);
+        let client = moss_ai_protocol::http_client::async_client_builder(
+            moss_ai_protocol::http_client::HttpClientOptions {
+                connect_timeout: Duration::from_secs(3),
+                no_proxy: is_loopback,
+                disable_retries: true,
+            },
+        )
+        .timeout(VISION_TOTAL_TIMEOUT)
+        .build()
+        .map_err(|_| VisionFailure::Configuration)?;
         Ok(Self {
             client,
             base_url: crate::openai::llm_base_url(base),
@@ -512,7 +426,7 @@ impl OpenAiVision {
         &self,
         mut response: reqwest::Response,
         deadline: Instant,
-    ) -> Result<String, VisionFailure> {
+    ) -> Result<(String, bool), VisionFailure> {
         let content_type = classify_content_type(response.headers().get(CONTENT_TYPE));
         let malformed = |kind, finish_reason, has_reasoning| {
             VisionFailure::Malformed(MalformedDetail {
@@ -564,23 +478,32 @@ impl OpenAiVision {
                 false,
             )
         })?;
-        let choice = value
-            .pointer("/choices/0")
-            .or_else(|| value.pointer("/data/choices/0"));
-        if choice.is_none()
-            && let Some(err_text) = extract_embedded_error_text(&value)
-        {
+        let embedded = moss_ai_protocol::dialect::classify_embedded_upstream_error(&value);
+        if embedded == moss_ai_protocol::dialect::EmbeddedErrorDecision::EmbeddedError {
+            let err_text = extract_embedded_error_text(&value)
+                .or_else(|| {
+                    value
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .map(|s| s.chars().take(1024).collect())
+                })
+                .unwrap_or_default();
             if looks_like_unsupported_image_error(&err_text) {
                 return Err(VisionFailure::UnsupportedImage);
             }
             return Err(VisionFailure::Upstream);
         }
+        let allow_cache_write =
+            embedded != moss_ai_protocol::dialect::EmbeddedErrorDecision::AmbiguousErrorWithPayload;
+        let choice = value
+            .pointer("/choices/0")
+            .or_else(|| value.pointer("/data/choices/0"));
         let finish_reason = classify_finish_reason(
             choice
                 .and_then(|c| c.get("finish_reason"))
                 .and_then(Value::as_str),
         );
-        let base_reasoning = choice_has_reasoning(choice) || usage_has_reasoning_tokens(&value);
+        let base_reasoning = moss_ai_protocol::dialect::choice_has_reasoning(choice, &value);
         let Some(content) = choice.and_then(|c| c.pointer("/message/content")) else {
             let kind = if choice.and_then(|c| c.get("message")).is_some()
                 && (base_reasoning || finish_reason == VisionFinishReason::Length)
@@ -592,7 +515,9 @@ impl OpenAiVision {
             return Err(malformed(kind, finish_reason, base_reasoning));
         };
         let (extracted, saw_inline_think) = extract_content_text(content);
-        extracted.map_err(|kind| malformed(kind, finish_reason, base_reasoning || saw_inline_think))
+        extracted
+            .map(|text| (text, allow_cache_write))
+            .map_err(|kind| malformed(kind, finish_reason, base_reasoning || saw_inline_think))
     }
 }
 impl VisionProvider for OpenAiVision {
@@ -604,9 +529,14 @@ impl VisionProvider for OpenAiVision {
     ) -> BoxFuture<'a, Result<String, VisionFailure>> {
         Box::pin(async move {
             let deadline = Instant::now() + VISION_TOTAL_TIMEOUT;
-            let mut extra = crate::openai::fast_reply_params(&self.base_url, &self.model);
-            let mut use_max_completion =
-                crate::openai::prefers_max_completion_tokens(&self.base_url, &self.model);
+            let cache_mode = moss_ai_protocol::dialect::CacheRequestMode::Vision;
+            let mut extra =
+                crate::openai::fast_reply_params_for(&self.base_url, &self.model, cache_mode);
+            let mut use_max_completion = crate::openai::prefers_max_completion_tokens_for(
+                &self.base_url,
+                &self.model,
+                cache_mode,
+            );
             let mut attempts: u8 = 1;
             let mut mark_thinking_on_valid = false;
             let mut mark_max_completion_on_valid = false;
@@ -681,15 +611,25 @@ impl VisionProvider for OpenAiVision {
             }
 
             let parsed = self.parse_success_response(response, deadline).await;
-            // 仅在拿到有效成功正文后才写能力缓存，杜绝 HTTP 200 内嵌错或无关 400 污染共享缓存
-            if parsed.is_ok() {
-                if mark_thinking_on_valid {
-                    crate::openai::mark_thinking_off_unsupported(&self.base_url, &self.model);
+            // 仅在拿到有效成功正文且非混合 error+choices 脏响应时才写入 Vision 独立模式缓存
+            if let Ok((text, allow_cache_write)) = parsed {
+                if allow_cache_write {
+                    if mark_thinking_on_valid {
+                        crate::openai::mark_thinking_off_unsupported_for(
+                            &self.base_url,
+                            &self.model,
+                            cache_mode,
+                        );
+                    }
+                    if mark_max_completion_on_valid {
+                        crate::openai::mark_max_completion_tokens_required_for(
+                            &self.base_url,
+                            &self.model,
+                            cache_mode,
+                        );
+                    }
                 }
-                if mark_max_completion_on_valid {
-                    crate::openai::mark_max_completion_tokens_required(&self.base_url, &self.model);
-                }
-                return parsed;
+                return Ok(text);
             }
             // 仅当明确思考耗尽 512 预算（EmptyContent + Length + has_reasoning）、尚未重试过、
             // 允许重试且剩余截止时间 ≥ 6 秒时，放宽至 2048 兜底重试 1 次（单次 explain 总发送上限始终为 2 次）。
@@ -732,9 +672,12 @@ impl VisionProvider for OpenAiVision {
                     }
                     return Err(VisionFailure::Upstream);
                 }
-                return self.parse_success_response(retry, deadline).await;
+                return self
+                    .parse_success_response(retry, deadline)
+                    .await
+                    .map(|(text, _)| text);
             }
-            parsed
+            parsed.map(|(text, _)| text)
         })
     }
 }
@@ -1473,5 +1416,118 @@ mod tests {
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[1].1["max_tokens"], 512);
         assert_eq!(calls[2].1["max_tokens"], 2048);
+    }
+
+    #[test]
+    fn endpoint_accepts_ipv6_loopback_ula_and_case_insensitive_localhost() {
+        for ok in [
+            "http://[::1]:11434/v1",
+            "http://LOCALHOST:11434/v1",
+            "http://[fd00::1]:11434/v1",
+            "http://192.168.1.20:11434/v1",
+        ] {
+            let parsed = endpoint(ok).unwrap_or_else(|e| panic!("{ok} should succeed: {e:?}"));
+            assert!(parsed.path().ends_with("/chat/completions"), "{parsed}");
+            assert!(
+                OpenAiVision::new(ok, "qwen-vl", "k").is_ok(),
+                "{ok} should construct OpenAiVision"
+            );
+        }
+        for bad in [
+            "http://example.com/v1",
+            "http://[2606:4700:4700::1111]/v1",
+            "ftp://[::1]/v1",
+        ] {
+            assert_eq!(endpoint(bad), Err(VisionFailure::Configuration), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn vision_cache_isolated_from_stream_chat_and_blocks_ambiguous_200_poisoning() {
+        let (url, seen) = fake_server_seq(vec![
+            // 第 1 轮：400 拒关思考 -> 重试返 HTTP 200 同时带 error + choices（脏响应）→ 返回正文但禁写缓存
+            (
+                "400 Bad Request",
+                "application/json",
+                r#"{"error":{"message":"unknown parameter enable_thinking"}}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"error":{"message":"partial warning"},"choices":[{"message":{"content":"脏响应正文"}}]}"#,
+            ),
+            // 第 2 轮：必须仍带 enable_thinking（证明第 1 轮未写缓存）→ 400 → 重试干净 200 → 仅写 Vision 缓存
+            (
+                "400 Bad Request",
+                "application/json",
+                r#"{"error":{"message":"unknown parameter enable_thinking"}}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"干净正文"}}]}"#,
+            ),
+            // 第 3 轮：Vision 模式命中缓存不再带 enable_thinking
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"第三轮"}}]}"#,
+            ),
+            // 伪 200 code+message 与 success:false 必须判 Upstream
+            (
+                "200 OK",
+                "application/json",
+                r#"{"code":"InvalidParameter","message":"bad image"}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"success":false,"message":"denied"}"#,
+            ),
+        ])
+        .await;
+        let model = "vision-isolated-cache-unique-99";
+        let qwen_base = "https://maas.qianwenaiapi.com/compatible-mode/v1";
+        let mut client = OpenAiVision::new(&url, model, "secret").unwrap();
+        client.base_url = qwen_base.into();
+
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap(),
+            "脏响应正文"
+        );
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap(),
+            "干净正文"
+        );
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap(),
+            "第三轮"
+        );
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::Upstream
+        );
+        assert_eq!(
+            client.explain("看图", "image/png", b"x").await.unwrap_err(),
+            VisionFailure::Upstream
+        );
+
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls[0].1["enable_thinking"], false);
+        assert!(calls[1].1.get("enable_thinking").is_none());
+        assert_eq!(
+            calls[2].1["enable_thinking"], false,
+            "混合 error+choices 脏响应不得污染 Vision 缓存"
+        );
+        assert!(calls[3].1.get("enable_thinking").is_none());
+        assert!(
+            calls[4].1.get("enable_thinking").is_none(),
+            "干净 200 后 Vision 模式应命中缓存跳过 enable_thinking"
+        );
+        // Vision 缓存不得跨模式污染 StreamChat！
+        assert!(
+            crate::openai::fast_reply_params(qwen_base, model).is_some(),
+            "Vision 写缓存不得影响 StreamChat 的快速回答参数"
+        );
     }
 }

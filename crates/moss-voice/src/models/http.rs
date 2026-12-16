@@ -75,20 +75,40 @@ pub fn audio_data_url(bytes: &[u8], content_type: &str) -> String {
     format!("data:{mime};base64,{}", encode_base64(bytes))
 }
 
+fn build_blocking_client(no_proxy: bool) -> Result<reqwest::blocking::Client, String> {
+    moss_ai_protocol::http_client::blocking_client_builder(
+        moss_ai_protocol::http_client::HttpClientOptions {
+            connect_timeout: CONNECT_TIMEOUT,
+            no_proxy,
+            disable_retries: false,
+        },
+    )
+    .timeout(TEST_TIMEOUT)
+    .tcp_nodelay(true)
+    .pool_max_idle_per_host(8)
+    .build()
+    .map_err(|_| "无法创建网络客户端".to_owned())
+}
+
 pub(super) fn client() -> Result<&'static reqwest::blocking::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     CLIENT
-        .get_or_init(|| {
-            reqwest::blocking::Client::builder()
-                .user_agent(concat!("moss/", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(CONNECT_TIMEOUT)
-                .timeout(TEST_TIMEOUT)
-                .tcp_nodelay(true)
-                .pool_max_idle_per_host(8)
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .map_err(|_| "无法创建网络客户端".to_owned())
-        })
+        .get_or_init(|| build_blocking_client(false))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub(super) fn client_for_url(url: &str) -> Result<&'static reqwest::blocking::Client, String> {
+    let is_loopback = reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host))
+        .unwrap_or(false);
+    if !is_loopback {
+        return client();
+    }
+    static LOOPBACK_CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    LOOPBACK_CLIENT
+        .get_or_init(|| build_blocking_client(true))
         .as_ref()
         .map_err(Clone::clone)
 }

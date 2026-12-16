@@ -506,3 +506,60 @@ fn llm_probe_retry_stream_error_does_not_mark_thinking_off_unsupported() {
         "重试返回 HTTP 200 流式报错时绝不得标记 thinking_off=unsupported 污染全局缓存"
     );
 }
+
+#[test]
+fn llm_probe_empty_delta_and_unrelated_400_do_not_mark_thinking_off_unsupported() {
+    use std::io::{Read, Write};
+    let off = serde_json::json!({"enable_thinking": false})
+        .as_object()
+        .cloned()
+        .unwrap();
+
+    // 1) 400 拒关思考后重试返回空 delta（仅 role: assistant）+ [DONE]：answer_chars == 0 不得标 unsupported
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let reply = if attempt == 0 {
+                let body = r#"{"error":{"message":"unknown parameter enable_thinking"}}"#;
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: [DONE]\n\n".to_owned()
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    let resolved = resolve(
+        Section::Llm,
+        &input(&format!("http://127.0.0.1:{port}/v1"), "", "empty-delta"),
+    )
+    .unwrap()
+    .unwrap();
+    let res = test_section_with(&resolved, Some(&off));
+    assert_eq!(
+        res.thinking_off, None,
+        "空 delta SSE 不得标记 thinking_off=unsupported: {res:?}"
+    );
+
+    // 2) 无关 400（风控/额度）不重试且不标 unsupported
+    let (bad_base, _rx) = serve_once(
+        "HTTP/1.1 400 Bad Request",
+        "Content-Type: application/json\r\n",
+        br#"{"error":{"message":"content moderation failed"}}"#.to_vec(),
+    );
+    let resolved_bad = resolve(
+        Section::Llm,
+        &input(&format!("{bad_base}/v1"), "", "mod-fail"),
+    )
+    .unwrap()
+    .unwrap();
+    let res_bad = test_section_with(&resolved_bad, Some(&off));
+    assert!(!res_bad.ok);
+    assert_eq!(res_bad.thinking_off, None);
+}

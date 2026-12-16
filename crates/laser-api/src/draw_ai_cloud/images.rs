@@ -185,7 +185,8 @@ impl Upstream<'_> {
         );
         body.extend(png_bytes(image).map_err(UpstreamReadError::Fatal)?);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let request = Self::client(remaining)
+        let request = self
+            .client(remaining)
             .map_err(UpstreamReadError::Fatal)?
             .post(self.url("images/edits"))
             .bearer_auth(self.api_key)

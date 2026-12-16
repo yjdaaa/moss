@@ -14,35 +14,12 @@ pub(super) fn chat_completions_payload(value: &serde_json::Value) -> &serde_json
 }
 
 fn probe_prefers_max_completion_tokens(url: &str, model: &str) -> bool {
-    let Some(host) = reqwest::Url::parse(url.trim())
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-    else {
-        return false;
-    };
-    if host != "api.openai.com" && !host.ends_with(".api.openai.com") {
-        return false;
-    }
-    let lower = model.trim().to_ascii_lowercase();
-    let base_model = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    base_model.starts_with("gpt-5")
-        || base_model.starts_with("o1")
-        || base_model.starts_with("o3")
-        || base_model.starts_with("o4")
+    moss_ai_protocol::dialect::prefers_max_completion_tokens_pure(url, model)
 }
 
 fn probe_error_rejects_max_tokens(body: &[u8]) -> bool {
     let text = String::from_utf8_lossy(body);
-    let lower = text.to_ascii_lowercase();
-    lower.contains("max_tokens")
-        && (lower.contains("max_completion_tokens")
-            || lower.contains("unsupported parameter")
-            || lower.contains("not supported")
-            || lower.contains("does not support")
-            || lower.contains("unknown parameter")
-            || lower.contains("unrecognized")
-            || lower.contains("extra_forbidden")
-            || text.contains("不支持"))
+    moss_ai_protocol::dialect::error_rejects_max_tokens(&text)
 }
 
 /// 用一个最小测试工具定义流式请求大模型，收到首个 `tool_calls` 分片即判定成功并断开（对齐 magpie 探针）。
@@ -90,6 +67,8 @@ pub(super) struct ProbeStats {
     last_reasoning_ms: Option<u64>,
     /// 收到工具调用
     tool_call_ms: Option<u64>,
+    /// 剥离思考段后的非空白正文字符数（用于区分空 delta 与有效文字回复，防投毒能力缓存）
+    answer_chars: usize,
 }
 
 /// 模型只回文字、不调工具时，正文累计到这么多字就判定，不等整段回答结束。
@@ -110,8 +89,13 @@ pub(super) fn inspect_llm_chunk(
 ) -> (bool, bool, Option<String>) {
     let payload = chat_completions_payload(value);
     if value.get("type").and_then(serde_json::Value::as_str) == Some("error")
-        || value.get("error").is_some_and(|err| !err.is_null())
-        || payload.get("error").is_some_and(|err| !err.is_null())
+        || value
+            .get("error")
+            .is_some_and(|err| !err.is_null() && err.as_bool() != Some(false))
+        || payload
+            .get("error")
+            .is_some_and(|err| !err.is_null() && err.as_bool() != Some(false))
+        || moss_ai_protocol::dialect::has_embedded_upstream_error(value)
     {
         let raw = serde_json::to_vec(value).unwrap_or_default();
         let hint = error_hint(&raw, secret);
@@ -220,7 +204,8 @@ pub(super) fn parse_sse_lines<R: BufRead>(
                     stats.first_reasoning_ms.get_or_insert(now);
                     stats.last_reasoning_ms = Some(now);
                 } else {
-                    answer_chars += content.chars().count();
+                    let (visible, _) = moss_ai_protocol::dialect::strip_think_tags(&content);
+                    answer_chars += visible.chars().filter(|c| !c.is_whitespace()).count();
                 }
                 if content.contains("</think>") {
                     in_think_tag = false;
@@ -230,6 +215,7 @@ pub(super) fn parse_sse_lines<R: BufRead>(
                 }
                 // 已经在正文里作答却迟迟不调工具：读够几十个字就判定，不等整段回答
                 if answer_chars >= TEXT_WITHOUT_TOOL_LIMIT {
+                    stats.answer_chars = answer_chars;
                     return Ok(LlmProbeOutcome::MessageWithoutToolCall);
                 }
             }
@@ -238,6 +224,7 @@ pub(super) fn parse_sse_lines<R: BufRead>(
         }
     }
     if saw_sse {
+        stats.answer_chars = answer_chars;
         return Ok(if saw_message {
             LlmProbeOutcome::MessageWithoutToolCall
         } else {
@@ -253,6 +240,9 @@ pub(super) fn parse_sse_lines<R: BufRead>(
     } else if has_tool_call {
         Ok(LlmProbeOutcome::ToolCall)
     } else if saw_choice {
+        let (_, content) = chunk_texts(&value);
+        let (visible, _) = moss_ai_protocol::dialect::strip_think_tags(&content);
+        stats.answer_chars = visible.chars().filter(|c| !c.is_whitespace()).count();
         Ok(LlmProbeOutcome::MessageWithoutToolCall)
     } else {
         Ok(LlmProbeOutcome::InvalidFormat)
@@ -298,6 +288,9 @@ pub(super) fn probe_llm_response(
     } else if has_tool_call {
         Ok(LlmProbeOutcome::ToolCall)
     } else if saw_choice {
+        let (_, content) = chunk_texts(&value);
+        let (visible, _) = moss_ai_protocol::dialect::strip_think_tags(&content);
+        stats.answer_chars = visible.chars().filter(|c| !c.is_whitespace()).count();
         Ok(LlmProbeOutcome::MessageWithoutToolCall)
     } else {
         Ok(LlmProbeOutcome::InvalidFormat)
@@ -450,7 +443,7 @@ pub fn test_section_with(
             thinking_off: None,
         }
     };
-    let client = match client() {
+    let client = match client_for_url(&request_url) {
         Ok(client) => client,
         Err(detail) => return finish(false, None, detail),
     };
@@ -517,20 +510,17 @@ pub fn test_section_with(
             Ok(bytes) => bytes,
             Err(detail) => return finish(false, Some(first_code), detail),
         };
+        let err_text = String::from_utf8_lossy(&err_bytes);
         let switch_max_completion =
             !use_max_completion && probe_error_rejects_max_tokens(&err_bytes);
-        let retry_without_thinking = thinking_off.is_some();
+        let retry_without_thinking = thinking_off.is_some()
+            && moss_ai_protocol::dialect::error_rejects_thinking_param(&err_text);
         if switch_max_completion || retry_without_thinking {
             let next_max_completion = use_max_completion || switch_max_completion;
-            let next_extra = if switch_max_completion {
-                let lower = String::from_utf8_lossy(&err_bytes).to_ascii_lowercase();
-                if lower.contains("thinking") || lower.contains("reasoning") {
-                    None
-                } else {
-                    thinking_off
-                }
-            } else {
+            let next_extra = if retry_without_thinking {
                 None
+            } else {
+                thinking_off
             };
             let Some(retry_timeout) = remaining_budget() else {
                 return finish(false, None, "连接超时（15 秒内没有返回）".into());
@@ -611,11 +601,10 @@ pub fn test_section_with(
             started,
             &mut stats,
         );
-        let valid_reply = matches!(
-            outcome,
-            Ok(LlmProbeOutcome::ToolCall | LlmProbeOutcome::MessageWithoutToolCall)
-        );
-        // 仅在重试收到有效模型回复时才标记 thinking_off=unsupported，防止 HTTP 200 流式报错/坏格式污染全局缓存
+        let valid_reply = matches!(outcome, Ok(LlmProbeOutcome::ToolCall))
+            || (matches!(outcome, Ok(LlmProbeOutcome::MessageWithoutToolCall))
+                && stats.answer_chars > 0);
+        // 仅在重试收到有效工具调用或非空可见正文时才标记 thinking_off=unsupported，防止空 delta / HTTP 200 报错污染全局缓存
         let effective_thinking_note = if valid_reply { thinking_note } else { None };
         let timing = llm_timing_text(&stats, effective_thinking_note);
         let mut result = match outcome {
