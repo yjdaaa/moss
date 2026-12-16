@@ -240,14 +240,26 @@ pub(crate) fn require_window_lifecycle_access(
     }
 }
 
+/// 隐藏主窗口到系统托盘或退出前供 Rust 宿主层直接切断局域网 MJPEG 上游与手机分享流。
+struct CameraStreamStopper(Option<Arc<laser_host::HostApplication>>);
+
 /// 隐藏主窗口到系统托盘前先向前端广播停流事件（如释放本机 USB 摄像头轨道），避免 WebView 漏发 visibilitychange。
 const WINDOW_HIDDEN_EVENT: &str = "moss:window-hidden";
 
 trait MainWindowHide {
+    fn stop_backend_camera_streams(&self);
     fn emit_window_hidden(&self) -> tauri::Result<()>;
     fn hide_window(&self) -> tauri::Result<()>;
 }
 impl MainWindowHide for tauri::WebviewWindow {
+    fn stop_backend_camera_streams(&self) {
+        use tauri::Manager;
+        if let Some(stopper) = self.app_handle().try_state::<CameraStreamStopper>()
+            && let Some(host) = stopper.0.as_ref()
+        {
+            host.api_service.stop_camera_mjpeg_streams();
+        }
+    }
     fn emit_window_hidden(&self) -> tauri::Result<()> {
         self.emit(WINDOW_HIDDEN_EVENT, ())
     }
@@ -256,6 +268,14 @@ impl MainWindowHide for tauri::WebviewWindow {
     }
 }
 impl MainWindowHide for tauri::Window {
+    fn stop_backend_camera_streams(&self) {
+        use tauri::Manager;
+        if let Some(stopper) = self.app_handle().try_state::<CameraStreamStopper>()
+            && let Some(host) = stopper.0.as_ref()
+        {
+            host.api_service.stop_camera_mjpeg_streams();
+        }
+    }
     fn emit_window_hidden(&self) -> tauri::Result<()> {
         self.emit(WINDOW_HIDDEN_EVENT, ())
     }
@@ -265,6 +285,7 @@ impl MainWindowHide for tauri::Window {
 }
 
 fn hide_main_window(window: &impl MainWindowHide) -> Result<(), String> {
+    window.stop_backend_camera_streams();
     window
         .emit_window_hidden()
         .map_err(|e| format!("通知前端释放媒体设备失败，已保持窗口可见: {e}"))?;
@@ -296,6 +317,11 @@ async fn exit_application(
 /// 幂等停止桌面端托管子进程与内置语音服务（`shutdown_and_exit` 与 macOS `Cmd+Q` / Dock `RunEvent::Exit` 共用，仅执行一次）。
 fn shutdown_desktop_services(handle: &tauri::AppHandle) {
     use tauri::Manager;
+    if let Some(stopper) = handle.try_state::<CameraStreamStopper>()
+        && let Some(host) = stopper.0.as_ref()
+    {
+        host.api_service.stop_camera_mjpeg_streams();
+    }
     let state = handle.state::<ShutdownState>();
     state.request();
     if state.services_stopped.swap(true, Ordering::SeqCst) {
@@ -504,6 +530,7 @@ pub fn run() {
                 .and_then(|host| host.api_service.process_trace().cloned()),
         ))
         .manage(DesktopSession(desktop_session))
+        .manage(CameraStreamStopper(_host_handle.clone()))
         .manage(voice_state)
         .manage(builtin_state)
         .manage(mcp_state)
@@ -527,6 +554,7 @@ pub fn run() {
             host.clone(),
             app.path().app_cache_dir().ok(),
         ));
+        app.manage(CameraStreamStopper(host.clone()));
         // 后端（数据库、数据目录锁、HTTP 服务）须与进程同寿命；移动端 run() 可能先于应用结束返回。
         if let Some(host) = host {
             std::mem::forget(host);
@@ -1403,6 +1431,9 @@ mod tests {
             events: RefCell<Vec<&'static str>>,
         }
         impl MainWindowHide for FakeWindow {
+            fn stop_backend_camera_streams(&self) {
+                self.events.borrow_mut().push("stop_camera");
+            }
             fn emit_window_hidden(&self) -> tauri::Result<()> {
                 self.events.borrow_mut().push("emit");
                 if self.fail_emit {
@@ -1416,21 +1447,21 @@ mod tests {
             }
         }
 
-        // 1) 正常隐藏：必须先发送 moss:window-hidden 再隐藏窗口
+        // 1) 正常隐藏：必须先在后端停掉局域网 MJPEG 流，再发送 moss:window-hidden，最后隐藏窗口
         let ok_win = FakeWindow {
             fail_emit: false,
             events: RefCell::new(Vec::new()),
         };
         assert!(hide_main_window(&ok_win).is_ok());
-        assert_eq!(*ok_win.events.borrow(), vec!["emit", "hide"]);
+        assert_eq!(*ok_win.events.borrow(), vec!["stop_camera", "emit", "hide"]);
 
-        // 2) 发送事件失败：绝不继续隐藏窗口，返回错误保持可见
+        // 2) 发送事件失败：仍已安全停掉后端 MJPEG 流，但绝不继续隐藏窗口，返回错误保持可见
         let fail_win = FakeWindow {
             fail_emit: true,
             events: RefCell::new(Vec::new()),
         };
         assert!(hide_main_window(&fail_win).is_err());
-        assert_eq!(*fail_win.events.borrow(), vec!["emit"]);
+        assert_eq!(*fail_win.events.borrow(), vec!["stop_camera", "emit"]);
 
         // 3) 静态守门：全部主窗口隐藏路径必须收敛到 hide_main_window，且三处入口均直接调用
         let src = include_str!("lib.rs");

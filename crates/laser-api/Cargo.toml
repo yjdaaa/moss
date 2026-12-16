@@ -7,14 +7,18 @@ license.workspace = true
 
 [dependencies]
 rust-embed = "8"
+serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
 sha1 = "0.10"
 hex.workspace = true
+if-addrs.workspace = true
 ring.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 image = { workspace = true, default-features = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "net"] }
+url.workspace = true
 laser-contracts = { path = "../laser-contracts" }
 laser-runtime = { path = "../laser-runtime" }
 laser-core = { path = "../laser-core" }

@@ -1019,6 +1019,7 @@ function App() {
                 <CameraPage
                   onNavigate={navigateTo}
                   voiceMode={voiceStatus?.mode ?? null}
+                  isDesktop={voiceEnabled}
                   hasXiaozhi={voiceEnabled}
                   isRemote={isReadOnlyReferenceClient()}
                   isAndroid={isAndroidClient()}

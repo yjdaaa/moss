@@ -390,7 +390,7 @@ v11（NV19-04）：外部内容 FTS5 虚表 `context_memories_fts(content)`，`t
 
 | 列 | 类型 | 说明 |
 |---|---|---|
-| name | TEXT PK | 密钥名称：`jev_api_key`；`voice.device_token_secret`（内置语音服务签发设备 token 的密钥，首次启动内置服务时随机生成，任何接口都不返回）；内置语音模型 `voice.llm.main` / `voice.asr.main` / `voice.tts.main`（`moss_voice::settings::builtin_secret_name`）、`voice.vision.main`、`voice.colab.main`、信息插件 `voice.plugin.{weather,search,metaso,rag}`、声纹标定 `voice.speaker.calibration`；家居 `voice.homeassistant.token`（及 `token_revision`）与同意凭据 `voice.homeassistant.voice_read_consent` / `voice_control_consent`；第三方 MCP 凭据见 §8.1 |
+| name | TEXT PK | 密钥名称：`jev_api_key`；`draw_ai_api_key`（创作画板 AI 生图独立密钥）；`camera.mjpeg.basic.v1`（局域网 MJPEG 摄像头 HTTPS Basic Auth JSON 凭据，绑定 `endpoint_sha256` 与配置 `revision`，绝不由接口返回）；`voice.device_token_secret`（内置语音服务签发设备 token 的密钥，首次启动内置服务时随机生成，任何接口都不返回）；内置语音模型 `voice.llm.main` / `voice.asr.main` / `voice.tts.main`（`moss_voice::settings::builtin_secret_name`）、`voice.vision.main`、`voice.colab.main`、信息插件 `voice.plugin.{weather,search,metaso,rag}`、声纹标定 `voice.speaker.calibration`；家居 `voice.homeassistant.token`（及 `token_revision`）与同意凭据 `voice.homeassistant.voice_read_consent` / `voice_control_consent`；第三方 MCP 凭据见 §8.1 |
 | value | TEXT | 按用户确认的桌面自用方案保存 API Key 原文；普通状态接口只返回遮罩值。例外：`voice.homeassistant.token` 只存按当前系统用户加密的信封（Windows `dpapi-user-v1:`、macOS `keychain-user-v1:`，`laser-runtime::home_secret`），读到旧版明文即报错要求安全迁移，其他平台不支持保存 |
 | updated_at | REAL | Unix 秒时间 |
 

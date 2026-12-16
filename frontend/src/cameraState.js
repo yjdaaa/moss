@@ -8,8 +8,12 @@
  */
 
 export const CAMERA_SOURCE_USB = "usb";
+export const CAMERA_SOURCE_MJPEG = "mjpeg";
 export const CAMERA_SOURCE_XIAOZHI = "xiaozhi";
 export const CAMERA_WINDOW_HIDDEN_EVENT = "moss:window-hidden";
+export const MJPEG_MAX_FRAME_BYTES = 2 * 1024 * 1024;
+export const MJPEG_ALLOWED_PORTS = [80, 81, 8080, 8081, 443, 8443];
+export const MJPEG_ALLOWED_PATHS = ["/video", "/stream", "/mjpeg", "/mjpeg/1", "/cam.mjpeg"];
 
 // 2026-11-09 用户反馈“一卡一卡的”：官方小智固件只有拍照、没有视频流，连续刷新就是逐张抓拍。
 // 原先固定 1.6 秒一张、0.32 秒取一次图，约 0.6 帧/秒；改为上一张回来后歇一小会儿就拍下一张（仍一次只拍一张），
@@ -392,7 +396,18 @@ export function usbCameraSupportView({
   return { supported: true, reason: "" };
 }
 
-/** 左侧导航与 `/camera` 路由在当前环境是否可见：桌面端全链路可见，本机安全浏览器满足 USB 采集条件亦可见。 */
+/** 局域网 MJPEG 视频流在不同运行环境的能力边界：桌面主窗口可配置/开流/分享，已配对远程端仅可观看分享画面。 */
+export function mjpegCapabilitiesView({ desktop = false, remote = false } = {}) {
+  const canConfigure = Boolean(desktop && !remote);
+  const canWatchShare = Boolean(remote && !desktop);
+  return {
+    available: canConfigure || canWatchShare,
+    canConfigure,
+    canWatchShare,
+  };
+}
+
+/** 左侧导航与 `/camera` 路由在当前环境是否可见：桌面端全链路可见、已配对远程端可看分享画面、本机安全浏览器满足 USB 采集条件可见；独立 Android 隐藏。 */
 export function cameraPageAvailable({
   desktop = false,
   remote = false,
@@ -401,7 +416,21 @@ export function cameraPageAvailable({
   hasMediaDevices = false,
 } = {}) {
   if (desktop) return true;
+  if (remote) return true;
   return usbCameraSupportView({ remote, isAndroid, isSecureContext, hasMediaDevices }).supported;
+}
+
+/** 当前环境下「摄像头」页可用的视频源标签顺序。 */
+export function availableCameraSources({
+  usbSupported = false,
+  mjpegAvailable = false,
+  hasXiaozhi = false,
+} = {}) {
+  const list = [];
+  if (usbSupported) list.push(CAMERA_SOURCE_USB);
+  if (mjpegAvailable) list.push(CAMERA_SOURCE_MJPEG);
+  if (hasXiaozhi) list.push(CAMERA_SOURCE_XIAOZHI);
+  return list;
 }
 
 /** 决定摄像头页默认展示的视频源（不持久化具体摄像头设备 ID，仅记住上次选中的来源标签）。 */
@@ -409,20 +438,69 @@ export function resolveInitialCameraSource({
   savedSource = "",
   hasXiaozhi = false,
   usbSupported = true,
+  mjpegAvailable = false,
 } = {}) {
-  if (savedSource === CAMERA_SOURCE_XIAOZHI && hasXiaozhi) {
-    return CAMERA_SOURCE_XIAOZHI;
+  const available = availableCameraSources({ usbSupported, mjpegAvailable, hasXiaozhi });
+  if (savedSource && available.includes(savedSource)) {
+    return savedSource;
   }
-  if (savedSource === CAMERA_SOURCE_USB && usbSupported) {
-    return CAMERA_SOURCE_USB;
-  }
-  if (usbSupported) {
-    return CAMERA_SOURCE_USB;
-  }
-  if (hasXiaozhi) {
-    return CAMERA_SOURCE_XIAOZHI;
+  if (available.length > 0) {
+    return available[0];
   }
   return CAMERA_SOURCE_USB;
+}
+
+/** 解析后端 `[4 字节大端无符号长度][JPEG 字节]` 二进制流分帧，返回全部完整帧与剩余未满字节。 */
+export function parseBinaryJpegFrames(buffer, maxFrameBytes = MJPEG_MAX_FRAME_BYTES) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer || 0);
+  const frames = [];
+  let offset = 0;
+  while (bytes.length - offset >= 4) {
+    const len =
+      ((bytes[offset] << 24) >>> 0)
+      + (bytes[offset + 1] << 16)
+      + (bytes[offset + 2] << 8)
+      + bytes[offset + 3];
+    if (len === 0 || len > maxFrameBytes) {
+      throw new Error("收到的视频帧长度异常，已断开连接");
+    }
+    if (bytes.length - offset - 4 < len) {
+      break;
+    }
+    frames.push(bytes.slice(offset + 4, offset + 4 + len));
+    offset += 4 + len;
+  }
+  return {
+    frames,
+    remainder: offset === 0 ? bytes : bytes.slice(offset),
+  };
+}
+
+const MJPEG_ERROR_FALLBACK = {
+  camera_address_blocked: "视频地址不在局域网白名单内（仅支持同子网私网 IPv4、指定端口与路径）。",
+  camera_credentials_require_https: "明文 HTTP 视频流不允许保存账号密码，请改用 HTTPS 或匿名访问。",
+  camera_not_configured: "尚未保存局域网视频地址，请先填写并保存设置。",
+  camera_config_changed: "配置已更新，请重新核对设置后再操作。",
+  camera_session_expired: "本次预览会话已过期，请重新点击连接。",
+  camera_busy: "已有其他观看连接正在占用，请稍后再试。",
+  camera_not_streaming: "电脑端当前未开启局域网视频流，请先在电脑桌面端点击连接。",
+  camera_sharing_disabled: "电脑端未开启「本次允许已配对手机观看」。",
+  camera_auth_failed: "局域网摄像头拒绝访问或账号密码错误。",
+  camera_timeout: "连接摄像头或等待画面超时，请检查推流设备是否在线。",
+  camera_frame_too_large: "摄像头单帧超过 2 MiB 安全上限，已自动断开。",
+  camera_invalid_stream: "目标地址返回的不是有效的 MJPEG 视频流（或触发了跳转/压缩），已拒绝。",
+  camera_unreachable: "无法连接局域网摄像头，请确认设备在线且与电脑在同一局域网。",
+  desktop_session_required: "局域网视频配置与推流仅允许在 MOSS 桌面主窗口操作。",
+  lan_read_only: "手机端仅可观看电脑主动分享的画面，不能查看或修改摄像头配置。",
+  host_shutting_down: "MOSS 正在退出，视频连接已关闭。",
+};
+
+/** 将后端局域网 MJPEG 错误码与文案整理为面向用户的清晰中文提示。 */
+export function mjpegErrorText(code, fallbackMessage = "") {
+  const msg = String(fallbackMessage || "").trim();
+  if (msg) return msg;
+  const key = String(code || "").trim();
+  return MJPEG_ERROR_FALLBACK[key] || "局域网视频操作失败，请检查设备状态后重试。";
 }
 
 /** 清洗 `enumerateDevices()` 返回的摄像头列表，仅保留 `videoinput` 并补齐友好名称。 */

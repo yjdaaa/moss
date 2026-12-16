@@ -115,3 +115,70 @@ export async function exportImageFramePng(frame, viewPrefs = {}) {
   const canvas = drawOrientedToCanvas(img, width, height, viewPrefs);
   return canvasToPngBlob(canvas);
 }
+
+async function decodeBlobDrawable(blob) {
+  if (!blob || !(blob.size > 0)) {
+    throw new Error("当前没有可导出的视频画面");
+  }
+  if (typeof createImageBitmap === "function") {
+    const bitmap = await createImageBitmap(blob);
+    return {
+      source: bitmap,
+      width: bitmap.width,
+      height: bitmap.height,
+      cleanup: () => bitmap.close?.(),
+    };
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("解码局域网视频帧失败"));
+      el.src = url;
+    });
+    return {
+      source: img,
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+      cleanup: () => URL.revokeObjectURL(url),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(url);
+    throw err;
+  }
+}
+
+/**
+ * 将局域网 MJPEG 最新 JPEG Blob 按用户镜像/旋转方向重编码为真实 PNG Blob（满足桌面导出白名单）。
+ */
+export async function exportBlobFramePng(blob, viewPrefs = {}) {
+  const decoded = await decodeBlobDrawable(blob);
+  try {
+    const canvas = drawOrientedToCanvas(decoded.source, decoded.width, decoded.height, viewPrefs);
+    const pngBlob = await canvasToPngBlob(canvas);
+    return { blob: pngBlob, width: decoded.width, height: decoded.height };
+  } finally {
+    decoded.cleanup();
+  }
+}
+
+/**
+ * 将局域网 MJPEG 最新 JPEG Blob 转为未变换的 PNG data URL，交给创作画板按 `mirror`/`flip180` 统一摆正。
+ */
+export async function captureBlobReferenceDataUrl(blob) {
+  const decoded = await decodeBlobDrawable(blob);
+  try {
+    const canvas = drawOrientedToCanvas(decoded.source, decoded.width, decoded.height, {
+      mirror: false,
+      flip180: false,
+    });
+    const dataUrl = canvas.toDataURL("image/png");
+    if (!dataUrl || !dataUrl.startsWith("data:image/png")) {
+      throw new Error("截取局域网摄像头参考图失败");
+    }
+    return { dataUrl, width: decoded.width, height: decoded.height };
+  } finally {
+    decoded.cleanup();
+  }
+}

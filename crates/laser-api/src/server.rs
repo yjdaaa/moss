@@ -85,6 +85,22 @@ impl ApiService {
                             }
                             break;
                         }
+                        if let Some(cam_outcome) =
+                            service.try_prepare_camera_stream(&request, loopback)
+                        {
+                            match cam_outcome {
+                                Ok(cam_plan) => {
+                                    // 升级为独立局域网视频流后立即归还 HTTP 并发槽，绝不挤占本机急停预留名额
+                                    drop(permit.take());
+                                    service.run_camera_stream(&mut stream, cam_plan);
+                                }
+                                Err(reject) => {
+                                    let _ =
+                                        write_http_response_vectored(&mut stream, &reject, false);
+                                }
+                            }
+                            break;
+                        }
                         let keep_alive = request_allows_keep_alive(&request, loopback, served);
                         let raw_response = missing_host_rejection(&request, loopback)
                             .map(RawHttpResponse::from_combined)
@@ -352,7 +368,7 @@ impl ApiService {
 
 /// 非阻塞 1 字节 `peek` 探测对端是否已关闭连接（FIN / RST），及时释放空闲 SSE 名额；
 /// 调用后无条件恢复阻塞模式，保证后续 `write_all` 仍遵守写超时。
-fn is_tcp_peer_closed(stream: &std::net::TcpStream) -> bool {
+pub(crate) fn is_tcp_peer_closed(stream: &std::net::TcpStream) -> bool {
     if stream.set_nonblocking(true).is_err() {
         return false;
     }

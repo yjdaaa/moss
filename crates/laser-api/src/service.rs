@@ -275,6 +275,9 @@ impl ApiService {
             draw_ai_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             draw_ai_config_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             draw_local_op_inflight: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            camera_config_lock: std::sync::Mutex::new(()),
+            camera_mjpeg: camera::new_camera_mjpeg_hub(),
+            camera_network_policy: camera::default_camera_network_policy(),
             #[cfg(test)]
             jev_endpoint_override: None,
             #[cfg(test)]
@@ -286,6 +289,20 @@ impl ApiService {
     pub(crate) fn with_guardian_config(mut self, cfg: guardian::GuardianConfig) -> Self {
         self.guardian_config = cfg;
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_camera_network_policy(
+        mut self,
+        policy: camera::endpoint::CameraNetworkPolicy,
+    ) -> Self {
+        self.camera_network_policy = policy;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn camera_mjpeg_hub(&self) -> &std::sync::Arc<camera::stream::CameraMjpegHub> {
+        &self.camera_mjpeg
     }
 
     /// LB2 当前真机空跑模式快照（自动结算 60 分钟到期；首次跨过到期点时单次写入诊断提醒）。
@@ -957,6 +974,7 @@ impl ApiService {
     pub fn request_shutdown(&self) {
         self.shutdown_requested
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.camera_mjpeg.stop_all();
         self.notify_background_guardian();
         self.notify_twin_events();
     }

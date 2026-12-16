@@ -140,6 +140,17 @@ impl AuthManager {
         self.state.lock().map(|s| s.tokens.len()).unwrap_or(0)
     }
 
+    /// 检查指定配对编号是否仍处于有效已配对列表（供手机视频流在线检查吊销与 64 槽淘汰）。
+    pub fn is_pairing_active(&self, pairing_id: &str) -> bool {
+        if pairing_id.is_empty() {
+            return false;
+        }
+        self.state
+            .lock()
+            .map(|s| s.tokens.values().any(|id| id == pairing_id))
+            .unwrap_or(false)
+    }
+
     /// 撤销所有已配对设备的长久连接 Token（在 state 锁内同步写盘，防止与并发配对互相覆盖）。
     pub fn revoke_all_tokens(&self) -> Result<usize, String> {
         let mut state = self

@@ -88,7 +88,7 @@
 }
 .camera-grid {
   display: grid;
-  grid-template-columns: 268px minmax(0, 1fr);
+  grid-template-columns: 304px minmax(0, 1fr);
   gap: 16px;
   align-items: stretch;
   flex: 1;
@@ -110,19 +110,22 @@
   border: 1px solid var(--ob-line);
   background: var(--ob-well);
 }
+.camera-source-tabs[data-count="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .camera-source-tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   min-height: 32px;
-  padding: 0 8px;
+  padding: 0 5px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
   color: var(--ob-ink-2);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -163,6 +166,77 @@
   font-size: 12px;
   line-height: 1.55;
   color: var(--ob-ink-3);
+}
+.camera-mjpeg-panel,
+.camera-mjpeg-inner,
+.camera-mjpeg-form {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  flex: 1;
+}
+.camera-mjpeg-input {
+  width: 100%;
+  min-height: 34px;
+  font-family: var(--ob-mono);
+  font-size: 12px;
+}
+.camera-mjpeg-auth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-line);
+  background: var(--ob-well);
+}
+.camera-mjpeg-auth-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ob-ink-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.camera-mjpeg-auth-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.camera-mjpeg-auth-fields,
+.camera-mjpeg-cred-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.camera-mjpeg-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.camera-mjpeg-share-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ob-line);
+  font-size: 12.5px;
+  color: var(--ob-ink);
+  cursor: pointer;
+}
+.camera-mjpeg-share-row input[type="checkbox"] {
+  accent-color: var(--ob-accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
 }
 .camera-sidebar .camera-device-list,
 .camera-sidebar .camera-empty-devices {

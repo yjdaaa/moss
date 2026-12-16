@@ -15,6 +15,10 @@ import {
   Sparkles,
   ArrowUpRight,
   Video,
+  Wifi,
+  Lock,
+  ChevronDown,
+  ChevronUp,
   X,
 } from "lucide-react";
 import { createPollRunner } from "../pollGuard.js";
@@ -23,23 +27,33 @@ import { exportFile } from "../saveFile.js";
 import { voiceApi } from "../voiceApi.js";
 import { requestVoiceGoto } from "../voiceFocus.js";
 import { formatBytes, voiceErrorText } from "../voiceState.js";
-import { captureVideoReferenceDataUrl, exportImageFramePng, exportVideoFramePng } from "../cameraFrame.js";
+import {
+  captureBlobReferenceDataUrl,
+  captureVideoReferenceDataUrl,
+  exportBlobFramePng,
+  exportImageFramePng,
+  exportVideoFramePng,
+} from "../cameraFrame.js";
 import { useUsbCamera } from "../useUsbCamera.js";
+import { useMjpegCamera } from "../useMjpegCamera.js";
 import {
   CAMERA_AUTO_GAP_MS,
   CAMERA_AUTO_INTERVAL_MS,
   CAMERA_FPS_WINDOW,
   CAMERA_FRAME_POLL_MS,
+  CAMERA_SOURCE_MJPEG,
   CAMERA_SOURCE_USB,
   CAMERA_SOURCE_XIAOZHI,
   CAMERA_STATUS_POLL_MS,
   CAMERA_WINDOW_HIDDEN_EVENT,
+  availableCameraSources,
   cameraDevicesView,
   cameraDownloadFilename,
   cameraEffectiveCaptureState,
   cameraFpsView,
   cameraFrameSourceView,
   cameraTransformValue,
+  mjpegCapabilitiesView,
   resolveInitialCameraSource,
   shouldAutoCaptureNext,
 } from "../cameraState.js";
@@ -79,7 +93,9 @@ function writeViewPrefs(next) {
 function readSavedSource() {
   try {
     const raw = globalThis.localStorage?.getItem(SOURCE_PREF_KEY);
-    return raw === CAMERA_SOURCE_USB || raw === CAMERA_SOURCE_XIAOZHI ? raw : "";
+    return raw === CAMERA_SOURCE_USB || raw === CAMERA_SOURCE_MJPEG || raw === CAMERA_SOURCE_XIAOZHI
+      ? raw
+      : "";
   } catch {
     return "";
   }
@@ -156,22 +172,66 @@ function CameraFrame({ src, alt, transform }) {
   );
 }
 
+const SOURCE_TAB_META = {
+  [CAMERA_SOURCE_USB]: {
+    id: "camera-source-usb",
+    panelId: "camera-source-panel-usb",
+    label: "本机摄像头",
+    Icon: Video,
+  },
+  [CAMERA_SOURCE_MJPEG]: {
+    id: "camera-source-mjpeg",
+    panelId: "camera-source-panel-mjpeg",
+    label: "局域网视频",
+    Icon: Wifi,
+  },
+  [CAMERA_SOURCE_XIAOZHI]: {
+    id: "camera-source-xiaozhi",
+    panelId: "camera-source-panel-xiaozhi",
+    label: "小智抓拍",
+    Icon: Camera,
+  },
+};
+
 export function CameraPage({
   onNavigate,
   voiceMode = null,
+  isDesktop = undefined,
   hasXiaozhi = true,
   isRemote = false,
   isAndroid = false,
 }) {
+  const effectiveDesktop = isDesktop === undefined ? Boolean(hasXiaozhi && !isRemote) : Boolean(isDesktop && !isRemote);
+  const effectiveHasXiaozhi = Boolean(hasXiaozhi && !isRemote);
+  const usbTabAvailable = effectiveDesktop || (!isRemote && !isAndroid);
+  const mjpegCaps = useMemo(
+    () => mjpegCapabilitiesView({ desktop: effectiveDesktop, remote: isRemote }),
+    [effectiveDesktop, isRemote],
+  );
+  const availableSources = useMemo(
+    () =>
+      availableCameraSources({
+        usbSupported: usbTabAvailable,
+        mjpegAvailable: mjpegCaps.available,
+        hasXiaozhi: effectiveHasXiaozhi,
+      }),
+    [usbTabAvailable, mjpegCaps.available, effectiveHasXiaozhi],
+  );
+  const showSourceTabs = availableSources.length > 1;
+
   const [source, setSource] = useState(() =>
     resolveInitialCameraSource({
       savedSource: readSavedSource(),
-      hasXiaozhi,
-      usbSupported: !isRemote && !isAndroid,
+      hasXiaozhi: effectiveHasXiaozhi,
+      usbSupported: usbTabAvailable,
+      mjpegAvailable: mjpegCaps.available,
     }),
   );
-  const effectiveSource = hasXiaozhi ? source : CAMERA_SOURCE_USB;
+  const effectiveSource = availableSources.includes(source)
+    ? source
+    : (availableSources[0] || CAMERA_SOURCE_USB);
   const isUsbSource = effectiveSource === CAMERA_SOURCE_USB;
+  const isMjpegSource = effectiveSource === CAMERA_SOURCE_MJPEG;
   const isXiaozhiSource = effectiveSource === CAMERA_SOURCE_XIAOZHI;
 
   const [builtinStatus, setBuiltinStatus] = useState(null);
@@ -189,6 +249,14 @@ export function CameraPage({
   const [pageVisible, setPageVisible] = useState(() => (typeof document === "undefined" ? true : !document.hidden));
   const arrivalsRef = useRef([]);
 
+  // 局域网 MJPEG 表单受控状态（仅桌面主窗口可编辑；凭据保存后立即清空密码输入）
+  const [mjpegUrlInput, setMjpegUrlInput] = useState("");
+  const [mjpegAuthOpen, setMjpegAuthOpen] = useState(false);
+  const [mjpegCredMode, setMjpegCredMode] = useState("keep"); // keep | set | clear
+  const [mjpegUsername, setMjpegUsername] = useState("");
+  const [mjpegPassword, setMjpegPassword] = useState("");
+  const syncedMjpegRevRef = useRef(null);
+
   const mountedRef = useRef(true);
   const selectedDeviceRef = useRef("");
   const frameSeqRef = useRef(null);
@@ -202,6 +270,23 @@ export function CameraPage({
     isRemote,
     isAndroid,
   });
+
+  const mjpeg = useMjpegCamera({
+    active: isMjpegSource,
+    isDesktop: effectiveDesktop,
+    isRemote,
+  });
+
+  useEffect(() => {
+    if (!mjpeg.settings) return;
+    if (syncedMjpegRevRef.current === mjpeg.settings.revision) return;
+    syncedMjpegRevRef.current = mjpeg.settings.revision;
+    setMjpegUrlInput(mjpeg.settings.url || "");
+    setMjpegCredMode(mjpeg.settings.has_credentials ? "keep" : "clear");
+    setMjpegUsername("");
+    setMjpegPassword("");
+    setMjpegAuthOpen(false);
+  }, [mjpeg.settings]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -236,40 +321,44 @@ export function CameraPage({
   }, []);
 
   const handleSelectSource = useCallback((nextSource) => {
-    if (nextSource !== CAMERA_SOURCE_USB && nextSource !== CAMERA_SOURCE_XIAOZHI) return;
-    if (nextSource === CAMERA_SOURCE_XIAOZHI && !hasXiaozhi) return;
+    if (!availableSources.includes(nextSource)) return;
     if (nextSource === effectiveSource) return;
     setActionError("");
-    if (nextSource === CAMERA_SOURCE_USB) {
+    if (effectiveSource === CAMERA_SOURCE_XIAOZHI) {
       captureReqIdRef.current += 1;
       activeFramePollRef.current?.invalidate?.();
       setCapturing(false);
       setAutoRefresh(false);
-    } else {
+    }
+    if (effectiveSource === CAMERA_SOURCE_USB) {
       usb.stop();
+    }
+    if (effectiveSource === CAMERA_SOURCE_MJPEG) {
+      mjpeg.stop();
     }
     setSource(nextSource);
     writeSavedSource(nextSource);
-  }, [effectiveSource, hasXiaozhi, usb]);
+  }, [availableSources, effectiveSource, usb, mjpeg]);
 
   const handleSourceTabKeyDown = useCallback((event, currentTab) => {
-    if (!hasXiaozhi) return;
-    const order = [CAMERA_SOURCE_USB, CAMERA_SOURCE_XIAOZHI];
-    const index = order.indexOf(currentTab);
+    if (availableSources.length <= 1) return;
+    const index = availableSources.indexOf(currentTab);
     if (index < 0) return;
     let nextIndex = -1;
-    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-      nextIndex = (index + 1) % order.length;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % availableSources.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + availableSources.length) % availableSources.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
     } else if (event.key === "End") {
-      nextIndex = order.length - 1;
+      nextIndex = availableSources.length - 1;
     }
     if (nextIndex < 0) return;
     event.preventDefault();
-    const targetId = order[nextIndex] === CAMERA_SOURCE_USB ? "camera-source-usb" : "camera-source-xiaozhi";
-    document.getElementById(targetId)?.focus();
-  }, [hasXiaozhi]);
+    const targetId = SOURCE_TAB_META[availableSources[nextIndex]]?.id;
+    if (targetId) document.getElementById(targetId)?.focus();
+  }, [availableSources]);
 
   const selectedUsbDeviceMissing = Boolean(
     usb.selectedDeviceId
@@ -540,13 +629,22 @@ export function CameraPage({
       usb.dismissError();
       return;
     }
+    if (isMjpegSource) {
+      setActionError("");
+      mjpeg.dismissError();
+      return;
+    }
     dismissedErrorSeqRef.current = frameMeta?.error_seq ?? dismissedErrorSeqRef.current;
     setActionError("");
     setStatusError("");
     setFrameMeta((prev) => (prev ? { ...prev, last_error: null } : prev));
-  }, [isUsbSource, usb, frameMeta?.error_seq]);
+  }, [isUsbSource, isMjpegSource, usb, mjpeg, frameMeta?.error_seq]);
 
-  const hasExportableFrame = isUsbSource ? usb.isLive : Boolean(frame?.data_url);
+  const hasExportableFrame = isUsbSource
+    ? usb.isLive
+    : isMjpegSource
+      ? (mjpeg.isStreaming && mjpeg.hasFrame)
+      : Boolean(frame?.data_url);
 
   const handleDownloadFrame = useCallback(async () => {
     if (!hasExportableFrame || savingFrame) return;
@@ -556,6 +654,10 @@ export function CameraPage({
       if (isUsbSource) {
         const { blob } = await exportVideoFramePng(usb.videoRef.current, viewPrefs);
         const filename = cameraDownloadFilename(null, usb.activeDeviceLabel || "本机摄像头", "image/png");
+        await exportFile(blob, filename, "摄像头照片");
+      } else if (isMjpegSource) {
+        const { blob } = await exportBlobFramePng(mjpeg.latestBlobRef.current, viewPrefs);
+        const filename = cameraDownloadFilename(null, "局域网摄像头", "image/png");
         await exportFile(blob, filename, "摄像头照片");
       } else {
         const blob = await exportImageFramePng(frame, viewPrefs);
@@ -572,10 +674,21 @@ export function CameraPage({
         setSavingFrame(false);
       }
     }
-  }, [hasExportableFrame, savingFrame, isUsbSource, usb.videoRef, usb.activeDeviceLabel, viewPrefs, frame, activeDevice?.title]);
+  }, [
+    hasExportableFrame,
+    savingFrame,
+    isUsbSource,
+    isMjpegSource,
+    usb.videoRef,
+    usb.activeDeviceLabel,
+    mjpeg.latestBlobRef,
+    viewPrefs,
+    frame,
+    activeDevice?.title,
+  ]);
 
-  const handleOfferDrawReference = useCallback(() => {
-    if (!onNavigate || !hasExportableFrame) return;
+  const handleOfferDrawReference = useCallback(async () => {
+    if (!onNavigate || !hasExportableFrame || savingFrame) return;
     setActionError("");
     try {
       if (isUsbSource) {
@@ -585,6 +698,16 @@ export function CameraPage({
           mirror: Boolean(viewPrefs.mirror),
           flip180: Boolean(viewPrefs.flip180),
           device: usb.activeDeviceLabel || "本机摄像头",
+          temporary: true,
+        });
+      } else if (isMjpegSource) {
+        const { dataUrl } = await captureBlobReferenceDataUrl(mjpeg.latestBlobRef.current);
+        if (!mountedRef.current) return;
+        offerDrawReference({
+          dataUrl,
+          mirror: Boolean(viewPrefs.mirror),
+          flip180: Boolean(viewPrefs.flip180),
+          device: "局域网摄像头",
           temporary: true,
         });
       } else {
@@ -601,7 +724,20 @@ export function CameraPage({
         setActionError(voiceErrorText(err));
       }
     }
-  }, [onNavigate, hasExportableFrame, isUsbSource, usb.videoRef, usb.activeDeviceLabel, viewPrefs.mirror, viewPrefs.flip180, frame, activeDevice?.title]);
+  }, [
+    onNavigate,
+    hasExportableFrame,
+    savingFrame,
+    isUsbSource,
+    isMjpegSource,
+    usb.videoRef,
+    usb.activeDeviceLabel,
+    mjpeg.latestBlobRef,
+    viewPrefs.mirror,
+    viewPrefs.flip180,
+    frame,
+    activeDevice?.title,
+  ]);
 
   const handleClearFrame = useCallback(async () => {
     const targetId = selectedDeviceRef.current;
@@ -660,9 +796,88 @@ export function CameraPage({
   const imgTransform = cameraTransformValue(viewPrefs);
   const displayError = isUsbSource
     ? (actionError || usb.error)
-    : (actionError || frameMeta?.last_error || statusError);
+    : isMjpegSource
+      ? (actionError || mjpeg.error)
+      : (actionError || frameMeta?.last_error || statusError);
   const effectiveCanCapture = captureState.canCapture;
   const disabledHint = captureState.disabledReason;
+
+  const trimmedMjpegUrl = mjpegUrlInput.trim();
+  const mjpegIsHttpsUrl = /^https:\/\//i.test(trimmedMjpegUrl);
+  const mjpegHasSavedCreds = Boolean(mjpeg.settings?.has_credentials);
+  const mjpegUrlChanged = trimmedMjpegUrl !== (mjpeg.settings?.url || "");
+  const mjpegDirty = Boolean(
+    mjpegCaps.canConfigure && (
+      mjpegUrlChanged
+      || mjpegCredMode === "set"
+      || (mjpegCredMode === "clear" && mjpegHasSavedCreds)
+    ),
+  );
+  const mjpegBusy = mjpeg.isConnecting || mjpeg.isStreaming;
+  const mjpegCorrupted = Boolean(mjpeg.settings?.corrupted);
+  const mjpegCanConnect = mjpegCaps.canWatchShare
+    ? true
+    : Boolean(mjpeg.settings?.configured && !mjpegCorrupted && !mjpegDirty && !mjpeg.savingSettings);
+
+  const handleMjpegUrlChange = useCallback((value) => {
+    setMjpegUrlInput(value);
+    const trimmed = value.trim();
+    const savedUrl = mjpeg.settings?.url || "";
+    const isHttps = /^https:\/\//i.test(trimmed);
+    if (!isHttps) {
+      if (mjpegCredMode !== "clear") {
+        setMjpegCredMode("clear");
+      }
+      setMjpegAuthOpen(false);
+      return;
+    }
+    if (trimmed !== savedUrl) {
+      // 更换为另一 HTTPS 地址时绝不保留旧凭据态（keep），留空保存即按匿名访问，需认证则手填新凭据
+      if (mjpegCredMode === "keep") {
+        setMjpegCredMode("clear");
+      }
+    } else if (mjpegHasSavedCreds && mjpegCredMode === "clear" && !mjpegUsername && !mjpegPassword) {
+      setMjpegCredMode("keep");
+    }
+  }, [mjpeg.settings?.url, mjpegCredMode, mjpegHasSavedCreds, mjpegUsername, mjpegPassword]);
+
+  const handleSaveMjpegSettings = useCallback(async (event) => {
+    event.preventDefault();
+    setActionError("");
+    let credentials;
+    if (mjpegCredMode === "set") {
+      credentials = { action: "set", username: mjpegUsername, password: mjpegPassword };
+    } else if (mjpegCredMode === "clear") {
+      credentials = { action: "clear" };
+    } else {
+      credentials = { action: "keep" };
+    }
+    const saved = await mjpeg.saveConfig({
+      url: mjpegUrlInput,
+      credentials,
+    });
+    if (saved && mountedRef.current) {
+      syncedMjpegRevRef.current = saved.revision;
+      setMjpegUrlInput(saved.url || "");
+      setMjpegCredMode(saved.has_credentials ? "keep" : "clear");
+      setMjpegUsername("");
+      setMjpegPassword("");
+      setMjpegAuthOpen(false);
+    }
+  }, [mjpeg, mjpegUrlInput, mjpegCredMode, mjpegUsername, mjpegPassword]);
+
+  const handleForgetMjpegSettings = useCallback(async () => {
+    setActionError("");
+    const saved = await mjpeg.forgetConfig();
+    if (saved && mountedRef.current) {
+      syncedMjpegRevRef.current = saved.revision;
+      setMjpegUrlInput("");
+      setMjpegCredMode("clear");
+      setMjpegUsername("");
+      setMjpegPassword("");
+      setMjpegAuthOpen(false);
+    }
+  }, [mjpeg]);
 
   const usbStatusPill = !usb.support.supported
     ? { label: "不支持", tone: TONE_CLASS.off }
@@ -673,6 +888,16 @@ export function CameraPage({
         : usb.status === "error"
           ? { label: "连接异常", tone: TONE_CLASS.bad }
           : { label: "未启动", tone: TONE_CLASS.off };
+
+  const mjpegStatusPill = mjpeg.isStreaming
+    ? { label: mjpegCaps.canWatchShare ? "观看分享中" : "实时流中", tone: TONE_CLASS.ok }
+    : mjpeg.isConnecting
+      ? { label: "正在连接…", tone: TONE_CLASS.info }
+      : mjpeg.isInterrupted
+        ? { label: "连接已中断", tone: TONE_CLASS.warn }
+        : mjpeg.status === "error"
+          ? { label: "连接异常", tone: TONE_CLASS.bad }
+          : { label: "未连接", tone: TONE_CLASS.off };
 
   return (
     <div className="ob-page camera-page" id="camera-page">
@@ -739,47 +964,47 @@ export function CameraPage({
 
       <div className="camera-grid">
         <aside className="camera-sidebar hud-card ob-card" aria-label="摄像头来源与设备">
-          {hasXiaozhi && (
-            <div className="camera-source-tabs" id="camera-source-tabs" role="tablist" aria-label="视频源">
-              <button
-                type="button"
-                role="tab"
-                id="camera-source-usb"
-                aria-selected={isUsbSource}
-                aria-controls="camera-source-panel-usb"
-                tabIndex={isUsbSource ? 0 : -1}
-                className={`camera-source-tab${isUsbSource ? " is-active" : ""}`}
-                onClick={() => handleSelectSource(CAMERA_SOURCE_USB)}
-                onKeyDown={(e) => handleSourceTabKeyDown(e, CAMERA_SOURCE_USB)}
-              >
-                <Video size={14} aria-hidden="true" />
-                <span>本机摄像头</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id="camera-source-xiaozhi"
-                aria-selected={isXiaozhiSource}
-                aria-controls="camera-source-panel-xiaozhi"
-                tabIndex={isXiaozhiSource ? 0 : -1}
-                className={`camera-source-tab${isXiaozhiSource ? " is-active" : ""}`}
-                onClick={() => handleSelectSource(CAMERA_SOURCE_XIAOZHI)}
-                onKeyDown={(e) => handleSourceTabKeyDown(e, CAMERA_SOURCE_XIAOZHI)}
-              >
-                <Camera size={14} aria-hidden="true" />
-                <span>小智抓拍</span>
-              </button>
+          {showSourceTabs && (
+            <div
+              className="camera-source-tabs"
+              id="camera-source-tabs"
+              data-count={availableSources.length}
+              role="tablist"
+              aria-label="视频源"
+            >
+              {availableSources.map((srcKey) => {
+                const meta = SOURCE_TAB_META[srcKey];
+                const Icon = meta.Icon;
+                const activeTab = effectiveSource === srcKey;
+                return (
+                  <button
+                    key={srcKey}
+                    type="button"
+                    role="tab"
+                    id={meta.id}
+                    aria-selected={activeTab}
+                    aria-controls={meta.panelId}
+                    tabIndex={activeTab ? 0 : -1}
+                    className={`camera-source-tab${activeTab ? " is-active" : ""}`}
+                    onClick={() => handleSelectSource(srcKey)}
+                    onKeyDown={(e) => handleSourceTabKeyDown(e, srcKey)}
+                  >
+                    <Icon size={13} aria-hidden="true" />
+                    <span>{meta.label}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
 
           {isUsbSource ? (
             <div
               className="camera-usb-panel"
-              id={hasXiaozhi ? "camera-source-panel-usb" : "camera-usb-panel"}
-              role={hasXiaozhi ? "tabpanel" : undefined}
-              aria-labelledby={hasXiaozhi ? "camera-source-usb" : undefined}
+              id={showSourceTabs ? "camera-source-panel-usb" : "camera-usb-panel"}
+              role={showSourceTabs ? "tabpanel" : undefined}
+              aria-labelledby={showSourceTabs ? "camera-source-usb" : undefined}
             >
-              <div id={hasXiaozhi ? "camera-usb-panel" : undefined}>
+              <div id={showSourceTabs ? "camera-usb-panel" : undefined}>
                 <div className="camera-section-head">
                   <h2>本机摄像头</h2>
                   <span className={`ob-pill ${usbStatusPill.tone}`} id="camera-usb-status-pill">
@@ -818,11 +1043,197 @@ export function CameraPage({
                 </p>
               </div>
             </div>
+          ) : isMjpegSource ? (
+            <div
+              className="camera-mjpeg-panel"
+              id={showSourceTabs ? "camera-source-panel-mjpeg" : "camera-mjpeg-panel"}
+              role={showSourceTabs ? "tabpanel" : undefined}
+              aria-labelledby={showSourceTabs ? "camera-source-mjpeg" : undefined}
+            >
+              <div id={showSourceTabs ? "camera-mjpeg-panel" : undefined} className="camera-mjpeg-inner">
+                <div className="camera-section-head">
+                  <h2>{mjpegCaps.canWatchShare ? "电脑分享画面" : "局域网视频"}</h2>
+                  <span className={`ob-pill ${mjpegStatusPill.tone}`} id="camera-mjpeg-status-pill">
+                    {mjpegStatusPill.label}
+                  </span>
+                </div>
+
+                {mjpegCaps.canWatchShare ? (
+                  <div className="camera-empty-devices" id="camera-mjpeg-remote-card">
+                    <p>观看电脑端分享的局域网视频</p>
+                    <small>
+                      请在电脑桌面端「摄像头 → 局域网视频」勾选「本次允许已配对手机观看」并点击连接后，再点右侧「观看分享」。同时仅允许 1 台已配对手机观看，手机端不显示摄像头地址与账号密码。
+                    </small>
+                  </div>
+                ) : (
+                  <form className="camera-mjpeg-form" onSubmit={handleSaveMjpegSettings} noValidate>
+                    <label className="camera-usb-field">
+                      <span>MJPEG 视频流地址</span>
+                      <input
+                        id="camera-mjpeg-url"
+                        type="url"
+                        className="text-input camera-mjpeg-input"
+                        placeholder="http://<device-ip>:81/stream"
+                        value={mjpegUrlInput}
+                        disabled={mjpeg.savingSettings}
+                        autoComplete="off"
+                        spellCheck={false}
+                        onChange={(e) => handleMjpegUrlChange(e.target.value)}
+                      />
+                    </label>
+                    <p className="camera-usb-note">
+                      仅限同局域网 IPv4，支持端口 80/81/8080/8081/443/8443 与路径 /video、/stream、/mjpeg、/mjpeg/1、/cam.mjpeg（如闲置手机 IP Webcam、ESP32-CAM）。
+                    </p>
+
+                    <div className="camera-mjpeg-auth-box">
+                      <button
+                        type="button"
+                        id="camera-mjpeg-auth-toggle"
+                        className="camera-mjpeg-auth-toggle"
+                        aria-expanded={mjpegAuthOpen}
+                        onClick={() => setMjpegAuthOpen((prev) => !prev)}
+                      >
+                        <span className="camera-mjpeg-auth-title">
+                          <Lock size={13} aria-hidden="true" />
+                          <span>需要登录（仅 HTTPS）</span>
+                          {mjpegHasSavedCreds && mjpegCredMode === "keep" && !mjpegUrlChanged && (
+                            <span className="ob-pill ob-pill--ok" id="camera-mjpeg-cred-badge">已保存</span>
+                          )}
+                        </span>
+                        {mjpegAuthOpen ? <ChevronUp size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+                      </button>
+
+                      {mjpegAuthOpen && (
+                        <div className="camera-mjpeg-auth-fields" id="camera-mjpeg-auth-fields">
+                          {!mjpegIsHttpsUrl ? (
+                            <p className="camera-usb-note">
+                              明文 HTTP 视频流仅支持匿名访问；如需账号密码请把地址改为 https:// 开头。
+                            </p>
+                          ) : mjpegHasSavedCreds && mjpegCredMode === "keep" && !mjpegUrlChanged ? (
+                            <div className="camera-mjpeg-cred-actions">
+                              <span className="camera-usb-note">当前地址已安全保存登录凭据（不回显密码）。</span>
+                              <div className="camera-mjpeg-btn-row">
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  id="camera-mjpeg-cred-replace"
+                                  onClick={() => setMjpegCredMode("set")}
+                                >
+                                  更换凭据
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  id="camera-mjpeg-cred-clear"
+                                  onClick={() => setMjpegCredMode("clear")}
+                                >
+                                  删除凭据
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <>
+                              {mjpegHasSavedCreds && mjpegUrlChanged && (
+                                <p className="camera-usb-note">
+                                  更换视频地址后不会沿用旧凭据；留空保存将按匿名访问，如需登录请填写新账号密码。
+                                </p>
+                              )}
+                              <label className="camera-usb-field">
+                                <span>用户名</span>
+                                <input
+                                  id="camera-mjpeg-username"
+                                  type="text"
+                                  className="text-input camera-mjpeg-input"
+                                  value={mjpegUsername}
+                                  autoComplete="off"
+                                  onChange={(e) => {
+                                    setMjpegUsername(e.target.value);
+                                    setMjpegCredMode("set");
+                                  }}
+                                />
+                              </label>
+                              <label className="camera-usb-field">
+                                <span>密码</span>
+                                <input
+                                  id="camera-mjpeg-password"
+                                  type="password"
+                                  className="text-input camera-mjpeg-input"
+                                  value={mjpegPassword}
+                                  autoComplete="new-password"
+                                  onChange={(e) => {
+                                    setMjpegPassword(e.target.value);
+                                    setMjpegCredMode("set");
+                                  }}
+                                />
+                              </label>
+                              {mjpegCredMode === "set" && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  onClick={() => {
+                                    setMjpegUsername("");
+                                    setMjpegPassword("");
+                                    setMjpegCredMode(mjpegHasSavedCreds && !mjpegUrlChanged ? "keep" : "clear");
+                                  }}
+                                >
+                                  取消填写（匿名/保留原设置）
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="camera-mjpeg-btn-row">
+                      <button
+                        type="submit"
+                        className="btn btn-hud-primary"
+                        id="camera-mjpeg-save-btn"
+                        disabled={mjpeg.savingSettings || !trimmedMjpegUrl}
+                      >
+                        {mjpeg.savingSettings ? "保存中…" : "保存设置"}
+                      </button>
+                      {(mjpeg.settings?.configured || mjpegCorrupted) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          id="camera-mjpeg-forget-btn"
+                          disabled={mjpeg.savingSettings}
+                          onClick={() => void handleForgetMjpegSettings()}
+                        >
+                          清除配置
+                        </button>
+                      )}
+                    </div>
+
+                    <label
+                      className="camera-mjpeg-share-row"
+                      title={mjpegBusy ? "请先断开当前视频后再更改手机分享开关" : "勾选后仅本次连接允许 1 台已配对手机观看，不自动保存"}
+                    >
+                      <input
+                        id="camera-mjpeg-share-lan"
+                        type="checkbox"
+                        checked={mjpeg.shareLan}
+                        disabled={mjpegBusy}
+                        onChange={(e) => mjpeg.setShareLan(e.target.checked)}
+                      />
+                      <span>本次允许已配对手机观看</span>
+                    </label>
+                    {mjpeg.shareLan && (
+                      <p className="camera-usb-note" id="camera-mjpeg-share-note">
+                        仅本次连接生效，最多 1 台已配对手机可看（局域网明文 HTTP 传输）；电脑断开、切页或收进托盘后自动停止分享。
+                      </p>
+                    )}
+                  </form>
+                )}
+              </div>
+            </div>
           ) : (
             <div
               id="camera-source-panel-xiaozhi"
-              role={hasXiaozhi ? "tabpanel" : undefined}
-              aria-labelledby={hasXiaozhi ? "camera-source-xiaozhi" : undefined}
+              role={showSourceTabs ? "tabpanel" : undefined}
+              aria-labelledby={showSourceTabs ? "camera-source-xiaozhi" : undefined}
             >
               <div className="camera-section-head">
                 <h2>小智设备</h2>
@@ -958,6 +1369,50 @@ export function CameraPage({
                     </>
                   )}
                 </button>
+              ) : isMjpegSource ? (
+                <button
+                  type="button"
+                  className={`btn ${mjpegBusy ? "btn-ghost" : "btn-hud-primary"} camera-capture-btn`}
+                  id="camera-mjpeg-toggle-btn"
+                  aria-pressed={mjpegBusy}
+                  disabled={!mjpegBusy && !mjpegCanConnect}
+                  onClick={() => {
+                    if (mjpegBusy) mjpeg.stop();
+                    else void mjpeg.connect();
+                  }}
+                  title={
+                    mjpeg.isConnecting
+                      ? "取消正在建立的局域网视频连接"
+                      : mjpeg.isStreaming
+                        ? (mjpegCaps.canWatchShare ? "断开观看电脑分享画面" : "断开局域网视频并释放摄像头连接")
+                        : !mjpegCanConnect
+                          ? (mjpegDirty ? "地址或凭据有未保存改动，请先点击左侧「保存设置」" : "请先在左侧填写并保存局域网视频地址")
+                          : mjpegCaps.canWatchShare
+                            ? "观看电脑端当前分享的局域网视频流"
+                            : "连接已保存的局域网 MJPEG 视频流"
+                  }
+                >
+                  {mjpeg.isConnecting ? (
+                    <>
+                      <RefreshCw size={15} className="spin" aria-hidden="true" />
+                      <span>取消连接</span>
+                    </>
+                  ) : mjpeg.isStreaming ? (
+                    <>
+                      <Square size={14} aria-hidden="true" />
+                      <span>{mjpegCaps.canWatchShare ? "断开观看" : "断开"}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play size={15} aria-hidden="true" />
+                      <span>
+                        {mjpegCaps.canWatchShare
+                          ? (mjpeg.isInterrupted ? "重新观看" : "观看分享")
+                          : (mjpeg.isInterrupted ? "重新连接" : "连接")}
+                      </span>
+                    </>
+                  )}
+                </button>
               ) : (
                 <>
                   <button
@@ -1037,7 +1492,11 @@ export function CameraPage({
                 className="camera-icon-btn camera-tool-chip"
                 id="camera-download-btn"
                 aria-label="保存当前照片"
-                title={!hasExportableFrame ? (isUsbSource ? "请先开始预览" : "请先抓拍一张画面") : "保存当前画面为 PNG（含当前镜像与旋转方向）"}
+                title={
+                  !hasExportableFrame
+                    ? (isUsbSource ? "请先开始预览" : isMjpegSource ? "请先连接视频流" : "请先抓拍一张画面")
+                    : "保存当前画面为 PNG（含当前镜像与旋转方向）"
+                }
                 disabled={!hasExportableFrame || savingFrame}
                 onClick={() => void handleDownloadFrame()}
               >
@@ -1052,13 +1511,13 @@ export function CameraPage({
                   aria-label="设为画板参考底图"
                   title={
                     !hasExportableFrame
-                      ? (isUsbSource ? "请先开始预览，再垫入创作画板作摆位参考" : "请先抓拍一张画面，再垫入创作画板作摆位参考")
-                      : isUsbSource
+                      ? (isUsbSource ? "请先开始预览，再垫入创作画板作摆位参考" : isMjpegSource ? "请先连接视频流，再垫入创作画板作摆位参考" : "请先抓拍一张画面，再垫入创作画板作摆位参考")
+                      : (isUsbSource || isMjpegSource)
                         ? "设为创作画板的临时参考底图（不参与雕刻、不自动存盘；开刻前用“走边框”核对）"
                         : "设为创作画板的参考底图（只作摆位参考、不参与雕刻；照片未与激光平台标定，开刻前用“走边框”核对）"
                   }
-                  disabled={!hasExportableFrame}
-                  onClick={handleOfferDrawReference}
+                  disabled={!hasExportableFrame || savingFrame}
+                  onClick={() => void handleOfferDrawReference()}
                 >
                   <ImagePlus size={14} aria-hidden="true" />
                   <span>垫入画板</span>
@@ -1083,6 +1542,21 @@ export function CameraPage({
           {isUsbSource && usb.notice && !displayError && (
             <p className="camera-hint camera-hint--info" id="camera-usb-notice">
               {usb.notice}
+            </p>
+          )}
+          {isMjpegSource && mjpeg.notice && !displayError && (
+            <p className="camera-hint camera-hint--info" id="camera-mjpeg-notice">
+              {mjpeg.notice}
+            </p>
+          )}
+          {isMjpegSource && mjpegCaps.canConfigure && mjpegCorrupted && !displayError && (
+            <p className="camera-hint camera-hint--warn" id="camera-mjpeg-corrupt-hint">
+              {mjpeg.settings?.warning || "已保存的局域网摄像头配置或凭据已损坏，请重新保存或点击「清除配置」。"}
+            </p>
+          )}
+          {isMjpegSource && mjpegCaps.canConfigure && mjpegDirty && !displayError && (
+            <p className="camera-hint camera-hint--warn" id="camera-mjpeg-dirty-hint">
+              局域网视频设置已修改，请先点击左侧「保存设置」后再连接。
             </p>
           )}
           {isXiaozhiSource && disabledHint && Boolean(frame?.data_url) && !isOfficialMode && view.running && (
@@ -1168,6 +1642,53 @@ export function CameraPage({
                         {usb.activeDeviceLabel}
                       </span>
                     )}
+                  </div>
+                )}
+              </>
+            ) : isMjpegSource ? (
+              <>
+                <canvas
+                  ref={mjpeg.canvasRef}
+                  id="camera-mjpeg-canvas"
+                  className="camera-frame-img camera-usb-video"
+                  hidden={!(mjpeg.isStreaming && mjpeg.hasFrame)}
+                  style={imgTransform ? { transform: imgTransform } : undefined}
+                />
+                {!(mjpeg.isStreaming && mjpeg.hasFrame) && (
+                  <div className="camera-placeholder" id="camera-placeholder">
+                    <Wifi size={36} aria-hidden="true" />
+                    <strong>
+                      {mjpeg.isConnecting
+                        ? "正在连接局域网视频并等待首帧…"
+                        : mjpegCaps.canWatchShare
+                          ? "点上方「观看分享」查看电脑分享画面"
+                          : mjpeg.settings?.configured
+                            ? "点上方「连接」查看局域网视频"
+                            : "请先在左侧保存局域网视频地址"}
+                    </strong>
+                    <span>
+                      {mjpegCaps.canWatchShare
+                        ? "需电脑桌面端主动开启分享且正在播放；打开本页不会自动拉流，离开页面立即断开。"
+                        : "全部流量由 MOSS 本机代理并校验帧格式，不放宽浏览器外链权限；切页或收进托盘后自动断流释放摄像头。"}
+                    </span>
+                  </div>
+                )}
+                {mjpeg.isStreaming && mjpeg.hasFrame && (
+                  <div className="camera-overlay camera-overlay--top">
+                    <span className="ob-pill ob-pill--ok" id="camera-source-pill">
+                      {mjpegCaps.canWatchShare ? "电脑分享画面" : "局域网视频"}
+                    </span>
+                    <span className="ob-pill ob-pill--ok" id="camera-live-pill">
+                      {mjpegCaps.canWatchShare ? "旁观中" : mjpeg.shareLan ? "实时流中 · 已分享给手机" : "实时流中"}
+                      {mjpeg.fps ? ` · ${mjpeg.fps} 帧/秒` : ""}
+                    </span>
+                  </div>
+                )}
+                {mjpeg.isStreaming && mjpeg.resolution && (
+                  <div className="camera-overlay camera-overlay--bottom">
+                    <span className="camera-meta-chip" id="camera-resolution">
+                      {mjpeg.resolution.width} × {mjpeg.resolution.height}
+                    </span>
                   </div>
                 )}
               </>

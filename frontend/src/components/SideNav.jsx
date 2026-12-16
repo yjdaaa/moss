@@ -11,8 +11,8 @@ export const NAV_ITEMS = [
   { path: "/material-lab", label: "材料实验室", icon: Layers },
   { path: "/twin", label: "数字孪生", icon: Box },
   { path: "/ai", label: "AI 中心", icon: Sparkles },
-  // 摄像头支持本机 USB 实时预览（不依赖内置语音链路）与小智抓拍（桌面端内置语音链路）；
-  // 桌面端全链路均可见，本机安全浏览器满足 USB 采集条件时也可进入（2026-12-16 Phase 1）
+  // 摄像头支持本机 USB 实时预览、局域网 MJPEG 流（桌面端配置/推流 + 已配对远程端观看分享）与小智抓拍；
+  // 桌面端全链路、已配对远程端与满足 USB 采集条件的本机安全浏览器可见，独立 Android 隐藏（2026-12-16 Phase 1/2）
   { path: "/camera", label: "摄像头", icon: Camera, cameraOnly: true },
   { path: "/voice", label: "语音中心", icon: AudioLines, desktopOnly: true },
 ];

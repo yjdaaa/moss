@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 摄像头页新增受控局域网 MJPEG 视频流代理与手机按次只读分享（r119，2026-12-16）
+
+- **现象**：此前 `/camera` 仅支持本机 USB 摄像头与小智单帧抓拍，无法流畅接入闲置手机（IP Webcam）或 ESP32-CAM 等局域网 MJPEG 视频流；直接从前端连接外部局域网地址会破坏 Tauri CSP 边界，且存在 SSRF、凭据泄露、多路拉流拖死设备或占用急停连接槽的风险。
+- **根因与修复**：① 后端代理：`laser-api` 新增 `/api/camera/mjpeg/{settings,session,stop,stream}`（独立于语音与激光锁、列入 `UNTRACED_ROUTES` 且禁查询参数），强校点分十进制 IPv4 + 本机 RFC1918 直连子网（跨网卡排本机/网络/广播与超宽掩码）+ 固定端口与 5 路径；受限客户端禁代理/跳转/重试/压缩；有界解析器校 8 KiB 头、2 MiB 单帧与 ≤4096/400 万像素真实 JPEG；单活上游跑独立 Tokio 运行时，升级即释 HTTP 槽保急停名额，下行 `[4B 长度][JPEG]`（桌面 ≤30 / 手机 ≤10 FPS）。② 权限与凭据：配置与开流仅限桌面主窗口，HTTPS Basic Auth 绑定端点哈希与修订号存 `app_secrets`（`camera.mjpeg.basic.v1`），子字段/凭据坏时拒建连并支持清除自愈；手机 `GET /stream` 仅在桌面按次开启分享时限 1 台，托盘隐藏/退出/撤令牌立断。③ 前端：新增 `cameraApi.js` / `useMjpegCamera.js`，三源切换、远程只读观看、真 PNG 导出与临时底图隔离（同步文档与 `r119`）。
+- **验证**：新增 `laser-api` 10 项摄像头安全/协议/TCP 流式集成测试与 `moss-desktop` 托盘停流顺序单测，扩展 `cameraState.test.mjs` 与 `camera.browser.mjs`（含桌面/远程手机双上下文实测）；经 2 轮独立只读复审清零（0 Blocker / 0 Important / 0 Minor）；`node scripts/verify.mjs --finish --serial`（142 项脚本、全工作区 clippy 与 Rust nextest、ESLint、776 项前端单测、26/26 项浏览器测试、前端构建、41 项回环 E2E 与本机 `MOSS.app` 快更验签）全绿并完成 `/camera` 实屏核验；`lib.rs` Android 分支与 `server.rs`/`camera.browser.mjs` Windows 分支待 CI、真实局域网摄像头与真机手机待实机验证，状态 `partial / unverified`。
+- **关联**：`crates/laser-api/{Cargo.toml,src/{lib,service,auth,access,process_trace,routes,server,tests}.rs,src/routes/system.rs,src/camera/{endpoint,multipart,stream,mod}.rs,src/tests/camera.rs}`、`apps/desktop/src-tauri/src/lib.rs`、`frontend/src/{cameraApi,useMjpegCamera,cameraState,cameraFrame,main}.js`、`frontend/src/{components/SideNav.jsx,pages/CameraPage.jsx,styles/14-app-update-camera.css}`、`frontend/tests/{cameraState.test.mjs,camera.browser.mjs}`、`docs/`。
+
 ### 摄像头页新增本机 USB 实时预览，并统一真实 PNG 导出与画板临时参考底图隔离（r118，2026-12-16）
 
 - **现象**：此前 `/camera` 仅支持小智单帧抓拍且绑定桌面内置语音服务，连续刷新卡顿（约 0.8～1.5 帧/秒）、官方链路无法进入；保存照片可能生成 `.jpg`/`.webp` 文件名与桌面端 `export.rs` 扩展名白名单冲突；桌面藏进托盘时 WebView 可能漏发 `visibilitychange` 导致媒体轨道未即时释放。

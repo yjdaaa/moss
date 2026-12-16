@@ -1,6 +1,7 @@
 use super::*;
 
 mod calibration_wizard;
+mod camera;
 mod draw_ai;
 mod draw_ai_cloud;
 mod engrave_route;

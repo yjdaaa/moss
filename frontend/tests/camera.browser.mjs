@@ -337,10 +337,200 @@ try {
         },
       },
     };
+
+    // Phase 2：局域网 MJPEG 代理可控流式桩（返回真实 4 角标定 JPEG 帧，支持主动断流/托盘停流验证）
+    const makeFourCornerJpegBytes = async (width, height) => {
+      const canvas = makeFourCornerCanvas(width, height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+      return new Uint8Array(await blob.arrayBuffer());
+    };
+    const packBinaryFrame = (jpegBytes) => {
+      const out = new Uint8Array(4 + jpegBytes.length);
+      out[0] = (jpegBytes.length >>> 24) & 0xff;
+      out[1] = (jpegBytes.length >>> 16) & 0xff;
+      out[2] = (jpegBytes.length >>> 8) & 0xff;
+      out[3] = jpegBytes.length & 0xff;
+      out.set(jpegBytes, 4);
+      return out;
+    };
+    const mjpegMock = {
+      settingsGets: 0,
+      settingsSaves: 0,
+      sessionCalls: [],
+      streamCalls: [],
+      stopCalls: [],
+      activeControllers: [],
+      closeActiveStreams: () => {
+        for (const c of mjpegMock.activeControllers.splice(0)) {
+          try {
+            c.close();
+          } catch {
+            // 忽略已关闭流
+          }
+        }
+      },
+    };
+    window.__MJPEG_MOCK__ = mjpegMock;
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init = {}) => {
+      const urlStr = typeof input === "string" ? input : input?.url || "";
+      let pathname = "";
+      try {
+        pathname = new URL(urlStr, window.location.origin).pathname;
+      } catch {
+        pathname = "";
+      }
+      if (pathname === "/api/camera/mjpeg/stream") {
+        const method = String(init?.method || "GET").toUpperCase();
+        mjpegMock.streamCalls.push({ method, body: init?.body || null });
+        const jpeg = await makeFourCornerJpegBytes(320, 240);
+        const packet = packBinaryFrame(jpeg);
+        const signal = init?.signal;
+        let timer = null;
+        const body = new ReadableStream({
+          start(controller) {
+            mjpegMock.activeControllers.push(controller);
+            // 分两次入队测试前端半包重装能力
+            controller.enqueue(packet.slice(0, 11));
+            controller.enqueue(packet.slice(11));
+            timer = setInterval(() => {
+              if (signal?.aborted) {
+                clearInterval(timer);
+                return;
+              }
+              try {
+                controller.enqueue(packet);
+              } catch {
+                clearInterval(timer);
+              }
+            }, 90);
+            if (signal) {
+              signal.addEventListener(
+                "abort",
+                () => {
+                  clearInterval(timer);
+                  try {
+                    controller.close();
+                  } catch {
+                    // 已关闭
+                  }
+                },
+                { once: true },
+              );
+            }
+          },
+          cancel() {
+            clearInterval(timer);
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          },
+        });
+      }
+      return origFetch(input, init);
+    };
   }, { loopbackOrigin: local.replace(/\/$/, "") });
 
+  const mjpegServerState = {
+    configured: false,
+    url: null,
+    auth: "none",
+    has_credentials: false,
+    revision: 0,
+    settingsGets: 0,
+    sessionCalls: [],
+    stopCalls: [],
+  };
+
   await context.route("**/*", async (route) => {
-    const url = new URL(route.request().url());
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === "/api/camera/mjpeg/settings") {
+      if (req.method() === "GET") {
+        mjpegServerState.settingsGets += 1;
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            success: true,
+            result: {
+              configured: mjpegServerState.configured,
+              url: mjpegServerState.url,
+              auth: mjpegServerState.auth,
+              has_credentials: mjpegServerState.has_credentials,
+              revision: mjpegServerState.revision,
+            },
+          }),
+        });
+      }
+      if (req.method() === "POST") {
+        const body = JSON.parse(req.postData() || "{}");
+        if (body.expected_revision !== mjpegServerState.revision) {
+          return route.fulfill({
+            status: 409,
+            contentType: "application/json",
+            body: JSON.stringify({
+              success: false,
+              result: "配置版本冲突",
+              detail: { error_code: "camera_config_changed" },
+            }),
+          });
+        }
+        mjpegServerState.revision += 1;
+        if (body.action === "forget") {
+          mjpegServerState.configured = false;
+          mjpegServerState.url = null;
+          mjpegServerState.auth = "none";
+          mjpegServerState.has_credentials = false;
+        } else {
+          mjpegServerState.configured = true;
+          mjpegServerState.url = body.url;
+          mjpegServerState.auth = body.credentials?.action === "set" ? "basic" : "none";
+          mjpegServerState.has_credentials = body.credentials?.action === "set";
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            success: true,
+            result: {
+              configured: mjpegServerState.configured,
+              url: mjpegServerState.url,
+              auth: mjpegServerState.auth,
+              has_credentials: mjpegServerState.has_credentials,
+              revision: mjpegServerState.revision,
+            },
+          }),
+        });
+      }
+    }
+    if (url.pathname === "/api/camera/mjpeg/session" && req.method() === "POST") {
+      const body = JSON.parse(req.postData() || "{}");
+      const sid = `mjpeg-sess-${mjpegServerState.sessionCalls.length + 1}`;
+      mjpegServerState.sessionCalls.push({ ...body, session_id: sid });
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          result: { session_id: sid, expires_in_ms: 5000 },
+        }),
+      });
+    }
+    if (url.pathname === "/api/camera/mjpeg/stop" && req.method() === "POST") {
+      const body = JSON.parse(req.postData() || "{}");
+      mjpegServerState.stopCalls.push(body.session_id || "");
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ success: true, result: { stopped: true } }),
+      });
+    }
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {
       return route.fulfill({
         status: 200,
@@ -378,15 +568,24 @@ try {
   );
   assert.equal(await page.locator("#camera-source-usb").getAttribute("aria-controls"), "camera-source-panel-usb");
   assert.equal(await page.locator("#camera-source-usb").getAttribute("tabindex"), "0");
+  assert.equal(await page.locator("#camera-source-mjpeg").getAttribute("tabindex"), "-1");
   assert.equal(await page.locator("#camera-source-xiaozhi").getAttribute("tabindex"), "-1");
   assert.equal(await page.locator("#camera-source-panel-usb").getAttribute("role"), "tabpanel");
   assert.equal(await page.locator("#camera-source-panel-usb").getAttribute("aria-labelledby"), "camera-source-usb");
-  // WAI-ARIA Tabs 键盘导航：左右方向键移动焦点但不自动切换（需回车/空格或点击确认）
+  // WAI-ARIA 三视频源 Tabs 键盘导航：左右方向键循环移动焦点但不自动切换（需回车/空格或点击确认）
   await page.locator("#camera-source-usb").focus();
   await page.keyboard.press("ArrowRight");
-  assert.equal(await page.evaluate(() => document.activeElement?.id), "camera-source-xiaozhi");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "camera-source-mjpeg");
   assert.equal(await page.locator("#camera-source-usb").getAttribute("aria-selected"), "true");
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "camera-source-xiaozhi");
   await page.keyboard.press("ArrowLeft");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "camera-source-mjpeg");
+  await page.keyboard.press("Home");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "camera-source-usb");
+  await page.keyboard.press("End");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "camera-source-xiaozhi");
+  await page.keyboard.press("Home");
   assert.equal(await page.evaluate(() => document.activeElement?.id), "camera-source-usb");
 
   const initialStats = await page.evaluate(() => ({
@@ -763,6 +962,286 @@ try {
   await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
   assert.match(await page.locator("#camera-error-box").innerText(), /托盘停流监听初始化失败/);
   assert.equal(await page.evaluate(() => window.__USB_MOCK__.gumCalls), 0, "托盘监听失败时严禁调用 getUserMedia");
+
+  // =========================================================================
+  // Phase 2：桌面端局域网 MJPEG 代理流端到端验证
+  // =========================================================================
+  await page.evaluate(() => {
+    sessionStorage.removeItem("__cam_test_fail_listen");
+    localStorage.setItem("moss_camera_source_v1", "mjpeg");
+    localStorage.removeItem("moss_camera_view_prefs");
+  });
+  await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await page.locator("#camera-mjpeg-panel").waitFor({ state: "visible", timeout: 5000 });
+  await page.waitForTimeout(300);
+
+  // 9a. 进入「局域网视频」只读配置，绝不自动创建会话或连接摄像头
+  assert.equal(mjpegServerState.sessionCalls.length, 0, "进入局域网视频页绝不自动创建会话");
+  assert.equal(await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length), 0, "进入局域网视频页绝不自动拉流");
+  assert.equal(await page.locator("#camera-mjpeg-toggle-btn").isDisabled(), true, "未保存地址前连接按钮禁用");
+  assert.equal(await page.locator("#camera-mjpeg-share-lan").isChecked(), false, "手机分享默认关闭");
+
+  // 9b. 保存局域网视频地址、勾选本次分享并连接
+  await page.locator("#camera-mjpeg-url").fill("http://192.168.1.23:81/stream");
+  await page.locator("#camera-mjpeg-save-btn").click();
+  await page.locator("#camera-mjpeg-notice").waitFor({ state: "visible", timeout: 5000 });
+  assert.equal(mjpegServerState.url, "http://192.168.1.23:81/stream");
+  assert.equal(await page.locator("#camera-mjpeg-toggle-btn").isDisabled(), false, "保存后连接按钮可用");
+
+  await page.locator("#camera-mjpeg-share-lan").check();
+  await page.locator("#camera-mjpeg-share-note").waitFor({ state: "visible", timeout: 5000 });
+  await page.locator("#camera-mjpeg-toggle-btn").click();
+  await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
+  await page.locator("#camera-resolution").waitFor({ state: "visible", timeout: 5000 });
+  assert.equal((await page.locator("#camera-resolution").innerText()).trim(), "320 × 240");
+  assert.equal((await page.locator("#camera-source-pill").innerText()).trim(), "局域网视频");
+  assert.match((await page.locator("#camera-live-pill").innerText()).trim(), /已分享给手机/);
+  assert.equal(mjpegServerState.sessionCalls.length, 1);
+  assert.equal(mjpegServerState.sessionCalls[0].share_lan, true);
+  assert.equal(await page.locator("#camera-mjpeg-share-lan").isDisabled(), true, "播放中锁定本次分享开关");
+
+  // 9c. 镜像 + 旋转 180° 后导出真实 PNG，解码验证四角像素方向（原始 R/G/B/Y -> 镜像+180° 后为 B/Y/R/G）
+  await page.locator("#camera-mirror-btn").click();
+  await page.locator("#camera-flip-btn").click();
+  const mjpegExportIdx = await page.evaluate(() => window.__CAM_STATE__.exports.length);
+  await page.locator("#camera-download-btn").click();
+  await page.waitForFunction(
+    (prev) => window.__CAM_STATE__.exports.length > prev,
+    mjpegExportIdx,
+    { timeout: 5000 },
+  );
+  const mjpegExport = await page.evaluate((idx) => window.__CAM_STATE__.exports[idx], mjpegExportIdx);
+  assert.match(mjpegExport.filename, /\.png$/i);
+  assert.deepEqual(mjpegExport.head, PNG_HEAD, "局域网视频保存必须导出真 PNG 字节");
+  const mjpegCorners = await page.evaluate((idx) => window.__DECODE_EXPORT_CORNERS__(idx), mjpegExportIdx);
+  assert.deepEqual(
+    { tl: mjpegCorners.tl, tr: mjpegCorners.tr, bl: mjpegCorners.bl, br: mjpegCorners.br },
+    { tl: "B", tr: "Y", bl: "R", br: "G" },
+    "局域网视频镜像+旋转 180° 后导出的 PNG 四角像素必须精确对应",
+  );
+  const closeMjpegModal = page.getByRole("button", { name: "关闭" });
+  if (await closeMjpegModal.isVisible().catch(() => false)) {
+    await closeMjpegModal.click();
+  }
+
+  // 9d. 垫入创作画板：先清空旧存档，等待超过 600 ms 存档防抖后确认真实存档键 moss.draw.scene.v1 为空（临时底图绝不落盘）
+  await page.evaluate(() => localStorage.removeItem("moss.draw.scene.v1"));
+  await page.locator("#camera-to-draw-btn").click();
+  await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
+  await page.getByText(/已放入摄像头临时参考底图（锁定、半透明、不参与雕刻，也不会自动存盘）/).waitFor({ timeout: 20_000 });
+  await page.locator("#draw-clear-reference-chip").waitFor({ state: "visible", timeout: 5000 });
+  await page.waitForTimeout(950);
+  const savedDrawSceneRaw = await page.evaluate(() => localStorage.getItem("moss.draw.scene.v1"));
+  assert.equal(savedDrawSceneRaw, null, "仅放置局域网视频临时参考底图绝不得写入 moss.draw.scene.v1");
+  await page.locator("#draw-clear-reference-chip").click();
+  await page.locator("#draw-clear-reference-chip").waitFor({ state: "hidden", timeout: 5000 });
+
+  // 9e. 返回摄像头页重连，收进托盘（moss:window-hidden）立刻停流并发送 /stop，绝不自动重连
+  await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await page.locator("#camera-mjpeg-toggle-btn").click();
+  await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
+  const stopsBeforeTray = mjpegServerState.stopCalls.length;
+  const streamsBeforeTray = await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length);
+  await page.evaluate(() => window.__EMIT_TAURI_EVENT__("moss:window-hidden"));
+  await page.locator("#camera-mjpeg-notice").waitFor({ state: "visible", timeout: 5000 });
+  assert.match(await page.locator("#camera-mjpeg-notice").innerText(), /系统托盘/);
+  assert.equal(await page.locator("#camera-mjpeg-canvas").isVisible(), false, "收进托盘后必须立刻隐藏并清理视频画布");
+  await page.waitForTimeout(250);
+  assert.ok(mjpegServerState.stopCalls.length > stopsBeforeTray, "收进托盘必须通知后端 /api/camera/mjpeg/stop");
+  assert.equal(
+    await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length),
+    streamsBeforeTray,
+    "停流后严禁自动重连",
+  );
+
+  // 9f. 服务端意外断开 -> 进入 interrupted 报错提示且绝不自动重连
+  await page.locator("#camera-mjpeg-toggle-btn").click();
+  await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
+  const streamsBeforeDrop = await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length);
+  await page.evaluate(() => window.__MJPEG_MOCK__.closeActiveStreams());
+  await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
+  assert.match(await page.locator("#camera-error-box").innerText(), /已中断/);
+  await page.waitForTimeout(300);
+  assert.equal(
+    await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length),
+    streamsBeforeDrop,
+    "断流后严禁自动重连，必须等待人工点击重新连接",
+  );
+
+  // 9g. R1 Important #4：已存 HTTPS Basic Auth 凭据后更换为另一 HTTPS 匿名地址，清除「已保存」徽章并允许留空保存为匿名
+  await page.locator("#camera-mjpeg-url").fill("https://192.168.1.23:8443/stream");
+  await page.locator("#camera-mjpeg-auth-toggle").click();
+  await page.locator("#camera-mjpeg-username").fill("cam_admin");
+  await page.locator("#camera-mjpeg-password").fill("cam_pass_123");
+  await page.locator("#camera-mjpeg-save-btn").click();
+  await page.locator("#camera-mjpeg-cred-badge").waitFor({ state: "visible", timeout: 5000 });
+  assert.equal(mjpegServerState.has_credentials, true);
+  await page.locator("#camera-mjpeg-url").fill("https://192.168.1.24:8443/stream");
+  assert.equal(await page.locator("#camera-mjpeg-cred-badge").count(), 0, "更换 HTTPS 地址后必须立即隐藏旧凭据「已保存」徽章");
+  await page.locator("#camera-mjpeg-save-btn").click();
+  await page.waitForFunction(() => !document.querySelector("#camera-mjpeg-dirty-hint"), null, { timeout: 5000 });
+  assert.equal(mjpegServerState.url, "https://192.168.1.24:8443/stream");
+  assert.equal(mjpegServerState.has_credentials, false, "更换 HTTPS 地址留空保存应按匿名 clear 保存");
+
+  // 9h. 清除配置后连接按钮重新禁用
+  await page.locator("#camera-mjpeg-forget-btn").click();
+  await page.waitForFunction(() => document.querySelector("#camera-mjpeg-url")?.value === "", null, { timeout: 5000 });
+  assert.equal(await page.locator("#camera-mjpeg-toggle-btn").isDisabled(), true);
+
+  // =========================================================================
+  // Phase 2：已配对远程/手机端只读观看模式端到端验证
+  // =========================================================================
+  const remoteContext = await browser.newContext({
+    serviceWorkers: "block",
+    viewport: { width: 430, height: 860 },
+  });
+  const remotePage = await remoteContext.newPage();
+  const remoteErrors = [];
+  remotePage.on("pageerror", (err) => remoteErrors.push(err.message));
+
+  await remotePage.addInitScript(({ remoteOrigin }) => {
+    localStorage.setItem("moss.remoteHost", remoteOrigin);
+    localStorage.setItem("laser_lan_token", "paired-phone-token");
+    window.__TAURI__ = {
+      core: {
+        invoke: async (cmd) => {
+          if (cmd === "get_backend_origin") return remoteOrigin;
+          if (cmd === "get_desktop_session") return null;
+          return {};
+        },
+      },
+    };
+    window.__REMOTE_MJPEG__ = {
+      shareEnabled: false,
+      calls: [],
+    };
+    const makeTinyJpeg = async () => {
+      const c = document.createElement("canvas");
+      c.width = 160;
+      c.height = 120;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#22cc66";
+      ctx.fillRect(0, 0, 160, 120);
+      const b = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
+      const bytes = new Uint8Array(await b.arrayBuffer());
+      const out = new Uint8Array(4 + bytes.length);
+      out[0] = (bytes.length >>> 24) & 0xff;
+      out[1] = (bytes.length >>> 16) & 0xff;
+      out[2] = (bytes.length >>> 8) & 0xff;
+      out[3] = bytes.length & 0xff;
+      out.set(bytes, 4);
+      return out;
+    };
+    const origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init = {}) => {
+      const urlStr = typeof input === "string" ? input : input?.url || "";
+      let pathname = "";
+      try {
+        pathname = new URL(urlStr, window.location.origin).pathname;
+      } catch {
+        pathname = "";
+      }
+      if (pathname.startsWith("/api/camera/mjpeg/")) {
+        window.__REMOTE_MJPEG__.calls.push(`${String(init?.method || "GET").toUpperCase()} ${pathname}`);
+      }
+      if (pathname === "/api/camera/mjpeg/stream") {
+        if (!window.__REMOTE_MJPEG__.shareEnabled) {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              result: "电脑端未开启「本次允许已配对手机观看」",
+              detail: { error_code: "camera_sharing_disabled" },
+            }),
+            { status: 403, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        const packet = await makeTinyJpeg();
+        const signal = init?.signal;
+        let timer = null;
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(packet);
+            timer = setInterval(() => {
+              if (signal?.aborted) {
+                clearInterval(timer);
+                return;
+              }
+              try {
+                controller.enqueue(packet);
+              } catch {
+                clearInterval(timer);
+              }
+            }, 120);
+            signal?.addEventListener("abort", () => {
+              clearInterval(timer);
+              try {
+                controller.close();
+              } catch {
+                // ignore
+              }
+            }, { once: true });
+          },
+          cancel() {
+            clearInterval(timer);
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" },
+        });
+      }
+      return origFetch(input, init);
+    };
+  }, { remoteOrigin: "http://moss.lan:9666" });
+
+  await remoteContext.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          result: { mcp: {}, voice: { mode: "builtin" }, approvals: [], items: [] },
+        }),
+      });
+    }
+    if (url.origin === new URL(local).origin) {
+      return route.continue();
+    }
+    return route.abort("blockedbyclient");
+  });
+
+  await remotePage.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await remotePage.locator("#camera-mjpeg-remote-card").waitFor({ state: "visible", timeout: 8000 });
+  assert.equal(await remotePage.locator("#camera-source-tabs").count(), 0, "远程手机端只保留分享观看单源，不显示切源标签");
+  assert.equal(await remotePage.locator("#camera-mjpeg-url").count(), 0, "远程手机端绝不显示摄像头地址输入框");
+  assert.equal(await remotePage.locator("#camera-mjpeg-auth-toggle").count(), 0, "远程手机端绝不显示凭据入口");
+  assert.deepEqual(
+    await remotePage.evaluate(() => window.__REMOTE_MJPEG__.calls),
+    [],
+    "远程端进入页面绝不请求配置或自动拉流",
+  );
+
+  // 未开启分享 -> 清晰提示 403
+  await remotePage.locator("#camera-mjpeg-toggle-btn").click();
+  await remotePage.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
+  assert.match(await remotePage.locator("#camera-error-box").innerText(), /未开启/);
+
+  // 电脑端开启分享后 -> 点击观看分享成功渲染画面，且全程只调用 GET /stream
+  await remotePage.evaluate(() => {
+    window.__REMOTE_MJPEG__.shareEnabled = true;
+  });
+  await remotePage.locator("#camera-mjpeg-toggle-btn").click();
+  await remotePage.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
+  assert.equal((await remotePage.locator("#camera-resolution").innerText()).trim(), "160 × 120");
+  assert.equal((await remotePage.locator("#camera-source-pill").innerText()).trim(), "电脑分享画面");
+  const remoteCalls = await remotePage.evaluate(() => [...window.__REMOTE_MJPEG__.calls]);
+  assert.ok(remoteCalls.every((c) => c === "GET /api/camera/mjpeg/stream"), `远程端只允许 GET /stream，实际：${remoteCalls}`);
+  await remotePage.locator("#camera-mjpeg-toggle-btn").click();
+  assert.equal(await remotePage.locator("#camera-mjpeg-canvas").isVisible(), false);
+  assert.deepEqual(remoteErrors, [], "远程观看端不应产生前端异常");
+  await remoteContext.close();
 
   assert.deepEqual(errors, [], "摄像头页不应产生前端异常");
   console.log("CAMERA_BROWSER_TEST=PASS");

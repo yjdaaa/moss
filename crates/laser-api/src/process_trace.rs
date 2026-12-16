@@ -210,6 +210,11 @@ const UNTRACED_ROUTES: &[&str] = &[
     "/api/material-lab/recent",
     "/api/registration/read-position",
     "/api/connection/presence",
+    // 局域网 MJPEG 摄像头（r118）：避免视频地址、登录凭据与原始帧进入过程记录
+    "/api/camera/mjpeg/settings",
+    "/api/camera/mjpeg/session",
+    "/api/camera/mjpeg/stop",
+    "/api/camera/mjpeg/stream",
 ];
 /// 只读的轮询动作不进时间线（前端每几秒查一次状态，记下来全是噪音）。
 const READ_ONLY_ACTIONS: &[&str] = &[

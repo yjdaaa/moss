@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  CAMERA_SOURCE_MJPEG,
   CAMERA_SOURCE_USB,
   CAMERA_SOURCE_XIAOZHI,
+  availableCameraSources,
   cameraDevicesView,
   cameraDownloadFilename,
   cameraEffectiveCaptureState,
@@ -11,7 +13,10 @@ import {
   cameraTransformValue,
   dataUrlToBlob,
   isPngBytes,
+  mjpegCapabilitiesView,
+  mjpegErrorText,
   normalizeVideoInputDevices,
+  parseBinaryJpegFrames,
   resolveInitialCameraSource,
   shouldAutoCaptureNext,
   usbCameraErrorText,
@@ -269,20 +274,30 @@ test("本机 USB 摄像头可用性矩阵、初始来源解析、设备清洗与
 
   assert.equal(cameraPageAvailable({ desktop: true, remote: false, isAndroid: false, isSecureContext: false, hasMediaDevices: false }), true);
   assert.equal(cameraPageAvailable({ desktop: false, remote: false, isAndroid: false, isSecureContext: true, hasMediaDevices: true }), true);
-  assert.equal(cameraPageAvailable({ desktop: false, remote: true, isAndroid: false, isSecureContext: true, hasMediaDevices: true }), false);
+  // Phase 2：已配对远程/局域网端开放 /camera（只读观看电脑分享的局域网视频），但仍禁止本机 USB 采集；独立 Android 继续隐藏
+  assert.equal(cameraPageAvailable({ desktop: false, remote: true, isAndroid: false, isSecureContext: true, hasMediaDevices: true }), true);
+  assert.equal(cameraPageAvailable({ desktop: false, remote: true, isAndroid: true, isSecureContext: false, hasMediaDevices: false }), true);
   assert.equal(cameraPageAvailable({ desktop: false, remote: false, isAndroid: true, isSecureContext: true, hasMediaDevices: true }), false);
-  // HTTPS 局域网/非回环浏览器经 isReadOnlyReferenceClient() 识别为远程只读端，必须禁止进入本机摄像头页
+  // HTTPS 局域网/非回环浏览器经 isReadOnlyReferenceClient() 识别为远程只读端：禁止本机 USB 采集，可进入远程观看页
   const lanHttpsWin = { location: { protocol: "https:", hostname: "moss.lan" } };
   const lanIpHttpsWin = { location: { protocol: "https:", hostname: "192.168.31.10" } };
   const localLoopbackWin = { location: { protocol: "http:", hostname: "127.0.0.1" } };
   const tauriWin = { location: { protocol: "tauri:", hostname: "localhost" } };
   assert.equal(
-    cameraPageAvailable({ desktop: false, remote: isReadOnlyReferenceClient(lanHttpsWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
+    usbCameraSupportView({ remote: isReadOnlyReferenceClient(lanHttpsWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }).supported,
     false,
   );
   assert.equal(
-    cameraPageAvailable({ desktop: false, remote: isReadOnlyReferenceClient(lanIpHttpsWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
+    usbCameraSupportView({ remote: isReadOnlyReferenceClient(lanIpHttpsWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }).supported,
     false,
+  );
+  assert.equal(
+    cameraPageAvailable({ desktop: false, remote: isReadOnlyReferenceClient(lanHttpsWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
+    true,
+  );
+  assert.equal(
+    cameraPageAvailable({ desktop: false, remote: isReadOnlyReferenceClient(lanIpHttpsWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
+    true,
   );
   assert.equal(
     cameraPageAvailable({ desktop: false, remote: isReadOnlyReferenceClient(localLoopbackWin), isAndroid: false, isSecureContext: true, hasMediaDevices: true }),
@@ -329,4 +344,83 @@ test("orientPixelCoords 四种镜像/180°组合映射准确（2026-12-16 Phase 
   assert.deepEqual(orientPixelCoords(0, 0, 10, 8, { mirror: true, flip180: false }), { x: 9, y: 0 });
   assert.deepEqual(orientPixelCoords(0, 0, 10, 8, { mirror: false, flip180: true }), { x: 9, y: 7 });
   assert.deepEqual(orientPixelCoords(0, 0, 10, 8, { mirror: true, flip180: true }), { x: 0, y: 7 });
+});
+
+test("局域网 MJPEG 能力矩阵、三视频源选择、二进制分帧与错误映射（2026-12-16 Phase 2）", () => {
+  assert.deepEqual(mjpegCapabilitiesView({ desktop: true, remote: false }), {
+    available: true,
+    canConfigure: true,
+    canWatchShare: false,
+  });
+  assert.deepEqual(mjpegCapabilitiesView({ desktop: false, remote: true }), {
+    available: true,
+    canConfigure: false,
+    canWatchShare: true,
+  });
+  assert.deepEqual(mjpegCapabilitiesView({ desktop: false, remote: false }), {
+    available: false,
+    canConfigure: false,
+    canWatchShare: false,
+  });
+
+  assert.deepEqual(
+    availableCameraSources({ usbSupported: true, mjpegAvailable: true, hasXiaozhi: true }),
+    [CAMERA_SOURCE_USB, CAMERA_SOURCE_MJPEG, CAMERA_SOURCE_XIAOZHI],
+  );
+  assert.deepEqual(
+    availableCameraSources({ usbSupported: false, mjpegAvailable: true, hasXiaozhi: false }),
+    [CAMERA_SOURCE_MJPEG],
+  );
+  assert.equal(
+    resolveInitialCameraSource({ savedSource: CAMERA_SOURCE_MJPEG, hasXiaozhi: true, usbSupported: true, mjpegAvailable: true }),
+    CAMERA_SOURCE_MJPEG,
+  );
+  assert.equal(
+    resolveInitialCameraSource({ savedSource: CAMERA_SOURCE_USB, hasXiaozhi: false, usbSupported: false, mjpegAvailable: true }),
+    CAMERA_SOURCE_MJPEG,
+  );
+
+  // 二进制分帧：半包拼接 + 连续多帧 + 异常长度拦截
+  const f1 = new Uint8Array([0xff, 0xd8, 0x01, 0x02, 0xff, 0xd9]);
+  const f2 = new Uint8Array([0xff, 0xd8, 0xaa, 0xff, 0xd9]);
+  const pack = (arr) => {
+    const out = new Uint8Array(4 + arr.length);
+    out[0] = (arr.length >>> 24) & 0xff;
+    out[1] = (arr.length >>> 16) & 0xff;
+    out[2] = (arr.length >>> 8) & 0xff;
+    out[3] = arr.length & 0xff;
+    out.set(arr, 4);
+    return out;
+  };
+  const combined = new Uint8Array([...pack(f1), ...pack(f2)]);
+  const splitAt = 7; // 落在第 1 帧中间
+  const part1 = parseBinaryJpegFrames(combined.slice(0, splitAt));
+  assert.equal(part1.frames.length, 0);
+  assert.equal(part1.remainder.length, splitAt);
+  const part2 = parseBinaryJpegFrames(new Uint8Array([...part1.remainder, ...combined.slice(splitAt)]));
+  assert.equal(part2.frames.length, 2);
+  assert.deepEqual(Array.from(part2.frames[0]), Array.from(f1));
+  assert.deepEqual(Array.from(part2.frames[1]), Array.from(f2));
+  assert.equal(part2.remainder.length, 0);
+
+  assert.throws(() => parseBinaryJpegFrames(new Uint8Array([0, 0, 0, 0])), /帧长度异常/);
+  assert.throws(() => parseBinaryJpegFrames(new Uint8Array([0x01, 0x00, 0x00, 0x00]), 1024), /帧长度异常/);
+
+  // R1 Important #2：两帧合法 1.2 MiB JPEG 经 TCP 合包超过 2 MiB 时必须完整拆出两帧而不误报错
+  const bigLen = 1_200_000;
+  const bigFrame = new Uint8Array(bigLen);
+  bigFrame[0] = 0xff;
+  bigFrame[1] = 0xd8;
+  bigFrame[bigLen - 2] = 0xff;
+  bigFrame[bigLen - 1] = 0xd9;
+  const coalesced = new Uint8Array([...pack(bigFrame), ...pack(bigFrame)]);
+  assert.ok(coalesced.length > 2 * 1024 * 1024);
+  const parsedCoalesced = parseBinaryJpegFrames(coalesced);
+  assert.equal(parsedCoalesced.frames.length, 2);
+  assert.equal(parsedCoalesced.frames[0].length, bigLen);
+  assert.equal(parsedCoalesced.frames[1].length, bigLen);
+  assert.equal(parsedCoalesced.remainder.length, 0);
+
+  assert.match(mjpegErrorText("camera_sharing_disabled"), /本次允许已配对手机观看/);
+  assert.equal(mjpegErrorText("camera_busy", "自定义错误原文"), "自定义错误原文");
 });

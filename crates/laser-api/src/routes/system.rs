@@ -993,12 +993,13 @@ impl ApiService {
             rollback_dry_run(&dry_run_savepoint);
             return http_json(500, failure(err, None));
         }
-        if lan_revoke_paired
-            && let Some(auth) = self.auth.as_ref()
-            && let Err(err) = auth.revoke_all_tokens()
-        {
-            rollback_dry_run(&dry_run_savepoint);
-            return http_json(500, failure(err, None));
+        if lan_revoke_paired && let Some(auth) = self.auth.as_ref() {
+            if let Err(err) = auth.revoke_all_tokens() {
+                rollback_dry_run(&dry_run_savepoint);
+                return http_json(500, failure(err, None));
+            }
+            // 已配对令牌撤销后立即切断正在旁观局域网摄像头的手机流（桌面端本地观看不受影响）
+            self.camera_mjpeg.kick_lan_viewers();
         }
         // 纯内存测试实例无 runtime_path 时，允许机器档案与走边框形状更新内存状态；其他落盘设置沿用原错处理
         let only_profile_or_framing = !file_changes.is_empty()

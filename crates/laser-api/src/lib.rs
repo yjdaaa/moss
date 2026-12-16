@@ -46,6 +46,7 @@ mod voice_authority;
 
 mod access;
 mod auth;
+pub(crate) mod camera;
 mod connection;
 mod draw_ai;
 mod draw_ai_cloud;
@@ -223,6 +224,12 @@ pub struct ApiService {
     draw_ai_config_lock: std::sync::Arc<std::sync::Mutex<()>>,
     /// 同时进行的画板本地微调数（上限 `draw_ai::LOCAL_OP_MAX_INFLIGHT`，防止局域网并发把内存堆起来）。
     draw_local_op_inflight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// 局域网 MJPEG 摄像头配置与密钥短锁（与激光设备/作业锁完全隔离）。
+    camera_config_lock: std::sync::Mutex<()>,
+    /// 局域网 MJPEG 单活流与手机旁观代理枢纽（绝不占用激光/HTTP 急停槽）。
+    camera_mjpeg: std::sync::Arc<camera::stream::CameraMjpegHub>,
+    /// 局域网 MJPEG 目标网络白名单策略（生产固定为本机直连 RFC1918 子网，测试可注入）。
+    camera_network_policy: camera::endpoint::CameraNetworkPolicy,
     #[cfg(test)]
     pub(crate) jev_endpoint_override: Option<String>,
     #[cfg(test)]
@@ -231,6 +238,7 @@ pub struct ApiService {
 
 impl Drop for ApiService {
     fn drop(&mut self) {
+        self.camera_mjpeg.stop_all();
         self.guardian_wake.notify();
         self.twin_event_wake.notify();
         self.gcode_materializer.shutdown();

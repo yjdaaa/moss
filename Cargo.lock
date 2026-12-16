@@ -2885,6 +2885,7 @@ dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
  "hex",
+ "if-addrs",
  "image",
  "laser-contracts",
  "laser-core",
@@ -2894,10 +2895,13 @@ dependencies = [
  "reqwest",
  "ring",
  "rust-embed",
+ "serde",
  "serde_json",
  "sha1",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
+ "url",
 ]
 
 [[package]]
