@@ -9,7 +9,6 @@
 //! - 动态实时拦截指向 MOSS 自身 HTTP / 语音监听端口的自环请求。
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
 use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::time::{Duration, Instant};
 
@@ -28,8 +27,7 @@ use moss_ai_protocol::capability::{
 };
 use moss_ai_protocol::http_client::{HttpClientOptions, blocking_client_builder};
 use moss_ai_protocol::registry::{
-    AuthHeaderScheme, KeyRequirement, LocalGatewayPreset, ProviderProtocolFamily,
-    RegistryLifecycleState, SlotBinding,
+    KeyRequirement, LocalGatewayPreset, ProviderProtocolFamily, RegistryLifecycleState, SlotBinding,
 };
 use moss_ai_protocol::ssrf::is_loopback_host;
 use serde::Deserialize;
@@ -42,6 +40,7 @@ const MAX_PROVIDER_BODY_BYTES: usize = 64 * 1024;
 const MAX_REFRESH_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SMALL_PROBE_BYTES: usize = 512 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const MODELS_REFRESH_TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
 const OPENROUTER_REFRESH_BUDGET: Duration = Duration::from_secs(8);
 const OLLAMA_SHOW_BUDGET: Duration = Duration::from_secs(3);
 const MAX_OLLAMA_SHOW_MODELS: usize = 24;
@@ -150,49 +149,6 @@ pub(crate) fn build_pinned_blocking_client_for_url(
     builder.build().map_err(|_| "无法创建网络客户端".to_owned())
 }
 
-pub(crate) fn apply_auth_header(
-    builder: reqwest::blocking::RequestBuilder,
-    scheme: AuthHeaderScheme,
-    api_key: Option<&str>,
-) -> reqwest::blocking::RequestBuilder {
-    let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) else {
-        return builder;
-    };
-    match scheme {
-        AuthHeaderScheme::AuthorizationBearer => builder.bearer_auth(key),
-        AuthHeaderScheme::XGoogApiKey => builder.header("x-goog-api-key", key),
-    }
-}
-
-fn read_bounded_json(
-    mut response: reqwest::blocking::Response,
-    max_bytes: usize,
-) -> Result<(u16, Value), String> {
-    let status = response.status();
-    let code = status.as_u16();
-    if status.is_redirection() {
-        return Err(format!("上游返回重定向（HTTP {code}），按安全规则不跟随"));
-    }
-    let mut buf = Vec::new();
-    response
-        .by_ref()
-        .take(max_bytes as u64 + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| "读取上游响应体失败".to_owned())?;
-    if buf.len() > max_bytes {
-        return Err("上游响应体积超出安全上限".to_owned());
-    }
-    if !status.is_success() {
-        return Err(format!("上游返回 HTTP {code}"));
-    }
-    let value: Value =
-        serde_json::from_slice(&buf).map_err(|_| "上游返回的不是有效 JSON".to_owned())?;
-    if moss_ai_protocol::dialect::has_embedded_upstream_error(&value) {
-        return Err("上游返回 HTTP 200 内嵌业务错误".to_owned());
-    }
-    Ok((code, value))
-}
-
 fn provider_test_endpoint(
     protocol: ProviderProtocolFamily,
     gateway_preset: Option<LocalGatewayPreset>,
@@ -268,6 +224,16 @@ struct ProviderTestRequest {
     provider_id: Option<String>,
     #[serde(default)]
     draft: Option<ProviderTestDraft>,
+}
+
+pub(crate) struct PreparedAiProvidersTest {
+    req: ProviderTestRequest,
+    permit: crate::ai_tasks::SlowPermit,
+}
+
+pub(crate) struct PreparedAiModelsRefresh {
+    provider_id: String,
+    permit: crate::ai_tasks::SlowPermit,
 }
 
 #[derive(Deserialize)]
@@ -435,7 +401,10 @@ impl ApiService {
             }
             if rest == "test" {
                 return Some(if method == "POST" {
-                    self.handle_ai_providers_test(body)
+                    match self.prepare_ai_providers_test(body, ctx) {
+                        Ok(prepared) => self.execute_ai_providers_test(prepared, None),
+                        Err(reject) => reject,
+                    }
                 } else {
                     http_json(405, failure("仅支持 POST 请求", None))
                 });
@@ -456,7 +425,10 @@ impl ApiService {
             }
             if let Some(provider_id) = rest.strip_suffix("/models/refresh") {
                 return Some(if method == "POST" {
-                    self.handle_ai_provider_models_refresh(provider_id)
+                    match self.prepare_ai_provider_models_refresh(provider_id, body, ctx) {
+                        Ok(prepared) => self.execute_ai_provider_models_refresh(prepared, None),
+                        Err(reject) => reject,
+                    }
                 } else {
                     http_json(405, failure("仅支持 POST 请求", None))
                 });
@@ -798,152 +770,246 @@ impl ApiService {
         }
     }
 
-    /// 测连（支持已保存 `provider_id` 或未保存 `draft`）；所有网络 I/O 均在释放全部存储锁后执行。
-    fn handle_ai_providers_test(&self, body: &[u8]) -> Vec<u8> {
-        let obj = match parse_json_object(body, MAX_PROVIDER_BODY_BYTES) {
-            Ok(v) => v,
-            Err(err) => return http_json(400, failure(err, None)),
+    /// 测连前置鉴权、字段校验与非阻塞慢探测许可抢占（`provider_admin_probe = 2`，满额立即 429）。
+    pub(crate) fn prepare_ai_providers_test(
+        &self,
+        body: &[u8],
+        ctx: &laser_contracts::CallerContext,
+    ) -> Result<PreparedAiProvidersTest, Vec<u8>> {
+        if let Some(denied) = self.require_ai_provider_desktop_only(ctx) {
+            return Err(denied);
+        }
+        let obj = parse_json_object(body, MAX_PROVIDER_BODY_BYTES)
+            .map_err(|err| http_json(400, failure(err, None)))?;
+        let req: ProviderTestRequest = serde_json::from_value(Value::Object(obj))
+            .map_err(|err| http_json(400, failure(format!("请求字段不合法：{err}"), None)))?;
+        let Some(permit) = self.ai_probe_permits.try_acquire() else {
+            return Err(http_json(
+                429,
+                failure(
+                    "当前已有过多测试连接或模型刷新在进行，请稍后再试",
+                    Some(json!({"error_code": "ai_probe_busy"})),
+                ),
+            ));
         };
-        let req: ProviderTestRequest = match serde_json::from_value(Value::Object(obj)) {
-            Ok(v) => v,
-            Err(err) => return http_json(400, failure(format!("请求字段不合法：{err}"), None)),
-        };
-        let forbid_ports = self.self_forbid_loopback_ports();
+        Ok(PreparedAiProvidersTest { req, permit })
+    }
 
+    /// 测连执行体（已归还 HTTP `ConnPermit`，支持客户端 TCP 断连 / 停机在 ≤ 200ms 内中断异步 I/O）。
+    pub(crate) fn execute_ai_providers_test(
+        &self,
+        prepared: PreparedAiProvidersTest,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Vec<u8> {
+        let rt = match self.ai_runtime() {
+            Ok(rt) => rt,
+            Err(msg) => return http_json(500, failure(msg, None)),
+        };
+        let PreparedAiProvidersTest { req, permit } = prepared;
+        let forbid_ports = self.self_forbid_loopback_ports();
         let started = Instant::now();
-        let (protocol, effective_url, client, auth_scheme, api_key) =
-            match (req.provider_id, req.draft) {
-                (Some(pid), None) => {
-                    let Some(db_mutex) = self.runtime_db.as_ref() else {
-                        return http_json(503, failure("运行时数据库未启用", None));
-                    };
-                    // 先持短锁读取目标 URL 并做预检，随即释放锁再做限时 DNS 解析与固定客户端（I7：避免解析阻塞期间出现撤销窗口）
-                    let url = {
-                        let db = match db_mutex.lock() {
-                            Ok(g) => g,
-                            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+        let deadline = started + PROBE_TIMEOUT;
+        let timeout_secs = PROBE_TIMEOUT.as_secs().max(1);
+        let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+
+        let result: Result<Vec<u8>, Vec<u8>> = rt.block_on(async move {
+            let _permit = permit;
+            let (protocol, effective_url, client, auth_scheme, api_key) =
+                match (req.provider_id, req.draft) {
+                    (Some(pid), None) => {
+                        let Some(db_mutex) = self.runtime_db.as_ref() else {
+                            return Err(http_json(503, failure("运行时数据库未启用", None)));
                         };
-                        let record = match read_provider_record(&db, &pid) {
-                            Ok(Some(r)) => r,
-                            Ok(None) => {
-                                return registry_error_json(
-                                    &ProviderRegistryError::ProviderNotFound(pid),
-                                );
+                        // 先持短锁读取目标 URL 并做预检，随即释放锁再做限时异步 DNS 解析与固定客户端（I7）
+                        let url = {
+                            let db = db_mutex
+                                .lock()
+                                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+                            let record = match read_provider_record(&db, &pid) {
+                                Ok(Some(r)) => r,
+                                Ok(None) => {
+                                    return Err(registry_error_json(
+                                        &ProviderRegistryError::ProviderNotFound(pid),
+                                    ));
+                                }
+                                Err(err) => return Err(registry_error_json(&err)),
+                            };
+                            let url = provider_test_endpoint(
+                                record.protocol,
+                                record.gateway_preset,
+                                &record.base_url,
+                            );
+                            if let Err(err) = verify_provider_outbound_target(
+                                &db,
+                                &pid,
+                                &url,
+                                &forbid_ports,
+                                true,
+                            ) {
+                                return Err(registry_error_json(&err));
                             }
-                            Err(err) => return registry_error_json(&err),
+                            url
                         };
+                        let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
+                            cancel_rx.clone(),
+                            disconnect_rx.clone(),
+                            std::sync::Arc::clone(&shutdown),
+                            crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
+                                &url,
+                                deadline,
+                                timeout_secs,
+                                true,
+                            ),
+                        )
+                        .await
+                        .map_err(|err| {
+                            http_json(
+                                err.code.http_status(),
+                                failure(
+                                    err.message,
+                                    Some(json!({"error_code": err.code.as_str()})),
+                                ),
+                            )
+                        })?;
+                        // 紧邻实际发送前再次核验启用态、密钥代次与实时自环端口（锁外发网）
+                        let live_ports = self.self_forbid_loopback_ports();
+                        let target = {
+                            let db = db_mutex
+                                .lock()
+                                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+                            verify_provider_outbound_target(&db, &pid, &url, &live_ports, true)
+                                .map_err(|err| registry_error_json(&err))?
+                        };
+                        (
+                            target.protocol,
+                            target.effective_url.clone(),
+                            client,
+                            target.auth_header_scheme,
+                            target.api_key().map(str::to_owned),
+                        )
+                    }
+                    (None, Some(draft)) => {
+                        // I6：草稿测连同样受全局账本损坏门禁保护，账本异常时立即阻断（0 次外发请求）
+                        if let Some(db_mutex) = self.runtime_db.as_ref() {
+                            let db = db_mutex
+                                .lock()
+                                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+                            if let Err(err) = evaluate_registry_lifecycle(&db) {
+                                return Err(registry_error_json(&err));
+                            }
+                        }
+                        if draft.key_requirement == KeyRequirement::Optional
+                            && !draft.protocol.allows_optional_key()
+                        {
+                            return Err(http_json(
+                                400,
+                                failure("仅本机聚合网关允许免密测试", None),
+                            ));
+                        }
                         let url = provider_test_endpoint(
-                            record.protocol,
-                            record.gateway_preset,
-                            &record.base_url,
+                            draft.protocol,
+                            draft.gateway_preset,
+                            &draft.base_url,
                         );
                         if let Err(err) =
-                            verify_provider_outbound_target(&db, &pid, &url, &forbid_ports, true)
+                            verify_draft_outbound_url(draft.protocol, &url, &forbid_ports)
                         {
-                            return registry_error_json(&err);
+                            return Err(registry_error_json(&err));
                         }
-                        url
-                    };
-                    let client =
-                        match build_pinned_blocking_client_for_url(&url, PROBE_TIMEOUT, true) {
-                            Ok(c) => c,
-                            Err(err) => return http_json(400, failure(err, None)),
-                        };
-                    // 紧邻实际发送前再次核验启用态、密钥代次与实时自环端口（锁外发网）
-                    let live_ports = self.self_forbid_loopback_ports();
-                    let target = {
-                        let db = match db_mutex.lock() {
-                            Ok(g) => g,
-                            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-                        };
-                        match verify_provider_outbound_target(&db, &pid, &url, &live_ports, true) {
-                            Ok(t) => t,
-                            Err(err) => return registry_error_json(&err),
+                        let cleaned_key = draft
+                            .api_key
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|k| !k.is_empty())
+                            .map(str::to_owned);
+                        if draft.key_requirement == KeyRequirement::Required
+                            && cleaned_key.is_none()
+                        {
+                            return Err(http_json(
+                                400,
+                                failure("请先填写 API Key 再测试连接", None),
+                            ));
                         }
-                    };
-                    (
-                        target.protocol,
-                        target.effective_url.clone(),
-                        client,
-                        target.auth_header_scheme,
-                        target.api_key().map(str::to_owned),
+                        let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
+                            cancel_rx.clone(),
+                            disconnect_rx.clone(),
+                            std::sync::Arc::clone(&shutdown),
+                            crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
+                                &url,
+                                deadline,
+                                timeout_secs,
+                                true,
+                            ),
+                        )
+                        .await
+                        .map_err(|err| {
+                            http_json(
+                                err.code.http_status(),
+                                failure(
+                                    err.message,
+                                    Some(json!({"error_code": err.code.as_str()})),
+                                ),
+                            )
+                        })?;
+                        // 紧邻实际发送前再核验实时自环端口与账本状态
+                        let live_ports = self.self_forbid_loopback_ports();
+                        if let Err(err) =
+                            verify_draft_outbound_url(draft.protocol, &url, &live_ports)
+                        {
+                            return Err(registry_error_json(&err));
+                        }
+                        if let Some(db_mutex) = self.runtime_db.as_ref() {
+                            let db = db_mutex
+                                .lock()
+                                .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+                            if let Err(err) = evaluate_registry_lifecycle(&db) {
+                                return Err(registry_error_json(&err));
+                            }
+                        }
+                        (
+                            draft.protocol,
+                            url,
+                            client,
+                            draft.protocol.auth_header_scheme(),
+                            cleaned_key,
+                        )
+                    }
+                    _ => {
+                        return Err(http_json(
+                            400,
+                            failure("请仅提供 provider_id 或 draft 其中一项", None),
+                        ));
+                    }
+                };
+
+            let probe_res = crate::draw_ai_cloud::async_upstream::run_cancellable(
+                cancel_rx,
+                disconnect_rx,
+                shutdown,
+                async move {
+                    crate::draw_ai_cloud::async_upstream::async_probe_get_with_client(
+                        &client,
+                        &effective_url,
+                        auth_scheme,
+                        api_key.as_deref(),
+                        deadline,
+                        timeout_secs,
+                        MAX_SMALL_PROBE_BYTES,
                     )
-                }
-                (None, Some(draft)) => {
-                    // I6：草稿测连同样受全局账本损坏门禁保护，账本异常时立即阻断（0 次外发请求）
-                    if let Some(db_mutex) = self.runtime_db.as_ref() {
-                        let db = match db_mutex.lock() {
-                            Ok(g) => g,
-                            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-                        };
-                        if let Err(err) = evaluate_registry_lifecycle(&db) {
-                            return registry_error_json(&err);
-                        }
-                    }
-                    if draft.key_requirement == KeyRequirement::Optional
-                        && !draft.protocol.allows_optional_key()
-                    {
-                        return http_json(400, failure("仅本机聚合网关允许免密测试", None));
-                    }
-                    let url = provider_test_endpoint(
-                        draft.protocol,
-                        draft.gateway_preset,
-                        &draft.base_url,
-                    );
-                    if let Err(err) = verify_draft_outbound_url(draft.protocol, &url, &forbid_ports)
-                    {
-                        return registry_error_json(&err);
-                    }
-                    let cleaned_key = draft
-                        .api_key
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|k| !k.is_empty())
-                        .map(str::to_owned);
-                    if draft.key_requirement == KeyRequirement::Required && cleaned_key.is_none() {
-                        return http_json(400, failure("请先填写 API Key 再测试连接", None));
-                    }
-                    let client =
-                        match build_pinned_blocking_client_for_url(&url, PROBE_TIMEOUT, true) {
-                            Ok(c) => c,
-                            Err(err) => return http_json(400, failure(err, None)),
-                        };
-                    // 紧邻实际发送前再核验实时自环端口与账本状态
-                    let live_ports = self.self_forbid_loopback_ports();
-                    if let Err(err) = verify_draft_outbound_url(draft.protocol, &url, &live_ports) {
-                        return registry_error_json(&err);
-                    }
-                    if let Some(db_mutex) = self.runtime_db.as_ref() {
-                        let db = match db_mutex.lock() {
-                            Ok(g) => g,
-                            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-                        };
-                        if let Err(err) = evaluate_registry_lifecycle(&db) {
-                            return registry_error_json(&err);
-                        }
-                    }
-                    (
-                        draft.protocol,
-                        url,
-                        client,
-                        draft.protocol.auth_header_scheme(),
-                        cleaned_key,
-                    )
-                }
-                _ => {
-                    return http_json(400, failure("请仅提供 provider_id 或 draft 其中一项", None));
-                }
-            };
-        let req_builder = apply_auth_header(
-            client
-                .get(&effective_url)
-                .header("Accept", "application/json"),
-            auth_scheme,
-            api_key.as_deref(),
-        );
-        match req_builder.send() {
-            Ok(resp) => match read_bounded_json(resp, MAX_SMALL_PROBE_BYTES) {
-                Ok((status_code, _)) => http_json(
+                    .await
+                    .map_err(|(_status, detail)| {
+                        laser_contracts::draw_ai::DrawAiError::new(
+                            laser_contracts::draw_ai::DrawAiErrorCode::DrawAiUpstreamFailed,
+                            detail,
+                        )
+                    })
+                },
+            )
+            .await;
+
+            match probe_res {
+                Ok((status_code, _)) => Ok(http_json(
                     200,
                     success(json!({
                         "ok": true,
@@ -952,34 +1018,74 @@ impl ApiService {
                         "elapsed_ms": started.elapsed().as_millis() as u64,
                         "message": "连接正常",
                     })),
-                ),
-                Err(detail) => http_json(
+                )),
+                Err(err)
+                    if err.code == laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled =>
+                {
+                    Ok(http_json(
+                        409,
+                        failure(
+                            "测试连接已取消",
+                            Some(json!({"error_code": "draw_ai_cancelled"})),
+                        ),
+                    ))
+                }
+                Err(err) => Ok(http_json(
                     502,
                     failure(
-                        format!("测试连接失败：{detail}"),
+                        format!("测试连接失败：{}", err.message),
                         Some(json!({"error_code": "provider_test_failed"})),
                     ),
-                ),
-            },
-            Err(err) => {
-                let msg = if err.is_timeout() {
-                    "连接超时（10 秒无响应）"
-                } else if err.is_connect() {
-                    "无法连接到目标地址（请检查服务是否启动、端口和网络）"
-                } else {
-                    "请求失败（网络或 TLS 校验错误）"
-                };
-                http_json(
-                    502,
-                    failure(msg, Some(json!({"error_code": "provider_test_failed"}))),
-                )
+                )),
             }
+        });
+        match result {
+            Ok(resp) | Err(resp) => resp,
         }
     }
 
-    /// 三级模型发现刷新（§3.1 / I7）：每次发网前按最终有效 URL 实时复核启用态、绑定范围、密钥代次与动态自环端口，
-    /// 锁外发网拉取，事务内再次核对目标一致性后合并并保留手工条目与能力覆写。
-    fn handle_ai_provider_models_refresh(&self, provider_id: &str) -> Vec<u8> {
+    /// 模型刷新前置鉴权、请求体上限校验与非阻塞慢探测许可抢占（`provider_admin_probe = 2`，满额立即 429）。
+    pub(crate) fn prepare_ai_provider_models_refresh(
+        &self,
+        provider_id: &str,
+        body: &[u8],
+        ctx: &laser_contracts::CallerContext,
+    ) -> Result<PreparedAiModelsRefresh, Vec<u8>> {
+        if let Some(denied) = self.require_ai_provider_desktop_only(ctx) {
+            return Err(denied);
+        }
+        if body.len() > MAX_PROVIDER_BODY_BYTES {
+            return Err(http_json(400, failure("请求体过大", None)));
+        }
+        let Some(permit) = self.ai_probe_permits.try_acquire() else {
+            return Err(http_json(
+                429,
+                failure(
+                    "当前已有过多测试连接或模型刷新在进行，请稍后再试",
+                    Some(json!({"error_code": "ai_probe_busy"})),
+                ),
+            ));
+        };
+        Ok(PreparedAiModelsRefresh {
+            provider_id: provider_id.to_owned(),
+            permit,
+        })
+    }
+
+    /// 三级模型发现刷新（§3.1 / I7 / PR-08）：每次发网前按最终有效 URL 实时复核启用态、绑定范围、密钥代次与动态自环端口，
+    /// 锁外经 Tokio 异步客户端在共享总截止时间（20 秒）内拉取，并由 `tokio::select!` 实时响应客户端 TCP 断连与停机取消，
+    /// 事务内再次核对目标一致性后合并并保留手工条目与能力覆写。
+    pub(crate) fn execute_ai_provider_models_refresh(
+        &self,
+        prepared: PreparedAiModelsRefresh,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Vec<u8> {
+        let PreparedAiModelsRefresh {
+            provider_id,
+            permit,
+        } = prepared;
+        let _permit = permit;
+        let provider_id = provider_id.as_str();
         let Some(db_mutex) = self.runtime_db.as_ref() else {
             return http_json(503, failure("运行时数据库未启用", None));
         };
@@ -1029,44 +1135,81 @@ impl ApiService {
 
         let initial_scope = initial_target.binding_scope.clone();
         let initial_key_rev = initial_target.key_revision;
+        let disconnect_for_hop = disconnect_rx.clone();
+        let disconnect_for_after = disconnect_rx.clone();
 
-        // 每次真正发网前重新持短锁核验：启用态、最终有效 URL 绑定范围、密钥代次与实时自环端口
+        // 每次真正发网前重新持短锁核验：启用态、最终有效 URL 绑定范围、密钥代次、实时自环端口及客户端是否断连
         let verify_hop = |effective_url: &str| -> Result<
             laser_runtime::provider_registry::VerifiedOutboundTarget,
-            ProviderRegistryError,
+            RefreshFetchError,
         > {
+            if self.is_shutdown_requested()
+                || disconnect_for_hop.as_ref().is_some_and(|rx| *rx.borrow())
+            {
+                return Err(RefreshFetchError::Cancelled);
+            }
             let live_ports = self.self_forbid_loopback_ports();
             let db = db_mutex.lock().map_err(|_| {
-                ProviderRegistryError::CorruptedOrInconsistent("运行时数据库锁失败".into())
+                RefreshFetchError::Registry(ProviderRegistryError::CorruptedOrInconsistent(
+                    "运行时数据库锁失败".into(),
+                ))
             })?;
-            let hop = verify_provider_outbound_target(
-                &db,
-                provider_id,
-                effective_url,
-                &live_ports,
-                true,
-            )?;
+            let hop =
+                verify_provider_outbound_target(&db, provider_id, effective_url, &live_ports, true)
+                    .map_err(RefreshFetchError::Registry)?;
             if hop.binding_scope != initial_scope || hop.key_revision != initial_key_rev {
                 let current_rev = read_registry_snapshot(&db)
                     .map(|s| s.registry_revision)
                     .unwrap_or(0);
-                return Err(ProviderRegistryError::RevisionConflict {
-                    current_revision: current_rev,
-                });
+                return Err(RefreshFetchError::Registry(
+                    ProviderRegistryError::RevisionConflict {
+                        current_revision: current_rev,
+                    },
+                ));
             }
             Ok(hop)
         };
 
-        // 2. 锁外执行协议族专属三级发现（每一跳 HTTP 前均经过 verify_hop 门禁）
-        let (discovered, partial_refresh) = match fetch_provider_models(
-            initial_target.protocol,
-            initial_target.gateway_preset,
-            &initial_target.base_url,
-            &verify_hop,
-        ) {
-            Ok(pair) => pair,
-            Err(RefreshFetchError::Registry(err)) => return registry_error_json(&err),
-            Err(RefreshFetchError::Upstream(detail)) => {
+        // 2. 锁外执行协议族专属三级异步发现（每一跳 HTTP 前均经过 verify_hop 门禁，全程受 tokio::select! 断连/关停中断）
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
+        let total_deadline = Instant::now() + MODELS_REFRESH_TOTAL_TIMEOUT;
+        let rt = match self.ai_runtime() {
+            Ok(rt) => rt,
+            Err(msg) => return http_json(500, failure(msg, None)),
+        };
+        let fetch_outcome = rt.block_on(async {
+            crate::draw_ai_cloud::async_upstream::run_cancellable(
+                cancel_rx,
+                disconnect_rx,
+                shutdown,
+                async {
+                    Ok(fetch_provider_models_async(
+                        initial_target.protocol,
+                        initial_target.gateway_preset,
+                        &initial_target.base_url,
+                        total_deadline,
+                        &verify_hop,
+                    )
+                    .await)
+                },
+            )
+            .await
+        });
+
+        let (discovered, partial_refresh) = match fetch_outcome {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(RefreshFetchError::Cancelled)) | Err(_) => {
+                return http_json(
+                    409,
+                    failure(
+                        "模型刷新已取消",
+                        Some(json!({"error_code": "draw_ai_cancelled"})),
+                    ),
+                );
+            }
+            Ok(Err(RefreshFetchError::Registry(err))) => return registry_error_json(&err),
+            Ok(Err(RefreshFetchError::Upstream(detail))) => {
                 return http_json(
                     502,
                     failure(
@@ -1076,6 +1219,18 @@ impl ApiService {
                 );
             }
         };
+
+        if self.is_shutdown_requested()
+            || disconnect_for_after.as_ref().is_some_and(|rx| *rx.borrow())
+        {
+            return http_json(
+                409,
+                failure(
+                    "模型刷新已取消",
+                    Some(json!({"error_code": "draw_ai_cancelled"})),
+                ),
+            );
+        }
 
         // 3. 在统一锁下以最新库记录核对目标一致后合并写回（不冲掉并发编辑的手填模型与 capability_overrides）
         let _reg_guard = match registry_write_lock().lock() {
@@ -1281,68 +1436,84 @@ fn parse_gemini_models_page(val: &Value) -> Vec<ProviderModelEntry> {
 }
 
 enum RefreshFetchError {
+    Cancelled,
     Registry(ProviderRegistryError),
     Upstream(String),
 }
 
-fn fetch_provider_models<F>(
+async fn fetch_provider_models_async<F>(
     protocol: ProviderProtocolFamily,
     gateway_preset: Option<LocalGatewayPreset>,
     base_url: &str,
+    total_deadline: Instant,
     verify_hop: &F,
 ) -> Result<(Vec<ProviderModelEntry>, bool), RefreshFetchError>
 where
     F: Fn(
         &str,
-    ) -> Result<
-        laser_runtime::provider_registry::VerifiedOutboundTarget,
-        ProviderRegistryError,
-    >,
+    )
+        -> Result<laser_runtime::provider_registry::VerifiedOutboundTarget, RefreshFetchError>,
 {
+    use crate::draw_ai_cloud::async_upstream::{
+        async_probe_get_with_client, async_probe_post_json_with_client, build_async_pinned_client,
+    };
+
     let models_base = provider_models_base(protocol, base_url);
+    let hop_deadline = |cap: Duration| -> Option<Instant> {
+        let now = Instant::now();
+        if now >= total_deadline {
+            None
+        } else {
+            Some((now + cap).min(total_deadline))
+        }
+    };
+
     match protocol {
         ProviderProtocolFamily::OpenRouter => {
-            let deadline = Instant::now() + OPENROUTER_REFRESH_BUDGET;
+            let or_deadline = (Instant::now() + OPENROUTER_REFRESH_BUDGET).min(total_deadline);
             let main_url = format!("{models_base}/models");
-            let rem1 = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| {
-                    RefreshFetchError::Upstream("拉取 OpenRouter 模型列表超时".into())
-                })?;
-            let client = build_pinned_blocking_client_for_url(&main_url, rem1, true)
-                .map_err(RefreshFetchError::Upstream)?;
+            let client = build_async_pinned_client(&main_url, or_deadline, 8, true)
+                .await
+                .map_err(|e| RefreshFetchError::Upstream(e.message))?;
             // I7：完成 DNS 解析固定客户端后，紧邻发送再核验启用态、密钥代次与实时端口
-            let hop1 = verify_hop(&main_url).map_err(RefreshFetchError::Registry)?;
-            let resp1 = apply_auth_header(
-                client.get(&main_url).header("Accept", "application/json"),
+            let hop1 = verify_hop(&main_url)?;
+            let (_, val1) = async_probe_get_with_client(
+                &client,
+                &main_url,
                 hop1.auth_header_scheme,
                 hop1.api_key(),
+                or_deadline,
+                8,
+                MAX_REFRESH_RESPONSE_BYTES,
             )
-            .send()
-            .map_err(|_| RefreshFetchError::Upstream("无法拉取 OpenRouter /models 列表".into()))?;
-            let (_, val1) = read_bounded_json(resp1, MAX_REFRESH_RESPONSE_BYTES)
-                .map_err(RefreshFetchError::Upstream)?;
+            .await
+            .map_err(|(_, detail)| RefreshFetchError::Upstream(detail))?;
 
             // 共享 8 秒预算内再拉取 /images/models 融合生图/改图端点（固定客户端后紧邻发送复核）
             let mut partial = false;
-            let val2 = if let Some(rem2) = deadline.checked_duration_since(Instant::now())
-                && !rem2.is_zero()
+            let val2 = if or_deadline
+                .checked_duration_since(Instant::now())
+                .is_some_and(|d| !d.is_zero())
             {
                 let img_url = format!("{models_base}/images/models");
-                if let Ok(c2) = build_pinned_blocking_client_for_url(&img_url, rem2, true) {
-                    let hop2 = verify_hop(&img_url).map_err(RefreshFetchError::Registry)?;
-                    if let Ok(resp2) = apply_auth_header(
-                        c2.get(&img_url).header("Accept", "application/json"),
+                if let Ok(c2) = build_async_pinned_client(&img_url, or_deadline, 8, true).await {
+                    let hop2 = verify_hop(&img_url)?;
+                    match async_probe_get_with_client(
+                        &c2,
+                        &img_url,
                         hop2.auth_header_scheme,
                         hop2.api_key(),
+                        or_deadline,
+                        8,
+                        MAX_REFRESH_RESPONSE_BYTES,
                     )
-                    .send()
-                        && let Ok((_, v2)) = read_bounded_json(resp2, MAX_REFRESH_RESPONSE_BYTES)
+                    .await
                     {
-                        Some(v2)
-                    } else {
-                        partial = true;
-                        None
+                        Ok((_, v2)) => Some(v2),
+                        Err(_) => {
+                            partial = true;
+                            None
+                        }
                     }
                 } else {
                     partial = true;
@@ -1359,31 +1530,43 @@ where
             if gateway_preset == Some(LocalGatewayPreset::Magpie) =>
         {
             let main_url = format!("{models_base}/models");
-            let client = build_pinned_blocking_client_for_url(&main_url, PROBE_TIMEOUT, true)
-                .map_err(RefreshFetchError::Upstream)?;
-            let hop1 = verify_hop(&main_url).map_err(RefreshFetchError::Registry)?;
-            let resp1 = apply_auth_header(
-                client.get(&main_url).header("Accept", "application/json"),
+            let d1 = hop_deadline(PROBE_TIMEOUT).ok_or_else(|| {
+                RefreshFetchError::Upstream("拉取 Magpie /models 列表超时".into())
+            })?;
+            let client = build_async_pinned_client(&main_url, d1, PROBE_TIMEOUT.as_secs(), true)
+                .await
+                .map_err(|e| RefreshFetchError::Upstream(e.message))?;
+            let hop1 = verify_hop(&main_url)?;
+            let (_, chat_val) = async_probe_get_with_client(
+                &client,
+                &main_url,
                 hop1.auth_header_scheme,
                 hop1.api_key(),
+                d1,
+                PROBE_TIMEOUT.as_secs(),
+                MAX_REFRESH_RESPONSE_BYTES,
             )
-            .send()
-            .map_err(|_| RefreshFetchError::Upstream("无法拉取 Magpie /models 列表".into()))?;
-            let (_, chat_val) = read_bounded_json(resp1, MAX_REFRESH_RESPONSE_BYTES)
-                .map_err(RefreshFetchError::Upstream)?;
+            .await
+            .map_err(|(_, detail)| RefreshFetchError::Upstream(detail))?;
             let mut entries = parse_compat_list(&chat_val, false);
 
             // 按 yetone/magpie 接入规范显式拉取 /models?kind=image，固定客户端后紧邻发送复核
             let img_url = format!("{models_base}/models?kind=image");
-            if let Ok(c2) = build_pinned_blocking_client_for_url(&img_url, PROBE_TIMEOUT, true) {
-                let hop2 = verify_hop(&img_url).map_err(RefreshFetchError::Registry)?;
-                if let Ok(resp2) = apply_auth_header(
-                    c2.get(&img_url).header("Accept", "application/json"),
+            if let Some(d2) = hop_deadline(PROBE_TIMEOUT)
+                && let Ok(c2) =
+                    build_async_pinned_client(&img_url, d2, PROBE_TIMEOUT.as_secs(), true).await
+            {
+                let hop2 = verify_hop(&img_url)?;
+                if let Ok((_, img_val)) = async_probe_get_with_client(
+                    &c2,
+                    &img_url,
                     hop2.auth_header_scheme,
                     hop2.api_key(),
+                    d2,
+                    PROBE_TIMEOUT.as_secs(),
+                    MAX_REFRESH_RESPONSE_BYTES,
                 )
-                .send()
-                    && let Ok((_, img_val)) = read_bounded_json(resp2, MAX_REFRESH_RESPONSE_BYTES)
+                .await
                 {
                     for img_entry in parse_compat_list(&img_val, true) {
                         if let Some(existing) = entries.iter_mut().find(|e| e.id == img_entry.id) {
@@ -1416,18 +1599,25 @@ where
                 .unwrap_or(&models_base)
                 .trim_end_matches('/');
             let tags_url = format!("{root}/api/tags");
-            let client = build_pinned_blocking_client_for_url(&tags_url, PROBE_TIMEOUT, true)
-                .map_err(RefreshFetchError::Upstream)?;
-            let hop_tags = verify_hop(&tags_url).map_err(RefreshFetchError::Registry)?;
-            let mut entries = match apply_auth_header(
-                client.get(&tags_url).header("Accept", "application/json"),
+            let d_tags = hop_deadline(PROBE_TIMEOUT)
+                .ok_or_else(|| RefreshFetchError::Upstream("拉取 Ollama 模型列表超时".into()))?;
+            let client =
+                build_async_pinned_client(&tags_url, d_tags, PROBE_TIMEOUT.as_secs(), true)
+                    .await
+                    .map_err(|e| RefreshFetchError::Upstream(e.message))?;
+            let hop_tags = verify_hop(&tags_url)?;
+            let mut entries = match async_probe_get_with_client(
+                &client,
+                &tags_url,
                 hop_tags.auth_header_scheme,
                 hop_tags.api_key(),
+                d_tags,
+                PROBE_TIMEOUT.as_secs(),
+                MAX_REFRESH_RESPONSE_BYTES,
             )
-            .send()
-            .map(|r| read_bounded_json(r, MAX_REFRESH_RESPONSE_BYTES))
+            .await
             {
-                Ok(Ok((_, val))) => {
+                Ok((_, val)) => {
                     let mut list = Vec::new();
                     if let Some(models) = val.get("models").and_then(Value::as_array) {
                         for item in models {
@@ -1455,26 +1645,33 @@ where
                     }
                     list
                 }
-                _ => {
+                Err(_) => {
                     let v1_url = format!("{models_base}/models");
-                    let c_v1 = build_pinned_blocking_client_for_url(&v1_url, PROBE_TIMEOUT, true)
-                        .map_err(RefreshFetchError::Upstream)?;
-                    let hop_v1 = verify_hop(&v1_url).map_err(RefreshFetchError::Registry)?;
-                    let resp = apply_auth_header(
-                        c_v1.get(&v1_url).header("Accept", "application/json"),
+                    let d_v1 = hop_deadline(PROBE_TIMEOUT).ok_or_else(|| {
+                        RefreshFetchError::Upstream("拉取 Ollama 模型列表超时".into())
+                    })?;
+                    let c_v1 =
+                        build_async_pinned_client(&v1_url, d_v1, PROBE_TIMEOUT.as_secs(), true)
+                            .await
+                            .map_err(|e| RefreshFetchError::Upstream(e.message))?;
+                    let hop_v1 = verify_hop(&v1_url)?;
+                    let (_, val) = async_probe_get_with_client(
+                        &c_v1,
+                        &v1_url,
                         hop_v1.auth_header_scheme,
                         hop_v1.api_key(),
+                        d_v1,
+                        PROBE_TIMEOUT.as_secs(),
+                        MAX_REFRESH_RESPONSE_BYTES,
                     )
-                    .send()
-                    .map_err(|_| RefreshFetchError::Upstream("无法拉取 Ollama 模型列表".into()))?;
-                    let (_, val) = read_bounded_json(resp, MAX_REFRESH_RESPONSE_BYTES)
-                        .map_err(RefreshFetchError::Upstream)?;
+                    .await
+                    .map_err(|(_, detail)| RefreshFetchError::Upstream(detail))?;
                     parse_compat_list(&val, false)
                 }
             };
 
-            // 3 秒总预算内有界调用同源 POST /api/show 读取原生 capabilities（每次完成固定客户端后紧邻发送复核）
-            let show_deadline = Instant::now() + OLLAMA_SHOW_BUDGET;
+            // 3 秒预算（且受总截止时间约束）内有界调用同源 POST /api/show 读取原生 capabilities
+            let show_deadline = (Instant::now() + OLLAMA_SHOW_BUDGET).min(total_deadline);
             let show_url = format!("{root}/api/show");
             for entry in entries.iter_mut().take(MAX_OLLAMA_SHOW_MODELS) {
                 let Some(rem) = show_deadline.checked_duration_since(Instant::now()) else {
@@ -1483,15 +1680,26 @@ where
                 if rem.is_zero() {
                     break;
                 }
-                if let Ok(c_show) = build_pinned_blocking_client_for_url(&show_url, rem, true) {
-                    let hop_show = verify_hop(&show_url).map_err(RefreshFetchError::Registry)?;
-                    if let Ok(resp) = apply_auth_header(
-                        c_show.post(&show_url).json(&json!({"model": entry.id})),
+                if let Ok(c_show) = build_async_pinned_client(
+                    &show_url,
+                    show_deadline,
+                    OLLAMA_SHOW_BUDGET.as_secs(),
+                    true,
+                )
+                .await
+                {
+                    let hop_show = verify_hop(&show_url)?;
+                    if let Ok((_, show_val)) = async_probe_post_json_with_client(
+                        &c_show,
+                        &show_url,
                         hop_show.auth_header_scheme,
                         hop_show.api_key(),
+                        &json!({"model": entry.id}),
+                        show_deadline,
+                        OLLAMA_SHOW_BUDGET.as_secs(),
+                        MAX_SMALL_PROBE_BYTES,
                     )
-                    .send()
-                        && let Ok((_, show_val)) = read_bounded_json(resp, MAX_SMALL_PROBE_BYTES)
+                    .await
                     {
                         *entry = parse_ollama_show_capabilities(&entry.id, &show_val);
                     }
@@ -1504,22 +1712,40 @@ where
             let mut page_token: Option<String> = None;
             let mut partial = false;
             for page in 0..MAX_MODEL_PAGES {
+                let Some(d) = hop_deadline(PROBE_TIMEOUT) else {
+                    if page == 0 {
+                        return Err(RefreshFetchError::Upstream(
+                            "拉取 Gemini 模型列表超时".into(),
+                        ));
+                    }
+                    partial = true;
+                    break;
+                };
                 let url = match page_token.as_deref() {
                     Some(tok) => format!("{models_base}/v1beta/models?pageToken={tok}"),
                     None => format!("{models_base}/v1beta/models"),
                 };
-                let client = build_pinned_blocking_client_for_url(&url, PROBE_TIMEOUT, true)
-                    .map_err(RefreshFetchError::Upstream)?;
-                let hop = verify_hop(&url).map_err(RefreshFetchError::Registry)?;
-                let res = apply_auth_header(
-                    client.get(&url).header("Accept", "application/json"),
+                let client =
+                    match build_async_pinned_client(&url, d, PROBE_TIMEOUT.as_secs(), true).await {
+                        Ok(c) => c,
+                        Err(e) if page == 0 => return Err(RefreshFetchError::Upstream(e.message)),
+                        Err(_) => {
+                            partial = true;
+                            break;
+                        }
+                    };
+                let hop = verify_hop(&url)?;
+                match async_probe_get_with_client(
+                    &client,
+                    &url,
                     hop.auth_header_scheme,
                     hop.api_key(),
+                    d,
+                    PROBE_TIMEOUT.as_secs(),
+                    MAX_REFRESH_RESPONSE_BYTES,
                 )
-                .send()
-                .map_err(|_| "拉取 Gemini 模型列表失败".to_owned())
-                .and_then(|r| read_bounded_json(r, MAX_REFRESH_RESPONSE_BYTES));
-                match res {
+                .await
+                {
                     Ok((_, val)) => {
                         all.extend(parse_gemini_models_page(&val));
                         let next_tok = val
@@ -1536,7 +1762,7 @@ where
                             partial = true;
                         }
                     }
-                    Err(e) if page == 0 => return Err(RefreshFetchError::Upstream(e)),
+                    Err((_, e)) if page == 0 => return Err(RefreshFetchError::Upstream(e)),
                     Err(_) => {
                         partial = true;
                         break;
@@ -1552,22 +1778,38 @@ where
             let mut after: Option<String> = None;
             let mut partial = false;
             for page in 0..MAX_MODEL_PAGES {
+                let Some(d) = hop_deadline(PROBE_TIMEOUT) else {
+                    if page == 0 {
+                        return Err(RefreshFetchError::Upstream("拉取模型列表超时".into()));
+                    }
+                    partial = true;
+                    break;
+                };
                 let url = match after.as_deref() {
                     Some(last) => format!("{models_base}/models?after={last}"),
                     None => format!("{models_base}/models"),
                 };
-                let client = build_pinned_blocking_client_for_url(&url, PROBE_TIMEOUT, true)
-                    .map_err(RefreshFetchError::Upstream)?;
-                let hop = verify_hop(&url).map_err(RefreshFetchError::Registry)?;
-                let res = apply_auth_header(
-                    client.get(&url).header("Accept", "application/json"),
+                let client =
+                    match build_async_pinned_client(&url, d, PROBE_TIMEOUT.as_secs(), true).await {
+                        Ok(c) => c,
+                        Err(e) if page == 0 => return Err(RefreshFetchError::Upstream(e.message)),
+                        Err(_) => {
+                            partial = true;
+                            break;
+                        }
+                    };
+                let hop = verify_hop(&url)?;
+                match async_probe_get_with_client(
+                    &client,
+                    &url,
                     hop.auth_header_scheme,
                     hop.api_key(),
+                    d,
+                    PROBE_TIMEOUT.as_secs(),
+                    MAX_REFRESH_RESPONSE_BYTES,
                 )
-                .send()
-                .map_err(|_| "拉取模型列表失败".to_owned())
-                .and_then(|r| read_bounded_json(r, MAX_REFRESH_RESPONSE_BYTES));
-                match res {
+                .await
+                {
                     Ok((_, val)) => {
                         let page_items = parse_compat_list(&val, false);
                         all.extend(page_items);
@@ -1589,7 +1831,7 @@ where
                             partial = true;
                         }
                     }
-                    Err(e) if page == 0 => return Err(RefreshFetchError::Upstream(e)),
+                    Err((_, e)) if page == 0 => return Err(RefreshFetchError::Upstream(e)),
                     Err(_) => {
                         partial = true;
                         break;

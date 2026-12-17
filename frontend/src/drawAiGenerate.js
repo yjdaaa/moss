@@ -145,9 +145,11 @@ export function effectiveDrawAiRasterPxPerMm({ pixelSizeMm = null, lineIntervalS
 }
 
 /** 生成请求体（§2.6：长边默认 50 mm，后端再按幅面 80% 封顶）。 */
-export function buildDrawAiGenerateRequest({ preset, prompt, longSideMm, workArea, rasterPxPerMm, centerline = false }) {
+export function buildDrawAiGenerateRequest({ preset, prompt, longSideMm, workArea, rasterPxPerMm, centerline = false, requestId = "" }) {
   const body = { preset, prompt: String(prompt || "").trim() };
   if (centerline && preset === "line_art") body.centerline = true;
+  const reqId = String(requestId || "").trim();
+  if (reqId) body.request_id = reqId;
   const longSide = Number(longSideMm);
   if (Number.isFinite(longSide) && longSide > 0) body.target_long_side_mm = longSide;
   const w = Number(workArea?.width_mm);

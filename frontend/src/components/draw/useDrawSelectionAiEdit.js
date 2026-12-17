@@ -4,7 +4,7 @@
 // 撤回（§1.6）：所有改动只经 commit() 用 captureUpdate IMMEDIATELY 写进 Excalidraw 原生撤销栈（Cmd/Ctrl+Z 可找回元素），
 // 同时自存一份“改动前元素 + 图层”快照给浮条的撤回按钮用；之后画布或图层又变了就作废。
 // 异步请求回来后按 id 重新取元素：已删除或换了图就放弃结果，只是挪了位置就跟着新位置走。
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CaptureUpdateAction,
   convertToExcalidrawElements,
@@ -15,9 +15,12 @@ import {
 import { getJson, postJson } from "../../api/client.js";
 import { showConfirm } from "../../appDialog.js";
 import {
+  aiProviderErrorCode,
   buildExpectedEditTarget,
   buildRegistryEditConsentKey,
+  cancelDrawAiRequest,
   formatScopeDisplay,
+  generateDrawAiRequestId,
   isDrawAiTargetChanged,
 } from "../../aiProviders.js";
 import { drawAiErrorMessage, drawAiProvider, DRAW_AI_LAYER_LABELS } from "../../drawAiGenerate.js";
@@ -125,7 +128,9 @@ async function callDrawOp(body, route = "/api/draw/local-op", timeoutMs = 60_000
   return data.result;
 }
 
-async function resolveInstruction(selection, element, instruction, surfaceOnlyMaterial, setStatus) {
+const CANCELLED_MESSAGE = "已取消等待（云端已受理的异步生图可能仍计费）";
+
+async function resolveInstruction(selection, element, instruction, surfaceOnlyMaterial, setStatus, trackReq) {
   setStatus("正在读取模型设置…");
   const res = await getJson("/api/draw/ai-settings", { timeoutMs: 15_000 });
   const status = res.ok && res.data?.success ? res.data.result : null;
@@ -148,13 +153,23 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
   if (shouldParse) {
     setStatus("正在用文本模型解析指令…");
     const size = elementSizeMm(element);
-    const response = await postJson("/api/draw/ai-parse-instruction", {
-      instruction,
-      is_bitmap: selection.kind === "bitmap",
-      current_width_mm: size.width_mm,
-      current_height_mm: size.height_mm,
-      surface_only_material: surfaceOnlyMaterial,
-    }, { timeoutMs: 20_000 });
+    const req = trackReq.start();
+    let response;
+    try {
+      response = await postJson("/api/draw/ai-parse-instruction", {
+        instruction,
+        is_bitmap: selection.kind === "bitmap",
+        current_width_mm: size.width_mm,
+        current_height_mm: size.height_mm,
+        surface_only_material: surfaceOnlyMaterial,
+        request_id: req.requestId,
+      }, { timeoutMs: 20_000, signal: req.controller.signal });
+    } finally {
+      trackReq.clear(req);
+    }
+    if (req.cancelled || (response.status === 409 && aiProviderErrorCode(response) === "draw_ai_cancelled")) {
+      return { route: "cancelled" };
+    }
     if (!response.ok || !response.data?.success) {
       throw new Error(drawAiErrorMessage(response));
     }
@@ -185,12 +200,13 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
   return { route: "semantic_edit", settings, status };
 }
 
-function buildSemanticEditBody(element, instruction, status, file) {
+function buildSemanticEditBody(element, instruction, status, file, requestId) {
   const settings = status?.settings || {};
   const body = {
     image_data_url: file.dataURL,
     instruction,
     size: elementSizeMm(element),
+    request_id: requestId,
   };
   const expectedTarget = buildExpectedEditTarget(status);
   if (expectedTarget) {
@@ -205,13 +221,24 @@ function buildSemanticEditBody(element, instruction, status, file) {
   return body;
 }
 
-async function prepareSemanticEdit(element, instruction, status, file, setStatus) {
-  const sendOnce = async (currentStatus) => postJson(
-    "/api/draw/ai-edit",
-    buildSemanticEditBody(element, instruction, currentStatus, file),
-    { timeoutMs: 120_000 },
-  );
-  let res = await sendOnce(status);
+async function prepareSemanticEdit(element, instruction, status, file, setStatus, trackReq) {
+  const sendOnce = async (currentStatus) => {
+    const req = trackReq.start();
+    try {
+      const res = await postJson(
+        "/api/draw/ai-edit",
+        buildSemanticEditBody(element, instruction, currentStatus, file, req.requestId),
+        { timeoutMs: 120_000, signal: req.controller.signal },
+      );
+      return { res, req };
+    } finally {
+      trackReq.clear(req);
+    }
+  };
+  let { res, req } = await sendOnce(status);
+  if (req.cancelled || (res.status === 409 && aiProviderErrorCode(res) === "draw_ai_cancelled")) {
+    return { cancelled: true, cancelledMessage: CANCELLED_MESSAGE };
+  }
   // 断言 A06：后端检测到协议/源站/租户路径/账本版本漂移返回 409 draw_ai_target_changed，刷新配置并强制重弹确认
   if (isDrawAiTargetChanged(res)) {
     setStatus("目标 AI 服务已变化，正在刷新配置并重新确认…");
@@ -230,7 +257,10 @@ async function prepareSemanticEdit(element, instruction, status, file, setStatus
     const confirmed = await confirmImageUpload(freshStatus, instruction, { forcePrompt: true });
     if (!confirmed) return { cancelled: true };
     setStatus("正在进行云端语义重绘…");
-    res = await sendOnce(freshStatus);
+    ({ res, req } = await sendOnce(freshStatus));
+    if (req.cancelled || (res.status === 409 && aiProviderErrorCode(res) === "draw_ai_cancelled")) {
+      return { cancelled: true, cancelledMessage: CANCELLED_MESSAGE };
+    }
   }
   const data = res.data || {};
   if (!res.ok || !data.success) {
@@ -369,6 +399,31 @@ export function useDrawSelectionAiEdit({
   undoRef.current = undo;
   const surfaceOnlyRef = useRef(Boolean(surfaceOnlyMaterial));
   surfaceOnlyRef.current = Boolean(surfaceOnlyMaterial);
+  const activeAiReqRef = useRef(null);
+
+  const cancelActive = useCallback(() => {
+    const active = activeAiReqRef.current;
+    if (!active) return;
+    active.cancelled = true;
+    activeAiReqRef.current = null;
+    active.controller.abort();
+    setWorking("");
+    setStatus(CANCELLED_MESSAGE);
+    if (active.requestId) {
+      void cancelDrawAiRequest(active.requestId);
+    }
+  }, [setStatus]);
+
+  useEffect(() => () => {
+    const active = activeAiReqRef.current;
+    if (!active) return;
+    active.cancelled = true;
+    activeAiReqRef.current = null;
+    active.controller.abort();
+    if (active.requestId) {
+      void cancelDrawAiRequest(active.requestId);
+    }
+  }, []);
 
   const selection = useMemo(() => {
     const appState = excalidrawAPI?.getAppState?.();
@@ -461,8 +516,28 @@ export function useDrawSelectionAiEdit({
       try {
         if (kind === "other") throw new Error("这个元素不能微调");
         if (action === "ai_edit") {
+          const trackReq = {
+            start: () => {
+              const req = {
+                requestId: generateDrawAiRequestId(),
+                controller: new AbortController(),
+                cancelled: false,
+              };
+              activeAiReqRef.current = req;
+              return req;
+            },
+            clear: (req) => {
+              if (activeAiReqRef.current === req) {
+                activeAiReqRef.current = null;
+              }
+            },
+          };
           label = ACTION_LABELS.parse;
-          const result = await resolveInstruction(selection, element, instruction, surfaceOnlyRef.current, setStatus);
+          const result = await resolveInstruction(selection, element, instruction, surfaceOnlyRef.current, setStatus, trackReq);
+          if (result.route === "cancelled") {
+            setStatus(CANCELLED_MESSAGE);
+            return;
+          }
           checkedElement(excalidrawAPI, element);
           if (result.route === "semantic_edit") {
             const file = excalidrawAPI.getFiles()[element.fileId];
@@ -475,9 +550,9 @@ export function useDrawSelectionAiEdit({
             label = ACTION_LABELS.ai_edit;
             setWorking("ai_edit");
             setStatus("正在进行云端语义重绘…");
-            const draft = await prepareSemanticEdit(element, instruction, result.status, file, setStatus);
+            const draft = await prepareSemanticEdit(element, instruction, result.status, file, setStatus, trackReq);
             if (draft.cancelled) {
-              setStatus("已取消，没有发送图片");
+              setStatus(draft.cancelledMessage || "已取消，没有发送图片");
               return;
             }
             applyEdits(element, draft, label);
@@ -527,6 +602,7 @@ export function useDrawSelectionAiEdit({
     undoLabel: canUndo ? undo.label : "",
     runAction,
     runInstruction,
+    cancelActive,
     undoLast,
     commitWithUndo: commit,
   };

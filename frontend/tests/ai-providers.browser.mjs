@@ -97,7 +97,10 @@ try {
   let simulateNextSlotConflict = false;
   let simulateNextEditDrift = false;
   let simulateNextEditDriftToDisabledText = false;
+  let simulateNextEditSlow = false;
   const aiEditPayloads = [];
+  const aiGeneratePayloads = [];
+  const aiCancelPayloads = [];
   const draftTestPayloads = [];
   const updateProviderPayloads = [];
   const importCommitPayloads = [];
@@ -363,14 +366,62 @@ try {
       }
       registry.slots[slot] = b.binding;
       registry.registry_revision += 1;
+      if (slot === "draw_image") {
+        if (b.binding?.mode === "registry_ref") {
+          drawStatus = {
+            ...drawStatus,
+            registry_revision: registry.registry_revision,
+            draw_image: {
+              readiness: "ready",
+              binding_mode: "registry_ref",
+              provider_id: b.binding.provider_id,
+              model: b.binding.model_id,
+            },
+          };
+        } else {
+          drawStatus = {
+            ...drawStatus,
+            registry_revision: registry.registry_revision,
+            draw_image: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+          };
+        }
+      }
       return json({ success: true, result: { registry_revision: registry.registry_revision } });
     }
     if (url.pathname === "/api/draw/ai-settings") {
       return json({ success: true, result: drawStatus });
     }
+    if (url.pathname === "/api/draw/ai-generate") {
+      const b = body();
+      aiGeneratePayloads.push(b);
+      // 模拟慢上游，等待测试点击取消按钮后再收尾
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      return json({
+        success: false,
+        result: "已取消等待（云端已受理的异步生图可能仍计费）",
+        detail: { error_code: "draw_ai_cancelled" },
+      }, 409);
+    }
+    if (url.pathname === "/api/draw/ai-cancel") {
+      const b = body();
+      aiCancelPayloads.push(b);
+      return json({
+        success: true,
+        result: { cancelled: true, status: "accepted", request_id: b.request_id },
+      });
+    }
     if (url.pathname === "/api/draw/ai-edit") {
       const b = body();
       aiEditPayloads.push(b);
+      if (simulateNextEditSlow) {
+        simulateNextEditSlow = false;
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+        return json({
+          success: false,
+          result: "已取消等待（云端已受理的异步生图可能仍计费）",
+          detail: { error_code: "draw_ai_cancelled" },
+        }, 409);
+      }
       if (simulateNextEditDriftToDisabledText) {
         simulateNextEditDriftToDisabledText = false;
         drawStatus = {
@@ -669,10 +720,73 @@ try {
   await page.locator("#draw-ai-tab-registry").click();
   await page.locator('[data-provider-id="p_imported_ds"]').waitFor({ state: "visible" });
   assert.equal(await page.locator("#ai-slot-mode-draw_image").inputValue(), "legacy_standalone");
+
+  // 8) Phase 3：为 draw_image 槽位选择 chat_multimodal 生图方言并持久化到 extras.image_dialect
+  await page.locator("#ai-slot-mode-draw_image").selectOption("registry_ref");
+  await page.locator("#ai-slot-provider-draw_image").selectOption("p_1");
+  await page.locator("#ai-slot-model-draw_image").fill("flux-chat-img");
+  await page.locator("#ai-slot-dialect-draw_image").selectOption("chat_multimodal");
+  await page.locator("#ai-slot-save-draw_image").click();
+  await page.locator("#ai-reg-message").waitFor({ state: "visible" });
+  assert.equal(registry.slots.draw_image?.extras?.image_dialect, "chat_multimodal");
+
+  // 9) Phase 3：切回「生成」页发起生成，点击「取消」按钮必须真实调用 POST /api/draw/ai-cancel 并携带同一 request_id
+  await page.locator("#draw-ai-tab-generate").click();
+  await page.locator("#draw-ai-prompt").fill("一只柴犬");
+  await page.locator("#draw-ai-generate").click();
+  await page.locator("#draw-ai-cancel").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator("#draw-ai-cancel").click();
+  const cancelDeadline = Date.now() + 5_000;
+  while (aiCancelPayloads.length < 1 && Date.now() < cancelDeadline) {
+    await page.waitForTimeout(50);
+  }
+  assert.equal(aiGeneratePayloads.length, 1);
+  assert.equal(aiCancelPayloads.length, 1);
+  assert.ok(aiGeneratePayloads[0].request_id, "ai-generate 必须发送 request_id");
+  assert.equal(aiCancelPayloads[0].request_id, aiGeneratePayloads[0].request_id, "ai-cancel 必须携带同一次生成的 request_id");
+  assert.match(await page.locator("#draw-ai-message").textContent(), /已取消等待/);
   await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
+
+  // 10) Phase 3 选中浮条取消闭环：在慢 /api/draw/ai-edit 期间点击 #draw-ai-bar-cancel 必须发送同一 request_id 的 /api/draw/ai-cancel
+  drawStatus = {
+    ...drawStatus,
+    draw_text: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+    draw_edit: {
+      readiness: "ready",
+      binding_mode: "registry_ref",
+      provider_id: "p_imported_ds",
+      provider_name: "旧画板百炼",
+      protocol: "dashscope",
+      model: "qwen-image-edit",
+      binding_scope: {
+        protocol: "dashscope",
+        canonical_origin: "https://relay.example:443",
+        approved_service_path_prefix: "/tenant-b",
+      },
+    },
+  };
+  simulateNextEditSlow = true;
+  const prevEditCount = aiEditPayloads.length;
+  const prevCancelCount = aiCancelPayloads.length;
+  await page.locator(".draw-ai-bar-input").fill("改成复古版画风格");
+  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await page.locator("#draw-ai-bar-cancel").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator("#draw-ai-bar-cancel").click();
+  const editCancelDeadline = Date.now() + 5_000;
+  while (aiCancelPayloads.length <= prevCancelCount && Date.now() < editCancelDeadline) {
+    await page.waitForTimeout(50);
+  }
+  assert.equal(aiEditPayloads.length, prevEditCount + 1, "应发起 1 次慢 ai-edit");
+  assert.equal(aiCancelPayloads.length, prevCancelCount + 1, "点击浮条取消必须调用 /api/draw/ai-cancel");
+  assert.equal(
+    aiCancelPayloads[prevCancelCount].request_id,
+    aiEditPayloads[prevEditCount].request_id,
+    "浮条取消必须携带同一次 ai-edit 的 request_id",
+  );
 
   assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
-  console.log("PASS ai-providers.browser.mjs (PR-06 + A06)");
+  console.log("PASS ai-providers.browser.mjs (PR-06 + Phase 3 A06/A10 + SelectionBar Cancel)");
 } finally {
   if (browser) await browser.close();
   await vite.close();

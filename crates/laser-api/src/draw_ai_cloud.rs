@@ -8,22 +8,28 @@
 //!   局域网与配对手机都能调用（r113 ⑤）。
 //! - 上游请求禁止跟随重定向、90 秒超时（指令解析 15 秒）、同一时刻只允许一个；错误只回简短中文，不含密钥、完整地址或上游原文。
 
-mod download;
-mod images;
+pub(crate) mod async_upstream;
 mod text;
 
 use base64::Engine as _;
 use image::GrayImage;
 use laser_contracts::draw_ai::{
-    CraftPostStats, CraftStylePreset, DRAW_AI_DEFAULT_RASTER_PX_PER_MM, DRAW_AI_MAX_IMAGE_BYTES,
-    DRAW_AI_UPSTREAM_TIMEOUT_SECS, DrawAiBitmap, DrawAiChannel, DrawAiChannelReadiness,
-    DrawAiChannelStatus, DrawAiEditRequest, DrawAiError, DrawAiErrorCode, DrawAiExpectedTarget,
-    DrawAiGenerateRequest, DrawAiGenerateResult, DrawAiOutput, DrawAiParseInstructionRequest,
-    DrawAiParseInstructionResult, DrawAiProviderKind, DrawAiSettings, DrawAiSettingsStatus,
-    DrawAiSizeMm, DrawAiTargetScope, DrawLayerTarget, draw_ai_target_long_side_mm,
+    CraftPostStats, CraftStylePreset, DRAW_AI_DEFAULT_RASTER_PX_PER_MM,
+    DRAW_AI_UPSTREAM_TIMEOUT_SECS, DrawAiBitmap, DrawAiCancelRequest, DrawAiChannel,
+    DrawAiChannelReadiness, DrawAiChannelStatus, DrawAiEditRequest, DrawAiError, DrawAiErrorCode,
+    DrawAiExpectedTarget, DrawAiGenerateRequest, DrawAiGenerateResult, DrawAiOutput,
+    DrawAiParseInstructionRequest, DrawAiParseInstructionResult, DrawAiProviderKind,
+    DrawAiSettings, DrawAiSettingsStatus, DrawAiSizeMm, DrawAiTargetScope, DrawLayerTarget,
+    draw_ai_target_long_side_mm,
 };
 use laser_core::craft_post::{self, CleanOptions};
+use moss_ai_protocol::capability::ModelEndpointKind;
+use moss_ai_protocol::registry::{ImageApiDialect, ModelProviderRecord, ProviderProtocolFamily};
 
+use crate::ai_tasks::{
+    CancelTaskOutcome, RegisterTaskError, RegisteredAiTask, SlowPermit, caller_identity_key,
+    generate_request_id,
+};
 use crate::http::{failure, http_json, success, take_or_parse_json_object};
 use crate::{ApiService, read_runtime_settings};
 
@@ -214,194 +220,108 @@ fn invalid(message: impl Into<String>) -> DrawAiError {
     DrawAiError::new(DrawAiErrorCode::InvalidRequest, message)
 }
 
-/// 同一时刻只允许一个 AI 请求；离开作用域自动释放。
-struct BusyGuard<'a>(&'a std::sync::atomic::AtomicBool);
-
-impl<'a> BusyGuard<'a> {
-    fn acquire(flag: &'a std::sync::atomic::AtomicBool) -> Option<Self> {
-        flag.compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
-        .ok()
-        .map(|_| Self(flag))
-    }
-}
-
-impl Drop for BusyGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Release);
-    }
-}
-
 struct ResolvedDrawOutbound {
-    provider: DrawAiProviderKind,
+    protocol: ProviderProtocolFamily,
     base_url: String,
     api_key: Option<String>,
     strict_local_gateway: bool,
     model: String,
+    image_dialect: ImageApiDialect,
+    model_prefers_chat_image: bool,
+    credential_revision: u64,
 }
 
-/// 上游协议客户端：禁止重定向；错误按状态码给简短中文，不回显上游正文。
-struct Upstream<'a> {
-    provider: DrawAiProviderKind,
-    base_url: String,
-    api_key: Option<&'a str>,
-    strict_local_gateway: bool,
-    /// 请求超时（秒），生图/改图正式为 [`DRAW_AI_UPSTREAM_TIMEOUT_SECS`]，指令解析上限 15 秒，测试可调短。
-    timeout_secs: u64,
-}
-
-impl<'a> Upstream<'a> {
-    fn new(
-        provider: DrawAiProviderKind,
-        raw_base_url: &str,
-        api_key: &'a str,
+impl ResolvedDrawOutbound {
+    fn to_async_target(
+        &self,
         timeout_secs: u64,
-    ) -> Self {
-        Self::new_optional(provider, raw_base_url, Some(api_key), false, timeout_secs)
-    }
-
-    fn new_optional(
-        provider: DrawAiProviderKind,
-        raw_base_url: &str,
-        api_key: Option<&'a str>,
-        strict_local_gateway: bool,
-        timeout_secs: u64,
-    ) -> Self {
-        let base_url = normalized_upstream_base(provider, raw_base_url);
-        Self {
-            provider,
-            base_url,
-            api_key: api_key.filter(|k| !k.trim().is_empty()),
-            strict_local_gateway,
+        #[cfg(test)] poll_override_ms: Option<u64>,
+    ) -> async_upstream::AsyncDrawTarget {
+        async_upstream::AsyncDrawTarget {
+            protocol: self.protocol,
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            strict_local_gateway: self.strict_local_gateway,
+            model: self.model.clone(),
+            image_dialect: self.image_dialect,
+            model_prefers_chat_image: self.model_prefers_chat_image,
+            credential_revision: self.credential_revision,
             timeout_secs,
-        }
-    }
-
-    pub(super) fn provider(&self) -> DrawAiProviderKind {
-        self.provider
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!(
-            "{}/{}",
-            self.base_url.trim().trim_end_matches('/'),
-            path.trim_start_matches('/')
-        )
-    }
-
-    fn text_chat_path(&self) -> &'static str {
-        match self.provider {
-            DrawAiProviderKind::DashScope => "compatible-mode/v1/chat/completions",
-            DrawAiProviderKind::OpenRouter | DrawAiProviderKind::OpenAiCompat => "chat/completions",
-        }
-    }
-
-    fn test_path(&self) -> &'static str {
-        match self.provider {
-            DrawAiProviderKind::OpenRouter => "key",
-            DrawAiProviderKind::OpenAiCompat => "models",
-            DrawAiProviderKind::DashScope => "compatible-mode/v1/models",
-        }
-    }
-
-    fn models_path(&self) -> &'static str {
-        match self.provider {
-            DrawAiProviderKind::OpenRouter => "images/models",
-            DrawAiProviderKind::OpenAiCompat => "models",
-            DrawAiProviderKind::DashScope => "compatible-mode/v1/models",
-        }
-    }
-
-    fn client(
-        &self,
-        timeout: std::time::Duration,
-    ) -> Result<reqwest::blocking::Client, DrawAiError> {
-        crate::ai_providers::build_pinned_blocking_client_for_url(&self.base_url, timeout, true)
-            .map_err(|msg| DrawAiError::new(DrawAiErrorCode::DrawAiUpstreamFailed, msg))
-    }
-
-    fn attach_auth(
-        &self,
-        builder: reqwest::blocking::RequestBuilder,
-    ) -> reqwest::blocking::RequestBuilder {
-        match self.api_key {
-            Some(key) if !key.trim().is_empty() => builder.bearer_auth(key),
-            _ => builder,
-        }
-    }
-
-    fn get_json(&self, path: &str) -> Result<serde_json::Value, DrawAiError> {
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(SMALL_TIMEOUT_SECS);
-        let remaining = remaining_timeout(deadline, SMALL_TIMEOUT_SECS)?;
-        let request = self.attach_auth(self.client(remaining)?.get(self.url(path)));
-        read_json_detailed(request, SMALL_RESPONSE_BYTES, deadline, SMALL_TIMEOUT_SECS)
-            .map_err(UpstreamReadError::into_draw_error)
-    }
-
-    pub(super) fn post_json_detailed(
-        &self,
-        path: &str,
-        body: &serde_json::Value,
-        limit: usize,
-        deadline: std::time::Instant,
-    ) -> Result<serde_json::Value, UpstreamReadError> {
-        let remaining =
-            remaining_timeout(deadline, self.timeout_secs).map_err(UpstreamReadError::Fatal)?;
-        let request = self
-            .attach_auth(
-                self.client(remaining)
-                    .map_err(UpstreamReadError::Fatal)?
-                    .post(self.url(path)),
-            )
-            .json(body);
-        read_json_detailed(request, limit, deadline, self.timeout_secs)
-    }
-}
-
-pub(super) enum UpstreamReadError {
-    /// 上游返回非 2xx；`body` 仅限量截取前 8 KiB 供内部参数拒绝识别，绝不回显给用户或日志。
-    HttpStatus {
-        status: u16,
-        body: String,
-    },
-    Fatal(DrawAiError),
-}
-
-impl UpstreamReadError {
-    pub(super) fn into_draw_error(self) -> DrawAiError {
-        match self {
-            Self::HttpStatus { status, .. } => DrawAiError::new(
-                DrawAiErrorCode::DrawAiUpstreamFailed,
-                upstream_status_message(status),
-            ),
-            Self::Fatal(err) => err,
+            #[cfg(test)]
+            poll_interval_override_ms: poll_override_ms,
         }
     }
 }
 
-pub(super) fn remaining_timeout(
-    deadline: std::time::Instant,
-    budget_secs: u64,
-) -> Result<std::time::Duration, DrawAiError> {
-    deadline
-        .checked_duration_since(std::time::Instant::now())
-        .filter(|d| !d.is_zero())
-        .ok_or_else(|| {
-            DrawAiError::new(
-                DrawAiErrorCode::DrawAiUpstreamTimeout,
-                format!("模型服务 {budget_secs} 秒内没有返回，请稍后再试"),
-            )
-        })
+pub(crate) struct PreparedDrawAiGenerate {
+    request: DrawAiGenerateRequest,
+    channel: DrawAiChannel,
+    target: ResolvedDrawOutbound,
+    permit: SlowPermit,
+    task: RegisteredAiTask,
 }
 
-/// 识别 HTTP 200 响应里的内嵌错误（统一复用 Rank 0 `moss-ai-protocol::dialect`）。
-fn has_embedded_upstream_error(value: &serde_json::Value) -> bool {
-    moss_ai_protocol::dialect::has_embedded_upstream_error(value)
+pub(crate) struct PreparedDrawAiEdit {
+    request: DrawAiEditRequest,
+    preset: CraftStylePreset,
+    target: ResolvedDrawOutbound,
+    permit: SlowPermit,
+    task: RegisteredAiTask,
+}
+
+pub(crate) struct PreparedDrawAiParseInstruction {
+    request: DrawAiParseInstructionRequest,
+    target: ResolvedDrawOutbound,
+    permit: SlowPermit,
+    task: RegisteredAiTask,
+}
+
+pub(crate) struct PreparedDrawAiTest {
+    action: String,
+    provider: DrawAiProviderKind,
+    url: String,
+    api_key: String,
+    permit: SlowPermit,
+}
+
+fn model_prefers_chat_image_endpoint(provider: &ModelProviderRecord, model_id: &str) -> bool {
+    let Some(entry) = provider.models.iter().find(|item| item.id == model_id) else {
+        return false;
+    };
+    let has_chat = entry
+        .supported_endpoints
+        .contains(&ModelEndpointKind::ChatCompletions);
+    let has_images = entry
+        .supported_endpoints
+        .contains(&ModelEndpointKind::ImagesGenerations)
+        || entry
+            .supported_endpoints
+            .contains(&ModelEndpointKind::ImagesEdits);
+    has_chat && !has_images
+}
+
+fn validate_image_dialect_for_protocol(
+    protocol: ProviderProtocolFamily,
+    dialect: ImageApiDialect,
+) -> Result<(), String> {
+    match (protocol, dialect) {
+        (_, ImageApiDialect::Auto) => Ok(()),
+        (
+            ProviderProtocolFamily::OpenRouter
+            | ProviderProtocolFamily::OpenAiCompat
+            | ProviderProtocolFamily::LocalGateway,
+            ImageApiDialect::ImagesEndpoint | ImageApiDialect::ChatMultimodal,
+        ) => Ok(()),
+        (ProviderProtocolFamily::DashScope, _) => {
+            Err("阿里云百炼按确切模型版本自动分流，请将生图方言保持为「自动」".into())
+        }
+        (ProviderProtocolFamily::GeminiNative, _) => Err(
+            "Google Gemini 原生协议固定使用 :generateContent，请将生图方言保持为「自动」".into(),
+        ),
+        (_, ImageApiDialect::AsyncTask) => {
+            Err("当前协议族不支持异步任务生图方言，请设为「自动」、标准生图或 Chat 多模态".into())
+        }
+    }
 }
 
 /// DashScope 规范化基础地址：统一剥离尾部 `/compatible-mode/v1`、`/api/v1`、`/v1` 等协议后缀并保留中转租户路径前缀；
@@ -439,88 +359,12 @@ fn service_origin_changed(saved: &DrawAiSettings, next: &DrawAiSettings) -> bool
     }
 }
 
-const ERROR_SNIPPET_LIMIT: usize = 8 * 1024;
-
-pub(super) fn read_json_detailed(
-    request: reqwest::blocking::RequestBuilder,
-    limit: usize,
-    deadline: std::time::Instant,
-    budget_secs: u64,
-) -> Result<serde_json::Value, UpstreamReadError> {
-    use std::io::Read as _;
-    let upstream_failed = |message: String| {
-        UpstreamReadError::Fatal(DrawAiError::new(
-            DrawAiErrorCode::DrawAiUpstreamFailed,
-            message,
-        ))
-    };
-    let response = request.send().map_err(|error| {
-        if error.is_timeout() || std::time::Instant::now() >= deadline {
-            UpstreamReadError::Fatal(DrawAiError::new(
-                DrawAiErrorCode::DrawAiUpstreamTimeout,
-                format!("模型服务 {budget_secs} 秒内没有返回，请稍后再试"),
-            ))
-        } else {
-            upstream_failed("无法连接模型服务，请检查网络或接口地址".to_owned())
-        }
-    })?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        let mut snippet = Vec::new();
-        let _ = response
-            .take(ERROR_SNIPPET_LIMIT as u64)
-            .read_to_end(&mut snippet);
-        return Err(UpstreamReadError::HttpStatus {
-            status,
-            body: String::from_utf8_lossy(&snippet).into_owned(),
-        });
+fn legacy_protocol_family(provider: DrawAiProviderKind) -> ProviderProtocolFamily {
+    match provider {
+        DrawAiProviderKind::OpenRouter => ProviderProtocolFamily::OpenRouter,
+        DrawAiProviderKind::OpenAiCompat => ProviderProtocolFamily::OpenAiCompat,
+        DrawAiProviderKind::DashScope => ProviderProtocolFamily::DashScope,
     }
-    let mut bytes = Vec::new();
-    let mut limited = response.take(limit as u64 + 1);
-    let mut chunk = [0u8; 8192];
-    loop {
-        if std::time::Instant::now() >= deadline {
-            return Err(UpstreamReadError::Fatal(DrawAiError::new(
-                DrawAiErrorCode::DrawAiUpstreamTimeout,
-                format!("模型服务 {budget_secs} 秒内没有返回完整结果"),
-            )));
-        }
-        match limited.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                bytes.extend_from_slice(&chunk[..n]);
-                if bytes.len() > limit {
-                    return Err(UpstreamReadError::Fatal(DrawAiError::new(
-                        DrawAiErrorCode::DrawAiInvalidOutput,
-                        "模型服务返回的内容太大",
-                    )));
-                }
-            }
-            Err(error) => {
-                if error.kind() == std::io::ErrorKind::TimedOut
-                    || std::time::Instant::now() >= deadline
-                {
-                    return Err(UpstreamReadError::Fatal(DrawAiError::new(
-                        DrawAiErrorCode::DrawAiUpstreamTimeout,
-                        format!("模型服务 {budget_secs} 秒内没有返回完整结果"),
-                    )));
-                }
-                return Err(upstream_failed("读取模型服务的返回失败".to_owned()));
-            }
-        }
-    }
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
-        UpstreamReadError::Fatal(DrawAiError::new(
-            DrawAiErrorCode::DrawAiInvalidOutput,
-            "模型服务返回的不是有效 JSON",
-        ))
-    })?;
-    if has_embedded_upstream_error(&value) {
-        return Err(upstream_failed(
-            "模型服务返回了错误信息（请检查密钥、模型名或描述）".to_owned(),
-        ));
-    }
-    Ok(value)
 }
 
 fn upstream_status_message(status: u16) -> String {
@@ -617,12 +461,20 @@ impl ApiService {
         use laser_runtime::provider_registry::ProviderRegistryError;
         use moss_ai_protocol::registry::{KeyRequirement, ModelSlotKind, SlotBinding};
 
-        let legacy_channel = |model: &str| -> DrawAiChannelStatus {
+        let legacy_channel = |model: &str, check_image_edit: Option<bool>| -> DrawAiChannelStatus {
             let trimmed = model.trim();
-            let readiness = if legacy_has_key && !trimmed.is_empty() {
-                DrawAiChannelReadiness::Ready
+            let (readiness, reason) = if !legacy_has_key || trimmed.is_empty() {
+                (DrawAiChannelReadiness::Unconfigured, None)
+            } else if settings.provider == DrawAiProviderKind::DashScope
+                && let Some(is_edit) = check_image_edit
+                && let Err(err_reason) =
+                    moss_ai_protocol::image_async_task::resolve_dashscope_image_route(
+                        trimmed, is_edit,
+                    )
+            {
+                (DrawAiChannelReadiness::Invalid, Some(err_reason))
             } else {
-                DrawAiChannelReadiness::Unconfigured
+                (DrawAiChannelReadiness::Ready, None)
             };
             DrawAiChannelStatus {
                 readiness,
@@ -632,7 +484,7 @@ impl ApiService {
                 protocol: Some(settings.provider.as_str().into()),
                 model: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
                 binding_scope: None,
-                reason: None,
+                reason,
             }
         };
 
@@ -654,9 +506,9 @@ impl ApiService {
             Ok(Some(snap)) => snap,
             Ok(None) => {
                 return (
-                    legacy_channel(&settings.image_model),
-                    legacy_channel(settings.effective_edit_model()),
-                    legacy_channel(&settings.svg_model),
+                    legacy_channel(&settings.image_model, Some(false)),
+                    legacy_channel(settings.effective_edit_model(), Some(true)),
+                    legacy_channel(&settings.svg_model, None),
                     Some(0),
                 );
             }
@@ -673,7 +525,10 @@ impl ApiService {
                          use_edit_model: bool|
          -> DrawAiChannelStatus {
             match snap.slots.get(slot_kind.as_str()) {
-                Some(SlotBinding::LegacyStandalone {}) => legacy_channel(legacy_model),
+                Some(SlotBinding::LegacyStandalone {}) => legacy_channel(
+                    legacy_model,
+                    (slot_kind == ModelSlotKind::DrawImage).then_some(use_edit_model),
+                ),
                 Some(SlotBinding::RegistryRef {
                     provider_id,
                     model_id,
@@ -734,6 +589,22 @@ impl ApiService {
                             DrawAiChannelReadiness::Unconfigured,
                             Some("尚未选择模型".into()),
                         )
+                    } else if slot_kind == ModelSlotKind::DrawImage
+                        && let Err(reason) = validate_image_dialect_for_protocol(
+                            prov.record.protocol,
+                            extras.image_dialect.unwrap_or(ImageApiDialect::Auto),
+                        )
+                    {
+                        (DrawAiChannelReadiness::Invalid, Some(reason))
+                    } else if prov.record.protocol == ProviderProtocolFamily::DashScope
+                        && slot_kind == ModelSlotKind::DrawImage
+                        && let Err(reason) =
+                            moss_ai_protocol::image_async_task::resolve_dashscope_image_route(
+                                chosen_model,
+                                use_edit_model,
+                            )
+                    {
+                        (DrawAiChannelReadiness::Invalid, Some(reason))
                     } else {
                         (DrawAiChannelReadiness::Ready, None)
                     };
@@ -907,30 +778,80 @@ impl ApiService {
                 }
             }
 
-            let res = resolve_slot_for_outbound(&db, slot_kind, &forbid_ports, |p, _m, _e| {
+            let mut captured_prefers_chat_image = false;
+            let res = resolve_slot_for_outbound(&db, slot_kind, &forbid_ports, |p, m, e| {
                 let base = p.base_url.trim().trim_end_matches('/');
+                let chosen_model = if is_edit {
+                    e.edit_model_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(m)
+                } else {
+                    m
+                };
+                if chosen_model.trim().is_empty() {
+                    return Err(
+                        laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
+                            "当前账本槽位尚未选择模型".into(),
+                        ),
+                    );
+                }
+                let dialect = e.image_dialect.unwrap_or(ImageApiDialect::Auto);
+                let prefers_chat = model_prefers_chat_image_endpoint(p, chosen_model);
+                captured_prefers_chat_image = prefers_chat;
+                if channel == DrawAiChannel::ImageModel {
+                    validate_image_dialect_for_protocol(p.protocol, dialect).map_err(
+                        laser_runtime::provider_registry::ProviderRegistryError::InvalidInput,
+                    )?;
+                }
                 match (p.protocol, channel) {
                     (ProviderProtocolFamily::DashScope, DrawAiChannel::ImageModel) => {
-                        Ok(moss_ai_protocol::url::dashscope_multimodal_url(base))
+                        let route =
+                            moss_ai_protocol::image_async_task::resolve_dashscope_image_route(
+                                chosen_model,
+                                is_edit,
+                            )
+                            .map_err(
+                                laser_runtime::provider_registry::ProviderRegistryError::InvalidInput,
+                            )?;
+                        Ok(moss_ai_protocol::image_async_task::dashscope_async_submit_url(
+                            base, route,
+                        ))
                     }
                     (ProviderProtocolFamily::DashScope, DrawAiChannel::TextModel) => {
-                        let api = moss_ai_protocol::url::dashscope_api_base_url(base);
-                        let prefix = api.strip_suffix("/api/v1").unwrap_or(base);
-                        Ok(format!("{prefix}/compatible-mode/v1/chat/completions"))
+                        Ok(async_upstream::text_chat_url(p.protocol, base))
                     }
                     (ProviderProtocolFamily::GeminiNative, _) => {
-                        Ok(format!("{base}/v1beta/models"))
+                        moss_ai_protocol::image_gemini::gemini_generate_content_url(
+                            base,
+                            chosen_model,
+                        )
+                        .map_err(
+                            laser_runtime::provider_registry::ProviderRegistryError::InvalidInput,
+                        )
                     }
                     (ProviderProtocolFamily::OpenRouter, DrawAiChannel::ImageModel) => {
-                        Ok(format!("{base}/images"))
+                        let use_chat = matches!(dialect, ImageApiDialect::ChatMultimodal)
+                            || (matches!(dialect, ImageApiDialect::Auto) && prefers_chat);
+                        if use_chat {
+                            Ok(format!("{base}/chat/completions"))
+                        } else {
+                            Ok(format!("{base}/images"))
+                        }
                     }
                     (_, DrawAiChannel::ImageModel) => {
-                        let suffix = if is_edit {
-                            "images/edits"
+                        let use_chat = matches!(dialect, ImageApiDialect::ChatMultimodal)
+                            || (matches!(dialect, ImageApiDialect::Auto) && prefers_chat);
+                        if use_chat {
+                            Ok(format!("{base}/chat/completions"))
                         } else {
-                            "images/generations"
-                        };
-                        Ok(format!("{base}/{suffix}"))
+                            let suffix = if is_edit {
+                                "images/edits"
+                            } else {
+                                "images/generations"
+                            };
+                            Ok(format!("{base}/{suffix}"))
+                        }
                     }
                     (_, DrawAiChannel::TextModel) => Ok(format!("{base}/chat/completions")),
                 }
@@ -940,6 +861,9 @@ impl ApiService {
                     laser_runtime::provider_registry::ProviderRegistryError::ProviderDisabled(
                         _,
                     ) => DrawAiErrorCode::DrawAiDisabled,
+                    laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(_) => {
+                        DrawAiErrorCode::InvalidSettings
+                    }
                     _ => DrawAiErrorCode::DrawAiNotConfigured,
                 };
                 DrawAiError::new(code, err.user_message())
@@ -970,22 +894,9 @@ impl ApiService {
                         ));
                     }
                 }
-                let (provider_kind, strict_local_gateway) = match target.outbound.protocol {
-                    ProviderProtocolFamily::OpenRouter => (DrawAiProviderKind::OpenRouter, false),
-                    ProviderProtocolFamily::OpenAiCompat => {
-                        (DrawAiProviderKind::OpenAiCompat, false)
-                    }
-                    ProviderProtocolFamily::DashScope => (DrawAiProviderKind::DashScope, false),
-                    ProviderProtocolFamily::LocalGateway => {
-                        (DrawAiProviderKind::OpenAiCompat, true)
-                    }
-                    ProviderProtocolFamily::GeminiNative => {
-                        return Err(DrawAiError::new(
-                            DrawAiErrorCode::InvalidSettings,
-                            "Gemini 原生生图与文本协议将在 Phase 3（PR-07）接入，当前请先选用 OpenRouter / 百炼 / OpenAI 兼容 / 本机网关",
-                        ));
-                    }
-                };
+                let strict_local_gateway =
+                    target.outbound.protocol == ProviderProtocolFamily::LocalGateway;
+                let image_dialect = target.extras.image_dialect.unwrap_or(ImageApiDialect::Auto);
                 let model = if is_edit {
                     target
                         .extras
@@ -1005,11 +916,14 @@ impl ApiService {
                 }
                 let api_key = target.outbound.api_key().map(str::to_owned);
                 return Ok(ResolvedDrawOutbound {
-                    provider: provider_kind,
+                    protocol: target.outbound.protocol,
                     base_url: target.outbound.base_url,
                     api_key,
                     strict_local_gateway,
                     model,
+                    image_dialect,
+                    model_prefers_chat_image: captured_prefers_chat_image,
+                    credential_revision: target.outbound.key_revision,
                 });
             }
         }
@@ -1050,11 +964,14 @@ impl ApiService {
             ));
         };
         Ok(ResolvedDrawOutbound {
-            provider: settings.provider,
-            base_url: settings.base_url,
+            protocol: legacy_protocol_family(settings.provider),
+            base_url: normalized_upstream_base(settings.provider, &settings.base_url),
             api_key: Some(api_key),
             strict_local_gateway: false,
             model,
+            image_dialect: ImageApiDialect::Auto,
+            model_prefers_chat_image: false,
+            credential_revision: 0,
         })
     }
 
@@ -1268,100 +1185,390 @@ impl ApiService {
         self.draw_ai_status(ctx)
     }
 
-    /// `POST /api/draw/ai-test`：`{ action: "test" | "models" }`，只允许桌面主窗口。
-    /// `test` 查询当前密钥信息（不产生费用），`models` 读 OpenRouter 的图片模型列表供下拉选择。
-    pub(crate) fn handle_draw_ai_test(
+    /// `POST /api/draw/ai-cancel`：取消当前调用方发起的在途画板 AI 任务（断言 A10）。
+    /// 绝不进入慢许可池，≤ 50 ms 内响应「取消已受理」；底层异步 I/O 丢弃并在退出 Drop 后释放忙锁。
+    pub(crate) fn handle_draw_ai_cancel(
         &self,
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
     ) -> Vec<u8> {
+        let object = match crate::http::parse_json_object(body, 4 * 1024) {
+            Ok(object) => object,
+            Err(error) => return error_response(&invalid(error)),
+        };
+        let req: DrawAiCancelRequest =
+            match serde_json::from_value(serde_json::Value::Object(object)) {
+                Ok(v) => v,
+                Err(error) => {
+                    return error_response(&invalid(format!("请求字段不合法：{error}")));
+                }
+            };
+        if let Err(err) = req.validate() {
+            return error_response(&err);
+        }
+        let caller_key = caller_identity_key(ctx);
+        match self
+            .ai_tasks
+            .cancel(&caller_key, req.request_id.trim(), req.task_generation)
+        {
+            CancelTaskOutcome::Forbidden => http_json(
+                403,
+                failure(
+                    "无权取消其他调用方发起的 AI 任务",
+                    Some(serde_json::json!({"error_code": "ai_cancel_forbidden"})),
+                ),
+            ),
+            CancelTaskOutcome::Accepted { task_generation } => http_json(
+                200,
+                success(serde_json::json!({
+                    "cancelled": true,
+                    "status": "accepted",
+                    "request_id": req.request_id.trim(),
+                    "task_generation": task_generation,
+                    "message": "已受理取消，正在终止等待（云端已受理的异步生图可能仍计费）",
+                })),
+            ),
+            CancelTaskOutcome::AcceptedPending => http_json(
+                200,
+                success(serde_json::json!({
+                    "cancelled": true,
+                    "status": "accepted_pending",
+                    "request_id": req.request_id.trim(),
+                    "message": "已受理取消请求",
+                })),
+            ),
+            CancelTaskOutcome::AlreadyCancelled => http_json(
+                200,
+                success(serde_json::json!({
+                    "cancelled": true,
+                    "status": "already_cancelled",
+                    "request_id": req.request_id.trim(),
+                    "message": "任务已处于取消中",
+                })),
+            ),
+            CancelTaskOutcome::AlreadyFinished => http_json(
+                200,
+                success(serde_json::json!({
+                    "cancelled": true,
+                    "status": "already_finished",
+                    "request_id": req.request_id.trim(),
+                    "message": "任务已结束",
+                })),
+            ),
+            CancelTaskOutcome::StaleGeneration => http_json(
+                200,
+                success(serde_json::json!({
+                    "cancelled": false,
+                    "status": "stale_generation",
+                    "request_id": req.request_id.trim(),
+                    "message": "取消请求对应旧任务代次，已忽略且不影响当前任务",
+                })),
+            ),
+        }
+    }
+
+    pub(crate) fn prepare_draw_ai_test(
+        &self,
+        body: &[u8],
+        ctx: &laser_contracts::CallerContext,
+    ) -> Result<PreparedDrawAiTest, Vec<u8>> {
         if !self.can_edit_draw_ai(ctx) {
-            return error_response(&DrawAiError::new(
+            return Err(error_response(&DrawAiError::new(
                 DrawAiErrorCode::SettingsReadOnly,
                 "测试连接只能在电脑端的创作画板里进行",
-            ));
+            )));
         }
-        match self.draw_ai_test(body) {
+        let object = crate::http::parse_json_object(body, GENERATE_BODY_LIMIT)
+            .map_err(|e| error_response(&invalid(e)))?;
+        let action = object
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("test")
+            .to_owned();
+        if action != "test" && action != "models" {
+            return Err(error_response(&invalid("action 只能是 test 或 models")));
+        }
+        let (settings, api_key) = self
+            .snapshot_draw_ai_config_strict()
+            .map_err(|e| error_response(&e))?;
+        settings.validate().map_err(|e| error_response(&e))?;
+        let Some(api_key) = api_key else {
+            return Err(error_response(&DrawAiError::new(
+                DrawAiErrorCode::DrawAiNotConfigured,
+                "请先填写并保存 AI 生图密钥",
+            )));
+        };
+        let Some(permit) = self.ai_probe_permits.try_acquire() else {
+            return Err(http_json(
+                429,
+                failure(
+                    "当前已有过多测试连接或模型刷新在进行，请稍后再试",
+                    Some(serde_json::json!({"error_code": "ai_probe_busy"})),
+                ),
+            ));
+        };
+        let base = normalized_upstream_base(settings.provider, &settings.base_url);
+        let path = match (action.as_str(), settings.provider) {
+            ("test", DrawAiProviderKind::OpenRouter) => "key",
+            ("test", DrawAiProviderKind::OpenAiCompat) => "models",
+            ("test", DrawAiProviderKind::DashScope) => "compatible-mode/v1/models",
+            ("models", DrawAiProviderKind::OpenRouter) => "images/models",
+            ("models", DrawAiProviderKind::OpenAiCompat) => "models",
+            ("models", DrawAiProviderKind::DashScope) => "compatible-mode/v1/models",
+            _ => unreachable!(),
+        };
+        let url = format!("{}/{}", base.trim_end_matches('/'), path);
+        Ok(PreparedDrawAiTest {
+            action,
+            provider: settings.provider,
+            url,
+            api_key,
+            permit,
+        })
+    }
+
+    pub(crate) fn execute_draw_ai_test(
+        &self,
+        prepared: PreparedDrawAiTest,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Vec<u8> {
+        let rt = match self.ai_runtime() {
+            Ok(rt) => rt,
+            Err(msg) => {
+                return error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    msg,
+                ));
+            }
+        };
+        let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
+        let (_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let PreparedDrawAiTest {
+            action,
+            provider,
+            url,
+            api_key,
+            permit,
+        } = prepared;
+        let proto = legacy_protocol_family(provider);
+        let result = rt.block_on(async move {
+            let _permit = permit;
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs(SMALL_TIMEOUT_SECS);
+            async_upstream::run_cancellable(cancel_rx, disconnect_rx, shutdown, async move {
+                let value = async_upstream::get_json_async(
+                    &url,
+                    proto,
+                    Some(&api_key),
+                    SMALL_RESPONSE_BYTES,
+                    deadline,
+                    SMALL_TIMEOUT_SECS,
+                )
+                .await?;
+                match action.as_str() {
+                    "test" => {
+                        let shape_ok = match provider {
+                            DrawAiProviderKind::OpenRouter => {
+                                value.get("data").is_some_and(serde_json::Value::is_object)
+                            }
+                            DrawAiProviderKind::OpenAiCompat | DrawAiProviderKind::DashScope => {
+                                value.get("data").is_some_and(serde_json::Value::is_array)
+                            }
+                        };
+                        if !shape_ok {
+                            return Err(DrawAiError::new(
+                                DrawAiErrorCode::DrawAiUpstreamFailed,
+                                "模型服务返回了异常响应，请检查接口地址与密钥",
+                            ));
+                        }
+                        Ok(serde_json::json!({"message": "连接正常，密钥可用"}))
+                    }
+                    "models" => {
+                        let is_openrouter = provider == DrawAiProviderKind::OpenRouter;
+                        let models: Vec<serde_json::Value> = value
+                            .get("data")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|item| {
+                                        let id = item.get("id")?.as_str()?.trim();
+                                        if id.is_empty() || id.len() > 120 {
+                                            return None;
+                                        }
+                                        let name = item
+                                            .get("name")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or(id);
+                                        let supports_edit = is_openrouter
+                                            && item
+                                                .pointer(
+                                                    "/supported_parameters/input_references/max",
+                                                )
+                                                .and_then(serde_json::Value::as_u64)
+                                                .is_some_and(|max| max > 0);
+                                        Some(serde_json::json!({
+                                            "id": id,
+                                            "name": name.chars().take(80).collect::<String>(),
+                                            "supports_edit": supports_edit,
+                                        }))
+                                    })
+                                    .take(MAX_MODEL_LIST)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        Ok(serde_json::json!({"models": models}))
+                    }
+                    _ => Err(invalid("action 只能是 test 或 models")),
+                }
+            })
+            .await
+        });
+        match result {
             Ok(value) => http_json(200, success(value)),
             Err(error) => error_response(&error),
         }
     }
 
-    fn draw_ai_test(&self, body: &[u8]) -> Result<serde_json::Value, DrawAiError> {
-        let object = crate::http::parse_json_object(body, GENERATE_BODY_LIMIT).map_err(invalid)?;
-        let action = object
-            .get("action")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("test");
-        let (settings, api_key) = self.snapshot_draw_ai_config_strict()?;
-        settings.validate()?;
-        let Some(api_key) = api_key else {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::DrawAiNotConfigured,
-                "请先填写并保存 AI 生图密钥",
-            ));
+    /// `POST /api/draw/ai-test`：`{ action: "test" | "models" }`，只允许桌面主窗口。
+    pub(crate) fn handle_draw_ai_test(
+        &self,
+        body: &[u8],
+        ctx: &laser_contracts::CallerContext,
+    ) -> Vec<u8> {
+        match self.prepare_draw_ai_test(body, ctx) {
+            Ok(prepared) => self.execute_draw_ai_test(prepared, None),
+            Err(reject) => reject,
+        }
+    }
+
+    pub(crate) fn prepare_draw_ai_parse_instruction(
+        &self,
+        body: &[u8],
+        pre_parsed: Option<serde_json::Value>,
+        ctx: &laser_contracts::CallerContext,
+    ) -> Result<PreparedDrawAiParseInstruction, Vec<u8>> {
+        let object = take_or_parse_json_object(body, GENERATE_BODY_LIMIT, pre_parsed)
+            .map_err(|e| error_response(&invalid(e)))?;
+        let request: DrawAiParseInstructionRequest =
+            serde_json::from_value(serde_json::Value::Object(object))
+                .map_err(|e| error_response(&invalid(format!("请求字段不合法：{e}"))))?;
+        request.validate().map_err(|e| error_response(&e))?;
+        let target = self
+            .resolve_draw_outbound_target(DrawAiChannel::TextModel, false, None, (None, None))
+            .map_err(|e| error_response(&e))?;
+        let Some(permit) = self.ai_text_permits.try_acquire() else {
+            return Err(error_response(&DrawAiError::new(
+                DrawAiErrorCode::DrawAiBusy,
+                "当前文本解析请求过多，请稍候再试",
+            )));
         };
-        let upstream = Upstream::new(
-            settings.provider,
-            &settings.base_url,
-            &api_key,
-            self.draw_ai_timeout_secs(),
+        let req_id = request
+            .request_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(generate_request_id);
+        let task = match self.ai_tasks.register(caller_identity_key(ctx), req_id) {
+            Ok(t) => t,
+            Err(RegisterTaskError::PreCancelled) => {
+                return Err(error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiCancelled,
+                    "请求在发起前已被取消",
+                )));
+            }
+            Err(RegisterTaskError::DuplicateActiveRequestId) => {
+                return Err(error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiBusy,
+                    "相同 request_id 的请求仍在处理中",
+                )));
+            }
+        };
+        Ok(PreparedDrawAiParseInstruction {
+            request,
+            target,
+            permit,
+            task,
+        })
+    }
+
+    pub(crate) fn execute_draw_ai_parse_instruction(
+        &self,
+        prepared: PreparedDrawAiParseInstruction,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Vec<u8> {
+        let rt = match self.ai_runtime() {
+            Ok(rt) => rt,
+            Err(msg) => {
+                return error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    msg,
+                ));
+            }
+        };
+        let timeout = self.draw_ai_timeout_secs().min(SMALL_TIMEOUT_SECS);
+        let async_target = prepared.target.to_async_target(
+            timeout,
+            #[cfg(test)]
+            self.draw_ai_poll_interval_override_ms,
         );
-        match action {
-            "test" => {
-                let value = upstream.get_json(upstream.test_path())?;
-                let shape_ok = match settings.provider {
-                    DrawAiProviderKind::OpenRouter => {
-                        value.get("data").is_some_and(serde_json::Value::is_object)
+        let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
+        let PreparedDrawAiParseInstruction {
+            request,
+            permit,
+            task,
+            ..
+        } = prepared;
+        let cancel_rx = task.cancel_rx.clone();
+        let result = rt.block_on(async move {
+            let _permit = permit;
+            let _task = task;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+            let user_summary = serde_json::json!({
+                "instruction": request.instruction.trim(),
+                "is_bitmap": request.is_bitmap,
+                "current_width_mm": request.current_width_mm,
+                "current_height_mm": request.current_height_mm,
+                "surface_only_material": request.surface_only_material,
+            });
+            let content =
+                async_upstream::run_cancellable(cancel_rx, disconnect_rx, shutdown, async move {
+                    if async_target.protocol == ProviderProtocolFamily::GeminiNative {
+                        async_upstream::execute_gemini_text(
+                            &async_target,
+                            Some(PARSE_INSTRUCTION_SYSTEM_PROMPT),
+                            &user_summary.to_string(),
+                            Some(512),
+                            deadline,
+                        )
+                        .await
+                    } else {
+                        text::chat_text_async(
+                            &async_target,
+                            text::ChatTextOptions {
+                                model: &async_target.model,
+                                messages: serde_json::json!([
+                                    {"role": "system", "content": PARSE_INSTRUCTION_SYSTEM_PROMPT},
+                                    {"role": "user", "content": user_summary.to_string()},
+                                ]),
+                                max_tokens: Some(512),
+                                allow_length_retry: true,
+                                empty_message: "模型未返回有效操作，未发起重绘，请换个说法重试",
+                                truncated_message:
+                                    "模型推理耗尽输出额度，未发起重绘，请换用更轻量的文本模型",
+                                deadline,
+                            },
+                        )
+                        .await
                     }
-                    DrawAiProviderKind::OpenAiCompat | DrawAiProviderKind::DashScope => {
-                        value.get("data").is_some_and(serde_json::Value::is_array)
-                    }
-                };
-                if !shape_ok {
-                    return Err(DrawAiError::new(
-                        DrawAiErrorCode::DrawAiUpstreamFailed,
-                        "模型服务返回了异常响应，请检查接口地址与密钥",
-                    ));
-                }
-                Ok(serde_json::json!({"message": "连接正常，密钥可用"}))
-            }
-            "models" => {
-                let value = upstream.get_json(upstream.models_path())?;
-                let is_openrouter = settings.provider == DrawAiProviderKind::OpenRouter;
-                let models: Vec<serde_json::Value> = value
-                    .get("data")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|item| {
-                                let id = item.get("id")?.as_str()?.trim();
-                                if id.is_empty() || id.len() > 120 {
-                                    return None;
-                                }
-                                let name = item
-                                    .get("name")
-                                    .and_then(serde_json::Value::as_str)
-                                    .unwrap_or(id);
-                                let supports_edit = is_openrouter
-                                    && item
-                                        .pointer("/supported_parameters/input_references/max")
-                                        .and_then(serde_json::Value::as_u64)
-                                        .is_some_and(|max| max > 0);
-                                Some(serde_json::json!({
-                                    "id": id,
-                                    "name": name.chars().take(80).collect::<String>(),
-                                    "supports_edit": supports_edit,
-                                }))
-                            })
-                            .take(MAX_MODEL_LIST)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Ok(serde_json::json!({"models": models}))
-            }
-            _ => Err(invalid("action 只能是 test 或 models")),
+                })
+                .await?;
+            DrawAiParseInstructionResult::from_model(strip_json_code_fence(&content))
+        });
+        match result {
+            Ok(res) => http_json(200, success(serde_json::to_value(res).unwrap_or_default())),
+            Err(error) => error_response(&error),
         }
     }
 
@@ -1370,72 +1577,158 @@ impl ApiService {
         &self,
         body: &[u8],
         pre_parsed: Option<serde_json::Value>,
+        ctx: &laser_contracts::CallerContext,
     ) -> Vec<u8> {
-        let object = match take_or_parse_json_object(body, GENERATE_BODY_LIMIT, pre_parsed) {
-            Ok(object) => object,
-            Err(error) => return error_response(&invalid(error)),
-        };
-        let request: DrawAiParseInstructionRequest =
-            match serde_json::from_value(serde_json::Value::Object(object)) {
-                Ok(request) => request,
-                Err(error) => {
-                    return error_response(&invalid(format!("请求字段不合法：{error}")));
-                }
-            };
-        match self.draw_ai_parse_instruction(&request) {
-            Ok(result) => http_json(
-                200,
-                success(serde_json::to_value(result).unwrap_or_default()),
-            ),
-            Err(error) => error_response(&error),
+        match self.prepare_draw_ai_parse_instruction(body, pre_parsed, ctx) {
+            Ok(prepared) => self.execute_draw_ai_parse_instruction(prepared, None),
+            Err(reject) => reject,
         }
     }
 
-    fn draw_ai_parse_instruction(
+    pub(crate) fn prepare_draw_ai_edit(
         &self,
-        request: &DrawAiParseInstructionRequest,
-    ) -> Result<DrawAiParseInstructionResult, DrawAiError> {
-        request.validate()?;
-        let target =
-            self.resolve_draw_outbound_target(DrawAiChannel::TextModel, false, None, (None, None))?;
-        let Some(_busy) = BusyGuard::acquire(&self.draw_ai_busy) else {
-            return Err(DrawAiError::new(
+        body: &[u8],
+        pre_parsed: Option<serde_json::Value>,
+        ctx: &laser_contracts::CallerContext,
+    ) -> Result<PreparedDrawAiEdit, Vec<u8>> {
+        if body.len() > EDIT_BODY_LIMIT {
+            return Err(error_response(&DrawAiError::new(
+                DrawAiErrorCode::ImageTooLarge,
+                "请求体超过 20 MiB",
+            )));
+        }
+        let object = take_or_parse_json_object(body, EDIT_BODY_LIMIT, pre_parsed)
+            .map_err(|e| error_response(&invalid(e)))?;
+        let request: DrawAiEditRequest = serde_json::from_value(serde_json::Value::Object(object))
+            .map_err(|e| error_response(&invalid(format!("请求字段不合法：{e}"))))?;
+        request.validate().map_err(|e| error_response(&e))?;
+        let preset = request.preset.unwrap_or(CraftStylePreset::PhotoEngrave);
+        if preset.default_layer() != DrawLayerTarget::Image {
+            return Err(error_response(&invalid(
+                "只能改图片（位图）；剪影、印章、几何标牌请重新生成",
+            )));
+        }
+        let target = self
+            .resolve_draw_outbound_target(
+                DrawAiChannel::ImageModel,
+                true,
+                request.expected_target.as_ref(),
+                (
+                    request.expected_provider,
+                    request.expected_base_url.as_deref(),
+                ),
+            )
+            .map_err(|e| error_response(&e))?;
+        let Some(permit) = self.ai_image_permits.try_acquire() else {
+            return Err(error_response(&DrawAiError::new(
                 DrawAiErrorCode::DrawAiBusy,
-                "上一个 AI 请求还在处理，请等它完成",
-            ));
+                "上一张还在处理，请等它完成",
+            )));
         };
-        let timeout = self.draw_ai_timeout_secs().min(SMALL_TIMEOUT_SECS);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
-        let upstream = Upstream::new_optional(
-            target.provider,
-            &target.base_url,
-            target.api_key.as_deref(),
-            target.strict_local_gateway,
+        let req_id = request
+            .request_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(generate_request_id);
+        let task = match self.ai_tasks.register(caller_identity_key(ctx), req_id) {
+            Ok(t) => t,
+            Err(RegisterTaskError::PreCancelled) => {
+                return Err(error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiCancelled,
+                    "请求在发起前已被取消",
+                )));
+            }
+            Err(RegisterTaskError::DuplicateActiveRequestId) => {
+                return Err(error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiBusy,
+                    "相同 request_id 的请求仍在处理中",
+                )));
+            }
+        };
+        Ok(PreparedDrawAiEdit {
+            request,
+            preset,
+            target,
+            permit,
+            task,
+        })
+    }
+
+    pub(crate) fn execute_draw_ai_edit(
+        &self,
+        prepared: PreparedDrawAiEdit,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Vec<u8> {
+        let rt = match self.ai_runtime() {
+            Ok(rt) => rt,
+            Err(msg) => {
+                return error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    msg,
+                ));
+            }
+        };
+        let timeout = self.draw_ai_timeout_secs();
+        let async_target = prepared.target.to_async_target(
             timeout,
+            #[cfg(test)]
+            self.draw_ai_poll_interval_override_ms,
         );
-        let user_summary = serde_json::json!({
-            "instruction": request.instruction.trim(),
-            "is_bitmap": request.is_bitmap,
-            "current_width_mm": request.current_width_mm,
-            "current_height_mm": request.current_height_mm,
-            "surface_only_material": request.surface_only_material,
+        let model_name = prepared.target.model.clone();
+        let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
+        let PreparedDrawAiEdit {
+            request,
+            preset,
+            permit,
+            task,
+            ..
+        } = prepared;
+        let cancel_rx = task.cancel_rx.clone();
+        let result = rt.block_on(async move {
+            let _permit = permit;
+            let _task = task;
+            let source = crate::draw_ai::decode_image_data_url(&request.image_data_url)?;
+            let (w, h) = source.dimensions();
+            let long = w.max(h);
+            let upload = if long > EDIT_UPLOAD_LONG_PX {
+                let scale = f64::from(EDIT_UPLOAD_LONG_PX) / f64::from(long);
+                laser_core::image::resize_area(
+                    &source,
+                    ((f64::from(w) * scale).round() as u32).max(1),
+                    ((f64::from(h) * scale).round() as u32).max(1),
+                )
+            } else {
+                source
+            };
+            let prompt = edit_prompt(preset, &request.instruction);
+            let size = request.size;
+            let gray =
+                async_upstream::run_cancellable(cancel_rx, disconnect_rx, shutdown, async move {
+                    async_upstream::execute_async_image(
+                        &async_target,
+                        &prompt,
+                        Some((&upload, size)),
+                        None,
+                    )
+                    .await
+                })
+                .await?;
+            let mut result = post_process(
+                preset,
+                &gray,
+                request.size.width_mm.max(request.size.height_mm),
+                DRAW_AI_DEFAULT_RASTER_PX_PER_MM,
+                false,
+            )?;
+            result.model = model_name;
+            Ok(result)
         });
-        let content = text::chat_text(
-            &upstream,
-            text::ChatTextOptions {
-                model: &target.model,
-                messages: serde_json::json!([
-                    {"role": "system", "content": PARSE_INSTRUCTION_SYSTEM_PROMPT},
-                    {"role": "user", "content": user_summary.to_string()},
-                ]),
-                max_tokens: Some(512),
-                allow_length_retry: true,
-                empty_message: "模型未返回有效操作，未发起重绘，请换个说法重试",
-                truncated_message: "模型推理耗尽输出额度，未发起重绘，请换用更轻量的文本模型",
-                deadline,
-            },
-        )?;
-        DrawAiParseInstructionResult::from_model(strip_json_code_fence(&content))
+        match result {
+            Ok(res) => http_json(200, success(serde_json::to_value(res).unwrap_or_default())),
+            Err(error) => error_response(&error),
+        }
     }
 
     /// `POST /api/draw/ai-edit`（DA-11，B 路）：选中位图 + 一句话指令，按所选协议图生图，结果按预设清理后原位替换。只改位图；失败不返回半成品。
@@ -1443,93 +1736,202 @@ impl ApiService {
         &self,
         body: &[u8],
         pre_parsed: Option<serde_json::Value>,
+        ctx: &laser_contracts::CallerContext,
     ) -> Vec<u8> {
-        if body.len() > EDIT_BODY_LIMIT {
-            return error_response(&DrawAiError::new(
-                DrawAiErrorCode::ImageTooLarge,
-                "请求体超过 20 MiB",
-            ));
-        }
-        let object = match take_or_parse_json_object(body, EDIT_BODY_LIMIT, pre_parsed) {
-            Ok(object) => object,
-            Err(error) => return error_response(&invalid(error)),
-        };
-        let request: DrawAiEditRequest =
-            match serde_json::from_value(serde_json::Value::Object(object)) {
-                Ok(request) => request,
-                Err(error) => {
-                    return error_response(&invalid(format!("请求字段不合法：{error}")));
-                }
-            };
-        match self.draw_ai_edit(&request) {
-            Ok(result) => http_json(
-                200,
-                success(serde_json::to_value(result).unwrap_or_default()),
-            ),
-            Err(error) => error_response(&error),
+        match self.prepare_draw_ai_edit(body, pre_parsed, ctx) {
+            Ok(prepared) => self.execute_draw_ai_edit(prepared, None),
+            Err(reject) => reject,
         }
     }
 
-    fn draw_ai_edit(
+    pub(crate) fn prepare_draw_ai_generate(
         &self,
-        request: &DrawAiEditRequest,
-    ) -> Result<DrawAiGenerateResult, DrawAiError> {
-        request.validate()?;
-        let preset = request.preset.unwrap_or(CraftStylePreset::PhotoEngrave);
-        if preset.default_layer() != DrawLayerTarget::Image {
-            return Err(invalid(
-                "只能改图片（位图）；剪影、印章、几何标牌请重新生成",
-            ));
-        }
-        let target = self.resolve_draw_outbound_target(
-            DrawAiChannel::ImageModel,
-            true,
-            request.expected_target.as_ref(),
-            (
-                request.expected_provider,
-                request.expected_base_url.as_deref(),
-            ),
-        )?;
-        let source = crate::draw_ai::decode_image_data_url(&request.image_data_url)?;
-        let Some(_busy) = BusyGuard::acquire(&self.draw_ai_busy) else {
-            return Err(DrawAiError::new(
+        body: &[u8],
+        pre_parsed: Option<serde_json::Value>,
+        ctx: &laser_contracts::CallerContext,
+    ) -> Result<PreparedDrawAiGenerate, Vec<u8>> {
+        let object = take_or_parse_json_object(body, GENERATE_BODY_LIMIT, pre_parsed)
+            .map_err(|e| error_response(&invalid(e)))?;
+        let request: DrawAiGenerateRequest =
+            serde_json::from_value(serde_json::Value::Object(object))
+                .map_err(|e| error_response(&invalid(format!("请求字段不合法：{e}"))))?;
+        request.validate().map_err(|e| error_response(&e))?;
+        let channel = request.preset.channel();
+        let target = self
+            .resolve_draw_outbound_target(channel, false, None, (None, None))
+            .map_err(|e| error_response(&e))?;
+        let permit = match channel {
+            DrawAiChannel::ImageModel => self.ai_image_permits.try_acquire(),
+            DrawAiChannel::TextModel => self.ai_text_permits.try_acquire(),
+        };
+        let Some(permit) = permit else {
+            return Err(error_response(&DrawAiError::new(
                 DrawAiErrorCode::DrawAiBusy,
-                "上一张还在处理，请等它完成",
-            ));
+                "上一张还在生成，请等它完成",
+            )));
         };
-        let (w, h) = source.dimensions();
-        let long = w.max(h);
-        let upload = if long > EDIT_UPLOAD_LONG_PX {
-            let scale = f64::from(EDIT_UPLOAD_LONG_PX) / f64::from(long);
-            laser_core::image::resize_area(
-                &source,
-                ((f64::from(w) * scale).round() as u32).max(1),
-                ((f64::from(h) * scale).round() as u32).max(1),
-            )
-        } else {
-            source
+        let req_id = request
+            .request_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(generate_request_id);
+        let task = match self.ai_tasks.register(caller_identity_key(ctx), req_id) {
+            Ok(t) => t,
+            Err(RegisterTaskError::PreCancelled) => {
+                return Err(error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiCancelled,
+                    "请求在发起前已被取消",
+                )));
+            }
+            Err(RegisterTaskError::DuplicateActiveRequestId) => {
+                return Err(error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiBusy,
+                    "相同 request_id 的请求仍在处理中",
+                )));
+            }
         };
-        let upstream = Upstream::new_optional(
-            target.provider,
-            &target.base_url,
-            target.api_key.as_deref(),
-            target.strict_local_gateway,
-            self.draw_ai_timeout_secs(),
+        Ok(PreparedDrawAiGenerate {
+            request,
+            channel,
+            target,
+            permit,
+            task,
+        })
+    }
+
+    pub(crate) fn execute_draw_ai_generate(
+        &self,
+        prepared: PreparedDrawAiGenerate,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Vec<u8> {
+        let rt = match self.ai_runtime() {
+            Ok(rt) => rt,
+            Err(msg) => {
+                return error_response(&DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    msg,
+                ));
+            }
+        };
+        let timeout = self.draw_ai_timeout_secs();
+        let async_target = prepared.target.to_async_target(
+            timeout,
+            #[cfg(test)]
+            self.draw_ai_poll_interval_override_ms,
         );
-        let gray = upstream.image(
-            &target.model,
-            &edit_prompt(preset, &request.instruction),
-            Some((&upload, request.size)),
-        )?;
-        let mut result = post_process(
-            preset,
-            &gray,
-            request.size.width_mm.max(request.size.height_mm),
-            DRAW_AI_DEFAULT_RASTER_PX_PER_MM,
-            false,
-        )?;
-        result.model = target.model;
-        Ok(result)
+        let model_name = prepared.target.model.clone();
+        let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
+        let PreparedDrawAiGenerate {
+            request,
+            channel,
+            permit,
+            task,
+            ..
+        } = prepared;
+        let cancel_rx = task.cancel_rx.clone();
+        let target_long_side_mm =
+            draw_ai_target_long_side_mm(request.target_long_side_mm, request.work_area);
+        let px_per_mm = request
+            .raster_px_per_mm
+            .unwrap_or(DRAW_AI_DEFAULT_RASTER_PX_PER_MM);
+        let size_hint = request
+            .work_area
+            .map(|area| (area.width_mm, area.height_mm));
+        let result = rt.block_on(async move {
+            let _permit = permit;
+            let _task = task;
+            match channel {
+                DrawAiChannel::ImageModel => {
+                    let prompt = image_prompt(request.preset, &request.prompt);
+                    let gray = async_upstream::run_cancellable(
+                        cancel_rx,
+                        disconnect_rx,
+                        shutdown,
+                        async move {
+                            async_upstream::execute_async_image(
+                                &async_target,
+                                &prompt,
+                                None,
+                                size_hint,
+                            )
+                            .await
+                        },
+                    )
+                    .await?;
+                    let mut result = post_process(
+                        request.preset,
+                        &gray,
+                        target_long_side_mm,
+                        px_per_mm,
+                        request.centerline,
+                    )?;
+                    result.model = model_name;
+                    Ok(result)
+                }
+                DrawAiChannel::TextModel => {
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+                    let user_prompt = format!(
+                        "Design a simple geometric sign or badge for laser engraving: {}",
+                        request.prompt.trim()
+                    );
+                    let content = async_upstream::run_cancellable(
+                        cancel_rx,
+                        disconnect_rx,
+                        shutdown,
+                        async move {
+                            if async_target.protocol == ProviderProtocolFamily::GeminiNative {
+                                async_upstream::execute_gemini_text(
+                                    &async_target,
+                                    Some(SVG_SYSTEM_PROMPT),
+                                    &user_prompt,
+                                    None,
+                                    deadline,
+                                )
+                                .await
+                            } else {
+                                text::chat_text_async(
+                                    &async_target,
+                                    text::ChatTextOptions {
+                                        model: &async_target.model,
+                                        messages: serde_json::json!([
+                                            {"role": "system", "content": SVG_SYSTEM_PROMPT},
+                                            {"role": "user", "content": user_prompt},
+                                        ]),
+                                        max_tokens: None,
+                                        allow_length_retry: false,
+                                        empty_message:
+                                            "模型未完成 SVG 生成，请换用文本模型或简化描述后重试",
+                                        truncated_message:
+                                            "模型推理耗尽输出额度，未完成 SVG 生成，请换用文本模型后重试",
+                                        deadline,
+                                    },
+                                )
+                                .await
+                            }
+                        },
+                    )
+                    .await?;
+                    let svg = extract_svg(&content)?;
+                    let size = svg_size(&svg, target_long_side_mm);
+                    Ok(DrawAiGenerateResult {
+                        preset: request.preset,
+                        layer: request.preset.default_layer(),
+                        size,
+                        output: DrawAiOutput::Svg { svg },
+                        stats: CraftPostStats::default(),
+                        model: model_name,
+                        warnings: Vec::new(),
+                    })
+                }
+            }
+        });
+        match result {
+            Ok(res) => http_json(200, success(serde_json::to_value(res).unwrap_or_default())),
+            Err(error) => error_response(&error),
+        }
     }
 
     /// `POST /api/draw/ai-generate`（DA-08a）。
@@ -1537,102 +1939,11 @@ impl ApiService {
         &self,
         body: &[u8],
         pre_parsed: Option<serde_json::Value>,
+        ctx: &laser_contracts::CallerContext,
     ) -> Vec<u8> {
-        let object = match take_or_parse_json_object(body, GENERATE_BODY_LIMIT, pre_parsed) {
-            Ok(object) => object,
-            Err(error) => return error_response(&invalid(error)),
-        };
-        let request: DrawAiGenerateRequest =
-            match serde_json::from_value(serde_json::Value::Object(object)) {
-                Ok(request) => request,
-                Err(error) => {
-                    return error_response(&invalid(format!("请求字段不合法：{error}")));
-                }
-            };
-        match self.draw_ai_generate(&request) {
-            Ok(result) => http_json(
-                200,
-                success(serde_json::to_value(result).unwrap_or_default()),
-            ),
-            Err(error) => error_response(&error),
-        }
-    }
-
-    fn draw_ai_generate(
-        &self,
-        request: &DrawAiGenerateRequest,
-    ) -> Result<DrawAiGenerateResult, DrawAiError> {
-        request.validate()?;
-        let channel = request.preset.channel();
-        let target = self.resolve_draw_outbound_target(channel, false, None, (None, None))?;
-        let Some(_busy) = BusyGuard::acquire(&self.draw_ai_busy) else {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::DrawAiBusy,
-                "上一张还在生成，请等它完成",
-            ));
-        };
-        let upstream = Upstream::new_optional(
-            target.provider,
-            &target.base_url,
-            target.api_key.as_deref(),
-            target.strict_local_gateway,
-            self.draw_ai_timeout_secs(),
-        );
-        let target_long_side_mm =
-            draw_ai_target_long_side_mm(request.target_long_side_mm, request.work_area);
-        let px_per_mm = request
-            .raster_px_per_mm
-            .unwrap_or(DRAW_AI_DEFAULT_RASTER_PX_PER_MM);
-        match channel {
-            DrawAiChannel::ImageModel => {
-                let gray = upstream.image(
-                    &target.model,
-                    &image_prompt(request.preset, &request.prompt),
-                    None,
-                )?;
-                let mut result = post_process(
-                    request.preset,
-                    &gray,
-                    target_long_side_mm,
-                    px_per_mm,
-                    request.centerline,
-                )?;
-                result.model = target.model;
-                Ok(result)
-            }
-            DrawAiChannel::TextModel => {
-                let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_secs(self.draw_ai_timeout_secs());
-                let content = text::chat_text(
-                    &upstream,
-                    text::ChatTextOptions {
-                        model: &target.model,
-                        messages: serde_json::json!([
-                            {"role": "system", "content": SVG_SYSTEM_PROMPT},
-                            {"role": "user", "content": format!(
-                                "Design a simple geometric sign or badge for laser engraving: {}",
-                                request.prompt.trim()
-                            )},
-                        ]),
-                        max_tokens: None,
-                        allow_length_retry: false,
-                        empty_message: "模型未完成 SVG 生成，请换用文本模型或简化描述后重试",
-                        truncated_message: "模型推理耗尽输出额度，未完成 SVG 生成，请换用文本模型后重试",
-                        deadline,
-                    },
-                )?;
-                let svg = extract_svg(&content)?;
-                let size = svg_size(&svg, target_long_side_mm);
-                Ok(DrawAiGenerateResult {
-                    preset: request.preset,
-                    layer: request.preset.default_layer(),
-                    size,
-                    output: DrawAiOutput::Svg { svg },
-                    stats: CraftPostStats::default(),
-                    model: target.model,
-                    warnings: Vec::new(),
-                })
-            }
+        match self.prepare_draw_ai_generate(body, pre_parsed, ctx) {
+            Ok(prepared) => self.execute_draw_ai_generate(prepared, None),
+            Err(reject) => reject,
         }
     }
 }

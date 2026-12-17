@@ -540,6 +540,9 @@ pub struct DrawAiGenerateRequest {
     /// 只对 `line_art`：把线稿提取成单线中心线矢量，落 `engrave` 层（DA-13，消除双线）。
     #[serde(default)]
     pub centerline: bool,
+    /// 可选客户端请求追踪/取消标识（ASCII `[A-Za-z0-9_.-]`，1..=96 字符，供 `POST /api/draw/ai-cancel` 精确绑定取消）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 /// 计算落画布长边：请求值（默认 50 mm）与幅面短边 × 80% 取小。
@@ -575,8 +578,28 @@ impl DrawAiGenerateRequest {
         if let Some(area) = self.work_area {
             area.validate()?;
         }
+        validate_optional_request_id(self.request_id.as_deref())?;
         validate_px_per_mm(self.raster_px_per_mm)
     }
+}
+
+pub fn validate_optional_request_id(raw: Option<&str>) -> Result<(), DrawAiError> {
+    let Some(id) = raw else {
+        return Ok(());
+    };
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 96
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err(DrawAiError::new(
+            DrawAiErrorCode::InvalidRequest,
+            "request_id 必须为 1～96 位 ASCII 字母、数字或 _ - .",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_px_per_mm(value: Option<f64>) -> Result<(), DrawAiError> {
@@ -646,6 +669,9 @@ pub struct DrawAiParseInstructionRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_height_mm: Option<f64>,
     pub surface_only_material: bool,
+    /// 可选客户端请求标识（供 `POST /api/draw/ai-cancel` 绑定取消）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 impl DrawAiParseInstructionRequest {
@@ -665,7 +691,7 @@ impl DrawAiParseInstructionRequest {
                 "选区尺寸必须大于 0 且不超过 10000 mm",
             ));
         }
-        Ok(())
+        validate_optional_request_id(self.request_id.as_deref())
     }
 }
 
@@ -785,6 +811,9 @@ pub struct DrawAiEditRequest {
     /// `RegistryRef` 模式下强制校验的完整外发目标快照（provider_id + protocol + binding_scope + registry_revision）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_target: Option<DrawAiExpectedTarget>,
+    /// 可选客户端请求标识（供 `POST /api/draw/ai-cancel` 精确绑定取消）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 impl DrawAiEditRequest {
@@ -801,7 +830,22 @@ impl DrawAiEditRequest {
                 "image_data_url 不能为空",
             ));
         }
-        Ok(())
+        validate_optional_request_id(self.request_id.as_deref())
+    }
+}
+
+/// `POST /api/draw/ai-cancel` 请求：绑定 `(caller_identity, request_id, task_generation)`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawAiCancelRequest {
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_generation: Option<u64>,
+}
+
+impl DrawAiCancelRequest {
+    pub fn validate(&self) -> Result<(), DrawAiError> {
+        validate_optional_request_id(Some(self.request_id.as_str()))
     }
 }
 
@@ -833,6 +877,8 @@ pub enum DrawAiErrorCode {
     DrawAiUpstreamFailed,
     /// 上游返回的内容无法使用（没有图片、SVG 不合法等）。
     DrawAiInvalidOutput,
+    /// 请求已被调用方主动取消、客户端断开连接或宿主正在关停。
+    DrawAiCancelled,
 }
 
 impl DrawAiErrorCode {
@@ -850,6 +896,7 @@ impl DrawAiErrorCode {
             Self::DrawAiUpstreamTimeout => "draw_ai_upstream_timeout",
             Self::DrawAiUpstreamFailed => "draw_ai_upstream_failed",
             Self::DrawAiInvalidOutput => "draw_ai_invalid_output",
+            Self::DrawAiCancelled => "draw_ai_cancelled",
         }
     }
 
@@ -861,7 +908,8 @@ impl DrawAiErrorCode {
             Self::DrawAiDisabled
             | Self::DrawAiNotConfigured
             | Self::DrawAiBusy
-            | Self::DrawAiTargetChanged => 409,
+            | Self::DrawAiTargetChanged
+            | Self::DrawAiCancelled => 409,
             Self::ImageTooLarge => 413,
             Self::DrawAiUpstreamFailed | Self::DrawAiInvalidOutput => 502,
             Self::DrawAiUpstreamTimeout => 504,
@@ -1164,6 +1212,7 @@ mod tests {
             work_area: None,
             raster_px_per_mm: None,
             centerline: false,
+            request_id: None,
         };
         assert!(base.validate().is_ok());
         let centerline_on_silhouette = DrawAiGenerateRequest {
@@ -1276,6 +1325,7 @@ mod tests {
             expected_provider: None,
             expected_base_url: None,
             expected_target: None,
+            request_id: None,
         };
         assert!(req.validate().is_ok());
         let too_long = DrawAiEditRequest {

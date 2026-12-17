@@ -3,11 +3,8 @@
 //! `max_completion_tokens` 切换、五维防投毒能力缓存、`<think>` 剥离与隐藏推理统计；
 //! 画板侧仍独立坚守硬上限 2 次发送与共享截止时间。
 
-use super::{
-    DrawAiError, DrawAiErrorCode, UPSTREAM_MAX_RESPONSE_BYTES, Upstream, UpstreamReadError,
-    upstream_status_message,
-};
-use laser_contracts::draw_ai::DrawAiProviderKind;
+use super::async_upstream::{AsyncDrawTarget, AsyncReadError, post_json_async, text_chat_url};
+use super::{DrawAiError, DrawAiErrorCode, UPSTREAM_MAX_RESPONSE_BYTES, upstream_status_message};
 use moss_ai_protocol::dialect::{
     CacheRequestMode, CacheResponseSignal, DialectCacheKey, DialectCapabilityCache,
     EmbeddedErrorDecision, choice_has_reasoning, classify_embedded_upstream_error,
@@ -26,21 +23,18 @@ fn dialect_cache() -> &'static DialectCapabilityCache {
     CACHE.get_or_init(DialectCapabilityCache::default)
 }
 
-fn protocol_family(provider: DrawAiProviderKind) -> ProviderProtocolFamily {
-    match provider {
-        DrawAiProviderKind::OpenRouter => ProviderProtocolFamily::OpenRouter,
-        DrawAiProviderKind::OpenAiCompat => ProviderProtocolFamily::OpenAiCompat,
-        DrawAiProviderKind::DashScope => ProviderProtocolFamily::DashScope,
-    }
-}
-
-fn draw_cache_key(provider: DrawAiProviderKind, target_url: &str, model: &str) -> DialectCacheKey {
+fn draw_cache_key(
+    protocol: ProviderProtocolFamily,
+    target_url: &str,
+    model: &str,
+    credential_revision: u64,
+) -> DialectCacheKey {
     DialectCacheKey::new(
-        protocol_family(provider),
+        protocol,
         target_url,
         model,
         CacheRequestMode::DrawText,
-        0,
+        credential_revision,
     )
 }
 
@@ -160,15 +154,19 @@ pub(super) struct ChatTextOptions<'a> {
     pub deadline: Instant,
 }
 
-/// 发送一次画板文本模型请求：共享总截止时间、总发送上限 2 次；
+/// 异步发送一次画板文本模型请求：共享总截止时间、总发送上限 2 次，可被 `tokio::select!` 立即中断；
 /// 仅在明确参数被拒且重试拿到有效正文后更新能力缓存，绝不把无关 400 或 HTTP 200 内嵌错写进缓存。
-pub(super) fn chat_text(
-    upstream: &Upstream<'_>,
+pub(super) async fn chat_text_async(
+    target: &AsyncDrawTarget,
     opts: ChatTextOptions<'_>,
 ) -> Result<String, DrawAiError> {
-    let path = upstream.text_chat_path();
-    let target_url = upstream.url(path);
-    let key = draw_cache_key(upstream.provider(), &target_url, opts.model);
+    let target_url = text_chat_url(target.protocol, &target.base_url);
+    let key = draw_cache_key(
+        target.protocol,
+        &target_url,
+        opts.model,
+        target.credential_revision,
+    );
     let mut extra = dialect_cache().thinking_off_params(&key, &target_url, opts.model);
     let mut use_max_completion = opts.max_tokens.is_some()
         && dialect_cache().prefers_max_completion_tokens(&key, &target_url, opts.model);
@@ -183,15 +181,18 @@ pub(super) fn chat_text(
         opts.max_tokens,
         use_max_completion,
     );
-    let value = match upstream.post_json_detailed(
-        path,
+    let value = match post_json_async(
+        target,
+        &target_url,
         &payload,
         UPSTREAM_MAX_RESPONSE_BYTES,
         opts.deadline,
-    ) {
+    )
+    .await
+    {
         Ok(value) => value,
-        Err(UpstreamReadError::Fatal(err)) => return Err(err),
-        Err(UpstreamReadError::HttpStatus { status, body }) => {
+        Err(AsyncReadError::Fatal(err)) => return Err(err),
+        Err(AsyncReadError::HttpStatus { status, body }) => {
             if status == 400 || status == 422 {
                 let switch_max = opts.max_tokens.is_some()
                     && !use_max_completion
@@ -214,14 +215,15 @@ pub(super) fn chat_text(
                         opts.max_tokens,
                         use_max_completion,
                     );
-                    upstream
-                        .post_json_detailed(
-                            path,
-                            &retry_payload,
-                            UPSTREAM_MAX_RESPONSE_BYTES,
-                            opts.deadline,
-                        )
-                        .map_err(UpstreamReadError::into_draw_error)?
+                    post_json_async(
+                        target,
+                        &target_url,
+                        &retry_payload,
+                        UPSTREAM_MAX_RESPONSE_BYTES,
+                        opts.deadline,
+                    )
+                    .await
+                    .map_err(AsyncReadError::into_draw_error)?
                 } else {
                     return Err(DrawAiError::new(
                         DrawAiErrorCode::DrawAiUpstreamFailed,
@@ -275,14 +277,15 @@ pub(super) fn chat_text(
                     Some(LENGTH_RETRY_TOKENS),
                     use_max_completion,
                 );
-                let retry_val = upstream
-                    .post_json_detailed(
-                        path,
-                        &retry_payload,
-                        UPSTREAM_MAX_RESPONSE_BYTES,
-                        opts.deadline,
-                    )
-                    .map_err(UpstreamReadError::into_draw_error)?;
+                let retry_val = post_json_async(
+                    target,
+                    &target_url,
+                    &retry_payload,
+                    UPSTREAM_MAX_RESPONSE_BYTES,
+                    opts.deadline,
+                )
+                .await
+                .map_err(AsyncReadError::into_draw_error)?;
                 match extract_chat_text(&retry_val) {
                     ExtractedText::Ok(text) => return Ok(text),
                     ExtractedText::Empty {

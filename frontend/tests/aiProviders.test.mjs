@@ -8,9 +8,11 @@ import {
   AI_CAPABILITY_KEYS,
   AI_SLOT_DEFS,
   LOCAL_GATEWAY_PRESETS,
+  allowedImageDialectsForProtocol,
   buildExpectedEditTarget,
   buildRegistryEditConsentKey,
   effectiveModelCapabilities,
+  generateDrawAiRequestId,
   isDrawAiTargetChanged,
   isImportSnapshotChanged,
   isReasoningModelSelected,
@@ -19,7 +21,7 @@ import {
   rankSlotModelCandidates,
   selectProviderById,
 } from "../src/aiProviders.js";
-import { drawAiReadiness } from "../src/drawAiGenerate.js";
+import { buildDrawAiGenerateRequest, drawAiReadiness } from "../src/drawAiGenerate.js";
 
 test("RegistryRef 改图授权缓存键隔离同源不同租户路径与协议，expected_target 包含完整四元组", () => {
   const chA = {
@@ -212,4 +214,32 @@ test("AiProviderRegistryPanel 与槽位定义显式标注语音 5 槽待 Phase 4
   } finally {
     await server.close();
   }
+});
+
+test("Phase 3 生图协议方言过滤与 request_id 生成严格对齐后端契约", () => {
+  assert.deepEqual(
+    allowedImageDialectsForProtocol("gemini_native").map((o) => o.id),
+    ["auto"],
+  );
+  assert.deepEqual(
+    allowedImageDialectsForProtocol("dashscope").map((o) => o.id),
+    ["auto"],
+  );
+  assert.deepEqual(
+    allowedImageDialectsForProtocol("openrouter").map((o) => o.id),
+    ["auto", "images_endpoint", "chat_multimodal"],
+  );
+  assert.deepEqual(
+    allowedImageDialectsForProtocol("openai_compat").map((o) => o.id),
+    ["auto", "images_endpoint", "chat_multimodal"],
+  );
+
+  const reqId = generateDrawAiRequestId();
+  assert.match(reqId, /^req-[A-Za-z0-9_.-]{6,}$/);
+  const body = buildDrawAiGenerateRequest({
+    preset: "photo_engrave",
+    prompt: "一只柴犬",
+    requestId: reqId,
+  });
+  assert.equal(body.request_id, reqId);
 });

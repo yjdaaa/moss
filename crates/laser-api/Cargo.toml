@@ -17,14 +17,14 @@ ring.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 image = { workspace = true, default-features = true }
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "net"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "net"] }
 url.workspace = true
 laser-contracts = { path = "../laser-contracts" }
 laser-runtime = { path = "../laser-runtime" }
 laser-core = { path = "../laser-core" }
 laser-device = { path = "../laser-device" }
 laser-tools = { path = "../laser-tools" }
-moss-ai-protocol = { path = "../moss-ai-protocol", features = ["blocking"] }
+moss-ai-protocol = { path = "../moss-ai-protocol", features = ["blocking", "async"] }
 reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 
 [dev-dependencies]

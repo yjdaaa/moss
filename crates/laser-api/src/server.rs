@@ -23,7 +23,7 @@ impl ApiService {
             service.guardian_wake.clone(),
             service.twin_event_wake.clone(),
         );
-        let active_conns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let active_conns = service.active_http_conns.clone();
         for stream in listener.incoming() {
             let mut stream = match stream {
                 Ok(s) => s,
@@ -101,6 +101,22 @@ impl ApiService {
                             }
                             break;
                         }
+                        if let Some(ai_outcome) =
+                            service.try_prepare_slow_ai_request(&request, loopback)
+                        {
+                            match ai_outcome {
+                                Ok(ai_plan) => {
+                                    // 鉴权、慢许可抢占与取消句柄登记完成后，立即归还 HTTP 并发槽，绝不挤占本机急停预留名额（断言 A12）
+                                    drop(permit.take());
+                                    service.run_slow_ai_request(&mut stream, ai_plan);
+                                }
+                                Err(reject) => {
+                                    let _ =
+                                        write_http_response_vectored(&mut stream, &reject, false);
+                                }
+                            }
+                            break;
+                        }
                         let keep_alive = request_allows_keep_alive(&request, loopback, served);
                         let raw_response = missing_host_rejection(&request, loopback)
                             .map(RawHttpResponse::from_combined)
@@ -143,6 +159,24 @@ struct SseStreamPlan {
     workflow_id: String,
     allowed_origin: Option<String>,
     include_details: bool,
+}
+
+enum SlowAiAction {
+    DrawGenerate(crate::draw_ai_cloud::PreparedDrawAiGenerate),
+    DrawEdit(crate::draw_ai_cloud::PreparedDrawAiEdit),
+    DrawParseInstruction(crate::draw_ai_cloud::PreparedDrawAiParseInstruction),
+    DrawTest(crate::draw_ai_cloud::PreparedDrawAiTest),
+    ProviderTest(crate::ai_providers::PreparedAiProvidersTest),
+    ProviderModelsRefresh(crate::ai_providers::PreparedAiModelsRefresh),
+}
+
+struct SlowAiPlan {
+    action: SlowAiAction,
+    route: String,
+    begun_trace: Option<crate::process_trace::ApiTraceCall>,
+    began: std::time::Instant,
+    bench_source: Option<crate::process_trace::BenchTraceSource>,
+    allowed_origin: Option<String>,
 }
 
 impl ApiService {
@@ -363,6 +397,303 @@ impl ApiService {
                 last_write = std::time::Instant::now();
             }
         }
+    }
+
+    /// 识别慢 AI 通道请求，在归还 HTTP `ConnPermit` 前完成 Host/Origin/Bearer/DesktopSession 鉴权、
+    /// 字段校验、非阻塞慢许可抢占（`draw_ai_image=1` / `draw_ai_text=2` / `provider_admin_probe=2`）与取消句柄登记（断言 A12）。
+    fn try_prepare_slow_ai_request(
+        &self,
+        request: &[u8],
+        loopback: bool,
+    ) -> Option<Result<SlowAiPlan, RawHttpResponse>> {
+        let separator = request
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&request[..separator]);
+        let first_line = head.lines().next()?;
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("");
+        if method != "POST" {
+            return None;
+        }
+        let route = path.split('?').next().unwrap_or(path);
+        let provider_refresh_id = route
+            .strip_prefix("/api/ai/providers/")
+            .and_then(|rest| rest.strip_suffix("/models/refresh"))
+            .filter(|id| !id.is_empty() && !id.contains('/'));
+        let is_slow_ai = matches!(
+            route,
+            "/api/draw/ai-generate"
+                | "/api/draw/ai-edit"
+                | "/api/draw/ai-parse-instruction"
+                | "/api/draw/ai-test"
+                | "/api/ai/providers/test"
+        ) || provider_refresh_id.is_some();
+        if !is_slow_ai {
+            return None;
+        }
+
+        if let Some(reject) = missing_host_rejection(request, loopback) {
+            return Some(Err(RawHttpResponse::from_combined(reject)));
+        }
+        let host = header_value(&head, "host");
+        if loopback
+            && host
+                .as_deref()
+                .is_some_and(|h| !is_allowed_loopback_host(h, &self.extra_allowed_origins))
+        {
+            return Some(Err(RawHttpResponse::from_combined(http_json(
+                403,
+                failure(
+                    "请求的主机名不在允许范围内，请用 127.0.0.1 或 localhost 访问",
+                    Some(serde_json::json!({"error_code": "host_not_allowed"})),
+                ),
+            ))));
+        }
+        let allowed_origin = if let Some(origin) = header_value(&head, "origin") {
+            if !is_allowed_origin(
+                &origin,
+                host.as_deref(),
+                loopback,
+                &self.extra_allowed_origins,
+            ) {
+                return Some(Err(RawHttpResponse::from_combined(http_json(
+                    403,
+                    failure(
+                        "请求来源不在允许范围内",
+                        Some(serde_json::json!({"error_code": "origin_not_allowed"})),
+                    ),
+                ))));
+            }
+            Some(origin)
+        } else {
+            None
+        };
+        let wrap_cors = |raw: Vec<u8>| {
+            let resp = RawHttpResponse::from_combined(raw);
+            match allowed_origin.as_deref() {
+                Some(origin) => resp.with_cors_headers(origin),
+                None => resp,
+            }
+        };
+
+        let content_length = match parse_content_length(&head) {
+            Ok(len) => len,
+            Err(BodyFramingError::TransferEncodingUnsupported) => {
+                return Some(Err(wrap_cors(http_json(
+                    501,
+                    failure(
+                        "不支持 Transfer-Encoding 分块传输，请使用 Content-Length",
+                        Some(serde_json::json!({"error_code": "transfer_encoding_unsupported"})),
+                    ),
+                ))));
+            }
+            Err(BodyFramingError::InvalidContentLength) => {
+                return Some(Err(wrap_cors(http_json(
+                    400,
+                    failure(
+                        "Content-Length 请求头无效或存在冲突",
+                        Some(serde_json::json!({"error_code": "invalid_content_length"})),
+                    ),
+                ))));
+            }
+        };
+        let body_full = &request[separator + 4..];
+        if body_full.len() < content_length {
+            return Some(Err(wrap_cors(http_json(
+                400,
+                failure("请求体不完整", None),
+            ))));
+        }
+        let body = &body_full[..content_length];
+
+        let authorization = header_value(&head, "authorization")
+            .and_then(|v| v.strip_prefix("Bearer ").map(str::to_owned));
+        let mut pairing_id = None;
+        if !loopback {
+            if let Some(auth) = self.auth.as_ref()
+                && let Some(token) = authorization.as_deref()
+                && let Ok(id) = auth.authorize(token)
+            {
+                pairing_id = Some(id);
+            } else {
+                let msg = if self.auth.is_none() || authorization.is_none() {
+                    "需要 Bearer 鉴权"
+                } else {
+                    "Bearer 鉴权失败"
+                };
+                return Some(Err(wrap_cors(http_json(401, failure(msg, None)))));
+            }
+        }
+        let desktop = match self.check_desktop_session(&head, loopback) {
+            Ok(v) => v,
+            Err(resp) => return Some(Err(wrap_cors(resp))),
+        };
+        let bench_source = header_value(&head, "x-moss-bench")
+            .and_then(|value| crate::process_trace::BenchTraceSource::from_header(&value));
+        let ctx = if desktop {
+            laser_contracts::CallerContext::Desktop
+        } else {
+            caller_context_for(None, loopback, pairing_id)
+        };
+        if !self.voice_caller_allowed(&ctx) {
+            return Some(Err(wrap_cors(http_json(
+                403,
+                failure(
+                    "语音设备授权已失效，请重新连接",
+                    Some(serde_json::json!({"error_code": "voice_session_revoked"})),
+                ),
+            ))));
+        }
+        if matches!(ctx, laser_contracts::CallerContext::Lan { .. })
+            && is_reference_data_write(method, route, body)
+        {
+            return Some(Err(wrap_cors(http_json(
+                403,
+                failure(
+                    "手机 / 局域网连接为只读：材料、校准参数和系统设置请在电脑上修改",
+                    Some(serde_json::json!({"error_code": "lan_read_only"})),
+                ),
+            ))));
+        }
+
+        let _bench_scope = crate::process_trace::enter_bench_trace_scope(bench_source);
+        let began = std::time::Instant::now();
+        let begun_trace = self.trace_api_begin("POST", route, body, &ctx, None);
+
+        let prepared: Result<SlowAiAction, Vec<u8>> = if let Some(pid) = provider_refresh_id {
+            self.prepare_ai_provider_models_refresh(pid, body, &ctx)
+                .map(SlowAiAction::ProviderModelsRefresh)
+        } else {
+            match route {
+                "/api/draw/ai-generate" => self
+                    .prepare_draw_ai_generate(body, None, &ctx)
+                    .map(SlowAiAction::DrawGenerate),
+                "/api/draw/ai-edit" => self
+                    .prepare_draw_ai_edit(body, None, &ctx)
+                    .map(SlowAiAction::DrawEdit),
+                "/api/draw/ai-parse-instruction" => self
+                    .prepare_draw_ai_parse_instruction(body, None, &ctx)
+                    .map(SlowAiAction::DrawParseInstruction),
+                "/api/draw/ai-test" => self
+                    .prepare_draw_ai_test(body, &ctx)
+                    .map(SlowAiAction::DrawTest),
+                "/api/ai/providers/test" => self
+                    .prepare_ai_providers_test(body, &ctx)
+                    .map(SlowAiAction::ProviderTest),
+                _ => return None,
+            }
+        };
+
+        let action = match prepared {
+            Ok(action) => action,
+            Err(reject) => {
+                let raw_reject = RawHttpResponse::from_combined(reject);
+                self.trace_api_end_wire(
+                    begun_trace,
+                    "POST",
+                    route,
+                    &raw_reject,
+                    began.elapsed().as_millis() as u64,
+                );
+                let final_resp = match allowed_origin.as_deref() {
+                    Some(origin) => raw_reject.with_cors_headers(origin),
+                    None => raw_reject,
+                };
+                return Some(Err(final_resp));
+            }
+        };
+
+        Some(Ok(SlowAiPlan {
+            action,
+            route: route.to_owned(),
+            begun_trace,
+            began,
+            bench_source,
+            allowed_origin,
+        }))
+    }
+
+    /// 在普通 HTTP `ConnPermit` 已归还后执行慢 AI 异步请求，并通过轻量级 TCP 对端探活线程实时感知客户端断连。
+    fn run_slow_ai_request(&self, stream: &mut std::net::TcpStream, plan: SlowAiPlan) {
+        let _bench_scope = crate::process_trace::enter_bench_trace_scope(plan.bench_source);
+        let began = plan.began;
+        let begun_trace = plan.begun_trace;
+
+        let (disconnect_tx, disconnect_rx) = tokio::sync::watch::channel(false);
+        let watcher_done =
+            std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let watcher = stream.try_clone().ok().map(|peer_probe| {
+            let done = std::sync::Arc::clone(&watcher_done);
+            std::thread::Builder::new()
+                .name("moss-ai-peer".into())
+                .spawn(move || {
+                    loop {
+                        if is_tcp_peer_closed(&peer_probe) {
+                            let _ = disconnect_tx.send(true);
+                            break;
+                        }
+                        let guard = done.0.lock().unwrap_or_else(|e| e.into_inner());
+                        if *guard {
+                            break;
+                        }
+                        let (guard, _) = done
+                            .1
+                            .wait_timeout(guard, std::time::Duration::from_millis(40))
+                            .unwrap_or_else(|e| e.into_inner());
+                        if *guard {
+                            break;
+                        }
+                    }
+                })
+        });
+
+        let raw_bytes = match plan.action {
+            SlowAiAction::DrawGenerate(prepared) => {
+                self.execute_draw_ai_generate(prepared, Some(disconnect_rx))
+            }
+            SlowAiAction::DrawEdit(prepared) => {
+                self.execute_draw_ai_edit(prepared, Some(disconnect_rx))
+            }
+            SlowAiAction::DrawParseInstruction(prepared) => {
+                self.execute_draw_ai_parse_instruction(prepared, Some(disconnect_rx))
+            }
+            SlowAiAction::DrawTest(prepared) => {
+                self.execute_draw_ai_test(prepared, Some(disconnect_rx))
+            }
+            SlowAiAction::ProviderTest(prepared) => {
+                self.execute_ai_providers_test(prepared, Some(disconnect_rx))
+            }
+            SlowAiAction::ProviderModelsRefresh(prepared) => {
+                self.execute_ai_provider_models_refresh(prepared, Some(disconnect_rx))
+            }
+        };
+
+        // 写出响应前先优雅停止并回收探活线程，彻底消除与 `set_nonblocking` 的并发竞态
+        {
+            let mut flag = watcher_done.0.lock().unwrap_or_else(|e| e.into_inner());
+            *flag = true;
+            watcher_done.1.notify_all();
+        }
+        if let Some(Ok(handle)) = watcher {
+            let _ = handle.join();
+        }
+        let _ = stream.set_nonblocking(false);
+
+        let raw_resp = RawHttpResponse::from_combined(raw_bytes);
+        self.trace_api_end_wire(
+            begun_trace,
+            "POST",
+            &plan.route,
+            &raw_resp,
+            began.elapsed().as_millis() as u64,
+        );
+        let final_resp = match plan.allowed_origin.as_deref() {
+            Some(origin) => raw_resp.with_cors_headers(origin),
+            None => raw_resp,
+        };
+        let _ = write_http_response_vectored(stream, &final_resp, false);
     }
 }
 

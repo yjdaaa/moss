@@ -5,6 +5,7 @@ mod calibration_wizard;
 mod camera;
 mod draw_ai;
 mod draw_ai_cloud;
+mod draw_ai_phase3;
 mod engrave_route;
 mod golden;
 mod material_routes;

@@ -272,7 +272,18 @@ impl ApiService {
             guardian_wake: std::sync::Arc::new(guardian::GuardianWake::new()),
             guardian_started: std::sync::atomic::AtomicBool::new(false),
             guardian_config: guardian::GuardianConfig::default(),
-            draw_ai_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ai_runtime: std::sync::OnceLock::new(),
+            ai_image_permits: std::sync::Arc::new(ai_tasks::SlowPermitPool::new(
+                ai_tasks::DRAW_AI_IMAGE_MAX,
+            )),
+            ai_text_permits: std::sync::Arc::new(ai_tasks::SlowPermitPool::new(
+                ai_tasks::DRAW_AI_TEXT_MAX,
+            )),
+            ai_probe_permits: std::sync::Arc::new(ai_tasks::SlowPermitPool::new(
+                ai_tasks::PROVIDER_ADMIN_PROBE_MAX,
+            )),
+            ai_tasks: std::sync::Arc::new(ai_tasks::AiTaskRegistry::default()),
+            active_http_conns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             draw_ai_config_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             draw_local_op_inflight: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             camera_config_lock: std::sync::Mutex::new(()),
@@ -284,7 +295,31 @@ impl ApiService {
             jev_endpoint_override: None,
             #[cfg(test)]
             draw_ai_timeout_override: None,
+            #[cfg(test)]
+            draw_ai_poll_interval_override_ms: None,
         }
+    }
+
+    pub(crate) fn ai_runtime(&self) -> Result<&tokio::runtime::Runtime, String> {
+        if let Some(rt) = self.ai_runtime.get() {
+            return Ok(rt);
+        }
+        let built = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("moss-ai-async")
+            .build()
+            .map_err(|_| "初始化异步 AI 运行时失败".to_owned())?;
+        let _ = self.ai_runtime.set(built);
+        self.ai_runtime
+            .get()
+            .ok_or_else(|| "异步 AI 运行时不可用".to_owned())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_http_conns_count(&self) -> usize {
+        self.active_http_conns
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     #[cfg(test)]
@@ -976,6 +1011,7 @@ impl ApiService {
     pub fn request_shutdown(&self) {
         self.shutdown_requested
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.ai_tasks.cancel_all();
         self.camera_mjpeg.stop_all();
         self.notify_background_guardian();
         self.notify_twin_events();

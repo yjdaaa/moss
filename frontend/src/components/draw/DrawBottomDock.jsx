@@ -53,6 +53,7 @@ export function DrawBottomDock({
             undoLabel={selectionAi.undoLabel}
             onAction={(action) => void selectionAi.runAction(action)}
             onInstruction={(text) => void selectionAi.runInstruction(text)}
+            onCancel={selectionAi.cancelActive}
             onUndo={selectionAi.undoLast}
             layerAssignButtons={layerAssignButtons}
             selectedLayerKind={selectedLayerKind}

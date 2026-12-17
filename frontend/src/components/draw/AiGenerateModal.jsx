@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Sparkles, X } from "lucide-react";
 import { getJson, postJson } from "../../api/client.js";
+import { cancelDrawAiRequest, generateDrawAiRequestId } from "../../aiProviders.js";
 import {
   buildDrawAiGenerateRequest,
   DRAW_AI_DEFAULT_LONG_SIDE_MM,
@@ -49,6 +50,8 @@ export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlac
   const [results, setResults] = useState([]);
   const [placing, setPlacing] = useState("");
   const requestSeqRef = useRef(0);
+  const activeRequestIdRef = useRef("");
+  const abortControllerRef = useRef(null);
   const reprocessTimersRef = useRef(new Map());
   const reprocessSeqRef = useRef(new Map());
   const backdropRef = useRef(null);
@@ -83,6 +86,12 @@ export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlac
 
   useEffect(() => () => {
     for (const timer of reprocessTimersRef.current.values()) clearTimeout(timer);
+    if (activeRequestIdRef.current) {
+      void cancelDrawAiRequest(activeRequestIdRef.current);
+      activeRequestIdRef.current = "";
+    }
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
   }, []);
 
   if (!open) return null;
@@ -101,6 +110,10 @@ export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlac
       return;
     }
     const seq = ++requestSeqRef.current;
+    const reqId = generateDrawAiRequestId();
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    activeRequestIdRef.current = reqId;
+    abortControllerRef.current = controller;
     setRunning(true);
     setMessage(`正在生成「${preset.label}」，一般要 10～60 秒…`);
     const res = await postJson(
@@ -112,10 +125,13 @@ export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlac
         workArea,
         rasterPxPerMm,
         centerline,
+        requestId: reqId,
       }),
-      { timeoutMs: 120_000 },
+      { timeoutMs: 120_000, signal: controller?.signal },
     );
     if (seq !== requestSeqRef.current) return;
+    activeRequestIdRef.current = "";
+    abortControllerRef.current = null;
     setRunning(false);
     if (!res.ok || !res.data?.success) {
       setMessage(`生成失败：${drawAiErrorMessage(res)}`);
@@ -128,9 +144,16 @@ export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlac
   };
 
   const cancel = () => {
+    const reqId = activeRequestIdRef.current;
+    activeRequestIdRef.current = "";
     requestSeqRef.current += 1;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     setRunning(false);
-    setMessage("已取消：这一张的结果会被丢弃（模型那边可能已经计费）。后台还在等它返回，最多约 90 秒内再生成可能提示“上一张还在生成”");
+    setMessage("已取消等待（云端已受理的异步生图可能仍计费）");
+    if (reqId) {
+      void cancelDrawAiRequest(reqId);
+    }
   };
 
   // 阈值滑块：防抖 0.3 秒后用原图本地重调；每张结果带序号，迟到的旧回复丢掉；重调完成前不让放到画布

@@ -9,6 +9,7 @@ import {
   READINESS_LABELS,
   aiProtocolInfo,
   aiProviderErrorMessage,
+  allowedImageDialectsForProtocol,
   cleanupLegacySecrets,
   commitLegacyImport,
   createAiProvider,
@@ -124,6 +125,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
           provider_id: binding.provider_id || "",
           model_id: binding.model_id || "",
           edit_model_id: binding.extras?.edit_model_id || "",
+          image_dialect: binding.extras?.image_dialect || "auto",
         };
       } else {
         next[def.id] = {
@@ -131,6 +133,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
           provider_id: "",
           model_id: "",
           edit_model_id: "",
+          image_dialect: "auto",
         };
       }
     }
@@ -554,6 +557,14 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       const extras = {};
       if (def.supportsEditModel && String(sd.edit_model_id || "").trim()) {
         extras.edit_model_id = String(sd.edit_model_id).trim();
+      }
+      if (def.id === "draw_image") {
+        const allowed = allowedImageDialectsForProtocol(target.protocol);
+        const rawDialect = String(sd.image_dialect || "auto");
+        const validDialect = allowed.some((o) => o.id === rawDialect) ? rawDialect : "auto";
+        if (validDialect !== "auto") {
+          extras.image_dialect = validDialect;
+        }
       }
       binding = {
         mode: "registry_ref",
@@ -1099,7 +1110,18 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
                         id={`ai-slot-provider-${def.id}`}
                         value={sd.provider_id || ""}
                         disabled={Boolean(busy)}
-                        onChange={(e) => updateSlotDraft(def.id, { provider_id: e.target.value })}
+                        onChange={(e) => {
+                          const nextProvId = e.target.value;
+                          const nextProv = selectProviderById(providers, nextProvId);
+                          const patch = { provider_id: nextProvId };
+                          if (def.id === "draw_image" && nextProv) {
+                            const allowed = allowedImageDialectsForProtocol(nextProv.protocol);
+                            if (!allowed.some((o) => o.id === (sd.image_dialect || "auto"))) {
+                              patch.image_dialect = "auto";
+                            }
+                          }
+                          updateSlotDraft(def.id, patch);
+                        }}
                       >
                         <option value="">请选择供应商…</option>
                         {unknownSelectedProvider ? (
@@ -1137,6 +1159,20 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
                           <datalist id={editListId}>
                             {editCandidates.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
                           </datalist>
+                          {def.id === "draw_image" && selectedProv ? (
+                            <select
+                              className="select-input"
+                              id={`ai-slot-dialect-${def.id}`}
+                              aria-label="生图协议方言"
+                              value={sd.image_dialect || "auto"}
+                              disabled={Boolean(busy)}
+                              onChange={(e) => updateSlotDraft(def.id, { image_dialect: e.target.value })}
+                            >
+                              {allowedImageDialectsForProtocol(selectedProv.protocol).map((opt) => (
+                                <option key={opt.id} value={opt.id}>{opt.label}</option>
+                              ))}
+                            </select>
+                          ) : null}
                         </>
                       ) : null}
                     </>

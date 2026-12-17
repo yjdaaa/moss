@@ -592,7 +592,9 @@ fn normalize_service_path_prefix(
     let mut path = raw_path.trim_end_matches('/');
     match protocol {
         ProviderProtocolFamily::DashScope => {
-            strip_dashscope_protocol_suffixes(path, strip_operation)
+            // 与 `dashscope_api_base_url` 保持同一单遍两段剥离规则：兼容用户粘入含操作尾缀的百炼入口地址，
+            // 同时因单遍不循环，中转租户路径如 `/tenant/models/compatible-mode/v1` 仍保留 `/tenant/models`。
+            strip_dashscope_protocol_suffixes(path, true)
         }
         ProviderProtocolFamily::OpenRouter => {
             if strip_operation {
@@ -641,17 +643,16 @@ fn normalize_service_path_prefix(
             path.to_owned()
         }
         ProviderProtocolFamily::GeminiNative => {
-            if strip_operation {
-                if let Some((prefix, tail)) = path.rsplit_once("/v1beta/models/")
-                    && let Some((model_seg, action)) = tail.split_once(':')
-                    && matches!(action, "generateContent" | "streamGenerateContent")
-                    && validate_gemini_model_id(model_seg).is_ok()
-                {
-                    return prefix.trim_end_matches('/').to_owned();
-                }
-                if let Some(stripped) = path.strip_suffix("/v1beta/models") {
-                    return stripped.trim_end_matches('/').to_owned();
-                }
+            if strip_operation
+                && let Some((prefix, tail)) = path.rsplit_once("/v1beta/models/")
+                && let Some((model_seg, action)) = tail.split_once(':')
+                && matches!(action, "generateContent" | "streamGenerateContent")
+                && validate_gemini_model_id(model_seg).is_ok()
+            {
+                return prefix.trim_end_matches('/').to_owned();
+            }
+            if let Some(stripped) = path.strip_suffix("/v1beta/models") {
+                return stripped.trim_end_matches('/').to_owned();
             }
             if let Some(stripped) = path.strip_suffix("/v1beta") {
                 path = stripped.trim_end_matches('/');

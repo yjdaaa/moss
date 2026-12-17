@@ -12,6 +12,7 @@ blocking = ["dep:reqwest", "reqwest/blocking"]
 async = ["dep:reqwest", "dep:tokio"]
 
 [dependencies]
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true

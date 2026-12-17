@@ -46,6 +46,7 @@ mod voice_authority;
 
 mod access;
 mod ai_providers;
+mod ai_tasks;
 mod auth;
 pub(crate) mod camera;
 mod connection;
@@ -219,8 +220,16 @@ pub struct ApiService {
     guardian_wake: std::sync::Arc<guardian::GuardianWake>,
     guardian_started: std::sync::atomic::AtomicBool,
     guardian_config: guardian::GuardianConfig,
-    /// 创作画板 AI 生图同一时刻只允许一个上游请求（第二个返回 409 `draw_ai_busy`，DA-08a）。
-    draw_ai_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 慢 AI 独立异步运行时（惰性初始化 2 线程 Tokio 运行时，用于 `tokio::select!` 可中断取消与 TCP 断连感知）。
+    ai_runtime: std::sync::OnceLock<tokio::runtime::Runtime>,
+    /// 慢 AI 分类型非阻塞有界并发许可池（满额立即拒，零排队；仅任务真正 `Drop` 退出时释放）。
+    ai_image_permits: std::sync::Arc<ai_tasks::SlowPermitPool>,
+    ai_text_permits: std::sync::Arc<ai_tasks::SlowPermitPool>,
+    ai_probe_permits: std::sync::Arc<ai_tasks::SlowPermitPool>,
+    /// 慢 AI 在途取消登记表（绑定 caller + request_id + task_generation）。
+    ai_tasks: std::sync::Arc<ai_tasks::AiTaskRegistry>,
+    /// 当前占用的普通 HTTP 连接并发槽计数（慢 AI 与 SSE/摄像头升级后立即归还，供断言 A12 观测）。
+    active_http_conns: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// 创作画板 AI 生图配置与密钥读写短锁：确保保存换服务/换密钥与外发快照原子一致，杜绝并发错发旧密钥。
     draw_ai_config_lock: std::sync::Arc<std::sync::Mutex<()>>,
     /// 同时进行的画板本地微调数（上限 `draw_ai::LOCAL_OP_MAX_INFLIGHT`，防止局域网并发把内存堆起来）。
@@ -239,10 +248,15 @@ pub struct ApiService {
     pub(crate) jev_endpoint_override: Option<String>,
     #[cfg(test)]
     pub(crate) draw_ai_timeout_override: Option<u64>,
+    #[cfg(test)]
+    pub(crate) draw_ai_poll_interval_override_ms: Option<u64>,
 }
 
 impl Drop for ApiService {
     fn drop(&mut self) {
+        self.shutdown_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.ai_tasks.cancel_all();
         self.camera_mjpeg.stop_all();
         self.guardian_wake.notify();
         self.twin_event_wake.notify();

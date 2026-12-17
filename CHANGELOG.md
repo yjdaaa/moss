@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 画板接入 Chat 多模态、Gemini 原生与百炼异步生图，并落地慢 AI 连接槽隔离与实时取消（PR-07～PR-09，Phase 3 收口）
+
+- **现象**：创作画板此前仅支持同步 Images / 百炼 `qwen-image*`，阻塞占用 HTTP `ConnPermit` 最长达 90 秒，且点击取消无法中断后端上游 I/O 或释放忙锁。
+- **根因与修复**：`moss-ai-protocol` 新增纯协议模块 `image_chat` / `image_gemini` / `image_async_task`（OpenRouter 仅内联、Markdown 外链默认关、Gemini `x-goog-api-key` 头鉴权与 `thought` 过滤、百炼 `wan2.6-t2i`/`wan2.5-t2i-preview`/`wanx2.1-imageedit` 版本分流与 `task_id` 核对）；`laser-api` 落地分类型非阻塞慢许可（`image=1`/`text=2`/`probe=2`）、`POST /api/draw/ai-cancel`（绑定调用方+代次+预取消墓碑）与 `server.rs` 鉴权后立即归还 `ConnPermit` + Tokio `select!` 断连/取消中断（任务 `Drop` 后释锁）；前端补齐生图方言选择与真实取消调用。
+- **验证**：`moss-ai-protocol` 4 组特征编译与 25 项协议单测、`laser-api` `draw_ai_phase3`（含 `A09`、`A10`、`A12` 真实 TCP 急停 <200ms 与异常矩阵）、前端 782 项单测与 `ai-providers.browser.mjs` 及 `verify.mjs --finish --serial` 全绿；真厂商密钥联调标 `unverified`。
+- **关联**：`crates/moss-ai-protocol/src/image_{chat,gemini,async_task}.rs`、`crates/laser-contracts/src/draw_ai.rs`、`crates/laser-api/src/{ai_tasks.rs,server.rs,draw_ai_cloud.rs,draw_ai_cloud/{async_upstream,text}.rs,ai_providers.rs,routes/workflow.rs}`、`frontend/src/{aiProviders.js,drawAiGenerate.js,components/draw/{AiProviderRegistryPanel,AiGenerateModal,DrawBottomDock,DrawSelectionAiBar,useDrawSelectionAiEdit}.*}`。
+
 ### 统一模型供应商账本落地并接入画板双槽、激光反馈与本机聚合网关（PR-04～PR-06，Phase 2 收口）
 
 - **现象**：画板生图、画板文本微调、激光反馈分析与后续语音模型各自独立存密钥与地址，既无法在同供应商间安全复用，也缺少本机聚合网关（Ollama / Magpie 等）直连与三级模型能力发现。

@@ -14,6 +14,7 @@ export function DrawSelectionAiBar({
   undoLabel,
   onAction,
   onInstruction,
+  onCancel = null,
   onUndo,
   layerAssignButtons = null,
   selectedLayerKind = "",
@@ -114,6 +115,17 @@ export function DrawSelectionAiBar({
               <Sparkles size={13} aria-hidden="true" />
               <span>{progress[working] || "执行"}</span>
             </button>
+            {onCancel && (working === "parse" || working === "ai_edit") ? (
+              <button
+                type="button"
+                id="draw-ai-bar-cancel"
+                className="btn btn-ghost draw-dock-chip"
+                onClick={onCancel}
+                title="取消正在进行的 AI 请求"
+              >
+                取消
+              </button>
+            ) : null}
           </form>
         </>
       ) : null}

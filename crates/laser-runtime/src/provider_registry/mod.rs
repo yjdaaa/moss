@@ -515,6 +515,40 @@ pub(crate) fn validate_slot_extras(
                 .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
         }
     }
+    if let Some(dialect) = extras.image_dialect {
+        if slot != ModelSlotKind::DrawImage {
+            return Err(ProviderRegistryError::InvalidInput(
+                "仅 draw_image 槽位允许设置 image_dialect".into(),
+            ));
+        }
+        use moss_ai_protocol::registry::ImageApiDialect;
+        match (protocol, dialect) {
+            (_, ImageApiDialect::Auto) => {}
+            (
+                ProviderProtocolFamily::OpenRouter
+                | ProviderProtocolFamily::OpenAiCompat
+                | ProviderProtocolFamily::LocalGateway,
+                ImageApiDialect::ImagesEndpoint | ImageApiDialect::ChatMultimodal,
+            ) => {}
+            (ProviderProtocolFamily::DashScope, _) => {
+                return Err(ProviderRegistryError::InvalidInput(
+                    "阿里云百炼按确切模型版本自动分流，请将生图方言保持为「自动」".into(),
+                ));
+            }
+            (ProviderProtocolFamily::GeminiNative, _) => {
+                return Err(ProviderRegistryError::InvalidInput(
+                    "Google Gemini 原生协议固定使用 :generateContent，请将生图方言保持为「自动」"
+                        .into(),
+                ));
+            }
+            (_, ImageApiDialect::AsyncTask) => {
+                return Err(ProviderRegistryError::InvalidInput(
+                    "当前协议族不支持异步任务生图方言，请设为「自动」、标准生图或 Chat 多模态"
+                        .into(),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 

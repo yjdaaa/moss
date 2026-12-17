@@ -35,12 +35,34 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
   },
   {
     id: "gemini_native",
-    label: "Gemini 原生接口（Phase 3 生图接入）",
+    label: "Google Gemini 原生接口",
     defaultBaseUrl: "https://generativelanguage.googleapis.com",
     allowsOptionalKey: false,
     keyPlaceholder: "AIza...",
   },
 ]);
+
+/** 与后端 `moss_ai_protocol::registry::ImageApiDialect` 严格 1:1 对齐的生图方言选项。 */
+export const AI_IMAGE_DIALECT_OPTIONS = Object.freeze([
+  { id: "auto", label: "自动识别（推荐）" },
+  { id: "images_endpoint", label: "标准 Images 接口" },
+  { id: "chat_multimodal", label: "Chat 多模态出图（chat/completions）" },
+  { id: "async_task", label: "异步任务轮询（百炼万相）" },
+]);
+
+export function allowedImageDialectsForProtocol(protocol) {
+  switch (protocol) {
+    case "gemini_native":
+    case "dashscope":
+      return AI_IMAGE_DIALECT_OPTIONS.filter((o) => o.id === "auto");
+    case "openrouter":
+    case "openai_compat":
+    case "local_gateway":
+      return AI_IMAGE_DIALECT_OPTIONS.filter((o) => o.id !== "async_task");
+    default:
+      return AI_IMAGE_DIALECT_OPTIONS.filter((o) => o.id === "auto");
+  }
+}
 
 /** 与后端 `moss_ai_protocol::registry::LocalGatewayPreset` 严格 1:1 对齐的 4 项本机网关预设。 */
 export const LOCAL_GATEWAY_PRESETS = Object.freeze([
@@ -68,8 +90,10 @@ export const AI_CAPABILITY_KEYS = Object.freeze(Object.keys(AI_CAPABILITY_LABELS
 export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
   { id: "qwen-image-2.0-pro", display_name: "通义千问图像 2.0 Pro（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
   { id: "qwen-image-plus", display_name: "通义千问图像 Plus（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
-  { id: "qwen-image-edit", display_name: "通义千问图像编辑", detected_capabilities: ["image_edit"], capability_overrides: null },
-  { id: "wan2.6-t2i", display_name: "万相 2.6 文生图（Phase 3 异步）", detected_capabilities: ["image_gen"], capability_overrides: null },
+  { id: "qwen-image-edit", display_name: "通义千问图像编辑（同步改图）", detected_capabilities: ["image_edit"], capability_overrides: null },
+  { id: "wan2.6-t2i", display_name: "万相 2.6 文生图（异步）", detected_capabilities: ["image_gen"], capability_overrides: null },
+  { id: "wan2.5-t2i-preview", display_name: "万相 2.5 文生图（异步）", detected_capabilities: ["image_gen"], capability_overrides: null },
+  { id: "wanx2.1-imageedit", display_name: "万相 2.1 图像编辑（异步改图）", detected_capabilities: ["image_edit"], capability_overrides: null },
 ]);
 
 /** Phase 2 真实生效的 3 个业务槽位 + 5 个 Phase 4 语音预览槽位（显式标识暂未切换）。 */
@@ -294,6 +318,19 @@ export function generateIdempotencyKey() {
     ? crypto.randomUUID()
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   return `imp-${rand}`;
+}
+
+export function generateDrawAiRequestId() {
+  const rand = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `req-${rand}`;
+}
+
+export function cancelDrawAiRequest(requestId, options) {
+  const id = String(requestId || "").trim();
+  if (!id) return Promise.resolve({ ok: false, status: 400, data: { success: false, result: "缺少 request_id" } });
+  return postJson("/api/draw/ai-cancel", { request_id: id }, { timeoutMs: 5_000, ...options });
 }
 
 // ── 单项 / 增量 API 客户端 ──────────────────────────────────────────────────

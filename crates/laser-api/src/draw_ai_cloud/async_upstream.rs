@@ -1,0 +1,1393 @@
+//! 创作画板 Phase 3 真正可中断的异步上游执行层（Chat 多模态 / Gemini 原生 / 百炼版本分流异步轮询 / 异步无鉴权防 SSRF 下载）。
+//!
+//! 关键安全与架构约束（规划 §4.2 / §4.3，断言 A09 / A10 / A12）：
+//! 1. 付费生图 / 改图 / 异步提交客户端全部 `disable_retries: true`，**绝不在失败后跨协议重发**；
+//! 2. 异步任务 `POST` 提交严格 **≤ 1 次**，轮询阶段遇网络抖动或 5xx 仅继续查同一 `task_id`，绝不重新提交（A09）；
+//! 3. 所有 `reqwest` 请求、DNS 解析与轮询睡眠均运行在 `tokio::select!` 之下，取消、TCP 断连或关停信号可在 ≤ 200 ms 内丢弃在途 I/O；
+//! 4. 协议层返回的受限原始字节 `Vec<u8>`（≤ 20 MiB）全部经 `laser_core::craft_post::decode_limited` 校验最大长边（≤ 4096）并灰度清洗。
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use image::GrayImage;
+use laser_contracts::draw_ai::{
+    DRAW_AI_MAX_IMAGE_BYTES, DrawAiError, DrawAiErrorCode, DrawAiSizeMm,
+};
+use moss_ai_protocol::http_client::{HttpClientOptions, async_client_builder};
+use moss_ai_protocol::image_async_task::{
+    AsyncTaskPollStep, DashScopeImageRoute, async_poll_interval, build_dashscope_async_submit_body,
+    dashscope_async_submit_url, dashscope_task_poll_url, parse_dashscope_async_submit_response,
+    parse_dashscope_poll_response, resolve_dashscope_image_route,
+};
+use moss_ai_protocol::image_chat::{
+    ChatImageExtractOptions, ExtractedChatImage, build_chat_image_request,
+    decode_bounded_base64_image, decode_image_data_url_bounded, extract_chat_multimodal_image,
+};
+use moss_ai_protocol::image_gemini::{
+    build_gemini_image_request, build_gemini_text_request, extract_gemini_image_bytes,
+    extract_gemini_text, gemini_generate_content_url, nearest_gemini_aspect_ratio,
+};
+use moss_ai_protocol::registry::{ImageApiDialect, ProviderProtocolFamily};
+use moss_ai_protocol::ssrf::{
+    allowed_resolved_addresses, is_loopback_host, validate_media_download_url,
+};
+use reqwest::Url;
+use serde_json::{Value, json};
+
+use super::{
+    UPSTREAM_MAX_RESPONSE_BYTES, encode_png, nearest_aspect_ratio, png_bytes,
+    upstream_status_message,
+};
+
+#[derive(Debug, Clone)]
+pub(crate) struct AsyncDrawTarget {
+    pub protocol: ProviderProtocolFamily,
+    pub base_url: String,
+    pub api_key: Option<String>,
+    pub strict_local_gateway: bool,
+    pub model: String,
+    pub image_dialect: ImageApiDialect,
+    /// 模型目录明确声明仅支持 Chat 多模态生图（不含 ImagesEndpoint）时为 `true`。
+    pub model_prefers_chat_image: bool,
+    pub credential_revision: u64,
+    pub timeout_secs: u64,
+    #[cfg(test)]
+    pub poll_interval_override_ms: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(super) enum AsyncReadError {
+    HttpStatus { status: u16, body: String },
+    Fatal(DrawAiError),
+}
+
+impl AsyncReadError {
+    pub(super) fn into_draw_error(self) -> DrawAiError {
+        match self {
+            Self::Fatal(err) => err,
+            Self::HttpStatus { status, .. } => DrawAiError::new(
+                DrawAiErrorCode::DrawAiUpstreamFailed,
+                upstream_status_message(status),
+            ),
+        }
+    }
+}
+
+pub(super) fn text_chat_url(protocol: ProviderProtocolFamily, base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    match protocol {
+        ProviderProtocolFamily::DashScope => {
+            let api = moss_ai_protocol::url::dashscope_api_base_url(trimmed);
+            let prefix = api.strip_suffix("/api/v1").unwrap_or(trimmed);
+            format!("{prefix}/compatible-mode/v1/chat/completions")
+        }
+        _ => joined_url(trimmed, "chat/completions"),
+    }
+}
+
+fn timeout_error(timeout_secs: u64) -> DrawAiError {
+    DrawAiError::new(
+        DrawAiErrorCode::DrawAiUpstreamTimeout,
+        format!("AI 服务超过 {timeout_secs} 秒没有返回结果，请重试"),
+    )
+}
+
+fn cancelled_error() -> DrawAiError {
+    DrawAiError::new(
+        DrawAiErrorCode::DrawAiCancelled,
+        "已取消等待（云端已受理的异步生图可能仍计费）",
+    )
+}
+
+fn invalid_output(message: impl Into<String>) -> DrawAiError {
+    DrawAiError::new(DrawAiErrorCode::DrawAiInvalidOutput, message)
+}
+
+fn remaining_until(deadline: Instant, timeout_secs: u64) -> Result<Duration, DrawAiError> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| timeout_error(timeout_secs))
+}
+
+/// 异步构造并固定 `localhost` 回环 IP 的 `reqwest::Client`（全程可被 `tokio::select!` 中断）。
+pub(crate) async fn build_async_pinned_client(
+    raw_url: &str,
+    deadline: Instant,
+    timeout_secs: u64,
+    disable_retries: bool,
+) -> Result<reqwest::Client, DrawAiError> {
+    let parsed = Url::parse(raw_url.trim())
+        .map_err(|_| DrawAiError::new(DrawAiErrorCode::InvalidSettings, "请求地址格式无效"))?;
+    let host = parsed.host_str().unwrap_or_default();
+    let loopback = is_loopback_host(host);
+
+    let pinned_addrs = if host.eq_ignore_ascii_case("localhost") {
+        let port = parsed.port_or_known_default().ok_or_else(|| {
+            DrawAiError::new(DrawAiErrorCode::InvalidSettings, "地址缺少有效端口")
+        })?;
+        let rem = remaining_until(deadline, timeout_secs)?;
+        let iter = tokio::time::timeout(rem, tokio::net::lookup_host(("localhost", port)))
+            .await
+            .map_err(|_| timeout_error(timeout_secs))?
+            .map_err(|_| {
+                DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    "无法解析 localhost 地址",
+                )
+            })?;
+        let addrs: Vec<SocketAddr> = iter.collect();
+        if addrs.is_empty() || addrs.iter().any(|a| !a.ip().is_loopback()) {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "localhost 解析到非回环 IP，已拦截（防 hosts 劫持）",
+            ));
+        }
+        Some(addrs)
+    } else {
+        None
+    };
+
+    let rem = remaining_until(deadline, timeout_secs)?;
+    let mut builder = async_client_builder(HttpClientOptions {
+        connect_timeout: rem.min(Duration::from_secs(10)),
+        no_proxy: loopback,
+        disable_retries,
+    })
+    .timeout(rem);
+
+    if let Some(addrs) = pinned_addrs {
+        builder = builder.resolve_to_addrs("localhost", &addrs);
+    }
+
+    builder
+        .build()
+        .map_err(|_| DrawAiError::new(DrawAiErrorCode::DrawAiUpstreamFailed, "无法创建网络客户端"))
+}
+
+fn apply_protocol_auth(
+    builder: reqwest::RequestBuilder,
+    protocol: ProviderProtocolFamily,
+    api_key: Option<&str>,
+) -> reqwest::RequestBuilder {
+    let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) else {
+        return builder;
+    };
+    match protocol {
+        ProviderProtocolFamily::GeminiNative => builder.header("x-goog-api-key", key),
+        _ => builder.bearer_auth(key),
+    }
+}
+
+async fn send_and_read_json(
+    req: reqwest::RequestBuilder,
+    max_bytes: usize,
+    deadline: Instant,
+    timeout_secs: u64,
+    check_embedded_error: bool,
+) -> Result<Value, AsyncReadError> {
+    let rem = remaining_until(deadline, timeout_secs).map_err(AsyncReadError::Fatal)?;
+    let mut resp = tokio::time::timeout(rem, req.send())
+        .await
+        .map_err(|_| AsyncReadError::Fatal(timeout_error(timeout_secs)))?
+        .map_err(|err| {
+            if err.is_timeout() {
+                AsyncReadError::Fatal(timeout_error(timeout_secs))
+            } else {
+                AsyncReadError::Fatal(DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    "连接 AI 服务失败，请检查网络与接口地址",
+                ))
+            }
+        })?;
+
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err(AsyncReadError::Fatal(DrawAiError::new(
+            DrawAiErrorCode::DrawAiUpstreamFailed,
+            upstream_status_message(status.as_u16()),
+        )));
+    }
+    let code = status.as_u16();
+    if !status.is_success() {
+        // 确定性 4xx 即使读正文超时，也保持确定性拒绝分类，不误判为超时（A07 口径一致）
+        let mut snippet = Vec::new();
+        let err_deadline = Instant::now() + Duration::from_secs(2);
+        let read_limit = deadline.min(err_deadline);
+        while let Some(rem_err) = read_limit.checked_duration_since(Instant::now()) {
+            if snippet.len() >= 8 * 1024 {
+                break;
+            }
+            match tokio::time::timeout(rem_err, resp.chunk()).await {
+                Ok(Ok(Some(chunk))) => {
+                    let take = chunk.len().min(8 * 1024 - snippet.len());
+                    snippet.extend_from_slice(&chunk[..take]);
+                }
+                _ => break,
+            }
+        }
+        return Err(AsyncReadError::HttpStatus {
+            status: code,
+            body: String::from_utf8_lossy(&snippet).into_owned(),
+        });
+    }
+
+    let mut body = Vec::new();
+    loop {
+        let rem_chunk = remaining_until(deadline, timeout_secs).map_err(AsyncReadError::Fatal)?;
+        let next = tokio::time::timeout(rem_chunk, resp.chunk())
+            .await
+            .map_err(|_| AsyncReadError::Fatal(timeout_error(timeout_secs)))?
+            .map_err(|_| {
+                AsyncReadError::Fatal(DrawAiError::new(
+                    DrawAiErrorCode::DrawAiInvalidOutput,
+                    "读取 AI 服务响应失败",
+                ))
+            })?;
+        let Some(chunk) = next else {
+            break;
+        };
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(AsyncReadError::Fatal(invalid_output(
+                "AI 服务返回的数据太大",
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    let value: Value = serde_json::from_slice(&body)
+        .map_err(|_| AsyncReadError::Fatal(invalid_output("AI 服务返回的不是合法 JSON")))?;
+    if check_embedded_error && moss_ai_protocol::dialect::has_embedded_upstream_error(&value) {
+        return Err(AsyncReadError::Fatal(DrawAiError::new(
+            DrawAiErrorCode::DrawAiUpstreamFailed,
+            "模型服务返回了错误信息（请检查密钥、模型名或描述）",
+        )));
+    }
+    Ok(value)
+}
+
+/// 异步 POST JSON 通用发送（供画板文本与指令解析复用，可随时被 `tokio::select!` 取消）。
+pub(super) async fn post_json_async(
+    target: &AsyncDrawTarget,
+    url: &str,
+    payload: &Value,
+    max_bytes: usize,
+    deadline: Instant,
+) -> Result<Value, AsyncReadError> {
+    let client = build_async_pinned_client(url, deadline, target.timeout_secs, true)
+        .await
+        .map_err(AsyncReadError::Fatal)?;
+    let req = apply_protocol_auth(
+        client.post(url).json(payload),
+        target.protocol,
+        target.api_key.as_deref(),
+    );
+    send_and_read_json(req, max_bytes, deadline, target.timeout_secs, true).await
+}
+
+/// 异步 GET JSON 通用发送（供旧 `/api/draw/ai-test` 复用，保留精确 `DrawAiErrorCode` 且可随时取消）。
+pub(super) async fn get_json_async(
+    url: &str,
+    protocol: ProviderProtocolFamily,
+    api_key: Option<&str>,
+    max_bytes: usize,
+    deadline: Instant,
+    timeout_secs: u64,
+) -> Result<Value, DrawAiError> {
+    let client = build_async_pinned_client(url, deadline, timeout_secs, true).await?;
+    let req = apply_protocol_auth(client.get(url), protocol, api_key);
+    send_and_read_json(req, max_bytes, deadline, timeout_secs, true)
+        .await
+        .map_err(AsyncReadError::into_draw_error)
+}
+
+/// 使用已锁定地址的异步客户端发起 GET JSON 探测（供 `/api/ai/providers/test` 在锁外发网并支持实时断连取消）。
+pub(crate) async fn async_probe_get_with_client(
+    client: &reqwest::Client,
+    url: &str,
+    auth_scheme: moss_ai_protocol::registry::AuthHeaderScheme,
+    api_key: Option<&str>,
+    deadline: Instant,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<(u16, Value), (Option<u16>, String)> {
+    let mut req = client.get(url).header("Accept", "application/json");
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = match auth_scheme {
+            moss_ai_protocol::registry::AuthHeaderScheme::AuthorizationBearer => {
+                req.bearer_auth(key)
+            }
+            moss_ai_protocol::registry::AuthHeaderScheme::XGoogApiKey => {
+                req.header("x-goog-api-key", key)
+            }
+        };
+    }
+    let rem = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?;
+    let mut resp = tokio::time::timeout(rem, req.send())
+        .await
+        .map_err(|_| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?
+        .map_err(|err| {
+            let msg = if err.is_timeout() {
+                format!("连接超时（{timeout_secs} 秒无响应）")
+            } else if err.is_connect() {
+                "无法连接到目标地址（请检查服务是否启动、端口和网络）".to_owned()
+            } else {
+                "请求失败（网络或 TLS 校验错误）".to_owned()
+            };
+            (None, msg)
+        })?;
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err((
+            Some(status.as_u16()),
+            "目标返回重定向，按安全规则不跟随".into(),
+        ));
+    }
+    let code = status.as_u16();
+    if !status.is_success() {
+        return Err((Some(code), format!("上游返回 HTTP {code}")));
+    }
+    let mut body = Vec::new();
+    loop {
+        let rem_chunk = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?;
+        let next = tokio::time::timeout(rem_chunk, resp.chunk())
+            .await
+            .map_err(|_| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?
+            .map_err(|_| (Some(code), "读取响应体失败".to_owned()))?;
+        let Some(chunk) = next else {
+            break;
+        };
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err((Some(code), "响应体超过允许上限".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let val: Value =
+        serde_json::from_slice(&body).map_err(|_| (Some(code), "响应不是有效 JSON".to_owned()))?;
+    if moss_ai_protocol::dialect::has_embedded_upstream_error(&val) {
+        return Err((Some(code), "上游在 HTTP 200 响应中返回了错误对象".into()));
+    }
+    Ok((code, val))
+}
+
+/// 使用已锁定地址的异步客户端发起 POST JSON 探测（供 Ollama `/api/show` 在共享总截止时间内运行并支持断连取消）。
+pub(crate) async fn async_probe_post_json_with_client(
+    client: &reqwest::Client,
+    url: &str,
+    auth_scheme: moss_ai_protocol::registry::AuthHeaderScheme,
+    api_key: Option<&str>,
+    payload: &Value,
+    deadline: Instant,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<(u16, Value), (Option<u16>, String)> {
+    let mut req = client
+        .post(url)
+        .header("Accept", "application/json")
+        .json(payload);
+    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+        req = match auth_scheme {
+            moss_ai_protocol::registry::AuthHeaderScheme::AuthorizationBearer => {
+                req.bearer_auth(key)
+            }
+            moss_ai_protocol::registry::AuthHeaderScheme::XGoogApiKey => {
+                req.header("x-goog-api-key", key)
+            }
+        };
+    }
+    let rem = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?;
+    let mut resp = tokio::time::timeout(rem, req.send())
+        .await
+        .map_err(|_| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?
+        .map_err(|err| {
+            let msg = if err.is_timeout() {
+                format!("连接超时（{timeout_secs} 秒无响应）")
+            } else if err.is_connect() {
+                "无法连接到目标地址（请检查服务是否启动、端口和网络）".to_owned()
+            } else {
+                "请求失败（网络或 TLS 校验错误）".to_owned()
+            };
+            (None, msg)
+        })?;
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err((
+            Some(status.as_u16()),
+            "目标返回重定向，按安全规则不跟随".into(),
+        ));
+    }
+    let code = status.as_u16();
+    if !status.is_success() {
+        return Err((Some(code), format!("上游返回 HTTP {code}")));
+    }
+    let mut body = Vec::new();
+    loop {
+        let rem_chunk = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?;
+        let next = tokio::time::timeout(rem_chunk, resp.chunk())
+            .await
+            .map_err(|_| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?
+            .map_err(|_| (Some(code), "读取响应体失败".to_owned()))?;
+        let Some(chunk) = next else {
+            break;
+        };
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err((Some(code), "响应体超过允许上限".into()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let val: Value =
+        serde_json::from_slice(&body).map_err(|_| (Some(code), "响应不是有效 JSON".to_owned()))?;
+    if moss_ai_protocol::dialect::has_embedded_upstream_error(&val) {
+        return Err((Some(code), "上游在 HTTP 200 响应中返回了错误对象".into()));
+    }
+    Ok((code, val))
+}
+
+/// 异步无鉴权防 SSRF 图片下载（剥离全部鉴权头、`.no_proxy()`、禁重定向、DNS 公网 IP 白名单锁定、≤ 20 MiB、共享 deadline）。
+async fn async_download_image_bytes(
+    base_url: &str,
+    raw_url: &str,
+    deadline: Instant,
+    timeout_secs: u64,
+    strict_local_gateway_path: bool,
+) -> Result<Vec<u8>, DrawAiError> {
+    let invalid_link = || invalid_output("模型返回的图片下载链接无效或不被允许");
+    if strict_local_gateway_path {
+        validate_media_download_url(base_url, raw_url, true).map_err(|_| invalid_link())?;
+    }
+    let url = Url::parse(raw_url.trim()).map_err(|_| invalid_link())?;
+    let local_stub = url.scheme() == "http"
+        && url.host_str().is_some_and(is_loopback_host)
+        && Url::parse(base_url.trim()).is_ok_and(|base| base.origin() == url.origin());
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || (url.scheme() != "https" && !local_stub)
+    {
+        return Err(invalid_link());
+    }
+
+    let port = url.port_or_known_default().ok_or_else(invalid_link)?;
+    let addresses: Vec<SocketAddr> = if let Some(domain) = url.domain() {
+        let rem = remaining_until(deadline, timeout_secs)?;
+        tokio::time::timeout(rem, tokio::net::lookup_host((domain, port)))
+            .await
+            .map_err(|_| timeout_error(timeout_secs))?
+            .map_err(|_| {
+                DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    "下载模型生成的图片失败，请重试",
+                )
+            })?
+            .collect()
+    } else if let Some(host) = url.host_str() {
+        let ip_str = host.trim_start_matches('[').trim_end_matches(']');
+        let ip: std::net::IpAddr = ip_str.parse().map_err(|_| invalid_link())?;
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        return Err(invalid_link());
+    };
+
+    if !allowed_resolved_addresses(&addresses, local_stub) {
+        return Err(invalid_link());
+    }
+
+    let rem = remaining_until(deadline, timeout_secs)?;
+    let mut builder = async_client_builder(HttpClientOptions {
+        connect_timeout: rem.min(Duration::from_secs(10)),
+        no_proxy: true,
+        disable_retries: true,
+    })
+    .timeout(rem);
+    if let Some(domain) = url.domain() {
+        builder = builder.resolve_to_addrs(domain, &addresses);
+    }
+    let client = builder.build().map_err(|_| {
+        DrawAiError::new(
+            DrawAiErrorCode::DrawAiUpstreamFailed,
+            "下载模型生成的图片失败，请重试",
+        )
+    })?;
+
+    let mut resp = tokio::time::timeout(rem, client.get(url.as_str()).send())
+        .await
+        .map_err(|_| timeout_error(timeout_secs))?
+        .map_err(|err| {
+            if err.is_timeout() {
+                timeout_error(timeout_secs)
+            } else {
+                DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    "下载模型生成的图片失败，请重试",
+                )
+            }
+        })?;
+    if resp.status().is_redirection() {
+        return Err(DrawAiError::new(
+            DrawAiErrorCode::DrawAiUpstreamFailed,
+            "模型返回的图片链接要求跳转，已拒绝跟随",
+        ));
+    }
+    if !resp.status().is_success() {
+        return Err(DrawAiError::new(
+            DrawAiErrorCode::DrawAiUpstreamFailed,
+            "下载模型生成的图片失败，请重试",
+        ));
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len > DRAW_AI_MAX_IMAGE_BYTES as u64)
+    {
+        return Err(invalid_output("模型返回的图片超过 20 MiB"));
+    }
+
+    let mut bytes = Vec::new();
+    loop {
+        let rem_chunk = remaining_until(deadline, timeout_secs)?;
+        let next = tokio::time::timeout(rem_chunk, resp.chunk())
+            .await
+            .map_err(|_| timeout_error(timeout_secs))?
+            .map_err(|_| {
+                DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    "下载模型生成的图片失败，请重试",
+                )
+            })?;
+        let Some(chunk) = next else {
+            break;
+        };
+        if bytes.len().saturating_add(chunk.len()) > DRAW_AI_MAX_IMAGE_BYTES {
+            return Err(invalid_output("模型返回的图片超过 20 MiB"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn is_gpt_image_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    base.starts_with("gpt-image-")
+}
+
+fn error_rejects_response_format(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    lower.contains("response_format")
+        && (lower.contains("unknown parameter")
+            || lower.contains("unsupported parameter")
+            || lower.contains("not supported")
+            || lower.contains("does not support")
+            || lower.contains("unrecognized")
+            || lower.contains("extra_forbidden")
+            || lower.contains("invalid")
+            || body.contains("不支持"))
+}
+
+fn joined_url(base_url: &str, path: &str) -> String {
+    format!(
+        "{}/{}",
+        base_url.trim().trim_end_matches('/'),
+        path.trim_start_matches('/')
+    )
+}
+
+/// 在取消信号、TCP 断连信号与停机信号监视下执行异步任务：任一信号触发立即丢弃内层 Future（终止在途 DNS / TCP / HTTP / 睡眠）。
+pub(crate) async fn run_cancellable<T, F>(
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    mut extra_cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    shutdown: Arc<AtomicBool>,
+    fut: F,
+) -> Result<T, DrawAiError>
+where
+    F: std::future::Future<Output = Result<T, DrawAiError>>,
+{
+    if *cancel_rx.borrow()
+        || extra_cancel_rx.as_ref().is_some_and(|rx| *rx.borrow())
+        || shutdown.load(Ordering::Acquire)
+    {
+        return Err(cancelled_error());
+    }
+    let wait_cancel = async {
+        loop {
+            if *cancel_rx.borrow() {
+                break;
+            }
+            if cancel_rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    let wait_extra_cancel = async {
+        match extra_cancel_rx.as_mut() {
+            Some(rx) => loop {
+                if *rx.borrow() {
+                    break;
+                }
+                if rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            },
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let wait_shutdown = async {
+        loop {
+            if shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    };
+
+    tokio::select! {
+        biased;
+        _ = wait_cancel => Err(cancelled_error()),
+        _ = wait_extra_cancel => Err(cancelled_error()),
+        _ = wait_shutdown => Err(cancelled_error()),
+        res = fut => res,
+    }
+}
+
+/// 统一异步生图 / 单参考图改图入口（支持 OpenRouter Images & ChatMultimodal、OpenAI Compat / LocalGateway Images & ChatMultimodal、
+/// Google Gemini Native `:generateContent`、阿里云百炼同步多模态与明确版本异步轮询）。
+pub(crate) async fn execute_async_image(
+    target: &AsyncDrawTarget,
+    prompt: &str,
+    reference: Option<(&GrayImage, DrawAiSizeMm)>,
+    size_hint: Option<(f64, f64)>,
+) -> Result<GrayImage, DrawAiError> {
+    let deadline = Instant::now() + Duration::from_secs(target.timeout_secs);
+    let bytes = match target.protocol {
+        ProviderProtocolFamily::GeminiNative => {
+            execute_gemini_image(target, prompt, reference, size_hint, deadline).await?
+        }
+        ProviderProtocolFamily::DashScope => {
+            execute_dashscope_image(target, prompt, reference, size_hint, deadline).await?
+        }
+        ProviderProtocolFamily::OpenRouter => {
+            let use_chat = matches!(target.image_dialect, ImageApiDialect::ChatMultimodal)
+                || (matches!(target.image_dialect, ImageApiDialect::Auto)
+                    && target.model_prefers_chat_image);
+            if use_chat {
+                execute_chat_multimodal_image(target, prompt, reference, false, deadline).await?
+            } else {
+                execute_openrouter_images_endpoint(target, prompt, reference, deadline).await?
+            }
+        }
+        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
+            let use_chat = matches!(target.image_dialect, ImageApiDialect::ChatMultimodal)
+                || (matches!(target.image_dialect, ImageApiDialect::Auto)
+                    && target.model_prefers_chat_image);
+            if use_chat {
+                execute_chat_multimodal_image(target, prompt, reference, true, deadline).await?
+            } else {
+                execute_compat_images_endpoint(target, prompt, reference, deadline).await?
+            }
+        }
+    };
+
+    laser_core::craft_post::decode_limited(&bytes).map_err(|err| invalid_output(err.to_string()))
+}
+
+async fn execute_openrouter_images_endpoint(
+    target: &AsyncDrawTarget,
+    prompt: &str,
+    reference: Option<(&GrayImage, DrawAiSizeMm)>,
+    deadline: Instant,
+) -> Result<Vec<u8>, DrawAiError> {
+    let url = joined_url(&target.base_url, "images");
+    let mut body = json!({
+        "model": target.model,
+        "prompt": prompt,
+        "n": 1,
+        "response_format": "b64_json",
+        "aspect_ratio": "1:1",
+    });
+    if let Some((image, size)) = reference {
+        body["aspect_ratio"] = json!(nearest_aspect_ratio(size.width_mm, size.height_mm));
+        body["input_references"] = json!([{
+            "type": "image_url",
+            "image_url": { "url": encode_png(image)? }
+        }]);
+    }
+    let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+    let req = apply_protocol_auth(
+        client.post(&url).json(&body),
+        target.protocol,
+        target.api_key.as_deref(),
+    );
+    let val = send_and_read_json(
+        req,
+        UPSTREAM_MAX_RESPONSE_BYTES,
+        deadline,
+        target.timeout_secs,
+        true,
+    )
+    .await
+    .map_err(AsyncReadError::into_draw_error)?;
+    let first = val
+        .pointer("/data/0")
+        .ok_or_else(|| invalid_output("模型没有返回图片（可能被内容策略拦下），换个描述再试"))?;
+    if let Some(b64) = first.get("b64_json").and_then(Value::as_str)
+        && !b64.trim().is_empty()
+    {
+        return decode_bounded_base64_image(b64, None).map_err(invalid_output);
+    }
+    Err(invalid_output("模型只返回了下载链接，没有返回图片数据"))
+}
+
+async fn execute_chat_multimodal_image(
+    target: &AsyncDrawTarget,
+    prompt: &str,
+    reference: Option<(&GrayImage, DrawAiSizeMm)>,
+    allow_external_structured_url: bool,
+    deadline: Instant,
+) -> Result<Vec<u8>, DrawAiError> {
+    let url = joined_url(&target.base_url, "chat/completions");
+    let ref_data_url = match reference {
+        Some((image, _)) => Some(encode_png(image)?),
+        None => None,
+    };
+    let body = build_chat_image_request(&target.model, prompt, ref_data_url.as_deref());
+    let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+    let req = apply_protocol_auth(
+        client.post(&url).json(&body),
+        target.protocol,
+        target.api_key.as_deref(),
+    );
+    let val = send_and_read_json(
+        req,
+        UPSTREAM_MAX_RESPONSE_BYTES,
+        deadline,
+        target.timeout_secs,
+        true,
+    )
+    .await
+    .map_err(AsyncReadError::into_draw_error)?;
+    let extracted = extract_chat_multimodal_image(
+        &val,
+        ChatImageExtractOptions {
+            allow_external_structured_url,
+            allow_markdown_external_url: false,
+        },
+    )
+    .map_err(invalid_output)?;
+    match extracted {
+        ExtractedChatImage::InlineBytes(bytes) => Ok(bytes),
+        ExtractedChatImage::ExternalUrl(link) => {
+            async_download_image_bytes(
+                &target.base_url,
+                &link,
+                deadline,
+                target.timeout_secs,
+                target.strict_local_gateway,
+            )
+            .await
+        }
+    }
+}
+
+async fn execute_compat_images_endpoint(
+    target: &AsyncDrawTarget,
+    prompt: &str,
+    reference: Option<(&GrayImage, DrawAiSizeMm)>,
+    deadline: Instant,
+) -> Result<Vec<u8>, DrawAiError> {
+    let omit_response_format = is_gpt_image_model(&target.model);
+    let val = match reference {
+        Some((image, _)) => {
+            let send_multipart = |include_rf: bool| async move {
+                let url = joined_url(&target.base_url, "images/edits");
+                let mut nonce = [0u8; 24];
+                getrandom::fill(&mut nonce).map_err(|_| {
+                    AsyncReadError::Fatal(DrawAiError::new(
+                        DrawAiErrorCode::DrawAiUpstreamFailed,
+                        "准备改图请求失败",
+                    ))
+                })?;
+                let boundary = format!("moss-{}", hex::encode(nonce));
+                let mut body = Vec::new();
+                let mut fields: Vec<(&str, &str)> =
+                    vec![("model", &target.model), ("prompt", prompt), ("n", "1")];
+                if include_rf {
+                    fields.push(("response_format", "b64_json"));
+                }
+                for (name, value) in fields {
+                    body.extend_from_slice(
+                        format!(
+                            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+                        )
+                        .as_bytes(),
+                    );
+                }
+                body.extend_from_slice(
+                    format!(
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"image.png\"\r\nContent-Type: image/png\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+                body.extend(png_bytes(image).map_err(AsyncReadError::Fatal)?);
+                body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+                let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true)
+                    .await
+                    .map_err(AsyncReadError::Fatal)?;
+                let req = apply_protocol_auth(
+                    client
+                        .post(&url)
+                        .header(
+                            reqwest::header::CONTENT_TYPE,
+                            format!("multipart/form-data; boundary={boundary}"),
+                        )
+                        .body(body),
+                    target.protocol,
+                    target.api_key.as_deref(),
+                );
+                send_and_read_json(
+                    req,
+                    UPSTREAM_MAX_RESPONSE_BYTES,
+                    deadline,
+                    target.timeout_secs,
+                    true,
+                )
+                .await
+            };
+
+            match send_multipart(!omit_response_format).await {
+                Ok(v) => v,
+                Err(AsyncReadError::HttpStatus { status, body })
+                    if !omit_response_format
+                        && matches!(status, 400 | 422)
+                        && error_rejects_response_format(&body) =>
+                {
+                    send_multipart(false)
+                        .await
+                        .map_err(AsyncReadError::into_draw_error)?
+                }
+                Err(err) => return Err(err.into_draw_error()),
+            }
+        }
+        None => {
+            let url = joined_url(&target.base_url, "images/generations");
+            let build_body = |with_rf: bool| {
+                let mut b = json!({
+                    "model": target.model,
+                    "prompt": prompt,
+                    "n": 1,
+                    "size": "1024x1024",
+                });
+                if with_rf && let Some(obj) = b.as_object_mut() {
+                    obj.insert("response_format".into(), json!("b64_json"));
+                }
+                b
+            };
+            let send_gen = |with_rf: bool| {
+                let url = url.clone();
+                let payload = build_body(with_rf);
+                async move {
+                    let client =
+                        build_async_pinned_client(&url, deadline, target.timeout_secs, true)
+                            .await
+                            .map_err(AsyncReadError::Fatal)?;
+                    let req = apply_protocol_auth(
+                        client.post(&url).json(&payload),
+                        target.protocol,
+                        target.api_key.as_deref(),
+                    );
+                    send_and_read_json(
+                        req,
+                        UPSTREAM_MAX_RESPONSE_BYTES,
+                        deadline,
+                        target.timeout_secs,
+                        true,
+                    )
+                    .await
+                }
+            };
+            match send_gen(!omit_response_format).await {
+                Ok(v) => v,
+                Err(AsyncReadError::HttpStatus { status, body })
+                    if !omit_response_format
+                        && matches!(status, 400 | 422)
+                        && error_rejects_response_format(&body) =>
+                {
+                    send_gen(false)
+                        .await
+                        .map_err(AsyncReadError::into_draw_error)?
+                }
+                Err(err) => return Err(err.into_draw_error()),
+            }
+        }
+    };
+
+    let first = val
+        .pointer("/data/0")
+        .ok_or_else(|| invalid_output("模型没有返回图片（可能被内容策略拦下），换个描述再试"))?;
+    if let Some(b64) = first.get("b64_json").and_then(Value::as_str)
+        && !b64.trim().is_empty()
+    {
+        return decode_bounded_base64_image(b64, None).map_err(invalid_output);
+    }
+    let link = first
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid_output("模型没有返回图片（可能被内容策略拦下），换个描述再试"))?;
+    async_download_image_bytes(
+        &target.base_url,
+        link,
+        deadline,
+        target.timeout_secs,
+        target.strict_local_gateway,
+    )
+    .await
+}
+
+async fn execute_gemini_image(
+    target: &AsyncDrawTarget,
+    prompt: &str,
+    reference: Option<(&GrayImage, DrawAiSizeMm)>,
+    size_hint: Option<(f64, f64)>,
+    deadline: Instant,
+) -> Result<Vec<u8>, DrawAiError> {
+    let url = gemini_generate_content_url(&target.base_url, &target.model)
+        .map_err(|msg| DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg))?;
+    let (ref_b64, ratio) = match reference {
+        Some((image, size)) => {
+            let raw = png_bytes(image)?;
+            let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, raw);
+            (
+                Some(b64),
+                nearest_gemini_aspect_ratio(size.width_mm, size.height_mm),
+            )
+        }
+        None => {
+            let (w, h) = size_hint.unwrap_or((1.0, 1.0));
+            (None, nearest_gemini_aspect_ratio(w, h))
+        }
+    };
+    let body = build_gemini_image_request(prompt, ref_b64.as_deref(), Some(ratio));
+    let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+    let req = apply_protocol_auth(
+        client.post(&url).json(&body),
+        ProviderProtocolFamily::GeminiNative,
+        target.api_key.as_deref(),
+    );
+    let val = send_and_read_json(
+        req,
+        UPSTREAM_MAX_RESPONSE_BYTES,
+        deadline,
+        target.timeout_secs,
+        true,
+    )
+    .await
+    .map_err(AsyncReadError::into_draw_error)?;
+    extract_gemini_image_bytes(&val).map_err(invalid_output)
+}
+
+async fn execute_dashscope_image(
+    target: &AsyncDrawTarget,
+    prompt: &str,
+    reference: Option<(&GrayImage, DrawAiSizeMm)>,
+    size_hint: Option<(f64, f64)>,
+    deadline: Instant,
+) -> Result<Vec<u8>, DrawAiError> {
+    let route = resolve_dashscope_image_route(&target.model, reference.is_some())
+        .map_err(|msg| DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg))?;
+
+    if route == DashScopeImageRoute::SyncMultimodal {
+        let url = dashscope_async_submit_url(&target.base_url, route);
+        let (content, parameters) = match reference {
+            Some((image, _)) => (
+                json!([{"image": encode_png(image)?}, {"text": prompt}]),
+                json!({"n": 1, "watermark": false}),
+            ),
+            None => (
+                json!([{"text": prompt}]),
+                json!({"n": 1, "size": "1024*1024", "prompt_extend": false, "watermark": false}),
+            ),
+        };
+        let body = json!({
+            "model": target.model,
+            "input": {"messages": [{"role": "user", "content": content}]},
+            "parameters": parameters,
+        });
+        let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+        let req = apply_protocol_auth(
+            client.post(&url).json(&body),
+            target.protocol,
+            target.api_key.as_deref(),
+        );
+        let val = send_and_read_json(
+            req,
+            UPSTREAM_MAX_RESPONSE_BYTES,
+            deadline,
+            target.timeout_secs,
+            true,
+        )
+        .await
+        .map_err(AsyncReadError::into_draw_error)?;
+        let image = val
+            .pointer("/output/choices/0/message/content")
+            .and_then(Value::as_array)
+            .and_then(|items| items.iter().find_map(|item| item.get("image")?.as_str()))
+            .ok_or_else(|| {
+                invalid_output("模型没有返回图片（可能被内容策略拦下），换个描述再试")
+            })?;
+        if image.trim().starts_with("data:") {
+            return decode_image_data_url_bounded(image).map_err(invalid_output);
+        }
+        return async_download_image_bytes(
+            &target.base_url,
+            image,
+            deadline,
+            target.timeout_secs,
+            target.strict_local_gateway,
+        )
+        .await;
+    }
+
+    // 异步路径：严格只发 1 次付费 POST 提交（断言 A09），随后仅在共享总截止时间内 GET 轮询同一 task_id
+    let submit_url = dashscope_async_submit_url(&target.base_url, route);
+    let ref_data_url = match reference {
+        Some((image, _)) => Some(encode_png(image)?),
+        None => None,
+    };
+    let effective_size = match reference {
+        Some((_, sz)) => Some((sz.width_mm, sz.height_mm)),
+        None => size_hint,
+    };
+    let submit_body = build_dashscope_async_submit_body(
+        route,
+        &target.model,
+        prompt,
+        ref_data_url.as_deref(),
+        effective_size,
+    )
+    .map_err(|msg| DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg))?;
+
+    let submit_client =
+        build_async_pinned_client(&submit_url, deadline, target.timeout_secs, true).await?;
+    let submit_req = apply_protocol_auth(
+        submit_client
+            .post(&submit_url)
+            .header("X-DashScope-Async", "enable")
+            .json(&submit_body),
+        target.protocol,
+        target.api_key.as_deref(),
+    );
+    let submit_val = send_and_read_json(
+        submit_req,
+        2 * 1024 * 1024,
+        deadline,
+        target.timeout_secs,
+        true,
+    )
+    .await
+    .map_err(AsyncReadError::into_draw_error)?;
+    let task_id = parse_dashscope_async_submit_response(&submit_val).map_err(invalid_output)?;
+    let poll_url = dashscope_task_poll_url(&target.base_url, &task_id).map_err(invalid_output)?;
+
+    // 有界异步轮询循环（1.0s → 1.5s → 2.0s，绝不重发 POST）
+    let mut poll_index = 0usize;
+    loop {
+        let rem = remaining_until(deadline, target.timeout_secs)?;
+        #[cfg(test)]
+        let step_wait = target
+            .poll_interval_override_ms
+            .map(Duration::from_millis)
+            .unwrap_or_else(|| async_poll_interval(poll_index));
+        #[cfg(not(test))]
+        let step_wait = async_poll_interval(poll_index);
+
+        let sleep_dur = step_wait.min(rem);
+        tokio::time::sleep(sleep_dur).await;
+        let _ = remaining_until(deadline, target.timeout_secs)?;
+        poll_index = poll_index.saturating_add(1);
+
+        let poll_client =
+            match build_async_pinned_client(&poll_url, deadline, target.timeout_secs, true).await {
+                Ok(c) => c,
+                Err(err) if err.code == DrawAiErrorCode::DrawAiUpstreamTimeout => return Err(err),
+                Err(_) => continue,
+            };
+        let poll_req = apply_protocol_auth(
+            poll_client.get(&poll_url),
+            target.protocol,
+            target.api_key.as_deref(),
+        );
+        match send_and_read_json(
+            poll_req,
+            4 * 1024 * 1024,
+            deadline,
+            target.timeout_secs,
+            false,
+        )
+        .await
+        {
+            Ok(poll_val) => match parse_dashscope_poll_response(&task_id, route, &poll_val) {
+                Ok(AsyncTaskPollStep::Pending | AsyncTaskPollStep::Running) => continue,
+                Ok(AsyncTaskPollStep::Succeeded(ExtractedChatImage::InlineBytes(bytes))) => {
+                    return Ok(bytes);
+                }
+                Ok(AsyncTaskPollStep::Succeeded(ExtractedChatImage::ExternalUrl(link))) => {
+                    // 图片下载失败直接报错中止，绝不重新 POST 提交（A09）
+                    return async_download_image_bytes(
+                        &target.base_url,
+                        &link,
+                        deadline,
+                        target.timeout_secs,
+                        target.strict_local_gateway,
+                    )
+                    .await;
+                }
+                Ok(AsyncTaskPollStep::Failed(reason)) => {
+                    return Err(DrawAiError::new(
+                        DrawAiErrorCode::DrawAiUpstreamFailed,
+                        reason,
+                    ));
+                }
+                Err(reason) => return Err(invalid_output(reason)),
+            },
+            Err(AsyncReadError::HttpStatus { status, .. })
+                if matches!(status, 400 | 401 | 402 | 403 | 404 | 422) =>
+            {
+                return Err(DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    upstream_status_message(status),
+                ));
+            }
+            Err(AsyncReadError::Fatal(err))
+                if err.code == DrawAiErrorCode::DrawAiUpstreamTimeout =>
+            {
+                return Err(err);
+            }
+            // 轮询遇到瞬时网络错误或 5xx/429 时，在共享总截止时间内仅继续轮询同一 task_id，绝不重发 POST
+            Err(_) => continue,
+        }
+    }
+}
+
+/// 异步调用 Gemini 原生纯文本生成（`responseModalities: ["TEXT"]`，服务于 `simple_svg` 与 `ai-parse-instruction`）。
+pub(crate) async fn execute_gemini_text(
+    target: &AsyncDrawTarget,
+    system_prompt: Option<&str>,
+    user_prompt: &str,
+    max_output_tokens: Option<u32>,
+    deadline: Instant,
+) -> Result<String, DrawAiError> {
+    let url = gemini_generate_content_url(&target.base_url, &target.model)
+        .map_err(|msg| DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg))?;
+    let body = build_gemini_text_request(system_prompt, user_prompt, max_output_tokens);
+    let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+    let req = apply_protocol_auth(
+        client.post(&url).json(&body),
+        ProviderProtocolFamily::GeminiNative,
+        target.api_key.as_deref(),
+    );
+    let val = send_and_read_json(
+        req,
+        UPSTREAM_MAX_RESPONSE_BYTES,
+        deadline,
+        target.timeout_secs,
+        true,
+    )
+    .await
+    .map_err(AsyncReadError::into_draw_error)?;
+    extract_gemini_text(&val).map_err(invalid_output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    fn run_async<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio rt")
+            .block_on(f)
+    }
+
+    #[test]
+    fn rejects_special_ips_even_when_dns_also_returns_a_public_address() {
+        let public = "1.1.1.1:443".parse().unwrap();
+        let public_v6 = "[2606:4700:4700::1111]:443".parse().unwrap();
+        assert!(allowed_resolved_addresses(&[public, public_v6], false));
+        assert!(!allowed_resolved_addresses(&[public], true));
+        assert!(!allowed_resolved_addresses(&[], false));
+        for ip in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "100.100.100.200",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.168.0.1",
+            "192.0.0.1",
+            "192.0.2.1",
+            "192.88.99.1",
+            "198.19.0.1",
+            "198.51.100.1",
+            "203.0.113.7",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::",
+            "::1",
+            "fc00::1",
+            "fd00::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "::10.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "2001::1",
+            "2001:2::1",
+            "2001:db8::1",
+            "2002:7f00:1::1",
+            "3fff:abc::1",
+        ] {
+            let blocked = SocketAddr::new(ip.parse().unwrap(), 443);
+            assert!(
+                !allowed_resolved_addresses(&[public, blocked], false),
+                "{ip}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_private_literals_credentials_and_non_stub_http_without_echoing_urls() {
+        let stub = "http://127.0.0.1:1234/api/v1";
+        for (base, url) in [
+            (stub, "http://127.0.0.1:1235/"),
+            (stub, "http://localhost:1234/"),
+            (stub, "https://127.0.0.1:1234/"),
+            (stub, "http://user:pass@127.0.0.1:1234/"),
+            (stub, "file:///image"),
+            ("https://example.org", "http://127.0.0.1:1234/"),
+            ("https://example.org", "http://example.org/"),
+            ("https://example.org", "https://2130706433/"),
+            ("https://example.org", "https://[::ffff:10.0.0.1]/"),
+            ("https://example.org", "https://169.254.169.254/"),
+        ] {
+            let err = run_async(async_download_image_bytes(
+                base,
+                &format!("{url}?sig=private"),
+                Instant::now() + Duration::from_secs(5),
+                5,
+                false,
+            ))
+            .unwrap_err();
+            assert_eq!(err.code, DrawAiErrorCode::DrawAiInvalidOutput, "{url}");
+            assert!(!err.message.contains(url) && !err.message.contains("private"));
+        }
+    }
+
+    fn stub_response(headers: String, body_size: u64) -> Result<Vec<u8>, DrawAiError> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = BufReader::new(&stream).lines().map_while(Result::ok);
+            assert_eq!(request.next().unwrap(), "GET /image?sig=private HTTP/1.1");
+            for header in request.take_while(|s| !s.is_empty()) {
+                assert!(!header.to_ascii_lowercase().contains("authorization:"));
+                assert!(!header.to_ascii_lowercase().contains("x-goog-api-key:"));
+            }
+            write!(stream, "HTTP/1.1 {headers}\r\nConnection: close\r\n\r\n").unwrap();
+            let _ = std::io::copy(&mut std::io::repeat(1).take(body_size), &mut stream);
+            let _ = done.send(());
+        });
+        let result = run_async(async_download_image_bytes(
+            &base,
+            &format!("{base}/image?sig=private"),
+            Instant::now() + Duration::from_secs(10),
+            10,
+            false,
+        ));
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        result
+    }
+
+    #[test]
+    fn localhost_stub_download_has_no_auth_and_does_not_follow_redirects() {
+        assert_eq!(stub_response("200 OK".into(), 3).unwrap(), [1; 3]);
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let location = format!("http://{}/elsewhere", probe.local_addr().unwrap());
+        let err = stub_response(format!("302 Found\r\nLocation: {location}"), 0).unwrap_err();
+        assert_eq!(err.code, DrawAiErrorCode::DrawAiUpstreamFailed);
+        assert!(!err.message.contains("private"));
+        probe.set_nonblocking(true).unwrap();
+        assert_eq!(
+            probe.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn enforces_byte_limit_with_and_without_content_length() {
+        let size = DRAW_AI_MAX_IMAGE_BYTES as u64 + 1;
+        let declared = stub_response(format!("200 OK\r\nContent-Length: {size}"), 0).unwrap_err();
+        let streamed = stub_response("200 OK".into(), size).unwrap_err();
+        assert_eq!(declared.code, DrawAiErrorCode::DrawAiInvalidOutput);
+        assert_eq!(declared, streamed);
+    }
+
+    #[test]
+    fn download_uses_only_the_remaining_upstream_budget() {
+        let stalled = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/image", stalled.local_addr().unwrap());
+        let budget = Duration::from_millis(150);
+        let start = Instant::now();
+        let err = run_async(async_download_image_bytes(
+            &url,
+            &url,
+            start + budget,
+            5,
+            false,
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, DrawAiErrorCode::DrawAiUpstreamTimeout);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn strict_local_gateway_path_enforces_static_prefix_allowlist() {
+        let base = "http://127.0.0.1:18999/v1";
+        for bad in [
+            "http://127.0.0.1:18999/admin/secret.png",
+            "http://127.0.0.1:18999/files/../secret.png",
+            "http://127.0.0.1:18998/files/out.png",
+        ] {
+            let err = run_async(async_download_image_bytes(
+                base,
+                bad,
+                Instant::now() + Duration::from_secs(5),
+                5,
+                true,
+            ))
+            .unwrap_err();
+            assert_eq!(err.code, DrawAiErrorCode::DrawAiInvalidOutput, "{bad}");
+        }
+    }
+}
