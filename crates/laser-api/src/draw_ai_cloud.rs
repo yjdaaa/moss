@@ -16,11 +16,11 @@ use base64::Engine as _;
 use image::GrayImage;
 use laser_contracts::draw_ai::{
     CraftPostStats, CraftStylePreset, DRAW_AI_DEFAULT_RASTER_PX_PER_MM, DRAW_AI_MAX_IMAGE_BYTES,
-    DRAW_AI_UPSTREAM_TIMEOUT_SECS, DrawAiBitmap, DrawAiChannel, DrawAiEditRequest, DrawAiError,
-    DrawAiErrorCode, DrawAiGenerateRequest, DrawAiGenerateResult, DrawAiOutput,
-    DrawAiParseInstructionRequest, DrawAiParseInstructionResult, DrawAiProviderKind,
-    DrawAiSettings, DrawAiSettingsStatus, DrawAiSizeMm, DrawLayerTarget,
-    draw_ai_target_long_side_mm,
+    DRAW_AI_UPSTREAM_TIMEOUT_SECS, DrawAiBitmap, DrawAiChannel, DrawAiChannelReadiness,
+    DrawAiChannelStatus, DrawAiEditRequest, DrawAiError, DrawAiErrorCode, DrawAiExpectedTarget,
+    DrawAiGenerateRequest, DrawAiGenerateResult, DrawAiOutput, DrawAiParseInstructionRequest,
+    DrawAiParseInstructionResult, DrawAiProviderKind, DrawAiSettings, DrawAiSettingsStatus,
+    DrawAiSizeMm, DrawAiTargetScope, DrawLayerTarget, draw_ai_target_long_side_mm,
 };
 use laser_core::craft_post::{self, CleanOptions};
 
@@ -236,11 +236,20 @@ impl Drop for BusyGuard<'_> {
     }
 }
 
+struct ResolvedDrawOutbound {
+    provider: DrawAiProviderKind,
+    base_url: String,
+    api_key: Option<String>,
+    strict_local_gateway: bool,
+    model: String,
+}
+
 /// 上游协议客户端：禁止重定向；错误按状态码给简短中文，不回显上游正文。
 struct Upstream<'a> {
     provider: DrawAiProviderKind,
     base_url: String,
-    api_key: &'a str,
+    api_key: Option<&'a str>,
+    strict_local_gateway: bool,
     /// 请求超时（秒），生图/改图正式为 [`DRAW_AI_UPSTREAM_TIMEOUT_SECS`]，指令解析上限 15 秒，测试可调短。
     timeout_secs: u64,
 }
@@ -252,11 +261,22 @@ impl<'a> Upstream<'a> {
         api_key: &'a str,
         timeout_secs: u64,
     ) -> Self {
+        Self::new_optional(provider, raw_base_url, Some(api_key), false, timeout_secs)
+    }
+
+    fn new_optional(
+        provider: DrawAiProviderKind,
+        raw_base_url: &str,
+        api_key: Option<&'a str>,
+        strict_local_gateway: bool,
+        timeout_secs: u64,
+    ) -> Self {
         let base_url = normalized_upstream_base(provider, raw_base_url);
         Self {
             provider,
             base_url,
-            api_key,
+            api_key: api_key.filter(|k| !k.trim().is_empty()),
+            strict_local_gateway,
             timeout_secs,
         }
     }
@@ -296,37 +316,29 @@ impl<'a> Upstream<'a> {
         }
     }
 
-    fn is_loopback(&self) -> bool {
-        reqwest::Url::parse(self.base_url.trim())
-            .ok()
-            .and_then(|u| u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host))
-            .unwrap_or(false)
-    }
-
     fn client(
         &self,
         timeout: std::time::Duration,
     ) -> Result<reqwest::blocking::Client, DrawAiError> {
-        moss_ai_protocol::http_client::blocking_client_builder(
-            moss_ai_protocol::http_client::HttpClientOptions {
-                connect_timeout: timeout,
-                no_proxy: self.is_loopback(),
-                disable_retries: true,
-            },
-        )
-        .timeout(timeout)
-        .build()
-        .map_err(|_| DrawAiError::new(DrawAiErrorCode::DrawAiUpstreamFailed, "无法创建网络客户端"))
+        crate::ai_providers::build_pinned_blocking_client_for_url(&self.base_url, timeout, true)
+            .map_err(|msg| DrawAiError::new(DrawAiErrorCode::DrawAiUpstreamFailed, msg))
+    }
+
+    fn attach_auth(
+        &self,
+        builder: reqwest::blocking::RequestBuilder,
+    ) -> reqwest::blocking::RequestBuilder {
+        match self.api_key {
+            Some(key) if !key.trim().is_empty() => builder.bearer_auth(key),
+            _ => builder,
+        }
     }
 
     fn get_json(&self, path: &str) -> Result<serde_json::Value, DrawAiError> {
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(SMALL_TIMEOUT_SECS);
         let remaining = remaining_timeout(deadline, SMALL_TIMEOUT_SECS)?;
-        let request = self
-            .client(remaining)?
-            .get(self.url(path))
-            .bearer_auth(self.api_key);
+        let request = self.attach_auth(self.client(remaining)?.get(self.url(path)));
         read_json_detailed(request, SMALL_RESPONSE_BYTES, deadline, SMALL_TIMEOUT_SECS)
             .map_err(UpstreamReadError::into_draw_error)
     }
@@ -341,10 +353,11 @@ impl<'a> Upstream<'a> {
         let remaining =
             remaining_timeout(deadline, self.timeout_secs).map_err(UpstreamReadError::Fatal)?;
         let request = self
-            .client(remaining)
-            .map_err(UpstreamReadError::Fatal)?
-            .post(self.url(path))
-            .bearer_auth(self.api_key)
+            .attach_auth(
+                self.client(remaining)
+                    .map_err(UpstreamReadError::Fatal)?
+                    .post(self.url(path)),
+            )
             .json(body);
         read_json_detailed(request, limit, deadline, self.timeout_secs)
     }
@@ -557,6 +570,13 @@ impl ApiService {
             .lock()
             .map_err(|_| invalid("AI 生图配置锁失败"))?;
         let settings = read_draw_ai_settings_strict(self.runtime_path.as_deref())?;
+        // 四态 fail-closed（断言 A03）：账本若曾初始化且已损坏，旧 /api/draw/ai-test 亦必须拒绝外发
+        if let Some(db_mutex) = self.runtime_db.as_ref() {
+            let db = db_mutex.lock().map_err(|_| invalid("运行时数据库锁失败"))?;
+            laser_runtime::provider_registry::evaluate_registry_lifecycle(&db).map_err(|err| {
+                DrawAiError::new(DrawAiErrorCode::InvalidSettings, err.user_message())
+            })?;
+        }
         let key = self.draw_ai_api_key()?;
         Ok((settings, key))
     }
@@ -570,10 +590,471 @@ impl ApiService {
             .lock()
             .map_err(|_| invalid("AI 生图配置锁失败"))?;
         let settings = read_draw_ai_settings(&read_runtime_settings(self.runtime_path.as_deref()));
+        let has_key = self.draw_ai_api_key()?.is_some();
+        let (draw_image, draw_edit, draw_text, registry_revision) =
+            self.compute_draw_channel_statuses(&settings, has_key);
         Ok(DrawAiSettingsStatus {
             settings,
-            has_key: self.draw_ai_api_key()?.is_some(),
+            has_key,
             can_edit: self.can_edit_draw_ai(ctx),
+            draw_image: Some(draw_image),
+            draw_edit: Some(draw_edit),
+            draw_text: Some(draw_text),
+            registry_revision,
+        })
+    }
+
+    fn compute_draw_channel_statuses(
+        &self,
+        settings: &DrawAiSettings,
+        legacy_has_key: bool,
+    ) -> (
+        DrawAiChannelStatus,
+        DrawAiChannelStatus,
+        DrawAiChannelStatus,
+        Option<u64>,
+    ) {
+        use laser_runtime::provider_registry::ProviderRegistryError;
+        use moss_ai_protocol::registry::{KeyRequirement, ModelSlotKind, SlotBinding};
+
+        let legacy_channel = |model: &str| -> DrawAiChannelStatus {
+            let trimmed = model.trim();
+            let readiness = if legacy_has_key && !trimmed.is_empty() {
+                DrawAiChannelReadiness::Ready
+            } else {
+                DrawAiChannelReadiness::Unconfigured
+            };
+            DrawAiChannelStatus {
+                readiness,
+                binding_mode: "legacy_standalone".into(),
+                provider_id: None,
+                provider_name: None,
+                protocol: Some(settings.provider.as_str().into()),
+                model: (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+                binding_scope: None,
+                reason: None,
+            }
+        };
+
+        let invalid_all = |reason: String| {
+            let make = || DrawAiChannelStatus {
+                readiness: DrawAiChannelReadiness::Invalid,
+                binding_mode: "registry_ref".into(),
+                provider_id: None,
+                provider_name: None,
+                protocol: None,
+                model: None,
+                binding_scope: None,
+                reason: Some(reason.clone()),
+            };
+            (make(), make(), make(), None)
+        };
+
+        let snap = match crate::ai_providers::read_registry_snapshot_for_draw(self) {
+            Ok(Some(snap)) => snap,
+            Ok(None) => {
+                return (
+                    legacy_channel(&settings.image_model),
+                    legacy_channel(settings.effective_edit_model()),
+                    legacy_channel(&settings.svg_model),
+                    Some(0),
+                );
+            }
+            Err(ProviderRegistryError::CorruptedOrInconsistent(detail)) => {
+                return invalid_all(format!("统一供应商账本状态异常：{detail}"));
+            }
+            Err(err) => {
+                return invalid_all(err.user_message());
+            }
+        };
+
+        let eval_slot = |slot_kind: ModelSlotKind,
+                         legacy_model: &str,
+                         use_edit_model: bool|
+         -> DrawAiChannelStatus {
+            match snap.slots.get(slot_kind.as_str()) {
+                Some(SlotBinding::LegacyStandalone {}) => legacy_channel(legacy_model),
+                Some(SlotBinding::RegistryRef {
+                    provider_id,
+                    model_id,
+                    expected_binding_scope,
+                    extras,
+                    ..
+                }) => {
+                    let chosen_model = if use_edit_model {
+                        extras
+                            .edit_model_id
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(model_id.as_str())
+                    } else {
+                        model_id.as_str()
+                    };
+                    let Some(prov) = snap.providers.iter().find(|p| p.record.id == *provider_id)
+                    else {
+                        return DrawAiChannelStatus {
+                            readiness: DrawAiChannelReadiness::Invalid,
+                            binding_mode: "registry_ref".into(),
+                            provider_id: Some(provider_id.clone()),
+                            provider_name: None,
+                            protocol: None,
+                            model: Some(chosen_model.to_owned()),
+                            binding_scope: None,
+                            reason: Some("引用的供应商已不存在，请重新绑定".into()),
+                        };
+                    };
+                    let scope = DrawAiTargetScope {
+                        protocol: prov.record.binding_scope.protocol.as_str().into(),
+                        canonical_origin: prov.record.binding_scope.canonical_origin.clone(),
+                        approved_service_path_prefix: prov
+                            .record
+                            .binding_scope
+                            .approved_service_path_prefix
+                            .clone(),
+                    };
+                    let (readiness, reason) = if !prov.record.enabled {
+                        (
+                            DrawAiChannelReadiness::Disabled,
+                            Some(format!("供应商「{}」已停用", prov.record.name)),
+                        )
+                    } else if prov.record.binding_scope != *expected_binding_scope {
+                        (
+                            DrawAiChannelReadiness::Invalid,
+                            Some("供应商地址或租户路径已变化，请重新确认绑定".into()),
+                        )
+                    } else if prov.record.key_requirement == KeyRequirement::Required
+                        && !prov.has_key
+                    {
+                        (
+                            DrawAiChannelReadiness::Invalid,
+                            Some(format!("供应商「{}」缺少 API Key", prov.record.name)),
+                        )
+                    } else if chosen_model.trim().is_empty() {
+                        (
+                            DrawAiChannelReadiness::Unconfigured,
+                            Some("尚未选择模型".into()),
+                        )
+                    } else {
+                        (DrawAiChannelReadiness::Ready, None)
+                    };
+                    DrawAiChannelStatus {
+                        readiness,
+                        binding_mode: "registry_ref".into(),
+                        provider_id: Some(prov.record.id.clone()),
+                        provider_name: Some(prov.record.name.clone()),
+                        protocol: Some(prov.record.protocol.as_str().into()),
+                        model: Some(chosen_model.to_owned()),
+                        binding_scope: Some(scope),
+                        reason,
+                    }
+                }
+                None => DrawAiChannelStatus {
+                    readiness: DrawAiChannelReadiness::Invalid,
+                    binding_mode: "registry_ref".into(),
+                    provider_id: None,
+                    provider_name: None,
+                    protocol: None,
+                    model: None,
+                    binding_scope: None,
+                    reason: Some("账本缺少该用途槽位记录".into()),
+                },
+            }
+        };
+
+        (
+            eval_slot(ModelSlotKind::DrawImage, &settings.image_model, false),
+            eval_slot(
+                ModelSlotKind::DrawImage,
+                settings.effective_edit_model(),
+                true,
+            ),
+            eval_slot(ModelSlotKind::DrawText, &settings.svg_model, false),
+            Some(snap.registry_revision),
+        )
+    }
+
+    /// 统一解析画板生图 / 改图 / 文本解析的有效出站目标（严格遵循锁序 (1) draw_ai_config_lock -> (3) runtime_db，
+    /// 解析完立即释放全部锁再执行网络 I/O；`RegistryRef` 改图强制校验完整 `expected_target`，断言 A06）。
+    fn resolve_draw_outbound_target(
+        &self,
+        channel: DrawAiChannel,
+        is_edit: bool,
+        expected_target: Option<&DrawAiExpectedTarget>,
+        expected_legacy: (Option<DrawAiProviderKind>, Option<&str>),
+    ) -> Result<ResolvedDrawOutbound, DrawAiError> {
+        use laser_runtime::provider_registry::{
+            SlotResolution, evaluate_registry_lifecycle, resolve_slot_for_outbound,
+        };
+        use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily};
+
+        let slot_kind = match channel {
+            DrawAiChannel::ImageModel => ModelSlotKind::DrawImage,
+            DrawAiChannel::TextModel => ModelSlotKind::DrawText,
+        };
+        let forbid_ports = self.self_forbid_loopback_ports();
+
+        let _guard = self
+            .draw_ai_config_lock
+            .lock()
+            .map_err(|_| invalid("AI 生图配置锁失败"))?;
+        let settings = read_draw_ai_settings_strict(self.runtime_path.as_deref())?;
+        if !settings.enabled {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::DrawAiDisabled,
+                "AI 生图还没开启，请在「AI 生图」弹窗的「模型设置」里打开",
+            ));
+        }
+
+        if let Some(db_mutex) = self.runtime_db.as_ref() {
+            let db = db_mutex.lock().map_err(|_| invalid("运行时数据库锁失败"))?;
+            let meta = evaluate_registry_lifecycle(&db).map_err(|err| {
+                DrawAiError::new(DrawAiErrorCode::InvalidSettings, err.user_message())
+            })?;
+
+            // I10 & I11：在解析出站凭据之前优先校验改图目标版本/模式漂移（409 draw_ai_target_changed）
+            // 与 draw_text 槽位失效阻断，确保改址未重绑时也返回 409 且 0 次上传，且停用/失效文本槽不能绕过改图。
+            if is_edit && meta.initialized {
+                let snap = laser_runtime::provider_registry::read_registry_snapshot(&db).map_err(
+                    |err| DrawAiError::new(DrawAiErrorCode::InvalidSettings, err.user_message()),
+                )?;
+                match snap.slots.get(ModelSlotKind::DrawImage.as_str()) {
+                    Some(moss_ai_protocol::registry::SlotBinding::RegistryRef {
+                        provider_id,
+                        ..
+                    }) => {
+                        if let Some(prov) =
+                            snap.providers.iter().find(|p| p.record.id == *provider_id)
+                        {
+                            let prov_scope = DrawAiTargetScope {
+                                protocol: prov.record.binding_scope.protocol.as_str().into(),
+                                canonical_origin: prov
+                                    .record
+                                    .binding_scope
+                                    .canonical_origin
+                                    .clone(),
+                                approved_service_path_prefix: prov
+                                    .record
+                                    .binding_scope
+                                    .approved_service_path_prefix
+                                    .clone(),
+                            };
+                            let matched = expected_target.is_some_and(|exp| {
+                                exp.provider_id == *provider_id
+                                    && exp.protocol == prov.record.protocol.as_str()
+                                    && exp.binding_scope == prov_scope
+                                    && exp.registry_revision == meta.registry_revision
+                            });
+                            if !matched {
+                                return Err(DrawAiError::new(
+                                    DrawAiErrorCode::DrawAiTargetChanged,
+                                    "AI 改图目标服务（协议、源站、租户路径或账本版本）已变化，请重新确认后再上传图片",
+                                ));
+                            }
+                        }
+                    }
+                    Some(moss_ai_protocol::registry::SlotBinding::LegacyStandalone {})
+                        if expected_target.is_some() =>
+                    {
+                        return Err(DrawAiError::new(
+                            DrawAiErrorCode::DrawAiTargetChanged,
+                            "AI 改图目标服务已从统一账本切换为旧独立配置，请重新确认后再上传图片",
+                        ));
+                    }
+                    _ => {}
+                }
+
+                // I11：draw_text 处于 disabled 或 invalid 状态时直接中止改图（兑现 api-contracts.md §3.2c）
+                if let Some(moss_ai_protocol::registry::SlotBinding::RegistryRef {
+                    provider_id: text_pid,
+                    expected_binding_scope: text_slot_scope,
+                    ..
+                }) = snap.slots.get(ModelSlotKind::DrawText.as_str())
+                {
+                    let Some(text_prov) = snap.providers.iter().find(|p| p.record.id == *text_pid)
+                    else {
+                        return Err(DrawAiError::new(
+                            DrawAiErrorCode::InvalidSettings,
+                            "画板文字/SVG 槽位引用的供应商已不存在，已中止改图",
+                        ));
+                    };
+                    if !text_prov.record.enabled {
+                        return Err(DrawAiError::new(
+                            DrawAiErrorCode::DrawAiDisabled,
+                            format!(
+                                "画板文字/SVG 槽位供应商「{}」已停用，已中止改图，请先恢复或切换后再试",
+                                text_prov.record.name
+                            ),
+                        ));
+                    }
+                    if text_prov.record.binding_scope != *text_slot_scope {
+                        return Err(DrawAiError::new(
+                            DrawAiErrorCode::InvalidSettings,
+                            "画板文字/SVG 槽位地址或租户路径已变化，已中止改图，请先重新确认绑定",
+                        ));
+                    }
+                    if text_prov.record.key_requirement
+                        == moss_ai_protocol::registry::KeyRequirement::Required
+                        && !text_prov.has_key
+                    {
+                        return Err(DrawAiError::new(
+                            DrawAiErrorCode::InvalidSettings,
+                            format!(
+                                "画板文字/SVG 槽位供应商「{}」缺少 API Key，已中止改图",
+                                text_prov.record.name
+                            ),
+                        ));
+                    }
+                }
+            }
+
+            let res = resolve_slot_for_outbound(&db, slot_kind, &forbid_ports, |p, _m, _e| {
+                let base = p.base_url.trim().trim_end_matches('/');
+                match (p.protocol, channel) {
+                    (ProviderProtocolFamily::DashScope, DrawAiChannel::ImageModel) => {
+                        Ok(moss_ai_protocol::url::dashscope_multimodal_url(base))
+                    }
+                    (ProviderProtocolFamily::DashScope, DrawAiChannel::TextModel) => {
+                        let api = moss_ai_protocol::url::dashscope_api_base_url(base);
+                        let prefix = api.strip_suffix("/api/v1").unwrap_or(base);
+                        Ok(format!("{prefix}/compatible-mode/v1/chat/completions"))
+                    }
+                    (ProviderProtocolFamily::GeminiNative, _) => {
+                        Ok(format!("{base}/v1beta/models"))
+                    }
+                    (ProviderProtocolFamily::OpenRouter, DrawAiChannel::ImageModel) => {
+                        Ok(format!("{base}/images"))
+                    }
+                    (_, DrawAiChannel::ImageModel) => {
+                        let suffix = if is_edit {
+                            "images/edits"
+                        } else {
+                            "images/generations"
+                        };
+                        Ok(format!("{base}/{suffix}"))
+                    }
+                    (_, DrawAiChannel::TextModel) => Ok(format!("{base}/chat/completions")),
+                }
+            })
+            .map_err(|err| {
+                let code = match err {
+                    laser_runtime::provider_registry::ProviderRegistryError::ProviderDisabled(
+                        _,
+                    ) => DrawAiErrorCode::DrawAiDisabled,
+                    _ => DrawAiErrorCode::DrawAiNotConfigured,
+                };
+                DrawAiError::new(code, err.user_message())
+            })?;
+
+            if let SlotResolution::UseRegistry(target) = res {
+                // 断言 A06：RegistryRef 改图必须携带完整 expected_target 且字段与账本版本逐项一致，否则 409 且 0 次上传
+                if is_edit {
+                    let current_scope = DrawAiTargetScope {
+                        protocol: target.outbound.binding_scope.protocol.as_str().into(),
+                        canonical_origin: target.outbound.binding_scope.canonical_origin.clone(),
+                        approved_service_path_prefix: target
+                            .outbound
+                            .binding_scope
+                            .approved_service_path_prefix
+                            .clone(),
+                    };
+                    let matched = expected_target.is_some_and(|exp| {
+                        exp.provider_id == target.outbound.provider_id
+                            && exp.protocol == target.outbound.protocol.as_str()
+                            && exp.binding_scope == current_scope
+                            && exp.registry_revision == meta.registry_revision
+                    });
+                    if !matched {
+                        return Err(DrawAiError::new(
+                            DrawAiErrorCode::DrawAiTargetChanged,
+                            "AI 改图目标服务（协议、源站、租户路径或账本版本）已变化，请重新确认后再上传图片",
+                        ));
+                    }
+                }
+                let (provider_kind, strict_local_gateway) = match target.outbound.protocol {
+                    ProviderProtocolFamily::OpenRouter => (DrawAiProviderKind::OpenRouter, false),
+                    ProviderProtocolFamily::OpenAiCompat => {
+                        (DrawAiProviderKind::OpenAiCompat, false)
+                    }
+                    ProviderProtocolFamily::DashScope => (DrawAiProviderKind::DashScope, false),
+                    ProviderProtocolFamily::LocalGateway => {
+                        (DrawAiProviderKind::OpenAiCompat, true)
+                    }
+                    ProviderProtocolFamily::GeminiNative => {
+                        return Err(DrawAiError::new(
+                            DrawAiErrorCode::InvalidSettings,
+                            "Gemini 原生生图与文本协议将在 Phase 3（PR-07）接入，当前请先选用 OpenRouter / 百炼 / OpenAI 兼容 / 本机网关",
+                        ));
+                    }
+                };
+                let model = if is_edit {
+                    target
+                        .extras
+                        .edit_model_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(target.model_id.as_str())
+                        .to_owned()
+                } else {
+                    target.model_id
+                };
+                if model.trim().is_empty() {
+                    return Err(DrawAiError::new(
+                        DrawAiErrorCode::DrawAiNotConfigured,
+                        "当前账本槽位尚未选择模型",
+                    ));
+                }
+                let api_key = target.outbound.api_key().map(str::to_owned);
+                return Ok(ResolvedDrawOutbound {
+                    provider: provider_kind,
+                    base_url: target.outbound.base_url,
+                    api_key,
+                    strict_local_gateway,
+                    model,
+                });
+            }
+        }
+
+        // LegacyStandalone / Uninitialized 路径（保持既有契约 100% 兼容）
+        let legacy_key = self.draw_ai_api_key()?;
+        settings.validate()?;
+        if is_edit {
+            // 断言 A06 双向跨模式防护：确认时是 RegistryRef，发送前若被切回 LegacyStandalone 必须 409 拒发（0 次上传）
+            if expected_target.is_some() {
+                return Err(DrawAiError::new(
+                    DrawAiErrorCode::DrawAiTargetChanged,
+                    "AI 改图目标服务已从统一账本切换为旧独立配置，请重新确认后再上传图片",
+                ));
+            }
+            let (exp_provider, exp_base_url) = expected_legacy;
+            if exp_provider.is_some_and(|expected| expected != settings.provider)
+                || exp_base_url.is_some_and(|expected| {
+                    normalized_base_url_for_compare(expected)
+                        != normalized_base_url_for_compare(&settings.base_url)
+                })
+            {
+                return Err(invalid("AI 服务配置已变化，请重新确认后再发送图片"));
+            }
+        }
+        let model = match (channel, is_edit) {
+            (DrawAiChannel::ImageModel, true) => settings.effective_edit_model().to_owned(),
+            (DrawAiChannel::ImageModel, false) => settings.image_model.trim().to_owned(),
+            (DrawAiChannel::TextModel, _) => settings.svg_model.trim().to_owned(),
+        };
+        let (Some(api_key), false) = (legacy_key, model.is_empty()) else {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::DrawAiNotConfigured,
+                match channel {
+                    DrawAiChannel::ImageModel => "还没填密钥或没选生图模型",
+                    DrawAiChannel::TextModel => "还没填密钥或没选 SVG 文本模型",
+                },
+            ));
+        };
+        Ok(ResolvedDrawOutbound {
+            provider: settings.provider,
+            base_url: settings.base_url,
+            api_key: Some(api_key),
+            strict_local_gateway: false,
+            model,
         })
     }
 
@@ -915,31 +1396,23 @@ impl ApiService {
         request: &DrawAiParseInstructionRequest,
     ) -> Result<DrawAiParseInstructionResult, DrawAiError> {
         request.validate()?;
-        let (settings, api_key) = self.snapshot_draw_ai_config_strict()?;
-        if !settings.enabled {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::DrawAiDisabled,
-                "AI 生图还没开启，请在「AI 生图」弹窗的「模型设置」里打开",
-            ));
-        }
-        settings.validate()?;
-        let (Some(api_key), true) = (api_key, settings.has_model_for(DrawAiChannel::TextModel))
-        else {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::DrawAiNotConfigured,
-                "还没填密钥或没选 SVG 文本模型",
-            ));
-        };
+        let target =
+            self.resolve_draw_outbound_target(DrawAiChannel::TextModel, false, None, (None, None))?;
         let Some(_busy) = BusyGuard::acquire(&self.draw_ai_busy) else {
             return Err(DrawAiError::new(
                 DrawAiErrorCode::DrawAiBusy,
                 "上一个 AI 请求还在处理，请等它完成",
             ));
         };
-        let model = settings.svg_model.trim().to_owned();
         let timeout = self.draw_ai_timeout_secs().min(SMALL_TIMEOUT_SECS);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
-        let upstream = Upstream::new(settings.provider, &settings.base_url, &api_key, timeout);
+        let upstream = Upstream::new_optional(
+            target.provider,
+            &target.base_url,
+            target.api_key.as_deref(),
+            target.strict_local_gateway,
+            timeout,
+        );
         let user_summary = serde_json::json!({
             "instruction": request.instruction.trim(),
             "is_bitmap": request.is_bitmap,
@@ -950,7 +1423,7 @@ impl ApiService {
         let content = text::chat_text(
             &upstream,
             text::ChatTextOptions {
-                model: &model,
+                model: &target.model,
                 messages: serde_json::json!([
                     {"role": "system", "content": PARSE_INSTRUCTION_SYSTEM_PROMPT},
                     {"role": "user", "content": user_summary.to_string()},
@@ -1008,34 +1481,15 @@ impl ApiService {
                 "只能改图片（位图）；剪影、印章、几何标牌请重新生成",
             ));
         }
-        let (settings, api_key) = self.snapshot_draw_ai_config_strict()?;
-        if !settings.enabled {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::DrawAiDisabled,
-                "AI 生图还没开启，请在「AI 生图」弹窗的「模型设置」里打开",
-            ));
-        }
-        settings.validate()?;
-        if request
-            .expected_provider
-            .is_some_and(|expected| expected != settings.provider)
-            || request
-                .expected_base_url
-                .as_deref()
-                .is_some_and(|expected| {
-                    normalized_base_url_for_compare(expected)
-                        != normalized_base_url_for_compare(&settings.base_url)
-                })
-        {
-            return Err(invalid("AI 服务配置已变化，请重新确认后再发送图片"));
-        }
-        let model = settings.effective_edit_model().to_owned();
-        let (Some(api_key), false) = (api_key, model.is_empty()) else {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::DrawAiNotConfigured,
-                "还没填密钥或没选生图模型",
-            ));
-        };
+        let target = self.resolve_draw_outbound_target(
+            DrawAiChannel::ImageModel,
+            true,
+            request.expected_target.as_ref(),
+            (
+                request.expected_provider,
+                request.expected_base_url.as_deref(),
+            ),
+        )?;
         let source = crate::draw_ai::decode_image_data_url(&request.image_data_url)?;
         let Some(_busy) = BusyGuard::acquire(&self.draw_ai_busy) else {
             return Err(DrawAiError::new(
@@ -1055,14 +1509,15 @@ impl ApiService {
         } else {
             source
         };
-        let upstream = Upstream::new(
-            settings.provider,
-            &settings.base_url,
-            &api_key,
+        let upstream = Upstream::new_optional(
+            target.provider,
+            &target.base_url,
+            target.api_key.as_deref(),
+            target.strict_local_gateway,
             self.draw_ai_timeout_secs(),
         );
         let gray = upstream.image(
-            &model,
+            &target.model,
             &edit_prompt(preset, &request.instruction),
             Some((&upload, request.size)),
         )?;
@@ -1073,7 +1528,7 @@ impl ApiService {
             DRAW_AI_DEFAULT_RASTER_PX_PER_MM,
             false,
         )?;
-        result.model = model;
+        result.model = target.model;
         Ok(result)
     }
 
@@ -1108,34 +1563,19 @@ impl ApiService {
         request: &DrawAiGenerateRequest,
     ) -> Result<DrawAiGenerateResult, DrawAiError> {
         request.validate()?;
-        let (settings, api_key) = self.snapshot_draw_ai_config_strict()?;
-        if !settings.enabled {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::DrawAiDisabled,
-                "AI 生图还没开启，请在「AI 生图」弹窗的「模型设置」里打开",
-            ));
-        }
-        settings.validate()?;
         let channel = request.preset.channel();
-        let (Some(api_key), true) = (api_key, settings.has_model_for(channel)) else {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::DrawAiNotConfigured,
-                match channel {
-                    DrawAiChannel::ImageModel => "还没填密钥或没选生图模型",
-                    DrawAiChannel::TextModel => "还没填密钥或没选 SVG 文本模型",
-                },
-            ));
-        };
+        let target = self.resolve_draw_outbound_target(channel, false, None, (None, None))?;
         let Some(_busy) = BusyGuard::acquire(&self.draw_ai_busy) else {
             return Err(DrawAiError::new(
                 DrawAiErrorCode::DrawAiBusy,
                 "上一张还在生成，请等它完成",
             ));
         };
-        let upstream = Upstream::new(
-            settings.provider,
-            &settings.base_url,
-            &api_key,
+        let upstream = Upstream::new_optional(
+            target.provider,
+            &target.base_url,
+            target.api_key.as_deref(),
+            target.strict_local_gateway,
             self.draw_ai_timeout_secs(),
         );
         let target_long_side_mm =
@@ -1145,9 +1585,11 @@ impl ApiService {
             .unwrap_or(DRAW_AI_DEFAULT_RASTER_PX_PER_MM);
         match channel {
             DrawAiChannel::ImageModel => {
-                let model = settings.image_model.trim().to_owned();
-                let gray =
-                    upstream.image(&model, &image_prompt(request.preset, &request.prompt), None)?;
+                let gray = upstream.image(
+                    &target.model,
+                    &image_prompt(request.preset, &request.prompt),
+                    None,
+                )?;
                 let mut result = post_process(
                     request.preset,
                     &gray,
@@ -1155,17 +1597,16 @@ impl ApiService {
                     px_per_mm,
                     request.centerline,
                 )?;
-                result.model = model;
+                result.model = target.model;
                 Ok(result)
             }
             DrawAiChannel::TextModel => {
-                let model = settings.svg_model.trim().to_owned();
                 let deadline = std::time::Instant::now()
                     + std::time::Duration::from_secs(self.draw_ai_timeout_secs());
                 let content = text::chat_text(
                     &upstream,
                     text::ChatTextOptions {
-                        model: &model,
+                        model: &target.model,
                         messages: serde_json::json!([
                             {"role": "system", "content": SVG_SYSTEM_PROMPT},
                             {"role": "user", "content": format!(
@@ -1188,7 +1629,7 @@ impl ApiService {
                     size,
                     output: DrawAiOutput::Svg { svg },
                     stats: CraftPostStats::default(),
-                    model,
+                    model: target.model,
                     warnings: Vec::new(),
                 })
             }

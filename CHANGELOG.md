@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 统一模型供应商账本落地并接入画板双槽、激光反馈与本机聚合网关（PR-04～PR-06，Phase 2 收口）
+
+- **现象**：画板生图、画板文本微调、激光反馈分析与后续语音模型各自独立存密钥与地址，既无法在同供应商间安全复用，也缺少本机聚合网关（Ollama / Magpie 等）直连与三级模型能力发现。
+- **根因与修复**：`laser-runtime`（schema v25）以 SQLite 单事务真源落地账本表与 `app_secrets` 范围指纹，实现四态 fail-closed、乐观并发 `registry_revision` 与发网前实时 `CredentialBindingScope` 核验；`laser-api` 接入桌面独占且鉴权前整条排除 `ProcessTrace` 的单项 `/api/ai/providers*`、`/api/ai/slots*` 与最小 `/api/ai/readiness`，支持两步幂等旧配置导入、动态自环端口拦截、本机网关同源静态路径白名单及画板双槽与 `laser_feedback`（`JevKeyOwner::Registry` 禁掩码与回读）；前端新增供应商账本面板，四态拦截 `draw_text` 禁穿透付费改图，`RegistryRef` 改图强检 `expected_target` 遇 409 重弹确认，语音 5 槽标明待 Phase 4 接入。旧配置默认兼容。
+- **验证**：`laser-runtime`（含 `A01`–`A05` 与单事务回滚）、`moss-voice` 旧投影一致性、`laser-api` 认证矩阵/零留痕/本机网关/A04/A06、前端 `aiProviders.test.mjs` 与 Playwright `ai-providers.browser.mjs` 及 `verify.mjs --finish --serial` 全绿；真实云端厂商密钥与本机网关实机联调仍标 `unverified`。
+- **关联**：`crates/laser-runtime/src/{db/migrate.rs,jev_feedback.rs,provider_registry/}`、`crates/laser-contracts/src/draw_ai.rs`、`crates/laser-api/src/{ai_providers.rs,draw_ai_cloud.rs,draw_ai_cloud/{images,download}.rs,feedback.rs,process_trace.rs,routes.rs,routes/system.rs}`、`frontend/src/{aiProviders.js,api/client.js,drawAiGenerate.js,components/draw/{AiProviderRegistryPanel.jsx,AiGenerateModal.jsx,DrawAiSettingsPanel.jsx,useDrawSelectionAiEdit.js}}`。
+
 ### 双域画板、语音与防 SSRF 下载统一复用 `moss-ai-protocol`（PR-02 / PR-03，Phase 1 收口）
 
 - **现象**：激光域（`draw_ai_cloud`、`feedback.rs`）与语音域（`moss-voice`、`moss-voice-providers`）存在 800 余行重复的 URL 归一化、关思考参数、能力缓存与 SSRF IP 判定代码，且出现 `dashscope.rs` 大写 `"MOSS/"` User-Agent、IPv6 黑名单漂移、`feedback.rs` 漏带 User-Agent、画板百炼剥丢中转租户前缀与语音 SSE 空包提前写缓存等漂移。

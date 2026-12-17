@@ -185,6 +185,12 @@
 - **凭据隔离与 fail-closed**：明文 HTTP 仅允许匿名访问（遇 401/403 明确提示需改用 HTTPS）；HTTPS Basic Auth 凭据仅存 SQLite `app_secrets`（键 `camera.mjpeg.basic.v1`），绑定 `endpoint_sha256` 与配置 `revision`，不写入 `settings.json`、不由任何接口返回、不进过程记录（4 条路由列入 `UNTRACED_ROUTES`）。更改地址前端自动清空旧表单凭据并由后端禁止沿用旧凭据；配置损坏或底层凭据空值/非法/不匹配一律 400 fail-closed，前端提供显式「重新填写凭据」或「改用匿名保存」恢复路径，绝不静默降级匿名。
 - **单活资源上限与急停隔离**：`CameraMjpegHub` 全局仅 1 条活跃上游（独立单线程 Tokio 运行时，与激光设备/作业/DB 锁零交集）；`POST /api/camera/mjpeg/stream` 在非阻塞消费票据后**先归还普通 HTTP 连接名额**再等待旧上游退出与上游首帧，绝不因慢/挂起摄像头挤占本机急停预留槽。有界 `O(n)` 解析器强制校验 8 KiB 分片头、2 MiB 单帧、`image/jpeg`（每帧按流序 100% 完整像素解码校验长边 ≤ 4096 / 像素 ≤ 400 万并零重编码直通；流中偶发 Wi-Fi 截断帧最多连续容忍丢弃 3 帧且任意分包边界结果一致，首帧或非 JPEG/超限立即断流）、8 秒首帧截止、5 秒帧停滞超时、16 MiB/s 持续超速断流与 2 秒单帧总写截止；桌面宿主 `hide_main_window` 与 `shutdown_desktop_services` 在 Rust 侧直接调用 `ApiService::stop_camera_mjpeg_streams()` 兜底切断上游，不依赖 WebView 事件可达。
 
+### 4.14 统一模型供应商账本安全边界（PR-04 / PR-05 / PR-06，2026-12-16）
+
+- **单事务真源与四态 Fail-Closed（断言 A03 / A05）**：账本元数据、供应商、用途槽位、幂等导入回执与 `app_secrets` 下的 `ai.provider.<id>.api_key` / `ai.provider.<id>.binding_scope` 同库单事务（`BEGIN IMMEDIATE`）原子提交，严禁跨文件半提交。首次写入才初始化全部 8 个 `LegacyStandalone` 槽位；一旦初始化后若表记录缺失、JSON 损坏、槽位悬空引用或存在孤儿 `ai.provider.*` 密钥，一律判定 `CorruptedOrInconsistent` 并阻断外发，绝不静默回退旧独立配置。
+- **发网前实时范围核验与动态自环保护（断言 A01 / A02）**：修改供应商协议或源站/租户路径时写门禁拒绝沿用旧密钥；每次发网前基于最终有效请求 URL 实时重算 `CredentialBindingScope` 并与供应商记录、槽位预期范围以及 `app_secrets` 绑定的范围指纹逐项比对（即便 `key_requirement=optional` 的本机网关若存有密钥亦须核验），任何失配立即 0 次外发。回环请求统一允许 `127.0.0.1` / `localhost` / `[::1]`（遇 `localhost` 先 DNS 核验全回环并 `.resolve_to_addrs` 锁定 + `.no_proxy()` + 禁重定向），实时拦截指向 MOSS 自身 HTTP 与语音端口的请求，本机网关返回的媒体下载链接仅放行同源静态前缀白名单（`/files/`、`/images/`、`/outputs/`、`/v1/files/` 且无 `..`）。
+- **桌面独占、零留痕与画板防静默漂移（断言 A04 / A06）**：全部 `/api/ai/providers*` 与 `/api/ai/slots*` 路由仅放行 `CallerContext::Desktop` 且在鉴权前按前缀整条排除 `ProcessTrace`；两步旧配置导入提交时复核快照哈希与幂等键，漂移返回 409 且 0 写入、绝不自动切换槽位；画板 `draw_text` 停用或失效时禁止穿透至付费改图；`RegistryRef` 改图强制校验 `expected_target`（漂移 409 且 0 次上传，前端刷新重弹确认）；`laser_feedback` 经账本绑定时按 `JevKeyOwner::Registry` 禁用旧版 5+4 掩码与 `/api/jev/reveal`。
+
 ## 5. 测试要求
 
 测试隔离、`FakeGrbl` 字节级校验、SHA-256 重算、`0x18` 优先级和结果状态见 [`AGENTS.md`](../../AGENTS.md)。

@@ -916,6 +916,110 @@ button.conn-pill:hover {
   padding-left: 18px;
   font-size: 13px;
 }
+/* 统一供应商账本（PR-06，无 backdrop-filter） */
+.ai-registry-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ai-registry-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-registry-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-registry-heading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ai-registry-card,
+.ai-registry-item,
+.ai-registry-slot-card,
+.ai-registry-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(139, 123, 255, 0.25);
+  background: rgba(255, 255, 255, 0.03);
+}
+.ai-registry-banner {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ai-registry-banner-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.ai-registry-card-head,
+.ai-registry-item-main,
+.ai-registry-slot-head,
+.ai-registry-model-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-registry-list,
+.ai-registry-slot-list,
+.ai-registry-model-list,
+.ai-registry-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ai-registry-manual-model,
+.ai-registry-slot-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ai-registry-manual-model input[type="text"],
+.ai-registry-slot-controls input[type="text"] {
+  flex: 1 1 160px;
+  min-width: 140px;
+}
+.ai-registry-model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.ai-registry-cap-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ai-cap-toggle {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: var(--text-secondary, #b8b8c8);
+  cursor: pointer;
+}
+.ai-cap-toggle.is-active {
+  border-color: rgba(139, 123, 255, 0.8);
+  background: rgba(139, 123, 255, 0.18);
+  color: #fff;
+}
 /* 底部唯一悬浮药丸安全区容器：z-index: 3 位于画布交互层之上、Excalidraw 菜单/属性栏/取色器之下；左让缩放/撤销（256px），右让帮助钮（64px） */
 .draw-bottom-dock-wrap {
   position: absolute;

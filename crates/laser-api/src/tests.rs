@@ -1,5 +1,6 @@
 use super::*;
 
+mod ai_providers;
 mod calibration_wizard;
 mod camera;
 mod draw_ai;

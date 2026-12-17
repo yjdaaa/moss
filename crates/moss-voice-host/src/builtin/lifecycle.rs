@@ -847,6 +847,7 @@ impl BuiltinVoice {
             self.trace_service_start(&server, local_models, model_labels);
             server.prewarm_speech_cache();
             self.attach_debug_api_if_enabled(&server);
+            self.sync_live_voice_ports_for(Some(&server));
             {
                 let mut guard = self
                     .server
@@ -959,6 +960,7 @@ impl BuiltinVoice {
         let stopped_server = server.is_some();
         if let Some(server) = server {
             server.stop();
+            self.sync_live_voice_ports_for(None);
             laser_host::set_voice_device_sessions(&self.host.api_service, None);
             laser_host::set_voice_pulse(&self.host.api_service, None, 0);
         }

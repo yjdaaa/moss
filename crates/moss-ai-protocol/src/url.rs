@@ -320,17 +320,15 @@ pub fn chat_only_gateway_name(url: &str) -> Option<&'static str> {
     None
 }
 
-/// 剥离百炼原生与兼容协议操作后缀，保留中转租户路径前缀（如 `/tenant-a`）。
-fn strip_dashscope_protocol_suffixes(mut path: &str) -> String {
-    path = path.trim_end_matches('/');
-    // 剥离尾部 `/tasks/<task_id>` 轮询段（若存在）
-    if let Some((prefix, task_id)) = path.rsplit_once("/tasks/")
-        && validate_task_id(task_id).is_ok()
-    {
-        path = prefix.trim_end_matches('/');
-    }
-    loop {
-        let next = [
+/// 剥离百炼原生与兼容协议操作后缀（单遍两段，绝不循环剥入中转租户路径如 `/tenant/models/compatible-mode/v1`）。
+fn strip_dashscope_protocol_suffixes(raw_path: &str, strip_operation: bool) -> String {
+    let mut path = raw_path.trim_end_matches('/');
+    if strip_operation {
+        if let Some((prefix, task_id)) = path.rsplit_once("/tasks/")
+            && validate_task_id(task_id).is_ok()
+        {
+            path = prefix.trim_end_matches('/');
+        } else if let Some(stripped) = [
             "/services/audio/tts/SpeechSynthesizer",
             "/services/audio/tts/speechsynthesizer",
             "/services/audio/tts/customization",
@@ -343,17 +341,18 @@ fn strip_dashscope_protocol_suffixes(mut path: &str) -> String {
             "/audio/transcriptions",
             "/audio/speech",
             "/models",
-            "/compatible-mode/v1",
-            "/api/v1",
-            "/v1",
         ]
         .into_iter()
         .find_map(|suffix| path.strip_suffix(suffix))
-        .map(|s| s.trim_end_matches('/'));
-        match next {
-            Some(stripped) if stripped != path => path = stripped,
-            _ => break,
+        {
+            path = stripped.trim_end_matches('/');
         }
+    }
+    if let Some(stripped) = ["/compatible-mode/v1", "/api/v1", "/v1"]
+        .into_iter()
+        .find_map(|suffix| path.strip_suffix(suffix))
+    {
+        path = stripped.trim_end_matches('/');
     }
     path.to_owned()
 }
@@ -394,7 +393,7 @@ pub fn dashscope_api_base_url(input: &str) -> String {
             parsed.host_str().unwrap_or_default()
         ),
     };
-    let prefix = strip_dashscope_protocol_suffixes(parsed.path());
+    let prefix = strip_dashscope_protocol_suffixes(parsed.path(), true);
     format!("{origin}{prefix}/api/v1")
 }
 
@@ -583,36 +582,47 @@ pub fn validate_provider_base_url(
     validate_common_url(raw, false)
 }
 
-fn normalize_service_path_prefix(protocol: ProviderProtocolFamily, raw_path: &str) -> String {
+/// 严格区分「待保存基础地址 (`strip_operation=false`)」与「发网前最终请求地址 (`strip_operation=true`)」的单遍两段归一化，
+/// 杜绝循环剥离吞入租户路径（例如 `https://relay.example/tenant/images/api/v1` 与 `/tenant/api/v1` 绝不碰撞）。
+fn normalize_service_path_prefix(
+    protocol: ProviderProtocolFamily,
+    raw_path: &str,
+    strip_operation: bool,
+) -> String {
     let mut path = raw_path.trim_end_matches('/');
     match protocol {
-        ProviderProtocolFamily::DashScope => strip_dashscope_protocol_suffixes(path),
+        ProviderProtocolFamily::DashScope => {
+            strip_dashscope_protocol_suffixes(path, strip_operation)
+        }
         ProviderProtocolFamily::OpenRouter => {
-            loop {
-                let next = [
-                    "/api/alpha/decisions",
+            if strip_operation {
+                if let Some(stripped) = path.strip_suffix("/api/alpha/decisions") {
+                    return stripped.trim_end_matches('/').to_owned();
+                }
+                if let Some(stripped) = [
                     "/decisions",
                     "/images/models",
                     "/images/generations",
                     "/images/edits",
+                    "/images",
                     "/chat/completions",
                     "/models",
                     "/key",
-                    "/api/v1",
                 ]
                 .into_iter()
                 .find_map(|suffix| path.strip_suffix(suffix))
-                .map(|s| s.trim_end_matches('/'));
-                match next {
-                    Some(stripped) if stripped != path => path = stripped,
-                    _ => break,
+                {
+                    path = stripped.trim_end_matches('/');
                 }
+            }
+            if let Some(stripped) = path.strip_suffix("/api/v1") {
+                path = stripped.trim_end_matches('/');
             }
             path.to_owned()
         }
         ProviderProtocolFamily::OpenAiCompat => {
-            loop {
-                let next = [
+            if strip_operation
+                && let Some(stripped) = [
                     "/chat/completions",
                     "/images/generations",
                     "/images/edits",
@@ -625,40 +635,38 @@ fn normalize_service_path_prefix(protocol: ProviderProtocolFamily, raw_path: &st
                 ]
                 .into_iter()
                 .find_map(|suffix| path.strip_suffix(suffix))
-                .map(|s| s.trim_end_matches('/'));
-                match next {
-                    Some(stripped) if stripped != path => path = stripped,
-                    _ => break,
-                }
+            {
+                path = stripped.trim_end_matches('/');
             }
             path.to_owned()
         }
         ProviderProtocolFamily::GeminiNative => {
-            // 剥离尾部 `/v1beta/models/<model>:generateContent` 或 `:streamGenerateContent`
-            if let Some((prefix, tail)) = path.rsplit_once("/v1beta/models/")
-                && let Some((model_seg, action)) = tail.split_once(':')
-                && matches!(action, "generateContent" | "streamGenerateContent")
-                && validate_gemini_model_id(model_seg).is_ok()
-            {
-                path = prefix.trim_end_matches('/');
-            }
-            loop {
-                let next = ["/v1beta/models", "/v1beta"]
-                    .into_iter()
-                    .find_map(|suffix| path.strip_suffix(suffix))
-                    .map(|s| s.trim_end_matches('/'));
-                match next {
-                    Some(stripped) if stripped != path => path = stripped,
-                    _ => break,
+            if strip_operation {
+                if let Some((prefix, tail)) = path.rsplit_once("/v1beta/models/")
+                    && let Some((model_seg, action)) = tail.split_once(':')
+                    && matches!(action, "generateContent" | "streamGenerateContent")
+                    && validate_gemini_model_id(model_seg).is_ok()
+                {
+                    return prefix.trim_end_matches('/').to_owned();
                 }
+                if let Some(stripped) = path.strip_suffix("/v1beta/models") {
+                    return stripped.trim_end_matches('/').to_owned();
+                }
+            }
+            if let Some(stripped) = path.strip_suffix("/v1beta") {
+                path = stripped.trim_end_matches('/');
             }
             path.to_owned()
         }
         ProviderProtocolFamily::LocalGateway => {
-            loop {
-                let next = [
-                    "/api/show",
-                    "/api/tags",
+            if strip_operation {
+                if let Some(stripped) = ["/api/show", "/api/tags"]
+                    .into_iter()
+                    .find_map(|suffix| path.strip_suffix(suffix))
+                {
+                    return stripped.trim_end_matches('/').to_owned();
+                }
+                if let Some(stripped) = [
                     "/chat/completions",
                     "/images/generations",
                     "/images/edits",
@@ -667,15 +675,15 @@ fn normalize_service_path_prefix(protocol: ProviderProtocolFamily, raw_path: &st
                     "/decisions",
                     "/systemone",
                     "/models",
-                    "/v1",
                 ]
                 .into_iter()
                 .find_map(|suffix| path.strip_suffix(suffix))
-                .map(|s| s.trim_end_matches('/'));
-                match next {
-                    Some(stripped) if stripped != path => path = stripped,
-                    _ => break,
+                {
+                    path = stripped.trim_end_matches('/');
                 }
+            }
+            if let Some(stripped) = path.strip_suffix("/v1") {
+                path = stripped.trim_end_matches('/');
             }
             path.to_owned()
         }
@@ -689,7 +697,8 @@ pub fn compute_binding_scope(
 ) -> Result<CredentialBindingScope, UrlValidationError> {
     let parsed = validate_provider_base_url(protocol, raw_base_url)?;
     let canonical_origin = canonical_origin(&parsed)?;
-    let approved_service_path_prefix = normalize_service_path_prefix(protocol, parsed.path());
+    let approved_service_path_prefix =
+        normalize_service_path_prefix(protocol, parsed.path(), false);
     Ok(CredentialBindingScope {
         protocol,
         canonical_origin,
@@ -705,7 +714,7 @@ pub fn compute_effective_request_scope(
 ) -> Result<CredentialBindingScope, UrlValidationError> {
     let parsed = validate_common_url(effective_request_url, true)?;
     let canonical_origin = canonical_origin(&parsed)?;
-    let approved_service_path_prefix = normalize_service_path_prefix(protocol, parsed.path());
+    let approved_service_path_prefix = normalize_service_path_prefix(protocol, parsed.path(), true);
     Ok(CredentialBindingScope {
         protocol,
         canonical_origin,

@@ -164,6 +164,44 @@ export async function postJson(path, body = {}, options = {}) {
   }
 }
 
+/**
+ * PUT JSON 请求并解析响应体；`options`：`{ signal, timeoutMs }`（均可选）
+ *
+ * @param {string} path
+ * @param {Record<string, *>=} body
+ * @param {import("./types.js").RequestOptions=} options
+ * @returns {Promise<import("./types.js").JsonResult>}
+ */
+export async function putJson(path, body = {}, options = {}) {
+  return requestJson(path, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(body),
+  }, options);
+}
+
+/**
+ * DELETE JSON 请求并解析响应体；`options`：`{ signal, timeoutMs }`（均可选）
+ *
+ * @param {string} path
+ * @param {Record<string, *>=} body
+ * @param {import("./types.js").RequestOptions=} options
+ * @returns {Promise<import("./types.js").JsonResult>}
+ */
+export async function deleteJson(path, body = {}, options = {}) {
+  return requestJson(path, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(body),
+  }, options);
+}
+
 async function blobToBase64Payload(blobOrFile) {
   if (typeof FileReader !== "undefined") {
     return await new Promise((resolve, reject) => {

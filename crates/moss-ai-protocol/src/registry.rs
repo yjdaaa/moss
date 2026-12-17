@@ -170,7 +170,7 @@ pub struct ModelProviderRecord {
 }
 
 /// 8 个正交业务用途槽位（将语音 Jev 与激光加工反馈拆分为独立槽位）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ModelSlotKind {
     #[serde(rename = "draw_image")]
     DrawImage,

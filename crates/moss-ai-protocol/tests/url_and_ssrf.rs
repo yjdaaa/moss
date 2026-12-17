@@ -461,6 +461,7 @@ fn openrouter_and_compat_and_local_gateway_jev_decision_endpoints_match_binding_
     for req in [
         "https://openrouter.ai",
         "https://openrouter.ai/api/v1/chat/completions",
+        "https://openrouter.ai/api/v1/images",
         "https://openrouter.ai/api/v1/images/generations",
         "https://openrouter.ai/api/v1/key",
         "https://openrouter.ai/api/alpha/decisions",
@@ -483,6 +484,80 @@ fn openrouter_and_compat_and_local_gateway_jev_decision_endpoints_match_binding_
     .unwrap();
     assert_eq!(or_relay_a.approved_service_path_prefix, "/tenant-a");
     assert_ne!(or_relay_a, or_relay_b);
+
+    // B1 租户路径碰撞回归：租户名恰好叫 images/models 时，绝不循环剥入租户前缀
+    let or_tenant_plain = compute_binding_scope(
+        ProviderProtocolFamily::OpenRouter,
+        "https://relay.example/tenant/api/v1",
+    )
+    .unwrap();
+    let or_tenant_images = compute_binding_scope(
+        ProviderProtocolFamily::OpenRouter,
+        "https://relay.example/tenant/images/api/v1",
+    )
+    .unwrap();
+    assert_eq!(or_tenant_plain.approved_service_path_prefix, "/tenant");
+    assert_eq!(
+        or_tenant_images.approved_service_path_prefix,
+        "/tenant/images"
+    );
+    assert_ne!(
+        or_tenant_plain, or_tenant_images,
+        "OpenRouter /tenant/images/api/v1 与 /tenant/api/v1 绝不可碰撞到同一范围"
+    );
+    assert_eq!(
+        compute_effective_request_scope(
+            ProviderProtocolFamily::OpenRouter,
+            "https://relay.example/tenant/images/api/v1/images",
+        )
+        .unwrap(),
+        or_tenant_images
+    );
+    assert_eq!(
+        compute_effective_request_scope(
+            ProviderProtocolFamily::OpenRouter,
+            "https://relay.example/tenant/api/v1/images",
+        )
+        .unwrap(),
+        or_tenant_plain
+    );
+    assert_ne!(
+        compute_effective_request_scope(
+            ProviderProtocolFamily::OpenRouter,
+            "https://relay.example/tenant/api/v1/images",
+        )
+        .unwrap(),
+        or_tenant_images
+    );
+
+    // 同类连坐：DashScope 与 LocalGateway 中租户名恰好叫 models 时亦不碰撞
+    let ds_plain = compute_binding_scope(
+        ProviderProtocolFamily::DashScope,
+        "https://relay.example/tenant/compatible-mode/v1",
+    )
+    .unwrap();
+    let ds_models = compute_binding_scope(
+        ProviderProtocolFamily::DashScope,
+        "https://relay.example/tenant/models/compatible-mode/v1",
+    )
+    .unwrap();
+    assert_eq!(ds_plain.approved_service_path_prefix, "/tenant");
+    assert_eq!(ds_models.approved_service_path_prefix, "/tenant/models");
+    assert_ne!(ds_plain, ds_models);
+
+    let lg_plain = compute_binding_scope(
+        ProviderProtocolFamily::LocalGateway,
+        "http://127.0.0.1:3000/tenant/v1",
+    )
+    .unwrap();
+    let lg_models = compute_binding_scope(
+        ProviderProtocolFamily::LocalGateway,
+        "http://127.0.0.1:3000/tenant/models/v1",
+    )
+    .unwrap();
+    assert_eq!(lg_plain.approved_service_path_prefix, "/tenant");
+    assert_eq!(lg_models.approved_service_path_prefix, "/tenant/models");
+    assert_ne!(lg_plain, lg_models);
 
     // OpenAiCompat 与 LocalGateway 的 /decisions 与 /systemone 决策端点匹配同供应商范围
     let compat_saved = compute_binding_scope(

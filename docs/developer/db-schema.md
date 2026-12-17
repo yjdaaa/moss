@@ -1,6 +1,6 @@
 # 数据库表结构与旧 JSON 字段映射
 
-状态：设计于 2026-09-14；2026-09-22 按 `crates/laser-runtime/src/db.rs` 现状核对并补充 schema v3 的 Jev 密钥表；2026-10-06 补充 schema v4（`approvals`、审计写入）；2026-11-15 按 schema v19 现状补齐声纹、固件推送基础列与语音对话记录表；2026-11-18 升级至 schema v20（`voice_devices.status_revision`）；2026-11-21 `db.rs` 按域拆成 `db/` 目录（`mod.rs` 连接与共享类型，`migrate`、`materials`、`approvals`、`voice`、`secrets`、`maintenance` 各一文件），对外接口与 schema 不变；2026-11-27 升级至 schema v21（`voice_chat_logs.simulated`，VA2 模拟联调标记）与 schema v22（`voice_chat_logs.bench_window`，VC1 整体测试时间窗标记）；2026-11-29 升级至 schema v23（`voice_chat_logs.voice_to_voice_ms`，n159 单轮说完到出声耗时）与 schema v24（`voice_chat_logs.audio_expected`，n173 本轮是否本应向设备出声）；2026-12-04 n213 语音对话记录取消 500 条上限，改为默认永久保存、按用户选的保留时长按天到期删除（不改表结构，仍为 v24）
+状态：设计于 2026-09-14；2026-09-22 按 `crates/laser-runtime/src/db.rs` 现状核对并补充 schema v3 的 Jev 密钥表；2026-10-06 补充 schema v4（`approvals`、审计写入）；2026-11-15 按 schema v19 现状补齐声纹、固件推送基础列与语音对话记录表；2026-11-18 升级至 schema v20（`voice_devices.status_revision`）；2026-11-21 `db.rs` 按域拆成 `db/` 目录（`mod.rs` 连接与共享类型，`migrate`、`materials`、`approvals`、`voice`、`secrets`、`maintenance` 各一文件），对外接口与 schema 不变；2026-11-27 升级至 schema v21（`voice_chat_logs.simulated`，VA2 模拟联调标记）与 schema v22（`voice_chat_logs.bench_window`，VC1 整体测试时间窗标记）；2026-11-29 升级至 schema v23（`voice_chat_logs.voice_to_voice_ms`，n159 单轮说完到出声耗时）与 schema v24（`voice_chat_logs.audio_expected`，n173 本轮是否本应向设备出声）；2026-12-04 n213 语音对话记录取消 500 条上限，改为默认永久保存、按用户选的保留时长按天到期删除（不改表结构，仍为 v24）；2026-12-16（PR-04）升级至 schema v25，新增统一模型供应商账本表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`（与 `app_secrets` 下 `ai.provider.<id>.{api_key,binding_scope}` 同库单事务原子提交）
 代码：`crates/laser-runtime/src/db/`（按域分文件）与 `crates/laser-runtime/src/{store,root,migration}.rs`
 历史依据：旧 `.runtime/` 数据统计（652 条 workflow、379 个文字任务、65 个 job、22 个校准）来自迁移前的一次性采样
 
@@ -431,6 +431,7 @@ pub trait RuntimeStore {
 | uploads | 无（历史保留表） | 无 |
 | audit_log | `laser-api` 审批服务（`ApprovalService`）、`laser-host` 进程内后端（接入点 R4 拒绝），实时定额最多保留 2000 条 | `RuntimeDb::recent_audit`（测试） |
 | voice_chat_logs | 桌面端 `voice_builtin::DbRegistry::record_chat_turn`（经凭据脱敏后按轮追加，永久保存、按保留时长 `history_retention_days` 到期删除；`voice_local_save({clear_debug_traces:true})` 清空并使此前已开始的轮次失效） | 桌面端主窗口 `voice_builtin_status`（只带最近 30 条的实时切片）与 `voice_asr_corpus_manage` 的 `chat_log_list` / `chat_log_stats`（后端搜索、游标翻页、导出，见 [api-contracts.md](api-contracts.md)） |
+| ai_registry_meta / ai_providers / ai_slots / ai_import_receipts | schema v25（PR-04）。`laser_runtime::provider_registry` 单事务（`BEGIN IMMEDIATE`）同步写账本元数据、供应商目录、8 个用途槽位绑定、幂等旧配置导入回执及 `app_secrets` 下的 `ai.provider.<id>.api_key` 与 `ai.provider.<id>.binding_scope`；未初始化且无残留记录时退回旧独立配置，已初始化后任意缺失/损坏/悬空/孤儿密钥一律 fail-closed 阻断外发 | `/api/ai/providers*`、`/api/ai/slots/*`、`/api/ai/readiness`、`/api/draw/ai-*` 与 `laser_runtime::jev_feedback` |
 
 ## 7. 早期 Python 版数据迁移（已下线，2026-11-28 r82）
 

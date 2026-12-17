@@ -7,9 +7,10 @@ import {
   drawAiServiceChanged,
   switchDrawAiProvider,
 } from "../../drawAiGenerate.js";
+import { DrawAiRegistryChannelBanner } from "./AiProviderRegistryPanel.jsx";
 
 /** 只有桌面主窗口可改设置、测试连接和读取模型，其他端只显示配置状态。 */
-export function DrawAiSettingsPanel({ status, onSaved }) {
+export function DrawAiSettingsPanel({ status, onSaved, onOpenRegistry }) {
   const settings = status?.settings || {};
   const canEdit = Boolean(status?.can_edit);
   const [draft, setDraft] = useState(settings);
@@ -29,6 +30,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
     return (
       <div className="draw-ai-settings" id="draw-ai-settings-readonly">
         <p className="draw-ai-muted">模型设置只能在电脑端的创作画板里修改，这里只显示是否已配置。</p>
+        <DrawAiRegistryChannelBanner status={status} />
         <ul className="draw-ai-settings-summary">
           <li>AI 生图：{settings.enabled ? "已开启" : "未开启"}</li>
           <li>{drawAiProvider(settings.provider).label} 密钥：{status.has_key ? "已填写" : "未填写"}</li>
@@ -124,6 +126,7 @@ export function DrawAiSettingsPanel({ status, onSaved }) {
 
   return (
     <div className="draw-ai-settings" id="draw-ai-settings">
+      <DrawAiRegistryChannelBanner status={status} onOpenRegistry={onOpenRegistry} />
       <label className="checkbox-row draw-label">
         <input
           type="checkbox"

@@ -44,6 +44,8 @@ struct ParsedLlmProfile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JevFeedbackSource {
     LocalJev,
+    RegistryOpenRouter,
+    RegistryLocalGateway,
     OpenRouterActive,
     OpenRouterSavedFallback,
     OpenRouterLlmReuse,
@@ -54,6 +56,8 @@ impl JevFeedbackSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LocalJev => "local_jev",
+            Self::RegistryOpenRouter => "registry_openrouter",
+            Self::RegistryLocalGateway => "registry_local_gateway",
             Self::OpenRouterActive => "openrouter",
             Self::OpenRouterSavedFallback => "openrouter_fallback",
             Self::OpenRouterLlmReuse => "openrouter_llm_reuse",
@@ -64,6 +68,8 @@ impl JevFeedbackSource {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JevKeyOwner {
+    /// 来自统一供应商账本（`ai.provider.<id>.api_key`，只进不出，严禁旧接口回读/掩码/删除）
+    Registry,
     /// 来自 `jev_api_key`
     Jev,
     /// 来自语音中心 OpenRouter Jev 条目（`voice.jev.profile.<id>`）
@@ -77,6 +83,7 @@ pub enum JevKeyOwner {
 impl JevKeyOwner {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Registry => "registry",
             Self::Jev => "jev",
             Self::VoiceProfile => "voice_profile",
             Self::LlmReuse => "llm_reuse",
@@ -84,7 +91,7 @@ impl JevKeyOwner {
         }
     }
 
-    /// 是否属于 Jev 自身管理的密钥（区别于复用对话大模型的 `LlmReuse`）。
+    /// 是否属于 Jev 自身管理的旧独立密钥（`Registry` 与 `LlmReuse` 均返回 `false`）。
     pub const fn is_jev_owned(self) -> bool {
         matches!(self, Self::Jev | Self::VoiceProfile)
     }
@@ -95,6 +102,7 @@ pub enum JevFeedbackUnavailableReason {
     CustomRelayUnsupported,
     MissingOpenRouterKey,
     LocalModelNotInstalled,
+    RegistryProviderUnavailable,
 }
 
 impl JevFeedbackUnavailableReason {
@@ -105,6 +113,9 @@ impl JevFeedbackUnavailableReason {
             }
             Self::MissingOpenRouterKey => "未配置官方 OpenRouter API Key",
             Self::LocalModelNotInstalled => "本地 Jev 模型尚未下载",
+            Self::RegistryProviderUnavailable => {
+                "统一供应商账本中的加工反馈槽位已停用、范围失配或缺少密钥，请前往供应商账本检查"
+            }
         }
     }
 }
@@ -164,7 +175,10 @@ impl JevFeedbackConfig {
     }
 
     pub const fn is_local(&self) -> bool {
-        matches!(self.source, JevFeedbackSource::LocalJev)
+        matches!(
+            self.source,
+            JevFeedbackSource::LocalJev | JevFeedbackSource::RegistryLocalGateway
+        )
     }
 
     pub const fn unavailable_message(&self) -> Option<&'static str> {
@@ -269,51 +283,105 @@ fn is_valid_profile_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
-/// 解析 `settings.json` 中 `voice.builtin_jev` 的有效云端供应商列表与当前激活项 `active_id`
-/// （规则与 `moss_voice::settings::BuiltinJevCloud::sync_profiles` 保持一致）。
-pub fn parsed_voice_jev_profiles(
+fn expect_opt_object<'a>(
+    obj: &'a Map<String, Value>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<&'a Map<String, Value>>, SchemaError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(map)) => Ok(Some(map)),
+        Some(_) => Err(SchemaError::InvalidRecord(format!(
+            "{ctx}.{key} 字段类型损坏（期望对象）"
+        ))),
+    }
+}
+
+fn expect_opt_array<'a>(
+    obj: &'a Map<String, Value>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<&'a Vec<Value>>, SchemaError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(arr)) => Ok(Some(arr)),
+        Some(_) => Err(SchemaError::InvalidRecord(format!(
+            "{ctx}.{key} 字段类型损坏（期望数组）"
+        ))),
+    }
+}
+
+fn expect_opt_str<'a>(
+    obj: &'a Map<String, Value>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<&'a str>, SchemaError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.trim())),
+        Some(_) => Err(SchemaError::InvalidRecord(format!(
+            "{ctx}.{key} 字段类型损坏（期望字符串）"
+        ))),
+    }
+}
+
+/// 严格校验 `url` 字段：仅允许字段缺省或字符串，禁止把数字/布尔/null 等损坏值静默回退为官方地址。
+fn expect_strict_url_str<'a>(
+    obj: &'a Map<String, Value>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<&'a str>, SchemaError> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.trim())),
+        Some(_) => Err(SchemaError::InvalidRecord(format!(
+            "{ctx}.{key} 地址字段已损坏，已拒绝回退默认源站"
+        ))),
+    }
+}
+
+/// 严格解析 `settings.json` 中 `voice.builtin_jev` 的云端供应商列表与激活项；
+/// 任何已存在字段类型损坏或非法 `id` 均立即返回 `Err`（fail-closed，禁止替换成默认官方源站）。
+pub fn parsed_voice_jev_profiles_checked(
     settings: &Map<String, Value>,
-) -> (Vec<ParsedJevCloudProfile>, Option<String>) {
-    let Some(jev_obj) = settings
-        .get("voice")
-        .and_then(|v| v.get("builtin_jev"))
-        .and_then(Value::as_object)
-    else {
-        return (Vec::new(), None);
+) -> Result<(Vec<ParsedJevCloudProfile>, Option<String>), SchemaError> {
+    let Some(voice_obj) = expect_opt_object(settings, "voice", "settings")? else {
+        return Ok((Vec::new(), None));
+    };
+    let Some(jev_obj) = expect_opt_object(voice_obj, "builtin_jev", "settings.voice")? else {
+        return Ok((Vec::new(), None));
     };
     let mut profiles: Vec<ParsedJevCloudProfile> = Vec::new();
-    if let Some(items) = jev_obj.get("profiles").and_then(Value::as_array) {
-        for item in items {
-            let Some(obj) = item.as_object() else {
-                continue;
+    if let Some(items) = expect_opt_array(jev_obj, "profiles", "settings.voice.builtin_jev")? {
+        for (idx, item) in items.iter().enumerate() {
+            let ctx = format!("settings.voice.builtin_jev.profiles[{idx}]");
+            let obj = item.as_object().ok_or_else(|| {
+                SchemaError::InvalidRecord(format!("{ctx} 条目类型损坏（期望对象）"))
+            })?;
+            let id = match obj.get("id") {
+                Some(Value::String(s)) => s.trim(),
+                _ => {
+                    return Err(SchemaError::InvalidRecord(format!(
+                        "{ctx}.id 缺失或类型损坏"
+                    )));
+                }
             };
-            let id = obj
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if !is_valid_profile_id(id)
-                || profiles.iter().any(|seen| seen.id == id)
-                || profiles.len() >= MAX_PROFILES
-            {
+            if !is_valid_profile_id(id) {
+                return Err(SchemaError::InvalidRecord(format!(
+                    "{ctx}.id 包含非法字符或为空"
+                )));
+            }
+            if profiles.iter().any(|seen| seen.id == id) || profiles.len() >= MAX_PROFILES {
                 continue;
             }
-            let raw_url = obj
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
+            let _ = expect_opt_str(obj, "name", &ctx)?;
+            let raw_url = expect_strict_url_str(obj, "url", &ctx)?.unwrap_or("");
             let url = if raw_url.is_empty() {
                 DEFAULT_JEV_ENDPOINT.to_owned()
             } else {
                 raw_url.to_owned()
             };
-            let model = obj
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_owned();
+            let model = expect_opt_str(obj, "model", &ctx)?.unwrap_or("").to_owned();
             profiles.push(ParsedJevCloudProfile {
                 id: id.to_owned(),
                 url,
@@ -321,109 +389,132 @@ pub fn parsed_voice_jev_profiles(
             });
         }
     }
-    let active_id = if profiles.is_empty() {
-        None
+    let active_raw = expect_opt_str(jev_obj, "active_profile", "settings.voice.builtin_jev")?;
+    let active_id = if let Some(aid) = active_raw.filter(|s| !s.is_empty()) {
+        if !profiles.iter().any(|p| p.id == aid) {
+            return Err(SchemaError::InvalidRecord(format!(
+                "settings.voice.builtin_jev.active_profile 指向不存在的条目（{aid}）"
+            )));
+        }
+        Some(aid.to_owned())
     } else {
-        jev_obj
-            .get("active_profile")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|aid| profiles.iter().any(|p| p.id == *aid))
-            .map(str::to_owned)
-            .or_else(|| profiles.first().map(|p| p.id.clone()))
+        profiles.first().map(|p| p.id.clone())
     };
-    (profiles, active_id)
+    Ok((profiles, active_id))
 }
 
-fn kind_is_openai(value: Option<&Value>) -> bool {
+/// 解析 `settings.json` 中 `voice.builtin_jev` 的有效云端供应商列表与当前激活项 `active_id`
+/// （规则与 `moss_voice::settings::BuiltinJevCloud::sync_profiles` 保持一致）。
+pub fn parsed_voice_jev_profiles(
+    settings: &Map<String, Value>,
+) -> (Vec<ParsedJevCloudProfile>, Option<String>) {
+    parsed_voice_jev_profiles_checked(settings).unwrap_or_default()
+}
+
+fn kind_is_openai_checked(value: Option<&Value>, ctx: &str) -> Result<bool, SchemaError> {
     match value {
-        None | Some(Value::Null) => true,
+        None | Some(Value::Null) => Ok(true),
         Some(Value::String(s)) => {
             let trimmed = s.trim();
-            trimmed.is_empty() || trimmed.eq_ignore_ascii_case("openai")
+            Ok(trimmed.is_empty() || trimmed.eq_ignore_ascii_case("openai"))
         }
-        _ => false,
+        Some(_) => Err(SchemaError::InvalidRecord(format!(
+            "{ctx}.kind 字段类型损坏（期望字符串）"
+        ))),
     }
 }
 
-/// 解析 `settings.json` 中 `voice.builtin_models` 的全部 LLM 供应商列表与激活项（兼容多供应商与旧单槽）。
-fn parsed_voice_llm_profiles(
+/// 严格解析 `settings.json` 中 `voice.builtin_models` 的全部 LLM 供应商列表与激活项（兼容多供应商与旧单槽）。
+fn parsed_voice_llm_profiles_checked(
     settings: &Map<String, Value>,
-) -> (Vec<ParsedLlmProfile>, Option<String>, bool) {
-    let Some(models_obj) = settings
-        .get("voice")
-        .and_then(|v| v.get("builtin_models"))
-        .and_then(Value::as_object)
-    else {
-        return (Vec::new(), None, false);
+) -> Result<(Vec<ParsedLlmProfile>, Option<String>, bool), SchemaError> {
+    let Some(voice_obj) = expect_opt_object(settings, "voice", "settings")? else {
+        return Ok((Vec::new(), None, false));
+    };
+    let Some(models_obj) = expect_opt_object(voice_obj, "builtin_models", "settings.voice")? else {
+        return Ok((Vec::new(), None, false));
     };
     let mut profiles: Vec<ParsedLlmProfile> = Vec::new();
-    if let Some(items) = models_obj.get("llm_profiles").and_then(Value::as_array) {
-        for item in items {
-            let Some(obj) = item.as_object() else {
-                continue;
+    if let Some(items) =
+        expect_opt_array(models_obj, "llm_profiles", "settings.voice.builtin_models")?
+    {
+        for (idx, item) in items.iter().enumerate() {
+            let ctx = format!("settings.voice.builtin_models.llm_profiles[{idx}]");
+            let obj = item.as_object().ok_or_else(|| {
+                SchemaError::InvalidRecord(format!("{ctx} 条目类型损坏（期望对象）"))
+            })?;
+            let id = match obj.get("id") {
+                Some(Value::String(s)) => s.trim(),
+                _ => {
+                    return Err(SchemaError::InvalidRecord(format!(
+                        "{ctx}.id 缺失或类型损坏"
+                    )));
+                }
             };
-            let id = obj
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if !is_valid_profile_id(id)
-                || profiles.iter().any(|seen| seen.id == id)
-                || profiles.len() >= MAX_PROFILES
-            {
+            if !is_valid_profile_id(id) {
+                return Err(SchemaError::InvalidRecord(format!(
+                    "{ctx}.id 包含非法字符或为空"
+                )));
+            }
+            if profiles.iter().any(|seen| seen.id == id) || profiles.len() >= MAX_PROFILES {
                 continue;
             }
-            let provider = obj
-                .get("provider")
-                .and_then(Value::as_object)
-                .unwrap_or(obj);
-            let url = provider
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
+            let provider = match obj.get("provider") {
+                None | Some(Value::Null) => obj,
+                Some(Value::Object(p)) => p,
+                Some(_) => {
+                    return Err(SchemaError::InvalidRecord(format!(
+                        "{ctx}.provider 字段类型损坏"
+                    )));
+                }
+            };
+            let url = expect_strict_url_str(provider, "url", &ctx)?
                 .unwrap_or("")
                 .to_owned();
             profiles.push(ParsedLlmProfile {
                 id: id.to_owned(),
-                kind_is_openai: kind_is_openai(provider.get("kind")),
+                kind_is_openai: kind_is_openai_checked(provider.get("kind"), &ctx)?,
                 url,
             });
         }
     }
+    let active_raw = expect_opt_str(models_obj, "llm_active", "settings.voice.builtin_models")?;
     if !profiles.is_empty() {
-        let active_id = models_obj
-            .get("llm_active")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|aid| profiles.iter().any(|p| p.id == *aid))
-            .map(str::to_owned)
-            .or_else(|| profiles.first().map(|p| p.id.clone()));
-        return (profiles, active_id, true);
+        let active_id = if let Some(aid) = active_raw.filter(|s| !s.is_empty()) {
+            if !profiles.iter().any(|p| p.id == aid) {
+                return Err(SchemaError::InvalidRecord(format!(
+                    "settings.voice.builtin_models.llm_active 指向不存在的条目（{aid}）"
+                )));
+            }
+            Some(aid.to_owned())
+        } else {
+            profiles.first().map(|p| p.id.clone())
+        };
+        return Ok((profiles, active_id, true));
     }
-    let Some(llm) = models_obj.get("llm").and_then(Value::as_object) else {
-        return (Vec::new(), None, false);
+    let Some(llm) = expect_opt_object(models_obj, "llm", "settings.voice.builtin_models")? else {
+        return Ok((Vec::new(), None, false));
     };
-    let url = llm
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::trim)
+    let ctx = "settings.voice.builtin_models.llm";
+    let url = expect_strict_url_str(llm, "url", ctx)?
         .unwrap_or("")
         .to_owned();
-    (
+    Ok((
         vec![ParsedLlmProfile {
             id: "default".to_owned(),
-            kind_is_openai: kind_is_openai(llm.get("kind")),
+            kind_is_openai: kind_is_openai_checked(llm.get("kind"), ctx)?,
             url,
         }],
         Some("default".to_owned()),
         false,
-    )
+    ))
 }
 
 /// 判断配置中是否包含可复用密钥的官方 OpenRouter LLM 供应商（不查数据库）。
 pub fn has_reusable_openrouter_llm_profile(settings: &Map<String, Value>) -> bool {
-    let (profiles, _, _) = parsed_voice_llm_profiles(settings);
+    let Ok((profiles, _, _)) = parsed_voice_llm_profiles_checked(settings) else {
+        return false;
+    };
     profiles
         .iter()
         .any(|p| p.kind_is_openai && is_openrouter_https_url(&p.url))
@@ -443,7 +534,7 @@ fn find_reusable_openrouter_llm_key(
     let Some(db) = db else {
         return Ok(None);
     };
-    let (profiles, active_id, from_multi) = parsed_voice_llm_profiles(settings);
+    let (profiles, active_id, from_multi) = parsed_voice_llm_profiles_checked(settings)?;
     if profiles.is_empty() {
         return Ok(None);
     }
@@ -645,7 +736,17 @@ pub fn resolve_jev_feedback_config_in_runtime_dir(
     db: Option<&RuntimeDb>,
     runtime_dir: Option<&Path>,
 ) -> Result<JevFeedbackConfig, SchemaError> {
-    resolve_jev_feedback_config_with(settings, db, |model_id| {
+    resolve_jev_feedback_config_in_runtime_dir_with_ports(settings, db, runtime_dir, &[])
+}
+
+/// 同 [`resolve_jev_feedback_config_in_runtime_dir`]，并透传当前 MOSS 自身实时监听端口集合以供本机网关自环端口拦截。
+pub fn resolve_jev_feedback_config_in_runtime_dir_with_ports(
+    settings: &Map<String, Value>,
+    db: Option<&RuntimeDb>,
+    runtime_dir: Option<&Path>,
+    forbid_self_ports: &[u16],
+) -> Result<JevFeedbackConfig, SchemaError> {
+    resolve_jev_feedback_config_with_ports(settings, db, forbid_self_ports, |model_id| {
         runtime_dir.is_some_and(|dir| is_local_jev_model_installed_in_runtime_dir(dir, model_id))
     })
 }
@@ -659,26 +760,68 @@ pub fn resolve_jev_feedback_config_with<F>(
 where
     F: FnOnce(&str) -> bool,
 {
-    let enabled = settings
-        .get("jev_enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let reusable_openrouter_llm_key = find_reusable_openrouter_llm_key(settings, db)?;
-    let reusable_openrouter_llm_key_available = reusable_openrouter_llm_key.is_some();
+    resolve_jev_feedback_config_with_ports(settings, db, &[], is_local_model_installed)
+}
 
-    let raw_jev_model = settings
-        .get("voice")
-        .and_then(|v| v.pointer("/builtin_local/jev_model"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+/// 统一解析当前用于加工反馈的 Jev 配置，透传 `forbid_self_ports` 实时阻断指向 MOSS 自身端口的回环网关。
+pub fn resolve_jev_feedback_config_with_ports<F>(
+    settings: &Map<String, Value>,
+    db: Option<&RuntimeDb>,
+    forbid_self_ports: &[u16],
+    is_local_model_installed: F,
+) -> Result<JevFeedbackConfig, SchemaError>
+where
+    F: FnOnce(&str) -> bool,
+{
+    let enabled = match settings.get("jev_enabled") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(SchemaError::InvalidRecord(
+                "settings.jev_enabled 字段类型损坏（期望布尔值）".into(),
+            ));
+        }
+    };
 
-    // 1. 本地 Jev 模型（OneJev 1.6 / Laya）优先
+    // 0. 先做统一账本完整性校验（状态 4 与底层数据库错误均严格 fail-closed，绝不静默回退旧配置）
+    if let Some(db) = db {
+        match crate::provider_registry::evaluate_registry_lifecycle(db) {
+            Ok(_) => {}
+            Err(crate::provider_registry::ProviderRegistryError::CorruptedOrInconsistent(
+                detail,
+            )) => {
+                return Err(SchemaError::InvalidRecord(format!(
+                    "统一供应商账本异常，已拒绝加工反馈外发：{detail}"
+                )));
+            }
+            Err(crate::provider_registry::ProviderRegistryError::Db(err)) => {
+                return Err(err);
+            }
+            Err(other) => {
+                return Err(SchemaError::InvalidRecord(other.user_message()));
+            }
+        }
+    }
+
+    let raw_jev_model = if let Some(voice_obj) = expect_opt_object(settings, "voice", "settings")? {
+        if let Some(local_obj) = expect_opt_object(voice_obj, "builtin_local", "settings.voice")? {
+            expect_opt_str(local_obj, "jev_model", "settings.voice.builtin_local")?
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 1. 本地 Jev 模型（OneJev 1.6 / Laya）优先（对齐 §2.3 优先级 1）
     if let Some(raw) = raw_jev_model
         && let Some(local_id) = canonical_local_jev_model(raw)
         && let Some(upstream) = local_jev_upstream_model(local_id)
     {
         let installed = is_local_model_installed(local_id);
+        let reusable_openrouter_llm_key_available =
+            find_reusable_openrouter_llm_key(settings, db)?.is_some();
         return Ok(JevFeedbackConfig {
             enabled,
             source: JevFeedbackSource::LocalJev,
@@ -697,8 +840,133 @@ where
         });
     }
 
-    // 2. 云端官方 OpenRouter 解析
-    let (jev_profiles, active_jev_id) = parsed_voice_jev_profiles(settings);
+    // 2. 统一供应商账本 `laser_feedback` 槽位（优先级 2；绑定态失效时严格 fail-closed，绝不嗅探旧密钥）
+    if let Some(db) = db {
+        use crate::provider_registry::{
+            ProviderRegistryError, SlotResolution, resolve_slot_for_outbound,
+        };
+        use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily};
+
+        let slot_res = resolve_slot_for_outbound(
+            db,
+            ModelSlotKind::LaserFeedback,
+            forbid_self_ports,
+            |p, _, _| match p.protocol {
+                ProviderProtocolFamily::OpenRouter => Ok(DEFAULT_JEV_ENDPOINT.to_owned()),
+                ProviderProtocolFamily::LocalGateway => {
+                    let base = p.base_url.trim().trim_end_matches('/');
+                    if base.ends_with("/systemone") || base.ends_with("/decisions") {
+                        Ok(base.to_owned())
+                    } else {
+                        Ok(format!("{base}/systemone"))
+                    }
+                }
+                _ => Err(ProviderRegistryError::InvalidInput(
+                    "加工反馈仅支持官方 OpenRouter 或本机回环网关".into(),
+                )),
+            },
+        );
+        match slot_res {
+            Ok(SlotResolution::UseLegacyStandalone) => {}
+            Ok(SlotResolution::UseRegistry(target)) => {
+                return match target.outbound.protocol {
+                    ProviderProtocolFamily::LocalGateway => {
+                        let upstream = local_jev_upstream_model(&target.model_id)
+                            .unwrap_or(target.model_id.as_str())
+                            .to_owned();
+                        Ok(JevFeedbackConfig {
+                            enabled,
+                            source: JevFeedbackSource::RegistryLocalGateway,
+                            endpoint: target.outbound.effective_url.clone(),
+                            provider: "Local Gateway",
+                            model: target.model_id,
+                            upstream_model: upstream,
+                            api_key: target.outbound.api_key().map(str::to_owned),
+                            key_owner: JevKeyOwner::Registry,
+                            key_secret_name: None,
+                            configured: true,
+                            unavailable_reason: None,
+                            active_cloud_is_custom_relay: false,
+                            reusable_openrouter_llm_key_available: false,
+                        })
+                    }
+                    ProviderProtocolFamily::OpenRouter => {
+                        let key = target.outbound.api_key().map(str::to_owned);
+                        let valid_target = is_openrouter_https_url(&target.outbound.effective_url)
+                            && is_valid_openrouter_jev_model(&target.model_id)
+                            && key.is_some();
+                        Ok(JevFeedbackConfig {
+                            enabled,
+                            source: JevFeedbackSource::RegistryOpenRouter,
+                            endpoint: target.outbound.effective_url.clone(),
+                            provider: "OpenRouter",
+                            model: target.model_id.clone(),
+                            upstream_model: target.model_id,
+                            api_key: if valid_target { key } else { None },
+                            key_owner: JevKeyOwner::Registry,
+                            key_secret_name: None,
+                            configured: valid_target,
+                            unavailable_reason: (!valid_target).then_some(
+                                JevFeedbackUnavailableReason::RegistryProviderUnavailable,
+                            ),
+                            active_cloud_is_custom_relay: false,
+                            reusable_openrouter_llm_key_available: false,
+                        })
+                    }
+                    _ => Ok(JevFeedbackConfig {
+                        enabled,
+                        source: JevFeedbackSource::Unconfigured,
+                        endpoint: DEFAULT_JEV_ENDPOINT.to_owned(),
+                        provider: "OpenRouter",
+                        model: DEFAULT_JEV_MODEL.to_owned(),
+                        upstream_model: DEFAULT_JEV_MODEL.to_owned(),
+                        api_key: None,
+                        key_owner: JevKeyOwner::Registry,
+                        key_secret_name: None,
+                        configured: false,
+                        unavailable_reason: Some(
+                            JevFeedbackUnavailableReason::RegistryProviderUnavailable,
+                        ),
+                        active_cloud_is_custom_relay: false,
+                        reusable_openrouter_llm_key_available: false,
+                    }),
+                };
+            }
+            Err(ProviderRegistryError::CorruptedOrInconsistent(detail)) => {
+                return Err(SchemaError::InvalidRecord(format!(
+                    "统一供应商账本异常，已拒绝加工反馈外发：{detail}"
+                )));
+            }
+            Err(ProviderRegistryError::Db(err)) => {
+                return Err(err);
+            }
+            Err(_) => {
+                return Ok(JevFeedbackConfig {
+                    enabled,
+                    source: JevFeedbackSource::Unconfigured,
+                    endpoint: DEFAULT_JEV_ENDPOINT.to_owned(),
+                    provider: "OpenRouter",
+                    model: DEFAULT_JEV_MODEL.to_owned(),
+                    upstream_model: DEFAULT_JEV_MODEL.to_owned(),
+                    api_key: None,
+                    key_owner: JevKeyOwner::Registry,
+                    key_secret_name: None,
+                    configured: false,
+                    unavailable_reason: Some(
+                        JevFeedbackUnavailableReason::RegistryProviderUnavailable,
+                    ),
+                    active_cloud_is_custom_relay: false,
+                    reusable_openrouter_llm_key_available: false,
+                });
+            }
+        }
+    }
+
+    let reusable_openrouter_llm_key = find_reusable_openrouter_llm_key(settings, db)?;
+    let reusable_openrouter_llm_key_available = reusable_openrouter_llm_key.is_some();
+
+    // 2. 云端官方 OpenRouter 解析（严格校验字段类型，损坏配置绝不回退默认源站）
+    let (jev_profiles, active_jev_id) = parsed_voice_jev_profiles_checked(settings)?;
     let active_cloud = active_jev_id
         .as_deref()
         .and_then(|aid| jev_profiles.iter().find(|p| p.id == aid));

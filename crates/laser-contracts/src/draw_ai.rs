@@ -264,9 +264,9 @@ fn validate_base_url(raw: &str) -> Result<(), DrawAiError> {
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
     match parsed.scheme() {
         "https" if !host.is_empty() => Ok(()),
-        "http" if host == "127.0.0.1" || host == "localhost" => Ok(()),
+        "http" if host == "127.0.0.1" || host == "localhost" || host == "[::1]" => Ok(()),
         _ => Err(invalid(
-            "接口地址只支持 https（本机测试可用 http://127.0.0.1）",
+            "接口地址只支持 https（本机测试可用 http://127.0.0.1 / localhost / [::1]）",
         )),
     }
 }
@@ -290,13 +290,71 @@ fn validate_model_name(field: &str, value: &str) -> Result<(), DrawAiError> {
     }
 }
 
-/// `GET` 配置接口的响应：设置本身 + 是否已填密钥 + 当前调用方能否修改（§2.7 ①）。
+/// 画板按用途通道的四态就绪度（§5.3 #3）：显式区分未配置、就绪、已停用与失效，杜绝把停用/失效映射成未配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawAiChannelReadiness {
+    Unconfigured,
+    Ready,
+    Disabled,
+    Invalid,
+}
+
+/// 画板通道对应的规范绑定范围（与 `moss-ai-protocol::CredentialBindingScope` 字段同构）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawAiTargetScope {
+    pub protocol: String,
+    pub canonical_origin: String,
+    pub approved_service_path_prefix: String,
+}
+
+/// 单个画板用途通道（`draw_image` / `draw_edit` / `draw_text`）的只读就绪态视图（不含密钥）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawAiChannelStatus {
+    pub readiness: DrawAiChannelReadiness,
+    /// `"legacy_standalone"` | `"registry_ref"`
+    pub binding_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_scope: Option<DrawAiTargetScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `RegistryRef` 模式下 `POST /api/draw/ai-edit` 强制携带的完整外发目标确认快照（断言 A06）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DrawAiExpectedTarget {
+    pub provider_id: String,
+    pub protocol: String,
+    pub binding_scope: DrawAiTargetScope,
+    pub registry_revision: u64,
+}
+
+/// `GET` 配置接口的响应：设置本身 + 是否已填密钥 + 当前调用方能否修改 + 按用途四态就绪视图。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DrawAiSettingsStatus {
     pub settings: DrawAiSettings,
     pub has_key: bool,
     /// 只有经来源校验的桌面主窗口为 `true`；网页 / 手机只读显示。
     pub can_edit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw_image: Option<DrawAiChannelStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw_edit: Option<DrawAiChannelStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw_text: Option<DrawAiChannelStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_revision: Option<u64>,
 }
 
 /// 本地确定性微调动作（A 路，`POST /api/draw/local-op`，设计文档 §2.3）。
@@ -719,11 +777,14 @@ pub struct DrawAiEditRequest {
     /// 生成该图时用的预设，决定后处理；不传按 `photo_engrave`（只裁白边，不二值化）。
     #[serde(default)]
     pub preset: Option<CraftStylePreset>,
-    /// 确认时看到的服务，避免用户确认期间切换服务导致图片发错。旧客户端可不传。
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// 确认时看到的服务，避免用户确认期间切换服务导致图片发错。旧客户端仅在 `LegacyStandalone` 模式下使用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_provider: Option<DrawAiProviderKind>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_base_url: Option<String>,
+    /// `RegistryRef` 模式下强制校验的完整外发目标快照（provider_id + protocol + binding_scope + registry_revision）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_target: Option<DrawAiExpectedTarget>,
 }
 
 impl DrawAiEditRequest {
@@ -754,6 +815,8 @@ pub enum DrawAiErrorCode {
     DrawAiNotConfigured,
     /// 已有一个 AI 请求在进行。
     DrawAiBusy,
+    /// 外发目标（协议/源站/租户路径/账本版本）在用户确认后已变化，拒绝上传图片并要求重新确认（HTTP 409）。
+    DrawAiTargetChanged,
     /// 请求字段不合法。
     InvalidRequest,
     /// 提示词或指令过长。
@@ -778,6 +841,7 @@ impl DrawAiErrorCode {
             Self::DrawAiDisabled => "draw_ai_disabled",
             Self::DrawAiNotConfigured => "draw_ai_not_configured",
             Self::DrawAiBusy => "draw_ai_busy",
+            Self::DrawAiTargetChanged => "draw_ai_target_changed",
             Self::InvalidRequest => "invalid_request",
             Self::PromptTooLong => "prompt_too_long",
             Self::ImageTooLarge => "image_too_large",
@@ -794,7 +858,10 @@ impl DrawAiErrorCode {
         match self {
             Self::InvalidRequest | Self::PromptTooLong | Self::InvalidSettings => 400,
             Self::SettingsReadOnly => 403,
-            Self::DrawAiDisabled | Self::DrawAiNotConfigured | Self::DrawAiBusy => 409,
+            Self::DrawAiDisabled
+            | Self::DrawAiNotConfigured
+            | Self::DrawAiBusy
+            | Self::DrawAiTargetChanged => 409,
             Self::ImageTooLarge => 413,
             Self::DrawAiUpstreamFailed | Self::DrawAiInvalidOutput => 502,
             Self::DrawAiUpstreamTimeout => 504,
@@ -1208,6 +1275,7 @@ mod tests {
             preset: None,
             expected_provider: None,
             expected_base_url: None,
+            expected_target: None,
         };
         assert!(req.validate().is_ok());
         let too_long = DrawAiEditRequest {
@@ -1238,6 +1306,11 @@ mod tests {
                 409,
             ),
             (DrawAiErrorCode::DrawAiBusy, "draw_ai_busy", 409),
+            (
+                DrawAiErrorCode::DrawAiTargetChanged,
+                "draw_ai_target_changed",
+                409,
+            ),
             (DrawAiErrorCode::InvalidRequest, "invalid_request", 400),
             (DrawAiErrorCode::PromptTooLong, "prompt_too_long", 400),
             (DrawAiErrorCode::ImageTooLarge, "image_too_large", 413),
@@ -1264,5 +1337,6 @@ mod tests {
             assert_eq!(serde_json::to_value(code).unwrap(), text);
             assert_eq!(code.http_status(), status);
         }
+        assert!(validate_base_url("http://[::1]:11434/v1").is_ok());
     }
 }

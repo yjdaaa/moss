@@ -1,0 +1,679 @@
+// 统一模型供应商账本（PR-06）与断言 A06 真实浏览器实测（mock 严格按 Rust 真实序列化 DTO 与 deny_unknown_fields 校验）：
+// 1. 扁平 RegistryProviderView 渲染、新增本机匿名网关、草稿测连、刷新模型、严格 UpsertProviderModelInput 补录与数组型能力覆写；
+// 2. 编辑已有密钥云端供应商可选择清空密钥（KeyAction::Clear）；清理旧密钥发送真实键名 draw_ai_api_key / jev_api_key；
+// 3. 两步旧配置非破坏导入（含 409 import_snapshot_changed 重预览恢复、max_providers=32 上限提示、created_count 展示，绝不改动槽位）；
+// 4. 双窗口乐观并发冲突（409 registry_revision_conflict 自动刷新最新账本并提示）；
+// 5. 画板 draw_text 处于 disabled 时，底部一句话微调必须报错中止，0 次穿透调用 /api/draw/ai-edit；
+// 6. 断言 A06：RegistryRef 改图发送完整 expected_target，遇 409 draw_ai_target_changed 时刷新配置并重弹新目标确认框。
+// Run: node scripts/test-frontend-browser.mjs tests/ai-providers.browser.mjs (from repo root)
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { createServer } from "vite";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+
+const PNG_8 =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
+
+const VALID_GATEWAY_PRESETS = new Set(["ollama", "magpie", "one_api", "custom_loopback"]);
+const VALID_CAPS = new Set(["chat", "tool_use", "vision", "image_gen", "image_edit", "reasoning", "tts", "asr"]);
+const VALID_LEGACY_SECRETS = new Set(["draw_ai_api_key", "jev_api_key"]);
+
+const INITIAL_SCENE = JSON.stringify({
+  version: 1,
+  elements: [
+    {
+      id: "bmp-a06",
+      type: "image",
+      fileId: "file-bmp-a06",
+      status: "saved",
+      scale: [1, 1],
+      x: 620,
+      y: 160,
+      width: 80,
+      height: 80,
+      angle: 0,
+      strokeColor: "transparent",
+      backgroundColor: "transparent",
+      fillStyle: "solid",
+      strokeWidth: 1,
+      strokeStyle: "solid",
+      roughness: 0,
+      opacity: 100,
+      groupIds: [],
+      frameId: null,
+      roundness: null,
+      seed: 1,
+      version: 1,
+      versionNonce: 1,
+      isDeleted: false,
+      boundElements: null,
+      updated: 1,
+      link: null,
+      locked: false,
+    },
+  ],
+  appState: { viewBackgroundColor: "#ffffff", scrollX: 0, scrollY: 0, zoom: { value: 1 } },
+  files: { "file-bmp-a06": { id: "file-bmp-a06", mimeType: "image/png", dataURL: PNG_8, created: 1700000000000 } },
+  filesDropped: false,
+});
+
+const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
+let browser;
+try {
+  await vite.listen();
+  const local = vite.resolvedUrls?.local?.[0];
+  if (!local) throw new Error("Vite loopback server URL unavailable");
+
+  // 严格按 Rust RegistrySnapshot + #[serde(flatten)] RegistryProviderView 扁平结构
+  let registry = {
+    schema_version: 1,
+    initialized: true,
+    registry_revision: 1,
+    providers: [],
+    slots: {
+      draw_image: { mode: "legacy_standalone" },
+      draw_text: { mode: "legacy_standalone" },
+      laser_feedback: { mode: "legacy_standalone" },
+    },
+  };
+  let drawStatus = {
+    settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "", edit_model: "", svg_model: "" },
+    has_key: false,
+    can_edit: true,
+    registry_revision: 1,
+    draw_image: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+    draw_edit: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+    draw_text: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+  };
+  let importPreviewCalls = 0;
+  let importDriftedOnce = false;
+  let simulateNextImportLostResponse = false;
+  let importIdemReceipts = new Map();
+  let simulateNextSlotConflict = false;
+  let simulateNextEditDrift = false;
+  let simulateNextEditDriftToDisabledText = false;
+  const aiEditPayloads = [];
+  const draftTestPayloads = [];
+  const updateProviderPayloads = [];
+  const importCommitPayloads = [];
+  const upsertModelPayloads = [];
+  const cleanupPayloads = [];
+
+  browser = await chromium.launch({
+    headless: true,
+    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
+  });
+  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.addInitScript(({ initialScene }) => {
+    localStorage.setItem("laser-forge-conn-mode", "network");
+    localStorage.setItem("laser-forge-host", "127.0.0.1");
+    if (!localStorage.getItem("moss.draw.scene.v1")) localStorage.setItem("moss.draw.scene.v1", initialScene);
+  }, { initialScene: INITIAL_SCENE });
+
+  let savedDrawState = { exists: true, scene: INITIAL_SCENE, last_preview: null, form: { material: "椴木", thickness_mm: "3" }, last_accepted_fingerprint: null };
+  await context.route("**/*", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    const body = () => JSON.parse(req.postData() || "{}");
+
+    if (url.pathname === "/api/ai/providers") {
+      if (req.method() === "GET") {
+        return json({ success: true, result: registry });
+      }
+      if (req.method() === "POST") {
+        const b = body();
+        if (b.gateway_preset != null && !VALID_GATEWAY_PRESETS.has(b.gateway_preset)) {
+          return json({ success: false, result: `未知 gateway_preset: ${b.gateway_preset}` }, 400);
+        }
+        registry.registry_revision += 1;
+        const id = `p_${registry.providers.length + 1}`;
+        const parsedUrl = new URL(b.base_url);
+        const port = parsedUrl.port || (parsedUrl.protocol === "https:" ? "443" : "80");
+        const scope = {
+          protocol: b.protocol,
+          canonical_origin: `${parsedUrl.protocol}//${parsedUrl.hostname}:${port}`,
+          approved_service_path_prefix: "",
+        };
+        const flatItem = {
+          id,
+          name: b.name,
+          protocol: b.protocol,
+          gateway_preset: b.gateway_preset || null,
+          enabled: b.enabled,
+          base_url: b.base_url,
+          binding_scope: scope,
+          key_requirement: b.key_requirement,
+          key_revision: b.api_key ? 1 : 0,
+          models: [],
+          has_key: Boolean(b.api_key),
+          key_ownership: "registry",
+        };
+        registry.providers.push(flatItem);
+        return json({ success: true, result: { registry_revision: registry.registry_revision, data: flatItem } });
+      }
+    }
+    if (
+      url.pathname.startsWith("/api/ai/providers/")
+      && url.pathname.split("/").length === 5
+      && req.method() === "PUT"
+    ) {
+      const pid = decodeURIComponent(url.pathname.split("/")[4]);
+      const b = body();
+      updateProviderPayloads.push({ pid, body: b });
+      const found = registry.providers.find((p) => p.id === pid);
+      if (!found) return json({ success: false, result: "供应商不存在" }, 404);
+      if (b.expected_registry_revision !== registry.registry_revision) {
+        return json({
+          success: false,
+          result: "账本已被其他窗口更新",
+          detail: { error_code: "registry_revision_conflict", current_revision: registry.registry_revision },
+        }, 409);
+      }
+      found.name = b.name;
+      found.protocol = b.protocol;
+      found.gateway_preset = b.gateway_preset ?? null;
+      found.enabled = b.enabled;
+      found.base_url = b.base_url;
+      found.key_requirement = b.key_requirement;
+      if (b.key_action?.action === "clear") found.has_key = false;
+      if (b.key_action?.action === "set") found.has_key = true;
+      registry.registry_revision += 1;
+      return json({ success: true, result: { registry_revision: registry.registry_revision, data: found } });
+    }
+    if (url.pathname === "/api/ai/providers/test") {
+      const b = body();
+      if (b.draft?.gateway_preset != null && !VALID_GATEWAY_PRESETS.has(b.draft.gateway_preset)) {
+        return json({ success: false, result: `未知 gateway_preset: ${b.draft.gateway_preset}` }, 400);
+      }
+      draftTestPayloads.push(b);
+      return json({ success: true, result: { ok: true, http_status: 200, elapsed_ms: 12, message: "连接正常" } });
+    }
+    if (url.pathname === "/api/ai/providers/cleanup-legacy") {
+      const b = body();
+      for (const name of b.secret_names || []) {
+        if (!VALID_LEGACY_SECRETS.has(name)) {
+          return json({ success: false, result: `非法旧密钥键名: ${name}` }, 400);
+        }
+      }
+      cleanupPayloads.push(b);
+      return json({
+        success: true,
+        result: {
+          registry_revision: registry.registry_revision,
+          deleted_secret_names: ["draw_ai_api_key"],
+          skipped_referenced_names: ["jev_api_key"],
+        },
+      });
+    }
+    if (url.pathname.endsWith("/models/refresh") && url.pathname.startsWith("/api/ai/providers/")) {
+      const pid = decodeURIComponent(url.pathname.split("/")[4]);
+      const found = registry.providers.find((p) => p.id === pid);
+      if (found) {
+        // M2：返回 65 个模型，验证第 61～65 个模型均可通过分页与搜索管理
+        found.models = [
+          {
+            id: "flux-local",
+            display_name: "Flux Local",
+            detected_capabilities: ["image_gen", "image_edit"],
+            capability_overrides: null,
+          },
+          ...Array.from({ length: 64 }, (_, i) => ({
+            id: `model-${String(i + 2).padStart(3, "0")}`,
+            display_name: null,
+            detected_capabilities: ["chat"],
+            capability_overrides: null,
+          })),
+        ];
+        registry.registry_revision += 1;
+      }
+      return json({
+        success: true,
+        result: { registry_revision: registry.registry_revision, partial_refresh: false, discovered_count: found?.models?.length || 0, provider: found },
+      });
+    }
+    if (url.pathname.includes("/models/") && url.pathname.startsWith("/api/ai/providers/")) {
+      const parts = url.pathname.split("/");
+      const pid = decodeURIComponent(parts[4]);
+      const mid = decodeURIComponent(parts[6]);
+      const found = registry.providers.find((p) => p.id === pid);
+      if (found && req.method() === "PUT") {
+        const b = body();
+        // 严格模拟 Rust #[serde(deny_unknown_fields)] UpsertProviderModelInput
+        const allowedKeys = new Set(["display_name", "capability_overrides", "expected_registry_revision"]);
+        for (const k of Object.keys(b)) {
+          if (!allowedKeys.has(k)) {
+            return json({ success: false, result: `unknown field '${k}'` }, 400);
+          }
+        }
+        if (b.capability_overrides !== null && b.capability_overrides !== undefined) {
+          if (!Array.isArray(b.capability_overrides)) {
+            return json({ success: false, result: "capability_overrides must be array" }, 400);
+          }
+          for (const cap of b.capability_overrides) {
+            if (!VALID_CAPS.has(cap)) {
+              return json({ success: false, result: `unknown capability '${cap}'` }, 400);
+            }
+          }
+        }
+        upsertModelPayloads.push({ pid, mid, body: b });
+        const idx = found.models.findIndex((m) => m.id === mid);
+        const entry = {
+          id: mid,
+          display_name: b.display_name ?? null,
+          detected_capabilities: idx >= 0 ? found.models[idx].detected_capabilities : [],
+          capability_overrides: b.capability_overrides ?? null,
+        };
+        if (idx >= 0) found.models[idx] = entry;
+        else found.models.push(entry);
+        registry.registry_revision += 1;
+        return json({ success: true, result: { registry_revision: registry.registry_revision, data: found } });
+      }
+    }
+    if (url.pathname === "/api/ai/providers/import-legacy") {
+      const b = body();
+      if (b.dry_run) {
+        importPreviewCalls += 1;
+        return json({
+          success: true,
+          result: {
+            preview_token: `tok-${importPreviewCalls}`,
+            registry_revision: registry.registry_revision,
+            max_providers: 32,
+            exceeds_limit_count: 1,
+            conflicts: [],
+            candidates: [
+              {
+                candidate_id: "cand-draw",
+                suggested_name: "旧画板百炼",
+                protocol: "dashscope",
+                base_url: "https://relay.example/tenant-a/compatible-mode/v1",
+                has_key: true,
+                already_imported: false,
+              },
+            ],
+          },
+        });
+      }
+      importCommitPayloads.push(b);
+      if (importIdemReceipts.has(b.import_idempotency_key)) {
+        const saved = importIdemReceipts.get(b.import_idempotency_key);
+        return json({ success: true, result: { ...saved, idempotent_replay: true } });
+      }
+      if (!importDriftedOnce) {
+        importDriftedOnce = true;
+        return json({
+          success: false,
+          result: "旧配置在预览后已变化，请重新预览",
+          detail: { error_code: "import_snapshot_changed" },
+        }, 409);
+      }
+      registry.registry_revision += 1;
+      registry.providers.push({
+        id: "p_imported_ds",
+        name: "旧画板百炼",
+        protocol: "dashscope",
+        gateway_preset: null,
+        enabled: true,
+        base_url: "https://relay.example/tenant-a/compatible-mode/v1",
+        binding_scope: {
+          protocol: "dashscope",
+          canonical_origin: "https://relay.example:443",
+          approved_service_path_prefix: "/tenant-a",
+        },
+        key_requirement: "required",
+        key_revision: 1,
+        models: [{ id: "qwen-image-edit", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null }],
+        has_key: true,
+        key_ownership: "registry",
+      });
+      const receipt = {
+        registry_revision: registry.registry_revision,
+        created_provider_ids: ["p_imported_ds"],
+        created_count: 1,
+        idempotent_replay: false,
+      };
+      importIdemReceipts.set(b.import_idempotency_key, receipt);
+      if (simulateNextImportLostResponse) {
+        simulateNextImportLostResponse = false;
+        return route.abort("failed");
+      }
+      return json({ success: true, result: receipt });
+    }
+    if (url.pathname.startsWith("/api/ai/slots/")) {
+      const slot = url.pathname.split("/").pop();
+      const b = body();
+      if (simulateNextSlotConflict) {
+        simulateNextSlotConflict = false;
+        registry.registry_revision += 5;
+        return json({
+          success: false,
+          result: "账本已被其他窗口更新",
+          detail: { error_code: "registry_revision_conflict", current_revision: registry.registry_revision },
+        }, 409);
+      }
+      registry.slots[slot] = b.binding;
+      registry.registry_revision += 1;
+      return json({ success: true, result: { registry_revision: registry.registry_revision } });
+    }
+    if (url.pathname === "/api/draw/ai-settings") {
+      return json({ success: true, result: drawStatus });
+    }
+    if (url.pathname === "/api/draw/ai-edit") {
+      const b = body();
+      aiEditPayloads.push(b);
+      if (simulateNextEditDriftToDisabledText) {
+        simulateNextEditDriftToDisabledText = false;
+        drawStatus = {
+          ...drawStatus,
+          registry_revision: drawStatus.registry_revision + 1,
+          draw_text: {
+            readiness: "disabled",
+            binding_mode: "registry_ref",
+            provider_id: "p_1",
+            reason: "供应商「本机 Ollama」已停用",
+          },
+        };
+        return json({
+          success: false,
+          result: "AI 改图目标服务已变化，请重新确认",
+          detail: { error_code: "draw_ai_target_changed" },
+        }, 409);
+      }
+      if (simulateNextEditDrift) {
+        simulateNextEditDrift = false;
+        drawStatus = {
+          ...drawStatus,
+          registry_revision: drawStatus.registry_revision + 1,
+          draw_edit: {
+            ...drawStatus.draw_edit,
+            binding_scope: {
+              protocol: "dashscope",
+              canonical_origin: "https://relay.example:443",
+              approved_service_path_prefix: "/tenant-b",
+            },
+          },
+        };
+        return json({
+          success: false,
+          result: "AI 改图目标服务已变化，请重新确认",
+          detail: { error_code: "draw_ai_target_changed" },
+        }, 409);
+      }
+      return json({
+        success: true,
+        result: {
+          preset: "line_art",
+          output: { kind: "bitmap", image_data_url: PNG_8, width_px: 8, height_px: 8 },
+          warnings: [],
+        },
+      });
+    }
+    if (url.pathname === "/api/draw/state") {
+      if (req.method() === "GET") return json({ success: true, result: savedDrawState });
+      const patch = body();
+      savedDrawState = { ...savedDrawState, ...(typeof patch.scene === "string" ? { scene: patch.scene } : {}) };
+      return json({ success: true, result: savedDrawState });
+    }
+    if (url.pathname === "/api/system/info") {
+      return json({ success: true, result: { version: "0.5.0", can_edit_operator_settings: true, can_write_reference_data: true, machine_profiles: { targets: {} }, mcp: {}, voice: { mode: "official" } } });
+    }
+    if (url.pathname === "/api/ui/material-options") {
+      return json({ success: true, result: { power_scale: 1000, materials: [{ name: "椴木", thicknesses: [3], surface: false }] } });
+    }
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {
+      return json({ success: true, result: { approvals: [], items: [], workflows: [], jobs: [] } });
+    }
+    if (url.origin === new URL(local).origin) return route.continue();
+    return route.abort("blockedbyclient");
+  });
+
+  await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
+  await page.locator(".ob-board-stage .excalidraw canvas.interactive").waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(700);
+
+  // 1) 打开 AI 生图弹窗 → 切到「供应商账本」页，新增本机匿名网关（验证 Magpie 3425）、测连、刷新模型、严格补录模型与数组覆写能力
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-tab-registry").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-tab-registry").click();
+  await page.locator("#ai-provider-registry-panel").waitFor({ state: "visible" });
+
+  await page.locator("#ai-reg-add-btn").click();
+  await page.locator("#ai-reg-name").fill("本机 Magpie");
+  await page.locator("#ai-reg-protocol").selectOption("local_gateway");
+  await page.locator("#ai-reg-gateway-preset").selectOption("magpie");
+  assert.equal(await page.locator("#ai-reg-base-url").inputValue(), "http://127.0.0.1:3425/v1");
+  await page.locator("#ai-reg-test-draft-btn").click();
+  await page.locator("#ai-reg-message").waitFor({ state: "visible" });
+  assert.equal(draftTestPayloads.length, 1);
+  assert.equal(draftTestPayloads[0].draft.gateway_preset, "magpie");
+
+  await page.locator("#ai-reg-save-btn").click();
+  await page.locator('[data-provider-id="p_1"]').waitFor({ state: "visible" });
+  await page.locator('[data-provider-id="p_1"] button', { hasText: "刷新模型" }).click();
+  await page.locator("#ai-reg-catalog").waitFor({ state: "visible" });
+  assert.match(await page.locator("#ai-reg-catalog").textContent(), /flux-local/);
+
+  // M2：验证分页与搜索可触达第 65 个模型
+  await page.locator("#ai-reg-catalog-next").click();
+  await page.locator('#ai-reg-catalog [data-model-id="model-065"]').waitFor({ state: "visible" });
+  await page.locator("#ai-reg-model-search").fill("model-065");
+  assert.equal(await page.locator("#ai-reg-catalog .ai-registry-model-row").count(), 1);
+  await page.locator("#ai-reg-model-search").fill("");
+
+  // 手工补录模型 + 能力标签数组覆写（严格拒绝 detected_capabilities 与非数组覆写）
+  await page.locator("#ai-reg-manual-model-id").fill("qwen2.5-custom");
+  await page.locator("#ai-reg-add-model-btn").click();
+  await page.locator("#ai-reg-model-search").fill("qwen2.5-custom");
+  await page.locator("#ai-reg-catalog code", { hasText: "qwen2.5-custom" }).waitFor({ state: "visible" });
+  assert.equal(upsertModelPayloads.length, 1);
+  assert.deepEqual(upsertModelPayloads[0].body.capability_overrides, ["chat"]);
+  assert.equal("detected_capabilities" in upsertModelPayloads[0].body, false);
+
+  // 2) 两步旧配置导入：校验旧副本安全边界说明（I14）、遇 409 重预览恢复、以及真实 UI 重试同幂等键返回 idempotent_replay=true 不重复建项
+  await page.locator("#ai-reg-import-btn").click();
+  await page.locator("#ai-reg-import-wizard").waitFor({ state: "visible" });
+  const secNote = await page.locator("#ai-reg-import-security-note").textContent();
+  assert.match(secNote, /旧 Jev 密钥副本/);
+  assert.match(secNote, /降级/);
+  assert.match(await page.locator("#ai-reg-import-limit-warn").textContent(), /32 条上限/);
+  await page.locator("#ai-reg-import-commit").click();
+  await page.locator("#ai-reg-import-repreview").waitFor({ state: "visible" });
+  await page.locator("#ai-reg-import-repreview").click();
+  await page.locator("#ai-reg-import-commit").waitFor({ state: "visible" });
+  // I14：模拟服务端已提交并记录幂等回执但响应在网络上丢失，用户直接在界面再次点击「确认导入」重发同一幂等键
+  simulateNextImportLostResponse = true;
+  await page.locator("#ai-reg-import-commit").click();
+  await page.locator("#ai-reg-error").waitFor({ state: "visible" });
+  await page.locator("#ai-reg-import-commit").click();
+  await page.locator('[data-provider-id="p_imported_ds"]').waitFor({ state: "visible" });
+  assert.match(await page.locator("#ai-reg-message").textContent(), /新增 1 项.*幂等重放/);
+  assert.equal(importCommitPayloads.length, 3);
+  assert.equal(
+    importCommitPayloads[1].import_idempotency_key,
+    importCommitPayloads[2].import_idempotency_key,
+    "I14: UI 响应丢失后重试必须携带完全相同的 import_idempotency_key",
+  );
+  assert.equal(registry.providers.length, 2, "相同幂等键重试不得重复创建供应商");
+  assert.equal(registry.slots.draw_image.mode, "legacy_standalone", "旧配置导入绝不得自动切换槽位");
+
+  // B2 + I4：编辑已有密钥的云端百炼供应商 → 填新密钥再切回 keep/clear 与改地址时，绝不得把隐藏密钥落盘或外发；
+  // 且打开编辑表单后若后台仅其他内容推进版本（目标未变）：首次保存仍携带旧版本触发 409，随后同步版本并允许二次点击保存成功
+  await page.locator('[data-provider-id="p_imported_ds"] button', { hasText: "编辑" }).click();
+  await page.locator("#ai-reg-key-action").waitFor({ state: "visible" });
+  const keyActionOpts = await page.locator("#ai-reg-key-action option").evaluateAll((els) => els.map((e) => e.value));
+  assert.ok(keyActionOpts.includes("clear"), "编辑已有密钥的云端供应商必须允许选择清空密钥");
+  await page.locator("#ai-reg-key-action").selectOption("set");
+  await page.locator("#ai-reg-api-key").fill("hidden-secret-must-not-leak");
+  await page.locator("#ai-reg-key-action").selectOption("keep");
+  await page.locator("#ai-reg-save-btn").click();
+  await page.locator("#ai-reg-message").waitFor({ state: "visible" });
+  assert.equal(updateProviderPayloads.length, 1);
+  assert.deepEqual(updateProviderPayloads[0].body.key_action, { action: "keep" }, "B2: 切回 keep 后绝不得把残留草稿密钥当成 set 保存");
+
+  // B2 测连分支 + I4 冲突后可正常重试：先改 clear + 改址测草稿（api_key 必须为 null），再切回合法地址并在后台推进版本
+  await page.locator('[data-provider-id="p_imported_ds"] button', { hasText: "编辑" }).click();
+  const baseRevWhenOpened = registry.registry_revision;
+  await page.locator("#ai-reg-key-action").selectOption("set");
+  await page.locator("#ai-reg-api-key").fill("hidden-secret-for-test-draft");
+  await page.locator("#ai-reg-key-action").selectOption("clear");
+  await page.locator("#ai-reg-base-url").fill("https://relay.example/tenant-other/compatible-mode/v1");
+  await page.locator("#ai-reg-test-draft-btn").click();
+  await page.locator("#ai-reg-message").waitFor({ state: "visible" });
+  const lastDraftTest = draftTestPayloads[draftTestPayloads.length - 1];
+  assert.equal(lastDraftTest.draft.api_key, null, "B2: 离开 set 或改址后草稿测连绝不得外发隐藏密钥");
+  // 切回原地址+保留原密钥，仅修改名称；模拟另一窗口修改了其他槽位使账本版本 +3（当前目标指纹未变）
+  await page.locator("#ai-reg-base-url").fill("https://relay.example/tenant-a/compatible-mode/v1");
+  await page.locator("#ai-reg-key-action").selectOption("keep");
+  await page.locator("#ai-reg-name").fill("旧画板百炼（改名）");
+  registry.registry_revision += 3;
+  const bumpedRev = registry.registry_revision;
+  await page.locator("#ai-reg-save-btn").click();
+  await page.locator("#ai-reg-error").waitFor({ state: "visible" });
+  assert.equal(
+    updateProviderPayloads[updateProviderPayloads.length - 1].body.expected_registry_revision,
+    baseRevWhenOpened,
+    "I4: 首次保存必须携带打开表单时的基准修订号触发 409",
+  );
+  // 二次点击保存必须使用同步后的最新修订号并成功提交（验证 I4 不卡死）
+  await page.locator("#ai-reg-save-btn").click();
+  await page.locator("#ai-reg-message").waitFor({ state: "visible" });
+  assert.equal(
+    updateProviderPayloads[updateProviderPayloads.length - 1].body.expected_registry_revision,
+    bumpedRev,
+    "I4: 目标未变化时冲突刷新后再次保存应携带最新修订号成功提交",
+  );
+
+  // 清理未引用旧密钥 → 发送真实键名 draw_ai_api_key / jev_api_key 并正确展示结果
+  await page.locator("#ai-reg-cleanup-btn").click();
+  const confirmCleanup = page.locator('[role="alertdialog"], [role="dialog"]').last();
+  await confirmCleanup.waitFor({ state: "visible" });
+  await confirmCleanup.locator("button", { hasText: "确认清理" }).click();
+  await page.locator("#ai-reg-message", { hasText: "draw_ai_api_key" }).waitFor({ state: "visible" });
+  assert.deepEqual(cleanupPayloads[0].secret_names, ["draw_ai_api_key", "jev_api_key"]);
+
+  // 3) 双窗口乐观并发冲突：模拟 409 registry_revision_conflict → 界面提示并自动拉取最新 revision
+  simulateNextSlotConflict = true;
+  await page.locator("#ai-slot-mode-draw_image").selectOption("registry_ref");
+  await page.locator("#ai-slot-provider-draw_image").selectOption("p_1");
+  await page.locator("#ai-slot-model-draw_image").fill("flux-local");
+  await page.locator("#ai-slot-save-draw_image").click();
+  await page.locator("#ai-reg-error").waitFor({ state: "visible" });
+  assert.match(await page.locator("#ai-reg-error").textContent(), /另一窗口/);
+
+  // 关闭弹窗，测试底部浮条两个核心安全场景
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
+
+  const canvasBox = await page.locator(".ob-board-stage .excalidraw canvas.interactive").boundingBox();
+  await page.mouse.click(canvasBox.x + 660, canvasBox.y + 200);
+  await page.locator(".draw-ai-bar").waitFor({ state: "visible", timeout: 10_000 });
+
+  // 4) draw_text=disabled 时提交自然语言指令：必须报错中止，0 次穿透调用 /api/draw/ai-edit
+  drawStatus = {
+    ...drawStatus,
+    registry_revision: 10,
+    draw_text: {
+      readiness: "disabled",
+      binding_mode: "registry_ref",
+      provider_id: "p_1",
+      provider_name: "本机 Ollama",
+      reason: "供应商「本机 Ollama」已停用",
+    },
+    draw_edit: {
+      readiness: "ready",
+      binding_mode: "registry_ref",
+      provider_id: "p_imported_ds",
+      provider_name: "旧画板百炼",
+      protocol: "dashscope",
+      model: "qwen-image-edit",
+      binding_scope: {
+        protocol: "dashscope",
+        canonical_origin: "https://relay.example:443",
+        approved_service_path_prefix: "/tenant-a",
+      },
+    },
+  };
+  await page.locator(".draw-ai-bar-input").fill("给它戴顶草帽");
+  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await page.waitForTimeout(300);
+  assert.equal(aiEditPayloads.length, 0, "draw_text 停用时绝不允许静默穿透到付费 ai-edit");
+
+  // 5) 断言 A06：draw_text=unconfigured、draw_edit=registry_ref(tenant-a) → 遇 409 draw_ai_target_changed 刷新并重弹 /tenant-b 确认框
+  drawStatus = {
+    ...drawStatus,
+    draw_text: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+  };
+  simulateNextEditDrift = true;
+  await page.locator(".draw-ai-bar-input").fill("给它戴顶草帽");
+  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  const dialog = page.locator('[role="alertdialog"], [role="dialog"]').last();
+  await dialog.waitFor({ state: "visible", timeout: 5_000 });
+  assert.match(await dialog.textContent(), /\/tenant-a/);
+  await dialog.locator("button", { hasText: "发送并修改" }).click();
+
+  await page.locator("text=目标服务已变更").waitFor({ state: "visible", timeout: 5_000 });
+  const dialog2 = page.locator('[role="alertdialog"], [role="dialog"]').last();
+  assert.match(await dialog2.textContent(), /\/tenant-b/);
+  await dialog2.locator("button", { hasText: "发送并修改" }).click();
+
+  const deadline = Date.now() + 5_000;
+  while (aiEditPayloads.length < 2 && Date.now() < deadline) {
+    await page.waitForTimeout(60);
+  }
+  assert.equal(aiEditPayloads.length, 2);
+  assert.equal(aiEditPayloads[0].expected_target.binding_scope.approved_service_path_prefix, "/tenant-a");
+  assert.equal(aiEditPayloads[0].expected_target.registry_revision, 10);
+  assert.equal(aiEditPayloads[1].expected_target.binding_scope.approved_service_path_prefix, "/tenant-b");
+  assert.equal(aiEditPayloads[1].expected_target.registry_revision, 11);
+
+  // 6) I11：409 刷新后发现 draw_text 变为 disabled → 必须直接报错中止，0 次第二次上传
+  simulateNextEditDriftToDisabledText = true;
+  await page.locator(".draw-ai-bar-input").fill("再加一点边框");
+  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await page.waitForTimeout(450);
+  assert.equal(aiEditPayloads.length, 3, "I11: 409 刷新发现 draw_text 停用后绝不得再次发起 ai-edit 上传");
+
+  // 7) I14：模拟降级回旧版本（/api/draw/ai-settings 不含 draw_image/draw_text 四态字段）再升回新版，核对槽位绑定与四态就绪度完整恢复
+  const savedV2Status = structuredClone(drawStatus);
+  drawStatus = {
+    settings: {
+      enabled: true,
+      provider: "openrouter",
+      base_url: "https://openrouter.ai/api/v1",
+      image_model: "openai/gpt-image-1",
+      edit_model: "",
+      svg_model: "",
+    },
+    has_key: true,
+    can_edit: true,
+  };
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
+
+  // 恢复新版四态响应并再次打开弹窗与账本面板，核对原供应商与通道状态完整保留
+  drawStatus = savedV2Status;
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-tab-registry").click();
+  await page.locator('[data-provider-id="p_imported_ds"]').waitFor({ state: "visible" });
+  assert.equal(await page.locator("#ai-slot-mode-draw_image").inputValue(), "legacy_standalone");
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
+
+  assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
+  console.log("PASS ai-providers.browser.mjs (PR-06 + A06)");
+} finally {
+  if (browser) await browser.close();
+  await vite.close();
+}

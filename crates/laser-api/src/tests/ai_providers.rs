@@ -1,0 +1,1751 @@
+use super::*;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use laser_contracts::CallerContext;
+use serde_json::json;
+
+fn build_test_service() -> (tempfile::TempDir, ApiService) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = laser_runtime::RuntimeDb::open(dir.path().join("moss.sqlite")).expect("open db");
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(dir.path().to_path_buf())
+    .with_runtime_db(Arc::new(std::sync::Mutex::new(db)));
+    (dir, service)
+}
+
+fn tiny_png_data_url() -> String {
+    let img = image::GrayImage::from_pixel(16, 16, image::Luma([128]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+    )
+}
+
+fn tiny_png_bytes() -> Vec<u8> {
+    let img = image::GrayImage::from_pixel(32, 32, image::Luma([40]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+fn enable_draw_ai(service: &ApiService) {
+    let (st, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &json!({
+            "settings": {
+                "enabled": true,
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "image_model": "",
+                "edit_model": "",
+                "svg_model": ""
+            }
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{body}");
+}
+
+#[test]
+fn desktop_only_auth_matrix_and_minimal_readiness_for_lan_and_cli() {
+    let (_dir, service) = build_test_service();
+    {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.voice_device_seen("dev-1", "client-1", "", "", "", 0.0)
+            .unwrap();
+        db.set_voice_device_status("dev-1", laser_runtime::VOICE_DEVICE_ALLOWED, 0.0)
+            .unwrap();
+    }
+    service
+        .register_voice_session("dev-1", "client-1", "sess-1")
+        .unwrap();
+
+    // 1) Desktop 允许创建与读取完整账本
+    let (st, created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "OpenRouter 官方",
+            "protocol": "openrouter",
+            "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1",
+            "key_requirement": "required",
+            "api_key": "sk-or-auth-matrix-secret",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{created}");
+    let pid = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+
+    // 2) 非 Desktop 调用方（LAN / Loopback / Voice / Mcp / Gateway）全部被拦
+    let non_desktop = [
+        (
+            CallerContext::Lan {
+                pairing_id: "pair-1".into(),
+            },
+            "lan_read_only",
+        ),
+        (CallerContext::Loopback, "desktop_session_required"),
+        (
+            CallerContext::Voice {
+                device_id: "dev-1".into(),
+                session_id: "sess-1".into(),
+            },
+            "desktop_session_required",
+        ),
+        (CallerContext::McpBridge, "desktop_session_required"),
+        (
+            CallerContext::Gateway {
+                session_id: "gw-1".into(),
+            },
+            "desktop_session_required",
+        ),
+    ];
+
+    for (ctx, expected_code) in &non_desktop {
+        let (st_get, body_get) =
+            service.dispatch_json("GET", "/api/ai/providers", &json!(null), ctx.clone());
+        assert_eq!(st_get, 403, "GET /api/ai/providers for {ctx:?}: {body_get}");
+        assert_eq!(body_get["detail"]["error_code"], *expected_code);
+
+        let (st_post, body_post) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers/test",
+            &json!({"provider_id": pid}),
+            ctx.clone(),
+        );
+        assert_eq!(st_post, 403, "test for {ctx:?}: {body_post}");
+        assert_eq!(body_post["detail"]["error_code"], *expected_code);
+
+        let (st_slot, body_slot) = service.dispatch_json(
+            "PUT",
+            "/api/ai/slots/draw_image",
+            &json!({"binding": {"mode": "legacy_standalone"}, "expected_registry_revision": 1}),
+            ctx.clone(),
+        );
+        assert_eq!(st_slot, 403, "slot for {ctx:?}: {body_slot}");
+        assert_eq!(body_slot["detail"]["error_code"], *expected_code);
+
+        // 最小 /api/ai/readiness 对所有已鉴权调用方开放，且绝不含 URL / 密钥 / 模型目录
+        let (st_ready, body_ready) =
+            service.dispatch_json("GET", "/api/ai/readiness", &json!(null), ctx.clone());
+        assert_eq!(st_ready, 200, "readiness for {ctx:?}: {body_ready}");
+        let raw_ready = body_ready.to_string();
+        assert!(!raw_ready.contains("openrouter.ai"));
+        assert!(!raw_ready.contains("sk-or-auth-matrix-secret"));
+        assert_eq!(body_ready["result"]["initialized"], true);
+    }
+
+    // 3) 真实 HTTP 报文头认证矩阵（I13：经 handle_http_from 实测 Bearer / Desktop Session 解析）
+    let auth = Arc::new(crate::AuthManager::new());
+    let challenge = auth.issue_code(1_734_000_000).unwrap();
+    let (lan_token, _) = auth
+        .pair("192.0.2.99", &challenge.code, 1_734_000_001)
+        .unwrap();
+    let dir_http = tempfile::tempdir().expect("tempdir");
+    let db_http =
+        laser_runtime::RuntimeDb::open(dir_http.path().join("moss.sqlite")).expect("open db");
+    let svc_http = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(dir_http.path().to_path_buf())
+    .with_runtime_db(Arc::new(std::sync::Mutex::new(db_http)))
+    .with_auth(auth);
+
+    // 3a-pre) I13：桌面会话尚未启用时，真实本机回环 HTTP 请求同样被严守为 403 desktop_session_required，但 /api/ai/readiness 放行
+    let raw_loop_pre_sess = b"GET /api/ai/providers HTTP/1.1\r\nHost: 127.0.0.1:9666\r\n\r\n";
+    let resp_loop_pre =
+        parse_json_response(&svc_http.handle_http_from(raw_loop_pre_sess, true, "127.0.0.1", None));
+    assert_eq!(
+        resp_loop_pre["detail"]["error_code"], "desktop_session_required",
+        "未启用桌面会话时回环 HTTP 同样不得降级成桌面写权限: {resp_loop_pre}"
+    );
+    let raw_loop_pre_ready = b"GET /api/ai/readiness HTTP/1.1\r\nHost: 127.0.0.1:9666\r\n\r\n";
+    let resp_loop_pre_ready = parse_json_response(&svc_http.handle_http_from(
+        raw_loop_pre_ready,
+        true,
+        "127.0.0.1",
+        None,
+    ));
+    assert_eq!(
+        resp_loop_pre_ready["success"], true,
+        "{resp_loop_pre_ready}"
+    );
+
+    let desktop_token = svc_http.enable_desktop_session().unwrap();
+
+    // 3a) 未带 X-Moss-Desktop-Session 的本机回环请求 -> 403 desktop_session_required
+    let raw_loop_no_sess = b"GET /api/ai/providers HTTP/1.1\r\nHost: 127.0.0.1:9666\r\n\r\n";
+    let resp_loop =
+        parse_json_response(&svc_http.handle_http_from(raw_loop_no_sess, true, "127.0.0.1", None));
+    assert_eq!(
+        resp_loop["detail"]["error_code"],
+        "desktop_session_required"
+    );
+
+    // 3b) 错误桌面会话头 -> 403 desktop_session_invalid
+    let raw_bad_sess = b"GET /api/ai/providers HTTP/1.1\r\nHost: 127.0.0.1:9666\r\nX-Moss-Desktop-Session: forged-token\r\n\r\n";
+    let resp_bad =
+        parse_json_response(&svc_http.handle_http_from(raw_bad_sess, true, "127.0.0.1", None));
+    assert_eq!(resp_bad["detail"]["error_code"], "desktop_session_invalid");
+
+    // 3c) 有效桌面会话头 -> 200
+    let raw_desktop = format!(
+        "GET /api/ai/providers HTTP/1.1\r\nHost: 127.0.0.1:9666\r\nX-Moss-Desktop-Session: {desktop_token}\r\n\r\n"
+    );
+    let resp_desktop = parse_json_response(&svc_http.handle_http_from(
+        raw_desktop.as_bytes(),
+        true,
+        "127.0.0.1",
+        None,
+    ));
+    assert_eq!(resp_desktop["success"], true, "{resp_desktop}");
+
+    // 3d) 有效局域网 Bearer 令牌访问管理路由 -> 403 lan_read_only；访问 /api/ai/readiness -> 200
+    let raw_lan_admin = format!(
+        "GET /api/ai/providers HTTP/1.1\r\nHost: 192.0.2.10:9666\r\nAuthorization: Bearer {lan_token}\r\n\r\n"
+    );
+    let resp_lan_admin = parse_json_response(&svc_http.handle_http_from(
+        raw_lan_admin.as_bytes(),
+        false,
+        "192.0.2.99",
+        None,
+    ));
+    assert_eq!(resp_lan_admin["detail"]["error_code"], "lan_read_only");
+
+    let raw_lan_ready = format!(
+        "GET /api/ai/readiness HTTP/1.1\r\nHost: 192.0.2.10:9666\r\nAuthorization: Bearer {lan_token}\r\n\r\n"
+    );
+    let resp_lan_ready = parse_json_response(&svc_http.handle_http_from(
+        raw_lan_ready.as_bytes(),
+        false,
+        "192.0.2.99",
+        None,
+    ));
+    assert_eq!(resp_lan_ready["success"], true, "{resp_lan_ready}");
+}
+
+#[test]
+fn process_trace_excludes_all_ai_provider_and_slot_routes_before_auth_and_parsing() {
+    let (dir, service) = build_test_service();
+    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert("process_trace_enabled".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    if let Some(trace) = service.process_trace() {
+        trace.invalidate();
+    }
+
+    let secret = "test-trace-guard-secret-99999";
+    let (st, created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "Trace Guard",
+            "protocol": "openrouter",
+            "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1",
+            "key_requirement": "required",
+            "api_key": secret,
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{created}");
+    let pid = created["result"]["data"]["id"].as_str().unwrap();
+
+    // 畸形请求体（含密钥）与 403 鉴权失败与 PUT 动态路径与 /api/draw/ai-cancel 全部不得进入 ProcessTrace
+    let _ = service.dispatch_authenticated(
+        "PUT",
+        &format!("/api/ai/providers/{pid}"),
+        format!("{{\"bad_json\":\"{secret}\"").as_bytes(),
+        &CallerContext::Desktop,
+        None,
+    );
+    let _ = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_image",
+        &json!({"binding": {"mode": "legacy_standalone"}, "expected_registry_revision": 1}),
+        CallerContext::Lan {
+            pairing_id: "lan-1".into(),
+        },
+    );
+    let _ = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-cancel",
+        &json!({"request_id": "req-cancel-token-xyz"}),
+        CallerContext::Desktop,
+    );
+    // 发送一条正常留痕对照请求，确保 ProcessTrace 真实落盘至 logs/process-trace/，杜绝测试空转假绿
+    let (st_ctrl, _) = service.dispatch_json(
+        "POST",
+        "/api/text-origin",
+        &json!({"origin": "lower_left"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ctrl, 200);
+
+    if let Some(trace) = service.process_trace() {
+        trace.flush();
+    }
+    let trace_dir = dir.path().join("logs").join("process-trace");
+    assert!(
+        trace_dir.exists(),
+        "对照请求后 ProcessTrace 目录 logs/process-trace 必须真实存在"
+    );
+    let trace_files = walk_files(&trace_dir);
+    assert!(
+        !trace_files.is_empty(),
+        "ProcessTrace 目录中至少应有 1 份真实时间线文件"
+    );
+    let mut saw_control_route = false;
+    for entry in trace_files {
+        let content = std::fs::read_to_string(&entry).unwrap_or_default();
+        if content.contains("/api/text-origin") {
+            saw_control_route = true;
+        }
+        assert!(
+            !content.contains(secret),
+            "ProcessTrace 文件 {entry:?} 泄露了供应商密钥!"
+        );
+        assert!(
+            !content.contains("/api/ai/providers"),
+            "ProcessTrace 文件 {entry:?} 不应记录 /api/ai/providers 路由!"
+        );
+        assert!(
+            !content.contains("/api/ai/slots"),
+            "ProcessTrace 文件 {entry:?} 不应记录 /api/ai/slots 路由!"
+        );
+        assert!(
+            !content.contains("/api/draw/ai-cancel"),
+            "ProcessTrace 文件 {entry:?} 不应记录 /api/draw/ai-cancel 路由!"
+        );
+    }
+    assert!(
+        saw_control_route,
+        "ProcessTrace 时间线必须真实记录对照请求 /api/text-origin，证明零留痕断言非空转"
+    );
+
+    // I13：显式初始化应用日志器，写入非敏感对照日志并等待落盘非空，再断言应用日志中绝不泄露本次账本密钥
+    let app_log_dir = laser_runtime::app_log::init(dir.path());
+    let control_marker = format!(
+        "ai-reg-applog-ctrl-{}",
+        laser_runtime::provider_registry::now_ms()
+    );
+    laser_runtime::app_log::info("test_ai_providers", &control_marker);
+    let app_log_file = app_log_dir.join(laser_runtime::app_log::APP_LOG_FILE);
+    let mut saw_app_log_marker = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < deadline {
+        if let Ok(text) = std::fs::read_to_string(&app_log_file)
+            && text.contains(&control_marker)
+        {
+            saw_app_log_marker = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    assert!(
+        saw_app_log_marker,
+        "应用日志必须真实落盘并包含非敏感对照条目，杜绝扫描空转假绿: {app_log_file:?}"
+    );
+    for f in walk_files(&app_log_dir) {
+        let content = std::fs::read_to_string(&f).unwrap_or_default();
+        assert!(
+            !content.contains(secret),
+            "应用日志文件 {f:?} 泄露了统一供应商账本密钥!"
+        );
+    }
+}
+
+fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(walk_files(&path));
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn assertion_a04_http_legacy_import_rejects_drift_and_is_idempotent() {
+    let (dir, service) = build_test_service();
+    {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.set_secret("draw_ai_api_key", "sk-legacy-before", 1.0)
+            .unwrap();
+    }
+    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert(
+            "draw_ai".into(),
+            json!({
+                "enabled": false,
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "image_model": "openai/gpt-image-1",
+                "svg_model": "openai/gpt-4o-mini"
+            }),
+        );
+        Ok(())
+    })
+    .unwrap();
+
+    let (st1, prev) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/import-legacy",
+        &json!({"dry_run": true}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st1, 200, "{prev}");
+    let token = prev["result"]["preview_token"].as_str().unwrap().to_owned();
+    let cand_id = prev["result"]["candidates"][0]["candidate_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 预览后篡改旧密钥 → A04 409 拒绝且写 0 条
+    {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.set_secret("draw_ai_api_key", "sk-legacy-changed", 2.0)
+            .unwrap();
+    }
+    let (st_drift, drift_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/import-legacy",
+        &json!({
+            "dry_run": false,
+            "preview_token": token,
+            "import_idempotency_key": "http-idem-drift",
+            "selected_candidate_ids": [cand_id],
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_drift, 409, "{drift_body}");
+    assert_eq!(
+        drift_body["detail"]["error_code"],
+        "import_snapshot_changed"
+    );
+
+    // 重新预览并提交
+    let (_, prev2) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/import-legacy",
+        &json!({"dry_run": true}),
+        CallerContext::Desktop,
+    );
+    let token2 = prev2["result"]["preview_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cand_id2 = prev2["result"]["candidates"][0]["candidate_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (st_ok, ok_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/import-legacy",
+        &json!({
+            "dry_run": false,
+            "preview_token": token2,
+            "import_idempotency_key": "http-idem-ok",
+            "selected_candidate_ids": [cand_id2],
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ok, 200, "{ok_body}");
+    assert_eq!(ok_body["result"]["created_count"], 1);
+    assert_eq!(ok_body["result"]["idempotent_replay"], false);
+
+    // 幂等重放
+    let (st_rep, rep_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/import-legacy",
+        &json!({
+            "dry_run": false,
+            "preview_token": token2,
+            "import_idempotency_key": "http-idem-ok",
+            "selected_candidate_ids": [cand_id2],
+            "expected_registry_revision": 99
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_rep, 200, "{rep_body}");
+    assert_eq!(rep_body["result"]["idempotent_replay"], true);
+}
+
+#[test]
+fn assertion_a06_registry_ref_edit_rejects_tenant_path_or_revision_drift_with_zero_uploads() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_server = Arc::clone(&hits);
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(tiny_png_bytes());
+    let server = std::thread::spawn(move || {
+        // 仅允许接受 1 次最终合法上传请求
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = vec![0u8; 65536];
+        let _ = stream.read(&mut buf);
+        hits_server.fetch_add(1, Ordering::SeqCst);
+        let body = json!({
+            "output": {
+                "choices": [{
+                    "message": {
+                        "content": [{ "image": format!("data:image/png;base64,{png_b64}") }]
+                    }
+                }]
+            }
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(resp.as_bytes());
+    });
+
+    let (_dir, service) = build_test_service();
+    enable_draw_ai(&service);
+
+    // 1) 创建百炼中转 /tenant-a 供应商并绑定 draw_image
+    let (_, p_res) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "百炼中转",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": format!("http://{addr}/tenant-a/compatible-mode/v1"),
+            "key_requirement": "required",
+            "api_key": "sk-tenant-a",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    let pid = p_res["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let scope_a = p_res["result"]["data"]["binding_scope"].clone();
+    let rev1 = p_res["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_bind, bind_res) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_image",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": pid,
+                "model_id": "qwen-image-edit",
+                "expected_binding_scope": scope_a
+            },
+            "expected_registry_revision": rev1
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_bind, 200, "{bind_res}");
+    let rev2 = bind_res["result"]["registry_revision"].as_u64().unwrap();
+
+    let img_url = tiny_png_data_url();
+
+    // 2) RegistryRef 模式缺少 expected_target → 409 draw_ai_target_changed，0 次上传
+    let (st_missing, body_missing) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &json!({
+            "image_data_url": img_url,
+            "instruction": "轮廓加清晰",
+            "size": {"width_mm": 50.0, "height_mm": 50.0}
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_missing, 409, "{body_missing}");
+    assert_eq!(
+        body_missing["detail"]["error_code"],
+        "draw_ai_target_changed"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // 3) 模拟用户刚确认 tenant-a，但后台同源切到了 tenant-b 且【尚未重绑槽位】（I10）→ 必须立即返 409 draw_ai_target_changed 且 0 次上传
+    let (_, upd_res) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{pid}"),
+        &json!({
+            "name": "百炼中转",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": format!("http://{addr}/tenant-b/compatible-mode/v1"),
+            "key_requirement": "required",
+            "key_action": {"action": "set", "value": "sk-tenant-b"},
+            "expected_registry_revision": rev2
+        }),
+        CallerContext::Desktop,
+    );
+    let scope_b = upd_res["result"]["data"]["binding_scope"].clone();
+    let rev3 = upd_res["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_unrebound, body_unrebound) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &json!({
+            "image_data_url": img_url,
+            "instruction": "轮廓加清晰",
+            "size": {"width_mm": 50.0, "height_mm": 50.0},
+            "expected_target": {
+                "provider_id": pid,
+                "protocol": "dashscope",
+                "binding_scope": scope_a,
+                "registry_revision": rev2
+            }
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(
+        st_unrebound, 409,
+        "改址尚未重绑槽位时也必须返 409: {body_unrebound}"
+    );
+    assert_eq!(
+        body_unrebound["detail"]["error_code"],
+        "draw_ai_target_changed"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // 3b) 重新绑定槽位到 tenant-b 后，仍拿旧 expected_target 提交同样返 409 且 0 次上传
+    let (_, rebind_res) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_image",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": pid,
+                "model_id": "qwen-image-edit",
+                "expected_binding_scope": scope_b
+            },
+            "expected_registry_revision": rev3
+        }),
+        CallerContext::Desktop,
+    );
+    let rev4 = rebind_res["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_drift, body_drift) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &json!({
+            "image_data_url": img_url,
+            "instruction": "轮廓加清晰",
+            "size": {"width_mm": 50.0, "height_mm": 50.0},
+            "expected_target": {
+                "provider_id": pid,
+                "protocol": "dashscope",
+                "binding_scope": scope_a,
+                "registry_revision": rev2
+            }
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_drift, 409, "{body_drift}");
+    assert_eq!(body_drift["detail"]["error_code"], "draw_ai_target_changed");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "A06：租户路径变更后图片上传请求必须为 0 次"
+    );
+
+    // 3c) I11：若 draw_text 绑定了已停用供应商，即便带最新 draw_edit expected_target，后端 ai-edit 也必须中止且 0 次上传
+    let (_, text_prov_res) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "停用文字通道",
+            "protocol": "dashscope",
+            "enabled": false,
+            "base_url": format!("http://{addr}/tenant-text/compatible-mode/v1"),
+            "key_requirement": "required",
+            "api_key": "tok-disabled-text",
+            "expected_registry_revision": rev4
+        }),
+        CallerContext::Desktop,
+    );
+    let text_pid = text_prov_res["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let text_scope = text_prov_res["result"]["data"]["binding_scope"].clone();
+    let rev5 = text_prov_res["result"]["registry_revision"]
+        .as_u64()
+        .unwrap();
+    let (_, bind_text_res) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": text_pid,
+                "model_id": "qwen-plus",
+                "expected_binding_scope": text_scope
+            },
+            "expected_registry_revision": rev5
+        }),
+        CallerContext::Desktop,
+    );
+    let rev6 = bind_text_res["result"]["registry_revision"]
+        .as_u64()
+        .unwrap();
+    let (st_text_dis, body_text_dis) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &json!({
+            "image_data_url": img_url,
+            "instruction": "轮廓加清晰",
+            "size": {"width_mm": 50.0, "height_mm": 50.0},
+            "expected_target": {
+                "provider_id": pid,
+                "protocol": "dashscope",
+                "binding_scope": scope_b,
+                "registry_revision": rev6
+            }
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(
+        st_text_dis, 409,
+        "draw_text 停用时 ai-edit 必须中止: {body_text_dis}"
+    );
+    assert_eq!(body_text_dis["detail"]["error_code"], "draw_ai_disabled");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // 解绑 draw_text 回 LegacyStandalone 后恢复正常改图验证
+    let (_, unbind_text_res) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": { "mode": "legacy_standalone" },
+            "expected_registry_revision": rev6
+        }),
+        CallerContext::Desktop,
+    );
+    let rev4 = unbind_text_res["result"]["registry_revision"]
+        .as_u64()
+        .unwrap();
+
+    // 4) 用最新确认的 tenant-b expected_target 提交 → 正常成功且上游收到恰好 1 次请求
+    let (st_ok, body_ok) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &json!({
+            "image_data_url": img_url,
+            "instruction": "轮廓加清晰",
+            "size": {"width_mm": 50.0, "height_mm": 50.0},
+            "expected_target": {
+                "provider_id": pid,
+                "protocol": "dashscope",
+                "binding_scope": scope_b,
+                "registry_revision": rev4
+            }
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ok, 200, "{body_ok}");
+    server.join().unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn local_gateway_magpie_ollama_discovery_anonymous_draw_and_self_port_and_path_guards() {
+    // 1) Magpie 模拟桩：/v1/models + /v1/models?kind=image + 匿名 /v1/chat/completions + /v1/images/generations + /files/out.png
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let png_bytes = tiny_png_bytes();
+    let server = std::thread::spawn(move || {
+        // 预计收到 6 次请求：models、models?kind=image、chat/completions(无 auth)、images/generations(返回非法路径)、images/generations(返回 /files/out.png)、GET /files/out.png
+        let mut gen_count = 0usize;
+        for _ in 0..6 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let first_line = req.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+            let has_auth = req.to_ascii_lowercase().contains("\nauthorization:");
+            if path == "/v1/models" {
+                let body = json!({"data": [{"id": "qwen2.5:7b"}]}).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if path == "/v1/models?kind=image" {
+                let body = json!({"data": [{"id": "flux-schnell-local"}]}).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if path == "/v1/chat/completions" {
+                assert!(!has_auth, "匿名本机网关不得发送 Authorization 请求头");
+                let body = json!({
+                    "choices": [{
+                        "message": {
+                            "content": "{\"route\":\"local\",\"actions\":[{\"action\":\"thicken\"}]}"
+                        }
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if path == "/v1/images/generations" {
+                assert!(!has_auth, "匿名本机网关不得发送 Authorization 请求头");
+                gen_count += 1;
+                let url = if gen_count == 1 {
+                    // 非法非静态路径，必须被本机网关路径白名单拦截
+                    format!("http://{addr}/api/settings")
+                } else {
+                    format!("http://{addr}/files/out.png")
+                };
+                let body = json!({"data": [{"url": url}]}).to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if path == "/files/out.png" {
+                assert!(!has_auth, "防 SSRF 下载器不得发送 Authorization 请求头");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    png_bytes.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&png_bytes);
+            }
+        }
+    });
+
+    let (_dir, service) = build_test_service();
+    enable_draw_ai(&service);
+
+    // 自环端口实时拦截验证
+    service.set_live_voice_ports(vec![19876]);
+    let (st_self, body_self) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "自环攻击测试",
+            "protocol": "local_gateway",
+            "gateway_preset": "magpie",
+            "enabled": true,
+            "base_url": "http://127.0.0.1:19876/v1",
+            "key_requirement": "optional",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_self, 400, "{body_self}");
+    assert_eq!(
+        body_self["detail"]["error_code"],
+        "self_loopback_port_forbidden"
+    );
+
+    // 正常创建 Magpie 匿名本机网关
+    let (st_p, p_res) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "本机 Magpie",
+            "protocol": "local_gateway",
+            "gateway_preset": "magpie",
+            "enabled": true,
+            "base_url": format!("http://{addr}/v1"),
+            "key_requirement": "optional",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_p, 200, "{p_res}");
+    let pid = p_res["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let scope = p_res["result"]["data"]["binding_scope"].clone();
+
+    // 刷新模型列表：验证 Magpie ?kind=image 自动打上 image_gen + images_generations
+    let (st_ref, ref_res) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{pid}/models/refresh"),
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ref, 200, "{ref_res}");
+    let rev = ref_res["result"]["registry_revision"].as_u64().unwrap();
+    let models = ref_res["result"]["provider"]["models"].as_array().unwrap();
+    let img_model = models
+        .iter()
+        .find(|m| m["id"] == "flux-schnell-local")
+        .expect("应发现 Magpie kind=image 模型");
+    assert!(
+        img_model["detected_capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("image_gen"))
+    );
+    assert!(
+        img_model["supported_endpoints"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("images_generations"))
+    );
+
+    // 绑定 draw_text 与 draw_image
+    let (_, b1) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": pid,
+                "model_id": "qwen2.5:7b",
+                "expected_binding_scope": scope
+            },
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    let rev2 = b1["result"]["registry_revision"].as_u64().unwrap();
+    let (_, b2) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_image",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": pid,
+                "model_id": "flux-schnell-local",
+                "expected_binding_scope": scope
+            },
+            "expected_registry_revision": rev2
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(b2["success"], true);
+
+    // 匿名驱动指令解析
+    let (st_parse, parse_res) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &json!({
+            "instruction": "线条加粗一点",
+            "is_bitmap": true,
+            "current_width_mm": 50.0,
+            "current_height_mm": 50.0,
+            "surface_only_material": false
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_parse, 200, "{parse_res}");
+    assert_eq!(parse_res["result"]["route"], "local");
+
+    // 本机网关返回非静态路径 /api/settings → 必须拦截（DrawAiInvalidOutput）
+    let (st_bad_path, bad_path_res) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &json!({
+            "prompt": "一只猫",
+            "preset": "line_art"
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_bad_path, 502, "{bad_path_res}");
+    assert_eq!(
+        bad_path_res["detail"]["error_code"],
+        "draw_ai_invalid_output"
+    );
+
+    // 本机网关返回合法静态路径 /files/out.png → 成功
+    let (st_good_path, good_path_res) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &json!({
+            "prompt": "一只猫",
+            "preset": "line_art"
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_good_path, 200, "{good_path_res}");
+
+    server.join().unwrap();
+}
+
+#[test]
+fn ollama_show_discovery_and_dual_slot_disabled_readiness_and_jev_registry_no_reveal_no_mask() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ollama_server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let path = req
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let body = if path == "/api/tags" {
+                json!({"models": [{"name": "my-custom-ollama:latest"}]}).to_string()
+            } else {
+                json!({"capabilities": ["completion", "tools", "vision", "thinking"]}).to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let (_dir, service) = build_test_service();
+    enable_draw_ai(&service);
+
+    // 1) Ollama /api/tags + /api/show 原生探测
+    let (_, ol_res) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "本机 Ollama",
+            "protocol": "local_gateway",
+            "gateway_preset": "ollama",
+            "enabled": true,
+            "base_url": format!("http://{addr}/v1"),
+            "key_requirement": "optional",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    let ol_id = ol_res["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let ol_scope = ol_res["result"]["data"]["binding_scope"].clone();
+
+    let (st_ref, ref_res) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{ol_id}/models/refresh"),
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ref, 200, "{ref_res}");
+    ollama_server.join().unwrap();
+    let rev = ref_res["result"]["registry_revision"].as_u64().unwrap();
+    let caps = ref_res["result"]["provider"]["models"][0]["detected_capabilities"]
+        .as_array()
+        .unwrap();
+    assert!(caps.contains(&json!("chat")));
+    assert!(caps.contains(&json!("tool_use")));
+    assert!(caps.contains(&json!("vision")));
+    assert!(caps.contains(&json!("reasoning")));
+
+    // 2) 绑定 draw_text 后停用该供应商 → 四态就绪必须报 disabled（绝不报 unconfigured），且解析直接报错
+    let (_, b_text) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": ol_id,
+                "model_id": "my-custom-ollama:latest",
+                "expected_binding_scope": ol_scope
+            },
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    let rev2 = b_text["result"]["registry_revision"].as_u64().unwrap();
+    let (_, dis_res) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{ol_id}"),
+        &json!({
+            "name": "本机 Ollama",
+            "protocol": "local_gateway",
+            "gateway_preset": "ollama",
+            "enabled": false,
+            "base_url": format!("http://{addr}/v1"),
+            "key_requirement": "optional",
+            "key_action": {"action": "keep"},
+            "expected_registry_revision": rev2
+        }),
+        CallerContext::Desktop,
+    );
+    let rev3 = dis_res["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_cfg, cfg_res) = service.dispatch_json(
+        "GET",
+        "/api/draw/ai-settings",
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_cfg, 200, "{cfg_res}");
+    assert_eq!(cfg_res["result"]["draw_text"]["readiness"], "disabled");
+    assert_eq!(cfg_res["result"]["draw_image"]["readiness"], "unconfigured");
+
+    let (st_parse_fail, _) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &json!({
+            "instruction": "加粗",
+            "is_bitmap": true,
+            "current_width_mm": 40.0,
+            "current_height_mm": 40.0,
+            "surface_only_material": false
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_parse_fail, 409);
+
+    // 3) 绑定 laser_feedback 至官方 OpenRouter 账本供应商 → key_owner == "registry"，禁 5+4 掩码、禁 /api/jev/reveal
+    let (_, or_res) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "OpenRouter Jev",
+            "protocol": "openrouter",
+            "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1",
+            "key_requirement": "required",
+            "api_key": "sk-or-short9",
+            "expected_registry_revision": rev3
+        }),
+        CallerContext::Desktop,
+    );
+    let or_id = or_res["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let or_scope = or_res["result"]["data"]["binding_scope"].clone();
+    let rev4 = or_res["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_fb, fb_res) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/laser_feedback",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": or_id,
+                "model_id": "typesafe/jev-1.14",
+                "expected_binding_scope": or_scope
+            },
+            "expected_registry_revision": rev4
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_fb, 200, "{fb_res}");
+
+    let (st_jev_st, jev_st) = service.dispatch_json(
+        "GET",
+        "/api/jev/status",
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_jev_st, 200, "{jev_st}");
+    assert_eq!(jev_st["result"]["key_owner"], "registry");
+    assert_eq!(jev_st["result"]["configured"], true);
+    assert_eq!(
+        jev_st["result"]["masked_key"], "",
+        "Registry 归属密钥严禁经旧 5+4 掩码暴露短密钥片段"
+    );
+
+    let (st_rev, rev_body) = service.dispatch_json(
+        "POST",
+        "/api/jev/reveal",
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_rev, 403, "{rev_body}");
+    assert_eq!(
+        rev_body["detail"]["error_code"],
+        "registry_key_not_revealable"
+    );
+    assert!(!rev_body.to_string().contains("sk-or-short9"));
+}
+
+#[test]
+fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corrupt_fail_closed() {
+    let (dir, service) = build_test_service();
+
+    // 1) A06 双向跨模式防护：槽位从 RegistryRef 切回 LegacyStandalone 时，携带 expected_target 的改图必须 409 且 0 次上传
+    let legacy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let legacy_addr = legacy_listener.local_addr().unwrap();
+    let legacy_hits = Arc::new(AtomicUsize::new(0));
+    let legacy_hits_srv = legacy_hits.clone();
+    legacy_listener.set_nonblocking(true).unwrap();
+    let legacy_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let legacy_stop_srv = legacy_stop.clone();
+    let legacy_server = std::thread::spawn(move || {
+        while !legacy_stop_srv.load(Ordering::Acquire) {
+            if let Ok((mut stream, _)) = legacy_listener.accept() {
+                legacy_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    });
+
+    let (st_cfg, cfg_res) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &json!({
+            "settings": {
+                "enabled": true,
+                "provider": "openai_compat",
+                "base_url": format!("http://{legacy_addr}/v1"),
+                "image_model": "gpt-image-1",
+                "edit_model": "gpt-image-1",
+                "svg_model": "gpt-4o-mini"
+            },
+            "api_key": "legacy-test-key"
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_cfg, 200, "{cfg_res}");
+
+    let (_, created_local) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "本机网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "magpie",
+            "enabled": true,
+            "base_url": "http://127.0.0.1:3425/v1",
+            "key_requirement": "optional",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    let local_id = created_local["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let local_scope = created_local["result"]["data"]["binding_scope"].clone();
+    let rev1 = created_local["result"]["registry_revision"]
+        .as_u64()
+        .unwrap();
+
+    let (st_cross, cross_body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &json!({
+            "image_data_url": tiny_png_data_url(),
+            "instruction": "重绘",
+            "size": {"width_mm": 50.0, "height_mm": 50.0},
+            "expected_target": {
+                "provider_id": local_id,
+                "protocol": "local_gateway",
+                "binding_scope": local_scope,
+                "registry_revision": rev1
+            }
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_cross, 409, "{cross_body}");
+    assert_eq!(cross_body["detail"]["error_code"], "draw_ai_target_changed");
+    assert_eq!(
+        legacy_hits.load(Ordering::SeqCst),
+        0,
+        "RegistryRef 切回 LegacyStandalone 时绝不得静默上传到旧云端"
+    );
+    legacy_stop.store(true, Ordering::Release);
+    legacy_server.join().unwrap();
+
+    // 2) settings.json["voice"] 真实键名（builtin_ws_port / builtin_http_port）须纳入自环端口拦截
+    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert(
+            "voice".into(),
+            json!({
+                "mode": "builtin",
+                "builtin_ws_port": 18000,
+                "builtin_http_port": 18003,
+                "builtin_mqtt_enabled": true,
+                "builtin_mqtt_port": 11883,
+                "builtin_udp_port": 18888
+            }),
+        );
+        Ok(())
+    })
+    .unwrap();
+    for blocked_port in [18000u16, 18003, 11883, 18888] {
+        let (st_blk, blk_body) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers/test",
+            &json!({
+                "draft": {
+                    "protocol": "local_gateway",
+                    "gateway_preset": "custom_loopback",
+                    "base_url": format!("http://127.0.0.1:{blocked_port}/v1"),
+                    "key_requirement": "optional"
+                }
+            }),
+            CallerContext::Desktop,
+        );
+        assert_eq!(st_blk, 400, "端口 {blocked_port} 应被拦截: {blk_body}");
+        assert_eq!(
+            blk_body["detail"]["error_code"],
+            "self_loopback_port_forbidden"
+        );
+    }
+
+    // 3) POST /api/feedback 绑定本机网关：验证合法 Jev 响应 source == local_jev、有密钥发真实密钥、
+    //    普通格式令牌回显绝不进入 ProcessTrace（I2），以及匿名可选网关不发 Authorization 头（I13）
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert("process_trace_enabled".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    if let Some(trace) = service.process_trace() {
+        trace.invalidate();
+    }
+
+    let jev_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let jev_addr = jev_listener.local_addr().unwrap();
+    let saw_auth_headers = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+    let saw_auth_srv = saw_auth_headers.clone();
+    let jev_server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            if let Ok((mut stream, _)) = jev_listener.accept() {
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let mut found_auth = None;
+                for line in req.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("authorization")
+                    {
+                        found_auth = Some(v.trim().to_owned());
+                    }
+                }
+                saw_auth_srv.lock().unwrap().push(found_auth);
+                // 返回真实合法 Jev 协议结构，并在 model 与 message 两个字段同时故意回显无前缀令牌，测试 I2 全链路零留痕
+                let body = json!({
+                    "model": "plain-gw-tok-98765",
+                    "message": "echo plain-gw-tok-98765",
+                    "answers": {
+                        "feedback_type": {
+                            "type": "choice",
+                            "choice": "too_light",
+                            "confidence": 0.92
+                        }
+                    }
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        }
+    });
+
+    let (_, created_jev_gw) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "本机反馈网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "one_api",
+            "enabled": true,
+            "base_url": format!("http://{jev_addr}/v1"),
+            "key_requirement": "required",
+            "api_key": "plain-gw-tok-98765",
+            "expected_registry_revision": rev1
+        }),
+        CallerContext::Desktop,
+    );
+    let jev_gw_id = created_jev_gw["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let jev_gw_scope = created_jev_gw["result"]["data"]["binding_scope"].clone();
+    let rev2 = created_jev_gw["result"]["registry_revision"]
+        .as_u64()
+        .unwrap();
+
+    let (st_bind_fb, bind_fb_res) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/laser_feedback",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": jev_gw_id,
+                "model_id": "jev-local-model",
+                "expected_binding_scope": jev_gw_scope
+            },
+            "expected_registry_revision": rev2
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_bind_fb, 200);
+    let rev3 = bind_fb_res["result"]["registry_revision"].as_u64().unwrap();
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert("jev_enabled".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    // 存入一条待反馈 workflow 记录并调用 POST /api/feedback
+    let wf_id = "wf-jev-local-auth";
+    laser_runtime::RuntimeStore::put(
+        service.runtime_db.as_ref().unwrap().as_ref(),
+        &laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: wf_id.into(),
+            status: Some("completed".into()),
+            payload: json!({
+                "workflow_id": wf_id,
+                "status": "completed",
+                "input": {
+                    "material": "椴木",
+                    "thickness_mm": 3.0,
+                    "laser_mode": "engrave",
+                    "engraving_mode": "raster"
+                },
+                "artifacts": {
+                    "actual_params": {
+                        "laser_max_power": 500,
+                        "power_scale": 1000,
+                        "feed_rate": 1500,
+                        "passes": 1
+                    }
+                }
+            }),
+        },
+    )
+    .unwrap();
+    let (st_fb_call, fb_call_res) = service.dispatch_json(
+        "POST",
+        "/api/feedback",
+        &json!({"workflow_id": wf_id, "feedback_text": "雕刻偏浅"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_fb_call, 200, "{fb_call_res}");
+    assert_eq!(
+        fb_call_res["result"]["source"], "local_jev",
+        "合法 Jev 响应必须命中 local_jev 而非降级 local_rules: {fb_call_res}"
+    );
+    assert_eq!(
+        fb_call_res["result"]["decision"]["model"], "jev-local-model",
+        "I2: 账本来源的 decision.model 必须取实际请求模型名，绝不回显上游 model 字段"
+    );
+    assert!(
+        !fb_call_res.to_string().contains("plain-gw-tok-98765"),
+        "I2: HTTP 反馈响应绝不可泄露上游在 model/message 回显的普通格式令牌"
+    );
+    let (st_fb_hist, fb_hist_res) = service.dispatch_json(
+        "GET",
+        &format!("/api/feedback/history?workflow_id={wf_id}"),
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_fb_hist, 200, "{fb_hist_res}");
+    assert!(
+        !fb_hist_res.to_string().contains("plain-gw-tok-98765"),
+        "I2: 持久化反馈历史绝不可包含上游回显的普通格式令牌"
+    );
+
+    // 3b) 清空密钥并切为 Optional 匿名本机网关后再次提交反馈：不得携带任何 Authorization 头
+    let (st_anon_upd, anon_upd_res) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{jev_gw_id}"),
+        &json!({
+            "name": "本机反馈网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "magpie",
+            "enabled": true,
+            "base_url": format!("http://{jev_addr}/v1"),
+            "key_requirement": "optional",
+            "key_action": {"action": "clear"},
+            "expected_registry_revision": rev3
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_anon_upd, 200, "{anon_upd_res}");
+    let (st_fb_anon, fb_anon_res) = service.dispatch_json(
+        "POST",
+        "/api/feedback",
+        &json!({"workflow_id": wf_id, "feedback_text": "雕刻偏浅"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_fb_anon, 200, "{fb_anon_res}");
+    assert_eq!(fb_anon_res["result"]["source"], "local_jev");
+
+    jev_server.join().unwrap();
+    let seen = saw_auth_headers.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(
+        seen[0].as_deref(),
+        Some("Bearer plain-gw-tok-98765"),
+        "RegistryLocalGateway 必须发真实网关令牌，绝不可发硬编码 moss-local-laya"
+    );
+    assert_eq!(
+        seen[1], None,
+        "匿名 Optional 本机网关绝不可发送任何 Authorization 头"
+    );
+
+    // 3c) I2 + I13 扫描 ProcessTrace 文件：确认存在反馈记录，且上游回显的普通格式令牌完全未落盘
+    if let Some(trace) = service.process_trace() {
+        trace.flush();
+    }
+    let trace_files = walk_files(&dir.path().join("logs").join("process-trace"));
+    assert!(!trace_files.is_empty(), "应有真实反馈过程记录用于脱敏断言");
+    let mut saw_feedback_entry = false;
+    for f in &trace_files {
+        let content = std::fs::read_to_string(f).unwrap_or_default();
+        if content.contains("加工反馈") {
+            saw_feedback_entry = true;
+        }
+        assert!(
+            !content.contains("plain-gw-tok-98765"),
+            "ProcessTrace 不得落盘本机网关回显的普通格式令牌: {f:?}"
+        );
+    }
+    assert!(saw_feedback_entry, "对照反馈留痕必须存在");
+
+    // 4) I6 + I7：已停用供应商测连/刷新必须 0 请求拦截；账本损坏时草稿测连也必须 0 请求拦截
+    let probe_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let probe_addr = probe_listener.local_addr().unwrap();
+    let probe_hits = Arc::new(AtomicUsize::new(0));
+    let probe_hits_srv = probe_hits.clone();
+    probe_listener.set_nonblocking(true).unwrap();
+    let stop_probe = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_probe_srv = stop_probe.clone();
+    let probe_thread = std::thread::spawn(move || {
+        while !stop_probe_srv.load(Ordering::SeqCst) {
+            if let Ok((mut s, _)) = probe_listener.accept() {
+                probe_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    });
+
+    let rev_now = anon_upd_res["result"]["registry_revision"]
+        .as_u64()
+        .unwrap();
+    let (st_dis_create, dis_create) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "已停用网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "magpie",
+            "enabled": false,
+            "base_url": format!("http://{probe_addr}/v1"),
+            "key_requirement": "required",
+            "api_key": "tok-disabled-gw",
+            "expected_registry_revision": rev_now
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_dis_create, 200, "{dis_create}");
+    let dis_pid = dis_create["result"]["data"]["id"].as_str().unwrap();
+
+    let (st_dis_test, dis_test_res) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/test",
+        &json!({"provider_id": dis_pid}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_dis_test, 400, "{dis_test_res}");
+    assert_eq!(dis_test_res["detail"]["error_code"], "provider_disabled");
+
+    let (st_dis_ref, dis_ref_res) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{dis_pid}/models/refresh"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_dis_ref, 400, "{dis_ref_res}");
+    assert_eq!(dis_ref_res["detail"]["error_code"], "provider_disabled");
+    assert_eq!(
+        probe_hits.load(Ordering::SeqCst),
+        0,
+        "I7: 已停用供应商不得发网"
+    );
+
+    // 账本损坏时：POST /api/draw/ai-test 与 POST /api/ai/providers/test (draft) 均必须 fail-closed 且 0 请求
+    {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.test_execute_batch("DELETE FROM ai_slots WHERE slot_kind = 'draw_image';")
+            .unwrap();
+    }
+    let (st_draft_corrupt, draft_corrupt_res) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/test",
+        &json!({
+            "draft": {
+                "protocol": "local_gateway",
+                "gateway_preset": "magpie",
+                "base_url": format!("http://{probe_addr}/v1"),
+                "key_requirement": "required",
+                "api_key": "tok-draft-should-not-send"
+            }
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_draft_corrupt, 500, "{draft_corrupt_res}");
+    assert_eq!(
+        draft_corrupt_res["detail"]["error_code"],
+        "registry_corrupted_or_inconsistent"
+    );
+    assert_eq!(
+        probe_hits.load(Ordering::SeqCst),
+        0,
+        "I6: 账本损坏时草稿测连必须 0 请求"
+    );
+    stop_probe.store(true, Ordering::SeqCst);
+    probe_thread.join().unwrap();
+
+    let (st_test_fail, test_fail_res) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-test",
+        &json!({"action": "test"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_test_fail, 400, "{test_fail_res}");
+    assert_eq!(test_fail_res["detail"]["error_code"], "invalid_settings");
+
+    // 5) settings.json 损坏时 /api/jev/status 必须 fail-closed 返回 500，绝不静默变空对象回退
+    std::fs::write(&settings_file, "{broken json").unwrap();
+    let (st_jev_corrupt, _) = service.dispatch_json(
+        "GET",
+        "/api/jev/status",
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_jev_corrupt, 500);
+}
+
+#[test]
+fn b3_corrupted_legacy_jev_url_fails_closed_across_test_feedback_and_import_with_zero_outbound() {
+    let (dir, mut service) = build_test_service();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_srv = stop.clone();
+    let server = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::SeqCst) {
+            if let Ok((mut s, _)) = listener.accept() {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    });
+    service.jev_endpoint_override = Some(format!("http://{addr}/decisions"));
+
+    {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.set_secret("voice.jev.profile.relay", "tok-relay-must-not-leak", 1.0)
+            .unwrap();
+    }
+    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert("jev_enabled".into(), json!(true));
+        m.insert(
+            "voice".into(),
+            json!({
+                "builtin_jev": {
+                    "active_profile": "relay",
+                    "profiles": [
+                        { "id": "relay", "name": "私有中转", "url": 12345, "model": "typesafe/jev-1.14" }
+                    ]
+                }
+            }),
+        );
+        Ok(())
+    })
+    .unwrap();
+    let wf_id = "wf-b3-corrupt-jev";
+    laser_runtime::RuntimeStore::put(
+        service.runtime_db.as_ref().unwrap().as_ref(),
+        &laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: wf_id.into(),
+            status: Some("completed".into()),
+            payload: json!({
+                "workflow_id": wf_id,
+                "status": "completed",
+                "input": { "material": "椴木", "thickness_mm": 3.0, "laser_mode": "engrave" },
+                "artifacts": {
+                    "actual_params": { "laser_max_power": 500, "power_scale": 1000, "feed_rate": 1500, "passes": 1 }
+                }
+            }),
+        },
+    )
+    .unwrap();
+
+    // 1) POST /api/jev/test -> 500 且 0 次外发
+    let (st_test, _) =
+        service.dispatch_json("POST", "/api/jev/test", &json!({}), CallerContext::Desktop);
+    assert_eq!(st_test, 500);
+
+    // 2) POST /api/feedback -> 500 且 0 次外发
+    let (st_fb, _) = service.dispatch_json(
+        "POST",
+        "/api/feedback",
+        &json!({"workflow_id": wf_id, "feedback_text": "雕刻偏浅"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_fb, 500);
+
+    // 3) POST /api/ai/providers/import-legacy (dry_run) -> 500 registry_corrupted_or_inconsistent
+    let (st_imp, imp_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/import-legacy",
+        &json!({"dry_run": true}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_imp, 500, "{imp_body}");
+    assert_eq!(
+        imp_body["detail"]["error_code"],
+        "registry_corrupted_or_inconsistent"
+    );
+
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "B3: 损坏旧配置绝不可外发中转密钥到官方源站"
+    );
+
+    // 同步核验 app_log 文件（若存在）与 redact_line 脱敏规则不泄露任何密钥
+    let app_log_dir = dir.path().join("logs").join("app");
+    if app_log_dir.exists() {
+        for f in walk_files(&app_log_dir) {
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            assert!(!text.contains("tok-relay-must-not-leak"));
+        }
+    }
+}

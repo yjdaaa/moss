@@ -215,7 +215,18 @@ const UNTRACED_ROUTES: &[&str] = &[
     "/api/camera/mjpeg/session",
     "/api/camera/mjpeg/stop",
     "/api/camera/mjpeg/stream",
+    // 统一供应商账本与取消令牌（PR-05 / PR-08）：整条路由排除过程记录
+    "/api/draw/ai-cancel",
 ];
+
+/// 判断路径是否必须整条排除过程记录（含带动态路径参数的 `/api/ai/providers/*` 与 `/api/ai/slots/*`）。
+pub(crate) fn is_untraced_route(route: &str) -> bool {
+    UNTRACED_ROUTES.contains(&route)
+        || route == "/api/ai/providers"
+        || route.starts_with("/api/ai/providers/")
+        || route == "/api/ai/slots"
+        || route.starts_with("/api/ai/slots/")
+}
 /// 只读的轮询动作不进时间线（前端每几秒查一次状态，记下来全是噪音）。
 const READ_ONLY_ACTIONS: &[&str] = &[
     "status", "recent", "list", "get", "history", "query", "search", "detail", "poll",
@@ -878,7 +889,7 @@ pub(crate) fn should_trace_api_with_bench(
     body: &serde_json::Value,
     bench_source: Option<BenchTraceSource>,
 ) -> bool {
-    if matches!(method, "GET" | "HEAD" | "OPTIONS") || UNTRACED_ROUTES.contains(&route) {
+    if matches!(method, "GET" | "HEAD" | "OPTIONS") || is_untraced_route(route) {
         return false;
     }
     if route == "/api/workflow" && str_field(body, "action").is_none() {
@@ -1092,7 +1103,7 @@ impl ApiService {
         pre_parsed: Option<Option<&serde_json::Value>>,
     ) -> Option<ApiTraceCall> {
         let trace = self.trace_on()?;
-        if matches!(method, "GET" | "HEAD" | "OPTIONS") || UNTRACED_ROUTES.contains(&route) {
+        if matches!(method, "GET" | "HEAD" | "OPTIONS") || is_untraced_route(route) {
             return None;
         }
         let large = body.len() > LARGE_BODY_BYTES;

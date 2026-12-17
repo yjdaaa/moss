@@ -63,11 +63,17 @@ fn resolve(url: &Url, deadline: Instant) -> Result<Vec<SocketAddr>, DrawAiError>
     Ok(addrs.collect())
 }
 
-pub(super) fn image_bytes(
+pub(super) fn image_bytes_with_policy(
     base_url: &str,
     raw: &str,
     deadline: Instant,
+    strict_local_gateway_path: bool,
 ) -> Result<Vec<u8>, DrawAiError> {
+    if strict_local_gateway_path {
+        // 本机聚合网关回环文件链接必须同时满足同源 + 静态文件前缀白名单（/files/ /images/ /outputs/ /v1/files/ 且无 ..）
+        moss_ai_protocol::ssrf::validate_media_download_url(base_url, raw, true)
+            .map_err(|_| invalid_link())?;
+    }
     let url = Url::parse(raw).map_err(|_| invalid_link())?;
     let local_stub = url.scheme() == "http"
         && url.host_str().is_some_and(is_loopback_host)
@@ -205,10 +211,11 @@ mod tests {
             ("https://example.org", "https://[::ffff:10.0.0.1]/"),
             ("https://example.org", "https://169.254.169.254/"),
         ] {
-            let err = image_bytes(
+            let err = image_bytes_with_policy(
                 base,
                 &format!("{url}?sig=private"),
                 Instant::now() + Duration::from_secs(5),
+                false,
             )
             .unwrap_err();
             assert_eq!(err.code, DrawAiErrorCode::DrawAiInvalidOutput, "{url}");
@@ -234,10 +241,11 @@ mod tests {
             std::io::copy(&mut std::io::repeat(1).take(body_size), &mut stream).unwrap();
             done.send(()).unwrap();
         });
-        let result = image_bytes(
+        let result = image_bytes_with_policy(
             &base,
             &format!("{base}/image?sig=private"),
             Instant::now() + Duration::from_secs(10),
+            false,
         );
         finished.recv_timeout(Duration::from_secs(5)).unwrap();
         result
@@ -273,8 +281,23 @@ mod tests {
         let url = format!("http://{}/image", stalled.local_addr().unwrap());
         let budget = Duration::from_millis(150);
         let start = Instant::now();
-        let err = image_bytes(&url, &url, start + budget).unwrap_err();
+        let err = image_bytes_with_policy(&url, &url, start + budget, false).unwrap_err();
         assert_eq!(err.code, DrawAiErrorCode::DrawAiUpstreamTimeout);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn strict_local_gateway_path_enforces_static_prefix_allowlist() {
+        let base = "http://127.0.0.1:18999/v1";
+        for bad in [
+            "http://127.0.0.1:18999/admin/secret.png",
+            "http://127.0.0.1:18999/files/../secret.png",
+            "http://127.0.0.1:18998/files/out.png",
+        ] {
+            let err =
+                image_bytes_with_policy(base, bad, Instant::now() + Duration::from_secs(5), true)
+                    .unwrap_err();
+            assert_eq!(err.code, DrawAiErrorCode::DrawAiInvalidOutput, "{bad}");
+        }
     }
 }

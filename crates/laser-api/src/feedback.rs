@@ -280,20 +280,17 @@ fn call_jev_capture(
     };
     let timeout_secs = if local { 12 } else { 5 };
     let timeout = std::time::Duration::from_secs(timeout_secs);
-    let client = moss_ai_protocol::http_client::blocking_client_builder(
-        moss_ai_protocol::http_client::HttpClientOptions {
-            connect_timeout: timeout,
-            no_proxy: local,
-            disable_retries: true,
-        },
-    )
-    .timeout(timeout)
-    .build()
-    .map_err(|_| "无法创建网络客户端")?;
-    let response = client
+    let client =
+        crate::ai_providers::build_pinned_blocking_client_for_url(endpoint, timeout, true)?;
+    let req = client
         .post(endpoint)
-        .bearer_auth(api_key)
-        .json(&request_payload_for(model, state))
+        .json(&request_payload_for(model, state));
+    let req = if api_key.trim().is_empty() {
+        req
+    } else {
+        req.bearer_auth(api_key)
+    };
+    let response = req
         .send()
         .map_err(|_| format!("{service} 超时或无法连接"))?;
     if !response.status().is_success() {
@@ -313,10 +310,10 @@ fn call_jev_capture(
     parse_answer(&value)
 }
 
-/// 本机回环上的 Jev 决策服务（OneJev 网关或 Laya）；用于放宽超时、跳过系统代理与在提示里写对服务名。
+/// 本机回环上的 Jev 决策服务（OneJev 网关、Laya 或本机聚合网关）；用于放宽超时、跳过系统代理与在提示里写对服务名。
 fn is_local_jev_endpoint(endpoint: &str) -> bool {
     reqwest::Url::parse(endpoint.trim()).ok().is_some_and(|u| {
-        u.scheme() == "http"
+        matches!(u.scheme(), "http" | "https")
             && u.host_str()
                 .is_some_and(moss_ai_protocol::ssrf::is_loopback_host)
     })
@@ -336,7 +333,36 @@ use laser_runtime::jev_feedback::{
     has_reusable_openrouter_llm_profile as can_reuse_openrouter_llm_key,
     is_valid_openrouter_jev_model, local_jev_upstream_model,
 };
-pub(crate) use laser_runtime::jev_feedback::{is_openrouter_https_url, parsed_voice_jev_profiles};
+pub(crate) use laser_runtime::jev_feedback::{
+    is_openrouter_https_url, parsed_voice_jev_profiles_checked,
+};
+
+#[cfg(test)]
+use laser_runtime::jev_feedback::parsed_voice_jev_profiles;
+
+fn strip_exact_secret_from_json(value: &mut Value, secret: &str) {
+    if secret.is_empty() {
+        return;
+    }
+    match value {
+        Value::String(s) => {
+            if s.contains(secret) {
+                *s = s.replace(secret, "[REDACTED]");
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                strip_exact_secret_from_json(item, secret);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                strip_exact_secret_from_json(v, secret);
+            }
+        }
+        _ => {}
+    }
+}
 
 #[cfg(test)]
 fn openrouter_feedback_jev_model<'a>(
@@ -665,21 +691,26 @@ impl ApiService {
                     }
                 }
             }
-            let settings = read_runtime_settings(self.runtime_path.as_deref());
+            let settings = self
+                .read_runtime_settings_strict()
+                .map_err(|error| (500, error))?;
+            let forbid_ports = self.self_forbid_loopback_ports();
             let resolved = match &self.runtime_db {
                 Some(db) => {
                     let guard = db.lock().map_err(|_| (500, "数据库锁失败".into()))?;
-                    laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir(
+                    laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir_with_ports(
                         &settings,
                         Some(&guard),
                         self.runtime_path.as_deref(),
+                        &forbid_ports,
                     )
                     .map_err(|_| (500, "密钥读取失败".into()))?
                 }
-                None => laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir(
+                None => laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir_with_ports(
                     &settings,
                     None,
                     self.runtime_path.as_deref(),
+                    &forbid_ports,
                 )
                 .map_err(|_| (500, "密钥读取失败".into()))?,
             };
@@ -704,10 +735,17 @@ impl ApiService {
                             .unwrap_or("本地 Jev 模型尚未下载")
                             .into())
                     } else {
+                        let local_key = if resolved.source
+                            == laser_runtime::jev_feedback::JevFeedbackSource::RegistryLocalGateway
+                        {
+                            resolved.api_key().unwrap_or("")
+                        } else {
+                            "moss-local-laya"
+                        };
                         request_model = Some(resolved.upstream_model.as_str());
                         call_jev_capture(
                             &resolved.endpoint,
-                            "moss-local-laya",
+                            local_key,
                             &resolved.upstream_model,
                             &state,
                             &mut raw_response,
@@ -743,7 +781,7 @@ impl ApiService {
             } else {
                 Err("未启用 OpenRouter Jev".into())
             };
-            let (answer, source, fallback) = match decision {
+            let (mut answer, source, fallback) = match decision {
                 Ok(value) => (value, decision_source(is_local_jev), Value::Null),
                 Err(error) => (
                     json!({"feedback_type": local_class(text)}),
@@ -751,7 +789,17 @@ impl ApiService {
                     json!(error),
                 ),
             };
-            let class = answer["feedback_type"].as_str().unwrap_or("unknown");
+            // I2：账本来源的 decision.model 始终取实际请求模型名，绝不信任上游回显字段
+            if resolved.key_owner == laser_runtime::jev_feedback::JevKeyOwner::Registry
+                && let Some(obj) = answer.as_object_mut()
+                && obj.contains_key("model")
+            {
+                obj.insert("model".into(), json!(resolved.upstream_model));
+            }
+            let class = answer["feedback_type"]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_owned();
             // 铭牌“先雕内文、后切外框”反馈“没切透”时，调参对象应是外框切割参数而非内文雕刻参数
             let border_cut_actual = workflow
                 .pointer("/artifacts/border_cut_params")
@@ -763,8 +811,8 @@ impl ApiService {
             } else {
                 params
             };
-            let suggestion = recommendation(class, base_params);
-            let speech = match class {
+            let suggestion = recommendation(&class, base_params);
+            let speech = match class.as_str() {
                 "unknown" => "反馈不明确，请补充具体问题；暂不调整参数",
                 "acceptable" => "效果正常，无需调整参数",
                 _ if targets_border_cut => {
@@ -784,15 +832,35 @@ impl ApiService {
             if targets_border_cut && let Some(map) = entry.as_object_mut() {
                 map.insert("target_stage".into(), json!("border_cut"));
             }
+            // I2：在持久化与返回 HTTP 响应前精确过滤本次实际凭据，防止回显进入反馈历史与通用接口留痕
+            if let Some(secret) = resolved.api_key() {
+                strip_exact_secret_from_json(&mut entry, secret);
+            }
             self.save_feedback(id, &entry).map_err(|e| (500, e))?;
-            // 完整过程记录（默认关）：发给 Jev 的内容（不含密钥）、原始返回与最终结论
+            // 完整过程记录（默认关）：发给 Jev 的内容（不含密钥）、白名单摘要或原始返回与最终结论
+            // I2：账本来源（含本机网关任意格式令牌）绝不将上游未过滤响应原文落盘，仅记录白名单字段并精确剔除本次凭据
             if let Some(trace) = self.process_trace().filter(|t| t.enabled()) {
+                let trace_response =
+                    if resolved.key_owner == laser_runtime::jev_feedback::JevKeyOwner::Registry {
+                        raw_response.as_ref().map(|_| {
+                            json!({
+                                "model": resolved.upstream_model,
+                                "feedback_type": class,
+                                "source": source,
+                            })
+                        })
+                    } else {
+                        raw_response
+                    };
                 let mut payload = json!({
                     "workflow_id": id,
                     "request": request_model.map(|model| request_payload_for(model, &state)),
-                    "raw_response": raw_response,
+                    "raw_response": trace_response,
                     "entry": entry,
                 });
+                if let Some(secret) = resolved.api_key() {
+                    strip_exact_secret_from_json(&mut payload, secret);
+                }
                 crate::process_trace::scrub_trace_value(&mut payload);
                 let safe_text = payload["entry"]["feedback_text"]
                     .as_str()
@@ -804,7 +872,7 @@ impl ApiService {
                 let step = crate::process_trace::apply_laser_trace_tags(
                     &format!(
                         "加工反馈「{safe_text}」→ 判断为{}（{}判断），建议：{safe_speech}",
-                        feedback_class_label(class),
+                        feedback_class_label(&class),
                         feedback_source_label(source)
                     ),
                     &mut payload,

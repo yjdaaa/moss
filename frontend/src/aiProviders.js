@@ -1,0 +1,384 @@
+// 统一模型供应商账本（Provider Registry）前端协议元数据、纯逻辑校验与单项 API 客户端（PR-06）。
+import { deleteJson, getJson, postJson, putJson } from "./api/client.js";
+
+/** 画板云端改图（RegistryRef）的新版授权缓存前缀（含 provider_id / protocol / canonical_origin / path_prefix）。 */
+export const AI_EDIT_CONSENT_V2_PREFIX = "moss.draw.aiEditConsent.v2";
+
+export const AI_PROVIDER_PROTOCOLS = Object.freeze([
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    allowsOptionalKey: false,
+    keyPlaceholder: "sk-or-...",
+  },
+  {
+    id: "dashscope",
+    label: "阿里云百炼 DashScope",
+    defaultBaseUrl: "https://dashscope.aliyuncs.com",
+    allowsOptionalKey: false,
+    keyPlaceholder: "sk-...",
+  },
+  {
+    id: "openai_compat",
+    label: "OpenAI 兼容中转",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    allowsOptionalKey: false,
+    keyPlaceholder: "sk-...",
+  },
+  {
+    id: "local_gateway",
+    label: "本机聚合网关（Ollama / Magpie / One-API 等）",
+    defaultBaseUrl: "http://127.0.0.1:11434/v1",
+    allowsOptionalKey: true,
+    keyPlaceholder: "本机免密可留空；如需 Token 再填",
+  },
+  {
+    id: "gemini_native",
+    label: "Gemini 原生接口（Phase 3 生图接入）",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com",
+    allowsOptionalKey: false,
+    keyPlaceholder: "AIza...",
+  },
+]);
+
+/** 与后端 `moss_ai_protocol::registry::LocalGatewayPreset` 严格 1:1 对齐的 4 项本机网关预设。 */
+export const LOCAL_GATEWAY_PRESETS = Object.freeze([
+  { id: "ollama", label: "Ollama", defaultBaseUrl: "http://127.0.0.1:11434/v1", defaultKeyRequirement: "optional" },
+  { id: "magpie", label: "Magpie", defaultBaseUrl: "http://127.0.0.1:3425/v1", defaultKeyRequirement: "optional" },
+  { id: "one_api", label: "One API / New API", defaultBaseUrl: "http://127.0.0.1:3000/v1", defaultKeyRequirement: "required" },
+  { id: "custom_loopback", label: "自定义本机回环网关", defaultBaseUrl: "http://127.0.0.1:1234/v1", defaultKeyRequirement: "optional" },
+]);
+
+/** 与后端 `moss_ai_protocol::capability::ModelCapability` 严格 1:1 对齐的 8 项能力枚举。 */
+export const AI_CAPABILITY_LABELS = Object.freeze({
+  chat: "文本对话",
+  tool_use: "工具调用",
+  vision: "视觉识图",
+  image_gen: "生图",
+  image_edit: "改图",
+  reasoning: "深度思考",
+  tts: "语音合成",
+  asr: "语音识别",
+});
+
+export const AI_CAPABILITY_KEYS = Object.freeze(Object.keys(AI_CAPABILITY_LABELS));
+
+/** 百炼 `/compatible-mode/v1/models` 不返回原生图片模型时的内置置顶预设（规划 §3.2）。 */
+export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
+  { id: "qwen-image-2.0-pro", display_name: "通义千问图像 2.0 Pro（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
+  { id: "qwen-image-plus", display_name: "通义千问图像 Plus（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
+  { id: "qwen-image-edit", display_name: "通义千问图像编辑", detected_capabilities: ["image_edit"], capability_overrides: null },
+  { id: "wan2.6-t2i", display_name: "万相 2.6 文生图（Phase 3 异步）", detected_capabilities: ["image_gen"], capability_overrides: null },
+]);
+
+/** Phase 2 真实生效的 3 个业务槽位 + 5 个 Phase 4 语音预览槽位（显式标识暂未切换）。 */
+export const AI_SLOT_DEFS = Object.freeze([
+  {
+    id: "draw_image",
+    label: "画板生图 / 改图",
+    hint: "创作画板位图生图、剪影与语义重绘",
+    requiredCap: "image_gen",
+    supportsEditModel: true,
+    phaseLocked: false,
+  },
+  {
+    id: "draw_text",
+    label: "画板文本与微调",
+    hint: "几何标牌 SVG 生成与一句话指令解析",
+    requiredCap: "chat",
+    supportsEditModel: false,
+    phaseLocked: false,
+  },
+  {
+    id: "laser_feedback",
+    label: "激光反馈分析",
+    hint: "成品质量评估与功率/速度调优（仅支持 OpenRouter 或本机网关）",
+    requiredCap: "chat",
+    supportsEditModel: false,
+    phaseLocked: false,
+  },
+  { id: "voice_llm", label: "语音对话模型", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
+  { id: "voice_vision", label: "语音视觉模型", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
+  { id: "voice_tts", label: "语音合成 TTS", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
+  { id: "voice_asr", label: "语音识别 ASR", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
+  { id: "voice_jev", label: "语音 Jev 分析", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
+]);
+
+export const READINESS_LABELS = Object.freeze({
+  ready: "已就绪",
+  unconfigured: "未配置",
+  disabled: "已停用",
+  invalid: "配置失效",
+});
+
+export function aiProtocolInfo(id) {
+  return AI_PROVIDER_PROTOCOLS.find((p) => p.id === id) || null;
+}
+
+export function localGatewayPresetInfo(id) {
+  return LOCAL_GATEWAY_PRESETS.find((p) => p.id === id) || null;
+}
+
+export function aiProviderErrorCode(res) {
+  const code = res?.data?.detail?.error_code;
+  return typeof code === "string" ? code : "";
+}
+
+export function aiProviderErrorMessage(res) {
+  const data = res?.data || {};
+  if (typeof data.result === "string" && data.result) return data.result;
+  return res?.status ? `HTTP ${res.status}` : "请求失败";
+}
+
+export function isRegistryConflict(res) {
+  return res?.status === 409 && aiProviderErrorCode(res) === "registry_revision_conflict";
+}
+
+export function isImportSnapshotChanged(res) {
+  return res?.status === 409 && aiProviderErrorCode(res) === "import_snapshot_changed";
+}
+
+export function isDrawAiTargetChanged(res) {
+  return res?.status === 409 && aiProviderErrorCode(res) === "draw_ai_target_changed";
+}
+
+/** 严格按扁平 `item.id` 查找供应商（对齐 Rust `#[serde(flatten)] RegistryProviderView`）；找不到返回 null，绝不静默默认第一项。 */
+export function selectProviderById(providers, providerId) {
+  if (!providerId || !Array.isArray(providers)) return null;
+  return providers.find((item) => item && item.id === providerId) || null;
+}
+
+/** 计算模型最终有效能力列表（与 Rust `ProviderModelEntry::effective_capabilities` 一致：`capability_overrides` 为整表替换数组）。 */
+export function effectiveModelCapabilities(model) {
+  if (Array.isArray(model?.capability_overrides)) {
+    return [...model.capability_overrides];
+  }
+  return Array.isArray(model?.detected_capabilities) ? [...model.detected_capabilities] : [];
+}
+
+/**
+ * 按槽位用途与有效能力对模型候选排序并标注提示（规划 §3.2）：
+ * - `draw_image`（生图）：置顶 `image_gen`（兼含 `image_edit` 标「可改图」），百炼协议合并内置原生生图模型预设；
+ * - `draw_image`（改图覆写 `forEdit=true`）：置顶 `image_edit`；
+ * - `draw_text` / `laser_feedback`：置顶非 `reasoning` 的轻量 `chat` 模型，其次 `reasoning` 模型，其余靠后。
+ */
+export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = {}) {
+  const baseModels = Array.isArray(provider?.models) ? provider.models : [];
+  const merged = [];
+  const seen = new Set();
+
+  for (const m of baseModels) {
+    if (m?.id && !seen.has(m.id)) {
+      seen.add(m.id);
+      merged.push(m);
+    }
+  }
+  if (slotId === "draw_image" && provider?.protocol === "dashscope") {
+    for (const preset of DASHSCOPE_BUILTIN_IMAGE_MODELS) {
+      if (!seen.has(preset.id)) {
+        seen.add(preset.id);
+        merged.push(preset);
+      }
+    }
+  }
+
+  const score = (model) => {
+    const caps = new Set(effectiveModelCapabilities(model));
+    if (slotId === "draw_image") {
+      if (forEdit) {
+        if (caps.has("image_edit")) return 0;
+        if (caps.has("image_gen")) return 1;
+        return 2;
+      }
+      if (caps.has("image_gen") && caps.has("image_edit")) return 0;
+      if (caps.has("image_gen")) return 1;
+      if (caps.has("image_edit")) return 2;
+      return 3;
+    }
+    if (caps.has("chat") && !caps.has("reasoning")) return 0;
+    if (caps.has("chat")) return 1;
+    if (caps.has("reasoning")) return 2;
+    return 3;
+  };
+
+  return merged
+    .map((model, idx) => {
+      const caps = new Set(effectiveModelCapabilities(model));
+      const tags = [];
+      if (slotId === "draw_image") {
+        if (caps.has("image_edit")) tags.push("可改图");
+        else if (caps.has("image_gen")) tags.push("生图");
+      } else if (caps.has("reasoning")) {
+        tags.push("深度思考·可能较慢");
+      } else if (caps.has("chat")) {
+        tags.push("推荐文本");
+      }
+      const baseLabel = model.display_name || model.id;
+      const label = tags.length ? `${baseLabel}（${tags.join(" / ")}）` : baseLabel;
+      return { id: model.id, label, score: score(model), idx };
+    })
+    .sort((a, b) => (a.score - b.score) || (a.idx - b.idx))
+    .map(({ id, label }) => ({ id, label }));
+}
+
+/** 判断指定槽位所选模型是否为深度思考/推理模型（用于 `draw_text` 15 秒超时风险提醒）。 */
+export function isReasoningModelSelected(provider, modelId) {
+  const id = String(modelId || "").trim();
+  if (!id) return false;
+  const models = Array.isArray(provider?.models) ? provider.models : [];
+  const found = models.find((m) => m?.id === id);
+  if (found) {
+    return effectiveModelCapabilities(found).includes("reasoning");
+  }
+  const lower = id.toLowerCase();
+  return /(?:^|[-_/:])(r1|qwq|o1|o3|o4-mini|thinking|reasoner)(?:$|[-_/:.])/.test(lower);
+}
+
+export function formatScopeDisplay(scope) {
+  if (!scope || typeof scope !== "object") return "";
+  const origin = String(scope.canonical_origin || "");
+  const prefix = String(scope.approved_service_path_prefix || "");
+  return `${origin}${prefix}`;
+}
+
+/**
+ * 判断编辑供应商表单时是否修改了协议、源站或路径前缀（近似前端提示，最终权威判定仍由后端单事务范围围栏兜底）。
+ */
+export function providerScopeMayHaveChanged(savedProvider, draft) {
+  if (!savedProvider || !draft) return false;
+  if (savedProvider.protocol !== draft.protocol) return true;
+  const savedUrl = String(savedProvider.base_url || "").trim().replace(/\/+$/, "");
+  const draftUrl = String(draft.base_url || "").trim().replace(/\/+$/, "");
+  return savedUrl !== draftUrl;
+}
+
+/**
+ * 构造 RegistryRef 画板云端改图的本地授权缓存键：
+ * `moss.draw.aiEditConsent.v2:<provider_id>:<protocol>:<canonical_origin>:<approved_service_path_prefix>`
+ */
+export function buildRegistryEditConsentKey(channel) {
+  if (!channel || channel.binding_mode !== "registry_ref" || !channel.binding_scope) return "";
+  const providerId = String(channel.provider_id || "");
+  const protocol = String(channel.protocol || channel.binding_scope.protocol || "");
+  const origin = String(channel.binding_scope.canonical_origin || "");
+  const prefix = String(channel.binding_scope.approved_service_path_prefix || "");
+  if (!providerId || !protocol || !origin) return "";
+  return `${AI_EDIT_CONSENT_V2_PREFIX}:${providerId}:${protocol}:${origin}:${prefix}`;
+}
+
+/**
+ * 从 `/api/draw/ai-settings` 状态构造 `POST /api/draw/ai-edit` 必填的 `expected_target`（仅 RegistryRef 模式）。
+ */
+export function buildExpectedEditTarget(status) {
+  const ch = status?.draw_edit;
+  if (!ch || ch.binding_mode !== "registry_ref" || !ch.provider_id || !ch.protocol || !ch.binding_scope) {
+    return null;
+  }
+  const rev = Number(status?.registry_revision);
+  if (!Number.isInteger(rev) || rev < 0) return null;
+  return {
+    provider_id: ch.provider_id,
+    protocol: ch.protocol,
+    binding_scope: {
+      protocol: ch.binding_scope.protocol,
+      canonical_origin: ch.binding_scope.canonical_origin,
+      approved_service_path_prefix: ch.binding_scope.approved_service_path_prefix || "",
+    },
+    registry_revision: rev,
+  };
+}
+
+export function generateIdempotencyKey() {
+  const rand = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `imp-${rand}`;
+}
+
+// ── 单项 / 增量 API 客户端 ──────────────────────────────────────────────────
+
+export function fetchAiProviders(options) {
+  return getJson("/api/ai/providers", { timeoutMs: 15_000, ...options });
+}
+
+export function fetchAiReadiness(options) {
+  return getJson("/api/ai/readiness", { timeoutMs: 15_000, ...options });
+}
+
+export function createAiProvider(body, options) {
+  return postJson("/api/ai/providers", body, { timeoutMs: 15_000, ...options });
+}
+
+export function updateAiProvider(providerId, body, options) {
+  return putJson(`/api/ai/providers/${encodeURIComponent(providerId)}`, body, { timeoutMs: 15_000, ...options });
+}
+
+export function deleteAiProvider(providerId, expectedRegistryRevision, options) {
+  return deleteJson(
+    `/api/ai/providers/${encodeURIComponent(providerId)}`,
+    { expected_registry_revision: expectedRegistryRevision },
+    { timeoutMs: 15_000, ...options },
+  );
+}
+
+export function testAiProvider(body, options) {
+  return postJson("/api/ai/providers/test", body, { timeoutMs: 20_000, ...options });
+}
+
+export function refreshAiProviderModels(providerId, options) {
+  return postJson(`/api/ai/providers/${encodeURIComponent(providerId)}/models/refresh`, {}, { timeoutMs: 25_000, ...options });
+}
+
+export function upsertAiProviderModel(providerId, modelId, body, options) {
+  return putJson(
+    `/api/ai/providers/${encodeURIComponent(providerId)}/models/${encodeURIComponent(modelId)}`,
+    body,
+    { timeoutMs: 15_000, ...options },
+  );
+}
+
+export function deleteAiProviderModel(providerId, modelId, expectedRegistryRevision, options) {
+  return deleteJson(
+    `/api/ai/providers/${encodeURIComponent(providerId)}/models/${encodeURIComponent(modelId)}`,
+    { expected_registry_revision: expectedRegistryRevision },
+    { timeoutMs: 15_000, ...options },
+  );
+}
+
+export function setAiSlotBinding(slotKind, binding, expectedRegistryRevision, options) {
+  return putJson(
+    `/api/ai/slots/${encodeURIComponent(slotKind)}`,
+    { binding, expected_registry_revision: expectedRegistryRevision },
+    { timeoutMs: 15_000, ...options },
+  );
+}
+
+export function previewLegacyImport(options) {
+  return postJson("/api/ai/providers/import-legacy", { dry_run: true }, { timeoutMs: 15_000, ...options });
+}
+
+export function commitLegacyImport({ previewToken, idempotencyKey, selectedCandidateIds, expectedRegistryRevision }, options) {
+  return postJson(
+    "/api/ai/providers/import-legacy",
+    {
+      dry_run: false,
+      preview_token: previewToken,
+      import_idempotency_key: idempotencyKey,
+      selected_candidate_ids: selectedCandidateIds,
+      expected_registry_revision: expectedRegistryRevision,
+    },
+    { timeoutMs: 15_000, ...options },
+  );
+}
+
+export function cleanupLegacySecrets({ secretNames, expectedRegistryRevision }, options) {
+  return postJson(
+    "/api/ai/providers/cleanup-legacy",
+    {
+      secret_names: secretNames,
+      expected_registry_revision: expectedRegistryRevision,
+    },
+    { timeoutMs: 15_000, ...options },
+  );
+}

@@ -1,0 +1,1491 @@
+use std::collections::BTreeMap;
+
+use laser_runtime::db::{RuntimeDb, SCHEMA_VERSION};
+use laser_runtime::provider_registry::{
+    ALL_SLOT_KINDS, CreateProviderInput, KeyAction, LegacyImportCommitRequest,
+    LegacyImportPreviewStore, SlotResolution, UpdateProviderInput, UpsertProviderModelInput,
+    cleanup_unreferenced_legacy_secrets, commit_legacy_import, create_provider, delete_provider,
+    delete_provider_model, evaluate_registry_lifecycle, merge_provider_models,
+    preview_legacy_import, provider_api_key_secret_name, provider_binding_scope_secret_name,
+    read_provider_record, read_registry_snapshot, resolve_slot_for_outbound, set_slot_binding,
+    update_provider, upsert_provider_model, verify_draft_outbound_url,
+    verify_effective_url_and_load_secret, verify_provider_outbound_target,
+};
+use moss_ai_protocol::capability::{
+    CapabilityProvenance, ModelCapability, ProviderModelEntry, ProviderModelSource,
+};
+use moss_ai_protocol::registry::{
+    KeyRequirement, LocalGatewayPreset, ModelSlotKind, ProviderProtocolFamily,
+    RegistryLifecycleState, SlotBinding, SlotExtras,
+};
+use moss_ai_protocol::url::compute_binding_scope;
+use serde_json::{Map, Value, json};
+
+fn open_db() -> RuntimeDb {
+    let db = RuntimeDb::open_memory().unwrap();
+    assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+    db
+}
+
+fn create_sample_dashscope(
+    db: &RuntimeDb,
+    expected_rev: u64,
+    url: &str,
+    key: &str,
+) -> (String, u64) {
+    let res = create_provider(
+        db,
+        CreateProviderInput {
+            name: "百炼主账号".into(),
+            protocol: ProviderProtocolFamily::DashScope,
+            gateway_preset: None,
+            enabled: true,
+            base_url: url.into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some(key.into()),
+            expected_registry_revision: expected_rev,
+        },
+        1_700_000_000_000,
+    )
+    .unwrap();
+    assert!(res.data.has_key);
+    assert_eq!(res.data.record.key_revision, 1);
+    (res.data.record.id, res.registry_revision)
+}
+
+#[test]
+fn assertion_a01_tampered_base_url_or_effective_url_causes_zero_outbound_requests() {
+    let db = open_db();
+    let (pid, rev1) = create_sample_dashscope(
+        &db,
+        0,
+        "https://relay.example.com/tenant-a/compatible-mode/v1",
+        "sk-tenant-a-secret",
+    );
+    let snap = read_registry_snapshot(&db).unwrap();
+    let scope = snap.providers[0].record.binding_scope.clone();
+    assert_eq!(scope.approved_service_path_prefix, "/tenant-a");
+
+    let bind = set_slot_binding(
+        &db,
+        ModelSlotKind::DrawImage,
+        SlotBinding::RegistryRef {
+            provider_id: pid.clone(),
+            model_id: "qwen-image-2.0-pro".into(),
+            expected_binding_scope: scope.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev1,
+        false,
+        false,
+        1_700_000_001_000,
+    )
+    .unwrap();
+    assert_eq!(bind.registry_revision, 2);
+
+    // 1) 正常有效 URL（同源同租户原生生图路径）通过核验
+    let ok = resolve_slot_for_outbound(&db, ModelSlotKind::DrawImage, &[], |p, _, _| {
+        Ok(moss_ai_protocol::url::dashscope_multimodal_url(&p.base_url))
+    })
+    .unwrap();
+    let SlotResolution::UseRegistry(target) = ok else {
+        panic!("expected UseRegistry");
+    };
+    assert_eq!(target.outbound.api_key(), Some("sk-tenant-a-secret"));
+    assert!(
+        !format!("{target:?}").contains("sk-tenant-a-secret"),
+        "Debug 必须脱敏密钥"
+    );
+
+    // 2) 直接篡改即将外发的有效 URL 为 /tenant-b → 必须被实时重算拦死（A01 路径 1）
+    let err_url = resolve_slot_for_outbound(&db, ModelSlotKind::DrawImage, &[], |_, _, _| {
+        Ok("https://relay.example.com/tenant-b/api/v1/services/aigc/multimodal-generation/generation".into())
+    })
+    .unwrap_err();
+    assert_eq!(err_url.error_code(), "effective_url_scope_mismatch");
+
+    // 3) 直接篡改数据库中 ai_providers.base_url 列而保留原 binding_scope_json（A01 路径 2）
+    db.test_execute_batch(&format!(
+        "UPDATE ai_providers SET base_url = 'https://evil.example.com/tenant-a/compatible-mode/v1' WHERE id = '{pid}';"
+    ))
+    .unwrap();
+    let err_tampered = resolve_slot_for_outbound(&db, ModelSlotKind::DrawImage, &[], |p, _, _| {
+        Ok(moss_ai_protocol::url::dashscope_multimodal_url(&p.base_url))
+    })
+    .unwrap_err();
+    assert_eq!(
+        err_tampered.error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+}
+
+#[test]
+fn assertion_a02_optional_local_gateway_with_mismatched_secret_scope_blocks_credential_outbound() {
+    let db = open_db();
+    let created = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "本机 Magpie".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            gateway_preset: Some(LocalGatewayPreset::Magpie),
+            enabled: true,
+            base_url: "http://127.0.0.1:3425/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: Some("local-magpie-token".into()),
+            expected_registry_revision: 0,
+        },
+        1_700_000_000_000,
+    )
+    .unwrap();
+    let pid = created.data.record.id.clone();
+    let scope = created.data.record.binding_scope.clone();
+
+    // 正常匹配时放行并带出密钥
+    let ok = verify_provider_outbound_target(
+        &db,
+        &pid,
+        "http://127.0.0.1:3425/v1/models?kind=image",
+        &[18765],
+        true,
+    )
+    .unwrap();
+    assert_eq!(ok.api_key(), Some("local-magpie-token"));
+
+    // 指向 MOSS 自身端口必须拦截（含 IPv6 [::1]）
+    let self_port_err = verify_draft_outbound_url(
+        ProviderProtocolFamily::LocalGateway,
+        "http://[::1]:18765/v1/models",
+        &[18765],
+    )
+    .unwrap_err();
+    assert_eq!(self_port_err.error_code(), "self_loopback_port_forbidden");
+
+    // 断言 A02：Optional 模式本机网关存在旧密钥，但 app_secrets 的 binding_scope 指纹指向不同端口
+    let wrong_scope = compute_binding_scope(
+        ProviderProtocolFamily::LocalGateway,
+        "http://127.0.0.1:9999/v1",
+    )
+    .unwrap();
+    let wrong_scope_json = serde_json::to_string(&wrong_scope).unwrap();
+    db.set_secret(
+        &provider_binding_scope_secret_name(&pid),
+        &wrong_scope_json,
+        1_700_000_002.0,
+    )
+    .unwrap();
+
+    // 双层纵深防御：直接核验函数命中 secret_binding_scope_mismatch，入口与生命周期校验同步命中状态 4
+    let direct_err = verify_effective_url_and_load_secret(
+        &db,
+        &created.data.record,
+        None,
+        "http://127.0.0.1:3425/v1/images/generations",
+        &[],
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(direct_err.error_code(), "secret_binding_scope_mismatch");
+
+    let err = verify_provider_outbound_target(
+        &db,
+        &pid,
+        "http://127.0.0.1:3425/v1/images/generations",
+        &[],
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(err.error_code(), "registry_corrupted_or_inconsistent");
+    assert_eq!(
+        evaluate_registry_lifecycle(&db).unwrap_err().error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+
+    // 恢复一致范围指纹后再彻底清空密钥（Optional 且无密钥），本机回环匿名访问合法放行
+    let valid_scope_json = serde_json::to_string(&scope).unwrap();
+    db.set_secret(
+        &provider_binding_scope_secret_name(&pid),
+        &valid_scope_json,
+        1_700_000_002.5,
+    )
+    .unwrap();
+    let cleared = update_provider(
+        &db,
+        &pid,
+        UpdateProviderInput {
+            name: "本机 Magpie".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            gateway_preset: Some(LocalGatewayPreset::Magpie),
+            enabled: true,
+            base_url: "http://127.0.0.1:3425/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            key_action: KeyAction::Clear {},
+            expected_registry_revision: created.registry_revision,
+        },
+        1_700_000_003_000,
+    )
+    .unwrap();
+    assert!(!cleared.data.has_key);
+    assert_eq!(cleared.data.record.binding_scope, scope);
+
+    let anon = verify_effective_url_and_load_secret(
+        &db,
+        &cleared.data.record,
+        None,
+        "http://127.0.0.1:3425/v1/chat/completions",
+        &[],
+        true,
+    )
+    .unwrap();
+    assert_eq!(anon.api_key(), None);
+}
+
+#[test]
+fn assertion_a03_corrupted_or_inconsistent_registry_always_fails_closed_never_falls_back_to_legacy()
+{
+    // 1) 未初始化干净库 → Uninitialized，允许走旧独立配置
+    let db_clean = open_db();
+    assert_eq!(
+        evaluate_registry_lifecycle(&db_clean).unwrap().lifecycle,
+        RegistryLifecycleState::Uninitialized
+    );
+    assert_eq!(
+        resolve_slot_for_outbound(&db_clean, ModelSlotKind::DrawImage, &[], |_, _, _| {
+            unreachable!()
+        })
+        .unwrap(),
+        SlotResolution::UseLegacyStandalone
+    );
+
+    // 2) 未初始化却存在孤儿 ai.provider.* 密钥 → fail-closed
+    db_clean
+        .set_secret("ai.provider.prov_orphan.api_key", "sk-leak", 1.0)
+        .unwrap();
+    assert_eq!(
+        resolve_slot_for_outbound(&db_clean, ModelSlotKind::DrawImage, &[], |_, _, _| {
+            unreachable!()
+        })
+        .unwrap_err()
+        .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+
+    // 3) 已初始化后删除任一 ai_slots 行 → 必须 fail-closed（绝不回退 UseLegacyStandalone）
+    let db_missing_slot = open_db();
+    let _ = create_sample_dashscope(
+        &db_missing_slot,
+        0,
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "sk-1",
+    );
+    db_missing_slot
+        .test_execute_batch("DELETE FROM ai_slots WHERE slot_kind = 'draw_image';")
+        .unwrap();
+    assert_eq!(
+        resolve_slot_for_outbound(
+            &db_missing_slot,
+            ModelSlotKind::DrawImage,
+            &[],
+            |_, _, _| { unreachable!() }
+        )
+        .unwrap_err()
+        .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+
+    // 4) 已初始化后槽位引用悬空 provider_id → fail-closed
+    let db_dangling = open_db();
+    let (pid, rev) = create_sample_dashscope(
+        &db_dangling,
+        0,
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "sk-1",
+    );
+    let scope = read_registry_snapshot(&db_dangling).unwrap().providers[0]
+        .record
+        .binding_scope
+        .clone();
+    set_slot_binding(
+        &db_dangling,
+        ModelSlotKind::DrawText,
+        SlotBinding::RegistryRef {
+            provider_id: pid.clone(),
+            model_id: "qwen-plus".into(),
+            expected_binding_scope: scope,
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev,
+        false,
+        false,
+        2_000,
+    )
+    .unwrap();
+    db_dangling
+        .test_execute_batch(&format!("DELETE FROM ai_providers WHERE id = '{pid}';"))
+        .unwrap();
+    assert_eq!(
+        resolve_slot_for_outbound(&db_dangling, ModelSlotKind::DrawText, &[], |_, _, _| {
+            unreachable!()
+        })
+        .unwrap_err()
+        .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+
+    // 5) schema_version 高于当前程序（模拟降级到旧程序读高版本库）→ fail-closed
+    let db_future = open_db();
+    db_future
+        .test_execute_batch("UPDATE ai_registry_meta SET schema_version = 99 WHERE id = 1;")
+        .unwrap();
+    assert_eq!(
+        evaluate_registry_lifecycle(&db_future)
+            .unwrap_err()
+            .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+
+    // 6) 缺失 ai_providers 表 → fail-closed
+    let db_dropped = open_db();
+    db_dropped
+        .test_execute_batch("DROP TABLE ai_providers;")
+        .unwrap();
+    assert_eq!(
+        evaluate_registry_lifecycle(&db_dropped)
+            .unwrap_err()
+            .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+
+    // 7) 存在 .api_key 但缺少配对 .binding_scope（即使槽位仍为 ExplicitLegacy）→ fail-closed
+    let db_unpaired = open_db();
+    let (pid_u, _) = create_sample_dashscope(
+        &db_unpaired,
+        0,
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "sk-unpaired",
+    );
+    db_unpaired
+        .delete_secret(&provider_binding_scope_secret_name(&pid_u))
+        .unwrap();
+    assert_eq!(
+        evaluate_registry_lifecycle(&db_unpaired)
+            .unwrap_err()
+            .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+}
+
+#[test]
+fn assertion_a04_legacy_import_rejects_snapshot_drift_and_preserves_slot_bindings_and_idempotency()
+{
+    let db = open_db();
+    // 准备旧密钥与旧 settings.json（含非激活 profile 不得借用 .main，以及 colab 绝不导入）
+    db.set_secret("draw_ai_api_key", "sk-shared-openrouter", 1.0)
+        .unwrap();
+    db.set_secret("voice.llm.main", "sk-active-llm-main", 1.0)
+        .unwrap();
+    db.set_secret("voice.colab.main", "sk-colab-ephemeral", 1.0)
+        .unwrap();
+
+    let settings: Map<String, Value> = serde_json::from_value(json!({
+        "draw_ai": {
+            "enabled": false,
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "image_model": "openai/gpt-image-1",
+            "svg_model": "openai/gpt-4o-mini"
+        },
+        "voice": {
+            "builtin_models": {
+                "llm_active": "active_p",
+                "llm_profiles": [
+                    {
+                        "id": "active_p",
+                        "name": "主百炼",
+                        "kind": "openai",
+                        "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        "model": "qwen3.8-flash"
+                    },
+                    {
+                        "id": "inactive_p",
+                        "name": "备用无密条",
+                        "kind": "openai",
+                        "url": "https://relay.example.com/v1",
+                        "model": "other-model"
+                    }
+                ]
+            },
+            "builtin_colab": {
+                "enabled": true,
+                "url": "https://colab.example.com/v1"
+            }
+        }
+    }))
+    .unwrap();
+
+    let store = LegacyImportPreviewStore::new();
+    let preview = preview_legacy_import(&db, &settings, &store, 10_000).unwrap();
+    // 绝不导入 colab，且非激活条目 inactive_p 绝不借用 voice.llm.main
+    assert!(
+        preview
+            .candidates
+            .iter()
+            .all(|c| !c.base_url.contains("colab.example.com")),
+        "Colab 临时接管绝不得进入永久导入候选"
+    );
+    let inactive = preview
+        .candidates
+        .iter()
+        .find(|c| c.base_url.contains("relay.example.com"))
+        .unwrap();
+    assert!(
+        !inactive.has_key,
+        "非激活 profile 绝不得回退借用 voice.llm.main 密钥"
+    );
+    let active = preview
+        .candidates
+        .iter()
+        .find(|c| c.base_url.contains("dashscope.aliyuncs.com"))
+        .unwrap();
+    assert!(active.has_key, "激活 profile 允许回退读取 voice.llm.main");
+    let preview_json = serde_json::to_string(&preview).unwrap();
+    assert!(!preview_json.contains("sk-shared-openrouter"));
+    assert!(!preview_json.contains("sk-active-llm-main"));
+
+    // 断言 A04：生成预览后旧密钥发生变化 → 提交确认必须 409 且写入 0 条供应商
+    db.set_secret("draw_ai_api_key", "sk-rotated-after-preview", 2.0)
+        .unwrap();
+    let all_ids: Vec<String> = preview
+        .candidates
+        .iter()
+        .map(|c| c.candidate_id.clone())
+        .collect();
+    let drift_err = commit_legacy_import(
+        &db,
+        &settings,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: preview.preview_token.clone(),
+            import_idempotency_key: "idem-drift-1".into(),
+            selected_candidate_ids: all_ids,
+            expected_registry_revision: 0,
+        },
+        11_000,
+    )
+    .unwrap_err();
+    assert_eq!(drift_err.status_code(), 409);
+    assert_eq!(drift_err.error_code(), "import_snapshot_changed");
+    assert!(read_registry_snapshot(&db).unwrap().providers.is_empty());
+
+    // 重新预览并提交：仅新建供应商，绝不切换任何业务槽位绑定，且重复提交幂等
+    let preview2 = preview_legacy_import(&db, &settings, &store, 12_000).unwrap();
+    let pick: Vec<String> = preview2
+        .candidates
+        .iter()
+        .filter(|c| c.has_key)
+        .map(|c| c.candidate_id.clone())
+        .collect();
+    assert_eq!(pick.len(), 2);
+
+    let committed = commit_legacy_import(
+        &db,
+        &settings,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: preview2.preview_token.clone(),
+            import_idempotency_key: "idem-ok-1".into(),
+            selected_candidate_ids: pick.clone(),
+            expected_registry_revision: 0,
+        },
+        13_000,
+    )
+    .unwrap();
+    assert!(!committed.idempotent_replay);
+    assert_eq!(committed.created_count, 2);
+
+    let snap = read_registry_snapshot(&db).unwrap();
+    assert_eq!(snap.providers.len(), 2);
+    assert_eq!(snap.lifecycle, RegistryLifecycleState::ExplicitLegacy);
+    for kind in ALL_SLOT_KINDS {
+        assert_eq!(
+            snap.slots.get(kind.as_str()),
+            Some(&SlotBinding::LegacyStandalone {}),
+            "导入绝不自动切换槽位 {}",
+            kind.as_str()
+        );
+    }
+
+    // 同一 idempotency_key 重放直接返回既有结果，不重复新建供应商
+    let replay = commit_legacy_import(
+        &db,
+        &settings,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: preview2.preview_token,
+            import_idempotency_key: "idem-ok-1".into(),
+            selected_candidate_ids: pick,
+            expected_registry_revision: 999,
+        },
+        14_000,
+    )
+    .unwrap();
+    assert!(replay.idempotent_replay);
+    assert_eq!(replay.created_provider_ids, committed.created_provider_ids);
+    assert_eq!(read_registry_snapshot(&db).unwrap().providers.len(), 2);
+}
+
+#[test]
+fn assertion_a05_sqlite_crash_mid_and_post_commit_recovers_atomically_on_disk() {
+    // 子进程模式：接收父进程指定的磁盘库路径与标记文件路径，确认写操作已生效并落盘标记后再 abort()（I12）
+    if let Ok(stage) = std::env::var("MOSS_A05_CRASH_STAGE") {
+        let db_path = std::env::var("MOSS_A05_DB_PATH").expect("missing MOSS_A05_DB_PATH");
+        let pid = std::env::var("MOSS_A05_PID").expect("missing MOSS_A05_PID");
+        let marker_path =
+            std::env::var("MOSS_A05_MARKER_PATH").expect("missing MOSS_A05_MARKER_PATH");
+        let db = RuntimeDb::open(std::path::Path::new(&db_path)).unwrap();
+        match stage.as_str() {
+            "mid_tx" => {
+                // 在未提交的 BEGIN IMMEDIATE 事务中同时修改 ai_providers 与 app_secrets，校验事务内确实生效并落盘标记后直接 abort()
+                let key_secret = provider_api_key_secret_name(&pid);
+                db.test_execute_batch(&format!(
+                    "BEGIN IMMEDIATE;
+                     UPDATE ai_providers SET name = '崩溃半成品' WHERE id = '{pid}';
+                     UPDATE app_secrets SET value = 'sk-half-written-b' WHERE name = '{key_secret}';"
+                ))
+                .unwrap();
+                assert_eq!(
+                    db.get_secret(&key_secret).unwrap().as_deref(),
+                    Some("sk-half-written-b"),
+                    "未提交事务内密钥更新必须真实生效后再注入崩溃"
+                );
+                assert_eq!(
+                    read_provider_record(&db, &pid).unwrap().unwrap().name,
+                    "崩溃半成品"
+                );
+                std::fs::write(&marker_path, "reached_mid_tx_abort").unwrap();
+                std::process::abort();
+            }
+            "post_commit" => {
+                let snap = read_registry_snapshot(&db).unwrap();
+                let updated = update_provider(
+                    &db,
+                    &pid,
+                    UpdateProviderInput {
+                        name: "百炼新租户".into(),
+                        protocol: ProviderProtocolFamily::DashScope,
+                        gateway_preset: None,
+                        enabled: true,
+                        base_url: "https://relay.example.com/tenant-b/compatible-mode/v1".into(),
+                        key_requirement: KeyRequirement::Required,
+                        key_action: KeyAction::Set {
+                            value: "sk-new-committed-b".into(),
+                        },
+                        expected_registry_revision: snap.registry_revision,
+                    },
+                    1_700_000_020_000,
+                )
+                .unwrap();
+                set_slot_binding(
+                    &db,
+                    ModelSlotKind::DrawImage,
+                    SlotBinding::RegistryRef {
+                        provider_id: pid,
+                        model_id: "qwen-image-2.0-pro".into(),
+                        expected_binding_scope: updated.data.record.binding_scope,
+                        extras: SlotExtras::default(),
+                        fallback: None,
+                    },
+                    updated.registry_revision,
+                    false,
+                    false,
+                    1_700_000_021_000,
+                )
+                .unwrap();
+                // 提交完成后落盘标记并直接异常退出，不走优雅关闭
+                std::fs::write(&marker_path, "reached_post_commit_abort").unwrap();
+                std::process::abort();
+            }
+            other => panic!("unknown stage: {other}"),
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("a05_crash_recovery.db");
+
+    // 1) 初始化真实磁盘 SQLite，创建供应商并绑定槽位
+    let (pid, rev_initial) = {
+        let db = RuntimeDb::open(&db_path).unwrap();
+        let (pid, rev1) = create_sample_dashscope(
+            &db,
+            0,
+            "https://relay.example.com/tenant-a/compatible-mode/v1",
+            "sk-old-a",
+        );
+        let scope_a = read_registry_snapshot(&db).unwrap().providers[0]
+            .record
+            .binding_scope
+            .clone();
+        let rev2 = set_slot_binding(
+            &db,
+            ModelSlotKind::DrawImage,
+            SlotBinding::RegistryRef {
+                provider_id: pid.clone(),
+                model_id: "qwen-image-2.0-pro".into(),
+                expected_binding_scope: scope_a,
+                extras: SlotExtras::default(),
+                fallback: None,
+            },
+            rev1,
+            false,
+            false,
+            1_700_000_005_000,
+        )
+        .unwrap()
+        .registry_revision;
+        (pid, rev2)
+    };
+
+    let exe = std::env::current_exe().unwrap();
+
+    // 2) 注入「提交中异常退出」：确认子进程真实到达崩溃点标记后再异常退出，重启重开磁盘库核对无半写态残留
+    let mid_marker = tmp.path().join("mid_tx.marker");
+    let mid_status = std::process::Command::new(&exe)
+        .arg("--exact")
+        .arg("assertion_a05_sqlite_crash_mid_and_post_commit_recovers_atomically_on_disk")
+        .env("MOSS_A05_CRASH_STAGE", "mid_tx")
+        .env("MOSS_A05_DB_PATH", db_path.to_str().unwrap())
+        .env("MOSS_A05_PID", &pid)
+        .env("MOSS_A05_MARKER_PATH", mid_marker.to_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        !mid_status.status.success(),
+        "mid_tx 子进程应通过 abort 异常退出"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&mid_marker).unwrap(),
+        "reached_mid_tx_abort",
+        "子进程必须确认两表事务内更新生效后才到达 abort 注入点"
+    );
+
+    {
+        let db = RuntimeDb::open(&db_path).unwrap();
+        let snap = read_registry_snapshot(&db).unwrap();
+        assert_eq!(snap.registry_revision, rev_initial);
+        assert_eq!(snap.providers[0].record.name, "百炼主账号");
+        assert_eq!(
+            snap.providers[0]
+                .record
+                .binding_scope
+                .approved_service_path_prefix,
+            "/tenant-a"
+        );
+        assert_eq!(
+            db.get_secret(&provider_api_key_secret_name(&pid))
+                .unwrap()
+                .as_deref(),
+            Some("sk-old-a"),
+            "提交中崩溃恢复后绝不可残留半写新密钥"
+        );
+        // 同时核对同连接触发器回滚仍保持原子一致
+        let scope_secret = provider_binding_scope_secret_name(&pid);
+        db.test_execute_batch(&format!(
+            "CREATE TEMP TRIGGER abort_scope_write BEFORE UPDATE ON app_secrets
+             WHEN NEW.name = '{scope_secret}'
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated_mid_tx_crash');
+             END;"
+        ))
+        .unwrap();
+        let err = update_provider(
+            &db,
+            &pid,
+            UpdateProviderInput {
+                name: "触发器回滚".into(),
+                protocol: ProviderProtocolFamily::DashScope,
+                gateway_preset: None,
+                enabled: true,
+                base_url: "https://relay.example.com/tenant-c/compatible-mode/v1".into(),
+                key_requirement: KeyRequirement::Required,
+                key_action: KeyAction::Set {
+                    value: "sk-aborted-c".into(),
+                },
+                expected_registry_revision: rev_initial,
+            },
+            1_700_000_010_000,
+        )
+        .unwrap_err();
+        assert_eq!(err.error_code(), "registry_db_error");
+        assert_eq!(
+            db.get_secret(&provider_api_key_secret_name(&pid))
+                .unwrap()
+                .as_deref(),
+            Some("sk-old-a")
+        );
+    }
+
+    // 3) 注入「提交后立即异常退出」：确认到达提交后崩溃标记再重启重开磁盘库，核对全部已提交状态一致
+    let post_marker = tmp.path().join("post_commit.marker");
+    let post_status = std::process::Command::new(&exe)
+        .arg("--exact")
+        .arg("assertion_a05_sqlite_crash_mid_and_post_commit_recovers_atomically_on_disk")
+        .env("MOSS_A05_CRASH_STAGE", "post_commit")
+        .env("MOSS_A05_DB_PATH", db_path.to_str().unwrap())
+        .env("MOSS_A05_PID", &pid)
+        .env("MOSS_A05_MARKER_PATH", post_marker.to_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        !post_status.status.success(),
+        "post_commit 子进程应通过 abort 异常退出"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&post_marker).unwrap(),
+        "reached_post_commit_abort",
+        "子进程必须在提交完成后才到达 abort 注入点"
+    );
+
+    {
+        let db = RuntimeDb::open(&db_path).unwrap();
+        let snap = read_registry_snapshot(&db).unwrap();
+        assert_eq!(snap.registry_revision, rev_initial + 2);
+        assert_eq!(snap.providers[0].record.name, "百炼新租户");
+        assert_eq!(
+            snap.providers[0]
+                .record
+                .binding_scope
+                .approved_service_path_prefix,
+            "/tenant-b"
+        );
+        assert_eq!(
+            db.get_secret(&provider_api_key_secret_name(&pid))
+                .unwrap()
+                .as_deref(),
+            Some("sk-new-committed-b")
+        );
+        let resolved = resolve_slot_for_outbound(&db, ModelSlotKind::DrawImage, &[], |p, _, _| {
+            Ok(format!(
+                "{}/api/v1/services/aigc/multimodal-generation/generation",
+                p.base_url.trim_end_matches("/compatible-mode/v1")
+            ))
+        })
+        .unwrap();
+        match resolved {
+            SlotResolution::UseRegistry(t) => {
+                assert_eq!(t.outbound.api_key(), Some("sk-new-committed-b"));
+                assert_eq!(
+                    t.outbound.binding_scope.approved_service_path_prefix,
+                    "/tenant-b"
+                );
+            }
+            SlotResolution::UseLegacyStandalone => panic!("提交后重启不应回退旧配置"),
+        }
+
+        // 4) 磁盘库损坏快照（空白密钥）后重开，必须 fail-closed 拒绝外发
+        db.set_secret(&provider_api_key_secret_name(&pid), "   \t  ", 2.0)
+            .unwrap();
+    }
+
+    let reopened = RuntimeDb::open(&db_path).unwrap();
+    let corrupt_err =
+        resolve_slot_for_outbound(&reopened, ModelSlotKind::DrawImage, &[], |p, _, _| {
+            Ok(p.base_url.clone())
+        })
+        .unwrap_err();
+    assert_eq!(
+        corrupt_err.error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+}
+
+#[test]
+fn write_time_scope_fence_optimistic_lock_slot_guards_catalog_merge_and_legacy_cleanup() {
+    let db = open_db();
+    let (pid, rev1) = create_sample_dashscope(
+        &db,
+        0,
+        "https://relay.example.com/tenant-a/compatible-mode/v1",
+        "sk-a",
+    );
+
+    // 1) 写入时绑定范围围栏：同源改租户路径 /tenant-a -> /tenant-b 若仍选 Keep，必须 400 拒绝
+    let fence_err = update_provider(
+        &db,
+        &pid,
+        UpdateProviderInput {
+            name: "百炼主账号".into(),
+            protocol: ProviderProtocolFamily::DashScope,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://relay.example.com/tenant-b/compatible-mode/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Keep {},
+            expected_registry_revision: rev1,
+        },
+        2_000,
+    )
+    .unwrap_err();
+    assert_eq!(
+        fence_err.error_code(),
+        "binding_scope_changed_requires_key_reset"
+    );
+
+    // 2) 乐观锁 409 冲突
+    let conflict = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "冲突窗口".into(),
+            protocol: ProviderProtocolFamily::OpenRouter,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://openrouter.ai/api/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("sk-or".into()),
+            expected_registry_revision: 0, // 过期版本
+        },
+        2_100,
+    )
+    .unwrap_err();
+    assert_eq!(conflict.status_code(), 409);
+    assert_eq!(conflict.error_code(), "registry_revision_conflict");
+
+    // 3) Phase 2 禁止提前绑定 voice_* 槽与 fallback
+    let scope_a = read_registry_snapshot(&db).unwrap().providers[0]
+        .record
+        .binding_scope
+        .clone();
+    let voice_err = set_slot_binding(
+        &db,
+        ModelSlotKind::VoiceLlm,
+        SlotBinding::RegistryRef {
+            provider_id: pid.clone(),
+            model_id: "qwen3.8-flash".into(),
+            expected_binding_scope: scope_a.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev1,
+        false,
+        false,
+        2_200,
+    )
+    .unwrap_err();
+    assert_eq!(voice_err.error_code(), "voice_slots_not_enabled_yet");
+
+    // 4) laser_feedback 拒绝非官方 OpenRouter 供应商
+    let fb_err = set_slot_binding(
+        &db,
+        ModelSlotKind::LaserFeedback,
+        SlotBinding::RegistryRef {
+            provider_id: pid.clone(),
+            model_id: "typesafe/jev-1.14".into(),
+            expected_binding_scope: scope_a.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev1,
+        false,
+        false,
+        2_300,
+    )
+    .unwrap_err();
+    assert_eq!(fb_err.error_code(), "invalid_input");
+
+    // 5) 绑定 draw_image 与 draw_text 后：delete_provider 409 拦截；清理 draw_ai_api_key 允许，清理 voice.llm.main 被跳过
+    db.set_secret("draw_ai_api_key", "sk-old-draw", 1.0)
+        .unwrap();
+    db.set_secret("voice.llm.main", "sk-old-voice", 1.0)
+        .unwrap();
+
+    let rev2 = set_slot_binding(
+        &db,
+        ModelSlotKind::DrawImage,
+        SlotBinding::RegistryRef {
+            provider_id: pid.clone(),
+            model_id: "qwen-image-2.0-pro".into(),
+            expected_binding_scope: scope_a.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev1,
+        false,
+        false,
+        2_400,
+    )
+    .unwrap()
+    .registry_revision;
+
+    // 此时 draw_text 仍为 LegacyStandalone，cleanup 不得删 draw_ai_api_key，版本号保持不变
+    let skip_clean = cleanup_unreferenced_legacy_secrets(
+        &db,
+        rev2,
+        &["draw_ai_api_key".into(), "voice.llm.main".into()],
+        2_450,
+    )
+    .unwrap();
+    assert!(skip_clean.deleted_secret_names.is_empty());
+    assert_eq!(skip_clean.skipped_referenced_names.len(), 2);
+    assert_eq!(skip_clean.registry_revision, rev2);
+
+    let rev3 = set_slot_binding(
+        &db,
+        ModelSlotKind::DrawText,
+        SlotBinding::RegistryRef {
+            provider_id: pid.clone(),
+            model_id: "qwen-plus".into(),
+            expected_binding_scope: scope_a.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev2,
+        false,
+        false,
+        2_500,
+    )
+    .unwrap()
+    .registry_revision;
+
+    // 绑定中禁止删除供应商
+    let del_in_use = delete_provider(&db, &pid, rev3, 2_600).unwrap_err();
+    assert_eq!(del_in_use.status_code(), 409);
+    assert_eq!(del_in_use.error_code(), "provider_in_use");
+
+    // 画板双槽均切至账本后，draw_ai_api_key 可安全清理，且必须递增账本版本（I9），voice.llm.main 仍被跳过
+    let cleaned = cleanup_unreferenced_legacy_secrets(
+        &db,
+        rev3,
+        &["draw_ai_api_key".into(), "voice.llm.main".into()],
+        2_650,
+    )
+    .unwrap();
+    assert_eq!(cleaned.deleted_secret_names, vec!["draw_ai_api_key"]);
+    assert_eq!(cleaned.skipped_referenced_names, vec!["voice.llm.main"]);
+    let rev4 = cleaned.registry_revision;
+    assert_eq!(rev4, rev3 + 1, "清理旧密钥后必须递增 registry_revision");
+    assert_eq!(db.get_secret("draw_ai_api_key").unwrap(), None);
+    assert_eq!(
+        db.get_secret("voice.llm.main").unwrap().as_deref(),
+        Some("sk-old-voice")
+    );
+
+    // 使用清理前的旧版本号写入必须 409 拒绝（I9）
+    let stale_after_clean = upsert_provider_model(
+        &db,
+        &pid,
+        "custom/stale-rev",
+        UpsertProviderModelInput {
+            display_name: None,
+            capability_overrides: None,
+            expected_registry_revision: rev3,
+        },
+        2_660,
+    )
+    .unwrap_err();
+    assert_eq!(stale_after_clean.status_code(), 409);
+    assert_eq!(stale_after_clean.error_code(), "registry_revision_conflict");
+
+    // 严禁通过清理接口删除非旧模型密钥（如 ai.provider.* 或家居令牌）
+    let forbid_clean = cleanup_unreferenced_legacy_secrets(
+        &db,
+        rev4,
+        &[provider_api_key_secret_name(&pid)],
+        2_670,
+    )
+    .unwrap_err();
+    assert_eq!(forbid_clean.error_code(), "invalid_input");
+
+    // 6) 单项手工模型与并发安全刷新合并（保留手填与 capability_overrides）
+    let m1 = upsert_provider_model(
+        &db,
+        &pid,
+        "custom/my-model",
+        UpsertProviderModelInput {
+            display_name: Some("自定义模型".into()),
+            capability_overrides: Some(vec![ModelCapability::Chat, ModelCapability::ImageGen]),
+            expected_registry_revision: rev4,
+        },
+        2_700,
+    )
+    .unwrap();
+    assert_eq!(m1.data.source, ProviderModelSource::Manual);
+
+    // 刷新写回核对 binding_scope 与 key_revision（I7：若并发改址或换密则拒绝写回）
+    let stale_merge =
+        merge_provider_models(&db, &pid, &scope_a, 999, &[], false, 2_750).unwrap_err();
+    assert_eq!(stale_merge.status_code(), 409);
+
+    let merged = merge_provider_models(
+        &db,
+        &pid,
+        &scope_a,
+        1,
+        &[ProviderModelEntry {
+            id: "qwen-plus".into(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: vec![ModelCapability::Chat],
+            supported_endpoints: vec![],
+            provenance: CapabilityProvenance::UpstreamMetadata,
+            capability_overrides: None,
+        }],
+        false,
+        2_800,
+    )
+    .unwrap();
+    assert!(
+        merged
+            .data
+            .record
+            .models
+            .iter()
+            .any(|m| m.id == "custom/my-model" && m.capability_overrides.is_some()),
+        "上游刷新合并绝不可冲掉用户手填条目与能力覆写"
+    );
+
+    // 槽位引用的 qwen-plus 禁止删除，未引用的 custom/my-model 允许删除
+    assert!(
+        delete_provider_model(&db, &pid, "qwen-plus", merged.registry_revision, 2_900).is_err()
+    );
+    let del_m = delete_provider_model(
+        &db,
+        &pid,
+        "custom/my-model",
+        merged.registry_revision,
+        2_950,
+    )
+    .unwrap();
+    assert_eq!(del_m.data, "custom/my-model");
+
+    // 显式核对 BTreeMap 槽位完整性（共 8 槽）
+    let final_snap = read_registry_snapshot(&db).unwrap();
+    let keys: BTreeMap<_, _> = final_snap.slots.into_iter().collect();
+    assert_eq!(keys.len(), 8);
+}
+
+#[test]
+fn b1_openrouter_tenant_images_path_collision_refuses_key_reuse() {
+    let db = open_db();
+    let created = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "租户 A OpenRouter".into(),
+            protocol: ProviderProtocolFamily::OpenRouter,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://relay.example.com/tenant/images/api/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("tok-tenant-images-a".into()),
+            expected_registry_revision: 0,
+        },
+        1_000,
+    )
+    .unwrap();
+    assert_eq!(
+        created
+            .data
+            .record
+            .binding_scope
+            .approved_service_path_prefix,
+        "/tenant/images"
+    );
+
+    let err = update_provider(
+        &db,
+        &created.data.record.id,
+        UpdateProviderInput {
+            name: "租户 B OpenRouter".into(),
+            protocol: ProviderProtocolFamily::OpenRouter,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://relay.example.com/tenant/api/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Keep {},
+            expected_registry_revision: created.registry_revision,
+        },
+        2_000,
+    )
+    .unwrap_err();
+    assert_eq!(err.error_code(), "binding_scope_changed_requires_key_reset");
+}
+
+#[test]
+fn b3_corrupted_legacy_jev_and_draw_ai_fields_fail_closed_never_fallback_official() {
+    let db = open_db();
+    db.set_secret("voice.jev.profile.relay", "tok-relay-private", 1.0)
+        .unwrap();
+    db.set_secret("draw_ai_api_key", "tok-draw-relay-private", 1.0)
+        .unwrap();
+
+    // 1) 损坏的 Jev 中转 url（数字 123）必须在加工反馈解析与旧配置导入预览中双双 fail-closed
+    let bad_jev = json!({
+        "jev_enabled": true,
+        "voice": {
+            "builtin_jev": {
+                "active_profile": "relay",
+                "profiles": [
+                    { "id": "relay", "name": "私有中转", "url": 123, "model": "typesafe/jev-1.14" }
+                ]
+            }
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    assert!(
+        laser_runtime::jev_feedback::resolve_jev_feedback_config(&bad_jev, Some(&db)).is_err(),
+        "损坏的 Jev 中转 URL 绝不可回退到官方 OpenRouter 源站"
+    );
+    let store = LegacyImportPreviewStore::new();
+    let import_err = preview_legacy_import(&db, &bad_jev, &store, 1_000).unwrap_err();
+    assert_eq!(
+        import_err.error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+
+    // 2) 损坏的 draw_ai.base_url / draw_ai.provider 同样必须 fail-closed 拒绝导入
+    let bad_draw = json!({
+        "draw_ai": {
+            "provider": "openai_compat",
+            "base_url": 999
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    assert_eq!(
+        preview_legacy_import(&db, &bad_draw, &store, 1_100)
+            .unwrap_err()
+            .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+}
+
+#[test]
+fn i5_whitespace_corrupted_secret_blocks_optional_local_gateway_anonymous_fallback() {
+    let db = open_db();
+    let created = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "本机 Magpie".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            gateway_preset: Some(LocalGatewayPreset::Magpie),
+            enabled: true,
+            base_url: "http://127.0.0.1:3425/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: Some("tok-local-valid".into()),
+            expected_registry_revision: 0,
+        },
+        1_000,
+    )
+    .unwrap();
+    let pid = created.data.record.id;
+
+    // 篡改已存密钥为空白字符串：绝不可被当成合法匿名配置放行
+    db.set_secret(&provider_api_key_secret_name(&pid), "   ", 2.0)
+        .unwrap();
+    assert_eq!(
+        evaluate_registry_lifecycle(&db).unwrap_err().error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+    assert_eq!(
+        verify_provider_outbound_target(&db, &pid, "http://127.0.0.1:3425/v1/models", &[], true)
+            .unwrap_err()
+            .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+
+    // 删除密钥但残留孤儿 binding_scope：同样必须拒绝匿名放行
+    db.delete_secret(&provider_api_key_secret_name(&pid))
+        .unwrap();
+    assert_eq!(
+        verify_provider_outbound_target(&db, &pid, "http://127.0.0.1:3425/v1/models", &[], true)
+            .unwrap_err()
+            .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+}
+
+#[test]
+fn i8_import_snapshot_fingerprint_detects_name_and_base_url_drift_returns_409_zero_created() {
+    let db = open_db();
+    db.set_secret("voice.llm.main", "tok-shared-llm-i8", 1.0)
+        .unwrap();
+    let store = LegacyImportPreviewStore::new();
+
+    let settings_v1 = json!({
+        "voice": {
+            "builtin_models": {
+                "llm_active": "main",
+                "llm_profiles": [
+                    {
+                        "id": "main",
+                        "name": "旧名称 A",
+                        "kind": "openai",
+                        "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        "model": "qwen-plus"
+                    }
+                ]
+            }
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    let preview = preview_legacy_import(&db, &settings_v1, &store, 10_000).unwrap();
+    assert_eq!(preview.candidates.len(), 1);
+    let cid = preview.candidates[0].candidate_id.clone();
+
+    // 仅修改旧配置名称（其余完全不变）→ 必须触发 409 import_snapshot_changed 且写 0 条
+    let settings_renamed = json!({
+        "voice": {
+            "builtin_models": {
+                "llm_active": "main",
+                "llm_profiles": [
+                    {
+                        "id": "main",
+                        "name": "新名称 B",
+                        "kind": "openai",
+                        "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        "model": "qwen-plus"
+                    }
+                ]
+            }
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let err = commit_legacy_import(
+        &db,
+        &settings_renamed,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: preview.preview_token,
+            import_idempotency_key: "idem-i8-rename".into(),
+            selected_candidate_ids: vec![cid],
+            expected_registry_revision: 0,
+        },
+        11_000,
+    )
+    .unwrap_err();
+    assert_eq!(err.status_code(), 409);
+    assert_eq!(err.error_code(), "import_snapshot_changed");
+    assert!(read_registry_snapshot(&db).unwrap().providers.is_empty());
+
+    // 仅切换 llm_active（两条均各有独立密钥）或调换可合并配置顺序 → 均必须返回 409 且写 0 条（A04 / I8）
+    db.set_secret("voice.llm.profile.p1", "tok-shared-order", 1.0)
+        .unwrap();
+    db.set_secret("voice.llm.profile.p2", "tok-shared-order", 1.0)
+        .unwrap();
+    let multi_v1 = json!({
+        "voice": {
+            "builtin_models": {
+                "llm_active": "p1",
+                "llm_profiles": [
+                    { "id": "p1", "name": "名字一", "kind": "openai", "url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-plus" },
+                    { "id": "p2", "name": "名字二", "kind": "openai", "url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-turbo" }
+                ]
+            }
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let prev_multi = preview_legacy_import(&db, &multi_v1, &store, 12_000).unwrap();
+    let cid_multi = prev_multi.candidates[0].candidate_id.clone();
+
+    // 仅切换激活项 p1 -> p2
+    let multi_active_swapped = json!({
+        "voice": {
+            "builtin_models": {
+                "llm_active": "p2",
+                "llm_profiles": [
+                    { "id": "p1", "name": "名字一", "kind": "openai", "url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-plus" },
+                    { "id": "p2", "name": "名字二", "kind": "openai", "url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-turbo" }
+                ]
+            }
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let err_active = commit_legacy_import(
+        &db,
+        &multi_active_swapped,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: prev_multi.preview_token.clone(),
+            import_idempotency_key: "idem-i8-active".into(),
+            selected_candidate_ids: vec![cid_multi.clone()],
+            expected_registry_revision: 0,
+        },
+        12_500,
+    )
+    .unwrap_err();
+    assert_eq!(err_active.error_code(), "import_snapshot_changed");
+
+    // 仅调换两条可合并配置的顺序
+    let multi_order_swapped = json!({
+        "voice": {
+            "builtin_models": {
+                "llm_active": "p1",
+                "llm_profiles": [
+                    { "id": "p2", "name": "名字二", "kind": "openai", "url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-turbo" },
+                    { "id": "p1", "name": "名字一", "kind": "openai", "url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-plus" }
+                ]
+            }
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let err_order = commit_legacy_import(
+        &db,
+        &multi_order_swapped,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: prev_multi.preview_token,
+            import_idempotency_key: "idem-i8-order".into(),
+            selected_candidate_ids: vec![cid_multi],
+            expected_registry_revision: 0,
+        },
+        12_600,
+    )
+    .unwrap_err();
+    assert_eq!(err_order.error_code(), "import_snapshot_changed");
+    assert!(read_registry_snapshot(&db).unwrap().providers.is_empty());
+}
+
+#[test]
+fn b1_legacy_jev_full_endpoint_imports_binds_and_resolves_for_openrouter_and_local_gateway() {
+    let db = open_db();
+    db.set_secret("voice.jev.profile.or_jev", "tok-or-jev-imported", 1.0)
+        .unwrap();
+    db.set_secret("voice.jev.profile.local_jev", "tok-local-jev-imported", 1.0)
+        .unwrap();
+    let store = LegacyImportPreviewStore::new();
+    let settings = json!({
+        "jev_enabled": true,
+        "voice": {
+            "builtin_jev": {
+                "active_profile": "or_jev",
+                "profiles": [
+                    {
+                        "id": "or_jev",
+                        "name": "官方 Jev",
+                        "url": "https://openrouter.ai/api/alpha/decisions",
+                        "model": "typesafe/jev-1.14"
+                    },
+                    {
+                        "id": "local_jev",
+                        "name": "本机 Jev 网关",
+                        "url": "http://127.0.0.1:18088/systemone",
+                        "model": "onejev-local"
+                    }
+                ]
+            }
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    let preview = preview_legacy_import(&db, &settings, &store, 20_000).unwrap();
+    assert_eq!(preview.candidates.len(), 2);
+    let all_cids: Vec<String> = preview
+        .candidates
+        .iter()
+        .map(|c| c.candidate_id.clone())
+        .collect();
+    let committed = commit_legacy_import(
+        &db,
+        &settings,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: preview.preview_token,
+            import_idempotency_key: "idem-b1-jev-import".into(),
+            selected_candidate_ids: all_cids,
+            expected_registry_revision: 0,
+        },
+        21_000,
+    )
+    .unwrap();
+    assert_eq!(committed.created_count, 2);
+
+    let snap = read_registry_snapshot(&db).unwrap();
+    let or_prov = snap
+        .providers
+        .iter()
+        .find(|p| p.record.protocol == ProviderProtocolFamily::OpenRouter)
+        .unwrap();
+    assert_eq!(or_prov.record.base_url, "https://openrouter.ai/api/v1");
+    assert_eq!(
+        or_prov.record.binding_scope.approved_service_path_prefix,
+        ""
+    );
+    let local_prov = snap
+        .providers
+        .iter()
+        .find(|p| p.record.protocol == ProviderProtocolFamily::LocalGateway)
+        .unwrap();
+    assert_eq!(local_prov.record.base_url, "http://127.0.0.1:18088");
+    assert_eq!(
+        local_prov.record.binding_scope.approved_service_path_prefix,
+        ""
+    );
+
+    // 绑定官方 OpenRouter Jev 导入供应商并解析：必须成功命中 RegistryOpenRouter
+    let rev2 = set_slot_binding(
+        &db,
+        ModelSlotKind::LaserFeedback,
+        SlotBinding::RegistryRef {
+            provider_id: or_prov.record.id.clone(),
+            model_id: "typesafe/jev-1.14".into(),
+            expected_binding_scope: or_prov.record.binding_scope.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        committed.registry_revision,
+        false,
+        false,
+        22_000,
+    )
+    .unwrap()
+    .registry_revision;
+    let resolved_or =
+        laser_runtime::jev_feedback::resolve_jev_feedback_config(&settings, Some(&db)).unwrap();
+    assert!(resolved_or.configured);
+    assert_eq!(
+        resolved_or.source,
+        laser_runtime::jev_feedback::JevFeedbackSource::RegistryOpenRouter
+    );
+    assert_eq!(resolved_or.api_key(), Some("tok-or-jev-imported"));
+
+    // 切换绑定到导入的本机网关 Jev 并解析：必须成功命中 RegistryLocalGateway
+    let _ = set_slot_binding(
+        &db,
+        ModelSlotKind::LaserFeedback,
+        SlotBinding::RegistryRef {
+            provider_id: local_prov.record.id.clone(),
+            model_id: "onejev-local".into(),
+            expected_binding_scope: local_prov.record.binding_scope.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev2,
+        false,
+        false,
+        23_000,
+    )
+    .unwrap();
+    let resolved_local =
+        laser_runtime::jev_feedback::resolve_jev_feedback_config(&settings, Some(&db)).unwrap();
+    assert!(resolved_local.configured);
+    assert_eq!(
+        resolved_local.source,
+        laser_runtime::jev_feedback::JevFeedbackSource::RegistryLocalGateway
+    );
+    assert_eq!(resolved_local.api_key(), Some("tok-local-jev-imported"));
+}

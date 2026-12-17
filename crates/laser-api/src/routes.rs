@@ -398,6 +398,9 @@ impl ApiService {
         if let Some(reply) = self.route_camera_control(method, path, route, body, ctx) {
             return RawHttpResponse::from_combined(reply);
         }
+        if let Some(reply) = self.route_ai_providers(method, path, route, body, ctx) {
+            return RawHttpResponse::from_combined(reply);
+        }
         if let Some(reply) = self.route_system(method, path, route, body, ctx) {
             return RawHttpResponse::from_combined(reply);
         }

@@ -1,0 +1,556 @@
+//! 统一模型供应商账本（Provider Registry）核心存储、防误带门禁与两步非破坏旧配置导入。
+//!
+//! - SQLite 单一事务真源（`ai_registry_meta` / `ai_providers` / `ai_slots` / `ai_import_receipts` + `app_secrets`）；
+//! - 全仓统一四级锁序的第 2 级：`draw_ai_config_lock` (L1) → `registry_write_lock` (L2) → `RuntimeDb` (L3) → `settings_store` (L4)；
+//! - 严格四态 Fail-Closed（`Uninitialized` / `ExplicitLegacy` / `RegistryActive` / `CorruptedOrInconsistent`）；
+//! - 发网前基于最终有效 URL 实时重算 `CredentialBindingScope` 并校验 `app_secrets` 范围指纹（断言 A01 / A02 / A03 / A04 / A05）。
+
+mod legacy_import;
+mod storage;
+mod verify;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Mutex, OnceLock};
+
+use moss_ai_protocol::capability::{CapabilityProvenance, ModelCapability, ProviderModelEntry};
+use moss_ai_protocol::registry::{
+    AuthHeaderScheme, KeyOwnership, KeyRequirement, LocalGatewayPreset, ModelProviderRecord,
+    ModelSlotKind, ProviderProtocolFamily, RegistryLifecycleState, SlotBinding, SlotExtras,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::db::SchemaError;
+
+pub use legacy_import::{
+    LegacyCleanupResult, LegacyImportCandidateView, LegacyImportCommitRequest,
+    LegacyImportCommitResponse, LegacyImportPreviewResponse, LegacyImportPreviewStore,
+    LegacyVoiceProjection, cleanup_unreferenced_legacy_secrets, commit_legacy_import,
+    preview_legacy_import,
+};
+pub use storage::{
+    create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
+    merge_provider_models, read_provider_record, read_registry_snapshot, set_slot_binding,
+    update_provider, upsert_provider_model,
+};
+pub use verify::{
+    ResolvedSlotTarget, SlotResolution, VerifiedOutboundTarget, is_loopback_canonical_origin,
+    resolve_slot_for_outbound, verify_draft_outbound_url, verify_effective_url_and_load_secret,
+    verify_provider_outbound_target,
+};
+
+/// 当前账本元信息 schema 版本；若库中版本高于本值，强制 fail-closed（防降级误读新结构）。
+pub const AI_REGISTRY_SCHEMA_VERSION: i64 = 1;
+
+/// `app_secrets` 中账本密钥键名前缀（绝不与旧独立配置共享或混淆）。
+pub const PROVIDER_SECRET_PREFIX: &str = "ai.provider.";
+
+/// 全部 8 个正交用途槽位（按固定顺序初始化与核验）。
+pub const ALL_SLOT_KINDS: [ModelSlotKind; 8] = [
+    ModelSlotKind::DrawImage,
+    ModelSlotKind::DrawText,
+    ModelSlotKind::LaserFeedback,
+    ModelSlotKind::VoiceLlm,
+    ModelSlotKind::VoiceVision,
+    ModelSlotKind::VoiceTts,
+    ModelSlotKind::VoiceAsr,
+    ModelSlotKind::VoiceJev,
+];
+
+/// 全仓统一锁序 Level 2（位于 `laser-api::draw_ai_config_lock` 之后、`RuntimeDb` 之前）。
+pub fn registry_write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub fn provider_api_key_secret_name(provider_id: &str) -> String {
+    format!("{PROVIDER_SECRET_PREFIX}{provider_id}.api_key")
+}
+
+pub fn provider_binding_scope_secret_name(provider_id: &str) -> String {
+    format!("{PROVIDER_SECRET_PREFIX}{provider_id}.binding_scope")
+}
+
+pub fn is_registry_secret_name(name: &str) -> bool {
+    name.starts_with(PROVIDER_SECRET_PREFIX)
+}
+
+pub fn parse_slot_kind(raw: &str) -> Option<ModelSlotKind> {
+    match raw.trim() {
+        "draw_image" => Some(ModelSlotKind::DrawImage),
+        "draw_text" => Some(ModelSlotKind::DrawText),
+        "laser_feedback" => Some(ModelSlotKind::LaserFeedback),
+        "voice_llm" => Some(ModelSlotKind::VoiceLlm),
+        "voice_vision" => Some(ModelSlotKind::VoiceVision),
+        "voice_tts" => Some(ModelSlotKind::VoiceTts),
+        "voice_asr" => Some(ModelSlotKind::VoiceAsr),
+        "voice_jev" => Some(ModelSlotKind::VoiceJev),
+        _ => None,
+    }
+}
+
+pub fn is_voice_slot(slot: ModelSlotKind) -> bool {
+    matches!(
+        slot,
+        ModelSlotKind::VoiceLlm
+            | ModelSlotKind::VoiceVision
+            | ModelSlotKind::VoiceTts
+            | ModelSlotKind::VoiceAsr
+            | ModelSlotKind::VoiceJev
+    )
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn generate_random_hex(byte_len: usize) -> Result<String, ProviderRegistryError> {
+    let mut bytes = vec![0u8; byte_len];
+    getrandom::fill(&mut bytes).map_err(|_| {
+        ProviderRegistryError::CorruptedOrInconsistent("系统随机数生成器不可用".into())
+    })?;
+    Ok(hex::encode(bytes))
+}
+
+pub(crate) fn validate_api_key(raw: &str) -> Result<String, ProviderRegistryError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ProviderRegistryError::InvalidInput(
+            "API Key 不能为空".into(),
+        ));
+    }
+    if trimmed.len() > 8192 {
+        return Err(ProviderRegistryError::InvalidInput(
+            "API Key 长度不能超过 8192 字节".into(),
+        ));
+    }
+    if trimmed
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(ProviderRegistryError::InvalidInput(
+            "API Key 不能包含空白或控制字符".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// 供应商账本操作与校验错误（错误文案绝不包含任何密钥明文或完整带参 URL）。
+#[derive(Debug)]
+pub enum ProviderRegistryError {
+    RevisionConflict { current_revision: u64 },
+    BindingScopeChangedRequiresKeyReset,
+    ProviderInUse { slots: Vec<ModelSlotKind> },
+    ProviderNotFound(String),
+    ProviderLimitReached,
+    InvalidInput(String),
+    VoiceSlotsNotEnabledYet,
+    FallbackNotAllowed(String),
+    ImportSnapshotChanged,
+    PreviewTokenInvalidOrExpired,
+    CorruptedOrInconsistent(String),
+    ProviderDisabled(String),
+    SlotScopeMismatch,
+    EffectiveUrlScopeMismatch,
+    SecretScopeMismatch,
+    SelfLoopbackPortForbidden(u16),
+    MissingApiKey,
+    Db(SchemaError),
+}
+
+impl From<SchemaError> for ProviderRegistryError {
+    fn from(err: SchemaError) -> Self {
+        Self::Db(err)
+    }
+}
+
+impl From<rusqlite::Error> for ProviderRegistryError {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Db(SchemaError::Sql(err))
+    }
+}
+
+impl ProviderRegistryError {
+    pub fn status_code(&self) -> u16 {
+        match self {
+            Self::RevisionConflict { .. }
+            | Self::ProviderInUse { .. }
+            | Self::ImportSnapshotChanged
+            | Self::SlotScopeMismatch => 409,
+            Self::ProviderNotFound(_) => 404,
+            Self::EffectiveUrlScopeMismatch | Self::SecretScopeMismatch => 403,
+            Self::BindingScopeChangedRequiresKeyReset
+            | Self::ProviderLimitReached
+            | Self::InvalidInput(_)
+            | Self::VoiceSlotsNotEnabledYet
+            | Self::FallbackNotAllowed(_)
+            | Self::PreviewTokenInvalidOrExpired
+            | Self::ProviderDisabled(_)
+            | Self::SelfLoopbackPortForbidden(_)
+            | Self::MissingApiKey => 400,
+            Self::CorruptedOrInconsistent(_) | Self::Db(_) => 500,
+        }
+    }
+
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::RevisionConflict { .. } => "registry_revision_conflict",
+            Self::BindingScopeChangedRequiresKeyReset => "binding_scope_changed_requires_key_reset",
+            Self::ProviderInUse { .. } => "provider_in_use",
+            Self::ProviderNotFound(_) => "provider_not_found",
+            Self::ProviderLimitReached => "provider_limit_reached",
+            Self::InvalidInput(_) => "invalid_input",
+            Self::VoiceSlotsNotEnabledYet => "voice_slots_not_enabled_yet",
+            Self::FallbackNotAllowed(_) => "fallback_not_allowed",
+            Self::ImportSnapshotChanged => "import_snapshot_changed",
+            Self::PreviewTokenInvalidOrExpired => "preview_token_invalid",
+            Self::CorruptedOrInconsistent(_) => "registry_corrupted_or_inconsistent",
+            Self::ProviderDisabled(_) => "provider_disabled",
+            Self::SlotScopeMismatch => "slot_binding_scope_mismatch",
+            Self::EffectiveUrlScopeMismatch => "effective_url_scope_mismatch",
+            Self::SecretScopeMismatch => "secret_binding_scope_mismatch",
+            Self::SelfLoopbackPortForbidden(_) => "self_loopback_port_forbidden",
+            Self::MissingApiKey => "missing_api_key",
+            Self::Db(_) => "registry_db_error",
+        }
+    }
+
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::RevisionConflict { current_revision } => {
+                format!("供应商账本已被其他窗口更新（当前版本 {current_revision}），请刷新后再提交")
+            }
+            Self::BindingScopeChangedRequiresKeyReset => {
+                "服务协议、源站或租户路径已变化：为防旧密钥误发往新目标，请显式重填或清空 API Key"
+                    .into()
+            }
+            Self::ProviderInUse { slots } => {
+                let names: Vec<&str> = slots.iter().map(|s| s.as_str()).collect();
+                format!(
+                    "该供应商仍被以下业务槽位引用（{}），请先切换槽位后再删除",
+                    names.join("、")
+                )
+            }
+            Self::ProviderNotFound(id) => format!("未找到供应商：{id}"),
+            Self::ProviderLimitReached => "供应商数量已达 32 条上限，请先删除不用的条目".into(),
+            Self::InvalidInput(msg) => msg.clone(),
+            Self::VoiceSlotsNotEnabledYet => {
+                "语音槽位尚未切换至统一供应商账本，请继续在语音中心管理".into()
+            }
+            Self::FallbackNotAllowed(msg) => msg.clone(),
+            Self::ImportSnapshotChanged => {
+                "预览期间旧配置或旧密钥已发生变化，请重新生成导入预览后再确认".into()
+            }
+            Self::PreviewTokenInvalidOrExpired => {
+                "导入预览令牌无效或已超过 5 分钟有效期，请重新预览".into()
+            }
+            Self::CorruptedOrInconsistent(detail) => {
+                format!("供应商账本状态异常，已拒绝外发请求（{detail}）")
+            }
+            Self::ProviderDisabled(name) => format!("供应商「{name}」已停用，已拒绝外发请求"),
+            Self::SlotScopeMismatch => {
+                "槽位锁定的凭据范围与供应商当前地址或路径不一致，请在设置中重新确认绑定".into()
+            }
+            Self::EffectiveUrlScopeMismatch => {
+                "实际请求地址与供应商绑定范围不一致，已拦截外发请求".into()
+            }
+            Self::SecretScopeMismatch => {
+                "密钥存储绑定范围与当前目标地址不一致，已拦截携带密钥外发".into()
+            }
+            Self::SelfLoopbackPortForbidden(port) => {
+                format!("禁止将模型服务地址指向 MOSS 自身监听端口（{port}）")
+            }
+            Self::MissingApiKey => "该供应商缺少可用 API Key，请先在供应商账本填写密钥".into(),
+            Self::Db(_) => "本机供应商账本数据库读写失败，请重启 MOSS 后重试".into(),
+        }
+    }
+}
+
+impl fmt::Display for ProviderRegistryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.user_message())
+    }
+}
+
+impl std::error::Error for ProviderRegistryError {}
+
+/// 编辑供应商时的密钥显式动作（绝不靠空字符串隐式判断清空还是保留）。
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", deny_unknown_fields)]
+pub enum KeyAction {
+    #[serde(rename = "keep")]
+    Keep {},
+    #[serde(rename = "set")]
+    Set { value: String },
+    #[serde(rename = "clear")]
+    Clear {},
+}
+
+impl fmt::Debug for KeyAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Keep {} => f.write_str("KeyAction::Keep"),
+            Self::Set { .. } => f.write_str("KeyAction::Set([REDACTED])"),
+            Self::Clear {} => f.write_str("KeyAction::Clear"),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateProviderInput {
+    pub name: String,
+    pub protocol: ProviderProtocolFamily,
+    #[serde(default)]
+    pub gateway_preset: Option<LocalGatewayPreset>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub base_url: String,
+    pub key_requirement: KeyRequirement,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    pub expected_registry_revision: u64,
+}
+
+impl fmt::Debug for CreateProviderInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CreateProviderInput")
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field("gateway_preset", &self.gateway_preset)
+            .field("enabled", &self.enabled)
+            .field("base_url", &self.base_url)
+            .field("key_requirement", &self.key_requirement)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "expected_registry_revision",
+                &self.expected_registry_revision,
+            )
+            .finish()
+    }
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateProviderInput {
+    pub name: String,
+    pub protocol: ProviderProtocolFamily,
+    #[serde(default)]
+    pub gateway_preset: Option<LocalGatewayPreset>,
+    pub enabled: bool,
+    pub base_url: String,
+    pub key_requirement: KeyRequirement,
+    pub key_action: KeyAction,
+    pub expected_registry_revision: u64,
+}
+
+impl fmt::Debug for UpdateProviderInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdateProviderInput")
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field("gateway_preset", &self.gateway_preset)
+            .field("enabled", &self.enabled)
+            .field("base_url", &self.base_url)
+            .field("key_requirement", &self.key_requirement)
+            .field("key_action", &self.key_action)
+            .field(
+                "expected_registry_revision",
+                &self.expected_registry_revision,
+            )
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpsertProviderModelInput {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub capability_overrides: Option<Vec<ModelCapability>>,
+    pub expected_registry_revision: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// 面向前端的单条供应商视图（严格不含任何明文或掩码密钥，仅含 `has_key` 与 `key_revision`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryProviderView {
+    #[serde(flatten)]
+    pub record: ModelProviderRecord,
+    pub has_key: bool,
+    pub key_ownership: KeyOwnership,
+}
+
+/// 面向桌面主窗口的完整账本快照（无任何密钥）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegistrySnapshot {
+    pub schema_version: i64,
+    pub initialized: bool,
+    pub registry_revision: u64,
+    pub lifecycle: RegistryLifecycleState,
+    pub providers: Vec<RegistryProviderView>,
+    pub slots: BTreeMap<String, SlotBinding>,
+}
+
+/// 内部元信息状态（由 `evaluate_registry_lifecycle` 返回）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryMetaState {
+    pub schema_version: i64,
+    pub initialized: bool,
+    pub registry_revision: u64,
+    pub lifecycle: RegistryLifecycleState,
+}
+
+/// 单项写入后的轻量响应载荷。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryMutationResult<T> {
+    pub registry_revision: u64,
+    pub data: T,
+}
+
+pub(crate) fn validate_provider_model_display_name(
+    raw: Option<&str>,
+) -> Result<Option<String>, ProviderRegistryError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 80 || trimmed.chars().any(char::is_control) {
+        return Err(ProviderRegistryError::InvalidInput(
+            "模型显示名不能超过 80 个字符且不能包含控制字符".into(),
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+pub(crate) fn dedupe_capabilities(items: Vec<ModelCapability>) -> Vec<ModelCapability> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+pub(crate) fn normalize_manual_model_entry(
+    protocol: ProviderProtocolFamily,
+    raw_model_id: &str,
+    existing: Option<&ProviderModelEntry>,
+    input: &UpsertProviderModelInput,
+) -> Result<ProviderModelEntry, ProviderRegistryError> {
+    let model_id = moss_ai_protocol::registry::validate_model_id(raw_model_id)
+        .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
+    if protocol == ProviderProtocolFamily::GeminiNative {
+        moss_ai_protocol::registry::validate_gemini_model_id(model_id)
+            .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
+    }
+    let display_name = validate_provider_model_display_name(input.display_name.as_deref())?;
+    let overrides = input.capability_overrides.clone().map(dedupe_capabilities);
+    if let Some(prev) = existing {
+        let mut updated = prev.clone();
+        if input.display_name.is_some() {
+            updated.display_name = display_name;
+        }
+        updated.capability_overrides = overrides;
+        return Ok(updated);
+    }
+    let inferred = moss_ai_protocol::capability::infer_from_model_id(model_id);
+    Ok(ProviderModelEntry {
+        id: model_id.to_owned(),
+        display_name,
+        source: moss_ai_protocol::capability::ProviderModelSource::Manual,
+        detected_capabilities: inferred.capabilities,
+        supported_endpoints: inferred.endpoints,
+        provenance: if inferred.provenance == CapabilityProvenance::Unknown {
+            CapabilityProvenance::Unknown
+        } else {
+            inferred.provenance
+        },
+        capability_overrides: overrides,
+    })
+}
+
+pub(crate) fn validate_slot_extras(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    extras: &SlotExtras,
+) -> Result<(), ProviderRegistryError> {
+    if let Some(speed) = extras.speed
+        && (!speed.is_finite() || !(0.25..=4.0).contains(&speed))
+    {
+        return Err(ProviderRegistryError::InvalidInput(
+            "语速必须在 0.25 到 4.0 之间".into(),
+        ));
+    }
+    if let Some(voice) = extras.voice.as_deref()
+        && (voice.trim().is_empty()
+            || voice.chars().count() > 120
+            || voice.chars().any(char::is_control))
+    {
+        return Err(ProviderRegistryError::InvalidInput(
+            "音色名称无效或过长".into(),
+        ));
+    }
+    if let Some(edit_id) = extras.edit_model_id.as_deref() {
+        if slot != ModelSlotKind::DrawImage {
+            return Err(ProviderRegistryError::InvalidInput(
+                "仅 draw_image 槽位允许设置 edit_model_id".into(),
+            ));
+        }
+        let valid = moss_ai_protocol::registry::validate_model_id(edit_id)
+            .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
+        if protocol == ProviderProtocolFamily::GeminiNative {
+            moss_ai_protocol::registry::validate_gemini_model_id(valid)
+                .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_protocol(raw: &str) -> Result<ProviderProtocolFamily, ProviderRegistryError> {
+    serde_json::from_value(serde_json::Value::String(raw.to_owned()))
+        .map_err(|_| ProviderRegistryError::CorruptedOrInconsistent(format!("未知协议族值: {raw}")))
+}
+
+pub(crate) fn parse_gateway_preset(
+    raw: Option<&str>,
+) -> Result<Option<LocalGatewayPreset>, ProviderRegistryError> {
+    raw.map(|s| {
+        serde_json::from_value(serde_json::Value::String(s.to_owned())).map_err(|_| {
+            ProviderRegistryError::CorruptedOrInconsistent(format!("未知本机网关预设: {s}"))
+        })
+    })
+    .transpose()
+}
+
+pub(crate) fn parse_key_requirement(raw: &str) -> Result<KeyRequirement, ProviderRegistryError> {
+    serde_json::from_value(serde_json::Value::String(raw.to_owned())).map_err(|_| {
+        ProviderRegistryError::CorruptedOrInconsistent(format!("未知密钥要求值: {raw}"))
+    })
+}
+
+pub(crate) fn parse_auth_header_scheme(
+    raw: &str,
+) -> Result<AuthHeaderScheme, ProviderRegistryError> {
+    serde_json::from_value(serde_json::Value::String(raw.to_owned())).map_err(|_| {
+        ProviderRegistryError::CorruptedOrInconsistent(format!("未知鉴权头方案值: {raw}"))
+    })
+}
+
+pub(crate) fn serialize_enum_str<T: Serialize>(val: &T) -> Result<String, ProviderRegistryError> {
+    serde_json::to_value(val)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .ok_or_else(|| ProviderRegistryError::CorruptedOrInconsistent("枚举序列化失败".into()))
+}

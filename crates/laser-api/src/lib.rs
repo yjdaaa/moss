@@ -45,6 +45,7 @@ mod feedback;
 mod voice_authority;
 
 mod access;
+mod ai_providers;
 mod auth;
 pub(crate) mod camera;
 mod connection;
@@ -230,6 +231,10 @@ pub struct ApiService {
     camera_mjpeg: std::sync::Arc<camera::stream::CameraMjpegHub>,
     /// 局域网 MJPEG 目标网络白名单策略（生产固定为本机直连 RFC1918 子网，测试可注入）。
     camera_network_policy: camera::endpoint::CameraNetworkPolicy,
+    /// 统一供应商账本旧配置导入短期预览令牌池（5 分钟 TTL，不落盘，不暴露密钥哈希）。
+    ai_import_previews: laser_runtime::provider_registry::LegacyImportPreviewStore,
+    /// 当前内置语音服务动态监听端口集合（由桌面/语音宿主实时更新，防本机网关自环调用自身端口）。
+    live_voice_ports: std::sync::RwLock<Vec<u16>>,
     #[cfg(test)]
     pub(crate) jev_endpoint_override: Option<String>,
     #[cfg(test)]

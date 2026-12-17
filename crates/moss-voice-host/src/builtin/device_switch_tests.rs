@@ -271,6 +271,16 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
         ),
     )
     .unwrap();
+    // 同时写入一条统一供应商账本密钥，确认 diagnostics_bundle 绝不泄露 ai.provider.* 密钥（PR-05 / I13）
+    {
+        let db = builtin.host.db.lock().unwrap();
+        db.set_secret(
+            "ai.provider.prov_diag.api_key",
+            "tok-reg-diag-secret-77889",
+            1.0,
+        )
+        .unwrap();
+    }
     let bundle = builtin.diagnostics_bundle();
     assert_eq!(bundle["format"], "moss-voice-diagnostics");
     assert_eq!(bundle["format_version"], 2);
@@ -301,7 +311,12 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
             .any(|e| e.as_str() == Some("最近运行日志（已脱敏）"))
     );
     let text = bundle.to_string();
-    for secret in ["sk-test-llm", "sk-test-asr", "sk-test-tts"] {
+    for secret in [
+        "sk-test-llm",
+        "sk-test-asr",
+        "sk-test-tts",
+        "tok-reg-diag-secret-77889",
+    ] {
         assert!(!text.contains(secret), "诊断包泄露了 {secret}");
     }
     assert!(

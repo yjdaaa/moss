@@ -278,6 +278,8 @@ impl ApiService {
             camera_config_lock: std::sync::Mutex::new(()),
             camera_mjpeg: camera::new_camera_mjpeg_hub(),
             camera_network_policy: camera::default_camera_network_policy(),
+            ai_import_previews: laser_runtime::provider_registry::LegacyImportPreviewStore::new(),
+            live_voice_ports: std::sync::RwLock::new(Vec::new()),
             #[cfg(test)]
             jev_endpoint_override: None,
             #[cfg(test)]

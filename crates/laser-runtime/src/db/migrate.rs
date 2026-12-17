@@ -605,6 +605,51 @@ impl RuntimeDb {
                 "INSERT INTO schema_version(version,applied_at) VALUES(24,unixepoch());",
             )?;
         }
+        if current.unwrap_or(0) < 25 {
+            // 2026-12-16（PR-04）：统一模型供应商账本 SQLite 单一事务真源表（与 app_secrets 同库原子提交）。
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS ai_registry_meta (
+                     id INTEGER PRIMARY KEY CHECK(id = 1),
+                     schema_version INTEGER NOT NULL,
+                     initialized INTEGER NOT NULL CHECK(initialized IN (0, 1)),
+                     registry_revision INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL
+                 );
+                 INSERT OR IGNORE INTO ai_registry_meta(id, schema_version, initialized, registry_revision, updated_at_ms)
+                 VALUES (1, 1, 0, 0, 0);
+
+                 CREATE TABLE IF NOT EXISTS ai_providers (
+                     id TEXT PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     protocol TEXT NOT NULL,
+                     gateway_preset TEXT,
+                     enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+                     base_url TEXT NOT NULL,
+                     binding_scope_json TEXT NOT NULL,
+                     key_requirement TEXT NOT NULL,
+                     auth_header_scheme TEXT NOT NULL,
+                     key_revision INTEGER NOT NULL,
+                     models_json TEXT NOT NULL,
+                     created_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL
+                 );
+
+                 CREATE TABLE IF NOT EXISTS ai_slots (
+                     slot_kind TEXT PRIMARY KEY,
+                     binding_json TEXT NOT NULL,
+                     updated_at_ms INTEGER NOT NULL
+                 );
+
+                 CREATE TABLE IF NOT EXISTS ai_import_receipts (
+                     idempotency_key TEXT PRIMARY KEY,
+                     snapshot_fingerprint TEXT NOT NULL,
+                     result_json TEXT NOT NULL,
+                     created_at_ms INTEGER NOT NULL
+                 );
+
+                 INSERT INTO schema_version(version,applied_at) VALUES(25,unixepoch());",
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

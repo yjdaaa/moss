@@ -1,0 +1,215 @@
+// 统一模型供应商账本（PR-06）前端纯逻辑与组件门禁单测（严格对齐后端扁平 DTO 与枚举）。
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  AI_CAPABILITY_KEYS,
+  AI_SLOT_DEFS,
+  LOCAL_GATEWAY_PRESETS,
+  buildExpectedEditTarget,
+  buildRegistryEditConsentKey,
+  effectiveModelCapabilities,
+  isDrawAiTargetChanged,
+  isImportSnapshotChanged,
+  isReasoningModelSelected,
+  isRegistryConflict,
+  providerScopeMayHaveChanged,
+  rankSlotModelCandidates,
+  selectProviderById,
+} from "../src/aiProviders.js";
+import { drawAiReadiness } from "../src/drawAiGenerate.js";
+
+test("RegistryRef 改图授权缓存键隔离同源不同租户路径与协议，expected_target 包含完整四元组", () => {
+  const chA = {
+    readiness: "ready",
+    binding_mode: "registry_ref",
+    provider_id: "p_ds",
+    provider_name: "百炼中转",
+    protocol: "dashscope",
+    model: "qwen-image-edit",
+    binding_scope: {
+      protocol: "dashscope",
+      canonical_origin: "https://relay.example:443",
+      approved_service_path_prefix: "/tenant-a",
+    },
+  };
+  const chB = {
+    ...chA,
+    binding_scope: {
+      ...chA.binding_scope,
+      approved_service_path_prefix: "/tenant-b",
+    },
+  };
+  const keyA = buildRegistryEditConsentKey(chA);
+  const keyB = buildRegistryEditConsentKey(chB);
+  assert.notEqual(keyA, keyB, "同源不同租户路径必须隔离本地同意缓存键");
+  assert.equal(
+    keyA,
+    "moss.draw.aiEditConsent.v2:p_ds:dashscope:https://relay.example:443:/tenant-a",
+  );
+  assert.equal(buildRegistryEditConsentKey({ binding_mode: "legacy_standalone" }), "");
+
+  const target = buildExpectedEditTarget({ draw_edit: chA, registry_revision: 7 });
+  assert.deepEqual(target, {
+    provider_id: "p_ds",
+    protocol: "dashscope",
+    binding_scope: {
+      protocol: "dashscope",
+      canonical_origin: "https://relay.example:443",
+      approved_service_path_prefix: "/tenant-a",
+    },
+    registry_revision: 7,
+  });
+  assert.equal(buildExpectedEditTarget({ draw_edit: { binding_mode: "legacy_standalone" }, registry_revision: 7 }), null);
+});
+
+test("扁平 RegistryProviderView 查找、8 项能力数组覆写、4 项本机预设与槽位排序严格对齐后端契约", () => {
+  const providers = [
+    { id: "p_first", name: "第一项", protocol: "openrouter", has_key: true, models: [] },
+    { id: "p_second", name: "第二项", protocol: "dashscope", has_key: true, models: [] },
+  ];
+  assert.equal(selectProviderById(providers, "p_missing"), null);
+  assert.equal(selectProviderById(providers, ""), null);
+  assert.equal(selectProviderById(providers, "p_second")?.name, "第二项");
+
+  // 与后端 ModelCapability 严格 8 项枚举一致
+  assert.deepEqual([...AI_CAPABILITY_KEYS].sort(), [
+    "asr",
+    "chat",
+    "image_edit",
+    "image_gen",
+    "reasoning",
+    "tool_use",
+    "tts",
+    "vision",
+  ]);
+  // 与后端 LocalGatewayPreset 严格 4 项一致且 Magpie 端口为 3425、One-API 默认 required
+  assert.deepEqual(
+    LOCAL_GATEWAY_PRESETS.map((p) => [p.id, p.defaultBaseUrl, p.defaultKeyRequirement]),
+    [
+      ["ollama", "http://127.0.0.1:11434/v1", "optional"],
+      ["magpie", "http://127.0.0.1:3425/v1", "optional"],
+      ["one_api", "http://127.0.0.1:3000/v1", "required"],
+      ["custom_loopback", "http://127.0.0.1:1234/v1", "optional"],
+    ],
+  );
+
+  // capability_overrides 为整表替换数组，null 时回落 detected_capabilities
+  assert.deepEqual(
+    effectiveModelCapabilities({
+      detected_capabilities: ["chat", "vision"],
+      capability_overrides: ["image_gen", "image_edit"],
+    }),
+    ["image_gen", "image_edit"],
+  );
+  assert.deepEqual(
+    effectiveModelCapabilities({
+      detected_capabilities: ["chat", "vision"],
+      capability_overrides: null,
+    }),
+    ["chat", "vision"],
+  );
+
+  // 百炼生图槽位合并内置原生图片模型并置顶；同名模型的手工 capability_overrides 必须优先于内置预设（M1）
+  const dsProv = {
+    id: "p_ds",
+    protocol: "dashscope",
+    models: [
+      { id: "qwen-image-plus", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: [] },
+      { id: "deepseek-r1", detected_capabilities: ["chat", "reasoning"], capability_overrides: null },
+      { id: "qwen-turbo", detected_capabilities: ["chat"], capability_overrides: null },
+    ],
+  };
+  const imgRanked = rankSlotModelCandidates("draw_image", dsProv);
+  assert.equal(imgRanked[0].id, "qwen-image-2.0-pro");
+  assert.match(imgRanked[0].label, /可改图/);
+  const overriddenPlus = imgRanked.find((m) => m.id === "qwen-image-plus");
+  assert.ok(overriddenPlus);
+  assert.doesNotMatch(overriddenPlus.label, /可改图|生图/, "M1: 真实目录中的手工能力覆写必须优先于内置预设");
+  const textRanked = rankSlotModelCandidates("draw_text", dsProv);
+  assert.equal(textRanked[0].id, "qwen-turbo");
+  assert.equal(textRanked[1].id, "deepseek-r1");
+  assert.equal(isReasoningModelSelected(dsProv, "deepseek-r1"), true);
+  assert.equal(isReasoningModelSelected(dsProv, "qwen-turbo"), false);
+
+  assert.equal(isRegistryConflict({ status: 409, data: { detail: { error_code: "registry_revision_conflict" } } }), true);
+  assert.equal(isImportSnapshotChanged({ status: 409, data: { detail: { error_code: "import_snapshot_changed" } } }), true);
+  assert.equal(isDrawAiTargetChanged({ status: 409, data: { detail: { error_code: "draw_ai_target_changed" } } }), true);
+  assert.equal(
+    providerScopeMayHaveChanged(
+      { protocol: "dashscope", base_url: "https://relay.example/tenant-a/compatible-mode/v1" },
+      { protocol: "dashscope", base_url: "https://relay.example/tenant-b/compatible-mode/v1" },
+    ),
+    true,
+  );
+});
+
+test("drawAiReadiness 支持四态通道与匿名本机网关，停用或失效时明确拦截", () => {
+  const anonStatus = {
+    settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "", edit_model: "", svg_model: "" },
+    has_key: false,
+    can_edit: true,
+    draw_image: { readiness: "ready", binding_mode: "registry_ref", provider_id: "p_local", model: "flux-local" },
+    draw_text: { readiness: "disabled", binding_mode: "registry_ref", provider_id: "p_ol", reason: "供应商「本机 Ollama」已停用" },
+  };
+  assert.equal(drawAiReadiness(anonStatus, "line_art").ready, true);
+  const textBlocked = drawAiReadiness(anonStatus, "simple_svg");
+  assert.equal(textBlocked.ready, false);
+  assert.match(textBlocked.reason, /已停用/);
+
+  const invalidStatus = {
+    ...anonStatus,
+    draw_image: { readiness: "invalid", binding_mode: "registry_ref", reason: "统一供应商账本状态异常" },
+  };
+  const invRes = drawAiReadiness(invalidStatus, "line_art");
+  assert.equal(invRes.ready, false);
+  assert.match(invRes.reason, /状态异常/);
+});
+
+test("AiProviderRegistryPanel 与槽位定义显式标注语音 5 槽待 Phase 4 接入，只读端不渲染写表单", async () => {
+  const lockedVoice = AI_SLOT_DEFS.filter((d) => d.phaseLocked);
+  assert.equal(lockedVoice.length, 5);
+  for (const slot of lockedVoice) {
+    assert.match(slot.phaseNote, /Phase 4/);
+  }
+
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    root: fileURLToPath(new URL("..", import.meta.url)),
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { AiProviderRegistryPanel, DrawAiRegistryChannelBanner } = await server.ssrLoadModule(
+      "/src/components/draw/AiProviderRegistryPanel.jsx",
+    );
+    const readonlyHtml = renderToStaticMarkup(React.createElement(AiProviderRegistryPanel, { canEdit: false }));
+    assert.match(readonlyHtml, /只能在电脑端主窗口里管理/);
+    assert.doesNotMatch(readonlyHtml, /ai-reg-add-btn/);
+
+    const editorHtml = renderToStaticMarkup(React.createElement(AiProviderRegistryPanel, { canEdit: true }));
+    assert.match(editorHtml, /待 Phase 4 接入（当前仍走语音中心旧独立配置）/);
+    assert.match(editorHtml, /ai-slot-mode-draw_image/);
+    assert.match(editorHtml, /ai-slot-mode-draw_text/);
+    assert.match(editorHtml, /ai-slot-mode-laser_feedback/);
+
+    const bannerHtml = renderToStaticMarkup(
+      React.createElement(DrawAiRegistryChannelBanner, {
+        status: {
+          draw_image: { binding_mode: "registry_ref", provider_name: "本机 Magpie", model: "flux", readiness: "ready" },
+          draw_text: { binding_mode: "registry_ref", provider_name: "本机 Ollama", model: "qwen2.5", readiness: "disabled", reason: "已停用" },
+        },
+        onOpenRegistry() {},
+      }),
+    );
+    assert.match(bannerHtml, /本机 Magpie/);
+    assert.match(bannerHtml, /本机 Ollama/);
+    assert.match(bannerHtml, /已停用/);
+  } finally {
+    await server.close();
+  }
+});

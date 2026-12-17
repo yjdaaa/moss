@@ -18,6 +18,7 @@ import { extractSvgVectors, svgDataUrl } from "../../svgImport.js";
 import { isTopmostModalBackdrop } from "../AppDialog.jsx";
 import { useModalFocusTrap } from "../useModalFocusTrap.js";
 import { DrawAiSettingsPanel } from "./DrawAiSettingsPanel.jsx";
+import { AiProviderRegistryPanel } from "./AiProviderRegistryPanel.jsx";
 
 let resultSeq = 0;
 
@@ -227,11 +228,24 @@ export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlac
           <button type="button" role="tab" id="draw-ai-tab-settings" aria-selected={tab === "settings"} className={`btn btn-ghost${tab === "settings" ? " is-active" : ""}`} onClick={() => setTab("settings")}>
             模型设置
           </button>
+          {status?.can_edit ? (
+            <button type="button" role="tab" id="draw-ai-tab-registry" aria-selected={tab === "registry"} className={`btn btn-ghost${tab === "registry" ? " is-active" : ""}`} onClick={() => setTab("registry")}>
+              供应商账本
+            </button>
+          ) : null}
         </div>
         <div className="send-confirm-body draw-ai-body">
-          {tab === "settings" ? (
+          {tab === "registry" ? (
+            <AiProviderRegistryPanel
+              canEdit={Boolean(status?.can_edit)}
+              onRegistryChanged={() => {
+                void loadStatus();
+              }}
+            />
+          ) : tab === "settings" ? (
             <DrawAiSettingsPanel
               status={status}
+              onOpenRegistry={status?.can_edit ? () => setTab("registry") : undefined}
               onSaved={(next) => {
                 setStatus(next);
                 setMessage(drawAiReadiness(next, presetId).ready ? "模型已配好，可以回「生成」页开始了" : "");

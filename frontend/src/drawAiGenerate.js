@@ -90,14 +90,27 @@ export function drawAiPreset(id) {
 
 /**
  * 能不能直接生成；不能时给出原因，以及是否该切到「模型设置」页。
+ * 优先识别后端四态通道就绪度（`draw_image` / `draw_text`），缺失时兼容旧版状态字段。
  * @returns {{ ready: boolean, reason: string, openSettings: boolean }}
  */
 export function drawAiReadiness(status, presetId) {
   if (!status) return { ready: false, reason: "正在读取模型设置…", openSettings: false };
   const settings = status.settings || {};
   const canEdit = Boolean(status.can_edit);
+  const channel = presetId === "simple_svg" ? status.draw_text : status.draw_image;
+
   const missing = (() => {
     if (!settings.enabled) return "AI 生图还没开启";
+    if (channel && typeof channel === "object" && typeof channel.readiness === "string") {
+      if (channel.readiness === "ready") return "";
+      if (channel.readiness === "disabled") return channel.reason || "绑定的模型供应商已停用";
+      if (channel.readiness === "invalid") return channel.reason || "模型供应商配置异常";
+      if (channel.binding_mode === "registry_ref") {
+        return channel.reason || (presetId === "simple_svg" ? "还没选 SVG 文本模型" : "还没选生图模型");
+      }
+      if (!status.has_key) return "还没填 AI 生图密钥";
+      return presetId === "simple_svg" ? "还没选 SVG 文本模型" : "还没选生图模型";
+    }
     if (!status.has_key) return "还没填 AI 生图密钥";
     if (presetId === "simple_svg" && !String(settings.svg_model || "").trim()) return "还没选 SVG 文本模型";
     if (presetId !== "simple_svg" && !String(settings.image_model || "").trim()) return "还没选生图模型";

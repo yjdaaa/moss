@@ -1595,6 +1595,10 @@ pub struct VoiceServer {
     http_port: u16,
     mdns: Option<mdns_sd::ServiceDaemon>,
     debug_listener: std::sync::Mutex<Option<(u16, tokio::sync::watch::Sender<bool>)>>,
+    /// 监听器任务真实存活期间持有的 OS 端口（仅在 axum::serve 退出释放 TcpListener 后经 Drop 清零，I1）。
+    debug_listener_live_port: Arc<std::sync::atomic::AtomicU16>,
+    /// 监听器任务真正退出释放套接字时触发的回调（用于异步同步最新自环拦截端口集合，覆盖手动关闭/过期/回滚，I1）。
+    debug_listener_exit_hook: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 const BIND_RETRY_INTERVAL: Duration = Duration::from_millis(200);
@@ -1924,6 +1928,8 @@ impl VoiceServer {
             http_port,
             mdns,
             debug_listener: std::sync::Mutex::new(None),
+            debug_listener_live_port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
+            debug_listener_exit_hook: std::sync::Mutex::new(None),
         })
     }
 
@@ -2539,7 +2545,41 @@ impl VoiceServer {
             wake_word_for_device: self.shared.config.wake_word_for_device.clone(),
         });
         let events = self.shared.clone();
+        let live_port_flag = self.debug_listener_live_port.clone();
+        let exit_hook = self
+            .debug_listener_exit_hook
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        live_port_flag.store(actual_port, std::sync::atomic::Ordering::SeqCst);
         runtime.spawn(async move {
+            struct ClearPortOnDrop {
+                flag: Arc<std::sync::atomic::AtomicU16>,
+                port: u16,
+                on_exit: Option<Arc<dyn Fn() + Send + Sync>>,
+            }
+            impl Drop for ClearPortOnDrop {
+                fn drop(&mut self) {
+                    if self
+                        .flag
+                        .compare_exchange(
+                            self.port,
+                            0,
+                            std::sync::atomic::Ordering::SeqCst,
+                            std::sync::atomic::Ordering::SeqCst,
+                        )
+                        .is_ok()
+                        && let Some(cb) = self.on_exit.take()
+                    {
+                        cb();
+                    }
+                }
+            }
+            let _guard = ClearPortOnDrop {
+                flag: live_port_flag,
+                port: actual_port,
+                on_exit: exit_hook,
+            };
             match tokio::net::TcpListener::from_std(std_listener) {
                 Ok(listener) => {
                     let _ = axum::serve(
@@ -2572,6 +2612,13 @@ impl VoiceServer {
         Ok(actual_port)
     }
 
+    /// 注册调试入口监听器真正退出释放套接字后的回调，供上层同步自环端口拦截集合（I1）。
+    pub fn set_debug_listener_exit_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        if let Ok(mut guard) = self.debug_listener_exit_hook.lock() {
+            *guard = hook;
+        }
+    }
+
     /// VA2 #4 立即作废令牌、关闭全部测试时间窗并关闭本机调试入口（不断开已连接小智会话）。
     pub fn disable_debug_api(&self) {
         self.shared.debug_gate.disable();
@@ -2593,10 +2640,21 @@ impl VoiceServer {
         if !self.shared.debug_gate.snapshot().enabled {
             return None;
         }
-        self.debug_listener
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(|(port, _)| *port))
+        self.bound_debug_api_port()
+    }
+
+    /// 本机调试入口实际仍处于监听状态的 OS 回环端口（忽略鉴权过期标志，仅在监听器任务真正退出释放套接字后变为 `None`），
+    /// 供自环 SSRF 拦截集合持续覆盖至监听器完全退出（I1）。
+    pub fn bound_debug_api_port(&self) -> Option<u16> {
+        if let Ok(slot) = self.debug_listener.lock()
+            && let Some((port, _)) = slot.as_ref()
+        {
+            return Some(*port);
+        }
+        let live = self
+            .debug_listener_live_port
+            .load(std::sync::atomic::Ordering::SeqCst);
+        (live > 0).then_some(live)
     }
 
     /// 通知所有会话结束并关闭运行时（最多等 2 秒）。

@@ -47,7 +47,8 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// v22（2026-11-27 VC1）：`voice_chat_logs` 增加 `bench_window` 测试时间窗标记，区分“模拟（整体测试）”与文字直通“模拟”。
 /// v23（2026-11-29 n159）：`voice_chat_logs` 增加可空 `voice_to_voice_ms` 列，保存单轮“说完→首帧下发”毫秒数（未出声或旧记录为 NULL）。
 /// v24（2026-11-29 n173）：`voice_chat_logs` 增加可空 `audio_expected` 列，保存单轮是否本应向设备出声（1=是、0=否；旧记录为 NULL）。
-pub const SCHEMA_VERSION: i64 = 24;
+/// v25（2026-12-16 PR-04）：新增统一模型供应商账本单一事务真源表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`。
+pub const SCHEMA_VERSION: i64 = 25;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
 /// 单次分页查询对话记录的条数上限（只限一页大小，不限保存总量）。

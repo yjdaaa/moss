@@ -14,6 +14,12 @@ import {
 } from "@excalidraw/excalidraw";
 import { getJson, postJson } from "../../api/client.js";
 import { showConfirm } from "../../appDialog.js";
+import {
+  buildExpectedEditTarget,
+  buildRegistryEditConsentKey,
+  formatScopeDisplay,
+  isDrawAiTargetChanged,
+} from "../../aiProviders.js";
 import { drawAiErrorMessage, drawAiProvider, DRAW_AI_LAYER_LABELS } from "../../drawAiGenerate.js";
 import { blobToDataUrl } from "./useDrawBoardIO.js";
 import { computeSceneRevision, selectedElementIds } from "../../drawConnection.js";
@@ -55,22 +61,38 @@ const ACTION_LABELS = {
   parse: "解析指令",
 };
 
-async function confirmImageUpload(settings, instruction) {
-  const provider = drawAiProvider(settings.provider);
-  const baseUrl = (settings.base_url || provider.baseUrl).trim().replace(/\/+$/, "");
-  // 旧确认只适用于原来的 OpenRouter 默认服务，切换协议或自定义中转需单独确认。
-  const key = provider.id === "openrouter" && baseUrl === provider.baseUrl
-    ? AI_EDIT_CONSENT_KEY
-    : `${AI_EDIT_CONSENT_KEY}:${provider.id}:${baseUrl}`;
-  try {
-    if (globalThis.localStorage?.getItem(key) === "1") return true;
-  } catch {
-    // 无法读存储时仍需本次确认
+async function confirmImageUpload(status, instruction, { forcePrompt = false } = {}) {
+  const settings = status?.settings || {};
+  const editCh = status?.draw_edit;
+  const isRegistry = editCh?.binding_mode === "registry_ref";
+  let key = "";
+  let service = "";
+  if (isRegistry) {
+    key = buildRegistryEditConsentKey(editCh);
+    if (!key) throw new Error("无法识别目标服务的协议与绑定范围，已中止上传图片");
+    const scopeText = formatScopeDisplay(editCh.binding_scope);
+    const label = editCh.provider_name || editCh.provider_id || editCh.protocol;
+    service = scopeText ? `${label}（${scopeText}）` : label;
+  } else {
+    const provider = drawAiProvider(settings.provider);
+    const baseUrl = (settings.base_url || provider.baseUrl).trim().replace(/\/+$/, "");
+    // 旧确认只适用于原来的 OpenRouter 默认服务，切换协议或自定义中转需单独确认。
+    key = provider.id === "openrouter" && baseUrl === provider.baseUrl
+      ? AI_EDIT_CONSENT_KEY
+      : `${AI_EDIT_CONSENT_KEY}:${provider.id}:${baseUrl}`;
+    service = baseUrl === provider.baseUrl ? provider.label : `${provider.label}（${new URL(baseUrl).host}）`;
   }
-  const service = baseUrl === provider.baseUrl ? provider.label : `${provider.label}（${new URL(baseUrl).host}）`;
+  if (!forcePrompt) {
+    try {
+      if (globalThis.localStorage?.getItem(key) === "1") return true;
+    } catch {
+      // 无法读存储时仍需本次确认
+    }
+  }
+  const driftPrefix = forcePrompt ? "目标 AI 服务配置刚发生变化，请重新确认：" : "";
   const ok = await showConfirm(
-    `会把选中的图片和“${instruction}”发给 ${service} 进行云端语义重绘，按模型计费。本机下次使用同一服务时不再询问。继续吗？`,
-    { title: "把图片发给 AI 修改", tone: "warning", confirmText: "发送并修改", cancelText: "取消" },
+    `${driftPrefix}会把选中的图片和“${instruction}”发给 ${service} 进行云端语义重绘，按模型计费。本机下次使用同一服务时不再询问。继续吗？`,
+    { title: forcePrompt ? "目标服务已变更，请重新确认" : "把图片发给 AI 修改", tone: "warning", confirmText: "发送并修改", cancelText: "取消" },
   );
   if (!ok) return false;
   try {
@@ -108,9 +130,22 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
   const res = await getJson("/api/draw/ai-settings", { timeoutMs: 15_000 });
   const status = res.ok && res.data?.success ? res.data.result : null;
   const settings = status?.settings;
-  const enabled = settings?.enabled && status.has_key;
+  const legacyEnabled = Boolean(settings?.enabled && status.has_key);
+  const textCh = status?.draw_text;
+  let shouldParse = false;
+  if (settings?.enabled) {
+    if (textCh && typeof textCh === "object" && typeof textCh.readiness === "string") {
+      // 四态语义（PR-06）：draw_text 已配置但停用或失效时必须立即报错中止，严禁静默穿透到付费重绘 ai-edit
+      if (textCh.readiness === "disabled" || textCh.readiness === "invalid") {
+        throw new Error(textCh.reason || "画板文本解析模型已停用或配置失效，已中止请求，不会自动改走付费重绘");
+      }
+      shouldParse = textCh.readiness === "ready";
+    } else {
+      shouldParse = legacyEnabled && Boolean(settings.svg_model?.trim());
+    }
+  }
   let result;
-  if (enabled && settings.svg_model?.trim()) {
+  if (shouldParse) {
     setStatus("正在用文本模型解析指令…");
     const size = elementSizeMm(element);
     const response = await postJson("/api/draw/ai-parse-instruction", {
@@ -131,28 +166,81 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
   }
   if (selection.actions.ai_edit) throw new Error(selection.actions.ai_edit);
   if (!settings) throw new Error("读不到 AI 模型设置");
-  if (!enabled || !(settings.edit_model?.trim() || settings.image_model?.trim())) {
-    const missing = !settings.enabled ? "AI 生图还没开启" : !status.has_key ? "还没填 AI 生图密钥" : "还没选改图模型";
+  if (!settings.enabled) {
+    throw new Error("AI 生图还没开启，请在顶栏「AI 生图」弹窗的「模型设置」里配置");
+  }
+  const editCh = status?.draw_edit;
+  if (editCh && typeof editCh === "object" && typeof editCh.readiness === "string") {
+    if (editCh.readiness === "disabled" || editCh.readiness === "invalid") {
+      throw new Error(editCh.reason || "改图模型已停用或配置失效，请在顶栏「AI 生图」弹窗检查");
+    }
+    if (editCh.readiness !== "ready") {
+      const missing = editCh.reason || (!status.has_key && editCh.binding_mode !== "registry_ref" ? "还没填 AI 生图密钥" : "还没选改图模型");
+      throw new Error(`${missing}，请在顶栏「AI 生图」弹窗的「模型设置」里配置`);
+    }
+  } else if (!legacyEnabled || !(settings.edit_model?.trim() || settings.image_model?.trim())) {
+    const missing = !status.has_key ? "还没填 AI 生图密钥" : "还没选改图模型";
     throw new Error(`${missing}，请在顶栏「AI 生图」弹窗的「模型设置」里配置`);
   }
-  return { route: "semantic_edit", settings };
+  return { route: "semantic_edit", settings, status };
 }
 
-async function prepareSemanticEdit(element, instruction, settings, file) {
-  const provider = drawAiProvider(settings.provider);
+function buildSemanticEditBody(element, instruction, status, file) {
+  const settings = status?.settings || {};
   const body = {
     image_data_url: file.dataURL,
     instruction,
     size: elementSizeMm(element),
-    expected_provider: provider.id,
-    expected_base_url: settings.base_url || provider.baseUrl,
   };
+  const expectedTarget = buildExpectedEditTarget(status);
+  if (expectedTarget) {
+    body.expected_target = expectedTarget;
+  } else {
+    const provider = drawAiProvider(settings.provider);
+    body.expected_provider = provider.id;
+    body.expected_base_url = settings.base_url || provider.baseUrl;
+  }
   const preset = element.customData?.moss_ai?.preset;
   if (["line_art", "woodcut", "photo_engrave"].includes(preset)) body.preset = preset;
-  const edited = await callDrawOp(body, "/api/draw/ai-edit", 120_000);
+  return body;
+}
+
+async function prepareSemanticEdit(element, instruction, status, file, setStatus) {
+  const sendOnce = async (currentStatus) => postJson(
+    "/api/draw/ai-edit",
+    buildSemanticEditBody(element, instruction, currentStatus, file),
+    { timeoutMs: 120_000 },
+  );
+  let res = await sendOnce(status);
+  // 断言 A06：后端检测到协议/源站/租户路径/账本版本漂移返回 409 draw_ai_target_changed，刷新配置并强制重弹确认
+  if (isDrawAiTargetChanged(res)) {
+    setStatus("目标 AI 服务已变化，正在刷新配置并重新确认…");
+    const refreshed = await getJson("/api/draw/ai-settings", { timeoutMs: 15_000 });
+    const freshStatus = refreshed.ok && refreshed.data?.success ? refreshed.data.result : null;
+    if (!freshStatus?.settings?.enabled) {
+      throw new Error("AI 生图已关闭，已中止发送图片");
+    }
+    const freshText = freshStatus.draw_text;
+    if (freshText && (freshText.readiness === "disabled" || freshText.readiness === "invalid")) {
+      throw new Error(freshText.reason || "画板文本解析模型已停用或配置失效，已中止请求，不会自动改走付费重绘");
+    }
+    if (freshStatus.draw_edit && freshStatus.draw_edit.readiness !== "ready") {
+      throw new Error(freshStatus.draw_edit.reason || "目标改图模型当前不可用，已中止发送图片");
+    }
+    const confirmed = await confirmImageUpload(freshStatus, instruction, { forcePrompt: true });
+    if (!confirmed) return { cancelled: true };
+    setStatus("正在进行云端语义重绘…");
+    res = await sendOnce(freshStatus);
+  }
+  const data = res.data || {};
+  if (!res.ok || !data.success) {
+    throw new Error((typeof data.result === "string" && data.result) || `HTTP ${res.status}`);
+  }
+  const edited = data.result;
   const output = edited.output;
   if (output?.kind !== "bitmap" || !output.image_data_url) throw new Error("模型没有返回图片");
   return {
+    cancelled: false,
     updates: {
       ...fitInsideBox(element, output.width_px, output.height_px),
       customData: { ...element.customData, moss_ai: { preset: edited.preset } },
@@ -379,7 +467,7 @@ export function useDrawSelectionAiEdit({
           if (result.route === "semantic_edit") {
             const file = excalidrawAPI.getFiles()[element.fileId];
             if (!file?.dataURL) throw new Error("找不到这张图片的数据，请重新导入后再试");
-            if (!await confirmImageUpload(result.settings, instruction)) {
+            if (!await confirmImageUpload(result.status, instruction)) {
               setStatus("已取消，没有发送图片");
               return;
             }
@@ -387,7 +475,11 @@ export function useDrawSelectionAiEdit({
             label = ACTION_LABELS.ai_edit;
             setWorking("ai_edit");
             setStatus("正在进行云端语义重绘…");
-            const draft = await prepareSemanticEdit(element, instruction, result.settings, file);
+            const draft = await prepareSemanticEdit(element, instruction, result.status, file, setStatus);
+            if (draft.cancelled) {
+              setStatus("已取消，没有发送图片");
+              return;
+            }
             applyEdits(element, draft, label);
             return;
           }

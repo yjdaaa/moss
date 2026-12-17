@@ -534,36 +534,53 @@ impl ApiService {
         )
     }
 
+    pub(crate) fn read_runtime_settings_strict(
+        &self,
+    ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+        let Some(root) = self.runtime_path.as_deref() else {
+            return Ok(serde_json::Map::new());
+        };
+        let path = laser_runtime::settings_store::settings_path(root);
+        laser_runtime::settings_store::read_checked(&path)
+    }
+
     fn resolve_jev_feedback(
         &self,
         settings: &serde_json::Map<String, serde_json::Value>,
         db: Option<&laser_runtime::RuntimeDb>,
+        forbid_self_ports: &[u16],
     ) -> Result<laser_runtime::jev_feedback::JevFeedbackConfig, String> {
-        laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir(
+        laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir_with_ports(
             settings,
             db,
             self.runtime_path.as_deref(),
+            forbid_self_ports,
         )
         .map_err(|error| format!("{error:?}"))
     }
 
     fn handle_jev_status(&self, ctx: &laser_contracts::CallerContext) -> Vec<u8> {
-        let settings = read_runtime_settings(self.runtime_path.as_deref());
+        let settings = match self.read_runtime_settings_strict() {
+            Ok(map) => map,
+            Err(error) => return http_json(500, failure(error, None)),
+        };
+        let forbid_ports = self.self_forbid_loopback_ports();
         let resolved = match self.runtime_db.as_ref() {
             Some(db) => match db
                 .lock()
                 .map_err(|_| "运行时数据库锁失败".to_owned())
-                .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db)))
+                .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db), &forbid_ports))
             {
                 Ok(value) => value,
                 Err(error) => return http_json(500, failure(error, None)),
             },
-            None => match self.resolve_jev_feedback(&settings, None) {
+            None => match self.resolve_jev_feedback(&settings, None, &forbid_ports) {
                 Ok(value) => value,
                 Err(error) => return http_json(500, failure(error, None)),
             },
         };
-        let show_masked = self.require_operator_settings_access(ctx).is_none();
+        let show_masked = self.require_operator_settings_access(ctx).is_none()
+            && resolved.key_owner != laser_runtime::jev_feedback::JevKeyOwner::Registry;
         http_json(
             200,
             success(serde_json::json!({
@@ -591,11 +608,15 @@ impl ApiService {
         let Some(db) = self.runtime_db.as_ref() else {
             return http_json(503, failure("运行时数据库未启用", None));
         };
-        let settings = read_runtime_settings(self.runtime_path.as_deref());
+        let settings = match self.read_runtime_settings_strict() {
+            Ok(map) => map,
+            Err(error) => return http_json(500, failure(error, None)),
+        };
+        let forbid_ports = self.self_forbid_loopback_ports();
         let resolved = match db
             .lock()
             .map_err(|_| "运行时数据库锁失败".to_owned())
-            .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db)))
+            .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db), &forbid_ports))
         {
             Ok(value) => value,
             Err(error) => return http_json(500, failure(error, None)),
@@ -615,9 +636,16 @@ impl ApiService {
                     ),
                 );
             }
+            let local_key = if resolved.source
+                == laser_runtime::jev_feedback::JevFeedbackSource::RegistryLocalGateway
+            {
+                resolved.api_key().unwrap_or("")
+            } else {
+                "moss-local-laya"
+            };
             feedback::call_jev_with_model(
                 &resolved.endpoint,
-                "moss-local-laya",
+                local_key,
                 &resolved.upstream_model,
                 &test_state,
             )
@@ -660,15 +688,28 @@ impl ApiService {
         let Some(db) = self.runtime_db.as_ref() else {
             return http_json(503, failure("运行时数据库未启用", None));
         };
-        let settings = read_runtime_settings(self.runtime_path.as_deref());
+        let settings = match self.read_runtime_settings_strict() {
+            Ok(map) => map,
+            Err(error) => return http_json(500, failure(error, None)),
+        };
+        let forbid_ports = self.self_forbid_loopback_ports();
         let resolved = match db
             .lock()
             .map_err(|_| "运行时数据库锁失败".to_owned())
-            .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db)))
+            .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db), &forbid_ports))
         {
             Ok(value) => value,
             Err(error) => return http_json(500, failure(error, None)),
         };
+        if resolved.key_owner == laser_runtime::jev_feedback::JevKeyOwner::Registry {
+            return http_json(
+                403,
+                failure(
+                    "当前加工反馈密钥归属统一供应商账本（只进不出），不支持明文回读",
+                    Some(serde_json::json!({"error_code": "registry_key_not_revealable"})),
+                ),
+            );
+        }
         if resolved.key_owner.is_jev_owned()
             && let Some(api_key) = resolved.api_key()
         {
@@ -1038,9 +1079,21 @@ impl ApiService {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_secs_f64())
                 .unwrap_or(0.0);
-            let current_settings = read_runtime_settings(self.runtime_path.as_deref());
+            let current_settings = match self.read_runtime_settings_strict() {
+                Ok(s) => s,
+                Err(error) => {
+                    rollback_dry_run(&dry_run_savepoint);
+                    return http_json(500, failure(error, None));
+                }
+            };
             let (jev_profiles, active_jev_id) =
-                feedback::parsed_voice_jev_profiles(&current_settings);
+                match feedback::parsed_voice_jev_profiles_checked(&current_settings) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        rollback_dry_run(&dry_run_savepoint);
+                        return http_json(500, failure(format!("{error:?}"), None));
+                    }
+                };
             if let Err(error) = db
                 .lock()
                 .map_err(|_| "运行时数据库锁失败".to_owned())
@@ -1112,9 +1165,22 @@ impl ApiService {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|duration| duration.as_secs_f64())
                 .unwrap_or(0.0);
-            let current_settings = read_runtime_settings(self.runtime_path.as_deref());
+            let current_settings = match self.read_runtime_settings_strict() {
+                Ok(s) => s,
+                Err(error) => {
+                    rollback_dry_run(&dry_run_savepoint);
+                    return http_json(500, failure(error, None));
+                }
+            };
             let (jev_profiles, active_jev_id) =
-                feedback::parsed_voice_jev_profiles(&current_settings);
+                match feedback::parsed_voice_jev_profiles_checked(&current_settings) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        rollback_dry_run(&dry_run_savepoint);
+                        return http_json(500, failure(format!("{error:?}"), None));
+                    }
+                };
+            let forbid_ports = self.self_forbid_loopback_ports();
             if let Err(error) = db
                 .lock()
                 .map_err(|_| "运行时数据库锁失败".to_owned())
@@ -1124,7 +1190,8 @@ impl ApiService {
                         .map_err(|error| format!("{error:?}"))?
                         .filter(|v| !v.trim().is_empty());
                     let mut changes = vec![(JEV_API_KEY_SECRET.to_owned(), None)];
-                    if let Ok(resolved) = self.resolve_jev_feedback(&current_settings, Some(&db))
+                    if let Ok(resolved) =
+                        self.resolve_jev_feedback(&current_settings, Some(&db), &forbid_ports)
                         && resolved.key_owner
                             == laser_runtime::jev_feedback::JevKeyOwner::VoiceProfile
                         && let Some(secret_name) = resolved.key_secret_name()

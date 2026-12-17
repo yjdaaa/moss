@@ -185,16 +185,19 @@ impl Upstream<'_> {
         );
         body.extend(png_bytes(image).map_err(UpstreamReadError::Fatal)?);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        let request = self
+        let mut req = self
             .client(remaining)
             .map_err(UpstreamReadError::Fatal)?
             .post(self.url("images/edits"))
-            .bearer_auth(self.api_key)
             .header(
                 reqwest::header::CONTENT_TYPE,
                 format!("multipart/form-data; boundary={boundary}"),
             )
             .body(body);
+        if let Some(key) = self.api_key.filter(|k| !k.trim().is_empty()) {
+            req = req.bearer_auth(key);
+        }
+        let request = req;
         read_json_detailed(
             request,
             UPSTREAM_MAX_RESPONSE_BYTES,
@@ -233,7 +236,7 @@ impl Upstream<'_> {
                 .and_then(Value::as_str)
                 .ok_or_else(missing)?
         };
-        download::image_bytes(&self.base_url, link, deadline)
+        download::image_bytes_with_policy(&self.base_url, link, deadline, self.strict_local_gateway)
     }
 }
 

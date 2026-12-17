@@ -9,6 +9,7 @@ pub mod jev_feedback;
 pub mod knowledge_store;
 pub mod paths;
 pub mod process_trace;
+pub mod provider_registry;
 pub mod redact;
 pub mod retention;
 pub mod root;
@@ -1303,9 +1304,9 @@ mod tests {
 
         // 执行迁移并校验幂等性
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 24);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 24);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
 
         // 追加新记录：静音待机 Some(false) 与正常出声轮次 Some(true)
         db.append_voice_chat_log(&VoiceChatLogRecord {
