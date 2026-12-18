@@ -149,17 +149,24 @@ pub(super) struct ChatTextOptions<'a> {
     pub messages: Value,
     pub max_tokens: Option<u32>,
     pub allow_length_retry: bool,
+    pub max_attempts: u8,
     pub empty_message: &'a str,
     pub truncated_message: &'a str,
     pub deadline: Instant,
 }
 
-/// 异步发送一次画板文本模型请求：共享总截止时间、总发送上限 2 次，可被 `tokio::select!` 立即中断；
+struct ChatTextAttemptOutcome {
+    result: Result<String, DrawAiError>,
+    attempts_used: u8,
+    failover_eligible: bool,
+}
+
+/// 异步发送一次画板文本模型请求：共享总截止时间、总发送上限 `opts.max_attempts`（至多 2 次），可被 `tokio::select!` 立即中断；
 /// 仅在明确参数被拒且重试拿到有效正文后更新能力缓存，绝不把无关 400 或 HTTP 200 内嵌错写进缓存。
-pub(super) async fn chat_text_async(
+async fn chat_text_attempt_async(
     target: &AsyncDrawTarget,
     opts: ChatTextOptions<'_>,
-) -> Result<String, DrawAiError> {
+) -> ChatTextAttemptOutcome {
     let target_url = text_chat_url(target.protocol, &target.base_url);
     let key = draw_cache_key(
         target.protocol,
@@ -191,9 +198,22 @@ pub(super) async fn chat_text_async(
     .await
     {
         Ok(value) => value,
-        Err(AsyncReadError::Fatal(err)) => return Err(err),
+        Err(err @ AsyncReadError::Fatal(_)) => {
+            return ChatTextAttemptOutcome {
+                result: Err(err.into_draw_error()),
+                attempts_used: attempts,
+                failover_eligible: false,
+            };
+        }
+        Err(err @ AsyncReadError::TransportFailover(_)) => {
+            return ChatTextAttemptOutcome {
+                result: Err(err.into_draw_error()),
+                attempts_used: attempts,
+                failover_eligible: true,
+            };
+        }
         Err(AsyncReadError::HttpStatus { status, body }) => {
-            if status == 400 || status == 422 {
+            if (status == 400 || status == 422) && opts.max_attempts >= 2 {
                 let switch_max = opts.max_tokens.is_some()
                     && !use_max_completion
                     && error_rejects_max_tokens(&body);
@@ -215,7 +235,7 @@ pub(super) async fn chat_text_async(
                         opts.max_tokens,
                         use_max_completion,
                     );
-                    post_json_async(
+                    match post_json_async(
                         target,
                         &target_url,
                         &retry_payload,
@@ -223,18 +243,36 @@ pub(super) async fn chat_text_async(
                         opts.deadline,
                     )
                     .await
-                    .map_err(AsyncReadError::into_draw_error)?
+                    {
+                        Ok(v) => v,
+                        Err(err) => {
+                            return ChatTextAttemptOutcome {
+                                result: Err(err.into_draw_error()),
+                                attempts_used: attempts,
+                                failover_eligible: false,
+                            };
+                        }
+                    }
                 } else {
-                    return Err(DrawAiError::new(
-                        DrawAiErrorCode::DrawAiUpstreamFailed,
-                        upstream_status_message(status),
-                    ));
+                    return ChatTextAttemptOutcome {
+                        result: Err(DrawAiError::new(
+                            DrawAiErrorCode::DrawAiUpstreamFailed,
+                            upstream_status_message(status),
+                        )),
+                        attempts_used: attempts,
+                        failover_eligible: false,
+                    };
                 }
             } else {
-                return Err(DrawAiError::new(
-                    DrawAiErrorCode::DrawAiUpstreamFailed,
-                    upstream_status_message(status),
-                ));
+                let eligible = moss_ai_protocol::error::UpstreamError::is_transient_status(status);
+                return ChatTextAttemptOutcome {
+                    result: Err(DrawAiError::new(
+                        DrawAiErrorCode::DrawAiUpstreamFailed,
+                        upstream_status_message(status),
+                    )),
+                    attempts_used: attempts,
+                    failover_eligible: eligible,
+                };
             }
         }
     };
@@ -255,13 +293,18 @@ pub(super) async fn chat_text_async(
             if mark_max_completion_on_valid {
                 dialect_cache().record_max_completion_required(key, signal);
             }
-            Ok(text)
+            ChatTextAttemptOutcome {
+                result: Ok(text),
+                attempts_used: attempts,
+                failover_eligible: false,
+            }
         }
         ExtractedText::Empty {
             length_truncated,
             has_reasoning,
         } => {
             if opts.allow_length_retry
+                && opts.max_attempts >= 2
                 && attempts == 1
                 && length_truncated
                 && has_reasoning
@@ -270,6 +313,7 @@ pub(super) async fn chat_text_async(
                     .checked_duration_since(Instant::now())
                     .is_some_and(|rem| rem >= LENGTH_RETRY_MIN_REMAINING)
             {
+                attempts = 2;
                 let retry_payload = build_chat_payload(
                     opts.model,
                     &opts.messages,
@@ -277,7 +321,7 @@ pub(super) async fn chat_text_async(
                     Some(LENGTH_RETRY_TOKENS),
                     use_max_completion,
                 );
-                let retry_val = post_json_async(
+                let retry_val = match post_json_async(
                     target,
                     &target_url,
                     &retry_payload,
@@ -285,23 +329,46 @@ pub(super) async fn chat_text_async(
                     opts.deadline,
                 )
                 .await
-                .map_err(AsyncReadError::into_draw_error)?;
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        return ChatTextAttemptOutcome {
+                            result: Err(err.into_draw_error()),
+                            attempts_used: attempts,
+                            failover_eligible: false,
+                        };
+                    }
+                };
                 match extract_chat_text(&retry_val) {
-                    ExtractedText::Ok(text) => return Ok(text),
+                    ExtractedText::Ok(text) => {
+                        return ChatTextAttemptOutcome {
+                            result: Ok(text),
+                            attempts_used: attempts,
+                            failover_eligible: false,
+                        };
+                    }
                     ExtractedText::Empty {
                         length_truncated: true,
                         has_reasoning: true,
                     } => {
-                        return Err(DrawAiError::new(
-                            DrawAiErrorCode::DrawAiInvalidOutput,
-                            opts.truncated_message,
-                        ));
+                        return ChatTextAttemptOutcome {
+                            result: Err(DrawAiError::new(
+                                DrawAiErrorCode::DrawAiInvalidOutput,
+                                opts.truncated_message,
+                            )),
+                            attempts_used: attempts,
+                            failover_eligible: false,
+                        };
                     }
                     ExtractedText::Empty { .. } => {
-                        return Err(DrawAiError::new(
-                            DrawAiErrorCode::DrawAiInvalidOutput,
-                            opts.empty_message,
-                        ));
+                        return ChatTextAttemptOutcome {
+                            result: Err(DrawAiError::new(
+                                DrawAiErrorCode::DrawAiInvalidOutput,
+                                opts.empty_message,
+                            )),
+                            attempts_used: attempts,
+                            failover_eligible: false,
+                        };
                     }
                 }
             }
@@ -310,10 +377,118 @@ pub(super) async fn chat_text_async(
             } else {
                 opts.empty_message
             };
-            Err(DrawAiError::new(
-                DrawAiErrorCode::DrawAiInvalidOutput,
-                message,
-            ))
+            ChatTextAttemptOutcome {
+                result: Err(DrawAiError::new(
+                    DrawAiErrorCode::DrawAiInvalidOutput,
+                    message,
+                )),
+                attempts_used: attempts,
+                failover_eligible: false,
+            }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_single_draw_text_target(
+    target: &AsyncDrawTarget,
+    system_prompt: &str,
+    user_prompt: &str,
+    max_tokens: Option<u32>,
+    allow_length_retry: bool,
+    max_attempts: u8,
+    empty_message: &str,
+    truncated_message: &str,
+    deadline: Instant,
+) -> ChatTextAttemptOutcome {
+    if target.protocol == ProviderProtocolFamily::GeminiNative {
+        let (result, failover_eligible) = super::async_upstream::execute_gemini_text_outcome(
+            target,
+            Some(system_prompt),
+            user_prompt,
+            max_tokens,
+            deadline,
+        )
+        .await;
+        ChatTextAttemptOutcome {
+            result,
+            attempts_used: 1,
+            failover_eligible,
+        }
+    } else {
+        chat_text_attempt_async(
+            target,
+            ChatTextOptions {
+                model: &target.model,
+                messages: json!([
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ]),
+                max_tokens,
+                allow_length_retry,
+                max_attempts,
+                empty_message,
+                truncated_message,
+                deadline,
+            },
+        )
+        .await
+    }
+}
+
+/// Phase 4 / PR-11：`draw_text` 单层主备执行入口（`simple_svg` 与 `ai-parse-instruction` 共用）。
+/// 返回 `(content, actual_model)`；硬约束：
+/// - 主槽与备用槽**严格共享 2 次总发送上限与同一 `deadline`**（若主槽已因切参或推理重试耗尽 2 次，备用请求严格 0 次）；
+/// - 仅在建连失败 / 429 / 5xx / 尚有剩余时间预算的瞬态超时时切备 1 次；确定性 4xx（400/401/402/403/404/422）与 HTTP 200 内嵌错绝不切备。
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn execute_draw_text_with_fallback_async(
+    primary: &AsyncDrawTarget,
+    fallback: Option<&AsyncDrawTarget>,
+    system_prompt: &str,
+    user_prompt: &str,
+    max_tokens: Option<u32>,
+    allow_length_retry: bool,
+    empty_message: &str,
+    truncated_message: &str,
+    deadline: Instant,
+) -> Result<(String, String), DrawAiError> {
+    let primary_out = run_single_draw_text_target(
+        primary,
+        system_prompt,
+        user_prompt,
+        max_tokens,
+        allow_length_retry,
+        2,
+        empty_message,
+        truncated_message,
+        deadline,
+    )
+    .await;
+    if let Ok(text) = primary_out.result {
+        return Ok((text, primary.model.clone()));
+    }
+    let Some(fb) = fallback else {
+        return primary_out.result.map(|text| (text, primary.model.clone()));
+    };
+    let has_remaining_budget = deadline
+        .checked_duration_since(Instant::now())
+        .is_some_and(|d| !d.is_zero());
+    if !primary_out.failover_eligible || primary_out.attempts_used >= 2 || !has_remaining_budget {
+        return primary_out.result.map(|text| (text, primary.model.clone()));
+    }
+    // 剩余预算最多只允许 1 次备用尝试（总计 1 主 + 1 备 = 2 次，绝不出现第 3 次外发）
+    run_single_draw_text_target(
+        fb,
+        system_prompt,
+        user_prompt,
+        max_tokens,
+        allow_length_retry,
+        1,
+        empty_message,
+        truncated_message,
+        deadline,
+    )
+    .await
+    .result
+    .map(|text| (text, fb.model.clone()))
 }

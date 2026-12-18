@@ -68,9 +68,12 @@ pub fn llm_first_token_timeout_error(timeout: Duration) -> ProviderError {
     } else {
         format!("大模型 {} ms 没回应", timeout.as_millis())
     };
-    ProviderError::with_category(crate::DiagCategory::Network, message)
+    ProviderError::with_category(crate::DiagCategory::Network, message.clone())
         .mark_first_token_timeout()
         .hint("网络慢或模型服务卡住了；再试一次，一直这样就换一个更快的模型或服务地址")
+        .with_upstream_error(moss_ai_protocol::error::UpstreamError::first_token_timeout(
+            message,
+        ))
 }
 
 fn is_alibaba_compat_host(host: &str) -> bool {
@@ -246,15 +249,24 @@ pub(crate) fn classify_transport_error(
             format!("{label}无法连接：对方拒绝了连接（服务没开或端口填错）"),
         )
         .hint("确认服务已经启动、地址和端口填对；本机服务（如 127.0.0.1）要先在电脑上运行起来")
+        .with_upstream_error(moss_ai_protocol::error::UpstreamError::connect_failed(
+            format!("{label}连接被拒绝"),
+        ))
     } else if has(&["unreachable", "no route"]) {
         ProviderError::with_category(
             Network,
             format!("{label}无法连接：网络不通，到不了这个地址"),
         )
         .hint("检查电脑是否联网、Wi-Fi 或网线是否正常；内网地址要和电脑在同一个网络里")
+        .with_upstream_error(moss_ai_protocol::error::UpstreamError::connect_failed(
+            format!("{label}网络不可达"),
+        ))
     } else if connect {
         ProviderError::with_category(Network, format!("{label}无法连接到该地址"))
             .hint("检查地址、端口和电脑网络；具体原因见技术细节")
+            .with_upstream_error(moss_ai_protocol::error::UpstreamError::connect_failed(
+                format!("{label}建连失败"),
+            ))
     } else if has(&["reset", "broken pipe", "closed", "eof", "incomplete"]) {
         ProviderError::with_category(
             Network,
@@ -318,9 +330,14 @@ pub(crate) fn classify_http_status(
         ),
         _ => (Model, "", "具体原因见技术细节"),
     };
-    let error =
-        ProviderError::with_category(category, format!("{label}返回 HTTP {status}{reason}"))
-            .hint(hint);
+    let msg = format!("{label}返回 HTTP {status}{reason}");
+    let error = ProviderError::with_category(category, msg.clone())
+        .hint(hint)
+        .with_upstream_error(moss_ai_protocol::error::UpstreamError::http_status(
+            status,
+            moss_ai_protocol::error::FailureStage::ResponseHeaders,
+            msg,
+        ));
     match upstream {
         Some(text) => error.detail(format!("服务方原话：{text}")),
         None => error,
@@ -425,7 +442,8 @@ async fn check_status_until(
     if status.is_success() {
         return Ok(response);
     }
-    let body = match read_body_until(
+    let code = status.as_u16();
+    let (body, read_failed) = match read_body_until(
         label,
         response,
         MAX_ERROR_BYTES,
@@ -434,15 +452,21 @@ async fn check_status_until(
     )
     .await
     {
-        Ok(bytes) => bytes,
-        Err(err) if err.first_token_timeout || Instant::now() >= total_deadline => return Err(err),
-        Err(_) => Vec::new(),
+        Ok(bytes) => (bytes, false),
+        Err(_) => (Vec::new(), true),
     };
-    Err(classify_http_status(
-        label,
-        status.as_u16(),
-        error_upstream(&body),
-    ))
+    let mut err = classify_http_status(label, code, error_upstream(&body));
+    // 断言 A07：已收到 HTTP 状态码后即便错误体读取超时，也必须保持结构化 HttpStatus 与 FailureStage::ErrorBodyRead，
+    // 绝不把确定性 4xx 降级成可切备的 first_token_timeout。
+    if read_failed {
+        let msg = err.message.clone();
+        err = err.with_upstream_error(moss_ai_protocol::error::UpstreamError::http_status(
+            code,
+            moss_ai_protocol::error::FailureStage::ErrorBodyRead,
+            msg,
+        ));
+    }
+    Err(err)
 }
 
 pub(crate) async fn check_status(
@@ -1218,7 +1242,13 @@ impl StreamAccumulator {
                 .unwrap_or("未知错误");
             let scrubbed = crate::scrub_diagnostic_text(message);
             let short: String = scrubbed.chars().take(120).collect();
-            return Err(ProviderError::new(format!("大模型返回错误：{short}")));
+            let msg = format!("大模型返回错误：{short}");
+            return Err(ProviderError::new(msg.clone()).with_upstream_error(
+                moss_ai_protocol::error::UpstreamError::embedded_error(
+                    moss_ai_protocol::error::FailureStage::StreamFirstToken,
+                    msg,
+                ),
+            ));
         }
         if moss_ai_protocol::dialect::has_embedded_upstream_error(chunk) {
             let message = chunk
@@ -1228,7 +1258,13 @@ impl StreamAccumulator {
                 .unwrap_or("上游返回内嵌错误");
             let scrubbed = crate::scrub_diagnostic_text(message);
             let short: String = scrubbed.chars().take(120).collect();
-            return Err(ProviderError::new(format!("大模型返回错误：{short}")));
+            let msg = format!("大模型返回错误：{short}");
+            return Err(ProviderError::new(msg.clone()).with_upstream_error(
+                moss_ai_protocol::error::UpstreamError::embedded_error(
+                    moss_ai_protocol::error::FailureStage::StreamFirstToken,
+                    msg,
+                ),
+            ));
         }
         if let Some(usage) = payload.get("usage").and_then(parse_usage) {
             self.usage = Some(usage);
@@ -1569,7 +1605,18 @@ impl OpenAiLlm {
         let mut mark_web_search_on_valid = false;
         let mut mark_thinking_on_valid = false;
         if matches!(response.status().as_u16(), 400 | 422) {
+            let deterministic_body_err = |code: u16| {
+                let err = classify_http_status(LABEL, code, None);
+                err.clone().with_upstream_error(
+                    moss_ai_protocol::error::UpstreamError::http_status(
+                        code,
+                        moss_ai_protocol::error::FailureStage::ErrorBodyRead,
+                        err.message,
+                    ),
+                )
+            };
             if search.is_some() {
+                let first_status = response.status().as_u16();
                 let first_err_body = match read_body_until(
                     LABEL,
                     response,
@@ -1580,10 +1627,7 @@ impl OpenAiLlm {
                 .await
                 {
                     Ok(bytes) => bytes,
-                    Err(err) if err.first_token_timeout || Instant::now() >= deadline => {
-                        return Err(err);
-                    }
-                    Err(_) => Vec::new(),
+                    Err(_) => return Err(deterministic_body_err(first_status)),
                 };
                 let rejected_search_param = error_explicitly_rejects_web_search(&first_err_body);
                 // 先单独去掉原生联网参数重试（OpenRouter 转为显式 enabled:false）：
@@ -1614,10 +1658,7 @@ impl OpenAiLlm {
                     .await
                     {
                         Ok(bytes) => bytes,
-                        Err(err) if err.first_token_timeout || Instant::now() >= deadline => {
-                            return Err(err);
-                        }
-                        Err(_) => Vec::new(),
+                        Err(_) => return Err(deterministic_body_err(second_status)),
                     };
                     if error_rejects_thinking_param(&String::from_utf8_lossy(&second_err_body)) {
                         let retry_plain = self
@@ -1657,10 +1698,7 @@ impl OpenAiLlm {
                 .await
                 {
                     Ok(bytes) => bytes,
-                    Err(err) if err.first_token_timeout || Instant::now() >= deadline => {
-                        return Err(err);
-                    }
-                    Err(_) => Vec::new(),
+                    Err(_) => return Err(deterministic_body_err(first_status)),
                 };
                 if error_rejects_thinking_param(&String::from_utf8_lossy(&first_err_body)) {
                     let retry = self

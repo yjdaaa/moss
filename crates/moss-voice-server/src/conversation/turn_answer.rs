@@ -50,9 +50,9 @@ impl Turn {
         (fused.into(), Some(kind))
     }
 
-    /// 仅当消息携带历史/待注入图片时，在后台阻塞池复核 `VisionFactory::keep_in_history()`；
-    /// 一旦关闭视觉、关闭留图或当前模型被标为 `TextOnly`，就地剥离全部 `images`（含声纹个人历史）并通知会话清理本地缓存，
-    /// 绝不阻塞 Tokio 音频主循环或 `FastStop` 急停快路径。
+    /// 仅当消息携带历史/待注入图片时，在后台阻塞池复核 `VisionFactory::keep_in_history()` 与每张图的单调 `vision_auth_generation`（检查点 3：发网前复核）；
+    /// 一旦关闭视觉、关闭留图、模型为 `TextOnly` 或照片代次已过期（含 A → B → A），就地剥离全部过期 `images`（含声纹个人历史）并通知会话清理本地缓存，
+    /// 绝不阻塞 Tokio 音频主循环或 `FastStop` 急停快路径（断言 A11）。
     async fn enforce_history_photo_gate(
         &self,
         primary: &mut [ChatMessage],
@@ -63,19 +63,67 @@ impl Turn {
         if !has_images {
             return;
         }
+        // Phase 4 / A11 反向泄漏阻断：若本轮持有的管线快照已被新大模型热换或吊销接管，
+        // 即使照片本身是切换窗口内采集的新代次，也绝不能发给即将淘汰的旧模型。
+        if self.pipeline.is_llm_superseded() {
+            for msg in primary.iter_mut().chain(extra.iter_mut()) {
+                if !msg.images.is_empty() {
+                    msg.images.clear();
+                    msg.vision_auth_generation = None;
+                }
+            }
+            if let Some(personal) = &self.conversation.personal_context {
+                personal.strip_all_images();
+            }
+            self.send(TurnEvent::StripHistoryImages);
+            return;
+        }
         let Some(factory) = self.vision.clone() else {
             return;
         };
-        let allow = tokio::task::spawn_blocking(move || factory.keep_in_history())
-            .await
-            .unwrap_or(false);
+        let min_pipe_gen = self.pipeline.min_vision_generation;
+        let gens: Vec<u64> = primary
+            .iter()
+            .chain(extra.iter())
+            .filter(|m| !m.images.is_empty())
+            .filter_map(|m| m.vision_auth_generation)
+            .collect();
+        let (allow, stale_gens) = tokio::task::spawn_blocking(move || {
+            let keep = factory.keep_in_history();
+            if !keep {
+                return (false, Vec::new());
+            }
+            let stale: Vec<u64> = gens
+                .into_iter()
+                .filter(|g| *g < min_pipe_gen || !factory.still_current(*g))
+                .collect();
+            (true, stale)
+        })
+        .await
+        .unwrap_or((false, Vec::new()));
+        let mut stripped_any = false;
         if !allow {
-            for msg in primary.iter_mut() {
-                msg.images.clear();
+            for msg in primary.iter_mut().chain(extra.iter_mut()) {
+                if !msg.images.is_empty() {
+                    msg.images.clear();
+                    msg.vision_auth_generation = None;
+                    stripped_any = true;
+                }
             }
-            for msg in extra.iter_mut() {
-                msg.images.clear();
+        } else if !stale_gens.is_empty() || min_pipe_gen > 0 {
+            for msg in primary.iter_mut().chain(extra.iter_mut()) {
+                let is_stale = match msg.vision_auth_generation {
+                    Some(g) => stale_gens.contains(&g),
+                    None => min_pipe_gen > 0,
+                };
+                if !msg.images.is_empty() && is_stale {
+                    msg.images.clear();
+                    msg.vision_auth_generation = None;
+                    stripped_any = true;
+                }
             }
+        }
+        if stripped_any {
             if let Some(personal) = &self.conversation.personal_context {
                 personal.strip_all_images();
             }
@@ -788,6 +836,8 @@ impl Turn {
                 });
                 return;
             }
+            // Phase 4 / A08：进入真实工具执行前即不可逆置位，确保工具后第 2 次大模型请求超时/出错时备用请求严格 0 次
+            self.failover_ledger.mark_tool_executed();
             if let Some(gate) = &self.gate
                 && !gate.tool_latch.enter_tools()
             {

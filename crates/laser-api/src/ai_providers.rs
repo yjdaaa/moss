@@ -46,9 +46,9 @@ const OLLAMA_SHOW_BUDGET: Duration = Duration::from_secs(3);
 const MAX_OLLAMA_SHOW_MODELS: usize = 24;
 const MAX_MODEL_PAGES: usize = 5;
 
-/// Phase 2 门禁：语音 5 槽待 Phase 4（PR-10）全量消费方切换后再开放绑定；备用槽待 Phase 4（PR-11）再开放。
-pub(crate) const PHASE_ALLOW_VOICE_SLOTS: bool = false;
-pub(crate) const PHASE_ALLOW_FALLBACK: bool = false;
+/// Phase 4（PR-10 / PR-11）：语音 5 槽消费方全部切换完成后开放绑定，单层备用槽仅开放 `voice_llm` 与 `draw_text`。
+pub(crate) const PHASE_ALLOW_VOICE_SLOTS: bool = true;
+pub(crate) const PHASE_ALLOW_FALLBACK: bool = true;
 
 fn registry_error_json(err: &ProviderRegistryError) -> Vec<u8> {
     let mut extra = serde_json::Map::new();
@@ -292,6 +292,11 @@ impl ApiService {
         }
     }
 
+    /// 返回当前 MOSS 自身实际监听的全部本机端口（供 `moss-voice-host` 复用动态自环防绕过核验）。
+    pub fn forbid_loopback_ports(&self) -> Vec<u16> {
+        self.self_forbid_loopback_ports()
+    }
+
     /// 收集当前 MOSS 自身实际监听的全部本机端口（HTTP actual_port + 配置端口 + 内置语音实时/配置端口）。
     pub(crate) fn self_forbid_loopback_ports(&self) -> Vec<u16> {
         let mut ports = Vec::new();
@@ -512,6 +517,7 @@ impl ApiService {
                     };
                     slots.insert(kind.as_str(), state);
                 }
+                let sync = self.voice_sync_snapshot();
                 http_json(
                     200,
                     success(json!({
@@ -520,6 +526,7 @@ impl ApiService {
                         "registry_revision": snap.registry_revision,
                         "provider_count": snap.providers.len(),
                         "slots": slots,
+                        "voice_sync": sync,
                     })),
                 )
             }
@@ -541,12 +548,24 @@ impl ApiService {
         let Some(db_mutex) = self.runtime_db.as_ref() else {
             return http_json(503, failure("运行时数据库未启用", None));
         };
-        let db = match db_mutex.lock() {
-            Ok(guard) => guard,
-            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+        let snap_res = {
+            let db = match db_mutex.lock() {
+                Ok(guard) => guard,
+                Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+            };
+            read_registry_snapshot(&db)
         };
-        match read_registry_snapshot(&db) {
-            Ok(snap) => http_json(200, success(serde_json::to_value(snap).unwrap_or_default())),
+        match snap_res {
+            Ok(snap) => {
+                let mut val = serde_json::to_value(snap).unwrap_or_default();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "voice_sync".into(),
+                        serde_json::to_value(self.voice_sync_snapshot()).unwrap_or_default(),
+                    );
+                }
+                http_json(200, success(val))
+            }
             Err(err) => registry_error_json(&err),
         }
     }
@@ -563,23 +582,37 @@ impl ApiService {
         let Some(db_mutex) = self.runtime_db.as_ref() else {
             return http_json(503, failure("运行时数据库未启用", None));
         };
-        // 统一锁序：Level 2 (registry_write_lock) -> Level 3 (runtime_db)
-        let _reg_guard = match registry_write_lock().lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("供应商账本锁异常", None)),
+        let created = {
+            // 统一锁序：Level 2 (registry_write_lock) -> Level 3 (runtime_db)
+            let _reg_guard = match registry_write_lock().lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("供应商账本锁异常", None)),
+            };
+            // 保存前复核动态自环端口，拒绝指向 MOSS 自身端口
+            let forbid_ports = self.self_forbid_loopback_ports();
+            if let Err(err) =
+                verify_draft_outbound_url(input.protocol, &input.base_url, &forbid_ports)
+            {
+                return registry_error_json(&err);
+            }
+            let db = match db_mutex.lock() {
+                Ok(guard) => guard,
+                Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+            };
+            create_provider(&db, input, now_ms())
         };
-        // 保存前复核动态自环端口，拒绝指向 MOSS 自身端口
-        let forbid_ports = self.self_forbid_loopback_ports();
-        if let Err(err) = verify_draft_outbound_url(input.protocol, &input.base_url, &forbid_ports)
-        {
-            return registry_error_json(&err);
-        }
-        let db = match db_mutex.lock() {
-            Ok(guard) => guard,
-            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-        };
-        match create_provider(&db, input, now_ms()) {
-            Ok(res) => http_json(200, success(serde_json::to_value(res).unwrap_or_default())),
+        match created {
+            Ok(res) => {
+                let voice_sync = self.notify_registry_changed(res.registry_revision);
+                let mut val = serde_json::to_value(res).unwrap_or_default();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "voice_sync".into(),
+                        serde_json::to_value(voice_sync).unwrap_or_default(),
+                    );
+                }
+                http_json(200, success(val))
+            }
             Err(err) => registry_error_json(&err),
         }
     }
@@ -602,26 +635,39 @@ impl ApiService {
         {
             return registry_error_json(&err);
         }
-        let _reg_guard = match registry_write_lock().lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("供应商账本锁异常", None)),
+        let updated = {
+            let _reg_guard = match registry_write_lock().lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("供应商账本锁异常", None)),
+            };
+            let db = match db_mutex.lock() {
+                Ok(guard) => guard,
+                Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+            };
+            let input = UpdateProviderInput {
+                name: parsed.name,
+                protocol: parsed.protocol,
+                gateway_preset: parsed.gateway_preset,
+                enabled: parsed.enabled,
+                base_url: parsed.base_url,
+                key_requirement: parsed.key_requirement,
+                key_action: parsed.key_action,
+                expected_registry_revision: parsed.expected_registry_revision,
+            };
+            update_provider(&db, provider_id, input, now_ms())
         };
-        let db = match db_mutex.lock() {
-            Ok(guard) => guard,
-            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-        };
-        let input = UpdateProviderInput {
-            name: parsed.name,
-            protocol: parsed.protocol,
-            gateway_preset: parsed.gateway_preset,
-            enabled: parsed.enabled,
-            base_url: parsed.base_url,
-            key_requirement: parsed.key_requirement,
-            key_action: parsed.key_action,
-            expected_registry_revision: parsed.expected_registry_revision,
-        };
-        match update_provider(&db, provider_id, input, now_ms()) {
-            Ok(res) => http_json(200, success(serde_json::to_value(res).unwrap_or_default())),
+        match updated {
+            Ok(res) => {
+                let voice_sync = self.notify_registry_changed(res.registry_revision);
+                let mut val = serde_json::to_value(res).unwrap_or_default();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "voice_sync".into(),
+                        serde_json::to_value(voice_sync).unwrap_or_default(),
+                    );
+                }
+                http_json(200, success(val))
+            }
             Err(err) => registry_error_json(&err),
         }
     }
@@ -638,21 +684,34 @@ impl ApiService {
         let Some(db_mutex) = self.runtime_db.as_ref() else {
             return http_json(503, failure("运行时数据库未启用", None));
         };
-        let _reg_guard = match registry_write_lock().lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("供应商账本锁异常", None)),
+        let deleted = {
+            let _reg_guard = match registry_write_lock().lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("供应商账本锁异常", None)),
+            };
+            let db = match db_mutex.lock() {
+                Ok(guard) => guard,
+                Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+            };
+            delete_provider(
+                &db,
+                provider_id,
+                parsed.expected_registry_revision,
+                now_ms(),
+            )
         };
-        let db = match db_mutex.lock() {
-            Ok(guard) => guard,
-            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-        };
-        match delete_provider(
-            &db,
-            provider_id,
-            parsed.expected_registry_revision,
-            now_ms(),
-        ) {
-            Ok(res) => http_json(200, success(serde_json::to_value(res).unwrap_or_default())),
+        match deleted {
+            Ok(res) => {
+                let voice_sync = self.notify_registry_changed(res.registry_revision);
+                let mut val = serde_json::to_value(res).unwrap_or_default();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "voice_sync".into(),
+                        serde_json::to_value(voice_sync).unwrap_or_default(),
+                    );
+                }
+                http_json(200, success(val))
+            }
             Err(err) => registry_error_json(&err),
         }
     }
@@ -672,24 +731,37 @@ impl ApiService {
         let Some(db_mutex) = self.runtime_db.as_ref() else {
             return http_json(503, failure("运行时数据库未启用", None));
         };
-        let _reg_guard = match registry_write_lock().lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("供应商账本锁异常", None)),
+        let saved = {
+            let _reg_guard = match registry_write_lock().lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("供应商账本锁异常", None)),
+            };
+            let db = match db_mutex.lock() {
+                Ok(guard) => guard,
+                Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+            };
+            set_slot_binding(
+                &db,
+                slot_kind,
+                parsed.binding,
+                parsed.expected_registry_revision,
+                PHASE_ALLOW_VOICE_SLOTS,
+                PHASE_ALLOW_FALLBACK,
+                now_ms(),
+            )
         };
-        let db = match db_mutex.lock() {
-            Ok(guard) => guard,
-            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-        };
-        match set_slot_binding(
-            &db,
-            slot_kind,
-            parsed.binding,
-            parsed.expected_registry_revision,
-            PHASE_ALLOW_VOICE_SLOTS,
-            PHASE_ALLOW_FALLBACK,
-            now_ms(),
-        ) {
-            Ok(res) => http_json(200, success(serde_json::to_value(res).unwrap_or_default())),
+        match saved {
+            Ok(res) => {
+                let voice_sync = self.notify_registry_changed(res.registry_revision);
+                let mut val = serde_json::to_value(res).unwrap_or_default();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "voice_sync".into(),
+                        serde_json::to_value(voice_sync).unwrap_or_default(),
+                    );
+                }
+                http_json(200, success(val))
+            }
             Err(err) => registry_error_json(&err),
         }
     }
@@ -1277,36 +1349,39 @@ impl ApiService {
             return http_json(503, failure("运行时数据库未启用", None));
         };
 
-        // 严格按全仓四级锁序加锁：(1) draw_ai_config_lock -> (2) registry_write_lock -> (3) runtime_db -> (4) settings_store
-        let _draw_guard = match self.draw_ai_config_lock.lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("画板配置锁失败", None)),
-        };
-        let _reg_guard = match registry_write_lock().lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("供应商账本锁失败", None)),
-        };
-        let db = match db_mutex.lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-        };
-        let settings_root = match self.runtime_path.as_deref() {
-            Some(path) => {
-                let file = laser_runtime::settings_store::settings_path(path);
-                match laser_runtime::settings_store::read_checked(&file) {
-                    Ok(map) => map,
-                    Err(_) => {
-                        return http_json(
+        let read_settings_root = || -> Result<serde_json::Map<String, Value>, Vec<u8>> {
+            match self.runtime_path.as_deref() {
+                Some(path) => {
+                    let file = laser_runtime::settings_store::settings_path(path);
+                    laser_runtime::settings_store::read_checked(&file).map_err(|_| {
+                        http_json(
                             400,
                             failure("settings.json 已损坏，拒绝扫描旧配置导入", None),
-                        );
-                    }
+                        )
+                    })
                 }
+                None => Ok(serde_json::Map::new()),
             }
-            None => serde_json::Map::new(),
         };
 
         if parsed.dry_run {
+            // 严格按全仓四级锁序加锁：(1) draw_ai_config_lock -> (2) registry_write_lock -> (3) runtime_db -> (4) settings_store
+            let _draw_guard = match self.draw_ai_config_lock.lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("画板配置锁失败", None)),
+            };
+            let _reg_guard = match registry_write_lock().lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("供应商账本锁失败", None)),
+            };
+            let db = match db_mutex.lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+            };
+            let settings_root = match read_settings_root() {
+                Ok(map) => map,
+                Err(resp) => return resp,
+            };
             match preview_legacy_import(&db, &settings_root, &self.ai_import_previews, now_ms()) {
                 Ok(preview) => http_json(
                     200,
@@ -1328,19 +1403,49 @@ impl ApiService {
                     ),
                 );
             };
-            match commit_legacy_import(
-                &db,
-                &settings_root,
-                &self.ai_import_previews,
-                LegacyImportCommitRequest {
-                    preview_token,
-                    import_idempotency_key,
-                    selected_candidate_ids: parsed.selected_candidate_ids,
-                    expected_registry_revision: expected_rev,
-                },
-                now_ms(),
-            ) {
-                Ok(resp) => http_json(200, success(serde_json::to_value(resp).unwrap_or_default())),
+            let committed = {
+                // 严格按全仓四级锁序加锁并在锁外通知语音热同步
+                let _draw_guard = match self.draw_ai_config_lock.lock() {
+                    Ok(g) => g,
+                    Err(_) => return http_json(500, failure("画板配置锁失败", None)),
+                };
+                let _reg_guard = match registry_write_lock().lock() {
+                    Ok(g) => g,
+                    Err(_) => return http_json(500, failure("供应商账本锁失败", None)),
+                };
+                let db = match db_mutex.lock() {
+                    Ok(g) => g,
+                    Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+                };
+                let settings_root = match read_settings_root() {
+                    Ok(map) => map,
+                    Err(resp) => return resp,
+                };
+                commit_legacy_import(
+                    &db,
+                    &settings_root,
+                    &self.ai_import_previews,
+                    LegacyImportCommitRequest {
+                        preview_token,
+                        import_idempotency_key,
+                        selected_candidate_ids: parsed.selected_candidate_ids,
+                        expected_registry_revision: expected_rev,
+                    },
+                    now_ms(),
+                )
+            };
+            match committed {
+                Ok(resp) => {
+                    let voice_sync = self.notify_registry_changed(resp.registry_revision);
+                    let mut val = serde_json::to_value(resp).unwrap_or_default();
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "voice_sync".into(),
+                            serde_json::to_value(voice_sync).unwrap_or_default(),
+                        );
+                    }
+                    http_json(200, success(val))
+                }
                 Err(err) => registry_error_json(&err),
             }
         }
@@ -1359,25 +1464,38 @@ impl ApiService {
         let Some(db_mutex) = self.runtime_db.as_ref() else {
             return http_json(503, failure("运行时数据库未启用", None));
         };
-        let _draw_guard = match self.draw_ai_config_lock.lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("画板配置锁失败", None)),
+        let cleaned = {
+            let _draw_guard = match self.draw_ai_config_lock.lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("画板配置锁失败", None)),
+            };
+            let _reg_guard = match registry_write_lock().lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("供应商账本锁失败", None)),
+            };
+            let db = match db_mutex.lock() {
+                Ok(g) => g,
+                Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
+            };
+            cleanup_unreferenced_legacy_secrets(
+                &db,
+                parsed.expected_registry_revision,
+                &parsed.secret_names,
+                now_ms(),
+            )
         };
-        let _reg_guard = match registry_write_lock().lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("供应商账本锁失败", None)),
-        };
-        let db = match db_mutex.lock() {
-            Ok(g) => g,
-            Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-        };
-        match cleanup_unreferenced_legacy_secrets(
-            &db,
-            parsed.expected_registry_revision,
-            &parsed.secret_names,
-            now_ms(),
-        ) {
-            Ok(res) => http_json(200, success(serde_json::to_value(res).unwrap_or_default())),
+        match cleaned {
+            Ok(res) => {
+                let voice_sync = self.notify_registry_changed(res.registry_revision);
+                let mut val = serde_json::to_value(res).unwrap_or_default();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "voice_sync".into(),
+                        serde_json::to_value(voice_sync).unwrap_or_default(),
+                    );
+                }
+                http_json(200, success(val))
+            }
             Err(err) => registry_error_json(&err),
         }
     }

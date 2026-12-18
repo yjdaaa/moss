@@ -244,6 +244,12 @@ pub struct ApiService {
     ai_import_previews: laser_runtime::provider_registry::LegacyImportPreviewStore,
     /// 当前内置语音服务动态监听端口集合（由桌面/语音宿主实时更新，防本机网关自环调用自身端口）。
     live_voice_ports: std::sync::RwLock<Vec<u16>>,
+    /// Phase 4 / PR-10：账本写变更后的锁外语音热同步通知器（由 `moss-voice-host` 注入，保持零反向依赖）。
+    registry_sync_notifier: std::sync::RwLock<
+        Option<std::sync::Arc<dyn laser_runtime::provider_registry::RegistrySyncNotifier>>,
+    >,
+    /// Phase 4 / PR-10：最近一次账本变更向内置语音同步的结构化版本结果（`saved` vs `applied` + `last_sync_error`）。
+    voice_sync_state: std::sync::Mutex<laser_runtime::provider_registry::RegistrySyncOutcome>,
     #[cfg(test)]
     pub(crate) jev_endpoint_override: Option<String>,
     #[cfg(test)]

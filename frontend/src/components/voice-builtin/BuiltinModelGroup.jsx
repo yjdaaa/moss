@@ -1572,17 +1572,39 @@ function BuiltinModelGroup({ section, builtin }) {
       </label>
     );
 
+  const registryBinding = status?.registry_bindings?.[`voice_${section}`] || null;
+  const boundToRegistry = registryBinding?.binding_mode === "registry_ref" || registryBinding?.binding_mode === "corrupted";
+
   return (
     <VoiceGroup
       id={`builtin-model-${section}`}
       title={current.label}
-      summary={builtinModelSummary(section, entry, localOn)}
-      tone={localOn ? (sourceView.localReady ? "ok" : "warn") : entry?.configured ? "ok" : undefined}
-      defaultOpen={section === "llm" && !localOn && !status?.local?.colab?.active && !entry?.configured}
+      summary={
+        boundToRegistry
+          ? `统一账本 · ${registryBinding.provider_name || registryBinding.provider_id || "异常"} / ${registryBinding.model_id || "—"}`
+          : builtinModelSummary(section, entry, localOn)
+      }
+      tone={
+        boundToRegistry
+          ? (registryBinding.valid ? "ok" : "warn")
+          : localOn ? (sourceView.localReady ? "ok" : "warn") : entry?.configured ? "ok" : undefined
+      }
+      defaultOpen={section === "llm" && !localOn && !status?.local?.colab?.active && !entry?.configured && !boundToRegistry}
       persistFold={false}
       actionLabel={profiles.length > 0 || entry?.configured ? "新增 / 修改" : "去配置"}
       dirty={dirty}
     >
+      {boundToRegistry ? (
+        <div
+          className={`voice-hint ${registryBinding.valid ? "voice-hint--ok" : "voice-hint--bad"}`}
+          id={`voice-registry-banner-${section}`}
+          role="status"
+        >
+          当前云端{current.label}已由「统一模型供应商账本」接管（{registryBinding.provider_name || "未知供应商"} · {registryBinding.model_id || "—"}
+          {registryBinding.fallback?.model_id ? ` · 备用 ${registryBinding.fallback.model_id}` : ""}
+          {registryBinding.reason ? ` · ${registryBinding.reason}` : ""}）。如需修改地址、密钥或模型，请前往统一供应商账本操作，或先切回旧独立配置。
+        </div>
+      ) : null}
       {localOn ? (
         <p className="voice-muted">
           当前已在上方选用本地{current.label}（{sourceView.selectedLocalModel?.label || "本地模型"}）；这里的云端配置作为备用保留。

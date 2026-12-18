@@ -264,6 +264,7 @@ fn personal_context_bridges_vision_photos_per_speaker_and_runs_nv19_extraction_o
             question: "木板纹理怎么样".into(),
             text: "一块 3mm 椴木板，左上角有圆角图案".into(),
             data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            vision_auth_generation: 0,
         },
     );
 
@@ -483,6 +484,7 @@ fn personal_mode_preserves_uncommitted_vision_photo_after_ignored_turn_until_rea
             question: "这张木板纹理如何".into(),
             text: "一块干净的椴木板".into(),
             data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            vision_auth_generation: 0,
         },
     );
 
@@ -621,6 +623,7 @@ fn personal_mode_preserves_uncommitted_photo_across_asr_failure_music_and_unveri
             question: "这张木板纹理如何".into(),
             text: "一块干净的椴木板".into(),
             data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            vision_auth_generation: 0,
         },
     );
 
@@ -715,6 +718,7 @@ fn personal_mode_preserves_uncommitted_photo_on_abort_before_person_resolved() {
             question: "这张木板纹理如何".into(),
             text: "一块干净的椴木板".into(),
             data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            vision_auth_generation: 0,
         },
     );
 

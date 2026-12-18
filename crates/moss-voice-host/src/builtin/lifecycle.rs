@@ -99,7 +99,22 @@ impl EffectiveTtsBackend {
     }
 }
 
-enum HotSwapOutcome {
+#[derive(Default)]
+pub(super) struct RegistrySyncRuntime {
+    pub(super) desired_revision: u64,
+    pub(super) worker_running: bool,
+    pub(super) last_applied_revision: u64,
+    pub(super) last_voice_fingerprint: Option<VoiceRegistryFingerprint>,
+    pub(super) revoked_slots: Vec<String>,
+    pub(super) last_sync_error: Option<String>,
+}
+
+enum RegistrySyncAction {
+    Done(laser_runtime::provider_registry::RegistrySyncOutcome),
+    NeedsBackgroundRestart { applied_revision: u64 },
+}
+
+pub(super) enum HotSwapOutcome {
     Applied,
     FallbackToRestart,
 }
@@ -506,6 +521,8 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 jev_start_lock: Arc::new(Mutex::new(())),
                 local_vision: Arc::new(LocalVision::default()),
                 vision_probe_cache: Arc::new(DialogVisionProbeCache::default()),
+                vision_auth_tracker: Arc::new(VisionAuthTracker::new()),
+                registry_sync_state: Mutex::new(RegistrySyncRuntime::default()),
                 colab_cli: Arc::new(Mutex::new(ColabCliState::default())),
                 colab_ref_io: Mutex::new(()),
                 #[cfg(test)]
@@ -549,6 +566,13 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                     }
                 }
             });
+            let weak_for_registry_sync = Arc::downgrade(&builtin);
+            builtin
+                .host
+                .api_service
+                .set_registry_sync_notifier(Arc::new(RegistrySyncCallback {
+                    voice: weak_for_registry_sync,
+                }));
             builtin
         }))
 }
@@ -714,9 +738,9 @@ impl BuiltinVoice {
                 }
             }
 
-            let fallback_speed = super::conversation::effective_fallback_tts_speed(
-                &settings.builtin_models,
-                &settings.builtin_local,
+            let startup_voice_fp = self.compute_voice_registry_fingerprint();
+            let fallback_speed = self.effective_fallback_tts_speed_with_registry(
+                &settings,
                 colab.as_ref().map(|(c, _)| c),
             );
             let (mut local, helper_and_spec) =
@@ -884,6 +908,11 @@ impl BuiltinVoice {
                     pending_secrets: SecretChanges::default(),
                 });
             }
+            if let Ok(mut st) = self.registry_sync_state.lock() {
+                st.last_voice_fingerprint = Some(startup_voice_fp);
+                st.revoked_slots.clear();
+                st.last_sync_error = None;
+            }
             local_cleanup.armed = false;
             if let Some(warning) = &next_music_warning {
                 self.diagnostics.push_from(
@@ -974,6 +1003,11 @@ impl BuiltinVoice {
         }
         if let Ok(mut slot) = self.applied_runtime.lock() {
             *slot = None;
+        }
+        if !restarting && let Ok(mut st) = self.registry_sync_state.lock() {
+            st.last_voice_fingerprint = None;
+            st.revoked_slots.clear();
+            st.last_sync_error = None;
         }
         if let Ok(mut bench) = self.debug_tts_bench.lock()
             && let Some(ctrl) = bench.take()
@@ -1278,10 +1312,16 @@ impl BuiltinVoice {
             }
             return EffectiveTtsBackend::Helper(spec.id);
         }
-        if settings.builtin_models.tts.is_some() {
-            EffectiveTtsBackend::Cloud
-        } else {
-            EffectiveTtsBackend::None
+        match self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceTts) {
+            Some(true) => EffectiveTtsBackend::Cloud,
+            Some(false) => EffectiveTtsBackend::None,
+            None => {
+                if settings.builtin_models.tts.is_some() {
+                    EffectiveTtsBackend::Cloud
+                } else {
+                    EffectiveTtsBackend::None
+                }
+            }
         }
     }
 
@@ -1344,24 +1384,38 @@ impl BuiltinVoice {
         // 1) ASR
         let prev_local_asr = self.effective_asr_is_local(prev);
         let next_local_asr = self.effective_asr_is_local(next);
+        let asr_reg =
+            self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr);
         let asr_changed = if prev_local_asr != next_local_asr {
             return SettingsApplyKind::FullRestart;
         } else if next_local_asr.is_some() {
             false
         } else {
-            if next.builtin_models.asr.is_none() {
-                return SettingsApplyKind::FullRestart;
+            match asr_reg {
+                Some(true) => false,
+                Some(false) => return SettingsApplyKind::FullRestart,
+                None => {
+                    if next.builtin_models.asr.is_none() {
+                        return SettingsApplyKind::FullRestart;
+                    }
+                    prev.builtin_models.asr != next.builtin_models.asr || secrets.asr
+                }
             }
-            prev.builtin_models.asr != next.builtin_models.asr || secrets.asr
         };
 
         // 2) LLM
-        if next.builtin_models.llm.is_none() {
+        let llm_reg =
+            self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceLlm);
+        let llm_available = match llm_reg {
+            Some(valid) => valid,
+            None => next.builtin_models.llm.is_some(),
+        };
+        if !llm_available {
             return SettingsApplyKind::FullRestart;
         }
-        let llm_changed = prev.builtin_models.llm != next.builtin_models.llm
-            || pl.llm_fast_reply != nl.llm_fast_reply
-            || secrets.llm;
+        let llm_changed = (llm_reg.is_none()
+            && (prev.builtin_models.llm != next.builtin_models.llm || secrets.llm))
+            || pl.llm_fast_reply != nl.llm_fast_reply;
 
         // 3) Jev
         let jev_changed = pl.jev_filter_enabled != nl.jev_filter_enabled
@@ -1406,12 +1460,15 @@ impl BuiltinVoice {
                 .collect()
             };
         let fallback_changed = fallback_sig(pl) != fallback_sig(nl);
+        let tts_reg =
+            self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceTts);
         let tts_changed = prev_tts != next_tts
             || fallback_changed
             || (prev_fb_speed - next_fb_speed).abs() > f32::EPSILON
             || match next_tts {
                 EffectiveTtsBackend::Cloud => {
-                    prev.builtin_models.tts != next.builtin_models.tts || secrets.tts
+                    tts_reg.is_none()
+                        && (prev.builtin_models.tts != next.builtin_models.tts || secrets.tts)
                 }
                 EffectiveTtsBackend::Helper(_)
                 | EffectiveTtsBackend::SpeechCpp(_)
@@ -1538,7 +1595,7 @@ impl BuiltinVoice {
         Ok(AppliedMode::HotSwapped)
     }
 
-    fn try_hot_swap_locked(
+    pub(super) fn try_hot_swap_locked(
         &self,
         next: &moss_voice::settings::VoiceSettings,
         swap_tts: bool,
@@ -1547,6 +1604,9 @@ impl BuiltinVoice {
         swap_jev: bool,
         has_active_turn: bool,
     ) -> Result<HotSwapOutcome, CenterError> {
+        // 0) 构建任何新组件之前先采样当前账本指纹；热换结束时仅回写本次真正重建的槽位，
+        // 防止并发账本写入的吊销在构建后被误采样进基线，导致后续后台同步误判 unchanged 漏掉吊销。
+        let pre_fp = self.compute_voice_registry_fingerprint();
         // 1) 先把所有新组件在内存里完整构造好；任何一步报错直接返回，旧运行态丝毫不动（零成本回滚）
         let mut next_pipeline: Option<moss_voice_server::PipelineBundle> = None;
         if swap_asr || swap_llm || swap_jev {
@@ -1562,32 +1622,43 @@ impl BuiltinVoice {
             };
             let mut updated = (*current_pipe).clone();
             if swap_asr {
-                let Some(cloud_asr) = &next.builtin_models.asr else {
+                let hotwords = self.hotwords(&next.builtin_local);
+                let Some((asr, streaming_asr, asr_label, _, _)) =
+                    self.resolve_cloud_voice_asr(next, &hotwords)?
+                else {
                     return Ok(HotSwapOutcome::FallbackToRestart);
                 };
-                let hotwords = self.hotwords(&next.builtin_local);
-                let (asr, streaming_asr, asr_label) =
-                    self.build_cloud_asr_provider(cloud_asr, &hotwords)?;
                 updated.asr = asr;
                 updated.streaming_asr = streaming_asr;
                 updated.asr_label = Some(asr_label);
             }
             if swap_llm {
-                let Some(cloud_llm) = &next.builtin_models.llm else {
+                let colab = self.active_colab(next).ok().flatten();
+                let Some(resolved_llm) = self.resolve_voice_llm(next, colab.as_ref())? else {
                     return Ok(HotSwapOutcome::FallbackToRestart);
                 };
-                let llm_key = self.secret(Section::Llm)?.unwrap_or_default();
                 let (llm, background_llm, timeout) = self.build_llm_providers(
-                    &cloud_llm.url,
-                    &llm_key,
-                    &cloud_llm.model,
+                    &resolved_llm.url,
+                    &resolved_llm.api_key,
+                    &resolved_llm.model,
                     next.builtin_local.llm_fast_reply,
                 )?;
+                let fallback_llm = resolved_llm
+                    .fallback
+                    .and_then(|(fb_url, fb_key, fb_model)| {
+                        OpenAiLlm::new(&fb_url, &fb_key, &fb_model)
+                            .ok()
+                            .map(|fb| {
+                                fb.with_fast_reply(next.builtin_local.llm_fast_reply)
+                                    .with_web_search_gate(self.llm_web_search_enabled.clone())
+                            })
+                            .map(|fb| Arc::new(fb) as Arc<dyn moss_voice_providers::Llm>)
+                    });
                 updated.llm = llm;
                 updated.background_llm = Some(background_llm);
-                updated.fallback_llm = None;
+                updated.fallback_llm = fallback_llm;
                 updated.llm_first_token_timeout = Some(timeout);
-                updated.llm_label = Some(format!("LLM:{}", cloud_llm.model));
+                updated.llm_label = Some(resolved_llm.diag_label);
             }
             if swap_jev {
                 let (jev_filter, jev_label) =
@@ -1671,7 +1742,8 @@ impl BuiltinVoice {
                 }
                 return Ok(HotSwapOutcome::FallbackToRestart);
             };
-            if let Some(prev_pipe) = server.snapshot_pipeline() {
+            let prev_pipe = server.snapshot_pipeline();
+            if let Some(prev_pipe) = prev_pipe.as_ref() {
                 old_asr_label = prev_pipe.asr_label.clone();
                 old_llm_label = prev_pipe.llm_label.clone();
                 old_jev_label = prev_pipe.jev_label.clone().flatten();
@@ -1679,21 +1751,36 @@ impl BuiltinVoice {
             if let Some(prev_tts) = server.snapshot_tts() {
                 old_tts_label = prev_tts.label.clone();
             }
-            if let Some(pipeline) = next_pipeline
-                && !server.replace_pipeline(pipeline)
-            {
-                if let Some((_, sw, _, aw, _, fb)) = built_tts {
-                    if let Some(fb) = fb {
-                        fb.terminate_all();
+            if let Some(mut pipeline) = next_pipeline {
+                // Phase 4 / A11：仅当大模型变更时先标旧快照已取代，再切入新管线并推进后置单调代次，
+                // 彻底消除切换窗口内新代次照片反向泄漏给旧模型的竞态。
+                let post_gen = if swap_llm {
+                    if let Some(prev) = prev_pipe.as_ref() {
+                        prev.mark_llm_superseded();
                     }
-                    if let Some(w) = sw {
-                        w.terminate();
+                    let g = self.vision_auth_tracker.bump();
+                    pipeline.reset_llm_lifecycle(g);
+                    Some(g)
+                } else {
+                    None
+                };
+                if !server.replace_pipeline_with_vision_reset(pipeline, swap_llm) {
+                    if let Some((_, sw, _, aw, _, fb)) = built_tts {
+                        if let Some(fb) = fb {
+                            fb.terminate_all();
+                        }
+                        if let Some(w) = sw {
+                            w.terminate();
+                        }
+                        if let Some(w) = aw {
+                            w.terminate();
+                        }
                     }
-                    if let Some(w) = aw {
-                        w.terminate();
-                    }
+                    return Ok(HotSwapOutcome::FallbackToRestart);
                 }
-                return Ok(HotSwapOutcome::FallbackToRestart);
+                if let Some(g) = post_gen {
+                    server.invalidate_vision_generation(g);
+                }
             }
             if let Some((
                 bundle,
@@ -1812,6 +1899,25 @@ impl BuiltinVoice {
                     "changes": changes,
                 }),
             );
+        }
+        let swapped_cloud_tts =
+            swap_tts && matches!(self.effective_tts_backend(next), EffectiveTtsBackend::Cloud);
+        if let Ok(mut st) = self.registry_sync_state.lock()
+            && let Some(prev) = st.last_voice_fingerprint.as_mut()
+        {
+            if swap_llm {
+                prev.voice_llm = pre_fp.voice_llm;
+                prev.voice_vision = pre_fp.voice_vision;
+            }
+            if swap_asr {
+                prev.voice_asr = pre_fp.voice_asr;
+            }
+            if swap_jev {
+                prev.voice_jev = pre_fp.voice_jev;
+            }
+            if swapped_cloud_tts {
+                prev.voice_tts = pre_fp.voice_tts;
+            }
         }
         Ok(HotSwapOutcome::Applied)
     }
@@ -1969,6 +2075,605 @@ impl BuiltinVoice {
                 "local_models": local_models,
             }),
         );
+    }
+
+    pub(super) fn invalidate_running_vision_generation(&self, next_gen: u64) {
+        if let Ok(guard) = self.server.lock()
+            && let Some(server) = guard.as_ref()
+        {
+            server.invalidate_vision_generation(next_gen);
+        }
+    }
+
+    /// Phase 4 / PR-10 & PR-11：统一模型供应商账本写事务完成并在锁外触发语音运行态同步。
+    /// - 绝不在 HTTP 请求线程上阻塞等待 `lifecycle` 锁或整机重启（避免占用 `ConnPermit` / 界面卡死）；
+    /// - 空闲可拿锁时立即做微秒级选择性热换（仅重建实际变动的槽位、绝不无故清图或重复预热付费 TTS）；
+    /// - 若 `lifecycle` 锁正被 `start`/`restart_if_running` 持有，或回声模式三槽已齐需整机重启，
+    ///   立刻返回 `applied_mode: "pending"` 并交由单一后台合并线程完成后回写 `voice_sync_state`。
+    pub fn sync_provider_registry(
+        &self,
+        saved_revision: u64,
+    ) -> laser_runtime::provider_registry::RegistrySyncOutcome {
+        use laser_runtime::provider_registry::RegistrySyncOutcome;
+
+        match self.lifecycle.try_lock() {
+            Ok(life) => {
+                let action = self.apply_registry_sync_locked(saved_revision);
+                drop(life);
+                match action {
+                    RegistrySyncAction::Done(outcome) => outcome,
+                    RegistrySyncAction::NeedsBackgroundRestart { applied_revision } => {
+                        self.schedule_background_registry_sync(saved_revision);
+                        RegistrySyncOutcome::pending(saved_revision, applied_revision)
+                    }
+                }
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                // `start` / `restart_if_running` 正在持 `lifecycle` 锁加载模型：
+                // HTTP 线程绝不阻塞；先按 5 槽指纹判断是否需要即刻推进视觉代次止血，再交后台合并线程接管。
+                let curr_fp = self.compute_voice_registry_fingerprint();
+                let (applied_revision, need_early_vision_bump) = {
+                    let st = self
+                        .registry_sync_state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let need_bump = st.last_voice_fingerprint.as_ref().is_none_or(|prev| {
+                        prev.voice_llm != curr_fp.voice_llm
+                            || prev.voice_vision != curr_fp.voice_vision
+                    });
+                    (st.last_applied_revision, need_bump)
+                };
+                if need_early_vision_bump {
+                    let next_gen = self.vision_auth_tracker.bump();
+                    self.invalidate_running_vision_generation(next_gen);
+                }
+                self.schedule_background_registry_sync(saved_revision);
+                RegistrySyncOutcome::pending(saved_revision, applied_revision)
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                let life = poisoned.into_inner();
+                let action = self.apply_registry_sync_locked(saved_revision);
+                drop(life);
+                match action {
+                    RegistrySyncAction::Done(outcome) => outcome,
+                    RegistrySyncAction::NeedsBackgroundRestart { applied_revision } => {
+                        self.schedule_background_registry_sync(saved_revision);
+                        RegistrySyncOutcome::pending(saved_revision, applied_revision)
+                    }
+                }
+            }
+        }
+    }
+
+    fn schedule_background_registry_sync(&self, saved_revision: u64) {
+        let should_spawn = {
+            let mut st = self
+                .registry_sync_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            st.desired_revision = st.desired_revision.max(saved_revision);
+            if st.worker_running {
+                false
+            } else {
+                st.worker_running = true;
+                true
+            }
+        };
+        if !should_spawn {
+            return;
+        }
+        let weak = self.self_weak.clone();
+        let spawned = std::thread::Builder::new()
+            .name("voice-registry-sync".into())
+            .spawn(move || {
+                loop {
+                    let Some(builtin) = weak.upgrade() else {
+                        break;
+                    };
+                    let target_rev = {
+                        let st = builtin
+                            .registry_sync_state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        st.desired_revision
+                    };
+                    let action = {
+                        let _life = builtin
+                            .lifecycle
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        builtin.apply_registry_sync_locked(target_rev)
+                    };
+                    let outcome = match action {
+                        RegistrySyncAction::Done(outcome) => outcome,
+                        RegistrySyncAction::NeedsBackgroundRestart { applied_revision } => {
+                            match builtin.restart_if_running() {
+                                Ok(true) => {
+                                    let curr_mode = builtin
+                                        .server
+                                        .lock()
+                                        .ok()
+                                        .and_then(|g| g.as_ref().map(VoiceServer::mode));
+                                    if curr_mode == Some(ServerMode::Chat) {
+                                        if let Ok(mut st) = builtin.registry_sync_state.lock() {
+                                            st.last_applied_revision =
+                                                st.last_applied_revision.max(target_rev);
+                                            st.revoked_slots.clear();
+                                            st.last_sync_error = None;
+                                        }
+                                        builtin.diagnostics.push_from(
+                                            moss_voice_server::DiagSource::Moss,
+                                            EventRecord::info(
+                                                DiagCategory::Model,
+                                                format!(
+                                                    "统一模型供应商账本已补齐语音槽位（修订号 #{target_rev}），内置语音服务已从回声模式自动重启进入对话模式"
+                                                ),
+                                            ),
+                                        );
+                                        laser_runtime::provider_registry::RegistrySyncOutcome {
+                                            saved_registry_revision: target_rev,
+                                            applied_voice_registry_revision: target_rev,
+                                            applied_mode: "restarted".into(),
+                                            last_sync_error: None,
+                                            revoked_slots: Vec::new(),
+                                        }
+                                    } else {
+                                        laser_runtime::provider_registry::RegistrySyncOutcome {
+                                            saved_registry_revision: target_rev,
+                                            applied_voice_registry_revision: applied_revision,
+                                            applied_mode: "echo_mode".into(),
+                                            last_sync_error: Some(
+                                                "语音服务重启后仍处于回声模式，请核对识别、大模型与合成槽位"
+                                                    .into(),
+                                            ),
+                                            revoked_slots: Vec::new(),
+                                        }
+                                    }
+                                }
+                                Ok(false) => {
+                                    laser_runtime::provider_registry::RegistrySyncOutcome::not_running(
+                                        target_rev,
+                                    )
+                                }
+                                Err(err) => {
+                                    laser_runtime::provider_registry::RegistrySyncOutcome {
+                                        saved_registry_revision: target_rev,
+                                        applied_voice_registry_revision: applied_revision,
+                                        applied_mode: "error".into(),
+                                        last_sync_error: Some(err.message),
+                                        revoked_slots: Vec::new(),
+                                    }
+                                }
+                            }
+                        }
+                    };
+                    builtin.host.api_service.update_voice_sync_state(outcome);
+
+                    let mut st = builtin
+                        .registry_sync_state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if st.desired_revision <= target_rev {
+                        st.worker_running = false;
+                        break;
+                    }
+                }
+            });
+        if spawned.is_err()
+            && let Ok(mut st) = self.registry_sync_state.lock()
+        {
+            st.worker_running = false;
+        }
+    }
+
+    /// 持有 `lifecycle` 锁时执行一次选择性账本热同步（或判定需要锁外整机重启）。
+    fn apply_registry_sync_locked(&self, saved_revision: u64) -> RegistrySyncAction {
+        use laser_runtime::provider_registry::RegistrySyncOutcome;
+
+        let (mode, current_pipe, current_tts) = {
+            let guard = self
+                .server
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(server) = guard.as_ref() else {
+                drop(guard);
+                if let Ok(mut st) = self.registry_sync_state.lock() {
+                    st.last_applied_revision = st.last_applied_revision.max(saved_revision);
+                    st.last_voice_fingerprint = None;
+                    st.revoked_slots.clear();
+                    st.last_sync_error = None;
+                }
+                return RegistrySyncAction::Done(RegistrySyncOutcome::not_running(saved_revision));
+            };
+            (
+                server.mode(),
+                server.snapshot_pipeline(),
+                server.snapshot_tts(),
+            )
+        };
+
+        let settings = self.settings();
+        let curr_fp = self.compute_voice_registry_fingerprint();
+
+        if mode != ServerMode::Chat {
+            let applied_revision = self
+                .registry_sync_state
+                .lock()
+                .map(|st| st.last_applied_revision)
+                .unwrap_or(0);
+            let local = &settings.builtin_local;
+            let colab_active = settings.builtin_colab.active(self.has_colab_secret());
+            let llm_needs_cloud = !colab_active;
+            let asr_needs_cloud =
+                !(local.asr && self.models.path_if_installed(&local.asr_model).is_some());
+            let tts_needs_cloud = !(colab_active
+                || local.managed_clone_prepared(self.models.root())
+                || (local.tts && self.models.path_if_installed(&local.tts_model).is_some()));
+            let llm_reg_ok = !llm_needs_cloud
+                || self
+                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceLlm)
+                    .is_none()
+                || curr_fp.voice_llm.outbound_ok;
+            let asr_reg_ok = !asr_needs_cloud
+                || self
+                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr)
+                    .is_none()
+                || curr_fp.voice_asr.outbound_ok;
+            let tts_reg_ok = !tts_needs_cloud
+                || self
+                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceTts)
+                    .is_none()
+                || curr_fp.voice_tts.outbound_ok;
+            let ready_for_chat = self.all_voice_chat_sections_ready(&settings)
+                && llm_reg_ok
+                && asr_reg_ok
+                && tts_reg_ok;
+            if ready_for_chat {
+                return RegistrySyncAction::NeedsBackgroundRestart { applied_revision };
+            }
+            let mut unready_slots = Vec::new();
+            if llm_needs_cloud
+                && (self
+                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceLlm)
+                    == Some(false)
+                    || !curr_fp.voice_llm.outbound_ok)
+            {
+                unready_slots.push("voice_llm".into());
+            }
+            if asr_needs_cloud
+                && (self
+                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr)
+                    == Some(false)
+                    || !curr_fp.voice_asr.outbound_ok)
+            {
+                unready_slots.push("voice_asr".into());
+            }
+            if tts_needs_cloud
+                && (self
+                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceTts)
+                    == Some(false)
+                    || !curr_fp.voice_tts.outbound_ok)
+            {
+                unready_slots.push("voice_tts".into());
+            }
+            return RegistrySyncAction::Done(RegistrySyncOutcome {
+                saved_registry_revision: saved_revision,
+                applied_voice_registry_revision: applied_revision,
+                applied_mode: "echo_mode".into(),
+                last_sync_error: Some(
+                    "语音服务当前处于回声模式：识别、大模型或合成槽位尚未全部就绪".into(),
+                ),
+                revoked_slots: unready_slots,
+            });
+        }
+
+        let Some(current_pipe) = current_pipe else {
+            return RegistrySyncAction::Done(RegistrySyncOutcome::not_running(saved_revision));
+        };
+
+        let (prev_fp, prev_revoked, prev_error) = {
+            let st = self
+                .registry_sync_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                st.last_voice_fingerprint.clone(),
+                st.revoked_slots.clone(),
+                st.last_sync_error.clone(),
+            )
+        };
+        let llm_changed = prev_fp
+            .as_ref()
+            .is_none_or(|p| p.voice_llm != curr_fp.voice_llm);
+        let asr_changed = prev_fp
+            .as_ref()
+            .is_none_or(|p| p.voice_asr != curr_fp.voice_asr);
+        let tts_changed = prev_fp
+            .as_ref()
+            .is_none_or(|p| p.voice_tts != curr_fp.voice_tts);
+        let jev_changed = prev_fp
+            .as_ref()
+            .is_none_or(|p| p.voice_jev != curr_fp.voice_jev);
+        let vision_changed = prev_fp
+            .as_ref()
+            .is_none_or(|p| p.voice_vision != curr_fp.voice_vision);
+
+        if !llm_changed && !asr_changed && !tts_changed && !jev_changed && !vision_changed {
+            if let Ok(mut st) = self.registry_sync_state.lock() {
+                st.last_applied_revision = st.last_applied_revision.max(saved_revision);
+                st.last_voice_fingerprint = Some(curr_fp);
+            }
+            return RegistrySyncAction::Done(RegistrySyncOutcome {
+                saved_registry_revision: saved_revision,
+                applied_voice_registry_revision: saved_revision,
+                applied_mode: "unchanged".into(),
+                last_sync_error: prev_error,
+                revoked_slots: prev_revoked,
+            });
+        }
+
+        // 前置止血：仅当 `voice_llm` 或 `voice_vision` 实际变动时才推进视觉代次并作废旧图；
+        // 若 `voice_llm` 变动，先标旧管线快照 `llm_superseded = true`，杜绝切换窗口内新代次照片发给旧模型。
+        if llm_changed {
+            current_pipe.mark_llm_superseded();
+        }
+        if llm_changed || vision_changed {
+            let pre_gen = self.vision_auth_tracker.bump();
+            self.invalidate_running_vision_generation(pre_gen);
+        }
+
+        let local = &settings.builtin_local;
+        let colab = self.active_colab(&settings).ok().flatten();
+        let mut revoked_slots: Vec<String> = prev_revoked
+            .into_iter()
+            .filter(|slot| match slot.as_str() {
+                "voice_llm" => !llm_changed,
+                "voice_asr" => !asr_changed,
+                "voice_jev" => !jev_changed,
+                "voice_tts" => !tts_changed,
+                _ => true,
+            })
+            .collect();
+        let mut errors: Vec<String> = Vec::new();
+
+        let mut next_pipeline =
+            (llm_changed || asr_changed || jev_changed).then(|| (*current_pipe).clone());
+
+        // 1) voice_llm（仅当 voice_llm 或其备用槽指纹变动时重建）
+        if llm_changed && let Some(updated) = next_pipeline.as_mut() {
+            match self.resolve_voice_llm(&settings, colab.as_ref()) {
+                Ok(Some(resolved)) => {
+                    match self.build_llm_providers(
+                        &resolved.url,
+                        &resolved.api_key,
+                        &resolved.model,
+                        local.llm_fast_reply,
+                    ) {
+                        Ok((llm, background_llm, timeout)) => {
+                            let fallback_llm =
+                                resolved.fallback.and_then(|(fb_url, fb_key, fb_model)| {
+                                    OpenAiLlm::new(&fb_url, &fb_key, &fb_model)
+                                        .ok()
+                                        .map(|fb| {
+                                            fb.with_fast_reply(local.llm_fast_reply)
+                                                .with_web_search_gate(
+                                                    self.llm_web_search_enabled.clone(),
+                                                )
+                                        })
+                                        .map(|fb| {
+                                            Arc::new(fb) as Arc<dyn moss_voice_providers::Llm>
+                                        })
+                                });
+                            updated.llm = llm;
+                            updated.background_llm = Some(background_llm);
+                            updated.fallback_llm = fallback_llm;
+                            updated.llm_first_token_timeout = Some(timeout);
+                            updated.llm_label = Some(resolved.diag_label);
+                        }
+                        Err(err) => {
+                            let revoked: Arc<dyn moss_voice_providers::Llm> =
+                                Arc::new(moss_voice_server::RevokedLlm::new(err.message.clone()));
+                            updated.llm = revoked.clone();
+                            updated.background_llm = Some(revoked);
+                            updated.fallback_llm = None;
+                            updated.llm_label = Some("LLM:已停用".into());
+                            revoked_slots.push("voice_llm".into());
+                            errors.push(format!("voice_llm: {}", err.message));
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let reason = "未配置语音大模型，请在统一模型供应商账本重新绑定或填写旧配置";
+                    let revoked: Arc<dyn moss_voice_providers::Llm> =
+                        Arc::new(moss_voice_server::RevokedLlm::new(reason));
+                    updated.llm = revoked.clone();
+                    updated.background_llm = Some(revoked);
+                    updated.fallback_llm = None;
+                    updated.llm_label = Some("LLM:未配置".into());
+                    revoked_slots.push("voice_llm".into());
+                }
+                Err(err) => {
+                    let revoked: Arc<dyn moss_voice_providers::Llm> =
+                        Arc::new(moss_voice_server::RevokedLlm::new(err.message.clone()));
+                    updated.llm = revoked.clone();
+                    updated.background_llm = Some(revoked);
+                    updated.fallback_llm = None;
+                    updated.llm_label = Some("LLM:已停用".into());
+                    revoked_slots.push("voice_llm".into());
+                    errors.push(format!("voice_llm: {}", err.message));
+                }
+            }
+        }
+
+        // 2) voice_asr（仅当 voice_asr 变动且非本地 ASR 接管时热换）
+        let local_asr_active =
+            local.asr && self.models.path_if_installed(&local.asr_model).is_some();
+        if asr_changed
+            && !local_asr_active
+            && let Some(updated) = next_pipeline.as_mut()
+        {
+            let hotwords = self.hotwords(local);
+            match self.resolve_cloud_voice_asr(&settings, &hotwords) {
+                Ok(Some((asr, streaming, label, _, _))) => {
+                    updated.asr = asr;
+                    updated.streaming_asr = streaming;
+                    updated.asr_label = Some(label);
+                }
+                Ok(None) => {
+                    updated.asr =
+                        Arc::new(moss_voice_server::RevokedAsr::new("未配置语音识别模型"));
+                    updated.streaming_asr = None;
+                    updated.asr_label = Some("ASR:未配置".into());
+                    revoked_slots.push("voice_asr".into());
+                }
+                Err(err) => {
+                    updated.asr = Arc::new(moss_voice_server::RevokedAsr::new(err.message.clone()));
+                    updated.streaming_asr = None;
+                    updated.asr_label = Some("ASR:已停用".into());
+                    revoked_slots.push("voice_asr".into());
+                    errors.push(format!("voice_asr: {}", err.message));
+                }
+            }
+        }
+
+        // 3) voice_jev（仅当 voice_jev 变动时重建）
+        if jev_changed && let Some(updated) = next_pipeline.as_mut() {
+            match self.build_jev_filter_and_label(local) {
+                Ok((filter, label)) => {
+                    updated.jev_filter = filter;
+                    updated.jev_label = Some(label);
+                }
+                Err(err) => {
+                    updated.jev_filter = None;
+                    updated.jev_label = Some(None);
+                    revoked_slots.push("voice_jev".into());
+                    errors.push(format!("voice_jev: {}", err.message));
+                }
+            }
+        }
+
+        // 4) voice_tts（仅当 voice_tts 变动且非 Colab / 非受管克隆 / 非本地 TTS 接管时热换；绝不触发云端收费预热）
+        let local_tts_active = colab.is_some()
+            || local.managed_clone_active()
+            || (local.tts && self.models.path_if_installed(&local.tts_model).is_some());
+        let next_tts_bundle: Option<moss_voice_server::TtsBundle> = if tts_changed
+            && !local_tts_active
+        {
+            match self.resolve_cloud_voice_tts(&settings) {
+                Ok(Some((tts, streaming, label, _, _))) => {
+                    let mut bundle = moss_voice_server::TtsBundle::new(tts);
+                    bundle.fallback_tts = current_tts.as_ref().and_then(|t| t.fallback_tts.clone());
+                    bundle.playback_start_ms = Some(if streaming {
+                        STREAMING_PLAYBACK_START_MS
+                    } else {
+                        ServerConfig::default().playback_start_ms
+                    });
+                    bundle.label = Some(label);
+                    Some(bundle)
+                }
+                Ok(None) => {
+                    let mut bundle = moss_voice_server::TtsBundle::new(Arc::new(
+                        moss_voice_server::RevokedTts::new("未配置语音合成模型"),
+                    ));
+                    bundle.fallback_tts = None;
+                    bundle.label = Some("TTS:未配置".into());
+                    revoked_slots.push("voice_tts".into());
+                    Some(bundle)
+                }
+                Err(err) => {
+                    let mut bundle = moss_voice_server::TtsBundle::new(Arc::new(
+                        moss_voice_server::RevokedTts::new(err.message.clone()),
+                    ));
+                    bundle.fallback_tts = None;
+                    bundle.label = Some("TTS:已停用".into());
+                    revoked_slots.push("voice_tts".into());
+                    errors.push(format!("voice_tts: {}", err.message));
+                    Some(bundle)
+                }
+            }
+        } else {
+            None
+        };
+
+        // 5) 原子切入运行中 VoiceServer；新管线切入后再推进一次后置视觉代次（A11 反向泄漏闭环）
+        let applied = {
+            let guard = self
+                .server
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(server) = guard.as_ref() {
+                let mut post_vision_gen: Option<u64> = None;
+                let pipe_ok = match next_pipeline {
+                    Some(mut pipeline) => {
+                        if llm_changed {
+                            let g = self.vision_auth_tracker.bump();
+                            pipeline.reset_llm_lifecycle(g);
+                            post_vision_gen = Some(g);
+                        }
+                        server.replace_pipeline_with_vision_reset(pipeline, llm_changed)
+                    }
+                    None => true,
+                };
+                if pipe_ok && (llm_changed || vision_changed) {
+                    let g = post_vision_gen.unwrap_or_else(|| self.vision_auth_tracker.bump());
+                    server.invalidate_vision_generation(g);
+                }
+                let tts_ok = match next_tts_bundle {
+                    Some(bundle) => server.replace_tts(bundle, false).is_some(),
+                    None => true,
+                };
+                pipe_ok && tts_ok
+            } else {
+                false
+            }
+        };
+        if !applied {
+            return RegistrySyncAction::Done(RegistrySyncOutcome::not_running(saved_revision));
+        }
+
+        let last_sync_error = (!errors.is_empty()).then(|| errors.join("；"));
+        if let Ok(mut st) = self.registry_sync_state.lock() {
+            st.last_applied_revision = st.last_applied_revision.max(saved_revision);
+            st.last_voice_fingerprint = Some(curr_fp);
+            st.revoked_slots = revoked_slots.clone();
+            st.last_sync_error = last_sync_error.clone();
+        }
+
+        if revoked_slots.is_empty() {
+            self.diagnostics.push_from(
+                moss_voice_server::DiagSource::Moss,
+                EventRecord::info(
+                    DiagCategory::Model,
+                    format!(
+                        "统一模型供应商账本已同步到运行中语音服务（修订号 #{saved_revision}），下一轮对话自动生效"
+                    ),
+                ),
+            );
+        } else {
+            let summary = revoked_slots.join("、");
+            self.diagnostics.push_from(
+                moss_voice_server::DiagSource::Moss,
+                EventRecord::warn(
+                    DiagCategory::Model,
+                    format!(
+                        "统一模型供应商账本变更已即刻阻断失效语音槽位（{summary}），不再复用旧凭据"
+                    ),
+                )
+                .detail(errors.join("；")),
+            );
+        }
+
+        RegistrySyncAction::Done(RegistrySyncOutcome {
+            saved_registry_revision: saved_revision,
+            applied_voice_registry_revision: saved_revision,
+            applied_mode: if revoked_slots.is_empty() {
+                "hot_swapped".into()
+            } else {
+                "hot_swapped_with_revoked".into()
+            },
+            last_sync_error,
+            revoked_slots,
+        })
     }
 
     pub(super) fn running(&self) -> bool {

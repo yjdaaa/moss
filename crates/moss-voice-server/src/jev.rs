@@ -131,6 +131,7 @@ pub struct OpenRouterDecisionClient {
     endpoint: String,
     model: String,
     secret: SecretReader,
+    allow_anonymous_loopback: bool,
 }
 
 impl OpenRouterDecisionClient {
@@ -163,7 +164,15 @@ impl OpenRouterDecisionClient {
             endpoint,
             model,
             secret,
+            allow_anonymous_loopback: false,
         }
+    }
+
+    /// 允许本机回环网关（如免密 Ollama）在 `secret` 返回空字符串时省略 `Authorization` 头；
+    /// 若 `secret` 返回 `None` 或端点非回环，仍严格 fail-closed 拒发。
+    pub fn with_optional_loopback_auth(mut self, allow: bool) -> Self {
+        self.allow_anonymous_loopback = allow;
+        self
     }
 
     pub fn model(&self) -> &str {
@@ -236,20 +245,26 @@ impl DecisionClient for OpenRouterDecisionClient {
                 .await
                 .ok()
                 .flatten();
-            let Some(api_key) = secret.filter(|k| !k.trim().is_empty()) else {
+            let Some(api_key) = secret else {
                 return Err(DecisionError::Failed);
             };
+            let trimmed_key = api_key.trim();
+            if trimmed_key.is_empty()
+                && !(self.allow_anonymous_loopback && is_loopback_endpoint(&self.endpoint))
+            {
+                return Err(DecisionError::Failed);
+            }
             let client = shared_http_client(&self.endpoint)?;
             let mut body = payload.clone();
             if body.get("model").is_none() {
                 body["model"] = Value::String(self.model.clone());
             }
             let deadline = tokio::time::Instant::now() + timeout;
-            let request = client
-                .post(&self.endpoint)
-                .bearer_auth(api_key.trim())
-                .json(&body)
-                .send();
+            let mut builder = client.post(&self.endpoint);
+            if !trimmed_key.is_empty() {
+                builder = builder.bearer_auth(trimmed_key);
+            }
+            let request = builder.json(&body).send();
             let response = match tokio::time::timeout_at(deadline, request).await {
                 Ok(Ok(resp)) => resp,
                 Ok(Err(err)) if err.is_timeout() => return Err(DecisionError::Timeout),

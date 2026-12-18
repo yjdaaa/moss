@@ -115,11 +115,29 @@ impl BuiltinVoice {
                 .unwrap_or_default()
         };
 
-        let fallback_speed = super::conversation::effective_fallback_tts_speed(
-            models,
-            experience,
-            colab.as_ref().map(|(c, _)| c),
-        );
+        let fallback_speed = if colab.is_none() && !experience.tts {
+            self.effective_cloud_tts_speed_from_registry()
+                .map(|s| {
+                    if s.is_finite() {
+                        s.clamp(0.5, 2.0)
+                    } else {
+                        1.0
+                    }
+                })
+                .unwrap_or_else(|| {
+                    super::conversation::effective_fallback_tts_speed(
+                        models,
+                        experience,
+                        colab.as_ref().map(|(c, _)| c),
+                    )
+                })
+        } else {
+            super::conversation::effective_fallback_tts_speed(
+                models,
+                experience,
+                colab.as_ref().map(|(c, _)| c),
+            )
+        };
         // 内置服务已运行且加载了同款本地模型时直接复用，否则按需启动隔离的临时 LocalHelper（结束即自动回收）
         let (mut local_parts, _helper_guard) = match self.local_parts_for_chain_test(
             experience,
@@ -174,12 +192,6 @@ impl BuiltinVoice {
             }
         };
 
-        let secret_of = |sec: Section| -> Result<String, String> {
-            self.secret(sec)
-                .map(Option::unwrap_or_default)
-                .map_err(|e| e.message)
-        };
-
         // 提前构造主 TTS（第 5 棒必用；免麦模式下第 0 棒也可借它生成真实中文人声种子录音）
         // 返回 `(tts, 中文展示标签, 用于组合键的诊断标签)`；兜底降级时诊断标签为 `None` 以防误记估算。
         let local_tts_taken = local_parts.tts.take();
@@ -230,64 +242,21 @@ impl BuiltinVoice {
                 let diag_tag = (!tts_promoted_fallback).then(|| experience.tts_model.clone());
                 return Ok((t.clone(), format!("本地 {label}"), diag_tag));
             }
-            let Some(cloud) = models.tts.as_ref() else {
-                if let Some(label) = &missing_tts {
-                    return Err(format!(
-                        "本地语音合成模型“{label}”尚未下载，云端语音合成也未配置：请到下方“本地模型”下载，或填写云端语音合成"
-                    ));
+            match self.resolve_cloud_voice_tts(&settings) {
+                Ok(Some((tts, _, _, display, model_tag))) => Ok((
+                    tts,
+                    format!("{display}{}", fallback_note(&missing_tts)),
+                    Some(model_tag),
+                )),
+                Ok(None) => {
+                    if let Some(label) = &missing_tts {
+                        return Err(format!(
+                            "本地语音合成模型“{label}”尚未下载，云端语音合成也未配置：请到下方“本地模型”下载，或在统一模型供应商账本绑定语音合成"
+                        ));
+                    }
+                    Err("云端语音合成尚未配置：请在统一模型供应商账本绑定或到下方“语音合成”卡片填写并保存，或在顶部切换为本地模型".into())
                 }
-                return Err("云端语音合成尚未配置：请到下方“语音合成”卡片填写并保存，或在顶部切换为本地模型".into());
-            };
-            let key = secret_of(Section::Tts)?;
-            let diag_tag = Some(Self::cloud_tts_model_tag(cloud));
-            if cloud.kind == ProviderKind::Doubao {
-                let tts = DoubaoTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, cloud.speed)
-                    .map_err(|e| e.to_string())?;
-                Ok((
-                    Arc::new(tts),
-                    format!("豆包 {}{}", cloud.model, fallback_note(&missing_tts)),
-                    diag_tag,
-                ))
-            } else if cloud.kind == ProviderKind::Dashscope {
-                let tts =
-                    DashscopeTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, cloud.speed)
-                        .map_err(|e| e.to_string())?;
-                Ok((
-                    Arc::new(tts),
-                    format!("千问 {}{}", cloud.model, fallback_note(&missing_tts)),
-                    diag_tag,
-                ))
-            } else if cloud.kind == ProviderKind::Edge {
-                let tts = EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed)
-                    .map_err(|e| e.to_string())?;
-                Ok((
-                    Arc::new(tts),
-                    format!("微软 Edge {}{}", cloud.voice, fallback_note(&missing_tts)),
-                    diag_tag,
-                ))
-            } else if cloud.kind == ProviderKind::GptSovits {
-                let tts = GptSovitsTts::new(
-                    &cloud.url,
-                    &key,
-                    &cloud.model,
-                    &cloud.voice,
-                    &cloud.prompt_text,
-                    cloud.speed,
-                )
-                .map_err(|e| e.to_string())?;
-                Ok((
-                    Arc::new(tts),
-                    format!("自建克隆 {}{}", cloud.model, fallback_note(&missing_tts)),
-                    diag_tag,
-                ))
-            } else {
-                let tts = OpenAiTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, cloud.speed)
-                    .map_err(|e| e.to_string())?;
-                Ok((
-                    Arc::new(tts),
-                    format!("云端 {}{}", cloud.model, fallback_note(&missing_tts)),
-                    diag_tag,
-                ))
+                Err(err) => Err(err.message),
             }
         };
         let main_tts = build_main_tts();
@@ -618,7 +587,7 @@ impl BuiltinVoice {
         // ---------------- 第 2 棒：2. 语音识别 (ASR：对齐真机优先流式会话识别，失败回退整段) ----------------
         let asr_started = std::time::Instant::now();
         let hotwords = self.hotwords(experience);
-        let mut streaming_asr: Option<Arc<dyn StreamingAsr>> = None;
+        let streaming_asr: Option<Arc<dyn StreamingAsr>>;
         let (asr_provider, asr_label, asr_diag_tag): (Arc<dyn Asr>, String, String) = if experience
             .asr
             && missing_asr.is_none()
@@ -655,33 +624,22 @@ impl BuiltinVoice {
                 experience.asr_model.clone(),
             )
         } else {
-            let Some(cloud) = models.asr.as_ref() else {
-                let msg = match &missing_asr {
-                    Some(label) => format!(
-                        "本地语音识别模型“{label}”尚未下载，云端语音识别也未配置：请到下方“本地模型”下载，或填写云端语音识别"
-                    ),
-                    None => "云端语音识别尚未配置：请到下方“语音识别”卡片填写并保存，或在顶部切换为本地模型".to_owned(),
-                };
-                steps.insert(
-                        "asr".into(),
-                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                    );
-                return Ok(make_response(
-                    false,
-                    Some("asr"),
-                    started_all.elapsed().as_millis() as u64,
-                    &seed_source,
-                    input_audio_url,
-                    None,
-                    None,
-                    None,
-                    &steps,
-                    msg,
-                ));
-            };
-            let key = match secret_of(Section::Asr) {
-                Ok(k) => k,
-                Err(msg) => {
+            match self.resolve_cloud_voice_asr(&settings, &hotwords) {
+                Ok(Some((asr, cloud_streaming, _, display, model_tag))) => {
+                    streaming_asr = cloud_streaming;
+                    (
+                        asr,
+                        format!("{display}{}", fallback_note(&missing_asr)),
+                        model_tag,
+                    )
+                }
+                Ok(None) => {
+                    let msg = match &missing_asr {
+                        Some(label) => format!(
+                            "本地语音识别模型“{label}”尚未下载，云端语音识别也未配置：请到下方“本地模型”下载，或填写云端语音识别"
+                        ),
+                        None => "云端语音识别尚未配置：请在统一模型供应商账本绑定或到下方“语音识别”卡片填写并保存，或在顶部切换为本地模型".to_owned(),
+                    };
                     steps.insert(
                             "asr".into(),
                             serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
@@ -699,34 +657,8 @@ impl BuiltinVoice {
                         msg,
                     ));
                 }
-            };
-            let built: Result<(Arc<dyn Asr>, String, String), String> =
-                if cloud.kind == ProviderKind::Doubao {
-                    DoubaoAsr::new(&cloud.url, &key, &cloud.model)
-                        .map(|d| {
-                            let arc = Arc::new(d.with_hotwords(&hotwords));
-                            streaming_asr = Some(arc.clone());
-                            (
-                                arc as Arc<dyn Asr>,
-                                format!("豆包 {}{}", cloud.model, fallback_note(&missing_asr)),
-                                cloud.model.clone(),
-                            )
-                        })
-                        .map_err(|e| e.to_string())
-                } else {
-                    OpenAiAsr::new(&cloud.url, &key, &cloud.model, Some("zh"))
-                        .map(|o| {
-                            (
-                                Arc::new(o.with_hotwords(&hotwords)) as Arc<dyn Asr>,
-                                format!("云端 {}{}", cloud.model, fallback_note(&missing_asr)),
-                                cloud.model.clone(),
-                            )
-                        })
-                        .map_err(|e| e.to_string())
-                };
-            match built {
-                Ok(triple) => triple,
-                Err(msg) => {
+                Err(err) => {
+                    let msg = err.message;
                     steps.insert(
                             "asr".into(),
                             serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
@@ -914,21 +846,38 @@ impl BuiltinVoice {
                     })
                 }
             } else {
-                match self.jev_effective_endpoint_and_secret()? {
-                    (_, None) => {
-                        Err("尚未配置 Jev API Key：请到下方 Jev 卡片填写或在顶部关闭 Jev".into())
-                    }
-                    (jev_url, _) if jev_url.is_empty() => {
-                        Err("Jev 云端决策接口地址格式无效".into())
-                    }
-                    (jev_url, Some(secret)) => {
-                        let reader: moss_voice_server::jev::SecretReader =
-                            Arc::new(move || Some(secret.clone()));
-                        let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
-                            jev_url, reader, &jev_model,
-                        ));
+                match self.resolve_cloud_voice_jev() {
+                    Ok(ResolvedCloudJev::Registry {
+                        endpoint,
+                        model,
+                        allow_anonymous_loopback,
+                        secret_reader,
+                    }) => {
+                        let client = Arc::new(
+                            OpenRouterDecisionClient::with_endpoint(endpoint, secret_reader, model)
+                                .with_optional_loopback_auth(allow_anonymous_loopback),
+                        );
                         Ok(VoiceJevFilter::new(client, jev_options))
                     }
+                    Ok(ResolvedCloudJev::Legacy) => match self
+                        .jev_effective_endpoint_and_secret()?
+                    {
+                        (_, None) => Err(
+                            "尚未配置 Jev API Key：请到下方 Jev 卡片填写或在顶部关闭 Jev".into(),
+                        ),
+                        (jev_url, _) if jev_url.is_empty() => {
+                            Err("Jev 云端决策接口地址格式无效".into())
+                        }
+                        (jev_url, Some(secret)) => {
+                            let reader: moss_voice_server::jev::SecretReader =
+                                Arc::new(move || Some(secret.clone()));
+                            let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
+                                jev_url, reader, &jev_model,
+                            ));
+                            Ok(VoiceJevFilter::new(client, jev_options))
+                        }
+                    },
+                    Err(err) => Err(err.message),
                 }
             };
             let filter = match filter_res {
@@ -1102,60 +1051,54 @@ impl BuiltinVoice {
 
         // ---------------- 第 4 棒：4. 大模型回复 (LLM) ----------------
         let llm_started = std::time::Instant::now();
-        let (llm_url, llm_key, llm_model, llm_label) = match colab.as_ref() {
-            Some((c, c_key)) => (
-                c.url.clone(),
-                c_key.clone(),
-                c.llm_model.clone(),
-                format!("Colab {}", c.llm_model),
+        let (llm_url, llm_key, llm_model, llm_label) = match self
+            .resolve_voice_llm(&settings, colab.as_ref())
+        {
+            Ok(Some(resolved)) => (
+                resolved.url,
+                resolved.api_key,
+                resolved.model,
+                resolved.display_label,
             ),
-            None => {
-                let Some(cloud) = models.llm.as_ref() else {
-                    let msg = "云端大模型尚未配置：请到下方“大模型”卡片填写并保存".to_owned();
-                    steps.insert(
-                            "llm".into(),
-                            serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                        );
-                    return Ok(make_response(
-                        false,
-                        Some("llm"),
-                        started_all.elapsed().as_millis() as u64,
-                        &seed_source,
-                        input_audio_url,
-                        Some(recognized_text),
-                        None,
-                        None,
-                        &steps,
-                        msg,
-                    ));
-                };
-                let key = match secret_of(Section::Llm) {
-                    Ok(k) => k,
-                    Err(msg) => {
-                        steps.insert(
-                                "llm".into(),
-                                serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
-                            );
-                        return Ok(make_response(
-                            false,
-                            Some("llm"),
-                            started_all.elapsed().as_millis() as u64,
-                            &seed_source,
-                            input_audio_url,
-                            Some(recognized_text),
-                            None,
-                            None,
-                            &steps,
-                            msg,
-                        ));
-                    }
-                };
-                (
-                    cloud.url.clone(),
-                    key,
-                    cloud.model.clone(),
-                    format!("云端 {}", cloud.model),
-                )
+            Ok(None) => {
+                let msg =
+                    "云端大模型尚未配置：请在统一模型供应商账本绑定或到下方“大模型”卡片填写并保存"
+                        .to_owned();
+                steps.insert(
+                        "llm".into(),
+                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
+                    );
+                return Ok(make_response(
+                    false,
+                    Some("llm"),
+                    started_all.elapsed().as_millis() as u64,
+                    &seed_source,
+                    input_audio_url,
+                    Some(recognized_text),
+                    None,
+                    None,
+                    &steps,
+                    msg,
+                ));
+            }
+            Err(err) => {
+                let msg = err.message;
+                steps.insert(
+                        "llm".into(),
+                        serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),
+                    );
+                return Ok(make_response(
+                    false,
+                    Some("llm"),
+                    started_all.elapsed().as_millis() as u64,
+                    &seed_source,
+                    input_audio_url,
+                    Some(recognized_text),
+                    None,
+                    None,
+                    &steps,
+                    msg,
+                ));
             }
         };
         let llm_client = match OpenAiLlm::new(&llm_url, &llm_key, &llm_model) {

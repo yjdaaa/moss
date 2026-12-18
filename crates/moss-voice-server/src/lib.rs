@@ -92,9 +92,9 @@ pub fn sanitize_turn_id(session_id: &str, turn: u64) -> String {
 }
 pub use conversation::{
     Conversation, ConversationSettings, NoTools, PhraseGroup, PhrasePicker, PipelineBundle,
-    THINKING_WAIT_CUE, THINKING_WAIT_CUE_DELAY, THINKING_WAIT_CUE_GRACE, ToolContext, ToolExecutor,
-    ToolOutcome, TtsBundle, TtsFailureCategory, WaitCueStyle, classify_tts_failure,
-    generate_thinking_tone_pcm, is_thinking_wait_cue,
+    RevokedAsr, RevokedLlm, RevokedTts, THINKING_WAIT_CUE, THINKING_WAIT_CUE_DELAY,
+    THINKING_WAIT_CUE_GRACE, ToolContext, ToolExecutor, ToolOutcome, TtsBundle, TtsFailureCategory,
+    WaitCueStyle, classify_tts_failure, generate_thinking_tone_pcm, is_thinking_wait_cue,
 };
 pub use debug_api::{
     BenchWindowCloseReason, BenchWindowCloseRecord, BenchWindowView, DEFAULT_BENCH_WINDOW_MINUTES,
@@ -2392,8 +2392,43 @@ impl VoiceServer {
         Some(old)
     }
 
+    /// Phase 4 / A11：推进视觉单调最小代次，原子清空全部暂存照片、声纹个人历史图片并递增 `strip_images_epoch` 通知活跃会话。
+    pub fn invalidate_vision_generation(&self, next_min_generation: u64) {
+        self.shared
+            .vision_photos
+            .invalidate_generation(next_min_generation);
+        self.shared
+            .strip_images_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        if let Some(conversation) = self.shared.config.conversation.as_ref()
+            && let Some(personal) = &conversation.personal_context
+        {
+            personal.strip_all_images();
+        }
+    }
+
+    /// 访问运行中服务的暂存视觉照片容器（仅内存，供宿主与端到端 A11 校验读写）。
+    pub fn vision_photos(&self) -> Arc<vision::VisionPhotos> {
+        self.shared.vision_photos.clone()
+    }
+
+    /// 获取当前对话服务句柄（处于对话模式时返回 `Some`）。
+    pub fn conversation(&self) -> Option<Arc<Conversation>> {
+        self.shared.config.conversation.clone()
+    }
+
     /// n229 P1 热替换识别 / 大模型 / Jev 链路：在途轮次继续沿用开场快照，下一轮自动切到新配置。
     pub fn replace_pipeline(&self, bundle: PipelineBundle) -> bool {
+        self.replace_pipeline_with_vision_reset(bundle, true)
+    }
+
+    /// 按需热替换识别 / 大模型 / Jev 链路：仅当大模型变化时清空暂存照片与个人历史图片，
+    /// 避免仅改 ASR / Jev 或无关槽位时误清上下文照片。
+    pub fn replace_pipeline_with_vision_reset(
+        &self,
+        bundle: PipelineBundle,
+        clear_vision_photos: bool,
+    ) -> bool {
         if self.runtime.is_none() || self.shared.config.mode != ServerMode::Chat {
             return false;
         }
@@ -2401,13 +2436,14 @@ impl VoiceServer {
             return false;
         };
         conversation.replace_pipeline(bundle);
-        // 切换/热替换对话大模型时清掉暂存照片、声纹个人历史图片，并递增代次通知全部活跃会话清空本地历史图片
-        self.shared.vision_photos.clear_all();
-        self.shared
-            .strip_images_epoch
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
-        if let Some(personal) = &conversation.personal_context {
-            personal.strip_all_images();
+        if clear_vision_photos {
+            self.shared.vision_photos.clear_all();
+            self.shared
+                .strip_images_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+            if let Some(personal) = &conversation.personal_context {
+                personal.strip_all_images();
+            }
         }
         true
     }

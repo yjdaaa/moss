@@ -33,6 +33,7 @@ pub use history::{
     ChatMessage, FunctionCall, Role, ToolCall, ToolSpec, compact_stale_tool_results,
     truncate_history,
 };
+pub use moss_ai_protocol::error::{FailureStage, UpstreamError};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -109,6 +110,8 @@ pub struct ProviderError {
     pub detail: Option<String>,
     /// 是否因对话中等待大模型首个输出（含思考内容与工具调用增量）超时而终止（供上层区分 8 秒完全无输出与常规超时）。
     pub first_token_timeout: bool,
+    /// Phase 4 / A07：结构化上游故障分类（精确区分建连失败 / 429 / 5xx / 首字超时 vs 确定性 4xx 与内嵌错误）。
+    pub upstream_error: Option<moss_ai_protocol::error::UpstreamError>,
 }
 
 impl ProviderError {
@@ -120,6 +123,7 @@ impl ProviderError {
             hint: None,
             detail: None,
             first_token_timeout: false,
+            upstream_error: None,
         }
     }
 
@@ -133,6 +137,28 @@ impl ProviderError {
     pub fn mark_first_token_timeout(mut self) -> Self {
         self.first_token_timeout = true;
         self
+    }
+
+    pub fn with_upstream_error(mut self, err: moss_ai_protocol::error::UpstreamError) -> Self {
+        self.upstream_error = Some(err);
+        self
+    }
+
+    /// 无状态文本槽（`voice_llm`）在 `TurnFailoverLedger` 全部为 `false` 时，本错误是否允许触发单层切备：
+    /// - 存在结构化 `upstream_error` 时，严格遵循 Rank 0 `UpstreamError::allows_stateless_failover()`（确定性 4xx 即便读错误体超时也恒返回 `false`，断言 A07）；
+    /// - 无结构化错误（如本地 mock 测试）时回退 `first_token_timeout`。
+    pub fn allows_stateless_failover(&self) -> bool {
+        match &self.upstream_error {
+            Some(err) => err.allows_stateless_failover(),
+            None => self.first_token_timeout,
+        }
+    }
+
+    pub fn is_connect_failed(&self) -> bool {
+        matches!(
+            self.upstream_error.as_ref().map(|e| e.kind),
+            Some(moss_ai_protocol::error::UpstreamErrorKind::ConnectFailed)
+        )
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {

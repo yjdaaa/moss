@@ -1393,6 +1393,10 @@ impl BuiltinVoice {
             let next_jev_cloud: moss_voice::settings::BuiltinJevCloud;
             let action: LayaAction;
             if clear {
+                Self::ensure_slot_not_registry_bound_locked(
+                    &db,
+                    moss_ai_protocol::registry::ModelSlotKind::VoiceJev,
+                )?;
                 for p in &jev_profiles {
                     changes.push((moss_voice::settings::jev_profile_secret_name(&p.id), None));
                 }
@@ -1412,6 +1416,10 @@ impl BuiltinVoice {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
+                    Self::ensure_slot_not_registry_bound_locked(
+                        &db,
+                        moss_ai_protocol::registry::ModelSlotKind::VoiceJev,
+                    )?;
                     let del_id = moss_voice::settings::validate_profile_id(del_raw)
                         .map_err(|msg| invalid(&msg))?;
                     let deleted_was_openrouter = jev_profiles
@@ -1553,6 +1561,12 @@ impl BuiltinVoice {
                         moss_voice::settings::jev_feedback_enabled(&self.settings_file())
                     });
                     if let Some(lid) = local_id {
+                        if !typed_key.is_empty() {
+                            Self::ensure_slot_not_registry_bound_locked(
+                                &db,
+                                moss_ai_protocol::registry::ModelSlotKind::VoiceJev,
+                            )?;
+                        }
                         if (next_voice || effective_feedback)
                             && self.models.path_if_installed(lid).is_none()
                         {
@@ -1592,135 +1606,168 @@ impl BuiltinVoice {
                         cloud.sync_profiles();
                         next_jev_cloud = cloud;
                     } else {
-                        let target_id = match obj
-                            .get("profile_id")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            Some(pid) => moss_voice::settings::validate_profile_id(pid)
-                                .map_err(|msg| invalid(&msg))?,
-                            None => explicit_active
-                                .clone()
-                                .or_else(|| active_jev_id.clone())
-                                .unwrap_or_else(|| {
-                                    moss_voice::settings::DEFAULT_PROFILE_ID.to_owned()
-                                }),
-                        };
-                        let name = match obj.get("name").and_then(Value::as_str) {
-                            Some(n) => moss_voice::settings::normalize_profile_name(n)
-                                .map_err(|msg| invalid(&msg))?,
-                            None => jev_profiles
-                                .iter()
-                                .find(|p| p.id == target_id)
-                                .map(|p| p.name.clone())
-                                .unwrap_or_default(),
-                        };
-                        let decisions_url = match obj
-                            .get("url")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            Some(u) => moss_voice::models::normalize_jev_decisions_url(u)
-                                .map_err(|msg| invalid(&msg))?,
-                            None => jev_profiles
-                                .iter()
-                                .find(|p| p.id == target_id)
-                                .map(|p| p.url.clone())
-                                .unwrap_or_else(|| {
-                                    moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned()
-                                }),
-                        };
-                        let final_key = if !typed_key.is_empty() {
-                            typed_key.to_owned()
-                        } else {
-                            Self::resolve_jev_secret_for_target_locked(
-                                &db,
-                                &snapshot,
-                                Some(&target_id),
-                                &decisions_url,
-                            )?
-                            .ok_or_else(|| invalid("请填写 OpenRouter API Key"))?
-                        };
-                        let target_was_openrouter = jev_profiles
-                            .iter()
-                            .find(|p| p.id == target_id)
-                            .is_some_and(|p| moss_voice::models::is_openrouter_https_url(&p.url));
-                        let target_now_openrouter =
-                            moss_voice::models::is_openrouter_https_url(&decisions_url);
-                        if let Some(slot) = jev_profiles.iter_mut().find(|p| p.id == target_id) {
-                            slot.name = name;
-                            slot.url = decisions_url;
-                            slot.model = model.clone();
-                        } else {
-                            if jev_profiles.len() >= moss_voice::settings::MAX_CLOUD_PROFILES {
-                                return Err(invalid(&format!(
-                                    "Jev：最多只能保存 {} 套云端供应商配置",
-                                    moss_voice::settings::MAX_CLOUD_PROFILES
-                                )));
-                            }
-                            jev_profiles.push(moss_voice::settings::JevCloudProfile {
-                                id: target_id.clone(),
-                                name,
-                                url: decisions_url,
-                                model: model.clone(),
+                        let writes_cloud_jev = !typed_key.is_empty()
+                            || obj
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty())
+                            || obj
+                                .get("profile_id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty())
+                            || explicit_active.is_some()
+                            || obj.get("model").and_then(Value::as_str).is_some_and(|m| {
+                                let trimmed = m.trim();
+                                !trimmed.is_empty() && trimmed != snapshot.builtin_local.jev_model
                             });
-                        }
-                        let chosen_active = match explicit_active.as_ref() {
-                            Some(aid) => {
-                                if jev_profiles.iter().any(|p| p.id == *aid) {
-                                    aid.clone()
-                                } else {
-                                    return Err(invalid("Jev：未找到指定的云端供应商配置"));
-                                }
+                        if let Err(err) = Self::ensure_slot_not_registry_bound_locked(
+                            &db,
+                            moss_ai_protocol::registry::ModelSlotKind::VoiceJev,
+                        ) {
+                            if writes_cloud_jev {
+                                return Err(err);
                             }
-                            None if !had_profiles_before => target_id.clone(),
-                            None => active_jev_id.clone().unwrap_or_else(|| target_id.clone()),
-                        };
-                        changes.push((
-                            moss_voice::settings::jev_profile_secret_name(&target_id),
-                            Some(final_key.clone()),
-                        ));
-                        let chosen_url = jev_profiles
-                            .iter()
-                            .find(|p| p.id == chosen_active)
-                            .map(|p| p.url.clone())
-                            .unwrap_or_default();
-                        if moss_voice::models::is_openrouter_https_url(&chosen_url) {
-                            let active_secret = if chosen_active == target_id {
-                                Some(final_key)
-                            } else {
-                                super::settings::jev_profile_secret_locked(
-                                    &db,
-                                    &chosen_active,
-                                    &chosen_url,
-                                    active_jev_id.as_deref(),
-                                )?
+                            // 仅切换 Jev 开关且未改动云端凭据/地址/模型时放行开关更新
+                            let mut cloud = moss_voice::settings::BuiltinJevCloud {
+                                profiles: jev_profiles,
+                                active_profile: active_jev_id,
                             };
-                            changes.push(("jev_api_key".into(), active_secret));
-                        } else if target_was_openrouter && !target_now_openrouter {
-                            // 原官方 OpenRouter 条目被改址为自定义中转：改用剩余官方 OpenRouter 条目的密钥，或清空遗留的旧 jev_api_key
-                            let fallback_or_secret = match jev_profiles
-                                .iter()
-                                .find(|p| moss_voice::models::is_openrouter_https_url(&p.url))
+                            cloud.sync_profiles();
+                            next_jev_cloud = cloud;
+                        } else {
+                            let target_id = match obj
+                                .get("profile_id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
                             {
-                                Some(or_prof) => super::settings::jev_profile_secret_locked(
-                                    &db,
-                                    &or_prof.id,
-                                    &or_prof.url,
-                                    active_jev_id.as_deref(),
-                                )?,
-                                None => None,
+                                Some(pid) => moss_voice::settings::validate_profile_id(pid)
+                                    .map_err(|msg| invalid(&msg))?,
+                                None => explicit_active
+                                    .clone()
+                                    .or_else(|| active_jev_id.clone())
+                                    .unwrap_or_else(|| {
+                                        moss_voice::settings::DEFAULT_PROFILE_ID.to_owned()
+                                    }),
                             };
-                            changes.push(("jev_api_key".into(), fallback_or_secret));
+                            let name = match obj.get("name").and_then(Value::as_str) {
+                                Some(n) => moss_voice::settings::normalize_profile_name(n)
+                                    .map_err(|msg| invalid(&msg))?,
+                                None => jev_profiles
+                                    .iter()
+                                    .find(|p| p.id == target_id)
+                                    .map(|p| p.name.clone())
+                                    .unwrap_or_default(),
+                            };
+                            let decisions_url = match obj
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                Some(u) => moss_voice::models::normalize_jev_decisions_url(u)
+                                    .map_err(|msg| invalid(&msg))?,
+                                None => jev_profiles
+                                    .iter()
+                                    .find(|p| p.id == target_id)
+                                    .map(|p| p.url.clone())
+                                    .unwrap_or_else(|| {
+                                        moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned()
+                                    }),
+                            };
+                            let final_key = if !typed_key.is_empty() {
+                                typed_key.to_owned()
+                            } else {
+                                Self::resolve_jev_secret_for_target_locked(
+                                    &db,
+                                    &snapshot,
+                                    Some(&target_id),
+                                    &decisions_url,
+                                )?
+                                .ok_or_else(|| invalid("请填写 OpenRouter API Key"))?
+                            };
+                            let target_was_openrouter = jev_profiles
+                                .iter()
+                                .find(|p| p.id == target_id)
+                                .is_some_and(|p| {
+                                    moss_voice::models::is_openrouter_https_url(&p.url)
+                                });
+                            let target_now_openrouter =
+                                moss_voice::models::is_openrouter_https_url(&decisions_url);
+                            if let Some(slot) = jev_profiles.iter_mut().find(|p| p.id == target_id)
+                            {
+                                slot.name = name;
+                                slot.url = decisions_url;
+                                slot.model = model.clone();
+                            } else {
+                                if jev_profiles.len() >= moss_voice::settings::MAX_CLOUD_PROFILES {
+                                    return Err(invalid(&format!(
+                                        "Jev：最多只能保存 {} 套云端供应商配置",
+                                        moss_voice::settings::MAX_CLOUD_PROFILES
+                                    )));
+                                }
+                                jev_profiles.push(moss_voice::settings::JevCloudProfile {
+                                    id: target_id.clone(),
+                                    name,
+                                    url: decisions_url,
+                                    model: model.clone(),
+                                });
+                            }
+                            let chosen_active = match explicit_active.as_ref() {
+                                Some(aid) => {
+                                    if jev_profiles.iter().any(|p| p.id == *aid) {
+                                        aid.clone()
+                                    } else {
+                                        return Err(invalid("Jev：未找到指定的云端供应商配置"));
+                                    }
+                                }
+                                None if !had_profiles_before => target_id.clone(),
+                                None => active_jev_id.clone().unwrap_or_else(|| target_id.clone()),
+                            };
+                            changes.push((
+                                moss_voice::settings::jev_profile_secret_name(&target_id),
+                                Some(final_key.clone()),
+                            ));
+                            let chosen_url = jev_profiles
+                                .iter()
+                                .find(|p| p.id == chosen_active)
+                                .map(|p| p.url.clone())
+                                .unwrap_or_default();
+                            if moss_voice::models::is_openrouter_https_url(&chosen_url) {
+                                let active_secret = if chosen_active == target_id {
+                                    Some(final_key)
+                                } else {
+                                    super::settings::jev_profile_secret_locked(
+                                        &db,
+                                        &chosen_active,
+                                        &chosen_url,
+                                        active_jev_id.as_deref(),
+                                    )?
+                                };
+                                changes.push(("jev_api_key".into(), active_secret));
+                            } else if target_was_openrouter && !target_now_openrouter {
+                                // 原官方 OpenRouter 条目被改址为自定义中转：改用剩余官方 OpenRouter 条目的密钥，或清空遗留的旧 jev_api_key
+                                let fallback_or_secret = match jev_profiles
+                                    .iter()
+                                    .find(|p| moss_voice::models::is_openrouter_https_url(&p.url))
+                                {
+                                    Some(or_prof) => super::settings::jev_profile_secret_locked(
+                                        &db,
+                                        &or_prof.id,
+                                        &or_prof.url,
+                                        active_jev_id.as_deref(),
+                                    )?,
+                                    None => None,
+                                };
+                                changes.push(("jev_api_key".into(), fallback_or_secret));
+                            }
+                            let mut cloud = moss_voice::settings::BuiltinJevCloud {
+                                profiles: jev_profiles,
+                                active_profile: Some(chosen_active),
+                            };
+                            cloud.sync_profiles();
+                            next_jev_cloud = cloud;
                         }
-                        let mut cloud = moss_voice::settings::BuiltinJevCloud {
-                            profiles: jev_profiles,
-                            active_profile: Some(chosen_active),
-                        };
-                        cloud.sync_profiles();
-                        next_jev_cloud = cloud;
                     }
                     let keep_local_active =
                         was_local && explicit_active.is_none() && had_profiles_before;

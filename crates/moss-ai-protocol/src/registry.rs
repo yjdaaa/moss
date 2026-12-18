@@ -224,6 +224,10 @@ pub enum ImageApiDialect {
     AsyncTask,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// 单层可选备用槽位引用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,6 +235,9 @@ pub struct FallbackSlotRef {
     pub provider_id: String,
     pub model_id: String,
     pub expected_binding_scope: CredentialBindingScope,
+    /// 本机模型（`LocalGateway`）配置云端备用时，须经用户显式确认外发范围方允许落库（§5.1）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cloud_egress_confirmed: bool,
 }
 
 /// 槽位可选业务附加参数（含浮点语速，派生 `PartialEq` 而不错误派生 `Eq`）。

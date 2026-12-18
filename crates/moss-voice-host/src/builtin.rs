@@ -65,6 +65,7 @@ mod models;
 mod music;
 mod paths;
 mod plugins;
+mod registry_bridge;
 mod scheme_latency;
 mod settings;
 mod speaker;
@@ -82,6 +83,8 @@ mod device_switch_tests;
 mod local_runtime_tests;
 #[cfg(test)]
 mod local_vision_tests;
+#[cfg(test)]
+mod phase4_registry_tests;
 
 use self::colab::*;
 use self::conversation::*;
@@ -96,6 +99,7 @@ use self::memory::*;
 use self::music::*;
 use self::paths::*;
 use self::plugins::*;
+use self::registry_bridge::*;
 use self::scheme_latency::SchemeLatencyStore;
 use self::settings::*;
 use self::speaker::*;
@@ -191,8 +195,12 @@ pub struct BuiltinVoice {
     jev_start_lock: Arc<Mutex<()>>,
     /// n74 本地视觉模型运行管理
     local_vision: Arc<LocalVision>,
-    /// n229 P1 对话大模型是否支持看图的内存探测缓存（按 `(kind, url, model)` 哈希分键，不写死模型名）
+    /// n229 P1 对话大模型是否支持看图的内存探测缓存（按 `(origin_kind, url, model, binding_scope, key_revision)` 分键）
     vision_probe_cache: Arc<DialogVisionProbeCache>,
+    /// Phase 4 / A11：严格单调递增的视觉授权代次跟踪器（任意维度切换即递增，防 `A → B → A` 撞回旧代次）
+    vision_auth_tracker: Arc<VisionAuthTracker>,
+    /// Phase 4 / PR-10~11：统一账本语音热同步的纯叶锁状态（合并后台修订号、5 槽运行态指纹与吊销摘要；绝不在持锁期间调外部锁）
+    registry_sync_state: Mutex<RegistrySyncRuntime>,
     /// n80 Colab CLI 登录检测与后台云端 T4 会话托管
     colab_cli: Arc<Mutex<ColabCliState>>,
     /// 串行化本机 `moss_ref.wav` 原子落盘/删除与 `ref_sync_gen` 推进（锁序恒为 `colab_ref_io -> colab_cli`）

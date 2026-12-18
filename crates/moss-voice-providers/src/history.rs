@@ -63,6 +63,9 @@ pub struct ChatMessage {
     /// `content` parts 数组（本类型只用于请求，不回读多模态消息）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// Phase 4 / A11：照片写入当刻绑定的单调 `vision_auth_generation`（仅驻留进程内存，绝不序列化发往上游）。
+    #[serde(skip)]
+    pub vision_auth_generation: Option<u64>,
 }
 
 impl Serialize for ChatMessage {
@@ -104,6 +107,7 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             images: Vec::new(),
+            vision_auth_generation: None,
         }
     }
 
@@ -114,6 +118,7 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             images: Vec::new(),
+            vision_auth_generation: None,
         }
     }
 
@@ -124,6 +129,7 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             images: Vec::new(),
+            vision_auth_generation: None,
         }
     }
 
@@ -134,6 +140,7 @@ impl ChatMessage {
             tool_calls,
             tool_call_id: None,
             images: Vec::new(),
+            vision_auth_generation: None,
         }
     }
 
@@ -144,6 +151,7 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: Some(call_id.into()),
             images: Vec::new(),
+            vision_auth_generation: None,
         }
     }
 
@@ -155,6 +163,19 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             images: vec![data_url.into()],
+            vision_auth_generation: None,
+        }
+    }
+
+    /// 带单调视觉授权代次 `vision_auth_generation` 的照片用户消息（用于三点强制复核防旧图回写，断言 A11）。
+    pub fn photo_with_generation(
+        text: impl Into<String>,
+        data_url: impl Into<String>,
+        generation: u64,
+    ) -> Self {
+        Self {
+            vision_auth_generation: Some(generation),
+            ..Self::photo(text, data_url)
         }
     }
 

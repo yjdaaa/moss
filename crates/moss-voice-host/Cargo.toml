@@ -11,6 +11,7 @@ laser-host = { path = "../laser-host" }
 laser-api = { path = "../laser-api" }
 laser-contracts = { path = "../laser-contracts" }
 laser-runtime = { path = "../laser-runtime" }
+moss-ai-protocol = { path = "../moss-ai-protocol" }
 moss-voice = { path = "../moss-voice" }
 moss-voice-server = { path = "../moss-voice-server" }
 moss-voice-providers = { path = "../moss-voice-providers" }

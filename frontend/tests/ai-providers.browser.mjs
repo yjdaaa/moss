@@ -123,6 +123,7 @@ try {
   }, { initialScene: INITIAL_SCENE });
 
   let savedDrawState = { exists: true, scene: INITIAL_SCENE, last_preview: null, form: { material: "椴木", thickness_mm: "3" }, last_accepted_fingerprint: null };
+  let pendingVoiceSyncQueue = [];
   await context.route("**/*", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -131,6 +132,12 @@ try {
 
     if (url.pathname === "/api/ai/providers") {
       if (req.method() === "GET") {
+        const nextVoiceSync = pendingVoiceSyncQueue.length > 0
+          ? pendingVoiceSyncQueue.shift()
+          : registry.voice_sync;
+        if (nextVoiceSync) {
+          registry.voice_sync = nextVoiceSync;
+        }
         return json({ success: true, result: registry });
       }
       if (req.method() === "POST") {
@@ -785,8 +792,154 @@ try {
     "浮条取消必须携带同一次 ai-edit 的 request_id",
   );
 
+  // 11) Phase 4：验证语音 5 槽已开放绑定、voice_llm 本机→云端单层备用强制勾选出网确认、voice_tts 音色/语速透传，且非文本槽绝无备用控件
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-tab-registry").click();
+  await page.locator('[data-provider-id="p_imported_ds"]').waitFor({ state: "visible" });
+  await page.locator("#ai-slot-mode-voice_llm").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#ai-slot-fallback-provider-draw_image").count(), 0, "draw_image 不应提供备用控件");
+  assert.equal(await page.locator("#ai-slot-fallback-provider-voice_vision").count(), 0, "voice_vision 不应提供备用控件");
+  assert.equal(await page.locator("#ai-slot-fallback-provider-voice_tts").count(), 0, "voice_tts 不应提供备用控件");
+
+  // 绑定 voice_llm：主槽本机网关 p_1 + 备用云端 p_imported_ds；未勾选出网确认时必须拦截
+  await page.locator("#ai-slot-mode-voice_llm").selectOption("registry_ref");
+  await page.locator("#ai-slot-provider-voice_llm").selectOption("p_1");
+  await page.locator("#ai-slot-model-voice_llm").fill("qwen2.5:7b");
+  await page.locator("#ai-slot-fallback-provider-voice_llm").selectOption("p_imported_ds");
+  await page.locator("#ai-slot-fallback-model-voice_llm").fill("qwen-plus");
+  await page.locator("#ai-slot-fallback-egress-voice_llm").waitFor({ state: "visible" });
+  await page.locator("#ai-slot-save-voice_llm").click();
+  await page.locator("#ai-reg-error").waitFor({ state: "visible" });
+  assert.match(await page.locator("#ai-reg-error").textContent(), /出网确认/);
+  assert.equal(registry.slots.voice_llm, undefined, "未确认本机切云端出网时不应写入槽位");
+
+  await page.locator("#ai-slot-fallback-egress-voice_llm").check();
+  await page.locator("#ai-slot-save-voice_llm").click();
+  await page.locator("#ai-reg-message").waitFor({ state: "visible" });
+  assert.equal(registry.slots.voice_llm?.mode, "registry_ref");
+  assert.equal(registry.slots.voice_llm?.fallback?.provider_id, "p_imported_ds");
+  assert.equal(registry.slots.voice_llm?.fallback?.model_id, "qwen-plus");
+  assert.equal(registry.slots.voice_llm?.fallback?.cloud_egress_confirmed, true);
+
+  // 绑定 voice_tts：校验音色与语速 extras 透传
+  await page.locator("#ai-slot-mode-voice_tts").selectOption("registry_ref");
+  await page.locator("#ai-slot-provider-voice_tts").selectOption("p_imported_ds");
+  await page.locator("#ai-slot-model-voice_tts").fill("qwen3-tts-flash");
+  await page.locator("#ai-slot-voice-voice_tts").fill("Cherry");
+  await page.locator("#ai-slot-speed-voice_tts").fill("1.2");
+  await page.locator("#ai-slot-save-voice_tts").click();
+  await page.locator("#ai-reg-message").waitFor({ state: "visible" });
+  assert.equal(registry.slots.voice_tts?.extras?.voice, "Cherry");
+  assert.equal(registry.slots.voice_tts?.extras?.speed, 1.2);
+
+  // 12) P0 第 2/3 轮前端轮询回归：
+  // 12a) pending 期间持续轮询（至少 2 次同修订号 pending → 第 3 次落地）且绝不覆盖用户正在其他槽位输入的未保存草稿；
+  const pendingRev = registry.registry_revision + 1;
+  pendingVoiceSyncQueue = [
+    {
+      saved_registry_revision: pendingRev,
+      applied_voice_registry_revision: registry.registry_revision,
+      applied_mode: "pending",
+      revoked_slots: [],
+    },
+    {
+      saved_registry_revision: pendingRev,
+      applied_voice_registry_revision: registry.registry_revision,
+      applied_mode: "pending",
+      revoked_slots: [],
+    },
+    {
+      saved_registry_revision: pendingRev,
+      applied_voice_registry_revision: registry.registry_revision,
+      applied_mode: "pending",
+      revoked_slots: [],
+    },
+    {
+      saved_registry_revision: pendingRev,
+      applied_voice_registry_revision: pendingRev,
+      applied_mode: "hot_swapped_with_revoked",
+      last_sync_error: "voice_llm: 供应商已停用",
+      revoked_slots: ["voice_llm"],
+    },
+  ];
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-tab-registry").click();
+  await page.locator("#ai-reg-voice-sync-pending").waitFor({ state: "visible", timeout: 5_000 });
+  // 在 pending 轮询期间修改 voice_tts 的未保存草稿，验证多轮轮询及最终落地均不会把用户输入重置回去
+  await page.locator("#ai-slot-model-voice_tts").fill("unsaved-draft-during-pending");
+  await page.locator("#ai-reg-voice-sync-notice").waitFor({ state: "visible", timeout: 8_000 });
+  assert.equal(await page.locator("#ai-reg-voice-sync-pending").count(), 0, "同步落地后 pending 提示必须消失");
+  const syncNoticeText = await page.locator("#ai-reg-voice-sync-notice").textContent();
+  assert.match(syncNoticeText || "", /voice_llm/, "最终提示必须展示已阻断的 voice_llm 槽位");
+  assert.equal(pendingVoiceSyncQueue.length, 0, "必须完成全部轮询直至离开 pending");
+  assert.equal(
+    await page.locator("#ai-slot-model-voice_tts").inputValue(),
+    "unsaved-draft-during-pending",
+    "pending 持续轮询与落地绝不得覆盖用户在槽位输入框里的未保存草稿",
+  );
+
+  // 12b) 60 秒超时后点击“立即刷新”必须重启轮询链（即使首次刷新仍返回同修订号 pending，后续轮询仍能等到最终态）
+  const timeoutRev = pendingRev + 1;
+  await page.evaluate(() => {
+    const origNow = Date.now.bind(Date);
+    let offset = 0;
+    window.__mossTestAdvanceNow = (ms) => {
+      offset += ms;
+    };
+    Date.now = () => origNow() + offset;
+  });
+  pendingVoiceSyncQueue = [
+    {
+      saved_registry_revision: timeoutRev,
+      applied_voice_registry_revision: pendingRev,
+      applied_mode: "pending",
+      revoked_slots: [],
+    },
+  ];
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-tab-registry").click();
+  await page.locator("#ai-reg-voice-sync-pending").waitFor({ state: "visible", timeout: 5_000 });
+  // 推进虚拟时钟超过 60s，触发超时并显示“立即刷新”按钮
+  await page.evaluate(() => window.__mossTestAdvanceNow(61_000));
+  await page.locator("#ai-reg-voice-sync-retry").waitFor({ state: "visible", timeout: 5_000 });
+  // 准备重试响应：第 1 次（点击立即刷新触发）与第 2 次（重启的轮询链）仍返同修订号 pending，第 3 次返最终态
+  pendingVoiceSyncQueue = [
+    {
+      saved_registry_revision: timeoutRev,
+      applied_voice_registry_revision: pendingRev,
+      applied_mode: "pending",
+      revoked_slots: [],
+    },
+    {
+      saved_registry_revision: timeoutRev,
+      applied_voice_registry_revision: pendingRev,
+      applied_mode: "pending",
+      revoked_slots: [],
+    },
+    {
+      saved_registry_revision: timeoutRev,
+      applied_voice_registry_revision: timeoutRev,
+      applied_mode: "hot_swapped_with_revoked",
+      last_sync_error: "voice_asr: 供应商已停用",
+      revoked_slots: ["voice_asr"],
+    },
+  ];
+  await page.locator("#ai-reg-voice-sync-retry").click();
+  await page.locator("#ai-reg-voice-sync-notice").waitFor({ state: "visible", timeout: 8_000 });
+  assert.equal(await page.locator("#ai-reg-voice-sync-pending").count(), 0, "重试收敛后 pending 提示必须消失");
+  const retryNoticeText = await page.locator("#ai-reg-voice-sync-notice").textContent();
+  assert.match(retryNoticeText || "", /voice_asr/, "重试后轮询链必须收敛到最终态并展示 voice_asr");
+  assert.equal(pendingVoiceSyncQueue.length, 0, "点击立即刷新后必须继续完成后续轮询而非卡死");
+
   assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
-  console.log("PASS ai-providers.browser.mjs (PR-06 + Phase 3 A06/A10 + SelectionBar Cancel)");
+  console.log("PASS ai-providers.browser.mjs (PR-06 + Phase 3 A06/A10 + Phase 4 Voice 5 Slots & Pending Poll)");
 } finally {
   if (browser) await browser.close();
   await vite.close();

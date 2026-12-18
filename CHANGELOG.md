@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 语音全消费方接入统一供应商账本，落地热换即吊销、单调视觉代次与无状态文本单层切备（PR-10～PR-12，Phase 4 全量收口）
+
+- **现象**：统一模型供应商账本此前仅接入画板与激光反馈，语音 5 槽仍独立维护；HTTP 400 错误体读取超时易误判首字超时切备，语音对话与画板文本缺整轮不可逆切备门禁，视觉切槽 `A → B → A` 时存在旧代次照片回写风险。
+- **根因与修复**：`moss-voice-host` 落地 `registry_bridge` 统一解析语音 5 槽（遵循 Colab/本地/克隆优先与四态 fail-closed，涵盖视觉 Auto 禁回退对话、TTS 横评、纯账本热换与旧接口 `409` 保护），经 `RegistrySyncNotifier` 锁外按 5 槽指纹选择性热换（锁忙/回声补齐走后台 `pending` 不阻塞 HTTP 名额、停用即注 `Revoked*` 且不重复预热云端 TTS）；`moss-voice-providers` / `moss-voice-server` 落地 `UpstreamError`、`TurnFailoverLedger`、`PipelineBundle` 取代标记与三点单调 `vision_auth_generation`；`laser-api` 与前端开放 8 槽、TTS 参数与 `draw_text`/`voice_llm` 单层备用。
+- **验证**：`moss-voice-providers`、`moss-voice-server`（`A07`/`A08`/`A11` 与 `TurnFailoverLedger`）、`moss-voice-host`（10 项 Phase 4 回归，含真实 `DesktopVisionFactory` + 运行中 `VoiceServer` 的 `A11` 端到端与反向泄漏、Auto 视觉禁回退、`tts_bench`、回声恢复、锁忙 `pending` 与无关槽零清图零预热）、`laser-api`、`frontend` 与 `verify.mjs --finish --serial` 全绿；真厂商密钥与硬件实机联调标 `unverified`。
+- **关联**：`crates/moss-ai-protocol/src/registry.rs`、`crates/laser-runtime/src/provider_registry/`、`crates/moss-voice-providers/src/{lib,history,openai,vision}.rs`、`crates/moss-voice-server/src/{lib,jev,vision,conversation*,session/turn}.rs`、`crates/laser-api/src/{service,ai_providers,draw_ai_cloud*}.rs`、`crates/moss-voice-host/src/builtin/{registry_bridge,conversation,vision,lifecycle,tts_bench,memory,plugins,chain_test,models,laya_jev,status}.rs`、`frontend/src/{aiProviders.js,components/{draw/AiProviderRegistryPanel,VoiceVisionCard,voice-builtin/Builtin*Group}.jsx}`。
+
 ### 画板接入 Chat 多模态、Gemini 原生与百炼异步生图，并落地慢 AI 连接槽隔离与实时取消（PR-07～PR-09，Phase 3 收口）
 
 - **现象**：创作画板此前仅支持同步 Images / 百炼 `qwen-image*`，阻塞占用 HTTP `ConnPermit` 最长达 90 秒，且点击取消无法中断后端上游 I/O 或释放忙锁。

@@ -52,11 +52,21 @@ impl Turn {
         let primary_llm = self.pipeline.llm.clone();
         let fallback_llm = self.pipeline.fallback_llm.clone();
         let has_images = messages.iter().any(|m| !m.images.is_empty());
+        if has_images {
+            self.failover_ledger.mark_had_images();
+        }
+        if self
+            .gate
+            .as_ref()
+            .is_some_and(|g| g.tool_latch.is_abandoned())
+        {
+            self.failover_ledger.mark_cancelled();
+        }
         let already_fallen_back = self
             .llm_fallen_back
             .load(std::sync::atomic::Ordering::Acquire)
             && fallback_llm.is_some();
-        let use_fallback = already_fallen_back && !has_images;
+        let use_fallback = already_fallen_back && !self.failover_ledger.had_images();
         let gate_already_released = self
             .gate
             .as_ref()
@@ -134,6 +144,7 @@ impl Turn {
             }
 
             let mut fallback_tx = fallback_llm.as_ref().map(|_| delta_tx.clone());
+            let attempted_native_search = allow_initial_web_search && initial_wants_web_search;
             let reply = primary_llm
                 .chat_dialog_gated(
                     messages,
@@ -143,23 +154,42 @@ impl Turn {
                     allow_initial_web_search,
                 )
                 .await;
+            if first_delta.load(std::sync::atomic::Ordering::SeqCst) != u64::MAX {
+                self.failover_ledger.mark_emitted_delta();
+            }
+            if let Ok(ref ok_reply) = reply
+                && (!ok_reply.text.is_empty() || !ok_reply.tool_calls.is_empty())
+            {
+                self.failover_ledger.mark_emitted_delta();
+            }
+            if attempted_native_search && !matches!(&reply, Err(err) if err.is_connect_failed()) {
+                // 已发出可能计费的原生联网搜索请求，记入不可逆台账禁止后续切备重复计费
+                self.failover_ledger.mark_web_search_billed();
+            }
+            if self
+                .gate
+                .as_ref()
+                .is_some_and(|g| g.tool_latch.is_abandoned())
+            {
+                self.failover_ledger.mark_cancelled();
+            }
             let can_retry_fallback = match &reply {
                 Err(err) => {
-                    err.first_token_timeout
+                    err.allows_stateless_failover()
                         && first_delta.load(std::sync::atomic::Ordering::SeqCst) == u64::MAX
+                        && self.failover_ledger.can_failover()
                         && fallback_llm.is_some()
-                        && !has_images
                 }
                 Ok(_) => false,
             };
             if !can_retry_fallback {
-                if has_images
+                if self.failover_ledger.had_images()
                     && fallback_llm.is_some()
-                    && matches!(&reply, Err(err) if err.first_token_timeout)
+                    && matches!(&reply, Err(err) if err.allows_stateless_failover())
                 {
                     self.send(TurnEvent::Warning(
                         moss_voice_providers::ProviderError::new(
-                            "主大模型首字超时；本轮含照片附件，按隐私门禁不向备用云端模型重发",
+                            "主大模型失败或超时；本轮含照片附件，按隐私门禁不向备用模型重发",
                         ),
                     ));
                 }
@@ -209,6 +239,7 @@ impl Turn {
             }
             let fb = fallback_llm.expect("checked Some above");
             let fb_tx = fallback_tx.take().expect("cloned for fallback above");
+            self.failover_ledger.mark_fallback_used();
             self.llm_fallen_back
                 .store(true, std::sync::atomic::Ordering::Release);
             self.send(TurnEvent::RuntimeModelFallback("llm"));
@@ -217,9 +248,12 @@ impl Turn {
                 .filter(|m| !m.trim().is_empty())
                 .map(|m| format!("（{m}）"))
                 .unwrap_or_default();
-            self.send(TurnEvent::Warning(primary_err.prefixed(&format!(
-                "主大模型首字超时，已切到备用大模型{fb_note}重试一次："
-            ))));
+            let reason_prefix = if primary_err.first_token_timeout {
+                format!("主大模型首字超时，已切到备用大模型{fb_note}重试一次：")
+            } else {
+                format!("主大模型暂时不可用，已切到备用大模型{fb_note}重试一次：")
+            };
+            self.send(TurnEvent::Warning(primary_err.prefixed(&reason_prefix)));
             let fb_round = self
                 .llm_rounds
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -282,6 +316,7 @@ impl Turn {
                 let mut announced = false;
                 while let Some(raw) = delta_rx.recv().await {
                     self.timing("first_llm_delta");
+                    self.failover_ledger.mark_emitted_delta();
                     let _ = first_delta.compare_exchange(
                         u64::MAX,
                         trace_began.elapsed().as_millis() as u64,

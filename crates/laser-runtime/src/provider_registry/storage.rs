@@ -1076,6 +1076,38 @@ pub fn set_slot_binding(
                         ));
                     }
                 }
+            } else if is_voice_slot(slot_kind) {
+                if provider.protocol == ProviderProtocolFamily::GeminiNative {
+                    return Err(ProviderRegistryError::InvalidInput(
+                        "当前语音槽位使用 OpenAI 兼容或百炼原生接口，暂不支持 Google Gemini 原生协议"
+                            .into(),
+                    ));
+                }
+                if matches!(slot_kind, ModelSlotKind::VoiceTts | ModelSlotKind::VoiceAsr) {
+                    if let Some(gateway) =
+                        moss_ai_protocol::url::chat_only_gateway_name(&provider.base_url)
+                    {
+                        return Err(ProviderRegistryError::InvalidInput(format!(
+                            "槽位 {} 不支持纯对话网关 {gateway}，请选用支持语音接口的供应商",
+                            slot_kind.as_str()
+                        )));
+                    }
+                    if moss_ai_protocol::url::is_alibaba_token_plan_url(&provider.base_url) {
+                        return Err(ProviderRegistryError::InvalidInput(format!(
+                            "槽位 {} 不支持阿里云 Token Plan 套餐地址（仅大模型对话可用），请换用按量付费地址与 sk- 密钥",
+                            slot_kind.as_str()
+                        )));
+                    }
+                    let secret_key_name = super::provider_api_key_secret_name(&provider.id);
+                    if let Ok(Some(stored_key)) = get_secret_conn(&tx, &secret_key_name)
+                        && stored_key.trim().starts_with("sk-sp-")
+                    {
+                        return Err(ProviderRegistryError::InvalidInput(format!(
+                            "槽位 {} 不支持 sk-sp- 套餐密钥（仅大模型对话可用），请换用按量付费 sk- 密钥",
+                            slot_kind.as_str()
+                        )));
+                    }
+                }
             }
 
             // 单层备用槽门禁（仅 Phase 4 后且仅 voice_llm / draw_text 开放）
@@ -1095,18 +1127,39 @@ pub fn set_slot_binding(
                     .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
                 let fb_model = validate_model_id(&fb.model_id)
                     .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
+                if fb.provider_id == provider_id && fb_model == valid_model {
+                    return Err(ProviderRegistryError::InvalidInput(
+                        "备用模型不能与主模型完全相同".into(),
+                    ));
+                }
                 let fb_provider = providers
                     .iter()
                     .find(|p| p.id == fb.provider_id)
                     .ok_or_else(|| {
                         ProviderRegistryError::ProviderNotFound(fb.provider_id.clone())
                     })?;
+                if slot_kind == ModelSlotKind::VoiceLlm
+                    && fb_provider.protocol == ProviderProtocolFamily::GeminiNative
+                {
+                    return Err(ProviderRegistryError::InvalidInput(
+                        "语音对话备用槽位暂不支持 Google Gemini 原生协议".into(),
+                    ));
+                }
                 if fb_provider.protocol == ProviderProtocolFamily::GeminiNative {
                     validate_gemini_model_id(fb_model)
                         .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
                 }
                 if fb.expected_binding_scope != fb_provider.binding_scope {
                     return Err(ProviderRegistryError::SlotScopeMismatch);
+                }
+                if provider.protocol == ProviderProtocolFamily::LocalGateway
+                    && fb_provider.protocol != ProviderProtocolFamily::LocalGateway
+                    && !fb.cloud_egress_confirmed
+                {
+                    return Err(ProviderRegistryError::InvalidInput(
+                        "本机模型配置云端备用前须先明确确认外发范围（cloud_egress_confirmed）"
+                            .into(),
+                    ));
                 }
             }
 

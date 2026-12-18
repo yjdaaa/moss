@@ -291,6 +291,10 @@ impl ApiService {
             camera_network_policy: camera::default_camera_network_policy(),
             ai_import_previews: laser_runtime::provider_registry::LegacyImportPreviewStore::new(),
             live_voice_ports: std::sync::RwLock::new(Vec::new()),
+            registry_sync_notifier: std::sync::RwLock::new(None),
+            voice_sync_state: std::sync::Mutex::new(
+                laser_runtime::provider_registry::RegistrySyncOutcome::initial(),
+            ),
             #[cfg(test)]
             jev_endpoint_override: None,
             #[cfg(test)]
@@ -298,6 +302,63 @@ impl ApiService {
             #[cfg(test)]
             draw_ai_poll_interval_override_ms: None,
         }
+    }
+
+    /// 注入语音热同步通知器（由 `moss-voice-host` 初始化时登记；`laser-api` 保持对语音域零依赖）。
+    pub fn set_registry_sync_notifier(
+        &self,
+        notifier: std::sync::Arc<dyn laser_runtime::provider_registry::RegistrySyncNotifier>,
+    ) {
+        if let Ok(mut slot) = self.registry_sync_notifier.write() {
+            *slot = Some(notifier);
+        }
+    }
+
+    /// 供后台合并同步线程单调回写最终语音热同步状态：
+    /// 绝不以旧修订号覆盖新修订号，也绝不以同一修订号的 `"pending"` 覆盖已落地的最终态。
+    pub fn update_voice_sync_state(
+        &self,
+        outcome: laser_runtime::provider_registry::RegistrySyncOutcome,
+    ) {
+        if let Ok(mut guard) = self.voice_sync_state.lock() {
+            if outcome.saved_registry_revision < guard.saved_registry_revision {
+                return;
+            }
+            if outcome.saved_registry_revision == guard.saved_registry_revision
+                && outcome.applied_mode == "pending"
+                && guard.applied_mode != "pending"
+            {
+                return;
+            }
+            *guard = outcome;
+        }
+    }
+
+    /// 锁外触发语音热同步并更新最新同步快照（调用前必须已释放全部 DB / 账本锁）。
+    pub(crate) fn notify_registry_changed(
+        &self,
+        saved_revision: u64,
+    ) -> laser_runtime::provider_registry::RegistrySyncOutcome {
+        let notifier = self
+            .registry_sync_notifier
+            .read()
+            .ok()
+            .and_then(|g| g.clone());
+        let outcome = match notifier {
+            Some(n) => n.notify_registry_changed(saved_revision),
+            None => {
+                laser_runtime::provider_registry::RegistrySyncOutcome::not_running(saved_revision)
+            }
+        };
+        self.update_voice_sync_state(outcome.clone());
+        outcome
+    }
+
+    pub fn voice_sync_snapshot(&self) -> laser_runtime::provider_registry::RegistrySyncOutcome {
+        self.voice_sync_state
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| laser_runtime::provider_registry::RegistrySyncOutcome::initial())
     }
 
     pub(crate) fn ai_runtime(&self) -> Result<&tokio::runtime::Runtime, String> {

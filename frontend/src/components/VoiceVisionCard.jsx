@@ -68,6 +68,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   const [ready, setReady] = useState(false);
   const [dialog, setDialog] = useState({ configured: false, url: "", model: "", vision_support: "unknown" });
   const [resolvedTarget, setResolvedTarget] = useState(null);
+  const [registryBinding, setRegistryBinding] = useState(null);
   const [colabOverride, setColabOverride] = useState({ active: false, url: "", model: "" });
   const [localModels, setLocalModels] = useState([]);
   const [runtime, setRuntime] = useState(null);
@@ -133,6 +134,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     setReady(!!state.ready);
     setDialog(state.dialog_llm || { configured: false, url: "", model: "", vision_support: "unknown" });
     setResolvedTarget(state.resolved_target || null);
+    setRegistryBinding(state.registry_binding || null);
     setColabOverride(state.colab_override || { active: false, url: "", model: "" });
     setLocalModels(Array.isArray(state.local_models) ? state.local_models : []);
     setRuntime(state.local_runtime || null);
@@ -815,6 +817,16 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
       dirty={dirty}
     >
       <p className="voice-muted">默认关闭。开启后允许小智拍照请模型解释，不会自动开摄像头，结果也不能控制机器；选云端或对话模型时会上传照片，选本地模型仅在本机处理。</p>
+      {registryBinding && (registryBinding.binding_mode === "registry_ref" || registryBinding.binding_mode === "corrupted") ? (
+        <div
+          className={`voice-hint ${registryBinding.valid ? "voice-hint--ok" : "voice-hint--bad"}`}
+          id="voice-registry-banner-vision"
+          role="status"
+        >
+          云端视觉槽已由「统一模型供应商账本」接管（{registryBinding.provider_name || "未知供应商"} · {registryBinding.model_id || "—"}
+          {registryBinding.reason ? ` · ${registryBinding.reason}` : ""}）。本页仍可控制总开关、本地模型与对话留图开关；修改云端视觉凭据或模型请前往统一供应商账本。
+        </div>
+      ) : null}
       {colabOverride.active && (
         <div className="voice-hint voice-hint--ok voice-inline" role="status" id="voice-vision-colab-override">
           <span>当前已开启「本地模型 › Colab T4 专属联动」，摄像头看图临时由 Colab 多模态模型（{colabOverride.model || "qwen3-vl-8b"}）接管；关闭该开关后立即恢复下方的视觉设置。</span>

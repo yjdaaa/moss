@@ -27,6 +27,7 @@ mod mqtt;
 mod music;
 mod notice;
 mod person;
+mod phase4_failover_and_vision;
 mod playback;
 mod preview;
 mod screen;

@@ -79,6 +79,48 @@ pub fn spawn_turn_gated(
     )
 }
 
+/// 同 [`spawn_turn_gated`]，额外允许指定 `vision` 工厂与可选管线快照（供宿主与真实端到端 A11 集成测试复用）。
+pub fn spawn_turn_with_vision(
+    conversation: Arc<Conversation>,
+    pipeline_override: Option<Arc<PipelineBundle>>,
+    context: ToolContext,
+    input: TurnInput,
+    history: Vec<ChatMessage>,
+    vision: Option<Arc<dyn crate::vision::VisionFactory>>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
+) {
+    let simulated = matches!(
+        input,
+        TurnInput::Text {
+            simulated: true,
+            ..
+        }
+    );
+    let tts = conversation.snapshot_tts();
+    let pipeline = pipeline_override.unwrap_or_else(|| conversation.snapshot_pipeline());
+    spawn_turn_traced(
+        conversation,
+        tts,
+        pipeline,
+        context,
+        input,
+        history,
+        None,
+        None,
+        None,
+        None,
+        simulated,
+        None,
+        Arc::new(TtsPrefetchGate::default()),
+        None,
+        None,
+        None,
+        vision,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_turn_traced(
     conversation: Arc<Conversation>,
@@ -139,6 +181,7 @@ pub(crate) fn spawn_turn_traced(
         device_silent,
         live_bench_window,
         llm_fallen_back: std::sync::atomic::AtomicBool::new(false),
+        failover_ledger: TurnFailoverLedger::default(),
         speech_gate: Arc::new(Mutex::new(SpeechGateState::default())),
         tts_fallen_back: std::sync::atomic::AtomicBool::new(false),
         tts_prefetch_disabled,

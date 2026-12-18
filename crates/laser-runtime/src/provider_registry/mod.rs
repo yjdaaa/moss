@@ -34,10 +34,55 @@ pub use storage::{
     update_provider, upsert_provider_model,
 };
 pub use verify::{
-    ResolvedSlotTarget, SlotResolution, VerifiedOutboundTarget, is_loopback_canonical_origin,
+    ResolvedSlotTarget, SlotBindingInspection, SlotResolution, VerifiedOutboundTarget,
+    inspect_slot_binding, is_loopback_canonical_origin, resolve_fallback_for_outbound,
     resolve_slot_for_outbound, verify_draft_outbound_url, verify_effective_url_and_load_secret,
     verify_provider_outbound_target,
 };
+
+/// 账本变更后同步到内置语音运行态的结构化结果（§5.2 #3，版本化热同步与撤销即阻断）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistrySyncOutcome {
+    pub saved_registry_revision: u64,
+    pub applied_voice_registry_revision: u64,
+    /// `"not_running"` / `"pending"` / `"unchanged"` / `"hot_swapped"` / `"hot_swapped_with_revoked"` / `"restarted"` / `"echo_mode"` / `"error"`
+    pub applied_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked_slots: Vec<String>,
+}
+
+impl RegistrySyncOutcome {
+    pub fn not_running(saved_revision: u64) -> Self {
+        Self {
+            saved_registry_revision: saved_revision,
+            applied_voice_registry_revision: saved_revision,
+            applied_mode: "not_running".into(),
+            last_sync_error: None,
+            revoked_slots: Vec::new(),
+        }
+    }
+
+    pub fn pending(saved_revision: u64, applied_revision: u64) -> Self {
+        Self {
+            saved_registry_revision: saved_revision,
+            applied_voice_registry_revision: applied_revision,
+            applied_mode: "pending".into(),
+            last_sync_error: None,
+            revoked_slots: Vec::new(),
+        }
+    }
+
+    pub fn initial() -> Self {
+        Self::not_running(0)
+    }
+}
+
+/// 账本热同步抽象接口（Rank 1 定义，由 `laser-api` 锁外调用、`moss-voice-host` 在启动时注入实现，保持零反向依赖）。
+pub trait RegistrySyncNotifier: Send + Sync {
+    fn notify_registry_changed(&self, saved_revision: u64) -> RegistrySyncOutcome;
+}
 
 /// 当前账本元信息 schema 版本；若库中版本高于本值，强制 fail-closed（防降级误读新结构）。
 pub const AI_REGISTRY_SCHEMA_VERSION: i64 = 1;

@@ -285,12 +285,15 @@ impl<'a> Session<'a> {
                 if is_fast_stop {
                     Vec::new()
                 } else {
+                    let min_gen = self.shared.vision_photos.min_generation();
                     let photo_msg =
                         if let Some(photo) = self.shared.vision_photos.take(self.device_id) {
                             self.carried_photo = None;
                             Some(photo.into_message())
                         } else {
-                            self.carried_photo.take()
+                            self.carried_photo.take().filter(|msg| {
+                                min_gen == 0 || msg.vision_auth_generation.unwrap_or(0) >= min_gen
+                            })
                         };
                     if let Some(msg) = photo_msg {
                         pending_photo = Some(msg.clone());
@@ -1568,8 +1571,11 @@ impl<'a> Session<'a> {
                 && let Some(user) = turn.user.clone()
                 && let Some(conversation) = &self.conversation
             {
+                let min_gen = self.shared.vision_photos.min_generation();
                 let mut messages = Vec::with_capacity(2 + tool_msgs.len());
-                if let Some(photo) = &turn.pending_photo {
+                if let Some(photo) = &turn.pending_photo
+                    && (min_gen == 0 || photo.vision_auth_generation.unwrap_or(0) >= min_gen)
+                {
                     messages.push(photo.clone());
                 }
                 messages.push(ChatMessage::user(user));
@@ -2109,8 +2115,11 @@ impl<'a> Session<'a> {
                 && let Some(conversation) = &self.conversation
             {
                 self.listen.last_silenced_utterance = None;
+                let min_gen = self.shared.vision_photos.min_generation();
                 let mut messages = Vec::with_capacity(3);
-                if let Some(photo) = &turn.pending_photo {
+                if let Some(photo) = &turn.pending_photo
+                    && (min_gen == 0 || photo.vision_auth_generation.unwrap_or(0) >= min_gen)
+                {
                     messages.push(photo.clone());
                 }
                 messages.push(ChatMessage::user(user));

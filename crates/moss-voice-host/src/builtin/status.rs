@@ -99,7 +99,9 @@ impl BuiltinVoice {
                     .flatten()
             })
             .is_some_and(|value| !value.is_empty());
-        settings.builtin_chat_ready_in(&self.models, colab_key_configured)
+        self.section_ready_with_registry(Section::Llm, settings, colab_key_configured)
+            && self.section_ready_with_registry(Section::Asr, settings, colab_key_configured)
+            && self.section_ready_with_registry(Section::Tts, settings, colab_key_configured)
     }
 
     pub fn status(&self) -> Value {
@@ -177,11 +179,29 @@ impl BuiltinVoice {
             .as_ref()
             .map(|view| (view.ws_port, view.http_port))
             .unwrap_or((settings.builtin_ws_port, settings.builtin_http_port));
+        let llm_ready =
+            self.section_ready_with_registry(Section::Llm, &settings, colab_key_configured);
+        let asr_ready =
+            self.section_ready_with_registry(Section::Asr, &settings, colab_key_configured);
+        let tts_ready =
+            self.section_ready_with_registry(Section::Tts, &settings, colab_key_configured);
+        let registry_bindings = self.inspect_voice_registry_bindings();
+        let voice_jev_registry_ready = registry_bindings
+            .get("voice_jev")
+            .and_then(|v| {
+                (v.get("binding_mode").and_then(Value::as_str) == Some("registry_ref"))
+                    .then(|| v.get("valid").and_then(Value::as_bool).unwrap_or(false))
+            })
+            .unwrap_or(false);
+        let voice_jev_binding_mode = registry_bindings
+            .get("voice_jev")
+            .and_then(|v| v.get("binding_mode").and_then(Value::as_str))
+            .unwrap_or("legacy_standalone");
         // 运行中显示实际模式；未运行时显示下次启动的模式
         let mode = match &view {
             Some(view) => serde_json::to_value(view.mode).unwrap_or_default(),
             None => Value::String(
-                if settings.builtin_chat_ready_in(&self.models, colab_key_configured) {
+                if llm_ready && asr_ready && tts_ready {
                     "chat"
                 } else {
                     "echo"
@@ -344,7 +364,10 @@ impl BuiltinVoice {
                 .map(|ip| format!("http://{ip}:{http_port}/xiaozhi/ota/"))
                 .collect::<Vec<_>>(),
             "models": models,
+            "registry_bindings": registry_bindings,
+            "voice_sync": self.host.api_service.voice_sync_snapshot(),
             "jev": {
+                "binding_mode": voice_jev_binding_mode,
                 "endpoint": if is_local_jev {
                     moss_voice::models::DEFAULT_LOCAL_LAYA_DECISIONS_URL.to_owned()
                 } else {
@@ -378,7 +401,7 @@ impl BuiltinVoice {
                     "active": colab_active,
                     "cli": self.colab_cli_status(),
                 },
-                "jev_key_configured": jev_key_configured || (moss_voice::models::is_openrouter_https_url(&jev_cloud_url) && openrouter_llm_key_set) || active_local_jev_installed,
+                "jev_key_configured": voice_jev_registry_ready || jev_key_configured || (moss_voice::models::is_openrouter_https_url(&jev_cloud_url) && openrouter_llm_key_set) || active_local_jev_installed,
                 "default_mirror": local_models::DEFAULT_BASE,
                 "models_dir": self.models.write_root_for(models_dir_ref).to_string_lossy(),
                 "onejev_env": onejev_env,
@@ -402,9 +425,9 @@ impl BuiltinVoice {
                 "helper_running": self.helper.lock().ok().and_then(|helper| helper.as_ref().map(LocalHelper::is_alive)).unwrap_or(false),
                 "models": self.models.status(),
                 "ready": {
-                    "llm": settings.builtin_section_ready_in(Section::Llm, &self.models, colab_key_configured),
-                    "asr": settings.builtin_section_ready_in(Section::Asr, &self.models, colab_key_configured),
-                    "tts": settings.builtin_section_ready_in(Section::Tts, &self.models, colab_key_configured),
+                    "llm": llm_ready,
+                    "asr": asr_ready,
+                    "tts": tts_ready,
                 },
             },
             "sessions": if view.is_some() {

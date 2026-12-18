@@ -502,15 +502,33 @@ function BuiltinJevGroup({ builtin }) {
     (Boolean(String(form.name || "").trim()) && !jevPresetNames.includes(String(form.name || "").trim())) ||
     Boolean(test && !test.ok);
 
+  const jevRegistryBinding = status?.registry_bindings?.voice_jev || null;
+  const jevBoundToRegistry =
+    jevRegistryBinding?.binding_mode === "registry_ref" || jevRegistryBinding?.binding_mode === "corrupted";
+
   return (
     <VoiceGroup
       id="builtin-model-jev"
       title={JEV_GROUP_TITLE}
-      summary={builtinJevSummary(status)}
+      summary={
+        jevBoundToRegistry
+          ? `统一账本 · ${jevRegistryBinding.provider_name || "异常"} / ${jevRegistryBinding.model_id || "—"}`
+          : builtinJevSummary(status)
+      }
       persistFold={false}
       actionLabel={profiles.length > 0 || status?.jev?.key_set ? "新增 / 修改" : "去配置"}
       dirty={dirty}
     >
+      {jevBoundToRegistry ? (
+        <div
+          className={`voice-hint ${jevRegistryBinding.valid ? "voice-hint--ok" : "voice-hint--bad"}`}
+          id="voice-registry-banner-jev"
+          role="status"
+        >
+          当前云端 Jev 已由「统一模型供应商账本」接管（{jevRegistryBinding.provider_name || "未知供应商"} · {jevRegistryBinding.model_id || "—"}
+          {jevRegistryBinding.reason ? ` · ${jevRegistryBinding.reason}` : ""}）。修改凭据或模型请前往统一供应商账本；本页仍可开关 Jev 筛选。
+        </div>
+      ) : null}
       {localOn && (
         <p className="voice-muted">
           顶部已选用本地 Jev（{sourceView.selectedLocalModel?.label || activeLocalId}）；这里的云端配置作为备用保留，可随时在顶部切回。

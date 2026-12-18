@@ -1,0 +1,1846 @@
+//! Phase 4 / PR-10 & PR-11 & PR-12 语音 5 槽接入、热换即时吊销与 A11 `A → B → A` 单调代次集成测试。
+
+use super::*;
+use moss_voice_server::vision::VisionFactory;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn api_json(
+    host: &laser_host::HostApplication,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let payload = body
+        .map(|v| serde_json::to_vec(&v).unwrap())
+        .unwrap_or_default();
+    let resp_bytes = host.api_service.handle_http_with_ctx(
+        &format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            payload.len()
+        )
+        .into_bytes()
+        .into_iter()
+        .chain(payload)
+        .collect::<Vec<u8>>(),
+        laser_contracts::CallerContext::Desktop,
+    );
+    let raw = String::from_utf8_lossy(&resp_bytes);
+    let (head, body_str) = raw.split_once("\r\n\r\n").unwrap();
+    let status: u16 = head
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, serde_json::from_str(body_str).unwrap())
+}
+
+fn create_provider(
+    host: &laser_host::HostApplication,
+    name: &str,
+    protocol: &str,
+    base_url: &str,
+    key: Option<&str>,
+    expected_rev: u64,
+) -> (String, Value, u64) {
+    let (status, val) = api_json(
+        host,
+        "POST",
+        "/api/ai/providers",
+        Some(json!({
+            "name": name,
+            "protocol": protocol,
+            "gateway_preset": if protocol == "local_gateway" { json!("custom_loopback") } else { Value::Null },
+            "enabled": true,
+            "base_url": base_url,
+            "key_requirement": if key.is_some() { "required" } else { "optional" },
+            "api_key": key,
+            "expected_registry_revision": expected_rev,
+        })),
+    );
+    assert_eq!(status, 200, "create_provider {name} failed: {val}");
+    let rev = val["result"]["registry_revision"].as_u64().unwrap();
+    let data = val["result"]["data"].clone();
+    let id = data["id"].as_str().unwrap().to_owned();
+    (id, data["binding_scope"].clone(), rev)
+}
+
+fn bind_slot(
+    host: &laser_host::HostApplication,
+    slot: &str,
+    binding: Value,
+    expected_rev: u64,
+) -> u64 {
+    let (status, val) = api_json(
+        host,
+        "PUT",
+        &format!("/api/ai/slots/{slot}"),
+        Some(json!({
+            "binding": binding,
+            "expected_registry_revision": expected_rev,
+        })),
+    );
+    assert_eq!(status, 200, "bind_slot {slot} failed: {val}");
+    val["result"]["registry_revision"].as_u64().unwrap()
+}
+
+/// 断言 A11（宿主侧 `A → B → A` 严格单调代次 + 探针缓存按 `(binding_scope, key_revision)` 隔离）：
+/// - 切到 `A` → 拿到代次 `g1` → 切到 `B` → 再切回完全相同的 `A`，拿到代次 `g3 > g2 > g1`；
+/// - `factory.still_current(g1)` 必须返回 `false`（旧在途照片绝不复活）；
+/// - 同一 URL + 模型但不同 `binding_scope` 或不同 `key_revision`，不共享 `DialogVisionProbeCache`。
+#[test]
+fn assertion_a11_vision_auth_tracker_a_b_a_monotonic_and_probe_cache_scope_isolation() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let (p_a, scope_a, rev) = create_provider(
+        &host,
+        "Vision-A",
+        "openai_compat",
+        "https://relay.example.test/tenant-a/v1",
+        Some("sk-vision-a"),
+        0,
+    );
+    let (p_b, scope_b, rev) = create_provider(
+        &host,
+        "Vision-B",
+        "openai_compat",
+        "https://relay.example.test/tenant-b/v1",
+        Some("sk-vision-b"),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_vision",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_a,
+            "model_id": "gpt-4o-mini",
+            "expected_binding_scope": scope_a,
+            "extras": {},
+        }),
+        rev,
+    );
+
+    // 启用视觉总开关（不改动旧云端凭据，允许在 registry_ref 下开关总开关）
+    builtin
+        .vision_save(&json!({
+            "settings": { "enabled": true, "source": "dedicated", "url": "", "model": "", "local_model": "", "keep_in_history": true },
+            "key": { "action": "keep" },
+        }))
+        .expect("开启视觉总开关应放行");
+
+    let factory = builtin.vision_factory();
+    let s_a1 = factory.open().expect("A 态应可打开视觉会话");
+    let g_a1 = s_a1.generation;
+    assert!(factory.still_current(g_a1));
+
+    // A → B
+    let rev = bind_slot(
+        &host,
+        "voice_vision",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_b,
+            "model_id": "gpt-4o-mini",
+            "expected_binding_scope": scope_b,
+            "extras": {},
+        }),
+        rev,
+    );
+    let s_b = factory.open().expect("B 态应可打开视觉会话");
+    let g_b = s_b.generation;
+    assert!(g_b > g_a1, "切到 B 后代次必须严格递增");
+    assert!(
+        !factory.still_current(g_a1),
+        "切到 B 后旧代次 g_a1 必须失效"
+    );
+
+    // B → A（切回原供应商 A，完全相同模型与密钥）
+    let _rev = bind_slot(
+        &host,
+        "voice_vision",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_a,
+            "model_id": "gpt-4o-mini",
+            "expected_binding_scope": scope_a,
+            "extras": {},
+        }),
+        rev,
+    );
+    let s_a2 = factory.open().expect("切回 A 态应可打开视觉会话");
+    let g_a2 = s_a2.generation;
+    assert!(
+        g_a2 > g_b && g_a2 > g_a1,
+        "A → B → A 必须严格单调递增：g_a1={g_a1}, g_b={g_b}, g_a2={g_a2}"
+    );
+    assert!(
+        !factory.still_current(g_a1),
+        "A11 硬断言：A → B → A 切回后，旧代次 g_a1 绝不可重新变回 true"
+    );
+    assert!(factory.still_current(g_a2));
+
+    // 探针缓存按 (binding_scope, key_revision) 隔离
+    let k1 = DialogVisionProbeKey {
+        origin_kind: "registry:openai_compat".into(),
+        url: "https://relay.example.test/v1".into(),
+        model: "qwen-vl".into(),
+        binding_scope: "openai_compat|https://relay.example.test:443|/tenant-a".into(),
+        key_revision: 1,
+    };
+    let k_diff_scope = DialogVisionProbeKey {
+        binding_scope: "openai_compat|https://relay.example.test:443|/tenant-b".into(),
+        ..k1.clone()
+    };
+    let k_diff_rev = DialogVisionProbeKey {
+        key_revision: 2,
+        ..k1.clone()
+    };
+    builtin
+        .vision_probe_cache
+        .set_key(&k1, DialogVisionSupport::Supports);
+    assert_eq!(
+        builtin.vision_probe_cache.get_key(&k1),
+        DialogVisionSupport::Supports
+    );
+    assert_eq!(
+        builtin.vision_probe_cache.get_key(&k_diff_scope),
+        DialogVisionSupport::Unknown,
+        "不同租户 binding_scope 绝不可复用旧探测缓存"
+    );
+    assert_eq!(
+        builtin.vision_probe_cache.get_key(&k_diff_rev),
+        DialogVisionSupport::Unknown,
+        "不同 key_revision 绝不可复用旧探测缓存"
+    );
+}
+
+/// 验证语音 5 槽接入、来源优先级（Colab 接管/退出不叠两层备用）、所有消费方切换与旧写接口 `409 slot_bound_to_registry`。
+#[test]
+fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let (p_ds, scope_ds, rev) = create_provider(
+        &host,
+        "百炼主号",
+        "dashscope",
+        "https://dashscope.aliyuncs.com",
+        Some("sk-ds-voice-main"),
+        0,
+    );
+    let (p_fb, scope_fb, rev) = create_provider(
+        &host,
+        "备用兼容网关",
+        "openai_compat",
+        "https://compat.example.test/v1",
+        Some("sk-compat-fb"),
+        rev,
+    );
+    let (p_or, scope_or, rev) = create_provider(
+        &host,
+        "OpenRouter-Jev",
+        "openrouter",
+        "https://openrouter.ai/api/v1",
+        Some("sk-or-jev"),
+        rev,
+    );
+
+    // 绑定全部语音 5 槽（voice_llm 带单层备用）
+    let rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_ds,
+            "model_id": "qwen-plus",
+            "expected_binding_scope": scope_ds,
+            "extras": {},
+            "fallback": {
+                "provider_id": p_fb,
+                "model_id": "gpt-4o-mini",
+                "expected_binding_scope": scope_fb,
+                "cloud_egress_confirmed": false,
+            }
+        }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_vision",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_ds,
+            "model_id": "qwen-vl-max",
+            "expected_binding_scope": scope_ds,
+            "extras": {},
+        }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_ds,
+            "model_id": "qwen3-tts-flash",
+            "expected_binding_scope": scope_ds,
+            "extras": { "voice": "Cherry", "speed": 1.15 },
+        }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_ds,
+            "model_id": "qwen3-asr-flash",
+            "expected_binding_scope": scope_ds,
+            "extras": {},
+        }),
+        rev,
+    );
+    let _rev = bind_slot(
+        &host,
+        "voice_jev",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_or,
+            "model_id": "google/gemini-2.5-flash",
+            "expected_binding_scope": scope_or,
+            "extras": {},
+        }),
+        rev,
+    );
+
+    // 1) 状态视图与 chat_ready 全部按统一账本就绪
+    let st = builtin.status();
+    assert_eq!(st["mode"], "chat");
+    assert_eq!(st["local"]["ready"]["llm"], true);
+    assert_eq!(st["local"]["ready"]["asr"], true);
+    assert_eq!(st["local"]["ready"]["tts"], true);
+    assert_eq!(st["local"]["jev_key_configured"], true);
+    assert_eq!(
+        st["registry_bindings"]["voice_llm"]["binding_mode"],
+        "registry_ref"
+    );
+    assert_eq!(st["registry_bindings"]["voice_tts"]["voice"], "Cherry");
+    assert_eq!(st["jev"]["binding_mode"], "registry_ref");
+
+    let vst = builtin.vision_status();
+    assert_eq!(vst["binding_mode"], "registry_ref");
+    assert_eq!(vst["dialog_llm"]["model"], "qwen-plus");
+    assert_eq!(vst["dialog_llm"]["from_registry"], true);
+
+    // 2) plugins_status 识别统一账本绑定的百炼原生联网搜索
+    let pst = builtin.plugins_status();
+    assert_eq!(pst["llm_native_search"]["configured"], true);
+    assert_eq!(pst["llm_native_search"]["model"], "qwen-plus");
+    assert_eq!(pst["llm_native_search"]["supported"], true);
+
+    // 3) 旧接口写入已绑定槽位必须返回 409 slot_bound_to_registry
+    let llm_err = builtin
+        .models_save(&ModelsInput::default(), &[Section::Llm])
+        .unwrap_err();
+    assert_eq!(llm_err.status, 409);
+    assert_eq!(llm_err.code, "slot_bound_to_registry");
+
+    let asr_err = builtin
+        .models_save(&ModelsInput::default(), &[Section::Asr])
+        .unwrap_err();
+    assert_eq!(asr_err.status, 409);
+    assert_eq!(asr_err.code, "slot_bound_to_registry");
+
+    let tts_err = builtin
+        .models_save(&ModelsInput::default(), &[Section::Tts])
+        .unwrap_err();
+    assert_eq!(tts_err.status, 409);
+    assert_eq!(tts_err.code, "slot_bound_to_registry");
+
+    let vis_err = builtin
+        .vision_save(&json!({
+            "settings": { "enabled": true, "source": "dedicated", "url": "https://other.example/v1", "model": "vl", "local_model": "" },
+            "key": { "action": "set", "value": "sk-legacy-hijack" },
+        }))
+        .unwrap_err();
+    assert_eq!(vis_err.status, 409);
+    assert_eq!(vis_err.code, "slot_bound_to_registry");
+
+    let jev_clear_err = builtin.jev_save(None, true).unwrap_err();
+    assert_eq!(jev_clear_err.status, 409);
+    assert_eq!(jev_clear_err.code, "slot_bound_to_registry");
+
+    let jev_write_err = builtin
+        .jev_save(
+            Some(&json!({ "url": "https://openrouter.ai/api/v1/chat/completions", "api_key": "sk-or-old", "model": "typesafe/jev-3-mini-20260409" })),
+            false,
+        )
+        .unwrap_err();
+    assert_eq!(jev_write_err.status, 409);
+    assert_eq!(jev_write_err.code, "slot_bound_to_registry");
+
+    // 仅切 Jev 开关不改云端凭据 -> 允许通过
+    builtin
+        .jev_save(Some(&json!({ "voice_enabled": true })), false)
+        .expect("仅切换 Jev 开关应放行");
+
+    // 4) 来源优先级：Colab 接管时主模型为 Colab、单层备用为非 Colab 主槽（不叠两层），退出 Colab 后恢复账本主备
+    let settings = builtin.settings();
+    let normal_llm = builtin
+        .resolve_voice_llm(&settings, None)
+        .unwrap()
+        .expect("非 Colab 态应解析出统一账本 voice_llm");
+    assert_eq!(normal_llm.model, "qwen-plus");
+    assert_eq!(
+        normal_llm.fallback.as_ref().map(|(_, _, m)| m.as_str()),
+        Some("gpt-4o-mini")
+    );
+
+    let fake_colab = (
+        moss_voice::colab::BuiltinColab {
+            enabled: true,
+            url: "https://colab.example.test/v1".into(),
+            llm_model: "qwen3-colab-32b".into(),
+            tts_model: "cosyvoice".into(),
+            tts_voice: "default".into(),
+            tts_speed: 1.0,
+        },
+        "sk-colab-token".to_owned(),
+    );
+    let colab_llm = builtin
+        .resolve_voice_llm(&settings, Some(&fake_colab))
+        .unwrap()
+        .expect("Colab 激活应接管主模型");
+    assert_eq!(colab_llm.model, "qwen3-colab-32b");
+    assert_eq!(
+        colab_llm.fallback.as_ref().map(|(_, _, m)| m.as_str()),
+        Some("qwen-plus"),
+        "Colab 接管时单层备用应复用非 Colab 主模型，不叠两层"
+    );
+
+    // conversation() 可从纯统一账本完整装配对话流水线
+    let mut local_parts = LocalParts::default();
+    let built = builtin
+        .conversation(
+            &settings.builtin_models,
+            &mut local_parts,
+            &settings.builtin_local,
+            None,
+            Arc::new(moss_voice_server::TimerStore::new()),
+        )
+        .expect("纯统一账本 5 槽应能直接装配 Conversation");
+    assert!(built.is_some());
+}
+
+/// 停用供应商后运行态即时止血测试：
+/// - 启动真实运行中的 `VoiceServer`（`voice_llm` / `voice_asr` / `voice_tts` 指向本机计数 stub）；
+/// - 调用 `PUT /api/ai/providers/{id}` 停用供应商；
+/// - 响应中 `voice_sync.revoked_slots` 立刻包含已吊销槽位，且运行中 `VoiceServer` 的 LLM 已被替换为 `RevokedLlm`，
+///   下一轮调用立刻失败且本机 stub 收到 **0** 次出站请求！
+#[test]
+fn post_disable_hot_swap_revokes_voice_llm_immediately_with_zero_old_outbound() {
+    let stub_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let stub_port = stub_listener.local_addr().unwrap().port();
+    let stub_hits = Arc::new(AtomicUsize::new(0));
+    let hits_bg = Arc::clone(&stub_hits);
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop_flag);
+    stub_listener.set_nonblocking(true).unwrap();
+    let stub_thread = std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            match stub_listener.accept() {
+                Ok((mut stream, _)) => {
+                    hits_bg.fetch_add(1, Ordering::SeqCst);
+                    use std::io::Write as _;
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 使用随机端口避免冲突
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_mqtt_enabled = false;
+        Ok(())
+    })
+    .unwrap();
+
+    let stub_url = format!("http://127.0.0.1:{stub_port}/v1");
+    let (p_id, scope, rev) = create_provider(
+        &host,
+        "Local-Voice-Stub",
+        "local_gateway",
+        &stub_url,
+        Some("local-token-old"),
+        0,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_id,
+            "model_id": "local-chat",
+            "expected_binding_scope": scope,
+            "extras": {},
+        }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_id,
+            "model_id": "local-asr",
+            "expected_binding_scope": scope,
+            "extras": {},
+        }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_id,
+            "model_id": "local-tts",
+            "expected_binding_scope": scope,
+            "extras": {},
+        }),
+        rev,
+    );
+
+    builtin
+        .start()
+        .expect("基于统一账本的内置语音服务应成功启动");
+    assert_eq!(builtin.status()["running"], true);
+    assert_eq!(builtin.status()["mode"], "chat");
+
+    // 停用供应商：必须立即触发锁外 sync_provider_registry 并注入 Revoked*
+    let (status, put_val) = api_json(
+        &host,
+        "PUT",
+        &format!("/api/ai/providers/{p_id}"),
+        Some(json!({
+            "name": "Local-Voice-Stub",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": false,
+            "base_url": stub_url,
+            "key_requirement": "required",
+            "key_action": { "action": "keep" },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(status, 200, "停用供应商应成功: {put_val}");
+    let voice_sync = &put_val["result"]["voice_sync"];
+    assert_eq!(voice_sync["applied_mode"], "hot_swapped_with_revoked");
+    let revoked: Vec<&str> = voice_sync["revoked_slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        revoked.contains(&"voice_llm"),
+        "voice_llm 应立即吊销: {revoked:?}"
+    );
+    assert!(
+        revoked.contains(&"voice_asr"),
+        "voice_asr 应立即吊销: {revoked:?}"
+    );
+    assert!(
+        revoked.contains(&"voice_tts"),
+        "voice_tts 应立即吊销: {revoked:?}"
+    );
+
+    // 停用前启动预热可能已完成若干次旧请求；记录停用生效后的基线计数，验证此后 0 次外发
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let hits_after_disable = stub_hits.load(Ordering::SeqCst);
+
+    // 直接向运行中 VoiceServer 当前流水线的 LLM / ASR / TTS 发起调用：必须立即本地拒绝，旧 stub 增量严格为 0
+    let (live_pipe, live_tts) = {
+        let guard = builtin.server.lock().unwrap();
+        let server = guard.as_ref().unwrap();
+        (
+            server.snapshot_pipeline().unwrap(),
+            server.snapshot_tts().unwrap(),
+        )
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let llm_res = crate::block_on(live_pipe.llm.chat(&[], &[], tx));
+    assert!(
+        llm_res.is_err(),
+        "停用后运行中 LLM 必须立即 fail-closed 报错"
+    );
+    let asr_res = crate::block_on(live_pipe.asr.transcribe(&[0i16; 320], 16_000));
+    assert!(
+        asr_res.is_err(),
+        "停用后运行中 ASR 必须立即 fail-closed 报错"
+    );
+    let tts_res = crate::block_on(live_tts.tts.synthesize("测试"));
+    assert!(
+        tts_res.is_err(),
+        "停用后运行中 TTS 必须立即 fail-closed 报错"
+    );
+    assert_eq!(
+        stub_hits.load(Ordering::SeqCst),
+        hits_after_disable,
+        "硬断言：停用供应商后运行中语音流水线绝不得再向旧凭据端点发任何请求"
+    );
+
+    let _ = builtin.stop();
+    stop_flag.store(true, Ordering::Relaxed);
+    let _ = stub_thread.join();
+}
+
+/// 启动一个本机 HTTP 记录桩：记录请求总数与每次请求完整正文，对 `/chat/completions` 返回标准 OpenAI SSE 流，
+/// 其他路径返回 `200 {}`。返回 `(port, hits, captured_bodies, stop_flag, join_handle)`。
+fn spawn_recording_openai_stub() -> (
+    u16,
+    Arc<AtomicUsize>,
+    Arc<Mutex<Vec<String>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hits_bg = Arc::clone(&hits);
+    let bodies_bg = Arc::clone(&bodies);
+    let stop_bg = Arc::clone(&stop);
+    listener.set_nonblocking(true).unwrap();
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        while !stop_bg.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    while let Ok(n) = stream.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let head_str = String::from_utf8_lossy(&raw[..pos]);
+                            for line in head_str.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && raw.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let req_text = String::from_utf8_lossy(&raw).into_owned();
+                    let first_line = req_text.lines().next().unwrap_or("").to_owned();
+                    let body = header_end
+                        .map(|end| String::from_utf8_lossy(&raw[end..]).into_owned())
+                        .unwrap_or_default();
+                    hits_bg.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut list) = bodies_bg.lock() {
+                        list.push(body);
+                    }
+                    if first_line.contains("/chat/completions") {
+                        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"收到\"}}]}\n\ndata: [DONE]\n\n";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                        );
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (port, hits, bodies, stop, handle)
+}
+
+/// P0 审查 #1（Blocker）回归：视觉 Auto 模式下，若 `voice_vision` 绑定账本但对应供应商失效，
+/// 必须 fail-closed（`registry_vision_invalid`），绝不静默回退到对话大模型；
+/// 且 `voice_llm` 绑定失效时 `vision_status()["dialog_llm"]` 不得回显旧 `builtin_models.llm`。
+#[test]
+fn fix1_auto_vision_invalid_registry_slot_fails_closed_without_dialog_fallback() {
+    let (dialog_port, dialog_hits, _, stop_dialog, h_dialog) = spawn_recording_openai_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 预埋旧配置，验证失效时绝不泄露回旧配置
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://legacy-leaked.example.test/v1".into(),
+            model: "legacy-llm".into(),
+            voice: String::new(),
+            speed: 1.0,
+            prompt_text: String::new(),
+        });
+        s.builtin_vision.enabled = true;
+        s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Auto);
+        s.builtin_vision.local_model.clear();
+        Ok(())
+    })
+    .unwrap();
+    host.db
+        .lock()
+        .unwrap()
+        .set_secret("voice.llm.main", "sk-legacy-llm", 0.0)
+        .unwrap();
+
+    let dialog_url = format!("http://127.0.0.1:{dialog_port}/v1");
+    let (p_dialog, scope_dialog, rev) = create_provider(
+        &host,
+        "Dialog-OK",
+        "local_gateway",
+        &dialog_url,
+        Some("sk-dialog"),
+        0,
+    );
+    let (p_vis, scope_vis, rev) = create_provider(
+        &host,
+        "Dedicated-Vis",
+        "openai_compat",
+        "https://vis.example.test/v1",
+        Some("sk-vis"),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_dialog,
+            "model_id": "dialog-vl",
+            "expected_binding_scope": scope_dialog,
+            "extras": {},
+        }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_vision",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_vis,
+            "model_id": "vis-vl",
+            "expected_binding_scope": scope_vis,
+            "extras": {},
+        }),
+        rev,
+    );
+
+    // 停用专用视觉供应商 P_vis
+    let (st, val) = api_json(
+        &host,
+        "PUT",
+        &format!("/api/ai/providers/{p_vis}"),
+        Some(json!({
+            "name": "Dedicated-Vis",
+            "protocol": "openai_compat",
+            "enabled": false,
+            "base_url": "https://vis.example.test/v1",
+            "key_requirement": "required",
+            "key_action": { "action": "keep" },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(st, 200, "停用视觉供应商应成功: {val}");
+    let rev = val["result"]["registry_revision"].as_u64().unwrap();
+
+    // 1) Auto 模式下 factory.open() 必须返回 None，绝不回退到对话模型
+    let factory = builtin.vision_factory();
+    assert!(
+        factory.open().is_none(),
+        "Blocker 回归：Auto 模式专用视觉槽失效时绝不可回退到对话模型"
+    );
+    let vst = builtin.vision_status();
+    assert_eq!(vst["resolved_target"]["kind"], "unconfigured");
+    assert_eq!(vst["resolved_target"]["reason"], "registry_vision_invalid");
+
+    // 2) vision_save 在 Auto 模式下也必须拒绝保存（不得回退对话模型通过校验）
+    let save_err = builtin
+        .vision_save(&json!({
+            "settings": { "enabled": true, "source": "auto", "url": "", "model": "", "local_model": "" },
+            "key": { "action": "keep" },
+        }))
+        .unwrap_err();
+    assert_eq!(save_err.status, 400);
+    assert!(
+        save_err.message.contains("拒绝静默回退") || save_err.message.contains("已失效"),
+        "unexpected error: {}",
+        save_err.message
+    );
+
+    // 3) vision_test_draft Auto 模式同样拒绝回退到对话模型，且对话桩收到 0 次请求
+    let draft_err = builtin
+        .vision_test(Some(&json!({
+            "settings": { "enabled": true, "source": "auto", "url": "", "model": "", "local_model": "" },
+            "key": { "action": "keep" },
+        })))
+        .unwrap_err();
+    assert_eq!(draft_err.status, 400);
+    assert_eq!(
+        dialog_hits.load(Ordering::SeqCst),
+        0,
+        "硬断言：Auto 视觉槽失效时对话模型桩必须收到 0 次请求"
+    );
+
+    // 4) 停用 voice_llm 供应商后，vision_status()["dialog_llm"] 不得回显旧 builtin_models.llm
+    let (st, val) = api_json(
+        &host,
+        "PUT",
+        &format!("/api/ai/providers/{p_dialog}"),
+        Some(json!({
+            "name": "Dialog-OK",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": false,
+            "base_url": dialog_url,
+            "key_requirement": "required",
+            "key_action": { "action": "keep" },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(st, 200, "{val}");
+    let vst2 = builtin.vision_status();
+    assert_eq!(vst2["dialog_llm"]["configured"], false);
+    assert_eq!(vst2["dialog_llm"]["from_registry"], true);
+    assert_eq!(
+        vst2["dialog_llm"]["model"], "",
+        "voice_llm 账本失效时绝不可把旧 builtin_models.llm 展示成 photos target"
+    );
+
+    stop_dialog.store(true, Ordering::Relaxed);
+    let _ = h_dialog.join();
+}
+
+/// P0 审查 #2 回归：`tts_bench` 必须遵守 `voice_tts` 统一账本（失效时报错且旧 TTS 桩收到 0 次请求）。
+#[test]
+fn fix2_tts_bench_uses_registry_and_blocks_legacy_outbound_when_disabled() {
+    use moss_voice_server::{DebugTtsBenchControl as _, DebugTtsSynthRequest};
+
+    let (legacy_port, legacy_hits, _, stop_legacy, h_legacy) = spawn_recording_openai_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 预埋旧独立云端 TTS 配置指向本地计数桩
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_local.tts = false;
+        s.builtin_models.tts = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: format!("http://127.0.0.1:{legacy_port}/v1/audio/speech"),
+            model: "legacy-tts-1".into(),
+            voice: "alloy".into(),
+            speed: 1.0,
+            prompt_text: String::new(),
+        });
+        Ok(())
+    })
+    .unwrap();
+    host.db
+        .lock()
+        .unwrap()
+        .set_secret("voice.tts.main", "sk-legacy-tts", 0.0)
+        .unwrap();
+
+    let (p_tts, scope_tts, rev) = create_provider(
+        &host,
+        "Registry-TTS",
+        "openai_compat",
+        "https://tts.example.test/v1",
+        Some("sk-reg-tts"),
+        0,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_tts,
+            "model_id": "reg-tts-pro",
+            "expected_binding_scope": scope_tts,
+            "extras": { "voice": "nova", "speed": 1.1 },
+        }),
+        rev,
+    );
+    // 停用账本 TTS 供应商
+    let (st, val) = api_json(
+        &host,
+        "PUT",
+        &format!("/api/ai/providers/{p_tts}"),
+        Some(json!({
+            "name": "Registry-TTS",
+            "protocol": "openai_compat",
+            "enabled": false,
+            "base_url": "https://tts.example.test/v1",
+            "key_requirement": "required",
+            "key_action": { "action": "keep" },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(st, 200, "{val}");
+
+    let bench = super::tts_bench::DesktopTtsBenchControl::new(Arc::downgrade(&builtin));
+    let overview = bench.list_models().expect("list_models 应返回账本失效态");
+    let cloud_entry = overview
+        .models
+        .iter()
+        .find(|m| m.id == "cloud")
+        .expect("应列出云端账本条目");
+    assert!(
+        !cloud_entry.ready,
+        "voice_tts 账本已停用时列表不得显示 ready=true"
+    );
+    assert!(
+        cloud_entry.label.contains("reg-tts-pro"),
+        "列表应展示账本模型而非旧配置: {}",
+        cloud_entry.label
+    );
+
+    let synth_err = bench
+        .synthesize(DebugTtsSynthRequest {
+            model_id: "cloud".into(),
+            text: "测速文本".into(),
+            speaker: None,
+            speed: None,
+        })
+        .unwrap_err();
+    assert!(
+        synth_err.http_status >= 400,
+        "停用账本 TTS 后横评合成必须报错"
+    );
+    assert_eq!(
+        legacy_hits.load(Ordering::SeqCst),
+        0,
+        "硬断言：voice_tts 绑定账本失效时绝不得绕过账本向旧 TTS 桩发任何请求"
+    );
+
+    stop_legacy.store(true, Ordering::Relaxed);
+    let _ = h_legacy.join();
+}
+
+/// P0 审查 #3 回归：纯统一账本用户（无旧 `builtin_models.{asr,llm,tts}`）切换 `llm_fast_reply` 必须热替换，不整机重启。
+#[test]
+fn fix3_pure_registry_local_save_hot_swaps_without_restart() {
+    let (stub_port, _, _, stop_stub, h_stub) = spawn_recording_openai_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_mqtt_enabled = false;
+        s.builtin_models.llm = None;
+        s.builtin_models.asr = None;
+        s.builtin_models.tts = None;
+        Ok(())
+    })
+    .unwrap();
+
+    let stub_url = format!("http://127.0.0.1:{stub_port}/v1");
+    let (p_id, scope, rev) = create_provider(
+        &host,
+        "Pure-Reg",
+        "local_gateway",
+        &stub_url,
+        Some("sk-pure"),
+        0,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-llm", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-asr", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+    let _rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-tts", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+
+    builtin.start().expect("纯账本应启动进入对话模式");
+    let ws_before = builtin.status()["ws_port"].as_u64().unwrap();
+    assert_eq!(builtin.status()["mode"], "chat");
+
+    let res = builtin
+        .local_save(&json!({ "llm_fast_reply": true }))
+        .expect("切换 llm_fast_reply 应成功");
+    assert_eq!(
+        res["hot_applied"], true,
+        "纯账本用户切换 llm_fast_reply 必须走热替换: {res}"
+    );
+    assert_eq!(
+        res["restarted"], false,
+        "纯账本用户切换 llm_fast_reply 不得触发整机重启: {res}"
+    );
+    assert_eq!(
+        builtin.status()["ws_port"].as_u64().unwrap(),
+        ws_before,
+        "未整机重启时运行中监听端口应保持不变"
+    );
+
+    let _ = builtin.stop();
+    stop_stub.store(true, Ordering::Relaxed);
+    let _ = h_stub.join();
+}
+
+/// P0 审查 #4 回归：回声模式下未就绪时不得伪推进 `applied_voice_registry_revision`；三槽修好后自动重启进入对话模式并标 `restarted`。
+#[test]
+fn fix4_echo_mode_holds_applied_revision_and_auto_restarts_to_chat_when_repaired() {
+    let (stub_port, _, _, stop_stub, h_stub) = spawn_recording_openai_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_mqtt_enabled = false;
+        s.builtin_models.llm = None;
+        s.builtin_models.asr = None;
+        s.builtin_models.tts = None;
+        Ok(())
+    })
+    .unwrap();
+
+    let stub_url = format!("http://127.0.0.1:{stub_port}/v1");
+    let (p_ok, scope_ok, rev) = create_provider(
+        &host,
+        "Audio-OK",
+        "local_gateway",
+        &stub_url,
+        Some("sk-ok"),
+        0,
+    );
+    let (p_llm, scope_llm, rev) = create_provider(
+        &host,
+        "Llm-Repair",
+        "local_gateway",
+        &stub_url,
+        Some("sk-llm"),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({ "mode": "registry_ref", "provider_id": p_ok, "model_id": "m-asr", "expected_binding_scope": scope_ok, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({ "mode": "registry_ref", "provider_id": p_ok, "model_id": "m-tts", "expected_binding_scope": scope_ok, "extras": {} }),
+        rev,
+    );
+
+    // 缺少 voice_llm：启动进入回声模式
+    builtin.start().expect("缺少大模型应以回声模式启动");
+    assert_eq!(builtin.status()["mode"], "echo");
+
+    // 停用 p_llm 并绑定到 voice_llm：三槽仍未齐，不得把 applied_voice_registry_revision 推进到最新
+    let (st, val) = api_json(
+        &host,
+        "PUT",
+        &format!("/api/ai/providers/{p_llm}"),
+        Some(json!({
+            "name": "Llm-Repair",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": false,
+            "base_url": stub_url,
+            "key_requirement": "required",
+            "key_action": { "action": "keep" },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(st, 200, "{val}");
+    let rev = val["result"]["registry_revision"].as_u64().unwrap();
+    let (st, bind_val) = api_json(
+        &host,
+        "PUT",
+        "/api/ai/slots/voice_llm",
+        Some(json!({
+            "binding": { "mode": "registry_ref", "provider_id": p_llm, "model_id": "m-llm", "expected_binding_scope": scope_llm, "extras": {} },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(st, 200, "{bind_val}");
+    let rev = bind_val["result"]["registry_revision"].as_u64().unwrap();
+    assert_eq!(
+        bind_val["result"]["voice_sync"]["applied_mode"],
+        "echo_mode"
+    );
+    assert!(
+        bind_val["result"]["voice_sync"]["applied_voice_registry_revision"]
+            .as_u64()
+            .unwrap()
+            < rev,
+        "回声模式未就绪时绝不得把 applied_voice_registry_revision 推进到 saved_registry_revision"
+    );
+
+    // 恢复启用 p_llm：后台自动重启切入对话模式并回写 restarted
+    let (st, repair_val) = api_json(
+        &host,
+        "PUT",
+        &format!("/api/ai/providers/{p_llm}"),
+        Some(json!({
+            "name": "Llm-Repair",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": true,
+            "base_url": stub_url,
+            "key_requirement": "required",
+            "key_action": { "action": "keep" },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(st, 200, "{repair_val}");
+    let target_rev = repair_val["result"]["registry_revision"].as_u64().unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut final_sync = repair_val["result"]["voice_sync"].clone();
+    while final_sync["applied_mode"] == "pending" && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let (_, snap) = api_json(&host, "GET", "/api/ai/providers", None);
+        final_sync = snap["result"]["voice_sync"].clone();
+    }
+    assert_eq!(
+        final_sync["applied_mode"], "restarted",
+        "回声模式补齐三槽后应自动重启并报告 restarted: {final_sync}"
+    );
+    assert_eq!(
+        final_sync["applied_voice_registry_revision"].as_u64(),
+        Some(target_rev)
+    );
+    assert_eq!(builtin.status()["mode"], "chat");
+
+    let _ = builtin.stop();
+    stop_stub.store(true, Ordering::Relaxed);
+    let _ = h_stub.join();
+}
+
+/// P0 审查 #5 回归：持有 `lifecycle` 锁时，账本 PUT 必须在 1 秒内返回 `pending` 不阻塞 HTTP 名额，
+/// 锁释放后后台合并线程自动补齐吊销并更新 `GET /api/ai/providers` 的 `voice_sync`。
+#[test]
+fn fix5_registry_write_returns_pending_within_1s_while_lifecycle_locked() {
+    let (stub_port, _, _, stop_stub, h_stub) = spawn_recording_openai_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_mqtt_enabled = false;
+        Ok(())
+    })
+    .unwrap();
+
+    let stub_url = format!("http://127.0.0.1:{stub_port}/v1");
+    let (p_id, scope, rev) = create_provider(
+        &host,
+        "Lock-Test",
+        "local_gateway",
+        &stub_url,
+        Some("sk-lock"),
+        0,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-llm", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-asr", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-tts", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+
+    builtin.start().unwrap();
+    assert_eq!(builtin.status()["mode"], "chat");
+
+    // 模拟 start/restart 长时间占用 lifecycle 锁
+    let life_guard = builtin.lifecycle.lock().unwrap();
+    let started = std::time::Instant::now();
+    let (st, put_val) = api_json(
+        &host,
+        "PUT",
+        &format!("/api/ai/providers/{p_id}"),
+        Some(json!({
+            "name": "Lock-Test",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": false,
+            "base_url": stub_url,
+            "key_requirement": "required",
+            "key_action": { "action": "keep" },
+            "expected_registry_revision": rev,
+        })),
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(st, 200, "{put_val}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "持 lifecycle 锁时账本 PUT 必须在 1 秒内返回，实测 {elapsed:?}"
+    );
+    assert_eq!(put_val["result"]["voice_sync"]["applied_mode"], "pending");
+    let target_rev = put_val["result"]["registry_revision"].as_u64().unwrap();
+
+    // 释放 lifecycle 锁：后台线程应自动完成热换吊销并回写状态
+    drop(life_guard);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut final_sync = put_val["result"]["voice_sync"].clone();
+    while final_sync["applied_mode"] == "pending" && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (_, snap) = api_json(&host, "GET", "/api/ai/providers", None);
+        final_sync = snap["result"]["voice_sync"].clone();
+    }
+    assert_eq!(
+        final_sync["applied_mode"], "hot_swapped_with_revoked",
+        "释放 lifecycle 锁后后台应自动补齐吊销: {final_sync}"
+    );
+    assert_eq!(
+        final_sync["applied_voice_registry_revision"].as_u64(),
+        Some(target_rev)
+    );
+
+    let live_pipe = builtin
+        .server
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .snapshot_pipeline()
+        .unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    assert!(
+        crate::block_on(live_pipe.llm.chat(&[], &[], tx)).is_err(),
+        "后台补齐吊销后 LLM 应已替换为 RevokedLlm"
+    );
+
+    let _ = builtin.stop();
+    stop_stub.store(true, Ordering::Relaxed);
+    let _ = h_stub.join();
+}
+
+/// P0 审查 #6 回归：修改无关槽位（`draw_image`）不得清空 `VisionPhotos`、不得重建语音流水线、不得触发 TTS 预热；
+/// 修改 `voice_tts` 本身热换时也不得触发云端 TTS 预热（`rewarm = false`）且不得清空 `VisionPhotos`。
+#[test]
+fn fix6_unrelated_slot_write_preserves_vision_photos_and_zero_tts_prewarm() {
+    let (llm_port, _, _, stop_llm, h_llm) = spawn_recording_openai_stub();
+    let (tts1_port, tts1_hits, _, stop_tts1, h_tts1) = spawn_recording_openai_stub();
+    let (tts2_port, tts2_hits, _, stop_tts2, h_tts2) = spawn_recording_openai_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_mqtt_enabled = false;
+        s.builtin_vision.enabled = true;
+        s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
+        s.builtin_vision.keep_in_history = true;
+        Ok(())
+    })
+    .unwrap();
+
+    let llm_url = format!("http://127.0.0.1:{llm_port}/v1");
+    let tts1_url = format!("http://127.0.0.1:{tts1_port}/v1");
+    let tts2_url = format!("http://127.0.0.1:{tts2_port}/v1");
+    let (p_llm, scope_llm, rev) = create_provider(
+        &host,
+        "Voice-Core",
+        "local_gateway",
+        &llm_url,
+        Some("sk-core"),
+        0,
+    );
+    let (p_tts1, scope_tts1, rev) = create_provider(
+        &host,
+        "Voice-Tts-1",
+        "local_gateway",
+        &tts1_url,
+        Some("sk-tts1"),
+        rev,
+    );
+    let (p_tts2, scope_tts2, rev) = create_provider(
+        &host,
+        "Voice-Tts-2",
+        "local_gateway",
+        &tts2_url,
+        Some("sk-tts2"),
+        rev,
+    );
+    let (p_draw, scope_draw, rev) = create_provider(
+        &host,
+        "Draw-Only",
+        "openai_compat",
+        "https://draw.example.test/v1",
+        Some("sk-draw"),
+        rev,
+    );
+
+    let rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({ "mode": "registry_ref", "provider_id": p_llm, "model_id": "m-llm", "expected_binding_scope": scope_llm, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({ "mode": "registry_ref", "provider_id": p_llm, "model_id": "m-asr", "expected_binding_scope": scope_llm, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_vision",
+        json!({ "mode": "registry_ref", "provider_id": p_llm, "model_id": "m-vis", "expected_binding_scope": scope_llm, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({ "mode": "registry_ref", "provider_id": p_tts1, "model_id": "m-tts1", "expected_binding_scope": scope_tts1, "extras": {} }),
+        rev,
+    );
+
+    builtin.start().unwrap();
+    assert_eq!(builtin.status()["mode"], "chat");
+    // 等待启动期预热完全稳定（如 0.1s）
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    let tts1_baseline = tts1_hits.load(Ordering::SeqCst);
+
+    // 存入一张当前有效代次的真实暂存照片
+    let factory = builtin.vision_factory();
+    let photo_gen = factory.open().expect("视觉会话应可打开").generation;
+    let photos = builtin
+        .server
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .vision_photos();
+    photos.put(
+        "dev-draw",
+        moss_voice_server::vision::Photo {
+            question: "这是什么".into(),
+            text: "一块木板".into(),
+            data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            vision_auth_generation: photo_gen,
+        },
+    );
+    assert!(photos.peek_message("dev-draw").is_some());
+
+    // 1) 改 draw_image（与语音无关）：applied_mode = unchanged，照片保留，TTS 零调用
+    let (st, draw_val) = api_json(
+        &host,
+        "PUT",
+        "/api/ai/slots/draw_image",
+        Some(json!({
+            "binding": { "mode": "registry_ref", "provider_id": p_draw, "model_id": "img-1", "expected_binding_scope": scope_draw, "extras": {} },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(st, 200, "{draw_val}");
+    let rev = draw_val["result"]["registry_revision"].as_u64().unwrap();
+    assert_eq!(
+        draw_val["result"]["voice_sync"]["applied_mode"],
+        "unchanged"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert!(
+        photos.peek_message("dev-draw").is_some(),
+        "修改 draw_image 绝不得清空 VisionPhotos"
+    );
+    assert_eq!(
+        tts1_hits.load(Ordering::SeqCst),
+        tts1_baseline,
+        "修改 draw_image 绝不得重新触发 TTS 合成预热"
+    );
+
+    // 2) 仅切换 voice_tts 到新桩 tts2：不触发收费预热（new_tts_hits == 0），且不清空 VisionPhotos
+    let (st, tts_val) = api_json(
+        &host,
+        "PUT",
+        "/api/ai/slots/voice_tts",
+        Some(json!({
+            "binding": { "mode": "registry_ref", "provider_id": p_tts2, "model_id": "m-tts2", "expected_binding_scope": scope_tts2, "extras": {} },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(st, 200, "{tts_val}");
+    assert_eq!(
+        tts_val["result"]["voice_sync"]["applied_mode"],
+        "hot_swapped"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    assert_eq!(
+        tts2_hits.load(Ordering::SeqCst),
+        0,
+        "账本热换 voice_tts 不得触发云端 TTS 固定话术预热（rewarm=false）"
+    );
+    assert!(
+        photos.peek_message("dev-draw").is_some(),
+        "仅改 voice_tts 不得清空 VisionPhotos"
+    );
+
+    let _ = builtin.stop();
+    stop_llm.store(true, Ordering::Relaxed);
+    stop_tts1.store(true, Ordering::Relaxed);
+    stop_tts2.store(true, Ordering::Relaxed);
+    let _ = h_llm.join();
+    let _ = h_tts1.join();
+    let _ = h_tts2.join();
+}
+
+/// P0 审查 #7 & #8 回归：使用真实 `DesktopVisionFactory` + 真实运行中 `VoiceServer` + 真实本机 HTTP 大模型桩，
+/// 端到端验证 A11 全部负向路径与反向泄漏阻断：
+/// 1) `open()` 拿到旧代次 `g_a1` → 账本切 `A → B` 触发 `sync` → 已存照片被清空、迟到 `put(g_a1)` 被拒（`take() == None`）、真实发给 `B` 的请求含 0 张图；
+/// 2) 反向泄漏阻断（#7）：切换前快照的旧管线 `old_pipe_a` 被标 `llm_superseded`，即使拿到 `B` 态新代次 `g_b` 照片，发给 `A` 的请求仍含 0 张图；而新管线 `B` 收到 `g_b` 时正常带图（正对照）；
+/// 3) `A → B → A` 切回后，旧代次 `g_a1` 迟到 `put` 被拒且真实发给 `A` 的请求仍含 0 张图。
+#[test]
+fn fix7_and_fix8_real_e2e_a11_desktop_factory_running_server_and_reverse_leak() {
+    use moss_voice_providers::ChatMessage;
+    use moss_voice_server::conversation::{TurnEvent, TurnInput, spawn_turn_with_vision};
+
+    let (port_a, _, bodies_a, stop_a, h_a) = spawn_recording_openai_stub();
+    let (port_b, _, bodies_b, stop_b, h_b) = spawn_recording_openai_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_mqtt_enabled = false;
+        s.builtin_local.read_only_shortcuts = false;
+        s.builtin_vision.enabled = true;
+        s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
+        s.builtin_vision.keep_in_history = true;
+        Ok(())
+    })
+    .unwrap();
+
+    let url_a = format!("http://127.0.0.1:{port_a}/v1");
+    let url_b = format!("http://127.0.0.1:{port_b}/v1");
+    let (p_a, scope_a, rev) =
+        create_provider(&host, "Llm-A", "local_gateway", &url_a, Some("sk-a"), 0);
+    let (p_b, scope_b, rev) =
+        create_provider(&host, "Llm-B", "local_gateway", &url_b, Some("sk-b"), rev);
+    let rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({ "mode": "registry_ref", "provider_id": p_a, "model_id": "model-a", "expected_binding_scope": scope_a, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({ "mode": "registry_ref", "provider_id": p_a, "model_id": "asr-a", "expected_binding_scope": scope_a, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({ "mode": "registry_ref", "provider_id": p_a, "model_id": "tts-a", "expected_binding_scope": scope_a, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_vision",
+        json!({ "mode": "registry_ref", "provider_id": p_a, "model_id": "vis-a", "expected_binding_scope": scope_a, "extras": {} }),
+        rev,
+    );
+
+    // 预先把 A 与 B 标为支持看图，确保正向测试里 keep_in_history() 为 true
+    let settings_a = builtin.settings();
+    let (_, ep_a) = BuiltinVoice::resolve_vision_registry_and_legacy_endpoints(&host, &settings_a);
+    let probe_a = ep_a.as_ready().expect("A 态对话端点应有效").probe_key();
+    builtin
+        .vision_probe_cache
+        .set_key(&probe_a, DialogVisionSupport::Supports);
+
+    builtin.start().expect("真实 VoiceServer 应成功启动");
+    assert_eq!(builtin.status()["mode"], "chat");
+
+    let (conversation, photos, old_pipe_a) = {
+        let guard = builtin.server.lock().unwrap();
+        let server = guard.as_ref().unwrap();
+        (
+            server.conversation().unwrap(),
+            server.vision_photos(),
+            server.snapshot_pipeline().unwrap(),
+        )
+    };
+
+    let factory = builtin.vision_factory();
+    let g_a1 = factory.open().expect("A 态 open 应成功").generation;
+    assert!(factory.keep_in_history());
+
+    // 在切换前先放入一张有效照片，验证 sync 会立刻清空运行中 VisionPhotos
+    photos.put(
+        "dev-pre",
+        moss_voice_server::vision::Photo {
+            question: "看看".into(),
+            text: "旧木板".into(),
+            data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            vision_auth_generation: g_a1,
+        },
+    );
+    assert!(photos.peek_message("dev-pre").is_some());
+
+    // 1) A → B 切换（触发真实 sync_provider_registry → 前后双 bump + invalidate_vision_generation）
+    let rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({ "mode": "registry_ref", "provider_id": p_b, "model_id": "model-b", "expected_binding_scope": scope_b, "extras": {} }),
+        rev,
+    );
+    let settings_b = builtin.settings();
+    let (_, ep_b) = BuiltinVoice::resolve_vision_registry_and_legacy_endpoints(&host, &settings_b);
+    let probe_b = ep_b.as_ready().expect("B 态对话端点应有效").probe_key();
+    builtin
+        .vision_probe_cache
+        .set_key(&probe_b, DialogVisionSupport::Supports);
+
+    assert!(
+        photos.take("dev-pre").is_none(),
+        "sync_provider_registry 必须清空切换前已暂存的运行中照片"
+    );
+    // 模拟在途视觉请求迟到完成：用旧代次 g_a1 调 put 必须被原子拒绝
+    photos.put(
+        "dev-late",
+        moss_voice_server::vision::Photo {
+            question: "迟到照片".into(),
+            text: "旧照片".into(),
+            data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            vision_auth_generation: g_a1,
+        },
+    );
+    assert!(
+        photos.take("dev-late").is_none(),
+        "A11 硬断言：账本切换后用旧代次 g_a1 调 put，take() 必须返回 None"
+    );
+
+    let run_real_turn = |pipeline_override: Option<Arc<moss_voice_server::PipelineBundle>>,
+                         photo_gen: u64| {
+        let conv = conversation.clone();
+        let vis: Arc<dyn moss_voice_server::vision::VisionFactory> =
+            Arc::new(builtin.vision_factory());
+        let history = vec![ChatMessage::photo_with_generation(
+            "看看刚才拍的：旧摘要",
+            "data:image/png;base64,iVBORw0KGgo=",
+            photo_gen,
+        )];
+        crate::block_on(async move {
+            let (_handle, mut rx) = spawn_turn_with_vision(
+                conv,
+                pipeline_override,
+                ToolContext {
+                    device_id: "dev-a11".into(),
+                    session_id: "sess-a11".into(),
+                },
+                TurnInput::Text {
+                    text: "帮我描述一下刚才的图片".into(),
+                    simulated: false,
+                    device_silent: true,
+                },
+                history,
+                Some(vis),
+            );
+            while let Some(ev) = rx.recv().await {
+                if matches!(ev, TurnEvent::Done { .. }) {
+                    break;
+                }
+            }
+        });
+    };
+
+    // 1b) 携带旧代次 g_a1 的历史照片走真实 Conversation + 真实 DesktopVisionFactory → B 桩必须收到 0 张图
+    bodies_b.lock().unwrap().clear();
+    run_real_turn(None, g_a1);
+    {
+        let b_reqs = bodies_b.lock().unwrap();
+        assert!(
+            !b_reqs.is_empty(),
+            "B 桩应收到本轮对话请求（仅文本、无旧图）"
+        );
+        assert!(
+            b_reqs.iter().all(|body| !body.contains("image_url")),
+            "A11 硬断言：旧代次 g_a1 照片绝不得发给 B 桩: {b_reqs:?}"
+        );
+    }
+
+    // 2) 反向泄漏阻断（#7）：旧管线 old_pipe_a 已被标记 llm_superseded；
+    // 即使拿到 B 态刚采集的新代次 g_b，发往 A 桩的请求仍必须含 0 张图；而新管线 B 收到 g_b 时正常带图（正对照）。
+    let g_b = factory.open().expect("B 态 open 应成功").generation;
+    assert!(g_b > g_a1);
+    assert!(
+        old_pipe_a.is_llm_superseded(),
+        "切走后旧管线快照必须标记 llm_superseded"
+    );
+
+    bodies_a.lock().unwrap().clear();
+    run_real_turn(Some(old_pipe_a), g_b);
+    {
+        let a_reqs = bodies_a.lock().unwrap();
+        assert!(
+            a_reqs.iter().all(|body| !body.contains("image_url")),
+            "A11 反向泄漏硬断言：旧管线 old_pipe_a 绝不得把 B 态新代次 g_b 照片发给旧模型 A: {a_reqs:?}"
+        );
+    }
+
+    bodies_b.lock().unwrap().clear();
+    run_real_turn(None, g_b);
+    {
+        let b_reqs = bodies_b.lock().unwrap();
+        assert!(
+            b_reqs.iter().any(|body| body.contains("image_url")),
+            "正对照失败：B 态新管线收到合法新代次 g_b 照片时应正常携带 image_url: {b_reqs:?}"
+        );
+    }
+
+    // 3) B → A 切回完全相同的原供应商 A：旧代次 g_a1 仍绝不可复活（put 被拒 + 真实发往 A 含 0 张图）
+    let _rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({ "mode": "registry_ref", "provider_id": p_a, "model_id": "model-a", "expected_binding_scope": scope_a, "extras": {} }),
+        rev,
+    );
+    let g_a2 = factory.open().expect("切回 A 态 open 应成功").generation;
+    assert!(g_a2 > g_b && g_a2 > g_a1);
+    photos.put(
+        "dev-aba",
+        moss_voice_server::vision::Photo {
+            question: "切回迟到".into(),
+            text: "旧图".into(),
+            data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            vision_auth_generation: g_a1,
+        },
+    );
+    assert!(
+        photos.take("dev-aba").is_none(),
+        "A11 硬断言：A → B → A 切回后旧代次 g_a1 的 put 仍必须被拒绝"
+    );
+
+    bodies_a.lock().unwrap().clear();
+    run_real_turn(None, g_a1);
+    {
+        let a_reqs = bodies_a.lock().unwrap();
+        assert!(!a_reqs.is_empty(), "切回 A 后本轮对话应发往 A 桩（仅文本）");
+        assert!(
+            a_reqs.iter().all(|body| !body.contains("image_url")),
+            "A11 硬断言：A → B → A 切回后旧代次 g_a1 照片发往 A 桩仍必须为 0 张: {a_reqs:?}"
+        );
+    }
+
+    let _ = builtin.stop();
+    stop_a.store(true, Ordering::Relaxed);
+    stop_b.store(true, Ordering::Relaxed);
+    let _ = h_a.join();
+    let _ = h_b.join();
+}
+
+/// P0 第 2 轮审查 #1 回归：并发账本停用 `voice_llm`（通知挂起）期间若 `try_hot_swap_locked` 仅热换了 Jev 等其他槽，
+/// 绝不得用构建后的最新账本指纹覆写未重建的 `voice_llm` 指纹，否则后续 `sync_provider_registry` 会误判 `unchanged` 漏掉吊销。
+#[test]
+fn r2_fix1_hot_swap_other_slot_does_not_swallow_concurrent_registry_revocation() {
+    use laser_runtime::provider_registry::{KeyAction, UpdateProviderInput, update_provider};
+    use moss_ai_protocol::registry::{KeyRequirement, LocalGatewayPreset, ProviderProtocolFamily};
+
+    let (stub_port, stub_hits, _, stop_stub, h_stub) = spawn_recording_openai_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_mqtt_enabled = false;
+        s.builtin_models.llm = None;
+        s.builtin_models.asr = None;
+        s.builtin_models.tts = None;
+        Ok(())
+    })
+    .unwrap();
+
+    let stub_url = format!("http://127.0.0.1:{stub_port}/v1");
+    let (p_id, scope, rev) = create_provider(
+        &host,
+        "Concurrent-Revoke",
+        "local_gateway",
+        &stub_url,
+        Some("sk-concurrent"),
+        0,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_llm",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-llm", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-asr", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({ "mode": "registry_ref", "provider_id": p_id, "model_id": "m-tts", "expected_binding_scope": scope, "extras": {} }),
+        rev,
+    );
+
+    builtin.start().expect("纯账本服务应启动进入对话模式");
+    assert_eq!(builtin.status()["mode"], "chat");
+    std::thread::sleep(std::time::Duration::from_millis(80));
+
+    // 模拟并发账本停用已提交 SQLite，但通知尚在排队等待 lifecycle 锁
+    let new_rev = {
+        let db = host.db.lock().unwrap();
+        update_provider(
+            &db,
+            &p_id,
+            UpdateProviderInput {
+                name: "Concurrent-Revoke".into(),
+                protocol: ProviderProtocolFamily::LocalGateway,
+                gateway_preset: Some(LocalGatewayPreset::CustomLoopback),
+                enabled: false,
+                base_url: stub_url.clone(),
+                key_requirement: KeyRequirement::Required,
+                key_action: KeyAction::Keep {},
+                expected_registry_revision: rev,
+            },
+            laser_runtime::provider_registry::now_ms(),
+        )
+        .expect("直接停用供应商应成功")
+        .registry_revision
+    };
+
+    // 触发一次只热换 Jev 开关的 try_hot_swap_locked（模拟并发期间正在热换其他槽、绝不重建 voice_llm）
+    let mut next_settings = builtin.settings();
+    next_settings.builtin_local.jev_filter_enabled =
+        !next_settings.builtin_local.jev_filter_enabled;
+    let swap_outcome = {
+        let _life = builtin.lifecycle.lock().unwrap();
+        builtin
+            .try_hot_swap_locked(&next_settings, false, false, false, true, false)
+            .expect("只热换 Jev 开关应成功")
+    };
+    assert!(
+        matches!(swap_outcome, HotSwapOutcome::Applied),
+        "必须真实执行完 try_hot_swap_locked 热换路径，才能验证其尾部不会覆写 voice_llm 指纹"
+    );
+
+    // 挂起的后台通知拿到锁后执行 sync_provider_registry：必须仍检测到 voice_llm 已停用并注入 RevokedLlm
+    let outcome = builtin.sync_provider_registry(new_rev);
+    assert_eq!(
+        outcome.applied_mode, "hot_swapped_with_revoked",
+        "其他槽热换绝不可吞掉并发账本停用，必须仍识别为 hot_swapped_with_revoked: {outcome:?}"
+    );
+    assert!(
+        outcome.revoked_slots.iter().any(|s| s == "voice_llm"),
+        "revoked_slots 必须包含 voice_llm: {:?}",
+        outcome.revoked_slots
+    );
+
+    let hits_before = stub_hits.load(Ordering::SeqCst);
+    let live_pipe = builtin
+        .server
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .snapshot_pipeline()
+        .unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    assert!(
+        crate::block_on(live_pipe.llm.chat(&[], &[], tx)).is_err(),
+        "并发停用后运行中 LLM 必须已替换为 RevokedLlm"
+    );
+    assert_eq!(
+        stub_hits.load(Ordering::SeqCst),
+        hits_before,
+        "硬断言：旧凭据桩服务新增请求必须严格为 0"
+    );
+
+    let _ = builtin.stop();
+    stop_stub.store(true, Ordering::Relaxed);
+    let _ = h_stub.join();
+}

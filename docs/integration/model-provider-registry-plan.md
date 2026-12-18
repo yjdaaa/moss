@@ -1,6 +1,6 @@
 # 统一模型供应商账本、能力标签与多协议适配规划
 
-> **状态**：架构规划文档（2026-12-16 基于工作区源码实盘梳理并结合架构安全复审定稿，指导后续 Phase 1 → Phase 4 分期增量施工；当前尚未改动业务代码）。关联文档：[`docs/developer/architecture.md`](../developer/architecture.md) §2、[`docs/developer/safety.md`](../developer/safety.md) §4.11～§4.12、[`docs/developer/api-contracts.md`](../developer/api-contracts.md) §3.2b / NV12、[`docs/integration/draw-ai-design.md`](draw-ai-design.md)。
+> **状态**：架构规划文档（2026-12-16 基于工作区源码实盘梳理并结合架构安全复审定稿，指导 Phase 1 → Phase 4 分期增量施工；Phase 1～3 已提交落地，Phase 4 已在工作区收口待独立审查）。关联文档：[`docs/developer/architecture.md`](../developer/architecture.md) §2、[`docs/developer/safety.md`](../developer/safety.md) §4.11～§4.12、[`docs/developer/api-contracts.md`](../developer/api-contracts.md) §3.2b / NV12、[`docs/integration/draw-ai-design.md`](draw-ai-design.md)。
 
 本文解决 MOSS 随着内置语音、小智看图、加工反馈 Jev 与创作画板 AI 陆续落地后出现的**多处重复配密钥、双域各自维护 HTTP 方言与 SSRF 下载逻辑、新模型能力与端点混淆、主流多模态/异步生图协议与连接隔离缺口**四类工程问题。整体吸收 Kettu、Cherry Studio、Magpie（`yetone/magpie`）与 LiteLLM 的成熟经验，在不打破激光域与语音域分层隔离、不削弱既有安全门禁、不破坏存量用户配置的前提下给出可直接分期落地的实施方案。
 
@@ -589,12 +589,12 @@ sequenceDiagram
 | `PR-04` | Phase 2 | `laser-runtime::provider_registry` 落地 SQLite 单一事务真源（`ai_registry_meta` / `ai_providers` / `ai_slots` + `app_secrets`）、统一锁顺序（含 `draw_ai_config_lock`）、`registry_revision` 乐观锁、四态 fail-closed、基于最终有效 URL 的 `CredentialBindingScope` 核验、只读旧配置导入预览（含 `LegacyVoiceProjection` 与真实 `moss-voice` 一致性测试；**严禁提前切换语音槽**）与崩溃/并发回归测试 | `[x]` | `69a72b5e` |
 | `PR-05` | Phase 2 | 接入严格桌面独占 `require_ai_provider_desktop_only` 的单项/增量 `/api/ai/providers*` & `/api/ai/slots*` 路由（整条排除 `ProcessTrace`）、CLI/LAN 最小 `/api/ai/readiness`、两步幂等导入确认、`local_gateway`（Magpie `kind=image` / Ollama `/api/show` / One-API + IPv6 `[::1]` + 动态自环口拦截 + 同源文件路径白名单）、画板双槽（`draw_image` / `draw_text`）与 `laser_feedback` 接入、独立 `KeyOwnership::Registry` 与真实认证/敏感值扫描测试 | `[x]` | `69a72b5e` |
 | `PR-06` | Phase 2 | 前端供应商账本界面（单项编辑保 < 64 KiB）、画板四态就绪与双槽绑定（**语音槽仅展示“待接入/仍走旧独立配置”，绝不显示已生效**）、`useDrawSelectionAiEdit.js` 禁用/失效 `draw_text` 直接报错不落付费改图、`RegistryRef` 强制 `expected_target` 改图授权、两窗口 409 冲突/导入幂等/降级再升级浏览器回归、同步文档与 `--finish` 定锚 | `[x]` | `69a72b5e` |
-| `PR-07` | Phase 3 | 落地 Chat 多模态出图（保 OpenRouter 仅内联、Markdown 外链默认关闭）与 `gemini_native`（`x-goog-api-key` 头鉴权、URL 永不含密钥、安全终止状态、`thought: true` 过滤、Gemini 专用比例表、单参考图、MIME/魔数/超长边校验、禁用 `reqwest` 自动传输重试、禁止失败后跨协议重发），Chat 与 Gemini 分批独立验收 | `[x]` | 本提交（Phase 3 收口） |
-| `PR-08` | Phase 3 | 先落 `server.rs` 慢 AI 有界许可与 `ConnPermit` 即时归还 + 必选 `POST /api/draw/ai-cancel`（绑定 caller + `request_id` + `task_generation`）+ `tokio::select!` 可中断异步 I/O，再落按「确切模型版本 × 操作」建表的百炼异步协议（`wan2.6-t2i` vs `wan2.5-t2i-preview` vs 专用编辑模型、`task_id` 校验与回包核对、只查不重发）；**随 PR 交付真实 TCP 取消/断连/急停响应测试** | `[x]` | 本提交（Phase 3 收口） |
-| `PR-09` | Phase 3 | 真实 TCP 并发压测、异步任务异常矩阵（`CANCELED` / `UNKNOWN` / 过期 / 成功无图 / 区域不匹配）、跨平台构建校验、同步 `api-contracts.md` / `safety.md` / `draw-ai-design.md` / `CHANGELOG.md`、增量复审并 `--finish` 定锚（真厂商密钥联调单独标 `unverified`） | `[x]` | 本提交（Phase 3 收口） |
-| `PR-10` | Phase 4 | 分四批全量切换语音消费方（① 统一凭据解析覆盖 `conversation.rs` / `vision.rs` / `memory.rs` / `chain_test.rs` / `plugins.rs` / `voice_builtin.rs` 与来源优先级矩阵 → ② 旧 `voice_*` 命令绑定态兼容规则 → ③ 版本化 `RegistrySyncNotifier` 热换与撤销即阻断 → ④ 单调 `vision_auth_generation` 三点复核与探针缓存按账号隔离），全部接通后再开放语音 5 槽（`voice_llm` / `voice_vision` / `voice_tts` / `voice_asr` / `voice_jev`）界面绑定 | `[ ]` | — |
-| `PR-11` | Phase 4 | 仅对 `voice_llm` 与 `draw_text` 开放单层可选 `fallback`：落地 `TurnFailoverLedger` 整轮不可逆状态机、结构化确定性 4xx（含错误体超时）零切备、工具执行后零重放、含图轮零跨源/纯文本降级、`draw_text` 主备共享 2 次与时间预算、本地→云端外发同意、备用搜索过 `TurnGate`、Colab 接管不叠加切备，随 PR 交付全红线单测 | `[ ]` | — |
-| `PR-12` | Phase 4 | 完整状态与竞态回归矩阵（`A → B → A` 代次不复活、在途旧照片回写阻断、停用后热换失败即阻断新轮、Colab 接管/退出、降级再升级边界）、同步文档与 `CHANGELOG.md`、增量复审并 `--finish` 全量收口 | `[ ]` | — |
+| `PR-07` | Phase 3 | 落地 Chat 多模态出图（保 OpenRouter 仅内联、Markdown 外链默认关闭）与 `gemini_native`（`x-goog-api-key` 头鉴权、URL 永不含密钥、安全终止状态、`thought: true` 过滤、Gemini 专用比例表、单参考图、MIME/魔数/超长边校验、禁用 `reqwest` 自动传输重试、禁止失败后跨协议重发），Chat 与 Gemini 分批独立验收 | `[x]` | `d756b81b` |
+| `PR-08` | Phase 3 | 先落 `server.rs` 慢 AI 有界许可与 `ConnPermit` 即时归还 + 必选 `POST /api/draw/ai-cancel`（绑定 caller + `request_id` + `task_generation`）+ `tokio::select!` 可中断异步 I/O，再落按「确切模型版本 × 操作」建表的百炼异步协议（`wan2.6-t2i` vs `wan2.5-t2i-preview` vs 专用编辑模型、`task_id` 校验与回包核对、只查不重发）；**随 PR 交付真实 TCP 取消/断连/急停响应测试** | `[x]` | `d756b81b` |
+| `PR-09` | Phase 3 | 真实 TCP 并发压测、异步任务异常矩阵（`CANCELED` / `UNKNOWN` / 过期 / 成功无图 / 区域不匹配）、跨平台构建校验、同步 `api-contracts.md` / `safety.md` / `draw-ai-design.md` / `CHANGELOG.md`、增量复审并 `--finish` 定锚（真厂商密钥联调单独标 `unverified`） | `[x]` | `d756b81b` |
+| `PR-10` | Phase 4 | 分四批全量切换语音消费方（① 统一凭据解析覆盖 `conversation.rs` / `vision.rs` / `memory.rs` / `chain_test.rs` / `plugins.rs` / `voice_builtin.rs` 与来源优先级矩阵 → ② 旧 `voice_*` 命令绑定态兼容规则 → ③ 版本化 `RegistrySyncNotifier` 热换与撤销即阻断 → ④ 单调 `vision_auth_generation` 三点复核与探针缓存按账号隔离），全部接通后再开放语音 5 槽（`voice_llm` / `voice_vision` / `voice_tts` / `voice_asr` / `voice_jev`）界面绑定 | `[x]` | 本提交（Phase 4 全量收口） |
+| `PR-11` | Phase 4 | 仅对 `voice_llm` 与 `draw_text` 开放单层可选 `fallback`：落地 `TurnFailoverLedger` 整轮不可逆状态机、结构化确定性 4xx（含错误体超时）零切备、工具执行后零重放、含图轮零跨源/纯文本降级、`draw_text` 主备共享 2 次与时间预算、本地→云端外发同意、备用搜索过 `TurnGate`、Colab 接管不叠加切备，随 PR 交付全红线单测 | `[x]` | 本提交（Phase 4 全量收口） |
+| `PR-12` | Phase 4 | 完整状态与竞态回归矩阵（`A → B → A` 代次不复活、在途旧照片回写阻断、停用后热换失败即阻断新轮、Colab 接管/退出、降级再升级边界）、同步文档与 `CHANGELOG.md`、增量复审并 `--finish` 全量收口 | `[x]` | 本提交（Phase 4 全量收口） |
 
 ### 十二条必选硬性负向断言（对应阶段 PR 门禁，缺一不可）
 

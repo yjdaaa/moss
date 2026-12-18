@@ -13,10 +13,6 @@ use std::time::Instant;
 use moss_voice::local_models::{self, ModelKind, ModelSpec};
 use moss_voice::{ProviderKind, Section};
 use moss_voice_providers::audio_cpp::{AudioCppTts, AudioCppWorker};
-use moss_voice_providers::dashscope::DashscopeTts;
-use moss_voice_providers::doubao::DoubaoTts;
-use moss_voice_providers::edge::EdgeTts;
-use moss_voice_providers::gpt_sovits::GptSovitsTts;
 use moss_voice_providers::local::{LocalHelper, LocalTts};
 use moss_voice_providers::openai::OpenAiTts;
 use moss_voice_providers::speech_cpp::{SpeechCppTts, SpeechCppWorker};
@@ -27,8 +23,8 @@ use moss_voice_server::{
 };
 
 use super::conversation::{
-    FallbackTtsBackend, effective_fallback_tts_speed, fallback_candidates_for_settings,
-    helper_tts_engine, resolve_model_entry_file,
+    FallbackTtsBackend, fallback_candidates_for_settings, helper_tts_engine,
+    resolve_model_entry_file,
 };
 use super::tts_preview::PreviewRunner;
 use super::{BuiltinVoice, helper_path};
@@ -215,71 +211,21 @@ impl DesktopTtsBenchControl {
                 speed,
             ));
         }
-        let Some(cloud) = &settings.builtin_models.tts else {
-            return Err(DebugTtsBenchError::new(
+        match builtin.resolve_cloud_voice_tts_with_speed(settings, speed_override) {
+            Ok(Some(resolved)) => Ok((
+                resolved.tts,
+                resolved.bench_label,
+                "cloud".to_owned(),
+                resolved.voice,
+                resolved.speed,
+            )),
+            Ok(None) => Err(DebugTtsBenchError::new(
                 404,
                 "cloud_tts_unconfigured",
                 "未配置云端语音合成模型",
-            ));
-        };
-        let key = builtin
-            .secret(Section::Tts)
-            .map_err(|e| DebugTtsBenchError::new(500, "secret_read_failed", e.message))?
-            .unwrap_or_default();
-        let speed = speed_override.unwrap_or(cloud.speed).clamp(0.5, 2.0);
-        let label = format!(
-            "云端合成（{} / {}）",
-            Self::provider_slug(cloud.kind),
-            cloud.model
-        );
-        let voice = cloud.voice.clone();
-        let tts: Arc<dyn Tts> = match cloud.kind {
-            ProviderKind::Doubao => Arc::new(
-                DoubaoTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, speed).map_err(
-                    |e| {
-                        DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
-                            .with_category(classify_tts_failure(&e).as_str())
-                    },
-                )?,
-            ),
-            ProviderKind::Dashscope => Arc::new(
-                DashscopeTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, speed).map_err(
-                    |e| {
-                        DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
-                            .with_category(classify_tts_failure(&e).as_str())
-                    },
-                )?,
-            ),
-            ProviderKind::Edge => {
-                Arc::new(EdgeTts::new(&cloud.url, &cloud.voice, speed).map_err(|e| {
-                    DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
-                        .with_category(classify_tts_failure(&e).as_str())
-                })?)
-            }
-            ProviderKind::GptSovits => Arc::new(
-                GptSovitsTts::new(
-                    &cloud.url,
-                    &key,
-                    &cloud.model,
-                    &cloud.voice,
-                    &cloud.prompt_text,
-                    speed,
-                )
-                .map_err(|e| {
-                    DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
-                        .with_category(classify_tts_failure(&e).as_str())
-                })?,
-            ),
-            ProviderKind::Openai => Arc::new(
-                OpenAiTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, speed).map_err(
-                    |e| {
-                        DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
-                            .with_category(classify_tts_failure(&e).as_str())
-                    },
-                )?,
-            ),
-        };
-        Ok((tts, label, "cloud".to_owned(), voice, speed))
+            )),
+            Err(err) => Err(DebugTtsBenchError::new(err.status, err.code, err.message)),
+        }
     }
 
     fn build_local_tts(
@@ -507,11 +453,10 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         let settings = builtin.settings();
         let local = &settings.builtin_local;
         let colab = builtin.active_colab(&settings).ok().flatten();
-        let fallback_speed = effective_fallback_tts_speed(
-            &settings.builtin_models,
-            local,
-            colab.as_ref().map(|(c, _)| c),
-        );
+        let tts_registry =
+            builtin.inspect_voice_slot_binding(moss_ai_protocol::registry::ModelSlotKind::VoiceTts);
+        let fallback_speed = builtin
+            .effective_fallback_tts_speed_with_registry(&settings, colab.as_ref().map(|(c, _)| c));
         let active_fallback_id = Self::resolve_active_fallback_id(&builtin, local, colab.is_some());
 
         let primary_local_id = if colab.is_none() && local.tts {
@@ -551,24 +496,65 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                 speed_adjustable: adj,
             })
         } else {
-            settings
-                .builtin_models
-                .tts
-                .as_ref()
-                .map(|cloud| DebugTtsRoleInfo {
-                    id: "cloud".to_owned(),
-                    label: format!(
-                        "云端合成（{} / {}）",
-                        Self::provider_slug(cloud.kind),
-                        cloud.model
-                    ),
-                    kind: "cloud".to_owned(),
-                    provider: Self::provider_slug(cloud.kind).to_owned(),
-                    model: cloud.model.clone(),
-                    voice: cloud.voice.clone(),
-                    speed: cloud.speed.clamp(0.5, 2.0),
-                    speed_adjustable: true,
-                })
+            match &tts_registry {
+                Ok(laser_runtime::provider_registry::SlotBindingInspection::RegistryRef {
+                    provider_name,
+                    protocol,
+                    model_id,
+                    extras,
+                    ..
+                }) => {
+                    let default_voice = if *protocol
+                        == moss_ai_protocol::registry::ProviderProtocolFamily::DashScope
+                    {
+                        "Cherry"
+                    } else {
+                        "alloy"
+                    };
+                    let voice = extras
+                        .voice
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(default_voice)
+                        .to_owned();
+                    let speed = extras.speed.unwrap_or(1.0).clamp(0.5, 2.0);
+                    Some(DebugTtsRoleInfo {
+                        id: "cloud".to_owned(),
+                        label: format!("云端合成（{provider_name} / {model_id}）"),
+                        kind: "cloud".to_owned(),
+                        provider: protocol.as_str().to_owned(),
+                        model: model_id.clone(),
+                        voice,
+                        speed,
+                        speed_adjustable: true,
+                    })
+                }
+                Ok(
+                    laser_runtime::provider_registry::SlotBindingInspection::Uninitialized
+                    | laser_runtime::provider_registry::SlotBindingInspection::LegacyStandalone {
+                        ..
+                    },
+                ) => settings
+                    .builtin_models
+                    .tts
+                    .as_ref()
+                    .map(|cloud| DebugTtsRoleInfo {
+                        id: "cloud".to_owned(),
+                        label: format!(
+                            "云端合成（{} / {}）",
+                            Self::provider_slug(cloud.kind),
+                            cloud.model
+                        ),
+                        kind: "cloud".to_owned(),
+                        provider: Self::provider_slug(cloud.kind).to_owned(),
+                        model: cloud.model.clone(),
+                        voice: cloud.voice.clone(),
+                        speed: cloud.speed.clamp(0.5, 2.0),
+                        speed_adjustable: true,
+                    }),
+                Err(_) => None,
+            }
         };
 
         let fallback = active_fallback_id
@@ -664,33 +650,115 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                 is_fallback: false,
                 paid: true,
             });
-        } else if let Some(cloud) = &settings.builtin_models.tts {
-            let key_set = builtin
-                .secret(Section::Tts)
-                .ok()
-                .flatten()
-                .is_some_and(|k| !k.trim().is_empty());
-            let ready =
-                key_set || matches!(cloud.kind, ProviderKind::Edge | ProviderKind::GptSovits);
-            models.push(DebugTtsModelEntry {
-                id: "cloud".to_owned(),
-                label: format!(
-                    "云端合成（{} / {}）",
-                    Self::provider_slug(cloud.kind),
-                    cloud.model
-                ),
-                kind: "cloud".to_owned(),
-                provider: Self::provider_slug(cloud.kind).to_owned(),
-                installed: true,
-                ready,
-                reason: (!ready).then(|| "未填写云端合成密钥".to_owned()),
-                voice: cloud.voice.clone(),
-                speed: cloud.speed.clamp(0.5, 2.0),
-                speed_adjustable: true,
-                is_primary: !local.tts,
-                is_fallback: false,
-                paid: true,
-            });
+        } else {
+            match &tts_registry {
+                Ok(laser_runtime::provider_registry::SlotBindingInspection::RegistryRef {
+                    provider_name,
+                    protocol,
+                    model_id,
+                    extras,
+                    valid,
+                    reason,
+                    ..
+                }) => {
+                    let default_voice = if *protocol
+                        == moss_ai_protocol::registry::ProviderProtocolFamily::DashScope
+                    {
+                        "Cherry"
+                    } else {
+                        "alloy"
+                    };
+                    let voice = extras
+                        .voice
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(default_voice)
+                        .to_owned();
+                    let speed = extras.speed.unwrap_or(1.0).clamp(0.5, 2.0);
+                    let outbound_err = if *valid {
+                        builtin
+                            .resolve_cloud_voice_tts_with_speed(&settings, None)
+                            .err()
+                            .map(|e| e.message)
+                    } else {
+                        reason
+                            .clone()
+                            .or_else(|| Some("统一账本语音合成槽已失效".to_owned()))
+                    };
+                    let ready = *valid && outbound_err.is_none();
+                    models.push(DebugTtsModelEntry {
+                        id: "cloud".to_owned(),
+                        label: format!("云端合成（{provider_name} / {model_id}）"),
+                        kind: "cloud".to_owned(),
+                        provider: protocol.as_str().to_owned(),
+                        installed: true,
+                        ready,
+                        reason: (!ready).then(|| {
+                            outbound_err.unwrap_or_else(|| "统一账本语音合成槽已失效".to_owned())
+                        }),
+                        voice,
+                        speed,
+                        speed_adjustable: true,
+                        is_primary: !local.tts,
+                        is_fallback: false,
+                        paid: *protocol
+                            != moss_ai_protocol::registry::ProviderProtocolFamily::LocalGateway,
+                    });
+                }
+                Err(err) => {
+                    models.push(DebugTtsModelEntry {
+                        id: "cloud".to_owned(),
+                        label: "云端合成（统一账本异常）".to_owned(),
+                        kind: "cloud".to_owned(),
+                        provider: "registry".to_owned(),
+                        installed: true,
+                        ready: false,
+                        reason: Some(err.message.clone()),
+                        voice: String::new(),
+                        speed: 1.0,
+                        speed_adjustable: true,
+                        is_primary: !local.tts,
+                        is_fallback: false,
+                        paid: true,
+                    });
+                }
+                Ok(
+                    laser_runtime::provider_registry::SlotBindingInspection::Uninitialized
+                    | laser_runtime::provider_registry::SlotBindingInspection::LegacyStandalone {
+                        ..
+                    },
+                ) => {
+                    if let Some(cloud) = &settings.builtin_models.tts {
+                        let key_set = builtin
+                            .secret(Section::Tts)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|k| !k.trim().is_empty());
+                        let ready = key_set
+                            || matches!(cloud.kind, ProviderKind::Edge | ProviderKind::GptSovits);
+                        models.push(DebugTtsModelEntry {
+                            id: "cloud".to_owned(),
+                            label: format!(
+                                "云端合成（{} / {}）",
+                                Self::provider_slug(cloud.kind),
+                                cloud.model
+                            ),
+                            kind: "cloud".to_owned(),
+                            provider: Self::provider_slug(cloud.kind).to_owned(),
+                            installed: true,
+                            ready,
+                            reason: (!ready).then(|| "未填写云端合成密钥".to_owned()),
+                            voice: cloud.voice.clone(),
+                            speed: cloud.speed.clamp(0.5, 2.0),
+                            speed_adjustable: true,
+                            is_primary: !local.tts,
+                            is_fallback: false,
+                            paid: true,
+                        });
+                    }
+                }
+            }
         }
 
         Ok(DebugTtsModelsOverview {
@@ -708,11 +776,8 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         let settings = builtin.settings();
         let local = &settings.builtin_local;
         let colab = builtin.active_colab(&settings).ok().flatten();
-        let fallback_speed = effective_fallback_tts_speed(
-            &settings.builtin_models,
-            local,
-            colab.as_ref().map(|(c, _)| c),
-        );
+        let fallback_speed = builtin
+            .effective_fallback_tts_speed_with_registry(&settings, colab.as_ref().map(|(c, _)| c));
 
         let resolved_id: String = match req.model_id.as_str() {
             "primary" => {

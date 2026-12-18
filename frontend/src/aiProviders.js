@@ -96,7 +96,7 @@ export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
   { id: "wanx2.1-imageedit", display_name: "万相 2.1 图像编辑（异步改图）", detected_capabilities: ["image_edit"], capability_overrides: null },
 ]);
 
-/** Phase 2 真实生效的 3 个业务槽位 + 5 个 Phase 4 语音预览槽位（显式标识暂未切换）。 */
+/** 全部 8 个业务用途槽位定义（Phase 4：画板 2 槽 + 激光反馈 1 槽 + 语音 5 槽全部开放；仅 `draw_text` 与 `voice_llm` 允许单层备用）。 */
 export const AI_SLOT_DEFS = Object.freeze([
   {
     id: "draw_image",
@@ -104,14 +104,18 @@ export const AI_SLOT_DEFS = Object.freeze([
     hint: "创作画板位图生图、剪影与语义重绘",
     requiredCap: "image_gen",
     supportsEditModel: true,
+    supportsFallback: false,
+    supportsVoiceExtras: false,
     phaseLocked: false,
   },
   {
     id: "draw_text",
     label: "画板文本与微调",
-    hint: "几何标牌 SVG 生成与一句话指令解析",
+    hint: "几何标牌 SVG 生成与一句话指令解析（支持单层备用）",
     requiredCap: "chat",
     supportsEditModel: false,
+    supportsFallback: true,
+    supportsVoiceExtras: false,
     phaseLocked: false,
   },
   {
@@ -120,14 +124,92 @@ export const AI_SLOT_DEFS = Object.freeze([
     hint: "成品质量评估与功率/速度调优（仅支持 OpenRouter 或本机网关）",
     requiredCap: "chat",
     supportsEditModel: false,
+    supportsFallback: false,
+    supportsVoiceExtras: false,
     phaseLocked: false,
   },
-  { id: "voice_llm", label: "语音对话模型", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
-  { id: "voice_vision", label: "语音视觉模型", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
-  { id: "voice_tts", label: "语音合成 TTS", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
-  { id: "voice_asr", label: "语音识别 ASR", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
-  { id: "voice_jev", label: "语音 Jev 分析", phaseLocked: true, phaseNote: "待 Phase 4 接入（当前仍走语音中心旧独立配置）" },
+  {
+    id: "voice_llm",
+    label: "语音对话模型",
+    hint: "内置语音对话主模型（支持单层备用；Colab 临时接管优先）",
+    requiredCap: "chat",
+    supportsEditModel: false,
+    supportsFallback: true,
+    supportsVoiceExtras: false,
+    phaseLocked: false,
+  },
+  {
+    id: "voice_vision",
+    label: "语音视觉模型",
+    hint: "小智拍照识图（本地视觉优先，仍受语音视觉总开关控制）",
+    requiredCap: "vision",
+    supportsEditModel: false,
+    supportsFallback: false,
+    supportsVoiceExtras: false,
+    phaseLocked: false,
+  },
+  {
+    id: "voice_tts",
+    label: "语音合成 TTS",
+    hint: "云端合成（百炼 / OpenAI 兼容；本地、克隆与 Colab 优先）",
+    requiredCap: "tts",
+    supportsEditModel: false,
+    supportsFallback: false,
+    supportsVoiceExtras: true,
+    phaseLocked: false,
+  },
+  {
+    id: "voice_asr",
+    label: "语音识别 ASR",
+    hint: "云端语音转写（百炼 / OpenAI 兼容；本地识别优先）",
+    requiredCap: "asr",
+    supportsEditModel: false,
+    supportsFallback: false,
+    supportsVoiceExtras: false,
+    phaseLocked: false,
+  },
+  {
+    id: "voice_jev",
+    label: "语音 Jev 分析",
+    hint: "语音前置粗筛（本地 OneJev 优先）",
+    requiredCap: "chat",
+    supportsEditModel: false,
+    supportsFallback: false,
+    supportsVoiceExtras: false,
+    phaseLocked: false,
+  },
 ]);
+
+/** 与后端 `set_slot_binding` 严格对齐的槽位协议白名单。 */
+export function allowedProtocolsForSlot(slotId) {
+  switch (slotId) {
+    case "laser_feedback":
+      return ["openrouter", "local_gateway"];
+    case "voice_tts":
+    case "voice_asr":
+      return ["dashscope", "openai_compat", "local_gateway"];
+    case "voice_llm":
+    case "voice_vision":
+    case "voice_jev":
+      return ["openrouter", "dashscope", "openai_compat", "local_gateway"];
+    default:
+      return AI_PROVIDER_PROTOCOLS.map((p) => p.id);
+  }
+}
+
+export function isProviderAllowedForSlot(slotId, provider) {
+  if (!provider?.protocol) return false;
+  return allowedProtocolsForSlot(slotId).includes(provider.protocol);
+}
+
+/** 主槽为本机网关而备用槽为云端协议时，须显式勾选出网确认（防本机隐私数据静默外泄）。 */
+export function isFallbackCloudEgress(primaryProvider, fallbackProvider) {
+  return Boolean(
+    primaryProvider?.protocol === "local_gateway"
+      && fallbackProvider?.protocol
+      && fallbackProvider.protocol !== "local_gateway",
+  );
+}
 
 export const READINESS_LABELS = Object.freeze({
   ready: "已就绪",
@@ -220,6 +302,19 @@ export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = 
       if (caps.has("image_edit")) return 2;
       return 3;
     }
+    if (slotId === "voice_vision") {
+      if (caps.has("vision")) return 0;
+      if (caps.has("chat")) return 1;
+      return 2;
+    }
+    if (slotId === "voice_tts") {
+      if (caps.has("tts")) return 0;
+      return 1;
+    }
+    if (slotId === "voice_asr") {
+      if (caps.has("asr")) return 0;
+      return 1;
+    }
     if (caps.has("chat") && !caps.has("reasoning")) return 0;
     if (caps.has("chat")) return 1;
     if (caps.has("reasoning")) return 2;
@@ -233,6 +328,12 @@ export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = 
       if (slotId === "draw_image") {
         if (caps.has("image_edit")) tags.push("可改图");
         else if (caps.has("image_gen")) tags.push("生图");
+      } else if (slotId === "voice_vision") {
+        if (caps.has("vision")) tags.push("视觉识图");
+      } else if (slotId === "voice_tts") {
+        if (caps.has("tts")) tags.push("语音合成");
+      } else if (slotId === "voice_asr") {
+        if (caps.has("asr")) tags.push("语音识别");
       } else if (caps.has("reasoning")) {
         tags.push("深度思考·可能较慢");
       } else if (caps.has("chat")) {

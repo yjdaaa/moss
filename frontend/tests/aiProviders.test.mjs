@@ -9,12 +9,15 @@ import {
   AI_SLOT_DEFS,
   LOCAL_GATEWAY_PRESETS,
   allowedImageDialectsForProtocol,
+  allowedProtocolsForSlot,
   buildExpectedEditTarget,
   buildRegistryEditConsentKey,
   effectiveModelCapabilities,
   generateDrawAiRequestId,
   isDrawAiTargetChanged,
+  isFallbackCloudEgress,
   isImportSnapshotChanged,
+  isProviderAllowedForSlot,
   isReasoningModelSelected,
   isRegistryConflict,
   providerScopeMayHaveChanged,
@@ -170,12 +173,25 @@ test("drawAiReadiness 支持四态通道与匿名本机网关，停用或失效�
   assert.match(invRes.reason, /状态异常/);
 });
 
-test("AiProviderRegistryPanel 与槽位定义显式标注语音 5 槽待 Phase 4 接入，只读端不渲染写表单", async () => {
-  const lockedVoice = AI_SLOT_DEFS.filter((d) => d.phaseLocked);
-  assert.equal(lockedVoice.length, 5);
-  for (const slot of lockedVoice) {
-    assert.match(slot.phaseNote, /Phase 4/);
-  }
+test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单层备用，只读端不渲染写表单", async () => {
+  assert.equal(AI_SLOT_DEFS.length, 8);
+  assert.equal(AI_SLOT_DEFS.filter((d) => d.phaseLocked).length, 0);
+  assert.deepEqual(
+    AI_SLOT_DEFS.filter((d) => d.supportsFallback).map((d) => d.id),
+    ["draw_text", "voice_llm"],
+  );
+  assert.deepEqual(allowedProtocolsForSlot("voice_tts"), ["dashscope", "openai_compat", "local_gateway"]);
+  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["dashscope", "openai_compat", "local_gateway"]);
+  assert.equal(isProviderAllowedForSlot("voice_llm", { protocol: "gemini_native" }), false);
+  assert.equal(isProviderAllowedForSlot("voice_llm", { protocol: "dashscope" }), true);
+  assert.equal(
+    isFallbackCloudEgress({ protocol: "local_gateway" }, { protocol: "dashscope" }),
+    true,
+  );
+  assert.equal(
+    isFallbackCloudEgress({ protocol: "dashscope" }, { protocol: "openrouter" }),
+    false,
+  );
 
   const { createServer } = await import("vite");
   const server = await createServer({
@@ -194,10 +210,19 @@ test("AiProviderRegistryPanel 与槽位定义显式标注语音 5 槽待 Phase 4
     assert.doesNotMatch(readonlyHtml, /ai-reg-add-btn/);
 
     const editorHtml = renderToStaticMarkup(React.createElement(AiProviderRegistryPanel, { canEdit: true }));
-    assert.match(editorHtml, /待 Phase 4 接入（当前仍走语音中心旧独立配置）/);
-    assert.match(editorHtml, /ai-slot-mode-draw_image/);
-    assert.match(editorHtml, /ai-slot-mode-draw_text/);
-    assert.match(editorHtml, /ai-slot-mode-laser_feedback/);
+    assert.doesNotMatch(editorHtml, /待 Phase 4 接入/);
+    for (const id of [
+      "draw_image",
+      "draw_text",
+      "laser_feedback",
+      "voice_llm",
+      "voice_vision",
+      "voice_tts",
+      "voice_asr",
+      "voice_jev",
+    ]) {
+      assert.match(editorHtml, new RegExp(`ai-slot-mode-${id}`));
+    }
 
     const bannerHtml = renderToStaticMarkup(
       React.createElement(DrawAiRegistryChannelBanner, {

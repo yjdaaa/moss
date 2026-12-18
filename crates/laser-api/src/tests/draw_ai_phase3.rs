@@ -1763,3 +1763,362 @@ fn round1_review_regressions_scope_dialect_async_refresh_and_preflight_trace() {
     );
     service.request_shutdown();
 }
+
+#[test]
+fn phase4_draw_text_single_layer_fallback_and_voice_slot_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_with_db(&dir);
+    enable_draw_ai(&service);
+
+    // 1. 两个本机 Stub：主槽模式切换（503 切备 / 401 确定性不切备 / 400 双试耗尽不切备），备用槽返回合法 SVG 与微调 JSON
+    let primary_mode = Arc::new(std::sync::Mutex::new("503"));
+    let primary_hits = Arc::new(AtomicUsize::new(0));
+    let pm_c = Arc::clone(&primary_mode);
+    let ph_c = Arc::clone(&primary_hits);
+    let primary_stub = StubHttpServer::start(move |_req| {
+        ph_c.fetch_add(1, Ordering::SeqCst);
+        match *pm_c.lock().unwrap() {
+            "503" => (
+                503,
+                "application/json".into(),
+                br#"{"error":{"message":"upstream busy"}}"#.to_vec(),
+                Duration::ZERO,
+            ),
+            "401" => (
+                401,
+                "application/json".into(),
+                br#"{"error":{"message":"invalid api key"}}"#.to_vec(),
+                Duration::ZERO,
+            ),
+            "200_err" => (
+                200,
+                "application/json".into(),
+                br#"{"error":{"message":"insufficient_quota"}}"#.to_vec(),
+                Duration::ZERO,
+            ),
+            "400_then_503" => {
+                // 第 1 次返 400 触发 max_completion_tokens 切参重试；第 2 次返 503（瞬态错），但主槽已耗尽 2 次总预算，备用槽必须 0 次！
+                if ph_c.load(Ordering::SeqCst) == 1 {
+                    (
+                        400,
+                        "application/json".into(),
+                        br#"{"error":{"message":"max_tokens is unsupported, use max_completion_tokens"}}"#
+                            .to_vec(),
+                        Duration::ZERO,
+                    )
+                } else {
+                    (
+                        503,
+                        "application/json".into(),
+                        br#"{"error":{"message":"upstream busy on second attempt"}}"#.to_vec(),
+                        Duration::ZERO,
+                    )
+                }
+            }
+            _ => (
+                200,
+                "application/json".into(),
+                b"{}".to_vec(),
+                Duration::ZERO,
+            ),
+        }
+    });
+
+    let fallback_hits = Arc::new(AtomicUsize::new(0));
+    let fh_c = Arc::clone(&fallback_hits);
+    let fallback_stub = StubHttpServer::start(move |req| {
+        fh_c.fetch_add(1, Ordering::SeqCst);
+        let content = if req.body.contains("instruction") {
+            r#"{"route":"local","actions":[{"action":"scale_to_mm","width_mm":80}]}"#
+        } else {
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="10" width="80" height="80" fill="none" stroke="black"/></svg>"#
+        };
+        (
+            200,
+            "application/json".into(),
+            serde_json::to_vec(&json!({
+                "choices": [{"finish_reason": "stop", "message": {"content": content}}]
+            }))
+            .unwrap(),
+            Duration::ZERO,
+        )
+    });
+
+    let (s1, p1_resp) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "Local-Primary",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": true,
+            "base_url": primary_stub.base_url,
+            "key_requirement": "optional",
+            "api_key": null,
+            "expected_registry_revision": 0,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(s1, 200, "{p1_resp}");
+    let p1_id = p1_resp["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let p1_scope = p1_resp["result"]["data"]["binding_scope"].clone();
+    let rev = p1_resp["result"]["registry_revision"].as_u64().unwrap();
+
+    let (s2, p2_resp) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "Cloud-Fallback",
+            "protocol": "openai_compat",
+            "enabled": true,
+            "base_url": fallback_stub.base_url,
+            "key_requirement": "required",
+            "api_key": "sk-fallback-cloud",
+            "expected_registry_revision": rev,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(s2, 200, "{p2_resp}");
+    let p2_id = p2_resp["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let p2_scope = p2_resp["result"]["data"]["binding_scope"].clone();
+    let rev = p2_resp["result"]["registry_revision"].as_u64().unwrap();
+
+    // 2. 本机主槽 → 云端备用槽未勾选 cloud_egress_confirmed 必须拒绝 400
+    let (s_no_egress, b_no_egress) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": p1_id,
+                "model_id": "local-primary-chat",
+                "expected_binding_scope": p1_scope,
+                "extras": {},
+                "fallback": {
+                    "provider_id": p2_id,
+                    "model_id": "cloud-backup-chat",
+                    "expected_binding_scope": p2_scope,
+                    "cloud_egress_confirmed": false,
+                }
+            },
+            "expected_registry_revision": rev,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(
+        s_no_egress, 400,
+        "未确认本机切云端出网必须拒 400: {b_no_egress}"
+    );
+
+    // 非文本槽（draw_image / voice_vision / voice_tts）配置 fallback 必须拒绝 400
+    for forbidden_slot in [
+        "draw_image",
+        "voice_vision",
+        "voice_tts",
+        "voice_asr",
+        "voice_jev",
+        "laser_feedback",
+    ] {
+        let (sf, bf) = service.dispatch_json(
+            "PUT",
+            &format!("/api/ai/slots/{forbidden_slot}"),
+            &json!({
+                "binding": {
+                    "mode": "registry_ref",
+                    "provider_id": p1_id,
+                    "model_id": "m1",
+                    "expected_binding_scope": p1_scope,
+                    "extras": {},
+                    "fallback": {
+                        "provider_id": p2_id,
+                        "model_id": "m2",
+                        "expected_binding_scope": p2_scope,
+                        "cloud_egress_confirmed": true,
+                    }
+                },
+                "expected_registry_revision": rev,
+            }),
+            DESKTOP,
+        );
+        assert_eq!(sf, 400, "非文本槽 {forbidden_slot} 必须拒绝 fallback: {bf}");
+    }
+
+    // 勾选 cloud_egress_confirmed: true 后成功绑定 draw_text 单层主备
+    let (s_ok, b_ok) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": p1_id,
+                "model_id": "local-primary-chat",
+                "expected_binding_scope": p1_scope,
+                "extras": {},
+                "fallback": {
+                    "provider_id": p2_id,
+                    "model_id": "cloud-backup-chat",
+                    "expected_binding_scope": p2_scope,
+                    "cloud_egress_confirmed": true,
+                }
+            },
+            "expected_registry_revision": rev,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(s_ok, 200, "{b_ok}");
+    let rev = b_ok["result"]["registry_revision"].as_u64().unwrap();
+
+    // 3a) 主槽 503 → 切备 1 次并成功（simple_svg 与 ai-parse-instruction 两条路径均验证）
+    *primary_mode.lock().unwrap() = "503";
+    primary_hits.store(0, Ordering::SeqCst);
+    fallback_hits.store(0, Ordering::SeqCst);
+    let (gs, gb) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &json!({"preset": "simple_svg", "prompt": "方框标牌"}),
+        DESKTOP,
+    );
+    assert_eq!(gs, 200, "主槽 503 应切备成功: {gb}");
+    assert_eq!(gb["result"]["model"], "cloud-backup-chat");
+    assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(fallback_hits.load(Ordering::SeqCst), 1);
+
+    primary_hits.store(0, Ordering::SeqCst);
+    fallback_hits.store(0, Ordering::SeqCst);
+    let (ps, pb) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &json!({"instruction": "宽改成80毫米", "is_bitmap": false, "surface_only_material": false}),
+        DESKTOP,
+    );
+    assert_eq!(ps, 200, "ai-parse-instruction 主槽 503 应切备成功: {pb}");
+    assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(fallback_hits.load(Ordering::SeqCst), 1);
+
+    // 3b) 确定性 401、HTTP 200 内嵌错均必须 0 次调用备用槽
+    for mode in ["401", "200_err"] {
+        *primary_mode.lock().unwrap() = mode;
+        primary_hits.store(0, Ordering::SeqCst);
+        fallback_hits.store(0, Ordering::SeqCst);
+        let (fs, fb) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-generate",
+            &json!({"preset": "simple_svg", "prompt": mode}),
+            DESKTOP,
+        );
+        assert_ne!(fs, 200, "mode={mode} 不应成功: {fb}");
+        assert_eq!(
+            primary_hits.load(Ordering::SeqCst),
+            1,
+            "mode={mode} 主槽次数不符"
+        );
+        assert_eq!(
+            fallback_hits.load(Ordering::SeqCst),
+            0,
+            "硬断言 mode={mode}：确定性错误必须 0 次切备"
+        );
+    }
+
+    // 3c) 主槽在 ai-parse-instruction 上因切参重试耗尽 2 次上限（第 1 次 400 切参 + 第 2 次 503 瞬态错）→ 共享 2 次上限已满，备用槽严格 0 次
+    *primary_mode.lock().unwrap() = "400_then_503";
+    primary_hits.store(0, Ordering::SeqCst);
+    fallback_hits.store(0, Ordering::SeqCst);
+    let (fs2, fb2) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-parse-instruction",
+        &json!({"instruction": "宽改成80毫米", "is_bitmap": false, "surface_only_material": false}),
+        DESKTOP,
+    );
+    assert_ne!(fs2, 200, "400_then_503 不应成功: {fb2}");
+    assert_eq!(
+        primary_hits.load(Ordering::SeqCst),
+        2,
+        "主槽应耗尽 2 次尝试"
+    );
+    assert_eq!(
+        fallback_hits.load(Ordering::SeqCst),
+        0,
+        "硬断言：主槽已耗尽 2 次总预算后即使第 2 次返回 503，备用槽也必须严格 0 次请求"
+    );
+
+    // 4. voice_tts / voice_asr 槽位拒绝纯对话网关（OpenRouter）与 Token Plan sk-sp- 密钥
+    let (s_or, p_or_resp) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "OR-Chat-Only",
+            "protocol": "openrouter",
+            "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1",
+            "key_requirement": "required",
+            "api_key": "sk-or-test",
+            "expected_registry_revision": rev,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(s_or, 200, "{p_or_resp}");
+    let or_id = p_or_resp["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let or_scope = p_or_resp["result"]["data"]["binding_scope"].clone();
+    let rev = p_or_resp["result"]["registry_revision"].as_u64().unwrap();
+
+    let (s_tp, p_tp_resp) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "Ali-TokenPlan",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": "https://dashscope.aliyuncs.com",
+            "key_requirement": "required",
+            "api_key": "sk-sp-token-plan-only",
+            "expected_registry_revision": rev,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(s_tp, 200, "{p_tp_resp}");
+    let tp_id = p_tp_resp["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tp_scope = p_tp_resp["result"]["data"]["binding_scope"].clone();
+    let rev = p_tp_resp["result"]["registry_revision"].as_u64().unwrap();
+
+    for audio_slot in ["voice_tts", "voice_asr"] {
+        let (sr1, br1) = service.dispatch_json(
+            "PUT",
+            &format!("/api/ai/slots/{audio_slot}"),
+            &json!({
+                "binding": {
+                    "mode": "registry_ref",
+                    "provider_id": or_id,
+                    "model_id": "tts-1",
+                    "expected_binding_scope": or_scope,
+                    "extras": {},
+                },
+                "expected_registry_revision": rev,
+            }),
+            DESKTOP,
+        );
+        assert_eq!(sr1, 400, "{audio_slot} 必须拒绝 OpenRouter: {br1}");
+
+        let (sr2, br2) = service.dispatch_json(
+            "PUT",
+            &format!("/api/ai/slots/{audio_slot}"),
+            &json!({
+                "binding": {
+                    "mode": "registry_ref",
+                    "provider_id": tp_id,
+                    "model_id": "qwen3-tts-flash",
+                    "expected_binding_scope": tp_scope,
+                    "extras": {},
+                },
+                "expected_registry_revision": rev,
+            }),
+            DESKTOP,
+        );
+        assert_eq!(sr2, 400, "{audio_slot} 必须拒绝 sk-sp- 密钥: {br2}");
+    }
+}

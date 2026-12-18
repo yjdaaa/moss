@@ -3527,6 +3527,7 @@ dependencies = [
  "laser-host",
  "laser-runtime",
  "moss-agent",
+ "moss-ai-protocol",
  "moss-home",
  "moss-usb-provision",
  "moss-voice",

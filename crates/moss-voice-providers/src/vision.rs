@@ -307,14 +307,30 @@ async fn read_bounded_error_text(mut response: reqwest::Response, deadline: Inst
 
 impl OpenAiVision {
     pub fn new(base: &str, model: &str, key: &str) -> Result<Self, VisionFailure> {
-        if model.trim().is_empty() || model.len() > 200 || key.trim().is_empty() || key.len() > 8192
-        {
+        if key.trim().is_empty() {
+            return Err(VisionFailure::Configuration);
+        }
+        Self::new_optional_loopback_key(base, model, Some(key))
+    }
+
+    /// 供本机聚合网关（如免密 Ollama）按需不带 `Authorization` 头调用；
+    /// 非回环目标或超长参数一律拒绝，保持默认 fail-closed。
+    pub fn new_optional_loopback_key(
+        base: &str,
+        model: &str,
+        key: Option<&str>,
+    ) -> Result<Self, VisionFailure> {
+        let key_trimmed = key.map(str::trim).unwrap_or("");
+        if model.trim().is_empty() || model.len() > 200 || key_trimmed.len() > 8192 {
             return Err(VisionFailure::Configuration);
         }
         let url = endpoint(base)?;
         let is_loopback = url
             .host_str()
             .is_some_and(moss_ai_protocol::ssrf::is_loopback_host);
+        if key_trimmed.is_empty() && !is_loopback {
+            return Err(VisionFailure::Configuration);
+        }
         let client = moss_ai_protocol::http_client::async_client_builder(
             moss_ai_protocol::http_client::HttpClientOptions {
                 connect_timeout: Duration::from_secs(3),
@@ -330,7 +346,7 @@ impl OpenAiVision {
             base_url: crate::openai::llm_base_url(base),
             url,
             model: model.into(),
-            key: key.into(),
+            key: key_trimmed.into(),
             allow_length_retry: true,
         })
     }
@@ -386,11 +402,10 @@ impl OpenAiVision {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             return Err(VisionFailure::Timeout);
         };
-        let mut request = self
-            .client
-            .post(self.url.clone())
-            .timeout(remaining)
-            .bearer_auth(&self.key);
+        let mut request = self.client.post(self.url.clone()).timeout(remaining);
+        if !self.key.is_empty() {
+            request = request.bearer_auth(&self.key);
+        }
         if self.url.host_str().is_some_and(|h| {
             let lower = h.to_ascii_lowercase();
             lower == "cline.bot" || lower.ends_with(".cline.bot")

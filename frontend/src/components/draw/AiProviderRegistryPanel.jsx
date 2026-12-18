@@ -19,7 +19,9 @@ import {
   fetchAiProviders,
   formatScopeDisplay,
   generateIdempotencyKey,
+  isFallbackCloudEgress,
   isImportSnapshotChanged,
+  isProviderAllowedForSlot,
   isReasoningModelSelected,
   isRegistryConflict,
   localGatewayPresetInfo,
@@ -104,16 +106,19 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
   const [manualModelId, setManualModelId] = useState("");
   const [manualModelCaps, setManualModelCaps] = useState(["chat"]);
 
-  // 槽位编辑草稿（按 slot id 存储）
+  // 槽位编辑草稿（按 slot id 存储）与未保存脏标记（防止 pending 后台轮询覆盖用户输入）
   const [slotDrafts, setSlotDrafts] = useState({});
+  const dirtySlotIdsRef = useRef(new Set());
 
   // 旧配置两步导入向导
   const [importPreview, setImportPreview] = useState(null);
   const [selectedCandidateIds, setSelectedCandidateIds] = useState([]);
   const [importIdempotencyKey, setImportIdempotencyKey] = useState("");
   const [importSnapshotDrifted, setImportSnapshotDrifted] = useState(false);
+  const [voiceSyncTimedOut, setVoiceSyncTimedOut] = useState(false);
+  const [voiceSyncPollEpoch, setVoiceSyncPollEpoch] = useState(0);
 
-  const syncSlotDrafts = useCallback((snap) => {
+  const syncSlotDrafts = useCallback((snap, { preserveDirty = false } = {}) => {
     const slots = snap?.slots || {};
     const next = {};
     for (const def of AI_SLOT_DEFS) {
@@ -126,6 +131,11 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
           model_id: binding.model_id || "",
           edit_model_id: binding.extras?.edit_model_id || "",
           image_dialect: binding.extras?.image_dialect || "auto",
+          voice: binding.extras?.voice || "",
+          speed: binding.extras?.speed != null ? String(binding.extras.speed) : "",
+          fallback_provider_id: binding.fallback?.provider_id || "",
+          fallback_model_id: binding.fallback?.model_id || "",
+          fallback_cloud_egress_confirmed: Boolean(binding.fallback?.cloud_egress_confirmed),
         };
       } else {
         next[def.id] = {
@@ -134,13 +144,31 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
           model_id: "",
           edit_model_id: "",
           image_dialect: "auto",
+          voice: "",
+          speed: "",
+          fallback_provider_id: "",
+          fallback_model_id: "",
+          fallback_cloud_egress_confirmed: false,
         };
       }
     }
-    setSlotDrafts(next);
+    if (!preserveDirty) {
+      dirtySlotIdsRef.current.clear();
+      setSlotDrafts(next);
+      return;
+    }
+    setSlotDrafts((prev) => {
+      const merged = { ...next };
+      for (const slotId of dirtySlotIdsRef.current) {
+        if (Object.prototype.hasOwnProperty.call(prev, slotId)) {
+          merged[slotId] = prev[slotId];
+        }
+      }
+      return merged;
+    });
   }, []);
 
-  const loadSnapshot = useCallback(async ({ silent = false } = {}) => {
+  const loadSnapshot = useCallback(async ({ silent = false, syncDrafts = "all" } = {}) => {
     if (!canEdit) return null;
     if (!silent) setLoading(true);
     const res = await fetchAiProviders();
@@ -151,7 +179,11 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
     }
     const snap = res.data.result;
     setSnapshot(snap);
-    syncSlotDrafts(snap);
+    if (syncDrafts === "all") {
+      syncSlotDrafts(snap, { preserveDirty: false });
+    } else if (syncDrafts === "preserveDirty") {
+      syncSlotDrafts(snap, { preserveDirty: true });
+    }
     const meta = editingMetaRef.current;
     if (meta.id && meta.id !== "new") {
       const latestTarget = selectProviderById(snap?.providers, meta.id);
@@ -165,6 +197,51 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
   useEffect(() => {
     if (canEdit) void loadSnapshot();
   }, [canEdit, loadSnapshot]);
+
+  useEffect(() => {
+    if (!canEdit || snapshot?.voice_sync?.applied_mode !== "pending") {
+      setVoiceSyncTimedOut(false);
+      return undefined;
+    }
+    let cancelled = false;
+    let timerId = null;
+    const startedAt = Date.now();
+    const MAX_PENDING_MS = 60_000;
+    const poll = async () => {
+      if (cancelled) return;
+      if (Date.now() - startedAt >= MAX_PENDING_MS) {
+        setVoiceSyncTimedOut(true);
+        return;
+      }
+      const fresh = await loadSnapshot({ silent: true, syncDrafts: false });
+      if (cancelled) return;
+      if (fresh && fresh?.voice_sync?.applied_mode !== "pending") {
+        syncSlotDrafts(fresh, { preserveDirty: true });
+        return;
+      }
+      if (Date.now() - startedAt >= MAX_PENDING_MS) {
+        setVoiceSyncTimedOut(true);
+        return;
+      }
+      timerId = window.setTimeout(() => {
+        void poll();
+      }, 800);
+    };
+    timerId = window.setTimeout(() => {
+      void poll();
+    }, 800);
+    return () => {
+      cancelled = true;
+      if (timerId != null) window.clearTimeout(timerId);
+    };
+  }, [
+    canEdit,
+    snapshot?.voice_sync?.applied_mode,
+    snapshot?.voice_sync?.saved_registry_revision,
+    voiceSyncPollEpoch,
+    loadSnapshot,
+    syncSlotDrafts,
+  ]);
 
   if (!canEdit) {
     return (
@@ -537,6 +614,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
   };
 
   const updateSlotDraft = (slotId, patch) => {
+    dirtySlotIdsRef.current.add(slotId);
     setSlotDrafts((prev) => ({ ...prev, [slotId]: { ...(prev[slotId] || {}), ...patch } }));
   };
 
@@ -566,12 +644,50 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
           extras.image_dialect = validDialect;
         }
       }
+      if (def.supportsVoiceExtras) {
+        const voiceVal = String(sd.voice || "").trim();
+        if (voiceVal) extras.voice = voiceVal;
+        const speedStr = String(sd.speed || "").trim();
+        if (speedStr) {
+          const parsedSpeed = Number(speedStr);
+          if (!Number.isFinite(parsedSpeed) || parsedSpeed < 0.5 || parsedSpeed > 2.0) {
+            setErrorMsg("语速须在 0.5 ～ 2.0 之间");
+            return;
+          }
+          extras.speed = parsedSpeed;
+        }
+      }
+      let fallback = null;
+      if (def.supportsFallback && String(sd.fallback_provider_id || "").trim()) {
+        const fbProv = selectProviderById(providers, sd.fallback_provider_id);
+        if (!fbProv) {
+          setErrorMsg("请先选择一个有效的备用供应商");
+          return;
+        }
+        const fbModel = String(sd.fallback_model_id || "").trim();
+        if (!fbModel) {
+          setErrorMsg("已选择备用供应商，请同时填写备用模型 ID");
+          return;
+        }
+        const needsEgress = isFallbackCloudEgress(target, fbProv);
+        if (needsEgress && !sd.fallback_cloud_egress_confirmed) {
+          setErrorMsg("本机网关主槽切往云端备用模型前，请先勾选下方出网确认");
+          return;
+        }
+        fallback = {
+          provider_id: fbProv.id,
+          model_id: fbModel,
+          expected_binding_scope: fbProv.binding_scope,
+          cloud_egress_confirmed: needsEgress ? Boolean(sd.fallback_cloud_egress_confirmed) : false,
+        };
+      }
       binding = {
         mode: "registry_ref",
         provider_id: target.id,
         model_id: modelId,
         expected_binding_scope: target.binding_scope,
         extras,
+        ...(fallback ? { fallback } : {}),
       };
     } else {
       binding = { mode: "legacy_standalone" };
@@ -581,8 +697,9 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       await handleConflictOrError(res, `保存「${def.label}」绑定失败`);
       return;
     }
+    dirtySlotIdsRef.current.delete(def.id);
     setMessage(`已更新「${def.label}」槽位绑定`);
-    await loadSnapshot({ silent: true });
+    await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
     onRegistryChanged?.();
   });
 
@@ -687,6 +804,37 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
 
       {errorMsg ? <p className="wb-stale-notice" id="ai-reg-error" role="alert">{errorMsg}</p> : null}
       {message ? <p className="draw-ai-message" id="ai-reg-message" role="status">{message}</p> : null}
+      {snapshot?.voice_sync?.applied_mode === "pending" ? (
+        <p className={voiceSyncTimedOut ? "wb-stale-notice" : "draw-ai-message"} id="ai-reg-voice-sync-pending" role="status">
+          {voiceSyncTimedOut ? (
+            <>
+              语音同步等待超时，请手动刷新检查最新状态。{" "}
+              <button
+                type="button"
+                id="ai-reg-voice-sync-retry"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setVoiceSyncTimedOut(false);
+                  setVoiceSyncPollEpoch((n) => n + 1);
+                  void loadSnapshot({ silent: false, syncDrafts: "preserveDirty" });
+                }}
+              >
+                立即刷新
+              </button>
+            </>
+          ) : (
+            "语音服务正在启停或重载中，账本变更已排队待同步…"
+          )}
+        </p>
+      ) : null}
+      {snapshot?.voice_sync && snapshot.voice_sync.applied_mode !== "pending" && (snapshot.voice_sync.last_sync_error || (Array.isArray(snapshot.voice_sync.revoked_slots) && snapshot.voice_sync.revoked_slots.length > 0)) ? (
+        <p className="wb-stale-notice" id="ai-reg-voice-sync-notice" role="status">
+          {snapshot.voice_sync.applied_mode === "echo_mode"
+            ? "语音服务当前处于回声模式，尚未进入对话同步"
+            : `语音运行态已即时同步（已阻断失效槽位：${(snapshot.voice_sync.revoked_slots || []).join("、") || "无"}）`}
+          {snapshot.voice_sync.last_sync_error ? ` · ${snapshot.voice_sync.last_sync_error}` : ""}
+        </p>
+      ) : null}
       {loading ? <p className="draw-ai-muted">正在加载供应商账本…</p> : null}
 
       {/* 两步旧配置导入向导 */}
@@ -968,6 +1116,8 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
               <option value="chat">文本对话</option>
               <option value="image_gen">生图 / 改图</option>
               <option value="vision">视觉识图</option>
+              <option value="tts">语音合成</option>
+              <option value="asr">语音识别</option>
             </select>
             <button type="button" id="ai-reg-add-model-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => addManualModel(catalogProvider)}>
               添加模型
@@ -1071,20 +1221,40 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
         </section>
       ) : null}
 
-      {/* 用途槽位绑定（Phase 2 生效 3 槽 + Phase 4 语音 5 槽预告） */}
+      {/* 用途槽位绑定（全部 8 槽开放；仅 draw_text 与 voice_llm 支持单层备用） */}
       <section className="ai-registry-section" id="ai-reg-slots" aria-label="用途槽位绑定">
         <h4 className="ai-registry-heading">用途槽位绑定</h4>
         <div className="ai-registry-slot-list">
-          {AI_SLOT_DEFS.filter((d) => !d.phaseLocked).map((def) => {
-            const sd = slotDrafts[def.id] || { mode: "legacy_standalone", provider_id: "", model_id: "", edit_model_id: "" };
+          {AI_SLOT_DEFS.map((def) => {
+            const sd = slotDrafts[def.id] || {
+              mode: "legacy_standalone",
+              provider_id: "",
+              model_id: "",
+              edit_model_id: "",
+              voice: "",
+              speed: "",
+              fallback_provider_id: "",
+              fallback_model_id: "",
+              fallback_cloud_egress_confirmed: false,
+            };
+            const eligibleProviders = providers.filter((p) => isProviderAllowedForSlot(def.id, p));
             const selectedProv = sd.mode === "registry_ref" ? selectProviderById(providers, sd.provider_id) : null;
             const unknownSelectedProvider = sd.mode === "registry_ref" && Boolean(sd.provider_id) && !selectedProv;
+            const incompatibleSelectedProvider = Boolean(selectedProv && !isProviderAllowedForSlot(def.id, selectedProv));
             const primaryCandidates = selectedProv ? rankSlotModelCandidates(def.id, selectedProv, { forEdit: false }) : [];
             const editCandidates = def.supportsEditModel && selectedProv
               ? rankSlotModelCandidates(def.id, selectedProv, { forEdit: true })
               : [];
+            const fallbackProv = def.supportsFallback && sd.fallback_provider_id
+              ? selectProviderById(providers, sd.fallback_provider_id)
+              : null;
+            const fallbackCandidates = fallbackProv ? rankSlotModelCandidates(def.id, fallbackProv, { forEdit: false }) : [];
+            const needsCloudEgressConfirm = Boolean(
+              def.supportsFallback && sd.mode === "registry_ref" && isFallbackCloudEgress(selectedProv, fallbackProv),
+            );
             const listId = `ai-slot-models-${def.id}`;
             const editListId = `ai-slot-edit-models-${def.id}`;
+            const fbListId = `ai-slot-fallback-models-${def.id}`;
             const showReasoningHint = def.id === "draw_text" && sd.mode === "registry_ref" && isReasoningModelSelected(selectedProv, sd.model_id);
             return (
               <div key={def.id} className="ai-registry-slot-card" data-slot-id={def.id}>
@@ -1113,7 +1283,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
                         onChange={(e) => {
                           const nextProvId = e.target.value;
                           const nextProv = selectProviderById(providers, nextProvId);
-                          const patch = { provider_id: nextProvId };
+                          const patch = { provider_id: nextProvId, fallback_cloud_egress_confirmed: false };
                           if (def.id === "draw_image" && nextProv) {
                             const allowed = allowedImageDialectsForProtocol(nextProv.protocol);
                             if (!allowed.some((o) => o.id === (sd.image_dialect || "auto"))) {
@@ -1127,7 +1297,10 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
                         {unknownSelectedProvider ? (
                           <option value={sd.provider_id}>未知供应商（{sd.provider_id}，请重选）</option>
                         ) : null}
-                        {providers.map((p) => (
+                        {incompatibleSelectedProvider ? (
+                          <option value={selectedProv.id}>{selectedProv.name}（当前协议不支持此槽位）</option>
+                        ) : null}
+                        {eligibleProviders.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}{p.enabled ? "" : "（已停用）"}
                           </option>
@@ -1175,18 +1348,92 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
                           ) : null}
                         </>
                       ) : null}
+                      {def.supportsVoiceExtras ? (
+                        <>
+                          <input
+                            type="text"
+                            id={`ai-slot-voice-${def.id}`}
+                            value={sd.voice || ""}
+                            placeholder={selectedProv?.protocol === "dashscope" ? "音色（默认 Cherry）" : "音色（默认 alloy）"}
+                            disabled={Boolean(busy)}
+                            onChange={(e) => updateSlotDraft(def.id, { voice: e.target.value })}
+                          />
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0.5"
+                            max="2.0"
+                            id={`ai-slot-speed-${def.id}`}
+                            value={sd.speed || ""}
+                            placeholder="语速（0.5~2.0）"
+                            disabled={Boolean(busy)}
+                            onChange={(e) => updateSlotDraft(def.id, { speed: e.target.value })}
+                          />
+                        </>
+                      ) : null}
                     </>
                   ) : null}
                   <button
                     type="button"
                     id={`ai-slot-save-${def.id}`}
                     className="btn btn-ghost"
-                    disabled={Boolean(busy) || unknownSelectedProvider}
+                    disabled={Boolean(busy) || unknownSelectedProvider || incompatibleSelectedProvider}
                     onClick={() => saveSlot(def)}
                   >
                     保存绑定
                   </button>
                 </div>
+                {def.supportsFallback && sd.mode === "registry_ref" ? (
+                  <div className="ai-registry-slot-controls" data-fallback-slot={def.id}>
+                    <select
+                      className="select-input"
+                      id={`ai-slot-fallback-provider-${def.id}`}
+                      aria-label={`${def.label}备用供应商`}
+                      value={sd.fallback_provider_id || ""}
+                      disabled={Boolean(busy)}
+                      onChange={(e) => updateSlotDraft(def.id, {
+                        fallback_provider_id: e.target.value,
+                        fallback_model_id: e.target.value ? sd.fallback_model_id : "",
+                        fallback_cloud_egress_confirmed: false,
+                      })}
+                    >
+                      <option value="">不设单层备用</option>
+                      {eligibleProviders.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          备用：{p.name}{p.enabled ? "" : "（已停用）"}
+                        </option>
+                      ))}
+                    </select>
+                    {sd.fallback_provider_id ? (
+                      <>
+                        <input
+                          type="text"
+                          id={`ai-slot-fallback-model-${def.id}`}
+                          list={fbListId}
+                          value={sd.fallback_model_id || ""}
+                          placeholder="备用模型 ID"
+                          disabled={Boolean(busy)}
+                          onChange={(e) => updateSlotDraft(def.id, { fallback_model_id: e.target.value })}
+                        />
+                        <datalist id={fbListId}>
+                          {fallbackCandidates.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                        </datalist>
+                      </>
+                    ) : null}
+                    {needsCloudEgressConfirm ? (
+                      <label className="checkbox-row draw-label">
+                        <input
+                          type="checkbox"
+                          id={`ai-slot-fallback-egress-${def.id}`}
+                          checked={Boolean(sd.fallback_cloud_egress_confirmed)}
+                          disabled={Boolean(busy)}
+                          onChange={(e) => updateSlotDraft(def.id, { fallback_cloud_egress_confirmed: e.target.checked })}
+                        />
+                        允许本机主槽失败时自动切往云端备用（对话或微调内容将发往云端）
+                      </label>
+                    ) : null}
+                  </div>
+                ) : null}
                 {showReasoningHint ? (
                   <p className="draw-ai-muted" id="ai-slot-reasoning-hint" role="note">
                     提示：当前所选为深度思考模型，画板一句话微调有 15 秒上限，建议优先选择轻量快响应对话模型。
@@ -1199,15 +1446,6 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
             );
           })}
         </div>
-
-        <details className="draw-ai-advanced" id="ai-reg-voice-slots-preview">
-          <summary>语音 5 个槽位（待 Phase 4 接入，当前仍走语音中心旧独立配置）</summary>
-          <ul className="draw-ai-settings-summary">
-            {AI_SLOT_DEFS.filter((d) => d.phaseLocked).map((def) => (
-              <li key={def.id}>{def.label}：{def.phaseNote}</li>
-            ))}
-          </ul>
-        </details>
       </section>
     </div>
   );

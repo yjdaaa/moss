@@ -130,8 +130,10 @@ struct Turn {
     device_silent: bool,
     /// VC1 工具/急停执行当刻的实时测试时间窗检查（防止真实轮次思考期间中段开窗后绕过门禁）
     live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    /// n162 本轮是否已因主大模型首字超时切到备用大模型
+    /// n162 本轮是否已因主大模型故障切到备用大模型
     llm_fallen_back: std::sync::atomic::AtomicBool,
+    /// Phase 4 / PR-11：整轮不可逆切备台账（6 项任一为 true 后本轮剩余阶段永久禁止切备，断言 A08）
+    failover_ledger: TurnFailoverLedger,
     /// n162 本轮等待提示语与正式语音/垫音互斥状态（保证至多播一次且不与工具垫音重复）
     speech_gate: Arc<Mutex<SpeechGateState>>,
     /// n147 本轮是否已降级到本地兜底合成：一旦置 true，本轮剩余句子（含已预取的下一句）统一改用兜底合成；下一轮重置为 false。
@@ -146,6 +148,64 @@ struct Turn {
     phrase_picker: Arc<PhrasePicker>,
     /// n233 用于在 `Turn::answer` / `Turn::report` 异步后台线程复查 `keep_in_history()`，避免在 Tokio 音频主循环同步读盘。
     vision: Option<Arc<dyn crate::vision::VisionFactory>>,
+}
+
+/// Phase 4 / PR-11：语音整轮不可逆切备台账（§5.1）。
+/// 6 项中任意一项变为 `true` 后，本轮剩余阶段永久禁止切备或重放，杜绝工具执行后二轮重放、含图轮跨源或重复播报（断言 A08）。
+#[derive(Debug, Default)]
+pub(super) struct TurnFailoverLedger {
+    had_images: std::sync::atomic::AtomicBool,
+    emitted_any_delta: std::sync::atomic::AtomicBool,
+    tool_executed: std::sync::atomic::AtomicBool,
+    web_search_billed: std::sync::atomic::AtomicBool,
+    fallback_used: std::sync::atomic::AtomicBool,
+    cancelled_or_superseded: std::sync::atomic::AtomicBool,
+}
+
+impl TurnFailoverLedger {
+    pub(super) fn mark_had_images(&self) {
+        self.had_images
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn mark_emitted_delta(&self) {
+        self.emitted_any_delta
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn mark_tool_executed(&self) {
+        self.tool_executed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn mark_web_search_billed(&self) {
+        self.web_search_billed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn mark_fallback_used(&self) {
+        self.fallback_used
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn mark_cancelled(&self) {
+        self.cancelled_or_superseded
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn can_failover(&self) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
+        !self.had_images.load(Acquire)
+            && !self.emitted_any_delta.load(Acquire)
+            && !self.tool_executed.load(Acquire)
+            && !self.web_search_billed.load(Acquire)
+            && !self.fallback_used.load(Acquire)
+            && !self.cancelled_or_superseded.load(Acquire)
+    }
+
+    pub(super) fn had_images(&self) -> bool {
+        self.had_images.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 /// 命令词类别的中文名（完整过程记录用）。

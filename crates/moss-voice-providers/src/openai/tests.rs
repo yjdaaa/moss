@@ -1590,7 +1590,7 @@ async fn web_search_400_fallback_preserves_fast_reply_and_respects_live_gate() {
         "未等 TurnGate 的抢跑轮即使中途热开联网也不得附带 enable_search"
     );
 
-    // 7) 上游返回 400 头后迟迟不发完错误正文：受 first_token_timeout 约束按时触发首字超时供备用模型接手
+    // 7) 断言 A07：上游返回 400 头后迟迟不发完错误正文：受预算约束及时收尾，但必须保持确定性 400（绝不置 first_token_timeout 或放行切备）
     let hung_err_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let hung_err_url = format!("http://{}", hung_err_listener.local_addr().unwrap());
     tokio::spawn(async move {
@@ -1623,8 +1623,21 @@ async fn web_search_400_fallback_preserves_fast_reply_and_respects_live_gate() {
         .await
         .unwrap_err();
     assert!(
-        hung_err.first_token_timeout,
-        "400 错误正文卡死须按首字超时返回以触发备用模型：{hung_err:?}"
+        !hung_err.first_token_timeout,
+        "A07: 400 错误正文卡死绝不得误标为 first_token_timeout：{hung_err:?}"
+    );
+    assert!(
+        !hung_err.allows_stateless_failover(),
+        "A07: 400 错误正文卡死必须保持确定性拒绝、禁止切备：{hung_err:?}"
+    );
+    let ue = hung_err
+        .upstream_error
+        .as_ref()
+        .expect("A07: 应携带结构化 UpstreamError");
+    assert_eq!(ue.raw_status, Some(400));
+    assert_eq!(
+        ue.failure_stage,
+        moss_ai_protocol::error::FailureStage::ErrorBodyRead
     );
     assert!(
         started.elapsed() < Duration::from_millis(800),

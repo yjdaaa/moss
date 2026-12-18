@@ -1888,6 +1888,10 @@ impl BuiltinVoice {
         .then_some(experience.kws_model.as_str());
         let llm = if colab_active {
             format!("colab/{}", settings.builtin_colab.llm_model)
+        } else if let Some(reg_opt) =
+            self.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceLlm)
+        {
+            reg_opt?
         } else {
             models.llm.as_ref()?.model.clone()
         };
@@ -1898,6 +1902,10 @@ impl BuiltinVoice {
                 .is_some()
         {
             experience.asr_model.clone()
+        } else if let Some(reg_opt) =
+            self.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr)
+        {
+            reg_opt?
         } else {
             models.asr.as_ref()?.model.clone()
         };
@@ -1912,6 +1920,10 @@ impl BuiltinVoice {
                 .is_some()
         {
             experience.tts_model.clone()
+        } else if let Some(reg_opt) =
+            self.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceTts)
+        {
+            reg_opt?
         } else {
             Self::cloud_tts_model_tag(models.tts.as_ref()?)
         };
@@ -2021,15 +2033,12 @@ impl BuiltinVoice {
         if local_budget.is_some_and(|budget| budget.hold_ms.is_none()) {
             jev_options.unfinished_hold = false;
         }
-        let jev_ready = match local_jev_id {
-            Some(id) => self.models.path_if_installed(id).is_some(),
-            None => self.jev_effective_secret()?.is_some(),
-        };
-        let label = (jev_options.active() && jev_ready).then(|| format!("Jev:{jev_model}"));
         if !jev_options.active() {
             return Ok((None, None));
         }
-        let filter = if let Some(local_id) = local_jev_id {
+        if let Some(local_id) = local_jev_id {
+            let jev_ready = self.models.path_if_installed(local_id).is_some();
+            let label = jev_ready.then(|| format!("Jev:{jev_model}"));
             let reader: moss_voice_server::jev::SecretReader =
                 Arc::new(|| Some("moss-local-jev".to_owned()));
             let upstream_model = moss_voice::settings::local_jev_upstream_model_name(local_id);
@@ -2038,43 +2047,66 @@ impl BuiltinVoice {
                 reader,
                 upstream_model,
             ));
-            match local_budget {
+            let filter = match local_budget {
                 Some(budget) => VoiceJevFilter::new(client, jev_options).with_timeouts(
                     std::time::Duration::from_millis(budget.turn_ms),
                     std::time::Duration::from_millis(budget.hold_ms.unwrap_or(0)),
                 ),
                 None => VoiceJevFilter::new(client, jev_options),
+            };
+            return Ok((Some(Arc::new(filter)), label));
+        }
+        match self.resolve_cloud_voice_jev()? {
+            ResolvedCloudJev::Registry {
+                endpoint,
+                model,
+                allow_anonymous_loopback,
+                secret_reader,
+            } => {
+                let label = Some(format!("Jev:{model}"));
+                let client = Arc::new(
+                    OpenRouterDecisionClient::with_endpoint(endpoint, secret_reader, model)
+                        .with_optional_loopback_auth(allow_anonymous_loopback),
+                );
+                let filter = VoiceJevFilter::new(client, jev_options);
+                Ok((Some(Arc::new(filter)), label))
             }
-        } else {
-            let db = self.host.db.clone();
-            let settings_file = self.settings_file();
-            let raw_jev_url = self
-                .settings()
-                .builtin_jev
-                .active()
-                .map(|p| p.url.clone())
-                .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
-            let active_jev_url = moss_voice::models::normalize_jev_decisions_url(&raw_jev_url)
-                .unwrap_or_else(|_| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
-            let expected_jev_url = active_jev_url.clone();
-            let reader = Arc::new(move || {
-                let guard = db.lock().ok()?;
-                let (current_url, secret, _) =
-                    super::settings::resolve_jev_endpoint_and_secret_locked(&guard, &settings_file)
+            ResolvedCloudJev::Legacy => {
+                let jev_ready = self.jev_effective_secret()?.is_some();
+                let label = jev_ready.then(|| format!("Jev:{jev_model}"));
+                let db = self.host.db.clone();
+                let settings_file = self.settings_file();
+                let raw_jev_url = self
+                    .settings()
+                    .builtin_jev
+                    .active()
+                    .map(|p| p.url.clone())
+                    .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
+                let active_jev_url = moss_voice::models::normalize_jev_decisions_url(&raw_jev_url)
+                    .unwrap_or_else(|_| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
+                let expected_jev_url = active_jev_url.clone();
+                let reader = Arc::new(move || {
+                    let guard = db.lock().ok()?;
+                    let (current_url, secret, _) =
+                        super::settings::resolve_jev_endpoint_and_secret_locked(
+                            &guard,
+                            &settings_file,
+                        )
                         .ok()?;
-                if !moss_voice::models::same_cloud_origin_key(&current_url, &expected_jev_url) {
-                    return None;
-                }
-                secret
-            });
-            let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
-                active_jev_url,
-                reader,
-                jev_model,
-            ));
-            VoiceJevFilter::new(client, jev_options)
-        };
-        Ok((Some(Arc::new(filter)), label))
+                    if !moss_voice::models::same_cloud_origin_key(&current_url, &expected_jev_url) {
+                        return None;
+                    }
+                    secret
+                });
+                let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
+                    active_jev_url,
+                    reader,
+                    jev_model,
+                ));
+                let filter = VoiceJevFilter::new(client, jev_options);
+                Ok((Some(Arc::new(filter)), label))
+            }
+        }
     }
 
     /// n229 P1 热替换期间构造新的 `TtsBundle`（调用方已持有 `lifecycle` 锁，且已完成重型 GPU / Colab / ManagedClone 前置分流）。
@@ -2086,7 +2118,19 @@ impl BuiltinVoice {
     ) -> Result<HotSwapTtsBuild, CenterError> {
         let local = &settings.builtin_local;
         let models = &settings.builtin_models;
-        let fallback_speed = effective_fallback_tts_speed(models, local, None);
+        let fallback_speed = if !local.tts {
+            self.effective_cloud_tts_speed_from_registry()
+                .map(|s| {
+                    if s.is_finite() {
+                        s.clamp(0.5, 2.0)
+                    } else {
+                        1.0
+                    }
+                })
+                .unwrap_or_else(|| effective_fallback_tts_speed(models, local, None))
+        } else {
+            effective_fallback_tts_speed(models, local, None)
+        };
         let selected_local_tts = local.selected(ModelKind::Tts).and_then(|spec| {
             self.models
                 .path_if_installed(spec.id)
@@ -2284,8 +2328,10 @@ impl BuiltinVoice {
                     format!("TTS:{}", spec.id),
                 )
             }
-        } else if let Some(cloud) = &models.tts {
-            self.build_cloud_tts_provider(cloud)?
+        } else if let Some((tts, streaming, label, _, _)) =
+            self.resolve_cloud_voice_tts_for_models(models)?
+        {
+            (tts, streaming, label)
         } else {
             return Ok(HotSwapTtsBuild::FallbackToRestart);
         };
@@ -2323,49 +2369,33 @@ impl BuiltinVoice {
         colab: Option<&(moss_voice::colab::BuiltinColab, String)>,
         timers: Arc<moss_voice_server::TimerStore>,
     ) -> Result<Option<(Conversation, bool)>, CenterError> {
-        let key = |section| self.secret(section).map(Option::unwrap_or_default);
         let invalid = |error: moss_voice_providers::ProviderError| {
             CenterError::new("builtin_models_invalid", 400, error.to_string())
         };
-        let (llm_url, llm_key, llm_model, llm_label) = match colab {
-            Some((c, c_key)) => (
-                c.url.as_str(),
-                c_key.clone(),
-                c.llm_model.as_str(),
-                format!("LLM:colab/{}", c.llm_model),
-            ),
-            None => {
-                let Some(llm) = &models.llm else {
-                    return Ok(None);
-                };
-                (
-                    llm.url.as_str(),
-                    key(Section::Llm)?,
-                    llm.model.as_str(),
-                    format!("LLM:{}", llm.model),
-                )
-            }
+        let Some(resolved_llm) = self.resolve_voice_llm_for_models(models, colab)? else {
+            return Ok(None);
         };
         let hotwords = self.hotwords(experience);
         let streaming_asr: Option<Arc<dyn StreamingAsr>>;
-        let mut local_asr_active = false;
-        let asr: Arc<dyn Asr> = match (local.asr.take(), &models.asr) {
-            (Some(local_asr), _) => {
-                local_asr_active = true;
+        let asr_label: String;
+        let asr: Arc<dyn Asr> = match local.asr.take() {
+            Some(local_asr) => {
                 streaming_asr = local.streaming_asr.take();
+                asr_label = format!("ASR:{}", experience.asr_model.as_str());
                 Arc::new(local_asr)
             }
-            (None, Some(cloud)) => {
-                let (cloud_asr, cloud_streaming, _) =
-                    self.build_cloud_asr_provider(cloud, &hotwords)?;
-                streaming_asr = cloud_streaming;
-                cloud_asr
-            }
-            (None, None) => return Ok(None),
+            None => match self.resolve_cloud_voice_asr_for_models(models, &hotwords)? {
+                Some((cloud_asr, cloud_streaming, diag_label, _, _)) => {
+                    streaming_asr = cloud_streaming;
+                    asr_label = diag_label;
+                    cloud_asr
+                }
+                None => return Ok(None),
+            },
         };
         let primary_tts: Result<Option<(Arc<dyn Tts>, bool, String)>, CenterError> =
-            match (colab, local.tts.take(), &models.tts) {
-                (Some((c, c_key)), _, _) => {
+            match (colab, local.tts.take()) {
+                (Some((c, c_key)), _) => {
                     OpenAiTts::new(&c.url, c_key, &c.tts_model, &c.tts_voice, c.tts_speed)
                         .map(|openai| {
                             Some((
@@ -2376,7 +2406,7 @@ impl BuiltinVoice {
                         })
                         .map_err(invalid)
                 }
-                (None, _, _) if experience.managed_clone_active() => {
+                (None, _) if experience.managed_clone_active() => {
                     match self.prepare_managed_clone_for_service(experience) {
                         Some((tts, label, pending_load)) => {
                             local.pending_clone_load = Some(pending_load);
@@ -2385,7 +2415,7 @@ impl BuiltinVoice {
                         None => Err(internal("未选中受管克隆引擎")),
                     }
                 }
-                (None, Some(local_tts), _) => Ok(Some((
+                (None, Some(local_tts)) => Ok(Some((
                     local_tts,
                     true,
                     if local.tts_promoted_fallback {
@@ -2394,8 +2424,9 @@ impl BuiltinVoice {
                         format!("TTS:{}", experience.tts_model.as_str())
                     },
                 ))),
-                (None, None, Some(cloud)) => self.build_cloud_tts_provider(cloud).map(Some),
-                (None, None, None) => Ok(None),
+                (None, None) => self
+                    .resolve_cloud_voice_tts_for_models(models)
+                    .map(|opt| opt.map(|(tts, streaming, label, _, _)| (tts, streaming, label))),
             };
         let (tts, streaming_tts, tts_label): (Arc<dyn Tts>, bool, String) = match primary_tts {
             Ok(Some(resolved)) => resolved,
@@ -2425,19 +2456,8 @@ impl BuiltinVoice {
         let (jev_filter, jev_label) = self.build_jev_filter_and_label(experience)?;
         let mut labels = vec![
             format!("VAD:{}", local.vad_active.unwrap_or("energy")),
-            llm_label,
-            format!(
-                "ASR:{}",
-                if local_asr_active {
-                    experience.asr_model.as_str()
-                } else {
-                    models
-                        .asr
-                        .as_ref()
-                        .map(|v| v.model.as_str())
-                        .unwrap_or("unknown")
-                }
-            ),
+            resolved_llm.diag_label,
+            asr_label,
             tts_label,
         ];
         if let Some(jev_lbl) = jev_label {
@@ -2446,31 +2466,24 @@ impl BuiltinVoice {
         if let Some(kws_id) = local.kws_active {
             labels.push(format!("Kws:{kws_id}"));
         }
-        let (llm, background_llm, llm_first_token_timeout) =
-            self.build_llm_providers(llm_url, &llm_key, llm_model, experience.llm_fast_reply)?;
-        // n162：开启 Colab T4 接管且本机同时保存了有效云端大模型时，复用该云端大模型作为 8 秒无输出的备用大模型（不新造额外配置项）
-        let fallback_llm: Option<Arc<dyn moss_voice_providers::Llm>> = if colab.is_some()
-            && let Some(cloud_llm) = &models.llm
-            && !cloud_llm.url.trim().is_empty()
-            && !cloud_llm.model.trim().is_empty()
-            && let Ok(fb_key) = key(Section::Llm)
-            && (!fb_key.trim().is_empty()
-                || cloud_llm.url.contains("://127.0.0.1")
-                || cloud_llm.url.contains("://localhost"))
-            && (moss_voice_providers::openai::llm_base_url(&cloud_llm.url)
-                != moss_voice_providers::openai::llm_base_url(llm_url)
-                || cloud_llm.model.trim() != llm_model.trim())
-        {
-            OpenAiLlm::new(&cloud_llm.url, &fb_key, &cloud_llm.model)
-                .ok()
-                .map(|fb| {
-                    fb.with_fast_reply(experience.llm_fast_reply)
-                        .with_web_search_gate(self.llm_web_search_enabled.clone())
-                })
-                .map(|fb| Arc::new(fb) as Arc<dyn moss_voice_providers::Llm>)
-        } else {
-            None
-        };
+        let (llm, background_llm, llm_first_token_timeout) = self.build_llm_providers(
+            &resolved_llm.url,
+            &resolved_llm.api_key,
+            &resolved_llm.model,
+            experience.llm_fast_reply,
+        )?;
+        // n162 / Phase 4 PR-11：单层备用大模型（Colab 接管时复用非 Colab 主模型；非 Colab 时取 voice_llm 绑定备用槽，绝不叠两层）
+        let fallback_llm: Option<Arc<dyn moss_voice_providers::Llm>> = resolved_llm
+            .fallback
+            .and_then(|(fb_url, fb_key, fb_model)| {
+                OpenAiLlm::new(&fb_url, &fb_key, &fb_model)
+                    .ok()
+                    .map(|fb| {
+                        fb.with_fast_reply(experience.llm_fast_reply)
+                            .with_web_search_gate(self.llm_web_search_enabled.clone())
+                    })
+                    .map(|fb| Arc::new(fb) as Arc<dyn moss_voice_providers::Llm>)
+            });
 
         self.persona.configure(persona_config(experience));
         let tools = self.base_tool_executor_with_timers(timers)?;

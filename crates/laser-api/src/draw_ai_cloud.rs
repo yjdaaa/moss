@@ -229,6 +229,8 @@ struct ResolvedDrawOutbound {
     image_dialect: ImageApiDialect,
     model_prefers_chat_image: bool,
     credential_revision: u64,
+    /// Phase 4 / PR-11：仅 `draw_text` 槽位允许的单层已核验备用目标（`draw_image` 恒为 `None`）。
+    fallback: Option<Box<ResolvedDrawOutbound>>,
 }
 
 impl ResolvedDrawOutbound {
@@ -915,6 +917,53 @@ impl ApiService {
                     ));
                 }
                 let api_key = target.outbound.api_key().map(str::to_owned);
+                // Phase 4 / PR-11：仅 draw_text 解析并实时核验单层备用槽（主槽健康时若备用停用/失效则忽略备用，绝不阻断主槽也绝不向失效备用发网）
+                let resolved_fallback = if slot_kind == ModelSlotKind::DrawText
+                    && let Some(ref fb) = target.fallback
+                {
+                    laser_runtime::provider_registry::resolve_fallback_for_outbound(
+                        &db,
+                        fb,
+                        &forbid_ports,
+                        |fb_prov, fb_model| {
+                            let base = fb_prov.base_url.trim().trim_end_matches('/');
+                            match fb_prov.protocol {
+                                ProviderProtocolFamily::DashScope => {
+                                    let api = moss_ai_protocol::url::dashscope_api_base_url(base);
+                                    let prefix = api.strip_suffix("/api/v1").unwrap_or(base);
+                                    Ok(format!("{prefix}/compatible-mode/v1/chat/completions"))
+                                }
+                                ProviderProtocolFamily::GeminiNative => {
+                                    moss_ai_protocol::image_gemini::gemini_generate_content_url(
+                                        base, fb_model,
+                                    )
+                                    .map_err(
+                                        laser_runtime::provider_registry::ProviderRegistryError::InvalidInput,
+                                    )
+                                }
+                                _ => Ok(format!("{base}/chat/completions")),
+                            }
+                        },
+                    )
+                    .ok()
+                    .map(|fb_out| {
+                        let fb_key = fb_out.api_key().map(str::to_owned);
+                        Box::new(ResolvedDrawOutbound {
+                            protocol: fb_out.protocol,
+                            base_url: fb_out.base_url,
+                            api_key: fb_key,
+                            strict_local_gateway: fb_out.protocol
+                                == ProviderProtocolFamily::LocalGateway,
+                            model: fb.model_id.clone(),
+                            image_dialect: ImageApiDialect::Auto,
+                            model_prefers_chat_image: false,
+                            credential_revision: fb_out.key_revision,
+                            fallback: None,
+                        })
+                    })
+                } else {
+                    None
+                };
                 return Ok(ResolvedDrawOutbound {
                     protocol: target.outbound.protocol,
                     base_url: target.outbound.base_url,
@@ -924,6 +973,7 @@ impl ApiService {
                     image_dialect,
                     model_prefers_chat_image: captured_prefers_chat_image,
                     credential_revision: target.outbound.key_revision,
+                    fallback: resolved_fallback,
                 });
             }
         }
@@ -972,6 +1022,7 @@ impl ApiService {
             image_dialect: ImageApiDialect::Auto,
             model_prefers_chat_image: false,
             credential_revision: 0,
+            fallback: None,
         })
     }
 
@@ -1513,6 +1564,13 @@ impl ApiService {
             #[cfg(test)]
             self.draw_ai_poll_interval_override_ms,
         );
+        let fallback_target = prepared.target.fallback.as_deref().map(|fb| {
+            fb.to_async_target(
+                timeout,
+                #[cfg(test)]
+                self.draw_ai_poll_interval_override_ms,
+            )
+        });
         let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
         let PreparedDrawAiParseInstruction {
             request,
@@ -1532,36 +1590,21 @@ impl ApiService {
                 "current_height_mm": request.current_height_mm,
                 "surface_only_material": request.surface_only_material,
             });
-            let content =
+            let (content, _used_model) =
                 async_upstream::run_cancellable(cancel_rx, disconnect_rx, shutdown, async move {
-                    if async_target.protocol == ProviderProtocolFamily::GeminiNative {
-                        async_upstream::execute_gemini_text(
-                            &async_target,
-                            Some(PARSE_INSTRUCTION_SYSTEM_PROMPT),
-                            &user_summary.to_string(),
-                            Some(512),
-                            deadline,
-                        )
-                        .await
-                    } else {
-                        text::chat_text_async(
-                            &async_target,
-                            text::ChatTextOptions {
-                                model: &async_target.model,
-                                messages: serde_json::json!([
-                                    {"role": "system", "content": PARSE_INSTRUCTION_SYSTEM_PROMPT},
-                                    {"role": "user", "content": user_summary.to_string()},
-                                ]),
-                                max_tokens: Some(512),
-                                allow_length_retry: true,
-                                empty_message: "模型未返回有效操作，未发起重绘，请换个说法重试",
-                                truncated_message:
-                                    "模型推理耗尽输出额度，未发起重绘，请换用更轻量的文本模型",
-                                deadline,
-                            },
-                        )
-                        .await
-                    }
+                    let user_str = user_summary.to_string();
+                    text::execute_draw_text_with_fallback_async(
+                        &async_target,
+                        fallback_target.as_ref(),
+                        PARSE_INSTRUCTION_SYSTEM_PROMPT,
+                        &user_str,
+                        Some(512),
+                        true,
+                        "模型未返回有效操作，未发起重绘，请换个说法重试",
+                        "模型推理耗尽输出额度，未发起重绘，请换用更轻量的文本模型",
+                        deadline,
+                    )
+                    .await
                 })
                 .await?;
             DrawAiParseInstructionResult::from_model(strip_json_code_fence(&content))
@@ -1821,6 +1864,13 @@ impl ApiService {
             #[cfg(test)]
             self.draw_ai_poll_interval_override_ms,
         );
+        let fallback_target = prepared.target.fallback.as_deref().map(|fb| {
+            fb.to_async_target(
+                timeout,
+                #[cfg(test)]
+                self.draw_ai_poll_interval_override_ms,
+            )
+        });
         let model_name = prepared.target.model.clone();
         let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
         let PreparedDrawAiGenerate {
@@ -1877,40 +1927,23 @@ impl ApiService {
                         "Design a simple geometric sign or badge for laser engraving: {}",
                         request.prompt.trim()
                     );
-                    let content = async_upstream::run_cancellable(
+                    let (content, used_model) = async_upstream::run_cancellable(
                         cancel_rx,
                         disconnect_rx,
                         shutdown,
                         async move {
-                            if async_target.protocol == ProviderProtocolFamily::GeminiNative {
-                                async_upstream::execute_gemini_text(
-                                    &async_target,
-                                    Some(SVG_SYSTEM_PROMPT),
-                                    &user_prompt,
-                                    None,
-                                    deadline,
-                                )
-                                .await
-                            } else {
-                                text::chat_text_async(
-                                    &async_target,
-                                    text::ChatTextOptions {
-                                        model: &async_target.model,
-                                        messages: serde_json::json!([
-                                            {"role": "system", "content": SVG_SYSTEM_PROMPT},
-                                            {"role": "user", "content": user_prompt},
-                                        ]),
-                                        max_tokens: None,
-                                        allow_length_retry: false,
-                                        empty_message:
-                                            "模型未完成 SVG 生成，请换用文本模型或简化描述后重试",
-                                        truncated_message:
-                                            "模型推理耗尽输出额度，未完成 SVG 生成，请换用文本模型后重试",
-                                        deadline,
-                                    },
-                                )
-                                .await
-                            }
+                            text::execute_draw_text_with_fallback_async(
+                                &async_target,
+                                fallback_target.as_ref(),
+                                SVG_SYSTEM_PROMPT,
+                                &user_prompt,
+                                None,
+                                false,
+                                "模型未完成 SVG 生成，请换用文本模型或简化描述后重试",
+                                "模型推理耗尽输出额度，未完成 SVG 生成，请换用文本模型后重试",
+                                deadline,
+                            )
+                            .await
                         },
                     )
                     .await?;
@@ -1922,7 +1955,7 @@ impl ApiService {
                         size,
                         output: DrawAiOutput::Svg { svg },
                         stats: CraftPostStats::default(),
-                        model: model_name,
+                        model: used_model,
                         warnings: Vec::new(),
                     })
                 }

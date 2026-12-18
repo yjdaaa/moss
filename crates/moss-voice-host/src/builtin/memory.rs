@@ -136,18 +136,15 @@ impl BuiltinVoice {
         self.context.add_folder(path)
     }
 
-    /// The configured cloud LLM for NV19 deep search; `None` when not configured.
+    /// The configured cloud/registry/Colab LLM for NV19 deep search; `None` when not configured.
     fn chat_llm(&self) -> Option<Arc<dyn moss_voice_providers::Llm>> {
         let settings = self.settings();
-        let (url, key, model) = match self.active_colab(&settings).ok().flatten() {
-            Some((colab, key)) => (colab.url, key, colab.llm_model),
-            None => {
-                let llm = settings.builtin_models.llm.as_ref()?;
-                let key = self.secret(Section::Llm).ok()?.unwrap_or_default();
-                (llm.url.clone(), key, llm.model.clone())
-            }
-        };
-        OpenAiLlm::new(&url, &key, &model)
+        let colab = self.active_colab(&settings).ok().flatten();
+        let resolved = self
+            .resolve_voice_llm(&settings, colab.as_ref())
+            .ok()
+            .flatten()?;
+        OpenAiLlm::new(&resolved.url, &resolved.api_key, &resolved.model)
             .ok()
             .map(|llm| llm.with_fast_reply(settings.builtin_local.llm_fast_reply))
             .map(|llm| Arc::new(llm) as Arc<dyn moss_voice_providers::Llm>)

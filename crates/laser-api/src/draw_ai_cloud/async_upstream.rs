@@ -59,18 +59,33 @@ pub(crate) struct AsyncDrawTarget {
 
 #[derive(Debug)]
 pub(super) enum AsyncReadError {
-    HttpStatus { status: u16, body: String },
+    HttpStatus {
+        status: u16,
+        body: String,
+    },
+    /// 建连失败或首包前传输超时：无状态文本槽（`draw_text`）在共享 2 次预算与同一截止时间内允许单层切备。
+    TransportFailover(DrawAiError),
     Fatal(DrawAiError),
 }
 
 impl AsyncReadError {
     pub(super) fn into_draw_error(self) -> DrawAiError {
         match self {
-            Self::Fatal(err) => err,
+            Self::Fatal(err) | Self::TransportFailover(err) => err,
             Self::HttpStatus { status, .. } => DrawAiError::new(
                 DrawAiErrorCode::DrawAiUpstreamFailed,
                 upstream_status_message(status),
             ),
+        }
+    }
+
+    pub(super) fn allows_draw_text_failover(&self) -> bool {
+        match self {
+            Self::TransportFailover(_) => true,
+            Self::HttpStatus { status, .. } => {
+                moss_ai_protocol::error::UpstreamError::is_transient_status(*status)
+            }
+            Self::Fatal(_) => false,
         }
     }
 }
@@ -191,10 +206,15 @@ async fn send_and_read_json(
     let rem = remaining_until(deadline, timeout_secs).map_err(AsyncReadError::Fatal)?;
     let mut resp = tokio::time::timeout(rem, req.send())
         .await
-        .map_err(|_| AsyncReadError::Fatal(timeout_error(timeout_secs)))?
+        .map_err(|_| AsyncReadError::TransportFailover(timeout_error(timeout_secs)))?
         .map_err(|err| {
             if err.is_timeout() {
-                AsyncReadError::Fatal(timeout_error(timeout_secs))
+                AsyncReadError::TransportFailover(timeout_error(timeout_secs))
+            } else if err.is_connect() {
+                AsyncReadError::TransportFailover(DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    "连接 AI 服务失败，请检查网络与接口地址",
+                ))
             } else {
                 AsyncReadError::Fatal(DrawAiError::new(
                     DrawAiErrorCode::DrawAiUpstreamFailed,
@@ -1180,23 +1200,33 @@ async fn execute_dashscope_image(
 }
 
 /// 异步调用 Gemini 原生纯文本生成（`responseModalities: ["TEXT"]`，服务于 `simple_svg` 与 `ai-parse-instruction`）。
-pub(crate) async fn execute_gemini_text(
+pub(crate) async fn execute_gemini_text_outcome(
     target: &AsyncDrawTarget,
     system_prompt: Option<&str>,
     user_prompt: &str,
     max_output_tokens: Option<u32>,
     deadline: Instant,
-) -> Result<String, DrawAiError> {
-    let url = gemini_generate_content_url(&target.base_url, &target.model)
-        .map_err(|msg| DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg))?;
+) -> (Result<String, DrawAiError>, bool) {
+    let url = match gemini_generate_content_url(&target.base_url, &target.model) {
+        Ok(u) => u,
+        Err(msg) => {
+            return (
+                Err(DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg)),
+                false,
+            );
+        }
+    };
     let body = build_gemini_text_request(system_prompt, user_prompt, max_output_tokens);
-    let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+    let client = match build_async_pinned_client(&url, deadline, target.timeout_secs, true).await {
+        Ok(c) => c,
+        Err(err) => return (Err(err), false),
+    };
     let req = apply_protocol_auth(
         client.post(&url).json(&body),
         ProviderProtocolFamily::GeminiNative,
         target.api_key.as_deref(),
     );
-    let val = send_and_read_json(
+    let val = match send_and_read_json(
         req,
         UPSTREAM_MAX_RESPONSE_BYTES,
         deadline,
@@ -1204,8 +1234,33 @@ pub(crate) async fn execute_gemini_text(
         true,
     )
     .await
-    .map_err(AsyncReadError::into_draw_error)?;
-    extract_gemini_text(&val).map_err(invalid_output)
+    {
+        Ok(v) => v,
+        Err(err) => {
+            let eligible = err.allows_draw_text_failover();
+            return (Err(err.into_draw_error()), eligible);
+        }
+    };
+    (extract_gemini_text(&val).map_err(invalid_output), false)
+}
+
+#[allow(dead_code)]
+pub(crate) async fn execute_gemini_text(
+    target: &AsyncDrawTarget,
+    system_prompt: Option<&str>,
+    user_prompt: &str,
+    max_output_tokens: Option<u32>,
+    deadline: Instant,
+) -> Result<String, DrawAiError> {
+    execute_gemini_text_outcome(
+        target,
+        system_prompt,
+        user_prompt,
+        max_output_tokens,
+        deadline,
+    )
+    .await
+    .0
 }
 
 #[cfg(test)]

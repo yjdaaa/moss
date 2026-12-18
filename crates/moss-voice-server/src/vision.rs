@@ -251,17 +251,26 @@ impl VisionQuotas {
     }
 }
 
+#[derive(Debug, Default)]
+struct VisionPhotosInner {
+    min_generation: u64,
+    photos: std::collections::HashMap<String, Photo>,
+}
+
 /// 2026-10-16：视觉卡片打开“把照片留在对话上下文里”时，这一张照片暂存在这里，
 /// 由同一台设备的会话在下一轮开始时取走，作为一条多模态用户消息接进对话历史。
+/// Phase 4 / A11：附带单调 `min_generation` 地板；任何 `vision_auth_generation < min_generation` 的迟到旧照片在写入前即被原子丢弃。
 /// 只在内存、按设备只留最新一张、总量与单张大小都有上限；不落盘、不进日志与事件。
 #[derive(Debug, Default)]
-pub struct VisionPhotos(Mutex<std::collections::HashMap<String, Photo>>);
+pub struct VisionPhotos(Mutex<VisionPhotosInner>);
 
 #[derive(Debug, Clone)]
 pub struct Photo {
     pub question: String,
     pub text: String,
     pub data_url: String,
+    /// Phase 4 / A11：该张照片采集当刻的 `vision_auth_generation`（0 表示兼容旧调用方未分代次）。
+    pub vision_auth_generation: u64,
 }
 
 /// 单张照片 data URL 的上限；超过就不留进上下文，避免内存与每轮费用失控。
@@ -269,63 +278,99 @@ const MAX_PHOTO_DATA_URL: usize = 4 * 1024 * 1024;
 const MAX_PHOTO_DEVICES: usize = 8;
 
 impl Photo {
-    /// 转成一条多模态用户消息：只复述问题与当时的解释，不伪造新内容。
+    /// 转成一条多模态用户消息：只复述问题与当时的解释，不伪造新内容；若携带非零代次则绑定到消息供发网前复核。
     pub fn into_message(self) -> moss_voice_providers::ChatMessage {
         let question = self.question.chars().take(200).collect::<String>();
         let text = self.text.chars().take(400).collect::<String>();
-        moss_voice_providers::ChatMessage::photo(
-            format!("（用户刚用摄像头拍了照片，问的是：{question}。当时的解释：{text}）"),
-            self.data_url,
-        )
+        let content = format!("（用户刚用摄像头拍了照片，问的是：{question}。当时的解释：{text}）");
+        if self.vision_auth_generation > 0 {
+            moss_voice_providers::ChatMessage::photo_with_generation(
+                content,
+                self.data_url,
+                self.vision_auth_generation,
+            )
+        } else {
+            moss_voice_providers::ChatMessage::photo(content, self.data_url)
+        }
     }
 }
 
 impl VisionPhotos {
+    /// 推进单调最小允许代次并原子清空所有旧代次暂存照片（防止 A → B → A 与并发回写复活旧图，断言 A11）。
+    pub fn invalidate_generation(&self, new_min_generation: u64) {
+        if let Ok(mut inner) = self.0.lock() {
+            if new_min_generation > inner.min_generation {
+                inner.min_generation = new_min_generation;
+            }
+            inner.photos.clear();
+        }
+    }
+
+    pub fn min_generation(&self) -> u64 {
+        self.0.lock().map(|i| i.min_generation).unwrap_or(0)
+    }
+
     pub fn put(&self, device: &str, photo: Photo) {
         if photo.data_url.len() > MAX_PHOTO_DATA_URL {
             return;
         }
-        let Ok(mut photos) = self.0.lock() else {
+        let Ok(mut inner) = self.0.lock() else {
             return;
         };
-        if photos.len() >= MAX_PHOTO_DEVICES && !photos.contains_key(device) {
+        // 检查点 1（写入前）：单调代次落后则直接丢弃，阻断迟到旧请求回写
+        if inner.min_generation > 0 && photo.vision_auth_generation < inner.min_generation {
             return;
         }
-        photos.insert(device.to_owned(), photo);
+        if inner.photos.len() >= MAX_PHOTO_DEVICES && !inner.photos.contains_key(device) {
+            return;
+        }
+        inner.photos.insert(device.to_owned(), photo);
     }
 
     pub fn put_if_absent(&self, device: &str, photo: Photo) {
         if photo.data_url.len() > MAX_PHOTO_DATA_URL {
             return;
         }
-        let Ok(mut photos) = self.0.lock() else {
+        let Ok(mut inner) = self.0.lock() else {
             return;
         };
-        if photos.contains_key(device) || photos.len() >= MAX_PHOTO_DEVICES {
+        if inner.min_generation > 0 && photo.vision_auth_generation < inner.min_generation {
             return;
         }
-        photos.insert(device.to_owned(), photo);
+        if inner.photos.contains_key(device) || inner.photos.len() >= MAX_PHOTO_DEVICES {
+            return;
+        }
+        inner.photos.insert(device.to_owned(), photo);
     }
-    /// 取走这台设备待接进上下文的照片（只交付一次）。
+    /// 取走这台设备待接进上下文的照片（只交付一次；检查点 2：若已落后当前最小代次直接丢弃）。
     pub fn take(&self, device: &str) -> Option<Photo> {
-        self.0.lock().ok()?.remove(device)
+        let mut inner = self.0.lock().ok()?;
+        let photo = inner.photos.remove(device)?;
+        if inner.min_generation > 0 && photo.vision_auth_generation < inner.min_generation {
+            return None;
+        }
+        Some(photo)
     }
 
     pub fn clear_all(&self) {
-        if let Ok(mut map) = self.0.lock() {
-            map.clear();
+        if let Ok(mut inner) = self.0.lock() {
+            inner.photos.clear();
         }
     }
 
     /// 预览待接进下一轮上下文的照片文本摘要（不消费照片、不克隆大图字节），供 Jev 预热对齐正式轮历史。
     pub fn peek_message(&self, device: &str) -> Option<moss_voice_providers::ChatMessage> {
-        let photos = self.0.lock().ok()?;
-        let photo = photos.get(device)?;
+        let inner = self.0.lock().ok()?;
+        let photo = inner.photos.get(device)?;
+        if inner.min_generation > 0 && photo.vision_auth_generation < inner.min_generation {
+            return None;
+        }
         Some(
             Photo {
                 question: photo.question.clone(),
                 text: photo.text.clone(),
                 data_url: String::new(),
+                vision_auth_generation: photo.vision_auth_generation,
             }
             .into_message(),
         )
@@ -1223,16 +1268,16 @@ async fn explain(
                 question: question.chars().take(200).collect(),
                 text: clean_text.chars().take(400).collect(),
                 data_url: url.clone(),
+                vision_auth_generation: generation,
             };
-            // 2026-10-16 / n229 P1：看图成功后再评估 keep_in_history，既让首次用对话模型看图写入的探针缓存当场生效，
-            // 又避免把专用视觉模式下的对话模型探测串在设备回包前造成额外延迟：先立即给设备回 200，
-            // 未探测时在后台异步跑 1 次 32×32 合成图探针（带退避防重试风暴），通过后再按原权限补入上下文。
+            // 2026-10-16 / n229 P1 / Phase 4 A11：看图成功后再评估 keep_in_history 与单调代次（检查点 1：写入前复核）
             let factory_check = factory.clone();
-            let already_allowed =
-                tokio::task::spawn_blocking(move || factory_check.keep_in_history())
-                    .await
-                    .ok()
-                    .unwrap_or(false);
+            let already_allowed = tokio::task::spawn_blocking(move || {
+                factory_check.still_current(generation) && factory_check.keep_in_history()
+            })
+            .await
+            .ok()
+            .unwrap_or(false);
             let mut deferred_probe = None;
             if already_allowed {
                 // 2026-10-16：只有用户明确打开“把照片留在对话上下文里”才交给会话；
@@ -2284,6 +2329,7 @@ mod tests {
                 question: "这是什么".into(),
                 text: "一张桌子".into(),
                 data_url: "data:image/jpeg;base64,QQ==".into(),
+                vision_auth_generation: 0,
             },
         );
         photos.put(
@@ -2292,6 +2338,7 @@ mod tests {
                 question: "换个角度".into(),
                 text: "还是桌子".into(),
                 data_url: "data:image/jpeg;base64,Qg==".into(),
+                vision_auth_generation: 0,
             },
         );
         let photo = photos.take("d1").expect("应能取到最新一张");
@@ -2302,6 +2349,7 @@ mod tests {
             question: "这是什么".into(),
             text: "一张桌子".into(),
             data_url: "data:image/jpeg;base64,QQ==".into(),
+            vision_auth_generation: 0,
         }
         .into_message();
         assert_eq!(message.role, moss_voice_providers::Role::User);
@@ -2320,6 +2368,7 @@ mod tests {
                 question: "q".into(),
                 text: "t".into(),
                 data_url: "x".repeat(MAX_PHOTO_DATA_URL + 1),
+                vision_auth_generation: 0,
             },
         );
         assert!(photos.take("big").is_none());

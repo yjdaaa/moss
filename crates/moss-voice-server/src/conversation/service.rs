@@ -1,5 +1,117 @@
 use super::*;
 
+/// Phase 4 / PR-10：撤销/停用/热换失败时的即时 fail-closed 阻断占位提供方（0 次外发，不触发切备）。
+/// 在途轮次继续用旧快照自然收尾；下一轮立即命中此处阻断，杜绝复用内存旧凭据。
+#[derive(Debug, Clone)]
+pub struct RevokedLlm {
+    pub reason: String,
+}
+
+impl RevokedLlm {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl Llm for RevokedLlm {
+    fn chat<'a>(
+        &'a self,
+        _: &'a [ChatMessage],
+        _: &'a [ToolSpec],
+        _: tokio::sync::mpsc::UnboundedSender<String>,
+    ) -> moss_voice_providers::BoxFuture<'a, Result<moss_voice_providers::LlmReply, ProviderError>>
+    {
+        let reason = self.reason.clone();
+        Box::pin(async move {
+            Err(ProviderError::with_category(
+                moss_voice_providers::DiagCategory::Config,
+                reason,
+            ))
+        })
+    }
+
+    fn chat_dialog_gated<'a>(
+        &'a self,
+        _: &'a [ChatMessage],
+        _: &'a [ToolSpec],
+        _: tokio::sync::mpsc::UnboundedSender<String>,
+        _: Duration,
+        _: bool,
+    ) -> moss_voice_providers::BoxFuture<'a, Result<moss_voice_providers::LlmReply, ProviderError>>
+    {
+        let reason = self.reason.clone();
+        Box::pin(async move {
+            Err(ProviderError::with_category(
+                moss_voice_providers::DiagCategory::Config,
+                reason,
+            ))
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RevokedAsr {
+    pub reason: String,
+}
+
+impl RevokedAsr {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl Asr for RevokedAsr {
+    fn transcribe<'a>(
+        &'a self,
+        _: &'a [i16],
+        _: u32,
+    ) -> moss_voice_providers::BoxFuture<'a, Result<String, ProviderError>> {
+        let reason = self.reason.clone();
+        Box::pin(async move {
+            Err(ProviderError::with_category(
+                moss_voice_providers::DiagCategory::Config,
+                reason,
+            ))
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RevokedTts {
+    pub reason: String,
+}
+
+impl RevokedTts {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl Tts for RevokedTts {
+    fn supports_startup_prewarm(&self) -> bool {
+        false
+    }
+
+    fn synthesize<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> moss_voice_providers::BoxFuture<'a, Result<Pcm, ProviderError>> {
+        let reason = self.reason.clone();
+        Box::pin(async move {
+            Err(ProviderError::with_category(
+                moss_voice_providers::DiagCategory::Config,
+                reason,
+            ))
+        })
+    }
+}
+
 /// 语音合成链路快照：每轮对话开场抓一份 `Arc<TtsBundle>`，运行中热替换 TTS 不腰斩在途朗读；
 /// 所有在途轮次释放旧快照后，宿主凭 `Weak<TtsBundle>` 安全退出旧本地合成进程（n229 P1）。
 #[derive(Clone)]
@@ -49,6 +161,11 @@ pub struct PipelineBundle {
     pub llm_label: Option<String>,
     /// 诊断耗时记录中的 Jev 标签（`Some(Some(s))` 覆写、`Some(None)` 移除、`None` 沿用初始 `settings.model_labels`）。
     pub jev_label: Option<Option<String>>,
+    /// Phase 4 / A11：该管线切入生效时的视觉单调代次下限（0 表示未限制，兼容纯单测）。
+    pub min_vision_generation: u64,
+    /// Phase 4 / A11：本快照绑定的对话大模型已被热换或吊销接管时置 `true`，
+    /// 阻止持有旧快照的在途轮次把切换窗口内产生的新代次照片发给即将吊销的旧模型。
+    pub llm_superseded: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl PipelineBundle {
@@ -64,7 +181,25 @@ impl PipelineBundle {
             asr_label: None,
             llm_label: None,
             jev_label: None,
+            min_vision_generation: 0,
+            llm_superseded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    pub fn mark_llm_superseded(&self) {
+        self.llm_superseded
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn is_llm_superseded(&self) -> bool {
+        self.llm_superseded
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// 替换新大模型前重置新快照自身的取代标记，避免与旧快照共享同一个 `AtomicBool`。
+    pub fn reset_llm_lifecycle(&mut self, min_vision_generation: u64) {
+        self.min_vision_generation = min_vision_generation;
+        self.llm_superseded = Arc::new(std::sync::atomic::AtomicBool::new(false));
     }
 }
 

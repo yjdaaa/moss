@@ -102,57 +102,60 @@ impl BuiltinVoice {
     pub fn plugins_status(&self) -> Value {
         let full = self.settings();
         let settings = full.builtin_plugins.clone();
-        let llm_native_search = match self.active_colab(&full).ok().flatten() {
-            Some((colab, _)) => {
-                // Colab 不带原生联网；8 秒无输出切到的备用云端大模型若自带联网，那一轮会联网（n211）
-                let fallback = full
-                    .builtin_models
-                    .llm
-                    .as_ref()
-                    .filter(|llm| !llm.url.trim().is_empty() && !llm.model.trim().is_empty())
-                    .filter(|_| {
-                        self.secret(Section::Llm)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|key| !key.trim().is_empty())
-                    })
-                    .and_then(|llm| {
+        let colab = self.active_colab(&full).ok().flatten();
+        let llm_native_search = match colab.as_ref() {
+            Some((c, _)) => {
+                // Colab 不带原生联网；8 秒无输出切到的备用大模型若自带联网，那一轮会联网（n211 / Phase 4 兼容统一账本）
+                let fallback = self
+                    .resolve_voice_llm(&full, Some(&(c.clone(), String::new())))
+                    .ok()
+                    .flatten()
+                    .and_then(|resolved| resolved.fallback)
+                    .and_then(|(fb_url, _, fb_model)| {
                         let vendor = moss_voice_providers::openai::web_search_vendor_label(
-                            &llm.url, &llm.model,
+                            &fb_url, &fb_model,
                         )?;
                         (!moss_voice_providers::openai::is_web_search_marked_unsupported(
-                            &llm.url, &llm.model,
+                            &fb_url, &fb_model,
                         ))
-                        .then(|| serde_json::json!({ "vendor": vendor, "model": llm.model }))
+                        .then(|| serde_json::json!({ "vendor": vendor, "model": fb_model }))
                     });
                 serde_json::json!({
                     "configured": true,
                     "supported": false,
                     "vendor": Value::Null,
-                    "model": format!("Colab · {}", colab.llm_model),
+                    "model": format!("Colab · {}", c.llm_model),
                     "unsupported_observed": false,
                     "fallback_search": fallback,
                 })
             }
-            None => match full
-                .builtin_models
-                .llm
-                .as_ref()
-                .filter(|llm| !llm.url.trim().is_empty() && !llm.model.trim().is_empty())
-            {
-                Some(llm) => {
-                    let vendor =
-                        moss_voice_providers::openai::web_search_vendor_label(&llm.url, &llm.model);
+            None => match self.resolve_voice_llm(&full, None).ok().flatten() {
+                Some(resolved) => {
+                    let vendor = moss_voice_providers::openai::web_search_vendor_label(
+                        &resolved.url,
+                        &resolved.model,
+                    );
                     let unsupported_observed =
                         moss_voice_providers::openai::is_web_search_marked_unsupported(
-                            &llm.url, &llm.model,
+                            &resolved.url,
+                            &resolved.model,
                         );
+                    let fallback_search = resolved.fallback.and_then(|(fb_url, _, fb_model)| {
+                        let fb_vendor = moss_voice_providers::openai::web_search_vendor_label(
+                            &fb_url, &fb_model,
+                        )?;
+                        (!moss_voice_providers::openai::is_web_search_marked_unsupported(
+                            &fb_url, &fb_model,
+                        ))
+                        .then(|| serde_json::json!({ "vendor": fb_vendor, "model": fb_model }))
+                    });
                     serde_json::json!({
                         "configured": true,
                         "supported": vendor.is_some() && !unsupported_observed,
                         "vendor": vendor,
-                        "model": llm.model,
+                        "model": resolved.model,
                         "unsupported_observed": unsupported_observed,
+                        "fallback_search": fallback_search,
                     })
                 }
                 None => serde_json::json!({

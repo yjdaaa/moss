@@ -1735,6 +1735,17 @@ impl BuiltinVoice {
     ) -> Result<Value, CenterError> {
         let (prev_settings, secret_changes) = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+            // Phase 4 / PR-10：已绑定统一模型供应商账本的槽位，拒绝旧保存入口覆盖，返回 409 slot_bound_to_registry
+            for section in Section::ALL {
+                if input.section(section).is_some() || clear.contains(&section) {
+                    let slot = match section {
+                        Section::Llm => moss_ai_protocol::registry::ModelSlotKind::VoiceLlm,
+                        Section::Asr => moss_ai_protocol::registry::ModelSlotKind::VoiceAsr,
+                        Section::Tts => moss_ai_protocol::registry::ModelSlotKind::VoiceTts,
+                    };
+                    Self::ensure_slot_not_registry_bound_locked(&db, slot)?;
+                }
+            }
             let settings = self.settings();
             let prev_settings = settings.clone();
             let plan = builtin::plan_save(&settings.builtin_models, input, clear)

@@ -257,6 +257,136 @@ where
     }
 }
 
+/// 面向单层备用槽（`FallbackSlotRef`）的实时出站核验入口：
+/// 与主槽完全一致地校验启用态、绑定范围、密钥范围指纹与动态自环端口。
+pub fn resolve_fallback_for_outbound<F>(
+    db: &RuntimeDb,
+    fallback: &FallbackSlotRef,
+    forbid_self_ports: &[u16],
+    effective_url_builder: F,
+) -> Result<VerifiedOutboundTarget, ProviderRegistryError>
+where
+    F: FnOnce(&ModelProviderRecord, &str) -> Result<String, ProviderRegistryError>,
+{
+    validate_provider_id(&fallback.provider_id)
+        .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
+    let _ = evaluate_registry_lifecycle(db)?;
+    let provider = read_provider_record(db, &fallback.provider_id)?
+        .ok_or_else(|| ProviderRegistryError::ProviderNotFound(fallback.provider_id.clone()))?;
+    let effective_url = effective_url_builder(&provider, &fallback.model_id)?;
+    verify_effective_url_and_load_secret(
+        db,
+        &provider,
+        Some(&fallback.expected_binding_scope),
+        &effective_url,
+        forbid_self_ports,
+        true,
+    )
+}
+
+/// 面向语音与界面只读态的槽位绑定检查视图（绝不含明文密钥）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum SlotBindingInspection {
+    Uninitialized,
+    LegacyStandalone {
+        registry_revision: u64,
+    },
+    RegistryRef {
+        registry_revision: u64,
+        provider_id: String,
+        provider_name: String,
+        protocol: ProviderProtocolFamily,
+        base_url: String,
+        model_id: String,
+        enabled: bool,
+        has_key: bool,
+        key_revision: u64,
+        binding_scope: CredentialBindingScope,
+        extras: SlotExtras,
+        fallback: Option<FallbackSlotRef>,
+        valid: bool,
+        reason: Option<String>,
+    },
+}
+
+/// 检查指定槽位的当前绑定模式与健康状态（账本已初始化但表结构损坏/槽位缺失时返回 `Err(CorruptedOrInconsistent)`）。
+pub fn inspect_slot_binding(
+    db: &RuntimeDb,
+    slot_kind: ModelSlotKind,
+) -> Result<SlotBindingInspection, ProviderRegistryError> {
+    let meta = evaluate_registry_lifecycle(db)?;
+    if meta.lifecycle == RegistryLifecycleState::Uninitialized {
+        return Ok(SlotBindingInspection::Uninitialized);
+    }
+    let (_, slot_opt, providers) = load_slot_and_provider_for_verify(db, slot_kind)?;
+    let Some(slot) = slot_opt else {
+        return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
+            "槽位 {} 缺失",
+            slot_kind.as_str()
+        )));
+    };
+    match slot {
+        SlotBinding::LegacyStandalone {} => Ok(SlotBindingInspection::LegacyStandalone {
+            registry_revision: meta.registry_revision,
+        }),
+        SlotBinding::RegistryRef {
+            provider_id,
+            model_id,
+            expected_binding_scope,
+            extras,
+            fallback,
+        } => {
+            let Some(provider) = providers.into_iter().find(|p| p.id == provider_id) else {
+                return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
+                    "槽位 {} 指向不存在的供应商 {provider_id}",
+                    slot_kind.as_str()
+                )));
+            };
+            let (api_key, secret_scope) = read_provider_secret_and_scope(db, &provider.id)?;
+            let has_key = api_key.is_some();
+            let mut valid = true;
+            let mut reason = None;
+            if !provider.enabled {
+                valid = false;
+                reason = Some(format!("供应商「{}」已停用", provider.name));
+            } else if provider.binding_scope != expected_binding_scope {
+                valid = false;
+                reason = Some("供应商地址或协议已变更，请重新保存槽位绑定".into());
+            } else if let Some(ref _k) = api_key {
+                if secret_scope.as_ref() != Some(&provider.binding_scope) {
+                    valid = false;
+                    reason = Some("密钥绑定范围不一致，请重新填写密钥".into());
+                }
+            } else if secret_scope.is_some() {
+                valid = false;
+                reason = Some("密钥存储状态不一致，请重新填写密钥".into());
+            } else if !(provider.protocol == ProviderProtocolFamily::LocalGateway
+                && provider.key_requirement == KeyRequirement::Optional
+                && is_loopback_canonical_origin(&provider.binding_scope.canonical_origin))
+            {
+                valid = false;
+                reason = Some("缺少 API Key".into());
+            }
+            Ok(SlotBindingInspection::RegistryRef {
+                registry_revision: meta.registry_revision,
+                provider_id: provider.id,
+                provider_name: provider.name,
+                protocol: provider.protocol,
+                base_url: provider.base_url,
+                model_id,
+                enabled: provider.enabled,
+                has_key,
+                key_revision: provider.key_revision,
+                binding_scope: provider.binding_scope,
+                extras,
+                fallback,
+                valid,
+                reason,
+            })
+        }
+    }
+}
+
 /// 面向管理路由（测连、刷新模型、Ollama `/api/show`）或备用槽的按 ID 实时核验入口。
 pub fn verify_provider_outbound_target(
     db: &RuntimeDb,
