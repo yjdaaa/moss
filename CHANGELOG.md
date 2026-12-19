@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复工作台矮屏空态遮挡、摄像头截断、语音窄屏排版、对比度、极小字号与热区
+
+- **现象**：`1280×720` 工作台吸底操作卡遮挡空态提示；摄像头侧栏「分辨率」下拉截断；语音窄屏步骤 `→` 悬空且状态条截断；部分次要文字对比度不足；存在 26 处 `< 11px` 字号、16 处未定义 CSS 变量及偏小的折叠标题 / 提示关闭按钮热区。
+- **根因与修复**：仅改 CSS，不碰业务逻辑与安全门禁：工作台 `@media (max-height: 820px)` 空态视口加可归零弹性留白（`1 : 2.2`）；摄像头 `.camera-usb-preset-row` 改单列；语音 `≤720px` 竖排步骤去 `→`、`≤600px` 状态条允许换行；提升 `--ob-ink-3`（`#9494a0`）、占位符（`#858592`）、离线/时间标签与 `.voice-mode-current`（`--ob-accent-2`）对比度；全站 26 处 `< 11px` 字号抬至 `11px`；`.ob-fold-toggle` 加 `min-height: 32px` 与负外边距（零布局偏移）、`.voice-hint-close` 扩至 `32×32`；6 个未定义变量（`--ob-fg-2/3`、`--ob-ink-1`、`--ob-muted`、`--ok`、`--text-secondary`）统一归入 `--ob-*`。`#settings-close-safety-note` 因 F7 门禁保留在折叠组外。
+- **验证**：静态扫描确认 `< 11px` 与未定义变量清零；复拍截图核查工作台、孪生、语音、摄像头与设置弹窗无回归；收尾级 `verify.mjs --finish`。未连真实硬件（`unverified`）。
+- **关联**：`frontend/src/styles/{01-base,02-controls,03-overlays,05-console,06-shell,07-pages,08-dialogs-approval,09-voice-center,10-component-inline,11-twin,12-job-dock-moss-eye,13-voice-devices,14-app-update-camera,15-workbench-draw-lab,16-voice-tts-bench}.css`。
+
 ### 摄像头参考底图改为默认可选中拖动（不新增锁定按钮）
 
 - **现象**：从摄像头页「垫入画板」的参考底图默认 `locked: true`，用户无法直接点选或拖动调整位置，只能每次右键解锁。

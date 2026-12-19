@@ -240,7 +240,7 @@ select optgroup {
 
 input::placeholder,
 textarea::placeholder {
-  color: #5c5c66;
+  color: #858592;
 }
 
 input:focus,

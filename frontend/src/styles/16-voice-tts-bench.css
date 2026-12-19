@@ -184,7 +184,7 @@
 .tts-section-label {
   font-size: 12px;
   font-weight: 600;
-  color: var(--ob-fg-2, #cbd5e1);
+  color: var(--ob-ink-2);
   margin-bottom: 6px;
 }
 .tts-lang-pack-grid {
@@ -240,7 +240,7 @@
 }
 .tts-lang-sample {
   font-size: 11px;
-  color: var(--ob-fg-3, #94a3b8);
+  color: var(--ob-ink-3);
 }
 .tts-filter-bar {
   position: sticky;
@@ -355,8 +355,9 @@
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
+  margin: -4px -4px -4px 0;
   padding: 0;
   border-radius: 6px;
   border: 1px solid transparent;
@@ -420,6 +421,20 @@
   border-radius: 50%;
   font-size: 11px;
   line-height: 1;
+}
+@media (max-width: 720px) {
+  .voice-setup-checklist {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .voice-setup-arrow {
+    display: none;
+  }
+  .voice-setup-step {
+    justify-content: flex-start;
+    width: 100%;
+  }
 }
 
 /* ============================================================
@@ -1090,7 +1105,7 @@
   left: -1px;
   padding: 0 4px;
   border-radius: 3px;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 14px;
   font-weight: 600;
   white-space: nowrap;
@@ -1316,7 +1331,7 @@
   line-height: 1.2;
 }
 .ai-card-read-cell-badge {
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 1.1;
   font-weight: 600;
   color: var(--ob-ink-2);

@@ -163,8 +163,8 @@
 }
 .camera-usb-preset-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.95fr);
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 .camera-usb-hw-row {
   display: flex;

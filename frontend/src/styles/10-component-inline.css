@@ -56,7 +56,7 @@
 .drawer-spacer { margin-top: 14px; }
 .drawer-row-3 { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 .drawer-text-6 { font-size: 11px; font-weight: 700; color: var(--laser-cyan, #8b7bff); letter-spacing: 0.5px; }
-.drawer-text-7 { font-size: 10px; font-family: var(--font-mono); color: var(--ink-dim, #94a3b8); }
+.drawer-text-7 { font-size: 11px; font-family: var(--font-mono); color: var(--ink-dim, #94a3b8); }
 .drawer-box { min-height: 100px; max-height: 140px; padding: 8px 12px; }
 .drawer-box-2 { font-size: 11px; border-bottom: 1px solid rgba(255,255,255,0.03); }
 .drawer-text-8 { font-family: var(--font-mono); color: #c4b5fd; }
@@ -233,7 +233,7 @@
 .wb-field-8 { width: 100%; font-family: var(--font-mono); font-weight: 600; }
 .wb-row-7 { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; z-index: 2; }
 .wb-box-7.wb-box-7 { max-width: 92%; max-height: 92%; object-fit: contain; filter: drop-shadow(0 0 14px rgba(139, 123, 255, 0.65)); pointer-events: none; }
-.wb-box-8 { position: absolute; bottom: 12px; right: 14px; font-size: 10px; font-family: var(--font-mono); color: var(--laser); background: rgba(139, 123, 255, 0.12); border: 1px solid rgba(139, 123, 255, 0.35); border-radius: 3px; padding: 2px 8px; letter-spacing: 1px; font-weight: 700; }
+.wb-box-8 { position: absolute; bottom: 12px; right: 14px; font-size: 11px; font-family: var(--font-mono); color: var(--laser); background: rgba(139, 123, 255, 0.12); border: 1px solid rgba(139, 123, 255, 0.35); border-radius: 3px; padding: 2px 8px; letter-spacing: 1px; font-weight: 700; }
 .wb-box-9 { text-align: center; color: var(--ink-dim, #94a3b8); position: relative; z-index: 2; }
 .wb-grid-4 { width: 60px; height: 60px; border-radius: 50%; border: 1px dashed rgba(139, 123, 255, 0.4); display: grid; place-items: center; margin: 0 auto 12px; background: rgba(139, 123, 255, 0.05); }
 .wb-icon-2.wb-icon-2.wb-icon-2 { color: var(--laser, #8b7bff); opacity: 0.6; }
@@ -296,7 +296,7 @@
 }
 .lab-mode-tab small {
   font-family: var(--ob-mono);
-  font-size: 9.5px;
+  font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.04em;
   color: var(--ob-ink-3);

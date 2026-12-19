@@ -235,7 +235,7 @@
 }
 .twin-coord-chip small {
   color: var(--ob-ink-3);
-  font-size: 10px;
+  font-size: 11px;
 }
 .twin-feed-chip b {
   min-width: 4ch;
@@ -368,7 +368,7 @@
   transition: background 0.14s var(--ob-ease), color 0.14s var(--ob-ease), border-color 0.14s var(--ob-ease);
 }
 .twin-rail-icon span {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
 }
 .twin-rail-btn:hover {
