@@ -267,17 +267,15 @@ pub(crate) fn sanitize_corpus_id(raw: &str) -> Result<String, String> {
 const MAX_META_JSON_BYTES: u64 = 256 * 1024;
 
 pub(super) fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink() || meta.file_attributes() & 0x400 != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 /// 检查从 `base_root` 向下到 `target` 的每一级已有目录/文件均非符号链接或重解析点（只读检查，不创建目录）。

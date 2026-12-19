@@ -63,10 +63,7 @@ pub fn is_virtual_or_tunnel_ipv4(if_name: &str, ip: Ipv4Addr) -> bool {
         "npcap",
         "utun",
     ];
-    if VIRTUAL_KEYWORDS.iter().any(|kw| lower.contains(kw)) {
-        return true;
-    }
-    false
+    VIRTUAL_KEYWORDS.iter().any(|kw| lower.contains(kw))
 }
 
 fn interface_priority(if_name: &str, ip: Ipv4Addr) -> (u8, u8, u8) {

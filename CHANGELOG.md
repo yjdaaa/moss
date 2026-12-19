@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 清理全工作区 Rust 1.100 `clippy::needless_bool` 早退布尔守卫告警以适配四端 CI
+
+- **现象**：GitHub Actions CI（运行 `50517016432`）升级至 Rust `1.100.0` 后，`moss-voice`（macOS 下 `#[cfg(windows)]` 裁除后暴露）、`laser-host` 与 `moss-voice-server` 触发 `clippy::needless_bool` 早退布尔守卫告警并因 `-D warnings` 阻断检查。
+- **根因与修复**：Rust `1.100.0` 将单分支 `if cond { return bool; }` 紧接相反布尔尾表达式纳入 `needless_bool`；全仓静态扫描 `crates/` 与 `apps/`（含 `apps/moss-voice-local` 与跨平台 `#[cfg]` 组合）共 525 个 `.rs` 文件，将 `laser-host` 与 `moss-voice-server::ota` 化简为直接布尔表达式，并将 `moss-voice`、`moss-voice-server::safe_fs` 及 `moss-voice-host` 全部 4 处同构 `is_link_or_reparse` 统一按 `#[cfg(windows)]` / `#[cfg(not(windows))]` 对称直出布尔值，短路求值顺序与安全边界零变更。
+- **验证**：本机 `rustc 1.98.1` 下根工作区与 `apps/moss-voice-local` 的 `cargo fmt --check` 及全目标 `cargo clippy -- -D warnings`、`laser-host`（25/25）、`moss-voice`（177/177）、`moss-voice-server`（544/544）、`moss-voice-host` 相关模块测试（18/18）及改动文件规范检查均通过；`not(windows)` 分支与 Rust `1.100.0` 环境待 CI 复验（`partial`）。
+- **关联**：`crates/moss-voice/src/tts_voices.rs`、`crates/laser-host/src/lib.rs`、`crates/moss-voice-server/src/{ota,safe_fs}.rs`、`crates/moss-voice-host/src/builtin/{bench_recordings,debug_inject}.rs`。
+
 ### 精简语音中心顶部堆叠并去重 AI 中心「AI 调机」重复控件
 
 - **现象**：语音中心未配通态在标签栏上方叠放 6 层（含双列链路大卡与独立状态胶囊行），约占 `520px` 高度；AI 中心「AI 调机」分组内重复出现 3 枚 `未连接` 徽章、2 个 `连接设备` 按钮与 2 个 `去材料实验室生成并烧制` 按钮。

@@ -788,13 +788,11 @@ pub fn voice_has_active_laser_job(api: &Arc<ApiService>) -> Option<bool> {
         return None;
     };
     let workflows = wf_res["result"]["workflows"].as_array()?;
-    if workflows
-        .iter()
-        .any(|w| w["status"].as_str() == Some("sending"))
-    {
-        return Some(true);
-    }
-    Some(false)
+    Some(
+        workflows
+            .iter()
+            .any(|w| w["status"].as_str() == Some("sending")),
+    )
 }
 
 pub struct HostApplication {
