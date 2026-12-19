@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 `laser-core` 光栅波前抖动循环 `clippy::needless_range_loop` 告警以适配 Rust 1.100 CI
+
+- **现象**：GitHub Actions CI 升级至 Rust `1.100.0` 后，`rust-lint` 与 `windows-desktop` 在 `crates/laser-core/src/raster.rs` 第 531 行与第 647 行触发 `clippy::needless_range_loop`（`band.right[r]` 下标遍历）并因 `-D warnings` 阻断构建。
+- **根因与修复**：Rust `1.100.0` 扩展了 `needless_range_loop` 对结构体字段切片下标的识别；将两处 `for r in 0..th` 分别改为 `band.right.iter().enumerate().take(th)` 与 `band.right.iter_mut().enumerate().take(th)`，保持 `0..th` 与 `..halo_l` 切片边界及光栅误差扩散数值逐位不变，无行为与契约变更。
+- **验证**：本机 `rustc 1.98.1` 下 `cargo fmt --all -- --check`、`apps/moss-voice-local` 格式检查、`cargo clippy --workspace --all-targets -- -D warnings`、`apps/moss-voice-local` 全目标 `clippy`、`cargo test -p laser-core`（255/255，含 `wavefront_parallel_dither_and_flat_modes_match_serial_reference_pixel_for_pixel`）与改动文件仓库规范检查均通过；Rust `1.100.0` 环境待 CI 复验（`partial`）。
+- **关联**：`crates/laser-core/src/raster.rs`（`dither_slice_generic`）。
+
 ### 修复 `job-dock` 轮询穿插竞态并隔离 `voice-center` 浏览器测试调度与超时
 
 - **现象**：无头 Linux CI（运行 `50496436388`）最后 2 项浏览器测试失败：`job-dock.browser.mjs:176` 在断言走边框继续请求时取到 `{ action: "recent" }`；`voice-center.browser.mjs` 在与 `/twin` SwiftShader WebGL 测试并发下超过 300 s 超时上限。

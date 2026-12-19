@@ -528,9 +528,9 @@ where
 
         // 2. 填充左侧光环（来自本行带上一块 tu - 1 留下的 right 边界）
         if tu > band.meta.tu_min {
-            for r in 0..th {
+            for (r, right_row) in band.right.iter().enumerate().take(th) {
                 let dst_off = (dy_max + r) * STRIDE;
-                local_err[dst_off..dst_off + halo_l].copy_from_slice(&band.right[r][..halo_l]);
+                local_err[dst_off..dst_off + halo_l].copy_from_slice(&right_row[..halo_l]);
             }
         }
 
@@ -644,9 +644,9 @@ where
         }
 
         // 4. 原地更新本行带给下一块 (ty, tu + 1) 的左侧光环
-        for r in 0..th {
+        for (r, right_row) in band.right.iter_mut().enumerate().take(th) {
             let src_off = (dy_max + r) * STRIDE + TILE_U;
-            band.right[r][..halo_l].copy_from_slice(&local_err[src_off..src_off + halo_l]);
+            right_row[..halo_l].copy_from_slice(&local_err[src_off..src_off + halo_l]);
         }
 
         // 5. 提取本块最底 dy_max 行给下一行带 ty + 1 使用
