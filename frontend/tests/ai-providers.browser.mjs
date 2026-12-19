@@ -830,7 +830,7 @@ try {
   // 10a) P1-B 回归：慢 /api/draw/ai-settings 空窗期间点击 #draw-ai-bar-cancel，必须立即取消且 0 次发起付费 /api/draw/ai-edit
   const editCountBeforeSlowSettings = aiEditPayloads.length;
   const parseCountBeforeSlowSettings = aiParseRequests;
-  simulateNextSettingsDelayMs = 500;
+  simulateNextSettingsDelayMs = 1500;
   await page.locator(".draw-ai-bar-input").fill("加一点复古花纹");
   await page.locator(".draw-ai-bar-form button[type='submit']").click();
   await page.locator("#draw-ai-bar-cancel").waitFor({ state: "visible", timeout: 5_000 });
@@ -842,7 +842,7 @@ try {
   await page.locator("#draw-ai-bar-cancel").click();
   await page.locator("#draw-ai-bar-cancel").waitFor({ state: "hidden", timeout: 5_000 });
   assert.match(await page.locator('.draw-status-pill[role="status"]').innerText(), /已取消/);
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(1700);
   assert.equal(aiEditPayloads.length, editCountBeforeSlowSettings, "读取设置期间取消绝不得继续发起付费 /api/draw/ai-edit");
   assert.equal(aiParseRequests, parseCountBeforeSlowSettings, "读取设置期间取消不应发 parse 请求");
 

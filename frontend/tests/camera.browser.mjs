@@ -748,7 +748,8 @@ try {
 
   // 1d. 桌面收进托盘（moss:window-hidden）必须立即停流释放轨道并提示重新开始
   await page.evaluate(() => window.__EMIT_TAURI_EVENT__("moss:window-hidden"));
-  await page.locator("#camera-usb-notice").waitFor({ state: "visible", timeout: 5000 });
+  // 静态测试画布在慢 CI 上可能先触发 3s 冻帧提示（视频仍显示），必须等托盘隐藏提示落盘后再核对视频隐藏
+  await page.locator("#camera-usb-notice").filter({ hasText: /窗口已隐藏/ }).waitFor({ state: "visible", timeout: 5000 });
   assert.equal(await page.locator("#camera-usb-video").isHidden(), true, "托盘隐藏后视频元素必须隐藏");
   const allStoppedAfterHide = await page.evaluate(() => window.__USB_MOCK__.activeTracks.every((t) => t.__stopped));
   assert.equal(allStoppedAfterHide, true, "托盘隐藏后必须释放全部摄像头轨道");

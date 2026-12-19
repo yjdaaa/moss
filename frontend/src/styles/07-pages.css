@@ -214,7 +214,8 @@ input:not([type]):focus {
   min-height: 0;
   position: relative;
   display: flex;
-  overflow: hidden;
+  /* 禁掉 overflow:hidden 的程序化滚动：收起的 .draw-drawer 右移出视口 406px，切焦点或点击底部浮条会把整块画布横滚 */
+  overflow: clip;
 }
 .ob-draw-page .canvas-panel.ob-board {
   flex: 1 1 0;

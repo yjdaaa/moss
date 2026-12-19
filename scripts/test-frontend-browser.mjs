@@ -22,6 +22,13 @@ const DURATIONS_FILE = join(REPO_ROOT, "target", "verify-logs", "browser-duratio
 // 每条执行线独占一份 Vite 依赖缓存（frontend/vite.config.mjs 读 MOSS_VITE_CACHE_DIR）：线内串行不争用，跨次运行保持预热，
 // 也不与共用 node_modules 的其他工作区 / 会话互相改写。
 const VITE_CACHE_ROOT = join(REPO_ROOT, "target", "vite-cache");
+// 打开 /twin（Three.js PBR + 2048² 软阴影 + 等离子背景 WebGL）的测试互斥运行，
+// 避免无头软件 WebGL（SwiftShader）双实例争抢 CPU 拖慢帧率与急停交互计时。
+export const EXCLUSIVE_BROWSER_TESTS = new Set([
+  "tests/twin-render.browser.mjs",
+  "tests/layered-s4.browser.mjs",
+  "tests/twin-estop.browser.mjs",
+]);
 
 /** 发现 frontend/tests 下按字母序排列的全部浏览器交互测试文件（返回相对 frontend/ 的路径）。 */
 export function discoverBrowserTests(testsDir = TESTS_DIR, filters = []) {
@@ -127,15 +134,27 @@ function saveDurations(durations) {
   }
 }
 
-/** 以最多 limit 个并发执行 worker(item, idx, lane)，结果按输入顺序返回；同一 lane 内任务串行。 */
-export async function runPool(items, limit, worker) {
+/** 以最多 limit 个并发执行 worker(item, idx, lane)，结果按输入顺序返回；同一 lane 内任务串行；isExclusive 为真的任务彼此互斥。 */
+export async function runPool(items, limit, worker, { isExclusive = () => false } = {}) {
   const results = new Array(items.length);
-  let next = 0;
+  const pending = items.map((item, idx) => ({ item, idx, exclusive: Boolean(isExclusive(item)) }));
+  let exclusiveRunning = false;
+  const takeNext = () => {
+    const pos = pending.findIndex((entry) => !(entry.exclusive && exclusiveRunning));
+    if (pos === -1) return null;
+    const [entry] = pending.splice(pos, 1);
+    if (entry.exclusive) exclusiveRunning = true;
+    return entry;
+  };
   const lanes = Array.from({ length: Math.min(limit, items.length) }, async (_, lane) => {
-    while (next < items.length) {
-      const idx = next;
-      next += 1;
-      results[idx] = await worker(items[idx], idx, lane);
+    while (true) {
+      const entry = takeNext();
+      if (!entry) return;
+      try {
+        results[entry.idx] = await worker(entry.item, entry.idx, lane);
+      } finally {
+        if (entry.exclusive) exclusiveRunning = false;
+      }
     }
   });
   await Promise.all(lanes);
@@ -220,7 +239,7 @@ async function main() {
       else if (res.error) console.error(res.error.message);
       failures.push(rel);
     }
-  });
+  }, { isExclusive: (rel) => EXCLUSIVE_BROWSER_TESTS.has(rel) });
 
   saveDurations(durations);
   const totalSec = ((Date.now() - startedAll) / 1000).toFixed(1);

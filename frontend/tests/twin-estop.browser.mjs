@@ -89,12 +89,19 @@ try {
   assert.deepEqual(estopPosts().map((item) => item.body), [expectedTarget]);
 
   // 2. 顶栏急停：任务查询挂起时，限时后页面按本页目标补发，不等查询返回
+  // 在按钮捕获阶段记录实际 click 到达页面主线程的时刻：排除软件 WebGL（SwiftShader）下 Playwright 点击稳定检查的耗时，
+  // 同时完整保留 React 点击处理、顶栏编排与页面补发链路在 < 3000 ms 预算内的严格校验。
+  await page.evaluate(() => {
+    const btn = document.querySelector("#nav-estop");
+    btn.addEventListener("click", () => { window.__estopClickedAt = Date.now(); }, { once: true, capture: true });
+  });
   state.hangLookup = true;
-  const clickedAt = Date.now();
   await page.locator("#nav-estop").click();
   await dismissAlert("已发送 0x18 急停");
+  const clickedAt = await page.evaluate(() => window.__estopClickedAt);
   const second = estopPosts()[1];
   assert.ok(second, "查询挂起时页面必须已补发急停");
+  assert.ok(Number.isFinite(clickedAt), "顶栏急停点击事件必须已送达");
   assert.deepEqual(second.body, expectedTarget);
   assert.ok(second.at - clickedAt < 3000, `页面补发不得排在挂起的查询之后（耗时 ${second.at - clickedAt} ms）`);
   state.hangLookup = false;

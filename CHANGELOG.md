@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复画板工作区横滚及剩余 3 项浏览器测试 CI 竞态
+
+- **现象**：无头 Linux CI（运行 `50491952255`）中 3 项浏览器测试失败：`ai-providers` 点击 `#draw-ai-bar-cancel` 超时并出现 `html[data-scrolling="true"]` 拦截与节点卸载；`camera` 托盘隐藏后视频仍显示；`twin-estop` 页面补发耗时 5253 ms 超过 3000 ms 门槛。
+- **根因与修复**：`07-pages.css` 将 `.ob-draw-page .workspace.ob-draw` 由 `overflow: hidden` 改为 `overflow: clip`，消除收起抽屉右移 406 px 导致的程序化横滚；`ai-providers.browser.mjs` 将慢 `/api/draw/ai-settings` 窗口放宽至 1500 ms（取消后等待 1700 ms）；`camera.browser.mjs` 改等 `#camera-usb-notice` 含 `/窗口已隐藏/` 再校验视频隐藏，避开静态画布 3 s 冻帧提示抢先命中；`twin-estop.browser.mjs` 在 `#nav-estop` 捕获阶段记录真实点击时刻（保留 `< 3000 ms` 及 800/1500/4000 ms 全部急停门禁）；`scripts/test-frontend-browser.mjs` 导出 `EXCLUSIVE_BROWSER_TESTS` 并让 3 项 `/twin` WebGL 测试互斥执行（补 `frontend-browser.test.mjs` 单测）。
+- **验证**：`ai-providers` 4 倍降速探针验证工作区滚动 6 次降为 0 次，`camera` 3.5 s 冻帧复现探针通过；`ai-providers` / `camera` 连跑两轮全过（含 `draw-ai-bar`、`draw-layers`、`workbench-layout` 5/5 过）；`twin-estop` 与 `twin-render` 串行通过（`frontend-browser.test.mjs` 10/10）；前端 `lint` 与单测（783/783）通过；Linux CI 待推送复验（`partial`）。
+- **关联**：`frontend/src/styles/07-pages.css`、`frontend/tests/{ai-providers,camera,twin-estop}.browser.mjs`、`scripts/test-frontend-browser.mjs`、`scripts/tests/frontend-browser.test.mjs`。
+
 ### 修复画板横向滚偏、请求体超时误报解析失败及 6 项浏览器测试 CI 竞态
 
 - **现象**：无头 Linux CI（运行 `50481955810`）中 6 项浏览器测试失败：创作画板关闭连接弹窗回焦点后画布左移 224 px 被侧栏遮挡（`draw-layers`）；`api/client.js` 在收到 HTTP 200 响应头后若正文读取超时会误报「HTTP 200 响应解析失败」（`twin-estop`）；`usability-layout` 与 `voice-device-allow` 存在 React 异步提交/状态横幅竞态；`layered-s4` 与 `twin-render` 在无头 SwiftShader 并发下超时或低于软件渲染帧率门槛；本地全量回归还暴露 `draw-layers` 在预览自动展开抽屉后仍点背后 `#draw-tab-craft-btn` 的竞态。

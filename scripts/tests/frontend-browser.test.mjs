@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { REPO_ROOT, discoverBrowserTests, orderByDuration, parseArgs, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool } from "../test-frontend-browser.mjs";
+import { EXCLUSIVE_BROWSER_TESTS, REPO_ROOT, discoverBrowserTests, orderByDuration, parseArgs, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool } from "../test-frontend-browser.mjs";
 
 test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows 路径", () => {
   const files = discoverBrowserTests();
@@ -87,6 +87,67 @@ test("runPool 不超过并发上限且按输入顺序返回结果", async () => 
     busy.delete(lane);
   });
   assert.deepEqual(await runPool([], 4, async () => 1), []);
+});
+
+test("runPool 的互斥集合保证 /twin WebGL 测试不并发执行，同时不阻塞普通测试并行", async () => {
+  for (const rel of [
+    "tests/twin-render.browser.mjs",
+    "tests/layered-s4.browser.mjs",
+    "tests/twin-estop.browser.mjs",
+  ]) {
+    assert.ok(EXCLUSIVE_BROWSER_TESTS.has(rel), `${rel} 必须纳入互斥集合`);
+  }
+  const items = [
+    { name: "e1", exclusive: true, ms: 40 },
+    { name: "e2", exclusive: true, ms: 20 },
+    { name: "n1", exclusive: false, ms: 30 },
+    { name: "e3", exclusive: true, ms: 10 },
+    { name: "n2", exclusive: false, ms: 15 },
+  ];
+  let activeExclusive = 0;
+  let peakExclusive = 0;
+  let overlapWithNormal = false;
+  let activeNormal = 0;
+  const out = await runPool(
+    items,
+    2,
+    async (item) => {
+      if (item.exclusive) {
+        activeExclusive += 1;
+        peakExclusive = Math.max(peakExclusive, activeExclusive);
+        if (activeNormal > 0) overlapWithNormal = true;
+      } else {
+        activeNormal += 1;
+        if (activeExclusive > 0) overlapWithNormal = true;
+      }
+      await new Promise((r) => setTimeout(r, item.ms));
+      if (item.exclusive) activeExclusive -= 1;
+      else activeNormal -= 1;
+      return item.name;
+    },
+    { isExclusive: (item) => item.exclusive },
+  );
+  assert.equal(peakExclusive, 1, "互斥任务任何时刻最多运行 1 个");
+  assert.equal(overlapWithNormal, true, "普通测试应与互斥任务并行执行");
+  assert.deepEqual(out, ["e1", "e2", "n1", "e3", "n2"]);
+
+  // 全部为互斥任务时依然依次跑完，不死锁、不丢项
+  let seqActive = 0;
+  let seqPeak = 0;
+  const seqOut = await runPool(
+    ["a", "b", "c"],
+    3,
+    async (item) => {
+      seqActive += 1;
+      seqPeak = Math.max(seqPeak, seqActive);
+      await new Promise((r) => setTimeout(r, 10));
+      seqActive -= 1;
+      return item;
+    },
+    { isExclusive: () => true },
+  );
+  assert.equal(seqPeak, 1);
+  assert.deepEqual(seqOut, ["a", "b", "c"]);
 });
 
 test("浏览器子测试超时后先允许退出清理，失去响应时强制结束", async (t) => {
