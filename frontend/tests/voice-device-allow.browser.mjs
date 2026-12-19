@@ -281,13 +281,15 @@ try {
   });
   await rejectClick;
   // 第 2 台（书桌小智）被拒后自动衔接到原第 3 台（客厅小智），且 role="status" 播报拒绝结果
+  const rejectStatus = page.locator('#voice-device-allow-status[role="status"]');
+  await rejectStatus.waitFor();
   assert.equal(await page.locator("#voice-device-allow-heading").textContent(), "客厅小智");
-  assert.match(await page.locator('#voice-device-allow-status[role="status"]').textContent(), /已拒绝设备「书桌小智」/);
+  assert.match(await rejectStatus.textContent(), /已拒绝设备「书桌小智」/);
 
   // C5/E5 允许成功后展示约 1.5s 成功反馈（不渲染拒绝按钮，还有下一台时按钮显示“下一台”），随后自动切到剩余设备
   await page.locator("#voice-device-allow-confirm").click();
   const statusBanner = page.locator('#voice-device-allow-status[role="status"]');
-  await statusBanner.waitFor();
+  await statusBanner.filter({ hasText: "已允许，现在唤醒小智即可对话" }).waitFor();
   assert.equal(await page.locator("#voice-device-allow-reject").count(), 0, "反馈态下不渲染拒绝接入按钮");
   assert.equal(await page.locator("#voice-device-allow-later").textContent(), "下一台", "队列还有下一台时按钮显示下一台");
   const statusText = await statusBanner.textContent();

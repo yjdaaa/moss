@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复画板横向滚偏、请求体超时误报解析失败及 6 项浏览器测试 CI 竞态
+
+- **现象**：无头 Linux CI（运行 `50481955810`）中 6 项浏览器测试失败：创作画板关闭连接弹窗回焦点后画布左移 224 px 被侧栏遮挡（`draw-layers`）；`api/client.js` 在收到 HTTP 200 响应头后若正文读取超时会误报「HTTP 200 响应解析失败」（`twin-estop`）；`usability-layout` 与 `voice-device-allow` 存在 React 异步提交/状态横幅竞态；`layered-s4` 与 `twin-render` 在无头 SwiftShader 并发下超时或低于软件渲染帧率门槛；本地全量回归还暴露 `draw-layers` 在预览自动展开抽屉后仍点背后 `#draw-tab-craft-btn` 的竞态。
+- **根因与修复**：`07-pages.css` 将 `.ob-draw-page .canvas-panel.ob-board` 改为 `overflow: clip`，禁止 Excalidraw `.SVGLayer`（`fixed 100vw`）被困后触发程序化左滚；`api/client.js` 在 `response.json().catch()` 遇 `request.timedOut()` 重抛超时错误并补 `apiClient.test.mjs` 单测；`usability-layout` 与 `voice-device-allow` 改等异步状态提交/横幅文案；`draw-layers` 预览后改点抽屉内 `#draw-drawer-tab-craft`；`layered-s4` 与 `twin-render` 冷启动等待放宽至 45 s 并按 1 s 窗口断言 `playing >= 5`（不放宽急停 4 s 超时及 `0x18` 断言）；`ci.yml` 设 `MOSS_BROWSER_JOBS: "2"` 缓解 SwiftShader 争抢。
+- **验证**：`draw-layers` 补修后单测通过（9.1 s）；全量 `node scripts/test-frontend-browser.mjs` 首次跑出 25/27（含 `twin-estop` / `layered-s4` / `twin-render` / `usability-layout` / `voice-device-allow` 均过，`draw-layers` 修复后过，`voice-dock` 偶发 1 次并发轮询竞态后单独复测通过 14.4 s）；SwiftShader 模式下 `twin-render` 与 `twin-estop` 通过；`npm --prefix frontend run lint`、`npm --prefix frontend test`（783/783）、`check-crate-layers.mjs` 与 `check-repo-hygiene.mjs` 通过；Linux Chromium 环境待 CI 复验（`partial`）。
+- **关联**：`frontend/src/styles/07-pages.css`、`frontend/src/api/client.js`、`frontend/tests/{apiClient.test.mjs,draw-layers.browser.mjs,layered-s4.browser.mjs,twin-render.browser.mjs,usability-layout.browser.mjs,voice-device-allow.browser.mjs}`、`.github/workflows/ci.yml`。
+
 ### 修复脚本生成 Python 字节码污染规范检查及工作台最近任务单测时区耦合
 
 - **现象**：运行 `asr_noise_mix.py` 的脚本与测试未传 `-B`，会在 `scripts/voice-bench/__pycache__/` 写入 `.pyc` 并被 `check-repo-hygiene.mjs` 按 UTF-8 文本解码触发误报；`frontend/tests/workbenchTextBorder.test.mjs` 用 `Date.UTC` 固定夹具在 `UTC-5`（`America/New_York`）下与 `now` 落到同一本地日历日，导致期望的 `11/25 ` 日期前缀被省略而失败。

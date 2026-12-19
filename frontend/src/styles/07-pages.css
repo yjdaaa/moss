@@ -227,7 +227,8 @@ input:not([type]):focus {
   border-radius: 0;
   box-shadow: none;
   background: #0d0d11 !important;
-  overflow: hidden;
+  /* 禁掉 overflow:hidden 的程序化滚动：Excalidraw .SVGLayer 为 fixed 100vw，关弹窗回焦点时会把画布左滚侧栏宽度 */
+  overflow: clip;
 }
 .ob-draw-page .canvas-panel.ob-board::before,
 .ob-draw-page .canvas-panel.ob-board::after {

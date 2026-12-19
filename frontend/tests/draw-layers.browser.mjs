@@ -307,9 +307,9 @@ try {
   assert.equal("layers" in previewRequests[0], false, "无元素归层时不得发送 layers 字段");
   assert.equal(previewRequests[0].mode, "vector");
 
-  // 2. 滑出「工艺与图层」抽屉并展开图层面板：验证气泵三态禁用原因与开启能力（Unknown -> Absent -> Present M8）
-  await page.locator("#draw-tab-craft-btn").click();
+  // 2. 预览成功后抽屉已打开在发送页：切换到「工艺与图层」标签并展开图层面板（Unknown -> Absent -> Present M8）
   await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator("#draw-drawer-tab-craft").click();
   await page.locator("#draw-layers-summary").click();
   assert.equal(await page.locator("#draw-layers-panel").evaluate((el) => el.open), true);
   assert.equal(await page.locator("#draw-layer-air-cut").isDisabled(), true);

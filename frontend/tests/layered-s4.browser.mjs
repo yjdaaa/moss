@@ -592,7 +592,8 @@ try {
   state.workflows = [layeredWorkflowRecord];
   await page.goto(new URL("/twin", local).href, { waitUntil: "domcontentloaded" });
   const twinLayerBox = page.locator("#twin-layer-status");
-  await twinLayerBox.waitFor({ state: "visible", timeout: 15_000 });
+  // /twin 懒加载 Three.js + 回退 Worker 解析刀路；Linux CI 无头 SwiftShader 并发下 15s 易超
+  await twinLayerBox.waitFor({ state: "visible", timeout: 45_000 });
   assert.match(await twinLayerBox.innerText(), /第 [123] \/ 3 层/);
   // 将推演时间进度拉到末尾切割层（触发 React 受控 range input 的原生 setter + input 事件）
   await page.evaluate(() => {

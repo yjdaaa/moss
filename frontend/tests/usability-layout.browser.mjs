@@ -419,7 +419,15 @@ try {
   await page.getByPlaceholder("输入要雕刻的字符...").fill("MOSS");
   await genBtn.click();
   await page.locator("#wb-registration").waitFor({ timeout: 10_000 });
-  assert.equal(await page.locator('[data-wb-card="feedback"]').getAttribute("data-wb-collapsed"), "false", "生成加工轨迹后加工反馈自动展开");
+  // FoldHeader 的 autoExpandKey 经 useEffect 更新，WbCard 再经 MutationObserver 同步 data-wb-collapsed
+  await page.waitForFunction(
+    () => document.querySelector('[data-wb-card="feedback"]')?.getAttribute("data-wb-collapsed") === "false",
+    null,
+    { timeout: 5_000 },
+  ).catch(async () => {
+    const actual = await page.locator('[data-wb-card="feedback"]').getAttribute("data-wb-collapsed");
+    assert.equal(actual, "false", "生成加工轨迹后加工反馈自动展开");
+  });
   await page.locator(".feedback-chip", { hasText: "刻太浅" }).click();
   assert.equal(await page.getByLabel("加工效果反馈").inputValue(), "刻太浅", "点击症状快捷胶囊填入反馈输入框");
   await page.locator("#wb-registration > summary").click();

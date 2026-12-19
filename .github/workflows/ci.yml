@@ -20,6 +20,9 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install and test frontend
+        env:
+          # 无头 Linux 使用 SwiftShader 软件 WebGL，4 并发会挤占主线程导致 4s 急停与 3D 首帧超时
+          MOSS_BROWSER_JOBS: "2"
         run: |
           node scripts/check-crate-layers.mjs
           node scripts/check-repo-hygiene.mjs

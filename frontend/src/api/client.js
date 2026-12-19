@@ -100,10 +100,13 @@ async function requestJson(path, init, options = {}) {
   const request = requestSignal(options);
   try {
     const response = await apiFetch(path, { ...init, signal: request.signal });
-    const data = await response.json().catch(() => ({
-      success: false,
-      result: `HTTP ${response.status} 响应解析失败`,
-    }));
+    const data = await response.json().catch((error) => {
+      if (request.timedOut()) throw error;
+      return {
+        success: false,
+        result: `HTTP ${response.status} 响应解析失败`,
+      };
+    });
     return { status: response.status, ok: response.ok, data };
   } catch (error) {
     if (request.timedOut()) {

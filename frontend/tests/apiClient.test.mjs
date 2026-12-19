@@ -40,6 +40,22 @@ test("getJson/postJson：传 timeoutMs 时挂起的请求到点中止并如实�
   assert.equal(seen[1].init.body, JSON.stringify({ action: "emergency_stop", confirmed: true }));
 });
 
+test("getJson/postJson：传 timeoutMs 时响应头已返回但读取正文超时，仍按超时报告而非响应解析失败", async () => {
+  await withFetch(async (_url, init = {}) => ({
+    status: 200,
+    ok: true,
+    json: () => new Promise((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+    }),
+  }), async () => {
+    const res = await postJson("/api/safe-action", { action: "emergency_stop", confirmed: true }, { timeoutMs: 30 });
+    assert.equal(res.ok, false);
+    assert.equal(res.timedOut, true);
+    assert.match(res.data.result, /超时/);
+    assert.doesNotMatch(res.data.result, /响应解析失败/);
+  });
+});
+
 test("getJson/postJson：不传 timeoutMs 时行为不变（无超时信号），并保留调用方 signal 的中止", async () => {
   const seen = [];
   await withFetch(async (url, init = {}) => {
