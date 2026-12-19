@@ -98,6 +98,7 @@ try {
   let simulateNextEditDrift = false;
   let simulateNextEditDriftToDisabledText = false;
   let simulateNextEditSlow = false;
+  let aiParseRequests = 0;
   const aiEditPayloads = [];
   const aiGeneratePayloads = [];
   const aiCancelPayloads = [];
@@ -398,6 +399,10 @@ try {
     if (url.pathname === "/api/draw/ai-settings") {
       return json({ success: true, result: drawStatus });
     }
+    if (url.pathname === "/api/draw/ai-parse-instruction") {
+      aiParseRequests += 1;
+      return route.abort("blockedbyclient");
+    }
     if (url.pathname === "/api/draw/ai-generate") {
       const b = body();
       aiGeneratePayloads.push(b);
@@ -636,6 +641,15 @@ try {
   await page.mouse.click(canvasBox.x + 660, canvasBox.y + 200);
   await page.locator(".draw-ai-bar").waitFor({ state: "visible", timeout: 10_000 });
 
+  async function assertDrawTextDisabled() {
+    const dialogs = page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible');
+    const status = page.locator('.draw-status-pill[role="status"]');
+    await status.filter({ hasText: /已停用/ }).or(dialogs).first().waitFor({ state: "visible", timeout: 5_000 });
+    assert.equal(await dialogs.count(), 0, "draw_text 停用时不应弹出上传确认框");
+    assert.match(await status.innerText(), /已停用/);
+    assert.equal(aiParseRequests, 0, "draw_text 停用时不应调用 ai-parse-instruction");
+  }
+
   // 4) draw_text=disabled 时提交自然语言指令：必须报错中止，0 次穿透调用 /api/draw/ai-edit
   drawStatus = {
     ...drawStatus,
@@ -663,7 +677,7 @@ try {
   };
   await page.locator(".draw-ai-bar-input").fill("给它戴顶草帽");
   await page.locator(".draw-ai-bar-form button[type='submit']").click();
-  await page.waitForTimeout(300);
+  await assertDrawTextDisabled();
   assert.equal(aiEditPayloads.length, 0, "draw_text 停用时绝不允许静默穿透到付费 ai-edit");
 
   // 5) 断言 A06：draw_text=unconfigured、draw_edit=registry_ref(tenant-a) → 遇 409 draw_ai_target_changed 刷新并重弹 /tenant-b 确认框
@@ -698,7 +712,7 @@ try {
   simulateNextEditDriftToDisabledText = true;
   await page.locator(".draw-ai-bar-input").fill("再加一点边框");
   await page.locator(".draw-ai-bar-form button[type='submit']").click();
-  await page.waitForTimeout(450);
+  await assertDrawTextDisabled();
   assert.equal(aiEditPayloads.length, 3, "I11: 409 刷新发现 draw_text 停用后绝不得再次发起 ai-edit 上传");
 
   // 7) I14：模拟降级回旧版本（/api/draw/ai-settings 不含 draw_image/draw_text 四态字段）再升回新版，核对槽位绑定与四态就绪度完整恢复

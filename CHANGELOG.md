@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 统一供应商账本 Phase 2 复审收口：画板每个实发 URL 发送前重算范围，并补齐 A01～A06 真实外发断言（P1-A 第 1 轮）
+
+- **现象**：画板出站校验用闭包自拼 URL，而生图/改图/文本/百炼异步各发送点另行拼接，百炼任务轮询 URL 完全未经范围核验；A01～A06 多条断言只测内部函数错误码、未统计真实 HTTP 外发，加工反馈在账本损坏时只报“密钥读取失败”。
+- **根因与修复**：`AsyncDrawTarget` 携带账本已核验 `CredentialBindingScope` 与自环端口，所有真实发送点统一经 `build_target_client`→`guard_url`（`verify_request_url_in_scope`）重算最终 URL 范围，失配或指向 MOSS 自身端口即拒发，百炼异步在付费提交前先核验派生轮询 URL 且范围拒绝不再被当临时错误重试；测试专用 Jev 端点 override 对账本来源不再生效；`initialized=0` 却修订号大于 0 判为损坏；加工反馈如实返回账本损坏原因；账本面板 409 刷新保留未保存草稿。
+- **验证**：`laser-api` 510 项含新增 HTTP 级 A01/A02/A03 矩阵（统计桩命中且断言未带 Authorization）、A06 单改修订号/协议、`guard_url` 范围回归，`laser-runtime` A05 各写入口 TEMP 触发器回滚，前端浏览器负向用例补弹窗/文案/零解析请求断言；真厂商联调标 `unverified`。
+- **关联**：`crates/laser-api/src/draw_ai_cloud.rs`、`crates/laser-api/src/draw_ai_cloud/async_upstream.rs`、`crates/laser-api/src/{feedback.rs,routes/system.rs}`、`crates/laser-runtime/src/provider_registry/{verify,storage,mod}.rs`、`frontend/src/components/draw/AiProviderRegistryPanel.jsx`。
+
 ### 语音全消费方接入统一供应商账本，落地热换即吊销、单调视觉代次与无状态文本单层切备（PR-10～PR-12，Phase 4 全量收口）
 
 - **现象**：统一模型供应商账本此前仅接入画板与激光反馈，语音 5 槽仍独立维护；HTTP 400 错误体读取超时易误判首字超时切备，语音对话与画板文本缺整轮不可逆切备门禁，视觉切槽 `A → B → A` 时存在旧代次照片回写风险。

@@ -52,9 +52,39 @@ pub(crate) struct AsyncDrawTarget {
     /// 模型目录明确声明仅支持 Chat 多模态生图（不含 ImagesEndpoint）时为 `true`。
     pub model_prefers_chat_image: bool,
     pub credential_revision: u64,
+    /// 账本来源已核验的绑定范围；每个真实发送 URL 都必须重算并与之一致（`None` 仅旧独立配置）。
+    pub verified_scope: Option<moss_ai_protocol::registry::CredentialBindingScope>,
+    pub forbid_ports: Vec<u16>,
     pub timeout_secs: u64,
     #[cfg(test)]
     pub poll_interval_override_ms: Option<u64>,
+}
+
+impl AsyncDrawTarget {
+    /// 发送前最后一道门：账本来源下，即将交给 HTTP 客户端的最终 URL（含异步任务轮询）必须落在已核验范围内，
+    /// 否则拒发（外发 0 次），杜绝“校验用的 URL”与“实发 URL”分叉。
+    pub(super) fn guard_url(&self, url: &str) -> Result<(), DrawAiError> {
+        let Some(scope) = self.verified_scope.as_ref() else {
+            return Ok(());
+        };
+        laser_runtime::provider_registry::verify_request_url_in_scope(
+            self.protocol,
+            scope,
+            url,
+            &self.forbid_ports,
+        )
+        .map_err(|err| DrawAiError::new(DrawAiErrorCode::InvalidSettings, err.user_message()))
+    }
+}
+
+/// 经范围核验后再建立锁定地址的异步客户端（所有账本来源的真实发送点统一走这里）。
+pub(crate) async fn build_target_client(
+    target: &AsyncDrawTarget,
+    url: &str,
+    deadline: Instant,
+) -> Result<reqwest::Client, DrawAiError> {
+    target.guard_url(url)?;
+    build_async_pinned_client(url, deadline, target.timeout_secs, true).await
 }
 
 #[derive(Debug)]
@@ -296,7 +326,7 @@ pub(super) async fn post_json_async(
     max_bytes: usize,
     deadline: Instant,
 ) -> Result<Value, AsyncReadError> {
-    let client = build_async_pinned_client(url, deadline, target.timeout_secs, true)
+    let client = build_target_client(target, url, deadline)
         .await
         .map_err(AsyncReadError::Fatal)?;
     let req = apply_protocol_auth(
@@ -743,7 +773,7 @@ async fn execute_openrouter_images_endpoint(
             "image_url": { "url": encode_png(image)? }
         }]);
     }
-    let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+    let client = build_target_client(target, &url, deadline).await?;
     let req = apply_protocol_auth(
         client.post(&url).json(&body),
         target.protocol,
@@ -782,7 +812,7 @@ async fn execute_chat_multimodal_image(
         None => None,
     };
     let body = build_chat_image_request(&target.model, prompt, ref_data_url.as_deref());
-    let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+    let client = build_target_client(target, &url, deadline).await?;
     let req = apply_protocol_auth(
         client.post(&url).json(&body),
         target.protocol,
@@ -861,7 +891,7 @@ async fn execute_compat_images_endpoint(
                 );
                 body.extend(png_bytes(image).map_err(AsyncReadError::Fatal)?);
                 body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-                let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true)
+                let client = build_target_client(target, &url, deadline)
                     .await
                     .map_err(AsyncReadError::Fatal)?;
                 let req = apply_protocol_auth(
@@ -917,10 +947,9 @@ async fn execute_compat_images_endpoint(
                 let url = url.clone();
                 let payload = build_body(with_rf);
                 async move {
-                    let client =
-                        build_async_pinned_client(&url, deadline, target.timeout_secs, true)
-                            .await
-                            .map_err(AsyncReadError::Fatal)?;
+                    let client = build_target_client(target, &url, deadline)
+                        .await
+                        .map_err(AsyncReadError::Fatal)?;
                     let req = apply_protocol_auth(
                         client.post(&url).json(&payload),
                         target.protocol,
@@ -998,7 +1027,7 @@ async fn execute_gemini_image(
         }
     };
     let body = build_gemini_image_request(prompt, ref_b64.as_deref(), Some(ratio));
-    let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+    let client = build_target_client(target, &url, deadline).await?;
     let req = apply_protocol_auth(
         client.post(&url).json(&body),
         ProviderProtocolFamily::GeminiNative,
@@ -1043,7 +1072,7 @@ async fn execute_dashscope_image(
             "input": {"messages": [{"role": "user", "content": content}]},
             "parameters": parameters,
         });
-        let client = build_async_pinned_client(&url, deadline, target.timeout_secs, true).await?;
+        let client = build_target_client(target, &url, deadline).await?;
         let req = apply_protocol_auth(
             client.post(&url).json(&body),
             target.protocol,
@@ -1097,8 +1126,11 @@ async fn execute_dashscope_image(
     )
     .map_err(|msg| DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg))?;
 
-    let submit_client =
-        build_async_pinned_client(&submit_url, deadline, target.timeout_secs, true).await?;
+    // 付费提交前先确认本目标派生的轮询 URL 同样落在已核验范围内：否则拒绝提交，杜绝“已付费却取不回结果”
+    target.guard_url(
+        &dashscope_task_poll_url(&target.base_url, "moss-scope-probe").map_err(invalid_output)?,
+    )?;
+    let submit_client = build_target_client(target, &submit_url, deadline).await?;
     let submit_req = apply_protocol_auth(
         submit_client
             .post(&submit_url)
@@ -1136,12 +1168,13 @@ async fn execute_dashscope_image(
         let _ = remaining_until(deadline, target.timeout_secs)?;
         poll_index = poll_index.saturating_add(1);
 
-        let poll_client =
-            match build_async_pinned_client(&poll_url, deadline, target.timeout_secs, true).await {
-                Ok(c) => c,
-                Err(err) if err.code == DrawAiErrorCode::DrawAiUpstreamTimeout => return Err(err),
-                Err(_) => continue,
-            };
+        // 范围门禁属确定性拒绝，立即返回；`continue` 仅留给 DNS / 建连类临时错误
+        target.guard_url(&poll_url)?;
+        let poll_client = match build_target_client(target, &poll_url, deadline).await {
+            Ok(c) => c,
+            Err(err) if err.code == DrawAiErrorCode::DrawAiUpstreamTimeout => return Err(err),
+            Err(_) => continue,
+        };
         let poll_req = apply_protocol_auth(
             poll_client.get(&poll_url),
             target.protocol,
@@ -1217,7 +1250,7 @@ pub(crate) async fn execute_gemini_text_outcome(
         }
     };
     let body = build_gemini_text_request(system_prompt, user_prompt, max_output_tokens);
-    let client = match build_async_pinned_client(&url, deadline, target.timeout_secs, true).await {
+    let client = match build_target_client(target, &url, deadline).await {
         Ok(c) => c,
         Err(err) => return (Err(err), false),
     };
@@ -1275,6 +1308,139 @@ mod tests {
             .build()
             .expect("tokio rt")
             .block_on(f)
+    }
+
+    fn scoped_target(
+        protocol: ProviderProtocolFamily,
+        base_url: &str,
+        forbid_ports: Vec<u16>,
+    ) -> AsyncDrawTarget {
+        let scope =
+            moss_ai_protocol::url::compute_effective_request_scope(protocol, base_url).unwrap();
+        AsyncDrawTarget {
+            protocol,
+            base_url: base_url.into(),
+            api_key: Some("sk-test".into()),
+            strict_local_gateway: false,
+            model: "m".into(),
+            image_dialect: ImageApiDialect::Auto,
+            model_prefers_chat_image: false,
+            credential_revision: 1,
+            verified_scope: Some(scope),
+            forbid_ports,
+            timeout_secs: 5,
+            #[cfg(test)]
+            poll_interval_override_ms: None,
+        }
+    }
+
+    /// P1-A 第 1 轮 #1：实发 URL（含百炼异步轮询）必须落在已核验范围内，否则拒发；自环端口同样拒发。
+    #[test]
+    fn guard_url_rejects_any_real_send_url_outside_verified_scope() {
+        let dash = scoped_target(
+            ProviderProtocolFamily::DashScope,
+            "https://relay.example.test/tenant-a",
+            Vec::new(),
+        );
+        let route =
+            moss_ai_protocol::image_async_task::resolve_dashscope_image_route("wan2.6-t2i", false)
+                .unwrap();
+        dash.guard_url(&dashscope_async_submit_url(&dash.base_url, route))
+            .expect("同租户提交 URL 放行");
+        dash.guard_url(&dashscope_task_poll_url(&dash.base_url, "task-abc123").unwrap())
+            .expect("同租户轮询 URL 放行");
+        dash.guard_url(&text_chat_url(dash.protocol, &dash.base_url))
+            .expect("同租户文本 URL 放行");
+        for foreign_base in [
+            "https://relay.example.test/tenant-b",
+            "https://other.example.test/tenant-a",
+            "http://relay.example.test/tenant-a",
+        ] {
+            let poll = dashscope_task_poll_url(foreign_base, "task-abc123").unwrap();
+            assert!(
+                dash.guard_url(&poll).is_err(),
+                "跨租户/跨源轮询 URL 必须拒发：{poll}"
+            );
+            let submit = dashscope_async_submit_url(foreign_base, route);
+            assert!(
+                dash.guard_url(&submit).is_err(),
+                "跨租户/跨源提交 URL 必须拒发：{submit}"
+            );
+        }
+
+        let local = scoped_target(
+            ProviderProtocolFamily::LocalGateway,
+            "http://127.0.0.1:11434/v1",
+            vec![8766],
+        );
+        local
+            .guard_url(&joined_url(&local.base_url, "images/generations"))
+            .expect("本机网关同端口放行");
+        assert!(
+            local
+                .guard_url(&joined_url(
+                    "http://127.0.0.1:8766/v1",
+                    "images/generations"
+                ))
+                .is_err(),
+            "指向 MOSS 自身监听端口必须拒发"
+        );
+        assert!(
+            local
+                .guard_url(&joined_url("http://127.0.0.1:11435/v1", "chat/completions"))
+                .is_err(),
+            "同机不同端口属于不同范围，必须拒发"
+        );
+
+        let mut legacy = scoped_target(
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.example.test/v1",
+            Vec::new(),
+        );
+        legacy.verified_scope = None;
+        legacy
+            .guard_url("https://anywhere.example.test/v1/chat/completions")
+            .expect("旧独立配置路径不受账本范围门禁影响");
+    }
+
+    /// P1-A 第 2 轮 #1：范围不符时百炼异步在付费提交前即确定性拒绝（桩命中 0 次、立即返回 `invalid_settings`，不重试到超时）。
+    #[test]
+    fn dashscope_async_scope_mismatch_rejects_before_paid_submit_without_retry() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let mut target = scoped_target(
+            ProviderProtocolFamily::DashScope,
+            &format!("http://127.0.0.1:{port}/tenant-a"),
+            Vec::new(),
+        );
+        target.model = "wan2.6-t2i".into();
+        target.verified_scope = Some(
+            moss_ai_protocol::url::compute_effective_request_scope(
+                ProviderProtocolFamily::DashScope,
+                &format!("http://127.0.0.1:{port}/tenant-b"),
+            )
+            .unwrap(),
+        );
+        let started = Instant::now();
+        let err = run_async(execute_dashscope_image(
+            &target,
+            "一只猫",
+            None,
+            None,
+            Instant::now() + Duration::from_secs(30),
+        ))
+        .unwrap_err();
+        assert_eq!(err.code, DrawAiErrorCode::InvalidSettings, "{err:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "确定性拒绝必须立即返回，不得重试到超时：{:?}",
+            started.elapsed()
+        );
+        assert!(
+            listener.accept().is_err(),
+            "范围失配时付费提交与轮询都不得命中上游桩"
+        );
     }
 
     #[test]

@@ -704,7 +704,7 @@ impl ApiService {
                         self.runtime_path.as_deref(),
                         &forbid_ports,
                     )
-                    .map_err(|_| (500, "密钥读取失败".into()))?
+                    .map_err(|error| (500, format!("统一供应商账本或密钥读取失败：{error:?}")))?
                 }
                 None => laser_runtime::jev_feedback::resolve_jev_feedback_config_in_runtime_dir_with_ports(
                     &settings,
@@ -712,7 +712,7 @@ impl ApiService {
                     self.runtime_path.as_deref(),
                     &forbid_ports,
                 )
-                .map_err(|_| (500, "密钥读取失败".into()))?,
+                .map_err(|error| (500, format!("统一供应商账本或密钥读取失败：{error:?}")))?,
             };
             let mut state = json!({"feedback_text": text, "original_params": params.json()});
             for key in ["material", "thickness_mm", "laser_mode", "engraving_mode"] {
@@ -756,6 +756,9 @@ impl ApiService {
                     let openrouter_endpoint = self
                         .jev_endpoint_override
                         .as_deref()
+                        .filter(|_| {
+                            resolved.source != laser_runtime::jev_feedback::JevFeedbackSource::RegistryOpenRouter
+                        })
                         .unwrap_or(resolved.endpoint.as_str());
                     #[cfg(not(test))]
                     let openrouter_endpoint = resolved.endpoint.as_str();

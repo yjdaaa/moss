@@ -270,6 +270,11 @@ pub(crate) fn evaluate_registry_lifecycle_conn(
     let secret_names = list_registry_secret_names_conn(conn)?;
 
     if !initialized {
+        if registry_revision != 0 {
+            return Err(ProviderRegistryError::CorruptedOrInconsistent(
+                "账本未初始化但修订号不为零".into(),
+            ));
+        }
         if !providers.is_empty() || !slots.is_empty() || !secret_names.is_empty() {
             return Err(ProviderRegistryError::CorruptedOrInconsistent(
                 "检测到未初始化账本却残留供应商记录或 ai.provider.* 密钥".into(),

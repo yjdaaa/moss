@@ -663,6 +663,10 @@ impl ApiService {
             let endpoint = self
                 .jev_endpoint_override
                 .as_deref()
+                .filter(|_| {
+                    resolved.source
+                        != laser_runtime::jev_feedback::JevFeedbackSource::RegistryOpenRouter
+                })
                 .unwrap_or(resolved.endpoint.as_str());
             #[cfg(not(test))]
             let endpoint = resolved.endpoint.as_str();

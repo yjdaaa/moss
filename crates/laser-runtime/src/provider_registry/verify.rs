@@ -60,6 +60,23 @@ fn check_not_self_loopback_port(
     Ok(())
 }
 
+/// 发送前最后一道门：`effective_request_url`（即将交给 HTTP 客户端的真实最终 URL，含异步任务轮询 URL）
+/// 重算出的范围必须与已核验目标的 `CredentialBindingScope` 完全一致，且不得指向 MOSS 自身监听端口。
+pub fn verify_request_url_in_scope(
+    protocol: ProviderProtocolFamily,
+    verified_scope: &CredentialBindingScope,
+    effective_request_url: &str,
+    forbid_self_ports: &[u16],
+) -> Result<(), ProviderRegistryError> {
+    let actual = compute_effective_request_scope(protocol, effective_request_url)
+        .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
+    check_not_self_loopback_port(&actual, forbid_self_ports)?;
+    if actual != *verified_scope {
+        return Err(ProviderRegistryError::EffectiveUrlScopeMismatch);
+    }
+    Ok(())
+}
+
 /// 经发网前实时核验的出站目标（手写 `Debug` 隐藏密钥明文）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct VerifiedOutboundTarget {

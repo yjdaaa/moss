@@ -229,6 +229,10 @@ struct ResolvedDrawOutbound {
     image_dialect: ImageApiDialect,
     model_prefers_chat_image: bool,
     credential_revision: u64,
+    /// 账本来源已核验的绑定范围；发送前每个真实最终 URL（含异步轮询）都必须重算并与之一致（`None` 仅旧独立配置）。
+    verified_scope: Option<moss_ai_protocol::registry::CredentialBindingScope>,
+    /// 自环端口黑名单快照（仅与 `verified_scope` 配套使用）。
+    forbid_ports: Vec<u16>,
     /// Phase 4 / PR-11：仅 `draw_text` 槽位允许的单层已核验备用目标（`draw_image` 恒为 `None`）。
     fallback: Option<Box<ResolvedDrawOutbound>>,
 }
@@ -248,6 +252,8 @@ impl ResolvedDrawOutbound {
             image_dialect: self.image_dialect,
             model_prefers_chat_image: self.model_prefers_chat_image,
             credential_revision: self.credential_revision,
+            verified_scope: self.verified_scope.clone(),
+            forbid_ports: self.forbid_ports.clone(),
             timeout_secs,
             #[cfg(test)]
             poll_interval_override_ms: poll_override_ms,
@@ -958,6 +964,8 @@ impl ApiService {
                             image_dialect: ImageApiDialect::Auto,
                             model_prefers_chat_image: false,
                             credential_revision: fb_out.key_revision,
+                            verified_scope: Some(fb_out.binding_scope.clone()),
+                            forbid_ports: forbid_ports.clone(),
                             fallback: None,
                         })
                     })
@@ -973,6 +981,8 @@ impl ApiService {
                     image_dialect,
                     model_prefers_chat_image: captured_prefers_chat_image,
                     credential_revision: target.outbound.key_revision,
+                    verified_scope: Some(target.outbound.binding_scope.clone()),
+                    forbid_ports: forbid_ports.clone(),
                     fallback: resolved_fallback,
                 });
             }
@@ -1022,6 +1032,8 @@ impl ApiService {
             image_dialect: ImageApiDialect::Auto,
             model_prefers_chat_image: false,
             credential_revision: 0,
+            verified_scope: None,
+            forbid_ports: Vec::new(),
             fallback: None,
         })
     }

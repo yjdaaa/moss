@@ -50,6 +50,13 @@ test("RegistryRef 改图授权缓存键隔离同源不同租户路径与协议�
   const keyA = buildRegistryEditConsentKey(chA);
   const keyB = buildRegistryEditConsentKey(chB);
   assert.notEqual(keyA, keyB, "同源不同租户路径必须隔离本地同意缓存键");
+  const otherProtocolKey = buildRegistryEditConsentKey({
+    ...chA,
+    protocol: "openai_compat",
+    binding_scope: { ...chA.binding_scope, protocol: "openai_compat" },
+  });
+  assert.ok(otherProtocolKey);
+  assert.notEqual(keyA, otherProtocolKey, "同源同租户仅换协议也必须重新确认");
   assert.equal(
     keyA,
     "moss.draw.aiEditConsent.v2:p_ds:dashscope:https://relay.example:443:/tenant-a",

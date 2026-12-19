@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 
-use laser_runtime::db::{RuntimeDb, SCHEMA_VERSION};
+use laser_runtime::db::{RuntimeDb, SCHEMA_VERSION, SchemaError};
 use laser_runtime::provider_registry::{
     ALL_SLOT_KINDS, CreateProviderInput, KeyAction, LegacyImportCommitRequest,
-    LegacyImportPreviewStore, SlotResolution, UpdateProviderInput, UpsertProviderModelInput,
-    cleanup_unreferenced_legacy_secrets, commit_legacy_import, create_provider, delete_provider,
-    delete_provider_model, evaluate_registry_lifecycle, merge_provider_models,
-    preview_legacy_import, provider_api_key_secret_name, provider_binding_scope_secret_name,
-    read_provider_record, read_registry_snapshot, resolve_slot_for_outbound, set_slot_binding,
-    update_provider, upsert_provider_model, verify_draft_outbound_url,
-    verify_effective_url_and_load_secret, verify_provider_outbound_target,
+    LegacyImportPreviewStore, ProviderRegistryError, SlotResolution, UpdateProviderInput,
+    UpsertProviderModelInput, cleanup_unreferenced_legacy_secrets, commit_legacy_import,
+    create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
+    merge_provider_models, preview_legacy_import, provider_api_key_secret_name,
+    provider_binding_scope_secret_name, read_provider_record, read_registry_snapshot,
+    resolve_slot_for_outbound, set_slot_binding, update_provider, upsert_provider_model,
+    verify_draft_outbound_url, verify_effective_url_and_load_secret,
+    verify_provider_outbound_target,
 };
 use moss_ai_protocol::capability::{
     CapabilityProvenance, ModelCapability, ProviderModelEntry, ProviderModelSource,
@@ -27,6 +28,19 @@ fn open_db() -> RuntimeDb {
     db
 }
 
+fn sample_dashscope_input(expected_rev: u64, url: &str, key: &str) -> CreateProviderInput {
+    CreateProviderInput {
+        name: "百炼主账号".into(),
+        protocol: ProviderProtocolFamily::DashScope,
+        gateway_preset: None,
+        enabled: true,
+        base_url: url.into(),
+        key_requirement: KeyRequirement::Required,
+        api_key: Some(key.into()),
+        expected_registry_revision: expected_rev,
+    }
+}
+
 fn create_sample_dashscope(
     db: &RuntimeDb,
     expected_rev: u64,
@@ -35,16 +49,7 @@ fn create_sample_dashscope(
 ) -> (String, u64) {
     let res = create_provider(
         db,
-        CreateProviderInput {
-            name: "百炼主账号".into(),
-            protocol: ProviderProtocolFamily::DashScope,
-            gateway_preset: None,
-            enabled: true,
-            base_url: url.into(),
-            key_requirement: KeyRequirement::Required,
-            api_key: Some(key.into()),
-            expected_registry_revision: expected_rev,
-        },
+        sample_dashscope_input(expected_rev, url, key),
         1_700_000_000_000,
     )
     .unwrap();
@@ -533,6 +538,150 @@ fn assertion_a04_legacy_import_rejects_snapshot_drift_and_preserves_slot_binding
     assert!(replay.idempotent_replay);
     assert_eq!(replay.created_provider_ids, committed.created_provider_ids);
     assert_eq!(read_registry_snapshot(&db).unwrap().providers.len(), 2);
+}
+
+fn assert_last_write_rolled_back<T: std::fmt::Debug>(
+    db: &RuntimeDb,
+    event: &str,
+    write: impl FnOnce() -> Result<T, ProviderRegistryError>,
+) {
+    // 未初始化时公开快照也会补齐 8 个独立槽位，必须另核对落盘行数。
+    let snapshot = || {
+        (
+            read_registry_snapshot(db).unwrap(),
+            db.test_query_i64("SELECT COUNT(*) FROM ai_providers")
+                .unwrap(),
+            db.test_query_i64("SELECT COUNT(*) FROM ai_slots").unwrap(),
+            db.test_query_i64("SELECT COUNT(*) FROM ai_import_receipts")
+                .unwrap(),
+            db.test_query_strings(
+                "SELECT json_array(name, value, updated_at) FROM app_secrets
+                 WHERE name GLOB 'ai.provider.*' ORDER BY name",
+            )
+            .unwrap(),
+        )
+    };
+    let before = snapshot();
+    // AFTER + FAIL 保留末条语句已写入的行，只有生产事务回滚才能恢复原状。
+    db.test_execute_batch(&format!(
+        "CREATE TEMP TRIGGER fail_last_write AFTER {event}
+         BEGIN SELECT RAISE(FAIL, 'a05_last_write'); END;"
+    ))
+    .unwrap();
+    let err = write().unwrap_err();
+    assert_eq!(err.error_code(), "registry_db_error", "{event}: {err:?}");
+    assert!(
+        matches!(&err, ProviderRegistryError::Db(SchemaError::Sql(sql)) if sql.to_string() == "a05_last_write"),
+        "{event}: {err:?}"
+    );
+    assert!(db.test_connection().is_autocommit(), "{event}");
+    assert_eq!(snapshot(), before, "{event}");
+    db.test_execute_batch("DROP TRIGGER temp.fail_last_write")
+        .unwrap();
+}
+
+#[test]
+fn assertion_a05_first_create_rolls_back_initialization_on_scope_insert_failure() {
+    let db = open_db();
+    let input = sample_dashscope_input(
+        0,
+        "https://relay.example.com/compatible-mode/v1",
+        "sk-first",
+    );
+    assert_last_write_rolled_back(
+        &db,
+        "INSERT ON app_secrets WHEN NEW.name GLOB 'ai.provider.*.binding_scope'
+         AND (SELECT COUNT(*) FROM ai_slots) = 8",
+        || create_provider(&db, input, 1_000),
+    );
+}
+
+#[test]
+fn assertion_a05_update_slot_and_delete_roll_back_on_last_write_failure() {
+    let db = open_db();
+    let (pid, rev) = create_sample_dashscope(
+        &db,
+        0,
+        "https://relay.example.com/tenant-a/compatible-mode/v1",
+        "sk-before",
+    );
+    assert_last_write_rolled_back(&db, "UPDATE ON ai_providers", || {
+        update_provider(
+            &db,
+            &pid,
+            UpdateProviderInput {
+                name: "百炼新租户".into(),
+                protocol: ProviderProtocolFamily::DashScope,
+                gateway_preset: None,
+                enabled: true,
+                base_url: "https://relay.example.com/tenant-b/compatible-mode/v1".into(),
+                key_requirement: KeyRequirement::Required,
+                key_action: KeyAction::Set {
+                    value: "sk-after".into(),
+                },
+                expected_registry_revision: rev,
+            },
+            1_700_000_001_000,
+        )
+    });
+    let provider = read_provider_record(&db, &pid).unwrap().unwrap();
+    assert_last_write_rolled_back(
+        &db,
+        "UPDATE ON ai_slots WHEN NEW.slot_kind = 'draw_image'",
+        || {
+            set_slot_binding(
+                &db,
+                ModelSlotKind::DrawImage,
+                SlotBinding::RegistryRef {
+                    provider_id: pid.clone(),
+                    model_id: "qwen-image-2.0-pro".into(),
+                    expected_binding_scope: provider.binding_scope,
+                    extras: SlotExtras::default(),
+                    fallback: None,
+                },
+                rev,
+                false,
+                false,
+                1_700_000_002_000,
+            )
+        },
+    );
+    assert_last_write_rolled_back(
+        &db,
+        "DELETE ON app_secrets WHEN OLD.name GLOB 'ai.provider.*.binding_scope'",
+        || delete_provider(&db, &pid, rev, 1_700_000_003_000),
+    );
+}
+
+#[test]
+fn assertion_a05_import_receipt_failure_rolls_back_all_providers_and_secrets() {
+    let db = open_db();
+    db.set_secret("draw_ai_api_key", "sk-draw", 1.0).unwrap();
+    db.set_secret("jev_api_key", "sk-jev", 1.0).unwrap();
+    let settings = json!({
+        "draw_ai": { "provider": "openrouter", "base_url": "https://openrouter.ai/api/v1" }
+    });
+    let settings = settings.as_object().unwrap();
+    let store = LegacyImportPreviewStore::new();
+    let preview = preview_legacy_import(&db, settings, &store, 1_000).unwrap();
+    assert_eq!(preview.candidates.len(), 2);
+    assert!(preview.candidates.iter().all(|candidate| candidate.has_key));
+    let request = LegacyImportCommitRequest {
+        preview_token: preview.preview_token,
+        import_idempotency_key: "idem-a05".into(),
+        selected_candidate_ids: preview
+            .candidates
+            .into_iter()
+            .map(|c| c.candidate_id)
+            .collect(),
+        expected_registry_revision: 0,
+    };
+    assert_last_write_rolled_back(
+        &db,
+        "INSERT ON ai_import_receipts WHEN (SELECT COUNT(*) FROM ai_providers) = 2
+         AND (SELECT COUNT(*) FROM app_secrets WHERE name GLOB 'ai.provider.*') = 4",
+        || commit_legacy_import(&db, settings, &store, request, 2_000),
+    );
 }
 
 #[test]

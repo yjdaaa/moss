@@ -1,3 +1,4 @@
+use super::draw_ai_phase3::StubHttpServer;
 use super::*;
 
 use std::io::{Read, Write};
@@ -6,7 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laser_contracts::CallerContext;
-use serde_json::json;
+use laser_contracts::draw_ai::DrawAiExpectedTarget;
+use serde_json::{Value, json};
 
 fn build_test_service() -> (tempfile::TempDir, ApiService) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -387,6 +389,286 @@ fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
+const CORRUPT_REGISTRY: (u16, &str) = (500, "registry_corrupted_or_inconsistent");
+const INVALID_DRAW_SETTINGS: (u16, &str) = (400, "invalid_settings");
+
+struct OutboundFixture {
+    _dir: tempfile::TempDir,
+    service: ApiService,
+    registry: StubHttpServer,
+    legacy: StubHttpServer,
+    target: DrawAiExpectedTarget,
+}
+
+impl OutboundFixture {
+    fn new() -> Self {
+        let (dir, mut service) = build_test_service();
+        let start = || {
+            StubHttpServer::start(|_| {
+                (
+                    401,
+                    "application/json".into(),
+                    b"{}".to_vec(),
+                    std::time::Duration::ZERO,
+                )
+            })
+        };
+        let legacy = start();
+        let registry = start();
+        let (status, saved) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-settings",
+            &json!({
+                "settings": {
+                    "enabled": true, "provider": "openai_compat",
+                    "base_url": format!("{}/v1", legacy.base_url),
+                    "image_model": "gpt-image-1", "edit_model": "gpt-image-1", "svg_model": "gpt-4o-mini"
+                },
+                "api_key": "legacy-draw-key"
+            }),
+            CallerContext::Desktop,
+        );
+        assert_eq!(status, 200, "{saved}");
+        service.jev_endpoint_override = Some(format!("{}/decisions", legacy.base_url));
+        laser_runtime::settings_store::update(
+            &laser_runtime::settings_store::settings_path(dir.path()),
+            |settings| {
+                settings.insert("jev_enabled".into(), json!(true));
+                Ok(())
+            },
+        )
+        .unwrap();
+        let db = service.runtime_db.as_ref().unwrap();
+        db.lock()
+            .unwrap()
+            .set_secret("jev_api_key", "legacy-jev-key", 1.0)
+            .unwrap();
+        laser_runtime::RuntimeStore::put(
+            db.as_ref(),
+            &laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: "wf-registry".into(),
+                status: Some("completed".into()),
+                payload: json!({
+                    "workflow_id": "wf-registry", "status": "completed",
+                    "input": {"material": "椴木", "thickness_mm": 3.0, "laser_mode": "engrave"},
+                    "artifacts": {"actual_params": {
+                        "laser_max_power": 500, "power_scale": 1000, "feed_rate": 1500, "passes": 1
+                    }}
+                }),
+            },
+        )
+        .unwrap();
+
+        let (status, created) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers",
+            &json!({
+                "name": "本机网关", "protocol": "local_gateway", "gateway_preset": "one_api",
+                "enabled": true, "base_url": format!("{}/v1", registry.base_url),
+                "key_requirement": "optional", "api_key": "registry-local-token",
+                "expected_registry_revision": 0
+            }),
+            CallerContext::Desktop,
+        );
+        assert_eq!(status, 200, "{created}");
+        let provider = &created["result"]["data"];
+        assert_eq!(provider["has_key"], true);
+        let mut target = DrawAiExpectedTarget {
+            provider_id: provider["id"].as_str().unwrap().into(),
+            protocol: provider["protocol"].as_str().unwrap().into(),
+            binding_scope: serde_json::from_value(provider["binding_scope"].clone()).unwrap(),
+            registry_revision: created["result"]["registry_revision"].as_u64().unwrap(),
+        };
+        for (slot, model) in [
+            ("draw_image", "gpt-image-1"),
+            ("draw_text", "gpt-4o-mini"),
+            ("laser_feedback", "jev-local-model"),
+        ] {
+            let mut binding = json!({
+                "mode": "registry_ref", "provider_id": target.provider_id,
+                "model_id": model, "expected_binding_scope": target.binding_scope
+            });
+            if slot == "draw_text" {
+                binding["fallback"] = json!({
+                    "provider_id": target.provider_id, "model_id": "backup-text",
+                    "expected_binding_scope": target.binding_scope
+                });
+            }
+            let (status, bound) = service.dispatch_json(
+                "PUT",
+                &format!("/api/ai/slots/{slot}"),
+                &json!({"binding": binding, "expected_registry_revision": target.registry_revision}),
+                CallerContext::Desktop,
+            );
+            assert_eq!(status, 200, "{slot}: {bound}");
+            target.registry_revision = bound["result"]["registry_revision"].as_u64().unwrap();
+        }
+        Self {
+            _dir: dir,
+            service,
+            registry,
+            legacy,
+            target,
+        }
+    }
+
+    fn corrupt(&self, sql: &str) {
+        self.service
+            .runtime_db
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .test_execute_batch(sql)
+            .unwrap();
+    }
+
+    fn assert_rejected(&self, case: &str, path: &str, body: Value, expected: (u16, &str)) {
+        let session = self.service.enable_desktop_session().unwrap();
+        let payload = body.to_string();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:8766\r\nX-Moss-Desktop-Session: {session}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+            payload.len()
+        );
+        let raw = self
+            .service
+            .handle_http_from(request.as_bytes(), true, "127.0.0.1", None);
+        let response = parse_json_response(&raw);
+        for stub in [&self.registry, &self.legacy] {
+            let requests = stub.captured();
+            assert!(
+                requests
+                    .iter()
+                    .all(|req| req.header("authorization").is_none()),
+                "{case} {path} 向 {} 外发了 Authorization",
+                stub.base_url
+            );
+            assert_eq!(requests.len(), 0, "{case} {path} 命中 {}", stub.base_url);
+        }
+        let (status, code) = expected;
+        assert!(
+            raw.starts_with(format!("HTTP/1.1 {status} ").as_bytes()),
+            "{case} {path}: {response}"
+        );
+        if path == "/api/feedback" {
+            // 加工反馈路由以纯文本 500 返回真实原因，不带结构化 error_code
+            assert!(
+                response["result"].as_str().unwrap().contains("账本"),
+                "{case} {path}: {response}"
+            );
+            return;
+        }
+        assert_eq!(
+            response["detail"]["error_code"], code,
+            "{case} {path}: {response}"
+        );
+        if expected == INVALID_DRAW_SETTINGS || expected == CORRUPT_REGISTRY {
+            assert!(
+                response["result"].as_str().unwrap().contains("账本"),
+                "{case} {path}: {response}"
+            );
+        }
+    }
+}
+
+fn edit_body(target: &DrawAiExpectedTarget) -> Value {
+    json!({
+        "image_data_url": tiny_png_data_url(), "instruction": "加深轮廓",
+        "size": {"width_mm": 50.0, "height_mm": 50.0}, "expected_target": target
+    })
+}
+
+fn feedback_body() -> Value {
+    json!({"workflow_id": "wf-registry", "feedback_text": "雕刻偏浅"})
+}
+
+fn generate_body() -> Value {
+    json!({"prompt": "一只猫", "preset": "line_art"})
+}
+
+#[test]
+fn assertion_a01_http_tampered_base_url_blocks_draw_and_probe_at_both_origins() {
+    let fixture = OutboundFixture::new();
+    fixture.corrupt(&format!(
+        "UPDATE ai_providers SET base_url = '{}/v1'",
+        fixture.legacy.base_url
+    ));
+    fixture.assert_rejected(
+        "A01",
+        "/api/draw/ai-generate",
+        generate_body(),
+        INVALID_DRAW_SETTINGS,
+    );
+    fixture.assert_rejected(
+        "A01",
+        "/api/ai/providers/test",
+        json!({"provider_id": fixture.target.provider_id}),
+        CORRUPT_REGISTRY,
+    );
+}
+
+#[test]
+fn assertion_a02_http_optional_gateway_wrong_key_scope_blocks_draw_and_feedback_without_auth() {
+    let fixture = OutboundFixture::new();
+    fixture.corrupt(&format!(
+        "UPDATE app_secrets SET value = json_set(value, '$.canonical_origin', '{}')
+         WHERE name GLOB 'ai.provider.*.binding_scope'",
+        fixture.legacy.base_url
+    ));
+    fixture.assert_rejected(
+        "A02",
+        "/api/draw/ai-generate",
+        generate_body(),
+        INVALID_DRAW_SETTINGS,
+    );
+    fixture.assert_rejected("A02", "/api/feedback", feedback_body(), CORRUPT_REGISTRY);
+}
+
+#[test]
+fn assertion_a03_http_corruption_matrix_blocks_registry_and_legacy_outbound() {
+    const RESET_FLAG: &str = "UPDATE ai_registry_meta SET initialized = 0;
+        DELETE FROM ai_slots; DELETE FROM ai_providers; DELETE FROM app_secrets WHERE name GLOB 'ai.provider.*'";
+    for sql in [
+        "UPDATE ai_slots SET binding_json = '{' WHERE slot_kind = 'draw_text'",
+        "UPDATE ai_providers SET binding_scope_json = '{'",
+        "UPDATE ai_providers SET models_json = '{'",
+        "UPDATE app_secrets SET value = '{' WHERE name GLOB 'ai.provider.*.binding_scope'",
+        "DROP TABLE ai_slots",
+        "DROP TABLE ai_registry_meta",
+        "DROP TABLE ai_providers",
+        "DELETE FROM ai_slots WHERE slot_kind = 'draw_image'",
+        "UPDATE ai_registry_meta SET schema_version = 99",
+        "DELETE FROM app_secrets WHERE name GLOB 'ai.provider.*.binding_scope'",
+        "UPDATE ai_slots SET binding_json = json_set(binding_json, '$.provider_id', 'prov_missing')
+         WHERE slot_kind = 'draw_image'",
+        "UPDATE ai_slots SET binding_json = json_set(binding_json, '$.fallback.provider_id', 'prov_missing')
+         WHERE slot_kind = 'draw_text'",
+        RESET_FLAG,
+    ] {
+        let fixture = OutboundFixture::new();
+        fixture.corrupt(sql);
+        let id = &fixture.target.provider_id;
+        let refresh = format!("/api/ai/providers/{id}/models/refresh");
+        // 按 ID 的两个入口先查供应商，全部记录被清空时直接返回 404。
+        let by_id = if sql == RESET_FLAG { (404, "provider_not_found") } else { CORRUPT_REGISTRY };
+        for (path, body, error) in [
+            ("/api/draw/ai-generate", generate_body(), INVALID_DRAW_SETTINGS),
+            ("/api/draw/ai-edit", edit_body(&fixture.target), INVALID_DRAW_SETTINGS),
+            ("/api/draw/ai-parse-instruction", json!({
+                "instruction": "加粗", "is_bitmap": true,
+                "current_width_mm": 40.0, "current_height_mm": 40.0, "surface_only_material": false
+            }), INVALID_DRAW_SETTINGS),
+            ("/api/draw/ai-test", json!({"action": "test"}), INVALID_DRAW_SETTINGS),
+            ("/api/feedback", feedback_body(), CORRUPT_REGISTRY),
+            ("/api/ai/providers/test", json!({"provider_id": id}), by_id),
+            (refresh.as_str(), json!({}), by_id),
+        ] {
+            fixture.assert_rejected(sql, path, body, error);
+        }
+    }
+}
+
 #[test]
 fn assertion_a04_http_legacy_import_rejects_drift_and_is_idempotent() {
     let (dir, service) = build_test_service();
@@ -447,6 +729,15 @@ fn assertion_a04_http_legacy_import_rejects_drift_and_is_idempotent() {
         drift_body["detail"]["error_code"],
         "import_snapshot_changed"
     );
+    let (status, snapshot) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(status, 200, "{snapshot}");
+    assert_eq!(snapshot["result"]["providers"], json!([]));
+    assert_eq!(snapshot["result"]["registry_revision"], 0);
 
     // 重新预览并提交
     let (_, prev2) = service.dispatch_json(
@@ -494,6 +785,49 @@ fn assertion_a04_http_legacy_import_rejects_drift_and_is_idempotent() {
     );
     assert_eq!(st_rep, 200, "{rep_body}");
     assert_eq!(rep_body["result"]["idempotent_replay"], true);
+}
+
+#[test]
+fn assertion_a06_http_edit_rejects_stale_revision_alone_without_upload() {
+    let fixture = OutboundFixture::new();
+    let target = &fixture.target;
+    let (status, updated) = fixture.service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{}/models/unrelated", target.provider_id),
+        &json!({"expected_registry_revision": target.registry_revision}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(
+        updated["result"]["registry_revision"],
+        target.registry_revision + 1
+    );
+    fixture.assert_rejected(
+        "只改修订号",
+        "/api/draw/ai-edit",
+        edit_body(target),
+        (409, "draw_ai_target_changed"),
+    );
+}
+
+#[test]
+fn assertion_a06_http_edit_rejects_protocol_only_drift_without_upload() {
+    let fixture = OutboundFixture::new();
+    let mut target = fixture.target.clone();
+    target.protocol = "openai_compat".into();
+    fixture.assert_rejected(
+        "只改协议字段",
+        "/api/draw/ai-edit",
+        edit_body(&target),
+        (409, "draw_ai_target_changed"),
+    );
+    target.binding_scope.protocol = target.protocol.clone();
+    fixture.assert_rejected(
+        "同源同前缀换协议",
+        "/api/draw/ai-edit",
+        edit_body(&target),
+        (409, "draw_ai_target_changed"),
+    );
 }
 
 #[test]
@@ -1270,9 +1604,6 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
         0,
         "RegistryRef 切回 LegacyStandalone 时绝不得静默上传到旧云端"
     );
-    legacy_stop.store(true, Ordering::Release);
-    legacy_server.join().unwrap();
-
     // 2) settings.json["voice"] 真实键名（builtin_ws_port / builtin_http_port）须纳入自环端口拦截
     let settings_file = laser_runtime::settings_store::settings_path(dir.path());
     laser_runtime::settings_store::update(&settings_file, |m| {
@@ -1619,9 +1950,6 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
         0,
         "I6: 账本损坏时草稿测连必须 0 请求"
     );
-    stop_probe.store(true, Ordering::SeqCst);
-    probe_thread.join().unwrap();
-
     let (st_test_fail, test_fail_res) = service.dispatch_json(
         "POST",
         "/api/draw/ai-test",
@@ -1630,6 +1958,12 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
     );
     assert_eq!(st_test_fail, 400, "{test_fail_res}");
     assert_eq!(test_fail_res["detail"]["error_code"], "invalid_settings");
+    stop_probe.store(true, Ordering::SeqCst);
+    probe_thread.join().unwrap();
+    legacy_stop.store(true, Ordering::Release);
+    legacy_server.join().unwrap();
+    assert_eq!(legacy_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(probe_hits.load(Ordering::SeqCst), 0);
 
     // 5) settings.json 损坏时 /api/jev/status 必须 fail-closed 返回 500，绝不静默变空对象回退
     std::fs::write(&settings_file, "{broken json").unwrap();

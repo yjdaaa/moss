@@ -63,7 +63,7 @@ fn sample_png_data_url(size: u32, shade: u8) -> String {
 }
 
 #[derive(Clone, Debug)]
-struct CapturedReq {
+pub(super) struct CapturedReq {
     method: String,
     path: String,
     headers: Vec<(String, String)>,
@@ -71,7 +71,7 @@ struct CapturedReq {
 }
 
 impl CapturedReq {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(super) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -79,8 +79,8 @@ impl CapturedReq {
     }
 }
 
-struct StubHttpServer {
-    base_url: String,
+pub(super) struct StubHttpServer {
+    pub(super) base_url: String,
     requests: Arc<Mutex<Vec<CapturedReq>>>,
     stop: Arc<AtomicBool>,
 }
@@ -92,7 +92,7 @@ impl Drop for StubHttpServer {
 }
 
 impl StubHttpServer {
-    fn start<F>(handler: F) -> Self
+    pub(super) fn start<F>(handler: F) -> Self
     where
         F: Fn(&CapturedReq) -> (u16, String, Vec<u8>, Duration) + Send + Sync + 'static,
     {
@@ -163,7 +163,7 @@ impl StubHttpServer {
         }
     }
 
-    fn captured(&self) -> Vec<CapturedReq> {
+    pub(super) fn captured(&self) -> Vec<CapturedReq> {
         self.requests.lock().unwrap().clone()
     }
 }

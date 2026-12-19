@@ -37,7 +37,7 @@ pub use verify::{
     ResolvedSlotTarget, SlotBindingInspection, SlotResolution, VerifiedOutboundTarget,
     inspect_slot_binding, is_loopback_canonical_origin, resolve_fallback_for_outbound,
     resolve_slot_for_outbound, verify_draft_outbound_url, verify_effective_url_and_load_secret,
-    verify_provider_outbound_target,
+    verify_provider_outbound_target, verify_request_url_in_scope,
 };
 
 /// 账本变更后同步到内置语音运行态的结构化结果（§5.2 #3，版本化热同步与撤销即阻断）。

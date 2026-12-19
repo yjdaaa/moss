@@ -262,7 +262,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
 
   const handleConflictOrError = async (res, prefix) => {
     if (isRegistryConflict(res)) {
-      const freshSnap = await loadSnapshot({ silent: true });
+      const freshSnap = await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
       const meta = editingMetaRef.current;
       const freshRev = Number.isInteger(freshSnap?.registry_revision) ? freshSnap.registry_revision : null;
       if (freshRev != null && meta.id) {
