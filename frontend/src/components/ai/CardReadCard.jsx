@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Check, Grid, Link2, RefreshCw, RotateCcw, Save, Upload } from "lucide-react";
+import { AlertTriangle, Check, Link2, RefreshCw, RotateCcw, Save, Upload } from "lucide-react";
 import {
   DEFAULT_READ_TIMEOUT_MS,
   fetchPreviewBlobUrl,
@@ -41,7 +41,6 @@ import {
   linkCheckTarget,
   linkMachineName,
 } from "../../linkCheck.js";
-import { requestMaterialLabIntent } from "../../materialLabState.js";
 import { notifyMaterialsUpdated } from "../../materialSelectState.js";
 import { useDeviceConnection } from "../../useDeviceConnection.js";
 
@@ -135,7 +134,6 @@ export function CardReadControlsView({
   touchCamera = false,
   onSelectCardChange = null,
   onRefreshList = null,
-  onGoMaterialLab = null,
   onPhotoSelected = null,
 }) {
   const controlsLocked = Boolean(readingBusy || savingBusy);
@@ -168,16 +166,7 @@ export function CardReadControlsView({
   if (calibrations.length === 0) {
     return (
       <div className="ai-card-read-empty" id="ai-card-read-empty">
-        <span>先烧一张综合测试卡，烧好后再回来拍照读卡。</span>
-        <button
-          type="button"
-          id="ai-card-read-go-lab"
-          className="btn btn-ghost"
-          onClick={() => onGoMaterialLab?.()}
-        >
-          <Grid size={13} className="wb-icon" aria-hidden="true" />
-          <span>去材料实验室生成并烧制</span>
-        </button>
+        <span>先在上方烧一张综合测试卡，烧好后再回来拍照读卡。</span>
       </div>
     );
   }
@@ -593,7 +582,6 @@ export function CardReadResultView({
 export function CardReadCard({
   connectionStatus = null,
   onOpenConnection = null,
-  onNavigate = null,
   onLog = null,
 }) {
   const {
@@ -789,11 +777,6 @@ export function CardReadCard({
     setReadingResult(null);
     setOverrides({ rasterCellNumber: null, photoCellNumber: null });
     setSaveFeedback(null);
-  };
-
-  const handleGoMaterialLab = () => {
-    requestMaterialLabIntent({ testType: "card" });
-    onNavigate?.("/material-lab");
   };
 
   const handlePhotoSelected = async (event) => {
@@ -1082,21 +1065,15 @@ export function CardReadCard({
         <div className="device-conn-checkup-text">
           <div className="ai-checkup-head">
             <strong>拍照读卡</strong>
-            <span
-              id="ai-card-read-machine"
-              className={`ob-pill ${
-                isCurrentTargetConnected && registeredMachine
-                  ? "ob-pill--ok"
-                  : isCurrentTargetConnected
-                    ? "ob-pill--warn"
-                    : "ob-pill--off"
-              }${isCurrentTargetConnected && machineLabel === linkTarget ? " mono" : ""}`}
-              title={isCurrentTargetConnected && machineLabel !== linkTarget ? linkTarget : undefined}
-            >
-              {isCurrentTargetConnected
-                ? (registeredMachine ? machineLabel : `${machineLabel}（未登记）`)
-                : "未连接"}
-            </span>
+            {isCurrentTargetConnected && !registeredMachine ? (
+              <span
+                id="ai-card-read-machine"
+                className={`ob-pill ob-pill--warn${machineLabel === linkTarget ? " mono" : ""}`}
+                title={machineLabel !== linkTarget ? linkTarget : undefined}
+              >
+                {`${machineLabel}（未登记）`}
+              </span>
+            ) : null}
           </div>
           <span id="ai-card-read-desc">
             上传综合测试卡照片，自动量出每格深浅和中间调，确认后存进这台机器。
@@ -1116,7 +1093,6 @@ export function CardReadCard({
         touchCamera={touchCamera}
         onSelectCardChange={handleSelectCardChange}
         onRefreshList={() => void loadCalibrations()}
-        onGoMaterialLab={handleGoMaterialLab}
         onPhotoSelected={handlePhotoSelected}
       />
 

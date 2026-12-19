@@ -1269,7 +1269,7 @@ try {
   assert.match(aprOnlyText, /椴木书签/);
   assert.doesNotMatch(aprOnlyText, /接入点标牌/);
   await page.locator("#ai-records-tab-all").click();
-  assert.ok(await page.locator("#ai-link-check-connect").isVisible(), "未连接激光机时机器体检卡片显示连接设备入口");
+  assert.ok(await page.locator("#ai-tuning-connect").isVisible(), "未连接激光机时 AI 调机顶部统一栏显示连接设备入口");
   await page.locator("#voice-group-ai-bench-hub").waitFor();
   assert.match(await page.locator("#voice-group-ai-bench-hub > .voice-group-h").innerText(), /激光雕刻机测试 ·/, "LD：非 builtin 模式摘要调整为激光状态");
   assert.equal(

@@ -174,16 +174,15 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     const { DeviceConnectionModal } = await server.ssrLoadModule("/src/components/DeviceConnectionModal.jsx");
     const { Navbar } = await server.ssrLoadModule("/src/components/Navbar.jsx");
 
-    // 1) 未连接时显示提示与连接设备按钮
+    // 1) 未连接时机器体检子卡只显示提示，不重复画连接设备按钮（由 AI 调机顶部统一栏提供）
     const disconnectedHtml = renderToStaticMarkup(
       React.createElement(MachineCheckupCard, {
         connectionStatus: { connected: false },
-        onOpenConnection: () => {},
       }),
     );
     assert.match(disconnectedHtml, /id="ai-link-check"/);
     assert.match(disconnectedHtml, /id="ai-link-check-result"[^>]*>先连接雕刻机再体检</);
-    assert.match(disconnectedHtml, /id="ai-link-check-connect"[\s\S]*?连接设备/);
+    assert.doesNotMatch(disconnectedHtml, /id="ai-link-check-connect"/);
     assert.doesNotMatch(disconnectedHtml, /id="ai-link-check-btn"/);
 
     // 2) 已连接时显示测通信速度按钮与安全提示标题；有进行中任务时按钮禁用
@@ -195,22 +194,8 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     );
     assert.match(connectedHtml, /id="ai-link-check-btn"/);
     assert.match(connectedHtml, /只发停顿 0 秒的指令（G4），激光头不动、不出光/);
-    assert.match(connectedHtml, />192\.168\.1\.10:23</);
     assert.doesNotMatch(connectedHtml, /id="ai-link-check-history"/);
     assert.doesNotMatch(connectedHtml, /id="ai-link-check-btn"[^>]*disabled=""/);
-
-    // 已连接且带已登记机器名时，标题旁显示机器名并用 title 保留连接描述
-    const namedHtml = renderToStaticMarkup(
-      React.createElement(MachineCheckupCard, {
-        connectionStatus: {
-          connected: true,
-          targetKey: "network:192.168.1.10:23",
-          machine: { id: "m-1", display_name: "Studio-3020", kind: "network" },
-        },
-        hasActiveJob: false,
-      }),
-    );
-    assert.match(namedHtml, /title="192\.168\.1\.10:23"[^>]*>Studio-3020</);
 
     const cardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/MachineCheckupCard.jsx"), "utf8");
     assert.match(cardSrc, /id="ai-link-check-history"/);
@@ -223,7 +208,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     );
     assert.match(busyHtml, /id="ai-link-check-btn"[^>]*disabled=""/);
 
-    // 3) AI 中心页包含顶行说明与 ai-tuning / ai-testing 两个分组；非桌面端只显示激光雕刻机测试子块
+    // 3) AI 中心页包含顶行说明与 ai-tuning / ai-testing 两个分组；AI 调机顶部统一展示连接状态与唯一连接入口，无重复按钮
     const webAiPageHtml = renderToStaticMarkup(
       React.createElement(AiCenterPage, {
         voiceEnabled: false,
@@ -236,10 +221,24 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(webAiPageHtml, /AI 中心集中放 AI 调机与测试相关功能，激光与语音都在这里。/);
     assert.match(webAiPageHtml, /id="voice-group-ai-tuning"/);
     assert.match(webAiPageHtml, /id="voice-group-ai-testing"/);
+    assert.match(webAiPageHtml, /id="ai-tuning-connection-bar"/);
+    assert.match(webAiPageHtml, /id="ai-tuning-machine"[^>]*>未连接</);
+    assert.match(webAiPageHtml, /id="ai-tuning-connect"[\s\S]*?连接设备/);
     assert.match(webAiPageHtml, /id="ai-link-check"/);
     assert.match(webAiPageHtml, /id="ai-test-card"/);
     assert.match(webAiPageHtml, /id="ai-laser-class"/);
     assert.match(webAiPageHtml, /id="ai-test-card-open"[\s\S]*?去材料实验室生成并烧制/);
+    const tuningSlice = webAiPageHtml.slice(
+      webAiPageHtml.indexOf('id="voice-group-ai-tuning"'),
+      webAiPageHtml.indexOf('id="voice-group-ai-testing"'),
+    );
+    assert.equal((tuningSlice.match(/>连接设备</g) || []).length, 1, "AI 调机分组内只能有 1 个连接设备按钮");
+    assert.equal((tuningSlice.match(/>未连接</g) || []).length, 1, "AI 调机分组内只能有 1 枚未连接徽章");
+    assert.equal((tuningSlice.match(/去材料实验室生成并烧制/g) || []).length, 1, "AI 调机分组内只能有 1 个去材料实验室生成并烧制按钮");
+    assert.ok(
+      webAiPageHtml.indexOf('id="ai-tuning-connection-bar"') < webAiPageHtml.indexOf('id="ai-link-check"'),
+      "统一连接状态栏必须位于 AI 调机顶部",
+    );
     assert.ok(
       webAiPageHtml.indexOf('id="ai-link-check"') < webAiPageHtml.indexOf('id="ai-test-card"'),
       "综合测试卡卡片必须排在机器体检卡下面（同一分组）",
@@ -248,16 +247,31 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(webAiPageHtml, /id="voice-laser-bench-box"/);
     assert.doesNotMatch(webAiPageHtml, /voice-ai-bench-checklist|voice-debug-inject-switch/);
 
-    // 3b) 综合测试卡卡片未连接 / 已连接形态及不直接发预览/出光源码守卫
+    // 已连接且带已登记机器名时，AI 调机顶部状态栏显示机器名并用 title 保留连接描述，且隐藏连接设备按钮
+    const webAiConnectedHtml = renderToStaticMarkup(
+      React.createElement(AiCenterPage, {
+        voiceEnabled: false,
+        voiceMode: null,
+        connectionStatus: {
+          connected: true,
+          targetKey: "network:192.168.1.10:23",
+          machine: { id: "m-1", display_name: "Studio-3020", kind: "network" },
+        },
+        dryRunStatus: { enabled: false, max_feed_mm_min: 2000, remaining_seconds: 0 },
+        onOpenConnection: () => {},
+      }),
+    );
+    assert.match(webAiConnectedHtml, /id="ai-tuning-machine"[^>]*title="192\.168\.1\.10:23"[^>]*>Studio-3020</);
+    assert.doesNotMatch(webAiConnectedHtml, /id="ai-tuning-connect"/);
+
+    // 3b) 综合测试卡卡片不含重复机器徽章与连接按钮，保留激光器选择、跳转主按钮与源码安全守卫
     const cardDisconnectedHtml = renderToStaticMarkup(
       React.createElement(TestCardCard, {
         connectionStatus: { connected: false },
-        onOpenConnection: () => {},
         onNavigate: () => {},
       }),
     );
-    assert.match(cardDisconnectedHtml, /id="ai-test-card-machine"[^>]*>未连接</);
-    assert.match(cardDisconnectedHtml, /id="ai-test-card-connect"[\s\S]*?连接设备/);
+    assert.doesNotMatch(cardDisconnectedHtml, /id="ai-test-card-machine"|id="ai-test-card-connect"/);
     assert.match(cardDisconnectedHtml, /id="ai-laser-class"/);
     assert.match(cardDisconnectedHtml, /id="ai-test-card-open"/);
 
@@ -268,12 +282,10 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
           targetKey: "network:192.168.1.10:23",
           machine: { id: "m-1", display_name: "Studio-3020", kind: "network" },
         },
-        onOpenConnection: () => {},
         onNavigate: () => {},
       }),
     );
-    assert.match(cardConnectedHtml, /id="ai-test-card-machine"[^>]*title="192\.168\.1\.10:23"[^>]*>Studio-3020</);
-    assert.doesNotMatch(cardConnectedHtml, /id="ai-test-card-connect"/);
+    assert.doesNotMatch(cardConnectedHtml, /id="ai-test-card-machine"|id="ai-test-card-connect"/);
 
     const testCardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/TestCardCard.jsx"), "utf8");
     assert.doesNotMatch(testCardSrc, /\/api\/material-lab\/(?:send|preview)/, "AI 中心综合测试卡卡片不得直接生成或发送出光");

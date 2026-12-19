@@ -1,5 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Link2 } from "lucide-react";
 import { emitDeviceLog } from "../deviceConnection.js";
+import {
+  backendTargetMatchesLocal,
+  connectionTargetKey,
+  isHostSerialAvailable,
+} from "../deviceConnection.js";
+import { linkCheckTarget, linkMachineName } from "../linkCheck.js";
+import { useDeviceConnection } from "../useDeviceConnection.js";
 import { voiceApi } from "../voiceApi.js";
 import { requestVoiceGoto } from "../voiceFocus.js";
 import {
@@ -122,6 +130,36 @@ export function AiCenterPage({
     return () => window.removeEventListener(VOICE_GOTO_EVENT, onVoiceGoto);
   }, [voiceEnabled, onNavigate]);
 
+  const {
+    connectionMode,
+    serialPort,
+    baudrate,
+    networkHost,
+    telnetPort,
+  } = useDeviceConnection({ numeric: true });
+  const serialAvailable = isHostSerialAvailable();
+  const effectiveMode = serialAvailable ? connectionMode : "network";
+  const targetForm = {
+    connection_mode: effectiveMode,
+    port: serialPort,
+    baudrate,
+    network_host: networkHost,
+    network_telnet_port: Number(telnetPort) || 23,
+  };
+  const currentTargetKey = connectionTargetKey(targetForm);
+  const linkTarget = linkCheckTarget(targetForm);
+  const isCurrentTargetConnected = Boolean(
+    connectionStatus?.connected
+    && Boolean(linkTarget)
+    && (
+      !connectionStatus.targetKey
+      || (Boolean(currentTargetKey) && backendTargetMatchesLocal(connectionStatus.targetKey, currentTargetKey))
+    ),
+  );
+  const machineLabel = isCurrentTargetConnected
+    ? linkMachineName(null, linkTarget, connectionStatus?.machine)
+    : "";
+
   const isDesktopBuiltin = Boolean(voiceEnabled && resolvedVoiceMode === "builtin");
   const testingSummary = isDesktopBuiltin
     ? "小智语音联调与激光雕刻机测试"
@@ -141,21 +179,41 @@ export function AiCenterPage({
               summary="机器体检 · 综合测试卡 · 拍照读卡"
               defaultOpen
             >
+              <div className="ai-tuning-conn-bar" id="ai-tuning-connection-bar">
+                <div className="ai-tuning-conn-info">
+                  <span className="ai-tuning-conn-label">当前雕刻机</span>
+                  <span
+                    id="ai-tuning-machine"
+                    className={`ob-pill ${isCurrentTargetConnected ? "ob-pill--ok" : "ob-pill--off"}${isCurrentTargetConnected && machineLabel === linkTarget ? " mono" : ""}`}
+                    title={isCurrentTargetConnected && machineLabel !== linkTarget ? linkTarget : undefined}
+                  >
+                    {isCurrentTargetConnected ? machineLabel : "未连接"}
+                  </span>
+                </div>
+                {!isCurrentTargetConnected ? (
+                  <button
+                    type="button"
+                    id="ai-tuning-connect"
+                    className="btn btn-ghost"
+                    onClick={() => onOpenConnection?.()}
+                  >
+                    <Link2 size={13} className="wb-icon" aria-hidden="true" />
+                    <span>连接设备</span>
+                  </button>
+                ) : null}
+              </div>
               <MachineCheckupCard
                 connectionStatus={connectionStatus}
                 hasActiveJob={hasActiveJob}
-                onOpenConnection={onOpenConnection}
                 onLog={onLog}
               />
               <TestCardCard
                 connectionStatus={connectionStatus}
-                onOpenConnection={onOpenConnection}
                 onNavigate={onNavigate}
               />
               <CardReadCard
                 connectionStatus={connectionStatus}
                 onOpenConnection={onOpenConnection}
-                onNavigate={onNavigate}
                 onLog={onLog}
               />
             </VoiceGroup>

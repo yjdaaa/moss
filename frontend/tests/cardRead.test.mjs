@@ -476,8 +476,8 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
       pageHtml.indexOf('id="ai-test-card"') < pageHtml.indexOf('id="ai-card-read"'),
       "拍照读卡卡片必须排在综合测试卡卡片下面",
     );
-    assert.match(pageHtml, /id="ai-card-read-empty"[\s\S]*?先烧一张综合测试卡/);
-    assert.match(pageHtml, /id="ai-card-read-go-lab"/);
+    assert.match(pageHtml, /id="ai-card-read-empty"[\s\S]*?先在上方烧一张综合测试卡/);
+    assert.doesNotMatch(pageHtml, /id="ai-card-read-go-lab"/);
 
     // 2) 控制区：有服务端列表时显示选卡下拉、刷新按钮、选照片（桌面不带 capture、触屏带 capture）和拍摄小贴士
     const ts = Math.floor(new Date(2026, 11, 13, 16, 30).getTime() / 1000);

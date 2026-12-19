@@ -6,32 +6,27 @@
 .voice-bad, .voice-err { color: var(--ob-red-2); font-size: 12px; }
 .voice-break { word-break: break-all; }
 .voice-push { margin-left: auto; }
-/* 语音链路两选一（2026-11-17：删除自建后两张卡平分一行，带图标、当前使用标记与特点） */
-.voice-mode-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+/* 语音链路两选一（2026-11-17 删除自建后两张卡平分一行；2026-12-19 特性并入说明并压紧内距） */
+.voice-mode-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .voice-mode-option {
-  display: flex; align-items: flex-start; gap: 14px; text-align: left; min-width: 0;
-  padding: 16px 18px; border-radius: 14px; border: 1px solid var(--ob-line-2);
+  display: flex; align-items: flex-start; gap: 11px; text-align: left; min-width: 0;
+  padding: 10px 14px; border-radius: 12px; border: 1px solid var(--ob-line-2);
   background: rgba(255, 255, 255, 0.035); color: var(--ob-ink-2); cursor: pointer;
   transition: border-color 0.2s var(--ob-ease), background 0.2s var(--ob-ease), box-shadow 0.2s var(--ob-ease);
 }
 .voice-mode-icon {
-  flex: none; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
+  flex: none; width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
   color: var(--ob-ink-3); background: rgba(255, 255, 255, 0.05); border: 1px solid var(--ob-line-2);
 }
 .voice-mode-option.on .voice-mode-icon { color: var(--ob-accent); background: rgba(139, 123, 255, 0.14); border-color: rgba(139, 123, 255, 0.45); }
-.voice-mode-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.voice-mode-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .voice-mode-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.voice-mode-option b { display: block; color: var(--ob-ink); font-size: 15px; }
+.voice-mode-option b { display: block; color: var(--ob-ink); font-size: 14px; }
 .voice-mode-current {
   font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
   color: var(--ob-accent-2); background: rgba(139, 123, 255, 0.16); border: 1px solid rgba(139, 123, 255, 0.4);
 }
-.voice-mode-option small { display: block; font-size: 12.5px; line-height: 1.55; color: var(--ob-ink-3); overflow-wrap: anywhere; }
-.voice-mode-traits { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-.voice-mode-trait {
-  font-size: 11px; line-height: 1.4; padding: 2px 8px; border-radius: 999px;
-  color: var(--ob-ink-2); background: rgba(255, 255, 255, 0.05); border: 1px solid var(--ob-line-2);
-}
+.voice-mode-option small { display: block; font-size: 12px; line-height: 1.45; color: var(--ob-ink-3); overflow-wrap: anywhere; }
 .voice-mode-option:hover:not(:disabled) { border-color: var(--ob-line-3); }
 .voice-mode-option.on {
   border-color: rgba(139, 123, 255, 0.65); background: var(--ob-accent-bg);
@@ -40,7 +35,7 @@
 .voice-mode-option:disabled { opacity: 0.6; cursor: wait; }
 .voice-mode-option:focus-visible, .voice-pagetab:focus-visible, .voice-group-h:focus-visible { outline: 2px solid var(--ob-accent-2); outline-offset: 2px; }
 .voice-radio {
-  flex: none; width: 18px; height: 18px; margin-top: 11px; border-radius: 50%;
+  flex: none; width: 17px; height: 17px; margin-top: 8px; border-radius: 50%;
   border: 2px solid var(--ob-line-3); box-sizing: border-box;
 }
 .voice-mode-option.on .voice-radio { border-color: var(--ob-accent); background: radial-gradient(circle, var(--ob-accent) 0 40%, transparent 45%); }
@@ -294,13 +289,16 @@
   font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all;
 }
 /* 语音中心分组与保存（UI-3，技术书 §9.5.1 r15） */
-.voice-statusline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.voice-statusline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.voice-mode-head { gap: 8px 12px; }
+.voice-mode-head .ob-pill { padding: 4px 10px; font-size: 12px; line-height: 16px; }
 /* 严格模式改为可点击开关（n27）：外观与状态胶囊一致，点击即切换并写入 .env */
 .voice-strict-toggle { cursor: pointer; }
 .voice-strict-toggle:hover:not(:disabled) { border-color: var(--ob-accent-2); }
 .voice-strict-toggle:disabled { cursor: default; opacity: 0.6; }
 .voice-page, .voice-page > .ob-card { min-width: 0; max-width: 100%; }
-.voice-page > #voice-mode-card { padding-bottom: 4px; }
+.voice-page > #voice-mode-card { padding: 14px 18px; gap: 9px; }
+.voice-page > #voice-mode-card .moss-twin { margin-top: 0; }
 .voice-page > #voice-mode-card.voice-mode-card--compact { padding-top: 10px; padding-bottom: 10px; gap: 8px; }
 .voice-mode-compact-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
 .voice-mode-compact-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--ob-ink); white-space: nowrap; }

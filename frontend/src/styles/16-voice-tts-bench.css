@@ -332,13 +332,17 @@
 .voice-hints-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 .voice-hint--dismissible {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px 8px 12px;
+  padding: 6px 8px 6px 12px;
+}
+#voice-ota-hint {
+  font-size: 12px;
+  line-height: 1.4;
 }
 .voice-hint-text {
   flex: 1 1 auto;
@@ -377,8 +381,8 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
-  margin-top: 10px;
-  padding: 8px 11px;
+  margin-top: 0;
+  padding: 6px 10px;
   border-radius: 10px;
   background: rgba(139, 123, 255, 0.08);
   border: 1px solid rgba(139, 123, 255, 0.26);
@@ -932,6 +936,28 @@
   margin: 0;
   font-size: 13px;
   line-height: 1.55;
+  color: var(--ob-ink-2);
+}
+.ai-tuning-conn-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-line);
+  background: var(--ob-well);
+}
+.ai-tuning-conn-info {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ai-tuning-conn-label {
+  font-size: 12px;
+  font-weight: 600;
   color: var(--ob-ink-2);
 }
 .ai-checkup-card {

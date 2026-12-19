@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 精简语音中心顶部堆叠并去重 AI 中心「AI 调机」重复控件
+
+- **现象**：语音中心未配通态在标签栏上方叠放 6 层（含双列链路大卡与独立状态胶囊行），约占 `520px` 高度；AI 中心「AI 调机」分组内重复出现 3 枚 `未连接` 徽章、2 个 `连接设备` 按钮与 2 个 `去材料实验室生成并烧制` 按钮。
+- **根因与修复**：语音中心将 `#voice-statusline` 并入 `#voice-mode-card` 标题行，将双列链路卡 3 枚 trait 标签合并入单段说明并收紧内距与 `#voice-ota-hint` / `.voice-setup-checklist` / `.moss-twin` 间距（保留 `role=radio`、`data-compact` 与 `#voice-strict-hint` 独立安全警告及关闭逻辑）。AI 中心在 `#voice-group-ai-tuning` 顶部新增统一 `#ai-tuning-connection-bar`（仅 1 枚状态徽章与 1 个 `连接设备` 按钮），移除 3 张子卡重复徽章/连接钮（保留「未登记」异常提示）及拍照读卡空态重复跳实验室按钮，清理不再使用的引入与 `/api/machines` 冗余读取。
+- **验证**：同步更新 `linkCheck.test.mjs`、`cardRead.test.mjs` 与 `voice-center.browser.mjs`；复拍核查 `/voice`（`1440×900` / `390×844`）与 `/ai`（`1440×900` / `1280×720`）截图；另跑收尾级 `verify.mjs --finish`。未连真实激光机与小智（`unverified`）。
+- **关联**：`frontend/src/pages/{VoicePage,AiCenterPage}.jsx`、`frontend/src/components/ai/{MachineCheckupCard,TestCardCard,CardReadCard}.jsx`、`frontend/src/styles/{09-voice-center,16-voice-tts-bench}.css`、`frontend/tests/{linkCheck.test,cardRead.test,voice-center.browser}.mjs`。
+
 ### 修复工作台矮屏空态遮挡、摄像头截断、语音窄屏排版、对比度、极小字号与热区
 
 - **现象**：`1280×720` 工作台吸底操作卡遮挡空态提示；摄像头侧栏「分辨率」下拉截断；语音窄屏步骤 `→` 悬空且状态条截断；部分次要文字对比度不足；存在 26 处 `< 11px` 字号、16 处未定义 CSS 变量及偏小的折叠标题 / 提示关闭按钮热区。

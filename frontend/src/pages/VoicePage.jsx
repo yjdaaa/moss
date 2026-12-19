@@ -698,10 +698,11 @@ export function VoicePage({
             </div>
           ) : (
             <>
-              <div className="ob-card-h">
+              <div className="ob-card-h voice-mode-head">
                 <h2>
                   <Radio size={16} aria-hidden="true" /> 语音链路
                 </h2>
+                {statusPills}
                 {linkReady && (
                   <button
                     type="button"
@@ -715,21 +716,19 @@ export function VoicePage({
                 )}
               </div>
               <div className="voice-mode-row" role="radiogroup" aria-label="语音链路">
-                {/* 两条链路平分一行（2026-11-17 删除自建后由三列改两列）；卡片写清各自怎么连、有什么特点 */}
+                {/* 两条链路平分一行（2026-11-17 删除自建后由三列改两列）；特性并入单段说明以压缩顶部高度 */}
                 {[
                   {
                     key: "builtin",
                     Icon: Cpu,
-                    desc: "设备直连这台电脑，语音识别、对话、合成都由 MOSS 处理",
-                    traits: ["设备 OTA 指向这台电脑", "可用本地模型", "支持副屏画面与唤醒词推送"],
+                    desc: "设备 OTA 指向这台电脑，识别、对话与合成都在 MOSS 处理；可用本地模型，支持副屏与唤醒词推送",
                   },
                   {
                     key: "official",
                     Icon: Cloud,
-                    desc: "设备连小智官方服务器对话，MOSS 通过接入点提供激光工具",
-                    traits: ["设备不用改 OTA", "官方云端对话", "需要官方接入点地址"],
+                    desc: "设备连小智官方服务器（不用改 OTA），MOSS 通过官方接入点提供激光工具",
                   },
-                ].map(({ key, Icon, desc, traits }) => {
+                ].map(({ key, Icon, desc }) => {
                   const on = mode === key;
                   return (
                     <button
@@ -743,7 +742,7 @@ export function VoicePage({
                       id={`voice-mode-${key}`}
                     >
                       <span className="voice-mode-icon" aria-hidden="true">
-                        <Icon size={20} />
+                        <Icon size={18} />
                       </span>
                       <span className="voice-mode-body">
                         <span className="voice-mode-title">
@@ -751,18 +750,12 @@ export function VoicePage({
                           {on ? <span className="voice-mode-current">当前使用</span> : null}
                         </span>
                         <small>{desc}</small>
-                        <span className="voice-mode-traits">
-                          {traits.map((trait) => (
-                            <span key={trait} className="voice-mode-trait">{trait}</span>
-                          ))}
-                        </span>
                       </span>
                       <span className="voice-radio" aria-hidden="true" />
                     </button>
                   );
                 })}
               </div>
-              {statusPills}
             </>
           )}
           {cloneLoadNotice && (

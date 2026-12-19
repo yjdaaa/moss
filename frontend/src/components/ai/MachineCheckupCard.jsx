@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Activity, Link2 } from "lucide-react";
+import { Activity } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../../api/client.js";
 import {
   backendTargetMatchesLocal,
@@ -8,12 +8,10 @@ import {
 } from "../../deviceConnection.js";
 import {
   findLinkCapacity,
-  findRegisteredMachine,
   linkCapacityText,
   linkCheckBody,
   linkCheckTarget,
   linkHistoryText,
-  linkMachineName,
 } from "../../linkCheck.js";
 import { useDeviceConnection } from "../../useDeviceConnection.js";
 
@@ -25,7 +23,6 @@ import { useDeviceConnection } from "../../useDeviceConnection.js";
 export function MachineCheckupCard({
   connectionStatus = null,
   hasActiveJob = false,
-  onOpenConnection = null,
   onLog = null,
 }) {
   const {
@@ -57,7 +54,6 @@ export function MachineCheckupCard({
   );
 
   const [linkStatus, setLinkStatus] = useState(null);
-  const [machinesStatus, setMachinesStatus] = useState(null);
   const [checking, setChecking] = useState(false);
   const [feedback, setFeedback] = useState(null);
   const mountedRef = useRef(true);
@@ -79,19 +75,12 @@ export function MachineCheckupCard({
     getJson("/api/device/link-check", { timeoutMs: DEFAULT_READ_TIMEOUT_MS }).then((res) => {
       if (alive && res.ok && res.data?.success) setLinkStatus(res.data.result);
     });
-    getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS }).then((res) => {
-      if (alive && res.ok && res.data?.success) setMachinesStatus(res.data.result);
-    });
     return () => {
       alive = false;
     };
   }, [isCurrentTargetConnected, linkTarget]);
 
   const linkEntry = isCurrentTargetConnected ? findLinkCapacity(linkStatus, linkTarget) : null;
-  const registeredMachine = isCurrentTargetConnected ? findRegisteredMachine(machinesStatus, linkTarget) : null;
-  const machineLabel = isCurrentTargetConnected
-    ? linkMachineName(linkEntry, linkTarget, connectionStatus?.machine || registeredMachine)
-    : "";
   const linkText = linkCapacityText(linkEntry);
   const historyText = isCurrentTargetConnected ? linkHistoryText(linkEntry) : null;
 
@@ -134,12 +123,6 @@ export function MachineCheckupCard({
         <div className="device-conn-checkup-text">
           <div className="ai-checkup-head">
             <strong>机器体检 · 通信速度</strong>
-            <span
-              className={`ob-pill ${isCurrentTargetConnected ? "ob-pill--ok" : "ob-pill--off"}${isCurrentTargetConnected && machineLabel === linkTarget ? " mono" : ""}`}
-              title={isCurrentTargetConnected && machineLabel !== linkTarget ? linkTarget : undefined}
-            >
-              {isCurrentTargetConnected ? machineLabel : "未连接"}
-            </span>
           </div>
           <span id="ai-link-check-result">
             {isCurrentTargetConnected
@@ -164,17 +147,7 @@ export function MachineCheckupCard({
             <Activity size={13} className={`wb-icon${checking ? " spin" : ""}`} aria-hidden="true" />
             <span>{checking ? "测量中…" : linkText ? "重新测" : "测通信速度"}</span>
           </button>
-        ) : (
-          <button
-            type="button"
-            id="ai-link-check-connect"
-            className="btn btn-ghost"
-            onClick={() => onOpenConnection?.()}
-          >
-            <Link2 size={13} className="wb-icon" aria-hidden="true" />
-            <span>连接设备</span>
-          </button>
-        )}
+        ) : null}
       </div>
 
       {isCurrentTargetConnected && hasActiveJob ? (
