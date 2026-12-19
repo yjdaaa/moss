@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 Windows 克隆失败脱敏残留 `\private_dir\weights.pth` 路径尾段
+
+- **现象**：Windows 下 `sanitize_clone_failure_text` 先直接删除 `known_roots` 前缀（如临时目录），留下无盘符的 `\private_dir\weights.pth`；后续 `strip_filesystem_paths` 未识别单反斜杠根相对路径，导致 `bg_load` 单测断言失败并存在路径尾段泄漏风险。
+- **根因与修复**：`sanitize.rs` 新增 `strip_known_root_paths`，按已知根目录连同后续路径尾段一并清除至路径终止符（兼容含空格的用户名目录，不误吞空格后的正文）；`strip_filesystem_paths` 对称补齐两级以上 `\a\b` 根相对路径剥离；补齐跨平台回归单测覆盖 Windows 带空格根目录、无盘符反斜杠尾段、目录后接文字与未知盘符/UNC/Unix 路径。
+- **验证**：`moss-voice-host` `managed_clone` 全部单测（含新增跨平台脱敏用例）、`clippy` 与收尾级 `verify.mjs --finish --serial`；Windows 云端 CI 待推送后复核（`partial`）。
+- **关联**：`crates/moss-voice-host/src/builtin/managed_clone/sanitize.rs`。
+
 ### 清理全工作区 Rust 1.100 `clippy::needless_bool` 早退布尔守卫告警以适配四端 CI
 
 - **现象**：GitHub Actions CI（运行 `50517016432`）升级至 Rust `1.100.0` 后，`moss-voice`（macOS 下 `#[cfg(windows)]` 裁除后暴露）、`laser-host` 与 `moss-voice-server` 触发 `clippy::needless_bool` 早退布尔守卫告警并因 `-D warnings` 阻断检查。
