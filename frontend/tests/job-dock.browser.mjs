@@ -164,8 +164,12 @@ try {
   assert.equal(await page.locator("#job-progress-gcode-0").count(), 0, "走边框没有 G-code 下载");
   await page.locator("#job-progress-pause-0").click();
   await page.locator("#job-progress-note").filter({ hasText: "走边框已暂停" }).waitFor();
-  // 醒目提示会对离开列表的任务做只读状态查询（r90），可能穿插在操作请求之间；这里只看最近一次操作请求
-  const lastAction = () => posts.filter((item) => !(item.path === "/api/workflow" && item.body.action === "status")).at(-1);
+  // 醒目提示会对离开列表的任务做只读状态查询（r90），AiPreviewCenter 也会周期性拉取最近任务列表（recent），
+  // 这些只读轮询可能穿插在操作请求之间；这里只看最近一次操作请求。
+  const lastAction = () =>
+    posts
+      .filter((item) => !(item.path === "/api/workflow" && (item.body.action === "status" || item.body.action === "recent")))
+      .at(-1);
   assert.deepEqual(lastAction(), { path: "/api/safe-action", body: { action: "pause", job_id: "framing-7" } }, "暂停不弹确认");
   state.jobs = [{ ...state.jobs[0], paused: true }];
   await page.locator("#job-progress-resume-0").waitFor({ timeout: 10_000 });

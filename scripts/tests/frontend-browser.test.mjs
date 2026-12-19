@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EXCLUSIVE_BROWSER_TESTS, REPO_ROOT, discoverBrowserTests, orderByDuration, parseArgs, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool } from "../test-frontend-browser.mjs";
+import { BROWSER_TEST_TIMEOUT_OVERRIDES, EXCLUSIVE_BROWSER_TESTS, REPO_ROOT, discoverBrowserTests, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool } from "../test-frontend-browser.mjs";
 
 test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows 路径", () => {
   const files = discoverBrowserTests();
@@ -89,14 +89,18 @@ test("runPool 不超过并发上限且按输入顺序返回结果", async () => 
   assert.deepEqual(await runPool([], 4, async () => 1), []);
 });
 
-test("runPool 的互斥集合保证 /twin WebGL 测试不并发执行，同时不阻塞普通测试并行", async () => {
+test("runPool 的互斥集合保证 /twin WebGL 与 voice-center 测试不并发执行，同时不阻塞普通测试并行", async () => {
   for (const rel of [
     "tests/twin-render.browser.mjs",
     "tests/layered-s4.browser.mjs",
     "tests/twin-estop.browser.mjs",
+    "tests/voice-center.browser.mjs",
   ]) {
     assert.ok(EXCLUSIVE_BROWSER_TESTS.has(rel), `${rel} 必须纳入互斥集合`);
   }
+  assert.equal(resolveBrowserTestTimeout("tests/voice-center.browser.mjs"), BROWSER_TEST_TIMEOUT_OVERRIDES.get("tests/voice-center.browser.mjs"));
+  assert.equal(resolveBrowserTestTimeout("tests/voice-center.browser.mjs"), 420_000);
+  assert.equal(resolveBrowserTestTimeout("tests/job-dock.browser.mjs"), 300_000);
   const items = [
     { name: "e1", exclusive: true, ms: 40 },
     { name: "e2", exclusive: true, ms: 20 },

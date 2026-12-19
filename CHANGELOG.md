@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 `job-dock` 轮询穿插竞态并隔离 `voice-center` 浏览器测试调度与超时
+
+- **现象**：无头 Linux CI（运行 `50496436388`）最后 2 项浏览器测试失败：`job-dock.browser.mjs:176` 在断言走边框继续请求时取到 `{ action: "recent" }`；`voice-center.browser.mjs` 在与 `/twin` SwiftShader WebGL 测试并发下超过 300 s 超时上限。
+- **根因与修复**：`AiPreviewCenter` 周期性发起只读 `POST /api/workflow { action: "recent" }`，而 `job-dock.browser.mjs` 的 `lastAction()` 此前只过滤了 `status`，补过滤 `recent` 保留全部走边框确认与动作断言；经分段耗时实测确认 `voice-center.browser.mjs` 无挂起（4000+ 行、501 次 IPC，Windows 独占 155.9 s，本机并发 175.4 s），在 `scripts/test-frontend-browser.mjs` 中将其纳入 `EXCLUSIVE_BROWSER_TESTS` 与 `/twin` WebGL 测试互斥运行，并新增 `BROWSER_TEST_TIMEOUT_OVERRIDES` / `resolveBrowserTestTimeout` 仅对该测试覆写 420 s 超时（其余测试保持 300 s），同步补齐 `frontend-browser.test.mjs`。
+- **验证**：`frontend-browser.test.mjs` 10/10、前端 ESLint 与单测 783/783 通过；`node scripts/test-frontend-browser.mjs job-dock voice-center` 3/3 通过（`job-dock` 25647 ms、`voice-center-render` 31135 ms、`voice-center` 175399 ms）；Linux CI 待推送复验（`partial`）。
+- **关联**：`frontend/tests/job-dock.browser.mjs`、`scripts/test-frontend-browser.mjs`、`scripts/tests/frontend-browser.test.mjs`。
+
 ### 修复画板工作区横滚及剩余 3 项浏览器测试 CI 竞态
 
 - **现象**：无头 Linux CI（运行 `50491952255`）中 3 项浏览器测试失败：`ai-providers` 点击 `#draw-ai-bar-cancel` 超时并出现 `html[data-scrolling="true"]` 拦截与节点卸载；`camera` 托盘隐藏后视频仍显示；`twin-estop` 页面补发耗时 5253 ms 超过 3000 ms 门槛。

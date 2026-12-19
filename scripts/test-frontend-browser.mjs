@@ -15,6 +15,11 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND_DIR = join(REPO_ROOT, "frontend");
 const TESTS_DIR = join(FRONTEND_DIR, "tests");
 const BROWSER_TEST_TIMEOUT_MS = 300_000;
+// voice-center.browser.mjs 是 4000+ 行全链路回归套件（500+ 次状态化 IPC、多段 5s+ 定时器与多次重载），
+// 本机独占耗时约 156–182s；单独放宽其超时上限，避免放宽其他测试的 300s 门槛。
+export const BROWSER_TEST_TIMEOUT_OVERRIDES = new Map([
+  ["tests/voice-center.browser.mjs", 420_000],
+]);
 const BROWSER_CLEANUP_GRACE_MS = 2000;
 const DEFAULT_BROWSER_JOBS = 4;
 // 上次各测试耗时，用来让慢测试先起跑（最长任务优先），避免最慢的一项排在末尾拖长总时长。
@@ -22,13 +27,19 @@ const DURATIONS_FILE = join(REPO_ROOT, "target", "verify-logs", "browser-duratio
 // 每条执行线独占一份 Vite 依赖缓存（frontend/vite.config.mjs 读 MOSS_VITE_CACHE_DIR）：线内串行不争用，跨次运行保持预热，
 // 也不与共用 node_modules 的其他工作区 / 会话互相改写。
 const VITE_CACHE_ROOT = join(REPO_ROOT, "target", "vite-cache");
-// 打开 /twin（Three.js PBR + 2048² 软阴影 + 等离子背景 WebGL）的测试互斥运行，
-// 避免无头软件 WebGL（SwiftShader）双实例争抢 CPU 拖慢帧率与急停交互计时。
+// 打开 /twin（Three.js PBR + 2048² 软阴影 + 等离子背景 WebGL）的测试与长耗时全链路 voice-center 互斥运行，
+// 避免无头软件 WebGL（SwiftShader）争抢 2-vCPU CI 资源拖慢帧率、急停交互计时或将 voice-center 推过超时上限。
 export const EXCLUSIVE_BROWSER_TESTS = new Set([
   "tests/twin-render.browser.mjs",
   "tests/layered-s4.browser.mjs",
   "tests/twin-estop.browser.mjs",
+  "tests/voice-center.browser.mjs",
 ]);
+
+/** 按测试文件返回超时毫秒数：默认 300s，超长全链路套件按显式覆写表取值。 */
+export function resolveBrowserTestTimeout(rel) {
+  return BROWSER_TEST_TIMEOUT_OVERRIDES.get(rel) ?? BROWSER_TEST_TIMEOUT_MS;
+}
 
 /** 发现 frontend/tests 下按字母序排列的全部浏览器交互测试文件（返回相对 frontend/ 的路径）。 */
 export function discoverBrowserTests(testsDir = TESTS_DIR, filters = []) {
@@ -224,14 +235,15 @@ async function main() {
   const startedAll = Date.now();
   await runPool(orderByDuration(files, durations), jobs, async (rel, _idx, lane) => {
     const t0 = Date.now();
-    const res = await runBrowserTest(rel, { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) });
+    const timeoutMs = resolveBrowserTestTimeout(rel);
+    const res = await runBrowserTest(rel, { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) }, timeoutMs);
     const elapsedMs = Date.now() - t0;
     durations[rel] = elapsedMs;
     if (!res.timedOut && !res.error) {
       console.log(`  PASS ${rel} (${elapsedMs} ms)`);
     } else {
       const reason = res.timedOut
-        ? `超时，上限 ${BROWSER_TEST_TIMEOUT_MS / 1000} 秒`
+        ? `超时，上限 ${timeoutMs / 1000} 秒`
         : `exit=${res.error.code ?? res.error.signal ?? "err"}`;
       console.error(`  FAIL ${rel} (${reason}, ${elapsedMs} ms)`);
       if (res.stdout?.trim()) console.error(res.stdout.trim());
