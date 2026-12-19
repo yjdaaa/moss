@@ -3,7 +3,7 @@
 Last updated: 2026-11-16
 
 This page targets the official Xiaozhi console. The separately reviewed
-[self-hosted server prompt](history/2026-10-11-self-hosted.md) is for P2a-05;
+[self-hosted server prompt](2026-10-11-self-hosted.md) is for P2a-05;
 it has not been deployed and does not change the built-in voice prompt.
 
 Character budget (total characters including spaces and newlines, as pasted into Xiaozhi fields):

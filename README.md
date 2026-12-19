@@ -201,7 +201,7 @@ Full user and developer documentation is indexed in [`docs/README.md`](./docs/RE
 | Built-in Voice Spec | Native Xiaozhi protocol server, cloud/GPU/offline providers, `ContextHost` memory, and privacy boundaries | [docs/integration/moss-native-voice-spec.md](./docs/integration/moss-native-voice-spec.md) |
 | Web API & Tauri Contracts | `/api/*` and `/v1/*` HTTP routes, Tauri desktop commands, error codes, and Bearer pairing auth | [docs/developer/api-contracts.md](./docs/developer/api-contracts.md) |
 | Frontend Behavior | Workbench, Drawpad, 3D Twin, Material Lab, status vocabulary, and approval card contracts | [docs/developer/frontend-behavior.md](./docs/developer/frontend-behavior.md) |
-| Database Schema | `<RuntimeRoot>/moss.sqlite` WAL schema v20, migrations, approvals, and material library JSON format | [docs/developer/db-schema.md](./docs/developer/db-schema.md) |
+| Database Schema | `<RuntimeRoot>/moss.sqlite` WAL schema v25, migrations, unified AI registry tables, approvals, and material library JSON format | [docs/developer/db-schema.md](./docs/developer/db-schema.md) |
 | Laser & FluidNC Setup | Controller YAML settings, HashFS SD offline workflow, and ESP32 network commands | [docs/laser/README.md](./docs/laser/README.md) |
 | Packaging & Standards | Windows NSIS, macOS `.dmg`, Android APK, `ToolCatalog` registration, and development rules | [docs/developer/packaging-install.md](./docs/developer/packaging-install.md) |
 

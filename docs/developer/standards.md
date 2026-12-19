@@ -7,6 +7,7 @@
 | 目录 | 职责 |
 | --- | --- |
 | `crates/laser-contracts` | 跨 crate 共享的强类型模型与 JSON Schema，无内部依赖 |
+| `crates/moss-ai-protocol` | Rank 0 公共 AI 协议层（`default = []`，可选 `blocking` / `async` 特性）；禁止 `laser-core` / `laser-device` / `laser-tools` 依赖 |
 | `crates/laser-core` | 纯算法（字体、光栅、矢量、G-code、材料推荐、参数范围），不做 I/O |
 | `crates/laser-device` | 串口 / Telnet 传输、握手、预检、流控、实时字节、`FakeGrbl` |
 | `crates/laser-runtime` | 激光与语音共用的运行时层：`.env` 配置、运行目录、SQLite schema 与各类存储（Agent / 上下文 / 知识库 / 固件）、`RuntimeStore` |

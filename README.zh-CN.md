@@ -201,7 +201,7 @@ node scripts/test_e2e.mjs
 | 内置语音技术书 | 小智协议服务端、云端/显卡/离线模型、`ContextHost` 长期记忆与私密窗口权限边界 | [docs/integration/moss-native-voice-spec.md](./docs/integration/moss-native-voice-spec.md) |
 | Web API 与桌面命令契约 | `/api/*` 与 `/v1/*` 路由定义、Tauri 桌面命令、错误码与局域网配对鉴权 | [docs/developer/api-contracts.md](./docs/developer/api-contracts.md) |
 | 前端行为契约 | 工作台、画板、数字孪生、材料实验室交互、状态词表与全局审批卡规范 | [docs/developer/frontend-behavior.md](./docs/developer/frontend-behavior.md) |
-| 数据库结构 | `<RuntimeRoot>/moss.sqlite` WAL 表结构（schema v20）、迁移、审批审计与材料库格式 | [docs/developer/db-schema.md](./docs/developer/db-schema.md) |
+| 数据库结构 | `<RuntimeRoot>/moss.sqlite` WAL 表结构（schema v25）、迁移、统一 AI 供应商账本、审批审计与材料库格式 | [docs/developer/db-schema.md](./docs/developer/db-schema.md) |
 | 激光硬件与固件 | FluidNC 固件配置、HashFS SD 脱机加工流程与 ESP32 网络控制命令参考 | [docs/laser/README.md](./docs/laser/README.md) |
 | 打包与开发规范 | Windows NSIS、macOS `.dmg`、Android APK、`ToolCatalog` 登记与开发约定 | [docs/developer/packaging-install.md](./docs/developer/packaging-install.md) |
 

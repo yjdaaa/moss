@@ -1,11 +1,13 @@
-# MOSS 自建小智语音链路与多项目融合技术书
+# MOSS 自建小智语音链路与多项目融合技术书（已归档）
 
-状态：技术书 r15（2026-10-14），修订记录续至 r60（2026-11-23）。r50 起自建服务端链路已连代码删除，本文有关自建链路、外部服务端进程管理与模型配置向导的章节只作历史记录。本文是拟实施方案，不代表当前能力：“现有”指已在代码中核实的行为，“拟新增”指未实现的契约。进度只看 [实施 TODO](revisions/moss-fusion-implementation-todo.md)；内置语音设计见 [内置语音技术书](moss-native-voice-spec.md)，r11 起它取代本文部分非目标与决定。外部服务端链路实施前须完成 §10 的 P0 前置验证。
+> **已归档（2026-12-17，只读留档）**：外部自建小智服务端链路已于 2026-11-17（r50）连代码彻底删除，审批、CORS、工作台与安装包等现行契约均已沉淀至 `docs/developer/` 各契约文档及同目录 [`fusion-technical-spec.md`](fusion-technical-spec.md) 修订记录，本文仅作早期方案历史存档。
 
-修订记录见 [`revisions/fusion-technical-spec.md`](revisions/fusion-technical-spec.md)，新的修订追加到该文件表格顶部。
+状态：技术书 r15（2026-10-14），修订记录续至 r60（2026-11-23）。r50 起自建服务端链路已连代码删除，本文有关自建链路、外部服务端进程管理与模型配置向导的章节只作历史记录。本文是拟实施方案，不代表当前能力：“现有”指已在代码中核实的行为，“拟新增”指未实现的契约。进度只看 [实施 TODO](moss-fusion-implementation-todo.md)；内置语音设计见 [内置语音技术书](../moss-native-voice-spec.md)，r11 起它取代本文部分非目标与决定。外部服务端链路实施前须完成 §10 的 P0 前置验证。
+
+修订记录见 [`fusion-technical-spec.md`](fusion-technical-spec.md)，新的修订追加到该文件表格顶部。
 
 范围：Windows 桌面宿主（`moss-desktop`）+ 内置语音服务或外部自建小智服务端（xiaozhi-esp32-server）+ 自有云端模型（ASR/LLM/TTS，OpenAI/Anthropic 协议）+ 可选的海门 Agent 与 xiaozhi-client。Android 保持现有行为，只做兼容回归。
-依据：[架构总览](../developer/architecture.md)、[开发者安全入口](../developer/safety.md)、[Web API 契约](../developer/api-contracts.md)、[数据库结构](../developer/db-schema.md)、[小智 GRBL 工具边界](../laser/xiaozhi-grbl-tool-boundary.md)、仓库根 `AGENTS.md`。与代码不一致时以代码为准并回修本文。
+依据：[架构总览](../../developer/architecture.md)、[开发者安全入口](../../developer/safety.md)、[Web API 契约](../../developer/api-contracts.md)、[数据库结构](../../developer/db-schema.md)、[小智 GRBL 工具边界](../../laser/xiaozhi-grbl-tool-boundary.md)、仓库根 `AGENTS.md`。与代码不一致时以代码为准并回修本文。
 
 ---
 
@@ -14,7 +16,7 @@
 ### 1.1 背景
 
 - 现有链路：小智设备（立创·实战派 ESP32-S3）→ 小智官方服务器（ASR/LLM/TTS 与 MCP 接入点）→ MOSS `laser-mcp` 出站 WebSocket 桥 → `dispatch_tool_call_with` → `HostBackend` → 进程内 `ApiService`。此链路已与 MOSS 跑通。
-- 激光机下位机为 FluidNC，引脚配置已由用户实机测试可用；MOSS 侧门禁见 [安全入口](../developer/safety.md) §3。
+- 激光机下位机为 FluidNC，引脚配置已由用户实机测试可用；MOSS 侧门禁见 [安全入口](../../developer/safety.md) §3。
 - 痛点：官方服务器的模型、提示词长度（控制台 ≤2000、知识库 ≤200 字符）、工具调用策略与会话控制不可定制，部分功能无法实现。
 - 目标方向：用自建服务端替换官方服务器，ASR、LLM、TTS 全部换成自有模型（接受更慢的响应，换取可玩性与功能自由度）。
 - 模型部署（用户确认）：自有模型部署在云端，同时提供 OpenAI 协议与 Anthropic 协议接口，以“地址 + 密钥”方式接入；不在本机运行推理，因此不评估本机硬件。
@@ -31,7 +33,7 @@
 
 ### 1.3 非目标
 
-- ~~不重写 xiaozhi-esp32-server、海门或 xiaozhi-client 的源码；首版只做配置与最小插件。~~（r11 取消：改为内置语音服务，见 [MOSS 内置语音服务技术书](moss-native-voice-spec.md)）
+- ~~不重写 xiaozhi-esp32-server、海门或 xiaozhi-client 的源码；首版只做配置与最小插件。~~（r11 取消：改为内置语音服务，见 [MOSS 内置语音服务技术书](../moss-native-voice-spec.md)）
 - 不把多个项目合并为一个仓库或一个进程（先产品/服务融合，后按收益合并源码）。
 - 不实现 exactly-once 物理执行；不承诺完整审计恢复（见 §8）。
 - 不在 Android 上托管模型或服务端；Android 远程控制自建链路属于独立范围。
@@ -165,7 +167,7 @@
 
 ## 5. 接口契约（拟新增）
 
-所有新接口：默认关闭（`MOSS_GATEWAY_ENABLED=false`）；开启后**回环来源也必须带令牌**；响应沿用 [Web API 契约](../developer/api-contracts.md) §1.1 的 `{success, result, detail}` 包装与 `Cache-Control: no-store`。
+所有新接口：默认关闭（`MOSS_GATEWAY_ENABLED=false`）；开启后**回环来源也必须带令牌**；响应沿用 [Web API 契约](../../developer/api-contracts.md) §1.1 的 `{success, result, detail}` 包装与 `Cache-Control: no-store`。
 
 ### 5.1 `POST /v1/gateway/tools/call`
 
@@ -400,7 +402,7 @@ enum CallerContext {
 
 ### 7.3 `audit_log` 开始写入
 
-复用现有表结构（[数据库结构](../developer/db-schema.md) §3.11），新增 `laser-contracts::AuditDetail` 强类型。写入时机：审批创建/批准/拒绝/过期/执行、网关删除 `confirmed` 字段、R4 拒绝、严格模式拦截。`client` 列取 `desktop`/`gateway`/`mcp`/`pairing_id`。审计写入失败不阻断 R2 停止类动作，但阻断 R3。
+复用现有表结构（[数据库结构](../../developer/db-schema.md) §3.11），新增 `laser-contracts::AuditDetail` 强类型。写入时机：审批创建/批准/拒绝/过期/执行、网关删除 `confirmed` 字段、R4 拒绝、严格模式拦截。`client` 列取 `desktop`/`gateway`/`mcp`/`pairing_id`。审计写入失败不阻断 R2 停止类动作，但阻断 R3。
 
 迁移规则遵循现有 schema 迁移约定：在 `RuntimeDb` 迁移函数中追加 `if current < 4 { ... }` 分支，单事务、可重复执行、失败回滚并阻止业务读写。回滚方案见 §9.3。
 
@@ -464,7 +466,7 @@ enum CallerContext {
 
 ### 9.4 语音中心与进程管理（P4，D12）
 
-> **2026-11-17 r50 起已删除自建链路，§9.4.2 ~ §9.4.8 中的自建服务端、进程管理、模型配置向导与健康检查以下仅作历史。** 现行语音中心只有官方小智与 MOSS 内置服务两种链路（内置链路见 [内置语音技术书](moss-native-voice-spec.md) §13.5）；官方 ↔ 内置切换不改接入点与严格模式；现存 Tauri 命令只有 `voice_status`、`voice_save_settings`、`voice_mode_changes`、`voice_set_mode`、`voice_strict_set`（另有内置服务的 `voice_builtin_*` 等）。
+> **2026-11-17 r50 起已删除自建链路，§9.4.2 ~ §9.4.8 中的自建服务端、进程管理、模型配置向导与健康检查以下仅作历史。** 现行语音中心只有官方小智与 MOSS 内置服务两种链路（内置链路见 [内置语音技术书](../moss-native-voice-spec.md) §13.5）；官方 ↔ 内置切换不改接入点与严格模式；现存 Tauri 命令只有 `voice_status`、`voice_save_settings`、`voice_mode_changes`、`voice_set_mode`、`voice_strict_set`（另有内置服务的 `voice_builtin_*` 等）。
 
 #### 9.4.1 页面结构
 
@@ -564,7 +566,7 @@ Android 构建不编译进程管理代码（`cfg(not(target_os = "android"))`）
 
 ### 9.5 桌面端前端改造（r6）
 
-历史交互原型可用 `git show 1e77350^:frontend/prototypes/voice-center.html` 取回（含测试场景 TC-01..TC-08）。现行布局与交互见前端代码及 [前端行为契约](../developer/frontend-behavior.md)。
+历史交互原型可用 `git show 1e77350^:frontend/prototypes/voice-center.html` 取回（含测试场景 TC-01..TC-08）。现行布局与交互见前端代码及 [前端行为契约](../../developer/frontend-behavior.md)。
 
 #### 9.5.1 新增“语音中心”页 `/voice`（P4-6）
 
@@ -628,13 +630,13 @@ Android 构建不编译进程管理代码（`cfg(not(target_os = "android"))`）
 
 #### 9.5.5 前端整体改版（UI-2，取代原 UI-1 视觉提亮；**2026-10-06 定稿并已实施**）
 
-**实施状态**：令牌与基础组件、左侧导航与顶栏（含常驻急停）、雕刻工作台三栏、创作画板、材料库表格、弹窗、可折叠卡片与偏好设置分区、桌面端导出（`save_export_file`）均已实施，用户本机测试与构建通过；视觉基线见 `frontend/tests/visual-baseline/`。需实机的重复发送防呆与顶栏急停见[实机验证手册](moss-hardware-acceptance-plan.md)（HW-01、HW-02，2026-11-15 不再排期）。Geist / Geist Mono 字体已自托管（`frontend/public/fonts/`，OFL）；组件内联样式迁移为类名作为后续重构。
+**实施状态**：令牌与基础组件、左侧导航与顶栏（含常驻急停）、雕刻工作台三栏、创作画板、材料库表格、弹窗、可折叠卡片与偏好设置分区、桌面端导出（`save_export_file`）均已实施，用户本机测试与构建通过；视觉基线见 `frontend/tests/visual-baseline/`。需实机的重复发送防呆与顶栏急停见[实机验证手册](../moss-hardware-acceptance-plan.md)（HW-01、HW-02，2026-11-15 不再排期）。Geist / Geist Mono 字体已自托管（`frontend/public/fonts/`，OFL）；组件内联样式迁移为类名作为后续重构。
 
-历史原型可用 `git show 1e77350^:frontend/prototypes/forge-v2.html` 取回。顶部“功能对照清单”列出改版时的按钮与功能，可逐项定位。当前设计以现行代码与 [前端行为契约](../developer/frontend-behavior.md) 为准。
+历史原型可用 `git show 1e77350^:frontend/prototypes/forge-v2.html` 取回。顶部“功能对照清单”列出改版时的按钮与功能，可逐项定位。当前设计以现行代码与 [前端行为契约](../../developer/frontend-behavior.md) 为准。
 
 **A. 不变的约束**
 
-- 原有按钮、输入、弹窗与流程全部保留，行为与 [前端行为契约](../developer/frontend-behavior.md) 一致（`STAGE_MAP`、重复发送防呆、`localStorage` 键、24 字上限、串口真实枚举、材料下拉只暴露名称与厚度、`BroadcastChannel` 同步、关闭窗口选择等）。
+- 原有按钮、输入、弹窗与流程全部保留，行为与 [前端行为契约](../../developer/frontend-behavior.md) 一致（`STAGE_MAP`、重复发送防呆、`localStorage` 键、24 字上限、串口真实枚举、材料下拉只暴露名称与厚度、`BroadcastChannel` 同步、关闭窗口选择等）。
 - 只改信息架构与视觉，不改 API 调用、参数与门禁；改版不得顺带改变任何业务行为。
 - 新增项只有：语音中心（§9.5.1）、全局审批卡（§9.5.2）、顶栏真实状态与审批按钮（§9.5.3）、顶栏常驻急停（与监视舱内原急停按钮并存，调用同一 `0x18` 安全动作）。
 
@@ -671,7 +673,7 @@ Android 构建不编译进程管理代码（`cfg(not(target_os = "android"))`）
 - 字体经 `frontend/public` 自托管或随 Vite 打包，不依赖外网（桌面端可能离线）。
 - 每个页面改完都用功能对照清单逐项核对，并更新 `frontend/tests/visual-baseline/` 截图。
 
-### 9.6 安装与卸载（r8，详见 [安装包与卸载规范](../developer/packaging-install.md)）
+### 9.6 安装与卸载（r8，详见 [安装包与卸载规范](../../developer/packaging-install.md)）
 
 用户要求：后期为方便用户下载，应像常见应用一样**可自定义安装目录**，并能**正常卸载**。要点：
 
@@ -769,7 +771,7 @@ Android 构建不编译进程管理代码（`cfg(not(target_os = "android"))`）
 
 ## 10. 实施阶段与工作包
 
-逐步执行清单与进度记录见 [实施 TODO](revisions/moss-fusion-implementation-todo.md)。每个阶段独立可验收；未完成上一阶段的退出条件不进入下一阶段。所有代码阶段遵守 `AGENTS.md` 的测试、CHANGELOG 与三端构建要求。
+逐步执行清单与进度记录见 [实施 TODO](moss-fusion-implementation-todo.md)。每个阶段独立可验收；未完成上一阶段的退出条件不进入下一阶段。所有代码阶段遵守 `AGENTS.md` 的测试、CHANGELOG 与三端构建要求。
 
 推荐顺序：**S1、S2（可与 P0 并行）→ P0 → P2a → P1 → P3 → P4（语音中心）→ P2b（可选）→ P5**；UI-2 前端整体改版在用户确认设计后可独立进行（建议早于 P1/P4，使新页面直接按新规范实现）。P2a 不改 MOSS 代码，先证明自建语音链路可行；P1 完成后同一条接入点链路即可承载经审批的加工。
 
@@ -853,7 +855,7 @@ Android 构建不编译进程管理代码（`cfg(not(target_os = "android"))`）
 | 工作包 | 内容 |
 | --- | --- |
 | P2b-1 | 编写 `moss_tool` 插件：工具描述从 `GET /v1/gateway/tools` 动态拉取；处理 `approval_required` / `target_required` 播报与轮询 |
-| P2b-2 | （r5：系统提示词随 P2a/P3 编写，见实施清单；此处只补充网关相关话术）编写自建服务端系统提示（可超过 2000 字），覆盖路由建议表（[小智 GRBL 工具边界](../laser/xiaozhi-grbl-tool-boundary.md)）、“必须到电脑确认”话术、“停”只映射 `cancel` / `emergency_stop` |
+| P2b-2 | （r5：系统提示词随 P2a/P3 编写，见实施清单；此处只补充网关相关话术）编写自建服务端系统提示（可超过 2000 字），覆盖路由建议表（[小智 GRBL 工具边界](../../laser/xiaozhi-grbl-tool-boundary.md)）、“必须到电脑确认”话术、“停”只映射 `cancel` / `emergency_stop` |
 | P2b-3 | 网关与接入点并存时，回归 A-25，确认两条入口都只能产生审批请求 |
 
 退出条件：A-10..A-13 通过；插件单测（模拟网关）通过；播报流程实机验证需用户授权。
@@ -903,7 +905,7 @@ Android 构建不编译进程管理代码（`cfg(not(target_os = "android"))`）
 | EXP-2 | 同上 | `settings.json` 中 `export.*` 的读写（保留其他键、临时文件 + 重命名）；目录校验与路径逃逸检查抽成可单测的纯函数 |
 | EXP-3 | `frontend/` | `SettingsModal` 新增“导出”可折叠分区；`saveFile.js` 处理不可用目录与取消；成功提示加“打开所在文件夹”；非 Tauri 与 Android 不显示分区 |
 | EXP-4 | 测试 | Rust：目录解析顺序、不可用目录不回退、路径逃逸被拒、`settings.json` 其他键保留；`/api/settings` 提交 `export.dir` 不生效；前端：`saveFile` 各分支（含取消与不可用）、分区显示条件 |
-| EXP-5 | 文档 | `CHANGELOG.md`；[前端行为契约](../developer/frontend-behavior.md)偏好设置“导出”分区；[快速开始](../user/quick-start.md)“导出文件保存在哪里”；[安装包与卸载规范](../developer/packaging-install.md)确认卸载不删导出目录 |
+| EXP-5 | 文档 | `CHANGELOG.md`；[前端行为契约](../../developer/frontend-behavior.md)偏好设置“导出”分区；[快速开始](../../user/quick-start.md)“导出文件保存在哪里”；[安装包与卸载规范](../../developer/packaging-install.md)确认卸载不删导出目录 |
 
 退出条件：A-82..A-88 通过；Rust 测试、前端测试、E2E 通过；前端、Windows App、Android APK 重新构建成功（Android 确认行为无变化）。
 
@@ -1030,16 +1032,16 @@ Android 构建不编译进程管理代码（`cfg(not(target_os = "android"))`）
 
 ## 13. 文档与提示词同步清单（实施时）
 
-- [Web API 契约](../developer/api-contracts.md)：新增 §`/v1/gateway/*`、`/v1/approvals/*`、错误码。
-- [数据库结构](../developer/db-schema.md)：schema v4、`audit_log` 写入方。
-- [开发者安全入口](../developer/safety.md)：严格模式、R0–R4 分级、`CallerContext` 身份模型、CORS/来源校验。
-- [架构总览](../developer/architecture.md)：网关与审批组件。
-- [前端行为契约](../developer/frontend-behavior.md)：新增 `/voice` 路由、全局审批卡、顶栏四种小智状态、`X-Moss-Desktop-Session` 请求头、MCP 地址唯一入口（§9.5）。
-- [功能字典](../developer/feature-glossary.md)、[前端行为契约](../developer/frontend-behavior.md)：审批卡、设置页。
-- [提示词归档](xiaozhi-prompts/README.md)：自建服务端提示词快照与适用范围。
-- [快速开始](../user/quick-start.md)：自建链路启动顺序与回退步骤。
-- [快速开始](../user/quick-start.md)：语音中心使用说明、模式切换与设备 OTA 的对应关系（P4）。
-- [安装包与卸载规范](../developer/packaging-install.md)、[快速开始](../user/quick-start.md)“安装与卸载”、根目录 README 安装说明（PKG）。
-- [前端行为契约](../developer/frontend-behavior.md)、[快速开始](../user/quick-start.md)：偏好设置“导出”分区与“导出文件保存在哪里”（EXP，§9.7）。
-- [快速开始](../user/quick-start.md) §7：手机连接电脑 MOSS（LINK，§9.8）。
+- [Web API 契约](../../developer/api-contracts.md)：新增 §`/v1/gateway/*`、`/v1/approvals/*`、错误码。
+- [数据库结构](../../developer/db-schema.md)：schema v4、`audit_log` 写入方。
+- [开发者安全入口](../../developer/safety.md)：严格模式、R0–R4 分级、`CallerContext` 身份模型、CORS/来源校验。
+- [架构总览](../../developer/architecture.md)：网关与审批组件。
+- [前端行为契约](../../developer/frontend-behavior.md)：新增 `/voice` 路由、全局审批卡、顶栏四种小智状态、`X-Moss-Desktop-Session` 请求头、MCP 地址唯一入口（§9.5）。
+- [功能字典](../../developer/feature-glossary.md)、[前端行为契约](../../developer/frontend-behavior.md)：审批卡、设置页。
+- [提示词归档](../xiaozhi-prompts/README.md)：自建服务端提示词快照与适用范围。
+- [快速开始](../../user/quick-start.md)：自建链路启动顺序与回退步骤。
+- [快速开始](../../user/quick-start.md)：语音中心使用说明、模式切换与设备 OTA 的对应关系（P4）。
+- [安装包与卸载规范](../../developer/packaging-install.md)、[快速开始](../../user/quick-start.md)“安装与卸载”、根目录 README 安装说明（PKG）。
+- [前端行为契约](../../developer/frontend-behavior.md)、[快速开始](../../user/quick-start.md)：偏好设置“导出”分区与“导出文件保存在哪里”（EXP，§9.7）。
+- [快速开始](../../user/quick-start.md) §7：手机连接电脑 MOSS（LINK，§9.8）。
 - `CHANGELOG.md`：每个代码阶段按 `AGENTS.md` 记录。

@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `moss-desktop` | `apps/desktop/src-tauri` | Tauri 2 外壳。`run()` 先安装 panic 钩子与控制台关闭钩子，再在进程内初始化 `laser_host::HostApplication`，启动 HTTP 服务与 MCP 桥，最后创建窗口。桌面平台带系统托盘；关闭窗口被拦截并通知前端弹出"托盘 / 退出"选择。Android/iOS 通过 `mobile_entry_point` 复用同一份代码，前端资源来自 `frontend/dist` |
 | `moss-host` | `apps/moss-host` | 命令行宿主。`serve` 启动 HTTP 服务与 MCP 桥并阻塞；无参数时只跑三项启动自检 |
-| 前端 | `frontend/` | React 18 + Vite 6 + Excalidraw 0.18。路由 `/`、`/draw`、`/twin`、`/material-lab`（桌面端另有 `/camera`、`/voice`）由 `main.jsx` 按 `pathname` 前缀切换。生产资源由 `laser-api` 通过 `rust-embed` 嵌入并从 `/`、`/assets/*` 提供；Tauri 内嵌页启动时用 `get_backend_origin` 获取实际回环端口（失败则显示错误），桌面同源页使用当前地址；独立 Vite 开发页仍回退到 `http://127.0.0.1:9666` |
+| 前端 | `frontend/` | React 18 + Vite 6 + Excalidraw 0.18。路由 `/`、`/draw`、`/twin`、`/material-lab`、`/ai`（`/camera` 在桌面、已配对远程端与本机安全浏览器可用，`/voice` 仅桌面端）由 `main.jsx` 按 `pathname` 前缀切换。生产资源由 `laser-api` 通过 `rust-embed` 嵌入并从 `/`、`/assets/*` 提供；Tauri 内嵌页启动时用 `get_backend_origin` 获取实际回环端口（失败则显示错误），桌面同源页使用当前地址；独立 Vite 开发页仍回退到 `http://127.0.0.1:9666` |
 
 ## 2. crate 分层
 
@@ -41,10 +41,10 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 | `moss-ai-protocol` | Rank 0 公共 AI 协议层（`default = []` 零网络核心，可选 `blocking` / `async` 客户端基线）：供应商与槽位纯类型、`CredentialBindingScope` 与百炼中转前缀保留归一化、结构化 `UpstreamError`、防投毒 `DialectCapabilityCache`、SSRF 公网单播/同源回环校验与三级模型能力/端点纯函数 | `ProviderProtocolFamily`、`CredentialBindingScope`、`UpstreamError`、`DialectCapabilityCache`、`compute_effective_request_scope`、`infer_from_model_id` |
 | `laser-core` | 纯算法：字体轮廓（`ttf-parser`）、位图抖动与光栅规划、矢量描边与填充、G-code 生成与时间估算、材料推荐与标定矩阵、参数安全范围 | `gcode::write_raster` / `write_outline` / `generate_framing_gcode`、`raster::dither`、`material::calibration_matrix`、`safety::validate_core_job` / `evaluate_material` |
 | `laser-device` | 硬件通信：串口与 TCP 传输、有界握手、FluidNC `$CD` 配置解析、Idle 与引脚预检、字符计数流控与 `Bf:` 自适应窗口、S 值按 `$30` 换算、实时字节、mDNS 发现、SD 卡 HTTP 上传、错误码翻译、`FakeGrbl` 测试桩 | `DeviceTransport`、`ConnectionSpec`、`DeviceConnection`、`JobWorker`、`authorize_send`、`RealtimeCommand`、`discover_controllers` |
-| `laser-runtime` | 配置与持久化：`.env` 读取、运行目录解析与实例锁、`settings.json` 唯一读写入口（进程内写锁 + 原子替换，激光后端、语音中心、启动编排与桌面壳导出设置共用）、SQLite schema 与迁移（`db/` 按域分文件）、`RuntimeStore` 抽象 | `LaserSettings`、`RuntimeRoot`、`settings_store::{update, lock, read}`、`RuntimeDb`、`RuntimeStore`（`SqliteStore` / `MemoryStore`） |
+| `laser-runtime` | 配置与持久化：`.env` 读取、运行目录解析与实例锁、`settings.json` 唯一读写入口（进程内写锁 + 原子替换，激光后端、语音中心、启动编排与桌面壳导出设置共用）、SQLite schema 与迁移（`db/` 按域分文件）、统一供应商账本（`provider_registry/`）、Jev 反馈解析（`jev_feedback`）、`RuntimeStore` 抽象 | `LaserSettings`、`RuntimeRoot`、`settings_store::{update, lock, read}`、`RuntimeDb`、`RuntimeStore`（`SqliteStore` / `MemoryStore`） |
 | `laser-tools` | MCP 工具目录与不依赖宿主的工具实现：连接检查、安全动作、桌面应用与开发者命令 | `ToolCatalog`、`execute_check_laser_connection`、`execute_laser_safe_action`、`resolve_connection_spec`、`developer_mode_enabled` |
 | `laser-mcp` | JSON-RPC 2.0 MCP 服务：`initialize` / `ping` / `tools/list` / `tools/call`（`rpc.rs`），工具清单与裁剪（`schema.rs`），工具分发与门禁（`dispatch.rs`），连接小智控制台的 WebSocket 客户端（`bridge.rs`，`tungstenite` + `rustls`，同步实现） | `tools_list_json`、`dispatch_tool_call_with`、`HostBackend`、`run_bridge`、`endpoint_from_env` |
-| `laser-api` | HTTP 服务与业务编排：所有 `/api/*`、`/v1/*` 路由（按系统/设备/工作流/材料拆分子模块并暴露进程内类型化入口 `dispatch_json`），workflow 状态机，发送门禁与 `JobWorker` 调度，材料实验室，局域网配对，桌面会话、严格模式与桌面审批（`approval.rs`），前端静态资源 | `ApiService`、`dispatch_json`、`ShortJobWatch`、`AuthManager`、`abort_all_active_jobs`、`ApprovalService`、`require_r3_authority` |
+| `laser-api` | HTTP 服务与业务编排：所有 `/api/*`、`/v1/*` 路由（按系统/设备/工作流/材料拆分子模块并暴露进程内类型化入口 `dispatch_json`），workflow 状态机，发送门禁与 `JobWorker` 调度，材料实验室，局域网配对，桌面会话、严格模式与桌面审批（`approval.rs`），统一供应商账本路由（`ai_providers.rs`）、慢 AI 异步任务隔离与取消（`ai_tasks.rs`、`draw_ai_cloud/`）、局域网 MJPEG 摄像头代理（`camera/`），前端静态资源 | `ApiService`、`dispatch_json`、`ShortJobWatch`、`AuthManager`、`abort_all_active_jobs`、`ApprovalService`、`require_r3_authority` |
 | `laser-host` | 组装层：初始化运行目录、配置、数据库、`ApiService`，启动 HTTP 与 MCP 桥，全局退出协调器，语音工具分发与第三方 MCP 接线（`external_mcp`） | `HostApplication`、`InProcessBackend`、`ShutdownCoordinator`、`voice_tool_call`、`external_mcp::ExternalMcp` |
 | `moss-agent` | 本机 Agent（NV13，Claude Code / Codex）：CLI 识别与参数校验、Windows Job Object / Unix 进程组受限运行器、桌面单次审批桥 | `AgentCoordinator`、`AgentRunner`、`detect_cli`、`Provider` |
 | `moss-home` | 家居控制与只读发现（NV15，Home Assistant）：只读实体发现（`home_readonly`）、历史备份只读审计（`home_backup_audit`）、实体白名单策略、逐次桌面审批、HTTPS 传输与结果核验；只持宿主弱引用 | `HomeControlCoordinator`、`home_readonly`、`home_backup_audit` |
@@ -55,7 +55,7 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 
 ## 3. HTTP 服务
 
-- `ApiService::serve` 在 `std::net::TcpListener` 上手写解析 HTTP/1.1，每个连接一个线程，读超时 10 秒。没有 tokio、axum 或任何异步运行时。
+- `ApiService::serve` 在 `std::net::TcpListener` 上手写解析 HTTP/1.1，每个连接一个线程，读超时 10 秒；慢 AI 任务与局域网 MJPEG 上游各用独立的 Tokio 运行时（主连接名额在鉴权与许可抢占后立即归还，避免挤占急停 `0x18`）。
 - 首选端口来自 `LASER_WEB_PORT`，否则运行目录 `settings.json` 的 `web_port`，否则 `9666`。绑定失败时向后尝试 50 个端口，再失败则由系统分配；`/api/system/info` 返回 `preferred_port`、`actual_port` 与 `is_fallback`。
 - 鉴权：回环地址免鉴权。非回环时，`GET /api/health`、`/v1/capabilities`、`/api/system/info` 与页面/静态资源公开，其余路由要求 `Authorization: Bearer`。配对码由 `POST /v1/auth/challenge`（仅回环，启用桌面会话时须带 `X-Moss-Desktop-Session`）签发，`POST /v1/auth/pair` 换取 token；已配对 token 哈希与固定配对码哈希在 `AuthManager` 锁内同步持久化到运行目录 `settings.json`（支持全部撤销，重启后保留），仅 5 分钟临时配对码与失败限流状态存放在内存中。
 - 调用方上下文（`CallerContext`，技术书 §6.4）只由入口构造：带有效 `X-Moss-Desktop-Session` 的回环请求为 `Desktop`，其他回环请求为 `Loopback`，局域网配对为 `Lan`，进程内小智桥接为 `McpBridge`，内置语音服务为 `Voice { device_id, session_id }`（`laser_host::VoiceBackend`，NV4），审批执行为 `Approval`。请求体里的身份字段在入口删除。
@@ -122,7 +122,7 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 ## 6. 存储与运行目录
 
 - 运行目录由 `RuntimeRoot::resolve` 决定：显式参数 → 可执行文件同级 `.runtime/` → 系统用户数据目录（Windows `%APPDATA%\moss`、macOS `~/Library/Application Support/moss`、Linux `$XDG_DATA_HOME/moss` 或 `~/.local/share/moss`）→ 当前目录 `.runtime/`。宿主与桌面端都传 `(None, None)`，因此各桌面平台均写入当前用户数据目录；程序目录只放程序文件，安装与卸载规则见 [安装包与卸载规范](packaging-install.md)。目录内有 `uploads/`、`previews/`、`generated_assets/`、`moss.sqlite`、`settings.json`、`moss.lock`（`fs4` 独占锁，第二个实例初始化失败）。
-- SQLite 打开时启用 WAL、5 秒 `busy_timeout`、`synchronous=NORMAL`、`secure_delete=ON`，并执行 schema 迁移（当前版本 20，`laser_runtime::SCHEMA_VERSION`）；文件库下另由 `RuntimeDb::open_readonly` 打开独立只读连接分流高频轮询。启动时 `recover_after_restart` 把残留活动态记录标为 `failed`（列与记录正文同时更新），`prune_historical_records` 定额清理超上限旧记录，`prune_orphan_generated_files` 清理 `generated_assets/` 与 `previews/` 内超 7 天且无数据库引用的自动生成孤儿产物（保留 `uploads/`）；随后审批服务处理遗留审批（§4a）。退出时 `abort_active_records_on_shutdown` 同步更新列与正文状态，并执行 `PRAGMA optimize` 与限时 WAL 截断归并。
+- SQLite 打开时启用 WAL、5 秒 `busy_timeout`、`synchronous=NORMAL`、`secure_delete=ON`，并执行 schema 迁移（当前版本 25，`laser_runtime::SCHEMA_VERSION`）；文件库下另由 `RuntimeDb::open_readonly` 打开独立只读连接分流高频轮询。启动时 `recover_after_restart` 把残留活动态记录标为 `failed`（列与记录正文同时更新），`prune_historical_records` 定额清理超上限旧记录，`prune_orphan_generated_files` 清理 `generated_assets/` 与 `previews/` 内超 7 天且无数据库引用的自动生成孤儿产物（保留 `uploads/`）；随后审批服务处理遗留审批（§4a）。退出时 `abort_active_records_on_shutdown` 同步更新列与正文状态，并执行 `PRAGMA optimize` 与限时 WAL 截断归并。
 - `RuntimeStore` 作用于 `Workflow`、`TextTask`、`Job`、`Calibration` 四种记录（生产环境经 `SplitSqliteStore` 读写分流）；材料库通过 `RuntimeDb::import_material_json` / `export_material_library`（固定 3 次预编译查询）读写。运行时实际写入的记录类型是 workflow 与 calibration；`approvals` 与 `audit_log` 由审批服务写入；`uploads`、`jobs`、`text_tasks` 为历史保留表，运行时不写入（7 张从未使用过的旧表 `ai_state`、`gui_calibration`、`auth_pairings` 及 4 张通用 `_history` 已在 schema v18 删除）。表结构见 [数据库结构](db-schema.md)。
 - 材料库：`LASER_MATERIAL_PARAMS_FILE` 未设置时使用 `builtin_material_library`，保存操作写入 SQLite；设置后另写该 JSON 文件并生成 `.bak` 备份。
 
@@ -131,7 +131,7 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 以下各项与早期规划或常见假设不同，以本节为准：
 
 - 仓库根目录现在有 `Cargo.toml` 并声明统一 workspace，成员包括 `apps/moss-host`、`apps/desktop/src-tauri` 与 `crates/*`；根级 `Cargo.lock` 和 `target/` 承载 workspace 的统一测试与构建（仅独立 GPL 工作区 `apps/moss-voice-local` 保留独立 `Cargo.lock`，其余子目录不再保留陈旧锁文件；`apps/desktop/src-tauri` 保留 `gen/android` 等 Tauri 子工程生成骨架）。`AGENTS.md`、`README.md`、CI 与 `scripts/start.bat` 中的 `cargo test --workspace`、`cargo build -p …` 均以根 workspace 清单为准。
-- 激光主链路（`laser-api` HTTP 服务与 `laser-mcp` 桥）不用 tokio、axum、tower、clap、tracing、uuid、ab_glyph 或 rmcp，为同步实现；tokio 用于内置语音（`moss-voice-server`、`moss-voice-providers`）、`moss-agent`、`moss-mcp-client` 与 `laser-host::external_mcp`，axum 只在 `moss-voice-server`（设备 OTA / WebSocket），rmcp 只在 `moss-mcp-client`。`laser-api` 的 Jev/OpenRouter 反馈客户端使用阻塞式 `reqwest`，判断结果只用于建议，失败时回退本地规则，不直接控制设备；前端 E2E 使用 Playwright。
+- 激光主控制与工具链路（`laser-api` HTTP 主循环与 `laser-mcp` 桥）保持同步实现，不用 axum、tower、clap、tracing、uuid、ab_glyph 或 rmcp；tokio 用于 `laser-api` 的独立慢 AI（2 线程）与 MJPEG 代理（单线程）运行时、`moss-ai-protocol`（`async` 特性）、内置语音（`moss-voice-server`、`moss-voice-providers`）、`moss-mcp-client` 与 `laser-host::external_mcp`，axum 只在 `moss-voice-server`（设备 OTA / WebSocket），rmcp 只在 `moss-mcp-client`。`laser-api` 的 Jev/OpenRouter 反馈客户端使用阻塞式 `reqwest`，判断结果只用于建议，失败时回退本地规则，不直接控制设备；前端 E2E 使用 Playwright。
 - `/v1/events` 不是持续事件流；`laser-api` 没有 WebSocket 服务端（小智设备 WebSocket 只在内置语音服务，§4c）。
 - `laser-api` 及其他业务 crate 均不直接依赖 `rusqlite`，`RuntimeDb.connection` 收口为 `pub(crate)`，所有 SQLite 读写与事务统一经 `laser-runtime::RuntimeDb` 接口完成（并由 `scripts/check-crate-layers.mjs` 强制把关）。
 - `laser-tools` 是单文件 crate，不是 16 个模块；`apps/mobile/` 不存在，Android 工程在 `apps/desktop/src-tauri/gen/android`。

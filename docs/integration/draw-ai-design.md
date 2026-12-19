@@ -1,8 +1,10 @@
 # 创作画板 AI 生图与局部微调设计
 
-本文沉淀创作画板（`/draw`）引入 AI 生图与选中局部微调的业界调研结论及 MOSS 落地方案。用户已于 2026-12-13 拍板交互布局采用**方案 A（顶栏生图弹窗 + 选中图形底部浮条）**（融合技术书 r113），对应可试玩前端原型见 [`frontend/prototypes/draw-ai-prototype.html`](../../frontend/prototypes/draw-ai-prototype.html)。
+本文沉淀创作画板（`/draw`）引入 AI 生图与选中局部微调的业界调研结论及 MOSS 落地方案。用户已于 2026-12-13 拍板交互布局采用**方案 A（顶栏生图弹窗 + 选中图形底部浮条）**（融合技术书 r113），对应可试玩前端原型见 [`docs/integration/revisions/draw-ai-prototype.html`](revisions/draw-ai-prototype.html)（早期静态交互原型，已归档）。
 
 > 备注：本设计仅作用于画布素材生成与编辑，不触碰发送链路；任何出光与运动仍须经现有预览、材料安全检查与 `confirm_send` 门禁。
+>
+> **2026-12-16～12-18 统一供应商账本扩展（以 `api-contracts.md` §3.2c / `safety.md` §4.11～§4.14 与 [`model-provider-registry-plan.md`](model-provider-registry-plan.md) 为准）**：除下文保留的旧独立配置（3 协议 + `draw_ai_api_key` 回退）外，画板现已接入统一供应商账本（5 协议：`openrouter` / `openai_compat` / `local_gateway` / `gemini_native` / `dashscope`，密钥共享自 `ai.provider.<id>.api_key`，`draw_image` / `draw_text` 独立绑槽且仅 `draw_text` 支持单层备用槽）；慢 AI 通道改为有界并发（生图/改图 `image=1`、文本解析 `text=2`、测连/列模型 `probe=2`）并支持 `POST /api/draw/ai-cancel` 主动中断（后端释放 `ConnPermit` 后在独立 Tokio 运行时执行）。
 
 进度以本文第 3 节为准，[融合实施 TODO](revisions/moss-fusion-implementation-todo.md) §3e 只放入口与阶段状态。
 
@@ -290,5 +292,5 @@
     - 后端：大图裁白边改用“区域最暗”缩小检测，细线不再被当成白边裁掉；纯黑白输入 Otsu 落到 0 / 255 时改用 191 分界，缩小后 1 像素细线不丢；补断线在内容贴边时补 `半径 + 1` 白边算完再裁回，不再把窄白边填黑；`simple_svg` 遇到弯引号的 `viewBox` 不再按字节切片崩溃，且只取第一段 `<svg>`；挂孔从最高格子的上边缘量起、去掉 1 像素宽限，另补一段竖颈保证低分辨率下挂耳不脱开；`target_long_side_mm` 上限 10000；密钥只收可见 ASCII；中心线遇到墨色过半的实心图直接拒绝；`local-op` 每个服务同时最多 4 个（409 `draw_ai_busy`）。
     - 前端：AI 放 SVG 改为只建元素、经撤销入口一次写回（之前原生撤销会撤掉上一步）；切到分层时把已有图形放进默认层；撤回快照同时比较图层；阈值重调序号与置灰；外框导出倍数随尺寸收缩；一句话本地规则排除否定与复合句；AI 改图先查配置再问外发；请求回来重新取元素；裁剪 / 翻转图片限制；外框线宽高；取消文案；改图模型输入框。
     - 已知限制（未改）：原生撤销撤掉新增元素后再重做，图层归属不会自动恢复；外扩距离按画布 1 mm = 4 单位算，成品若在「宽 / 高」里整体缩放，外扩距离随之等比变化。
-  - 原型 `frontend/prototypes/draw-ai-prototype.html` 保留为设计参照（本文与 `docs/README.md` 引用它，不参与构建、不随产品发布）；文档与 `CHANGELOG.md` 已同步，`--finish` 通过。交付级验证（`--full --e2e` 与安装包）按 AGENTS.md 在阶段性发版时另跑。
-  - 做：同步文档与 `CHANGELOG.md`，决定 `frontend/prototypes/draw-ai-prototype.html` 归档或清理，跑 `node scripts/verify.mjs --finish`。
+  - 早期原型已归档至 `docs/integration/revisions/draw-ai-prototype.html`（不参与构建、不随产品发布）；文档与 `CHANGELOG.md` 已同步，`--finish` 通过。交付级验证（`--full --e2e` 与安装包）按 AGENTS.md 在阶段性发版时另跑。
+  - 做：同步文档与 `CHANGELOG.md`，将早期原型归档至 `docs/integration/revisions/draw-ai-prototype.html`，跑 `node scripts/verify.mjs --finish`。

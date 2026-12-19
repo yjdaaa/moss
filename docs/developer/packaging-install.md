@@ -1,6 +1,6 @@
 # 安装包、安装目录与卸载规范
 
-状态：通用 NSIS 已实施（2026-10-06，见 §2a），用户本机完成当时主程序安装 / 卸载测试；2026-10-10 新增 helper EXE sidecar 配置/脚本接线，源码/许可资源及新安装包验收未完成（见 §2b）。签名、干净虚拟机验收与 NV18 原生依赖许可闭环均未做，2026-11-15 用户决定不再排期（融合技术书 r31、[实施 TODO](../integration/revisions/moss-fusion-implementation-todo.md) §1）。本文定义安装、升级与卸载行为。与融合方案的关系见 [融合技术书](../integration/moss-desktop-fusion-technical-spec.md) §9.6。
+状态：通用 NSIS 已实施（2026-10-06，见 §2a），用户本机完成当时主程序安装 / 卸载测试；2026-10-10 新增 helper EXE sidecar 配置/脚本接线，源码/许可资源及新安装包验收未完成（见 §2b）。签名、干净虚拟机验收与 NV18 原生依赖许可闭环均未做，2026-11-15 用户决定不再排期（融合技术书 r31、[实施 TODO](../integration/revisions/moss-fusion-implementation-todo.md) §1）。本文定义安装、升级与卸载行为。与融合方案的关系见 [融合技术书](../integration/revisions/moss-desktop-fusion-technical-spec.md) §9.6。
 
 
 ## 0. 交付产物检查
@@ -12,6 +12,7 @@
 | Windows 主程序 | `target/release/moss-desktop.exe` | `cargo tauri build` |
 | 普通 NSIS（不含 helper） | `target/release/bundle/nsis/MOSS_<版本>_x64-setup.exe` | 同上 |
 | 带 helper 专用 NSIS | `target/x86_64-pc-windows-msvc/release/bundle/nsis/MOSS_<版本>_x64-setup.exe` 及 `target/nv18-<构建ID>/release-manifest.json` | `scripts/voice-helper/build-sidecar-installer.ps1`（见 §2b、§2c） |
+| macOS 通用版 DMG | `target/universal-apple-darwin/release/bundle/dmg/MOSS_<版本>_universal.dmg` | `scripts/build-macos-installer.sh` |
 | Android APK | `apps/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/release/` | `cargo tauri android build --target aarch64 --apk` |
 
 普通 NSIS 和专用 NSIS 分别记录，普通包不能代表 helper 安装验收；只改动与 helper 无关时可不重建专用包，但要写明。
@@ -57,7 +58,7 @@
 
 ## 2b. 内置语音辅助程序（NV18，2026-10-10）
 
-详细执行步骤、资源目录、版本/hash 清单及验收见 [NV18 实施细则](../integration/moss-native-voice-implementation.md#nv18)；该部分不由 2026-10-06 的主程序安装记录替代。
+详细执行步骤、资源目录、版本/hash 清单及验收见 [NV18 实施细则](../integration/revisions/moss-native-voice-implementation.md#nv18)；该部分不由 2026-10-06 的主程序安装记录替代。
 
 | 项 | 当前事实与完成条件 |
 | --- | --- |

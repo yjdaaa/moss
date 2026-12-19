@@ -31,16 +31,24 @@
 
 ## 小智集成
 
+### 现行规范与实机手册
+
 - [实机验证顺序与操作手册](integration/moss-hardware-acceptance-plan.md)：从单电脑到三件套的六个阶段，每档的目的、准备、操作与判据。接设备前先看这个。
-- [融合技术书](integration/moss-desktop-fusion-technical-spec.md)：外部自建链路（2026-11-17 起已删除，仅作历史）、审批、CORS、语音中心、安装、导出、手机连接的设计。
-- [创作画板 AI 生图与局部微调设计](integration/draw-ai-design.md)：业界方案调研、用户选定的方案 A（顶栏生图弹窗 + 选中底部浮条）、6 类工艺预设与 MOSS 分层落地路线。
-- [摄像头画板「透视 / 标定垫图」后续规划](integration/camera-calibration-plan.md)：面向固定机位 USB / 局域网摄像头的 4 点单应性矩阵（Phase A）与可选广角去畸变（Phase B）垫图对位路线图与安全红线（规划稿，暂未编码）。
-- [统一模型供应商账本、能力标签与多协议适配规划](integration/model-provider-registry-plan.md)：跨画板与语音的双域分层收口（Rank 0 `moss-ai-protocol` + Rank 1 `laser-runtime`）、统一供应商账本与源站密钥隔离、三级模型能力打标、Chat 多模态 / Gemini 原生 / 百炼异步轮询生图与本机网关直连分期路线图（规划稿，暂未编码）。
 - [内置语音技术书](integration/moss-native-voice-spec.md)：内置语音总体设计与安全边界（含 NV19 长期记忆与智能上下文）。
-- [NV10～NV19 实施细则](integration/moss-native-voice-implementation.md)：各 NV 的模块、接口、安全与验收标准。
 - [第三方 MCP](integration/moss-external-mcp.md)：NV9 语音中心接入 stdio / Streamable HTTP 服务的用法与契约。
 - [语音中心敏感 ACL](integration/voice-private-acl.md)：声纹、记忆、固件等敏感命令的窗口与来源校验。
 - [声纹登记](integration/speaker-enrollment.md)：NV16 本地声纹模型、协议与验收边界。
-- [修订记录与历史归档](integration/revisions/)：两本技术书的修订记录（用户确认的设计决定按日期追加在这里），以及已归档的只读历史文档（[融合实施 TODO（已完成归档）](integration/revisions/moss-fusion-implementation-todo.md)、[外部小智服务端版本与模型验证](integration/revisions/self-hosted-model-bench.md) 与 2026-10 实施进度日志）。
-- [已发布版本更新记录](changelog/)：`CHANGELOG.md` 只保留未发布改动，已发布版本由 `node scripts/archive-changelog.mjs` 归档到这里。
 - [提示词归档](integration/xiaozhi-prompts/README.md)：控制台提示词与知识库文本的唯一维护处；`latest.md` 为当前版本，`history/` 为日期快照。
+
+### 专项设计与规划文档
+
+- [创作画板 AI 生图与局部微调设计](integration/draw-ai-design.md)：业界方案调研、方案 A（顶栏生图弹窗 + 选中底部浮条）、6 类工艺预设与分层落地记录（供应商配置与多协议扩展以统一账本为准）。
+- [统一模型供应商账本、能力标签与多协议适配规划](integration/model-provider-registry-plan.md)：跨画板与语音双域分层收口（`moss-ai-protocol` + `laser-runtime`）、统一供应商账本与源站密钥隔离、模型能力打标与多协议生图方案（Phase 1～4 已落地并完成 P0～P4 复审封板）。
+- [摄像头画板「透视 / 标定垫图」后续规划](integration/camera-calibration-plan.md)：面向固定机位 USB / 局域网摄像头的 ≥ 6 控制点归一化 DLT 单应性拟合 + 独立校验点（Phase A）与可选广角去畸变（Phase B）对位规划（暂未编码）。
+- [Claude 独立深度审查与二次复审清单](integration/claude-review-backlog.md)：`c9073e3b` 以来 P0～P4 六批只读穿透深审与二次复审闭环工单（已全部复审清零封板）。
+
+### 修订记录与历史归档
+
+- [融合技术书修订记录](integration/revisions/fusion-technical-spec.md) / [内置语音技术书修订记录](integration/revisions/native-voice-spec.md)：用户确认的设计决定按日期追加在这里。
+- [只读历史归档](integration/revisions/)：[融合技术书（已归档）](integration/revisions/moss-desktop-fusion-technical-spec.md)、[NV10～NV19 实施细则（已归档）](integration/revisions/moss-native-voice-implementation.md)、[融合实施 TODO（已归档）](integration/revisions/moss-fusion-implementation-todo.md)、[外部小智服务端版本与模型验证](integration/revisions/self-hosted-model-bench.md)、[2026-10 实施进度日志](integration/revisions/fusion-implementation-log-2026-10.md) 与 [画板 AI 早期交互原型](integration/revisions/draw-ai-prototype.html)。
+- [已发布版本更新记录](changelog/)：`CHANGELOG.md` 只保留未发布改动，已发布版本由 `node scripts/archive-changelog.mjs` 归档到这里。

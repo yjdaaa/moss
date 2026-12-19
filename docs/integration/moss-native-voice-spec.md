@@ -1,6 +1,6 @@
 # MOSS 内置语音服务技术书（三项目融合）
 
-状态：技术书 n107（2026-11-22）。设计章节是拟实施方案，实际能力以 §13 实施记录和 [实施 TODO](revisions/moss-fusion-implementation-todo.md) 为准；NV10～NV19 步骤见 [实施细则](moss-native-voice-implementation.md)。本文取代 [融合技术书](moss-desktop-fusion-technical-spec.md) §1.3“不重写上游源码”的非目标；内置语音加工授权以 §5.2 / §13.6 为准，历史 n9 的“始终严格”已废止。
+状态：技术书 n107（2026-11-22）。设计章节是拟实施方案，实际能力以 §13 实施记录和 [实施 TODO](revisions/moss-fusion-implementation-todo.md) 为准；NV10～NV19 步骤见 [实施细则](revisions/moss-native-voice-implementation.md)。本文取代 [融合技术书](revisions/moss-desktop-fusion-technical-spec.md) §1.3“不重写上游源码”的非目标；内置语音加工授权以 §5.2 / §13.6 为准，历史 n9 的“始终严格”已废止。
 
 修订记录见 [`revisions/native-voice-spec.md`](revisions/native-voice-spec.md)，新的修订追加到该文件表格顶部。
 
@@ -811,25 +811,25 @@ Laya 优先复用已有 Python，缺少时准备私有 Python 3.12。已有 llam
 
 ## 14. NV10～NV18 的实施入口（n20）
 
-每项的六栏目实施说明在 [实施细则 i3](moss-native-voice-implementation.md)，逐步勾选在实施 TODO。新增说明已区分现有模块与拟新增文件，不以规划的类型、参数或测试名冒充已实现能力。
+每项的六栏目实施说明在 [实施细则 i3](revisions/moss-native-voice-implementation.md)，逐步勾选在实施 TODO。新增说明已区分现有模块与拟新增文件，不以规划的类型、参数或测试名冒充已实现能力。
 
 | 阶段 | 开发说明 | 开工时先核对 | 真实验收边界 |
 | --- | --- | --- | --- |
-| NV10 记忆 | [迁移/后台总结/CRUD/竞态](moss-native-voice-implementation.md#nv10) | 实际下一版 schema、当前历史提交点 | 真实模型总结质量 |
-| NV11 信息插件 | [五类接口/模块/错误/fixture](moss-native-voice-implementation.md#nv11) | 用户服务版本、key、NewsNow/RSS 来源、依赖锁定 | 账号/来源/限额 |
-| NV12 视觉 | [multipart/多模态/鉴权/配额](moss-native-voice-implementation.md#nv12) | 固件上传/响应 fixture、模型支持 | 相机和真实设备端到端 |
-| NV13 Agent | [实际参数/审批/进程树/权限](moss-native-voice-implementation.md#nv13) | 已安装版本、限制参数、负向权限测试 | CLI 权限及账号调用 |
-| NV14 音乐 | [索引/解码/帧队列/取消](moss-native-voice-implementation.md#nv14) | codec feature、会话播放事件 | 音质、断音、插话 |
-| NV15 家居 | [REST 映射/实体策略/执行复核](moss-native-voice-implementation.md#nv15) | 服务支持、白名单、审批种类 | 逐实体真实控制授权 |
-| NV16 声纹 | [模型/协议/标定/记忆隔离](moss-native-voice-implementation.md#nv16) | 模型 hash/许可/维度与外部契约 | 真人 FAR/FRR、重放边界 |
-| NV17 固件 | [文件/鉴权/状态/失败恢复](moss-native-voice-implementation.md#nv17) | OTA/下载可信身份、板型兼容 | 实机刷写单独授权，无自动降级 |
-| NV18 交付 | [资源收集/版本清单/安装验收](moss-native-voice-implementation.md#nv18) | 已有 sidecar 接线、缺源码/许可资源 | 新安装包、升级/备份回退、Android |
+| NV10 记忆 | [迁移/后台总结/CRUD/竞态](revisions/moss-native-voice-implementation.md#nv10) | 实际下一版 schema、当前历史提交点 | 真实模型总结质量 |
+| NV11 信息插件 | [五类接口/模块/错误/fixture](revisions/moss-native-voice-implementation.md#nv11) | 用户服务版本、key、NewsNow/RSS 来源、依赖锁定 | 账号/来源/限额 |
+| NV12 视觉 | [multipart/多模态/鉴权/配额](revisions/moss-native-voice-implementation.md#nv12) | 固件上传/响应 fixture、模型支持 | 相机和真实设备端到端 |
+| NV13 Agent | [实际参数/审批/进程树/权限](revisions/moss-native-voice-implementation.md#nv13) | 已安装版本、限制参数、负向权限测试 | CLI 权限及账号调用 |
+| NV14 音乐 | [索引/解码/帧队列/取消](revisions/moss-native-voice-implementation.md#nv14) | codec feature、会话播放事件 | 音质、断音、插话 |
+| NV15 家居 | [REST 映射/实体策略/执行复核](revisions/moss-native-voice-implementation.md#nv15) | 服务支持、白名单、审批种类 | 逐实体真实控制授权 |
+| NV16 声纹 | [模型/协议/标定/记忆隔离](revisions/moss-native-voice-implementation.md#nv16) | 模型 hash/许可/维度与外部契约 | 真人 FAR/FRR、重放边界 |
+| NV17 固件 | [文件/鉴权/状态/失败恢复](revisions/moss-native-voice-implementation.md#nv17) | OTA/下载可信身份、板型兼容 | 实机刷写单独授权，无自动降级 |
+| NV18 交付 | [资源收集/版本清单/安装验收](revisions/moss-native-voice-implementation.md#nv18) | 已有 sidecar 接线、缺源码/许可资源 | 新安装包、升级/备份回退、Android |
 
 默认值和限制均为后续实施契约：记忆/新增插件/视觉/音乐/声纹默认关闭，Agent 每次审批，HA 控制默认 Ask、高风险实体不可 Allow，固件默认不推送。NV16 的仅登记者限制默认关闭，开启后加工仍需批准、停止始终可用。配置保存、软件实现、测试、构建和真实验收分别记录，不相互代替。
 
 ## 15. NV19 长期记忆与智能上下文升级（2026-10-12 规划）
 
-**定位**：用户已确认列入后续开发；NV19-01 结构化模型、NV19-02 存储与受信 CRUD、NV19-03 候选提取、NV19-04 检索、NV19-01～08 软件已实施（2026-10-14）：桌面私有窗口提供管理页面，语音检索与自动提取默认关闭、须在私有窗口开启；真实 GUI、模型、设备与资料验收另行进行。原 NV10～NV18 的完成标记、NV13/15/16/17/18 安全与交付阻塞、当前实施优先级不因规划增加而改变。详见 [NV19 实施细则](moss-native-voice-implementation.md#nv19) 和 [唯一实施 TODO](revisions/moss-fusion-implementation-todo.md)。
+**定位**：用户已确认列入后续开发；NV19-01 结构化模型、NV19-02 存储与受信 CRUD、NV19-03 候选提取、NV19-04 检索、NV19-01～08 软件已实施（2026-10-14）：桌面私有窗口提供管理页面，语音检索与自动提取默认关闭、须在私有窗口开启；真实 GUI、模型、设备与资料验收另行进行。原 NV10～NV18 的完成标记、NV13/15/16/17/18 安全与交付阻塞、当前实施优先级不因规划增加而改变。详见 [NV19 实施细则](revisions/moss-native-voice-implementation.md#nv19) 和 [唯一实施 TODO](revisions/moss-fusion-implementation-todo.md)。
 
 ### 15.1 修改原因与目标
 

@@ -1,6 +1,8 @@
-# MOSS 内置语音 NV10～NV19 实施细则
+# MOSS 内置语音 NV10～NV19 实施细则（已归档）
 
-状态：实施方案 i14（2026-11-06，NV19 记忆取代链、复现计数与时间衰减、常驻画像、NV10 摘要退场与资料段落级索引，见内置语音技术书 n57；i13 同日知识库大目录召回、检索分别限时与提取去重，n56；i12 2026-10-14 NV19-01～08 软件落地并接入桌面私有窗口；真实环境验收另见 TODO）。设计步骤不代表功能或真实验收已完成；进度只在 [实施 TODO](revisions/moss-fusion-implementation-todo.md) 维护，功能范围与已确认决定见 [内置语音技术书](moss-native-voice-spec.md)。
+> **已归档（2026-12-17，只读留档）**：NV10～NV19 全部软件施工步骤均已落地完成，现行运行时契约与安全边界以 [`safety.md`](../../developer/safety.md)、[`api-contracts.md`](../../developer/api-contracts.md)、[`db-schema.md`](../../developer/db-schema.md) 与 [内置语音技术书](../moss-native-voice-spec.md) 为准，本文仅作早期分步施工历史留档。
+
+状态：实施方案 i14（2026-11-06，NV19 记忆取代链、复现计数与时间衰减、常驻画像、NV10 摘要退场与资料段落级索引，见内置语音技术书 n57；i13 同日知识库大目录召回、检索分别限时与提取去重，n56；i12 2026-10-14 NV19-01～08 软件落地并接入桌面私有窗口；真实环境验收另见 TODO）。设计步骤不代表功能或真实验收已完成；进度只在 [实施 TODO](moss-fusion-implementation-todo.md) 维护，功能范围与已确认决定见 [内置语音技术书](../moss-native-voice-spec.md)。
 
 ## 0. 开发入口与通用约束
 
@@ -10,7 +12,7 @@
 4. 新内置工具由 `ToolExecutor` 组合进入内置语音，名称不用 `__`（宿主把该模式分流到第三方 MCP）。复用 `HostTools` 回填和截断规则；第三方 MCP 保留现有 `ExternalMcp`，不将内置 R0 插件接进它的 Ask 审批路径。每次调用复核当前 voice permit、开关及参数；外部返回内容不能授予任何权限。
 5. 新数据库迁移加入 `RuntimeDb::migrate`，按顺序、在事务中执行并可重跑。NV10-1 已将 `SCHEMA_VERSION` 迁移至 v7 并加上 `voice_memory`；NV13/NV16/NV17 后续使用实际下一可用版本，不覆写 v7。NV13/NV16/NV17 依次分配实际版本，不预留冲突编号。
 
-软件交付共用门禁：更新 `CHANGELOG.md` 和受影响的 API、数据库、功能字典、提示词；运行 Rust 全量、前端单测和适用的回环 E2E，重新构建前端、Windows release、Android release APK。涉及 helper 时另运行其独立工作区测试与 release 构建。具体命令及权限见 [AGENTS.md](../../AGENTS.md)；根工作区测试不会覆盖独立 helper。硬件、真实账号、摄像头、安装、刷机和发布分别按其授权验收，不从开发请求推定授权。
+软件交付共用门禁：更新 `CHANGELOG.md` 和受影响的 API、数据库、功能字典、提示词；运行 Rust 全量、前端单测和适用的回环 E2E，重新构建前端、Windows release、Android release APK。涉及 helper 时另运行其独立工作区测试与 release 构建。具体命令及权限见 [AGENTS.md](../../../AGENTS.md)；根工作区测试不会覆盖独立 helper。硬件、真实账号、摄像头、安装、刷机和发布分别按其授权验收，不从开发请求推定授权。
 
 ## 1. 当前接线位置
 
@@ -85,7 +87,7 @@ LLM 总结限时 30 秒；错误、空结果、超长结果或数据库失败均
 
 - 已有 `crates/moss-voice-server/src/plugins/{mod,http,cache,runtime,weather,news,newsnow,lunar,search,metaso,rag}.rs`，复用既有工具组合。
 - 已有 `VoiceSettings`、`voice_builtin.rs` 和 `frontend/src/components/VoicePluginsCard.jsx`；插件凭据独立存储，仅 packaged `voice-private` 管理。
-- 合成供应商样本与固定依据见 [NV11 fixtures](../../crates/moss-voice-server/tests/fixtures/nv11/README.md)，真实本机TLS契约测试在 `plugins/contract_tests.rs`；前端实际React假桥在 `frontend/tests/voice-plugins.browser.mjs`。
+- 合成供应商样本与固定依据见 [NV11 fixtures](../../../crates/moss-voice-server/tests/fixtures/nv11/README.md)，真实本机TLS契约测试在 `plugins/contract_tests.rs`；前端实际React假桥在 `frontend/tests/voice-plugins.browser.mjs`。
 
 ### 实现步骤
 
@@ -291,11 +293,11 @@ Windows 进程专项 10/10、父子进程取消回收额外连续 5 次，Rust �
 - 桌面：`voice_agent_save` 不再把开关强制改回关闭，开启时要求工作目录与至少一个 CLI；新增 `voice_agent_stop`（main 窗口，capability `voice-agent.json` 授权）；`voice_agent_status` 不再返回 `sandbox_verified`。
 - 界面：Agent 卡改为可开启，显示分组摘要、每个 CLI 的可用情况与原因码、运行记录与“停止”按钮；严格模式未开时明确提示去 `.env` 设置 `MOSS_FUSION_STRICT=1`。
 
-**已告知并接受的剩余风险**：CLI 自身的沙箱在 Windows 上不能阻止读取工作目录以外的文件，Job Object 也不限制文件读取与网络。工作目录必须是可公开给模型看的目录。真实账号、模型费用与实机体验见 [实机验证手册](moss-hardware-acceptance-plan.md) HW-19。
+**已告知并接受的剩余风险**：CLI 自身的沙箱在 Windows 上不能阻止读取工作目录以外的文件，Job Object 也不限制文件读取与网络。工作目录必须是可公开给模型看的目录。真实账号、模型费用与实机体验见 [实机验证手册](../moss-hardware-acceptance-plan.md) HW-19。
 
 **2026-10-16 实机发现与修复（HW-19）**：用用户本机已登录的真实 CLI 跑生产 `JobRunner`，任务在 0.4 毫秒内以 `agent_run_failed` 结束、输出为空。根因是 `windows_process::environment_block` 的允许列表比 `build_plan()` / `minimal_env()` 所列环境变量少 4 个键（`PATHEXT`、`ComSpec`、`HOMEDRIVE`、`HOMEPATH`），于是 `run_fixture_process` 一律返回 `InvalidInput`、`JobRunner` 映射为 `agent_run_failed`——真实 CLI 一个都起不来；夹具测试自己构造环境变量，所以全绿也发现不了。修复：允许列表收敛为 `voice_agent::CLI_ENV_KEYS` 单一常量，构建计划、探测、运行三处共用，`CODEX_HOME` 与仅测试用的夹具键单独放行；回归测试 `runner_environment_whitelist_accepts_every_key_the_plan_sets` 断言计划里的每个键都被运行器接受、探测与运行共用同一套变量、`MOSS_API_TOKEN` / `MCP_URL` / `MOSS_DEVICE_TOKEN` 仍被拒绝。
 
-**手动实机探针（默认跳过，与 `NV13_DOCKER_TEST_EXE` 同类 opt-in）**：`crates/moss-agent/src/lib.rs` 的 `manual_real_plan` / `manual_real_cli_roundtrip` / `manual_real_cli_stop` 需 `--ignored` 且显式给出 `MOSS_REAL_CLI`、`MOSS_REAL_WORKSPACE`、`MOSS_REAL_TASK`（可选 `MOSS_REAL_PROVIDER=codex|claude_code`，默认 codex）；它们会调用真实账号并修改工作目录，只在人工验收时运行（用法见[实机验证手册](moss-hardware-acceptance-plan.md)阶段 1）。2026-10-16 实测：codex 经生产 runner 跑通 31.4 秒任务并取回回答；8 秒处的停止在 8.03 秒取消且无残留进程。
+**手动实机探针（默认跳过，与 `NV13_DOCKER_TEST_EXE` 同类 opt-in）**：`crates/moss-agent/src/lib.rs` 的 `manual_real_plan` / `manual_real_cli_roundtrip` / `manual_real_cli_stop` 需 `--ignored` 且显式给出 `MOSS_REAL_CLI`、`MOSS_REAL_WORKSPACE`、`MOSS_REAL_TASK`（可选 `MOSS_REAL_PROVIDER=codex|claude_code`，默认 codex）；它们会调用真实账号并修改工作目录，只在人工验收时运行（用法见[实机验证手册](../moss-hardware-acceptance-plan.md)阶段 1）。2026-10-16 实测：codex 经生产 runner 跑通 31.4 秒任务并取回回答；8 秒处的停止在 8.03 秒取消且无残留进程。
 
 **2026-10-16 本机环境阻塞（不是 MOSS 侧缺陷，记录备查）**：①本机 `codex-cli 0.162.0-alpha.17.2` 的 `.sandbox-bin` 缺 `codex-code-mode-host.exe`（只有旧版 `codex-command-runner-0.158.0-alpha.2.1.exe`），模型能回答但无法执行工具，改文件失败；②本机 `claude.exe 2.1.300` 返回 403 `oauth_not_allowed_for_organization`（组织已禁用订阅访问），需要 API key 或管理员放行；③运行器输出遮盖按整行匹配 `token` / `password` / `api_key` / `sk-` / `.env` 等词，命中即整行替换为 `[redacted]`，上面那条 403 文本因为含 “API key” 被整行吞掉——失败原因在界面/记录里只能看到 `[redacted]`。遮盖是**保守安全策略**，未按本次测试放宽；是否改成“只在像凭据赋值时遮盖”需要单独决定。
 
@@ -447,7 +449,7 @@ Windows 进程专项 10/10、父子进程取消回收额外连续 5 次，Rust �
 
 ### 技术框架
 
-本地embedding在GPL helper提取，不链接进MIT主程序。模型已固定CampPlus `campplus_sv_zh_cn_16k_common`（官方模型卡v1.0.0、Apache License2.0），实际28,281,138字节、SHA-256 `f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11`、16kHz/192维，已加入模型清单/下载界面。完整协议与边界见 [登记说明](speaker-enrollment.md)。身份识别和个人记忆注入仍关闭，合成推理不作为真人标定。
+本地embedding在GPL helper提取，不链接进MIT主程序。模型已固定CampPlus `campplus_sv_zh_cn_16k_common`（官方模型卡v1.0.0、Apache License2.0），实际28,281,138字节、SHA-256 `f682b514c05d947ee3fa91cd6ec6c5c7543479a128373fa29b1faedccd21fd11`、16kHz/192维，已加入模型清单/下载界面。完整协议与边界见 [登记说明](../speaker-enrollment.md)。身份识别和个人记忆注入仍关闭，合成推理不作为真人标定。
 
 ### 修改位置
 
@@ -466,7 +468,7 @@ Windows 进程专项 10/10、父子进程取消回收额外连续 5 次，Rust �
 
 ### 数据与接口
 
-已实现 `voice_speakers(id,name,embedding,model_id,dimension,revision,created_at)`及 `voice_person_memory(speaker_id PRIMARY KEY,summary,revision,updated_at)`；embedding固定192维f32编码，核对有限值/维度/模型，内部模板不序列化。个人摘要条件更新，未知者不读取/写入登记者摘要。设备记忆保留，按人模式不回落共享摘要。详细命令、状态机和本轮验证见[NV16登记说明](speaker-enrollment.md)。
+已实现 `voice_speakers(id,name,embedding,model_id,dimension,revision,created_at)`及 `voice_person_memory(speaker_id PRIMARY KEY,summary,revision,updated_at)`；embedding固定192维f32编码，核对有限值/维度/模型，内部模板不序列化。个人摘要条件更新，未知者不读取/写入登记者摘要。设备记忆保留，按人模式不回落共享摘要。详细命令、状态机和本轮验证见[NV16登记说明](../speaker-enrollment.md)。
 
 识别结果 `{speaker_id?:string,score,margin,model_id,utterance_generation}` 只由本地受信路径产生；任何 tool arguments 里的 name/score 均无授权效力。默认声纹关闭、默认仅登记者限制关闭；测试起点 `threshold=0.70,margin=0.05` **只是调试候选，不作为发布阈值**。需实测至少 3 人、每人 20 段同人和 20 段异人对比，覆盖安静/噪声/距离/重放；发布门禁值由标定报告给出。无足够真人数据时，身份提示可标 experimental，加工限制不得宣称已可靠验收。
 
@@ -555,9 +557,9 @@ Windows 进程专项 10/10、父子进程取消回收额外连续 5 次，Rust �
 - `crates/moss-voice-server/src/firmware.rs` 从 `cfg(test)` 夹具重写为生产模块：`FirmwareHost` 三个方法（`offer(device, current_version)`、`fetch(token, peer)`、`reported(device, version)`）、`parse_app_image`（`0xE9` 头 + 偏移 32 的 `0xABCD5432` + 1～5 段数字版本，≤16 MiB，整片烧录包与引导程序被拒）、`is_newer`、`sha256_hex`、`token_ok`（32 位十六进制）与 `GET /xiaozhi/firmware/{file}` 下载路由；旧的 `ArtifactStore` / `download_mock.rs` 合成夹具删除。
 - `ServerConfig::firmware`（`None` 时一律不下发）与 `ota.rs`：设备已允许且存在有效推送时，回包带 `firmware{version, url}`，url 指向同一 HTTP 端口的下载路由；每次 OTA 都把设备上报版本交给宿主，用于判断是否已升级。
 - 桌面 `voice_builtin.rs`：`DesktopFirmwareHost` 用 SQLite 与运行目录 `firmware/<sha256>.bin`；`fetch` 要求下载方地址等于该设备最近一次 OTA 来源地址、设备仍处于已允许、文件 SHA-256 与登记一致，第一次下载记为“下载中”。私密窗口命令：`voice_firmware_status`、`voice_firmware_import`、`voice_firmware_manage`（offer / cancel / delete）。
-- schema v13：新增 `voice_firmware_artifacts`，并为 `voice_firmware_delivery` 增加 `firmware_version` / `token` / `expires_at`（详见 [数据库结构](../developer/db-schema.md) §3.18）。
+- schema v13：新增 `voice_firmware_artifacts`，并为 `voice_firmware_delivery` 增加 `firmware_version` / `token` / `expires_at`（详见 [数据库结构](../../developer/db-schema.md) §3.18）。
 - 验证：`laser-runtime` 固件 2 项、`moss-voice-server` 固件 2 项与 OTA 回环 HTTP 1 项（错误令牌与路径穿越一律 404）、`moss-desktop` 宿主 1 项（换地址下载与篡改文件都拒绝）、前端记录视图单测与语音中心浏览器测试。
-- **仍然没做**：固件端签名鉴权与下载并发上限——按用户决定用“逐台人工确认 + 一次性令牌 + 来源地址绑定 + 24 小时到期”替代；真实板子拿包、刷写、断电恢复与升级后上报见 [实机验证手册](moss-hardware-acceptance-plan.md) HW-20，刷写前必须单独授权并准备串口重刷兜底。下载完成不等于刷写成功，回退固件不在本流程内。
+- **仍然没做**：固件端签名鉴权与下载并发上限——按用户决定用“逐台人工确认 + 一次性令牌 + 来源地址绑定 + 24 小时到期”替代；真实板子拿包、刷写、断电恢复与升级后上报见 [实机验证手册](../moss-hardware-acceptance-plan.md) HW-20，刷写前必须单独授权并准备串口重刷兜底。下载完成不等于刷写成功，回退固件不在本流程内。
 <a id="nv18"></a>
 
 ## 10. NV18 收尾与交付
@@ -574,12 +576,12 @@ Windows 进程专项 10/10、父子进程取消回收额外连续 5 次，Rust �
 ### 2026-10-11 NV18 完整软件回归、解包标记校验与对应源码复建
 
 - 专用 sidecar NSIS / 标准 NSIS / Android 全套已成功新建，Rust workspace 609/609、前端构建/单测、FakeGrbl 32/32 均 PASS。新版 NSIS 验证器严格检查全部七类包内文件与敏感文件禁入，helper hash 完全一致；NSIS 内 desktop 只有 3 个 Tauri bundle-type marker 字节与打包前 EXE 不同，在内存中重新 SHA-256 完全匹配，验证器 exit 0。
-- 真实从暂存对应源码重新构建 GPL helper PASS（但 exe 位级 hash 与发布包原 helper 不一致，reproducible builds 未通过）。Cargo metadata 147 个 crates 有许可证字段，但 espeak-ng/native 对应源码和原生许可证清单未审完整；软件构建 ≠ 法律上可外部分发或干净系统安装通过。完整路径/哈希/安全限制请参见 [`NV18 源码/许可证审计`](../developer/voice-helper-license-audit.md)。
+- 真实从暂存对应源码重新构建 GPL helper PASS（但 exe 位级 hash 与发布包原 helper 不一致，reproducible builds 未通过）。Cargo metadata 147 个 crates 有许可证字段，但 espeak-ng/native 对应源码和原生许可证清单未审完整；软件构建 ≠ 法律上可外部分发或干净系统安装通过。完整路径/哈希/安全限制请参见 [`NV18 源码/许可证审计`](../../developer/voice-helper-license-audit.md)。
 ### 修改位置
 
 - 修改 `scripts/build-windows-installer.ps1`、`apps/desktop/src-tauri/tauri.voice-sidecar.conf.json`，必要时安装器 hooks；不直接手改 Tauri 生成结果。
 - 已增加发布暂存 `apps/desktop/src-tauri/bundle-resources/voice-local/{source/,COPYING,THIRD_PARTY_NOTICES.md}`，由脚本生成并映射 Tauri `resources`；禁止把完整 helper 目录连同 target 缓存打进包，第三方全部许可及对应源码仍待验。
-- 修改 `apps/moss-voice-local/README.md`、`THIRD_PARTY_NOTICES.md`、[安装规范](../developer/packaging-install.md) 与技术书版本引用；运行时 helper 定位沿用当前同目录规则。
+- 修改 `apps/moss-voice-local/README.md`、`THIRD_PARTY_NOTICES.md`、[安装规范](../../developer/packaging-install.md) 与技术书版本引用；运行时 helper 定位沿用当前同目录规则。
 
 ### 实现步骤
 
@@ -685,7 +687,7 @@ OpenViking 的 Resource/Memory/Skill 分类与 L0 目录摘要、L1 目录概览
 
 ### NV19-02 已实施（2026-10-14）
 
-- **存储**：schema v10（`laser-runtime` `context_store.rs`，表结构见 [db-schema §3.16](../developer/db-schema.md)）。迁移单事务，失败回滚到 v9；NV10 `voice_memory` 不动。删除只留墓碑，迟到的后台写入因 revision 不符失败；`context_extraction_runs` 只建表，留给 NV19-03。
+- **存储**：schema v10（`laser-runtime` `context_store.rs`，表结构见 [db-schema §3.16](../../developer/db-schema.md)）。迁移单事务，失败回滚到 v9；NV10 `voice_memory` 不动。删除只留墓碑，迟到的后台写入因 revision 不符失败；`context_extraction_runs` 只建表，留给 NV19-03。
 - **受信接口**：`moss-voice-server::context::service`。`ContextStore` 由宿主实现，其中 `current(&TrustedScope)` 每次调用都复核设备授权代次、声纹模板版本与桌面选择是否仍有效，失效返回 `context_scope_stale`。`ContextService` 在写库前套用 NV19-01 全部契约：语音通道只能创建提取候选、只能读有效记录；编辑、确认（需证据）、作废、删除、清空范围、导入 NV10 旧摘要、导出 JSON 只允许私有窗口。错误码 `context_conflict`、`context_not_found`、`context_scope_stale`、`context_store_failed` 及 NV19-01 的 `context_*`。
 - **旧摘要导入**：按行过滤敏感内容后按行切成不超过 1000 字的 `preference` 候选，来源引用 `nv10:r<NV10 revision>-<设备号 SHA-256 前 12 字节>`；同一版本只导入一次，删掉后也不会重新导入，NV10 新版本可再导入；原摘要不变。
 - **导出 / 备份**：`ContextService::export` 返回一个范围内未删除记录的 JSON，只给私有窗口，不发给模型。整库文件级备份 / 恢复目前没有专门接口，随 NV19-08 补齐。
@@ -738,7 +740,7 @@ OpenViking 的 Resource/Memory/Skill 分类与 L0 目录摘要、L1 目录概览
 - **只认用户自己的摘要**：只有私有窗口里用户保存、状态为已确认的记录才算恢复摘要；对话提取出的候选即使模仿了标题格式也不算（测试覆盖）。首次保存不带版本，之后必须指明要改的记录和版本，两个窗口不会互相覆盖。语音不能保存或读取。
 - **恢复时重新核对**：`resume` 对每条引用调用宿主的 `ResumeFacts::state`（只读接口，没有任何执行方法），得到已完成 / 失败 / 进行中 / 结果未知 / 已撤销 / 已停止 / 找不到 / 无法核实。证据里引用核实不了的条目移到“未验证”并注明。`format_resume` 开头写明“仅供参考；开始前须重新核对代码、数据库与设备的实际状态；结果未知、已撤销或已停止的任务不会自动重试或重放”，每条引用后面写出当前状态和“不会自动批准 / 重试 / 重放 / 重新启动”。
 - **宿主映射**（参考实现 `crates/moss-voice-server/tests/nv19_context_sqlite.rs`，只用 SELECT）：审批 pending / approved → 进行中，expired / rejected / cancelled → 已撤销，executed 按 outcome.phase 分为结果未知 / 失败 / 已停止 / 已完成；加工任务与 Agent 运行 completed → 已完成，failed / timed_out → 失败，cancelled → 已停止，result_unknown → 结果未知，running / pending / queued → 进行中；测试引用目前没有可查的表，为“无法核实”。测试确认恢复前后三张表的行完全不变。
-- **NV13**：本模块不依赖、也不调用 Agent 执行；恢复摘要不重启 CLI、不继承旧审批。生产 Runner 自 2026-10-15 起按用户决定启用（严格模式 + 逐次批准，见 [安全入口 §4.2](../developer/safety.md)），本模块仍然只读。
+- **NV13**：本模块不依赖、也不调用 Agent 执行；恢复摘要不重启 CLI、不继承旧审批。生产 Runner 自 2026-10-15 起按用户决定启用（严格模式 + 逐次批准，见 [安全入口 §4.2](../../developer/safety.md)），本模块仍然只读。
 - **“重新核实代码”的范围**：MOSS 运行时只能核对自己数据库里的审批、任务和 Agent 记录；代码仓库的实际状态无法由这里核实，所以输出一律提示“开始前须重新核对代码”，并把核实不了的证据降为未验证。
 - **尚未接线**：桌面端 `ResumeFacts` 实现与私有窗口的摘要编辑 / 恢复页面随 NV19-08 接入。
 
@@ -748,7 +750,7 @@ OpenViking 的 Resource/Memory/Skill 分类与 L0 目录摘要、L1 目录概览
 - **决定：一个全局“当前项目”**。私有窗口里设定，所有已允许设备共用；切换或取消时在提取锁内递增代次，旧项目进行中的提取作废，旧项目内容保留但不再可读，直到重新选回（重新选回会生成新项目，旧内容需要另行迁移，暂不提供）。
 - **设置**：`settings.json` 新增 `builtin_context {retrieval, extraction, project_id, project_name, project_generation}`，全部默认关闭 / 为空，旧配置文件读出也是关闭；主窗口 `voice_save_settings` 不接受这一项。开启自动提取须在私有窗口确认（`confirmed:true`）。
 - **对话接线**：`BuiltinVoice::conversation` 总是挂上检索与提取两个钩子，开关关闭时不起作用；会话正常断开时 `session.rs` 在 NV10 摘要之后调用 `ContextExtraction::session_closed`。设备允许 / 撤销时 `device_changed` 让该设备进行中的提取作废。
-- **命令与权限**：`voice_context_manage`（按 `action` 分发，契约见 [api-contracts](../developer/api-contracts.md) “NV19 长期记忆”）与 `voice_context_pick_folder`；`capabilities/voice-context.json` 只授予 `voice-private`。深度检索使用内置服务已配置的云端大模型，没有配置时报 `context_llm_missing`。
+- **命令与权限**：`voice_context_manage`（按 `action` 分发，契约见 [api-contracts](../../developer/api-contracts.md) “NV19 长期记忆”）与 `voice_context_pick_folder`；`capabilities/voice-context.json` 只授予 `voice-private`。深度检索使用内置服务已配置的云端大模型，没有配置时报 `context_llm_missing`。
 - **私有页面**（`frontend/src/components/VoiceContextCard.jsx`，挂在 `voicePrivate.jsx`）：两个开关（提取前确认费用与数据去向）与当前项目、存储用量与模型成本提示；记忆按设备 / 项目查看、类别筛选、快速查找、深度检索（确认后调用模型）、新增、编辑、确认、作废、删除、清空、导入旧摘要、导出备份；提取记录与整批撤销；资料目录添加 / 重建 / 移除；故障经验记录与相似召回；项目恢复摘要编辑与核对结果。操作结果显示在各区域内，失败保留填写。
 - **备份范围**：提供按范围导出 JSON（复制保存）；整库文件级备份 / 恢复与“空间清理”未单独实现，沿用数据库文件本身的备份方式。
 - **验证**：`moss-desktop` 宿主测试 5 项与权限测试 1 项、前端辅助单测 3 项、`voicePrivacyAcl.test.mjs` 新增 1 项、私有卡片真实浏览器测试 `tests/voice-context.browser.mjs`；真实 WebView2 点击、真实模型 / 设备 / 资料留 HW-17 与 FINAL。
@@ -794,7 +796,7 @@ CREATE INDEX context_memories_scope ON context_memories
 - **效果/成本**：固定中文问答集覆盖同义表达、两字短词、过时资料、冲突设备版本、找不到资料及来源核对；闲聊和急停轮次不得触发检索，快速模式不调用大模型；记录 Top-K 命中、来源正确、延迟 p50/p95、Token、内存/磁盘与原 NV10 对照，不能预填指标。
 - **软件/实机分离**：新功能开发后按 AGENTS.md 更新 CHANGELOG、Rust 全量、前端、适用 E2E、Windows/Android release 与关联权限文档；真实语音、模型、设备、安装和发布均另行验收，不从模拟通过推断 PASS。
 
-**关联**：[技术书 §15](moss-native-voice-spec.md)、[实施 TODO NV19](revisions/moss-fusion-implementation-todo.md)。本次只增加规划；原 NV10～NV18 既有进度保持不变。
+**关联**：[技术书 §15](../moss-native-voice-spec.md)、[实施 TODO NV19](moss-fusion-implementation-todo.md)。本次只增加规划；原 NV10～NV18 既有进度保持不变。
 
 ## 12. 资料核验与实施时的再次确认
 
