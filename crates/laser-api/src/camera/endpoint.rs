@@ -189,7 +189,8 @@ pub(crate) fn mask_from_prefixlen(prefixlen: u8) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(bits))
 }
 
-/// 跨平台计算网卡实际子网掩码：Windows 下 `if-addrs` 的 `netmask` 可能命中主机 `/32` 前缀，优先由 `prefixlen`（`OnLinkPrefixLength`）还原。
+/// 跨平台计算网卡实际子网掩码：非 Windows 下若 `netmask` 为 `/0` 或 `/32`，回退由 `prefixlen` 还原。
+#[cfg(any(not(windows), test))]
 pub(crate) fn effective_ipv4_netmask_for_platform(
     netmask: Ipv4Addr,
     prefixlen: u8,
@@ -205,11 +206,16 @@ pub(crate) fn effective_ipv4_netmask_for_platform(
     netmask
 }
 
-/// 识别并排除 VPN / TUN / 代理 / 容器 / 点对点虚拟隧道网卡，避免把跨网 VPN 路由误认作本机直连局域网。
+/// 识别并排除 VPN / TUN / 代理 / 容器 / 虚拟机网桥等虚拟隧道网卡名称，避免把跨网 VPN 或虚机路由误认作本机直连局域网。
 pub(crate) fn is_excluded_tunnel_interface(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     if lower.is_empty() {
         return false;
+    }
+    // Linux 容器网卡名为 `veth<id>`，而 Windows Hyper-V 外部虚拟交换机名为 `vEthernet (<名称>)`，
+    // 故不能用裸 `"veth"` 前缀误伤 `vEthernet (External)`。
+    if lower.starts_with("veth") && !lower.starts_with("vethernet") {
+        return true;
     }
     const PREFIXES: &[&str] = &[
         "utun",
@@ -223,8 +229,11 @@ pub(crate) fn is_excluded_tunnel_interface(name: &str) -> bool {
         "llw",
         "awdl",
         "anpi",
+        "bridge",
+        "br-",
+        "vmnet",
+        "vboxnet",
         "docker",
-        "veth",
         "virbr",
         "cni",
         "flannel",
@@ -250,10 +259,34 @@ pub(crate) fn is_excluded_tunnel_interface(name: &str) -> bool {
         "cloudflare",
         "warp",
         "vpn",
+        "vmware",
+        "virtualbox",
         "vethernet (wsl",
         "vethernet (default switch",
     ];
     SUBSTRINGS.iter().any(|s| lower.contains(s))
+}
+
+/// Windows `IfType` 排除表：`IF_TYPE_PPP(23)`、`IF_TYPE_PROP_VIRTUAL(53)`、`IF_TYPE_TUNNEL(131)`。
+#[cfg(any(windows, test))]
+pub(crate) const EXCLUDED_WINDOWS_IF_TYPES: &[u32] = &[23, 53, 131];
+
+/// 按网卡元数据（Windows `IfType`、驱动描述、友好名与是否存在 IPv4 网关）判断是否排除该接口；纯函数便于全平台单测。
+/// 说明：`Hyper-V` 外部虚拟交换机（`vEthernet (<名称>)`）接管物理网卡并持有 IPv4 默认网关，必须保留；仅无网关的内部/宿主机交换机排除。
+#[cfg(any(windows, test))]
+pub(crate) fn is_excluded_adapter_metadata(
+    friendly_name: &str,
+    description: &str,
+    if_type: Option<u32>,
+    has_ipv4_gateway: bool,
+) -> bool {
+    if if_type.is_some_and(|t| EXCLUDED_WINDOWS_IF_TYPES.contains(&t)) {
+        return true;
+    }
+    if is_excluded_tunnel_interface(friendly_name) || is_excluded_tunnel_interface(description) {
+        return true;
+    }
+    description.to_ascii_lowercase().contains("hyper-v") && !has_ipv4_gateway
 }
 
 struct LanInterfaceSnapshot {
@@ -263,11 +296,11 @@ struct LanInterfaceSnapshot {
 
 /// 单次网卡快照：同时收集全部本机 IPv4（含隧道/虚拟网卡，防止指向本机任何接口）与可用于直连局域网的非隧道私网子网；
 /// 枚举失败一律 fail-closed 拒绝，避免分两次枚举产生竞态或漏判。
+#[cfg(not(windows))]
 fn system_lan_snapshot() -> Result<LanInterfaceSnapshot, CameraError> {
     let ifaces = if_addrs::get_if_addrs().map_err(|_| {
         CameraError::address_blocked("无法读取本机网卡列表，已按安全策略拒绝连接局域网摄像头")
     })?;
-    let prefer_prefixlen = cfg!(windows);
     let mut all_local_ipv4s = Vec::new();
     let mut lan_subnets = Vec::new();
     for iface in ifaces {
@@ -280,8 +313,7 @@ fn system_lan_snapshot() -> Result<LanInterfaceSnapshot, CameraError> {
                 continue;
             }
             if is_rfc1918_private_ipv4(ip) {
-                let netmask =
-                    effective_ipv4_netmask_for_platform(v4.netmask, v4.prefixlen, prefer_prefixlen);
+                let netmask = effective_ipv4_netmask_for_platform(v4.netmask, v4.prefixlen, false);
                 let subnet = LocalLanSubnet {
                     local_ip: ip,
                     netmask,
@@ -291,6 +323,127 @@ fn system_lan_snapshot() -> Result<LanInterfaceSnapshot, CameraError> {
                 }
             }
         }
+    }
+    Ok(LanInterfaceSnapshot {
+        all_local_ipv4s,
+        lan_subnets,
+    })
+}
+
+/// Windows 专有快照：调用 `GetAdaptersAddresses` 读取 `IfType` 与 `Description`，
+/// 防止 WireGuard/OpenVPN/VMware 等用户可改名的 `FriendlyName` 绕过隧道网卡排除。
+#[cfg(windows)]
+fn system_lan_snapshot() -> Result<LanInterfaceSnapshot, CameraError> {
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX, GAA_FLAG_SKIP_ANYCAST,
+        GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
+        IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    unsafe fn wide_ptr_to_string(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut len = 0usize;
+        unsafe {
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+        }
+    }
+
+    let flags = GAA_FLAG_INCLUDE_PREFIX
+        | GAA_FLAG_INCLUDE_GATEWAYS
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut buf_len: u32 = 15 * 1024;
+    let mut buf: Vec<u64> = Vec::new();
+    let mut status = ERROR_BUFFER_OVERFLOW;
+    for _ in 0..4 {
+        let u64_len = (buf_len as usize)
+            .div_ceil(std::mem::size_of::<u64>())
+            .max(1);
+        buf.resize(u64_len, 0);
+        // SAFETY: `buf` 按 8 字节对齐分配且实际字节容量 >= `buf_len`，指针在本次调用期间有效。
+        status = unsafe {
+            GetAdaptersAddresses(
+                AF_INET as u32,
+                flags,
+                std::ptr::null(),
+                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut buf_len,
+            )
+        };
+        if status != ERROR_BUFFER_OVERFLOW {
+            break;
+        }
+    }
+    if status == ERROR_NO_DATA {
+        return Ok(LanInterfaceSnapshot {
+            all_local_ipv4s: Vec::new(),
+            lan_subnets: Vec::new(),
+        });
+    }
+    if status != NO_ERROR {
+        return Err(CameraError::address_blocked(
+            "无法读取本机网卡列表，已按安全策略拒绝连接局域网摄像头",
+        ));
+    }
+
+    let mut all_local_ipv4s = Vec::new();
+    let mut lan_subnets = Vec::new();
+    let mut adapter = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !adapter.is_null() {
+        // SAFETY: `GetAdaptersAddresses` 返回 `NO_ERROR`，链表节点在 `buf` 存活期间有效。
+        let node = unsafe { &*adapter };
+        let friendly = unsafe { wide_ptr_to_string(node.FriendlyName) };
+        let description = unsafe { wide_ptr_to_string(node.Description) };
+        let is_loopback = node.IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+        let has_ipv4_gateway = !node.FirstGatewayAddress.is_null();
+        let excluded = is_loopback
+            || is_excluded_adapter_metadata(
+                &friendly,
+                &description,
+                Some(node.IfType),
+                has_ipv4_gateway,
+            );
+
+        let mut unicast = node.FirstUnicastAddress;
+        while !unicast.is_null() {
+            // SAFETY: 同上，单播地址节点在 `buf` 存活期间有效。
+            let uaddr = unsafe { &*unicast };
+            let sock_len = uaddr.Address.iSockaddrLength as usize;
+            if !uaddr.Address.lpSockaddr.is_null() && sock_len >= std::mem::size_of::<SOCKADDR_IN>()
+            {
+                let sin = unsafe { &*(uaddr.Address.lpSockaddr as *const SOCKADDR_IN) };
+                if sin.sin_family == AF_INET {
+                    let octets = unsafe { sin.sin_addr.S_un.S_un_b };
+                    let ip = Ipv4Addr::new(octets.s_b1, octets.s_b2, octets.s_b3, octets.s_b4);
+                    if !all_local_ipv4s.contains(&ip) {
+                        all_local_ipv4s.push(ip);
+                    }
+                    if !excluded
+                        && !ip.is_loopback()
+                        && is_rfc1918_private_ipv4(ip)
+                        && let Some(netmask) = mask_from_prefixlen(uaddr.OnLinkPrefixLength)
+                    {
+                        let subnet = LocalLanSubnet {
+                            local_ip: ip,
+                            netmask,
+                        };
+                        if !lan_subnets.contains(&subnet) {
+                            lan_subnets.push(subnet);
+                        }
+                    }
+                }
+            }
+            unicast = uaddr.Next;
+        }
+        adapter = node.Next;
     }
     Ok(LanInterfaceSnapshot {
         all_local_ipv4s,
@@ -551,6 +704,27 @@ pub(crate) fn build_restricted_camera_client() -> Result<reqwest::Client, Camera
         .map_err(|_| CameraError::new(502, "camera_unreachable", "无法初始化摄像头网络客户端"))
 }
 
+/// 沿错误源链识别 TLS 证书校验失败（避免误报为“设备未开机/地址错误”且不放宽证书校验）。
+fn is_tls_certificate_error(err: &reqwest::Error) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(node) = current {
+        let msg = node.to_string().to_ascii_lowercase();
+        if msg.contains("invalid peer certificate")
+            || msg.contains("unknown issuer")
+            || msg.contains("self-signed")
+            || msg.contains("certificate verify failed")
+            || msg.contains("not valid for name")
+            || msg.contains("certificate expired")
+            || msg.contains("certificate is not valid")
+            || msg.contains("no certificates presented")
+        {
+            return true;
+        }
+        current = node.source();
+    }
+    false
+}
+
 /// 将 `reqwest` 底层错误折叠为固定脱敏中文提示与错误码，不回显上游 URL 或原始底层细节。
 pub(crate) fn map_reqwest_error(err: &reqwest::Error) -> CameraError {
     if err.is_timeout() {
@@ -564,6 +738,12 @@ pub(crate) fn map_reqwest_error(err: &reqwest::Error) -> CameraError {
             502,
             "camera_invalid_stream",
             "摄像头返回重定向，出于安全策略已拒绝跟随跳转",
+        )
+    } else if is_tls_certificate_error(err) {
+        CameraError::new(
+            502,
+            "camera_tls_untrusted",
+            "摄像头 HTTPS 证书不受本机信任（自签证书或未包含该 IP）；请将设备证书加入系统信任库且确保证书包含该 IP，或改用匿名 HTTP 流",
         )
     } else {
         CameraError::new(

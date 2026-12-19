@@ -841,6 +841,28 @@ try {
     "切到小智抓拍后迟到返回的 USB 流必须立即停止释放",
   );
 
+  // 1i. P2 回归：USB getUserMedia 尚未返回时收到 moss:window-hidden，之后迟到成功也必须当场停掉所有新轨
+  await page.locator("#camera-source-usb").click();
+  await page.locator("#camera-usb-toggle-btn").waitFor({ state: "visible", timeout: 5000 });
+  await page.evaluate(() => {
+    window.__USB_MOCK__.delayNextGum = true;
+  });
+  await page.locator("#camera-usb-toggle-btn").click();
+  await page.locator("#camera-usb-toggle-btn").getByText("取消打开").waitFor({ state: "visible", timeout: 5000 });
+  await page.evaluate(() => window.__EMIT_TAURI_EVENT__("moss:window-hidden"));
+  await page.evaluate(() => window.__USB_MOCK__.resolveDelayedGum());
+  await page.waitForTimeout(150);
+  assert.equal(
+    await page.evaluate(() => window.__USB_MOCK__.activeTracks.every((t) => t.__stopped)),
+    true,
+    "P2 回归：隐藏窗口后迟到成功的 USB getUserMedia 轨道必须全部 stop",
+  );
+  assert.equal(await page.locator("#camera-usb-video").isHidden(), true, "隐藏后迟到成功不得重新显示预览视频");
+
+  // 切回小智抓拍标签，继续小智完整回归
+  await page.locator("#camera-source-xiaozhi").click();
+  await page.locator("#camera-capture-btn").waitFor({ state: "visible", timeout: 5000 });
+
   // =========================================================================
   // 小智抓拍完整回归（全部既有场景保留）
   // =========================================================================
@@ -1247,11 +1269,18 @@ try {
     window.createImageBitmap = window.__ORIG_CREATE_BITMAP__;
   });
 
-  // 9g4. 开启「断流自动重连」后意外断流 -> 自动在退避后重连恢复画面，且重连绝不带 share_lan
+  // 9g4. 开启「断流自动重连」且本次手动勾选手机分享 -> 首次会话 share_lan=true，意外断流自动重连后必须 share_lan=false 且勾选框保持未勾选
   await page.locator("#camera-mjpeg-auto-reconnect").check();
+  await page.locator("#camera-mjpeg-share-lan").check();
   await page.locator("#camera-mjpeg-toggle-btn").click();
   await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
   const sessionsBeforeAutoRec = mjpegServerState.sessionCalls.length;
+  assert.equal(
+    mjpegServerState.sessionCalls.at(-1)?.share_lan,
+    true,
+    "9g4 前置：手动勾选手机分享后首次会话必须真正携带 share_lan: true",
+  );
+  assert.equal(await page.locator("#camera-mjpeg-share-lan").isChecked(), false, "发起连接后一次性分享勾选应立即复位");
   await page.evaluate(() => window.__MJPEG_MOCK__.closeActiveStreams());
   await page.waitForFunction(
     () => document.querySelector("#camera-mjpeg-canvas") && !document.querySelector("#camera-mjpeg-canvas").hidden,
@@ -1259,9 +1288,44 @@ try {
     { timeout: 6000 },
   );
   assert.ok(mjpegServerState.sessionCalls.length > sessionsBeforeAutoRec, "开启自动重连后应在退避后重建会话");
-  assert.equal(mjpegServerState.sessionCalls.at(-1)?.share_lan, false, "自动重连绝不得静默开启手机分享");
+  assert.equal(mjpegServerState.sessionCalls.at(-1)?.share_lan, false, "自动重连绝不得静默沿用上次的手机分享授权");
+  assert.equal(await page.locator("#camera-mjpeg-share-lan").isChecked(), false, "自动重连后分享勾选框仍须保持未勾选");
 
-  // 9g5. 自动重连期间命中不可重连错误（camera_auth_failed）必须立刻归零重连计数，严禁卡死在幽灵「等待重连」态
+  // 9g4b. 回归真实托盘隐藏顺序：开启自动重连并勾选分享 -> Rust 先断流 -> 确认前端真正排上 2s 退避重连计时器 -> 再发 moss:window-hidden -> 等待 >2.6s 严禁自动重连且 share_lan 复位
+  await page.locator("#camera-mjpeg-toggle-btn").click();
+  await page.locator("#camera-mjpeg-canvas").waitFor({ state: "hidden", timeout: 5000 });
+  await page.locator("#camera-mjpeg-share-lan").check();
+  await page.locator("#camera-mjpeg-toggle-btn").click();
+  await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
+  assert.equal(mjpegServerState.sessionCalls.at(-1)?.share_lan, true, "9g4b 前置：重连测试前先建立带分享的会话");
+  const sessionsBeforeTrayRace = mjpegServerState.sessionCalls.length;
+  const streamsBeforeTrayRace = await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length);
+  await page.evaluate(() => window.__MJPEG_MOCK__.closeActiveStreams());
+  await page.waitForFunction(
+    () => /将在\s*2\s*秒后自动重连/.test(document.querySelector("#camera-mjpeg-notice")?.textContent || "")
+      || /等待重连/.test(document.querySelector("#camera-mjpeg-status-pill")?.textContent || ""),
+    null,
+    { timeout: 3000 },
+  );
+  assert.match(await page.locator("#camera-mjpeg-status-pill").innerText(), /等待重连/, "9g4b 前置：隐藏事件到达前必须已排定退避重连计时器");
+  await page.evaluate(() => window.__EMIT_TAURI_EVENT__("moss:window-hidden"));
+  await page.waitForTimeout(2600);
+  assert.equal(
+    mjpegServerState.sessionCalls.length,
+    sessionsBeforeTrayRace,
+    "9g4b：隐藏窗口后即使此前已排定退避重连计时器，超过退避时长仍绝不得新建会话",
+  );
+  assert.equal(
+    await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length),
+    streamsBeforeTrayRace,
+    "9g4b：隐藏窗口后超过退避时长绝不得再次发起推流",
+  );
+  assert.equal(await page.locator("#camera-mjpeg-share-lan").isChecked(), false, "9g4b：隐藏后分享勾选必须复位");
+  assert.equal(await page.locator("#camera-mjpeg-canvas").isVisible(), false, "9g4b：隐藏后不得恢复显示视频画布");
+
+  // 9g5. 重新连接并在自动重连期间命中不可重连错误（camera_auth_failed）必须立刻归零重连计数，严禁卡死在幽灵「等待重连」态
+  await page.locator("#camera-mjpeg-toggle-btn").click();
+  await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
   await page.evaluate(() => {
     window.__MJPEG_MOCK__.nextStreamError = { status: 502, code: "camera_auth_failed", message: "认证失败" };
     window.__MJPEG_MOCK__.closeActiveStreams();

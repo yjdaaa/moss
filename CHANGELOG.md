@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 摄像头代理与断流保护复审收口：强化 Windows 隧道网卡排除、拆分自签证书错误码并补齐负向测试（P2）
+
+- **现象**：Windows 下 `if-addrs` 友好名可被 VPN/虚机任意命名，按名称排除虚拟网卡可能被绕过；macOS/Linux 漏排 `bridge`/`br-`/`vmnet`/`vboxnet`；HTTPS 自签证书握手失败被误报为 `camera_unreachable` 并触发无效自动重连；`camera.browser.mjs` 9g4 未先勾选分享使断言失真，且未覆盖“先断流排重连再收托盘隐藏事件”与 USB 隐藏后迟到授权。
+- **根因与修复**：Windows 分支改用 `GetAdaptersAddresses`（带 `GAA_FLAG_INCLUDE_GATEWAYS`）按 `IfType`（`PPP(23)`/`PROP_VIRTUAL(53)`/`TUNNEL(131)`）与 `Description` 排除隧道及虚拟网卡（Hyper-V 外部虚拟交换机带网关时保留、无网关内部交换机仍排除），直取 `OnLinkPrefixLength` 并为 `effective_ipv4_netmask_for_platform` 加 `cfg(any(not(windows), test))` 防 Windows clippy 死代码告警；非 Windows 补齐 `bridge`/`br-`/`vmnet`/`vboxnet` 与虚机关键词；`endpoint.rs` 识别 TLS 证书校验失败并映射 502 `camera_tls_untrusted`（不放宽校验、前端禁重连）；补齐自签 TLS 零凭据测试、`camera.browser.mjs` 1i/9g4/9g4b（9g4b 先等出「等待重连」再发隐藏事件），同步 `safety.md` §4.13 与 `api-contracts.md` §3.16。
+- **验证**：`laser-api` `camera` 单测/集成测试（含 `is_excluded_adapter_metadata` 与自签 TLS `camera_tls_untrusted` 零凭据外发）、`cargo clippy -p laser-api --all-targets -- -D warnings`、前端 ESLint/单测与 `camera.browser.mjs`；Windows `GetAdaptersAddresses` 分支未在本机编译，状态标 `partial` 待 Windows CI 复核，真实 HTTPS/局域网摄像头联调标 `unverified`。
+- **关联**：`crates/laser-api/Cargo.toml`、`crates/laser-api/src/camera/endpoint.rs`、`crates/laser-api/src/tests/camera.rs`、`frontend/src/{useMjpegCamera,cameraState}.js`、`frontend/tests/camera.browser.mjs`、`docs/developer/{safety,api-contracts}.md`。
+
 ### 统一供应商账本 Phase 3 复审收口：补齐选区取消空窗、账本回环媒体路径白名单与百炼路由口径（P1-B）
 
 - **现象**：画板选中浮条在读设置/等确认期间点击「取消」被静默忽略导致付费改图照常发起，且快速重开新一轮时旧流程收尾会清空新一轮取消按钮；账本中非 `local_gateway` 的回环供应商绕过同源静态媒体路径白名单；百炼异步路由混入未单独适配请求体的 `wan2.5-i2i-preview` 且 `safety.md` §4.11 仍写旧单并发锁。

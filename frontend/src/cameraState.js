@@ -637,6 +637,7 @@ const MJPEG_ERROR_FALLBACK = {
   camera_not_streaming: "电脑端当前未开启局域网视频流，请先在电脑桌面端点击连接。",
   camera_sharing_disabled: "电脑端未开启「本次允许已配对手机观看」。",
   camera_auth_failed: "局域网摄像头拒绝访问；明文 HTTP 仅支持匿名，需登录认证请改用受信任的 HTTPS 端点。",
+  camera_tls_untrusted: "摄像头 HTTPS 证书不受本机信任（自签证书或未包含该 IP）；请将设备证书加入系统信任库且确保证书包含该 IP，或改用匿名 HTTP 流。",
   camera_timeout: "连接摄像头或等待画面超时，请检查推流设备是否在线。",
   camera_frame_too_large: "摄像头单帧超过 2 MiB 安全上限，已自动断开。",
   camera_invalid_stream: "目标地址返回的不是有效的 MJPEG 视频流（或触发了跳转/压缩），已拒绝。",

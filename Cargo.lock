@@ -2893,9 +2893,11 @@ dependencies = [
  "laser-runtime",
  "laser-tools",
  "moss-ai-protocol",
+ "rcgen",
  "reqwest",
  "ring",
  "rust-embed",
+ "rustls",
  "serde",
  "serde_json",
  "sha1",
@@ -2903,6 +2905,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

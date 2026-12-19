@@ -23,6 +23,7 @@ const NON_RECONNECTABLE_CODES = new Set([
   "camera_not_configured",
   "camera_config_changed",
   "camera_auth_failed",
+  "camera_tls_untrusted",
   "camera_sharing_disabled",
   "desktop_session_required",
   "lan_read_only",

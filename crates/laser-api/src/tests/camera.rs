@@ -229,27 +229,218 @@ fn endpoint_ssrf_and_allowlist_matrix() {
         Ipv4Addr::new(255, 255, 255, 0)
     );
 
-    // 回归 I4：VPN / TUN / 容器虚拟接口必须被排除，普通物理网卡名必须保留
+    // 回归 I4 / P2-I-1：VPN / TUN / 容器 / 虚拟机网桥接口必须被排除，普通物理网卡名与 Hyper-V 外部交换机名必须保留
     for excluded in [
         "utun3",
         "tun0",
         "wg0",
+        "bridge100",
+        "br-abcdef123456",
+        "vmnet8",
+        "vboxnet0",
+        "veth1234abcd",
         "Tailscale",
         "Wintun Userspace Tunnel",
         "Clash",
         "vEthernet (WSL)",
+        "vEthernet (Default Switch)",
+        "VMware Network Adapter VMnet8",
     ] {
         assert!(
             crate::camera::endpoint::is_excluded_tunnel_interface(excluded),
-            "expected tunnel/VPN interface excluded: {excluded}"
+            "expected tunnel/VPN/virtual interface excluded: {excluded}"
         );
     }
-    for physical in ["en0", "en1", "eth0", "wlan0", "Wi-Fi", "以太网"] {
+    for physical in [
+        "en0",
+        "en1",
+        "eth0",
+        "wlan0",
+        "Wi-Fi",
+        "以太网",
+        "vEthernet (External)",
+    ] {
         assert!(
             !crate::camera::endpoint::is_excluded_tunnel_interface(physical),
             "expected physical LAN interface allowed: {physical}"
         );
     }
+
+    // 回归 P2-I-1 / P2-R2-2：Windows 友好名可被任意改名时，按 IfType（PPP=23 / PROP_VIRTUAL=53 / TUNNEL=131）与驱动描述排除；
+    // Hyper-V 外部虚拟交换机持有 IPv4 网关时必须放行，无网关内部交换机仍排除，WSL / WireGuard 即使有网关也无条件排除。
+    assert!(crate::camera::endpoint::is_excluded_adapter_metadata(
+        "office",
+        "Generic Network Adapter",
+        Some(131),
+        true,
+    ));
+    assert!(crate::camera::endpoint::is_excluded_adapter_metadata(
+        "以太网 2",
+        "Generic Network Adapter",
+        Some(53),
+        false,
+    ));
+    assert!(crate::camera::endpoint::is_excluded_adapter_metadata(
+        "work",
+        "WireGuard Tunnel",
+        Some(6),
+        true,
+    ));
+    assert!(crate::camera::endpoint::is_excluded_adapter_metadata(
+        "以太网 3",
+        "TAP-Windows Adapter V9",
+        Some(6),
+        false,
+    ));
+    assert!(
+        !crate::camera::endpoint::is_excluded_adapter_metadata(
+            "vEthernet (External)",
+            "Hyper-V Virtual Ethernet Adapter #2",
+            Some(6),
+            true,
+        ),
+        "Hyper-V 外部虚拟交换机持有 IPv4 网关，必须保留以允许物理局域网连接"
+    );
+    assert!(
+        crate::camera::endpoint::is_excluded_adapter_metadata(
+            "vEthernet (Internal)",
+            "Hyper-V Virtual Ethernet Adapter #3",
+            Some(6),
+            false,
+        ),
+        "无网关的 Hyper-V 内部交换机必须排除"
+    );
+    assert!(
+        crate::camera::endpoint::is_excluded_adapter_metadata(
+            "vEthernet (WSL)",
+            "Hyper-V Virtual Ethernet Adapter #4",
+            Some(6),
+            true,
+        ),
+        "WSL 交换机即使带网关也必须无条件排除"
+    );
+    assert!(!crate::camera::endpoint::is_excluded_adapter_metadata(
+        "WLAN",
+        "Intel(R) Wi-Fi 6E AX211",
+        Some(71),
+        true,
+    ));
+}
+
+#[test]
+fn https_self_signed_camera_returns_tls_untrusted_without_sending_credentials() {
+    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    let cert_der = rustls::pki_types::CertificateDer::from(cert.cert.der().to_vec());
+    let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
+        rustls::pki_types::PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()),
+    );
+    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    let server_cfg = Arc::new(
+        rustls::ServerConfig::builder_with_provider(crypto)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert_der], key_der)
+            .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let saw_http_request = Arc::new(AtomicBool::new(false));
+    let saw_req_bg = Arc::clone(&saw_http_request);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let server_thread = std::thread::spawn(move || {
+        let _ = listener.set_nonblocking(true);
+        while !stop_bg.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((sock, _)) => {
+                    let _ = sock.set_nonblocking(false);
+                    let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
+                    if let Ok(conn) = rustls::ServerConnection::new(Arc::clone(&server_cfg)) {
+                        let mut tls = rustls::StreamOwned::new(conn, sock);
+                        let mut buf = [0u8; 2048];
+                        if let Ok(n) = tls.read(&mut buf)
+                            && n > 0
+                        {
+                            saw_req_bg.store(true, Ordering::Release);
+                        }
+                    }
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let (service, desktop_token) = service_with_camera_env(
+        &temp,
+        CameraNetworkPolicy::TestLoopback {
+            allowed_ports: vec![port],
+        },
+    );
+    let url = format!("https://127.0.0.1:{port}/stream");
+    let (st, save_body) = service.dispatch_json(
+        "POST",
+        "/api/camera/mjpeg/settings",
+        &serde_json::json!({
+            "action": "save",
+            "expected_revision": 0,
+            "url": url,
+            "credentials": {
+                "action": "set",
+                "username": "cam_admin",
+                "password": "synthetic-secret-password"
+            }
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st, 200, "save https camera failed: {save_body}");
+    let rev = save_body["result"]["revision"].as_u64().unwrap();
+    let (st, sess_body) = service.dispatch_json(
+        "POST",
+        "/api/camera/mjpeg/session",
+        &serde_json::json!({
+            "expected_revision": rev,
+            "share_lan": false
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st, 200, "create https session failed: {sess_body}");
+    let session_id = sess_body["result"]["session_id"].as_str().unwrap();
+
+    let api_port = spawn_api_http_server(Arc::clone(&service));
+    let mut client = TcpStream::connect(("127.0.0.1", api_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let payload = serde_json::json!({ "session_id": session_id }).to_string();
+    write!(
+        client,
+        "POST /api/camera/mjpeg/stream HTTP/1.1\r\nHost: 127.0.0.1:{api_port}\r\nX-MOSS-Desktop-Session: {desktop_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    )
+    .unwrap();
+    let (head, body) = read_http_head_and_carry(&mut client);
+    let mut rest = body;
+    let _ = client.read_to_end(&mut rest);
+    let json: serde_json::Value = serde_json::from_slice(&rest).unwrap();
+    assert_eq!(http_status_from_head(&head), 502, "head={head} body={json}");
+    assert_eq!(
+        json["detail"]["error_code"], "camera_tls_untrusted",
+        "unexpected body: {json}"
+    );
+    assert!(
+        !saw_http_request.load(Ordering::Acquire),
+        "自签证书握手阶段必须直接失败，严禁向未信任上游发送 Authorization 请求头"
+    );
+    stop.store(true, Ordering::Release);
+    let _ = server_thread.join();
 }
 
 #[test]
