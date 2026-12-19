@@ -82,9 +82,14 @@ try {
   const idle = await clearsDuring(2000);
   assert.ok(idle <= 12, `孪生画面静止时不应持续重画（2 秒内 clear ${idle} 次）`);
 
-  // 推演播放时照常逐帧画（软件 WebGL 如 SwiftShader 约 10–15 fps，按 1 秒采样避免误报）
-  const playing = await clearsDuring(1000, () => page.getByRole("button", { name: "播放推演" }).click());
-  assert.ok(playing >= 5, `推演播放时应持续逐帧重画（1 秒内 clear ${playing} 次）`);
+  // 推演播放时照常逐帧画（SwiftShader 软件渲染单帧可达 500–900ms，改用条件等待避免固定时间窗口误报）
+  const clearsBeforePlay = (await gl()).clears;
+  await page.getByRole("button", { name: "播放推演" }).click();
+  await page.waitForFunction(function playTriggersRedraws(before) {
+    return window.__gl.clears - before >= 5;
+  }, clearsBeforePlay, { timeout: 15_000 });
+  const playing = (await gl()).clears - clearsBeforePlay;
+  assert.ok(playing >= 5, `推演播放时应持续逐帧重画（clear ${playing} 次）`);
   await pausePlayback();
   await page.waitForTimeout(300);
 
@@ -101,11 +106,14 @@ try {
   const zoomed = (await gl()).clears - clearsBeforeZoom;
 
   // 3. 拖动旋转视角时要出帧
-  const dragged = await clearsDuring(300, async () => {
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2 + 80, box.y + box.height / 2 + 20, { steps: 6 });
-    await page.mouse.up();
-  });
+  const clearsBeforeDrag = (await gl()).clears;
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 80, box.y + box.height / 2 + 20, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForFunction(function dragTriggersRedraw(before) {
+    return window.__gl.clears > before;
+  }, clearsBeforeDrag, { timeout: 5_000 });
+  const dragged = (await gl()).clears - clearsBeforeDrag;
   assert.ok(dragged > 0, "拖动视角后应重画");
 
   // 4. 反复进出孪生页：WebGL 上下文最多两个（动态背景 1 个 + 孪生共享 1 个）
