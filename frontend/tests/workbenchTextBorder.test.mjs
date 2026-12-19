@@ -81,10 +81,13 @@ test("外框 / 铭牌：无外框不带字段，有外框要木牌尺寸并校�
 
 test("最近任务：文字任务回填文字、刻法、外框；仅含手动或反馈调参时回填自定义参数", async () => {
   const { recentTaskLabel, recentTaskRecall, recentTextStyle } = await import("../src/workbenchParams.js");
+  // 使用本地日历时间构造“前一天 06:05”与“次日 12:00”，确保在 UTC-12 ~ UTC+14 所有时区均跨日且日期前缀固定
+  const sampleUpdatedAt = new Date(2026, 10, 25, 6, 5).getTime() / 1000;
+  const sampleNow = new Date(2026, 10, 26, 12, 0).getTime();
   const text = {
     workflow_id: "wf-1",
     source_type: "text",
-    updated_at: Date.UTC(2026, 10, 25, 6, 5) / 1000,
+    updated_at: sampleUpdatedAt,
     input: {
       text: "张三\n2026.11.25",
       font_size_mm: 8,
@@ -111,7 +114,7 @@ test("最近任务：文字任务回填文字、刻法、外框；仅含手动�
     textBorder: { shape: "rounded", double: true, boardWidthMm: "80", boardHeightMm: "40" },
     custom: { power: "42", feed: "1800", passes: "2" },
   });
-  assert.match(recentTaskLabel(text, Date.UTC(2026, 10, 26)), /^11\/25 \d\d:05 · 文字 · “张三 \/ 2026\.11\.25” · 椴木 3mm$/);
+  assert.equal(recentTaskLabel(text, sampleNow), "11/25 06:05 · 文字 · “张三 / 2026.11.25” · 椴木 3mm");
   assert.equal(recentTextStyle({ laser_mode: "cut" }), "cut");
   assert.equal(recentTextStyle({ text_fill: "hatch" }), "hatch");
   assert.equal(recentTextStyle({}), "outline");
@@ -121,7 +124,7 @@ test("最近任务：文字任务回填文字、刻法、外框；仅含手动�
   const fullImage = {
     workflow_id: "wf-2b",
     source_type: "image",
-    updated_at: Date.UTC(2026, 10, 25, 6, 5) / 1000,
+    updated_at: sampleUpdatedAt,
     input: {
       material: "椴木",
       thickness_mm: 3,
@@ -156,7 +159,7 @@ test("最近任务：文字任务回填文字、刻法、外框；仅含手动�
       midtoneGamma: "1.3",
     },
   });
-  assert.match(recentTaskLabel(fullImage, Date.UTC(2026, 10, 26)), /^11\/25 \d\d:05 · 图片 · “logo\.png” · 椴木 3mm$/);
+  assert.equal(recentTaskLabel(fullImage, sampleNow), "11/25 06:05 · 图片 · “logo.png” · 椴木 3mm");
   const outlineImage = recentTaskRecall({
     ...fullImage,
     input: { ...fullImage.input, engraving_mode: "outline" },

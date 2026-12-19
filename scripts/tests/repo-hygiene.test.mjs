@@ -1,6 +1,9 @@
 // 仓库静态规范检查测试：真实仓库零违规，规则函数覆盖正反用例。
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   CHANGELOG_ITEM_LIMIT,
   checkChangelogEntries,
@@ -99,13 +102,41 @@ test("禁止 crates/ 与 apps/ 生产 Rust 代码直接调用 eprintln!，放行
   );
 });
 
-test("拒绝 .env、运行目录与私钥文件被跟踪", () => {
+test("拒绝 .env、运行目录、私钥文件与 Python 字节码缓存被跟踪，且跳过 .pyc/.pyo/.pyd 文本扫描", () => {
   assert.deepEqual(checkTrackedPathPolicy(".env.example"), []);
   assert.deepEqual(checkTrackedPathPolicy("crates/laser-api/.env.example"), []);
   assert.equal(checkTrackedPathPolicy(".env").length, 1);
   assert.equal(checkTrackedPathPolicy(".env.local").length, 1);
   assert.equal(checkTrackedPathPolicy(".runtime/moss.db").length, 1);
   assert.equal(checkTrackedPathPolicy("certs/dev.pem").length, 1);
+
+  assert.deepEqual(checkTrackedPathPolicy("scripts/voice-bench/chain_clips.py"), []);
+  assert.equal(checkTrackedPathPolicy("scripts/voice-bench/__pycache__/chain_clips.cpython-312.pyc").length, 1);
+  assert.equal(checkTrackedPathPolicy("__pycache__/mod.pyc").length, 1);
+  assert.equal(checkTrackedPathPolicy("scripts/foo.pyo").length, 1);
+  assert.equal(checkTrackedPathPolicy("scripts/foo.pyd").length, 1);
+
+  const demoHome = ["", "Users", "mycustomhome"].join("/");
+  assert.deepEqual(checkSensitiveContent("scripts/foo.pyc", `dir=${demoHome}`, { homeDir: demoHome }), []);
+  assert.deepEqual(checkSensitiveContent("scripts/foo.pyo", `dir=${demoHome}`, { homeDir: demoHome }), []);
+
+  const tmpRoot = mkdtempSync(join(tmpdir(), "moss-hygiene-pyc-"));
+  try {
+    const cacheDir = join(tmpRoot, "scripts", "__pycache__");
+    mkdirSync(cacheDir, { recursive: true });
+    const relPyc = "scripts/__pycache__/demo.cpython-312.pyc";
+    // 写入含非法 UTF-8 字节与伪造主目录路径的二进制内容，确保仅触发路径策略而非文本扫描
+    writeFileSync(
+      join(tmpRoot, relPyc),
+      Buffer.concat([Buffer.from([0x0d, 0x0a, 0xff, 0xfe]), Buffer.from(`dir=${demoHome}`)]),
+    );
+    const hits = checkRepoHygiene({ root: tmpRoot, files: [relPyc], homeDir: demoHome });
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].file, relPyc);
+    assert.match(hits[0].reason, /Python 字节码缓存/);
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 test("拦截真实本机路径与凭据字符串，放行合成测试用户与 JSON Pointer", () => {

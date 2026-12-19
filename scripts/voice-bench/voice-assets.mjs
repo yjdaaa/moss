@@ -258,6 +258,7 @@ export function startBackgroundNoise({
         pythonBin,
         [
           "-I",
+          "-B",
           NOISE_MIX_SCRIPT,
           "--generate-noise",
           safePreset,

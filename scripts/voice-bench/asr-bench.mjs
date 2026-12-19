@@ -826,7 +826,7 @@ export function mixNoiseBatchWithPython(samples, noiseLevels, tempDir, pythonBin
     const manifestPath = join(tempDir, "noise-batch.json");
     writeFileSync(manifestPath, JSON.stringify(jobs), "utf8");
     try {
-      execFileSync(pythonBin, ["-I", NOISE_MIX_SCRIPT, "--batch", manifestPath], {
+      execFileSync(pythonBin, ["-I", "-B", NOISE_MIX_SCRIPT, "--batch", manifestPath], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       });

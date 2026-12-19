@@ -20,7 +20,7 @@ export const CONSOLE_PROMPT_LIMIT = 2000;
 export const KB_PROMPT_LIMIT = 200;
 
 const BINARY_EXT_RE =
-  /\.(png|jpg|jpeg|gif|webp|ico|svg|woff2?|ttf|otf|bin|wav|mp3|ogg|onnx|pdf|zip|gz|tar|exe|dll|so|dylib)$/i;
+  /\.(png|jpg|jpeg|gif|webp|ico|svg|woff2?|ttf|otf|bin|wav|mp3|ogg|onnx|pdf|zip|gz|tar|exe|dll|so|dylib|pyc|pyo|pyd)$/i;
 
 const SYNTHETIC_TEST_USERS = new Set([
   "alice",
@@ -228,7 +228,7 @@ export function checkRustNoEprintln(relPath, text) {
   return violations;
 }
 
-/** 检查待跟踪/暂存路径是否误纳了 .env、运行目录或私钥文件。 */
+/** 检查待跟踪/暂存路径是否误纳了 .env、运行目录、私钥文件或 Python 字节码缓存。 */
 export function checkTrackedPathPolicy(relPath) {
   const norm = normalizeRelPath(relPath);
   const base = norm.split("/").pop() ?? norm;
@@ -249,6 +249,17 @@ export function checkTrackedPathPolicy(relPath) {
     violations.push({
       file: norm,
       reason: "禁止提交或跟踪私钥/证书文件",
+    });
+  }
+  if (
+    norm === "__pycache__" ||
+    norm.startsWith("__pycache__/") ||
+    norm.includes("/__pycache__/") ||
+    /\.py[cod]$/i.test(base)
+  ) {
+    violations.push({
+      file: norm,
+      reason: "禁止提交或跟踪 Python 字节码缓存文件（__pycache__/、*.py[cod]）",
     });
   }
   return violations;

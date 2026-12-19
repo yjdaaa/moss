@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复脚本生成 Python 字节码污染规范检查及工作台最近任务单测时区耦合
+
+- **现象**：运行 `asr_noise_mix.py` 的脚本与测试未传 `-B`，会在 `scripts/voice-bench/__pycache__/` 写入 `.pyc` 并被 `check-repo-hygiene.mjs` 按 UTF-8 文本解码触发误报；`frontend/tests/workbenchTextBorder.test.mjs` 用 `Date.UTC` 固定夹具在 `UTC-5`（`America/New_York`）下与 `now` 落到同一本地日历日，导致期望的 `11/25 ` 日期前缀被省略而失败。
+- **根因与修复**：在 `asr-bench.mjs`、`voice-assets.mjs` 与 `xiaozhi-e2e.test.mjs` 调用 `asr_noise_mix.py` 时补齐 `-B`；`.gitignore` 新增 `__pycache__/` 与 `*.py[cod]`；`check-repo-hygiene.mjs` 将 `pyc|pyo|pyd` 加入 `BINARY_EXT_RE` 跳过文本解码，并在 `checkTrackedPathPolicy` 拒绝跟踪 `__pycache__/` 与 `*.py[cod]`，补齐单测；`workbenchTextBorder.test.mjs` 改为用本地日历时间构造“前一天 06:05 / 次日 12:00”并用 `assert.equal` 精确断言 `11/25 06:05`，生产代码 `recentTaskLabel` 无需改动。
+- **验证**：`check-crate-layers.mjs`、`frontend` `npm run lint` 与 `npm test`（782/782）、`workbenchTextBorder.test.mjs` 在 5 个时区（含 `UTC`/`Asia/Shanghai`/`America/New_York`/`Etc/GMT+12`/`Pacific/Kiritimati`）全过、`asr-bench.test.mjs`（6/6）与 `python -I -B asr_noise_mix.py` 实测无 `__pycache__`；`repo-hygiene.test.mjs` 新增字节码用例通过（改动文件与非本机 `homeDir` 全仓扫描均 0 违规）；本机沙箱限制、`python3` 缺失与存量 `tests/golden/` 命中本机 `homeDir` 为既有环境因素。
+- **关联**：`.gitignore`、`scripts/check-repo-hygiene.mjs`、`scripts/tests/{repo-hygiene,xiaozhi-e2e}.test.mjs`、`scripts/voice-bench/{asr-bench,voice-assets}.mjs`、`frontend/tests/workbenchTextBorder.test.mjs`。
+
 ### 摄像头三源轻量化体验优化（#1～#7）：冻结看门狗、断流真实原因、裸 IP 预设与保存并连接、取消等待、零重编码垫图与辅助线缩放
 
 - **现象**：USB 集线器卡帧时仍显示陈旧帧率；局域网 MJPEG 中途断流只报泛化「已中断」且超时缺 ESP32-CAM 单观看端提示；快捷预设会抹掉裸 IPv4、改地址后需点两次；小智等回传期间主按钮置灰无法取消；MJPEG 垫入画板会同步重编码成大 PNG、USB 缺防重入且底图宽写死 120 mm；预览区缺对位辅助线与局部放大。

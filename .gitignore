@@ -37,3 +37,7 @@ frontend/ui-prototype-*.html
 
 # Vite 在仓库根目录运行时留下的依赖预构建临时目录
 .vite/
+
+# Python 字节码缓存
+__pycache__/
+*.py[cod]
