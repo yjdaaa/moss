@@ -2,7 +2,7 @@
  * 摄像头画面 → 创作画板参考底图（2026-11-26）。
  *
  * 小智板载摄像头与激光平台之间没有标定，照片只能当“看着摆位置”的参考：
- * 放进画板后锁定、半透明、垫在最底层，带 `customData.moss_reference`；
+ * 放进画板后默认可选中拖动、半透明、垫在最底层，带 `customData.moss_reference`；
  * 生成刀路时前端导出图片不含它，后端 `sketch.rs` 也跳过它——参考底图永远不会被雕刻。
  */
 export const DRAW_REFERENCE_EVENT = "moss:draw-reference";
@@ -68,7 +68,7 @@ export const DRAW_REFERENCE_PX_PER_MM = 4;
 /**
  * 参考底图元素的骨架（交给 `convertToExcalidrawElements`）：按摄像头页的镜像 / 旋转 180° 摆正，
  * 优先按当前机器有效幅面宽度（`widthMm * 4`）缩放、缺省回退 `DRAW_REFERENCE_WIDTH`，
- * 锁定、45% 透明度，放在现有内容左上方。
+ * 默认不锁定（可直接选中拖动调整位置，需要固定时右键锁定）、45% 透明度，放在现有内容左上方。
  */
 export function drawReferenceSkeleton({
   fileId,
@@ -95,7 +95,7 @@ export function drawReferenceSkeleton({
     height,
     fileId,
     status: "saved",
-    locked: true,
+    locked: false,
     opacity: 45,
     angle: flip180 ? Math.PI : 0,
     scale: [mirror ? -1 : 1, 1],

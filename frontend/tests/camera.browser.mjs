@@ -783,7 +783,7 @@ try {
   await page.locator("#camera-usb-video").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-to-draw-btn").click();
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
-  await page.getByText(/已放入摄像头临时参考底图（锁定、半透明、不参与雕刻，也不会自动存盘）/).waitFor({ timeout: 20_000 });
+  await page.getByText(/已放入摄像头临时参考底图（可选中拖动、半透明、不参与雕刻，也不会自动存盘）/).waitFor({ timeout: 20_000 });
   await page.locator("#draw-clear-reference-chip").waitFor({ state: "visible", timeout: 5000 });
   await page.waitForTimeout(900);
   const storedDrawScene = await page.evaluate(() => localStorage.getItem("moss.draw.scene.v1"));
@@ -1045,7 +1045,7 @@ try {
   await page.locator("#camera-frame-img").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-to-draw-btn").click();
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
-  await page.getByText(/已放入摄像头参考底图（锁定、半透明、不参与雕刻）/).waitFor({ timeout: 20_000 });
+  await page.getByText(/已放入摄像头参考底图（可选中拖动、半透明、不参与雕刻）/).waitFor({ timeout: 20_000 });
 
   // 7. 官方小智链路下：/camera 仍可进入且本机 USB 可正常启动预览；切到小智抓拍展示官方提示且 0 次轮询/直启
   await page.evaluate(() => {
@@ -1172,7 +1172,7 @@ try {
   await page.evaluate(() => localStorage.removeItem("moss.draw.scene.v1"));
   await page.locator("#camera-to-draw-btn").click();
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
-  await page.getByText(/已放入摄像头临时参考底图（锁定、半透明、不参与雕刻，也不会自动存盘）/).waitFor({ timeout: 20_000 });
+  await page.getByText(/已放入摄像头临时参考底图（可选中拖动、半透明、不参与雕刻，也不会自动存盘）/).waitFor({ timeout: 20_000 });
   await page.locator("#draw-clear-reference-chip").waitFor({ state: "visible", timeout: 5000 });
   await page.waitForTimeout(950);
   const savedDrawSceneRaw = await page.evaluate(() => localStorage.getItem("moss.draw.scene.v1"));

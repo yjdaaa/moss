@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 摄像头参考底图改为默认可选中拖动（不新增锁定按钮）
+
+- **现象**：从摄像头页「垫入画板」的参考底图默认 `locked: true`，用户无法直接点选或拖动调整位置，只能每次右键解锁。
+- **根因与修复**：`drawReferenceSkeleton` 改为 `locked: false`（仍保持 `opacity: 45`、`moss_reference: true` 与 `temporary: true` 语义，不参与雕刻、不触发 AI 微调浮条；需要固定时可直接使用 Excalidraw 原生右键锁定），无需新增多余按钮；同步更新提示文案、文档与测试。
+- **验证**：`svgImport.test.mjs`、`camera.browser.mjs` 及收尾级 `verify.mjs --finish --serial`。
+- **关联**：`frontend/src/drawReference.js`、`frontend/src/components/draw/useDrawBoardIO.js`、`frontend/tests/{svgImport.test,camera.browser}.mjs`、`docs/developer/feature-glossary.md`、`docs/user/quick-start.md`。
+
 ### 重排统一「账号与模型」界面并补齐语音中心 3 处接管直达跳转
 
 - **现象**：原「供应商账本」在 760px 窄弹窗里竖铺 6 大块、每行摆 6 个按钮、暴露 `账本版本 #N` / `协议族` 等内部词，8 个用途槽位全部展开且缺「未保存」提示；语音中心 3 处接管横幅要求前往账本却无跳转按钮。

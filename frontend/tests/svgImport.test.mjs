@@ -550,7 +550,7 @@ test("带矢量轮廓的导入 SVG 不算位图，矢量模式照样可刻", () 
   assert.equal(hasSceneImageElements([{ type: "image", isDeleted: true }]), false);
 });
 
-test("摄像头参考底图：锁定半透明垫底、按镜像 / 旋转摆正，不算位图", async () => {
+test("摄像头参考底图：默认可选中半透明垫底、按镜像 / 旋转摆正，不算位图", async () => {
   const { drawReferenceSkeleton, isDrawReferenceElement, offerDrawReference, takeDrawReference } = await import("../src/drawReference.js");
   const skeleton = drawReferenceSkeleton({ fileId: "f", naturalWidth: 640, naturalHeight: 480, mirror: true, flip180: true, device: "小智" });
   assert.equal(skeleton.width, 480);
@@ -558,7 +558,7 @@ test("摄像头参考底图：锁定半透明垫底、按镜像 / 旋转摆正�
   const sized = drawReferenceSkeleton({ fileId: "f2", naturalWidth: 640, naturalHeight: 480, widthMm: 200 });
   assert.equal(sized.width, 800);
   assert.equal(sized.height, 600);
-  assert.equal(skeleton.locked, true);
+  assert.equal(skeleton.locked, false);
   assert.equal(skeleton.opacity, 45);
   assert.deepEqual(skeleton.scale, [-1, 1]);
   assert.equal(skeleton.angle, Math.PI);
