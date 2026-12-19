@@ -547,19 +547,43 @@ fn llm_probe_empty_delta_and_unrelated_400_do_not_mark_thinking_off_unsupported(
         "空 delta SSE 不得标记 thinking_off=unsupported: {res:?}"
     );
 
-    // 2) 无关 400（风控/额度）不重试且不标 unsupported
-    let (bad_base, _rx) = serve_once(
-        "HTTP/1.1 400 Bad Request",
-        "Content-Type: application/json\r\n",
-        br#"{"error":{"message":"content moderation failed"}}"#.to_vec(),
-    );
+    // 2) 泛化/无关 400（风控/额度）仍按既有 PR-02 语义去参重试 1 次，但不标记 unsupported
+    let listener_bad = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bad_port = listener_bad.local_addr().unwrap().port();
+    let (bad_tx, bad_rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut stream, _) = listener_bad.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let _ = bad_tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+            let reply = if attempt == 0 {
+                let body = r#"{"error":{"message":"content moderation failed"}}"#;
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {}\n\ndata: [DONE]\n\n",
+                    tool_call_chunk()
+                )
+            };
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
     let resolved_bad = resolve(
         Section::Llm,
-        &input(&format!("{bad_base}/v1"), "", "mod-fail"),
+        &input(&format!("http://127.0.0.1:{bad_port}/v1"), "", "mod-fail"),
     )
     .unwrap()
     .unwrap();
     let res_bad = test_section_with(&resolved_bad, Some(&off));
-    assert!(!res_bad.ok);
-    assert_eq!(res_bad.thinking_off, None);
+    assert!(res_bad.ok, "无关 400 去参重试成功后应返回成功: {res_bad:?}");
+    assert_eq!(
+        res_bad.thinking_off, None,
+        "非明确拒关思考的 400 即使重试成功也不得标记 unsupported"
+    );
+    assert!(bad_rx.recv().unwrap().contains("enable_thinking"));
+    assert!(!bad_rx.recv().unwrap().contains("enable_thinking"));
 }

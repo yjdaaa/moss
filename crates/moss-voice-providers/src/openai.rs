@@ -507,10 +507,30 @@ fn dialect_cache() -> &'static moss_ai_protocol::dialect::DialectCapabilityCache
     CACHE.get_or_init(moss_ai_protocol::dialect::DialectCapabilityCache::default)
 }
 
+/// 基于 API 密钥生成不可逆的稳定 64 位指纹，统一用作五维方言能力缓存的凭据隔离键。
+/// 跨进程/跨供应商统一键空间（账本不同供应商各自 `key_revision` 均从 1 开始会撞号，改用实际密钥指纹则不会串用；
+/// 同一把密钥重新保存缓存自然保留；匿名本机网关返回 0）。
+pub fn credential_fingerprint(api_key: &str) -> u64 {
+    use sha2::{Digest as _, Sha256};
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"moss-voice-dialect-key-v1:");
+    hasher.update(trimmed.as_bytes());
+    let digest = hasher.finalize();
+    let raw = u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    if raw == 0 { 1 } else { raw }
+}
+
 fn voice_dialect_key(
     base_url: &str,
     model: &str,
     mode: moss_ai_protocol::dialect::CacheRequestMode,
+    credential_revision: u64,
 ) -> moss_ai_protocol::dialect::DialectCacheKey {
     let normalized = llm_base_url(base_url);
     let protocol = if moss_ai_protocol::url::is_openrouter_https_url(&normalized) {
@@ -524,7 +544,13 @@ fn voice_dialect_key(
     } else {
         moss_ai_protocol::registry::ProviderProtocolFamily::OpenAiCompat
     };
-    moss_ai_protocol::dialect::DialectCacheKey::new(protocol, &normalized, model, mode, 0)
+    moss_ai_protocol::dialect::DialectCacheKey::new(
+        protocol,
+        &normalized,
+        model,
+        mode,
+        credential_revision,
+    )
 }
 
 fn thinking_key(base_url: &str, model: &str) -> String {
@@ -535,29 +561,41 @@ pub(crate) fn mark_thinking_off_unsupported_for(
     base_url: &str,
     model: &str,
     mode: moss_ai_protocol::dialect::CacheRequestMode,
+    credential_revision: u64,
 ) {
-    let key = voice_dialect_key(base_url, model, mode);
+    let key = voice_dialect_key(base_url, model, mode, credential_revision);
     dialect_cache().record_thinking_unsupported(
         key,
         moss_ai_protocol::dialect::CacheResponseSignal::ValidTextContent,
     );
 }
 
-/// 这个地址与模型已证实不认“关闭思考”参数（本次运行内有效，写入统一 `DialectCapabilityCache`）。
-pub fn mark_thinking_off_unsupported(base_url: &str, model: &str) {
+/// 按指定凭据代次记录该地址与模型不认“关闭思考”参数（写入五维 `DialectCapabilityCache`）。
+pub fn mark_thinking_off_unsupported_with_revision(
+    base_url: &str,
+    model: &str,
+    credential_revision: u64,
+) {
     mark_thinking_off_unsupported_for(
         base_url,
         model,
         moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+        credential_revision,
     );
+}
+
+/// 这个地址与模型已证实不认“关闭思考”参数（本次运行内有效，写入统一 `DialectCapabilityCache`）。
+pub fn mark_thinking_off_unsupported(base_url: &str, model: &str) {
+    mark_thinking_off_unsupported_with_revision(base_url, model, 0);
 }
 
 pub(crate) fn mark_max_completion_tokens_required_for(
     base_url: &str,
     model: &str,
     mode: moss_ai_protocol::dialect::CacheRequestMode,
+    credential_revision: u64,
 ) {
-    let key = voice_dialect_key(base_url, model, mode);
+    let key = voice_dialect_key(base_url, model, mode, credential_revision);
     dialect_cache().record_max_completion_required(
         key,
         moss_ai_protocol::dialect::CacheResponseSignal::ValidTextContent,
@@ -570,6 +608,7 @@ pub fn mark_max_completion_tokens_required(base_url: &str, model: &str) {
         base_url,
         model,
         moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+        0,
     );
 }
 
@@ -577,9 +616,10 @@ pub(crate) fn prefers_max_completion_tokens_for(
     base_url: &str,
     model: &str,
     mode: moss_ai_protocol::dialect::CacheRequestMode,
+    credential_revision: u64,
 ) -> bool {
     let normalized = llm_base_url(base_url);
-    let key = voice_dialect_key(base_url, model, mode);
+    let key = voice_dialect_key(base_url, model, mode, credential_revision);
     dialect_cache().prefers_max_completion_tokens(&key, &normalized, model)
 }
 
@@ -589,6 +629,7 @@ pub fn prefers_max_completion_tokens(base_url: &str, model: &str) -> bool {
         base_url,
         model,
         moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+        0,
     )
 }
 
@@ -606,19 +647,30 @@ pub(crate) fn fast_reply_params_for(
     base_url: &str,
     model: &str,
     mode: moss_ai_protocol::dialect::CacheRequestMode,
+    credential_revision: u64,
 ) -> Option<serde_json::Map<String, Value>> {
     let normalized = llm_base_url(base_url);
-    let key = voice_dialect_key(base_url, model, mode);
+    let key = voice_dialect_key(base_url, model, mode, credential_revision);
     dialect_cache().thinking_off_params(&key, &normalized, model)
 }
 
-/// 开启“快速回答”时本次请求要附带的参数：服务商不在表里或已证实不支持时为 `None`。
-pub fn fast_reply_params(base_url: &str, model: &str) -> Option<serde_json::Map<String, Value>> {
+/// 按指定凭据代次读取开启“快速回答”时应附带的关闭思考参数。
+pub fn fast_reply_params_with_revision(
+    base_url: &str,
+    model: &str,
+    credential_revision: u64,
+) -> Option<serde_json::Map<String, Value>> {
     fast_reply_params_for(
         base_url,
         model,
         moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+        credential_revision,
     )
+}
+
+/// 开启“快速回答”时本次请求要附带的参数：服务商不在表里或已证实不支持时为 `None`。
+pub fn fast_reply_params(base_url: &str, model: &str) -> Option<serde_json::Map<String, Value>> {
+    fast_reply_params_with_revision(base_url, model, 0)
 }
 
 /// 大模型服务端自带联网搜索（2026-12-02，n203）：仅覆盖单次 `/chat/completions` 请求即可由服务端完成检索的已知平台，
@@ -1383,6 +1435,8 @@ pub struct OpenAiLlm {
     base_url: String,
     api_key: String,
     model: String,
+    /// 五维方言缓存凭据隔离键：统一由 [`credential_fingerprint`] 从实际 API 密钥单向派生。
+    credential_revision: u64,
     /// 快速回答开启且服务商在表里时要附带的关闭思考参数（见 [`thinking_off_params`]）
     thinking_off: Option<serde_json::Map<String, Value>>,
     /// 原生联网搜索参数与实时开关（默认关闭；仅用户在桌面主窗口“联网查询插件”开启后生效）
@@ -1395,11 +1449,14 @@ pub struct OpenAiLlm {
 impl OpenAiLlm {
     pub fn new(base_url: &str, api_key: &str, model: &str) -> Result<Self, ProviderError> {
         let normalized = llm_base_url(base_url);
+        let trimmed_key = api_key.trim().to_owned();
+        let credential_revision = credential_fingerprint(&trimmed_key);
         Ok(Self {
             client: client_for_url(&normalized)?,
             base_url: normalized,
-            api_key: api_key.trim().to_owned(),
+            api_key: trimmed_key,
             model: model.trim().to_owned(),
+            credential_revision,
             thinking_off: None,
             web_search: None,
             web_search_gate: None,
@@ -1444,7 +1501,7 @@ impl OpenAiLlm {
         self
     }
 
-    /// 测试用：直接指定关闭思考参数（本机假服务的地址不在服务商表里）。
+    /// 供短预算或已显式构造的测试验证。
     #[cfg(test)]
     fn with_thinking_off(mut self, params: serde_json::Map<String, Value>) -> Self {
         self.thinking_off = Some(params);
@@ -1469,6 +1526,7 @@ impl OpenAiLlm {
             &self.base_url,
             &self.model,
             moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+            self.credential_revision,
         );
         if dialect_cache().is_thinking_unsupported(&key) {
             None
@@ -1647,6 +1705,8 @@ impl OpenAiLlm {
                     response = retry_no_search;
                 } else if extra.is_some() && matches!(retry_no_search.status().as_u16(), 400 | 422)
                 {
+                    // 保留既有去参重试语义（PR-02）：带上关思考参数遇 400/422 均去参重试一次，
+                    // 但仅当错误体明确拒绝关思考参数且重试拿到有效正文/工具调用时才写入能力缓存。
                     let second_status = retry_no_search.status().as_u16();
                     let second_err_body = match read_body_until(
                         LABEL,
@@ -1660,33 +1720,30 @@ impl OpenAiLlm {
                         Ok(bytes) => bytes,
                         Err(_) => return Err(deterministic_body_err(second_status)),
                     };
-                    if error_rejects_thinking_param(&String::from_utf8_lossy(&second_err_body)) {
-                        let retry_plain = self
-                            .send_once(
-                                &endpoint,
-                                &self.request_body_with(messages, tools, None, None),
-                                first_deadline,
-                            )
-                            .await?;
-                        if retry_plain.status().is_success() {
+                    let explicitly_rejected_thinking =
+                        error_rejects_thinking_param(&String::from_utf8_lossy(&second_err_body));
+                    let retry_plain = self
+                        .send_once(
+                            &endpoint,
+                            &self.request_body_with(messages, tools, None, None),
+                            first_deadline,
+                        )
+                        .await?;
+                    if retry_plain.status().is_success() {
+                        if explicitly_rejected_thinking {
                             mark_thinking_on_valid = true;
-                            if rejected_search_param {
-                                mark_web_search_on_valid = true;
-                            }
                         }
-                        response = retry_plain;
-                    } else {
-                        return Err(classify_http_status(
-                            LABEL,
-                            second_status,
-                            error_upstream(&second_err_body),
-                        ));
+                        if rejected_search_param {
+                            mark_web_search_on_valid = true;
+                        }
                     }
+                    response = retry_plain;
                 } else {
                     response = retry_no_search;
                 }
             } else if extra.is_some() {
-                // 仅当 400/422 明确拒绝关思考参数时才剥离 extra 重试并标记缓存，避免无关 400 永久污染能力缓存
+                // 保留既有去参重试语义（PR-02）：带上关思考参数遇 400/422 均去参重试一次，
+                // 但仅当错误体明确拒绝关思考参数且重试拿到有效正文/工具调用时才写入能力缓存，防止无关 400 污染。
                 let first_status = response.status().as_u16();
                 let first_err_body = match read_body_until(
                     LABEL,
@@ -1700,25 +1757,19 @@ impl OpenAiLlm {
                     Ok(bytes) => bytes,
                     Err(_) => return Err(deterministic_body_err(first_status)),
                 };
-                if error_rejects_thinking_param(&String::from_utf8_lossy(&first_err_body)) {
-                    let retry = self
-                        .send_once(
-                            &endpoint,
-                            &self.request_body_with(messages, tools, None, None),
-                            first_deadline,
-                        )
-                        .await?;
-                    if retry.status().is_success() {
-                        mark_thinking_on_valid = true;
-                    }
-                    response = retry;
-                } else {
-                    return Err(classify_http_status(
-                        LABEL,
-                        first_status,
-                        error_upstream(&first_err_body),
-                    ));
+                let explicitly_rejected_thinking =
+                    error_rejects_thinking_param(&String::from_utf8_lossy(&first_err_body));
+                let retry = self
+                    .send_once(
+                        &endpoint,
+                        &self.request_body_with(messages, tools, None, None),
+                        first_deadline,
+                    )
+                    .await?;
+                if retry.status().is_success() && explicitly_rejected_thinking {
+                    mark_thinking_on_valid = true;
                 }
+                response = retry;
             }
         }
         let mut response = check_status_until(LABEL, response, first_deadline, deadline).await?;
@@ -1870,6 +1921,7 @@ impl OpenAiLlm {
                     &self.base_url,
                     &self.model,
                     moss_ai_protocol::dialect::CacheRequestMode::StreamChat,
+                    self.credential_revision,
                 );
                 dialect_cache().record_thinking_unsupported(key, signal);
             }

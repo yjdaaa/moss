@@ -1910,3 +1910,146 @@ async fn pr02_sse_mid_stream_eof_and_pure_think_do_not_poison_cache_while_pure_t
 
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn p3_generic_400_retries_without_thinking_param_without_poisoning_cache() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        // 第 1 轮：泛化 400（未提 thinking/reasoning）→ 必须去参重试一次并正常回答，但不得写缓存
+        // 第 2 轮：下一轮请求仍须携带 enable_thinking
+        for step in 0..3 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let has_thinking = req.contains("enable_thinking");
+            let resp = match step {
+                0 => {
+                    assert!(has_thinking, "step 0 应带 enable_thinking");
+                    let body = r#"{"error":{"message":"Bad Request"}}"#;
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+                1 => {
+                    assert!(
+                        !has_thinking,
+                        "step 1 泛化 400 后应去掉 enable_thinking 重试"
+                    );
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"重试成功\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned()
+                }
+                _ => {
+                    assert!(
+                        has_thinking,
+                        "泛化 400 重试成功但未明确拒关思考时不得写入不支持缓存"
+                    );
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"仍带参数\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned()
+                }
+            };
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let base_url = format!("http://{addr}/v1");
+    let mut extra = serde_json::Map::new();
+    extra.insert("enable_thinking".into(), serde_json::json!(false));
+    let mut llm = OpenAiLlm::new(&base_url, "sk-test-generic-400", "p3-generic-400-model").unwrap();
+    llm.thinking_off = Some(extra);
+
+    let msg = [ChatMessage::user("你好")];
+    let (tx1, _) = tokio::sync::mpsc::unbounded_channel();
+    assert_eq!(llm.chat(&msg, &[], tx1).await.unwrap().text, "重试成功");
+    let (tx2, _) = tokio::sync::mpsc::unbounded_channel();
+    assert_eq!(llm.chat(&msg, &[], tx2).await.unwrap().text, "仍带参数");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn p3_llm_dialect_cache_isolates_same_url_different_keys_automatically() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for step in 0..5 {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let has_thinking = req.contains("enable_thinking");
+            let resp = match step {
+                0 => {
+                    assert!(has_thinking, "账号 A 首包带 enable_thinking");
+                    let body = r#"{"error":{"message":"unknown parameter enable_thinking"}}"#;
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+                1 => {
+                    assert!(!has_thinking, "账号 A 去参重试");
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"A1\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned()
+                }
+                2 => {
+                    assert!(
+                        !has_thinking,
+                        "账号 A 同密钥后续轮应命中指纹缓存跳过 enable_thinking"
+                    );
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"A2\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned()
+                }
+                3 => {
+                    assert!(
+                        !has_thinking,
+                        "账号 A 同密钥重新构造（模拟仅重存推进 key_revision）仍命中缓存"
+                    );
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"A3\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned()
+                }
+                _ => {
+                    assert!(
+                        has_thinking,
+                        "账号 B（同地址同模型、不同密钥，模拟两家账本供应商 key_revision 同为 1）首包仍须携带 enable_thinking"
+                    );
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"B1\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned()
+                }
+            };
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let base_url = format!("http://{addr}/v1");
+    let model = "p3-cred-fp-iso-model";
+    let mut extra = serde_json::Map::new();
+    extra.insert("enable_thinking".into(), serde_json::json!(false));
+    let mut llm_a = OpenAiLlm::new(&base_url, "sk-account-a", model).unwrap();
+    llm_a.thinking_off = Some(extra.clone());
+    let mut llm_a_resaved = OpenAiLlm::new(&base_url, " sk-account-a ", model).unwrap();
+    llm_a_resaved.thinking_off = Some(extra.clone());
+    let mut llm_b = OpenAiLlm::new(&base_url, "sk-account-b", model).unwrap();
+    llm_b.thinking_off = Some(extra);
+
+    let msg = [ChatMessage::user("hi")];
+    let (tx1, _) = tokio::sync::mpsc::unbounded_channel();
+    assert_eq!(llm_a.chat(&msg, &[], tx1).await.unwrap().text, "A1");
+    let (tx2, _) = tokio::sync::mpsc::unbounded_channel();
+    assert_eq!(llm_a.chat(&msg, &[], tx2).await.unwrap().text, "A2");
+    let (tx3, _) = tokio::sync::mpsc::unbounded_channel();
+    assert_eq!(llm_a_resaved.chat(&msg, &[], tx3).await.unwrap().text, "A3");
+    let (tx4, _) = tokio::sync::mpsc::unbounded_channel();
+    assert_eq!(llm_b.chat(&msg, &[], tx4).await.unwrap().text, "B1");
+    assert_ne!(
+        credential_fingerprint("sk-account-a"),
+        credential_fingerprint("sk-account-b")
+    );
+    assert_eq!(
+        credential_fingerprint("sk-account-a"),
+        credential_fingerprint(" sk-account-a ")
+    );
+    assert_eq!(credential_fingerprint(""), 0);
+    server.await.unwrap();
+}

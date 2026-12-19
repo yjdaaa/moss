@@ -95,6 +95,7 @@ pub struct OpenAiVision {
     url: Url,
     model: String,
     key: String,
+    credential_revision: u64,
     allow_length_retry: bool,
 }
 pub fn endpoint(base: &str) -> Result<Url, VisionFailure> {
@@ -341,12 +342,14 @@ impl OpenAiVision {
         .timeout(VISION_TOTAL_TIMEOUT)
         .build()
         .map_err(|_| VisionFailure::Configuration)?;
+        let credential_revision = crate::openai::credential_fingerprint(key_trimmed);
         Ok(Self {
             client,
             base_url: crate::openai::llm_base_url(base),
             url,
             model: model.into(),
             key: key_trimmed.into(),
+            credential_revision,
             allow_length_retry: true,
         })
     }
@@ -545,12 +548,17 @@ impl VisionProvider for OpenAiVision {
         Box::pin(async move {
             let deadline = Instant::now() + VISION_TOTAL_TIMEOUT;
             let cache_mode = moss_ai_protocol::dialect::CacheRequestMode::Vision;
-            let mut extra =
-                crate::openai::fast_reply_params_for(&self.base_url, &self.model, cache_mode);
+            let mut extra = crate::openai::fast_reply_params_for(
+                &self.base_url,
+                &self.model,
+                cache_mode,
+                self.credential_revision,
+            );
             let mut use_max_completion = crate::openai::prefers_max_completion_tokens_for(
                 &self.base_url,
                 &self.model,
                 cache_mode,
+                self.credential_revision,
             );
             let mut attempts: u8 = 1;
             let mut mark_thinking_on_valid = false;
@@ -580,8 +588,11 @@ impl VisionProvider for OpenAiVision {
                     }
                     let switch_max_completion =
                         !use_max_completion && crate::openai::error_rejects_max_tokens(&err_text);
-                    let drop_thinking =
+                    // 保留既有去参重试语义（PR-02）：先判拒图短回路；若带上关思考参数遇 400/422 均去参重试一次，
+                    // 但仅当错误体明确拒绝关思考参数且重试拿到有效正文时才写缓存，防止无关 400 污染能力缓存。
+                    let explicit_thinking_reject =
                         extra.is_some() && crate::openai::error_rejects_thinking_param(&err_text);
+                    let drop_thinking = extra.is_some();
                     if switch_max_completion || drop_thinking {
                         if switch_max_completion {
                             use_max_completion = true;
@@ -589,7 +600,7 @@ impl VisionProvider for OpenAiVision {
                         }
                         if drop_thinking {
                             extra = None;
-                            mark_thinking_on_valid = true;
+                            mark_thinking_on_valid = explicit_thinking_reject;
                         }
                         attempts = 2;
                         let retry = self
@@ -634,6 +645,7 @@ impl VisionProvider for OpenAiVision {
                             &self.base_url,
                             &self.model,
                             cache_mode,
+                            self.credential_revision,
                         );
                     }
                     if mark_max_completion_on_valid {
@@ -641,6 +653,7 @@ impl VisionProvider for OpenAiVision {
                             &self.base_url,
                             &self.model,
                             cache_mode,
+                            self.credential_revision,
                         );
                     }
                 }
@@ -1359,6 +1372,11 @@ mod tests {
             (
                 "400 Bad Request",
                 "application/json",
+                r#"{"error":{"message":"content policy violation"}}"#,
+            ),
+            (
+                "400 Bad Request",
+                "application/json",
                 r#"{"error":{"message":"unknown parameter enable_thinking"}}"#,
             ),
             (
@@ -1376,26 +1394,94 @@ mod tests {
         let mut client =
             OpenAiVision::new(&url, "vision-no-cache-poison-unique-4", "secret").unwrap();
         client.base_url = "https://maas.qianwenaiapi.com/compatible-mode/v1".into();
-        // 1) 无关 400 不应去参重试，也不污染缓存
+        // 1) 保留既有 PR-02 重试语义：无关 400 仍去参重试 1 次（总计 2 次），但不写入不支持缓存
         assert_eq!(
             client.explain("看图", "image/png", b"x").await.unwrap_err(),
             VisionFailure::Upstream
         );
-        assert_eq!(seen.lock().unwrap().len(), 1);
-        // 2) 关思考参数被拒后重试，但重试拿到 HTTP 200 内嵌 error → 返回 Upstream 且不得把该模型写进不支持缓存
+        {
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 2, "无关 400 应去参重试 1 次");
+            assert_eq!(calls[0].1["enable_thinking"], false);
+            assert!(calls[1].1.get("enable_thinking").is_none());
+        }
+        // 2) 下一轮仍带 enable_thinking；明确拒关思考后重试拿到 HTTP 200 内嵌 error → 返回 Upstream 且不得污染缓存
         assert_eq!(
             client.explain("看图", "image/png", b"x").await.unwrap_err(),
             VisionFailure::Upstream
         );
-        assert_eq!(seen.lock().unwrap().len(), 3);
+        {
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 4);
+            assert_eq!(calls[2].1["enable_thinking"], false);
+            assert!(calls[3].1.get("enable_thinking").is_none());
+        }
         // 3) 下一轮仍正常发送 enable_thinking: false
         assert_eq!(
             client.explain("看图", "image/png", b"x").await.unwrap(),
             "正常结果"
         );
         let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 5);
+        assert_eq!(calls[4].1["enable_thinking"], false);
+    }
+
+    #[tokio::test]
+    async fn vision_dialect_cache_isolates_same_url_different_keys_automatically() {
+        let (url, seen) = fake_server_seq(vec![
+            (
+                "400 Bad Request",
+                "application/json",
+                r#"{"error":{"message":"unknown parameter enable_thinking"}}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"账号A成功"}}]}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"账号A复用缓存"}}]}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"账号B首包仍带关思考"}}]}"#,
+            ),
+        ])
+        .await;
+        let qwen_base = "https://maas.qianwenaiapi.com/compatible-mode/v1";
+        let model = "vision-cred-fp-iso-unique-p3";
+        let mut acct_a = OpenAiVision::new(&url, model, "key-account-a").unwrap();
+        acct_a.base_url = qwen_base.into();
+        let mut acct_b = OpenAiVision::new(&url, model, "key-account-b").unwrap();
+        acct_b.base_url = qwen_base.into();
+
+        assert_eq!(
+            acct_a.explain("看图", "image/png", b"x").await.unwrap(),
+            "账号A成功"
+        );
+        assert_eq!(
+            acct_a.explain("看图", "image/png", b"x").await.unwrap(),
+            "账号A复用缓存"
+        );
+        assert_eq!(
+            acct_b.explain("看图", "image/png", b"x").await.unwrap(),
+            "账号B首包仍带关思考"
+        );
+        let calls = seen.lock().unwrap();
         assert_eq!(calls.len(), 4);
-        assert_eq!(calls[3].1["enable_thinking"], false);
+        assert_eq!(calls[0].1["enable_thinking"], false);
+        assert!(calls[1].1.get("enable_thinking").is_none());
+        assert!(
+            calls[2].1.get("enable_thinking").is_none(),
+            "同账号密钥应命中指纹缓存跳过 enable_thinking"
+        );
+        assert_eq!(
+            calls[3].1["enable_thinking"], false,
+            "同地址同模型换绑不同密钥（模拟两家账本供应商 key_revision 同为 1）绝不得串用缓存"
+        );
     }
 
     #[tokio::test]

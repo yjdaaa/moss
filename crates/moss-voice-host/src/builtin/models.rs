@@ -1460,22 +1460,26 @@ impl BuiltinVoice {
             .map_err(|message| CenterError::new("model_input_invalid", 400, message))?;
         let result = match resolved.kind {
             ProviderKind::Openai => {
-                // 快速回答开启时，测试与真实对话带同样的关闭思考参数，测出来的就是实际对话的速度
+                // 快速回答开启时，测试与真实对话带同样的关闭思考参数，统一按实际密钥指纹隔离五维方言缓存（防未保存候选密钥污染正式缓存）
+                let cred_rev =
+                    moss_voice_providers::openai::credential_fingerprint(&resolved.api_key);
                 let thinking_off = (section == Section::Llm
                     && self.settings().builtin_local.llm_fast_reply)
                     .then(|| {
-                        moss_voice_providers::openai::fast_reply_params(
+                        moss_voice_providers::openai::fast_reply_params_with_revision(
                             &resolved.url,
                             &resolved.model,
+                            cred_rev,
                         )
                     })
                     .flatten();
                 let result =
                     moss_voice::models::test_section_with(&resolved, thinking_off.as_ref());
                 if result.thinking_off.as_deref() == Some("unsupported") {
-                    moss_voice_providers::openai::mark_thinking_off_unsupported(
+                    moss_voice_providers::openai::mark_thinking_off_unsupported_with_revision(
                         &resolved.url,
                         &resolved.model,
+                        cred_rev,
                     );
                 }
                 result

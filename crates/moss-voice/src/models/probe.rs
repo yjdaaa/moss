@@ -513,8 +513,11 @@ pub fn test_section_with(
         let err_text = String::from_utf8_lossy(&err_bytes);
         let switch_max_completion =
             !use_max_completion && probe_error_rejects_max_tokens(&err_bytes);
-        let retry_without_thinking = thinking_off.is_some()
+        // 保留既有去参重试语义（PR-02）：带上关思考参数遇 400/422 均去参重测一次，
+        // 但仅当错误体明确拒绝关思考参数且重试收到有效回复时才标记 thinking_off=unsupported。
+        let explicit_thinking_reject = thinking_off.is_some()
             && moss_ai_protocol::dialect::error_rejects_thinking_param(&err_text);
+        let retry_without_thinking = thinking_off.is_some();
         if switch_max_completion || retry_without_thinking {
             let next_max_completion = use_max_completion || switch_max_completion;
             let next_extra = if retry_without_thinking {
@@ -534,12 +537,14 @@ pub fn test_section_with(
                 Ok(response) => response,
                 Err(error) => return finish(false, None, describe_send_error(&error)),
             };
-            if next_extra.is_none() && thinking_off.is_some() {
+            if next_extra.is_none() && explicit_thinking_reject {
                 if response.status().is_success() {
                     thinking_note = Some("unsupported");
                 } else {
                     thinking_note = None;
                 }
+            } else {
+                thinking_note = None;
             }
         } else {
             let mut detail = http_error_detail_for_url(

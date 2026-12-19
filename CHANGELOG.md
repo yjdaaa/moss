@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 前置加固与公共协议层复审收口：恢复语音去参重试语义并补齐五维方言缓存凭据代次（P3）
+
+- **现象**：语音对话、向导测连与看图此前把关思考参数的 400/422 去参重试收窄为仅匹配报错关键词，泛化 400（如“Bad Request”）下会直接失败，与 PR-02 既有重试语义不符；同时 `voice_dialect_key` 把凭据代次写死为 `0`，换账号/换密钥或向导用未保存候选密钥测连会串用或污染正式方言缓存。
+- **根因与修复**：`openai.rs`（双分支）、`vision.rs` 与 `probe.rs` 恢复“带上关思考参数遇 400/422 去参重试 1 次”语义，同时保持严格写缓存门槛（仅明确拒参且重试获有效回复才写不支持缓存）；新增 `credential_fingerprint`（带前缀 SHA-256 前 8 字节，空串为 0），统一在 `OpenAiLlm` / `OpenAiVision` 构造与向导 `models::models_test` 内按实际 API 密钥单向指纹隔离五维方言缓存（消除账本不同供应商各自 `key_revision=1` 撞号串用）。
+- **验证**：`moss-voice-providers`（含泛化 400 去参重试不写缓存、同地址同模型不同密钥自动隔离回归）、`moss-voice` `probe`、`moss-voice-host`、`clippy` 与收尾级 `verify.mjs --finish --serial`；真厂商联调标 `unverified`。
+- **关联**：`crates/moss-voice-providers/Cargo.toml`、`crates/moss-voice-providers/src/{openai,vision}.rs`、`crates/moss-voice/src/models/probe.rs`、`crates/moss-voice-host/src/builtin/models.rs`。
+
 ### 摄像头代理与断流保护复审收口：强化 Windows 隧道网卡排除、拆分自签证书错误码并补齐负向测试（P2）
 
 - **现象**：Windows 下 `if-addrs` 友好名可被 VPN/虚机任意命名，按名称排除虚拟网卡可能被绕过；macOS/Linux 漏排 `bridge`/`br-`/`vmnet`/`vboxnet`；HTTPS 自签证书握手失败被误报为 `camera_unreachable` 并触发无效自动重连；`camera.browser.mjs` 9g4 未先勾选分享使断言失真，且未覆盖“先断流排重连再收托盘隐藏事件”与 USB 隐藏后迟到授权。
