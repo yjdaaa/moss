@@ -189,6 +189,12 @@
           "markdownDescription": "Enables the app_update_status command without any pre-configured scope."
         },
         {
+          "description": "Enables the desktop_notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-desktop-notify",
+          "markdownDescription": "Enables the desktop_notify command without any pre-configured scope."
+        },
+        {
           "description": "Enables the exit_application command without any pre-configured scope.",
           "type": "string",
           "const": "allow-exit-application",
@@ -219,6 +225,12 @@
           "markdownDescription": "Enables the minimize_to_tray command without any pre-configured scope."
         },
         {
+          "description": "Enables the open_app_log_dir command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-app-log-dir",
+          "markdownDescription": "Enables the open_app_log_dir command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_export_dir command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-export-dir",
@@ -241,6 +253,12 @@
           "type": "string",
           "const": "allow-pick-process-trace-dir",
           "markdownDescription": "Enables the pick_process_trace_dir command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the report_frontend_error command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-report-frontend-error",
+          "markdownDescription": "Enables the report_frontend_error command without any pre-configured scope."
         },
         {
           "description": "Enables the reset_export_dir command without any pre-configured scope.",
@@ -291,6 +309,18 @@
           "markdownDescription": "Enables the voice_agent_stop command without any pre-configured scope."
         },
         {
+          "description": "Enables the voice_asr_corpus_manage command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-asr-corpus-manage",
+          "markdownDescription": "Enables the voice_asr_corpus_manage command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the voice_bench_recordings_manage command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-bench-recordings-manage",
+          "markdownDescription": "Enables the voice_bench_recordings_manage command without any pre-configured scope."
+        },
+        {
           "description": "Enables the voice_builtin_models_list command without any pre-configured scope.",
           "type": "string",
           "const": "allow-voice-builtin-models-list",
@@ -327,6 +357,12 @@
           "markdownDescription": "Enables the voice_builtin_stop command without any pre-configured scope."
         },
         {
+          "description": "Enables the voice_chat_log_export command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-chat-log-export",
+          "markdownDescription": "Enables the voice_chat_log_export command without any pre-configured scope."
+        },
+        {
           "description": "Enables the voice_colab_export_notebook command without any pre-configured scope.",
           "type": "string",
           "const": "allow-voice-colab-export-notebook",
@@ -343,6 +379,12 @@
           "type": "string",
           "const": "allow-voice-context-pick-folder",
           "markdownDescription": "Enables the voice_context_pick_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the voice_device_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-device-remove",
+          "markdownDescription": "Enables the voice_device_remove command without any pre-configured scope."
         },
         {
           "description": "Enables the voice_device_rename command without any pre-configured scope.",
@@ -489,6 +531,12 @@
           "markdownDescription": "Enables the voice_local_save command without any pre-configured scope."
         },
         {
+          "description": "Enables the voice_managed_clone command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-managed-clone",
+          "markdownDescription": "Enables the voice_managed_clone command without any pre-configured scope."
+        },
+        {
           "description": "Enables the voice_mcp_delete command without any pre-configured scope.",
           "type": "string",
           "const": "allow-voice-mcp-delete",
@@ -633,6 +681,12 @@
           "markdownDescription": "Denies the app_update_status command without any pre-configured scope."
         },
         {
+          "description": "Denies the desktop_notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-desktop-notify",
+          "markdownDescription": "Denies the desktop_notify command without any pre-configured scope."
+        },
+        {
           "description": "Denies the exit_application command without any pre-configured scope.",
           "type": "string",
           "const": "deny-exit-application",
@@ -663,6 +717,12 @@
           "markdownDescription": "Denies the minimize_to_tray command without any pre-configured scope."
         },
         {
+          "description": "Denies the open_app_log_dir command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-app-log-dir",
+          "markdownDescription": "Denies the open_app_log_dir command without any pre-configured scope."
+        },
+        {
           "description": "Denies the open_export_dir command without any pre-configured scope.",
           "type": "string",
           "const": "deny-open-export-dir",
@@ -685,6 +745,12 @@
           "type": "string",
           "const": "deny-pick-process-trace-dir",
           "markdownDescription": "Denies the pick_process_trace_dir command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the report_frontend_error command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-report-frontend-error",
+          "markdownDescription": "Denies the report_frontend_error command without any pre-configured scope."
         },
         {
           "description": "Denies the reset_export_dir command without any pre-configured scope.",
@@ -735,6 +801,18 @@
           "markdownDescription": "Denies the voice_agent_stop command without any pre-configured scope."
         },
         {
+          "description": "Denies the voice_asr_corpus_manage command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-asr-corpus-manage",
+          "markdownDescription": "Denies the voice_asr_corpus_manage command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_bench_recordings_manage command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-bench-recordings-manage",
+          "markdownDescription": "Denies the voice_bench_recordings_manage command without any pre-configured scope."
+        },
+        {
           "description": "Denies the voice_builtin_models_list command without any pre-configured scope.",
           "type": "string",
           "const": "deny-voice-builtin-models-list",
@@ -771,6 +849,12 @@
           "markdownDescription": "Denies the voice_builtin_stop command without any pre-configured scope."
         },
         {
+          "description": "Denies the voice_chat_log_export command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-chat-log-export",
+          "markdownDescription": "Denies the voice_chat_log_export command without any pre-configured scope."
+        },
+        {
           "description": "Denies the voice_colab_export_notebook command without any pre-configured scope.",
           "type": "string",
           "const": "deny-voice-colab-export-notebook",
@@ -787,6 +871,12 @@
           "type": "string",
           "const": "deny-voice-context-pick-folder",
           "markdownDescription": "Denies the voice_context_pick_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_device_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-device-remove",
+          "markdownDescription": "Denies the voice_device_remove command without any pre-configured scope."
         },
         {
           "description": "Denies the voice_device_rename command without any pre-configured scope.",
@@ -931,6 +1021,12 @@
           "type": "string",
           "const": "deny-voice-local-save",
           "markdownDescription": "Denies the voice_local_save command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_managed_clone command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-managed-clone",
+          "markdownDescription": "Denies the voice_managed_clone command without any pre-configured scope."
         },
         {
           "description": "Denies the voice_mcp_delete command without any pre-configured scope.",
@@ -3169,6 +3265,216 @@
           "type": "string",
           "const": "dialog:deny-save",
           "markdownDescription": "Denies the save command without any pre-configured scope."
+        },
+        {
+          "description": "This permission set configures which\nnotification features are by default exposed.\n\n#### Granted Permissions\n\nIt allows all notification related features.\n\n\n#### This default permission set includes:\n\n- `allow-is-permission-granted`\n- `allow-request-permission`\n- `allow-notify`\n- `allow-register-action-types`\n- `allow-register-listener`\n- `allow-remove-listener`\n- `allow-cancel`\n- `allow-get-pending`\n- `allow-remove-active`\n- `allow-get-active`\n- `allow-check-permissions`\n- `allow-show`\n- `allow-batch`\n- `allow-list-channels`\n- `allow-delete-channel`\n- `allow-create-channel`\n- `allow-permission-state`",
+          "type": "string",
+          "const": "notification:default",
+          "markdownDescription": "This permission set configures which\nnotification features are by default exposed.\n\n#### Granted Permissions\n\nIt allows all notification related features.\n\n\n#### This default permission set includes:\n\n- `allow-is-permission-granted`\n- `allow-request-permission`\n- `allow-notify`\n- `allow-register-action-types`\n- `allow-register-listener`\n- `allow-remove-listener`\n- `allow-cancel`\n- `allow-get-pending`\n- `allow-remove-active`\n- `allow-get-active`\n- `allow-check-permissions`\n- `allow-show`\n- `allow-batch`\n- `allow-list-channels`\n- `allow-delete-channel`\n- `allow-create-channel`\n- `allow-permission-state`"
+        },
+        {
+          "description": "Enables the batch command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-batch",
+          "markdownDescription": "Enables the batch command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-cancel",
+          "markdownDescription": "Enables the cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the check_permissions command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-check-permissions",
+          "markdownDescription": "Enables the check_permissions command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the create_channel command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-create-channel",
+          "markdownDescription": "Enables the create_channel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the delete_channel command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-delete-channel",
+          "markdownDescription": "Enables the delete_channel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-get-active",
+          "markdownDescription": "Enables the get_active command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_pending command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-get-pending",
+          "markdownDescription": "Enables the get_pending command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the is_permission_granted command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-is-permission-granted",
+          "markdownDescription": "Enables the is_permission_granted command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the list_channels command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-list-channels",
+          "markdownDescription": "Enables the list_channels command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-notify",
+          "markdownDescription": "Enables the notify command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the permission_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-permission-state",
+          "markdownDescription": "Enables the permission_state command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the register_action_types command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-register-action-types",
+          "markdownDescription": "Enables the register_action_types command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the register_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-register-listener",
+          "markdownDescription": "Enables the register_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the remove_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-remove-active",
+          "markdownDescription": "Enables the remove_active command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the remove_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-remove-listener",
+          "markdownDescription": "Enables the remove_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the request_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-request-permission",
+          "markdownDescription": "Enables the request_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the show command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:allow-show",
+          "markdownDescription": "Enables the show command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the batch command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-batch",
+          "markdownDescription": "Denies the batch command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-cancel",
+          "markdownDescription": "Denies the cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the check_permissions command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-check-permissions",
+          "markdownDescription": "Denies the check_permissions command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the create_channel command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-create-channel",
+          "markdownDescription": "Denies the create_channel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the delete_channel command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-delete-channel",
+          "markdownDescription": "Denies the delete_channel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-get-active",
+          "markdownDescription": "Denies the get_active command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_pending command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-get-pending",
+          "markdownDescription": "Denies the get_pending command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the is_permission_granted command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-is-permission-granted",
+          "markdownDescription": "Denies the is_permission_granted command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the list_channels command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-list-channels",
+          "markdownDescription": "Denies the list_channels command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-notify",
+          "markdownDescription": "Denies the notify command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the permission_state command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-permission-state",
+          "markdownDescription": "Denies the permission_state command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the register_action_types command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-register-action-types",
+          "markdownDescription": "Denies the register_action_types command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the register_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-register-listener",
+          "markdownDescription": "Denies the register_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the remove_active command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-remove-active",
+          "markdownDescription": "Denies the remove_active command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the remove_listener command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-remove-listener",
+          "markdownDescription": "Denies the remove_listener command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the request_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-request-permission",
+          "markdownDescription": "Denies the request_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the show command without any pre-configured scope.",
+          "type": "string",
+          "const": "notification:deny-show",
+          "markdownDescription": "Denies the show command without any pre-configured scope."
         },
         {
           "description": "This permission set configures which kind of\nupdater functions are exposed to the frontend.\n\n#### Granted Permissions\n\nThe full workflow from checking for updates to installing them\nis enabled.\n\n\n#### This default permission set includes:\n\n- `allow-check`\n- `allow-download`\n- `allow-install`\n- `allow-download-and-install`",
