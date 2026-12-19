@@ -148,6 +148,13 @@ Rules:
 - Prefer "local" whenever the user only asks for sizing, moving layers, thickening/thinning, denoising, or adding a cut frame.
 - If the user asks to modify image content (e.g. add a hat, remove background, simplify fur), return {"route":"semantic_edit"}."#;
 
+fn is_loopback_base_url(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host))
+        .unwrap_or(false)
+}
+
 /// 读配置（仅供只读状态展示；缺省或格式不对时用默认值，即关闭）。
 pub(crate) fn read_draw_ai_settings(
     map: &serde_json::Map<String, serde_json::Value>,
@@ -902,8 +909,9 @@ impl ApiService {
                         ));
                     }
                 }
-                let strict_local_gateway =
-                    target.outbound.protocol == ProviderProtocolFamily::LocalGateway;
+                let strict_local_gateway = target.outbound.protocol
+                    == ProviderProtocolFamily::LocalGateway
+                    || is_loopback_base_url(&target.outbound.base_url);
                 let image_dialect = target.extras.image_dialect.unwrap_or(ImageApiDialect::Auto);
                 let model = if is_edit {
                     target
@@ -954,12 +962,14 @@ impl ApiService {
                     .ok()
                     .map(|fb_out| {
                         let fb_key = fb_out.api_key().map(str::to_owned);
+                        let fb_strict_local_gateway =
+                            fb_out.protocol == ProviderProtocolFamily::LocalGateway
+                                || is_loopback_base_url(&fb_out.base_url);
                         Box::new(ResolvedDrawOutbound {
                             protocol: fb_out.protocol,
                             base_url: fb_out.base_url,
                             api_key: fb_key,
-                            strict_local_gateway: fb_out.protocol
-                                == ProviderProtocolFamily::LocalGateway,
+                            strict_local_gateway: fb_strict_local_gateway,
                             model: fb.model_id.clone(),
                             image_dialect: ImageApiDialect::Auto,
                             model_prefers_chat_image: false,

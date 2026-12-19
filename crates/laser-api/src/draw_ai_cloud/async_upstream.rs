@@ -75,6 +75,16 @@ impl AsyncDrawTarget {
         )
         .map_err(|err| DrawAiError::new(DrawAiErrorCode::InvalidSettings, err.user_message()))
     }
+
+    /// 账本来源凡指向本机回环地址（无论 `local_gateway` 还是其他协议族）均强制同源静态路径白名单。
+    fn enforce_strict_loopback_media_path(&self) -> bool {
+        self.strict_local_gateway
+            || (self.verified_scope.is_some()
+                && Url::parse(self.base_url.trim())
+                    .ok()
+                    .and_then(|u| u.host_str().map(is_loopback_host))
+                    .unwrap_or(false))
+    }
 }
 
 /// 经范围核验后再建立锁定地址的异步客户端（所有账本来源的真实发送点统一走这里）。
@@ -843,7 +853,7 @@ async fn execute_chat_multimodal_image(
                 &link,
                 deadline,
                 target.timeout_secs,
-                target.strict_local_gateway,
+                target.enforce_strict_loopback_media_path(),
             )
             .await
         }
@@ -998,7 +1008,7 @@ async fn execute_compat_images_endpoint(
         link,
         deadline,
         target.timeout_secs,
-        target.strict_local_gateway,
+        target.enforce_strict_loopback_media_path(),
     )
     .await
 }
@@ -1102,7 +1112,7 @@ async fn execute_dashscope_image(
             image,
             deadline,
             target.timeout_secs,
-            target.strict_local_gateway,
+            target.enforce_strict_loopback_media_path(),
         )
         .await;
     }
@@ -1201,7 +1211,7 @@ async fn execute_dashscope_image(
                         &link,
                         deadline,
                         target.timeout_secs,
-                        target.strict_local_gateway,
+                        target.enforce_strict_loopback_media_path(),
                     )
                     .await;
                 }

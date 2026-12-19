@@ -435,9 +435,9 @@ pub enum SlotBinding {
 | --- | --- | --- | --- | --- | --- |
 | `qwen-image*` | 文生图 | 同步 `POST <prefix>/api/v1/services/aigc/multimodal-generation/generation` | 既有 `input.messages` | 既有 `output.choices[].message.content[].image` | 沿用现有同步通道 |
 | `qwen-image-edit*` | 参考改图 | 同步 `POST <prefix>/api/v1/services/aigc/multimodal-generation/generation` | 既有 `input.messages`（含参考图） | 同上 | 沿用现有同步通道 |
-| `wan2.6-t2i` | **仅文生图**（禁止用于改图） | 异步（头 `X-DashScope-Async: enable`）`POST <prefix>/api/v1/services/aigc/image-generation/generation` | `input.messages`（图文消息格式） | `output.choices[].message.content[].image` | 按万相 2.6 最低总像素与合法宽高比表选尺寸（如 `1280*1280`，**不硬编码 `1024*1024`**） |
-| `wan2.5-t2i-preview`、`wanx2.1-t2i-*` | **仅文生图**（禁止用于改图） | 异步（头 `X-DashScope-Async: enable`）`POST <prefix>/api/v1/services/aigc/text2image/image-synthesis` | `input.prompt` | `output.results[].url` | 按 V2 支持像素规格映射 |
-| 官方明确支持异步编辑的万相编辑模型（如 `wanx2.1-imageedit`） | 参考改图 | 异步（头 `X-DashScope-Async: enable`）官方指定编辑端点与对应 `function` / 图像输入字段 | 按官方编辑模型字段构造 | 对应 `output.results[].url` | 文生图模型（`wan2.6-t2i` / `wan2.5-t2i-preview`）**若用于改图直接拒绝并提示换用编辑模型** |
+| `wan2.6-t2i` | **仅文生图**（禁止用于改图） | 异步（头 `X-DashScope-Async: enable`）`POST <prefix>/api/v1/services/aigc/image-generation/generation` | `input.messages`（图文消息格式） | `output.choices[].message.content[].image` | 按阿里云百炼官方推荐比例表选尺寸（`1280*1280`、`1472*1104`、`1104*1472`、`1696*960`、`960*1696`，**不硬编码 `1024*1024`**） |
+| `wan2.5-t2i-preview`、`wanx2.1-t2i-*` | **仅文生图**（禁止用于改图） | 异步（头 `X-DashScope-Async: enable`）`POST <prefix>/api/v1/services/aigc/text2image/image-synthesis` | `input.prompt` | `output.results[].url` | 按两版本共同合法交集映射（`1024*1024`、`1280*960`、`960*1280`、`1280*720`、`720*1280`；满足 `wan2.5-t2i-preview` 总像素 `[768*768, 1440*1440]` 与 `wanx2.1-t2i-*` 单边 `[512, 1440]`） |
+| 官方明确支持异步编辑的万相编辑模型（仅 `wanx2.1-imageedit*`） | 参考改图 | 异步（头 `X-DashScope-Async: enable`）官方指定编辑端点与对应 `function` / 图像输入字段 | 按官方编辑模型字段构造 | 对应 `output.results[].url` | 文生图模型（`wan2.6-t2i` / `wan2.5-t2i-preview`）**若用于改图直接拒绝并提示换用编辑模型**；未单独适配请求体的 `wan2.5-i2i-preview` 同样拒绝 |
 | 未知 `wan*` / `flux*` | — | **禁止自动盲猜端点** | — | — | 需在模型条目显式指定已支持的异步方言，否则报错提示未适配协议 |
 
 #### 轮询状态机异常矩阵与防双扣费铁律

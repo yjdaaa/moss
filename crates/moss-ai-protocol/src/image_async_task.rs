@@ -24,7 +24,7 @@ pub enum DashScopeImageRoute {
     AsyncWan26T2i,
     /// 万相 2.5 / 2.1 V2 异步文生图（仅文生图）：`wan2.5-t2i-preview` / `wanx2.1-t2i-*` → `text2image/image-synthesis`（`input.prompt`）
     AsyncWanV2T2i,
-    /// 万相异步图像编辑（仅改图）：`wanx2.1-imageedit*` / `wan2.5-i2i-preview` → `image2image/image-synthesis`
+    /// 万相异步图像编辑（仅改图）：`wanx2.1-imageedit*` → `image2image/image-synthesis`
     AsyncWanImageEdit,
 }
 
@@ -56,10 +56,7 @@ pub fn resolve_dashscope_image_route(
         }
         return Ok(DashScopeImageRoute::AsyncWanV2T2i);
     }
-    if base == "wanx2.1-imageedit"
-        || base.starts_with("wanx2.1-imageedit-")
-        || base == "wan2.5-i2i-preview"
-    {
+    if base == "wanx2.1-imageedit" || base.starts_with("wanx2.1-imageedit-") {
         if !is_edit {
             return Err(format!(
                 "模型 {raw_model} 为专用图像编辑模型，请用于改图，或改选 qwen-image* / wan2.6-t2i 文生图模型"
@@ -76,14 +73,15 @@ pub fn resolve_dashscope_image_route(
     Ok(DashScopeImageRoute::SyncMultimodal)
 }
 
-/// 万相 2.6 合法总像素与宽高比表（不硬编码不合规的 `1024*1024`）。
+/// 万相 2.6（`wan2.6-t2i`）官方推荐常见比例像素表（阿里云百炼 Model Studio 规范：
+/// 默认 `1280*1280`，比例范围 `[1:4, 4:1]`，不硬编码 `1024*1024`）。
 pub fn nearest_wan26_size(width: f64, height: f64) -> &'static str {
     const SIZES: &[(&str, f64)] = &[
         ("1280*1280", 1.0),
-        ("1440*1080", 4.0 / 3.0),
-        ("1080*1440", 3.0 / 4.0),
-        ("1664*928", 16.0 / 9.0),
-        ("928*1664", 9.0 / 16.0),
+        ("1472*1104", 4.0 / 3.0),
+        ("1104*1472", 3.0 / 4.0),
+        ("1696*960", 16.0 / 9.0),
+        ("960*1696", 9.0 / 16.0),
     ];
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return "1280*1280";
@@ -100,7 +98,9 @@ pub fn nearest_wan26_size(width: f64, height: f64) -> &'static str {
         .unwrap_or("1280*1280")
 }
 
-/// 万相 V2（2.5 / 2.1）常用像素规格表。
+/// 万相 V2（`wan2.5-t2i-preview` 与 `wanx2.1-t2i-*` 共同合法交集：
+/// `wan2.5-t2i-preview` 总像素 `[768*768, 1440*1440]`、比例 `[1:4, 4:1]`；
+/// `wanx2.1-t2i-*` 单边 `[512, 1440]` 且总像素 `≤ 1440*1440`）。
 pub fn nearest_wan_v2_size(width: f64, height: f64) -> &'static str {
     const SIZES: &[(&str, f64)] = &[
         ("1024*1024", 1.0),

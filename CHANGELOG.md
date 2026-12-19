@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 统一供应商账本 Phase 3 复审收口：补齐选区取消空窗、账本回环媒体路径白名单与百炼路由口径（P1-B）
+
+- **现象**：画板选中浮条在读设置/等确认期间点击「取消」被静默忽略导致付费改图照常发起，且快速重开新一轮时旧流程收尾会清空新一轮取消按钮；账本中非 `local_gateway` 的回环供应商绕过同源静态媒体路径白名单；百炼异步路由混入未单独适配请求体的 `wan2.5-i2i-preview` 且 `safety.md` §4.11 仍写旧单并发锁。
+- **根因与修复**：`useDrawSelectionAiEdit` 改为按轮次 `activeRunRef` 跟踪取消（含 `AbortController` 中止慢 `/api/draw/ai-settings`、每个 `await` 后判取消、仅当前轮才在 `finally` 清空 `working` 与状态）；`draw_ai_cloud` 与 `async_upstream` 4 处下载点对所有账本来源的回环地址统一强制 `validate_media_download_url` 静态路径白名单（旧独立配置测试桩保持不变）；`image_async_task` 移除 `wan2.5-i2i-preview` 盲猜路由并将 `nearest_wan26_size` 对齐阿里云百炼官方推荐表（`1280*1280` / `1472*1104` / `1696*960` 等），同步更新 `safety.md`、`api-contracts.md` 与规划文档。
+- **验证**：`moss-ai-protocol` 全部测试（含 `wan2.5-i2i-preview` 拒绝与万相尺寸表）、`laser-api` `draw_ai_phase3`（含非 `local_gateway` 回环 `/admin/x.png` 502 且 0 次发网）与 `draw_ai_cloud`、前端 ESLint + 782 项单测 + `ai-providers.browser.mjs`（含 10a 慢设置取消 0 次上传、10b 取消后立刻重开保留取消按钮与状态），以及收尾级 `verify.mjs --finish --serial`；真厂商联调标 `unverified`。
+- **关联**：`frontend/src/components/draw/useDrawSelectionAiEdit.js`、`crates/laser-api/src/draw_ai_cloud.rs`、`crates/laser-api/src/draw_ai_cloud/async_upstream.rs`、`crates/moss-ai-protocol/src/image_async_task.rs`、`docs/developer/{safety,api-contracts}.md`。
+
 ### 统一供应商账本 Phase 2 复审收口：画板每个实发 URL 发送前重算范围，并补齐 A01～A06 真实外发断言（P1-A 第 1 轮）
 
 - **现象**：画板出站校验用闭包自拼 URL，而生图/改图/文本/百炼异步各发送点另行拼接，百炼任务轮询 URL 完全未经范围核验；A01～A06 多条断言只测内部函数错误码、未统计真实 HTTP 外发，加工反馈在账本损坏时只报“密钥读取失败”。

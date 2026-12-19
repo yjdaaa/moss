@@ -132,7 +132,10 @@ const CANCELLED_MESSAGE = "已取消等待（云端已受理的异步生图可�
 
 async function resolveInstruction(selection, element, instruction, surfaceOnlyMaterial, setStatus, trackReq) {
   setStatus("正在读取模型设置…");
-  const res = await getJson("/api/draw/ai-settings", { timeoutMs: 15_000 });
+  const res = await trackReq.fetchSettings();
+  if (trackReq.isCancelled() || !res) {
+    return { route: "cancelled" };
+  }
   const status = res.ok && res.data?.success ? res.data.result : null;
   const settings = status?.settings;
   const legacyEnabled = Boolean(settings?.enabled && status.has_key);
@@ -151,9 +154,15 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
   }
   let result;
   if (shouldParse) {
+    if (trackReq.isCancelled()) {
+      return { route: "cancelled" };
+    }
     setStatus("正在用文本模型解析指令…");
     const size = elementSizeMm(element);
     const req = trackReq.start();
+    if (req.cancelled) {
+      return { route: "cancelled" };
+    }
     let response;
     try {
       response = await postJson("/api/draw/ai-parse-instruction", {
@@ -167,7 +176,7 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
     } finally {
       trackReq.clear(req);
     }
-    if (req.cancelled || (response.status === 409 && aiProviderErrorCode(response) === "draw_ai_cancelled")) {
+    if (trackReq.isCancelled() || req.cancelled || (response.status === 409 && aiProviderErrorCode(response) === "draw_ai_cancelled")) {
       return { route: "cancelled" };
     }
     if (!response.ok || !response.data?.success) {
@@ -178,6 +187,9 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
     if (result?.route !== "semantic_edit") {
       throw new Error("模型没有返回有效的微调指令，未发起重绘，请换个说法重试");
     }
+  }
+  if (trackReq.isCancelled()) {
+    return { route: "cancelled" };
   }
   if (selection.actions.ai_edit) throw new Error(selection.actions.ai_edit);
   if (!settings) throw new Error("读不到 AI 模型设置");
@@ -223,7 +235,13 @@ function buildSemanticEditBody(element, instruction, status, file, requestId) {
 
 async function prepareSemanticEdit(element, instruction, status, file, setStatus, trackReq) {
   const sendOnce = async (currentStatus) => {
+    if (trackReq.isCancelled()) {
+      return { res: null, req: { cancelled: true } };
+    }
     const req = trackReq.start();
+    if (req.cancelled) {
+      return { res: null, req };
+    }
     try {
       const res = await postJson(
         "/api/draw/ai-edit",
@@ -236,13 +254,16 @@ async function prepareSemanticEdit(element, instruction, status, file, setStatus
     }
   };
   let { res, req } = await sendOnce(status);
-  if (req.cancelled || (res.status === 409 && aiProviderErrorCode(res) === "draw_ai_cancelled")) {
+  if (trackReq.isCancelled() || req.cancelled || (res?.status === 409 && aiProviderErrorCode(res) === "draw_ai_cancelled")) {
     return { cancelled: true, cancelledMessage: CANCELLED_MESSAGE };
   }
   // 断言 A06：后端检测到协议/源站/租户路径/账本版本漂移返回 409 draw_ai_target_changed，刷新配置并强制重弹确认
   if (isDrawAiTargetChanged(res)) {
     setStatus("目标 AI 服务已变化，正在刷新配置并重新确认…");
-    const refreshed = await getJson("/api/draw/ai-settings", { timeoutMs: 15_000 });
+    const refreshed = await trackReq.fetchSettings();
+    if (trackReq.isCancelled() || !refreshed) {
+      return { cancelled: true, cancelledMessage: "已取消，没有发送图片" };
+    }
     const freshStatus = refreshed.ok && refreshed.data?.success ? refreshed.data.result : null;
     if (!freshStatus?.settings?.enabled) {
       throw new Error("AI 生图已关闭，已中止发送图片");
@@ -255,10 +276,10 @@ async function prepareSemanticEdit(element, instruction, status, file, setStatus
       throw new Error(freshStatus.draw_edit.reason || "目标改图模型当前不可用，已中止发送图片");
     }
     const confirmed = await confirmImageUpload(freshStatus, instruction, { forcePrompt: true });
-    if (!confirmed) return { cancelled: true };
+    if (trackReq.isCancelled() || !confirmed) return { cancelled: true };
     setStatus("正在进行云端语义重绘…");
     ({ res, req } = await sendOnce(freshStatus));
-    if (req.cancelled || (res.status === 409 && aiProviderErrorCode(res) === "draw_ai_cancelled")) {
+    if (trackReq.isCancelled() || req.cancelled || (res?.status === 409 && aiProviderErrorCode(res) === "draw_ai_cancelled")) {
       return { cancelled: true, cancelledMessage: CANCELLED_MESSAGE };
     }
   }
@@ -399,29 +420,43 @@ export function useDrawSelectionAiEdit({
   undoRef.current = undo;
   const surfaceOnlyRef = useRef(Boolean(surfaceOnlyMaterial));
   surfaceOnlyRef.current = Boolean(surfaceOnlyMaterial);
-  const activeAiReqRef = useRef(null);
+  const activeRunRef = useRef(null);
 
   const cancelActive = useCallback(() => {
-    const active = activeAiReqRef.current;
-    if (!active) return;
-    active.cancelled = true;
-    activeAiReqRef.current = null;
-    active.controller.abort();
+    const run = activeRunRef.current;
+    if (!run || !run.cancellable) return;
+    const req = run.req;
+    run.cancelled = true;
+    run.req = null;
+    activeRunRef.current = null;
+    run.fetchController?.abort();
+    run.fetchController = null;
+    if (req) {
+      req.cancelled = true;
+      req.controller.abort();
+    }
     setWorking("");
-    setStatus(CANCELLED_MESSAGE);
-    if (active.requestId) {
-      void cancelDrawAiRequest(active.requestId);
+    setStatus(req ? CANCELLED_MESSAGE : "已取消，没有发送请求");
+    if (req?.requestId) {
+      void cancelDrawAiRequest(req.requestId);
     }
   }, [setStatus]);
 
   useEffect(() => () => {
-    const active = activeAiReqRef.current;
-    if (!active) return;
-    active.cancelled = true;
-    activeAiReqRef.current = null;
-    active.controller.abort();
-    if (active.requestId) {
-      void cancelDrawAiRequest(active.requestId);
+    const run = activeRunRef.current;
+    if (!run) return;
+    const req = run.req;
+    run.cancelled = true;
+    run.req = null;
+    activeRunRef.current = null;
+    run.fetchController?.abort();
+    run.fetchController = null;
+    if (req) {
+      req.cancelled = true;
+      req.controller.abort();
+      if (req.requestId) {
+        void cancelDrawAiRequest(req.requestId);
+      }
     }
   }, []);
 
@@ -505,54 +540,90 @@ export function useDrawSelectionAiEdit({
 
   const runAction = useCallback(
     async (action, parsed = { action }) => {
-      if (!excalidrawAPI || working || selection.mode !== "single") return;
+      if (!excalidrawAPI || working || activeRunRef.current || selection.mode !== "single") return;
       const { kind } = selection;
       // Excalidraw 可能原地改坐标，保留请求发起时的几何。
       const element = { ...selection.element };
       const { instruction } = parsed;
       let actions = [parsed];
       let label = ACTION_LABELS[action];
+      const run = {
+        cancelled: false,
+        cancellable: action === "ai_edit",
+        req: null,
+        fetchController: null,
+      };
+      activeRunRef.current = run;
+      const isCancelled = () => run.cancelled || activeRunRef.current !== run;
+      const setRunStatus = (msg) => {
+        if (!isCancelled()) setStatus(msg);
+      };
       setWorking(action === "ai_edit" ? "parse" : action);
       try {
         if (kind === "other") throw new Error("这个元素不能微调");
         if (action === "ai_edit") {
           const trackReq = {
+            isCancelled,
+            fetchSettings: async () => {
+              if (isCancelled()) return null;
+              const controller = new AbortController();
+              run.fetchController = controller;
+              try {
+                return await getJson("/api/draw/ai-settings", {
+                  timeoutMs: 15_000,
+                  signal: controller.signal,
+                });
+              } finally {
+                if (run.fetchController === controller) {
+                  run.fetchController = null;
+                }
+              }
+            },
             start: () => {
               const req = {
                 requestId: generateDrawAiRequestId(),
                 controller: new AbortController(),
                 cancelled: false,
               };
-              activeAiReqRef.current = req;
+              if (isCancelled()) {
+                req.cancelled = true;
+                req.controller.abort();
+                return req;
+              }
+              run.req = req;
               return req;
             },
             clear: (req) => {
-              if (activeAiReqRef.current === req) {
-                activeAiReqRef.current = null;
+              if (run.req === req) {
+                run.req = null;
               }
             },
           };
           label = ACTION_LABELS.parse;
-          const result = await resolveInstruction(selection, element, instruction, surfaceOnlyRef.current, setStatus, trackReq);
+          const result = await resolveInstruction(selection, element, instruction, surfaceOnlyRef.current, setRunStatus, trackReq);
+          if (isCancelled()) return;
           if (result.route === "cancelled") {
-            setStatus(CANCELLED_MESSAGE);
+            setRunStatus(CANCELLED_MESSAGE);
             return;
           }
           checkedElement(excalidrawAPI, element);
           if (result.route === "semantic_edit") {
             const file = excalidrawAPI.getFiles()[element.fileId];
             if (!file?.dataURL) throw new Error("找不到这张图片的数据，请重新导入后再试");
+            if (isCancelled()) return;
             if (!await confirmImageUpload(result.status, instruction)) {
-              setStatus("已取消，没有发送图片");
+              setRunStatus("已取消，没有发送图片");
               return;
             }
+            if (isCancelled()) return;
             checkedElement(excalidrawAPI, element);
             label = ACTION_LABELS.ai_edit;
             setWorking("ai_edit");
-            setStatus("正在进行云端语义重绘…");
-            const draft = await prepareSemanticEdit(element, instruction, result.status, file, setStatus, trackReq);
+            setRunStatus("正在进行云端语义重绘…");
+            const draft = await prepareSemanticEdit(element, instruction, result.status, file, setRunStatus, trackReq);
+            if (isCancelled()) return;
             if (draft.cancelled) {
-              setStatus(draft.cancelledMessage || "已取消，没有发送图片");
+              setRunStatus(draft.cancelledMessage || "已取消，没有发送图片");
               return;
             }
             applyEdits(element, draft, label);
@@ -561,14 +632,22 @@ export function useDrawSelectionAiEdit({
           actions = result.actions;
           label = "一句话微调";
         }
+        if (isCancelled()) return;
+        run.cancellable = false;
         setWorking(actions?.length === 1 ? actions[0].action : "local");
-        setStatus(`正在${label}…`);
+        setRunStatus(`正在${label}…`);
         const draft = await prepareLocalEdits(element, kind, actions, excalidrawAPI.getFiles(), surfaceOnlyRef.current);
+        if (isCancelled()) return;
         applyEdits(element, draft, label);
       } catch (error) {
-        setStatus(`${label}失败：${error?.message || error}`);
+        if (!isCancelled()) {
+          setStatus(`${label}失败：${error?.message || error}`);
+        }
       } finally {
-        setWorking("");
+        if (activeRunRef.current === run) {
+          activeRunRef.current = null;
+          setWorking("");
+        }
       }
     },
     [excalidrawAPI, working, selection, setStatus, applyEdits],

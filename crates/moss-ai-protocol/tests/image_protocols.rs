@@ -266,6 +266,14 @@ fn dashscope_async_version_dispatch_task_id_validation_and_anomaly_matrix() {
     );
     assert!(resolve_dashscope_image_route("wanx2.1-imageedit", false).is_err());
     assert!(
+        resolve_dashscope_image_route("wan2.5-i2i-preview", true).is_err(),
+        "未单独适配请求体的 wan2.5-i2i-preview 必须拒绝，严禁复用 wanx2.1-imageedit 端点盲猜"
+    );
+    assert!(
+        resolve_dashscope_image_route("wan2.5-i2i-preview", false).is_err(),
+        "未单独适配请求体的 wan2.5-i2i-preview 文生图同样必须拒绝"
+    );
+    assert!(
         resolve_dashscope_image_route("wan9.9-unknown", false).is_err(),
         "未知 wan* 禁止盲猜端点"
     );
@@ -290,6 +298,18 @@ fn dashscope_async_version_dispatch_task_id_validation_and_anomaly_matrix() {
         "https://relay.example/tenant-a/api/v1/services/aigc/text2image/image-synthesis"
     );
     assert_eq!(nearest_wan26_size(50.0, 50.0), "1280*1280");
+    assert_eq!(nearest_wan26_size(40.0, 30.0), "1472*1104");
+    assert_eq!(nearest_wan26_size(30.0, 40.0), "1104*1472");
+    assert_eq!(nearest_wan26_size(160.0, 90.0), "1696*960");
+    assert_eq!(nearest_wan26_size(90.0, 160.0), "960*1696");
+    assert_eq!(
+        moss_ai_protocol::image_async_task::nearest_wan_v2_size(50.0, 50.0),
+        "1024*1024"
+    );
+    assert_eq!(
+        moss_ai_protocol::image_async_task::nearest_wan_v2_size(160.0, 90.0),
+        "1280*720"
+    );
     let wan26_body = build_dashscope_async_submit_body(
         DashScopeImageRoute::AsyncWan26T2i,
         "wan2.6-t2i",

@@ -98,6 +98,8 @@ try {
   let simulateNextEditDrift = false;
   let simulateNextEditDriftToDisabledText = false;
   let simulateNextEditSlow = false;
+  let simulateNextSettingsDelayMs = 0;
+  let settingsSlowHits = 0;
   let aiParseRequests = 0;
   const aiEditPayloads = [];
   const aiGeneratePayloads = [];
@@ -397,6 +399,17 @@ try {
       return json({ success: true, result: { registry_revision: registry.registry_revision } });
     }
     if (url.pathname === "/api/draw/ai-settings") {
+      if (simulateNextSettingsDelayMs > 0) {
+        const delayMs = simulateNextSettingsDelayMs;
+        simulateNextSettingsDelayMs = 0;
+        settingsSlowHits += 1;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        try {
+          return await json({ success: true, result: drawStatus });
+        } catch {
+          return;
+        }
+      }
       return json({ success: true, result: drawStatus });
     }
     if (url.pathname === "/api/draw/ai-parse-instruction") {
@@ -428,11 +441,15 @@ try {
       if (simulateNextEditSlow) {
         simulateNextEditSlow = false;
         await new Promise((resolve) => setTimeout(resolve, 4000));
-        return json({
-          success: false,
-          result: "已取消等待（云端已受理的异步生图可能仍计费）",
-          detail: { error_code: "draw_ai_cancelled" },
-        }, 409);
+        try {
+          return await json({
+            success: false,
+            result: "已取消等待（云端已受理的异步生图可能仍计费）",
+            detail: { error_code: "draw_ai_cancelled" },
+          }, 409);
+        } catch {
+          return;
+        }
       }
       if (simulateNextEditDriftToDisabledText) {
         simulateNextEditDriftToDisabledText = false;
@@ -793,6 +810,10 @@ try {
   await page.locator(".draw-ai-bar-input").fill("改成复古版画风格");
   await page.locator(".draw-ai-bar-form button[type='submit']").click();
   await page.locator("#draw-ai-bar-cancel").waitFor({ state: "visible", timeout: 5_000 });
+  const editStartDeadline = Date.now() + 5_000;
+  while (aiEditPayloads.length <= prevEditCount && Date.now() < editStartDeadline) {
+    await page.waitForTimeout(20);
+  }
   await page.locator("#draw-ai-bar-cancel").click();
   const editCancelDeadline = Date.now() + 5_000;
   while (aiCancelPayloads.length <= prevCancelCount && Date.now() < editCancelDeadline) {
@@ -805,6 +826,68 @@ try {
     aiEditPayloads[prevEditCount].request_id,
     "浮条取消必须携带同一次 ai-edit 的 request_id",
   );
+
+  // 10a) P1-B 回归：慢 /api/draw/ai-settings 空窗期间点击 #draw-ai-bar-cancel，必须立即取消且 0 次发起付费 /api/draw/ai-edit
+  const editCountBeforeSlowSettings = aiEditPayloads.length;
+  const parseCountBeforeSlowSettings = aiParseRequests;
+  simulateNextSettingsDelayMs = 500;
+  await page.locator(".draw-ai-bar-input").fill("加一点复古花纹");
+  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await page.locator("#draw-ai-bar-cancel").waitFor({ state: "visible", timeout: 5_000 });
+  const settingsHitDeadline = Date.now() + 3_000;
+  while (settingsSlowHits < 1 && Date.now() < settingsHitDeadline) {
+    await page.waitForTimeout(20);
+  }
+  assert.equal(settingsSlowHits, 1, "应进入慢 /api/draw/ai-settings 请求");
+  await page.locator("#draw-ai-bar-cancel").click();
+  await page.locator("#draw-ai-bar-cancel").waitFor({ state: "hidden", timeout: 5_000 });
+  assert.match(await page.locator('.draw-status-pill[role="status"]').innerText(), /已取消/);
+  await page.waitForTimeout(700);
+  assert.equal(aiEditPayloads.length, editCountBeforeSlowSettings, "读取设置期间取消绝不得继续发起付费 /api/draw/ai-edit");
+  assert.equal(aiParseRequests, parseCountBeforeSlowSettings, "读取设置期间取消不应发 parse 请求");
+
+  // 10b) P1-B 回归：取消进行中的慢改图后立刻发起新一轮，旧流程收尾绝不得清空新一轮的取消按钮或覆写状态
+  const editCountBeforeRapidRestart = aiEditPayloads.length;
+  const cancelCountBeforeRapidRestart = aiCancelPayloads.length;
+  simulateNextEditSlow = true;
+  await page.locator(".draw-ai-bar-input").fill("第一轮慢重绘");
+  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  await page.locator("#draw-ai-bar-cancel").waitFor({ state: "visible", timeout: 5_000 });
+  const firstEditDeadline = Date.now() + 5_000;
+  while (aiEditPayloads.length <= editCountBeforeRapidRestart && Date.now() < firstEditDeadline) {
+    await page.waitForTimeout(20);
+  }
+  assert.equal(aiEditPayloads.length, editCountBeforeRapidRestart + 1, "第一轮应已进入慢 ai-edit");
+  // 取消第一轮并立刻发起第二轮慢 ai-edit
+  simulateNextEditSlow = true;
+  await page.locator("#draw-ai-bar-cancel").click();
+  await page.locator(".draw-ai-bar-input").fill("第二轮紧接着开始");
+  await page.locator(".draw-ai-bar-form button[type='submit']").click();
+  const secondEditDeadline = Date.now() + 5_000;
+  while (aiEditPayloads.length <= editCountBeforeRapidRestart + 1 && Date.now() < secondEditDeadline) {
+    await page.waitForTimeout(20);
+  }
+  assert.equal(aiEditPayloads.length, editCountBeforeRapidRestart + 2, "第二轮应立即发起新的 ai-edit");
+  await page.waitForTimeout(250);
+  assert.equal(await page.locator("#draw-ai-bar-cancel").isVisible(), true, "旧流程收尾绝不得把新一轮的取消按钮清掉");
+  assert.match(
+    await page.locator('.draw-status-pill[role="status"]').innerText(),
+    /正在进行云端语义重绘/,
+    "旧流程取消文案绝不得覆盖新一轮的进行中状态",
+  );
+  // 再取消第二轮，验证收到的 ai-cancel 携带的是第二轮的新 request_id
+  await page.locator("#draw-ai-bar-cancel").click();
+  const secondCancelDeadline = Date.now() + 5_000;
+  while (aiCancelPayloads.length < cancelCountBeforeRapidRestart + 2 && Date.now() < secondCancelDeadline) {
+    await page.waitForTimeout(30);
+  }
+  assert.equal(aiCancelPayloads.length, cancelCountBeforeRapidRestart + 2);
+  assert.equal(
+    aiCancelPayloads[cancelCountBeforeRapidRestart + 1].request_id,
+    aiEditPayloads[editCountBeforeRapidRestart + 1].request_id,
+    "取消第二轮必须携带第二轮的 request_id",
+  );
+  await page.locator("#draw-ai-bar-cancel").waitFor({ state: "hidden", timeout: 5_000 });
 
   // 11) Phase 4：验证语音 5 槽已开放绑定、voice_llm 本机→云端单层备用强制勾选出网确认、voice_tts 音色/语速透传，且非文本槽绝无备用控件
   await page.locator("#draw-ai-generate-btn").click();

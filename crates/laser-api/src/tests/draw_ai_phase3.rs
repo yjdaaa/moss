@@ -317,12 +317,18 @@ fn chat_multimodal_openrouter_inline_only_and_compat_structured_url_no_cross_pro
     let png_raw = sample_png_bytes(64, 40);
     let mode = Arc::new(Mutex::new("inline".to_owned()));
     let download_hits = Arc::new(AtomicUsize::new(0));
+    let admin_hits = Arc::new(AtomicUsize::new(0));
     let mode_clone = Arc::clone(&mode);
     let dl_clone = Arc::clone(&download_hits);
+    let admin_clone = Arc::clone(&admin_hits);
 
     let stub = StubHttpServer::start(move |req| {
         if req.path.starts_with("/files/gen.png") {
             dl_clone.fetch_add(1, Ordering::SeqCst);
+            return (200, "image/png".into(), png_raw.clone(), Duration::ZERO);
+        }
+        if req.path.starts_with("/admin/") {
+            admin_clone.fetch_add(1, Ordering::SeqCst);
             return (200, "image/png".into(), png_raw.clone(), Duration::ZERO);
         }
         assert_eq!(req.path, "/v1/chat/completions", "must not retry /images");
@@ -342,6 +348,13 @@ fn chat_multimodal_openrouter_inline_only_and_compat_structured_url_no_cross_pro
                 "choices": [{
                     "message": {
                         "content": [{"type": "image_url", "image_url": {"url": format!("http://{}/files/gen.png", req.header("host").unwrap())}}]
+                    }
+                }]
+            }),
+            "disallowed_loopback_path" => json!({
+                "choices": [{
+                    "message": {
+                        "content": [{"type": "image_url", "image_url": {"url": format!("http://{}/admin/x.png", req.header("host").unwrap())}}]
                     }
                 }]
             }),
@@ -434,6 +447,22 @@ fn chat_multimodal_openrouter_inline_only_and_compat_structured_url_no_cross_pro
         .find(|r| r.path == "/files/gen.png")
         .expect("download req");
     assert!(dl_req.header("authorization").is_none());
+
+    // P1-B 回归：账本中非 local_gateway（如 openai_compat）指向回环地址时，同样必须强制同源静态路径白名单
+    *mode.lock().unwrap() = "disallowed_loopback_path".into();
+    let (s, b) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &json!({"preset": "photo_engrave", "prompt": "海港"}),
+        DESKTOP,
+    );
+    assert_eq!(s, 502, "disallowed loopback path must fail 502: {b}");
+    assert_eq!(b["detail"]["error_code"], "draw_ai_invalid_output");
+    assert_eq!(
+        admin_hits.load(Ordering::SeqCst),
+        0,
+        "非白名单同源回环路径绝不得发网"
+    );
 
     // Markdown 外链在 compat 下默认同样关闭（0 次新增下载）
     *mode.lock().unwrap() = "markdown_external".into();
