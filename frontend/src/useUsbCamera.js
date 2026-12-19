@@ -40,6 +40,9 @@ const EMPTY_HW_CONTROLS = Object.freeze({
   focusAutoMode: "continuous",
   exposureAutoMode: "continuous",
 });
+const USB_FRAME_FREEZE_TIMEOUT_MS = 3000;
+const USB_FRAME_FREEZE_CHECK_MS = 1000;
+const USB_FRAME_FROZEN_NOTICE = "画面已停住，请重新开始预览";
 
 function pickAutoControlMode(modes) {
   if (modes.includes("continuous")) return "continuous";
@@ -125,6 +128,9 @@ export function useUsbCamera({
   const fpsPresetRef = useRef(initialPrefs.fps);
   const statusRef = useRef("idle");
   const vfcIdRef = useRef(null);
+  const freezeTimerRef = useRef(null);
+  const lastFrameAtRef = useRef(0);
+  const frameFrozenRef = useRef(false);
   const fpsWindowRef = useRef({ startedAt: 0, frames: 0 });
   const hideListenerRef = useRef({ required: false, ready: false, promise: null });
 
@@ -178,6 +184,12 @@ export function useUsbCamera({
       }
     }
     vfcIdRef.current = null;
+    if (freezeTimerRef.current) {
+      clearInterval(freezeTimerRef.current);
+      freezeTimerRef.current = null;
+    }
+    lastFrameAtRef.current = 0;
+    frameFrozenRef.current = false;
     fpsWindowRef.current = { startedAt: 0, frames: 0 };
   }, []);
 
@@ -239,10 +251,35 @@ export function useUsbCamera({
     cancelFpsLoop();
     if (!videoEl || typeof videoEl.requestVideoFrameCallback !== "function") return;
     fpsWindowRef.current = { startedAt: 0, frames: 0 };
+    lastFrameAtRef.current = Date.now();
+    frameFrozenRef.current = false;
+    freezeTimerRef.current = setInterval(() => {
+      if (
+        !mountedRef.current
+        || reqGenRef.current !== gen
+        || streamRef.current == null
+        || (typeof document !== "undefined" && document.hidden)
+      ) {
+        return;
+      }
+      if (lastFrameAtRef.current > 0 && Date.now() - lastFrameAtRef.current >= USB_FRAME_FREEZE_TIMEOUT_MS) {
+        if (!frameFrozenRef.current) {
+          frameFrozenRef.current = true;
+          fpsWindowRef.current = { startedAt: 0, frames: 0 };
+          setFps(null);
+          setNotice(USB_FRAME_FROZEN_NOTICE);
+        }
+      }
+    }, USB_FRAME_FREEZE_CHECK_MS);
     const onFrame = (now) => {
       if (!mountedRef.current || reqGenRef.current !== gen || streamRef.current == null) {
         vfcIdRef.current = null;
         return;
+      }
+      lastFrameAtRef.current = Date.now();
+      if (frameFrozenRef.current) {
+        frameFrozenRef.current = false;
+        setNotice((prev) => (prev === USB_FRAME_FROZEN_NOTICE ? "" : prev));
       }
       const win = fpsWindowRef.current;
       if (win.startedAt === 0) {

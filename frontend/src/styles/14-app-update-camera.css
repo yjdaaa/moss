@@ -555,6 +555,40 @@
   background: radial-gradient(circle at 50% 35%, rgba(139, 123, 255, 0.07), rgba(9, 9, 11, 0.96) 72%);
   overflow: hidden;
   padding: 14px;
+  user-select: none;
+}
+.camera-viewport.is-zoomed {
+  cursor: grab;
+  touch-action: none;
+}
+.camera-viewport.is-panning {
+  cursor: grabbing;
+}
+.camera-stage-pan {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform-origin: center center;
+}
+.camera-guide-overlay {
+  position: absolute;
+  inset: 14px;
+  width: calc(100% - 28px);
+  height: calc(100% - 28px);
+  pointer-events: none;
+  z-index: 2;
+}
+.camera-guide-overlay line {
+  stroke: rgba(251, 191, 36, 0.72);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+.camera-zoom-chip {
+  min-width: 46px;
+  justify-content: center;
+  font-family: var(--ob-mono);
+  font-size: 11.5px;
 }
 .camera-frame-img {
   width: 100%;

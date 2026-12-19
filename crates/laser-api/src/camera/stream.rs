@@ -111,6 +111,8 @@ struct HubInner {
     starting: Option<StartingSlot>,
     pending_session: Option<PendingSession>,
     active: Option<ActiveStreamState>,
+    /// 最近一次非手动停止的上游失败原因（按 `session_id` 一次性读取，供 `/stop` 返回真实断流原因）。
+    last_failed: Option<(String, CameraError)>,
 }
 
 fn shutdown_sockets(sockets: Vec<Arc<TcpStream>>) {
@@ -179,6 +181,15 @@ impl CameraMjpegHub {
     #[cfg(test)]
     pub(crate) fn finish_busy_worker_for_test(&self, stream_gen: u64) {
         self.mark_worker_finished(stream_gen, None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_busy_worker_with_error_for_test(
+        &self,
+        stream_gen: u64,
+        error: CameraError,
+    ) {
+        self.mark_worker_finished(stream_gen, Some(error));
     }
 
     fn release_starting_ticket(&self, ticket: u64) {
@@ -517,7 +528,7 @@ impl CameraMjpegHub {
                 return Err(CameraError::new(
                     504,
                     "camera_timeout",
-                    "等待摄像头首帧画面超时，请检查设备推流状态",
+                    "等待摄像头首帧画面超时，请检查设备推流状态（ESP32-CAM 同时只允许一个观看端，请关闭浏览器中打开的视频页）",
                 ));
             };
             if rem.is_zero() {
@@ -534,7 +545,7 @@ impl CameraMjpegHub {
                 return Err(CameraError::new(
                     504,
                     "camera_timeout",
-                    "等待摄像头首帧画面超时，请检查设备推流状态",
+                    "等待摄像头首帧画面超时，请检查设备推流状态（ESP32-CAM 同时只允许一个观看端，请关闭浏览器中打开的视频页）",
                 ));
             }
             let (next_guard, _) = self
@@ -723,10 +734,11 @@ impl CameraMjpegHub {
         }
     }
 
-    /// 停止指定会话 ID（绝不误停之后新建的其他会话），并主动关闭活跃下行 socket（I3）。
-    pub(crate) fn stop_session(&self, session_id: &str) -> bool {
+    /// 停止指定会话 ID（绝不误停之后新建的其他会话），主动关闭活跃下行 socket（I3），
+    /// 并一次性取出该会话的上游失败原因（若有）供前端提示真实断流理由。
+    pub(crate) fn stop_session(&self, session_id: &str) -> (bool, Option<CameraError>) {
         let mut sockets_to_close = Vec::new();
-        let stopped = {
+        let (stopped, last_error) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -769,10 +781,19 @@ impl CameraMjpegHub {
                 }
                 self.cond.notify_all();
             }
-            stopped
+            let last_error = if guard
+                .last_failed
+                .as_ref()
+                .is_some_and(|(sid, _)| sid == session_id)
+            {
+                guard.last_failed.take().map(|(_, err)| err)
+            } else {
+                None
+            };
+            (stopped, last_error)
         };
         shutdown_sockets(sockets_to_close);
-        stopped
+        (stopped, last_error)
     }
 
     /// 立即停止所有待消费与活跃视频会话（配置保存/遗忘、托盘隐藏、进程退出共用；绝不阻塞），并主动关闭下行 socket（I3）。
@@ -919,6 +940,7 @@ impl CameraMjpegHub {
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut failed_entry = None;
             if let Some(active) = guard.active.as_mut()
                 && active.generation == generation
             {
@@ -933,10 +955,16 @@ impl CameraMjpegHub {
                 }
                 if active.phase != StreamPhase::Stopped {
                     active.phase = match error {
-                        Some(err) => StreamPhase::Failed(err),
+                        Some(err) => {
+                            failed_entry = Some((active.session_id.clone(), err.clone()));
+                            StreamPhase::Failed(err)
+                        }
                         None => StreamPhase::Stopped,
                     };
                 }
+            }
+            if let Some(entry) = failed_entry {
+                guard.last_failed = Some(entry);
             }
             self.cond.notify_all();
         }
@@ -1082,7 +1110,13 @@ async fn upstream_loop(
             match res {
                 Ok(Ok(r)) => r,
                 Ok(Err(err)) => return Err(map_reqwest_error(&err)),
-                Err(_) => return Err(CameraError::new(504, "camera_timeout", "连接局域网摄像头超时")),
+                Err(_) => {
+                    return Err(CameraError::new(
+                        504,
+                        "camera_timeout",
+                        "连接局域网摄像头超时（ESP32-CAM 同时只允许一个观看端，请关闭浏览器中打开的视频页）",
+                    ));
+                }
             }
         }
     };
@@ -1192,7 +1226,7 @@ async fn upstream_loop(
                             if received_first {
                                 "长时间未收到新画面，已自动断开局域网视频"
                             } else {
-                                "等待摄像头首帧画面超时"
+                                "等待摄像头首帧画面超时（ESP32-CAM 同时只允许一个观看端，请关闭浏览器中打开的视频页）"
                             },
                         ));
                     }

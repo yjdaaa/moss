@@ -103,6 +103,8 @@ export function useMjpegCamera({
   const connectFnRef = useRef(null);
   const abortRef = useRef(null);
   const activeSessionIdRef = useRef("");
+  const awaitingStopCloseRef = useRef(false);
+  const shareLanRef = useRef(false);
   const reqGenRef = useRef(0);
   const statusRef = useRef("idle");
   const mountedRef = useRef(true);
@@ -118,6 +120,12 @@ export function useMjpegCamera({
   const setStatusSync = useCallback((next) => {
     statusRef.current = next;
     setStatus(next);
+  }, []);
+
+  const setShareLanSync = useCallback((next) => {
+    const resolved = Boolean(next);
+    shareLanRef.current = resolved;
+    setShareLan(resolved);
   }, []);
 
   const clearTimers = useCallback(() => {
@@ -160,6 +168,7 @@ export function useMjpegCamera({
     }
     const sid = activeSessionIdRef.current;
     activeSessionIdRef.current = "";
+    awaitingStopCloseRef.current = false;
     if (sid && canConfigureRef.current) {
       void stopMjpegSession(sid, { keepalive });
     }
@@ -170,6 +179,9 @@ export function useMjpegCamera({
     fpsWindowRef.current = { startedAt: 0, frames: 0 };
     clearCanvas();
     statusRef.current = "idle";
+    if (!preserveShareConsent) {
+      shareLanRef.current = false;
+    }
     if (!mountedRef.current) return;
     setStatusSync("idle");
     setActiveShareLan(false);
@@ -231,6 +243,7 @@ export function useMjpegCamera({
     }
     const sid = activeSessionIdRef.current;
     activeSessionIdRef.current = "";
+    awaitingStopCloseRef.current = false;
     if (sid && canConfigureRef.current) {
       void stopMjpegSession(sid);
     }
@@ -239,6 +252,7 @@ export function useMjpegCamera({
     latestBlobRef.current = null;
     pendingBlobRef.current = null;
     clearCanvas();
+    shareLanRef.current = false;
     setActiveShareLan(false);
     setShareLan(false);
     setHasFrame(false);
@@ -430,7 +444,7 @@ export function useMjpegCamera({
       const next = await forgetMjpegSettings({ expectedRevision });
       if (mountedRef.current) {
         setSettings(next);
-        setShareLan(false);
+        setShareLanSync(false);
         setNotice("已清除局域网视频地址与已保存凭据。");
       }
       return next;
@@ -447,16 +461,16 @@ export function useMjpegCamera({
         setSavingSettings(false);
       }
     }
-  }, [capabilities.canConfigure, stop, settings?.revision, loadSettings]);
+  }, [capabilities.canConfigure, stop, settings?.revision, loadSettings, setShareLanSync]);
 
-  const connect = useCallback(async ({ isAutoReconnect = false } = {}) => {
+  const connect = useCallback(async ({ isAutoReconnect = false, settingsOverride = null } = {}) => {
     if (!capabilities.available) {
       setError("当前环境不支持局域网视频流观看。");
       setStatusSync("error");
       return false;
     }
-    // 本次连接要消费的一次性分享授权：自动重连绝不沿用分享，手动连接也在发请求前立刻消费清空（修复 B2）
-    const requestedShare = !isAutoReconnect && capabilities.canConfigure && Boolean(shareLan);
+    // 本次连接要消费的一次性分享授权：自动重连绝不沿用分享，并读实时 ref 防 saveConfig 后闭包陈旧
+    const requestedShare = !isAutoReconnect && capabilities.canConfigure && Boolean(shareLanRef.current);
     const prevAttempt = isAutoReconnect ? reconnectAttemptRef.current : 0;
     stop({ preserveShareConsent: false });
     if (isAutoReconnect) {
@@ -503,7 +517,7 @@ export function useMjpegCamera({
     let sessionId = "";
     if (capabilities.canConfigure) {
       try {
-        const current = settings || (await getMjpegSettings());
+        const current = settingsOverride || settings || (await getMjpegSettings());
         if (!mountedRef.current || reqGenRef.current !== gen || !activeRef.current) {
           if (mountedRef.current && reqGenRef.current === gen) {
             resetReconnectState();
@@ -511,7 +525,7 @@ export function useMjpegCamera({
           }
           return false;
         }
-        if (current && !settings) {
+        if (current && (settingsOverride || !settings)) {
           setSettings(current);
         }
         if (!current?.configured || current?.corrupted) {
@@ -604,7 +618,7 @@ export function useMjpegCamera({
           clearCanvas();
           resetReconnectState();
           setActiveShareLan(false);
-          setShareLan(false);
+          setShareLanSync(false);
           setHasFrame(false);
           setResolution(null);
           setFps(null);
@@ -614,6 +628,45 @@ export function useMjpegCamera({
         const closeMsg = capabilities.canConfigure
           ? "局域网视频流已中断，请检查推流设备后手动点击「重新连接」。"
           : "电脑端已停止分享或断开视频流，需要时请重新点击「观看分享」。";
+        const sid = activeSessionIdRef.current;
+        if (capabilities.canConfigure && sid) {
+          const closeGen = gen + 1;
+          reqGenRef.current = closeGen;
+          clearTimers();
+          abortRef.current = null;
+          activeSessionIdRef.current = "";
+          decodingRef.current = false;
+          decodeFailuresRef.current = 0;
+          latestBlobRef.current = null;
+          pendingBlobRef.current = null;
+          clearCanvas();
+          shareLanRef.current = false;
+          setActiveShareLan(false);
+          setShareLan(false);
+          setHasFrame(false);
+          setResolution(null);
+          setFps(null);
+          setStatusSync("interrupted");
+          setError(closeMsg);
+          awaitingStopCloseRef.current = true;
+          void stopMjpegSession(sid).then((stopRes) => {
+            if (!mountedRef.current || reqGenRef.current !== closeGen) return;
+            awaitingStopCloseRef.current = false;
+            const lastError = stopRes?.lastError || null;
+            const finalMsg = lastError ? mjpegErrorText(lastError.code, lastError.message) : closeMsg;
+            if (lastError) {
+              setError(finalMsg);
+            }
+            const blocked = Boolean(lastError && NON_RECONNECTABLE_CODES.has(lastError.code));
+            const canRetry = (wasLive || isAutoReconnect) && !blocked;
+            if (canRetry) {
+              scheduleAutoReconnect(finalMsg);
+            } else {
+              resetReconnectState();
+            }
+          });
+          return;
+        }
         const canRetry = wasLive || isAutoReconnect;
         failActiveStream(gen, closeMsg, { interrupted: true, willRetry: canRetry });
         if (canRetry) {
@@ -627,7 +680,6 @@ export function useMjpegCamera({
     capabilities.canConfigure,
     stop,
     settings,
-    shareLan,
     loadSettings,
     drainDecodeQueue,
     clearCanvas,
@@ -635,6 +687,7 @@ export function useMjpegCamera({
     failActiveStream,
     resetReconnectState,
     scheduleAutoReconnect,
+    setShareLanSync,
     setStatusSync,
   ]);
 
@@ -655,10 +708,13 @@ export function useMjpegCamera({
         statusRef.current === "connecting"
         || statusRef.current === "streaming"
         || reconnectTimerRef.current !== null
+        || awaitingStopCloseRef.current
       ) {
         stop({ reasonNotice, keepalive });
       } else {
-        setShareLan(false);
+        reqGenRef.current += 1;
+        resetReconnectState();
+        setShareLanSync(false);
       }
     };
     const onVisibility = () => {
@@ -717,7 +773,7 @@ export function useMjpegCamera({
       if (unlistenTauri) unlistenTauri();
       stop({ keepalive: true });
     };
-  }, [capabilities.canConfigure, stop]);
+  }, [capabilities.canConfigure, stop, resetReconnectState, setShareLanSync]);
 
   const cancelAutoReconnect = useCallback(() => {
     if (reconnectAttemptRef.current > 0 && statusRef.current === "connecting") {
@@ -769,7 +825,7 @@ export function useMjpegCamera({
     savingSettings,
     shareLan,
     activeShareLan,
-    setShareLan,
+    setShareLan: setShareLanSync,
     resolution,
     fps,
     error,

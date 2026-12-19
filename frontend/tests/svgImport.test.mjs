@@ -555,6 +555,9 @@ test("摄像头参考底图：锁定半透明垫底、按镜像 / 旋转摆正�
   const skeleton = drawReferenceSkeleton({ fileId: "f", naturalWidth: 640, naturalHeight: 480, mirror: true, flip180: true, device: "小智" });
   assert.equal(skeleton.width, 480);
   assert.equal(skeleton.height, 360);
+  const sized = drawReferenceSkeleton({ fileId: "f2", naturalWidth: 640, naturalHeight: 480, widthMm: 200 });
+  assert.equal(sized.width, 800);
+  assert.equal(sized.height, 600);
   assert.equal(skeleton.locked, true);
   assert.equal(skeleton.opacity, 45);
   assert.deepEqual(skeleton.scale, [-1, 1]);

@@ -20,6 +20,9 @@ import {
   ChevronDown,
   ChevronUp,
   X,
+  Crosshair,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { createPollRunner } from "../pollGuard.js";
 import { offerDrawReference } from "../drawReference.js";
@@ -67,6 +70,12 @@ import {
 const LEGACY_VIEW_PREFS_KEY = "moss_camera_view_prefs";
 const SOURCE_PREF_KEY = "moss_camera_source_v1";
 const DEFAULT_VIEW_PREFS = Object.freeze({ mirror: false, flip180: false });
+const OVERLAY_MODES = ["off", "crosshair", "grid"];
+const OVERLAY_LABELS = { off: "辅助线", crosshair: "十字线", grid: "九宫格" };
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 4;
+const ZOOM_STEP = 0.25;
+const DEFAULT_ZOOM_STATE = Object.freeze({ scale: 1, x: 0, y: 0 });
 const TONE_CLASS = {
   ok: "ob-pill--ok",
   info: "ob-pill--info",
@@ -252,6 +261,12 @@ export function CameraPage({
   const [savingFrame, setSavingFrame] = useState(false);
   const [allViewPrefs, setAllViewPrefs] = useState(() => readAllViewPrefs());
   const viewPrefs = allViewPrefs[effectiveSource] || DEFAULT_VIEW_PREFS;
+  const [overlayMode, setOverlayMode] = useState("off");
+  const [zoomState, setZoomState] = useState(DEFAULT_ZOOM_STATE);
+  const [isPanning, setIsPanning] = useState(false);
+  const viewportRef = useRef(null);
+  const dragPanRef = useRef(null);
+  const mjpegUrlInputRef = useRef(null);
   const [fpsView, setFpsView] = useState(null);
   const [pageVisible, setPageVisible] = useState(() => (typeof document === "undefined" ? true : !document.hidden));
   const arrivalsRef = useRef([]);
@@ -715,22 +730,31 @@ export function CameraPage({
 
   const handleOfferDrawReference = useCallback(async () => {
     if (!onNavigate || !hasExportableFrame || savingFrame) return;
+    setSavingFrame(true);
     setActionError("");
     try {
       if (isUsbSource) {
-        const { dataUrl } = captureVideoReferenceDataUrl(usb.videoRef.current);
+        const captured = await captureVideoReferenceDataUrl(usb.videoRef.current);
+        if (!mountedRef.current) return;
         offerDrawReference({
-          dataUrl,
+          dataUrl: captured.dataUrl,
+          width: captured.width,
+          height: captured.height,
           mirror: Boolean(viewPrefs.mirror),
           flip180: Boolean(viewPrefs.flip180),
           device: usb.activeDeviceLabel || "本机摄像头",
           temporary: true,
         });
       } else if (isMjpegSource) {
-        const { dataUrl } = await captureBlobReferenceDataUrl(mjpeg.latestBlobRef.current);
+        const captured = await captureBlobReferenceDataUrl(
+          mjpeg.latestBlobRef.current,
+          mjpeg.resolution,
+        );
         if (!mountedRef.current) return;
         offerDrawReference({
-          dataUrl,
+          dataUrl: captured.dataUrl,
+          width: captured.width,
+          height: captured.height,
           mirror: Boolean(viewPrefs.mirror),
           flip180: Boolean(viewPrefs.flip180),
           device: "局域网摄像头",
@@ -739,6 +763,8 @@ export function CameraPage({
       } else {
         offerDrawReference({
           dataUrl: frame.data_url,
+          width: Number(frame.width) || 0,
+          height: Number(frame.height) || 0,
           mirror: Boolean(viewPrefs.mirror),
           flip180: Boolean(viewPrefs.flip180),
           device: activeDevice?.title || "",
@@ -748,6 +774,10 @@ export function CameraPage({
     } catch (err) {
       if (mountedRef.current) {
         setActionError(voiceErrorText(err));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSavingFrame(false);
       }
     }
   }, [
@@ -759,6 +789,7 @@ export function CameraPage({
     usb.videoRef,
     usb.activeDeviceLabel,
     mjpeg.latestBlobRef,
+    mjpeg.resolution,
     viewPrefs.mirror,
     viewPrefs.flip180,
     frame,
@@ -774,6 +805,7 @@ export function CameraPage({
     setCapturing(false);
     setAutoRefresh(false);
     setActionError("");
+    setFrameMeta((prev) => (prev ? { ...prev, pending: false, last_error: null, error_seq: null } : null));
     try {
       await voiceApi.deviceRequest(targetId, "clear_camera_frame");
       if (mountedRef.current && selectedDeviceRef.current === targetId) {
@@ -789,6 +821,96 @@ export function CameraPage({
         setActionError(voiceErrorText(err));
       }
     }
+  }, []);
+
+  const clampZoomPan = useCallback((x, y, scale) => {
+    if (scale <= ZOOM_MIN) return { x: 0, y: 0 };
+    const rect = viewportRef.current?.getBoundingClientRect();
+    const maxX = rect ? ((scale - 1) * rect.width) / 2 : 0;
+    const maxY = rect ? ((scale - 1) * rect.height) / 2 : 0;
+    return {
+      x: Math.max(-maxX, Math.min(maxX, x)),
+      y: Math.max(-maxY, Math.min(maxY, y)),
+    };
+  }, []);
+
+  const adjustZoom = useCallback((delta) => {
+    setZoomState((prev) => {
+      const nextScale = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round((prev.scale + delta) * 100) / 100));
+      if (nextScale === prev.scale) return prev;
+      const ratio = prev.scale > 0 ? nextScale / prev.scale : 1;
+      const nextPan = clampZoomPan(prev.x * ratio, prev.y * ratio, nextScale);
+      return { scale: nextScale, ...nextPan };
+    });
+  }, [clampZoomPan]);
+
+  const resetZoom = useCallback(() => {
+    dragPanRef.current = null;
+    setIsPanning(false);
+    setZoomState(DEFAULT_ZOOM_STATE);
+  }, []);
+
+  useEffect(() => {
+    resetZoom();
+  }, [effectiveSource, resetZoom]);
+
+  useEffect(() => {
+    if (!hasExportableFrame) {
+      resetZoom();
+    }
+  }, [hasExportableFrame, resetZoom]);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return undefined;
+    const onWheel = (event) => {
+      if (!hasExportableFrame) return;
+      event.preventDefault();
+      adjustZoom(event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [adjustZoom, hasExportableFrame]);
+
+  const handleViewportPointerDown = useCallback((event) => {
+    if (!hasExportableFrame || zoomState.scale <= ZOOM_MIN || event.button !== 0) return;
+    dragPanRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: zoomState.x,
+      originY: zoomState.y,
+    };
+    setIsPanning(true);
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  }, [hasExportableFrame, zoomState.scale, zoomState.x, zoomState.y]);
+
+  const handleViewportPointerMove = useCallback((event) => {
+    const drag = dragPanRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (event.buttons === 0) {
+      dragPanRef.current = null;
+      setIsPanning(false);
+      return;
+    }
+    setZoomState((prev) => ({
+      scale: prev.scale,
+      ...clampZoomPan(
+        drag.originX + (event.clientX - drag.startX),
+        drag.originY + (event.clientY - drag.startY),
+        prev.scale,
+      ),
+    }));
+  }, [clampZoomPan]);
+
+  const handleViewportPointerEnd = useCallback((event) => {
+    if (dragPanRef.current?.pointerId !== event.pointerId) return;
+    dragPanRef.current = null;
+    setIsPanning(false);
+  }, []);
+
+  const cycleOverlayMode = useCallback(() => {
+    setOverlayMode((prev) => OVERLAY_MODES[(OVERLAY_MODES.indexOf(prev) + 1) % OVERLAY_MODES.length]);
   }, []);
 
   const handleStartBuiltin = useCallback(async () => {
@@ -883,14 +1005,23 @@ export function CameraPage({
   const handleApplyMjpegPreset = useCallback((preset) => {
     const nextUrl = applyMjpegQuickPreset(mjpegUrlInput, preset);
     handleMjpegUrlChange(nextUrl);
+    const placeholder = "<device-ip>";
+    const idx = nextUrl.indexOf(placeholder);
+    if (idx >= 0) {
+      setTimeout(() => {
+        const inputEl = mjpegUrlInputRef.current;
+        if (!inputEl) return;
+        inputEl.focus();
+        inputEl.setSelectionRange?.(idx, idx + placeholder.length);
+      }, 0);
+    }
   }, [handleMjpegUrlChange, mjpegUrlInput]);
 
-  const handleSaveMjpegSettings = useCallback(async (event) => {
-    event.preventDefault();
+  const saveMjpegFormConfig = useCallback(async () => {
     setActionError("");
     if (mjpegCredMode === "corrupt") {
       setActionError("已保存的摄像头凭据已损坏，请先显式选择「重新填写凭据」或「改用匿名保存」，或点击「清除配置」。");
-      return;
+      return null;
     }
     let credentials;
     if (mjpegCredMode === "set") {
@@ -906,7 +1037,7 @@ export function CameraPage({
               : "clear",
         );
         setActionError("视频地址已变更，为防止凭据错发给其他设备，请重新输入新地址的账号密码。");
-        return;
+        return null;
       }
       credentials = { action: "set", username: mjpegUsername, password: mjpegPassword };
     } else if (mjpegCredMode === "clear") {
@@ -927,6 +1058,7 @@ export function CameraPage({
       mjpegCredUrlRef.current = "";
       setMjpegAuthOpen(false);
     }
+    return saved;
   }, [
     mjpeg,
     mjpegUrlInput,
@@ -938,6 +1070,18 @@ export function CameraPage({
     mjpegHasSavedCreds,
     mjpegUrlChanged,
   ]);
+
+  const handleSaveMjpegSettings = useCallback(async (event) => {
+    event.preventDefault();
+    await saveMjpegFormConfig();
+  }, [saveMjpegFormConfig]);
+
+  const handleSaveAndConnectMjpeg = useCallback(async () => {
+    const saved = await saveMjpegFormConfig();
+    if (saved && mountedRef.current) {
+      await mjpeg.connect({ settingsOverride: saved });
+    }
+  }, [mjpeg, saveMjpegFormConfig]);
 
   const handleForgetMjpegSettings = useCallback(async () => {
     setActionError("");
@@ -1213,6 +1357,7 @@ export function CameraPage({
                     <label className="camera-usb-field">
                       <span>MJPEG 视频流地址</span>
                       <input
+                        ref={mjpegUrlInputRef}
                         id="camera-mjpeg-url"
                         type="url"
                         className="text-input camera-mjpeg-input"
@@ -1395,6 +1540,17 @@ export function CameraPage({
                       >
                         {mjpeg.savingSettings ? "保存中…" : "保存设置"}
                       </button>
+                      {mjpegDirty && !mjpegCorruptUnresolved && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          id="camera-mjpeg-save-connect-btn"
+                          disabled={mjpeg.savingSettings || !trimmedMjpegUrl || mjpegBusy}
+                          onClick={() => void handleSaveAndConnectMjpeg()}
+                        >
+                          保存并连接
+                        </button>
+                      )}
                       {(mjpeg.settings?.configured || mjpegCorrupted) && (
                         <button
                           type="button"
@@ -1635,15 +1791,18 @@ export function CameraPage({
                 <>
                   <button
                     type="button"
-                    className="btn btn-hud-primary camera-capture-btn"
+                    className={`btn ${isWaitingFrame ? "btn-ghost" : "btn-hud-primary"} camera-capture-btn`}
                     id="camera-capture-btn"
-                    disabled={!effectiveCanCapture || isWaitingFrame}
-                    onClick={() => void triggerCapture({ silent: false })}
+                    disabled={!isWaitingFrame && !effectiveCanCapture}
+                    onClick={() => {
+                      if (isWaitingFrame) void handleClearFrame();
+                      else void triggerCapture({ silent: false });
+                    }}
                     title={
-                      !effectiveCanCapture
-                        ? disabledHint || "请先选择在线且支持拍照的小智设备"
-                        : isWaitingFrame
-                          ? "正在等待上一张照片传回"
+                      isWaitingFrame
+                        ? "取消当前等待中的抓拍请求并清除未完成票据"
+                        : !effectiveCanCapture
+                          ? disabledHint || "请先选择在线且支持拍照的小智设备"
                           : captureState.hasCameraTool === null
                             ? "正在同步设备能力清单；点击抓拍会自动触发同步并拍照"
                             : "让小智拍一张当前画面"
@@ -1651,8 +1810,8 @@ export function CameraPage({
                   >
                     {isWaitingFrame ? (
                       <>
-                        <RefreshCw size={15} className="spin" aria-hidden="true" />
-                        <span>正在回传…</span>
+                        <X size={15} aria-hidden="true" />
+                        <span>取消等待</span>
                       </>
                     ) : (
                       <>
@@ -1681,6 +1840,51 @@ export function CameraPage({
               )}
             </div>
             <div className="camera-toolbar-tools">
+              <button
+                type="button"
+                className={`camera-icon-btn camera-tool-chip${overlayMode !== "off" ? " is-on" : ""}`}
+                id="camera-overlay-btn"
+                aria-pressed={overlayMode !== "off"}
+                aria-label="切换辅助线"
+                title="切换预览框辅助线（关 / 十字线 / 九宫格；基于预览框叠加，不影响保存与垫图）"
+                onClick={cycleOverlayMode}
+              >
+                <Crosshair size={14} aria-hidden="true" />
+                <span>{OVERLAY_LABELS[overlayMode]}</span>
+              </button>
+              <button
+                type="button"
+                className="camera-icon-btn"
+                id="camera-zoom-out"
+                aria-label="缩小预览"
+                title="缩小预览（滚轮也可缩放）"
+                disabled={!hasExportableFrame || zoomState.scale <= ZOOM_MIN}
+                onClick={() => adjustZoom(-ZOOM_STEP)}
+              >
+                <ZoomOut size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="camera-icon-btn camera-tool-chip camera-zoom-chip"
+                id="camera-zoom-reset"
+                aria-label="重置预览缩放"
+                title="双击画面或点击此处重置为 100%"
+                disabled={!hasExportableFrame || zoomState.scale === ZOOM_MIN}
+                onClick={resetZoom}
+              >
+                <span>{Math.round(zoomState.scale * 100)}%</span>
+              </button>
+              <button
+                type="button"
+                className="camera-icon-btn"
+                id="camera-zoom-in"
+                aria-label="放大预览"
+                title="放大预览（最高 400%，放大后可拖动画面；不影响保存与垫图）"
+                disabled={!hasExportableFrame || zoomState.scale >= ZOOM_MAX}
+                onClick={() => adjustZoom(ZOOM_STEP)}
+              >
+                <ZoomIn size={14} aria-hidden="true" />
+              </button>
               <button
                 type="button"
                 className={`camera-icon-btn camera-tool-chip${viewPrefs.mirror ? " is-on" : ""}`}
@@ -1806,21 +2010,40 @@ export function CameraPage({
             </div>
           )}
 
-          <div className="camera-viewport" id="camera-viewport">
+          <div
+            ref={viewportRef}
+            className={`camera-viewport${zoomState.scale > ZOOM_MIN && hasExportableFrame ? " is-zoomed" : ""}${isPanning ? " is-panning" : ""}`}
+            id="camera-viewport"
+            onPointerDown={handleViewportPointerDown}
+            onPointerMove={handleViewportPointerMove}
+            onPointerUp={handleViewportPointerEnd}
+            onPointerCancel={handleViewportPointerEnd}
+            onLostPointerCapture={handleViewportPointerEnd}
+            onDoubleClick={resetZoom}
+          >
             {isUsbSource ? (
               <>
-                <video
-                  ref={usb.videoRef}
-                  id="camera-usb-video"
-                  className="camera-frame-img camera-usb-video"
-                  autoPlay
-                  muted
-                  playsInline
-                  hidden={!usb.isLive}
-                  style={imgTransform ? { transform: imgTransform } : undefined}
-                  onLoadedMetadata={usb.syncVideoMetadata}
-                  onResize={usb.syncVideoMetadata}
-                />
+                <div
+                  className="camera-stage-pan"
+                  style={
+                    zoomState.scale > ZOOM_MIN
+                      ? { transform: `translate(${zoomState.x}px, ${zoomState.y}px) scale(${zoomState.scale})` }
+                      : undefined
+                  }
+                >
+                  <video
+                    ref={usb.videoRef}
+                    id="camera-usb-video"
+                    className="camera-frame-img camera-usb-video"
+                    autoPlay
+                    muted
+                    playsInline
+                    hidden={!usb.isLive}
+                    style={imgTransform ? { transform: imgTransform } : undefined}
+                    onLoadedMetadata={usb.syncVideoMetadata}
+                    onResize={usb.syncVideoMetadata}
+                  />
+                </div>
                 {!usb.isLive && (
                   <div className="camera-placeholder" id="camera-placeholder">
                     <Video size={36} aria-hidden="true" />
@@ -1865,13 +2088,22 @@ export function CameraPage({
               </>
             ) : isMjpegSource ? (
               <>
-                <canvas
-                  ref={mjpeg.canvasRef}
-                  id="camera-mjpeg-canvas"
-                  className="camera-frame-img camera-usb-video"
-                  hidden={!(mjpeg.isStreaming && mjpeg.hasFrame)}
-                  style={imgTransform ? { transform: imgTransform } : undefined}
-                />
+                <div
+                  className="camera-stage-pan"
+                  style={
+                    zoomState.scale > ZOOM_MIN
+                      ? { transform: `translate(${zoomState.x}px, ${zoomState.y}px) scale(${zoomState.scale})` }
+                      : undefined
+                  }
+                >
+                  <canvas
+                    ref={mjpeg.canvasRef}
+                    id="camera-mjpeg-canvas"
+                    className="camera-frame-img camera-usb-video"
+                    hidden={!(mjpeg.isStreaming && mjpeg.hasFrame)}
+                    style={imgTransform ? { transform: imgTransform } : undefined}
+                  />
+                </div>
                 {!(mjpeg.isStreaming && mjpeg.hasFrame) && (
                   <div className="camera-placeholder" id="camera-placeholder">
                     <Wifi size={36} aria-hidden="true" />
@@ -1913,11 +2145,20 @@ export function CameraPage({
             ) : (
               <>
                 {frame?.data_url ? (
-                  <CameraFrame
-                    src={frame.data_url}
-                    alt={`${activeDevice?.title || "小智设备"} 摄像头画面`}
-                    transform={imgTransform}
-                  />
+                  <div
+                    className="camera-stage-pan"
+                    style={
+                      zoomState.scale > ZOOM_MIN
+                        ? { transform: `translate(${zoomState.x}px, ${zoomState.y}px) scale(${zoomState.scale})` }
+                        : undefined
+                    }
+                  >
+                    <CameraFrame
+                      src={frame.data_url}
+                      alt={`${activeDevice?.title || "小智设备"} 摄像头画面`}
+                      transform={imgTransform}
+                    />
+                  </div>
                 ) : (
                   <div className="camera-placeholder" id="camera-placeholder">
                     <Camera size={36} aria-hidden="true" />
@@ -1963,6 +2204,30 @@ export function CameraPage({
                   </div>
                 )}
               </>
+            )}
+            {overlayMode !== "off" && (
+              <svg
+                className="camera-guide-overlay"
+                id="camera-guide-overlay"
+                data-mode={overlayMode}
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                {overlayMode === "crosshair" ? (
+                  <>
+                    <line x1="50" y1="0" x2="50" y2="100" />
+                    <line x1="0" y1="50" x2="100" y2="50" />
+                  </>
+                ) : (
+                  <>
+                    <line x1="33.33" y1="0" x2="33.33" y2="100" />
+                    <line x1="66.67" y1="0" x2="66.67" y2="100" />
+                    <line x1="0" y1="33.33" x2="100" y2="33.33" />
+                    <line x1="0" y1="66.67" x2="100" y2="66.67" />
+                  </>
+                )}
+              </svg>
             )}
           </div>
 

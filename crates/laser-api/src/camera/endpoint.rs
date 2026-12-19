@@ -731,7 +731,7 @@ pub(crate) fn map_reqwest_error(err: &reqwest::Error) -> CameraError {
         CameraError::new(
             504,
             "camera_timeout",
-            "连接局域网摄像头超时，请检查设备是否在线",
+            "连接局域网摄像头超时，请检查设备是否在线（ESP32-CAM 同时只允许一个观看端，请关闭浏览器中打开的视频页）",
         )
     } else if err.is_redirect() {
         CameraError::new(

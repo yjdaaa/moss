@@ -585,8 +585,15 @@ impl ApiService {
                     return Some(reject);
                 }
                 Some(match self.handle_camera_stop(body) {
-                    Ok(stopped) => {
-                        http_json(200, success(serde_json::json!({ "stopped": stopped })))
+                    Ok((stopped, last_error)) => {
+                        let mut payload = serde_json::json!({ "stopped": stopped });
+                        if let Some(err) = last_error {
+                            payload["last_error"] = serde_json::json!({
+                                "code": err.code,
+                                "message": err.message,
+                            });
+                        }
+                        http_json(200, success(payload))
                     }
                     Err(err) => camera_error_json(&err),
                 })
@@ -836,7 +843,7 @@ impl ApiService {
         }))
     }
 
-    fn handle_camera_stop(&self, body: &[u8]) -> Result<bool, CameraError> {
+    fn handle_camera_stop(&self, body: &[u8]) -> Result<(bool, Option<CameraError>), CameraError> {
         let req: SessionIdRequest = parse_strict_json(body)?;
         let id = req.session_id.trim();
         if id.is_empty() || id.len() > 128 {

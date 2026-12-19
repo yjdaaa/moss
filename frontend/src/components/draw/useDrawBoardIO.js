@@ -65,6 +65,7 @@ export function useDrawBoardIO({
   setSceneRev,
   setHasSceneImages,
   setStatus,
+  maxWidthMm = null,
   layersState = null,
   onImportLayers = null,
 }) {
@@ -108,12 +109,16 @@ export function useDrawBoardIO({
     const place = async () => {
       const reference = takeDrawReference();
       if (!reference || cancelled) return;
-      const size = await new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
-        img.onerror = () => resolve({ w: 0, h: 0 });
-        img.src = reference.dataUrl;
-      });
+      const knownW = Math.round(Number(reference.width) || 0);
+      const knownH = Math.round(Number(reference.height) || 0);
+      const size = knownW > 0 && knownH > 0
+        ? { w: knownW, h: knownH }
+        : await new Promise((resolve) => {
+            const img = new Image();
+            img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
+            img.onerror = () => resolve({ w: 0, h: 0 });
+            img.src = reference.dataUrl;
+          });
       if (cancelled) return;
       const mimeType = /^data:([^;,]+)/.exec(reference.dataUrl)?.[1] || "image/jpeg";
       const fileId = `moss-ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -132,6 +137,7 @@ export function useDrawBoardIO({
           flip180: reference.flip180,
           device: reference.device,
           temporary: Boolean(reference.temporary),
+          widthMm: maxWidthMm,
           at,
         }),
       ]);
@@ -160,7 +166,7 @@ export function useDrawBoardIO({
       cancelled = true;
       window.removeEventListener(DRAW_REFERENCE_EVENT, onOffer);
     };
-  }, [excalidrawAPI, sceneDirtyRef, setSceneRev, setStatus]);
+  }, [excalidrawAPI, maxWidthMm, sceneDirtyRef, setSceneRev, setStatus]);
 
   /** 只建导入矢量元素（加文件、排位置），不写回画布；AI 生图用它，再经撤销入口一次写回。 */
   const buildImportedVectorElement = useCallback(

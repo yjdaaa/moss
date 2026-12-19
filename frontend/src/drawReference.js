@@ -61,11 +61,13 @@ export function stripTemporaryDrawReferences(elements, files = {}) {
   return { elements: keptElements, files: keptFiles };
 }
 
-/** 参考图在画布上的显示宽度（画布像素）。 */
+/** 参考图在画布上的默认显示宽度（画布像素，对应 120 mm × 4 px/mm）。 */
 export const DRAW_REFERENCE_WIDTH = 480;
+export const DRAW_REFERENCE_PX_PER_MM = 4;
 
 /**
  * 参考底图元素的骨架（交给 `convertToExcalidrawElements`）：按摄像头页的镜像 / 旋转 180° 摆正，
+ * 优先按当前机器有效幅面宽度（`widthMm * 4`）缩放、缺省回退 `DRAW_REFERENCE_WIDTH`，
  * 锁定、45% 透明度，放在现有内容左上方。
  */
 export function drawReferenceSkeleton({
@@ -76,10 +78,14 @@ export function drawReferenceSkeleton({
   flip180 = false,
   device = "",
   temporary = false,
+  widthMm = null,
   at = { x: 0, y: 0 },
 }) {
   const ratio = naturalWidth > 0 && naturalHeight > 0 ? naturalHeight / naturalWidth : 0.75;
-  const width = DRAW_REFERENCE_WIDTH;
+  const bedWidthMm = Number(widthMm);
+  const width = Number.isFinite(bedWidthMm) && bedWidthMm > 0
+    ? Math.round(bedWidthMm * DRAW_REFERENCE_PX_PER_MM)
+    : DRAW_REFERENCE_WIDTH;
   const height = Math.round(width * ratio);
   return {
     type: "image",

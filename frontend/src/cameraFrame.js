@@ -39,19 +39,40 @@ export function drawOrientedToCanvas(source, width, height, { mirror = false, fl
   return canvas;
 }
 
-function canvasToPngBlob(canvas) {
+function canvasToBlob(canvas, mimeType, quality) {
   return new Promise((resolve, reject) => {
     if (typeof canvas.toBlob !== "function") {
-      reject(new Error("当前环境不支持 PNG 导出"));
+      reject(new Error("当前环境不支持图片导出"));
       return;
     }
     canvas.toBlob((blob) => {
       if (blob && blob.size > 0) {
         resolve(blob);
       } else {
-        reject(new Error("生成 PNG 图片失败"));
+        reject(new Error("生成图片失败"));
       }
-    }, "image/png");
+    }, mimeType, quality);
+  });
+}
+
+function canvasToPngBlob(canvas) {
+  return canvasToBlob(canvas, "image/png");
+}
+
+function blobToImageDataUrl(blob, errorMessage) {
+  return new Promise((resolve, reject) => {
+    if (!blob || !(blob.size > 0)) {
+      reject(new Error(errorMessage));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const value = typeof reader.result === "string" ? reader.result : "";
+      if (value.startsWith("data:image/")) resolve(value);
+      else reject(new Error(errorMessage));
+    };
+    reader.onerror = () => reject(new Error(errorMessage));
+    reader.readAsDataURL(blob);
   });
 }
 
@@ -78,15 +99,13 @@ export async function exportVideoFramePng(videoEl, viewPrefs = {}) {
 }
 
 /**
- * 从 `<video>` 当前播放帧截取未变换的 PNG data URL，交给创作画板按 `mirror`/`flip180` 摆正（避免双重翻转）。
+ * 从 `<video>` 当前播放帧异步截取未变换的 JPEG data URL，交给创作画板按 `mirror`/`flip180` 摆正（避免双重翻转与同步 PNG 阻塞）。
  */
-export function captureVideoReferenceDataUrl(videoEl) {
+export async function captureVideoReferenceDataUrl(videoEl) {
   const { width, height } = assertVideoReady(videoEl);
   const canvas = drawOrientedToCanvas(videoEl, width, height, { mirror: false, flip180: false });
-  const dataUrl = canvas.toDataURL("image/png");
-  if (!dataUrl || !dataUrl.startsWith("data:image/png")) {
-    throw new Error("截取摄像头参考图失败");
-  }
+  const blob = await canvasToBlob(canvas, "image/jpeg", 0.9);
+  const dataUrl = await blobToImageDataUrl(blob, "截取摄像头参考图失败");
   return { dataUrl, width, height };
 }
 
@@ -164,21 +183,17 @@ export async function exportBlobFramePng(blob, viewPrefs = {}) {
 }
 
 /**
- * 将局域网 MJPEG 最新 JPEG Blob 转为未变换的 PNG data URL，交给创作画板按 `mirror`/`flip180` 统一摆正。
+ * 直接将后端已校验的局域网 MJPEG 原始 JPEG Blob 转为未变换 data URL，零冗余解码与 PNG 重编码。
  */
-export async function captureBlobReferenceDataUrl(blob) {
-  const decoded = await decodeBlobDrawable(blob);
-  try {
-    const canvas = drawOrientedToCanvas(decoded.source, decoded.width, decoded.height, {
-      mirror: false,
-      flip180: false,
-    });
-    const dataUrl = canvas.toDataURL("image/png");
-    if (!dataUrl || !dataUrl.startsWith("data:image/png")) {
-      throw new Error("截取局域网摄像头参考图失败");
-    }
-    return { dataUrl, width: decoded.width, height: decoded.height };
-  } finally {
-    decoded.cleanup();
+export async function captureBlobReferenceDataUrl(blob, dimensions = null) {
+  if (!blob || !(blob.size > 0)) {
+    throw new Error("当前没有可垫入画板的视频画面");
   }
+  const sourceBlob = blob.type?.startsWith("image/")
+    ? blob
+    : new Blob([blob], { type: "image/jpeg" });
+  const dataUrl = await blobToImageDataUrl(sourceBlob, "截取局域网摄像头参考图失败");
+  const width = Math.max(0, Math.round(Number(dimensions?.width) || 0));
+  const height = Math.max(0, Math.round(Number(dimensions?.height) || 0));
+  return { dataUrl, width, height };
 }

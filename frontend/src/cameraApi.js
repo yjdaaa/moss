@@ -70,10 +70,12 @@ export async function createMjpegSession({ expectedRevision, shareLan = false })
   return res.data.result;
 }
 
-/** 通知后端立刻停止指定桌面 MJPEG 会话（卸载 / pagehide 时支持 keepalive）。 */
-export async function stopMjpegSession(sessionId, { keepalive = false } = {}) {
+/** 通知后端立刻停止指定桌面 MJPEG 会话（卸载 / pagehide 时支持 keepalive），并返回可选 `lastError`。 */
+export async function stopMjpegSession(sessionId, { keepalive = false, timeoutMs = 1500 } = {}) {
   const id = String(sessionId || "").trim();
-  if (!id) return false;
+  if (!id) return { ok: false, stopped: false, lastError: null };
+  const controller = !keepalive && typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const resp = await apiFetch("/api/camera/mjpeg/stop", {
       method: "POST",
@@ -83,10 +85,30 @@ export async function stopMjpegSession(sessionId, { keepalive = false } = {}) {
       },
       body: JSON.stringify({ session_id: id }),
       keepalive: Boolean(keepalive),
+      ...(controller ? { signal: controller.signal } : {}),
     });
-    return resp.ok;
+    if (!resp.ok || keepalive) {
+      return { ok: resp.ok, stopped: false, lastError: null };
+    }
+    const data = await resp.json().catch(() => null);
+    const result = data?.result || {};
+    const rawErr = result?.last_error;
+    const lastError =
+      rawErr && typeof rawErr === "object" && (rawErr.code || rawErr.message)
+        ? {
+            code: String(rawErr.code || "").trim(),
+            message: String(rawErr.message || "").trim(),
+          }
+        : null;
+    return {
+      ok: true,
+      stopped: Boolean(result?.stopped),
+      lastError,
+    };
   } catch {
-    return false;
+    return { ok: false, stopped: false, lastError: null };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

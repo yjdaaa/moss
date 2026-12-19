@@ -1499,10 +1499,12 @@ fn start_desktop_stream_aborts_cleanly_on_stop_all_and_stop_session_during_wait(
         assert!(wait_start_b.elapsed() < Duration::from_secs(2));
         std::thread::sleep(Duration::from_millis(5));
     }
+    let (stopped_b, last_err_b) = hub.stop_session(&sid_b);
     assert!(
-        hub.stop_session(&sid_b),
+        stopped_b,
         "stop_session must cancel in-flight starting session"
     );
+    assert!(last_err_b.is_none());
     hub.finish_busy_worker_for_test(old_gen_b);
     let err_b = handle_b
         .join()
@@ -2476,4 +2478,163 @@ fn i1_and_i3_lan_pairing_eviction_before_first_frame_and_mid_stream_cutoff() {
 
     service.stop_camera_mjpeg_streams();
     drop(desk_stream);
+}
+
+#[test]
+fn stop_session_returns_last_upstream_error_once_and_timeout_mentions_esp32() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cam_port = listener.local_addr().unwrap().port();
+    let jpeg = make_solid_jpeg(16, 16, [255, 0, 0]);
+    let _cam_thread = std::thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            let mut tmp = [0u8; 2048];
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(1)));
+            let _ = sock.read(&mut tmp);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                jpeg.len()
+            );
+            let _ = sock.write_all(head.as_bytes());
+            let _ = sock.write_all(&jpeg);
+            let _ = sock.write_all(b"\r\n");
+            let _ = sock.flush();
+            // 发出首帧后停滞等待上游帧停滞超时
+            std::thread::sleep(Duration::from_millis(800));
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let (service, _desktop_token) = service_with_camera_env(
+        &temp,
+        CameraNetworkPolicy::TestLoopback {
+            allowed_ports: vec![cam_port],
+        },
+    );
+    service
+        .camera_mjpeg_hub()
+        .set_test_timeouts(Duration::from_secs(2), Duration::from_millis(250));
+
+    let cam_url = format!("http://127.0.0.1:{cam_port}/stream");
+    let endpoint = validate_camera_endpoint(
+        &cam_url,
+        &CameraNetworkPolicy::TestLoopback {
+            allowed_ports: vec![cam_port],
+        },
+    )
+    .unwrap();
+    let (sid, _) = service.camera_mjpeg_hub().create_session(1, false).unwrap();
+    let (desk_guard, _first) = service
+        .camera_mjpeg_hub()
+        .start_desktop_stream(&sid, 1, endpoint, None)
+        .unwrap();
+
+    // 等待上游 250ms 停滞超时后触发 mark_worker_finished 写入 last_failed
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if matches!(
+            service.camera_mjpeg_hub().wait_next_frame(
+                desk_guard.generation(),
+                1,
+                false,
+                Duration::from_millis(50),
+            ),
+            crate::camera::stream::FrameWaitOutcome::Closed
+        ) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "upstream stall should close stream"
+        );
+    }
+    drop(desk_guard);
+
+    // 其他会话 ID 调用 /stop 不得读走或消费 sid 的 last_error
+    let (st_other, stop_other) = service.dispatch_json(
+        "POST",
+        "/api/camera/mjpeg/stop",
+        &serde_json::json!({ "session_id": "other-session" }),
+        DESKTOP,
+    );
+    assert_eq!(st_other, 200, "{stop_other}");
+    assert!(
+        stop_other["result"].get("last_error").is_none(),
+        "{stop_other}"
+    );
+
+    let (st1, stop1) = service.dispatch_json(
+        "POST",
+        "/api/camera/mjpeg/stop",
+        &serde_json::json!({ "session_id": sid }),
+        DESKTOP,
+    );
+    assert_eq!(st1, 200, "{stop1}");
+    assert_eq!(stop1["result"]["last_error"]["code"], "camera_timeout");
+    assert!(
+        stop1["result"]["last_error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("未收到新画面"),
+        "{stop1}"
+    );
+
+    // 同一会话第二次调用 /stop 不再重复返回已消费的 last_error
+    let (st2, stop2) = service.dispatch_json(
+        "POST",
+        "/api/camera/mjpeg/stop",
+        &serde_json::json!({ "session_id": sid }),
+        DESKTOP,
+    );
+    assert_eq!(st2, 200, "{stop2}");
+    assert!(stop2["result"].get("last_error").is_none(), "{stop2}");
+
+    // 主动 stop_session 与上游报错竞态：先置 Stopped 后注入 Some(err) 也不得写入 last_failed
+    let manual_gen = service
+        .camera_mjpeg_hub()
+        .install_busy_worker_for_test("manual-stop-race");
+    let (manual_stopped, manual_err) = service.camera_mjpeg_hub().stop_session("manual-stop-race");
+    assert!(manual_stopped);
+    assert!(manual_err.is_none());
+    service
+        .camera_mjpeg_hub()
+        .finish_busy_worker_with_error_for_test(
+            manual_gen,
+            crate::camera::endpoint::CameraError::new(
+                504,
+                "camera_timeout",
+                "长时间未收到新画面，已自动断开局域网视频",
+            ),
+        );
+    let (st3, stop3) = service.dispatch_json(
+        "POST",
+        "/api/camera/mjpeg/stop",
+        &serde_json::json!({ "session_id": "manual-stop-race" }),
+        DESKTOP,
+    );
+    assert_eq!(st3, 200, "{stop3}");
+    assert!(stop3["result"].get("last_error").is_none(), "{stop3}");
+
+    // 建连/首帧超时提示须包含 ESP32-CAM 单观看端指引
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_millis(50))
+        .build()
+        .unwrap();
+    let timeout_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let timeout_port = timeout_listener.local_addr().unwrap().port();
+    let _hold = std::thread::spawn(move || {
+        if let Ok((_sock, _)) = timeout_listener.accept() {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    });
+    let req_err = client
+        .get(format!("http://127.0.0.1:{timeout_port}/stream"))
+        .send()
+        .unwrap_err();
+    let mapped = crate::camera::endpoint::map_reqwest_error(&req_err);
+    assert_eq!(mapped.code, "camera_timeout");
+    assert!(
+        mapped.message.contains("ESP32-CAM"),
+        "expected ESP32-CAM single-viewer hint: {}",
+        mapped.message
+    );
 }

@@ -330,7 +330,7 @@ try {
                 session_state: window.__CAM_STATE__.online ? window.__CAM_STATE__.sessionState : null,
                 has_camera_tool: window.__CAM_STATE__.toolsReady ? window.__CAM_STATE__.hasCameraTool : null,
                 unchanged,
-                pending: false,
+                pending: Boolean(window.__CAM_STATE__.pending),
                 last_error: window.__CAM_STATE__.lastError,
                 error_seq: window.__CAM_STATE__.errorSeq,
                 frame_seq: current ? current.seq : null,
@@ -339,6 +339,7 @@ try {
             }
             if (req === "clear_camera_frame") {
               window.__CAM_STATE__.clearCount += 1;
+              window.__CAM_STATE__.pending = false;
               window.__CAM_STATE__.frame = null;
               window.__CAM_STATE__.lastError = null;
               window.__CAM_STATE__.errorSeq = null;
@@ -493,6 +494,8 @@ try {
     savePayloads: [],
     sessionCalls: [],
     stopCalls: [],
+    nextStopError: null,
+    stopDelayMs: 0,
   };
 
   await context.route("**/*", async (route) => {
@@ -579,10 +582,20 @@ try {
     if (url.pathname === "/api/camera/mjpeg/stop" && req.method() === "POST") {
       const body = JSON.parse(req.postData() || "{}");
       mjpegServerState.stopCalls.push(body.session_id || "");
+      const payload = { stopped: true };
+      if (mjpegServerState.nextStopError) {
+        payload.last_error = mjpegServerState.nextStopError;
+        mjpegServerState.nextStopError = null;
+      }
+      const delayMs = mjpegServerState.stopDelayMs || 0;
+      mjpegServerState.stopDelayMs = 0;
+      if (delayMs > 0) {
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
       return route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ success: true, result: { stopped: true } }),
+        body: JSON.stringify({ success: true, result: payload }),
       });
     }
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {
@@ -1352,6 +1365,113 @@ try {
   await page.locator("#camera-mjpeg-forget-btn").click();
   await page.waitForFunction(() => document.querySelector("#camera-mjpeg-url")?.value === "", null, { timeout: 5000 });
   assert.equal(await page.locator("#camera-mjpeg-toggle-btn").isDisabled(), true);
+
+  // 9i. 轻量化优化回归（#2 / #4 / #5 / #7）：裸 IPv4 预设、保存并连接、断流真实原因、辅助线/缩放与小智取消等待
+  await page.locator("#camera-mjpeg-url").fill("192.168.1.77");
+  await page.locator("#camera-mjpeg-preset-esp32-stream").click();
+  assert.equal(await page.locator("#camera-mjpeg-url").inputValue(), "http://192.168.1.77:81/stream");
+  const sessionsBeforeSaveConnect = mjpegServerState.sessionCalls.length;
+  await page.locator("#camera-mjpeg-save-connect-btn").click();
+  await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
+  assert.equal(mjpegServerState.sessionCalls.length, sessionsBeforeSaveConnect + 1, "保存并连接应一步完成保存与建连");
+
+  // #7 辅助线循环与 1×～4× 缩放重置（仅显示层）
+  await page.locator("#camera-overlay-btn").click();
+  assert.equal(await page.locator("#camera-guide-overlay").getAttribute("data-mode"), "crosshair");
+  await page.locator("#camera-overlay-btn").click();
+  assert.equal(await page.locator("#camera-guide-overlay").getAttribute("data-mode"), "grid");
+  await page.locator("#camera-overlay-btn").click();
+  assert.equal(await page.locator("#camera-guide-overlay").count(), 0);
+  await page.locator("#camera-zoom-in").click();
+  assert.equal((await page.locator("#camera-zoom-reset").innerText()).trim(), "125%");
+  await page.locator("#camera-zoom-reset").click();
+  assert.equal((await page.locator("#camera-zoom-reset").innerText()).trim(), "100%");
+
+  // #2 异常断流后从 /stop 读取真实 last_error 原因
+  mjpegServerState.nextStopError = {
+    code: "camera_timeout",
+    message: "长时间未收到新画面，已自动断开局域网视频",
+  };
+  await page.evaluate(() => window.__MJPEG_MOCK__.closeActiveStreams());
+  await page.waitForFunction(
+    () => (document.querySelector("#camera-error-box")?.textContent || "").includes("长时间未收到新画面"),
+    null,
+    { timeout: 5000 },
+  );
+
+  // #2 回归：开着自动重连遇不可重连 last_error（camera_tls_untrusted）不得自动重连
+  await page.locator("#camera-mjpeg-auto-reconnect").check();
+  await page.locator("#camera-mjpeg-toggle-btn").click();
+  await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
+  const sessionsBeforeTlsErr = mjpegServerState.sessionCalls.length;
+  mjpegServerState.nextStopError = {
+    code: "camera_tls_untrusted",
+    message: "摄像头 HTTPS 证书不受本机信任",
+  };
+  await page.evaluate(() => window.__MJPEG_MOCK__.closeActiveStreams());
+  await page.waitForFunction(
+    () => (document.querySelector("#camera-error-box")?.textContent || "").includes("证书不受本机信任"),
+    null,
+    { timeout: 5000 },
+  );
+  await page.waitForTimeout(2300);
+  assert.equal(mjpegServerState.sessionCalls.length, sessionsBeforeTlsErr, "不可重连 last_error 禁止自动重连");
+  assert.doesNotMatch((await page.locator("#camera-mjpeg-status-pill").innerText()).trim(), /等待重连/);
+
+  // #2 回归（R1 Important）：确认已进入 onClose 等待 /stop 窗口后，再收进托盘绝不得自动重连
+  await page.locator("#camera-mjpeg-toggle-btn").click();
+  await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
+  const sessionsBeforeTrayRace2 = mjpegServerState.sessionCalls.length;
+  const stopsBeforeTrayRace2 = mjpegServerState.stopCalls.length;
+  mjpegServerState.stopDelayMs = 1000;
+  await page.evaluate(() => window.__MJPEG_MOCK__.closeActiveStreams());
+  // 必须先等 /stop 请求到达且 UI 进入「连接已中断」，确保确实命中 awaitingStopCloseRef 窗口
+  const stopWaitDeadline = Date.now() + 3000;
+  while (mjpegServerState.stopCalls.length <= stopsBeforeTrayRace2) {
+    if (Date.now() > stopWaitDeadline) throw new Error("未进入等待 /stop 窗口");
+    await page.waitForTimeout(20);
+  }
+  assert.equal(
+    (await page.locator("#camera-mjpeg-status-pill").innerText()).trim(),
+    "连接已中断",
+    "发托盘事件前必须确实处于 onClose 等待 /stop 的 interrupted 窗口",
+  );
+  await page.evaluate(() => window.__EMIT_TAURI_EVENT__("moss:window-hidden"));
+  await page.locator("#camera-mjpeg-notice").waitFor({ state: "visible", timeout: 5000 });
+  assert.match(await page.locator("#camera-mjpeg-notice").innerText(), /系统托盘/);
+  await page.waitForTimeout(2500);
+  assert.equal(
+    mjpegServerState.sessionCalls.length,
+    sessionsBeforeTrayRace2,
+    "onClose 等待 /stop 期间收进托盘绝不得触发自动重连",
+  );
+  await page.locator("#camera-mjpeg-auto-reconnect").uncheck();
+
+  // #5 小智等待抓拍期间主按钮变为可点的「取消等待」，点击后清空票据回到「抓拍」
+  await page.locator("#camera-source-xiaozhi").click();
+  await page.locator("#camera-capture-btn").waitFor({ state: "visible", timeout: 5000 });
+  await page.evaluate(() => {
+    window.__CAM_STATE__.pending = true;
+    window.__CAM_STATE__.frame = null;
+  });
+  await page.waitForFunction(
+    () => (document.querySelector("#camera-capture-btn")?.textContent || "").includes("取消等待"),
+    null,
+    { timeout: 5000 },
+  );
+  assert.equal(await page.locator("#camera-capture-btn").isDisabled(), false, "等待回传期间主按钮应可点击取消");
+  const clearBeforeCancel = await page.evaluate(() => window.__CAM_STATE__.clearCount);
+  await page.locator("#camera-capture-btn").click();
+  await page.waitForFunction(
+    () => (document.querySelector("#camera-capture-btn")?.textContent || "").includes("抓拍"),
+    null,
+    { timeout: 5000 },
+  );
+  assert.equal(
+    await page.evaluate(() => window.__CAM_STATE__.clearCount),
+    clearBeforeCancel + 1,
+    "取消等待必须调用 clear_camera_frame 清除后端票据",
+  );
 
   // =========================================================================
   // Phase 2：已配对远程/手机端只读观看模式端到端验证

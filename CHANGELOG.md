@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 摄像头三源轻量化体验优化（#1～#7）：冻结看门狗、断流真实原因、裸 IP 预设与保存并连接、取消等待、零重编码垫图与辅助线缩放
+
+- **现象**：USB 集线器卡帧时仍显示陈旧帧率；局域网 MJPEG 中途断流只报泛化「已中断」且超时缺 ESP32-CAM 单观看端提示；快捷预设会抹掉裸 IPv4、改地址后需点两次；小智等回传期间主按钮置灰无法取消；MJPEG 垫入画板会同步重编码成大 PNG、USB 缺防重入且底图宽写死 120 mm；预览区缺对位辅助线与局部放大。
+- **根因与修复**：`useUsbCamera` 加 3 秒无新帧看门狗（清空 FPS 并提示画面停住）；`camera/stream.rs` 按 `session_id` 一次性保留 `last_failed` 并经 `/api/camera/mjpeg/stop` 返回可选 `last_error`，`useMjpegCamera` 断流后读取展示且用 `awaitingStopCloseRef` / `shareLanRef` 堵住托盘隐藏自动重连与 `share_lan` 陈旧闭包；`camera_timeout` 补 ESP32-CAM 单观看端提示；预设兼容裸 IPv4 并增「保存并连接」；小智等待期主按钮改可点的「取消等待」（清票据与旧帧）；MJPEG 垫图直出原 JPEG、USB 异步 JPEG `toBlob`，补防重入锁并按有效幅面宽（`maxWidthMm * 4`）缩放且保留 `temporary: true`；预览区加显示层辅助线与 1×～4× 缩放拖拽（含 `onLostPointerCapture` 与切源重置）。
+- **验证**：`laser-api` `camera` 测试、`cargo clippy -p laser-api --all-targets -- -D warnings`、前端 ESLint/单测、`camera.browser.mjs` 及收尾级 `verify.mjs --finish --serial`；真实 USB / ESP32-CAM / 小智硬件待实机验收（`unverified`）。
+- **关联**：`crates/laser-api/src/camera/{mod,stream,endpoint}.rs`、`crates/laser-api/src/tests/camera.rs`、`frontend/src/{cameraState,cameraApi,cameraFrame,drawReference,useUsbCamera,useMjpegCamera}.js`、`frontend/src/components/draw/useDrawBoardIO.js`、`frontend/src/pages/{CameraPage,DrawPage}.jsx`、`frontend/src/styles/14-app-update-camera.css`、`docs/developer/{api-contracts,frontend-behavior}.md`。
+
 ### 对话看图与画板文本方言缓存统一改用 `moss-ai-protocol` 密钥单向指纹，消除 `key_revision=1` 撞号（P4）
 
 - **现象**：`DialogVisionProbeCache` 与画板 `draw_text` 方言缓存均使用账本内部从 1 递增的 `key_revision`（画板旧独立配置更写死 `0`），同一地址与模型下从账号 A 换绑账号 B（各自 `key_revision=1`）或换密钥时，B 会误沿用 A 测出的“支持/不支持看图”或“不支持关思考”结论直到重启。

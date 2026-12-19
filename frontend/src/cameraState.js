@@ -95,13 +95,17 @@ export function normalizeSourceViewPrefs(rawV2, legacyRaw = null) {
   };
 }
 
-/** 套用常见局域网设备快捷预设：若当前输入已含规范 IPv4 主机则保留该主机，只替换端口与路径。 */
+/** 套用常见局域网设备快捷预设：若当前输入含完整 URL 或裸 IPv4 / IPv4:port 则保留该主机，只替换端口与路径。 */
 export function applyMjpegQuickPreset(currentUrl, preset) {
   if (!preset || !preset.path) return String(currentUrl || "");
   const trimmed = String(currentUrl || "").trim();
-  const match = trimmed.match(/^(https?):\/\/(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/.*)?$/i);
-  const host = match ? match[2] : "<device-ip>";
-  const scheme = match && preset.port !== 80 && preset.port !== 81 && preset.port !== 8080 && preset.port !== 8081
+  const match = trimmed.match(/^(?:(https?):\/\/)?(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\/.*)?$/i);
+  const validIpv4 = Boolean(match && match[2].split(".").every((part) => {
+    const n = Number(part);
+    return Number.isInteger(n) && n >= 0 && n <= 255;
+  }));
+  const host = validIpv4 ? match[2] : "<device-ip>";
+  const scheme = validIpv4 && match[1] && preset.port !== 80 && preset.port !== 81 && preset.port !== 8080 && preset.port !== 8081
     ? match[1].toLowerCase()
     : "http";
   const defaultPort = scheme === "https" ? 443 : 80;
@@ -638,7 +642,7 @@ const MJPEG_ERROR_FALLBACK = {
   camera_sharing_disabled: "电脑端未开启「本次允许已配对手机观看」。",
   camera_auth_failed: "局域网摄像头拒绝访问；明文 HTTP 仅支持匿名，需登录认证请改用受信任的 HTTPS 端点。",
   camera_tls_untrusted: "摄像头 HTTPS 证书不受本机信任（自签证书或未包含该 IP）；请将设备证书加入系统信任库且确保证书包含该 IP，或改用匿名 HTTP 流。",
-  camera_timeout: "连接摄像头或等待画面超时，请检查推流设备是否在线。",
+  camera_timeout: "连接摄像头或等待画面超时，请检查推流设备是否在线（ESP32-CAM 同时只允许一个观看端，请关闭浏览器中打开的视频页）。",
   camera_frame_too_large: "摄像头单帧超过 2 MiB 安全上限，已自动断开。",
   camera_invalid_stream: "目标地址返回的不是有效的 MJPEG 视频流（或触发了跳转/压缩），已拒绝。",
   camera_unreachable: "无法连接局域网摄像头，请确认设备在线且与电脑在同一局域网。",

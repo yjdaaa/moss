@@ -528,4 +528,11 @@ test("I8 增量二进制帧读取器在 1 KiB 小块下 O(n) 零二次方复制�
     applyMjpegQuickPreset("http://192.168.1.55:81/stream", videofeedPreset),
     "http://192.168.1.55:8080/videofeed",
   );
+  assert.equal(applyMjpegQuickPreset("192.168.1.77", espPreset), "http://192.168.1.77:81/stream");
+  assert.equal(
+    applyMjpegQuickPreset("192.168.1.77:8080/video", espPreset),
+    "http://192.168.1.77:81/stream",
+  );
+  assert.equal(applyMjpegQuickPreset("999.1.2.3", espPreset), "http://<device-ip>:81/stream");
+  assert.match(mjpegErrorText("camera_timeout"), /ESP32-CAM/);
 });

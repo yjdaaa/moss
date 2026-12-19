@@ -408,6 +408,7 @@ export function DrawPage({
     setSceneRev,
     setHasSceneImages,
     setStatus,
+    maxWidthMm,
     layersState,
     onImportLayers: (importedLayers, importedElements) => {
       const nextLayers = pruneDeletedLayerElements(
