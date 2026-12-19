@@ -88,10 +88,10 @@ fn bind_slot(
     val["result"]["registry_revision"].as_u64().unwrap()
 }
 
-/// 断言 A11（宿主侧 `A → B → A` 严格单调代次 + 探针缓存按 `(binding_scope, key_revision)` 隔离）：
+/// 断言 A11（宿主侧 `A → B → A` 严格单调代次 + 探针缓存按 `(binding_scope, credential_fingerprint)` 隔离）：
 /// - 切到 `A` → 拿到代次 `g1` → 切到 `B` → 再切回完全相同的 `A`，拿到代次 `g3 > g2 > g1`；
 /// - `factory.still_current(g1)` 必须返回 `false`（旧在途照片绝不复活）；
-/// - 同一 URL + 模型但不同 `binding_scope` 或不同 `key_revision`，不共享 `DialogVisionProbeCache`。
+/// - 同一 URL + 模型但不同 `binding_scope` 或不同 `credential_fingerprint`（如两家账本供应商 `key_revision` 同为 1），不共享 `DialogVisionProbeCache`。
 #[test]
 fn assertion_a11_vision_auth_tracker_a_b_a_monotonic_and_probe_cache_scope_isolation() {
     let temp = tempfile::tempdir().unwrap();
@@ -187,20 +187,20 @@ fn assertion_a11_vision_auth_tracker_a_b_a_monotonic_and_probe_cache_scope_isola
     );
     assert!(factory.still_current(g_a2));
 
-    // 探针缓存按 (binding_scope, key_revision) 隔离
+    // 探针缓存按 (binding_scope, credential_fingerprint) 隔离（两家账本供应商 key_revision 同为 1 时也不撞号）
     let k1 = DialogVisionProbeKey {
         origin_kind: "registry:openai_compat".into(),
         url: "https://relay.example.test/v1".into(),
         model: "qwen-vl".into(),
         binding_scope: "openai_compat|https://relay.example.test:443|/tenant-a".into(),
-        key_revision: 1,
+        credential_fingerprint: moss_voice_providers::openai::credential_fingerprint("sk-acct-a"),
     };
     let k_diff_scope = DialogVisionProbeKey {
         binding_scope: "openai_compat|https://relay.example.test:443|/tenant-b".into(),
         ..k1.clone()
     };
-    let k_diff_rev = DialogVisionProbeKey {
-        key_revision: 2,
+    let k_diff_key = DialogVisionProbeKey {
+        credential_fingerprint: moss_voice_providers::openai::credential_fingerprint("sk-acct-b"),
         ..k1.clone()
     };
     builtin
@@ -216,9 +216,39 @@ fn assertion_a11_vision_auth_tracker_a_b_a_monotonic_and_probe_cache_scope_isola
         "不同租户 binding_scope 绝不可复用旧探测缓存"
     );
     assert_eq!(
-        builtin.vision_probe_cache.get_key(&k_diff_rev),
+        builtin.vision_probe_cache.get_key(&k_diff_key),
         DialogVisionSupport::Unknown,
-        "不同 key_revision 绝不可复用旧探测缓存"
+        "同地址同模型不同密钥（即使账本 key_revision 同为 1）绝不可复用旧探测缓存"
+    );
+
+    // 真实通过 ResolvedVisionEndpoint::probe_key 验证两个账本供应商 key_revision 同为 1 时不会撞号
+    let ep_acct_a = ResolvedVisionEndpoint {
+        url: "https://relay.example.test/v1".into(),
+        model: "qwen-vl".into(),
+        api_key: Some("sk-reg-a".into()),
+        is_loopback: false,
+        origin_kind: "registry:openai_compat".into(),
+        binding_scope: "openai_compat|https://relay.example.test:443|".into(),
+        key_revision: 1,
+        is_registry: true,
+    };
+    let ep_acct_b = ResolvedVisionEndpoint {
+        api_key: Some("sk-reg-b".into()),
+        ..ep_acct_a.clone()
+    };
+    assert_ne!(
+        ep_acct_a.probe_key(),
+        ep_acct_b.probe_key(),
+        "两家账本供应商 key_revision 同为 1 但密钥不同，probe_key 不得撞号"
+    );
+    let ep_acct_a_resaved = ResolvedVisionEndpoint {
+        key_revision: 2,
+        ..ep_acct_a.clone()
+    };
+    assert_eq!(
+        ep_acct_a.probe_key(),
+        ep_acct_a_resaved.probe_key(),
+        "同一把密钥重存推进 key_revision 后仍复用同一探测缓存"
     );
 }
 

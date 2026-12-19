@@ -235,7 +235,8 @@ struct ResolvedDrawOutbound {
     model: String,
     image_dialect: ImageApiDialect,
     model_prefers_chat_image: bool,
-    credential_revision: u64,
+    /// 统一采用 `moss_ai_protocol::dialect::credential_fingerprint(api_key)` 单向指纹隔离五维方言缓存（防账本 `key_revision=1` 撞号）。
+    credential_fingerprint: u64,
     /// 账本来源已核验的绑定范围；发送前每个真实最终 URL（含异步轮询）都必须重算并与之一致（`None` 仅旧独立配置）。
     verified_scope: Option<moss_ai_protocol::registry::CredentialBindingScope>,
     /// 自环端口黑名单快照（仅与 `verified_scope` 配套使用）。
@@ -258,7 +259,7 @@ impl ResolvedDrawOutbound {
             model: self.model.clone(),
             image_dialect: self.image_dialect,
             model_prefers_chat_image: self.model_prefers_chat_image,
-            credential_revision: self.credential_revision,
+            credential_fingerprint: self.credential_fingerprint,
             verified_scope: self.verified_scope.clone(),
             forbid_ports: self.forbid_ports.clone(),
             timeout_secs,
@@ -659,6 +660,16 @@ impl ApiService {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn resolve_draw_outbound_target_for_test(
+        &self,
+        channel: DrawAiChannel,
+        is_edit: bool,
+    ) -> Result<async_upstream::AsyncDrawTarget, DrawAiError> {
+        self.resolve_draw_outbound_target(channel, is_edit, None, (None, None))
+            .map(|r| r.to_async_target(15, None))
+    }
+
     /// 统一解析画板生图 / 改图 / 文本解析的有效出站目标（严格遵循锁序 (1) draw_ai_config_lock -> (3) runtime_db，
     /// 解析完立即释放全部锁再执行网络 I/O；`RegistryRef` 改图强制校验完整 `expected_target`，断言 A06）。
     fn resolve_draw_outbound_target(
@@ -962,6 +973,9 @@ impl ApiService {
                     .ok()
                     .map(|fb_out| {
                         let fb_key = fb_out.api_key().map(str::to_owned);
+                        let fb_cred_fp = moss_ai_protocol::dialect::credential_fingerprint(
+                            fb_key.as_deref().unwrap_or(""),
+                        );
                         let fb_strict_local_gateway =
                             fb_out.protocol == ProviderProtocolFamily::LocalGateway
                                 || is_loopback_base_url(&fb_out.base_url);
@@ -973,7 +987,7 @@ impl ApiService {
                             model: fb.model_id.clone(),
                             image_dialect: ImageApiDialect::Auto,
                             model_prefers_chat_image: false,
-                            credential_revision: fb_out.key_revision,
+                            credential_fingerprint: fb_cred_fp,
                             verified_scope: Some(fb_out.binding_scope.clone()),
                             forbid_ports: forbid_ports.clone(),
                             fallback: None,
@@ -982,6 +996,9 @@ impl ApiService {
                 } else {
                     None
                 };
+                let cred_fp = moss_ai_protocol::dialect::credential_fingerprint(
+                    api_key.as_deref().unwrap_or(""),
+                );
                 return Ok(ResolvedDrawOutbound {
                     protocol: target.outbound.protocol,
                     base_url: target.outbound.base_url,
@@ -990,7 +1007,7 @@ impl ApiService {
                     model,
                     image_dialect,
                     model_prefers_chat_image: captured_prefers_chat_image,
-                    credential_revision: target.outbound.key_revision,
+                    credential_fingerprint: cred_fp,
                     verified_scope: Some(target.outbound.binding_scope.clone()),
                     forbid_ports: forbid_ports.clone(),
                     fallback: resolved_fallback,
@@ -1033,6 +1050,7 @@ impl ApiService {
                 },
             ));
         };
+        let legacy_cred_fp = moss_ai_protocol::dialect::credential_fingerprint(&api_key);
         Ok(ResolvedDrawOutbound {
             protocol: legacy_protocol_family(settings.provider),
             base_url: normalized_upstream_base(settings.provider, &settings.base_url),
@@ -1041,7 +1059,7 @@ impl ApiService {
             model,
             image_dialect: ImageApiDialect::Auto,
             model_prefers_chat_image: false,
-            credential_revision: 0,
+            credential_fingerprint: legacy_cred_fp,
             verified_scope: None,
             forbid_ports: Vec::new(),
             fallback: None,

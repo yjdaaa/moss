@@ -2151,3 +2151,193 @@ fn phase4_draw_text_single_layer_fallback_and_voice_slot_validation() {
         assert_eq!(sr2, 400, "{audio_slot} 必须拒绝 sk-sp- 密钥: {br2}");
     }
 }
+
+/// P4 回归：画板 `draw_text` 方言缓存按实际密钥单向指纹隔离——
+/// 1) `DialectCapabilityCache` 下 `DrawText` 同协议/同地址/同模型不同密钥互不串用；
+/// 2) 账本双供应商 `key_revision` 同为 1 但密钥不同、以及旧独立配置切换 `draw_ai_api_key` 后，`credential_fingerprint` 均严格不同且非 0。
+#[test]
+fn p4_draw_text_dialect_cache_isolates_same_url_different_keys_for_registry_and_legacy() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_with_db(&dir);
+    enable_draw_ai(&service);
+
+    let dash_base = "https://relay.example.test/compatible-mode/v1";
+    let model = "qwen3-draw-text-fp-iso-p4";
+
+    // 直接用 moss-ai-protocol 真实 DialectCapabilityCache 验证 draw_cache_key 对同一 dashscope URL/模型与不同密钥的隔离
+    let target_url = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
+    let cache = moss_ai_protocol::dialect::DialectCapabilityCache::default();
+    let fp_a = moss_ai_protocol::dialect::credential_fingerprint("sk-draw-account-a");
+    let fp_b = moss_ai_protocol::dialect::credential_fingerprint("sk-draw-account-b");
+    let key_a = moss_ai_protocol::dialect::DialectCacheKey::new(
+        moss_ai_protocol::registry::ProviderProtocolFamily::DashScope,
+        target_url,
+        model,
+        moss_ai_protocol::dialect::CacheRequestMode::DrawText,
+        fp_a,
+    );
+    let key_b = moss_ai_protocol::dialect::DialectCacheKey::new(
+        moss_ai_protocol::registry::ProviderProtocolFamily::DashScope,
+        target_url,
+        model,
+        moss_ai_protocol::dialect::CacheRequestMode::DrawText,
+        fp_b,
+    );
+    assert!(
+        cache
+            .thinking_off_params(&key_a, target_url, model)
+            .is_some(),
+        "账号 A 初始应带关思考参数"
+    );
+    cache.record_thinking_unsupported(
+        key_a.clone(),
+        moss_ai_protocol::dialect::CacheResponseSignal::ValidTextContent,
+    );
+    assert!(
+        cache
+            .thinking_off_params(&key_a, target_url, model)
+            .is_none(),
+        "账号 A 拒参后命中缓存"
+    );
+    assert!(
+        cache
+            .thinking_off_params(&key_b, target_url, model)
+            .is_some(),
+        "账号 B 同地址同模型不同密钥绝不得串用 A 缓存"
+    );
+
+    // (2) 端到端校验 ResolvedDrawOutbound（RegistryRef key_revision 同为 1 & LegacyStandalone 换密钥）
+    let (_, p_a) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "DS-A",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": dash_base,
+            "key_requirement": "required",
+            "api_key": "sk-draw-account-a",
+            "expected_registry_revision": 0,
+        }),
+        DESKTOP,
+    );
+    let id_a = p_a["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let scope_a = p_a["result"]["data"]["binding_scope"].clone();
+    let rev = p_a["result"]["registry_revision"].as_u64().unwrap();
+
+    let (_, p_b) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "DS-B",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": dash_base,
+            "key_requirement": "required",
+            "api_key": "sk-draw-account-b",
+            "expected_registry_revision": rev,
+        }),
+        DESKTOP,
+    );
+    let id_b = p_b["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let scope_b = p_b["result"]["data"]["binding_scope"].clone();
+    let rev = p_b["result"]["registry_revision"].as_u64().unwrap();
+    assert_eq!(p_a["result"]["data"]["key_revision"], 1);
+    assert_eq!(p_b["result"]["data"]["key_revision"], 1);
+
+    let (st_a, body_a) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": id_a,
+                "model_id": model,
+                "expected_binding_scope": scope_a,
+                "extras": {},
+            },
+            "expected_registry_revision": rev,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_a, 200, "{body_a}");
+    let out_a = service
+        .resolve_draw_outbound_target_for_test(
+            laser_contracts::draw_ai::DrawAiChannel::TextModel,
+            false,
+        )
+        .unwrap();
+    let rev = body_a["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_b, body_b) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": id_b,
+                "model_id": model,
+                "expected_binding_scope": scope_b,
+                "extras": {},
+            },
+            "expected_registry_revision": rev,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_b, 200, "{body_b}");
+    let out_b = service
+        .resolve_draw_outbound_target_for_test(
+            laser_contracts::draw_ai::DrawAiChannel::TextModel,
+            false,
+        )
+        .unwrap();
+    assert_ne!(
+        out_a.credential_fingerprint, out_b.credential_fingerprint,
+        "两家账本供应商 key_revision 同为 1 时，draw_text 凭据指纹仍必须不同"
+    );
+
+    // 切回 LegacyStandalone：换 draw_ai_api_key 后凭据指纹也必须变化（不得恒为 0）
+    let rev = body_b["result"]["registry_revision"].as_u64().unwrap();
+    let (st_leg, _) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": { "mode": "legacy_standalone" },
+            "expected_registry_revision": rev,
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st_leg, 200);
+    let _ = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &json!({
+            "settings": { "enabled": true, "provider": "dashscope", "base_url": dash_base, "svg_model": model },
+            "api_key": "sk-legacy-1"
+        }),
+        DESKTOP,
+    );
+    let leg_1 = service
+        .resolve_draw_outbound_target_for_test(
+            laser_contracts::draw_ai::DrawAiChannel::TextModel,
+            false,
+        )
+        .unwrap();
+    let _ = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &json!({ "api_key": "sk-legacy-2" }),
+        DESKTOP,
+    );
+    let leg_2 = service
+        .resolve_draw_outbound_target_for_test(
+            laser_contracts::draw_ai::DrawAiChannel::TextModel,
+            false,
+        )
+        .unwrap();
+    assert_ne!(leg_1.credential_fingerprint, 0);
+    assert_ne!(
+        leg_1.credential_fingerprint, leg_2.credential_fingerprint,
+        "LegacyStandalone 换密钥后 draw_text 凭据指纹必须变化"
+    );
+}

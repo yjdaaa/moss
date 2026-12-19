@@ -16,6 +16,25 @@ const THINK_OPEN: &str = "<think>";
 const THINK_CLOSE: &str = "</think>";
 const DEFAULT_CACHE_CAPACITY: usize = 256;
 
+/// 基于 API 密钥生成不可逆的稳定 64 位指纹，统一用作双域五维方言能力缓存及对话看图探针缓存的凭据隔离键。
+/// 跨进程/跨供应商统一键空间（账本不同供应商各自 `key_revision` 均从 1 开始会撞号，改用实际密钥指纹则不会串用；
+/// 同一把密钥重新保存缓存自然保留；匿名本机网关返回 0，哈希恰为 0 时映射为 1 防止与匿名混同）。
+pub fn credential_fingerprint(api_key: &str) -> u64 {
+    use sha2::{Digest as _, Sha256};
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"moss-ai-dialect-key-v1:");
+    hasher.update(trimmed.as_bytes());
+    let digest = hasher.finalize();
+    let raw = u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    if raw == 0 { 1 } else { raw }
+}
+
 /// 跨平台关思考参数（纯查找，不读写任何全局缓存）。
 pub fn thinking_off_params_pure(url: &str, model: &str) -> Option<Map<String, Value>> {
     let host = Url::parse(url.trim())

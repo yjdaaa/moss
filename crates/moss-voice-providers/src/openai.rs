@@ -507,24 +507,8 @@ fn dialect_cache() -> &'static moss_ai_protocol::dialect::DialectCapabilityCache
     CACHE.get_or_init(moss_ai_protocol::dialect::DialectCapabilityCache::default)
 }
 
-/// 基于 API 密钥生成不可逆的稳定 64 位指纹，统一用作五维方言能力缓存的凭据隔离键。
-/// 跨进程/跨供应商统一键空间（账本不同供应商各自 `key_revision` 均从 1 开始会撞号，改用实际密钥指纹则不会串用；
-/// 同一把密钥重新保存缓存自然保留；匿名本机网关返回 0）。
-pub fn credential_fingerprint(api_key: &str) -> u64 {
-    use sha2::{Digest as _, Sha256};
-    let trimmed = api_key.trim();
-    if trimmed.is_empty() {
-        return 0;
-    }
-    let mut hasher = Sha256::new();
-    hasher.update(b"moss-voice-dialect-key-v1:");
-    hasher.update(trimmed.as_bytes());
-    let digest = hasher.finalize();
-    let raw = u64::from_be_bytes([
-        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
-    ]);
-    if raw == 0 { 1 } else { raw }
-}
+/// 复用 Rank 0 `moss_ai_protocol::dialect::credential_fingerprint` 作为双域统一的密钥单向指纹。
+pub use moss_ai_protocol::dialect::credential_fingerprint;
 
 fn voice_dialect_key(
     base_url: &str,

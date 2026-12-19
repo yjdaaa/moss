@@ -2,24 +2,28 @@
 
 use super::*;
 
-/// 对话大模型是否支持看图的探测缓存键（Phase 4 / PR-10：纳入来源协议、规范范围与密钥代次，切换账号或轮换密钥立即失效）。
+/// 对话大模型是否支持看图的探测缓存键（Phase 4 / PR-10：纳入来源协议、规范范围与密钥单向指纹，
+/// 防止不同账本供应商 `key_revision` 同为 1 或换账号后串用探测结果）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct DialogVisionProbeKey {
     pub(super) origin_kind: String,
     pub(super) url: String,
     pub(super) model: String,
     pub(super) binding_scope: String,
-    pub(super) key_revision: u64,
+    pub(super) credential_fingerprint: u64,
 }
 
 impl DialogVisionProbeKey {
-    pub(super) fn from_legacy_llm(llm: &moss_voice::settings::BuiltinProvider) -> Self {
+    pub(super) fn from_legacy_llm(
+        llm: &moss_voice::settings::BuiltinProvider,
+        api_key: &str,
+    ) -> Self {
         Self {
             origin_kind: format!("legacy:{:?}", llm.kind),
             url: llm.url.trim().to_owned(),
             model: llm.model.trim().to_owned(),
             binding_scope: "legacy".into(),
-            key_revision: 0,
+            credential_fingerprint: moss_voice_providers::openai::credential_fingerprint(api_key),
         }
     }
 }
@@ -80,7 +84,7 @@ impl VisionAuthTracker {
     }
 }
 
-/// 对话大模型是否支持看图的内存探测结果（按 `(origin_kind, url, model, binding_scope, key_revision)` 分键）。
+/// 对话大模型是否支持看图的内存探测结果（按 `(origin_kind, url, model, binding_scope, credential_fingerprint)` 分键）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum DialogVisionSupport {
     #[default]
@@ -160,8 +164,9 @@ impl DialogVisionProbeCache {
         true
     }
 
+    /// 无密钥兜底读取（仅用于 `Unbound` 等无可用端点的分支，指纹恒为 0）。
     pub(super) fn get(&self, llm: &moss_voice::settings::BuiltinProvider) -> DialogVisionSupport {
-        self.get_key(&DialogVisionProbeKey::from_legacy_llm(llm))
+        self.get_key(&DialogVisionProbeKey::from_legacy_llm(llm, ""))
     }
 
     #[cfg(test)]
@@ -170,7 +175,7 @@ impl DialogVisionProbeCache {
         llm: &moss_voice::settings::BuiltinProvider,
         support: DialogVisionSupport,
     ) {
-        self.set_key(&DialogVisionProbeKey::from_legacy_llm(llm), support);
+        self.set_key(&DialogVisionProbeKey::from_legacy_llm(llm, ""), support);
     }
 }
 
@@ -1208,7 +1213,7 @@ impl DesktopVisionFactory {
                 let probe_key = dialog_ep
                     .as_ready()
                     .map(ResolvedVisionEndpoint::probe_key)
-                    .unwrap_or_else(|| DialogVisionProbeKey::from_legacy_llm(&llm));
+                    .unwrap_or_else(|| DialogVisionProbeKey::from_legacy_llm(&llm, &key));
                 let generation = self
                     .auth_tracker
                     .current_generation_for(VisionAuthFingerprint {
@@ -4011,13 +4016,14 @@ mod vision_credentials_tests {
         let factory = builtin.vision_factory();
         assert!(factory.ready());
         let session = factory.open().expect("初始 Unknown 态应允许打开视觉会话");
-        let llm = moss_voice::settings::load(&temp.path().join("settings.json"))
-            .builtin_models
-            .llm
-            .unwrap();
+        let (_, dialog_ep) = super::BuiltinVoice::resolve_vision_registry_and_legacy_endpoints(
+            &builtin.host,
+            &builtin.settings(),
+        );
+        let probe_key = dialog_ep.as_ready().unwrap().probe_key();
         builtin
             .vision_probe_cache
-            .set(&llm, DialogVisionSupport::TextOnly);
+            .set_key(&probe_key, DialogVisionSupport::TextOnly);
         assert!(
             !factory.ready(),
             "标为 TextOnly 后 ready() 必须立即返回 false 拦截后续请求"

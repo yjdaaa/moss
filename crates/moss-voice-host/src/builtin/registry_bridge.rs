@@ -70,7 +70,9 @@ impl ResolvedVisionEndpoint {
             url: self.url.trim().to_owned(),
             model: self.model.trim().to_owned(),
             binding_scope: self.binding_scope.clone(),
-            key_revision: self.key_revision,
+            credential_fingerprint: moss_voice_providers::openai::credential_fingerprint(
+                self.api_key.as_deref().unwrap_or(""),
+            ),
         }
     }
 

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 对话看图与画板文本方言缓存统一改用 `moss-ai-protocol` 密钥单向指纹，消除 `key_revision=1` 撞号（P4）
+
+- **现象**：`DialogVisionProbeCache` 与画板 `draw_text` 方言缓存均使用账本内部从 1 递增的 `key_revision`（画板旧独立配置更写死 `0`），同一地址与模型下从账号 A 换绑账号 B（各自 `key_revision=1`）或换密钥时，B 会误沿用 A 测出的“支持/不支持看图”或“不支持关思考”结论直到重启。
+- **根因与修复**：`credential_fingerprint` 下沉至 Rank 0 `moss_ai_protocol::dialect` 供激光与语音双域共享（`moss_voice_providers::openai` 重导出、`Cargo.toml` 移除重复 `sha2`）；画板 `draw_ai_cloud`（主槽/备用槽/旧独立配置）与 `draw_ai_cloud/text.rs` 的方言缓存键同步改用 `credential_fingerprint(api_key)`；`DialogVisionProbeKey` 将 `key_revision` 替换为 `credential_fingerprint`，`ResolvedVisionEndpoint::probe_key()` 与 `from_legacy_llm` 统一复用该指纹，同步清理 `builtin.rs` / `phase4_registry_tests.rs` 注释、`safety.md` §4.14 及规划文档。
+- **验证**：`moss-ai-protocol --all-features` 25/25、`laser-api` `draw_ai_phase3` 9/9（新增账本 `key_revision=1` 双供应商及旧配置换密钥指纹隔离断言）、`moss-voice-providers` 142/142、`moss-voice-host` `vision` 23/23 与 `phase4_registry_tests` 11/11、四包 `clippy` 与收尾级 `verify.mjs --finish --serial`。
+- **关联**：`crates/moss-ai-protocol/{Cargo.toml,src/dialect.rs}`、`crates/laser-api/src/{draw_ai_cloud.rs,draw_ai_cloud/{async_upstream,text}.rs,tests/draw_ai_phase3.rs}`、`crates/moss-voice-providers/{Cargo.toml,src/openai.rs}`、`crates/moss-voice-host/src/{builtin.rs,builtin/{registry_bridge,vision,phase4_registry_tests}.rs}`、`docs/developer/safety.md`。
+
 ### 前置加固与公共协议层复审收口：恢复语音去参重试语义并补齐五维方言缓存凭据代次（P3）
 
 - **现象**：语音对话、向导测连与看图此前把关思考参数的 400/422 去参重试收窄为仅匹配报错关键词，泛化 400（如“Bad Request”）下会直接失败，与 PR-02 既有重试语义不符；同时 `voice_dialect_key` 把凭据代次写死为 `0`，换账号/换密钥或向导用未保存候选密钥测连会串用或污染正式方言缓存。

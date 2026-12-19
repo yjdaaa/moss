@@ -27,14 +27,14 @@ fn draw_cache_key(
     protocol: ProviderProtocolFamily,
     target_url: &str,
     model: &str,
-    credential_revision: u64,
+    credential_fingerprint: u64,
 ) -> DialectCacheKey {
     DialectCacheKey::new(
         protocol,
         target_url,
         model,
         CacheRequestMode::DrawText,
-        credential_revision,
+        credential_fingerprint,
     )
 }
 
@@ -172,7 +172,7 @@ async fn chat_text_attempt_async(
         target.protocol,
         &target_url,
         opts.model,
-        target.credential_revision,
+        target.credential_fingerprint,
     );
     let mut extra = dialect_cache().thinking_off_params(&key, &target_url, opts.model);
     let mut use_max_completion = opts.max_tokens.is_some()

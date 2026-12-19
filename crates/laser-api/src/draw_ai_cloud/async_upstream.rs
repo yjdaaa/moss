@@ -51,7 +51,7 @@ pub(crate) struct AsyncDrawTarget {
     pub image_dialect: ImageApiDialect,
     /// 模型目录明确声明仅支持 Chat 多模态生图（不含 ImagesEndpoint）时为 `true`。
     pub model_prefers_chat_image: bool,
-    pub credential_revision: u64,
+    pub credential_fingerprint: u64,
     /// 账本来源已核验的绑定范围；每个真实发送 URL 都必须重算并与之一致（`None` 仅旧独立配置）。
     pub verified_scope: Option<moss_ai_protocol::registry::CredentialBindingScope>,
     pub forbid_ports: Vec<u16>,
@@ -1335,7 +1335,7 @@ mod tests {
             model: "m".into(),
             image_dialect: ImageApiDialect::Auto,
             model_prefers_chat_image: false,
-            credential_revision: 1,
+            credential_fingerprint: moss_ai_protocol::dialect::credential_fingerprint("sk-test"),
             verified_scope: Some(scope),
             forbid_ports,
             timeout_secs: 5,

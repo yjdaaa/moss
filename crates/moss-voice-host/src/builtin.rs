@@ -195,7 +195,7 @@ pub struct BuiltinVoice {
     jev_start_lock: Arc<Mutex<()>>,
     /// n74 本地视觉模型运行管理
     local_vision: Arc<LocalVision>,
-    /// n229 P1 对话大模型是否支持看图的内存探测缓存（按 `(origin_kind, url, model, binding_scope, key_revision)` 分键）
+    /// n229 P1 / Phase 4：对话大模型是否支持看图的内存探测缓存（按 `(origin_kind, url, model, binding_scope, credential_fingerprint)` 分键）
     vision_probe_cache: Arc<DialogVisionProbeCache>,
     /// Phase 4 / A11：严格单调递增的视觉授权代次跟踪器（任意维度切换即递增，防 `A → B → A` 撞回旧代次）
     vision_auth_tracker: Arc<VisionAuthTracker>,

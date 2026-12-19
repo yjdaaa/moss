@@ -3387,6 +3387,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "url",
 ]
@@ -3570,7 +3571,6 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tokio",
  "tokio-tungstenite",
  "webpki-roots 1.0.9",

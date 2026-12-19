@@ -12,7 +12,6 @@ base64.workspace = true
 serde_json.workspace = true
 # 异步客户端：在内置语音服务的专用 tokio 运行时中调用；与仓库其他 crate 相同使用 rustls，不跟随重定向由代码设置
 reqwest = { workspace = true, features = ["json", "rustls"] }
-sha2.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "net", "macros"] }
 # 本地模型辅助程序的帧协议（NV6）
 moss-ai-protocol = { path = "../moss-ai-protocol", features = ["async"] }
