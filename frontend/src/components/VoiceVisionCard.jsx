@@ -16,6 +16,7 @@ import {
   visionRuntimeText,
 } from "../voiceState.js";
 import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
+import { requestAiRegistryGoto } from "../aiRegistryFocus.js";
 import { AdvancedFold } from "./voice-builtin/AdvancedFold.jsx";
 
 const defaults = {
@@ -819,12 +820,22 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
       <p className="voice-muted">默认关闭。开启后允许小智拍照请模型解释，不会自动开摄像头，结果也不能控制机器；选云端或对话模型时会上传照片，选本地模型仅在本机处理。</p>
       {registryBinding && (registryBinding.binding_mode === "registry_ref" || registryBinding.binding_mode === "corrupted") ? (
         <div
-          className={`voice-hint ${registryBinding.valid ? "voice-hint--ok" : "voice-hint--bad"}`}
+          className={`voice-hint ${registryBinding.valid ? "voice-hint--ok" : "voice-hint--bad"} voice-inline`}
           id="voice-registry-banner-vision"
           role="status"
         >
-          云端视觉槽已由「统一模型供应商账本」接管（{registryBinding.provider_name || "未知供应商"} · {registryBinding.model_id || "—"}
-          {registryBinding.reason ? ` · ${registryBinding.reason}` : ""}）。本页仍可控制总开关、本地模型与对话留图开关；修改云端视觉凭据或模型请前往统一供应商账本。
+          <span>
+            云端视觉已由「账号与模型」统一接管（{registryBinding.provider_name || "未知账号"} · {registryBinding.model_id || "—"}
+            {registryBinding.reason ? ` · ${registryBinding.reason}` : ""}）。本页仍可开关视觉与本地模型。
+          </span>
+          <button
+            type="button"
+            className="voice-link-btn"
+            id="voice-registry-goto-vision"
+            onClick={() => requestAiRegistryGoto({ slot: "voice_vision", view: "slots" })}
+          >
+            去修改 ↗
+          </button>
         </div>
       ) : null}
       {colabOverride.active && (

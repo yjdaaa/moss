@@ -526,6 +526,8 @@ try {
   await page.locator("#draw-ai-tab-registry").waitFor({ state: "visible" });
   await page.locator("#draw-ai-tab-registry").click();
   await page.locator("#ai-provider-registry-panel").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#ai-reg-accounts-pane").isVisible(), true, "默认应显示「我的账号」分区");
+  assert.equal(await page.locator("#ai-reg-slots").isVisible(), false, "默认应隐藏「功能模型分配」分区");
 
   await page.locator("#ai-reg-add-btn").click();
   await page.locator("#ai-reg-name").fill("本机 Magpie");
@@ -539,6 +541,7 @@ try {
 
   await page.locator("#ai-reg-save-btn").click();
   await page.locator('[data-provider-id="p_1"]').waitFor({ state: "visible" });
+  await page.locator('[data-provider-more="p_1"]').click();
   await page.locator('[data-provider-id="p_1"] button', { hasText: "刷新模型" }).click();
   await page.locator("#ai-reg-catalog").waitFor({ state: "visible" });
   assert.match(await page.locator("#ai-reg-catalog").textContent(), /flux-local/);
@@ -559,7 +562,8 @@ try {
   assert.deepEqual(upsertModelPayloads[0].body.capability_overrides, ["chat"]);
   assert.equal("detected_capabilities" in upsertModelPayloads[0].body, false);
 
-  // 2) 两步旧配置导入：校验旧副本安全边界说明（I14）、遇 409 重预览恢复、以及真实 UI 重试同幂等键返回 idempotent_replay=true 不重复建项
+  // 2) 两步旧配置导入：先展开「维护 ▾」；校验旧副本安全边界说明（I14）、遇 409 重预览恢复、以及真实 UI 重试同幂等键返回 idempotent_replay=true 不重复建项
+  await page.locator("#ai-reg-maintenance-toggle").click();
   await page.locator("#ai-reg-import-btn").click();
   await page.locator("#ai-reg-import-wizard").waitFor({ state: "visible" });
   const secNote = await page.locator("#ai-reg-import-security-note").textContent();
@@ -643,6 +647,11 @@ try {
 
   // 3) 双窗口乐观并发冲突：模拟 409 registry_revision_conflict → 界面提示并自动拉取最新 revision
   simulateNextSlotConflict = true;
+  await page.locator("#ai-reg-view-slots").click();
+  assert.equal(await page.locator("#ai-reg-accounts-pane").isVisible(), false, "切到「功能模型分配」后应隐藏「我的账号」");
+  assert.equal(await page.locator("#ai-slot-editor-draw_image").isVisible(), false, "未展开前编辑区必须真正隐藏");
+  await page.locator("#ai-slot-toggle-draw_image").click();
+  assert.equal(await page.locator("#ai-slot-editor-draw_image").isVisible(), true, "点击展开后编辑区应可见");
   await page.locator("#ai-slot-mode-draw_image").selectOption("registry_ref");
   await page.locator("#ai-slot-provider-draw_image").selectOption("p_1");
   await page.locator("#ai-slot-model-draw_image").fill("flux-local");
@@ -760,6 +769,8 @@ try {
   assert.equal(await page.locator("#ai-slot-mode-draw_image").inputValue(), "legacy_standalone");
 
   // 8) Phase 3：为 draw_image 槽位选择 chat_multimodal 生图方言并持久化到 extras.image_dialect
+  await page.locator("#ai-reg-view-slots").click();
+  await page.locator("#ai-slot-toggle-draw_image").click();
   await page.locator("#ai-slot-mode-draw_image").selectOption("registry_ref");
   await page.locator("#ai-slot-provider-draw_image").selectOption("p_1");
   await page.locator("#ai-slot-model-draw_image").fill("flux-chat-img");
@@ -894,6 +905,8 @@ try {
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
   await page.locator("#draw-ai-tab-registry").click();
   await page.locator('[data-provider-id="p_imported_ds"]').waitFor({ state: "visible" });
+  await page.locator("#ai-reg-view-slots").click();
+  await page.locator("#ai-slot-toggle-voice_llm").click();
   await page.locator("#ai-slot-mode-voice_llm").waitFor({ state: "visible" });
   assert.equal(await page.locator("#ai-slot-fallback-provider-draw_image").count(), 0, "draw_image 不应提供备用控件");
   assert.equal(await page.locator("#ai-slot-fallback-provider-voice_vision").count(), 0, "voice_vision 不应提供备用控件");
@@ -903,6 +916,7 @@ try {
   await page.locator("#ai-slot-mode-voice_llm").selectOption("registry_ref");
   await page.locator("#ai-slot-provider-voice_llm").selectOption("p_1");
   await page.locator("#ai-slot-model-voice_llm").fill("qwen2.5:7b");
+  await page.locator("#ai-slot-card-voice_llm .ai-registry-fallback-fold > summary").click();
   await page.locator("#ai-slot-fallback-provider-voice_llm").selectOption("p_imported_ds");
   await page.locator("#ai-slot-fallback-model-voice_llm").fill("qwen-plus");
   await page.locator("#ai-slot-fallback-egress-voice_llm").waitFor({ state: "visible" });
@@ -920,6 +934,7 @@ try {
   assert.equal(registry.slots.voice_llm?.fallback?.cloud_egress_confirmed, true);
 
   // 绑定 voice_tts：校验音色与语速 extras 透传
+  await page.locator("#ai-slot-toggle-voice_tts").click();
   await page.locator("#ai-slot-mode-voice_tts").selectOption("registry_ref");
   await page.locator("#ai-slot-provider-voice_tts").selectOption("p_imported_ds");
   await page.locator("#ai-slot-model-voice_tts").fill("qwen3-tts-flash");
@@ -966,8 +981,11 @@ try {
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
   await page.locator("#draw-ai-tab-registry").click();
   await page.locator("#ai-reg-voice-sync-pending").waitFor({ state: "visible", timeout: 5_000 });
-  // 在 pending 轮询期间修改 voice_tts 的未保存草稿，验证多轮轮询及最终落地均不会把用户输入重置回去
+  await page.locator("#ai-reg-view-slots").click();
+  await page.locator("#ai-slot-toggle-voice_tts").click();
+  // 在 pending 轮询期间修改 voice_tts 的未保存草稿，验证多轮轮询及最终落地均不会把用户输入重置回去，且显示「未保存」提示
   await page.locator("#ai-slot-model-voice_tts").fill("unsaved-draft-during-pending");
+  await page.locator("#ai-slot-card-voice_tts .ai-registry-dirty-chip").waitFor({ state: "visible", timeout: 5_000 });
   await page.locator("#ai-reg-voice-sync-notice").waitFor({ state: "visible", timeout: 8_000 });
   assert.equal(await page.locator("#ai-reg-voice-sync-pending").count(), 0, "同步落地后 pending 提示必须消失");
   const syncNoticeText = await page.locator("#ai-reg-voice-sync-notice").textContent();
@@ -1034,6 +1052,51 @@ try {
   const retryNoticeText = await page.locator("#ai-reg-voice-sync-notice").textContent();
   assert.match(retryNoticeText || "", /voice_asr/, "重试后轮询链必须收敛到最终态并展示 voice_asr");
   assert.equal(pendingVoiceSyncQueue.length, 0, "点击立即刷新后必须继续完成后续轮询而非卡死");
+
+  // 13) 跨页直达跳转 + 取消修改 + 关闭重置标签回归：
+  // 13a) 改草稿 → 点「取消修改」应恢复原值并清除「未保存」标记
+  await page.locator("#ai-reg-view-slots").click();
+  await page.locator("#ai-slot-toggle-voice_tts").click();
+  const originalTtsModel = await page.locator("#ai-slot-model-voice_tts").inputValue();
+  await page.locator("#ai-slot-model-voice_tts").fill("temp-edit-to-reset");
+  await page.locator("#ai-slot-card-voice_tts .ai-registry-dirty-chip").waitFor({ state: "visible", timeout: 5_000 });
+  await page.locator("#ai-slot-reset-voice_tts").click();
+  assert.equal(
+    await page.locator("#ai-slot-model-voice_tts").inputValue(),
+    originalTtsModel,
+    "点击取消修改后输入框值必须恢复为原值",
+  );
+  assert.equal(
+    await page.locator("#ai-slot-card-voice_tts .ai-registry-dirty-chip").count(),
+    0,
+    "点击取消修改后应清除「未保存」标记",
+  );
+  // 13b) 关闭弹窗后重新通过事件直达：先确认未展开态，再验证直达切页、隐藏「我的账号」并展开指定行
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
+  await page.evaluate(() => {
+    sessionStorage.setItem("moss_ai_registry_goto", JSON.stringify({ slot: "voice_tts", view: "slots" }));
+    window.dispatchEvent(new CustomEvent("moss:ai-registry-goto", { detail: { slot: "voice_tts", view: "slots" } }));
+  });
+  await page.locator("#ai-slot-editor-voice_tts").waitFor({ state: "visible", timeout: 5_000 });
+  assert.equal(await page.locator("#ai-reg-view-slots").getAttribute("aria-selected"), "true");
+  assert.equal(await page.locator("#ai-reg-accounts-pane").isVisible(), false);
+  assert.equal(await page.locator("#ai-slot-toggle-voice_tts").getAttribute("aria-expanded"), "true");
+  // 13c) 弹窗已打开时再次派发另一槽位跳转事件（纯 detail 兜底），应立即切到对应行
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent("moss:ai-registry-goto", { detail: { slot: "draw_image", view: "slots" } }));
+  });
+  await page.locator("#ai-slot-editor-draw_image").waitFor({ state: "visible", timeout: 5_000 });
+  assert.equal(await page.locator("#ai-slot-toggle-draw_image").getAttribute("aria-expanded"), "true");
+  assert.equal(await page.locator("#ai-slot-editor-voice_tts").isVisible(), false, "切到 draw_image 后 voice_tts 应收起");
+  // 13d) 关闭后普通重开应回到「生成」页而非停在「账号与模型」
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#draw-ai-tab-generate").getAttribute("aria-selected"), "true");
+  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
+  await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
 
   assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
   console.log("PASS ai-providers.browser.mjs (PR-06 + Phase 3 A06/A10 + Phase 4 Voice 5 Slots & Pending Poll)");

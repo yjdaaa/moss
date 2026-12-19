@@ -60,6 +60,7 @@ import { installErrorReporter } from "./errorReport.js";
 import { isVoiceCenterAvailable } from "./voiceApi.js";
 import { cameraPageAvailable } from "./cameraState.js";
 import { requestVoiceGoto } from "./voiceFocus.js";
+import { AI_REGISTRY_GOTO_EVENT } from "./aiRegistryFocus.js";
 import { AlertStack } from "./components/AlertStack.jsx";
 import { dismissOnAction, visibleAlerts } from "./alertsState.js";
 import { useAlerts } from "./useAlerts.js";
@@ -829,6 +830,14 @@ function App() {
       requestVoiceGoto({ tab: target.tab, group: target.group, target: target.target });
       navigateToRef.current("/voice");
     }
+  }, []);
+  useEffect(() => {
+    const onRegistryGoto = () => {
+      // 不在这里消费 sessionStorage，留给 DrawPage 挂载/监听时读取对应槽位并打开弹窗
+      navigateToRef.current("/draw");
+    };
+    window.addEventListener(AI_REGISTRY_GOTO_EVENT, onRegistryGoto);
+    return () => window.removeEventListener(AI_REGISTRY_GOTO_EVENT, onRegistryGoto);
   }, []);
   const { stack: alertStack, dismiss: dismissAlertItem } = useAlerts({
     voiceEnabled,

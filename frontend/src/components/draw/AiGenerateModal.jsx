@@ -38,8 +38,18 @@ function resultPreview(result) {
  * 创作画板「AI 生图」弹窗（DA-09b，设计 §2.1 / §2.2 / §2.6）：选预设 → 写描述 → 生成 1 张，可「再来一张」并排比较；
  * 黑白预设可拖阈值滑块用原图在本地重新处理（调 /api/draw/local-op，不再调用模型）；点「放到画布」由画板落图与归层。
  */
-export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlace }) {
-  const [tab, setTab] = useState("generate");
+export function AiGenerateModal({
+  open,
+  onClose,
+  workArea,
+  rasterPxPerMm,
+  onPlace,
+  initialTab = undefined,
+  initialRegistryView = "accounts",
+  initialFocusSlot = "",
+  registryLaunchNonce = 0,
+}) {
+  const [tab, setTab] = useState(initialTab || "generate");
   const [status, setStatus] = useState(null);
   const [presetId, setPresetId] = useState(DRAW_AI_PRESETS[0].id);
   const [prompt, setPrompt] = useState("");
@@ -71,18 +81,28 @@ export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlac
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setTab("generate");
+      return;
+    }
     let cancelled = false;
+    if (initialTab) {
+      setTab(initialTab);
+    }
     void loadStatus().then((loaded) => {
       if (cancelled || !loaded) return;
-      if (drawAiReadiness(loaded, presetId).openSettings) setTab("settings");
+      if (initialTab === "registry" && !loaded.can_edit) {
+        setTab("settings");
+        return;
+      }
+      if (!initialTab && drawAiReadiness(loaded, presetId).openSettings) setTab("settings");
     });
     return () => {
       cancelled = true;
     };
-    // 只在打开时读一次
+    // 只在打开或外部跳转时切换初始标签
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, initialTab, registryLaunchNonce]);
 
   useEffect(() => () => {
     for (const timer of reprocessTimersRef.current.values()) clearTimeout(timer);
@@ -253,18 +273,25 @@ export function AiGenerateModal({ open, onClose, workArea, rasterPxPerMm, onPlac
           </button>
           {status?.can_edit ? (
             <button type="button" role="tab" id="draw-ai-tab-registry" aria-selected={tab === "registry"} className={`btn btn-ghost${tab === "registry" ? " is-active" : ""}`} onClick={() => setTab("registry")}>
-              供应商账本
+              账号与模型
             </button>
           ) : null}
         </div>
         <div className="send-confirm-body draw-ai-body">
           {tab === "registry" ? (
-            <AiProviderRegistryPanel
-              canEdit={Boolean(status?.can_edit)}
-              onRegistryChanged={() => {
-                void loadStatus();
-              }}
-            />
+            !status ? (
+              <p className="draw-ai-muted">正在读取模型设置…</p>
+            ) : (
+              <AiProviderRegistryPanel
+                canEdit={Boolean(status.can_edit)}
+                initialView={initialRegistryView}
+                initialFocusSlot={initialFocusSlot}
+                launchNonce={registryLaunchNonce}
+                onRegistryChanged={() => {
+                  void loadStatus();
+                }}
+              />
+            )
           ) : tab === "settings" ? (
             <DrawAiSettingsPanel
               status={status}

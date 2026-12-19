@@ -5,6 +5,7 @@ import {
   AI_CAPABILITY_LABELS,
   AI_PROVIDER_PROTOCOLS,
   AI_SLOT_DEFS,
+  AI_SLOT_GROUPS,
   LOCAL_GATEWAY_PRESETS,
   READINESS_LABELS,
   aiProtocolInfo,
@@ -65,6 +66,35 @@ function draftFromProvider(provider) {
   };
 }
 
+function slotDraftFromBinding(binding) {
+  if (binding?.mode === "registry_ref") {
+    return {
+      mode: "registry_ref",
+      provider_id: binding.provider_id || "",
+      model_id: binding.model_id || "",
+      edit_model_id: binding.extras?.edit_model_id || "",
+      image_dialect: binding.extras?.image_dialect || "auto",
+      voice: binding.extras?.voice || "",
+      speed: binding.extras?.speed != null ? String(binding.extras.speed) : "",
+      fallback_provider_id: binding.fallback?.provider_id || "",
+      fallback_model_id: binding.fallback?.model_id || "",
+      fallback_cloud_egress_confirmed: Boolean(binding.fallback?.cloud_egress_confirmed),
+    };
+  }
+  return {
+    mode: "legacy_standalone",
+    provider_id: "",
+    model_id: "",
+    edit_model_id: "",
+    image_dialect: "auto",
+    voice: "",
+    speed: "",
+    fallback_provider_id: "",
+    fallback_model_id: "",
+    fallback_cloud_egress_confirmed: false,
+  };
+}
+
 const CATALOG_PAGE_SIZE = 50;
 
 function providerEditFingerprint(provider) {
@@ -82,13 +112,49 @@ function providerEditFingerprint(provider) {
   });
 }
 
-/** 统一模型供应商账本管理面板（PR-06，桌面主窗口独占；单项增量提交，单次载荷远低于 64 KiB）。 */
-export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
+function providerStatusView(provider) {
+  if (!provider?.enabled) return { tone: "off", label: "已停用" };
+  if (!provider.has_key && provider.key_requirement !== "optional") return { tone: "warn", label: "缺密钥" };
+  if (provider.has_key) return { tone: "ok", label: "已存密钥" };
+  return { tone: "ok", label: "免密可用" };
+}
+
+function slotSummaryView(binding, providers) {
+  if (!binding || binding.mode !== "registry_ref") {
+    return { text: "沿用老设置", warn: false };
+  }
+  const prov = selectProviderById(providers, binding.provider_id);
+  const provName = prov?.name || binding.provider_id || "未知账号";
+  const modelText = binding.model_id ? ` · ${binding.model_id}` : "";
+  const fbText = binding.fallback?.model_id ? ` · 备用 ${binding.fallback.model_id}` : "";
+  if (!prov) return { text: `账号已删除（${binding.provider_id || "—"}）`, warn: true };
+  if (!prov.enabled) return { text: `${provName}${modelText}（账号已停用）`, warn: true };
+  if (!prov.has_key && prov.key_requirement !== "optional") {
+    return { text: `${provName}${modelText}（缺少密钥）`, warn: true };
+  }
+  return { text: `${provName}${modelText}${fbText}`, warn: false };
+}
+
+/** 统一模型账号与功能分配面板（桌面主窗口独占；单项增量提交，保持与后端 DTO 严格一致）。 */
+export function AiProviderRegistryPanel({
+  canEdit,
+  onRegistryChanged,
+  initialView = "accounts",
+  initialFocusSlot = "",
+  launchNonce = 0,
+}) {
   const [snapshot, setSnapshot] = useState(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+
+  // 两栏视图：我的账号 / 功能模型分配
+  const [activeView, setActiveView] = useState(initialView === "slots" ? "slots" : "accounts");
+  const [expandedSlotId, setExpandedSlotId] = useState(initialFocusSlot || "");
+  const [moreMenuProviderId, setMoreMenuProviderId] = useState("");
+  const [maintenanceOpen, setMaintenanceOpen] = useState(false);
+  const [expandedModelCapsId, setExpandedModelCapsId] = useState("");
 
   // 供应商新建 / 编辑表单（I4：打开表单时固定基准修订号与目标指纹，防止借用新版本覆盖他人修改）
   const [editingId, setEditingId] = useState(null); // null=关闭, "new"=新建, "<id>"=编辑
@@ -99,16 +165,17 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
   const editingMetaRef = useRef({ id: null, fingerprint: "" });
   editingMetaRef.current = { id: editingId, fingerprint: editingTargetFingerprint };
 
-  // 展开查看模型目录的供应商 id（M2：支持搜索与分页，可管理全部已存模型）
+  // 展开查看模型目录的供应商 id（支持搜索与分页）
   const [catalogProviderId, setCatalogProviderId] = useState("");
   const [catalogSearch, setCatalogSearch] = useState("");
   const [catalogPage, setCatalogPage] = useState(1);
   const [manualModelId, setManualModelId] = useState("");
   const [manualModelCaps, setManualModelCaps] = useState(["chat"]);
 
-  // 槽位编辑草稿（按 slot id 存储）与未保存脏标记（防止 pending 后台轮询覆盖用户输入）
+  // 槽位编辑草稿与未保存脏标记（防止 pending 后台轮询覆盖用户输入，并实时显示琥珀圆点）
   const [slotDrafts, setSlotDrafts] = useState({});
   const dirtySlotIdsRef = useRef(new Set());
+  const [dirtySlotList, setDirtySlotList] = useState([]);
 
   // 旧配置两步导入向导
   const [importPreview, setImportPreview] = useState(null);
@@ -118,42 +185,31 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
   const [voiceSyncTimedOut, setVoiceSyncTimedOut] = useState(false);
   const [voiceSyncPollEpoch, setVoiceSyncPollEpoch] = useState(0);
 
+  const syncDirtyState = useCallback(() => {
+    setDirtySlotList([...dirtySlotIdsRef.current]);
+  }, []);
+
+  useEffect(() => {
+    if (!launchNonce) return;
+    setActiveView(initialView === "slots" ? "slots" : "accounts");
+    if (initialFocusSlot) {
+      setExpandedSlotId(initialFocusSlot);
+      window.setTimeout(() => {
+        document.getElementById(`ai-slot-card-${initialFocusSlot}`)?.scrollIntoView?.({ block: "nearest" });
+      }, 60);
+    }
+  }, [initialFocusSlot, initialView, launchNonce]);
+
   const syncSlotDrafts = useCallback((snap, { preserveDirty = false } = {}) => {
     const slots = snap?.slots || {};
     const next = {};
     for (const def of AI_SLOT_DEFS) {
       if (def.phaseLocked) continue;
-      const binding = slots[def.id];
-      if (binding?.mode === "registry_ref") {
-        next[def.id] = {
-          mode: "registry_ref",
-          provider_id: binding.provider_id || "",
-          model_id: binding.model_id || "",
-          edit_model_id: binding.extras?.edit_model_id || "",
-          image_dialect: binding.extras?.image_dialect || "auto",
-          voice: binding.extras?.voice || "",
-          speed: binding.extras?.speed != null ? String(binding.extras.speed) : "",
-          fallback_provider_id: binding.fallback?.provider_id || "",
-          fallback_model_id: binding.fallback?.model_id || "",
-          fallback_cloud_egress_confirmed: Boolean(binding.fallback?.cloud_egress_confirmed),
-        };
-      } else {
-        next[def.id] = {
-          mode: "legacy_standalone",
-          provider_id: "",
-          model_id: "",
-          edit_model_id: "",
-          image_dialect: "auto",
-          voice: "",
-          speed: "",
-          fallback_provider_id: "",
-          fallback_model_id: "",
-          fallback_cloud_egress_confirmed: false,
-        };
-      }
+      next[def.id] = slotDraftFromBinding(slots[def.id]);
     }
     if (!preserveDirty) {
       dirtySlotIdsRef.current.clear();
+      syncDirtyState();
       setSlotDrafts(next);
       return;
     }
@@ -166,7 +222,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       }
       return merged;
     });
-  }, []);
+  }, [syncDirtyState]);
 
   const loadSnapshot = useCallback(async ({ silent = false, syncDrafts = "all" } = {}) => {
     if (!canEdit) return null;
@@ -174,7 +230,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
     const res = await fetchAiProviders();
     if (!silent) setLoading(false);
     if (!res.ok || !res.data?.success) {
-      setErrorMsg(`读取供应商账本失败：${aiProviderErrorMessage(res)}`);
+      setErrorMsg(`读取账号与模型失败：${aiProviderErrorMessage(res)}`);
       return null;
     }
     const snap = res.data.result;
@@ -246,7 +302,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
   if (!canEdit) {
     return (
       <div className="ai-registry-panel" id="ai-provider-registry-readonly">
-        <p className="draw-ai-muted">统一供应商账本只能在电脑端主窗口里管理。</p>
+        <p className="draw-ai-muted">统一账号与模型只能在电脑端主窗口里管理。</p>
       </div>
     );
   }
@@ -259,6 +315,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
     editingExisting?.has_key && scopeChanged && draft.key_action === "keep",
   );
   const protoInfo = aiProtocolInfo(draft.protocol) || AI_PROVIDER_PROTOCOLS[0];
+  const dirtySlotSet = new Set(dirtySlotList);
 
   const handleConflictOrError = async (res, prefix) => {
     if (isRegistryConflict(res)) {
@@ -268,17 +325,17 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       if (freshRev != null && meta.id) {
         if (meta.id === "new") {
           setEditingBaseRevision(freshRev);
-          setErrorMsg("账本已被其他操作更新，已同步最新版本，请核对后再次点击保存。");
+          setErrorMsg("配置已被其他操作更新，已同步最新内容，请核对后再次点击保存。");
           return;
         }
         const latestTarget = selectProviderById(freshSnap?.providers, meta.id);
         if (latestTarget && providerEditFingerprint(latestTarget) === meta.fingerprint) {
           setEditingBaseRevision(freshRev);
-          setErrorMsg("账本其他内容已更新，当前编辑的供应商未变动，请再次点击保存确认。");
+          setErrorMsg("其他项已更新，当前编辑的账号未变动，请再次点击保存确认。");
           return;
         }
       }
-      setErrorMsg("账本已在另一窗口被更新，已为您刷新最新内容，请核对后再试。");
+      setErrorMsg("配置已在另一窗口被更新，已为您刷新最新内容，请核对后再试。");
       return;
     }
     setErrorMsg(`${prefix}：${aiProviderErrorMessage(res)}`);
@@ -296,20 +353,24 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
   };
 
   const openCreateForm = () => {
+    setActiveView("accounts");
     setEditingId("new");
     setEditingBaseRevision(revision);
     setEditingTargetFingerprint("");
     setEditingStaleNotice(false);
+    setMoreMenuProviderId("");
     setDraft(emptyProviderDraft("openrouter"));
     setErrorMsg("");
     setMessage("");
   };
 
   const openEditForm = (provider) => {
+    setActiveView("accounts");
     setEditingId(provider.id);
     setEditingBaseRevision(revision);
     setEditingTargetFingerprint(providerEditFingerprint(provider));
     setEditingStaleNotice(false);
+    setMoreMenuProviderId("");
     setDraft(draftFromProvider(provider));
     setErrorMsg("");
     setMessage("");
@@ -373,7 +434,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
     const name = draft.name.trim();
     const baseUrl = draft.base_url.trim();
     if (!name) {
-      setErrorMsg("请填写供应商名称");
+      setErrorMsg("请填写账号名称");
       return;
     }
     if (!baseUrl) {
@@ -400,23 +461,23 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
         expected_registry_revision: editingBaseRevision,
       });
       if (!res.ok || !res.data?.success) {
-        await handleConflictOrError(res, "新增供应商失败");
+        await handleConflictOrError(res, "新增账号失败");
         return;
       }
       setEditingId(null);
       setEditingStaleNotice(false);
-      setMessage(`已新增供应商「${name}」`);
-      await loadSnapshot({ silent: true });
+      setMessage(`已新增账号「${name}」`);
+      await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
       onRegistryChanged?.();
       return;
     }
 
     if (editingStaleNotice) {
-      setErrorMsg("该供应商已被其他操作更新，请先点击「重新载入最新内容」核对后再保存。");
+      setErrorMsg("该账号已被其他操作更新，请先点击「重新载入最新内容」核对后再保存。");
       return;
     }
 
-    // B2：严格按当前 key_action 构造请求，绝不依据残留 draft.api_key 推断覆盖用户选择
+    // 严格按当前 key_action 构造请求，绝不依据残留 draft.api_key 推断覆盖用户选择
     let keyActionObj;
     if (draft.key_action === "clear") {
       keyActionObj = { action: "clear" };
@@ -429,7 +490,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       keyActionObj = { action: "set", value: apiKey };
     } else {
       if (requiresKeyResetOnScopeChange) {
-        setErrorMsg("修改协议或地址时不能沿用旧密钥，请填写新密钥或改选清空密钥");
+        setErrorMsg("修改服务类型或地址时不能沿用旧密钥，请填写新密钥或改选清空密钥");
         return;
       }
       keyActionObj = { action: "keep" };
@@ -446,19 +507,19 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       expected_registry_revision: editingBaseRevision,
     });
     if (!res.ok || !res.data?.success) {
-      await handleConflictOrError(res, "保存供应商失败");
+      await handleConflictOrError(res, "保存账号失败");
       return;
     }
     setEditingId(null);
     setEditingStaleNotice(false);
-    setMessage(`已保存供应商「${name}」`);
-    await loadSnapshot({ silent: true });
+    setMessage(`已保存账号「${name}」`);
+    await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
     onRegistryChanged?.();
   });
 
   const testDraftConnection = () => run("test-draft", async () => {
     const keyReq = protoInfo.allowsOptionalKey ? draft.key_requirement : "required";
-    // B2：编辑已有供应商且未处于「填写新密钥」模式时，绝不携带隐藏的 draft.api_key 外发
+    // 编辑已有账号且未处于「填写新密钥」模式时，绝不携带隐藏的 draft.api_key 外发
     const draftKey = (editingId === "new" || draft.key_action === "set")
       ? (draft.api_key.trim() || null)
       : null;
@@ -505,27 +566,28 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       await handleConflictOrError(res, nextEnabled ? "启用失败" : "停用失败");
       return;
     }
-    setMessage(`已${nextEnabled ? "启用" : "停用"}供应商「${provider.name}」`);
-    await loadSnapshot({ silent: true });
+    setMessage(`已${nextEnabled ? "启用" : "停用"}账号「${provider.name}」`);
+    await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
     onRegistryChanged?.();
   });
 
   const removeProvider = async (provider) => {
     const ok = await showConfirm(
-      `确认删除供应商「${provider.name}」及其保存的密钥吗？如果仍有用途槽位引用它，后端会阻止删除。`,
-      { title: "删除供应商", tone: "danger", confirmText: "删除", cancelText: "取消" },
+      `确认删除账号「${provider.name}」及其保存的密钥吗？如果仍有功能正在使用它，系统会阻止删除。`,
+      { title: "删除账号", tone: "danger", confirmText: "删除", cancelText: "取消" },
     );
     if (!ok) return;
     await run(`del-${provider.id}`, async () => {
       const res = await deleteAiProvider(provider.id, revision);
       if (!res.ok || !res.data?.success) {
-        await handleConflictOrError(res, "删除供应商失败");
+        await handleConflictOrError(res, "删除账号失败");
         return;
       }
       if (catalogProviderId === provider.id) setCatalogProviderId("");
       if (editingId === provider.id) setEditingId(null);
-      setMessage(`已删除供应商「${provider.name}」`);
-      await loadSnapshot({ silent: true });
+      if (moreMenuProviderId === provider.id) setMoreMenuProviderId("");
+      setMessage(`已删除账号「${provider.name}」`);
+      await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
       onRegistryChanged?.();
     });
   };
@@ -538,10 +600,12 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
     }
     const r = res.data.result || {};
     setCatalogProviderId(provider.id);
+    setCatalogSearch("");
+    setCatalogPage(1);
     setMessage(
       `「${provider.name}」已刷新 ${r.discovered_count ?? 0} 个模型${r.partial_refresh ? "（仅拉取到部分页面，原有模型已保留）" : ""}`,
     );
-    await loadSnapshot({ silent: true });
+    await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
   });
 
   const addManualModel = (provider) => run("add-model", async () => {
@@ -550,7 +614,6 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       setErrorMsg("请先填写模型 ID");
       return;
     }
-    // 对齐后端 UpsertProviderModelInput（deny_unknown_fields）：只发 display_name / capability_overrides / expected_registry_revision
     const res = await upsertAiProviderModel(provider.id, mid, {
       display_name: null,
       capability_overrides: manualModelCaps.length ? [...manualModelCaps] : ["chat"],
@@ -562,7 +625,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
     }
     setManualModelId("");
     setMessage(`已为「${provider.name}」添加模型 ${mid}`);
-    await loadSnapshot({ silent: true });
+    await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
   });
 
   const toggleModelCapabilityOverride = (provider, model, cap) => run(`cap-${model.id}-${cap}`, async () => {
@@ -580,7 +643,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       await handleConflictOrError(res, "更新能力标签失败");
       return;
     }
-    await loadSnapshot({ silent: true });
+    await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
   });
 
   const resetModelCapabilityOverride = (provider, model) => run(`cap-reset-${model.id}`, async () => {
@@ -593,12 +656,12 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       await handleConflictOrError(res, "恢复自动检测能力失败");
       return;
     }
-    await loadSnapshot({ silent: true });
+    await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
   });
 
   const removeModelEntry = async (provider, model) => {
     const ok = await showConfirm(
-      `确认从「${provider.name}」的模型目录里移除 ${model.id} 吗？`,
+      `确认从「${provider.name}」的模型列表里移除 ${model.id} 吗？`,
       { title: "移除模型", tone: "warning", confirmText: "移除", cancelText: "取消" },
     );
     if (!ok) return;
@@ -609,13 +672,23 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
         return;
       }
       setMessage(`已移除模型 ${model.id}`);
-      await loadSnapshot({ silent: true });
+      await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
     });
   };
 
   const updateSlotDraft = (slotId, patch) => {
     dirtySlotIdsRef.current.add(slotId);
+    syncDirtyState();
     setSlotDrafts((prev) => ({ ...prev, [slotId]: { ...(prev[slotId] || {}), ...patch } }));
+  };
+
+  const resetSlotDraft = (def) => {
+    dirtySlotIdsRef.current.delete(def.id);
+    syncDirtyState();
+    setSlotDrafts((prev) => ({
+      ...prev,
+      [def.id]: slotDraftFromBinding(snapshot?.slots?.[def.id]),
+    }));
   };
 
   const saveSlot = (def) => run(`slot-${def.id}`, async () => {
@@ -624,7 +697,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
     if (sd.mode === "registry_ref") {
       const target = selectProviderById(providers, sd.provider_id);
       if (!target) {
-        setErrorMsg("请先选择一个有效的供应商");
+        setErrorMsg("请先选择一个有效账号");
         return;
       }
       const modelId = String(sd.model_id || "").trim();
@@ -661,17 +734,17 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       if (def.supportsFallback && String(sd.fallback_provider_id || "").trim()) {
         const fbProv = selectProviderById(providers, sd.fallback_provider_id);
         if (!fbProv) {
-          setErrorMsg("请先选择一个有效的备用供应商");
+          setErrorMsg("请先选择一个有效的备用账号");
           return;
         }
         const fbModel = String(sd.fallback_model_id || "").trim();
         if (!fbModel) {
-          setErrorMsg("已选择备用供应商，请同时填写备用模型 ID");
+          setErrorMsg("已选择备用账号，请同时填写备用模型 ID");
           return;
         }
         const needsEgress = isFallbackCloudEgress(target, fbProv);
         if (needsEgress && !sd.fallback_cloud_egress_confirmed) {
-          setErrorMsg("本机网关主槽切往云端备用模型前，请先勾选下方出网确认");
+          setErrorMsg("本机主模型切往云端备用模型前，请先勾选下方出网确认");
           return;
         }
         fallback = {
@@ -694,11 +767,12 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
     }
     const res = await setAiSlotBinding(def.id, binding, revision);
     if (!res.ok || !res.data?.success) {
-      await handleConflictOrError(res, `保存「${def.label}」绑定失败`);
+      await handleConflictOrError(res, `保存「${def.label}」失败`);
       return;
     }
     dirtySlotIdsRef.current.delete(def.id);
-    setMessage(`已更新「${def.label}」槽位绑定`);
+    syncDirtyState();
+    setMessage(`已保存「${def.label}」`);
     await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
     onRegistryChanged?.();
   });
@@ -722,7 +796,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
   const runLegacyImportCommit = () => run("import-commit", async () => {
     if (!importPreview) return;
     if (selectedCandidateIds.length === 0) {
-      setErrorMsg("请至少勾选 1 项待导入供应商");
+      setErrorMsg("请至少勾选 1 项待导入账号");
       return;
     }
     const res = await commitLegacyImport({
@@ -746,20 +820,19 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
     setImportPreview(null);
     setImportSnapshotDrifted(false);
     setMessage(
-      `导入完成：新增 ${createdCount} 项供应商${replayText}。各功能槽位仍保持原样，按需在下方手动切换。`,
+      `导入完成：新增 ${createdCount} 项账号${replayText}。各功能仍保持原样，可切到「功能模型分配」按需启用。`,
     );
-    await loadSnapshot({ silent: true });
+    await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
     onRegistryChanged?.();
   });
 
   const runCleanupLegacy = async () => {
     const ok = await showConfirm(
-      "只清理「已不再被任何独立旧配置槽位引用」的画板 / Jev 旧密钥，绝不影响统一账本密钥和仍在使用旧配置的功能。确定继续吗？",
-      { title: "清理未引用的旧密钥", tone: "warning", confirmText: "确认清理", cancelText: "取消" },
+      "只清理「已不再被任何旧配置功能使用」的画板 / Jev 旧密钥，不影响这里已保存的密钥。确定继续吗？",
+      { title: "清理旧密钥", tone: "warning", confirmText: "确认清理", cancelText: "取消" },
     );
     if (!ok) return;
     await run("cleanup-legacy", async () => {
-      // 对齐后端 legacy_secret_owner_slots 的真实 SQLite app_secrets 键名（下划线）
       const res = await cleanupLegacySecrets({
         secretNames: ["draw_ai_api_key", "jev_api_key"],
         expectedRegistryRevision: revision,
@@ -773,10 +846,10 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
       const skipped = Array.isArray(data.skipped_referenced_names) ? data.skipped_referenced_names : [];
       setMessage(
         deleted.length
-          ? `已清理未引用旧密钥：${deleted.join("、")}${skipped.length ? `（跳过仍在引用：${skipped.join("、")}）` : ""}`
+          ? `已清理旧密钥：${deleted.join("、")}${skipped.length ? `（跳过仍在引用：${skipped.join("、")}）` : ""}`
           : `没有可清理的旧密钥${skipped.length ? `（仍在引用：${skipped.join("、")}）` : ""}`,
       );
-      await loadSnapshot({ silent: true });
+      await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
       onRegistryChanged?.();
     });
   };
@@ -785,21 +858,33 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
 
   return (
     <div className="ai-registry-panel" id="ai-provider-registry-panel">
-      <div className="ai-registry-toolbar">
-        <span className="draw-ai-muted">
-          账本版本 #{revision} · 共 {providers.length} 个供应商
-        </span>
-        <div className="draw-ai-actions">
-          <button type="button" id="ai-reg-add-btn" className="primary-button" disabled={Boolean(busy)} onClick={openCreateForm}>
-            新增供应商
-          </button>
-          <button type="button" id="ai-reg-import-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={startLegacyImportPreview}>
-            {busy === "import-preview" ? "扫描中…" : "从旧配置导入"}
-          </button>
-          <button type="button" id="ai-reg-cleanup-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={runCleanupLegacy}>
-            清理未引用旧密钥
-          </button>
-        </div>
+      <div className="ai-registry-subtabs" role="tablist" aria-label="账号与模型分区">
+        <button
+          type="button"
+          role="tab"
+          id="ai-reg-view-accounts"
+          aria-controls="ai-reg-accounts-pane"
+          aria-selected={activeView === "accounts"}
+          className={`ai-registry-subtab${activeView === "accounts" ? " is-active" : ""}`}
+          onClick={() => setActiveView("accounts")}
+        >
+          <span>我的账号</span>
+          <span className="ai-registry-count">{providers.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="ai-reg-view-slots"
+          aria-controls="ai-reg-slots"
+          aria-selected={activeView === "slots"}
+          className={`ai-registry-subtab${activeView === "slots" ? " is-active" : ""}`}
+          onClick={() => setActiveView("slots")}
+        >
+          <span>功能模型分配</span>
+          {dirtySlotList.length > 0 ? (
+            <span className="ai-registry-dirty-dot" role="img" title={`有 ${dirtySlotList.length} 项未保存`} aria-label="有未保存修改" />
+          ) : null}
+        </button>
       </div>
 
       {errorMsg ? <p className="wb-stale-notice" id="ai-reg-error" role="alert">{errorMsg}</p> : null}
@@ -823,7 +908,7 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
               </button>
             </>
           ) : (
-            "语音服务正在启停或重载中，账本变更已排队待同步…"
+            "语音服务正在启停或重载中，变更已排队待同步…"
           )}
         </p>
       ) : null}
@@ -831,236 +916,302 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
         <p className="wb-stale-notice" id="ai-reg-voice-sync-notice" role="status">
           {snapshot.voice_sync.applied_mode === "echo_mode"
             ? "语音服务当前处于回声模式，尚未进入对话同步"
-            : `语音运行态已即时同步（已阻断失效槽位：${(snapshot.voice_sync.revoked_slots || []).join("、") || "无"}）`}
+            : `语音运行态已即时同步（已阻断失效项：${(snapshot.voice_sync.revoked_slots || []).join("、") || "无"}）`}
           {snapshot.voice_sync.last_sync_error ? ` · ${snapshot.voice_sync.last_sync_error}` : ""}
         </p>
       ) : null}
-      {loading ? <p className="draw-ai-muted">正在加载供应商账本…</p> : null}
+      {loading ? <p className="draw-ai-muted">正在加载账号与模型…</p> : null}
 
-      {/* 两步旧配置导入向导 */}
-      {importPreview ? (
-        <section className="ai-registry-card" id="ai-reg-import-wizard" aria-label="旧配置导入预览">
-          <div className="ai-registry-card-head">
-            <strong>从旧配置导入预览（不会自动切换功能槽位）</strong>
-            <button type="button" className="btn btn-ghost" onClick={() => setImportPreview(null)}>关闭</button>
-          </div>
-          <p className="draw-ai-muted" id="ai-reg-import-security-note" role="note">
-            安全说明：导入只会把旧密钥复制进统一账本，不会自动删除旧独立密钥；手工清理前，旧 Jev 密钥副本仍可能被读取；若后续降级回旧版本软件，旧版本仍会使用旧独立配置与旧密钥。
-          </p>
-          {Number(importPreview.exceeds_limit_count) > 0 ? (
-            <p className="wb-stale-notice" id="ai-reg-import-limit-warn" role="note">
-              超出账本 {importPreview.max_providers ?? 32} 条上限：有 {importPreview.exceeds_limit_count} 个候选项无法直接导入，请先精简或取消部分勾选。
-            </p>
-          ) : null}
-          {Array.isArray(importPreview.conflicts) && importPreview.conflicts.length > 0 ? (
-            <p className="draw-ai-muted">冲突提示：{importPreview.conflicts.join("；")}</p>
-          ) : null}
-          {Array.isArray(importPreview.candidates) && importPreview.candidates.length > 0 ? (
-            <div className="ai-registry-import-list">
-              {importPreview.candidates.map((c) => {
-                const checked = selectedCandidateIds.includes(c.candidate_id);
-                return (
-                  <label key={c.candidate_id} className="checkbox-row ai-registry-import-row">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={Boolean(c.already_imported)}
-                      onChange={(e) => {
-                        setSelectedCandidateIds((prev) => (
-                          e.target.checked
-                            ? [...new Set([...prev, c.candidate_id])]
-                            : prev.filter((id) => id !== c.candidate_id)
-                        ));
-                      }}
-                    />
-                    <span>
-                      <strong>{c.suggested_name}</strong>（{c.protocol} · {c.base_url}）
-                      {c.already_imported ? " · 已导入" : c.has_key ? " · 含密钥副本" : " · 无密钥"}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="draw-ai-muted">当前旧配置中没有可导入的新供应商。</p>
-          )}
+      {/* 分区 1：我的账号 */}
+      <div
+        id="ai-reg-accounts-pane"
+        role="tabpanel"
+        aria-labelledby="ai-reg-view-accounts"
+        className="ai-registry-section"
+        hidden={activeView !== "accounts"}
+      >
+        <div className="ai-registry-toolbar">
+          <span className="draw-ai-muted">填一次 API Key，就能给画板、激光调参和小智语音一起用。</span>
           <div className="draw-ai-actions">
-            {importSnapshotDrifted ? (
-              <button type="button" id="ai-reg-import-repreview" className="primary-button" disabled={Boolean(busy)} onClick={startLegacyImportPreview}>
-                重新预览
-              </button>
-            ) : (
-              <button
-                type="button"
-                id="ai-reg-import-commit"
-                className="primary-button"
-                disabled={Boolean(busy) || selectedCandidateIds.length === 0}
-                onClick={runLegacyImportCommit}
-              >
-                {busy === "import-commit" ? "导入中…" : `确认导入（${selectedCandidateIds.length} 项）`}
-              </button>
-            )}
+            <button type="button" id="ai-reg-add-btn" className="primary-button" disabled={Boolean(busy)} onClick={openCreateForm}>
+              新增账号
+            </button>
+            <button
+              type="button"
+              id="ai-reg-maintenance-toggle"
+              className="btn btn-ghost"
+              aria-expanded={maintenanceOpen}
+              onClick={() => setMaintenanceOpen((prev) => !prev)}
+            >
+              {maintenanceOpen ? "收起维护" : "维护 ▾"}
+            </button>
           </div>
-        </section>
-      ) : null}
+        </div>
 
-      {/* 单项新建 / 编辑供应商表单 */}
-      {editingId ? (
-        <section className="ai-registry-card" id="ai-reg-provider-form" aria-label="供应商表单">
-          <div className="ai-registry-card-head">
-            <strong>{editingId === "new" ? "新增供应商" : `编辑供应商：${editingExisting?.name || editingId}`}</strong>
-            <button type="button" className="btn btn-ghost" onClick={() => { setEditingId(null); setEditingStaleNotice(false); }}>取消</button>
-          </div>
-          {editingStaleNotice ? (
-            <div className="wb-stale-notice" id="ai-reg-edit-stale-notice" role="alert">
-              <span>该供应商已在其他操作中被更新，当前编辑草稿基于旧版本 #{editingBaseRevision}。</span>
-              <button type="button" id="ai-reg-edit-reload-btn" className="btn btn-ghost" onClick={reloadEditingDraft}>
-                重新载入最新内容
+        {maintenanceOpen ? (
+          <div className="ai-registry-maintenance-bar" id="ai-reg-maintenance-bar">
+            <div className="draw-ai-actions">
+              <button type="button" id="ai-reg-import-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={startLegacyImportPreview}>
+                {busy === "import-preview" ? "扫描中…" : "从旧配置导入"}
+              </button>
+              <button type="button" id="ai-reg-cleanup-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={runCleanupLegacy}>
+                清理旧密钥
               </button>
             </div>
-          ) : null}
-          <label className="draw-ai-field">
-            <span>名称</span>
-            <input
-              type="text"
-              id="ai-reg-name"
-              value={draft.name}
-              placeholder="例如 阿里云百炼 / 本机 Ollama"
-              onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
-            />
-          </label>
-          <label className="draw-ai-field">
-            <span>协议族</span>
-            <select
-              className="select-input"
-              id="ai-reg-protocol"
-              value={draft.protocol}
-              onChange={(e) => updateDraftProtocol(e.target.value)}
-            >
-              {AI_PROVIDER_PROTOCOLS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
-          </label>
-          {draft.protocol === "local_gateway" ? (
-            <label className="draw-ai-field">
-              <span>本机网关预设</span>
-              <select
-                className="select-input"
-                id="ai-reg-gateway-preset"
-                value={draft.gateway_preset || "custom_loopback"}
-                onChange={(e) => updateGatewayPreset(e.target.value)}
-              >
-                {LOCAL_GATEWAY_PRESETS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
-              </select>
-            </label>
-          ) : null}
-          <label className="draw-ai-field">
-            <span>接口地址</span>
-            <input
-              type="text"
-              id="ai-reg-base-url"
-              value={draft.base_url}
-              placeholder={protoInfo.defaultBaseUrl}
-              onChange={(e) => updateDraftBaseUrl(e.target.value)}
-            />
-          </label>
-          {protoInfo.allowsOptionalKey ? (
+            <span className="draw-ai-muted">配置版本 #{revision}</span>
+          </div>
+        ) : null}
+
+        {/* 两步旧配置导入向导 */}
+        {importPreview ? (
+          <section className="ai-registry-card" id="ai-reg-import-wizard" aria-label="旧配置导入预览">
+            <div className="ai-registry-card-head">
+              <strong>从旧配置导入（不会自动改动正在用的功能）</strong>
+              <button type="button" className="btn btn-ghost" onClick={() => setImportPreview(null)}>关闭</button>
+            </div>
+            <p className="draw-ai-muted" id="ai-reg-import-security-note" role="note">
+              安全说明：导入只会把旧密钥复制进统一账号，不会自动删除旧独立密钥；手工清理前，旧 Jev 密钥副本仍可能被读取；若后续降级回旧版本软件，旧版本仍会使用旧独立配置与旧密钥。
+            </p>
+            {Number(importPreview.exceeds_limit_count) > 0 ? (
+              <p className="wb-stale-notice" id="ai-reg-import-limit-warn" role="note">
+                超出账本 {importPreview.max_providers ?? 32} 条上限：有 {importPreview.exceeds_limit_count} 个候选项无法直接导入，请先精简或取消部分勾选。
+              </p>
+            ) : null}
+            {Array.isArray(importPreview.conflicts) && importPreview.conflicts.length > 0 ? (
+              <p className="draw-ai-muted">冲突提示：{importPreview.conflicts.join("；")}</p>
+            ) : null}
+            {Array.isArray(importPreview.candidates) && importPreview.candidates.length > 0 ? (
+              <div className="ai-registry-import-list">
+                {importPreview.candidates.map((c) => {
+                  const checked = selectedCandidateIds.includes(c.candidate_id);
+                  return (
+                    <label key={c.candidate_id} className="checkbox-row ai-registry-import-row">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={Boolean(c.already_imported)}
+                        onChange={(e) => {
+                          setSelectedCandidateIds((prev) => (
+                            e.target.checked
+                              ? [...new Set([...prev, c.candidate_id])]
+                              : prev.filter((id) => id !== c.candidate_id)
+                          ));
+                        }}
+                      />
+                      <span>
+                        <strong>{c.suggested_name}</strong>（{c.protocol} · {c.base_url}）
+                        {c.already_imported ? " · 已导入" : c.has_key ? " · 含密钥副本" : " · 无密钥"}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="draw-ai-muted">当前旧配置中没有可导入的新账号。</p>
+            )}
+            <div className="draw-ai-actions">
+              {importSnapshotDrifted ? (
+                <button type="button" id="ai-reg-import-repreview" className="primary-button" disabled={Boolean(busy)} onClick={startLegacyImportPreview}>
+                  重新预览
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  id="ai-reg-import-commit"
+                  className="primary-button"
+                  disabled={Boolean(busy) || selectedCandidateIds.length === 0}
+                  onClick={runLegacyImportCommit}
+                >
+                  {busy === "import-commit" ? "导入中…" : `确认导入（${selectedCandidateIds.length} 项）`}
+                </button>
+              )}
+            </div>
+          </section>
+        ) : null}
+
+        {/* 单项新建 / 编辑账号表单 */}
+        {editingId ? (
+          <section className="ai-registry-card" id="ai-reg-provider-form" aria-label="账号表单">
+            <div className="ai-registry-card-head">
+              <strong>{editingId === "new" ? "新增账号" : `编辑账号：${editingExisting?.name || editingId}`}</strong>
+              <button type="button" className="btn btn-ghost" onClick={() => { setEditingId(null); setEditingStaleNotice(false); }}>取消</button>
+            </div>
+            {editingStaleNotice ? (
+              <div className="wb-stale-notice" id="ai-reg-edit-stale-notice" role="alert">
+                <span>该账号已在其他操作中被更新，当前草稿基于旧版本 #{editingBaseRevision}。</span>
+                <button type="button" id="ai-reg-edit-reload-btn" className="btn btn-ghost" onClick={reloadEditingDraft}>
+                  重新载入最新内容
+                </button>
+              </div>
+            ) : null}
+            <div className="ai-registry-form-grid">
+              <label className="draw-ai-field">
+                <span>账号名称</span>
+                <input
+                  type="text"
+                  id="ai-reg-name"
+                  value={draft.name}
+                  placeholder="例如 阿里云百炼 / 本机 Ollama"
+                  onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
+                />
+              </label>
+              <label className="draw-ai-field">
+                <span>服务类型</span>
+                <select
+                  className="select-input"
+                  id="ai-reg-protocol"
+                  value={draft.protocol}
+                  onChange={(e) => updateDraftProtocol(e.target.value)}
+                >
+                  {AI_PROVIDER_PROTOCOLS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                </select>
+              </label>
+              {draft.protocol === "local_gateway" ? (
+                <label className="draw-ai-field">
+                  <span>本机网关预设</span>
+                  <select
+                    className="select-input"
+                    id="ai-reg-gateway-preset"
+                    value={draft.gateway_preset || "custom_loopback"}
+                    onChange={(e) => updateGatewayPreset(e.target.value)}
+                  >
+                    {LOCAL_GATEWAY_PRESETS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+                  </select>
+                </label>
+              ) : null}
+              <label className={`draw-ai-field${draft.protocol === "local_gateway" ? "" : " is-wide"}`}>
+                <span>接口地址</span>
+                <input
+                  type="text"
+                  id="ai-reg-base-url"
+                  value={draft.base_url}
+                  placeholder={protoInfo.defaultBaseUrl}
+                  onChange={(e) => updateDraftBaseUrl(e.target.value)}
+                />
+              </label>
+              {editingExisting ? (
+                <label className="draw-ai-field">
+                  <span>密钥处理方式</span>
+                  <select
+                    className="select-input"
+                    id="ai-reg-key-action"
+                    value={draft.key_action}
+                    onChange={(e) => updateDraftKeyAction(e.target.value)}
+                  >
+                    <option value="keep" disabled={Boolean(editingExisting.has_key && scopeChanged)}>保留原密钥（改地址或服务类型时不可用）</option>
+                    <option value="set">填写新密钥</option>
+                    {editingExisting.has_key || protoInfo.allowsOptionalKey ? (
+                      <option value="clear">{protoInfo.allowsOptionalKey ? "清空密钥（同时允许免密）" : "清空已存密钥"}</option>
+                    ) : null}
+                  </select>
+                </label>
+              ) : null}
+              {editingId === "new" || draft.key_action === "set" ? (
+                <label className={`draw-ai-field${editingExisting ? "" : " is-wide"}`}>
+                  <span>API Key</span>
+                  <input
+                    type="password"
+                    id="ai-reg-api-key"
+                    autoComplete="new-password"
+                    value={draft.api_key}
+                    placeholder={protoInfo.keyPlaceholder}
+                    onChange={(e) => setDraft((p) => ({ ...p, api_key: e.target.value }))}
+                  />
+                </label>
+              ) : null}
+            </div>
+            {protoInfo.allowsOptionalKey ? (
+              <label className="checkbox-row draw-label">
+                <input
+                  type="checkbox"
+                  id="ai-reg-optional-key"
+                  checked={draft.key_requirement === "optional"}
+                  onChange={(e) => setDraft((p) => ({ ...p, key_requirement: e.target.checked ? "optional" : "required" }))}
+                />
+                未填密钥时允许本机匿名调用（已存密钥仍会随请求发送）
+              </label>
+            ) : null}
+            {requiresKeyResetOnScopeChange ? (
+              <p className="wb-stale-notice" role="note">已修改服务类型或接口地址，旧密钥不能跨目标沿用，请改选“填写新密钥”或“清空密钥”。</p>
+            ) : null}
             <label className="checkbox-row draw-label">
               <input
                 type="checkbox"
-                id="ai-reg-optional-key"
-                checked={draft.key_requirement === "optional"}
-                onChange={(e) => setDraft((p) => ({ ...p, key_requirement: e.target.checked ? "optional" : "required" }))}
+                id="ai-reg-enabled"
+                checked={Boolean(draft.enabled)}
+                onChange={(e) => setDraft((p) => ({ ...p, enabled: e.target.checked }))}
               />
-              未填密钥时允许本机匿名调用（已存密钥仍会随请求发送）
+              启用该账号
             </label>
-          ) : null}
-          {editingExisting ? (
-            <label className="draw-ai-field">
-              <span>密钥处理方式</span>
-              <select
-                className="select-input"
-                id="ai-reg-key-action"
-                value={draft.key_action}
-                onChange={(e) => updateDraftKeyAction(e.target.value)}
+            {editingExisting?.binding_scope ? (
+              <p className="draw-ai-muted">当前绑定目标：{formatScopeDisplay(editingExisting.binding_scope)}</p>
+            ) : null}
+            <div className="draw-ai-actions">
+              <button
+                type="button"
+                id="ai-reg-save-btn"
+                className="primary-button"
+                disabled={Boolean(busy) || requiresKeyResetOnScopeChange}
+                onClick={saveProvider}
               >
-                <option value="keep" disabled={Boolean(editingExisting.has_key && scopeChanged)}>保留原密钥（改地址或协议时不可用）</option>
-                <option value="set">填写新密钥</option>
-                {editingExisting.has_key || protoInfo.allowsOptionalKey ? (
-                  <option value="clear">{protoInfo.allowsOptionalKey ? "清空密钥（同时允许免密）" : "清空已存密钥"}</option>
-                ) : null}
-              </select>
-            </label>
-          ) : null}
-          {editingId === "new" || draft.key_action === "set" ? (
-            <label className="draw-ai-field">
-              <span>API Key</span>
-              <input
-                type="password"
-                id="ai-reg-api-key"
-                autoComplete="new-password"
-                value={draft.api_key}
-                placeholder={protoInfo.keyPlaceholder}
-                onChange={(e) => setDraft((p) => ({ ...p, api_key: e.target.value }))}
-              />
-            </label>
-          ) : null}
-          {requiresKeyResetOnScopeChange ? (
-            <p className="wb-stale-notice" role="note">已修改协议或接口地址，旧密钥不能跨目标沿用，请改选“填写新密钥”或“清空密钥”。</p>
-          ) : null}
-          <label className="checkbox-row draw-label">
-            <input
-              type="checkbox"
-              id="ai-reg-enabled"
-              checked={Boolean(draft.enabled)}
-              onChange={(e) => setDraft((p) => ({ ...p, enabled: e.target.checked }))}
-            />
-            启用该供应商
-          </label>
-          <div className="draw-ai-actions">
-            <button
-              type="button"
-              id="ai-reg-save-btn"
-              className="primary-button"
-              disabled={Boolean(busy) || requiresKeyResetOnScopeChange}
-              onClick={saveProvider}
-            >
-              {busy === "save-provider" ? "保存中…" : "保存供应商"}
-            </button>
-            <button type="button" id="ai-reg-test-draft-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={testDraftConnection}>
-              {busy === "test-draft" ? "测试中…" : "测试当前草稿"}
-            </button>
-          </div>
-        </section>
-      ) : null}
+                {busy === "save-provider" ? "保存中…" : "保存账号"}
+              </button>
+              <button type="button" id="ai-reg-test-draft-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={testDraftConnection}>
+                {busy === "test-draft" ? "测试中…" : "测试连接"}
+              </button>
+            </div>
+          </section>
+        ) : null}
 
-      {/* 供应商清单（后端扁平 RegistryProviderView） */}
-      <section className="ai-registry-section" aria-label="已登记供应商">
-        <h4 className="ai-registry-heading">供应商清单</h4>
+        {/* 账号清单（清爽两行 + 更多内联操作） */}
         {providers.length === 0 ? (
-          <p className="draw-ai-muted">还没有登记统一供应商。点击上方「新增供应商」或「从旧配置导入」即可开始。</p>
+          <p className="draw-ai-muted">还没有添加账号。点击上方「新增账号」，或在「维护」里从旧配置一键导入。</p>
         ) : (
           <div className="ai-registry-list">
             {providers.map((provider) => {
               const isOpen = catalogProviderId === provider.id;
+              const isMoreOpen = moreMenuProviderId === provider.id;
+              const st = providerStatusView(provider);
+              const proto = aiProtocolInfo(provider.protocol);
+              const modelCount = Array.isArray(provider.models) ? provider.models.length : 0;
               return (
                 <div key={provider.id} className="ai-registry-item" data-provider-id={provider.id}>
                   <div className="ai-registry-item-main">
-                    <div>
-                      <strong>{provider.name}</strong>{" "}
-                      <span className="draw-ai-muted">
-                        {aiProtocolInfo(provider.protocol)?.label || provider.protocol}
-                        {provider.gateway_preset ? ` · ${provider.gateway_preset}` : ""}
-                        {provider.enabled ? " · 启用" : " · 已停用"}
-                        {provider.has_key ? " · 密钥已存" : provider.key_requirement === "optional" ? " · 免密" : " · 缺少密钥"}
+                    <div className="ai-registry-item-info">
+                      <div className="ai-registry-item-title">
+                        <span className={`ai-registry-status-dot is-${st.tone}`} aria-hidden="true" />
+                        <strong>{provider.name}</strong>
+                        <span className="ai-registry-item-meta">
+                          {proto?.shortLabel || proto?.label || provider.protocol}
+                          {provider.gateway_preset ? ` · ${localGatewayPresetInfo(provider.gateway_preset)?.label || provider.gateway_preset}` : ""}
+                        </span>
+                      </div>
+                      <span className="ai-registry-item-meta">
+                        {st.label} · 已收录 {modelCount} 个模型
                       </span>
-                      <div className="draw-ai-muted">{formatScopeDisplay(provider.binding_scope)}</div>
                     </div>
                     <div className="draw-ai-actions">
                       <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => testSavedProvider(provider)}>
                         测试
                       </button>
+                      <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => openEditForm(provider)}>
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        data-provider-more={provider.id}
+                        aria-expanded={isMoreOpen}
+                        onClick={() => setMoreMenuProviderId(isMoreOpen ? "" : provider.id)}
+                      >
+                        {isMoreOpen ? "收起" : "更多 ▾"}
+                      </button>
+                    </div>
+                  </div>
+                  {isMoreOpen ? (
+                    <div className="ai-registry-item-more">
                       <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => refreshModels(provider)}>
-                        刷新模型 ({Array.isArray(provider.models) ? provider.models.length : 0})
+                        刷新模型 ({modelCount})
                       </button>
                       <button
                         type="button"
@@ -1070,388 +1221,464 @@ export function AiProviderRegistryPanel({ canEdit, onRegistryChanged }) {
                           setCatalogProviderId(isOpen ? "" : provider.id);
                           setCatalogSearch("");
                           setCatalogPage(1);
+                          setExpandedModelCapsId("");
                         }}
                       >
-                        {isOpen ? "收起目录" : "模型目录"}
+                        {isOpen ? "收起模型" : "模型目录"}
                       </button>
                       <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => toggleProviderEnabled(provider)}>
                         {provider.enabled ? "停用" : "启用"}
                       </button>
-                      <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => openEditForm(provider)}>
-                        编辑
-                      </button>
-                      <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => removeProvider(provider)}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost ai-registry-danger-btn"
+                        disabled={Boolean(busy)}
+                        onClick={() => removeProvider(provider)}
+                      >
                         删除
                       </button>
                     </div>
-                  </div>
+                  ) : null}
                 </div>
               );
             })}
           </div>
         )}
-      </section>
 
-      {/* 选中供应商的模型目录与能力手工覆写 */}
-      {catalogProvider ? (
-        <section className="ai-registry-card" id="ai-reg-catalog" aria-label="模型目录与能力覆写">
-          <div className="ai-registry-card-head">
-            <strong>{catalogProvider.name} · 模型目录（点击标签可手工覆写能力）</strong>
-            <button type="button" className="btn btn-ghost" onClick={() => setCatalogProviderId("")}>关闭</button>
-          </div>
-          <div className="ai-registry-manual-model">
-            <input
-              type="text"
-              id="ai-reg-manual-model-id"
-              value={manualModelId}
-              placeholder="手工补录模型 ID，例如 qwen-image-2.0-pro"
-              onChange={(e) => setManualModelId(e.target.value)}
-            />
-            <select
-              className="select-input"
-              aria-label="手工模型默认用途"
-              value={manualModelCaps[0] || "chat"}
-              onChange={(e) => setManualModelCaps(e.target.value === "image_gen" ? ["image_gen", "image_edit"] : [e.target.value])}
-            >
-              <option value="chat">文本对话</option>
-              <option value="image_gen">生图 / 改图</option>
-              <option value="vision">视觉识图</option>
-              <option value="tts">语音合成</option>
-              <option value="asr">语音识别</option>
-            </select>
-            <button type="button" id="ai-reg-add-model-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => addManualModel(catalogProvider)}>
-              添加模型
-            </button>
-          </div>
-          {Array.isArray(catalogProvider.models) && catalogProvider.models.length > 0 ? (() => {
-            const q = catalogSearch.trim().toLowerCase();
-            const filtered = q
-              ? catalogProvider.models.filter((m) => (
-                String(m.id || "").toLowerCase().includes(q)
-                || String(m.display_name || "").toLowerCase().includes(q)
-              ))
-              : catalogProvider.models;
-            const totalPages = Math.max(1, Math.ceil(filtered.length / CATALOG_PAGE_SIZE));
-            const safePage = Math.min(catalogPage, totalPages);
-            const startIdx = (safePage - 1) * CATALOG_PAGE_SIZE;
-            const pageItems = filtered.slice(startIdx, startIdx + CATALOG_PAGE_SIZE);
-            return (
-              <>
-                <div className="ai-registry-manual-model">
-                  <input
-                    type="search"
-                    id="ai-reg-model-search"
-                    value={catalogSearch}
-                    placeholder={`搜索模型（共 ${catalogProvider.models.length} 个）`}
-                    onChange={(e) => {
-                      setCatalogSearch(e.target.value);
-                      setCatalogPage(1);
-                    }}
-                  />
-                  <span className="draw-ai-muted" id="ai-reg-catalog-page-info">
-                    第 {safePage}/{totalPages} 页 · 匹配 {filtered.length} 条
-                  </span>
-                  <button
-                    type="button"
-                    id="ai-reg-catalog-prev"
-                    className="btn btn-ghost"
-                    disabled={safePage <= 1}
-                    onClick={() => setCatalogPage((p) => Math.max(1, p - 1))}
-                  >
-                    上一页
-                  </button>
-                  <button
-                    type="button"
-                    id="ai-reg-catalog-next"
-                    className="btn btn-ghost"
-                    disabled={safePage >= totalPages}
-                    onClick={() => setCatalogPage((p) => Math.min(totalPages, p + 1))}
-                  >
-                    下一页
-                  </button>
-                </div>
-                {pageItems.length > 0 ? (
-                  <div className="ai-registry-model-list">
-                    {pageItems.map((model) => {
-                      const eff = new Set(effectiveModelCapabilities(model));
-                      const hasOverride = Array.isArray(model.capability_overrides);
-                      return (
-                        <div key={model.id} className="ai-registry-model-row" data-model-id={model.id}>
-                          <div className="ai-registry-model-head">
-                            <code>{model.id}</code>
-                            <div className="draw-ai-actions">
-                              {hasOverride ? (
-                                <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => resetModelCapabilityOverride(catalogProvider, model)}>
-                                  恢复自动识别
-                                </button>
-                              ) : null}
-                              <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => removeModelEntry(catalogProvider, model)}>
-                                移除
-                              </button>
-                            </div>
-                          </div>
-                          <div className="ai-registry-cap-row">
-                            {AI_CAPABILITY_KEYS.map((cap) => {
-                              const active = eff.has(cap);
-                              return (
-                                <button
-                                  key={cap}
-                                  type="button"
-                                  className={`ai-cap-toggle${active ? " is-active" : ""}`}
-                                  disabled={Boolean(busy)}
-                                  onClick={() => toggleModelCapabilityOverride(catalogProvider, model, cap)}
-                                >
-                                  {AI_CAPABILITY_LABELS[cap]}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="draw-ai-muted">没有匹配的模型。</p>
-                )}
-              </>
-            );
-          })() : (
-            <p className="draw-ai-muted">目录为空，点「刷新模型」拉取上游列表，或在上方手工补录模型 ID。</p>
-          )}
-        </section>
-      ) : null}
-
-      {/* 用途槽位绑定（全部 8 槽开放；仅 draw_text 与 voice_llm 支持单层备用） */}
-      <section className="ai-registry-section" id="ai-reg-slots" aria-label="用途槽位绑定">
-        <h4 className="ai-registry-heading">用途槽位绑定</h4>
-        <div className="ai-registry-slot-list">
-          {AI_SLOT_DEFS.map((def) => {
-            const sd = slotDrafts[def.id] || {
-              mode: "legacy_standalone",
-              provider_id: "",
-              model_id: "",
-              edit_model_id: "",
-              voice: "",
-              speed: "",
-              fallback_provider_id: "",
-              fallback_model_id: "",
-              fallback_cloud_egress_confirmed: false,
-            };
-            const eligibleProviders = providers.filter((p) => isProviderAllowedForSlot(def.id, p));
-            const selectedProv = sd.mode === "registry_ref" ? selectProviderById(providers, sd.provider_id) : null;
-            const unknownSelectedProvider = sd.mode === "registry_ref" && Boolean(sd.provider_id) && !selectedProv;
-            const incompatibleSelectedProvider = Boolean(selectedProv && !isProviderAllowedForSlot(def.id, selectedProv));
-            const primaryCandidates = selectedProv ? rankSlotModelCandidates(def.id, selectedProv, { forEdit: false }) : [];
-            const editCandidates = def.supportsEditModel && selectedProv
-              ? rankSlotModelCandidates(def.id, selectedProv, { forEdit: true })
-              : [];
-            const fallbackProv = def.supportsFallback && sd.fallback_provider_id
-              ? selectProviderById(providers, sd.fallback_provider_id)
-              : null;
-            const fallbackCandidates = fallbackProv ? rankSlotModelCandidates(def.id, fallbackProv, { forEdit: false }) : [];
-            const needsCloudEgressConfirm = Boolean(
-              def.supportsFallback && sd.mode === "registry_ref" && isFallbackCloudEgress(selectedProv, fallbackProv),
-            );
-            const listId = `ai-slot-models-${def.id}`;
-            const editListId = `ai-slot-edit-models-${def.id}`;
-            const fbListId = `ai-slot-fallback-models-${def.id}`;
-            const showReasoningHint = def.id === "draw_text" && sd.mode === "registry_ref" && isReasoningModelSelected(selectedProv, sd.model_id);
-            return (
-              <div key={def.id} className="ai-registry-slot-card" data-slot-id={def.id}>
-                <div className="ai-registry-slot-head">
-                  <strong>{def.label}</strong>
-                  <span className="draw-ai-muted">{def.hint}</span>
-                </div>
-                <div className="ai-registry-slot-controls">
-                  <select
-                    className="select-input"
-                    id={`ai-slot-mode-${def.id}`}
-                    value={sd.mode}
-                    disabled={Boolean(busy)}
-                    onChange={(e) => updateSlotDraft(def.id, { mode: e.target.value })}
-                  >
-                    <option value="legacy_standalone">独立旧配置</option>
-                    <option value="registry_ref">统一供应商</option>
-                  </select>
-                  {sd.mode === "registry_ref" ? (
-                    <>
-                      <select
-                        className="select-input"
-                        id={`ai-slot-provider-${def.id}`}
-                        value={sd.provider_id || ""}
-                        disabled={Boolean(busy)}
-                        onChange={(e) => {
-                          const nextProvId = e.target.value;
-                          const nextProv = selectProviderById(providers, nextProvId);
-                          const patch = { provider_id: nextProvId, fallback_cloud_egress_confirmed: false };
-                          if (def.id === "draw_image" && nextProv) {
-                            const allowed = allowedImageDialectsForProtocol(nextProv.protocol);
-                            if (!allowed.some((o) => o.id === (sd.image_dialect || "auto"))) {
-                              patch.image_dialect = "auto";
-                            }
-                          }
-                          updateSlotDraft(def.id, patch);
-                        }}
-                      >
-                        <option value="">请选择供应商…</option>
-                        {unknownSelectedProvider ? (
-                          <option value={sd.provider_id}>未知供应商（{sd.provider_id}，请重选）</option>
-                        ) : null}
-                        {incompatibleSelectedProvider ? (
-                          <option value={selectedProv.id}>{selectedProv.name}（当前协议不支持此槽位）</option>
-                        ) : null}
-                        {eligibleProviders.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}{p.enabled ? "" : "（已停用）"}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        id={`ai-slot-model-${def.id}`}
-                        list={listId}
-                        value={sd.model_id || ""}
-                        placeholder="填写或选择模型 ID"
-                        disabled={Boolean(busy)}
-                        onChange={(e) => updateSlotDraft(def.id, { model_id: e.target.value })}
-                      />
-                      <datalist id={listId}>
-                        {primaryCandidates.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                      </datalist>
-                      {def.supportsEditModel ? (
-                        <>
-                          <input
-                            type="text"
-                            id={`ai-slot-edit-model-${def.id}`}
-                            list={editListId}
-                            value={sd.edit_model_id || ""}
-                            placeholder="改图模型（留空同生图模型）"
-                            disabled={Boolean(busy)}
-                            onChange={(e) => updateSlotDraft(def.id, { edit_model_id: e.target.value })}
-                          />
-                          <datalist id={editListId}>
-                            {editCandidates.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                          </datalist>
-                          {def.id === "draw_image" && selectedProv ? (
-                            <select
-                              className="select-input"
-                              id={`ai-slot-dialect-${def.id}`}
-                              aria-label="生图协议方言"
-                              value={sd.image_dialect || "auto"}
-                              disabled={Boolean(busy)}
-                              onChange={(e) => updateSlotDraft(def.id, { image_dialect: e.target.value })}
-                            >
-                              {allowedImageDialectsForProtocol(selectedProv.protocol).map((opt) => (
-                                <option key={opt.id} value={opt.id}>{opt.label}</option>
-                              ))}
-                            </select>
-                          ) : null}
-                        </>
-                      ) : null}
-                      {def.supportsVoiceExtras ? (
-                        <>
-                          <input
-                            type="text"
-                            id={`ai-slot-voice-${def.id}`}
-                            value={sd.voice || ""}
-                            placeholder={selectedProv?.protocol === "dashscope" ? "音色（默认 Cherry）" : "音色（默认 alloy）"}
-                            disabled={Boolean(busy)}
-                            onChange={(e) => updateSlotDraft(def.id, { voice: e.target.value })}
-                          />
-                          <input
-                            type="number"
-                            step="0.1"
-                            min="0.5"
-                            max="2.0"
-                            id={`ai-slot-speed-${def.id}`}
-                            value={sd.speed || ""}
-                            placeholder="语速（0.5~2.0）"
-                            disabled={Boolean(busy)}
-                            onChange={(e) => updateSlotDraft(def.id, { speed: e.target.value })}
-                          />
-                        </>
-                      ) : null}
-                    </>
-                  ) : null}
-                  <button
-                    type="button"
-                    id={`ai-slot-save-${def.id}`}
-                    className="btn btn-ghost"
-                    disabled={Boolean(busy) || unknownSelectedProvider || incompatibleSelectedProvider}
-                    onClick={() => saveSlot(def)}
-                  >
-                    保存绑定
-                  </button>
-                </div>
-                {def.supportsFallback && sd.mode === "registry_ref" ? (
-                  <div className="ai-registry-slot-controls" data-fallback-slot={def.id}>
-                    <select
-                      className="select-input"
-                      id={`ai-slot-fallback-provider-${def.id}`}
-                      aria-label={`${def.label}备用供应商`}
-                      value={sd.fallback_provider_id || ""}
-                      disabled={Boolean(busy)}
-                      onChange={(e) => updateSlotDraft(def.id, {
-                        fallback_provider_id: e.target.value,
-                        fallback_model_id: e.target.value ? sd.fallback_model_id : "",
-                        fallback_cloud_egress_confirmed: false,
-                      })}
+        {/* 选中账号的模型目录（默认展示精简标签，点「调整能力」才展开 8 个开关） */}
+        {catalogProvider ? (
+          <section className="ai-registry-card" id="ai-reg-catalog" aria-label="模型目录">
+            <div className="ai-registry-card-head">
+              <strong>{catalogProvider.name} · 模型目录</strong>
+              <button type="button" className="btn btn-ghost" onClick={() => setCatalogProviderId("")}>关闭</button>
+            </div>
+            <div className="ai-registry-manual-model">
+              <input
+                type="text"
+                id="ai-reg-manual-model-id"
+                value={manualModelId}
+                placeholder="手动添加模型 ID，例如 qwen-image-2.0-pro"
+                onChange={(e) => setManualModelId(e.target.value)}
+              />
+              <select
+                className="select-input"
+                aria-label="手工模型默认用途"
+                value={manualModelCaps[0] || "chat"}
+                onChange={(e) => setManualModelCaps(e.target.value === "image_gen" ? ["image_gen", "image_edit"] : [e.target.value])}
+              >
+                <option value="chat">文本对话</option>
+                <option value="image_gen">生图 / 改图</option>
+                <option value="vision">视觉识图</option>
+                <option value="tts">语音合成</option>
+                <option value="asr">语音识别</option>
+              </select>
+              <button type="button" id="ai-reg-add-model-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => addManualModel(catalogProvider)}>
+                添加模型
+              </button>
+            </div>
+            {Array.isArray(catalogProvider.models) && catalogProvider.models.length > 0 ? (() => {
+              const q = catalogSearch.trim().toLowerCase();
+              const filtered = q
+                ? catalogProvider.models.filter((m) => (
+                  String(m.id || "").toLowerCase().includes(q)
+                  || String(m.display_name || "").toLowerCase().includes(q)
+                ))
+                : catalogProvider.models;
+              const totalPages = Math.max(1, Math.ceil(filtered.length / CATALOG_PAGE_SIZE));
+              const safePage = Math.min(catalogPage, totalPages);
+              const startIdx = (safePage - 1) * CATALOG_PAGE_SIZE;
+              const pageItems = filtered.slice(startIdx, startIdx + CATALOG_PAGE_SIZE);
+              return (
+                <>
+                  <div className="ai-registry-manual-model">
+                    <input
+                      type="search"
+                      id="ai-reg-model-search"
+                      value={catalogSearch}
+                      placeholder={`搜索模型（共 ${catalogProvider.models.length} 个）`}
+                      onChange={(e) => {
+                        setCatalogSearch(e.target.value);
+                        setCatalogPage(1);
+                      }}
+                    />
+                    <span className="draw-ai-muted" id="ai-reg-catalog-page-info">
+                      第 {safePage}/{totalPages} 页 · {filtered.length} 条
+                    </span>
+                    <button
+                      type="button"
+                      id="ai-reg-catalog-prev"
+                      className="btn btn-ghost"
+                      disabled={safePage <= 1}
+                      onClick={() => setCatalogPage((p) => Math.max(1, p - 1))}
                     >
-                      <option value="">不设单层备用</option>
-                      {eligibleProviders.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          备用：{p.name}{p.enabled ? "" : "（已停用）"}
-                        </option>
-                      ))}
-                    </select>
-                    {sd.fallback_provider_id ? (
-                      <>
-                        <input
-                          type="text"
-                          id={`ai-slot-fallback-model-${def.id}`}
-                          list={fbListId}
-                          value={sd.fallback_model_id || ""}
-                          placeholder="备用模型 ID"
-                          disabled={Boolean(busy)}
-                          onChange={(e) => updateSlotDraft(def.id, { fallback_model_id: e.target.value })}
-                        />
-                        <datalist id={fbListId}>
-                          {fallbackCandidates.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                        </datalist>
-                      </>
-                    ) : null}
-                    {needsCloudEgressConfirm ? (
-                      <label className="checkbox-row draw-label">
-                        <input
-                          type="checkbox"
-                          id={`ai-slot-fallback-egress-${def.id}`}
-                          checked={Boolean(sd.fallback_cloud_egress_confirmed)}
-                          disabled={Boolean(busy)}
-                          onChange={(e) => updateSlotDraft(def.id, { fallback_cloud_egress_confirmed: e.target.checked })}
-                        />
-                        允许本机主槽失败时自动切往云端备用（对话或微调内容将发往云端）
-                      </label>
-                    ) : null}
+                      上一页
+                    </button>
+                    <button
+                      type="button"
+                      id="ai-reg-catalog-next"
+                      className="btn btn-ghost"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCatalogPage((p) => Math.min(totalPages, p + 1))}
+                    >
+                      下一页
+                    </button>
                   </div>
-                ) : null}
-                {showReasoningHint ? (
-                  <p className="draw-ai-muted" id="ai-slot-reasoning-hint" role="note">
-                    提示：当前所选为深度思考模型，画板一句话微调有 15 秒上限，建议优先选择轻量快响应对话模型。
-                  </p>
-                ) : null}
-                {unknownSelectedProvider ? (
-                  <p className="wb-stale-notice" role="note">原绑定供应商已不存在，系统不会自动改指其他供应商，请手动重新选择。</p>
-                ) : null}
+                  {pageItems.length > 0 ? (
+                    <div className="ai-registry-model-list">
+                      {pageItems.map((model) => {
+                        const effCaps = effectiveModelCapabilities(model);
+                        const eff = new Set(effCaps);
+                        const hasOverride = Array.isArray(model.capability_overrides);
+                        const capsExpanded = expandedModelCapsId === model.id;
+                        return (
+                          <div key={model.id} className="ai-registry-model-row" data-model-id={model.id}>
+                            <div className="ai-registry-model-head">
+                              <div className="ai-registry-cap-row">
+                                <code>{model.id}</code>
+                                {effCaps.map((cap) => (
+                                  <span key={cap} className="ai-cap-chip">{AI_CAPABILITY_LABELS[cap] || cap}</span>
+                                ))}
+                              </div>
+                              <div className="draw-ai-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost"
+                                  aria-expanded={capsExpanded}
+                                  onClick={() => setExpandedModelCapsId(capsExpanded ? "" : model.id)}
+                                >
+                                  {capsExpanded ? "完成" : "调整能力"}
+                                </button>
+                                <button type="button" className="btn btn-ghost ai-registry-danger-btn" disabled={Boolean(busy)} onClick={() => removeModelEntry(catalogProvider, model)}>
+                                  移除
+                                </button>
+                              </div>
+                            </div>
+                            {capsExpanded ? (
+                              <div className="ai-registry-cap-row">
+                                {AI_CAPABILITY_KEYS.map((cap) => {
+                                  const active = eff.has(cap);
+                                  return (
+                                    <button
+                                      key={cap}
+                                      type="button"
+                                      className={`ai-cap-toggle${active ? " is-active" : ""}`}
+                                      disabled={Boolean(busy)}
+                                      onClick={() => toggleModelCapabilityOverride(catalogProvider, model, cap)}
+                                    >
+                                      {AI_CAPABILITY_LABELS[cap]}
+                                    </button>
+                                  );
+                                })}
+                                {hasOverride ? (
+                                  <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => resetModelCapabilityOverride(catalogProvider, model)}>
+                                    恢复自动识别
+                                  </button>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="draw-ai-muted">没有匹配的模型。</p>
+                  )}
+                </>
+              );
+            })() : (
+              <p className="draw-ai-muted">列表为空，点账号「更多 → 刷新模型」，或在上方手动添加模型 ID。</p>
+            )}
+          </section>
+        ) : null}
+      </div>
+
+      {/* 分区 2：功能模型分配（原“用途槽位绑定”；按场景分 3 组、平时单行摘要、点击展开编辑） */}
+      <section
+        className="ai-registry-section"
+        id="ai-reg-slots"
+        role="tabpanel"
+        aria-labelledby="ai-reg-view-slots"
+        hidden={activeView !== "slots"}
+      >
+        <p className="draw-ai-muted">为每个功能挑选账号和模型；点任意一行即可展开修改，改好记得点该行「保存」。</p>
+        {AI_SLOT_GROUPS.map((group) => {
+          const groupDefs = AI_SLOT_DEFS.filter((d) => d.group === group.id);
+          return (
+            <div key={group.id} className="ai-registry-group" data-slot-group={group.id}>
+              <h4 className="ai-registry-heading">{group.label}</h4>
+              <div className="ai-registry-slot-list">
+                {groupDefs.map((def) => {
+                  const sd = slotDrafts[def.id] || slotDraftFromBinding(null);
+                  const isDirty = dirtySlotSet.has(def.id);
+                  const isExpanded = expandedSlotId === def.id;
+                  const summary = slotSummaryView(snapshot?.slots?.[def.id], providers);
+                  const eligibleProviders = providers.filter((p) => isProviderAllowedForSlot(def.id, p));
+                  const selectedProv = sd.mode === "registry_ref" ? selectProviderById(providers, sd.provider_id) : null;
+                  const unknownSelectedProvider = sd.mode === "registry_ref" && Boolean(sd.provider_id) && !selectedProv;
+                  const incompatibleSelectedProvider = Boolean(selectedProv && !isProviderAllowedForSlot(def.id, selectedProv));
+                  const primaryCandidates = selectedProv ? rankSlotModelCandidates(def.id, selectedProv, { forEdit: false }) : [];
+                  const editCandidates = def.supportsEditModel && selectedProv
+                    ? rankSlotModelCandidates(def.id, selectedProv, { forEdit: true })
+                    : [];
+                  const fallbackProv = def.supportsFallback && sd.fallback_provider_id
+                    ? selectProviderById(providers, sd.fallback_provider_id)
+                    : null;
+                  const fallbackCandidates = fallbackProv ? rankSlotModelCandidates(def.id, fallbackProv, { forEdit: false }) : [];
+                  const needsCloudEgressConfirm = Boolean(
+                    def.supportsFallback && sd.mode === "registry_ref" && isFallbackCloudEgress(selectedProv, fallbackProv),
+                  );
+                  const listId = `ai-slot-models-${def.id}`;
+                  const editListId = `ai-slot-edit-models-${def.id}`;
+                  const fbListId = `ai-slot-fallback-models-${def.id}`;
+                  const showReasoningHint = def.id === "draw_text" && sd.mode === "registry_ref" && isReasoningModelSelected(selectedProv, sd.model_id);
+                  return (
+                    <div
+                      key={def.id}
+                      id={`ai-slot-card-${def.id}`}
+                      className={`ai-registry-slot-card${isExpanded ? " is-expanded" : ""}`}
+                      data-slot-id={def.id}
+                    >
+                      <button
+                        type="button"
+                        id={`ai-slot-toggle-${def.id}`}
+                        className="ai-registry-slot-summary-btn"
+                        aria-expanded={isExpanded}
+                        onClick={() => setExpandedSlotId(isExpanded ? "" : def.id)}
+                      >
+                        <span className="ai-registry-slot-summary-left">
+                          <strong>{def.label}</strong>
+                          {isDirty ? <span className="ai-registry-dirty-chip">未保存</span> : null}
+                          <span className={`ai-registry-slot-summary-value${summary.warn ? " is-warn" : ""}`}>
+                            {summary.text}
+                          </span>
+                        </span>
+                        <span className="ai-registry-slot-summary-action">{isExpanded ? "收起" : "更改"}</span>
+                      </button>
+
+                      <div className="ai-registry-slot-editor" id={`ai-slot-editor-${def.id}`} hidden={!isExpanded}>
+                        <span className="draw-ai-muted">{def.hint}</span>
+                        <div className="ai-registry-slot-controls">
+                          <select
+                            className="select-input"
+                            id={`ai-slot-mode-${def.id}`}
+                            aria-label={`${def.label}来源`}
+                            value={sd.mode}
+                            disabled={Boolean(busy)}
+                            onChange={(e) => updateSlotDraft(def.id, { mode: e.target.value })}
+                          >
+                            <option value="legacy_standalone">沿用老设置</option>
+                            <option value="registry_ref">用我的账号</option>
+                          </select>
+                          {sd.mode === "registry_ref" ? (
+                            <>
+                              <select
+                                className="select-input"
+                                id={`ai-slot-provider-${def.id}`}
+                                aria-label={`${def.label}账号`}
+                                value={sd.provider_id || ""}
+                                disabled={Boolean(busy)}
+                                onChange={(e) => {
+                                  const nextProvId = e.target.value;
+                                  const nextProv = selectProviderById(providers, nextProvId);
+                                  const patch = { provider_id: nextProvId, fallback_cloud_egress_confirmed: false };
+                                  if (def.id === "draw_image" && nextProv) {
+                                    const allowed = allowedImageDialectsForProtocol(nextProv.protocol);
+                                    if (!allowed.some((o) => o.id === (sd.image_dialect || "auto"))) {
+                                      patch.image_dialect = "auto";
+                                    }
+                                  }
+                                  updateSlotDraft(def.id, patch);
+                                }}
+                              >
+                                <option value="">请选择账号…</option>
+                                {unknownSelectedProvider ? (
+                                  <option value={sd.provider_id}>未知账号（{sd.provider_id}，请重选）</option>
+                                ) : null}
+                                {incompatibleSelectedProvider ? (
+                                  <option value={selectedProv.id}>{selectedProv.name}（不支持此功能）</option>
+                                ) : null}
+                                {eligibleProviders.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name}{p.enabled ? "" : "（已停用）"}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                id={`ai-slot-model-${def.id}`}
+                                list={listId}
+                                value={sd.model_id || ""}
+                                placeholder="填写或选择模型 ID"
+                                disabled={Boolean(busy)}
+                                onChange={(e) => updateSlotDraft(def.id, { model_id: e.target.value })}
+                              />
+                              <datalist id={listId}>
+                                {primaryCandidates.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                              </datalist>
+                            </>
+                          ) : null}
+                        </div>
+
+                        {sd.mode === "registry_ref" && def.supportsEditModel ? (
+                          <div className="ai-registry-slot-controls">
+                            <input
+                              type="text"
+                              id={`ai-slot-edit-model-${def.id}`}
+                              list={editListId}
+                              value={sd.edit_model_id || ""}
+                              placeholder="改图模型（留空同生图模型）"
+                              disabled={Boolean(busy)}
+                              onChange={(e) => updateSlotDraft(def.id, { edit_model_id: e.target.value })}
+                            />
+                            <datalist id={editListId}>
+                              {editCandidates.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                            </datalist>
+                            {def.id === "draw_image" && selectedProv ? (
+                              <select
+                                className="select-input"
+                                id={`ai-slot-dialect-${def.id}`}
+                                aria-label="生图协议方言"
+                                value={sd.image_dialect || "auto"}
+                                disabled={Boolean(busy)}
+                                onChange={(e) => updateSlotDraft(def.id, { image_dialect: e.target.value })}
+                              >
+                                {allowedImageDialectsForProtocol(selectedProv.protocol).map((opt) => (
+                                  <option key={opt.id} value={opt.id}>{opt.label}</option>
+                                ))}
+                              </select>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        {sd.mode === "registry_ref" && def.supportsVoiceExtras ? (
+                          <div className="ai-registry-slot-controls">
+                            <input
+                              type="text"
+                              id={`ai-slot-voice-${def.id}`}
+                              value={sd.voice || ""}
+                              placeholder={selectedProv?.protocol === "dashscope" ? "音色（默认 Cherry）" : "音色（默认 alloy）"}
+                              disabled={Boolean(busy)}
+                              onChange={(e) => updateSlotDraft(def.id, { voice: e.target.value })}
+                            />
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0.5"
+                              max="2.0"
+                              id={`ai-slot-speed-${def.id}`}
+                              value={sd.speed || ""}
+                              placeholder="语速（0.5~2.0）"
+                              disabled={Boolean(busy)}
+                              onChange={(e) => updateSlotDraft(def.id, { speed: e.target.value })}
+                            />
+                          </div>
+                        ) : null}
+
+                        {def.supportsFallback && sd.mode === "registry_ref" ? (
+                          <details
+                            className="ai-registry-fallback-fold"
+                            open={Boolean(sd.fallback_provider_id)}
+                          >
+                            <summary>失败时自动换备用（可选）</summary>
+                            <div className="ai-registry-fallback-body" data-fallback-slot={def.id}>
+                              <div className="ai-registry-slot-controls">
+                                <select
+                                  className="select-input"
+                                  id={`ai-slot-fallback-provider-${def.id}`}
+                                  aria-label={`${def.label}备用账号`}
+                                  value={sd.fallback_provider_id || ""}
+                                  disabled={Boolean(busy)}
+                                  onChange={(e) => updateSlotDraft(def.id, {
+                                    fallback_provider_id: e.target.value,
+                                    fallback_model_id: e.target.value ? sd.fallback_model_id : "",
+                                    fallback_cloud_egress_confirmed: false,
+                                  })}
+                                >
+                                  <option value="">不设备用</option>
+                                  {eligibleProviders.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      备用：{p.name}{p.enabled ? "" : "（已停用）"}
+                                    </option>
+                                  ))}
+                                </select>
+                                {sd.fallback_provider_id ? (
+                                  <>
+                                    <input
+                                      type="text"
+                                      id={`ai-slot-fallback-model-${def.id}`}
+                                      list={fbListId}
+                                      value={sd.fallback_model_id || ""}
+                                      placeholder="备用模型 ID"
+                                      disabled={Boolean(busy)}
+                                      onChange={(e) => updateSlotDraft(def.id, { fallback_model_id: e.target.value })}
+                                    />
+                                    <datalist id={fbListId}>
+                                      {fallbackCandidates.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                                    </datalist>
+                                  </>
+                                ) : null}
+                              </div>
+                              {needsCloudEgressConfirm ? (
+                                <label className="checkbox-row draw-label">
+                                  <input
+                                    type="checkbox"
+                                    id={`ai-slot-fallback-egress-${def.id}`}
+                                    checked={Boolean(sd.fallback_cloud_egress_confirmed)}
+                                    disabled={Boolean(busy)}
+                                    onChange={(e) => updateSlotDraft(def.id, { fallback_cloud_egress_confirmed: e.target.checked })}
+                                  />
+                                  允许本机主模型失败时切往云端备用（对话或微调内容将发往云端）
+                                </label>
+                              ) : null}
+                            </div>
+                          </details>
+                        ) : null}
+
+                        {showReasoningHint ? (
+                          <p className="draw-ai-muted" id="ai-slot-reasoning-hint" role="note">
+                            提示：当前所选为深度思考模型，画板一句话微调有 15 秒上限，建议优先选择快响应对话模型。
+                          </p>
+                        ) : null}
+                        {unknownSelectedProvider ? (
+                          <p className="wb-stale-notice" role="note">原绑定账号已不存在，系统不会自动改指其他账号，请手动重选。</p>
+                        ) : null}
+
+                        <div className="draw-ai-actions">
+                          <button
+                            type="button"
+                            id={`ai-slot-save-${def.id}`}
+                            className="primary-button"
+                            disabled={Boolean(busy) || unknownSelectedProvider || incompatibleSelectedProvider}
+                            onClick={() => saveSlot(def)}
+                          >
+                            {busy === `slot-${def.id}` ? "保存中…" : "保存"}
+                          </button>
+                          {isDirty ? (
+                            <button
+                              type="button"
+                              id={`ai-slot-reset-${def.id}`}
+                              className="btn btn-ghost"
+                              disabled={Boolean(busy)}
+                              onClick={() => resetSlotDraft(def)}
+                            >
+                              取消修改
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
-        </div>
+            </div>
+          );
+        })}
       </section>
     </div>
   );
 }
 
-/** 在「模型设置」页顶部展示当前画板生图/文本槽位的统一账本就绪摘要（仅当任一槽位绑定到账本或异常时显示）。 */
+/** 在「模型设置」页顶部展示当前画板生图/文本槽位的统一账号就绪摘要（仅当任一槽位绑定到统一账号或异常时显示）。 */
 export function DrawAiRegistryChannelBanner({ status, onOpenRegistry }) {
   const channels = [
     { key: "draw_image", label: "生图", data: status?.draw_image },
@@ -1467,7 +1694,7 @@ export function DrawAiRegistryChannelBanner({ status, onOpenRegistry }) {
           <div key={key} className="ai-registry-banner-row">
             <strong>{label}：</strong>
             <span>
-              {data.provider_name || data.provider_id || "统一账本"}
+              {data.provider_name || data.provider_id || "统一账号"}
               {data.model ? ` · ${data.model}` : ""}
               {` · ${READINESS_LABELS[data.readiness] || data.readiness}`}
               {data.reason ? `（${data.reason}）` : ""}
@@ -1477,7 +1704,7 @@ export function DrawAiRegistryChannelBanner({ status, onOpenRegistry }) {
       </div>
       {onOpenRegistry ? (
         <button type="button" id="draw-ai-open-registry-btn" className="btn btn-ghost" onClick={onOpenRegistry}>
-          管理供应商账本
+          管理账号与模型
         </button>
       ) : null}
     </div>

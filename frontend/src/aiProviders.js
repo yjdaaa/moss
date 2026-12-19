@@ -8,6 +8,7 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
   {
     id: "openrouter",
     label: "OpenRouter",
+    shortLabel: "OpenRouter",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     allowsOptionalKey: false,
     keyPlaceholder: "sk-or-...",
@@ -15,6 +16,7 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
   {
     id: "dashscope",
     label: "阿里云百炼 DashScope",
+    shortLabel: "阿里云百炼",
     defaultBaseUrl: "https://dashscope.aliyuncs.com",
     allowsOptionalKey: false,
     keyPlaceholder: "sk-...",
@@ -22,6 +24,7 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
   {
     id: "openai_compat",
     label: "OpenAI 兼容中转",
+    shortLabel: "OpenAI 兼容",
     defaultBaseUrl: "https://api.openai.com/v1",
     allowsOptionalKey: false,
     keyPlaceholder: "sk-...",
@@ -29,6 +32,7 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
   {
     id: "local_gateway",
     label: "本机聚合网关（Ollama / Magpie / One-API 等）",
+    shortLabel: "本机网关",
     defaultBaseUrl: "http://127.0.0.1:11434/v1",
     allowsOptionalKey: true,
     keyPlaceholder: "本机免密可留空；如需 Token 再填",
@@ -36,6 +40,7 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
   {
     id: "gemini_native",
     label: "Google Gemini 原生接口",
+    shortLabel: "Gemini 原生",
     defaultBaseUrl: "https://generativelanguage.googleapis.com",
     allowsOptionalKey: false,
     keyPlaceholder: "AIza...",
@@ -96,10 +101,18 @@ export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
   { id: "wanx2.1-imageedit", display_name: "万相 2.1 图像编辑（异步改图）", detected_capabilities: ["image_edit"], capability_overrides: null },
 ]);
 
+/** 功能分组（用于把 8 个分配项按用户场景清爽归类）。 */
+export const AI_SLOT_GROUPS = Object.freeze([
+  { id: "draw", label: "画板" },
+  { id: "laser", label: "激光调参" },
+  { id: "voice", label: "小智语音" },
+]);
+
 /** 全部 8 个业务用途槽位定义（Phase 4：画板 2 槽 + 激光反馈 1 槽 + 语音 5 槽全部开放；仅 `draw_text` 与 `voice_llm` 允许单层备用）。 */
 export const AI_SLOT_DEFS = Object.freeze([
   {
     id: "draw_image",
+    group: "draw",
     label: "画板生图 / 改图",
     hint: "创作画板位图生图、剪影与语义重绘",
     requiredCap: "image_gen",
@@ -110,8 +123,9 @@ export const AI_SLOT_DEFS = Object.freeze([
   },
   {
     id: "draw_text",
+    group: "draw",
     label: "画板文本与微调",
-    hint: "几何标牌 SVG 生成与一句话指令解析（支持单层备用）",
+    hint: "几何标牌 SVG 生成与一句话指令解析",
     requiredCap: "chat",
     supportsEditModel: false,
     supportsFallback: true,
@@ -120,8 +134,9 @@ export const AI_SLOT_DEFS = Object.freeze([
   },
   {
     id: "laser_feedback",
+    group: "laser",
     label: "激光反馈分析",
-    hint: "成品质量评估与功率/速度调优（仅支持 OpenRouter 或本机网关）",
+    hint: "成品质量评估与调参建议（支持 OpenRouter 或本机网关）",
     requiredCap: "chat",
     supportsEditModel: false,
     supportsFallback: false,
@@ -130,8 +145,9 @@ export const AI_SLOT_DEFS = Object.freeze([
   },
   {
     id: "voice_llm",
+    group: "voice",
     label: "语音对话模型",
-    hint: "内置语音对话主模型（支持单层备用；Colab 临时接管优先）",
+    hint: "小智对话主模型（已开本地模型时优先用本地）",
     requiredCap: "chat",
     supportsEditModel: false,
     supportsFallback: true,
@@ -140,8 +156,9 @@ export const AI_SLOT_DEFS = Object.freeze([
   },
   {
     id: "voice_vision",
+    group: "voice",
     label: "语音视觉模型",
-    hint: "小智拍照识图（本地视觉优先，仍受语音视觉总开关控制）",
+    hint: "小智拍照识图（本地视觉优先，仍受视觉总开关控制）",
     requiredCap: "vision",
     supportsEditModel: false,
     supportsFallback: false,
@@ -150,8 +167,9 @@ export const AI_SLOT_DEFS = Object.freeze([
   },
   {
     id: "voice_tts",
+    group: "voice",
     label: "语音合成 TTS",
-    hint: "云端合成（百炼 / OpenAI 兼容；本地、克隆与 Colab 优先）",
+    hint: "云端语音播报（百炼 / OpenAI 兼容 / 本机网关，本地优先）",
     requiredCap: "tts",
     supportsEditModel: false,
     supportsFallback: false,
@@ -160,8 +178,9 @@ export const AI_SLOT_DEFS = Object.freeze([
   },
   {
     id: "voice_asr",
+    group: "voice",
     label: "语音识别 ASR",
-    hint: "云端语音转写（百炼 / OpenAI 兼容；本地识别优先）",
+    hint: "云端语音转文字（百炼 / OpenAI 兼容 / 本机网关，本地优先）",
     requiredCap: "asr",
     supportsEditModel: false,
     supportsFallback: false,
@@ -170,8 +189,9 @@ export const AI_SLOT_DEFS = Object.freeze([
   },
   {
     id: "voice_jev",
-    label: "语音 Jev 分析",
-    hint: "语音前置粗筛（本地 OneJev 优先）",
+    group: "voice",
+    label: "语音前置筛选",
+    hint: "对话前轻量筛选与续听（本地模型优先）",
     requiredCap: "chat",
     supportsEditModel: false,
     supportsFallback: false,

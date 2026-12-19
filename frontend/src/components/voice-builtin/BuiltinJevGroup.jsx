@@ -3,6 +3,7 @@ import { FlaskConical, Trash2, ChevronDown, RefreshCw, Plus, Check } from "lucid
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
+import { requestAiRegistryGoto } from "../../aiRegistryFocus.js";
 import { clearRemoteModelsCacheByUrl } from "./remoteModelsCache.js";
 import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
@@ -521,12 +522,22 @@ function BuiltinJevGroup({ builtin }) {
     >
       {jevBoundToRegistry ? (
         <div
-          className={`voice-hint ${jevRegistryBinding.valid ? "voice-hint--ok" : "voice-hint--bad"}`}
+          className={`voice-hint ${jevRegistryBinding.valid ? "voice-hint--ok" : "voice-hint--bad"} voice-inline`}
           id="voice-registry-banner-jev"
           role="status"
         >
-          当前云端 Jev 已由「统一模型供应商账本」接管（{jevRegistryBinding.provider_name || "未知供应商"} · {jevRegistryBinding.model_id || "—"}
-          {jevRegistryBinding.reason ? ` · ${jevRegistryBinding.reason}` : ""}）。修改凭据或模型请前往统一供应商账本；本页仍可开关 Jev 筛选。
+          <span>
+            云端 Jev 已由「账号与模型」统一接管（{jevRegistryBinding.provider_name || "未知账号"} · {jevRegistryBinding.model_id || "—"}
+            {jevRegistryBinding.reason ? ` · ${jevRegistryBinding.reason}` : ""}）。本页仍可开关筛选。
+          </span>
+          <button
+            type="button"
+            className="voice-link-btn"
+            id="voice-registry-goto-jev"
+            onClick={() => requestAiRegistryGoto({ slot: "voice_jev", view: "slots" })}
+          >
+            去修改 ↗
+          </button>
         </div>
       ) : null}
       {localOn && (

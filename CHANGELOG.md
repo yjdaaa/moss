@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 重排统一「账号与模型」界面并补齐语音中心 3 处接管直达跳转
+
+- **现象**：原「供应商账本」在 760px 窄弹窗里竖铺 6 大块、每行摆 6 个按钮、暴露 `账本版本 #N` / `协议族` 等内部词，8 个用途槽位全部展开且缺「未保存」提示；语音中心 3 处接管横幅要求前往账本却无跳转按钮。
+- **根因与修复**：弹窗加宽至 `min(920px, 95vw)` 并改称「账号与模型」，内部拆为「我的账号 / 功能模型分配」两栏（状态点+主操作「测试/编辑」，低频项收进「更多 ▾ / 维护 ▾ / 调整能力」）；分配项按「画板 / 激光调参 / 小智语音」三组折叠为单行摘要、点击展开编辑，补齐琥珀色「未保存」与「取消修改」、备用区默认折叠与大白话文案；画板已切统一账号时折叠旧独立表单；新增 `aiRegistryFocus.js` 并为语音模型、视觉、Jev 三处接管横幅补上「去修改 ↗」直达对应行。不改后端接口与任何安全门禁。
+- **验证**：前端 ESLint、`aiProviders.test.mjs`、`ai-providers.browser.mjs`（含新增跨页直达与未保存提示断言）及收尾级 `verify.mjs --finish --serial`。
+- **关联**：`frontend/src/aiRegistryFocus.js`、`frontend/src/aiProviders.js`、`frontend/src/components/draw/{AiProviderRegistryPanel,AiGenerateModal,DrawAiSettingsPanel}.jsx`、`frontend/src/components/voice-builtin/{BuiltinModelGroup,BuiltinJevGroup}.jsx`、`frontend/src/components/VoiceVisionCard.jsx`、`frontend/src/{main.jsx,pages/DrawPage.jsx}`、`frontend/src/styles/15-workbench-draw-lab.css`、`docs/developer/frontend-behavior.md`。
+
 ### 修复 `laser-core` 光栅波前抖动循环 `clippy::needless_range_loop` 告警以适配 Rust 1.100 CI
 
 - **现象**：GitHub Actions CI 升级至 Rust `1.100.0` 后，`rust-lint` 与 `windows-desktop` 在 `crates/laser-core/src/raster.rs` 第 531 行与第 647 行触发 `clippy::needless_range_loop`（`band.right[r]` 下标遍历）并因 `-D warnings` 阻断构建。

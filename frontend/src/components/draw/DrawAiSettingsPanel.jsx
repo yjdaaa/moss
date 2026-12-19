@@ -124,9 +124,17 @@ export function DrawAiSettingsPanel({ status, onSaved, onOpenRegistry }) {
     });
   };
 
-  return (
-    <div className="draw-ai-settings" id="draw-ai-settings">
-      <DrawAiRegistryChannelBanner status={status} onOpenRegistry={onOpenRegistry} />
+  const imageBoundToRegistry = status?.draw_image?.binding_mode === "registry_ref";
+  const textBoundToRegistry = status?.draw_text?.binding_mode === "registry_ref";
+  const bothBoundToRegistry = imageBoundToRegistry && textBoundToRegistry;
+  const legacyRemainingLabel = imageBoundToRegistry && !textBoundToRegistry
+    ? "文本与微调"
+    : !imageBoundToRegistry && textBoundToRegistry
+      ? "生图与改图"
+      : "";
+
+  const masterToggleRow = (
+    <div className="ai-registry-toolbar">
       <label className="checkbox-row draw-label">
         <input
           type="checkbox"
@@ -136,6 +144,28 @@ export function DrawAiSettingsPanel({ status, onSaved, onOpenRegistry }) {
         />
         开启 AI 生图（提示词会发给所选服务，按模型计费）
       </label>
+      {bothBoundToRegistry ? (
+        <button
+          type="button"
+          id="draw-ai-settings-save"
+          className="primary-button"
+          disabled={Boolean(busy) || needsNewKey}
+          title={needsNewKey ? "旧独立配置已切换服务或地址，请展开下方重新填写或删除旧密钥后再保存" : undefined}
+          onClick={save}
+        >
+          {busy === "save" ? "保存中…" : "保存"}
+        </button>
+      ) : null}
+    </div>
+  );
+
+  const legacyFormBody = (
+    <>
+      {legacyRemainingLabel ? (
+        <p className="draw-ai-muted" role="note">
+          当前「{legacyRemainingLabel}」仍在使用下方旧独立配置，可在上方「管理账号与模型」中切换为统一账号。
+        </p>
+      ) : null}
       <label className="draw-ai-field">
         <span>接口协议</span>
         <select
@@ -217,9 +247,11 @@ export function DrawAiSettingsPanel({ status, onSaved, onOpenRegistry }) {
       </label>
       <p className="draw-ai-muted">本地规则没识别的微调指令会发给已配置的文本模型解析。首次发送图片重绘前会请你确认。</p>
       <div className="draw-ai-actions">
-        <button type="button" id="draw-ai-settings-save" className="primary-button" disabled={Boolean(busy) || needsNewKey} onClick={save}>
-          {busy === "save" ? "保存中…" : "保存"}
-        </button>
+        {!bothBoundToRegistry ? (
+          <button type="button" id="draw-ai-settings-save" className="primary-button" disabled={Boolean(busy) || needsNewKey} onClick={save}>
+            {busy === "save" ? "保存中…" : "保存"}
+          </button>
+        ) : null}
         <button
           type="button"
           id="draw-ai-settings-test"
@@ -251,8 +283,26 @@ export function DrawAiSettingsPanel({ status, onSaved, onOpenRegistry }) {
           请先保存修改再测试
         </p>
       ) : null}
-      {message ? <p className="draw-ai-message" id="draw-ai-settings-message" role="status">{message}</p> : null}
+      {!bothBoundToRegistry && message ? <p className="draw-ai-message" id="draw-ai-settings-message" role="status">{message}</p> : null}
       <p className="draw-ai-muted">测试连接和读取模型只查询账户或模型列表。</p>
+    </>
+  );
+
+  return (
+    <div className="draw-ai-settings" id="draw-ai-settings">
+      <DrawAiRegistryChannelBanner status={status} onOpenRegistry={onOpenRegistry} />
+      {masterToggleRow}
+      {bothBoundToRegistry ? (
+        <>
+          {message ? <p className="draw-ai-message" id="draw-ai-settings-message" role="status">{message}</p> : null}
+          <details className="ai-registry-legacy-fold" id="draw-ai-legacy-fold">
+            <summary>旧独立配置（生图与文本均已由上方统一账号接管，一般无需修改）</summary>
+            <div className="ai-registry-legacy-body">{legacyFormBody}</div>
+          </details>
+        </>
+      ) : (
+        legacyFormBody
+      )}
     </div>
   );
 }

@@ -243,6 +243,42 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
     assert.match(bannerHtml, /本机 Magpie/);
     assert.match(bannerHtml, /本机 Ollama/);
     assert.match(bannerHtml, /已停用/);
+
+    const { DrawAiSettingsPanel } = await server.ssrLoadModule(
+      "/src/components/draw/DrawAiSettingsPanel.jsx",
+    );
+    const bothBoundHtml = renderToStaticMarkup(
+      React.createElement(DrawAiSettingsPanel, {
+        status: {
+          can_edit: true,
+          has_key: false,
+          settings: { enabled: false, provider: "openrouter", base_url: "https://openrouter.ai/api/v1" },
+          draw_image: { binding_mode: "registry_ref", provider_name: "本机 Magpie", model: "flux", readiness: "ready" },
+          draw_text: { binding_mode: "registry_ref", provider_name: "本机 Ollama", model: "qwen2.5", readiness: "ready" },
+        },
+      }),
+    );
+    const enabledIdx = bothBoundHtml.indexOf("draw-ai-enabled");
+    const saveMatches = bothBoundHtml.match(/id="draw-ai-settings-save"/g) || [];
+    const saveIdx = bothBoundHtml.indexOf('id="draw-ai-settings-save"');
+    const foldIdx = bothBoundHtml.indexOf("draw-ai-legacy-fold");
+    assert.ok(enabledIdx > -1 && foldIdx > enabledIdx, "总开关必须在折叠区之外");
+    assert.equal(saveMatches.length, 1, "全接管时 #draw-ai-settings-save 只能渲染一次，不得重复 id");
+    assert.ok(saveIdx > -1 && saveIdx < foldIdx, "全接管时独立保存按钮必须位于折叠区之前");
+
+    const oneBoundHtml = renderToStaticMarkup(
+      React.createElement(DrawAiSettingsPanel, {
+        status: {
+          can_edit: true,
+          has_key: true,
+          settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1" },
+          draw_image: { binding_mode: "registry_ref", provider_name: "本机 Magpie", model: "flux", readiness: "ready" },
+          draw_text: { binding_mode: "legacy_standalone", readiness: "ready" },
+        },
+      }),
+    );
+    assert.doesNotMatch(oneBoundHtml, /draw-ai-legacy-fold/, "仅一项接管时不得折叠另一项仍在使用的旧配置");
+    assert.match(oneBoundHtml, /文本与微调.*仍在使用下方旧独立配置/);
   } finally {
     await server.close();
   }
@@ -274,4 +310,17 @@ test("Phase 3 生图协议方言过滤与 request_id 生成严格对齐后端契
     requestId: reqId,
   });
   assert.equal(body.request_id, reqId);
+});
+
+test("aiRegistryFocus 跨页直达提示读取一次即清空并归一化非法视图", async () => {
+  const { requestAiRegistryGoto, takeAiRegistryGoto } = await import("../src/aiRegistryFocus.js");
+  const store = new Map();
+  const fakeStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  requestAiRegistryGoto({ slot: "voice_tts", view: "invalid_view" }, fakeStorage);
+  assert.deepEqual(takeAiRegistryGoto(fakeStorage), { slot: "voice_tts", view: "slots" });
+  assert.equal(takeAiRegistryGoto(fakeStorage), null, "跳转意图读取一次后必须清空");
 });

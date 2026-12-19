@@ -3,6 +3,7 @@ import { Square, FlaskConical, Trash2, ChevronDown, RefreshCw, Upload, Volume2, 
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
+import { requestAiRegistryGoto } from "../../aiRegistryFocus.js";
 import { requestManagedCloneEngine } from "./ManagedCloneGroup.jsx";
 import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
@@ -1596,13 +1597,23 @@ function BuiltinModelGroup({ section, builtin }) {
     >
       {boundToRegistry ? (
         <div
-          className={`voice-hint ${registryBinding.valid ? "voice-hint--ok" : "voice-hint--bad"}`}
+          className={`voice-hint ${registryBinding.valid ? "voice-hint--ok" : "voice-hint--bad"} voice-inline`}
           id={`voice-registry-banner-${section}`}
           role="status"
         >
-          当前云端{current.label}已由「统一模型供应商账本」接管（{registryBinding.provider_name || "未知供应商"} · {registryBinding.model_id || "—"}
-          {registryBinding.fallback?.model_id ? ` · 备用 ${registryBinding.fallback.model_id}` : ""}
-          {registryBinding.reason ? ` · ${registryBinding.reason}` : ""}）。如需修改地址、密钥或模型，请前往统一供应商账本操作，或先切回旧独立配置。
+          <span>
+            当前云端{current.label}已由「账号与模型」统一接管（{registryBinding.provider_name || "未知账号"} · {registryBinding.model_id || "—"}
+            {registryBinding.fallback?.model_id ? ` · 备用 ${registryBinding.fallback.model_id}` : ""}
+            {registryBinding.reason ? ` · ${registryBinding.reason}` : ""}）。
+          </span>
+          <button
+            type="button"
+            className="voice-link-btn"
+            id={`voice-registry-goto-${section}`}
+            onClick={() => requestAiRegistryGoto({ slot: `voice_${section}`, view: "slots" })}
+          >
+            去修改 ↗
+          </button>
         </div>
       ) : null}
       {localOn ? (
