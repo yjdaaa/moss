@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 pub const MAX_RESULT_CHARS: usize = 2000;
 pub const MAX_REPLY_BYTES: usize = 1024 * 1024;
+/// 固定看图回答要求：独立放在 `system` 消息，既保持用户原始 `question` 纯净不污染日志，又便于上游前缀缓存命中。
+pub const VISION_SYSTEM_PROMPT: &str = "用简体中文直接回答用户的问题，不要寒暄或复述问题。看到文字、数字、标签或参数就按原样照抄；涉及物体时简述材质、颜色、数量以及明显特征（如焦痕、裂纹、节疤、位置）；看不清或不确定就直说，不要猜测或编造。回答简短口语化，不超过 150 字。";
 /// 视觉客户端单次 `explain()` 共享总截止预算（留出服务端 30s `MODEL_TIMEOUT` 内上传与回包余量）。
 const VISION_TOTAL_TIMEOUT: Duration = Duration::from_secs(26);
 const VISION_DEFAULT_TOKENS: u32 = 512;
@@ -80,6 +82,20 @@ impl VisionFailure {
 pub fn looks_like_unsupported_image_error(body: &str) -> bool {
     moss_ai_protocol::dialect::looks_like_unsupported_image_error(body)
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VisionUsage {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisionReply {
+    pub text: String,
+    pub usage: Option<VisionUsage>,
+}
+
 pub trait VisionProvider: Send + Sync {
     fn explain<'a>(
         &'a self,
@@ -87,6 +103,20 @@ pub trait VisionProvider: Send + Sync {
         mime: &'a str,
         image: &'a [u8],
     ) -> BoxFuture<'a, Result<String, VisionFailure>>;
+
+    /// 执行看图并返回回答正文与可选上游 `usage` 用量；默认委托 [`Self::explain`] 且 `usage` 置 `None`。
+    /// 若触发思考耗尽 512→2048 重试，返回最终成功请求的 `usage`。
+    fn explain_with_meta<'a>(
+        &'a self,
+        question: &'a str,
+        mime: &'a str,
+        image: &'a [u8],
+    ) -> BoxFuture<'a, Result<VisionReply, VisionFailure>> {
+        Box::pin(async move {
+            let text = self.explain(question, mime, image).await?;
+            Ok(VisionReply { text, usage: None })
+        })
+    }
 }
 #[derive(Clone)]
 pub struct OpenAiVision {
@@ -370,9 +400,20 @@ impl OpenAiVision {
         max_tokens: u32,
     ) -> Value {
         let data = data_url(mime, image);
-        let mut body = json!({"model":self.model,"stream":false,"messages":[{"role":"user","content":[
-         {"type":"text","text":question},{"type":"image_url","image_url":{"url":data}}
-        ]}]});
+        let mut body = json!({
+            "model": self.model,
+            "stream": false,
+            "messages": [
+                { "role": "system", "content": VISION_SYSTEM_PROMPT },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "image_url", "image_url": { "url": data } },
+                        { "type": "text", "text": question }
+                    ]
+                }
+            ]
+        });
         if let Some(obj) = body.as_object_mut() {
             let token_field = if use_max_completion_tokens {
                 "max_completion_tokens"
@@ -444,7 +485,7 @@ impl OpenAiVision {
         &self,
         mut response: reqwest::Response,
         deadline: Instant,
-    ) -> Result<(String, bool), VisionFailure> {
+    ) -> Result<(VisionReply, bool), VisionFailure> {
         let content_type = classify_content_type(response.headers().get(CONTENT_TYPE));
         let malformed = |kind, finish_reason, has_reasoning| {
             VisionFailure::Malformed(MalformedDetail {
@@ -533,11 +574,41 @@ impl OpenAiVision {
             return Err(malformed(kind, finish_reason, base_reasoning));
         };
         let (extracted, saw_inline_think) = extract_content_text(content);
+        let usage = extract_vision_usage(&value);
         extracted
-            .map(|text| (text, allow_cache_write))
+            .map(|text| (VisionReply { text, usage }, allow_cache_write))
             .map_err(|kind| malformed(kind, finish_reason, base_reasoning || saw_inline_think))
     }
 }
+
+fn parse_usage_object(obj: &serde_json::Map<String, Value>) -> Option<VisionUsage> {
+    let prompt_tokens = obj.get("prompt_tokens").and_then(Value::as_u64);
+    let completion_tokens = obj.get("completion_tokens").and_then(Value::as_u64);
+    let total_tokens = obj.get("total_tokens").and_then(Value::as_u64);
+    if prompt_tokens.is_none() && completion_tokens.is_none() && total_tokens.is_none() {
+        None
+    } else {
+        Some(VisionUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens,
+        })
+    }
+}
+
+fn extract_vision_usage(value: &Value) -> Option<VisionUsage> {
+    value
+        .get("usage")
+        .and_then(Value::as_object)
+        .and_then(parse_usage_object)
+        .or_else(|| {
+            value
+                .pointer("/data/usage")
+                .and_then(Value::as_object)
+                .and_then(parse_usage_object)
+        })
+}
+
 impl VisionProvider for OpenAiVision {
     fn explain<'a>(
         &'a self,
@@ -545,6 +616,20 @@ impl VisionProvider for OpenAiVision {
         mime: &'a str,
         image: &'a [u8],
     ) -> BoxFuture<'a, Result<String, VisionFailure>> {
+        Box::pin(async move {
+            self.explain_with_meta(question, mime, image)
+                .await
+                .map(|reply| reply.text)
+        })
+    }
+
+    /// 执行 OpenAI 兼容多模态看图并提取上游 `usage`（若触发 512→2048 思考截断重试，返回最终成功请求的 `usage`）。
+    fn explain_with_meta<'a>(
+        &'a self,
+        question: &'a str,
+        mime: &'a str,
+        image: &'a [u8],
+    ) -> BoxFuture<'a, Result<VisionReply, VisionFailure>> {
         Box::pin(async move {
             let deadline = Instant::now() + VISION_TOTAL_TIMEOUT;
             let cache_mode = moss_ai_protocol::dialect::CacheRequestMode::Vision;
@@ -638,7 +723,7 @@ impl VisionProvider for OpenAiVision {
 
             let parsed = self.parse_success_response(response, deadline).await;
             // 仅在拿到有效成功正文且非混合 error+choices 脏响应时才写入 Vision 独立模式缓存
-            if let Ok((text, allow_cache_write)) = parsed {
+            if let Ok((reply, allow_cache_write)) = parsed {
                 if allow_cache_write {
                     if mark_thinking_on_valid {
                         crate::openai::mark_thinking_off_unsupported_for(
@@ -657,7 +742,7 @@ impl VisionProvider for OpenAiVision {
                         );
                     }
                 }
-                return Ok(text);
+                return Ok(reply);
             }
             // 仅当明确思考耗尽 512 预算（EmptyContent + Length + has_reasoning）、尚未重试过、
             // 允许重试且剩余截止时间 ≥ 6 秒时，放宽至 2048 兜底重试 1 次（单次 explain 总发送上限始终为 2 次）。
@@ -703,9 +788,9 @@ impl VisionProvider for OpenAiVision {
                 return self
                     .parse_success_response(retry, deadline)
                     .await
-                    .map(|(text, _)| text);
+                    .map(|(reply, _)| reply);
             }
-            parsed.map(|(text, _)| text)
+            parsed.map(|(reply, _)| reply)
         })
     }
 }
@@ -787,11 +872,17 @@ mod tests {
                 .contains("authorization: bearer test-secret-please-never-log")
         );
         assert_eq!(request["max_tokens"], 512);
-        assert_eq!(request["messages"][0]["content"][0]["text"], "这是什么");
+        assert_eq!(request["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(request["messages"][0]["role"], "system");
+        assert_eq!(request["messages"][0]["content"], VISION_SYSTEM_PROMPT);
+        assert_eq!(request["messages"][1]["role"], "user");
+        assert_eq!(request["messages"][1]["content"][0]["type"], "image_url");
         assert_eq!(
-            request["messages"][0]["content"][1]["image_url"]["url"],
+            request["messages"][1]["content"][0]["image_url"]["url"],
             "data:image/png;base64,cG5n"
         );
+        assert_eq!(request["messages"][1]["content"][1]["type"], "text");
+        assert_eq!(request["messages"][1]["content"][1]["text"], "这是什么");
         assert!(request.get("tools").is_none());
 
         let (url, _) = fake_server(
@@ -879,14 +970,26 @@ mod tests {
     #[test]
     fn request_contains_image_and_no_tools() {
         let v = OpenAiVision::new("http://127.0.0.1:1234/v1", "vision-v1", "fake").unwrap();
-        let request = v.body("what?", "image/png", b"abc");
-        assert_eq!(request["messages"][0]["content"][0]["text"], "what?");
-        assert_eq!(
-            request["messages"][0]["content"][1]["image_url"]["url"],
-            "data:image/png;base64,YWJj"
-        );
-        assert!(request.get("tools").is_none());
-        assert_eq!(request["stream"], false);
+        for request in [
+            v.body("what?", "image/png", b"abc"),
+            v.clone()
+                .without_length_retry()
+                .body("what?", "image/png", b"abc"),
+        ] {
+            assert_eq!(request["messages"].as_array().unwrap().len(), 2);
+            assert_eq!(request["messages"][0]["role"], "system");
+            assert_eq!(request["messages"][0]["content"], VISION_SYSTEM_PROMPT);
+            assert_eq!(request["messages"][1]["role"], "user");
+            assert_eq!(request["messages"][1]["content"][0]["type"], "image_url");
+            assert_eq!(
+                request["messages"][1]["content"][0]["image_url"]["url"],
+                "data:image/png;base64,YWJj"
+            );
+            assert_eq!(request["messages"][1]["content"][1]["type"], "text");
+            assert_eq!(request["messages"][1]["content"][1]["text"], "what?");
+            assert!(request.get("tools").is_none());
+            assert_eq!(request["stream"], false);
+        }
     }
 
     #[tokio::test]
@@ -1629,6 +1732,156 @@ mod tests {
         assert!(
             crate::openai::fast_reply_params(qwen_base, model).is_some(),
             "Vision 写缓存不得影响 StreamChat 的快速回答参数"
+        );
+    }
+
+    #[tokio::test]
+    async fn explain_with_meta_parses_usage_variants_and_final_retry_usage() {
+        let (url, seen) = fake_server_seq(vec![
+            // 1) 完整 usage 字段
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"松木板厚三毫米"}}],"usage":{"prompt_tokens":312,"completion_tokens":48,"total_tokens":360}}"#,
+            ),
+            // 2) 部分合法字段 + 非法负数/字符串过滤为 None
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"半张标签"}}],"usage":{"prompt_tokens":128,"completion_tokens":-1,"total_tokens":"176"}}"#,
+            ),
+            // 3) 全非法字段回退 usage: None
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"看不清小字"}}],"usage":{"prompt_tokens":null,"completion_tokens":1.5,"total_tokens":"bad"}}"#,
+            ),
+            // 4) 缺失 usage 字段回退 usage: None
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"message":{"content":"无统计返回"}}]}"#,
+            ),
+            // 5) data 包裹响应提取 /data/usage
+            (
+                "200 OK",
+                "application/json",
+                r#"{"success":true,"data":{"choices":[{"message":{"content":"套壳用量"}}],"usage":{"prompt_tokens":90,"completion_tokens":10,"total_tokens":100}}}"#,
+            ),
+            // 6) 512 思考耗尽 -> 2048 重试：返回最终成功请求的 usage
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"finish_reason":"length","message":{"content":""}}],"usage":{"prompt_tokens":300,"completion_tokens":512,"total_tokens":812,"completion_tokens_details":{"reasoning_tokens":512}}}"#,
+            ),
+            (
+                "200 OK",
+                "application/json",
+                r#"{"choices":[{"finish_reason":"stop","message":{"content":"扩预算后读出铭牌参数"}}],"usage":{"prompt_tokens":300,"completion_tokens":640,"total_tokens":940}}"#,
+            ),
+        ])
+        .await;
+        let client = OpenAiVision::new(&url, "vision-usage-test", "secret").unwrap();
+
+        assert_eq!(
+            client
+                .explain_with_meta("板材多厚", "image/jpeg", b"jpg")
+                .await
+                .unwrap(),
+            VisionReply {
+                text: "松木板厚三毫米".into(),
+                usage: Some(VisionUsage {
+                    prompt_tokens: Some(312),
+                    completion_tokens: Some(48),
+                    total_tokens: Some(360),
+                }),
+            }
+        );
+        assert_eq!(
+            client
+                .explain_with_meta("上面写什么", "image/jpeg", b"jpg")
+                .await
+                .unwrap(),
+            VisionReply {
+                text: "半张标签".into(),
+                usage: Some(VisionUsage {
+                    prompt_tokens: Some(128),
+                    completion_tokens: None,
+                    total_tokens: None,
+                }),
+            }
+        );
+        assert_eq!(
+            client
+                .explain_with_meta("看小字", "image/jpeg", b"jpg")
+                .await
+                .unwrap(),
+            VisionReply {
+                text: "看不清小字".into(),
+                usage: None,
+            }
+        );
+        assert_eq!(
+            client
+                .explain_with_meta("看图", "image/jpeg", b"jpg")
+                .await
+                .unwrap(),
+            VisionReply {
+                text: "无统计返回".into(),
+                usage: None,
+            }
+        );
+        assert_eq!(
+            client
+                .explain_with_meta("看图", "image/jpeg", b"jpg")
+                .await
+                .unwrap(),
+            VisionReply {
+                text: "套壳用量".into(),
+                usage: Some(VisionUsage {
+                    prompt_tokens: Some(90),
+                    completion_tokens: Some(10),
+                    total_tokens: Some(100),
+                }),
+            }
+        );
+        assert_eq!(
+            client
+                .explain_with_meta("读铭牌", "image/jpeg", b"jpg")
+                .await
+                .unwrap(),
+            VisionReply {
+                text: "扩预算后读出铭牌参数".into(),
+                usage: Some(VisionUsage {
+                    prompt_tokens: Some(300),
+                    completion_tokens: Some(640),
+                    total_tokens: Some(940),
+                }),
+            }
+        );
+        assert_eq!(seen.lock().unwrap().len(), 7);
+
+        struct LegacyStub;
+        impl VisionProvider for LegacyStub {
+            fn explain<'a>(
+                &'a self,
+                question: &'a str,
+                _mime: &'a str,
+                _image: &'a [u8],
+            ) -> BoxFuture<'a, Result<String, VisionFailure>> {
+                Box::pin(async move { Ok(format!("stub:{question}")) })
+            }
+        }
+        let dyn_stub: std::sync::Arc<dyn VisionProvider> = std::sync::Arc::new(LegacyStub);
+        assert_eq!(
+            dyn_stub
+                .explain_with_meta("默认实现", "image/png", b"x")
+                .await
+                .unwrap(),
+            VisionReply {
+                text: "stub:默认实现".into(),
+                usage: None,
+            }
         );
     }
 }

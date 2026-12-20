@@ -198,7 +198,26 @@ impl moss_voice_providers::vision::VisionProvider for ProbingVisionProvider {
         Result<String, moss_voice_providers::vision::VisionFailure>,
     > {
         Box::pin(async move {
-            let res = self.inner.explain(question, mime, image).await;
+            self.explain_with_meta(question, mime, image)
+                .await
+                .map(|reply| reply.text)
+        })
+    }
+
+    fn explain_with_meta<'a>(
+        &'a self,
+        question: &'a str,
+        mime: &'a str,
+        image: &'a [u8],
+    ) -> moss_voice_providers::BoxFuture<
+        'a,
+        Result<
+            moss_voice_providers::vision::VisionReply,
+            moss_voice_providers::vision::VisionFailure,
+        >,
+    > {
+        Box::pin(async move {
+            let res = self.inner.explain_with_meta(question, mime, image).await;
             match &res {
                 Ok(_) => self
                     .probe_cache

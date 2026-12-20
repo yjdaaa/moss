@@ -13,10 +13,13 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router, middleware};
-use image::{ImageFormat, ImageReader, Limits};
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use moss_voice_providers::vision::{
     MalformedDetail, MalformedKind, VisionContentType, VisionFailure, VisionFinishReason,
-    VisionProvider,
+    VisionProvider, VisionReply, VisionUsage,
 };
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -25,6 +28,10 @@ use crate::{DeviceRegistry, Shared, unix_now};
 
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_BODY_BYTES: usize = MAX_IMAGE_BYTES + 64 * 1024;
+const MAX_DECODE_ALLOC_BYTES: u64 = 96 * 1024 * 1024;
+/// 送视觉模型前的长边上限与统一重压 JPEG 质量（剥离 EXIF/GPS、白底合成透明通道）。
+const MODEL_IMAGE_MAX_EDGE: u32 = 1568;
+const MODEL_IMAGE_JPEG_QUALITY: u8 = 85;
 const MAX_QUESTION_CHARS: usize = 2000;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(30);
 /// 桌面端「摄像头」页发起抓拍时写入 `question` 的内部前缀；命中有效一次性票据时不调用外部视觉模型。
@@ -1056,7 +1063,23 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .with_state(shared)
 }
 
-fn validate_image(bytes: &[u8], mime: &str) -> Result<(u32, u32), StatusCode> {
+struct PreparedModelImage {
+    mime: &'static str,
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+struct ValidatedVisionImage {
+    orig_width: u32,
+    orig_height: u32,
+    model: PreparedModelImage,
+}
+
+fn decode_validated_image(
+    bytes: &[u8],
+    mime: &str,
+) -> Result<(u32, u32, DynamicImage, Orientation), StatusCode> {
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
@@ -1068,23 +1091,110 @@ fn validate_image(bytes: &[u8], mime: &str) -> Result<(u32, u32), StatusCode> {
     if image::guess_format(bytes).ok() != Some(expect) {
         return Err(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
-    let image = ImageReader::with_format(Cursor::new(bytes), expect);
-    let (w, h) = image
-        .into_dimensions()
-        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-    if w == 0 || h == 0 || w > 4096 || h > 4096 || (w as u64 * h as u64) > 16_000_000 {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
-    let mut image = ImageReader::with_format(Cursor::new(bytes), expect);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), expect);
     let mut limits = Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(96 * 1024 * 1024);
-    image.limits(limits);
-    image
-        .decode()
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    reader.limits(limits.clone());
+    let mut decoder = reader
+        .into_decoder()
         .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || (w as u64 * h as u64) > 16_000_000 {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let decoded =
+        DynamicImage::from_decoder(decoder).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    Ok((w, h, decoded, orientation))
+}
+
+fn composite_rgba_on_white(rgba: image::RgbaImage) -> image::RgbImage {
+    let (w, h) = rgba.dimensions();
+    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+    for px in rgba.pixels() {
+        let [r, g, b, a] = px.0;
+        let alpha = u16::from(a);
+        let inv = 255 - alpha;
+        let blend = |ch: u8| -> u8 { ((u16::from(ch) * alpha + 255 * inv + 127) / 255) as u8 };
+        rgb.push(blend(r));
+        rgb.push(blend(g));
+        rgb.push(blend(b));
+    }
+    image::RgbImage::from_raw(w, h, rgb).expect("rgb buffer length matches rgba dimensions")
+}
+
+fn scaled_dimensions(w: u32, h: u32, max_edge: u32) -> (u32, u32) {
+    if w.max(h) <= max_edge {
+        return (w, h);
+    }
+    if w >= h {
+        let target_h = (((u64::from(h) * u64::from(max_edge)) + u64::from(w) / 2) / u64::from(w))
+            .clamp(1, u64::from(max_edge)) as u32;
+        (max_edge, target_h)
+    } else {
+        let target_w = (((u64::from(w) * u64::from(max_edge)) + u64::from(h) / 2) / u64::from(h))
+            .clamp(1, u64::from(max_edge)) as u32;
+        (target_w, max_edge)
+    }
+}
+
+fn validate_image(bytes: &[u8], mime: &str) -> Result<(u32, u32), StatusCode> {
+    let (w, h, _, _) = decode_validated_image(bytes, mime)?;
     Ok((w, h))
+}
+
+/// 单次解码完成原图校验与送模型前预处理：
+/// EXIF 方向纠偏 → RGBA 白底合成 → 长边超 1568 等比缩图（不放大）→ 统一重压干净 JPEG 85（剥离 EXIF/GPS）。
+fn prepare_model_image(bytes: &[u8], mime: &str) -> Result<ValidatedVisionImage, StatusCode> {
+    let (orig_width, orig_height, mut decoded, orientation) = decode_validated_image(bytes, mime)?;
+    if orientation != Orientation::NoTransforms {
+        decoded.apply_orientation(orientation);
+    }
+    let rgb = if decoded.color().has_alpha() {
+        composite_rgba_on_white(decoded.into_rgba8())
+    } else {
+        decoded.into_rgb8()
+    };
+    let (cur_w, cur_h) = rgb.dimensions();
+    let (target_w, target_h) = scaled_dimensions(cur_w, cur_h, MODEL_IMAGE_MAX_EDGE);
+    let final_rgb = if target_w != cur_w || target_h != cur_h {
+        image::imageops::resize(&rgb, target_w, target_h, FilterType::Triangle)
+    } else {
+        rgb
+    };
+    let mut out = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut out, MODEL_IMAGE_JPEG_QUALITY);
+    encoder
+        .encode_image(&final_rgb)
+        .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+    Ok(ValidatedVisionImage {
+        orig_width,
+        orig_height,
+        model: PreparedModelImage {
+            mime: "image/jpeg",
+            bytes: out,
+            width: final_rgb.width(),
+            height: final_rgb.height(),
+        },
+    })
+}
+
+fn format_usage_suffix(usage: Option<VisionUsage>) -> String {
+    let Some(u) = usage else {
+        return String::new();
+    };
+    match (u.prompt_tokens, u.completion_tokens, u.total_tokens) {
+        (Some(p), Some(c), _) => format!("，token {p}→{c}"),
+        (_, _, Some(t)) => format!("，token {t}"),
+        (Some(p), None, None) => format!("，token {p}→?"),
+        (None, Some(c), None) => format!("，token ?→{c}"),
+        (None, None, None) => String::new(),
+    }
 }
 fn image_error(status: StatusCode) -> Response {
     let code = match status {
@@ -1127,6 +1237,18 @@ async fn validate_image_async(mime: &str, bytes: &[u8]) -> Result<(u32, u32), St
     }
 }
 
+async fn prepare_model_image_async(
+    mime: &str,
+    bytes: &[u8],
+) -> Result<ValidatedVisionImage, StatusCode> {
+    let owned = bytes.to_vec();
+    let mime = mime.to_owned();
+    match tokio::task::spawn_blocking(move || prepare_model_image(&owned, &mime)).await {
+        Ok(res) => res,
+        Err(_) => Err(StatusCode::UNPROCESSABLE_ENTITY),
+    }
+}
+
 async fn open_vision_session(factory: &Arc<dyn VisionFactory>) -> Option<VisionSession> {
     let f = factory.clone();
     tokio::task::spawn_blocking(move || f.open())
@@ -1153,8 +1275,8 @@ async fn guarded_explain_with(
     mime: &str,
     bytes: &[u8],
     timeout: Duration,
-) -> Result<Result<String, VisionFailure>, GuardedVisionError> {
-    let task = snapshot.provider.explain(question, mime, bytes);
+) -> Result<Result<VisionReply, VisionFailure>, GuardedVisionError> {
+    let task = snapshot.provider.explain_with_meta(question, mime, bytes);
     tokio::pin!(task);
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
@@ -1185,7 +1307,7 @@ async fn guarded_explain(
     mime: &str,
     bytes: &[u8],
     timeout: Duration,
-) -> Result<Result<String, VisionFailure>, GuardedVisionError> {
+) -> Result<Result<VisionReply, VisionFailure>, GuardedVisionError> {
     guarded_explain_with(
         snapshot,
         &VisionAuthGuard::Http(permit.clone()),
@@ -1203,17 +1325,28 @@ struct VisionInferenceSuccess {
     data_url: String,
     generation: u64,
     vision_ms: u64,
+    usage: Option<VisionUsage>,
+    sent_bytes: usize,
+    model_width: u32,
+    model_height: u32,
 }
 
 enum VisionInferenceError {
     Revoked,
-    Disabled,
-    Timeout,
-    UnsupportedImage,
+    Disabled {
+        vision_ms: u64,
+    },
+    Timeout {
+        vision_ms: u64,
+    },
+    UnsupportedImage {
+        vision_ms: u64,
+    },
     Failed {
         code: &'static str,
         detail: String,
         kind: VisionFailKind,
+        vision_ms: u64,
     },
 }
 
@@ -1224,8 +1357,7 @@ async fn run_guarded_vision_inference(
     auth: &VisionAuthGuard,
     factory: &Arc<dyn VisionFactory>,
     question: &str,
-    mime: &str,
-    bytes: &[u8],
+    model: &PreparedModelImage,
     timeout: Duration,
 ) -> Result<VisionInferenceSuccess, VisionInferenceError> {
     let began = Instant::now();
@@ -1234,8 +1366,8 @@ async fn run_guarded_vision_inference(
         auth,
         factory.clone(),
         question,
-        mime,
-        bytes,
+        model.mime,
+        &model.bytes,
         timeout,
     )
     .await;
@@ -1245,25 +1377,31 @@ async fn run_guarded_vision_inference(
     }
     let generation = snapshot.generation;
     if !still_current_async(factory, generation).await {
-        return Err(VisionInferenceError::Disabled);
+        return Err(VisionInferenceError::Disabled { vision_ms });
     }
     match result {
-        Ok(Ok(text)) if !text.trim().is_empty() => {
-            let clean_text: String = text.chars().take(2000).collect();
-            let data_url = moss_voice_providers::vision::data_url(mime, bytes);
+        Ok(Ok(reply)) if !reply.text.trim().is_empty() => {
+            let clean_text: String = reply.text.chars().take(2000).collect();
+            let data_url = moss_voice_providers::vision::data_url(model.mime, &model.bytes);
             Ok(VisionInferenceSuccess {
                 clean_text,
                 data_url,
                 generation,
                 vision_ms,
+                usage: reply.usage,
+                sent_bytes: model.bytes.len(),
+                model_width: model.width,
+                model_height: model.height,
             })
         }
         Err(GuardedVisionError::Revoked) => Err(VisionInferenceError::Revoked),
-        Err(GuardedVisionError::Disabled) => Err(VisionInferenceError::Disabled),
+        Err(GuardedVisionError::Disabled) => Err(VisionInferenceError::Disabled { vision_ms }),
         Err(GuardedVisionError::Timeout) | Ok(Err(VisionFailure::Timeout)) => {
-            Err(VisionInferenceError::Timeout)
+            Err(VisionInferenceError::Timeout { vision_ms })
         }
-        Ok(Err(VisionFailure::UnsupportedImage)) => Err(VisionInferenceError::UnsupportedImage),
+        Ok(Err(VisionFailure::UnsupportedImage)) => {
+            Err(VisionInferenceError::UnsupportedImage { vision_ms })
+        }
         other => {
             let (detail, code, kind) = match other {
                 Ok(Ok(_)) => {
@@ -1296,7 +1434,12 @@ async fn run_guarded_vision_inference(
                     VisionFailKind::Upstream,
                 ),
             };
-            Err(VisionInferenceError::Failed { code, detail, kind })
+            Err(VisionInferenceError::Failed {
+                code,
+                detail,
+                kind,
+                vision_ms,
+            })
         }
     }
 }
@@ -1463,17 +1606,17 @@ async fn explain(
         return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_multipart_missing");
     };
     // CPU/image decoding is also isolated from the audio event loop.
-    let (w, h) = match validate_image_async(&mime, &bytes).await {
-        Ok(dim) => dim,
-        Err(status) => {
-            record_bad_image(Some(&question));
-            return image_error(status);
-        }
-    };
-    if !permit.current().await {
-        return fail(StatusCode::FORBIDDEN, "vision_revoked");
-    }
     if let Some(raw_ticket) = question.trim().strip_prefix(CAMERA_PREVIEW_PREFIX) {
+        let (w, h) = match validate_image_async(&mime, &bytes).await {
+            Ok(dim) => dim,
+            Err(status) => {
+                record_bad_image(Some(&question));
+                return image_error(status);
+            }
+        };
+        if !permit.current().await {
+            return fail(StatusCode::FORBIDDEN, "vision_revoked");
+        }
         let candidate = raw_ticket.trim();
         let now = unix_now();
         if !shared
@@ -1521,6 +1664,18 @@ async fn explain(
             json!({"success":true,"text":"画面已同步到 MOSS 桌面端"}),
         );
     }
+    let prepared = match prepare_model_image_async(&mime, &bytes).await {
+        Ok(prepared) => prepared,
+        Err(status) => {
+            record_bad_image(Some(&question));
+            return image_error(status);
+        }
+    };
+    let (w, h) = (prepared.orig_width, prepared.orig_height);
+    let model = prepared.model;
+    if !permit.current().await {
+        return fail(StatusCode::FORBIDDEN, "vision_revoked");
+    }
     let Some(factory) = shared.config.vision.clone() else {
         shared
             .vision_failures
@@ -1562,6 +1717,10 @@ async fn explain(
                 "width": w,
                 "height": h,
                 "bytes": bytes.len(),
+                "orig_bytes": bytes.len(),
+                "model_bytes": model.bytes.len(),
+                "model_width": model.width,
+                "model_height": model.height,
             });
             crate::session::scrub_trace_value(&mut data);
             let step = format!(
@@ -1572,20 +1731,19 @@ async fn explain(
             (trace, turn, flow)
         });
     let auth = VisionAuthGuard::Http(permit.clone());
-    let inference = run_guarded_vision_inference(
-        &snapshot,
-        &auth,
-        &factory,
-        &question,
-        &mime,
-        &bytes,
-        MODEL_TIMEOUT,
-    )
-    .await;
+    let inference =
+        run_guarded_vision_inference(&snapshot, &auth, &factory, &question, &model, MODEL_TIMEOUT)
+            .await;
     // 只有设备仍被允许且看图开关未关闭时才允许写入过程记录与照片附件，先脱敏再拼可读 step；
     // 同一次看图的开始、照片与结束固定在同一目录，避免中途切换保存位置把它们拆散。
     // n235 用户明确选定选项 B：保留小智自带摄像头成功看图时的 `trace.save_file("voice", "camera-photo", ...)`。
-    let record_vision_trace = |answer: Option<String>, error: Option<String>| {
+    let record_vision_trace = |answer: Option<String>,
+                               error: Option<String>,
+                               vision_ms: u64,
+                               sent_bytes: usize,
+                               model_width: u32,
+                               model_height: u32,
+                               usage: Option<VisionUsage>| {
         let (trace, turn, flow) = match trace_turn.clone() {
             Some(begun) => begun,
             None => {
@@ -1608,7 +1766,7 @@ async fn explain(
         if !trace.enabled() {
             return;
         }
-        // 看图失败时不落盘照片附件、不记录问题原文（只记尺寸、字节数与封闭失败枚举），守住失败诊断隐私边界。
+        // 看图失败时不落盘照片附件、不记录问题原文（只记尺寸、字节数、耗时与封闭失败枚举），守住失败诊断隐私边界。
         if let Some(answer_text) = answer {
             let ext = if mime == "image/png" { "png" } else { "jpg" };
             let file = trace.save_file("voice", "camera-photo", ext, &bytes);
@@ -1619,6 +1777,14 @@ async fn explain(
                 "mime": mime,
                 "width": w,
                 "height": h,
+                "orig_bytes": bytes.len(),
+                "model_bytes": sent_bytes,
+                "model_width": model_width,
+                "model_height": model_height,
+                "vision_ms": vision_ms,
+                "prompt_tokens": usage.and_then(|u| u.prompt_tokens),
+                "completion_tokens": usage.and_then(|u| u.completion_tokens),
+                "total_tokens": usage.and_then(|u| u.total_tokens),
                 "file": file,
                 "answer": answer_text,
                 "error": Value::Null,
@@ -1631,8 +1797,9 @@ async fn explain(
                 .take(40)
                 .collect();
             let file_label = data["file"].as_str().unwrap_or("未保存");
+            let usage_suffix = format_usage_suffix(usage);
             let step = format!(
-                "设备拍照请 MOSS 看图（{w}×{h}），问题「{safe_q}」→ 回答「{}」，照片：{file_label}",
+                "设备拍照请 MOSS 看图（{w}×{h}，耗时 {vision_ms}ms{usage_suffix}），问题「{safe_q}」→ 回答「{}」，照片：{file_label}",
                 data["answer"]
                     .as_str()
                     .unwrap_or("")
@@ -1649,11 +1816,16 @@ async fn explain(
                 "width": w,
                 "height": h,
                 "bytes": bytes.len(),
+                "orig_bytes": bytes.len(),
+                "model_bytes": sent_bytes,
+                "model_width": model_width,
+                "model_height": model_height,
+                "vision_ms": vision_ms,
                 "error": error,
             });
             crate::session::scrub_trace_value(&mut data);
             let step = format!(
-                "设备拍照请 MOSS 看图失败：{}",
+                "设备拍照请 MOSS 看图失败（耗时 {vision_ms}ms）：{}",
                 data["error"].as_str().unwrap_or("未知原因")
             );
             trace.record("voice", &flow, "vision", &step, data);
@@ -1662,12 +1834,11 @@ async fn explain(
     match inference {
         Ok(ok) => {
             let clean_text = ok.clean_text;
-            let url = ok.data_url;
             let generation = ok.generation;
             let photo_entry = Photo {
                 question: question.chars().take(200).collect(),
                 text: clean_text.chars().take(400).collect(),
-                data_url: url.clone(),
+                data_url: ok.data_url,
                 vision_auth_generation: generation,
             };
             // n235：若设备在推理期间已重连到新会话，禁止把旧会话迟到照片写入新会话上下文。
@@ -1678,6 +1849,8 @@ async fn explain(
                 }),
                 None => true,
             };
+            // 桌面预览保留原图字节与原始尺寸，不降质。
+            let preview_data_url = moss_voice_providers::vision::data_url(&mime, &bytes);
             shared.camera_preview.put_frame(
                 &permit.device,
                 CameraFrameInput {
@@ -1688,7 +1861,7 @@ async fn explain(
                     width: w,
                     height: h,
                     size_bytes: bytes.len(),
-                    data_url: url,
+                    data_url: preview_data_url,
                 },
                 unix_now(),
             );
@@ -1708,12 +1881,20 @@ async fn explain(
                 let _ = shared.vision_photos.take(&permit.device);
                 return fail(StatusCode::FORBIDDEN, "vision_revoked");
             }
-            record_vision_trace(Some(clean_text.clone()), None);
+            record_vision_trace(
+                Some(clean_text.clone()),
+                None,
+                ok.vision_ms,
+                ok.sent_bytes,
+                ok.model_width,
+                ok.model_height,
+                ok.usage,
+            );
             shared.vision_failures.clear(&permit.device);
             response(StatusCode::OK, json!({"success":true,"text":clean_text}))
         }
         Err(VisionInferenceError::Revoked) => fail(StatusCode::FORBIDDEN, "vision_revoked"),
-        Err(VisionInferenceError::Disabled) => {
+        Err(VisionInferenceError::Disabled { .. }) => {
             shared.vision_failures.record(
                 &permit.device,
                 VisionFailKind::Disabled,
@@ -1722,29 +1903,58 @@ async fn explain(
             record_vision_disabled_trace(&shared, &permit.device);
             fail(StatusCode::FORBIDDEN, "vision_disabled")
         }
-        Err(VisionInferenceError::Timeout) => {
+        Err(VisionInferenceError::Timeout { vision_ms }) => {
             shared.vision_failures.record(
                 &permit.device,
                 VisionFailKind::Timeout,
                 permit.started_at,
             );
-            record_vision_trace(None, Some("timeout".into()));
+            record_vision_trace(
+                None,
+                Some("timeout".into()),
+                vision_ms,
+                model.bytes.len(),
+                model.width,
+                model.height,
+                None,
+            );
             fail(StatusCode::GATEWAY_TIMEOUT, "vision_model_timeout")
         }
-        Err(VisionInferenceError::UnsupportedImage) => {
+        Err(VisionInferenceError::UnsupportedImage { vision_ms }) => {
             shared.vision_failures.record(
                 &permit.device,
                 VisionFailKind::UnsupportedImage,
                 permit.started_at,
             );
-            record_vision_trace(None, Some("unsupported_image".into()));
+            record_vision_trace(
+                None,
+                Some("unsupported_image".into()),
+                vision_ms,
+                model.bytes.len(),
+                model.width,
+                model.height,
+                None,
+            );
             fail(StatusCode::BAD_REQUEST, "vision_model_unsupported_image")
         }
-        Err(VisionInferenceError::Failed { code, detail, kind }) => {
+        Err(VisionInferenceError::Failed {
+            code,
+            detail,
+            kind,
+            vision_ms,
+        }) => {
             shared
                 .vision_failures
                 .record(&permit.device, kind, permit.started_at);
-            record_vision_trace(None, Some(detail));
+            record_vision_trace(
+                None,
+                Some(detail),
+                vision_ms,
+                model.bytes.len(),
+                model.width,
+                model.height,
+                None,
+            );
             fail(StatusCode::BAD_GATEWAY, code)
         }
     }
@@ -1823,6 +2033,19 @@ impl HostExplainError {
             }
         }
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct HostVisionTraceMetrics {
+    orig_width: u32,
+    orig_height: u32,
+    orig_bytes: usize,
+    model_bytes: Option<usize>,
+    model_width: Option<u32>,
+    model_height: Option<u32>,
+    capture_ms: u64,
+    vision_ms: u64,
+    usage: Option<VisionUsage>,
 }
 
 /// 统一多源语音看图执行器（n235）：
@@ -1937,17 +2160,12 @@ impl HostLook {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn emit_host_vision_trace(
         &self,
         context: &crate::conversation::ToolContext,
         turn_trace: Option<&crate::conversation::TurnTrace>,
         kind: crate::host_camera::HostCameraKind,
-        width: u32,
-        height: u32,
-        bytes_len: usize,
-        capture_ms: u64,
-        vision_ms: u64,
+        metrics: HostVisionTraceMetrics,
         answer: Option<&str>,
         error: Option<&str>,
     ) {
@@ -1965,6 +2183,17 @@ impl HostLook {
         } else {
             return;
         };
+        let HostVisionTraceMetrics {
+            orig_width: width,
+            orig_height: height,
+            orig_bytes: bytes_len,
+            model_bytes,
+            model_width,
+            model_height,
+            capture_ms,
+            vision_ms,
+            usage,
+        } = metrics;
         let mut data = if let Some(answer_text) = answer {
             json!({
                 "device_id": context.device_id,
@@ -1974,8 +2203,15 @@ impl HostLook {
                 "width": width,
                 "height": height,
                 "bytes": bytes_len,
+                "orig_bytes": bytes_len,
+                "model_bytes": model_bytes,
+                "model_width": model_width,
+                "model_height": model_height,
                 "capture_ms": capture_ms,
                 "vision_ms": vision_ms,
+                "prompt_tokens": usage.and_then(|u| u.prompt_tokens),
+                "completion_tokens": usage.and_then(|u| u.completion_tokens),
+                "total_tokens": usage.and_then(|u| u.total_tokens),
                 "answer": answer_text,
                 "error": Value::Null,
             })
@@ -1988,6 +2224,10 @@ impl HostLook {
                 "width": width,
                 "height": height,
                 "bytes": bytes_len,
+                "orig_bytes": bytes_len,
+                "model_bytes": model_bytes,
+                "model_width": model_width,
+                "model_height": model_height,
                 "capture_ms": capture_ms,
                 "vision_ms": vision_ms,
                 "error": error.unwrap_or("unknown"),
@@ -1995,8 +2235,9 @@ impl HostLook {
         };
         crate::session::scrub_trace_value(&mut data);
         let step = if answer.is_some() {
+            let usage_suffix = format_usage_suffix(usage);
             format!(
-                "{}纯内存看图完成（{width}×{height}，{bytes_len} B，采集 {capture_ms} ms / 识别 {vision_ms} ms）→ 回答「{}」",
+                "{}纯内存看图完成（{width}×{height}，{bytes_len} B，采集 {capture_ms} ms / 识别 {vision_ms} ms{usage_suffix}）→ 回答「{}」",
                 kind.label_zh(),
                 data["answer"]
                     .as_str()
@@ -2050,34 +2291,49 @@ impl HostLook {
                 context,
                 turn_trace.as_ref(),
                 kind,
-                frame.width,
-                frame.height,
-                frame.bytes.len(),
-                frame.capture_ms,
-                0,
+                HostVisionTraceMetrics {
+                    orig_width: frame.width,
+                    orig_height: frame.height,
+                    orig_bytes: frame.bytes.len(),
+                    capture_ms: frame.capture_ms,
+                    ..HostVisionTraceMetrics::default()
+                },
                 None,
                 Some("vision_busy"),
             );
             return Err(HostExplainError::Busy);
         };
         let bytes_len = frame.bytes.len();
-        let (w, h) = match validate_image_async(&frame.mime, &frame.bytes).await {
-            Ok(dim) => dim,
+        let prepared = match prepare_model_image_async(&frame.mime, &frame.bytes).await {
+            Ok(prepared) => prepared,
             Err(_) => {
                 self.emit_host_vision_trace(
                     context,
                     turn_trace.as_ref(),
                     kind,
-                    0,
-                    0,
-                    bytes_len,
-                    frame.capture_ms,
-                    0,
+                    HostVisionTraceMetrics {
+                        orig_bytes: bytes_len,
+                        capture_ms: frame.capture_ms,
+                        ..HostVisionTraceMetrics::default()
+                    },
                     None,
                     Some("vision_image_invalid"),
                 );
                 return Err(HostExplainError::InvalidImage);
             }
+        };
+        let (w, h) = (prepared.orig_width, prepared.orig_height);
+        let model = prepared.model;
+        let base_metrics = HostVisionTraceMetrics {
+            orig_width: w,
+            orig_height: h,
+            orig_bytes: bytes_len,
+            model_bytes: Some(model.bytes.len()),
+            model_width: Some(model.width),
+            model_height: Some(model.height),
+            capture_ms: frame.capture_ms,
+            vision_ms: 0,
+            usage: None,
         };
         if !auth.is_current().await {
             return Err(HostExplainError::Revoked);
@@ -2087,11 +2343,7 @@ impl HostLook {
                 context,
                 turn_trace.as_ref(),
                 kind,
-                w,
-                h,
-                bytes_len,
-                frame.capture_ms,
-                0,
+                base_metrics,
                 None,
                 Some("vision_disabled"),
             );
@@ -2102,11 +2354,7 @@ impl HostLook {
                 context,
                 turn_trace.as_ref(),
                 kind,
-                w,
-                h,
-                bytes_len,
-                frame.capture_ms,
-                0,
+                base_metrics,
                 None,
                 Some("vision_disabled"),
             );
@@ -2117,8 +2365,7 @@ impl HostLook {
             &auth,
             &factory,
             question,
-            &frame.mime,
-            &frame.bytes,
+            &model,
             crate::host_camera::HOST_VISION_TIMEOUT,
         )
         .await;
@@ -2127,9 +2374,12 @@ impl HostLook {
                 let photo_entry = Photo {
                     question: question.chars().take(200).collect(),
                     text: ok.clean_text.chars().take(400).collect(),
-                    data_url: ok.data_url.clone(),
+                    data_url: ok.data_url,
                     vision_auth_generation: ok.generation,
                 };
+                // 桌面预览保留原图字节与原始尺寸，不降质。
+                let preview_data_url =
+                    moss_voice_providers::vision::data_url(&frame.mime, &frame.bytes);
                 self.camera_preview.put_host_frame(
                     kind,
                     Some(&context.device_id),
@@ -2141,7 +2391,7 @@ impl HostLook {
                         width: w,
                         height: h,
                         size_bytes: bytes_len,
-                        data_url: ok.data_url,
+                        data_url: preview_data_url,
                     },
                     unix_now(),
                 );
@@ -2166,11 +2416,14 @@ impl HostLook {
                     context,
                     turn_trace.as_ref(),
                     kind,
-                    w,
-                    h,
-                    bytes_len,
-                    frame.capture_ms,
-                    ok.vision_ms,
+                    HostVisionTraceMetrics {
+                        model_bytes: Some(ok.sent_bytes),
+                        model_width: Some(ok.model_width),
+                        model_height: Some(ok.model_height),
+                        vision_ms: ok.vision_ms,
+                        usage: ok.usage,
+                        ..base_metrics
+                    },
                     Some(&ok.clean_text),
                     None,
                 );
@@ -2184,53 +2437,52 @@ impl HostLook {
                 })
             }
             Err(VisionInferenceError::Revoked) => Err(HostExplainError::Revoked),
-            Err(VisionInferenceError::Disabled) => {
+            Err(VisionInferenceError::Disabled { vision_ms }) => {
                 self.emit_host_vision_trace(
                     context,
                     turn_trace.as_ref(),
                     kind,
-                    w,
-                    h,
-                    bytes_len,
-                    frame.capture_ms,
-                    0,
+                    HostVisionTraceMetrics {
+                        vision_ms,
+                        ..base_metrics
+                    },
                     None,
                     Some("vision_disabled"),
                 );
                 Err(HostExplainError::Disabled)
             }
-            Err(VisionInferenceError::Timeout) => {
+            Err(VisionInferenceError::Timeout { vision_ms }) => {
                 self.emit_host_vision_trace(
                     context,
                     turn_trace.as_ref(),
                     kind,
-                    w,
-                    h,
-                    bytes_len,
-                    frame.capture_ms,
-                    0,
+                    HostVisionTraceMetrics {
+                        vision_ms,
+                        ..base_metrics
+                    },
                     None,
                     Some("vision_model_timeout"),
                 );
                 Err(HostExplainError::Timeout)
             }
-            Err(VisionInferenceError::UnsupportedImage) => {
+            Err(VisionInferenceError::UnsupportedImage { vision_ms }) => {
                 self.emit_host_vision_trace(
                     context,
                     turn_trace.as_ref(),
                     kind,
-                    w,
-                    h,
-                    bytes_len,
-                    frame.capture_ms,
-                    0,
+                    HostVisionTraceMetrics {
+                        vision_ms,
+                        ..base_metrics
+                    },
                     None,
                     Some("vision_model_unsupported_image"),
                 );
                 Err(HostExplainError::UnsupportedImage)
             }
             Err(VisionInferenceError::Failed {
-                kind: fail_kind, ..
+                kind: fail_kind,
+                vision_ms,
+                ..
             }) => {
                 let err = match fail_kind {
                     VisionFailKind::Busy => HostExplainError::Busy,
@@ -2247,11 +2499,10 @@ impl HostLook {
                     context,
                     turn_trace.as_ref(),
                     kind,
-                    w,
-                    h,
-                    bytes_len,
-                    frame.capture_ms,
-                    0,
+                    HostVisionTraceMetrics {
+                        vision_ms,
+                        ..base_metrics
+                    },
                     None,
                     Some(err.code()),
                 );
@@ -2498,11 +2749,10 @@ impl HostLook {
                             context,
                             turn_trace.as_ref(),
                             kind,
-                            0,
-                            0,
-                            0,
-                            capture_began.elapsed().as_millis() as u64,
-                            0,
+                            HostVisionTraceMetrics {
+                                capture_ms: capture_began.elapsed().as_millis() as u64,
+                                ..HostVisionTraceMetrics::default()
+                            },
                             None,
                             Some(err.code()),
                         );
@@ -3155,6 +3405,7 @@ mod http_tests {
             flag: Arc<AtomicBool>,
             calls: Arc<AtomicUsize>,
             reply: &'static str,
+            expected_mime: &'static str,
         }
         impl VisionProvider for ProbingFlagProvider {
             fn explain<'a>(
@@ -3164,7 +3415,7 @@ mod http_tests {
                 data: &'a [u8],
             ) -> BoxFuture<'a, Result<String, VisionFailure>> {
                 Box::pin(async move {
-                    assert_eq!(mime, "image/png");
+                    assert_eq!(mime, self.expected_mime);
                     assert!(!data.is_empty());
                     self.calls.fetch_add(1, Ordering::SeqCst);
                     self.flag.store(true, Ordering::Release);
@@ -3202,7 +3453,8 @@ mod http_tests {
             }
         }
 
-        // Case A：冷启动对话模型首次看图——explain 成功后才把探针标志置 true，首张照片必须立刻留进上下文
+        // Case A：冷启动对话模型首次看图——explain 成功后才把探针标志置 true，首张照片必须立刻留进上下文；
+        // 送模型前已统一预处理为干净 JPEG
         let flag_a = Arc::new(AtomicBool::new(false));
         let calls_a = Arc::new(AtomicUsize::new(0));
         let registry_a = Arc::new(TestRegistry::new());
@@ -3212,6 +3464,7 @@ mod http_tests {
                 flag: flag_a.clone(),
                 calls: calls_a.clone(),
                 reply: "冷启动首图描述",
+                expected_mime: "image/jpeg",
             }),
             probe_provider: None,
             keep_allowed: flag_a.clone(),
@@ -3256,6 +3509,7 @@ mod http_tests {
                 flag: flag_b.clone(),
                 calls: probe_calls.clone(),
                 reply: "探针通过",
+                expected_mime: "image/png",
             })),
             keep_allowed: flag_b.clone(),
         });
@@ -3931,6 +4185,348 @@ mod http_tests {
             );
         });
     }
+
+    #[test]
+    fn vision_trace_records_usage_bytes_model_dims_and_vision_ms_for_xiaozhi_and_host_look() {
+        struct UsageRecordingProvider {
+            recorded: Mutex<Vec<(String, Vec<u8>)>>,
+            usage: Option<VisionUsage>,
+            fail: Option<VisionFailure>,
+        }
+        impl VisionProvider for UsageRecordingProvider {
+            fn explain<'a>(
+                &'a self,
+                _: &'a str,
+                _: &'a str,
+                _: &'a [u8],
+            ) -> BoxFuture<'a, Result<String, VisionFailure>> {
+                Box::pin(async {
+                    unreachable!("run_guarded_vision_inference must call explain_with_meta")
+                })
+            }
+            fn explain_with_meta<'a>(
+                &'a self,
+                _: &'a str,
+                mime: &'a str,
+                image: &'a [u8],
+            ) -> BoxFuture<'a, Result<VisionReply, VisionFailure>> {
+                self.recorded
+                    .lock()
+                    .unwrap()
+                    .push((mime.to_owned(), image.to_vec()));
+                let usage = self.usage;
+                let fail = self.fail;
+                Box::pin(async move {
+                    if let Some(err) = fail {
+                        return Err(err);
+                    }
+                    Ok(VisionReply {
+                        text: "台面有一块椴木板。".into(),
+                        usage,
+                    })
+                })
+            }
+        }
+        struct DynamicFactory {
+            provider: Arc<dyn VisionProvider>,
+        }
+        impl VisionFactory for DynamicFactory {
+            fn ready(&self) -> bool {
+                true
+            }
+            fn open(&self) -> Option<VisionSession> {
+                Some(VisionSession {
+                    provider: self.provider.clone(),
+                    generation: 3,
+                })
+            }
+            fn still_current(&self, generation: u64) -> bool {
+                generation == 3
+            }
+        }
+
+        fn make_2000x1000_rgba_png() -> Vec<u8> {
+            let mut img = image::RgbaImage::new(2000, 1000);
+            for (x, _, px) in img.enumerate_pixels_mut() {
+                *px = if x < 1000 {
+                    image::Rgba([0, 0, 0, 0])
+                } else {
+                    image::Rgba([24, 144, 255, 255])
+                };
+            }
+            let mut out = Cursor::new(Vec::new());
+            DynamicImage::ImageRgba8(img)
+                .write_to(&mut out, ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        }
+
+        fn read_first_saved_trace_file(root: &std::path::Path) -> (String, Vec<u8>) {
+            for day in std::fs::read_dir(root).unwrap().flatten() {
+                let files_dir = day.path().join("voice-files");
+                if let Ok(entries) = std::fs::read_dir(files_dir)
+                    && let Some(entry) = entries.flatten().next()
+                {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let bytes = std::fs::read(entry.path()).unwrap();
+                    return (name, bytes);
+                }
+            }
+            panic!("expected a saved trace file under {}", root.display());
+        }
+
+        fn wait_for_vision_event(trace_dir: &std::path::Path) -> Value {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                let text = read_timeline_text(trace_dir);
+                for line in text.lines() {
+                    if let Ok(val) = serde_json::from_str::<Value>(line)
+                        && val["kind"] == "vision"
+                    {
+                        return val;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!(
+                "timed out waiting for vision event in {}",
+                trace_dir.display()
+            );
+        }
+
+        let orig_png = make_2000x1000_rgba_png();
+        let expected_usage = VisionUsage {
+            prompt_tokens: Some(312),
+            completion_tokens: Some(48),
+            total_tokens: Some(360),
+        };
+
+        // 1) 小智 /mcp/vision/explain：送模型为 1568×784 JPEG，过程记录含全量字节/尺寸/耗时/token，
+        // save_file 与桌面 preview 均原样保留原始 PNG 字节
+        let xz_provider = Arc::new(UsageRecordingProvider {
+            recorded: Mutex::new(Vec::new()),
+            usage: Some(expected_usage),
+            fail: None,
+        });
+        let temp_xz = tempfile::tempdir().unwrap();
+        enable_process_trace(temp_xz.path());
+        let xz_trace = laser_runtime::ProcessTrace::new(temp_xz.path());
+        let mut conv = crate::Conversation::new(
+            Arc::new(crate::RevokedAsr::new("unused")),
+            Arc::new(crate::RevokedLlm::new("unused")),
+            Arc::new(crate::RevokedTts::new("unused")),
+            Arc::new(crate::NoTools),
+            crate::ConversationSettings::default(),
+        );
+        conv.process_trace = Some(xz_trace.clone());
+        let xz_server = VoiceServer::start(
+            ServerConfig {
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ws_port: 0,
+                http_port: 0,
+                mode: crate::ServerMode::Chat,
+                conversation: Some(Arc::new(conv)),
+                vision: Some(Arc::new(DynamicFactory {
+                    provider: xz_provider.clone(),
+                })),
+                ..ServerConfig::default()
+            },
+            Arc::new(TestRegistry::new()),
+        )
+        .unwrap();
+        let resp = post(
+            xz_server.http_port(),
+            Some(&token()),
+            multipart(&orig_png, "image/png", false),
+        );
+        assert_eq!(resp.status().as_u16(), 200);
+        let xz_event = wait_for_vision_event(&xz_trace.dir());
+        let xz_recorded = xz_provider.recorded.lock().unwrap();
+        assert_eq!(xz_recorded.len(), 1);
+        assert_eq!(xz_recorded[0].0, "image/jpeg");
+        let sent_xz_img =
+            image::load_from_memory_with_format(&xz_recorded[0].1, ImageFormat::Jpeg).unwrap();
+        assert_eq!(sent_xz_img.width(), 1568);
+        assert_eq!(sent_xz_img.height(), 784);
+        assert!(xz_event["vision_ms"].is_u64(), "{xz_event}");
+        assert_eq!(xz_event["orig_bytes"], orig_png.len());
+        assert_eq!(xz_event["model_bytes"], xz_recorded[0].1.len());
+        assert_eq!(xz_event["model_width"], 1568);
+        assert_eq!(xz_event["model_height"], 784);
+        assert_eq!(xz_event["prompt_tokens"], 312);
+        assert_eq!(xz_event["completion_tokens"], 48);
+        assert_eq!(xz_event["total_tokens"], 360);
+        let xz_step = xz_event["step"].as_str().unwrap_or("");
+        assert!(xz_step.contains("token 312→48"), "{xz_step}");
+        assert!(xz_step.contains("ms"), "{xz_step}");
+        assert_eq!(count_saved_trace_files(&xz_trace.dir()), 1);
+        let (saved_name, saved_bytes) = read_first_saved_trace_file(&xz_trace.dir());
+        assert!(saved_name.ends_with(".png"), "{saved_name}");
+        assert_eq!(
+            saved_bytes, orig_png,
+            "小智成功路径 save_file 必须逐字节保留原图"
+        );
+        let preview_view = xz_server.camera_frame_view(DEVICE, None);
+        assert_eq!(preview_view["frame"]["mime"], "image/png");
+        assert_eq!(preview_view["frame"]["width"], 2000);
+        assert_eq!(preview_view["frame"]["height"], 1000);
+        assert_eq!(preview_view["frame"]["size_bytes"], orig_png.len());
+        assert!(
+            preview_view["frame"]["data_url"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("data:image/png;base64,")
+        );
+        drop(xz_recorded);
+        xz_server.stop();
+
+        // 2) 主机摄像头 HostLook::explain_host_frame_with_trace：同样补齐字节/尺寸/token，且零 save_file
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let host_provider = Arc::new(UsageRecordingProvider {
+            recorded: Mutex::new(Vec::new()),
+            usage: Some(expected_usage),
+            fail: None,
+        });
+        let temp_host = tempfile::tempdir().unwrap();
+        enable_process_trace(temp_host.path());
+        let host_trace = laser_runtime::ProcessTrace::new(temp_host.path());
+        let preview = Arc::new(CameraPreviewStore::default());
+        let cam = Arc::new(StaticHostCamera {
+            captures: AtomicUsize::new(0),
+            avail: crate::host_camera::HostCameraAvailability {
+                lan_available: true,
+                lan_reason: None,
+                usb_available: true,
+                usb_reason: None,
+            },
+            frame_bytes: orig_png.clone(),
+            fail_with: None,
+        });
+        let host_look = HostLook::new(
+            crate::host_camera::CameraCapture::new(
+                cam,
+                Arc::new(crate::host_camera::VoiceCamerasPolicy::default),
+            ),
+            Some(Arc::new(DynamicFactory {
+                provider: host_provider.clone(),
+            })),
+            Arc::new(VisionQuotas::default()),
+            Arc::new(VisionPhotos::default()),
+            preview.clone(),
+            Some(host_trace.clone()),
+        );
+        let ctx = crate::conversation::ToolContext {
+            device_id: DEVICE.into(),
+            session_id: "sess-host-usage".into(),
+        };
+        let frame = crate::host_camera::HostCameraFrame {
+            kind: crate::host_camera::HostCameraKind::Usb,
+            mime: "image/png".into(),
+            bytes: orig_png.clone(),
+            width: 2000,
+            height: 1000,
+            capture_ms: 18,
+        };
+        let explained = runtime
+            .block_on(host_look.explain_host_frame_with_trace(
+                &ctx,
+                crate::host_camera::HostCameraKind::Usb,
+                "这是什么？",
+                frame,
+                Some(Arc::new(AtomicBool::new(true))),
+                None,
+            ))
+            .unwrap();
+        assert_eq!(explained.width, 2000);
+        assert_eq!(explained.height, 1000);
+        assert_eq!(explained.bytes, orig_png.len());
+        let host_event = wait_for_vision_event(&host_trace.dir());
+        let host_recorded = host_provider.recorded.lock().unwrap();
+        assert_eq!(host_recorded.len(), 1);
+        assert_eq!(host_recorded[0].0, "image/jpeg");
+        assert!(host_event["vision_ms"].is_u64(), "{host_event}");
+        assert_eq!(host_event["orig_bytes"], orig_png.len());
+        assert_eq!(host_event["model_bytes"], host_recorded[0].1.len());
+        assert_eq!(host_event["model_width"], 1568);
+        assert_eq!(host_event["model_height"], 784);
+        assert_eq!(host_event["prompt_tokens"], 312);
+        assert_eq!(host_event["completion_tokens"], 48);
+        assert_eq!(host_event["total_tokens"], 360);
+        let host_step = host_event["step"].as_str().unwrap_or("");
+        assert!(host_step.contains("token 312→48"), "{host_step}");
+        assert_eq!(
+            count_saved_trace_files(&host_trace.dir()),
+            0,
+            "主机摄像头严禁调用 save_file 落盘"
+        );
+        let host_preview = preview
+            .host_snapshot(crate::host_camera::HostCameraKind::Usb, None)
+            .frame
+            .expect("主机预览帧应存在");
+        assert_eq!(host_preview.mime, "image/png");
+        assert_eq!(host_preview.width, 2000);
+        assert_eq!(host_preview.height, 1000);
+        assert_eq!(host_preview.size_bytes, orig_png.len());
+        assert!(host_preview.data_url.starts_with("data:image/png;base64,"));
+
+        // 3) 小智失败路径：记录 vision_ms / orig_bytes / model_bytes，仍零落盘且不记问题原文
+        let fail_provider = Arc::new(UsageRecordingProvider {
+            recorded: Mutex::new(Vec::new()),
+            usage: None,
+            fail: Some(VisionFailure::Upstream),
+        });
+        let temp_fail = tempfile::tempdir().unwrap();
+        enable_process_trace(temp_fail.path());
+        let fail_trace = laser_runtime::ProcessTrace::new(temp_fail.path());
+        let mut fail_conv = crate::Conversation::new(
+            Arc::new(crate::RevokedAsr::new("unused")),
+            Arc::new(crate::RevokedLlm::new("unused")),
+            Arc::new(crate::RevokedTts::new("unused")),
+            Arc::new(crate::NoTools),
+            crate::ConversationSettings::default(),
+        );
+        fail_conv.process_trace = Some(fail_trace.clone());
+        let fail_server = VoiceServer::start(
+            ServerConfig {
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ws_port: 0,
+                http_port: 0,
+                mode: crate::ServerMode::Chat,
+                conversation: Some(Arc::new(fail_conv)),
+                vision: Some(Arc::new(DynamicFactory {
+                    provider: fail_provider.clone(),
+                })),
+                ..ServerConfig::default()
+            },
+            Arc::new(TestRegistry::new()),
+        )
+        .unwrap();
+        let mut fail_body = Vec::new();
+        part(
+            &mut fail_body,
+            "question",
+            None,
+            "私密失败问题绝不落盘".as_bytes(),
+        );
+        part(&mut fail_body, "image", Some("image/png"), &orig_png);
+        fail_body.extend_from_slice(b"--boundary--\r\n");
+        let fail_resp = post(fail_server.http_port(), Some(&token()), fail_body);
+        assert_eq!(fail_resp.status().as_u16(), 502);
+        let fail_event = wait_for_vision_event(&fail_trace.dir());
+        assert!(fail_event["vision_ms"].is_u64(), "{fail_event}");
+        assert_eq!(fail_event["orig_bytes"], orig_png.len());
+        assert!(fail_event["model_bytes"].is_u64(), "{fail_event}");
+        assert_eq!(fail_event["model_width"], 1568);
+        assert_eq!(fail_event["model_height"], 784);
+        assert!(fail_event.get("question").is_none());
+        let fail_timeline = read_timeline_text(&fail_trace.dir());
+        assert!(!fail_timeline.contains("私密失败问题绝不落盘"));
+        assert_eq!(count_saved_trace_files(&fail_trace.dir()), 0);
+        fail_server.stop();
+    }
 }
 
 #[cfg(test)]
@@ -3961,6 +4557,162 @@ mod tests {
             validate_image(b"jpeg bytes", "image/svg+xml"),
             Err(StatusCode::UNSUPPORTED_MEDIA_TYPE)
         );
+    }
+
+    #[test]
+    fn prepare_model_image_downscales_4096x2048_rgba_png_onto_white_jpeg() {
+        let mut img = image::RgbaImage::new(4096, 2048);
+        for (x, _, px) in img.enumerate_pixels_mut() {
+            *px = if x < 2048 {
+                // 全透明黑色：若不做白底合成直接转 RGB 会变纯黑 [0, 0, 0]
+                image::Rgba([0, 0, 0, 0])
+            } else {
+                image::Rgba([255, 0, 0, 255])
+            };
+        }
+        let mut png_buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .unwrap();
+        let png_bytes = png_buf.into_inner();
+
+        let prepared = prepare_model_image(&png_bytes, "image/png").unwrap();
+        assert_eq!(prepared.orig_width, 4096);
+        assert_eq!(prepared.orig_height, 2048);
+        assert_eq!(prepared.model.mime, "image/jpeg");
+        assert_eq!(prepared.model.width, 1568);
+        assert_eq!(prepared.model.height, 784);
+        assert_eq!(
+            image::guess_format(&prepared.model.bytes).unwrap(),
+            ImageFormat::Jpeg
+        );
+
+        let decoded = image::load_from_memory_with_format(&prepared.model.bytes, ImageFormat::Jpeg)
+            .unwrap()
+            .into_rgb8();
+        assert_eq!(decoded.dimensions(), (1568, 784));
+        let transparent_region = decoded.get_pixel(200, 392).0;
+        assert!(
+            transparent_region[0] >= 250
+                && transparent_region[1] >= 250
+                && transparent_region[2] >= 250,
+            "透明像素必须按白底合成，不能变黑：{transparent_region:?}"
+        );
+        let red_region = decoded.get_pixel(1368, 392).0;
+        assert!(
+            red_region[0] >= 230 && red_region[1] <= 30 && red_region[2] <= 30,
+            "不透明红区应保持红色：{red_region:?}"
+        );
+    }
+
+    #[test]
+    fn prepare_model_image_keeps_640x480_jpeg_size_strips_exif_gps_and_applies_orientation() {
+        fn inject_app1(raw_jpeg: &[u8], payload: &[u8]) -> Vec<u8> {
+            assert!(raw_jpeg.starts_with(&[0xFF, 0xD8]));
+            let seg_len = u16::try_from(payload.len() + 2).unwrap();
+            let mut out = Vec::with_capacity(raw_jpeg.len() + payload.len() + 4);
+            out.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE1]);
+            out.extend_from_slice(&seg_len.to_be_bytes());
+            out.extend_from_slice(payload);
+            out.extend_from_slice(&raw_jpeg[2..]);
+            out
+        }
+
+        fn jpeg_has_app1_marker(bytes: &[u8]) -> bool {
+            let mut i = 2;
+            while i + 1 < bytes.len() {
+                if bytes[i] != 0xFF {
+                    break;
+                }
+                while i < bytes.len() && bytes[i] == 0xFF {
+                    i += 1;
+                }
+                if i >= bytes.len() {
+                    break;
+                }
+                let marker = bytes[i];
+                i += 1;
+                // SOS 或 EOI 之后进入熵编码区，不再有元数据头段
+                if marker == 0xDA || marker == 0xD9 {
+                    break;
+                }
+                if marker == 0xE1 {
+                    return true;
+                }
+                if (0xD0..=0xD8).contains(&marker) || marker == 0x01 {
+                    continue;
+                }
+                if i + 2 > bytes.len() {
+                    break;
+                }
+                let len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+                if len < 2 || i + len > bytes.len() {
+                    break;
+                }
+                i += len;
+            }
+            false
+        }
+
+        // Case 1: 640×480 小图 JPEG 含 APP1 EXIF/GPS 假字节 → 尺寸保持 640×480 不放大，且剥离 APP1/GPS
+        let mut raw_small = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(640, 480)
+            .write_to(&mut raw_small, ImageFormat::Jpeg)
+            .unwrap();
+        let gps_marker = b"GPS_SECRET_COORD_39N_116E";
+        let mut fake_app1 = b"Exif\0\0".to_vec();
+        fake_app1.extend_from_slice(gps_marker);
+        let jpeg_with_gps = inject_app1(&raw_small.into_inner(), &fake_app1);
+        assert!(jpeg_has_app1_marker(&jpeg_with_gps));
+        assert!(
+            jpeg_with_gps
+                .windows(gps_marker.len())
+                .any(|w| w == gps_marker)
+        );
+
+        let prepared = prepare_model_image(&jpeg_with_gps, "image/jpeg").unwrap();
+        assert_eq!(prepared.orig_width, 640);
+        assert_eq!(prepared.orig_height, 480);
+        assert_eq!(prepared.model.mime, "image/jpeg");
+        assert_eq!(prepared.model.width, 640);
+        assert_eq!(prepared.model.height, 480);
+        assert!(
+            !jpeg_has_app1_marker(&prepared.model.bytes),
+            "重编码后不得保留 APP1 EXIF 段"
+        );
+        assert!(
+            !prepared
+                .model
+                .bytes
+                .windows(gps_marker.len())
+                .any(|w| w == gps_marker),
+            "重编码后不得保留 GPS 敏感字节"
+        );
+
+        // Case 2: 含 EXIF Orientation=6 (Rotate90) 的 16×8 JPEG → 自动纠偏为 8×16 且剥离 APP1
+        let mut raw_rect = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(16, 8)
+            .write_to(&mut raw_rect, ImageFormat::Jpeg)
+            .unwrap();
+        let mut exif_rot90 = Vec::new();
+        exif_rot90.extend_from_slice(b"Exif\0\0");
+        exif_rot90.extend_from_slice(&[
+            b'I', b'I', 42, 0, // Little-endian TIFF header
+            8, 0, 0, 0, // IFD0 offset = 8
+            1, 0, // 1 entry
+            0x12, 0x01, // Tag 0x0112 (Orientation)
+            3, 0, // Type SHORT
+            1, 0, 0, 0, // Count 1
+            6, 0, 0, 0, // Value 6 = Rotate90
+            0, 0, 0, 0, // Next IFD = 0
+        ]);
+        let jpeg_rot90 = inject_app1(&raw_rect.into_inner(), &exif_rot90);
+        let oriented = prepare_model_image(&jpeg_rot90, "image/jpeg").unwrap();
+        assert_eq!(oriented.orig_width, 16);
+        assert_eq!(oriented.orig_height, 8);
+        assert_eq!(oriented.model.width, 8);
+        assert_eq!(oriented.model.height, 16);
+        assert!(!jpeg_has_app1_marker(&oriented.model.bytes));
     }
     /// 2026-10-16：照片只在内存、按设备只留最新一张、取走即删；转成的一条多模态用户消息
     /// 只复述问题与当时解释，不伪造内容。

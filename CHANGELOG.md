@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 优化大模型看图预处理、固定回答要求与用量耗时记录（Batch 1：#1 + #3 + #4）
+
+- **现象**：小智与局域网上传照片仅解码校验未缩放重压（允许 4096px/5MB 与 PNG 原样发给模型）；看图请求缺少固定回答要求且文字在图片前；未解析上游 token `usage`，小智过程记录缺少 `vision_ms`。
+- **根因与修复**：`moss-voice-server/src/vision.rs` 改为单次解码校验后顺手用 `image` 内置 `orientation()` 纠偏、RGBA 白底合成、超长边 `>1568` 等比缩放并统一重压 JPEG 85（剥离 EXIF/GPS，绝不放大；小智成功 `trace.save_file` 与桌面预览仍保原图，主机摄像头仍零落盘）；`moss-voice-providers/src/vision.rs` 新增固定 `VISION_SYSTEM_PROMPT`（简短口语、原样抄字、看不清直说、≤150 字）并调整为图片在前文字在后，新增带默认实现的 `VisionProvider::explain_with_meta` 安全解析 `usage`（`ProbingVisionProvider` 同步透传防丢用量）；两端过程记录补齐 `vision_ms`、`orig_bytes`、`model_bytes`、`model_width`、`model_height` 及 token 字段（失败路径仅补 `vision_ms`，仍零落盘不记问题原文）。
+- **验证**：`verify.mjs --finish --serial` 全绿（199.5s）：分层/规范/`rustfmt`、脚本 143/143、全工作区 `clippy -D warnings`、nextest 全工作区 PASS（129.3s；定向 3 包 869/869 含 vision 79/79）与桌面快更（`moss-desktop` 签后 SHA-256 `da042721…`）；Opus 快审无问题。真机厂商 token/耗时及个别不收 `system` 角色的兼容模型待实测（`unverified`）；Win 分支待 CI（`partial`）。
+- **关联**：`crates/moss-voice-providers/src/vision.rs`、`crates/moss-voice-server/src/vision.rs`、`crates/moss-voice-host/src/builtin/vision.rs`、`docs/developer/{safety,api-contracts}.md`、`docs/integration/revisions/native-voice-spec.md`。
+
 ### 接通语音多源看图宿主桥接、主窗口授权命令与设置界面，并升级 3 帧清晰度择优（n235 Phase 2+3）
 
 - **现象**：n235 Phase 0+1 尚未接入 `moss-voice-host`、桌面主窗口授权命令、通知派发与设置/摄像头页界面；抓拍单取首帧易遇虚焦糊图。
