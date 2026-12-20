@@ -808,7 +808,10 @@ impl DebugApiGate {
             ));
         }
         if let Some(raw_host) = headers.get(axum::http::header::HOST) {
-            let valid_host = raw_host.to_str().ok().is_some_and(is_allowed_loopback_host);
+            let valid_host = raw_host
+                .to_str()
+                .ok()
+                .is_some_and(moss_ai_protocol::ssrf::is_allowed_strict_loopback_host_header);
             if !valid_host {
                 return Err((
                     StatusCode::FORBIDDEN,
@@ -910,49 +913,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
-}
-
-fn is_allowed_loopback_host(host: &str) -> bool {
-    let trimmed = host.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let (name, port) = if trimmed.starts_with('[') {
-        let Some(end) = trimmed.find(']') else {
-            return false;
-        };
-        let rest = &trimmed[end + 1..];
-        let port = match rest {
-            "" => None,
-            _ => match rest.strip_prefix(':') {
-                Some(p) => Some(p),
-                None => return false,
-            },
-        };
-        (&trimmed[..=end], port)
-    } else {
-        match trimmed.split_once(':') {
-            Some((name, port)) => (name, Some(port)),
-            None => (trimmed, None),
-        }
-    };
-    if let Some(port) = port
-        && (port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return false;
-    }
-    if name.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    if let Ok(v4) = name.parse::<Ipv4Addr>() {
-        return v4.is_loopback();
-    }
-    if let Some(inner) = name.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
-        && let Ok(v6) = inner.parse::<std::net::Ipv6Addr>()
-    {
-        return v6.is_loopback();
-    }
-    false
 }
 
 const DEBUG_JSON_BODY_LIMIT: usize = 64 * 1024;
@@ -1822,15 +1782,20 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.0, StatusCode::UNAUTHORIZED);
 
-        // 正确令牌 + 回环 Host 放行；非回环 Host（DNS 重绑定）拒绝
-        let mut bad_host = dummy_headers(Some("secret-token-123"), None);
-        bad_host.insert(
-            axum::http::header::HOST,
-            "evil.example:18009".parse().unwrap(),
-        );
-        let err = gate.verify(&bad_host, loopback).unwrap_err();
-        assert_eq!(err.0, StatusCode::FORBIDDEN);
-        assert_eq!(err.1["error"], "host_not_allowed");
+        // 正确令牌 + 回环 Host 放行；非回环或畸形 Host（DNS 重绑定 / 括号包裹域名或 IPv4 / 越界端口）拒绝
+        for rejected_host in [
+            "evil.example:18009",
+            "[localhost]:18009",
+            "[127.0.0.1]:18009",
+            "localhost:99999",
+            "::1",
+        ] {
+            let mut bad_host = dummy_headers(Some("secret-token-123"), None);
+            bad_host.insert(axum::http::header::HOST, rejected_host.parse().unwrap());
+            let err = gate.verify(&bad_host, loopback).unwrap_err();
+            assert_eq!(err.0, StatusCode::FORBIDDEN, "应拒绝 Host {rejected_host}");
+            assert_eq!(err.1["error"], "host_not_allowed");
+        }
 
         for ok_host in ["127.0.0.1:18009", "localhost:18009", "[::1]:18009"] {
             let mut h = dummy_headers(Some("secret-token-123"), None);

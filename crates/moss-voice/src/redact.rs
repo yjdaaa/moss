@@ -1,24 +1,10 @@
 //! 日志脱敏（技术书 §9.4.3，验收 A-66）：形如密钥的字段值替换为 `***`。
 //!
-//! 识别 `api_key` / `api-key` / `apikey` / `authorization` / `token` / `access_token` /
-//! `secret` / `password` 后紧跟（可带引号的）`:` 或 `=` 的写法，以及 `Bearer` / `Basic` 前缀；
+//! 识别 `laser_runtime::redact::STRONG_MARKERS` 全部 17 个关键词（含 `api_key` / `client_secret` /
+//! `private_key` / `passwd` / `x-api-key` / `authorization` / `token` 等）后紧跟（可带引号的）`:` 或 `=` 的写法，以及 `Bearer` / `Basic` 前缀；
 //! 只替换值，保留字段名，便于排查。`tokens_used` 这类以关键词开头但不是该字段的名字不受影响。
 
-const MARKERS: [&str; 13] = [
-    "x-api-access-key",
-    "access_token",
-    "access_key",
-    "access-key",
-    "api_key",
-    "api-key",
-    "apikey",
-    "app_key",
-    "app-key",
-    "authorization",
-    "password",
-    "secret",
-    "token",
-];
+use laser_runtime::redact::STRONG_MARKERS;
 
 fn is_name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
@@ -117,7 +103,7 @@ fn match_marker(chars: &[char], lower: &[char], index: usize) -> Option<(usize, 
     {
         return None;
     }
-    for marker in MARKERS {
+    for marker in STRONG_MARKERS {
         let marker: Vec<char> = marker.chars().collect();
         let end = index + marker.len();
         if end > lower.len() || lower[index..end] != marker[..] {
@@ -276,6 +262,12 @@ mod tests {
             ("password = hunter2 ok", "password = *** ok"),
             ("LLM_API-KEY: k1", "LLM_API-KEY: ***"),
             ("x_api_key=abc", "x_api_key=***"),
+            ("client_secret=cs_val", "client_secret=***"),
+            ("private_key: pk_val", "private_key: ***"),
+            ("passwd = pw_val", "passwd = ***"),
+            ("X-API-Key: xk_val", "X-API-Key: ***"),
+            ("x-api-access-key: xak_val", "x-api-access-key: ***"),
+            ("app_key=ak_val", "app_key=***"),
         ];
         for (input, expected) in cases {
             assert_eq!(redact_line(input), expected, "{input}");

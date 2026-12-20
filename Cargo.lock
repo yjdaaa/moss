@@ -3591,6 +3591,7 @@ dependencies = [
  "laser-runtime",
  "lunar_rust",
  "mdns-sd",
+ "moss-ai-protocol",
  "moss-voice",
  "moss-voice-local-proto",
  "moss-voice-providers",

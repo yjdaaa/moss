@@ -1,7 +1,7 @@
 //! 防 SSRF 纯判定逻辑：公网单播 IPv4/IPv6 严格白名单、本机回环口径与媒体下载 URL 路径门禁。
 
 use crate::url::{canonical_origin, raw_path_has_traversal, reject_malformed_or_dot_url};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use url::{Host, Url};
 
 /// 本机聚合网关自托管媒体文件允许的同源回环路径前缀白名单。
@@ -49,6 +49,95 @@ pub fn is_loopback_host(host: &str) -> bool {
     clean.eq_ignore_ascii_case("127.0.0.1")
         || clean.eq_ignore_ascii_case("localhost")
         || clean == "::1"
+}
+
+/// 剥离 `Host` 头或主机片段中的可选 `:port`（端口须为合法 `u16` 十进制纯数字），
+/// 方括号 IPv6 字面量保留外层 `[...]`；空串、`[]`、未加方括号的裸 IPv6 或非法端口返回 `None`。
+pub fn host_name_without_port(host: &str) -> Option<&str> {
+    if host.is_empty() {
+        return None;
+    }
+    let (name, port) = if host.starts_with('[') {
+        let end = host.find(']')?;
+        let rest = &host[end + 1..];
+        let port = match rest {
+            "" => None,
+            _ => Some(rest.strip_prefix(':')?),
+        };
+        (&host[..=end], port)
+    } else {
+        match host.split_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (host, None),
+        }
+    };
+    if name.is_empty() || name == "[]" {
+        return None;
+    }
+    if let Some(port) = port
+        && (port.is_empty()
+            || !port.bytes().all(|byte| byte.is_ascii_digit())
+            || port.parse::<u16>().is_err())
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// 严格校验 HTTP `Host` 请求头是否为本机回环目标（防 DNS 重绑定）：
+/// - 端口可选，出现时必须为合法 `u16` 十进制纯数字；
+/// - 方括号字面量 `[...]` 内部必须解析为回环 `Ipv6Addr`（如 `[::1]`、`[0:0:0:0:0:0:0:1]`，拒绝 `[localhost]`、`[127.0.0.1]`、`[evil]`）；
+/// - 非方括号主机名仅放行 `localhost`（不区分大小写）或回环 `Ipv4Addr`（`127.0.0.0/8`）。
+pub fn is_allowed_strict_loopback_host_header(raw_host: &str) -> bool {
+    let Some(name) = host_name_without_port(raw_host.trim()) else {
+        return false;
+    };
+    if let Some(inner) = name
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return inner.parse::<Ipv6Addr>().is_ok_and(|v6| v6.is_loopback());
+    }
+    name.eq_ignore_ascii_case("localhost")
+        || name.parse::<Ipv4Addr>().is_ok_and(|v4| v4.is_loopback())
+}
+
+/// 判断主机名是否为本机回环或常规局域网私网地址（用于联网插件明文 HTTP 白名单）：
+/// 放行 `localhost`、IPv4 回环与 RFC1918 私网（`10/8`、`172.16/12`、`192.168/16`）、IPv6 回环与 ULA（`fc00::/7`）；
+/// 显式排除链路本地 `169.254.0.0/16`（含云元数据 `169.254.169.254`）、CGNAT `100.64.0.0/10` 与 `fe80::/10`。
+pub fn is_lan_private_or_loopback_host(host: &str) -> bool {
+    let clean = host.trim().trim_matches(['[', ']']);
+    if clean.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match clean.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_private() || v4.is_loopback(),
+        Ok(IpAddr::V6(v6)) => v6.is_loopback() || v6.is_unique_local(),
+        Err(_) => false,
+    }
+}
+
+/// 判断主机名是否为本机回环或广义局域网/组网私网地址（用于自建语音服务明文 HTTP 白名单）：
+/// 放行 `localhost`、IPv4 回环 / RFC1918 私网 / 链路本地 `169.254.0.0/16` / CGNAT `100.64.0.0/10`（Tailscale 等），
+/// 以及 IPv6 回环 / ULA（`fc00::/7`）/ 链路本地（`fe80::/10`）。
+pub fn is_private_or_loopback_host(host: &str) -> bool {
+    let clean = host.trim().trim_matches(['[', ']']);
+    if clean.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match clean.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => {
+            let octets = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        }
+        Ok(IpAddr::V6(v6)) => {
+            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+        }
+        Err(_) => false,
+    }
 }
 
 /// 校验 DNS 解析得到的全部地址是否均符合期望类别（非空且无混入私网/非回环 IP）。
@@ -148,4 +237,202 @@ pub fn validate_media_download_url(
         return Err("当前协议仅允许内联图片，禁止拉取外部链接");
     }
     Ok((parsed, MediaUrlKind::PublicHttps))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        host_name_without_port, is_allowed_strict_loopback_host_header,
+        is_lan_private_or_loopback_host, is_private_or_loopback_host,
+    };
+
+    #[test]
+    fn host_name_without_port_preserves_brackets_and_validates_u16_port() {
+        assert_eq!(host_name_without_port("localhost"), Some("localhost"));
+        assert_eq!(host_name_without_port("localhost:8080"), Some("localhost"));
+        assert_eq!(host_name_without_port("127.0.0.1:65535"), Some("127.0.0.1"));
+        assert_eq!(host_name_without_port("127.0.0.1:0"), Some("127.0.0.1"));
+        assert_eq!(host_name_without_port("[::1]"), Some("[::1]"));
+        assert_eq!(host_name_without_port("[::1]:8080"), Some("[::1]"));
+        assert_eq!(
+            host_name_without_port("[0:0:0:0:0:0:0:1]:8080"),
+            Some("[0:0:0:0:0:0:0:1]")
+        );
+        // 保留方括号，交由上层按 IPv6 字面量分支拒绝非法方括号主机名
+        assert_eq!(host_name_without_port("[evil]:9666"), Some("[evil]"));
+        assert_eq!(host_name_without_port("[localhost]"), Some("[localhost]"));
+
+        for invalid in [
+            "",
+            "[]",
+            "[]:8080",
+            ":8080",
+            "::1",
+            "fe80::1",
+            "0:0:0:0:0:0:0:1",
+            "[::1",
+            "[::1]x",
+            "[::1]:",
+            "[::1]:99999",
+            "[::1]:65536",
+            "[::1]:+80",
+            "localhost:",
+            "localhost:65536",
+            "localhost:99999",
+            "localhost:+80",
+            "127.0.0.1:abc",
+        ] {
+            assert_eq!(host_name_without_port(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn strict_loopback_host_header_enforces_rfc_brackets_and_ports() {
+        for allowed in [
+            "localhost",
+            "LOCALHOST:8080",
+            " 127.0.0.1 ",
+            "127.0.0.1",
+            "127.0.0.2:80",
+            "127.255.255.254:65535",
+            "[::1]",
+            "[::1]:8080",
+            "[0:0:0:0:0:0:0:1]:8080",
+        ] {
+            assert!(
+                is_allowed_strict_loopback_host_header(allowed),
+                "expected allowed: {allowed:?}"
+            );
+        }
+
+        for rejected in [
+            "",
+            "   ",
+            "[localhost]",
+            "[localhost]:8080",
+            "[127.0.0.1]",
+            "[127.0.0.1]:8080",
+            "[evil]",
+            "[evil]:8080",
+            "[::ffff:127.0.0.1]",
+            "[fe80::1]:8080",
+            "[fd00::1]:8080",
+            "localhost:99999",
+            "localhost:65536",
+            "localhost:+8080",
+            "::1",
+            "0:0:0:0:0:0:0:1",
+            "127.0.0.1:abc",
+            "127.0.0.1:",
+            "192.168.1.1:8080",
+            "0.0.0.0:8080",
+            "localhost.evil.example",
+            "foo.localhost",
+        ] {
+            assert!(
+                !is_allowed_strict_loopback_host_header(rejected),
+                "expected rejected: {rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lan_private_or_loopback_host_excludes_metadata_cgnat_and_link_local() {
+        for allowed in [
+            "localhost",
+            "LOCALHOST",
+            " 127.0.0.1 ",
+            "127.0.0.2",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.168.1.2",
+            "::1",
+            "[::1]",
+            "[0:0:0:0:0:0:0:1]",
+            "fc00::1",
+            "[fd00::1]",
+        ] {
+            assert!(
+                is_lan_private_or_loopback_host(allowed),
+                "expected LAN/loopback allowed: {allowed:?}"
+            );
+        }
+
+        for rejected in [
+            "",
+            "169.254.169.254",
+            "169.254.0.1",
+            "100.64.0.1",
+            "100.127.255.254",
+            "fe80::1",
+            "[fe80::1]",
+            "[febf::1]",
+            "[::ffff:169.254.169.254]",
+            "[::ffff:192.168.1.1]",
+            "172.32.0.1",
+            "0.0.0.0",
+            "8.8.8.8",
+            "2606:4700:4700::1111",
+            "example.com",
+            "sub.localhost",
+            "printer.local",
+        ] {
+            assert!(
+                !is_lan_private_or_loopback_host(rejected),
+                "expected LAN/loopback rejected: {rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn private_or_loopback_host_allows_cgnat_and_link_local_but_rejects_public() {
+        for allowed in [
+            "localhost",
+            "LOCALHOST",
+            "127.0.0.1",
+            "127.0.0.2",
+            "10.0.0.2",
+            "172.16.0.2",
+            "192.168.0.2",
+            "169.254.1.10",
+            "169.254.169.254",
+            "100.64.0.1",
+            "100.127.255.254",
+            "::1",
+            "[::1]",
+            "[0:0:0:0:0:0:0:1]",
+            "fc00::1",
+            "[fd12:3456::1]",
+            "fe80::1",
+            "[fe80::1]",
+        ] {
+            assert!(
+                is_private_or_loopback_host(allowed),
+                "expected private/loopback allowed: {allowed:?}"
+            );
+        }
+
+        for rejected in [
+            "",
+            "100.63.255.255",
+            "100.128.0.0",
+            "172.32.0.1",
+            "198.18.0.1",
+            "0.0.0.0",
+            "8.8.8.8",
+            "93.184.216.34",
+            "[::ffff:8.8.8.8]",
+            "2606:2800:220:1:248:1893:25c8:1946",
+            "[2606:2800:220:1:248:1893:25c8:1946]",
+            "tts.example.com",
+            "sub.localhost",
+            "device.local",
+        ] {
+            assert!(
+                !is_private_or_loopback_host(rejected),
+                "expected private/loopback rejected: {rejected:?}"
+            );
+        }
+    }
 }

@@ -1848,30 +1848,18 @@ fn run_download(
     result
 }
 
-fn is_private_or_loopback_host(host: &str) -> bool {
-    let clean = host.trim_matches(['[', ']']);
-    if clean.eq_ignore_ascii_case("localhost")
-        || clean.ends_with(".localhost")
-        || clean.ends_with(".local")
-    {
+/// 模型下载重定向目标主机黑名单（防 SSRF：拦截本机/局域网域名与一切非公网单播 IP，不得与明文 HTTP 局域网白名单混用）。
+fn is_blocked_redirect_host(host: &str) -> bool {
+    let clean = host.trim().trim_matches(['[', ']']).trim_end_matches('.');
+    if clean.is_empty() {
+        return true;
+    }
+    let lower = clean.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") {
         return true;
     }
     if let Ok(ip) = clean.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-            }
-            std::net::IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || (v6.segments()[0] & 0xfe00) == 0xfc00
-                    || (v6.segments()[0] & 0xffc0) == 0xfe80
-            }
-        };
+        return !moss_ai_protocol::ssrf::is_public_ip(ip);
     }
     false
 }
@@ -1894,7 +1882,7 @@ pub(crate) fn safe_model_redirect_policy(
         let Some(host) = next.host_str() else {
             return attempt.error("重定向地址缺少主机名");
         };
-        if !initial_loopback && is_private_or_loopback_host(host) {
+        if !initial_loopback && is_blocked_redirect_host(host) {
             return attempt.error("禁止重定向到本机或局域网地址");
         }
         attempt.follow()
@@ -3050,6 +3038,98 @@ mod tests {
             manager.path_if_installed("kokoro"),
             Some(install_path(&fallback, kokoro))
         );
+    }
+
+    #[test]
+    fn redirect_blacklist_blocks_non_public_ips_and_local_domains_while_allowing_public_ips() {
+        for blocked in [
+            "[::ffff:a9fe:a9fe]",
+            "::ffff:a9fe:a9fe",
+            "[::ffff:7f00:1]",
+            "::ffff:7f00:1",
+            "[64:ff9b::a9fe:a9fe]",
+            "64:ff9b::1",
+            "198.18.0.1",
+            "198.19.255.254",
+            "100.64.0.1",
+            "100.127.255.254",
+            "169.254.169.254",
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "[::1]",
+            "[::]",
+            "[fc00::1]",
+            "[fe80::1]",
+            "localhost",
+            "LOCALHOST.",
+            ".localhost",
+            "sub.localhost",
+            ".local",
+            "printer.local",
+            "PRINTER.LOCAL.",
+            "",
+        ] {
+            assert!(
+                is_blocked_redirect_host(blocked),
+                "expected {blocked:?} to be blocked by redirect SSRF blacklist"
+            );
+        }
+
+        for mapped_url in [
+            "https://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[::ffff:127.0.0.1]/admin",
+        ] {
+            let parsed = reqwest::Url::parse(mapped_url).unwrap();
+            let host = parsed.host_str().unwrap();
+            assert!(
+                is_blocked_redirect_host(host),
+                "normalized URL host {host} from {mapped_url} must be blocked"
+            );
+        }
+
+        for allowed in [
+            "93.184.216.34",
+            "2606:2800:220:1:248:1893:25c8:1946",
+            "[2606:2800:220:1:248:1893:25c8:1946]",
+            "huggingface.co",
+            "hf-mirror.com",
+        ] {
+            assert!(
+                !is_blocked_redirect_host(allowed),
+                "expected public target {allowed:?} NOT to be blocked"
+            );
+        }
+
+        for location_header in [
+            "Location: http://[::ffff:a9fe:a9fe]/latest/meta-data/\r\n",
+            "Location: http://[::ffff:7f00:1]/admin\r\n",
+            "Location: http://198.18.0.1/internal\r\n",
+            "Location: http://100.64.0.1/cgnat\r\n",
+            "Location: http://[64:ff9b::a9fe:a9fe]/nat64\r\n",
+            "Location: http://nas.local/model.onnx\r\n",
+            "Location: http://sub.localhost/model.onnx\r\n",
+        ] {
+            let (origin, rx) = serve_once("HTTP/1.1 302 Found", location_header, Vec::new());
+            let client = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .redirect(safe_model_redirect_policy(false, false))
+                .build()
+                .unwrap();
+            let err = client
+                .get(format!("{origin}/model.onnx"))
+                .send()
+                .expect_err(location_header);
+            let _ = rx.recv();
+            let debug = format!("{err:?}");
+            assert!(
+                debug.contains("禁止重定向到本机或局域网地址"),
+                "unexpected error for {location_header:?}: {debug}"
+            );
+        }
     }
 }
 

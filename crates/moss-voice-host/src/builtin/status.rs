@@ -54,22 +54,19 @@ pub(super) fn scrub_app_log_tail(raw: &str) -> String {
     }
     raw.lines()
         .map(|line| {
-            let line = moss_voice::redact::redact_line(line);
-            let (scrubbed, _) =
-                moss_voice_providers::scrub_text_with_options(&line, true, 0, false);
+            let scrubbed = laser_runtime::redact::scrub_text_with_options(line, true, 0, false).0;
             laser_runtime::redact::redact_home_dir(&scrubbed)
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-/// 诊断包整体脱敏：每个字符串先过 `moss_voice::redact::redact_line`（`api_key: …`、`Authorization: …` 一类），
-/// 再过 [`moss_voice_providers::scrub_diagnostic_text`]（疑似密钥、带凭据或查询参数的地址、IPv4 地址）。
+/// 诊断包整体脱敏：每个字符串统一经 [`laser_runtime::redact::scrub_diagnostic_text`] 单趟脱敏
+/// （覆盖全部 `STRONG_MARKERS` 键值与标签、`Bearer` / `Basic`、`sk-`、带凭据/路径敏感键值/查询串/fragment 的地址与 IPv4 地址）。
 pub(super) fn scrub_bundle(value: &mut Value) {
     match value {
         Value::String(text) => {
-            *text =
-                moss_voice_providers::scrub_diagnostic_text(&moss_voice::redact::redact_line(text));
+            *text = laser_runtime::redact::scrub_diagnostic_text(text);
         }
         Value::Array(items) => items.iter_mut().for_each(scrub_bundle),
         Value::Object(map) => map.values_mut().for_each(scrub_bundle),
@@ -817,5 +814,64 @@ impl BuiltinVoice {
         scrub_bundle(&mut bundle);
         bundle["app_log_tail"] = Value::String(scrub_app_log_tail(&raw_app_log_tail));
         bundle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_pass_scrub_bundle_and_log_tail_cover_unified_corpus() {
+        let markers_line: String = laser_runtime::redact::STRONG_MARKERS
+            .iter()
+            .enumerate()
+            .map(|(i, m)| format!("{m}=mksecret{i}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut bundle = serde_json::json!({
+            "markers": markers_line,
+            "auth": "Authorization: Bearer br_secret_1 Basic bs_secret_2",
+            "urls": [
+                "https://u_sec:p_sec@192.168.50.6:8080/v1?q=query_sec_3",
+                "https://example.com/cb#token=frag_sec_4",
+                "https://example.com/token=path_sec_5/x",
+            ],
+            "inline": "sk-synth98765 peer=10.0.0.9",
+        });
+        scrub_bundle(&mut bundle);
+        let dumped = bundle.to_string();
+        for i in 0..laser_runtime::redact::STRONG_MARKERS.len() {
+            let needle = format!("mksecret{i}");
+            assert!(!dumped.contains(&needle), "{needle} leaked in {dumped}");
+        }
+        for leak in [
+            "br_secret_1",
+            "bs_secret_2",
+            "u_sec:p_sec",
+            "192.168.50.6",
+            "query_sec_3",
+            "frag_sec_4",
+            "path_sec_5",
+            "sk-synth98765",
+            "10.0.0.9",
+        ] {
+            assert!(!dumped.contains(leak), "{leak} leaked in {dumped}");
+        }
+        assert_eq!(
+            bundle["urls"][2], "https://example.com/token=[REDACTED]/x",
+            "URL 路径中的 token=... 段也应被单趟 scrub_diagnostic_text 脱敏"
+        );
+
+        let long_prefix = "日志填充".repeat(700);
+        let tail = scrub_app_log_tail(&format!(
+            "{long_prefix} client_secret=tail_cs_1 https://example.com/token=tail_path_2/x 172.16.0.8"
+        ));
+        assert!(tail.chars().count() > 2500, "scrub_app_log_tail 不截断长行");
+        for leak in ["tail_cs_1", "tail_path_2", "172.16.0.8"] {
+            assert!(!tail.contains(leak), "{leak} leaked in {tail}");
+        }
+        assert!(tail.contains("https://example.com/token=[REDACTED]/x"));
+        assert!(tail.contains("<ip>"));
     }
 }

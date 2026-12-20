@@ -9,6 +9,7 @@ description = "MOSS 内置语音服务（内置语音技术书 NV1 起）：小�
 [dependencies]
 # 完整过程记录（n105，默认关）：与激光侧共用 laser_runtime::ProcessTrace
 laser-runtime = { path = "../laser-runtime" }
+moss-ai-protocol = { path = "../moss-ai-protocol", default-features = false }
 moss-xiaozhi-display = { path = "../moss-xiaozhi-display" }
 moss-xiaozhi-proto = { path = "../moss-xiaozhi-proto" }
 moss-voice-providers = { path = "../moss-voice-providers" }

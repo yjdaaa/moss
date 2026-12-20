@@ -52,24 +52,15 @@ pub fn validate_endpoint(endpoint: &str, allow_private_http: bool) -> Result<Url
     }
     match url.scheme() {
         "https" => Ok(url),
-        "http" if allow_private_http && is_private_target(&url) => Ok(url),
+        "http"
+            if allow_private_http
+                && url
+                    .host_str()
+                    .is_some_and(moss_ai_protocol::ssrf::is_lan_private_or_loopback_host) =>
+        {
+            Ok(url)
+        }
         _ => Err(FetchError::UntrustedEndpoint),
-    }
-}
-
-fn is_private_target(url: &Url) -> bool {
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() else {
-        return false;
-    };
-    match ip {
-        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
-        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local(),
     }
 }
 
@@ -207,10 +198,20 @@ mod tests {
     #[test]
     fn private_http_and_url_credentials_are_restricted() {
         assert!(validate_endpoint("https://api.example.org/search", false).is_ok());
+        assert!(validate_endpoint("http://localhost:8080/", true).is_ok());
         assert!(validate_endpoint("http://127.0.0.1:8080/", true).is_ok());
+        assert!(validate_endpoint("http://127.0.0.1:8080/", false).is_err());
         assert!(validate_endpoint("http://192.168.1.2:8080/", true).is_ok());
         assert!(validate_endpoint("http://[::1]:8080/", true).is_ok());
         assert!(validate_endpoint("http://[fd00::1]:8080/", true).is_ok());
+        assert_eq!(
+            validate_endpoint("http://169.254.169.254/latest/meta-data/", true).unwrap_err(),
+            FetchError::UntrustedEndpoint
+        );
+        assert_eq!(
+            validate_endpoint("http://100.64.0.1:8080/", true).unwrap_err(),
+            FetchError::UntrustedEndpoint
+        );
         assert!(validate_endpoint("http://[fe80::1]:8080/", true).is_err());
         assert!(validate_endpoint("http://8.8.8.8/", true).is_err());
         assert!(validate_endpoint("http://example.com/", true).is_err());

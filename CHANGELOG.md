@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 第 2B 批安全收口：统一 SSRF / 回环 / 私网判定并简化诊断包单遍脱敏
+
+- **现象**：7 处回环 `Host` / 私网 / 重定向判定各写一套，模型重定向黑名单漏拦 IPv4 映射 IPv6（`[::ffff:a9fe:a9fe]` / `[::ffff:7f00:1]`）、`198.18/15` 与 `64:ff9b::/96`；诊断包与日志尾部连过两套脱敏，且 `laser_runtime::redact::mask_url` 未遮路径中的 `token=` 片段。
+- **根因与修复**：`ssrf.rs` 新增保留方括号并校验 `u16` 端口的 `host_name_without_port`（`laser_api::is_allowed_loopback_host` 收紧至 `u16`）、独立严格版 `is_allowed_strict_loopback_host_header`（供 `debug_api` / `onejev/gateway` 共用，缺 `Host` 策略不变）、`is_lan_private_or_loopback_host`（不含 `169.254/16` 与 `100.64/10`，供 `plugins/http`）及 `is_private_or_loopback_host`（供 `gpt_sovits` / `models/resolve`）；`local_models` 黑名单改用 `!is_public_ip`。`laser_runtime::redact` 导出 `STRONG_MARKERS`（供 `moss_voice::redact` 复用）并补 `mask_url_path`；`status.rs` 改为单遍脱敏；不替换 `redact_line`/`redact_url`/`process_trace`。
+- **验证**：`check-crate-layers`、`check-repo-hygiene`、`rustfmt`、7 crate `clippy -D warnings`、定向单测（`moss-ai-protocol` 29、`laser-runtime` 3、`laser-api` 3+36、`moss-voice` 180、`moss-voice-providers` 9、`moss-voice-server` 530、`moss-voice-host` 148）及收尾级 `verify.mjs --finish --serial`。
+- **关联**：`Cargo.lock`、`crates/moss-ai-protocol/src/ssrf.rs`、`crates/laser-api/src/access.rs`、`crates/laser-runtime/src/redact.rs`、`crates/moss-voice/src/{redact,local_models,models/resolve,onejev/gateway}.rs`、`crates/moss-voice-providers/src/gpt_sovits.rs`、`crates/moss-voice-server/{Cargo.toml,src/debug_api.rs,src/plugins/http.rs}`、`crates/moss-voice-host/src/builtin/status.rs`。
+
 ### 第 2A 批重构：模型下载统一断点续传、收窄机器档案本地存储并拆分材料实验室与摄像头页状态
 
 - **现象**：模型目录与三类本地运行时下载走不可续传的 `fetch_verified_file`，单次断流即从 0 重下；`deviceConnection.js` 与 `machineProfileSync.js` 保留晦涩 Symbol 重载与多余 `manual` 写入且 `syncVerifiedCapabilitiesFromSystemInfo` 省略 `storage` 时漏叠后端手填行程；`MaterialLabPage` 堆叠 56 个 `useState`，`CameraPage` 内联小智抓拍逻辑达 2,256 行。

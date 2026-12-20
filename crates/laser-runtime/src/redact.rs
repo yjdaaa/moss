@@ -3,7 +3,7 @@
 //! 从 `moss-voice-providers` 下沉到第 1 层 `laser-runtime`，避免运行日志与诊断链路维护多套脱敏实现。
 
 /// 诊断文字脱敏（记录与诊断、诊断包、前端上报共用）：疑似密钥的词、`token=` / `key: val` 一类键值、
-/// `Bearer` / `Basic` 及敏感标签词后跟随的值、地址里的账号密码与查询串替换为 `[REDACTED]`；
+/// `Bearer` / `Basic` 及敏感标签词后跟随的值、地址里的账号密码、查询串与路径中的敏感 `key=val` 段替换为 `[REDACTED]`；
 /// IPv4 地址替换为 `<ip>`；最长保留 2000 字并标注截断。
 pub fn scrub_diagnostic_text(raw: &str) -> String {
     scrub_text_with_options(raw, true, 2000, true).0
@@ -266,26 +266,28 @@ fn try_mask_auth_scheme(chars: &[char], lower: &[char], index: usize) -> Option<
     Some((cursor, replaced))
 }
 
+/// 激光与语音日志、诊断包共用的敏感凭据字段名列表。
+pub const STRONG_MARKERS: [&str; 17] = [
+    "x-api-access-key",
+    "client_secret",
+    "private_key",
+    "access_token",
+    "authorization",
+    "access_key",
+    "access-key",
+    "api_key",
+    "api-key",
+    "apikey",
+    "app_key",
+    "app-key",
+    "password",
+    "passwd",
+    "secret",
+    "x-api-key",
+    "token",
+];
+
 fn try_mask_kv_or_label(chars: &[char], lower: &[char], index: usize) -> Option<(usize, String)> {
-    const STRONG_MARKERS: [&str; 17] = [
-        "x-api-access-key",
-        "client_secret",
-        "private_key",
-        "access_token",
-        "authorization",
-        "access_key",
-        "access-key",
-        "api_key",
-        "api-key",
-        "apikey",
-        "app_key",
-        "app-key",
-        "password",
-        "passwd",
-        "secret",
-        "x-api-key",
-        "token",
-    ];
     let marker = STRONG_MARKERS
         .into_iter()
         .find(|m| starts_with_ascii_slice(lower, index, m))?;
@@ -424,7 +426,7 @@ fn try_mask_ipv4(chars: &[char], index: usize) -> Option<usize> {
     (parts == 4 && ends_cleanly).then_some(cursor)
 }
 
-/// `scheme://user:pass@host:port/path?query` → 去掉账号密码与查询串/fragment，主机若是 IP 且 `mask_ips` 为真则替换为 `<ip>`。
+/// `scheme://user:pass@host:port/path?query` → 去掉账号密码、路径中的敏感键值段与查询串/fragment，主机若是 IP 且 `mask_ips` 为真则替换为 `<ip>`。
 fn mask_url(token: &str, scheme_end: usize, mask_ips: bool) -> String {
     let (scheme, rest) = token.split_at(scheme_end + 3);
     let (rest, suffix) = match rest.find(['?', '#']) {
@@ -443,7 +445,37 @@ fn mask_url(token: &str, scheme_end: usize, mask_ips: bool) -> String {
         Some(at) => format!("[REDACTED]@{}", maybe_mask_host(&authority[at + 1..])),
         None => maybe_mask_host(authority),
     };
+    let path = mask_url_path(path);
     format!("{scheme}{host}{path}{suffix}")
+}
+
+fn mask_url_path(path: &str) -> String {
+    if !path.contains('=') {
+        return path.to_owned();
+    }
+    path.split('/')
+        .map(|seg| {
+            seg.split('&')
+                .map(|part| match part.split_once('=') {
+                    Some((key, val))
+                        if !val.is_empty()
+                            && !val.eq_ignore_ascii_case("[redacted]")
+                            && !val.chars().all(|c| c == '*') =>
+                    {
+                        let lower_key = key.to_ascii_lowercase();
+                        if STRONG_MARKERS.iter().any(|m| lower_key.ends_with(m)) {
+                            format!("{key}=[REDACTED]")
+                        } else {
+                            part.to_owned()
+                        }
+                    }
+                    _ => part.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("&")
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// 把文字里形如 `a.b.c.d`（每段 0..=255）的 IPv4 地址替换成 `<ip>`。
@@ -500,5 +532,90 @@ mod tests {
             &[r"/c/Users/demo".to_owned(), r"C:\Users\demo".to_owned()],
         );
         assert_eq!(both, r"unix=~/work win=~\AppData\moss");
+    }
+
+    #[test]
+    fn unified_corpus_covers_all_strong_markers_auth_urls_path_kv_sk_and_ipv4() {
+        for expected in [
+            "x-api-access-key",
+            "app_key",
+            "client_secret",
+            "private_key",
+            "passwd",
+            "x-api-key",
+        ] {
+            assert!(
+                STRONG_MARKERS.contains(&expected),
+                "STRONG_MARKERS missing {expected}"
+            );
+        }
+        assert_eq!(STRONG_MARKERS.len(), 17);
+
+        for (i, marker) in STRONG_MARKERS.iter().enumerate() {
+            let secret = format!("secval{i}xyz");
+            for sample in [
+                format!("{marker}={secret}"),
+                format!("{marker}: \"{secret}\""),
+                format!("{marker} {secret}"),
+            ] {
+                let out = scrub_diagnostic_text(&sample);
+                assert!(
+                    !out.contains(&secret),
+                    "marker {marker} leaked in {sample} -> {out}"
+                );
+                assert!(out.contains("[REDACTED]"), "{out}");
+                assert_eq!(scrub_diagnostic_text(&out), out, "idempotent: {out}");
+            }
+        }
+
+        let corpus = [
+            "Authorization: Bearer bearer_tok_99",
+            "Basic basic_cred_88",
+            "https://u1:p1@192.168.10.5:8443/v1?query_secret=qs1",
+            "https://example.com/callback#access_token=frag_tok_77",
+            "https://example.com/token=path_tok_66/x",
+            "https://example.com/v1/api_key=path_key_55&mode=fast/chat",
+            "key_inline sk-synth12345 peer=10.20.30.40 ver=2.2.0",
+        ]
+        .join(" | ");
+        let scrubbed = scrub_diagnostic_text(&corpus);
+        for leak in [
+            "bearer_tok_99",
+            "basic_cred_88",
+            "u1:p1",
+            "192.168.10.5",
+            "qs1",
+            "frag_tok_77",
+            "path_tok_66",
+            "path_key_55",
+            "sk-synth12345",
+            "10.20.30.40",
+        ] {
+            assert!(!scrubbed.contains(leak), "{leak} leaked in {scrubbed}");
+        }
+        assert!(
+            scrubbed.contains("https://[REDACTED]@<ip>:8443/v1?[REDACTED]"),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("https://example.com/callback#[REDACTED]"),
+            "{scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("https://example.com/token=[REDACTED]/x"),
+            "URL path token=... segment must be masked: {scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("https://example.com/v1/api_key=[REDACTED]&mode=fast/chat"),
+            "URL path api_key=... segment must be masked while keeping benign params: {scrubbed}"
+        );
+        assert!(scrubbed.contains("ver=2.2.0"), "{scrubbed}");
+        assert_eq!(scrub_diagnostic_text(&scrubbed), scrubbed);
+
+        // 非敏感 URL 路径段不受影响
+        assert_eq!(
+            scrub_diagnostic_text("https://example.com/v1/env=prod/tokens_used=5"),
+            "https://example.com/v1/env=prod/tokens_used=5"
+        );
     }
 }

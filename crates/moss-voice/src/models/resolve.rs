@@ -162,27 +162,6 @@ pub fn resolve_builtin(
     }
 }
 
-pub(super) fn is_private_or_loopback_host(host: &str) -> bool {
-    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
-    if is_loopback_host(trimmed) {
-        return true;
-    }
-    match trimmed.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => {
-            let octets = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
-        }
-        Ok(std::net::IpAddr::V6(v6)) => {
-            let first = v6.segments()[0];
-            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
-        Err(_) => false,
-    }
-}
-
 /// 规范化自建克隆服务地址为完整 `/tts` 端点；空串使用默认 `http://127.0.0.1:9880/tts`。
 pub fn gpt_sovits_tts_url(raw: &str) -> String {
     let cleaned = clean_scheme_and_whitespace(raw);
@@ -251,7 +230,7 @@ pub fn validate_gpt_sovits_url(raw: &str) -> Result<String, String> {
     let host = parsed
         .host_str()
         .ok_or_else(|| "语音合成：地址缺少主机名".to_owned())?;
-    if parsed.scheme() == "http" && !is_private_or_loopback_host(host) {
+    if parsed.scheme() == "http" && !moss_ai_protocol::ssrf::is_private_or_loopback_host(host) {
         return Err(
             "语音合成：自建克隆公网地址必须以 https:// 开头（仅本机或局域网 N 卡地址允许 http://）"
                 .into(),

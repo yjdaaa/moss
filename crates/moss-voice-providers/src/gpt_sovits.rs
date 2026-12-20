@@ -54,28 +54,6 @@ fn client() -> Result<reqwest::Client, ProviderError> {
         .map_err(ProviderError::new)
 }
 
-/// 判断主机名是否为本机回环或局域网私网地址（含 RFC1918、链路本地、IPv6 ULA 及 `100.64.0.0/10` 组网段）。
-pub fn is_private_or_loopback_host(host: &str) -> bool {
-    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
-    if trimmed.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    match trimmed.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => {
-            let octets = v4.octets();
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
-        }
-        Ok(IpAddr::V6(v6)) => {
-            let first = v6.segments()[0];
-            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
-        Err(_) => false,
-    }
-}
-
 /// 规范化自建克隆服务地址为完整 `/tts` 端点；空串使用本机默认 `http://127.0.0.1:9880/tts`。
 pub fn gpt_sovits_tts_url(input: &str) -> String {
     let trimmed = input.trim().trim_end_matches('/');
@@ -175,7 +153,7 @@ pub fn validate_gpt_sovits_url(raw: &str) -> Result<String, ProviderError> {
     let host = parsed.host_str().ok_or_else(|| {
         ProviderError::with_category(DiagCategory::Config, "自建克隆服务地址缺少主机名")
     })?;
-    if parsed.scheme() == "http" && !is_private_or_loopback_host(host) {
+    if parsed.scheme() == "http" && !moss_ai_protocol::ssrf::is_private_or_loopback_host(host) {
         return Err(ProviderError::with_category(
             DiagCategory::Config,
             "自建克隆公网地址必须使用 https://（仅本机或局域网 N 卡地址允许 http://）",

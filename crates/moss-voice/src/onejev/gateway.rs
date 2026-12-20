@@ -526,24 +526,6 @@ impl Drop for ActiveConnGuard {
     }
 }
 
-fn is_allowed_loopback_host(raw_host: &str) -> bool {
-    let trimmed = raw_host.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if let Some(rest) = trimmed.strip_prefix("[::1]") {
-        return rest.is_empty()
-            || rest
-                .strip_prefix(':')
-                .is_some_and(|port| port.parse::<u16>().is_ok());
-    }
-    let (host_part, port_ok) = match trimmed.split_once(':') {
-        Some((h, p)) => (h, p.parse::<u16>().is_ok()),
-        None => (trimmed, true),
-    };
-    port_ok && (host_part == "127.0.0.1" || host_part.eq_ignore_ascii_case("localhost"))
-}
-
 fn read_bounded_line(
     reader: &mut impl BufRead,
     max_bytes: usize,
@@ -724,7 +706,10 @@ fn handle_gateway_conn(
         );
         return;
     }
-    if !host_header.as_deref().is_some_and(is_allowed_loopback_host) {
+    if !host_header
+        .as_deref()
+        .is_some_and(moss_ai_protocol::ssrf::is_allowed_strict_loopback_host_header)
+    {
         write_json_response(&mut stream, 403, &json!({ "detail": "forbidden host" }));
         return;
     }

@@ -85,10 +85,10 @@ pub(crate) fn is_allowed_origin_with_dev(
 /// 回环连接的 `Host` 白名单（防 DNS 重绑定，技术书 §6.5）。
 ///
 /// 允许：IPv4 / 方括号 IPv6 字面量、`localhost`（不区分大小写），以及 `extra_origins`
-/// （`MOSS_ALLOWED_ORIGINS`）里出现的主机名。端口可有可无，但必须是数字。
+/// （`MOSS_ALLOWED_ORIGINS`）里出现的主机名。端口可有可无，但必须是合法 `u16` 十进制数字。
 /// 只对回环连接生效：非回环连接本来就要 Bearer 鉴权，局域网主机名访问不受影响。
 pub fn is_allowed_loopback_host(host: &str, extra_origins: &[String]) -> bool {
-    let Some(name) = host_name_without_port(host.trim()) else {
+    let Some(name) = moss_ai_protocol::ssrf::host_name_without_port(host.trim()) else {
         return false;
     };
     if name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::Ipv4Addr>().is_ok() {
@@ -103,39 +103,9 @@ pub fn is_allowed_loopback_host(host: &str, extra_origins: &[String]) -> bool {
     extra_origins.iter().any(|origin| {
         origin
             .split_once("://")
-            .and_then(|(_, rest)| host_name_without_port(rest))
+            .and_then(|(_, rest)| moss_ai_protocol::ssrf::host_name_without_port(rest))
             .is_some_and(|extra| extra.eq_ignore_ascii_case(name))
     })
-}
-
-/// 去掉 `Host` 中的端口；格式不合法（空、端口非数字、未加方括号的 IPv6）时返回 `None`。
-fn host_name_without_port(host: &str) -> Option<&str> {
-    if host.is_empty() {
-        return None;
-    }
-    let (name, port) = if host.starts_with('[') {
-        let end = host.find(']')?;
-        let rest = &host[end + 1..];
-        let port = match rest {
-            "" => None,
-            _ => Some(rest.strip_prefix(':')?),
-        };
-        (&host[..=end], port)
-    } else {
-        match host.split_once(':') {
-            Some((name, port)) => (name, Some(port)),
-            None => (host, None),
-        }
-    };
-    if name.is_empty() || name == "[]" {
-        return None;
-    }
-    if let Some(port) = port
-        && (port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()))
-    {
-        return None;
-    }
-    Some(name)
 }
 
 /// 局域网（手机）连接不允许的“参考数据”写操作（技术书 §9.8）：材料库增删改与导入、校准单元格存为推荐参数、系统设置、
@@ -245,5 +215,36 @@ const IDENTITY_FIELDS: [&str; 6] = [
 pub(crate) fn strip_identity_fields(object: &mut serde_json::Map<String, serde_json::Value>) {
     for key in IDENTITY_FIELDS {
         object.remove(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_loopback_host;
+
+    #[test]
+    fn loopback_host_enforces_u16_port_and_preserves_ipv6_brackets() {
+        let none: Vec<String> = Vec::new();
+        assert!(is_allowed_loopback_host("localhost:65535", &none));
+        assert!(is_allowed_loopback_host("[::1]:9666", &none));
+        assert!(is_allowed_loopback_host("[2001:db8::1]:9666", &none));
+        assert!(is_allowed_loopback_host("192.0.2.10:9666", &none));
+
+        for bad in [
+            "localhost:65536",
+            "localhost:99999",
+            "127.0.0.1:+80",
+            "[::1]:99999",
+            "[localhost]",
+            "[127.0.0.1]",
+            "[evil]:9666",
+        ] {
+            assert!(!is_allowed_loopback_host(bad, &none), "{bad:?}");
+        }
+
+        let extra = vec!["http://evil:8080".to_owned()];
+        assert!(is_allowed_loopback_host("evil:9666", &extra));
+        assert!(!is_allowed_loopback_host("[evil]:9666", &extra));
+        assert!(!is_allowed_loopback_host("evil:99999", &extra));
     }
 }
