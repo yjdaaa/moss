@@ -45,7 +45,6 @@
 - [创作画板 AI 生图与局部微调设计](integration/draw-ai-design.md)：业界方案调研、方案 A（顶栏生图弹窗 + 选中底部浮条）、6 类工艺预设与分层落地记录（供应商配置与多协议扩展以统一账本为准）。
 - [统一模型供应商账本、能力标签与多协议适配规划](integration/model-provider-registry-plan.md)：跨画板与语音双域分层收口（`moss-ai-protocol` + `laser-runtime`）、统一供应商账本与源站密钥隔离、模型能力打标与多协议生图方案（Phase 1～4 已落地并完成 P0～P4 复审封板）。
 - [摄像头画板「透视 / 标定垫图」后续规划](integration/camera-calibration-plan.md)：面向固定机位 USB / 局域网摄像头的 ≥ 6 控制点归一化 DLT 单应性拟合 + 独立校验点（Phase A）与可选广角去畸变（Phase B）对位规划（暂未编码）。
-- [Claude 独立深度审查与二次复审清单](integration/claude-review-backlog.md)：`c9073e3b` 以来 P0～P4 六批只读穿透深审与二次复审闭环工单（已全部复审清零封板）。
 
 ### 修订记录与历史归档
 
