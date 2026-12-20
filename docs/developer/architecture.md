@@ -111,7 +111,7 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 3. 打开传输；失败返回 `device_unreachable`。
 4. `handshake_with_deadline`（3 秒）：发送 `$$`，消费到终止 `ok`，要求 `$32=1`，记录 `$30` 与 `$10`；失败返回 `device_not_ready`。
 5. `load_features`：发送 `$CD` 读取 FluidNC YAML（行程、`speed_map`、宏、急停/故障/门引脚、`planner_blocks`），旧 GRBL 返回 `error:3` 时静默跳过。
-6. `verify_job_ready_adaptive`：`$30` 必须为有限正数；发送 `?` 要求 Idle，拒绝 Run/Jog/Home/Hold/Door/Sleep/Check/Alarm、SD 运行标记以及 `Pn:` 含 `E`/`F`/`D`；失败返回 `device_preflight_failed`。换算系数为 `$30 / 1000`。
+6. `verify_job_ready_adaptive_cancellable`：`$30` 必须为有限正数；发送 `?` 要求 Idle，拒绝 Run/Jog/Home/Hold/Door/Sleep/Check/Alarm、SD 运行标记以及 `Pn:` 含 `E`/`F`/`D`；失败返回 `device_preflight_failed`。换算系数为 `$30 / 1000`。
 7. 设备预检后重新读取物理文件并与确认快照 SHA-256 比对；不一致返回 `send_gate_rejected`，不发送加工行。`prepare_gcode_lines` 只处理这份已验证的内存内容：按固件非嵌套括号注释口径剥离 `;` 与 `( )` 注释、丢弃空行，单行超过 254 字节、含非 ASCII 或控制字符（含注释内）、括号未配对/嵌套、块删除符 `/` 或行内 `%`，或以 `$` / `[` 开头的任何系统指令（默认拒绝）即拒绝整个文件（`gcode_line_invalid`），空文件拒绝（`gcode_empty`）。SHA 门禁校验的仍是原文件。
 8. `JobWorker` 逐行流式发送：字符计数流控（2026-11-05 起）：`$CD` 确认为 FluidNC 的网络连接起步 256 字节，串口与未知设备按经典 GRBL 起步 127 字节；无未确认命令时观测到的 `|Bf:` 剩余值即真实容量，窗口取观测最大值 − 1（上限 1024），发送中的 `Bf:` 只会抬高、不压低，绝不套高于设备报告值的下限；`$RI` 自动上报设置超时会补发 `G4 P0` 对齐应答，对不齐则不发任何刀路行；S 值按第 6 步系数在线换算；`lines_sent` 只统计原文件行。
 9. 全部 ACK 后发送 `G4 P0` 同步规划器，再查询 Idle，通过才写 `completed`；中间状态为 `awaiting_completion`。
@@ -123,7 +123,7 @@ apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-
 
 - 运行目录由 `RuntimeRoot::resolve` 决定：显式参数 → 可执行文件同级 `.runtime/` → 系统用户数据目录（Windows `%APPDATA%\moss`、macOS `~/Library/Application Support/moss`、Linux `$XDG_DATA_HOME/moss` 或 `~/.local/share/moss`）→ 当前目录 `.runtime/`。宿主与桌面端都传 `(None, None)`，因此各桌面平台均写入当前用户数据目录；程序目录只放程序文件，安装与卸载规则见 [安装包与卸载规范](packaging-install.md)。目录内有 `uploads/`、`previews/`、`generated_assets/`、`moss.sqlite`、`settings.json`、`moss.lock`（`fs4` 独占锁，第二个实例初始化失败）。
 - SQLite 打开时启用 WAL、5 秒 `busy_timeout`、`synchronous=NORMAL`、`secure_delete=ON`，并执行 schema 迁移（当前版本 25，`laser_runtime::SCHEMA_VERSION`）；文件库下另由 `RuntimeDb::open_readonly` 打开独立只读连接分流高频轮询。启动时 `recover_after_restart` 把残留活动态记录标为 `failed`（列与记录正文同时更新），`prune_historical_records` 定额清理超上限旧记录，`prune_orphan_generated_files` 清理 `generated_assets/` 与 `previews/` 内超 7 天且无数据库引用的自动生成孤儿产物（保留 `uploads/`）；随后审批服务处理遗留审批（§4a）。退出时 `abort_active_records_on_shutdown` 同步更新列与正文状态，并执行 `PRAGMA optimize` 与限时 WAL 截断归并。
-- `RuntimeStore` 作用于 `Workflow`、`TextTask`、`Job`、`Calibration` 四种记录（生产环境经 `SplitSqliteStore` 读写分流）；材料库通过 `RuntimeDb::import_material_json` / `export_material_library`（固定 3 次预编译查询）读写。运行时实际写入的记录类型是 workflow 与 calibration；`approvals` 与 `audit_log` 由审批服务写入；`uploads`、`jobs`、`text_tasks` 为历史保留表，运行时不写入（7 张从未使用过的旧表 `ai_state`、`gui_calibration`、`auth_pairings` 及 4 张通用 `_history` 已在 schema v18 删除）。表结构见 [数据库结构](db-schema.md)。
+- `RuntimeStore` 作用于 `Workflow`、`Calibration` 两种记录（生产环境经 `SplitSqliteStore` 读写分流）；材料库通过 `RuntimeDb::import_material_json` / `export_material_library`（固定 3 次预编译查询）读写。运行时实际写入的记录类型是 workflow 与 calibration；`approvals` 与 `audit_log` 由审批服务写入；`uploads`、`jobs`、`text_tasks` 为历史保留表，运行时不写入（7 张从未使用过的旧表 `ai_state`、`gui_calibration`、`auth_pairings` 及 4 张通用 `_history` 已在 schema v18 删除）。表结构见 [数据库结构](db-schema.md)。
 - 材料库：`LASER_MATERIAL_PARAMS_FILE` 未设置时使用 `builtin_material_library`，保存操作写入 SQLite；设置后另写该 JSON 文件并生成 `.bak` 备份。
 
 ## 7. 易误解的实现事实

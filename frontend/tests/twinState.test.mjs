@@ -442,8 +442,8 @@ test("数字孪生运行态禁止切回演示刀路，且更新行程不在 setM
   assert.match(twinSource, /if \(!canResetTwinToDemo\(\{ jobStatus, jobSendResult \}\)\) return false;/);
   assert.doesNotMatch(
     twinSource,
-    /setMachineLimits\(\s*\([^)]*\)\s*=>\s*\{[\s\S]*?write(Manual)?WorkspaceLimits/,
-    "writeManualWorkspaceLimits 不能放在 setMachineLimits 状态回调内执行",
+    /setWorkspaceLimitsStore\(\s*\([^)]*\)\s*=>\s*\{[\s\S]*?(save|commit)ManualWorkspaceLimits/,
+    "saveManualWorkspaceLimits / commitManualWorkspaceLimits 不能放在 setWorkspaceLimitsStore 状态回调内执行",
   );
 
   // H5: FluidNC 返回 features.axes 时优先按是否含 z 判定，无 features.axes（经典 GRBL）才回退启发式

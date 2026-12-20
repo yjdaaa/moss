@@ -109,6 +109,8 @@ export function MaterialLabPage({
   const [showMaterialModal, setShowMaterialModal] = useState(false);
   const [materialModalData, setMaterialModalData] = useState(null);
   const [machinesStatus, setMachinesStatus] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [machinesLoadError, setMachinesLoadError] = useState("");
   const [clearingMode, setClearingMode] = useState("");
   const [saveTargetPrompt, setSaveTargetPrompt] = useState(null);
   const saveTargetResolverRef = useRef(null);
@@ -366,8 +368,9 @@ export function MaterialLabPage({
     }
     const seq = ++bootstrapSeqRef.current;
     const res = await getJson("/v1/material-lab/bootstrap", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
-    if (seq !== bootstrapSeqRef.current) return;
+    if (!mountedRef.current || seq !== bootstrapSeqRef.current) return;
     if (res.ok && res.data?.success) {
+      setLoadError("");
       const result = res.data.result || {};
       setSourcePath(result.source_path || "");
       const mats = result.materials?.materials || {};
@@ -387,19 +390,20 @@ export function MaterialLabPage({
         setMatrixMode((prev) => (prev === "cut" ? "raster" : prev));
       }
       applyEditorState(mats, sel.material, sel.thickness, targetMode);
+    } else {
+      setLoadError(`材料库读取失败：${res.data?.result || `HTTP ${res.status || 0}`}`);
     }
   }, [applyEditorState]);
 
   const refreshMachines = useCallback(async () => {
-    try {
-      const res = await getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
-      if (mountedRef.current && res.ok && res.data?.success) {
-        setMachinesStatus(res.data.result);
-        return res.data.result;
-      }
-    } catch {
-      // 机器名册读取失败不影响通用材料库查看
+    const res = await getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
+    if (!mountedRef.current) return null;
+    if (res.ok && res.data?.success) {
+      setMachinesLoadError("");
+      setMachinesStatus(res.data.result);
+      return res.data.result;
     }
+    setMachinesLoadError(`读取机器档案失败：${res.data?.result || `HTTP ${res.status || 0}`}（仍可查看通用材料库）`);
     return null;
   }, []);
 
@@ -466,21 +470,26 @@ export function MaterialLabPage({
       laserClassEditedRef.current = false;
     }
     if (!isCurrentTargetConnected) {
+      setMachinesLoadError("");
       if (!laserClassEditedRef.current) {
         setMatrixLaserClass("diode_low");
       }
       return undefined;
     }
     let alive = true;
-    getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
+    void getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
       .then((res) => {
-        if (!alive || !res.ok || !res.data?.success) return;
+        if (!alive) return;
+        if (!res.ok || !res.data?.success) {
+          setMachinesLoadError(`读取机器档案失败：${res.data?.result || `HTTP ${res.status || 0}`}（仍可查看通用材料库）`);
+          return;
+        }
+        setMachinesLoadError("");
         setMachinesStatus(res.data.result);
         if (!laserClassEditedRef.current) {
           setMatrixLaserClass(defaultLaserClassForMachine(res.data.result, currentLabTarget));
         }
-      })
-      .catch(() => {});
+      });
     return () => {
       alive = false;
     };
@@ -528,12 +537,21 @@ export function MaterialLabPage({
     laserClassEditedRef.current = true;
     setMatrixLaserClass(nextClass);
     if (readOnly || !isCurrentTargetConnected || !currentLabTarget) return;
-    postJson("/api/machines", {
+    void postJson("/api/machines", {
       action: "set_laser_class",
       target: currentLabTarget,
       laser_class: nextClass,
-    }).catch(() => {
-      // 机器尚未登记（404 machine_not_registered）等情况仅用于本次请求，不报错打扰
+    }).then((res) => {
+      if (!mountedRef.current) return;
+      if (res.ok && res.data?.success) {
+        setMachinesLoadError("");
+        return;
+      }
+      if (res.status === 404 || res.data?.detail?.error_code === "machine_not_registered") {
+        // 机器尚未登记进名册时仅用于本次请求，不报错打扰
+        return;
+      }
+      setMachinesLoadError(`激光器类型保存失败（仅本次生效）：${res.data?.result || `HTTP ${res.status || 0}`}`);
     });
   };
 
@@ -1400,6 +1418,16 @@ export function MaterialLabPage({
       {readOnly && (
         <div role="note" className="lab-box">
           已连接电脑 MOSS：材料只能查看和用于加工，修改请在电脑上进行。
+        </div>
+      )}
+      {loadError && (
+        <div role="alert" className="lab-box">
+          {loadError}
+        </div>
+      )}
+      {machinesLoadError && (
+        <div role="alert" className="lab-box">
+          {machinesLoadError}
         </div>
       )}
       {/* 工具条：页面标题已在顶栏；展示当前库内材料数量，文件路径放悬停提示 */}

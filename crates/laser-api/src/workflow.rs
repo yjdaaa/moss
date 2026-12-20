@@ -211,11 +211,10 @@ impl<'a> LegacyMapStore<'a> {
     fn map_for(
         &self,
         kind: laser_runtime::RecordKind,
-    ) -> Option<&'a std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>> {
+    ) -> &'a std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>> {
         match kind {
-            laser_runtime::RecordKind::Workflow => Some(self.workflows),
-            laser_runtime::RecordKind::Calibration => Some(self.calibrations),
-            _ => None,
+            laser_runtime::RecordKind::Workflow => self.workflows,
+            laser_runtime::RecordKind::Calibration => self.calibrations,
         }
     }
 }
@@ -226,10 +225,10 @@ impl laser_runtime::RuntimeStore for LegacyMapStore<'_> {
         kind: laser_runtime::RecordKind,
         id: &str,
     ) -> Result<Option<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
-        let Some(map) = self.map_for(kind) else {
-            return Ok(None);
-        };
-        let guard = map.lock().map_err(|_| laser_runtime::SchemaError::Busy)?;
+        let guard = self
+            .map_for(kind)
+            .lock()
+            .map_err(|_| laser_runtime::SchemaError::Busy)?;
         let Some(payload) = guard.get(id).cloned() else {
             return Ok(None);
         };
@@ -246,10 +245,10 @@ impl laser_runtime::RuntimeStore for LegacyMapStore<'_> {
     }
 
     fn put(&self, record: &laser_runtime::StoredRecord) -> Result<(), laser_runtime::SchemaError> {
-        let Some(map) = self.map_for(record.kind) else {
-            return Ok(());
-        };
-        let mut guard = map.lock().map_err(|_| laser_runtime::SchemaError::Busy)?;
+        let mut guard = self
+            .map_for(record.kind)
+            .lock()
+            .map_err(|_| laser_runtime::SchemaError::Busy)?;
         let mut payload = record.payload.clone();
         if let Some(status) = record.status.as_deref()
             && let Some(obj) = payload.as_object_mut()
@@ -279,10 +278,10 @@ impl laser_runtime::RuntimeStore for LegacyMapStore<'_> {
         status: &str,
         now: f64,
     ) -> Result<bool, laser_runtime::SchemaError> {
-        let Some(map) = self.map_for(kind) else {
-            return Ok(false);
-        };
-        let mut guard = map.lock().map_err(|_| laser_runtime::SchemaError::Busy)?;
+        let mut guard = self
+            .map_for(kind)
+            .lock()
+            .map_err(|_| laser_runtime::SchemaError::Busy)?;
         let Some(record) = guard.get_mut(id) else {
             return Ok(false);
         };
@@ -296,10 +295,10 @@ impl laser_runtime::RuntimeStore for LegacyMapStore<'_> {
         kind: laser_runtime::RecordKind,
         limit: usize,
     ) -> Result<Vec<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
-        let Some(map) = self.map_for(kind) else {
-            return Ok(Vec::new());
-        };
-        let guard = map.lock().map_err(|_| laser_runtime::SchemaError::Busy)?;
+        let guard = self
+            .map_for(kind)
+            .lock()
+            .map_err(|_| laser_runtime::SchemaError::Busy)?;
         let mut records: Vec<laser_runtime::StoredRecord> = guard
             .iter()
             .map(|(id, payload)| {

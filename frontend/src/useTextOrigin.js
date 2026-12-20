@@ -63,11 +63,11 @@ export function useTextOrigin() {
     };
     const refresh = () => {
       if (readOnly && readOnlyOverriddenRef.current) return;
-      fetchTextOrigin().then((next) => {
+      void fetchTextOrigin().then((next) => {
         if (alive && next && !(readOnly && readOnlyOverriddenRef.current)) {
           setOriginState(next);
         }
-      }).catch(() => {});
+      });
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") refresh();
@@ -99,8 +99,6 @@ export function useTextOrigin() {
     let outcome;
     try {
       outcome = textOriginSaveOutcome(await postJson("/api/text-origin", { origin: target }), previous);
-    } catch (error) {
-      outcome = textOriginSaveOutcome({ ok: false, error: error?.message || String(error) }, previous);
     } finally {
       pendingSaves -= 1;
     }

@@ -242,10 +242,6 @@ impl RuntimeDb {
         Ok(library)
     }
 
-    pub fn export_material_json(&self) -> Result<Value, SchemaError> {
-        Ok(serde_json::to_value(self.export_material_library()?)?)
-    }
-
     pub fn replace_material_json(
         &self,
         value: &Value,

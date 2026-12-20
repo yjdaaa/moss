@@ -647,13 +647,13 @@ function App() {
         if (!autoUpdateCheckedRef.current) {
           autoUpdateCheckedRef.current = true;
           if (result.auto_check_update && !isRemoteMode()) {
-            postJson("/api/system/check-update", {
+            void postJson("/api/system/check-update", {
               include_prerelease: Boolean(result.check_prerelease),
             }).then((up) => {
               if (!cancelled && up.ok && up.data?.success && up.data?.result?.has_update) {
                 setStartupUpdate(up.data.result);
               }
-            }).catch(() => {});
+            });
           }
         }
       }

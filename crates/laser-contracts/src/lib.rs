@@ -809,64 +809,6 @@ pub struct WorkflowSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
-pub struct JobRecord {
-    pub job_id: String,
-    #[serde(default)]
-    pub workflow_id: Option<String>,
-    #[serde(default)]
-    pub calibration_id: Option<String>,
-    #[serde(default)]
-    pub transport: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub port: Option<String>,
-    #[serde(default)]
-    pub baudrate: Option<i32>,
-    #[serde(default)]
-    pub host: Option<String>,
-    #[serde(default)]
-    pub http_port: Option<i32>,
-    #[serde(default)]
-    pub telnet_port: Option<i32>,
-    #[serde(default)]
-    pub timeout: Option<f64>,
-    #[serde(default)]
-    pub expected_gcode_sha256: Option<String>,
-    #[serde(default)]
-    pub created_at: f64,
-    #[serde(default)]
-    pub started_at: Option<f64>,
-    #[serde(default)]
-    pub finished_at: Option<f64>,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
-pub struct TextTaskRecord {
-    pub task_id: String,
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub text: Option<String>,
-    #[serde(default)]
-    pub material: Option<String>,
-    #[serde(default)]
-    pub thickness_mm: Option<f64>,
-    #[serde(default)]
-    pub laser_mode: Option<String>,
-    #[serde(default)]
-    pub task_dir: Option<String>,
-    #[serde(default)]
-    pub created_at: f64,
-    #[serde(default)]
-    pub updated_at: f64,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 pub struct CalibrationRecord {
     pub calibration_id: String,
     #[serde(default)]

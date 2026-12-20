@@ -238,24 +238,6 @@ export function releaseCanvas(canvas) {
   canvas.height = 0;
 }
 
-export function donePowerToRgb(powerRatio) {
-  const t = Math.min(1, Math.max(0, Number(powerRatio) || 0));
-  if (t < 0.5) {
-    const k = t * 2;
-    return [
-      (0xfb + (0xf9 - 0xfb) * k) / 255,
-      (0xbf + (0x73 - 0xbf) * k) / 255,
-      (0x24 + (0x16 - 0x24) * k) / 255,
-    ];
-  }
-  const k = (t - 0.5) * 2;
-  return [
-    (0xf9 + (0xff - 0xf9) * k) / 255,
-    (0x73 + (0x3b - 0x73) * k) / 255,
-    (0x16 + (0x5c - 0x16) * k) / 255,
-  ];
-}
-
 export function materialColorHex(name = "") {
   const s = String(name);
   if (s.includes("亚克力") || s.toLowerCase().includes("acrylic")) return 0x2563eb;

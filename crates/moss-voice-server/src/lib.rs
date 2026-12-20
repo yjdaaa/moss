@@ -18,7 +18,7 @@
 
 pub mod audio;
 mod barge;
-pub mod context; // NV19-01 structured long-term context model (not wired yet)
+pub mod context; // NV19 结构化长期记忆、资料库与恢复摘要（宿主接入见 moss-voice-host/src/context.rs）
 pub mod conversation;
 pub mod debug_api; // VA2 #4–#5 本机 127.0.0.1 调试文字直通入口（独立于 0.0.0.0 OTA 路由）
 pub mod fast;
@@ -40,8 +40,6 @@ pub mod preview_push;
 mod safe_fs; // shared read-only path safety (NV14 music, NV19-05 knowledge)
 mod session;
 pub mod sim_guard; // VA2 模拟轮次工具门禁（独立于提示词与桌面审批）
-#[cfg(test)]
-mod speaker; // NV16 synthetic-only policy, default disabled
 pub mod speaker_enrollment;
 mod state;
 pub mod timer; // r77 / n144 内置语音计时提醒（仅内存，到点播报给发起设备）

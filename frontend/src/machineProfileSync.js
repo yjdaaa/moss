@@ -307,17 +307,6 @@ export function applyMachineCalibrationToFillSettings(fillSettings, profilesStor
   };
 }
 
-/** 写回本地草稿 `moss.fillSettings.v1` 前剥离已迁往后端的机器校准字段，防止本地留存旧副本。 */
-export function stripMachineCalibrationFromFillSettings(fillSettings) {
-  const base = normalizeFillSettings(fillSettings);
-  return {
-    ...base,
-    accelerationMmS2: "",
-    scanOffsetMm: DEFAULT_FILL_SETTINGS.scanOffsetMm,
-    scanOffsetTable: [],
-  };
-}
-
 /** 把填充设置里的 3 个机器校准字段转成 `machine_profile_patch`（无目标或正在输入无效值时返回 null / error）。 */
 export function buildCalibrationPatchFromFillSettings(fillSettings, target) {
   const targetKey = connectionTargetKey(target);

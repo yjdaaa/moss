@@ -27,6 +27,10 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::db::RuntimeDb;
+use crate::jev_feedback::{
+    expect_opt_array, expect_opt_object, expect_opt_str, expect_profile_obj_and_id,
+    expect_strict_str,
+};
 
 use super::storage::{bump_revision_tx, evaluate_registry_lifecycle_conn};
 use super::verify::is_loopback_canonical_origin;
@@ -89,69 +93,10 @@ pub struct LegacyDrawAiEntry {
     pub svg_model: String,
 }
 
-fn is_valid_legacy_profile_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 48
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
+const LEGACY_STRICT_STR_REASON: &str = "已损坏，已终止导入以防错误绑定默认源站";
 
-fn expect_legacy_opt_object<'a>(
-    obj: &'a Map<String, Value>,
-    key: &str,
-    ctx: &str,
-) -> Result<Option<&'a Map<String, Value>>, ProviderRegistryError> {
-    match obj.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(m)) => Ok(Some(m)),
-        Some(_) => Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
-            "旧配置 {ctx}.{key} 字段类型损坏（期望对象）"
-        ))),
-    }
-}
-
-fn expect_legacy_opt_array<'a>(
-    obj: &'a Map<String, Value>,
-    key: &str,
-    ctx: &str,
-) -> Result<Option<&'a Vec<Value>>, ProviderRegistryError> {
-    match obj.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(arr)) => Ok(Some(arr)),
-        Some(_) => Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
-            "旧配置 {ctx}.{key} 字段类型损坏（期望数组）"
-        ))),
-    }
-}
-
-fn expect_legacy_opt_str<'a>(
-    obj: &'a Map<String, Value>,
-    key: &str,
-    ctx: &str,
-) -> Result<Option<&'a str>, ProviderRegistryError> {
-    match obj.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.trim())),
-        Some(_) => Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
-            "旧配置 {ctx}.{key} 字段类型损坏（期望字符串）"
-        ))),
-    }
-}
-
-/// 严格校验地址/协议字段：仅允许字段缺省或字符串，禁止 null/数字/布尔静默回退官方源站。
-fn expect_legacy_strict_str<'a>(
-    obj: &'a Map<String, Value>,
-    key: &str,
-    ctx: &str,
-) -> Result<Option<&'a str>, ProviderRegistryError> {
-    match obj.get(key) {
-        None => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.trim())),
-        Some(_) => Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
-            "旧配置 {ctx}.{key} 已损坏，已终止导入以防错误绑定默认源站"
-        ))),
-    }
+fn legacy_corrupt_err(detail: String) -> ProviderRegistryError {
+    ProviderRegistryError::CorruptedOrInconsistent(format!("旧配置 {detail}"))
 }
 
 fn parse_voice_section_profiles_checked(
@@ -163,31 +108,16 @@ fn parse_voice_section_profiles_checked(
     let mut profiles = Vec::new();
     let mut seen = HashSet::new();
     let section_ctx = "settings.voice.builtin_models";
-    if let Some(items) = expect_legacy_opt_array(models_obj, profiles_key, section_ctx)? {
+    if let Some(items) =
+        expect_opt_array(models_obj, profiles_key, section_ctx, legacy_corrupt_err)?
+    {
         for (idx, item) in items.iter().enumerate() {
             let ctx = format!("{section_ctx}.{profiles_key}[{idx}]");
-            let obj = item.as_object().ok_or_else(|| {
-                ProviderRegistryError::CorruptedOrInconsistent(format!(
-                    "旧配置 {ctx} 条目类型损坏（期望对象）"
-                ))
-            })?;
-            let id = match obj.get("id") {
-                Some(Value::String(s)) => s.trim(),
-                _ => {
-                    return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
-                        "旧配置 {ctx}.id 缺失或类型损坏"
-                    )));
-                }
-            };
-            if !is_valid_legacy_profile_id(id) {
-                return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
-                    "旧配置 {ctx}.id 非法"
-                )));
-            }
+            let (obj, id) = expect_profile_obj_and_id(item, &ctx, legacy_corrupt_err)?;
             if !seen.insert(id.to_owned()) || profiles.len() >= 16 {
                 continue;
             }
-            let name = expect_legacy_opt_str(obj, "name", &ctx)?
+            let name = expect_opt_str(obj, "name", &ctx, legacy_corrupt_err)?
                 .unwrap_or("")
                 .to_owned();
             let provider_obj = match obj.get("provider") {
@@ -199,14 +129,26 @@ fn parse_voice_section_profiles_checked(
                     )));
                 }
             };
-            let kind = expect_legacy_strict_str(provider_obj, "kind", &ctx)?
-                .filter(|s| !s.is_empty())
-                .unwrap_or("openai")
-                .to_owned();
-            let url = expect_legacy_strict_str(provider_obj, "url", &ctx)?
-                .unwrap_or("")
-                .to_owned();
-            let model = expect_legacy_opt_str(provider_obj, "model", &ctx)?
+            let kind = expect_strict_str(
+                provider_obj,
+                "kind",
+                &ctx,
+                LEGACY_STRICT_STR_REASON,
+                legacy_corrupt_err,
+            )?
+            .filter(|s| !s.is_empty())
+            .unwrap_or("openai")
+            .to_owned();
+            let url = expect_strict_str(
+                provider_obj,
+                "url",
+                &ctx,
+                LEGACY_STRICT_STR_REASON,
+                legacy_corrupt_err,
+            )?
+            .unwrap_or("")
+            .to_owned();
+            let model = expect_opt_str(provider_obj, "model", &ctx, legacy_corrupt_err)?
                 .unwrap_or("")
                 .to_owned();
             profiles.push(LegacyProfileEntry {
@@ -218,19 +160,32 @@ fn parse_voice_section_profiles_checked(
             });
         }
     }
-    let active_raw = expect_legacy_opt_str(models_obj, active_key, section_ctx)?;
+    let active_raw = expect_opt_str(models_obj, active_key, section_ctx, legacy_corrupt_err)?;
     if profiles.is_empty()
-        && let Some(single) = expect_legacy_opt_object(models_obj, single_key, section_ctx)?
+        && let Some(single) =
+            expect_opt_object(models_obj, single_key, section_ctx, legacy_corrupt_err)?
     {
         let ctx = format!("{section_ctx}.{single_key}");
-        let kind = expect_legacy_strict_str(single, "kind", &ctx)?
-            .filter(|s| !s.is_empty())
-            .unwrap_or("openai")
-            .to_owned();
-        let url = expect_legacy_strict_str(single, "url", &ctx)?
-            .unwrap_or("")
-            .to_owned();
-        let model = expect_legacy_opt_str(single, "model", &ctx)?
+        let kind = expect_strict_str(
+            single,
+            "kind",
+            &ctx,
+            LEGACY_STRICT_STR_REASON,
+            legacy_corrupt_err,
+        )?
+        .filter(|s| !s.is_empty())
+        .unwrap_or("openai")
+        .to_owned();
+        let url = expect_strict_str(
+            single,
+            "url",
+            &ctx,
+            LEGACY_STRICT_STR_REASON,
+            legacy_corrupt_err,
+        )?
+        .unwrap_or("")
+        .to_owned();
+        let model = expect_opt_str(single, "model", &ctx, legacy_corrupt_err)?
             .unwrap_or("")
             .to_owned();
         profiles.push(LegacyProfileEntry {
@@ -263,10 +218,13 @@ impl LegacyVoiceProjection {
     ) -> Result<Self, ProviderRegistryError> {
         let mut proj = Self::default();
 
-        if let Some(voice) = expect_legacy_opt_object(root, "voice", "settings")? {
-            if let Some(models) =
-                expect_legacy_opt_object(voice, "builtin_models", "settings.voice")?
-            {
+        if let Some(voice) = expect_opt_object(root, "voice", "settings", legacy_corrupt_err)? {
+            if let Some(models) = expect_opt_object(
+                voice,
+                "builtin_models",
+                "settings.voice",
+                legacy_corrupt_err,
+            )? {
                 let (lp, la) = parse_voice_section_profiles_checked(
                     models,
                     "llm_profiles",
@@ -293,53 +251,55 @@ impl LegacyVoiceProjection {
                 proj.tts_active = ta;
             }
 
-            if let Some(vision) =
-                expect_legacy_opt_object(voice, "builtin_vision", "settings.voice")?
-            {
+            if let Some(vision) = expect_opt_object(
+                voice,
+                "builtin_vision",
+                "settings.voice",
+                legacy_corrupt_err,
+            )? {
                 let vctx = "settings.voice.builtin_vision";
                 let mut seen = HashSet::new();
-                if let Some(items) = expect_legacy_opt_array(vision, "profiles", vctx)? {
+                if let Some(items) = expect_opt_array(vision, "profiles", vctx, legacy_corrupt_err)?
+                {
                     for (idx, item) in items.iter().enumerate() {
                         let ctx = format!("{vctx}.profiles[{idx}]");
-                        let obj = item.as_object().ok_or_else(|| {
-                            ProviderRegistryError::CorruptedOrInconsistent(format!(
-                                "旧配置 {ctx} 条目类型损坏（期望对象）"
-                            ))
-                        })?;
-                        let id = match obj.get("id") {
-                            Some(Value::String(s)) => s.trim(),
-                            _ => {
-                                return Err(ProviderRegistryError::CorruptedOrInconsistent(
-                                    format!("旧配置 {ctx}.id 缺失或类型损坏"),
-                                ));
-                            }
-                        };
-                        if !is_valid_legacy_profile_id(id) {
-                            return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
-                                "旧配置 {ctx}.id 非法"
-                            )));
-                        }
+                        let (obj, id) = expect_profile_obj_and_id(item, &ctx, legacy_corrupt_err)?;
                         if !seen.insert(id.to_owned()) || proj.vision_profiles.len() >= 16 {
                             continue;
                         }
                         proj.vision_profiles.push(LegacyVisionProfileEntry {
                             id: id.to_owned(),
-                            name: expect_legacy_opt_str(obj, "name", &ctx)?
+                            name: expect_opt_str(obj, "name", &ctx, legacy_corrupt_err)?
                                 .unwrap_or("")
                                 .to_owned(),
-                            url: expect_legacy_strict_str(obj, "url", &ctx)?
-                                .unwrap_or("")
-                                .to_owned(),
-                            model: expect_legacy_opt_str(obj, "model", &ctx)?
+                            url: expect_strict_str(
+                                obj,
+                                "url",
+                                &ctx,
+                                LEGACY_STRICT_STR_REASON,
+                                legacy_corrupt_err,
+                            )?
+                            .unwrap_or("")
+                            .to_owned(),
+                            model: expect_opt_str(obj, "model", &ctx, legacy_corrupt_err)?
                                 .unwrap_or("")
                                 .to_owned(),
                         });
                     }
                 }
-                let active_raw = expect_legacy_opt_str(vision, "active_profile", vctx)?;
+                let active_raw =
+                    expect_opt_str(vision, "active_profile", vctx, legacy_corrupt_err)?;
                 if proj.vision_profiles.is_empty() {
-                    let url = expect_legacy_strict_str(vision, "url", vctx)?.unwrap_or("");
-                    let model = expect_legacy_opt_str(vision, "model", vctx)?.unwrap_or("");
+                    let url = expect_strict_str(
+                        vision,
+                        "url",
+                        vctx,
+                        LEGACY_STRICT_STR_REASON,
+                        legacy_corrupt_err,
+                    )?
+                    .unwrap_or("");
+                    let model =
+                        expect_opt_str(vision, "model", vctx, legacy_corrupt_err)?.unwrap_or("");
                     if !url.is_empty() || !model.is_empty() {
                         proj.vision_profiles.push(LegacyVisionProfileEntry {
                             id: "default".to_owned(),
@@ -363,34 +323,26 @@ impl LegacyVoiceProjection {
                 }
             }
 
-            if let Some(jev) = expect_legacy_opt_object(voice, "builtin_jev", "settings.voice")? {
+            if let Some(jev) =
+                expect_opt_object(voice, "builtin_jev", "settings.voice", legacy_corrupt_err)?
+            {
                 let jctx = "settings.voice.builtin_jev";
                 let mut seen = HashSet::new();
-                if let Some(items) = expect_legacy_opt_array(jev, "profiles", jctx)? {
+                if let Some(items) = expect_opt_array(jev, "profiles", jctx, legacy_corrupt_err)? {
                     for (idx, item) in items.iter().enumerate() {
                         let ctx = format!("{jctx}.profiles[{idx}]");
-                        let obj = item.as_object().ok_or_else(|| {
-                            ProviderRegistryError::CorruptedOrInconsistent(format!(
-                                "旧配置 {ctx} 条目类型损坏（期望对象）"
-                            ))
-                        })?;
-                        let id = match obj.get("id") {
-                            Some(Value::String(s)) => s.trim(),
-                            _ => {
-                                return Err(ProviderRegistryError::CorruptedOrInconsistent(
-                                    format!("旧配置 {ctx}.id 缺失或类型损坏"),
-                                ));
-                            }
-                        };
-                        if !is_valid_legacy_profile_id(id) {
-                            return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
-                                "旧配置 {ctx}.id 非法"
-                            )));
-                        }
+                        let (obj, id) = expect_profile_obj_and_id(item, &ctx, legacy_corrupt_err)?;
                         if !seen.insert(id.to_owned()) || proj.jev_profiles.len() >= 16 {
                             continue;
                         }
-                        let raw_url = expect_legacy_strict_str(obj, "url", &ctx)?.unwrap_or("");
+                        let raw_url = expect_strict_str(
+                            obj,
+                            "url",
+                            &ctx,
+                            LEGACY_STRICT_STR_REASON,
+                            legacy_corrupt_err,
+                        )?
+                        .unwrap_or("");
                         let url = if raw_url.is_empty() {
                             crate::jev_feedback::DEFAULT_JEV_ENDPOINT.to_owned()
                         } else {
@@ -398,17 +350,17 @@ impl LegacyVoiceProjection {
                         };
                         proj.jev_profiles.push(LegacyJevProfileEntry {
                             id: id.to_owned(),
-                            name: expect_legacy_opt_str(obj, "name", &ctx)?
+                            name: expect_opt_str(obj, "name", &ctx, legacy_corrupt_err)?
                                 .unwrap_or("")
                                 .to_owned(),
                             url,
-                            model: expect_legacy_opt_str(obj, "model", &ctx)?
+                            model: expect_opt_str(obj, "model", &ctx, legacy_corrupt_err)?
                                 .unwrap_or("")
                                 .to_owned(),
                         });
                     }
                 }
-                let active_raw = expect_legacy_opt_str(jev, "active_profile", jctx)?;
+                let active_raw = expect_opt_str(jev, "active_profile", jctx, legacy_corrupt_err)?;
                 proj.jev_active = if let Some(aid) = active_raw.filter(|s| !s.is_empty()) {
                     if !proj.jev_profiles.iter().any(|p| p.id == aid) {
                         return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
@@ -422,9 +374,15 @@ impl LegacyVoiceProjection {
             }
         }
 
-        if let Some(draw_ai) = expect_legacy_opt_object(root, "draw_ai", "settings")? {
+        if let Some(draw_ai) = expect_opt_object(root, "draw_ai", "settings", legacy_corrupt_err)? {
             let dctx = "settings.draw_ai";
-            let provider = match expect_legacy_strict_str(draw_ai, "provider", dctx)? {
+            let provider = match expect_strict_str(
+                draw_ai,
+                "provider",
+                dctx,
+                LEGACY_STRICT_STR_REASON,
+                legacy_corrupt_err,
+            )? {
                 None | Some("") => "openrouter".to_owned(),
                 Some(p @ ("openrouter" | "openai_compat" | "dashscope")) => p.to_owned(),
                 Some(other) => {
@@ -438,20 +396,26 @@ impl LegacyVoiceProjection {
                 "dashscope" => "https://dashscope.aliyuncs.com",
                 _ => "https://openrouter.ai/api/v1",
             };
-            let base_url = expect_legacy_strict_str(draw_ai, "base_url", dctx)?
-                .filter(|s| !s.is_empty())
-                .unwrap_or(default_url)
-                .to_owned();
+            let base_url = expect_strict_str(
+                draw_ai,
+                "base_url",
+                dctx,
+                LEGACY_STRICT_STR_REASON,
+                legacy_corrupt_err,
+            )?
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_url)
+            .to_owned();
             proj.draw_ai = Some(LegacyDrawAiEntry {
                 provider,
                 base_url,
-                image_model: expect_legacy_opt_str(draw_ai, "image_model", dctx)?
+                image_model: expect_opt_str(draw_ai, "image_model", dctx, legacy_corrupt_err)?
                     .unwrap_or("")
                     .to_owned(),
-                edit_model: expect_legacy_opt_str(draw_ai, "edit_model", dctx)?
+                edit_model: expect_opt_str(draw_ai, "edit_model", dctx, legacy_corrupt_err)?
                     .unwrap_or("")
                     .to_owned(),
-                svg_model: expect_legacy_opt_str(draw_ai, "svg_model", dctx)?
+                svg_model: expect_opt_str(draw_ai, "svg_model", dctx, legacy_corrupt_err)?
                     .unwrap_or("")
                     .to_owned(),
             });

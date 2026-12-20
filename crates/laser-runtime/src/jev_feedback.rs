@@ -275,113 +275,136 @@ pub fn local_jev_upstream_model(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn is_valid_profile_id(id: &str) -> bool {
+pub(crate) fn is_valid_profile_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 48
         && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn expect_opt_object<'a>(
+pub(crate) fn expect_opt_object<'a, E>(
     obj: &'a Map<String, Value>,
     key: &str,
     ctx: &str,
-) -> Result<Option<&'a Map<String, Value>>, SchemaError> {
+    err_fn: impl FnOnce(String) -> E,
+) -> Result<Option<&'a Map<String, Value>>, E> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Object(map)) => Ok(Some(map)),
-        Some(_) => Err(SchemaError::InvalidRecord(format!(
-            "{ctx}.{key} 字段类型损坏（期望对象）"
-        ))),
+        Some(_) => Err(err_fn(format!("{ctx}.{key} 字段类型损坏（期望对象）"))),
     }
 }
 
-fn expect_opt_array<'a>(
+pub(crate) fn expect_opt_array<'a, E>(
     obj: &'a Map<String, Value>,
     key: &str,
     ctx: &str,
-) -> Result<Option<&'a Vec<Value>>, SchemaError> {
+    err_fn: impl FnOnce(String) -> E,
+) -> Result<Option<&'a Vec<Value>>, E> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Array(arr)) => Ok(Some(arr)),
-        Some(_) => Err(SchemaError::InvalidRecord(format!(
-            "{ctx}.{key} 字段类型损坏（期望数组）"
-        ))),
+        Some(_) => Err(err_fn(format!("{ctx}.{key} 字段类型损坏（期望数组）"))),
     }
 }
 
-fn expect_opt_str<'a>(
+pub(crate) fn expect_opt_str<'a, E>(
     obj: &'a Map<String, Value>,
     key: &str,
     ctx: &str,
-) -> Result<Option<&'a str>, SchemaError> {
+    err_fn: impl FnOnce(String) -> E,
+) -> Result<Option<&'a str>, E> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.trim())),
-        Some(_) => Err(SchemaError::InvalidRecord(format!(
-            "{ctx}.{key} 字段类型损坏（期望字符串）"
-        ))),
+        Some(_) => Err(err_fn(format!("{ctx}.{key} 字段类型损坏（期望字符串）"))),
     }
 }
 
-/// 严格校验 `url` 字段：仅允许字段缺省或字符串，禁止把数字/布尔/null 等损坏值静默回退为官方地址。
-fn expect_strict_url_str<'a>(
+/// 严格校验地址/协议类字段：仅允许字段缺省或字符串，禁止把数字/布尔/null 等损坏值静默回退为默认源站。
+pub(crate) fn expect_strict_str<'a, E>(
     obj: &'a Map<String, Value>,
     key: &str,
     ctx: &str,
-) -> Result<Option<&'a str>, SchemaError> {
+    reason: &str,
+    err_fn: impl FnOnce(String) -> E,
+) -> Result<Option<&'a str>, E> {
     match obj.get(key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.trim())),
-        Some(_) => Err(SchemaError::InvalidRecord(format!(
-            "{ctx}.{key} 地址字段已损坏，已拒绝回退默认源站"
-        ))),
+        Some(_) => Err(err_fn(format!("{ctx}.{key} {reason}"))),
     }
 }
+
+pub(crate) fn expect_profile_obj_and_id<'a, E>(
+    item: &'a Value,
+    ctx: &str,
+    err_fn: impl FnOnce(String) -> E,
+) -> Result<(&'a Map<String, Value>, &'a str), E> {
+    let Some(obj) = item.as_object() else {
+        return Err(err_fn(format!("{ctx} 条目类型损坏（期望对象）")));
+    };
+    let Some(id) = obj.get("id").and_then(Value::as_str).map(str::trim) else {
+        return Err(err_fn(format!("{ctx}.id 缺失或类型损坏")));
+    };
+    if !is_valid_profile_id(id) {
+        return Err(err_fn(format!("{ctx}.id 包含非法字符或为空")));
+    }
+    Ok((obj, id))
+}
+
+const STRICT_URL_REASON: &str = "地址字段已损坏，已拒绝回退默认源站";
 
 /// 严格解析 `settings.json` 中 `voice.builtin_jev` 的云端供应商列表与激活项；
 /// 任何已存在字段类型损坏或非法 `id` 均立即返回 `Err`（fail-closed，禁止替换成默认官方源站）。
 pub fn parsed_voice_jev_profiles_checked(
     settings: &Map<String, Value>,
 ) -> Result<(Vec<ParsedJevCloudProfile>, Option<String>), SchemaError> {
-    let Some(voice_obj) = expect_opt_object(settings, "voice", "settings")? else {
+    let Some(voice_obj) =
+        expect_opt_object(settings, "voice", "settings", SchemaError::InvalidRecord)?
+    else {
         return Ok((Vec::new(), None));
     };
-    let Some(jev_obj) = expect_opt_object(voice_obj, "builtin_jev", "settings.voice")? else {
+    let Some(jev_obj) = expect_opt_object(
+        voice_obj,
+        "builtin_jev",
+        "settings.voice",
+        SchemaError::InvalidRecord,
+    )?
+    else {
         return Ok((Vec::new(), None));
     };
     let mut profiles: Vec<ParsedJevCloudProfile> = Vec::new();
-    if let Some(items) = expect_opt_array(jev_obj, "profiles", "settings.voice.builtin_jev")? {
+    if let Some(items) = expect_opt_array(
+        jev_obj,
+        "profiles",
+        "settings.voice.builtin_jev",
+        SchemaError::InvalidRecord,
+    )? {
         for (idx, item) in items.iter().enumerate() {
             let ctx = format!("settings.voice.builtin_jev.profiles[{idx}]");
-            let obj = item.as_object().ok_or_else(|| {
-                SchemaError::InvalidRecord(format!("{ctx} 条目类型损坏（期望对象）"))
-            })?;
-            let id = match obj.get("id") {
-                Some(Value::String(s)) => s.trim(),
-                _ => {
-                    return Err(SchemaError::InvalidRecord(format!(
-                        "{ctx}.id 缺失或类型损坏"
-                    )));
-                }
-            };
-            if !is_valid_profile_id(id) {
-                return Err(SchemaError::InvalidRecord(format!(
-                    "{ctx}.id 包含非法字符或为空"
-                )));
-            }
+            let (obj, id) = expect_profile_obj_and_id(item, &ctx, SchemaError::InvalidRecord)?;
             if profiles.iter().any(|seen| seen.id == id) || profiles.len() >= MAX_PROFILES {
                 continue;
             }
-            let _ = expect_opt_str(obj, "name", &ctx)?;
-            let raw_url = expect_strict_url_str(obj, "url", &ctx)?.unwrap_or("");
+            let _ = expect_opt_str(obj, "name", &ctx, SchemaError::InvalidRecord)?;
+            let raw_url = expect_strict_str(
+                obj,
+                "url",
+                &ctx,
+                STRICT_URL_REASON,
+                SchemaError::InvalidRecord,
+            )?
+            .unwrap_or("");
             let url = if raw_url.is_empty() {
                 DEFAULT_JEV_ENDPOINT.to_owned()
             } else {
                 raw_url.to_owned()
             };
-            let model = expect_opt_str(obj, "model", &ctx)?.unwrap_or("").to_owned();
+            let model = expect_opt_str(obj, "model", &ctx, SchemaError::InvalidRecord)?
+                .unwrap_or("")
+                .to_owned();
             profiles.push(ParsedJevCloudProfile {
                 id: id.to_owned(),
                 url,
@@ -389,7 +412,12 @@ pub fn parsed_voice_jev_profiles_checked(
             });
         }
     }
-    let active_raw = expect_opt_str(jev_obj, "active_profile", "settings.voice.builtin_jev")?;
+    let active_raw = expect_opt_str(
+        jev_obj,
+        "active_profile",
+        "settings.voice.builtin_jev",
+        SchemaError::InvalidRecord,
+    )?;
     let active_id = if let Some(aid) = active_raw.filter(|s| !s.is_empty()) {
         if !profiles.iter().any(|p| p.id == aid) {
             return Err(SchemaError::InvalidRecord(format!(
@@ -428,34 +456,30 @@ fn kind_is_openai_checked(value: Option<&Value>, ctx: &str) -> Result<bool, Sche
 fn parsed_voice_llm_profiles_checked(
     settings: &Map<String, Value>,
 ) -> Result<(Vec<ParsedLlmProfile>, Option<String>, bool), SchemaError> {
-    let Some(voice_obj) = expect_opt_object(settings, "voice", "settings")? else {
+    let Some(voice_obj) =
+        expect_opt_object(settings, "voice", "settings", SchemaError::InvalidRecord)?
+    else {
         return Ok((Vec::new(), None, false));
     };
-    let Some(models_obj) = expect_opt_object(voice_obj, "builtin_models", "settings.voice")? else {
+    let Some(models_obj) = expect_opt_object(
+        voice_obj,
+        "builtin_models",
+        "settings.voice",
+        SchemaError::InvalidRecord,
+    )?
+    else {
         return Ok((Vec::new(), None, false));
     };
     let mut profiles: Vec<ParsedLlmProfile> = Vec::new();
-    if let Some(items) =
-        expect_opt_array(models_obj, "llm_profiles", "settings.voice.builtin_models")?
-    {
+    if let Some(items) = expect_opt_array(
+        models_obj,
+        "llm_profiles",
+        "settings.voice.builtin_models",
+        SchemaError::InvalidRecord,
+    )? {
         for (idx, item) in items.iter().enumerate() {
             let ctx = format!("settings.voice.builtin_models.llm_profiles[{idx}]");
-            let obj = item.as_object().ok_or_else(|| {
-                SchemaError::InvalidRecord(format!("{ctx} 条目类型损坏（期望对象）"))
-            })?;
-            let id = match obj.get("id") {
-                Some(Value::String(s)) => s.trim(),
-                _ => {
-                    return Err(SchemaError::InvalidRecord(format!(
-                        "{ctx}.id 缺失或类型损坏"
-                    )));
-                }
-            };
-            if !is_valid_profile_id(id) {
-                return Err(SchemaError::InvalidRecord(format!(
-                    "{ctx}.id 包含非法字符或为空"
-                )));
-            }
+            let (obj, id) = expect_profile_obj_and_id(item, &ctx, SchemaError::InvalidRecord)?;
             if profiles.iter().any(|seen| seen.id == id) || profiles.len() >= MAX_PROFILES {
                 continue;
             }
@@ -468,9 +492,15 @@ fn parsed_voice_llm_profiles_checked(
                     )));
                 }
             };
-            let url = expect_strict_url_str(provider, "url", &ctx)?
-                .unwrap_or("")
-                .to_owned();
+            let url = expect_strict_str(
+                provider,
+                "url",
+                &ctx,
+                STRICT_URL_REASON,
+                SchemaError::InvalidRecord,
+            )?
+            .unwrap_or("")
+            .to_owned();
             profiles.push(ParsedLlmProfile {
                 id: id.to_owned(),
                 kind_is_openai: kind_is_openai_checked(provider.get("kind"), &ctx)?,
@@ -478,7 +508,12 @@ fn parsed_voice_llm_profiles_checked(
             });
         }
     }
-    let active_raw = expect_opt_str(models_obj, "llm_active", "settings.voice.builtin_models")?;
+    let active_raw = expect_opt_str(
+        models_obj,
+        "llm_active",
+        "settings.voice.builtin_models",
+        SchemaError::InvalidRecord,
+    )?;
     if !profiles.is_empty() {
         let active_id = if let Some(aid) = active_raw.filter(|s| !s.is_empty()) {
             if !profiles.iter().any(|p| p.id == aid) {
@@ -492,13 +527,25 @@ fn parsed_voice_llm_profiles_checked(
         };
         return Ok((profiles, active_id, true));
     }
-    let Some(llm) = expect_opt_object(models_obj, "llm", "settings.voice.builtin_models")? else {
+    let Some(llm) = expect_opt_object(
+        models_obj,
+        "llm",
+        "settings.voice.builtin_models",
+        SchemaError::InvalidRecord,
+    )?
+    else {
         return Ok((Vec::new(), None, false));
     };
     let ctx = "settings.voice.builtin_models.llm";
-    let url = expect_strict_url_str(llm, "url", ctx)?
-        .unwrap_or("")
-        .to_owned();
+    let url = expect_strict_str(
+        llm,
+        "url",
+        ctx,
+        STRICT_URL_REASON,
+        SchemaError::InvalidRecord,
+    )?
+    .unwrap_or("")
+    .to_owned();
     Ok((
         vec![ParsedLlmProfile {
             id: "default".to_owned(),
@@ -803,10 +850,22 @@ where
         }
     }
 
-    let raw_jev_model = if let Some(voice_obj) = expect_opt_object(settings, "voice", "settings")? {
-        if let Some(local_obj) = expect_opt_object(voice_obj, "builtin_local", "settings.voice")? {
-            expect_opt_str(local_obj, "jev_model", "settings.voice.builtin_local")?
-                .filter(|s| !s.is_empty())
+    let raw_jev_model = if let Some(voice_obj) =
+        expect_opt_object(settings, "voice", "settings", SchemaError::InvalidRecord)?
+    {
+        if let Some(local_obj) = expect_opt_object(
+            voice_obj,
+            "builtin_local",
+            "settings.voice",
+            SchemaError::InvalidRecord,
+        )? {
+            expect_opt_str(
+                local_obj,
+                "jev_model",
+                "settings.voice.builtin_local",
+                SchemaError::InvalidRecord,
+            )?
+            .filter(|s| !s.is_empty())
         } else {
             None
         }

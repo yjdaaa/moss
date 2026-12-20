@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 第 1 批历史债务清理：消除测试竞态 sleep、删死代码与重复解析、拆分画板纯算法及暴露前端静默错误
+
+- **现象**：`stop_and_resume.rs` / `system_routes.rs` 存在约 40 处非轮询固定 sleep 易在 CI 抖动；`speaker.rs`、`JobRecord`/`TextTaskRecord` 代码分支、`export_material_json`、`execute_gemini_text` 与多处前端旧 `localStorage`/CSS 已无生产调用；`jev_feedback.rs` 与 `legacy_import.rs` 重复实现 JSON 校验；多处前端 `getJson`/`postJson` 挂死 `.catch` 并吞掉 `!res.ok` 错误；`draw_ai_cloud.rs` 混入 550 行纯图像/SVG 算法。
+- **根因与修复**：非建模用的竞态 sleep 改用 `SyncGate`/`Barrier`/`CancellationToken`，刻意保留的设备时序与锁竞争短等待均已加注释；删除死 `#[cfg(test)] mod speaker`（500 行）、`JobRecord`/`TextTaskRecord` 与 `RecordKind::{Job,TextTask}` 代码分支（不动 SQLite v25 表与迁移）、`export_material_json`、`execute_gemini_text`、6 项死前端导出与 26 条死 CSS 类；`expect_opt_*` 等去重到 `jev_feedback.rs` 泛型复用；拆出 `draw_ai_cloud/svg.rs`；清理死 `.catch` 并在 `MaterialLabPage` 暴露读取/保存失败（使用独立 `machinesLoadError` 不盖矩阵进度）；修正 3 处过时注释/文档。不碰任何安全门禁。
+- **验证**：`check-crate-layers`、`check-repo-hygiene`、`rustfmt`、四 crate `clippy -D warnings`、定向单测（`laser-runtime` 96+14、`moss-voice-server` 530、`laser-api` `draw_ai` 47/`stop_and_resume` 57/`system_routes` 67/`workflow` 15）、前端 lint 与 784 项单测及收尾级 `verify.mjs --finish --serial`。
+- **关联**：`crates/laser-api/src/draw_ai_cloud/{mod,svg,async_upstream}.rs`、`crates/laser-api/src/{workflow,tests/stop_and_resume,tests/system_routes}.rs`、`crates/laser-runtime/src/{store,jev_feedback,provider_registry/legacy_import,db/materials}.rs`、`crates/laser-contracts/src/lib.rs`、`crates/moss-voice-server/src/{lib,session/trace}.rs`、`frontend/src/{deviceConnection,aiProviders,machineProfileSync,useTextOrigin,main,twin/stageVisuals,pages/MaterialLabPage,styles/10-component-inline}.*`、`docs/developer/{architecture,db-schema}.md`。
+
 ### 修复 Windows 克隆失败脱敏残留 `\private_dir\weights.pth` 路径尾段
 
 - **现象**：Windows 下 `sanitize_clone_failure_text` 先直接删除 `known_roots` 前缀（如临时目录），留下无盘符的 `\private_dir\weights.pth`；后续 `strip_filesystem_paths` 未识别单反斜杠根相对路径，导致 `bg_load` 单测断言失败并存在路径尾段泄漏风险。

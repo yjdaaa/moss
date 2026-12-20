@@ -251,18 +251,15 @@ test("串口可用性按后端宿主判定：仅 Tauri 安卓本地宿主隐藏�
   assert.equal(isHostSerialAvailable({ win: tauriDesktopWin, nav: macNav, remote: false }), true);
 });
 
-test("雕刻机有效行程按连接目标分桶保存：手填优先于固件、再次握手不覆盖手填、支持恢复固件值与 16 目标淘汰", async () => {
+test("雕刻机有效行程按连接目标分桶保存：手填优先于固件、再次握手不覆盖手填、兼容旧格式迁移与 16 目标淘汰", async () => {
   const {
     WORKSPACE_LIMITS_KEY,
-    clearManualWorkspaceLimits,
     connectionTargetKey,
     formatWorkspaceLimitsLabel,
-    readWorkspaceLimits,
     readWorkspaceLimitsStore,
     resolveWorkspaceLimitsForTarget,
     syncHardwareWorkspaceLimits,
     workspaceLimitsExceedsHardwareWarning,
-    writeManualWorkspaceLimits,
   } = await import("../src/deviceConnection.js");
   const store = memoryStorage();
   const targetA = { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" };
@@ -271,7 +268,7 @@ test("雕刻机有效行程按连接目标分桶保存：手填优先于固件�
   assert.equal(connectionTargetKey(targetA), "network:192.0.2.10:23");
   assert.equal(connectionTargetKey(targetB), "serial:COM3:115200");
   assert.deepEqual(readWorkspaceLimitsStore(store), { targets: {} });
-  const initialA = readWorkspaceLimits(store, targetA);
+  const initialA = resolveWorkspaceLimitsForTarget(store, targetA);
   assert.equal(initialA.x_travel_mm, 100);
   assert.equal(initialA.y_travel_mm, 100);
   assert.deepEqual(initialA.sources, { x: "default", y: "default", z: "default" });
@@ -284,10 +281,13 @@ test("雕刻机有效行程按连接目标分桶保存：手填优先于固件�
   assert.deepEqual(hwA.sources, { x: "hardware", y: "hardware", z: "default" });
   assert.equal(formatWorkspaceLimitsLabel(hwA), "固件 300×200");
   assert.equal(workspaceLimitsExceedsHardwareWarning(hwA), "");
-  assert.equal(readWorkspaceLimits(store, targetB).x_travel_mm, 100);
+  assert.equal(resolveWorkspaceLimitsForTarget(store, targetB).x_travel_mm, 100);
 
-  // 2. 用户在 targetA 手填 400×300：手填优先于固件，且提示大于固件行程
-  const manA = writeManualWorkspaceLimits({ x_travel_mm: 400, y_travel_mm: 300 }, targetA, store);
+  // 2. targetA 存在手填行程 400×300（后端档案叠加或旧版缓存）：手填优先于固件，且提示大于固件行程
+  const seeded = readWorkspaceLimitsStore(store);
+  seeded.targets[connectionTargetKey(targetA)].manual = { x: 400, y: 300 };
+  store.setItem(WORKSPACE_LIMITS_KEY, JSON.stringify(seeded));
+  const manA = resolveWorkspaceLimitsForTarget(store, targetA);
   assert.equal(manA.x_travel_mm, 400);
   assert.equal(manA.y_travel_mm, 300);
   assert.deepEqual(manA.sources, { x: "manual", y: "manual", z: "default" });
@@ -298,7 +298,7 @@ test("雕刻机有效行程按连接目标分桶保存：手填优先于固件�
     "大于固件报告的 300×200 mm，发送时仍按固件行程拦截",
   );
 
-  // 3. 再次握手（固件改为 320×200）：只更新 hardware，绝不覆盖用户手填的 400×300
+  // 3. 再次握手（固件改为 320×200）：只更新 hardware，绝不覆盖已有的 400×300 手填槽位
   const reProbedA = syncHardwareWorkspaceLimits({ x_travel_mm: 320, y_travel_mm: 200 }, targetA, store);
   assert.equal(reProbedA.x_travel_mm, 400);
   assert.equal(reProbedA.y_travel_mm, 300);
@@ -313,29 +313,21 @@ test("雕刻机有效行程按连接目标分桶保存：手填优先于固件�
   assert.equal(singleB.x_travel_mm, 260);
   assert.equal(singleB.y_travel_mm, 100);
   assert.deepEqual(singleB.sources, { x: "hardware", y: "default", z: "default" });
-  assert.equal(readWorkspaceLimits(store, targetA).x_travel_mm, 400);
+  assert.equal(resolveWorkspaceLimitsForTarget(store, targetA).x_travel_mm, 400);
 
-  // 5. 点击“恢复为固件值”：清除 targetA 的 manual，立即恢复为最新固件值 320×200
-  const restoredA = clearManualWorkspaceLimits(targetA, store);
-  assert.equal(restoredA.x_travel_mm, 320);
-  assert.equal(restoredA.y_travel_mm, 200);
-  assert.equal(restoredA.has_manual, false);
-  assert.deepEqual(restoredA.sources, { x: "hardware", y: "hardware", z: "default" });
-  assert.equal(workspaceLimitsExceedsHardwareWarning(restoredA), "");
-
-  // 6. 握手未报任何行程时清空该目标 hardware，回退默认 100
+  // 5. 握手未报任何行程时清空该目标 hardware，回退默认 100
   const clearedB = syncHardwareWorkspaceLimits({ x_accel_mm_s2: 1200 }, targetB, store);
   assert.equal(clearedB.x_travel_mm, 100);
   assert.equal(clearedB.y_travel_mm, 100);
   assert.deepEqual(clearedB.sources, { x: "default", y: "default", z: "default" });
 
-  // 7. 兼容旧单条记录：带 target_key 迁移，不带 target_key 直接丢弃
+  // 6. 兼容旧单条记录：带 target_key 迁移，不带 target_key 直接丢弃
   const legacyWithKey = memoryStorage();
   legacyWithKey.setItem(
     WORKSPACE_LIMITS_KEY,
     JSON.stringify({ x_travel_mm: 220, y_travel_mm: 180, from_hardware: true, target_key: "serial:COM3:115200" }),
   );
-  assert.equal(readWorkspaceLimits(legacyWithKey, targetB).x_travel_mm, 220);
+  assert.equal(resolveWorkspaceLimitsForTarget(legacyWithKey, targetB).x_travel_mm, 220);
   assert.equal(resolveWorkspaceLimitsForTarget(legacyWithKey, targetA).x_travel_mm, 100);
 
   const legacyWithoutKey = memoryStorage();
@@ -343,9 +335,9 @@ test("雕刻机有效行程按连接目标分桶保存：手填优先于固件�
     WORKSPACE_LIMITS_KEY,
     JSON.stringify({ x_travel_mm: 220, y_travel_mm: 180, from_hardware: true }),
   );
-  assert.equal(readWorkspaceLimits(legacyWithoutKey, targetB).x_travel_mm, 100);
+  assert.equal(resolveWorkspaceLimitsForTarget(legacyWithoutKey, targetB).x_travel_mm, 100);
 
-  // 8. 最多保留 16 个目标，超出时淘汰最旧的
+  // 7. 最多保留 16 个目标，超出时淘汰最旧的
   const capStore = memoryStorage();
   for (let i = 1; i <= 18; i += 1) {
     syncHardwareWorkspaceLimits(
@@ -368,12 +360,14 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { createServer } = await import("vite");
   const {
+    WORKSPACE_LIMITS_KEY,
+    connectionTargetKey,
     formatDeviceIdentity,
     probeControllerConnection,
-    readWorkspaceLimits,
+    readWorkspaceLimitsStore,
     resolveSoftLimitSendWarning,
+    resolveWorkspaceLimitsForTarget,
     syncHardwareWorkspaceLimits,
-    writeManualWorkspaceLimits,
   } = await import("../src/deviceConnection.js");
   const { readMachineMotion, writeMachineMotion } = await import("../src/fillOptions.js");
   const { aiPreviewNotes } = await import("../src/aiPreviewState.js");
@@ -385,7 +379,7 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
   // 1) 未握手时软限位风险未知、尚不误报“固件未报告行程”
   assert.equal(resolveSoftLimitSendWarning(target, store), "");
 
-  // 2) 机器 A 握手：上报 300×200、FluidNC v3.7.8 (Laser-A)、加速度 1500，用户再手填 400×300
+  // 2) 机器 A 握手：上报 300×200、FluidNC v3.7.8 (Laser-A)、加速度 1500，同时带已有手填 400×300
   syncHardwareWorkspaceLimits(
     { x_travel_mm: 300, y_travel_mm: 200, x_accel_mm_s2: 1500 },
     target,
@@ -397,9 +391,11 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
       homingEnabled: true,
     },
   );
-  writeManualWorkspaceLimits({ x_travel_mm: 400, y_travel_mm: 300 }, target, store);
+  const seededStore = readWorkspaceLimitsStore(store);
+  seededStore.targets[connectionTargetKey(target)].manual = { x: 400, y: 300 };
+  store.setItem(WORKSPACE_LIMITS_KEY, JSON.stringify(seededStore));
   writeMachineMotion({ x_accel_mm_s2: 1500, x_max_rate_mm_per_min: 6000 }, target, store);
-  assert.equal(readWorkspaceLimits(store, target).x_travel_mm, 400);
+  assert.equal(resolveWorkspaceLimitsForTarget(store, target).x_travel_mm, 400);
   assert.deepEqual(readMachineMotion(target, store), { x_accel_mm_s2: 1500, x_max_rate_mm_per_min: 6000 });
   assert.equal(resolveSoftLimitSendWarning(target, store), "", "固件已上报双轴行程时不提示软限位缺失");
 
@@ -1172,7 +1168,7 @@ test("C1-2：resolveAirAssistCapability 刷新后回退本地缓存、跨通道�
   assert.deepEqual(featAfter.air_assist, { state: "present", command: "M7" });
   assert.deepEqual(featAfter.axes, ["x", "y"], "增量更新气泵时应保留既有 axes 特征");
   assert.equal(featAfter.speed_map, "0=0% 1000=100%");
-  const limitsAfter = dc.readWorkspaceLimits(storage, netForm);
+  const limitsAfter = dc.resolveWorkspaceLimitsForTarget(storage, netForm);
   assert.equal(limitsAfter.hardware.x, 320);
   assert.equal(limitsAfter.hardware.y, 240);
 

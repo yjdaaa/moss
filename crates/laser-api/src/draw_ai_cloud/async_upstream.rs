@@ -1287,25 +1287,6 @@ pub(crate) async fn execute_gemini_text_outcome(
     (extract_gemini_text(&val).map_err(invalid_output), false)
 }
 
-#[allow(dead_code)]
-pub(crate) async fn execute_gemini_text(
-    target: &AsyncDrawTarget,
-    system_prompt: Option<&str>,
-    user_prompt: &str,
-    max_output_tokens: Option<u32>,
-    deadline: Instant,
-) -> Result<String, DrawAiError> {
-    execute_gemini_text_outcome(
-        target,
-        system_prompt,
-        user_prompt,
-        max_output_tokens,
-        deadline,
-    )
-    .await
-    .0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

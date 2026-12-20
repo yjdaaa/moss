@@ -416,7 +416,7 @@ Python 版 `RuntimeStore` 与 `TaskRecord` 定义过 `tasks/`、`jobs/` 目录�
 实际签名（`crates/laser-runtime/src/store.rs`）：
 
 ```rust
-pub enum RecordKind { Workflow, TextTask, Job, Calibration }
+pub enum RecordKind { Workflow, Calibration }
 
 pub struct StoredRecord { pub kind: RecordKind, pub id: String, pub status: Option<String>, pub payload: serde_json::Value }
 
@@ -428,7 +428,7 @@ pub trait RuntimeStore {
 }
 ```
 
-实现：`SqliteStore`（生产）、`MemoryStore`（测试与无数据库回退）。`put` 整条覆盖并同步刷新索引列。材料库不经此 trait，而是 `RuntimeDb::import_material_json` / `export_material_library`；读取入口 `decode_workflow` / `decode_job` / `decode_text_task` / `decode_calibration` 把 `payload` 宽松映射为 `laser-contracts` 强类型。
+实现：`SqliteStore`（生产）、`MemoryStore`（测试与无数据库回退）。`put` 整条覆盖并同步刷新索引列。材料库不经此 trait，而是 `RuntimeDb::import_material_json` / `export_material_library`；读取入口 `decode_workflow` / `decode_calibration` 把 `payload` 宽松映射为 `laser-contracts` 强类型。
 
 ## 6. 表与工具、接口的对应
 

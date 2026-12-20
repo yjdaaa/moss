@@ -1,5 +1,33 @@
 use super::*;
 
+#[derive(Clone, Default)]
+struct SyncGate(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+impl SyncGate {
+    fn signal(&self) {
+        let (lock, cvar) = &*self.0;
+        let mut ready = lock.lock().unwrap_or_else(|p| p.into_inner());
+        *ready = true;
+        cvar.notify_all();
+    }
+
+    fn wait_timeout(&self, timeout: std::time::Duration) -> bool {
+        let (lock, cvar) = &*self.0;
+        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let (guard, _) = cvar
+            .wait_timeout_while(guard, timeout, |ready| !*ready)
+            .unwrap_or_else(|p| p.into_inner());
+        *guard
+    }
+
+    fn wait(&self) {
+        assert!(
+            self.wait_timeout(std::time::Duration::from_secs(5)),
+            "SyncGate wait timed out after 5s"
+        );
+    }
+}
+
 #[test]
 fn unknown_stop_state_keeps_exact_transport_for_retry() {
     let fake = laser_device::FakeGrbl::new(Vec::<String>::new());
@@ -1815,6 +1843,7 @@ fn preflight_registers_framing_for_abort_and_shutdown_rejects_new_requests() {
             Ok(())
         }
         fn read_line(&self) -> Result<Option<String>, String> {
+            // 刻意保留：模拟握手阶段单次底层读超时（20ms），验证握手未完成期间 active_jobs 登记与取消
             std::thread::sleep(std::time::Duration::from_millis(20));
             Err("timed out".into())
         }
@@ -1905,23 +1934,34 @@ fn cancel_path_error_reports_failed_with_fallback_0x18_and_safe_home_registers_a
         responses: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
         fallback_estop_count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         job_lines_written: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        first_g1_entered: SyncGate,
+        allow_finish_write: SyncGate,
     }
     impl laser_device::DeviceTransport for CancelHoldFailsTransport {
         fn write_line(&self, line: &str) -> Result<(), String> {
-            let mut r = self.responses.lock().unwrap();
-            if line == "$$" {
-                r.extend(["$30=1000", "$32=1", "ok"].map(str::to_owned));
-            } else if line == "$CD" {
-                r.push_back("ok".into());
-            } else {
-                if line.starts_with("G1 ") {
-                    // 只数刀路文件里的运动行，握手后的 `$I`、`G4 P0` 等主机指令不算
-                    self.job_lines_written
-                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut hold_for_cancel = false;
+            {
+                let mut r = self.responses.lock().unwrap();
+                if line == "$$" {
+                    r.extend(["$30=1000", "$32=1", "ok"].map(str::to_owned));
+                } else if line == "$CD" {
+                    r.push_back("ok".into());
+                } else {
+                    if line.starts_with("G1 ")
+                        && self
+                            .job_lines_written
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                            == 0
+                    {
+                        // 只在首条加工运动行同步通知外部并发起等待，确保外部 cancel 精确落在本行在途期间
+                        hold_for_cancel = true;
+                    }
+                    r.push_back("ok".into());
                 }
-                // 让发送行在阻塞读中等待外部 cancel
-                std::thread::sleep(std::time::Duration::from_millis(80));
-                r.push_back("ok".into());
+            }
+            if hold_for_cancel {
+                self.first_g1_entered.signal();
+                self.allow_finish_write.wait();
             }
             Ok(())
         }
@@ -1948,6 +1988,10 @@ fn cancel_path_error_reports_failed_with_fallback_0x18_and_safe_home_registers_a
     let estops_clone = estops.clone();
     let job_lines_written = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let job_lines_clone = job_lines_written.clone();
+    let first_g1_entered = SyncGate::default();
+    let first_g1_entered_bg = first_g1_entered.clone();
+    let allow_finish_write = SyncGate::default();
+    let allow_finish_write_bg = allow_finish_write.clone();
     let service = ApiService::new(
         test_loopback_settings(),
         laser_contracts::builtin_material_library(),
@@ -1959,6 +2003,8 @@ fn cancel_path_error_reports_failed_with_fallback_0x18_and_safe_home_registers_a
             responses: Default::default(),
             fallback_estop_count: estops_clone.clone(),
             job_lines_written: job_lines_clone.clone(),
+            first_g1_entered: first_g1_entered_bg.clone(),
+            allow_finish_write: allow_finish_write_bg.clone(),
         }))
     }));
     service.workflows.lock().unwrap().insert(
@@ -1982,21 +2028,17 @@ fn cancel_path_error_reports_failed_with_fallback_0x18_and_safe_home_registers_a
         }),
     );
     assert_eq!(started["success"], true, "{started}");
-    // 等第一行加工指令真正写出后再取消：满载时发送线程起得慢，过早取消会在发出任何行之前就正常结束为
-    // cancelled，走不到本测试要覆盖的“取消途中 feed hold 写失败”路径
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while job_lines_written.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "发送线程 10 秒内没有写出任何加工行"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    // 等第一行加工指令真正进入写入后再取消，随后放行在途写以触发取消路径 feed hold 写失败分支
+    assert!(
+        first_g1_entered.wait_timeout(std::time::Duration::from_secs(10)),
+        "发送线程 10 秒内没有写出任何加工行"
+    );
     let _ = post_json(
         &service,
         "/api/workflow",
         &serde_json::json!({"action": "cancel", "workflow_id": "wf-cancel-err"}),
     );
+    allow_finish_write.signal();
     let failed = wait_for_status(&service, "wf-cancel-err", "failed");
     assert_eq!(failed["result"]["status"], "failed", "{failed}");
     assert_eq!(
@@ -2047,6 +2089,7 @@ fn cancel_path_error_reports_failed_with_fallback_0x18_and_safe_home_registers_a
             if let Some(line) = self.responses.lock().unwrap().pop_front() {
                 return Ok(Some(line));
             }
+            // 刻意保留：模拟回零过程中控制器每 20ms 返回一次 `<Home|...>` 状态报文
             std::thread::sleep(std::time::Duration::from_millis(20));
             if self.estop.load(std::sync::atomic::Ordering::SeqCst) {
                 Ok(None)
@@ -2565,17 +2608,38 @@ fn emergency_stop_prefers_raw_abort_recovers_poisoned_lock_and_bounds_lock_wait(
     }
 
     // 3. 另一线程短暂持锁时，重试能拿到作业并写出 0x18。
+    // 利用 abort_all_active_jobs_nonblocking 入口处先取消 launching_workflows.active 的确定性信号，
+    // 确保主线程已进入非阻塞急停后再立即放锁，避免固定 sleep 在高负载下超 50ms 预算或提前放锁。
+    let probe_token = laser_device::CancellationToken::default();
+    service
+        .launching_workflows
+        .lock()
+        .unwrap()
+        .active
+        .insert("probe-panic-retry".into(), probe_token.clone());
     std::thread::scope(|scope| {
         let (ready, held) = std::sync::mpsc::sync_channel(0);
         let api = &service;
+        let probe_bg = probe_token.clone();
         scope.spawn(move || {
             let _guard = api.active_jobs.lock().unwrap();
             ready.send(()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !probe_bg.is_cancelled() && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            // 刻意保留：确保主线程首次 try_lock 撞锁后再放锁，真实命中重试分支（远低于 50ms 预算）
             std::thread::sleep(std::time::Duration::from_millis(5));
         });
         held.recv().unwrap();
         service.abort_all_active_jobs_nonblocking().unwrap();
     });
+    service
+        .launching_workflows
+        .lock()
+        .unwrap()
+        .active
+        .remove("probe-panic-retry");
     assert_eq!(fake.realtime(), vec![0x18; 2]);
 
     // 4. 等不到活动作业表时要明确失败，仍向可读取的待确认目标写出 0x18。
@@ -3006,11 +3070,13 @@ fn discovery_probe_registers_and_releases_short_io_for_idle_target() {
     let short_io = service.short_io_targets.clone();
     let seen_cb = seen_held.clone();
     let target_cb = target.clone();
+    let probe_done = SyncGate::default();
+    let probe_done_peer = probe_done.clone();
     // 对端接受连接但不回应：确认期间占用表里应有这个目标
     let peer = std::thread::spawn(move || {
         let (_stream, _) = listener.accept().unwrap();
         // accept 在握手完成即返回，探测方登记占用稍晚；在问询等待窗口内轮询
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(150);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
             if short_io.lock().unwrap().contains_key(&target_cb) {
                 seen_cb.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3018,13 +3084,15 @@ fn discovery_probe_registers_and_releases_short_io_for_idle_target() {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // 等主线程 200ms 探测超时返回后再释放对端连接，避免提前断开变成 EOF
+        probe_done_peer.wait();
     });
     let outcome = crate::connection::probe_discovery_candidate(
         &busy,
         &discovery_candidate("127.0.0.1", port),
         std::time::Duration::from_millis(200),
     );
+    probe_done.signal();
     assert!(outcome.unwrap().is_err(), "不回应的对端不算控制器");
     peer.join().unwrap();
     assert!(
@@ -3533,11 +3601,18 @@ fn exit_abort_all_writes_0x18_to_all_machines_before_banner_waits_and_settles_ac
     let active_consumed = std::sync::Arc::new(AtomicBool::new(false));
     let events_a = events.clone();
     let active_consumed_bg = active_consumed.clone();
+    let rx_seeded = SyncGate::default();
+    let rx_seeded_bg = rx_seeded.clone();
+    let abort_starting = SyncGate::default();
+    let abort_starting_bg = abort_starting.clone();
     let srv_a = std::thread::spawn(move || {
         let (mut sock, _) = active_listener.accept().expect("accept active");
         // 先塞入未读状态报告，制造客户端 RX 缓冲未排空场景
         let _ = sock.write_all(b"<Run|MPos:8.000,4.000,0.000|Bf:12,255|FS:1200,500>\r\n");
         let _ = sock.flush();
+        rx_seeded_bg.signal();
+        abort_starting_bg.wait();
+        // 刻意保留：模拟固件在 150ms 退出保活窗口内延迟 70ms 才轮询读取 0x18
         std::thread::sleep(Duration::from_millis(70));
         let _ = sock.set_read_timeout(Some(Duration::from_millis(300)));
         let mut buf = [0u8; 16];
@@ -3574,6 +3649,7 @@ fn exit_abort_all_writes_0x18_to_all_machines_before_banner_waits_and_settles_ac
             self.read_line_timeout(Duration::from_millis(250))
         }
         fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
+            // 刻意保留：模拟 250ms 复位横幅预算内单次静默读超时（最长 200ms）
             std::thread::sleep(timeout.min(Duration::from_millis(200)));
             self.events
                 .lock()
@@ -3599,8 +3675,11 @@ fn exit_abort_all_writes_0x18_to_all_machines_before_banner_waits_and_settles_ac
     let tcp_a = std::sync::Arc::new(
         laser_device::TcpGrbl::connect(&active_addr.to_string()).expect("connect active"),
     );
-    // 确保对端发来的未读 `<Run|...>` 已进入客户端内核接收缓冲且无人读取
-    std::thread::sleep(Duration::from_millis(20));
+    // 确定性等待对端已完成 `<Run|...>` 写出并刷入回环缓冲（无人读取）
+    rx_seeded.wait();
+    for _ in 0..8 {
+        std::thread::yield_now();
+    }
 
     let spec_a = laser_device::ConnectionSpec::Tcp {
         host: active_addr.ip().to_string(),
@@ -3664,6 +3743,7 @@ fn exit_abort_all_writes_0x18_to_all_machines_before_banner_waits_and_settles_ac
         .unwrap()
         .insert("wf-exit-c".into(), uncertain_c);
 
+    abort_starting.signal();
     let exit_started = Instant::now();
     service
         .abort_all_active_jobs()
@@ -3719,6 +3799,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
     {
         struct SilentHoldTransport {
             estops: std::sync::Arc<AtomicUsize>,
+            banner_entered: SyncGate,
         }
         impl laser_device::DeviceTransport for SilentHoldTransport {
             fn write_line(&self, _line: &str) -> Result<(), String> {
@@ -3734,12 +3815,15 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                 self.read_line_timeout(Duration::from_millis(250))
             }
             fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
+                self.banner_entered.signal();
+                // 刻意保留：模拟 250ms 复位横幅等待静默超时，验证并发急停不排在横幅等待之后
                 std::thread::sleep(timeout);
                 Err("silent".into())
             }
         }
 
         let estops = std::sync::Arc::new(AtomicUsize::new(0));
+        let banner_entered = SyncGate::default();
         let service = std::sync::Arc::new(ApiService::new(
             test_loopback_settings(),
             laser_contracts::builtin_material_library(),
@@ -3756,6 +3840,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
             progress: Default::default(),
             transport: std::sync::Arc::new(SilentHoldTransport {
                 estops: estops.clone(),
+                banner_entered: banner_entered.clone(),
             }),
             started_at: Instant::now(),
             spec: Some(spec),
@@ -3777,7 +3862,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                 }),
             )
         });
-        std::thread::sleep(Duration::from_millis(25));
+        banner_entered.wait();
 
         // 并发急停 A（带 job_id）与并发急停 B（不带 job_id，走 safe_action opener）都必须在 <180ms 内完成（远低于 250ms 横幅预算，且耐受 CI 线程抖动）
         let t1 = Instant::now();
@@ -3860,6 +3945,10 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
         let holder_dev_bg = slow_holder_dev.clone();
         let fast_dev_bg = fast_estop_dev.clone();
         let count_bg = call_count.clone();
+        let connect_entered = SyncGate::default();
+        let connect_entered_bg = connect_entered.clone();
+        let connect_release = SyncGate::default();
+        let connect_release_bg = connect_release.clone();
         let service = std::sync::Arc::new(
             ApiService::new(
                 test_loopback_settings(),
@@ -3869,8 +3958,9 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
             .with_transport_factory(std::sync::Arc::new(move |_spec| {
                 let idx = count_bg.fetch_add(1, Ordering::AcqRel);
                 if idx == 0 {
-                    // 第 1 次建连（持锁方发送/续雕）：慢建连 420ms 后成功连上设备
-                    std::thread::sleep(Duration::from_millis(420));
+                    // 第 1 次建连（持锁方发送/续雕）：同步通知主线程已进入持锁慢建连，等并发急停完成后再放行建连成功
+                    connect_entered_bg.signal();
+                    connect_release_bg.wait();
                     Ok(Box::new(holder_dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
                 } else {
                     // 第 2 次建连（并发 emergency_stop 回退通道）：立即可用
@@ -3923,7 +4013,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                 }),
             )
         });
-        std::thread::sleep(Duration::from_millis(30));
+        connect_entered.wait();
 
         let started = Instant::now();
         let estop_res = post_json(
@@ -3944,6 +4034,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
             "慢建连持有 target_open_mutex 期间急停不得被阻塞 420ms，实际耗时 {elapsed:?}"
         );
         assert_eq!(fast_estop_dev.realtime(), vec![0x18]);
+        connect_release.signal();
 
         let slow_send_res = slow_send.join().unwrap();
         assert_eq!(
@@ -3997,6 +4088,11 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
         );
         let serial_opens_bg = serial_opens.clone();
         let serial_dev_bg = serial_dev.clone();
+        let serial_entered = SyncGate::default();
+        let serial_entered_bg = serial_entered.clone();
+        let serial_slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
+            std::sync::Arc::new(std::sync::OnceLock::new());
+        let serial_slot_bg = serial_slot.clone();
         let service = std::sync::Arc::new(
             ApiService::new(
                 test_loopback_settings(),
@@ -4010,10 +4106,24 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                     // 真实 OS 串口在已打开时第二次 open 会报端口忙！
                     return Err("串口已被占用 (Port busy)".into());
                 }
-                std::thread::sleep(Duration::from_millis(120));
+                serial_entered_bg.signal();
+                let svc = serial_slot_bg.get().expect("serial service initialized");
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while crate::jobs::current_target_estop_epoch(
+                    &svc.target_estop_epochs,
+                    "COM9@115200",
+                ) == 0
+                {
+                    assert!(
+                        Instant::now() < deadline,
+                        "等待并发串口急停推进目标纪元超时"
+                    );
+                    std::thread::yield_now();
+                }
                 Ok(Box::new(serial_dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
             })),
         );
+        let _ = serial_slot.set(service.clone());
         service.workflows.lock().unwrap().insert(
             "wf-serial-send".into(),
             serde_json::json!({
@@ -4047,7 +4157,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                 }),
             )
         });
-        std::thread::sleep(Duration::from_millis(25));
+        serial_entered.wait();
 
         let serial_estop = post_json(
             &service,
@@ -4234,9 +4344,11 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
     {
         let estop_times: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Instant)>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fast_reconnected = SyncGate::default();
         struct StampTransport {
             name: &'static str,
             stamp: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Instant)>>>,
+            fast_done: Option<SyncGate>,
         }
         impl laser_device::DeviceTransport for StampTransport {
             fn write_line(&self, _line: &str) -> Result<(), String> {
@@ -4245,6 +4357,9 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
             fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
                 if cmd == laser_device::RealtimeCommand::EmergencyStop {
                     self.stamp.lock().unwrap().push((self.name, Instant::now()));
+                    if let Some(ref gate) = self.fast_done {
+                        gate.signal();
+                    }
                 }
                 Ok(())
             }
@@ -4254,18 +4369,22 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
         }
 
         let stamp_factory = estop_times.clone();
+        let fast_done_wait = fast_reconnected.clone();
+        let fast_done_signal = fast_reconnected.clone();
         let service = ApiService::new(
             test_loopback_settings(),
             laser_contracts::builtin_material_library(),
         )
         .with_transport_factory(std::sync::Arc::new(move |spec| {
             if spec.describe() == "127.0.0.1:2401" {
-                std::thread::sleep(Duration::from_millis(420));
+                // 并行重连时在线机器 2403 写出 0x18 即刻唤醒；若退化为串行则等待满 420ms 触发下方 <180ms 断言报警
+                let _ = fast_done_wait.wait_timeout(Duration::from_millis(420));
                 Err("offline peer".into())
             } else {
                 Ok(Box::new(StampTransport {
                     name: "reconnected_fast",
                     stamp: stamp_factory.clone(),
+                    fast_done: Some(fast_done_signal.clone()),
                 }) as Box<dyn laser_device::DeviceTransport>)
             }
         }));
@@ -4288,6 +4407,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                 transport: std::sync::Arc::new(StampTransport {
                     name,
                     stamp: estop_times.clone(),
+                    fast_done: None,
                 }),
                 started_at: Instant::now(),
                 spec: Some(spec),
@@ -4434,7 +4554,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
             "借用共享句柄不得误报连接被设备关闭: {borrowed_estop}"
         );
         assert_eq!(borrowed_dev.realtime(), vec![0x18]);
-        // 拥有方几毫秒后立即 drop ShortIoGuard，必须阻塞补足到 0x18 写出后至少 POST_RESET_MIN_HOLD (100ms)
+        // 刻意保留：模拟拥有方在 0x18 写出 10ms 后提前释放 ShortIoGuard，验证 Drop 补足剩余 POST_RESET_MIN_HOLD (100ms)
         std::thread::sleep(Duration::from_millis(10));
         drop(short_guard);
         assert!(
@@ -4492,7 +4612,6 @@ fn assert_device_received_no_unlock_motion_or_gcode(lines: &[String], context: &
 fn estop_epoch_alone_aborts_slow_send_when_launch_token_is_unbound() {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
 
     let temp = tempfile::tempdir().unwrap();
     let gcode_text = "G21\nG90\nM4 S500\nG1 X15 Y15 F1200\nM5 S0\nM2\n";
@@ -4531,6 +4650,10 @@ fn estop_epoch_alone_aborts_slow_send_when_launch_token_is_unbound() {
     let estop_bg = estop_dev.clone();
     let count_bg = call_count.clone();
     let uncancelled_bg = token_was_uncancelled_after_estop.clone();
+    let connect_entered = SyncGate::default();
+    let connect_entered_bg = connect_entered.clone();
+    let connect_release = SyncGate::default();
+    let connect_release_bg = connect_release.clone();
 
     let service = std::sync::Arc::new(
         ApiService::new(
@@ -4552,7 +4675,8 @@ fn estop_epoch_alone_aborts_slow_send_when_launch_token_is_unbound() {
                         .cloned()
                         .expect("launch token exists")
                 };
-                std::thread::sleep(Duration::from_millis(240));
+                connect_entered_bg.signal();
+                connect_release_bg.wait();
                 uncancelled_bg.store(!holder_token.is_cancelled(), Ordering::Release);
                 Ok(Box::new(holder_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
             } else {
@@ -4595,7 +4719,7 @@ fn estop_epoch_alone_aborts_slow_send_when_launch_token_is_unbound() {
             }),
         )
     });
-    std::thread::sleep(Duration::from_millis(35));
+    connect_entered.wait();
 
     let estop_res = post_json(
         &service,
@@ -4610,6 +4734,7 @@ fn estop_epoch_alone_aborts_slow_send_when_launch_token_is_unbound() {
     );
     assert_eq!(estop_res["success"], true, "{estop_res}");
     assert_eq!(estop_dev.realtime(), vec![0x18]);
+    connect_release.signal();
 
     let send_res = send_handle.join().unwrap();
     assert!(
@@ -4639,6 +4764,10 @@ fn safe_action_home_aborts_on_concurrent_estop_via_entry_epoch() {
     let home_bg = home_dev.clone();
     let estop_bg = estop_dev.clone();
     let calls_bg = calls.clone();
+    let connect_entered = SyncGate::default();
+    let connect_entered_bg = connect_entered.clone();
+    let connect_release = SyncGate::default();
+    let connect_release_bg = connect_release.clone();
     let service = std::sync::Arc::new(
         ApiService::new(
             test_loopback_settings(),
@@ -4654,7 +4783,8 @@ fn safe_action_home_aborts_on_concurrent_estop_via_entry_epoch() {
                     .unwrap()
                     .active_targets
                     .clear();
-                std::thread::sleep(Duration::from_millis(220));
+                connect_entered_bg.signal();
+                connect_release_bg.wait();
                 Ok(Box::new(home_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
             } else {
                 Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
@@ -4678,7 +4808,7 @@ fn safe_action_home_aborts_on_concurrent_estop_via_entry_epoch() {
             }),
         )
     });
-    std::thread::sleep(Duration::from_millis(35));
+    connect_entered.wait();
 
     let estop_res = post_json(
         &service,
@@ -4692,6 +4822,7 @@ fn safe_action_home_aborts_on_concurrent_estop_via_entry_epoch() {
         }),
     );
     assert_eq!(estop_res["success"], true, "{estop_res}");
+    connect_release.signal();
     let home_res = home_handle.join().unwrap();
     assert_eq!(home_res["success"], false, "{home_res}");
     assert_device_received_no_unlock_motion_or_gcode(&home_dev.lines(), "并发急停下的 home");
@@ -4713,7 +4844,18 @@ fn safe_action_home_aborts_on_concurrent_estop_via_entry_epoch() {
             }),
         )
     });
-    std::thread::sleep(Duration::from_millis(30));
+    // opener 在入口记录 entry_target_epoch 后会克隆 target_open_mutex（strong_count 从 2 升至 3）再阻塞于 lock()
+    let wait_deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::sync::Arc::strong_count(&open_mutex) < 3 {
+        assert!(
+            std::time::Instant::now() < wait_deadline,
+            "home opener 未在时限内进入打开锁等待"
+        );
+        std::thread::yield_now();
+    }
+    for _ in 0..8 {
+        std::thread::yield_now();
+    }
     service
         .launching_workflows
         .lock()
@@ -4733,7 +4875,6 @@ fn safe_action_home_aborts_on_concurrent_estop_via_entry_epoch() {
 #[test]
 fn framing_short_device_job_aborts_on_concurrent_estop_via_epoch() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
 
     let framing_dev = laser_device::FakeGrbl::new(
         [
@@ -4766,6 +4907,10 @@ fn framing_short_device_job_aborts_on_concurrent_estop_via_epoch() {
     let frame_bg = framing_dev.clone();
     let estop_bg = estop_dev.clone();
     let calls_bg = calls.clone();
+    let connect_entered = SyncGate::default();
+    let connect_entered_bg = connect_entered.clone();
+    let connect_release = SyncGate::default();
+    let connect_release_bg = connect_release.clone();
     let service = std::sync::Arc::new(
         ApiService::new(
             test_loopback_settings(),
@@ -4780,7 +4925,8 @@ fn framing_short_device_job_aborts_on_concurrent_estop_via_epoch() {
                     .unwrap()
                     .active_targets
                     .clear();
-                std::thread::sleep(Duration::from_millis(220));
+                connect_entered_bg.signal();
+                connect_release_bg.wait();
                 Ok(Box::new(frame_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
             } else {
                 Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
@@ -4807,7 +4953,7 @@ fn framing_short_device_job_aborts_on_concurrent_estop_via_epoch() {
             }),
         )
     });
-    std::thread::sleep(Duration::from_millis(35));
+    connect_entered.wait();
 
     let estop_res = post_json(
         &service,
@@ -4821,6 +4967,7 @@ fn framing_short_device_job_aborts_on_concurrent_estop_via_epoch() {
         }),
     );
     assert_eq!(estop_res["success"], true, "{estop_res}");
+    connect_release.signal();
     let frame_res = frame_handle.join().unwrap();
     assert_eq!(frame_res["success"], false, "{frame_res}");
     assert_eq!(frame_res["detail"]["error_code"], "framing_cancelled");
@@ -5016,7 +5163,6 @@ fn sd_offline_epoch_change_before_sd_run_aborts_without_starting_sd_job() {
 #[test]
 fn abort_all_active_jobs_increments_estop_epoch_and_aborts_unbound_connecting_holder() {
     use sha2::{Digest, Sha256};
-    use std::time::Duration;
 
     let temp = tempfile::tempdir().unwrap();
     let gcode_text = "G21\nG90\nM4 S500\nG1 X12 Y12 F1200\nM5 S0\nM2\n";
@@ -5046,6 +5192,10 @@ fn abort_all_active_jobs_increments_estop_epoch_and_aborts_unbound_connecting_ho
         std::sync::Arc::new(std::sync::OnceLock::new());
     let slot_bg = slot.clone();
     let holder_bg = holder_dev.clone();
+    let connect_entered = SyncGate::default();
+    let connect_entered_bg = connect_entered.clone();
+    let connect_release = SyncGate::default();
+    let connect_release_bg = connect_release.clone();
     let service = std::sync::Arc::new(
         ApiService::new(
             test_loopback_settings(),
@@ -5060,7 +5210,8 @@ fn abort_all_active_jobs_increments_estop_epoch_and_aborts_unbound_connecting_ho
                 st.active.clear();
                 st.active_targets.clear();
             }
-            std::thread::sleep(Duration::from_millis(220));
+            connect_entered_bg.signal();
+            connect_release_bg.wait();
             Ok(Box::new(holder_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
         })),
     );
@@ -5099,7 +5250,7 @@ fn abort_all_active_jobs_increments_estop_epoch_and_aborts_unbound_connecting_ho
             }),
         )
     });
-    std::thread::sleep(Duration::from_millis(35));
+    connect_entered.wait();
 
     assert_eq!(
         crate::jobs::current_target_estop_epoch(&service.target_estop_epochs, "127.0.0.1:2456"),
@@ -5111,6 +5262,7 @@ fn abort_all_active_jobs_increments_estop_epoch_and_aborts_unbound_connecting_ho
             >= 1,
         "abort_all_active_jobs 必须递增在途目标的急停纪元"
     );
+    connect_release.signal();
 
     let send_res = send_handle.join().unwrap();
     assert_eq!(send_res["success"], false, "{send_res}");
@@ -5294,7 +5446,7 @@ fn serial_estop_polling_timeout_reports_failure_and_never_fakes_success() {
 /// 2) 轮询期间持锁方放锁且没留下句柄 → 急停自己拿锁打开一次串口写 0x18。
 #[test]
 fn serial_estop_polling_borrows_handle_registered_or_opens_after_lock_released() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
@@ -5319,12 +5471,12 @@ fn serial_estop_polling_borrows_handle_registered_or_opens_after_lock_released()
         )
     };
 
-    // 1) 持锁方 80ms 后登记句柄且一直不放锁：急停借这个句柄写 0x18，工厂不被调用
+    // 1) 持锁方在急停进入轮询后 80ms 登记句柄且一直不放锁：急停借这个句柄写 0x18，工厂不被调用
     let factory_calls = Arc::new(AtomicUsize::new(0));
     let unused_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
     let service = new_service(unused_dev.clone(), factory_calls.clone());
     let holder_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
-    let finished = Arc::new(AtomicBool::new(false));
+    let finished = SyncGate::default();
     let (locked_tx, locked_rx) = mpsc::channel();
     let holder = {
         let service = service.clone();
@@ -5334,6 +5486,16 @@ fn serial_estop_polling_borrows_handle_registered_or_opens_after_lock_released()
             let mutex = crate::jobs::target_open_mutex(&service.target_open_locks, "COM7@115200");
             let _open = mutex.lock().unwrap();
             locked_tx.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while crate::jobs::current_target_estop_epoch(
+                &service.target_estop_epochs,
+                "COM7@115200",
+            ) == 0
+            {
+                assert!(Instant::now() < deadline, "等待串口急停进入轮询超时");
+                std::thread::yield_now();
+            }
+            // 刻意保留：急停已进入串口轮询后保持 80ms，验证有界轮询真实等待（elapsed >= 60ms）
             std::thread::sleep(Duration::from_millis(80));
             let held: Arc<dyn laser_device::DeviceTransport> = Arc::new(holder_dev);
             let _registered = crate::jobs::register_short_io_target(
@@ -5341,16 +5503,14 @@ fn serial_estop_polling_borrows_handle_registered_or_opens_after_lock_released()
                 "COM7@115200",
                 held,
             );
-            while !finished.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            finished.wait();
         })
     };
     locked_rx.recv().unwrap();
     let t0 = Instant::now();
     let res = post_json(&service, "/api/safe-action", &estop_body);
     let elapsed = t0.elapsed();
-    finished.store(true, Ordering::Release);
+    finished.signal();
     holder.join().unwrap();
     assert_eq!(res["success"], true, "{res}");
     assert!(
@@ -5366,7 +5526,7 @@ fn serial_estop_polling_borrows_handle_registered_or_opens_after_lock_released()
     assert!(unused_dev.realtime().is_empty());
     assert_device_received_no_unlock_motion_or_gcode(&holder_dev.lines(), "轮询借用登记句柄");
 
-    // 2) 持锁方 80ms 后放锁、没登记句柄：急停拿到锁后自己打开一次串口写 0x18
+    // 2) 持锁方在急停进入轮询后 80ms 放锁、没登记句柄：急停拿到锁后自己打开一次串口写 0x18
     let factory_calls = Arc::new(AtomicUsize::new(0));
     let own_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
     let service = new_service(own_dev.clone(), factory_calls.clone());
@@ -5377,6 +5537,16 @@ fn serial_estop_polling_borrows_handle_registered_or_opens_after_lock_released()
             let mutex = crate::jobs::target_open_mutex(&service.target_open_locks, "COM7@115200");
             let _open = mutex.lock().unwrap();
             locked_tx.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while crate::jobs::current_target_estop_epoch(
+                &service.target_estop_epochs,
+                "COM7@115200",
+            ) == 0
+            {
+                assert!(Instant::now() < deadline, "等待串口急停进入轮询超时");
+                std::thread::yield_now();
+            }
+            // 刻意保留：急停已进入串口轮询后保持 80ms 再放锁，验证持锁期间不得抢先开串口（elapsed >= 60ms）
             std::thread::sleep(Duration::from_millis(80));
         })
     };
@@ -5403,7 +5573,7 @@ fn serial_estop_polling_borrows_handle_registered_or_opens_after_lock_released()
 fn case_alias_targets_share_estop_epoch_open_lock_and_active_lookup() {
     use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     // 1) 网络主机名大小写与缺省端口别名：`MyLaser.Local`（port 23）慢建连，急停传 `mylaser.local`（省略端口）
     let temp = tempfile::tempdir().unwrap();
@@ -5432,6 +5602,10 @@ fn case_alias_targets_share_estop_epoch_open_lock_and_active_lookup() {
     let holder_bg = holder_dev.clone();
     let estop_bg = estop_dev.clone();
     let calls_bg = calls.clone();
+    let connect_entered = SyncGate::default();
+    let connect_entered_bg = connect_entered.clone();
+    let connect_release = SyncGate::default();
+    let connect_release_bg = connect_release.clone();
 
     let service = std::sync::Arc::new(
         ApiService::new(
@@ -5448,7 +5622,8 @@ fn case_alias_targets_share_estop_epoch_open_lock_and_active_lookup() {
                     .unwrap()
                     .active_targets
                     .clear();
-                std::thread::sleep(Duration::from_millis(200));
+                connect_entered_bg.signal();
+                connect_release_bg.wait();
                 Ok(Box::new(holder_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
             } else {
                 Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
@@ -5490,7 +5665,7 @@ fn case_alias_targets_share_estop_epoch_open_lock_and_active_lookup() {
             }),
         )
     });
-    std::thread::sleep(Duration::from_millis(35));
+    connect_entered.wait();
 
     let estop_res = post_json(
         &service,
@@ -5503,6 +5678,7 @@ fn case_alias_targets_share_estop_epoch_open_lock_and_active_lookup() {
         }),
     );
     assert_eq!(estop_res["success"], true, "{estop_res}");
+    connect_release.signal();
     let send_res = send_handle.join().unwrap();
     assert_eq!(send_res["success"], false, "{send_res}");
     assert_eq!(send_res["detail"]["error_code"], "workflow_cancelled");
@@ -5566,7 +5742,7 @@ fn registered_job_estop_latch_appends_followup_0x18_and_blocks_post_reset_lines(
         laser_contracts::builtin_material_library(),
     );
     let active_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(["ok"].map(str::to_owned)));
-    active_dev.set_backpressure(Duration::from_millis(80));
+    active_dev.set_backpressure(Duration::from_millis(200));
     let cancel = laser_device::CancellationToken::default();
     service.active_jobs.lock().unwrap().insert(
         "wf-racing-writer".into(),
@@ -5587,8 +5763,15 @@ fn registered_job_estop_latch_appends_followup_0x18_and_blocks_post_reset_lines(
 
     // 模拟已登记持锁方刚刚通过 cancel 检查并开始向传输写入 `$X`，同时并发急停到达
     let writer_dev = active_dev.clone();
-    let writer = std::thread::spawn(move || writer_dev.write_line("$X"));
-    std::thread::sleep(Duration::from_millis(15));
+    let start_barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let start_barrier_bg = start_barrier.clone();
+    let writer = std::thread::spawn(move || {
+        start_barrier_bg.wait();
+        writer_dev.write_line("$X")
+    });
+    start_barrier.wait();
+    // 刻意保留：给写线程穿过 estop_latch.check_before_write() 进入 200ms 背压写入的窗口
+    std::thread::sleep(Duration::from_millis(30));
 
     let t0 = Instant::now();
     let estop_res = post_json(
@@ -5800,8 +5983,15 @@ fn blocked_sequential_writer_on_first_machine_never_delays_second_machine_0x18_i
     m1_dev.write_line("G0 X0 Y0").expect("initial line");
     m1_dev.set_backpressure(Duration::from_millis(450));
     let m1_writer = m1_dev.clone();
-    let writer_handle = std::thread::spawn(move || m1_writer.write_line("G1 X10 Y10 F1200"));
-    std::thread::sleep(Duration::from_millis(20));
+    let start_barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let start_barrier_bg = start_barrier.clone();
+    let writer_handle = std::thread::spawn(move || {
+        start_barrier_bg.wait();
+        m1_writer.write_line("G1 X10 Y10 F1200")
+    });
+    start_barrier.wait();
+    // 刻意保留：给写线程穿过 estop_latch.check_before_write() 进入 450ms 背压写入的窗口
+    std::thread::sleep(Duration::from_millis(30));
 
     service.active_jobs.lock().unwrap().insert(
         "wf-m1-blocked-writer".into(),
@@ -5924,6 +6114,7 @@ fn estop_only_takes_idle_persistent_session_when_target_open_mutex_is_acquired()
             {
                 return Ok(Some("Grbl 3.7 [FluidNC v3.7.17 '$' for help]".to_owned()));
             }
+            // 刻意保留：模拟单次 15ms 读轮询步长，等待满 POST_RESET_MIN_HOLD (100ms) 后再吐出复位横幅
             std::thread::sleep(timeout.min(Duration::from_millis(15)));
             Err("timeout".into())
         }
@@ -6117,6 +6308,7 @@ fn dry_run_breakpoint_cannot_resume_after_dry_run_disabled_but_resumes_in_dry_ru
                 return Ok(Some(line));
             }
             drop(responses);
+            // 刻意保留：模拟空队列下 5ms 单次读超时
             std::thread::sleep(Duration::from_millis(5));
             Err("timeout".into())
         }

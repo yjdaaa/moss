@@ -860,8 +860,16 @@ fn spawn_fake_tcp_device(grbl: bool) -> u16 {
         for stream in listener.incoming().take(2) {
             let Ok(mut stream) = stream else { continue };
             if !grbl {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
                 let _ = stream.write_all(b"SSH-2.0-OpenSSH_9.6\r\n");
-                std::thread::sleep(std::time::Duration::from_millis(300));
+                let _ = stream.flush();
+                // 等客户端读到非 GRBL 横幅主动断开（Ok(0)）后再释放连接，避免提前关 socket 触发 RST 丢包
+                let mut drain = [0u8; 64];
+                while let Ok(n) = stream.read(&mut drain) {
+                    if n == 0 {
+                        break;
+                    }
+                }
                 continue;
             }
             // 满负载下客户端两次写入之间可能被挂起较久：读超时放宽，避免假设备提前断开
@@ -6271,6 +6279,7 @@ fn multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connec
             if let Some(line) = self.inbox.lock().unwrap().pop_front() {
                 return Ok(Some(line));
             }
+            // 刻意保留：模拟串口接收缓冲为空时的单次 10ms 读超时
             std::thread::sleep(timeout.min(std::time::Duration::from_millis(10)));
             Err("read timeout".to_owned())
         }
@@ -6565,7 +6574,39 @@ impl laser_device::DeviceTransport for BrokenWriteTransport {
 /// 不得把打开的会话停进槽里（持槽锁复核）。测试持有槽锁卡住两个写入者，再在其背后断开。
 #[test]
 fn persistent_session_not_parked_when_disconnect_races_before_slot_replace() {
-    use std::sync::Arc;
+    use std::sync::{Arc, Condvar, Mutex};
+
+    struct PreLockSignalTransport {
+        inner: laser_device::FakeGrbl,
+        entered: Arc<(Mutex<bool>, Condvar)>,
+    }
+    impl laser_device::DeviceTransport for PreLockSignalTransport {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            self.inner.write_line(line)
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            self.inner.write_realtime(cmd)
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.inner.read_line()
+        }
+        fn is_estop_latched(&self) -> bool {
+            let (lock, cvar) = &*self.entered;
+            let mut flag = lock.lock().unwrap();
+            *flag = true;
+            cvar.notify_all();
+            self.inner.is_estop_latched()
+        }
+    }
+    let new_entered_gate = || Arc::new((Mutex::new(false), Condvar::new()));
+    let wait_entered = |gate: &Arc<(Mutex<bool>, Condvar)>| {
+        let (lock, cvar) = &**gate;
+        let guard = lock.lock().unwrap();
+        let (guard, _) = cvar
+            .wait_timeout_while(guard, std::time::Duration::from_secs(5), |ready| !*ready)
+            .unwrap();
+        assert!(*guard, "写入线程未在时限内进入槽锁前置检查");
+    };
 
     let spec = laser_device::ConnectionSpec::Serial {
         port: "COM7".into(),
@@ -6573,12 +6614,16 @@ fn persistent_session_not_parked_when_disconnect_races_before_slot_replace() {
     };
     let target_key = crate::machine_profiles::connection_target_key(&spec);
     let canonical = spec.canonical_target_key();
-    let make_session = || crate::service::PersistentTargetSession {
-        target_key: target_key.clone(),
-        canonical_target: canonical.clone(),
-        raw_transport: Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
-        deferred_handshake: false,
-    };
+    let make_session_with_gate =
+        |entered: Arc<(Mutex<bool>, Condvar)>| crate::service::PersistentTargetSession {
+            target_key: target_key.clone(),
+            canonical_target: canonical.clone(),
+            raw_transport: Arc::new(PreLockSignalTransport {
+                inner: laser_device::FakeGrbl::new(Vec::<String>::new()),
+                entered,
+            }),
+            deferred_handshake: false,
+        };
     let disconnect_behind_the_back = |service: &ApiService| {
         // 等同 `set_laser_connected(false)` 的前半段（清标记与目标）；槽清理排在后面，会被被测写入者抢先
         *service.laser_connected_target.write().unwrap() = None;
@@ -6594,12 +6639,15 @@ fn persistent_session_not_parked_when_disconnect_races_before_slot_replace() {
     ));
     service.set_laser_connected_spec(&spec);
     let slot_guard = service.persistent_session.lock().unwrap();
+    let entered = new_entered_gate();
     let worker = {
         let service = service.clone();
-        let session = make_session();
+        let session = make_session_with_gate(entered.clone());
         std::thread::spawn(move || service.store_persistent_session(session))
     };
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_entered(&entered);
+    // 刻意保留：等被测线程跨过 is_laser_connected 预检并阻塞在 persistent_session 槽锁上，防止预检早退假通过
+    std::thread::sleep(std::time::Duration::from_millis(50));
     disconnect_behind_the_back(&service);
     drop(slot_guard);
     worker.join().unwrap();
@@ -6615,9 +6663,12 @@ fn persistent_session_not_parked_when_disconnect_races_before_slot_replace() {
     ));
     service.set_laser_connected_spec(&spec);
     let slot_guard = service.persistent_session.lock().unwrap();
+    let open_mutex = crate::jobs::target_open_mutex(&service.target_open_locks, &canonical);
+    let entered = new_entered_gate();
     let worker = {
         let service = service.clone();
         let spec = spec.clone();
+        let entered = entered.clone();
         std::thread::spawn(move || {
             crate::service::recycle_clean_raw_transport(
                 &service.persistent_session,
@@ -6630,11 +6681,25 @@ fn persistent_session_not_parked_when_disconnect_races_before_slot_replace() {
                 &service.target_open_locks,
                 &service.guardian_wake,
                 &spec,
-                Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
+                Arc::new(PreLockSignalTransport {
+                    inner: laser_device::FakeGrbl::new(Vec::<String>::new()),
+                    entered,
+                }),
             )
         })
     };
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_entered(&entered);
+    // 用 Arc::strong_count 零加锁观测已克隆进入 target_open_mutex 分支（绝不能用 try_lock 与被测函数的 try_lock 互抢）
+    let lock_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while Arc::strong_count(&open_mutex) < 3 {
+        assert!(
+            std::time::Instant::now() < lock_deadline,
+            "recycle_clean_raw_transport 未在时限内获取 target_open_mutex"
+        );
+        std::thread::yield_now();
+    }
+    // 刻意保留：等被测线程跨过预检与 try_lock 复检并阻塞在 persistent_session 槽锁上，防止预检早退假通过
+    std::thread::sleep(std::time::Duration::from_millis(50));
     disconnect_behind_the_back(&service);
     drop(slot_guard);
     worker.join().unwrap();
@@ -6649,7 +6714,7 @@ fn persistent_session_not_parked_when_disconnect_races_before_slot_replace() {
         laser_contracts::builtin_material_library(),
     );
     service.set_laser_connected_spec(&spec);
-    service.store_persistent_session(make_session());
+    service.store_persistent_session(make_session_with_gate(new_entered_gate()));
     assert!(service.has_persistent_session());
 }
 
@@ -6803,6 +6868,7 @@ fn tcp_presence_retry_waits_full_delay_despite_guardian_wakeups() {
         std::thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
                 service.notify_background_guardian();
+                // 刻意保留：每 5ms 高频唤醒守护线程，验证 400ms 探活复核间隔不会被提前打断
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
         })
@@ -8045,6 +8111,7 @@ fn preflight_identity_timeout_half_read_and_timing_fail_cleanly_without_estop() 
             if let Some(line) = self.rx.lock().unwrap().pop_front() {
                 return Ok(Some(line));
             }
+            // 刻意保留：模拟 `$I` 静默无应答或半截响应时的单次 15ms 读超时
             std::thread::sleep(std::time::Duration::from_millis(15));
             Err("read timeout".into())
         }

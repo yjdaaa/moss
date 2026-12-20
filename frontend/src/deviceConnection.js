@@ -96,12 +96,6 @@ export function clearBufferedDeviceLogs() {
   recentDeviceLogs.length = 0;
 }
 
-function clampTravel(val, min, max, fallback) {
-  const num = Number(val);
-  if (!Number.isFinite(num) || num <= 0) return fallback;
-  return Math.min(max, Math.max(min, num));
-}
-
 function isStorageLike(candidate) {
   return Boolean(
     candidate
@@ -577,15 +571,6 @@ export function resolveWorkspaceLimitsForTarget(storeOrLimits, target) {
   };
 }
 
-/** 读取本机保存的雕刻机行程：传入 `target` 时返回该目标的解析结果，省略时返回完整存储映射 `{ targets }`。 */
-export function readWorkspaceLimits(storage = USE_DEFAULT_STORAGE, target = undefined) {
-  const store = readWorkspaceLimitsStore(storage);
-  if (target !== undefined) {
-    return resolveWorkspaceLimitsForTarget(store, target);
-  }
-  return store;
-}
-
 function resolveTargetAndStorage(targetOrStorage, maybeStorage) {
   const hasStorageSecondArg = isStorageLike(targetOrStorage) && maybeStorage === undefined;
   const isDefaultStorage = !hasStorageSecondArg && (maybeStorage === undefined || maybeStorage === USE_DEFAULT_STORAGE);
@@ -598,82 +583,6 @@ function resolveTargetAndStorage(targetOrStorage, maybeStorage) {
     ? connectionTargetKey(readUnifiedConnection(resolvedStorage))
     : connectionTargetKey(targetOrStorage);
   return { resolvedStorage, targetKey, isDefaultStorage };
-}
-
-/**
- * 写入指定连接目标的手填行程（只改 `manual` 槽位，绝不覆盖固件上报的 `hardware` 值）。
- */
-export function writeManualWorkspaceLimits(patch = {}, targetOrStorage = undefined, maybeStorage = undefined) {
-  const { resolvedStorage, targetKey: argKey } = resolveTargetAndStorage(targetOrStorage, maybeStorage);
-  const targetKey = patch?.target !== undefined
-    ? connectionTargetKey(patch.target)
-    : typeof patch?.target_key === "string" && patch.target_key.trim()
-      ? patch.target_key.trim()
-      : argKey;
-  if (!targetKey) {
-    return defaultWorkspaceLimits("");
-  }
-  const store = readWorkspaceLimitsStore(resolvedStorage);
-  const prev = store.targets[targetKey] || { hardware: {}, manual: {}, updated_at: 0 };
-  const nextManual = { ...(prev.manual || {}) };
-  const applyAxis = (rawVal, axis, min, max) => {
-    if (rawVal === undefined) return;
-    if (rawVal === null || rawVal === "") {
-      delete nextManual[axis];
-      return;
-    }
-    const clamped = clampTravel(rawVal, min, max, null);
-    if (clamped !== null) {
-      nextManual[axis] = clamped;
-    }
-  };
-  applyAxis(patch?.x ?? patch?.x_travel_mm, "x", 20, MAX_XY_TRAVEL_MM);
-  applyAxis(patch?.y ?? patch?.y_travel_mm, "y", 20, MAX_XY_TRAVEL_MM);
-  applyAxis(patch?.z ?? patch?.z_travel_mm, "z", 5, MAX_Z_TRAVEL_MM);
-
-  const nextTargets = { ...store.targets };
-  if (!Object.keys(prev.hardware || {}).length && !Object.keys(nextManual).length && !prev.identity && !prev.safety) {
-    delete nextTargets[targetKey];
-  } else {
-    const entry = {
-      hardware: { ...(prev.hardware || {}) },
-      manual: nextManual,
-      updated_at: nextUpdatedAt(store.targets),
-    };
-    if (prev.identity) entry.identity = prev.identity;
-    if (prev.safety) entry.safety = prev.safety;
-    nextTargets[targetKey] = entry;
-  }
-  const savedStore = persistWorkspaceLimitsStore({ targets: nextTargets }, resolvedStorage);
-  return resolveWorkspaceLimitsForTarget(savedStore, targetKey);
-}
-
-/** 清除当前连接目标的手填行程（“恢复为固件值”），保留已读取的固件行程。 */
-export function clearManualWorkspaceLimits(targetOrStorage = undefined, maybeStorage = undefined) {
-  const { resolvedStorage, targetKey } = resolveTargetAndStorage(targetOrStorage, maybeStorage);
-  if (!targetKey) {
-    return defaultWorkspaceLimits("");
-  }
-  const store = readWorkspaceLimitsStore(resolvedStorage);
-  const prev = store.targets[targetKey];
-  if (!prev) {
-    return defaultWorkspaceLimits(targetKey);
-  }
-  const nextTargets = { ...store.targets };
-  if (!Object.keys(prev.hardware || {}).length && !prev.identity && !prev.safety) {
-    delete nextTargets[targetKey];
-  } else {
-    const entry = {
-      hardware: { ...prev.hardware },
-      manual: {},
-      updated_at: nextUpdatedAt(store.targets),
-    };
-    if (prev.identity) entry.identity = prev.identity;
-    if (prev.safety) entry.safety = prev.safety;
-    nextTargets[targetKey] = entry;
-  }
-  const savedStore = persistWorkspaceLimitsStore({ targets: nextTargets }, resolvedStorage);
-  return resolveWorkspaceLimitsForTarget(savedStore, targetKey);
 }
 
 /**

@@ -3,13 +3,11 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::db::{RuntimeDb, SchemaError};
-use laser_contracts::{CalibrationRecord, JobRecord, TextTaskRecord, WorkflowRecord};
+use laser_contracts::{CalibrationRecord, WorkflowRecord};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RecordKind {
     Workflow,
-    TextTask,
-    Job,
     Calibration,
 }
 
@@ -17,8 +15,6 @@ impl RecordKind {
     pub(crate) fn table(self) -> (&'static str, &'static str) {
         match self {
             Self::Workflow => ("workflows", "workflow_id"),
-            Self::TextTask => ("text_tasks", "task_id"),
-            Self::Job => ("jobs", "job_id"),
             Self::Calibration => ("calibrations", "calibration_id"),
         }
     }
@@ -540,54 +536,6 @@ pub fn decode_workflow(payload: &Value) -> Result<WorkflowRecord, (bool, String)
     }
 }
 
-pub fn decode_job(payload: &Value) -> Result<JobRecord, (bool, String)> {
-    let mut normalized = payload.clone();
-    for key in [
-        "baudrate",
-        "http_port",
-        "telnet_port",
-        "process_id",
-        "progress_lines",
-    ] {
-        if let Some(v) = normalized.get_mut(key) {
-            coerce_numeric_to_i64(v);
-        }
-    }
-    for key in [
-        "timeout",
-        "started_at",
-        "finished_at",
-        "created_at",
-        "progress_updated_at",
-    ] {
-        if let Some(v) = normalized.get_mut(key) {
-            coerce_numeric_to_f64(v);
-        }
-    }
-    match serde_json::from_value::<JobRecord>(normalized) {
-        Ok(record) => Ok(record),
-        Err(err) => Err((true, format!("job deserialization error: {err}"))),
-    }
-}
-
-pub fn decode_text_task(payload: &Value) -> Result<TextTaskRecord, (bool, String)> {
-    let mut normalized = payload.clone();
-    if let Some(t) = normalized.get_mut("thickness_mm") {
-        coerce_numeric_to_f64(t);
-    }
-    if let Some(opts) = normalized
-        .get_mut("generation_options")
-        .and_then(Value::as_object_mut)
-        && let Some(tt) = opts.get_mut("trim_tolerance")
-    {
-        coerce_numeric_to_f64(tt);
-    }
-    match serde_json::from_value::<TextTaskRecord>(normalized) {
-        Ok(record) => Ok(record),
-        Err(err) => Err((true, format!("text_task deserialization error: {err}"))),
-    }
-}
-
 pub fn decode_calibration(payload: &Value) -> Result<CalibrationRecord, (bool, String)> {
     let mut normalized = payload.clone();
     if let Some(t) = normalized.get_mut("thickness_mm") {
@@ -699,75 +647,6 @@ pub(crate) fn put_record(
                         .is_some_and(|v| !v.is_empty()),
                 )),
                 SqlValue::Integer(i64::from(stale)),
-            ],
-        ),
-        RecordKind::TextTask => (
-            "INSERT INTO text_tasks(task_id,status,created_at,updated_at,payload,text,material,laser_mode,task_dir,thickness_mm,attempt_count,stale) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) \
-             ON CONFLICT(task_id) DO UPDATE SET \
-             status=excluded.status,created_at=excluded.created_at,updated_at=excluded.updated_at,\
-             payload=excluded.payload,text=excluded.text,material=excluded.material,\
-             laser_mode=excluded.laser_mode,task_dir=excluded.task_dir,thickness_mm=excluded.thickness_mm,\
-             attempt_count=excluded.attempt_count,stale=excluded.stale",
-            vec![
-                id_val,
-                status_val,
-                created_val,
-                updated_val,
-                payload_val,
-                text("/text"),
-                text("/material"),
-                text("/laser_mode"),
-                text("/task_dir"),
-                real("/thickness_mm"),
-                SqlValue::Integer(
-                    payload
-                        .get("attempts")
-                        .and_then(Value::as_array)
-                        .map_or(0, |v| v.len()) as i64,
-                ),
-                SqlValue::Integer(i64::from(stale)),
-            ],
-        ),
-        RecordKind::Job => (
-            "INSERT INTO jobs(job_id,status,created_at,updated_at,payload,workflow_id,port,host,expected_gcode_sha256,calibration_id,transport,gcode_path,baudrate,http_port,telnet_port,process_id,progress_lines,timeout,started_at,finished_at,progress_updated_at) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21) \
-             ON CONFLICT(job_id) DO UPDATE SET \
-             status=excluded.status,created_at=excluded.created_at,updated_at=excluded.updated_at,\
-             payload=excluded.payload,workflow_id=excluded.workflow_id,port=excluded.port,host=excluded.host,\
-             expected_gcode_sha256=excluded.expected_gcode_sha256,calibration_id=excluded.calibration_id,\
-             transport=excluded.transport,gcode_path=excluded.gcode_path,baudrate=excluded.baudrate,\
-             http_port=excluded.http_port,telnet_port=excluded.telnet_port,process_id=excluded.process_id,\
-             progress_lines=excluded.progress_lines,timeout=excluded.timeout,started_at=excluded.started_at,\
-             finished_at=excluded.finished_at,progress_updated_at=excluded.progress_updated_at",
-            vec![
-                id_val,
-                status_val,
-                created_val,
-                updated_val,
-                payload_val,
-                text("/workflow_id"),
-                text("/port"),
-                text("/host"),
-                text("/expected_gcode_sha256"),
-                text("/calibration_id"),
-                SqlValue::Text(
-                    payload
-                        .get("transport")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .into(),
-                ),
-                text("/prepared/gcode_file"),
-                integer("/baudrate"),
-                integer("/http_port"),
-                integer("/telnet_port"),
-                integer("/process_id"),
-                integer("/progress_lines"),
-                real("/timeout"),
-                real("/started_at"),
-                real("/finished_at"),
-                real("/progress_updated_at"),
             ],
         ),
         RecordKind::Calibration => (
@@ -964,23 +843,15 @@ mod tests {
         let store = SqliteStore::new(&db);
         let records = [
             StoredRecord {
-                kind: RecordKind::TextTask,
-                id: "task_1".into(),
-                status: Some("prepared".into()),
+                kind: RecordKind::Workflow,
+                id: "wf_1".into(),
+                status: Some("preview_ready".into()),
                 payload: serde_json::json!({
-                    "status":"prepared","text":"Hi","material":"椴木",
-                    "thickness_mm":"3","laser_mode":"engrave","attempts":[{}],
+                    "status":"preview_ready","source_type":"text",
+                    "input":{"material":"椴木","thickness_mm":"3","laser_mode":"engrave","connection_mode":"serial"},
+                    "artifacts":{"gcode_file":"wf.gcode","gcode_sha256":"abc123"},
+                    "confirmation_snapshot":{"power":200},
                     "created_at":1,"updated_at":2
-                }),
-            },
-            StoredRecord {
-                kind: RecordKind::Job,
-                id: "job_1".into(),
-                status: Some("pending".into()),
-                payload: serde_json::json!({
-                    "status":"pending","transport":"serial","workflow_id":"wf_1",
-                    "port":"COM1","baudrate":"115200","prepared":{"gcode_file":"x.gcode"},
-                    "created_at":1,"updated_at":3
                 }),
             },
             StoredRecord {
@@ -998,20 +869,15 @@ mod tests {
         for record in &records {
             store.put(record).unwrap();
         }
-        let task: (String, f64, i64) = db.connection.query_row(
-            "SELECT material, thickness_mm, attempt_count FROM text_tasks WHERE task_id='task_1'",
-            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        ).unwrap();
-        assert_eq!(task, ("椴木".into(), 3.0, 1));
-        let job: (String, String, i64) = db
+        let wf: (String, f64, i64) = db
             .connection
             .query_row(
-                "SELECT transport, gcode_path, baudrate FROM jobs WHERE job_id='job_1'",
+                "SELECT material, thickness_mm, has_snapshot FROM workflows WHERE workflow_id='wf_1'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert_eq!(job, ("serial".into(), "x.gcode".into(), 115200));
+        assert_eq!(wf, ("椴木".into(), 3.0, 1));
         let calibration: (String, f64, i64) = db.connection.query_row(
             "SELECT material, thickness_mm, selected_cell_number FROM calibrations WHERE calibration_id='cal_1'",
             [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -1053,32 +919,6 @@ mod tests {
         assert_eq!(snap.pixel_size_mm, Some(0.15));
         assert_eq!(snap.overscan_mm, Some(1.0));
         assert_eq!(snap.threshold, Some(128));
-
-        let job_payload = serde_json::json!({
-            "job_id": "job_test",
-            "transport": "serial",
-            "status": "pending",
-            "baudrate": "115200",
-            "http_port": "8766",
-            "timeout": "10.5",
-            "created_at": 10.0
-        });
-        let job = decode_job(&job_payload).expect("job decoding succeeds");
-        assert_eq!(job.baudrate, Some(115200));
-        assert_eq!(job.http_port, Some(8766));
-        assert_eq!(job.timeout, Some(10.5));
-
-        let task_payload = serde_json::json!({
-            "task_id": "task_test",
-            "thickness_mm": "2",
-            "generation_options": {
-                "trim_tolerance": "0.05"
-            },
-            "created_at": 1.0,
-            "updated_at": 2.0
-        });
-        let task = decode_text_task(&task_payload).expect("text_task decoding succeeds");
-        assert_eq!(task.thickness_mm, Some(2.0));
 
         let cal_payload = serde_json::json!({
             "calibration_id": "cal_test",

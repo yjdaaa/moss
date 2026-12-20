@@ -460,10 +460,6 @@ export function fetchAiProviders(options) {
   return getJson("/api/ai/providers", { timeoutMs: 15_000, ...options });
 }
 
-export function fetchAiReadiness(options) {
-  return getJson("/api/ai/readiness", { timeoutMs: 15_000, ...options });
-}
-
 export function createAiProvider(body, options) {
   return postJson("/api/ai/providers", body, { timeoutMs: 15_000, ...options });
 }
