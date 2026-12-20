@@ -88,11 +88,6 @@ impl JevKeyOwner {
             Self::None => "none",
         }
     }
-
-    /// 是否属于 Jev 自身管理的旧独立密钥（`Registry` 与 `LlmReuse` 均返回 `false`）。
-    pub const fn is_jev_owned(self) -> bool {
-        matches!(self, Self::Jev | Self::VoiceProfile)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,7 +162,7 @@ impl JevFeedbackConfig {
         self.api_key.as_deref()
     }
 
-    /// 返回 Jev 自有密钥对应的 `app_secrets` 键名（仅当 `key_owner.is_jev_owned()` 时有值）。
+    /// 返回 Jev 自有密钥对应的 `app_secrets` 键名（仅当 `key_owner` 为 `Jev` 或 `VoiceProfile` 时有值）。
     pub fn key_secret_name(&self) -> Option<&str> {
         self.key_secret_name.as_deref()
     }

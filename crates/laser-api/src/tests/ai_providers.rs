@@ -1454,7 +1454,7 @@ fn ollama_show_discovery_and_dual_slot_disabled_readiness_and_jev_registry_no_re
     );
     assert_eq!(st_parse_fail, 409);
 
-    // 3) 绑定 laser_feedback 至官方 OpenRouter 账本供应商 → key_owner == "registry"，禁 5+4 掩码、禁 /api/jev/reveal
+    // 3) 绑定 laser_feedback 至官方 OpenRouter 账本供应商 → key_owner == "registry"，禁 5+4 掩码，已下线的 /api/jev/reveal 统一返回 404
     let (_, or_res) = service.dispatch_json(
         "POST",
         "/api/ai/providers",
@@ -1509,11 +1509,7 @@ fn ollama_show_discovery_and_dual_slot_disabled_readiness_and_jev_registry_no_re
         &json!(null),
         CallerContext::Desktop,
     );
-    assert_eq!(st_rev, 403, "{rev_body}");
-    assert_eq!(
-        rev_body["detail"]["error_code"],
-        "registry_key_not_revealable"
-    );
+    assert_eq!(st_rev, 404, "{rev_body}");
     assert!(!rev_body.to_string().contains("sk-or-short9"));
 }
 

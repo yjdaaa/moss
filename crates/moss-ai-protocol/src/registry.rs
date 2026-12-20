@@ -131,7 +131,8 @@ pub enum KeyOwnership {
 }
 
 impl KeyOwnership {
-    /// 仅历史独立 Jev 归属允许兼容 `/api/jev/reveal`；`Registry` 永远返回 `false`。
+    /// 历史兼容方法（`POST /api/jev/reveal` 已于 2026-12-20 下线，当前所有归属均实行只进不出；
+    /// 保留本方法仅作公开协议兼容，其中 `Registry` 永远返回 `false`）。
     pub const fn allows_legacy_jev_reveal(self) -> bool {
         matches!(self, Self::LegacyJev | Self::LegacyVoiceProfile)
     }

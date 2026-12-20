@@ -28,7 +28,123 @@ async function withSsrServer(fn) {
   }
 }
 
-test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆盖", async () => {
+async function renderJevAfterStatus(JevSettingsSection, props, statusPayload) {
+  const prevFetch = globalThis.fetch;
+  const internals = React.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED;
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+  let tree = null;
+  let unmounted = false;
+  let scheduled = false;
+
+  const depsSame = (a, b) =>
+    Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+
+  const runRender = () => {
+    if (unmounted) return tree;
+    const prevDisp = internals.ReactCurrentDispatcher.current;
+    internals.ReactCurrentDispatcher.current = dispatcher;
+    try {
+      cursor = 0;
+      tree = JevSettingsSection(props);
+    } finally {
+      internals.ReactCurrentDispatcher.current = prevDisp;
+    }
+    for (const eff of effects) {
+      if (eff && eff.pending) {
+        eff.pending = false;
+        if (typeof eff.cleanup === "function") eff.cleanup();
+        eff.cleanup = eff.create();
+      }
+    }
+    return tree;
+  };
+
+  const scheduleRerender = () => {
+    if (unmounted || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (!unmounted) runRender();
+    });
+  };
+
+  const dispatcher = {
+    useState(init) {
+      const idx = cursor++;
+      if (!(idx in slots)) slots[idx] = typeof init === "function" ? init() : init;
+      const setState = (next) => {
+        const prev = slots[idx];
+        const value = typeof next === "function" ? next(prev) : next;
+        if (!Object.is(prev, value)) {
+          slots[idx] = value;
+          scheduleRerender();
+        }
+      };
+      return [slots[idx], setState];
+    },
+    useRef(init) {
+      const idx = cursor++;
+      if (!(idx in slots)) slots[idx] = { current: init };
+      return slots[idx];
+    },
+    useCallback(fn, deps) {
+      const idx = cursor++;
+      const prev = slots[idx];
+      if (prev && depsSame(prev.deps, deps)) return prev.fn;
+      slots[idx] = { fn, deps };
+      return fn;
+    },
+    useMemo(factory, deps) {
+      const idx = cursor++;
+      const prev = slots[idx];
+      if (prev && depsSame(prev.deps, deps)) return prev.val;
+      const val = factory();
+      slots[idx] = { val, deps };
+      return val;
+    },
+    useContext(ctx) {
+      return ctx?._currentValue;
+    },
+    useEffect(create, deps) {
+      const idx = cursor++;
+      const prev = effects[idx];
+      if (!prev || !depsSame(prev.deps, deps)) {
+        effects[idx] = { create, deps, pending: true, cleanup: prev?.cleanup };
+      }
+    },
+  };
+
+  let statusFetched = false;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/api/jev/status")) {
+      statusFetched = true;
+      return new Response(JSON.stringify({ success: true, result: statusPayload }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ success: true, result: {} }), { status: 200 });
+  };
+  try {
+    runRender();
+    const expectedMarker = statusPayload?.masked_key || "";
+    const deadline = Date.now() + 500;
+    let html = renderToStaticMarkup(tree);
+    while (Date.now() < deadline) {
+      html = renderToStaticMarkup(tree);
+      if (statusFetched && (!expectedMarker || html.includes(expectedMarker))) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return html;
+  } finally {
+    unmounted = true;
+    for (const eff of effects) {
+      if (typeof eff?.cleanup === "function") eff.cleanup();
+    }
+    globalThis.fetch = prevFetch;
+  }
+}
+
+test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t) => {
   await withSsrServer(async (server) => {
     const { LabParamsPanel } = await server.ssrLoadModule("/src/components/material-lab/LabParamsPanel.jsx");
     const { LabMatrixSettings } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixSettings.jsx");
@@ -40,6 +156,7 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     const { WorkbenchHeadJogPanel } = await server.ssrLoadModule("/src/components/workbench/WorkbenchHeadJogPanel.jsx");
     const { TwinPage } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
     const { MossVoiceTwin } = await server.ssrLoadModule("/src/components/MossVoiceTwin.jsx");
+    const { JevSettingsSection } = await server.ssrLoadModule("/src/components/JevSettingsSection.jsx");
     const { FEEDBACK_SYMPTOM_CHIPS, FeedbackPanel, applyFeedbackChip } = await server.ssrLoadModule("/src/components/FeedbackPanel.jsx");
     const { OriginBadge, inferOriginKind } = await server.ssrLoadModule("/src/components/OriginBadge.jsx");
     const { WorkbenchTextTool } = await server.ssrLoadModule("/src/components/workbench/WorkbenchTextTool.jsx");
@@ -49,8 +166,13 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     const { DEFAULT_IMAGE_EXTRAS, workbenchConfirmSendPrompt } = await server.ssrLoadModule("/src/workbenchParams.js");
     const { getCurrentDialog, resetDialogs, showConfirm, subscribe } = await server.ssrLoadModule("/src/appDialog.js");
 
-    // ---------- B1 & B2 ----------
-    const paramsHtml = renderToStaticMarkup(
+    const drawSrc = readPageSource("pages/DrawPage.jsx");
+    const twinSrc = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
+    const homeSrc = readFileSync(path.join(srcRoot, "pages/HomePage.jsx"), "utf8");
+    const labCss = readFileSync(path.join(srcRoot, "styles/10-component-inline.css"), "utf8");
+
+    let paramsHtmlCache;
+    const getParamsHtml = () => (paramsHtmlCache ??= renderToStaticMarkup(
       React.createElement(LabParamsPanel, {
         materials: { 椴木: { thicknesses: { "3": {} } } },
         readOnly: false,
@@ -86,7 +208,115 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
         notes: "",
         setNotes: () => {},
       }),
-    );
+    ));
+
+    let navHtmlCache;
+    const getNavHtml = () => (navHtmlCache ??= renderToStaticMarkup(
+      React.createElement(SideNav, { currentPath: "/", onNavigate: () => {}, showVoice: true }),
+    ));
+
+    let monitorHtmlCache;
+    const getMonitorHtml = () => (monitorHtmlCache ??= renderToStaticMarkup(
+      React.createElement(WorkbenchMonitorCard, {
+        onNavigate: () => {},
+        previewUrl: "",
+        previewStale: false,
+        currentWorkflow: null,
+        dimensions: null,
+        sendProgress: null,
+        gcodeText: "",
+        timeEstimate: null,
+        fitNote: "",
+        routeNote: "",
+        fillNote: "",
+        busy: false,
+        framingBusy: false,
+        overlayStatus: "idle",
+        framingShape: "box",
+        setFramingShape: () => {},
+        connectionForm: {},
+        motionPayload: {},
+        addLog: () => {},
+        adoptDerivedWorkflow: () => {},
+        handleGeneratePreview: () => {},
+        handleConfirmSend: () => {},
+        handleResumeSend: () => {},
+        handleFraming: () => {},
+        handleExportGcode: () => {},
+        handleCancelJob: () => {},
+        handleEStop: () => {},
+      }),
+    ));
+
+    let readyJogHtmlCache;
+    const getReadyJogHtml = () => (readyJogHtmlCache ??= renderToStaticMarkup(
+      React.createElement(WorkbenchHeadJogPanel, {
+        connectionForm: { connection_mode: "network", network_host: "<device-ip>", network_telnet_port: "23" },
+        connectionStatus: { connected: true, checkedAt: 1700000000000, summary: "Idle ($32=1)" },
+        busy: false,
+        framingBusy: false,
+        overlayStatus: "pending",
+        activeJobs: [],
+      }),
+    ));
+
+    let twinHtmlCache;
+    const getTwinHtml = () => (twinHtmlCache ??= renderToStaticMarkup(
+      React.createElement(TwinPage, {
+        onNavigate: () => {},
+        connectionStatus: { connected: true, checkedAt: 1700000000000, summary: "Idle ($32=1)" },
+        setConnectionStatus: () => {},
+        onOpenConnection: () => {},
+      }),
+    ));
+
+    let imgToolHtmlCache;
+    const getImgToolHtml = () => (imgToolHtmlCache ??= renderToStaticMarkup(
+      React.createElement(WorkbenchImageTool, {
+        addLog: () => {},
+        uploadedImagePath: "",
+        setUploadedImagePath: () => {},
+        uploadedImageName: "",
+        setUploadedImageName: () => {},
+        uploadedImageThumb: "",
+        setUploadedImageThumb: () => {},
+        imageMode: "auto",
+        setImageMode: () => {},
+        imageExtras: DEFAULT_IMAGE_EXTRAS,
+        setImageExtra: () => {},
+        imageFields: { halftone: false, grayscale: false },
+        applyImageQualityPreset: () => {},
+        imageWidthMm: "",
+        setImageWidthMm: () => {},
+        imageHeightMm: "",
+        setImageHeightMm: () => {},
+        fillSettings: null,
+        updateFillSettings: null,
+      }),
+    ));
+
+    let twinPeripheralsHtmlCache;
+    const getTwinPeripheralsHtml = () => (twinPeripheralsHtmlCache ??= renderToStaticMarkup(
+      React.createElement(TwinPage, {
+        onNavigate: () => {},
+        connectionStatus: {
+          connected: true,
+          checkedAt: 1,
+          isFluidnc: true,
+          features: {
+            axes: ["x", "y", "z"],
+            has_air_assist: true,
+            has_door: false,
+            has_estop_or_fault_pin: true,
+            speed_map: "0=0% 500=30% 1000=100%",
+          },
+        },
+      }),
+    ));
+
+    // ---------- B1 & B2 ----------
+    await t.test("B1 & B2：材料实验室参数面板与矩阵设置 SSR 契约", () => {
+    const paramsHtml = getParamsHtml();
     assert.doesNotMatch(paramsHtml, /最小激光功率|空移速度|二值阈值/);
     assert.match(paramsHtml, /最大激光功率 \(0–100%\)/);
     assert.doesNotMatch(paramsHtml, /0-1000/);
@@ -144,11 +374,11 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.match(matrixHtml, /<div class="lab-axis-field"><label class="lab-label-3" for="lab-test-type">测试类型<\/label><select id="lab-test-type"/);
     assert.match(matrixHtml, /<div class="lab-axis-field"><label class="lab-label-3" for="lab-x-axis">列参数<\/label><select id="lab-x-axis"/);
     assert.match(matrixHtml, /<div class="lab-axis-field"><label class="lab-label-3" for="lab-y-axis">行参数<\/label><select id="lab-y-axis"/);
+    });
 
     // ---------- B4 ----------
-    const navHtml = renderToStaticMarkup(
-      React.createElement(SideNav, { currentPath: "/", onNavigate: () => {}, showVoice: true }),
-    );
+    await t.test("B4：侧栏、折叠标题、底部控制台与急停提示去冗余", () => {
+    const navHtml = getNavHtml();
     assert.doesNotMatch(navHtml, /ob-nav-tag/);
     assert.doesNotMatch(navHtml, />(HOST|CAD|LAB|TWIN|CAM|VOICE)</);
 
@@ -162,49 +392,20 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.match(drawerHtml, /开始雕刻或探测设备后，这里显示与雕刻机的实时通信记录/);
     assert.doesNotMatch(drawerHtml, /JobWorker|CONSOLE FEED|RPC AUDIT LOG/);
 
-    const monitorHtml = renderToStaticMarkup(
-      React.createElement(WorkbenchMonitorCard, {
-        onNavigate: () => {},
-        previewUrl: "",
-        previewStale: false,
-        currentWorkflow: null,
-        dimensions: null,
-        sendProgress: null,
-        gcodeText: "",
-        timeEstimate: null,
-        fitNote: "",
-        routeNote: "",
-        fillNote: "",
-        busy: false,
-        framingBusy: false,
-        overlayStatus: "idle",
-        framingShape: "box",
-        setFramingShape: () => {},
-        connectionForm: {},
-        motionPayload: {},
-        addLog: () => {},
-        adoptDerivedWorkflow: () => {},
-        handleGeneratePreview: () => {},
-        handleConfirmSend: () => {},
-        handleResumeSend: () => {},
-        handleFraming: () => {},
-        handleExportGcode: () => {},
-        handleCancelJob: () => {},
-        handleEStop: () => {},
-      }),
-    );
+    const monitorHtml = getMonitorHtml();
     assert.match(monitorHtml, /id="btn-estop-trigger"[^>]*>.*紧急停止（软件复位）<\/span><\/button>/);
     assert.match(monitorHtml, /title="发送 0x18 软件复位；紧急情况请按机器实体急停"/);
 
-    const drawSrc = readPageSource("pages/DrawPage.jsx");
     assert.doesNotMatch(drawSrc, /onClick=\{\(\) => onNavigate\("\/"\)\}/, "画板顶部工具栏去掉与侧栏重复的工作台跳转按钮");
 
-    const twinSrc = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
     assert.doesNotMatch(twinSrc, /JobWorker 下发状态/);
     assert.match(twinSrc, /紧急停止（软件复位）/);
     assert.match(twinSrc, /发送 0x18 软件复位；紧急情况请按机器实体急停/);
+    });
 
     // ---------- B3 ----------
+    await t.test("B3：工作台现场移头点动与数字孪生连接摘要", () => {
+    const monitorHtml = getMonitorHtml();
     // 1. 工作台加工监视舱包含默认收起的「现场移头与对刀原点」面板，仅含 1/5/10 mm 步长、四向点动、设为工作原点、解锁 $X，无连续点动与出光按钮
     assert.match(monitorHtml, /<details class="fill-options wb-jog-panel" id="wb-head-jog">/);
     assert.doesNotMatch(monitorHtml, /id="wb-head-jog"[^>]*open/);
@@ -221,36 +422,22 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.doesNotMatch(monitorHtml, /wb-jog-pointer|pointer-fire|连续点动|出光按钮/);
 
     // 已连接且握手探测通过、无在途任务时，按钮恢复可用
-    const readyJogHtml = renderToStaticMarkup(
-      React.createElement(WorkbenchHeadJogPanel, {
-        connectionForm: { connection_mode: "network", network_host: "<device-ip>", network_telnet_port: "23" },
-        connectionStatus: { connected: true, checkedAt: 1700000000000, summary: "Idle ($32=1)" },
-        busy: false,
-        framingBusy: false,
-        overlayStatus: "pending",
-        activeJobs: [],
-      }),
-    );
+    const readyJogHtml = getReadyJogHtml();
     for (const id of ["wb-jog-step", "wb-jog-x-minus", "wb-jog-x-plus", "wb-jog-y-plus", "wb-jog-y-minus", "wb-jog-set-origin", "wb-jog-unlock"]) {
       assert.doesNotMatch(readyJogHtml, new RegExp(`id="${id}"[^>]*disabled`), `握手通过且空闲时 ${id} 应可点`);
     }
 
     // 2. 数字孪生遥测卡顶部接入与工作台一致的连接摘要（方式 · 地址 · 状态）与「修改连接」按钮，main.jsx 传入 openConnectionModal
-    const twinHtml = renderToStaticMarkup(
-      React.createElement(TwinPage, {
-        onNavigate: () => {},
-        connectionStatus: { connected: true, checkedAt: 1700000000000, summary: "Idle ($32=1)" },
-        setConnectionStatus: () => {},
-        onOpenConnection: () => {},
-      }),
-    );
+    const twinHtml = getTwinHtml();
     assert.match(twinHtml, /id="twin-conn-summary"/);
     assert.match(twinHtml, /id="twin-open-connection"[\s\S]*?修改连接/);
     assert.match(twinHtml, /已连接/);
     const mainSrc = readFileSync(path.join(srcRoot, "main.jsx"), "utf8");
     assert.match(mainSrc, /<TwinPage[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
+    });
 
     // ---------- B5 ----------
+    await t.test("B5：MOSS 语音数字孪生三态渲染", () => {
     const idleHtml = renderToStaticMarkup(
       React.createElement(MossVoiceTwin, {
         mode: "official",
@@ -291,8 +478,10 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.match(speakingHtml, /id="voice-moss-twin-wave"/);
     assert.match(speakingHtml, /id="voice-moss-twin-metrics"/);
     assert.match(speakingHtml, /内置语音/);
+    });
 
     // ---------- B6 ----------
+    await t.test("B6：设置分组折叠摘要与 JevSettingsSection SSR 渲染（无明文回看、保留保存/删除/测连/掩码）", async () => {
     const secHtml = renderToStaticMarkup(
       React.createElement(FoldHeader, {
         variant: "section",
@@ -308,18 +497,59 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     for (const id of ["settings-port", "settings-mcp", "settings-update", "settings-close", "settings-top-pills"]) {
       assert.match(settingsSrc, new RegExp(`id="${id}"[^>]*summary=`), `${id} 必须向 FoldHeader 传入当前值摘要`);
     }
-    // Jev 一节抽成独立组件（2026-11-26），偏好设置与语音中心官方链路共用
-    const jevSrc = readFileSync(path.join(srcRoot, "components/JevSettingsSection.jsx"), "utf8");
-    assert.match(jevSrc, /id="settings-jev"[^>]*summary=/, "settings-jev 必须向 FoldHeader 传入当前值摘要");
-    assert.match(jevSrc, /id=\{`\$\{prefix\}-test`\}/);
-    assert.match(jevSrc, /保存并测试/);
+    // Jev 一节抽成独立组件（2026-11-26），2026-12-20 起改用真实 SSR 渲染核实下线明文回看并保留保存/删除/测连/掩码
+    const jevInitialHtml = renderToStaticMarkup(
+      React.createElement(JevSettingsSection, { frame: "settings" }),
+    );
+    assert.match(jevInitialHtml, /id="settings-jev"/, "偏好设置中的 Jev 折叠区必须带 settings-jev 锚点");
+    assert.match(jevInitialHtml, /<span class="ob-fold-summary">[^<]+<\/span>/, "settings-jev 必须向 FoldHeader 传入当前值摘要");
+    assert.match(jevInitialHtml, /<input[^>]*type="password"[^>]*aria-label="Jev API Key"/, "Jev 密钥框固定为密码重填输入框");
+    assert.match(jevInitialHtml, /aria-label="删除 Jev API Key"/, "Jev 自有密钥保留删除按钮");
+    assert.match(jevInitialHtml, />保存 Jev 设置<\/button>/, "Jev 保留保存按钮");
+    assert.match(jevInitialHtml, /id="settings-jev-test"[^>]*>保存并测试<\/button>/, "Jev 保留保存并测试按钮");
+    assert.doesNotMatch(
+      jevInitialHtml,
+      /查看 Jev API Key|隐藏 Jev API Key|settings-btn-3/,
+      "已下线 /api/jev/reveal，不得渲染任何明文回看按钮",
+    );
+
+    const jevMaskedHtml = await renderJevAfterStatus(
+      JevSettingsSection,
+      { frame: "settings" },
+      {
+        enabled: true,
+        configured: true,
+        masked_key: "sk-or-...89ab",
+        model: "typesafe/jev-1.14",
+        source: "openrouter",
+        key_owner: "jev",
+        reason: "",
+      },
+    );
+    assert.match(jevMaskedHtml, /<span class="ob-fold-summary">已启用 · sk-or-\.\.\.89ab<\/span>/, "折叠摘要应展示脱敏掩码");
+    assert.match(jevMaskedHtml, /<input[^>]*type="password"[^>]*placeholder="sk-or-\.\.\.89ab"[^>]*aria-label="Jev API Key"/, "已配置密钥时输入框应以掩码占位并保持密码输入");
+    assert.match(jevMaskedHtml, /aria-label="删除 Jev API Key"/, "已配置自有密钥时保留删除按钮");
+    assert.match(jevMaskedHtml, /id="settings-jev-test"[^>]*>保存并测试<\/button>/, "已配置自有密钥时保留保存并测试按钮");
+    assert.doesNotMatch(
+      jevMaskedHtml,
+      /查看 Jev API Key|隐藏 Jev API Key|settings-btn-3/,
+      "已配置自有密钥时同样不得渲染明文回看按钮",
+    );
+
+    const jevVoiceHtml = renderToStaticMarkup(
+      React.createElement(JevSettingsSection, { frame: "voice" }),
+    );
+    assert.match(jevVoiceHtml, /OpenRouter · Jev 判断服务/);
+    assert.doesNotMatch(jevVoiceHtml, /查看 Jev API Key|隐藏 Jev API Key|settings-btn-3/);
 
     for (const rel of ["components/PhoneLinkSection.jsx", "components/ExportSettingsSection.jsx", "components/ProcessTraceSection.jsx"]) {
       const src = readFileSync(path.join(srcRoot, rel), "utf8");
       assert.match(src, /<FoldHeader[^>]*summary=/, `${rel} 的折叠标题须带当前值摘要`);
     }
+    });
 
     // ---------- B7 ----------
+    await t.test("B7：加工反馈症状快捷胶囊与工作台自动展开", () => {
     assert.deepEqual(FEEDBACK_SYMPTOM_CHIPS, ["刻太浅", "发黑过焦", "没切透", "边缘断线", "毛边"]);
     assert.equal(applyFeedbackChip("", "刻太浅"), "刻太浅");
     assert.equal(applyFeedbackChip("刻太浅", "边缘断线"), "刻太浅，边缘断线");
@@ -335,11 +565,12 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     const textareaPos = panelHtml.indexOf("<textarea");
     assert.ok(chipsPos > 0 && textareaPos > chipsPos, "症状快捷胶囊须排在反馈输入框上方");
 
-    const homeSrc = readFileSync(path.join(srcRoot, "pages/HomePage.jsx"), "utf8");
     assert.match(homeSrc, /id="wb-feedback"[\s\S]*?defaultOpen=\{Boolean\(currentWorkflow\?\.workflow_id \|\| currentWorkflow\?\.feedback_origin\)\}/);
     assert.match(homeSrc, /autoExpandKey=\{[\s\S]*?overlayStatus === "completed"/);
+    });
 
     // ---------- B8 ----------
+    await t.test("B8：对刀起点徽章、确认提示与弹窗结构", () => {
     assert.equal(inferOriginKind("center"), "center");
     assert.equal(inferOriginKind("lower_left"), "lower_left");
     assert.equal(inferOriginKind("开刻前把激光头移到木牌中心"), "center");
@@ -374,29 +605,7 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     );
     assert.match(textToolHtml, /wb-origin-label-row[\s\S]*?data-origin="center"/);
 
-    const imgToolHtml = renderToStaticMarkup(
-      React.createElement(WorkbenchImageTool, {
-        addLog: () => {},
-        uploadedImagePath: "",
-        setUploadedImagePath: () => {},
-        uploadedImageName: "",
-        setUploadedImageName: () => {},
-        uploadedImageThumb: "",
-        setUploadedImageThumb: () => {},
-        imageMode: "auto",
-        setImageMode: () => {},
-        imageExtras: DEFAULT_IMAGE_EXTRAS,
-        setImageExtra: () => {},
-        imageFields: { halftone: false, grayscale: false },
-        applyImageQualityPreset: () => {},
-        imageWidthMm: "",
-        setImageWidthMm: () => {},
-        imageHeightMm: "",
-        setImageHeightMm: () => {},
-        fillSettings: null,
-        updateFillSettings: null,
-      }),
-    );
+    const imgToolHtml = getImgToolHtml();
     assert.match(imgToolHtml, /id="wb-image-origin-hint"[\s\S]*?data-origin="lower_left"/);
     assert.match(drawSrc, /id="draw-dock-origin"[\s\S]*?<OriginBadge/);
 
@@ -442,8 +651,13 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
       resetDialogs();
       unsubscribe();
     }
+    });
 
     // ---------- 2026-11-24 界面细节与单位收口 ----------
+    await t.test("回归 1–5：单位收口、3D 摆位折叠、退出弹窗、顶栏与底部抽屉", async () => {
+    const paramsHtml = getParamsHtml();
+    const navHtml = getNavHtml();
+    const twinHtml = getTwinHtml();
     const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
     const { Navbar } = await server.ssrLoadModule("/src/components/Navbar.jsx");
@@ -539,8 +753,11 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.doesNotMatch(consoleSrc, /borderRadius:\s*"50%"|var\(--laser-green/, "网关状态点与文字颜色已迁入样式表");
     assert.doesNotMatch(homeSrc, /hud-tool-sub/, "工作台加工内容四个按钮统一两元素结构");
     assert.match(homeSrc, /hud-tool-jump-icon/, "创意画板按钮保留内联外跳箭头提示");
+    });
 
     // 6. 2026-11-26 校准矩阵网格响应式按钮、按钮基类补齐与后台隐藏标签轮询门禁
+    await t.test("回归 6–7：校准矩阵状态与全站能力门禁", async () => {
+    const twinHtml = getTwinHtml();
     const { LabMatrixGrid, matrixStatusLabel } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixGrid.jsx");
     assert.equal(matrixStatusLabel("cancelled"), "已取消", "F3：cancelled 仅显示已取消，不宣称硬件已停止");
     assert.equal(matrixStatusLabel("canceled"), "已取消");
@@ -734,8 +951,12 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
 
     assert.doesNotMatch(twinHtml, />Z 轴<|规划缓冲/, "2 轴机台与未上报 Bf 的固件不显示假 Z 轴与假 0/15 缓冲");
     assert.match(twinHtml, /默认 100/);
+    });
 
     // 8. 2026-11-26 创作画板行程动态联动、运行态取消与断点续雕门禁、实验室脏状态提示、弹窗 Tab 焦点循环
+    await t.test("回归 8–9：画板行程联动、取消/续雕门禁、焦点循环与网格排版", async () => {
+    const imgToolHtml = getImgToolHtml();
+    const readyJogHtml = getReadyJogHtml();
     const { DrawMaterialCard } = await server.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
     const { DrawSendCard } = await server.ssrLoadModule("/src/components/draw/DrawSendCard.jsx");
     const { resolveModalTabWrap } = await server.ssrLoadModule("/src/components/useModalFocusTrap.js");
@@ -843,23 +1064,7 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.match(drawMatManualHtml, /id="draw-restore-hardware-limits"[\s\S]*?恢复为固件值/);
     assert.match(drawMatManualHtml, /大于固件报告的 300×200 mm，发送时仍按固件行程拦截/);
 
-    const twinPeripheralsHtml = renderToStaticMarkup(
-      React.createElement(TwinPage, {
-        onNavigate: () => {},
-        connectionStatus: {
-          connected: true,
-          checkedAt: 1,
-          isFluidnc: true,
-          features: {
-            axes: ["x", "y", "z"],
-            has_air_assist: true,
-            has_door: false,
-            has_estop_or_fault_pin: true,
-            speed_map: "0=0% 500=30% 1000=100%",
-          },
-        },
-      }),
-    );
+    const twinPeripheralsHtml = getTwinPeripheralsHtml();
     assert.match(twinPeripheralsHtml, /Z 轴/, "FluidNC features.axes 含 z 时渲染 Z 轴行");
     assert.match(twinPeripheralsHtml, /气泵：已接线/);
     assert.match(twinPeripheralsHtml, /0=0% 500=30% 1000=100%/);
@@ -1122,8 +1327,11 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
       }),
     );
     assert.match(drawRasterHtml, /class="dimension-grid"[\s\S]*?id="draw-image-mode"[\s\S]*?id="draw-image-interval-scale"/, "画板光栅模式转换方式与行间距倍数并排 2 列对齐");
+    });
 
     // 10. 2026-11-29 跨页排版修复：材料库三按钮换行防截断、内置语音地址双行拆分、吸顶遮挡间距、孪生指标标题全宽与窄窗徽章防竖排
+    await t.test("回归 10–13：跨页排版、可见性上下文、端口脏检查与 F4/F7 护栏", async () => {
+    const twinPeripheralsHtml = getTwinPeripheralsHtml();
     const { BuiltinServicePanel } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinServicePanel.jsx");
     const { findPeerCloudSource } = await server.ssrLoadModule("/src/voiceState/sections.js");
     const svcOtaHtml = renderToStaticMarkup(
@@ -1152,7 +1360,6 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
       }),
     );
 
-    const labCss = readFileSync(path.join(srcRoot, "styles/10-component-inline.css"), "utf8");
     assert.match(labCss, /\.lab-row-8\s*\{[^}]*flex-wrap:\s*wrap/, "材料参数底部操作栏允许换行，防止三列布局下截断还原按钮");
 
     const voiceCss = readFileSync(path.join(srcRoot, "styles/09-voice-center.css"), "utf8");
@@ -1357,5 +1564,6 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
       if (prevTauri !== undefined) Object.defineProperty(globalThis, "window", { configurable: true, value: prevTauri });
       else delete globalThis.window;
     }
+    });
   });
 });

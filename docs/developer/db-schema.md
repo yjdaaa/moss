@@ -396,7 +396,7 @@ v11（NV19-04）：外部内容 FTS5 虚表 `context_memories_fts(content)`，`t
 | value | TEXT | 按用户确认的桌面自用方案保存 API Key 原文；普通状态接口只返回遮罩值。例外：`voice.homeassistant.token` 只存按当前系统用户加密的信封（Windows `dpapi-user-v1:`、macOS `keychain-user-v1:`，`laser-runtime::home_secret`），读到旧版明文即报错要求安全迁移，其他平台不支持保存 |
 | updated_at | REAL | Unix 秒时间 |
 
-该表只保存应用密钥，不保存普通界面设置。桌面端默认显示遮罩，用户点击眼睛后才调用 `/api/jev/reveal` 请求完整值。
+该表只保存应用密钥，不保存普通界面设置。所有密钥统一实行「只进不出」，不提供明文回读接口（旧 `POST /api/jev/reveal` 已于 2026-12-20 下线）；如需换密请直接重新输入并保存。
 
 ### 3.22 `ai_registry_meta` / `ai_providers` / `ai_slots` / `ai_import_receipts`（schema v25，PR-04）
 

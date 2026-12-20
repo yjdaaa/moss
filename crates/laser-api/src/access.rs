@@ -109,7 +109,7 @@ pub fn is_allowed_loopback_host(host: &str, extra_origins: &[String]) -> bool {
 }
 
 /// 局域网（手机）连接不允许的“参考数据”写操作（技术书 §9.8）：材料库增删改与导入、校准单元格存为推荐参数、系统设置、
-/// Jev 密钥测试与查看。雕刻机操作（连接、预览、发送、走边框、急停、安全动作）与只读查询不受影响。
+/// Jev 密钥测试。雕刻机操作（连接、预览、发送、走边框、急停、安全动作）与只读查询不受影响。
 pub fn is_reference_data_write(method: &str, route: &str, body: &[u8]) -> bool {
     if method != "POST" {
         return false;
@@ -122,7 +122,6 @@ pub fn is_reference_data_write(method: &str, route: &str, body: &[u8]) -> bool {
         // 完整过程记录的状态（含本机目录）与清空（n105）
         | "/api/process-trace"
         | "/api/jev/test"
-        | "/api/jev/reveal"
         | "/api/material-lab/select-cell"
         | "/api/time-calibration"
         | "/api/machines"

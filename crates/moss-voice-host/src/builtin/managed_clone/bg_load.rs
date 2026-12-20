@@ -7,6 +7,7 @@ impl BuiltinVoice {
         spawner: Option<TestCloneWorkerSpawner>,
     ) {
         *self
+            .managed_clone
             .test_clone_spawner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = spawner;
@@ -16,6 +17,7 @@ impl BuiltinVoice {
         &self,
     ) -> (Option<&'static str>, Option<u64>, Option<String>) {
         let guard = self
+            .managed_clone
             .managed_clone_runtime
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -30,6 +32,7 @@ impl BuiltinVoice {
 
     pub(in crate::builtin) fn cancel_managed_clone_runtime(&self) {
         if let Some(runtime) = self
+            .managed_clone
             .managed_clone_runtime
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -42,6 +45,7 @@ impl BuiltinVoice {
 
     pub(in crate::builtin) fn cancel_and_clear_managed_clone_runtime(&self) {
         let taken = self
+            .managed_clone
             .managed_clone_runtime
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -53,6 +57,7 @@ impl BuiltinVoice {
 
     pub(super) fn cancel_gpt_managed_clone_runtime(&self) {
         if let Some(runtime) = self
+            .managed_clone
             .managed_clone_runtime
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -65,7 +70,7 @@ impl BuiltinVoice {
     }
 
     pub(in crate::builtin) fn wait_managed_clone_bg_loads(&self) {
-        let (lock, cvar) = &self.clone_bg_loads;
+        let (lock, cvar) = &self.managed_clone.clone_bg_loads;
         let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _ = cvar.wait_timeout_while(guard, Duration::from_secs(10), |count| *count > 0);
     }
@@ -90,7 +95,7 @@ impl BuiltinVoice {
     pub(super) fn register_weak_clone_worker(&self, warm: &WarmCloneWorker) {
         match warm {
             WarmCloneWorker::Index(worker) => {
-                if let Ok(mut slot) = self.managed_index.try_lock() {
+                if let Ok(mut slot) = self.managed_clone.managed_index.try_lock() {
                     let already = slot.upgrade().is_some_and(|cur| Arc::ptr_eq(&cur, worker));
                     if !already {
                         *slot = Arc::downgrade(worker);
@@ -98,7 +103,7 @@ impl BuiltinVoice {
                 }
             }
             WarmCloneWorker::Gpt { worker, .. } => {
-                if let Ok(mut list) = self.managed_gpt.try_lock() {
+                if let Ok(mut list) = self.managed_clone.managed_gpt.try_lock() {
                     let alive = retain_alive_gpt(&mut list);
                     if !alive.iter().any(|cur| Arc::ptr_eq(cur, worker)) {
                         list.push(Arc::downgrade(worker));
@@ -113,6 +118,7 @@ impl BuiltinVoice {
         engine: runtime::Engine,
     ) -> Option<WarmCloneWorker> {
         let reinstalling_gpt = self
+            .managed_clone
             .clone_setup
             .lock()
             .map(|s| s.reinstalling_gpt)
@@ -126,6 +132,7 @@ impl BuiltinVoice {
         }
         let from_warm = {
             let slots = self
+                .managed_clone
                 .warm_clone
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -196,6 +203,7 @@ impl BuiltinVoice {
             }
             Some(PendingManagedCloneLoad::AlreadyReady(runtime)) => {
                 let prev = self
+                    .managed_clone
                     .managed_clone_runtime
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -206,6 +214,7 @@ impl BuiltinVoice {
             }
             Some(PendingManagedCloneLoad::SpawnInBackground { runtime, speed }) => {
                 let prev = self
+                    .managed_clone
                     .managed_clone_runtime
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -218,7 +227,7 @@ impl BuiltinVoice {
                     return;
                 };
                 {
-                    let (lock, _) = &self.clone_bg_loads;
+                    let (lock, _) = &self.managed_clone.clone_bg_loads;
                     *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
                 }
                 let spawned = std::thread::Builder::new()
@@ -236,11 +245,11 @@ impl BuiltinVoice {
                                 }
                             }
                         }
-                        let _guard = BgGuard(&me.clone_bg_loads);
+                        let _guard = BgGuard(&me.managed_clone.clone_bg_loads);
                         me.run_background_managed_clone_load(runtime, speed);
                     });
                 if spawned.is_err() {
-                    let (lock, cvar) = &self.clone_bg_loads;
+                    let (lock, cvar) = &self.managed_clone.clone_bg_loads;
                     let mut count = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     *count = count.saturating_sub(1);
                     if *count == 0 {
@@ -264,6 +273,7 @@ impl BuiltinVoice {
     ) -> Result<SpawnedCloneWorker, String> {
         #[cfg(test)]
         if let Some(spawner) = self
+            .managed_clone
             .test_clone_spawner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -279,11 +289,15 @@ impl BuiltinVoice {
         match engine {
             runtime::Engine::IndexTts => {
                 let mut slot = self
+                    .managed_clone
                     .managed_index
                     .lock()
                     .map_err(|_| "IndexTTS 状态锁失败".to_owned())?;
                 if cancel.load(Ordering::Acquire)
-                    || self.clone_shutting_down.load(Ordering::Acquire)
+                    || self
+                        .managed_clone
+                        .clone_shutting_down
+                        .load(Ordering::Acquire)
                 {
                     return Err("已取消".into());
                 }
@@ -309,7 +323,7 @@ impl BuiltinVoice {
                     self.models.root(),
                     &audio_cpp::clone_voices_dir(&clone_root),
                     cancel,
-                    &self.clone_shutting_down,
+                    &self.managed_clone.clone_shutting_down,
                 )?;
                 let worker = Arc::new(Mutex::new(worker));
                 *slot = Arc::downgrade(&worker);
@@ -325,11 +339,15 @@ impl BuiltinVoice {
                     .gpt_sovits_variant()
                     .ok_or_else(|| "缺少 GPT-SoVITS 版本".to_owned())?;
                 let mut workers = self
+                    .managed_clone
                     .managed_gpt
                     .lock()
                     .map_err(|_| "GPT-SoVITS 状态锁失败".to_owned())?;
                 if cancel.load(Ordering::Acquire)
-                    || self.clone_shutting_down.load(Ordering::Acquire)
+                    || self
+                        .managed_clone
+                        .clone_shutting_down
+                        .load(Ordering::Acquire)
                 {
                     return Err("已取消".into());
                 }
@@ -359,6 +377,7 @@ impl BuiltinVoice {
                     });
                 }
                 if self
+                    .managed_clone
                     .clone_setup
                     .lock()
                     .map_err(|_| "克隆准备状态锁失败".to_owned())?
@@ -387,7 +406,7 @@ impl BuiltinVoice {
                     runtime::SAMPLE_WAV,
                     runtime::SAMPLE_TRANSCRIPT,
                     cancel,
-                    &self.clone_shutting_down,
+                    &self.managed_clone.clone_shutting_down,
                 )?;
                 let device = worker.device().as_str();
                 let fell_back = worker.fell_back_from_cuda();
@@ -407,6 +426,7 @@ impl BuiltinVoice {
 
     pub(super) fn is_worker_pinned_elsewhere(&self, candidate: &WarmCloneWorker) -> bool {
         let slots = self
+            .managed_clone
             .warm_clone
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -426,7 +446,10 @@ impl BuiltinVoice {
         speed: f32,
     ) {
         if runtime.cancel.load(Ordering::Acquire)
-            || self.clone_shutting_down.load(Ordering::Acquire)
+            || self
+                .managed_clone
+                .clone_shutting_down
+                .load(Ordering::Acquire)
         {
             runtime.cancel();
             return;
@@ -439,11 +462,15 @@ impl BuiltinVoice {
                 // 防止 stop/restart 后晚到的后台线程把进程固定进 active。
                 let committed = {
                     let rt_guard = self
+                        .managed_clone
                         .managed_clone_runtime
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let is_current = !runtime.cancel.load(Ordering::Acquire)
-                        && !self.clone_shutting_down.load(Ordering::Acquire)
+                        && !self
+                            .managed_clone
+                            .clone_shutting_down
+                            .load(Ordering::Acquire)
                         && rt_guard
                             .as_ref()
                             .is_some_and(|cur| Arc::ptr_eq(cur, &runtime));
@@ -499,7 +526,10 @@ impl BuiltinVoice {
             }
             Err(raw_error) => {
                 let cancelled = runtime.cancel.load(Ordering::Acquire)
-                    || self.clone_shutting_down.load(Ordering::Acquire);
+                    || self
+                        .managed_clone
+                        .clone_shutting_down
+                        .load(Ordering::Acquire);
                 if cancelled {
                     runtime.cancel();
                     return;
@@ -507,11 +537,15 @@ impl BuiltinVoice {
                 let clean = self.sanitize_clone_error(&raw_error);
                 let marked = {
                     let rt_guard = self
+                        .managed_clone
                         .managed_clone_runtime
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let is_current = !runtime.cancel.load(Ordering::Acquire)
-                        && !self.clone_shutting_down.load(Ordering::Acquire)
+                        && !self
+                            .managed_clone
+                            .clone_shutting_down
+                            .load(Ordering::Acquire)
                         && rt_guard
                             .as_ref()
                             .is_some_and(|cur| Arc::ptr_eq(cur, &runtime));

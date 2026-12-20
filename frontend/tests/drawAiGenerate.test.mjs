@@ -639,3 +639,344 @@ test("G8：模型设置改了接口地址或填了未保存新密钥时，测试
     await server.close();
   }
 });
+
+test("DrawAiSettingsPanel 账本引导默认折叠、无入口兜底展开与存量旧密钥迁移提示（4 种状态）", async () => {
+  const { fileURLToPath } = await import("node:url");
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    root: fileURLToPath(new URL("..", import.meta.url)),
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
+    const baseSettings = {
+      enabled: false,
+      provider: "openrouter",
+      base_url: "https://openrouter.ai/api/v1",
+      image_model: "",
+      edit_model: "",
+      svg_model: "",
+    };
+    const legacySlot = { binding_mode: "legacy_standalone", readiness: "unconfigured", protocol: "openrouter" };
+    const registryImageSlot = {
+      binding_mode: "registry_ref",
+      readiness: "ready",
+      provider_id: "p_1",
+      provider_name: "本机 Magpie",
+      protocol: "local_gateway",
+      model: "flux",
+    };
+    const registryTextSlot = {
+      binding_mode: "registry_ref",
+      readiness: "ready",
+      provider_id: "p_2",
+      provider_name: "本机 Ollama",
+      protocol: "local_gateway",
+      model: "qwen2.5",
+    };
+    const renderHtml = (props) => renderToStaticMarkup(React.createElement(DrawAiSettingsPanel, { onSaved() {}, ...props }));
+
+    // ① 有 onOpenRegistry 且无旧密钥 → 旧表单默认折叠，主推「管理账号与模型」入口可见且可点击
+    const unconfiguredDesktopStatus = {
+      can_edit: true,
+      has_key: false,
+      settings: baseSettings,
+      draw_image: legacySlot,
+      draw_edit: legacySlot,
+      draw_text: legacySlot,
+      registry_revision: 0,
+    };
+    const guideHtml = renderHtml({ status: unconfiguredDesktopStatus, onOpenRegistry() {} });
+    assert.match(guideHtml, /id="draw-ai-registry-guide"/, "有账本入口且无旧密钥时应显示主推引导卡");
+    assert.match(guideHtml, /id="draw-ai-registry-guide-btn"[^>]*class="primary-button"[^>]*>管理账号与模型</, "主推按钮应醒目呈现");
+    assert.match(guideHtml, /<details class="ai-registry-legacy-fold" id="draw-ai-legacy-fold">/, "旧独立配置应默认折叠且不带 open");
+    assert.doesNotMatch(guideHtml, /id="draw-ai-legacy-migrate-notice"/, "无旧密钥时不显示存量迁移提示");
+    const guideSaveMatches = guideHtml.match(/id="draw-ai-settings-save"/g) || [];
+    assert.equal(guideSaveMatches.length, 1, "折叠时保存按钮只能渲染一次");
+    assert.ok(
+      guideHtml.indexOf('id="draw-ai-settings-save"') < guideHtml.indexOf('id="draw-ai-legacy-fold"'),
+      "折叠时保存按钮应保留在折叠区之外，保证总开关可直接保存",
+    );
+
+    // 部分槽位已迁账本且无旧密钥时仍折叠旧表单，且不重复渲染第二个管理按钮
+    const partialNoKeyHtml = renderHtml({
+      status: {
+        ...unconfiguredDesktopStatus,
+        draw_image: registryImageSlot,
+        draw_edit: registryImageSlot,
+        registry_revision: 1,
+      },
+      onOpenRegistry() {},
+    });
+    assert.match(partialNoKeyHtml, /id="draw-ai-registry-guide-btn"/);
+    assert.match(partialNoKeyHtml, /id="draw-ai-legacy-fold"/);
+    assert.doesNotMatch(partialNoKeyHtml, /id="draw-ai-open-registry-btn"/, "已有主推引导按钮时不重复渲染横幅按钮");
+
+    // 真实组件点击测试：点击主推按钮触发 onOpenRegistry
+    let guideClicks = 0;
+    const guideDriver = createReactComponentDriver(React, DrawAiSettingsPanel);
+    try {
+      const tree = guideDriver.render({
+        status: unconfiguredDesktopStatus,
+        onSaved() {},
+        onOpenRegistry: () => {
+          guideClicks += 1;
+        },
+      });
+      const guideBtn = findElement(tree, (n) => n.props?.id === "draw-ai-registry-guide-btn");
+      assert.ok(guideBtn, "应渲染主推引导按钮");
+      guideBtn.props.onClick();
+      assert.equal(guideClicks, 1, "点击主推引导按钮应调用 onOpenRegistry");
+    } finally {
+      guideDriver.cleanupAll();
+    }
+
+    // ② 无 onOpenRegistry（对应 AiGenerateModal 中 !(status.can_edit && hasDesktopSession()) 的独立 moss-host serve 回环页）→ 旧表单默认展开，不锁死也不弹账本入口
+    const noEntryEmptyHtml = renderHtml({ status: unconfiguredDesktopStatus });
+    assert.doesNotMatch(noEntryEmptyHtml, /id="draw-ai-legacy-fold"/, "无账本入口时旧表单必须默认展开");
+    assert.doesNotMatch(noEntryEmptyHtml, /id="draw-ai-registry-guide"/, "无账本入口时不显示账本引导");
+    assert.doesNotMatch(noEntryEmptyHtml, /id="draw-ai-legacy-migrate-notice"/, "无账本入口时不显示迁移提示");
+    assert.match(noEntryEmptyHtml, /id="draw-ai-api-key"/);
+    assert.match(noEntryEmptyHtml, /id="draw-ai-settings-save"/);
+
+    const noEntryWithKeyHtml = renderHtml({
+      status: { ...unconfiguredDesktopStatus, has_key: true, settings: { ...baseSettings, enabled: true, image_model: "vendor/img" } },
+    });
+    assert.doesNotMatch(noEntryWithKeyHtml, /id="draw-ai-legacy-fold"/);
+    assert.doesNotMatch(noEntryWithKeyHtml, /id="draw-ai-legacy-migrate-notice"/);
+
+    // ③ 有旧密钥且槽位未迁账本 + 有 onOpenRegistry → 显示迁往账本提示与直达按钮，并保持旧表单展开
+    const legacyActiveStatus = {
+      can_edit: true,
+      has_key: true,
+      settings: { ...baseSettings, enabled: true, image_model: "vendor/img", svg_model: "vendor/txt" },
+      draw_image: { ...legacySlot, readiness: "ready", model: "vendor/img" },
+      draw_edit: { ...legacySlot, readiness: "ready", model: "vendor/img" },
+      draw_text: { ...legacySlot, readiness: "ready", model: "vendor/txt" },
+      registry_revision: 0,
+    };
+    const migrateHtml = renderHtml({ status: legacyActiveStatus, onOpenRegistry() {} });
+    assert.match(migrateHtml, /id="draw-ai-legacy-migrate-notice"/, "存量旧密钥且未迁账本时应显示迁移提示");
+    assert.match(migrateHtml, /id="draw-ai-legacy-migrate-btn"/, "应提供直达账号与模型的迁移按钮");
+    assert.doesNotMatch(migrateHtml, /id="draw-ai-legacy-fold"/, "存量旧密钥仍在用时不得折叠旧表单");
+    assert.doesNotMatch(migrateHtml, /id="draw-ai-registry-guide"/);
+
+    // 部分槽位未迁（draw_text 或 draw_edit 仍停在旧独立配置）同样显示迁移提示且不折叠
+    const partialLegacyTextHtml = renderHtml({
+      status: {
+        ...legacyActiveStatus,
+        draw_image: registryImageSlot,
+        draw_edit: registryImageSlot,
+        registry_revision: 2,
+      },
+      onOpenRegistry() {},
+    });
+    assert.match(partialLegacyTextHtml, /id="draw-ai-legacy-migrate-notice"/);
+    assert.match(partialLegacyTextHtml, /文本与微调.*旧独立密钥/);
+    assert.doesNotMatch(partialLegacyTextHtml, /id="draw-ai-legacy-fold"/);
+    assert.doesNotMatch(partialLegacyTextHtml, /id="draw-ai-open-registry-btn"/);
+
+    const partialLegacyEditHtml = renderHtml({
+      status: {
+        ...legacyActiveStatus,
+        draw_image: registryImageSlot,
+        draw_edit: { ...legacySlot, readiness: "ready", model: "vendor/edit" },
+        draw_text: registryTextSlot,
+        registry_revision: 2,
+      },
+      onOpenRegistry() {},
+    });
+    assert.match(partialLegacyEditHtml, /id="draw-ai-legacy-migrate-notice"/, "draw_edit 仍在旧配置时也应显示迁移提示");
+    assert.doesNotMatch(partialLegacyEditHtml, /id="draw-ai-legacy-fold"/);
+
+    // 真实组件点击测试：点击迁移按钮触发 onOpenRegistry
+    let migrateClicks = 0;
+    const migrateDriver = createReactComponentDriver(React, DrawAiSettingsPanel);
+    try {
+      const tree = migrateDriver.render({
+        status: legacyActiveStatus,
+        onSaved() {},
+        onOpenRegistry: () => {
+          migrateClicks += 1;
+        },
+      });
+      const migrateBtn = findElement(tree, (n) => n.props?.id === "draw-ai-legacy-migrate-btn");
+      assert.ok(migrateBtn, "应渲染迁移按钮");
+      migrateBtn.props.onClick();
+      assert.equal(migrateClicks, 1, "点击迁移按钮应调用 onOpenRegistry");
+    } finally {
+      migrateDriver.cleanupAll();
+    }
+
+    // ④ 已有槽位全迁账本（即使旧密钥尚未清理，has_key: true）→ 不弹多余旧密钥迁移提示，旧表单保持折叠
+    const fullyMigratedHtml = renderHtml({
+      status: {
+        can_edit: true,
+        has_key: true,
+        settings: { ...baseSettings, enabled: true },
+        draw_image: registryImageSlot,
+        draw_edit: registryImageSlot,
+        draw_text: registryTextSlot,
+        registry_revision: 3,
+      },
+      onOpenRegistry() {},
+    });
+    assert.doesNotMatch(fullyMigratedHtml, /id="draw-ai-legacy-migrate-notice"/, "全迁账本后不得弹多余旧密钥迁移提示");
+    assert.doesNotMatch(fullyMigratedHtml, /id="draw-ai-registry-guide"/);
+    assert.match(fullyMigratedHtml, /id="draw-ai-legacy-fold"/, "全迁账本后旧独立配置应折叠");
+    assert.match(fullyMigratedHtml, /id="draw-ai-open-registry-btn"/, "全迁账本后由状态横幅提供管理账号与模型入口");
+  } finally {
+    await server.close();
+  }
+});
+
+test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴露账本页，无桌面会话回环页保持旧表单展开", async () => {
+  const { fileURLToPath } = await import("node:url");
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    root: fileURLToPath(new URL("..", import.meta.url)),
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  const prevFetch = globalThis.fetch;
+  const prevDoc = globalThis.document;
+  const prevWindow = globalThis.window;
+  const fetchedUrls = [];
+  const unconfiguredStatus = {
+    can_edit: true,
+    has_key: false,
+    settings: {
+      enabled: false,
+      provider: "openrouter",
+      base_url: "https://openrouter.ai/api/v1",
+      image_model: "",
+      edit_model: "",
+      svg_model: "",
+    },
+    draw_image: { binding_mode: "legacy_standalone", readiness: "unconfigured", protocol: "openrouter" },
+    draw_edit: { binding_mode: "legacy_standalone", readiness: "unconfigured", protocol: "openrouter" },
+    draw_text: { binding_mode: "legacy_standalone", readiness: "unconfigured", protocol: "openrouter" },
+    registry_revision: 0,
+  };
+  let authMod = null;
+  try {
+    globalThis.document = { body: { nodeType: 1 }, activeElement: null, addEventListener() {}, removeEventListener() {} };
+    globalThis.window = {
+      location: { origin: "http://127.0.0.1:9666", hostname: "127.0.0.1", port: "9666", protocol: "http:" },
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    };
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      fetchedUrls.push(target);
+      if (target.endsWith("/api/draw/ai-settings")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({ success: true, result: unconfiguredStatus }),
+          text: async () => JSON.stringify({ success: true, result: unconfiguredStatus }),
+        };
+      }
+      throw new Error(`unexpected fetch: ${target}`);
+    };
+
+    authMod = await server.ssrLoadModule("/src/authSession.js");
+    const { AiGenerateModal } = await server.ssrLoadModule("/src/components/draw/AiGenerateModal.jsx");
+    const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
+    const { AiProviderRegistryPanel } = await server.ssrLoadModule("/src/components/draw/AiProviderRegistryPanel.jsx");
+
+    // 1) 独立 moss-host serve 回环页：can_edit=true 但 hasDesktopSession()=false
+    authMod.clearDesktopSession();
+    assert.equal(authMod.hasDesktopSession(), false);
+    const loopbackProps = {
+      open: true,
+      onClose() {},
+      workArea: { width_mm: 300, height_mm: 200 },
+      rasterPxPerMm: 10,
+      onPlace: async () => "",
+      initialTab: "registry",
+    };
+    const loopbackDriver = createReactComponentDriver(React, AiGenerateModal);
+    try {
+      let tree = loopbackDriver.render(loopbackProps);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      tree = loopbackDriver.render(loopbackProps);
+
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-tab-registry"), null, "无桌面会话时不得渲染「账号与模型」标签");
+      assert.equal(findElement(tree, (n) => n.type === AiProviderRegistryPanel), null, "无桌面会话时即使传入 initialTab=registry 也不得挂载账本面板");
+      const settingsEl = findElement(tree, (n) => n.type === DrawAiSettingsPanel);
+      assert.ok(settingsEl, "无桌面会话时应回落渲染模型设置面板");
+      assert.equal(settingsEl.props.onOpenRegistry, undefined, "无桌面会话时不得向设置面板透传 onOpenRegistry");
+
+      const settingsHtml = renderToStaticMarkup(React.createElement(DrawAiSettingsPanel, settingsEl.props));
+      assert.doesNotMatch(settingsHtml, /id="draw-ai-legacy-fold"/, "无桌面会话回环页旧独立表单必须保持默认展开");
+      assert.doesNotMatch(settingsHtml, /id="draw-ai-registry-guide"/);
+      assert.match(settingsHtml, /id="draw-ai-api-key"/);
+      assert.ok(
+        fetchedUrls.every((u) => !u.includes("/api/ai/providers")),
+        "无桌面会话时不得请求 /api/ai/providers 制造 403",
+      );
+    } finally {
+      loopbackDriver.cleanupAll();
+    }
+
+    // 2) Tauri 桌面主窗口：can_edit=true 且 hasDesktopSession()=true
+    globalThis.window.__TAURI__ = {
+      core: {
+        invoke: async (cmd) => (cmd === "get_desktop_session" ? "a".repeat(64) : null),
+      },
+    };
+    assert.equal(await authMod.refreshDesktopSession(), true);
+    assert.equal(authMod.hasDesktopSession(), true);
+
+    const desktopProps = {
+      open: true,
+      onClose() {},
+      workArea: { width_mm: 300, height_mm: 200 },
+      rasterPxPerMm: 10,
+      onPlace: async () => "",
+    };
+    const desktopDriver = createReactComponentDriver(React, AiGenerateModal);
+    try {
+      let tree = desktopDriver.render(desktopProps);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      tree = desktopDriver.render(desktopProps);
+
+      assert.ok(findElement(tree, (n) => n.props?.id === "draw-ai-tab-registry"), "桌面主窗口应渲染「账号与模型」标签");
+      const settingsEl = findElement(tree, (n) => n.type === DrawAiSettingsPanel);
+      assert.ok(settingsEl, "未配置时桌面主窗口自动切到模型设置面板");
+      assert.equal(typeof settingsEl.props.onOpenRegistry, "function", "桌面主窗口应透传 onOpenRegistry");
+
+      const settingsHtml = renderToStaticMarkup(React.createElement(DrawAiSettingsPanel, settingsEl.props));
+      assert.match(settingsHtml, /id="draw-ai-legacy-fold"/, "桌面主窗口无旧密钥时旧独立表单应默认折叠");
+      assert.match(settingsHtml, /id="draw-ai-registry-guide-btn"/, "桌面主窗口无旧密钥时应展示主推引导按钮");
+
+      // 点击 onOpenRegistry 切到账本页并挂载 AiProviderRegistryPanel
+      settingsEl.props.onOpenRegistry();
+      tree = desktopDriver.render(desktopProps);
+      const regPanel = findElement(tree, (n) => n.type === AiProviderRegistryPanel);
+      assert.ok(regPanel, "桌面主窗口点击入口后应挂载 AiProviderRegistryPanel");
+      assert.equal(regPanel.props.canEdit, true);
+    } finally {
+      desktopDriver.cleanupAll();
+    }
+  } finally {
+    authMod?.clearDesktopSession();
+    globalThis.fetch = prevFetch;
+    globalThis.document = prevDoc;
+    globalThis.window = prevWindow;
+    await server.close();
+  }
+});

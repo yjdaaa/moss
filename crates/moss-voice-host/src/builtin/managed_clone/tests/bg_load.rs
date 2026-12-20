@@ -76,7 +76,15 @@ fn background_clone_load_lifecycle_starts_nonblocking_cancels_on_stop_and_restar
         assert!(Instant::now() < wait_deadline, "等待 ready 超时");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(builtin.warm_clone.lock().unwrap().active.is_some());
+    assert!(
+        builtin
+            .managed_clone
+            .warm_clone
+            .lock()
+            .unwrap()
+            .active
+            .is_some()
+    );
     let events = builtin.status()["events"].as_array().cloned().unwrap();
     assert!(
         events.iter().any(|ev| {
@@ -99,7 +107,7 @@ fn background_clone_load_lifecycle_starts_nonblocking_cancels_on_stop_and_restar
 
     // 2) 加载中调用 stop()：立即取消加载，即使后台刚构造出 worker 也不得固定进 active 或残留存活进程
     builtin.stop();
-    assert!(builtin.warm_clone.lock().unwrap().is_empty());
+    assert!(builtin.managed_clone.warm_clone.lock().unwrap().is_empty());
     let (stop_entered_tx, stop_entered_rx) = std::sync::mpsc::channel::<()>();
     let late_worker_holder: Arc<Mutex<Option<Arc<Mutex<runtime::IndexWorker>>>>> =
         Arc::new(Mutex::new(None));
@@ -147,7 +155,7 @@ fn background_clone_load_lifecycle_starts_nonblocking_cancels_on_stop_and_restar
     builtin.wait_managed_clone_bg_loads();
     assert!(cancel_observed.load(Ordering::Acquire));
     assert!(
-        builtin.warm_clone.lock().unwrap().is_empty(),
+        builtin.managed_clone.warm_clone.lock().unwrap().is_empty(),
         "停止后不得把被取消启动的 worker 留进 active"
     );
     let late = late_worker_holder.lock().unwrap().take().unwrap();
@@ -218,7 +226,15 @@ fn background_clone_load_lifecycle_starts_nonblocking_cancels_on_stop_and_restar
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(first_cancelled.load(Ordering::Acquire));
-    assert!(builtin.warm_clone.lock().unwrap().active.is_some());
+    assert!(
+        builtin
+            .managed_clone
+            .warm_clone
+            .lock()
+            .unwrap()
+            .active
+            .is_some()
+    );
 
     builtin.shutdown();
 }
@@ -343,6 +359,7 @@ fn background_clone_synthesis_waits_for_ready_is_interruptible_skips_fallback_wh
     })));
     builtin.start().unwrap();
     let loading_rt = builtin
+        .managed_clone
         .managed_clone_runtime
         .lock()
         .unwrap()
@@ -395,6 +412,7 @@ fn background_clone_synthesis_waits_for_ready_is_interruptible_skips_fallback_wh
     })));
     builtin.start().unwrap();
     let fail_rt = builtin
+        .managed_clone
         .managed_clone_runtime
         .lock()
         .unwrap()

@@ -20,6 +20,7 @@ fn all_live_gpt_workers_are_tracked_reused_and_stopped_together() {
     let chat_v2 = spawn_dummy("chat-v2", gpt::GptSovitsVariant::V2ProPlus);
     let preview_v5 = spawn_dummy("preview-v5", gpt::GptSovitsVariant::V5);
     builtin
+        .managed_clone
         .managed_gpt
         .lock()
         .unwrap()
@@ -39,11 +40,12 @@ fn all_live_gpt_workers_are_tracked_reused_and_stopped_together() {
         .unwrap();
     assert!(Arc::ptr_eq(&reused.worker, &chat_v2));
     assert_eq!(reused.speed, 1.25);
-    assert_eq!(builtin.managed_gpt.lock().unwrap().len(), 1);
+    assert_eq!(builtin.managed_clone.managed_gpt.lock().unwrap().len(), 1);
 
     // 对话拿着 v2、试听又起了 v5 时，stop_managed_gpt 必须把保活槽位与所有活着的实例一起停掉
     let active_v5 = spawn_dummy("active-v5", gpt::GptSovitsVariant::V5);
     builtin
+        .managed_clone
         .managed_gpt
         .lock()
         .unwrap()
@@ -53,8 +55,8 @@ fn all_live_gpt_workers_are_tracked_reused_and_stopped_together() {
     assert!(!worker_alive(&chat_v2));
     assert!(!worker_alive(&active_v5));
     assert!(!builtin.managed_gpt_alive());
-    assert!(builtin.managed_gpt.lock().unwrap().is_empty());
-    assert!(builtin.warm_clone.lock().unwrap().is_empty());
+    assert!(builtin.managed_clone.managed_gpt.lock().unwrap().is_empty());
+    assert!(builtin.managed_clone.warm_clone.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -117,7 +119,7 @@ fn warm_clone_worker_survives_preview_and_restarts_until_switched_or_stopped() {
         )
         .with_port_for_test(mock_port),
     ));
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&transient);
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&transient);
     let preview_res = builtin
         .managed_clone_action(CloneAction::PreviewActive)
         .unwrap();
@@ -131,7 +133,7 @@ fn warm_clone_worker_survives_preview_and_restarts_until_switched_or_stopped() {
         )
         .unwrap()
         .unwrap();
-    assert!(builtin.warm_clone.lock().unwrap().is_empty());
+    assert!(builtin.managed_clone.warm_clone.lock().unwrap().is_empty());
     drop(chain_tts);
     drop(transient);
     assert!(
@@ -146,13 +148,13 @@ fn warm_clone_worker_survives_preview_and_restarts_until_switched_or_stopped() {
 
     // 1) 试听成功签发凭据时写入 warm_clone.tested：临时 ManagedIndexTts 被 drop 后子进程保持存活供启用
     let idx_worker = spawn_index("preview-index");
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
     let preview_handle = builtin
         .managed_index_tts(1.0, &AtomicBool::new(false))
         .unwrap();
     assert!(Arc::ptr_eq(&preview_handle.worker, &idx_worker));
     let sel = tts_selection(&builtin.settings());
-    builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = Some(TestedClone {
         receipt: "rcpt-1".into(),
         engine: runtime::Engine::IndexTts,
         generation: None,
@@ -177,7 +179,7 @@ fn warm_clone_worker_survives_preview_and_restarts_until_switched_or_stopped() {
         Ok(())
     })
     .unwrap();
-    builtin.clone_setup.lock().unwrap().tested = None;
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = None;
     builtin.evict_unused_warm_clone(false);
     assert!(
         !builtin.managed_index_alive(),
@@ -187,7 +189,7 @@ fn warm_clone_worker_survives_preview_and_restarts_until_switched_or_stopped() {
     // 2) 服务运行中启用并调语速重启：0 秒复用同一子进程，不重新拉起 Python
     let running_worker = spawn_index("running-index");
     let expected_ptr = Arc::as_ptr(&running_worker);
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&running_worker);
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&running_worker);
     builtin.pin_active_warm_clone(WarmCloneWorker::Index(running_worker));
     builtin.start().unwrap();
     assert!(builtin.running());
@@ -209,11 +211,11 @@ fn warm_clone_worker_survives_preview_and_restarts_until_switched_or_stopped() {
         !builtin.managed_index_alive(),
         "切走 TTS 来源后立即结束受管克隆进程"
     );
-    assert!(builtin.warm_clone.lock().unwrap().is_empty());
+    assert!(builtin.managed_clone.warm_clone.lock().unwrap().is_empty());
 
     // 4) 显式停止内置语音服务（stop）也会立即结束保活进程
     let idx_worker_2 = spawn_index("active-index-2");
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker_2);
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker_2);
     builtin.pin_active_warm_clone(WarmCloneWorker::Index(idx_worker_2));
     moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
         s.builtin_local.managed_indextts = true;
@@ -233,7 +235,7 @@ fn warm_clone_worker_survives_preview_and_restarts_until_switched_or_stopped() {
     let late_weak = Arc::downgrade(&late_worker);
     builtin.shutdown();
     builtin.pin_active_warm_clone(WarmCloneWorker::Index(late_worker));
-    assert!(builtin.warm_clone.lock().unwrap().is_empty());
+    assert!(builtin.managed_clone.warm_clone.lock().unwrap().is_empty());
     assert!(
         late_weak
             .upgrade()
@@ -257,6 +259,7 @@ fn mixed_engine_preview_preserves_active_across_unrelated_restart_and_prioritize
     )));
     let v2_ptr = Arc::as_ptr(&v2_worker);
     builtin
+        .managed_clone
         .managed_gpt
         .lock()
         .unwrap()
@@ -273,15 +276,21 @@ fn mixed_engine_preview_preserves_active_across_unrelated_restart_and_prioritize
     // 2) 用户对 IndexTTS「准备并试听」：evict_tested_warm_clone_except 不得接触 active 槽位里的 v2
     builtin.evict_tested_warm_clone_except(runtime::Engine::IndexTts);
     assert!(
-        builtin.warm_clone.lock().unwrap().active.is_some(),
+        builtin
+            .managed_clone
+            .warm_clone
+            .lock()
+            .unwrap()
+            .active
+            .is_some(),
         "准备其他引擎试听时不得解除当前正在使用的 active 固定句柄"
     );
     let idx_worker = Arc::new(Mutex::new(runtime::IndexWorker::from_child_for_test(
         spawn_dummy_child(),
         temp.path().join("tested-index"),
     )));
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
-    builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = Some(TestedClone {
         receipt: "rcpt-mixed".into(),
         engine: runtime::Engine::IndexTts,
         generation: None,
@@ -294,7 +303,7 @@ fn mixed_engine_preview_preserves_active_across_unrelated_restart_and_prioritize
     );
 
     // 模拟极端情况：即使重启前 active 槽位曾为空，restart_if_running 也必须先重新固定运行中的 v2 再停对话
-    builtin.warm_clone.lock().unwrap().active = None;
+    builtin.managed_clone.warm_clone.lock().unwrap().active = None;
 
     // 3) 用户不启用 IndexTTS，改一个无关设置（barge_in）触发 restart_if_running：v2 零冷加载原址复用
     builtin.local_save(&json!({"barge_in": false})).unwrap();
@@ -316,13 +325,19 @@ fn mixed_engine_preview_preserves_active_across_unrelated_restart_and_prioritize
 
     // 4) 内存宽裕时 tested（IndexTTS）保留；内存吃紧时 active 优先，自动释放 tested（IndexTTS）
     let idx_for_pressure = if builtin.managed_index_alive() {
-        builtin.managed_index.lock().unwrap().upgrade().unwrap()
+        builtin
+            .managed_clone
+            .managed_index
+            .lock()
+            .unwrap()
+            .upgrade()
+            .unwrap()
     } else {
         let fresh = Arc::new(Mutex::new(runtime::IndexWorker::from_child_for_test(
             spawn_dummy_child(),
             temp.path().join("tested-index-2"),
         )));
-        *builtin.managed_index.lock().unwrap() = Arc::downgrade(&fresh);
+        *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&fresh);
         builtin.set_tested_warm_clone(
             WarmCloneWorker::Index(fresh.clone()),
             runtime::Engine::IndexTts,
@@ -352,8 +367,8 @@ fn mixed_engine_preview_preserves_active_across_unrelated_restart_and_prioritize
         spawn_dummy_child(),
         temp.path().join("tested-blocks-cold-active"),
     )));
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&cold_tested_idx);
-    builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&cold_tested_idx);
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = Some(TestedClone {
         receipt: "rcpt-cold-active".into(),
         engine: runtime::Engine::IndexTts,
         generation: None,

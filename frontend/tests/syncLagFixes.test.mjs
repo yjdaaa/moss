@@ -1146,7 +1146,7 @@ test("D-4b: JevSettingsSection 重新显示时重拉 /api/jev/status，有未保
   }
 });
 
-test("F9: JevSettingsSection 复用大模型密钥时隐藏查看与删除并提示“来自对话大模型配置”", async () => {
+test("F9: JevSettingsSection 复用大模型密钥时隐藏删除并提示“来自对话大模型配置”，且永不渲染明文回看按钮", async () => {
   const server = await createViteSsr();
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
@@ -1194,10 +1194,10 @@ test("F9: JevSettingsSection 复用大模型密钥时隐藏查看与删除并提
       tree,
       (el) => el.type === "button" && el.props?.["aria-label"] === "删除 Jev API Key",
     );
-    assert.equal(revealBtn, null, "复用大模型密钥时必须隐藏查看按钮");
+    assert.equal(revealBtn, null, "复用大模型密钥时不存在查看按钮");
     assert.equal(deleteBtn, null, "复用大模型密钥时必须隐藏删除按钮");
 
-    // 切回 Jev 自身密钥（jev / voice_profile）时恢复显示查看与删除按钮
+    // 切回 Jev 自身密钥（jev / voice_profile）时恢复显示删除按钮与掩码重填框，但因 /api/jev/reveal 已下线绝不渲染明文查看/隐藏按钮
     serverJev = {
       ...serverJev,
       source: "openrouter",
@@ -1207,13 +1207,24 @@ test("F9: JevSettingsSection 复用大模型密钥时隐藏查看与删除并提
     host.render({ frame: "voice", builtin: { status: { jev: { active_id: "default", key_set: true, feedback_ready: true } } } });
     await tick(30);
     const ownTree = host.tree();
-    assert.ok(
-      findElement(ownTree, (el) => el.type === "button" && el.props?.["aria-label"] === "查看 Jev API Key"),
-      "自有 Jev 密钥时应显示查看按钮",
+    assert.equal(
+      findElement(
+        ownTree,
+        (el) => el.type === "button" && /查看 Jev API Key|隐藏 Jev API Key/.test(String(el.props?.["aria-label"] || "")),
+      ),
+      null,
+      "自有 Jev 密钥时也不得渲染明文查看或隐藏按钮（/api/jev/reveal 已下线）",
     );
     assert.ok(
       findElement(ownTree, (el) => el.type === "button" && el.props?.["aria-label"] === "删除 Jev API Key"),
       "自有 Jev 密钥时应显示删除按钮",
+    );
+    assert.ok(
+      findElement(
+        ownTree,
+        (el) => el.type === "input" && el.props?.type === "password" && el.props?.placeholder === "sk-or-...own9",
+      ),
+      "自有 Jev 密钥时应保留掩码占位符与密码重填输入框",
     );
   } finally {
     for (const fn of cleanups.reverse()) fn();

@@ -2,11 +2,13 @@ use super::*;
 
 mod codec;
 pub use codec::connection_fields_for_spec;
+use codec::{
+    ProbeResultFacts, build_probe_result_json, target_key_matches_mode, verified_connection_value,
+};
 pub(crate) use codec::{
     air_assist_capability_json, machine_limits_to_json, parse_air_assist_capability_json,
     requested_connection_mode, valid_verified_connection,
 };
-use codec::{machine_capabilities_json, target_key_matches_mode, verified_connection_value};
 
 pub(crate) const DISCONNECTED_NON_WORKBENCH_MSG: &str = "设备已断开，请先在桌面工作台连接设备";
 
@@ -1612,22 +1614,12 @@ impl ApiService {
             }
         }
         let connected = serial_connected || network_connected;
-        let air_assist_cap = if probed_live {
-            machine_features
-                .as_ref()
-                .map_or(laser_contracts::AirAssistCapability::Unknown, |feat| {
-                    feat.air_assist
-                })
-        } else if connected {
+        let remembered_air_assist = if !probed_live && connected {
             self.remembered_air_assist(object)
         } else {
             laser_contracts::AirAssistCapability::Unknown
         };
-        let soft_limits_enabled = machine_limits
-            .as_ref()
-            .and_then(|lim| lim.soft_limits_enabled);
-        let homing_enabled = machine_limits.as_ref().and_then(|lim| lim.homing_enabled);
-        let capabilities = connected.then(|| {
+        let (manual_x_mm, manual_y_mm, remembered_firmware_travel) = if connected {
             let explicit_x = crate::generation::parse_optional_work_area_override(
                 object.get("work_area_width_mm"),
                 "work_area_width_mm",
@@ -1666,32 +1658,9 @@ impl ApiService {
             } else {
                 self.remembered_firmware_work_area(object)
             };
-            let mut caps = laser_device::build_machine_capabilities(
-                manual_x,
-                manual_y,
-                machine_limits.as_ref(),
-                remembered_fw,
-                &firmware_settings,
-                machine_features.as_ref(),
-                device_identity.as_ref(),
-            );
-            if !probed_live {
-                caps.air_assist = air_assist_cap;
-            }
-            caps
-        });
-        let capabilities_json = capabilities.as_ref().map(machine_capabilities_json);
-        let capabilities_summary = capabilities
-            .as_ref()
-            .map(laser_device::MachineCapabilities::summary_zh);
-        let homing_json = |h: &Option<laser_device::AxisHoming>| {
-            h.as_ref().map(|cfg| {
-                serde_json::json!({
-                    "cycle": cfg.cycle,
-                    "mpos_mm": cfg.mpos_mm,
-                    "positive_direction": cfg.positive_direction,
-                })
-            })
+            (manual_x, manual_y, remembered_fw)
+        } else {
+            (None, None, (None, None))
         };
         let live_status_json = match (&verified, &verified_live_status) {
             (Some(spec), Some(st)) => crate::service::status_report_to_live_json(
@@ -1705,66 +1674,27 @@ impl ApiService {
             ),
             _ => serde_json::Value::Null,
         };
-        let mut result = serde_json::json!({
-            "preferred_mode": preferred,
-            "selected_mode": selected,
-            "fallback_used": selected.is_some_and(|m| m != preferred),
-            "attempts": attempts,
-            "serial_connected": serial_connected,
-            "network_connected": network_connected,
-            "connected": connected,
-            "firmware_settings": firmware_settings,
-            "soft_limits_enabled": soft_limits_enabled,
-            "homing_enabled": homing_enabled,
-            "capabilities": capabilities_json,
-            "capabilities_summary": capabilities_summary,
-            "identity": device_identity.as_ref().map(|id| serde_json::json!({
-                "firmware": id.firmware,
-                "version": id.version,
-                "machine_name": id.machine_name,
-            })),
-            "machine_limits": machine_limits.map(|lim| serde_json::json!({
-                "x_travel_mm": lim.x_travel_mm,
-                "y_travel_mm": lim.y_travel_mm,
-                "z_travel_mm": lim.z_travel_mm,
-                "x_max_rate_mm_per_min": lim.x_max_rate_mm_per_min,
-                "y_max_rate_mm_per_min": lim.y_max_rate_mm_per_min,
-                "x_accel_mm_s2": lim.x_accel_mm_s2,
-                "y_accel_mm_s2": lim.y_accel_mm_s2,
-                "junction_deviation_mm": lim.junction_deviation_mm,
-                "soft_limits_enabled": lim.soft_limits_enabled,
-                "homing_enabled": lim.homing_enabled,
-                "homing_dir_mask": lim.homing_dir_mask,
-            })),
-            "features": machine_features.map(|feat| serde_json::json!({
-                "axes": feat.axes,
-                "has_air_assist": feat.air_assist.is_present(),
-                "air_assist": air_assist_capability_json(feat.air_assist),
-                "has_door": feat.has_door,
-                "has_estop_or_fault_pin": feat.has_estop_or_fault_pin,
-                "speed_map": feat.speed_map,
-                "x_soft_limits": feat.x_soft_limits,
-                "y_soft_limits": feat.y_soft_limits,
-                "x_homing": homing_json(&feat.x_homing),
-                "y_homing": homing_json(&feat.y_homing),
-                "z_homing": homing_json(&feat.z_homing),
-            })),
-            "timeout_seconds": timeout_secs,
-            "summary": summary,
+        let result = build_probe_result_json(ProbeResultFacts {
+            preferred_mode: preferred,
+            selected_mode: selected,
+            attempts,
+            serial_connected,
+            network_connected,
+            probed_live,
+            deferred_handshake: verified_deferred,
+            manual_x_mm,
+            manual_y_mm,
+            remembered_firmware_travel,
+            remembered_air_assist,
+            firmware_settings: &firmware_settings,
+            machine_limits: machine_limits.as_ref(),
+            machine_features: machine_features.as_ref(),
+            device_identity: device_identity.as_ref(),
+            timeout_seconds: timeout_secs,
+            summary: &summary,
+            live_status: live_status_json,
+            error_code: top_error_code,
         });
-        if verified_deferred && let Some(map) = result.as_object_mut() {
-            map.insert("deferred_handshake".into(), serde_json::json!(true));
-        }
-        if !live_status_json.is_null()
-            && let Some(map) = result.as_object_mut()
-        {
-            map.insert("live_status".into(), live_status_json);
-        }
-        if let Some(code) = top_error_code
-            && let Some(map) = result.as_object_mut()
-        {
-            map.insert("error_code".into(), serde_json::json!(code));
-        }
         // 不保留会话的调用方只可能拿到借来的工作台长连接：原样放回槽位（目标已不是本进程连接目标时由
         // `store_persistent_session` 拒收并随参数析构关闭）
         let verified_session = if retain_session {

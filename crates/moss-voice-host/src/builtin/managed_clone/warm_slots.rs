@@ -2,11 +2,16 @@ use super::*;
 
 impl BuiltinVoice {
     pub(super) fn warm_clone_blocked(&self, worker: &WarmCloneWorker) -> bool {
-        if self.clone_shutting_down.load(Ordering::Acquire) {
+        if self
+            .managed_clone
+            .clone_shutting_down
+            .load(Ordering::Acquire)
+        {
             return true;
         }
         matches!(worker, WarmCloneWorker::Gpt { .. })
             && self
+                .managed_clone
                 .clone_setup
                 .lock()
                 .map(|s| s.reinstalling_gpt)
@@ -20,10 +25,15 @@ impl BuiltinVoice {
         }
         let (rejected, replaced_active, consumed_tested) = {
             let mut slots = self
+                .managed_clone
                 .warm_clone
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if self.clone_shutting_down.load(Ordering::Acquire) {
+            if self
+                .managed_clone
+                .clone_shutting_down
+                .load(Ordering::Acquire)
+            {
                 (Some(next), None, None)
             } else {
                 let consumed = if slots.tested.as_ref().is_some_and(|t| {
@@ -62,10 +72,15 @@ impl BuiltinVoice {
         }
         let (rejected, replaced) = {
             let mut slots = self
+                .managed_clone
                 .warm_clone
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if self.clone_shutting_down.load(Ordering::Acquire) {
+            if self
+                .managed_clone
+                .clone_shutting_down
+                .load(Ordering::Acquire)
+            {
                 (Some(next), None)
             } else {
                 let prev = slots.tested.replace(TestedWarmClone {
@@ -90,6 +105,7 @@ impl BuiltinVoice {
         generation: Option<u64>,
     ) {
         let mut slots = self
+            .managed_clone
             .warm_clone
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -107,6 +123,7 @@ impl BuiltinVoice {
     pub(super) fn evict_tested_warm_clone_except(&self, keep: runtime::Engine) {
         let evicted = {
             let mut slots = self
+                .managed_clone
                 .warm_clone
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -126,6 +143,7 @@ impl BuiltinVoice {
     pub(super) fn clear_warm_gpt(&self) {
         let (active_gpt, tested_gpt) = {
             let mut slots = self
+                .managed_clone
                 .warm_clone
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -156,6 +174,7 @@ impl BuiltinVoice {
     pub(in crate::builtin) fn clear_warm_clone(&self) {
         let (active, tested) = {
             let mut slots = self
+                .managed_clone
                 .warm_clone
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -172,6 +191,7 @@ impl BuiltinVoice {
     /// 后台定时与入口轻量检查：仅当存在已超空闲时限的 `tested` 进程时触发回收，日常无磁盘开销。
     pub(in crate::builtin) fn reap_expired_warm_clone(&self, now: Instant) {
         let expired = self
+            .managed_clone
             .warm_clone
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -190,7 +210,7 @@ impl BuiltinVoice {
     ) -> Option<WarmCloneWorker> {
         match engine {
             runtime::Engine::IndexTts => {
-                let slot = self.managed_index.try_lock().ok()?;
+                let slot = self.managed_clone.managed_index.try_lock().ok()?;
                 let worker = slot.upgrade()?;
                 worker
                     .lock()
@@ -199,7 +219,7 @@ impl BuiltinVoice {
             }
             runtime::Engine::GptSovits | runtime::Engine::GptSovitsV5 if !reinstalling_gpt => {
                 let variant = engine.gpt_sovits_variant()?;
-                let mut workers = self.managed_gpt.try_lock().ok()?;
+                let mut workers = self.managed_clone.managed_gpt.try_lock().ok()?;
                 let worker = retain_alive_gpt(&mut workers)
                     .into_iter()
                     .find(|w| w.lock().is_ok_and(|g| g.variant() == variant))?;
@@ -223,7 +243,7 @@ impl BuiltinVoice {
     /// 供热替换拉起 `speech.cpp` / `audio.cpp` 前做 8 GB 显存互斥保护；
     /// 所有外层与内层锁均使用 `try_lock`，遇 `WouldBlock` 保守判为存活，绝不在持有 `lifecycle` 锁时阻塞等待克隆加载。
     pub(in crate::builtin) fn has_live_warm_clone(&self) -> bool {
-        match self.warm_clone.try_lock() {
+        match self.managed_clone.warm_clone.try_lock() {
             Ok(slots) => {
                 if slots.active.as_ref().is_some_and(WarmCloneWorker::is_alive)
                     || slots
@@ -256,7 +276,7 @@ impl BuiltinVoice {
                         Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().is_alive(),
                     })
             };
-        match self.managed_index.try_lock() {
+        match self.managed_clone.managed_index.try_lock() {
             Ok(weak) => {
                 if check_index(&weak) {
                     return true;
@@ -281,7 +301,7 @@ impl BuiltinVoice {
                     })
             })
         };
-        match self.managed_gpt.try_lock() {
+        match self.managed_clone.managed_gpt.try_lock() {
             Ok(workers) => check_gpt(&workers),
             Err(std::sync::TryLockError::WouldBlock) => true,
             Err(std::sync::TryLockError::Poisoned(p)) => check_gpt(&p.into_inner()),
@@ -309,7 +329,11 @@ impl BuiltinVoice {
         now: Instant,
         available_bytes: Option<u64>,
     ) {
-        if self.clone_shutting_down.load(Ordering::Acquire) {
+        if self
+            .managed_clone
+            .clone_shutting_down
+            .load(Ordering::Acquire)
+        {
             self.clear_warm_clone();
             return;
         }
@@ -324,6 +348,7 @@ impl BuiltinVoice {
         };
         let (tested_receipt_engine, enabling_engine, reinstalling_gpt) = {
             let mut setup = self
+                .managed_clone
                 .clone_setup
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -354,6 +379,7 @@ impl BuiltinVoice {
             active_engine.and_then(|eng| self.find_live_worker(eng, reinstalling_gpt));
         let (evicted_active, evicted_tested) = {
             let mut slots = self
+                .managed_clone
                 .warm_clone
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -368,7 +394,10 @@ impl BuiltinVoice {
                 slots.active.take()
             };
             if slots.active.is_none()
-                && !self.clone_shutting_down.load(Ordering::Acquire)
+                && !self
+                    .managed_clone
+                    .clone_shutting_down
+                    .load(Ordering::Acquire)
                 && let Some(eng) = active_engine
             {
                 let from_tested = slots.tested.as_ref().and_then(|t| {

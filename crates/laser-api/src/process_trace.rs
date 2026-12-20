@@ -203,7 +203,6 @@ fn is_secret_field(key: &str) -> bool {
 /// 这些接口的请求或响应本身就是凭据，或是无 `action` 字段的只读轮询/查询，整条不记。
 const UNTRACED_ROUTES: &[&str] = &[
     "/api/process-trace",
-    "/api/jev/reveal",
     "/v1/auth/pair",
     "/v1/auth/challenge",
     "/api/material-lab/status",

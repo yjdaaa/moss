@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Sparkles, X } from "lucide-react";
 import { getJson, postJson } from "../../api/client.js";
+import { hasDesktopSession } from "../../authSession.js";
 import { cancelDrawAiRequest, generateDrawAiRequestId } from "../../aiProviders.js";
 import {
   buildDrawAiGenerateRequest,
@@ -49,7 +50,9 @@ export function AiGenerateModal({
   initialFocusSlot = "",
   registryLaunchNonce = 0,
 }) {
-  const [tab, setTab] = useState(initialTab || "generate");
+  const [tab, setTab] = useState(
+    initialTab === "registry" && !hasDesktopSession() ? "settings" : (initialTab || "generate"),
+  );
   const [status, setStatus] = useState(null);
   const [presetId, setPresetId] = useState(DRAW_AI_PRESETS[0].id);
   const [prompt, setPrompt] = useState("");
@@ -87,11 +90,11 @@ export function AiGenerateModal({
     }
     let cancelled = false;
     if (initialTab) {
-      setTab(initialTab);
+      setTab(initialTab === "registry" && !hasDesktopSession() ? "settings" : initialTab);
     }
     void loadStatus().then((loaded) => {
       if (cancelled || !loaded) return;
-      if (initialTab === "registry" && !loaded.can_edit) {
+      if (initialTab === "registry" && !(loaded.can_edit && hasDesktopSession())) {
         setTab("settings");
         return;
       }
@@ -116,6 +119,8 @@ export function AiGenerateModal({
 
   if (!open) return null;
 
+  const desktopSessionActive = hasDesktopSession();
+  const canOpenRegistry = Boolean(status?.can_edit) && desktopSessionActive;
   const readiness = drawAiReadiness(status, presetId);
   const preset = drawAiPreset(presetId);
 
@@ -268,34 +273,32 @@ export function AiGenerateModal({
           <button type="button" role="tab" id="draw-ai-tab-generate" aria-selected={tab === "generate"} className={`btn btn-ghost${tab === "generate" ? " is-active" : ""}`} onClick={() => setTab("generate")}>
             生成
           </button>
-          <button type="button" role="tab" id="draw-ai-tab-settings" aria-selected={tab === "settings"} className={`btn btn-ghost${tab === "settings" ? " is-active" : ""}`} onClick={() => setTab("settings")}>
+          <button type="button" role="tab" id="draw-ai-tab-settings" aria-selected={tab === "settings" || (tab === "registry" && !canOpenRegistry)} className={`btn btn-ghost${tab === "settings" || (tab === "registry" && !canOpenRegistry) ? " is-active" : ""}`} onClick={() => setTab("settings")}>
             模型设置
           </button>
-          {status?.can_edit ? (
+          {canOpenRegistry ? (
             <button type="button" role="tab" id="draw-ai-tab-registry" aria-selected={tab === "registry"} className={`btn btn-ghost${tab === "registry" ? " is-active" : ""}`} onClick={() => setTab("registry")}>
               账号与模型
             </button>
           ) : null}
         </div>
         <div className="send-confirm-body draw-ai-body">
-          {tab === "registry" ? (
-            !status ? (
-              <p className="draw-ai-muted">正在读取模型设置…</p>
-            ) : (
-              <AiProviderRegistryPanel
-                canEdit={Boolean(status.can_edit)}
-                initialView={initialRegistryView}
-                initialFocusSlot={initialFocusSlot}
-                launchNonce={registryLaunchNonce}
-                onRegistryChanged={() => {
-                  void loadStatus();
-                }}
-              />
-            )
-          ) : tab === "settings" ? (
+          {tab === "registry" && canOpenRegistry ? (
+            <AiProviderRegistryPanel
+              canEdit={canOpenRegistry}
+              initialView={initialRegistryView}
+              initialFocusSlot={initialFocusSlot}
+              launchNonce={registryLaunchNonce}
+              onRegistryChanged={() => {
+                void loadStatus();
+              }}
+            />
+          ) : tab === "registry" && !status && desktopSessionActive ? (
+            <p className="draw-ai-muted">正在读取模型设置…</p>
+          ) : tab === "settings" || tab === "registry" ? (
             <DrawAiSettingsPanel
               status={status}
-              onOpenRegistry={status?.can_edit ? () => setTab("registry") : undefined}
+              onOpenRegistry={canOpenRegistry ? () => setTab("registry") : undefined}
               onSaved={(next) => {
                 setStatus(next);
                 setMessage(drawAiReadiness(next, presetId).ready ? "模型已配好，可以回「生成」页开始了" : "");

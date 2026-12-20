@@ -800,7 +800,7 @@ fn desktop_session_guards_settings_and_jev_reveal_against_unauthenticated_loopba
         .with_runtime_db(db);
     let session = service.enable_desktop_session().unwrap();
 
-    // 未携带桌面会话的本机回环进程禁止读取密钥或篡改设置
+    // 已下线的 /api/jev/reveal 无论是否携带桌面会话均返回 404 且绝不泄露密钥；未携带桌面会话的本机回环禁止篡改设置
     let (code, reveal_denied) = desktop_request(
         &service,
         "POST",
@@ -808,11 +808,7 @@ fn desktop_session_guards_settings_and_jev_reveal_against_unauthenticated_loopba
         Some(&serde_json::json!({})),
         None,
     );
-    assert_eq!(code, 403, "{reveal_denied}");
-    assert_eq!(
-        reveal_denied["detail"]["error_code"],
-        "desktop_session_required"
-    );
+    assert_eq!(code, 404, "{reveal_denied}");
     assert!(!reveal_denied.to_string().contains("sk-test-desktop-only"));
 
     let (code, settings_denied) = desktop_request(
@@ -829,16 +825,16 @@ fn desktop_session_guards_settings_and_jev_reveal_against_unauthenticated_loopba
     );
     assert!(!temp.path().join("settings.json").exists());
 
-    // 携带有效桌面会话时正常放行
-    let (code, reveal_ok) = desktop_request(
+    // 携带有效桌面会话时：已下线的 /api/jev/reveal 仍返回 404，/api/settings 正常放行
+    let (code, reveal_gone) = desktop_request(
         &service,
         "POST",
         "/api/jev/reveal",
         Some(&serde_json::json!({})),
         Some(&session),
     );
-    assert_eq!(code, 200, "{reveal_ok}");
-    assert_eq!(reveal_ok["result"]["api_key"], "sk-test-desktop-only");
+    assert_eq!(code, 404, "{reveal_gone}");
+    assert!(!reveal_gone.to_string().contains("sk-test-desktop-only"));
 
     let (code, settings_ok) = desktop_request(
         &service,

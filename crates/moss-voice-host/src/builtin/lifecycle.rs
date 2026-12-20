@@ -493,16 +493,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 tts_warning: Mutex::new(None),
                 windows_old_notice,
                 models,
-                clone_setup: Mutex::default(),
-                clone_idle: std::sync::Condvar::new(),
-                clone_shutting_down: std::sync::atomic::AtomicBool::new(false),
-                managed_index: Mutex::default(),
-                managed_gpt: Mutex::default(),
-                warm_clone: Mutex::default(),
-                managed_clone_runtime: Mutex::new(None),
-                clone_bg_loads: (Mutex::new(0), std::sync::Condvar::new()),
-                #[cfg(test)]
-                test_clone_spawner: Mutex::new(None),
+                managed_clone: ManagedCloneState::new(),
                 laya_setup: moss_voice::laya_env::LayaSetup::new(Arc::new(
                     moss_voice::laya_env::SystemHost,
                 )),

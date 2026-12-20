@@ -150,7 +150,6 @@
 :is(.mat-modal, body) .settings-label { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 13px; color: var(--ink); }
 .settings-box-8 { font-size: 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
 .settings-row-4 { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
-:is(.mat-modal, body) .settings-btn-3 { width: 36px; height: 36px; box-sizing: border-box; padding: 0; flex: none; }
 :is(.mat-modal, body) .settings-btn-4 { width: 36px; height: 36px; box-sizing: border-box; padding: 0; flex: none; color: var(--red, #ff3b5c); }
 .settings-row-5 { display: flex; align-items: center; gap: 10px; }
 :is(.mat-modal, body) .settings-btn-5 { height: 34px; box-sizing: border-box; padding: 0 12px; font-size: 12px; line-height: 1; }

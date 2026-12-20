@@ -840,7 +840,7 @@ fn non_loopback_requests_require_bearer_and_pairing_returns_token() {
 #[test]
 fn reference_data_writes_are_classified() {
     assert!(is_reference_data_write("POST", "/api/settings", b"{}"));
-    assert!(is_reference_data_write("POST", "/api/jev/reveal", b""));
+    assert!(is_reference_data_write("POST", "/api/jev/test", b"{}"));
     assert!(is_reference_data_write(
         "POST",
         "/api/material-lab/select-cell",
@@ -923,7 +923,7 @@ fn paired_lan_client_cannot_change_materials_or_settings_but_loopback_can() {
             r#"{"action":"delete","material":"x","confirmed":true}"#,
         ),
         ("/api/settings", r#"{"lan_access":true}"#),
-        ("/api/jev/reveal", "{}"),
+        ("/api/jev/test", "{}"),
         (
             "/api/material-lab/select-cell",
             r#"{"calibration_id":"c","cell_number":1}"#,

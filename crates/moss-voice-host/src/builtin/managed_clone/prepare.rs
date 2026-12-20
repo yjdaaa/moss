@@ -21,7 +21,7 @@ impl BuiltinVoice {
             }));
         }
         let report = |stage: &str| {
-            if let Ok(mut state) = self.clone_setup.lock() {
+            if let Ok(mut state) = self.managed_clone.clone_setup.lock() {
                 state.stage = stage.to_owned();
             }
         };
@@ -148,11 +148,12 @@ impl BuiltinVoice {
         &self,
         cancel: &AtomicBool,
     ) -> Result<GptReinstallGuard<'_>, CenterError> {
-        self.clone_setup
+        self.managed_clone
+            .clone_setup
             .lock()
             .map_err(|_| internal("克隆准备状态锁失败"))?
             .reinstalling_gpt = true;
-        let guard = GptReinstallGuard(&self.clone_setup);
+        let guard = GptReinstallGuard(&self.managed_clone.clone_setup);
         self.cancel_gpt_managed_clone_runtime();
         self.stop_managed_gpt(cancel)?;
         Ok(guard)
@@ -222,7 +223,11 @@ impl BuiltinVoice {
         let started = Instant::now();
         let pcm = crate::block_on(async {
             let cancelled = || {
-                cancel.load(Ordering::Acquire) || self.clone_shutting_down.load(Ordering::Acquire)
+                cancel.load(Ordering::Acquire)
+                    || self
+                        .managed_clone
+                        .clone_shutting_down
+                        .load(Ordering::Acquire)
             };
             tokio::select! {
                 pcm = tts.synthesize(SAMPLE_TEXT) => pcm.map_err(|e| setup_failed(e.to_string())),

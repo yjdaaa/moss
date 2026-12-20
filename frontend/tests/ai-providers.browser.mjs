@@ -120,6 +120,16 @@ try {
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
   await page.addInitScript(({ initialScene }) => {
+    window.__TAURI__ = {
+      core: {
+        invoke: async (command) => {
+          if (command === "get_backend_origin") return window.location.origin;
+          if (command === "get_desktop_session") return "a".repeat(64);
+          return null;
+        },
+      },
+      event: { listen: async () => () => {} },
+    };
     localStorage.setItem("laser-forge-conn-mode", "network");
     localStorage.setItem("laser-forge-host", "127.0.0.1");
     if (!localStorage.getItem("moss.draw.scene.v1")) localStorage.setItem("moss.draw.scene.v1", initialScene);

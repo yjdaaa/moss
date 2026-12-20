@@ -8,10 +8,16 @@ impl BuiltinVoice {
     ) -> Result<Arc<ManagedIndexTts>, CenterError> {
         let worker = {
             let mut slot = self
+                .managed_clone
                 .managed_index
                 .lock()
                 .map_err(|_| internal("IndexTTS 状态锁失败"))?;
-            if cancel.load(Ordering::Acquire) || self.clone_shutting_down.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire)
+                || self
+                    .managed_clone
+                    .clone_shutting_down
+                    .load(Ordering::Acquire)
+            {
                 return Err(setup_failed("已取消加载 IndexTTS"));
             }
             if let Some(existing) = slot.upgrade()
@@ -33,7 +39,7 @@ impl BuiltinVoice {
                     self.models.root(),
                     &audio_cpp::clone_voices_dir(&clone_root),
                     cancel,
-                    &self.clone_shutting_down,
+                    &self.managed_clone.clone_shutting_down,
                 )
                 .map_err(setup_failed)?;
                 let worker = Arc::new(Mutex::new(worker));
@@ -56,10 +62,16 @@ impl BuiltinVoice {
     ) -> Result<Arc<ManagedGptSovits>, CenterError> {
         let worker = {
             let mut workers = self
+                .managed_clone
                 .managed_gpt
                 .lock()
                 .map_err(|_| internal("GPT-SoVITS 状态锁失败"))?;
-            if cancel.load(Ordering::Acquire) || self.clone_shutting_down.load(Ordering::Acquire) {
+            if cancel.load(Ordering::Acquire)
+                || self
+                    .managed_clone
+                    .clone_shutting_down
+                    .load(Ordering::Acquire)
+            {
                 return Err(setup_failed(format!("已取消加载 {}", variant.label())));
             }
             let alive = retain_alive_gpt(&mut workers);
@@ -70,6 +82,7 @@ impl BuiltinVoice {
                 existing.clone()
             } else {
                 if self
+                    .managed_clone
                     .clone_setup
                     .lock()
                     .map_err(|_| internal("克隆准备状态锁失败"))?
@@ -100,7 +113,7 @@ impl BuiltinVoice {
                     runtime::SAMPLE_WAV,
                     runtime::SAMPLE_TRANSCRIPT,
                     cancel,
-                    &self.clone_shutting_down,
+                    &self.managed_clone.clone_shutting_down,
                 )
                 .map_err(setup_failed)?;
                 let worker = Arc::new(Mutex::new(worker));
@@ -149,7 +162,7 @@ impl BuiltinVoice {
 
     /// 受管 IndexTTS 进程是否在跑或正在加载（锁被占着说明正在启动，按在跑算）。
     pub(super) fn managed_index_alive(&self) -> bool {
-        match self.managed_index.try_lock() {
+        match self.managed_clone.managed_index.try_lock() {
             Ok(slot) => slot
                 .upgrade()
                 .is_some_and(|worker| worker.lock().is_ok_and(|mut w| w.is_alive())),
@@ -159,7 +172,7 @@ impl BuiltinVoice {
 
     /// 受管 GPT-SoVITS 进程是否在跑或正在加载。
     pub(super) fn managed_gpt_alive(&self) -> bool {
-        match self.managed_gpt.try_lock() {
+        match self.managed_clone.managed_gpt.try_lock() {
             Ok(mut workers) => !retain_alive_gpt(&mut workers).is_empty(),
             Err(std::sync::TryLockError::Poisoned(poisoned)) => {
                 !retain_alive_gpt(&mut poisoned.into_inner()).is_empty()
@@ -172,7 +185,7 @@ impl BuiltinVoice {
     pub(super) fn stop_managed_gpt(&self, cancel: &AtomicBool) -> Result<(), CenterError> {
         self.clear_warm_gpt();
         loop {
-            match self.managed_gpt.try_lock() {
+            match self.managed_clone.managed_gpt.try_lock() {
                 Ok(mut workers) => {
                     for worker in retain_alive_gpt(&mut workers) {
                         stop_gpt_worker(&worker);
@@ -194,7 +207,10 @@ impl BuiltinVoice {
                 }
                 Err(std::sync::TryLockError::WouldBlock) => {
                     if cancel.load(Ordering::Acquire)
-                        || self.clone_shutting_down.load(Ordering::Acquire)
+                        || self
+                            .managed_clone
+                            .clone_shutting_down
+                            .load(Ordering::Acquire)
                     {
                         return Err(setup_failed("已取消准备"));
                     }

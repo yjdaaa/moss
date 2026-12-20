@@ -21,6 +21,7 @@ fn tested_warm_clone_reuses_on_enable_and_stopped_start_and_expires_on_idle_or_g
         gpt::Backend::Cpu,
     )));
     builtin
+        .managed_clone
         .managed_gpt
         .lock()
         .unwrap()
@@ -36,8 +37,8 @@ fn tested_warm_clone_reuses_on_enable_and_stopped_start_and_expires_on_idle_or_g
 
     let tested_running = spawn_index("enable-while-running");
     let tested_running_ptr = Arc::as_ptr(&tested_running);
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&tested_running);
-    builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&tested_running);
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = Some(TestedClone {
         receipt: "rcpt-enable-running".into(),
         engine: runtime::Engine::IndexTts,
         generation: None,
@@ -80,8 +81,8 @@ fn tested_warm_clone_reuses_on_enable_and_stopped_start_and_expires_on_idle_or_g
 
     let tested_stopped = spawn_index("enable-while-stopped");
     let tested_stopped_ptr = Arc::as_ptr(&tested_stopped);
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&tested_stopped);
-    builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&tested_stopped);
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = Some(TestedClone {
         receipt: "rcpt-enable-stopped".into(),
         engine: runtime::Engine::IndexTts,
         generation: None,
@@ -114,7 +115,13 @@ fn tested_warm_clone_reuses_on_enable_and_stopped_start_and_expires_on_idle_or_g
         "停服态启用后下次 start 必须直接复用该子进程"
     );
     assert!(
-        builtin.warm_clone.lock().unwrap().tested.is_none(),
+        builtin
+            .managed_clone
+            .warm_clone
+            .lock()
+            .unwrap()
+            .tested
+            .is_none(),
         "启动服务接管到 active 后清空 awaiting_start 暂存项"
     );
     drop(started_idx);
@@ -133,11 +140,12 @@ fn tested_warm_clone_reuses_on_enable_and_stopped_start_and_expires_on_idle_or_g
         gpt::Backend::Cpu,
     )));
     builtin
+        .managed_clone
         .managed_gpt
         .lock()
         .unwrap()
         .push(Arc::downgrade(&idle_gpt));
-    builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = Some(TestedClone {
         receipt: "rcpt-idle".into(),
         engine: runtime::Engine::GptSovits,
         generation: None,
@@ -152,6 +160,7 @@ fn tested_warm_clone_reuses_on_enable_and_stopped_start_and_expires_on_idle_or_g
         None,
     );
     let armed_at = builtin
+        .managed_clone
         .warm_clone
         .lock()
         .unwrap()
@@ -188,8 +197,8 @@ fn tested_warm_clone_reuses_on_enable_and_stopped_start_and_expires_on_idle_or_g
     })
     .unwrap();
     let gen_worker = spawn_index("gen-change-index");
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&gen_worker);
-    builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&gen_worker);
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = Some(TestedClone {
         receipt: "rcpt-gen".into(),
         engine: runtime::Engine::IndexTts,
         generation: None,
@@ -248,7 +257,7 @@ fn preview_results_include_preview_text_and_voice_source_without_paths() {
         )
         .with_port_for_test(port),
     ));
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
     moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
         s.builtin_local.managed_indextts = true;
         Ok(())
@@ -290,6 +299,7 @@ fn preview_results_include_preview_text_and_voice_source_without_paths() {
         .with_port_for_test(port),
     ));
     builtin
+        .managed_clone
         .managed_gpt
         .lock()
         .unwrap()

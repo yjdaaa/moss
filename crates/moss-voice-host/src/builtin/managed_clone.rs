@@ -49,6 +49,41 @@ pub enum SwitchBackend {
     Cuda,
 }
 
+/// 受管本机声音克隆向导、保活槽位与后台延迟加载状态（锁序恒为 `managed_clone_runtime -> warm_clone`）。
+pub(super) struct ManagedCloneState {
+    clone_setup: Mutex<CloneSetup>,
+    clone_idle: std::sync::Condvar,
+    pub(super) clone_shutting_down: std::sync::atomic::AtomicBool,
+    managed_index: Mutex<std::sync::Weak<Mutex<moss_voice::managed_clone::IndexWorker>>>,
+    managed_gpt:
+        Mutex<Vec<std::sync::Weak<Mutex<moss_voice::managed_gpt_sovits::GptSovitsWorker>>>>,
+    /// 分别保活当前对话正在使用（active）与试听待启用/停服已启用待启动（tested）的受管声音克隆子进程。
+    warm_clone: Mutex<WarmCloneSlots>,
+    /// 内置语音服务当前会话的受管克隆延迟加载运行态（Loading / Ready / Failed，停服清空）。
+    managed_clone_runtime: Mutex<Option<Arc<ManagedCloneRuntime>>>,
+    /// 在途的受管克隆后台加载线程计数，供退出时等待取消后的线程完成子进程回收。
+    clone_bg_loads: (Mutex<usize>, std::sync::Condvar),
+    #[cfg(test)]
+    test_clone_spawner: Mutex<Option<TestCloneWorkerSpawner>>,
+}
+
+impl ManagedCloneState {
+    pub(super) fn new() -> Self {
+        Self {
+            clone_setup: Mutex::default(),
+            clone_idle: std::sync::Condvar::new(),
+            clone_shutting_down: std::sync::atomic::AtomicBool::new(false),
+            managed_index: Mutex::default(),
+            managed_gpt: Mutex::default(),
+            warm_clone: Mutex::default(),
+            managed_clone_runtime: Mutex::new(None),
+            clone_bg_loads: (Mutex::new(0), std::sync::Condvar::new()),
+            #[cfg(test)]
+            test_clone_spawner: Mutex::new(None),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CloneSetup {
     running: Option<Arc<AtomicBool>>,

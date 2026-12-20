@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 第 3B 批重构：下线 `/api/jev/reveal`、画板引导走统一账本、抽离探测结果组装与 `ManagedCloneState`
+
+- **现象**：旧 `POST /api/jev/reveal` 仍允许回读历史 Jev 明文密钥；`uiPolishB.test.mjs` 把 B1–B8 挤在单测试内且直接正则匹配 Jev 源码；桌面端画板在未迁账本且无旧密钥时仍默认展开旧表单；`probe_connections` 尾段内联结果组装、`BuiltinVoice` 平铺 8 个受管克隆字段。
+- **根因与修复**：删除 `POST /api/jev/reveal` 路由、前端查看按钮与死项（破坏性契约变更：密钥只进不出，换密请重填；删死方法 `is_jev_owned` 与死样式 `.settings-btn-3`，留 `allows_legacy_jev_reveal`/`jev_api_key`/`JevKeyOwner` 与 5+4 掩码，测试改验 404）；拆分 `uiPolishB.test.mjs` 为 11 个子测试并改 Jev 断言为 SSR；画板仅在 `can_edit && hasDesktopSession()` 时开放账本入口并默认折叠旧表单（有旧密钥未全迁提示导入，回环页无桌面会话保持旧表单展开，零后端改动）；`probe_connections` 尾段纯组装抽至 `codec.rs::build_probe_result_json` 并补全量断言；`BuiltinVoice` 抽离 `ManagedCloneState`（保锁序与退出顺序）。
+- **验证**：`verify.mjs --finish --serial` 全绿（423.3s）：分层/规范/`rustfmt`、脚本 143/143、全工作区 `clippy -D warnings`、nextest 全工作区 PASS（117.5s；R1 前 3 受影响包 696/696）、前端 ESLint 0 错/单测 804/804、浏览器 27/27、构建、回环 E2E 41/41 与桌面快更（签后 SHA-256 `b2ddea8f…`）；Windows 分支待 CI（`partial`）。
+- **关联**：`laser-api/src/{routes/system,access,process_trace,feedback,connection/{mod,codec},tests/{ai_providers,system_routes,web}}.rs`、`laser-runtime/src/jev_feedback.rs`、`moss-ai-protocol/src/registry.rs`、`moss-voice-host/src/{builtin,builtin/{lifecycle,managed_clone}}.rs`、`frontend/src/components/{JevSettingsSection,draw/{AiGenerateModal,DrawAiSettingsPanel}}.jsx`、`10-component-inline.css`、`frontend/tests/{uiPolishB,syncLagFixes,drawAiGenerate}.test.mjs`、`{draw-ai-generate,ai-providers}.browser.mjs`、`docs/`。
+
 ### 第 3A 批重构：删除 `jobs`/`text_tasks` 旧表（v26）、合并 Jev 等价常量、拆出 `connection/codec` 与 `ColabState`
 
 - **现象**：历史 `jobs`/`text_tasks` 表在生产代码零写入但仍留有恢复/回退死查询与表结构；Jev 默认地址、模型常量与 `canonical_local_jev_model` 在 4 个文件重复定义；`connection.rs`（2,820 行）混入纯 JSON/模式辅助；`BuiltinVoice` 直接平铺 Colab 锁与测试字段。

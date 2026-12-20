@@ -55,6 +55,16 @@ try {
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await page.addInitScript(({ scene }) => {
+    window.__TAURI__ = {
+      core: {
+        invoke: async (command) => {
+          if (command === "get_backend_origin") return window.location.origin;
+          if (command === "get_desktop_session") return "a".repeat(64);
+          return null;
+        },
+      },
+      event: { listen: async () => () => {} },
+    };
     localStorage.setItem("laser-forge-conn-mode", "network");
     localStorage.setItem("laser-forge-host", "127.0.0.1");
     if (!localStorage.getItem("moss.draw.scene.v1")) localStorage.setItem("moss.draw.scene.v1", scene);
@@ -131,16 +141,20 @@ try {
   };
   const live = (scene) => (scene.elements || []).filter((el) => !el.isDeleted);
 
-  // 1. 未配置 → 直接停在模型设置页
+  // 1. 未配置 → 直接停在模型设置页；有账本入口且无旧密钥时旧独立表单默认折叠、主推「管理账号与模型」，展开后仍可保存旧配置并出现迁往账本提示
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
   await page.locator("#draw-ai-settings").waitFor({ state: "visible" });
   assert.equal(await page.locator("#draw-ai-tab-settings").getAttribute("aria-selected"), "true");
+  await page.locator("#draw-ai-registry-guide-btn").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#draw-ai-legacy-fold").getAttribute("open"), null, "无旧密钥且有账本入口时旧独立配置应默认折叠");
+  await page.locator("#draw-ai-legacy-fold > summary").click();
   await page.locator("#draw-ai-enabled").check();
   await page.locator("#draw-ai-api-key").fill("sk-or-browser-test");
   await page.locator("#draw-ai-image-model").fill("vendor/img");
   await page.locator("#draw-ai-settings-save").click();
   await page.locator("#draw-ai-settings-message").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-legacy-migrate-notice").waitFor({ state: "visible" });
   assert.equal(settingsPosts.length, 1);
   assert.equal(settingsPosts[0].api_key, "sk-or-browser-test");
   assert.equal(settingsPosts[0].settings.enabled, true);

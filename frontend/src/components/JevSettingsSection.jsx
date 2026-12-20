@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Link2, Eye, EyeOff, Trash2 } from "lucide-react";
+import { Link2, Trash2 } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { FoldHeader } from "./FoldHeader.jsx";
@@ -15,7 +15,7 @@ import {
 } from "../voiceState.js";
 import { voiceApi } from "../voiceApi.js";
 
-/** 子内容卸载时回调一次（用来在卡片收起时清掉明文密钥）。 */
+/** 子内容卸载时回调一次（用来在卡片收起时清掉未保存的草稿与密钥输入）。 */
 function ClearOnUnmount({ onUnmount, children }) {
   const ref = useRef(onUnmount);
   ref.current = onUnmount;
@@ -41,8 +41,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
   const [jevReason, setJevReason] = useState("");
   const [jevApiKeyInput, setJevApiKeyInput] = useState("");
   const [jevMaskedKey, setJevMaskedKey] = useState("");
-  const [jevRevealedKey, setJevRevealedKey] = useState("");
-  const [jevKeyVisible, setJevKeyVisible] = useState(false);
   const [savingJev, setSavingJev] = useState(false);
   const [testingJev, setTestingJev] = useState(false);
   const [jevSaveStatus, setJevSaveStatus] = useState("");
@@ -143,21 +141,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
 
-  const handleRevealJevKey = async () => {
-    if (jevKeyVisible) {
-      setJevKeyVisible(false);
-      setJevRevealedKey("");
-      return;
-    }
-    const res = await postJson("/api/jev/reveal");
-    if (res.ok && res.data?.success) {
-      setJevRevealedKey(res.data.result?.api_key || "");
-      setJevKeyVisible(true);
-    } else {
-      showAlert(res.data?.result || "Jev API Key 尚未配置", { title: "无法查看 Jev API Key", tone: "warning" });
-    }
-  };
-
   const savedProfiles =
     frame === "voice"
       ? jevCloudProfiles(builtin?.status).filter((p) =>
@@ -188,8 +171,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
         }
         setSavedJevEnabled(jevEnabled);
         setJevApiKeyInput("");
-        setJevKeyVisible(false);
-        setJevRevealedKey("");
         const status = await getJson("/api/jev/status");
         if (status.ok && status.data?.success) applyJevStatus(status.data.result || {});
         if (!silentSuccess) {
@@ -238,8 +219,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
         }
         setJevApiKeyInput("");
         setJevMaskedKey("");
-        setJevKeyVisible(false);
-        setJevRevealedKey("");
         const status = await getJson("/api/jev/status");
         if (status.ok && status.data?.success) applyJevStatus(status.data.result || {});
         setJevSaveStatus("密钥已删除");
@@ -276,9 +255,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
 
   const savedJevEnabledRef = useRef(false);
   savedJevEnabledRef.current = savedJevEnabled;
-  const forgetPlaintext = useCallback(() => {
-    setJevKeyVisible(false);
-    setJevRevealedKey("");
+  const resetDraft = useCallback(() => {
     setJevApiKeyInput("");
     setJevEnabled(savedJevEnabledRef.current);
   }, []);
@@ -293,11 +270,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
     const header = settingsFoldRef.current?.querySelector(".ob-fold-toggle");
     if (!header) return undefined;
     const observer = new MutationObserver(() => {
-      const state = header.getAttribute("data-open");
-      if (state === "false") {
-        setJevKeyVisible(false);
-        setJevRevealedKey("");
-      } else if (state === "true" && loadedRef.current) {
+      if (header.getAttribute("data-open") === "true" && loadedRef.current) {
         void refreshJevStatusRef.current();
       }
     });
@@ -329,8 +302,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
       if (status.ok && status.data?.success) {
         applyJevStatus(status.data.result || {});
       }
-      setJevKeyVisible(false);
-      setJevRevealedKey("");
       setJevApiKeyInput("");
       setJevSaveStatus("已切换当前密钥");
     } catch (e) {
@@ -386,16 +357,9 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
       )}
       <div className="settings-row-4">
         <input
-          type={jevKeyVisible ? "text" : "password"}
-          value={jevKeyVisible ? jevRevealedKey : jevApiKeyInput}
-          onChange={(e) => {
-            if (jevKeyVisible) {
-              setJevRevealedKey(e.target.value);
-              setJevApiKeyInput(e.target.value);
-            } else {
-              setJevApiKeyInput(e.target.value);
-            }
-          }}
+          type="password"
+          value={jevApiKeyInput}
+          onChange={(e) => setJevApiKeyInput(e.target.value)}
           className="text-input settings-field-2"
           placeholder={
             isLlmReuseKey
@@ -407,27 +371,16 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
           aria-label="Jev API Key"
         />
         {!isLlmReuseKey && (
-          <>
-            <button
-              type="button"
-              className="btn btn-ghost settings-btn-3"
-              onClick={handleRevealJevKey}
-              title={jevKeyVisible ? "隐藏 Jev API Key" : "查看 Jev API Key"}
-              aria-label={jevKeyVisible ? "隐藏 Jev API Key" : "查看 Jev API Key"}
-            >
-              {jevKeyVisible ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost settings-btn-4"
-              onClick={handleDeleteJevKey}
-              disabled={busy}
-              title="删除 Jev API Key"
-              aria-label="删除 Jev API Key"
-            >
-              <Trash2 size={15} />
-            </button>
-          </>
+          <button
+            type="button"
+            className="btn btn-ghost settings-btn-4"
+            onClick={handleDeleteJevKey}
+            disabled={busy}
+            title="删除 Jev API Key"
+            aria-label="删除 Jev API Key"
+          >
+            <Trash2 size={15} />
+          </button>
         )}
       </div>
       <div className="settings-row-5">
@@ -455,9 +408,9 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
 
   if (frame === "voice") {
     return (
-      // lazy：收起即卸载内容，卸载时隐藏查看过的明文密钥并清掉未保存的密钥输入（同偏好设置“关闭即重置”）
+      // lazy：收起即卸载内容，卸载时清掉未保存的密钥输入与草稿（同偏好设置“关闭即重置”）
       <VoiceGroup id="official-jev" title="OpenRouter · Jev 判断服务" summary={summary} dirty={jevDirty} lazy unmountOnClose>
-        <ClearOnUnmount onUnmount={forgetPlaintext}>{body}</ClearOnUnmount>
+        <ClearOnUnmount onUnmount={resetDraft}>{body}</ClearOnUnmount>
       </VoiceGroup>
     );
   }

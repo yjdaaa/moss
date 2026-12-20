@@ -80,7 +80,6 @@ impl ApiService {
             | ("GET", "/api/feedback/history") => {
                 Some(self.handle_feedback_route(route, path, body, ctx.label()))
             }
-            ("POST", "/api/jev/reveal") => Some(self.handle_jev_reveal(ctx)),
             ("POST", "/api/settings") => Some(self.handle_settings_update(body, ctx)),
             ("POST", "/api/process-trace") => Some(self.handle_process_trace(body, ctx)),
             ("GET", "/v1/events") => Some(self.handle_events_sse(path)),
@@ -683,49 +682,6 @@ impl ApiService {
             ),
             Err(error) => http_json(502, failure(format!("Jev 连接失败: {error}"), None)),
         }
-    }
-
-    fn handle_jev_reveal(&self, ctx: &laser_contracts::CallerContext) -> Vec<u8> {
-        if let Some(denied) = self.require_operator_settings_access(ctx) {
-            return denied;
-        }
-        let Some(db) = self.runtime_db.as_ref() else {
-            return http_json(503, failure("运行时数据库未启用", None));
-        };
-        let settings = match self.read_runtime_settings_strict() {
-            Ok(map) => map,
-            Err(error) => return http_json(500, failure(error, None)),
-        };
-        let forbid_ports = self.self_forbid_loopback_ports();
-        let resolved = match db
-            .lock()
-            .map_err(|_| "运行时数据库锁失败".to_owned())
-            .and_then(|db| self.resolve_jev_feedback(&settings, Some(&db), &forbid_ports))
-        {
-            Ok(value) => value,
-            Err(error) => return http_json(500, failure(error, None)),
-        };
-        if resolved.key_owner == laser_runtime::jev_feedback::JevKeyOwner::Registry {
-            return http_json(
-                403,
-                failure(
-                    "当前加工反馈密钥归属统一供应商账本（只进不出），不支持明文回读",
-                    Some(serde_json::json!({"error_code": "registry_key_not_revealable"})),
-                ),
-            );
-        }
-        if resolved.key_owner.is_jev_owned()
-            && let Some(api_key) = resolved.api_key()
-        {
-            return http_json(200, success(serde_json::json!({ "api_key": api_key })));
-        }
-        if resolved.key_owner == laser_runtime::jev_feedback::JevKeyOwner::LlmReuse {
-            return http_json(
-                404,
-                failure("当前密钥来自对话大模型配置，请前往对话大模型设置查看", None),
-            );
-        }
-        http_json(404, failure("Jev API Key 尚未配置", None))
     }
 
     fn handle_settings_update(&self, body: &[u8], ctx: &laser_contracts::CallerContext) -> Vec<u8> {

@@ -4,6 +4,7 @@ impl BuiltinVoice {
     pub(super) fn clone_recommendation(&self, cancel: &AtomicBool) -> runtime::Recommendation {
         // 模型可来自升级前的目录，沿用现有下载器的运行时查找顺序。
         let index_running = self
+            .managed_clone
             .managed_index
             .try_lock()
             .ok()
@@ -21,12 +22,17 @@ impl BuiltinVoice {
     }
 
     pub fn managed_clone_action(&self, action: CloneAction) -> Result<Value, CenterError> {
-        if self.clone_shutting_down.load(Ordering::Acquire) {
+        if self
+            .managed_clone
+            .clone_shutting_down
+            .load(Ordering::Acquire)
+        {
             return Err(setup_failed("MOSS 正在退出"));
         }
         self.reap_expired_warm_clone(Instant::now());
         let lock = || {
-            self.clone_setup
+            self.managed_clone
+                .clone_setup
                 .lock()
                 .map_err(|_| internal("克隆准备状态锁失败"))
         };
@@ -41,6 +47,7 @@ impl BuiltinVoice {
                 rec.active_engine = self.configured_managed_clone_engine(&settings);
                 let valid_tested_engine = {
                     let mut setup = self
+                        .managed_clone
                         .clone_setup
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -62,6 +69,7 @@ impl BuiltinVoice {
                         false
                     } else {
                         let slots = self
+                            .managed_clone
                             .warm_clone
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -109,7 +117,11 @@ impl BuiltinVoice {
                 let cancel = Arc::new(AtomicBool::new(false));
                 {
                     let mut state = lock()?;
-                    if self.clone_shutting_down.load(Ordering::Acquire) {
+                    if self
+                        .managed_clone
+                        .clone_shutting_down
+                        .load(Ordering::Acquire)
+                    {
                         return Err(setup_failed("MOSS 正在退出"));
                     }
                     if state.running.is_some() || state.enabling.is_some() || state.finishing {
@@ -121,15 +133,18 @@ impl BuiltinVoice {
                 }
                 let result = self.prepare_clone(engine, switch_backend, &cancel);
                 let finish_idle = |me: &Self| {
-                    if let Ok(mut state) = me.clone_setup.lock() {
+                    if let Ok(mut state) = me.managed_clone.clone_setup.lock() {
                         state.running = None;
                         state.finishing = false;
                         state.stage.clear();
-                        me.clone_idle.notify_all();
+                        me.managed_clone.clone_idle.notify_all();
                     }
                 };
                 if cancel.load(Ordering::Acquire)
-                    || self.clone_shutting_down.load(Ordering::Acquire)
+                    || self
+                        .managed_clone
+                        .clone_shutting_down
+                        .load(Ordering::Acquire)
                 {
                     drop(result);
                     self.evict_unused_warm_clone(false);
@@ -160,7 +175,11 @@ impl BuiltinVoice {
             CloneAction::Enable { receipt } => {
                 let tested = {
                     let mut state = lock()?;
-                    if self.clone_shutting_down.load(Ordering::Acquire) {
+                    if self
+                        .managed_clone
+                        .clone_shutting_down
+                        .load(Ordering::Acquire)
+                    {
                         return Err(setup_failed("MOSS 正在退出"));
                     }
                     if state.running.is_some() || state.enabling.is_some() || state.finishing {
@@ -185,14 +204,19 @@ impl BuiltinVoice {
                     let mut state = lock()?;
                     state.enabling = None;
                     state.finishing = true;
-                    if result.is_err() && !self.clone_shutting_down.load(Ordering::Acquire) {
+                    if result.is_err()
+                        && !self
+                            .managed_clone
+                            .clone_shutting_down
+                            .load(Ordering::Acquire)
+                    {
                         state.tested = Some(tested);
                     }
                 }
                 self.evict_unused_warm_clone(false);
-                if let Ok(mut state) = self.clone_setup.lock() {
+                if let Ok(mut state) = self.managed_clone.clone_setup.lock() {
                     state.finishing = false;
-                    self.clone_idle.notify_all();
+                    self.managed_clone.clone_idle.notify_all();
                 }
                 result
             }
@@ -200,7 +224,7 @@ impl BuiltinVoice {
     }
 
     pub(in crate::builtin) fn cancel_clone_setup(&self) {
-        if let Ok(state) = self.clone_setup.lock()
+        if let Ok(state) = self.managed_clone.clone_setup.lock()
             && let Some(cancel) = &state.running
         {
             cancel.store(true, Ordering::Release);
@@ -208,12 +232,12 @@ impl BuiltinVoice {
     }
 
     pub(in crate::builtin) fn wait_clone_setup_shutdown(&self) {
-        if let Ok(state) = self.clone_setup.lock() {
-            let _ = self
-                .clone_idle
-                .wait_timeout_while(state, Duration::from_secs(4), |s| {
-                    s.running.is_some() || s.enabling.is_some() || s.finishing
-                });
+        if let Ok(state) = self.managed_clone.clone_setup.lock() {
+            let _ = self.managed_clone.clone_idle.wait_timeout_while(
+                state,
+                Duration::from_secs(4),
+                |s| s.running.is_some() || s.enabling.is_some() || s.finishing,
+            );
         }
     }
 
@@ -222,7 +246,11 @@ impl BuiltinVoice {
             .lifecycle
             .lock()
             .map_err(|_| internal("内置语音服务状态锁失败"))?;
-        if self.clone_shutting_down.load(Ordering::Acquire) {
+        if self
+            .managed_clone
+            .clone_shutting_down
+            .load(Ordering::Acquire)
+        {
             return Err(setup_failed("MOSS 正在退出"));
         }
         let clone_root = self.local_clone_root();
@@ -343,7 +371,7 @@ impl BuiltinVoice {
                     }
                     Ok::<(), CenterError>(())
                 })();
-                if let Ok(mut state) = self.clone_setup.lock() {
+                if let Ok(mut state) = self.managed_clone.clone_setup.lock() {
                     state.enabling = None;
                 }
                 self.evict_unused_warm_clone(true);

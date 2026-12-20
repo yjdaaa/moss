@@ -2522,7 +2522,7 @@ mod tests {
         let (rev_st, rev_body) = post(&svc, "/api/jev/reveal", json!({}));
         assert_eq!(
             rev_st, 404,
-            "复用大模型密钥时 reveal 不应返回大模型明文：{rev_body}"
+            "已下线的 /api/jev/reveal 必须返回 404 且绝不泄露大模型明文：{rev_body}"
         );
         assert!(!rev_body.to_string().contains("sk-or-llm-only-secret"));
 
@@ -2542,7 +2542,7 @@ mod tests {
         );
 
         // 2. 仅语音中心 OpenRouter Jev 条目有密钥（无 jev_api_key 镜像）：
-        //    status 返回 key_owner = "voice_profile"，reveal 可查看该 Jev 密钥，delete 后不再残留该条目密钥
+        //    status 返回 key_owner = "voice_profile"，已下线的 /api/jev/reveal 统一返回 404 不泄露明文，delete 后不再残留该条目密钥
         std::fs::write(
             temp.path().join("settings.json"),
             json!({
@@ -2573,10 +2573,10 @@ mod tests {
         );
         let (rev_prof_st, rev_prof) = post(&svc, "/api/jev/reveal", json!({}));
         assert_eq!(
-            rev_prof_st, 200,
-            "voice_profile 属于 Jev 自身密钥，reveal 应与 status 一致：{rev_prof}"
+            rev_prof_st, 404,
+            "已下线的 /api/jev/reveal 对自有 voice_profile 密钥也必须返回 404：{rev_prof}"
         );
-        assert_eq!(rev_prof["result"]["api_key"], "sk-or-profile-own-key");
+        assert!(!rev_prof.to_string().contains("sk-or-profile-own-key"));
 
         let (del_prof_st, _) = post(&svc, "/api/settings", json!({ "jev_delete_api_key": true }));
         assert_eq!(del_prof_st, 200);

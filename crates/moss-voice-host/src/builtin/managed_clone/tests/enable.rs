@@ -96,7 +96,15 @@ fn switching_to_cuda_is_validated_server_side_and_blocks_new_gpt_workers_while_r
         "{}",
         error.message
     );
-    assert!(builtin.clone_setup.lock().unwrap().running.is_none());
+    assert!(
+        builtin
+            .managed_clone
+            .clone_setup
+            .lock()
+            .unwrap()
+            .running
+            .is_none()
+    );
     let downloaded = std::fs::read_dir(builtin.models.root().join(".runtime"))
         .map(|entries| {
             entries
@@ -110,7 +118,14 @@ fn switching_to_cuda_is_validated_server_side_and_blocks_new_gpt_workers_while_r
         let _guard = builtin
             .begin_gpt_reinstall(&AtomicBool::new(false))
             .unwrap();
-        assert!(builtin.clone_setup.lock().unwrap().reinstalling_gpt);
+        assert!(
+            builtin
+                .managed_clone
+                .clone_setup
+                .lock()
+                .unwrap()
+                .reinstalling_gpt
+        );
         let error = builtin
             .managed_gpt_sovits_tts(
                 gpt::GptSovitsVariant::V2ProPlus,
@@ -121,7 +136,14 @@ fn switching_to_cuda_is_validated_server_side_and_blocks_new_gpt_workers_while_r
             .unwrap();
         assert!(error.message.contains("重新准备"), "{}", error.message);
     }
-    assert!(!builtin.clone_setup.lock().unwrap().reinstalling_gpt);
+    assert!(
+        !builtin
+            .managed_clone
+            .clone_setup
+            .lock()
+            .unwrap()
+            .reinstalling_gpt
+    );
     let error = builtin
         .managed_gpt_sovits_tts(
             gpt::GptSovitsVariant::V2ProPlus,
@@ -145,7 +167,7 @@ fn managed_index_worker_switches_to_short_steady_timeout_after_first_successful_
         )
         .with_port_for_test(port),
     ));
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&worker);
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&worker);
 
     {
         let w = worker.lock().unwrap();
@@ -225,8 +247,8 @@ fn detect_reports_tested_and_active_engine_and_clears_tested_on_generation_or_tt
         spawn_dummy_child(),
         temp.path().join("detect-tested-index"),
     )));
-    *builtin.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
-    builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+    *builtin.managed_clone.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = Some(TestedClone {
         receipt: "secret-receipt-never-expose".into(),
         engine: runtime::Engine::IndexTts,
         generation: None,
@@ -250,6 +272,7 @@ fn detect_reports_tested_and_active_engine_and_clears_tested_on_generation_or_tt
 
     // 2) 预热进程空闲超时回收后：回执仍有效，warm 变为 false
     let armed_at = builtin
+        .managed_clone
         .warm_clone
         .lock()
         .unwrap()
@@ -287,7 +310,7 @@ fn detect_reports_tested_and_active_engine_and_clears_tested_on_generation_or_tt
 
     // 4) 重新签发匹配当前 generation 的试听记录，随后修改 TTS 选择：Detect 返回的 tested 清空
     let cur_gen = audio_cpp::read_clone_meta(&builtin.local_clone_root()).map(|m| m.generation);
-    builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+    builtin.managed_clone.clone_setup.lock().unwrap().tested = Some(TestedClone {
         receipt: "rcpt-tts-change".into(),
         engine: runtime::Engine::GptSovits,
         generation: cur_gen,
