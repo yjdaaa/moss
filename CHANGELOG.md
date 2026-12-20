@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 第 2C 批重构：抽离发送载荷公共助手、精简 `stop_and_resume` fixture 并升级 `targetedFixes` 行为测试
+
+- **现象**：`HomePage` / `DrawPage` / `AiPreviewCenter` 三处 `confirm_send` 重复拼装载荷、通道不匹配文案与 `preview_machine_mismatch` 错误解析；`stop_and_resume.rs` 重复手写 65 次 `ApiService::new` 初始化；`targetedFixes.test.mjs` 存在 5 处脆性 `.slice(indexOf, indexOf)` 与大量源码正则断言。
+- **根因与修复**：不强包臃肿通用发送 Hook（保留各页独立确认流与全部安全门禁），仅在 `frontend/src/confirmSend.js` 抽离 4 个纯函数（`buildConfirmSendPayload` 强制锁定 `action:"confirm_send"` 与 `confirmed:true`、`connectedChannelMismatchReason`、`parseConfirmSendError` 非字符串 `result` 改用兜底文案、`extractConfirmSendWarnings` 去空白并过滤非字符串）并补单测；`stop_and_resume.rs` 抽离 4 个本地 fixture（`ApiService::new` 65→2，净减 256 行，断言与短等待注释零改动）；`targetedFixes.test.mjs` 消除全部 5 处跨函数切片，将 36 项正则断言转为真实行为/SSR/Hook 运行测试。
+- **验证**：`check-crate-layers`、`check-repo-hygiene`、`rustfmt`、`laser-api` `clippy -D warnings`、`stop_and_resume` 57/57（nextest）、前端 ESLint 0 警告与 791 项单测、5 套浏览器回归（`draw-layers` / `ai-preview` / `workbench-layout` / `layered-s4` / `usability-layout`）及收尾级 `verify.mjs --finish --serial`。
+- **关联**：`frontend/src/confirmSend.js`、`frontend/tests/{confirmSend,targetedFixes}.test.mjs`、`frontend/src/pages/{HomePage,DrawPage}.jsx`、`frontend/src/components/AiPreviewCenter.jsx`、`crates/laser-api/src/tests/stop_and_resume.rs`。
+
 ### 第 2B 批安全收口：统一 SSRF / 回环 / 私网判定并简化诊断包单遍脱敏
 
 - **现象**：7 处回环 `Host` / 私网 / 重定向判定各写一套，模型重定向黑名单漏拦 IPv4 映射 IPv6（`[::ffff:a9fe:a9fe]` / `[::ffff:7f00:1]`）、`198.18/15` 与 `64:ff9b::/96`；诊断包与日志尾部连过两套脱敏，且 `laser_runtime::redact::mask_url` 未遮路径中的 `token=` 片段。

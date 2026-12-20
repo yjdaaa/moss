@@ -11,6 +11,11 @@ import { MaterialModal } from "../components/MaterialModal.jsx";
 import { ConsoleDrawer } from "../components/ConsoleDrawer.jsx";
 import { FeedbackPanel } from "../components/FeedbackPanel.jsx";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
+import {
+  buildConfirmSendPayload,
+  connectedChannelMismatchReason,
+  parseConfirmSendError,
+} from "../confirmSend.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import {
   DEFAULT_IMAGE_EXTRAS,
@@ -68,9 +73,7 @@ import { loadWorkbenchPreviewUrl, useWorkbenchAssets } from "../components/workb
 import { normalizeNumericThickness, pickThicknessForMaterial } from "../materialSelectState.js";
 import {
   DEVICE_LOG_EVENT,
-  connectedTargetMismatch,
   connectionTargetKey,
-  describeConnectedTargetKey,
   disconnectControllerConnection,
   formatNetworkTargetHost,
   normalizeSerialPort,
@@ -653,12 +656,8 @@ export function HomePage({
 
   // 已连接的是另一通道（只点了另一张通道卡）：所选通道没握手过，不能拿原通道的“已连接”去发送，拦下并说明
   const blockIfConnectedElsewhere = (title, action = "发送") => {
-    const liveForm = connectionFormRef.current;
-    const elsewhereKey = connectedTargetMismatch(connectionStatusRef.current, liveForm);
-    if (!elsewhereKey) return false;
-    const { modeLabel, targetText } = describeConnectedTargetKey(elsewhereKey);
-    const selected = drawTargetReady(liveForm) ? drawTargetLabel(liveForm) : "未填写完整的通道";
-    const msg = `当前连着的是${modeLabel} ${targetText}，但所选通道是 ${selected}。请在连接面板切回已连接的通道，或先连接所选通道后再试。`;
+    const msg = connectedChannelMismatchReason(connectionStatusRef.current, connectionFormRef.current);
+    if (!msg) return false;
     addLog("GATE", `${action}被安全门禁拦截：${msg}`, "warn");
     showAlert(msg, { title, tone: "warning" });
     return true;
@@ -1237,12 +1236,10 @@ export function HomePage({
       addLog("DISPATCH", "安全门禁校验通过，开始逐行下发加工指令...", "info");
 
       const liveDeviceConnection = deviceConnectionRef.current;
-      const payload = {
-        action: "confirm_send",
-        workflow_id: currentWorkflow.workflow_id,
-        confirmed: true,
-        ...workbenchConnectionFields(liveDeviceConnection),
-      };
+      const payload = buildConfirmSendPayload(
+        currentWorkflow.workflow_id,
+        workbenchConnectionFields(liveDeviceConnection),
+      );
 
       const res = await postJson("/api/workflow", payload);
       if (isApprovalRequiredResponse(res)) {
@@ -1285,12 +1282,12 @@ export function HomePage({
         showAlert(warn, { title: "发送结果未知 · 禁止盲目重发", tone: "warning" });
         startStatusPolling(currentWorkflow.workflow_id);
       } else {
-        const isMachineMismatch = res.status === 409 && res.data?.detail?.error_code === "preview_machine_mismatch";
+        const sendError = parseConfirmSendError(res, "发送门禁拦截或连接失败");
+        const isMachineMismatch = sendError.kind === "preview_machine_mismatch";
         setOverlayStatus(isMachineMismatch ? "pending" : "failed");
-        const reason = res.data?.result || "发送门禁拦截或连接失败";
-        addLog("DISPATCH", reason, isMachineMismatch ? "warn" : "error");
-        showAlert(reason, {
-          title: isMachineMismatch ? "目标机器不一致 · 请重新生成预览" : "发送失败",
+        addLog("DISPATCH", sendError.message, isMachineMismatch ? "warn" : "error");
+        showAlert(sendError.message, {
+          title: sendError.title,
           tone: isMachineMismatch ? "warning" : "error",
         });
       }

@@ -12,6 +12,12 @@ import { sendEstopRequest } from "../usePageEstop.js";
 import { extractWorkflowInfo, TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, workflowDetails } from "../approvalState.js";
 import {
+  buildConfirmSendPayload,
+  connectedChannelMismatchReason,
+  extractConfirmSendWarnings,
+  parseConfirmSendError,
+} from "../confirmSend.js";
+import {
   AI_PREVIEW_LOOKBACK_SECONDS,
   AI_PREVIEW_POLL_MS,
   aiOriginLabel,
@@ -31,8 +37,6 @@ import { createSigGatedPoller } from "../pollGuard.js";
 import { runExclusive } from "../workbenchParams.js";
 import {
   DEVICE_CONNECTION_EVENT,
-  connectedTargetMismatch,
-  describeConnectedTargetKey,
   resolveSoftLimitSendWarning,
 } from "../deviceConnection.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
@@ -353,12 +357,11 @@ export function AiPreviewCenter({
   }, []);
 
   // 已连接的是另一通道（工作台只点了另一张通道卡）：所选通道没握手过，开刻与走边框都不能发过去（2026-12-11）
-  const connectedElsewhereMessage = (label) => {
-    const elsewhereKey = connectedTargetMismatch(connectionStatusRef.current, savedConnectionForm());
-    if (!elsewhereKey) return "";
-    const elsewhere = describeConnectedTargetKey(elsewhereKey);
-    return `当前连着的是${elsewhere.modeLabel} ${elsewhere.targetText}，但所选通道是 ${label}；请在工作台切回已连接的通道，或先连接所选通道`;
-  };
+  const connectedElsewhereMessage = (label) =>
+    connectedChannelMismatchReason(connectionStatusRef.current, savedConnectionForm(), {
+      selectedLabel: label,
+      hint: "；请在工作台切回已连接的通道，或先连接所选通道",
+    });
 
   const handleStart = async () => {
     if (busyRef.current) return undefined;
@@ -394,12 +397,10 @@ export function AiPreviewCenter({
       setFailure("");
       let res;
       try {
-        res = await postJson("/api/workflow", {
-          action: "confirm_send",
-          workflow_id: record.workflow_id,
-          confirmed: true,
-          ...liveConn.payload,
-        });
+        res = await postJson(
+          "/api/workflow",
+          buildConfirmSendPayload(record.workflow_id, liveConn.payload),
+        );
       } finally {
         busyRef.current = false;
         setBusy(false);
@@ -426,23 +427,24 @@ export function AiPreviewCenter({
         return;
       }
       if (!(res.ok && res.data?.success)) {
-        if (res.status === 409 && res.data?.detail?.error_code === "preview_machine_mismatch") {
+        const sendError = parseConfirmSendError(res, "没有开始加工，请检查设备连接后重试");
+        if (sendError.kind === "preview_machine_mismatch") {
           setChecked(false);
         }
-        setFailure(typeof res.data?.result === "string" && res.data.result ? res.data.result : "没有开始加工，请检查设备连接后重试");
+        setFailure(sendError.message);
         return;
       }
       watchedRef.current.delete(record.workflow_id);
       forget(record.workflow_id);
       const info = extractWorkflowInfo(res.data.result);
-      const sendWarnings = res.data.result?.send_result?.warnings;
+      const sendWarnings = extractConfirmSendWarnings(res);
       setJob({
         kind: "workflow",
         id: record.workflow_id,
         status: info.status || "sending",
         progress: null,
         target: res.data.result?.send_result?.target,
-        ...(Array.isArray(sendWarnings) && sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
+        ...(sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
       });
     });
   };

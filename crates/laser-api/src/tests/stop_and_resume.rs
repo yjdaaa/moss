@@ -28,16 +28,44 @@ impl SyncGate {
     }
 }
 
-#[test]
-fn unknown_stop_state_keeps_exact_transport_for_retry() {
-    let fake = laser_device::FakeGrbl::new(Vec::<String>::new());
-    let service = ApiService::new(
+fn new_test_service() -> ApiService {
+    ApiService::new(
         test_loopback_settings(),
         laser_contracts::builtin_material_library(),
     )
-    .with_transport_factory(std::sync::Arc::new(|_| {
-        panic!("retry must not open another device")
-    }));
+}
+
+fn new_service_with_transport<F>(open: F) -> ApiService
+where
+    F: Fn(&laser_device::ConnectionSpec) -> Result<Box<dyn laser_device::DeviceTransport>, String>
+        + Send
+        + Sync
+        + 'static,
+{
+    new_test_service().with_transport_factory(std::sync::Arc::new(open))
+}
+
+fn new_service_in_dir(dir: &std::path::Path) -> ApiService {
+    let dir = dir.to_path_buf();
+    new_test_service()
+        .with_generated_root(dir.clone())
+        .with_preview_roots(vec![dir])
+}
+
+fn new_service_with_preview_transport<F>(preview_root: &std::path::Path, open: F) -> ApiService
+where
+    F: Fn(&laser_device::ConnectionSpec) -> Result<Box<dyn laser_device::DeviceTransport>, String>
+        + Send
+        + Sync
+        + 'static,
+{
+    new_service_with_transport(open).with_preview_roots(vec![preview_root.to_path_buf()])
+}
+
+#[test]
+fn unknown_stop_state_keeps_exact_transport_for_retry() {
+    let fake = laser_device::FakeGrbl::new(Vec::<String>::new());
+    let service = new_service_with_transport(|_| panic!("retry must not open another device"));
     service.uncertain_jobs.lock().unwrap().insert(
         "lost-job".into(),
         UncertainJob::from_active(
@@ -80,13 +108,7 @@ fn unknown_stop_state_keeps_exact_transport_for_retry() {
 
 #[test]
 fn emergency_stop_targets_only_requested_job_and_dry_run_never_writes() {
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(|_| {
-        panic!("must reuse exact job transport")
-    }));
+    let service = new_service_with_transport(|_| panic!("must reuse exact job transport"));
     let devices: Vec<_> = (0..2)
         .map(|_| laser_device::FakeGrbl::new(Vec::<String>::new()))
         .collect();
@@ -135,11 +157,7 @@ fn emergency_stop_targets_only_requested_job_and_dry_run_never_writes() {
 
 #[test]
 fn stop_targets_exposes_read_only_progress_for_the_global_panel() {
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(|_| panic!("只读查询不得打开设备连接")));
+    let service = new_service_with_transport(|_| panic!("只读查询不得打开设备连接"));
     let device = laser_device::FakeGrbl::new(Vec::<String>::new());
     let progress = std::sync::Arc::new(laser_device::JobProgress::default());
     progress
@@ -187,19 +205,7 @@ fn stop_targets_exposes_read_only_progress_for_the_global_panel() {
 fn safe_action_route_overrides_running_job_without_reopening_transport() {
     let fake = laser_device::FakeGrbl::new(vec!["ok".into()]);
     let fake_clone = fake.clone();
-    let service = ApiService::new(
-        laser_runtime::LaserSettings {
-            default_connection_mode: "network".into(),
-            engraving_mode: "raster".into(),
-            web_host: "127.0.0.1".into(),
-            web_port: 8766,
-            material_params_file: None,
-        },
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(move |_| {
-        Ok(Box::new(fake_clone.clone()))
-    }));
+    let service = new_service_with_transport(move |_| Ok(Box::new(fake_clone.clone())));
 
     // 1. 模拟正在加工任务（注册进 active_jobs）
     let cancel = laser_device::CancellationToken::default();
@@ -280,19 +286,7 @@ fn status_during_active_job_reports_progress_without_ending_the_job() {
     use std::sync::atomic::Ordering;
     let fake = laser_device::FakeGrbl::new(vec!["ok".into()]);
     let fake_clone = fake.clone();
-    let service = ApiService::new(
-        laser_runtime::LaserSettings {
-            default_connection_mode: "network".into(),
-            engraving_mode: "raster".into(),
-            web_host: "127.0.0.1".into(),
-            web_port: 8766,
-            material_params_file: None,
-        },
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(move |_| {
-        Ok(Box::new(fake_clone.clone()))
-    }));
+    let service = new_service_with_transport(move |_| Ok(Box::new(fake_clone.clone())));
     let progress = std::sync::Arc::new(laser_device::JobProgress::default());
     progress.total_lines.store(342, Ordering::Relaxed);
     progress.lines_sent.store(120, Ordering::Relaxed);
@@ -355,13 +349,8 @@ fn workflow_resume_action_safely_resumes_remaining_code() {
     let expected_sha = hex::encode(sha2::Sha256::digest(gcode_content.as_bytes()));
 
     let written_lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_generated_root(gen_dir.clone())
-    .with_preview_roots(vec![gen_dir.clone()])
-    .with_transport_factory(recording_transport_factory(100, written_lines.clone()));
+    let service = new_service_in_dir(&gen_dir)
+        .with_transport_factory(recording_transport_factory(100, written_lines.clone()));
 
     // 1. 构造一个已取消且断点为 2/5 的 workflow 记录
     let wf_id = "test-resume-wf-001";
@@ -491,13 +480,7 @@ fn cancelling_a_resumed_job_without_new_execution_proof_cannot_resume_again() {
     let sha = hex::encode(sha2::Sha256::digest(gcode.as_bytes()));
     let seen = Arc::new(AtomicBool::new(false));
     let factory_seen = seen.clone();
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_generated_root(dir.path().to_path_buf())
-    .with_preview_roots(vec![dir.path().to_path_buf()])
-    .with_transport_factory(Arc::new(move |_| {
+    let service = new_service_in_dir(dir.path()).with_transport_factory(Arc::new(move |_| {
         Ok(Box::new(NoExecutionProofGrbl {
             responses: Default::default(),
             resumed_laser_line_seen: factory_seen.clone(),
@@ -620,11 +603,8 @@ fn framing_defaults_to_laser_off_and_requires_idle_preflight() {
     };
 
     let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(status_transport_factory("Idle", written.clone()));
+    let service = new_test_service()
+        .with_transport_factory(status_transport_factory("Idle", written.clone()));
     let off = framing(&service, None);
     assert_eq!(off["success"], true, "{off}");
     assert_eq!(off["result"]["laser_on"], false);
@@ -685,11 +665,8 @@ fn framing_defaults_to_laser_off_and_requires_idle_preflight() {
     );
 
     let alarm_written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let alarm = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(status_transport_factory("Alarm", alarm_written.clone()));
+    let alarm = new_test_service()
+        .with_transport_factory(status_transport_factory("Alarm", alarm_written.clone()));
     let refused = framing(&alarm, Some(1));
     assert_eq!(
         refused["detail"]["error_code"], "device_preflight_failed",
@@ -706,11 +683,8 @@ fn framing_defaults_to_laser_off_and_requires_idle_preflight() {
 #[test]
 fn outline_framing_traces_the_polygon_and_rejects_bad_outlines_before_touching_the_device() {
     let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(status_transport_factory("Idle", written.clone()));
+    let service = new_test_service()
+        .with_transport_factory(status_transport_factory("Idle", written.clone()));
     let body = |outline: serde_json::Value| {
         serde_json::json!({
             "connection_mode": "network", "network_host": "127.0.0.1", "relative_to_head": true,
@@ -762,11 +736,8 @@ fn outline_framing_traces_the_polygon_and_rejects_bad_outlines_before_touching_t
 #[test]
 fn framing_rejects_overflowing_or_out_of_range_power_and_feed() {
     let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(status_transport_factory("Idle", written.clone()));
+    let service = new_test_service()
+        .with_transport_factory(status_transport_factory("Idle", written.clone()));
     let framing = |extra: serde_json::Value| {
         let mut body = serde_json::json!({"connection_mode": "network", "network_host": "127.0.0.1", "max_x": 20, "max_y": 10});
         for (key, value) in extra.as_object().unwrap() {
@@ -864,13 +835,7 @@ fn mixed_case_emergency_stop_during_running_job_writes_realtime_estop() {
             }) as Box<dyn laser_device::DeviceTransport>)
         })
     };
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(factory),
-    );
+    let service = std::sync::Arc::new(new_test_service().with_transport_factory(factory));
     let runner = {
         let service = service.clone();
         std::thread::spawn(move || {
@@ -944,11 +909,7 @@ fn mixed_case_emergency_stop_during_running_job_writes_realtime_estop() {
 fn framing_is_listed_in_stop_targets_and_can_be_emergency_stopped() {
     let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(gated_transport_factory(gate.clone())),
+        new_test_service().with_transport_factory(gated_transport_factory(gate.clone())),
     );
     let runner = {
         let service = service.clone();
@@ -1277,13 +1238,8 @@ fn workflow_resume_requires_confirmed_true_and_verifies_physical_gcode_sha() {
         std::fs::write(&gcode_path, gcode_content).unwrap();
         let expected_sha = hex::encode(Sha256::digest(gcode_content.as_bytes()));
 
-        let mut service = ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_generated_root(gen_dir.clone())
-        .with_preview_roots(vec![gen_dir.clone()])
-        .with_transport_factory(fake_transport_factory(100));
+        let mut service =
+            new_service_in_dir(&gen_dir).with_transport_factory(fake_transport_factory(100));
         let wf_id = "wf-resume-gate";
         let payload = serde_json::json!({
             "workflow_id": wf_id,
@@ -1491,12 +1447,7 @@ fn resume_reconstructs_g92_offset_modals_and_rejects_sd_offline() {
 
     // SD 脱机作业记录必须拒绝按行断点续雕
     let temp = tempfile::tempdir().unwrap();
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_generated_root(temp.path().to_path_buf())
-    .with_preview_roots(vec![temp.path().to_path_buf()]);
+    let service = new_service_in_dir(temp.path());
     service.workflows.lock().unwrap().insert(
         "wf-sd-no-resume".into(),
         serde_json::json!({
@@ -1534,13 +1485,8 @@ fn resume_target_equivalence_blocks_cross_machine_and_tampered_resume_skips_unlo
     let expected_sha = hex::encode(sha2::Sha256::digest(gcode.as_bytes()));
 
     let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_generated_root(gen_dir.clone())
-    .with_preview_roots(vec![gen_dir.clone()])
-    .with_transport_factory(recording_transport_factory(100, written.clone()));
+    let service = new_service_in_dir(&gen_dir)
+        .with_transport_factory(recording_transport_factory(100, written.clone()));
 
     let insert_wf = |id: &str, target: &str| {
         service.workflows.lock().unwrap().insert(
@@ -1692,16 +1638,11 @@ fn resume_target_equivalence_blocks_cross_machine_and_tampered_resume_skips_unlo
     let toctou_written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let base_toctou = recording_transport_factory(100, toctou_written.clone());
     let gcode_path_clone = gcode_path.clone();
-    let toctou_service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_generated_root(gen_dir)
-    .with_preview_roots(vec![temp.path().join("generated")])
-    .with_transport_factory(std::sync::Arc::new(move |spec| {
-        std::fs::write(&gcode_path_clone, "G21\nG90\nG0 X99 Y99\n").unwrap();
-        base_toctou(spec)
-    }));
+    let toctou_service =
+        new_service_in_dir(&gen_dir).with_transport_factory(std::sync::Arc::new(move |spec| {
+            std::fs::write(&gcode_path_clone, "G21\nG90\nG0 X99 Y99\n").unwrap();
+            base_toctou(spec)
+        }));
     toctou_service.workflows.lock().unwrap().insert(
         "wf-resume-toctou".into(),
         serde_json::json!({
@@ -1748,12 +1689,7 @@ fn missing_frozen_sha_and_preview_id_collision_are_blocked() {
         std::fs::create_dir_all(&gen_dir).unwrap();
         std::fs::write(gen_dir.join("old.gcode"), "G21\nG0 X1 Y1\nM5\n").unwrap();
 
-        let mut service = ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_generated_root(gen_dir.clone())
-        .with_preview_roots(vec![gen_dir]);
+        let mut service = new_service_in_dir(&gen_dir);
         if use_db {
             let db = std::sync::Arc::new(std::sync::Mutex::new(
                 laser_runtime::RuntimeDb::open_memory().unwrap(),
@@ -1851,19 +1787,13 @@ fn preflight_registers_framing_for_abort_and_shutdown_rejects_new_requests() {
     let he = handshake_entered.clone();
     let es = cancel_seen_by_device.clone();
     let rs = resume_seen_by_device.clone();
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |_| {
-            Ok(Box::new(BlockingHandshakeTransport {
-                entered: he.clone(),
-                estop_seen: es.clone(),
-                resume_seen: rs.clone(),
-            }))
-        })),
-    );
+    let service = std::sync::Arc::new(new_service_with_transport(move |_| {
+        Ok(Box::new(BlockingHandshakeTransport {
+            entered: he.clone(),
+            estop_seen: es.clone(),
+            resume_seen: rs.clone(),
+        }))
+    }));
     let svc_for_thread = service.clone();
     let framing_thread = std::thread::spawn(move || {
         post_json(
@@ -1992,21 +1922,16 @@ fn cancel_path_error_reports_failed_with_fallback_0x18_and_safe_home_registers_a
     let first_g1_entered_bg = first_g1_entered.clone();
     let allow_finish_write = SyncGate::default();
     let allow_finish_write_bg = allow_finish_write.clone();
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_generated_root(gen_dir.clone())
-    .with_preview_roots(vec![gen_dir])
-    .with_transport_factory(std::sync::Arc::new(move |_| {
-        Ok(Box::new(CancelHoldFailsTransport {
-            responses: Default::default(),
-            fallback_estop_count: estops_clone.clone(),
-            job_lines_written: job_lines_clone.clone(),
-            first_g1_entered: first_g1_entered_bg.clone(),
-            allow_finish_write: allow_finish_write_bg.clone(),
-        }))
-    }));
+    let service =
+        new_service_in_dir(&gen_dir).with_transport_factory(std::sync::Arc::new(move |_| {
+            Ok(Box::new(CancelHoldFailsTransport {
+                responses: Default::default(),
+                fallback_estop_count: estops_clone.clone(),
+                job_lines_written: job_lines_clone.clone(),
+                first_g1_entered: first_g1_entered_bg.clone(),
+                allow_finish_write: allow_finish_write_bg.clone(),
+            }))
+        }));
     service.workflows.lock().unwrap().insert(
         "wf-cancel-err".into(),
         serde_json::json!({
@@ -2100,19 +2025,13 @@ fn cancel_path_error_reports_failed_with_fallback_0x18_and_safe_home_registers_a
     }
     let he = home_entered.clone();
     let hes = home_estop.clone();
-    let home_svc = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |_| {
-            Ok(Box::new(BlockingHomeTransport {
-                entered: he.clone(),
-                estop: hes.clone(),
-                responses: Default::default(),
-            }))
-        })),
-    );
+    let home_svc = std::sync::Arc::new(new_service_with_transport(move |_| {
+        Ok(Box::new(BlockingHomeTransport {
+            entered: he.clone(),
+            estop: hes.clone(),
+            responses: Default::default(),
+        }))
+    }));
     let svc2 = home_svc.clone();
     let home_thread = std::thread::spawn(move || {
         post_json(
@@ -2146,13 +2065,7 @@ fn cancel_path_error_reports_failed_with_fallback_0x18_and_safe_home_registers_a
 /// 继续必须 confirmed=true 才发 `~`；停止走边框取消作业并先进给保持；正式加工、没有边框时拒绝。
 #[test]
 fn framing_pause_resume_and_stop_only_touch_the_framing_job() {
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(|_| {
-        panic!("必须复用走边框作业的原通道")
-    }));
+    let service = new_service_with_transport(|_| panic!("必须复用走边框作业的原通道"));
     let safe = |args: serde_json::Value| post_json(&service, "/api/safe-action", &args);
     let none = safe(serde_json::json!({"action": "pause"}));
     assert_eq!(none["detail"], "no_active_framing", "{none}");
@@ -2222,11 +2135,7 @@ fn framing_pause_resume_and_stop_only_touch_the_framing_job() {
 fn stop_framing_cancels_a_running_framing_job() {
     let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(gated_transport_factory(gate.clone())),
+        new_test_service().with_transport_factory(gated_transport_factory(gate.clone())),
     );
     let runner = {
         let service = service.clone();
@@ -2364,12 +2273,7 @@ fn alarm_during_cancel_stays_failed_for_send_and_framing() {
     let root = tempfile::tempdir().unwrap();
     let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let service = cancel_at_first_g21(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_generated_root(root.path().to_path_buf())
-        .with_preview_roots(vec![root.path().to_path_buf()]),
+        new_service_in_dir(root.path()),
         true,
         Default::default(),
         events.clone(),
@@ -2430,12 +2334,7 @@ fn resume_modal_header_cancel_waits_for_hold_before_reset() {
     let written: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
     let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let service = cancel_at_first_g21(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_generated_root(root.path().to_path_buf())
-        .with_preview_roots(vec![root.path().to_path_buf()]),
+        new_service_in_dir(root.path()),
         false,
         written.clone(),
         events.clone(),
@@ -2470,11 +2369,7 @@ fn resume_modal_header_cancel_waits_for_hold_before_reset() {
 fn shutdown_allows_emergency_stop_and_soft_reset_for_unregistered_device() {
     let fake = laser_device::FakeGrbl::new(Vec::<String>::new());
     let opened = fake.clone();
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(move |_| Ok(Box::new(opened.clone()))));
+    let service = new_service_with_transport(move |_| Ok(Box::new(opened.clone())));
     service.request_shutdown();
     assert_eq!(service.active_job_count(), 0);
     for action in ["emergency_stop", "soft_reset"] {
@@ -2512,17 +2407,12 @@ fn shutdown_during_open_drops_unwritten_transport_for_send_framing_and_home() {
         let opened = fake.clone();
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let shutdown = flag.clone();
-        let service = ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_generated_root(root.path().to_path_buf())
-        .with_preview_roots(vec![root.path().to_path_buf()])
-        .with_shutdown_flag(flag)
-        .with_transport_factory(std::sync::Arc::new(move |_| {
-            shutdown.store(true, std::sync::atomic::Ordering::Release);
-            Ok(Box::new(opened.clone()))
-        }));
+        let service = new_service_in_dir(root.path())
+            .with_shutdown_flag(flag)
+            .with_transport_factory(std::sync::Arc::new(move |_| {
+                shutdown.store(true, std::sync::atomic::Ordering::Release);
+                Ok(Box::new(opened.clone()))
+            }));
         seed_review_send(&service, root.path(), "shutdown-open", false);
         let mut body = body;
         body["connection_mode"] = "network".into();
@@ -2566,10 +2456,7 @@ fn emergency_stop_prefers_raw_abort_recovers_poisoned_lock_and_bounds_lock_wait(
 
     let fake = laser_device::FakeGrbl::new([]);
     let rt_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     let transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
         std::sync::Arc::new(RawFirstTransport {
             fake: fake.clone(),
@@ -2692,10 +2579,7 @@ fn http_framing_and_safe_asset_path_reject_smuggling_chunked_and_backslash_trave
     assert_eq!(percent_decode("%\u{FFFD}x"), "%\u{FFFD}x");
     assert_eq!(percent_decode("%2e%2e/a"), "../a");
 
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     let utf8_percent =
         service.handle_http("GET /assets/%中 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".as_bytes());
     let utf8_text = String::from_utf8_lossy(&utf8_percent);
@@ -2750,13 +2634,10 @@ fn image_workflow_preview_rejects_out_of_sandbox_path_traversal() {
     let img = image::GrayImage::from_pixel(4, 4, image::Luma([128]));
     img.save(&outside_png).unwrap();
 
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_upload_root(uploads.clone())
-    .with_generated_root(generated)
-    .with_preview_roots(vec![uploads]);
+    let service = new_test_service()
+        .with_upload_root(uploads.clone())
+        .with_generated_root(generated)
+        .with_preview_roots(vec![uploads]);
 
     for evil_path in [
         outside_png.to_string_lossy().into_owned(),
@@ -2800,10 +2681,7 @@ fn probe_connections_preserves_uncertain_job_handle_and_does_not_probe() {
             Ok(None)
         }
     }
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     let target = "127.0.0.1:2399";
     let active = ActiveJob {
         workflow_id: "wf-uncertain-1".into(),
@@ -2874,15 +2752,11 @@ fn failed_mutating_safe_action_migrates_to_uncertain_jobs() {
             Ok(self.responses.lock().unwrap().pop_front())
         }
     }
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(|_| {
+    let service = new_service_with_transport(|_| {
         Ok(Box::new(FailAfterMoveTransport {
             responses: Default::default(),
         }))
-    }));
+    });
     let res = post_json(
         &service,
         "/api/safe-action",
@@ -2960,18 +2834,14 @@ fn discover_controllers_is_single_flight() {
     let release = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let entered_cb = entered.clone();
     let release_cb = release.clone();
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_controller_candidates(std::sync::Arc::new(move |_emit| {
+    let service = std::sync::Arc::new(new_test_service().with_controller_candidates(
+        std::sync::Arc::new(move |_emit| {
             entered_cb.store(true, std::sync::atomic::Ordering::SeqCst);
             while !release_cb.load(std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-        })),
-    );
+        }),
+    ));
     let srv = service.clone();
     let first = std::thread::spawn(move || {
         post_json(&srv, "/api/ui/discover-controllers", &serde_json::json!({}))
@@ -3021,10 +2891,7 @@ fn discovery_candidate(ip: &str, telnet_port: u16) -> crate::connection::Control
 /// IPv6 目标按 `describe()` 的方括号格式匹配。
 #[test]
 fn discovery_probe_skips_target_held_by_short_io_including_ipv6() {
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     let busy = discovery_busy_tables(&service);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -3058,10 +2925,7 @@ fn discovery_probe_skips_target_held_by_short_io_including_ipv6() {
 
 #[test]
 fn discovery_probe_registers_and_releases_short_io_for_idle_target() {
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     let busy = discovery_busy_tables(&service);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -3118,12 +2982,7 @@ fn resume_rejects_non_cancelled_status_and_estop_bumps_cancel_epoch() {
     let gcode = "G21\nG90\nG1 X5 F1000 S200\nG1 X10 F1000 S200\nM5\n";
     std::fs::write(&gcode_path, gcode).unwrap();
     let sha = hex::encode(Sha256::digest(gcode.as_bytes()));
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_generated_root(dir.clone())
-    .with_preview_roots(vec![dir]);
+    let service = new_service_in_dir(&dir);
 
     for bad_status in ["failed", "preview_ready"] {
         let wf_id = format!("wf-resume-{bad_status}");
@@ -3202,16 +3061,12 @@ fn resume_rejects_non_cancelled_status_and_estop_bumps_cancel_epoch() {
 fn short_io_blocks_concurrent_double_open_but_allows_emergency_stop_reuse() {
     let factory_opens = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let opens_cb = factory_opens.clone();
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(move |_spec| {
+    let service = new_service_with_transport(move |_spec| {
         opens_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Box::new(laser_device::FakeGrbl::new(
             ["<Idle|MPos:0,0,0>"].map(str::to_owned),
         )))
-    }));
+    });
 
     let held_transport = laser_device::FakeGrbl::new(Vec::<String>::new());
     let held_arc: std::sync::Arc<dyn laser_device::DeviceTransport> =
@@ -3267,14 +3122,10 @@ fn short_io_blocks_concurrent_double_open_but_allows_emergency_stop_reuse() {
 fn live_override_requires_matching_running_job_and_never_opens_new_transport() {
     let factory_opens = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let opens_cb = factory_opens.clone();
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(move |_spec| {
+    let service = new_service_with_transport(move |_spec| {
         opens_cb.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         panic!("倍率调节不得新开连接")
-    }));
+    });
 
     // 1. 没有正在运行的任务：即使传了显式设备目标，也直接拒绝，不新开连接
     let idle_res = post_json(
@@ -3440,10 +3291,7 @@ fn shared_short_io_emergency_stop_never_steals_reader_lines_and_uses_raw_abort()
         }
     }
 
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     let fake = laser_device::FakeGrbl::new(["Grbl 4.1 [FluidNC v4.1.1]".to_owned()]);
     let read_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let rt_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3522,10 +3370,7 @@ fn uncertain_job_estop_waits_for_throttled_tcp_reset_before_acknowledge_stop_clo
         }
     });
 
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     let tcp = std::sync::Arc::new(
         laser_device::TcpGrbl::connect(&addr.to_string()).expect("connect uncertain tcp"),
     );
@@ -3660,17 +3505,13 @@ fn exit_abort_all_writes_0x18_to_all_machines_before_banner_waits_and_settles_ac
     }
 
     let events_c = events.clone();
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_transport_factory(std::sync::Arc::new(move |spec| {
+    let service = new_service_with_transport(move |spec| {
         assert_eq!(spec.describe(), "127.0.0.1:2303");
         Ok(Box::new(SlowBannerTransport {
             name: "C_0x18",
             events: events_c.clone(),
         }) as Box<dyn laser_device::DeviceTransport>)
-    }));
+    });
 
     let tcp_a = std::sync::Arc::new(
         laser_device::TcpGrbl::connect(&active_addr.to_string()).expect("connect active"),
@@ -3824,10 +3665,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
 
         let estops = std::sync::Arc::new(AtomicUsize::new(0));
         let banner_entered = SyncGate::default();
-        let service = std::sync::Arc::new(ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        ));
+        let service = std::sync::Arc::new(new_test_service());
         let spec = laser_device::ConnectionSpec::Tcp {
             host: "127.0.0.1".into(),
             port: 2391,
@@ -3949,13 +3787,9 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
         let connect_entered_bg = connect_entered.clone();
         let connect_release = SyncGate::default();
         let connect_release_bg = connect_release.clone();
-        let service = std::sync::Arc::new(
-            ApiService::new(
-                test_loopback_settings(),
-                laser_contracts::builtin_material_library(),
-            )
-            .with_preview_roots(vec![temp.path().to_path_buf()])
-            .with_transport_factory(std::sync::Arc::new(move |_spec| {
+        let service = std::sync::Arc::new(new_service_with_preview_transport(
+            temp.path(),
+            move |_spec| {
                 let idx = count_bg.fetch_add(1, Ordering::AcqRel);
                 if idx == 0 {
                     // 第 1 次建连（持锁方发送/续雕）：同步通知主线程已进入持锁慢建连，等并发急停完成后再放行建连成功
@@ -3966,8 +3800,8 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                     // 第 2 次建连（并发 emergency_stop 回退通道）：立即可用
                     Ok(Box::new(fast_dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
                 }
-            })),
-        );
+            },
+        ));
         service.workflows.lock().unwrap().insert(
             "wf-slow-net-send".into(),
             serde_json::json!({
@@ -4093,13 +3927,9 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
         let serial_slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
             std::sync::Arc::new(std::sync::OnceLock::new());
         let serial_slot_bg = serial_slot.clone();
-        let service = std::sync::Arc::new(
-            ApiService::new(
-                test_loopback_settings(),
-                laser_contracts::builtin_material_library(),
-            )
-            .with_preview_roots(vec![temp.path().to_path_buf()])
-            .with_transport_factory(std::sync::Arc::new(move |spec| {
+        let service = std::sync::Arc::new(new_service_with_preview_transport(
+            temp.path(),
+            move |spec| {
                 assert!(matches!(spec, laser_device::ConnectionSpec::Serial { .. }));
                 let n = serial_opens_bg.fetch_add(1, Ordering::AcqRel);
                 if n > 0 {
@@ -4121,8 +3951,8 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                     std::thread::yield_now();
                 }
                 Ok(Box::new(serial_dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
-            })),
-        );
+            },
+        ));
         let _ = serial_slot.set(service.clone());
         service.workflows.lock().unwrap().insert(
             "wf-serial-send".into(),
@@ -4206,10 +4036,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
             drop(sock);
         });
 
-        let service = ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        );
+        let service = new_test_service();
         let tcp = std::sync::Arc::new(
             laser_device::TcpGrbl::connect(&addr.to_string()).expect("connect air eof"),
         );
@@ -4283,10 +4110,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
             let _ = sock.read(&mut b);
             drop(sock);
         });
-        let service = ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        );
+        let service = new_test_service();
         let tcp = std::sync::Arc::new(
             laser_device::TcpGrbl::connect(&addr.to_string()).expect("connect opener eof"),
         );
@@ -4371,11 +4195,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
         let stamp_factory = estop_times.clone();
         let fast_done_wait = fast_reconnected.clone();
         let fast_done_signal = fast_reconnected.clone();
-        let service = ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |spec| {
+        let service = new_service_with_transport(move |spec| {
             if spec.describe() == "127.0.0.1:2401" {
                 // 并行重连时在线机器 2403 写出 0x18 即刻唤醒；若退化为串行则等待满 420ms 触发下方 <180ms 断言报警
                 let _ = fast_done_wait.wait_timeout(Duration::from_millis(420));
@@ -4387,7 +4207,7 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
                     fast_done: Some(fast_done_signal.clone()),
                 }) as Box<dyn laser_device::DeviceTransport>)
             }
-        }));
+        });
 
         for (id, port, release, name) in [
             ("wf-offline-1", 2401u16, true, "offline"),
@@ -4445,14 +4265,10 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
     {
         let factory_calls = std::sync::Arc::new(AtomicUsize::new(0));
         let fc_bg = factory_calls.clone();
-        let service = ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+        let service = new_service_with_transport(move |_spec| {
             fc_bg.fetch_add(1, Ordering::AcqRel);
             Err("must not open new channel when active_jobs has same target".into())
-        }));
+        });
         let spec = laser_device::ConnectionSpec::Tcp {
             host: "127.0.0.1".into(),
             port: 2411,
@@ -4511,15 +4327,11 @@ fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_trig
     // 7) 借用别人短 I/O 句柄写 0x18：返回 shared（不报连接被关闭），且对方提前 drop ShortIoGuard 时保持到写出后 100ms；
     //    而独立短连接写 0x18 后对端真断开（EOF）时，保留 success=true 并在消息追加“连接被设备关闭，0x18 可能未送达，请按实体急停”
     {
-        let service = ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+        let service = new_service_with_transport(move |_spec| {
             // 独立短连接（无在途句柄）：FakeGrbl 空队列立即返回 Ok(None) 模拟对端关闭（EOF）
             Ok(Box::new(laser_device::FakeGrbl::new(Vec::<String>::new()))
                 as Box<dyn laser_device::DeviceTransport>)
-        }));
+        });
 
         // 7a) 借用 short_io_targets 句柄
         let borrowed_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
@@ -4655,13 +4467,9 @@ fn estop_epoch_alone_aborts_slow_send_when_launch_token_is_unbound() {
     let connect_release = SyncGate::default();
     let connect_release_bg = connect_release.clone();
 
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_preview_roots(vec![temp.path().to_path_buf()])
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+    let service = std::sync::Arc::new(new_service_with_preview_transport(
+        temp.path(),
+        move |_spec| {
             let idx = count_bg.fetch_add(1, Ordering::AcqRel);
             if idx == 0 {
                 let svc = slot_bg.get().expect("service initialized");
@@ -4682,8 +4490,8 @@ fn estop_epoch_alone_aborts_slow_send_when_launch_token_is_unbound() {
             } else {
                 Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
             }
-        })),
-    );
+        },
+    ));
     let _ = service_slot.set(service.clone());
 
     service.workflows.lock().unwrap().insert(
@@ -4768,29 +4576,23 @@ fn safe_action_home_aborts_on_concurrent_estop_via_entry_epoch() {
     let connect_entered_bg = connect_entered.clone();
     let connect_release = SyncGate::default();
     let connect_release_bg = connect_release.clone();
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
-            let idx = calls_bg.fetch_add(1, Ordering::AcqRel);
-            if idx == 0 {
-                let svc = slot_bg.get().expect("svc");
-                // 清除 active_targets，使并发急停只能通过 handle_safe_action 入口快照的纪元拦截 home
-                svc.launching_workflows
-                    .lock()
-                    .unwrap()
-                    .active_targets
-                    .clear();
-                connect_entered_bg.signal();
-                connect_release_bg.wait();
-                Ok(Box::new(home_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
-            } else {
-                Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
-            }
-        })),
-    );
+    let service = std::sync::Arc::new(new_service_with_transport(move |_spec| {
+        let idx = calls_bg.fetch_add(1, Ordering::AcqRel);
+        if idx == 0 {
+            let svc = slot_bg.get().expect("svc");
+            // 清除 active_targets，使并发急停只能通过 handle_safe_action 入口快照的纪元拦截 home
+            svc.launching_workflows
+                .lock()
+                .unwrap()
+                .active_targets
+                .clear();
+            connect_entered_bg.signal();
+            connect_release_bg.wait();
+            Ok(Box::new(home_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+        } else {
+            Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+        }
+    }));
     let _ = slot.set(service.clone());
 
     // 场景 A：慢建连期间并发急停，home 绝不下发 $H
@@ -4911,28 +4713,22 @@ fn framing_short_device_job_aborts_on_concurrent_estop_via_epoch() {
     let connect_entered_bg = connect_entered.clone();
     let connect_release = SyncGate::default();
     let connect_release_bg = connect_release.clone();
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
-            let idx = calls_bg.fetch_add(1, Ordering::AcqRel);
-            if idx == 0 {
-                let svc = slot_bg.get().expect("svc");
-                svc.launching_workflows
-                    .lock()
-                    .unwrap()
-                    .active_targets
-                    .clear();
-                connect_entered_bg.signal();
-                connect_release_bg.wait();
-                Ok(Box::new(frame_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
-            } else {
-                Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
-            }
-        })),
-    );
+    let service = std::sync::Arc::new(new_service_with_transport(move |_spec| {
+        let idx = calls_bg.fetch_add(1, Ordering::AcqRel);
+        if idx == 0 {
+            let svc = slot_bg.get().expect("svc");
+            svc.launching_workflows
+                .lock()
+                .unwrap()
+                .active_targets
+                .clear();
+            connect_entered_bg.signal();
+            connect_release_bg.wait();
+            Ok(Box::new(frame_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+        } else {
+            Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+        }
+    }));
     let _ = slot.set(service.clone());
 
     let svc_frame = service.clone();
@@ -5079,21 +4875,17 @@ fn sd_offline_epoch_change_before_sd_run_aborts_without_starting_sd_job() {
     let slot_bg = slot.clone();
     let sd_fake_bg = sd_fake.clone();
     let target_bg = target.clone();
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_preview_roots(vec![temp.path().to_path_buf()])
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+    let service = std::sync::Arc::new(new_service_with_preview_transport(
+        temp.path(),
+        move |_spec| {
             let svc = slot_bg.get().expect("svc");
             Ok(Box::new(BumpEpochBeforeSdRunTransport {
                 inner: sd_fake_bg.clone(),
                 epochs: svc.target_estop_epochs.clone(),
                 target: target_bg.clone(),
             }) as Box<dyn laser_device::DeviceTransport>)
-        })),
-    );
+        },
+    ));
     let _ = slot.set(service.clone());
 
     service.workflows.lock().unwrap().insert(
@@ -5196,13 +4988,9 @@ fn abort_all_active_jobs_increments_estop_epoch_and_aborts_unbound_connecting_ho
     let connect_entered_bg = connect_entered.clone();
     let connect_release = SyncGate::default();
     let connect_release_bg = connect_release.clone();
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_preview_roots(vec![temp.path().to_path_buf()])
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+    let service = std::sync::Arc::new(new_service_with_preview_transport(
+        temp.path(),
+        move |_spec| {
             let svc = slot_bg.get().expect("svc");
             {
                 // 同时清空 active 与 active_targets，使 abort_all_active_jobs 无法直接拿令牌取消，只能靠递增纪元拦截
@@ -5213,8 +5001,8 @@ fn abort_all_active_jobs_increments_estop_epoch_and_aborts_unbound_connecting_ho
             connect_entered_bg.signal();
             connect_release_bg.wait();
             Ok(Box::new(holder_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
-        })),
-    );
+        },
+    ));
     let _ = slot.set(service.clone());
 
     service.workflows.lock().unwrap().insert(
@@ -5316,30 +5104,24 @@ fn fallback_estop_post_write_rescan_cancels_newly_registered_lock_holder() {
     let holder_dev_bg = holder_dev.clone();
     let holder_cancel_bg = holder_cancel.clone();
 
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |spec| {
-            let svc = slot_bg.get().expect("svc");
-            let job = std::sync::Arc::new(ActiveJob {
-                workflow_id: "wf-late-registered-holder".into(),
-                mode: "network",
-                target: spec.canonical_target_key(),
-                cancel: holder_cancel_bg.clone(),
-                progress: Default::default(),
-                transport: holder_dev_bg.clone(),
-                started_at: Instant::now(),
-                spec: Some(spec.clone()),
-            });
-            Ok(Box::new(RegisterHolderDuringFallbackWrite {
-                inner: fallback_bg.clone(),
-                active_jobs: svc.active_jobs.clone(),
-                holder_job: job,
-            }) as Box<dyn laser_device::DeviceTransport>)
-        })),
-    );
+    let service = std::sync::Arc::new(new_service_with_transport(move |spec| {
+        let svc = slot_bg.get().expect("svc");
+        let job = std::sync::Arc::new(ActiveJob {
+            workflow_id: "wf-late-registered-holder".into(),
+            mode: "network",
+            target: spec.canonical_target_key(),
+            cancel: holder_cancel_bg.clone(),
+            progress: Default::default(),
+            transport: holder_dev_bg.clone(),
+            started_at: Instant::now(),
+            spec: Some(spec.clone()),
+        });
+        Ok(Box::new(RegisterHolderDuringFallbackWrite {
+            inner: fallback_bg.clone(),
+            active_jobs: svc.active_jobs.clone(),
+            holder_job: job,
+        }) as Box<dyn laser_device::DeviceTransport>)
+    }));
     let _ = slot.set(service.clone());
 
     let open_mutex = crate::jobs::target_open_mutex(&service.target_open_locks, target);
@@ -5389,16 +5171,10 @@ fn serial_estop_polling_timeout_reports_failure_and_never_fakes_success() {
     let fc_bg = factory_calls.clone();
     let serial_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
     let dev_bg = serial_dev.clone();
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
-            fc_bg.fetch_add(1, Ordering::AcqRel);
-            Ok(Box::new(dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
-        })),
-    );
+    let service = std::sync::Arc::new(new_service_with_transport(move |_spec| {
+        fc_bg.fetch_add(1, Ordering::AcqRel);
+        Ok(Box::new(dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+    }));
 
     // 模拟持锁方长时间卡在串口驱动打开中（超过本次急停 0.2s 超时预算），且始终未产生可借用句柄
     let serial_mutex = crate::jobs::target_open_mutex(&service.target_open_locks, "COM7@115200");
@@ -5459,16 +5235,10 @@ fn serial_estop_polling_borrows_handle_registered_or_opens_after_lock_released()
         "timeout": 2.0
     });
     let new_service = |device: laser_device::FakeGrbl, calls: Arc<AtomicUsize>| {
-        Arc::new(
-            ApiService::new(
-                test_loopback_settings(),
-                laser_contracts::builtin_material_library(),
-            )
-            .with_transport_factory(Arc::new(move |_spec| {
-                calls.fetch_add(1, Ordering::AcqRel);
-                Ok(Box::new(device.clone()) as Box<dyn laser_device::DeviceTransport>)
-            })),
-        )
+        Arc::new(new_service_with_transport(move |_spec| {
+            calls.fetch_add(1, Ordering::AcqRel);
+            Ok(Box::new(device.clone()) as Box<dyn laser_device::DeviceTransport>)
+        }))
     };
 
     // 1) 持锁方在急停进入轮询后 80ms 登记句柄且一直不放锁：急停借这个句柄写 0x18，工厂不被调用
@@ -5607,13 +5377,9 @@ fn case_alias_targets_share_estop_epoch_open_lock_and_active_lookup() {
     let connect_release = SyncGate::default();
     let connect_release_bg = connect_release.clone();
 
-    let service = std::sync::Arc::new(
-        ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_preview_roots(vec![temp.path().to_path_buf()])
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+    let service = std::sync::Arc::new(new_service_with_preview_transport(
+        temp.path(),
+        move |_spec| {
             let idx = calls_bg.fetch_add(1, Ordering::AcqRel);
             if idx == 0 {
                 let svc = slot_bg.get().expect("svc");
@@ -5628,8 +5394,8 @@ fn case_alias_targets_share_estop_epoch_open_lock_and_active_lookup() {
             } else {
                 Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
             }
-        })),
-    );
+        },
+    ));
     let _ = slot.set(service.clone());
 
     service.workflows.lock().unwrap().insert(
@@ -5737,10 +5503,7 @@ fn registered_job_estop_latch_appends_followup_0x18_and_blocks_post_reset_lines(
     use laser_device::DeviceTransport as _;
     use std::time::{Duration, Instant};
 
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     let active_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(["ok"].map(str::to_owned)));
     active_dev.set_backpressure(Duration::from_millis(200));
     let cancel = laser_device::CancellationToken::default();
@@ -5814,13 +5577,9 @@ fn uncertain_job_id_estop_reconnect_eof_appends_physical_estop_warning_and_voice
     {
         let eof_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
         let eof_bg = eof_dev.clone();
-        let service = ApiService::new(
-            test_loopback_settings(),
-            laser_contracts::builtin_material_library(),
-        )
-        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+        let service = new_service_with_transport(move |_spec| {
             Ok(Box::new(eof_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
-        }));
+        });
 
         let spec = laser_device::ConnectionSpec::Tcp {
             host: "127.0.0.1".into(),
@@ -5880,12 +5639,7 @@ fn uncertain_job_id_estop_reconnect_eof_appends_physical_estop_warning_and_voice
         let unlock_bg = unlock_voice_dev.clone();
 
         let service = std::sync::Arc::new(
-            ApiService::new(
-                test_loopback_settings(),
-                laser_contracts::builtin_material_library(),
-            )
-            .with_runtime_db(db.clone())
-            .with_transport_factory(std::sync::Arc::new(move |spec| {
+            new_service_with_transport(move |spec| {
                 let svc = slot_bg.get().expect("svc");
                 if spec.canonical_target_key() == "127.0.0.1:2460" {
                     let _ = svc.set_voice_device_status(
@@ -5902,7 +5656,8 @@ fn uncertain_job_id_estop_reconnect_eof_appends_physical_estop_warning_and_voice
                     );
                     Ok(Box::new(unlock_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
                 }
-            })),
+            })
+            .with_runtime_db(db.clone()),
         );
         let _ = slot.set(service.clone());
 
@@ -5972,10 +5727,7 @@ fn blocked_sequential_writer_on_first_machine_never_delays_second_machine_0x18_i
     use laser_device::DeviceTransport as _;
     use std::time::{Duration, Instant};
 
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     let m1_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(["ok", "ok"].map(str::to_owned)));
     let m2_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
 
@@ -6138,10 +5890,7 @@ fn estop_only_takes_idle_persistent_session_when_target_open_mutex_is_acquired()
         banner_emitted: std::sync::atomic::AtomicBool::new(false),
         status_pending: std::sync::atomic::AtomicBool::new(false),
     });
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    );
+    let service = new_test_service();
     service.set_laser_connected_spec(&spec);
     service.store_persistent_session(crate::service::PersistentTargetSession {
         target_key: crate::machine_profiles::connection_target_key(&spec),
@@ -6335,56 +6084,51 @@ fn dry_run_breakpoint_cannot_resume_after_dry_run_disabled_but_resumes_in_dry_ru
     let factory_gate = next_gate_reached.clone();
     let factory_resume = next_is_resume.clone();
 
-    let service = ApiService::new(
-        test_loopback_settings(),
-        laser_contracts::builtin_material_library(),
-    )
-    .with_runtime_path(temp.path().to_path_buf())
-    .with_generated_root(gen_dir.clone())
-    .with_preview_roots(vec![gen_dir.clone()])
-    .with_transport_factory(Arc::new(move |_| {
-        factory_connects.fetch_add(1, Ordering::AcqRel);
-        let written = Arc::new(Mutex::new(Vec::new()));
-        factory_written.lock().unwrap().push(Vec::new());
-        let slot_idx = factory_written.lock().unwrap().len() - 1;
-        let written_sink = factory_written.clone();
+    let service = new_service_in_dir(&gen_dir)
+        .with_runtime_path(temp.path().to_path_buf())
+        .with_transport_factory(Arc::new(move |_| {
+            factory_connects.fetch_add(1, Ordering::AcqRel);
+            let written = Arc::new(Mutex::new(Vec::new()));
+            factory_written.lock().unwrap().push(Vec::new());
+            let slot_idx = factory_written.lock().unwrap().len() - 1;
+            let written_sink = factory_written.clone();
 
-        struct MirrorTransport {
-            inner: HoldLnDryRunGrbl,
-            written: Arc<Mutex<Vec<String>>>,
-            sink: Arc<Mutex<Vec<Vec<String>>>>,
-            slot_idx: usize,
-        }
-        impl laser_device::DeviceTransport for MirrorTransport {
-            fn write_line(&self, line: &str) -> Result<(), String> {
-                let res = self.inner.write_line(line);
-                let snap = self.written.lock().unwrap().clone();
-                self.sink.lock().unwrap()[self.slot_idx] = snap;
-                res
+            struct MirrorTransport {
+                inner: HoldLnDryRunGrbl,
+                written: Arc<Mutex<Vec<String>>>,
+                sink: Arc<Mutex<Vec<Vec<String>>>>,
+                slot_idx: usize,
             }
-            fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
-                self.inner.write_realtime(cmd)
+            impl laser_device::DeviceTransport for MirrorTransport {
+                fn write_line(&self, line: &str) -> Result<(), String> {
+                    let res = self.inner.write_line(line);
+                    let snap = self.written.lock().unwrap().clone();
+                    self.sink.lock().unwrap()[self.slot_idx] = snap;
+                    res
+                }
+                fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+                    self.inner.write_realtime(cmd)
+                }
+                fn read_line(&self) -> Result<Option<String>, String> {
+                    self.inner.read_line()
+                }
             }
-            fn read_line(&self) -> Result<Option<String>, String> {
-                self.inner.read_line()
-            }
-        }
 
-        let inner = HoldLnDryRunGrbl {
-            responses: Mutex::new(VecDeque::new()),
-            written: written.clone(),
-            hold_at_numbered_line: *factory_hold.lock().unwrap(),
-            gate_reached: factory_gate.lock().unwrap().clone(),
-            held_seen: AtomicBool::new(false),
-            is_resume: factory_resume.load(Ordering::Acquire),
-        };
-        Ok(Box::new(MirrorTransport {
-            inner,
-            written,
-            sink: written_sink,
-            slot_idx,
-        }))
-    }));
+            let inner = HoldLnDryRunGrbl {
+                responses: Mutex::new(VecDeque::new()),
+                written: written.clone(),
+                hold_at_numbered_line: *factory_hold.lock().unwrap(),
+                gate_reached: factory_gate.lock().unwrap().clone(),
+                held_seen: AtomicBool::new(false),
+                is_resume: factory_resume.load(Ordering::Acquire),
+            };
+            Ok(Box::new(MirrorTransport {
+                inner,
+                written,
+                sink: written_sink,
+                slot_idx,
+            }))
+        }));
 
     // 先标记已连接以允许通过 /api/settings 打开空跑开关
     service.set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {

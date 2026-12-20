@@ -23,6 +23,12 @@ import {
 } from "../repeatSendGuard.js";
 import { postJson, uploadRawFile } from "../api/client.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
+import {
+  buildConfirmSendPayload,
+  connectedChannelMismatchReason,
+  extractConfirmSendWarnings,
+  parseConfirmSendError,
+} from "../confirmSend.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { drawEstopContexts, estopTargetArgs } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
@@ -34,10 +40,8 @@ import { applyImagePreset } from "../qualityPresets.js";
 import { useEngraveRoute } from "../useEngraveRoute.js";
 import {
   MACHINE_FEATURES_EVENT,
-  connectedTargetMismatch,
   connectionSummaryView,
   connectionTargetKey,
-  describeConnectedTargetKey,
   resolveAirAssistCapability,
   resolveSoftLimitSendWarning,
 } from "../deviceConnection.js";
@@ -1087,13 +1091,10 @@ export function DrawPage({
   function blockIfDrawDeviceUnavailable(title) {
     const liveForm = formRef.current;
     const liveStatus = connectionStatusRef.current;
-    const elsewhereKey = connectedTargetMismatch(liveStatus, liveForm);
-    if (elsewhereKey) {
-      const { modeLabel, targetText } = describeConnectedTargetKey(elsewhereKey);
-      const selected = drawTargetReady(liveForm) ? drawTargetLabel(liveForm) : "未填写完整的通道";
-      const msg = `当前连着的是${modeLabel} ${targetText}，但所选通道是 ${selected}。请在连接面板切回已连接的通道，或先连接所选通道后再试。`;
-      setStatus(msg);
-      void showAlert(msg, { title, tone: "warning" });
+    const mismatchMsg = connectedChannelMismatchReason(liveStatus, liveForm);
+    if (mismatchMsg) {
+      setStatus(mismatchMsg);
+      void showAlert(mismatchMsg, { title, tone: "warning" });
       return true;
     }
     if (isExternalMachineBusy(liveStatus, inFlightJobsRef.current.size > 0)) {
@@ -1160,15 +1161,14 @@ export function DrawPage({
     const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
     inFlightJobsRef.current.set(workflowId, inFlight);
     try {
-      const res = await postJson("/api/workflow", {
-        action: "confirm_send",
-        workflow_id: workflowId,
-        confirmed: true,
-        ...drawConnectionPayload(form),
-        offline_sd: Boolean(offlineSd) && !isSerial(form),
-        run_in_background: true,
-        wait_for_response: true,
-      });
+      const res = await postJson(
+        "/api/workflow",
+        buildConfirmSendPayload(workflowId, drawConnectionPayload(form), {
+          offline_sd: Boolean(offlineSd) && !isSerial(form),
+          run_in_background: true,
+          wait_for_response: true,
+        }),
+      );
       const data = res.data || { success: false, result: `HTTP ${res.status}` };
       setConfirmOpen(false);
       if (isApprovalRequiredResponse(res)) {
@@ -1185,7 +1185,8 @@ export function DrawPage({
         startDrawJobPolling(workflowId, inFlight);
       } else {
         setJobStatusUnknown(false);
-        const isMachineMismatch = res.status === 409 && data?.detail?.error_code === "preview_machine_mismatch";
+        const sendError = parseConfirmSendError({ status: res.status, data }, "发送被拒绝");
+        const isMachineMismatch = sendError.kind === "preview_machine_mismatch";
         if (!isMachineMismatch) {
           setResult(data);
         }
@@ -1199,17 +1200,14 @@ export function DrawPage({
           }
         }
         if (res.ok && data.success) {
-          const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
-            ? data.result.send_result.warnings.filter((w) => typeof w === "string" && w.trim())
-            : [];
+          const sendWarnings = extractConfirmSendWarnings(data);
           const baseMsg = data.result?.speech || (offlineSd ? "已启动 SD 脱机加工，正在同步进度..." : "已开始雕刻下发，正在同步进度...");
           setStatus(sendWarnings.length > 0 ? `${baseMsg}；⚠️ ${sendWarnings.join("；")}` : baseMsg);
           startDrawJobPolling(workflowId, inFlight);
         } else {
-          const msg = (typeof data.result === "string" && data.result) || "发送被拒绝";
-          setStatus(msg);
+          setStatus(sendError.message);
           if (isMachineMismatch) {
-            void showAlert(msg, { title: "目标机器不一致 · 请重新生成预览", tone: "warning" });
+            void showAlert(sendError.message, { title: sendError.title, tone: "warning" });
           }
         }
       }
