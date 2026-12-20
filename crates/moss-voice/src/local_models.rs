@@ -9,14 +9,19 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+#[cfg(test)]
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::time::Duration;
 
 use serde::Serialize;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
+
+use crate::resumable_download::fetch_resumable;
 
 /// sherpa-onnx 官方发布地址（可在语音中心换成镜像；校验值不变）
 pub const DEFAULT_BASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
@@ -1783,13 +1788,13 @@ fn run_download(
         size: extra.size,
     }))
     .collect();
-    let parts: Vec<PathBuf> = items
+    let staged: Vec<PathBuf> = items
         .iter()
         .enumerate()
         // 文件名带任务号：取消后立刻重下时，旧线程收尾不会删掉新任务的临时文件
         .map(|(idx, item)| {
             staging.join(format!(
-                "{}-{generation}-{idx}-{}.part",
+                "{}-{generation}-{idx}-{}",
                 spec.id,
                 base_name(item.path)
             ))
@@ -1808,32 +1813,18 @@ fn run_download(
             report(Progress::Downloading { done: 0, total });
         }
         let mut offset = 0;
-        for (item, part) in items.iter().zip(&parts) {
+        for (item, dest) in items.iter().zip(&staged) {
             let progress = |done: u64| {
                 report(Progress::Downloading {
                     done: offset + done,
                     total,
                 })
             };
-            let mut last_err = None;
-            for (idx, base) in bases.iter().enumerate() {
-                if idx > 0 && cancel.load(Ordering::SeqCst) {
-                    break;
-                }
-                let url = format!("{base}/{}", item.path);
-                match fetch(item, &url, part, cancel, &progress) {
-                    Ok(()) => {
-                        last_err = None;
-                        break;
-                    }
-                    Err(err) => {
-                        last_err = Some(err);
-                    }
-                }
-            }
-            if let Some(err) = last_err {
-                return Err(err);
-            }
+            let urls: Vec<String> = bases
+                .iter()
+                .map(|base| format!("{base}/{}", item.path))
+                .collect();
+            fetch(item, &urls, dest, cancel, &progress)?;
             offset += item.size;
         }
         report(Progress::Verifying);
@@ -1841,15 +1832,18 @@ fn run_download(
         install(
             root,
             spec,
-            &parts[0],
-            &parts[1..],
+            &staged[0],
+            &staged[1..],
             generation,
             cancel,
             install_lock,
         )
     })();
-    for part in &parts {
-        let _ = fs::remove_file(part);
+    for dest in &staged {
+        let _ = fs::remove_file(dest);
+        let mut part_name = dest.file_name().map(|n| n.to_owned()).unwrap_or_default();
+        part_name.push(".part");
+        let _ = fs::remove_file(dest.with_file_name(part_name));
     }
     result
 }
@@ -1907,85 +1901,14 @@ pub(crate) fn safe_model_redirect_policy(
     })
 }
 
-pub(crate) fn fetch_verified_file(
-    url: &str,
-    expected_sha256: &str,
-    expected_size: u64,
-    part: &Path,
-    cancel: &AtomicBool,
-    progress: &dyn Fn(u64),
-) -> Result<(), String> {
-    let initial_loopback = is_loopback_test_base(url);
-    let initial_https = url.starts_with("https://");
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        // 阻塞客户端按每次读取计时，避免断流时无法取消，也不限制完整文件的下载时长。
-        .timeout(Duration::from_secs(20))
-        // GitHub / HuggingFace 发布资产会跳转到 CDN 存储地址；禁止降级协议与内网 SSRF，完整性由 SHA-256 保证
-        .redirect(safe_model_redirect_policy(initial_loopback, initial_https))
-        .build()
-        .map_err(|_| "无法创建网络客户端".to_owned())?;
-    let response = client.get(url).send().map_err(|error| {
-        if error.is_timeout() {
-            "连接超时，可换用镜像地址后重试".to_owned()
-        } else {
-            "无法连接下载地址，可检查网络或换用镜像地址".to_owned()
-        }
-    })?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("下载地址返回 HTTP {}", status.as_u16()));
-    }
-    let mut response = response;
-    let mut file = fs::File::create(part).map_err(|error| format!("写入失败：{error}"))?;
-    let mut hasher = Sha256::new();
-    let mut done = 0u64;
-    let mut buffer = vec![0u8; 256 * 1024];
-    let mut last_report = 0u64;
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            return Err("已取消".into());
-        }
-        let read = response
-            .read(&mut buffer)
-            .map_err(|_| "下载中断，请重试".to_owned())?;
-        if read == 0 {
-            break;
-        }
-        done += read as u64;
-        if done > expected_size {
-            return Err("下载的文件比预期大，已停止".into());
-        }
-        hasher.update(&buffer[..read]);
-        file.write_all(&buffer[..read])
-            .map_err(|error| format!("写入失败（磁盘空间不足？）：{error}"))?;
-        if done - last_report >= 1024 * 1024 || done == expected_size {
-            last_report = done;
-            progress(done);
-        }
-    }
-    file.flush().map_err(|error| format!("写入失败：{error}"))?;
-    drop(file);
-    if done != expected_size {
-        return Err(format!(
-            "下载不完整（{done} / {expected_size} 字节），请重试"
-        ));
-    }
-    let digest = hex(&hasher.finalize());
-    if digest != expected_sha256 {
-        return Err("SHA-256 校验不一致，文件已删除（可能被篡改或下载出错）".into());
-    }
-    Ok(())
-}
-
 fn fetch(
     item: &Item,
-    url: &str,
-    part: &Path,
+    urls: &[String],
+    dest: &Path,
     cancel: &AtomicBool,
     progress: &dyn Fn(u64),
 ) -> Result<(), String> {
-    fetch_verified_file(url, item.sha256, item.size, part, cancel, progress)
+    fetch_resumable(urls, item.sha256, item.size, dest, cancel, progress)
 }
 
 /// 压缩包内的路径是否安全（相对路径、无 `..`）。
@@ -2649,10 +2572,17 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!root.join("vad.onnx").exists(), "校验失败不安装");
-        let (url, _) = serve_once("HTTP/1.1 200 OK", "", b"01234".to_vec());
+        let url = serve_paths(vec![("asr-models/vad.onnx", b"01234".to_vec()); 4]);
         manager.download_spec(spec, &url).unwrap();
         assert!(
             matches!(wait(&manager), Some(Progress::Failed { message }) if message.contains("不完整"))
+        );
+        assert!(
+            fs::read_dir(root.join(".download"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "截断失败后 .part 临时文件已清理"
         );
         let (url, _) = serve_once("HTTP/1.1 404 Not Found", "", Vec::new());
         manager.download_spec(spec, &url).unwrap();
@@ -2671,6 +2601,96 @@ mod tests {
                 .download_spec(spec, "ftp://x")
                 .unwrap_err()
                 .contains("http")
+        );
+    }
+
+    #[test]
+    fn interrupted_model_download_resumes_range_without_double_part_suffix() {
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("models");
+        let manager = ModelManager::new(root.clone());
+        let body: Vec<u8> = (0..65_536u32).map(|i| (i % 251) as u8).collect();
+        let spec = spec_for(&body, Archive::File, "asr-models/vad.onnx", &[]);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen_ranges = Arc::new(Mutex::new(Vec::new()));
+        let seen_staging = Arc::new(Mutex::new(Vec::new()));
+        let ranges_srv = seen_ranges.clone();
+        let staging_srv = seen_staging.clone();
+        let download_dir = root.join(".download");
+        let body_srv = body.clone();
+        std::thread::spawn(move || {
+            for (round, stream) in listener.incoming().take(2).enumerate() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut range: Option<String> = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(val) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                        range = Some(val.trim().to_owned());
+                    }
+                }
+                if round == 1 {
+                    let mut names: Vec<String> = fs::read_dir(&download_dir)
+                        .unwrap()
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect();
+                    names.sort();
+                    *staging_srv.lock().unwrap() = names;
+                }
+                ranges_srv.lock().unwrap().push(range.clone());
+                if round == 0 {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body_srv.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&body_srv[..20_000]);
+                } else {
+                    let start: usize = range
+                        .as_deref()
+                        .unwrap_or("0-")
+                        .trim_end_matches('-')
+                        .parse()
+                        .unwrap();
+                    let payload = &body_srv[start..];
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{}\r\nConnection: close\r\n\r\n",
+                        payload.len(),
+                        body_srv.len() - 1,
+                        body_srv.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(payload);
+                }
+                let _ = stream.flush();
+            }
+        });
+
+        manager.download_spec(spec, &url).unwrap();
+        assert_eq!(wait(&manager), None);
+        assert_eq!(
+            *seen_ranges.lock().unwrap(),
+            vec![None, Some("20000-".to_owned())]
+        );
+        assert_eq!(
+            *seen_staging.lock().unwrap(),
+            vec!["test-1-0-vad.onnx.part".to_owned()],
+            "续传期间只生成单层 .part，不得出现 .part.part"
+        );
+        assert_eq!(fs::read(root.join("vad.onnx")).unwrap(), body);
+        assert!(
+            fs::read_dir(root.join(".download"))
+                .unwrap()
+                .next()
+                .is_none(),
+            "安装完成后临时文件已清理"
         );
     }
 

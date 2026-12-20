@@ -8,16 +8,16 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Value, json};
 
-use crate::local_models::fetch_verified_file;
 use crate::onejev::{
     RuntimeProgress, extract_zip_with_symlinks, linux_vulkan_loader_present, lock_mutex_with_wait,
     windows_vulkan_loader_present,
 };
+use crate::resumable_download::{downloaded_bytes, fetch_resumable};
 
 pub const SPEECH_CPP_RELEASE_TAG: &str = "v0.10.1";
 const SPEECH_GITHUB_RELEASE_BASE: &str =
@@ -214,7 +214,7 @@ pub fn ensure_speech_runtime(
 
     let staging = models_root.join(".download");
     fs::create_dir_all(&staging).map_err(|e| format!("创建运行时下载目录失败：{e}"))?;
-    let part = staging.join(format!("speech-runtime-{}.part", asset.file_name));
+    let archive = staging.join(format!("speech-runtime-{}", asset.file_name));
     let prefer_china_mirror = mirror_hint
         .is_some_and(|m| m.contains("hf-mirror") || m.contains("ghfast") || m.contains("mirror"));
     let bases = if prefer_china_mirror {
@@ -222,40 +222,26 @@ pub fn ensure_speech_runtime(
     } else {
         [SPEECH_GITHUB_RELEASE_BASE, SPEECH_GHFAST_MIRROR_BASE]
     };
-
-    let mut last_err = None;
-    for (idx, base) in bases.iter().enumerate() {
-        if idx > 0 && cancel.load(Ordering::SeqCst) {
-            break;
-        }
-        let url = format!("{base}/{}", asset.file_name);
-        let total = asset.size;
-        progress(RuntimeProgress::Downloading { done: 0, total });
-        match fetch_verified_file(&url, asset.sha256, asset.size, &part, cancel, &|done| {
-            progress(RuntimeProgress::Downloading { done, total })
-        }) {
-            Ok(()) => {
-                last_err = None;
-                break;
-            }
-            Err(err) => {
-                last_err = Some(err);
-            }
-        }
-    }
-    if let Some(err) = last_err {
-        let _ = fs::remove_file(&part);
-        return Err(format!(
-            "下载 Qwen3-TTS 原生推理引擎（speech.cpp）失败：{err}"
-        ));
-    }
+    let urls: Vec<String> = bases
+        .iter()
+        .map(|base| format!("{base}/{}", asset.file_name))
+        .collect();
+    let total = asset.size;
+    progress(RuntimeProgress::Downloading {
+        done: downloaded_bytes(&archive, total),
+        total,
+    });
+    fetch_resumable(&urls, asset.sha256, total, &archive, cancel, &|done| {
+        progress(RuntimeProgress::Downloading { done, total })
+    })
+    .map_err(|err| format!("下载 Qwen3-TTS 原生推理引擎（speech.cpp）失败：{err}"))?;
 
     let extract_root = models_root.join(format!(".extract-speech-{}", asset.platform_dir));
     let _ = fs::remove_dir_all(&extract_root);
     fs::create_dir_all(&extract_root).map_err(|e| format!("创建解压目录失败：{e}"))?;
 
     let unpack_res = (|| {
-        extract_zip_with_symlinks(&part, &extract_root, cancel, true)?;
+        extract_zip_with_symlinks(&archive, &extract_root, cancel, true)?;
         let extracted_bin = extract_root.join(speech_binary_name());
         if !extracted_bin.is_file() {
             return Err(format!("推理引擎压缩包缺少 {}", speech_binary_name()));
@@ -271,7 +257,7 @@ pub fn ensure_speech_runtime(
         Ok(())
     })();
 
-    let _ = fs::remove_file(&part);
+    let _ = fs::remove_file(&archive);
     let _ = fs::remove_dir_all(&extract_root);
     unpack_res?;
     Ok(target_bin)

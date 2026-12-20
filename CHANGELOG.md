@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 第 2A 批重构：模型下载统一断点续传、收窄机器档案本地存储并拆分材料实验室与摄像头页状态
+
+- **现象**：模型目录与三类本地运行时下载走不可续传的 `fetch_verified_file`，单次断流即从 0 重下；`deviceConnection.js` 与 `machineProfileSync.js` 保留晦涩 Symbol 重载与多余 `manual` 写入且 `syncVerifiedCapabilitiesFromSystemInfo` 省略 `storage` 时漏叠后端手填行程；`MaterialLabPage` 堆叠 56 个 `useState`，`CameraPage` 内联小智抓拍逻辑达 2,256 行。
+- **根因与修复**：`local_models`、`audio_cpp`、`onejev/runtime`、`speech_cpp` 全部迁至非自适应 `fetch_resumable` 并传入无后缀 staging `dest`（杜绝 `.part.part`，保留 SHA-256、长度、取消与 SSRF 重定向策略；行为变更：每地址重试由 1 次增为 4 次，首源不可达时切镜像更久；三类运行时失败/取消后保留 `.part` 供跨次续传，旧版本 `.part` 暂不自动清理；`local_models` 按任务号暂存且退出必删，仅单次调用内重试续传），删除 `fetch_verified_file`；`WORKSPACE_LIMITS_KEY` 读/广播收窄为纯硬件握手缓存（写入前保留未迁移的旧 `manual` 直至 r78 迁移后由 `stripMigratedLegacyLocalStorage` 清除），移除 Symbol 哨兵与位置重载；抽离 `useLabMatrixState.js`（`useState` 56→29）与 `useXiaozhiCapture.js`（`CameraPage` 2,256→1,927 行）。
+- **验证**：`check-crate-layers`、`check-repo-hygiene`、`rustfmt`、`moss-voice` `clippy -D warnings` 与 179 项单测（含新增 Range 续传无 `.part.part` 测试）、前端 ESLint 0 警告与 786 项单测、`camera.browser.mjs`、`usability-layout.browser.mjs` 及收尾级 `verify.mjs --finish --serial`。
+- **关联**：`crates/moss-voice/src/{local_models,audio_cpp,onejev,onejev/runtime,speech_cpp,resumable_download}.rs`、`frontend/src/{deviceConnection,machineProfileSync,useXiaozhiCapture}.js`、`frontend/src/components/material-lab/useLabMatrixState.js`、`frontend/src/pages/{CameraPage,MaterialLabPage}.jsx`、`frontend/tests/{deviceConnection,machineProfileSync}.test.mjs`。
+
 ### 第 1 批历史债务清理：消除测试竞态 sleep、删死代码与重复解析、拆分画板纯算法及暴露前端静默错误
 
 - **现象**：`stop_and_resume.rs` / `system_routes.rs` 存在约 40 处非轮询固定 sleep 易在 CI 抖动；`speaker.rs`、`JobRecord`/`TextTaskRecord` 代码分支、`export_material_json`、`execute_gemini_text` 与多处前端旧 `localStorage`/CSS 已无生产调用；`jev_feedback.rs` 与 `legacy_import.rs` 重复实现 JSON 校验；多处前端 `getJson`/`postJson` 挂死 `.catch` 并吞掉 `!res.ok` 错误；`draw_ai_cloud.rs` 混入 550 行纯图像/SVG 算法。

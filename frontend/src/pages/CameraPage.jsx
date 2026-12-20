@@ -24,10 +24,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { createPollRunner } from "../pollGuard.js";
 import { offerDrawReference } from "../drawReference.js";
 import { exportFile } from "../saveFile.js";
-import { voiceApi } from "../voiceApi.js";
 import { requestVoiceGoto } from "../voiceFocus.js";
 import { formatBytes, voiceErrorText } from "../voiceState.js";
 import {
@@ -39,32 +37,23 @@ import {
 } from "../cameraFrame.js";
 import { useUsbCamera } from "../useUsbCamera.js";
 import { useMjpegCamera } from "../useMjpegCamera.js";
+import { useXiaozhiCapture } from "../useXiaozhiCapture.js";
 import {
-  CAMERA_AUTO_GAP_MS,
-  CAMERA_AUTO_INTERVAL_MS,
-  CAMERA_FPS_WINDOW,
-  CAMERA_FRAME_POLL_MS,
   CAMERA_SOURCE_MJPEG,
   CAMERA_SOURCE_USB,
   CAMERA_SOURCE_XIAOZHI,
-  CAMERA_STATUS_POLL_MS,
   CAMERA_VIEW_PREFS_V2_KEY,
-  CAMERA_WINDOW_HIDDEN_EVENT,
   MJPEG_QUICK_PRESETS,
   USB_FPS_PRESETS,
   USB_RESOLUTION_PRESETS,
   applyMjpegQuickPreset,
   availableCameraSources,
-  cameraDevicesView,
   cameraDownloadFilename,
-  cameraEffectiveCaptureState,
-  cameraFpsView,
   cameraFrameSourceView,
   cameraTransformValue,
   mjpegCapabilitiesView,
   normalizeSourceViewPrefs,
   resolveInitialCameraSource,
-  shouldAutoCaptureNext,
 } from "../cameraState.js";
 
 const LEGACY_VIEW_PREFS_KEY = "moss_camera_view_prefs";
@@ -249,15 +238,7 @@ export function CameraPage({
   const isMjpegSource = effectiveSource === CAMERA_SOURCE_MJPEG;
   const isXiaozhiSource = effectiveSource === CAMERA_SOURCE_XIAOZHI;
 
-  const [builtinStatus, setBuiltinStatus] = useState(null);
-  const [statusError, setStatusError] = useState("");
-  const [selectedDeviceId, setSelectedDeviceId] = useState("");
-  const [frame, setFrame] = useState(null);
-  const [frameMeta, setFrameMeta] = useState(null);
-  const [capturing, setCapturing] = useState(false);
-  const [autoRefresh, setAutoRefresh] = useState(false);
   const [actionError, setActionError] = useState("");
-  const [startingServer, setStartingServer] = useState(false);
   const [savingFrame, setSavingFrame] = useState(false);
   const [allViewPrefs, setAllViewPrefs] = useState(() => readAllViewPrefs());
   const viewPrefs = allViewPrefs[effectiveSource] || DEFAULT_VIEW_PREFS;
@@ -267,9 +248,6 @@ export function CameraPage({
   const viewportRef = useRef(null);
   const dragPanRef = useRef(null);
   const mjpegUrlInputRef = useRef(null);
-  const [fpsView, setFpsView] = useState(null);
-  const [pageVisible, setPageVisible] = useState(() => (typeof document === "undefined" ? true : !document.hidden));
-  const arrivalsRef = useRef([]);
 
   // 局域网 MJPEG 表单受控状态（仅桌面主窗口可编辑；凭据保存后立即清空密码输入，地址变更清未存凭据）
   const [mjpegUrlInput, setMjpegUrlInput] = useState("");
@@ -281,12 +259,6 @@ export function CameraPage({
   const syncedMjpegRevRef = useRef(null);
 
   const mountedRef = useRef(true);
-  const selectedDeviceRef = useRef("");
-  const frameSeqRef = useRef(null);
-  const lastCaptureTriggeredAtRef = useRef(0);
-  const captureReqIdRef = useRef(0);
-  const activeFramePollRef = useRef(null);
-  const dismissedErrorSeqRef = useRef(null);
 
   const usb = useUsbCamera({
     active: isUsbSource,
@@ -298,6 +270,12 @@ export function CameraPage({
     active: isMjpegSource,
     isDesktop: effectiveDesktop,
     isRemote,
+  });
+
+  const xiaozhi = useXiaozhiCapture({
+    active: isXiaozhiSource,
+    hasXiaozhi: effectiveHasXiaozhi,
+    voiceMode,
   });
 
   useEffect(() => {
@@ -321,45 +299,23 @@ export function CameraPage({
 
   useEffect(() => {
     mountedRef.current = true;
-    const onVisibility = () => {
-      setPageVisible(!document.hidden);
-    };
-    const onWindowHidden = () => {
-      setAutoRefresh(false);
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener(CAMERA_WINDOW_HIDDEN_EVENT, onWindowHidden);
-    let disposed = false;
-    let unlistenTauri = null;
-    if (window.__TAURI__?.event?.listen) {
-      window.__TAURI__.event
-        .listen(CAMERA_WINDOW_HIDDEN_EVENT, onWindowHidden)
-        .then((unlisten) => {
-          if (disposed) unlisten();
-          else unlistenTauri = unlisten;
-        })
-        .catch(() => {
-          if (!disposed) setAutoRefresh(false);
-        });
-    }
     return () => {
-      disposed = true;
       mountedRef.current = false;
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener(CAMERA_WINDOW_HIDDEN_EVENT, onWindowHidden);
-      if (unlistenTauri) unlistenTauri();
     };
   }, []);
+
+  useEffect(() => {
+    if (isXiaozhiSource && xiaozhi.isOfficialMode) {
+      setActionError("");
+    }
+  }, [isXiaozhiSource, xiaozhi.isOfficialMode]);
 
   const handleSelectSource = useCallback((nextSource) => {
     if (!availableSources.includes(nextSource)) return;
     if (nextSource === effectiveSource) return;
     setActionError("");
     if (effectiveSource === CAMERA_SOURCE_XIAOZHI) {
-      captureReqIdRef.current += 1;
-      activeFramePollRef.current?.invalidate?.();
-      setCapturing(false);
-      setAutoRefresh(false);
+      xiaozhi.stop();
     }
     if (effectiveSource === CAMERA_SOURCE_USB) {
       usb.stop();
@@ -369,7 +325,7 @@ export function CameraPage({
     }
     setSource(nextSource);
     writeSavedSource(nextSource);
-  }, [availableSources, effectiveSource, usb, mjpeg]);
+  }, [availableSources, effectiveSource, xiaozhi, usb, mjpeg]);
 
   const handleSourceTabKeyDown = useCallback((event, currentTab) => {
     if (availableSources.length <= 1) return;
@@ -406,264 +362,6 @@ export function CameraPage({
     && !selectedUsbInList,
   );
 
-  const view = useMemo(() => cameraDevicesView(builtinStatus), [builtinStatus]);
-  const isOfficialMode = voiceMode === "official" || view.linkMode === "official";
-  const effectiveLinkMode = isOfficialMode ? "official" : view.linkMode;
-
-  useEffect(() => {
-    if (isOfficialMode) {
-      captureReqIdRef.current += 1;
-      activeFramePollRef.current?.invalidate?.();
-      frameSeqRef.current = null;
-      setCapturing(false);
-      setAutoRefresh(false);
-      setFrame(null);
-      setFrameMeta(null);
-      setActionError("");
-      arrivalsRef.current = [];
-      setFpsView(null);
-    }
-  }, [isOfficialMode]);
-
-  useEffect(() => {
-    if (!view.devices.length) {
-      if (selectedDeviceId !== "") setSelectedDeviceId("");
-      return;
-    }
-    const stillExists = view.devices.some((d) => d.deviceId === selectedDeviceId);
-    if (!selectedDeviceId || !stillExists) {
-      setSelectedDeviceId(view.defaultDeviceId);
-    }
-  }, [view.devices, view.defaultDeviceId, selectedDeviceId]);
-
-  const activeDevice = useMemo(
-    () => view.devices.find((d) => d.deviceId === selectedDeviceId) || null,
-    [view.devices, selectedDeviceId],
-  );
-
-  // 切换目标设备时重置画面与自动刷新，绝不静默触发另一台设备的摄像头
-  useEffect(() => {
-    selectedDeviceRef.current = selectedDeviceId;
-    captureReqIdRef.current += 1;
-    activeFramePollRef.current?.invalidate?.();
-    frameSeqRef.current = null;
-    dismissedErrorSeqRef.current = null;
-    setCapturing(false);
-    setFrame(null);
-    setFrameMeta(null);
-    setActionError("");
-    setAutoRefresh(false);
-    arrivalsRef.current = [];
-    setFpsView(null);
-  }, [selectedDeviceId]);
-
-  // 帧率只统计这一段连续刷新
-  useEffect(() => {
-    arrivalsRef.current = [];
-    setFpsView(null);
-  }, [autoRefresh]);
-
-  // 仅选中「小智抓拍」时才轮询内置语音状态，避免使用本机 USB 摄像头时做多余轮询
-  useEffect(() => {
-    if (!hasXiaozhi || !isXiaozhiSource || !pageVisible) return undefined;
-    const pollStatus = createPollRunner(async (isCurrent) => {
-      try {
-        const next = await voiceApi.builtinStatus();
-        if (mountedRef.current && isCurrent()) {
-          setBuiltinStatus(next);
-          setStatusError("");
-        }
-      } catch (err) {
-        if (mountedRef.current && isCurrent()) {
-          setStatusError(voiceErrorText(err));
-        }
-      }
-    });
-    void pollStatus();
-    const timer = setInterval(() => {
-      void pollStatus();
-    }, CAMERA_STATUS_POLL_MS);
-    return () => {
-      pollStatus.invalidate();
-      clearInterval(timer);
-    };
-  }, [hasXiaozhi, isXiaozhiSource, pageVisible]);
-
-  const isWaitingFrame = Boolean(capturing || frameMeta?.pending);
-
-  useEffect(() => {
-    if (!hasXiaozhi || !isXiaozhiSource || !selectedDeviceId || !pageVisible || isOfficialMode) {
-      activeFramePollRef.current = null;
-      return undefined;
-    }
-    const targetId = selectedDeviceId;
-    const pollFrame = createPollRunner(async (isCurrent) => {
-      try {
-        const afterSeq = frameSeqRef.current;
-        const next = await voiceApi.deviceRequest(
-          targetId,
-          "camera_frame",
-          afterSeq != null ? { after_seq: afterSeq } : undefined,
-        );
-        if (!mountedRef.current || !isCurrent() || selectedDeviceRef.current !== targetId) {
-          return;
-        }
-        const rawError = next?.last_error || null;
-        const errorSeq = next?.error_seq ?? null;
-        const nextError =
-          rawError && errorSeq != null && errorSeq === dismissedErrorSeqRef.current
-            ? null
-            : rawError;
-        if (nextError) {
-          setAutoRefresh(false);
-        }
-        const nextMeta = {
-          running: Boolean(next?.running),
-          online: Boolean(next?.online),
-          session_state: next?.session_state || null,
-          has_camera_tool: next?.has_camera_tool ?? null,
-          pending: Boolean(next?.pending),
-          last_error: nextError,
-          error_seq: errorSeq,
-        };
-        setFrameMeta((prev) =>
-          prev
-          && prev.running === nextMeta.running
-          && prev.online === nextMeta.online
-          && prev.session_state === nextMeta.session_state
-          && prev.has_camera_tool === nextMeta.has_camera_tool
-          && prev.pending === nextMeta.pending
-          && prev.last_error === nextMeta.last_error
-          && prev.error_seq === nextMeta.error_seq
-            ? prev
-            : nextMeta,
-        );
-        if (!next?.unchanged) {
-          if (next?.frame) {
-            if (autoRefresh && frameSeqRef.current !== next.frame.seq) {
-              arrivalsRef.current = [...arrivalsRef.current, Date.now()].slice(-CAMERA_FPS_WINDOW);
-              setFpsView(cameraFpsView(arrivalsRef.current));
-            }
-            frameSeqRef.current = next.frame.seq;
-            setFrame(next.frame);
-          } else {
-            frameSeqRef.current = null;
-            setFrame(null);
-          }
-        }
-      } catch (err) {
-        if (mountedRef.current && isCurrent() && selectedDeviceRef.current === targetId) {
-          setActionError(voiceErrorText(err));
-        }
-      }
-    });
-    activeFramePollRef.current = pollFrame;
-    void pollFrame();
-    const intervalMs = isWaitingFrame || autoRefresh ? CAMERA_FRAME_POLL_MS : 1500;
-    const timer = setInterval(() => {
-      void pollFrame();
-    }, intervalMs);
-    return () => {
-      pollFrame.invalidate();
-      if (activeFramePollRef.current === pollFrame) {
-        activeFramePollRef.current = null;
-      }
-      clearInterval(timer);
-    };
-  }, [hasXiaozhi, isXiaozhiSource, selectedDeviceId, isWaitingFrame, autoRefresh, pageVisible, isOfficialMode]);
-
-  const triggerCapture = useCallback(
-    async ({ silent = false } = {}) => {
-      const targetId = selectedDeviceRef.current;
-      if (!targetId) return false;
-      const reqId = captureReqIdRef.current + 1;
-      captureReqIdRef.current = reqId;
-      activeFramePollRef.current?.invalidate?.();
-      setCapturing(true);
-      if (!silent) setActionError("");
-      lastCaptureTriggeredAtRef.current = Date.now();
-      try {
-        await voiceApi.deviceRequest(targetId, "capture_photo");
-        if (
-          mountedRef.current &&
-          selectedDeviceRef.current === targetId &&
-          captureReqIdRef.current === reqId
-        ) {
-          setFrameMeta((prev) => ({ ...(prev || {}), pending: true, last_error: null }));
-          if (!activeFramePollRef.current?.isPending?.()) {
-            void activeFramePollRef.current?.();
-          }
-        }
-        return true;
-      } catch (err) {
-        if (
-          mountedRef.current &&
-          selectedDeviceRef.current === targetId &&
-          captureReqIdRef.current === reqId
-        ) {
-          setActionError(voiceErrorText(err));
-          setAutoRefresh(false);
-        }
-        return false;
-      } finally {
-        if (mountedRef.current && captureReqIdRef.current === reqId) {
-          setCapturing(false);
-        }
-      }
-    },
-    [],
-  );
-
-  const captureState = useMemo(
-    () =>
-      cameraEffectiveCaptureState({
-        linkMode: effectiveLinkMode,
-        running: view.running,
-        device: activeDevice,
-        frameView: frameMeta,
-      }),
-    [effectiveLinkMode, view.running, activeDevice, frameMeta],
-  );
-
-  const autoGate = useMemo(
-    () =>
-      shouldAutoCaptureNext({
-        autoEnabled: autoRefresh,
-        device: activeDevice,
-        frameView: frameMeta,
-        linkMode: effectiveLinkMode,
-        captureState,
-      }),
-    [autoRefresh, activeDevice, frameMeta, effectiveLinkMode, captureState],
-  );
-
-  // 串行自动刷新：上一帧完成且满间隔、窗口可见且小智空闲时才触发下一帧（收进系统托盘时自动停拍省电）
-  useEffect(() => {
-    if (!hasXiaozhi || !isXiaozhiSource || !autoRefresh || !pageVisible || isOfficialMode || !autoGate.allow || capturing) {
-      return undefined;
-    }
-    const elapsed = Date.now() - lastCaptureTriggeredAtRef.current;
-    const waitMs = Math.max(CAMERA_AUTO_GAP_MS, CAMERA_AUTO_INTERVAL_MS - elapsed);
-    const timer = setTimeout(() => {
-      if (mountedRef.current && !document.hidden) {
-        void triggerCapture({ silent: true });
-      }
-    }, waitMs);
-    return () => clearTimeout(timer);
-  }, [hasXiaozhi, isXiaozhiSource, autoRefresh, pageVisible, isOfficialMode, autoGate.allow, capturing, frame?.seq, triggerCapture]);
-
-  const handleToggleAuto = useCallback(() => {
-    if (autoRefresh) {
-      setAutoRefresh(false);
-      return;
-    }
-    dismissedErrorSeqRef.current = frameMeta?.error_seq ?? null;
-    lastCaptureTriggeredAtRef.current = 0;
-    setActionError("");
-    setFrameMeta((meta) => (meta ? { ...meta, last_error: null } : meta));
-    setAutoRefresh(true);
-  }, [autoRefresh, frameMeta?.error_seq]);
-
   const handleDismissError = useCallback(() => {
     if (isUsbSource) {
       setActionError("");
@@ -675,22 +373,23 @@ export function CameraPage({
       mjpeg.dismissError();
       return;
     }
-    dismissedErrorSeqRef.current = frameMeta?.error_seq ?? dismissedErrorSeqRef.current;
     setActionError("");
-    setStatusError("");
-    setFrameMeta((prev) => (prev ? { ...prev, last_error: null } : prev));
-  }, [isUsbSource, isMjpegSource, usb, mjpeg, frameMeta?.error_seq]);
+    xiaozhi.dismissError();
+  }, [isUsbSource, isMjpegSource, usb, mjpeg, xiaozhi]);
+
+  const { clearActionError: clearXiaozhiActionError } = xiaozhi;
 
   const hasExportableFrame = isUsbSource
     ? usb.isLive
     : isMjpegSource
       ? (mjpeg.isStreaming && mjpeg.hasFrame)
-      : Boolean(frame?.data_url);
+      : Boolean(xiaozhi.frame?.data_url);
 
   const handleDownloadFrame = useCallback(async () => {
     if (!hasExportableFrame || savingFrame) return;
     setSavingFrame(true);
     setActionError("");
+    if (isXiaozhiSource) clearXiaozhiActionError();
     try {
       if (isUsbSource) {
         const { blob } = await exportVideoFramePng(usb.videoRef.current, viewPrefs);
@@ -701,9 +400,9 @@ export function CameraPage({
         const filename = cameraDownloadFilename(null, "局域网摄像头", "image/png");
         await exportFile(blob, filename, "摄像头照片");
       } else {
-        const blob = await exportImageFramePng(frame, viewPrefs);
+        const blob = await exportImageFramePng(xiaozhi.frame, viewPrefs);
         if (!blob) return;
-        const filename = cameraDownloadFilename(frame, activeDevice?.title || "", "image/png");
+        const filename = cameraDownloadFilename(xiaozhi.frame, xiaozhi.activeDevice?.title || "", "image/png");
         await exportFile(blob, filename, "摄像头照片");
       }
     } catch (err) {
@@ -720,18 +419,21 @@ export function CameraPage({
     savingFrame,
     isUsbSource,
     isMjpegSource,
+    isXiaozhiSource,
+    clearXiaozhiActionError,
     usb.videoRef,
     usb.activeDeviceLabel,
     mjpeg.latestBlobRef,
     viewPrefs,
-    frame,
-    activeDevice?.title,
+    xiaozhi.frame,
+    xiaozhi.activeDevice?.title,
   ]);
 
   const handleOfferDrawReference = useCallback(async () => {
     if (!onNavigate || !hasExportableFrame || savingFrame) return;
     setSavingFrame(true);
     setActionError("");
+    if (isXiaozhiSource) clearXiaozhiActionError();
     try {
       if (isUsbSource) {
         const captured = await captureVideoReferenceDataUrl(usb.videoRef.current);
@@ -762,12 +464,12 @@ export function CameraPage({
         });
       } else {
         offerDrawReference({
-          dataUrl: frame.data_url,
-          width: Number(frame.width) || 0,
-          height: Number(frame.height) || 0,
+          dataUrl: xiaozhi.frame.data_url,
+          width: Number(xiaozhi.frame.width) || 0,
+          height: Number(xiaozhi.frame.height) || 0,
           mirror: Boolean(viewPrefs.mirror),
           flip180: Boolean(viewPrefs.flip180),
-          device: activeDevice?.title || "",
+          device: xiaozhi.activeDevice?.title || "",
         });
       }
       onNavigate("/draw");
@@ -786,42 +488,17 @@ export function CameraPage({
     savingFrame,
     isUsbSource,
     isMjpegSource,
+    isXiaozhiSource,
+    clearXiaozhiActionError,
     usb.videoRef,
     usb.activeDeviceLabel,
     mjpeg.latestBlobRef,
     mjpeg.resolution,
     viewPrefs.mirror,
     viewPrefs.flip180,
-    frame,
-    activeDevice?.title,
+    xiaozhi.frame,
+    xiaozhi.activeDevice?.title,
   ]);
-
-  const handleClearFrame = useCallback(async () => {
-    const targetId = selectedDeviceRef.current;
-    if (!targetId) return;
-    captureReqIdRef.current += 1;
-    activeFramePollRef.current?.invalidate?.();
-    dismissedErrorSeqRef.current = null;
-    setCapturing(false);
-    setAutoRefresh(false);
-    setActionError("");
-    setFrameMeta((prev) => (prev ? { ...prev, pending: false, last_error: null, error_seq: null } : null));
-    try {
-      await voiceApi.deviceRequest(targetId, "clear_camera_frame");
-      if (mountedRef.current && selectedDeviceRef.current === targetId) {
-        activeFramePollRef.current?.invalidate?.();
-        frameSeqRef.current = null;
-        setFrame(null);
-        setFrameMeta((prev) =>
-          prev ? { ...prev, pending: false, last_error: null, error_seq: null } : null,
-        );
-      }
-    } catch (err) {
-      if (mountedRef.current && selectedDeviceRef.current === targetId) {
-        setActionError(voiceErrorText(err));
-      }
-    }
-  }, []);
 
   const clampZoomPan = useCallback((x, y, scale) => {
     if (scale <= ZOOM_MIN) return { x: 0, y: 0 };
@@ -913,25 +590,6 @@ export function CameraPage({
     setOverlayMode((prev) => OVERLAY_MODES[(OVERLAY_MODES.indexOf(prev) + 1) % OVERLAY_MODES.length]);
   }, []);
 
-  const handleStartBuiltin = useCallback(async () => {
-    setStartingServer(true);
-    setActionError("");
-    try {
-      const next = await voiceApi.builtinStart();
-      if (mountedRef.current) {
-        setBuiltinStatus(next);
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setActionError(voiceErrorText(err));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setStartingServer(false);
-      }
-    }
-  }, []);
-
   const updateViewPref = useCallback((key) => {
     setAllViewPrefs((prev) => {
       const current = prev[effectiveSource] || { mirror: false, flip180: false };
@@ -944,15 +602,15 @@ export function CameraPage({
     });
   }, [effectiveSource]);
 
-  const sourceBadge = cameraFrameSourceView(frame);
+  const sourceBadge = cameraFrameSourceView(xiaozhi.frame);
   const imgTransform = cameraTransformValue(viewPrefs);
   const displayError = isUsbSource
     ? (actionError || usb.error)
     : isMjpegSource
       ? (actionError || mjpeg.error)
-      : (actionError || frameMeta?.last_error || statusError);
-  const effectiveCanCapture = captureState.canCapture;
-  const disabledHint = captureState.disabledReason;
+      : (actionError || xiaozhi.error);
+  const effectiveCanCapture = xiaozhi.captureState.canCapture;
+  const disabledHint = xiaozhi.captureState.disabledReason;
 
   const trimmedMjpegUrl = mjpegUrlInput.trim();
   const mjpegIsHttpsUrl = /^https:\/\//i.test(trimmedMjpegUrl);
@@ -1121,7 +779,7 @@ export function CameraPage({
 
   return (
     <div className="ob-page camera-page" id="camera-page">
-      {isXiaozhiSource && isOfficialMode && (
+      {isXiaozhiSource && xiaozhi.isOfficialMode && (
         <section className="camera-banner ob-card" role="status" id="camera-official-banner">
           <div className="camera-banner-text">
             <AlertTriangle size={16} aria-hidden="true" />
@@ -1143,7 +801,7 @@ export function CameraPage({
         </section>
       )}
 
-      {isXiaozhiSource && !isOfficialMode && !view.running && builtinStatus && (
+      {isXiaozhiSource && !xiaozhi.isOfficialMode && !xiaozhi.view.running && xiaozhi.builtinStatus && (
         <section className="camera-banner ob-card" role="status" id="camera-stopped-banner">
           <div className="camera-banner-text">
             <AlertTriangle size={16} aria-hidden="true" />
@@ -1153,19 +811,22 @@ export function CameraPage({
             type="button"
             className="btn btn-hud-primary"
             id="camera-start-builtin-btn"
-            disabled={startingServer}
-            onClick={handleStartBuiltin}
+            disabled={xiaozhi.startingServer}
+            onClick={() => {
+              setActionError("");
+              void xiaozhi.startBuiltin();
+            }}
           >
-            {startingServer ? "正在启动…" : "启动内置语音服务"}
+            {xiaozhi.startingServer ? "正在启动…" : "启动内置语音服务"}
           </button>
         </section>
       )}
 
-      {isXiaozhiSource && !isOfficialMode && view.pendingCount > 0 && (
+      {isXiaozhiSource && !xiaozhi.isOfficialMode && xiaozhi.view.pendingCount > 0 && (
         <section className="camera-banner camera-banner--info ob-card" role="status">
           <div className="camera-banner-text">
             <Sparkles size={16} aria-hidden="true" />
-            <span>有 {view.pendingCount} 台新的小智设备在等你允许，允许后才能看它的摄像头。</span>
+            <span>有 {xiaozhi.view.pendingCount} 台新的小智设备在等你允许，允许后才能看它的摄像头。</span>
           </div>
           {onNavigate && (
             <button
@@ -1606,9 +1267,9 @@ export function CameraPage({
             >
               <div className="camera-section-head">
                 <h2>小智设备</h2>
-                <span className="ob-pill ob-pill--off">{view.devices.length} 台已允许</span>
+                <span className="ob-pill ob-pill--off">{xiaozhi.view.devices.length} 台已允许</span>
               </div>
-              {view.devices.length === 0 ? (
+              {xiaozhi.view.devices.length === 0 ? (
                 <div className="camera-empty-devices" id="camera-no-devices">
                   <p>还没有已允许的小智设备。</p>
                   <small>插上 USB 线在「语音中心 → 设备」一键配网并指向本机，开机后点一次允许即可。</small>
@@ -1628,12 +1289,12 @@ export function CameraPage({
                 </div>
               ) : (
                 <div className="camera-device-list" role="listbox" aria-label="已允许的小智设备">
-                  {view.devices.map((dev) => {
-                    const selected = dev.deviceId === selectedDeviceId;
-                    const liveOnline = selected ? captureState.online : dev.online;
-                    const liveCanCapture = selected ? captureState.canCapture : dev.canCapture;
-                    const liveStateLabel = selected ? captureState.sessionStateLabel : (dev.online ? dev.sessionStateLabel : "离线");
-                    const liveHasCamera = selected ? captureState.hasCameraTool : dev.hasCameraTool;
+                  {xiaozhi.view.devices.map((dev) => {
+                    const selected = dev.deviceId === xiaozhi.selectedDeviceId;
+                    const liveOnline = selected ? xiaozhi.captureState.online : dev.online;
+                    const liveCanCapture = selected ? xiaozhi.captureState.canCapture : dev.canCapture;
+                    const liveStateLabel = selected ? xiaozhi.captureState.sessionStateLabel : (dev.online ? dev.sessionStateLabel : "离线");
+                    const liveHasCamera = selected ? xiaozhi.captureState.hasCameraTool : dev.hasCameraTool;
                     return (
                       <button
                         key={dev.deviceId}
@@ -1641,7 +1302,10 @@ export function CameraPage({
                         role="option"
                         aria-selected={selected}
                         className={`camera-device-item${selected ? " is-selected" : ""}`}
-                        onClick={() => setSelectedDeviceId(dev.deviceId)}
+                        onClick={() => {
+                          setActionError("");
+                          xiaozhi.selectDevice(dev.deviceId);
+                        }}
                       >
                         <div className="camera-device-row">
                           <strong>{dev.title}</strong>
@@ -1668,15 +1332,15 @@ export function CameraPage({
 
               <div className="camera-service-row">
                 <span
-                  className={`ob-pill ${!isOfficialMode && view.running ? TONE_CLASS.ok : TONE_CLASS.off}`}
+                  className={`ob-pill ${!xiaozhi.isOfficialMode && xiaozhi.view.running ? TONE_CLASS.ok : TONE_CLASS.off}`}
                   id="camera-service-pill"
-                  title={!isOfficialMode && view.running ? `内置语音端口 ${view.httpPort}` : undefined}
+                  title={!xiaozhi.isOfficialMode && xiaozhi.view.running ? `内置语音端口 ${xiaozhi.view.httpPort}` : undefined}
                 >
                   <Radio size={12} aria-hidden="true" />
                   <span>
-                    {isOfficialMode
+                    {xiaozhi.isOfficialMode
                       ? "当前为官方链路"
-                      : view.running
+                      : xiaozhi.view.running
                         ? "内置语音运行中"
                         : "内置语音未启动"}
                   </span>
@@ -1791,24 +1455,25 @@ export function CameraPage({
                 <>
                   <button
                     type="button"
-                    className={`btn ${isWaitingFrame ? "btn-ghost" : "btn-hud-primary"} camera-capture-btn`}
+                    className={`btn ${xiaozhi.isWaitingFrame ? "btn-ghost" : "btn-hud-primary"} camera-capture-btn`}
                     id="camera-capture-btn"
-                    disabled={!isWaitingFrame && !effectiveCanCapture}
+                    disabled={!xiaozhi.isWaitingFrame && !effectiveCanCapture}
                     onClick={() => {
-                      if (isWaitingFrame) void handleClearFrame();
-                      else void triggerCapture({ silent: false });
+                      setActionError("");
+                      if (xiaozhi.isWaitingFrame) void xiaozhi.clearFrame();
+                      else void xiaozhi.triggerCapture({ silent: false });
                     }}
                     title={
-                      isWaitingFrame
+                      xiaozhi.isWaitingFrame
                         ? "取消当前等待中的抓拍请求并清除未完成票据"
                         : !effectiveCanCapture
                           ? disabledHint || "请先选择在线且支持拍照的小智设备"
-                          : captureState.hasCameraTool === null
+                          : xiaozhi.captureState.hasCameraTool === null
                             ? "正在同步设备能力清单；点击抓拍会自动触发同步并拍照"
                             : "让小智拍一张当前画面"
                     }
                   >
-                    {isWaitingFrame ? (
+                    {xiaozhi.isWaitingFrame ? (
                       <>
                         <X size={15} aria-hidden="true" />
                         <span>取消等待</span>
@@ -1822,19 +1487,22 @@ export function CameraPage({
                   </button>
                   <button
                     type="button"
-                    className={`btn ${autoRefresh ? "btn-hud-primary" : "btn-ghost"} camera-auto-btn`}
+                    className={`btn ${xiaozhi.autoRefresh ? "btn-hud-primary" : "btn-ghost"} camera-auto-btn`}
                     id="camera-auto-toggle"
-                    aria-pressed={autoRefresh}
-                    disabled={!effectiveCanCapture && !autoRefresh}
-                    onClick={handleToggleAuto}
+                    aria-pressed={xiaozhi.autoRefresh}
+                    disabled={!effectiveCanCapture && !xiaozhi.autoRefresh}
+                    onClick={() => {
+                      if (!xiaozhi.autoRefresh) setActionError("");
+                      xiaozhi.toggleAuto();
+                    }}
                     title={
-                      !effectiveCanCapture && !autoRefresh
+                      !effectiveCanCapture && !xiaozhi.autoRefresh
                         ? disabledHint || "请先选择在线且支持拍照的小智设备"
                         : "上一张传回后自动续拍；你和小智说话时会自动暂停"
                     }
                   >
-                    {autoRefresh ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-                    <span>{autoRefresh ? "停止连续刷新" : "连续刷新"}</span>
+                    {xiaozhi.autoRefresh ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+                    <span>{xiaozhi.autoRefresh ? "停止连续刷新" : "连续刷新"}</span>
                   </button>
                 </>
               )}
@@ -1951,9 +1619,12 @@ export function CameraPage({
                   className="camera-icon-btn"
                   id="camera-clear-btn"
                   aria-label="清空画面"
-                  title={!frame ? "当前没有画面需要清空" : "清空画面"}
-                  disabled={!frame}
-                  onClick={handleClearFrame}
+                  title={!xiaozhi.frame ? "当前没有画面需要清空" : "清空画面"}
+                  disabled={!xiaozhi.frame}
+                  onClick={() => {
+                    setActionError("");
+                    void xiaozhi.clearFrame();
+                  }}
                 >
                   <Trash2 size={14} aria-hidden="true" />
                 </button>
@@ -1981,14 +1652,14 @@ export function CameraPage({
               局域网视频设置已修改，请先点击左侧「保存设置」后再连接。
             </p>
           )}
-          {isXiaozhiSource && disabledHint && Boolean(frame?.data_url) && !isOfficialMode && view.running && (
+          {isXiaozhiSource && disabledHint && Boolean(xiaozhi.frame?.data_url) && !xiaozhi.isOfficialMode && xiaozhi.view.running && (
             <p className="camera-hint camera-hint--warn" id="camera-disabled-reason">
               {disabledHint}
             </p>
           )}
-          {isXiaozhiSource && autoRefresh && autoGate.pausedReason && (
+          {isXiaozhiSource && xiaozhi.autoRefresh && xiaozhi.autoGate.pausedReason && (
             <p className="camera-hint camera-hint--info" id="camera-auto-paused-reason">
-              {autoGate.pausedReason}
+              {xiaozhi.autoGate.pausedReason}
             </p>
           )}
           {displayError && (
@@ -2144,7 +1815,7 @@ export function CameraPage({
               </>
             ) : (
               <>
-                {frame?.data_url ? (
+                {xiaozhi.frame?.data_url ? (
                   <div
                     className="camera-stage-pan"
                     style={
@@ -2154,8 +1825,8 @@ export function CameraPage({
                     }
                   >
                     <CameraFrame
-                      src={frame.data_url}
-                      alt={`${activeDevice?.title || "小智设备"} 摄像头画面`}
+                      src={xiaozhi.frame.data_url}
+                      alt={`${xiaozhi.activeDevice?.title || "小智设备"} 摄像头画面`}
                       transform={imgTransform}
                     />
                   </div>
@@ -2163,7 +1834,7 @@ export function CameraPage({
                   <div className="camera-placeholder" id="camera-placeholder">
                     <Camera size={36} aria-hidden="true" />
                     <strong>
-                      {isWaitingFrame
+                      {xiaozhi.isWaitingFrame
                         ? "正在等小智拍照并传回画面…"
                         : effectiveCanCapture
                           ? "点上方「抓拍」看当前画面"
@@ -2176,31 +1847,31 @@ export function CameraPage({
                     </span>
                   </div>
                 )}
-                {(frame || autoRefresh) && (
+                {(xiaozhi.frame || xiaozhi.autoRefresh) && (
                   <div className="camera-overlay camera-overlay--top">
-                    {frame ? (
+                    {xiaozhi.frame ? (
                       <span className={`ob-pill ${TONE_CLASS[sourceBadge.tone] || TONE_CLASS.off}`} id="camera-source-pill">
                         {sourceBadge.label}
                       </span>
                     ) : <span />}
-                    {autoRefresh && (
+                    {xiaozhi.autoRefresh && (
                       <span
                         className="ob-pill ob-pill--ok"
                         id="camera-live-pill"
                         title="小智固件只有拍照没有视频流：连续刷新是一张接一张抓拍，帧率取决于小智拍照和上传的速度"
                       >
-                        连续刷新中{fpsView ? ` · ${fpsView.text}` : ""}
+                        连续刷新中{xiaozhi.fpsView ? ` · ${xiaozhi.fpsView.text}` : ""}
                       </span>
                     )}
                   </div>
                 )}
-                {frame && (
+                {xiaozhi.frame && (
                   <div className="camera-overlay camera-overlay--bottom">
                     <span className="camera-meta-chip" id="camera-resolution">
-                      {frame.width} × {frame.height}
+                      {xiaozhi.frame.width} × {xiaozhi.frame.height}
                     </span>
-                    <span className="camera-meta-chip">{formatBytes(frame.size_bytes || 0)}</span>
-                    <span className="camera-meta-chip">抓拍于 {formatCaptureTime(frame.captured_at)}</span>
+                    <span className="camera-meta-chip">{formatBytes(xiaozhi.frame.size_bytes || 0)}</span>
+                    <span className="camera-meta-chip">抓拍于 {formatCaptureTime(xiaozhi.frame.captured_at)}</span>
                   </div>
                 )}
               </>
@@ -2231,18 +1902,18 @@ export function CameraPage({
             )}
           </div>
 
-          {isXiaozhiSource && frame?.source === "voice" && (frame.question || frame.summary) && (
+          {isXiaozhiSource && xiaozhi.frame?.source === "voice" && (xiaozhi.frame.question || xiaozhi.frame.summary) && (
             <div className="camera-voice-qa" id="camera-voice-qa">
-              {frame.question && (
+              {xiaozhi.frame.question && (
                 <div className="camera-qa-row">
                   <span className="camera-qa-label">语音提问</span>
-                  <p>{frame.question}</p>
+                  <p>{xiaozhi.frame.question}</p>
                 </div>
               )}
-              {frame.summary && (
+              {xiaozhi.frame.summary && (
                 <div className="camera-qa-row">
                   <span className="camera-qa-label">视觉回答</span>
-                  <p>{frame.summary}</p>
+                  <p>{xiaozhi.frame.summary}</p>
                 </div>
               )}
             </div>

@@ -251,12 +251,15 @@ test("串口可用性按后端宿主判定：仅 Tauri 安卓本地宿主隐藏�
   assert.equal(isHostSerialAvailable({ win: tauriDesktopWin, nav: macNav, remote: false }), true);
 });
 
-test("雕刻机有效行程按连接目标分桶保存：手填优先于固件、再次握手不覆盖手填、兼容旧格式迁移与 16 目标淘汰", async () => {
+test("雕刻机有效行程按连接目标分桶保存：localStorage 仅存硬件缓存、后端手填优先于固件、再次握手不丢后端手填与 16 目标淘汰", async () => {
   const {
     WORKSPACE_LIMITS_KEY,
     connectionTargetKey,
     formatWorkspaceLimitsLabel,
+    overlayBackendManualTravel,
+    readRawLocalWorkspaceLimitsStore,
     readWorkspaceLimitsStore,
+    registerBackendWorkspaceManualReader,
     resolveWorkspaceLimitsForTarget,
     syncHardwareWorkspaceLimits,
     workspaceLimitsExceedsHardwareWarning,
@@ -264,8 +267,9 @@ test("雕刻机有效行程按连接目标分桶保存：手填优先于固件�
   const store = memoryStorage();
   const targetA = { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" };
   const targetB = { connection_mode: "serial", port: "COM3", baudrate: "115200" };
+  const keyA = connectionTargetKey(targetA);
 
-  assert.equal(connectionTargetKey(targetA), "network:192.0.2.10:23");
+  assert.equal(keyA, "network:192.0.2.10:23");
   assert.equal(connectionTargetKey(targetB), "serial:COM3:115200");
   assert.deepEqual(readWorkspaceLimitsStore(store), { targets: {} });
   const initialA = resolveWorkspaceLimitsForTarget(store, targetA);
@@ -274,20 +278,31 @@ test("雕刻机有效行程按连接目标分桶保存：手填优先于固件�
   assert.deepEqual(initialA.sources, { x: "default", y: "default", z: "default" });
   assert.equal(formatWorkspaceLimitsLabel(initialA), "默认 100");
 
-  // 1. 固件上报 300×200，targetA 用固件值，targetB 仍默认 100
+  // 1. 固件上报 300×200，targetA 用固件值且 localStorage 不含 manual 键，targetB 仍默认 100
   const hwA = syncHardwareWorkspaceLimits({ x_travel_mm: 300, y_travel_mm: 200 }, targetA, store);
   assert.equal(hwA.x_travel_mm, 300);
   assert.equal(hwA.y_travel_mm, 200);
   assert.deepEqual(hwA.sources, { x: "hardware", y: "hardware", z: "default" });
   assert.equal(formatWorkspaceLimitsLabel(hwA), "固件 300×200");
   assert.equal(workspaceLimitsExceedsHardwareWarning(hwA), "");
+  assert.equal("manual" in JSON.parse(store.getItem(WORKSPACE_LIMITS_KEY)).targets[keyA], false);
   assert.equal(resolveWorkspaceLimitsForTarget(store, targetB).x_travel_mm, 100);
 
-  // 2. targetA 存在手填行程 400×300（后端档案叠加或旧版缓存）：手填优先于固件，且提示大于固件行程
-  const seeded = readWorkspaceLimitsStore(store);
-  seeded.targets[connectionTargetKey(targetA)].manual = { x: 400, y: 300 };
-  store.setItem(WORKSPACE_LIMITS_KEY, JSON.stringify(seeded));
-  const manA = resolveWorkspaceLimitsForTarget(store, targetA);
+  // 2. localStorage 里即使残留旧版 manual 字段，硬件缓存读入口也忽略它（旧手填由 r78 一次性迁移到后端）
+  const withLegacyManual = JSON.parse(store.getItem(WORKSPACE_LIMITS_KEY));
+  withLegacyManual.targets[keyA].manual = { x: 400, y: 300 };
+  store.setItem(WORKSPACE_LIMITS_KEY, JSON.stringify(withLegacyManual));
+  assert.equal(readRawLocalWorkspaceLimitsStore(store).targets[keyA].manual, undefined);
+  assert.equal(resolveWorkspaceLimitsForTarget(store, targetA).x_travel_mm, 300);
+
+  // 3. 后端档案叠加手填行程 400×300：手填优先于固件，且提示大于固件行程
+  const backendProfiles = {
+    targets: {
+      [keyA]: { manual_travel: { x_travel_mm: 400, y_travel_mm: 300 }, updated_at: 20 },
+    },
+  };
+  const mergedA = overlayBackendManualTravel(readRawLocalWorkspaceLimitsStore(store), backendProfiles);
+  const manA = resolveWorkspaceLimitsForTarget(mergedA, targetA);
   assert.equal(manA.x_travel_mm, 400);
   assert.equal(manA.y_travel_mm, 300);
   assert.deepEqual(manA.sources, { x: "manual", y: "manual", z: "default" });
@@ -298,34 +313,48 @@ test("雕刻机有效行程按连接目标分桶保存：手填优先于固件�
     "大于固件报告的 300×200 mm，发送时仍按固件行程拦截",
   );
 
-  // 3. 再次握手（固件改为 320×200）：只更新 hardware，绝不覆盖已有的 400×300 手填槽位
-  const reProbedA = syncHardwareWorkspaceLimits({ x_travel_mm: 320, y_travel_mm: 200 }, targetA, store);
-  assert.equal(reProbedA.x_travel_mm, 400);
-  assert.equal(reProbedA.y_travel_mm, 300);
-  assert.deepEqual(reProbedA.hardware, { x: 320, y: 200, z: null });
-  assert.equal(
-    workspaceLimitsExceedsHardwareWarning(reProbedA),
-    "大于固件报告的 320×200 mm，发送时仍按固件行程拦截",
-  );
+  // 4. 默认存储下再次握手（固件改为 320×200）：localStorage 只写 hardware（不写 manual），返回值保留后端手填 400×300
+  const prevLocalStorage = globalThis.localStorage;
+  try {
+    globalThis.localStorage = store;
+    registerBackendWorkspaceManualReader(() => backendProfiles);
+    const reProbedA = syncHardwareWorkspaceLimits({ x_travel_mm: 320, y_travel_mm: 200 }, targetA);
+    assert.equal(reProbedA.x_travel_mm, 400);
+    assert.equal(reProbedA.y_travel_mm, 300);
+    assert.deepEqual(reProbedA.hardware, { x: 320, y: 200, z: null });
+    assert.equal(
+      workspaceLimitsExceedsHardwareWarning(reProbedA),
+      "大于固件报告的 320×200 mm，发送时仍按固件行程拦截",
+    );
+    const persistedAfterProbe = JSON.parse(store.getItem(WORKSPACE_LIMITS_KEY));
+    assert.deepEqual(persistedAfterProbe.targets[keyA].hardware, { x: 320, y: 200 });
+    // 未完成 r78 迁移前保留原 JSON 里的旧 manual，防止被握手提前抹掉；读入口仍不暴露它
+    assert.deepEqual(persistedAfterProbe.targets[keyA].manual, { x: 400, y: 300 });
+    assert.equal(readRawLocalWorkspaceLimitsStore(store).targets[keyA].manual, undefined);
+  } finally {
+    registerBackendWorkspaceManualReader(null);
+    if (prevLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLocalStorage;
+  }
 
-  // 4. 在 targetB 握手单轴（仅 X=260）：targetB 的 Y 回退默认 100，不影响 targetA 的记录
+  // 5. 在 targetB 握手单轴（仅 X=260）：targetB 的 Y 回退默认 100，不影响 targetA 的硬件记录
   const singleB = syncHardwareWorkspaceLimits({ x_travel_mm: 260 }, targetB, store);
   assert.equal(singleB.x_travel_mm, 260);
   assert.equal(singleB.y_travel_mm, 100);
   assert.deepEqual(singleB.sources, { x: "hardware", y: "default", z: "default" });
-  assert.equal(resolveWorkspaceLimitsForTarget(store, targetA).x_travel_mm, 400);
+  assert.equal(resolveWorkspaceLimitsForTarget(store, targetA).x_travel_mm, 320);
 
-  // 5. 握手未报任何行程时清空该目标 hardware，回退默认 100
+  // 6. 握手未报任何行程时清空该目标 hardware，回退默认 100
   const clearedB = syncHardwareWorkspaceLimits({ x_accel_mm_s2: 1200 }, targetB, store);
   assert.equal(clearedB.x_travel_mm, 100);
   assert.equal(clearedB.y_travel_mm, 100);
   assert.deepEqual(clearedB.sources, { x: "default", y: "default", z: "default" });
 
-  // 6. 兼容旧单条记录：带 target_key 迁移，不带 target_key 直接丢弃
+  // 7. 兼容旧单条记录：带 target_key 且来自固件的迁移到 hardware，无 target_key 或旧手填单条不进硬件缓存
   const legacyWithKey = memoryStorage();
   legacyWithKey.setItem(
     WORKSPACE_LIMITS_KEY,
-    JSON.stringify({ x_travel_mm: 220, y_travel_mm: 180, from_hardware: true, target_key: "serial:COM3:115200" }),
+    JSON.stringify({ x_travel_mm: 220, y_travel_mm: 180, from_hardware: true, target_key: "serial:com3:115200" }),
   );
   assert.equal(resolveWorkspaceLimitsForTarget(legacyWithKey, targetB).x_travel_mm, 220);
   assert.equal(resolveWorkspaceLimitsForTarget(legacyWithKey, targetA).x_travel_mm, 100);
@@ -337,7 +366,14 @@ test("雕刻机有效行程按连接目标分桶保存：手填优先于固件�
   );
   assert.equal(resolveWorkspaceLimitsForTarget(legacyWithoutKey, targetB).x_travel_mm, 100);
 
-  // 7. 最多保留 16 个目标，超出时淘汰最旧的
+  const legacyManualSingle = memoryStorage();
+  legacyManualSingle.setItem(
+    WORKSPACE_LIMITS_KEY,
+    JSON.stringify({ x_travel_mm: 260, y_travel_mm: 190, manual: true, target_key: "serial:COM3:115200" }),
+  );
+  assert.deepEqual(readRawLocalWorkspaceLimitsStore(legacyManualSingle), { targets: {} });
+
+  // 8. 最多保留 16 个目标，超出时淘汰最旧的
   const capStore = memoryStorage();
   for (let i = 1; i <= 18; i += 1) {
     syncHardwareWorkspaceLimits(
@@ -365,6 +401,7 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
     formatDeviceIdentity,
     probeControllerConnection,
     readWorkspaceLimitsStore,
+    registerBackendWorkspaceManualReader,
     resolveSoftLimitSendWarning,
     resolveWorkspaceLimitsForTarget,
     syncHardwareWorkspaceLimits,
@@ -375,127 +412,140 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
 
   const store = memoryStorage();
   const target = { connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" };
+  const targetKey = connectionTargetKey(target);
+  const prevLocalStorage = globalThis.localStorage;
 
-  // 1) 未握手时软限位风险未知、尚不误报“固件未报告行程”
-  assert.equal(resolveSoftLimitSendWarning(target, store), "");
+  try {
+    globalThis.localStorage = store;
+    // 1) 未握手时软限位风险未知、尚不误报“固件未报告行程”
+    assert.equal(resolveSoftLimitSendWarning(target, store), "");
 
-  // 2) 机器 A 握手：上报 300×200、FluidNC v3.7.8 (Laser-A)、加速度 1500，同时带已有手填 400×300
-  syncHardwareWorkspaceLimits(
-    { x_travel_mm: 300, y_travel_mm: 200, x_accel_mm_s2: 1500 },
-    target,
-    store,
-    {
-      probed: true,
-      identity: { firmware: "FluidNC", version: "v3.7.8", machine_name: "Laser-A" },
-      softLimitsEnabled: true,
-      homingEnabled: true,
-    },
-  );
-  const seededStore = readWorkspaceLimitsStore(store);
-  seededStore.targets[connectionTargetKey(target)].manual = { x: 400, y: 300 };
-  store.setItem(WORKSPACE_LIMITS_KEY, JSON.stringify(seededStore));
-  writeMachineMotion({ x_accel_mm_s2: 1500, x_max_rate_mm_per_min: 6000 }, target, store);
-  assert.equal(resolveWorkspaceLimitsForTarget(store, target).x_travel_mm, 400);
-  assert.deepEqual(readMachineMotion(target, store), { x_accel_mm_s2: 1500, x_max_rate_mm_per_min: 6000 });
-  assert.equal(resolveSoftLimitSendWarning(target, store), "", "固件已上报双轴行程时不提示软限位缺失");
-
-  // 3) 同一机器再次握手（identity 一致），保留手填 400×300 与运动参数，不报换机
-  const sameMachine = syncHardwareWorkspaceLimits(
-    { x_travel_mm: 300, y_travel_mm: 200 },
-    target,
-    store,
-    {
-      probed: true,
-      identity: { firmware: "FluidNC", version: "v3.7.8", machine_name: "Laser-A" },
-      softLimitsEnabled: true,
-      homingEnabled: true,
-    },
-  );
-  assert.equal(sameMachine.identity_changed_notice, "");
-  assert.equal(sameMachine.x_travel_mm, 400);
-  assert.deepEqual(readMachineMotion(target, store), { x_accel_mm_s2: 1500, x_max_rate_mm_per_min: 6000 });
-
-  // 4) 新握手未返回 identity（null）时不误判换机，保留手填值
-  const missingIdentity = syncHardwareWorkspaceLimits(
-    { x_travel_mm: 300, y_travel_mm: 200 },
-    target,
-    store,
-    { probed: true, identity: null, softLimitsEnabled: true, homingEnabled: true },
-  );
-  assert.equal(missingIdentity.identity_changed_notice, "");
-  assert.equal(missingIdentity.x_travel_mm, 400);
-
-  // 5) 同一地址换成机器 B（Grbl 1.1h.20190825，未上报行程且 $20=0 软限位未开启）：
-  //    清空旧固件值、手填值与运动参数，回退默认 100×100，并返回换机提示与软限位风险提示
-  assert.equal(
-    formatDeviceIdentity({ firmware: "FluidNC", version: "v3.7.8", machine_name: "Laser-A" }),
-    "FluidNC v3.7.8 (Laser-A)",
-  );
-  const swapped = syncHardwareWorkspaceLimits(
-    null,
-    target,
-    store,
-    {
-      probed: true,
-      identity: { firmware: "Grbl", version: "1.1h.20190825", machine_name: null },
-      softLimitsEnabled: false,
-      homingEnabled: false,
-    },
-  );
-  assert.equal(
-    swapped.identity_changed_notice,
-    "检测到 192.0.2.10:23 上的机器已更换（原 FluidNC v3.7.8 (Laser-A) → 新 Grbl 1.1h.20190825），已重置行程与运动参数",
-  );
-  assert.equal(swapped.x_travel_mm, 100);
-  assert.equal(swapped.y_travel_mm, 100);
-  assert.equal(swapped.has_manual, false);
-  assert.equal(readMachineMotion(target, store), null, "换机后应清空按目标保存的旧机器运动参数");
-  assert.equal(
-    resolveSoftLimitSendWarning(target, store),
-    "固件未报告行程且软限位未开启，越界不会被拦截",
-  );
-
-  // 软限位未知时返回对应提示；软限位开启时不提示
-  syncHardwareWorkspaceLimits(null, target, store, {
-    probed: true,
-    identity: { firmware: "Grbl", version: "1.1h.20190825" },
-    softLimitsEnabled: null,
-    homingEnabled: null,
-  });
-  assert.equal(
-    resolveSoftLimitSendWarning(target, store),
-    "固件未报告行程且软限位状态未知，越界可能不会被拦截",
-  );
-  syncHardwareWorkspaceLimits(null, target, store, {
-    probed: true,
-    identity: { firmware: "Grbl", version: "1.1h.20190825" },
-    softLimitsEnabled: true,
-    homingEnabled: false,
-  });
-  assert.equal(resolveSoftLimitSendWarning(target, store), "");
-
-  // 6) probeControllerConnection 透传 identity、softLimitsEnabled、homingEnabled
-  const probeOut = await probeControllerConnection(
-    async () => ({
-      ok: true,
-      data: {
-        success: true,
-        result: {
-          network_connected: true,
-          summary: "Grbl Ready",
-          soft_limits_enabled: false,
-          homing_enabled: true,
-          identity: { firmware: "Grbl", version: "1.1h", machine_name: null },
-          machine_limits: null,
-        },
+    // 2) 机器 A 握手：上报 300×200、FluidNC v3.7.8 (Laser-A)、加速度 1500，同时后端已有手填 400×300
+    registerBackendWorkspaceManualReader(() => ({
+      targets: {
+        [targetKey]: { manual_travel: { x_travel_mm: 400, y_travel_mm: 300 }, updated_at: 10 },
       },
-    }),
-    target,
-    999,
-  );
-  assert.equal(probeOut.softLimitsEnabled, false);
-  assert.equal(probeOut.homingEnabled, true);
-  assert.deepEqual(probeOut.identity, { firmware: "Grbl", version: "1.1h" });
+    }));
+    syncHardwareWorkspaceLimits(
+      { x_travel_mm: 300, y_travel_mm: 200, x_accel_mm_s2: 1500 },
+      target,
+      undefined,
+      {
+        probed: true,
+        identity: { firmware: "FluidNC", version: "v3.7.8", machine_name: "Laser-A" },
+        softLimitsEnabled: true,
+        homingEnabled: true,
+      },
+    );
+    writeMachineMotion({ x_accel_mm_s2: 1500, x_max_rate_mm_per_min: 6000 }, target, store);
+    assert.equal("manual" in JSON.parse(store.getItem(WORKSPACE_LIMITS_KEY)).targets[targetKey], false);
+    assert.equal(resolveWorkspaceLimitsForTarget(readWorkspaceLimitsStore(), target).x_travel_mm, 400);
+    assert.deepEqual(readMachineMotion(target, store), { x_accel_mm_s2: 1500, x_max_rate_mm_per_min: 6000 });
+    assert.equal(resolveSoftLimitSendWarning(target, store), "", "固件已上报双轴行程时不提示软限位缺失");
+
+    // 3) 同一机器再次握手（identity 一致），保留后端手填 400×300 与运动参数，不报换机
+    const sameMachine = syncHardwareWorkspaceLimits(
+      { x_travel_mm: 300, y_travel_mm: 200 },
+      target,
+      undefined,
+      {
+        probed: true,
+        identity: { firmware: "FluidNC", version: "v3.7.8", machine_name: "Laser-A" },
+        softLimitsEnabled: true,
+        homingEnabled: true,
+      },
+    );
+    assert.equal(sameMachine.identity_changed_notice, "");
+    assert.equal(sameMachine.x_travel_mm, 400);
+    assert.deepEqual(readMachineMotion(target, store), { x_accel_mm_s2: 1500, x_max_rate_mm_per_min: 6000 });
+
+    // 4) 新握手未返回 identity（null）时不误判换机，保留后端手填值
+    const missingIdentity = syncHardwareWorkspaceLimits(
+      { x_travel_mm: 300, y_travel_mm: 200 },
+      target,
+      undefined,
+      { probed: true, identity: null, softLimitsEnabled: true, homingEnabled: true },
+    );
+    assert.equal(missingIdentity.identity_changed_notice, "");
+    assert.equal(missingIdentity.x_travel_mm, 400);
+
+    // 5) 同一地址换成机器 B（Grbl 1.1h.20190825，未上报行程且 $20=0 软限位未开启）：
+    //    清空旧固件值与运动参数、跳过旧后端手填叠加、回退默认 100×100，并返回换机提示与软限位风险提示
+    assert.equal(
+      formatDeviceIdentity({ firmware: "FluidNC", version: "v3.7.8", machine_name: "Laser-A" }),
+      "FluidNC v3.7.8 (Laser-A)",
+    );
+    const swapped = syncHardwareWorkspaceLimits(
+      null,
+      target,
+      undefined,
+      {
+        probed: true,
+        identity: { firmware: "Grbl", version: "1.1h.20190825", machine_name: null },
+        softLimitsEnabled: false,
+        homingEnabled: false,
+      },
+    );
+    assert.equal(
+      swapped.identity_changed_notice,
+      "检测到 192.0.2.10:23 上的机器已更换（原 FluidNC v3.7.8 (Laser-A) → 新 Grbl 1.1h.20190825），已重置行程与运动参数",
+    );
+    assert.equal(swapped.x_travel_mm, 100);
+    assert.equal(swapped.y_travel_mm, 100);
+    assert.equal(swapped.has_manual, false);
+    assert.equal(readMachineMotion(target, store), null, "换机后应清空按目标保存的旧机器运动参数");
+    assert.equal(
+      resolveSoftLimitSendWarning(target, store),
+      "固件未报告行程且软限位未开启，越界不会被拦截",
+    );
+
+    // 软限位未知时返回对应提示；软限位开启时不提示
+    syncHardwareWorkspaceLimits(null, target, store, {
+      probed: true,
+      identity: { firmware: "Grbl", version: "1.1h.20190825" },
+      softLimitsEnabled: null,
+      homingEnabled: null,
+    });
+    assert.equal(
+      resolveSoftLimitSendWarning(target, store),
+      "固件未报告行程且软限位状态未知，越界可能不会被拦截",
+    );
+    syncHardwareWorkspaceLimits(null, target, store, {
+      probed: true,
+      identity: { firmware: "Grbl", version: "1.1h.20190825" },
+      softLimitsEnabled: true,
+      homingEnabled: false,
+    });
+    assert.equal(resolveSoftLimitSendWarning(target, store), "");
+
+    // 6) probeControllerConnection 透传 identity、softLimitsEnabled、homingEnabled 且不往 machineLimits 挂隐藏 Symbol
+    const probeOut = await probeControllerConnection(
+      async () => ({
+        ok: true,
+        data: {
+          success: true,
+          result: {
+            network_connected: true,
+            summary: "Grbl Ready",
+            soft_limits_enabled: false,
+            homing_enabled: true,
+            identity: { firmware: "Grbl", version: "1.1h", machine_name: null },
+            machine_limits: { x_travel_mm: 250 },
+          },
+        },
+      }),
+      target,
+      999,
+    );
+    assert.equal(probeOut.softLimitsEnabled, false);
+    assert.equal(probeOut.homingEnabled, true);
+    assert.deepEqual(probeOut.identity, { firmware: "Grbl", version: "1.1h" });
+    assert.deepEqual(Object.getOwnPropertySymbols(probeOut.machineLimits), []);
+  } finally {
+    registerBackendWorkspaceManualReader(null);
+    if (prevLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLocalStorage;
+  }
 
   // 7) 发送确认框与预览摘要同时展示软限位提示与超速警告
   const speedWarn = "雕刻速度 4500 mm/min 超过固件最大速度 3000 mm/min，固件会自动降速，工时与出光效果会偏离设定";
@@ -1032,7 +1082,7 @@ test("A2-5：前后端 target_key 规范化一致（剥 \\\\.\\ 与大写 COMn�
   assert.deepEqual(Object.keys(loaded.targets), ["serial:COM5:115200"]);
   assert.equal(loaded.targets["serial:COM5:115200"].hardware.x, 300);
   assert.equal(loaded.targets["serial:COM5:115200"].hardware.y, 180);
-  assert.equal(loaded.targets["serial:COM5:115200"].manual.y, 250);
+  assert.equal(loaded.targets["serial:COM5:115200"].manual, undefined, "本地硬件握手缓存不读取旧 manual 槽位");
 });
 
 test("F11：IPv6 目标键保留单层方括号，无括号多冒号旧键按无端口处理不乱拆端口", async () => {
@@ -1283,6 +1333,78 @@ test("C1-7：同址换机清运动参数广播时叠加后端手填运动参数�
   } finally {
     dc.registerBackendWorkspaceManualReader(null);
     resetRuntimeMachineState();
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevStorage;
+    globalThis.CustomEvent = prevCustomEvent;
+  }
+});
+
+test("窄化 localStorage 与默认存储透传：syncVerifiedCapabilitiesFromSystemInfo 默认广播保留后端手填且不写 manual 进 localStorage", async () => {
+  const dc = await import("../src/deviceConnection.js");
+  const storage = memoryStorage({
+    "laser-forge-conn-mode": "network",
+    "laser-forge-host": "10.0.9.2",
+    "laser-forge-telnet-port": "23",
+  });
+  const dispatched = [];
+  const prevWindow = globalThis.window;
+  const prevStorage = globalThis.localStorage;
+  const prevCustomEvent = globalThis.CustomEvent;
+  try {
+    globalThis.localStorage = storage;
+    if (typeof globalThis.CustomEvent !== "function") {
+      globalThis.CustomEvent = class CustomEvent {
+        constructor(type, init = {}) {
+          this.type = type;
+          this.detail = init.detail;
+        }
+      };
+    }
+    globalThis.window = {
+      dispatchEvent: (ev) => {
+        dispatched.push(ev);
+        return true;
+      },
+    };
+    const key = "network:10.0.9.2:23";
+    dc.registerBackendWorkspaceManualReader(() => ({
+      targets: {
+        [key]: { manual_travel: { x_travel_mm: 420, y_travel_mm: 280 }, updated_at: 50 },
+      },
+    }));
+
+    // 默认省略 storage（与 main.jsx 调用一致）：更新硬件缓存，同时广播的 WORKSPACE_LIMITS_EVENT 叠加后端手填
+    const synced = dc.syncVerifiedCapabilitiesFromSystemInfo({
+      target_key: key,
+      air_assist: { state: "present", command: "M8" },
+      machine_limits: { x_travel_mm: 300, y_travel_mm: 200 },
+    });
+    assert.equal(synced.updated, true);
+
+    const rawPersisted = JSON.parse(storage.getItem(dc.WORKSPACE_LIMITS_KEY));
+    assert.deepEqual(rawPersisted.targets[key].hardware, { x: 300, y: 200 });
+    assert.equal("manual" in rawPersisted.targets[key], false, "localStorage 仅写硬件握手缓存，绝不写入 manual");
+
+    const wsEvent = dispatched.find((ev) => ev?.type === dc.WORKSPACE_LIMITS_EVENT);
+    assert.ok(wsEvent, "补握手更新固件行程时应广播 WORKSPACE_LIMITS_EVENT");
+    assert.deepEqual(wsEvent.detail?.targets?.[key]?.manual, { x: 420, y: 280 }, "默认存储广播须保留后端手填行程");
+    assert.deepEqual(wsEvent.detail?.targets?.[key]?.hardware, { x: 300, y: 200 });
+
+    // 省略 target 时按统一连接存储目标解析
+    const fallbackSynced = dc.syncHardwareWorkspaceLimits({ x_travel_mm: 310 }, undefined, undefined, {
+      probed: true,
+      softLimitsEnabled: false,
+    });
+    assert.equal(fallbackSynced.target_key, key);
+    assert.equal(fallbackSynced.x_travel_mm, 420);
+    assert.equal(fallbackSynced.hardware.x, 310);
+    assert.equal(
+      dc.resolveSoftLimitSendWarning(),
+      "固件未报告行程且软限位未开启，越界不会被拦截",
+      "软限位提示仅看硬件握手缓存，不被后端手填行程遮蔽",
+    );
+  } finally {
+    dc.registerBackendWorkspaceManualReader(null);
     globalThis.window = prevWindow;
     globalThis.localStorage = prevStorage;
     globalThis.CustomEvent = prevCustomEvent;

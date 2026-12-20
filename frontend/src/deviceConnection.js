@@ -54,9 +54,6 @@ export const MAX_XY_TRAVEL_MM = 2000;
 export const MAX_Z_TRAVEL_MM = 500;
 export const DEVICE_LOG_EVENT = "moss:device-log";
 
-const HANDSHAKE_META_SYMBOL = Symbol("mossHandshakeMeta");
-
-const USE_DEFAULT_STORAGE = Symbol("defaultStorage");
 let sessionFallbackForm = null;
 let backendWorkspaceManualReader = null;
 const recentDeviceLogs = [];
@@ -379,7 +376,7 @@ function defaultWorkspaceLimits(targetKey = "") {
   };
 }
 
-function parseWorkspaceLimitsStoreObject(parsed) {
+function parseWorkspaceLimitsStoreObject(parsed, { includeManual = false } = {}) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { targets: {} };
   }
@@ -389,12 +386,14 @@ function parseWorkspaceLimitsStoreObject(parsed) {
       const key = normalizeTargetKey(rawKey);
       if (!key || !item || typeof item !== "object") continue;
       const hardware = normalizeAxisTriple(item.hardware);
-      const manual = normalizeAxisTriple(item.manual);
+      const manual = includeManual ? normalizeAxisTriple(item.manual) : {};
       const identity = normalizeDeviceIdentity(item.identity);
       const safety = normalizeSafetyMeta(item.safety);
       if (!Object.keys(hardware).length && !Object.keys(manual).length && !identity && !safety) continue;
       const updatedAt = Number.isFinite(Number(item.updated_at)) ? Number(item.updated_at) : 0;
-      const entry = { hardware, manual, updated_at: updatedAt };
+      const entry = includeManual
+        ? { hardware, manual, updated_at: updatedAt }
+        : { hardware, updated_at: updatedAt };
       if (identity) entry.identity = identity;
       if (safety) entry.safety = safety;
       rawEntries.push({
@@ -417,7 +416,7 @@ function parseWorkspaceLimitsStoreObject(parsed) {
       } else {
         const merged = {
           hardware: { ...prev.hardware, ...entry.hardware },
-          manual: { ...prev.manual, ...entry.manual },
+          ...(includeManual ? { manual: { ...prev.manual, ...entry.manual } } : {}),
           updated_at: Math.max(prev.updated_at || 0, entry.updated_at || 0),
         };
         if (entry.identity || prev.identity) merged.identity = entry.identity || prev.identity;
@@ -427,8 +426,8 @@ function parseWorkspaceLimitsStoreObject(parsed) {
     }
     return { targets: pruneTargetMap(normalized) };
   }
-  // 兼容旧格式单条记录：有 target_key 的按原来源迁移到对应槽位，没有 target_key 的直接丢弃
-  const legacyKey = typeof parsed.target_key === "string" ? parsed.target_key.trim() : "";
+  // 兼容旧格式单条硬件握手缓存：有 target_key 且来自固件时迁移到 hardware 槽位；旧手填记录由 r78 一次性迁移到后端
+  const legacyKey = normalizeTargetKey(typeof parsed.target_key === "string" ? parsed.target_key : "");
   if (!legacyKey) {
     return { targets: {} };
   }
@@ -436,27 +435,34 @@ function parseWorkspaceLimitsStoreObject(parsed) {
   if (!Object.keys(axes).length) {
     return { targets: {} };
   }
-  if (parsed.manual) {
+  if (includeManual && parsed.manual) {
     return { targets: { [legacyKey]: { hardware: {}, manual: axes, updated_at: 1 } } };
   }
   if (parsed.from_hardware) {
-    return { targets: { [legacyKey]: { hardware: axes, manual: {}, updated_at: 1 } } };
+    return {
+      targets: {
+        [legacyKey]: includeManual
+          ? { hardware: axes, manual: {}, updated_at: 1 }
+          : { hardware: axes, updated_at: 1 },
+      },
+    };
   }
   return { targets: {} };
 }
 
-/** 直接读取本机 localStorage 里的原始工作区行程缓存（不含后端合并）。 */
+/** 直接读取本机 localStorage 里的原始工作区硬件握手缓存（仅 hardware / identity / safety，不含手填值与后端合并）。 */
 export function readRawLocalWorkspaceLimitsStore(storage = defaultStorage()) {
   try {
     const raw = storage?.getItem?.(WORKSPACE_LIMITS_KEY);
     if (!raw) return { targets: {} };
-    return parseWorkspaceLimitsStoreObject(JSON.parse(raw));
+    return parseWorkspaceLimitsStoreObject(JSON.parse(raw), { includeManual: false });
   } catch (_error) {
     return { targets: {} };
   }
 }
 
-function overlayBackendManualTravel(localStore, backendProfiles) {
+/** 将后端 `laser_machine_profiles` 里的手填行程叠加到本地硬件握手缓存上（manual 槽位严格以后端为准）。 */
+export function overlayBackendManualTravel(localStore, backendProfiles) {
   const localTargets = localStore?.targets && typeof localStore.targets === "object" ? localStore.targets : {};
   const profTargets = backendProfiles?.targets && typeof backendProfiles.targets === "object" ? backendProfiles.targets : {};
   const allKeys = new Set([...Object.keys(localTargets), ...Object.keys(profTargets)]);
@@ -486,9 +492,9 @@ function overlayBackendManualTravel(localStore, backendProfiles) {
   return { targets: pruneTargetMap(merged) };
 }
 
-/** 读取按 `target_key` 分桶保存的机器行程映射（最多保留 16 个目标；后端同步后 manual 以后端为准）。 */
-export function readWorkspaceLimitsStore(storage = USE_DEFAULT_STORAGE) {
-  const isDefault = storage === USE_DEFAULT_STORAGE;
+/** 读取按 `target_key` 分桶保存的机器行程映射（最多保留 16 个目标；localStorage 仅存硬件握手缓存，manual 严格以后端为准）。 */
+export function readWorkspaceLimitsStore(storage = undefined) {
+  const isDefault = storage === undefined;
   const resolved = isDefault ? defaultStorage() : storage;
   const localStore = readRawLocalWorkspaceLimitsStore(resolved);
   if (isDefault && backendWorkspaceManualReader) {
@@ -500,10 +506,34 @@ export function readWorkspaceLimitsStore(storage = USE_DEFAULT_STORAGE) {
   return localStore;
 }
 
-function persistWorkspaceLimitsStore(store, storage, { isDefaultStorage = false, skipBackendOverlay = false } = {}) {
-  const clean = { targets: pruneTargetMap(store?.targets || {}) };
+function persistWorkspaceLimitsStore(
+  store,
+  storage,
+  { isDefaultStorage = false, skipBackendOverlay = false, dropLegacyManualFor = "" } = {},
+) {
+  const clean = parseWorkspaceLimitsStoreObject(store, { includeManual: false });
+  // 写入前保留 localStorage 中尚未完成 r78 迁移的旧 manual 条目（含旧单条格式）；
+  // 同址换机（dropLegacyManualFor === key）时必须丢弃该目标的旧手填值，防止新机器迁移继承旧机器行程。
+  // 对外读取与事件广播仍严格不含本地 manual，旧 manual 仅由 stripMigratedLegacyLocalStorage 在迁移成功后清除。
+  const toPersist = { targets: { ...clean.targets } };
   try {
-    storage?.setItem?.(WORKSPACE_LIMITS_KEY, JSON.stringify(clean));
+    const rawExisting = storage?.getItem?.(WORKSPACE_LIMITS_KEY);
+    if (rawExisting) {
+      const existingParsed = parseWorkspaceLimitsStoreObject(JSON.parse(rawExisting), { includeManual: true });
+      for (const [key, entry] of Object.entries(existingParsed.targets || {})) {
+        if (dropLegacyManualFor && key === dropLegacyManualFor) continue;
+        if (!entry?.manual || !Object.keys(entry.manual).length) continue;
+        const nextEntry = toPersist.targets[key];
+        toPersist.targets[key] = nextEntry
+          ? { ...nextEntry, manual: { ...entry.manual } }
+          : { hardware: {}, manual: { ...entry.manual }, updated_at: Number(entry.updated_at) || 0 };
+      }
+    }
+  } catch (_error) {
+    // 原始缓存损坏时直接按干净硬件快照覆写
+  }
+  try {
+    storage?.setItem?.(WORKSPACE_LIMITS_KEY, JSON.stringify(toPersist));
   } catch (_error) {
     // 存储受限时仅在当前会话广播
   }
@@ -535,7 +565,7 @@ export function resolveWorkspaceLimitsForTarget(storeOrLimits, target) {
   }
   const store = isStorageLike(storeOrLimits)
     ? readWorkspaceLimitsStore(storeOrLimits)
-    : parseWorkspaceLimitsStoreObject(storeOrLimits);
+    : parseWorkspaceLimitsStoreObject(storeOrLimits, { includeManual: true });
   const entry = store.targets[expectedKey];
   if (!entry) {
     return defaultWorkspaceLimits(expectedKey);
@@ -571,41 +601,35 @@ export function resolveWorkspaceLimitsForTarget(storeOrLimits, target) {
   };
 }
 
-function resolveTargetAndStorage(targetOrStorage, maybeStorage) {
-  const hasStorageSecondArg = isStorageLike(targetOrStorage) && maybeStorage === undefined;
-  const isDefaultStorage = !hasStorageSecondArg && (maybeStorage === undefined || maybeStorage === USE_DEFAULT_STORAGE);
-  const resolvedStorage = isDefaultStorage
-    ? defaultStorage()
-    : hasStorageSecondArg
-      ? targetOrStorage
-      : maybeStorage;
-  const targetKey = hasStorageSecondArg || targetOrStorage === undefined
-    ? connectionTargetKey(readUnifiedConnection(resolvedStorage))
-    : connectionTargetKey(targetOrStorage);
+function resolveStorageAndTarget(target, storage) {
+  const isDefaultStorage = storage === undefined;
+  const resolvedStorage = isDefaultStorage ? defaultStorage() : storage;
+  const targetKey = target === undefined
+    ? connectionTargetKey(readUnifiedConnection(storage))
+    : connectionTargetKey(target);
   return { resolvedStorage, targetKey, isDefaultStorage };
 }
 
 /**
  * 硬件握手成功后同步当前连接目标的固件行程、身份与软限位/回零状态：
- * - 同一目标的 `identity` 与此前记录两边都有值且不一致时，判定同地址换了机器：清空旧固件值、手填值与运动参数，并返回提示文案；
- * - 未换机时只写入该目标的 `hardware` 槽位，绝不覆盖用户已填写的 `manual` 值；
- * - 握手未报行程或某轴未报时，清空该轴 `hardware`，无手填值时自动回退默认 100/20 mm。
+ * - 同一目标的 `identity` 与此前记录两边都有值且不一致时，判定同地址换了机器：清空旧固件值与运动参数，跳过后端旧手填叠加，并返回提示文案；
+ * - 未换机时只向 `localStorage` 写入该目标的硬件握手缓存（`hardware` / `identity` / `safety`），绝不写手填值，默认存储下叠加后端权威 `manual` 返回与广播；
+ * - 握手未报行程或某轴未报时，清空该轴 `hardware`，无后端手填值时自动回退默认 100/20 mm。
  */
 export function syncHardwareWorkspaceLimits(
   machineLimits,
-  targetOrStorage = undefined,
-  maybeStorage = undefined,
+  target = undefined,
+  storage = undefined,
   handshakeMeta = undefined,
 ) {
-  const { resolvedStorage, targetKey, isDefaultStorage } = resolveTargetAndStorage(targetOrStorage, maybeStorage);
+  const { resolvedStorage, targetKey, isDefaultStorage } = resolveStorageAndTarget(target, storage);
   if (!targetKey) {
     return defaultWorkspaceLimits("");
   }
-  // 握手只写 localStorage 的 hardware / identity / safety 槽位，不把后端手填值反向写进 localStorage
+  // 握手只写 localStorage 的 hardware / identity / safety 槽位，不读写 localStorage 的手填值
   const store = readRawLocalWorkspaceLimitsStore(resolvedStorage);
-  const prev = store.targets[targetKey] || { hardware: {}, manual: {}, updated_at: 0 };
-  const attachedMeta = (machineLimits && typeof machineLimits === "object" && machineLimits[HANDSHAKE_META_SYMBOL]) || null;
-  const metaSource = handshakeMeta && typeof handshakeMeta === "object" ? handshakeMeta : attachedMeta;
+  const prev = store.targets[targetKey] || { hardware: {}, updated_at: 0 };
+  const metaSource = handshakeMeta && typeof handshakeMeta === "object" ? handshakeMeta : null;
 
   const incomingIdentity = normalizeDeviceIdentity(metaSource?.identity ?? machineLimits?.identity);
   const prevIdentity = normalizeDeviceIdentity(prev.identity);
@@ -655,13 +679,11 @@ export function syncHardwareWorkspaceLimits(
   const nextIdentity = incomingIdentity || (machineSwapped ? null : prevIdentity);
 
   const nextTargets = { ...store.targets };
-  const nextManual = machineSwapped ? {} : { ...(prev.manual || {}) };
-  if (!Object.keys(nextHardware).length && !Object.keys(nextManual).length && !nextIdentity && !nextSafety) {
+  if (!Object.keys(nextHardware).length && !nextIdentity && !nextSafety) {
     delete nextTargets[targetKey];
   } else {
     const entry = {
       hardware: nextHardware,
-      manual: nextManual,
       updated_at: nextUpdatedAt(store.targets),
     };
     if (nextIdentity) entry.identity = nextIdentity;
@@ -671,7 +693,11 @@ export function syncHardwareWorkspaceLimits(
   const savedStore = persistWorkspaceLimitsStore(
     { targets: nextTargets },
     resolvedStorage,
-    { isDefaultStorage, skipBackendOverlay: machineSwapped },
+    {
+      isDefaultStorage,
+      skipBackendOverlay: machineSwapped,
+      dropLegacyManualFor: machineSwapped ? targetKey : "",
+    },
   );
   const resolved = resolveWorkspaceLimitsForTarget(savedStore, targetKey);
   return {
@@ -685,18 +711,17 @@ export function syncHardwareWorkspaceLimits(
  * 返回发送确认框要展示的风险提示（不阻断发送）；其余情况返回空串。
  */
 export function resolveSoftLimitSendWarning(
-  targetOrStorage = undefined,
-  maybeStorage = undefined,
+  target = undefined,
+  storage = undefined,
   liveStatus = null,
 ) {
-  const { resolvedStorage, targetKey, isDefaultStorage } = resolveTargetAndStorage(targetOrStorage, maybeStorage);
+  const { resolvedStorage, targetKey } = resolveStorageAndTarget(target, storage);
   if (!targetKey) return "";
-  const store = readWorkspaceLimitsStore(isDefaultStorage ? USE_DEFAULT_STORAGE : resolvedStorage);
-  const resolved = resolveWorkspaceLimitsForTarget(store, targetKey);
-  const safety = resolved.safety;
+  const entry = readRawLocalWorkspaceLimitsStore(resolvedStorage).targets[targetKey];
+  const safety = entry?.safety ?? null;
   const probed = Boolean(safety?.probed || liveStatus?.connected);
   if (!probed) return "";
-  if (Number.isFinite(resolved.hardware?.x) && Number.isFinite(resolved.hardware?.y)) {
+  if (Number.isFinite(entry?.hardware?.x) && Number.isFinite(entry?.hardware?.y)) {
     return "";
   }
   const softLimits = typeof liveStatus?.softLimitsEnabled === "boolean" || liveStatus?.softLimitsEnabled === null
@@ -837,8 +862,8 @@ export function resolveMachineFeaturesForTarget(storeOrStorage, target) {
   return store.targets[key]?.features || null;
 }
 
-export function syncHardwareMachineFeatures(features, targetOrStorage = undefined, maybeStorage = undefined) {
-  const { resolvedStorage, targetKey } = resolveTargetAndStorage(targetOrStorage, maybeStorage);
+export function syncHardwareMachineFeatures(features, target = undefined, storage = undefined) {
+  const { resolvedStorage, targetKey } = resolveStorageAndTarget(target, storage);
   if (!targetKey) return null;
   const store = readMachineFeaturesStore(resolvedStorage);
   const nextTargets = { ...store.targets };
@@ -872,16 +897,17 @@ export function syncHardwareMachineFeatures(features, targetOrStorage = undefine
  * 增量合并该目标的气泵三态到 `moss.machineFeatures.v1`（保留既有 `axes` / `speed_map` 等特征），
  * 并按固件行程刷新 `moss.workspaceLimits.v1`，供浏览器刷新与忙碌补握手完成后即时恢复真实能力。
  */
-export function syncVerifiedCapabilitiesFromSystemInfo(verifiedCaps, storage = defaultStorage()) {
+export function syncVerifiedCapabilitiesFromSystemInfo(verifiedCaps, storage = undefined) {
   const empty = { targetKey: "", airAssist: null, machineLimits: null, updated: false };
   if (!verifiedCaps || typeof verifiedCaps !== "object") return empty;
   const targetKey = connectionTargetKey(verifiedCaps.target_key);
   if (!targetKey) return empty;
+  const resolvedStorage = storage === undefined ? defaultStorage() : storage;
   let updated = false;
   let airAssist = null;
   if (verifiedCaps.air_assist && typeof verifiedCaps.air_assist === "object") {
     airAssist = normalizeAirAssistCapability(verifiedCaps.air_assist);
-    const existing = resolveMachineFeaturesForTarget(storage, targetKey) || {};
+    const existing = resolveMachineFeaturesForTarget(resolvedStorage, targetKey) || {};
     const prevAir = existing.air_assist ? normalizeAirAssistCapability(existing.air_assist) : null;
     if (!prevAir || prevAir.state !== airAssist.state || prevAir.command !== airAssist.command) {
       syncHardwareMachineFeatures(
@@ -979,8 +1005,8 @@ export function writeWorkbenchConnection(partial, storage = defaultStorage()) {
  * 先按已填有效目标（host / port）优先选 `laser-forge-*`，未填时回退历史画板键 `laserLab.*`；
  * 默认浏览器存储被禁用或抛错时自动回退当次会话内存副本，保证全站页面与 AI 预览始终一致。
  */
-export function readUnifiedConnection(storage = USE_DEFAULT_STORAGE) {
-  const isDefault = storage === USE_DEFAULT_STORAGE;
+export function readUnifiedConnection(storage = undefined) {
+  const isDefault = storage === undefined;
   const resolved = isDefault ? defaultStorage() : storage;
   const wbRaw = readRawConnection(WORKBENCH_CONNECTION_KEYS, resolved);
   const drawRaw = readRawConnection(DRAW_CONNECTION_KEYS, resolved);
@@ -1005,8 +1031,8 @@ export function readUnifiedConnection(storage = USE_DEFAULT_STORAGE) {
 /**
  * 全局统一写入连接设置：只写入单一存储源 `laser-forge-*`，清理旧 `laserLab.*` 副本，并在默认存储下同步会话内存兜底。
  */
-export function writeUnifiedConnection(partial, storage = USE_DEFAULT_STORAGE) {
-  const isDefault = storage === USE_DEFAULT_STORAGE;
+export function writeUnifiedConnection(partial, storage = undefined) {
+  const isDefault = storage === undefined;
   const resolved = isDefault ? defaultStorage() : storage;
   const base = isDefault && sessionFallbackForm
     ? sessionFallbackForm
@@ -1073,19 +1099,12 @@ export async function probeControllerConnection(postJsonFn, form, now) {
         machineSwapNotice: backendSwapNotice,
       };
       const rawLimits = result.machine_limits || null;
-      if (connected && rawLimits && typeof rawLimits === "object") {
-        Object.defineProperty(rawLimits, HANDSHAKE_META_SYMBOL, {
-          value: handshakeMeta,
-          enumerable: false,
-          configurable: true,
-        });
-      }
       const targetKey = connectionTargetKey(form);
       let swapPreviewNotice = "";
       if (connected && backendMachineSwapped) {
         swapPreviewNotice = backendSwapNotice || "检测到同地址换了机器，已清旧档案";
       } else if (connected && identity) {
-        const prevIdentity = readWorkspaceLimitsStore()?.targets?.[targetKey]?.identity;
+        const prevIdentity = readRawLocalWorkspaceLimitsStore()?.targets?.[targetKey]?.identity;
         if (prevIdentity && !isSameDeviceIdentity(prevIdentity, identity)) {
           const addr = formatTargetAddressFromKey(targetKey);
           swapPreviewNotice = `检测到 ${addr} 上的机器已更换（原 ${formatDeviceIdentity(prevIdentity)} → 新 ${formatDeviceIdentity(identity)}），已重置行程与运动参数`;

@@ -28,7 +28,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::job::JobHandle;
-use crate::local_models::{fetch_verified_file, safe_relative};
+use crate::local_models::safe_relative;
+use crate::resumable_download::{downloaded_bytes, fetch_resumable};
 
 mod archive;
 mod gateway;

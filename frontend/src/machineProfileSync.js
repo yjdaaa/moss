@@ -28,6 +28,8 @@ import {
   WORKSPACE_LIMITS_KEY,
   connectionTargetKey,
   normalizeTargetKey,
+  overlayBackendManualMotion,
+  overlayBackendManualTravel,
   readRawLocalWorkspaceLimitsStore,
   readUnifiedConnection,
   registerBackendWorkspaceManualReader,
@@ -214,61 +216,6 @@ export function normalizeBackendProfilesStore(raw) {
     entries.splice(0, entries.length - MAX_MACHINE_PROFILES);
   }
   return { targets: Object.fromEntries(entries) };
-}
-
-/** 把后端手填行程合并到工作区行程映射：manual 槽位严格以后端为准，hardware/identity/safety 保留本地握手缓存。 */
-export function mergeBackendManualIntoWorkspaceStore(localStore, profilesStore) {
-  const localTargets = localStore?.targets && typeof localStore.targets === "object" ? localStore.targets : {};
-  const profileTargets = profilesStore?.targets && typeof profilesStore.targets === "object" ? profilesStore.targets : {};
-  const allKeys = new Set([...Object.keys(localTargets), ...Object.keys(profileTargets)]);
-  const merged = {};
-  for (const key of allKeys) {
-    const local = localTargets[key];
-    const prof = profileTargets[key];
-    const hardware = local?.hardware && typeof local.hardware === "object" ? { ...local.hardware } : {};
-    const manual = {};
-    if (prof?.manual_travel) {
-      if (prof.manual_travel.x_travel_mm !== undefined) manual.x = prof.manual_travel.x_travel_mm;
-      if (prof.manual_travel.y_travel_mm !== undefined) manual.y = prof.manual_travel.y_travel_mm;
-      if (prof.manual_travel.z_travel_mm !== undefined) manual.z = prof.manual_travel.z_travel_mm;
-    }
-    const identity = local?.identity || null;
-    const safety = local?.safety || null;
-    if (!Object.keys(hardware).length && !Object.keys(manual).length && !identity && !safety) {
-      continue;
-    }
-    const entry = {
-      hardware,
-      manual,
-      updated_at: Math.max(Number(local?.updated_at) || 0, Number(prof?.updated_at) || 0),
-    };
-    if (identity) entry.identity = identity;
-    if (safety) entry.safety = safety;
-    merged[key] = entry;
-  }
-  return { targets: merged };
-}
-
-/** 把后端手填运动参数覆盖到握手固件运动参数之上（手填优先于固件）。 */
-export function mergeBackendManualIntoMotionStore(localStore, profilesStore) {
-  const localTargets = localStore?.targets && typeof localStore.targets === "object" ? localStore.targets : {};
-  const profileTargets = profilesStore?.targets && typeof profilesStore.targets === "object" ? profilesStore.targets : {};
-  const allKeys = new Set([...Object.keys(localTargets), ...Object.keys(profileTargets)]);
-  const merged = {};
-  for (const key of allKeys) {
-    const local = localTargets[key];
-    const prof = profileTargets[key];
-    const motion = {
-      ...(local?.motion && typeof local.motion === "object" ? local.motion : {}),
-      ...(prof?.manual_motion && typeof prof.manual_motion === "object" ? prof.manual_motion : {}),
-    };
-    if (!Object.keys(motion).length) continue;
-    merged[key] = {
-      motion,
-      updated_at: Math.max(Number(local?.updated_at) || 0, Number(prof?.updated_at) || 0),
-    };
-  }
-  return { targets: merged };
 }
 
 /** 从后端机器档案取出指定目标的校准项（加速度、扫描偏移、速度偏移表）转为 FillOptionsPanel 字段。 */
@@ -506,7 +453,7 @@ export function stripMigratedLegacyLocalStorage(storage, plan) {
             if (!item || typeof item !== "object") continue;
             const hw = item.hardware && typeof item.hardware === "object" ? item.hardware : {};
             if (!Object.keys(hw).length && !item.identity && !item.safety) continue;
-            const clean = { hardware: hw, manual: {}, updated_at: Number(item.updated_at) || 0 };
+            const clean = { hardware: hw, updated_at: Number(item.updated_at) || 0 };
             if (item.identity) clean.identity = item.identity;
             if (item.safety) clean.safety = item.safety;
             nextTargets[key] = clean;
@@ -573,11 +520,11 @@ function dispatchBrowserEvent(name, detail) {
 
 function broadcastAllMachineEvents(profilesChanged, framingChanged) {
   if (profilesChanged) {
-    const mergedWs = mergeBackendManualIntoWorkspaceStore(
+    const mergedWs = overlayBackendManualTravel(
       readRawLocalWorkspaceLimitsStore(),
       runtimeState.profiles,
     );
-    const mergedMotion = mergeBackendManualIntoMotionStore(
+    const mergedMotion = overlayBackendManualMotion(
       readRawLocalMachineMotionStore(),
       runtimeState.profiles,
     );
@@ -735,6 +682,14 @@ function applyAuthoritativeValues(nextProfilesRaw, nextShapeRaw) {
   broadcastAllMachineEvents(profilesChanged, framingChanged);
 }
 
+function defaultLocalStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 消费 `GET /api/system/info` 的结果：
  * 1. 首次在可写主窗口执行一次性旧本地数据迁移（后端已有值时不覆盖，成功后清理本地旧手填值）；
@@ -742,7 +697,7 @@ function applyAuthoritativeValues(nextProfilesRaw, nextShapeRaw) {
  */
 export async function hydrateMachineProfilesFromSystemInfo(
   systemInfoResult,
-  { post = postJson, storage = globalThis.localStorage } = {},
+  { post = postJson, storage = defaultLocalStorage() } = {},
 ) {
   if (!systemInfoResult || typeof systemInfoResult !== "object") return;
   const canWrite = systemInfoResult.can_edit_operator_settings !== false;
@@ -830,7 +785,7 @@ export async function saveManualWorkspaceLimits(patch = {}, target = undefined, 
   const targetKey = patch?.target !== undefined
     ? connectionTargetKey(patch.target)
     : typeof patch?.target_key === "string" && patch.target_key.trim()
-      ? patch.target_key.trim()
+      ? connectionTargetKey(patch.target_key)
       : connectionTargetKey(target ?? readUnifiedConnection());
   if (!targetKey) return { ok: false, skipped: true, error: "未指定连接目标" };
   const manualTravel = {};
