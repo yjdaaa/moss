@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 import * as materialSelectMod from "../src/materialSelectState.js";
 import { readPageSource } from "./pageSource.mjs";
 import {
@@ -510,19 +511,11 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，Mat
 
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { createServer } = await import("vite");
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const {
-      MaterialModal,
-      buildMaterialSavePayload,
-      isSurfaceOnlyModalData,
-    } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
+  const {
+    MaterialModal,
+    buildMaterialSavePayload,
+    isSurfaceOnlyModalData,
+  } = await ssrLoadModule("/src/components/MaterialModal.jsx");
 
     assert.equal(typeof isSurfaceOnlyModalData, "function");
     const surfaceInitial = {
@@ -578,7 +571,4 @@ test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，Mat
     assert.match(html, /id="mat-f-surface-hint"/);
     assert.match(html, /表面通用/);
     assert.doesNotMatch(html, /id="mat-f-thick"[^>]*value="3"/, "表面通用材料不得把厚度输入框默认填成 3");
-  } finally {
-    await server.close();
-  }
 });

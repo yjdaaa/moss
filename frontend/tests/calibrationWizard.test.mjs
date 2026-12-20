@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 import {
   WIZARD_STEPS,
   buildPatternPreviewPayload,
@@ -153,14 +153,7 @@ test("确认框里说明向导测试图案（切缝会切穿材料）", () => {
 });
 
 test("标定向导面板：列出六步、当前步骤展开、只读时不给操作按钮", async () => {
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { CalibrationWizard } = await server.ssrLoadModule("/src/components/CalibrationWizard.jsx");
+  const { CalibrationWizard } = await ssrLoadModule("/src/components/CalibrationWizard.jsx");
     const render = (props) =>
       renderToStaticMarkup(
         React.createElement(CalibrationWizard, {
@@ -232,9 +225,6 @@ test("标定向导面板：列出六步、当前步骤展开、只读时不给�
     assert.match(doneHtml, /data-open="false"/);
     assert.doesNotMatch(doneHtml, /lab-wizard-continue/);
     assert.doesNotMatch(doneHtml, /lab-wizard-steps/);
-  } finally {
-    await server.close();
-  }
 });
 
 test("向导结果写回测试参数所在的材料库条目（r43）", () => {

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   actualParamsText,
   buildMaterialRecommendationQuery,
@@ -457,11 +458,8 @@ test("工作台连接字段、规范目标与结果未知时的进度保留", as
 });
 
 test("工作台发送确认框与监视舱：超速提示、软限位风险预判、无提示干净态与发送后 warnings 展示", async () => {
-  const path = (await import("node:path")).default;
-  const { fileURLToPath } = await import("node:url");
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { createServer } = await import("vite");
   const { resolveSoftLimitSendWarning, syncHardwareWorkspaceLimits } = await import("../src/deviceConnection.js");
   const { sendProgressFromResult } = await import("../src/estopResumeState.js");
   const { workbenchPreviewWarnings, workbenchSendWarnings } = await import("../src/workbenchParams.js");
@@ -559,17 +557,8 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
   });
   assert.deepEqual(workbenchSendWarnings(progressWithWarnings, baseWorkflow), [softOffWarn, mposWarn]);
 
-  const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const ssrServer = await createServer({
-    root: frontendRoot,
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-  try {
-    const { WorkbenchMonitorCard } = await ssrServer.ssrLoadModule(
+  const ssrServer = await getViteSsrServer();
+  const { WorkbenchMonitorCard } = await ssrServer.ssrLoadModule(
       "/src/components/workbench/WorkbenchMonitorCard.jsx",
     );
     const commonProps = {
@@ -767,9 +756,6 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
     } finally {
       clearControllerOverridesForTest();
     }
-  } finally {
-    await ssrServer.close();
-  }
 });
 
 test("中间调（r107）：为 1 不提交，越界报错，摘要与回填一致", () => {

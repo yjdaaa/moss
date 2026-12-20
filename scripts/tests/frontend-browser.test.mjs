@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BROWSER_TEST_TIMEOUT_OVERRIDES, EXCLUSIVE_BROWSER_TESTS, REPO_ROOT, discoverBrowserTests, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool } from "../test-frontend-browser.mjs";
+import { BROWSER_TEST_TIMEOUT_OVERRIDES, EXCLUSIVE_BROWSER_TESTS, LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS, REPO_ROOT, WEBGL_EXCLUSIVE_BROWSER_TESTS, discoverBrowserTests, orderByDuration, parseArgs, resolveBrowserTestTimeout, resolveExclusiveBrowserTests, resolveJobs, resolvePlaywrightChannel, runBrowserTest, runPool, wantsSharedBrowserServices } from "../test-frontend-browser.mjs";
 
 test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows 路径", () => {
   const files = discoverBrowserTests();
@@ -14,6 +14,7 @@ test("发现仓库全部前端浏览器交互测试文件且无硬编码 Windows
   assert.ok(files.includes("tests/voice-center.browser.mjs"));
   assert.ok(files.includes("tests/voice-center-render.smoke.mjs"));
   assert.ok(files.includes("tests/twin-render.browser.mjs"));
+  assert.ok(!files.includes("tests/_harness.mjs"), "共用助手 _harness.mjs 不应被当成浏览器测试文件");
   assert.deepEqual(files, [...files].sort());
 
   const filtered = discoverBrowserTests(undefined, ["voice-center-render"]);
@@ -152,6 +153,39 @@ test("runPool 的互斥集合保证 /twin WebGL 与 voice-center 测试不并发
   );
   assert.equal(seqPeak, 1);
   assert.deepEqual(seqOut, ["a", "b", "c"]);
+});
+
+test("resolveExclusiveBrowserTests 在低并发（jobs <= 2）包含 voice-center，高并发仅保持 3 个 WebGL 测试互斥", () => {
+  for (const rel of [
+    "tests/twin-render.browser.mjs",
+    "tests/layered-s4.browser.mjs",
+    "tests/twin-estop.browser.mjs",
+  ]) {
+    assert.ok(WEBGL_EXCLUSIVE_BROWSER_TESTS.has(rel), `${rel} 必须纳入 WebGL 互斥集合`);
+  }
+  assert.ok(LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS.has("tests/voice-center.browser.mjs"));
+
+  for (const lowJobs of [1, 2]) {
+    const low = resolveExclusiveBrowserTests(lowJobs);
+    assert.deepEqual(low, EXCLUSIVE_BROWSER_TESTS);
+    assert.ok(low.has("tests/voice-center.browser.mjs"), `jobs=${lowJobs} 时 voice-center 须保持互斥`);
+    assert.ok(low.has("tests/twin-estop.browser.mjs"));
+  }
+  for (const highJobs of [3, 4, 8]) {
+    const high = resolveExclusiveBrowserTests(highJobs);
+    assert.deepEqual(high, WEBGL_EXCLUSIVE_BROWSER_TESTS);
+    assert.ok(!high.has("tests/voice-center.browser.mjs"), `jobs=${highJobs} 时 voice-center 应允许与 WebGL 并行`);
+    assert.ok(high.has("tests/twin-render.browser.mjs"));
+    assert.ok(high.has("tests/layered-s4.browser.mjs"));
+    assert.ok(high.has("tests/twin-estop.browser.mjs"));
+  }
+});
+
+test("wantsSharedBrowserServices 默认开启共享 Vite+Chromium，MOSS_BROWSER_SHARED=0 显式关闭", () => {
+  assert.equal(wantsSharedBrowserServices({}), true);
+  assert.equal(wantsSharedBrowserServices({ MOSS_BROWSER_SHARED: "1" }), true);
+  assert.equal(wantsSharedBrowserServices({ MOSS_BROWSER_SHARED: "" }), true);
+  assert.equal(wantsSharedBrowserServices({ MOSS_BROWSER_SHARED: "0" }), false);
 });
 
 test("浏览器子测试超时后先允许退出清理，失去响应时强制结束", async (t) => {

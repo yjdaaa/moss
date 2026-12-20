@@ -1,19 +1,22 @@
 // Actual React with a fake native bridge; no providers, accounts or devices.
 import assert from 'node:assert/strict';
-import {createServer} from 'vite';
-import {chromium} from 'playwright';
-import os from 'node:os';
-import path from 'node:path';
-import {randomUUID} from 'node:crypto';
-const server=await createServer({cacheDir:path.join(os.tmpdir(),'moss-nv11-render-'+randomUUID()),optimizeDeps:{entries:[],include:['react','react-dom/client']},server:{host:'127.0.0.1',port:0,strictPort:false},logLevel:'error',plugins:[{name:'nv11-fixture',configureServer(vite){vite.middlewares.use(async(req,res,next)=>{
-  if(req.url!=='/__nv11_fixture.html'){next();return;}
-  res.setHeader('Content-Type','text/html');
-  res.end(await vite.transformIndexHtml('/__nv11_fixture.html','<html><meta charset="utf-8"><div id="root"></div><script type="module">import React,{useState} from "react";import {createRoot} from "react-dom/client";import Card from "/src/components/VoicePluginsCard.jsx";import "/src/styles.css";function Host(){const [active,setActive]=useState(true);const [status,setStatus]=useState(null);window.__setCardActive=setActive;window.__setCardStatus=setStatus;return React.createElement(Card,{active,status});}createRoot(document.getElementById("root")).render(React.createElement(Host));</script></html>'));
-});}}]});
-await server.listen();
-const browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL||(process.platform==='win32'?'msedge':undefined)});
+import { openTestPage, registerFixtureMount } from './_harness.mjs';
+
+const { fixtureUrl, page, close } = await openTestPage({ viewport: { width: 1100, height: 900 } });
 try {
-  const page=await browser.newPage({viewport:{width:1100,height:900}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
+    const { useState } = React;
+    const { default: Card } = await import('/src/components/VoicePluginsCard.jsx');
+    function Host() {
+      const [active, setActive] = useState(true);
+      const [status, setStatus] = useState(null);
+      window.__setCardActive = setActive;
+      window.__setCardStatus = setStatus;
+      return React.createElement(Card, { active, status });
+    }
+    createRoot(rootEl).render(React.createElement(Host));
+  });
   await page.addInitScript(()=>{
     window.__calls=[];window.__statusCount=0;window.__failSave=true;
     window.__confirms=[];window.__confirmAnswer=true;
@@ -39,7 +42,7 @@ try {
       return {settings,keys,system_utc_offset_minutes:-300,llm_native_search};
     }}};
   });
-  await page.goto(server.resolvedUrls.local[0]+'__nv11_fixture.html');
+  await page.goto(fixtureUrl);
   await page.getByRole('heading',{name:'联网查询插件'}).waitFor();
 
   // 1) 默认全关，精简掉旧版冗余下拉，直接展示大模型自带联网状态与本机农历
@@ -165,4 +168,4 @@ try {
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'NV11 narrow viewport overflow');
   if(process.argv[2])await page.screenshot({path:process.argv[2],fullPage:true});
   assert.deepEqual(errors,[]);console.log('NV11 actual React: native LLM search + local lunar + fallback search + legacy compat + narrow layout PASS');
-}finally{await browser.close();await server.close();}
+}finally{await close();}

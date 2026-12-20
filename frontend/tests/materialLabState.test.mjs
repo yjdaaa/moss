@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 import * as materialLabMod from "../src/materialLabState.js";
 import { readPageSource } from "./pageSource.mjs";
 import {
@@ -733,14 +733,7 @@ test("A2-6：标定矩阵与向导图案签名纳入有效幅面、运动参数�
   }
 
   // 矩阵设置区 SSR 显示当前生效幅面一行
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { LabMatrixSettings } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixSettings.jsx");
+  const { LabMatrixSettings } = await ssrLoadModule("/src/components/material-lab/LabMatrixSettings.jsx");
     const render = (workspaceLimits) =>
       renderToStaticMarkup(
         React.createElement(LabMatrixSettings, {
@@ -797,9 +790,6 @@ test("A2-6：标定矩阵与向导图案签名纳入有效幅面、运动参数�
       sources: { x: "manual", y: "manual", z: "default" },
     });
     assert.match(manualHtml, /当前生效幅面：手填 250×180 mm/);
-  } finally {
-    await server.close();
-  }
 
   // 页面接线检查
   const pageSrc = readPageSource("pages/MaterialLabPage.jsx");

@@ -7,9 +7,40 @@ on:
     branches: [ master, main ]
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  # 1. 前端构建与测试
-  frontend:
+  # 1a. 前端快门禁与生产构建（约 1 分钟产出 frontend-dist，立即放行三端并行构建）
+  frontend-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Static checks, lint, unit tests, and build
+        run: |
+          node scripts/check-crate-layers.mjs
+          node scripts/check-repo-hygiene.mjs
+          cd frontend
+          npm ci
+          npm run lint
+          npm test
+          node --test ../scripts/tests/*.test.mjs
+          npm run build
+      - name: Upload frontend assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+  # 1b. 前端 Playwright 浏览器交互测试（与 frontend-build 及三端构建并行执行，不阻塞后续 job）
+  frontend-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -19,70 +50,77 @@ jobs:
           node-version: '20'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Install and test frontend
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+      - name: Install Playwright Chromium and OS deps
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Install Playwright OS deps (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        working-directory: frontend
+        run: npx playwright install-deps chromium
+      - name: Run frontend browser tests
+        working-directory: frontend
         env:
           # 无头 Linux 使用 SwiftShader 软件 WebGL，4 并发会挤占主线程导致 4s 急停与 3D 首帧超时
           MOSS_BROWSER_JOBS: "2"
-        run: |
-          node scripts/check-crate-layers.mjs
-          node scripts/check-repo-hygiene.mjs
-          cd frontend
-          npm ci
-          npm run lint
-          npm test
-          node --test ../scripts/tests/*.test.mjs
-          npx playwright install --with-deps chromium
-          npm run test:browser
-          npm run build
-      - name: Upload frontend assets
-        uses: actions/upload-artifact@v4
-        with:
-          name: frontend-dist
-          path: frontend/dist
+        run: npm run test:browser
 
-  # 1b. Rust 格式与静态检查（2026-11-07）：在 macOS 上跑，与本机验证平台一致；
+  # 2a. Rust 格式与静态检查（2026-11-07）：在 macOS 上跑，与本机验证平台一致；
   #     Windows / Android 专属代码在各自 job 检查
   rust-lint:
-    needs: frontend
+    needs: frontend-build
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: rustfmt
+        run: |
+          cargo fmt --all -- --check
+          (cd apps/moss-voice-local && cargo fmt --all -- --check)
       - name: Download frontend dist
         uses: actions/download-artifact@v4
         with:
           name: frontend-dist
           path: frontend/dist
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: rustfmt
-        run: |
-          cargo fmt --all -- --check
-          (cd apps/moss-voice-local && cargo fmt --all -- --check)
+        with:
+          workspaces: |
+            . -> target
+            apps/moss-voice-local -> target
+          cache-on-failure: true
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
       - name: clippy
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           (cd apps/moss-voice-local && cargo clippy --all-targets -- -D warnings)
       - name: Run macOS Workspace & Helper Tests
         run: |
-          cargo test --workspace
+          cargo nextest run --workspace --no-tests=pass --status-level=fail --final-status-level=slow
+          cargo test --doc --workspace
           (cd apps/moss-voice-local && cargo test)
 
-  # 2. Rust Workspace 核心检查、独立 helper 编译/测试与 Windows 全量 E2E（API + 界面）
+  # 2b. Rust Workspace 核心检查、独立 helper 编译/测试与 Windows 全量 E2E（API + 界面）
   windows-desktop:
-    needs: frontend
+    needs: frontend-build
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install frontend dependencies (for UI E2E)
-        working-directory: frontend
-        run: npm ci
       - name: Download frontend dist
         uses: actions/download-artifact@v4
         with:
@@ -93,23 +131,42 @@ jobs:
           targets: x86_64-pc-windows-msvc
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/moss-voice-local -> target
+          cache-on-failure: true
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
       - name: Windows Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Windows Helper Clippy
         working-directory: apps/moss-voice-local
         run: cargo clippy --all-targets -- -D warnings
-      - name: Run Workspace Tests
-        run: cargo test --workspace
+      - name: Run Workspace Tests (nextest)
+        run: cargo nextest run --workspace --no-tests=pass --status-level=fail --final-status-level=slow
+      - name: Run Workspace Doctests
+        run: cargo test --doc --workspace
       - name: Run Helper Tests
         working-directory: apps/moss-voice-local
         run: cargo test
       - name: Build Release moss-voice-local Helper
         working-directory: apps/moss-voice-local
         run: cargo build --release
-      - name: Build Release moss-desktop & moss-host
-        run: |
-          cargo build --release -p moss-host
-          cargo build --release -p moss-desktop --features tauri/custom-protocol
+      - name: Build Release moss-host
+        run: cargo build --release -p moss-host
+      - name: Build Release moss-desktop
+        run: cargo build --release -p moss-desktop --features tauri/custom-protocol
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies (for UI E2E)
+        working-directory: frontend
+        run: npm ci
       - name: Run Loopback FakeGrbl API & UI E2E
         run: node scripts/test_e2e.mjs
       - name: Upload Windows Executables
@@ -122,8 +179,9 @@ jobs:
 
   # 3. Android APK 云端编译校验（debug 产物 + 无上传 release 烟测）
   android-build:
-    needs: frontend
+    needs: frontend-build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -140,6 +198,8 @@ jobs:
         with:
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Install tauri-cli
         uses: taiki-e/install-action@v2
         with:

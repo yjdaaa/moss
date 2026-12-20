@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -585,15 +586,7 @@ test("C1-1：数字孪生在未连接或跨通道不匹配时不串台、不显�
   // 4. SSR 验证 TwinPage 在跨通道不匹配时不渲染外设、禁用刷新/自动刷新并提示「所选通道未连接」
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { createServer } = await import("vite");
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { TwinPage } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
+  const { TwinPage } = await ssrLoadModule("/src/pages/TwinPage.jsx");
     const mismatchHtml = renderToStaticMarkup(
       React.createElement(TwinPage, {
         onNavigate: () => {},
@@ -613,9 +606,6 @@ test("C1-1：数字孪生在未连接或跨通道不匹配时不串台、不显�
     assert.match(mismatchHtml, /id="btn-twin-toggle-poll"[^>]*disabled/);
     assert.doesNotMatch(mismatchHtml, /id="twin-machine-peripherals"/, "跨通道不匹配时不得展示另一通道的外设");
     assert.doesNotMatch(mismatchHtml, /Z 轴/, "跨通道不匹配时不得串用另一通道的 Z 轴");
-  } finally {
-    await server.close();
-  }
 
   // 5. 源码防呆：sampleControllerStatus 发请求前必先复核 resolveTwinChannelSyncState，避免打开未连接串口触发 DTR
   const twinSource = readFileSync(

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 import {
   DEFAULT_FILL_SETTINGS,
   applyMaterialLayer,
@@ -92,14 +92,7 @@ test("结果说明：取自材料库的设置与工时校准都写明", () => {
 });
 
 test("填充面板：来自材料库提示与保存按钮", async () => {
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { default: FillOptionsPanel } = await server.ssrLoadModule("/src/components/FillOptionsPanel.jsx");
+  const { default: FillOptionsPanel } = await ssrLoadModule("/src/components/FillOptionsPanel.jsx");
     const render = (props) =>
       renderToStaticMarkup(
         React.createElement(FillOptionsPanel, { idPrefix: "wb", settings: DEFAULT_FILL_SETTINGS, onChange: () => {}, ...props }),
@@ -113,7 +106,4 @@ test("填充面板：来自材料库提示与保存按钮", async () => {
     const empty = render({ materialEntryLabel: "椴木 3mm 光栅", onSaveToMaterial: () => {} });
     assert.match(empty, /还没有存这组设置/);
     assert.match(empty, /保存到材料库/);
-  } finally {
-    await server.close();
-  }
 });

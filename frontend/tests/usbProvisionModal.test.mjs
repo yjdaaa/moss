@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   applyPickedWifi,
   boardSupports5g,
@@ -224,12 +224,7 @@ test("渲染无弹窗暗色双标签小智配网卡片、服务页入口且设�
     addEventListener: () => {},
     removeEventListener: () => {},
   };
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
+  const server = await getViteSsrServer();
   try {
     const [{ XiaozhiUsbProvisionCard }, { BuiltinServicePanel }, { BuiltinDevicesPanel }] =
       await Promise.all([
@@ -283,7 +278,6 @@ test("渲染无弹窗暗色双标签小智配网卡片、服务页入口且设�
     );
     assert.doesNotMatch(devHtml, /voice-devices-usb-provision|USB 一键配网写地址|modal-backdrop|role="dialog"/);
   } finally {
-    await server.close();
     globalThis.window = prevWindow;
   }
 });

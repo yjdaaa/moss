@@ -2,24 +2,10 @@
 // 覆盖：五张卡按栅格定位、拖动后落盘、刷新后保持、还原默认布局、锁定后不能再拖。
 // Run: node tests/workbench-layout.browser.mjs   (from frontend/; needs Playwright + Edge)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
+import { openTestPage } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1600, height: 1000 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1600, height: 1000 } });
-  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
@@ -70,8 +56,17 @@ try {
   );
 
   // 切换左栏加工内容模式（矢量文字 -> 图片处理 -> 矢量文字）时，右栏监视舱高度自动跟随对齐
+  const waitDualAligned = () =>
+    page.waitForFunction(() => {
+      const m = document.querySelector('[data-wb-card="material"]')?.getBoundingClientRect();
+      const f = document.querySelector('[data-wb-card="feedback"]')?.getBoundingClientRect();
+      if (!m || !f || Math.abs((m.y + m.height) - (f.y + f.height)) > 16) return false;
+      const src = document.querySelector('[data-wb-card="source"]');
+      const content = src?.querySelector(".wb-card-content");
+      return Boolean(src && content && src.clientHeight - (content.offsetHeight + 36) <= 24);
+    }, null, { timeout: 3_000 });
   await page.locator('.hud-tool-card:has-text("图片处理")').click();
-  await page.waitForTimeout(100);
+  await waitDualAligned();
   const matBoxImg = await card("material").boundingBox();
   const fbBoxImg = await card("feedback").boundingBox();
   assert.ok(
@@ -79,7 +74,7 @@ try {
     `切换到图片处理后双栏左右底边仍应齐平，实际左底 ${matBoxImg.y + matBoxImg.height}px vs 右底 ${fbBoxImg.y + fbBoxImg.height}px`,
   );
   await page.locator('.hud-tool-card:has-text("矢量文字")').click();
-  await page.waitForTimeout(100);
+  await waitDualAligned();
 
   // 验证卡片高度紧贴内部内容，底部不留大片空白框
   for (const id of ["link", "source", "material", "feedback"]) {
@@ -134,7 +129,7 @@ try {
   await foldButton.click();
   // 展开后内容自适应会再贴合一次，等布局稳定（最多 3 秒）再比对，最终高度必须等于折叠前
   const expandedPattern = new RegExp(`span ${preCollapseSpan}$`);
-  for (let i = 0; i < 30 && !expandedPattern.test(await gridOf("link")); i += 1) await page.waitForTimeout(100);
+  for (let i = 0; i < 120 && !expandedPattern.test(await gridOf("link")); i += 1) await page.waitForTimeout(25);
   assert.match(await gridOf("link"), expandedPattern, "展开应恢复折叠前的高度");
   assert.equal(await page.locator('[data-wb-card="link"] .wb-btn').isVisible(), true, "展开后卡片主体内容重新显示");
 
@@ -177,12 +172,18 @@ try {
   await page.locator("#draw-drawer-tab-send").click();
   assert.equal(await page.locator("#draw-drawer-tab-send").getAttribute("aria-selected"), "true");
   await page.locator("#draw-drawer-pin").click();
-  await page.waitForTimeout(260);
+  await page.waitForFunction((fullW) => {
+    const el = document.querySelector(".ob-draw-page .ob-board-stage");
+    return Boolean(el && el.getBoundingClientRect().width < fullW - 200);
+  }, fullStageBox.width, { timeout: 5_000 });
   const pinnedStageBox = await page.locator(".ob-draw-page .ob-board-stage").boundingBox();
   assert.ok(pinnedStageBox.width < fullStageBox.width - 200, "固定并排后画布应自动让出右侧抽屉宽度");
   await page.locator("#draw-drawer-pin").click();
   await page.locator("#draw-drawer-close").click();
-  await page.waitForTimeout(260);
+  await page.waitForFunction((fullW) => {
+    const el = document.querySelector(".ob-draw-page .ob-board-stage");
+    return Boolean(el && Math.abs(el.getBoundingClientRect().width - fullW) <= 4);
+  }, fullStageBox.width, { timeout: 5_000 });
   const restoredStageBox = await page.locator(".ob-draw-page .ob-board-stage").boundingBox();
   assert.ok(Math.abs(restoredStageBox.width - fullStageBox.width) <= 4, "收起抽屉后画布应恢复全宽");
 
@@ -224,7 +225,7 @@ try {
     }), "utf8"),
   });
   await page.getByText(/已导入场景：drag-move-check\.excalidraw\.json/).waitFor({ timeout: 10_000 });
-  await page.waitForTimeout(300);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const canvasBox = await page.locator(".ob-board-stage .excalidraw canvas.interactive").boundingBox();
   const cx = canvasBox.x + canvasBox.width / 2;
   const cy = canvasBox.y + canvasBox.height / 2;
@@ -239,7 +240,7 @@ try {
       return (s.elements || []).find((el) => el.id === "drag-rect-1") || null;
     });
     if (movedEl && movedEl.x > 260 && movedEl.y > 200) break;
-    await page.waitForTimeout(80);
+    await page.waitForTimeout(25);
   }
   assert.ok(movedEl && movedEl.x > 260 && movedEl.y > 200, `原生图形拖拽平移必须生效（实际 x=${movedEl?.x}, y=${movedEl?.y}）`);
 
@@ -266,7 +267,7 @@ try {
       left = await card(leftId).boundingBox();
       right = await card(rightId).boundingBox();
       if ((right.x >= left.x + left.width && Math.abs(right.y - left.y) <= 2) || Date.now() > deadline) break;
-      await page.waitForTimeout(100);
+      await page.waitForTimeout(25);
     }
     assert.ok(right.x >= left.x + left.width, `${label}：${rightId} 应在 ${leftId} 右侧`);
     assert.ok(Math.abs(right.y - left.y) <= 2, `${label}：两栏顶部对齐`);
@@ -342,6 +343,5 @@ try {
   console.log("WORKBENCH_LAYOUT_BROWSER_TEST=PASS");
   await context.close();
 } finally {
-  if (browser) await browser.close();
-  await vite.close();
+  await close();
 }

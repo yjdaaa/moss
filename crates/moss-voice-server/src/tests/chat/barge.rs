@@ -494,74 +494,91 @@ fn realtime_barge_thinking_continuation_merges_short_follow_up_and_gates_tools()
 
 /// 回答播到一半被插话：先暂停，此时还在生成的这一轮后面才要发起的工具调用必须停住——
 /// 插话确认是真打断就一次都不执行；只是附和就接着说完并照常执行一次。
-#[test]
-fn paused_answer_cannot_start_tools_until_the_barge_in_is_decided() {
-    for (barge_text, expected_calls) in [("换话题", 0usize), ("嗯嗯。", 1)] {
-        let asr = Arc::new(FakeAsr {
-            replies: Mutex::new(VecDeque::from([Ok("讲故事".into()), Ok(barge_text.into())])),
-            ..Default::default()
-        });
-        let llm = Arc::new(FakeLlm {
-            rounds: Mutex::new(VecDeque::from([
-                // 三句话慢慢吐出，最后才要调工具：暂停发生在工具调用之前
-                Round::Reply {
-                    deltas: vec!["第一句。", "第二句。", "第三句。"],
-                    calls: vec![ToolCall::new("call-get_time", "get_time", "{}")],
-                    delay_ms: 700,
-                },
-                say(&["好。"]),
-                say(&["好。"]),
-            ])),
-            ..Default::default()
-        });
-        let tools = Arc::new(FakeTools::default());
-        let conversation = Conversation::new(
-            asr.clone(),
-            llm.clone(),
-            Arc::new(LongTts),
-            tools.clone(),
-            ConversationSettings::default(),
-        );
-        let registry = Arc::new(FakeRegistry::default());
-        let server = VoiceServer::start(
-            ServerConfig {
-                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                ws_port: 0,
-                http_port: 0,
-                mode: ServerMode::Chat,
-                conversation: Some(Arc::new(conversation)),
-                barge_in: true,
-                barge_in_ms: 400,
-                ..Default::default()
+fn assert_paused_answer_tool_gate_after_barge(barge_text: &str, expected_calls: usize) {
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok("讲故事".into()), Ok(barge_text.into())])),
+        ..Default::default()
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            // 三句话慢慢吐出，最后才要调工具：暂停发生在工具调用之前
+            Round::Reply {
+                deltas: vec!["第一句。", "第二句。", "第三句。"],
+                calls: vec![ToolCall::new("call-get_time", "get_time", "{}")],
+                delay_ms: 700,
             },
-            registry.clone(),
-        )
-        .unwrap();
-        let mut device = chat_device(&server, &registry, 1);
-        begin(&mut device, "realtime");
-        first_frame(&mut device);
-        std::thread::sleep(Duration::from_millis(350));
-        // 插话说得长一些：约 0.4 秒时已暂停，约 1.6 秒后才判停识别——第一轮的工具调用（约 2.1 秒）
-        // 恰好落在“已暂停、还没决定”的窗口里
-        let mut barge = tone(UP, 500.0, 1200, 8000.0);
-        barge.extend(silence(UP, 500));
-        // 按真实时间逐帧上传（一次发完会让暂停与判定只隔几毫秒，测不到中间的窗口）
-        for frame in uplink(&barge) {
-            send_audio(&mut device, 1, std::slice::from_ref(&frame));
-            std::thread::sleep(Duration::from_millis(60));
-        }
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while asr.heard.lock().unwrap().len() < 2 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        std::thread::sleep(Duration::from_millis(3000));
-        assert_eq!(
-            tools.calls.lock().unwrap().len(),
-            expected_calls,
-            "插话“{barge_text}”之后的工具执行次数"
-        );
-        drop(server);
+            say(&["好。"]),
+            say(&["好。"]),
+        ])),
+        ..Default::default()
+    });
+    let tools = Arc::new(FakeTools::default());
+    let conversation = Conversation::new(
+        asr.clone(),
+        llm.clone(),
+        Arc::new(LongTts),
+        tools.clone(),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            barge_in: true,
+            barge_in_ms: 400,
+            ..Default::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let mut device = chat_device(&server, &registry, 1);
+    begin(&mut device, "realtime");
+    first_frame(&mut device);
+    std::thread::sleep(Duration::from_millis(350));
+    // 插话说得长一些：约 0.4 秒时已暂停，约 1.6 秒后才判停识别——第一轮的工具调用（约 2.1 秒）
+    // 恰好落在“已暂停、还没决定”的窗口里
+    let mut barge = tone(UP, 500.0, 1200, 8000.0);
+    barge.extend(silence(UP, 500));
+    // 按真实时间逐帧上传（一次发完会让暂停与判定只隔几毫秒，测不到中间的窗口）
+    for frame in uplink(&barge) {
+        send_audio(&mut device, 1, std::slice::from_ref(&frame));
+        std::thread::sleep(Duration::from_millis(60));
     }
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while asr.heard.lock().unwrap().len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        asr.heard.lock().unwrap().len() >= 2,
+        "插话“{barge_text}”应已完成二次识别"
+    );
+    if expected_calls > 0 {
+        wait_until("附和插话恢复后执行原计划工具调用", || {
+            tools.calls.lock().unwrap().len() >= expected_calls
+        });
+    }
+    // 保留完整 3000ms 负向观察窗：打断分支确认零执行，附和分支确认仅执行一次绝不重复执行。
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(
+        tools.calls.lock().unwrap().len(),
+        expected_calls,
+        "插话“{barge_text}”之后的工具执行次数"
+    );
+    drop(server);
+}
+
+#[test]
+fn paused_answer_cannot_start_tools_until_barge_in_decided_interrupt() {
+    assert_paused_answer_tool_gate_after_barge("换话题", 0);
+}
+
+#[test]
+fn paused_answer_cannot_start_tools_until_barge_in_decided_backchannel() {
+    assert_paused_answer_tool_gate_after_barge("嗯嗯。", 1);
 }
 
 /// 记下每次请求给了大模型哪些工具（检查“不是对我说的”选项只在自动 / 实时拾音时出现）。

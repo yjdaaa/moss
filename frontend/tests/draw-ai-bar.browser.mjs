@@ -8,14 +8,7 @@
 //    结果按宽高比放进原包围盒原位替换，可撤回；第二次不再询问。
 // Run: node scripts/test-frontend-browser.mjs tests/draw-ai-bar.browser.mjs (from repo root)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
-
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+import { openTestPage } from "./_harness.mjs";
 
 // 不透明 8×8 PNG（Excalidraw 对 image 元素按像素 alpha 做命中检测）
 const PNG_8 =
@@ -77,23 +70,12 @@ const INITIAL_SCENE = JSON.stringify({
   filesDropped: false,
 });
 
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 960 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-
   const localOps = [];
   const aiEdits = [];
   const aiParses = [];
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-  });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } });
-  const page = await context.newPage();
+  let drawStateGetHits = 0;
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await page.addInitScript(({ initialScene }) => {
@@ -182,7 +164,10 @@ try {
       });
     }
     if (url.pathname === "/api/draw/state") {
-      if (req.method() === "GET") return json({ success: true, result: savedDrawState });
+      if (req.method() === "GET") {
+        drawStateGetHits += 1;
+        return json({ success: true, result: savedDrawState });
+      }
       const patch = JSON.parse(req.postData() || "{}");
       savedDrawState = { ...savedDrawState, ...(typeof patch.scene === "string" ? { scene: patch.scene } : {}) };
       return json({ success: true, result: savedDrawState });
@@ -200,17 +185,23 @@ try {
     return route.abort("blockedbyclient");
   });
 
+  const waitTwoFrames = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
   const canvas = page.locator(".ob-board-stage .excalidraw canvas.interactive");
   await canvas.waitFor({ state: "visible", timeout: 15_000 });
-  await page.waitForTimeout(850);
+  for (let i = 0; i < 40 && drawStateGetHits < 1; i += 1) {
+    await page.waitForTimeout(25);
+  }
+  await waitTwoFrames();
 
   const clickAt = async (x, y, modifiers = []) => {
     await page.evaluate(() => {
       window.scrollTo(0, 0);
       window.dispatchEvent(new Event("resize"));
     });
-    await page.waitForTimeout(160);
+    await waitTwoFrames();
     const box = await canvas.boundingBox();
     for (const key of modifiers) await page.keyboard.down(key);
     await page.mouse.click(box.x + x, box.y + y);
@@ -224,7 +215,7 @@ try {
     while (Date.now() < deadline) {
       scene = await savedScene();
       if (predicate(scene)) return scene;
-      await page.waitForTimeout(80);
+      await page.waitForTimeout(25);
     }
     throw new Error(`等待画布状态超时：${label}\n${JSON.stringify(scene).slice(0, 600)}`);
   };
@@ -381,6 +372,5 @@ try {
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-bar browser test passed");
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

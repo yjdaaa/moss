@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   findLinkCapacity,
   findRegisteredMachine,
@@ -159,11 +159,7 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     removeItem: (k) => mem.delete(k),
   };
 
-  const server = await createServer({
-    root: FRONTEND_ROOT,
-    logLevel: "error",
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
+  const server = await getViteSsrServer();
   try {
     const { MachineCheckupCard } = await server.ssrLoadModule("/src/components/ai/MachineCheckupCard.jsx");
     const { TestCardCard } = await server.ssrLoadModule("/src/components/ai/TestCardCard.jsx");
@@ -385,7 +381,6 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(navAiHtml, /<h1[^>]*>AI 中心<\/h1>/);
   } finally {
     globalThis.localStorage = prevStorage;
-    await server.close();
   }
 });
 

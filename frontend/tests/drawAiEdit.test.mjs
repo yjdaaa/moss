@@ -3,7 +3,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 import {
   aiEditUndoValid,
   bitmapThickenRadiusPx,
@@ -137,14 +137,7 @@ test("undo snapshot is valid only until the canvas changes again, and restores o
 });
 
 test("selection bar renders by mode", async () => {
-  const server = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    logLevel: "error",
-    server: { middlewareMode: true, hmr: false },
-    appType: "custom",
-  });
-  try {
-    const { DrawSelectionAiBar } = await server.ssrLoadModule("/src/components/draw/DrawSelectionAiBar.jsx");
+  const { DrawSelectionAiBar } = await ssrLoadModule("/src/components/draw/DrawSelectionAiBar.jsx");
     const render = (props) =>
       renderToStaticMarkup(React.createElement(DrawSelectionAiBar, { onAction() {}, onUndo() {}, working: "", ...props }));
     const none = resolveDrawAiSelection([], []);
@@ -160,9 +153,6 @@ test("selection bar renders by mode", async () => {
     assert.match(html, /id="draw-ai-bar-denoise"[^>]*disabled=""/, "矢量的去杂点禁用");
     assert.match(html, /id="draw-ai-bar-cut-frame"/);
     assert.match(render({ selection: vec, canUndo: false, working: "thicken" }), /加粗线条中\.\.\./);
-  } finally {
-    await server.close();
-  }
 });
 
 test("one-line instructions: local rules first, everything else goes to AI edit", () => {

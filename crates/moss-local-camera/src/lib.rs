@@ -14,22 +14,29 @@
 
 pub mod encode;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "native-capture", target_os = "macos"))]
 mod macos;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(
+    feature = "native-capture",
+    not(any(target_os = "macos", target_os = "windows"))
+))]
 mod unsupported;
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "native-capture", target_os = "windows"))]
 mod windows;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "native-capture", target_os = "macos"))]
 use macos as platform;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(all(
+    feature = "native-capture",
+    not(any(target_os = "macos", target_os = "windows"))
+))]
 use unsupported as platform;
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "native-capture", target_os = "windows"))]
 use windows as platform;
 
 use std::error::Error;
 use std::fmt;
+#[cfg(feature = "native-capture")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -611,16 +618,19 @@ pub fn validate_capture_target<'a>(
 }
 
 /// 查询当前系统摄像头权限状态（纯只读，绝不触发系统弹窗）。
+#[cfg(feature = "native-capture")]
 pub fn permission_status() -> CameraPermission {
     platform::permission_status()
 }
 
 /// 阻塞请求系统摄像头权限（**仅供桌面主窗口「测试拍一张」显式调用，语音路径严禁调用**）。
+#[cfg(feature = "native-capture")]
 pub fn request_permission() -> CameraPermission {
     platform::request_permission()
 }
 
 /// 枚举当前连接的本地摄像头并分类（只读系统元数据，**不打开视频流、不亮指示灯**）。
+#[cfg(feature = "native-capture")]
 pub fn list_devices() -> Result<Vec<LocalCameraDevice>, CameraError> {
     platform::list_devices()
 }
@@ -632,6 +642,7 @@ pub fn list_devices() -> Result<Vec<LocalCameraDevice>, CameraError> {
 ///   平台实现打开流前再对实时系统设备句柄二次复核；绝不回退默认摄像头。
 /// - 收到首帧后丢弃约 450 ms 预热帧等待自动曝光稳定，缩放长边至 `max_edge`（0 默认 1280，
 ///   夹紧到 `160..=4096`），编码 JPEG 质量 85，立即停止会话并释放句柄灭灯。
+#[cfg(feature = "native-capture")]
 pub fn capture_jpeg(
     device_id: &str,
     max_edge: u32,
@@ -1071,6 +1082,7 @@ mod tests {
         assert!(ok.kind.is_external_usb());
     }
 
+    #[cfg(feature = "native-capture")]
     #[test]
     fn capture_jpeg_honors_cancel_and_empty_device_id_without_opening_hardware() {
         let cancelled = AtomicBool::new(true);

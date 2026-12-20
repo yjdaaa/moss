@@ -3,24 +3,10 @@
 // 全部为回环假数据：不连设备、不扫真实网络。
 // Run: node tests/lan-discovery.browser.mjs   (from frontend/; needs Playwright chromium, macOS 加 PLAYWRIGHT_CHANNEL=chrome)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
+import { openTestPage } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 1000 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
-  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
@@ -87,6 +73,5 @@ try {
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log(`LAN_DISCOVERY_BROWSER_TEST=PASS scans=${state.scans}`);
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

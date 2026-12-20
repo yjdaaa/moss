@@ -6,15 +6,29 @@ rust-version.workspace = true
 license.workspace = true
 description = "第 0 层原生外置 USB 摄像头枚举与按需单帧抓拍（AVFoundation / Media Foundation），硬排除电脑内置与虚拟摄像头。"
 
+[features]
+default = []
+native-capture = [
+    "dep:block2",
+    "dep:dispatch2",
+    "dep:objc2",
+    "dep:objc2-av-foundation",
+    "dep:objc2-core-media",
+    "dep:objc2-core-video",
+    "dep:objc2-foundation",
+    "dep:windows",
+    "dep:windows-core",
+]
+
 [dependencies]
 image = { workspace = true, features = ["jpeg"] }
 serde.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-block2 = "0.6"
-dispatch2 = "0.3"
-objc2 = "0.6"
-objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+block2 = { version = "0.6", optional = true }
+dispatch2 = { version = "0.3", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-av-foundation = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
     "AVCaptureDevice",
     "AVCaptureInput",
@@ -28,12 +42,12 @@ objc2-av-foundation = { version = "0.3.2", default-features = false, features = 
     "objc2-core-media",
     "objc2-core-video",
 ] }
-objc2-core-media = { version = "0.3.2", default-features = false, features = [
+objc2-core-media = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
     "CMSampleBuffer",
     "objc2-core-video",
 ] }
-objc2-core-video = { version = "0.3.2", default-features = false, features = [
+objc2-core-video = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
     "CVBase",
     "CVBuffer",
@@ -41,7 +55,7 @@ objc2-core-video = { version = "0.3.2", default-features = false, features = [
     "CVPixelBuffer",
     "CVReturn",
 ] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = [
+objc2-foundation = { version = "0.3.2", default-features = false, optional = true, features = [
     "std",
     "NSArray",
     "NSDictionary",
@@ -53,7 +67,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", default-features = false, features = [
+windows = { version = "0.62", default-features = false, optional = true, features = [
     "std",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Properties",
@@ -62,7 +76,12 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_System_Com",
     "Win32_System_Registry",
 ] }
-windows-core = "0.62"
+windows-core = { version = "0.62", optional = true }
+
+[dev-dependencies]
+# 单包测试（如 verify --affected）时自动开启 native-capture，确保原生平台单测全部编译执行；
+# 不影响外部仅依赖默认纯 Rust 算子的调用方（如 laser-api / moss-host）。
+moss-local-camera = { path = ".", features = ["native-capture"] }
 
 [lints]
 workspace = true

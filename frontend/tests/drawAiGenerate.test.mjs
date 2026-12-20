@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import { readPageSource } from "./pageSource.mjs";
 import {
   buildDrawAiGenerateRequest,
@@ -134,17 +135,8 @@ test("error message prefers backend Chinese text", () => {
 test("settings panel renders unconfigured, configured and read-only states", async () => {
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { createServer } = await import("vite");
-  const { fileURLToPath } = await import("node:url");
-  const server = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
+  const server = await getViteSsrServer();
+  const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
     const render = (status) => renderToStaticMarkup(React.createElement(DrawAiSettingsPanel, { status, onSaved() {} }));
     const base = { enabled: false, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "", edit_model: "", svg_model: "" };
     const empty = render({ settings: base, has_key: false, can_edit: true });
@@ -169,9 +161,6 @@ test("settings panel renders unconfigured, configured and read-only states", asy
     assert.match(phone, /只能在电脑端的创作画板里修改/);
     assert.match(phone, /OpenRouter 密钥：已填写/);
     assert.doesNotMatch(phone, /draw-ai-api-key/, "只读时不出现输入框");
-  } finally {
-    await server.close();
-  }
 });
 
 test("G2：未分层画布遇路线“转图片”放矢量或放后位图与矢量混排时自动开启分层", async () => {
@@ -384,9 +373,7 @@ function textContent(node) {
 }
 
 test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图与 reprocess 都携带且 reprocess 展示 warnings 并更新卡片尺寸", async () => {
-  const { fileURLToPath } = await import("node:url");
   const React = (await import("react")).default;
-  const { createServer } = await import("vite");
   const mod = await import("../src/drawAiGenerate.js");
 
   assert.equal(typeof mod.effectiveDrawAiRasterPxPerMm, "function", "应导出 effectiveDrawAiRasterPxPerMm 计算有效像素密度");
@@ -402,13 +389,7 @@ test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图
   const drawPageSrc = readPageSource("pages/DrawPage.jsx");
   assert.match(drawPageSrc, /<AiGenerateModal[\s\S]{0,260}rasterPxPerMm=/, "DrawPage 必须把计算好的 rasterPxPerMm 传给 AiGenerateModal");
 
-  const server = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
+  const server = await getViteSsrServer();
   const prevFetch = globalThis.fetch;
   const prevDoc = globalThis.document;
   const prevWindow = globalThis.window;
@@ -545,23 +526,13 @@ test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图
     globalThis.window = prevWindow;
     globalThis.setTimeout = prevSetTimeout;
     globalThis.clearTimeout = prevClearTimeout;
-    await server.close();
   }
 });
 
 test("G8：模型设置改了接口地址或填了未保存新密钥时，测试连接与读取可用模型禁用并提示先保存", async () => {
-  const { fileURLToPath } = await import("node:url");
   const React = (await import("react")).default;
-  const { createServer } = await import("vite");
-  const server = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
+  const server = await getViteSsrServer();
+  const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
     const status = {
       settings: {
         enabled: true,
@@ -635,25 +606,13 @@ test("G8：模型设置改了接口地址或填了未保存新密钥时，测试
     } finally {
       driver.cleanupAll();
     }
-  } finally {
-    await server.close();
-  }
 });
 
 test("DrawAiSettingsPanel 账本引导默认折叠、无入口兜底展开与存量旧密钥迁移提示（4 种状态）", async () => {
-  const { fileURLToPath } = await import("node:url");
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { createServer } = await import("vite");
-  const server = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
+  const server = await getViteSsrServer();
+  const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
     const baseSettings = {
       enabled: false,
       provider: "openrouter",
@@ -830,23 +789,12 @@ test("DrawAiSettingsPanel 账本引导默认折叠、无入口兜底展开与存
     assert.doesNotMatch(fullyMigratedHtml, /id="draw-ai-registry-guide"/);
     assert.match(fullyMigratedHtml, /id="draw-ai-legacy-fold"/, "全迁账本后旧独立配置应折叠");
     assert.match(fullyMigratedHtml, /id="draw-ai-open-registry-btn"/, "全迁账本后由状态横幅提供管理账号与模型入口");
-  } finally {
-    await server.close();
-  }
 });
 
 test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴露账本页，无桌面会话回环页保持旧表单展开", async () => {
-  const { fileURLToPath } = await import("node:url");
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { createServer } = await import("vite");
-  const server = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
+  const server = await getViteSsrServer();
   const prevFetch = globalThis.fetch;
   const prevDoc = globalThis.document;
   const prevWindow = globalThis.window;
@@ -971,6 +919,5 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
     globalThis.fetch = prevFetch;
     globalThis.document = prevDoc;
     globalThis.window = prevWindow;
-    await server.close();
   }
 });

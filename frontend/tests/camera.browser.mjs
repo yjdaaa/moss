@@ -9,42 +9,31 @@
 // 4. 官方小智链路下 /camera 仍可见且本机 USB 可正常预览，切到小智抓拍展示官方提示且 0 次轮询/直启。
 // Run: PLAYWRIGHT_CHANNEL=chrome node tests/camera.browser.mjs (from frontend/)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
-
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+import { openTestEnv } from "./_harness.mjs";
 
 const ONE_PIXEL_PNG =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 const PNG_HEAD = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-const vite = await createServer({
-  root,
-  server: { host: "127.0.0.1", port: 0, strictPort: false },
-  logLevel: "error",
-});
-let browser;
+const { local, newContext, close } = await openTestEnv();
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-  });
-
-  const context = await browser.newContext({
-    serviceWorkers: "block",
+  const context = await newContext({
     viewport: { width: 1380, height: 900 },
   });
+  await context.clock.install();
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
+  const flushUi = () =>
+    page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+  const waitUntil = async (predicate, timeoutMs = 5000) => {
+    const deadline = performance.now() + timeoutMs;
+    while (!predicate()) {
+      if (performance.now() > deadline) throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  };
 
   await page.addInitScript(({ loopbackOrigin }) => {
     const tauriListeners = new Map();
@@ -495,7 +484,8 @@ try {
     sessionCalls: [],
     stopCalls: [],
     nextStopError: null,
-    stopDelayMs: 0,
+    holdNextStop: false,
+    releaseHeldStop: null,
   };
 
   await context.route("**/*", async (route) => {
@@ -587,10 +577,12 @@ try {
         payload.last_error = mjpegServerState.nextStopError;
         mjpegServerState.nextStopError = null;
       }
-      const delayMs = mjpegServerState.stopDelayMs || 0;
-      mjpegServerState.stopDelayMs = 0;
-      if (delayMs > 0) {
-        await new Promise((r) => setTimeout(r, delayMs));
+      if (mjpegServerState.holdNextStop) {
+        mjpegServerState.holdNextStop = false;
+        await new Promise((resolve) => {
+          mjpegServerState.releaseHeldStop = resolve;
+        });
+        mjpegServerState.releaseHeldStop = null;
       }
       return route.fulfill({
         status: 200,
@@ -623,7 +615,14 @@ try {
   await page.locator("#camera-page").waitFor({ state: "visible", timeout: 5000 });
   const topTitle = await page.locator("header.ob-top h1.ob-title").textContent();
   assert.match(topTitle || "", /摄像头/, "顶栏标题应切换为摄像头而不是工作台");
-  await page.waitForTimeout(400);
+  await page.waitForFunction(
+    () =>
+      window.__USB_MOCK__.enumerateCalls >= 1
+      && document.querySelectorAll("#camera-usb-device-select option").length === 2,
+    null,
+    { timeout: 5000 },
+  );
+  await flushUi();
 
   // =========================================================================
   // Phase 1：本机 USB 摄像头实时预览端到端验证
@@ -785,7 +784,8 @@ try {
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
   await page.getByText(/已放入摄像头临时参考底图（可选中拖动、半透明、不参与雕刻，也不会自动存盘）/).waitFor({ timeout: 20_000 });
   await page.locator("#draw-clear-reference-chip").waitFor({ state: "visible", timeout: 5000 });
-  await page.waitForTimeout(900);
+  await page.clock.fastForward(900);
+  await flushUi();
   const storedDrawScene = await page.evaluate(() => localStorage.getItem("moss.draw.scene.v1"));
   assert.equal(storedDrawScene, null, "仅放置 USB 临时参考底图不得写入 localStorage 存档");
   // 移除临时底图应立即隐藏“移除底图”按钮且仍不触发存盘
@@ -814,7 +814,7 @@ try {
     err.constraint = "frameRate";
     window.__USB_MOCK__.rejectDelayedGum(err);
   });
-  await page.waitForTimeout(150);
+  await flushUi();
   assert.equal(
     await page.evaluate(() => window.__USB_MOCK__.gumCalls),
     gumBeforeCancel + 1,
@@ -848,7 +848,11 @@ try {
   await page.locator("#camera-usb-toggle-btn").click();
   await page.locator("#camera-source-xiaozhi").click();
   await page.evaluate(() => window.__USB_MOCK__.resolveDelayedGum());
-  await page.waitForTimeout(150);
+  await page.waitForFunction(
+    () => window.__USB_MOCK__.activeTracks.length > 0 && window.__USB_MOCK__.activeTracks.every((t) => t.__stopped),
+    null,
+    { timeout: 3000 },
+  );
   assert.equal(
     await page.evaluate(() => window.__USB_MOCK__.activeTracks.every((t) => t.__stopped)),
     true,
@@ -865,7 +869,12 @@ try {
   await page.locator("#camera-usb-toggle-btn").getByText("取消打开").waitFor({ state: "visible", timeout: 5000 });
   await page.evaluate(() => window.__EMIT_TAURI_EVENT__("moss:window-hidden"));
   await page.evaluate(() => window.__USB_MOCK__.resolveDelayedGum());
-  await page.waitForTimeout(150);
+  await page.waitForFunction(
+    () => window.__USB_MOCK__.activeTracks.every((t) => t.__stopped),
+    null,
+    { timeout: 3000 },
+  );
+  await flushUi();
   assert.equal(
     await page.evaluate(() => window.__USB_MOCK__.activeTracks.every((t) => t.__stopped)),
     true,
@@ -880,7 +889,8 @@ try {
   // =========================================================================
   // 小智抓拍完整回归（全部既有场景保留）
   // =========================================================================
-  await page.waitForTimeout(300);
+  await page.waitForFunction(() => window.__CAM_STATE__.framePollCount >= 1, null, { timeout: 5000 });
+  await flushUi();
   assert.equal(await page.evaluate(() => window.__CAM_STATE__.captureCount), 0, "切到小智标签时严禁自动触发硬件拍照");
   assert.equal(await page.locator("#camera-placeholder").count(), 1);
   assert.equal(await page.locator("#camera-download-btn").isDisabled(), true, "没有画面时保存按钮禁用");
@@ -941,6 +951,7 @@ try {
   await page.evaluate(() => {
     window.__CAM_STATE__.sessionState = "speaking";
   });
+  await page.clock.fastForward(4_100);
   await page.locator("#camera-auto-toggle").click();
   await page.locator("#camera-auto-paused-reason").waitFor({ state: "visible", timeout: 5000 });
   assert.match(await page.locator("#camera-auto-paused-reason").innerText(), /自动刷新已暂缓/);
@@ -952,6 +963,7 @@ try {
     window.__CAM_STATE__.errorSeq = window.__CAM_STATE__.seq;
     window.__CAM_STATE__.lastError = "设备摄像头抓拍失败，请检查排线";
   });
+  await page.clock.fastForward(1_600);
   await page.waitForFunction(
     () => document.querySelector("#camera-auto-toggle")?.getAttribute("aria-pressed") === "false",
     null,
@@ -962,9 +974,11 @@ try {
   await page.waitForFunction((prev) => window.__CAM_STATE__.captureCount > prev, countBeforeRetry, { timeout: 5000 });
   assert.equal(await page.locator("#camera-auto-toggle").getAttribute("aria-pressed"), "true");
   const countAtAuto = await page.evaluate(() => window.__CAM_STATE__.captureCount);
-  const autoStarted = Date.now();
+  const autoStarted = await page.evaluate(() => Date.now());
+  await page.clock.fastForward(600);
   await page.waitForFunction((prev) => window.__CAM_STATE__.captureCount >= prev + 3, countAtAuto, { timeout: 5000 });
-  assert.ok(Date.now() - autoStarted < 3000, "连拍三张应在 3 秒内");
+  const autoElapsed = (await page.evaluate(() => Date.now())) - autoStarted;
+  assert.ok(autoElapsed < 3000, "连拍三张应在 3 秒内");
   await page.locator("#camera-live-pill").getByText(/帧\/秒|秒一张/).waitFor({ timeout: 3000 });
   await page.locator("#camera-auto-toggle").click();
 
@@ -985,6 +999,7 @@ try {
       data_url: pngDataUrl,
     };
   }, ONE_PIXEL_PNG);
+  await page.clock.fastForward(1_600);
   await page.locator("#camera-voice-qa").waitFor({ state: "visible", timeout: 5000 });
   const qaText = await page.locator("#camera-voice-qa").innerText();
   assert.match(qaText, /拍一下看看桌面上是什么/);
@@ -1000,12 +1015,16 @@ try {
     window.__CAM_STATE__.errorSeq = window.__CAM_STATE__.seq;
     window.__CAM_STATE__.lastError = "等待设备回传画面超时";
   });
+  await page.clock.fastForward(1_600);
   await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
   assert.equal(await page.locator("#camera-clear-btn").isDisabled(), true);
   await page.locator("#camera-error-dismiss").click();
   await page.locator("#camera-error-box").waitFor({ state: "hidden", timeout: 5000 });
   assert.equal(await page.evaluate(() => window.__CAM_STATE__.clearCount), 1);
   const pollsAtDismiss = await page.evaluate(() => window.__CAM_STATE__.framePollCount);
+  await page.clock.fastForward(1_600);
+  await flushUi();
+  await page.clock.fastForward(1_600);
   await page.waitForFunction((prev) => window.__CAM_STATE__.framePollCount > prev + 1, pollsAtDismiss, { timeout: 6000 });
   assert.equal(await page.locator("#camera-error-box").count(), 0);
   await page.evaluate(() => {
@@ -1013,6 +1032,7 @@ try {
     window.__CAM_STATE__.errorSeq = window.__CAM_STATE__.seq;
     window.__CAM_STATE__.lastError = "摄像头排线接触不良";
   });
+  await page.clock.fastForward(1_600);
   await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
   assert.match(await page.locator("#camera-error-box").innerText(), /排线接触不良/);
   await page.locator("#camera-error-dismiss").click();
@@ -1022,10 +1042,12 @@ try {
   await page.evaluate(() => {
     window.__CAM_STATE__.online = false;
   });
+  await page.clock.fastForward(1_600);
   await page.waitForFunction(() => document.querySelector("#camera-capture-btn")?.disabled === true, null, { timeout: 5000 });
   await page.evaluate(() => {
     window.__CAM_STATE__.online = true;
   });
+  await page.clock.fastForward(1_600);
   await page.waitForFunction(() => document.querySelector("#camera-capture-btn")?.disabled === false, null, { timeout: 5000 });
 
   // 5d. 能力清单同步卡住时保留手动抓拍自愈入口
@@ -1033,11 +1055,13 @@ try {
     window.__CAM_STATE__.toolsReady = false;
   });
   const pollsBeforeSyncCheck = await page.evaluate(() => window.__CAM_STATE__.framePollCount);
+  await page.clock.fastForward(4_100);
   await page.waitForFunction((prev) => window.__CAM_STATE__.framePollCount > prev, pollsBeforeSyncCheck, { timeout: 5000 });
   assert.equal(await page.locator("#camera-capture-btn").isDisabled(), false);
   await page.evaluate(() => {
     window.__CAM_STATE__.toolsReady = true;
   });
+  await page.clock.fastForward(4_100);
 
   // 6. 小智照片垫入创作画板（非临时兼容语义不变）
   assert.equal(await page.locator("#camera-to-draw-btn").isDisabled(), true);
@@ -1059,7 +1083,8 @@ try {
   await page.locator("#camera-usb-video").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-source-xiaozhi").click();
   await page.locator("#camera-official-banner").waitFor({ state: "visible", timeout: 5000 });
-  await page.waitForTimeout(500);
+  await page.clock.fastForward(1_600);
+  await flushUi();
   assert.equal(await page.locator("#camera-start-builtin-btn").count(), 0, "官方链路下不得提供绕过模式直启内置语音服务按钮");
   assert.equal(await page.locator("#camera-capture-btn").isDisabled(), true, "官方链路下抓拍按钮禁用");
   const officialStats = await page.evaluate(() => ({
@@ -1105,9 +1130,11 @@ try {
     localStorage.removeItem("moss_camera_view_prefs");
     localStorage.removeItem("moss_camera_view_prefs_v2");
   });
+  const mjpegGetsBeforeEnter = mjpegServerState.settingsGets;
   await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
   await page.locator("#camera-mjpeg-panel").waitFor({ state: "visible", timeout: 5000 });
-  await page.waitForTimeout(300);
+  await waitUntil(() => mjpegServerState.settingsGets > mjpegGetsBeforeEnter);
+  await flushUi();
 
   // 9a. 进入「局域网视频」只读配置，绝不自动创建会话或连接摄像头
   assert.equal(mjpegServerState.sessionCalls.length, 0, "进入局域网视频页绝不自动创建会话");
@@ -1174,14 +1201,16 @@ try {
   await page.waitForFunction(() => location.pathname === "/draw", null, { timeout: 5000 });
   await page.getByText(/已放入摄像头临时参考底图（可选中拖动、半透明、不参与雕刻，也不会自动存盘）/).waitFor({ timeout: 20_000 });
   await page.locator("#draw-clear-reference-chip").waitFor({ state: "visible", timeout: 5000 });
-  await page.waitForTimeout(950);
+  await page.clock.fastForward(950);
+  await flushUi();
   const savedDrawSceneRaw = await page.evaluate(() => localStorage.getItem("moss.draw.scene.v1"));
   assert.equal(savedDrawSceneRaw, null, "仅放置局域网视频临时参考底图绝不得写入 moss.draw.scene.v1");
   await page.locator("#draw-clear-reference-chip").click();
   await page.locator("#draw-clear-reference-chip").waitFor({ state: "hidden", timeout: 5000 });
 
   // 9e. 返回摄像头页重连，收进托盘（moss:window-hidden）立刻停流并发送 /stop，绝不自动重连
-  await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("navigation").getByRole("button", { name: /摄像头/ }).click();
+  await page.locator("#camera-mjpeg-panel").waitFor({ state: "visible", timeout: 5000 });
   await page.locator("#camera-mjpeg-toggle-btn").click();
   await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
   const stopsBeforeTray = mjpegServerState.stopCalls.length;
@@ -1190,7 +1219,8 @@ try {
   await page.locator("#camera-mjpeg-notice").waitFor({ state: "visible", timeout: 5000 });
   assert.match(await page.locator("#camera-mjpeg-notice").innerText(), /系统托盘/);
   assert.equal(await page.locator("#camera-mjpeg-canvas").isVisible(), false, "收进托盘后必须立刻隐藏并清理视频画布");
-  await page.waitForTimeout(250);
+  await waitUntil(() => mjpegServerState.stopCalls.length > stopsBeforeTray);
+  await flushUi();
   assert.ok(mjpegServerState.stopCalls.length > stopsBeforeTray, "收进托盘必须通知后端 /api/camera/mjpeg/stop");
   assert.equal(
     await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length),
@@ -1205,7 +1235,8 @@ try {
   await page.evaluate(() => window.__MJPEG_MOCK__.closeActiveStreams());
   await page.locator("#camera-error-box").waitFor({ state: "visible", timeout: 5000 });
   assert.match(await page.locator("#camera-error-box").innerText(), /已中断/);
-  await page.waitForTimeout(300);
+  await page.clock.fastForward(300);
+  await flushUi();
   assert.equal(
     await page.evaluate(() => window.__MJPEG_MOCK__.streamCalls.length),
     streamsBeforeDrop,
@@ -1260,7 +1291,8 @@ try {
   mjpegServerState.corrupted = true;
   mjpegServerState.warning = "已保存的摄像头凭据已损坏";
   mjpegServerState.revision += 1;
-  await page.goto(`${local}camera`, { waitUntil: "domcontentloaded" });
+  await page.locator("#camera-source-usb").click();
+  await page.locator("#camera-source-mjpeg").click();
   await page.locator("#camera-mjpeg-corrupt-actions").waitFor({ state: "visible", timeout: 5000 });
   assert.equal(await page.locator("#camera-mjpeg-save-btn").isDisabled(), true, "回归 I6：凭据损坏态不得直接点保存静默降级匿名");
   await page.locator("#camera-mjpeg-corrupt-clear").click();
@@ -1297,6 +1329,12 @@ try {
   assert.equal(await page.locator("#camera-mjpeg-share-lan").isChecked(), false, "发起连接后一次性分享勾选应立即复位");
   await page.evaluate(() => window.__MJPEG_MOCK__.closeActiveStreams());
   await page.waitForFunction(
+    () => /等待重连/.test(document.querySelector("#camera-mjpeg-status-pill")?.textContent || ""),
+    null,
+    { timeout: 3000 },
+  );
+  await page.clock.fastForward(2_100);
+  await page.waitForFunction(
     () => document.querySelector("#camera-mjpeg-canvas") && !document.querySelector("#camera-mjpeg-canvas").hidden,
     null,
     { timeout: 6000 },
@@ -1323,7 +1361,10 @@ try {
   );
   assert.match(await page.locator("#camera-mjpeg-status-pill").innerText(), /等待重连/, "9g4b 前置：隐藏事件到达前必须已排定退避重连计时器");
   await page.evaluate(() => window.__EMIT_TAURI_EVENT__("moss:window-hidden"));
-  await page.waitForTimeout(2600);
+  await page.locator("#camera-mjpeg-notice").waitFor({ state: "visible", timeout: 5000 });
+  await page.clock.fastForward(2_600);
+  await flushUi();
+  await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(
     mjpegServerState.sessionCalls.length,
     sessionsBeforeTrayRace,
@@ -1344,6 +1385,12 @@ try {
     window.__MJPEG_MOCK__.nextStreamError = { status: 502, code: "camera_auth_failed", message: "认证失败" };
     window.__MJPEG_MOCK__.closeActiveStreams();
   });
+  await page.waitForFunction(
+    () => /等待重连/.test(document.querySelector("#camera-mjpeg-status-pill")?.textContent || ""),
+    null,
+    { timeout: 3000 },
+  );
+  await page.clock.fastForward(2_100);
   await page.waitForFunction(
     () => (document.querySelector("#camera-error-box")?.textContent || "").includes("认证失败"),
     null,
@@ -1415,7 +1462,8 @@ try {
     null,
     { timeout: 5000 },
   );
-  await page.waitForTimeout(2300);
+  await page.clock.fastForward(2_300);
+  await flushUi();
   assert.equal(mjpegServerState.sessionCalls.length, sessionsBeforeTlsErr, "不可重连 last_error 禁止自动重连");
   assert.doesNotMatch((await page.locator("#camera-mjpeg-status-pill").innerText()).trim(), /等待重连/);
 
@@ -1424,14 +1472,10 @@ try {
   await page.locator("#camera-mjpeg-canvas").waitFor({ state: "visible", timeout: 5000 });
   const sessionsBeforeTrayRace2 = mjpegServerState.sessionCalls.length;
   const stopsBeforeTrayRace2 = mjpegServerState.stopCalls.length;
-  mjpegServerState.stopDelayMs = 1000;
+  mjpegServerState.holdNextStop = true;
   await page.evaluate(() => window.__MJPEG_MOCK__.closeActiveStreams());
   // 必须先等 /stop 请求到达且 UI 进入「连接已中断」，确保确实命中 awaitingStopCloseRef 窗口
-  const stopWaitDeadline = Date.now() + 3000;
-  while (mjpegServerState.stopCalls.length <= stopsBeforeTrayRace2) {
-    if (Date.now() > stopWaitDeadline) throw new Error("未进入等待 /stop 窗口");
-    await page.waitForTimeout(20);
-  }
+  await waitUntil(() => mjpegServerState.stopCalls.length > stopsBeforeTrayRace2 && Boolean(mjpegServerState.releaseHeldStop), 3000);
   assert.equal(
     (await page.locator("#camera-mjpeg-status-pill").innerText()).trim(),
     "连接已中断",
@@ -1440,7 +1484,16 @@ try {
   await page.evaluate(() => window.__EMIT_TAURI_EVENT__("moss:window-hidden"));
   await page.locator("#camera-mjpeg-notice").waitFor({ state: "visible", timeout: 5000 });
   assert.match(await page.locator("#camera-mjpeg-notice").innerText(), /系统托盘/);
-  await page.waitForTimeout(2500);
+  const stopDone = page.waitForResponse(
+    (res) => new URL(res.url()).pathname === "/api/camera/mjpeg/stop" && res.request().method() === "POST",
+    { timeout: 5000 },
+  );
+  mjpegServerState.releaseHeldStop?.();
+  await stopDone;
+  await flushUi();
+  await page.clock.fastForward(2_500);
+  await flushUi();
+  await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(
     mjpegServerState.sessionCalls.length,
     sessionsBeforeTrayRace2,
@@ -1455,6 +1508,7 @@ try {
     window.__CAM_STATE__.pending = true;
     window.__CAM_STATE__.frame = null;
   });
+  await page.clock.fastForward(1_600);
   await page.waitForFunction(
     () => (document.querySelector("#camera-capture-btn")?.textContent || "").includes("取消等待"),
     null,
@@ -1477,8 +1531,7 @@ try {
   // =========================================================================
   // Phase 2：已配对远程/手机端只读观看模式端到端验证
   // =========================================================================
-  const remoteContext = await browser.newContext({
-    serviceWorkers: "block",
+  const remoteContext = await newContext({
     viewport: { width: 430, height: 860 },
   });
   const remotePage = await remoteContext.newPage();
@@ -1664,6 +1717,5 @@ try {
   console.log("CAMERA_BROWSER_TEST=PASS");
   await context.close();
 } finally {
-  if (browser) await browser.close();
-  await vite.close();
+  await close();
 }

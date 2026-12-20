@@ -80,3 +80,24 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# 纯算子编解码包在 debug 测试中执行密集像素/压缩循环，开启 opt-level = 2 提速测试且保持零调试信息。
+[profile.dev.package.image]
+opt-level = 2
+debug = false
+
+[profile.dev.package.png]
+opt-level = 2
+debug = false
+
+[profile.dev.package.flate2]
+opt-level = 2
+debug = false
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+debug = false
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+debug = false
+

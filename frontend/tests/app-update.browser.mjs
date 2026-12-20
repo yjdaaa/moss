@@ -2,29 +2,13 @@
 // 全部为回环假数据：不连真实设备、不请求公网 GitHub。
 // Run: PLAYWRIGHT_CHANNEL=chrome node tests/app-update.browser.mjs (from frontend/)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
+import { openTestEnv } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, newContext, close } = await openTestEnv();
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-  });
-
   async function runScenario(platform) {
-    const context = await browser.newContext({
-      serviceWorkers: "block", viewport: { width: 1360, height: 900 },
+    const context = await newContext({
+      viewport: { width: 1360, height: 900 },
       ...(platform === "android" ? { userAgent: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36" } : {}),
     });
     const page = await context.newPage();
@@ -438,6 +422,5 @@ try {
   await runScenario("android");
   console.log("APP_UPDATE_BROWSER_TEST=PASS");
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

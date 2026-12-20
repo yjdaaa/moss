@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 全链路 CI 与本地验证大幅提速（收尾 `448.5s → 134.7s`，27 项浏览器测试 `171.2s → 69.9s`）
+
+- **现象**：CI 中 `rust-lint`/`windows-desktop`/`android-build` 均干等 `frontend` 浏览器测试 ~14m26s 才起跑，且无并发取消与 `moss-voice-local` 缓存；本地 `verify.mjs --finish` 耗时达 448.5s（27 项测试各起独立 Vite/Chromium 且含多处 15s/30s 死等与吞超时、34 个单测裸调 47 次 `createServer` 报 `24678` 冲突、Excalidraw 生成 50 个 599B 语言分片、`moss-desktop` 冗余编译 `staticlib`、`laser-api` 无条件拉入原生摄像头绑定、且 `MACOSX_DEPLOYMENT_TARGET` 翻转导致 `ring`/`aws-lc-sys`/`libsqlite3-sys` 反复重编）。
+- **根因与修复**：`ci.yml` 拆 `frontend-build`/`frontend-browser` 并行解除三端阻塞，接 `nextest`、Playwright/helper 缓存、并发取消与超时；`moss-local-camera` 原生依赖入 `native-capture` feature（自身 dev-dep 保 24/24），桌面壳去 `staticlib`，纯算子包开 `opt-level=2`（留 `debug=false`），统一 13 个 `laser-runtime` dev-deps，加 `.config/nextest.toml`（慢测先跑+120s 熔断），`barge` 拆测（保满 3s）与 `speaker_enrollment` 改 `Notify`+`Drop` 守卫；对齐 `MACOSX_DEPLOYMENT_TARGET=11.0`/`MOSS_RELEASE_VERSION`（同版清残留并传 `--skip-host-build`/`-SkipHostBuild`）且修 `resolveStep` 丢 `--check`；新增 `_viteSsr.mjs`/`_harness.mjs` 迁移 34 单测/27 浏览器测试并去盲睡；`vite.config.mjs` 合并外语分片（90→41）。
+- **验证**：`node scripts/verify.mjs --finish` 热缓存全绿（**134.7s**，较 `cf198a18` 448.5s 快 **3.33×**）：分层/规范/`rustfmt`、脚本 146/146（5.9s）、`clippy -D warnings`（4.8s）、nextest 2,482/2,482（编 8.96s+跑 85.34s）、ESLint 0 错（2.5s）、前端单测 807/807（4.1s，`24678`/esbuild 报错清零）、浏览器 27/27（**69.9s**，较 171.2s 快 2.44×，`ai-preview` 50.9s→1.7s、`alerts` 64.2s→7.1s、`voice-center` 145.1s→68.7s）、构建 2.4s、快更 24.3s（零 C 库重编，`moss-desktop` 签后 SHA-256 `6ba8f28a…`）；`moss-local-camera` 三平台 clippy 0 警告；Opus R2 审稿签收（0 Critical/Important）。CI 云端（含 Linux 共享 Chromium）、Win/Android 分支与 `67f00335` 既有云端单测失败待推送后实跑确认（`partial`）。
+- **关联**：`.github/workflows/ci.yml`、`.config/nextest.toml`、`Cargo.toml`、`apps/desktop/src-tauri/Cargo.toml`、`crates/moss-local-camera/{Cargo.toml,src/lib.rs}`、`crates/moss-voice-server/src/{speaker_enrollment,tests/chat/barge}.rs`、`scripts/{verify,test-frontend-browser}.mjs`、`scripts/quick-update-desktop.{sh,ps1}`、`frontend/vite.config.mjs`、`frontend/tests/{_harness,_viteSsr}.mjs` 及全部 27 项浏览器测试/34 项单测。
+
 ### 优化多轮历史留图：按需缩至 ≤768 小图并在 2 轮后剥离图片字节留文字（Batch 2 / n237）
 
 - **现象**：开启 `keep_in_history` 后，历史中长期携带 `1568` 模型图完整 base64 并在每轮对话重复上传，且默认关闭时仍先无谓编码 `VisionInferenceSuccess.data_url`。

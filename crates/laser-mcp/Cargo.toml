@@ -20,6 +20,8 @@ base64.workspace = true
 [dev-dependencies]
 # 测试核对工具 schema 里的枚举与 laser-core 的取值一致
 laser-core = { path = "../laser-core" }
+# 与全工作区保持同一份 laser-runtime 测试特性哈希，避免 --affected 与 --finish 重复编译
+laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store", "test-sql-access"] }
 
 [lints]
 workspace = true

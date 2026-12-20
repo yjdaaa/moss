@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 const frontendVersion = (process.env.MOSS_RELEASE_VERSION || "").trim() || pkg.version;
 
+const EXCALIDRAW_LOCALE_STUB_ID = "\0moss-excalidraw-locale-stub";
 const EXCALIDRAW_LOCALE_STUB = `
 export const alerts = {}, buttons = {}, canvasError = {}, clearCanvasDialog = {}, colorPicker = {},
   colors = {}, confirmDialog = {}, encrypted = {}, errorDialog = {}, errorSplash = {}, errors = {},
@@ -29,13 +30,26 @@ function stubUnusedExcalidrawModules() {
   return {
     name: "moss-stub-unused-excalidraw-modules",
     enforce: "pre",
-    resolveId(source) {
+    resolveId(source, importer) {
       if (source === "@excalidraw/mermaid-to-excalidraw") {
         return EXCALIDRAW_MERMAID_STUB_ID;
+      }
+      if (
+        importer &&
+        importer.replace(/\\/g, "/").includes("/@excalidraw/excalidraw/dist/prod/") &&
+        source.startsWith("./locales/")
+      ) {
+        const filename = source.slice("./locales/".length).split("?")[0];
+        if (!/^(en-|zh-|percentages-)/.test(filename)) {
+          return EXCALIDRAW_LOCALE_STUB_ID;
+        }
       }
       return null;
     },
     load(id) {
+      if (id === EXCALIDRAW_LOCALE_STUB_ID) {
+        return EXCALIDRAW_LOCALE_STUB;
+      }
       if (id === EXCALIDRAW_MERMAID_STUB_ID) {
         return EXCALIDRAW_MERMAID_STUB;
       }

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 import {
   DRAW_CONNECTION_KEYS,
   SERIAL_BAUDRATES,
@@ -390,11 +391,8 @@ test("雕刻机有效行程按连接目标分桶保存：localStorage 仅存硬�
 });
 
 test("r68 硬件证据链：同地址换机重置行程与运动参数、软限位风险提示与超速警告展示", async () => {
-  const path = (await import("node:path")).default;
-  const { fileURLToPath } = await import("node:url");
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { createServer } = await import("vite");
   const {
     WORKSPACE_LIMITS_KEY,
     connectionTargetKey,
@@ -566,31 +564,17 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
   assert.deepEqual(summaryDisplayWarnings(summary), [speedWarn]);
   assert.ok(aiPreviewNotes({ artifacts: { warnings: [speedWarn] } }).includes(speedWarn));
 
-  const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-  const ssrServer = await createServer({
-    root: frontendRoot,
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-  let html = "";
-  try {
-    const { SendConfirmDialog } = await ssrServer.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
-    html = renderToStaticMarkup(
-      React.createElement(SendConfirmDialog, {
-        summary,
-        target: "192.0.2.10:23",
-        sendAllowed: true,
-        safetyWarning: "固件未报告行程且软限位未开启，越界不会被拦截",
-        onCancel: () => {},
-        onConfirm: () => {},
-      }),
-    );
-  } finally {
-    await ssrServer.close();
-  }
+  const { SendConfirmDialog } = await ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
+  const html = renderToStaticMarkup(
+    React.createElement(SendConfirmDialog, {
+      summary,
+      target: "192.0.2.10:23",
+      sendAllowed: true,
+      safetyWarning: "固件未报告行程且软限位未开启，越界不会被拦截",
+      onCancel: () => {},
+      onConfirm: () => {},
+    }),
+  );
   assert.match(html, /draw-confirm-soft-limit-warning/);
   assert.match(html, /固件未报告行程且软限位未开启，越界不会被拦截/);
   assert.match(html, /超过固件最大速度 3000 mm\/min/);

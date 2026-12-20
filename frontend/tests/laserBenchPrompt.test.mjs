@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 
 import {
   DRY_RUN_CONFIRM_MESSAGE,
@@ -101,13 +101,8 @@ test("LB5: 空跑状态行、顶栏标记文案与开启前确认提示符合约
 });
 
 test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链路可见、只读隐藏开关）、偏好设置不再出现且顶栏保留空跑标记", async () => {
-  const server = await createServer({
-    root: FRONTEND_ROOT,
-    logLevel: "error",
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-  try {
-    const { LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
+  const server = await getViteSsrServer();
+  const { LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
     const { AiBenchAssistantCard } = await server.ssrLoadModule("/src/components/voice-builtin/AiBenchAssistantCard.jsx");
     const { SettingsModal } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
     const { Navbar } = await server.ssrLoadModule("/src/components/Navbar.jsx");
@@ -296,9 +291,6 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       }),
     );
     assert.doesNotMatch(navOff, /id="nav-dry-run-badge"/);
-  } finally {
-    await server.close();
-  }
 });
 
 test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值、聚焦不吞远端同步、点射/走边框空跑回执", async () => {
@@ -363,13 +355,8 @@ test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值�
   );
 
   // 4. 画板 SendConfirmDialog、AiPreviewCenter、ApprovalCenter、LaserBenchSection 渲染与接线检查
-  const server = await createServer({
-    root: FRONTEND_ROOT,
-    logLevel: "error",
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-  try {
-    const { SendConfirmDialog } = await server.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
+  const server = await getViteSsrServer();
+  const { SendConfirmDialog } = await server.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
     const { LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
     const drawConfirmHtml = renderToStaticMarkup(
       React.createElement(SendConfirmDialog, {
@@ -392,9 +379,6 @@ test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值�
     );
     assert.match(benchHtml, /实际下发 F1000/);
     assert.match(benchHtml, /200% 倍率下不超过 2000 mm\/min/);
-  } finally {
-    await server.close();
-  }
 
   // 5. 全站接线与点射/走边框空跑回执提示检查
   const mainSrc = readFileSync(path.join(FRONTEND_ROOT, "src/main.jsx"), "utf8");

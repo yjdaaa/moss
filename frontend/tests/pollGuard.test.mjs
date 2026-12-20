@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import { createPollRunner } from "../src/pollGuard.js";
 
 test("轮询守卫：请求未返回时跳过节拍，不叠加并发请求", async () => {
@@ -51,19 +51,13 @@ test("轮询守卫：invalidate 之后返回的旧响应被识别为过期；任
 });
 
 test("ApprovalCenter / AiPreviewCenter 签名门控轮询：sig 为 null 照常拉取、空闲且未变跳过、变化或退回 null 立即拉取", async () => {
-  const { createServer } = await import("vite");
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
+  const server = await getViteSsrServer();
 
   const flushAsync = async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
 
-  try {
     const { startApprovalCenterPolling } = await server.ssrLoadModule(
       "/src/components/ApprovalCenter.jsx",
     );
@@ -287,7 +281,4 @@ test("ApprovalCenter / AiPreviewCenter 签名门控轮询：sig 为 null 照常�
       globalThis.fetch = prevFetch;
       globalThis.window = prevWin;
     }
-  } finally {
-    await server.close();
-  }
 });

@@ -2,25 +2,13 @@
 // 精简顶栏时急停按钮保持完整；侧栏与顶栏为半透明。真 React 页面 + 隔离 Vite 回环 + 假桌面端。
 // Run: node tests/shell-chrome.browser.mjs   (from frontend/; needs Playwright + Edge/Chrome)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { createServer } from "vite";
+import { openTestPage } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 const shotDir = process.env.SHELL_SHOT_DIR || "";
 
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 900 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 900 } });
-  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.addInitScript(() => {
@@ -48,7 +36,20 @@ try {
   const side = page.locator("aside.ob-side");
   const top = page.locator("header.ob-top");
   await side.waitFor({ timeout: 20_000 });
-  const settle = () => page.waitForTimeout(400);
+  const waitFrames = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const waitTransitionsDone = (selector) =>
+    page.evaluate((sel) => new Promise((resolve) => {
+      const el = document.querySelector(sel);
+      const running = el ? el.getAnimations().filter((a) => a instanceof CSSTransition && a.playState === "running") : [];
+      if (running.length === 0) {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+        return;
+      }
+      Promise.allSettled(running.map((a) => a.finished)).then(() => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      });
+    }), selector);
   const sideWidth = async () => Math.round((await side.boundingBox()).width);
   const alphaOf = (locator) =>
     locator.evaluate((el) => {
@@ -94,7 +95,11 @@ try {
 
   // 收起侧栏：只留图标，名称放到悬停提示，内容区跟着变宽
   await page.locator("#side-collapse-toggle").click();
-  await settle();
+  await page.waitForFunction(() => {
+    const el = document.querySelector("aside.ob-side");
+    return el?.getAttribute("data-collapsed") === "true" && el.getBoundingClientRect().width <= 80;
+  }, null, { timeout: 5_000 });
+  await waitTransitionsDone(".ob-shell");
   assert.equal(await side.getAttribute("data-collapsed"), "true");
   assert.ok((await sideWidth()) <= 80, `收起后侧栏只留图标宽度，实际 ${await sideWidth()}`);
   const firstItem = side.locator(".ob-nav .ob-nav-item").first();
@@ -105,7 +110,13 @@ try {
   // 精简顶栏：化为右上角悬浮胶囊，释放顶部全宽高度，状态只留图标，急停按钮文字不变，切换按钮固定在右侧不跳位
   const toggleXBefore = (await page.locator("#top-compact-toggle").boundingBox()).x;
   await page.locator("#top-compact-toggle").click();
-  await settle();
+  await page.waitForFunction(() => {
+    const el = document.querySelector("header.ob-top");
+    return el?.getAttribute("data-compact") === "true"
+      && el.getBoundingClientRect().width < 420
+      && document.documentElement.style.getPropertyValue("--ob-top-h") === "0px";
+  }, null, { timeout: 5_000 });
+  await waitTransitionsDone("header.ob-top");
   assert.equal(await top.getAttribute("data-compact"), "true");
   assert.equal(await top.locator(".ob-title").isVisible(), false, "收起后隐藏左侧大标题，释放全宽顶栏");
   const topBox = await top.boundingBox();
@@ -135,7 +146,9 @@ try {
     await page.locator(".ob-select-popover").waitFor({ state: "detached", timeout: 5_000 });
   }
   await page.locator('.ob-nav-item[title="创作画板"], .ob-nav-item:has-text("创作画板")').first().click();
-  await settle();
+  await page.locator("#draw-tab-craft-btn").waitFor({ state: "visible", timeout: 15_000 });
+  await page.locator(".ob-board-stage .excalidraw .App-toolbar").waitFor({ state: "visible", timeout: 15_000 });
+  await waitFrames();
   // 精简顶栏下，右上抽屉开关下移避开顶栏且不得与 Excalidraw 中央图形工具栏重叠
   const craftTabBox = await page.locator("#draw-tab-craft-btn").boundingBox();
   const exToolbarBox = await page.locator(".ob-board-stage .excalidraw .App-toolbar").boundingBox();
@@ -150,7 +163,7 @@ try {
   assert.equal(collides, false, "精简顶栏下画板右上抽屉入口不得叠压 Excalidraw 中央工具栏");
   await page.locator("#draw-tab-craft-btn").click();
   await page.locator("#draw-drawer.is-open").waitFor({ timeout: 5_000 });
-  await settle();
+  await waitTransitionsDone("#draw-drawer");
   const drawLabel = page.locator("#draw-material-pane label").filter({ has: page.locator("select") }).first();
   await drawLabel.scrollIntoViewIfNeeded();
   // 滚动事件在下一帧才派发，而下拉框收到滚动即关闭：等两帧让滚动事件先派发完再点，避免刚弹出就被迟到的 scroll 关掉
@@ -162,9 +175,10 @@ try {
   await page.locator(".ob-select-popover").waitFor({ state: "detached", timeout: 5_000 });
   // 精简顶栏下固定并排抽屉时，抽屉关闭钮仍不得被右上精简顶栏遮挡；缩窄到 901–1120px 退回悬浮态后内容区不坍塌、顶栏不遮挡且隐藏重复底栏
   await page.locator("#draw-drawer-pin").click();
-  await settle();
+  await waitTransitionsDone("#draw-drawer");
   await page.setViewportSize({ width: 1040, height: 760 });
-  await settle();
+  await page.waitForFunction(() => window.innerWidth === 1040, null, { timeout: 5_000 });
+  await waitTransitionsDone("#draw-drawer");
   const compactTopBox = await top.boundingBox();
   const narrowDrawerBox = await page.locator("#draw-drawer.is-open").boundingBox();
   const narrowPaneBox = await page.locator("#draw-drawer.is-open .draw-drawer-pane-host:not([hidden])").boundingBox();
@@ -178,7 +192,8 @@ try {
   assert.ok(narrowCraftTabBox.y >= compactTopBox.y + compactTopBox.height - 2, "901–1120px 精简顶栏下右上抽屉开关须回到下移避让位");
   assert.equal(await page.locator("#draw-board-action-bar").isVisible(), false, "901–1120px 悬浮抽屉展开时须隐藏底部重复药丸避免右半截被压住");
   await page.setViewportSize({ width: 1280, height: 760 });
-  await settle();
+  await page.waitForFunction(() => window.innerWidth === 1280, null, { timeout: 5_000 });
+  await waitFrames();
   // 在抽屉内按 Escape 收起抽屉，校验 inert 生效且焦点归还至对应触发按钮
   await page.locator("#draw-drawer-tab-craft").focus();
   await page.keyboard.press("Escape");
@@ -186,12 +201,14 @@ try {
   assert.equal(await page.evaluate(() => Boolean(document.getElementById("draw-drawer")?.inert)), true, "抽屉收起后须设置 inert 防止隐藏焦点滞留");
   await page.waitForFunction(() => document.activeElement?.id === "draw-tab-craft-btn", null, { timeout: 5_000 });
   await page.locator('.ob-nav-item[title="雕刻工作台"], .ob-nav-item:has-text("雕刻工作台")').first().click();
+  await page.locator(".ob-canvas").waitFor({ state: "visible", timeout: 10_000 });
   await page.evaluate(() => window.scrollTo(0, 0));
-  await settle();
+  await waitFrames();
 
   // 点击顶栏小智状态胶囊可直达语音中心，再点硬件状态胶囊打开统一设备连接面板（按 Escape 关闭）
   await page.locator("#nav-mcp-status").click();
-  await settle();
+  await page.waitForFunction(() => window.location.pathname === "/voice", null, { timeout: 5_000 });
+  await waitFrames();
   assert.equal(new URL(page.url()).pathname, "/voice", "点击小智胶囊跳转语音中心");
   await page.locator("#nav-hardware-status").click();
   await page.locator("#device-connection-modal").waitFor({ timeout: 5_000 });
@@ -202,25 +219,31 @@ try {
   // 记在本机：刷新后保持
   await page.reload({ waitUntil: "domcontentloaded" });
   await side.waitFor();
-  await settle();
+  await waitFrames();
   assert.equal(await side.getAttribute("data-collapsed"), "true", "刷新后侧栏仍收起");
   assert.equal(await top.getAttribute("data-compact"), "true", "刷新后顶栏仍精简");
 
   // 再点一次恢复
   await page.locator("#side-collapse-toggle").click();
   await page.locator("#top-compact-toggle").click();
-  await settle();
+  await page.waitForFunction(() => {
+    const el = document.querySelector("aside.ob-side");
+    return el && el.getBoundingClientRect().width >= 200;
+  }, null, { timeout: 5_000 });
+  await waitTransitionsDone(".ob-shell");
   assert.ok((await sideWidth()) >= 200, "展开后恢复原宽度");
   assert.equal(await page.locator("#nav-hardware-status span").isVisible(), true);
 
   // 窄屏：侧栏收成单行紧凑横排（不再折成多行），不显示收起按钮，更窄屏内层横滑时不挤压重叠且不产生整页横向溢出
   await page.setViewportSize({ width: 820, height: 900 });
-  await settle();
+  await page.waitForFunction(() => window.innerWidth === 820, null, { timeout: 5_000 });
+  await waitFrames();
   assert.equal(await page.locator("#side-collapse-toggle").isVisible(), false, "窄屏不显示收起按钮");
   const narrowSideBox = await side.boundingBox();
   assert.ok(narrowSideBox.height <= 64, `窄屏顶部导航应保持单行紧凑高度，实测 ${narrowSideBox.height}px`);
   await page.setViewportSize({ width: 600, height: 900 });
-  await settle();
+  await page.waitForFunction(() => window.innerWidth === 600, null, { timeout: 5_000 });
+  await waitFrames();
   const mobileNavMetrics = await page.evaluate(() => {
     const navEl = document.querySelector(".ob-nav");
     const footEl = document.querySelector(".ob-side-foot");
@@ -237,6 +260,5 @@ try {
   assert.deepEqual(errors, [], "页面无脚本错误");
   console.log("SHELL_CHROME_BROWSER_TEST=PASS");
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

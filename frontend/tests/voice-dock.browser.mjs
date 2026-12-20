@@ -4,22 +4,10 @@
 // 全部为回环假数据：不连设备、不连真实后端。
 // Run: node tests/voice-dock.browser.mjs   (from frontend/; needs Playwright + Edge, or PLAYWRIGHT_CHANNEL=chrome)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
+import { openTestEnv } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, newContext, close } = await openTestEnv();
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
 
   const now = Math.floor(Date.now() / 1000);
   const secretTranscript = "帮我刻生日快乐给妈妈";
@@ -31,6 +19,7 @@ try {
   };
   const posts = [];
   const invoked = [];
+  let systemInfoHits = 0;
 
   const setup = async (context, { desktop }) => {
     if (desktop) {
@@ -64,7 +53,10 @@ try {
       }
       const body = request.postDataJSON?.() || {};
       if (request.method() === "POST") posts.push({ path: target.pathname, body });
-      if (target.pathname === "/api/system/info") return json(route, { mcp: { connected: false }, voice: state.voice });
+      if (target.pathname === "/api/system/info") {
+        systemInfoHits += 1;
+        return json(route, { mcp: { connected: false }, voice: state.voice });
+      }
       if (target.pathname === "/api/jobs/stop-targets") return json(route, { jobs: state.jobs });
       if (target.pathname === "/api/workflow" && body.action === "recent") return json(route, { workflows: state.workflows });
       if (target.pathname === "/v1/approvals") return json(route, { approvals: [], server_time: now, ttl_seconds: 120 });
@@ -73,9 +65,10 @@ try {
   };
 
   // ---------- 桌面端 ----------
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
+  const context = await newContext({ viewport: { width: 1440, height: 1000 } });
   await setup(context, { desktop: true });
   const page = await context.newPage();
+  await page.clock.install();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(local, { waitUntil: "domcontentloaded" });
@@ -110,10 +103,12 @@ try {
   await page.locator("#voice-dock-tool").filter({ hasText: "正在调用：雕刻任务" }).waitFor({ timeout: 10_000 });
   state.voice = { ...state.voice, phase: "idle" };
   state.sessions = [{ ...state.sessions[0], state: "idle", active_tool: null }];
+  await page.clock.fastForward(300);
   await page.locator("#voice-dock-phase").filter({ hasText: "待命" }).waitFor({ timeout: 10_000 });
   await page.locator("#voice-dock-tool").filter({ hasText: "刚才调用：雕刻任务" }).waitFor({ timeout: 10_000 });
   const idleCalls = invoked.filter((c) => c === "voice_builtin_status").length;
-  await page.waitForTimeout(3500);
+  await page.clock.fastForward(3500);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   assert.equal(invoked.filter((c) => c === "voice_builtin_status").length, idleCalls, "空闲时不轮询语音会话");
 
   // 5. AI 预览被“稍后再看”收起后，小窗给出入口；点击只把预览窗叫回来，不发送任何确认
@@ -122,6 +117,7 @@ try {
     input: { text: "生日快乐", material: "椴木", thickness_mm: 3 },
     artifacts: { width_mm: 60, height_mm: 20, actual_params: { laser_max_power: 420, power_scale: 1000, feed_rate: 1800, passes: 1 } },
   }];
+  await page.clock.fastForward(3100);
   await page.locator("#ai-preview-card").waitFor({ timeout: 15_000 });
   await page.locator("#ai-preview-later").click();
   await page.locator("#ai-preview-card").waitFor({ state: "detached" });
@@ -137,6 +133,7 @@ try {
   state.voice = { ...state.voice, device_sessions: 0, phase: null };
   state.sessions = [];
   state.jobs = [];
+  await page.clock.fastForward(3100);
   await page.locator("#voice-dock").waitFor({ state: "detached", timeout: 10_000 });
   assert.equal(await page.locator("#voice-dock-pill").count(), 0);
   assert.deepEqual(errors, [], "桌面端页面运行期无异常");
@@ -146,14 +143,21 @@ try {
   state.voice = { mode: "builtin", device_sessions: 1, phase: "thinking", level: 0 };
   state.jobs = [{ job_id: "job-b", workflow_id: "wf-b", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 10, total_lines: 100, elapsed_ms: 5_000 }];
   const before = invoked.length;
-  const browserContext = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
+  const browserContext = await newContext({ viewport: { width: 1440, height: 1000 } });
   await setup(browserContext, { desktop: false });
   const lan = await browserContext.newPage();
+  await lan.clock.install();
   const lanErrors = [];
   lan.on("pageerror", (error) => lanErrors.push(error.message));
+  const lanSysBefore = systemInfoHits;
   await lan.goto(local, { waitUntil: "domcontentloaded" });
   await lan.locator("#job-progress-dock").waitFor({ timeout: 20_000 });
-  await lan.waitForTimeout(1500);
+  for (let i = 0; i < 40 && systemInfoHits === lanSysBefore; i += 1) {
+    await lan.waitForTimeout(25);
+  }
+  assert.ok(systemInfoHits > lanSysBefore, "浏览器模式应完成首轮 /api/system/info 请求后再做负向断言");
+  await lan.clock.fastForward(1500);
+  await lan.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   assert.equal(await lan.locator("#voice-dock").count(), 0, "浏览器模式不显示语音小窗");
   assert.equal(await lan.locator("#voice-dock-pill").count(), 0);
   assert.equal(invoked.length, before, "浏览器模式不调用桌面端命令");
@@ -162,6 +166,5 @@ try {
 
   console.log(`VOICE_DOCK_BROWSER_TEST=PASS posts=${posts.length} invokes=${invoked.length}`);
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

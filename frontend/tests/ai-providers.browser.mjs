@@ -7,14 +7,7 @@
 // 6. 断言 A06：RegistryRef 改图发送完整 expected_target，遇 409 draw_ai_target_changed 时刷新配置并重弹新目标确认框。
 // Run: node scripts/test-frontend-browser.mjs tests/ai-providers.browser.mjs (from repo root)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
-
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+import { openTestPage } from "./_harness.mjs";
 
 const PNG_8 =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
@@ -62,13 +55,8 @@ const INITIAL_SCENE = JSON.stringify({
   filesDropped: false,
 });
 
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 960 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-
   // 严格按 Rust RegistrySnapshot + #[serde(flatten)] RegistryProviderView 扁平结构
   let registry = {
     schema_version: 1,
@@ -98,8 +86,12 @@ try {
   let simulateNextEditDrift = false;
   let simulateNextEditDriftToDisabledText = false;
   let simulateNextEditSlow = false;
-  let simulateNextSettingsDelayMs = 0;
+  let holdNextSettingsRequest = false;
+  let releaseSlowSettings = null;
+  let slowSettingsHandlerDone = null;
   let settingsSlowHits = 0;
+  let drawStateGetHits = 0;
+  const pendingSlowRequests = new Map();
   let aiParseRequests = 0;
   const aiEditPayloads = [];
   const aiGeneratePayloads = [];
@@ -110,12 +102,6 @@ try {
   const upsertModelPayloads = [];
   const cleanupPayloads = [];
 
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-  });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } });
-  const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -409,15 +395,22 @@ try {
       return json({ success: true, result: { registry_revision: registry.registry_revision } });
     }
     if (url.pathname === "/api/draw/ai-settings") {
-      if (simulateNextSettingsDelayMs > 0) {
-        const delayMs = simulateNextSettingsDelayMs;
-        simulateNextSettingsDelayMs = 0;
+      if (holdNextSettingsRequest) {
+        holdNextSettingsRequest = false;
         settingsSlowHits += 1;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        let markDone;
+        slowSettingsHandlerDone = new Promise((resolve) => {
+          markDone = resolve;
+        });
         try {
+          await new Promise((resolve) => {
+            releaseSlowSettings = resolve;
+          });
           return await json({ success: true, result: drawStatus });
         } catch {
           return;
+        } finally {
+          markDone();
         }
       }
       return json({ success: true, result: drawStatus });
@@ -429,17 +422,32 @@ try {
     if (url.pathname === "/api/draw/ai-generate") {
       const b = body();
       aiGeneratePayloads.push(b);
-      // 模拟慢上游，等待测试点击取消按钮后再收尾
-      await new Promise((resolve) => setTimeout(resolve, 4000));
-      return json({
-        success: false,
-        result: "已取消等待（云端已受理的异步生图可能仍计费）",
-        detail: { error_code: "draw_ai_cancelled" },
-      }, 409);
+      // 模拟慢上游，等待测试点击取消按钮后立即放行收尾（带兜底上限防卡死）
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          pendingSlowRequests.delete(b.request_id);
+          resolve();
+        }, 4000);
+        pendingSlowRequests.set(b.request_id, () => {
+          clearTimeout(timer);
+          pendingSlowRequests.delete(b.request_id);
+          resolve();
+        });
+      });
+      try {
+        return await json({
+          success: false,
+          result: "已取消等待（云端已受理的异步生图可能仍计费）",
+          detail: { error_code: "draw_ai_cancelled" },
+        }, 409);
+      } catch {
+        return;
+      }
     }
     if (url.pathname === "/api/draw/ai-cancel") {
       const b = body();
       aiCancelPayloads.push(b);
+      pendingSlowRequests.get(b.request_id)?.();
       return json({
         success: true,
         result: { cancelled: true, status: "accepted", request_id: b.request_id },
@@ -450,7 +458,17 @@ try {
       aiEditPayloads.push(b);
       if (simulateNextEditSlow) {
         simulateNextEditSlow = false;
-        await new Promise((resolve) => setTimeout(resolve, 4000));
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            pendingSlowRequests.delete(b.request_id);
+            resolve();
+          }, 4000);
+          pendingSlowRequests.set(b.request_id, () => {
+            clearTimeout(timer);
+            pendingSlowRequests.delete(b.request_id);
+            resolve();
+          });
+        });
         try {
           return await json({
             success: false,
@@ -509,7 +527,10 @@ try {
       });
     }
     if (url.pathname === "/api/draw/state") {
-      if (req.method() === "GET") return json({ success: true, result: savedDrawState });
+      if (req.method() === "GET") {
+        drawStateGetHits += 1;
+        return json({ success: true, result: savedDrawState });
+      }
       const patch = body();
       savedDrawState = { ...savedDrawState, ...(typeof patch.scene === "string" ? { scene: patch.scene } : {}) };
       return json({ success: true, result: savedDrawState });
@@ -529,7 +550,10 @@ try {
 
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
   await page.locator(".ob-board-stage .excalidraw canvas.interactive").waitFor({ state: "visible", timeout: 15_000 });
-  await page.waitForTimeout(700);
+  for (let i = 0; i < 40 && drawStateGetHits < 1; i += 1) {
+    await page.waitForTimeout(25);
+  }
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
   // 1) 打开 AI 生图弹窗 → 切到「供应商账本」页，新增本机匿名网关（验证 Magpie 3425）、测连、刷新模型、严格补录模型与数组覆写能力
   await page.locator("#draw-ai-generate-btn").click();
@@ -851,7 +875,12 @@ try {
   // 10a) P1-B 回归：慢 /api/draw/ai-settings 空窗期间点击 #draw-ai-bar-cancel，必须立即取消且 0 次发起付费 /api/draw/ai-edit
   const editCountBeforeSlowSettings = aiEditPayloads.length;
   const parseCountBeforeSlowSettings = aiParseRequests;
-  simulateNextSettingsDelayMs = 1500;
+  const isSettingsUrl = (urlStr) => new URL(urlStr).pathname === "/api/draw/ai-settings";
+  const slowSettingsBrowserSettled = Promise.any([
+    page.waitForResponse((res) => isSettingsUrl(res.url()), { timeout: 5_000 }),
+    page.waitForEvent("requestfailed", { predicate: (req) => isSettingsUrl(req.url()), timeout: 5_000 }),
+  ]);
+  holdNextSettingsRequest = true;
   await page.locator(".draw-ai-bar-input").fill("加一点复古花纹");
   await page.locator(".draw-ai-bar-form button[type='submit']").click();
   await page.locator("#draw-ai-bar-cancel").waitFor({ state: "visible", timeout: 5_000 });
@@ -863,7 +892,12 @@ try {
   await page.locator("#draw-ai-bar-cancel").click();
   await page.locator("#draw-ai-bar-cancel").waitFor({ state: "hidden", timeout: 5_000 });
   assert.match(await page.locator('.draw-status-pill[role="status"]').innerText(), /已取消/);
-  await page.waitForTimeout(1700);
+  assert.equal(typeof releaseSlowSettings, "function", "应捕获慢 /api/draw/ai-settings 放行回调");
+  releaseSlowSettings();
+  releaseSlowSettings = null;
+  await Promise.all([slowSettingsBrowserSettled, slowSettingsHandlerDone]);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await new Promise((r) => setTimeout(r, 300));
   assert.equal(aiEditPayloads.length, editCountBeforeSlowSettings, "读取设置期间取消绝不得继续发起付费 /api/draw/ai-edit");
   assert.equal(aiParseRequests, parseCountBeforeSlowSettings, "读取设置期间取消不应发 parse 请求");
 
@@ -889,7 +923,7 @@ try {
     await page.waitForTimeout(20);
   }
   assert.equal(aiEditPayloads.length, editCountBeforeRapidRestart + 2, "第二轮应立即发起新的 ai-edit");
-  await page.waitForTimeout(250);
+  await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(r), 80)));
   assert.equal(await page.locator("#draw-ai-bar-cancel").isVisible(), true, "旧流程收尾绝不得把新一轮的取消按钮清掉");
   assert.match(
     await page.locator('.draw-status-pill[role="status"]').innerText(),
@@ -1111,6 +1145,5 @@ try {
   assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
   console.log("PASS ai-providers.browser.mjs (PR-06 + Phase 3 A06/A10 + Phase 4 Voice 5 Slots & Pending Poll)");
 } finally {
-  if (browser) await browser.close();
-  await vite.close();
+  await close();
 }

@@ -8,14 +8,7 @@
 //    点击「我已关闭气泵」调用 POST /api/jobs/acknowledge-stop 后同步清除。
 // Run: node scripts/test-frontend-browser.mjs tests/layered-s4.browser.mjs (from repo root)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
-
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+import { openTestPage } from "./_harness.mjs";
 
 const OPAQUE_PNG_BUF = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC",
@@ -136,18 +129,8 @@ const INITIAL_SCENE_SINGLE = JSON.stringify({
   filesDropped: false,
 });
 
-const vite = await createServer({
-  root,
-  server: { host: "127.0.0.1", port: 0, strictPort: false },
-  logLevel: "error",
-});
-
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 960 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-
   const now = Math.floor(Date.now() / 1000);
   const manualAirHint = "连接中断或停机未确认，软件无法确保已发送 M9 关闭气泵，请立即到机器旁检查并手动关闭气泵";
   const uploadedAirNotice = "文件含气泵指令 M8，固件未报告气泵";
@@ -204,16 +187,9 @@ try {
     confirmSendCount: 0,
     ackRequests: [],
   };
+  let drawStateGetHits = 0;
+  let connectionCheckHits = 0;
 
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-  });
-  const context = await browser.newContext({
-    serviceWorkers: "block",
-    viewport: { width: 1440, height: 960 },
-  });
-  const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -286,6 +262,7 @@ try {
       return json({ laser_max_power: 600, feed_rate: 1200, passes: 1, pixel_size_mm: 0.1 });
     }
     if (url.pathname === "/api/connection/check") {
+      connectionCheckHits += 1;
       return json({
         connected: true,
         network_connected: true,
@@ -298,6 +275,7 @@ try {
     }
     if (url.pathname === "/api/draw/state") {
       if (req.method() === "GET") {
+        drawStateGetHits += 1;
         return json({ exists: true, scene: state.drawScene, last_preview: null, form: { material: "椴木", thickness_mm: "3" } });
       }
       if (typeof body.scene === "string") state.drawScene = body.scene;
@@ -396,9 +374,15 @@ try {
   // =========================================================================
   // 1. 画板预览图图例（单一刻法无图例；多图层有图例且不反色）+ 发送确认框逐层显示与不可回车/点背景确认
   // =========================================================================
+  const waitTwoFrames = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
   await page.locator("#draw-dock-preview-btn").waitFor({ state: "visible", timeout: 15_000 });
-  await page.waitForTimeout(850);
+  const initDeadline = Date.now() + 5_000;
+  while ((drawStateGetHits < 1 || connectionCheckHits < 1) && Date.now() < initDeadline) {
+    await page.waitForTimeout(20);
+  }
+  await waitTwoFrames();
 
   // 单一刻法预览：不显示图例
   await page.locator("#draw-dock-preview-btn").click();
@@ -413,7 +397,7 @@ try {
     window.scrollTo(0, 0);
     window.dispatchEvent(new Event("resize"));
   });
-  await page.waitForTimeout(160);
+  await waitTwoFrames();
   const canvasBox = await page.locator(".ob-board-stage .excalidraw canvas.interactive").boundingBox();
   assert.ok(canvasBox);
   await page.mouse.click(canvasBox.x + 200, canvasBox.y + 190);
@@ -576,7 +560,7 @@ try {
 
   // 等待并按 Escape：提示不自动消失
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(600);
+  await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(r), 150)));
   assert.equal(await dockAirAlert.isVisible(), true);
   assert.equal(await topAirAlert.isVisible(), true);
 
@@ -613,6 +597,5 @@ try {
 
   assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

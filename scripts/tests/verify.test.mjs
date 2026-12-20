@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LOCAL_RELEASE_ENV, REPO_ROOT, affectedCrates, buildSpawnSpec, detectActiveBuildProcesses, groupStages, loadWorkspaceCrates, planFinish, planVerification, platformBranchHints, platformsInLine, quickUpdateStep, resolveStep, wantsNextest } from "../verify.mjs";
+import { LOCAL_RELEASE_ENV, REPO_ROOT, affectedCrates, buildSpawnSpec, dedupeFmtSteps, detectActiveBuildProcesses, groupStages, loadWorkspaceCrates, localReleaseEnv, planFinish, planVerification, platformBranchHints, platformsInLine, quickUpdateStep, readMacosMinimumSystemVersion, resolveStep, wantsNextest } from "../verify.mjs";
 
 test("仅改动前端时只跑静态门禁与前端检查测试构建", () => {
   const ids = planVerification(["frontend/src/pages/HomePage.jsx"]).map((s) => s.id);
@@ -103,7 +103,7 @@ test("--browser 与 --e2e 计划包含前端 Playwright 浏览器交互测试", 
   assert.ok(e2eIds.includes("e2e"));
 });
 
-test("已删除 .rs 文件在 resolveStep 中不向 rustfmt 传空列表，fmt-write 跳过且检查回退 cargo fmt", () => {
+test("已删除 .rs 文件在 resolveStep 中不向 rustfmt 传空列表，fmt-write 跳过且检查回退 cargo fmt；存在文件时保留 --check", () => {
   const steps = planVerification(["crates/laser-core/src/deleted.rs"], { fmtWrite: true });
   const writeStep = resolveStep(steps.find((s) => s.id === "rustfmt-write"), "/repo", () => false);
   assert.equal(writeStep, null);
@@ -111,6 +111,35 @@ test("已删除 .rs 文件在 resolveStep 中不向 rustfmt 传空列表，fmt-w
   const checkStep = resolveStep(steps.find((s) => s.id === "root-fmt"), "/repo", () => false);
   assert.equal(checkStep.cmd, "cargo");
   assert.deepEqual(checkStep.args, ["fmt", "--all", "--", "--check"]);
+
+  const existingCheck = resolveStep(steps.find((s) => s.id === "root-fmt"), "/repo", () => true);
+  assert.equal(existingCheck.cmd, "rustfmt");
+  assert.deepEqual(existingCheck.args, ["--edition", "2024", "--check", "crates/laser-core/src/deleted.rs"]);
+});
+
+test("dedupeFmtSteps 在 rustfmt-write 覆盖同一批文件时省掉重复的 rustfmt --check，保留 cargo fmt --all", () => {
+  const changed = ["crates/laser-core/src/lib.rs", "apps/moss-voice-local/src/main.rs"];
+  const resolved = planVerification(changed, { fmtWrite: true })
+    .map((s) => resolveStep(s, REPO_ROOT, () => true))
+    .filter(Boolean);
+  const deduped = dedupeFmtSteps(resolved).map((s) => s.id);
+  assert.ok(deduped.includes("rustfmt-write"));
+  assert.ok(!deduped.includes("root-fmt"));
+  assert.ok(!deduped.includes("helper-fmt"));
+
+  // 所有改动 .rs 已删除时 rustfmt-write 为 null，root-fmt 回退 cargo fmt --all -- --check 必须保留
+  const deleted = planVerification(["crates/laser-core/src/deleted.rs"], { fmtWrite: true })
+    .map((s) => resolveStep(s, REPO_ROOT, () => false))
+    .filter(Boolean);
+  const deletedIds = dedupeFmtSteps(deleted).map((s) => s.id);
+  assert.ok(!deletedIds.includes("rustfmt-write"));
+  assert.ok(deletedIds.includes("root-fmt"));
+
+  // --full 下 root-fmt 扫全仓，即使带 --fmt-write 也不能省
+  const full = planVerification(["crates/laser-core/src/lib.rs"], { full: true, fmtWrite: true })
+    .map((s) => resolveStep(s, REPO_ROOT, () => true))
+    .filter(Boolean);
+  assert.ok(dedupeFmtSteps(full).some((s) => s.id === "root-fmt"));
 });
 
 const CRATES = [
@@ -192,14 +221,42 @@ test("--finish 按改动路径决定浏览器测试、E2E 与快更", () => {
   assert.equal(planFinish(["crates/moss-voice-server/src/lib.rs"]).e2e, false);
 });
 
-test("快更命令按平台与参数生成，无需快更或不支持的平台返回 null", () => {
+test("快更命令按平台与参数生成，E2E 已编过 moss-host 时自动跳过重复编译，无需快更或不支持的平台返回 null", () => {
   const finish = { quickUpdate: true, withVoiceHelper: true, withHost: true };
+  // 向后兼容：省略 options 或 e2e=false 时仍正常构建 moss-host
   assert.deepEqual(quickUpdateStep(finish, "darwin").args, ["scripts/quick-update-desktop.sh", "--with-voice-helper", "--with-host"]);
+  assert.deepEqual(quickUpdateStep(finish, "darwin", { e2e: false }).args, ["scripts/quick-update-desktop.sh", "--with-voice-helper", "--with-host"]);
   const win = quickUpdateStep(finish, "win32");
   assert.equal(win.cmd, "powershell.exe");
   assert.deepEqual(win.args.slice(-3), ["scripts/quick-update-desktop.ps1", "-WithVoiceHelper", "-WithHost"]);
+  assert.deepEqual(quickUpdateStep(finish, "win32", { e2e: false }).args.slice(-3), ["scripts/quick-update-desktop.ps1", "-WithVoiceHelper", "-WithHost"]);
+
+  // withHost && e2e：保留 --with-host/-WithHost（Windows 仍同步已安装的 moss-host.exe）并追加跳过编译开关
+  assert.deepEqual(quickUpdateStep(finish, "darwin", { e2e: true }).args, [
+    "scripts/quick-update-desktop.sh", "--with-voice-helper", "--with-host", "--skip-host-build",
+  ]);
+  assert.deepEqual(quickUpdateStep(finish, "win32", { e2e: true }).args.slice(-4), [
+    "scripts/quick-update-desktop.ps1", "-WithVoiceHelper", "-WithHost", "-SkipHostBuild",
+  ]);
+
+  // withHost=false 且 e2e=true：不传 --with-host 也不传 --skip-host-build
+  const noHost = { quickUpdate: true, withVoiceHelper: false, withHost: false };
+  assert.deepEqual(quickUpdateStep(noHost, "darwin", { e2e: true }).args, ["scripts/quick-update-desktop.sh"]);
+  assert.deepEqual(quickUpdateStep(noHost, "win32", { e2e: true }).args.slice(-1), ["scripts/quick-update-desktop.ps1"]);
+
   assert.equal(quickUpdateStep(finish, "linux"), null);
-  assert.equal(quickUpdateStep({ ...finish, quickUpdate: false }, "darwin"), null);
+  assert.equal(quickUpdateStep({ ...finish, quickUpdate: false }, "darwin", { e2e: true }), null);
+
+  // 成对脚本均支持跳过 moss-host 重复编译（仅当发布版本与工作区版本一致时跳过），版本一致时清理外部残留 MOSS_RELEASE_VERSION，且 Windows 仍保留安装目录同步 moss-host.exe 逻辑
+  const sh = readFileSync(join(REPO_ROOT, "scripts", "quick-update-desktop.sh"), "utf8");
+  assert.match(sh, /--skip-host-build\)/);
+  assert.match(sh, /unset MOSS_RELEASE_VERSION/);
+  assert.match(sh, /"\$SKIP_HOST_BUILD" -eq 1 && "\$EFFECTIVE_VERSION" == "\$CONF_VERSION"/);
+  const ps1 = readFileSync(join(REPO_ROOT, "scripts", "quick-update-desktop.ps1"), "utf8");
+  assert.match(ps1, /\[switch\]\$SkipHostBuild/);
+  assert.match(ps1, /Remove-Item Env:MOSS_RELEASE_VERSION -ErrorAction SilentlyContinue/);
+  assert.match(ps1, /\$SkipHostBuild -and \(\$effectiveVersion -eq \$confVersion\)/);
+  assert.match(ps1, /if \(\$WithHost -and \(Test-Path -LiteralPath \(Join-Path \$syncTargetDir 'moss-host\.exe'\)/);
 });
 
 test("nextest 默认开启，MOSS_VERIFY_NEXTEST=0 退回 cargo test", () => {
@@ -235,12 +292,28 @@ test("分阶段执行：静态门禁先行，Rust 与前端两条线并行，前
   assert.equal(serial.length, 4);
 });
 
-test("E2E 用的 release moss-host 带本机增量编译变量，与快更脚本复用同一份产物", () => {
-  const steps = planVerification(["crates/laser-core/src/lib.rs"], { e2e: true });
-  assert.deepEqual(steps.find((s) => s.id === "host-release-build").env, LOCAL_RELEASE_ENV);
+test("E2E 用的 release moss-host 带本机增量编译变量并在 macOS 对齐 MACOSX_DEPLOYMENT_TARGET，与快更脚本复用同一份产物", () => {
   assert.deepEqual(LOCAL_RELEASE_ENV, { CARGO_PROFILE_RELEASE_INCREMENTAL: "true" });
-  const quick = readFileSync(join(REPO_ROOT, "scripts", "quick-update-desktop.sh"), "utf8");
-  assert.match(quick, /CARGO_PROFILE_RELEASE_INCREMENTAL="\$\{CARGO_PROFILE_RELEASE_INCREMENTAL:-true\}"/);
+  const minVer = readMacosMinimumSystemVersion();
+  assert.equal(minVer, "11.0");
+
+  const macSteps = planVerification(["crates/laser-core/src/lib.rs"], { e2e: true, platform: "darwin", baseEnv: {} });
+  assert.deepEqual(macSteps.find((s) => s.id === "host-release-build").env, {
+    CARGO_PROFILE_RELEASE_INCREMENTAL: "true",
+    MACOSX_DEPLOYMENT_TARGET: minVer,
+  });
+  // 调用方已显式设 MACOSX_DEPLOYMENT_TARGET 时不覆盖
+  assert.deepEqual(localReleaseEnv("darwin", { macosMinVersion: "11.0", baseEnv: { MACOSX_DEPLOYMENT_TARGET: "13.0" } }), LOCAL_RELEASE_ENV);
+
+  const winSteps = planVerification(["crates/laser-core/src/lib.rs"], { e2e: true, platform: "win32", baseEnv: {} });
+  assert.deepEqual(winSteps.find((s) => s.id === "host-release-build").env, LOCAL_RELEASE_ENV);
+
+  const quickSh = readFileSync(join(REPO_ROOT, "scripts", "quick-update-desktop.sh"), "utf8");
+  assert.match(quickSh, /CARGO_PROFILE_RELEASE_INCREMENTAL="\$\{CARGO_PROFILE_RELEASE_INCREMENTAL:-true\}"/);
+  assert.match(quickSh, /MACOSX_DEPLOYMENT_TARGET="\$\{MACOSX_DEPLOYMENT_TARGET:-\$MACOS_MIN_VER\}"/);
+
+  const quickPs1 = readFileSync(join(REPO_ROOT, "scripts", "quick-update-desktop.ps1"), "utf8");
+  assert.match(quickPs1, /\$env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'true'/);
 });
 
 test("平台分支识别：Rust cfg 行与脚本里的 platform 比较", () => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 
 import {
   SCHEME_LATENCY_STORAGE_KEY,
@@ -337,16 +338,9 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
   // 8) SSR 静态渲染校验
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { createServer } = await import("vite");
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { SchemeCardsSection } = await server.ssrLoadModule(
-      "/src/components/voice-builtin/SchemeCardsSection.jsx",
-    );
+  const { SchemeCardsSection } = await ssrLoadModule(
+    "/src/components/voice-builtin/SchemeCardsSection.jsx",
+  );
     const html = renderToStaticMarkup(
       React.createElement(SchemeCardsSection, {
         builtin: {
@@ -370,9 +364,6 @@ test("n199 / n231 三档耗时优先级：真机实测（取最近窗口中位�
     assert.match(html, /<span class="voice-scheme-seg">大模型：沿用当前<\/span>/, "每段模型说明独立包裹不断行");
     assert.doesNotMatch(html, /voice-scheme-sep|｜/, "卡片不渲染任何竖线分隔符，换行绝不留孤立符号");
     assert.match(html, /id="voice-scheme-apply-ten"[^>]*disabled=""[^>]*>使用中</);
-  } finally {
-    await server.close();
-  }
 
   // 9) n231：顶部当前语音链路栏按后端 current_combo_key 展示（真机中位数优先、估算兜底、无 key 不展示）
   const edgeKey = "silero_vad_v6|-|qwen3_asr_0_6b|edge/zh-CN-XiaoxiaoNeural@deepseek-chat";

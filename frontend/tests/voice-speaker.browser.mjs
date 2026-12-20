@@ -1,21 +1,18 @@
 // Isolated actual React component with fake native commands. No microphone.
 import assert from "node:assert/strict";
-import { createServer } from "vite";
-import { chromium } from "playwright";
-import os from 'node:os';
-import path from 'node:path';
-import {randomUUID} from 'node:crypto';
-const server=await createServer({cacheDir:path.join(os.tmpdir(),'moss-nv16-render-'+randomUUID()),optimizeDeps:{entries:[],include:['react','react-dom/client']},server:{host:"127.0.0.1",port:0,strictPort:false},logLevel:"error",plugins:[{name:'nv16-fixture',configureServer(vite){vite.middlewares.use(async(req,res,next)=>{
-  if(req.url!=='/__nv16_fixture.html'){next();return;}
-  res.setHeader('Content-Type','text/html');
-  res.end(await vite.transformIndexHtml('/__nv16_fixture.html','<html><meta charset="utf-8"><div id="root"></div><script type="module">import React from "react";import {createRoot} from "react-dom/client";import Card from "/src/components/VoiceSpeakerCard.jsx";import "/src/styles.css";createRoot(document.getElementById("root")).render(React.createElement(Card));</script></html>'));
-});}}]});
-await server.listen();
-const browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL||(process.platform==="win32"?"msedge":undefined)});
+import { openTestEnv, registerFixtureMount } from "./_harness.mjs";
+
+const mountSpeakerCard = async ({ React, createRoot, rootEl }) => {
+  const { default: Card } = await import("/src/components/VoiceSpeakerCard.jsx");
+  createRoot(rootEl).render(React.createElement(Card));
+};
+
+const { fixtureUrl, newPage, close } = await openTestEnv();
 try{
-  const page=await browser.newPage({viewport:{width:1100,height:850}});
+  const { context: pageCtx, page } = await newPage({ viewport: { width: 1100, height: 850 } });
   const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('Fixture page error:',e.message);});page.on('dialog',dialog=>dialog.accept());
   page.on('response',r=>{if(r.status()>=400)console.error('Fixture HTTP:',r.status(),r.url());});
+  await registerFixtureMount(page, mountSpeakerCard);
   await page.addInitScript(()=>{
     window.__calls=[];let active=false;let memory={text:'合成旧摘要',revision:0};
     window.__externalUpdate=()=>{memory={text:'其他操作更新的摘要',revision:memory.revision+1};};
@@ -29,7 +26,7 @@ try{
       return {sessions:[{device_id:'synthetic-a',session_id:'same'},{device_id:'synthetic-b',session_id:'same'}],speakers:[{id:'a',revision:1,name:'合成人甲',dimension:192,memory_summary:memory.text,memory_revision:memory.revision}],recognition_enabled:false,personal_memory_enabled:false,enrollment:{active,collected:0,processing:false,message:active?'请说三段完整句子':'未登记'}};
     }}};
   });
-  await page.goto(server.resolvedUrls.local[0]+'__nv16_fixture.html');
+  await page.goto(fixtureUrl);
   await page.getByRole('heading',{name:'声纹登记',exact:true}).waitFor();
   // n213：只登记 1 人时，标定整块收起，只留一句提示；每人的“录测试音”也不出现
   await page.locator('#voice-speaker-calibration-note').waitFor();
@@ -75,8 +72,10 @@ try{
   await page.setViewportSize({width:390,height:850});
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow on narrow viewport');
   // 简易标定（2026-10-14）：两人各录三段测试音 → 计算阈值 → 识别开启后才能勾选按人记忆
-  const calib=await browser.newPage({viewport:{width:1100,height:900}});
+  await pageCtx.close();
+  const { context: calibCtx, page: calib } = await newPage({ viewport: { width: 1100, height: 900 } });
   calib.on('pageerror',e=>errors.push(e.message));calib.on('dialog',dialog=>dialog.accept());
+  await registerFixtureMount(calib, mountSpeakerCard);
   await calib.addInitScript(()=>{
     window.__calls=[];const clips={a:0,b:0};let calibration={state:'none'};
     window.__TAURI__={core:{invoke:async(command,{input})=>{
@@ -90,7 +89,7 @@ try{
         recognition_enabled:valid,personal_memory_enabled:false,calibration,test_clips:{...clips},enrollment:{active:false,collected:0,processing:false,message:'未登记'}};
     }}};
   });
-  await calib.goto(server.resolvedUrls.local[0]+'__nv16_fixture.html');
+  await calib.goto(fixtureUrl);
   await calib.getByText('未标定：身份识别与按人记忆保持关闭').waitFor();
   const compute=calib.getByRole('button',{name:'计算阈值并自检'});
   assert(await compute.isDisabled(),'没录测试音不能计算');
@@ -111,11 +110,12 @@ try{
   assert(!(await calib.getByRole('checkbox').isDisabled()),'标定通过后可以开启按人记忆');
   assert.equal(await calib.locator('#voice-speaker-memory-needed').count(),0,'记忆总开关已开时不显示跳转提示');
   assert.equal(await calib.locator('#voice-speaker-calibration-note').count(),0,'两人以上显示标定区而不是提示');
-  await calib.close();
+  await calibCtx.close();
 
   // 记忆总开关没开：不给一个没用的开关，改成跳转到「记忆」；已开着的“按人记忆”仍能看到并关闭
-  const noMem=await browser.newPage({viewport:{width:1100,height:900}});
+  const { context: noMemCtx, page: noMem } = await newPage({ viewport: { width: 1100, height: 900 } });
   noMem.on('pageerror',e=>errors.push(e.message));noMem.on('dialog',dialog=>dialog.accept());
+  await registerFixtureMount(noMem, mountSpeakerCard);
   await noMem.addInitScript(()=>{
     window.__memory=false;window.__personal=false;
     window.__setMemory=(on)=>{window.__memory=on;window.dispatchEvent(new Event('moss:voice-memory-changed'));};
@@ -126,7 +126,7 @@ try{
         recognition_enabled:true,personal_memory_enabled:window.__personal,calibration:{state:'valid',report:{threshold:0.62,margin:0.05,people:2,genuine_trials:6,genuine_accepted:6,impostor_trials:6,false_accepts:0,max_impostor_score:0.31}},test_clips:{a:3,b:3},enrollment:{active:false,collected:0,processing:false,message:'未登记'}};
     }}};
   });
-  await noMem.goto(server.resolvedUrls.local[0]+'__nv16_fixture.html');
+  await noMem.goto(fixtureUrl);
   await noMem.locator('#voice-speaker-memory-needed').waitFor();
   assert.equal(await noMem.getByRole('checkbox').count(),0,'记忆总开关没开时不显示按人记忆开关');
   // 模拟「记忆」折叠项与总开关（真实页面里它们在同一个“隐私与家居”页）
@@ -142,7 +142,7 @@ try{
   await noMem.evaluate(()=>{window.__personal=true;window.__setMemory(false);});
   await noMem.locator('#voice-speaker-memory-off-note').waitFor();
   assert.equal(await noMem.locator('.voice-speaker-card').getByRole('checkbox').count(),1,'按人记忆已开着时仍能看到开关');
-  await noMem.close();
+  await noMemCtx.close();
   assert.equal(errors.length,0,errors.join('\n'));
   console.log('NV16 actual React: confirmation, device/session binding, cancel, disabled identity, summary CAS conflict preserves draft/error across polls, reload/save, easy calibration gate PASS');
-}finally{await browser.close();await server.close();}
+}finally{await close();}

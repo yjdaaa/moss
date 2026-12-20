@@ -31,7 +31,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Network
 
 [dev-dependencies]
 # 测试不读写 macOS 真实登录钥匙串（见 laser-runtime 的 test-memory-secret-store）
-laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store"] }
+laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store", "test-sql-access"] }
 tempfile.workspace = true
 
 [lints]

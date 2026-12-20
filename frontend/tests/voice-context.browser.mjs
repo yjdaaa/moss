@@ -2,41 +2,28 @@
 // stateful fake native bridge. Single master switch + quick-add + single editable/deletable list.
 // Run: node tests/voice-context.browser.mjs   (from frontend/; needs Playwright + Edge)
 import assert from "node:assert/strict";
-import { createServer } from "vite";
-import { chromium } from "playwright";
-import os from "node:os";
-import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { openTestPage, registerFixtureMount } from "./_harness.mjs";
 
-const server = await createServer({
-  cacheDir: path.join(os.tmpdir(), "moss-nv19-render-" + randomUUID()),
-  optimizeDeps: { entries: [], include: ["react", "react-dom/client"] },
-  server: { host: "127.0.0.1", port: 0, strictPort: false },
-  logLevel: "error",
-  plugins: [{
-    name: "nv19-fixture",
-    configureServer(vite) {
-      vite.middlewares.use(async (req, res, next) => {
-        if (req.url !== "/__nv19_fixture.html") return next();
-        res.setHeader("Content-Type", "text/html");
-        res.end(await vite.transformIndexHtml("/__nv19_fixture.html", '<html><meta charset="utf-8"><div id="root"></div><script type="module">import React from "react";import {createRoot} from "react-dom/client";import Card from "/src/components/VoiceContextCard.jsx";import "/src/styles.css";const root=createRoot(document.getElementById("root"));window.__root=root;root.render(React.createElement(Card));</script></html>'));
-      });
-    },
-  }],
-});
-await server.listen();
-const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
+const { fixtureUrl, page, close } = await openTestPage({ viewport: { width: 1000, height: 1000 } });
 try {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 1000 } });
+  await page.clock.install();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
+    const { default: Card } = await import("/src/components/VoiceContextCard.jsx");
+    const root = createRoot(rootEl);
+    window.__root = root;
+    root.render(React.createElement(Card));
+  });
   await page.addInitScript(() => {
     window.__calls = [];
     window.__confirms = [];
+    window.__confirmSettled = 0;
     window.__confirmAnswer = true;
     window.confirm = async (message) => {
       window.__confirms.push(String(message));
       await new Promise((r) => setTimeout(r, 30));
+      window.__confirmSettled += 1;
       return window.__confirmAnswer;
     };
     const device = "aa:bb:cc:dd:ee:ff";
@@ -113,7 +100,7 @@ try {
     } } };
   });
 
-  await page.goto(server.resolvedUrls.local[0] + "__nv19_fixture.html");
+  await page.goto(fixtureUrl);
   await page.getByRole("heading", { name: "对话记忆" }).waitFor();
   const calls = () => page.evaluate(() => window.__calls);
   const last = async (action) => [...(await calls())].reverse().find((c) => c.action === action);
@@ -176,24 +163,27 @@ try {
   await page.locator("[data-undo-for]").getByRole("button", { name: "撤销" }).click();
   assert.equal(await page.locator(".voice-context-row").count(), 2, "撤销后条目恢复显示");
   assert.equal(await page.locator("[data-undo-for]").count(), 0);
-  await page.waitForTimeout(5500);
+  await page.clock.fastForward(5500);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
   assert.equal(await deleteCalls(), 0, "撤销后到期也不调用删除接口");
 
   await page.locator(".voice-context-row").first().getByRole("button", { name: "删除" }).click();
   await page.locator("[data-undo-for]").waitFor();
-  await page.waitForTimeout(1000);
+  await page.clock.fastForward(1000);
   assert.equal(await deleteCalls(), 0, "未到 5 秒不删除");
-  await page.waitForFunction(() => window.__calls.some((c) => c.action === "delete"), null, { timeout: 8000 });
+  await page.clock.fastForward(4100);
+  await page.waitForFunction(() => window.__calls.some((c) => c.action === "delete"), null, { timeout: 5000 });
   await status("已删除");
   assert.equal(await page.locator(".voice-context-row").count(), 1);
   assert.equal(await page.locator("[data-undo-for]").count(), 0, "真正删除后撤销提示消失");
   assert.equal(await deleteCalls(), 1);
 
   // 清空全部：弹窗写明条数，取消不清空。
+  const settledBefore = await page.evaluate(() => window.__confirmSettled);
   await page.evaluate(() => { window.__confirmAnswer = false; });
   await page.getByRole("button", { name: "清空全部" }).click();
-  await page.waitForFunction((n) => window.__confirms.length > n, confirmsBefore);
-  await page.waitForTimeout(150); // 模拟确认框 30ms 后才按 __confirmAnswer 作答
+  await page.waitForFunction((n) => window.__confirmSettled > n, settledBefore);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   assert.match(await page.evaluate(() => window.__confirms.at(-1)), /全部 1 条记忆.*不能恢复/, "清空确认写明条数与不可恢复");
   assert.equal(await page.locator(".voice-context-row").count(), 1, "取消清空时保留条目");
   assert.equal((await calls()).some((c) => c.action === "clear_all"), false);
@@ -232,6 +222,5 @@ try {
   assert.deepEqual(errors, []);
   console.log("NV19 unified zero-config memory card: single switch, quick add, G-code block, edit, delete, clear all, narrow PASS");
 } finally {
-  await browser.close();
-  await server.close();
+  await close();
 }

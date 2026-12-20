@@ -1,11 +1,11 @@
-import test, { after, before } from "node:test";
+import test, { before } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   buildDrawFramingPayload,
   formatFramingStatus,
@@ -50,19 +50,7 @@ const srcRoot = path.resolve(testsDir, "../src");
 let ssrServer;
 
 before(async () => {
-  ssrServer = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-});
-
-after(async () => {
-  if (ssrServer) {
-    await ssrServer.close();
-  }
+  ssrServer = await getViteSsrServer();
 });
 
 /** 在 React SSR 调度器内执行单个 Hook 并返回其返回值（不修改生产代码即可运行纯 Hook 回调）。 */

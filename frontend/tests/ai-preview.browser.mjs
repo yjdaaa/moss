@@ -3,25 +3,15 @@
 // 全部为回环假数据：不连设备、不连真实后端。
 // Run: node tests/ai-preview.browser.mjs   (from frontend/; needs Playwright)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
+import { openTestEnv } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 // 1×1 透明 PNG
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, newContext, close } = await openTestEnv();
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
+  const context = await newContext({ viewport: { width: 1440, height: 1000 } });
+  await context.clock.install();
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -177,24 +167,34 @@ try {
     network_host: "192.0.2.10",
     network_telnet_port: 23,
   });
+  const waitFocusTrapSettled = () =>
+    page.evaluate(() => new Promise((resolve) => setTimeout(() => requestAnimationFrame(resolve), 0)));
+  const waitSendCompletedAndClose = async () => {
+    await page.waitForFunction(
+      () =>
+        !document.querySelector("#send-overlay.show")
+        || document.querySelector("#send-status-desc")?.getAttribute("data-status") === "completed",
+      null,
+      { timeout: 15_000 },
+    );
+    const closeBtn = page.locator("#send-overlay.show button", { hasText: "关闭" });
+    if (await closeBtn.count()) {
+      await closeBtn.first().click();
+      await page.locator("#send-overlay.show").waitFor({ state: "detached", timeout: 5_000 });
+    }
+  };
+
   setStatus("wf-ai-1", "completed");
-  await page.locator("#send-overlay.show").waitFor({ state: "detached", timeout: 15_000 }).catch(() => {});
-  await page.waitForFunction(
-    () =>
-      !document.querySelector("#send-overlay.show")
-      || document.querySelector("#send-status-desc")?.getAttribute("data-status") === "completed",
-    null,
-    { timeout: 15_000 },
-  );
-  const close = page.locator("#send-overlay.show button", { hasText: "关闭" });
-  if (await close.count()) await close.first().click();
+  await page.clock.fastForward(1_100);
+  await waitSendCompletedAndClose();
 
   // 3. 严格模式开启：提示只能在界面同意；“取消这个任务”走 workflow cancel；用户正在输入框打字时自动弹窗不抢焦（F4）
   await page.locator("#wb-text-content").focus();
   state.strict = true;
   state.workflows = [aiRecord("wf-ai-2", { origin: "voice", created_at: now + 1 }), ...state.workflows];
+  await page.clock.fastForward(3_100);
   await page.locator("#ai-preview-card").filter({ hasText: "MOSS 语音生成了雕刻预览" }).waitFor({ timeout: 10_000 });
-  await page.waitForTimeout(80);
+  await waitFocusTrapSettled();
   assert.equal(await page.evaluate(() => document.activeElement?.id), "wb-text-content", "用户在模态外输入框时 AI 预览窗不抢焦点（F4）");
   await page.keyboard.press(" ");
   assert.equal(await page.locator("#ai-preview-card").count(), 1, "继续输入空格不会误点关闭按钮收起 AI 预览窗（F4）");
@@ -207,8 +207,9 @@ try {
   await page.locator("#wb-text-content").focus();
   state.workflows = [aiRecord("wf-ai-3", { origin: "gateway", created_at: now + 2 }), ...state.workflows];
   state.approvals = [{ approval_id: "ap-1", status: "pending", created_at: now, kind: "workflow_confirm_send", target_record: "wf-ai-3", source: "gateway", digest: "d".repeat(64), summary: "开始加工", expires_at: now + 120, target: {} }];
+  await page.clock.fastForward(3_100);
   await page.locator("#approval-card").waitFor({ timeout: 10_000 });
-  await page.waitForTimeout(80);
+  await waitFocusTrapSettled();
   assert.equal(await page.evaluate(() => document.activeElement?.id), "wb-text-content", "用户在模态外输入框时审批卡不抢焦点（F4）");
   await page.keyboard.press(" ");
   assert.equal(await page.locator("#approval-card").count(), 1, "继续输入空格不会误关审批卡（F4）");
@@ -220,15 +221,16 @@ try {
   // 5. 严格模式关闭：用户对小智口头确认、AI 开始发送后，预览窗自动切到发送进度（可取消 / 急停）
   state.strict = false;
   state.workflows = [aiRecord("wf-ai-4", { origin: "voice", created_at: now + 3 }), ...state.workflows];
+  await page.clock.fastForward(3_100);
   await page.locator("#ai-preview-card").filter({ hasText: "MOSS 语音生成了雕刻预览" }).waitFor({ timeout: 10_000 });
   setStatus("wf-ai-4", "sending");
+  await page.clock.fastForward(3_100);
   await page.locator("#send-overlay.show").waitFor({ timeout: 10_000 });
   assert.equal(await page.locator("#ai-preview-card").count(), 0);
   assert.equal(posts.filter((item) => item.body.action === "confirm_send").length, 1, "口头确认路径不由桌面再发一次");
   setStatus("wf-ai-4", "completed");
-  await page.locator("#send-overlay.show").waitFor({ state: "detached", timeout: 15_000 }).catch(() => {});
-  const closeOverlay = page.locator("#send-overlay.show button", { hasText: "关闭" });
-  if (await closeOverlay.count()) await closeOverlay.first().click();
+  await page.clock.fastForward(1_100);
+  await waitSendCompletedAndClose();
 
   // 6. 未配置设备地址时，AI 预览窗就地提供「配置设备连接」入口且 DeviceConnectionModal (z-index 126) 浮在预览窗 (125) 之上
   await page.evaluate(() => {
@@ -236,6 +238,7 @@ try {
     window.dispatchEvent(new Event("storage"));
   });
   state.workflows = [aiRecord("wf-ai-5", { origin: "voice", created_at: now + 4 }), ...state.workflows];
+  await page.clock.fastForward(3_100);
   await page.locator("#ai-preview-card").filter({ hasText: "还没有配置设备地址" }).waitFor({ timeout: 10_000 });
   await page.locator("#ai-preview-alert-open-conn").click();
   const connModal = page.locator("#device-connection-modal");
@@ -256,6 +259,7 @@ try {
   await page.locator("#ai-preview-card").waitFor({ state: "detached", timeout: 5_000 });
   assert.equal(posts.filter((item) => item.body.action === "cancel" && item.body.workflow_id === "wf-ai-5").length, 0, "Escape 仅收起预览窗，不直接取消任务");
   state.workflows = [aiRecord("wf-ai-6", { origin: "voice", created_at: now + 5 }), ...state.workflows];
+  await page.clock.fastForward(3_100);
   await page.locator("#ai-preview-card").waitFor({ timeout: 10_000 });
   await page.locator("#ai-preview-discard").click();
   await page.locator("#ai-preview-card").filter({ hasText: "还有" }).waitFor({ state: "detached", timeout: 5_000 });
@@ -265,6 +269,5 @@ try {
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log(`AI_PREVIEW_BROWSER_TEST=PASS posts=${posts.length}`);
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

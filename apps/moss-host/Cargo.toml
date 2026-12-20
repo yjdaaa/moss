@@ -11,5 +11,9 @@ laser-mcp = { path = "../../crates/laser-mcp" }
 laser-runtime = { path = "../../crates/laser-runtime" }
 laser-host = { path = "../../crates/laser-host" }
 
+[dev-dependencies]
+# 与全工作区保持同一份 laser-runtime 测试特性哈希，避免 --affected 与 --finish 重复编译
+laser-runtime = { path = "../../crates/laser-runtime", features = ["test-memory-secret-store", "test-sql-access"] }
+
 [lints]
 workspace = true

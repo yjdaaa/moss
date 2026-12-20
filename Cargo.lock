@@ -3456,6 +3456,7 @@ dependencies = [
  "block2",
  "dispatch2",
  "image",
+ "moss-local-camera",
  "objc2",
  "objc2-av-foundation",
  "objc2-core-media",

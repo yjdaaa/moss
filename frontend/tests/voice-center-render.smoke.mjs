@@ -3,26 +3,11 @@
 // Run: node tests/voice-center-render.smoke.mjs (from frontend/; Windows Edge by default,
 // or PLAYWRIGHT_CHANNEL=chrome on other systems).
 import assert from "node:assert/strict";
-import { createServer, preview } from "vite";
-import { chromium } from "playwright";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
+import { openTestEnv } from "./_harness.mjs";
 
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 const production = process.argv.includes("--preview");
-const vite = production
-  ? await preview({ root, preview: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" })
-  : await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, newContext, close } = await openTestEnv({ viteMode: production ? "preview" : "dev" });
 try {
-  if (!production) await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  // 与其余 *.browser.mjs 对齐：支持 PLAYWRIGHT_CHANNEL，Windows 默认本机 Edge，其余平台走 Playwright 默认浏览器
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-  });
   const fixture = {
     voice_status: {
       // 内置链路：音乐卡等内置子卡片与 n69 的设备 / 副屏预览分组都会渲染（官方链路下音乐卡本来就不出现，旧断言永远不成立）
@@ -57,7 +42,7 @@ try {
     }},
   ];
   for (const scenario of scenarios) {
-    const context = await browser.newContext({ serviceWorkers: "block" });
+    const context = await newContext();
     await context.addInitScript(({ commands }) => {
       window.__TAURI__ = {
         core: {
@@ -108,7 +93,11 @@ try {
     assert.equal(lazyBeforeVisit, 0, "未访问的扩展标签首次进入前不应提前挂载子卡片");
     assert.equal(await page.locator("#voice-builtin-card").count(), 1, "当前激活的服务标签子卡片应立即显示");
     await page.getByRole("tab", { name: /^扩展/ }).click();
-    await page.waitForTimeout(800);
+    if (scenario.expectFallback) {
+      await page.locator("#voice-render-error").waitFor({ state: "visible", timeout: 10_000 });
+    } else {
+      await page.locator('section[aria-label="本地音乐"]').waitFor({ state: "visible", timeout: 10_000 });
+    }
     const result = { scenario: scenario.name, page: await page.locator("#voice-mode-card").count(),
       music: await page.locator('section[aria-label="本地音乐"]').count(),
       fallback: await page.locator("#voice-render-error").count(),
@@ -131,7 +120,5 @@ try {
     await context.close();
   }
 } finally {
-  if (browser) await browser.close();
-  if (production) await new Promise((resolve) => vite.httpServer.close(resolve));
-  else await vite.close();
+  await close();
 }

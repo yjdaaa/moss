@@ -5,24 +5,10 @@
 // 全部为回环假数据：不连设备、不连真实后端。
 // Run: node tests/twin-estop.browser.mjs   (from frontend/; needs Playwright chromium)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
+import { openTestPage } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 1000 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
-  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
@@ -141,6 +127,5 @@ try {
   assert.ok(posts.every((item) => item.path !== "/api/workflow" || item.body.action !== "cancel"), "急停绝不退化为 workflow cancel");
   console.log(`TWIN_ESTOP_BROWSER_TEST=PASS estops=${estopPosts().length} webgl=${webgl}`);
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

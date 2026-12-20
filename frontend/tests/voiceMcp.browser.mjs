@@ -1,40 +1,25 @@
 // NV9 real React UI, fake Tauri bridge, isolated Vite server and headless browser. No application/service configuration is changed.
 import assert from 'node:assert/strict';
-import {createRequire} from 'node:module';
-import {fileURLToPath} from 'node:url';
 import path from 'node:path';
-import os from 'node:os';
 import fs from 'node:fs/promises';
-import {createServer} from 'vite';
-import react from '@vitejs/plugin-react';
-const require=createRequire(import.meta.url);
-const {chromium}=require('playwright');
-const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const temp=await fs.mkdtemp(path.join(os.tmpdir(),'moss-nv9-ui-'));
-const output=path.resolve(root,'../target/nv9-ui');
+import { FRONTEND_ROOT, openTestEnv, registerFixtureMount } from './_harness.mjs';
+const output=path.resolve(FRONTEND_ROOT,'../target/nv9-ui');
 await fs.mkdir(output,{recursive:true});
-const vite=await createServer({root,configFile:false,plugins:[react()],cacheDir:path.join(temp,'vite'),server:{host:'127.0.0.1',port:0,strictPort:false},logLevel:'error'});
-let browser;
+const { base, fixtureUrl, newPage, close } = await openTestEnv();
 try {
-  await vite.listen();
-  const address=vite.httpServer.address();
-  const base=`http://127.0.0.1:${address.port}`;
-  const html=await vite.transformIndexHtml('/nv9-test',`<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/src/styles.css"></head><body><div id="root"></div><script type="module">
-    import React from 'react';
-    import {createRoot} from 'react-dom/client';
-    import {VoiceMcpCard} from '/src/components/VoiceMcpCard.jsx';
-    window.__TAURI__={core:{invoke:(command,args)=>window.__fakeInvoke(command,args)}};
-    createRoot(document.getElementById('root')).render(React.createElement('main',{className:'ob-page voice-page',style:{padding:20,maxWidth:1200,margin:'auto'}},React.createElement(VoiceMcpCard)));
-  </script></body></html>`);
-  browser=await chromium.launch({headless:true,channel:process.env.PLAYWRIGHT_CHANNEL || (process.platform==='win32'?'msedge':undefined)});
   for (const width of [1280,960]) {
-    const page=await browser.newPage({viewport:{width,height:950}});
+    const { context, page } = await newPage({ viewport: { width, height: 950 } });
     const errors=[],calls=[],dialogs=[];
     let serial=1;
     let status={revision:'r1',servers:[],connections:[],audit:[],max_servers:8,max_tools:64,last_error:null};
     const keys=new Map();
     page.on('pageerror',error=>errors.push(error.message));
     page.on('dialog',async dialog=>{dialogs.push(dialog.message());await dialog.accept();});
+    await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
+      const { VoiceMcpCard } = await import('/src/components/VoiceMcpCard.jsx');
+      window.__TAURI__ = { core: { invoke: (command, args) => window.__fakeInvoke(command, args) } };
+      createRoot(rootEl).render(React.createElement('main', { className: 'ob-page voice-page', style: { padding: 20, maxWidth: 1200, margin: 'auto' } }, React.createElement(VoiceMcpCard)));
+    });
     await page.exposeFunction('__fakeInvoke',async (command,args={})=>{
       calls.push({command,args});
       if(command==='voice_mcp_status')return structuredClone(status);
@@ -64,8 +49,7 @@ try {
       throw Error(`Unexpected command ${command}`);
     });
     await page.route('**/*',route=>new URL(route.request().url()).origin===base?route.continue():route.abort());
-    await page.route('**/nv9-test',route=>route.fulfill({contentType:'text/html',body:html}));
-    await page.goto(`${base}/nv9-test`);
+    await page.goto(fixtureUrl);
     await page.locator('#voice-mcp-add').click();
     assert.equal(await page.locator('#voice-mcp-enabled').isChecked(),false);
     await page.locator('#voice-mcp-name').fill('notes');
@@ -136,10 +120,8 @@ try {
     assert.equal(calls.filter(c=>c.command==='voice_mcp_delete').length,2);
     assert.deepEqual(errors,[]);
     console.log(`PASS NV9 ${width}px: add, separate password save, blank preserve, HTTPS check, policy warning, reconnect, remove, stats/audit, no overflow`);
-    await page.close();
+    await context.close();
   }
 } finally {
-  if(browser)await browser.close();
-  await vite.close();
-  await fs.rm(temp,{recursive:true,force:true});
+  await close();
 }

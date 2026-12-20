@@ -1,23 +1,10 @@
 // 左侧主导航可见项（2026-12-16 Phase 1：摄像头支持本机 USB 实时预览，桌面端全链路与本机安全浏览器均可见）。
 import test from "node:test";
 import assert from "node:assert/strict";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
-
-const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+import { ssrLoadModule } from "./_viteSsr.mjs";
 
 test("摄像头导航在桌面端全链路及本机安全浏览器可见，手机/不支持环境隐藏", async () => {
-  const server = await createServer({
-    root: frontendRoot,
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-  try {
-    const { visibleNavItems } = await server.ssrLoadModule("/src/components/SideNav.jsx");
+  const { visibleNavItems } = await ssrLoadModule("/src/components/SideNav.jsx");
     const labels = (...args) => visibleNavItems(...args).map((item) => item.label);
     const paths = (...args) => visibleNavItems(...args).map((item) => item.path);
     assert.deepEqual(
@@ -48,7 +35,4 @@ test("摄像头导航在桌面端全链路及本机安全浏览器可见，手�
     assert.ok(paths(true, "builtin").includes("/ai"), "桌面内置链路导航包含 /ai");
     assert.ok(paths(true, "official").includes("/camera"), "桌面官方链路导航包含 /camera");
     assert.ok(paths(true, null).includes("/camera"), "桌面链路未读到时导航也包含 /camera");
-  } finally {
-    await server.close();
-  }
 });

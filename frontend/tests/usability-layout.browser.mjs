@@ -4,30 +4,10 @@
 // 3) 创作画板 1280×760 首屏可见吸底操作条（材料·厚度、连接状态、生成预览、确认发送），点击「确认发送」仍弹出 SendConfirmDialog 确认框；
 // 4) 材料实验室标定向导点「稍后」收成单行（带「继续」）并跨刷新保持；语音中心两条独立提示可单独关闭并记住。
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
+import { openTestPage } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1280, height: 760 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-  });
-  const context = await browser.newContext({
-    serviceWorkers: "block",
-    viewport: { width: 1280, height: 760 },
-  });
-  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
@@ -389,9 +369,23 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem("moss_ui_fold_wb-head-jog")), "closed", "收起状态记入 foldState");
 
   // 展开左侧填充高级设置拉长页面后，主操作与卡内急停在首屏及滚动中均因 sticky 保持在可视区内
+  const waitFrames = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const waitTransitionsDone = (selector) =>
+    page.evaluate((sel) => new Promise((resolve) => {
+      const el = document.querySelector(sel);
+      const running = el ? el.getAnimations().filter((a) => a instanceof CSSTransition && a.playState === "running") : [];
+      if (running.length === 0) {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+        return;
+      }
+      Promise.allSettled(running.map((a) => a.finished)).then(() => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+      });
+    }), selector);
   await page.locator("#wb-text-style").selectOption("fill");
   await page.locator("#wb-fill-options > summary").click();
-  await page.waitForTimeout(100);
+  await waitFrames();
   const stickyGenBox = await genBtn.boundingBox();
   const stickyEstopBox = await cardEstop.boundingBox();
   assert.ok(stickyGenBox && stickyGenBox.y + stickyGenBox.height <= 760, `左侧展开拉高后首屏仍须看到生成按钮，实际 bottom=${stickyGenBox && stickyGenBox.y + stickyGenBox.height}`);
@@ -402,7 +396,10 @@ try {
   // 收起左栏两张卡片时，空态预览区自动压缩，且加工监视舱按自身真实内容高度下限撑住，绝不向下溢出遮挡「加工反馈」卡
   await page.locator('[data-wb-card="source"] .ob-card-h button').click();
   await page.locator('[data-wb-card="material"] .ob-card-h button').click();
-  await page.waitForTimeout(100);
+  await page.waitForFunction(() => {
+    const empty = document.querySelector(".chamber-viewport.is-empty")?.getBoundingClientRect();
+    return Boolean(empty && empty.height >= 90 && empty.height <= 180);
+  }, null, { timeout: 3_000 });
   const compactEmptyBox = await page.locator(".chamber-viewport.is-empty").boundingBox();
   assert.ok(compactEmptyBox && compactEmptyBox.height >= 90 && compactEmptyBox.height <= 180, `左栏收起时空态视口应压缩到紧凑高度，实际=${compactEmptyBox?.height}`);
   const dispatchAfterFold = await page.locator('[data-wb-card="monitor"] .job-dispatch-card').boundingBox();
@@ -413,7 +410,7 @@ try {
   );
   await page.locator('[data-wb-card="material"] .ob-card-h button').click();
   await page.locator('[data-wb-card="source"] .ob-card-h button').click();
-  await page.waitForTimeout(100);
+  await waitFrames();
 
   // 第 3 条：生成加工轨迹并展开「两点对位」面板时，暂停操作卡 sticky 叠压，对位控件不被盖住且真实可点
   await page.getByPlaceholder("输入要雕刻的字符...").fill("MOSS");
@@ -459,7 +456,7 @@ try {
   await page.locator("#wb-text-board-height").fill("40");
   apiCalls.lastTextBody = null;
   await page.locator("#wb-btn-generate").click();
-  for (let i = 0; i < 50 && !apiCalls.lastTextBody; i += 1) await page.waitForTimeout(100);
+  for (let i = 0; i < 200 && !apiCalls.lastTextBody; i += 1) await page.waitForTimeout(25);
   assert.equal(apiCalls.lastTextBody?.text, "张三\n2026.11.26", "多行文字原样带换行发送");
   assert.deepEqual(apiCalls.lastTextBody?.border, { shape: "rounded", style: "single" });
   assert.equal(apiCalls.lastTextBody?.width_mm, 80);
@@ -495,7 +492,15 @@ try {
 
   // 第 1 条 & 第 10 条：820×1000 精简顶栏与 375×844 打开布局菜单时，#nav-estop 中心点 elementFromPoint 均命中急停本身
   await page.locator("#top-compact-toggle").click();
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => {
+    const top = document.querySelector("header.ob-top");
+    const mon = document.querySelector('[data-wb-card="monitor"] .ob-card-h');
+    if (!top || !mon || top.getAttribute("data-compact") !== "true") return false;
+    const tb = top.getBoundingClientRect();
+    const mb = mon.getBoundingClientRect();
+    return tb.width < 420 && mb.y >= tb.y + tb.height - 4;
+  }, null, { timeout: 5_000 });
+  await waitTransitionsDone("header.ob-top");
   await assertEstopHitSelf("1280×760 精简顶栏");
   const compactTopBox = await page.locator("header.ob-top").boundingBox();
   const monHeadBox = await page.locator('[data-wb-card="monitor"] .ob-card-h').boundingBox();
@@ -503,14 +508,16 @@ try {
 
   // 缩窄至 820×1000（保持 compact 状态）：顶栏自动退回常规顶栏，不被侧栏遮挡，#nav-estop 中心点命中自身
   await page.setViewportSize({ width: 820, height: 1000 });
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => window.innerWidth === 820, null, { timeout: 5_000 });
+  await waitFrames();
   assert.equal(await page.locator("header.ob-top").getAttribute("data-compact"), "true");
   assert.equal(await page.locator("#top-compact-toggle").isVisible(), false, "820px 窄屏隐藏精简顶栏切换按钮");
   await assertEstopHitSelf("820×1000 精简顶栏");
 
   // 缩窄至 375×844 打开布局菜单：单列提示不谎称可拖拽、拖卡片头不空飘、且打开菜单时 #nav-estop 中心点命中急停本身
   await page.setViewportSize({ width: 375, height: 844 });
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => window.innerWidth === 375, null, { timeout: 5_000 });
+  await waitFrames();
   await page.locator("#wb-layout-menu-btn").click();
   await page.locator("#wb-layout-menu").waitFor({ timeout: 5_000 });
   assert.match(await page.locator("#wb-layout-menu").innerText(), /单列/, "375px 单列下菜单须如实说明单列状态");
@@ -530,9 +537,11 @@ try {
 
   // 恢复 1280×760 常规展开顶栏
   await page.setViewportSize({ width: 1280, height: 760 });
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => window.innerWidth === 1280, null, { timeout: 5_000 });
+  await waitFrames();
   await page.locator("#top-compact-toggle").click();
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => document.querySelector("header.ob-top")?.getAttribute("data-compact") === "false", null, { timeout: 5_000 });
+  await waitFrames();
 
   // ========== 2. 统一连接面板：零自动探测 + 创作画板首屏不挡 Excalidraw 缩放/撤销 + 未配连接引导 ==========
   assert.equal(apiCalls.connectionCheck, 0, "未保存连接目标时进入工作台首屏不得自动发起握手探测");
@@ -541,7 +550,7 @@ try {
   // 先在尚未配置设备 IP 的状态下切到创作画板，验证第 2 条（不挡画布底部控件）与第 6 条（未配连接提示 + 摘要胶囊）
   await page.locator("nav.ob-nav button", { hasText: "创作画板" }).click();
   await page.locator("#draw-board-action-bar").waitFor({ timeout: 20_000 });
-  await page.waitForTimeout(250);
+  await waitFrames();
   assert.equal(await page.locator(".topbar-actions button", { hasText: "工作台" }).count(), 0, "画板工具栏去掉与侧栏重复的工作台按钮");
   assert.equal(await page.locator('#draw-dock-origin svg.origin-badge[data-origin="lower_left"]').count(), 1, "画板吸底条显示左下角起点图示");
 
@@ -703,7 +712,8 @@ try {
   await connModal.locator("#conn-channel-network").click();
   await connModal.locator("#conn-network-host").fill("192.0.2.88");
   await connModal.locator("#conn-telnet-port").fill("2323");
-  await page.waitForTimeout(200);
+  await waitFrames();
+  await new Promise((r) => setTimeout(r, 300));
   assert.equal(apiCalls.connectionCheck, 0, "打开面板、切换连接方式或填写 IP 不得自动发起连接探测");
   assert.equal(apiCalls.discover, 0, "打开面板或编辑输入不得自动发起局域网扫描");
 
@@ -768,7 +778,8 @@ try {
   await wizard.waitFor({ timeout: 15_000 });
 
   // 验证进入材料实验室不会把已存串口篡改为系统枚举第 1 项 /dev/cu.Bluetooth-Incoming-Port，且连接条与弹窗显示 38400
-  await page.waitForTimeout(250);
+  await page.locator("#lab-conn-summary").filter({ hasText: "/dev/ttyUSB-SAVED-LASER · 38400" }).waitFor({ timeout: 5_000 });
+  await waitFrames();
   assert.equal(await page.evaluate(() => localStorage.getItem("laser-forge-serial-port")), "/dev/ttyUSB-SAVED-LASER", "进入材料实验室不得篡改已存非空串口");
   assert.match(await page.locator("#lab-max-power-s").innerText(), /对应 S500 \/ 1000/, "实验室功率以百分比显示并标注对应 S 值");
   assert.equal(await page.locator(".lab-test-axes label select").count(), 0, "校准矩阵测试类型与轴参数下拉已改为标签的兄弟节点防截断");
@@ -883,6 +894,5 @@ try {
   console.log("USABILITY_LAYOUT_BROWSER_TEST=PASS");
   await context.close();
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

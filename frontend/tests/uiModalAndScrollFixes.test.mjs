@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.resolve(TEST_DIR, "../src");
@@ -142,15 +142,8 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
 });
 
 test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTopmostModalBackdrop 按真实层级栈判定", async () => {
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-  try {
-    const { isTopmostModalBackdrop } = await server.ssrLoadModule("/src/components/AppDialog.jsx");
+  const server = await getViteSsrServer();
+  const { isTopmostModalBackdrop } = await server.ssrLoadModule("/src/components/AppDialog.jsx");
     const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
     const { AuthModal } = await server.ssrLoadModule("/src/components/AuthModal.jsx");
     const { CloseConfirmModal } = await server.ssrLoadModule("/src/components/CloseConfirmModal.jsx");
@@ -516,20 +509,11 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     assert.match(n133Css, /\.voice-device-allow-reject\s*\{[^}]*background:\s*transparent;[^}]*color:\s*var\(--ob-red\);/s);
     assert.match(n133Css, /\.voice-device-allow-foot\s*\{[^}]*flex-wrap:\s*wrap;/s);
     assert.doesNotMatch(n133Css, /#[0-9a-fA-F]{3,8}\b|rgba?\(/, "n133 弹窗样式颜色只使用已有 CSS 变量，兼容深浅主题");
-  } finally {
-    await server.close();
-  }
 });
 
 test("n134：BuiltinDevicesPanel 仅在 allowed / pending 设备显示移除按钮，已撤销设备默认折叠在底部并保留重新允许", async () => {
-  const server = await createServer({
-    root: path.resolve(TEST_DIR, ".."),
-    server: { middlewareMode: true },
-    appType: "custom",
-    logLevel: "silent",
-  });
-  try {
-    const { BuiltinDevicesPanel } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinDevicesPanel.jsx");
+  const server = await getViteSsrServer();
+  const { BuiltinDevicesPanel } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinDevicesPanel.jsx");
     const status = {
       running: true,
       mode: "chat",
@@ -565,9 +549,6 @@ test("n134：BuiltinDevicesPanel 仅在 allowed / pending 设备显示移除按�
     assert.match(foldHtml, /<summary>已撤销（2 台）<\/summary>/, "已撤销分组计数须准确");
     assert.match(foldHtml, /重新允许/, "已撤销分组内须保留重新允许按钮");
     assert.doesNotMatch(foldHtml, /data-device-remove=/, "已撤销分组内不渲染移除按钮");
-  } finally {
-    await server.close();
-  }
 });
 
 test("全站基础控件等高对齐与「对话记录与排障」样式回归守卫", () => {

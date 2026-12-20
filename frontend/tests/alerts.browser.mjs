@@ -4,23 +4,10 @@
 // 「桌面通知」开关默认开启并记在本机。全部为回环假数据：不连设备、不连真实后端、不发真实系统通知。
 // Run: node tests/alerts.browser.mjs   (from frontend/; needs Playwright + Edge, or PLAYWRIGHT_CHANNEL=chrome)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
+import { openTestEnv } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, newContext, close } = await openTestEnv();
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
-
   const now = Math.floor(Date.now() / 1000);
   const secretSummary = "给妈妈刻生日快乐 secret.gcode";
   const state = {
@@ -33,8 +20,11 @@ try {
   const posts = [];
   const invoked = [];
   const notified = [];
+  let systemInfoHits = 0;
+  let stopTargetsHits = 0;
 
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
+  const context = await newContext({ viewport: { width: 1440, height: 1000 } });
+  await context.clock.install();
   await context.exposeFunction("__fakeInvoke", async (command, args) => {
     invoked.push(command);
     if (command === "get_backend_origin") return "http://127.0.0.1:9666";
@@ -78,8 +68,14 @@ try {
     }
     const body = request.postDataJSON?.() || {};
     if (request.method() === "POST") posts.push({ path: target.pathname, body });
-    if (target.pathname === "/api/system/info") return json(route, { mcp: { connected: false }, voice: state.voice, pending_approval_sig: state.approvalSig });
-    if (target.pathname === "/api/jobs/stop-targets") return json(route, { jobs: state.jobs });
+    if (target.pathname === "/api/system/info") {
+      systemInfoHits += 1;
+      return json(route, { mcp: { connected: false }, voice: state.voice, pending_approval_sig: state.approvalSig });
+    }
+    if (target.pathname === "/api/jobs/stop-targets") {
+      stopTargetsHits += 1;
+      return json(route, { jobs: state.jobs });
+    }
     if (target.pathname === "/api/workflow" && body.action === "recent") return json(route, { workflows: [] });
     if (target.pathname === "/api/workflow" && body.action === "status") {
       return json(route, { workflow_id: body.workflow_id, status: state.workflowStatus[body.workflow_id] || "sending", input: { text: secretSummary } });
@@ -91,9 +87,34 @@ try {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  const flushUi = () =>
+    page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)))));
+  const waitUntil = async (predicate, timeoutMs = 10_000) => {
+    const deadline = performance.now() + timeoutMs;
+    while (!predicate()) {
+      if (performance.now() > deadline) throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  };
+  const advanceClock = async (totalMs) => {
+    let remaining = totalMs;
+    while (remaining > 0) {
+      const step = Math.min(remaining, 4_000);
+      await page.clock.fastForward(step);
+      await flushUi();
+      remaining -= step;
+    }
+  };
+  const waitJobSeen = async (taskId) => {
+    await page.clock.fastForward(1_100);
+    await page.locator(`#job-progress-dock [title="任务标识：${taskId}"]`).waitFor({ timeout: 15_000 });
+    await flushUi();
+  };
+
   await page.goto(local, { waitUntil: "domcontentloaded" });
   await page.locator(".ob-main").waitFor({ timeout: 20_000 });
-  await page.waitForTimeout(800);
+  await waitUntil(() => systemInfoHits >= 1 && stopTargetsHits >= 1);
+  await flushUi();
   // 空的 live 区域要一直在（屏幕阅读器才会播报第一条），但没有卡片、不占位、不拦截点击
   assert.equal(await page.locator("#alert-stack").count(), 1, "提示栈容器始终存在");
   assert.equal(await page.locator("#alert-stack").getAttribute("aria-live"), "polite", "容器是 live 区域");
@@ -108,6 +129,7 @@ try {
   // 1. 有请求等待批准：审批卡自己弹出时，不再叠一条重复提示；收起审批卡后出现黄色、粘住、带「去批准」的提示
   state.approvals = [{ approval_id: "ap-1", status: "pending", created_at: now, kind: "workflow_confirm_send", target_record: "wf-ap", source: "gateway", digest: "d".repeat(64), summary: secretSummary, expires_at: now + 120, target: {} }];
   state.approvalSig = "ap-1";
+  await page.clock.fastForward(3_100);
   await page.locator("#approval-card").waitFor({ timeout: 15_000 });
   assert.equal(await approvalAlert.count(), 0, "审批卡已打开时不重复提示");
   assert.equal(notified.length, 0, "窗口在前台时不请求系统通知");
@@ -142,7 +164,7 @@ try {
   ]) {
     await page.setViewportSize(vp);
     await page.evaluate(() => window.scrollTo(0, 0));
-    await page.waitForTimeout(50);
+    await flushUi();
     const narrowCheck = await page.evaluate(() => {
       const topEl = document.querySelector(".ob-top");
       const alertRect = document.querySelector("#alert-stack .alert-card")?.getBoundingClientRect();
@@ -184,7 +206,7 @@ try {
   assert.ok(!(await page.locator("#alert-stack").innerText()).includes(secretSummary), "提示不含审批内容");
 
   // 2. 粘住：远超淡出时间也还在；点「去批准」只是把审批卡叫回来，不批准、不拒绝
-  await page.waitForTimeout(9_500);
+  await advanceClock(9_500);
   assert.equal(await approvalAlert.count(), 1, "需要处理的提示不会自己消失");
   await approvalAlert.locator("button.alert-action").filter({ hasText: "去批准" }).click();
   await page.locator("#approval-card").waitFor({ timeout: 5_000 });
@@ -202,11 +224,13 @@ try {
     { approval_id: "ap-2", status: "pending", created_at: now, kind: "workflow_confirm_send", target_record: "wf-ap2", source: "gateway", digest: "e".repeat(64), summary: secretSummary, expires_at: now + 120, target: {} },
   ];
   state.approvalSig = "ap-1,ap-2";
-  for (let i = 0; i < 100 && notified.length === 0; i += 1) await page.waitForTimeout(100);
+  await page.clock.fastForward(3_100);
+  await waitUntil(() => notified.length > 0);
   assert.deepEqual(notified, [{ category: "approvals", count: 2 }], "只传类别和数量");
   assert.ok(!JSON.stringify(notified).includes("secret"), "通知里没有任何内容");
   // 新请求到来时审批卡可能自己弹出（此时提示收起），先收起审批卡，提示应显示 2 个请求；再用“点通知”叫回审批卡
-  await page.locator("#approval-card").waitFor({ timeout: 4_000 }).then(() => page.locator("#approval-later").click()).catch(() => {});
+  await page.locator("#approval-card").waitFor({ timeout: 4_000 });
+  await page.locator("#approval-later").click();
   await page.locator("#approval-card").waitFor({ state: "detached", timeout: 5_000 });
   await page.waitForFunction(() => document.querySelector("#alert-stack .alert-card[data-category='approvals']")?.textContent?.includes("2 个请求"), null, { timeout: 10_000 });
   await page.evaluate(() => window.__emitTauri("moss:notification-click", { category: "approvals" }));
@@ -217,6 +241,7 @@ try {
   // 4. 请求处理完：提示随条件解除消失
   state.approvals = [];
   state.approvalSig = ""; // 真实后端无待批准时返回空串（null 表示查询出错或非主窗口，视为未知）
+  await page.clock.fastForward(3_100);
   await approvalAlert.waitFor({ state: "detached", timeout: 10_000 });
   await page.evaluate(() => {
     window.__focused = true;
@@ -224,9 +249,10 @@ try {
 
   // 5. 雕刻完成：绿色、约 8 秒后淡出、只弹一次
   state.jobs = [{ job_id: "job-1", workflow_id: "wf-1", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 50, total_lines: 100, elapsed_ms: 30_000 }];
-  await page.locator("#job-progress-dock").waitFor({ timeout: 15_000 });
+  await waitJobSeen("wf-1");
   state.jobs = [];
   state.workflowStatus["wf-1"] = "completed";
+  await page.clock.fastForward(1_100);
   const doneAlert = page.locator("#alert-stack .alert-card[data-category='job-done']");
   await doneAlert.waitFor({ timeout: 15_000 });
   assert.equal(await doneAlert.getAttribute("data-severity"), "done");
@@ -236,7 +262,7 @@ try {
     "running",
     "窗口可见时完成进度条正常播放",
   );
-  await page.waitForTimeout(1_200);
+  await page.clock.fastForward(1_200);
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
     Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
@@ -266,8 +292,16 @@ try {
     `恢复可见后进度条从剩余时长继续而非重置为满 8 秒（animationDelay=${resumedProgress.delaySec}s）`,
   );
   assert.equal(await focusInsideStack(), false);
-  await doneAlert.waitFor({ state: "detached", timeout: 15_000 });
-  await page.waitForTimeout(2_500);
+  await advanceClock(5_000);
+  assert.equal(await doneAlert.count(), 1, "剩余时长未走完前完成提示保持展示");
+  await advanceClock(2_000);
+  await doneAlert.waitFor({ state: "detached", timeout: 5_000 });
+  const stopHitsBeforeFadeCheck = stopTargetsHits;
+  const sysHitsBeforeFadeCheck = systemInfoHits;
+  await advanceClock(3_200);
+  await waitUntil(() => stopTargetsHits > stopHitsBeforeFadeCheck && systemInfoHits > sysHitsBeforeFadeCheck);
+  await flushUi();
+  await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(await page.locator("#alert-stack .alert-card[data-category='job-done']").count(), 0, "淡出后不会再弹");
 
   // 5b. 排在前 4 条粘性提示后（折叠在 .alert-more 中）延迟挂载的完成提示：露出时进度条按 expiresAt 剩余时间负延迟对齐，不重算满 8 秒
@@ -278,29 +312,38 @@ try {
     { job_id: "u-4", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
     { job_id: "job-late", workflow_id: "wf-late", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 80, total_lines: 100, elapsed_ms: 10_000 },
   ];
+  await page.clock.fastForward(1_100);
   await page.waitForFunction(() => document.querySelectorAll("#alert-stack .alert-card").length === 4, null, { timeout: 15_000 });
+  await page.locator('#job-progress-dock [title="任务标识：wf-late"]').waitFor({ timeout: 5_000 });
+  await flushUi();
   state.workflowStatus["wf-late"] = "completed";
   state.jobs = state.jobs.filter((j) => j.job_id !== "job-late");
+  await page.clock.fastForward(1_100);
   await page.locator("#alert-stack .alert-more").waitFor({ timeout: 15_000 });
   assert.equal(await doneAlert.count(), 0, "前 4 条满额时完成提示暂在折叠区尚未挂载");
-  await page.waitForTimeout(2_200);
+  await page.clock.fastForward(2_200);
   state.jobs = [];
+  await page.clock.fastForward(1_100);
   await doneAlert.waitFor({ timeout: 10_000 });
   const lateMountDelaySec = await doneAlert.locator(".alert-progress").evaluate((el) => parseFloat(getComputedStyle(el).animationDelay));
   assert.ok(
     lateMountDelaySec <= -1.8 && lateMountDelaySec >= -6.5,
     `延迟挂载的完成提示进度条应跳过已等待秒数（animationDelay=${lateMountDelaySec}s）`,
   );
-  const lateShownAt = Date.now();
-  await doneAlert.waitFor({ state: "detached", timeout: 7_000 });
-  assert.ok(Date.now() - lateShownAt < 6_800, "延迟挂载的完成提示按原 expiresAt 到点消失，不会再多留整 8 秒");
+  const lateShownClock = await page.evaluate(() => Date.now());
+  await advanceClock(3_000);
+  assert.equal(await doneAlert.count(), 1, "剩余时长未到点前延迟挂载提示仍在");
+  await advanceClock(2_500);
+  await doneAlert.waitFor({ state: "detached", timeout: 2_000 });
+  const lateElapsedClock = (await page.evaluate(() => Date.now())) - lateShownClock;
+  assert.ok(lateElapsedClock < 6_800, "延迟挂载的完成提示按原 expiresAt 到点消失，不会再多留整 8 秒");
 
   // 6. 雕刻异常停止：红色 role=alert、粘住；Esc 关掉后同一件事不再弹
   state.jobs = [{ job_id: "job-2", workflow_id: "wf-2", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 10, total_lines: 100, elapsed_ms: 5_000 }];
-  await page.locator("#job-progress-dock").waitFor({ timeout: 15_000 });
-  await page.waitForTimeout(1_500);
+  await waitJobSeen("wf-2");
   state.jobs = [];
   state.workflowStatus["wf-2"] = "failed";
+  await page.clock.fastForward(1_100);
   const abnormal = page.locator("#alert-stack .alert-card[data-category='job-abnormal']");
   await abnormal.waitFor({ timeout: 15_000 });
   assert.equal(await abnormal.getAttribute("data-severity"), "safety");
@@ -309,7 +352,12 @@ try {
   await abnormal.locator("button.alert-action").focus();
   await page.keyboard.press("Escape");
   await abnormal.waitFor({ state: "detached", timeout: 5_000 });
-  await page.waitForTimeout(3_500);
+  const stopHitsBeforeEscCheck = stopTargetsHits;
+  const sysHitsBeforeEscCheck = systemInfoHits;
+  await advanceClock(3_500);
+  await waitUntil(() => stopTargetsHits > stopHitsBeforeEscCheck && systemInfoHits > sysHitsBeforeEscCheck);
+  await flushUi();
+  await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(await page.locator("#alert-stack .alert-card[data-category='job-abnormal']").count(), 0, "关掉的提示不会因下一次轮询又弹出");
   assert.deepEqual(writes(), [], "整个过程没有任何写请求");
 
@@ -321,32 +369,39 @@ try {
   const notifiedBeforeCancel = notified.length;
   state.workflowStatus["wf-3"] = "sending";
   state.jobs = [{ job_id: "wf-3", workflow_id: "wf-3", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 20, total_lines: 100, elapsed_ms: 6_000 }];
-  await page.locator("#job-progress-dock").waitFor({ timeout: 15_000 });
-  await page.waitForTimeout(1_500);
+  await waitJobSeen("wf-3");
   state.jobs = [{ job_id: "wf-3", state: "unknown", mode: "network", target: "127.0.0.1:2301" }];
+  await page.clock.fastForward(1_100);
   await abnormal.waitFor({ timeout: 15_000 });
   assert.equal(await abnormal.count(), 1);
   assert.match(await abnormal.innerText(), /雕刻任务状态未知/);
-  for (let i = 0; i < 50 && notified.length === notifiedBeforeCancel; i += 1) await page.waitForTimeout(100);
+  await waitUntil(() => notified.length > notifiedBeforeCancel);
   assert.equal(notified.length, notifiedBeforeCancel + 1, "转入状态未知时发一次系统通知");
   assert.deepEqual(notified.at(-1), { category: "job-abnormal", count: 1 });
   await abnormal.locator("button.alert-action").filter({ hasText: "去查看" }).click();
-  await page.waitForTimeout(200);
+  await flushUi();
   assert.equal(await abnormal.count(), 1, "同页点击去查看只滚回顶部，不关闭粘滞红色安全提示（F1）");
 
   state.workflowStatus["wf-3"] = "cancelled";
+  await page.clock.fastForward(1_600);
   await page.waitForFunction(
     () => document.querySelector("#alert-stack .alert-card[data-category='job-abnormal']")?.textContent?.includes("雕刻被急停或取消"),
     null,
     { timeout: 15_000 },
   );
   await abnormal.locator("button.alert-action").filter({ hasText: "去查看" }).click();
-  await page.waitForTimeout(2_000);
+  const stopHitsBeforeCancelCheck = stopTargetsHits;
+  const sysHitsBeforeCancelCheck = systemInfoHits;
+  await advanceClock(3_200);
+  await waitUntil(() => stopTargetsHits > stopHitsBeforeCancelCheck && systemInfoHits > sysHitsBeforeCancelCheck);
+  await flushUi();
+  await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal(await abnormal.count(), 1, "同一张红卡原地改字且同页点击去查看后仍在，不叠第二张");
   assert.equal(notified.length, notifiedBeforeCancel + 1, "改口径后不再发第二条系统通知");
   assert.deepEqual(writes(), [], "只读查询 workflow 状态，不发任何写请求");
 
   state.jobs = [];
+  await page.clock.fastForward(1_100);
   await abnormal.waitFor({ state: "detached", timeout: 10_000 });
   await page.evaluate(() => {
     window.__focused = true;
@@ -354,16 +409,18 @@ try {
 
   // 6c. 已离开列表的历史失败/取消红卡，在发起新一单正常雕刻任务时自动退场；一次性准备失败黄卡点击「去语音中心」跳过去后自动收起
   state.jobs = [{ job_id: "job-old", workflow_id: "wf-old", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 15, total_lines: 100, elapsed_ms: 4_000 }];
-  await page.locator("#job-progress-dock").waitFor({ timeout: 15_000 });
-  await page.waitForTimeout(1_500);
+  await waitJobSeen("wf-old");
   state.jobs = [];
   state.workflowStatus["wf-old"] = "failed";
+  await page.clock.fastForward(1_100);
   await abnormal.waitFor({ timeout: 15_000 });
   assert.match(await abnormal.innerText(), /雕刻异常停止/);
   state.jobs = [{ job_id: "job-next", workflow_id: "wf-next", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 5, total_lines: 100, elapsed_ms: 1_000 }];
+  await waitJobSeen("wf-next");
   await abnormal.waitFor({ state: "detached", timeout: 10_000 });
   state.workflowStatus["wf-next"] = "completed";
   state.jobs = [];
+  await page.clock.fastForward(1_100);
   await doneAlert.waitFor({ timeout: 15_000 });
   await doneAlert.locator("button.alert-close").click();
   await doneAlert.waitFor({ state: "detached", timeout: 5_000 });
@@ -417,9 +474,11 @@ try {
   });
   state.approvals = [{ approval_id: "ap-9", status: "pending", created_at: now, kind: "workflow_confirm_send", target_record: "wf-ap9", source: "gateway", digest: "f".repeat(64), summary: secretSummary, expires_at: now + 120, target: {} }];
   state.approvalSig = "ap-9";
+  await page.clock.fastForward(3_100);
   await page.locator("#approval-card").waitFor({ timeout: 15_000 });
   await page.locator("#approval-later").click();
   await approvalAlert.waitFor({ timeout: 5_000 });
+  await flushUi();
   assert.equal(notified.length, before, "开关关闭后不再请求系统通知，应用内提示照常显示");
 
   assert.ok(!invoked.some((command) => /approve|reject|stop|start|send|reboot|flash/i.test(command)), `提示不调用任何执行类桌面命令：${invoked.join(",")}`);
@@ -428,6 +487,5 @@ try {
 
   console.log(`ALERTS_BROWSER_TEST=PASS posts=${posts.length} notified=${notified.length}`);
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

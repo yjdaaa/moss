@@ -1,53 +1,16 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdir } from "node:fs/promises";
-import { createServer } from "vite";
+import { openTestEnv, registerFixtureMount } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = process.env.PLAYWRIGHT_MODULE
-  ? await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href)
-  : require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-let vite = null;
-let base = process.env.FEEDBACK_TEST_URL;
-if (!base) {
-  vite = await createServer({
-    root,
-    optimizeDeps: { entries: [], include: ["react", "react-dom/client"] },
-    server: { host: "127.0.0.1", port: 0, strictPort: false },
-    logLevel: "error",
-    plugins: [{
-      name: "feedback-fixture",
-      configureServer(server) {
-        server.middlewares.use(async (req, res, next) => {
-          if (req.url !== "/feedback-test") { next(); return; }
-          res.setHeader("Content-Type", "text/html");
-          res.end(await server.transformIndexHtml("/feedback-test", `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div><script type="module">
-            import React from "react";
-            import { createRoot } from "react-dom/client";
-            import { FeedbackPanel } from "/src/components/FeedbackPanel.jsx";
-            import "/src/styles.css";
-            createRoot(document.getElementById("root")).render(React.createElement("main", { style: { maxWidth: 640, padding: 16, margin: "auto" } },
-              React.createElement(FeedbackPanel, { workflowId: "wf-test", onAdopt: (workflow) => { window.adopted = workflow; } })));
-          </script></body></html>`));
-        });
-      },
-    }],
-  });
-  await vite.listen();
-  base = vite.resolvedUrls?.local?.[0]?.replace(/\/$/, "");
-}
+const externalUrl = process.env.FEEDBACK_TEST_URL;
 const output = process.env.FEEDBACK_SCREENSHOT_DIR;
 if (output) await mkdir(output, { recursive: true });
-const browser = await chromium.launch({
-  headless: true,
-  channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
+const { base, fixtureUrl, newPage, close } = await openTestEnv({
+  ...(externalUrl ? { viteUrl: externalUrl } : {}),
 });
 try {
   for (const width of [1280, 390]) {
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
+    const { context, page } = await newPage({ viewport: { width, height: 900 } });
     const errors = [];
     const calls = [];
     let entries = [];
@@ -55,7 +18,7 @@ try {
     page.on("pageerror", (error) => { errors.push(error.message); console.error(error.message); });
     page.on("requestfailed", (request) => console.error(request.url(), request.failure()?.errorText));
     page.on("dialog", (dialog) => dialog.accept());
-    if (process.env.FEEDBACK_TEST_URL) {
+    if (externalUrl) {
       await page.route("**/feedback-test", (route) => route.fulfill({
         contentType: "text/html", body: `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/src/styles.css"></head><body><div id="root"></div><script type="module">
           const React = (await import("/@id/react")).default;
@@ -65,6 +28,12 @@ try {
             React.createElement(FeedbackPanel,{workflowId:"wf-test",onAdopt:(workflow)=>{window.adopted=workflow;}})));
         </script></body></html>`,
       }));
+    } else {
+      await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
+        const { FeedbackPanel } = await import("/src/components/FeedbackPanel.jsx");
+        createRoot(rootEl).render(React.createElement("main", { style: { maxWidth: 640, padding: 16, margin: "auto" } },
+          React.createElement(FeedbackPanel, { workflowId: "wf-test", onAdopt: (workflow) => { window.adopted = workflow; } })));
+      });
     }
     await page.route((url) => url.pathname.startsWith("/api/"), (route) => {
       const path = new URL(route.request().url()).pathname;
@@ -93,7 +62,7 @@ try {
       } else throw new Error(`Unexpected API request: ${path}`);
       return route.fulfill({ contentType: "application/json", body: JSON.stringify({ success: true, result }) });
     });
-    await page.goto(`${base}/feedback-test`);
+    await page.goto(externalUrl ? `${base}/feedback-test` : fixtureUrl);
     const input = page.getByRole("textbox", { name: "加工效果反馈" });
     await input.fill("太焦了");
     await page.getByRole("button", { name: "提交反馈", exact: true }).click();
@@ -109,9 +78,8 @@ try {
     assert.deepEqual(errors, []);
     assert.equal(calls.some((call) => call.body?.action === "confirm_send"), false);
     console.log(`PASS feedback UI ${width}px: submit, fallback, adopt, reload history, no send, no overflow`);
-    await page.close();
+    await context.close();
   }
 } finally {
-  await browser.close();
-  if (vite) await vite.close();
+  await close();
 }

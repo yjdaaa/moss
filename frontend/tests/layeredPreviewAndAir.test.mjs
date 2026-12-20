@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 
 import {
   extractUploadedAirAssistNotice,
@@ -43,8 +41,6 @@ import {
   workbenchPreviewWarnings,
   workbenchSendWarnings,
 } from "../src/workbenchParams.js";
-
-const FRONTEND_ROOT = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 
 const SAMPLE_LAYERS = [
   {
@@ -370,14 +366,8 @@ test("作业坞与数字孪生逐层进度：跟踪当前第几层、刻法与�
 });
 
 test("SSR 组件核验：PreviewImage 图例开关、JobSummaryCard 与 SendConfirmDialog 逐层及切割醒目渲染", async () => {
-  const vite = await createServer({
-    root: FRONTEND_ROOT,
-    server: { middlewareMode: true },
-    appType: "custom",
-    logLevel: "error",
-  });
-  try {
-    const { PreviewImage } = await vite.ssrLoadModule("/src/components/draw/PreviewImage.jsx");
+  const vite = await getViteSsrServer();
+  const { PreviewImage } = await vite.ssrLoadModule("/src/components/draw/PreviewImage.jsx");
     const { SendConfirmDialog } = await vite.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
 
     const singleHtml = renderToStaticMarkup(
@@ -434,7 +424,4 @@ test("SSR 组件核验：PreviewImage 图例开关、JobSummaryCard 与 SendConf
     assert.match(confirmHtml, /气泵 关/);
     assert.match(confirmHtml, /文件含气泵指令 M8，固件未报告气泵/);
     assert.doesNotMatch(confirmHtml, /材料库默认/, "多图层摘要不应渲染单层空占位");
-  } finally {
-    await vite.close();
-  }
 });

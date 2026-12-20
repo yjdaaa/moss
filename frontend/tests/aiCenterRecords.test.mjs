@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   HARDWARE_ACCEPTANCE_ITEMS,
   HARDWARE_ACCEPTANCE_STORAGE_KEY,
@@ -214,18 +214,12 @@ test("AI 任务记录：仅保留 AI 来源任务，识别未知态并支持按�
 });
 
 test("AiCenterPage SSR：渲染待实机验收清单与 AI 任务记录分组，且记录区保持纯只读", async () => {
-  const [{ createServer }, { default: React }, { renderToStaticMarkup }] = await Promise.all([
-    import("vite"),
+  const [server, { default: React }, { renderToStaticMarkup }] = await Promise.all([
+    getViteSsrServer(),
     import("react"),
     import("react-dom/server"),
   ]);
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
+  const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
     const html = renderToStaticMarkup(
       React.createElement(AiCenterPage, {
         voiceEnabled: false,
@@ -242,7 +236,4 @@ test("AiCenterPage SSR：渲染待实机验收清单与 AI 任务记录分组，
     assert.match(html, /class="ob-chip on"[^>]*id="ai-records-tab-all"|id="ai-records-tab-all"[^>]*class="ob-chip on"/, "默认选中的全部筛选标签使用全站高亮样式 .ob-chip.on");
     const recordsHtml = html.slice(html.indexOf('id="ai-task-records"'));
     assert.doesNotMatch(recordsHtml, /同意开刻|立即批准|确认发送|开始加工/, "AI 任务记录区严格只读，不放审批或下发按钮");
-  } finally {
-    await server.close();
-  }
 });

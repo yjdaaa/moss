@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 
 const frontend = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 const desktop = (file) => readFileSync(new URL(`../../apps/desktop/src-tauri/${file}`, import.meta.url), "utf8");
@@ -287,15 +288,10 @@ test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 
 });
 
 test("C9：唤醒词卡与固件卡在不可见（收起分组或离开标签仍保持挂载）时实际清除轮询定时器、恢复可见后重开轮询", async () => {
-  const [{ createServer }, { default: React }] = await Promise.all([
-    import("vite"),
+  const [server, { default: React }] = await Promise.all([
+    getViteSsrServer(),
     import("react"),
   ]);
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
 
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
@@ -472,6 +468,5 @@ test("C9：唤醒词卡与固件卡在不可见（收起分组或离开标签仍
     globalThis.document = prevDocument;
     globalThis.setInterval = prevSetInterval;
     globalThis.clearInterval = prevClearInterval;
-    await server.close();
   }
 });

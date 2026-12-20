@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   normalizeAirAssistCapability,
   probeControllerConnection,
@@ -512,14 +512,8 @@ test("A2-1：多图层图片+切割层透传光栅扫描参数、默认切缝不
   assert.equal(applied.settings.bidirectional, false);
 
   // 5) DrawMaterialCard SSR：图片 + 切割层必须同时显示切割设置与光栅扫描设置
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { DrawMaterialCard } = await server.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
+  const server = await getViteSsrServer();
+  const { DrawMaterialCard } = await server.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
     const renderCard = (extra = {}) =>
       renderToStaticMarkup(
         React.createElement(DrawMaterialCard, {
@@ -601,9 +595,6 @@ test("A2-1：多图层图片+切割层透传光栅扫描参数、默认切缝不
     });
     assert.match(htmlImageFillCut, /id="draw-fill-offset"/, "含矢量填充层时由主面板展示扫描设置");
     assert.doesNotMatch(htmlImageFillCut, /id="draw-scan-fill-options"/, "含矢量填充层时不重复渲染独立扫描面板");
-  } finally {
-    await server.close();
-  }
 });
 
 test("A2-3：多图层签名纳入各层推荐线距 pixelSizeMm", () => {
@@ -684,14 +675,8 @@ test("C1-5：表面通用材料禁止放入切割层，无推荐时不捏造兜�
   assert.equal(reset.engrave.air, true);
 
   // 4. SSR 验证 DrawLayersPanel 渲染无推荐提示、表面禁切提示、已手动改徽标与恢复推荐按钮
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { DrawLayersPanel } = await server.ssrLoadModule("/src/components/draw/DrawLayersPanel.jsx");
+  const server = await getViteSsrServer();
+  const { DrawLayersPanel } = await server.ssrLoadModule("/src/components/draw/DrawLayersPanel.jsx");
     const membership = resolveDrawLayersMembership(state, SAMPLE_ELEMENTS);
     const html = renderToStaticMarkup(
       React.createElement(DrawLayersPanel, {
@@ -715,7 +700,4 @@ test("C1-5：表面通用材料禁止放入切割层，无推荐时不捏造兜�
     assert.doesNotMatch(html, /id="draw-layer-feed-cut"[^>]*value="400"/, "无推荐时不得显示兜底 400");
     assert.match(html, /id="draw-layer-manual-engrave"[\s\S]*?已手动改/);
     assert.match(html, /id="draw-layer-reset-engrave"[\s\S]*?恢复推荐值/);
-  } finally {
-    await server.close();
-  }
 });

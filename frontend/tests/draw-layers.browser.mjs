@@ -8,14 +8,7 @@
 // 5. 在画布上删除已归层元素后，该元素立即从图层移出（成员数同步扣减，后续请求不再包含）。
 // Run: node scripts/test-frontend-browser.mjs tests/draw-layers.browser.mjs (from repo root)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
-
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+import { openTestPage } from "./_harness.mjs";
 
 // 不透明 8×8 PNG（Excalidraw 0.18 对 image 元素按像素 alpha 做命中检测，透明像素会穿透点击）
 const OPAQUE_TEST_PNG =
@@ -105,18 +98,8 @@ const INITIAL_SCENE = JSON.stringify({
   filesDropped: false,
 });
 
-const vite = await createServer({
-  root,
-  server: { host: "127.0.0.1", port: 0, strictPort: false },
-  logLevel: "error",
-});
-
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 960 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-
   let mockAirCapability = { state: "unknown", command: null };
   let mockFeatures = null;
   let savedDrawState = {
@@ -127,16 +110,9 @@ try {
     last_accepted_fingerprint: null,
   };
   const previewRequests = [];
+  let drawStateGetHits = 0;
+  let connectionCheckHits = 0;
 
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-  });
-  const context = await browser.newContext({
-    serviceWorkers: "block",
-    viewport: { width: 1440, height: 960 },
-  });
-  const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
@@ -207,6 +183,7 @@ try {
     }
     if (url.pathname === "/api/draw/state") {
       if (req.method() === "GET") {
+        drawStateGetHits += 1;
         return json({ success: true, result: savedDrawState });
       }
       const patch = JSON.parse(req.postData() || "{}");
@@ -220,6 +197,7 @@ try {
       return json({ success: true, result: savedDrawState });
     }
     if (url.pathname === "/api/connection/check") {
+      connectionCheckHits += 1;
       return json({
         success: true,
         result: {
@@ -288,12 +266,23 @@ try {
     return route.abort("blockedbyclient");
   });
 
+  const waitTwoFrames = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const waitUntil = async (predicate, label, timeoutMs = 5_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate() && Date.now() < deadline) {
+      await page.waitForTimeout(20);
+    }
+    assert.ok(predicate(), `等待超时：${label}`);
+  };
+
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
   await page.locator("#draw-layers-panel").waitFor({ state: "attached", timeout: 15_000 });
   const canvas = page.locator(".ob-board-stage .excalidraw canvas.interactive");
   await canvas.waitFor({ state: "visible", timeout: 15_000 });
-  // 等待启动静默握手（600ms）与画布初始化落定
-  await page.waitForTimeout(850);
+  // 等待启动静默握手（600ms）与画布状态初始化完成
+  await waitUntil(() => drawStateGetHits >= 1 && connectionCheckHits >= 1, "首次启动静默握手与画布状态加载");
+  await waitTwoFrames();
 
   // 1. 图层面板默认收起；未归层时生成预览不带 layers
   assert.equal(
@@ -348,7 +337,7 @@ try {
       window.scrollTo(0, 0);
       window.dispatchEvent(new Event("resize"));
     });
-    await page.waitForTimeout(160);
+    await waitTwoFrames();
     const box = await canvas.boundingBox();
     assert.ok(box, "Excalidraw 交互画布尺寸应可用");
     await page.mouse.click(box.x + sceneX, box.y + sceneY);
@@ -451,10 +440,12 @@ try {
   assert.deepEqual(storedScene.layers?.cut?.elementIds, ["cut-1"], "图层归属应随画布保存在本地状态");
 
   // 刷新页面后：有元素归层时图层面板应自动展开，打开「工艺与图层」抽屉可见成员数完整恢复
+  const reloadStateHitsBefore = drawStateGetHits;
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#draw-layers-panel").waitFor({ state: "attached", timeout: 15_000 });
   await canvas.waitFor({ state: "visible", timeout: 15_000 });
-  await page.waitForTimeout(850);
+  await waitUntil(() => drawStateGetHits > reloadStateHitsBefore, "刷新后画布状态加载");
+  await page.waitForFunction(() => document.querySelector("#draw-layers-panel")?.open === true, null, { timeout: 5_000 });
   assert.equal(
     await page.locator("#draw-layers-panel").evaluate((el) => el.open),
     true,
@@ -481,6 +472,5 @@ try {
 
   assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

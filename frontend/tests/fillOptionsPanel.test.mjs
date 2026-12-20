@@ -2,19 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 import { DEFAULT_FILL_SETTINGS } from "../src/fillOptions.js";
 
 // 2026-11-16：外框切割时显示“切割设置”，填充时显示按速度的扫描偏移表
 test("填充与走刀设置面板：切割设置只在外框切割时出现，偏移表随填充出现", async () => {
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { default: FillOptionsPanel } = await server.ssrLoadModule("/src/components/FillOptionsPanel.jsx");
+  const { default: FillOptionsPanel } = await ssrLoadModule("/src/components/FillOptionsPanel.jsx");
     const render = (props) =>
       renderToStaticMarkup(
         React.createElement(FillOptionsPanel, { idPrefix: "wb", settings: DEFAULT_FILL_SETTINGS, onChange: () => {}, ...props }),
@@ -55,7 +48,4 @@ test("填充与走刀设置面板：切割设置只在外框切割时出现，�
       settings: { ...DEFAULT_FILL_SETTINGS, bidirectional: false, scanOffsetMm: "0.2", scanOffsetTable: [{ speed: "1000", offset: "0.1" }] },
     });
     assert.doesNotMatch(unidirFill, /wb-fill-offset|wb-fill-offset-table|偏移/, "单向扫描时不显示双向扫描偏移与速度表");
-  } finally {
-    await server.close();
-  }
 });

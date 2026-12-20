@@ -29,6 +29,8 @@ getrandom.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
+# 与全工作区保持同一份 laser-runtime 测试特性哈希，避免 --affected 与 --finish 重复编译
+laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store", "test-sql-access"] }
 tempfile.workspace = true
 
 [lints]

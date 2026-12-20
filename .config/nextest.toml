@@ -1,0 +1,16 @@
+[profile.default]
+# 120s 硬熔断（每 60s 告警一次、第 2 次终止），兜底防止死锁测试拖垮本地/CI，不影响正常测试。
+slow-timeout = { period = "60s", terminate-after = 2 }
+
+# 优先调度耗时较长的集成测试模块，避免长尾测试排在批次末尾拉长 nextest 总墙钟（不改变任何测试运行集）。
+[[profile.default.overrides]]
+filter = 'package(moss-voice-server) & (test(/::barge::/) | test(/::turns::/) | test(/::mqtt::/) | test(/::preview::/))'
+priority = 20
+
+[[profile.default.overrides]]
+filter = 'package(laser-api) & (test(/::camera::/) | test(/::stop_and_resume::/))'
+priority = 10
+
+[[profile.default.overrides]]
+filter = 'package(laser-device) & test(/^connection::/)'
+priority = 10

@@ -3,7 +3,8 @@
 # Never force-kills running MOSS processes (preserves I-7 emergency-stop shutdown order).
 # Usage:
 #   powershell -File scripts/quick-update-desktop.ps1 [-BuildOnly] [-InstallDir <dir>]
-#       [-Version <ver>] [-WithVoiceHelper] [-WithHost] [-Launch] [-SkipCacheSweep] [-WhatIf]
+#       [-Version <ver>] [-WithVoiceHelper] [-WithHost] [-SkipHostBuild] [-Launch]
+#       [-SkipCacheSweep] [-WhatIf]
 # Pure ASCII script for Windows PowerShell 5.1 compatibility.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -12,6 +13,7 @@ param(
     [string]$Version = '',
     [switch]$WithVoiceHelper,
     [switch]$WithHost,
+    [switch]$SkipHostBuild,
     [switch]$Launch,
     [switch]$SkipCacheSweep
 )
@@ -278,12 +280,22 @@ $startedAt = (Get-Date).AddSeconds(-2)
 if ($PSCmdlet.ShouldProcess($releaseExe, "Build official release moss-desktop.exe v$effectiveVersion (--no-bundle)")) {
     $prevReleaseVer = $env:MOSS_RELEASE_VERSION
     $prevTauriCfg = $env:TAURI_CONFIG
-    $env:MOSS_RELEASE_VERSION = $effectiveVersion
+    $prevReleaseInc = $env:CARGO_PROFILE_RELEASE_INCREMENTAL
+    if (-not $env:CARGO_PROFILE_RELEASE_INCREMENTAL) {
+        $env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'true'
+    }
     if ($effectiveVersion -ne $confVersion) {
+        $env:MOSS_RELEASE_VERSION = $effectiveVersion
         $env:TAURI_CONFIG = (@{ version = $effectiveVersion } | ConvertTo-Json -Compress)
+    } else {
+        Remove-Item Env:MOSS_RELEASE_VERSION -ErrorAction SilentlyContinue
     }
     try {
-    Write-Host "[MOSS QuickUpdate] Embedding release version $effectiveVersion ..." -ForegroundColor Cyan
+    if ($effectiveVersion -ne $confVersion) {
+        Write-Host "[MOSS QuickUpdate] Embedding release version $effectiveVersion ..." -ForegroundColor Cyan
+    } else {
+        Write-Host "[MOSS QuickUpdate] Using workspace release version $effectiveVersion ..." -ForegroundColor Cyan
+    }
     if (-not $WithVoiceHelper) {
         foreach ($cand in @($helperExe, $sidecarExe, $releaseHelperExe)) {
             if ((Get-BinaryVoiceHelperProtocol $cand) -eq $expectedProto) {
@@ -367,14 +379,25 @@ if ($PSCmdlet.ShouldProcess($releaseExe, "Build official release moss-desktop.ex
     }
 
     if ($WithHost) {
-        if (Move-AsideIfLocked $hostExe) { $movedRunningAside = $true }
-        Write-Host '[MOSS QuickUpdate] Building release moss-host.exe ...' -ForegroundColor Cyan
-        Push-Location $repo
-        try {
-            & cargo build --release -p moss-host
-            if ($LASTEXITCODE -ne 0) { throw 'moss-host release build failed.' }
-        } finally {
-            Pop-Location
+        if ($SkipHostBuild -and ($effectiveVersion -eq $confVersion)) {
+            if (-not (Test-Path -LiteralPath $hostExe -PathType Leaf)) {
+                throw "Prebuilt moss-host executable missing (-SkipHostBuild): $hostExe"
+            }
+            Write-Host "[MOSS QuickUpdate] Skipping moss-host.exe build (-SkipHostBuild; reusing $hostExe)" -ForegroundColor Cyan
+        } else {
+            if ($SkipHostBuild) {
+                Write-Host "[MOSS QuickUpdate] Release version ($effectiveVersion) differs from workspace ($confVersion); rebuilding moss-host.exe despite -SkipHostBuild ..." -ForegroundColor Cyan
+            } else {
+                Write-Host '[MOSS QuickUpdate] Building release moss-host.exe ...' -ForegroundColor Cyan
+            }
+            if (Move-AsideIfLocked $hostExe) { $movedRunningAside = $true }
+            Push-Location $repo
+            try {
+                & cargo build --release -p moss-host
+                if ($LASTEXITCODE -ne 0) { throw 'moss-host release build failed.' }
+            } finally {
+                Pop-Location
+            }
         }
     }
 
@@ -410,6 +433,11 @@ if ($PSCmdlet.ShouldProcess($releaseExe, "Build official release moss-desktop.ex
             Remove-Item Env:TAURI_CONFIG -ErrorAction SilentlyContinue
         } else {
             $env:TAURI_CONFIG = $prevTauriCfg
+        }
+        if ($null -eq $prevReleaseInc) {
+            Remove-Item Env:CARGO_PROFILE_RELEASE_INCREMENTAL -ErrorAction SilentlyContinue
+        } else {
+            $env:CARGO_PROFILE_RELEASE_INCREMENTAL = $prevReleaseInc
         }
     }
 }

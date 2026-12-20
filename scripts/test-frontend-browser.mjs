@@ -4,12 +4,14 @@
 //   node scripts/test-frontend-browser.mjs [--jobs N] [--filter <子串>] [测试文件名...]
 // 环境变量：
 //   MOSS_BROWSER_JOBS=N               并发数（默认 4；--jobs 优先）
+//   MOSS_BROWSER_SHARED=0             关闭共享 Vite+Chromium 服务（默认开启）
 //   PLAYWRIGHT_CHANNEL=chrome|msedge  显式指定浏览器通道；未设置时 Windows 用 msedge，
 //                                     macOS 若未安装 Playwright 内置 Chromium 则自动回退本机 Chrome。
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND_DIR = join(REPO_ROOT, "frontend");
@@ -24,17 +26,104 @@ const BROWSER_CLEANUP_GRACE_MS = 2000;
 const DEFAULT_BROWSER_JOBS = 4;
 // 上次各测试耗时，用来让慢测试先起跑（最长任务优先），避免最慢的一项排在末尾拖长总时长。
 const DURATIONS_FILE = join(REPO_ROOT, "target", "verify-logs", "browser-durations.json");
-// 每条执行线独占一份 Vite 依赖缓存（frontend/vite.config.mjs 读 MOSS_VITE_CACHE_DIR）：线内串行不争用，跨次运行保持预热，
-// 也不与共用 node_modules 的其他工作区 / 会话互相改写。
+// 共享 Vite 与每条执行线回退用的依赖缓存根目录（frontend/vite.config.mjs 读 MOSS_VITE_CACHE_DIR）：
+// 共享模式下所有子测试复用 target/vite-cache/shared；未迁移或独立启 Vite 的测试仍按 lane 隔离缓存，互不改写。
 const VITE_CACHE_ROOT = join(REPO_ROOT, "target", "vite-cache");
-// 打开 /twin（Three.js PBR + 2048² 软阴影 + 等离子背景 WebGL）的测试与长耗时全链路 voice-center 互斥运行，
-// 避免无头软件 WebGL（SwiftShader）争抢 2-vCPU CI 资源拖慢帧率、急停交互计时或将 voice-center 推过超时上限。
-export const EXCLUSIVE_BROWSER_TESTS = new Set([
+const SHARED_VITE_CACHE_DIR = join(VITE_CACHE_ROOT, "shared");
+// 打开 /twin（Three.js PBR + 2048² 软阴影 + 等离子背景 WebGL）的三个测试始终彼此互斥，
+// 避免无头软件 WebGL（SwiftShader）并发争抢渲染线程导致掉帧或急停计时抖动。
+export const WEBGL_EXCLUSIVE_BROWSER_TESTS = new Set([
   "tests/twin-render.browser.mjs",
   "tests/layered-s4.browser.mjs",
   "tests/twin-estop.browser.mjs",
+]);
+// voice-center.browser.mjs 不使用 WebGL，但在 2-vCPU CI（jobs <= 2）下会与 WebGL 争抢 CPU；
+// 高并发本机（jobs >= 4）下允许它与 WebGL/普通测试并行，消除阻塞队尾造成的空等。
+export const LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS = new Set([
   "tests/voice-center.browser.mjs",
 ]);
+// 保留完整低并发互斥集合导出，维持既有测试契约。
+export const EXCLUSIVE_BROWSER_TESTS = new Set([
+  ...WEBGL_EXCLUSIVE_BROWSER_TESTS,
+  ...LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS,
+]);
+
+/** 按并发数返回当前运行应彼此互斥的测试集合：低并发（jobs <= 2，如 2-vCPU CI）含 voice-center，高并发仅 WebGL 互斥。 */
+export function resolveExclusiveBrowserTests(jobs = DEFAULT_BROWSER_JOBS) {
+  return jobs <= 2 ? EXCLUSIVE_BROWSER_TESTS : WEBGL_EXCLUSIVE_BROWSER_TESTS;
+}
+
+/** 是否启用共享 Vite dev server + 共享 Playwright BrowserServer（默认开启；设 MOSS_BROWSER_SHARED=0 可强制关闭）。 */
+export function wantsSharedBrowserServices(env = process.env) {
+  return env.MOSS_BROWSER_SHARED !== "0";
+}
+
+/**
+ * 启动测试池共用的 1 个只读 Vite dev server（不读写 frontend/dist）与 1 个 Playwright BrowserServer，
+ * 消除每个测试文件重复冷启动 Vite 与 Chromium 的开销。调用方须在 finally 中调用返回的 close()。
+ */
+export async function startSharedBrowserServices({
+  channel = undefined,
+  cacheDir = SHARED_VITE_CACHE_DIR,
+  frontendDir = FRONTEND_DIR,
+  env = process.env,
+} = {}) {
+  const frontendRequire = createRequire(join(frontendDir, "package.json"));
+  const { createServer } = await import(pathToFileURL(frontendRequire.resolve("vite")).href);
+  const { createFixtureShellPlugin } = await import(pathToFileURL(join(frontendDir, "tests", "_harness.mjs")).href);
+  const pw = env.PLAYWRIGHT_MODULE
+    ? await import(pathToFileURL(env.PLAYWRIGHT_MODULE).href)
+    : frontendRequire("playwright");
+
+  const vite = await createServer({
+    root: frontendDir,
+    cacheDir,
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+    logLevel: "error",
+    plugins: [createFixtureShellPlugin()],
+  });
+
+  let browserServer = null;
+  try {
+    await vite.listen();
+    const viteUrl = vite.resolvedUrls?.local?.[0];
+    if (!viteUrl) throw new Error("共享 Vite 服务未返回本地回环地址");
+
+    // 预热入口、React 预构建与共享单组件夹具壳，确保冷缓存下所有优化依赖在并发子测试起跑前一次性就绪，避免 504 Outdated Optimize Dep。
+    for (const relPath of ["", "src/main.jsx", "@id/react", "__moss_fixture.html"]) {
+      const resp = await fetch(new URL(relPath, viteUrl));
+      await resp.arrayBuffer();
+    }
+
+    let browserWs = "";
+    if (typeof pw.chromium?.launchServer === "function") {
+      browserServer = await pw.chromium.launchServer({
+        headless: true,
+        host: "127.0.0.1",
+        ...(channel ? { channel } : {}),
+      });
+      browserWs = browserServer.wsEndpoint();
+    }
+
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      await Promise.allSettled([
+        browserServer ? browserServer.close() : Promise.resolve(),
+        vite.close(),
+      ]);
+    };
+
+    return { viteUrl, browserWs, close };
+  } catch (err) {
+    await Promise.allSettled([
+      browserServer ? browserServer.close() : Promise.resolve(),
+      vite.close(),
+    ]);
+    throw err;
+  }
+}
 
 /** 按测试文件返回超时毫秒数：默认 300s，超长全链路套件按显式覆写表取值。 */
 export function resolveBrowserTestTimeout(rel) {
@@ -228,30 +317,60 @@ async function main() {
   if (channel) {
     childEnv.PLAYWRIGHT_CHANNEL = channel;
   }
-  console.log(`==> 前端浏览器测试（${files.length} 项，并发 ${jobs}${channel ? `，channel=${channel}` : ""}）`);
+  const useShared = wantsSharedBrowserServices(process.env);
+  const exclusiveTests = resolveExclusiveBrowserTests(jobs);
+  let shared = null;
+  let signalCleanupInstalled = false;
+  const onSignal = async (signal) => {
+    await shared?.close().catch(() => {});
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
 
   const failures = [];
   const durations = loadDurations();
   const startedAll = Date.now();
-  await runPool(orderByDuration(files, durations), jobs, async (rel, _idx, lane) => {
-    const t0 = Date.now();
-    const timeoutMs = resolveBrowserTestTimeout(rel);
-    const res = await runBrowserTest(rel, { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) }, timeoutMs);
-    const elapsedMs = Date.now() - t0;
-    durations[rel] = elapsedMs;
-    if (!res.timedOut && !res.error) {
-      console.log(`  PASS ${rel} (${elapsedMs} ms)`);
-    } else {
-      const reason = res.timedOut
-        ? `超时，上限 ${timeoutMs / 1000} 秒`
-        : `exit=${res.error.code ?? res.error.signal ?? "err"}`;
-      console.error(`  FAIL ${rel} (${reason}, ${elapsedMs} ms)`);
-      if (res.stdout?.trim()) console.error(res.stdout.trim());
-      if (res.stderr?.trim()) console.error(res.stderr.trim());
-      else if (res.error) console.error(res.error.message);
-      failures.push(rel);
+  try {
+    if (useShared) {
+      shared = await startSharedBrowserServices({ channel });
+      process.once("SIGINT", onSignal);
+      process.once("SIGTERM", onSignal);
+      signalCleanupInstalled = true;
+      childEnv.MOSS_TEST_VITE_URL = shared.viteUrl;
+      if (shared.browserWs) {
+        childEnv.MOSS_TEST_BROWSER_WS = shared.browserWs;
+      }
     }
-  }, { isExclusive: (rel) => EXCLUSIVE_BROWSER_TESTS.has(rel) });
+    const modeNote = shared
+      ? `，共享 Vite${shared.browserWs ? "+Chromium" : ""}`
+      : "";
+    console.log(`==> 前端浏览器测试（${files.length} 项，并发 ${jobs}${channel ? `，channel=${channel}` : ""}${modeNote}）`);
+
+    await runPool(orderByDuration(files, durations), jobs, async (rel, _idx, lane) => {
+      const t0 = Date.now();
+      const timeoutMs = resolveBrowserTestTimeout(rel);
+      const res = await runBrowserTest(rel, { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) }, timeoutMs);
+      const elapsedMs = Date.now() - t0;
+      durations[rel] = elapsedMs;
+      if (!res.timedOut && !res.error) {
+        console.log(`  PASS ${rel} (${elapsedMs} ms)`);
+      } else {
+        const reason = res.timedOut
+          ? `超时，上限 ${timeoutMs / 1000} 秒`
+          : `exit=${res.error.code ?? res.error.signal ?? "err"}`;
+        console.error(`  FAIL ${rel} (${reason}, ${elapsedMs} ms)`);
+        if (res.stdout?.trim()) console.error(res.stdout.trim());
+        if (res.stderr?.trim()) console.error(res.stderr.trim());
+        else if (res.error) console.error(res.error.message);
+        failures.push(rel);
+      }
+    }, { isExclusive: (rel) => exclusiveTests.has(rel) });
+  } finally {
+    if (signalCleanupInstalled) {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }
+    await shared?.close();
+  }
 
   saveDurations(durations);
   const totalSec = ((Date.now() - startedAll) / 1000).toFixed(1);

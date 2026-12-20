@@ -7,14 +7,7 @@
 // 5. 切换协议跟随默认地址、保留自定义地址，换服务必须重填密钥，测试与模型列表只读已保存的设置。
 // Run: node scripts/test-frontend-browser.mjs tests/draw-ai-generate.browser.mjs (from repo root)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
-
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+import { openTestPage } from "./_harness.mjs";
 
 const PNG_8 =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
@@ -29,13 +22,8 @@ const EMPTY_SCENE = JSON.stringify({
   filesDropped: false,
 });
 
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 960 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-
   let aiStatus = {
     settings: { enabled: false, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "", edit_model: "", svg_model: "" },
     has_key: false,
@@ -45,13 +33,8 @@ try {
   const testRequests = [];
   const generateRequests = [];
   const localOps = [];
+  let drawStateGetHits = 0;
 
-  browser = await chromium.launch({
-    headless: true,
-    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-  });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } });
-  const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
   await page.addInitScript(({ scene }) => {
@@ -106,7 +89,10 @@ try {
       return json({ success: true, result: { action: "reprocess", bitmap: { image_data_url: PNG_8, width_px: 8, height_px: 4 }, stats: { island_count: 1, removed_island_count: 0, dropout_count: 0 }, warnings: [] } });
     }
     if (url.pathname === "/api/draw/state") {
-      if (req.method() === "GET") return json({ success: true, result: savedDrawState });
+      if (req.method() === "GET") {
+        drawStateGetHits += 1;
+        return json({ success: true, result: savedDrawState });
+      }
       const patch = body();
       savedDrawState = { ...savedDrawState, ...(typeof patch.scene === "string" ? { scene: patch.scene } : {}) };
       return json({ success: true, result: savedDrawState });
@@ -126,7 +112,10 @@ try {
 
   await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
   await page.locator(".ob-board-stage .excalidraw canvas.interactive").waitFor({ state: "visible", timeout: 15_000 });
-  await page.waitForTimeout(850);
+  for (let i = 0; i < 40 && drawStateGetHits < 1; i += 1) {
+    await page.waitForTimeout(25);
+  }
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
   const savedScene = () => page.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}"));
   const waitScene = async (predicate, label) => {
@@ -135,7 +124,7 @@ try {
     while (Date.now() < deadline) {
       scene = await savedScene();
       if (predicate(scene)) return scene;
-      await page.waitForTimeout(80);
+      await page.waitForTimeout(25);
     }
     throw new Error(`等待画布状态超时：${label}\n${JSON.stringify(scene).slice(0, 800)}`);
   };
@@ -276,6 +265,5 @@ try {
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-generate browser test passed");
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

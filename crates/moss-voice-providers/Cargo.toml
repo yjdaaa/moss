@@ -30,6 +30,8 @@ getrandom.workspace = true
 nanomp3 = { version = "0.2", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+# 与全工作区保持同一份 laser-runtime 测试特性哈希，避免 --affected 与 --finish 重复编译
+laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store", "test-sql-access"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros", "sync", "time", "test-util"] }
 
 [lints]

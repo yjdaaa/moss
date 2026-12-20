@@ -1,9 +1,9 @@
 // 统一模型供应商账本（PR-06）前端纯逻辑与组件门禁单测（严格对齐后端扁平 DTO 与枚举）。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   AI_CAPABILITY_KEYS,
   AI_SLOT_DEFS,
@@ -200,16 +200,8 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
     false,
   );
 
-  const { createServer } = await import("vite");
-  const server = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { AiProviderRegistryPanel, DrawAiRegistryChannelBanner } = await server.ssrLoadModule(
+  const server = await getViteSsrServer();
+  const { AiProviderRegistryPanel, DrawAiRegistryChannelBanner } = await server.ssrLoadModule(
       "/src/components/draw/AiProviderRegistryPanel.jsx",
     );
     const readonlyHtml = renderToStaticMarkup(React.createElement(AiProviderRegistryPanel, { canEdit: false }));
@@ -279,9 +271,6 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
     );
     assert.doesNotMatch(oneBoundHtml, /draw-ai-legacy-fold/, "仅一项接管时不得折叠另一项仍在使用的旧配置");
     assert.match(oneBoundHtml, /文本与微调.*仍在使用下方旧独立配置/);
-  } finally {
-    await server.close();
-  }
 });
 
 test("Phase 3 生图协议方言过滤与 request_id 生成严格对齐后端契约", () => {

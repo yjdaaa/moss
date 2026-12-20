@@ -52,9 +52,17 @@ pub struct SpeakerEnrollment {
     backend: Arc<dyn EnrollmentBackend>,
     state: Mutex<State>,
     worker: Arc<Semaphore>,
+    embedding_timeout: Duration,
 }
 impl SpeakerEnrollment {
     pub fn new(backend: Arc<dyn EnrollmentBackend>) -> Arc<Self> {
+        Self::new_with_timeout(backend, Duration::from_millis(1500))
+    }
+
+    fn new_with_timeout(
+        backend: Arc<dyn EnrollmentBackend>,
+        embedding_timeout: Duration,
+    ) -> Arc<Self> {
         Arc::new(Self {
             backend,
             state: Mutex::new(State {
@@ -63,6 +71,7 @@ impl SpeakerEnrollment {
                 message: "未登记",
             }),
             worker: Arc::new(Semaphore::new(1)),
+            embedding_timeout,
         })
     }
     pub fn status(&self) -> EnrollmentStatus {
@@ -246,7 +255,7 @@ impl SpeakerEnrollment {
                 let _worker = worker;
                 backend.embedding(&pcm, generation)
             });
-            let result = tokio::time::timeout(Duration::from_millis(1500), job).await;
+            let result = tokio::time::timeout(this.embedding_timeout, job).await;
             let Ok(mut state) = this.state.lock() else {
                 return;
             };
@@ -395,21 +404,63 @@ mod tests {
         }
         service.cancel().unwrap();
         assert_eq!(*backend.saved.lock().unwrap(), 0);
-        let slow = SpeakerEnrollment::new(Arc::new(Fake {
-            saved: Mutex::new(0),
-            delay: Duration::from_millis(1800),
-        }));
+        struct GatedBackend {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        }
+        impl EnrollmentBackend for GatedBackend {
+            fn embedding(&self, _: &[i16], _: u64) -> Result<Vec<f32>, String> {
+                self.entered.notify_one();
+                let (lock, cvar) = &*self.release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = cvar.wait(released).unwrap();
+                }
+                Ok(vec![1.; 192])
+            }
+            fn save(&self, _: &str, _: &[Vec<f32>]) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        struct ReleaseGuard(Arc<(Mutex<bool>, std::sync::Condvar)>);
+        impl Drop for ReleaseGuard {
+            fn drop(&mut self) {
+                let (lock, cvar) = &*self.0;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cvar.notify_all();
+            }
+        }
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let release_guard = ReleaseGuard(release.clone());
+        let slow = SpeakerEnrollment::new_with_timeout(
+            Arc::new(GatedBackend {
+                entered: entered.clone(),
+                release,
+            }),
+            Duration::from_millis(10),
+        );
         let permit = Arc::new(AtomicBool::new(true));
         slow.begin("d", "s", "甲", permit.clone(), true).unwrap();
         slow.submit("d", "s", &vec![200; 32000], 16000);
-        tokio::time::sleep(Duration::from_millis(1600)).await;
+        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+            .await
+            .expect("slow worker must enter embedding");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while slow.status().active {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("embedding timeout must deactivate capture");
         assert!(!slow.status().active);
         assert!(slow.status().processing);
         assert_eq!(
             slow.begin("d", "s", "乙", permit.clone(), true),
             Err("speaker_worker_finishing")
         );
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        drop(release_guard);
+        wait_finished(&slow).await;
         slow.begin("d", "s", "乙", permit, true).unwrap();
     }
 }

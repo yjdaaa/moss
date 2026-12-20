@@ -47,7 +47,7 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage
 moss-xiaozhi-display = { path = "../moss-xiaozhi-display", features = ["test-fixtures"] }
 rcgen.workspace = true
 # NV19-02: reference store adapter over the real schema v10 (test only; no runtime dependency).
-laser-runtime = { path = "../laser-runtime", features = ["test-sql-access"] }
+laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store", "test-sql-access"] }
 rustls.workspace = true
 moss-voice-local-proto = { path = "../moss-voice-local-proto" }
 # 链路实测与桌面端用同一份热词 / 内置同音纠错（test only）

@@ -6,26 +6,15 @@ import { readPageSource } from "./pageSource.mjs";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(testDir, "..");
 const srcRoot = path.resolve(frontendRoot, "src");
 
 async function withSsrServer(fn) {
-  const server = await createServer({
-    root: frontendRoot,
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-  try {
-    await fn(server);
-  } finally {
-    await server.close();
-  }
+  const server = await getViteSsrServer();
+  await fn(server);
 }
 
 async function renderJevAfterStatus(JevSettingsSection, props, statusPayload) {

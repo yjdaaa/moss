@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { ssrLoadModule } from "./_viteSsr.mjs";
 import { DEFAULT_FILL_SETTINGS, fillSettingsPayload, fillSettingsSignature } from "../src/fillOptions.js";
 import {
   CUSTOM_PRESET,
@@ -98,14 +98,7 @@ test("图片预设：均衡请求与原来相同，快速 / 精细换行间距�
 });
 
 test("预设条：当前预设高亮，与三个预设都不同时显示“自定义”", async () => {
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { default: FillOptionsPanel } = await server.ssrLoadModule("/src/components/FillOptionsPanel.jsx");
+  const { default: FillOptionsPanel } = await ssrLoadModule("/src/components/FillOptionsPanel.jsx");
     const render = (settings) =>
       renderToStaticMarkup(React.createElement(FillOptionsPanel, { idPrefix: "draw", settings, onChange: () => {} }));
     const balanced = render(DEFAULT_FILL_SETTINGS);
@@ -115,7 +108,4 @@ test("预设条：当前预设高亮，与三个预设都不同时显示“自�
     const custom = render({ ...DEFAULT_FILL_SETTINGS, crossHatch: true });
     assert.match(custom, /quality-preset-custom[^>]*>自定义/);
     assert.doesNotMatch(custom, /class="ob-chip on"[^>]*>(快速|均衡|精细)/);
-  } finally {
-    await server.close();
-  }
 });

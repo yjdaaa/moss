@@ -1,9 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 
 /**
  * 轻量 React 函数组件状态测试运行器（支持 render 期同步 setState 重试），
@@ -54,13 +53,8 @@ function createFunctionComponentDriver(Component) {
 }
 
 test("DraftNumberInput：输入草稿保留小数点、清空上报 NaN 不回弹 0、外部值变化丢弃旧草稿、失焦归一化", async () => {
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
-  try {
-    const { DraftNumberInput } = await server.ssrLoadModule("/src/components/DraftNumberInput.jsx");
+  const server = await getViteSsrServer();
+  const { DraftNumberInput } = await server.ssrLoadModule("/src/components/DraftNumberInput.jsx");
     const { extractDryRun, LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
 
     // 1. SSR 初始静态渲染
@@ -156,7 +150,4 @@ test("DraftNumberInput：输入草稿保留小数点、清空上报 NaN 不回�
       /id="voice-laser-dry-run-toggle"/,
       "内嵌 LaserBenchSection 在 initialDryRun.can_edit_operator_settings=false 时隐藏空跑开关",
     );
-  } finally {
-    await server.close();
-  }
 });

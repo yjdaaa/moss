@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 
 test("NV8a 热词规范化、Unicode 长度、数量和字节上限", () => {
   const form = localSettingsForm({ custom_hotwords: ["椴木", "亚克力"] });
@@ -1848,7 +1849,6 @@ test("快速回答默认开并随对话体验保存；大模型结果自带分�
 test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容旧布尔配置并支持热生效保存载荷", async () => {
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { createServer } = await import("vite");
   const {
     EXPERIENCE_KEYS,
     WAIT_CUE_STYLE_OPTIONS,
@@ -1891,11 +1891,7 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
 
   const prevWindow = globalThis.window;
   globalThis.window = globalThis.window || { localStorage: { getItem: () => null, setItem() {} } };
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
+  const server = await getViteSsrServer();
   try {
     const [{ ExperienceGroup }, { restartEffect }] = await Promise.all([
       server.ssrLoadModule("/src/components/voice-builtin/ExperienceGroup.jsx"),
@@ -1941,7 +1937,6 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
     assert.deepEqual(waitCueStylePatch("off"), { wait_cue_style: "off" });
     assert.deepEqual(waitCueStylePatch("tone"), { wait_cue_style: "tone" });
   } finally {
-    await server.close();
     globalThis.window = prevWindow;
   }
 });
@@ -3593,8 +3588,8 @@ test("n166 云端大模型预设同步与小智测速报告首字参考小字（
   }
 
   // 3. BuiltinModelGroup 组件渲染：云端大模型选中表内型号在下拉框下方显示灰色小字，不在表内或非大模型分区不显示
-  const [{ createServer }, { default: React }, { renderToStaticMarkup }] = await Promise.all([
-    import("vite"),
+  const [server, { default: React }, { renderToStaticMarkup }] = await Promise.all([
+    getViteSsrServer(),
     import("react"),
     import("react-dom/server"),
   ]);
@@ -3604,11 +3599,6 @@ test("n166 云端大模型预设同步与小智测速报告首字参考小字（
     addEventListener() {},
     removeEventListener() {},
   };
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
   try {
     const { BuiltinModelGroup } = await server.ssrLoadModule(
       "/src/components/voice-builtin/BuiltinModelGroup.jsx",
@@ -3662,7 +3652,6 @@ test("n166 云端大模型预设同步与小智测速报告首字参考小字（
     );
     assert.doesNotMatch(asrHtml, /model-bench-hint|小智测速报告/);
   } finally {
-    await server.close();
     globalThis.window = prevWindow;
   }
 });
@@ -3745,8 +3734,8 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
   assert.equal(backToOpenai.voice, "alloy");
 
   // 2. BuiltinModelGroup 渲染：显示“微软 Edge（免费 · 非官方接口，可能随时失效）”，选中后隐藏密钥框/地址框/模型框，只显示音色下拉与语速
-  const [{ createServer }, { default: React }, { renderToStaticMarkup }] = await Promise.all([
-    import("vite"),
+  const [server, { default: React }, { renderToStaticMarkup }] = await Promise.all([
+    getViteSsrServer(),
     import("react"),
     import("react-dom/server"),
   ]);
@@ -3756,11 +3745,6 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
     addEventListener() {},
     removeEventListener() {},
   };
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
   try {
     const { BuiltinModelGroup } = await server.ssrLoadModule(
       "/src/components/voice-builtin/BuiltinModelGroup.jsx",
@@ -3803,7 +3787,6 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
       assert.match(html, new RegExp(`value="${voiceId}"`), `音色下拉包含 ${voiceId}`);
     }
   } finally {
-    await server.close();
     globalThis.window = prevWindow;
   }
 });
@@ -3886,18 +3869,13 @@ test("n169 本地 MeloTTS 中英合成：出现在本地合成列表、按单音
 });
 
 test("n185 本地模型附加插件区只剩命令词抗噪，不再出现前端降噪、语义判停与更多附加插件折叠框", async () => {
-  const [{ default: React }, { renderToStaticMarkup }, { createServer }] = await Promise.all([
+  const [{ default: React }, { renderToStaticMarkup }, server] = await Promise.all([
     import("react"),
     import("react-dom/server"),
-    import("vite"),
+    getViteSsrServer(),
   ]);
   const prevWindow = globalThis.window;
   globalThis.window = globalThis.window || { localStorage: { getItem: () => null, setItem() {} } };
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
   try {
     const { LocalModelsGroup } = await server.ssrLoadModule("/src/components/voice-builtin/LocalModelsGroup.jsx");
     const html = renderToStaticMarkup(
@@ -3925,7 +3903,6 @@ test("n185 本地模型附加插件区只剩命令词抗噪，不再出现前端
     assert.match(html, /id="voice-local-kws-toggle"/, "直接显示命令词抗噪开关");
     assert.doesNotMatch(html, /前端降噪|语义判停|voice-local-vad-more|voice-local-turn-toggle/, "附加插件区只剩命令词抗噪，无前端降噪、语义判停或多余折叠框");
   } finally {
-    await server.close();
     globalThis.window = prevWindow;
   }
 });
@@ -4284,10 +4261,10 @@ test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默
   );
 
   // 3) VoiceGroup persistFold={false} + actionLabel：即使 localStorage 残留 open，收起态仍默认折叠并渲染右侧操作提示
-  const [{ default: React }, { renderToStaticMarkup }, { createServer }] = await Promise.all([
+  const [{ default: React }, { renderToStaticMarkup }, server] = await Promise.all([
     import("react"),
     import("react-dom/server"),
-    import("vite"),
+    getViteSsrServer(),
   ]);
   const prevWindow = globalThis.window;
   globalThis.window = {
@@ -4296,11 +4273,6 @@ test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默
       setItem() {},
     },
   };
-  const server = await createServer({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    server: { middlewareMode: true },
-  });
   try {
     const { VoiceGroup } = await server.ssrLoadModule("/src/components/VoiceLayout.jsx");
     const html = renderToStaticMarkup(
@@ -4321,7 +4293,6 @@ test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默
     assert.match(html, /class="voice-group-action"[^>]*>新增 \/ 修改</, "收起态标题右侧展示新增 / 修改入口提示");
     assert.match(html, /class="voice-group-body" hidden=""/, "收起态隐藏内部表单且保留草稿容器");
   } finally {
-    await server.close();
     globalThis.window = prevWindow;
   }
 });

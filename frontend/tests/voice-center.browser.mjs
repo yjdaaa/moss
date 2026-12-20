@@ -4,34 +4,35 @@
 // only their own fields, unsaved markers that survive tab switches, and narrow layout.
 // Run: node tests/voice-center.browser.mjs [--baseline]   (from frontend/; needs Playwright + Edge)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { createServer } from "vite";
+import { FRONTEND_ROOT as root, openTestEnv } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 const baselineDir = path.join(root, "tests", "visual-baseline");
 const writeBaseline = process.argv.includes("--baseline");
 // n70：全屏画风 12 个场景（与 voiceState.js 的 GOGGLE_BOT_POSES 同序）
 const SCREEN_SCENES = ["idle", "listen", "think", "talk", "happy", "sad", "surprised", "engrave", "approval", "music", "celebrate", "halted"];
 
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, newContext, close } = await openTestEnv();
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
+  const context = await newContext({ viewport: { width: 1440, height: 1000 } });
+  await context.clock.install();
   const page = await context.newPage();
   const errors = [];
   const calls = [];
   const exportedFiles = [];
+  let systemInfoGets = 0;
   // 对话记录导出（桌面端走后端命令 voice_chat_log_export，后端弹“另存为”框并流式写文件；内容一致性由后端黄金样本测试保证）
   const chatLogExportRequests = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  const flushUi = () =>
+    page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+  const waitUntil = async (predicate, timeoutMs = 10_000) => {
+    const deadline = performance.now() + timeoutMs;
+    while (!predicate()) {
+      if (performance.now() > deadline) throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  };
 
   // ---------- 有状态的假桌面端 ----------
   const masked = "wss://api.example.test/mcp/?token=***";
@@ -470,7 +471,13 @@ try {
         const previewText = "你好，我是 MOSS。这段语音是在你的电脑上合成的。";
         if (input.engine !== "qwen") {
           state.cloneProgress = "下载模型权重（0.4 GB / 2.0 GB，20%）";
-          await new Promise((resolve) => setTimeout(resolve, 1500));
+          if (state.holdClonePrepare) {
+            state.holdClonePrepare = false;
+            await new Promise((resolve) => {
+              state.releaseClonePrepare = resolve;
+            });
+            state.releaseClonePrepare = null;
+          }
           state.cloneProgress = "";
           return {
             ok: true,
@@ -604,7 +611,13 @@ try {
     },
     voice_builtin_models_list: async ({ section, input }) => {
       if (section === "llm" && String(input?.url || "").includes("slow-list.example.test")) {
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (state.holdSlowList) {
+          state.holdSlowList = false;
+          await new Promise((resolve) => {
+            state.releaseSlowList = resolve;
+          });
+          state.releaseSlowList = null;
+        }
       }
       if (section === "tts_voices") {
         return {
@@ -862,7 +875,13 @@ try {
     },
     // 2026-11-07：下载请求故意慢一点，验证等待期间其他模型的按钮不被锁住
     voice_local_model_download: async ({ id }) => {
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      if (state.holdModelDownload) {
+        state.holdModelDownload = false;
+        await new Promise((resolve) => {
+          state.releaseModelDownload = resolve;
+        });
+        state.releaseModelDownload = null;
+      }
       const model = state.builtin.local.models.find((item) => item.id === id.replace(/:force$/, ""));
       if (model?.id === "laya_multilingual") {
         model.progress = { state: "downloading", done: 0, total: model.size };
@@ -1147,6 +1166,9 @@ try {
       });
     }
     if (target.hostname === "127.0.0.1" && target.port === "9666") {
+      if (target.pathname === "/api/system/info" && route.request().method() === "GET") {
+        systemInfoGets += 1;
+      }
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -1433,6 +1455,7 @@ try {
   // 只填裸域名：列表在 /v1 下读到时提示一键改用带 /v1 的地址（停手 1 秒后自动读取）
   await page.locator("#voice-builtin-model-url-llm").fill("https://bare.example.test");
   await page.locator("#voice-builtin-model-key-llm").fill("fake-llm-key");
+  await page.clock.fastForward(1_050);
   await page.locator("#voice-builtin-use-v1-llm").click();
   assert.equal(
     await page.locator("#voice-builtin-model-url-llm").inputValue(),
@@ -1444,11 +1467,15 @@ try {
   await page.locator("#voice-builtin-model-url-llm").fill("https://slow-list.example.test/v1");
   await page.locator("#voice-builtin-model-key-llm").fill("fake-llm-key");
   await page.locator("#voice-builtin-model-name-llm").fill("fake-model");
+  state.holdSlowList = true;
   await page.locator("#voice-builtin-model-fetch-llm").click();
+  await waitUntil(() => Boolean(state.releaseSlowList));
   // n213：改过的表单只给「测试并使用」，单独的「测试连接」要等内容没改时才出现
   assert.equal(await page.locator("#voice-builtin-model-test-llm").count(), 0, "表单改过时不并排摆单独的测试按钮");
   await page.locator("#voice-builtin-model-test-and-use-llm").click();
   await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
+  state.releaseSlowList?.();
+  await flushUi();
   await page.locator("#voice-builtin-model-test-llm").waitFor();
   assert.equal(
     await page.locator("#voice-builtin-model-fetch-llm").isDisabled(),
@@ -1582,9 +1609,11 @@ try {
   assert.deepEqual(pipelineCalls.map((call) => call.args.section), ["llm"], "只对已配置的云端环节发起真实测试");
   assert.equal(pipelineCalls[0].args.input.api_key, "", "密钥留空，由桌面端沿用已保存的密钥");
   assert.equal(pipelineCalls[0].args.input.model, "fake-model");
+  const infoGetsBeforeModal = systemInfoGets;
   await page.getByTitle("系统偏好设置").click();
   await page.locator(".settings-modal").waitFor();
-  await page.waitForTimeout(300); // 等偏好设置读完当前链路再断言，避免只测到“未读到前不显示”
+  await waitUntil(() => systemInfoGets > infoGetsBeforeModal);
+  await flushUi(); // 等偏好设置读完当前系统信息与链路再断言，避免只测到“未读到前不显示”
   assert.equal(await page.locator("#settings-jev").count(), 0, "内置链路下 Jev 由“模型 → Jev”统一管理，右上角偏好设置不重复显示");
   await page.locator(".settings-modal .mat-modal-close").click();
   await page.locator("#voice-builtin-mix-select-jev").selectOption("jev:typesafe/jev-1.14");
@@ -1647,9 +1676,12 @@ try {
   layaModel.installed = false;
   state.builtin.local.laya_env = { ready: false, python_found: false, laya_serve_found: false, accelerator: "cpu", managed: false, summary: "尚未准备 Laya 运行环境：点“下载”或“准备运行环境”后自动创建虚拟环境" };
   state.builtin.local.laya_setup = { state: "idle" };
+  state.holdModelDownload = true;
   await page.locator("#voice-local-download-onejev_1_6_9b").click();
+  await waitUntil(() => Boolean(state.releaseModelDownload));
   assert.equal(await page.locator("#voice-local-download-onejev_1_6_9b").isDisabled(), true, "正在请求的模型按钮加锁");
   assert.equal(await page.locator("#voice-local-delete-onejev_1_6_4b").isDisabled(), false, "其他模型不受影响");
+  state.releaseModelDownload?.();
   await page.locator("#voice-local-group-jev").filter({ hasText: "等待推理引擎" }).waitFor();
   await page.locator("#voice-local-laya-setup").filter({ hasText: "尚未准备 Laya 运行环境" }).waitFor();
   await page.locator("#voice-local-download-laya_multilingual").click();
@@ -2090,6 +2122,7 @@ try {
   const detectsBeforeRescan = state.cloneDetectCalls;
   await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "qwen");
   state.cloneDetect = { candidates: [qwenOnly, indexCandidate], index_fix: null, index_note: "", qwen_note: "" };
+  await page.clock.fastForward(250);
   await cloneSetup.getByRole("option", { name: /IndexTTS 2\.5/ }).waitFor({ state: "attached" });
   assert.ok(state.cloneDetectCalls > detectsBeforeRescan, "显存好转后由定时重检发现");
   assert.equal(await cloneSetup.getByText("关掉占用显卡的程序后会自动重新检测").count(), 0, "IndexTTS 可用后提示消失");
@@ -2183,8 +2216,12 @@ try {
   await cloneSetup.getByText("已移除本地克隆参考录音").waitFor();
   // 回到 v2ProPlus 走完整流程：准备（进度）→ 试听 → 启用 → 顶部显示
   await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits");
+  state.holdClonePrepare = true;
   await cloneSetup.getByRole("button", { name: "准备并试听" }).click();
+  await waitUntil(() => Boolean(state.releaseClonePrepare));
+  await page.clock.fastForward(850);
   await cloneSetup.getByText("下载模型权重（0.4 GB / 2.0 GB，20%）").waitFor();
+  state.releaseClonePrepare?.();
   await cloneSetup.getByLabel("本机合成试听").waitFor();
   await cloneSetup.getByText("这次用CPU合成").waitFor();
   assert.equal(state.builtin.local.settings.managed_gpt_sovits, undefined, "试听成功仍需明确启用");
@@ -2373,9 +2410,11 @@ try {
   state.builtin.local.managed_clone_state = "loading";
   state.builtin.local.managed_clone_elapsed_secs = 9;
   state.builtin.local.managed_clone_error = null;
+  await page.clock.fastForward(4_100);
   await page.locator("#voice-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
   await cloneSetup.locator("#voice-managed-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
   state.builtin.local.managed_clone_state = "ready";
+  await page.clock.fastForward(4_100);
   await page.locator("#voice-clone-load-status").waitFor({ state: "detached" });
   assert.equal(await cloneSetup.locator("#voice-managed-clone-load-status").count(), 0, "就绪后克隆卡加载中提示消失");
   state.builtin.running = prevRunning;
@@ -2408,6 +2447,7 @@ try {
   // 小智发起并经桌面批准后：桌面能停止运行中的任务，停止后记为已停止
   state.agent.strict_mode = true;
   state.agent.runs = [{ id: "agentrun-1", approval_id: "a1", provider: "codex", workspace_name: "agent-workspace", status: "running", stoppable: true, output: "正在读 README", error_code: null }];
+  await page.clock.fastForward(5_100);
   const stopButton = agentGroup.getByRole("button", { name: /停止/ });
   await stopButton.waitFor({ timeout: 15_000 });
   await stopButton.click();
@@ -2678,8 +2718,10 @@ try {
   await page.locator("#voice-live-debug").getByText("帮我切椴木书签").waitFor();
   await page.locator("#voice-live-debug").getByText("屏幕已播：").waitFor();
   await page.locator("#voice-chat-log-search").fill("不存在的关键词");
+  await page.clock.fastForward(260);
   await page.locator("#voice-live-debug").getByText(/没有找到包含/).waitFor();
   await page.locator("#voice-chat-log-search").fill("");
+  await page.clock.fastForward(260);
   await page.locator("#voice-live-debug").getByRole("button", { name: "纠偏此句" }).click();
   await page.locator("#voice-debug-right-word").fill("帮我切东北椴木书签");
   await page.locator("#voice-debug-add-correction").click();
@@ -2769,6 +2811,7 @@ try {
   await page.locator("#voice-debug-trace-switch").uncheck();
   await page.locator("#voice-debug-trace-switch").check();
   await page.locator("#voice-live-debug").getByText("很久以前的一句").waitFor();
+  await page.clock.fastForward(30_100);
   await page.locator("#voice-chat-log-stats").getByText(/共 3 条 · 占 .+ · 最早 20\d\d-\d\d-\d\d/).waitFor();
   assert.equal(await page.locator("#voice-chat-log-retention").inputValue(), "0", "保留时长默认永久");
   assert.deepEqual(await page.locator("#voice-chat-log-retention option").allInnerTexts(), ["永久", "1 年", "90 天", "30 天"]);
@@ -2783,7 +2826,11 @@ try {
   await page.locator("#voice-live-debug [data-undo-for]").getByText(/已删除第 1 轮“很久以前的一句”/).waitFor();
   assert.equal(await page.locator("#voice-live-debug .voice-debug-card").count(), 2, "删除先隐藏");
   assert.equal(deleteCalls().length, 0, "5 秒内还没有调用删除接口");
-  for (let i = 0; i < 40 && deleteCalls().length === 0; i += 1) await page.waitForTimeout(250);
+  await page.clock.fastForward(4_500);
+  await flushUi();
+  assert.equal(deleteCalls().length, 0, "未满 5 秒撤销窗口前仍不调用删除接口");
+  await page.clock.fastForward(600);
+  await waitUntil(() => deleteCalls().length > 0);
   assert.deepEqual(deleteCalls().map((c) => c.args.input.id), [11], "只提交没撤销的那一条");
   assert.equal(state.builtin.debug_traces.length, 2);
   // 缩短保留时长：先写明条数与大小，可先导出；取消不保存
@@ -2837,6 +2884,7 @@ try {
   await page.locator("#voice-live-debug").getByText(/已导出 1 条对话记录，文件名 moss-chat-log-20261205-090000\.md/).waitFor();
   assert.deepEqual(chatLogExportRequests[0], { format: "markdown", query: "", device_ids: [] });
   await page.locator("#voice-chat-log-search").fill("椴木");
+  await page.clock.fastForward(260);
   await page.locator("#voice-live-debug").getByText(/找到 1 条/).waitFor();
   await page.locator("#voice-chat-log-export-json").click();
   await page.locator("#voice-live-debug").getByText(/已导出 1 条对话记录（当前搜索结果），文件名 moss-chat-log-20261205-090000\.json/).waitFor();
@@ -2851,6 +2899,7 @@ try {
   assert.equal(await page.locator("#voice-live-debug").getByText(/已导出 1 条对话记录（当前搜索结果），文件名/).count(), 0, "取消后不再显示已导出");
   state.mockExportCancel = false;
   await page.locator("#voice-chat-log-search").fill("");
+  await page.clock.fastForward(260);
   await page.locator("#voice-live-debug .voice-debug-card").first().waitFor();
   // 清空：二次确认写明条数与“不删过程记录与录音”，默认焦点在取消
   await page.locator("#voice-debug-trace-clear").click();
@@ -2962,8 +3011,10 @@ try {
   assert.equal(await page.locator("#voice-events-more-bar").count(), 0, "全部展开后隐藏加载更多栏");
   // 整批换数据（测试专用）：用一次搜索与清空让列表从后端第一页重新读取
   await page.locator("#voice-chat-log-search").fill("分页测试");
+  await page.clock.fastForward(260);
   await page.locator("#voice-live-debug").getByText("找到 30+ 条").waitFor();
   await page.locator("#voice-chat-log-search").fill("");
+  await page.clock.fastForward(260);
   await page.locator("#voice-live-debug").getByText(/找到 \d+\+? 条/).waitFor({ state: "detached" });
   await page.waitForFunction(() => document.querySelectorAll("#voice-live-debug > .voice-debug-card").length === 30, null, { timeout: 5000 });
   assert.equal(await page.locator("#voice-live-debug > .voice-debug-card").count(), 30, "对话记录超过 30 条时首屏先渲染 30 条");
@@ -3138,6 +3189,7 @@ try {
     connected_at: 1_790_000_200,
     state: "idle",
   });
+  await page.clock.fastForward(4_100);
   await page.locator("#xiaozhi-usb-checkin[data-phase=online]").waitFor({ timeout: 6000 });
   state.builtin.sessions = state.builtin.sessions.filter((s) => s.session_id !== "s-usb-new");
   state.builtin.running = false;
@@ -3397,6 +3449,7 @@ try {
     // 重新进入设备标签后回到常规位置（固件升级之前），但不自动收起，防止 lazy 分组收起卸载卡片丢失 Wi-Fi 草稿、日志与写入结果
     await page.evaluate((key) => localStorage.removeItem(key), usbFoldKey);
     state.builtin.devices = structuredClone(devicesBackup);
+    await page.clock.fastForward(4_100);
     await page.locator("#voice-builtin-devices").getByText("立创实战派小智").waitFor({ timeout: 8000 });
     assert.deepEqual(await deviceGroupIds(), firstOrder, "配网途中设备连上也不挪动 USB 组");
     assert.equal(await usbHeader.getAttribute("aria-expanded"), "true", "配网途中不收起");
@@ -3410,6 +3463,7 @@ try {
 
     // 在设备标签内设备列表变空：不中途把配网组提上来
     state.builtin.devices = [];
+    await page.clock.fastForward(4_100);
     await page.locator("#voice-builtin-devices").getByText("还没有设备连接过").waitFor({ timeout: 8000 });
     assert.deepEqual(await deviceGroupIds(), lastOrder, "停留在设备标签期间删空设备也不中途提上配网组");
 
@@ -3442,17 +3496,17 @@ try {
     assert.equal(await devPanel.count(), 1, "切换标签只隐藏面板，DevicePushPanel 仍挂载在 DOM 中");
     const wakePollBeforeHiddenTab = calls.filter((c) => c.command === "voice_wakeword_status").length;
     const fwPollBeforeHiddenTab = calls.filter((c) => c.command === "voice_firmware_status").length;
-    await page.waitForTimeout(5_600);
+    await page.clock.fastForward(5_600);
+    await flushUi();
     assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakePollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询唤醒词状态");
     assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwPollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询固件状态");
     await tab("设备").click();
     await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
-    for (let i = 0; i < 30; i += 1) {
-      const wNow = calls.filter((c) => c.command === "voice_wakeword_status").length;
-      const fNow = calls.filter((c) => c.command === "voice_firmware_status").length;
-      if (wNow > wakePollBeforeHiddenTab && fNow > fwPollBeforeHiddenTab) break;
-      await page.waitForTimeout(50);
-    }
+    await waitUntil(
+      () =>
+        calls.filter((c) => c.command === "voice_wakeword_status").length > wakePollBeforeHiddenTab
+        && calls.filter((c) => c.command === "voice_firmware_status").length > fwPollBeforeHiddenTab,
+    );
     assert.ok(calls.filter((c) => c.command === "voice_wakeword_status").length > wakePollBeforeHiddenTab, "切回设备标签后 DevicePushPanel 恢复重读");
     assert.ok(calls.filter((c) => c.command === "voice_firmware_status").length > fwPollBeforeHiddenTab, "切回设备标签后 DevicePushPanel 恢复重读固件状态");
     await devToggle.click();
@@ -3470,7 +3524,8 @@ try {
     assert.equal(await page.locator("#voice-firmware-card").count(), 1, "离开设备标签后固件卡仍保持挂载");
     const wakeCardsBeforeHidden = calls.filter((c) => c.command === "voice_wakeword_status").length;
     const fwCardsBeforeHidden = calls.filter((c) => c.command === "voice_firmware_status").length;
-    await page.waitForTimeout(5_500);
+    await page.clock.fastForward(5_500);
+    await flushUi();
     assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakeCardsBeforeHidden, "离开标签不可见时唤醒词卡暂停 5 秒轮询");
     assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwCardsBeforeHidden, "离开标签不可见时固件卡暂停 5 秒轮询");
   }
@@ -3500,6 +3555,7 @@ try {
   const senseVoiceItem = state.builtin.local.models.find((m) => m.id === "sense_voice");
   senseVoiceItem.installed = true;
   delete senseVoiceItem.progress;
+  await page.clock.fastForward(4_100);
   await page.locator("#voice-scheme-apply-echokit").filter({ hasText: "使用中" }).waitFor();
   assert.equal(await page.locator("#voice-scheme-apply-echokit").isDisabled(), true, "使用中的方案按钮置灰");
   assert.deepEqual(last("voice_local_save").args.settings, {
@@ -3522,6 +3578,7 @@ try {
   state.builtin.scheme_latencies = {
     [echokitComboKey]: { estimate_ms: 900, estimate_updated_at_ms: 1764668000000 },
   };
+  await page.clock.fastForward(4_100);
   await page.locator("#voice-builtin-combo-latency").filter({ hasText: "本机试跑约 0.9 秒（估算）" }).waitFor();
   state.builtin.timings = [
     {
@@ -3555,6 +3612,7 @@ try {
       real_updated_at_ms: 1764668002000,
     },
   };
+  await page.clock.fastForward(4_100);
   await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 1.9 秒开口（最近 2 轮中位数）" }).waitFor();
   await page.locator("#voice-builtin-combo-latency").filter({ hasText: "这套组合真机约 1.9 秒（最近 2 轮）" }).waitFor();
   await page.locator("#voice-scheme-test-echokit").click();
@@ -3962,7 +4020,7 @@ try {
   assert.deepEqual(errors, [], "不应有前端未处理异常");
 
   // 11. r109 二期非桌面环境（无桌面会话）：展开 AI 任务记录时不请求 /v1/approvals，仅展示 AI 任务与桌面限定提示
-  const webCtx = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1280, height: 800 } });
+  const webCtx = await newContext({ viewport: { width: 1280, height: 800 } });
   let webApprovalsHits = 0;
   await webCtx.route("**/*", async (route) => {
     const target = new URL(route.request().url());
@@ -4008,6 +4066,5 @@ try {
   console.log(`VOICE_CENTER_BROWSER_TEST=PASS calls=${calls.length}`);
   await context.close();
 } finally {
-  if (browser) await browser.close();
-  await vite.close();
+  await close();
 }

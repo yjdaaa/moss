@@ -5,24 +5,10 @@
 // 全部为回环假数据：不连设备、不连真实后端。
 // Run: node tests/twin-render.browser.mjs   (from frontend/; needs Playwright chromium, macOS 加 PLAYWRIGHT_CHANNEL=chrome)
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import { createServer } from "vite";
+import { openTestPage } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = require("playwright");
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-
-const vite = await createServer({ root, server: { host: "127.0.0.1", port: 0, strictPort: false }, logLevel: "error" });
-let browser;
+const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 1000 } });
 try {
-  await vite.listen();
-  const local = vite.resolvedUrls?.local?.[0];
-  if (!local) throw new Error("Vite loopback server URL unavailable");
-  browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined) });
-  const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
-  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
@@ -59,6 +45,33 @@ try {
 
   const go = (to) => page.evaluate((p) => { window.history.pushState({}, "", p); window.dispatchEvent(new PopStateEvent("popstate")); }, to);
   const gl = () => page.evaluate(() => ({ ...window.__gl }));
+  const waitTwoFrames = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const waitFramesQuiet = (quietFrames = 3, maxMs = 1500) =>
+    page.evaluate(({ qf, limit }) => new Promise((resolve) => {
+      const start = performance.now();
+      let last = window.__gl.clears;
+      let stable = 0;
+      const step = () => {
+        const cur = window.__gl.clears;
+        if (cur === last) {
+          stable += 1;
+          if (stable >= qf || performance.now() - start >= limit) {
+            resolve();
+            return;
+          }
+        } else {
+          last = cur;
+          stable = 0;
+          if (performance.now() - start >= limit) {
+            resolve();
+            return;
+          }
+        }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }), { qf: quietFrames, limit: maxMs });
   const clearsDuring = async (ms, action) => {
     const before = (await gl()).clears;
     if (action) await action();
@@ -76,7 +89,7 @@ try {
     if (await pause.count()) await pause.click();
   };
   await pausePlayback();
-  await page.waitForTimeout(1500);
+  await waitFramesQuiet(3, 1500);
 
   // 1. 静止时不重画：2 秒内最多偶发几帧（页面轮询引起的重新渲染），常驻 60 fps 时是数百次
   const idle = await clearsDuring(2000);
@@ -91,7 +104,7 @@ try {
   const playing = (await gl()).clears - clearsBeforePlay;
   assert.ok(playing >= 5, `推演播放时应持续逐帧重画（clear ${playing} 次）`);
   await pausePlayback();
-  await page.waitForTimeout(300);
+  await waitFramesQuiet(2, 500);
 
   // 2. 滚轮缩放视角时要出帧，且原生非 passive 监听须拦住整页滚动
   const box = await stage.boundingBox();
@@ -119,15 +132,16 @@ try {
   // 4. 反复进出孪生页：WebGL 上下文最多两个（动态背景 1 个 + 孪生共享 1 个）
   for (let i = 0; i < 3; i += 1) {
     await go("/");
-    await page.waitForTimeout(300);
+    await page.locator(".ob-canvas").waitFor({ timeout: 10_000 });
+    await waitTwoFrames();
     await go("/twin");
     await stage.waitFor({ timeout: 45_000 });
-    await page.waitForTimeout(300);
+    await waitTwoFrames();
   }
   await pausePlayback();
   const { contexts } = await gl();
   assert.ok(contexts <= 2, `反复进出孪生页应复用渲染器（新建了 ${contexts} 个 WebGL 上下文）`);
-  await page.waitForTimeout(1200);
+  await waitFramesQuiet(3, 1200);
   const idleAgain = await clearsDuring(1500);
   assert.ok(idleAgain <= 10, `重新进入后静止时也不应持续重画（1.5 秒内 clear ${idleAgain} 次）`);
 
@@ -165,6 +179,5 @@ try {
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log(`TWIN_RENDER_BROWSER_TEST=PASS idle_clears=${idle} contexts=${contexts} zoom_clears=${zoomed}`);
 } finally {
-  await browser?.close();
-  await vite.close();
+  await close();
 }

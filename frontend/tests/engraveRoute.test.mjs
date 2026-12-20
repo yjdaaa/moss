@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer, ssrLoadModule } from "./_viteSsr.mjs";
 import {
   DEFAULT_ENGRAVE_ROUTE,
   ENGRAVE_ROUTE_EVENT,
@@ -112,15 +112,8 @@ test("读取雕刻路线：GET /api/engrave-route，读到新值时在本窗口�
 });
 
 test("雕刻路线开关、工作台刻法与画板转图片界面", async () => {
-  const server = await createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-  try {
-    const { default: EngraveRouteSwitch } = await server.ssrLoadModule("/src/components/EngraveRouteSwitch.jsx");
+  const server = await getViteSsrServer();
+  const { default: EngraveRouteSwitch } = await server.ssrLoadModule("/src/components/EngraveRouteSwitch.jsx");
     const sw = (props) => renderToStaticMarkup(React.createElement(EngraveRouteSwitch, { idPrefix: "wb", route: "vector", onChange: () => {}, ...props }));
     const vector = sw();
     assert.match(vector, /id="wb-engrave-route"/);
@@ -262,9 +255,6 @@ test("雕刻路线开关、工作台刻法与画板转图片界面", async () =>
     assert.doesNotMatch(drawOutline, /draw-scan-fill-offset/, "描深色边缘不扫描");
     assert.match(drawOutline, /轮廓平滑度/);
     assert.doesNotMatch(drawOutline, /draw-image-mode|draw-image-preset/);
-  } finally {
-    await server.close();
-  }
 });
 
 test("页面接线：工作台文字不带 engrave_route（跟随全局开关），画板写明实际 mode，图片带扫描子集", () => {
@@ -364,15 +354,7 @@ test("r49 画板：画布与上次预览本机保存、切页面常驻、发送�
   assert.deepEqual(last, { workflowId: "draw-1", snap: { sceneRev: "a:2:7", formSig: "{}" } });
   assert.equal(serializeLastPreview("", { sceneRev: "x", formSig: "y" }), "");
 
-  const { drawSendNotice } = await import("../src/components/draw/DrawSendCard.jsx").catch(async () => {
-    const { createServer } = await import("vite");
-    const server = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "silent" });
-    try {
-      return await server.ssrLoadModule("/src/components/draw/DrawSendCard.jsx");
-    } finally {
-      await server.close();
-    }
-  });
+  const { drawSendNotice } = await ssrLoadModule("/src/components/draw/DrawSendCard.jsx");
   const base = { canActOnWorkflow: true, previewStale: false, hostReady: true, summaryAllowsSend: true, form: {} };
   assert.equal(drawSendNotice(base), null);
   assert.equal(drawSendNotice({ ...base, previewStale: true, hostReady: false }).id, "draw-stale-notice", "旧预览最优先");

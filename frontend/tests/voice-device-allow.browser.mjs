@@ -1,89 +1,46 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { createServer } from "vite";
+import { openTestPage, registerFixtureMount } from "./_harness.mjs";
 
-const require = createRequire(import.meta.url);
-const { chromium } = process.env.PLAYWRIGHT_MODULE
-  ? await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href)
-  : require("playwright");
-
-const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
-
-const vite = await createServer({
-  root,
-  optimizeDeps: { entries: [], include: ["react", "react-dom/client"] },
-  server: { host: "127.0.0.1", port: 0, strictPort: false },
-  logLevel: "error",
-  plugins: [
-    {
-      name: "voice-device-allow-fixture",
-      configureServer(server) {
-        server.middlewares.use(async (req, res, next) => {
-          if (req.url !== "/voice-device-allow-test") {
-            next();
-            return;
-          }
-          res.setHeader("Content-Type", "text/html");
-          res.end(
-            await server.transformIndexHtml(
-              "/voice-device-allow-test",
-              `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="root"></div><script type="module">
-                import React, { useState } from "react";
-                import { createRoot } from "react-dom/client";
-                import { AppDialogHost } from "/src/components/AppDialog.jsx";
-                import { VoiceDeviceAllowModal } from "/src/components/VoiceDeviceAllowModal.jsx";
-                import "/src/styles.css";
-
-                function Harness() {
-                  const [open, setOpen] = useState(false);
-                  return React.createElement(
-                    "main",
-                    { style: { padding: 20 } },
-                    React.createElement(
-                      "button",
-                      {
-                        type: "button",
-                        id: "trigger-open-modal",
-                        className: "btn btn-ghost",
-                        onClick: () => setOpen(true),
-                      },
-                      "模拟新小智连入",
-                    ),
-                    open
-                      ? React.createElement(VoiceDeviceAllowModal, {
-                          voiceEnabled: true,
-                          currentPath: "/voice",
-                          initialStatus: window.__TEST_STATUS__,
-                          nowSeconds: 2000,
-                        })
-                      : null,
-                    React.createElement(AppDialogHost),
-                  );
-                }
-
-                createRoot(document.getElementById("root")).render(React.createElement(Harness));
-              </script></body></html>`,
-            ),
-          );
-        });
-      },
-    },
-  ],
-});
-
-await vite.listen();
-const base = vite.resolvedUrls?.local?.[0]?.replace(/\/$/, "");
-const browser = await chromium.launch({
-  headless: true,
-  channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
-});
+const { fixtureUrl, page, close } = await openTestPage({ viewport: { width: 960, height: 760 } });
 
 try {
-  const page = await browser.newPage({ viewport: { width: 960, height: 760 } });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+
+  await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
+    const { useState } = React;
+    const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
+    const { VoiceDeviceAllowModal } = await import("/src/components/VoiceDeviceAllowModal.jsx");
+
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return React.createElement(
+        "main",
+        { style: { padding: 20 } },
+        React.createElement(
+          "button",
+          {
+            type: "button",
+            id: "trigger-open-modal",
+            className: "btn btn-ghost",
+            onClick: () => setOpen(true),
+          },
+          "模拟新小智连入",
+        ),
+        open
+          ? React.createElement(VoiceDeviceAllowModal, {
+              voiceEnabled: true,
+              currentPath: "/voice",
+              initialStatus: window.__TEST_STATUS__,
+              nowSeconds: 2000,
+            })
+          : null,
+        React.createElement(AppDialogHost),
+      );
+    }
+
+    createRoot(rootEl).render(React.createElement(Harness));
+  });
 
   await page.addInitScript(() => {
     const state = {
@@ -159,7 +116,7 @@ try {
     };
   });
 
-  await page.goto(`${base}/voice-device-allow-test`);
+  await page.goto(fixtureUrl);
   const trigger = page.locator("#trigger-open-modal");
   await trigger.focus();
   await trigger.click();
@@ -315,8 +272,6 @@ try {
 
   assert.deepEqual(errors, []);
   console.log("PASS voice-device-allow browser UI: anti-spoof, queue isolation, focus guard, 360px wrap, 1.5s status");
-  await page.close();
 } finally {
-  await browser.close();
-  await vite.close();
+  await close();
 }

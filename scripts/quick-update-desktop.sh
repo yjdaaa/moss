@@ -6,8 +6,8 @@
 # to the old ones and atomically renamed over them, so a running MOSS keeps its old inode until reopened.
 # Usage:
 #   bash scripts/quick-update-desktop.sh [--build-only] [--install-dir <path/to/MOSS.app>]
-#       [--with-voice-helper] [--with-host] [--launch] [--skip-cache-sweep] [--dry-run]
-#       [--version X.Y.Z]
+#       [--with-voice-helper] [--with-host] [--skip-host-build] [--launch] [--skip-cache-sweep]
+#       [--dry-run] [--version X.Y.Z]
 # Pure ASCII. Does not touch ~/Library/Application Support/moss, hardware, or the network.
 # Speed (2026-12-11): release builds here are incremental (CARGO_PROFILE_RELEASE_INCREMENTAL=true, local
 # only; installers and CI keep the default release profile), and the frontend build is skipped when
@@ -23,6 +23,7 @@ BUILD_ONLY=0
 INSTALL_DIR=""
 WITH_HELPER=0
 WITH_HOST=0
+SKIP_HOST_BUILD=0
 LAUNCH=0
 SKIP_SWEEP=0
 DRY_RUN=0
@@ -33,6 +34,7 @@ while [[ $# -gt 0 ]]; do
     --install-dir) INSTALL_DIR="${2:-}"; shift ;;
     --with-voice-helper) WITH_HELPER=1 ;;
     --with-host) WITH_HOST=1 ;;
+    --skip-host-build) SKIP_HOST_BUILD=1 ;;
     --launch) LAUNCH=1 ;;
     --skip-cache-sweep) SKIP_SWEEP=1 ;;
     --dry-run) DRY_RUN=1 ;;
@@ -160,13 +162,25 @@ if ! command -v cmake >/dev/null 2>&1 && [[ -z "${CMAKE:-}" ]]; then
 fi
 
 EFFECTIVE_VERSION="$(resolve_effective_version "$VERSION_OVERRIDE")"
-if [[ -n "$EFFECTIVE_VERSION" ]]; then
+if [[ -n "$EFFECTIVE_VERSION" && "$EFFECTIVE_VERSION" != "$CONF_VERSION" ]]; then
   export MOSS_RELEASE_VERSION="$EFFECTIVE_VERSION"
   log "Embedding release version $EFFECTIVE_VERSION ..."
+else
+  unset MOSS_RELEASE_VERSION
+  if [[ -n "$EFFECTIVE_VERSION" ]]; then
+    log "Using workspace release version $EFFECTIVE_VERSION ..."
+  fi
 fi
 
 # Local-only incremental release: shares artifacts with verify.mjs's E2E moss-host build (same env).
 export CARGO_PROFILE_RELEASE_INCREMENTAL="${CARGO_PROFILE_RELEASE_INCREMENTAL:-true}"
+# Align MACOSX_DEPLOYMENT_TARGET with tauri.conf.json bundle.macOS.minimumSystemVersion so
+# moss-host, fallback moss-desktop, and cargo-tauri do not invalidate shared cc-crate fingerprints
+# (ring, aws-lc-sys, libsqlite3-sys).
+MACOS_MIN_VER="$(sed -n 's/.*"minimumSystemVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$TAURI_DIR/tauri.conf.json" | head -1)"
+if [[ -n "$MACOS_MIN_VER" ]]; then
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$MACOS_MIN_VER}"
+fi
 
 # frontend/dist counts as fresh when its index.html is newer than every input Vite reads.
 frontend_dist_fresh() {
@@ -233,8 +247,20 @@ else
 fi
 
 if [[ "$WITH_HOST" -eq 1 ]]; then
-  log "Building release moss-host ..."
-  (cd "$REPO" && run cargo build --release -p moss-host)
+  if [[ "$SKIP_HOST_BUILD" -eq 1 && "$EFFECTIVE_VERSION" == "$CONF_VERSION" ]]; then
+    if [[ "$DRY_RUN" -eq 0 && ! -s "$HOST_BIN" ]]; then
+      echo "Prebuilt moss-host binary missing (--skip-host-build): $HOST_BIN" >&2
+      exit 1
+    fi
+    log "Skipping moss-host build (--skip-host-build; reusing $HOST_BIN)"
+  else
+    if [[ "$SKIP_HOST_BUILD" -eq 1 ]]; then
+      log "Release version ($EFFECTIVE_VERSION) differs from workspace ($CONF_VERSION); rebuilding moss-host despite --skip-host-build ..."
+    else
+      log "Building release moss-host ..."
+    fi
+    (cd "$REPO" && run cargo build --release -p moss-host)
+  fi
 fi
 
 if [[ "$DRY_RUN" -eq 0 ]]; then

@@ -1,35 +1,17 @@
 // Actual React VoiceHomeCard with a fake native bridge. No Home Assistant, token or device is touched.
 import assert from 'node:assert/strict';
-import { createServer } from 'vite';
-import { chromium } from 'playwright';
-import os from 'node:os';
-import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { openTestPage, registerFixtureMount } from './_harness.mjs';
 
-const server = await createServer({
-  cacheDir: path.join(os.tmpdir(), 'moss-home-render-' + randomUUID()),
-  optimizeDeps: { entries: [], include: ['react', 'react-dom/client'] },
-  server: { host: '127.0.0.1', port: 0, strictPort: false },
-  logLevel: 'error',
-  plugins: [{
-    name: 'home-fixture',
-    configureServer(vite) {
-      vite.middlewares.use(async (req, res, next) => {
-        if (req.url !== '/__home_fixture.html') { next(); return; }
-        res.setHeader('Content-Type', 'text/html');
-        res.end(await vite.transformIndexHtml('/__home_fixture.html', '<html><meta charset="utf-8"><div id="root"></div><script type="module">import React from "react";import {createRoot} from "react-dom/client";import Card from "/src/components/VoiceHomeCard.jsx";import "/src/styles.css";createRoot(document.getElementById("root")).render(React.createElement(Card));</script></html>'));
-      });
-    },
-  }],
-});
-await server.listen();
-const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined) });
 const TOKEN = 'fake-long-lived-token-for-ui-test-0001';
+const { fixtureUrl, page, close } = await openTestPage({ viewport: { width: 1100, height: 900 } });
 try {
-  const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('dialog', (dialog) => dialog.accept());
+  await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
+    const { default: Card } = await import('/src/components/VoiceHomeCard.jsx');
+    createRoot(rootEl).render(React.createElement(Card));
+  });
   await page.addInitScript(() => {
     window.__calls = [];
     let policy = 1, credential = 1, configured = false;
@@ -55,7 +37,7 @@ try {
       throw Error('Unexpected command ' + command);
     } } };
   });
-  await page.goto(server.resolvedUrls.local[0] + '__home_fixture.html');
+  await page.goto(fixtureUrl);
   await page.getByRole('heading', { name: '连接 Home Assistant', exact: true }).waitFor();
   await page.locator('#voice-home-connect').waitFor();
   await page.waitForFunction(() => window.__calls.some((c) => c.command === 'voice_home_status'));
@@ -140,4 +122,4 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, '桌面宽度无横向溢出');
   assert.equal(errors.length, 0, errors.join('\n'));
   console.log('Home card: click-only entity list, single connect flow, checkbox picker with search/domain filter, manual fallback, token never in page PASS');
-} finally { await browser.close(); await server.close(); }
+} finally { await close(); }

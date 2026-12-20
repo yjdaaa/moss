@@ -46,6 +46,32 @@ function isHelperPath(p) {
 // 本机快更与 E2E 用的 release 构建开启增量编译：只影响本机产物，安装包与 CI 不设此变量、仍按默认 release 配置构建。
 export const LOCAL_RELEASE_ENV = { CARGO_PROFILE_RELEASE_INCREMENTAL: "true" };
 
+/** 读取 tauri.conf.json 的 macOS 最低系统版本（cargo tauri build 会把它注入为 MACOSX_DEPLOYMENT_TARGET）。 */
+export function readMacosMinimumSystemVersion(root = REPO_ROOT, readFile = (p) => readFileSync(p, "utf8")) {
+  try {
+    const conf = JSON.parse(readFile(join(root, "apps", "desktop", "src-tauri", "tauri.conf.json")));
+    const ver = conf?.bundle?.macOS?.minimumSystemVersion;
+    return typeof ver === "string" && ver.trim() ? ver.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 本机 release 构建环境变量：macOS 下同时对齐 tauri.conf.json 的 MACOSX_DEPLOYMENT_TARGET，
+ * 避免 moss-host 与 cargo tauri build 之间反复触发 ring / aws-lc-sys / libsqlite3-sys 重编。
+ */
+export function localReleaseEnv(platform = process.platform, options = {}) {
+  const {
+    macosMinVersion = platform === "darwin" ? readMacosMinimumSystemVersion() : null,
+    baseEnv = process.env,
+  } = options;
+  if (platform === "darwin" && macosMinVersion && !baseEnv.MACOSX_DEPLOYMENT_TARGET) {
+    return { ...LOCAL_RELEASE_ENV, MACOSX_DEPLOYMENT_TARGET: macosMinVersion };
+  }
+  return { ...LOCAL_RELEASE_ENV };
+}
+
 // 收尾级自动追加规则：命中即必跑，模型仍可手动再加 --browser / --e2e。
 const BROWSER_TRIGGER_RE = /^(frontend\/src\/|frontend\/index\.html$|frontend\/tests\/[^/]+\.browser\.mjs$|scripts\/test-frontend-browser\.mjs$)/;
 // 发送链路、设备层、HTTP 宿主与前端调后端 / 急停 / 发送相关模块（对应 safety.md §2 高风险类别）
@@ -64,19 +90,26 @@ export function planFinish(changedFiles) {
   };
 }
 
-/** 快更命令：macOS 用 .sh，Windows 用 .ps1，其他平台不支持时返回 null。 */
-export function quickUpdateStep(finish, platform = process.platform) {
+/** 快更命令：macOS 用 .sh，Windows 用 .ps1，其他平台不支持时返回 null；本次已跑 E2E 编过 moss-host 时自动跳过重复编译。 */
+export function quickUpdateStep(finish, platform = process.platform, options = {}) {
   if (!finish.quickUpdate) return null;
+  const { e2e = false } = options;
   if (platform === "darwin") {
     const args = ["scripts/quick-update-desktop.sh"];
     if (finish.withVoiceHelper) args.push("--with-voice-helper");
-    if (finish.withHost) args.push("--with-host");
+    if (finish.withHost) {
+      args.push("--with-host");
+      if (e2e) args.push("--skip-host-build");
+    }
     return { id: "quick-update", label: "快更本机正式版桌面程序", cmd: "bash", args, cwd: ".", locksBuild: true, stage: "post" };
   }
   if (platform === "win32") {
     const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/quick-update-desktop.ps1"];
     if (finish.withVoiceHelper) args.push("-WithVoiceHelper");
-    if (finish.withHost) args.push("-WithHost");
+    if (finish.withHost) {
+      args.push("-WithHost");
+      if (e2e) args.push("-SkipHostBuild");
+    }
     return { id: "quick-update", label: "快更本机正式版桌面程序", cmd: "powershell.exe", args, cwd: ".", locksBuild: true, stage: "post" };
   }
   return null;
@@ -225,7 +258,19 @@ export function parseArgs(argv) {
 
 /** 按改动路径列表与运行选项生成验证步骤计划（纯函数）。 */
 export function planVerification(changedFiles, options = {}) {
-  const { quick = false, affected = false, full = false, browser = false, e2e = false, fmtWrite = false, crates = [], nextest = false } = options;
+  const {
+    quick = false,
+    affected = false,
+    full = false,
+    browser = false,
+    e2e = false,
+    fmtWrite = false,
+    crates = [],
+    nextest = false,
+    platform = process.platform,
+    macosMinVersion,
+    baseEnv = process.env,
+  } = options;
   const files = [...new Set(changedFiles.map(normalizeRelPath).filter(Boolean))];
   const steps = [
     { id: "check-crate-layers", label: "crate 分层与清单检查", cmd: process.execPath, args: ["scripts/check-crate-layers.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
@@ -299,7 +344,11 @@ export function planVerification(changedFiles, options = {}) {
     if (!steps.some((s) => s.id === "frontend-build")) {
       steps.push({ id: "frontend-build", label: "前端生产构建", cmd: npmCmd, args: ["--prefix", "frontend", "run", "build"], cwd: ".", locksBuild: true, stage: "post" });
     }
-    steps.push({ id: "host-release-build", label: "构建 release moss-host（E2E 依赖）", cmd: "cargo", args: ["build", "--release", "-p", "moss-host"], cwd: ".", locksBuild: true, stage: "post", env: LOCAL_RELEASE_ENV });
+    const releaseEnv = localReleaseEnv(platform, {
+      macosMinVersion: macosMinVersion !== undefined ? macosMinVersion : (platform === "darwin" ? readMacosMinimumSystemVersion() : null),
+      baseEnv,
+    });
+    steps.push({ id: "host-release-build", label: "构建 release moss-host（E2E 依赖）", cmd: "cargo", args: ["build", "--release", "-p", "moss-host"], cwd: ".", locksBuild: true, stage: "post", env: releaseEnv });
     steps.push({ id: "e2e", label: "回环 E2E 测试", cmd: process.execPath, args: ["scripts/test_e2e.mjs"], cwd: ".", locksBuild: true, stage: "post" });
   }
 
@@ -345,6 +394,32 @@ export function buildSpawnSpec(cmd, args, platform = process.platform, comSpec =
   return { cmd, args };
 }
 
+function splitRustfmtArgs(args) {
+  const firstFileIdx = args.findIndex((a, i) => !a.startsWith("-") && args[i - 1] !== "--edition");
+  return firstFileIdx >= 0
+    ? { prefix: args.slice(0, firstFileIdx), files: args.slice(firstFileIdx) }
+    : { prefix: args, files: [] };
+}
+
+function rustfmtRepoFiles(step) {
+  const { files } = splitRustfmtArgs(step.args);
+  const base = step.cwd && step.cwd !== "." ? `${normalizeRelPath(step.cwd).replace(/\/$/, "")}/` : "";
+  return files.map((f) => normalizeRelPath(`${base}${f}`));
+}
+
+/** rustfmt-write 已原地格式化同一批文件时，省掉紧随其后对相同文件列表的只读 rustfmt --check。 */
+export function dedupeFmtSteps(steps) {
+  const writeStep = steps.find((s) => s.id === "rustfmt-write" && s.cmd === "rustfmt");
+  if (!writeStep) return steps;
+  const formatted = new Set(rustfmtRepoFiles(writeStep));
+  if (formatted.size === 0) return steps;
+  return steps.filter((step) => {
+    if ((step.id !== "root-fmt" && step.id !== "helper-fmt") || step.cmd !== "rustfmt") return true;
+    const targets = rustfmtRepoFiles(step);
+    return targets.length === 0 || targets.some((f) => !formatted.has(f));
+  });
+}
+
 /** 解析单步命令在当前工作区的实际可执行参数；若无需执行则返回 null。 */
 export function resolveStep(step, root = REPO_ROOT, fileExists = existsSync) {
   if (step.id === "scripts-tests") {
@@ -357,9 +432,7 @@ export function resolveStep(step, root = REPO_ROOT, fileExists = existsSync) {
   }
   if (step.cmd === "rustfmt") {
     const baseCwd = join(root, step.cwd);
-    const editionIdx = step.args.indexOf("2024");
-    const prefix = editionIdx >= 0 ? step.args.slice(0, editionIdx + 1) : step.args.filter((a) => a.startsWith("-"));
-    const candidates = editionIdx >= 0 ? step.args.slice(editionIdx + 1) : step.args.filter((a) => !a.startsWith("-"));
+    const { prefix, files: candidates } = splitRustfmtArgs(step.args);
     const existing = candidates.filter((a) => fileExists(join(baseCwd, a)));
     if (existing.length === 0) {
       if (step.id === "rustfmt-write") return null;
@@ -461,9 +534,9 @@ function main() {
     finish = planFinish(gitChanged);
     planOpts = { ...planOpts, affected: false, quick: false, fmtWrite: true, browser: opts.browser || finish.browser, e2e: opts.e2e || finish.e2e };
   }
-  const steps = planVerification(changedFiles, planOpts).map((s) => resolveStep(s, REPO_ROOT)).filter(Boolean);
+  const steps = dedupeFmtSteps(planVerification(changedFiles, planOpts).map((s) => resolveStep(s, REPO_ROOT)).filter(Boolean));
   if (finish && !opts.noUpdate) {
-    const update = quickUpdateStep(finish);
+    const update = quickUpdateStep(finish, process.platform, { e2e: planOpts.e2e });
     if (update) steps.push(update);
     else if (finish.quickUpdate) console.log("当前平台没有快更脚本，跳过快更");
   }

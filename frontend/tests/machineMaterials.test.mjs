@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   buildMachineMaterialClearPayload,
   buildMachineMaterialSetPayload,
@@ -276,13 +276,8 @@ test("保存位置默认项与校验规则、set/clear 载荷构造", () => {
 });
 
 test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏按钮、弹窗单选未选禁保存、工作台来源与中间调", async () => {
-  const server = await createServer({
-    root: FRONTEND_ROOT,
-    logLevel: "error",
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
-  try {
-    const { LabParamsPanel } = await server.ssrLoadModule("/src/components/material-lab/LabParamsPanel.jsx");
+  const server = await getViteSsrServer();
+  const { LabParamsPanel } = await server.ssrLoadModule("/src/components/material-lab/LabParamsPanel.jsx");
     const { MaterialSaveTargetModal } = await server.ssrLoadModule("/src/components/material-lab/MaterialSaveTargetModal.jsx");
     const { MaterialModal } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
     const { WorkbenchMaterialCard } = await server.ssrLoadModule("/src/components/workbench/WorkbenchMaterialCard.jsx");
@@ -565,17 +560,10 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
     assert.match(imgTouchedBackToOne, /id="wb-image-midtone-value">1\.00 · 不调整</);
     assert.match(imgTouchedBackToOne, /id="wb-image-midtone"[^>]*value="1"/);
     assert.match(imgTouchedBackToOne, /id="wb-image-midtone-reset"[^>]*>恢复机器实测</);
-  } finally {
-    await server.close();
-  }
 });
 
 test("F13：LabParamsPanel 打开弹窗带 line_interval_mm，选只改这台机器预填机器当前值且改过厚度时提示并还原", async () => {
-  const server = await createServer({
-    root: FRONTEND_ROOT,
-    logLevel: "error",
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
+  const server = await getViteSsrServer();
   const prevWindow = globalThis.window;
   const mockWin = new EventTarget();
   mockWin.addEventListener = mockWin.addEventListener.bind(mockWin);
@@ -787,6 +775,5 @@ test("F13：LabParamsPanel 打开弹窗带 line_interval_mm，选只改这台机
     }
   } finally {
     globalThis.window = prevWindow;
-    await server.close();
   }
 });

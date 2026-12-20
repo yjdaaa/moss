@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 
 /**
  * 轻量 React Hook 宿主（复刻 voicePrivacyAcl.test.mjs 的真实组件执行模式）：
@@ -156,13 +156,7 @@ function findElement(node, predicate) {
 }
 
 function createViteSsr() {
-  return createServer({
-    configFile: false,
-    appType: "custom",
-    logLevel: "silent",
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null },
-  });
+  return getViteSsrServer();
 }
 
 function createMockWindow({ invoke }) {
@@ -318,7 +312,6 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
   } finally {
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
-    await server.close();
   }
 });
 
@@ -437,7 +430,6 @@ test("D-1: VoiceContextCard 重新显示与设备列表签名变化时静默刷�
   } finally {
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
-    await server.close();
   }
 });
 
@@ -596,7 +588,6 @@ test("D-2: ProcessTraceSection 改开关 / 目录 / 清空派发 moss:process-tr
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
     globalThis.fetch = prevFetch;
-    await server.close();
   }
 });
 
@@ -745,7 +736,6 @@ test("D-3a: VoiceHomeApprovalCard 批准 / 撤销派发 JOB_WAKEUP_EVENT，Appro
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
     globalThis.fetch = prevFetch;
-    await server.close();
   }
 });
 
@@ -865,7 +855,6 @@ test("D-3b: 严格模式切换广播事件，AiPreviewCenter 与 VoiceAgentCard�
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
     globalThis.fetch = prevFetch;
-    await server.close();
   }
 });
 
@@ -951,7 +940,6 @@ test("D-3c: VoiceWakeWordCard 重新显示时立即拉一次；VoiceSpeakerCard 
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
-    await server.close();
   }
 });
 
@@ -1066,7 +1054,6 @@ test("D-4a: REMOTE_MODELS_CACHE 在提交非空密钥或删除供应商时按 mo
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
-    await server.close();
   }
 });
 
@@ -1142,7 +1129,6 @@ test("D-4b: JevSettingsSection 重新显示时重拉 /api/jev/status，有未保
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
     globalThis.fetch = prevFetch;
-    await server.close();
   }
 });
 
@@ -1231,7 +1217,6 @@ test("F9: JevSettingsSection 复用大模型密钥时隐藏删除并提示“来
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
     globalThis.fetch = prevFetch;
-    await server.close();
   }
 });
 
@@ -1361,7 +1346,6 @@ test("F14: VoiceHomeCard 保存白名单 / 令牌 / 控制授权 / 恢复备份�
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
-    await server.close();
   }
 });
 
@@ -1417,7 +1401,6 @@ test("D-4c: VoicePluginsCard 状态签名纳入 llm.key_set 与 llm.configured�
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
-    await server.close();
   }
 });
 
@@ -1575,7 +1558,6 @@ test("D-5a: system/info 同步雕刻路线与文字起点、只读端禁用沿�
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
     globalThis.fetch = prevFetch;
-    await server.close();
   }
 });
 
@@ -1829,6 +1811,5 @@ test("D-5d: 标定向导第 6 步清除工时校准派发事件，工作台与�
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;
     globalThis.fetch = prevFetch;
-    await server.close();
   }
 });

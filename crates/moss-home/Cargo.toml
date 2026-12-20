@@ -21,7 +21,7 @@ reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 # 集成测试借用完整宿主组装运行目录与审批服务
 laser-host = { path = "../laser-host" }
 # 测试不读写 macOS 真实登录钥匙串（见 laser-runtime 的 test-memory-secret-store）
-laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store"] }
+laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store", "test-sql-access"] }
 rcgen.workspace = true
 rustls.workspace = true
 tempfile.workspace = true

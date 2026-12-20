@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   CARD_CALIBRATIONS_LIST_URL,
   CARD_READ_ERROR_GUIDES,
@@ -450,11 +450,7 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
   });
   globalThis.localStorage = storage;
 
-  const server = await createServer({
-    root: FRONTEND_ROOT,
-    logLevel: "error",
-    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
-  });
+  const server = await getViteSsrServer();
   try {
     const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
     const {
@@ -678,7 +674,6 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
     assert.doesNotMatch(cardReadLogicSrc, /also_update_library/, "照片参数不得传 also_update_library 覆写通用库");
     assert.doesNotMatch(cardReadLogicSrc, /RASTER_MIN_DARKNESS|PHOTO_MIN_DARKNESS/, "深浅门槛只留后端一处，前端不得重复维护");
   } finally {
-    await server.close();
     if (prevStorage === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevStorage;
   }
