@@ -1296,11 +1296,56 @@ mod caller_context_tests {
     }
 }
 
-/// 校验并规范化小智 MCP 接入点 URL：只接受无占位符且带主机的 `ws://` 或 `wss://` 地址。
-/// OpenRouter Jev 决策接口的默认地址：加工反馈（`laser-api`）与语音中心（`moss-voice`）共用这一份；
-/// 独立的 `moss-voice-server` 不依赖本包，自带同值常量，由其测试与 `moss-voice` 比对防漂移。
+/// OpenRouter Jev 决策接口默认地址：加工反馈（`laser-runtime` / `laser-api`）、语音中心（`moss-voice`）与内置语音服务（`moss-voice-server`）共用真源。
 pub const OPENROUTER_DECISIONS_URL: &str = "https://openrouter.ai/api/alpha/decisions";
+/// 本机 Jev（OneJev 1.6 / Laya）决策网关默认地址。
+pub const LOCAL_JEV_ENDPOINT: &str = "http://127.0.0.1:18090/v1/systemone";
+/// 默认云端 Jev 决策模型。
+pub const DEFAULT_JEV_MODEL: &str = "typesafe/jev-1.14";
 
+pub const LOCAL_LAYA_JEV_MODEL: &str = "laya_multilingual";
+pub const LOCAL_ONEJEV_0_8B_MODEL: &str = "onejev_1_6_0_8b";
+pub const LOCAL_ONEJEV_4B_MODEL: &str = "onejev_1_6_4b";
+pub const LOCAL_ONEJEV_9B_MODEL: &str = "onejev_1_6_9b";
+
+/// 将用户填写或旧配置中的本地 Jev 模型别名归一为内置模型 id；云端或未知模型返回 `None`。
+pub fn canonical_local_jev_model(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("laya_multilingual")
+        || trimmed.eq_ignore_ascii_case("laya/multilingual")
+        || trimmed.eq_ignore_ascii_case("convaiinnovations/laya-multilingual")
+        || trimmed.eq_ignore_ascii_case("local/laya-multilingual")
+    {
+        return Some(LOCAL_LAYA_JEV_MODEL);
+    }
+    if trimmed.eq_ignore_ascii_case("onejev_1_6_0_8b")
+        || trimmed.eq_ignore_ascii_case("OmniJev/OneJev1.6-0.8B")
+        || trimmed.eq_ignore_ascii_case("onejev1.6-0.8b")
+        || trimmed.eq_ignore_ascii_case("onejev-1.6-0.8b")
+        || trimmed.eq_ignore_ascii_case("local/onejev-1.6-0.8b")
+    {
+        return Some(LOCAL_ONEJEV_0_8B_MODEL);
+    }
+    if trimmed.eq_ignore_ascii_case("onejev_1_6_4b")
+        || trimmed.eq_ignore_ascii_case("OmniJev/OneJev1.6-4B")
+        || trimmed.eq_ignore_ascii_case("onejev1.6-4b")
+        || trimmed.eq_ignore_ascii_case("onejev-1.6-4b")
+        || trimmed.eq_ignore_ascii_case("local/onejev-1.6-4b")
+    {
+        return Some(LOCAL_ONEJEV_4B_MODEL);
+    }
+    if trimmed.eq_ignore_ascii_case("onejev_1_6_9b")
+        || trimmed.eq_ignore_ascii_case("OmniJev/OneJev1.6-9B")
+        || trimmed.eq_ignore_ascii_case("onejev1.6-9b")
+        || trimmed.eq_ignore_ascii_case("onejev-1.6-9b")
+        || trimmed.eq_ignore_ascii_case("local/onejev-1.6-9b")
+    {
+        return Some(LOCAL_ONEJEV_9B_MODEL);
+    }
+    None
+}
+
+/// 校验并规范化小智 MCP 接入点 URL：只接受无占位符且带主机的 `ws://` 或 `wss://` 地址。
 pub fn parse_mcp_endpoint_url(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() || trimmed.contains('<') {
@@ -1525,5 +1570,79 @@ mod mcp_endpoint_redaction_tests {
             assert!(!scrubbed.contains(secret), "{secret} leaked in {scrubbed}");
         }
         assert!(scrubbed.contains("wss://***@example.invalid:8443/mcp?k=***&token=***&***#***"));
+    }
+}
+
+#[cfg(test)]
+mod jev_contracts_tests {
+    use super::{
+        DEFAULT_JEV_MODEL, LOCAL_JEV_ENDPOINT, LOCAL_LAYA_JEV_MODEL, LOCAL_ONEJEV_0_8B_MODEL,
+        LOCAL_ONEJEV_4B_MODEL, LOCAL_ONEJEV_9B_MODEL, OPENROUTER_DECISIONS_URL,
+        canonical_local_jev_model,
+    };
+
+    #[test]
+    fn canonical_local_jev_model_normalizes_all_known_aliases_and_rejects_cloud() {
+        assert_eq!(
+            OPENROUTER_DECISIONS_URL,
+            "https://openrouter.ai/api/alpha/decisions"
+        );
+        assert_eq!(LOCAL_JEV_ENDPOINT, "http://127.0.0.1:18090/v1/systemone");
+        assert_eq!(DEFAULT_JEV_MODEL, "typesafe/jev-1.14");
+
+        for alias in [
+            "laya_multilingual",
+            "  LAYA/Multilingual ",
+            "convaiinnovations/laya-multilingual",
+            "local/laya-multilingual",
+        ] {
+            assert_eq!(
+                canonical_local_jev_model(alias),
+                Some(LOCAL_LAYA_JEV_MODEL),
+                "{alias}"
+            );
+        }
+        for alias in [
+            "onejev_1_6_0_8b",
+            "OmniJev/OneJev1.6-0.8B",
+            "onejev1.6-0.8b",
+            "onejev-1.6-0.8b",
+            " local/ONEJEV-1.6-0.8B ",
+        ] {
+            assert_eq!(
+                canonical_local_jev_model(alias),
+                Some(LOCAL_ONEJEV_0_8B_MODEL),
+                "{alias}"
+            );
+        }
+        for alias in [
+            "onejev_1_6_4b",
+            "OmniJev/OneJev1.6-4B",
+            "onejev1.6-4b",
+            "onejev-1.6-4b",
+            "local/onejev-1.6-4b",
+        ] {
+            assert_eq!(
+                canonical_local_jev_model(alias),
+                Some(LOCAL_ONEJEV_4B_MODEL),
+                "{alias}"
+            );
+        }
+        for alias in [
+            "onejev_1_6_9b",
+            "OmniJev/OneJev1.6-9B",
+            "onejev1.6-9b",
+            "onejev-1.6-9b",
+            "local/onejev-1.6-9b",
+        ] {
+            assert_eq!(
+                canonical_local_jev_model(alias),
+                Some(LOCAL_ONEJEV_9B_MODEL),
+                "{alias}"
+            );
+        }
+        for non_local in ["", "   ", DEFAULT_JEV_MODEL, "typesafe/jev-1.13", "gpt-4o"] {
+            assert_eq!(canonical_local_jev_model(non_local), None, "{non_local}");
+        }
     }
 }

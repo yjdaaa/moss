@@ -31,11 +31,11 @@ pub fn validate_barge_in_ms(ms: u64) -> Result<u32, String> {
     }
 }
 
-pub const DEFAULT_JEV_MODEL: &str = "typesafe/jev-1.14";
-pub const LOCAL_LAYA_JEV_MODEL: &str = "laya_multilingual";
-pub const LOCAL_ONEJEV_0_8B_MODEL: &str = "onejev_1_6_0_8b";
-pub const LOCAL_ONEJEV_4B_MODEL: &str = "onejev_1_6_4b";
-pub const LOCAL_ONEJEV_9B_MODEL: &str = "onejev_1_6_9b";
+pub use laser_contracts::{
+    DEFAULT_JEV_MODEL, LOCAL_LAYA_JEV_MODEL, LOCAL_ONEJEV_0_8B_MODEL, LOCAL_ONEJEV_4B_MODEL,
+    LOCAL_ONEJEV_9B_MODEL, canonical_local_jev_model,
+};
+
 pub const LOCAL_JEV_MODEL_IDS: [&str; 4] = [
     LOCAL_ONEJEV_0_8B_MODEL,
     LOCAL_ONEJEV_4B_MODEL,
@@ -45,43 +45,6 @@ pub const LOCAL_JEV_MODEL_IDS: [&str; 4] = [
 
 pub fn default_jev_model() -> String {
     DEFAULT_JEV_MODEL.to_owned()
-}
-
-/// 将用户填写或旧配置中的本地 Jev 模型别名归一为内置模型 id；云端或未知模型返回 `None`。
-pub fn canonical_local_jev_model(raw: &str) -> Option<&'static str> {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("laya_multilingual")
-        || trimmed.eq_ignore_ascii_case("laya/multilingual")
-        || trimmed.eq_ignore_ascii_case("convaiinnovations/laya-multilingual")
-        || trimmed.eq_ignore_ascii_case("local/laya-multilingual")
-    {
-        return Some(LOCAL_LAYA_JEV_MODEL);
-    }
-    if trimmed.eq_ignore_ascii_case("onejev_1_6_0_8b")
-        || trimmed.eq_ignore_ascii_case("OmniJev/OneJev1.6-0.8B")
-        || trimmed.eq_ignore_ascii_case("onejev1.6-0.8b")
-        || trimmed.eq_ignore_ascii_case("onejev-1.6-0.8b")
-        || trimmed.eq_ignore_ascii_case("local/onejev-1.6-0.8b")
-    {
-        return Some(LOCAL_ONEJEV_0_8B_MODEL);
-    }
-    if trimmed.eq_ignore_ascii_case("onejev_1_6_4b")
-        || trimmed.eq_ignore_ascii_case("OmniJev/OneJev1.6-4B")
-        || trimmed.eq_ignore_ascii_case("onejev1.6-4b")
-        || trimmed.eq_ignore_ascii_case("onejev-1.6-4b")
-        || trimmed.eq_ignore_ascii_case("local/onejev-1.6-4b")
-    {
-        return Some(LOCAL_ONEJEV_4B_MODEL);
-    }
-    if trimmed.eq_ignore_ascii_case("onejev_1_6_9b")
-        || trimmed.eq_ignore_ascii_case("OmniJev/OneJev1.6-9B")
-        || trimmed.eq_ignore_ascii_case("onejev1.6-9b")
-        || trimmed.eq_ignore_ascii_case("onejev-1.6-9b")
-        || trimmed.eq_ignore_ascii_case("local/onejev-1.6-9b")
-    {
-        return Some(LOCAL_ONEJEV_9B_MODEL);
-    }
-    None
 }
 
 pub fn is_local_laya_model(raw: &str) -> bool {

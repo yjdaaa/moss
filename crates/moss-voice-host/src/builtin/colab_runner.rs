@@ -42,7 +42,7 @@ impl BuiltinVoice {
     /// 推进参考音频云端同步世代并终止旧的在途同步子进程，返回 `(runner_gen, ref_sync_gen, can_sync_now)`。
     pub(super) fn bump_colab_ref_sync(&self) -> (u64, u64, bool) {
         let (runner_gen, ref_sync_gen, can_sync_now, pid_to_kill) =
-            if let Ok(mut st) = self.colab_cli.lock() {
+            if let Ok(mut st) = self.colab.colab_cli.lock() {
                 st.ref_sync_gen = st.ref_sync_gen.wrapping_add(1);
                 (
                     st.generation,
@@ -98,7 +98,7 @@ impl BuiltinVoice {
     }
 
     pub(super) fn cancel_colab_cli_runner(&self, step_note: Option<&str>) {
-        let (pid_to_kill, ref_pid_to_kill) = if let Ok(mut st) = self.colab_cli.lock() {
+        let (pid_to_kill, ref_pid_to_kill) = if let Ok(mut st) = self.colab.colab_cli.lock() {
             st.generation = st.generation.wrapping_add(1);
             if st.ref_sync_pid.is_some() {
                 st.ref_sync_gen = st.ref_sync_gen.wrapping_add(1);
@@ -145,7 +145,7 @@ impl BuiltinVoice {
         }
         #[cfg_attr(test, allow(unused_variables))]
         let (generation, active_pid_to_kill, ref_pid_to_kill) = {
-            let Ok(mut st) = self.colab_cli.lock() else {
+            let Ok(mut st) = self.colab.colab_cli.lock() else {
                 return;
             };
             if st.runner_state == "starting" {
@@ -167,7 +167,7 @@ impl BuiltinVoice {
         {
             let Some(bin) = self.find_colab_cli_binary() else {
                 Self::abort_colab_starting(
-                    &self.colab_cli,
+                    &self.colab.colab_cli,
                     generation,
                     "未找到 Colab CLI 可执行文件，请先安装 google-colab-cli".into(),
                 );
@@ -175,7 +175,7 @@ impl BuiltinVoice {
             };
             let Some(voice) = self.self_weak.upgrade() else {
                 Self::abort_colab_starting(
-                    &self.colab_cli,
+                    &self.colab.colab_cli,
                     generation,
                     "内置语音服务尚未完成初始化".into(),
                 );
@@ -222,11 +222,11 @@ impl BuiltinVoice {
                             let mut last_sync_warn: Option<String> = None;
                             loop {
                                 let (pending_gen, disk_has_ref) = {
-                                    let Ok(_io_guard) = voice.colab_ref_io.lock() else {
+                                    let Ok(_io_guard) = voice.colab.colab_ref_io.lock() else {
                                         return last_sync_warn;
                                     };
                                     let has_ref = ref_audio.is_file();
-                                    let Ok(mut st) = voice.colab_cli.lock() else {
+                                    let Ok(mut st) = voice.colab.colab_cli.lock() else {
                                         return last_sync_warn;
                                     };
                                     if st.generation != generation {
@@ -255,14 +255,14 @@ impl BuiltinVoice {
                                         "/content/moss_ref.wav",
                                     ]);
                                     match Self::run_tracked_colab_output(
-                                        &voice.colab_cli,
+                                        &voice.colab.colab_cli,
                                         generation,
                                         &mut cmd,
                                     ) {
                                         Ok(Some(out)) if out.status.success() => {
                                             *was_uploaded = true;
                                             last_sync_warn = None;
-                                            if let Ok(mut st) = voice.colab_cli.lock()
+                                            if let Ok(mut st) = voice.colab.colab_cli.lock()
                                                 && st.generation == generation
                                             {
                                                 st.synced_ref_gen = pending_gen;
@@ -318,14 +318,14 @@ impl BuiltinVoice {
                                         "import pathlib; pathlib.Path('/content/moss_ref.wav').unlink(missing_ok=True)",
                                     ]);
                                     match Self::run_tracked_colab_output(
-                                        &voice.colab_cli,
+                                        &voice.colab.colab_cli,
                                         generation,
                                         &mut cmd,
                                     ) {
                                         Ok(Some(out)) if out.status.success() => {
                                             *was_uploaded = false;
                                             last_sync_warn = None;
-                                            if let Ok(mut st) = voice.colab_cli.lock()
+                                            if let Ok(mut st) = voice.colab.colab_cli.lock()
                                                 && st.generation == generation
                                             {
                                                 st.synced_ref_gen = pending_gen;
@@ -403,17 +403,17 @@ impl BuiltinVoice {
                             }
                         }
 
-                        if !is_current(&voice.colab_cli) {
+                        if !is_current(&voice.colab.colab_cli) {
                             return;
                         }
                         set_step(
-                            &voice.colab_cli,
+                            &voice.colab.colab_cli,
                             &format!("正在检查 Colab 云端会话 ({session_name})..."),
                         );
                         let mut status_cmd = Self::colab_cli_command(&bin);
                         status_cmd.args(["status", "-s", session_name]);
                         let session_exists = match Self::run_tracked_colab_output(
-                            &voice.colab_cli,
+                            &voice.colab.colab_cli,
                             generation,
                             &mut status_cmd,
                         ) {
@@ -432,17 +432,17 @@ impl BuiltinVoice {
                         };
 
                         if !session_exists {
-                            if !is_current(&voice.colab_cli) {
+                            if !is_current(&voice.colab.colab_cli) {
                                 return;
                             }
                             set_step(
-                                &voice.colab_cli,
+                                &voice.colab.colab_cli,
                                 "正在向 Google 申请免费 T4 显卡 (colab new -s moss-t4 --gpu T4)...",
                             );
                             let mut new_cmd = Self::colab_cli_command(&bin);
                             new_cmd.args(["new", "-s", session_name, "--gpu", "T4"]);
                             match Self::run_tracked_colab_output(
-                                &voice.colab_cli,
+                                &voice.colab.colab_cli,
                                 generation,
                                 &mut new_cmd,
                             ) {
@@ -454,26 +454,27 @@ impl BuiltinVoice {
                                         String::from_utf8_lossy(&out.stdout).trim()
                                     );
                                     fail(
-                                        &voice.colab_cli,
+                                        &voice.colab.colab_cli,
                                         format!("分配 T4 显卡未通过：{}", detail.trim()),
                                     );
                                     return;
                                 }
                                 Ok(None) => return,
                                 Err(e) => {
-                                    fail(&voice.colab_cli, format!("调用 colab new 失败：{e}"));
+                                    fail(&voice.colab.colab_cli, format!("调用 colab new 失败：{e}"));
                                     return;
                                 }
                             }
                         }
 
-                        if !is_current(&voice.colab_cli) {
+                        if !is_current(&voice.colab.colab_cli) {
                             return;
                         }
                         let (upload_ref_gen, initial_disk_has_ref) = {
-                            let _io_guard = voice.colab_ref_io.lock().ok();
+                            let _io_guard = voice.colab.colab_ref_io.lock().ok();
                             let has_ref = ref_audio.is_file();
                             let cur_gen = voice
+                                .colab
                                 .colab_cli
                                 .lock()
                                 .ok()
@@ -484,7 +485,7 @@ impl BuiltinVoice {
                         let mut uploaded_ref = false;
                         if initial_disk_has_ref {
                             set_step(
-                                &voice.colab_cli,
+                                &voice.colab.colab_cli,
                                 "正在将本机保存的 550W 参考音频同步到云端 T4...",
                             );
                             let mut upload_cmd = Self::colab_cli_command(&bin);
@@ -496,13 +497,13 @@ impl BuiltinVoice {
                                 "/content/moss_ref.wav",
                             ]);
                             match Self::run_tracked_colab_output(
-                                &voice.colab_cli,
+                                &voice.colab.colab_cli,
                                 generation,
                                 &mut upload_cmd,
                             ) {
                                 Ok(Some(out)) if out.status.success() => {
                                     uploaded_ref = true;
-                                    if let Ok(mut st) = voice.colab_cli.lock()
+                                    if let Ok(mut st) = voice.colab.colab_cli.lock()
                                         && st.generation == generation
                                     {
                                         st.synced_ref_gen = upload_ref_gen;
@@ -515,7 +516,7 @@ impl BuiltinVoice {
                                         String::from_utf8_lossy(&out.stdout).trim()
                                     );
                                     fail(
-                                        &voice.colab_cli,
+                                        &voice.colab.colab_cli,
                                         format!("上传 550W 参考音频到云端失败：{}", detail.trim()),
                                     );
                                     return;
@@ -523,7 +524,7 @@ impl BuiltinVoice {
                                 Ok(None) => return,
                                 Err(e) => {
                                     fail(
-                                        &voice.colab_cli,
+                                        &voice.colab.colab_cli,
                                         format!("调用 colab upload 同步参考音频失败：{e}"),
                                     );
                                     return;
@@ -542,10 +543,10 @@ impl BuiltinVoice {
                             } else {
                                 msg
                             };
-                            fail(&voice.colab_cli, full_msg);
+                            fail(&voice.colab.colab_cli, full_msg);
                         };
 
-                        if !is_current(&voice.colab_cli) {
+                        if !is_current(&voice.colab.colab_cli) {
                             return;
                         }
                         let bootstrap_path = voice
@@ -565,7 +566,7 @@ impl BuiltinVoice {
                         }
 
                         set_step(
-                            &voice.colab_cli,
+                            &voice.colab.colab_cli,
                             "正在云端 T4 极速并发部署 Qwen3-VL-8B 与 550W 克隆服务（约 1.5~2 分钟）...",
                         );
 
@@ -574,7 +575,7 @@ impl BuiltinVoice {
                         let mut last_exit_note = String::new();
 
                         for attempt in 0..4 {
-                            if !is_current(&voice.colab_cli) {
+                            if !is_current(&voice.colab.colab_cli) {
                                 return;
                             }
                             if attempt > 0 {
@@ -605,7 +606,7 @@ impl BuiltinVoice {
                                 }
                             };
                             let child_pid = child.id();
-                            if let Ok(mut st) = voice.colab_cli.lock() {
+                            if let Ok(mut st) = voice.colab.colab_cli.lock() {
                                 if st.generation != generation {
                                     drop(st);
                                     Self::kill_colab_pid(child_pid);
@@ -639,7 +640,7 @@ impl BuiltinVoice {
                                 use std::io::BufRead;
                                 let reader = std::io::BufReader::new(out_pipe);
                                 for line in reader.lines().map_while(Result::ok) {
-                                    if !is_current(&voice.colab_cli) {
+                                    if !is_current(&voice.colab.colab_cli) {
                                         Self::kill_colab_pid(child_pid);
                                         let _ = child.wait();
                                         return;
@@ -647,7 +648,7 @@ impl BuiltinVoice {
                                     if let Some(rest) = line.trim().strip_prefix("[MOSS-COLAB]") {
                                         let clean = rest.trim();
                                         if !clean.is_empty() {
-                                            set_step(&voice.colab_cli, clean);
+                                            set_step(&voice.colab.colab_cli, clean);
                                         }
                                     }
                                     collected_stdout.push_str(&line);
@@ -663,7 +664,7 @@ impl BuiltinVoice {
 
                             let status = child.wait();
                             Self::kill_colab_pid(child_pid);
-                            if let Ok(mut st) = voice.colab_cli.lock()
+                            if let Ok(mut st) = voice.colab.colab_cli.lock()
                                 && st.active_pid == Some(child_pid)
                             {
                                 st.active_pid = None;
@@ -690,7 +691,7 @@ impl BuiltinVoice {
                             }
                         }
 
-                        if !is_current(&voice.colab_cli) {
+                        if !is_current(&voice.colab.colab_cli) {
                             return;
                         }
 
@@ -702,7 +703,7 @@ impl BuiltinVoice {
                                 );
                                 return;
                             };
-                            if !is_current(&voice.colab_cli) {
+                            if !is_current(&voice.colab.colab_cli) {
                                 return;
                             }
                             let ops = vec![(
@@ -729,7 +730,7 @@ impl BuiltinVoice {
                                 return;
                             }
                             drop(db);
-                            if !is_current(&voice.colab_cli) {
+                            if !is_current(&voice.colab.colab_cli) {
                                 return;
                             }
                             voice.sync_local_vision(true);
@@ -759,7 +760,7 @@ impl BuiltinVoice {
                     })
                 {
                     Self::abort_colab_starting(
-                        &self.colab_cli,
+                        &self.colab.colab_cli,
                         generation,
                         format!("无法启动 Colab 后台线程：{err}"),
                     );

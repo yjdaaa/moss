@@ -109,39 +109,7 @@ mod tests {
         assert!(columns.iter().any(|column| column == "reason"));
     }
 
-    #[test]
-    fn restart_recovery_fails_running_and_pending_jobs() {
-        let db = RuntimeDb::open_memory().unwrap();
-        db.connection
-            .execute(
-                "INSERT INTO jobs(job_id,status,created_at,payload) VALUES
-             ('running-job','running',unixepoch(),'{}'),
-             ('pending-job','pending',unixepoch(),'{}')",
-                [],
-            )
-            .unwrap();
-        assert_eq!(db.recover_after_restart().unwrap(), 2);
-        let running: String = db
-            .connection
-            .query_row(
-                "SELECT status FROM jobs WHERE job_id='running-job'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let pending: String = db
-            .connection
-            .query_row(
-                "SELECT status FROM jobs WHERE job_id='pending-job'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(running, "failed");
-        assert_eq!(pending, "failed");
-    }
-
-    /// 发送中被中断的 workflow 与标定矩阵：列与记录正文的状态都改为 failed（重启后查询不再显示“发送中”）。
+    /// 发送中被中断的 workflow 与标定矩阵：列与记录正文的状态都改为 failed（重启后查询不再显示“发送中”），并返回实际恢复行数。
     #[test]
     fn restart_recovery_fails_sending_workflows_and_calibrations_in_payload_too() {
         let db = RuntimeDb::open_memory().unwrap();
@@ -149,13 +117,14 @@ mod tests {
             .execute_batch(
                 "INSERT INTO workflows(workflow_id,status,created_at,updated_at,payload) VALUES
                    ('wf-sending','sending',1,1,'{\"workflow_id\":\"wf-sending\",\"status\":\"sending\"}'),
+                   ('wf-processing','processing',1,1,'{\"workflow_id\":\"wf-processing\",\"status\":\"processing\"}'),
                    ('wf-done','completed',1,1,'{\"workflow_id\":\"wf-done\",\"status\":\"completed\"}');
                  INSERT INTO calibrations(calibration_id,status,created_at,updated_at,payload) VALUES
                    ('cal-sending','sending',1,1,'{\"calibration_id\":\"cal-sending\",\"status\":\"sending\"}'),
                    ('cal-prepared','prepared',1,1,'{\"calibration_id\":\"cal-prepared\",\"status\":\"prepared\"}');",
             )
             .unwrap();
-        db.recover_after_restart().unwrap();
+        assert_eq!(db.recover_after_restart().unwrap(), 3);
         let read = |table: &str, key: &str, id: &str| -> (String, serde_json::Value) {
             let status: String = db
                 .connection
@@ -169,12 +138,15 @@ mod tests {
         };
         for (table, key, id) in [
             ("workflows", "workflow_id", "wf-sending"),
+            ("workflows", "workflow_id", "wf-processing"),
             ("calibrations", "calibration_id", "cal-sending"),
         ] {
             let (status, payload) = read(table, key, id);
             assert_eq!(status, "failed", "{id}");
             assert_eq!(payload["status"], "failed", "{id}");
             assert_eq!(payload["detail"], "host 重启中断，任务安全终止", "{id}");
+            assert_eq!(payload["send_result"]["running"], false, "{id}");
+            assert_eq!(payload["send_result"]["phase"], "result_unknown", "{id}");
         }
         assert_eq!(
             read("workflows", "workflow_id", "wf-done").1["status"],
@@ -570,6 +542,15 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM material_params", [], |row| row.get(0))
             .unwrap();
         assert_eq!(cells, 12);
+        let resurrected: i64 = db
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('jobs','text_tasks')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(resurrected, 0, "打开更高版本库时不得重新创建已删除的旧表");
     }
 
     /// 设备身份绑定：未经认证的 Client-Id 冲突不得降级已允许设备或篡改绑定；撤销保持撤销。
@@ -1678,5 +1659,125 @@ mod tests {
             Some(3),
             "导出快照上界必须取真实最大编号 id=3"
         );
+    }
+
+    #[test]
+    fn schema_v26_drops_legacy_jobs_and_text_tasks_on_upgrade_and_fresh_init() {
+        // ① 全新初始化到 v26（内存库与文件库）：不存在 jobs / text_tasks 及其历史索引，重跑迁移亦不重建
+        let mem = RuntimeDb::open_memory().unwrap();
+        assert_eq!(mem.schema_version().unwrap(), 26);
+        assert_eq!(mem.schema_version().unwrap(), SCHEMA_VERSION);
+        let count_legacy_objects = |db: &RuntimeDb| -> i64 {
+            db.connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('jobs', 'text_tasks', 'jobs_updated', 'text_tasks_updated')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(count_legacy_objects(&mem), 0);
+        mem.migrate().unwrap();
+        assert_eq!(count_legacy_objects(&mem), 0);
+        assert_eq!(mem.read_payload("jobs", "job_id", "j1").unwrap(), None);
+        assert_eq!(
+            mem.read_payload("text_tasks", "task_id", "t1").unwrap(),
+            None
+        );
+
+        // ② 从 v25 旧库（jobs 与 text_tasks 各有测试行与索引）升级到 v26：两张表与索引全部删除，其他业务表完好无损
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("moss.sqlite");
+        {
+            let db = RuntimeDb::open(&db_path).unwrap();
+            assert_eq!(count_legacy_objects(&db), 0);
+            db.connection
+                .execute_batch(
+                    "CREATE TABLE text_tasks(
+                       task_id TEXT PRIMARY KEY, status TEXT, text TEXT, material TEXT, thickness_mm REAL,
+                       laser_mode TEXT, attempt_count INTEGER NOT NULL DEFAULT 0, task_dir TEXT,
+                       stale INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                       payload TEXT NOT NULL
+                     );
+                     CREATE INDEX text_tasks_updated ON text_tasks(updated_at DESC);
+                     CREATE TABLE jobs(
+                       job_id TEXT PRIMARY KEY, workflow_id TEXT, transport TEXT NOT NULL DEFAULT '',
+                       status TEXT NOT NULL, port TEXT, baudrate INTEGER, host TEXT,
+                       http_port INTEGER, telnet_port INTEGER, timeout REAL, gcode_path TEXT,
+                       expected_gcode_sha256 TEXT, process_id INTEGER, calibration_id TEXT,
+                       created_at REAL NOT NULL, started_at REAL, finished_at REAL,
+                       progress_lines INTEGER, progress_updated_at REAL, payload TEXT NOT NULL,
+                       updated_at REAL NOT NULL DEFAULT 0
+                     );
+                     CREATE INDEX jobs_updated ON jobs(updated_at DESC);
+                     INSERT INTO text_tasks(task_id, status, text, created_at, updated_at, payload)
+                       VALUES ('tt-legacy', 'completed', '旧文字任务', 10.0, 10.0, '{}');
+                     INSERT INTO jobs(job_id, status, created_at, updated_at, payload)
+                       VALUES ('job-legacy', 'completed', 10.0, 10.0, '{}');
+                     INSERT INTO workflows(workflow_id, status, created_at, updated_at, payload)
+                       VALUES ('wf-keep', 'completed', 10.0, 10.0, '{\"workflow_id\":\"wf-keep\",\"status\":\"completed\"}');
+                     INSERT INTO calibrations(calibration_id, status, created_at, updated_at, payload)
+                       VALUES ('cal-keep', 'prepared', 10.0, 10.0, '{\"calibration_id\":\"cal-keep\",\"status\":\"prepared\"}');
+                     INSERT INTO uploads(upload_id, path, sha256, size_bytes, created_at)
+                       VALUES ('up-keep', 'uploads/sample.png', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 64, 10.0);
+                     DELETE FROM schema_version WHERE version >= 26;",
+                )
+                .unwrap();
+            assert_eq!(db.schema_version().unwrap(), 25);
+            assert_eq!(count_legacy_objects(&db), 4);
+        }
+
+        // 模拟启动打开 v25 旧库自动升级到 v26
+        let upgraded = RuntimeDb::open(&db_path).unwrap();
+        assert_eq!(upgraded.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(
+            count_legacy_objects(&upgraded),
+            0,
+            "升级到 v26 后 jobs/text_tasks 表及其索引均应不存在"
+        );
+        assert_eq!(
+            upgraded
+                .read_payload("workflows", "workflow_id", "wf-keep")
+                .unwrap()
+                .unwrap()["status"],
+            "completed"
+        );
+        assert_eq!(
+            upgraded
+                .read_payload("calibrations", "calibration_id", "cal-keep")
+                .unwrap()
+                .unwrap()["status"],
+            "prepared"
+        );
+        assert_eq!(
+            upgraded.lookup_job_ref_state("wf-keep"),
+            Some(("completed".to_owned(), None))
+        );
+        assert_eq!(upgraded.lookup_job_ref_state("job-legacy"), None);
+        let uploads_kept: i64 = upgraded
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM uploads WHERE upload_id='up-keep'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let materials_kept: i64 = upgraded
+            .connection
+            .query_row("SELECT COUNT(*) FROM material_params", [], |r| r.get(0))
+            .unwrap();
+        let ai_meta_kept: i64 = upgraded
+            .connection
+            .query_row("SELECT COUNT(*) FROM ai_registry_meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(uploads_kept, 1);
+        assert_eq!(materials_kept, 12);
+        assert_eq!(ai_meta_kept, 1);
+        drop(upgraded);
+
+        // 再次重开已是 v26 的文件库，确认不会重新建出旧表
+        let reopened = RuntimeDb::open(&db_path).unwrap();
+        assert_eq!(reopened.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(count_legacy_objects(&reopened), 0);
     }
 }

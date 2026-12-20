@@ -201,12 +201,8 @@ pub struct BuiltinVoice {
     vision_auth_tracker: Arc<VisionAuthTracker>,
     /// Phase 4 / PR-10~11：统一账本语音热同步的纯叶锁状态（合并后台修订号、5 槽运行态指纹与吊销摘要；绝不在持锁期间调外部锁）
     registry_sync_state: Mutex<RegistrySyncRuntime>,
-    /// n80 Colab CLI 登录检测与后台云端 T4 会话托管
-    colab_cli: Arc<Mutex<ColabCliState>>,
-    /// 串行化本机 `moss_ref.wav` 原子落盘/删除与 `ref_sync_gen` 推进（锁序恒为 `colab_ref_io -> colab_cli`）
-    colab_ref_io: Mutex<()>,
-    #[cfg(test)]
-    colab_cli_installed_for_test: std::sync::atomic::AtomicBool,
+    /// n80 Colab CLI 登录检测、参考音频同步与后台云端 T4 会话托管
+    colab: ColabState,
     /// 运行中的本地 Jev `/v1/systemone` 决策服务（OneJev `llama-server` 网关或 Laya 子进程，随本地 Jev 开关启停）
     laya: Arc<Mutex<LocalLayaRunner>>,
     /// NV19 长期记忆、资料与恢复摘要；检索与提取默认关闭

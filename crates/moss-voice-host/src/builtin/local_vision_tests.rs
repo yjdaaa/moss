@@ -181,6 +181,7 @@ fn n80_colab_bridge_defaults_off_and_restores_on_disable() {
 
     // 模拟新用户未安装 Colab CLI：cli.installed == false -> 执行 install -> cli.installed == true
     builtin
+        .colab
         .colab_cli_installed_for_test
         .store(false, std::sync::atomic::Ordering::Release);
     let uninstalled = builtin.status();
@@ -328,8 +329,8 @@ fn n80_colab_bridge_defaults_off_and_restores_on_disable() {
 
     // 真实子进程跟踪与强杀验证：挂起中的子进程记录 active_pid，取消时立即被强杀回收且不泄漏
     let start = std::time::Instant::now();
-    let cur_gen = builtin.colab_cli.lock().unwrap().generation;
-    let slot_for_worker = builtin.colab_cli.clone();
+    let cur_gen = builtin.colab.colab_cli.lock().unwrap().generation;
+    let slot_for_worker = builtin.colab.colab_cli.clone();
     let handle = std::thread::spawn(move || {
         #[cfg(windows)]
         let mut cmd = {
@@ -348,7 +349,7 @@ fn n80_colab_bridge_defaults_off_and_restores_on_disable() {
         BuiltinVoice::run_tracked_colab_output(&slot_for_worker, cur_gen, &mut cmd)
     });
     let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while builtin.colab_cli.lock().unwrap().active_pid.is_none() {
+    while builtin.colab.colab_cli.lock().unwrap().active_pid.is_none() {
         assert!(
             std::time::Instant::now() < wait_deadline,
             "run_tracked_colab_output 须记录子进程 active_pid"
@@ -365,7 +366,7 @@ fn n80_colab_bridge_defaults_off_and_restores_on_disable() {
         start.elapsed() < std::time::Duration::from_secs(10),
         "cancel_colab_cli_runner 必须立即终止卡住的子进程而非等待 30 秒自然退出"
     );
-    assert!(builtin.colab_cli.lock().unwrap().active_pid.is_none());
+    assert!(builtin.colab.colab_cli.lock().unwrap().active_pid.is_none());
 }
 
 #[test]

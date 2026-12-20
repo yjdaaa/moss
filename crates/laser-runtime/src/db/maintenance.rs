@@ -17,20 +17,9 @@ const CONTEXT_TOMBSTONE_RETENTION_SECS: f64 = 30.0 * 86_400.0;
 
 impl RuntimeDb {
     pub fn recover_after_restart(&self) -> Result<usize, SchemaError> {
-        let count = self.connection.execute(
-            "UPDATE jobs SET status='failed', finished_at=unixepoch(),
-             payload=json_set(
-               CASE WHEN json_type(payload,'$.result')='object' THEN payload ELSE json_set(payload,'$.result',json('{}')) END,
-               '$.status','failed',
-               '$.result.detail','host 重启中断，任务安全终止',
-               '$.result.phase','result_unknown'
-             )
-             WHERE status IN ('running', 'pending', 'queued')
-                OR (status='failed' AND json_extract(payload,'$.status') IN ('running', 'pending', 'queued'))",
-            [],
-        )?;
+        let mut count = 0usize;
         // 记录正文里的 status 与列保持一致：状态查询返回的是正文（同时修补旧版退出路径曾漏改 $.status 的记录，并标记 send_result.phase='result_unknown'）
-        self.connection.execute(
+        count += self.connection.execute(
             "UPDATE workflows SET status='failed', updated_at=unixepoch(),
              payload=json_set(
                CASE WHEN json_type(payload,'$.send_result')='object' THEN payload ELSE json_set(payload,'$.send_result',json('{}')) END,
@@ -44,7 +33,7 @@ impl RuntimeDb {
             [],
         )?;
         // 标定矩阵与 workflow 走同一条发送链路，发送中被中断同样记为失败、结果未知，不自动重发
-        self.connection.execute(
+        count += self.connection.execute(
             "UPDATE calibrations SET status='failed', updated_at=unixepoch(),
              payload=json_set(
                CASE WHEN json_type(payload,'$.send_result')='object' THEN payload ELSE json_set(payload,'$.send_result',json('{}')) END,
@@ -63,17 +52,6 @@ impl RuntimeDb {
     /// 进程退出停机落库：外层 `status` 列与 JSON 正文的 `$.status` 同步改为 `failed`，并写入 `result_unknown` 阶段标记，避免内外状态分裂或被误判为普通失败。
     pub fn abort_active_records_on_shutdown(&self) -> Result<(), SchemaError> {
         let tx = self.connection.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE jobs SET status='failed', finished_at=unixepoch(),
-             payload=json_set(
-               CASE WHEN json_type(payload,'$.result')='object' THEN payload ELSE json_set(payload,'$.result',json('{}')) END,
-               '$.status','failed',
-               '$.result.detail','host 退出中断，任务安全终止',
-               '$.result.phase','result_unknown'
-             )
-             WHERE status IN ('running', 'pending', 'queued')",
-            [],
-        )?;
         tx.execute(
             "UPDATE workflows SET status='failed', updated_at=unixepoch(),
              payload=json_set(
@@ -213,8 +191,6 @@ impl RuntimeDb {
         for sql in [
             "SELECT gcode_path, payload FROM workflows",
             "SELECT gcode_path, payload FROM calibrations",
-            "SELECT task_dir, payload FROM text_tasks",
-            "SELECT gcode_path, payload FROM jobs",
         ] {
             let mut stmt = self.connection.prepare(sql)?;
             let mut rows = stmt.query([])?;

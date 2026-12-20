@@ -2,6 +2,26 @@
 
 use super::*;
 
+pub(super) struct ColabState {
+    /// n80 Colab CLI 登录检测与后台云端 T4 会话托管
+    pub(super) colab_cli: Arc<Mutex<ColabCliState>>,
+    /// 串行化本机 `moss_ref.wav` 原子落盘/删除与 `ref_sync_gen` 推进（锁序恒为 `colab_ref_io -> colab_cli`）
+    pub(super) colab_ref_io: Mutex<()>,
+    #[cfg(test)]
+    pub(super) colab_cli_installed_for_test: std::sync::atomic::AtomicBool,
+}
+
+impl ColabState {
+    pub(super) fn new() -> Self {
+        Self {
+            colab_cli: Arc::new(Mutex::new(ColabCliState::default())),
+            colab_ref_io: Mutex::new(()),
+            #[cfg(test)]
+            colab_cli_installed_for_test: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ColabCliState {
     account_hint: String,
@@ -54,6 +74,7 @@ impl BuiltinVoice {
         #[cfg(test)]
         {
             if self
+                .colab
                 .colab_cli_installed_for_test
                 .load(std::sync::atomic::Ordering::Acquire)
             {
@@ -262,6 +283,7 @@ impl BuiltinVoice {
         let installed = self.find_colab_cli_binary().is_some();
         let logged_in = self.colab_cli_logged_in();
         let mut guard = self
+            .colab
             .colab_cli
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -280,7 +302,7 @@ impl BuiltinVoice {
             #[cfg(not(test))]
             if let Some(bin) = self.find_colab_cli_binary() {
                 guard.whoami_probing = true;
-                let slot = self.colab_cli.clone();
+                let slot = self.colab.colab_cli.clone();
                 std::thread::spawn(move || {
                     let out = Self::colab_cli_command(&bin)
                         .arg("whoami")
@@ -359,7 +381,7 @@ impl BuiltinVoice {
                         .arg("whoami")
                         .stdin(std::process::Stdio::null())
                         .output()
-                    && let Ok(mut st) = self.colab_cli.lock()
+                    && let Ok(mut st) = self.colab.colab_cli.lock()
                 {
                     st.whoami_probed = true;
                     st.whoami_probing = false;
@@ -379,9 +401,10 @@ impl BuiltinVoice {
                 }
                 #[cfg(test)]
                 {
-                    self.colab_cli_installed_for_test
+                    self.colab
+                        .colab_cli_installed_for_test
                         .store(true, std::sync::atomic::Ordering::Release);
-                    if let Ok(mut st) = self.colab_cli.lock() {
+                    if let Ok(mut st) = self.colab.colab_cli.lock() {
                         st.runner_error = None;
                         st.runner_step =
                             "已安装 Colab CLI，请点击「登录 Colab CLI」完成 Google 授权".into();
@@ -458,7 +481,7 @@ impl BuiltinVoice {
                             ));
                         }
                     }
-                    if let Ok(mut st) = self.colab_cli.lock() {
+                    if let Ok(mut st) = self.colab.colab_cli.lock() {
                         st.runner_error = None;
                         st.runner_step =
                             "已安装 Colab CLI，请点击「登录 Colab CLI」完成 Google 授权".into();
@@ -500,6 +523,7 @@ impl BuiltinVoice {
                 let wav_path = self.colab_ref_audio_path();
                 let (runner_gen, ref_sync_gen, can_sync_now) = {
                     let _io_guard = self
+                        .colab
                         .colab_ref_io
                         .lock()
                         .map_err(|_| internal("Colab 参考音频锁不可用"))?;
@@ -528,7 +552,7 @@ impl BuiltinVoice {
                     && let Some(bin) = self.find_colab_cli_binary()
                     && self.colab_cli_logged_in()
                 {
-                    let slot = self.colab_cli.clone();
+                    let slot = self.colab.colab_cli.clone();
                     let diag = self.diagnostics.clone();
                     std::thread::spawn(move || {
                         let mut upload_cmd = Self::colab_cli_command(&bin);
@@ -612,6 +636,7 @@ impl BuiltinVoice {
             "clear_ref_audio" => {
                 let (runner_gen, ref_sync_gen, can_sync_now) = {
                     let _io_guard = self
+                        .colab
                         .colab_ref_io
                         .lock()
                         .map_err(|_| internal("Colab 参考音频锁不可用"))?;
@@ -636,7 +661,7 @@ impl BuiltinVoice {
                     && let Some(bin) = self.find_colab_cli_binary()
                     && self.colab_cli_logged_in()
                 {
-                    let slot = self.colab_cli.clone();
+                    let slot = self.colab.colab_cli.clone();
                     let diag = self.diagnostics.clone();
                     std::thread::spawn(move || {
                         let mut clear_cmd = Self::colab_cli_command(&bin);
@@ -757,7 +782,7 @@ impl BuiltinVoice {
                     Self::open_google_oauth_url(&extracted);
                     extracted
                 };
-                if let Ok(mut st) = self.colab_cli.lock() {
+                if let Ok(mut st) = self.colab.colab_cli.lock() {
                     st.auth_url = Some(url);
                     st.runner_error = None;
                     st.runner_step =
@@ -796,7 +821,7 @@ impl BuiltinVoice {
                         )
                         .map_err(|e| internal(e.to_string()))?;
                     }
-                    if let Ok(mut st) = self.colab_cli.lock() {
+                    if let Ok(mut st) = self.colab.colab_cli.lock() {
                         st.auth_url = None;
                         st.account_hint = "t***r@gmail.com".into();
                         st.expires_in = "59m".into();
@@ -829,7 +854,7 @@ impl BuiltinVoice {
                         )));
                     }
                     let stdout_txt = String::from_utf8_lossy(&out.stdout);
-                    if let Ok(mut st) = self.colab_cli.lock() {
+                    if let Ok(mut st) = self.colab.colab_cli.lock() {
                         st.auth_url = None;
                         st.whoami_probed = true;
                         st.runner_error = None;
@@ -855,7 +880,7 @@ impl BuiltinVoice {
                 {
                     return Err(internal(format!("删除 Colab CLI 登录凭据失败：{e}")));
                 }
-                if let Ok(mut st) = self.colab_cli.lock() {
+                if let Ok(mut st) = self.colab.colab_cli.lock() {
                     st.account_hint.clear();
                     st.expires_in.clear();
                     st.auth_url = None;
@@ -892,13 +917,15 @@ impl BuiltinVoice {
                         ));
                     };
                     let stop_gen = self
+                        .colab
                         .colab_cli
                         .lock()
                         .map(|st| st.generation)
                         .map_err(|_| internal("Colab CLI 状态锁不可用"))?;
                     let mut cmd = Self::colab_cli_command(&bin);
                     cmd.args(["stop", "-s", moss_voice::colab::COLAB_CLI_SESSION_NAME]);
-                    match Self::run_tracked_colab_output(&self.colab_cli, stop_gen, &mut cmd) {
+                    match Self::run_tracked_colab_output(&self.colab.colab_cli, stop_gen, &mut cmd)
+                    {
                         Ok(Some(out)) => {
                             let combined = format!(
                                 "{} {}",
@@ -918,7 +945,7 @@ impl BuiltinVoice {
                                         trimmed
                                     }
                                 );
-                                if let Ok(mut st) = self.colab_cli.lock()
+                                if let Ok(mut st) = self.colab.colab_cli.lock()
                                     && st.generation == stop_gen
                                 {
                                     st.runner_state = "error".into();
@@ -926,7 +953,7 @@ impl BuiltinVoice {
                                 }
                                 return Err(internal(msg));
                             }
-                            if let Ok(mut st) = self.colab_cli.lock()
+                            if let Ok(mut st) = self.colab.colab_cli.lock()
                                 && st.generation == stop_gen
                             {
                                 st.synced_ref_gen = st.ref_sync_gen;
@@ -938,7 +965,7 @@ impl BuiltinVoice {
                         Ok(None) => {}
                         Err(msg) => {
                             let err_text = format!("释放云端 Colab T4 会话失败：{msg}");
-                            if let Ok(mut st) = self.colab_cli.lock()
+                            if let Ok(mut st) = self.colab.colab_cli.lock()
                                 && st.generation == stop_gen
                             {
                                 st.runner_state = "error".into();
@@ -949,7 +976,7 @@ impl BuiltinVoice {
                     }
                 }
                 #[cfg(test)]
-                if let Ok(mut st) = self.colab_cli.lock() {
+                if let Ok(mut st) = self.colab.colab_cli.lock() {
                     st.runner_step = "云端 Colab T4 会话已释放".into();
                 }
                 Ok(())

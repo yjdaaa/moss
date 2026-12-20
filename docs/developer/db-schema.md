@@ -1,6 +1,6 @@
 # 数据库表结构与旧 JSON 字段映射
 
-状态：设计于 2026-09-14；2026-09-22 按 `crates/laser-runtime/src/db.rs` 现状核对并补充 schema v3 的 Jev 密钥表；2026-10-06 补充 schema v4（`approvals`、审计写入）；2026-11-15 按 schema v19 现状补齐声纹、固件推送基础列与语音对话记录表；2026-11-18 升级至 schema v20（`voice_devices.status_revision`）；2026-11-21 `db.rs` 按域拆成 `db/` 目录（`mod.rs` 连接与共享类型，`migrate`、`materials`、`approvals`、`voice`、`secrets`、`maintenance` 各一文件），对外接口与 schema 不变；2026-11-27 升级至 schema v21（`voice_chat_logs.simulated`，VA2 模拟联调标记）与 schema v22（`voice_chat_logs.bench_window`，VC1 整体测试时间窗标记）；2026-11-29 升级至 schema v23（`voice_chat_logs.voice_to_voice_ms`，n159 单轮说完到出声耗时）与 schema v24（`voice_chat_logs.audio_expected`，n173 本轮是否本应向设备出声）；2026-12-04 n213 语音对话记录取消 500 条上限，改为默认永久保存、按用户选的保留时长按天到期删除（不改表结构，仍为 v24）；2026-12-16（PR-04）升级至 schema v25，新增统一模型供应商账本表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`（与 `app_secrets` 下 `ai.provider.<id>.{api_key,binding_scope}` 同库单事务原子提交）
+状态：设计于 2026-09-14；2026-09-22 按 `crates/laser-runtime/src/db.rs` 现状核对并补充 schema v3 的 Jev 密钥表；2026-10-06 补充 schema v4（`approvals`、审计写入）；2026-11-15 按 schema v19 现状补齐声纹、固件推送基础列与语音对话记录表；2026-11-18 升级至 schema v20（`voice_devices.status_revision`）；2026-11-21 `db.rs` 按域拆成 `db/` 目录（`mod.rs` 连接与共享类型，`migrate`、`materials`、`approvals`、`voice`、`secrets`、`maintenance` 各一文件），对外接口与 schema 不变；2026-11-27 升级至 schema v21（`voice_chat_logs.simulated`，VA2 模拟联调标记）与 schema v22（`voice_chat_logs.bench_window`，VC1 整体测试时间窗标记）；2026-11-29 升级至 schema v23（`voice_chat_logs.voice_to_voice_ms`，n159 单轮说完到出声耗时）与 schema v24（`voice_chat_logs.audio_expected`，n173 本轮是否本应向设备出声）；2026-12-04 n213 语音对话记录取消 500 条上限，改为默认永久保存、按用户选的保留时长按天到期删除（不改表结构，仍为 v24）；2026-12-16（PR-04）升级至 schema v25，新增统一模型供应商账本表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`（与 `app_secrets` 下 `ai.provider.<id>.{api_key,binding_scope}` 同库单事务原子提交）；2026-12-20 升级至 schema v26，删除历史遗留且生产零读写的 `text_tasks` 与 `jobs` 表
 代码：`crates/laser-runtime/src/db/`（按域分文件）与 `crates/laser-runtime/src/{store,root,provider_registry}.rs`（`migration.rs` 已于 r82 清退）
 历史依据：旧 `.runtime/` 数据统计（652 条 workflow、379 个文字任务、65 个 job、22 个校准）来自迁移前的一次性采样
 
@@ -14,8 +14,8 @@
 4. 时间统一存 Unix 秒浮点（`REAL`），与旧数据一致，不转 ISO。
 5. 数据库内路径存相对于 `RuntimeRoot` 的字符串，正斜杠分隔；导入时先按历史根做重映射，再校验解析后的绝对路径仍位于允许的 `RuntimeRoot` 子目录内（§7）。接口返回路径时只返回文件名（`RuntimeRoot::exposed_path` 支持回环返回相对路径，但当前路由统一只给文件名），任何请求不返回 `RuntimeRoot`/`InstallRoot` 绝对路径。
 6. 每张表都有 `created_at`、`updated_at`（Unix 秒浮点）；**例外**：schema v25 的统一供应商账本四张表（§3.22）使用整数毫秒列 `created_at_ms` / `updated_at_ms`（其中 `ai_registry_meta`、`ai_slots` 仅有 `updated_at_ms`，`ai_import_receipts` 仅有 `created_at_ms`）。`material_params_history` 与 `material_params` 同列另加 `replaced_at`、`reason`（早期 v2 预建的 4 张通用 `_history` 表从未使用，已在 schema v18 移除）。
-7. 并发模型：单写连接 + 独立 WAL 只读连接。`laser-runtime` 主写库持有单个 `Mutex<RuntimeDb>`（WAL、5 秒 `busy_timeout`、`synchronous=NORMAL`、`secure_delete=ON`），写天然串行，不引入多连接写；文件库模式下额外由 `RuntimeDb::open_readonly` 打开独立只读连接（`query_only=ON`），通过 `SplitSqliteStore` 与 `ApprovalService` 分流 `workflow` 状态/近期列表、审批列表和材料库读取等高频轮询查询，后台建知识库或批量写入期间不阻塞界面只读刷新。同一时刻只允许一个 host 进程打开本库，启动前必须持有 `<RuntimeRoot>/moss.lock`，锁句柄保持到 host 完全退出。Windows 使用 `LockFileEx`，Rust 可使用 `fs4` 或 `fd-lock`；崩溃后依赖操作系统释放锁，不删除锁文件。启动时发现锁被占用即退出并提示已有实例。后台 job worker 的 G-code 发送循环不访问数据库：取消走进程内 `CancellationToken`，进度只写内存原子值；发送线程只在终态把 `send_result` 写回 workflow 或 calibration 记录的 `payload`。当前没有把进度落到 `jobs` 表的持久化任务（见 §3.4）。
-8. 启动恢复与定额清理：host 启动时 `recover_after_restart` 把 `jobs` 与 workflow / calibration 活动态残留记录（含外层已标 `failed` 但 `payload.status` 仍卡在活动态的记录）统一标为 `failed` 并注明安全终止，同时 `prune_historical_records` 按定额清理超上限历史记录（`audit_log` 2000 条、终态 `approvals` 500 条、非活动 `workflows` 1000 条、非活动 `calibrations` 200 条、`material_params_history` 500 条、`context_extraction_runs` 500 条、已完结 `voice_firmware_delivery` 200 条，以及无 `source_ref` 且已删除满 30 天的空壳记忆墓碑），随后 `prune_orphan_generated_files` 回收 `generated_assets/` 与 `previews/` 中修改时间超过 7 天且不再被任何数据库记录引用的自动生成孤儿文件（永不触碰用户手动上传目录 `uploads/`）；退出停机时 `abort_active_records_on_shutdown` 同步更新列与 JSON 状态，并执行 `maintenance_on_shutdown`（`PRAGMA optimize` 与限时 `wal_checkpoint(TRUNCATE)`）。
+7. 并发模型：单写连接 + 独立 WAL 只读连接。`laser-runtime` 主写库持有单个 `Mutex<RuntimeDb>`（WAL、5 秒 `busy_timeout`、`synchronous=NORMAL`、`secure_delete=ON`），写天然串行，不引入多连接写；文件库模式下额外由 `RuntimeDb::open_readonly` 打开独立只读连接（`query_only=ON`），通过 `SplitSqliteStore` 与 `ApprovalService` 分流 `workflow` 状态/近期列表、审批列表和材料库读取等高频轮询查询，后台建知识库或批量写入期间不阻塞界面只读刷新。同一时刻只允许一个 host 进程打开本库，启动前必须持有 `<RuntimeRoot>/moss.lock`，锁句柄保持到 host 完全退出。Windows 使用 `LockFileEx`，Rust 可使用 `fs4` 或 `fd-lock`；崩溃后依赖操作系统释放锁，不删除锁文件。启动时发现锁被占用即退出并提示已有实例。后台 job worker 的 G-code 发送循环不访问数据库：取消走进程内 `CancellationToken`，进度只写内存原子值；发送线程只在终态把 `send_result` 写回 workflow 或 calibration 记录的 `payload`。运行时不把进度落到已删除的历史 `jobs` 表（见 §3.4）。
+8. 启动恢复与定额清理：host 启动时 `recover_after_restart` 把 workflow / calibration 活动态残留记录（含外层已标 `failed` 但 `payload.status` 仍卡在活动态的记录）统一标为 `failed` 并注明安全终止，同时 `prune_historical_records` 按定额清理超上限历史记录（`audit_log` 2000 条、终态 `approvals` 500 条、非活动 `workflows` 1000 条、非活动 `calibrations` 200 条、`material_params_history` 500 条、`context_extraction_runs` 500 条、已完结 `voice_firmware_delivery` 200 条，以及无 `source_ref` 且已删除满 30 天的空壳记忆墓碑），随后 `prune_orphan_generated_files` 回收 `generated_assets/` 与 `previews/` 中修改时间超过 7 天且不再被任何数据库记录引用的自动生成孤儿文件（永不触碰用户手动上传目录 `uploads/`）；退出停机时 `abort_active_records_on_shutdown` 同步更新列与 JSON 状态，并执行 `maintenance_on_shutdown`（`PRAGMA optimize` 与限时 `wal_checkpoint(TRUNCATE)`）。
 
 ## 2. workflow 存法（已确认：方案 A）
 
@@ -32,7 +32,7 @@
 
 | 列 | 类型 | 说明 |
 |---|---|---|
-| version | INTEGER PK | 当前 25（代码常量 `laser_runtime::SCHEMA_VERSION`）。v1 建全部表并播种内置材料；v2 为 `jobs` 增加 `updated_at` 并创建 6 个基础索引；v3 新增 `app_secrets` 保存桌面端 Jev API Key；v4 新增 `approvals` 表（§3.12）与索引 `approvals(status,expires_at)`、`audit_log(at)`；v5 为 `approvals` 增加 `request` 列；v6 新增内置语音服务的设备登记表 `voice_devices`（§3.13）；v7 新增按设备保存摘要的 `voice_memory` 表（§3.14，NV10-1）；v8 新增独立的 `voice_agent_runs` 表（§3.15，NV13）；v9 新增 NV16 `voice_speakers`、`voice_person_memory`（§3.19）与 NV17 `voice_firmware_delivery`（§3.18）；v10 新增 NV19 `context_memories` 与 `context_extraction_runs`（§3.16）；v11 新增 FTS5 全文索引 `context_memories_fts` 与三个同步触发器（§3.16）；v12 新增 NV19-05 知识库 `context_knowledge_roots` / `_dirs` / `_files` 与 `context_knowledge_fts`（§3.17）；v13 新增 NV17 固件清单 `voice_firmware_artifacts`（§3.18），并为 `voice_firmware_delivery` 增加 `firmware_version`、`token`（部分唯一索引）与 `expires_at`；v14 为 `voice_devices` 增加设备快照六列 `info_json` / `info_at` / `hello_json` / `hello_at` / `status_json` / `status_at`（§3.13）；v15 为 `voice_devices` 增加实际拾音模式快照 `listen_json` / `listen_at`（§3.13）；v16 为 `context_knowledge_roots` 增加按目录独立启停列 `enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))`（§3.17，n50）；v17 为 `context_memories` 增加 `supersedes` / `seen_count` / `last_seen_at`（§3.16），新增段落级索引 `context_knowledge_chunks` 与无正文 FTS5 `context_knowledge_chunks_fts`（§3.17，n57）；v18 删除 7 张日常无读写废弃表（`ai_state`、`gui_calibration`、`auth_pairings` 及 4 张未用 `*_history`），并新增 `workflows(updated_at DESC, workflow_id ASC)`、`approvals(created_at DESC, approval_id DESC)`、`approvals(status, created_at DESC, approval_id DESC)`、`material_aliases(material_name)` 索引；v19 新增有界语音对话记录表 `voice_chat_logs`（§3.20）与索引 `voice_chat_logs_at(at_ms DESC, id DESC)`（n81；2026-12-04 n213 起不再按条数定额，只按用户选的保留时长到期删除，见 §3.20）；v20 为 `voice_devices` 增加状态递增修订列 `status_revision INTEGER NOT NULL DEFAULT 0`（§3.13，防止 USB 自动放行与并发撤销互相覆盖）；v21 为 `voice_chat_logs` 增加模拟联调标记列 `simulated INTEGER NOT NULL DEFAULT 0 CHECK(simulated IN (0, 1))`（§3.20，n136 / VA2）；v22 为 `voice_chat_logs` 增加整体测试时间窗标记列 `bench_window INTEGER NOT NULL DEFAULT 0 CHECK(bench_window IN (0, 1))`（§3.20，n138 / VC1）；v23 为 `voice_chat_logs` 增加可空耗时列 `voice_to_voice_ms INTEGER`（§3.20，n159）；v24 为 `voice_chat_logs` 增加可空本应出声列 `audio_expected INTEGER CHECK(audio_expected IS NULL OR audio_expected IN (0, 1))`（§3.20，n173）；v25 新增统一模型供应商账本四张表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`（§3.22，PR-04） |
+| version | INTEGER PK | 当前 26（代码常量 `laser_runtime::SCHEMA_VERSION`）。v1 建全部表并播种内置材料；v2 为 `jobs` 增加 `updated_at` 并创建 6 个基础索引；v3 新增 `app_secrets` 保存桌面端 Jev API Key；v4 新增 `approvals` 表（§3.12）与索引 `approvals(status,expires_at)`、`audit_log(at)`；v5 为 `approvals` 增加 `request` 列；v6 新增内置语音服务的设备登记表 `voice_devices`（§3.13）；v7 新增按设备保存摘要的 `voice_memory` 表（§3.14，NV10-1）；v8 新增独立的 `voice_agent_runs` 表（§3.15，NV13）；v9 新增 NV16 `voice_speakers`、`voice_person_memory`（§3.19）与 NV17 `voice_firmware_delivery`（§3.18）；v10 新增 NV19 `context_memories` 与 `context_extraction_runs`（§3.16）；v11 新增 FTS5 全文索引 `context_memories_fts` 与三个同步触发器（§3.16）；v12 新增 NV19-05 知识库 `context_knowledge_roots` / `_dirs` / `_files` 与 `context_knowledge_fts`（§3.17）；v13 新增 NV17 固件清单 `voice_firmware_artifacts`（§3.18），并为 `voice_firmware_delivery` 增加 `firmware_version`、`token`（部分唯一索引）与 `expires_at`；v14 为 `voice_devices` 增加设备快照六列 `info_json` / `info_at` / `hello_json` / `hello_at` / `status_json` / `status_at`（§3.13）；v15 为 `voice_devices` 增加实际拾音模式快照 `listen_json` / `listen_at`（§3.13）；v16 为 `context_knowledge_roots` 增加按目录独立启停列 `enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1))`（§3.17，n50）；v17 为 `context_memories` 增加 `supersedes` / `seen_count` / `last_seen_at`（§3.16），新增段落级索引 `context_knowledge_chunks` 与无正文 FTS5 `context_knowledge_chunks_fts`（§3.17，n57）；v18 删除 7 张日常无读写废弃表（`ai_state`、`gui_calibration`、`auth_pairings` 及 4 张未用 `*_history`），并新增 `workflows(updated_at DESC, workflow_id ASC)`、`approvals(created_at DESC, approval_id DESC)`、`approvals(status, created_at DESC, approval_id DESC)`、`material_aliases(material_name)` 索引；v19 新增有界语音对话记录表 `voice_chat_logs`（§3.20）与索引 `voice_chat_logs_at(at_ms DESC, id DESC)`（n81；2026-12-04 n213 起不再按条数定额，只按用户选的保留时长到期删除，见 §3.20）；v20 为 `voice_devices` 增加状态递增修订列 `status_revision INTEGER NOT NULL DEFAULT 0`（§3.13，防止 USB 自动放行与并发撤销互相覆盖）；v21 为 `voice_chat_logs` 增加模拟联调标记列 `simulated INTEGER NOT NULL DEFAULT 0 CHECK(simulated IN (0, 1))`（§3.20，n136 / VA2）；v22 为 `voice_chat_logs` 增加整体测试时间窗标记列 `bench_window INTEGER NOT NULL DEFAULT 0 CHECK(bench_window IN (0, 1))`（§3.20，n138 / VC1）；v23 为 `voice_chat_logs` 增加可空耗时列 `voice_to_voice_ms INTEGER`（§3.20，n159）；v24 为 `voice_chat_logs` 增加可空本应出声列 `audio_expected INTEGER CHECK(audio_expected IS NULL OR audio_expected IN (0, 1))`（§3.20，n173）；v25 新增统一模型供应商账本四张表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`（§3.22，PR-04）；v26 删除历史遗留且生产零读写的 `text_tasks`（§3.3）与 `jobs`（§3.4）表（若用 v25 旧程序打开 v26 库会重建空表，升回 v26 后空表会残留且无害，生产代码不读写） |
 | applied_at | REAL | |
 
 Schema 迁移由 `laser-runtime` 自管，不引入 `refinery`。启动时读取已应用的最高版本，按版本号顺序执行内置迁移；每个版本在事务中完成，只有全部语句成功后才写入 `schema_version`。迁移失败必须回滚并阻止业务读写，不得把半完成的 schema 当作可用。迁移器需支持内存库测试、重复执行幂等和中断后重试。
@@ -59,7 +59,9 @@ Schema 迁移由 `laser-runtime` 自管，不引入 `refinery`。启动时读取
 索引：`(updated_at DESC, workflow_id ASC)`、`(status, updated_at DESC)`、`(source_type)`、`(material, thickness_mm)`。
 `recent` 动作按 `updated_at DESC, workflow_id ASC` 直接走索引取。
 
-### 3.3 `text_tasks`（对应 `.runtime/lasergrbl_text_tasks/<id>/task.json`）
+### 3.3 已移除的 `text_tasks` 表（原对应 `.runtime/lasergrbl_text_tasks/<id>/task.json`，已在 schema v26 删除）
+
+**现状（schema v26）**：Rust 版文字与基础图形预览统一写入 `workflows` 表，本表在生产环境零读写，已在 schema v26 通过 `DROP TABLE IF EXISTS text_tasks` 移除（v1–v25 历史建表与索引步骤保留以兼容旧库逐级升级）。下表仅作历史字段参考保留。
 
 | 列 | 类型 | 来源 |
 |---|---|---|
@@ -75,11 +77,11 @@ Schema 迁移由 `laser-runtime` 自管，不引入 `refinery`。启动时读取
 | created_at / updated_at | REAL | |
 | payload | TEXT | 整条 JSON |
 
-### 3.4 `jobs`（合并 `lasergrbl_jobs` 与 `lasergrbl_network_jobs`）
+### 3.4 已移除的 `jobs` 表（原合并 `lasergrbl_jobs` 与 `lasergrbl_network_jobs`，已在 schema v26 删除）
 
-两类 job 字段高度重合，合一张表，用 `transport` 区分。
+两类 job 字段高度重合，原设计合一张表，用 `transport` 区分。
 
-**现状（2026-09-21）**：本表只由迁移器写入历史 job，并在启动恢复时被批量标为 `failed`。运行时发送进度保存在 `laser-api` 内存中的作业注册表（`ActiveJobs`）与 workflow / calibration 记录 `payload.send_result` 中，`laser-api` 没有写入 `RecordKind::Job` 的代码。下表与随后的 worker 落库描述是原设计，尚未实现。
+**现状（schema v26）**：运行时发送进度保存在 `laser-api` 内存中的作业注册表（`ActiveJobs`）与 workflow / calibration 记录 `payload.send_result` 中，`laser-api` 没有写入 `jobs` 表的代码；本表已在 schema v26 通过 `DROP TABLE IF EXISTS jobs` 移除（v1–v25 历史建表与迁移步骤保留以兼容旧库逐级升级）。下表与随后的原设计说明仅作历史参考保留。
 
 | 列 | 类型 | 来源 | 说明 |
 |---|---|---|---|
@@ -402,7 +404,7 @@ v11（NV19-04）：外部内容 FTS5 虚表 `context_memories_fts(content)`，`t
 
 | 表 | 列 | 说明 |
 | --- | --- | --- |
-| `ai_registry_meta` | `id`（INTEGER PK，CHECK `= 1`）、`schema_version`（账本内部结构版本 `AI_REGISTRY_SCHEMA_VERSION = 1`，与 SQLite `SCHEMA_VERSION = 25` 独立）、`initialized`（0/1）、`registry_revision`（乐观锁全局递增版本号）、`updated_at_ms` | 单行元数据；首次写入置 `initialized=1`，未初始化且无残留数据时回退旧独立配置 |
+| `ai_registry_meta` | `id`（INTEGER PK，CHECK `= 1`）、`schema_version`（账本内部结构版本 `AI_REGISTRY_SCHEMA_VERSION = 1`，与 SQLite `SCHEMA_VERSION = 26` 独立）、`initialized`（0/1）、`registry_revision`（乐观锁全局递增版本号）、`updated_at_ms` | 单行元数据；首次写入置 `initialized=1`，未初始化且无残留数据时回退旧独立配置 |
 | `ai_providers` | `id`（TEXT PK）、`name`、`protocol`（5 协议族显式名）、`gateway_preset`（可空）、`enabled`（0/1）、`base_url`、`binding_scope_json`、`key_requirement`、`auth_header_scheme`、`key_revision`（供应商内密钥递增版本，仅作修订追踪，**不用作能力缓存键**）、`models_json`、`created_at_ms`、`updated_at_ms` | 供应商目录；上限 32 条 |
 | `ai_slots` | `slot_kind`（TEXT PK，8 个用途槽位）、`binding_json`、`updated_at_ms` | 保存各槽位 `legacy_standalone` / `registry_ref`（含可选单层 `fallback`）绑定 |
 | `ai_import_receipts` | `idempotency_key`（TEXT PK）、`snapshot_fingerprint`、`result_json`、`created_at_ms` | 两步旧配置导入的幂等回执，防响应丢失重试重复建项 |
@@ -435,8 +437,8 @@ pub trait RuntimeStore {
 | 表 | 运行时写入方 | 运行时读取方 |
 |---|---|---|
 | workflows | `/api/workflow`（含 MCP `laser_workflow_tool` 转发）、`/api/draw/preview`、`/api/text-task/*`、发送线程终态回写 | 同左，`/api/material-lab/recent`，`/v1/events` |
-| text_tasks | 无（历史保留表） | 无 |
-| jobs | 无（历史保留表；启动恢复批量置 `failed`） | 无 |
+| text_tasks | 已在 schema v26 删除（原历史保留表，运行时无读写） | 无 |
+| jobs | 已在 schema v26 删除（原历史保留表，运行时无写入） | 无 |
 | calibrations | `/api/material-lab/preview` / `send` / `select-cell`、发送线程终态回写 | `/api/material-lab/status` |
 | materials / material_aliases / material_params(_history) | `/api/material-lab/manage`（save/delete/import）、`select-cell` | `/v1/material-lab/bootstrap`、`/api/material-lab/export`、`/api/ui/material-*` |
 | uploads | 无（历史保留表） | 无 |

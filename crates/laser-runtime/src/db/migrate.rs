@@ -18,20 +18,6 @@ impl RuntimeDb {
                stale INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL,
                payload TEXT NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS text_tasks(
-               task_id TEXT PRIMARY KEY, status TEXT, text TEXT, material TEXT, thickness_mm REAL,
-               laser_mode TEXT, attempt_count INTEGER NOT NULL DEFAULT 0, task_dir TEXT,
-               stale INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL,
-               payload TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS jobs(
-               job_id TEXT PRIMARY KEY, workflow_id TEXT, transport TEXT NOT NULL DEFAULT '',
-               status TEXT NOT NULL, port TEXT, baudrate INTEGER, host TEXT,
-               http_port INTEGER, telnet_port INTEGER, timeout REAL, gcode_path TEXT,
-               expected_gcode_sha256 TEXT, process_id INTEGER, calibration_id TEXT,
-               created_at REAL NOT NULL, started_at REAL, finished_at REAL,
-               progress_lines INTEGER, progress_updated_at REAL, payload TEXT NOT NULL
-             );
              CREATE TABLE IF NOT EXISTS calibrations(
                calibration_id TEXT PRIMARY KEY, status TEXT, material TEXT, thickness_mm REAL,
                laser_mode TEXT, engraving_mode TEXT, matrix_kind TEXT, gcode_path TEXT,
@@ -64,6 +50,23 @@ impl RuntimeDb {
                 r.get::<_, Option<i64>>(0)
             })?;
         if current.unwrap_or(0) < 1 {
+            // 保留 v1 历史建表以保障空库顺序执行 v2 迁移，最终在 v26 删除；v1+ 已有库重开时不再重建已删表。
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS text_tasks(
+                   task_id TEXT PRIMARY KEY, status TEXT, text TEXT, material TEXT, thickness_mm REAL,
+                   laser_mode TEXT, attempt_count INTEGER NOT NULL DEFAULT 0, task_dir TEXT,
+                   stale INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+                   payload TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS jobs(
+                   job_id TEXT PRIMARY KEY, workflow_id TEXT, transport TEXT NOT NULL DEFAULT '',
+                   status TEXT NOT NULL, port TEXT, baudrate INTEGER, host TEXT,
+                   http_port INTEGER, telnet_port INTEGER, timeout REAL, gcode_path TEXT,
+                   expected_gcode_sha256 TEXT, process_id INTEGER, calibration_id TEXT,
+                   created_at REAL NOT NULL, started_at REAL, finished_at REAL,
+                   progress_lines INTEGER, progress_updated_at REAL, payload TEXT NOT NULL
+                 );",
+            )?;
             tx.execute(
                 "INSERT INTO schema_version(version, applied_at) VALUES(1, unixepoch())",
                 [],
@@ -648,6 +651,14 @@ impl RuntimeDb {
                  );
 
                  INSERT INTO schema_version(version,applied_at) VALUES(25,unixepoch());",
+            )?;
+        }
+        if current.unwrap_or(0) < 26 {
+            // 2026-12-20：删除历史遗留且生产零读写的 text_tasks 与 jobs 表（关联索引随表自动删除）。
+            tx.execute_batch(
+                "DROP TABLE IF EXISTS text_tasks;
+                 DROP TABLE IF EXISTS jobs;
+                 INSERT INTO schema_version(version,applied_at) VALUES(26,unixepoch());",
             )?;
         }
         tx.commit()?;

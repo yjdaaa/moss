@@ -19,9 +19,9 @@ use tokio::sync::Semaphore;
 
 use crate::fast::ReadIntent;
 
-pub const DEFAULT_DECISIONS_ENDPOINT: &str = "https://openrouter.ai/api/alpha/decisions";
-pub const DEFAULT_LOCAL_LAYA_ENDPOINT: &str = "http://127.0.0.1:18090/v1/systemone";
-pub const DEFAULT_JEV_VOICE_MODEL: &str = "typesafe/jev-1.14";
+pub const DEFAULT_DECISIONS_ENDPOINT: &str = laser_runtime::jev_feedback::DEFAULT_JEV_ENDPOINT;
+pub const DEFAULT_LOCAL_LAYA_ENDPOINT: &str = laser_runtime::jev_feedback::LOCAL_JEV_ENDPOINT;
+pub const DEFAULT_JEV_VOICE_MODEL: &str = laser_runtime::jev_feedback::DEFAULT_JEV_MODEL;
 const TURN_TIMEOUT: Duration = Duration::from_millis(750);
 const HOLD_TIMEOUT: Duration = Duration::from_millis(360);
 /// “没说完”判断的等待上限：必须明显短于会话续听窗口（`session.rs` 的 `UNFINISHED_HOLD_WINDOW`），
@@ -1724,23 +1724,6 @@ mod tests {
     use moss_voice_providers::ToolCall;
 
     use super::*;
-
-    /// 本服务不依赖 `moss-voice`，默认地址与模型各自声明；这里比对，防止两边改了一边忘了另一边。
-    #[test]
-    fn defaults_match_voice_center() {
-        assert_eq!(
-            DEFAULT_DECISIONS_ENDPOINT,
-            moss_voice::models::DEFAULT_JEV_DECISIONS_URL
-        );
-        assert_eq!(
-            DEFAULT_LOCAL_LAYA_ENDPOINT,
-            moss_voice::models::DEFAULT_LOCAL_LAYA_DECISIONS_URL
-        );
-        assert_eq!(
-            DEFAULT_JEV_VOICE_MODEL,
-            moss_voice::settings::DEFAULT_JEV_MODEL
-        );
-    }
 
     struct FakeDecisionClient {
         calls: AtomicUsize,

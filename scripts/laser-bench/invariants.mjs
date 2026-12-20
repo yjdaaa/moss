@@ -822,7 +822,7 @@ export function checkHomingDisabledWhenDollar22Zero(trace) {
       `固件配置 $22=0，但握手探测返回的 homing_enabled=${String(homing.probeReportedHomingEnabled)}`,
       {
         evidence: { probeReportedHomingEnabled: homing.probeReportedHomingEnabled },
-        suspectedCode: "crates/laser-device/src/protocol.rs / crates/laser-api/src/connection.rs",
+        suspectedCode: "crates/laser-device/src/protocol.rs / crates/laser-api/src/connection/mod.rs",
       },
     );
   }

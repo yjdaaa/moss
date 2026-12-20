@@ -588,7 +588,7 @@ impl KnowledgeStore for DbKnowledgeStore {
     }
 }
 
-/// Read-only SELECTs over approvals / workflows & calibrations (with jobs fallback) / AgentRun records (NV19-07 mapping).
+/// Read-only SELECTs over approvals / workflows & calibrations / AgentRun records (NV19-07 mapping).
 struct DbResumeFacts(Arc<Trust>);
 
 pub(crate) fn query_job_ref_state(db: &RuntimeDb, id: &str) -> Option<(String, Option<String>)> {

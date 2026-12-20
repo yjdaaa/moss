@@ -523,10 +523,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 vision_probe_cache: Arc::new(DialogVisionProbeCache::default()),
                 vision_auth_tracker: Arc::new(VisionAuthTracker::new()),
                 registry_sync_state: Mutex::new(RegistrySyncRuntime::default()),
-                colab_cli: Arc::new(Mutex::new(ColabCliState::default())),
-                colab_ref_io: Mutex::new(()),
-                #[cfg(test)]
-                colab_cli_installed_for_test: std::sync::atomic::AtomicBool::new(true),
+                colab: ColabState::new(),
                 laya: Arc::new(Mutex::new(LocalLayaRunner {
                     active_model: None,
                     starting_model: None,

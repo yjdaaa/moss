@@ -48,7 +48,8 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// v23（2026-11-29 n159）：`voice_chat_logs` 增加可空 `voice_to_voice_ms` 列，保存单轮“说完→首帧下发”毫秒数（未出声或旧记录为 NULL）。
 /// v24（2026-11-29 n173）：`voice_chat_logs` 增加可空 `audio_expected` 列，保存单轮是否本应向设备出声（1=是、0=否；旧记录为 NULL）。
 /// v25（2026-12-16 PR-04）：新增统一模型供应商账本单一事务真源表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`。
-pub const SCHEMA_VERSION: i64 = 25;
+/// v26（2026-12-20）：删除历史遗留且生产零读写的 `text_tasks` 与 `jobs` 表。
+pub const SCHEMA_VERSION: i64 = 26;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
 /// 单次分页查询对话记录的条数上限（只限一页大小，不限保存总量）。
@@ -293,7 +294,7 @@ impl RuntimeDb {
         Ok(value)
     }
 
-    /// 只读查询任务引用的实时状态与阶段（优先 workflows → calibrations → 旧 jobs），
+    /// 只读查询任务引用的实时状态与阶段（优先 workflows → calibrations），
     /// 退出/重启中断的在途任务统一映射为 `result_unknown`。
     pub fn lookup_job_ref_state(&self, id: &str) -> Option<(String, Option<String>)> {
         let row = |sql: &str| -> Option<(String, Option<String>)> {
@@ -320,11 +321,6 @@ impl RuntimeDb {
         .or_else(|| {
             row(
                 "SELECT status, json_extract(payload,'$.send_result.phase'), json_extract(payload,'$.detail'), json_extract(payload,'$.send_result.running') FROM calibrations WHERE calibration_id=?1",
-            )
-        })
-        .or_else(|| {
-            row(
-                "SELECT status, COALESCE(json_extract(payload,'$.send_result.phase'), json_extract(payload,'$.result.phase')), COALESCE(json_extract(payload,'$.detail'), json_extract(payload,'$.result.detail')), NULL FROM jobs WHERE job_id=?1",
             )
         })
     }
@@ -402,12 +398,10 @@ impl RuntimeDb {
         id_column: &str,
         id: &str,
     ) -> Result<Option<Value>, SchemaError> {
-        if !matches!(table, "workflows" | "text_tasks" | "jobs" | "calibrations")
-            || !matches!(
-                id_column,
-                "workflow_id" | "task_id" | "job_id" | "calibration_id"
-            )
-        {
+        if !matches!(
+            (table, id_column),
+            ("workflows", "workflow_id") | ("calibrations", "calibration_id")
+        ) {
             return Ok(None);
         }
         let sql = format!("SELECT payload FROM {table} WHERE {id_column}=?1");

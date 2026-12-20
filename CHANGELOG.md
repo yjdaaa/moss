@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 第 3A 批重构：删除 `jobs`/`text_tasks` 旧表（v26）、合并 Jev 等价常量、拆出 `connection/codec` 与 `ColabState`
+
+- **现象**：历史 `jobs`/`text_tasks` 表在生产代码零写入但仍留有恢复/回退死查询与表结构；Jev 默认地址、模型常量与 `canonical_local_jev_model` 在 4 个文件重复定义；`connection.rs`（2,820 行）混入纯 JSON/模式辅助；`BuiltinVoice` 直接平铺 Colab 锁与测试字段。
+- **根因与修复**：新增 SQLite schema v26 删除 `text_tasks`/`jobs`（保留 v1–v25 迁移，建表移入 `current < 1` 防重开复活；历史行丢弃，v25 打开会重建空表且升回后无害残留；`recover_after_restart` 改返 `workflows`+`calibrations` 恢复数，`lookup_job_ref_state` 与 `read_payload` 收紧，保留 `uploads`，同步三份文档）；Jev 真源下沉至 `laser-contracts`（`moss-voice-server` 经 `laser-runtime` 复用，删已恒等测试，未合并语义不同的 URL 归一化与回环判定）；`connection.rs` 拆出 `codec.rs`（10 项纯符号按原可见性重导出，更新 2 处脚本路径，锁序零改动）；`BuiltinVoice` 抽离 `ColabState`（保锁序，删未用 `Default`）。
+- **验证**：`verify.mjs --finish --serial` 全绿（397.5s）：分层/规范/`rustfmt`、脚本 143/143、全工作区 `clippy -D warnings`、nextest 2308/2308（22 skipped）、前端 ESLint 0 错/单测 791/791、浏览器 27/27、构建、回环 E2E 41/41 与桌面快更（`moss-desktop` 签后 SHA-256 `fba36e41…`）；Android/Windows 平台分支待 CI（`partial`）。
+- **关联**：`crates/laser-runtime/src/{db/{mod,maintenance,migrate},jev_feedback,lib}.rs`、`crates/laser-contracts/src/lib.rs`、`crates/laser-host/src/lib.rs`、`crates/laser-api/src/connection/{mod,codec}.rs`、`crates/moss-voice/src/{models,settings/tuning}.rs`、`crates/moss-voice-server/src/jev.rs`、`crates/moss-voice-server/tests/nv19_context_sqlite.rs`、`crates/moss-voice-host/src/{builtin,builtin/{colab,colab_runner,lifecycle,local_runtime_tests,local_vision_tests},context}.rs`、`scripts/laser-bench/{invariants,laser-readonly-check}.mjs`、`docs/developer/{architecture,db-schema,safety}.md`。
+
 ### 第 2C 批重构：抽离发送载荷公共助手、精简 `stop_and_resume` fixture 并升级 `targetedFixes` 行为测试
 
 - **现象**：`HomePage` / `DrawPage` / `AiPreviewCenter` 三处 `confirm_send` 重复拼装载荷、通道不匹配文案与 `preview_machine_mismatch` 错误解析；`stop_and_resume.rs` 重复手写 65 次 `ApiService::new` 初始化；`targetedFixes.test.mjs` 存在 5 处脆性 `.slice(indexOf, indexOf)` 与大量源码正则断言。

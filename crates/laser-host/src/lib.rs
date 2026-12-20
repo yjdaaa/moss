@@ -1890,8 +1890,8 @@ mod tests {
         db.lock()
             .unwrap()
             .test_execute_batch(
-                "INSERT INTO jobs(job_id, status, created_at, payload) VALUES
-             ('active_job', 'running', unixepoch(), '{}')",
+                "INSERT INTO workflows(workflow_id, status, created_at, updated_at, payload) VALUES
+             ('active_wf', 'sending', unixepoch(), unixepoch(), '{\"workflow_id\":\"active_wf\",\"status\":\"sending\"}')",
             )
             .unwrap();
 
@@ -1903,12 +1903,19 @@ mod tests {
 
         assert!(aborted.load(Ordering::SeqCst), "必须触发裸写急停");
 
-        let job_status: String = db
+        let (wf_status, wf_phase): (String, String) = db
             .lock()
             .unwrap()
-            .test_query_string("SELECT status FROM jobs WHERE job_id='active_job'")
+            .test_query_string_pair(
+                "SELECT status, json_extract(payload, '$.send_result.phase') FROM workflows WHERE workflow_id=?1",
+                "active_wf",
+            )
             .unwrap();
-        assert_eq!(job_status, "failed", "活动 job 必须在退出时标记为 failed");
+        assert_eq!(
+            wf_status, "failed",
+            "活动 workflow 必须在退出时标记为 failed"
+        );
+        assert_eq!(wf_phase, "result_unknown");
     }
 
     #[test]
@@ -1953,9 +1960,7 @@ mod tests {
             let guard = db.lock().unwrap();
             guard
                 .test_execute_batch(
-                    "INSERT INTO jobs(job_id, status, created_at, payload) VALUES
-                     ('job_1', 'running', unixepoch(), '{}');
-                     INSERT INTO workflows(workflow_id, status, created_at, updated_at, payload) VALUES
+                    "INSERT INTO workflows(workflow_id, status, created_at, updated_at, payload) VALUES
                      ('wf_1', 'sending', unixepoch(), unixepoch(), '{}');
                      INSERT INTO calibrations(calibration_id, status, created_at, updated_at, payload) VALUES
                      ('cal_1', 'processing', unixepoch(), unixepoch(), '{}');",
@@ -1972,7 +1977,7 @@ mod tests {
             "caught panic must not permanently disarm future real shutdown"
         );
 
-        // Subsequent real shutdown still runs, sends 0x18 again, and fails jobs/workflows/calibrations
+        // Subsequent real shutdown still runs, sends 0x18 again, and fails workflows/calibrations
         assert!(coordinator.trigger_shutdown());
         assert!(coordinator.is_shutdown_requested());
         assert_eq!(fake.realtime(), vec![0x18, 0x18]);
@@ -1980,7 +1985,6 @@ mod tests {
 
         let guard = db.lock().unwrap();
         for (table, pk_col, id, path) in [
-            ("jobs", "job_id", "job_1", "$.result.detail"),
             ("workflows", "workflow_id", "wf_1", "$.detail"),
             ("calibrations", "calibration_id", "cal_1", "$.detail"),
         ] {

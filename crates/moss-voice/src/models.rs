@@ -27,9 +27,9 @@ const MAX_MODELS_PAGES: usize = 10;
 
 /// OpenRouter Decisions 固定端点与常用 Jev 模型预设。
 pub const DEFAULT_JEV_DECISIONS_URL: &str = laser_contracts::OPENROUTER_DECISIONS_URL;
-pub const DEFAULT_LOCAL_LAYA_DECISIONS_URL: &str = "http://127.0.0.1:18090/v1/systemone";
+pub const DEFAULT_LOCAL_LAYA_DECISIONS_URL: &str = laser_contracts::LOCAL_JEV_ENDPOINT;
 pub const DEFAULT_OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
-pub const BUILTIN_JEV_MODELS: [&str; 2] = ["typesafe/jev-1.14", "typesafe/jev-1.13"];
+pub const BUILTIN_JEV_MODELS: [&str; 2] = [laser_contracts::DEFAULT_JEV_MODEL, "typesafe/jev-1.13"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Section {

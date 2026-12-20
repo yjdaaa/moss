@@ -1053,7 +1053,7 @@ mod knowledge_sqlite {
 }
 
 mod resume_sqlite {
-    //! NV19-07 reference `ResumeFacts` over the real approvals / jobs / voice_agent_runs tables.
+    //! NV19-07 reference `ResumeFacts` over the real approvals / workflows / voice_agent_runs tables.
     //! Read-only SELECTs; the test also proves resuming changes none of those rows.
     use super::*;
     use laser_runtime::AgentRunRecord;
@@ -1097,7 +1097,7 @@ mod resume_sqlite {
         let mut out = String::new();
         for sql in [
             "SELECT approval_id||status||updated_at FROM approvals ORDER BY 1",
-            "SELECT job_id||status FROM jobs ORDER BY 1",
+            "SELECT workflow_id||status||updated_at FROM workflows ORDER BY 1",
             "SELECT id||status FROM voice_agent_runs ORDER BY 1",
         ] {
             for row in db.test_query_strings(sql).unwrap() {
@@ -1118,7 +1118,7 @@ mod resume_sqlite {
                    ('apr-wait','pending','framing','wf','d','走边框','voice',1,9999999999,1);
                  INSERT INTO approvals(approval_id,status,kind,target_record,digest,summary,source,created_at,expires_at,updated_at,outcome) VALUES
                    ('apr-unknown','executed','engrave','wf','d','雕刻','voice',1,121,5,'{\"phase\":\"unknown\"}');
-                 INSERT INTO jobs(job_id,status,created_at,payload) VALUES ('j-done','completed',1,'{}'),('j-stop','cancelled',1,'{}');",
+                 INSERT INTO workflows(workflow_id,status,created_at,updated_at,payload) VALUES ('j-done','completed',1,1,'{}'),('j-stop','cancelled',1,1,'{}');",
             )
             .unwrap();
         let run = AgentRunRecord {

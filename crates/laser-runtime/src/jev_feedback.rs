@@ -15,15 +15,13 @@ use serde_json::{Map, Value};
 
 use crate::db::{RuntimeDb, SchemaError};
 
+pub use laser_contracts::{
+    DEFAULT_JEV_MODEL, LOCAL_JEV_ENDPOINT, LOCAL_LAYA_JEV_MODEL, LOCAL_ONEJEV_0_8B_MODEL,
+    LOCAL_ONEJEV_4B_MODEL, LOCAL_ONEJEV_9B_MODEL, canonical_local_jev_model,
+};
+
 pub const JEV_API_KEY_SECRET: &str = "jev_api_key";
 pub const DEFAULT_JEV_ENDPOINT: &str = laser_contracts::OPENROUTER_DECISIONS_URL;
-pub const LOCAL_JEV_ENDPOINT: &str = "http://127.0.0.1:18090/v1/systemone";
-pub const DEFAULT_JEV_MODEL: &str = "typesafe/jev-1.14";
-
-pub const LOCAL_LAYA_JEV_MODEL: &str = "laya_multilingual";
-pub const LOCAL_ONEJEV_0_8B_MODEL: &str = "onejev_1_6_0_8b";
-pub const LOCAL_ONEJEV_4B_MODEL: &str = "onejev_1_6_4b";
-pub const LOCAL_ONEJEV_9B_MODEL: &str = "onejev_1_6_9b";
 
 const MAX_PROFILES: usize = 16;
 
@@ -227,42 +225,6 @@ pub fn is_valid_openrouter_jev_model(raw: &str) -> bool {
         && suffix
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-}
-
-pub fn canonical_local_jev_model(raw: &str) -> Option<&'static str> {
-    let m = raw.trim();
-    if m.eq_ignore_ascii_case("laya_multilingual")
-        || m.eq_ignore_ascii_case("laya/multilingual")
-        || m.eq_ignore_ascii_case("convaiinnovations/laya-multilingual")
-        || m.eq_ignore_ascii_case("local/laya-multilingual")
-    {
-        return Some(LOCAL_LAYA_JEV_MODEL);
-    }
-    if m.eq_ignore_ascii_case("onejev_1_6_0_8b")
-        || m.eq_ignore_ascii_case("OmniJev/OneJev1.6-0.8B")
-        || m.eq_ignore_ascii_case("onejev1.6-0.8b")
-        || m.eq_ignore_ascii_case("onejev-1.6-0.8b")
-        || m.eq_ignore_ascii_case("local/onejev-1.6-0.8b")
-    {
-        return Some(LOCAL_ONEJEV_0_8B_MODEL);
-    }
-    if m.eq_ignore_ascii_case("onejev_1_6_4b")
-        || m.eq_ignore_ascii_case("OmniJev/OneJev1.6-4B")
-        || m.eq_ignore_ascii_case("onejev1.6-4b")
-        || m.eq_ignore_ascii_case("onejev-1.6-4b")
-        || m.eq_ignore_ascii_case("local/onejev-1.6-4b")
-    {
-        return Some(LOCAL_ONEJEV_4B_MODEL);
-    }
-    if m.eq_ignore_ascii_case("onejev_1_6_9b")
-        || m.eq_ignore_ascii_case("OmniJev/OneJev1.6-9B")
-        || m.eq_ignore_ascii_case("onejev1.6-9b")
-        || m.eq_ignore_ascii_case("onejev-1.6-9b")
-        || m.eq_ignore_ascii_case("local/onejev-1.6-9b")
-    {
-        return Some(LOCAL_ONEJEV_9B_MODEL);
-    }
-    None
 }
 
 pub fn local_jev_upstream_model(raw: &str) -> Option<&'static str> {

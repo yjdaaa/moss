@@ -300,7 +300,7 @@ export function analyzeReadOnlySnapshot({ probe = null, statusReport = null, rem
         "warn",
         `记住的${label}与固件不一致`,
         `MOSS 记住的 ${label} 为 ${remVal}，但本次实机读回 ${fwVal}`,
-        { evidence: { key, remembered: remVal, firmware: fwVal }, suspectedCode: "crates/laser-api/src/connection.rs" },
+        { evidence: { key, remembered: remVal, firmware: fwVal }, suspectedCode: "crates/laser-api/src/connection/mod.rs" },
       );
     } else if (status === "missing_in_firmware") {
       addFinding(

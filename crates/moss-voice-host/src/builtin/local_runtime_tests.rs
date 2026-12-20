@@ -1182,17 +1182,17 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
     // 4. Colab CLI 边角回归：abort_colab_starting 将挂起的 starting 复位为 error，clear_ref_audio 不静默吞掉非 NotFound 错误
     {
         {
-            let mut st = builtin.colab_cli.lock().unwrap();
+            let mut st = builtin.colab.colab_cli.lock().unwrap();
             st.generation = 7;
             st.runner_state = "starting".into();
             st.runner_step = "正在通过 Colab CLI 自动拉起云端 T4...".into();
         }
         BuiltinVoice::abort_colab_starting(
-            &builtin.colab_cli,
+            &builtin.colab.colab_cli,
             7,
             "未找到 Colab CLI 可执行文件".into(),
         );
-        let st = builtin.colab_cli.lock().unwrap();
+        let st = builtin.colab.colab_cli.lock().unwrap();
         assert_eq!(st.runner_state, "error");
         assert!(
             st.runner_error
@@ -1204,17 +1204,20 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
     {
         let ref_wav = builtin.colab_ref_audio_path();
         std::fs::create_dir_all(&ref_wav).unwrap();
-        let gen_before = builtin.colab_cli.lock().unwrap().ref_sync_gen;
+        let gen_before = builtin.colab.colab_cli.lock().unwrap().ref_sync_gen;
         let err = builtin
             .handle_colab_cli_action(&serde_json::json!({ "action": "clear_ref_audio" }))
             .unwrap_err();
         assert_eq!(err.code, "colab_ref_clear_failed");
-        assert_eq!(builtin.colab_cli.lock().unwrap().ref_sync_gen, gen_before);
+        assert_eq!(
+            builtin.colab.colab_cli.lock().unwrap().ref_sync_gen,
+            gen_before
+        );
         std::fs::remove_dir_all(&ref_wav).unwrap();
         builtin
             .handle_colab_cli_action(&serde_json::json!({ "action": "clear_ref_audio" }))
             .unwrap();
-        let st = builtin.colab_cli.lock().unwrap();
+        let st = builtin.colab.colab_cli.lock().unwrap();
         assert_eq!(st.ref_sync_gen, gen_before + 1);
         assert_eq!(st.synced_ref_gen, 0);
     }
