@@ -25,6 +25,7 @@ pub mod fast;
 pub mod firmware; // NV17 固件 OTA：逐台确认推送（2026-10-15）
 pub use moss_xiaozhi_display::{glyph_font, goggle_bot, screen_pack};
 pub mod home_tools;
+pub mod host_camera; // n235 统一多源语音看图（局域网 MJPEG + 仅外置 USB 摄像头）
 pub mod jev;
 pub mod jobs; // 加工结束主动播报（2026-11-02 用户决定）
 mod link; // n71 会话底下的设备连接：WebSocket 或常连模式
@@ -100,6 +101,12 @@ pub use debug_api::{
     DebugTtsRoleInfo, DebugTtsSynthOutput, DebugTtsSynthRequest, MAX_BENCH_WINDOW_MINUTES,
 };
 pub use goggle_bot::{BotPose, GoggleBotGifItem, ScreenCardStyle, cached_goggle_bot_gifs};
+pub use host_camera::{
+    CAMERA_LOOK_TOOL_NAME, CAMERA_TOOL_TIMEOUT, CameraCapture, CameraTools, HOST_VISION_TIMEOUT,
+    HostCameraAvailability, HostCameraError, HostCameraFrame, HostCameraKind, HostCameraSource,
+    LAN_CAPTURE_TIMEOUT, USB_CAPTURE_TIMEOUT, VoiceCamerasPolicy, VoiceCamerasPolicyProvider,
+    camera_look_tool_spec,
+};
 pub use jev::{
     DecisionClient, DecisionError, JevFilterOptions, OpenRouterDecisionClient, VoiceJevFilter,
 };
@@ -120,6 +127,7 @@ pub use timer::{
     timer_tool_spec,
 };
 pub use tools::{HostTools, ToolHost, ToolHostResult};
+pub use vision::{HostExplainError, HostExplainSuccess, HostLook};
 /// 设备登记状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -250,6 +258,8 @@ pub struct ServerConfig {
     pub music: Option<Arc<music::MusicIndex>>,
     /// NV12: independently opt-in HTTP image explanation, no device camera access.
     pub vision: Option<Arc<dyn vision::VisionFactory>>,
+    /// n235 主机摄像头采集源与实时策略（局域网 MJPEG + 仅外置 USB 摄像头）；默认 `None` 保持零回归现状。
+    pub camera_capture: Option<host_camera::CameraCapture>,
     /// NV10: optional opt-in memory service.
     pub memory: Option<Arc<memory::MemoryService>>,
     /// NV17：固件推送记录与文件；None 时 OTA 不下发固件、下载地址一律 404。
@@ -337,6 +347,7 @@ impl Default for ServerConfig {
             conversation: None,
             music: None,
             vision: None,
+            camera_capture: None,
             memory: None,
             firmware: None,
             vad: VadConfig::default(),
@@ -682,6 +693,8 @@ pub(crate) struct Shared {
     pub vision_failures: Arc<vision::VisionFailureStore>,
     /// 2026-11-07：桌面端「摄像头」标签页的内存帧与一次性抓拍票据。
     pub camera_preview: Arc<vision::CameraPreviewStore>,
+    /// n235 统一语音多源看图执行器（仅在宿主挂载 `ServerConfig::camera_capture` 时启用）。
+    pub host_look: Option<Arc<vision::HostLook>>,
     pub preview_store: Arc<preview_push::PreviewStore>,
     /// n61：待设备下载的唤醒词资源包（只在内存里，30 分钟过期）
     pub assets_store: wake_assets::AssetsStore,
@@ -1738,16 +1751,33 @@ impl VoiceServer {
         if let Some(conv) = config.conversation.as_ref() {
             conv.set_downlink_sample_rate(config.downlink_sample_rate);
         }
+        let vision_quotas = Arc::new(vision::VisionQuotas::default());
+        let vision_photos = Arc::new(vision::VisionPhotos::default());
+        let camera_preview = Arc::new(vision::CameraPreviewStore::default());
+        let host_look = config.camera_capture.clone().map(|capture| {
+            Arc::new(vision::HostLook::new(
+                capture,
+                config.vision.clone(),
+                vision_quotas.clone(),
+                vision_photos.clone(),
+                camera_preview.clone(),
+                config
+                    .conversation
+                    .as_ref()
+                    .and_then(|c| c.process_trace.clone()),
+            ))
+        });
         let shared = Arc::new(Shared {
             config: config.clone(),
             ws_port,
             http_port,
             mqtt_ports,
-            vision_quotas: Arc::new(vision::VisionQuotas::default()),
-            vision_photos: Arc::new(vision::VisionPhotos::default()),
+            vision_quotas,
+            vision_photos,
             strip_images_epoch: std::sync::atomic::AtomicU64::new(0),
             vision_failures: Arc::new(vision::VisionFailureStore::default()),
-            camera_preview: Arc::new(vision::CameraPreviewStore::default()),
+            camera_preview,
+            host_look,
             preview_store: Arc::new(preview_push::PreviewStore::default()),
             assets_store: wake_assets::AssetsStore::default(),
             notify_store: Default::default(),
@@ -2147,6 +2177,27 @@ impl VoiceServer {
     /// 清除指定设备的摄像头内存帧、待处理票据与最近错误（撤销设备或手动清空时调用）。
     pub fn clear_camera_frame(&self, device_id: &str) {
         self.shared.camera_preview.clear_device(device_id);
+    }
+
+    /// n235 读取主机摄像头（局域网 / 外置 USB）最近一次语音看图的纯内存展示帧；`after_seq` 命中时只返回 `unchanged: true`。
+    pub fn host_camera_frame_view(
+        &self,
+        kind: host_camera::HostCameraKind,
+        after_seq: Option<u64>,
+    ) -> serde_json::Value {
+        let snap = self.shared.camera_preview.host_snapshot(kind, after_seq);
+        serde_json::json!({
+            "running": self.runtime.is_some(),
+            "kind": kind.as_str(),
+            "unchanged": snap.unchanged,
+            "frame_seq": snap.frame_seq,
+            "frame": snap.frame,
+        })
+    }
+
+    /// n235 清除指定主机摄像头（局域网 / 外置 USB）的纯内存展示帧。
+    pub fn clear_host_camera_frame(&self, kind: host_camera::HostCameraKind) {
+        self.shared.camera_preview.clear_host_frame(kind);
     }
 
     /// 移除设备时清理服务端内存中绑定该设备的摄像头缓存、待接进对话的照片与待下载唤醒词/画风包（n134）。

@@ -251,15 +251,22 @@ impl VisionQuotas {
     }
 }
 
+#[derive(Debug, Clone)]
+struct VisionPhotoSlot {
+    photo: Photo,
+    session_id: Option<String>,
+}
+
 #[derive(Debug, Default)]
 struct VisionPhotosInner {
     min_generation: u64,
-    photos: std::collections::HashMap<String, Photo>,
+    photos: std::collections::HashMap<String, VisionPhotoSlot>,
 }
 
 /// 2026-10-16：视觉卡片打开“把照片留在对话上下文里”时，这一张照片暂存在这里，
 /// 由同一台设备的会话在下一轮开始时取走，作为一条多模态用户消息接进对话历史。
 /// Phase 4 / A11：附带单调 `min_generation` 地板；任何 `vision_auth_generation < min_generation` 的迟到旧照片在写入前即被原子丢弃。
+/// n235：绑定可选 `session_id`，重连后的新会话调用 `take_for_session` / `peek_message_for_session` 时自动拒绝上一会话迟到照片。
 /// 只在内存、按设备只留最新一张、总量与单张大小都有上限；不落盘、不进日志与事件。
 #[derive(Debug, Default)]
 pub struct VisionPhotos(Mutex<VisionPhotosInner>);
@@ -311,6 +318,11 @@ impl VisionPhotos {
     }
 
     pub fn put(&self, device: &str, photo: Photo) {
+        self.put_for_session(device, None, photo);
+    }
+
+    /// 绑定可选 `session_id` 暂存该设备最新一张照片（n235 防重连后上一会话迟到照片串入新会话）。
+    pub fn put_for_session(&self, device: &str, session_id: Option<&str>, photo: Photo) {
         if photo.data_url.len() > MAX_PHOTO_DATA_URL {
             return;
         }
@@ -324,10 +336,23 @@ impl VisionPhotos {
         if inner.photos.len() >= MAX_PHOTO_DEVICES && !inner.photos.contains_key(device) {
             return;
         }
-        inner.photos.insert(device.to_owned(), photo);
+        inner.photos.insert(
+            device.to_owned(),
+            VisionPhotoSlot {
+                photo,
+                session_id: session_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            },
+        );
     }
 
     pub fn put_if_absent(&self, device: &str, photo: Photo) {
+        self.put_if_absent_for_session(device, None, photo);
+    }
+
+    pub fn put_if_absent_for_session(&self, device: &str, session_id: Option<&str>, photo: Photo) {
         if photo.data_url.len() > MAX_PHOTO_DATA_URL {
             return;
         }
@@ -340,16 +365,53 @@ impl VisionPhotos {
         if inner.photos.contains_key(device) || inner.photos.len() >= MAX_PHOTO_DEVICES {
             return;
         }
-        inner.photos.insert(device.to_owned(), photo);
+        inner.photos.insert(
+            device.to_owned(),
+            VisionPhotoSlot {
+                photo,
+                session_id: session_id
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            },
+        );
     }
+
     /// 取走这台设备待接进上下文的照片（只交付一次；检查点 2：若已落后当前最小代次直接丢弃）。
     pub fn take(&self, device: &str) -> Option<Photo> {
         let mut inner = self.0.lock().ok()?;
-        let photo = inner.photos.remove(device)?;
-        if inner.min_generation > 0 && photo.vision_auth_generation < inner.min_generation {
+        let slot = inner.photos.remove(device)?;
+        if inner.min_generation > 0 && slot.photo.vision_auth_generation < inner.min_generation {
             return None;
         }
-        Some(photo)
+        Some(slot.photo)
+    }
+
+    /// 按会话编号取走该设备待接进上下文的照片：若暂存照片绑定了其他会话编号则丢弃并返回 `None`（n235）。
+    pub fn take_for_session(&self, device: &str, session_id: &str) -> Option<Photo> {
+        let mut inner = self.0.lock().ok()?;
+        let slot = inner.photos.remove(device)?;
+        if let Some(bound) = slot.session_id.as_deref()
+            && bound != session_id
+        {
+            return None;
+        }
+        if inner.min_generation > 0 && slot.photo.vision_auth_generation < inner.min_generation {
+            return None;
+        }
+        Some(slot.photo)
+    }
+
+    /// 仅当该设备暂存照片属于指定 `session_id` 时将其清空（断连收尾不误删重连新会话刚拍的照片）。
+    pub fn clear_session(&self, device: &str, session_id: &str) {
+        if let Ok(mut inner) = self.0.lock()
+            && inner
+                .photos
+                .get(device)
+                .is_some_and(|slot| slot.session_id.as_deref() == Some(session_id))
+        {
+            inner.photos.remove(device);
+        }
     }
 
     pub fn clear_all(&self) {
@@ -361,16 +423,43 @@ impl VisionPhotos {
     /// 预览待接进下一轮上下文的照片文本摘要（不消费照片、不克隆大图字节），供 Jev 预热对齐正式轮历史。
     pub fn peek_message(&self, device: &str) -> Option<moss_voice_providers::ChatMessage> {
         let inner = self.0.lock().ok()?;
-        let photo = inner.photos.get(device)?;
-        if inner.min_generation > 0 && photo.vision_auth_generation < inner.min_generation {
+        let slot = inner.photos.get(device)?;
+        if inner.min_generation > 0 && slot.photo.vision_auth_generation < inner.min_generation {
             return None;
         }
         Some(
             Photo {
-                question: photo.question.clone(),
-                text: photo.text.clone(),
+                question: slot.photo.question.clone(),
+                text: slot.photo.text.clone(),
                 data_url: String::new(),
-                vision_auth_generation: photo.vision_auth_generation,
+                vision_auth_generation: slot.photo.vision_auth_generation,
+            }
+            .into_message(),
+        )
+    }
+
+    /// 按会话编号预览待接进下一轮上下文的照片文本摘要：跨会话照片返回 `None`。
+    pub fn peek_message_for_session(
+        &self,
+        device: &str,
+        session_id: &str,
+    ) -> Option<moss_voice_providers::ChatMessage> {
+        let inner = self.0.lock().ok()?;
+        let slot = inner.photos.get(device)?;
+        if let Some(bound) = slot.session_id.as_deref()
+            && bound != session_id
+        {
+            return None;
+        }
+        if inner.min_generation > 0 && slot.photo.vision_auth_generation < inner.min_generation {
+            return None;
+        }
+        Some(
+            Photo {
+                question: slot.photo.question.clone(),
+                text: slot.photo.text.clone(),
+                data_url: String::new(),
+                vision_auth_generation: slot.photo.vision_auth_generation,
             }
             .into_message(),
         )
@@ -423,6 +512,11 @@ struct PendingCapture {
 struct CameraPreviewInner {
     next_seq: u64,
     frames: std::collections::HashMap<String, CameraFrame>,
+    /// n235 主机摄像头（局域网 / 外置 USB）纯内存展示槽，附带触发设备编号便于撤权清理。
+    host_frames: std::collections::HashMap<
+        crate::host_camera::HostCameraKind,
+        (Option<String>, CameraFrame),
+    >,
     tickets: std::collections::HashMap<String, PendingCapture>,
     recent_ticket_expiry: std::collections::HashMap<String, u64>,
     errors: std::collections::HashMap<String, (u64, String)>,
@@ -658,9 +752,101 @@ impl CameraPreviewStore {
         }
     }
 
+    /// 写入主机摄像头（局域网 / 外置 USB）最新纯内存展示帧，绝不落盘。
+    pub fn put_host_frame(
+        &self,
+        kind: crate::host_camera::HostCameraKind,
+        triggered_by_device: Option<&str>,
+        input: CameraFrameInput,
+        now: u64,
+    ) -> Option<u64> {
+        if input.data_url.is_empty() || input.data_url.len() > MAX_PHOTO_DATA_URL {
+            return None;
+        }
+        let Ok(mut inner) = self.0.lock() else {
+            return None;
+        };
+        inner.next_seq = inner.next_seq.saturating_add(1);
+        let seq = inner.next_seq;
+        inner.host_frames.insert(
+            kind,
+            (
+                triggered_by_device
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                CameraFrame {
+                    seq,
+                    captured_at: now,
+                    source: input.source.to_owned(),
+                    question: input.question,
+                    summary: input.summary,
+                    mime: input.mime,
+                    width: input.width,
+                    height: input.height,
+                    size_bytes: input.size_bytes,
+                    data_url: input.data_url,
+                },
+            ),
+        );
+        Some(seq)
+    }
+
+    pub fn host_snapshot(
+        &self,
+        kind: crate::host_camera::HostCameraKind,
+        after_seq: Option<u64>,
+    ) -> CameraFrameSnapshot {
+        let Ok(inner) = self.0.lock() else {
+            return CameraFrameSnapshot {
+                unchanged: false,
+                pending: false,
+                last_error: None,
+                error_seq: None,
+                frame_seq: None,
+                frame: None,
+            };
+        };
+        match inner.host_frames.get(&kind) {
+            Some((_, frame)) if after_seq == Some(frame.seq) => CameraFrameSnapshot {
+                unchanged: true,
+                pending: false,
+                last_error: None,
+                error_seq: None,
+                frame_seq: Some(frame.seq),
+                frame: None,
+            },
+            Some((_, frame)) => CameraFrameSnapshot {
+                unchanged: false,
+                pending: false,
+                last_error: None,
+                error_seq: None,
+                frame_seq: Some(frame.seq),
+                frame: Some(frame.clone()),
+            },
+            None => CameraFrameSnapshot {
+                unchanged: false,
+                pending: false,
+                last_error: None,
+                error_seq: None,
+                frame_seq: None,
+                frame: None,
+            },
+        }
+    }
+
+    pub fn clear_host_frame(&self, kind: crate::host_camera::HostCameraKind) {
+        if let Ok(mut inner) = self.0.lock() {
+            inner.host_frames.remove(&kind);
+        }
+    }
+
     pub fn clear_device(&self, device: &str) {
         if let Ok(mut inner) = self.0.lock() {
             inner.frames.remove(device);
+            inner
+                .host_frames
+                .retain(|_, (owner, _)| owner.as_deref() != Some(device));
             inner.tickets.remove(device);
             inner.recent_ticket_expiry.remove(device);
             inner.errors.remove(device);
@@ -670,6 +856,7 @@ impl CameraPreviewStore {
     pub fn clear_all(&self) {
         if let Ok(mut inner) = self.0.lock() {
             inner.frames.clear();
+            inner.host_frames.clear();
             inner.tickets.clear();
             inner.recent_ticket_expiry.clear();
             inner.errors.clear();
@@ -907,17 +1094,60 @@ fn image_error(status: StatusCode) -> Response {
     };
     fail(status, code)
 }
+#[derive(Clone)]
+enum VisionAuthGuard {
+    Http(HttpDevicePermit),
+    Session(Arc<std::sync::atomic::AtomicBool>),
+    AlwaysAllowed,
+}
+
+impl VisionAuthGuard {
+    async fn is_current(&self) -> bool {
+        match self {
+            Self::Http(permit) => permit.current().await,
+            Self::Session(flag) => flag.load(std::sync::atomic::Ordering::Acquire),
+            Self::AlwaysAllowed => true,
+        }
+    }
+}
+
 #[derive(Debug)]
 enum GuardedVisionError {
     Timeout,
     Revoked,
     Disabled,
 }
+
+async fn validate_image_async(mime: &str, bytes: &[u8]) -> Result<(u32, u32), StatusCode> {
+    let owned = bytes.to_vec();
+    let mime = mime.to_owned();
+    match tokio::task::spawn_blocking(move || validate_image(&owned, &mime)).await {
+        Ok(res) => res,
+        Err(_) => Err(StatusCode::UNPROCESSABLE_ENTITY),
+    }
+}
+
+async fn open_vision_session(factory: &Arc<dyn VisionFactory>) -> Option<VisionSession> {
+    let f = factory.clone();
+    tokio::task::spawn_blocking(move || f.open())
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn still_current_async(factory: &Arc<dyn VisionFactory>, generation: u64) -> bool {
+    let f = factory.clone();
+    matches!(
+        tokio::task::spawn_blocking(move || f.still_current(generation)).await,
+        Ok(true)
+    )
+}
+
 // Dropping this future also drops the provider request. Authorization/config
-// revocation must not leave a 30-second model request running with old access.
-async fn guarded_explain(
+// revocation must not leave a model request running with old access.
+async fn guarded_explain_with(
     snapshot: &VisionSession,
-    permit: &HttpDevicePermit,
+    auth: &VisionAuthGuard,
     factory: Arc<dyn VisionFactory>,
     question: &str,
     mime: &str,
@@ -932,18 +1162,207 @@ async fn guarded_explain(
     checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            result=&mut task=>return Ok(result),
-            _=&mut deadline=>return Err(GuardedVisionError::Timeout),
-            _=checks.tick()=>{
-                if !permit.current().await{return Err(GuardedVisionError::Revoked);}
-                let factory=factory.clone();let generation=snapshot.generation;
-                if !matches!(tokio::task::spawn_blocking(move||factory.still_current(generation)).await,Ok(true)) {
+            result = &mut task => return Ok(result),
+            _ = &mut deadline => return Err(GuardedVisionError::Timeout),
+            _ = checks.tick() => {
+                if !auth.is_current().await {
+                    return Err(GuardedVisionError::Revoked);
+                }
+                if !still_current_async(&factory, snapshot.generation).await {
                     return Err(GuardedVisionError::Disabled);
                 }
             }
         }
     }
 }
+
+#[cfg(test)]
+async fn guarded_explain(
+    snapshot: &VisionSession,
+    permit: &HttpDevicePermit,
+    factory: Arc<dyn VisionFactory>,
+    question: &str,
+    mime: &str,
+    bytes: &[u8],
+    timeout: Duration,
+) -> Result<Result<String, VisionFailure>, GuardedVisionError> {
+    guarded_explain_with(
+        snapshot,
+        &VisionAuthGuard::Http(permit.clone()),
+        factory,
+        question,
+        mime,
+        bytes,
+        timeout,
+    )
+    .await
+}
+
+struct VisionInferenceSuccess {
+    clean_text: String,
+    data_url: String,
+    generation: u64,
+    vision_ms: u64,
+}
+
+enum VisionInferenceError {
+    Revoked,
+    Disabled,
+    Timeout,
+    UnsupportedImage,
+    Failed {
+        code: &'static str,
+        detail: String,
+        kind: VisionFailKind,
+    },
+}
+
+/// 小智 HTTP 看图与主机摄像头（LAN / 外置 USB）共用的零重复核心推理管线：
+/// 代次/授权护栏推理 → 结束复核授权与代次 → 封闭失败枚举归一。
+async fn run_guarded_vision_inference(
+    snapshot: &VisionSession,
+    auth: &VisionAuthGuard,
+    factory: &Arc<dyn VisionFactory>,
+    question: &str,
+    mime: &str,
+    bytes: &[u8],
+    timeout: Duration,
+) -> Result<VisionInferenceSuccess, VisionInferenceError> {
+    let began = Instant::now();
+    let result = guarded_explain_with(
+        snapshot,
+        auth,
+        factory.clone(),
+        question,
+        mime,
+        bytes,
+        timeout,
+    )
+    .await;
+    let vision_ms = began.elapsed().as_millis() as u64;
+    if !auth.is_current().await {
+        return Err(VisionInferenceError::Revoked);
+    }
+    let generation = snapshot.generation;
+    if !still_current_async(factory, generation).await {
+        return Err(VisionInferenceError::Disabled);
+    }
+    match result {
+        Ok(Ok(text)) if !text.trim().is_empty() => {
+            let clean_text: String = text.chars().take(2000).collect();
+            let data_url = moss_voice_providers::vision::data_url(mime, bytes);
+            Ok(VisionInferenceSuccess {
+                clean_text,
+                data_url,
+                generation,
+                vision_ms,
+            })
+        }
+        Err(GuardedVisionError::Revoked) => Err(VisionInferenceError::Revoked),
+        Err(GuardedVisionError::Disabled) => Err(VisionInferenceError::Disabled),
+        Err(GuardedVisionError::Timeout) | Ok(Err(VisionFailure::Timeout)) => {
+            Err(VisionInferenceError::Timeout)
+        }
+        Ok(Err(VisionFailure::UnsupportedImage)) => Err(VisionInferenceError::UnsupportedImage),
+        other => {
+            let (detail, code, kind) = match other {
+                Ok(Ok(_)) => {
+                    let detail = MalformedDetail {
+                        kind: MalformedKind::EmptyContent,
+                        finish_reason: VisionFinishReason::Unknown,
+                        has_reasoning: false,
+                        content_type: VisionContentType::Unknown,
+                    };
+                    (
+                        "empty_answer".to_owned(),
+                        "vision_model_invalid_response",
+                        VisionFailKind::Malformed(detail),
+                    )
+                }
+                Ok(Err(failure)) => {
+                    let kind = match failure {
+                        VisionFailure::Configuration => VisionFailKind::Configuration,
+                        VisionFailure::Auth => VisionFailKind::Auth,
+                        VisionFailure::Timeout => VisionFailKind::Timeout,
+                        VisionFailure::UnsupportedImage => VisionFailKind::UnsupportedImage,
+                        VisionFailure::Upstream => VisionFailKind::Upstream,
+                        VisionFailure::Malformed(d) => VisionFailKind::Malformed(d),
+                    };
+                    (format!("{failure:?}"), failure.code(), kind)
+                }
+                Err(guard) => (
+                    format!("{guard:?}"),
+                    "vision_model_error",
+                    VisionFailKind::Upstream,
+                ),
+            };
+            Err(VisionInferenceError::Failed { code, detail, kind })
+        }
+    }
+}
+
+/// 统一的 `keep_in_history` 写入与 32×32 后台异步多模态探测调度（绑定 `session_id` 与单调代次）。
+#[allow(clippy::too_many_arguments)]
+async fn commit_history_photo_or_probe(
+    photos: Arc<VisionPhotos>,
+    factory: Arc<dyn VisionFactory>,
+    auth: VisionAuthGuard,
+    device_id: String,
+    session_id: Option<String>,
+    photo_entry: Photo,
+    generation: u64,
+    allow_write: bool,
+) {
+    if !allow_write {
+        return;
+    }
+    let factory_check = factory.clone();
+    let already_allowed = tokio::task::spawn_blocking(move || {
+        factory_check.still_current(generation) && factory_check.keep_in_history()
+    })
+    .await
+    .ok()
+    .unwrap_or(false);
+    if already_allowed {
+        photos.put_for_session(&device_id, session_id.as_deref(), photo_entry);
+        return;
+    }
+    let factory_probe = factory.clone();
+    let probe = tokio::task::spawn_blocking(move || factory_probe.dialog_history_probe())
+        .await
+        .ok()
+        .flatten();
+    if let Some(probe_provider) = probe {
+        tokio::spawn(async move {
+            let Some(png) = synthetic_probe_png() else {
+                return;
+            };
+            let probe_ok = matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(6),
+                    probe_provider.explain("请仅用一句话描述此测试图像。", "image/png", &png),
+                )
+                .await,
+                Ok(Ok(_))
+            );
+            if !probe_ok || !auth.is_current().await {
+                return;
+            }
+            if !still_current_async(&factory, generation).await {
+                return;
+            }
+            let f_keep = factory.clone();
+            let keep_now = tokio::task::spawn_blocking(move || f_keep.keep_in_history())
+                .await
+                .ok()
+                .unwrap_or(false);
+            if keep_now && auth.is_current().await {
+                photos.put_if_absent_for_session(&device_id, session_id.as_deref(), photo_entry);
+            }
+        });
+    }
+}
+
 async fn explain(
     State(shared): State<Arc<Shared>>,
     Extension(permit): Extension<HttpDevicePermit>,
@@ -958,6 +1377,11 @@ async fn explain(
         return retry();
     };
     let _guard = guard;
+    let captured_session_id = shared
+        .device_requests
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&permit.device).map(|h| h.session_id.clone()));
     let mut question: Option<String> = None;
     let mut image: Option<(String, Vec<u8>)> = None;
     let mut count = 0;
@@ -1039,21 +1463,11 @@ async fn explain(
         return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_multipart_missing");
     };
     // CPU/image decoding is also isolated from the audio event loop.
-    let validated = tokio::task::spawn_blocking({
-        let owned = bytes.clone();
-        let mime = mime.clone();
-        move || validate_image(&owned, &mime)
-    })
-    .await;
-    let (w, h) = match validated {
-        Ok(Ok(dim)) => dim,
-        Ok(Err(status)) => {
+    let (w, h) = match validate_image_async(&mime, &bytes).await {
+        Ok(dim) => dim,
+        Err(status) => {
             record_bad_image(Some(&question));
             return image_error(status);
-        }
-        Err(_) => {
-            record_bad_image(Some(&question));
-            return fail(StatusCode::UNPROCESSABLE_ENTITY, "vision_image_invalid");
         }
     };
     if !permit.current().await {
@@ -1114,9 +1528,7 @@ async fn explain(
         record_vision_disabled_trace(&shared, &permit.device);
         return fail(StatusCode::FORBIDDEN, "vision_disabled");
     };
-    let factory_for_open = factory.clone();
-    let Ok(Some(snapshot)) = tokio::task::spawn_blocking(move || factory_for_open.open()).await
-    else {
+    let Some(snapshot) = open_vision_session(&factory).await else {
         shared
             .vision_failures
             .record(&permit.device, VisionFailKind::Disabled, permit.started_at);
@@ -1159,33 +1571,20 @@ async fn explain(
             trace.record("voice", &flow, "vision_start", &step, data);
             (trace, turn, flow)
         });
-    let result = guarded_explain(
+    let auth = VisionAuthGuard::Http(permit.clone());
+    let inference = run_guarded_vision_inference(
         &snapshot,
-        &permit,
-        factory.clone(),
+        &auth,
+        &factory,
         &question,
         &mime,
         &bytes,
         MODEL_TIMEOUT,
     )
     .await;
-    if !permit.current().await {
-        return fail(StatusCode::FORBIDDEN, "vision_revoked");
-    }
-    let generation = snapshot.generation;
-    let factory_for_current = factory.clone();
-    if !matches!(
-        tokio::task::spawn_blocking(move || factory_for_current.still_current(generation)).await,
-        Ok(true)
-    ) {
-        shared
-            .vision_failures
-            .record(&permit.device, VisionFailKind::Disabled, permit.started_at);
-        record_vision_disabled_trace(&shared, &permit.device);
-        return fail(StatusCode::FORBIDDEN, "vision_disabled");
-    }
     // 只有设备仍被允许且看图开关未关闭时才允许写入过程记录与照片附件，先脱敏再拼可读 step；
     // 同一次看图的开始、照片与结束固定在同一目录，避免中途切换保存位置把它们拆散。
+    // n235 用户明确选定选项 B：保留小智自带摄像头成功看图时的 `trace.save_file("voice", "camera-photo", ...)`。
     let record_vision_trace = |answer: Option<String>, error: Option<String>| {
         let (trace, turn, flow) = match trace_turn.clone() {
             Some(begun) => begun,
@@ -1260,32 +1659,25 @@ async fn explain(
             trace.record("voice", &flow, "vision", &step, data);
         }
     };
-    match result {
-        Ok(Ok(text)) if !text.trim().is_empty() => {
-            let clean_text: String = text.chars().take(2000).collect();
-            let url = moss_voice_providers::vision::data_url(&mime, &bytes);
+    match inference {
+        Ok(ok) => {
+            let clean_text = ok.clean_text;
+            let url = ok.data_url;
+            let generation = ok.generation;
             let photo_entry = Photo {
                 question: question.chars().take(200).collect(),
                 text: clean_text.chars().take(400).collect(),
                 data_url: url.clone(),
                 vision_auth_generation: generation,
             };
-            // 2026-10-16 / n229 P1 / Phase 4 A11：看图成功后再评估 keep_in_history 与单调代次（检查点 1：写入前复核）
-            let factory_check = factory.clone();
-            let already_allowed = tokio::task::spawn_blocking(move || {
-                factory_check.still_current(generation) && factory_check.keep_in_history()
-            })
-            .await
-            .ok()
-            .unwrap_or(false);
-            let mut deferred_probe = None;
-            if already_allowed {
-                // 2026-10-16：只有用户明确打开“把照片留在对话上下文里”才交给会话；
-                // 只留内存、按设备只留最新一张，不落盘、不进日志与事件。
-                shared.vision_photos.put(&permit.device, photo_entry);
-            } else {
-                deferred_probe = Some(photo_entry);
-            }
+            // n235：若设备在推理期间已重连到新会话，禁止把旧会话迟到照片写入新会话上下文。
+            let session_still_matches = match captured_session_id.as_deref() {
+                Some(captured) => shared.device_requests.lock().ok().is_none_or(|map| {
+                    map.get(&permit.device)
+                        .is_none_or(|h| h.session_id == captured)
+                }),
+                None => true,
+            };
             shared.camera_preview.put_frame(
                 &permit.device,
                 CameraFrameInput {
@@ -1300,6 +1692,17 @@ async fn explain(
                 },
                 unix_now(),
             );
+            commit_history_photo_or_probe(
+                shared.vision_photos.clone(),
+                factory.clone(),
+                auth.clone(),
+                permit.device.clone(),
+                captured_session_id.clone(),
+                photo_entry,
+                generation,
+                session_still_matches,
+            )
+            .await;
             if !permit.current().await {
                 shared.camera_preview.clear_device(&permit.device);
                 let _ = shared.vision_photos.take(&permit.device);
@@ -1307,62 +1710,10 @@ async fn explain(
             }
             record_vision_trace(Some(clean_text.clone()), None);
             shared.vision_failures.clear(&permit.device);
-            if let Some(photo_entry) = deferred_probe {
-                let factory_probe = factory.clone();
-                let probe =
-                    tokio::task::spawn_blocking(move || factory_probe.dialog_history_probe())
-                        .await
-                        .ok()
-                        .flatten();
-                if let Some(probe_provider) = probe {
-                    let bg_shared = shared.clone();
-                    let bg_factory = factory.clone();
-                    let bg_permit = permit;
-                    tokio::spawn(async move {
-                        let Some(png) = synthetic_probe_png() else {
-                            return;
-                        };
-                        let probe_ok = matches!(
-                            tokio::time::timeout(
-                                Duration::from_secs(6),
-                                probe_provider.explain(
-                                    "请仅用一句话描述此测试图像。",
-                                    "image/png",
-                                    &png,
-                                ),
-                            )
-                            .await,
-                            Ok(Ok(_))
-                        );
-                        if !probe_ok || !bg_permit.current().await {
-                            return;
-                        }
-                        let f_cur = bg_factory.clone();
-                        let still_ok = matches!(
-                            tokio::task::spawn_blocking(move || f_cur.still_current(generation))
-                                .await,
-                            Ok(true)
-                        );
-                        if !still_ok {
-                            return;
-                        }
-                        let keep_now =
-                            tokio::task::spawn_blocking(move || bg_factory.keep_in_history())
-                                .await
-                                .ok()
-                                .unwrap_or(false);
-                        if keep_now && bg_permit.current().await {
-                            bg_shared
-                                .vision_photos
-                                .put_if_absent(&bg_permit.device, photo_entry);
-                        }
-                    });
-                }
-            }
             response(StatusCode::OK, json!({"success":true,"text":clean_text}))
         }
-        Err(GuardedVisionError::Revoked) => fail(StatusCode::FORBIDDEN, "vision_revoked"),
-        Err(GuardedVisionError::Disabled) => {
+        Err(VisionInferenceError::Revoked) => fail(StatusCode::FORBIDDEN, "vision_revoked"),
+        Err(VisionInferenceError::Disabled) => {
             shared.vision_failures.record(
                 &permit.device,
                 VisionFailKind::Disabled,
@@ -1371,7 +1722,7 @@ async fn explain(
             record_vision_disabled_trace(&shared, &permit.device);
             fail(StatusCode::FORBIDDEN, "vision_disabled")
         }
-        Err(GuardedVisionError::Timeout) | Ok(Err(VisionFailure::Timeout)) => {
+        Err(VisionInferenceError::Timeout) => {
             shared.vision_failures.record(
                 &permit.device,
                 VisionFailKind::Timeout,
@@ -1380,7 +1731,7 @@ async fn explain(
             record_vision_trace(None, Some("timeout".into()));
             fail(StatusCode::GATEWAY_TIMEOUT, "vision_model_timeout")
         }
-        Ok(Err(VisionFailure::UnsupportedImage)) => {
+        Err(VisionInferenceError::UnsupportedImage) => {
             shared.vision_failures.record(
                 &permit.device,
                 VisionFailKind::UnsupportedImage,
@@ -1389,44 +1740,840 @@ async fn explain(
             record_vision_trace(None, Some("unsupported_image".into()));
             fail(StatusCode::BAD_REQUEST, "vision_model_unsupported_image")
         }
-        other => {
-            let (detail, code, kind) = match other {
-                Ok(Ok(_)) => {
-                    let detail = MalformedDetail {
-                        kind: MalformedKind::EmptyContent,
-                        finish_reason: VisionFinishReason::Unknown,
-                        has_reasoning: false,
-                        content_type: VisionContentType::Unknown,
-                    };
-                    (
-                        "empty_answer".to_owned(),
-                        "vision_model_invalid_response",
-                        VisionFailKind::Malformed(detail),
-                    )
-                }
-                Ok(Err(failure)) => {
-                    let kind = match failure {
-                        VisionFailure::Configuration => VisionFailKind::Configuration,
-                        VisionFailure::Auth => VisionFailKind::Auth,
-                        VisionFailure::Timeout => VisionFailKind::Timeout,
-                        VisionFailure::UnsupportedImage => VisionFailKind::UnsupportedImage,
-                        VisionFailure::Upstream => VisionFailKind::Upstream,
-                        VisionFailure::Malformed(d) => VisionFailKind::Malformed(d),
-                    };
-                    (format!("{failure:?}"), failure.code(), kind)
-                }
-                Err(guard) => (
-                    format!("{guard:?}"),
-                    "vision_model_error",
-                    VisionFailKind::Upstream,
-                ),
-            };
+        Err(VisionInferenceError::Failed { code, detail, kind }) => {
             shared
                 .vision_failures
                 .record(&permit.device, kind, permit.started_at);
             record_vision_trace(None, Some(detail));
             fail(StatusCode::BAD_GATEWAY, code)
         }
+    }
+}
+
+/// 主机摄像头（LAN / 外置 USB）视觉推理成功返回（纯内存，不落盘）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostExplainSuccess {
+    pub text: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: usize,
+    pub capture_ms: u64,
+    pub vision_ms: u64,
+}
+
+/// 主机摄像头（LAN / 外置 USB）视觉推理失败原因（封闭枚举，不含 URL/IP/凭据/USB 硬件 ID）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostExplainError {
+    Busy,
+    Revoked,
+    Disabled,
+    InvalidImage,
+    Timeout,
+    UnsupportedImage,
+    Auth,
+    Configuration,
+    Upstream,
+    Malformed(MalformedDetail),
+}
+
+impl HostExplainError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Busy => "vision_busy",
+            Self::Revoked => "vision_revoked",
+            Self::Disabled => "vision_disabled",
+            Self::InvalidImage => "vision_image_invalid",
+            Self::Timeout => "vision_model_timeout",
+            Self::UnsupportedImage => "vision_model_unsupported_image",
+            Self::Auth => "vision_model_auth",
+            Self::Configuration => "vision_model_configuration",
+            Self::Upstream => "vision_model_upstream",
+            Self::Malformed(_) => "vision_model_invalid_response",
+        }
+    }
+
+    pub fn to_spoken_zh(self, kind: crate::host_camera::HostCameraKind) -> String {
+        let label = kind.label_zh();
+        match self {
+            Self::Busy => format!("{label}画面已拿到，但当前已有另一张照片正在识别，请稍后再试。"),
+            Self::Revoked => "当前设备授权已撤销，无法完成看图。".to_owned(),
+            Self::Disabled => {
+                "电脑端 MOSS 视觉看图未开启，或当前模型不支持看图，请先在电脑 MOSS 语音中心的视觉理解设置里开启并配置多模态视觉模型。"
+                    .to_owned()
+            }
+            Self::InvalidImage => format!("{label}传回的图像格式或尺寸不符合要求，请稍后再试。"),
+            Self::Timeout => format!("{label}画面已拍到，但视觉模型响应超时，请稍后再试。"),
+            Self::UnsupportedImage => format!(
+                "{label}画面已拍到，但当前使用的模型不支持看图，请在电脑 MOSS 语音中心配置多模态视觉模型。"
+            ),
+            Self::Auth => format!(
+                "{label}画面已拍到，但视觉模型鉴权失败，请在电脑 MOSS 语音中心核对视觉模型密钥。"
+            ),
+            Self::Configuration => format!(
+                "{label}画面已拍到，但视觉模型配置无效，请在电脑 MOSS 语音中心检查视觉模型地址与名称。"
+            ),
+            Self::Upstream => format!("{label}画面已拍到，但视觉模型服务返回异常，请稍后再试。"),
+            Self::Malformed(detail)
+                if detail.finish_reason == VisionFinishReason::ContentFilter =>
+            {
+                format!("{label}画面已拍到，但视觉模型因内容审核未返回描述，请换个角度或说明想看的具体物体。")
+            }
+            Self::Malformed(_) => {
+                format!("{label}画面已拍到，但视觉模型未返回可用描述，请稍后再试。")
+            }
+        }
+    }
+}
+
+/// 统一多源语音看图执行器（n235）：
+/// - 统筹小智自带、局域网 MJPEG 与仅外置 USB 摄像头（绝不调用电脑内置摄像头）；
+/// - 与小智 HTTP `/mcp/vision/explain` 共用同一份 `VisionQuotas`、`VisionPhotos`（带 `session_id`）、
+///   `CameraPreviewStore` 展示槽与 `run_guarded_vision_inference` 推理护栏；
+/// - 主机摄像头（LAN / USB）照片全程纯内存，绝不落盘、绝不调 `trace.save_file`。
+pub struct HostLook {
+    capture: crate::host_camera::CameraCapture,
+    vision: Option<Arc<dyn VisionFactory>>,
+    quotas: Arc<VisionQuotas>,
+    photos: Arc<VisionPhotos>,
+    camera_preview: Arc<CameraPreviewStore>,
+    process_trace: Option<laser_runtime::ProcessTrace>,
+}
+
+impl HostLook {
+    pub fn new(
+        capture: crate::host_camera::CameraCapture,
+        vision: Option<Arc<dyn VisionFactory>>,
+        quotas: Arc<VisionQuotas>,
+        photos: Arc<VisionPhotos>,
+        camera_preview: Arc<CameraPreviewStore>,
+        process_trace: Option<laser_runtime::ProcessTrace>,
+    ) -> Self {
+        Self {
+            capture,
+            vision,
+            quotas,
+            photos,
+            camera_preview,
+            process_trace,
+        }
+    }
+
+    pub fn policy(&self) -> crate::host_camera::VoiceCamerasPolicy {
+        (self.capture.policy)()
+    }
+
+    pub fn any_host_camera_enabled(&self) -> bool {
+        self.policy().any_host_camera_enabled()
+    }
+
+    pub async fn vision_ready(&self) -> bool {
+        let Some(factory) = self.vision.clone() else {
+            return false;
+        };
+        matches!(
+            tokio::task::spawn_blocking(move || factory.ready()).await,
+            Ok(true)
+        )
+    }
+
+    fn compute_availability_sync(
+        source: &dyn crate::host_camera::HostCameraSource,
+        device_id: &str,
+        has_xiaozhi_camera: bool,
+        policy: &crate::host_camera::VoiceCamerasPolicy,
+    ) -> crate::conversation::CameraAvailability {
+        let xiaozhi_reason =
+            (!has_xiaozhi_camera).then(|| "当前这台小智设备未上报摄像头功能".to_owned());
+        if !policy.allows_device(device_id) {
+            return crate::conversation::CameraAvailability {
+                xiaozhi: has_xiaozhi_camera,
+                lan: false,
+                usb: false,
+                xiaozhi_reason,
+                lan_reason: Some(if policy.lan_enabled {
+                    "当前这台小智设备未被允许调用局域网摄像头，请在电脑 MOSS 语音中心的摄像头设置中放行"
+                        .to_owned()
+                } else {
+                    "局域网摄像头未开启".to_owned()
+                }),
+                usb_reason: Some(if policy.usb_enabled {
+                    "当前这台小智设备未被允许调用外置 USB 摄像头，请在电脑 MOSS 语音中心的摄像头设置中放行"
+                        .to_owned()
+                } else {
+                    "外置 USB 摄像头未开启".to_owned()
+                }),
+            };
+        }
+        let host = source.availability(policy);
+        let lan_available = policy.lan_enabled && host.lan_available;
+        let lan_reason = if lan_available {
+            None
+        } else if !policy.lan_enabled {
+            Some("局域网摄像头未开启".to_owned())
+        } else {
+            host.lan_reason
+                .or_else(|| Some("局域网摄像头当前不可用，请检查配置与网络连接".to_owned()))
+        };
+        let has_selected_usb = !policy.usb_device_id.trim().is_empty();
+        let usb_available = policy.usb_enabled && has_selected_usb && host.usb_available;
+        let usb_reason = if usb_available {
+            None
+        } else if !policy.usb_enabled {
+            Some("外置 USB 摄像头未开启".to_owned())
+        } else if !has_selected_usb {
+            Some("尚未在电脑 MOSS 语音中心选定外置 USB 摄像头（不会调用电脑内置摄像头）".to_owned())
+        } else {
+            host.usb_reason.or_else(|| {
+                Some("选定的外置 USB 摄像头当前不可用（不会调用电脑内置摄像头）".to_owned())
+            })
+        };
+        crate::conversation::CameraAvailability {
+            xiaozhi: has_xiaozhi_camera,
+            lan: lan_available,
+            usb: usb_available,
+            xiaozhi_reason,
+            lan_reason,
+            usb_reason,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_host_vision_trace(
+        &self,
+        context: &crate::conversation::ToolContext,
+        turn_trace: Option<&crate::conversation::TurnTrace>,
+        kind: crate::host_camera::HostCameraKind,
+        width: u32,
+        height: u32,
+        bytes_len: usize,
+        capture_ms: u64,
+        vision_ms: u64,
+        answer: Option<&str>,
+        error: Option<&str>,
+    ) {
+        // 严守隐私边界：主机摄像头照片全程纯内存，绝不调 trace.save_file，绝不写入字节/URL/IP/凭据/USB 硬件 ID。
+        let (trace, turn, flow) = if let Some(tt) = turn_trace
+            && let Some(t) = tt.trace.as_ref().filter(|t| t.enabled())
+        {
+            (t.clone(), tt.turn, tt.flow.clone())
+        } else if let Some(t) = self.process_trace.as_ref().filter(|t| t.enabled()) {
+            (
+                t.scoped(),
+                0,
+                crate::session::device_flow(&context.device_id),
+            )
+        } else {
+            return;
+        };
+        let mut data = if let Some(answer_text) = answer {
+            json!({
+                "device_id": context.device_id,
+                "session_id": context.session_id,
+                "turn": turn,
+                "source": kind.as_str(),
+                "width": width,
+                "height": height,
+                "bytes": bytes_len,
+                "capture_ms": capture_ms,
+                "vision_ms": vision_ms,
+                "answer": answer_text,
+                "error": Value::Null,
+            })
+        } else {
+            json!({
+                "device_id": context.device_id,
+                "session_id": context.session_id,
+                "turn": turn,
+                "source": kind.as_str(),
+                "width": width,
+                "height": height,
+                "bytes": bytes_len,
+                "capture_ms": capture_ms,
+                "vision_ms": vision_ms,
+                "error": error.unwrap_or("unknown"),
+            })
+        };
+        crate::session::scrub_trace_value(&mut data);
+        let step = if answer.is_some() {
+            format!(
+                "{}纯内存看图完成（{width}×{height}，{bytes_len} B，采集 {capture_ms} ms / 识别 {vision_ms} ms）→ 回答「{}」",
+                kind.label_zh(),
+                data["answer"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
+            )
+        } else {
+            format!(
+                "{}看图失败（采集 {capture_ms} ms / 识别 {vision_ms} ms）：{}",
+                kind.label_zh(),
+                data["error"].as_str().unwrap_or("unknown")
+            )
+        };
+        trace.record("voice", &flow, "vision", &step, data);
+    }
+
+    /// 对主机摄像头（LAN / 外置 USB）已采集的纯内存帧执行统一校验、配额、代次护栏与视觉推理。
+    /// 绝不落盘、绝不调 `trace.save_file`。
+    pub async fn explain_host_frame(
+        &self,
+        context: &crate::conversation::ToolContext,
+        kind: crate::host_camera::HostCameraKind,
+        question: &str,
+        frame: crate::host_camera::HostCameraFrame,
+        permission: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Result<HostExplainSuccess, HostExplainError> {
+        self.explain_host_frame_with_trace(context, kind, question, frame, permission, None)
+            .await
+    }
+
+    pub(crate) async fn explain_host_frame_with_trace(
+        &self,
+        context: &crate::conversation::ToolContext,
+        kind: crate::host_camera::HostCameraKind,
+        question: &str,
+        frame: crate::host_camera::HostCameraFrame,
+        permission: Option<Arc<std::sync::atomic::AtomicBool>>,
+        turn_trace: Option<crate::conversation::TurnTrace>,
+    ) -> Result<HostExplainSuccess, HostExplainError> {
+        let auth = match permission {
+            Some(flag) => VisionAuthGuard::Session(flag),
+            None => VisionAuthGuard::AlwaysAllowed,
+        };
+        if !auth.is_current().await {
+            return Err(HostExplainError::Revoked);
+        }
+        let Some(_quota) = self.quotas.take(&context.device_id) else {
+            self.emit_host_vision_trace(
+                context,
+                turn_trace.as_ref(),
+                kind,
+                frame.width,
+                frame.height,
+                frame.bytes.len(),
+                frame.capture_ms,
+                0,
+                None,
+                Some("vision_busy"),
+            );
+            return Err(HostExplainError::Busy);
+        };
+        let bytes_len = frame.bytes.len();
+        let (w, h) = match validate_image_async(&frame.mime, &frame.bytes).await {
+            Ok(dim) => dim,
+            Err(_) => {
+                self.emit_host_vision_trace(
+                    context,
+                    turn_trace.as_ref(),
+                    kind,
+                    0,
+                    0,
+                    bytes_len,
+                    frame.capture_ms,
+                    0,
+                    None,
+                    Some("vision_image_invalid"),
+                );
+                return Err(HostExplainError::InvalidImage);
+            }
+        };
+        if !auth.is_current().await {
+            return Err(HostExplainError::Revoked);
+        }
+        let Some(factory) = self.vision.clone() else {
+            self.emit_host_vision_trace(
+                context,
+                turn_trace.as_ref(),
+                kind,
+                w,
+                h,
+                bytes_len,
+                frame.capture_ms,
+                0,
+                None,
+                Some("vision_disabled"),
+            );
+            return Err(HostExplainError::Disabled);
+        };
+        let Some(snapshot) = open_vision_session(&factory).await else {
+            self.emit_host_vision_trace(
+                context,
+                turn_trace.as_ref(),
+                kind,
+                w,
+                h,
+                bytes_len,
+                frame.capture_ms,
+                0,
+                None,
+                Some("vision_disabled"),
+            );
+            return Err(HostExplainError::Disabled);
+        };
+        let inference = run_guarded_vision_inference(
+            &snapshot,
+            &auth,
+            &factory,
+            question,
+            &frame.mime,
+            &frame.bytes,
+            crate::host_camera::HOST_VISION_TIMEOUT,
+        )
+        .await;
+        match inference {
+            Ok(ok) => {
+                let photo_entry = Photo {
+                    question: question.chars().take(200).collect(),
+                    text: ok.clean_text.chars().take(400).collect(),
+                    data_url: ok.data_url.clone(),
+                    vision_auth_generation: ok.generation,
+                };
+                self.camera_preview.put_host_frame(
+                    kind,
+                    Some(&context.device_id),
+                    CameraFrameInput {
+                        source: kind.preview_source_tag(),
+                        question: question.chars().take(200).collect(),
+                        summary: ok.clean_text.chars().take(600).collect(),
+                        mime: frame.mime.clone(),
+                        width: w,
+                        height: h,
+                        size_bytes: bytes_len,
+                        data_url: ok.data_url,
+                    },
+                    unix_now(),
+                );
+                commit_history_photo_or_probe(
+                    self.photos.clone(),
+                    factory.clone(),
+                    auth.clone(),
+                    context.device_id.clone(),
+                    Some(context.session_id.clone()),
+                    photo_entry,
+                    ok.generation,
+                    true,
+                )
+                .await;
+                if !auth.is_current().await {
+                    self.camera_preview.clear_device(&context.device_id);
+                    self.photos
+                        .clear_session(&context.device_id, &context.session_id);
+                    return Err(HostExplainError::Revoked);
+                }
+                self.emit_host_vision_trace(
+                    context,
+                    turn_trace.as_ref(),
+                    kind,
+                    w,
+                    h,
+                    bytes_len,
+                    frame.capture_ms,
+                    ok.vision_ms,
+                    Some(&ok.clean_text),
+                    None,
+                );
+                Ok(HostExplainSuccess {
+                    text: ok.clean_text,
+                    width: w,
+                    height: h,
+                    bytes: bytes_len,
+                    capture_ms: frame.capture_ms,
+                    vision_ms: ok.vision_ms,
+                })
+            }
+            Err(VisionInferenceError::Revoked) => Err(HostExplainError::Revoked),
+            Err(VisionInferenceError::Disabled) => {
+                self.emit_host_vision_trace(
+                    context,
+                    turn_trace.as_ref(),
+                    kind,
+                    w,
+                    h,
+                    bytes_len,
+                    frame.capture_ms,
+                    0,
+                    None,
+                    Some("vision_disabled"),
+                );
+                Err(HostExplainError::Disabled)
+            }
+            Err(VisionInferenceError::Timeout) => {
+                self.emit_host_vision_trace(
+                    context,
+                    turn_trace.as_ref(),
+                    kind,
+                    w,
+                    h,
+                    bytes_len,
+                    frame.capture_ms,
+                    0,
+                    None,
+                    Some("vision_model_timeout"),
+                );
+                Err(HostExplainError::Timeout)
+            }
+            Err(VisionInferenceError::UnsupportedImage) => {
+                self.emit_host_vision_trace(
+                    context,
+                    turn_trace.as_ref(),
+                    kind,
+                    w,
+                    h,
+                    bytes_len,
+                    frame.capture_ms,
+                    0,
+                    None,
+                    Some("vision_model_unsupported_image"),
+                );
+                Err(HostExplainError::UnsupportedImage)
+            }
+            Err(VisionInferenceError::Failed {
+                kind: fail_kind, ..
+            }) => {
+                let err = match fail_kind {
+                    VisionFailKind::Busy => HostExplainError::Busy,
+                    VisionFailKind::Disabled => HostExplainError::Disabled,
+                    VisionFailKind::Configuration => HostExplainError::Configuration,
+                    VisionFailKind::InvalidImage => HostExplainError::InvalidImage,
+                    VisionFailKind::Timeout => HostExplainError::Timeout,
+                    VisionFailKind::UnsupportedImage => HostExplainError::UnsupportedImage,
+                    VisionFailKind::Auth => HostExplainError::Auth,
+                    VisionFailKind::Upstream => HostExplainError::Upstream,
+                    VisionFailKind::Malformed(detail) => HostExplainError::Malformed(detail),
+                };
+                self.emit_host_vision_trace(
+                    context,
+                    turn_trace.as_ref(),
+                    kind,
+                    w,
+                    h,
+                    bytes_len,
+                    frame.capture_ms,
+                    0,
+                    None,
+                    Some(err.code()),
+                );
+                Err(err)
+            }
+        }
+    }
+
+    /// 统一执行一次 `camera_look_tool`（及开启主机摄像头后转导过来的 `device__self_camera_take_photo`）：
+    /// 1) 检查单轮原子闩锁 [`crate::conversation::CameraTurnLatch`]（同轮拦截返回 `Reply`，避免吞掉并行首路的识别结果）；
+    /// 2) 当刻重算可用源集合 `A` 并运行纯函数 [`crate::conversation::resolve_camera_source`]；
+    /// 3) 采集前检查 `vision_factory.ready()` 与 `allowed_devices`；
+    /// 4) 原子消费 `CameraTurnLatch`（失败不恢复），执行所选源采集与识图（主机采集带 RAII `cancel` 取消守卫）；
+    /// 5) 仅用户显式点名且 `allow_record_sticky == true` 成功时写会话 `sticky`；不可用/询问/失败一律返回 `ToolOutcome::Speak`，绝不换源重试。
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_camera_look(
+        &self,
+        context: &crate::conversation::ToolContext,
+        arguments: &str,
+        forced_source: Option<crate::conversation::CameraSource>,
+        allow_record_sticky: bool,
+        device: Option<&crate::conversation::DeviceTools>,
+        latch: &crate::conversation::CameraTurnLatch,
+        sticky: &crate::conversation::SessionCameraSticky,
+        permission: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> crate::conversation::ToolOutcome {
+        self.execute_camera_look_with_trace(
+            context,
+            arguments,
+            forced_source,
+            allow_record_sticky,
+            device,
+            latch,
+            sticky,
+            permission,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_camera_look_with_trace(
+        &self,
+        context: &crate::conversation::ToolContext,
+        arguments: &str,
+        forced_source: Option<crate::conversation::CameraSource>,
+        allow_record_sticky: bool,
+        device: Option<&crate::conversation::DeviceTools>,
+        latch: &crate::conversation::CameraTurnLatch,
+        sticky: &crate::conversation::SessionCameraSticky,
+        permission: Option<Arc<std::sync::atomic::AtomicBool>>,
+        turn_trace: Option<crate::conversation::TurnTrace>,
+    ) -> crate::conversation::ToolOutcome {
+        use crate::conversation::{
+            CameraRouteDecision, CameraSource, CameraSourceRequest, ToolOutcome,
+            camera_source_switch_blocked_message, resolve_camera_source,
+        };
+        use crate::host_camera::{HostCameraError, HostCameraKind};
+
+        // 同轮已被 CameraTurnLatch 占满时返回 Reply 而非 Speak：
+        // 避免同批并行两路看图时，被拦下的第 2 路 Speak 直接 break 吞掉第 1 路成功的识别结果。
+        if latch.is_claimed() {
+            return ToolOutcome::Reply(camera_source_switch_blocked_message(
+                latch.claimed_source(),
+            ));
+        }
+
+        let parsed_args: Value = if arguments.trim().is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_str(arguments) {
+                Ok(v) => v,
+                Err(_) => {
+                    return ToolOutcome::Speak(
+                        "看图参数格式有误，请再说一次想看什么内容。".to_owned(),
+                    );
+                }
+            }
+        };
+        let request = match forced_source {
+            Some(src) => CameraSourceRequest::Explicit(src),
+            None => {
+                match CameraSourceRequest::parse(parsed_args.get("source").and_then(Value::as_str))
+                {
+                    Ok(req) => req,
+                    Err(msg) => return ToolOutcome::Speak(msg),
+                }
+            }
+        };
+        let raw_question = parsed_args
+            .get("question")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let question: String = if raw_question.is_empty() {
+            "看看画面里有什么".to_owned()
+        } else {
+            raw_question.chars().take(MAX_QUESTION_CHARS).collect()
+        };
+
+        let xiaozhi_tool_original = device
+            .and_then(|dev| dev.original("device__self_camera_take_photo"))
+            .map(str::to_owned);
+        let has_xiaozhi_camera = xiaozhi_tool_original.is_some();
+        let policy_provider = self.capture.policy.clone();
+        let source_provider = self.capture.source.clone();
+        let device_id_owned = context.device_id.clone();
+        let Ok((policy, availability)) = tokio::task::spawn_blocking(move || {
+            let policy = (policy_provider)();
+            let availability = Self::compute_availability_sync(
+                source_provider.as_ref(),
+                &device_id_owned,
+                has_xiaozhi_camera,
+                &policy,
+            );
+            (policy, availability)
+        })
+        .await
+        else {
+            return ToolOutcome::Speak("检查摄像头状态失败，请稍后再试。".to_owned());
+        };
+
+        let decision =
+            resolve_camera_source(request, &availability, sticky.get(), &policy.route_policy());
+        let (source, record_sticky, fallback_notice) = match decision {
+            CameraRouteDecision::Speak { message, .. } => return ToolOutcome::Speak(message),
+            CameraRouteDecision::Capture {
+                source,
+                record_sticky,
+                fallback_notice,
+            } => (
+                source,
+                record_sticky && allow_record_sticky,
+                fallback_notice,
+            ),
+        };
+
+        // 采集前先查 vision_factory.ready()，视觉未开启或 TextOnly 直接返回，绝不触发开镜头。
+        if !self.vision_ready().await {
+            return ToolOutcome::Speak(
+                "电脑端 MOSS 视觉看图未开启，或当前模型不支持看图，请先在电脑 MOSS 语音中心的视觉理解设置里开启并配置多模态视觉模型。"
+                    .to_owned(),
+            );
+        }
+
+        if let Some(kind) = HostCameraKind::from_camera_source(source)
+            && !policy.allows_device(&context.device_id)
+        {
+            return ToolOutcome::Speak(format!(
+                "当前这台小智设备没有调用{}的权限，请在电脑 MOSS 语音中心的摄像头设置里放行这台设备。",
+                kind.label_zh()
+            ));
+        }
+
+        if permission
+            .as_ref()
+            .is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return ToolOutcome::Speak("当前设备授权已撤销，无法拍照看图。".to_owned());
+        }
+
+        // 原子一次性认领本轮拍照额度：失败绝不恢复，阻断同轮并发多拍或失败换源重试。
+        // 竞争落败的一路返回 Reply，避免覆盖同轮并发胜出一路的成功结果。
+        if let Err(prev) = latch.try_claim(source) {
+            return ToolOutcome::Reply(camera_source_switch_blocked_message(prev));
+        }
+
+        match source {
+            CameraSource::Xiaozhi => {
+                let (Some(dev), Some(original_name)) = (device, xiaozhi_tool_original.as_deref())
+                else {
+                    return ToolOutcome::Speak(
+                        "小智自带摄像头当前不可用：当前会话未启用设备端拍照工具。".to_owned(),
+                    );
+                };
+                let args_str = json!({ "question": question }).to_string();
+                let outcome = dev.call(original_name, &args_str).await;
+                let raw = match outcome {
+                    ToolOutcome::Reply(s) | ToolOutcome::Speak(s) => s,
+                    ToolOutcome::PlayMusic { .. } => {
+                        return ToolOutcome::Speak("小智自带摄像头返回了异常结果。".to_owned());
+                    }
+                };
+                match classify_xiaozhi_camera_result(&raw) {
+                    Ok(answer) => {
+                        if record_sticky {
+                            sticky.set(CameraSource::Xiaozhi);
+                        }
+                        if let Some(notice) = fallback_notice {
+                            ToolOutcome::Reply(format!("{notice}。{answer}"))
+                        } else {
+                            ToolOutcome::Reply(answer)
+                        }
+                    }
+                    Err(reason) => ToolOutcome::Speak(format_xiaozhi_failure_speech(&reason)),
+                }
+            }
+            CameraSource::Lan | CameraSource::Usb => {
+                let kind = HostCameraKind::from_camera_source(source)
+                    .expect("Lan/Usb always map to HostCameraKind");
+                if kind == HostCameraKind::Usb && policy.usb_device_id.trim().is_empty() {
+                    return ToolOutcome::Speak(HostCameraError::NotConfigured.to_spoken_zh(kind));
+                }
+                let capture_timeout = kind.capture_timeout();
+                let capture_began = Instant::now();
+                struct CancelOnDrop {
+                    flag: Arc<std::sync::atomic::AtomicBool>,
+                    armed: bool,
+                }
+                impl Drop for CancelOnDrop {
+                    fn drop(&mut self) {
+                        if self.armed {
+                            self.flag.store(true, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                }
+                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let mut cancel_guard = CancelOnDrop {
+                    flag: cancel.clone(),
+                    armed: true,
+                };
+                let capture_res = match tokio::time::timeout(
+                    capture_timeout,
+                    self.capture
+                        .source
+                        .capture(kind, &policy, capture_timeout, cancel.clone()),
+                )
+                .await
+                {
+                    Ok(res) => {
+                        cancel_guard.armed = false;
+                        res
+                    }
+                    Err(_) => {
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                        cancel_guard.armed = false;
+                        Err(HostCameraError::Timeout)
+                    }
+                };
+                let mut frame = match capture_res {
+                    Ok(frame) => frame,
+                    Err(err) => {
+                        self.emit_host_vision_trace(
+                            context,
+                            turn_trace.as_ref(),
+                            kind,
+                            0,
+                            0,
+                            0,
+                            capture_began.elapsed().as_millis() as u64,
+                            0,
+                            None,
+                            Some(err.code()),
+                        );
+                        return ToolOutcome::Speak(err.to_spoken_zh(kind));
+                    }
+                };
+                if frame.capture_ms == 0 {
+                    frame.capture_ms = capture_began.elapsed().as_millis() as u64;
+                }
+                match self
+                    .explain_host_frame_with_trace(
+                        context, kind, &question, frame, permission, turn_trace,
+                    )
+                    .await
+                {
+                    Ok(explained) => {
+                        if record_sticky {
+                            sticky.set(source);
+                        }
+                        if let Some(notice) = fallback_notice {
+                            ToolOutcome::Reply(format!(
+                                "{notice}。{}看到的画面：{}",
+                                kind.label_zh(),
+                                explained.text
+                            ))
+                        } else {
+                            ToolOutcome::Reply(explained.text)
+                        }
+                    }
+                    Err(err) => ToolOutcome::Speak(err.to_spoken_zh(kind)),
+                }
+            }
+        }
+    }
+}
+
+fn classify_xiaozhi_camera_result(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("小智自带摄像头没有返回识别结果".to_owned());
+    }
+    if trimmed == "设备已断开"
+        || trimmed == "设备没有返回结果"
+        || trimmed.starts_with("设备工具出错：")
+        || trimmed.starts_with("设备工具执行失败：")
+        || trimmed.starts_with("照片已传到 MOSS，")
+    {
+        return Err(trimmed.to_owned());
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        && val.get("success").and_then(Value::as_bool) == Some(false)
+    {
+        let reason = val
+            .pointer("/error/message")
+            .or_else(|| val.get("message"))
+            .or_else(|| val.get("result"))
+            .and_then(Value::as_str)
+            .unwrap_or("拍照或识图失败");
+        return Err(reason.to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn format_xiaozhi_failure_speech(reason: &str) -> String {
+    let clean = reason.trim();
+    if clean.starts_with("照片已传到 MOSS，") {
+        format!("小智自带摄像头：{clean}")
+    } else if clean.contains("小智自带摄像头") {
+        clean.to_owned()
+    } else {
+        format!("小智自带摄像头拍照失败：{clean}")
     }
 }
 
@@ -2287,6 +3434,503 @@ mod http_tests {
         );
         disabled_server.stop();
     }
+
+    struct StaticHostCamera {
+        captures: AtomicUsize,
+        avail: crate::host_camera::HostCameraAvailability,
+        frame_bytes: Vec<u8>,
+        fail_with: Option<crate::host_camera::HostCameraError>,
+    }
+
+    impl crate::host_camera::HostCameraSource for StaticHostCamera {
+        fn availability(
+            &self,
+            _: &crate::host_camera::VoiceCamerasPolicy,
+        ) -> crate::host_camera::HostCameraAvailability {
+            self.avail.clone()
+        }
+
+        fn capture<'a>(
+            &'a self,
+            kind: crate::host_camera::HostCameraKind,
+            _: &'a crate::host_camera::VoiceCamerasPolicy,
+            _: Duration,
+            _: Arc<AtomicBool>,
+        ) -> BoxFuture<
+            'a,
+            Result<crate::host_camera::HostCameraFrame, crate::host_camera::HostCameraError>,
+        > {
+            self.captures.fetch_add(1, Ordering::SeqCst);
+            let bytes = self.frame_bytes.clone();
+            let fail = self.fail_with.clone();
+            Box::pin(async move {
+                if let Some(err) = fail {
+                    return Err(err);
+                }
+                Ok(crate::host_camera::HostCameraFrame {
+                    kind,
+                    mime: "image/jpeg".into(),
+                    bytes,
+                    width: 8,
+                    height: 8,
+                    capture_ms: 12,
+                })
+            })
+        }
+    }
+
+    struct KeepHistoryFactory {
+        ready: AtomicBool,
+        keep: AtomicBool,
+        provider: Arc<FakeProvider>,
+    }
+
+    impl VisionFactory for KeepHistoryFactory {
+        fn ready(&self) -> bool {
+            self.ready.load(Ordering::Acquire)
+        }
+        fn open(&self) -> Option<VisionSession> {
+            self.ready().then(|| VisionSession {
+                provider: self.provider.clone(),
+                generation: 7,
+            })
+        }
+        fn still_current(&self, generation: u64) -> bool {
+            self.ready() && generation == 7
+        }
+        fn keep_in_history(&self) -> bool {
+            self.ready() && self.keep.load(Ordering::Acquire)
+        }
+    }
+
+    fn count_saved_trace_files(root: &std::path::Path) -> usize {
+        let mut count = 0;
+        let Ok(days) = std::fs::read_dir(root) else {
+            return 0;
+        };
+        for day in days.flatten() {
+            let files_dir = day.path().join("voice-files");
+            if let Ok(entries) = std::fs::read_dir(files_dir) {
+                count += entries.flatten().count();
+            }
+        }
+        count
+    }
+
+    fn enable_process_trace(runtime: &std::path::Path) {
+        laser_runtime::settings_store::update(
+            &laser_runtime::settings_store::settings_path(runtime),
+            |map| {
+                map.insert(
+                    laser_runtime::process_trace::SETTING_KEY.into(),
+                    Value::Bool(true),
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+
+    fn read_timeline_text(trace_root: &std::path::Path) -> String {
+        let mut out = String::new();
+        let Ok(days) = std::fs::read_dir(trace_root) else {
+            return out;
+        };
+        for day in days.flatten() {
+            let p = day
+                .path()
+                .join(laser_runtime::process_trace::TIMELINE_JSONL);
+            if let Ok(text) = std::fs::read_to_string(p) {
+                out.push_str(&text);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn host_look_pure_memory_zero_disk_and_preview_slot_while_xiaozhi_keeps_save_file() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let temp_host = tempfile::tempdir().unwrap();
+        enable_process_trace(temp_host.path());
+        let host_trace = laser_runtime::ProcessTrace::new(temp_host.path());
+
+        let provider = Arc::new(FakeProvider {
+            calls: AtomicUsize::new(0),
+            wait: Duration::ZERO,
+        });
+        let factory = Arc::new(KeepHistoryFactory {
+            ready: AtomicBool::new(true),
+            keep: AtomicBool::new(true),
+            provider: provider.clone(),
+        });
+        let cam = Arc::new(StaticHostCamera {
+            captures: AtomicUsize::new(0),
+            avail: crate::host_camera::HostCameraAvailability {
+                lan_available: true,
+                lan_reason: None,
+                usb_available: true,
+                usb_reason: None,
+            },
+            frame_bytes: jpeg(),
+            fail_with: None,
+        });
+        let policy = crate::host_camera::VoiceCamerasPolicy {
+            lan_enabled: true,
+            usb_enabled: true,
+            usb_device_id: "usb-secret-hw-id-999".into(),
+            usb_device_name: "工坊外置 USB 摄像头".into(),
+            default_source: crate::conversation::CameraDefaultSource::Usb,
+            auto_fallback_unavailable: false,
+            priority_order: Vec::new(),
+            allowed_devices: vec![DEVICE.into()],
+        };
+        let quotas = Arc::new(VisionQuotas::default());
+        let photos = Arc::new(VisionPhotos::default());
+        let preview = Arc::new(CameraPreviewStore::default());
+        let host_look = HostLook::new(
+            crate::host_camera::CameraCapture::new(cam.clone(), Arc::new(move || policy.clone())),
+            Some(factory.clone()),
+            quotas,
+            photos.clone(),
+            preview.clone(),
+            Some(host_trace.clone()),
+        );
+
+        let ctx = crate::conversation::ToolContext {
+            device_id: DEVICE.into(),
+            session_id: "sess-host-1".into(),
+        };
+        let latch = crate::conversation::CameraTurnLatch::new();
+        let sticky = crate::conversation::SessionCameraSticky::new();
+        let outcome = runtime.block_on(host_look.execute_camera_look(
+            &ctx,
+            r#"{"source":"usb","question":"这是什么？"}"#,
+            None,
+            true,
+            None,
+            &latch,
+            &sticky,
+            Some(Arc::new(AtomicBool::new(true))),
+        ));
+        assert_eq!(
+            outcome,
+            crate::conversation::ToolOutcome::Reply("这是一张测试图片。".into())
+        );
+        assert_eq!(sticky.get(), Some(crate::conversation::CameraSource::Usb));
+        assert_eq!(cam.captures.load(Ordering::SeqCst), 1);
+
+        // 1) 主机摄像头严禁落盘任何照片文件，且 ProcessTrace 含脱敏元数据但绝不含 USB 硬件 ID
+        let host_dir = host_trace.dir();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut timeline_all = read_timeline_text(&host_dir);
+        while !timeline_all.contains("\"source\":\"usb\"") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            timeline_all = read_timeline_text(&host_dir);
+        }
+        assert!(
+            timeline_all.contains("\"source\":\"usb\""),
+            "{timeline_all}"
+        );
+        assert!(timeline_all.contains("\"bytes\":"), "{timeline_all}");
+        assert!(timeline_all.contains("\"capture_ms\":"), "{timeline_all}");
+        assert!(
+            !timeline_all.contains("usb-secret-hw-id-999"),
+            "ProcessTrace 严禁记录 USB 硬件 ID：{timeline_all}"
+        );
+        assert_eq!(
+            count_saved_trace_files(&host_dir),
+            0,
+            "主机摄像头照片必须全程纯内存，绝不得调 trace.save_file 落盘"
+        );
+
+        // 2) VisionPhotos 绑定 session_id：同会话可见，跨会话隔离
+        assert!(
+            photos
+                .peek_message_for_session(DEVICE, "sess-host-2")
+                .is_none()
+        );
+        let saved_photo = photos
+            .take_for_session(DEVICE, "sess-host-1")
+            .expect("同会话应取到 keep_in_history 照片");
+        assert_eq!(saved_photo.vision_auth_generation, 7);
+
+        // 3) camera_preview 展示槽更新且撤权/清空即销毁
+        let snap = preview.host_snapshot(crate::host_camera::HostCameraKind::Usb, None);
+        let frame = snap.frame.expect("应有主机 USB 展示帧");
+        assert_eq!(frame.source, "voice_usb");
+        assert!(
+            preview
+                .host_snapshot(crate::host_camera::HostCameraKind::Usb, Some(frame.seq))
+                .unchanged
+        );
+        preview.clear_device(DEVICE);
+        assert!(
+            preview
+                .host_snapshot(crate::host_camera::HostCameraKind::Usb, None)
+                .frame
+                .is_none(),
+            "撤销触发设备应一并清空关联主机预览帧"
+        );
+
+        // 4) 核实选项 B：小智 /mcp/vision/explain 成功时仍保留 trace.save_file("voice", "camera-photo", ...)
+        let temp_xz = tempfile::tempdir().unwrap();
+        enable_process_trace(temp_xz.path());
+        let xz_trace = laser_runtime::ProcessTrace::new(temp_xz.path());
+        let registry = Arc::new(TestRegistry::new());
+        let mut conv = crate::Conversation::new(
+            Arc::new(crate::RevokedAsr::new("unused")),
+            Arc::new(crate::RevokedLlm::new("unused")),
+            Arc::new(crate::RevokedTts::new("unused")),
+            Arc::new(crate::NoTools),
+            crate::ConversationSettings::default(),
+        );
+        conv.process_trace = Some(xz_trace.clone());
+        let xz_server = VoiceServer::start(
+            ServerConfig {
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ws_port: 0,
+                http_port: 0,
+                mode: crate::ServerMode::Chat,
+                conversation: Some(Arc::new(conv)),
+                vision: Some(factory),
+                ..ServerConfig::default()
+            },
+            registry,
+        )
+        .unwrap();
+        let resp = post(
+            xz_server.http_port(),
+            Some(&token()),
+            firmware_multipart(&jpeg()),
+        );
+        assert_eq!(resp.status().as_u16(), 200);
+        let xz_dir = xz_trace.dir();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while count_saved_trace_files(&xz_dir) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            count_saved_trace_files(&xz_dir),
+            1,
+            "选项 B：必须保留小智 /mcp/vision/explain 成功时的 trace.save_file 落盘习惯"
+        );
+        xz_server.stop();
+    }
+
+    #[test]
+    fn host_look_enforces_vision_ready_allowed_devices_and_selected_usb_id_before_opening_lens() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cam = Arc::new(StaticHostCamera {
+            captures: AtomicUsize::new(0),
+            avail: crate::host_camera::HostCameraAvailability {
+                lan_available: true,
+                lan_reason: None,
+                usb_available: true,
+                usb_reason: None,
+            },
+            frame_bytes: jpeg(),
+            fail_with: None,
+        });
+        let factory = Arc::new(KeepHistoryFactory {
+            ready: AtomicBool::new(false),
+            keep: AtomicBool::new(false),
+            provider: Arc::new(FakeProvider {
+                calls: AtomicUsize::new(0),
+                wait: Duration::ZERO,
+            }),
+        });
+        let policy_slot = Arc::new(Mutex::new(crate::host_camera::VoiceCamerasPolicy {
+            lan_enabled: true,
+            usb_enabled: true,
+            usb_device_id: "usb-ext-1".into(),
+            default_source: crate::conversation::CameraDefaultSource::Ask,
+            allowed_devices: vec!["dev-allowed".into()],
+            ..crate::host_camera::VoiceCamerasPolicy::default()
+        }));
+        let policy_read = policy_slot.clone();
+        let host_look = HostLook::new(
+            crate::host_camera::CameraCapture::new(
+                cam.clone(),
+                Arc::new(move || policy_read.lock().unwrap().clone()),
+            ),
+            Some(factory.clone()),
+            Arc::new(VisionQuotas::default()),
+            Arc::new(VisionPhotos::default()),
+            Arc::new(CameraPreviewStore::default()),
+            None,
+        );
+
+        // 1) 视觉未就绪（ready == false）：绝不开镜头
+        let ctx_ok = crate::conversation::ToolContext {
+            device_id: "dev-allowed".into(),
+            session_id: "s1".into(),
+        };
+        let latch = crate::conversation::CameraTurnLatch::new();
+        let sticky = crate::conversation::SessionCameraSticky::new();
+        let out = runtime.block_on(host_look.execute_camera_look(
+            &ctx_ok,
+            r#"{"source":"usb","question":"看看"}"#,
+            None,
+            true,
+            None,
+            &latch,
+            &sticky,
+            None,
+        ));
+        assert!(
+            matches!(out, crate::conversation::ToolOutcome::Speak(ref s) if s.contains("视觉看图未开启"))
+        );
+        assert_eq!(
+            cam.captures.load(Ordering::SeqCst),
+            0,
+            "视觉未就绪绝不得触发采集"
+        );
+
+        // 2) 开启视觉但设备不在 allowed_devices 白名单：直接 Speak 拒绝，0 采集
+        factory.ready.store(true, Ordering::Release);
+        let ctx_denied = crate::conversation::ToolContext {
+            device_id: "dev-stranger".into(),
+            session_id: "s2".into(),
+        };
+        let out = runtime.block_on(host_look.execute_camera_look(
+            &ctx_denied,
+            r#"{"source":"usb","question":"看看"}"#,
+            None,
+            true,
+            None,
+            &crate::conversation::CameraTurnLatch::new(),
+            &sticky,
+            None,
+        ));
+        assert!(
+            matches!(out, crate::conversation::ToolOutcome::Speak(ref s) if s.contains("未被允许"))
+        );
+        assert_eq!(cam.captures.load(Ordering::SeqCst), 0);
+
+        // 3) usb_device_id 为空（未显式选定外置 USB 摄像头）：即使驱动报可用也硬拒绝，绝不回退内置摄像头
+        policy_slot.lock().unwrap().usb_device_id.clear();
+        let out = runtime.block_on(host_look.execute_camera_look(
+            &ctx_ok,
+            r#"{"source":"usb","question":"看看"}"#,
+            None,
+            true,
+            None,
+            &crate::conversation::CameraTurnLatch::new(),
+            &sticky,
+            None,
+        ));
+        assert!(
+            matches!(out, crate::conversation::ToolOutcome::Speak(ref s) if s.contains("外置 USB 摄像头") && s.contains("不会调用电脑内置摄像头"))
+        );
+        assert_eq!(cam.captures.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn host_look_capture_cancel_flag_flips_on_future_drop() {
+        struct HangingHostCamera {
+            last_cancel: Mutex<Option<Arc<AtomicBool>>>,
+            started: Arc<tokio::sync::Notify>,
+        }
+        impl crate::host_camera::HostCameraSource for HangingHostCamera {
+            fn availability(
+                &self,
+                _: &crate::host_camera::VoiceCamerasPolicy,
+            ) -> crate::host_camera::HostCameraAvailability {
+                crate::host_camera::HostCameraAvailability {
+                    lan_available: true,
+                    lan_reason: None,
+                    usb_available: true,
+                    usb_reason: None,
+                }
+            }
+            fn capture<'a>(
+                &'a self,
+                _: crate::host_camera::HostCameraKind,
+                _: &'a crate::host_camera::VoiceCamerasPolicy,
+                _: Duration,
+                cancel: Arc<AtomicBool>,
+            ) -> BoxFuture<
+                'a,
+                Result<crate::host_camera::HostCameraFrame, crate::host_camera::HostCameraError>,
+            > {
+                *self.last_cancel.lock().unwrap() = Some(cancel);
+                self.started.notify_one();
+                Box::pin(std::future::pending())
+            }
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let hanging = Arc::new(HangingHostCamera {
+            last_cancel: Mutex::new(None),
+            started: started.clone(),
+        });
+        let factory = Arc::new(KeepHistoryFactory {
+            ready: AtomicBool::new(true),
+            keep: AtomicBool::new(false),
+            provider: Arc::new(FakeProvider {
+                calls: AtomicUsize::new(0),
+                wait: Duration::ZERO,
+            }),
+        });
+        let policy = crate::host_camera::VoiceCamerasPolicy {
+            usb_enabled: true,
+            usb_device_id: "usb-ext-hang".into(),
+            ..crate::host_camera::VoiceCamerasPolicy::default()
+        };
+        let host_look = Arc::new(HostLook::new(
+            crate::host_camera::CameraCapture::new(
+                hanging.clone(),
+                Arc::new(move || policy.clone()),
+            ),
+            Some(factory),
+            Arc::new(VisionQuotas::default()),
+            Arc::new(VisionPhotos::default()),
+            Arc::new(CameraPreviewStore::default()),
+            None,
+        ));
+
+        runtime.block_on(async {
+            let hl = host_look.clone();
+            let task = tokio::spawn(async move {
+                let ctx = crate::conversation::ToolContext {
+                    device_id: DEVICE.into(),
+                    session_id: "s-cancel".into(),
+                };
+                let latch = crate::conversation::CameraTurnLatch::new();
+                let sticky = crate::conversation::SessionCameraSticky::new();
+                hl.execute_camera_look(
+                    &ctx,
+                    r#"{"source":"usb","question":"看看"}"#,
+                    None,
+                    true,
+                    None,
+                    &latch,
+                    &sticky,
+                    None,
+                )
+                .await
+            });
+            started.notified().await;
+            let cancel_flag = hanging.last_cancel.lock().unwrap().clone().unwrap();
+            assert!(!cancel_flag.load(Ordering::Acquire));
+            task.abort();
+            let _ = task.await;
+            assert!(
+                cancel_flag.load(Ordering::Acquire),
+                "采集 future 被中止/丢弃时必须经 RAII 守卫立即置位 cancel"
+            );
+        });
+    }
 }
 
 #[cfg(test)]
@@ -2480,5 +4124,54 @@ mod tests {
                 .to_llm_message()
                 .contains("光线")
         );
+    }
+
+    #[test]
+    fn vision_photos_binds_session_id_and_blocks_cross_session_leak() {
+        let photos = VisionPhotos::default();
+        let make = |q: &str| Photo {
+            question: q.into(),
+            text: "木板".into(),
+            data_url: "data:image/jpeg;base64,QQ==".into(),
+            vision_auth_generation: 1,
+        };
+        photos.put_for_session("dev-1", Some("sess-old"), make("旧会话照片"));
+        assert!(
+            photos
+                .peek_message_for_session("dev-1", "sess-old")
+                .is_some()
+        );
+        assert!(
+            photos
+                .peek_message_for_session("dev-1", "sess-new")
+                .is_none(),
+            "新会话预热不得看到上一会话迟到照片"
+        );
+        assert!(
+            photos.take_for_session("dev-1", "sess-new").is_none(),
+            "新会话取照片必须拒绝并丢弃旧会话照片"
+        );
+        // 已被丢弃，不再残留
+        assert!(photos.take("dev-1").is_none());
+
+        // 同会话正常消费一次
+        photos.put_for_session("dev-1", Some("sess-new"), make("新会话照片"));
+        assert_eq!(
+            photos
+                .take_for_session("dev-1", "sess-new")
+                .map(|p| p.question),
+            Some("新会话照片".into())
+        );
+
+        // 旧会话断连 clear_session 不误删新会话刚写入的照片
+        photos.put_for_session("dev-1", Some("sess-new"), make("保留照片"));
+        photos.clear_session("dev-1", "sess-old");
+        assert!(
+            photos
+                .peek_message_for_session("dev-1", "sess-new")
+                .is_some()
+        );
+        photos.clear_session("dev-1", "sess-new");
+        assert!(photos.take("dev-1").is_none());
     }
 }

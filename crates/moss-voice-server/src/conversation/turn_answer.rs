@@ -454,9 +454,14 @@ impl Turn {
         self.enforce_history_photo_gate(&mut history, &mut personal_turn_prefix)
             .await;
         let tool_executor = self.conversation.tools.clone();
-        let mut tools = tokio::task::spawn_blocking(move || tool_executor.tools())
-            .await
-            .unwrap_or_default();
+        let host_look_check = self.host_look.clone();
+        let (mut tools, host_camera_enabled) = tokio::task::spawn_blocking(move || {
+            let tools = tool_executor.tools();
+            let enabled = host_look_check.is_some_and(|hl| hl.any_host_camera_enabled());
+            (tools, enabled)
+        })
+        .await
+        .unwrap_or_default();
         if let Some(device) = &self.device {
             // Reserved play_music is always owned by the trusted desktop index,
             // never by an untrusted device MCP advertisement.
@@ -468,14 +473,37 @@ impl Turn {
                     .cloned(),
             );
         }
+        // n235 零回归开关：lan_enabled/usb_enabled 全关时逐字保留原 device__self_camera_take_photo 与 CAMERA_TOOL_GUIDE；
+        // 开启任一主机摄像头开关后统一暴露固定枚举 camera_look_tool 并隐藏 device__self_camera_take_photo。
+        let unified_camera_active = host_camera_enabled
+            || tools
+                .iter()
+                .any(|tool| tool.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME);
+        if unified_camera_active {
+            if !tools
+                .iter()
+                .any(|tool| tool.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME)
+            {
+                tools.push(crate::host_camera::camera_look_tool_spec());
+            }
+            tools.retain(|tool| tool.name != DEVICE_CAMERA_TOOL);
+        }
         let has_laser_workflow_tool = tools.iter().any(|tool| tool.name == "laser_workflow_tool");
-        let has_camera_tool = tools.iter().any(|tool| tool.name == DEVICE_CAMERA_TOOL);
+        let camera_guide_mode = if unified_camera_active {
+            CameraGuideMode::Unified
+        } else if tools.iter().any(|tool| tool.name == DEVICE_CAMERA_TOOL) {
+            CameraGuideMode::LegacyDevice
+        } else {
+            CameraGuideMode::None
+        };
         let mut messages = Vec::with_capacity(history.len() + 4);
-        messages.push(ChatMessage::system(build_session_system_prompt(
-            &self.conversation.system_prompt(),
-            has_laser_workflow_tool,
-            has_camera_tool,
-        )));
+        messages.push(ChatMessage::system(
+            build_session_system_prompt_with_camera(
+                &self.conversation.system_prompt(),
+                has_laser_workflow_tool,
+                camera_guide_mode,
+            ),
+        ));
 
         let hold_llm = self.gate.as_ref().is_some_and(|g| g.hold_llm);
         let urging_followup = !hold_llm && crate::fast::is_urging_or_meta_followup(&text);
@@ -907,6 +935,15 @@ impl Turn {
                 let delay = match filler_group {
                     PhraseGroup::SlowQuery => SLOW_TOOL_FILLER_DELAY,
                     PhraseGroup::SlowGenerate => SLOW_GENERATE_FILLER_DELAY,
+                    PhraseGroup::SlowLook
+                        if reply.tool_calls.iter().any(|call| {
+                            call.function.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME
+                        }) =>
+                    {
+                        // 统一看图入口若命中“多源口头询问 / 不可用拒拍 / 视觉未开”会在几毫秒内返回 Speak，
+                        // 留 80ms 早退窗避免先抢播“好，我看一眼”再反问选哪个摄像头。
+                        SLOW_GENERATE_FILLER_DELAY
+                    }
                     _ => Duration::ZERO,
                 };
                 let early = if delay.is_zero() {

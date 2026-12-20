@@ -316,6 +316,7 @@ impl<'a> Session<'a> {
                     |c| c.new_session_phrase_picker(),
                 ),
             },
+            camera_sticky: Arc::new(crate::conversation::SessionCameraSticky::new()),
             conversation: match shared.config.mode {
                 ServerMode::Echo => None,
                 ServerMode::Chat => shared.config.conversation.clone(),
@@ -857,6 +858,7 @@ impl<'a> Session<'a> {
         self.last_repeatable_reply = None;
         self.last_verified_person = None;
         self.listen.last_silenced_utterance = None;
+        self.camera_sticky.clear();
         self.tts_prefetch_disabled.reset();
         self.event(format!("这一轮对话结束（{reason}），设备保持常连在线"));
         Ok(())

@@ -125,6 +125,10 @@ impl Turn {
             let turn_trace = self.turn_trace.clone();
             let simulated = self.simulated;
             let live_bench_window = self.live_bench_window.clone();
+            let host_look = self.host_look.clone();
+            let camera_latch = self.camera_latch.clone();
+            let camera_sticky = self.camera_sticky.clone();
+            let permission = self.permission.clone();
             set.spawn(async move {
                 let began = Instant::now();
                 let device_target = device
@@ -149,12 +153,56 @@ impl Turn {
                 } else {
                     None
                 };
+                let is_camera_look =
+                    call.function.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME;
+                let is_legacy_device_camera = call.function.name == DEVICE_CAMERA_TOOL;
+                let host_camera_enabled = if blocked_reason.is_none()
+                    && (is_camera_look || is_legacy_device_camera)
+                    && let Some(hl) = host_look.clone()
+                {
+                    tokio::task::spawn_blocking(move || hl.any_host_camera_enabled())
+                        .await
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                let redirect_legacy_camera = is_legacy_device_camera && host_camera_enabled;
                 let mut simulated_preview_cancel_id: Option<String> = None;
                 let outcome = if let Some(ref reason) = blocked_reason {
                     ToolOutcome::Reply(crate::sim_guard::blocked_tool_reply(
                         &call.function.name,
                         reason,
                     ))
+                } else if is_camera_look && !host_camera_enabled {
+                    // 开关全关时模型若凭历史幻觉调用 camera_look_tool，直接拒绝且不进入选源或采集
+                    ToolOutcome::Reply(
+                        "多源摄像头功能未开启，请先在电脑 MOSS 语音中心开启对应摄像头开关。"
+                            .to_owned(),
+                    )
+                } else if (is_camera_look || redirect_legacy_camera)
+                    && let Some(ref hl) = host_look
+                {
+                    // n235 独立摄像头时间预算：采集（USB 5s / LAN 6s）+ 视觉 26s + 余量 1s = 33s（不改其他工具通用 30s 超时）
+                    let camera_timeout = crate::host_camera::CAMERA_TOOL_TIMEOUT.max(timeout);
+                    let forced_source = redirect_legacy_camera.then_some(CameraSource::Xiaozhi);
+                    // 仅用户经 camera_look_tool 显式点名才允许写 sticky；历史残留旧工具转发绝不写 sticky
+                    let allow_record_sticky = !redirect_legacy_camera;
+                    tokio::time::timeout(
+                        camera_timeout,
+                        hl.execute_camera_look_with_trace(
+                            &context,
+                            &call.function.arguments,
+                            forced_source,
+                            allow_record_sticky,
+                            device.as_ref(),
+                            &camera_latch,
+                            &camera_sticky,
+                            permission.clone(),
+                            turn_trace.clone(),
+                        ),
+                    )
+                    .await
+                    .unwrap_or_else(|_| ToolOutcome::Speak("拍照看图超时，请稍后再试。".to_owned()))
                 } else if effective_simulated
                     && device_target.is_none()
                     && is_simulated_preview_tool(&call.function.name, &call.function.arguments)
@@ -182,6 +230,11 @@ impl Turn {
                         }
                     }
                 } else {
+                    let call_timeout = if is_camera_look {
+                        crate::host_camera::CAMERA_TOOL_TIMEOUT.max(timeout)
+                    } else {
+                        timeout
+                    };
                     let work = async {
                         match device_target {
                             Some((device, original)) => {
@@ -194,10 +247,14 @@ impl Turn {
                             }
                         }
                     };
-                    tokio::time::timeout(timeout, work)
+                    tokio::time::timeout(call_timeout, work)
                         .await
                         .unwrap_or_else(|_| {
-                            ToolOutcome::Reply(format!("工具 {} 执行超时", call.function.name))
+                            if is_camera_look {
+                                ToolOutcome::Speak("拍照看图超时，请稍后再试。".to_owned())
+                            } else {
+                                ToolOutcome::Reply(format!("工具 {} 执行超时", call.function.name))
+                            }
                         })
                 };
                 let elapsed_ms = began.elapsed().as_millis() as u64;

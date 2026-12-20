@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增语音多源看图底座（n235 Phase 0+1，尚未接线启用）
+
+- **现象**：内置语音看图仅支持小智自带摄像头（`self.camera.take_photo`），无法按需调用局域网摄像头或外置 USB 摄像头，且缺乏统一选源与本轮单拍互斥。
+- **根因与修复**：新建第 0 层 `moss-local-camera`（macOS AVFoundation / Windows MF 原生异步回调，硬排除内置/虚拟镜头，PnP 缺失 fail-closed，抓拍禁调 `requestAccess`）；`laser-api` 新增进程内 `voice_camera_mjpeg_snapshot` 与 `voice_camera_mjpeg_status`（零新路由、复用白名单与 `wait_next_frame` 等新帧、空闲单活可抢占）；`moss-voice`/`moss-voice-server` 新增 `BuiltinVoiceCameras`（默认全关零回归）、`camera_look_tool`、纯函数选源、`CameraTurnLatch`、`HostLook`、`VisionPhotos` 绑 `session_id`、33s 独立预算、`jev.rs` 归组与 `sim_guard` 拦 USB/LAN；主机帧零落盘，按用户选择保留小智成功落盘与模拟放行；Phase 2/3 宿主接线待续。
+- **验证**：`check-crate-layers`、`check-repo-hygiene`、`rustfmt`、三平台 `moss-local-camera` `clippy -D warnings` 0 警告（17/17）；`laser-api` `clippy -D warnings` 0 警告与摄像头测试 19/19；`moss-voice`/`moss-voice-server` `clippy -D warnings` 0 警告与受影响测试 57/57；Opus R2 复核无问题。Mac/Win 真机采集待实测（`unverified`），Win/Linux 分支待 CI（`partial`）。
+- **关联**：`crates/moss-local-camera/`、`crates/laser-api/src/{lib,camera/{mod,stream},tests/camera}.rs`、`crates/moss-voice/src/settings/vision_jev.rs`、`crates/moss-voice-server/src/{host_camera,vision,jev,sim_guard,lib,session*,conversation/*}.rs`、`scripts/check-crate-layers.mjs`、`docs/{developer/safety,integration/revisions/native-voice-spec}.md`。
+
 ### 修复重启恢复事务原子性与启动吞错、收窄 `read_payload` 可见性并同步 NV15 文档
 
 - **现象**：`RuntimeDb::recover_after_restart` 的两条 `UPDATE` 未包事务，第二条失败会导致只恢复一半；`laser-host` 启动时 `let _ = db.recover_after_restart()` 吞错，可能放过未清零的中断任务；`read_payload` 仅用于单测却暴露为 `pub`；`moss-fusion-implementation-todo.md` 中 NV15 顶部仍保留“仅 mock / 未注册为生产控制工具”的旧阶段描述。

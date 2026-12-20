@@ -156,6 +156,14 @@ pub fn check_simulated_tool(
             Some("list") => Ok(()),
             _ => Err("模拟轮次禁止设置或取消计时提醒（仅允许 list 查询）".into()),
         },
+        crate::host_camera::CAMERA_LOOK_TOOL_NAME => {
+            let source = arg_non_empty_str(&args, "source").map(str::to_ascii_lowercase);
+            if source.as_deref() == Some("xiaozhi") {
+                Ok(())
+            } else {
+                Err("模拟轮次禁止触发外置 USB 或局域网摄像头，仅允许显式指定小智自带摄像头".into())
+            }
+        }
         // 3. 第三方 MCP 工具：仅放行用户在设置中明确标为可信只读的工具，其余一律拒绝（绝不进入桌面审批）
         n if n.contains("__") => {
             if trusted_read_only {
@@ -436,5 +444,42 @@ mod tests {
             .is_err()
         );
         assert!(check_simulated_tool("voice_timer_tool", None, "{}", false).is_err());
+
+        // n235：模拟轮次保留小智拍照，camera_look_tool 仅显式 source == "xiaozhi" 放行，usb / lan / auto 一律拒绝
+        assert!(
+            check_simulated_tool(
+                "device__self_camera_take_photo",
+                Some("self.camera.take_photo"),
+                r#"{"question":"看看前面"}"#,
+                false
+            )
+            .is_ok(),
+            "必须保持允许小智自带摄像头拍照"
+        );
+        assert!(
+            check_simulated_tool(
+                "camera_look_tool",
+                None,
+                r#"{"source":"xiaozhi","question":"看看前面"}"#,
+                false
+            )
+            .is_ok()
+        );
+        for blocked_args in [
+            r#"{"source":"usb","question":"看看木板"}"#,
+            r#"{"source":"lan","question":"看看台面"}"#,
+            r#"{"source":"auto","question":"帮我看一眼"}"#,
+            r#"{"question":"缺省源"}"#,
+            r#"{}"#,
+        ] {
+            let err =
+                check_simulated_tool("camera_look_tool", None, blocked_args, false).unwrap_err();
+            assert!(
+                err.contains(
+                    "模拟轮次禁止触发外置 USB 或局域网摄像头，仅允许显式指定小智自带摄像头"
+                ),
+                "args={blocked_args} 拒绝原因须明确：{err}"
+            );
+        }
     }
 }

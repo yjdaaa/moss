@@ -85,6 +85,7 @@ mod workflow;
 
 pub use access::*;
 pub use auth::*;
+pub use camera::{VoiceCameraError, VoiceCameraFrame, VoiceCameraMjpegStatus};
 pub use connection::*;
 pub use events::*;
 pub use files::*;

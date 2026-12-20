@@ -13,6 +13,9 @@ fn tool_screen_progress_subtitle(name: &str) -> Option<&'static str> {
         "run_calibration_grid_tool" | "select_calibration_cell_tool" => {
             Some("[执行中] 正在处理测试矩阵…")
         }
+        crate::host_camera::CAMERA_LOOK_TOOL_NAME | "device__self_camera_take_photo" => {
+            Some("[执行中] 正在拍照看图…")
+        }
         // 快路径急停与瞬时本地计时器不额外刷中间字幕
         "" | "laser_safe_action_tool" | "voice_timer_tool" => None,
         _ => Some("[执行中] 正在调用工具…"),
@@ -286,15 +289,18 @@ impl<'a> Session<'a> {
                     Vec::new()
                 } else {
                     let min_gen = self.shared.vision_photos.min_generation();
-                    let photo_msg =
-                        if let Some(photo) = self.shared.vision_photos.take(self.device_id) {
-                            self.carried_photo = None;
-                            Some(photo.into_message())
-                        } else {
-                            self.carried_photo.take().filter(|msg| {
-                                min_gen == 0 || msg.vision_auth_generation.unwrap_or(0) >= min_gen
-                            })
-                        };
+                    let photo_msg = if let Some(photo) = self
+                        .shared
+                        .vision_photos
+                        .take_for_session(self.device_id, self.session_id)
+                    {
+                        self.carried_photo = None;
+                        Some(photo.into_message())
+                    } else {
+                        self.carried_photo.take().filter(|msg| {
+                            min_gen == 0 || msg.vision_auth_generation.unwrap_or(0) >= min_gen
+                        })
+                    };
                     if let Some(msg) = photo_msg {
                         pending_photo = Some(msg.clone());
                         vec![msg]
@@ -304,7 +310,11 @@ impl<'a> Session<'a> {
                 }
             } else {
                 self.carried_photo = None;
-                if let Some(photo) = self.shared.vision_photos.take(self.device_id) {
+                if let Some(photo) = self
+                    .shared
+                    .vision_photos
+                    .take_for_session(self.device_id, self.session_id)
+                {
                     self.history.push(photo.into_message());
                     append_history(
                         &mut self.history,
@@ -424,7 +434,7 @@ impl<'a> Session<'a> {
             } else {
                 None
             };
-        let (handle, events) = crate::conversation::spawn_turn_traced(
+        let (handle, events) = crate::conversation::spawn_turn_traced_with_camera(
             conversation,
             tts_bundle,
             pipeline_bundle,
@@ -442,6 +452,9 @@ impl<'a> Session<'a> {
             recent_silenced,
             Some(self.phrase_picker.clone()),
             self.shared.config.vision.clone(),
+            self.shared.host_look.clone(),
+            Some(self.camera_sticky.clone()),
+            Some(self.permission.clone()),
         );
         if let Some((ref stop_text, stop_source)) = fast_stop_meta {
             trace_audio_file = self.trace_fast_stop_input(
@@ -1702,6 +1715,7 @@ impl<'a> Session<'a> {
                 self.last_repeatable_reply = None;
                 self.last_verified_person = None;
                 self.listen.last_silenced_utterance = None;
+                self.camera_sticky.clear();
                 self.event("模拟文字注入结束（用户说了退出词），设备保持常连待机");
                 return Ok(());
             }

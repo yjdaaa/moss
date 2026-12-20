@@ -27,6 +27,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+mod camera_route;
 mod command_hint;
 mod config;
 mod events;
@@ -43,6 +44,7 @@ mod turn_llm;
 mod turn_spawn;
 mod turn_speech;
 
+pub use camera_route::*;
 pub use command_hint::*;
 pub use config::*;
 pub use events::*;
@@ -148,6 +150,14 @@ struct Turn {
     phrase_picker: Arc<PhrasePicker>,
     /// n233 用于在 `Turn::answer` / `Turn::report` 异步后台线程复查 `keep_in_history()`，避免在 Tokio 音频主循环同步读盘。
     vision: Option<Arc<dyn crate::vision::VisionFactory>>,
+    /// n235 统一多源语音看图执行器（未挂载主机摄像头时为 `None`）。
+    host_look: Option<Arc<crate::vision::HostLook>>,
+    /// n235 本轮拍照一次性原子闩锁（失败不恢复，阻断同轮多拍或换源重试）。
+    camera_latch: Arc<CameraTurnLatch>,
+    /// n235 会话级显式点名摄像头记忆（仅存内存，断连/新会话清空）。
+    camera_sticky: Arc<SessionCameraSticky>,
+    /// 当前会话授权标记（撤销或断开后立即置 `false`，供主机看图推理护栏轮询）。
+    permission: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// Phase 4 / PR-11：语音整轮不可逆切备台账（§5.1）。

@@ -15,6 +15,7 @@ export const LAYERS = {
   "moss-ai-protocol": { rank: 0 },
   "moss-xiaozhi-proto": { rank: 0 },
   "moss-voice-local-proto": { rank: 0 },
+  "moss-local-camera": { rank: 0 },
   "moss-mcp-client": { rank: 0 },
   "moss-process": { rank: 0 },
   // 1 共享运行时：运行目录、配置、SQLite 与各类存储、密钥（激光和语音共用）

@@ -1532,3 +1532,606 @@ async fn half_open_nv19_retrieval_does_not_burn_nv10_summary_llm_on_disconnect()
     );
     assert_eq!(summary_store.0.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn n235_camera_zero_regression_unified_prefix_cache_latch_sticky_and_sim_guard() {
+    use crate::conversation::{
+        CAMERA_TOOL_GUIDE, CameraDefaultSource, CameraSource, DeviceTools, SessionCameraSticky,
+        TurnEvent, TurnInput, UNIFIED_CAMERA_TOOL_GUIDE, spawn_turn_with_camera,
+    };
+    use crate::host_camera::{
+        CAMERA_LOOK_TOOL_NAME, CAMERA_TOOL_TIMEOUT, CameraCapture, CameraTools,
+        HOST_VISION_TIMEOUT, HostCameraAvailability, HostCameraError, HostCameraFrame,
+        HostCameraKind, HostCameraSource, LAN_CAPTURE_TIMEOUT, USB_CAPTURE_TIMEOUT,
+        VoiceCamerasPolicy,
+    };
+    use crate::vision::{
+        CameraPreviewStore, HostLook, VisionFactory, VisionPhotos, VisionQuotas, VisionSession,
+    };
+    use moss_voice_providers::vision::{VisionFailure, VisionProvider};
+    use std::io::Cursor;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    // 独立时间预算常量核实：不改通用 30s，摄像头工具为 33s（LAN 6s / USB 5s + 视觉 26s + 1s）
+    assert_eq!(
+        ConversationSettings::default().tool_timeout,
+        Duration::from_secs(30)
+    );
+    assert_eq!(USB_CAPTURE_TIMEOUT, Duration::from_secs(5));
+    assert_eq!(LAN_CAPTURE_TIMEOUT, Duration::from_secs(6));
+    assert_eq!(HOST_VISION_TIMEOUT, Duration::from_secs(26));
+    assert_eq!(CAMERA_TOOL_TIMEOUT, Duration::from_secs(33));
+
+    struct StubVisionProvider;
+    impl VisionProvider for StubVisionProvider {
+        fn explain<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+            _: &'a [u8],
+        ) -> moss_voice_providers::BoxFuture<'a, Result<String, VisionFailure>> {
+            Box::pin(async { Ok("台面上有一块 3 毫米椴木板。".into()) })
+        }
+    }
+    struct StubVisionFactory(AtomicBool);
+    impl VisionFactory for StubVisionFactory {
+        fn ready(&self) -> bool {
+            self.0.load(Ordering::Acquire)
+        }
+        fn open(&self) -> Option<VisionSession> {
+            self.ready().then(|| VisionSession {
+                provider: Arc::new(StubVisionProvider),
+                generation: 1,
+            })
+        }
+        fn still_current(&self, generation: u64) -> bool {
+            self.ready() && generation == 1
+        }
+    }
+
+    let mut jpeg_buf = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(8, 8)
+        .write_to(&mut jpeg_buf, image::ImageFormat::Jpeg)
+        .unwrap();
+    let sample_jpeg = jpeg_buf.into_inner();
+
+    struct StubHostCam {
+        usb_calls: AtomicUsize,
+        lan_calls: AtomicUsize,
+        fail_usb: AtomicBool,
+        jpeg: Vec<u8>,
+    }
+    impl HostCameraSource for StubHostCam {
+        fn availability(&self, policy: &VoiceCamerasPolicy) -> HostCameraAvailability {
+            HostCameraAvailability {
+                lan_available: policy.lan_enabled,
+                lan_reason: None,
+                usb_available: policy.usb_enabled && !policy.usb_device_id.is_empty(),
+                usb_reason: None,
+            }
+        }
+        fn capture<'a>(
+            &'a self,
+            kind: HostCameraKind,
+            _: &'a VoiceCamerasPolicy,
+            _: Duration,
+            _: Arc<AtomicBool>,
+        ) -> moss_voice_providers::BoxFuture<'a, Result<HostCameraFrame, HostCameraError>> {
+            match kind {
+                HostCameraKind::Usb => {
+                    self.usb_calls.fetch_add(1, Ordering::SeqCst);
+                    if self.fail_usb.load(Ordering::Acquire) {
+                        return Box::pin(async { Err(HostCameraError::DeviceNotFound) });
+                    }
+                }
+                HostCameraKind::Lan => {
+                    self.lan_calls.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            let bytes = self.jpeg.clone();
+            Box::pin(async move {
+                Ok(HostCameraFrame {
+                    kind,
+                    mime: "image/jpeg".into(),
+                    bytes,
+                    width: 8,
+                    height: 8,
+                    capture_ms: 5,
+                })
+            })
+        }
+    }
+
+    let policy_slot = Arc::new(Mutex::new(VoiceCamerasPolicy::default()));
+    let policy_fn: crate::host_camera::VoiceCamerasPolicyProvider = {
+        let slot = policy_slot.clone();
+        Arc::new(move || slot.lock().unwrap().clone())
+    };
+    let host_cam = Arc::new(StubHostCam {
+        usb_calls: AtomicUsize::new(0),
+        lan_calls: AtomicUsize::new(0),
+        fail_usb: AtomicBool::new(false),
+        jpeg: sample_jpeg,
+    });
+    let vision_factory = Arc::new(StubVisionFactory(AtomicBool::new(true)));
+    let host_look = Arc::new(HostLook::new(
+        CameraCapture::new(host_cam.clone(), policy_fn.clone()),
+        Some(vision_factory.clone()),
+        Arc::new(VisionQuotas::default()),
+        Arc::new(VisionPhotos::default()),
+        Arc::new(CameraPreviewStore::default()),
+        None,
+    ));
+
+    #[derive(Default)]
+    struct CapturingLlm {
+        rounds: Mutex<VecDeque<Round>>,
+        seen: Mutex<Vec<(Vec<ChatMessage>, Vec<String>)>>,
+    }
+    impl Llm for CapturingLlm {
+        fn chat<'a>(
+            &'a self,
+            messages: &'a [ChatMessage],
+            tools: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push((
+                    messages.to_vec(),
+                    tools.iter().map(|t| t.name.clone()).collect(),
+                ));
+                let round = self
+                    .rounds
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| say(&["好的。"]));
+                match round {
+                    Round::Fail(msg) => Err(ProviderError::new(msg)),
+                    Round::Reply {
+                        deltas: parts,
+                        calls,
+                        ..
+                    } => {
+                        let mut text = String::new();
+                        for p in parts {
+                            text.push_str(p);
+                            let _ = deltas.send(p.to_owned());
+                        }
+                        Ok(LlmReply {
+                            text,
+                            tool_calls: calls,
+                            usage: None,
+                        })
+                    }
+                }
+            })
+        }
+    }
+
+    let make_conv = |llm: Arc<CapturingLlm>| {
+        let tools: Arc<dyn crate::ToolExecutor> =
+            Arc::new(CameraTools::new(Arc::new(NoTools), policy_fn.clone()));
+        Arc::new(Conversation::new(
+            Arc::new(FakeAsr::default()),
+            llm,
+            Arc::new(FakeTts::default()),
+            tools,
+            ConversationSettings {
+                system_prompt: "角色设定".into(),
+                ignore_bystanders: false,
+                read_only_shortcuts: false,
+                wait_cue: false,
+                ..ConversationSettings::default()
+            },
+        ))
+    };
+
+    let make_device = || {
+        let (tx, mut rx) = unbounded_channel::<crate::conversation::DeviceCall>();
+        let xz_calls = Arc::new(AtomicUsize::new(0));
+        let xz_counter = xz_calls.clone();
+        tokio::spawn(async move {
+            while let Some(call) = rx.recv().await {
+                xz_counter.fetch_add(1, Ordering::SeqCst);
+                let _ = call.reply.send("小智镜头看到一个杯子。".into());
+            }
+        });
+        let dev = DeviceTools::new(
+            &[serde_json::json!({
+                "name": "self.camera.take_photo",
+                "description": "take photo",
+                "inputSchema": {"type": "object", "properties": {"question": {"type": "string"}}}
+            })],
+            tx,
+        );
+        (dev, xz_calls)
+    };
+
+    let run_turn = |conv: Arc<Conversation>,
+                    dev: DeviceTools,
+                    text: &str,
+                    simulated: bool,
+                    sticky: Arc<SessionCameraSticky>| {
+        let text = text.to_owned();
+        let vf = vision_factory.clone();
+        let hl = host_look.clone();
+        async move {
+            let (h, mut evs) = spawn_turn_with_camera(
+                conv,
+                ToolContext {
+                    device_id: "dev-cam".into(),
+                    session_id: "sess-1".into(),
+                },
+                TurnInput::Text {
+                    text,
+                    simulated,
+                    device_silent: true,
+                },
+                Vec::new(),
+                Some(dev),
+                Some(vf),
+                Some(hl),
+                Some(sticky),
+                Some(Arc::new(AtomicBool::new(true))),
+            );
+            let mut spoken = Vec::new();
+            while let Some(ev) = evs.recv().await {
+                if let TurnEvent::Speech { text, .. } = ev {
+                    spoken.push(text);
+                }
+            }
+            h.await.unwrap();
+            spoken
+        }
+    };
+
+    let call_round = |calls: Vec<ToolCall>| Round::Reply {
+        deltas: Vec::new(),
+        calls,
+        delay_ms: 0,
+    };
+
+    // 1) 零回归：lan_enabled == false && usb_enabled == false 时仍暴露 device__self_camera_take_photo 与原 CAMERA_TOOL_GUIDE
+    let llm_legacy = Arc::new(CapturingLlm::default());
+    let (dev1, _) = make_device();
+    run_turn(
+        make_conv(llm_legacy.clone()),
+        dev1,
+        "看看前面",
+        false,
+        Arc::new(SessionCameraSticky::new()),
+    )
+    .await;
+    {
+        let seen = llm_legacy.seen.lock().unwrap();
+        let sys = seen[0].0[0].content.as_deref().unwrap();
+        assert!(sys.contains(CAMERA_TOOL_GUIDE));
+        assert!(!sys.contains(UNIFIED_CAMERA_TOOL_GUIDE));
+        assert!(
+            seen[0]
+                .1
+                .iter()
+                .any(|t| t == "device__self_camera_take_photo")
+        );
+        assert!(!seen[0].1.iter().any(|t| t == CAMERA_LOOK_TOOL_NAME));
+    }
+
+    // 1b) 开关全关时模型若凭历史幻觉调用 camera_look_tool，gate 必须直接返回 Reply 拒绝且零采集
+    let llm_hallucinated = Arc::new(CapturingLlm {
+        rounds: Mutex::new(VecDeque::from([
+            call_round(vec![ToolCall::new(
+                "h1",
+                CAMERA_LOOK_TOOL_NAME,
+                r#"{"source":"usb","question":"看看木板"}"#,
+            )]),
+            say(&["好的，需要先开启多源摄像头开关。"]),
+        ])),
+        ..CapturingLlm::default()
+    });
+    let (dev_h, xz_h) = make_device();
+    let spoken_h = run_turn(
+        make_conv(llm_hallucinated.clone()),
+        dev_h,
+        "看看木板",
+        false,
+        Arc::new(SessionCameraSticky::new()),
+    )
+    .await;
+    assert_eq!(host_cam.usb_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(host_cam.lan_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(xz_h.load(Ordering::SeqCst), 0);
+    {
+        let seen = llm_hallucinated.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "开关关闭时拦截应返回 Reply 进入第二轮");
+        assert!(
+            seen[1].0.iter().any(|m| {
+                m.role == Role::Tool
+                    && m.content
+                        .as_deref()
+                        .is_some_and(|c| c.contains("多源摄像头功能未开启"))
+            }),
+            "工具结果应包含未开启拒绝文案"
+        );
+    }
+    assert!(
+        spoken_h.iter().any(|s| s.contains("开启多源摄像头开关")),
+        "{spoken_h:?}"
+    );
+
+    // 2) 开启 USB + LAN：暴露固定枚举 camera_look_tool、过滤 device__self_camera_take_photo、固定静态前缀
+    *policy_slot.lock().unwrap() = VoiceCamerasPolicy {
+        lan_enabled: true,
+        usb_enabled: true,
+        usb_device_id: "usb-ext-01".into(),
+        default_source: CameraDefaultSource::Ask,
+        ..VoiceCamerasPolicy::default()
+    };
+    let sticky = Arc::new(SessionCameraSticky::new());
+    let llm_unified = Arc::new(CapturingLlm {
+        rounds: Mutex::new(VecDeque::from([
+            // 第 1 轮显式点名 usb 成功 -> 写 sticky
+            call_round(vec![ToolCall::new(
+                "c1",
+                CAMERA_LOOK_TOOL_NAME,
+                r#"{"source":"usb","question":"看看木板"}"#,
+            )]),
+            say(&["好的，看到木板了。"]),
+            // 第 2 轮传 auto -> 沿用本会话 sticky(usb) 直接拍，不反问
+            call_round(vec![ToolCall::new(
+                "c2",
+                CAMERA_LOOK_TOOL_NAME,
+                r#"{"source":"auto","question":"再看看"}"#,
+            )]),
+            say(&["还是那块木板。"]),
+        ])),
+        ..CapturingLlm::default()
+    });
+    let conv_u = make_conv(llm_unified.clone());
+    let (dev2, _) = make_device();
+    run_turn(
+        conv_u.clone(),
+        dev2,
+        "用外置摄像头看看木板",
+        false,
+        sticky.clone(),
+    )
+    .await;
+    assert_eq!(sticky.get(), Some(CameraSource::Usb));
+    let (dev3, _) = make_device();
+    run_turn(conv_u.clone(), dev3, "再帮我看一眼", false, sticky.clone()).await;
+    assert_eq!(host_cam.usb_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(host_cam.lan_calls.load(Ordering::SeqCst), 0);
+    {
+        let seen = llm_unified.seen.lock().unwrap();
+        let sys1 = seen[0].0[0].content.as_deref().unwrap();
+        let sys2 = seen[2].0[0].content.as_deref().unwrap();
+        assert_eq!(
+            sys1, sys2,
+            "连续两轮静态前缀必须逐字相同以保云端 Prefix Cache"
+        );
+        assert!(sys1.contains(UNIFIED_CAMERA_TOOL_GUIDE));
+        assert!(!sys1.contains(CAMERA_TOOL_GUIDE));
+        assert!(seen[0].1.iter().any(|t| t == CAMERA_LOOK_TOOL_NAME));
+        assert!(
+            !seen[0]
+                .1
+                .iter()
+                .any(|t| t == "device__self_camera_take_photo")
+        );
+    }
+
+    // 3) 同轮并发调两个摄像头（含历史残留 device__self_camera_take_photo 转导）：
+    // CameraTurnLatch 保证至多拍一次，且被拦的并发路返回 Reply（不吞首路识别结果）
+    let llm_parallel = Arc::new(CapturingLlm {
+        rounds: Mutex::new(VecDeque::from([
+            call_round(vec![
+                ToolCall::new(
+                    "p1",
+                    CAMERA_LOOK_TOOL_NAME,
+                    r#"{"source":"lan","question":"看台面"}"#,
+                ),
+                ToolCall::new(
+                    "p2",
+                    "device__self_camera_take_photo",
+                    r#"{"question":"看前面"}"#,
+                ),
+            ]),
+            say(&["已按首路画面回答完成。"]),
+        ])),
+        ..CapturingLlm::default()
+    });
+    let (dev4, xz4) = make_device();
+    let lan_before = host_cam.lan_calls.load(Ordering::SeqCst);
+    let spoken_parallel = run_turn(
+        make_conv(llm_parallel.clone()),
+        dev4,
+        "帮我拍两张",
+        false,
+        Arc::new(SessionCameraSticky::new()),
+    )
+    .await;
+    let lan_delta = host_cam.lan_calls.load(Ordering::SeqCst) - lan_before;
+    let xz_delta = xz4.load(Ordering::SeqCst);
+    assert_eq!(
+        lan_delta + xz_delta,
+        1,
+        "同轮并发调 camera_look_tool 与残留 device__self_camera_take_photo 至多触发 1 次采集"
+    );
+    {
+        let seen = llm_parallel.seen.lock().unwrap();
+        assert_eq!(
+            seen.len(),
+            2,
+            "CameraTurnLatch 拦截应返回 Reply，不能用 Speak 吞掉并发胜出首路的识别结果"
+        );
+        let round2_tool_msgs: Vec<&str> = seen[1]
+            .0
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .filter_map(|m| m.content.as_deref())
+            .collect();
+        assert!(
+            round2_tool_msgs
+                .iter()
+                .any(|c| c.contains("3 毫米椴木板") || c.contains("小智镜头看到一个杯子")),
+            "胜出首路的识别结果必须保留进第 2 轮：{round2_tool_msgs:?}"
+        );
+        assert!(
+            round2_tool_msgs
+                .iter()
+                .any(|c| c.contains("不会在同一轮自动切换")),
+            "被 CameraTurnLatch 拦下的并发调用应作为 Reply 告知模型：{round2_tool_msgs:?}"
+        );
+    }
+    assert!(
+        spoken_parallel
+            .iter()
+            .any(|s| s.contains("已按首路画面回答完成")),
+        "应朗读第 2 轮基于首路画面的回答，而非被拦截文案覆盖：{spoken_parallel:?}"
+    );
+
+    // 3b) 历史残留 device__self_camera_take_photo 转发走小智拍照时：
+    // 1) 绝不写入 sticky（allow_record_sticky == false）；
+    // 2) 同轮第 2 步若再试图换源调用 camera_look_tool，仍被 CameraTurnLatch 拦截（零额外采集）
+    let sticky_legacy_redirect = Arc::new(SessionCameraSticky::new());
+    let llm_legacy_redirect = Arc::new(CapturingLlm {
+        rounds: Mutex::new(VecDeque::from([
+            call_round(vec![ToolCall::new(
+                "r1",
+                "device__self_camera_take_photo",
+                r#"{"question":"看看杯子"}"#,
+            )]),
+            call_round(vec![ToolCall::new(
+                "r2",
+                CAMERA_LOOK_TOOL_NAME,
+                r#"{"source":"lan","question":"再换局域网看"}"#,
+            )]),
+            say(&["只拍了小智这一张。"]),
+        ])),
+        ..CapturingLlm::default()
+    });
+    let (dev_r, xz_r) = make_device();
+    let lan_before_r = host_cam.lan_calls.load(Ordering::SeqCst);
+    run_turn(
+        make_conv(llm_legacy_redirect.clone()),
+        dev_r,
+        "看看前面",
+        false,
+        sticky_legacy_redirect.clone(),
+    )
+    .await;
+    assert_eq!(xz_r.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        host_cam.lan_calls.load(Ordering::SeqCst),
+        lan_before_r,
+        "同一轮第 2 步换源必须被 CameraTurnLatch 拦截"
+    );
+    assert_eq!(
+        sticky_legacy_redirect.get(),
+        None,
+        "历史残留 device__self_camera_take_photo 转发绝不能写入会话 sticky"
+    );
+    {
+        let seen = llm_legacy_redirect.seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(
+            seen[2].0.iter().any(|m| {
+                m.role == Role::Tool
+                    && m.content
+                        .as_deref()
+                        .is_some_and(|c| c.contains("不会在同一轮自动切换"))
+            }),
+            "同轮串行第二次调用也应收到 CameraTurnLatch Reply 拒绝"
+        );
+    }
+
+    // 4) USB 采集失败 -> ToolOutcome::Speak 如实报外置 USB 失败、绝不换源重试、不写 sticky
+    host_cam.fail_usb.store(true, Ordering::Release);
+    let sticky_fail = Arc::new(SessionCameraSticky::new());
+    let llm_fail = Arc::new(CapturingLlm {
+        rounds: Mutex::new(VecDeque::from([
+            call_round(vec![ToolCall::new(
+                "f1",
+                CAMERA_LOOK_TOOL_NAME,
+                r#"{"source":"usb","question":"看看木板"}"#,
+            )]),
+            // 若未通过 ToolOutcome::Speak 终止轮次，模型第 2 轮会试图换源 lan
+            call_round(vec![ToolCall::new(
+                "f2",
+                CAMERA_LOOK_TOOL_NAME,
+                r#"{"source":"lan","question":"换局域网看"}"#,
+            )]),
+        ])),
+        ..CapturingLlm::default()
+    });
+    let lan_before_fail = host_cam.lan_calls.load(Ordering::SeqCst);
+    let (dev5, _) = make_device();
+    let spoken_fail = run_turn(
+        make_conv(llm_fail.clone()),
+        dev5,
+        "用外置摄像头看",
+        false,
+        sticky_fail.clone(),
+    )
+    .await;
+    assert_eq!(
+        host_cam.lan_calls.load(Ordering::SeqCst),
+        lan_before_fail,
+        "USB 采集失败后绝不得自动换源到局域网"
+    );
+    assert_eq!(
+        llm_fail.seen.lock().unwrap().len(),
+        1,
+        "Speak 应直接结束本轮"
+    );
+    assert_eq!(sticky_fail.get(), None, "失败不得写入 sticky");
+    assert!(
+        spoken_fail
+            .iter()
+            .any(|s| s.contains("外置 USB 摄像头") && s.contains("未连接")),
+        "{spoken_fail:?}"
+    );
+    host_cam.fail_usb.store(false, Ordering::Release);
+
+    // 5) 模拟轮次：拦 usb/lan/auto（0 采集），放行显式 source == "xiaozhi"
+    let llm_sim = Arc::new(CapturingLlm {
+        rounds: Mutex::new(VecDeque::from([
+            call_round(vec![
+                ToolCall::new(
+                    "s1",
+                    CAMERA_LOOK_TOOL_NAME,
+                    r#"{"source":"usb","question":"看木板"}"#,
+                ),
+                ToolCall::new(
+                    "s2",
+                    CAMERA_LOOK_TOOL_NAME,
+                    r#"{"source":"xiaozhi","question":"看前面"}"#,
+                ),
+            ]),
+            say(&["模拟轮只用了小智自带摄像头。"]),
+        ])),
+        ..CapturingLlm::default()
+    });
+    let usb_before_sim = host_cam.usb_calls.load(Ordering::SeqCst);
+    let (dev6, xz6) = make_device();
+    run_turn(
+        make_conv(llm_sim),
+        dev6,
+        "模拟测试拍照",
+        true,
+        Arc::new(SessionCameraSticky::new()),
+    )
+    .await;
+    assert_eq!(
+        host_cam.usb_calls.load(Ordering::SeqCst),
+        usb_before_sim,
+        "模拟轮次严禁触发外置 USB 摄像头采集"
+    );
+    assert_eq!(
+        xz6.load(Ordering::SeqCst),
+        1,
+        "模拟轮次显式 source == xiaozhi 必须放行"
+    );
+}

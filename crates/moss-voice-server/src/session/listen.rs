@@ -381,6 +381,7 @@ impl<'a> Session<'a> {
                     let history = Self::jev_prewarm_history(
                         &self.shared.vision_photos,
                         self.device_id,
+                        self.session_id,
                         &self.history,
                         &conversation,
                     );
@@ -444,6 +445,7 @@ impl<'a> Session<'a> {
     fn jev_prewarm_history(
         vision_photos: &crate::vision::VisionPhotos,
         device_id: &str,
+        session_id: &str,
         base_history: &[ChatMessage],
         conversation: &Conversation,
     ) -> Vec<ChatMessage> {
@@ -452,7 +454,7 @@ impl<'a> Session<'a> {
             return Vec::new();
         }
         let mut history = base_history.to_vec();
-        if let Some(photo_msg) = vision_photos.peek_message(device_id) {
+        if let Some(photo_msg) = vision_photos.peek_message_for_session(device_id, session_id) {
             history.push(photo_msg);
         }
         history
@@ -523,6 +525,7 @@ impl<'a> Session<'a> {
                             let history = Self::jev_prewarm_history(
                                 &self.shared.vision_photos,
                                 self.device_id,
+                                self.session_id,
                                 &self.history,
                                 &conversation,
                             );

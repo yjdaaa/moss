@@ -572,6 +572,8 @@ pub(crate) async fn serve_session(
     shared.close_bench_window_for_session(&device_id, &session_id, close_kind, close_label);
     session.last_verified_person = None;
     session.carried_photo = None;
+    session.camera_sticky.clear();
+    shared.vision_photos.clear_session(&device_id, &session_id);
     session.listen.paused = None;
     session.turn = None;
     session.pump.clear();

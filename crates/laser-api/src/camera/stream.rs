@@ -15,11 +15,16 @@ use super::endpoint::{
     CameraError, CameraScheme, ValidatedCameraEndpoint, build_restricted_camera_client,
     map_reqwest_error,
 };
-use super::multipart::{MultipartError, MultipartParser, ParsedFrame, verify_jpeg_full_decode};
+use super::multipart::{
+    MAX_FRAME_PIXELS, MAX_FRAME_SIDE_PX, MAX_JPEG_FRAME_BYTES, MultipartError, MultipartParser,
+    ParsedFrame, verify_jpeg_full_decode,
+};
+use super::{VoiceCameraError, VoiceCameraFrame};
 
 pub(crate) const SESSION_TTL: Duration = Duration::from_secs(5);
 pub(crate) const FIRST_FRAME_DEADLINE: Duration = Duration::from_secs(8);
 pub(crate) const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const VOICE_REUSE_STREAM_WAIT_CAP: Duration = Duration::from_secs(3);
 pub(crate) const SLOW_CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const DESKTOP_MIN_FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
 pub(crate) const LAN_MIN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
@@ -63,6 +68,7 @@ pub(crate) struct ClaimedDesktopStart {
     ticket: u64,
     stop_epoch: u64,
     session_id: String,
+    config_revision: u64,
     endpoint: ValidatedCameraEndpoint,
     credentials: Option<BasicCredentials>,
     completed: bool,
@@ -76,6 +82,19 @@ impl Drop for ClaimedDesktopStart {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamOwner {
+    DesktopPreview,
+    VoiceSnapshot,
+}
+
+struct VoiceSnapshotHandle {
+    preempted: AtomicBool,
+    stopped_all: AtomicBool,
+    worker_done: AtomicBool,
+    outcome: Mutex<Option<Result<VoiceCameraFrame, VoiceCameraError>>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StreamPhase {
     Connecting,
@@ -86,6 +105,9 @@ enum StreamPhase {
 
 struct ActiveStreamState {
     generation: u64,
+    owner: StreamOwner,
+    endpoint_sha256: String,
+    revision: u64,
     session_id: String,
     share_lan: bool,
     phase: StreamPhase,
@@ -97,6 +119,7 @@ struct ActiveStreamState {
     cancel: Arc<AtomicBool>,
     cancel_tx: watch::Sender<bool>,
     worker_exited: bool,
+    voice_snapshot: Option<Arc<VoiceSnapshotHandle>>,
 }
 
 #[derive(Default)]
@@ -154,6 +177,9 @@ impl CameraMjpegHub {
         let (cancel_tx, _rx) = watch::channel(false);
         guard.active = Some(ActiveStreamState {
             generation: stream_gen,
+            owner: StreamOwner::DesktopPreview,
+            endpoint_sha256: String::new(),
+            revision: 0,
             session_id: session_id.to_owned(),
             share_lan: false,
             phase: StreamPhase::Streaming,
@@ -165,8 +191,37 @@ impl CameraMjpegHub {
             cancel: Arc::new(AtomicBool::new(false)),
             cancel_tx,
             worker_exited: false,
+            voice_snapshot: None,
         });
         stream_gen
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_generation_and_seq(&self) -> Option<(u64, u64)> {
+        self.inner.lock().ok().and_then(|g| {
+            g.active
+                .as_ref()
+                .filter(|a| a.phase == StreamPhase::Streaming && !a.worker_exited)
+                .map(|a| (a.generation, a.frame_seq))
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_upstream(&self) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .is_some_and(|g| g.active.as_ref().is_some_and(|a| !a.worker_exited))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_owner(&self) -> Option<StreamOwner> {
+        self.inner.lock().ok().and_then(|g| {
+            g.active
+                .as_ref()
+                .filter(|a| !a.worker_exited)
+                .map(|a| a.owner)
+        })
     }
 
     #[cfg(test)]
@@ -298,6 +353,9 @@ impl CameraMjpegHub {
                 share_epoch: guard.share_revoke_epoch,
             });
             if let Some(old) = guard.active.as_mut() {
+                if let Some(ref snap) = old.voice_snapshot {
+                    snap.preempted.store(true, Ordering::Release);
+                }
                 old.cancel.store(true, Ordering::Release);
                 let _ = old.cancel_tx.send(true);
                 old.share_lan = false;
@@ -317,6 +375,7 @@ impl CameraMjpegHub {
                 ticket: my_ticket,
                 stop_epoch: my_epoch,
                 session_id: pending.session_id,
+                config_revision,
                 endpoint,
                 credentials,
                 completed: false,
@@ -418,6 +477,9 @@ impl CameraMjpegHub {
             let (cancel_tx, cancel_rx) = watch::channel(false);
             guard.active = Some(ActiveStreamState {
                 generation: stream_gen,
+                owner: StreamOwner::DesktopPreview,
+                endpoint_sha256: claimed.endpoint.endpoint_sha256.clone(),
+                revision: claimed.config_revision,
                 session_id: claimed.session_id.clone(),
                 share_lan,
                 phase: StreamPhase::Connecting,
@@ -429,6 +491,7 @@ impl CameraMjpegHub {
                 cancel: cancel.clone(),
                 cancel_tx,
                 worker_exited: false,
+                voice_snapshot: None,
             });
             self.cond.notify_all();
             (stream_gen, cancel, cancel_rx)
@@ -583,7 +646,7 @@ impl CameraMjpegHub {
                 "电脑端当前没有正在播放的局域网视频流",
             ));
         };
-        if active.phase != StreamPhase::Streaming {
+        if active.owner != StreamOwner::DesktopPreview || active.phase != StreamPhase::Streaming {
             return Err(CameraError::new(
                 409,
                 "camera_not_streaming",
@@ -628,7 +691,10 @@ impl CameraMjpegHub {
         let Some(active) = guard.active.as_mut() else {
             return false;
         };
-        if active.generation != generation || active.phase != StreamPhase::Streaming {
+        if active.owner != StreamOwner::DesktopPreview
+            || active.generation != generation
+            || active.phase != StreamPhase::Streaming
+        {
             return false;
         }
         active.desktop_socket = Some(sock);
@@ -644,7 +710,8 @@ impl CameraMjpegHub {
         let Some(active) = guard.active.as_mut() else {
             return false;
         };
-        if active.generation != generation
+        if active.owner != StreamOwner::DesktopPreview
+            || active.generation != generation
             || active.phase != StreamPhase::Streaming
             || !active.share_lan
         {
@@ -665,7 +732,10 @@ impl CameraMjpegHub {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let active = guard.active.as_ref()?;
-        if active.generation != generation || active.phase != StreamPhase::Streaming {
+        if active.owner != StreamOwner::DesktopPreview
+            || active.generation != generation
+            || active.phase != StreamPhase::Streaming
+        {
             return None;
         }
         if require_lan_share && !active.share_lan {
@@ -683,7 +753,10 @@ impl CameraMjpegHub {
         let Some(active) = guard.active.as_ref() else {
             return false;
         };
-        if active.generation != generation || active.phase != StreamPhase::Streaming {
+        if active.owner != StreamOwner::DesktopPreview
+            || active.generation != generation
+            || active.phase != StreamPhase::Streaming
+        {
             return false;
         }
         if require_lan_share && !active.share_lan {
@@ -762,6 +835,7 @@ impl CameraMjpegHub {
                 self.cond.notify_all();
             }
             if let Some(active) = guard.active.as_mut()
+                && active.owner == StreamOwner::DesktopPreview
                 && active.session_id == session_id
             {
                 active.cancel.store(true, Ordering::Release);
@@ -808,6 +882,9 @@ impl CameraMjpegHub {
             guard.pending_session = None;
             guard.starting = None;
             if let Some(active) = guard.active.as_mut() {
+                if let Some(ref snap) = active.voice_snapshot {
+                    snap.stopped_all.store(true, Ordering::Release);
+                }
                 active.cancel.store(true, Ordering::Release);
                 let _ = active.cancel_tx.send(true);
                 active.share_lan = false;
@@ -861,11 +938,367 @@ impl CameraMjpegHub {
             .lock()
             .ok()
             .and_then(|g| {
-                g.active
-                    .as_ref()
-                    .map(|a| a.phase == StreamPhase::Streaming && a.share_lan)
+                g.active.as_ref().map(|a| {
+                    a.owner == StreamOwner::DesktopPreview
+                        && a.phase == StreamPhase::Streaming
+                        && a.share_lan
+                })
             })
             .unwrap_or(false)
+    }
+
+    /// 进程内语音单帧抓拍入口：
+    /// - 桌面正在播放同一配置（`endpoint_sha256` 与 `revision` 一致）时，记录当前 `generation` 与 `frame_seq`，
+    ///   通过 `wait_next_frame` 等待请求之后到达的下一张新帧（上限 `min(budget, 3s)`），绝不返回旧缓存、绝不另开连接、退出绝不关流；
+    /// - 桌面正在播放不同配置、正在切换建连或已有另一路抓拍时，直接返回 `Busy`，绝不踢掉桌面或手机；
+    /// - 空闲时占用单活位（`owner = VoiceSnapshot, share_lan = false`）抓取首张完整校验 JPEG 后立即断开上游并释放单活位，
+    ///   支持外部 `cancel`、停机与桌面开流即时抢占。
+    pub(crate) fn voice_snapshot(
+        self: &Arc<Self>,
+        config_revision: u64,
+        endpoint: ValidatedCameraEndpoint,
+        credentials: Option<BasicCredentials>,
+        budget: Duration,
+        ext_cancel: &AtomicBool,
+        shutdown_requested: &AtomicBool,
+    ) -> Result<VoiceCameraFrame, VoiceCameraError> {
+        enum SlotDecision {
+            ReuseDesktop {
+                generation: u64,
+                baseline_seq: u64,
+            },
+            SpawnIdle {
+                generation: u64,
+                worker_cancel: Arc<AtomicBool>,
+                cancel_tx: watch::Sender<bool>,
+                cancel_rx: watch::Receiver<bool>,
+                handle: Arc<VoiceSnapshotHandle>,
+            },
+        }
+
+        let decision = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            if ext_cancel.load(Ordering::Acquire) || shutdown_requested.load(Ordering::Acquire) {
+                return Err(VoiceCameraError::Cancelled);
+            }
+            if guard.starting.is_some() {
+                return Err(VoiceCameraError::Busy);
+            }
+
+            // 若刚停止的旧连接工作线程正在毫秒级收尾（phase 已为 Stopped/Failed 但 worker_exited 尚未置位），
+            // 短暂有界等待其完成套接字释放；期间若桌面发起新连接或调用方取消立即让路。
+            if guard.active.as_ref().is_some_and(|a| {
+                !a.worker_exited && matches!(a.phase, StreamPhase::Stopped | StreamPhase::Failed(_))
+            }) {
+                let wait_until = Instant::now() + budget.min(OLD_WORKER_RELEASE_WAIT);
+                while guard.active.as_ref().is_some_and(|a| {
+                    !a.worker_exited
+                        && matches!(a.phase, StreamPhase::Stopped | StreamPhase::Failed(_))
+                }) {
+                    if ext_cancel.load(Ordering::Acquire)
+                        || shutdown_requested.load(Ordering::Acquire)
+                    {
+                        return Err(VoiceCameraError::Cancelled);
+                    }
+                    if guard.starting.is_some() {
+                        return Err(VoiceCameraError::Busy);
+                    }
+                    let Some(rem) = wait_until.checked_duration_since(Instant::now()) else {
+                        return Err(VoiceCameraError::Busy);
+                    };
+                    if rem.is_zero() {
+                        return Err(VoiceCameraError::Busy);
+                    }
+                    let (next_guard, _) = self
+                        .cond
+                        .wait_timeout(guard, rem.min(Duration::from_millis(20)))
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard = next_guard;
+                }
+            }
+
+            if ext_cancel.load(Ordering::Acquire) || shutdown_requested.load(Ordering::Acquire) {
+                return Err(VoiceCameraError::Cancelled);
+            }
+            if guard.starting.is_some() {
+                return Err(VoiceCameraError::Busy);
+            }
+
+            if let Some(active) = guard.active.as_ref()
+                && !active.worker_exited
+            {
+                match active.owner {
+                    StreamOwner::VoiceSnapshot => return Err(VoiceCameraError::Busy),
+                    StreamOwner::DesktopPreview => match active.phase {
+                        StreamPhase::Streaming => {
+                            if active.endpoint_sha256 == endpoint.endpoint_sha256
+                                && active.revision == config_revision
+                            {
+                                SlotDecision::ReuseDesktop {
+                                    generation: active.generation,
+                                    baseline_seq: active.frame_seq,
+                                }
+                            } else {
+                                return Err(VoiceCameraError::Busy);
+                            }
+                        }
+                        StreamPhase::Connecting | StreamPhase::Stopped | StreamPhase::Failed(_) => {
+                            return Err(VoiceCameraError::Busy);
+                        }
+                    },
+                }
+            } else {
+                guard.generation = guard.generation.saturating_add(1);
+                let snap_gen = guard.generation;
+                let worker_cancel = Arc::new(AtomicBool::new(false));
+                let (cancel_tx, cancel_rx) = watch::channel(false);
+                let handle = Arc::new(VoiceSnapshotHandle {
+                    preempted: AtomicBool::new(false),
+                    stopped_all: AtomicBool::new(false),
+                    worker_done: AtomicBool::new(false),
+                    outcome: Mutex::new(None),
+                });
+                guard.active = Some(ActiveStreamState {
+                    generation: snap_gen,
+                    owner: StreamOwner::VoiceSnapshot,
+                    endpoint_sha256: endpoint.endpoint_sha256.clone(),
+                    revision: config_revision,
+                    session_id: String::new(),
+                    share_lan: false,
+                    phase: StreamPhase::Connecting,
+                    latest_frame: None,
+                    frame_seq: 0,
+                    lan_viewers: 0,
+                    desktop_socket: None,
+                    lan_viewer_socket: None,
+                    cancel: Arc::clone(&worker_cancel),
+                    cancel_tx: cancel_tx.clone(),
+                    worker_exited: false,
+                    voice_snapshot: Some(Arc::clone(&handle)),
+                });
+                self.cond.notify_all();
+                SlotDecision::SpawnIdle {
+                    generation: snap_gen,
+                    worker_cancel,
+                    cancel_tx,
+                    cancel_rx,
+                    handle,
+                }
+            }
+        };
+
+        match decision {
+            SlotDecision::ReuseDesktop {
+                generation,
+                baseline_seq,
+            } => {
+                let wait_cap = budget.min(VOICE_REUSE_STREAM_WAIT_CAP);
+                let deadline = Instant::now() + wait_cap;
+                loop {
+                    if ext_cancel.load(Ordering::Acquire)
+                        || shutdown_requested.load(Ordering::Acquire)
+                    {
+                        return Err(VoiceCameraError::Cancelled);
+                    }
+                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                        return Err(VoiceCameraError::Timeout);
+                    };
+                    if rem.is_zero() {
+                        return Err(VoiceCameraError::Timeout);
+                    }
+                    let slice = rem.min(Duration::from_millis(25));
+                    match self.wait_next_frame(generation, baseline_seq, false, slice) {
+                        FrameWaitOutcome::Frame(frame) => {
+                            if ext_cancel.load(Ordering::Acquire)
+                                || shutdown_requested.load(Ordering::Acquire)
+                            {
+                                return Err(VoiceCameraError::Cancelled);
+                            }
+                            let (width, height) = read_verified_jpeg_dimensions(&frame.bytes)
+                                .map_err(|_| VoiceCameraError::InvalidStream)?;
+                            return Ok(VoiceCameraFrame {
+                                jpeg_bytes: (*frame.bytes).clone(),
+                                width,
+                                height,
+                            });
+                        }
+                        FrameWaitOutcome::Tick => continue,
+                        FrameWaitOutcome::Closed => {
+                            if ext_cancel.load(Ordering::Acquire)
+                                || shutdown_requested.load(Ordering::Acquire)
+                            {
+                                return Err(VoiceCameraError::Cancelled);
+                            }
+                            return Err(self.classify_closed_desktop_generation(generation));
+                        }
+                    }
+                }
+            }
+            SlotDecision::SpawnIdle {
+                generation,
+                worker_cancel,
+                cancel_tx,
+                cancel_rx,
+                handle,
+            } => {
+                let (first_frame_deadline, _) = self.effective_timeouts();
+                let effective_budget = budget.min(first_frame_deadline);
+                let hub_clone = Arc::clone(self);
+                let worker_cancel_bg = Arc::clone(&worker_cancel);
+                let handle_bg = Arc::clone(&handle);
+                let spawn_res = std::thread::Builder::new()
+                    .name("moss-cam-snap".into())
+                    .spawn(move || {
+                        run_voice_snapshot_worker(
+                            hub_clone,
+                            generation,
+                            endpoint,
+                            credentials,
+                            worker_cancel_bg,
+                            cancel_rx,
+                            effective_budget,
+                            handle_bg,
+                        );
+                    });
+                if spawn_res.is_err() {
+                    let mut guard = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if guard
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.generation == generation)
+                    {
+                        guard.active = None;
+                    }
+                    self.cond.notify_all();
+                    return Err(VoiceCameraError::Unreachable);
+                }
+
+                let hard_deadline = Instant::now() + effective_budget + Duration::from_millis(250);
+                let mut guard = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                while !handle.worker_done.load(Ordering::Acquire) {
+                    if ext_cancel.load(Ordering::Acquire)
+                        || shutdown_requested.load(Ordering::Acquire)
+                    {
+                        worker_cancel.store(true, Ordering::Release);
+                        let _ = cancel_tx.send(true);
+                        if let Some(active) = guard.active.as_mut()
+                            && active.generation == generation
+                        {
+                            active.phase = StreamPhase::Stopped;
+                        }
+                        break;
+                    }
+                    let Some(rem) = hard_deadline.checked_duration_since(Instant::now()) else {
+                        worker_cancel.store(true, Ordering::Release);
+                        let _ = cancel_tx.send(true);
+                        if let Some(active) = guard.active.as_mut()
+                            && active.generation == generation
+                        {
+                            active.phase = StreamPhase::Stopped;
+                        }
+                        break;
+                    };
+                    if rem.is_zero() {
+                        worker_cancel.store(true, Ordering::Release);
+                        let _ = cancel_tx.send(true);
+                        if let Some(active) = guard.active.as_mut()
+                            && active.generation == generation
+                        {
+                            active.phase = StreamPhase::Stopped;
+                        }
+                        break;
+                    }
+                    let slice = rem.min(Duration::from_millis(20));
+                    let (next_guard, _) = self
+                        .cond
+                        .wait_timeout(guard, slice)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard = next_guard;
+                }
+
+                if !handle.worker_done.load(Ordering::Acquire) {
+                    let release_until = Instant::now() + OLD_WORKER_RELEASE_WAIT;
+                    while !handle.worker_done.load(Ordering::Acquire) {
+                        let Some(rem) = release_until.checked_duration_since(Instant::now()) else {
+                            break;
+                        };
+                        if rem.is_zero() {
+                            break;
+                        }
+                        let (next_guard, _) = self
+                            .cond
+                            .wait_timeout(guard, rem)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard = next_guard;
+                    }
+                }
+                drop(guard);
+
+                if ext_cancel.load(Ordering::Acquire) || shutdown_requested.load(Ordering::Acquire)
+                {
+                    return Err(VoiceCameraError::Cancelled);
+                }
+                if handle.preempted.load(Ordering::Acquire) {
+                    return Err(VoiceCameraError::Preempted);
+                }
+                if handle.stopped_all.load(Ordering::Acquire) {
+                    return Err(VoiceCameraError::Cancelled);
+                }
+                match handle
+                    .outcome
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                {
+                    Some(res) => res,
+                    None => Err(VoiceCameraError::Timeout),
+                }
+            }
+        }
+    }
+
+    fn classify_closed_desktop_generation(&self, generation: u64) -> VoiceCameraError {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(active) = guard.active.as_ref() else {
+            return VoiceCameraError::Cancelled;
+        };
+        if active.generation != generation {
+            return VoiceCameraError::Busy;
+        }
+        match &active.phase {
+            StreamPhase::Failed(err) => VoiceCameraError::from_camera_error(err),
+            StreamPhase::Stopped => VoiceCameraError::Cancelled,
+            StreamPhase::Connecting | StreamPhase::Streaming => VoiceCameraError::Unreachable,
+        }
+    }
+
+    fn finish_voice_snapshot_worker(&self, generation: u64, handle: &VoiceSnapshotHandle) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        handle.worker_done.store(true, Ordering::Release);
+        if guard
+            .active
+            .as_ref()
+            .is_some_and(|a| a.generation == generation)
+        {
+            guard.active = None;
+        }
+        self.cond.notify_all();
     }
 
     fn cancel_generation(&self, generation: u64) {
@@ -1075,19 +1508,42 @@ async fn wait_cancelled(cancel_rx: &mut watch::Receiver<bool>) {
     let _ = cancel_rx.wait_for(|v| *v).await;
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn upstream_loop(
-    hub: &CameraMjpegHub,
-    generation: u64,
-    endpoint: ValidatedCameraEndpoint,
+/// 仅从已校验 JPEG 头部提取 `(width, height)`（零二次全图解码开销）。
+pub(crate) fn read_verified_jpeg_dimensions(bytes: &[u8]) -> Result<(u32, u32), &'static str> {
+    if bytes.len() > MAX_JPEG_FRAME_BYTES {
+        return Err("摄像头单帧超过 2 MiB 上限");
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_FRAME_SIDE_PX);
+    limits.max_image_height = Some(MAX_FRAME_SIDE_PX);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg);
+    reader.limits(limits);
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|_| "JPEG 图片头损坏或尺寸异常")?;
+    if width == 0
+        || height == 0
+        || width > MAX_FRAME_SIDE_PX
+        || height > MAX_FRAME_SIDE_PX
+        || (u64::from(width) * u64::from(height)) > MAX_FRAME_PIXELS
+    {
+        return Err("视频帧分辨率超出安全上限");
+    }
+    Ok((width, height))
+}
+
+/// 桌面实时流与语音短命单帧抓拍共用的受限上游建连与响应头安全校验（禁代理、禁跳转、禁重试、严格 TLS、拒绝压缩编码）。
+async fn open_verified_mjpeg_upstream(
+    endpoint: &ValidatedCameraEndpoint,
     credentials: Option<BasicCredentials>,
     cancel: &AtomicBool,
     cancel_rx: &mut watch::Receiver<bool>,
-    first_frame_deadline: Duration,
-    stall_timeout: Duration,
-) -> Result<(), CameraError> {
+    first_deadline: tokio::time::Instant,
+) -> Result<Option<(reqwest::Client, reqwest::Response, MultipartParser)>, CameraError> {
     if cancel.load(Ordering::Acquire) {
-        return Ok(());
+        return Ok(None);
     }
     if credentials.is_some() && endpoint.scheme != CameraScheme::Https {
         return Err(CameraError::new(
@@ -1102,10 +1558,9 @@ async fn upstream_loop(
         req = req.basic_auth(creds.username, Some(creds.password));
     }
 
-    let first_deadline = tokio::time::Instant::now() + first_frame_deadline;
-    let mut resp = tokio::select! {
+    let resp = tokio::select! {
         biased;
-        _ = wait_cancelled(cancel_rx) => return Ok(()),
+        _ = wait_cancelled(cancel_rx) => return Ok(None),
         res = tokio::time::timeout_at(first_deadline, req.send()) => {
             match res {
                 Ok(Ok(r)) => r,
@@ -1171,7 +1626,221 @@ async fn upstream_loop(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let mut parser = MultipartParser::new(content_type).map_err(map_multipart_error)?;
+    let parser = MultipartParser::new(content_type).map_err(map_multipart_error)?;
+    Ok(Some((client, resp, parser)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_voice_snapshot_worker(
+    hub: Arc<CameraMjpegHub>,
+    generation: u64,
+    endpoint: ValidatedCameraEndpoint,
+    credentials: Option<BasicCredentials>,
+    cancel: Arc<AtomicBool>,
+    mut cancel_rx: watch::Receiver<bool>,
+    deadline_budget: Duration,
+    handle: Arc<VoiceSnapshotHandle>,
+) {
+    struct SnapshotFinishGuard {
+        hub: Arc<CameraMjpegHub>,
+        generation: u64,
+        handle: Arc<VoiceSnapshotHandle>,
+        outcome: Option<Result<VoiceCameraFrame, VoiceCameraError>>,
+    }
+    impl Drop for SnapshotFinishGuard {
+        fn drop(&mut self) {
+            if let Some(res) = self.outcome.take() {
+                *self
+                    .handle
+                    .outcome
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(res);
+            }
+            self.hub
+                .finish_voice_snapshot_worker(self.generation, &self.handle);
+        }
+    }
+
+    let mut finish_guard = SnapshotFinishGuard {
+        hub: Arc::clone(&hub),
+        generation,
+        handle: Arc::clone(&handle),
+        outcome: None,
+    };
+
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        finish_guard.outcome = Some(Err(VoiceCameraError::Unreachable));
+        return;
+    };
+
+    match rt.block_on(snapshot_once_async(
+        endpoint,
+        credentials,
+        &cancel,
+        &mut cancel_rx,
+        deadline_budget,
+    )) {
+        Ok(Some(frame)) => {
+            finish_guard.outcome = Some(Ok(frame));
+        }
+        Ok(None) => {
+            finish_guard.outcome = Some(Err(VoiceCameraError::Cancelled));
+        }
+        Err(err) => {
+            finish_guard.outcome = Some(Err(VoiceCameraError::from_camera_error(&err)));
+        }
+    }
+}
+
+async fn snapshot_once_async(
+    endpoint: ValidatedCameraEndpoint,
+    credentials: Option<BasicCredentials>,
+    cancel: &AtomicBool,
+    cancel_rx: &mut watch::Receiver<bool>,
+    deadline_budget: Duration,
+) -> Result<Option<VoiceCameraFrame>, CameraError> {
+    let first_deadline = tokio::time::Instant::now() + deadline_budget;
+    let Some((client, mut resp, mut parser)) =
+        open_verified_mjpeg_upstream(&endpoint, credentials, cancel, cancel_rx, first_deadline)
+            .await?
+    else {
+        return Ok(None);
+    };
+
+    let mut rate_window_start = Instant::now();
+    let mut rate_window_bytes: u64 = 0;
+    let mut consecutive_over_rate: u8 = 0;
+
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let chunk_opt = tokio::select! {
+            biased;
+            _ = wait_cancelled(cancel_rx) => return Ok(None),
+            res = tokio::time::timeout_at(first_deadline, resp.chunk()) => {
+                match res {
+                    Ok(Ok(chunk)) => chunk,
+                    Ok(Err(err)) => return Err(map_reqwest_error(&err)),
+                    Err(_) => {
+                        return Err(CameraError::new(
+                            504,
+                            "camera_timeout",
+                            "等待摄像头首帧画面超时",
+                        ));
+                    }
+                }
+            }
+        };
+
+        let Some(chunk) = chunk_opt else {
+            let tail_outcomes = parser.finish_eof_outcomes().map_err(map_multipart_error)?;
+            if let Some(item) = tail_outcomes.into_iter().next() {
+                match item {
+                    ParsedFrame::HeaderValid(frame) => {
+                        verify_jpeg_full_decode(&frame.bytes)
+                            .map_err(|msg| CameraError::new(502, "camera_invalid_stream", msg))?;
+                        let (width, height) = read_verified_jpeg_dimensions(&frame.bytes)
+                            .map_err(|msg| CameraError::new(502, "camera_invalid_stream", msg))?;
+                        drop(resp);
+                        drop(client);
+                        return Ok(Some(VoiceCameraFrame {
+                            jpeg_bytes: frame.bytes,
+                            width,
+                            height,
+                        }));
+                    }
+                    ParsedFrame::CorruptJpeg(msg) => {
+                        return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                    }
+                }
+            }
+            return Err(CameraError::new(
+                502,
+                "camera_invalid_stream",
+                "摄像头未返回有效视频帧即结束连接",
+            ));
+        };
+
+        rate_window_bytes = rate_window_bytes.saturating_add(chunk.len() as u64);
+        if rate_window_bytes > MAX_UPSTREAM_BYTES_PER_SEC * 2 {
+            return Err(CameraError::new(
+                502,
+                "camera_invalid_stream",
+                "上游视频瞬时码率超过安全上限，已断开",
+            ));
+        }
+        let elapsed = rate_window_start.elapsed();
+        if elapsed >= Duration::from_secs(1) {
+            let bps = ((rate_window_bytes as f64) / elapsed.as_secs_f64()) as u64;
+            if bps > MAX_UPSTREAM_BYTES_PER_SEC {
+                consecutive_over_rate = consecutive_over_rate.saturating_add(1);
+                if consecutive_over_rate >= 2 {
+                    return Err(CameraError::new(
+                        502,
+                        "camera_invalid_stream",
+                        "上游视频码率持续超过 16 MiB/s 安全上限，已断开",
+                    ));
+                }
+            } else {
+                consecutive_over_rate = 0;
+            }
+            rate_window_start = Instant::now();
+            rate_window_bytes = 0;
+        }
+
+        let outcomes = parser.push_outcomes(&chunk).map_err(map_multipart_error)?;
+        if let Some(item) = outcomes.into_iter().next() {
+            match item {
+                ParsedFrame::CorruptJpeg(msg) => {
+                    return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                }
+                ParsedFrame::HeaderValid(frame) => {
+                    verify_jpeg_full_decode(&frame.bytes)
+                        .map_err(|msg| CameraError::new(502, "camera_invalid_stream", msg))?;
+                    let (width, height) = read_verified_jpeg_dimensions(&frame.bytes)
+                        .map_err(|msg| CameraError::new(502, "camera_invalid_stream", msg))?;
+                    drop(resp);
+                    drop(client);
+                    return Ok(Some(VoiceCameraFrame {
+                        jpeg_bytes: frame.bytes,
+                        width,
+                        height,
+                    }));
+                }
+            }
+        }
+        if parser.is_finished() {
+            return Err(CameraError::new(
+                502,
+                "camera_invalid_stream",
+                "视频流结束但未包含有效 JPEG 画面",
+            ));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn upstream_loop(
+    hub: &CameraMjpegHub,
+    generation: u64,
+    endpoint: ValidatedCameraEndpoint,
+    credentials: Option<BasicCredentials>,
+    cancel: &AtomicBool,
+    cancel_rx: &mut watch::Receiver<bool>,
+    first_frame_deadline: Duration,
+    stall_timeout: Duration,
+) -> Result<(), CameraError> {
+    let first_deadline = tokio::time::Instant::now() + first_frame_deadline;
+    let Some((_client, mut resp, mut parser)) =
+        open_verified_mjpeg_upstream(&endpoint, credentials, cancel, cancel_rx, first_deadline)
+            .await?
+    else {
+        return Ok(());
+    };
 
     let mut received_first = false;
     let mut frame_deadline = first_deadline;

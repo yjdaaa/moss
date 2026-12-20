@@ -573,7 +573,7 @@ pub fn groups_of_builtin_tool(spec: &ToolSpec) -> &'static [ToolGroup] {
         }
         "hass_get_state" | "hass_set_state" | "hass_play_music" | "agent_codex"
         | "agent_claude_code" => &[ToolGroup::HomeAndAgent],
-        "play_music" => &[ToolGroup::MusicAndDevice],
+        "play_music" | crate::host_camera::CAMERA_LOOK_TOOL_NAME => &[ToolGroup::MusicAndDevice],
         // n59 说话角色切换只改语气，不属于任何业务组，始终保留
         crate::persona::PERSONA_TOOL => &[],
         // r77 / n144 内置语音计时提醒不属于上述 6 组，始终保留，避免被粗筛误剪
@@ -713,6 +713,29 @@ fn hinted_groups(text: &str) -> HashSet<ToolGroup> {
             "拍个照",
             "拍照",
             "摄像头",
+            "外置摄像头",
+            "usb摄像头",
+            "usb 摄像头",
+            "局域网摄像头",
+            "看看台面",
+            "看看木板",
+            "看看工作台",
+            "看看画面",
+            "看下台面",
+            "看下木板",
+            "看下工作台",
+            "看下画面",
+            "看下镜头",
+            "看一下台面",
+            "看一下木板",
+            "看一下工作台",
+            "看一下画面",
+            "看一下镜头",
+            "帮我看画面",
+            "用小智看",
+            "用局域网看",
+            "用usb看",
+            "用外置看",
             "看看前面",
             "看看我",
             "看我一眼",
@@ -2654,13 +2677,22 @@ mod tests {
             .collect();
         assert_eq!(kept_chat, vec!["laser_safe_action_tool"]);
 
-        // 5. 口语“那你看看我”与“帮我看一眼”即使模型压低 MusicAndDevice 分数，仍保底保留设备端工具
-        for look_utterance in ["那你看看我。", "帮我看一眼。"] {
+        // 5. 口语“那你看看我”“帮我看一眼”“外置摄像头/USB摄像头/局域网摄像头/看看台面/看看木板”
+        // 即使模型压低 MusicAndDevice 分数，仍保底保留设备端与统一看图工具
+        let mut tools_with_cam = tools.clone();
+        tools_with_cam.push(crate::host_camera::camera_look_tool_spec());
+        for look_utterance in [
+            "那你看看我。",
+            "帮我看一眼。",
+            "用外置摄像头看看台面",
+            "用USB摄像头看看木板放正了吗",
+            "用局域网摄像头帮我看下",
+        ] {
             let d_look = filter
-                .evaluate_turn(look_utterance, &laser_history, &tools, &[])
+                .evaluate_turn(look_utterance, &laser_history, &tools_with_cam, &[])
                 .await;
             let kept_look: Vec<String> = d_look
-                .filter_tools(&tools, look_utterance, &laser_history)
+                .filter_tools(&tools_with_cam, look_utterance, &laser_history)
                 .into_iter()
                 .map(|t| t.name)
                 .collect();
@@ -2668,7 +2700,17 @@ mod tests {
                 kept_look.iter().any(|n| n.starts_with("device__")),
                 "“{look_utterance}”不得误剪掉设备端摄像头/状态工具：{kept_look:?}"
             );
+            assert!(
+                kept_look
+                    .iter()
+                    .any(|n| n == crate::host_camera::CAMERA_LOOK_TOOL_NAME),
+                "“{look_utterance}”不得误剪掉 camera_look_tool：{kept_look:?}"
+            );
         }
+        assert_eq!(
+            groups_of_builtin_tool(&crate::host_camera::camera_look_tool_spec()),
+            &[ToolGroup::MusicAndDevice]
+        );
 
         // 6. recent_turns 仅保留最近 1 轮（<= 2 条），过滤掉更早历史干扰
         let payloads = fake.seen_payloads.lock().unwrap();

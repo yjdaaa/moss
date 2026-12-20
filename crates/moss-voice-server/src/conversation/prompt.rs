@@ -68,6 +68,17 @@ pub fn local_clock_line() -> String {
 
 pub const ONGOING_DIALOGUE_GUIDE: &str = "对话连贯约束：历史里已经有对话时，除用户主动询问身份或称呼外，请直接切入回答，不要每句话开头重复机械喊出用户称呼。";
 
+/// 系统提示词里附带的摄像头指南模式（n187 / n235）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraGuideMode {
+    /// 不附带摄像头指南。
+    None,
+    /// 默认零回归态（`lan_enabled == false && usb_enabled == false` 且设备上报了摄像头）：逐字保留原 `CAMERA_TOOL_GUIDE`。
+    LegacyDevice,
+    /// 开启任一主机摄像头开关（局域网或外置 USB）：附带统一 `camera_look_tool` 指南。
+    Unified,
+}
+
 /// 同一场会话内逐字不变的第 1 条 `system` 提示词（n175 / n187）：
 /// 角色提示词 +（激光工具在场时）`LASER_TOOL_GUIDE` +（设备摄像头工具在场时）`CAMERA_TOOL_GUIDE` +
 /// 条件式对话连贯约束 + 条件式打断标记说明。
@@ -77,10 +88,32 @@ pub fn build_session_system_prompt(
     has_laser_workflow_tool: bool,
     has_camera_tool: bool,
 ) -> String {
+    build_session_system_prompt_with_camera(
+        base_prompt,
+        has_laser_workflow_tool,
+        if has_camera_tool {
+            CameraGuideMode::LegacyDevice
+        } else {
+            CameraGuideMode::None
+        },
+    )
+}
+
+/// 同 [`build_session_system_prompt`]，区分默认小智拍照指南与统一多源 `camera_look_tool` 指南（n235）。
+pub fn build_session_system_prompt_with_camera(
+    base_prompt: &str,
+    has_laser_workflow_tool: bool,
+    camera_mode: CameraGuideMode,
+) -> String {
+    let camera_guide = match camera_mode {
+        CameraGuideMode::None => "",
+        CameraGuideMode::LegacyDevice => CAMERA_TOOL_GUIDE,
+        CameraGuideMode::Unified => UNIFIED_CAMERA_TOOL_GUIDE,
+    };
     let mut out = String::with_capacity(
         base_prompt.len()
             + LASER_TOOL_GUIDE.len()
-            + CAMERA_TOOL_GUIDE.len()
+            + camera_guide.len()
             + ONGOING_DIALOGUE_GUIDE.len()
             + INTERRUPTED_GUIDE.len()
             + 5,
@@ -90,9 +123,9 @@ pub fn build_session_system_prompt(
         out.push('\n');
         out.push_str(LASER_TOOL_GUIDE);
     }
-    if has_camera_tool {
+    if !camera_guide.is_empty() {
         out.push('\n');
-        out.push_str(CAMERA_TOOL_GUIDE);
+        out.push_str(camera_guide);
     }
     out.push('\n');
     out.push_str(ONGOING_DIALOGUE_GUIDE);

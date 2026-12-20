@@ -1257,6 +1257,8 @@ struct Session<'a> {
     tts_prefetch_disabled: Arc<crate::conversation::TtsPrefetchGate>,
     /// n186 本会话的固定话术随机不连重选择器
     phrase_picker: Arc<crate::conversation::PhrasePicker>,
+    /// n235 本会话显式点名摄像头记忆（仅存内存，断连/结束对话自动清空）
+    camera_sticky: Arc<crate::conversation::SessionCameraSticky>,
     /// 本会话 `llm_request` 系统提示词与工具定义去重缓存
     llm_request_dedup: crate::conversation::LlmRequestDedupCache,
     /// 最近一次收到设备任意上行报文（含音频、JSON、WS Pong、MQTT 心跳）的时刻

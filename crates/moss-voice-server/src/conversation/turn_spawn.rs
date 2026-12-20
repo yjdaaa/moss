@@ -121,6 +121,55 @@ pub fn spawn_turn_with_vision(
     )
 }
 
+/// 同 [`spawn_turn_gated`]，额外注入统一多源看图执行器 [`crate::vision::HostLook`] 与会话级 `sticky`（供集成测试与宿主调用）。
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_turn_with_camera(
+    conversation: Arc<Conversation>,
+    context: ToolContext,
+    input: TurnInput,
+    history: Vec<ChatMessage>,
+    device: Option<DeviceTools>,
+    vision: Option<Arc<dyn crate::vision::VisionFactory>>,
+    host_look: Option<Arc<crate::vision::HostLook>>,
+    camera_sticky: Option<Arc<SessionCameraSticky>>,
+    permission: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
+) {
+    let simulated = matches!(
+        input,
+        TurnInput::Text {
+            simulated: true,
+            ..
+        }
+    );
+    let tts = conversation.snapshot_tts();
+    let pipeline = conversation.snapshot_pipeline();
+    spawn_turn_traced_with_camera(
+        conversation,
+        tts,
+        pipeline,
+        context,
+        input,
+        history,
+        device,
+        None,
+        None,
+        None,
+        simulated,
+        None,
+        Arc::new(TtsPrefetchGate::default()),
+        None,
+        None,
+        None,
+        vision,
+        host_look,
+        camera_sticky,
+        permission,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_turn_traced(
     conversation: Arc<Conversation>,
@@ -140,6 +189,56 @@ pub(crate) fn spawn_turn_traced(
     recent_silenced: Option<String>,
     phrase_picker: Option<Arc<PhrasePicker>>,
     vision: Option<Arc<dyn crate::vision::VisionFactory>>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
+) {
+    spawn_turn_traced_with_camera(
+        conversation,
+        tts,
+        pipeline,
+        context,
+        input,
+        history,
+        device,
+        session_person_hint,
+        gate,
+        turn_trace,
+        simulated,
+        live_bench_window,
+        tts_prefetch_disabled,
+        repeatable_reply,
+        recent_silenced,
+        phrase_picker,
+        vision,
+        None,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_turn_traced_with_camera(
+    conversation: Arc<Conversation>,
+    tts: Arc<TtsBundle>,
+    pipeline: Arc<PipelineBundle>,
+    context: ToolContext,
+    input: TurnInput,
+    history: Vec<ChatMessage>,
+    device: Option<DeviceTools>,
+    session_person_hint: Option<crate::person_context::PersonScope>,
+    gate: Option<TurnGate>,
+    turn_trace: Option<TurnTrace>,
+    simulated: bool,
+    live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    tts_prefetch_disabled: Arc<TtsPrefetchGate>,
+    repeatable_reply: Option<crate::session::RepeatableSlot>,
+    recent_silenced: Option<String>,
+    phrase_picker: Option<Arc<PhrasePicker>>,
+    vision: Option<Arc<dyn crate::vision::VisionFactory>>,
+    host_look: Option<Arc<crate::vision::HostLook>>,
+    camera_sticky: Option<Arc<SessionCameraSticky>>,
+    permission: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> (
     tokio::task::JoinHandle<()>,
     tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
@@ -189,6 +288,10 @@ pub(crate) fn spawn_turn_traced(
         recent_silenced,
         phrase_picker,
         vision,
+        host_look,
+        camera_latch: Arc::new(CameraTurnLatch::new()),
+        camera_sticky: camera_sticky.unwrap_or_else(|| Arc::new(SessionCameraSticky::new())),
+        permission,
     };
     let handle = tokio::spawn(async move {
         match input {

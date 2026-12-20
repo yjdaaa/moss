@@ -189,6 +189,14 @@ pub const CAMERA_TOOL_GUIDE: &str = "拍照看图：用户让“看看我”“�
 直接调用 device__self_camera_take_photo 拍照（用户没提具体问题就把他的原话或“看看画面里有什么”填进 question），\
 不要先反问要看什么，也不要没拍就先猜光线够不够。";
 
+/// n235：开启局域网或外置 USB 摄像头后，统一通过 `camera_look_tool` 附在静态系统提示后的用法约定
+/// （固定常量保云端 Prefix Cache；绝不引导或暗示调用电脑内置摄像头）。
+pub const UNIFIED_CAMERA_TOOL_GUIDE: &str = "拍照看图：用户让“看看我”“看看台面”“看看木板”“帮我看一眼”或询问画面时，\
+直接调用 camera_look_tool（不要先反问要看什么，也不要没拍就先猜光线够不够；用户没提具体问题就把原话或“看看画面里有什么”填进 question）。\
+支持三种来源：xiaozhi（小智自带摄像头）、lan（局域网摄像头）、usb（外置 USB 摄像头，绝不调用电脑内置摄像头）。\
+用户明确点名哪个摄像头时填对应 source；没点名时填 auto，由系统按设置决定或口头询问。\
+若工具返回不可用、询问选哪一个或拍照失败，直接如实告诉用户，绝不要在同一轮换其他摄像头重试。";
+
 pub(super) fn arg_flag_true(arguments: &Value, key: &str) -> bool {
     match arguments.get(key) {
         Some(Value::Bool(flag)) => *flag,
@@ -211,6 +219,7 @@ pub(super) fn is_slow_check_call(call: &ToolCall) -> bool {
 
 pub(super) fn is_slow_look_call(call: &ToolCall) -> bool {
     call.function.name == DEVICE_CAMERA_TOOL
+        || call.function.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME
 }
 
 pub(super) fn is_slow_generate_preview_call(call: &ToolCall) -> bool {
@@ -342,11 +351,11 @@ impl DeviceTools {
         &self.specs
     }
 
-    pub(super) fn original(&self, name: &str) -> Option<&str> {
+    pub(crate) fn original(&self, name: &str) -> Option<&str> {
         self.names.get(name).map(String::as_str)
     }
 
-    pub(super) async fn call(&self, original: &str, arguments: &str) -> ToolOutcome {
+    pub(crate) async fn call(&self, original: &str, arguments: &str) -> ToolOutcome {
         let arguments = if arguments.trim().is_empty() {
             "{}"
         } else {
