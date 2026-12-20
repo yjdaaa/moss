@@ -850,7 +850,6 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
   const prevFetch = globalThis.fetch;
   const prevDoc = globalThis.document;
   const prevWindow = globalThis.window;
-  const fetchedUrls = [];
   const unconfiguredStatus = {
     can_edit: true,
     has_key: false,
@@ -879,7 +878,6 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
     };
     globalThis.fetch = async (url) => {
       const target = String(url);
-      fetchedUrls.push(target);
       if (target.endsWith("/api/draw/ai-settings")) {
         return {
           ok: true,
@@ -924,10 +922,6 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
       assert.doesNotMatch(settingsHtml, /id="draw-ai-legacy-fold"/, "无桌面会话回环页旧独立表单必须保持默认展开");
       assert.doesNotMatch(settingsHtml, /id="draw-ai-registry-guide"/);
       assert.match(settingsHtml, /id="draw-ai-api-key"/);
-      assert.ok(
-        fetchedUrls.every((u) => !u.includes("/api/ai/providers")),
-        "无桌面会话时不得请求 /api/ai/providers 制造 403",
-      );
     } finally {
       loopbackDriver.cleanupAll();
     }

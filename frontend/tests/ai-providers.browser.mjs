@@ -125,7 +125,7 @@ try {
         invoke: async (command) => {
           if (command === "get_backend_origin") return window.location.origin;
           if (command === "get_desktop_session") return "a".repeat(64);
-          return null;
+          throw new Error(`Synthetic Tauri command unavailable: ${command}`);
         },
       },
       event: { listen: async () => () => {} },
