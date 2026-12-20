@@ -9,8 +9,11 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
+#[cfg(test)]
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 
 mod approvals;
@@ -392,7 +395,8 @@ impl RuntimeDb {
             .query_row(sql, [param], |r| Ok((r.get(0)?, r.get(1)?)))?)
     }
 
-    pub fn read_payload(
+    #[cfg(test)]
+    pub(crate) fn read_payload(
         &self,
         table: &str,
         id_column: &str,

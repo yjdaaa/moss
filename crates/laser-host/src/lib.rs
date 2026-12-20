@@ -1037,7 +1037,8 @@ impl HostApplication {
         let db = RuntimeDb::open(&runtime_root.database)
             .map_err(|e| format!("数据库打开失败: {e:?}"))?;
         // 落实 D6 规范：启动时对未完成残留任务执行安全清零，注明"host 重启中断，任务安全终止"，并定额清理陈旧历史记录
-        let _ = db.recover_after_restart();
+        db.recover_after_restart()
+            .map_err(|e| format!("启动恢复失败: {e:?}"))?;
         let now_secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs_f64())

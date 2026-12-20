@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复重启恢复事务原子性与启动吞错、收窄 `read_payload` 可见性并同步 NV15 文档
+
+- **现象**：`RuntimeDb::recover_after_restart` 的两条 `UPDATE` 未包事务，第二条失败会导致只恢复一半；`laser-host` 启动时 `let _ = db.recover_after_restart()` 吞错，可能放过未清零的中断任务；`read_payload` 仅用于单测却暴露为 `pub`；`moss-fusion-implementation-todo.md` 中 NV15 顶部仍保留“仅 mock / 未注册为生产控制工具”的旧阶段描述。
+- **根因与修复**：`recover_after_restart` 参照 `abort_active_records_on_shutdown` 用 `unchecked_transaction` 包裹 `workflows`/`calibrations` 两条 `UPDATE` 并统一 `commit`（任一失败回滚）；`laser-host` 启动恢复失败改用 `map_err` fail-closed 拒启（不动相邻清理调用）；`read_payload` 收窄为 `#[cfg(test)] pub(crate)`，同步给仅其使用的 `OptionalExtension`/`serde_json::Value` 导入加 `#[cfg(test)]`；NV15 不改历史日期行，补记 2026-12-20 源码核对现状（已落地代码与待真机验收项）。
+- **验证**：`verify.mjs --finish --serial` 全绿（408.5s）：分层/规范/`rustfmt`、脚本 143/143、全工作区 `clippy -D warnings`、nextest 全工作区 PASS（121.4s；`laser-runtime`+`laser-host` 定向 162/162）、前端 ESLint 0 错/单测 804/804、浏览器 27/27、构建、回环 E2E 41/41 与桌面快更（签后 SHA-256 `5eb86821…`）；Android/Windows 分支待 CI（`partial`）。
+- **关联**：`crates/laser-runtime/src/db/{maintenance,mod}.rs`、`crates/laser-host/src/lib.rs`、`docs/integration/revisions/moss-fusion-implementation-todo.md`。
+
 ### 第 3B 批重构：下线 `/api/jev/reveal`、画板引导走统一账本、抽离探测结果组装与 `ManagedCloneState`
 
 - **现象**：旧 `POST /api/jev/reveal` 仍允许回读历史 Jev 明文密钥；`uiPolishB.test.mjs` 把 B1–B8 挤在单测试内且直接正则匹配 Jev 源码；桌面端画板在未迁账本且无旧密钥时仍默认展开旧表单；`probe_connections` 尾段内联结果组装、`BuiltinVoice` 平铺 8 个受管克隆字段。

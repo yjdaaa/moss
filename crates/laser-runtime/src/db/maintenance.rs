@@ -17,9 +17,10 @@ const CONTEXT_TOMBSTONE_RETENTION_SECS: f64 = 30.0 * 86_400.0;
 
 impl RuntimeDb {
     pub fn recover_after_restart(&self) -> Result<usize, SchemaError> {
+        let tx = self.connection.unchecked_transaction()?;
         let mut count = 0usize;
         // 记录正文里的 status 与列保持一致：状态查询返回的是正文（同时修补旧版退出路径曾漏改 $.status 的记录，并标记 send_result.phase='result_unknown'）
-        count += self.connection.execute(
+        count += tx.execute(
             "UPDATE workflows SET status='failed', updated_at=unixepoch(),
              payload=json_set(
                CASE WHEN json_type(payload,'$.send_result')='object' THEN payload ELSE json_set(payload,'$.send_result',json('{}')) END,
@@ -33,7 +34,7 @@ impl RuntimeDb {
             [],
         )?;
         // 标定矩阵与 workflow 走同一条发送链路，发送中被中断同样记为失败、结果未知，不自动重发
-        count += self.connection.execute(
+        count += tx.execute(
             "UPDATE calibrations SET status='failed', updated_at=unixepoch(),
              payload=json_set(
                CASE WHEN json_type(payload,'$.send_result')='object' THEN payload ELSE json_set(payload,'$.send_result',json('{}')) END,
@@ -46,6 +47,7 @@ impl RuntimeDb {
                 OR (status='failed' AND json_extract(payload,'$.status') IN ('sending', 'processing'))",
             [],
         )?;
+        tx.commit()?;
         Ok(count)
     }
 
