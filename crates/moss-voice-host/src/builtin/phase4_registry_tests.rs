@@ -1409,8 +1409,20 @@ fn fix6_unrelated_slot_write_preserves_vision_photos_and_zero_tts_prewarm() {
 
     builtin.start().unwrap();
     assert_eq!(builtin.status()["mode"], "chat");
-    // 等待启动期预热完全稳定（如 0.1s）
-    std::thread::sleep(std::time::Duration::from_millis(120));
+    // 等待启动期异步预热彻底停稳（不再按固定 120ms 拍快照，避免高负载 CI 下预热半途采样把后续正常启动预热误算成 draw_image 触发）
+    let settle_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut last_hits = tts1_hits.load(Ordering::SeqCst);
+    let mut stable_since = std::time::Instant::now();
+    while std::time::Instant::now() < settle_deadline {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let cur = tts1_hits.load(Ordering::SeqCst);
+        if cur != last_hits {
+            last_hits = cur;
+            stable_since = std::time::Instant::now();
+        } else if cur > 0 && stable_since.elapsed() >= std::time::Duration::from_millis(200) {
+            break;
+        }
+    }
     let tts1_baseline = tts1_hits.load(Ordering::SeqCst);
 
     // 存入一张当前有效代次的真实暂存照片
