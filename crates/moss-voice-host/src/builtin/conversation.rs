@@ -2612,7 +2612,7 @@ impl BuiltinVoice {
         });
         let timer_host = self.host.clone();
         let timer_disabled_host = self.host.clone();
-        Ok(Arc::new(moss_voice_server::TimerTools {
+        let timer_tools: Arc<dyn ToolExecutor> = Arc::new(moss_voice_server::TimerTools {
             original: persona_tools,
             timers,
             permitted: Some(Arc::new(move |ctx: &ToolContext| {
@@ -2625,7 +2625,11 @@ impl BuiltinVoice {
                     .api_service
                     .tool_disabled(moss_voice_server::TIMER_TOOL)
             })),
-        }))
+        });
+        Ok(Arc::new(moss_voice_server::CameraTools::new(
+            timer_tools,
+            self.voice_cameras_policy_provider(),
+        )))
     }
 
     /// 构造与真机一致的完整工具规格清单（仅用于 Jev 工具组评估，不执行任何调用）。

@@ -52,6 +52,7 @@ const LOOKUP_MS = 1_500;
 const PREP_MS = 3_000;
 const PUSH_WAKE_MS = 10_000;
 const PUSH_FIRMWARE_MS = 30_000;
+const VOICE_CAMERA_BLUR_MS = 6_000;
 const STATUS_FRESH_MS = 2_500;
 const WATCH_MS = { models: 3 * 60_000, firmware: 2 * 60_000, wake: 2 * 60_000 };
 
@@ -177,6 +178,13 @@ export function useAlerts({
     const needs = () => {
       const memory = memoryRef.current;
       const voiceOn = voiceEnabledRef.current;
+      const voiceCameraWatch =
+        voiceOn &&
+        latestRef.current.voiceRun?.mode === "builtin" &&
+        latestRef.current.voiceRun?.running === true &&
+        readDesktopNotify() &&
+        notifierRef.current?.kind !== "noop" &&
+        !windowInFront();
       return {
         lookups: pendingJobLookups(memory).length > 0,
         status:
@@ -185,6 +193,7 @@ export function useAlerts({
             Object.keys(memory.models.busy).length > 0 ||
             memory.models.laya === "running" ||
             watching("models")),
+        voiceCameraWatch,
         wakePush: voiceOn && (Object.keys(memory.push.wake).length > 0 || watching("wake")),
         firmwarePush: voiceOn && (Object.keys(memory.push.firmware).length > 0 || watching("firmware")),
       };
@@ -228,7 +237,7 @@ export function useAlerts({
       }
       if (document.hidden) {
         if (hiddenPollingOn(notifierRef.current)) await hiddenCollect();
-      } else if (want.status) {
+      } else if (want.status || want.voiceCameraWatch) {
         await fetchBuiltinStatus(false);
       }
       const push = {};
@@ -259,6 +268,7 @@ export function useAlerts({
       const delays = [];
       if (want.lookups) delays.push(LOOKUP_MS);
       if (want.status) delays.push(builtinStatusNextDelay(statusPollRef.current, now, PREP_MS));
+      else if (want.voiceCameraWatch) delays.push(builtinStatusNextDelay(statusPollRef.current, now, VOICE_CAMERA_BLUR_MS));
       if (want.wakePush) delays.push(PUSH_WAKE_MS);
       if (want.firmwarePush) delays.push(PUSH_FIRMWARE_MS);
       return delays.length > 0 ? Math.min(...delays) : null;
@@ -270,6 +280,8 @@ export function useAlerts({
 
     const onVisibility = () => pollLoop.rescheduleNow();
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onVisibility);
+    window.addEventListener("focus", onVisibility);
     if (hiddenPollingOn(notifierRef.current)) pollLoop.wake();
 
     return () => {
@@ -278,6 +290,8 @@ export function useAlerts({
       rescheduleLoopRef.current = () => {};
       pollLoop.stop();
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onVisibility);
+      window.removeEventListener("focus", onVisibility);
     };
   }, [process]);
 

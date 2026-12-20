@@ -511,6 +511,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 chain_test_lock: Mutex::new(()),
                 jev_start_lock: Arc::new(Mutex::new(())),
                 local_vision: Arc::new(LocalVision::default()),
+                camera_runtime: Arc::new(HostCameraRuntime::new()),
                 vision_probe_cache: Arc::new(DialogVisionProbeCache::default()),
                 vision_auth_tracker: Arc::new(VisionAuthTracker::new()),
                 registry_sync_state: Mutex::new(RegistrySyncRuntime::default()),
@@ -795,6 +796,9 @@ impl BuiltinVoice {
             if let Ok(mut slot) = self.debug_tts_bench.lock() {
                 *slot = Some(debug_tts_bench.clone());
             }
+            self.camera_runtime.reset_for_start();
+            self.camera_runtime
+                .refresh_policy_cache(&self.settings_file(), &settings.builtin_vision);
             let config = ServerConfig {
                 ws_port: settings.builtin_ws_port,
                 http_port: settings.builtin_http_port,
@@ -808,6 +812,7 @@ impl BuiltinVoice {
                 }),
                 music,
                 vision: Some(Arc::new(self.vision_factory())),
+                camera_capture: Some(self.desktop_camera_capture()),
                 firmware: Some(Arc::new(DesktopFirmwareHost {
                     db: self.host.db.clone(),
                     dir: self.firmware_dir(),
@@ -944,6 +949,8 @@ impl BuiltinVoice {
 
     /// 同 [`Self::stop_locked_inner`]；`restarting` 为设置变更触发的重启（停了马上再起，完整过程记录如实写明）。
     pub(super) fn stop_locked_for(&self, keep_local_jev: bool, restarting: bool) {
+        self.camera_runtime.signal_cancel();
+        self.camera_runtime.clear_last_capture();
         self.personal.directory_changed();
         let _ = self.speaker.cancel();
         let had_speaker_helper = self
@@ -976,6 +983,8 @@ impl BuiltinVoice {
             .take();
         let stopped_server = server.is_some();
         if let Some(server) = server {
+            server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Lan);
+            server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Usb);
             server.stop();
             self.sync_live_voice_ports_for(None);
             laser_host::set_voice_device_sessions(&self.host.api_service, None);

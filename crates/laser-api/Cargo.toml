@@ -25,6 +25,7 @@ laser-core = { path = "../laser-core" }
 laser-device = { path = "../laser-device" }
 laser-tools = { path = "../laser-tools" }
 moss-ai-protocol = { path = "../moss-ai-protocol", features = ["blocking", "async"] }
+moss-local-camera = { path = "../moss-local-camera" }
 reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 
 [target.'cfg(windows)'.dependencies]

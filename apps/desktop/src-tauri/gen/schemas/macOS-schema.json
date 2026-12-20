@@ -357,6 +357,24 @@
           "markdownDescription": "Enables the voice_builtin_stop command without any pre-configured scope."
         },
         {
+          "description": "Enables the voice_camera_devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-camera-devices",
+          "markdownDescription": "Enables the voice_camera_devices command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the voice_camera_request_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-camera-request-permission",
+          "markdownDescription": "Enables the voice_camera_request_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the voice_camera_test command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-camera-test",
+          "markdownDescription": "Enables the voice_camera_test command without any pre-configured scope."
+        },
+        {
           "description": "Enables the voice_chat_log_export command without any pre-configured scope.",
           "type": "string",
           "const": "allow-voice-chat-log-export",
@@ -847,6 +865,24 @@
           "type": "string",
           "const": "deny-voice-builtin-stop",
           "markdownDescription": "Denies the voice_builtin_stop command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_camera_devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-camera-devices",
+          "markdownDescription": "Denies the voice_camera_devices command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_camera_request_permission command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-camera-request-permission",
+          "markdownDescription": "Denies the voice_camera_request_permission command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_camera_test command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-camera-test",
+          "markdownDescription": "Denies the voice_camera_test command without any pre-configured scope."
         },
         {
           "description": "Denies the voice_chat_log_export command without any pre-configured scope.",

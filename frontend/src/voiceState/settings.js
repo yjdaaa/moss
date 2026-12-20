@@ -87,6 +87,7 @@ export const TOOL_META = {
   run_calibration_grid_tool: { label: "测试矩阵", group: "tuning", risk: "confirm", summary: "刻一块不同功率×速度的小方格找最佳参数；开始刻前要你确认。" },
   select_calibration_cell_tool: { label: "保存最佳格子", group: "tuning", risk: "file", summary: "你说第几格最好，就把它的参数存进材料库。" },
   voice_timer_tool: { label: "计时提醒", group: "voice", risk: "voice", summary: "倒计时 10 秒到 3 小时，每台设备最多 5 个，到点对发起提醒的小智播报；仅存内存，重启 MOSS 或内置语音服务后清空。" },
+  camera_look_tool: { label: "多源语音看图（小智 / 局域网 / 外置 USB）", group: "voice", risk: "voice", summary: "按语音指令从小智自带、局域网或选定的外置 USB 摄像头按需拍 1 帧并交给视觉模型；主机画面仅内存不存盘，绝不调用电脑内置摄像头。" },
   open_app_tool: { label: "打开电脑应用", group: "desktop", risk: "desktop", summary: "打开浏览器、微信等应用或网址。" },
   command_execution_tool: { label: "执行终端命令（开发者）", group: "desktop", risk: "desktop", summary: "只在开发者模式出现。" },
 };
@@ -332,4 +333,279 @@ export function restartEffect(next) {
 /** 有未保存改动的分组所在的标签（显示标签上的提示点）。`dirty` 为 {分组 id: 标签 key}。 */
 export function dirtyTabs(dirty) {
   return new Set(Object.values(dirty || {}).filter(Boolean));
+}
+
+// ---------- n235 语音多源看图（BuiltinVoiceCameras） ----------
+
+export const VOICE_CAMERA_SOURCES = Object.freeze(["xiaozhi", "lan", "usb"]);
+
+export const VOICE_CAMERA_SOURCE_LABELS = Object.freeze({
+  xiaozhi: "小智自带摄像头",
+  lan: "局域网摄像头",
+  usb: "外置 USB 摄像头",
+});
+
+export const VOICE_CAMERA_DEFAULT_OPTIONS = Object.freeze([
+  { value: "ask", label: "每次口头询问（推荐）" },
+  { value: "xiaozhi", label: "小智自带摄像头" },
+  { value: "lan", label: "局域网摄像头" },
+  { value: "usb", label: "外置 USB 摄像头" },
+]);
+
+const VALID_VOICE_CAMERA_SOURCES = new Set(VOICE_CAMERA_SOURCES);
+const VALID_VOICE_CAMERA_DEFAULTS = new Set(["ask", ...VOICE_CAMERA_SOURCES]);
+export const MAX_VOICE_CAMERA_ALLOWED_DEVICES = 32;
+
+export const VOICE_CAMERA_DEFAULTS = Object.freeze({
+  lan_enabled: false,
+  usb_enabled: false,
+  usb_device_id: "",
+  usb_device_name: "",
+  default_source: "ask",
+  auto_fallback_unavailable: false,
+  priority_order: [...VOICE_CAMERA_SOURCES],
+  allowed_devices: "",
+});
+
+/** 归一化 `default_source` 枚举（对齐 Rust `VoiceCameraDefault`）。 */
+export function normalizeVoiceCameraDefault(raw) {
+  const value = String(raw || "").trim();
+  return VALID_VOICE_CAMERA_DEFAULTS.has(value) ? value : "ask";
+}
+
+/** 归一化 3 项镜头优先级顺序（去重并补齐缺省来源，保持原序）。 */
+export function normalizeVoiceCameraPriority(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  for (const item of list) {
+    const key = String(item || "").trim();
+    if (VALID_VOICE_CAMERA_SOURCES.has(key) && !out.includes(key)) {
+      out.push(key);
+    }
+  }
+  for (const fallback of VOICE_CAMERA_SOURCES) {
+    if (!out.includes(fallback)) out.push(fallback);
+  }
+  return out;
+}
+
+/** 上移或下移某项镜头优先级。 */
+export function moveVoiceCameraPriority(order, index, delta) {
+  const list = normalizeVoiceCameraPriority(order);
+  const target = index + delta;
+  if (index < 0 || index >= list.length || target < 0 || target >= list.length) return list;
+  const next = [...list];
+  [next[index], next[target]] = [next[target], next[index]];
+  return next;
+}
+
+/** 解析允许调用主机摄像头的小智设备白名单（支持数组或逗号/换行分隔文本；去空、去重，不静默截断，超限时由校验函数报错）。 */
+export function parseVoiceCameraAllowedDevices(raw) {
+  const tokens = Array.isArray(raw)
+    ? raw.map((item) => String(item ?? ""))
+    : String(raw ?? "").split(/[,，\r\n]+/);
+  const out = [];
+  const seen = new Set();
+  for (const item of tokens) {
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+/** 校验多源摄像头表单的设备白名单（超过上限 32 台或含控制字符时返回明确中文错误，不静默截断）。 */
+export function voiceCameraAllowedDevicesError(raw) {
+  const list = parseVoiceCameraAllowedDevices(raw);
+  if (list.length > MAX_VOICE_CAMERA_ALLOWED_DEVICES) {
+    return `允许调用摄像头的小智设备白名单最多填写 ${MAX_VOICE_CAMERA_ALLOWED_DEVICES} 台（当前已填 ${list.length} 台），请精简后再保存`;
+  }
+  for (const item of list) {
+    if (item.length > 128 || [...item].some((ch) => {
+      const code = ch.charCodeAt(0);
+      return code < 32 || code === 127;
+    })) {
+      return "允许调用摄像头的设备编号格式无效或过长";
+    }
+  }
+  return "";
+}
+
+/** 从 `vision_status` 响应中安全提取 `voice_cameras` 配置对象（缺省返回空对象）。 */
+export function extractVoiceCamerasConfig(visionStatus) {
+  const fromSettings = visionStatus?.settings?.voice_cameras;
+  if (fromSettings && typeof fromSettings === "object") return fromSettings;
+  const top = visionStatus?.voice_cameras;
+  if (top && typeof top === "object") {
+    if (top.settings && typeof top.settings === "object") return top.settings;
+    if ("lan_enabled" in top || "usb_enabled" in top || "default_source" in top) return top;
+  }
+  return {};
+}
+
+/** 从 `vision_status` 响应中安全提取主机摄像头只读状态（`lan_status` / `usb_permission` / `last_host_frame`）。 */
+export function extractVoiceCameraStatus(visionStatus) {
+  const top = visionStatus && typeof visionStatus === "object" ? visionStatus : {};
+  const nested = top.voice_cameras && typeof top.voice_cameras === "object" ? top.voice_cameras : {};
+  const rawLan = top.lan_status ?? nested.lan_status ?? null;
+  const rawPerm = top.usb_permission ?? nested.usb_permission ?? "";
+  const rawFrame = top.last_host_frame ?? nested.last_host_frame ?? null;
+  return {
+    lanStatus: rawLan && typeof rawLan === "object" ? rawLan : null,
+    usbPermission: typeof rawPerm === "string" ? rawPerm : "",
+    lastHostFrame: rawFrame && typeof rawFrame === "object" ? rawFrame : null,
+  };
+}
+
+/** 将后端 `BuiltinVoiceCameras` 转为受控表单状态。 */
+export function voiceCamerasForm(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const allowedList = parseVoiceCameraAllowedDevices(src.allowed_devices);
+  return {
+    lan_enabled: Boolean(src.lan_enabled),
+    usb_enabled: Boolean(src.usb_enabled),
+    usb_device_id: String(src.usb_device_id || "").trim(),
+    usb_device_name: String(src.usb_device_name || "").trim(),
+    default_source: normalizeVoiceCameraDefault(src.default_source),
+    auto_fallback_unavailable: Boolean(src.auto_fallback_unavailable),
+    priority_order: normalizeVoiceCameraPriority(src.priority_order),
+    allowed_devices: typeof src.allowed_devices === "string" ? src.allowed_devices : allowedList.join(", "),
+  };
+}
+
+/** 将表单状态转为严格对齐 Rust `BuiltinVoiceCameras` 的保存载荷。 */
+export function voiceCamerasPayload(form) {
+  const src = form && typeof form === "object" ? form : {};
+  const autoFallback = Boolean(src.auto_fallback_unavailable);
+  return {
+    lan_enabled: Boolean(src.lan_enabled),
+    usb_enabled: Boolean(src.usb_enabled),
+    usb_device_id: String(src.usb_device_id || "").trim(),
+    usb_device_name: String(src.usb_device_name || "").trim(),
+    default_source: normalizeVoiceCameraDefault(src.default_source),
+    auto_fallback_unavailable: autoFallback,
+    priority_order: autoFallback ? normalizeVoiceCameraPriority(src.priority_order) : [],
+    allowed_devices: parseVoiceCameraAllowedDevices(src.allowed_devices),
+  };
+}
+
+/** 比较两份多源摄像头表单是否有实际保存差异。 */
+export function voiceCamerasDirty(savedForm, draftForm) {
+  if (!savedForm || !draftForm) return false;
+  return JSON.stringify(voiceCamerasPayload(savedForm)) !== JSON.stringify(voiceCamerasPayload(draftForm));
+}
+
+/**
+ * 严格按 `is_external_usb === true` 拆分本机摄像头设备：
+ * 仅明确确认为外置 USB 的设备允许进入可选下拉；内置/虚拟/未知归属全部归入只读排除说明。
+ */
+export function partitionExternalUsbDevices(devices) {
+  const list = Array.isArray(devices) ? devices : [];
+  const external = [];
+  const excluded = [];
+  for (const dev of list) {
+    if (!dev || typeof dev !== "object") continue;
+    const id = String(dev.id || "").trim();
+    if (!id) continue;
+    const name = String(dev.name || "").trim() || id;
+    const kind = String(dev.kind || "").trim();
+    const transportDetail = typeof dev.transport_detail === "string" ? dev.transport_detail.trim() : "";
+    const item = {
+      id,
+      name,
+      kind,
+      is_external_usb: dev.is_external_usb === true,
+      transport_detail: transportDetail,
+    };
+    if (item.is_external_usb === true) external.push(item);
+    else excluded.push(item);
+  }
+  return { external, excluded };
+}
+
+/** 系统摄像头权限状态的中文提示与引导。 */
+export function voiceCameraPermissionView(permission) {
+  switch (String(permission || "").trim()) {
+    case "authorized":
+      return { tone: "ok", text: "已授予系统摄像头权限", guide: "" };
+    case "not_determined":
+      return {
+        tone: "warn",
+        text: "尚未授予系统摄像头权限",
+        guide: "语音调用绝不主动弹系统授权框；请点「授权并测试拍一张」，在系统弹窗中允许访问。",
+      };
+    case "denied":
+      return {
+        tone: "bad",
+        text: "系统摄像头权限已被拒绝",
+        guide: "请到系统隐私设置中允许 MOSS 访问摄像头（macOS：系统设置 › 隐私与安全性 › 摄像头；Windows：设置 › 隐私和安全性 › 摄像头），完成后再点刷新。",
+      };
+    case "restricted":
+      return {
+        tone: "bad",
+        text: "系统摄像头权限受限",
+        guide: "当前系统策略限制了摄像头访问，请在系统限制中放行后再试。",
+      };
+    case "unsupported":
+      return {
+        tone: "off",
+        text: "当前系统不支持原生外置 USB 抓拍",
+        guide: "仅 macOS 与 Windows 桌面端支持外置 USB 摄像头后台抓拍。",
+      };
+    default:
+      return { tone: "off", text: "", guide: "" };
+  }
+}
+
+/** 局域网 MJPEG 摄像头当前就绪状态展示。 */
+export function voiceCameraLanStatusView(lanStatus) {
+  if (!lanStatus || typeof lanStatus !== "object") {
+    return { tone: "off", text: "未读取状态", detail: "" };
+  }
+  if (!lanStatus.configured) {
+    return {
+      tone: "off",
+      text: "未配置",
+      detail: "请先在左侧「摄像头 → 局域网视频」填写并保存 MJPEG 视频流地址。",
+    };
+  }
+  if (lanStatus.ready) {
+    return { tone: "ok", text: "已就绪", detail: "" };
+  }
+  return {
+    tone: "warn",
+    text: "暂不可用",
+    detail: String(lanStatus.reason || "局域网摄像头当前不可用，请检查地址与局域网连接。"),
+  };
+}
+
+/** 将 `vision_status.last_host_frame` 格式化为直白单行回显文案；无合法来源时返回空串。 */
+export function voiceCameraLastFrameText(lastHostFrame) {
+  if (!lastHostFrame || typeof lastHostFrame !== "object") return "";
+  const sourceTag = String(lastHostFrame.source_tag || "").trim();
+  const sourceLabel =
+    sourceTag === "voice_usb"
+      ? "外置 USB 摄像头"
+      : sourceTag === "voice_lan"
+        ? "局域网摄像头"
+        : "";
+  if (!sourceLabel) return "";
+  const deviceName = String(lastHostFrame.device_name || "").trim();
+  const atMs = Number(lastHostFrame.at_ms);
+  const timeText =
+    Number.isFinite(atMs) && atMs > 0
+      ? new Date(atMs).toLocaleTimeString("zh-CN", {
+          hour12: false,
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        })
+      : "";
+  const width = Number(lastHostFrame.width);
+  const height = Number(lastHostFrame.height);
+  const sizeText = Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0 ? `${width} × ${height}` : "";
+  const details = [timeText, sizeText].filter(Boolean).join("，");
+  const fromPart = deviceName && deviceName !== sourceLabel ? `${sourceLabel} · ${deviceName}` : sourceLabel;
+  return `最近一次语音抓拍：来自${fromPart}${details ? `（${details}）` : ""}`;
 }

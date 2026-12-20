@@ -40,6 +40,7 @@ FluidNC：发送前须Idle且无急停/故障/门开引脚；$30非1000时自动
 
 ## Change Notes
 
+- 2026-12-20: Builtin voice adds opt-in `camera_look_tool` for XiaoZhi / LAN MJPEG / external USB cameras (n235, internal camera forbidden); official Xiaozhi cloud/MCP prompt remains unchanged and does not expose host cameras.
 - 2026-12-19: Synced `laser_workflow_tool` action list (replaced legacy alias `create` with `resume`) and fixed `text_fill` vs `engraving_mode` parameter guidance within the 2000-character budget.
 - 2026-12-01: Synced r86 / n192 workflow & connection polish: route "任务还在不在" to `status`, forbid guessing `material` / `thickness_mm` or reading out `wf-` internal IDs, and direct missing-connection errors to workbench handshake instead of asking the user to dictate serial ports or IPs.
 

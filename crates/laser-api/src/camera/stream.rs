@@ -16,8 +16,10 @@ use super::endpoint::{
     map_reqwest_error,
 };
 use super::multipart::{
-    MAX_FRAME_PIXELS, MAX_FRAME_SIDE_PX, MAX_JPEG_FRAME_BYTES, MultipartError, MultipartParser,
-    ParsedFrame, verify_jpeg_full_decode,
+    BURST_MIN_INTERVAL, FrameQuality, MAX_FRAME_PIXELS, MAX_FRAME_SIDE_PX, MAX_JPEG_FRAME_BYTES,
+    MultipartError, MultipartParser, ParsedFrame, VOICE_BURST_FRAME_COUNT,
+    decode_verify_jpeg_with_quality, pick_sharpest_jpeg, pick_sharpest_jpeg_with_quality,
+    verify_jpeg_full_decode,
 };
 use super::{VoiceCameraError, VoiceCameraFrame};
 
@@ -25,6 +27,8 @@ pub(crate) const SESSION_TTL: Duration = Duration::from_secs(5);
 pub(crate) const FIRST_FRAME_DEADLINE: Duration = Duration::from_secs(8);
 pub(crate) const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const VOICE_REUSE_STREAM_WAIT_CAP: Duration = Duration::from_secs(3);
+pub(crate) const VOICE_BURST_GRACE_WINDOW: Duration = Duration::from_millis(600);
+pub(crate) const VOICE_BURST_HEADROOM: Duration = Duration::from_millis(300);
 pub(crate) const SLOW_CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const DESKTOP_MIN_FRAME_INTERVAL: Duration = Duration::from_micros(33_333);
 pub(crate) const LAN_MIN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
@@ -947,11 +951,11 @@ impl CameraMjpegHub {
             .unwrap_or(false)
     }
 
-    /// 进程内语音单帧抓拍入口：
+    /// 进程内语音抓拍入口（最多连取 3 帧，用拉普拉斯方差挑最清晰 1 帧返回，零重编码）：
     /// - 桌面正在播放同一配置（`endpoint_sha256` 与 `revision` 一致）时，记录当前 `generation` 与 `frame_seq`，
-    ///   通过 `wait_next_frame` 等待请求之后到达的下一张新帧（上限 `min(budget, 3s)`），绝不返回旧缓存、绝不另开连接、退出绝不关流；
+    ///   通过 `wait_next_frame` 等待请求之后到达的新帧（首帧到达后在 600ms 宽限窗内最多补齐 3 帧挑最清晰，总上限 `min(budget, 3s)`），绝不返回旧缓存、绝不另开连接、退出绝不关流；
     /// - 桌面正在播放不同配置、正在切换建连或已有另一路抓拍时，直接返回 `Busy`，绝不踢掉桌面或手机；
-    /// - 空闲时占用单活位（`owner = VoiceSnapshot, share_lan = false`）抓取首张完整校验 JPEG 后立即断开上游并释放单活位，
+    /// - 空闲时占用单活位（`owner = VoiceSnapshot, share_lan = false`）在首帧到达后最多再等 600ms 连取最多 3 帧挑最清晰后立即断开上游并释放单活位，
     ///   支持外部 `cancel`、停机与桌面开流即时抢占。
     pub(crate) fn voice_snapshot(
         self: &Arc<Self>,
@@ -1097,34 +1101,76 @@ impl CameraMjpegHub {
                 baseline_seq,
             } => {
                 let wait_cap = budget.min(VOICE_REUSE_STREAM_WAIT_CAP);
-                let deadline = Instant::now() + wait_cap;
-                loop {
+                let start_at = Instant::now();
+                let total_deadline = start_at + wait_cap;
+                let burst_cap_deadline = start_at + wait_cap.saturating_sub(VOICE_BURST_HEADROOM);
+                let mut last_seq = baseline_seq;
+                let mut burst_deadline: Option<Instant> = None;
+                let mut last_kept_at: Option<Instant> = None;
+                let mut pending_skipped: Option<VoiceCameraFrame> = None;
+                let mut frames: Vec<VoiceCameraFrame> = Vec::with_capacity(VOICE_BURST_FRAME_COUNT);
+
+                while frames.len() < VOICE_BURST_FRAME_COUNT {
                     if ext_cancel.load(Ordering::Acquire)
                         || shutdown_requested.load(Ordering::Acquire)
                     {
                         return Err(VoiceCameraError::Cancelled);
                     }
-                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
-                        return Err(VoiceCameraError::Timeout);
+                    let active_deadline = burst_deadline.unwrap_or(total_deadline);
+                    let Some(rem) = active_deadline.checked_duration_since(Instant::now()) else {
+                        if frames.is_empty() {
+                            return Err(VoiceCameraError::Timeout);
+                        }
+                        break;
                     };
                     if rem.is_zero() {
-                        return Err(VoiceCameraError::Timeout);
+                        if frames.is_empty() {
+                            return Err(VoiceCameraError::Timeout);
+                        }
+                        break;
                     }
                     let slice = rem.min(Duration::from_millis(25));
-                    match self.wait_next_frame(generation, baseline_seq, false, slice) {
+                    match self.wait_next_frame(generation, last_seq, false, slice) {
                         FrameWaitOutcome::Frame(frame) => {
                             if ext_cancel.load(Ordering::Acquire)
                                 || shutdown_requested.load(Ordering::Acquire)
                             {
                                 return Err(VoiceCameraError::Cancelled);
                             }
-                            let (width, height) = read_verified_jpeg_dimensions(&frame.bytes)
-                                .map_err(|_| VoiceCameraError::InvalidStream)?;
-                            return Ok(VoiceCameraFrame {
-                                jpeg_bytes: (*frame.bytes).clone(),
-                                width,
-                                height,
-                            });
+                            last_seq = frame.seq;
+                            match read_verified_jpeg_dimensions(&frame.bytes) {
+                                Ok((width, height)) => {
+                                    let now = Instant::now();
+                                    let candidate = VoiceCameraFrame {
+                                        jpeg_bytes: (*frame.bytes).clone(),
+                                        width,
+                                        height,
+                                    };
+                                    let b_deadline = *burst_deadline.get_or_insert_with(|| {
+                                        (now + VOICE_BURST_GRACE_WINDOW).min(burst_cap_deadline)
+                                    });
+                                    if let Some(prev_at) = last_kept_at
+                                        && now.duration_since(prev_at) < BURST_MIN_INTERVAL
+                                        && b_deadline.saturating_duration_since(now)
+                                            > BURST_MIN_INTERVAL
+                                    {
+                                        pending_skipped = Some(candidate);
+                                        continue;
+                                    }
+                                    last_kept_at = Some(now);
+                                    pending_skipped = None;
+                                    frames.push(candidate);
+                                    if now >= b_deadline {
+                                        break;
+                                    }
+                                }
+                                Err(_) => {
+                                    if frames.is_empty() {
+                                        return Err(VoiceCameraError::InvalidStream);
+                                    }
+                                    break;
+                                }
+                            }
                         }
                         FrameWaitOutcome::Tick => continue,
                         FrameWaitOutcome::Closed => {
@@ -1133,10 +1179,25 @@ impl CameraMjpegHub {
                             {
                                 return Err(VoiceCameraError::Cancelled);
                             }
+                            if !frames.is_empty() {
+                                break;
+                            }
                             return Err(self.classify_closed_desktop_generation(generation));
                         }
                     }
                 }
+
+                if frames.len() < VOICE_BURST_FRAME_COUNT
+                    && let Some(tail) = pending_skipped.take()
+                {
+                    frames.push(tail);
+                }
+
+                if ext_cancel.load(Ordering::Acquire) || shutdown_requested.load(Ordering::Acquire)
+                {
+                    return Err(VoiceCameraError::Cancelled);
+                }
+                pick_sharpest_jpeg(frames).ok_or(VoiceCameraError::Timeout)
             }
             SlotDecision::SpawnIdle {
                 generation,
@@ -1695,6 +1756,21 @@ fn run_voice_snapshot_worker(
     }
 }
 
+fn decode_and_score_voice_frame(
+    bytes: Vec<u8>,
+) -> Result<(VoiceCameraFrame, FrameQuality), CameraError> {
+    let (width, height, quality) = decode_verify_jpeg_with_quality(&bytes)
+        .map_err(|msg| CameraError::new(502, "camera_invalid_stream", msg))?;
+    Ok((
+        VoiceCameraFrame {
+            jpeg_bytes: bytes,
+            width,
+            height,
+        },
+        quality,
+    ))
+}
+
 async fn snapshot_once_async(
     endpoint: ValidatedCameraEndpoint,
     credentials: Option<BasicCredentials>,
@@ -1702,30 +1778,56 @@ async fn snapshot_once_async(
     cancel_rx: &mut watch::Receiver<bool>,
     deadline_budget: Duration,
 ) -> Result<Option<VoiceCameraFrame>, CameraError> {
-    let first_deadline = tokio::time::Instant::now() + deadline_budget;
+    let start_at = tokio::time::Instant::now();
+    let total_deadline = start_at + deadline_budget;
+    let burst_cap_deadline = start_at + deadline_budget.saturating_sub(VOICE_BURST_HEADROOM);
     let Some((client, mut resp, mut parser)) =
-        open_verified_mjpeg_upstream(&endpoint, credentials, cancel, cancel_rx, first_deadline)
+        open_verified_mjpeg_upstream(&endpoint, credentials, cancel, cancel_rx, total_deadline)
             .await?
     else {
         return Ok(None);
     };
 
+    let mut candidates: Vec<(VoiceCameraFrame, FrameQuality)> =
+        Vec::with_capacity(VOICE_BURST_FRAME_COUNT);
+    let mut burst_deadline: Option<tokio::time::Instant> = None;
     let mut rate_window_start = Instant::now();
     let mut rate_window_bytes: u64 = 0;
     let mut consecutive_over_rate: u8 = 0;
 
-    loop {
+    'read_loop: loop {
         if cancel.load(Ordering::Acquire) {
             return Ok(None);
+        }
+        if candidates.len() >= VOICE_BURST_FRAME_COUNT {
+            break;
+        }
+        let read_deadline = burst_deadline.unwrap_or(total_deadline);
+        if !candidates.is_empty() && tokio::time::Instant::now() >= read_deadline {
+            break;
         }
         let chunk_opt = tokio::select! {
             biased;
             _ = wait_cancelled(cancel_rx) => return Ok(None),
-            res = tokio::time::timeout_at(first_deadline, resp.chunk()) => {
+            res = tokio::time::timeout_at(read_deadline, resp.chunk()) => {
                 match res {
                     Ok(Ok(chunk)) => chunk,
-                    Ok(Err(err)) => return Err(map_reqwest_error(&err)),
+                    Ok(Err(err)) => {
+                        if cancel.load(Ordering::Acquire) {
+                            return Ok(None);
+                        }
+                        if !candidates.is_empty() {
+                            break 'read_loop;
+                        }
+                        return Err(map_reqwest_error(&err));
+                    }
                     Err(_) => {
+                        if cancel.load(Ordering::Acquire) {
+                            return Ok(None);
+                        }
+                        if !candidates.is_empty() {
+                            break 'read_loop;
+                        }
                         return Err(CameraError::new(
                             504,
                             "camera_timeout",
@@ -1738,31 +1840,40 @@ async fn snapshot_once_async(
 
         let Some(chunk) = chunk_opt else {
             let tail_outcomes = parser.finish_eof_outcomes().map_err(map_multipart_error)?;
-            if let Some(item) = tail_outcomes.into_iter().next() {
+            for item in tail_outcomes {
                 match item {
                     ParsedFrame::HeaderValid(frame) => {
-                        verify_jpeg_full_decode(&frame.bytes)
-                            .map_err(|msg| CameraError::new(502, "camera_invalid_stream", msg))?;
-                        let (width, height) = read_verified_jpeg_dimensions(&frame.bytes)
-                            .map_err(|msg| CameraError::new(502, "camera_invalid_stream", msg))?;
-                        drop(resp);
-                        drop(client);
-                        return Ok(Some(VoiceCameraFrame {
-                            jpeg_bytes: frame.bytes,
-                            width,
-                            height,
-                        }));
+                        match decode_and_score_voice_frame(frame.bytes) {
+                            Ok(scored) => {
+                                candidates.push(scored);
+                                if candidates.len() >= VOICE_BURST_FRAME_COUNT {
+                                    break;
+                                }
+                            }
+                            Err(err) => {
+                                if candidates.is_empty() {
+                                    return Err(err);
+                                }
+                                break;
+                            }
+                        }
                     }
                     ParsedFrame::CorruptJpeg(msg) => {
-                        return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                        if candidates.is_empty() {
+                            return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                        }
+                        break;
                     }
                 }
             }
-            return Err(CameraError::new(
-                502,
-                "camera_invalid_stream",
-                "摄像头未返回有效视频帧即结束连接",
-            ));
+            if candidates.is_empty() {
+                return Err(CameraError::new(
+                    502,
+                    "camera_invalid_stream",
+                    "摄像头未返回有效视频帧即结束连接",
+                ));
+            }
+            break;
         };
 
         rate_window_bytes = rate_window_bytes.saturating_add(chunk.len() as u64);
@@ -1793,34 +1904,55 @@ async fn snapshot_once_async(
         }
 
         let outcomes = parser.push_outcomes(&chunk).map_err(map_multipart_error)?;
-        if let Some(item) = outcomes.into_iter().next() {
+        for item in outcomes {
             match item {
                 ParsedFrame::CorruptJpeg(msg) => {
-                    return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                    if candidates.is_empty() {
+                        return Err(CameraError::new(502, "camera_invalid_stream", msg));
+                    }
+                    break 'read_loop;
                 }
                 ParsedFrame::HeaderValid(frame) => {
-                    verify_jpeg_full_decode(&frame.bytes)
-                        .map_err(|msg| CameraError::new(502, "camera_invalid_stream", msg))?;
-                    let (width, height) = read_verified_jpeg_dimensions(&frame.bytes)
-                        .map_err(|msg| CameraError::new(502, "camera_invalid_stream", msg))?;
-                    drop(resp);
-                    drop(client);
-                    return Ok(Some(VoiceCameraFrame {
-                        jpeg_bytes: frame.bytes,
-                        width,
-                        height,
-                    }));
+                    match decode_and_score_voice_frame(frame.bytes) {
+                        Ok(scored) => {
+                            let now = tokio::time::Instant::now();
+                            let b_deadline = *burst_deadline.get_or_insert_with(|| {
+                                (now + VOICE_BURST_GRACE_WINDOW).min(burst_cap_deadline)
+                            });
+                            candidates.push(scored);
+                            if candidates.len() >= VOICE_BURST_FRAME_COUNT || now >= b_deadline {
+                                break 'read_loop;
+                            }
+                        }
+                        Err(err) => {
+                            if candidates.is_empty() {
+                                return Err(err);
+                            }
+                            break 'read_loop;
+                        }
+                    }
                 }
             }
         }
         if parser.is_finished() {
-            return Err(CameraError::new(
-                502,
-                "camera_invalid_stream",
-                "视频流结束但未包含有效 JPEG 画面",
-            ));
+            if candidates.is_empty() {
+                return Err(CameraError::new(
+                    502,
+                    "camera_invalid_stream",
+                    "视频流结束但未包含有效 JPEG 画面",
+                ));
+            }
+            break;
         }
     }
+
+    drop(resp);
+    drop(client);
+
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    Ok(pick_sharpest_jpeg_with_quality(candidates))
 }
 
 #[allow(clippy::too_many_arguments)]

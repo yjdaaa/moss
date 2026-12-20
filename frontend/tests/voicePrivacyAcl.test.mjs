@@ -248,6 +248,44 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   assert.match(aiCenterPage, /useBuiltinStatus\(\{\s*pollEnabled:\s*surfaceVisible\s*\}\)/, "内置语音状态仅在桌面内置分支且页面可见时轮询");
 });
 
+test("n235：多源语音摄像头命令仅授主窗口 voice-vision capability 且固定后端来源，通知与 Info.plist 对齐", async () => {
+  const vision = JSON.parse(desktop("capabilities/voice-vision.json"));
+  const fallback = JSON.parse(desktop("capabilities/default.json"));
+  assert.deepEqual(vision.windows, ["main"]);
+  assert.deepEqual(vision.remote?.urls, ["http://127.0.0.1:*"]);
+  assert.equal(Object.hasOwn(vision, "webviews"), false);
+
+  const buildRs = desktop("build.rs");
+  const libRs = desktop("src/lib.rs");
+  const native = desktop("src/voice_builtin.rs");
+  for (const command of ["voice_camera_devices", "voice_camera_request_permission", "voice_camera_test"]) {
+    const permission = `allow-${command.replaceAll("_", "-")}`;
+    assert.ok(vision.permissions.includes(permission), `${permission} 须在 voice-vision.json 授权`);
+    assert.equal(fallback.permissions.includes(permission), false, `${permission} 严禁进入 default.json`);
+    assert.match(buildRs, new RegExp(`"${command}"`), `build.rs 须登记 ${command}`);
+    assert.match(libRs, new RegExp(`voice_builtin::${command}\\b`), `invoke_handler 须注册 ${command}`);
+    const body = fnBody(native, command);
+    const guardAt = body.indexOf("require_main_window(&window)?;");
+    const runAt = body.indexOf("imp::run(");
+    assert.ok(guardAt > 0 && runAt > guardAt, `${command} 须在入口首行固定主窗口来源后再调用 imp::run`);
+    assert.match(body, /#\[cfg\(mobile\)\]\s*let result = desktop_only\(/, `${command} 须显式处理 mobile 分支`);
+  }
+
+  const plist = desktop("Info.plist");
+  assert.match(plist, /用于预览连接到电脑的摄像头/);
+  assert.match(plist, /；仅在你明确开启外置 USB 摄像头语音授权后，才会按语音指令临时拍一帧并立即关闭/);
+
+  const notifyRs = desktop("src/notify.rs");
+  assert.match(notifyRs, /Category::VoiceCamera\s*=>\s*"voice-camera"/);
+  assert.match(notifyRs, /Category::VoiceCamera\s*=>\s*"已按语音指令用摄像头拍了一张"\.to_owned\(\)/);
+  const alertsMod = await import("../src/alertsState.js");
+  const bodyText = alertsMod.notifyBody("voice-camera", 1);
+  assert.equal(bodyText, "已按语音指令用摄像头拍了一张");
+  assert.ok(bodyText.length > 0 && bodyText.length <= 24);
+  assert.deepEqual(alertsMod.TARGETS.camera, { kind: "path", path: "/camera" });
+  assert.deepEqual(alertsMod.notifyTarget("voice-camera"), alertsMod.TARGETS.camera);
+});
+
 test("C9：唤醒词卡与固件卡在不可见（收起分组或离开标签仍保持挂载）时实际清除轮询定时器、恢复可见后重开轮询", async () => {
   const [{ createServer }, { default: React }] = await Promise.all([
     import("vite"),

@@ -917,6 +917,9 @@ fn copy_from_1d_slice(bytes: &[u8], fmt: &VideoFormatInfo) -> Result<RawFrame, C
     )))
 }
 
+/// 已有候选帧时距离 `deadline` 的早退余量，避免为了凑齐第 3 帧而无谓超时。
+const BURST_EARLY_FINISH_MARGIN: Duration = Duration::from_millis(150);
+
 enum AsyncSampleEvent {
     Error(HRESULT),
     StreamError,
@@ -925,12 +928,15 @@ enum AsyncSampleEvent {
     StreamTick,
     Empty,
     WarmupDiscarded,
+    IntervalSkipped,
     Frame(Result<RawFrame, CameraError>),
 }
 
 struct AsyncCaptureState {
     fmt: VideoFormatInfo,
     first_frame_at: Option<Instant>,
+    last_kept_at: Option<Instant>,
+    warmup_done: bool,
     event: Option<AsyncSampleEvent>,
     stopped: bool,
 }
@@ -969,7 +975,7 @@ impl IMFSourceReaderCallback_Impl for AsyncReaderCallback_Impl {
         _lltimestamp: i64,
         psample: Ref<'_, IMFSample>,
     ) -> windows::core::Result<()> {
-        let fmt = {
+        let (fmt, now) = {
             let Ok(mut guard) = self.shared.state.lock() else {
                 return Ok(());
             };
@@ -1010,14 +1016,26 @@ impl IMFSourceReaderCallback_Impl for AsyncReaderCallback_Impl {
             let now = Instant::now();
             let first = *guard.first_frame_at.get_or_insert(now);
             let remaining = self.shared.deadline.saturating_duration_since(now);
-            if now.duration_since(first) < self.shared.warmup
+            if !guard.warmup_done
+                && now.duration_since(first) < self.shared.warmup
                 && (now == first || remaining > Duration::from_millis(200))
             {
                 guard.event = Some(AsyncSampleEvent::WarmupDiscarded);
                 self.shared.cvar.notify_all();
                 return Ok(());
             }
-            guard.fmt
+            // 第 2/3 帧保持至少 BURST_MIN_INTERVAL（120 ms）间隔，3 帧覆盖 ~250 ms 便于区分手抖与 AE 收敛；
+            // 临近超时（剩余 <= 200 ms）时及时接纳，避免为等间隔而误超时。
+            if let Some(last_kept) = guard.last_kept_at
+                && now.duration_since(last_kept) < encode::BURST_MIN_INTERVAL
+                && remaining > Duration::from_millis(200)
+            {
+                guard.event = Some(AsyncSampleEvent::IntervalSkipped);
+                self.shared.cvar.notify_all();
+                return Ok(());
+            }
+            guard.warmup_done = true;
+            (guard.fmt, now)
         };
 
         // 释放锁后再拷贝像素缓冲区，避免回调持锁阻塞取消/超时路径
@@ -1028,6 +1046,9 @@ impl IMFSourceReaderCallback_Impl for AsyncReaderCallback_Impl {
         if let Ok(mut guard) = self.shared.state.lock()
             && !guard.stopped
         {
+            if extracted.is_ok() {
+                guard.last_kept_at = Some(now);
+            }
             guard.event = Some(AsyncSampleEvent::Frame(extracted));
             self.shared.cvar.notify_all();
         }
@@ -1094,6 +1115,8 @@ pub fn capture_jpeg_verified(
                 default_stride: 0,
             },
             first_frame_at: None,
+            last_kept_at: None,
+            warmup_done: false,
             event: None,
             stopped: false,
         }),
@@ -1137,11 +1160,17 @@ pub fn capture_jpeg_verified(
     }
     let stream_idx = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
-    let raw_result = loop {
+    let mut frames = Vec::with_capacity(encode::BURST_FRAME_COUNT);
+    let collected_frames = loop {
         if cancel.load(Ordering::Acquire) {
             break Err(CameraError::Cancelled);
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        let remaining = deadline.saturating_duration_since(now);
+        if remaining < BURST_EARLY_FINISH_MARGIN && !frames.is_empty() {
+            break Ok(frames);
+        }
+        if remaining.is_zero() {
             break Err(CameraError::Timeout);
         }
 
@@ -1158,12 +1187,21 @@ pub fn capture_jpeg_verified(
                 break None;
             }
             let now = Instant::now();
-            if now >= deadline {
+            let remaining = deadline.saturating_duration_since(now);
+            if remaining < BURST_EARLY_FINISH_MARGIN && !frames.is_empty() {
                 break None;
             }
-            let wait_slice = deadline
-                .saturating_duration_since(now)
-                .min(Duration::from_millis(50));
+            if remaining.is_zero() {
+                break None;
+            }
+            let wait_slice = if frames.is_empty() {
+                remaining.min(Duration::from_millis(50))
+            } else {
+                remaining
+                    .saturating_sub(BURST_EARLY_FINISH_MARGIN)
+                    .min(Duration::from_millis(50))
+                    .max(Duration::from_millis(1))
+            };
             let mut guard = match shared.state.lock() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
@@ -1184,8 +1222,15 @@ pub fn capture_jpeg_verified(
             if cancel.load(Ordering::Acquire) {
                 break Err(CameraError::Cancelled);
             }
+            if !frames.is_empty() {
+                break Ok(frames);
+            }
             break Err(CameraError::Timeout);
         };
+
+        if cancel.load(Ordering::Acquire) {
+            break Err(CameraError::Cancelled);
+        }
 
         match event {
             AsyncSampleEvent::Error(hr) => {
@@ -1217,17 +1262,33 @@ pub fn capture_jpeg_verified(
             }
             AsyncSampleEvent::StreamTick
             | AsyncSampleEvent::Empty
-            | AsyncSampleEvent::WarmupDiscarded => {}
-            AsyncSampleEvent::Frame(res) => break res,
+            | AsyncSampleEvent::WarmupDiscarded
+            | AsyncSampleEvent::IntervalSkipped => {}
+            AsyncSampleEvent::Frame(res) => match res {
+                Ok(frame) => {
+                    frames.push(frame);
+                    if frames.len() >= encode::BURST_FRAME_COUNT {
+                        break Ok(frames);
+                    }
+                }
+                Err(err) => {
+                    // 第 1 帧失败仍照常报错；若已持有 ≥1 张好帧而第 2/3 帧拷贝失败，保留好帧即刻收尾
+                    if !frames.is_empty() {
+                        break Ok(frames);
+                    }
+                    break Err(err);
+                }
+            },
         }
     };
 
-    // 先标记停止并销毁 SourceReader、关闭 MediaSource 释放摄像头句柄并灭灯，最后再编码 JPEG
+    // 先标记停止并销毁 SourceReader、关闭 MediaSource 释放摄像头句柄并灭灯，最后再挑帧并编码 JPEG
     drop(stop_guard);
     drop(reader);
     drop(source_guard);
     drop(callback);
 
-    let raw_frame = raw_result?;
-    encode::encode_raw_frame(&raw_frame, max_edge, DEFAULT_JPEG_QUALITY)
+    let frames = collected_frames?;
+    let sharpest = encode::pick_sharpest_frame(frames)?;
+    encode::encode_raw_frame(&sharpest, max_edge, DEFAULT_JPEG_QUALITY)
 }

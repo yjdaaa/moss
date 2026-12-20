@@ -28,7 +28,7 @@ impl DialogVisionProbeKey {
     }
 }
 
-/// Phase 4 / A11：视觉授权与路由四维指纹（任意一维变化即递增单调代次，防止 `A → B → A` 撞回旧代次）。
+/// Phase 4 / A11：视觉授权与路由多维指纹（任意一维变化即递增单调代次，防止 `A → B → A` 撞回旧代次）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct VisionAuthFingerprint {
     pub(super) enabled: bool,
@@ -37,6 +37,7 @@ pub(super) struct VisionAuthFingerprint {
     pub(super) active_kind: &'static str,
     pub(super) vision_target: String,
     pub(super) dialog_target: String,
+    pub(super) voice_cameras: String,
 }
 
 struct VisionAuthTrackerState {
@@ -1146,6 +1147,12 @@ impl DesktopVisionFactory {
             moss_voice::settings::VisionSource::DialogLlm => "dialog_llm",
         };
         let dialog_fp = dialog_ep.fingerprint_text();
+        let voice_cameras_fp = voice_cameras_fingerprint_text(
+            &settings.builtin_vision.voice_cameras,
+            self.host
+                .api_service
+                .tool_disabled(moss_voice_server::CAMERA_LOOK_TOOL_NAME),
+        );
 
         match target {
             EffectiveVisionTarget::Colab { url, model, key } => {
@@ -1158,6 +1165,7 @@ impl DesktopVisionFactory {
                         active_kind: "colab",
                         vision_target: format!("colab|{url}|{model}|{}", !key.is_empty()),
                         dialog_target: dialog_fp,
+                        voice_cameras: voice_cameras_fp,
                     });
                 Some(ResolvedVisionProfile::Remote {
                     url,
@@ -1179,6 +1187,7 @@ impl DesktopVisionFactory {
                         active_kind: "local",
                         vision_target: format!("local|{}|{}", launch.model, launch.dir.display()),
                         dialog_target: dialog_fp,
+                        voice_cameras: voice_cameras_fp,
                     });
                 Some(ResolvedVisionProfile::Local { generation })
             }
@@ -1196,6 +1205,7 @@ impl DesktopVisionFactory {
                         active_kind: "cloud",
                         vision_target: vision_fp,
                         dialog_target: dialog_fp,
+                        voice_cameras: voice_cameras_fp,
                     });
                 let opt_key = cloud_ep
                     .as_ready()
@@ -1223,6 +1233,7 @@ impl DesktopVisionFactory {
                         active_kind: "dialog",
                         vision_target: dialog_fp.clone(),
                         dialog_target: dialog_fp,
+                        voice_cameras: voice_cameras_fp,
                     });
                 let opt_key = dialog_ep
                     .as_ready()
@@ -1247,6 +1258,7 @@ impl DesktopVisionFactory {
                         active_kind: "inactive",
                         vision_target: cloud_ep.fingerprint_text(),
                         dialog_target: dialog_fp,
+                        voice_cameras: voice_cameras_fp,
                     });
                 None
             }
@@ -1582,9 +1594,13 @@ impl BuiltinVoice {
             VisionSource::Dedicated => "dedicated",
             VisionSource::DialogLlm => "dialog_llm",
         };
+        let voice_cameras_json = serde_json::to_value(&vision.voice_cameras).unwrap_or(Value::Null);
+        let (lan_status, usb_permission, last_host_frame, host_capture_count) =
+            self.voice_cameras_status_fields();
         let mut settings_json = serde_json::to_value(vision).unwrap_or(Value::Null);
         if let Some(obj) = settings_json.as_object_mut() {
             obj.insert("source".to_owned(), Value::String(source_str.to_owned()));
+            obj.insert("voice_cameras".to_owned(), voice_cameras_json.clone());
         }
         serde_json::json!({
             "binding_mode": binding_mode,
@@ -1601,6 +1617,11 @@ impl BuiltinVoice {
             "colab_override": colab_override,
             "local_models": local_models,
             "local_runtime": self.local_vision.status(),
+            "voice_cameras": voice_cameras_json,
+            "lan_status": lan_status,
+            "usb_permission": usb_permission,
+            "last_host_frame": last_host_frame,
+            "host_capture_count": host_capture_count,
         })
     }
 
@@ -1660,6 +1681,18 @@ impl BuiltinVoice {
                     .map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))
                 })?;
                 drop(db);
+                self.camera_runtime
+                    .refresh_policy_cache(&self.settings_file(), &next);
+                if !next.enabled {
+                    self.camera_runtime.bump_config_epoch();
+                    self.camera_runtime.clear_last_capture();
+                    if let Ok(guard) = self.server.lock()
+                        && let Some(server) = guard.as_ref()
+                    {
+                        server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Lan);
+                        server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Usb);
+                    }
+                }
                 let next_gen = self.vision_auth_tracker.bump();
                 self.invalidate_running_vision_generation(next_gen);
                 self.sync_local_vision(true);
@@ -1670,9 +1703,24 @@ impl BuiltinVoice {
         let current_settings = self.settings();
         let had_profiles_before = !current_settings.builtin_vision.profiles.is_empty();
         let prev_active = current_settings.builtin_vision.active_profile.clone();
+        let raw_settings_val = input.get("settings").cloned().unwrap_or(Value::Null);
+        let has_explicit_voice_cameras = input.get("voice_cameras").is_some_and(|v| !v.is_null())
+            || raw_settings_val
+                .get("voice_cameras")
+                .is_some_and(|v| !v.is_null());
         let mut next: BuiltinVision =
-            serde_json::from_value(input.get("settings").cloned().unwrap_or(Value::Null))
-                .map_err(|_| invalid("视觉配置格式错误"))?;
+            serde_json::from_value(raw_settings_val).map_err(|_| invalid("视觉配置格式错误"))?;
+        if let Some(top_vc) = input.get("voice_cameras").filter(|v| !v.is_null()) {
+            next.voice_cameras = serde_json::from_value(top_vc.clone())
+                .map_err(|_| invalid("语音摄像头配置格式错误"))?;
+        } else if !has_explicit_voice_cameras {
+            // 兼容旧版调用方未传 voice_cameras 字段：保留本机已保存的摄像头配置
+            next.voice_cameras = current_settings.builtin_vision.voice_cameras.clone();
+        }
+        next.voice_cameras = validate_and_normalize_voice_cameras(
+            next.voice_cameras,
+            moss_local_camera::list_devices,
+        )?;
         let settings_active_raw = next.active_profile.take();
         // 始终以本机 settings.json 已存 profiles 为基准，忽略前端 settings 对象可能夹带的旧 profiles 快照
         next.profiles = current_settings.builtin_vision.profiles.clone();
@@ -2082,6 +2130,45 @@ impl BuiltinVoice {
             .map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))
         })?;
         drop(db);
+        // 刷新内存策略缓存，并在任意视觉总开关或摄像头授权变更时推进 config_epoch、清除陈旧主机展示帧与摘要
+        self.camera_runtime
+            .refresh_policy_cache(&self.settings_file(), &next);
+        let prev_vc = &current_settings.builtin_vision.voice_cameras;
+        let prev_enabled = current_settings.builtin_vision.enabled;
+        let tool_disabled = self
+            .host
+            .api_service
+            .tool_disabled(moss_voice_server::CAMERA_LOOK_TOOL_NAME);
+        let auth_changed = next.enabled != prev_enabled
+            || next.voice_cameras.lan_enabled != prev_vc.lan_enabled
+            || next.voice_cameras.usb_enabled != prev_vc.usb_enabled
+            || next.voice_cameras.usb_device_id != prev_vc.usb_device_id
+            || next.voice_cameras.allowed_devices != prev_vc.allowed_devices;
+        if auth_changed || next.voice_cameras != *prev_vc {
+            self.camera_runtime.bump_config_epoch();
+        }
+        if let Ok(guard) = self.server.lock()
+            && let Some(server) = guard.as_ref()
+        {
+            if !next.enabled
+                || tool_disabled
+                || !next.voice_cameras.lan_enabled
+                || next.voice_cameras.allowed_devices != prev_vc.allowed_devices
+            {
+                server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Lan);
+            }
+            if !next.enabled
+                || tool_disabled
+                || !next.voice_cameras.usb_enabled
+                || next.voice_cameras.usb_device_id != prev_vc.usb_device_id
+                || next.voice_cameras.allowed_devices != prev_vc.allowed_devices
+            {
+                server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Usb);
+            }
+        }
+        if !next.enabled || tool_disabled || auth_changed {
+            self.camera_runtime.clear_last_capture();
+        }
         let next_gen = self.vision_auth_tracker.bump();
         self.invalidate_running_vision_generation(next_gen);
         self.sync_local_vision(true);

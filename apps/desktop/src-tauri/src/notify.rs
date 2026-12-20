@@ -36,11 +36,12 @@ pub(crate) enum Category {
     LowDisk,
     PushDone,
     PushFailed,
+    VoiceCamera,
 }
 
 impl Category {
     #[cfg(any(desktop, test))]
-    const ALL: [Category; 11] = [
+    const ALL: [Category; 12] = [
         Category::Approvals,
         Category::JobAbnormal,
         Category::JobDone,
@@ -52,6 +53,7 @@ impl Category {
         Category::LowDisk,
         Category::PushDone,
         Category::PushFailed,
+        Category::VoiceCamera,
     ];
 
     #[cfg(any(desktop, test))]
@@ -68,6 +70,7 @@ impl Category {
             Category::LowDisk => "low-disk",
             Category::PushDone => "push-done",
             Category::PushFailed => "push-failed",
+            Category::VoiceCamera => "voice-camera",
         }
     }
 
@@ -94,6 +97,7 @@ impl Category {
             Category::LowDisk => "磁盘空间不足，已暂停保存录音".to_owned(),
             Category::PushDone => "设备推送已完成".to_owned(),
             Category::PushFailed => "设备推送没有确认结果".to_owned(),
+            Category::VoiceCamera => "已按语音指令用摄像头拍了一张".to_owned(),
         }
     }
 }
@@ -199,6 +203,10 @@ mod tests {
         }
         assert_eq!(Category::Approvals.text(Some(3)), "有 3 个请求等待批准");
         assert_eq!(Category::DeviceAccess.text(None), "有 1 台新设备请求接入");
+        assert_eq!(
+            Category::VoiceCamera.text(None),
+            "已按语音指令用摄像头拍了一张"
+        );
         // 数量只做展示，越界按 1..=99 收口
         assert_eq!(Category::Approvals.text(Some(0)), "有 1 个请求等待批准");
         assert_eq!(Category::Approvals.text(Some(5000)), "有 99 个请求等待批准");
@@ -209,6 +217,8 @@ mod tests {
         let ok: NotifyInput =
             serde_json::from_value(json!({"category": "approvals", "count": 2})).unwrap();
         assert_eq!(ok.category, Category::Approvals);
+        let cam: NotifyInput = serde_json::from_value(json!({"category": "voice-camera"})).unwrap();
+        assert_eq!(cam.category, Category::VoiceCamera);
         // 页面不能带正文、标题或别的字段，也不能传未知类别
         for bad in [
             json!({"category": "approvals", "body": "对话原文"}),

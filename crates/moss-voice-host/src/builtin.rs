@@ -47,6 +47,7 @@ use moss_voice_server::persona::{
 
 mod asr_corpus;
 mod bench_recordings;
+mod camera_host;
 mod chain_test;
 mod chat_log;
 mod colab;
@@ -86,6 +87,7 @@ mod local_vision_tests;
 #[cfg(test)]
 mod phase4_registry_tests;
 
+use self::camera_host::*;
 use self::colab::*;
 use self::conversation::*;
 use self::debug_inject::*;
@@ -184,6 +186,8 @@ pub struct BuiltinVoice {
     jev_start_lock: Arc<Mutex<()>>,
     /// n74 本地视觉模型运行管理
     local_vision: Arc<LocalVision>,
+    /// n235 宿主侧多源语音看图运行态（停服取消信号、USB 单飞互斥锁、设备列表短缓存与最近抓拍无图摘要）
+    camera_runtime: Arc<HostCameraRuntime>,
     /// n229 P1 / Phase 4：对话大模型是否支持看图的内存探测缓存（按 `(origin_kind, url, model, binding_scope, credential_fingerprint)` 分键）
     vision_probe_cache: Arc<DialogVisionProbeCache>,
     /// Phase 4 / A11：严格单调递增的视觉授权代次跟踪器（任意维度切换即递增，防 `A → B → A` 撞回旧代次）
@@ -356,6 +360,8 @@ fn normalize_agent_save(
 impl BuiltinVoice {
     /// MOSS 退出时停止内置语音服务、Colab CLI 后台进程及本地 Jev（OneJev / Laya）子进程（在急停之后调用）。
     pub fn shutdown(&self) {
+        self.camera_runtime.signal_cancel();
+        self.camera_runtime.clear_last_capture();
         self.managed_clone
             .clone_shutting_down
             .store(true, std::sync::atomic::Ordering::Release);

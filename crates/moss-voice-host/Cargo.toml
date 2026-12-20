@@ -18,6 +18,7 @@ moss-voice-providers = { path = "../moss-voice-providers" }
 moss-xiaozhi-proto = { path = "../moss-xiaozhi-proto" }
 moss-agent = { path = "../moss-agent" }
 moss-home = { path = "../moss-home" }
+moss-local-camera = { path = "../moss-local-camera" }
 moss-usb-provision = { path = "../moss-usb-provision" }
 serde.workspace = true
 chrono = { workspace = true, features = ["clock"] }

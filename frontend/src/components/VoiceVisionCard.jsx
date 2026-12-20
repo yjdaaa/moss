@@ -1,19 +1,32 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { FlaskConical, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Camera, FlaskConical, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { showConfirm } from "../appDialog.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
 import {
   CLOUD_VENDOR_PRESETS,
+  VOICE_CAMERA_DEFAULT_OPTIONS,
+  VOICE_CAMERA_SOURCE_LABELS,
   activeVendorPresetId,
   cleanUrlInput,
+  extractVoiceCameraStatus,
+  extractVoiceCamerasConfig,
   formDirty,
   formatBytes,
   formatCloudProfileLabel,
   generateProfileId,
+  moveVoiceCameraPriority,
+  partitionExternalUsbDevices,
   savedNoteText,
   visionSource,
   visionSourcePatch,
   visionRuntimeText,
+  voiceCameraAllowedDevicesError,
+  voiceCameraLanStatusView,
+  voiceCameraLastFrameText,
+  voiceCameraPermissionView,
+  voiceCamerasDirty,
+  voiceCamerasForm,
+  voiceCamerasPayload,
 } from "../voiceState.js";
 import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { requestAiRegistryGoto } from "../aiRegistryFocus.js";
@@ -29,6 +42,27 @@ const defaults = {
   local_model: "",
   active_profile: "",
 };
+
+const defaultVoiceCameras = voiceCamerasForm();
+
+function formatCameraTestPreview(outcome) {
+  if (!outcome || typeof outcome !== "object") return null;
+  const width = Number(outcome.width);
+  const height = Number(outcome.height);
+  const elapsedMs = Number(outcome.elapsed_ms ?? outcome.capture_ms);
+  const dataUrl = typeof outcome.data_url === "string" && outcome.data_url.startsWith("data:image/") ? outcome.data_url : "";
+  const dims = Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0 ? `${width} × ${height}` : "";
+  const elapsed = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? `${Math.round(elapsedMs)} ms` : "";
+  const deviceName = typeof outcome.device_name === "string" ? outcome.device_name.trim() : "";
+  return {
+    ok: true,
+    dataUrl,
+    dims,
+    elapsed,
+    deviceName,
+    text: outcome.message || "试拍成功（仅本机预览，未发送给视觉模型）",
+  };
+}
 
 /** 提取会影响视觉理解状态摘要与可用性的内置语音状态签名（大模型 / Colab / 本地模型安装态）。 */
 export function visionBuiltinSignal(builtinStatus) {
@@ -60,6 +94,19 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   const statusSignal = visionBuiltinSignal(effectiveBuiltinStatus);
   const [saved, setSaved] = useState(defaults);
   const [config, setConfig] = useState(defaults);
+  const [savedCameras, setSavedCameras] = useState(defaultVoiceCameras);
+  const [cameras, setCameras] = useState(defaultVoiceCameras);
+  const [lanStatus, setLanStatus] = useState(null);
+  const [usbPermission, setUsbPermission] = useState("");
+  const [lastHostFrame, setLastHostFrame] = useState(null);
+  const [usbDevices, setUsbDevices] = useState([]);
+  const [usbDevicesLoaded, setUsbDevicesLoaded] = useState(false);
+  const [usbDevicesLoading, setUsbDevicesLoading] = useState(false);
+  const [usbDevicesError, setUsbDevicesError] = useState("");
+  const [lanTesting, setLanTesting] = useState(false);
+  const [lanTestPreview, setLanTestPreview] = useState(null);
+  const [usbTesting, setUsbTesting] = useState(false);
+  const [usbTestPreview, setUsbTestPreview] = useState(null);
   const [profiles, setProfiles] = useState([]);
   const [editingId, setEditingId] = useState("default");
   const [creatingNew, setCreatingNew] = useState(false);
@@ -94,9 +141,11 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     model: creatingNew ? "" : selectedProfile ? selectedProfile.model || "" : saved.model || "",
   };
   const baselineProfileName = creatingNew ? "" : selectedProfile?.name || "";
+  const camerasModified = loaded && voiceCamerasDirty(savedCameras, cameras);
   const formModified =
     loaded &&
     (formDirty(baselineConfig, config) ||
+      camerasModified ||
       profileName.trim() !== baselineProfileName.trim() ||
       keyModified);
   const hasUnsavedProfileInput =
@@ -108,6 +157,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   const dirty = loaded && (creatingNew || formModified);
   const draftSnapshot = JSON.stringify({
     config,
+    cameras,
     editingId,
     creatingNew,
     profileName,
@@ -139,6 +189,10 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     setColabOverride(state.colab_override || { active: false, url: "", model: "" });
     setLocalModels(Array.isArray(state.local_models) ? state.local_models : []);
     setRuntime(state.local_runtime || null);
+    const camStatus = extractVoiceCameraStatus(state);
+    if (camStatus.lanStatus !== null) setLanStatus(camStatus.lanStatus);
+    if (camStatus.usbPermission) setUsbPermission(camStatus.usbPermission);
+    setLastHostFrame(camStatus.lastHostFrame);
   }, []);
 
   const apply = useCallback((state, opts = {}) => {
@@ -151,7 +205,8 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
         : activePid || "default";
     const editProf = nextProfiles.find((p) => p.id === targetEditPid) || activeProf;
     const rawSettings = state.settings || {};
-    const { profiles: _ignoredProfiles, ...cleanSettings } = rawSettings;
+    const { profiles: _ignoredProfiles, voice_cameras: _ignoredVoiceCameras, ...cleanSettings } = rawSettings;
+    const nextCameras = voiceCamerasForm(extractVoiceCamerasConfig(state));
     const derivedSource =
       state.source ||
       cleanSettings.source ||
@@ -179,6 +234,8 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     setProfileName(editProf?.name || "");
     setSaved(nextSaved);
     setConfig(nextConfig);
+    setSavedCameras(nextCameras);
+    setCameras(nextCameras);
     setHasKey(activeProf ? Boolean(activeProf.key_set) : Boolean(state.key_configured));
     applyReadOnly(state);
     setClearKey(false);
@@ -186,6 +243,33 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     loadedRef.current = true;
     setLoaded(true);
   }, [applyReadOnly]);
+
+  const loadCameraDevices = useCallback(async ({ silent = false } = {}) => {
+    setUsbDevicesLoading(true);
+    if (!silent) setUsbDevicesError("");
+    try {
+      const res = await voiceApi.voiceCameraDevices();
+      if (!mountedRef.current) return null;
+      const list = Array.isArray(res?.devices) ? res.devices : [];
+      setUsbDevices(list);
+      setUsbDevicesLoaded(true);
+      const listErr = typeof res?.error === "string" ? res.error.trim() : "";
+      setUsbDevicesError(silent ? "" : listErr);
+      if (typeof res?.permission === "string" && res.permission) {
+        setUsbPermission(res.permission);
+      }
+      if (res?.lan_status && typeof res.lan_status === "object") {
+        setLanStatus(res.lan_status);
+      }
+      return res;
+    } catch (e) {
+      if (!mountedRef.current) return null;
+      if (!silent) setUsbDevicesError(e?.message || "读取外置 USB 摄像头列表失败");
+      return null;
+    } finally {
+      if (mountedRef.current) setUsbDevicesLoading(false);
+    }
+  }, []);
 
   const refreshSilent = useCallback(async () => {
     if (refreshInFlightRef.current || busyRef.current) return;
@@ -282,6 +366,115 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     setConfig((current) => ({ ...current, [field]: nextVal }));
     setResult(null);
     setTestResult(null);
+  };
+
+  const updateCamera = (patch) => {
+    setCameras((current) => ({ ...current, ...patch }));
+    setResult(null);
+  };
+
+  const { external: externalUsbDevices, excluded: excludedUsbDevices } = partitionExternalUsbDevices(usbDevices);
+  const selectedExternalUsb = externalUsbDevices.find((dev) => dev.id === cameras.usb_device_id) || null;
+  const savedUsbMissing = Boolean(cameras.usb_device_id && usbDevicesLoaded && !selectedExternalUsb);
+  const usbDisabledControl = busy || testing || !config.enabled;
+  const lanStatusView = voiceCameraLanStatusView(lanStatus);
+  const usbPermissionView = voiceCameraPermissionView(usbPermission);
+  const lastHostFrameText = voiceCameraLastFrameText(lastHostFrame);
+
+  const toggleLanEnabled = async (checked) => {
+    if (checked && !cameras.lan_enabled) {
+      const ok = await showConfirm(
+        "开启后语音指令会按需向局域网摄像头拍 1 帧并交给当前视觉模型（仅内存，不存盘）。确认允许语音调用局域网摄像头吗？",
+        { title: "允许语音调用局域网摄像头？", tone: "warning", confirmText: "允许开启" },
+      );
+      if (!ok || !mountedRef.current) return;
+      void loadCameraDevices({ silent: true });
+    }
+    updateCamera({ lan_enabled: Boolean(checked) });
+  };
+
+  const toggleUsbEnabled = async (checked) => {
+    if (checked && !cameras.usb_enabled) {
+      const ok = await showConfirm(
+        "仅允许你选定的外置 USB 摄像头，严禁调用电脑内置摄像头；语音绝不弹系统授权框，窗口藏进托盘时也可按需拍 1 帧后立即关灯。确认允许语音调用外置 USB 摄像头吗？",
+        { title: "允许语音调用外置 USB 摄像头？", tone: "warning", confirmText: "允许开启" },
+      );
+      if (!ok || !mountedRef.current) return;
+      void loadCameraDevices({ silent: true });
+    }
+    updateCamera({ usb_enabled: Boolean(checked) });
+  };
+
+  const handleSelectUsbDevice = (deviceId) => {
+    const picked = externalUsbDevices.find((dev) => dev.id === deviceId) || null;
+    setUsbTestPreview(null);
+    updateCamera({
+      usb_device_id: picked ? picked.id : "",
+      usb_device_name: picked ? picked.name : "",
+    });
+  };
+
+  const testLanCamera = async () => {
+    if (lanTesting || busy) return;
+    setLanTesting(true);
+    setLanTestPreview(null);
+    try {
+      const outcome = await voiceApi.voiceCameraTest({ source: "lan" });
+      if (!mountedRef.current) return;
+      setLanTestPreview(formatCameraTestPreview(outcome));
+      void loadCameraDevices({ silent: true });
+    } catch (e) {
+      if (mountedRef.current) {
+        setLanTestPreview({ ok: false, text: e?.message || "局域网摄像头试拍失败" });
+      }
+    } finally {
+      if (mountedRef.current) setLanTesting(false);
+    }
+  };
+
+  const testUsbCamera = async () => {
+    if (usbTesting || busy) return;
+    setUsbTesting(true);
+    setUsbTestPreview(null);
+    try {
+      if (usbPermission === "not_determined" || !usbPermission) {
+        const permRes = await voiceApi.voiceCameraRequestPermission();
+        if (!mountedRef.current) return;
+        const nextPerm = typeof permRes?.permission === "string" ? permRes.permission : "";
+        if (nextPerm) setUsbPermission(nextPerm);
+        if (nextPerm && nextPerm !== "authorized") {
+          const guide = voiceCameraPermissionView(nextPerm).guide;
+          setUsbTestPreview({ ok: false, text: guide || "尚未获得系统摄像头权限，无法试拍。" });
+          return;
+        }
+      }
+      let targetId = cameras.usb_device_id;
+      let targetName = cameras.usb_device_name;
+      if (!targetId) {
+        const devRes = await loadCameraDevices({ silent: false });
+        if (!mountedRef.current) return;
+        const refreshedExternal = partitionExternalUsbDevices(devRes?.devices).external;
+        if (refreshedExternal.length === 1) {
+          targetId = refreshedExternal[0].id;
+          targetName = refreshedExternal[0].name;
+          updateCamera({ usb_device_id: targetId, usb_device_name: targetName });
+        }
+      }
+      if (!targetId) {
+        setUsbTestPreview({ ok: false, text: "请先在上方下拉框选定一台外置 USB 摄像头（电脑内置与虚拟摄像头已排除）。" });
+        return;
+      }
+      const outcome = await voiceApi.voiceCameraTest({ source: "usb", device_id: targetId });
+      if (!mountedRef.current) return;
+      setUsbTestPreview(formatCameraTestPreview(outcome));
+      void loadCameraDevices({ silent: true });
+    } catch (e) {
+      if (mountedRef.current) {
+        setUsbTestPreview({ ok: false, text: e?.message || "外置 USB 摄像头试拍失败" });
+      }
+    } finally {
+      if (mountedRef.current) setUsbTesting(false);
+    }
   };
 
   const confirmDiscard = () =>
@@ -452,11 +645,15 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     isCloudSource &&
     effectiveKeyAction === "clear" &&
     (editingId || "default") === activeTargetPid;
+  const usbMissingSelectedDevice = config.enabled && cameras.usb_enabled && !String(cameras.usb_device_id || "").trim();
+  const allowedDevicesError = voiceCameraAllowedDevicesError(cameras.allowed_devices);
   const blocked = clearingActiveCloudKey
     ? "启用视觉理解时不能清除当前供应商密钥，请先关闭视觉理解或直接输入新密钥"
     : effectiveKeyAction === "clear" && sourceOrEnableNeedsTest
       ? "请先保存清除密钥，再开启或切换视觉模型"
-      : "";
+      : usbMissingSelectedDevice
+        ? "开启外置 USB 摄像头前，请先在下方选定一台外置 USB 摄像头"
+        : allowedDevicesError;
   const needsTest =
     config.enabled &&
     effectiveKeyAction !== "clear" &&
@@ -489,6 +686,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     const settingsPayload = {
       ...config,
       keep_in_history: dialogTextOnly ? false : Boolean(config.keep_in_history),
+      voice_cameras: voiceCamerasPayload(cameras),
       ...(targetCloudProf ? { url: targetCloudProf.url || "", model: targetCloudProf.model || "" } : {}),
     };
     delete settingsPayload.active_profile;
@@ -561,6 +759,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
         keep_in_history: dialogTextOnly ? false : Boolean(config.keep_in_history),
         active_profile: explicitActive || prev.active_profile,
       }));
+      setSavedCameras(voiceCamerasForm(voiceCamerasPayload(cameras)));
       setChosenPresetId("");
       setCreatingNew(false);
       setHasKey(effectiveKeyAction === "set" || (effectiveKeyAction === "keep" && effectiveHasKey));
@@ -669,6 +868,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
         settings: {
           ...cleanSettings,
           keep_in_history: dialogTextOnly ? false : Boolean(cleanSettings.keep_in_history),
+          voice_cameras: voiceCamerasPayload(cameras),
           use_dialog_llm: false,
           local_model: "",
           url: selectedProfile.url || "",
@@ -1109,6 +1309,291 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
             })()}
           </>
         )}
+      </div>
+      <div className="voice-block voice-camera-section" id="voice-vision-cameras">
+        <div className="voice-block-h">
+          <h3>语音可用的摄像头</h3>
+          <span className="voice-muted">默认仅允许小智自带摄像头；开启主机镜头后按需单帧抓拍，纯内存不存盘</span>
+        </div>
+        {!config.enabled && (
+          <div className="voice-hint" role="status" id="voice-vision-cameras-disabled-hint">
+            请先开启上方视觉理解总开关
+          </div>
+        )}
+        <div className={`voice-camera-body${!config.enabled ? " is-disabled" : ""}`}>
+          <div className="voice-camera-card" id="voice-camera-lan-card">
+            <div className="voice-camera-head">
+              <label className="voice-check">
+                <input
+                  type="checkbox"
+                  id="voice-camera-lan-enabled"
+                  checked={cameras.lan_enabled}
+                  disabled={usbDisabledControl}
+                  onChange={(e) => void toggleLanEnabled(e.target.checked)}
+                />
+                <span>局域网摄像头（ESP32-CAM / 闲置手机）</span>
+              </label>
+              <span
+                className={`ob-pill ob-pill--${lanStatusView.tone}`}
+                id="voice-camera-lan-status"
+              >
+                {lanStatusView.text}
+              </span>
+            </div>
+            {lanStatusView.detail && (
+              <p className="voice-muted" id="voice-camera-lan-detail">{lanStatusView.detail}</p>
+            )}
+            <div className="voice-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                id="voice-camera-lan-test"
+                disabled={usbDisabledControl || lanTesting}
+                onClick={() => void testLanCamera()}
+              >
+                <Camera size={13} aria-hidden="true" /> {lanTesting ? "试拍中…" : "测试拍一张"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                id="voice-camera-lan-refresh"
+                disabled={usbDisabledControl || usbDevicesLoading}
+                onClick={() => void loadCameraDevices({ silent: false })}
+              >
+                <RefreshCw size={13} className={usbDevicesLoading ? "voice-spin" : undefined} aria-hidden="true" /> 刷新状态
+              </button>
+            </div>
+            {lanTestPreview && (
+              lanTestPreview.ok ? (
+                <div className="voice-camera-preview" role="status" id="voice-camera-lan-preview">
+                  {lanTestPreview.dataUrl && (
+                    <img
+                      className="voice-camera-thumb"
+                      src={lanTestPreview.dataUrl}
+                      alt="局域网摄像头试拍预览"
+                    />
+                  )}
+                  <div className="voice-camera-preview-meta">
+                    <span className="voice-ok">{lanTestPreview.text}</span>
+                    <span>{[lanTestPreview.dims, lanTestPreview.elapsed].filter(Boolean).join(" · ") || "本机预览完成"}</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="voice-hint voice-hint--bad" role="alert" id="voice-camera-lan-preview">
+                  {lanTestPreview.text}
+                </div>
+              )
+            )}
+          </div>
+
+          <div className="voice-camera-card" id="voice-camera-usb-card">
+            <div className="voice-camera-head">
+              <label className="voice-check">
+                <input
+                  type="checkbox"
+                  id="voice-camera-usb-enabled"
+                  checked={cameras.usb_enabled}
+                  disabled={usbDisabledControl}
+                  onChange={(e) => void toggleUsbEnabled(e.target.checked)}
+                />
+                <span>外置 USB 摄像头（绝不调用电脑内置摄像头）</span>
+              </label>
+              {usbPermissionView.text && (
+                <span
+                  className={`ob-pill ob-pill--${usbPermissionView.tone}`}
+                  id="voice-camera-usb-permission"
+                >
+                  {usbPermissionView.text}
+                </span>
+              )}
+            </div>
+            {usbPermissionView.guide && (
+              <div
+                className={`voice-hint voice-hint--${usbPermissionView.tone === "bad" ? "bad" : "warn"}`}
+                role="status"
+                id="voice-camera-usb-permission-guide"
+              >
+                {usbPermissionView.guide}
+              </div>
+            )}
+            <div className="voice-form-grid">
+              <div className="voice-field voice-wide">
+                <div className="voice-field-head">
+                  <label htmlFor="voice-camera-usb-select">选定外置 USB 摄像头</label>
+                  <button
+                    type="button"
+                    className="voice-link-btn"
+                    id="voice-camera-usb-refresh"
+                    disabled={usbDisabledControl || usbDevicesLoading}
+                    onClick={() => void loadCameraDevices({ silent: false })}
+                  >
+                    <RefreshCw size={12} className={usbDevicesLoading ? "voice-spin" : undefined} aria-hidden="true" />
+                    {usbDevicesLoading ? "扫描中…" : usbDevicesLoaded ? "刷新设备" : "扫描外置 USB 设备"}
+                  </button>
+                </div>
+                <select
+                  className="text-input"
+                  id="voice-camera-usb-select"
+                  value={cameras.usb_device_id}
+                  disabled={usbDisabledControl}
+                  onChange={(e) => handleSelectUsbDevice(e.target.value)}
+                >
+                  <option value="">
+                    {externalUsbDevices.length > 0
+                      ? "请选择一台外置 USB 摄像头"
+                      : usbDevicesLoaded
+                        ? "未检测到外置 USB 摄像头"
+                        : "请先点右侧「扫描外置 USB 设备」"}
+                  </option>
+                  {cameras.usb_device_id && !selectedExternalUsb && (
+                    <option value={cameras.usb_device_id} disabled={savedUsbMissing}>
+                      {cameras.usb_device_name || cameras.usb_device_id}
+                      {savedUsbMissing ? "（当前未连接或非外置 USB）" : "（已保存）"}
+                    </option>
+                  )}
+                  {externalUsbDevices.map((dev) => (
+                    <option key={dev.id} value={dev.id}>
+                      {dev.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {usbDevicesError && (
+              <div className="voice-hint voice-hint--bad" role="alert" id="voice-camera-usb-error">
+                {usbDevicesError}
+              </div>
+            )}
+            {excludedUsbDevices.length > 0 && (
+              <p className="voice-camera-excluded" id="voice-camera-usb-excluded">
+                已自动排除内置 / 虚拟摄像头（不可选择）：
+                {excludedUsbDevices.map((dev) => dev.name).join("、")}
+              </p>
+            )}
+            <div className="voice-actions">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                id="voice-camera-usb-test"
+                disabled={usbDisabledControl || usbTesting}
+                onClick={() => void testUsbCamera()}
+              >
+                <Camera size={13} aria-hidden="true" /> {usbTesting ? "授权并试拍中…" : "授权并测试拍一张"}
+              </button>
+              <span className="voice-muted">仅本机显式触发系统权限并预览 1 帧，不送视觉模型</span>
+            </div>
+            {usbTestPreview && (
+              usbTestPreview.ok ? (
+                <div className="voice-camera-preview" role="status" id="voice-camera-usb-preview">
+                  {usbTestPreview.dataUrl && (
+                    <img
+                      className="voice-camera-thumb"
+                      src={usbTestPreview.dataUrl}
+                      alt="外置 USB 摄像头试拍预览"
+                    />
+                  )}
+                  <div className="voice-camera-preview-meta">
+                    <span className="voice-ok">{usbTestPreview.text}</span>
+                    <span>
+                      {[usbTestPreview.deviceName, usbTestPreview.dims, usbTestPreview.elapsed].filter(Boolean).join(" · ") || "本机预览完成"}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="voice-hint voice-hint--bad" role="alert" id="voice-camera-usb-preview">
+                  {usbTestPreview.text}
+                </div>
+              )
+            )}
+          </div>
+
+          <div className="voice-camera-card" id="voice-camera-routing-card">
+            <div className="voice-form-grid">
+              <label className="voice-wide">
+                <span>多个摄像头同时可用时的默认摄像头</span>
+                <select
+                  className="text-input"
+                  id="voice-camera-default-source"
+                  value={cameras.default_source}
+                  disabled={usbDisabledControl}
+                  onChange={(e) => updateCamera({ default_source: e.target.value })}
+                >
+                  {VOICE_CAMERA_DEFAULT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="voice-check voice-wide">
+                <input
+                  type="checkbox"
+                  id="voice-camera-auto-fallback"
+                  checked={cameras.auto_fallback_unavailable}
+                  disabled={usbDisabledControl}
+                  onChange={(e) => updateCamera({ auto_fallback_unavailable: e.target.checked })}
+                />
+                <span>默认不可用时，按下面顺序自动选用其他可用镜头（会先口头说明）</span>
+              </label>
+              {cameras.auto_fallback_unavailable && (
+                <div className="voice-field voice-wide" id="voice-camera-priority-order">
+                  <span>备用镜头优先级顺序</span>
+                  <ol className="voice-camera-priority-list">
+                    {cameras.priority_order.map((srcKey, index) => (
+                      <li key={srcKey} className="voice-camera-priority-item" data-source={srcKey}>
+                        <span>{index + 1}. {VOICE_CAMERA_SOURCE_LABELS[srcKey] || srcKey}</span>
+                        <span className="voice-camera-priority-actions">
+                          <button
+                            type="button"
+                            className="btn btn-ghost voice-inline-btn"
+                            id={`voice-camera-priority-up-${srcKey}`}
+                            aria-label={`上移 ${VOICE_CAMERA_SOURCE_LABELS[srcKey] || srcKey}`}
+                            disabled={usbDisabledControl || index === 0}
+                            onClick={() => updateCamera({ priority_order: moveVoiceCameraPriority(cameras.priority_order, index, -1) })}
+                          >
+                            <ArrowUp size={12} aria-hidden="true" /> 上移
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost voice-inline-btn"
+                            id={`voice-camera-priority-down-${srcKey}`}
+                            aria-label={`下移 ${VOICE_CAMERA_SOURCE_LABELS[srcKey] || srcKey}`}
+                            disabled={usbDisabledControl || index === cameras.priority_order.length - 1}
+                            onClick={() => updateCamera({ priority_order: moveVoiceCameraPriority(cameras.priority_order, index, 1) })}
+                          >
+                            <ArrowDown size={12} aria-hidden="true" /> 下移
+                          </button>
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+              <label className="voice-wide">
+                <span>允许调用主机摄像头的小智设备（留空表示所有已允许的小智，多个设备 ID 用逗号分隔）</span>
+                <input
+                  type="text"
+                  className="text-input mono"
+                  id="voice-camera-allowed-devices"
+                  value={cameras.allowed_devices}
+                  disabled={usbDisabledControl}
+                  placeholder="留空表示全部已允许设备，如：aa:bb:cc:11:22:33, dd:ee:ff:44:55:66"
+                  onChange={(e) => updateCamera({ allowed_devices: e.target.value })}
+                />
+              </label>
+              {allowedDevicesError && (
+                <div className="voice-hint voice-hint--bad voice-wide" role="alert" id="voice-camera-allowed-devices-error">
+                  {allowedDevicesError}
+                </div>
+              )}
+            </div>
+            {lastHostFrameText && (
+              <p className="voice-muted" id="voice-camera-last-frame">
+                {lastHostFrameText}
+              </p>
+            )}
+          </div>
+        </div>
       </div>
       {testResult && <div className={`voice-hint voice-hint--${testResult.ok ? "ok" : "bad"}`} role={testResult.ok ? "status" : "alert"}>{testResult.text}</div>}
       <SaveBar

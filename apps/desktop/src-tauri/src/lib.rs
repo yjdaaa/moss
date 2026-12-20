@@ -488,6 +488,9 @@ pub fn run() {
             voice_builtin::voice_vision_status,
             voice_builtin::voice_vision_save,
             voice_builtin::voice_vision_test,
+            voice_builtin::voice_camera_devices,
+            voice_builtin::voice_camera_request_permission,
+            voice_builtin::voice_camera_test,
             voice_builtin::voice_plugins_status,
             voice_builtin::voice_plugins_save,
             voice_context::voice_context_manage,
@@ -1007,7 +1010,21 @@ mod tests {
             serde_json::from_str(include_str!("../capabilities/voice-vision.json")).unwrap();
         let default = include_str!("../capabilities/default.json");
         assert_main_window_loopback_capability(&private);
-        for value in private["permissions"].as_array().unwrap() {
+        let permissions = private["permissions"].as_array().unwrap();
+        for required in [
+            "allow-voice-vision-status",
+            "allow-voice-vision-save",
+            "allow-voice-vision-test",
+            "allow-voice-camera-devices",
+            "allow-voice-camera-request-permission",
+            "allow-voice-camera-test",
+        ] {
+            assert!(
+                permissions.iter().any(|item| item == required),
+                "voice-vision.json 缺少 {required}"
+            );
+        }
+        for value in permissions {
             assert!(!default.contains(value.as_str().unwrap()));
         }
     }
@@ -1065,6 +1082,9 @@ mod tests {
                     "voice_vision_status",
                     "voice_vision_save",
                     "voice_vision_test",
+                    "voice_camera_devices",
+                    "voice_camera_request_permission",
+                    "voice_camera_test",
                 ][..],
             ),
         ];
@@ -1418,6 +1438,12 @@ mod tests {
         assert!(
             plist.contains("用于预览连接到电脑的摄像头"),
             "NSCameraUsageDescription 必须包含本机摄像头用途说明"
+        );
+        assert!(
+            plist.contains(
+                "仅在你明确开启外置 USB 摄像头语音授权后，才会按语音指令临时拍一帧并立即关闭"
+            ),
+            "NSCameraUsageDescription 必须说明外置 USB 摄像头语音按需单帧抓拍授权边界"
         );
     }
 

@@ -459,6 +459,7 @@ impl BuiltinVoice {
             "regression": regression_summary,
             "device_prefs": settings.builtin_device_prefs,
             "memory_enabled": self.memory.enabled(),
+            "host_capture_count": self.camera_runtime.capture_count(),
             "devices": self.devices(),
         });
         if !lite && let Some(map) = root.as_object_mut() {

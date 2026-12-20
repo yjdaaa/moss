@@ -619,3 +619,106 @@
   height: 34px;
   min-width: 180px;
 }
+
+/* n235 多源语音看图（严守零新增 backdrop-filter 渲染预算） */
+.voice-camera-section {
+  border-top: 1px solid var(--ob-line);
+  padding-top: 14px;
+  margin-top: 4px;
+}
+.voice-camera-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.voice-camera-body.is-disabled {
+  opacity: 0.62;
+}
+.voice-camera-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-line);
+  background: var(--ob-well);
+  min-width: 0;
+}
+.voice-camera-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.voice-camera-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ob-line-2);
+  background: rgba(255, 255, 255, 0.025);
+}
+.voice-camera-thumb {
+  display: block;
+  width: 128px;
+  max-height: 90px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--ob-line-2);
+  background: #090a0f;
+}
+.voice-camera-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--ob-ink-2);
+  min-width: 0;
+}
+.voice-camera-excluded {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ob-ink-3);
+}
+.voice-camera-priority-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.voice-camera-priority-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ob-line-2);
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 12.5px;
+  color: var(--ob-ink-2);
+}
+.voice-camera-priority-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.camera-voice-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ob-line);
+}
+.camera-voice-last-frame {
+  margin: 0;
+  line-height: 1.5;
+}

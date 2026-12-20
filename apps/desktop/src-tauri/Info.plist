@@ -11,7 +11,7 @@
   <key>NSMicrophoneUsageDescription</key>
   <string>用于录制本机语音测试语料</string>
   <key>NSCameraUsageDescription</key>
-  <string>用于预览连接到电脑的摄像头，查看激光雕刻台面。</string>
+  <string>用于预览连接到电脑的摄像头，查看激光雕刻台面；仅在你明确开启外置 USB 摄像头语音授权后，才会按语音指令临时拍一帧并立即关闭。</string>
   <key>NSBonjourServices</key>
   <array>
     <string>_telnet._tcp</string>

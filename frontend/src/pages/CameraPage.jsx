@@ -26,8 +26,16 @@ import {
 } from "lucide-react";
 import { offerDrawReference } from "../drawReference.js";
 import { exportFile } from "../saveFile.js";
+import { isVoiceCenterAvailable, voiceApi } from "../voiceApi.js";
 import { requestVoiceGoto } from "../voiceFocus.js";
-import { formatBytes, voiceErrorText } from "../voiceState.js";
+import {
+  extractVoiceCameraStatus,
+  extractVoiceCamerasConfig,
+  formatBytes,
+  voiceCameraLastFrameText,
+  voiceCamerasForm,
+  voiceErrorText,
+} from "../voiceState.js";
 import {
   captureBlobReferenceDataUrl,
   captureVideoReferenceDataUrl,
@@ -240,6 +248,7 @@ export function CameraPage({
 
   const [actionError, setActionError] = useState("");
   const [savingFrame, setSavingFrame] = useState(false);
+  const [voiceVisionInfo, setVoiceVisionInfo] = useState(null);
   const [allViewPrefs, setAllViewPrefs] = useState(() => readAllViewPrefs());
   const viewPrefs = allViewPrefs[effectiveSource] || DEFAULT_VIEW_PREFS;
   const [overlayMode, setOverlayMode] = useState("off");
@@ -303,6 +312,67 @@ export function CameraPage({
       mountedRef.current = false;
     };
   }, []);
+
+  // 读取视觉与主机摄像头语音调用状态（仅桌面端且存在 Tauri 语音中心时拉取，缺失/失败平稳降级）
+  useEffect(() => {
+    if (!effectiveDesktop || isRemote || !isVoiceCenterAvailable()) return undefined;
+    let alive = true;
+    const loadVisionStatus = () => {
+      Promise.all([
+        voiceApi.visionStatus().catch(() => null),
+        voiceApi.status().catch(() => null),
+      ]).then(([st, vStatus]) => {
+        if (!alive || !st || typeof st !== "object" || !st.settings || typeof st.settings !== "object") return;
+        const cfg = voiceCamerasForm(extractVoiceCamerasConfig(st));
+        const extra = extractVoiceCameraStatus(st);
+        const tools = Array.isArray(vStatus?.mcp?.tools) ? vStatus.mcp.tools : [];
+        const lookTool = tools.find((item) => item?.name === "camera_look_tool");
+        const toolDisabled = Boolean(lookTool && lookTool.enabled === false);
+        setVoiceVisionInfo({
+          visionEnabled: Boolean(st.settings.enabled),
+          lanEnabled: Boolean(cfg.lan_enabled),
+          usbEnabled: Boolean(cfg.usb_enabled),
+          toolDisabled,
+          lastHostFrame: extra.lastHostFrame,
+        });
+      });
+    };
+    loadVisionStatus();
+    const onVisibility = () => {
+      if (!document.hidden) loadVisionStatus();
+    };
+    const canListenDoc = typeof document !== "undefined" && typeof document.addEventListener === "function";
+    if (canListenDoc) document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      alive = false;
+      if (canListenDoc) document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [effectiveDesktop, isRemote]);
+
+  const voiceStatusReady = Boolean(voiceVisionInfo);
+  const voiceToolDisabled = Boolean(voiceVisionInfo?.toolDisabled);
+  const voiceUsbCallEnabled = Boolean(voiceVisionInfo?.visionEnabled && voiceVisionInfo?.usbEnabled && !voiceToolDisabled);
+  const voiceLanCallEnabled = Boolean(voiceVisionInfo?.visionEnabled && voiceVisionInfo?.lanEnabled && !voiceToolDisabled);
+  const voiceUsbBadge = !voiceStatusReady
+    ? null
+    : voiceToolDisabled && voiceVisionInfo?.visionEnabled && voiceVisionInfo?.usbEnabled
+      ? { label: "语音调用：工具已停用", tone: TONE_CLASS.warn }
+      : voiceUsbCallEnabled
+        ? { label: "语音调用：已开启", tone: TONE_CLASS.ok }
+        : { label: "语音调用：已关闭", tone: TONE_CLASS.off };
+  const voiceLanBadge = !voiceStatusReady
+    ? null
+    : voiceToolDisabled && voiceVisionInfo?.visionEnabled && voiceVisionInfo?.lanEnabled
+      ? { label: "语音调用：工具已停用", tone: TONE_CLASS.warn }
+      : voiceLanCallEnabled
+        ? { label: "语音调用：已开启", tone: TONE_CLASS.ok }
+        : { label: "语音调用：已关闭", tone: TONE_CLASS.off };
+  const voiceLastFrameText = voiceCameraLastFrameText(voiceVisionInfo?.lastHostFrame);
+  const voiceLastFrameTag = String(voiceVisionInfo?.lastHostFrame?.source_tag || "");
+  const goVoiceVisionSettings = useCallback(() => {
+    requestVoiceGoto({ tab: "models", group: "vision", target: "voice-vision-cameras" });
+    onNavigate?.("/voice");
+  }, [onNavigate]);
 
   useEffect(() => {
     if (isXiaozhiSource && xiaozhi.isOfficialMode) {
@@ -989,6 +1059,32 @@ export function CameraPage({
                     ? "自动记住上次镜头、清晰度与翻转方向；不支持所选档位时自动退回相近规格，切页或收进托盘后自动停止释放。"
                     : usb.support.reason}
                 </p>
+                {effectiveDesktop && !isRemote && voiceUsbBadge && (
+                  <div className="camera-voice-row" id="camera-usb-voice-row">
+                    <span
+                      className={`ob-pill ${voiceUsbBadge.tone}`}
+                      id="camera-usb-voice-pill"
+                    >
+                      {voiceUsbBadge.label}
+                    </span>
+                    {onNavigate && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost camera-jump-voice"
+                        id="camera-usb-voice-goto"
+                        onClick={goVoiceVisionSettings}
+                      >
+                        <span>去设置</span>
+                        <ArrowUpRight size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                )}
+                {effectiveDesktop && !isRemote && voiceLastFrameText && voiceLastFrameTag === "voice_usb" && (
+                  <p className="camera-usb-note camera-voice-last-frame" id="camera-usb-voice-last-frame">
+                    {voiceLastFrameText}
+                  </p>
+                )}
               </div>
             </div>
           ) : isMjpegSource ? (
@@ -1255,6 +1351,32 @@ export function CameraPage({
                       />
                       <span>断流自动重连（最多 3 次）</span>
                     </label>
+                    {effectiveDesktop && !isRemote && voiceLanBadge && (
+                      <div className="camera-voice-row" id="camera-mjpeg-voice-row">
+                        <span
+                          className={`ob-pill ${voiceLanBadge.tone}`}
+                          id="camera-mjpeg-voice-pill"
+                        >
+                          {voiceLanBadge.label}
+                        </span>
+                        {onNavigate && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost camera-jump-voice"
+                            id="camera-mjpeg-voice-goto"
+                            onClick={goVoiceVisionSettings}
+                          >
+                            <span>去设置</span>
+                            <ArrowUpRight size={13} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {effectiveDesktop && !isRemote && voiceLastFrameText && voiceLastFrameTag === "voice_lan" && (
+                      <p className="camera-usb-note camera-voice-last-frame" id="camera-mjpeg-voice-last-frame">
+                        {voiceLastFrameText}
+                      </p>
+                    )}
                   </form>
                 )}
               </div>

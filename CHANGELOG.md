@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 接通语音多源看图宿主桥接、主窗口授权命令与设置界面，并升级 3 帧清晰度择优（n235 Phase 2+3）
+
+- **现象**：n235 Phase 0+1 尚未接入 `moss-voice-host`、桌面主窗口授权命令、通知派发与设置/摄像头页界面；抓拍单取首帧易遇虚焦糊图。
+- **根因与修复**：`moss-voice-host` 接入 `DesktopCameraHost` 与 `HostCameraRuntime`（验 `is_external_usb()`、不调 `request_permission`、`try_lock` 互斥、`config_epoch` 作废在途帧、内存缓存策略、脱敏报错、删死方法、总开关关闭零暴露、透出 `host_capture_count`）；桌面壳增 `voice_camera_{devices,request_permission,test}`（仅 `voice-vision.json`）、`voice-camera` 通知（`alertsState`/`useAlerts` 已接通）及 `Info.plist` 说明；前端完善开关确认、外置 USB 筛选、试拍、排序与 32 台上限；择优统一复用 `moss-local-camera::encode`（1px 奇数步长拉普拉斯、剔 `<20`/`>235`、漂移 `>6%` 取后帧、USB 与播流加 `120ms` 间隔、空闲单次解码留 `300ms` 余量）。
+- **验证**：`verify.mjs --finish --serial` 全绿（448.5s）：分层/规范/`rustfmt`、脚本 143/143、全工作区 `clippy -D warnings`、nextest 全工作区 PASS（123.0s；定向 `moss-local-camera` 24/24、`laser-api` camera 24/24、`moss-voice-host` 154/154）、前端 ESLint 0 错/单测 807/807、浏览器 27/27、构建、E2E 41/41 与桌面快更（`moss-desktop` 签后 SHA-256 `6d8ead80…`）；Opus R2/快审无问题。真机外置 USB/ESP32-CAM/手机/多小智待测（`unverified`），Win/Linux/Android 分支及 `windows-schema.json` 待 CI（`partial`）。
+- **关联**：`moss-local-camera/src/{macos,windows,encode}.rs`、`laser-api/src/{camera/{multipart,stream},tests/camera}.rs`、`moss-voice-host/{Cargo.toml,src/builtin{,/camera_host,/conversation,/lifecycle,/status,/vision}.rs}`、`laser-host/src/lib.rs`、`apps/desktop/src-tauri/`、`frontend/src/{alertsState,useAlerts,voiceApi,voiceState/settings}.js`、`frontend/src/{components/VoiceVisionCard,pages/CameraPage}.jsx`、`09-voice-center.css`、`frontend/tests/`、`docs/`。
+
 ### 新增语音多源看图底座（n235 Phase 0+1，尚未接线启用）
 
 - **现象**：内置语音看图仅支持小智自带摄像头（`self.camera.take_photo`），无法按需调用局域网摄像头或外置 USB 摄像头，且缺乏统一选源与本轮单拍互斥。

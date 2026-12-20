@@ -3807,3 +3807,500 @@ fn voice_snapshot_never_enables_lan_sharing_and_blocks_paired_phone_snooping() {
     ));
     let _ = cam_th.join();
 }
+
+fn make_checkerboard_jpeg(width: u32, height: u32, block: u32, blur_radius: i32) -> Vec<u8> {
+    let base = RgbImage::from_fn(width, height, |x, y| {
+        if ((x / block) + (y / block)).is_multiple_of(2) {
+            Rgb([242, 242, 242])
+        } else {
+            Rgb([14, 14, 14])
+        }
+    });
+    let img = if blur_radius <= 0 {
+        base
+    } else {
+        RgbImage::from_fn(width, height, |x, y| {
+            let mut sum = [0u32; 3];
+            let mut cnt = 0u32;
+            for dy in -blur_radius..=blur_radius {
+                let ny = (y as i32 + dy).clamp(0, height as i32 - 1) as u32;
+                for dx in -blur_radius..=blur_radius {
+                    let nx = (x as i32 + dx).clamp(0, width as i32 - 1) as u32;
+                    let p = base.get_pixel(nx, ny).0;
+                    sum[0] += u32::from(p[0]);
+                    sum[1] += u32::from(p[1]);
+                    sum[2] += u32::from(p[2]);
+                    cnt += 1;
+                }
+            }
+            Rgb([
+                (sum[0] / cnt) as u8,
+                (sum[1] / cnt) as u8,
+                (sum[2] / cnt) as u8,
+            ])
+        })
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn voice_snapshot_when_idle_burst_selects_sharpest_of_three_frames_and_disconnects_promptly() {
+    let frame_blurry = make_checkerboard_jpeg(96, 72, 8, 6);
+    let frame_sharpest = make_checkerboard_jpeg(96, 72, 8, 0);
+    let frame_medium = make_checkerboard_jpeg(96, 72, 8, 2);
+    let frame_after_burst = make_checkerboard_jpeg(96, 72, 4, 0);
+    // 极暗噪点帧（mean_luma < 20，但高对比白点带来非零锐度）
+    let frame_dark_noisy = {
+        let img = RgbImage::from_fn(96, 72, |x, y| {
+            if x.is_multiple_of(6) && y.is_multiple_of(6) {
+                Rgb([250, 250, 250])
+            } else {
+                Rgb([2, 2, 2])
+            }
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        out.into_inner()
+    };
+
+    let (_, _, q_blurry) =
+        crate::camera::multipart::decode_verify_jpeg_with_quality(&frame_blurry).unwrap();
+    let (_, _, q_sharpest) =
+        crate::camera::multipart::decode_verify_jpeg_with_quality(&frame_sharpest).unwrap();
+    let (_, _, q_medium) =
+        crate::camera::multipart::decode_verify_jpeg_with_quality(&frame_medium).unwrap();
+    let (_, _, q_dark) =
+        crate::camera::multipart::decode_verify_jpeg_with_quality(&frame_dark_noisy).unwrap();
+    assert!(
+        q_sharpest.sharpness > q_medium.sharpness && q_medium.sharpness > q_blurry.sharpness,
+        "unexpected test frame scores: blurry={q_blurry:?}, medium={q_medium:?}, sharpest={q_sharpest:?}"
+    );
+    assert!(
+        q_dark.mean_luma < 20.0 && q_dark.sharpness > q_blurry.sharpness,
+        "dark noisy frame must be underexposed (<20) yet sharper than blurry frame: dark={q_dark:?}, blurry={q_blurry:?}"
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cam_port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let peer_closed = Arc::new(AtomicBool::new(false));
+
+    let conns_bg = Arc::clone(&connections);
+    let closed_bg = Arc::clone(&peer_closed);
+    let f1 = frame_blurry.clone();
+    let f2 = frame_sharpest.clone();
+    let f3 = frame_medium.clone();
+    let f4 = frame_after_burst.clone();
+    let f_dark = frame_dark_noisy.clone();
+    let upstream_thread = std::thread::spawn(move || {
+        // 第 1 次连接：连续送出 [模糊, 最清晰, 较模糊] 3 帧后保持连接等待对端主动断开
+        if let Ok((mut sock, _)) = listener.accept() {
+            conns_bg.fetch_add(1, Ordering::AcqRel);
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(300)));
+            let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
+            let mut req_buf = [0u8; 2048];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=burst\r\nConnection: close\r\n\r\n",
+            );
+            for frame in [&f1, &f2, &f3] {
+                let part = format!(
+                    "--burst\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                    frame.len()
+                );
+                if sock.write_all(part.as_bytes()).is_err()
+                    || sock.write_all(frame).is_err()
+                    || sock.write_all(b"\r\n").is_err()
+                    || sock.flush().is_err()
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            // 等待客户端凑齐 3 帧后立即主动断连（绝不应继续消费第 4 帧）
+            let mut eof_buf = [0u8; 64];
+            let wait_close = Instant::now();
+            while wait_close.elapsed() < Duration::from_secs(2) {
+                match sock.read(&mut eof_buf) {
+                    Ok(0) => {
+                        closed_bg.store(true, Ordering::Release);
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        let part4 = format!(
+                            "--burst\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                            f4.len()
+                        );
+                        if sock.write_all(part4.as_bytes()).is_err()
+                            || sock.write_all(&f4).is_err()
+                            || sock.write_all(b"\r\n").is_err()
+                            || sock.flush().is_err()
+                        {
+                            closed_bg.store(true, Ordering::Release);
+                            break;
+                        }
+                    }
+                    Err(_) => {
+                        closed_bg.store(true, Ordering::Release);
+                        break;
+                    }
+                }
+            }
+        }
+        // 第 2 次连接：首帧有效但第 2 帧传输截断损坏 -> 立即停读并降级返回已持有的首帧
+        if let Ok((mut sock, _)) = listener.accept() {
+            conns_bg.fetch_add(1, Ordering::AcqRel);
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(300)));
+            let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
+            let mut req_buf = [0u8; 2048];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=burst\r\nConnection: close\r\n\r\n",
+            );
+            let part1 = format!(
+                "--burst\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                f3.len()
+            );
+            let _ = sock.write_all(part1.as_bytes());
+            let _ = sock.write_all(&f3);
+            let _ = sock.write_all(b"\r\n");
+            let corrupt = b"\xff\xd8CORRUPT_SECOND_FRAME\xff\xd9";
+            let part2 = format!(
+                "--burst\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                corrupt.len()
+            );
+            let _ = sock.write_all(part2.as_bytes());
+            let _ = sock.write_all(corrupt);
+            let _ = sock.write_all(b"\r\n");
+            let _ = sock.flush();
+        }
+        // 第 3 次连接：送出 [极暗高噪点帧, 正常亮度模糊帧, 极暗高噪点帧] -> 剔除极暗帧返回正常亮度帧
+        if let Ok((mut sock, _)) = listener.accept() {
+            conns_bg.fetch_add(1, Ordering::AcqRel);
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(300)));
+            let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
+            let mut req_buf = [0u8; 2048];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=burst\r\nConnection: close\r\n\r\n",
+            );
+            for frame in [&f_dark, &f1, &f_dark] {
+                let part = format!(
+                    "--burst\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                    frame.len()
+                );
+                let _ = sock.write_all(part.as_bytes());
+                let _ = sock.write_all(frame);
+                let _ = sock.write_all(b"\r\n");
+                let _ = sock.flush();
+            }
+        }
+        // 第 4 次连接：慢首帧到达后总预算剩余 < 300ms（budget=500ms，延迟 260ms 发首帧后挂住不发第 2 帧）
+        // -> 必须立即返回首帧，绝不继续等补帧拖进硬超时！
+        if let Ok((mut sock, _)) = listener.accept() {
+            conns_bg.fetch_add(1, Ordering::AcqRel);
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
+            let mut req_buf = [0u8; 2048];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=burst\r\nConnection: close\r\n\r\n",
+            );
+            let _ = sock.flush();
+            std::thread::sleep(Duration::from_millis(260));
+            let part1 = format!(
+                "--burst\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                f2.len()
+            );
+            let _ = sock.write_all(part1.as_bytes());
+            let _ = sock.write_all(&f2);
+            let _ = sock.write_all(b"\r\n");
+            let _ = sock.flush();
+            // 故意挂住连接 1s，若客户端未按 <300ms 余量立即停读就会撞上超时
+            let mut hold_buf = [0u8; 32];
+            let hold_start = Instant::now();
+            while hold_start.elapsed() < Duration::from_secs(1) {
+                match sock.read(&mut hold_buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let (service, _) = service_with_camera_env(
+        &temp,
+        CameraNetworkPolicy::TestLoopback {
+            allowed_ports: vec![cam_port],
+        },
+    );
+    let (st, save) = service.dispatch_json(
+        "POST",
+        "/api/camera/mjpeg/settings",
+        &serde_json::json!({
+            "action": "save",
+            "expected_revision": 0,
+            "url": format!("http://127.0.0.1:{cam_port}/stream"),
+            "credentials": { "action": "clear" }
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st, 200, "{save}");
+
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+    let got = service
+        .voice_camera_mjpeg_snapshot(Duration::from_secs(3), &cancel)
+        .expect("3-frame burst snapshot must succeed");
+    assert!(
+        started.elapsed() < Duration::from_millis(550),
+        "3 fast frames should finish immediately without waiting full 600ms grace window: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(got.width, 96);
+    assert_eq!(got.height, 72);
+    assert_eq!(got.jpeg_bytes, frame_sharpest);
+    assert!(!service.camera_mjpeg_hub().has_active_upstream());
+
+    let wait_close = Instant::now();
+    while !peer_closed.load(Ordering::Acquire) {
+        assert!(
+            wait_close.elapsed() < Duration::from_secs(1),
+            "upstream socket must close promptly after 3-frame burst"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(connections.load(Ordering::Acquire), 1);
+
+    // 验证第 2 帧损坏时直接返回已校验的第 1 帧而不报错
+    let got_fallback = service
+        .voice_camera_mjpeg_snapshot(Duration::from_secs(3), &cancel)
+        .expect("corrupt second frame should fall back to valid first frame");
+    assert_eq!(got_fallback.jpeg_bytes, frame_medium);
+    assert_eq!(connections.load(Ordering::Acquire), 2);
+
+    // 验证极暗噪点帧被剔除，选中正常亮度帧
+    let got_well_lit = service
+        .voice_camera_mjpeg_snapshot(Duration::from_secs(3), &cancel)
+        .expect("underexposed noisy frames should be filtered in favor of well-lit frame");
+    assert_eq!(got_well_lit.jpeg_bytes, frame_blurry);
+    assert_eq!(connections.load(Ordering::Acquire), 3);
+
+    // 验证慢首帧（budget=500ms，260ms 到达剩 < 300ms）拿到首帧立即返回，绝不误超时
+    let tight_start = Instant::now();
+    let got_tight = service
+        .voice_camera_mjpeg_snapshot(Duration::from_millis(500), &cancel)
+        .expect("slow first frame with <300ms remaining must return frame 1 immediately");
+    assert_eq!(got_tight.jpeg_bytes, frame_sharpest);
+    assert!(
+        tight_start.elapsed() < Duration::from_millis(450),
+        "must return immediately after slow first frame when <300ms remains: {:?}",
+        tight_start.elapsed()
+    );
+    assert_eq!(connections.load(Ordering::Acquire), 4);
+
+    let _ = upstream_thread.join();
+}
+
+#[test]
+fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_frames() {
+    // 开口前的缓存旧帧（4px 细棋盘，锐度最高，绝不能被复用返回）
+    let cached_before = make_checkerboard_jpeg(96, 72, 4, 0);
+    // 过密中间帧（距第 1 帧仅 55ms < 120ms BURST_MIN_INTERVAL，6px 无模糊细棋盘高分诱饵，验证最小采样间隔跳过）
+    let too_close_decoy = make_checkerboard_jpeg(96, 72, 6, 0);
+    // 按 >= 120ms 间隔采到的 3 张候选帧：[模糊, 最清晰, 较模糊]
+    let fresh_blurry = make_checkerboard_jpeg(96, 72, 8, 6);
+    let fresh_sharpest = make_checkerboard_jpeg(96, 72, 8, 0);
+    let fresh_medium = make_checkerboard_jpeg(96, 72, 8, 2);
+
+    let (_, _, q_cached) =
+        crate::camera::multipart::decode_verify_jpeg_with_quality(&cached_before).unwrap();
+    let (_, _, q_decoy) =
+        crate::camera::multipart::decode_verify_jpeg_with_quality(&too_close_decoy).unwrap();
+    let (_, _, q_sharpest) =
+        crate::camera::multipart::decode_verify_jpeg_with_quality(&fresh_sharpest).unwrap();
+    let (_, _, q_medium) =
+        crate::camera::multipart::decode_verify_jpeg_with_quality(&fresh_medium).unwrap();
+    let (_, _, q_blurry) =
+        crate::camera::multipart::decode_verify_jpeg_with_quality(&fresh_blurry).unwrap();
+    assert!(q_cached.sharpness > q_decoy.sharpness);
+    assert!(q_decoy.sharpness > q_sharpest.sharpness);
+    assert!(q_sharpest.sharpness > q_medium.sharpness);
+    assert!(q_medium.sharpness > q_blurry.sharpness);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let cam_port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let release_burst = Arc::new(AtomicBool::new(false));
+    let release_slow_single = Arc::new(AtomicBool::new(false));
+    let stop_upstream = Arc::new(AtomicBool::new(false));
+
+    let conns_bg = Arc::clone(&connections);
+    let release_bg = Arc::clone(&release_burst);
+    let release_slow_bg = Arc::clone(&release_slow_single);
+    let stop_bg = Arc::clone(&stop_upstream);
+    let f_old = cached_before.clone();
+    let f_decoy = too_close_decoy.clone();
+    let f1 = fresh_blurry.clone();
+    let f2 = fresh_sharpest.clone();
+    let f3 = fresh_medium.clone();
+    let upstream_thread = std::thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            conns_bg.fetch_add(1, Ordering::AcqRel);
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
+            let mut req_buf = [0u8; 2048];
+            let _ = sock.read(&mut req_buf);
+            let _ = sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=reuse\r\nConnection: close\r\n\r\n",
+            );
+            let send_part = |s: &mut TcpStream, bytes: &[u8]| -> bool {
+                let head = format!(
+                    "--reuse\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                    bytes.len()
+                );
+                s.write_all(head.as_bytes()).is_ok()
+                    && s.write_all(bytes).is_ok()
+                    && s.write_all(b"\r\n").is_ok()
+                    && s.flush().is_ok()
+            };
+
+            if !send_part(&mut sock, &f_old) {
+                return;
+            }
+            while !release_bg.load(Ordering::Acquire) && !stop_bg.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // t=0ms: 候选 #1(f1)；t=55ms: 过密帧(f_decoy < 120ms 应跳过)；
+            // t=135ms: 候选 #2(f2 最清晰)；t=270ms: 候选 #3(f3)
+            let schedule: &[(&Vec<u8>, u64)] = &[(&f1, 55), (&f_decoy, 80), (&f2, 135), (&f3, 0)];
+            for (frame, sleep_ms) in schedule {
+                if stop_bg.load(Ordering::Acquire) || !send_part(&mut sock, frame) {
+                    return;
+                }
+                if *sleep_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(*sleep_ms));
+                }
+            }
+            while !release_slow_bg.load(Ordering::Acquire) && !stop_bg.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // 慢首帧场景：等待 260ms 后推 1 帧，验证 ReuseDesktop 剩余 <300ms 时立即返回首帧
+            std::thread::sleep(Duration::from_millis(260));
+            let _ = send_part(&mut sock, &f3);
+            while !stop_bg.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let (service, desktop_token) = service_with_camera_env(
+        &temp,
+        CameraNetworkPolicy::TestLoopback {
+            allowed_ports: vec![cam_port],
+        },
+    );
+    let api_port = spawn_api_http_server(Arc::clone(&service));
+
+    let (st, save) = service.dispatch_json(
+        "POST",
+        "/api/camera/mjpeg/settings",
+        &serde_json::json!({
+            "action": "save",
+            "expected_revision": 0,
+            "url": format!("http://127.0.0.1:{cam_port}/stream"),
+            "credentials": { "action": "clear" }
+        }),
+        DESKTOP,
+    );
+    assert_eq!(st, 200, "{save}");
+    let rev = save["result"]["revision"].as_u64().unwrap();
+    let (st, sess) = service.dispatch_json(
+        "POST",
+        "/api/camera/mjpeg/session",
+        &serde_json::json!({ "expected_revision": rev, "share_lan": false }),
+        DESKTOP,
+    );
+    assert_eq!(st, 200, "{sess}");
+    let sid = sess["result"]["session_id"].as_str().unwrap().to_owned();
+
+    let mut desk_stream = TcpStream::connect(("127.0.0.1", api_port)).unwrap();
+    desk_stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let body = format!("{{\"session_id\":\"{sid}\"}}");
+    let req = format!(
+        "POST /api/camera/mjpeg/stream HTTP/1.1\r\nHost: 127.0.0.1:{api_port}\r\nX-Moss-Desktop-Session: {desktop_token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    desk_stream.write_all(req.as_bytes()).unwrap();
+    let (h, mut carry) = read_http_head_and_carry(&mut desk_stream);
+    assert_eq!(http_status_from_head(&h), 200, "{h}");
+    assert_eq!(
+        read_binary_jpeg_frame(&mut desk_stream, &mut carry).unwrap(),
+        cached_before
+    );
+    let (gen_before, seq_before) = service
+        .camera_mjpeg_hub()
+        .active_generation_and_seq()
+        .expect("desktop stream must be active");
+    assert_eq!(seq_before, 1);
+
+    let svc_snap = Arc::clone(&service);
+    let snap_th = std::thread::spawn(move || {
+        let cancel = AtomicBool::new(false);
+        svc_snap.voice_camera_mjpeg_snapshot(Duration::from_secs(3), &cancel)
+    });
+
+    // 确保语音抓拍线程已读取 baseline_seq == 1 并进入新帧等待后再连推流
+    std::thread::sleep(Duration::from_millis(45));
+    release_burst.store(true, Ordering::Release);
+
+    let got = snap_th
+        .join()
+        .unwrap()
+        .expect("desktop-reuse 3-frame burst must succeed");
+    assert_eq!(got.width, 96);
+    assert_eq!(got.height, 72);
+    assert_eq!(got.jpeg_bytes, fresh_sharpest);
+    assert_eq!(
+        connections.load(Ordering::Acquire),
+        1,
+        "must reuse the single active upstream connection"
+    );
+
+    let (gen_after, seq_after) = service
+        .camera_mjpeg_hub()
+        .active_generation_and_seq()
+        .expect("desktop stream must stay alive after burst snapshot");
+    assert_eq!(gen_after, gen_before);
+    assert_eq!(seq_after, 5);
+
+    // 验证桌面流复用下慢首帧（budget=450ms，260ms 到达后剩 <300ms）同样拿到首帧立即返回不超时
+    release_slow_single.store(true, Ordering::Release);
+    let cancel_slow = AtomicBool::new(false);
+    let tight_start = Instant::now();
+    let got_slow = service
+        .voice_camera_mjpeg_snapshot(Duration::from_millis(450), &cancel_slow)
+        .expect("slow first frame on ReuseDesktop with <300ms left must return immediately");
+    assert_eq!(got_slow.jpeg_bytes, fresh_medium);
+    assert!(
+        tight_start.elapsed() < Duration::from_millis(420),
+        "ReuseDesktop must return frame 1 immediately when <300ms budget remains: {:?}",
+        tight_start.elapsed()
+    );
+    assert_eq!(connections.load(Ordering::Acquire), 1);
+
+    stop_upstream.store(true, Ordering::Release);
+    service.stop_camera_mjpeg_streams();
+    drop(desk_stream);
+    let _ = upstream_thread.join();
+}

@@ -98,10 +98,22 @@ pub fn request_permission() -> CameraPermission {
     }
 
     let (lock, cvar) = &*state;
+    let deadline = Instant::now() + Duration::from_secs(60);
     if let Ok(mut guard) = lock.lock() {
         while guard.is_none() {
-            match cvar.wait(guard) {
-                Ok(g) => guard = g,
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            match cvar.wait_timeout(guard, remaining) {
+                Ok((g, result)) => {
+                    guard = g;
+                    if result.timed_out() {
+                        break;
+                    }
+                }
                 Err(_) => break,
             }
         }
@@ -199,9 +211,15 @@ pub fn list_devices() -> Result<Vec<LocalCameraDevice>, CameraError> {
     Ok(out)
 }
 
+/// 已有候选帧时距离 `deadline` 的早退余量，避免为了凑齐第 3 帧而无谓超时。
+const BURST_EARLY_FINISH_MARGIN: Duration = Duration::from_millis(150);
+
 struct CaptureSlot {
     first_frame_at: Option<Instant>,
-    result: Option<Result<RawFrame, CameraError>>,
+    last_kept_at: Option<Instant>,
+    frames: Vec<RawFrame>,
+    error: Option<CameraError>,
+    done: bool,
 }
 
 struct CaptureShared {
@@ -358,20 +376,38 @@ define_class!(
                 let Ok(mut guard) = shared.slot.lock() else {
                     return;
                 };
-                if guard.result.is_some() {
+                if guard.done
+                    || guard.error.is_some()
+                    || guard.frames.len() >= encode::BURST_FRAME_COUNT
+                {
                     return;
                 }
                 let first = *guard.first_frame_at.get_or_insert(now);
                 // 首帧到达后丢弃预热期内的帧，等待外置 USB 摄像头自动曝光与白平衡稳定；
                 // 若临近超时（剩余 < 200 ms）且已不是首帧，则及时接纳避免无谓超时。
                 let remaining = shared.deadline.saturating_duration_since(now);
-                if now.duration_since(first) < shared.warmup
+                if guard.frames.is_empty()
+                    && now.duration_since(first) < shared.warmup
                     && (now == first || remaining > Duration::from_millis(200))
+                {
+                    return;
+                }
+                if !guard.frames.is_empty() && remaining < BURST_EARLY_FINISH_MARGIN {
+                    guard.done = true;
+                    shared.cvar.notify_all();
+                    return;
+                }
+                // 第 2/3 帧保持至少 BURST_MIN_INTERVAL（120 ms）间隔，3 帧覆盖 ~250 ms 便于区分手抖与 AE 收敛；
+                // 临近超时（剩余 <= 200 ms）时及时接纳，避免为等间隔而误超时。
+                if let Some(last_kept) = guard.last_kept_at
+                    && now.duration_since(last_kept) < encode::BURST_MIN_INTERVAL
+                    && remaining > Duration::from_millis(200)
                 {
                     return;
                 }
             }
 
+            // 锁外拷贝像素缓冲区，避免阻塞主线程取消/超时检查
             // SAFETY: sample_buffer 由 AVFoundation 回调保证在本次调用期间有效。
             let extracted = match unsafe { sample_buffer.image_buffer() } {
                 Some(image_buf) => copy_pixel_buffer(&image_buf),
@@ -380,11 +416,35 @@ define_class!(
                 )),
             };
 
-            if let Ok(mut guard) = shared.slot.lock()
-                && guard.result.is_none()
-            {
-                guard.result = Some(extracted);
-                shared.cvar.notify_all();
+            if let Ok(mut guard) = shared.slot.lock() {
+                if guard.done
+                    || guard.error.is_some()
+                    || guard.frames.len() >= encode::BURST_FRAME_COUNT
+                {
+                    return;
+                }
+                match extracted {
+                    Ok(frame) => {
+                        guard.frames.push(frame);
+                        guard.last_kept_at = Some(now);
+                        let reached_target = guard.frames.len() >= encode::BURST_FRAME_COUNT;
+                        let near_deadline =
+                            shared.deadline.saturating_duration_since(Instant::now())
+                                < BURST_EARLY_FINISH_MARGIN;
+                        if reached_target || near_deadline {
+                            guard.done = true;
+                            shared.cvar.notify_all();
+                        }
+                    }
+                    Err(err) => {
+                        // 第 1 帧失败仍照常报错；若已持有 ≥1 张好帧而第 2/3 帧拷贝失败，保留好帧即刻收尾
+                        if guard.frames.is_empty() {
+                            guard.error = Some(err);
+                        }
+                        guard.done = true;
+                        shared.cvar.notify_all();
+                    }
+                }
             }
         }
     }
@@ -515,7 +575,10 @@ pub fn capture_jpeg_verified(
     let shared = Arc::new(CaptureShared {
         slot: Mutex::new(CaptureSlot {
             first_frame_at: None,
-            result: None,
+            last_kept_at: None,
+            frames: Vec::with_capacity(encode::BURST_FRAME_COUNT),
+            error: None,
+            done: false,
         }),
         cvar: Condvar::new(),
         warmup,
@@ -542,49 +605,98 @@ pub fn capture_jpeg_verified(
     }
     session_guard.running = true;
 
-    let raw_result = loop {
+    let collected_frames = loop {
         if cancel.load(Ordering::Acquire) {
             cancel_mirror.store(true, Ordering::Release);
+            if let Ok(mut guard) = shared.slot.lock() {
+                guard.done = true;
+            }
             break Err(CameraError::Cancelled);
         }
         if !unsafe { device.isConnected() } {
             cancel_mirror.store(true, Ordering::Release);
+            if let Ok(mut guard) = shared.slot.lock() {
+                guard.done = true;
+            }
             break Err(CameraError::Disconnected);
         }
 
         let now = Instant::now();
-        if now >= deadline {
-            cancel_mirror.store(true, Ordering::Release);
-            break Err(CameraError::Timeout);
-        }
-
-        let wait_slice = deadline
-            .saturating_duration_since(now)
-            .min(Duration::from_millis(50));
+        let remaining = deadline.saturating_duration_since(now);
         let mut guard = match shared.slot.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(res) = guard.result.take() {
-            break res;
+        if let Some(err) = guard.error.take() {
+            guard.done = true;
+            cancel_mirror.store(true, Ordering::Release);
+            break Err(err);
         }
+        if guard.frames.len() >= encode::BURST_FRAME_COUNT
+            || (guard.done && !guard.frames.is_empty())
+        {
+            guard.done = true;
+            cancel_mirror.store(true, Ordering::Release);
+            break Ok(std::mem::take(&mut guard.frames));
+        }
+        if remaining < BURST_EARLY_FINISH_MARGIN && !guard.frames.is_empty() {
+            guard.done = true;
+            cancel_mirror.store(true, Ordering::Release);
+            break Ok(std::mem::take(&mut guard.frames));
+        }
+        if remaining.is_zero() {
+            guard.done = true;
+            cancel_mirror.store(true, Ordering::Release);
+            break Err(CameraError::Timeout);
+        }
+
+        let wait_slice = if guard.frames.is_empty() {
+            remaining.min(Duration::from_millis(50))
+        } else {
+            remaining
+                .saturating_sub(BURST_EARLY_FINISH_MARGIN)
+                .min(Duration::from_millis(50))
+                .max(Duration::from_millis(1))
+        };
         let (mut guard_after, _) = match shared.cvar.wait_timeout(guard, wait_slice) {
             Ok(pair) => pair,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(res) = guard_after.result.take() {
-            break res;
+        if cancel.load(Ordering::Acquire) {
+            guard_after.done = true;
+            cancel_mirror.store(true, Ordering::Release);
+            break Err(CameraError::Cancelled);
+        }
+        if let Some(err) = guard_after.error.take() {
+            guard_after.done = true;
+            cancel_mirror.store(true, Ordering::Release);
+            break Err(err);
+        }
+        if guard_after.frames.len() >= encode::BURST_FRAME_COUNT
+            || (guard_after.done && !guard_after.frames.is_empty())
+        {
+            guard_after.done = true;
+            cancel_mirror.store(true, Ordering::Release);
+            break Ok(std::mem::take(&mut guard_after.frames));
+        }
+        if deadline.saturating_duration_since(Instant::now()) < BURST_EARLY_FINISH_MARGIN
+            && !guard_after.frames.is_empty()
+        {
+            guard_after.done = true;
+            cancel_mirror.store(true, Ordering::Release);
+            break Ok(std::mem::take(&mut guard_after.frames));
         }
     };
 
-    // 在缩放与 JPEG 编码之前先停止会话并排空串行回调队列，确保摄像头句柄彻底释放并立即灭灯
+    // 在挑帧、缩放与 JPEG 编码之前先停止会话并排空串行回调队列，确保摄像头句柄彻底释放并立即灭灯
     drop(session_guard);
     queue.exec_sync(|| {});
     drop(delegate);
     drop(queue);
 
-    let raw_frame = raw_result?;
-    encode::encode_raw_frame(&raw_frame, max_edge, DEFAULT_JPEG_QUALITY)
+    let frames = collected_frames?;
+    let sharpest = encode::pick_sharpest_frame(frames)?;
+    encode::encode_raw_frame(&sharpest, max_edge, DEFAULT_JPEG_QUALITY)
 }
 
 #[cfg(test)]

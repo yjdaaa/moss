@@ -21,6 +21,7 @@ import {
   createAlertPollLoop,
   detectAlerts,
   detectLowDisk,
+  detectVoiceCameraCapture,
   dismissAlert,
   dismissOnAction,
   emptyBuiltinStatusPoll,
@@ -1383,4 +1384,43 @@ test("dismissOnAction and isTargetGroupVisibleInFront distinguish one-shot jump 
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ focused: false })), false);
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ open: false })), false);
   assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ top: -500, bottom: 20 })), false);
+});
+
+test("n235 voice-camera: baseline first read, notifies with TARGETS.camera on increment, resets baseline on restart", () => {
+  const r = runner();
+  // 1) 首次读到非负计数只建基线，不翻旧账、不弹历史通知也不堆应用内横幅
+  r.feed({ builtin: { host_capture_count: 5 } }, T0);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.notifications.length, 0);
+  assert.equal(r.memory.voiceCamera.count, 5);
+
+  // 2) 未变化不通知
+  r.feed({ builtin: { host_capture_count: 5 } }, T0 + 2000);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.notifications.length, 0);
+
+  // 3) 计数递增发出纯系统通知 voice-camera，点击目标指向 TARGETS.camera
+  r.feed({ builtin: { host_capture_count: 6 } }, T0 + 4000);
+  assert.deepEqual(r.keys(), [], "voice-camera 只发系统通知，不堆应用内粘性横幅");
+  assert.deepEqual(r.notifications, [{ category: "voice-camera", count: 1, target: TARGETS.camera }]);
+
+  // 4) 再次递增（即使一次跳多张）再发一条通知
+  r.feed({ builtin: { host_capture_count: 8 } }, T0 + 6000);
+  assert.equal(r.notifications.length, 2);
+  assert.deepEqual(r.notifications[1], { category: "voice-camera", count: 1, target: TARGETS.camera });
+
+  // 5) 服务重启归零（数值变小）：重设基线不误报，归零后新拍才重新通知
+  r.feed({ builtin: { host_capture_count: 0 } }, T0 + 8000);
+  assert.equal(r.memory.voiceCamera.count, 0);
+  assert.equal(r.notifications.length, 2);
+  r.feed({ builtin: { host_capture_count: 1 } }, T0 + 10_000);
+  assert.equal(r.notifications.length, 3);
+  assert.deepEqual(r.notifications[2], { category: "voice-camera", count: 1, target: TARGETS.camera });
+
+  // 6) 非法/缺省字段忽略不破坏基线
+  assert.deepEqual(detectVoiceCameraCapture(emptyMemory(), -1), []);
+  assert.deepEqual(detectVoiceCameraCapture(emptyMemory(), Number.NaN), []);
+  assert.deepEqual(detectVoiceCameraCapture(emptyMemory(), 1.5), []);
+  assert.deepEqual(detectVoiceCameraCapture(emptyMemory(), "2"), []);
+  assert.equal(notifyBody("voice-camera", 1), "已按语音指令用摄像头拍了一张");
 });

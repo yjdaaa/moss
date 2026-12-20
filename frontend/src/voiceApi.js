@@ -200,6 +200,10 @@ export const voiceApi = {
   visionStatus: () => invokeVoice("voice_vision_status"),
   visionSave: (input) => invokeVoice("voice_vision_save", { input }),
   visionTest: (input) => invokeVoice("voice_vision_test", input === undefined ? undefined : { input }),
+  // n235 多源语音看图（仅桌面主窗口，voice-vision.json）：枚举仅外置 USB 摄像头、显式请求权限与本机试拍
+  voiceCameraDevices: () => invokeVoice("voice_camera_devices"),
+  voiceCameraRequestPermission: () => invokeVoice("voice_camera_request_permission"),
+  voiceCameraTest: (input) => invokeVoice("voice_camera_test", { input }),
   pluginsStatus: () => invokeVoice("voice_plugins_status"),
   pluginsSave: (input) => invokeVoice("voice_plugins_save", { input }),
   // 内置语音服务（内置语音技术书 NV1；lite=true 时跳过大体积静态 GIF 并复用环境探测短缓存）

@@ -1060,6 +1060,49 @@ pub async fn voice_vision_test(
 }
 
 #[tauri::command]
+pub async fn voice_camera_devices(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> CmdResult {
+    #[cfg(desktop)]
+    require_main_window(&window)?;
+    #[cfg(desktop)]
+    let result = imp::run(app, |voice| Ok(voice.voice_camera_devices())).await;
+    #[cfg(mobile)]
+    let result = desktop_only((app, window));
+    result
+}
+
+#[tauri::command]
+pub async fn voice_camera_request_permission(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> CmdResult {
+    #[cfg(desktop)]
+    require_main_window(&window)?;
+    #[cfg(desktop)]
+    let result = imp::run(app, |voice| Ok(voice.voice_camera_request_permission())).await;
+    #[cfg(mobile)]
+    let result = desktop_only((app, window));
+    result
+}
+
+#[tauri::command]
+pub async fn voice_camera_test(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    input: Value,
+) -> CmdResult {
+    #[cfg(desktop)]
+    require_main_window(&window)?;
+    #[cfg(desktop)]
+    let result = imp::run(app, move |voice| voice.voice_camera_test(&input)).await;
+    #[cfg(mobile)]
+    let result = desktop_only((app, window, input));
+    result
+}
+
+#[tauri::command]
 pub async fn voice_plugins_status(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
@@ -1185,7 +1228,7 @@ pub async fn voice_bench_recordings_manage(
 
 /// 前端调用的内置语音命令（build.rs 登记与 capability 授权的测试会核对这张表）。
 #[cfg(test)]
-pub const COMMANDS: [&str; 49] = [
+pub const COMMANDS: [&str; 52] = [
     "voice_firmware_status",
     "voice_firmware_import",
     "voice_firmware_manage",
@@ -1211,6 +1254,9 @@ pub const COMMANDS: [&str; 49] = [
     "voice_vision_status",
     "voice_vision_save",
     "voice_vision_test",
+    "voice_camera_devices",
+    "voice_camera_request_permission",
+    "voice_camera_test",
     "voice_plugins_status",
     "voice_plugins_save",
     "voice_builtin_status",

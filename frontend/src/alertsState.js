@@ -37,12 +37,33 @@ export const TARGETS = Object.freeze({
   workbench: Object.freeze({ kind: "path", path: "/" }),
   draw: Object.freeze({ kind: "path", path: "/draw" }),
   materialLab: Object.freeze({ kind: "path", path: "/material-lab" }),
+  camera: Object.freeze({ kind: "path", path: "/camera" }),
   voiceService: Object.freeze({ kind: "voice", tab: "service", group: "builtin-service" }),
   voiceClone: Object.freeze({ kind: "voice", tab: "models", group: "managed-clone" }),
   voiceModels: Object.freeze({ kind: "voice", tab: "models", group: "local-models" }),
   voiceDevices: Object.freeze({ kind: "voice", tab: "devices", group: "builtin-devices" }),
   voiceRecords: Object.freeze({ kind: "voice", tab: "records", group: "live-debug-traces", target: "voice-live-debug" }),
 });
+
+/** 系统通知类别的默认点击跳转目标（事件自带 `notify.target` 时优先使用事件目标）。 */
+export const NOTIFY_TARGETS = Object.freeze({
+  "approvals": TARGETS.approvals,
+  "job-abnormal": TARGETS.workbench,
+  "job-done": TARGETS.workbench,
+  "voice-stopped": TARGETS.voiceService,
+  "voice-start-failed": TARGETS.voiceService,
+  "prep-done": TARGETS.voiceModels,
+  "prep-failed": TARGETS.voiceModels,
+  "device-access": TARGETS.voiceDevices,
+  "low-disk": TARGETS.voiceRecords,
+  "push-done": TARGETS.voiceDevices,
+  "push-failed": TARGETS.voiceDevices,
+  "voice-camera": TARGETS.camera,
+});
+
+export function notifyTarget(category) {
+  return NOTIFY_TARGETS[category] ?? null;
+}
 
 /**
  * 系统通知的类别与正文（浏览器回退用；桌面端同一份文字在 `apps/desktop/src-tauri/src/notify.rs`）。
@@ -60,6 +81,7 @@ export const NOTIFY_TEXT = Object.freeze({
   "low-disk": () => "磁盘空间不足，已暂停保存录音",
   "push-done": () => "设备推送已完成",
   "push-failed": () => "设备推送没有确认结果",
+  "voice-camera": () => "已按语音指令用摄像头拍了一张",
 });
 
 export function notifyBody(category, count = 1) {
@@ -158,6 +180,7 @@ export function emptyMemory() {
     },
     models: { busy: {}, failed: {}, laya: "" },
     devices: { pending: [] },
+    voiceCamera: { count: null },
     lowDisk: false,
     airOff: { ids: [] },
     push: { firmware: {}, wake: {}, cancelled: {}, failed: {} },
@@ -766,6 +789,25 @@ export function detectDeviceAccess(memory, ids) {
 }
 
 // ---------------------------------------------------------------------------
+// f2. 主机摄像头按语音指令抓拍（n235）：仅发系统通知（不堆应用内粘性横幅），点击回到摄像头页。
+// 首次读到非负整数只建基线不翻旧账；计数递增触发一次通知；服务重启归零时重设基线不误报。
+// ---------------------------------------------------------------------------
+
+export function detectVoiceCameraCapture(memory, count) {
+  if (typeof count !== "number" || !Number.isFinite(count) || count < 0 || !Number.isInteger(count)) {
+    return [];
+  }
+  if (!memory.voiceCamera || typeof memory.voiceCamera !== "object") {
+    memory.voiceCamera = { count: null };
+  }
+  const prev = memory.voiceCamera.count;
+  memory.voiceCamera.count = count;
+  if (prev === null || prev === undefined) return [];
+  if (count <= prev) return [];
+  return [{ type: "notify", notify: { category: "voice-camera", count: 1, target: TARGETS.camera } }];
+}
+
+// ---------------------------------------------------------------------------
 // g. 磁盘不足已暂停保存录音（状态里的 `process_trace_low_disk`）：每次出现提示一次，空间恢复后解除。
 // ---------------------------------------------------------------------------
 
@@ -1027,6 +1069,9 @@ export function detectAlerts(memory, snapshot, now) {
   }
   if (builtin) {
     events.push(...detectDeviceAccess(next, pendingDeviceIds(builtin)));
+    if (builtin.host_capture_count !== undefined) {
+      events.push(...detectVoiceCameraCapture(next, builtin.host_capture_count));
+    }
     if (typeof builtin.process_trace_low_disk === "boolean") events.push(...detectLowDisk(next, builtin.process_trace_low_disk, now));
   } else if (typeof snap.lowDisk === "boolean") {
     events.push(...detectLowDisk(next, snap.lowDisk, now));
@@ -1299,7 +1344,7 @@ export function planNotifications(events, { enabled = true, focused = false } = 
     byCategory.set(notify.category, {
       category: notify.category,
       count: Math.max(previous?.count ?? 0, Number(notify.count) || 1),
-      target: notify.target,
+      target: notify.target ?? notifyTarget(notify.category),
     });
   }
   return [...byCategory.values()];

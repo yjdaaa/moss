@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-voice-camera-request-permission"
+description = "Enables the voice_camera_request_permission command without any pre-configured scope."
+commands.allow = ["voice_camera_request_permission"]
+
+[[permission]]
+identifier = "deny-voice-camera-request-permission"
+description = "Denies the voice_camera_request_permission command without any pre-configured scope."
+commands.deny = ["voice_camera_request_permission"]

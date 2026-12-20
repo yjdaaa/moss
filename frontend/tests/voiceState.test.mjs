@@ -4859,3 +4859,150 @@ test("C2-1：Jev 加工反馈文案显示实际模型名，自定义中转无官
   assert.match(jevGroupSrc, /只支持官方 OpenRouter/, "BuiltinJevGroup 须明确提示自定义中转不支持加工反馈");
   assert.doesNotMatch(jevSectionSrc, /useState\("typesafe\/jev-1\.13"\)/, "JevSettingsSection 不得写死初始 1.13 模型");
 });
+
+test("n235 多源语音看图：工具开关、BuiltinVoiceCameras 字段对齐、仅外置 USB 过滤与最近抓拍文案", async () => {
+  const { readFileSync } = await import("node:fs");
+  const path = await import("node:path");
+  const {
+    TOOL_META,
+    groupedTools,
+    extractVoiceCameraStatus,
+    extractVoiceCamerasConfig,
+    moveVoiceCameraPriority,
+    normalizeVoiceCameraDefault,
+    normalizeVoiceCameraPriority,
+    parseVoiceCameraAllowedDevices,
+    partitionExternalUsbDevices,
+    voiceCameraAllowedDevicesError,
+    voiceCameraLanStatusView,
+    voiceCameraLastFrameText,
+    voiceCameraPermissionView,
+    voiceCamerasDirty,
+    voiceCamerasForm,
+    voiceCamerasPayload,
+  } = await import("../src/voiceState.js");
+  const { voiceApi } = await import("../src/voiceApi.js");
+
+  // 1) voiceApi 导出 3 个多源摄像头命令封装
+  assert.equal(typeof voiceApi.voiceCameraDevices, "function");
+  assert.equal(typeof voiceApi.voiceCameraRequestPermission, "function");
+  assert.equal(typeof voiceApi.voiceCameraTest, "function");
+
+  // 2) camera_look_tool 归属内置语音工具组并可开关
+  assert.equal(TOOL_META.camera_look_tool?.label, "多源语音看图（小智 / 局域网 / 外置 USB）");
+  assert.equal(TOOL_META.camera_look_tool?.group, "voice");
+  assert.equal(TOOL_META.camera_look_tool?.risk, "voice");
+  const voiceGroup = groupedTools([{ name: "camera_look_tool", enabled: true, can_disable: true, builtin_only: true }]).find((g) => g.id === "voice");
+  assert.equal(voiceGroup?.tools?.[0]?.label, "多源语音看图（小智 / 局域网 / 外置 USB）");
+  assert.equal(
+    groupedTools([{ name: "camera_look_tool", enabled: true, can_disable: true, builtin_only: true }], { hideBuiltinOnly: true }).length,
+    0,
+  );
+
+  // 3) BuiltinVoiceCameras 默认值与精确键名往返
+  const defaultForm = voiceCamerasForm({});
+  const defaultPayload = voiceCamerasPayload(defaultForm);
+  assert.deepEqual(
+    Object.keys(defaultPayload).sort(),
+    [
+      "allowed_devices",
+      "auto_fallback_unavailable",
+      "default_source",
+      "lan_enabled",
+      "priority_order",
+      "usb_device_id",
+      "usb_device_name",
+      "usb_enabled",
+    ],
+    "保存载荷键名必须与 Rust BuiltinVoiceCameras 100% 一致",
+  );
+  assert.deepEqual(defaultPayload, {
+    lan_enabled: false,
+    usb_enabled: false,
+    usb_device_id: "",
+    usb_device_name: "",
+    default_source: "ask",
+    auto_fallback_unavailable: false,
+    priority_order: [],
+    allowed_devices: [],
+  });
+  assert.equal(voiceCamerasDirty(defaultForm, voiceCamerasForm()), false);
+  assert.equal(voiceCamerasDirty(defaultForm, { ...defaultForm, lan_enabled: true }), true);
+
+  // 4) 枚举归一化、优先级上下移、白名单解析（不静默截断，超 32 台显式报错）
+  assert.equal(normalizeVoiceCameraDefault("usb"), "usb");
+  assert.equal(normalizeVoiceCameraDefault("invalid"), "ask");
+  assert.deepEqual(normalizeVoiceCameraPriority(["usb", "usb", "bad", "lan"]), ["usb", "lan", "xiaozhi"]);
+  assert.deepEqual(moveVoiceCameraPriority(["xiaozhi", "lan", "usb"], 2, -1), ["xiaozhi", "usb", "lan"]);
+  assert.deepEqual(moveVoiceCameraPriority(["xiaozhi", "lan", "usb"], 0, -1), ["xiaozhi", "lan", "usb"]);
+  assert.deepEqual(parseVoiceCameraAllowedDevices(" dev-1, dev-2，\n dev-1 \n , "), ["dev-1", "dev-2"]);
+  const fortyDevices = Array.from({ length: 40 }, (_, i) => `dev-${i}`);
+  assert.equal(parseVoiceCameraAllowedDevices(fortyDevices).length, 40, "超过 32 台不再静默截断");
+  assert.equal(voiceCameraAllowedDevicesError(fortyDevices.slice(0, 32)), "");
+  assert.match(voiceCameraAllowedDevicesError(fortyDevices), /最多填写 32 台/);
+  assert.match(voiceCameraAllowedDevicesError("bad\u0007id"), /格式无效/);
+  const customPayload = voiceCamerasPayload({
+    lan_enabled: true,
+    usb_enabled: true,
+    usb_device_id: " usb-ext-1 ",
+    usb_device_name: " 外置 USB 摄像头 ",
+    default_source: "lan",
+    auto_fallback_unavailable: true,
+    priority_order: ["usb", "lan", "xiaozhi"],
+    allowed_devices: "aa:bb, cc:dd, aa:bb",
+  });
+  assert.deepEqual(customPayload, {
+    lan_enabled: true,
+    usb_enabled: true,
+    usb_device_id: "usb-ext-1",
+    usb_device_name: "外置 USB 摄像头",
+    default_source: "lan",
+    auto_fallback_unavailable: true,
+    priority_order: ["usb", "lan", "xiaozhi"],
+    allowed_devices: ["aa:bb", "cc:dd"],
+  });
+
+  // 5) 严格仅允许 is_external_usb === true 进入下拉，内置/虚拟/未知全部归入排除列表
+  const parted = partitionExternalUsbDevices([
+    { id: "facetime", name: "FaceTime HD Camera", kind: "builtin_or_virtual", is_external_usb: false },
+    { id: "obs-virt", name: "OBS Virtual Camera", kind: "builtin_or_virtual", is_external_usb: false },
+    { id: "ambiguous", name: "USB Camera", kind: "unknown" },
+    { id: "logi-ext", name: "Logitech C920", kind: "external_usb", is_external_usb: true, transport_detail: "usb" },
+  ]);
+  assert.deepEqual(parted.external.map((d) => d.id), ["logi-ext"]);
+  assert.deepEqual(parted.excluded.map((d) => d.id), ["facetime", "obs-virt", "ambiguous"]);
+
+  // 6) vision_status 安全可选字段抽取 + 权限/局域网状态/最近抓拍文案
+  const extractedCfg = extractVoiceCamerasConfig({ settings: { voice_cameras: { lan_enabled: true, default_source: "usb" } } });
+  assert.equal(extractedCfg.lan_enabled, true);
+  assert.equal(extractedCfg.default_source, "usb");
+  assert.deepEqual(extractVoiceCamerasConfig({}), {});
+  const extractedStatus = extractVoiceCameraStatus({
+    lan_status: { configured: true, ready: true, reason: null },
+    usb_permission: "not_determined",
+    last_host_frame: { source_tag: "voice_usb", at_ms: 1_790_000_000_000, width: 1280, height: 720, device_name: "Logi C920" },
+  });
+  assert.equal(voiceCameraLanStatusView(extractedStatus.lanStatus).text, "已就绪");
+  assert.equal(voiceCameraLanStatusView({ configured: false, ready: false }).text, "未配置");
+  assert.match(voiceCameraLanStatusView({ configured: true, ready: false, reason: "认证失败" }).detail, /认证失败/);
+  assert.match(voiceCameraPermissionView("not_determined").guide, /授权并测试拍一张/);
+  assert.match(voiceCameraPermissionView("denied").guide, /隐私/);
+  assert.match(voiceCameraPermissionView("restricted").guide, /受限|限制/);
+  const lastFrameLine = voiceCameraLastFrameText(extractedStatus.lastHostFrame);
+  assert.match(lastFrameLine, /最近一次语音抓拍：来自外置 USB 摄像头 · Logi C920/);
+  assert.match(lastFrameLine, /1280 × 720/);
+  assert.match(
+    voiceCameraLastFrameText({ source_tag: "voice_lan", at_ms: 1_790_000_000_000, width: 640, height: 480 }),
+    /最近一次语音抓拍：来自局域网摄像头.*640 × 480/,
+  );
+  assert.equal(voiceCameraLastFrameText({ source_tag: "unknown" }), "");
+  assert.equal(voiceCameraLastFrameText(null), "");
+
+  // 7) 源码红线护栏：开新源强制 showConfirm、下拉只遍历 externalUsbDevices、零新增 backdrop-filter
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const visionCardSrc = readFileSync(path.join(dir, "../src/components/VoiceVisionCard.jsx"), "utf8");
+  assert.match(visionCardSrc, /toggleLanEnabled[\s\S]*await showConfirm\(/, "开启局域网摄像头必须先弹 showConfirm");
+  assert.match(visionCardSrc, /toggleUsbEnabled[\s\S]*await showConfirm\(/, "开启外置 USB 摄像头必须先弹 showConfirm");
+  assert.match(visionCardSrc, /externalUsbDevices\.map/, "外置 USB 下拉只能遍历 externalUsbDevices");
+  assert.doesNotMatch(visionCardSrc, /usbDevices\.map/, "外置 USB 下拉严禁直接遍历未过滤的 usbDevices");
+});

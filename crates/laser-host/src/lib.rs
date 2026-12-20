@@ -883,11 +883,17 @@ pub fn set_voice_device_sessions(api: &ApiService, sessions: Option<u32>) {
 pub fn set_voice_pulse(api: &ApiService, phase: Option<&str>, level: u8) {
     api.voice_telemetry().set_pulse(phase, level);
 }
-/// 仅内置语音链路提供的工具（不在 `tests/golden/mcp_tools.json` 中，也不暴露给官方小智接入点；r77 / n144）。
-const BUILTIN_VOICE_ONLY_TOOLS: [(&str, &str); 1] = [(
-    "voice_timer_tool",
-    "设置、查看或取消倒计时提醒（10秒到3小时，每台设备最多5个，仅存内存，重启 MOSS 或内置语音服务后丢失）。",
-)];
+/// 仅内置语音链路提供的工具（不在 `tests/golden/mcp_tools.json` 中，也不暴露给官方小智接入点；r77 / n144 / n235）。
+const BUILTIN_VOICE_ONLY_TOOLS: [(&str, &str); 2] = [
+    (
+        "voice_timer_tool",
+        "设置、查看或取消倒计时提醒（10秒到3小时，每台设备最多5个，仅存内存，重启 MOSS 或内置语音服务后丢失）。",
+    ),
+    (
+        "camera_look_tool",
+        "通过小智自带、局域网或外置 USB 摄像头按需拍一张照片并识别画面内容（绝不调用电脑内置摄像头）。",
+    ),
+];
 
 /// 语音中心“接入点与工具”卡片的数据（NV8）：各接入点的状态与身份、每个工具的开关与调用统计。地址均已脱敏。
 pub fn mcp_overview(runtime_dir: &std::path::Path, api: &ApiService) -> serde_json::Value {
@@ -1864,6 +1870,22 @@ mod tests {
             .expect("mcp_overview 应包含 builtin_only 计时提醒开关");
         assert_eq!(timer_overview["builtin_only"], true);
         assert_eq!(timer_overview["can_disable"], true);
+
+        // n235：camera_look_tool 同样仅出现在语音中心概览（builtin_only=true）并接入 mcp_disabled_tools 开关
+        assert!(!listed.contains(&"camera_look_tool".to_owned()));
+        assert!(!voice_listed.contains(&"camera_look_tool".to_owned()));
+        let camera_overview = overview["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "camera_look_tool")
+            .expect("mcp_overview 应包含 builtin_only 多源看图开关");
+        assert_eq!(camera_overview["builtin_only"], true);
+        assert_eq!(camera_overview["can_disable"], true);
+        assert_eq!(
+            validate_disabled_tools(&["camera_look_tool".into()]).unwrap(),
+            vec!["camera_look_tool".to_string()]
+        );
         assert!(
             validate_disabled_tools(&["laser_safe_action_tool".into()])
                 .unwrap_err()

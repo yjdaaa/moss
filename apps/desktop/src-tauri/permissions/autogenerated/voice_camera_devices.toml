@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-voice-camera-devices"
+description = "Enables the voice_camera_devices command without any pre-configured scope."
+commands.allow = ["voice_camera_devices"]
+
+[[permission]]
+identifier = "deny-voice-camera-devices"
+description = "Denies the voice_camera_devices command without any pre-configured scope."
+commands.deny = ["voice_camera_devices"]
