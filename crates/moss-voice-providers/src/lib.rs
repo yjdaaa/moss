@@ -30,8 +30,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub use history::{
-    ChatMessage, FunctionCall, Role, ToolCall, ToolSpec, compact_stale_tool_results,
-    truncate_history,
+    ChatMessage, FunctionCall, Role, ToolCall, ToolSpec, compact_stale_history,
+    compact_stale_tool_results, truncate_history,
 };
 pub use moss_ai_protocol::error::{FailureStage, UpstreamError};
 

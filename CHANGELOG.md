@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 优化多轮历史留图：按需缩至 ≤768 小图并在 2 轮后剥离图片字节留文字（Batch 2 / n237）
+
+- **现象**：开启 `keep_in_history` 后，历史中长期携带 `1568` 模型图完整 base64 并在每轮对话重复上传，且默认关闭时仍先无谓编码 `VisionInferenceSuccess.data_url`。
+- **根因与修复**：`moss-voice-providers/src/history.rs` 保留 `compact_stale_tool_results` 原契约，新增 `compact_stale_history(&history, 2)` 并在 `Turn::report`/`Turn::answer`（`enforce_history_photo_gate` 之后）调用，早于最近 2 轮 `User` 发言自动清掉 `images` 与 `vision_auth_generation`、完整保留附带文字解释与工具配对；`moss-voice-server/src/vision.rs` 移除 `VisionInferenceSuccess.data_url`，改为在 `commit_history_photo_or_probe` 确认需要留图时按需生成长边 `≤768`、JPEG 80 历史小图（默认关闭零开销、不放大、重压不更小则沿用原 `model_bytes`、失败跳过留图）。送模型图仍为 `≤1568` JPEG 85，小智成功附件与桌面预览仍保原图，主机摄像头仍零落盘。
+- **验证**：`verify.mjs --finish --serial` 全绿（161.0s）：分层/规范/`rustfmt`、脚本 143/143、全工作区 `clippy -D warnings`、nextest 全工作区 PASS（118.1s；定向 3 包 858/858 含 `compact_stale_history` 与 `build_history_photo_data_url` / `keep_in_history_stores_768_thumbnail` 新用例）与桌面快更（`moss-desktop` 签后 SHA-256 `a67ef8ba…`）；Opus 快审无问题。真实厂商多轮 token/延迟收益待实测（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/{history,lib}.rs`、`crates/moss-voice-server/src/{conversation,conversation/turn_answer,vision}.rs`、`docs/developer/{safety,api-contracts}.md`、`docs/integration/revisions/native-voice-spec.md`。
+
 ### 优化大模型看图预处理、固定回答要求与用量耗时记录（Batch 1：#1 + #3 + #4）
 
 - **现象**：小智与局域网上传照片仅解码校验未缩放重压（允许 4096px/5MB 与 PNG 原样发给模型）；看图请求缺少固定回答要求且文字在图片前；未解析上游 token `usage`，小智过程记录缺少 `vision_ms`。

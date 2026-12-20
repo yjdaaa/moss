@@ -32,6 +32,9 @@ const MAX_DECODE_ALLOC_BYTES: u64 = 96 * 1024 * 1024;
 /// 送视觉模型前的长边上限与统一重压 JPEG 质量（剥离 EXIF/GPS、白底合成透明通道）。
 const MODEL_IMAGE_MAX_EDGE: u32 = 1568;
 const MODEL_IMAGE_JPEG_QUALITY: u8 = 85;
+/// 留进多轮对话历史上下文的图片长边上限与 JPEG 质量（送模型仍用 1568/85；按需延迟生成，默认关闭零额外开销）。
+const HISTORY_IMAGE_MAX_EDGE: u32 = 768;
+const HISTORY_IMAGE_JPEG_QUALITY: u8 = 80;
 const MAX_QUESTION_CHARS: usize = 2000;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(30);
 /// 桌面端「摄像头」页发起抓拍时写入 `question` 的内部前缀；命中有效一次性票据时不调用外部视觉模型。
@@ -1184,6 +1187,50 @@ fn prepare_model_image(bytes: &[u8], mime: &str) -> Result<ValidatedVisionImage,
     })
 }
 
+/// 把送视觉模型后的干净 RGB JPEG（长边 ≤ 1568、已剥离 EXIF/GPS 与透明通道）按需缩成对话历史小图：
+/// - 长边超 768 等比缩图（不放大），以 JPEG 80 编码；
+/// - 原图长边已 ≤ 768 时若重编码字节不更小，直接沿用原 `model_bytes` 避免负优化膨胀；
+/// - 解码加 `Limits` 兜底（受 `MODEL_IMAGE_MAX_EDGE` 保护），失败返回 `None` 跳过留图，绝不退回存大图。
+fn build_history_photo_data_url(model_bytes: &[u8]) -> Option<String> {
+    if model_bytes.is_empty() || model_bytes.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    if image::guess_format(model_bytes).ok() != Some(ImageFormat::Jpeg) {
+        return None;
+    }
+    let mut reader = ImageReader::with_format(Cursor::new(model_bytes), ImageFormat::Jpeg);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MODEL_IMAGE_MAX_EDGE);
+    limits.max_image_height = Some(MODEL_IMAGE_MAX_EDGE);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    reader.limits(limits.clone());
+    let decoder = reader.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || w > MODEL_IMAGE_MAX_EDGE || h > MODEL_IMAGE_MAX_EDGE {
+        return None;
+    }
+    limits.reserve(decoder.total_bytes()).ok()?;
+    let rgb = DynamicImage::from_decoder(decoder).ok()?.into_rgb8();
+    let (cur_w, cur_h) = rgb.dimensions();
+    let (target_w, target_h) = scaled_dimensions(cur_w, cur_h, HISTORY_IMAGE_MAX_EDGE);
+    let resized = target_w != cur_w || target_h != cur_h;
+    let final_rgb = if resized {
+        image::imageops::resize(&rgb, target_w, target_h, FilterType::Triangle)
+    } else {
+        rgb
+    };
+    let mut out = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut out, HISTORY_IMAGE_JPEG_QUALITY);
+    encoder.encode_image(&final_rgb).ok()?;
+    let chosen_bytes = if !resized && out.len() >= model_bytes.len() {
+        model_bytes
+    } else {
+        &out
+    };
+    let url = moss_voice_providers::vision::data_url("image/jpeg", chosen_bytes);
+    (!url.is_empty() && url.len() <= MAX_PHOTO_DATA_URL).then_some(url)
+}
+
 fn format_usage_suffix(usage: Option<VisionUsage>) -> String {
     let Some(u) = usage else {
         return String::new();
@@ -1322,7 +1369,6 @@ async fn guarded_explain(
 
 struct VisionInferenceSuccess {
     clean_text: String,
-    data_url: String,
     generation: u64,
     vision_ms: u64,
     usage: Option<VisionUsage>,
@@ -1382,10 +1428,8 @@ async fn run_guarded_vision_inference(
     match result {
         Ok(Ok(reply)) if !reply.text.trim().is_empty() => {
             let clean_text: String = reply.text.chars().take(2000).collect();
-            let data_url = moss_voice_providers::vision::data_url(model.mime, &model.bytes);
             Ok(VisionInferenceSuccess {
                 clean_text,
-                data_url,
                 generation,
                 vision_ms,
                 usage: reply.usage,
@@ -1444,65 +1488,110 @@ async fn run_guarded_vision_inference(
     }
 }
 
+struct HistoryPhotoDraft {
+    question: String,
+    text: String,
+    model_bytes: Vec<u8>,
+    vision_auth_generation: u64,
+}
+
+enum HistoryWritePlan {
+    Skip,
+    Immediate(Option<String>),
+    Probe(Arc<dyn VisionProvider>, Vec<u8>),
+}
+
 /// 统一的 `keep_in_history` 写入与 32×32 后台异步多模态探测调度（绑定 `session_id` 与单调代次）。
-#[allow(clippy::too_many_arguments)]
+/// 历史小图（≤ 768 / JPEG 80）仅在确认留图时于 `spawn_blocking` 按需延迟生成，默认关闭零额外编码开销。
 async fn commit_history_photo_or_probe(
     photos: Arc<VisionPhotos>,
     factory: Arc<dyn VisionFactory>,
     auth: VisionAuthGuard,
     device_id: String,
     session_id: Option<String>,
-    photo_entry: Photo,
-    generation: u64,
+    draft: HistoryPhotoDraft,
     allow_write: bool,
 ) {
     if !allow_write {
         return;
     }
+    let HistoryPhotoDraft {
+        question,
+        text,
+        model_bytes,
+        vision_auth_generation: generation,
+    } = draft;
     let factory_check = factory.clone();
-    let already_allowed = tokio::task::spawn_blocking(move || {
-        factory_check.still_current(generation) && factory_check.keep_in_history()
+    let plan = tokio::task::spawn_blocking(move || {
+        if !factory_check.still_current(generation) {
+            return HistoryWritePlan::Skip;
+        }
+        if factory_check.keep_in_history() {
+            return HistoryWritePlan::Immediate(build_history_photo_data_url(&model_bytes));
+        }
+        match factory_check.dialog_history_probe() {
+            Some(probe_provider) => HistoryWritePlan::Probe(probe_provider, model_bytes),
+            None => HistoryWritePlan::Skip,
+        }
     })
     .await
-    .ok()
-    .unwrap_or(false);
-    if already_allowed {
-        photos.put_for_session(&device_id, session_id.as_deref(), photo_entry);
-        return;
-    }
-    let factory_probe = factory.clone();
-    let probe = tokio::task::spawn_blocking(move || factory_probe.dialog_history_probe())
-        .await
-        .ok()
-        .flatten();
-    if let Some(probe_provider) = probe {
-        tokio::spawn(async move {
-            let Some(png) = synthetic_probe_png() else {
-                return;
-            };
-            let probe_ok = matches!(
-                tokio::time::timeout(
-                    Duration::from_secs(6),
-                    probe_provider.explain("请仅用一句话描述此测试图像。", "image/png", &png),
-                )
-                .await,
-                Ok(Ok(_))
+    .unwrap_or(HistoryWritePlan::Skip);
+    match plan {
+        HistoryWritePlan::Skip | HistoryWritePlan::Immediate(None) => {}
+        HistoryWritePlan::Immediate(Some(data_url)) => {
+            photos.put_for_session(
+                &device_id,
+                session_id.as_deref(),
+                Photo {
+                    question,
+                    text,
+                    data_url,
+                    vision_auth_generation: generation,
+                },
             );
-            if !probe_ok || !auth.is_current().await {
-                return;
-            }
-            if !still_current_async(&factory, generation).await {
-                return;
-            }
-            let f_keep = factory.clone();
-            let keep_now = tokio::task::spawn_blocking(move || f_keep.keep_in_history())
+        }
+        HistoryWritePlan::Probe(probe_provider, model_bytes) => {
+            tokio::spawn(async move {
+                let Some(png) = synthetic_probe_png() else {
+                    return;
+                };
+                let probe_ok = matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(6),
+                        probe_provider.explain("请仅用一句话描述此测试图像。", "image/png", &png),
+                    )
+                    .await,
+                    Ok(Ok(_))
+                );
+                if !probe_ok || !auth.is_current().await {
+                    return;
+                }
+                let f_keep = factory.clone();
+                let maybe_data_url = tokio::task::spawn_blocking(move || {
+                    (f_keep.still_current(generation) && f_keep.keep_in_history())
+                        .then(|| build_history_photo_data_url(&model_bytes))
+                        .flatten()
+                })
                 .await
                 .ok()
-                .unwrap_or(false);
-            if keep_now && auth.is_current().await {
-                photos.put_if_absent_for_session(&device_id, session_id.as_deref(), photo_entry);
-            }
-        });
+                .flatten();
+                if let Some(data_url) = maybe_data_url
+                    && auth.is_current().await
+                    && still_current_async(&factory, generation).await
+                {
+                    photos.put_if_absent_for_session(
+                        &device_id,
+                        session_id.as_deref(),
+                        Photo {
+                            question,
+                            text,
+                            data_url,
+                            vision_auth_generation: generation,
+                        },
+                    );
+                }
+            });
+        }
     }
 }
 
@@ -1835,10 +1924,10 @@ async fn explain(
         Ok(ok) => {
             let clean_text = ok.clean_text;
             let generation = ok.generation;
-            let photo_entry = Photo {
+            let history_draft = HistoryPhotoDraft {
                 question: question.chars().take(200).collect(),
                 text: clean_text.chars().take(400).collect(),
-                data_url: ok.data_url,
+                model_bytes: model.bytes,
                 vision_auth_generation: generation,
             };
             // n235：若设备在推理期间已重连到新会话，禁止把旧会话迟到照片写入新会话上下文。
@@ -1871,8 +1960,7 @@ async fn explain(
                 auth.clone(),
                 permit.device.clone(),
                 captured_session_id.clone(),
-                photo_entry,
-                generation,
+                history_draft,
                 session_still_matches,
             )
             .await;
@@ -2371,10 +2459,10 @@ impl HostLook {
         .await;
         match inference {
             Ok(ok) => {
-                let photo_entry = Photo {
+                let history_draft = HistoryPhotoDraft {
                     question: question.chars().take(200).collect(),
                     text: ok.clean_text.chars().take(400).collect(),
-                    data_url: ok.data_url,
+                    model_bytes: model.bytes,
                     vision_auth_generation: ok.generation,
                 };
                 // 桌面预览保留原图字节与原始尺寸，不降质。
@@ -2401,8 +2489,7 @@ impl HostLook {
                     auth.clone(),
                     context.device_id.clone(),
                     Some(context.session_id.clone()),
-                    photo_entry,
-                    ok.generation,
+                    history_draft,
                     true,
                 )
                 .await;
@@ -2825,6 +2912,58 @@ fn format_xiaozhi_failure_speech(reason: &str) -> String {
     } else {
         format!("小智自带摄像头拍照失败：{clean}")
     }
+}
+
+#[cfg(test)]
+fn decode_jpeg_data_url(url: &str) -> Vec<u8> {
+    let encoded = url
+        .strip_prefix("data:image/jpeg;base64,")
+        .expect("历史小图 data_url 必须以 data:image/jpeg;base64, 开头");
+    assert_eq!(encoded.len() % 4, 0, "base64 长度必须为 4 的倍数");
+    let val = |b: u8| -> u8 {
+        match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            other => panic!("非法 base64 字节：{other}"),
+        }
+    };
+    let mut out = Vec::with_capacity((encoded.len() / 4) * 3);
+    let (chunks, remainder) = encoded.as_bytes().as_chunks::<4>();
+    assert!(remainder.is_empty(), "base64 长度必须为 4 的倍数");
+    for chunk in chunks {
+        let a = val(chunk[0]);
+        let b = val(chunk[1]);
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]);
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]);
+                out.push((c << 6) | d);
+            }
+        } else {
+            assert_eq!(chunk[3], b'=');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+fn make_textured_rgb_image(w: u32, h: u32) -> image::RgbImage {
+    let mut img = image::RgbImage::new(w, h);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let bx = x / 4;
+        let by = y / 4;
+        let r = (((x * 255) / w.max(1)).wrapping_add((bx ^ by).wrapping_mul(19)) % 256) as u8;
+        let g = (((y * 255) / h.max(1)).wrapping_add((bx.wrapping_mul(13)) % 97) % 256) as u8;
+        let b = ((((x + y) * 127) / (w + h).max(1)).wrapping_add(((x % 8) * 23) ^ ((y % 8) * 17))
+            % 256) as u8;
+        *px = image::Rgb([r, g, b]);
+    }
+    img
 }
 
 #[cfg(test)]
@@ -4527,6 +4666,394 @@ mod http_tests {
         assert_eq!(count_saved_trace_files(&fail_trace.dir()), 0);
         fail_server.stop();
     }
+
+    #[test]
+    fn keep_in_history_stores_768_thumbnail_while_model_gets_1568_and_preview_save_keep_original() {
+        struct RecordingProvider {
+            recorded: Mutex<Vec<(String, Vec<u8>)>>,
+        }
+        impl VisionProvider for RecordingProvider {
+            fn explain<'a>(
+                &'a self,
+                _: &'a str,
+                mime: &'a str,
+                image: &'a [u8],
+            ) -> BoxFuture<'a, Result<String, VisionFailure>> {
+                self.recorded
+                    .lock()
+                    .unwrap()
+                    .push((mime.to_owned(), image.to_vec()));
+                Box::pin(async { Ok("工作台上有激光雕刻木牌。".into()) })
+            }
+        }
+        struct ToggleKeepFactory {
+            keep: Arc<AtomicBool>,
+            provider: Arc<dyn VisionProvider>,
+            probe_provider: Option<Arc<dyn VisionProvider>>,
+        }
+        impl VisionFactory for ToggleKeepFactory {
+            fn ready(&self) -> bool {
+                true
+            }
+            fn open(&self) -> Option<VisionSession> {
+                Some(VisionSession {
+                    provider: self.provider.clone(),
+                    generation: 7,
+                })
+            }
+            fn still_current(&self, generation: u64) -> bool {
+                generation == 7
+            }
+            fn keep_in_history(&self) -> bool {
+                self.keep.load(Ordering::Acquire)
+            }
+            fn dialog_history_probe(&self) -> Option<Arc<dyn VisionProvider>> {
+                if self.keep.load(Ordering::Acquire) {
+                    None
+                } else {
+                    self.probe_provider.clone()
+                }
+            }
+        }
+        struct ProbePassProvider {
+            flag: Arc<AtomicBool>,
+        }
+        impl VisionProvider for ProbePassProvider {
+            fn explain<'a>(
+                &'a self,
+                _: &'a str,
+                mime: &'a str,
+                data: &'a [u8],
+            ) -> BoxFuture<'a, Result<String, VisionFailure>> {
+                assert_eq!(mime, "image/png");
+                assert!(!data.is_empty());
+                self.flag.store(true, Ordering::Release);
+                Box::pin(async { Ok("ok".into()) })
+            }
+        }
+
+        fn read_first_saved_trace_file(root: &std::path::Path) -> (String, Vec<u8>) {
+            for day in std::fs::read_dir(root).unwrap().flatten() {
+                let files_dir = day.path().join("voice-files");
+                if let Ok(entries) = std::fs::read_dir(files_dir)
+                    && let Some(entry) = entries.flatten().next()
+                {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let bytes = std::fs::read(entry.path()).unwrap();
+                    return (name, bytes);
+                }
+            }
+            panic!("expected a saved trace file under {}", root.display());
+        }
+
+        let mut orig_img = image::RgbImage::new(2000, 1000);
+        for (x, y, px) in orig_img.enumerate_pixels_mut() {
+            let tx = x / 16;
+            let ty = y / 16;
+            let border = x % 16 == 0 || y % 16 == 0;
+            *px = if border {
+                image::Rgb([240, 240, 240])
+            } else {
+                image::Rgb([
+                    ((tx.wrapping_mul(37) ^ ty.wrapping_mul(17)) % 256) as u8,
+                    ((tx.wrapping_mul(13).wrapping_add(ty.wrapping_mul(29))) % 256) as u8,
+                    ((tx.wrapping_mul(53).wrapping_add(ty.wrapping_mul(7))) % 256) as u8,
+                ])
+            };
+        }
+        let mut png_buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(orig_img)
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .unwrap();
+        let orig_png = png_buf.into_inner();
+        assert!(
+            moss_voice_providers::vision::data_url("image/png", &orig_png).len()
+                <= MAX_PHOTO_DATA_URL,
+            "测试原图 PNG 应满足桌面预览 data_url 上限"
+        );
+
+        // 1) 小智 /mcp/vision/explain 开启 keep_in_history：
+        // 送模型为 1568×784 JPEG，写入 VisionPhotos 为 768×384 JPEG 缩略图，
+        // 桌面预览与 trace.save_file 仍完整保留 2000×1000 原 PNG 字节。
+        let xz_provider = Arc::new(RecordingProvider {
+            recorded: Mutex::new(Vec::new()),
+        });
+        let xz_keep = Arc::new(AtomicBool::new(true));
+        let temp_xz = tempfile::tempdir().unwrap();
+        enable_process_trace(temp_xz.path());
+        let xz_trace = laser_runtime::ProcessTrace::new(temp_xz.path());
+        let mut conv = crate::Conversation::new(
+            Arc::new(crate::RevokedAsr::new("unused")),
+            Arc::new(crate::RevokedLlm::new("unused")),
+            Arc::new(crate::RevokedTts::new("unused")),
+            Arc::new(crate::NoTools),
+            crate::ConversationSettings::default(),
+        );
+        conv.process_trace = Some(xz_trace.clone());
+        let xz_server = VoiceServer::start(
+            ServerConfig {
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ws_port: 0,
+                http_port: 0,
+                mode: crate::ServerMode::Chat,
+                conversation: Some(Arc::new(conv)),
+                vision: Some(Arc::new(ToggleKeepFactory {
+                    keep: xz_keep.clone(),
+                    provider: xz_provider.clone(),
+                    probe_provider: None,
+                })),
+                ..ServerConfig::default()
+            },
+            Arc::new(TestRegistry::new()),
+        )
+        .unwrap();
+
+        let resp = post(
+            xz_server.http_port(),
+            Some(&token()),
+            multipart(&orig_png, "image/png", false),
+        );
+        assert_eq!(resp.status().as_u16(), 200);
+
+        let sent_xz_bytes = {
+            let recorded = xz_provider.recorded.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, "image/jpeg");
+            recorded[0].1.clone()
+        };
+        let sent_xz_img =
+            image::load_from_memory_with_format(&sent_xz_bytes, ImageFormat::Jpeg).unwrap();
+        assert_eq!(
+            (sent_xz_img.width(), sent_xz_img.height()),
+            (1568, 784),
+            "送视觉模型推理的图片长边必须保持 1568"
+        );
+
+        let kept_xz = xz_server
+            .shared
+            .vision_photos
+            .take(DEVICE)
+            .expect("keep_in_history 开启时应写入 VisionPhotos");
+        assert_eq!(kept_xz.vision_auth_generation, 7);
+        let kept_xz_bytes = decode_jpeg_data_url(&kept_xz.data_url);
+        let kept_xz_img =
+            image::load_from_memory_with_format(&kept_xz_bytes, ImageFormat::Jpeg).unwrap();
+        assert_eq!(
+            (kept_xz_img.width(), kept_xz_img.height()),
+            (768, 384),
+            "写入 VisionPhotos 的多轮历史图片长边必须缩至 768"
+        );
+        assert!(
+            kept_xz_bytes.len() < sent_xz_bytes.len(),
+            "历史小图体积（{} B）应明显小于送模型大图（{} B）",
+            kept_xz_bytes.len(),
+            sent_xz_bytes.len()
+        );
+
+        let preview_view = xz_server.camera_frame_view(DEVICE, None);
+        assert_eq!(preview_view["frame"]["mime"], "image/png");
+        assert_eq!(preview_view["frame"]["width"], 2000);
+        assert_eq!(preview_view["frame"]["height"], 1000);
+        assert_eq!(preview_view["frame"]["size_bytes"], orig_png.len());
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while count_saved_trace_files(&xz_trace.dir()) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(count_saved_trace_files(&xz_trace.dir()), 1);
+        let (saved_name, saved_bytes) = read_first_saved_trace_file(&xz_trace.dir());
+        assert!(saved_name.ends_with(".png"), "{saved_name}");
+        assert_eq!(
+            saved_bytes, orig_png,
+            "小智成功路径 save_file 必须继续逐字节保留原图"
+        );
+
+        // 2) 关闭 keep_in_history：不再把照片写入 VisionPhotos
+        xz_keep.store(false, Ordering::Release);
+        let resp_off = post(
+            xz_server.http_port(),
+            Some(&token()),
+            multipart(&orig_png, "image/png", false),
+        );
+        assert_eq!(resp_off.status().as_u16(), 200);
+        assert!(
+            xz_server.shared.vision_photos.take(DEVICE).is_none(),
+            "关闭 keep_in_history 时不得向 VisionPhotos 写入照片"
+        );
+        xz_server.stop();
+
+        // 3) 后台 32×32 探针通过后补写入 VisionPhotos 的路径同样生成 768×384 历史小图
+        let probe_flag = Arc::new(AtomicBool::new(false));
+        let probe_vision_provider = Arc::new(RecordingProvider {
+            recorded: Mutex::new(Vec::new()),
+        });
+        let probe_server = VoiceServer::start(
+            ServerConfig {
+                bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                ws_port: 0,
+                http_port: 0,
+                vision: Some(Arc::new(ToggleKeepFactory {
+                    keep: probe_flag.clone(),
+                    provider: probe_vision_provider,
+                    probe_provider: Some(Arc::new(ProbePassProvider { flag: probe_flag })),
+                })),
+                ..ServerConfig::default()
+            },
+            Arc::new(TestRegistry::new()),
+        )
+        .unwrap();
+        let resp_probe = post(
+            probe_server.http_port(),
+            Some(&token()),
+            multipart(&orig_png, "image/png", false),
+        );
+        assert_eq!(resp_probe.status().as_u16(), 200);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let kept_probe = loop {
+            if let Some(photo) = probe_server.shared.vision_photos.take(DEVICE) {
+                break photo;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "后台 32×32 探针通过后应异步写入 768 历史小图"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let kept_probe_img = image::load_from_memory_with_format(
+            &decode_jpeg_data_url(&kept_probe.data_url),
+            ImageFormat::Jpeg,
+        )
+        .unwrap();
+        assert_eq!(
+            (kept_probe_img.width(), kept_probe_img.height()),
+            (768, 384)
+        );
+        probe_server.stop();
+
+        // 4) HostLook 主机摄像头开启 / 关闭 keep_in_history：
+        // 开启时送模型 1568×784、VisionPhotos 存 768×384、主机预览留 2000×1000 原图且全程零落盘；
+        // 关闭时不写入 VisionPhotos。
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let host_provider = Arc::new(RecordingProvider {
+            recorded: Mutex::new(Vec::new()),
+        });
+        let host_keep = Arc::new(AtomicBool::new(true));
+        let temp_host = tempfile::tempdir().unwrap();
+        enable_process_trace(temp_host.path());
+        let host_trace = laser_runtime::ProcessTrace::new(temp_host.path());
+        let host_photos = Arc::new(VisionPhotos::default());
+        let host_preview = Arc::new(CameraPreviewStore::default());
+        let cam = Arc::new(StaticHostCamera {
+            captures: AtomicUsize::new(0),
+            avail: crate::host_camera::HostCameraAvailability {
+                lan_available: true,
+                lan_reason: None,
+                usb_available: true,
+                usb_reason: None,
+            },
+            frame_bytes: orig_png.clone(),
+            fail_with: None,
+        });
+        let host_look = HostLook::new(
+            crate::host_camera::CameraCapture::new(
+                cam,
+                Arc::new(crate::host_camera::VoiceCamerasPolicy::default),
+            ),
+            Some(Arc::new(ToggleKeepFactory {
+                keep: host_keep.clone(),
+                provider: host_provider.clone(),
+                probe_provider: None,
+            })),
+            Arc::new(VisionQuotas::default()),
+            host_photos.clone(),
+            host_preview.clone(),
+            Some(host_trace.clone()),
+        );
+        let ctx_on = crate::conversation::ToolContext {
+            device_id: DEVICE.into(),
+            session_id: "sess-thumb-host-on".into(),
+        };
+        let frame_on = crate::host_camera::HostCameraFrame {
+            kind: crate::host_camera::HostCameraKind::Usb,
+            mime: "image/png".into(),
+            bytes: orig_png.clone(),
+            width: 2000,
+            height: 1000,
+            capture_ms: 15,
+        };
+        runtime
+            .block_on(host_look.explain_host_frame_with_trace(
+                &ctx_on,
+                crate::host_camera::HostCameraKind::Usb,
+                "这是什么？",
+                frame_on,
+                Some(Arc::new(AtomicBool::new(true))),
+                None,
+            ))
+            .unwrap();
+
+        let sent_host_bytes = host_provider.recorded.lock().unwrap()[0].1.clone();
+        let sent_host_img =
+            image::load_from_memory_with_format(&sent_host_bytes, ImageFormat::Jpeg).unwrap();
+        assert_eq!((sent_host_img.width(), sent_host_img.height()), (1568, 784));
+
+        let kept_host = host_photos
+            .take_for_session(DEVICE, "sess-thumb-host-on")
+            .expect("HostLook 开启 keep_in_history 应写入同会话 VisionPhotos");
+        assert_eq!(kept_host.vision_auth_generation, 7);
+        let kept_host_bytes = decode_jpeg_data_url(&kept_host.data_url);
+        let kept_host_img =
+            image::load_from_memory_with_format(&kept_host_bytes, ImageFormat::Jpeg).unwrap();
+        assert_eq!((kept_host_img.width(), kept_host_img.height()), (768, 384));
+        assert!(kept_host_bytes.len() < sent_host_bytes.len());
+
+        let preview_frame = host_preview
+            .host_snapshot(crate::host_camera::HostCameraKind::Usb, None)
+            .frame
+            .expect("主机预览帧应保留 2000×1000 原图");
+        assert_eq!(preview_frame.mime, "image/png");
+        assert_eq!(preview_frame.width, 2000);
+        assert_eq!(preview_frame.height, 1000);
+        assert_eq!(preview_frame.size_bytes, orig_png.len());
+        assert_eq!(
+            count_saved_trace_files(&host_trace.dir()),
+            0,
+            "主机摄像头仍须全程纯内存零落盘"
+        );
+
+        host_keep.store(false, Ordering::Release);
+        let ctx_off = crate::conversation::ToolContext {
+            device_id: DEVICE.into(),
+            session_id: "sess-thumb-host-off".into(),
+        };
+        let frame_off = crate::host_camera::HostCameraFrame {
+            kind: crate::host_camera::HostCameraKind::Usb,
+            mime: "image/png".into(),
+            bytes: orig_png,
+            width: 2000,
+            height: 1000,
+            capture_ms: 15,
+        };
+        runtime
+            .block_on(host_look.explain_host_frame_with_trace(
+                &ctx_off,
+                crate::host_camera::HostCameraKind::Usb,
+                "这是什么？",
+                frame_off,
+                Some(Arc::new(AtomicBool::new(true))),
+                None,
+            ))
+            .unwrap();
+        assert!(
+            host_photos
+                .take_for_session(DEVICE, "sess-thumb-host-off")
+                .is_none(),
+            "HostLook 关闭 keep_in_history 时不得写入 VisionPhotos"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -4925,5 +5452,92 @@ mod tests {
         );
         photos.clear_session("dev-1", "sess-new");
         assert!(photos.take("dev-1").is_none());
+    }
+
+    #[test]
+    fn build_history_photo_data_url_downscales_1568_model_and_preserves_small_without_bloat() {
+        let encode_jpeg = |img: &image::RgbImage, quality: u8| -> Vec<u8> {
+            let mut out = Vec::new();
+            let mut encoder = JpegEncoder::new_with_quality(&mut out, quality);
+            encoder.encode_image(img).unwrap();
+            out
+        };
+
+        // 1) 1568×784 大图 model（JPEG 85）→ 缩至 768×384 JPEG 80，体积明显小于原 model
+        let large_rgb = make_textured_rgb_image(1568, 784);
+        let large_model_bytes = encode_jpeg(&large_rgb, MODEL_IMAGE_JPEG_QUALITY);
+        let large_url = build_history_photo_data_url(&large_model_bytes)
+            .expect("1568×784 model JPEG 必须产出历史小图 data_url");
+        let large_thumb_bytes = decode_jpeg_data_url(&large_url);
+        let large_thumb_img =
+            image::load_from_memory_with_format(&large_thumb_bytes, ImageFormat::Jpeg).unwrap();
+        assert_eq!(
+            (large_thumb_img.width(), large_thumb_img.height()),
+            (768, 384)
+        );
+        assert!(
+            large_thumb_bytes.len() < large_model_bytes.len() / 2,
+            "768×384 历史小图（{} B）应明显小于 1568×784 原 model（{} B）",
+            large_thumb_bytes.len(),
+            large_model_bytes.len()
+        );
+
+        // 2) 竖图 784×1568 model → 等比缩至 384×768
+        let portrait_model_bytes = encode_jpeg(
+            &make_textured_rgb_image(784, 1568),
+            MODEL_IMAGE_JPEG_QUALITY,
+        );
+        let portrait_url = build_history_photo_data_url(&portrait_model_bytes)
+            .expect("784×1568 竖图必须产出历史小图 data_url");
+        let portrait_img = image::load_from_memory_with_format(
+            &decode_jpeg_data_url(&portrait_url),
+            ImageFormat::Jpeg,
+        )
+        .unwrap();
+        assert_eq!((portrait_img.width(), portrait_img.height()), (384, 768));
+
+        // 3) 640×480 小图（JPEG 85）→ 不放大保持 640×480，且 JPEG 80 重压更紧凑
+        let small_rgb = make_textured_rgb_image(640, 480);
+        let small_q85 = encode_jpeg(&small_rgb, MODEL_IMAGE_JPEG_QUALITY);
+        let small_q85_url = build_history_photo_data_url(&small_q85)
+            .expect("640×480 小图必须产出历史小图 data_url");
+        let small_q85_thumb = decode_jpeg_data_url(&small_q85_url);
+        let small_q85_img =
+            image::load_from_memory_with_format(&small_q85_thumb, ImageFormat::Jpeg).unwrap();
+        assert_eq!(
+            (small_q85_img.width(), small_q85_img.height()),
+            (640, 480),
+            "长边已 ≤ 768 的小图绝不得放大"
+        );
+        assert!(
+            small_q85_thumb.len() < small_q85.len(),
+            "640×480 JPEG 85 经质量 80 重编码后应更小（{} vs {}）",
+            small_q85_thumb.len(),
+            small_q85.len()
+        );
+
+        // 4) 640×480 极低质量紧凑输入（JPEG 30）→ 重编码质量 80 反而更大时直接沿用原字节，零负优化膨胀
+        let small_q30 = encode_jpeg(&small_rgb, 30);
+        let small_q30_url = build_history_photo_data_url(&small_q30)
+            .expect("640×480 紧凑小图必须产出历史小图 data_url");
+        let small_q30_thumb = decode_jpeg_data_url(&small_q30_url);
+        let small_q30_img =
+            image::load_from_memory_with_format(&small_q30_thumb, ImageFormat::Jpeg).unwrap();
+        assert_eq!((small_q30_img.width(), small_q30_img.height()), (640, 480));
+        assert_eq!(
+            small_q30_thumb, small_q30,
+            "未缩放且重编码体积不更小时必须直接沿用原 model 字节，避免负优化膨胀"
+        );
+
+        // 5) 非法 / 空 / 非 JPEG / 超出 MODEL_IMAGE_MAX_EDGE 字节返回 None（跳过留图，不退回存大图）
+        assert!(build_history_photo_data_url(&[]).is_none());
+        assert!(build_history_photo_data_url(b"not-a-jpeg").is_none());
+        let mut png_bytes = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(16, 16)
+            .write_to(&mut png_bytes, ImageFormat::Png)
+            .unwrap();
+        assert!(build_history_photo_data_url(&png_bytes.into_inner()).is_none());
+        let oversized_jpeg = encode_jpeg(&image::RgbImage::new(MODEL_IMAGE_MAX_EDGE + 1, 16), 80);
+        assert!(build_history_photo_data_url(&oversized_jpeg).is_none());
     }
 }

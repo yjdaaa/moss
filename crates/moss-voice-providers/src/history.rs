@@ -238,49 +238,86 @@ pub fn truncate_history(history: &mut Vec<ChatMessage>, budget: usize) {
     }
 }
 
+fn stale_history_cutoff(history: &[ChatMessage], keep_recent_user_turns: usize) -> usize {
+    let user_positions: Vec<usize> = history
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, msg)| (msg.role == Role::User).then_some(idx))
+        .collect();
+    if keep_recent_user_turns == 0 {
+        history.len()
+    } else if user_positions.len() > keep_recent_user_turns {
+        user_positions[user_positions.len() - keep_recent_user_turns]
+    } else {
+        0
+    }
+}
+
+fn compact_tool_content(content: &str) -> Option<String> {
+    if content.chars().count() <= 200 {
+        return None;
+    }
+    let compacted = if let Ok(mut value) = serde_json::from_str::<Value>(content)
+        && let Some(obj) = value.as_object_mut()
+        && obj.remove("detail").is_some()
+    {
+        value.to_string()
+    } else {
+        let mut head: String = content.chars().take(160).collect();
+        head.push_str("…（旧轮次详情已折叠）");
+        head
+    };
+    Some(compacted)
+}
+
 /// 折叠早于最近 `keep_recent_user_turns` 轮用户发言之前的冗长工具详情，保留对话原文与配对 ID。
 /// 0ms 本地执行，避免多轮查状态/搜网页后大段过期 JSON 拖慢后续轮次首字延迟。
 pub fn compact_stale_tool_results(
     history: &[ChatMessage],
     keep_recent_user_turns: usize,
 ) -> Vec<ChatMessage> {
-    let user_positions: Vec<usize> = history
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, msg)| (msg.role == Role::User).then_some(idx))
-        .collect();
-    let cutoff = if keep_recent_user_turns == 0 {
-        history.len()
-    } else if user_positions.len() > keep_recent_user_turns {
-        user_positions[user_positions.len() - keep_recent_user_turns]
-    } else {
-        0
-    };
+    let cutoff = stale_history_cutoff(history, keep_recent_user_turns);
     history
         .iter()
         .enumerate()
         .map(|(idx, msg)| {
-            if idx >= cutoff || msg.role != Role::Tool {
-                return msg.clone();
-            }
-            let Some(content) = msg.content.as_deref() else {
-                return msg.clone();
-            };
-            if content.chars().count() <= 200 {
-                return msg.clone();
-            }
-            let compacted = if let Ok(mut value) = serde_json::from_str::<Value>(content)
-                && let Some(obj) = value.as_object_mut()
-                && obj.remove("detail").is_some()
-            {
-                value.to_string()
-            } else {
-                let mut head: String = content.chars().take(160).collect();
-                head.push_str("…（旧轮次详情已折叠）");
-                head
-            };
             let mut next = msg.clone();
-            next.content = Some(compacted);
+            if idx < cutoff
+                && msg.role == Role::Tool
+                && let Some(content) = msg.content.as_deref()
+                && let Some(compacted) = compact_tool_content(content)
+            {
+                next.content = Some(compacted);
+            }
+            next
+        })
+        .collect()
+}
+
+/// 折叠早于最近 `keep_recent_user_turns` 轮用户发言之前的旧工具详情与旧照片字节（保留照片附带的文字解释与工具配对 ID）。
+/// 0ms 本地纯内存执行，避免多轮对话反复重传历史 base64 图片拖慢首字延迟与烧 token。
+pub fn compact_stale_history(
+    history: &[ChatMessage],
+    keep_recent_user_turns: usize,
+) -> Vec<ChatMessage> {
+    let cutoff = stale_history_cutoff(history, keep_recent_user_turns);
+    history
+        .iter()
+        .enumerate()
+        .map(|(idx, msg)| {
+            let mut next = msg.clone();
+            if idx < cutoff {
+                if msg.role == Role::Tool
+                    && let Some(content) = msg.content.as_deref()
+                    && let Some(compacted) = compact_tool_content(content)
+                {
+                    next.content = Some(compacted);
+                }
+                if !next.images.is_empty() {
+                    next.images.clear();
+                    next.vision_auth_generation = None;
+                }
+            }
             next
         })
         .collect()
@@ -426,5 +463,119 @@ mod tests {
         assert!(recent_tool["detail"].as_str().unwrap().chars().count() == 800);
         assert_eq!(compacted[0].content.as_deref(), Some("第0句用户原话"));
         assert_eq!(compacted[3].content.as_deref(), Some("第0句助手回答"));
+    }
+
+    #[test]
+    fn compact_stale_history_keeps_photo_for_two_followup_turns_then_evicts_image_bytes() {
+        let caption = "（用户刚用摄像头拍了照片，问的是：这是什么。当时的解释：这是一块椴木板）";
+        let data_url = "data:image/jpeg;base64,QUJDREVGRw==";
+        let photo = ChatMessage::photo_with_generation(caption, data_url, 7);
+
+        // 第 1 轮追问前：history = [photo]
+        let turn1 = compact_stale_history(std::slice::from_ref(&photo), 2);
+        assert_eq!(turn1.len(), 1);
+        assert_eq!(turn1[0].images, vec![data_url]);
+        assert_eq!(turn1[0].vision_auth_generation, Some(7));
+        assert_eq!(turn1[0].content.as_deref(), Some(caption));
+
+        // 第 2 轮追问前：history = [photo, u1, a1]
+        let history_turn2 = vec![
+            photo.clone(),
+            ChatMessage::user("那它上面写着啥？"),
+            ChatMessage::assistant("上面印着 3mm 椴木。"),
+        ];
+        let turn2 = compact_stale_history(&history_turn2, 2);
+        assert_eq!(turn2[0].images, vec![data_url]);
+        assert_eq!(turn2[0].vision_auth_generation, Some(7));
+        assert_eq!(turn2[0].content.as_deref(), Some(caption));
+
+        // 第 3 轮发问前：history = [photo, u1, a1, u2, a2]
+        let mut history_turn3 = history_turn2;
+        history_turn3.push(ChatMessage::user("再确认一下颜色"));
+        history_turn3.push(ChatMessage::assistant("浅米黄色。"));
+        let turn3 = compact_stale_history(&history_turn3, 2);
+        assert!(turn3[0].images.is_empty(), "早于最近 2 轮的照片应剥离字节");
+        assert_eq!(turn3[0].vision_auth_generation, None);
+        assert_eq!(
+            turn3[0].content.as_deref(),
+            Some(caption),
+            "必须完整保留照片附带的文字描述"
+        );
+        // 序列化后退化为纯文本 content，不再携带 image_url parts；原输入切片未被原地修改
+        let serialized = serde_json::to_value(&turn3[0]).unwrap();
+        assert_eq!(serialized["role"], "user");
+        assert_eq!(serialized["content"], caption);
+        assert_eq!(history_turn3[0].images, vec![data_url]);
+        assert_eq!(history_turn3[0].vision_auth_generation, Some(7));
+    }
+
+    #[test]
+    fn compact_stale_history_folds_both_old_tools_and_old_photos_and_handles_zero_window() {
+        let big_json = serde_json::json!({
+            "success": true,
+            "result": "设备空闲",
+            "detail": "态".repeat(500),
+        })
+        .to_string();
+        let old_caption = "（用户刚用摄像头拍了照片，问的是：左边是什么。当时的解释：游标卡尺）";
+        let recent_caption = "（用户刚用摄像头拍了照片，问的是：右边呢。当时的解释：护目镜）";
+        let history = vec![
+            ChatMessage::user("先查一下机器状态"),
+            ChatMessage::assistant_tools(
+                None,
+                vec![ToolCall::new("call-old", "status_tool", "{}")],
+            ),
+            ChatMessage::tool("call-old", big_json.clone()),
+            ChatMessage::assistant("机器当前空闲。"),
+            ChatMessage::photo_with_generation(old_caption, "data:image/jpeg;base64,T0xE", 3),
+            ChatMessage::user("卡尺读数多少"),
+            ChatMessage::assistant_tools(None, vec![ToolCall::new("call-mid", "note_tool", "{}")]),
+            ChatMessage::tool("call-mid", "短结果不折叠"),
+            ChatMessage::assistant("读数约 3.2 毫米。"),
+            ChatMessage::photo_with_generation(recent_caption, "data:image/jpeg;base64,TkVX", 4),
+            ChatMessage::user("护目镜镜片是什么颜色"),
+            ChatMessage::assistant_tools(
+                None,
+                vec![ToolCall::new("call-new", "status_tool", "{}")],
+            ),
+            ChatMessage::tool("call-new", big_json.clone()),
+            ChatMessage::assistant("橙红色防激光镜片。"),
+        ];
+
+        // 原 compact_stale_tool_results 契约不碰图片字段
+        let tools_only = compact_stale_tool_results(&history, 2);
+        assert_eq!(tools_only[4].images.len(), 1);
+
+        // compact_stale_history(&history, 2)：最近 2 个 User 为 idx 9 (recent_photo) 与 idx 10 ("护目镜...")
+        let compacted = compact_stale_history(&history, 2);
+        assert_eq!(compacted.len(), history.len());
+        let old_tool: Value =
+            serde_json::from_str(compacted[2].content.as_deref().unwrap()).unwrap();
+        assert_eq!(old_tool["result"], "设备空闲");
+        assert!(old_tool.get("detail").is_none());
+        assert_eq!(compacted[2].tool_call_id.as_deref(), Some("call-old"));
+        assert_eq!(compacted[1].tool_calls[0].id, "call-old");
+        assert!(compacted[4].images.is_empty());
+        assert_eq!(compacted[4].vision_auth_generation, None);
+        assert_eq!(compacted[4].content.as_deref(), Some(old_caption));
+        assert_eq!(compacted[7].tool_call_id.as_deref(), Some("call-mid"));
+        assert_eq!(compacted[7].content.as_deref(), Some("短结果不折叠"));
+        // 最近 2 轮内的照片与长工具 JSON 完整保留
+        assert_eq!(compacted[9].images, vec!["data:image/jpeg;base64,TkVX"]);
+        assert_eq!(compacted[9].vision_auth_generation, Some(4));
+        let new_tool: Value =
+            serde_json::from_str(compacted[12].content.as_deref().unwrap()).unwrap();
+        assert_eq!(new_tool["detail"].as_str().unwrap().chars().count(), 500);
+        assert_eq!(compacted[12].tool_call_id.as_deref(), Some("call-new"));
+
+        // keep_recent_user_turns == 0 时全部折叠
+        let all_compacted = compact_stale_history(&history, 0);
+        assert!(all_compacted[4].images.is_empty());
+        assert!(all_compacted[9].images.is_empty());
+        assert_eq!(all_compacted[9].vision_auth_generation, None);
+        assert_eq!(all_compacted[9].content.as_deref(), Some(recent_caption));
+        let zero_new_tool: Value =
+            serde_json::from_str(all_compacted[12].content.as_deref().unwrap()).unwrap();
+        assert!(zero_new_tool.get("detail").is_none());
     }
 }

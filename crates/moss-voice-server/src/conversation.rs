@@ -20,7 +20,7 @@ use std::time::Duration;
 use moss_voice_providers::text::{Segmenter, ThinkFilter, emotion_of, strip_think};
 use moss_voice_providers::{
     Asr, AsrStream, BoxFuture, ChatMessage, Llm, Pcm, ProviderError, StreamingAsr, ToolCall,
-    ToolSpec, Tts, compact_stale_tool_results, truncate_history,
+    ToolSpec, Tts, compact_stale_history, truncate_history,
 };
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};

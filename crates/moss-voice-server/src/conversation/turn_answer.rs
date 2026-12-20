@@ -142,7 +142,7 @@ impl Turn {
         let settings = &self.conversation.settings;
         let system = build_session_system_prompt(&self.conversation.system_prompt(), false, false);
         let mut messages = vec![ChatMessage::system(system)];
-        messages.extend(compact_stale_tool_results(&history, 2));
+        messages.extend(compact_stale_history(&history, 2));
         let mut tail_blocks = Vec::with_capacity(3);
         if settings.include_local_clock {
             tail_blocks.push(self.conversation.clock_line());
@@ -650,7 +650,7 @@ impl Turn {
                 dynamic_blocks.push(context);
             }
         }
-        messages.extend(compact_stale_tool_results(&history, 2));
+        messages.extend(compact_stale_history(&history, 2));
         if !dynamic_blocks.is_empty() {
             messages.push(ChatMessage::system(dynamic_blocks.join("\n\n")));
         }
