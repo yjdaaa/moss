@@ -2296,6 +2296,12 @@ fn runtime_tts_and_llm_fallbacks_rewrite_timing_labels_to_fallback() {
 #[test]
 fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_cancel_and_distinguishes_unsent_from_unknown()
  {
+    // 并发 nextest（尤其 macOS CI）下留足 tools/list 回包与 ping 往返余量（350ms），
+    // 同时仍严格低于“出队后重算整段超时”的 350+700=1050ms 阈值。
+    const CONTROL_TIMEOUT: Duration = Duration::from_millis(700);
+    const TOOLS_LIST_DELAY: Duration = Duration::from_millis(350);
+    const NO_RESET_BUDGET_CAP: Duration = Duration::from_millis(980);
+
     let registry = Arc::new(FakeRegistry::default());
     registry.set(DEVICE, DeviceStatus::Allowed);
     let server = VoiceServer::start(
@@ -2305,7 +2311,7 @@ fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_c
             http_port: 0,
             mode: ServerMode::Echo,
             eager_device_mcp: true,
-            device_control_timeout: Duration::from_millis(200),
+            device_control_timeout: CONTROL_TIMEOUT,
             mqtt: Some(crate::MqttConfig {
                 port: 0,
                 udp_port: 0,
@@ -2319,7 +2325,7 @@ fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_c
     let (_, body) = ota(&server, Some(DEVICE));
     let token = body["mqtt"]["password"].as_str().unwrap().to_owned();
 
-    // 场景 1：入队后 tools/list 耗去 130ms，剩余预算仅 ~70ms；重启前探测不回包时总耗时不翻倍，且报「请求未下发」
+    // 场景 1：入队后 tools/list 耗去 350ms，剩余预算 ~350ms；重启前探测不回包时总耗时不翻倍，且报「请求未下发」
     let (mut dev1, acc1) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
     assert_eq!(acc1, 0);
     let init1 = dev1.read_mcp();
@@ -2331,22 +2337,25 @@ fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_c
     let list1 = dev1.read_mcp();
     assert_eq!(list1["method"], "tools/list");
 
-    let began = std::time::Instant::now();
     let cmd = server.commander().unwrap();
-    let reboot_join =
-        std::thread::spawn(move || cmd.request_confirmed(DEVICE, crate::DeviceRequest::Reboot));
-    std::thread::sleep(Duration::from_millis(130));
+    let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
+    let reboot_join = std::thread::spawn(move || {
+        let _ = started_tx.send(std::time::Instant::now());
+        cmd.request_confirmed(DEVICE, crate::DeviceRequest::Reboot)
+    });
+    let began = started_rx.recv().unwrap();
+    std::thread::sleep(TOOLS_LIST_DELAY);
     dev1.reply_mcp(&list1["id"], serde_json::json!({"tools": []}));
     let probe = dev1.read_mcp();
     assert_eq!(probe["method"], "ping");
-    // 故意不回复 probe：须在原始入队 200ms 附近结束（绝不续算到 130+200=330ms 之后），且明确报「请求未下发」
+    // 故意不回复 probe：须在原始入队 700ms 附近结束（绝不续算到 350+700=1050ms 之后），且明确报「请求未下发」
     let reboot_err = reboot_join
         .join()
         .unwrap()
         .expect_err("重启前探测超时必须失败");
     let elapsed = began.elapsed();
     assert!(
-        elapsed < Duration::from_millis(310),
+        elapsed < NO_RESET_BUDGET_CAP,
         "出队后的重启探测不得重新续算整段超时预算：elapsed={elapsed:?}"
     );
     assert!(
@@ -2398,9 +2407,23 @@ fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_c
     // 模拟桌面调用方超时放弃（丢弃接收端），随后设备才迟到回复探测包
     drop(ack_rx);
     dev2.reply_mcp(&probe2["id"], serde_json::json!({}));
+    // 用同连接 ping/pong 屏障确保服务端已处理完迟到的 probe2 回包，期间绝无 self.reboot 下发
+    dev2.publish(&serde_json::json!({"type": "ping"}));
+    loop {
+        let msg = dev2.read_json();
+        assert_ne!(
+            msg["type"], "mcp",
+            "调用方放弃后绝不能在探测回包到达时补发 self.reboot：{msg}"
+        );
+        if msg["type"] == "pong" {
+            break;
+        }
+    }
 
     // 紧接着发一条正常的 SetVolume(55) 确认连接上没有夹带任何迟到的 self.reboot！
+    let (verify_ready_tx, verify_ready_rx) = std::sync::mpsc::sync_channel(1);
     let verify_next = std::thread::spawn(move || {
+        let _ = verify_ready_tx.send(());
         let next_msg = dev2.read_mcp();
         assert_eq!(
             next_msg["params"]["name"], "self.audio_speaker.set_volume",
@@ -2412,6 +2435,7 @@ fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_c
         );
         dev2
     });
+    verify_ready_rx.recv().unwrap();
     let delivery = server
         .device_request_confirmed(DEVICE, crate::DeviceRequest::SetVolume(55))
         .expect("正常调音量成功");

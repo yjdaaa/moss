@@ -1670,7 +1670,7 @@ mod tests {
         assert!(chosen.ends_with("moss-process-trace"));
         assert_eq!(
             chosen.parent().unwrap(),
-            parent.path().canonicalize().unwrap()
+            crate::paths::without_verbatim_prefix(parent.path().canonicalize().unwrap())
         );
         let status = trace.directory_status();
         assert!(status.available);
