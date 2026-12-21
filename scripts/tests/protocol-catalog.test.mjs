@@ -1,0 +1,244 @@
+// AI 协议目录与受控厂商域名门禁单测：覆盖真实仓库通过、槽位协议/备用标志漂移拦截、新增硬编码域名拦截、白名单与测试文件跳过。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  CONTROLLED_VENDOR_HOSTS,
+  EXPECTED_SLOT_COUNT,
+  FRONTEND_CATALOG_REL_PATH,
+  HISTORICAL_VENDOR_HOST_ALLOWLIST,
+  REPO_ROOT,
+  RUST_CATALOG_REL_PATH,
+  checkProtocolCatalog,
+  checkSlotMatrixConsistency,
+  parseFrontendFallbackSlots,
+  parseRustCatalogSlots,
+  scanFileForVendorHosts,
+  shouldSkipDomainScan,
+} from "../check-protocol-catalog.mjs";
+
+const realRustCatalog = readFileSync(join(REPO_ROOT, RUST_CATALOG_REL_PATH), "utf8");
+const realFrontendCatalog = readFileSync(join(REPO_ROOT, FRONTEND_CATALOG_REL_PATH), "utf8");
+
+test("当前真实仓库通过协议目录与受控厂商域名静态门禁", () => {
+  assert.deepEqual(checkProtocolCatalog(), []);
+  const rustSlots = parseRustCatalogSlots(realRustCatalog);
+  const jsSlots = parseFrontendFallbackSlots(realFrontendCatalog);
+  assert.deepEqual(rustSlots.violations, []);
+  assert.deepEqual(jsSlots.violations, []);
+  assert.equal(rustSlots.slots.length, EXPECTED_SLOT_COUNT);
+  assert.equal(jsSlots.slots.length, EXPECTED_SLOT_COUNT);
+  for (const host of CONTROLLED_VENDOR_HOSTS) {
+    assert.ok(realRustCatalog.includes(host), `后端 catalog.rs 应已统一纳管受控主机名 ${host}`);
+  }
+});
+
+test("拦截前后端 8 槽位增删、协议集合漂移与 SupportsSingleLayerFallback 标志漂移", () => {
+  // 1) 前端漏掉 voice_jev 槽位
+  const missingSlotJs = realFrontendCatalog.replace(
+    /\{\s*id:\s*"voice_jev"[\s\S]*?\},\s*(?=\]\))/,
+    "",
+  );
+  const missingHits = checkSlotMatrixConsistency(realRustCatalog, missingSlotJs);
+  assert.ok(
+    missingHits.some((v) => v.reason.includes("缺少后端槽位 \"voice_jev\"")),
+    `应拦截前端缺失槽位，实际：${JSON.stringify(missingHits)}`,
+  );
+
+  // 2) 前端多出未定义第 9 槽位
+  const extraSlotJs = realFrontendCatalog.replace(
+    'id: "voice_jev",',
+    'id: "voice_extra_ rogue",\n      label: "非法槽位",\n      accepted_wires: ["openai_chat"],\n      accepted_legacy_protocols: ["openai_compat"],\n      policies: ["no_fallback"],\n    },\n    {\n      id: "voice_jev",',
+  );
+  const extraHits = checkSlotMatrixConsistency(realRustCatalog, extraSlotJs);
+  assert.ok(extraHits.some((v) => v.reason.includes("存在后端未定义的槽位")));
+
+  // 3) 后端 SLOTS 被删减为 7 个槽位
+  const fewerRust = realRustCatalog.replace(
+    /(pub const SLOTS:\s*&\[SlotSpec\]\s*=\s*&\[[\s\S]*?)\bSLOT_VOICE_JEV\s*,?/,
+    "$1",
+  );
+  const fewerHits = checkSlotMatrixConsistency(fewerRust, realFrontendCatalog);
+  assert.ok(fewerHits.some((v) => v.reason.includes("SLOTS 槽位数须为 8")));
+  assert.ok(fewerHits.some((v) => v.reason.includes("存在后端未定义的槽位 \"voice_jev\"")));
+
+  // 4) 槽位协议集合漂移：往 voice_asr 偷加 dashscope
+  const driftedProtoJs = realFrontendCatalog.replace(
+    /(id:\s*"voice_asr"[\s\S]*?accepted_legacy_protocols:\s*\[)"openai_compat"/,
+    '$1"dashscope", "openai_compat"',
+  );
+  const protoHits = checkSlotMatrixConsistency(realRustCatalog, driftedProtoJs);
+  assert.equal(protoHits.length, 1);
+  assert.match(protoHits[0].reason, /voice_asr.*accepted_legacy_protocols 前后端不一致/);
+
+  // 5) 单层备用标志漂移：把 draw_text 的 supports_single_layer_fallback 改成 no_fallback
+  const driftedFallbackJs = realFrontendCatalog.replace(
+    /(id:\s*"draw_text"[\s\S]*?policies:\s*\[)"supports_single_layer_fallback"/,
+    '$1"no_fallback"',
+  );
+  const fbHits = checkSlotMatrixConsistency(realRustCatalog, driftedFallbackJs);
+  assert.equal(fbHits.length, 1);
+  assert.match(fbHits[0].reason, /draw_text.*SupportsSingleLayerFallback 标志前后端不一致/);
+
+  // 6) 同一槽位同时声明 supports_single_layer_fallback 与 no_fallback 冲突策略
+  const conflictPolicyJs = realFrontendCatalog.replace(
+    /(id:\s*"voice_llm"[\s\S]*?policies:\s*\[)"supports_single_layer_fallback"/,
+    '$1"supports_single_layer_fallback", "no_fallback"',
+  );
+  const conflictHits = checkSlotMatrixConsistency(realRustCatalog, conflictPolicyJs);
+  assert.ok(conflictHits.some((v) => v.reason.includes("同时包含")));
+});
+
+test("拦截任意新增业务文件硬编码 10 个受控厂商官方主机名并提示从 catalog 读取", () => {
+  assert.equal(CONTROLLED_VENDOR_HOSTS.length, 10);
+  for (const host of CONTROLLED_VENDOR_HOSTS) {
+    const rustHits = scanFileForVendorHosts(
+      "crates/laser-api/src/new_feature.rs",
+      `pub fn endpoint() -> &'static str {\n    "https://${host}/v1"\n}\n`,
+    );
+    assert.equal(rustHits.length, 1, `Rust 新文件应拦截 ${host}`);
+    assert.equal(rustHits[0].line, 2);
+    assert.equal(rustHits[0].host, host);
+    assert.match(rustHits[0].reason, /catalog/);
+
+    const jsHits = scanFileForVendorHosts(
+      "frontend/src/components/NewPanel.jsx",
+      `const BASE = "https://${host}/v1";\n`,
+    );
+    assert.equal(jsHits.length, 1, `前端新文件应拦截 ${host}`);
+    assert.equal(jsHits[0].line, 1);
+    assert.match(jsHits[0].reason, /catalog/);
+  }
+
+  // 正则字面量转义点号形式（/https:\/\/api\.deepseek\.com/）同样必须拦截
+  const regexHit = scanFileForVendorHosts(
+    "frontend/src/utils/check.js",
+    "export const RE = /^https:\\/\\/api\\.deepseek\\.com\\/v1/i;\n",
+  );
+  assert.equal(regexHit.length, 1);
+  assert.equal(regexHit[0].host, "api.deepseek.com");
+});
+
+test("跳过真源目录、契约层、测试目录/文件、注释与 Rust #[cfg(test)]，且白名单仅放行指定历史域名", () => {
+  // 路径级跳过规则
+  for (const skipped of [
+    "crates/moss-ai-protocol/src/catalog.rs",
+    "crates/moss-ai-protocol/src/url.rs",
+    "crates/moss-ai-protocol/src/registry.rs",
+    "crates/laser-contracts/src/lib.rs",
+    "frontend/src/aiCatalog.js",
+    "crates/laser-api/tests/catalog_route.rs",
+    "crates/laser-api/src/tests/ai_providers.rs",
+    "crates/moss-voice-providers/src/openai/tests.rs",
+    "crates/moss-voice-host/src/builtin/phase4_registry_tests.rs",
+    "frontend/src/aiCatalog.test.mjs",
+    "frontend/src/pages/DrawPage.browser.mjs",
+  ]) {
+    assert.equal(shouldSkipDomainScan(skipped), true, `应跳过 ${skipped}`);
+    assert.deepEqual(
+      scanFileForVendorHosts(skipped, 'const U = "https://api.deepseek.com/v1";\n'),
+      [],
+    );
+  }
+
+  // 非测试的 *_test.rs（如生产试跑模块 chain_test.rs）与其他 crate 的 url.rs 绝不漏扫
+  assert.equal(shouldSkipDomainScan("crates/moss-voice-host/src/builtin/chain_test.rs"), false);
+  assert.equal(shouldSkipDomainScan("crates/moss-voice/src/models/url.rs"), false);
+
+  // 注释与 #[cfg(test)] 块内测试桩不误报，紧随其后的生产代码照常拦截
+  const mixedRust = [
+    "//! 文档注释提及 https://api.deepseek.com/v1 不报错",
+    "#[cfg(test)]",
+    "const TEST_ONLY: &str = \"https://api.moonshot.ai/v1\";",
+    "",
+    "#[cfg(test)]",
+    "mod tests {",
+    "    const BAD_BRACE: &str = \"{ unclosed brace in string\";",
+    "    const U: &str = \"https://api.x.ai/v1\";",
+    "}",
+    "",
+    "pub fn leaked_prod() -> &'static str {",
+    "    \"https://api.minimax.io/v1\"",
+    "}",
+  ].join("\n");
+  const mixedHits = scanFileForVendorHosts("crates/moss-voice/src/demo.rs", mixedRust);
+  assert.equal(mixedHits.length, 1);
+  assert.equal(mixedHits[0].line, 12);
+  assert.equal(mixedHits[0].host, "api.minimax.io");
+
+  // #[cfg(test)] 挂在结构体字段、初始化字段、枚举变体或 match 分支上时，绝不吞掉后续生产代码
+  const fieldAndMatchRust = [
+    "struct Holder {",
+    "    #[cfg(test)]",
+    "    probe: u32,",
+    "}",
+    'const AFTER_FIELD: &str = "https://api.deepseek.com/v1";',
+    "fn build() -> Holder {",
+    "    Holder {",
+    "        #[cfg(test)]",
+    "        probe: 1,",
+    '        real: "https://api.moonshot.ai/v1",',
+    "    }",
+    "}",
+    "fn dispatch(v: u8) -> &'static str {",
+    "    match v {",
+    "        #[cfg(test)]",
+    '        0 => "https://api.x.ai/v1",',
+    '        _ => "ok",',
+    "    }",
+    "}",
+    'pub const AFTER_MATCH: &str = "https://api.groq.com/openai/v1";',
+  ].join("\n");
+  const fieldHits = scanFileForVendorHosts("crates/moss-voice/src/field_demo.rs", fieldAndMatchRust);
+  assert.deepEqual(
+    fieldHits.map((h) => ({ line: h.line, host: h.host })),
+    [
+      { line: 5, host: "api.deepseek.com" },
+      { line: 10, host: "api.moonshot.ai" },
+      { line: 20, host: "api.groq.com" },
+    ],
+  );
+
+  // 历史白名单精确到域名：在仅允许 api.typesafe.ai 的历史文件中新塞入 api.x.ai 仍被拦截
+  assert.ok("frontend/src/aiProviders.js" in HISTORICAL_VENDOR_HOST_ALLOWLIST);
+  assert.deepEqual(
+    scanFileForVendorHosts("frontend/src/aiProviders.js", 'const A = "https://api.typesafe.ai/v1";\n'),
+    [],
+  );
+  const sneakHits = scanFileForVendorHosts(
+    "frontend/src/aiProviders.js",
+    'const A = "https://api.typesafe.ai/v1";\nconst B = "https://api.x.ai/v1";\n',
+  );
+  assert.equal(sneakHits.length, 1);
+  assert.equal(sneakHits[0].line, 2);
+  assert.equal(sneakHits[0].host, "api.x.ai");
+});
+
+test("checkProtocolCatalog 在临时工作区端到端拦截新增违规文件", () => {
+  const tmpRoot = mkdtempSync(join(tmpdir(), "moss-protocol-catalog-"));
+  try {
+    const rustDest = join(tmpRoot, RUST_CATALOG_REL_PATH);
+    const jsDest = join(tmpRoot, FRONTEND_CATALOG_REL_PATH);
+    mkdirSync(dirname(rustDest), { recursive: true });
+    mkdirSync(dirname(jsDest), { recursive: true });
+    cpSync(join(REPO_ROOT, RUST_CATALOG_REL_PATH), rustDest);
+    cpSync(join(REPO_ROOT, FRONTEND_CATALOG_REL_PATH), jsDest);
+
+    // 干净工作区通过
+    assert.deepEqual(checkProtocolCatalog({ root: tmpRoot }), []);
+
+    // 新增散落硬编码厂商域名文件即被拦截
+    const rogueRel = "crates/laser-api/src/rogue_vendor.rs";
+    mkdirSync(dirname(join(tmpRoot, rogueRel)), { recursive: true });
+    writeFileSync(join(tmpRoot, rogueRel), 'pub const URL: &str = "https://api.siliconflow.com/v1";\n');
+
+    const hits = checkProtocolCatalog({ root: tmpRoot });
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0].file, rogueRel);
+    assert.equal(hits[0].host, "api.siliconflow.com");
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

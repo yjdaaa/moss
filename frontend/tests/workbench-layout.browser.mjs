@@ -330,10 +330,15 @@ try {
   await page.locator(".ob-draw-page .ob-board-stage").waitFor({ timeout: 20_000 });
   await noHorizontalOverflow("画板 700px");
   assert.equal(await page.locator("#draw-drawer-pin").isVisible(), false, "窄屏 <= 760px 隐藏图钉按钮防画布归零");
-  const mobileAiBox = await page.locator("#draw-ai-generate-btn").boundingBox();
-  assert.ok(mobileAiBox, "700px 窄屏下 AI 生图按钮必须可见");
   const mobileExToolbar = page.locator(".ob-board-stage .excalidraw--mobile .App-toolbar").first();
   await mobileExToolbar.waitFor({ state: "visible", timeout: 5_000 });
+  await page.waitForFunction(() => {
+    const ai = document.querySelector("#draw-ai-generate-btn")?.getBoundingClientRect();
+    const tb = document.querySelector(".ob-board-stage .excalidraw--mobile .App-toolbar")?.getBoundingClientRect();
+    return Boolean(ai && tb && ai.y >= tb.y + tb.height - 2);
+  }, null, { timeout: 5_000 }).catch(() => {});
+  const mobileAiBox = await page.locator("#draw-ai-generate-btn").boundingBox();
+  assert.ok(mobileAiBox, "700px 窄屏下 AI 生图按钮必须可见");
   const tbBox = await mobileExToolbar.boundingBox();
   assert.ok(tbBox, "700px 窄屏下 Excalidraw 顶部图形栏必须可见");
   assert.ok(

@@ -274,6 +274,7 @@ export function planVerification(changedFiles, options = {}) {
   const files = [...new Set(changedFiles.map(normalizeRelPath).filter(Boolean))];
   const steps = [
     { id: "check-crate-layers", label: "crate 分层与清单检查", cmd: process.execPath, args: ["scripts/check-crate-layers.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
+    { id: "check-protocol-catalog", label: "AI 协议目录与受控域名检查", cmd: process.execPath, args: ["scripts/check-protocol-catalog.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
     { id: "check-repo-hygiene", label: "仓库静态规范检查", cmd: process.execPath, args: ["scripts/check-repo-hygiene.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
     { id: "scripts-tests", label: "脚本单测", cmd: process.execPath, args: ["--test", "scripts/tests/crate-layers.test.mjs", "scripts/tests/repo-hygiene.test.mjs", "scripts/tests/speaker-calibration.test.mjs", "scripts/tests/verify.test.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
   ];

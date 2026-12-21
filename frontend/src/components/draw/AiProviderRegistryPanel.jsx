@@ -77,6 +77,25 @@ function findCatalogVendor(catalog, vendorId) {
   return catalog.vendors.find((v) => v && v.id === vid) || null;
 }
 
+function buildCatalogVendorPicks(catalog) {
+  const seen = new Set(QUICK_VENDOR_PICKS.map((item) => item.id));
+  const extra = [];
+  if (Array.isArray(catalog?.vendors)) {
+    for (const vendor of catalog.vendors) {
+      if (!vendor?.id || vendor.legacy_protocol == null || seen.has(vendor.id)) continue;
+      seen.add(vendor.id);
+      extra.push({
+        id: vendor.id,
+        label: vendor.name || vendor.id,
+        defaultName: vendor.name || "",
+      });
+    }
+  }
+  const customPick = QUICK_VENDOR_PICKS.find((item) => item.id === "custom_openai_compat");
+  const prioritized = QUICK_VENDOR_PICKS.filter((item) => item.id !== "custom_openai_compat");
+  return customPick ? [...prioritized, ...extra, customPick] : [...prioritized, ...extra];
+}
+
 function defaultVendorAndRegionForProtocol(protocol, gatewayPreset = "") {
   switch (protocol) {
     case "openrouter":
@@ -422,6 +441,7 @@ export function AiProviderRegistryPanel({
   }
 
   const effectiveCatalog = catalog || FALLBACK_AI_CATALOG;
+  const vendorPicks = buildCatalogVendorPicks(effectiveCatalog);
   const providers = Array.isArray(snapshot?.providers) ? snapshot.providers : [];
   const revision = Number.isInteger(snapshot?.registry_revision) ? snapshot.registry_revision : 0;
   const editingExisting = editingId && editingId !== "new" ? selectProviderById(providers, editingId) : null;
@@ -1602,7 +1622,7 @@ export function AiProviderRegistryPanel({
                   {!hasInnerSpace && trimmedKey.length >= 4 && suggested.length === 0 ? (
                     <div className="ai-registry-cap-row" id="ai-reg-key-manual-vendors">
                       <span className="draw-ai-muted">未匹配固定前缀，请点选目标厂商：</span>
-                      {QUICK_VENDOR_PICKS.filter((item) => !["magpie", "ollama"].includes(item.id)).map((item) => (
+                      {vendorPicks.filter((item) => !["magpie", "ollama", "custom_loopback"].includes(item.id)).map((item) => (
                         <button
                           key={item.id}
                           type="button"
@@ -1698,7 +1718,7 @@ export function AiProviderRegistryPanel({
               <>
                 {editingId === "new" ? (
                   <div className="ai-registry-cap-row" id="ai-reg-vendor-chips" role="group" aria-label="常用厂商">
-                    {QUICK_VENDOR_PICKS.map((item) => {
+                    {vendorPicks.map((item) => {
                       const active = draft.vendor_id === item.id;
                       return (
                         <button

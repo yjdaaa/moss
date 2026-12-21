@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 扩齐 7 家 magpie 主流厂商预设、修复 `infer_vendor_and_region` 自洽性并新增协议目录防漂移静态门禁
+
+- **现象**：目录缺少 DeepSeek / Kimi / 智谱 / MiniMax / 火山方舟 / xAI / Groq 及硅基流动国际区；协议与地址混搭时 `infer_vendor_and_region` 推导出的标签可能被 `validate_vendor_region_for_provider` 拒绝；前端厂商按钮仅渲染写死的 10 项；缺少前后端槽位矩阵与散落厂商域名的静态防漂移门禁。
+- **根因与修复**：`catalog.rs` 参考 `yetone/magpie`（MIT，去掉推广参数、`keys_url: None`）新增 7 家 `OpenAiCompat` 厂商与 `siliconflow/intl`（24 厂商 / 31 区域），`infer_vendor_and_region` 改为仅在协议一致时采用 URL 命中、未命中区域返回 `None`，区域校验升级为源站+路径前缀（同源多路径可区分）；前端 `AiProviderRegistryPanel.jsx` 改由目录动态追加厂商按钮；新增 `scripts/check-protocol-catalog.mjs` 并接入 `verify.mjs` `pre` 阶段（校验 8 槽位矩阵与 10 个受控主机名，含 `#[cfg(test)]` 字段/分支防误吞修复）；同步 `api-contracts.md` 并修 `workbench-layout.browser.mjs` 窄屏工具栏等待。
+- **验证**：`verify.mjs --finish` 全绿（**156.6s**：分层/目录与受控域名 0.1s/规范/脚本 **151/151**/`rustfmt`/全工作区 `clippy -D warnings` 3.1s/nextest **2,556/2,556**（103.5s）/ESLint 0 错/前端单测 **818/818**/浏览器 **27/27**（71.1s）/构建 2.5s/桌面快更 35.8s、零 C 库重编、`moss-desktop` 签后 SHA-256 `6fb540f2…`）；Opus R2 终审签收（0 Critical/Important）。Windows 分支（`verify.mjs`）待 CI（`partial`）；新增厂商线上 `GET /models` 与火山 `/api/plan/v3` 未实测（`unverified`）；旧 v27 库回填的陈旧元数据标签不影响保存时重算。
+- **关联**：`crates/moss-ai-protocol/src/catalog.rs`、`crates/laser-api/tests/catalog_route.rs`、`crates/laser-runtime/tests/provider_registry.rs`、`frontend/{src/components/draw/AiProviderRegistryPanel.jsx,tests/workbench-layout.browser.mjs}`、`scripts/{check-protocol-catalog.mjs,verify.mjs,tests/{protocol-catalog,verify}.test.mjs}`、`docs/developer/api-contracts.md`。
+
 ### 账本升至 v27（增量 `vendor_id`/`region_id`），前端改由目录驱动并落地零盲发三入口
 
 - **现象**：`ai_providers` 缺少厂商/区域字段且 `catalog.rs` 本机 Jev 条目含 `/systemone` 后缀；`draw_ai_cloud` 用 `"placeholder"` 测协议且 `draw_image` 换 `sk-sp-` 误报 `ready`；前端账本仍硬编码协议表，缺少「选厂商 / 只粘 Key / 只粘地址」引导。

@@ -9,6 +9,7 @@ test("仅改动前端时只跑静态门禁与前端检查测试构建", () => {
   const ids = planVerification(["frontend/src/pages/HomePage.jsx"]).map((s) => s.id);
   assert.deepEqual(ids, [
     "check-crate-layers",
+    "check-protocol-catalog",
     "check-repo-hygiene",
     "scripts-tests",
     "frontend-lint",

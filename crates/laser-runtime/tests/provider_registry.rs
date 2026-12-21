@@ -3120,7 +3120,8 @@ fn vendor_and_region_validation_inference_update_anti_drift_and_legacy_import() 
     assert_eq!(moved_custom.data.record.region_id, None);
     rev = moved_custom.registry_revision;
 
-    //    4d) 本机网关仅切换 gateway_preset（Magpie → Ollama，非标准端口）且未指定 vendor_id → 自动重推导防漂移
+    //    4d) 本机网关仅切换 gateway_preset（Magpie → Ollama，非标准端口）且未指定 vendor_id → 自动重推导防漂移；
+    //        非标准端口未命中预设区域源站，region_id 必为 None，且原样回传推导出的 (vendor_id, region_id) 更新必通过校验
     let local_gw = create_provider(
         &db,
         CreateProviderInput {
@@ -3139,7 +3140,7 @@ fn vendor_and_region_validation_inference_update_anti_drift_and_legacy_import() 
     )
     .unwrap();
     assert_eq!(local_gw.data.record.vendor_id.as_deref(), Some("magpie"));
-    assert_eq!(local_gw.data.record.region_id.as_deref(), Some("loopback"));
+    assert_eq!(local_gw.data.record.region_id, None);
     rev = local_gw.registry_revision;
 
     let switched_ollama = update_provider(
@@ -3164,11 +3165,84 @@ fn vendor_and_region_validation_inference_update_anti_drift_and_legacy_import() 
         switched_ollama.data.record.vendor_id.as_deref(),
         Some("ollama")
     );
-    assert_eq!(
-        switched_ollama.data.record.region_id.as_deref(),
-        Some("loopback")
-    );
+    assert_eq!(switched_ollama.data.record.region_id, None);
     rev = switched_ollama.registry_revision;
+
+    let roundtrip_local = update_provider(
+        &db,
+        &local_gw.data.record.id,
+        UpdateProviderInput {
+            name: "本机自定端口网关（回传推导标签）".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: switched_ollama.data.record.vendor_id.clone(),
+            region_id: switched_ollama.data.record.region_id.clone(),
+            gateway_preset: Some(LocalGatewayPreset::Ollama),
+            enabled: true,
+            base_url: "http://127.0.0.1:19999/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            key_action: KeyAction::Keep {},
+            expected_registry_revision: rev,
+        },
+        10_820,
+    )
+    .unwrap();
+    assert_eq!(
+        roundtrip_local.data.record.vendor_id.as_deref(),
+        Some("ollama")
+    );
+    assert_eq!(roundtrip_local.data.record.region_id, None);
+    rev = roundtrip_local.registry_revision;
+
+    //    4d-2) 跨协议使用另一厂商官方地址（如 OpenAiCompat 配百炼兼容层地址）自动推导为 custom_openai_compat + None，
+    //          回传该推导结果调用 PUT 也必须自洽通过（绝不因推导产出跨协议标签而在下次编辑时 400）
+    let cross_proto = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "OpenAI 兼容模式连百炼".into(),
+            protocol: ProviderProtocolFamily::OpenAiCompat,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("sk-compat-ds".into()),
+            expected_registry_revision: rev,
+        },
+        10_850,
+    )
+    .unwrap();
+    assert_eq!(
+        cross_proto.data.record.vendor_id.as_deref(),
+        Some("custom_openai_compat")
+    );
+    assert_eq!(cross_proto.data.record.region_id, None);
+    rev = cross_proto.registry_revision;
+
+    let roundtrip_cross_proto = update_provider(
+        &db,
+        &cross_proto.data.record.id,
+        UpdateProviderInput {
+            name: "OpenAI 兼容模式连百炼（已改名）".into(),
+            protocol: ProviderProtocolFamily::OpenAiCompat,
+            vendor_id: cross_proto.data.record.vendor_id.clone(),
+            region_id: cross_proto.data.record.region_id.clone(),
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Keep {},
+            expected_registry_revision: rev,
+        },
+        10_880,
+    )
+    .unwrap();
+    assert_eq!(
+        roundtrip_cross_proto.data.record.vendor_id.as_deref(),
+        Some("custom_openai_compat")
+    );
+    assert_eq!(roundtrip_cross_proto.data.record.region_id, None);
+    rev = roundtrip_cross_proto.registry_revision;
 
     //    4e) update_provider 显式指定合法/非法 vendor_id & region_id
     let explicit_upd = update_provider(

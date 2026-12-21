@@ -101,11 +101,200 @@ fn catalog_route_returns_full_snapshot_for_desktop_loopback() {
         .iter()
         .filter_map(|vendor| vendor["id"].as_str())
         .collect();
-    for core_vendor in ["openrouter", "typesafe", "dashscope", "gemini", "magpie"] {
+    for core_vendor in [
+        "openrouter",
+        "typesafe",
+        "dashscope",
+        "gemini",
+        "magpie",
+        "deepseek",
+        "moonshot",
+        "zhipu",
+        "minimax",
+        "volcengine",
+        "xai",
+        "groq",
+        "siliconflow",
+    ] {
         assert!(
             vendor_ids.contains(core_vendor),
             "missing core vendor {core_vendor} in {vendor_ids:?}"
         );
+    }
+
+    let find_vendor_json = |id: &str| -> &Value {
+        result["vendors"]
+            .as_array()
+            .expect("vendors array")
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap_or_else(|| panic!("missing vendor {id}"))
+    };
+
+    type ExpectedRegionSpec<'a> = (&'a str, &'a str, &'a [&'a str]);
+    let expected_openai_compat_presets: &[(&str, &[ExpectedRegionSpec<'_>], &[&str])] = &[
+        (
+            "deepseek",
+            &[("default", "https://api.deepseek.com/v1", &["openai_chat"])],
+            &[],
+        ),
+        (
+            "moonshot",
+            &[
+                ("global", "https://api.moonshot.ai/v1", &["openai_chat"]),
+                ("cn", "https://api.moonshot.cn/v1", &["openai_chat"]),
+            ],
+            &[],
+        ),
+        (
+            "zhipu",
+            &[
+                (
+                    "api",
+                    "https://open.bigmodel.cn/api/paas/v4",
+                    &["openai_chat"],
+                ),
+                (
+                    "coding",
+                    "https://open.bigmodel.cn/api/coding/paas/v4",
+                    &["openai_chat"],
+                ),
+            ],
+            &[],
+        ),
+        (
+            "minimax",
+            &[
+                ("global", "https://api.minimax.io/v1", &["openai_chat"]),
+                ("cn", "https://api.minimaxi.com/v1", &["openai_chat"]),
+            ],
+            &[],
+        ),
+        (
+            "volcengine",
+            &[
+                (
+                    "api",
+                    "https://ark.cn-beijing.volces.com/api/v3",
+                    &["openai_chat"],
+                ),
+                (
+                    "coding",
+                    "https://ark.cn-beijing.volces.com/api/coding/v3",
+                    &["openai_chat"],
+                ),
+                (
+                    "agent",
+                    "https://ark.cn-beijing.volces.com/api/plan/v3",
+                    &["openai_chat"],
+                ),
+            ],
+            &[],
+        ),
+        (
+            "xai",
+            &[("default", "https://api.x.ai/v1", &["openai_chat"])],
+            &["xai-"],
+        ),
+        (
+            "groq",
+            &[(
+                "default",
+                "https://api.groq.com/openai/v1",
+                &["openai_chat", "openai_transcribe"],
+            )],
+            &["gsk_"],
+        ),
+        (
+            "siliconflow",
+            &[
+                (
+                    "cn",
+                    "https://api.siliconflow.cn/v1",
+                    &[
+                        "openai_chat",
+                        "openai_images",
+                        "openai_speech",
+                        "openai_transcribe",
+                    ],
+                ),
+                (
+                    "intl",
+                    "https://api.siliconflow.com/v1",
+                    &[
+                        "openai_chat",
+                        "openai_images",
+                        "openai_speech",
+                        "openai_transcribe",
+                    ],
+                ),
+            ],
+            &["sk-"],
+        ),
+    ];
+
+    for &(vid, expected_regions, expected_hints) in expected_openai_compat_presets {
+        let v = find_vendor_json(vid);
+        assert_eq!(
+            v["legacy_protocol"], "openai_compat",
+            "vendor {vid} must use openai_compat"
+        );
+        assert!(
+            v["keys_url"].is_null(),
+            "vendor {vid} keys_url must be null"
+        );
+        assert_eq!(v["is_local"], false, "vendor {vid} must be cloud vendor");
+        let actual_hints: Vec<&str> = v["key_prefix_hints"]
+            .as_array()
+            .expect("key_prefix_hints array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(
+            actual_hints, expected_hints,
+            "vendor {vid} key_prefix_hints mismatch"
+        );
+
+        let regions = v["regions"].as_array().expect("regions array");
+        let actual_region_ids: Vec<&str> =
+            regions.iter().filter_map(|r| r["id"].as_str()).collect();
+        let wanted_region_ids: Vec<&str> =
+            expected_regions.iter().map(|&(rid, _, _)| rid).collect();
+        assert_eq!(
+            actual_region_ids, wanted_region_ids,
+            "vendor {vid} regions mismatch"
+        );
+
+        for &(rid, expected_url, expected_wires_slice) in expected_regions {
+            let region = regions
+                .iter()
+                .find(|r| r["id"] == rid)
+                .unwrap_or_else(|| panic!("missing region {rid} on vendor {vid}"));
+            let endpoints = region["endpoints"].as_array().expect("endpoints array");
+            assert!(
+                !endpoints.is_empty(),
+                "vendor {vid} region {rid} must have endpoints"
+            );
+            for ep in endpoints {
+                let url = ep["base_url"].as_str().expect("endpoint base_url");
+                assert_eq!(
+                    url, expected_url,
+                    "vendor {vid} region {rid} base_url mismatch"
+                );
+                assert!(
+                    !url.contains("aff=") && !url.contains("utm_"),
+                    "vendor {vid} region {rid} endpoint must not embed referral params: {url}"
+                );
+            }
+            let actual_wires: Vec<&str> = endpoints
+                .iter()
+                .filter_map(|ep| ep["wire"].as_str())
+                .collect();
+            assert_eq!(
+                actual_wires, expected_wires_slice,
+                "vendor {vid} region {rid} wires mismatch"
+            );
+        }
     }
 
     let wires: BTreeSet<&str> = result["wires"]
