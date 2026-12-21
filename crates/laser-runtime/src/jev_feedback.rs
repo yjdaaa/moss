@@ -1007,26 +1007,21 @@ where
         use crate::provider_registry::{
             ProviderRegistryError, SlotResolution, resolve_slot_for_outbound,
         };
+        use moss_ai_protocol::catalog::resolve_slot_effective_url;
         use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily};
 
         let slot_res = resolve_slot_for_outbound(
             db,
             ModelSlotKind::LaserFeedback,
             forbid_self_ports,
-            |p, _, _| match p.protocol {
-                ProviderProtocolFamily::OpenRouter => Ok(DEFAULT_JEV_ENDPOINT.to_owned()),
-                ProviderProtocolFamily::TypeSafe => Ok(TYPESAFE_SYSTEMONE_URL.to_owned()),
-                ProviderProtocolFamily::LocalGateway => {
-                    let base = p.base_url.trim().trim_end_matches('/');
-                    if base.ends_with("/systemone") || base.ends_with("/decisions") {
-                        Ok(base.to_owned())
-                    } else {
-                        Ok(format!("{base}/systemone"))
-                    }
-                }
-                _ => Err(ProviderRegistryError::InvalidInput(
-                    "加工反馈仅支持官方 TypeSafe、OpenRouter 或本机回环网关".into(),
-                )),
+            |p, model_id, _| {
+                resolve_slot_effective_url(
+                    ModelSlotKind::LaserFeedback,
+                    p.protocol,
+                    &p.base_url,
+                    model_id,
+                )
+                .map_err(ProviderRegistryError::InvalidInput)
             },
         );
         match slot_res {

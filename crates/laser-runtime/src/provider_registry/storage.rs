@@ -3,15 +3,14 @@
 use std::collections::{BTreeMap, HashSet};
 
 use moss_ai_protocol::capability::{ProviderModelEntry, merge_model_catalog};
+use moss_ai_protocol::catalog::{requires_no_token_plan_for, validate_slot_admission};
 use moss_ai_protocol::registry::{
     CredentialBindingScope, KeyOwnership, KeyRequirement, LocalGatewayPreset,
     MAX_MODELS_PER_PROVIDER, MAX_PROVIDERS, ModelProviderRecord, ModelSlotKind,
-    ProviderProtocolFamily, RegistryLifecycleState, SlotBinding, validate_gemini_model_id,
-    validate_model_id, validate_provider_id, validate_provider_name,
+    ProviderProtocolFamily, RegistryLifecycleState, SlotBinding, validate_model_id,
+    validate_provider_id, validate_provider_name,
 };
-use moss_ai_protocol::url::{
-    compute_binding_scope, is_openrouter_https_url, is_typesafe_https_url,
-};
+use moss_ai_protocol::url::{compute_binding_scope, is_typesafe_https_url};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db::RuntimeDb;
@@ -1069,99 +1068,21 @@ pub fn set_slot_binding(
                 .iter()
                 .find(|p| p.id == provider_id)
                 .ok_or_else(|| ProviderRegistryError::ProviderNotFound(provider_id.clone()))?;
-            if provider.protocol == ProviderProtocolFamily::GeminiNative {
-                validate_gemini_model_id(&valid_model)
-                    .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
-            }
             if expected_binding_scope != provider.binding_scope {
                 return Err(ProviderRegistryError::SlotScopeMismatch);
             }
             validate_slot_extras(slot_kind, provider.protocol, &extras)?;
 
-            // 槽位专属协议/源站门禁（§2.3）
-            if provider.protocol == ProviderProtocolFamily::TypeSafe
-                && !matches!(
-                    slot_kind,
-                    ModelSlotKind::LaserFeedback | ModelSlotKind::VoiceJev
-                )
-            {
-                return Err(ProviderRegistryError::InvalidInput(format!(
-                    "TypeSafe 直连协议仅支持 Jev 决策槽位（laser_feedback / voice_jev），不能绑定到 {}",
-                    slot_kind.as_str()
-                )));
-            }
+            // 槽位协议/源站/纯对话网关/Token Plan 地址准入统一归口 catalog 唯一真源
+            validate_slot_admission(
+                slot_kind,
+                provider.protocol,
+                &provider.base_url,
+                &valid_model,
+            )
+            .map_err(ProviderRegistryError::InvalidInput)?;
 
-            if slot_kind == ModelSlotKind::LaserFeedback {
-                match provider.protocol {
-                    ProviderProtocolFamily::LocalGateway => {}
-                    ProviderProtocolFamily::OpenRouter => {
-                        if !is_openrouter_https_url(&provider.base_url) {
-                            return Err(ProviderRegistryError::InvalidInput(
-                                "加工反馈槽位（laser_feedback）云端模式仅允许官方 https://openrouter.ai 源站"
-                                    .into(),
-                            ));
-                        }
-                        crate::jev_feedback::OfficialCloudJevOrigin::OpenRouter
-                            .validate_model(&valid_model)
-                            .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
-                    }
-                    ProviderProtocolFamily::TypeSafe => {
-                        crate::jev_feedback::OfficialCloudJevOrigin::TypeSafe
-                            .validate_model(&valid_model)
-                            .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
-                    }
-                    _ => {
-                        return Err(ProviderRegistryError::InvalidInput(
-                            "加工反馈槽位（laser_feedback）仅允许官方 TypeSafe、OpenRouter 或本机回环网关"
-                                .into(),
-                        ));
-                    }
-                }
-            } else if is_voice_slot(slot_kind) {
-                if provider.protocol == ProviderProtocolFamily::GeminiNative {
-                    return Err(ProviderRegistryError::InvalidInput(
-                        "当前语音槽位使用 OpenAI 兼容或百炼原生接口，暂不支持 Google Gemini 原生协议"
-                            .into(),
-                    ));
-                }
-                if slot_kind == ModelSlotKind::VoiceJev
-                    && provider.protocol == ProviderProtocolFamily::TypeSafe
-                {
-                    crate::jev_feedback::OfficialCloudJevOrigin::TypeSafe
-                        .validate_model(&valid_model)
-                        .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
-                }
-                if matches!(slot_kind, ModelSlotKind::VoiceTts | ModelSlotKind::VoiceAsr) {
-                    if slot_kind == ModelSlotKind::VoiceAsr {
-                        moss_ai_protocol::url::validate_whisper_endpoint(
-                            provider.protocol,
-                            &provider.base_url,
-                        )
-                        .map_err(|reason| ProviderRegistryError::InvalidInput(reason.into()))?;
-                    }
-                    moss_ai_protocol::url::validate_http_audio_model(&valid_model)
-                        .map_err(|reason| ProviderRegistryError::InvalidInput(reason.into()))?;
-                    if let Some(gateway) =
-                        moss_ai_protocol::url::chat_only_gateway_name(&provider.base_url)
-                    {
-                        return Err(ProviderRegistryError::InvalidInput(format!(
-                            "槽位 {} 不支持纯对话网关 {gateway}，请选用支持语音接口的供应商",
-                            slot_kind.as_str()
-                        )));
-                    }
-                }
-            }
-
-            if matches!(slot_kind, ModelSlotKind::VoiceTts | ModelSlotKind::VoiceAsr)
-                || (slot_kind == ModelSlotKind::DrawImage
-                    && provider.protocol == ProviderProtocolFamily::DashScope)
-            {
-                if moss_ai_protocol::url::is_token_plan_host(&provider.base_url) {
-                    return Err(ProviderRegistryError::InvalidInput(format!(
-                        "槽位 {} 不支持阿里云 Token Plan 套餐地址（仅大模型对话可用），请换用按量付费地址与 sk- 密钥",
-                        slot_kind.as_str()
-                    )));
-                }
+            if requires_no_token_plan_for(slot_kind, provider.protocol) {
                 let secret_key_name = provider_api_key_secret_name(&provider.id);
                 if let Some(stored_key) = get_secret_conn(&tx, &secret_key_name)?
                     && stored_key.trim().starts_with("sk-sp-")
@@ -1201,22 +1122,13 @@ pub fn set_slot_binding(
                     .ok_or_else(|| {
                         ProviderRegistryError::ProviderNotFound(fb.provider_id.clone())
                     })?;
-                if fb_provider.protocol == ProviderProtocolFamily::TypeSafe {
-                    return Err(ProviderRegistryError::InvalidInput(
-                        "TypeSafe 直连协议仅支持 Jev 决策槽位，不能作为对话或绘图备用槽位".into(),
-                    ));
-                }
-                if slot_kind == ModelSlotKind::VoiceLlm
-                    && fb_provider.protocol == ProviderProtocolFamily::GeminiNative
-                {
-                    return Err(ProviderRegistryError::InvalidInput(
-                        "语音对话备用槽位暂不支持 Google Gemini 原生协议".into(),
-                    ));
-                }
-                if fb_provider.protocol == ProviderProtocolFamily::GeminiNative {
-                    validate_gemini_model_id(fb_model)
-                        .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
-                }
+                validate_slot_admission(
+                    slot_kind,
+                    fb_provider.protocol,
+                    &fb_provider.base_url,
+                    fb_model,
+                )
+                .map_err(ProviderRegistryError::InvalidInput)?;
                 if fb.expected_binding_scope != fb_provider.binding_scope {
                     return Err(ProviderRegistryError::SlotScopeMismatch);
                 }

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 上线协议唯一解析器 `resolve_slot_effective_url` 并收口 `voice_jev` 与音频槽位准入漂移（含破坏性变更）
+
+- **现象**：`storage.rs` 与 `registry_bridge.rs` 各自散落槽位准入与 4 套拼 URL 逻辑，导致 `voice_jev` 后端未拦截 `openai_compat`/`dashscope`/非官方 OpenRouter、`voice_tts`/`voice_asr` 拒绝 OpenRouter 层级不一，且 `local_gateway` 误填操作后缀易在出站时触发 `EffectiveUrlScopeMismatch`。
+- **根因与修复**：`catalog.rs` 新增编译期穷举的 `slot_spec`/`validate_slot_admission`/`resolve_slot_effective_url`/`requires_no_token_plan_for`；`WireKind` 拆为 14 项（豆包拆 ASR/TTS），查询黑名单补 `"api-key"`；`storage.rs`（-88 行）、`verify.rs`、`registry_bridge.rs`（-236 行，删死代码）、`jev_feedback.rs` 与 `draw_ai_cloud.rs` 统一接入真源（保 `53381816` 强类型校验）。**【破坏性变更】**旧库 `voice_jev` 若绑 `openai_compat`/`dashscope`/非官方 OpenRouter 将 fail-closed（请重绑或关闭 Jev）；`local_gateway` 决策槽位拒收操作后缀（请填 `.../v1`）。同步 `api-contracts.md`。
+- **验证**：`verify.mjs --finish` 全绿（**195.4s**：分层/规范/脚本 146/146/`rustfmt`/全工作区 `clippy -D warnings` 9.4s/nextest **2,543/2,543**（96.9s）/ESLint 0 错/前端单测 **813/813**/浏览器 **27/27**（78.1s）/构建 2.5s/`moss-host` 10.1s/E2E **41/41**（17.6s）/桌面快更 19.7s、`--skip-host-build` 零 C 库重编、`moss-desktop` 签后 SHA-256 `ecd1eb5f…`）；Opus R2 终审签收（0 Critical/Important）。
+- **关联**：`crates/moss-ai-protocol/{src/{catalog,url}.rs,tests/protocol_baseline.rs}`、`crates/laser-runtime/{src/{jev_feedback,provider_registry/{storage,verify}}.rs,tests/{protocol_baseline,provider_registry}.rs}`、`crates/moss-voice-host/src/builtin/{registry_bridge,phase4_registry_tests}.rs`、`crates/laser-api/{src/draw_ai_cloud.rs,tests/catalog_route.rs}`、`docs/developer/api-contracts.md`。
+
 ### 新增终局协议架构第 1 步：黄金基线快照、`catalog` 纯数据目录与 `GET /api/ai-providers/catalog`（零行为变更）
 
 - **现象**：厂商与协议混杂在 `ProviderProtocolFamily` 中，默认地址/槽位矩阵分散多处且存在冲突（如 DashScope 三套默认地址、`voice_jev` 前后端准入漂移），缺少重构安全网与单一目录真源。

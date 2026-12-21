@@ -16,6 +16,7 @@ pub const DEFAULT_DASHSCOPE_API_BASE_URL: &str = "https://maas.qianwenaiapi.com/
 const FORBIDDEN_SECRET_QUERY_KEYS: &[&str] = &[
     "key",
     "api_key",
+    "api-key",
     "apikey",
     "token",
     "access_token",
@@ -25,6 +26,14 @@ const FORBIDDEN_SECRET_QUERY_KEYS: &[&str] = &[
     "x-goog-api-key",
     "x-api-key",
 ];
+
+/// 检查已解析 URL 的查询参数是否包含禁止携带的凭据键名（小写精确匹配，覆盖 Azure 风格 `api-key`）。
+pub(crate) fn has_forbidden_secret_query(parsed: &Url) -> bool {
+    parsed.query_pairs().any(|(key, _)| {
+        let lower = key.to_ascii_lowercase();
+        FORBIDDEN_SECRET_QUERY_KEYS.contains(&lower.as_str())
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UrlValidationError {
@@ -637,11 +646,8 @@ fn validate_common_url(raw: &str, allow_safe_query: bool) -> Result<Url, UrlVali
         if !allow_safe_query {
             return Err(UrlValidationError::ContainsQueryOrFragment);
         }
-        for (key, _) in parsed.query_pairs() {
-            let lower = key.to_ascii_lowercase();
-            if FORBIDDEN_SECRET_QUERY_KEYS.contains(&lower.as_str()) {
-                return Err(UrlValidationError::ContainsSecretQueryParam);
-            }
+        if has_forbidden_secret_query(&parsed) {
+            return Err(UrlValidationError::ContainsSecretQueryParam);
         }
     }
     let host = parsed

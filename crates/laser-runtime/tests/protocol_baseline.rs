@@ -1,7 +1,7 @@
-//! 运行时协议准入与 Jev 解析黄金基线快照测试（基线提交 `548535a2`）。
+//! 运行时协议准入与 Jev 解析黄金基线快照测试（已接入 `moss_ai_protocol::catalog` 唯一真源，收口 C4 / C5）。
 //!
-//! 锁定终局协议架构重构前的精确不变量（注：`voice_jev` 对 `OpenAiCompat`/`DashScope` 的放行系已知契约漂移，待第 3 批收口）：
-//! - 完整 **6 协议 × 8 槽位 = 48 格** `set_slot_binding` 准入矩阵；
+//! 锁定终局协议架构下的精确不变量：
+//! - 完整 **6 协议 × 8 槽位 = 48 格** `set_slot_binding` 准入矩阵（`voice_jev` 仅允许 `OpenRouter` / `TypeSafe` / `LocalGateway`，`voice_tts` / `voice_asr` 按协议族拒 `OpenRouter`）；
 //! - 协议/URL/密钥/模型细粒度门禁（纯对话网关拒 TTS/ASR、百炼禁 ASR、Token Plan 与 `sk-sp-` 禁图/音频、
 //!   TypeSafe 与 OpenRouter 官方源站与模型前缀、语音槽位总开关）；
 //! - `resolve_jev_feedback_config_with_ports` 覆盖全部 10 种 `JevFeedbackSource` 变体、
@@ -260,8 +260,10 @@ fn set_slot_binding_6x8_48_cell_admission_matrix_golden_snapshot() {
             protocol: OpenAiCompat,
             slot: VoiceJev,
             model_id: "typesafe/jev-1.14",
-            // 已知漂移：违反 safety.md §4 n238 与前端 allowedProtocolsForSlot，storage.rs 待第 3 批收口后改为 Reject
-            expected: Allow,
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "仅允许官方 TypeSafe、OpenRouter 或本机回环网关",
+            },
         },
         // 4) DashScope（https://dashscope.aliyuncs.com/compatible-mode/v1）
         MatrixCell {
@@ -316,8 +318,10 @@ fn set_slot_binding_6x8_48_cell_admission_matrix_golden_snapshot() {
             protocol: DashScope,
             slot: VoiceJev,
             model_id: "qwen-plus",
-            // 已知漂移：违反 safety.md §4 n238 与前端 allowedProtocolsForSlot，storage.rs 待第 3 批收口后改为 Reject
-            expected: Allow,
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "仅允许官方 TypeSafe、OpenRouter 或本机回环网关",
+            },
         },
         // 5) GeminiNative（https://generativelanguage.googleapis.com）—— 禁全部语音槽位与加工反馈
         MatrixCell {
@@ -521,8 +525,8 @@ fn set_slot_binding_6x8_48_cell_admission_matrix_golden_snapshot() {
         }
     }
 
-    assert_eq!(allowed_count, 31);
-    assert_eq!(rejected_count, 17);
+    assert_eq!(allowed_count, 29);
+    assert_eq!(rejected_count, 19);
     assert_eq!(allowed_count + rejected_count, 48);
 }
 
@@ -543,7 +547,7 @@ fn set_slot_binding_gateway_origin_plan_and_voice_gate_subrules_snapshot() {
     }
 
     const CASES: &[SubRuleCase] = &[
-        // OpenRouter laser_feedback 官方源站与模型前缀门禁
+        // OpenRouter laser_feedback / voice_jev 官方源站与模型前缀门禁（C4）
         SubRuleCase {
             protocol: OpenRouter,
             base_url: "https://relay.example.com/api/v1",
@@ -564,6 +568,62 @@ fn set_slot_binding_gateway_origin_plan_and_voice_gate_subrules_snapshot() {
             expected: SlotAdmission::Reject {
                 error_code: "invalid_input",
                 msg_contains: "OpenRouter 官方模型须以 typesafe/jev- 开头",
+            },
+        },
+        SubRuleCase {
+            protocol: OpenRouter,
+            base_url: "https://relay.example.com/api/v1",
+            api_key: "sk-or-relay",
+            slot: VoiceJev,
+            model_id: "typesafe/jev-1.14",
+            expected: SlotAdmission::Reject {
+                error_code: "invalid_input",
+                msg_contains: "仅允许官方 https://openrouter.ai 源站",
+            },
+        },
+        SubRuleCase {
+            protocol: OpenRouter,
+            base_url: "https://openrouter.ai/api/v1",
+            api_key: "sk-or-key",
+            slot: VoiceJev,
+            model_id: "jev-latest",
+            expected: SlotAdmission::Reject {
+                error_code: "invalid_input",
+                msg_contains: "OpenRouter 官方模型须以 typesafe/jev- 开头",
+            },
+        },
+        SubRuleCase {
+            protocol: OpenRouter,
+            base_url: "https://openrouter.ai/api/v1",
+            api_key: "sk-or-key",
+            slot: VoiceJev,
+            model_id: "google/gemini-2.5-flash",
+            expected: SlotAdmission::Reject {
+                error_code: "invalid_input",
+                msg_contains: "OpenRouter 官方模型须以 typesafe/jev- 开头",
+            },
+        },
+        // OpenRouter 按协议族拒 voice_tts / voice_asr（即便自定义中转域名也绝不绕过，C5）
+        SubRuleCase {
+            protocol: OpenRouter,
+            base_url: "https://relay.example.com/api/v1",
+            api_key: "sk-or-relay",
+            slot: VoiceTts,
+            model_id: "tts-1",
+            expected: SlotAdmission::Reject {
+                error_code: "invalid_input",
+                msg_contains: "纯对话网关 OpenRouter",
+            },
+        },
+        SubRuleCase {
+            protocol: OpenRouter,
+            base_url: "https://relay.example.com/api/v1",
+            api_key: "sk-or-relay",
+            slot: VoiceAsr,
+            model_id: "whisper-1",
+            expected: SlotAdmission::Reject {
+                error_code: "invalid_input",
+                msg_contains: "纯对话网关 OpenRouter",
             },
         },
         // TypeSafe laser_feedback / voice_jev 官方源站与模型前缀门禁

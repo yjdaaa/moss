@@ -355,7 +355,7 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
         json!({
             "mode": "registry_ref",
             "provider_id": p_or,
-            "model_id": "google/gemini-2.5-flash",
+            "model_id": "typesafe/jev-1.14",
             "expected_binding_scope": scope_or,
             "extras": {},
         }),
@@ -2184,11 +2184,245 @@ fn token_plan_relay_tts_is_rejected_on_save_and_for_existing_bindings() {
         panic!("套餐中转不能用于语音合成");
     };
     assert_eq!(err.status, 400);
-    assert!(err.message.contains("Token Plan 仅支持"), "{}", err.message);
+    assert!(err.message.contains("Token Plan"), "{}", err.message);
     assert!(
         !builtin
             .compute_voice_registry_fingerprint()
             .voice_tts
             .outbound_ok
     );
+}
+
+#[test]
+fn voice_jev_c4_c6_and_audio_c5_closed_via_catalog_single_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let (p_compat, scope_compat, rev) = create_provider(
+        &host,
+        "Compat-Jev",
+        "openai_compat",
+        "https://relay.example.test/v1",
+        Some("sk-compat"),
+        0,
+    );
+    let (p_ds, scope_ds, rev) = create_provider(
+        &host,
+        "DashScope-Jev",
+        "dashscope",
+        "https://dashscope.aliyuncs.com",
+        Some("sk-ds"),
+        rev,
+    );
+    let (p_or, scope_or, rev) = create_provider(
+        &host,
+        "OpenRouter-Official",
+        "openrouter",
+        "https://openrouter.ai/api/v1",
+        Some("sk-or"),
+        rev,
+    );
+
+    // 1) C4：旧库残留的 openai_compat / dashscope / 非 typesafe/jev-* OpenRouter 绑在 voice_jev 时，运行期与指纹均 fail-closed
+    for (pid, scope, model) in [
+        (&p_compat, &scope_compat, "gpt-4o-mini"),
+        (&p_ds, &scope_ds, "qwen-plus"),
+        (&p_or, &scope_or, "google/gemini-2.5-flash"),
+    ] {
+        let binding = json!({
+            "mode": "registry_ref",
+            "provider_id": pid,
+            "model_id": model,
+            "expected_binding_scope": scope,
+            "extras": {},
+        });
+        host.db
+            .lock()
+            .unwrap()
+            .test_connection()
+            .execute(
+                "UPDATE ai_slots SET binding_json = ?1 WHERE slot_kind = 'voice_jev'",
+                [binding.to_string()],
+            )
+            .unwrap();
+        let err = match builtin.resolve_cloud_voice_jev() {
+            Ok(_) => panic!("voice_jev 必须拒绝非合规旧绑定 ({pid}/{model})"),
+            Err(err) => err,
+        };
+        assert_eq!(err.status, 400, "unexpected error: {}", err.message);
+        assert!(
+            !builtin
+                .compute_voice_registry_fingerprint()
+                .voice_jev
+                .outbound_ok
+        );
+    }
+
+    // 2) C5：旧库残留的 OpenRouter 绑在 voice_tts / voice_asr 时，运行期按协议族 fail-closed
+    for (slot_kind, label) in [("voice_tts", "tts"), ("voice_asr", "asr")] {
+        let binding = json!({
+            "mode": "registry_ref",
+            "provider_id": p_or,
+            "model_id": "whisper-1",
+            "expected_binding_scope": scope_or,
+            "extras": {},
+        });
+        host.db
+            .lock()
+            .unwrap()
+            .test_connection()
+            .execute(
+                "UPDATE ai_slots SET binding_json = ?1 WHERE slot_kind = ?2",
+                [binding.to_string(), slot_kind.to_owned()],
+            )
+            .unwrap();
+        let fp = builtin.compute_voice_registry_fingerprint();
+        if label == "tts" {
+            let Err(err) = builtin.resolve_cloud_voice_tts(&builtin.settings()) else {
+                panic!("OpenRouter 绑定 voice_tts 必须拒绝解析");
+            };
+            assert_eq!(err.status, 400);
+            assert!(!fp.voice_tts.outbound_ok);
+        } else {
+            let Err(err) = builtin.resolve_cloud_voice_asr(&builtin.settings(), &[]) else {
+                panic!("OpenRouter 绑定 voice_asr 必须拒绝解析");
+            };
+            assert_eq!(err.status, 400);
+            assert!(!fp.voice_asr.outbound_ok);
+        }
+    }
+
+    // 3) I-1 / C6：local_gateway 合法基础地址绑 voice_jev 经 resolve_cloud_voice_jev 归一为 /systemone，
+    //    带操作后缀（/v1/systemone、/v1/decisions、/v1/models、/v1/chat/completions）的地址在真实
+    //    set_slot_binding 与 resolve_cloud_voice_jev 均明确返回“本机网关决策槽位请填基础地址”而非 EffectiveUrlScopeMismatch
+    let mut next_rev = rev;
+    for (idx, (base_url, expected_endpoint)) in [
+        (
+            "http://127.0.0.1:18090/v1",
+            "http://127.0.0.1:18090/v1/systemone",
+        ),
+        ("http://127.0.0.1:18090", "http://127.0.0.1:18090/systemone"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (p_local, scope_local, r1) = create_provider(
+            &host,
+            &format!("Local-Jev-{idx}"),
+            "local_gateway",
+            base_url,
+            None,
+            next_rev,
+        );
+        next_rev = bind_slot(
+            &host,
+            "voice_jev",
+            json!({
+                "mode": "registry_ref",
+                "provider_id": p_local,
+                "model_id": "onejev_1_6_4b",
+                "expected_binding_scope": scope_local,
+                "extras": {},
+            }),
+            r1,
+        );
+        match builtin
+            .resolve_cloud_voice_jev()
+            .expect("local_gateway voice_jev 应解析成功")
+        {
+            super::registry_bridge::ResolvedCloudJev::Registry {
+                endpoint,
+                allow_anonymous_loopback,
+                ..
+            } => {
+                assert_eq!(endpoint, expected_endpoint);
+                assert!(allow_anonymous_loopback);
+            }
+            super::registry_bridge::ResolvedCloudJev::Legacy => {
+                panic!("预期 ResolvedCloudJev::Registry");
+            }
+        }
+        assert!(
+            builtin
+                .compute_voice_registry_fingerprint()
+                .voice_jev
+                .outbound_ok
+        );
+    }
+
+    for (idx, suffix_url) in [
+        "http://127.0.0.1:18090/v1/systemone",
+        "http://127.0.0.1:18090/v1/decisions",
+        "http://127.0.0.1:18090/v1/models",
+        "http://127.0.0.1:18090/v1/chat/completions",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (p_bad, scope_bad, r1) = create_provider(
+            &host,
+            &format!("Local-Jev-Suffix-{idx}"),
+            "local_gateway",
+            suffix_url,
+            None,
+            next_rev,
+        );
+        next_rev = r1;
+        let binding = json!({
+            "mode": "registry_ref",
+            "provider_id": p_bad,
+            "model_id": "onejev_1_6_4b",
+            "expected_binding_scope": scope_bad,
+            "extras": {},
+        });
+        let (st, body) = api_json(
+            &host,
+            "PUT",
+            "/api/ai/slots/voice_jev",
+            Some(json!({
+                "binding": binding,
+                "expected_registry_revision": next_rev,
+            })),
+        );
+        assert_eq!(
+            st, 400,
+            "set_slot_binding 必须拒绝带操作后缀的 local_gateway ({suffix_url}): {body}"
+        );
+        assert!(
+            body.to_string().contains("本机网关决策槽位请填基础地址"),
+            "set_slot_binding 应返回基础地址提示 ({suffix_url}): {body}"
+        );
+
+        // 模拟旧库残留绑定：resolve_cloud_voice_jev 必须直接报基础地址错（绝不漂成 403 effective_url_scope_mismatch）
+        host.db
+            .lock()
+            .unwrap()
+            .test_connection()
+            .execute(
+                "UPDATE ai_slots SET binding_json = ?1 WHERE slot_kind = 'voice_jev'",
+                [binding.to_string()],
+            )
+            .unwrap();
+        let err = match builtin.resolve_cloud_voice_jev() {
+            Ok(_) => panic!("旧库残留操作后缀地址必须拒绝解析 ({suffix_url})"),
+            Err(err) => err,
+        };
+        assert_eq!(
+            err.status, 400,
+            "不应落入 403 EffectiveUrlScopeMismatch ({suffix_url}): {err:?}"
+        );
+        assert!(
+            err.message.contains("本机网关决策槽位请填基础地址"),
+            "resolve_cloud_voice_jev 应返回基础地址提示 ({suffix_url}): {}",
+            err.message
+        );
+        assert!(
+            !builtin
+                .compute_voice_registry_fingerprint()
+                .voice_jev
+                .outbound_ok
+        );
+    }
 }

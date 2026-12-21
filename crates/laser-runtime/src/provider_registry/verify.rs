@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use moss_ai_protocol::catalog::{requires_no_token_plan_for, validate_slot_admission};
 use moss_ai_protocol::registry::{
     AuthHeaderScheme, CredentialBindingScope, FallbackSlotRef, KeyOwnership, KeyRequirement,
     LocalGatewayPreset, ModelProviderRecord, ModelSlotKind, ProviderProtocolFamily,
@@ -260,6 +261,8 @@ where
                         slot_kind.as_str()
                     ))
                 })?;
+            validate_slot_admission(slot_kind, provider.protocol, &provider.base_url, &model_id)
+                .map_err(ProviderRegistryError::InvalidInput)?;
             let effective_url = effective_url_builder(&provider, &model_id, &extras)?;
             let outbound = verify_effective_url_and_load_secret(
                 db,
@@ -269,6 +272,16 @@ where
                 forbid_self_ports,
                 true,
             )?;
+            if requires_no_token_plan_for(slot_kind, provider.protocol)
+                && outbound
+                    .api_key()
+                    .is_some_and(|key| key.trim().starts_with("sk-sp-"))
+            {
+                return Err(ProviderRegistryError::InvalidInput(format!(
+                    "槽位 {} 不支持 sk-sp- 套餐密钥（仅大模型对话可用），请换用按量付费 sk- 密钥",
+                    slot_kind.as_str()
+                )));
+            }
             Ok(SlotResolution::UseRegistry(ResolvedSlotTarget {
                 slot_kind,
                 model_id,
@@ -375,10 +388,23 @@ pub fn inspect_slot_binding(
             } else if provider.binding_scope != expected_binding_scope {
                 valid = false;
                 reason = Some("供应商地址或协议已变更，请重新保存槽位绑定".into());
-            } else if let Some(ref _k) = api_key {
+            } else if let Err(admission_err) =
+                validate_slot_admission(slot_kind, provider.protocol, &provider.base_url, &model_id)
+            {
+                valid = false;
+                reason = Some(admission_err);
+            } else if let Some(ref key) = api_key {
                 if secret_scope.as_ref() != Some(&provider.binding_scope) {
                     valid = false;
                     reason = Some("密钥绑定范围不一致，请重新填写密钥".into());
+                } else if requires_no_token_plan_for(slot_kind, provider.protocol)
+                    && key.trim().starts_with("sk-sp-")
+                {
+                    valid = false;
+                    reason = Some(format!(
+                        "槽位 {} 不支持 sk-sp- 套餐密钥（仅大模型对话可用），请换用按量付费 sk- 密钥",
+                        slot_kind.as_str()
+                    ));
                 }
             } else if secret_scope.is_some() {
                 valid = false;

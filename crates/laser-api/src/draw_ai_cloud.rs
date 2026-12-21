@@ -597,19 +597,41 @@ impl ApiService {
                             DrawAiChannelReadiness::Invalid,
                             Some(format!("供应商「{}」缺少 API Key", prov.record.name)),
                         )
-                    } else if prov.record.protocol == ProviderProtocolFamily::TypeSafe {
-                        (
-                            DrawAiChannelReadiness::Invalid,
-                            Some(
-                                "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板生图、改图或文本解析"
-                                    .into(),
-                            ),
+                    } else if !moss_ai_protocol::catalog::slot_spec(slot_kind)
+                        .accepted_legacy_protocols
+                        .contains(&prov.record.protocol)
+                    {
+                        let reason = moss_ai_protocol::catalog::validate_slot_admission(
+                            slot_kind,
+                            prov.record.protocol,
+                            &prov.record.base_url,
+                            if chosen_model.trim().is_empty() {
+                                "placeholder"
+                            } else {
+                                chosen_model
+                            },
                         )
+                        .err()
+                        .unwrap_or_else(|| {
+                            format!(
+                                "槽位 {} 不支持协议 {}",
+                                slot_kind.as_str(),
+                                prov.record.protocol.as_str()
+                            )
+                        });
+                        (DrawAiChannelReadiness::Invalid, Some(reason))
                     } else if chosen_model.trim().is_empty() {
                         (
                             DrawAiChannelReadiness::Unconfigured,
                             Some("尚未选择模型".into()),
                         )
+                    } else if let Err(reason) = moss_ai_protocol::catalog::validate_slot_admission(
+                        slot_kind,
+                        prov.record.protocol,
+                        &prov.record.base_url,
+                        chosen_model,
+                    ) {
+                        (DrawAiChannelReadiness::Invalid, Some(reason))
                     } else if slot_kind == ModelSlotKind::DrawImage
                         && let Err(reason) = validate_image_dialect_for_protocol(
                             prov.record.protocol,
@@ -827,6 +849,13 @@ impl ApiService {
                         ),
                     );
                 }
+                moss_ai_protocol::catalog::validate_slot_admission(
+                    slot_kind,
+                    p.protocol,
+                    &p.base_url,
+                    chosen_model,
+                )
+                .map_err(laser_runtime::provider_registry::ProviderRegistryError::InvalidInput)?;
                 let dialect = e.image_dialect.unwrap_or(ImageApiDialect::Auto);
                 let prefers_chat = model_prefers_chat_image_endpoint(p, chosen_model);
                 captured_prefers_chat_image = prefers_chat;
@@ -836,12 +865,6 @@ impl ApiService {
                     )?;
                 }
                 match (p.protocol, channel) {
-                    (ProviderProtocolFamily::TypeSafe, _) => Err(
-                        laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
-                            "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板生图、改图或文本解析"
-                                .into(),
-                        ),
-                    ),
                     (ProviderProtocolFamily::DashScope, DrawAiChannel::ImageModel) => {
                         let route =
                             moss_ai_protocol::image_async_task::resolve_dashscope_image_route(
@@ -962,18 +985,19 @@ impl ApiService {
                         fb,
                         &forbid_ports,
                         |fb_prov, fb_model| {
+                            moss_ai_protocol::catalog::validate_slot_admission(
+                                ModelSlotKind::DrawText,
+                                fb_prov.protocol,
+                                &fb_prov.base_url,
+                                fb_model,
+                            )
+                            .map_err(
+                                laser_runtime::provider_registry::ProviderRegistryError::InvalidInput,
+                            )?;
                             let base = fb_prov.base_url.trim().trim_end_matches('/');
                             match fb_prov.protocol {
-                                ProviderProtocolFamily::TypeSafe => Err(
-                                    laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
-                                        "TypeSafe 官方直连仅用于 Jev 决策槽位，不能作为画板文本备用槽"
-                                            .into(),
-                                    ),
-                                ),
                                 ProviderProtocolFamily::DashScope => {
-                                    let api = moss_ai_protocol::url::dashscope_api_base_url(base);
-                                    let prefix = api.strip_suffix("/api/v1").unwrap_or(base);
-                                    Ok(format!("{prefix}/compatible-mode/v1/chat/completions"))
+                                    Ok(async_upstream::text_chat_url(fb_prov.protocol, base))
                                 }
                                 ProviderProtocolFamily::GeminiNative => {
                                     moss_ai_protocol::image_gemini::gemini_generate_content_url(

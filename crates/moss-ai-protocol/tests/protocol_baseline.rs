@@ -746,6 +746,18 @@ fn url_binding_scope_and_effective_request_scope_golden_snapshot_table() {
         ),
         (
             OpenAiCompat,
+            "https://api.openai.com/v1/models?api-key=leaked",
+            UrlValidationError::ContainsQueryOrFragment,
+            UrlValidationError::ContainsSecretQueryParam,
+        ),
+        (
+            OpenAiCompat,
+            "https://api.openai.com/v1/models?API-KEY=leaked",
+            UrlValidationError::ContainsQueryOrFragment,
+            UrlValidationError::ContainsSecretQueryParam,
+        ),
+        (
+            OpenAiCompat,
             "http://relay.example.com/v1",
             UrlValidationError::NonLoopbackHttpNotAllowed,
             UrlValidationError::NonLoopbackHttpNotAllowed,

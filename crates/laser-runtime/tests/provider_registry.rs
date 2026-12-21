@@ -2207,3 +2207,192 @@ fn audio_and_dashscope_image_slot_guards_reject_invalid_bindings_atomically() {
         assert_eq!(read_registry_snapshot(&db).unwrap().registry_revision, 1);
     }
 }
+
+#[test]
+fn c4_c5_verify_rechecks_drifted_voice_jev_audio_and_token_plan_bindings_fail_closed() {
+    use laser_runtime::provider_registry::{SlotBindingInspection, inspect_slot_binding};
+
+    // 1) 历史库残留漂移：openai_compat / dashscope / 非官方 openrouter / 错前缀 openrouter 绑在 voice_jev 上，
+    //    或 openrouter（含自定义中转域名）绑在 voice_tts / voice_asr 上 → inspect 与 resolve 均必须 fail-closed
+    let drift_cases: &[(ProviderProtocolFamily, &str, ModelSlotKind, &str, &str)] = &[
+        (
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.openai.com/v1",
+            ModelSlotKind::VoiceJev,
+            "typesafe/jev-1.14",
+            "仅允许官方 TypeSafe、OpenRouter 或本机回环网关",
+        ),
+        (
+            ProviderProtocolFamily::DashScope,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ModelSlotKind::VoiceJev,
+            "qwen-plus",
+            "仅允许官方 TypeSafe、OpenRouter 或本机回环网关",
+        ),
+        (
+            ProviderProtocolFamily::OpenRouter,
+            "https://relay.example.com/api/v1",
+            ModelSlotKind::VoiceJev,
+            "typesafe/jev-1.14",
+            "仅允许官方 https://openrouter.ai 源站",
+        ),
+        (
+            ProviderProtocolFamily::OpenRouter,
+            "https://openrouter.ai/api/v1",
+            ModelSlotKind::VoiceJev,
+            "openai/gpt-4o-mini",
+            "OpenRouter 官方模型须以 typesafe/jev- 开头",
+        ),
+        (
+            ProviderProtocolFamily::OpenRouter,
+            "https://relay.example.com/api/v1",
+            ModelSlotKind::VoiceTts,
+            "tts-1",
+            "纯对话网关 OpenRouter",
+        ),
+        (
+            ProviderProtocolFamily::OpenRouter,
+            "https://relay.example.com/api/v1",
+            ModelSlotKind::VoiceAsr,
+            "whisper-1",
+            "纯对话网关 OpenRouter",
+        ),
+    ];
+
+    for (protocol, base_url, slot, model_id, expected_reason) in drift_cases {
+        let db = open_db();
+        let created = create_provider(
+            &db,
+            CreateProviderInput {
+                name: "历史漂移供应商".into(),
+                protocol: *protocol,
+                gateway_preset: None,
+                enabled: true,
+                base_url: (*base_url).into(),
+                key_requirement: KeyRequirement::Required,
+                api_key: Some("sk-drift-secret".into()),
+                expected_registry_revision: 0,
+            },
+            10_000,
+        )
+        .unwrap();
+        let prov = created.data.record;
+        let binding = SlotBinding::RegistryRef {
+            provider_id: prov.id.clone(),
+            model_id: (*model_id).into(),
+            expected_binding_scope: prov.binding_scope.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        };
+
+        // 写入门禁直接拒收
+        let set_err =
+            set_slot_binding(&db, *slot, binding.clone(), 1, true, false, 11_000).unwrap_err();
+        assert_eq!(set_err.error_code(), "invalid_input");
+        assert!(
+            set_err.user_message().contains(expected_reason),
+            "{protocol:?} × {slot:?}: {}",
+            set_err.user_message()
+        );
+
+        // 模拟旧版本已落盘该漂移绑定：inspect_slot_binding 与 resolve_slot_for_outbound 双双拦截
+        let binding_json = serde_json::to_string(&binding).unwrap();
+        let escaped_json = binding_json.replace('\'', "''");
+        db.test_execute_batch(&format!(
+            "UPDATE ai_slots SET binding_json = '{escaped_json}' WHERE slot_kind = '{}';",
+            slot.as_str()
+        ))
+        .unwrap();
+
+        match inspect_slot_binding(&db, *slot).unwrap() {
+            SlotBindingInspection::RegistryRef { valid, reason, .. } => {
+                assert!(
+                    !valid,
+                    "漂移槽位 {protocol:?} × {slot:?} 在 inspect 中必须标 invalid"
+                );
+                assert!(
+                    reason.as_deref().unwrap_or("").contains(expected_reason),
+                    "{protocol:?} × {slot:?}: {reason:?}"
+                );
+            }
+            other => panic!("expected RegistryRef, got {other:?}"),
+        }
+
+        let outbound_err =
+            resolve_slot_for_outbound(&db, *slot, &[], |p, _, _| Ok(p.base_url.clone()))
+                .unwrap_err();
+        assert_eq!(outbound_err.error_code(), "invalid_input");
+        assert!(
+            outbound_err.user_message().contains(expected_reason),
+            "{protocol:?} × {slot:?}: {}",
+            outbound_err.user_message()
+        );
+    }
+
+    // 2) 绑定后通过 update_provider 将密钥换成 sk-sp-：inspect 与 resolve 均必须拦截
+    let db = open_db();
+    let (pid, rev1) = create_sample_dashscope(
+        &db,
+        0,
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "sk-payg-initial",
+    );
+    let scope = read_provider_record(&db, &pid)
+        .unwrap()
+        .unwrap()
+        .binding_scope;
+    let rev2 = set_slot_binding(
+        &db,
+        ModelSlotKind::VoiceTts,
+        SlotBinding::RegistryRef {
+            provider_id: pid.clone(),
+            model_id: "qwen3-tts-flash".into(),
+            expected_binding_scope: scope,
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev1,
+        true,
+        false,
+        12_000,
+    )
+    .unwrap()
+    .registry_revision;
+
+    update_provider(
+        &db,
+        &pid,
+        UpdateProviderInput {
+            name: "百炼主账号".into(),
+            protocol: ProviderProtocolFamily::DashScope,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Set {
+                value: "sk-sp-rotated-after-bind".into(),
+            },
+            expected_registry_revision: rev2,
+        },
+        13_000,
+    )
+    .unwrap();
+
+    match inspect_slot_binding(&db, ModelSlotKind::VoiceTts).unwrap() {
+        SlotBindingInspection::RegistryRef { valid, reason, .. } => {
+            assert!(!valid);
+            assert!(reason.as_deref().unwrap_or("").contains("sk-sp-"));
+        }
+        other => panic!("expected RegistryRef, got {other:?}"),
+    }
+
+    let outbound_err = resolve_slot_for_outbound(&db, ModelSlotKind::VoiceTts, &[], |p, m, _| {
+        Ok(moss_ai_protocol::url::dashscope_tts_url_for_model(
+            &p.base_url,
+            m,
+        ))
+    })
+    .unwrap_err();
+    assert_eq!(outbound_err.error_code(), "invalid_input");
+    assert!(outbound_err.user_message().contains("sk-sp-"));
+}

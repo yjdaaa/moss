@@ -13,19 +13,33 @@
 //!      `frontend/src/aiProviders.js:44` 为 `http://127.0.0.1:11434/v1`（Ollama）；
 //!   3. `LocalGatewayPreset::CustomLoopback` 默认地址两处不一致：`registry.rs:90` 为 `http://127.0.0.1:8080/v1`，
 //!      `frontend/src/aiProviders.js:82` 为 `http://127.0.0.1:1234/v1`；
-//!   4. `voice_jev` 协议准入漂移：`docs/developer/safety.md:197`、`docs/developer/api-contracts.md:407` 与
-//!      `frontend/src/aiProviders.js:226-227` 将 `voice_jev` 限定为 `[openrouter, typesafe, local_gateway]`，
-//!      而 `storage.rs:1112-1135` 与 `registry_bridge.rs:280` 尚未收口 `openai_compat`/`dashscope`；
-//!      本目录按安全与前端契约收口为 `[openrouter, typesafe, local_gateway]`，待第 3 批同步收口 `storage.rs`。
+//!   4. `voice_jev` 协议准入已收口为 `[openrouter, typesafe, local_gateway]`（与 `docs/developer/safety.md`、
+//!      `docs/developer/api-contracts.md` 及前端对齐），由本模块 `slot_spec` / `validate_slot_admission` /
+//!      `resolve_slot_effective_url` 提供唯一真源策略与端点解析。
 
-use crate::registry::{AuthHeaderScheme, LocalGatewayPreset, ProviderProtocolFamily};
+use crate::image_gemini::gemini_generate_content_url;
+use crate::registry::{
+    AuthHeaderScheme, LocalGatewayPreset, ModelSlotKind, ProviderProtocolFamily,
+    validate_gemini_model_id, validate_model_id,
+};
 use crate::ssrf::is_loopback_host;
-use crate::url::raw_path_has_traversal;
+use crate::url::{
+    asr_full_url, chat_only_gateway_name, clean_scheme_and_whitespace, dashscope_api_base_url,
+    dashscope_tts_url_for_model, has_forbidden_secret_query, is_openrouter_https_url,
+    is_token_plan_host, is_typesafe_https_url, llm_base_url, raw_path_has_traversal, tts_full_url,
+    validate_http_audio_model, validate_provider_base_url, validate_whisper_endpoint,
+};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// 目录快照结构版本。
 pub const CATALOG_VERSION: u32 = 1;
+
+/// 官方 OpenRouter 决策端点（唯一真源常量）。
+const OPENROUTER_DECISIONS_URL: &str = "https://openrouter.ai/api/alpha/decisions";
+
+/// 官方 TypeSafe System One 决策端点（唯一真源常量）。
+const TYPESAFE_SYSTEMONE_URL: &str = "https://api.typesafe.ai/v1/systemone";
 
 /// 离线密钥前缀提示的最小输入长度（短于此长度不给出猜测建议）。
 const MIN_KEY_PREFIX_INPUT_LEN: usize = 4;
@@ -49,8 +63,10 @@ pub enum WireKind {
     DashScopeTts,
     #[serde(rename = "dashscope_asr")]
     DashScopeAsr,
-    #[serde(rename = "doubao_openspeech_ws")]
-    DoubaoOpenSpeechWs,
+    #[serde(rename = "doubao_asr_ws")]
+    DoubaoAsrWs,
+    #[serde(rename = "doubao_tts_ws")]
+    DoubaoTtsWs,
     #[serde(rename = "edge_tts")]
     EdgeTts,
     #[serde(rename = "local_engine")]
@@ -72,7 +88,8 @@ impl WireKind {
             Self::OpenAiTranscribe => "openai_transcribe",
             Self::DashScopeTts => "dashscope_tts",
             Self::DashScopeAsr => "dashscope_asr",
-            Self::DoubaoOpenSpeechWs => "doubao_openspeech_ws",
+            Self::DoubaoAsrWs => "doubao_asr_ws",
+            Self::DoubaoTtsWs => "doubao_tts_ws",
             Self::EdgeTts => "edge_tts",
             Self::LocalEngine => "local_engine",
             Self::DecideOpenRouter => "decide_openrouter",
@@ -81,11 +98,11 @@ impl WireKind {
     }
 
     pub const fn is_websocket(self) -> bool {
-        matches!(self, Self::DoubaoOpenSpeechWs | Self::EdgeTts)
+        matches!(self, Self::DoubaoAsrWs | Self::DoubaoTtsWs | Self::EdgeTts)
     }
 }
 
-/// 全部协议线型清单（固定顺序）。
+/// 全部协议线型清单（固定顺序，共 14 项）。
 pub const ALL_WIRES: &[WireKind] = &[
     WireKind::OpenAiChat,
     WireKind::OpenAiImages,
@@ -95,7 +112,8 @@ pub const ALL_WIRES: &[WireKind] = &[
     WireKind::OpenAiTranscribe,
     WireKind::DashScopeTts,
     WireKind::DashScopeAsr,
-    WireKind::DoubaoOpenSpeechWs,
+    WireKind::DoubaoAsrWs,
+    WireKind::DoubaoTtsWs,
     WireKind::EdgeTts,
     WireKind::LocalEngine,
     WireKind::DecideOpenRouter,
@@ -181,6 +199,8 @@ pub enum SlotPolicy {
     OfficialOrLoopbackOnly,
     #[serde(rename = "no_chat_only_gateway")]
     NoChatOnlyGateway,
+    #[serde(rename = "no_token_plan_credential")]
+    NoTokenPlanCredential,
     #[serde(rename = "no_fallback")]
     NoFallback,
     #[serde(rename = "supports_single_layer_fallback")]
@@ -477,11 +497,11 @@ const DOUBAO_REGIONS: &[VendorRegion] = &[VendorRegion {
     label: "火山引擎 OpenSpeech（openspeech.bytedance.com）",
     endpoints: &[
         VendorEndpoint {
-            wire: WireKind::DoubaoOpenSpeechWs,
+            wire: WireKind::DoubaoAsrWs,
             base_url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
         },
         VendorEndpoint {
-            wire: WireKind::DoubaoOpenSpeechWs,
+            wire: WireKind::DoubaoTtsWs,
             base_url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
         },
     ],
@@ -1077,128 +1097,151 @@ pub const VENDORS: &[VendorSpec] = &[
 
 // ── 全部 8 个正交用途槽位表 ───────────────────────────────────────────────────
 
+const SLOT_DRAW_IMAGE: SlotSpec = SlotSpec {
+    id: "draw_image",
+    label: "画板生图 / 改图",
+    accepted_wires: &[
+        WireKind::OpenAiImages,
+        WireKind::OpenAiChat,
+        WireKind::GeminiGenerate,
+        WireKind::DashScopeAsyncImage,
+    ],
+    accepted_legacy_protocols: &[
+        ProviderProtocolFamily::OpenRouter,
+        ProviderProtocolFamily::DashScope,
+        ProviderProtocolFamily::OpenAiCompat,
+        ProviderProtocolFamily::GeminiNative,
+        ProviderProtocolFamily::LocalGateway,
+    ],
+    // 注：`NoTokenPlanCredential` 在 `draw_image` 上仅针对 `DashScope` 协议生效，统一由 `requires_no_token_plan_for` 判定。
+    policies: &[SlotPolicy::NoTokenPlanCredential, SlotPolicy::NoFallback],
+};
+
+const SLOT_DRAW_TEXT: SlotSpec = SlotSpec {
+    id: "draw_text",
+    label: "画板文本与微调",
+    accepted_wires: &[WireKind::OpenAiChat, WireKind::GeminiGenerate],
+    accepted_legacy_protocols: &[
+        ProviderProtocolFamily::OpenRouter,
+        ProviderProtocolFamily::DashScope,
+        ProviderProtocolFamily::OpenAiCompat,
+        ProviderProtocolFamily::GeminiNative,
+        ProviderProtocolFamily::LocalGateway,
+    ],
+    policies: &[SlotPolicy::SupportsSingleLayerFallback],
+};
+
+const SLOT_LASER_FEEDBACK: SlotSpec = SlotSpec {
+    id: "laser_feedback",
+    label: "激光反馈分析",
+    accepted_wires: &[
+        WireKind::DecideOpenRouter,
+        WireKind::DecideSystemOne,
+        WireKind::LocalEngine,
+    ],
+    accepted_legacy_protocols: &[
+        ProviderProtocolFamily::OpenRouter,
+        ProviderProtocolFamily::TypeSafe,
+        ProviderProtocolFamily::LocalGateway,
+    ],
+    policies: &[SlotPolicy::OfficialOrLoopbackOnly, SlotPolicy::NoFallback],
+};
+
+const SLOT_VOICE_LLM: SlotSpec = SlotSpec {
+    id: "voice_llm",
+    label: "语音对话模型",
+    accepted_wires: &[WireKind::OpenAiChat],
+    accepted_legacy_protocols: &[
+        ProviderProtocolFamily::OpenRouter,
+        ProviderProtocolFamily::DashScope,
+        ProviderProtocolFamily::OpenAiCompat,
+        ProviderProtocolFamily::LocalGateway,
+    ],
+    policies: &[SlotPolicy::SupportsSingleLayerFallback],
+};
+
+const SLOT_VOICE_VISION: SlotSpec = SlotSpec {
+    id: "voice_vision",
+    label: "语音视觉模型",
+    accepted_wires: &[WireKind::OpenAiChat, WireKind::LocalEngine],
+    accepted_legacy_protocols: &[
+        ProviderProtocolFamily::OpenRouter,
+        ProviderProtocolFamily::DashScope,
+        ProviderProtocolFamily::OpenAiCompat,
+        ProviderProtocolFamily::LocalGateway,
+    ],
+    policies: &[SlotPolicy::NoFallback],
+};
+
+const SLOT_VOICE_TTS: SlotSpec = SlotSpec {
+    id: "voice_tts",
+    label: "语音合成 TTS",
+    accepted_wires: &[
+        WireKind::OpenAiSpeech,
+        WireKind::DashScopeTts,
+        WireKind::DoubaoTtsWs,
+        WireKind::EdgeTts,
+        WireKind::LocalEngine,
+    ],
+    accepted_legacy_protocols: &[
+        ProviderProtocolFamily::DashScope,
+        ProviderProtocolFamily::OpenAiCompat,
+        ProviderProtocolFamily::LocalGateway,
+    ],
+    policies: &[
+        SlotPolicy::NoChatOnlyGateway,
+        SlotPolicy::NoTokenPlanCredential,
+        SlotPolicy::NoFallback,
+    ],
+};
+
+const SLOT_VOICE_ASR: SlotSpec = SlotSpec {
+    id: "voice_asr",
+    label: "语音识别 ASR",
+    accepted_wires: &[
+        WireKind::OpenAiTranscribe,
+        WireKind::DashScopeAsr,
+        WireKind::DoubaoAsrWs,
+        WireKind::LocalEngine,
+    ],
+    // 按 `n240` (`url.rs` + `storage.rs`)，`voice_asr` 拒绝 `DashScope`（无 `/audio/transcriptions`）。
+    accepted_legacy_protocols: &[
+        ProviderProtocolFamily::OpenAiCompat,
+        ProviderProtocolFamily::LocalGateway,
+    ],
+    policies: &[
+        SlotPolicy::NoChatOnlyGateway,
+        SlotPolicy::NoTokenPlanCredential,
+        SlotPolicy::NoFallback,
+    ],
+};
+
+const SLOT_VOICE_JEV: SlotSpec = SlotSpec {
+    id: "voice_jev",
+    label: "语音前置筛选",
+    accepted_wires: &[
+        WireKind::DecideOpenRouter,
+        WireKind::DecideSystemOne,
+        WireKind::LocalEngine,
+    ],
+    accepted_legacy_protocols: &[
+        ProviderProtocolFamily::OpenRouter,
+        ProviderProtocolFamily::TypeSafe,
+        ProviderProtocolFamily::LocalGateway,
+    ],
+    policies: &[SlotPolicy::OfficialOrLoopbackOnly, SlotPolicy::NoFallback],
+};
+
 /// 全部 8 个正交业务用途槽位（顺序与 `ModelSlotKind`、`ALL_SLOT_KINDS`、`AI_SLOT_DEFS` 严格一致）。
 pub const SLOTS: &[SlotSpec] = &[
-    SlotSpec {
-        id: "draw_image",
-        label: "画板生图 / 改图",
-        accepted_wires: &[
-            WireKind::OpenAiImages,
-            WireKind::OpenAiChat,
-            WireKind::GeminiGenerate,
-            WireKind::DashScopeAsyncImage,
-        ],
-        accepted_legacy_protocols: &[
-            ProviderProtocolFamily::OpenRouter,
-            ProviderProtocolFamily::DashScope,
-            ProviderProtocolFamily::OpenAiCompat,
-            ProviderProtocolFamily::GeminiNative,
-            ProviderProtocolFamily::LocalGateway,
-        ],
-        policies: &[SlotPolicy::NoFallback],
-    },
-    SlotSpec {
-        id: "draw_text",
-        label: "画板文本与微调",
-        accepted_wires: &[WireKind::OpenAiChat, WireKind::GeminiGenerate],
-        accepted_legacy_protocols: &[
-            ProviderProtocolFamily::OpenRouter,
-            ProviderProtocolFamily::DashScope,
-            ProviderProtocolFamily::OpenAiCompat,
-            ProviderProtocolFamily::GeminiNative,
-            ProviderProtocolFamily::LocalGateway,
-        ],
-        policies: &[SlotPolicy::SupportsSingleLayerFallback],
-    },
-    SlotSpec {
-        id: "laser_feedback",
-        label: "激光反馈分析",
-        accepted_wires: &[
-            WireKind::DecideOpenRouter,
-            WireKind::DecideSystemOne,
-            WireKind::LocalEngine,
-        ],
-        accepted_legacy_protocols: &[
-            ProviderProtocolFamily::OpenRouter,
-            ProviderProtocolFamily::TypeSafe,
-            ProviderProtocolFamily::LocalGateway,
-        ],
-        policies: &[SlotPolicy::OfficialOrLoopbackOnly, SlotPolicy::NoFallback],
-    },
-    SlotSpec {
-        id: "voice_llm",
-        label: "语音对话模型",
-        accepted_wires: &[WireKind::OpenAiChat],
-        accepted_legacy_protocols: &[
-            ProviderProtocolFamily::OpenRouter,
-            ProviderProtocolFamily::DashScope,
-            ProviderProtocolFamily::OpenAiCompat,
-            ProviderProtocolFamily::LocalGateway,
-        ],
-        policies: &[SlotPolicy::SupportsSingleLayerFallback],
-    },
-    SlotSpec {
-        id: "voice_vision",
-        label: "语音视觉模型",
-        accepted_wires: &[WireKind::OpenAiChat, WireKind::LocalEngine],
-        accepted_legacy_protocols: &[
-            ProviderProtocolFamily::OpenRouter,
-            ProviderProtocolFamily::DashScope,
-            ProviderProtocolFamily::OpenAiCompat,
-            ProviderProtocolFamily::LocalGateway,
-        ],
-        policies: &[SlotPolicy::NoFallback],
-    },
-    SlotSpec {
-        id: "voice_tts",
-        label: "语音合成 TTS",
-        accepted_wires: &[
-            WireKind::OpenAiSpeech,
-            WireKind::DashScopeTts,
-            WireKind::DoubaoOpenSpeechWs,
-            WireKind::EdgeTts,
-            WireKind::LocalEngine,
-        ],
-        accepted_legacy_protocols: &[
-            ProviderProtocolFamily::DashScope,
-            ProviderProtocolFamily::OpenAiCompat,
-            ProviderProtocolFamily::LocalGateway,
-        ],
-        policies: &[SlotPolicy::NoChatOnlyGateway, SlotPolicy::NoFallback],
-    },
-    SlotSpec {
-        id: "voice_asr",
-        label: "语音识别 ASR",
-        accepted_wires: &[
-            WireKind::OpenAiTranscribe,
-            WireKind::DashScopeAsr,
-            WireKind::DoubaoOpenSpeechWs,
-            WireKind::LocalEngine,
-        ],
-        // 按 `n240` (`url.rs:446` + `storage.rs:1137`)，`voice_asr` 拒绝 `DashScope`（无 `/audio/transcriptions`）。
-        accepted_legacy_protocols: &[
-            ProviderProtocolFamily::OpenAiCompat,
-            ProviderProtocolFamily::LocalGateway,
-        ],
-        policies: &[SlotPolicy::NoChatOnlyGateway, SlotPolicy::NoFallback],
-    },
-    SlotSpec {
-        id: "voice_jev",
-        label: "语音前置筛选",
-        accepted_wires: &[
-            WireKind::DecideOpenRouter,
-            WireKind::DecideSystemOne,
-            WireKind::LocalEngine,
-        ],
-        // 对齐 `safety.md:197`、`api-contracts.md:407` 与 `frontend/src/aiProviders.js:226-227`；
-        // `storage.rs:1112-1135` 尚未收口 `openai_compat`/`dashscope`，待第 3 批收敛。
-        accepted_legacy_protocols: &[
-            ProviderProtocolFamily::OpenRouter,
-            ProviderProtocolFamily::TypeSafe,
-            ProviderProtocolFamily::LocalGateway,
-        ],
-        policies: &[SlotPolicy::NoFallback],
-    },
+    SLOT_DRAW_IMAGE,
+    SLOT_DRAW_TEXT,
+    SLOT_LASER_FEEDBACK,
+    SLOT_VOICE_LLM,
+    SLOT_VOICE_VISION,
+    SLOT_VOICE_TTS,
+    SLOT_VOICE_ASR,
+    SLOT_VOICE_JEV,
 ];
 
 // ── 公开纯离线查询函数（零网络、零 I/O） ─────────────────────────────────────
@@ -1225,6 +1268,429 @@ pub fn find_vendor(id: &str) -> Option<&'static VendorSpec> {
         return None;
     }
     VENDORS.iter().find(|vendor| vendor.id == needle)
+}
+
+/// 按强类型槽位枚举返回唯一真源静态规格（编译期穷举全部 8 个 `ModelSlotKind`，零查找、不可遗漏）。
+pub const fn slot_spec(slot: ModelSlotKind) -> &'static SlotSpec {
+    match slot {
+        ModelSlotKind::DrawImage => &SLOT_DRAW_IMAGE,
+        ModelSlotKind::DrawText => &SLOT_DRAW_TEXT,
+        ModelSlotKind::LaserFeedback => &SLOT_LASER_FEEDBACK,
+        ModelSlotKind::VoiceLlm => &SLOT_VOICE_LLM,
+        ModelSlotKind::VoiceVision => &SLOT_VOICE_VISION,
+        ModelSlotKind::VoiceTts => &SLOT_VOICE_TTS,
+        ModelSlotKind::VoiceAsr => &SLOT_VOICE_ASR,
+        ModelSlotKind::VoiceJev => &SLOT_VOICE_JEV,
+    }
+}
+
+/// 判断指定「用途槽位 × 协议族」是否禁用阿里云 Token Plan 套餐地址（`token-plan.*`）与 `sk-sp-` 套餐密钥。
+///
+/// 供 `storage.rs` / `registry_bridge.rs` 单点复用，与 [`SlotPolicy::NoTokenPlanCredential`] 严格对齐：
+/// - `voice_tts` 与 `voice_asr` 在全部协议下均禁用 Token Plan 凭据；
+/// - `draw_image` 在 `DashScope` 协议下禁用 Token Plan 凭据（套餐仅支持大模型对话，不支持生图）。
+pub const fn requires_no_token_plan_for(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+) -> bool {
+    matches!(slot, ModelSlotKind::VoiceTts | ModelSlotKind::VoiceAsr)
+        || matches!(
+            (slot, protocol),
+            (ModelSlotKind::DrawImage, ProviderProtocolFamily::DashScope)
+        )
+}
+
+fn validate_official_jev_model_with_prefix(
+    raw: &str,
+    prefix: &str,
+    err_msg: &'static str,
+) -> Result<(), &'static str> {
+    let trimmed = raw.trim();
+    let Some(suffix) = trimmed.strip_prefix(prefix) else {
+        return Err(err_msg);
+    };
+    if suffix.is_empty()
+        || trimmed.len() > 64
+        || suffix.contains("..")
+        || !suffix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(err_msg);
+    }
+    Ok(())
+}
+
+fn validate_official_openrouter_jev_model(model_id: &str) -> Result<(), &'static str> {
+    validate_official_jev_model_with_prefix(
+        model_id,
+        "typesafe/jev-",
+        "OpenRouter 官方模型须以 typesafe/jev- 开头（如 typesafe/jev-1.14）",
+    )
+}
+
+fn validate_official_typesafe_jev_model(model_id: &str) -> Result<(), &'static str> {
+    validate_official_jev_model_with_prefix(
+        model_id,
+        "jev-",
+        "TypeSafe 官方直连模型须以 jev- 开头（如 jev-latest，不带 typesafe/ 前缀）",
+    )
+}
+
+fn rejected_slot_protocol_message(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    base_url: &str,
+) -> String {
+    if protocol == ProviderProtocolFamily::TypeSafe {
+        return format!(
+            "TypeSafe 直连协议仅支持 Jev 决策槽位（laser_feedback / voice_jev），不能绑定到 {}",
+            slot.as_str()
+        );
+    }
+    match slot {
+        ModelSlotKind::LaserFeedback => {
+            "加工反馈槽位（laser_feedback）仅允许官方 TypeSafe、OpenRouter 或本机回环网关"
+                .to_owned()
+        }
+        ModelSlotKind::VoiceJev => {
+            if protocol == ProviderProtocolFamily::GeminiNative {
+                "语音前置筛选槽位（voice_jev）仅允许官方 TypeSafe、OpenRouter 或本机回环网关，暂不支持 Google Gemini 原生协议"
+                    .to_owned()
+            } else {
+                "语音前置筛选槽位（voice_jev）仅允许官方 TypeSafe、OpenRouter 或本机回环网关"
+                    .to_owned()
+            }
+        }
+        ModelSlotKind::VoiceLlm
+        | ModelSlotKind::VoiceVision
+        | ModelSlotKind::VoiceTts
+        | ModelSlotKind::VoiceAsr => {
+            if protocol == ProviderProtocolFamily::GeminiNative {
+                return "当前语音槽位使用 OpenAI 兼容或百炼原生接口，暂不支持 Google Gemini 原生协议"
+                    .to_owned();
+            }
+            if slot == ModelSlotKind::VoiceAsr && protocol == ProviderProtocolFamily::DashScope {
+                return validate_whisper_endpoint(protocol, base_url)
+                    .err()
+                    .unwrap_or("阿里云百炼不提供 OpenAI /audio/transcriptions 录音识别端点")
+                    .to_owned();
+            }
+            if matches!(slot, ModelSlotKind::VoiceTts | ModelSlotKind::VoiceAsr)
+                && protocol == ProviderProtocolFamily::OpenRouter
+            {
+                return format!(
+                    "槽位 {} 不支持纯对话网关 OpenRouter，请选用支持语音接口的供应商",
+                    slot.as_str()
+                );
+            }
+            format!("槽位 {} 不支持协议 {}", slot.as_str(), protocol.as_str())
+        }
+        ModelSlotKind::DrawImage | ModelSlotKind::DrawText => {
+            format!("槽位 {} 不支持协议 {}", slot.as_str(), protocol.as_str())
+        }
+    }
+}
+
+/// 唯一权威槽位准入门禁（编译期穷举全部 8 个 `ModelSlotKind`，纯离线、零网络、零数据库依赖）。
+///
+/// 统一收口写入侧（`storage.rs`）与运行侧（`registry_bridge.rs` / `jev_feedback.rs`）的槽位策略：
+/// 1. 基础地址安全校验（`validate_provider_base_url`，`LocalGateway` 额外强制本机回环主机）与通用 `model_id` 校验；
+/// 2. 协议族白名单（`slot_spec(slot).accepted_legacy_protocols`：闭合 `voice_jev` 禁 `openai_compat`/`dashscope`
+///    与 `voice_tts`/`voice_asr` 按协议族拒 `openrouter`）；
+/// 3. `GeminiNative` 单段模型名校验；
+/// 4. `SlotPolicy::OfficialOrLoopbackOnly`（`laser_feedback` 与 `voice_jev` 均强制 `OpenRouter` 官方源站 + `typesafe/jev-*`、
+///    `TypeSafe` 官方源站 + `jev-*` 或本机回环网关）；
+/// 5. 语音 `VoiceAsr`/`VoiceTts` 端点与模型门禁（`validate_whisper_endpoint`、`validate_http_audio_model`、
+///    `SlotPolicy::NoChatOnlyGateway`）；
+/// 6. `requires_no_token_plan_for(slot, protocol)` 对应的 `token-plan.*` 主机拦截（`sk-sp-` 密钥由调用方在读取密文后按同一函数拦截）。
+pub fn validate_slot_admission(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    base_url: &str,
+    model_id: &str,
+) -> Result<(), String> {
+    let parsed = validate_provider_base_url(protocol, base_url).map_err(|e| e.to_string())?;
+    if protocol == ProviderProtocolFamily::LocalGateway
+        && !parsed.host_str().is_some_and(is_loopback_host)
+    {
+        return Err(
+            "本机聚合网关（local_gateway）仅允许本机回环地址（127.0.0.1 / localhost / [::1]）"
+                .into(),
+        );
+    }
+
+    let valid_model = validate_model_id(model_id).map_err(str::to_owned)?;
+    let spec = slot_spec(slot);
+
+    if !spec.accepted_legacy_protocols.contains(&protocol) {
+        return Err(rejected_slot_protocol_message(slot, protocol, base_url));
+    }
+
+    if protocol == ProviderProtocolFamily::GeminiNative {
+        validate_gemini_model_id(valid_model).map_err(str::to_owned)?;
+    }
+
+    if spec.policies.contains(&SlotPolicy::OfficialOrLoopbackOnly) {
+        let slot_name = match slot {
+            ModelSlotKind::LaserFeedback => "加工反馈槽位（laser_feedback）",
+            ModelSlotKind::VoiceJev => "语音前置筛选槽位（voice_jev）",
+            ModelSlotKind::DrawImage
+            | ModelSlotKind::DrawText
+            | ModelSlotKind::VoiceLlm
+            | ModelSlotKind::VoiceVision
+            | ModelSlotKind::VoiceTts
+            | ModelSlotKind::VoiceAsr => spec.label,
+        };
+        match protocol {
+            ProviderProtocolFamily::OpenRouter => {
+                if !is_openrouter_https_url(base_url) {
+                    return Err(format!(
+                        "{slot_name}云端模式仅允许官方 https://openrouter.ai 源站"
+                    ));
+                }
+                validate_official_openrouter_jev_model(valid_model).map_err(str::to_owned)?;
+            }
+            ProviderProtocolFamily::TypeSafe => {
+                if !is_typesafe_https_url(base_url) {
+                    return Err("TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 源站".into());
+                }
+                validate_official_typesafe_jev_model(valid_model).map_err(str::to_owned)?;
+            }
+            ProviderProtocolFamily::LocalGateway => {
+                if has_local_gateway_decision_operation_suffix(&parsed) {
+                    return Err(
+                        "本机网关决策槽位请填基础地址（如 http://127.0.0.1:3425/v1），不要包含操作后缀"
+                            .into(),
+                    );
+                }
+            }
+            ProviderProtocolFamily::OpenAiCompat
+            | ProviderProtocolFamily::DashScope
+            | ProviderProtocolFamily::GeminiNative => {
+                return Err(format!(
+                    "{slot_name}仅允许官方 TypeSafe、OpenRouter 或本机回环网关"
+                ));
+            }
+        }
+    }
+
+    match slot {
+        ModelSlotKind::VoiceAsr => {
+            validate_whisper_endpoint(protocol, base_url).map_err(str::to_owned)?;
+            validate_http_audio_model(valid_model).map_err(str::to_owned)?;
+        }
+        ModelSlotKind::VoiceTts => {
+            validate_http_audio_model(valid_model).map_err(str::to_owned)?;
+        }
+        ModelSlotKind::DrawImage
+        | ModelSlotKind::DrawText
+        | ModelSlotKind::LaserFeedback
+        | ModelSlotKind::VoiceLlm
+        | ModelSlotKind::VoiceVision
+        | ModelSlotKind::VoiceJev => {}
+    }
+
+    if spec.policies.contains(&SlotPolicy::NoChatOnlyGateway)
+        && let Some(gateway) = chat_only_gateway_name(base_url)
+    {
+        return Err(format!(
+            "槽位 {} 不支持纯对话网关 {gateway}，请选用支持语音接口的供应商",
+            slot.as_str()
+        ));
+    }
+
+    if requires_no_token_plan_for(slot, protocol) && is_token_plan_host(base_url) {
+        return Err(format!(
+            "槽位 {} 不支持阿里云 Token Plan 套餐地址（仅大模型对话可用），请换用按量付费地址与 sk- 密钥",
+            slot.as_str()
+        ));
+    }
+
+    Ok(())
+}
+
+fn compat_chat_completions_url(
+    protocol: ProviderProtocolFamily,
+    cleaned_base_url: &str,
+) -> Result<String, String> {
+    match protocol {
+        ProviderProtocolFamily::DashScope => {
+            let api_base = dashscope_api_base_url(cleaned_base_url);
+            let prefix = api_base
+                .strip_suffix("/api/v1")
+                .unwrap_or(cleaned_base_url)
+                .trim_end_matches('/');
+            Ok(format!("{prefix}/compatible-mode/v1/chat/completions"))
+        }
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::LocalGateway => {
+            let base = llm_base_url(cleaned_base_url);
+            if base.is_empty() {
+                return Err("接口地址为空".into());
+            }
+            Ok(format!("{base}/chat/completions"))
+        }
+        ProviderProtocolFamily::TypeSafe | ProviderProtocolFamily::GeminiNative => Err(format!(
+            "协议 {} 不支持 OpenAI 兼容 /chat/completions 端点",
+            protocol.as_str()
+        )),
+    }
+}
+
+const LOCAL_GATEWAY_DECISION_FORBIDDEN_SUFFIXES: &[&str] = &[
+    "/chat/completions",
+    "/images/generations",
+    "/images/edits",
+    "/audio/transcriptions",
+    "/audio/speech",
+    "/api/show",
+    "/api/tags",
+    "/models",
+    "/systemone",
+    "/decisions",
+];
+
+fn has_local_gateway_decision_operation_suffix(parsed: &Url) -> bool {
+    let lower_path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
+    LOCAL_GATEWAY_DECISION_FORBIDDEN_SUFFIXES
+        .iter()
+        .any(|suffix| lower_path.ends_with(suffix))
+}
+
+fn local_gateway_decision_url(cleaned_base_url: &str) -> String {
+    format!("{}/systemone", cleaned_base_url.trim_end_matches('/'))
+}
+
+fn idempotent_gemini_generate_content_url(
+    cleaned_base_url: &str,
+    model_id: &str,
+) -> Result<String, String> {
+    let base = if let Some((prefix, tail)) = cleaned_base_url.rsplit_once("/v1beta/models/")
+        && let Some((model_seg, action)) = tail.split_once(':')
+        && matches!(action, "generateContent" | "streamGenerateContent")
+        && validate_gemini_model_id(model_seg).is_ok()
+    {
+        prefix
+    } else {
+        cleaned_base_url
+    };
+    gemini_generate_content_url(base, model_id)
+}
+
+/// 单一权威槽位有效请求 URL 推导器（编译期穷举全部 8 个 `ModelSlotKind`）。
+///
+/// 始终先执行 [`validate_slot_admission`] 防止任何协议、源站、模型或纯对话网关绕过：
+/// - `VoiceLlm` / `VoiceVision`：OpenAI 兼容 `.../chat/completions`（`DashScope` 归一为 `.../compatible-mode/v1/chat/completions`）；
+/// - `VoiceJev` / `LaserFeedback`：`TypeSafe` 固定 `https://api.typesafe.ai/v1/systemone`，
+///   `OpenRouter` 官方固定 `https://openrouter.ai/api/alpha/decisions`，
+///   `LocalGateway` 须填基础地址（拒绝操作后缀以防与绑定范围指纹失配）后拼 `/systemone`；
+/// - `VoiceAsr`：`OpenAiCompat` / `LocalGateway` 复用 [`asr_full_url`]；
+/// - `VoiceTts`：`DashScope` 复用 [`dashscope_tts_url_for_model`]，`OpenAiCompat` / `LocalGateway` 复用 [`tts_full_url`]；
+/// - `DrawText`：`DashScope` 走 `.../compatible-mode/v1/chat/completions`，`GeminiNative` 走 `:generateContent`，其余走 `.../chat/completions`；
+/// - `DrawImage`：`DashScope` 归一为 `.../api/v1` 基础端点、`GeminiNative` 走 `:generateContent`，其余返回清洗后基础端点，
+///   最终异步生图 / 改图 / 多模态方言子路径交由 `draw_ai_cloud` 按 `(ImageApiDialect, is_edit, model)` 继续分派。
+pub fn resolve_slot_effective_url(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    base_url: &str,
+    model_id: &str,
+) -> Result<String, String> {
+    validate_slot_admission(slot, protocol, base_url, model_id)?;
+    let valid_model = model_id.trim();
+    let cleaned = clean_scheme_and_whitespace(base_url);
+    if cleaned.is_empty() {
+        return Err("接口地址为空".into());
+    }
+
+    match slot {
+        ModelSlotKind::VoiceLlm | ModelSlotKind::VoiceVision => {
+            compat_chat_completions_url(protocol, &cleaned)
+        }
+        ModelSlotKind::VoiceJev | ModelSlotKind::LaserFeedback => match protocol {
+            ProviderProtocolFamily::TypeSafe => Ok(TYPESAFE_SYSTEMONE_URL.to_owned()),
+            ProviderProtocolFamily::OpenRouter => Ok(OPENROUTER_DECISIONS_URL.to_owned()),
+            ProviderProtocolFamily::LocalGateway => Ok(local_gateway_decision_url(&cleaned)),
+            ProviderProtocolFamily::OpenAiCompat
+            | ProviderProtocolFamily::DashScope
+            | ProviderProtocolFamily::GeminiNative => Err(format!(
+                "槽位 {} 不支持协议 {}",
+                slot.as_str(),
+                protocol.as_str()
+            )),
+        },
+        ModelSlotKind::VoiceAsr => match protocol {
+            ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
+                let full = asr_full_url(&cleaned);
+                if full.is_empty() {
+                    return Err("语音识别地址为空".into());
+                }
+                Ok(full)
+            }
+            ProviderProtocolFamily::OpenRouter
+            | ProviderProtocolFamily::TypeSafe
+            | ProviderProtocolFamily::DashScope
+            | ProviderProtocolFamily::GeminiNative => Err(format!(
+                "槽位 {} 不支持协议 {}",
+                slot.as_str(),
+                protocol.as_str()
+            )),
+        },
+        ModelSlotKind::VoiceTts => match protocol {
+            ProviderProtocolFamily::DashScope => {
+                let full = dashscope_tts_url_for_model(&cleaned, valid_model);
+                if full.is_empty() {
+                    return Err("千问语音合成地址为空".into());
+                }
+                Ok(full)
+            }
+            ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
+                let full = tts_full_url(&cleaned);
+                if full.is_empty() {
+                    return Err("语音合成地址为空".into());
+                }
+                Ok(full)
+            }
+            ProviderProtocolFamily::OpenRouter
+            | ProviderProtocolFamily::TypeSafe
+            | ProviderProtocolFamily::GeminiNative => Err(format!(
+                "槽位 {} 不支持协议 {}",
+                slot.as_str(),
+                protocol.as_str()
+            )),
+        },
+        ModelSlotKind::DrawText => match protocol {
+            ProviderProtocolFamily::GeminiNative => {
+                idempotent_gemini_generate_content_url(&cleaned, valid_model)
+            }
+            ProviderProtocolFamily::OpenRouter
+            | ProviderProtocolFamily::DashScope
+            | ProviderProtocolFamily::OpenAiCompat
+            | ProviderProtocolFamily::LocalGateway => {
+                compat_chat_completions_url(protocol, &cleaned)
+            }
+            ProviderProtocolFamily::TypeSafe => Err(format!(
+                "槽位 {} 不支持协议 {}",
+                slot.as_str(),
+                protocol.as_str()
+            )),
+        },
+        ModelSlotKind::DrawImage => match protocol {
+            ProviderProtocolFamily::DashScope => Ok(dashscope_api_base_url(&cleaned)),
+            ProviderProtocolFamily::GeminiNative => {
+                idempotent_gemini_generate_content_url(&cleaned, valid_model)
+            }
+            ProviderProtocolFamily::OpenRouter
+            | ProviderProtocolFamily::OpenAiCompat
+            | ProviderProtocolFamily::LocalGateway => Ok(cleaned),
+            ProviderProtocolFamily::TypeSafe => Err(format!(
+                "槽位 {} 不支持协议 {}",
+                slot.as_str(),
+                protocol.as_str()
+            )),
+        },
+    }
 }
 
 /// 按不可变槽位 ID 精确查找槽位定义。
@@ -1309,25 +1775,6 @@ fn path_matches_endpoint(in_path: &str, ep_path: &str) -> Option<(u8, usize)> {
         return Some((1, 0));
     }
     None
-}
-
-fn has_forbidden_secret_query(parsed: &Url) -> bool {
-    const SECRET_KEYS: &[&str] = &[
-        "key",
-        "api_key",
-        "apikey",
-        "token",
-        "access_token",
-        "auth",
-        "secret",
-        "password",
-        "x-goog-api-key",
-        "x-api-key",
-    ];
-    parsed.query_pairs().any(|(k, _)| {
-        let lower = k.to_ascii_lowercase();
-        SECRET_KEYS.contains(&lower.as_str())
-    })
 }
 
 /// 纯离线按源站（协议 + 主机 + 有效端口）与路径前缀匹配目录中的 `(厂商, 区域)`。
@@ -1495,7 +1942,20 @@ mod tests {
                 wire.as_str()
             );
         }
-        assert_eq!(wires().len(), 13);
+        assert_eq!(wires().len(), 14);
+
+        let doubao = find_vendor("doubao").expect("doubao 厂商必须存在");
+        let doubao_wires: Vec<WireKind> = doubao
+            .regions
+            .iter()
+            .flat_map(|r| r.endpoints.iter().map(|ep| ep.wire))
+            .collect();
+        assert_eq!(
+            doubao_wires,
+            vec![WireKind::DoubaoAsrWs, WireKind::DoubaoTtsWs]
+        );
+        assert!(WireKind::DoubaoAsrWs.is_websocket());
+        assert!(WireKind::DoubaoTtsWs.is_websocket());
     }
 
     #[test]
@@ -1685,19 +2145,35 @@ mod tests {
             );
         }
 
-        // voice_asr 排除 DashScope（n240）
-        let asr = find_slot("voice_asr").unwrap();
+        // voice_asr 排除 DashScope（n240），豆包线型精确拆分到 voice_asr / voice_tts
+        let asr = slot_spec(ModelSlotKind::VoiceAsr);
+        let tts = slot_spec(ModelSlotKind::VoiceTts);
+        let draw_image = slot_spec(ModelSlotKind::DrawImage);
+        let laser_feedback = slot_spec(ModelSlotKind::LaserFeedback);
+        let voice_jev = slot_spec(ModelSlotKind::VoiceJev);
+
         assert!(!asr.accepted_legacy_protocols.contains(&DashScope));
+        assert!(asr.accepted_wires.contains(&WireKind::DoubaoAsrWs));
+        assert!(!asr.accepted_wires.contains(&WireKind::DoubaoTtsWs));
+        assert!(tts.accepted_wires.contains(&WireKind::DoubaoTtsWs));
+        assert!(!tts.accepted_wires.contains(&WireKind::DoubaoAsrWs));
+
         assert!(asr.policies.contains(&SlotPolicy::NoChatOnlyGateway));
+        assert!(tts.policies.contains(&SlotPolicy::NoChatOnlyGateway));
+        assert!(asr.policies.contains(&SlotPolicy::NoTokenPlanCredential));
+        assert!(tts.policies.contains(&SlotPolicy::NoTokenPlanCredential));
         assert!(
-            find_slot("voice_tts")
-                .unwrap()
+            draw_image
                 .policies
-                .contains(&SlotPolicy::NoChatOnlyGateway)
+                .contains(&SlotPolicy::NoTokenPlanCredential)
         );
         assert!(
-            find_slot("laser_feedback")
-                .unwrap()
+            laser_feedback
+                .policies
+                .contains(&SlotPolicy::OfficialOrLoopbackOnly)
+        );
+        assert!(
+            voice_jev
                 .policies
                 .contains(&SlotPolicy::OfficialOrLoopbackOnly)
         );
@@ -1855,6 +2331,9 @@ mod tests {
             "https://openrouter.ai.evil.example/api/v1",
             "https://user:pass@openrouter.ai/api/v1",
             "https://openrouter.ai/api/v1?key=demo123",
+            "https://openrouter.ai/api/v1?api-key=demo123",
+            "https://openrouter.ai/api/v1?API-KEY=demo123",
+            "https://api.openai.com/v1?api-key=demo123",
             "https://openrouter.ai/api/v1#frag",
             "https://openrouter.ai/api/v1/../models",
             "https://openrouter.ai/api/v10",
@@ -1871,14 +2350,14 @@ mod tests {
         assert_eq!(snapshot.version, 1);
         assert_eq!(snapshot.vendors.len(), 17);
         assert_eq!(snapshot.slots.len(), 8);
-        assert_eq!(snapshot.wires.len(), 13);
+        assert_eq!(snapshot.wires.len(), 14);
 
         let value =
             serde_json::to_value(snapshot).expect("CatalogSnapshot 必须能完整序列化为 JSON");
         assert_eq!(value["version"], 1);
         assert_eq!(value["vendors"].as_array().map(Vec::len), Some(17));
         assert_eq!(value["slots"].as_array().map(Vec::len), Some(8));
-        assert_eq!(value["wires"].as_array().map(Vec::len), Some(13));
+        assert_eq!(value["wires"].as_array().map(Vec::len), Some(14));
 
         // 核验全部枚举的显式 snake_case 序列化名
         assert_eq!(
@@ -1892,7 +2371,8 @@ mod tests {
                 "openai_transcribe",
                 "dashscope_tts",
                 "dashscope_asr",
-                "doubao_openspeech_ws",
+                "doubao_asr_ws",
+                "doubao_tts_ws",
                 "edge_tts",
                 "local_engine",
                 "decide_openrouter",
@@ -1928,6 +2408,7 @@ mod tests {
             serde_json::to_value([
                 SlotPolicy::OfficialOrLoopbackOnly,
                 SlotPolicy::NoChatOnlyGateway,
+                SlotPolicy::NoTokenPlanCredential,
                 SlotPolicy::NoFallback,
                 SlotPolicy::SupportsSingleLayerFallback,
             ])
@@ -1935,6 +2416,7 @@ mod tests {
             serde_json::json!([
                 "official_or_loopback_only",
                 "no_chat_only_gateway",
+                "no_token_plan_credential",
                 "no_fallback",
                 "supports_single_layer_fallback"
             ])
@@ -1960,5 +2442,700 @@ mod tests {
 
         assert_eq!(find_vendor("nonexistent"), None);
         assert_eq!(find_slot("nonexistent"), None);
+    }
+
+    #[test]
+    fn slot_spec_and_requires_no_token_plan_for_exhaust_all_eight_slots_and_six_protocols() {
+        use ModelSlotKind::{
+            DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
+        };
+        use ProviderProtocolFamily::{
+            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+        };
+
+        const ALL_SLOTS: [ModelSlotKind; 8] = [
+            DrawImage,
+            DrawText,
+            LaserFeedback,
+            VoiceLlm,
+            VoiceVision,
+            VoiceTts,
+            VoiceAsr,
+            VoiceJev,
+        ];
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 6] = [
+            OpenRouter,
+            TypeSafe,
+            OpenAiCompat,
+            DashScope,
+            GeminiNative,
+            LocalGateway,
+        ];
+
+        for (idx, slot) in ALL_SLOTS.iter().copied().enumerate() {
+            let spec = slot_spec(slot);
+            assert_eq!(spec.id, slot.as_str());
+            assert_eq!(spec, &SLOTS[idx]);
+            assert_eq!(find_slot(slot.as_str()), Some(spec));
+
+            for protocol in ALL_PROTOCOLS {
+                let expected = matches!(slot, VoiceTts | VoiceAsr)
+                    || (slot == DrawImage && protocol == DashScope);
+                assert_eq!(
+                    requires_no_token_plan_for(slot, protocol),
+                    expected,
+                    "requires_no_token_plan_for 偏离预期: ({slot:?}, {protocol:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validate_slot_admission_enforces_48_cell_matrix_and_c4_c5_token_plan_and_official_rules() {
+        use ModelSlotKind::{
+            DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
+        };
+        use ProviderProtocolFamily::{
+            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+        };
+
+        const ALL_SLOTS: [ModelSlotKind; 8] = [
+            DrawImage,
+            DrawText,
+            LaserFeedback,
+            VoiceLlm,
+            VoiceVision,
+            VoiceTts,
+            VoiceAsr,
+            VoiceJev,
+        ];
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 6] = [
+            OpenRouter,
+            TypeSafe,
+            OpenAiCompat,
+            DashScope,
+            GeminiNative,
+            LocalGateway,
+        ];
+
+        let sample_model =
+            |protocol: ProviderProtocolFamily, slot: ModelSlotKind| match (protocol, slot) {
+                (OpenRouter, LaserFeedback | VoiceJev) => "typesafe/jev-1.14",
+                (TypeSafe, _) => "jev-latest",
+                (GeminiNative, DrawImage) => "gemini-2.5-flash-image",
+                (GeminiNative, _) => "gemini-2.5-flash",
+                (DashScope, VoiceTts) => "qwen3-tts-flash",
+                (_, VoiceTts) => "tts-1",
+                (_, VoiceAsr) => "whisper-1",
+                (DashScope, DrawImage) => "wan2.7-image",
+                (_, DrawImage) => "gpt-image-1",
+                _ => "gpt-4o-mini",
+            };
+
+        let mut allowed = 0usize;
+        let mut rejected = 0usize;
+        for protocol in ALL_PROTOCOLS {
+            for slot in ALL_SLOTS {
+                let model = sample_model(protocol, slot);
+                let res =
+                    validate_slot_admission(slot, protocol, protocol.default_base_url(), model);
+                let should_allow = slot_spec(slot)
+                    .accepted_legacy_protocols
+                    .contains(&protocol);
+                assert_eq!(
+                    res.is_ok(),
+                    should_allow,
+                    "48 格准入矩阵失配 ({protocol:?} × {slot:?}, model={model}): {res:?}"
+                );
+                if should_allow {
+                    allowed += 1;
+                } else {
+                    rejected += 1;
+                }
+            }
+        }
+        // C4 收口 voice_jev 对 OpenAiCompat/DashScope 后：29 放行 + 19 拒绝 = 48 格
+        assert_eq!(allowed, 29);
+        assert_eq!(rejected, 19);
+
+        // C4：voice_jev 严格仅允许官方 TypeSafe / OpenRouter 或本机回环，拒绝 OpenAiCompat / DashScope / GeminiNative 及非官方源站 / 错模型前缀
+        for (protocol, url, model, expect_contains) in [
+            (
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "typesafe/jev-1.14",
+                "仅允许官方 TypeSafe、OpenRouter 或本机回环网关",
+            ),
+            (
+                DashScope,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen-plus",
+                "仅允许官方 TypeSafe、OpenRouter 或本机回环网关",
+            ),
+            (
+                GeminiNative,
+                "https://generativelanguage.googleapis.com",
+                "gemini-2.5-flash",
+                "暂不支持 Google Gemini 原生协议",
+            ),
+            (
+                OpenRouter,
+                "https://relay.example.com/api/v1",
+                "typesafe/jev-1.14",
+                "仅允许官方 https://openrouter.ai 源站",
+            ),
+            (
+                OpenRouter,
+                "https://openrouter.ai/api/v1",
+                "google/gemini-2.5-flash",
+                "OpenRouter 官方模型须以 typesafe/jev- 开头",
+            ),
+            (
+                OpenRouter,
+                "https://openrouter.ai/api/v1",
+                "jev-latest",
+                "OpenRouter 官方模型须以 typesafe/jev- 开头",
+            ),
+            (
+                TypeSafe,
+                "https://relay.example.com/v1",
+                "jev-latest",
+                "仅允许官方 https://api.typesafe.ai 源站",
+            ),
+            (
+                TypeSafe,
+                "https://api.typesafe.ai/v1",
+                "typesafe/jev-1.14",
+                "TypeSafe 官方直连模型须以 jev- 开头",
+            ),
+            (
+                LocalGateway,
+                "https://evil.example.com/v1",
+                "onejev_1_6_4b",
+                "仅允许本机回环地址",
+            ),
+        ] {
+            let err = validate_slot_admission(VoiceJev, protocol, url, model).unwrap_err();
+            assert!(
+                err.contains(expect_contains),
+                "C4 voice_jev ({protocol:?}, {url}, {model}) 期望包含 `{expect_contains}`，实际 `{err}`"
+            );
+            // 同步核对 laser_feedback 具有完全一致的官方/回环策略（除 GeminiNative 提示语不含语音前缀）
+            assert!(
+                validate_slot_admission(LaserFeedback, protocol, url, model).is_err(),
+                "laser_feedback 应同步拒绝 ({protocol:?}, {url}, {model})"
+            );
+        }
+
+        // C5：voice_tts / voice_asr 按协议族拒绝 OpenRouter（即便使用自定义中转 URL 亦被拦截）
+        for slot in [VoiceTts, VoiceAsr] {
+            for url in [
+                "https://openrouter.ai/api/v1",
+                "https://relay.example.com/api/v1",
+            ] {
+                let err = validate_slot_admission(slot, OpenRouter, url, "tts-1").unwrap_err();
+                assert!(
+                    err.contains("纯对话网关 OpenRouter"),
+                    "C5 {slot:?} ({url}) 应按协议族拒 OpenRouter: {err}"
+                );
+            }
+        }
+
+        // voice_asr 拒绝 DashScope 及百炼兼容域名、-realtime / -filetrans 与纯对话网关
+        for (protocol, url, model, expect_contains) in [
+            (
+                DashScope,
+                "https://relay.example.com/compatible-mode/v1",
+                "qwen3-asr-flash",
+                "/audio/transcriptions",
+            ),
+            (
+                OpenAiCompat,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                "whisper-1",
+                "/audio/transcriptions",
+            ),
+            (
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "qwen3-asr-flash-realtime",
+                "-realtime",
+            ),
+            (
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "paraformer-filetrans-v2",
+                "-filetrans",
+            ),
+            (
+                OpenAiCompat,
+                "https://api.deepseek.com/v1",
+                "whisper-1",
+                "纯对话网关 DeepSeek 官方 API",
+            ),
+            (
+                OpenAiCompat,
+                "https://api.cline.bot/api/v1",
+                "whisper-1",
+                "纯对话网关 Cline (api.cline.bot)",
+            ),
+        ] {
+            let err = validate_slot_admission(VoiceAsr, protocol, url, model).unwrap_err();
+            assert!(
+                err.contains(expect_contains),
+                "voice_asr ({protocol:?}, {url}, {model}) 期望包含 `{expect_contains}`，实际 `{err}`"
+            );
+        }
+
+        // NoTokenPlanCredential：draw_image (DashScope) 与 voice_tts / voice_asr 拒 token-plan.*，文本槽放行
+        let tp_url = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1";
+        assert!(
+            validate_slot_admission(DrawImage, DashScope, tp_url, "wan2.7-image")
+                .unwrap_err()
+                .contains("Token Plan")
+        );
+        assert!(
+            validate_slot_admission(
+                DrawImage,
+                DashScope,
+                "https://token-plan.relay.example",
+                "qwen-image-plus"
+            )
+            .unwrap_err()
+            .contains("Token Plan")
+        );
+        assert!(
+            validate_slot_admission(VoiceTts, DashScope, tp_url, "qwen3-tts-flash")
+                .unwrap_err()
+                .contains("Token Plan")
+        );
+        assert!(
+            validate_slot_admission(
+                VoiceTts,
+                OpenAiCompat,
+                "https://ark.cn-beijing.volces.com/api/coding/v3",
+                "tts-1"
+            )
+            .unwrap_err()
+            .contains("纯对话网关 该 Coding / Token Plan 专属端点")
+        );
+        assert!(validate_slot_admission(VoiceLlm, DashScope, tp_url, "qwen-plus").is_ok());
+        assert!(validate_slot_admission(DrawText, DashScope, tp_url, "qwen-plus").is_ok());
+
+        // 基础 URL 与模型 ID 安全边界（空串、明文非回环 HTTP、查询串、路径穿越、非法 Gemini 模型名）
+        assert!(validate_slot_admission(VoiceLlm, OpenAiCompat, "", "gpt-4o").is_err());
+        assert!(
+            validate_slot_admission(VoiceLlm, OpenAiCompat, "http://api.openai.com/v1", "gpt-4o")
+                .is_err()
+        );
+        assert!(
+            validate_slot_admission(
+                VoiceLlm,
+                OpenAiCompat,
+                "https://api.openai.com/v1?api-key=secret",
+                "gpt-4o"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_slot_admission(
+                VoiceLlm,
+                OpenAiCompat,
+                "https://api.openai.com/v1/../admin",
+                "gpt-4o"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_slot_admission(
+                DrawImage,
+                GeminiNative,
+                "https://generativelanguage.googleapis.com",
+                "bad/model:inject"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn resolve_slot_effective_url_covers_all_eight_slots_c6_idempotency_and_scope_parity() {
+        use crate::url::{compute_binding_scope, compute_effective_request_scope};
+        use ModelSlotKind::{
+            DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
+        };
+        use ProviderProtocolFamily::{
+            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+        };
+
+        // 穷举全部 8 个槽位 × 代表性允许协议的精确有效 URL（同时验证幂等性与 CredentialBindingScope 闭环）
+        let cases: &[(ModelSlotKind, ProviderProtocolFamily, &str, &str, &str)] = &[
+            // 1) VoiceLlm
+            (
+                VoiceLlm,
+                OpenRouter,
+                "https://openrouter.ai/api/v1",
+                "openai/gpt-4o-mini",
+                "https://openrouter.ai/api/v1/chat/completions",
+            ),
+            (
+                VoiceLlm,
+                DashScope,
+                "https://dashscope.aliyuncs.com",
+                "qwen-plus",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            ),
+            (
+                VoiceLlm,
+                DashScope,
+                "https://relay.example/tenant-a/api/v1",
+                "qwen-plus",
+                "https://relay.example/tenant-a/compatible-mode/v1/chat/completions",
+            ),
+            (
+                VoiceLlm,
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "gpt-4o-mini",
+                "https://api.openai.com/v1/chat/completions",
+            ),
+            (
+                VoiceLlm,
+                LocalGateway,
+                "http://127.0.0.1:3425/v1",
+                "qwen2.5:7b",
+                "http://127.0.0.1:3425/v1/chat/completions",
+            ),
+            // 2) VoiceVision
+            (
+                VoiceVision,
+                DashScope,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen3-omni-flash",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            ),
+            (
+                VoiceVision,
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "gpt-4o",
+                "https://api.openai.com/v1/chat/completions",
+            ),
+            // 3) VoiceJev & 4) LaserFeedback
+            (
+                VoiceJev,
+                TypeSafe,
+                "https://api.typesafe.ai/v1",
+                "jev-latest",
+                "https://api.typesafe.ai/v1/systemone",
+            ),
+            (
+                LaserFeedback,
+                TypeSafe,
+                "https://api.typesafe.ai",
+                "jev-1.14",
+                "https://api.typesafe.ai/v1/systemone",
+            ),
+            (
+                VoiceJev,
+                OpenRouter,
+                "https://openrouter.ai/api/v1",
+                "typesafe/jev-1.14",
+                "https://openrouter.ai/api/alpha/decisions",
+            ),
+            (
+                LaserFeedback,
+                OpenRouter,
+                "https://openrouter.ai",
+                "typesafe/jev-1.13",
+                "https://openrouter.ai/api/alpha/decisions",
+            ),
+            (
+                VoiceJev,
+                LocalGateway,
+                "http://127.0.0.1:18090/v1",
+                "onejev_1_6_4b",
+                "http://127.0.0.1:18090/v1/systemone",
+            ),
+            (
+                LaserFeedback,
+                LocalGateway,
+                "http://127.0.0.1:18088",
+                "onejev-local",
+                "http://127.0.0.1:18088/systemone",
+            ),
+            (
+                VoiceJev,
+                LocalGateway,
+                "http://[::1]:18090/v1",
+                "laya_multilingual",
+                "http://[::1]:18090/v1/systemone",
+            ),
+            (
+                LaserFeedback,
+                LocalGateway,
+                "http://127.0.0.1:3000/tenant/v1",
+                "onejev_1_6_4b",
+                "http://127.0.0.1:3000/tenant/v1/systemone",
+            ),
+            // 5) VoiceAsr
+            (
+                VoiceAsr,
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "whisper-1",
+                "https://api.openai.com/v1/audio/transcriptions",
+            ),
+            (
+                VoiceAsr,
+                LocalGateway,
+                "http://127.0.0.1:3425/v1",
+                "whisper-large-v3",
+                "http://127.0.0.1:3425/v1/audio/transcriptions",
+            ),
+            // 6) VoiceTts（DashScope 多模态 vs SpeechSynthesizer + OpenAiCompat / LocalGateway）
+            (
+                VoiceTts,
+                DashScope,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen3-tts-flash",
+                "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+            ),
+            (
+                VoiceTts,
+                DashScope,
+                "https://relay.example/tenant-a/compatible-mode/v1",
+                "cosyvoice-v3.5-flash",
+                "https://relay.example/tenant-a/api/v1/services/audio/tts/SpeechSynthesizer",
+            ),
+            (
+                VoiceTts,
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "tts-1",
+                "https://api.openai.com/v1/audio/speech",
+            ),
+            (
+                VoiceTts,
+                LocalGateway,
+                "http://127.0.0.1:3425/v1",
+                "kokoro-v1",
+                "http://127.0.0.1:3425/v1/audio/speech",
+            ),
+            // 7) DrawText
+            (
+                DrawText,
+                OpenRouter,
+                "https://openrouter.ai/api/v1",
+                "openai/gpt-4o-mini",
+                "https://openrouter.ai/api/v1/chat/completions",
+            ),
+            (
+                DrawText,
+                DashScope,
+                "https://dashscope.aliyuncs.com",
+                "qwen-plus",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            ),
+            (
+                DrawText,
+                GeminiNative,
+                "https://generativelanguage.googleapis.com",
+                "gemini-2.5-flash",
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            ),
+            (
+                DrawText,
+                GeminiNative,
+                "https://relay.example/gemini-proxy/v1beta",
+                "models/gemini-2.5-flash",
+                "https://relay.example/gemini-proxy/v1beta/models/gemini-2.5-flash:generateContent",
+            ),
+            (
+                DrawText,
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "gpt-4o-mini",
+                "https://api.openai.com/v1/chat/completions",
+            ),
+            (
+                DrawText,
+                LocalGateway,
+                "http://127.0.0.1:3425/v1",
+                "qwen2.5:7b",
+                "http://127.0.0.1:3425/v1/chat/completions",
+            ),
+            // 8) DrawImage（保留基础端点供 draw_ai_cloud 按方言与生图/改图继续分派）
+            (
+                DrawImage,
+                OpenRouter,
+                "https://openrouter.ai/api/v1/",
+                "openai/gpt-image-1",
+                "https://openrouter.ai/api/v1",
+            ),
+            (
+                DrawImage,
+                DashScope,
+                "https://relay.example/tenant-a/compatible-mode/v1",
+                "wan2.7-image",
+                "https://relay.example/tenant-a/api/v1",
+            ),
+            (
+                DrawImage,
+                GeminiNative,
+                "https://generativelanguage.googleapis.com/v1beta",
+                "gemini-2.5-flash-image",
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent",
+            ),
+            (
+                DrawImage,
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "gpt-image-1",
+                "https://api.openai.com/v1",
+            ),
+            (
+                DrawImage,
+                LocalGateway,
+                "http://127.0.0.1:3425/v1",
+                "flux-dev",
+                "http://127.0.0.1:3425/v1",
+            ),
+        ];
+
+        let mut covered_slots = HashSet::new();
+        for &(slot, protocol, base_url, model_id, expected_url) in cases {
+            covered_slots.insert(slot);
+            let resolved = resolve_slot_effective_url(slot, protocol, base_url, model_id)
+                .unwrap_or_else(|e| {
+                    panic!("预期解析成功 ({slot:?}, {protocol:?}, {base_url}, {model_id}): {e}")
+                });
+            assert_eq!(
+                resolved, expected_url,
+                "resolve_slot_effective_url 偏离预期 ({slot:?}, {protocol:?}, {base_url})"
+            );
+
+            // 幂等性 / 尾缀门禁：LocalGateway 决策槽位禁止带 `/systemone` 操作后缀作为基础地址，其余槽位再次喂入结果须保持幂等
+            if matches!((slot, protocol), (VoiceJev | LaserFeedback, LocalGateway)) {
+                let err =
+                    resolve_slot_effective_url(slot, protocol, &resolved, model_id).unwrap_err();
+                assert_eq!(
+                    err,
+                    "本机网关决策槽位请填基础地址（如 http://127.0.0.1:3425/v1），不要包含操作后缀"
+                );
+            } else {
+                let again = resolve_slot_effective_url(slot, protocol, &resolved, model_id)
+                    .unwrap_or_else(|e| panic!("二次幂等解析失败 ({slot:?}, {protocol:?}): {e}"));
+                assert_eq!(
+                    again, resolved,
+                    "resolve_slot_effective_url 非幂等 ({slot:?}, {protocol:?})"
+                );
+            }
+
+            // 范围一致性（断言 A01）：从 base_url 派生的绑定范围必须与发网前重算的有效请求范围一致
+            let binding_scope = compute_binding_scope(protocol, base_url).unwrap();
+            let effective_scope = compute_effective_request_scope(protocol, &resolved).unwrap();
+            assert_eq!(
+                effective_scope, binding_scope,
+                "有效请求 URL 范围漂移 ({slot:?}, {protocol:?}, {base_url} -> {resolved})"
+            );
+        }
+        assert_eq!(covered_slots.len(), 8, "必须覆盖全部 8 个业务槽位");
+
+        // I-1 / C6：LocalGateway 决策槽位拒绝以操作后缀结尾的基础地址（大小写不敏感、含尾 `/`），放行基础地址与非后缀租户路径
+        for bad_base in [
+            "http://127.0.0.1:18090/v1/systemone",
+            "http://127.0.0.1:18090/v1/systemone/",
+            "http://127.0.0.1:18090/v1/SYSTEMONE/",
+            "http://127.0.0.1:3425/v1/decisions",
+            "http://127.0.0.1:3425/v1/decisions/",
+            "http://127.0.0.1:3425/v1/Decisions",
+            "http://127.0.0.1:3425/v1/chat/completions",
+            "http://127.0.0.1:3425/v1/models",
+            "http://127.0.0.1:3425/v1/MODELS/",
+            "http://127.0.0.1:3425/v1/images/generations",
+            "http://127.0.0.1:3425/v1/images/edits",
+            "http://127.0.0.1:3425/v1/audio/transcriptions",
+            "http://127.0.0.1:3425/v1/audio/speech",
+            "http://127.0.0.1:11434/api/show",
+            "http://127.0.0.1:11434/api/tags",
+        ] {
+            for slot in [VoiceJev, LaserFeedback] {
+                let err = validate_slot_admission(slot, LocalGateway, bad_base, "onejev_1_6_4b")
+                    .unwrap_err();
+                assert_eq!(
+                    err,
+                    "本机网关决策槽位请填基础地址（如 http://127.0.0.1:3425/v1），不要包含操作后缀",
+                    "I-1 LocalGateway 操作后缀应被拒绝 ({slot:?}, {bad_base})"
+                );
+                assert!(
+                    resolve_slot_effective_url(slot, LocalGateway, bad_base, "onejev_1_6_4b")
+                        .is_err(),
+                    "resolve_slot_effective_url 应同步拒绝 ({slot:?}, {bad_base})"
+                );
+            }
+        }
+        for (input, expected) in [
+            (
+                "http://127.0.0.1:3425/v1",
+                "http://127.0.0.1:3425/v1/systemone",
+            ),
+            ("http://127.0.0.1:18090", "http://127.0.0.1:18090/systemone"),
+            (
+                "http://127.0.0.1:3425/tenant/models/v1",
+                "http://127.0.0.1:3425/tenant/models/v1/systemone",
+            ),
+        ] {
+            for slot in [VoiceJev, LaserFeedback] {
+                let resolved =
+                    resolve_slot_effective_url(slot, LocalGateway, input, "onejev_1_6_4b").unwrap();
+                assert_eq!(
+                    resolved, expected,
+                    "LocalGateway 基础地址解析失配 ({slot:?}, {input})"
+                );
+                assert_eq!(
+                    compute_effective_request_scope(LocalGateway, &resolved).unwrap(),
+                    compute_binding_scope(LocalGateway, input).unwrap(),
+                    "LocalGateway 有效地址与绑定范围必须一致 ({slot:?}, {input} -> {resolved})"
+                );
+            }
+        }
+
+        // 防绕过：任何被 validate_slot_admission 拒绝的输入在 resolve_slot_effective_url 同样必被拒
+        assert!(
+            resolve_slot_effective_url(
+                VoiceJev,
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+                "typesafe/jev-1.14"
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_slot_effective_url(
+                VoiceJev,
+                OpenRouter,
+                "https://relay.example.com/api/v1",
+                "typesafe/jev-1.14"
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_slot_effective_url(
+                VoiceTts,
+                OpenRouter,
+                "https://relay.example.com/api/v1",
+                "tts-1"
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_slot_effective_url(
+                VoiceAsr,
+                DashScope,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen3-asr-flash"
+            )
+            .is_err()
+        );
     }
 }

@@ -108,10 +108,122 @@ fn catalog_route_returns_full_snapshot_for_desktop_loopback() {
         );
     }
 
+    let wires: BTreeSet<&str> = result["wires"]
+        .as_array()
+        .expect("wires array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let expected_wires: BTreeSet<&str> = [
+        "openai_chat",
+        "openai_images",
+        "gemini_generate",
+        "dashscope_async_image",
+        "openai_speech",
+        "openai_transcribe",
+        "dashscope_tts",
+        "dashscope_asr",
+        "doubao_asr_ws",
+        "doubao_tts_ws",
+        "edge_tts",
+        "local_engine",
+        "decide_openrouter",
+        "decide_systemone",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(wires.len(), 14, "must expose all 14 WireKind entries");
+    assert_eq!(wires, expected_wires, "wires set must match 14 WireKind");
     assert!(
-        !result["wires"].as_array().expect("wires array").is_empty(),
-        "wires must not be empty"
+        !wires.contains("doubao_openspeech_ws"),
+        "legacy merged doubao_openspeech_ws must be split into doubao_asr_ws and doubao_tts_ws"
     );
+
+    let doubao_wires: BTreeSet<&str> = result["vendors"]
+        .as_array()
+        .expect("vendors array")
+        .iter()
+        .find(|v| v["id"] == "doubao")
+        .expect("doubao vendor")["regions"]
+        .as_array()
+        .expect("doubao regions")
+        .iter()
+        .flat_map(|r| r["endpoints"].as_array().expect("endpoints"))
+        .filter_map(|ep| ep["wire"].as_str())
+        .collect();
+    assert_eq!(
+        doubao_wires,
+        ["doubao_asr_ws", "doubao_tts_ws"].into_iter().collect(),
+        "doubao endpoints must expose both doubao_asr_ws and doubao_tts_ws"
+    );
+
+    let find_slot_json = |id: &str| -> &Value {
+        result["slots"]
+            .as_array()
+            .expect("slots array")
+            .iter()
+            .find(|s| s["id"] == id)
+            .unwrap_or_else(|| panic!("missing slot {id}"))
+    };
+    let slot_wires = |id: &str| -> BTreeSet<&str> {
+        find_slot_json(id)["accepted_wires"]
+            .as_array()
+            .expect("accepted_wires")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect()
+    };
+    let slot_policies = |id: &str| -> BTreeSet<&str> {
+        find_slot_json(id)["policies"]
+            .as_array()
+            .expect("policies")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect()
+    };
+    let slot_protocols = |id: &str| -> BTreeSet<&str> {
+        find_slot_json(id)["accepted_legacy_protocols"]
+            .as_array()
+            .expect("accepted_legacy_protocols")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect()
+    };
+
+    assert!(slot_wires("voice_asr").contains("doubao_asr_ws"));
+    assert!(!slot_wires("voice_asr").contains("doubao_tts_ws"));
+    assert!(slot_wires("voice_tts").contains("doubao_tts_ws"));
+    assert!(!slot_wires("voice_tts").contains("doubao_asr_ws"));
+
+    for id in ["draw_image", "voice_tts", "voice_asr"] {
+        assert!(
+            slot_policies(id).contains("no_token_plan_credential"),
+            "slot {id} must declare NoTokenPlanCredential"
+        );
+    }
+    for id in [
+        "draw_text",
+        "laser_feedback",
+        "voice_llm",
+        "voice_vision",
+        "voice_jev",
+    ] {
+        assert!(
+            !slot_policies(id).contains("no_token_plan_credential"),
+            "slot {id} must not declare NoTokenPlanCredential"
+        );
+    }
+
+    assert!(slot_policies("voice_jev").contains("official_or_loopback_only"));
+    assert_eq!(
+        slot_protocols("voice_jev"),
+        ["openrouter", "typesafe", "local_gateway"]
+            .into_iter()
+            .collect()
+    );
+    assert!(!slot_protocols("voice_tts").contains("openrouter"));
+    assert!(!slot_protocols("voice_asr").contains("openrouter"));
+    assert!(!slot_protocols("voice_asr").contains("dashscope"));
 }
 
 #[test]

@@ -13,14 +13,9 @@ use laser_runtime::provider_registry::{
     ProviderRegistryError, RegistrySyncNotifier, RegistrySyncOutcome, SlotBindingInspection,
     SlotResolution, inspect_slot_binding, resolve_fallback_for_outbound, resolve_slot_for_outbound,
 };
-use moss_ai_protocol::registry::{
-    CredentialBindingScope, ModelProviderRecord, ModelSlotKind, ProviderProtocolFamily,
-};
-use moss_ai_protocol::url::{
-    asr_full_url, chat_only_gateway_name, dashscope_api_base_url, dashscope_tts_url_for_model,
-    is_token_plan_host, llm_base_url, tts_full_url, validate_http_audio_model,
-    validate_whisper_endpoint,
-};
+use moss_ai_protocol::catalog::resolve_slot_effective_url;
+use moss_ai_protocol::registry::{CredentialBindingScope, ModelSlotKind, ProviderProtocolFamily};
+use moss_ai_protocol::url::llm_base_url;
 use serde_json::{Value, json};
 
 use super::*;
@@ -204,196 +199,21 @@ pub(super) fn scope_fingerprint_string(scope: &CredentialBindingScope) -> String
     )
 }
 
-fn compat_chat_base_url(
+fn slot_effective_url(
+    slot: ModelSlotKind,
     protocol: ProviderProtocolFamily,
     base_url: &str,
-) -> Result<String, ProviderRegistryError> {
-    match protocol {
-        ProviderProtocolFamily::GeminiNative => Err(ProviderRegistryError::InvalidInput(
-            "语音槽位暂不支持 Gemini 原生协议，请改用 OpenAI 兼容、阿里云百炼、OpenRouter 或本机网关"
-                .into(),
-        )),
-        ProviderProtocolFamily::TypeSafe => Err(ProviderRegistryError::InvalidInput(
-            "TypeSafe 官方直连仅用于 Jev 决策槽位，不能用于对话、视觉、识别或合成".into(),
-        )),
-        ProviderProtocolFamily::DashScope => {
-            let api_base = dashscope_api_base_url(base_url);
-            let prefix = api_base.strip_suffix("/api/v1").unwrap_or(base_url.trim());
-            Ok(format!(
-                "{}/compatible-mode/v1",
-                prefix.trim_end_matches('/')
-            ))
-        }
-        ProviderProtocolFamily::OpenRouter
-        | ProviderProtocolFamily::OpenAiCompat
-        | ProviderProtocolFamily::LocalGateway => {
-            let base = llm_base_url(base_url);
-            if base.is_empty() {
-                return Err(ProviderRegistryError::InvalidInput("接口地址为空".into()));
-            }
-            Ok(base)
-        }
-    }
-}
-
-fn voice_chat_effective_url(
-    provider: &ModelProviderRecord,
-) -> Result<String, ProviderRegistryError> {
-    let base = compat_chat_base_url(provider.protocol, &provider.base_url)?;
-    Ok(format!("{base}/chat/completions"))
-}
-
-fn voice_jev_effective_url(
-    provider: &ModelProviderRecord,
     model_id: &str,
 ) -> Result<String, ProviderRegistryError> {
-    match provider.protocol {
-        ProviderProtocolFamily::TypeSafe => {
-            laser_runtime::jev_feedback::OfficialCloudJevOrigin::TypeSafe
-                .validate_model(model_id)
-                .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
-            Ok(
-                laser_runtime::jev_feedback::OfficialCloudJevOrigin::TypeSafe
-                    .decisions_url()
-                    .to_owned(),
-            )
-        }
-        ProviderProtocolFamily::OpenRouter => {
-            if laser_runtime::jev_feedback::OfficialCloudJevOrigin::from_url(&provider.base_url)
-                == Some(laser_runtime::jev_feedback::OfficialCloudJevOrigin::OpenRouter)
-            {
-                Ok(
-                    laser_runtime::jev_feedback::OfficialCloudJevOrigin::OpenRouter
-                        .decisions_url()
-                        .to_owned(),
-                )
-            } else {
-                let base = provider.base_url.trim().trim_end_matches('/');
-                if base.ends_with("/decisions") || base.ends_with("/systemone") {
-                    Ok(base.to_owned())
-                } else {
-                    Ok(format!("{base}/decisions"))
-                }
-            }
-        }
-        ProviderProtocolFamily::LocalGateway => {
-            let base = provider.base_url.trim().trim_end_matches('/');
-            if base.ends_with("/systemone") || base.ends_with("/decisions") {
-                Ok(base.to_owned())
-            } else {
-                Ok(format!("{base}/systemone"))
-            }
-        }
-        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::DashScope => {
-            voice_chat_effective_url(provider)
-        }
-        ProviderProtocolFamily::GeminiNative => Err(ProviderRegistryError::InvalidInput(
-            "语音前置筛选（voice_jev）暂不支持 Gemini 原生协议".into(),
-        )),
-    }
+    resolve_slot_effective_url(slot, protocol, base_url, model_id)
+        .map_err(ProviderRegistryError::InvalidInput)
 }
 
-fn reject_chat_only_for_audio(
-    provider: &ModelProviderRecord,
-    slot_label: &str,
-) -> Result<(), ProviderRegistryError> {
-    if matches!(
-        provider.protocol,
-        ProviderProtocolFamily::GeminiNative
-            | ProviderProtocolFamily::OpenRouter
-            | ProviderProtocolFamily::TypeSafe
-    ) {
-        return Err(ProviderRegistryError::InvalidInput(format!(
-            "{slot_label} 不支持当前协议（{}）",
-            provider.protocol.as_str()
-        )));
-    }
-    if is_token_plan_host(&provider.base_url) {
-        return Err(ProviderRegistryError::InvalidInput(format!(
-            "阿里云百炼 Token Plan 仅支持大模型对话，不能用于{slot_label}"
-        )));
-    }
-    if let Some(gateway) = chat_only_gateway_name(&provider.base_url) {
-        return Err(ProviderRegistryError::InvalidInput(format!(
-            "{gateway} 为纯对话网关，不能用于{slot_label}"
-        )));
-    }
-    Ok(())
-}
-
-fn reject_token_plan_key_for_audio(
-    api_key: Option<&str>,
-    slot_label: &str,
-) -> Result<(), CenterError> {
-    if api_key.is_some_and(|k| k.trim().starts_with("sk-sp-")) {
-        return Err(CenterError::new(
-            "registry_slot_invalid",
-            400,
-            format!("阿里云百炼 Token Plan 密钥（sk-sp-）仅支持大模型对话，不能用于{slot_label}"),
-        ));
-    }
-    Ok(())
-}
-
-fn voice_asr_effective_url(
-    provider: &ModelProviderRecord,
-    model_id: &str,
-) -> Result<String, ProviderRegistryError> {
-    validate_whisper_endpoint(provider.protocol, &provider.base_url)
-        .and_then(|()| validate_http_audio_model(model_id))
-        .map_err(|reason| ProviderRegistryError::InvalidInput(reason.into()))?;
-    reject_chat_only_for_audio(provider, "语音识别")?;
-    match provider.protocol {
-        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
-            let full = asr_full_url(&provider.base_url);
-            if full.is_empty() {
-                return Err(ProviderRegistryError::InvalidInput(
-                    "语音识别地址为空".into(),
-                ));
-            }
-            Ok(full)
-        }
-        ProviderProtocolFamily::DashScope
-        | ProviderProtocolFamily::OpenRouter
-        | ProviderProtocolFamily::GeminiNative
-        | ProviderProtocolFamily::TypeSafe => Err(ProviderRegistryError::InvalidInput(
-            "语音识别不支持当前协议".into(),
-        )),
-    }
-}
-
-fn voice_tts_effective_url(
-    provider: &ModelProviderRecord,
-    model_id: &str,
-) -> Result<String, ProviderRegistryError> {
-    validate_http_audio_model(model_id)
-        .map_err(|reason| ProviderRegistryError::InvalidInput(reason.into()))?;
-    reject_chat_only_for_audio(provider, "语音合成")?;
-    match provider.protocol {
-        ProviderProtocolFamily::DashScope => {
-            let full = dashscope_tts_url_for_model(&provider.base_url, model_id);
-            if full.is_empty() {
-                return Err(ProviderRegistryError::InvalidInput(
-                    "千问语音合成地址为空".into(),
-                ));
-            }
-            Ok(full)
-        }
-        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
-            let full = tts_full_url(&provider.base_url);
-            if full.is_empty() {
-                return Err(ProviderRegistryError::InvalidInput(
-                    "语音合成地址为空".into(),
-                ));
-            }
-            Ok(full)
-        }
-        ProviderProtocolFamily::OpenRouter
-        | ProviderProtocolFamily::GeminiNative
-        | ProviderProtocolFamily::TypeSafe => Err(ProviderRegistryError::InvalidInput(
-            "语音合成不支持当前协议".into(),
-        )),
-    }
+fn chat_base_url_from_effective(effective_url: &str) -> String {
+    effective_url
+        .strip_suffix("/chat/completions")
+        .unwrap_or(effective_url)
+        .to_owned()
 }
 
 fn map_registry_err(err: ProviderRegistryError) -> CenterError {
@@ -450,23 +270,19 @@ impl BuiltinVoice {
                 &db,
                 ModelSlotKind::VoiceLlm,
                 &forbid_ports,
-                |p, _, _| voice_chat_effective_url(p),
+                |p, m, _| slot_effective_url(ModelSlotKind::VoiceLlm, p.protocol, &p.base_url, m),
             );
             match primary_res {
                 Ok(SlotResolution::UseRegistry(target)) => {
                     let fb = if let Some(fb_ref) = target.fallback.as_ref() {
-                        match resolve_fallback_for_outbound(&db, fb_ref, &forbid_ports, |p, _| {
-                            voice_chat_effective_url(p)
+                        match resolve_fallback_for_outbound(&db, fb_ref, &forbid_ports, |p, m| {
+                            slot_effective_url(ModelSlotKind::VoiceLlm, p.protocol, &p.base_url, m)
                         }) {
-                            Ok(fb_out) => compat_chat_base_url(fb_out.protocol, &fb_out.base_url)
-                                .ok()
-                                .map(|fb_base| {
-                                    (
-                                        fb_base,
-                                        fb_out.api_key().unwrap_or_default().to_owned(),
-                                        fb_ref.model_id.clone(),
-                                    )
-                                }),
+                            Ok(fb_out) => Some((
+                                chat_base_url_from_effective(&fb_out.effective_url),
+                                fb_out.api_key().unwrap_or_default().to_owned(),
+                                fb_ref.model_id.clone(),
+                            )),
                             Err(err) => {
                                 laser_runtime::app_log::warn(
                                     "voice",
@@ -489,9 +305,7 @@ impl BuiltinVoice {
         }?;
 
         if let Some((target, fallback)) = resolution {
-            let base_url =
-                compat_chat_base_url(target.outbound.protocol, &target.outbound.base_url)
-                    .map_err(map_registry_err)?;
+            let base_url = chat_base_url_from_effective(&target.outbound.effective_url);
             let api_key = target.outbound.api_key().unwrap_or_default().to_owned();
             let filtered_fallback = fallback.filter(|(fb_url, _, fb_model)| {
                 llm_base_url(fb_url) != llm_base_url(&base_url)
@@ -589,13 +403,12 @@ impl BuiltinVoice {
         let resolution = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
             resolve_slot_for_outbound(&db, ModelSlotKind::VoiceAsr, &forbid_ports, |p, m, _| {
-                voice_asr_effective_url(p, m)
+                slot_effective_url(ModelSlotKind::VoiceAsr, p.protocol, &p.base_url, m)
             })
             .map_err(map_registry_err)?
         };
         match resolution {
             SlotResolution::UseRegistry(target) => {
-                reject_token_plan_key_for_audio(target.outbound.api_key(), "语音识别")?;
                 let api_key = target.outbound.api_key().unwrap_or_default();
                 let invalid = |error: moss_voice_providers::ProviderError| {
                     CenterError::new("builtin_models_invalid", 400, error.to_string())
@@ -667,13 +480,12 @@ impl BuiltinVoice {
         let resolution = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
             resolve_slot_for_outbound(&db, ModelSlotKind::VoiceTts, &forbid_ports, |p, m, _| {
-                voice_tts_effective_url(p, m)
+                slot_effective_url(ModelSlotKind::VoiceTts, p.protocol, &p.base_url, m)
             })
             .map_err(map_registry_err)?
         };
         match resolution {
             SlotResolution::UseRegistry(target) => {
-                reject_token_plan_key_for_audio(target.outbound.api_key(), "语音合成")?;
                 let api_key = target.outbound.api_key().unwrap_or_default();
                 let invalid = |error: moss_voice_providers::ProviderError| {
                     CenterError::new("builtin_models_invalid", 400, error.to_string())
@@ -827,7 +639,7 @@ impl BuiltinVoice {
         let resolution = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
             resolve_slot_for_outbound(&db, ModelSlotKind::VoiceJev, &forbid_ports, |p, m, _| {
-                voice_jev_effective_url(p, m)
+                slot_effective_url(ModelSlotKind::VoiceJev, p.protocol, &p.base_url, m)
             })
             .map_err(map_registry_err)?
         };
@@ -850,7 +662,9 @@ impl BuiltinVoice {
                         &guard,
                         ModelSlotKind::VoiceJev,
                         &live_ports,
-                        |p, m, _| voice_jev_effective_url(p, m),
+                        |p, m, _| {
+                            slot_effective_url(ModelSlotKind::VoiceJev, p.protocol, &p.base_url, m)
+                        },
                     ) {
                         Ok(SlotResolution::UseRegistry(live))
                             if live.outbound.provider_id == expected_provider_id
@@ -893,24 +707,19 @@ impl BuiltinVoice {
             &db,
             ModelSlotKind::VoiceVision,
             &forbid_ports,
-            |p, _, _| voice_chat_effective_url(p),
+            |p, m, _| slot_effective_url(ModelSlotKind::VoiceVision, p.protocol, &p.base_url, m),
         ) {
             Ok(SlotResolution::UseRegistry(target)) => {
-                match compat_chat_base_url(target.outbound.protocol, &target.outbound.base_url) {
-                    Ok(url) => VisionSlotEndpoint::Ready(ResolvedVisionEndpoint {
-                        url,
-                        model: target.model_id,
-                        api_key: target.outbound.api_key().map(str::to_owned),
-                        is_loopback: target.outbound.is_loopback(),
-                        origin_kind: format!("registry:{}", target.outbound.protocol.as_str()),
-                        binding_scope: scope_fingerprint_string(&target.outbound.binding_scope),
-                        key_revision: target.outbound.key_revision,
-                        is_registry: true,
-                    }),
-                    Err(err) => VisionSlotEndpoint::RegistryInvalid {
-                        reason: err.user_message(),
-                    },
-                }
+                VisionSlotEndpoint::Ready(ResolvedVisionEndpoint {
+                    url: chat_base_url_from_effective(&target.outbound.effective_url),
+                    model: target.model_id,
+                    api_key: target.outbound.api_key().map(str::to_owned),
+                    is_loopback: target.outbound.is_loopback(),
+                    origin_kind: format!("registry:{}", target.outbound.protocol.as_str()),
+                    binding_scope: scope_fingerprint_string(&target.outbound.binding_scope),
+                    key_revision: target.outbound.key_revision,
+                    is_registry: true,
+                })
             }
             Ok(SlotResolution::UseLegacyStandalone) => {
                 let setting = &settings.builtin_vision;
@@ -956,24 +765,19 @@ impl BuiltinVoice {
             &db,
             ModelSlotKind::VoiceLlm,
             &forbid_ports,
-            |p, _, _| voice_chat_effective_url(p),
+            |p, m, _| slot_effective_url(ModelSlotKind::VoiceLlm, p.protocol, &p.base_url, m),
         ) {
             Ok(SlotResolution::UseRegistry(target)) => {
-                match compat_chat_base_url(target.outbound.protocol, &target.outbound.base_url) {
-                    Ok(url) => VisionSlotEndpoint::Ready(ResolvedVisionEndpoint {
-                        url,
-                        model: target.model_id,
-                        api_key: target.outbound.api_key().map(str::to_owned),
-                        is_loopback: target.outbound.is_loopback(),
-                        origin_kind: format!("registry:{}", target.outbound.protocol.as_str()),
-                        binding_scope: scope_fingerprint_string(&target.outbound.binding_scope),
-                        key_revision: target.outbound.key_revision,
-                        is_registry: true,
-                    }),
-                    Err(err) => VisionSlotEndpoint::RegistryInvalid {
-                        reason: err.user_message(),
-                    },
-                }
+                VisionSlotEndpoint::Ready(ResolvedVisionEndpoint {
+                    url: chat_base_url_from_effective(&target.outbound.effective_url),
+                    model: target.model_id,
+                    api_key: target.outbound.api_key().map(str::to_owned),
+                    is_loopback: target.outbound.is_loopback(),
+                    origin_kind: format!("registry:{}", target.outbound.protocol.as_str()),
+                    binding_scope: scope_fingerprint_string(&target.outbound.binding_scope),
+                    key_revision: target.outbound.key_revision,
+                    is_registry: true,
+                })
             }
             Ok(SlotResolution::UseLegacyStandalone) => {
                 let active_llm = settings.builtin_models.active_id(Section::Llm);
@@ -1262,39 +1066,13 @@ impl BuiltinVoice {
 
         let one = |slot: ModelSlotKind| -> VoiceSlotFingerprint {
             let insp = inspect_slot_binding(&db, slot);
-            let outbound = match slot {
-                ModelSlotKind::VoiceLlm | ModelSlotKind::VoiceVision => {
-                    resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, _, _| {
-                        voice_chat_effective_url(p)
-                    })
-                }
-                ModelSlotKind::VoiceJev => {
-                    resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, m, _| {
-                        voice_jev_effective_url(p, m)
-                    })
-                }
-                ModelSlotKind::VoiceAsr => {
-                    resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, m, _| {
-                        voice_asr_effective_url(p, m)
-                    })
-                }
-                ModelSlotKind::VoiceTts => {
-                    resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, m, _| {
-                        voice_tts_effective_url(p, m)
-                    })
-                }
-                _ => Ok(SlotResolution::UseLegacyStandalone),
-            };
+            let outbound = resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, m, _| {
+                slot_effective_url(slot, p.protocol, &p.base_url, m)
+            });
             let (outbound_ok, effective_url, error_tag, resolved_provider_meta, resolved_fallback) =
                 match outbound {
                     Ok(SlotResolution::UseLegacyStandalone) => (true, None, None, None, None),
                     Ok(SlotResolution::UseRegistry(target)) => {
-                        let audio_token_plan_err =
-                            matches!(slot, ModelSlotKind::VoiceAsr | ModelSlotKind::VoiceTts)
-                                && target
-                                    .outbound
-                                    .api_key()
-                                    .is_some_and(|k| k.trim().starts_with("sk-sp-"));
                         let fb_fp = target.fallback.as_ref().map(|fb_ref| {
                             let fb_rec = laser_runtime::provider_registry::read_provider_record(
                                 &db,
@@ -1306,7 +1084,7 @@ impl BuiltinVoice {
                                 &db,
                                 fb_ref,
                                 &forbid_ports,
-                                |p, _| voice_chat_effective_url(p),
+                                |p, m| slot_effective_url(slot, p.protocol, &p.base_url, m),
                             );
                             Box::new(FallbackSlotFingerprint {
                                 provider_id: fb_ref.provider_id.clone(),
@@ -1334,31 +1112,17 @@ impl BuiltinVoice {
                                 effective_url: fb_out.ok().map(|o| o.effective_url),
                             })
                         });
-                        if audio_token_plan_err {
-                            (
-                                false,
-                                Some(target.outbound.effective_url),
-                                Some("token_plan_key_forbidden".into()),
-                                Some((
-                                    target.outbound.base_url,
-                                    scope_fingerprint_string(&target.outbound.binding_scope),
-                                    target.outbound.key_revision,
-                                )),
-                                fb_fp,
-                            )
-                        } else {
-                            (
-                                true,
-                                Some(target.outbound.effective_url),
-                                None,
-                                Some((
-                                    target.outbound.base_url,
-                                    scope_fingerprint_string(&target.outbound.binding_scope),
-                                    target.outbound.key_revision,
-                                )),
-                                fb_fp,
-                            )
-                        }
+                        (
+                            true,
+                            Some(target.outbound.effective_url),
+                            None,
+                            Some((
+                                target.outbound.base_url,
+                                scope_fingerprint_string(&target.outbound.binding_scope),
+                                target.outbound.key_revision,
+                            )),
+                            fb_fp,
+                        )
                     }
                     Err(err) => (false, None, Some(err.error_code().to_owned()), None, None),
                 };
