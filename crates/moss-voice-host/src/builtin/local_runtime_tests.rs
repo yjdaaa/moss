@@ -2487,6 +2487,74 @@ fn n178_wait_cue_style_hot_switches_all_three_modes_and_migrates_legacy_false() 
 }
 
 #[test]
+fn n239_barge_in_mode_migrates_legacy_false_and_validates_local_save() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("settings.json"),
+        r#"{"voice":{"builtin_local":{"barge_in":false,"vad":true}}}"#,
+    )
+    .unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    // 旧配置 `barge_in: false`（缺 `barge_in_mode`）自动迁为 `auto` 且镜像 `barge_in: true`
+    let migrated = builtin.status();
+    assert_eq!(migrated["local"]["settings"]["barge_in_mode"], "auto");
+    assert_eq!(migrated["local"]["settings"]["barge_in"], true);
+
+    // 通过新字段切换 `off` 与 `auto` 同步镜像旧布尔字段
+    let off = builtin
+        .local_save(&serde_json::json!({ "barge_in_mode": "off" }))
+        .unwrap();
+    assert_eq!(off["local"]["settings"]["barge_in_mode"], "off");
+    assert_eq!(off["local"]["settings"]["barge_in"], false);
+
+    let auto = builtin
+        .local_save(&serde_json::json!({ "barge_in_mode": "auto" }))
+        .unwrap();
+    assert_eq!(auto["local"]["settings"]["barge_in_mode"], "auto");
+    assert_eq!(auto["local"]["settings"]["barge_in"], true);
+
+    // 兼容旧调用只传布尔 `barge_in`
+    let legacy_off = builtin
+        .local_save(&serde_json::json!({ "barge_in": false }))
+        .unwrap();
+    assert_eq!(legacy_off["local"]["settings"]["barge_in_mode"], "off");
+    assert_eq!(legacy_off["local"]["settings"]["barge_in"], false);
+
+    let legacy_on = builtin
+        .local_save(&serde_json::json!({ "barge_in": true }))
+        .unwrap();
+    assert_eq!(legacy_on["local"]["settings"]["barge_in_mode"], "auto");
+    assert_eq!(legacy_on["local"]["settings"]["barge_in"], true);
+
+    // 两字段同传且一致允许通过
+    let dual_ok = builtin
+        .local_save(&serde_json::json!({ "barge_in_mode": "off", "barge_in": false }))
+        .unwrap();
+    assert_eq!(dual_ok["local"]["settings"]["barge_in_mode"], "off");
+    assert_eq!(dual_ok["local"]["settings"]["barge_in"], false);
+
+    // 两字段同传冲突或非法值必须 400 拒绝且不改写磁盘
+    for bad in [
+        serde_json::json!({ "barge_in_mode": "auto", "barge_in": false }),
+        serde_json::json!({ "barge_in_mode": "off", "barge_in": true }),
+        serde_json::json!({ "barge_in_mode": "always" }),
+        serde_json::json!({ "barge_in_mode": "" }),
+        serde_json::json!({ "barge_in_mode": 123 }),
+    ] {
+        let err = builtin.local_save(&bad).unwrap_err();
+        assert_eq!(err.status, 400, "payload={bad}");
+        assert_eq!(
+            builtin.settings().builtin_local.barge_in_mode,
+            moss_voice::settings::BargeInMode::Off
+        );
+        assert!(!builtin.settings().builtin_local.barge_in);
+    }
+}
+
+#[test]
 fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     use super::lifecycle::{SecretChanges, SettingsApplyKind};
     use moss_voice::models::{ModelsInput, ProviderKind, Section, SectionInput};
@@ -2686,7 +2754,13 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     // 4) 分类边界验证：重型 GPU 互换、本地 ASR、活动轮次切换不同 Helper TTS 均须回退 FullRestart
     let base = builtin.settings();
     let mut barge_next = base.clone();
-    barge_next.builtin_local.barge_in = !base.builtin_local.barge_in;
+    barge_next.builtin_local.barge_in_mode =
+        if base.builtin_local.barge_in_mode == moss_voice::settings::BargeInMode::Auto {
+            moss_voice::settings::BargeInMode::Off
+        } else {
+            moss_voice::settings::BargeInMode::Auto
+        };
+    barge_next.builtin_local.barge_in = barge_next.builtin_local.barge_in_mode.is_auto();
     assert_eq!(
         builtin.classify_settings_change(
             &base,

@@ -818,7 +818,8 @@ impl BuiltinVoice {
                     dir: self.firmware_dir(),
                 })),
                 vad_factory: local.vad.take(),
-                barge_in: settings.builtin_local.barge_in,
+                barge_in: settings.builtin_local.barge_in_mode
+                    == moss_voice::settings::BargeInMode::Auto,
                 barge_in_ms: settings.builtin_local.barge_in_ms,
                 playback_start_ms,
                 screen_card_style: moss_voice_server::ScreenCardStyle::from_setting(
@@ -1363,7 +1364,7 @@ impl BuiltinVoice {
             || pl.vad_model != nl.vad_model
             || pl.kws != nl.kws
             || pl.kws_model != nl.kws_model
-            || pl.barge_in != nl.barge_in
+            || pl.barge_in_mode != nl.barge_in_mode
             || pl.barge_in_ms != nl.barge_in_ms
             || pl.read_only_shortcuts != nl.read_only_shortcuts
             || pl.job_done_announce != nl.job_done_announce

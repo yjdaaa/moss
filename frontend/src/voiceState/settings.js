@@ -268,7 +268,7 @@ export const EXPERIENCE_KEYS = [
   "asr_homophone_fix",
   "custom_asr_corrections",
   "custom_tts_readings",
-  "barge_in",
+  "barge_in_mode",
   "barge_in_ms",
   "custom_hotwords",
 ];

@@ -49,6 +49,7 @@ pub fn update_voice_with_root<R, E>(
     // n75：写回前先迁移旧角色编号，避免把旧值原样写回
     migrate_personas(&mut voice.builtin_local);
     migrate_wait_cue(&mut voice.builtin_local);
+    sync_barge_in(&mut voice.builtin_local);
     voice.builtin_models.sync_all();
     voice.builtin_vision.sync_profiles();
     voice.builtin_jev.sync_profiles();
@@ -80,6 +81,7 @@ pub fn update_voice_with_jev_feedback<R>(
     // n75：写回前先迁移旧角色编号，避免把旧值原样写回
     migrate_personas(&mut voice.builtin_local);
     migrate_wait_cue(&mut voice.builtin_local);
+    sync_barge_in(&mut voice.builtin_local);
     voice.builtin_models.sync_all();
     voice.builtin_vision.sync_profiles();
     voice.builtin_jev.sync_profiles();
@@ -107,6 +109,7 @@ pub fn load(settings_file: &Path) -> VoiceSettings {
     };
     migrate_personas(&mut voice.builtin_local);
     migrate_wait_cue(&mut voice.builtin_local);
+    sync_barge_in(&mut voice.builtin_local);
     voice.builtin_models.sync_all();
     voice.builtin_vision.sync_profiles();
     voice.builtin_jev.sync_profiles();
@@ -273,6 +276,7 @@ pub(super) fn apply_voice_to_root(
         .and_then(|v| v.get("builtin_home_revision"))
         .cloned();
     let mut normalized = voice.clone();
+    sync_barge_in(&mut normalized.builtin_local);
     normalized.builtin_models.sync_all();
     normalized.builtin_vision.sync_profiles();
     normalized.builtin_jev.sync_profiles();

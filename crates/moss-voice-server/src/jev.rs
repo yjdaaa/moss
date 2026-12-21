@@ -892,6 +892,7 @@ fn recently_used_tools<'a>(text: &str, history: &'a [ChatMessage]) -> HashSet<&'
         &[
             "刚才",
             "刚刚",
+            "之前",
             "上一个",
             "上一轮",
             "那个木牌",
@@ -1779,7 +1780,7 @@ fn build_recent_turns(history: &[ChatMessage]) -> Vec<Value> {
             .map(|text| {
                 vec![json!({
                     "role": "assistant",
-                    "text": truncate_chars(text, MAX_RECENT_TURN_CHARS),
+                    "text": truncate_tail_chars(text, MAX_RECENT_TURN_CHARS),
                 })]
             })
             .unwrap_or_default();
@@ -1817,7 +1818,7 @@ fn build_recent_turns(history: &[ChatMessage]) -> Vec<Value> {
         if let Some(a_text) = final_assistant.and_then(|msg| msg.content.as_deref()) {
             recent.push(json!({
                 "role": "assistant",
-                "text": truncate_chars(a_text, MAX_RECENT_TURN_CHARS),
+                "text": truncate_tail_chars(a_text, MAX_RECENT_TURN_CHARS),
             }));
         }
     }
@@ -1832,6 +1833,18 @@ fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() > max {
         out.push('…');
     }
+    out
+}
+
+/// 助手上一句回复保留结尾 `max` 字（追问如“要开始吗？”通常在句尾，留头会截掉）。
+fn truncate_tail_chars(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push('…');
+    out.extend(text.chars().skip(count - max));
     out
 }
 
@@ -3096,5 +3109,38 @@ mod tests {
             .evaluate_turn("查下激光机状态", &[], &tools, &[])
             .await;
         assert!(!d_bad.applied && d_bad.raw_trace.is_none());
+    }
+
+    #[test]
+    fn recent_turns_keep_assistant_tail_and_user_head() {
+        let user_long = format!("开头指令{}{}", "中".repeat(90), "用户结尾");
+        let assistant_long = format!("前置说明{}要开始吗？", "细".repeat(90));
+        let history = vec![
+            ChatMessage::user(user_long),
+            ChatMessage::assistant(assistant_long),
+        ];
+        let recent = build_recent_turns(&history);
+        assert_eq!(recent.len(), 2);
+        let u_text = recent[0]["text"].as_str().unwrap();
+        let a_text = recent[1]["text"].as_str().unwrap();
+        assert!(u_text.starts_with("开头指令") && u_text.ends_with('…'));
+        assert!(a_text.starts_with('…') && a_text.ends_with("要开始吗？"));
+        assert_eq!(a_text.chars().count(), MAX_RECENT_TURN_CHARS + 1);
+    }
+
+    #[test]
+    fn recently_used_tools_recognizes_previous_engraving_phrase() {
+        let mut assistant = ChatMessage::assistant("已查到上次木牌任务");
+        assistant.tool_calls = vec![moss_voice_providers::ToolCall {
+            id: "call_1".into(),
+            kind: "function".into(),
+            function: moss_voice_providers::FunctionCall {
+                name: "laser_query_tool".into(),
+                arguments: "{}".into(),
+            },
+        }];
+        let history = vec![ChatMessage::user("查下上次任务"), assistant];
+        let kept = recently_used_tools("之前雕刻的那个怎么样", &history);
+        assert!(kept.contains("laser_query_tool"));
     }
 }

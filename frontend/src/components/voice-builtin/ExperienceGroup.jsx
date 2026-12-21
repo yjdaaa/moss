@@ -135,7 +135,7 @@ export function ExperienceGroup({ builtin }) {
     styleLabel,
     ...(fastReplySupported ? [baseline.llm_fast_reply !== false ? "快速回答开" : "快速回答关"] : []),
     waitCueSummary,
-    baseline.barge_in ? "插话开" : "插话关",
+    baseline.barge_in_mode === "off" ? "插话关" : "自动（跟随实时）",
     baseline.asr_homophone_fix !== false ? `同音纠偏开${corrCount ? `(+${corrCount})` : ""}` : "同音纠偏关",
   ].join(" · ");
   return (
@@ -161,13 +161,22 @@ export function ExperienceGroup({ builtin }) {
             {" "}只改语气，复述确认与急停对所有角色锁定；声音在“语音合成”里换；也可以对小智说“换成冷面幽默”。
           </small>
         </label>
-        <label className="voice-check voice-wide">
-          <input type="checkbox" checked={form.barge_in} onChange={(e) => update("barge_in", e.target.checked)} id="voice-barge-in" />
-          <span title="须先在设备固件开启设备端回声消除并使用 realtime 模式；未消除的回声可能误打断。MOSS 不修改固件。">
-            播报时可直接插话（需设备开启回声消除）
-          </span>
+        <label className="voice-wide">
+          <span>自然插话</span>
+          <select
+            className="select-input"
+            value={form.barge_in_mode === "off" ? "off" : "auto"}
+            onChange={(e) => update("barge_in_mode", e.target.value)}
+            id="voice-barge-in-mode"
+          >
+            <option value="auto">自动（跟随实时模式）</option>
+            <option value="off">关闭</option>
+          </select>
+          <small className="voice-muted" id="voice-barge-in-hint">
+            实时拾音模式下自动开启；如回声消除不佳会自打断，可改为关闭
+          </small>
         </label>
-        {form.barge_in && (
+        {form.barge_in_mode !== "off" && (
           <label>
             <span>连续插话时长（300 ~ 600 毫秒）</span>
             <input className="text-input" type="number" min="300" max="600" step="20" value={form.barge_in_ms} onChange={(e) => update("barge_in_ms", e.target.value)} id="voice-barge-in-ms" />

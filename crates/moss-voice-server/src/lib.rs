@@ -266,7 +266,8 @@ pub struct ServerConfig {
     pub firmware: Option<Arc<dyn firmware::FirmwareHost>>,
     /// 自动拾音模式下的语音活动检测参数
     pub vad: VadConfig,
-    /// NV8b：仅 realtime 模式检测插话，须先在设备启用回声消除。
+    /// NV8b / n239：允许在设备 `realtime` 拾音模式下检测自然插话（默认开启，非 `realtime` 模式下不触发）；
+    /// 须由设备端开启回声消除，回声消除不佳的开发板可在设置中将 `barge_in_mode` 设为 `off` 关闭。
     pub barge_in: bool,
     /// 连续语音阈值，300..=600 ms；默认 400 ms。
     pub barge_in_ms: u32,
@@ -351,7 +352,7 @@ impl Default for ServerConfig {
             memory: None,
             firmware: None,
             vad: VadConfig::default(),
-            barge_in: false,
+            barge_in: true,
             barge_in_ms: 400,
             vad_factory: None,
             downlink_sample_rate: 24_000,

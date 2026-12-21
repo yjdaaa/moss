@@ -1814,7 +1814,10 @@ try {
   assert.equal(await page.locator("#voice-jev-filter-state").count(), 0, "n73：Jev 状态只在顶部链路栏显示");
   assert.equal(await page.locator("#voice-experience-more").evaluate((el) => el.open), false, "对话体验的“更多设置”默认收起");
   assert.equal(await page.locator("#voice-persona-style").isVisible(), true, "首屏有说话角色");
-  assert.equal(await page.locator("#voice-barge-in").isVisible(), true, "首屏有插话");
+  assert.equal(await page.locator("#voice-barge-in-mode").isVisible(), true, "首屏有插话模式下拉");
+  assert.equal(await page.locator("#voice-barge-in-mode").inputValue(), "auto", "自然插话默认自动（跟随实时模式）");
+  assert.equal(await page.locator("#voice-barge-in-ms").isVisible(), true, "默认自动时首屏显示插话时长");
+  assert.match(await page.locator("#voice-group-experience .voice-group-summary").innerText(), /自动（跟随实时）/);
   for (const hidden of ["#voice-persona-prompt", "#voice-wait-cue", "#voice-job-announce", "#voice-ignore-bystanders", "#voice-persona-risk-notes", "#voice-custom-persona-add", "#voice-read-shortcuts"]) {
     assert.equal(await page.locator(hidden).isVisible(), false, `${hidden} 收在“更多设置”里，首屏不出现`);
   }
@@ -1828,7 +1831,7 @@ try {
   await openFold("voice-experience-more");
   await page.locator("#voice-llm-fast-reply").waitFor();
   assert.equal(await page.locator("#voice-llm-fast-reply").isChecked(), true, "切到支持关闭思考的服务商后显示快速回答且默认开");
-  assert.equal(await page.locator("#voice-barge-in-ms").count(), 0, "插话关闭时不显示插话时长");
+  assert.equal(await page.locator("#voice-barge-in-ms").count(), 1, "默认自动时显示插话时长");
   // n213 ④：Jev 细项并进“模型”标签的 Jev 组；对话体验里只有一行状态和跳转
   assert.equal(await page.locator("#voice-jev-suboptions").count(), 0, "Jev 未开启时不显示细项");
   assert.match(await page.locator("#voice-experience-jev-line").innerText(), /Jev 粗筛：未开启/);
@@ -1866,13 +1869,15 @@ try {
   await page.locator("#voice-local-tts-try").click();
   await page.waitForFunction(() => !/合成中/.test(document.querySelector("#voice-local-tts-try")?.textContent || ""));
   assert.deepEqual(last("voice_builtin_models_test").args, { section: "local_tts", input: { model_id: "kokoro", speaker: 45, speed: 1.5 } }, "试一句用未保存的音色和语速");
-  await page.locator("#voice-barge-in").check();
+  await page.locator("#voice-barge-in-mode").selectOption("off");
+  assert.equal(await page.locator("#voice-barge-in-ms").count(), 0, "插话关闭时不显示插话时长");
   await page.locator("#voice-experience-save").click();
   await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已保存对话体验设置" }).waitFor();
   const localPayload = last("voice_local_save").args.settings;
-  assert.equal(localPayload.barge_in, true);
+  assert.equal(localPayload.barge_in_mode, "off");
+  assert.equal("barge_in" in localPayload, false, "只提交 barge_in_mode，不传冲突旧布尔");
   assert.equal(localPayload.llm_fast_reply, false, "快速回答开关随对话体验一起保存");
-  await page.locator("#voice-barge-in-ms").waitFor();
+  assert.match(await page.locator("#voice-group-experience .voice-group-summary").innerText(), /插话关/);
   assert.equal("tts_speed" in localPayload, false, "局部补丁不携带本地模型分组字段");
   assert.equal(state.builtin.local.settings.tts_speed ?? 1, 1, "本地模型的未保存改动没有被一起提交");
   assert.ok(await page.locator("#voice-group-local-models .voice-dirty").isVisible(), "本地模型仍显示未保存");
@@ -1890,9 +1895,12 @@ try {
   await page.locator("#voice-jev-tool-prune").check();
   await page.locator("#voice-jev-detail-result").filter({ hasText: "已保存Jev 细项" }).waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { jev_tool_prune: true });
+  await page.locator("#voice-barge-in-mode").selectOption("auto");
+  await page.locator("#voice-barge-in-ms").waitFor();
   await page.locator("#voice-barge-in-ms").fill("460");
   await page.locator("#voice-experience-save").click();
   await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已保存对话体验设置" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { barge_in_mode: "auto", barge_in_ms: 460 });
   assert.equal(state.builtin.local.settings.jev_filter_enabled, true, "保存语音体验插话时长后 Jev 仍保持开启");
   // 6c. n51：切换《流浪地球》MOSS 领航空间站风格 + 工坊补充说明 + 自定义同音纠偏
   await page.locator("#voice-persona-style").selectOption("moss_station");

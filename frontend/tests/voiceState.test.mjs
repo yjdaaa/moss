@@ -348,7 +348,7 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
     read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, wait_cue_style: "tone", custom_hotwords: "",
     asr_homophone_fix: true, custom_asr_corrections: "", custom_tts_readings: "", persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: "[]", screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
-    barge_in: false, barge_in_ms: "400",
+    barge_in_mode: "auto", barge_in_ms: "400",
     tts_speaker: "3", tts_speed: "1.2", mirror: "",
   });
   assert.equal(localSettingsError(form), "");
@@ -361,20 +361,33 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
     read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, wait_cue_style: "tone", custom_hotwords: [],
     asr_homophone_fix: true, custom_asr_corrections: [], custom_tts_readings: [], persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: [], screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
-    barge_in: false, barge_in_ms: 400,
+    barge_in_mode: "auto", barge_in_ms: 400,
     tts_speaker: 3, tts_speed: 1.2, mirror: "https://m.test/x",
   });
 });
 
-test("自然插话默认关闭，时长限定为 300 到 600 毫秒的整数", () => {
+test("自然插话默认自动（跟随实时模式），旧响应缺字段迁为 auto，切 off 保存不带旧布尔且时长限定 300~600ms", () => {
   const form = localSettingsForm();
-  assert.equal(form.barge_in, false);
+  assert.equal(form.barge_in_mode, "auto");
+  assert.equal("barge_in" in form, false);
   assert.equal(form.barge_in_ms, "400");
+  // 旧响应缺 barge_in_mode 且 barge_in: false 时前端默认解析为 "auto"
+  assert.equal(localSettingsForm({ barge_in: false }).barge_in_mode, "auto");
+  assert.equal(localSettingsForm({ barge_in_mode: "unexpected", barge_in: false }).barge_in_mode, "auto");
+  assert.equal(localSettingsForm({ barge_in_mode: "off", barge_in: true }).barge_in_mode, "off");
+  assert.equal(EXPERIENCE_KEYS.includes("barge_in_mode"), true);
+  assert.equal(EXPERIENCE_KEYS.includes("barge_in"), false);
+  const offPayload = localSettingsPayload({ ...form, barge_in_mode: "off" });
+  assert.equal(offPayload.barge_in_mode, "off");
+  assert.equal("barge_in" in offPayload, false, "保存载荷只发 barge_in_mode，避免双字段冲突");
+  assert.deepEqual(localGroupPatch(form, { ...form, barge_in_mode: "off" }, EXPERIENCE_KEYS), { barge_in_mode: "off" });
   for (const value of [300, 400, 600]) {
-    const next = { ...form, barge_in: true, barge_in_ms: String(value) };
+    const next = { ...form, barge_in_mode: "auto", barge_in_ms: String(value) };
     assert.equal(localSettingsError(next), "");
-    assert.equal(localSettingsPayload(next).barge_in_ms, value);
-    assert.equal(localSettingsPayload(next).barge_in, true);
+    const payload = localSettingsPayload(next);
+    assert.equal(payload.barge_in_ms, value);
+    assert.equal(payload.barge_in_mode, "auto");
+    assert.equal("barge_in" in payload, false);
   }
   for (const value of ["", "299", "601", "400.5", "NaN", "Infinity"]) {
     assert.match(localSettingsError({ ...form, barge_in_ms: value }), /插话时长/);
@@ -598,12 +611,12 @@ test("UI-3 设置分组改动判断：普通字段与已保存值比较，令牌
 test("UI-3 本地模型与语音体验分开保存：合并时只取本组草稿", () => {
   assert.equal(LOCAL_MODEL_KEYS.filter((key) => EXPERIENCE_KEYS.includes(key)).length, 0);
   const saved = localSettingsForm({});
-  const draft = { ...saved, tts_speed: "1.5", barge_in: true };
+  const draft = { ...saved, tts_speed: "1.5", barge_in_mode: "off" };
   const local = mergeGroup(saved, draft, LOCAL_MODEL_KEYS);
   assert.equal(local.tts_speed, "1.5");
-  assert.equal(local.barge_in, false, "保存本地模型时不带上未保存的体验改动");
+  assert.equal(local.barge_in_mode, "auto", "保存本地模型时不带上未保存的体验改动");
   const experience = mergeGroup(saved, draft, EXPERIENCE_KEYS);
-  assert.equal(experience.barge_in, true);
+  assert.equal(experience.barge_in_mode, "off");
   assert.equal(experience.tts_speed, saved.tts_speed);
   assert.equal(formDirty(saved, draft, LOCAL_MODEL_KEYS), true);
   assert.equal(formDirty(saved, { ...saved }, EXPERIENCE_KEYS), false);
@@ -617,7 +630,7 @@ test("UI-3 本地模型与语音体验分开保存：合并时只取本组草稿
   }
   const otherEdits = { ...saved, screen_card_style: "goggle_bot", jev_filter_enabled: true };
   assert.equal(formDirty(saved, otherEdits, EXPERIENCE_KEYS), false, "外部改了画风或 Jev 开关不会让对话体验组显示未保存");
-  assert.deepEqual(localGroupPatch(saved, { ...otherEdits, barge_in: true }, EXPERIENCE_KEYS), { barge_in: true }, "对话体验保存不回写画风与 Jev 开关");
+  assert.deepEqual(localGroupPatch(saved, { ...otherEdits, barge_in_mode: "off" }, EXPERIENCE_KEYS), { barge_in_mode: "off" }, "对话体验保存不回写画风与 Jev 开关");
   assert.equal(formDirty({ url: "u", kind: "doubao" }, { url: "u" }), true);
 });
 
@@ -1932,6 +1945,21 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
 
     assert.match(renderWithSettings({ wait_cue_style: "voice" }), /<option value="voice" selected="">说一句“我想想”<\/option>/);
     assert.match(renderWithSettings({ wait_cue: false }), /<option value="off" selected="">不提示<\/option>/, "旧布尔关闭渲染为不提示");
+
+    // n239：自然插话两档下拉；旧响应缺 barge_in_mode 且 barge_in: false 时默认展示 auto 与插话时长
+    const legacyBargeHtml = renderWithSettings({ barge_in: false });
+    assert.doesNotMatch(legacyBargeHtml, /id="voice-barge-in"/, "已移除旧插话复选框");
+    assert.match(legacyBargeHtml, /自动（跟随实时）/, "旧响应缺字段时摘要显示自动（跟随实时）");
+    assert.match(legacyBargeHtml, /<select[^>]*id="voice-barge-in-mode"/, "渲染自然插话模式下拉框");
+    assert.match(legacyBargeHtml, /<option value="auto" selected="">自动（跟随实时模式）<\/option>/, "默认选中自动（跟随实时模式）");
+    assert.match(legacyBargeHtml, /<option value="off">关闭<\/option>/, "渲染关闭选项");
+    assert.match(legacyBargeHtml, /实时拾音模式下自动开启；如回声消除不佳会自打断，可改为关闭/, "渲染简洁直白的提示文案");
+    assert.match(legacyBargeHtml, /id="voice-barge-in-ms"/, "选中 auto 时显示插话时长输入框");
+
+    const offBargeHtml = renderWithSettings({ barge_in_mode: "off", barge_in: false });
+    assert.match(offBargeHtml, /插话关/, "关闭时摘要显示插话关");
+    assert.match(offBargeHtml, /<option value="off" selected="">关闭<\/option>/, "显式 off 时选中关闭");
+    assert.doesNotMatch(offBargeHtml, /id="voice-barge-in-ms"/, "关闭时不显示插话时长输入框");
 
     assert.deepEqual(waitCueStylePatch("voice"), { wait_cue_style: "voice" });
     assert.deepEqual(waitCueStylePatch("off"), { wait_cue_style: "off" });

@@ -223,7 +223,7 @@ export function localSettingsForm(settings) {
   const waitCueStyle = normalizeWaitCueStyle(value);
   return {
     asr: Boolean(value.asr),
-    barge_in: Boolean(value.barge_in),
+    barge_in_mode: value.barge_in_mode === "off" ? "off" : "auto",
     barge_in_ms: String(value.barge_in_ms ?? 400),
     read_only_shortcuts: value.read_only_shortcuts !== false,
     asr_beam_search: value.asr_beam_search !== false,
@@ -411,7 +411,7 @@ export function localSettingsPayload(form) {
   const waitCueStyle = normalizeWaitCueStyle(form);
   return {
     asr: Boolean(form.asr),
-    barge_in: Boolean(form.barge_in),
+    barge_in_mode: form.barge_in_mode === "off" ? "off" : "auto",
     barge_in_ms: Number(form.barge_in_ms ?? 400),
     read_only_shortcuts: form.read_only_shortcuts !== false,
     asr_beam_search: form.asr_beam_search !== false,

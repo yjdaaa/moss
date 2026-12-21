@@ -71,13 +71,61 @@ pub fn validate_talk_mode(raw: &str) -> Result<String, String> {
     }
 }
 
+/// 自然插话模式（n239，2026-12-21 用户决定）：
+/// - `Auto`（默认）：跟随设备 `realtime` 拾音模式自动启用插话检测（非 `realtime` 模式不触发）；
+/// - `Off`：强制关闭插话检测（供回声消除不佳的开发板手动关闭）。
+///
+/// 旧配置仅存 `barge_in: bool` 而缺 `barge_in_mode` 时，反序列化默认落到 `Auto`，
+/// 从而将老配置里默认写入的 `barge_in: false` 自动迁为 `Auto`。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BargeInMode {
+    #[default]
+    Auto,
+    Off,
+}
+
+impl BargeInMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    pub fn from_bool(enabled: bool) -> Self {
+        if enabled { Self::Auto } else { Self::Off }
+    }
+}
+
+pub fn validate_barge_in_mode(raw: &str) -> Result<BargeInMode, String> {
+    match raw.trim() {
+        "auto" => Ok(BargeInMode::Auto),
+        "off" => Ok(BargeInMode::Off),
+        _ => Err("自然插话模式只能是 auto 或 off".into()),
+    }
+}
+
+/// 保持兼容旧布尔字段 `barge_in` 与主字段 `barge_in_mode` 一致（`barge_in == (barge_in_mode == Auto)`）。
+pub fn sync_barge_in(local: &mut BuiltinLocal) {
+    local.barge_in = local.barge_in_mode.is_auto();
+}
+
 /// 内置语音服务的本地模型开关与选用的模型（NV6；可选模型见技术书 §13.7）。
 /// 模型文件在运行目录 `models/`，由辅助程序 `moss-voice-local` 运行。
 /// 旧设置没有 `*_model` 字段，按 NV6 的默认模型（Silero、SenseVoice 2024、Kokoro v1.0）读取，行为不变。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BuiltinLocal {
-    /// 仅设备 realtime + 设备端 AEC 可用；旧设置默认关闭。
+    /// 自然插话模式（n239）：默认 `auto`（仅设备 `realtime` 拾音时启用），`off` 为手动关闭。
     #[serde(default)]
+    pub barge_in_mode: BargeInMode,
+    /// 自然插话兼容旧布尔字段（默认 `true`，读写同步保持 `barge_in == (barge_in_mode == Auto)`；
+    /// 旧配置缺 `barge_in_mode` 时按 `barge_in_mode` 默认值 `Auto` 自动迁移）。
+    #[serde(default = "default_on")]
     pub barge_in: bool,
     #[serde(default = "default_barge_in_ms")]
     pub barge_in_ms: u32,
@@ -202,7 +250,8 @@ pub struct BuiltinLocal {
 impl Default for BuiltinLocal {
     fn default() -> Self {
         Self {
-            barge_in: false,
+            barge_in_mode: BargeInMode::Auto,
+            barge_in: true,
             barge_in_ms: default_barge_in_ms(),
             read_only_shortcuts: true,
             asr_beam_search: true,

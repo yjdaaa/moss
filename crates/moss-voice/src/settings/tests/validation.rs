@@ -3,7 +3,8 @@ use super::*;
 #[test]
 fn barge_settings_default_and_bounds() {
     let old: BuiltinLocal = serde_json::from_str("{}").unwrap();
-    assert!(!old.barge_in);
+    assert_eq!(old.barge_in_mode, BargeInMode::Auto);
+    assert!(old.barge_in);
     assert!(old.wait_cue);
     assert_eq!(old.barge_in_ms, 400);
     for value in [300, 400, 600] {
@@ -12,17 +13,67 @@ fn barge_settings_default_and_bounds() {
     for value in [0, 299, 601, u64::MAX] {
         assert!(validate_barge_in_ms(value).is_err());
     }
-    let enabled = BuiltinLocal {
-        barge_in: true,
+    assert_eq!(validate_barge_in_mode("auto").unwrap(), BargeInMode::Auto);
+    assert_eq!(validate_barge_in_mode(" off ").unwrap(), BargeInMode::Off);
+    for bad in ["", "on", "true", "AUTO", "realtime"] {
+        assert!(validate_barge_in_mode(bad).is_err(), "{bad}");
+    }
+
+    // n239：旧配置仅有 `"barge_in": false` 且缺 `barge_in_mode` 时自动迁为 `Auto`
+    let legacy_false: BuiltinLocal = serde_json::from_str(r#"{"barge_in": false}"#).unwrap();
+    assert_eq!(legacy_false.barge_in_mode, BargeInMode::Auto);
+
+    // 显式 `"barge_in_mode": "off"` 保持关闭
+    let explicit_off: BuiltinLocal = serde_json::from_str(r#"{"barge_in_mode": "off"}"#).unwrap();
+    assert_eq!(explicit_off.barge_in_mode, BargeInMode::Off);
+    assert!(serde_json::from_str::<BuiltinLocal>(r#"{"barge_in_mode": "always"}"#).is_err());
+
+    let disabled = BuiltinLocal {
+        barge_in_mode: BargeInMode::Off,
+        barge_in: false,
         barge_in_ms: 600,
         wait_cue: false,
         ..Default::default()
     };
-    let value = serde_json::to_string(&enabled).unwrap();
+    let value = serde_json::to_string(&disabled).unwrap();
     assert_eq!(
         serde_json::from_str::<BuiltinLocal>(&value).unwrap(),
-        enabled
+        disabled
     );
+
+    // 落盘读写迁移：老文件 `barge_in: false` 读取并回写后自动迁为 `auto` + `true`，显式 `off` 保持 `off` + `false`
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    std::fs::write(
+        &file,
+        r#"{"voice":{"builtin_local":{"barge_in":false,"vad":true}}}"#,
+    )
+    .unwrap();
+    let loaded = load(&file);
+    assert_eq!(loaded.builtin_local.barge_in_mode, BargeInMode::Auto);
+    assert!(loaded.builtin_local.barge_in);
+    update_voice(&file, |_| Ok(())).unwrap();
+    let raw_migrated: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        raw_migrated["voice"]["builtin_local"]["barge_in_mode"],
+        "auto"
+    );
+    assert_eq!(raw_migrated["voice"]["builtin_local"]["barge_in"], true);
+
+    std::fs::write(
+        &file,
+        r#"{"voice":{"builtin_local":{"barge_in_mode":"off"}}}"#,
+    )
+    .unwrap();
+    let loaded_off = load(&file);
+    assert_eq!(loaded_off.builtin_local.barge_in_mode, BargeInMode::Off);
+    assert!(!loaded_off.builtin_local.barge_in);
+    save(&file, &loaded_off).unwrap();
+    let raw_off: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(raw_off["voice"]["builtin_local"]["barge_in_mode"], "off");
+    assert_eq!(raw_off["voice"]["builtin_local"]["barge_in"], false);
 }
 
 #[test]

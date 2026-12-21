@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 自然插话改“自动跟随 realtime / 关闭”（老配置 `barge_in: false` 迁为自动）并优化 Jev 截断与回指兜底（n239）
+
+- **现象**：自然插话默认关闭且老配置固化为 `barge_in: false`，全双工板子需手动打开；Jev 最近 2 条上下文里小智回复截开头易丢句尾追问，回指词表漏“之前”易误剪查询工具。
+- **根因与修复**：`moss-voice` 新增 `BargeInMode`（`auto` 默认 / `off` 兜底）并经 `store.rs` 同步 `barge_in`（旧 JSON 缺 `barge_in_mode` 且 `barge_in: false` 自动迁为 `auto`）；`moss-voice-server` 默认 `barge_in: true`（仍仅 `listen_realtime` 生效）；`moss-voice-host` 支持 `barge_in_mode` 并兼容旧布尔（冲突 400）；前端 `ExperienceGroup` 改为两档下拉（摘要 `自动（跟随实时）`/`插话关`，仅发 `barge_in_mode`）；`jev.rs` 助手回复改用 `truncate_tail_chars` 留结尾 80 字（用户仍留开头），`recently_used_tools` 补 `"之前"`；同步 `native-voice-spec.md` `n239`。
+- **验证**：`verify.mjs --finish` 全绿（**170.9s**：分层/规范/脚本 146/146/`rustfmt`/全工作区 `clippy -D warnings` 9.7s/nextest **2,501/2,501**（87.6s）/ESLint 0 错/前端单测 **808/808**/浏览器 **27/27**（76.0s）/构建 2.5s/桌面快更 34.9s、零 C 库重编、`moss-desktop` 签后 SHA-256 `c7567729…`）。真机全双工板子插话（HW-10）待实测（`unverified`）。
+- **关联**：`crates/moss-voice/src/settings/{local,store,tests/validation}.rs`、`crates/moss-voice-server/src/{lib,jev}.rs`、`crates/moss-voice-host/src/builtin/{models,lifecycle,local_runtime_tests}.rs`、`frontend/src/{components/voice-builtin/ExperienceGroup.jsx,voiceState/{localModels,settings}.js}`、`docs/integration/revisions/native-voice-spec.md`。
+
 ### 新增 TypeSafe 官方直连协议（`typesafe`），决策槽位与本地 OneJev 全量对称
 
 - **现象**：全仓云端 Jev 仅放行 OpenRouter（`openrouter.ai` 与 `typesafe/jev-*`），不支持 TypeSafe 官方直连（`https://api.typesafe.ai/v1/systemone` 与 `jev-*`），且 `normalize_jev_decisions_url` 填裸域 `api.typesafe.ai` 会误拼 `/api/alpha/decisions`。

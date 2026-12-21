@@ -388,6 +388,27 @@ impl BuiltinVoice {
             ),
             None => None,
         };
+        let barge_in_mode_patch = match patch.get("barge_in_mode") {
+            Some(value) => {
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| invalid("自然插话模式须为字符串（auto 或 off）"))?;
+                Some(
+                    moss_voice::settings::validate_barge_in_mode(raw)
+                        .map_err(|message| invalid(&message))?,
+                )
+            }
+            None => None,
+        };
+        if let (Some(mode), Some((_, legacy_barge))) = (
+            barge_in_mode_patch,
+            bool_patches.iter().find(|(key, _)| *key == "barge_in"),
+        ) && mode.is_auto() != *legacy_barge
+        {
+            return Err(invalid(
+                "自然插话模式 barge_in_mode 与旧开关 barge_in 取值冲突，请仅传 barge_in_mode",
+            ));
+        }
         let barge_in_ms_patch = match patch.get("barge_in_ms") {
             Some(value) => {
                 let ms = value
@@ -805,7 +826,11 @@ impl BuiltinVoice {
                                 "kws" => local.kws = *val,
                                 "read_only_shortcuts" => local.read_only_shortcuts = *val,
                                 "asr_beam_search" => local.asr_beam_search = *val,
-                                "barge_in" => local.barge_in = *val,
+                                "barge_in" => {
+                                    local.barge_in = *val;
+                                    local.barge_in_mode =
+                                        moss_voice::settings::BargeInMode::from_bool(*val);
+                                }
                                 "job_done_announce" => local.job_done_announce = *val,
                                 "ignore_bystanders" => local.ignore_bystanders = *val,
                                 "llm_fast_reply" => local.llm_fast_reply = *val,
@@ -833,6 +858,10 @@ impl BuiltinVoice {
                         }
                         if let Some(model) = &jev_model_patch {
                             local.jev_model = model.clone();
+                        }
+                        if let Some(mode) = barge_in_mode_patch {
+                            local.barge_in_mode = mode;
+                            local.barge_in = mode.is_auto();
                         }
                         if let Some(ms) = barge_in_ms_patch {
                             local.barge_in_ms = ms;
