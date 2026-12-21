@@ -23,7 +23,7 @@ import {
   generateDrawAiRequestId,
   isDrawAiTargetChanged,
 } from "../../aiProviders.js";
-import { drawAiErrorMessage, drawAiProvider, DRAW_AI_LAYER_LABELS } from "../../drawAiGenerate.js";
+import { drawAiErrorMessage, DRAW_AI_LAYER_LABELS } from "../../drawAiGenerate.js";
 import { blobToDataUrl } from "./useDrawBoardIO.js";
 import { computeSceneRevision, selectedElementIds } from "../../drawConnection.js";
 import {
@@ -31,7 +31,6 @@ import {
   resolveDrawLayersMembership,
 } from "../../drawLayers.js";
 import {
-  AI_EDIT_CONSENT_KEY,
   aiEditUndoValid,
   assignUnlayeredToDefaultLayers,
   bitmapThickenRadiusPx,
@@ -51,6 +50,7 @@ import {
   thickerStrokeWidth,
   thinnerStrokeWidth,
   validateDrawAiActions,
+  validateDrawEditReadiness,
   validatePostParseSelectionAndReadiness,
   vectorExportScale,
 } from "../../drawAiEdit.js";
@@ -67,29 +67,15 @@ const ACTION_LABELS = {
 };
 
 async function confirmImageUpload(status, instruction, { forcePrompt = false } = {}) {
-  const settings = status?.settings || {};
-  const editCh = status?.draw_edit;
-  const isRegistry = editCh?.binding_mode === "registry_ref";
-  let key = "";
-  let service = "";
-  if (isRegistry) {
-    key = buildRegistryEditConsentKey(editCh);
-    if (!key) throw new Error("无法识别目标服务的协议与绑定范围，已中止上传图片");
-    const scopeText = formatScopeDisplay(editCh.binding_scope);
-    const label = editCh.provider_name || editCh.provider_id || editCh.protocol;
-    service = scopeText ? `${label}（${scopeText}）` : label;
-  } else {
-    const provider = drawAiProvider(settings.provider);
-    const baseUrl = (settings.base_url || provider.baseUrl).trim().replace(/\/+$/, "");
-    // 旧确认只适用于原来的 OpenRouter 默认服务，切换协议或自定义中转需单独确认。
-    key = provider.id === "openrouter" && baseUrl === provider.baseUrl
-      ? AI_EDIT_CONSENT_KEY
-      : `${AI_EDIT_CONSENT_KEY}:${provider.id}:${baseUrl}`;
-    service = baseUrl === provider.baseUrl ? provider.label : `${provider.label}（${new URL(baseUrl).host}）`;
-  }
+  const target = buildExpectedEditTarget(status);
+  if (!target) throw new Error("无法确认改图服务的地址和版本，已中止上传图片");
+  const editCh = status.draw_edit;
+  const key = buildRegistryEditConsentKey(editCh);
+  const scopeText = formatScopeDisplay(target.binding_scope);
+  const service = `${editCh.provider_name || target.provider_id}（${scopeText}）`;
   if (!forcePrompt) {
     try {
-      if (globalThis.localStorage?.getItem(key) === "1") return true;
+      if (globalThis.localStorage?.getItem(key) === "1") return target;
     } catch {
       // 无法读存储时仍需本次确认
     }
@@ -99,13 +85,13 @@ async function confirmImageUpload(status, instruction, { forcePrompt = false } =
     `${driftPrefix}会把选中的图片和“${instruction}”发给 ${service} 进行云端语义重绘，按模型计费。本机下次使用同一服务时不再询问。继续吗？`,
     { title: forcePrompt ? "目标服务已变更，请重新确认" : "把图片发给 AI 修改", tone: "warning", confirmText: "发送并修改", cancelText: "取消" },
   );
-  if (!ok) return false;
+  if (!ok) return null;
   try {
     globalThis.localStorage?.setItem(key, "1");
   } catch {
     // 存不下就下次再问
   }
-  return true;
+  return target;
 }
 
 function loadImageSize(dataURL) {
@@ -139,7 +125,7 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
     return { route: "cancelled" };
   }
   const status = res.ok && res.data?.success ? res.data.result : null;
-  const settings = status?.settings;
+  if (!status) throw new Error("读不到 AI 模型设置");
   const shouldParse = shouldParseWithDrawTextModel(status);
   let result;
   if (shouldParse) {
@@ -181,32 +167,24 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
     return { route: "cancelled" };
   }
   validatePostParseSelectionAndReadiness(selection, status, shouldParse);
-  return { route: "semantic_edit", settings, status };
+  return { route: "semantic_edit", status };
 }
 
-function buildSemanticEditBody(element, instruction, status, file, requestId) {
-  const settings = status?.settings || {};
+function buildSemanticEditBody(element, instruction, target, file, requestId) {
   const body = {
+    expected_target: target,
     image_data_url: file.dataURL,
     instruction,
     size: elementSizeMm(element),
     request_id: requestId,
   };
-  const expectedTarget = buildExpectedEditTarget(status);
-  if (expectedTarget) {
-    body.expected_target = expectedTarget;
-  } else {
-    const provider = drawAiProvider(settings.provider);
-    body.expected_provider = provider.id;
-    body.expected_base_url = settings.base_url || provider.baseUrl;
-  }
   const preset = element.customData?.moss_ai?.preset;
   if (["line_art", "woodcut", "photo_engrave"].includes(preset)) body.preset = preset;
   return body;
 }
 
-async function prepareSemanticEdit(element, instruction, status, file, setStatus, trackReq) {
-  const sendOnce = async (currentStatus) => {
+async function prepareSemanticEdit(element, instruction, target, file, setStatus, trackReq) {
+  const sendOnce = async (currentTarget) => {
     if (trackReq.isCancelled()) {
       return { res: null, req: { cancelled: true } };
     }
@@ -217,7 +195,7 @@ async function prepareSemanticEdit(element, instruction, status, file, setStatus
     try {
       const res = await postJson(
         "/api/draw/ai-edit",
-        buildSemanticEditBody(element, instruction, currentStatus, file, req.requestId),
+        buildSemanticEditBody(element, instruction, currentTarget, file, req.requestId),
         { timeoutMs: 120_000, signal: req.controller.signal },
       );
       return { res, req };
@@ -225,7 +203,7 @@ async function prepareSemanticEdit(element, instruction, status, file, setStatus
       trackReq.clear(req);
     }
   };
-  let { res, req } = await sendOnce(status);
+  let { res, req } = await sendOnce(target);
   if (trackReq.isCancelled() || req.cancelled || (res?.status === 409 && aiProviderErrorCode(res) === "draw_ai_cancelled")) {
     return { cancelled: true, cancelledMessage: CANCELLED_MESSAGE };
   }
@@ -237,27 +215,20 @@ async function prepareSemanticEdit(element, instruction, status, file, setStatus
       return { cancelled: true, cancelledMessage: "已取消，没有发送图片" };
     }
     const freshStatus = refreshed.ok && refreshed.data?.success ? refreshed.data.result : null;
-    if (!freshStatus?.settings?.enabled) {
-      throw new Error("AI 生图已关闭，已中止发送图片");
-    }
-    const freshText = freshStatus.draw_text;
-    if (freshText && (freshText.readiness === "disabled" || freshText.readiness === "invalid")) {
-      throw new Error(freshText.reason || "画板文本解析模型已停用或配置失效，已中止请求，不会自动改走付费重绘");
-    }
-    if (freshStatus.draw_edit && freshStatus.draw_edit.readiness !== "ready") {
-      throw new Error(freshStatus.draw_edit.reason || "目标改图模型当前不可用，已中止发送图片");
-    }
+    if (!freshStatus) throw new Error("读不到 AI 模型设置");
+    shouldParseWithDrawTextModel(freshStatus);
+    validateDrawEditReadiness(freshStatus);
     const confirmed = await confirmImageUpload(freshStatus, instruction, { forcePrompt: true });
     if (trackReq.isCancelled() || !confirmed) return { cancelled: true };
     setStatus("正在进行云端语义重绘…");
-    ({ res, req } = await sendOnce(freshStatus));
+    ({ res, req } = await sendOnce(confirmed));
     if (trackReq.isCancelled() || req.cancelled || (res?.status === 409 && aiProviderErrorCode(res) === "draw_ai_cancelled")) {
       return { cancelled: true, cancelledMessage: CANCELLED_MESSAGE };
     }
   }
   const data = res.data || {};
   if (!res.ok || !data.success) {
-    throw new Error((typeof data.result === "string" && data.result) || `HTTP ${res.status}`);
+    throw new Error(drawAiErrorMessage(res));
   }
   const edited = data.result;
   const output = edited.output;
@@ -583,7 +554,8 @@ export function useDrawSelectionAiEdit({
             const file = excalidrawAPI.getFiles()[element.fileId];
             if (!file?.dataURL) throw new Error("找不到这张图片的数据，请重新导入后再试");
             if (isCancelled()) return;
-            if (!await confirmImageUpload(result.status, instruction)) {
+            const target = await confirmImageUpload(result.status, instruction);
+            if (!target) {
               setRunStatus("已取消，没有发送图片");
               return;
             }
@@ -592,7 +564,7 @@ export function useDrawSelectionAiEdit({
             label = ACTION_LABELS.ai_edit;
             setWorking("ai_edit");
             setRunStatus("正在进行云端语义重绘…");
-            const draft = await prepareSemanticEdit(element, instruction, result.status, file, setRunStatus, trackReq);
+            const draft = await prepareSemanticEdit(element, instruction, target, file, setRunStatus, trackReq);
             if (isCancelled()) return;
             if (draft.cancelled) {
               setRunStatus(draft.cancelledMessage || "已取消，没有发送图片");

@@ -115,7 +115,7 @@ async function renderJevAfterStatus(JevSettingsSection, props, statusPayload) {
   };
   try {
     runRender();
-    const expectedMarker = statusPayload?.masked_key || "";
+    const expectedMarker = statusPayload?.model || "";
     const deadline = Date.now() + 500;
     let html = renderToStaticMarkup(tree);
     while (Date.now() < deadline) {
@@ -470,7 +470,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     });
 
     // ---------- B6 ----------
-    await t.test("B6：设置分组折叠摘要与 JevSettingsSection SSR 渲染（无明文回看、保留保存/删除/测连/掩码）", async () => {
+    await t.test("B6：设置分组折叠摘要与 JevSettingsSection SSR 渲染（账本摘要与开关）", async () => {
     const secHtml = renderToStaticMarkup(
       React.createElement(FoldHeader, {
         variant: "section",
@@ -486,49 +486,24 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     for (const id of ["settings-port", "settings-mcp", "settings-update", "settings-close", "settings-top-pills"]) {
       assert.match(settingsSrc, new RegExp(`id="${id}"[^>]*summary=`), `${id} 必须向 FoldHeader 传入当前值摘要`);
     }
-    // Jev 一节抽成独立组件（2026-11-26），2026-12-20 起改用真实 SSR 渲染核实下线明文回看并保留保存/删除/测连/掩码
+    // Jev 一节抽成独立组件（2026-11-26），核对绑定状态与开关
     const jevInitialHtml = renderToStaticMarkup(
       React.createElement(JevSettingsSection, { frame: "settings" }),
     );
     assert.match(jevInitialHtml, /id="settings-jev"/, "偏好设置中的 Jev 折叠区必须带 settings-jev 锚点");
     assert.match(jevInitialHtml, /<span class="ob-fold-summary">[^<]+<\/span>/, "settings-jev 必须向 FoldHeader 传入当前值摘要");
-    assert.match(jevInitialHtml, /<input[^>]*type="password"[^>]*aria-label="Jev API Key"/, "Jev 密钥框固定为密码重填输入框");
-    assert.match(jevInitialHtml, /aria-label="删除 Jev API Key"/, "Jev 自有密钥保留删除按钮");
-    assert.match(jevInitialHtml, />保存 Jev 设置<\/button>/, "Jev 保留保存按钮");
-    assert.match(jevInitialHtml, /id="settings-jev-test"[^>]*>保存并测试<\/button>/, "Jev 保留保存并测试按钮");
-    assert.doesNotMatch(
-      jevInitialHtml,
-      /查看 Jev API Key|隐藏 Jev API Key|settings-btn-3/,
-      "已下线 /api/jev/reveal，不得渲染任何明文回看按钮",
-    );
-
-    const jevMaskedHtml = await renderJevAfterStatus(
-      JevSettingsSection,
-      { frame: "settings" },
-      {
-        enabled: true,
-        configured: true,
-        masked_key: "sk-or-...89ab",
-        model: "typesafe/jev-1.14",
-        source: "openrouter",
-        key_owner: "jev",
-        reason: "",
-      },
-    );
-    assert.match(jevMaskedHtml, /<span class="ob-fold-summary">已启用 · sk-or-\.\.\.89ab<\/span>/, "折叠摘要应展示脱敏掩码");
-    assert.match(jevMaskedHtml, /<input[^>]*type="password"[^>]*placeholder="sk-or-\.\.\.89ab"[^>]*aria-label="Jev API Key"/, "已配置密钥时输入框应以掩码占位并保持密码输入");
-    assert.match(jevMaskedHtml, /aria-label="删除 Jev API Key"/, "已配置自有密钥时保留删除按钮");
-    assert.match(jevMaskedHtml, /id="settings-jev-test"[^>]*>保存并测试<\/button>/, "已配置自有密钥时保留保存并测试按钮");
-    assert.doesNotMatch(
-      jevMaskedHtml,
-      /查看 Jev API Key|隐藏 Jev API Key|settings-btn-3/,
-      "已配置自有密钥时同样不得渲染明文回看按钮",
-    );
-
+    assert.doesNotMatch(jevInitialHtml, /type="password"|保存并测试|删除 Jev API Key/);
+    assert.match(jevInitialHtml, /settings-jev-enabled/);
+    assert.match(jevInitialHtml, /去账本绑定加工反馈/);
+    const configuredHtml = await renderJevAfterStatus(JevSettingsSection, { frame: "settings" }, {
+      enabled: true, configured: true, model: "jev-latest", source: "registry_typesafe", provider: "TypeSafe", reason: "",
+    });
+    assert.match(configuredHtml, /已启用 · TypeSafe · jev-latest/);
+    assert.doesNotMatch(configuredHtml, /type="password"/);
     const jevVoiceHtml = renderToStaticMarkup(
       React.createElement(JevSettingsSection, { frame: "voice" }),
     );
-    assert.match(jevVoiceHtml, /OpenRouter · Jev 判断服务/);
+    assert.match(jevVoiceHtml, /Jev 加工反馈判断/);
     assert.doesNotMatch(jevVoiceHtml, /查看 Jev API Key|隐藏 Jev API Key|settings-btn-3/);
 
     for (const rel of ["components/PhoneLinkSection.jsx", "components/ExportSettingsSection.jsx", "components/ProcessTraceSection.jsx"]) {
@@ -1322,7 +1297,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     await t.test("回归 10–13：跨页排版、可见性上下文、端口脏检查与 F4/F7 护栏", async () => {
     const twinPeripheralsHtml = getTwinPeripheralsHtml();
     const { BuiltinServicePanel } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinServicePanel.jsx");
-    const { findPeerCloudSource } = await server.ssrLoadModule("/src/voiceState/sections.js");
+    const { voiceBindingSummary } = await server.ssrLoadModule("/src/voiceState/sections.js");
     const svcOtaHtml = renderToStaticMarkup(
       React.createElement(BuiltinServicePanel, {
         builtin: {
@@ -1342,12 +1317,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     );
     assert.match(svcOtaHtml, /class="voice-ota-list"[\s\S]*?class="voice-ota-row"[\s\S]*?id="voice-builtin-ota"[\s\S]*?id="voice-builtin-usb-provision"[\s\S]*?class="voice-ota-row"[\s\S]*?id="voice-builtin-ota-ip"/, "内置服务固定 OTA 地址与备用局域网 IP 拆分为上下独立行");
 
-    // dashscope 节点缺失 url 时不抛异常
-    assert.doesNotThrow(() =>
-      findPeerCloudSource("llm", "https://openrouter.ai/api/v1", {
-        tts: { configured: true, kind: "dashscope", model: "qwen3-tts-flash", key_set: true },
-      }),
-    );
+    assert.equal(voiceBindingSummary({ binding_mode: "registry_ref", protocol: "dashscope", model_id: "qwen3-tts-flash", valid: true }), "qwen3-tts-flash");
 
     assert.match(labCss, /\.lab-row-8\s*\{[^}]*flex-wrap:\s*wrap/, "材料参数底部操作栏允许换行，防止三列布局下截断还原按钮");
 
@@ -1361,7 +1331,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const eyeCss = readFileSync(path.join(srcRoot, "styles/12-job-dock-moss-eye.css"), "utf8");
     assert.match(eyeCss, /\.moss-twin-state-pill\s*\{[\s\S]*?white-space:\s*nowrap/, "语音状态条胶囊禁止窄窗竖向折字");
 
-    // 11. 2026-12-02 前端交互打磨回归：可见性上下文、一键测试并保存、排障文案、功率映射与机械编号选择器清理
+    // 11. 2026-12-02 前端交互打磨回归：可见性上下文、账本绑定、排障文案、功率映射与机械编号选择器清理
     const { VoiceTabPanel, VoiceGroup, useVoiceSurfaceVisible } = await server.ssrLoadModule("/src/components/VoiceLayout.jsx");
     function SurfaceProbe() {
       const vis = useVoiceSurfaceVisible();
@@ -1385,68 +1355,21 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(closedGroupHtml, /data-vis="false"/, "折叠的 VoiceGroup 向子树暴露 visible=false");
 
     const { BuiltinModelGroup } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroup.jsx");
-    const unconfiguredLlmHtml = renderToStaticMarkup(
-      React.createElement(BuiltinModelGroup, {
-        section: "llm",
-        builtin: {
-          status: {
-            running: true,
-            models: { llm: { configured: false, url: "https://api.deepseek.com/v1", model: "deepseek-chat", key_set: false } },
-            local: { settings: {} },
-          },
-          busy: "",
-          setStatus: () => {},
-        },
-      }),
-    );
-    assert.doesNotMatch(unconfiguredLlmHtml, /<p class="voice-muted">先测试连接，通过后才能保存/, "未修改时不重复堆叠阻塞提示语");
-    const builtinGroupSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/BuiltinModelGroup.jsx"), "utf8");
-    assert.match(builtinGroupSrc, /id=\{n\("model-test-and-use"\)\}/, "改过的草稿提供一键「测试并使用」主按钮（n213 ⑤）");
-    assert.doesNotMatch(builtinGroupSrc, /model-test-and-save/, "旧的「测试并保存」按钮已被「测试并使用」+「只保存」取代");
-    assert.match(unconfiguredLlmHtml, /id="voice-builtin-advanced-llm"[^>]*\sopen=""/, "没选预设（自定义）时“高级”自动展开");
-    const savedPresetLlmHtml = renderToStaticMarkup(
-      React.createElement(BuiltinModelGroup, {
-        section: "llm",
-        builtin: {
-          status: {
-            running: true,
-            models: {
-              llm: {
-                configured: true,
-                active_id: "ds",
-                profiles: [{ id: "ds", name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat", key_set: true }],
-              },
-            },
-            local: { settings: {} },
-          },
-          busy: "",
-          setStatus: () => {},
-        },
-      }),
-    );
-    assert.match(savedPresetLlmHtml, /id="voice-builtin-advanced-llm"/, "已存的预设供应商也有“高级”折叠");
-    assert.doesNotMatch(savedPresetLlmHtml, /id="voice-builtin-advanced-llm"[^>]*\sopen=""/, "与预设默认一致的已存供应商，“高级”默认收起");
-    const savedCustomLlmHtml = renderToStaticMarkup(
-      React.createElement(BuiltinModelGroup, {
-        section: "llm",
-        builtin: {
-          status: {
-            running: true,
-            models: {
-              llm: {
-                configured: true,
-                active_id: "ds",
-                profiles: [{ id: "ds", name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-reasoner", key_set: true }],
-              },
-            },
-            local: { settings: {} },
-          },
-          busy: "",
-          setStatus: () => {},
-        },
-      }),
-    );
-    assert.match(savedCustomLlmHtml, /id="voice-builtin-advanced-llm"[^>]*\sopen=""/, "模型改成非预设默认时“高级”自动展开");
+    const renderBinding = (voice_llm) => renderToStaticMarkup(React.createElement(BuiltinModelGroup, {
+      section: "llm", builtin: { status: { registry_bindings: { voice_llm } } },
+    }));
+    const empty = renderBinding({ binding_mode: "unbound" });
+    assert.match(empty, /未绑定/);
+    assert.match(empty, /aria-expanded="true"/);
+    const active = renderBinding({ binding_mode: "registry_ref", valid: true, provider_name: "主账号", model_id: "deepseek-chat", fallback: { model_id: "backup" } });
+    assert.match(active, /主账号 · deepseek-chat · 备用 backup/);
+    assert.match(active, /aria-expanded="false"/);
+    const broken = renderBinding({ binding_mode: "corrupted", reason: "绑定损坏" });
+    assert.match(broken, /绑定损坏/);
+    for (const html of [empty, active, broken]) {
+      assert.match(html, /voice-registry-goto-llm/);
+      assert.doesNotMatch(html, /type="password"|测试并使用|新增供应商/);
+    }
 
     assert.match(twinPeripheralsHtml, /功率映射：<code>0=0% 500=30% 1000=100%<\/code>/, "固件 speed_map 标签改为直白中文「功率映射」");
     assert.doesNotMatch(labCss, /\.settings-btn-2\.settings-btn-2/, "清理三重重复类名机械提权选择器");

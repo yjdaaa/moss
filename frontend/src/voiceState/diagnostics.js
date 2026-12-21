@@ -18,7 +18,7 @@ function isBuiltinModelSectionReady(section, builtinStatus) {
 export function builtinSetupChecklist(mode, builtinStatus) {
   if (mode !== "builtin" || !builtinStatus || builtinStatus.error) return null;
   const serviceDone = Boolean(builtinStatus.running);
-  const hasModelSnapshot = Boolean(builtinStatus.models || builtinStatus.local);
+  const hasModelSnapshot = Boolean(builtinStatus.registry_bindings || builtinStatus.local);
   const modelsDone = hasModelSnapshot
     ? (
         isBuiltinModelSectionReady("asr", builtinStatus)
@@ -76,7 +76,7 @@ export function builtinSetupChecklist(mode, builtinStatus) {
 export function isVoiceLinkReady(mode, status, builtinStatus) {
   if (mode === "builtin") {
     if (!builtinStatus || builtinStatus.error || !builtinStatus.running) return false;
-    const hasModelSnapshot = Boolean(builtinStatus.models || builtinStatus.local);
+    const hasModelSnapshot = Boolean(builtinStatus.registry_bindings || builtinStatus.local);
     if (!hasModelSnapshot) return builtinStatus.mode === "chat";
     return (
       isBuiltinModelSectionReady("asr", builtinStatus)

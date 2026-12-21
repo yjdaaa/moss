@@ -2,17 +2,13 @@
 
 import { localModelView, localSettingsForm, localSettingsPayload, selectLocalModel } from "./localModels.js";
 import {
-  DEFAULT_JEV_DECISIONS_URL,
   DEFAULT_JEV_MODEL,
-  DEFAULT_TYPESAFE_JEV_MODEL,
-  JEV_PRESET_MODELS,
   LOCAL_JEV_FALLBACK_MODELS,
   canonicalLocalJevModel,
   isSpecificLocalJevInstalled,
-  jevCloudProfiles,
   jevModelError,
 } from "./jev.js";
-import { formatCloudProfileLabel, isOpenRouterHttpsUrl, isTypeSafeHttpsUrl } from "./sections.js";
+import { voiceBindingReady, voiceBindingSummary } from "./sections.js";
 
 /**
  * 顶部自由混搭栏按真实语音处理链路排序（从收音到播报）：
@@ -26,13 +22,6 @@ export const MIX_SECTIONS = [
   { key: "tts", label: "语音合成", hint: "将回复合成为语音播报（可混搭云端或本地模型）" },
 ];
 
-/**
- * 内置服务单项（llm / asr / tts / vad / jev）的顶部下拉切换视图：
- * - `asr` / `tts` 可在“云端模型”与“本地模型”之间独立切换；
- * - `vad` 可在“内置能量判停（免下载）”与“本地判停模型（Silero VAD / TEN-VAD）”之间独立切换；
- * - `jev` 可在“关闭（仅本地规则）”、“开启 · typesafe/jev-1.14 / 1.13”与“本地 · OneJev 1.6 (0.8B/4B/9B) / Laya”之间直接切换；
- * - 切换时已保存的密钥与备用配置原样保留。
- */
 /**
  * 每类本地模型的推荐项（本机实测，技术书 n95 / n99）：判停 Silero v6.2（敲击声与持续机器噪声都不误触发，
  * 机器噪声下识别最准）、识别 Qwen3-ASR（整链实测最准；n111 前推荐 SenseVoice 2024）、合成 Qwen3-TTS 1.7B（声音最自然、
@@ -54,16 +43,11 @@ export const RECOMMENDED_LOCAL_NOTES = {
  * - 大模型：云端（本机没有可推荐的本地大模型）；
  * - Jev：可选功能，只给中性提示，不提供切换（未实测它对速度的影响）。
  */
-export function recommendationState(section, selectValue, status = null) {
+export function recommendationState(section, selectValue) {
   if (section === "llm") {
-    const isCloud =
-      selectValue === "cloud" ||
-      selectValue === "colab" ||
-      (typeof selectValue === "string" && selectValue.startsWith("cloud:") && selectValue !== "cloud:__new__");
-    const firstPid = status?.models?.llm?.active_id || status?.models?.llm?.profiles?.[0]?.id || "";
     return {
-      value: firstPid ? `cloud:${firstPid}` : "cloud",
-      chosen: isCloud,
+      value: "cloud",
+      chosen: selectValue === "cloud" || selectValue === "colab",
       name: "云端大模型",
       why: "首字快、工具调用稳",
     };
@@ -364,17 +348,14 @@ export function comboActive(combo, settings) {
 }
 
 export function builtinSectionSourceView(section, status) {
+  const binding = status?.registry_bindings?.[`voice_${section}`];
+  const cloudConfigured = voiceBindingReady(binding);
+  const cloudModel = binding?.model_id || "";
+  const cloudLabel = `账本 · ${voiceBindingSummary(binding)}`;
   if (section === "jev") {
     const jevOn = Boolean(status?.local?.settings?.jev_filter_enabled ?? status?.jev?.voice_enabled);
-    const jevProfiles = jevCloudProfiles(status);
-    const activeJevPid = status?.jev?.active_id || jevProfiles[0]?.id || "";
-    const activeJevProf = jevProfiles.find((p) => p.id === activeJevPid) || jevProfiles[0] || null;
-    const activeJevUrl = activeJevProf?.url || status?.jev?.url || DEFAULT_JEV_DECISIONS_URL;
-    const defaultCloudModel = isTypeSafeHttpsUrl(activeJevUrl) ? DEFAULT_TYPESAFE_JEV_MODEL : DEFAULT_JEV_MODEL;
-    const rawJevModel = status?.local?.settings?.jev_model || status?.jev?.model || defaultCloudModel;
-    const activeLocalId = canonicalLocalJevModel(rawJevModel);
+    const activeLocalId = canonicalLocalJevModel(status?.local?.settings?.jev_model || status?.jev?.model);
     const isCurrentLocal = Boolean(activeLocalId);
-    const cloudModel = isCurrentLocal ? defaultCloudModel : rawJevModel;
     const allLocal = Array.isArray(status?.local?.models) ? status.local.models : [];
     const catalogJevItems = allLocal.filter((m) => m && m.kind === "jev");
     const localSpecs = catalogJevItems.length > 0 ? catalogJevItems : LOCAL_JEV_FALLBACK_MODELS;
@@ -410,127 +391,32 @@ export function builtinSectionSourceView(section, status) {
           }
         : null);
     const activeLocalInstalled = Boolean(selectedLocalOption?.installed);
-    const voiceJevRegistryReady = Boolean(
-      status?.registry_bindings?.voice_jev?.binding_mode === "registry_ref" &&
-        status?.registry_bindings?.voice_jev?.valid,
-    );
-    const activeOwnKeySet = activeJevProf ? Boolean(activeJevProf.key_set) : Boolean(status?.jev?.key_set);
-    const isActiveOpenRouter = isOpenRouterHttpsUrl(activeJevUrl);
-    const cloudKeyReady = Boolean(
-      voiceJevRegistryReady ||
-        activeOwnKeySet ||
-        (isActiveOpenRouter && status?.jev?.openrouter_llm_key_set) ||
-        (!isCurrentLocal && !activeJevProf && isActiveOpenRouter && status?.local?.jev_key_configured),
-    );
-    const currentReady = isCurrentLocal ? activeLocalInstalled : cloudKeyReady;
-    const useProfileItems =
-      jevProfiles.length > 1 ||
-      jevProfiles.some((p) => p.name || (p.url && p.url !== DEFAULT_JEV_DECISIONS_URL));
-    const presets = JEV_PRESET_MODELS.some((item) => item.id === cloudModel)
-      ? JEV_PRESET_MODELS
-      : [{ id: cloudModel, hint: "当前选用" }, ...JEV_PRESET_MODELS];
-    const cloudJevOptions = useProfileItems
-      ? jevProfiles.map((p) => {
-          const pUrl = p.url || DEFAULT_JEV_DECISIONS_URL;
-          const ready = Boolean(
-            p.key_set ||
-              (isOpenRouterHttpsUrl(pUrl) && status?.jev?.openrouter_llm_key_set),
-          );
-          const pDefaultModel = isTypeSafeHttpsUrl(pUrl) ? DEFAULT_TYPESAFE_JEV_MODEL : DEFAULT_JEV_MODEL;
-          return {
-            value: `jev_profile:${p.id}`,
-            id: p.id,
-            profileId: p.id,
-            modelLabel: p.model || pDefaultModel,
-            isLocal: false,
-            installed: ready,
-            label: `云端 · ${formatCloudProfileLabel(p, "jev")}${ready ? "" : "（需配密钥）"}`,
-          };
-        })
-      : presets.map((item) => ({
-          value: `jev:${item.id}`,
-          id: item.id,
-          modelLabel: item.id,
-          isLocal: false,
-          installed: cloudKeyReady,
-          label: `开启 · ${item.id}${item.id === DEFAULT_JEV_MODEL ? "（推荐）" : ""}${cloudKeyReady ? "" : "（需配密钥）"}`,
-        }));
-    const addNewJevOpt =
-      Array.isArray(status?.jev?.profiles) && jevProfiles.length < 16
-        ? [{ value: "jev:__new__", isNewCloud: true, installed: true, label: "+ 新增云端 Jev…" }]
-        : [];
-    const options = [
-      { value: "off", label: "关闭（仅本地 0ms 规则）", installed: true },
-      ...cloudJevOptions,
-      ...localOptions,
-      ...addNewJevOpt,
-    ];
-    const activeLocalLabel = selectedLocalModel?.label || activeLocalId || "本地决策模型";
-    const activeCloudLabel = useProfileItems && activeJevProf ? formatCloudProfileLabel(activeJevProf, "jev") : cloudModel;
+    const activeLocalLabel = selectedLocalModel?.label || activeLocalId;
     return {
-      section: "jev",
+      section,
       canUseLocal: true,
       source: jevOn ? (isCurrentLocal ? "local" : "jev") : "off",
-      localOn: Boolean(jevOn && isCurrentLocal),
-      localReady: currentReady,
-      cloudConfigured: cloudKeyReady,
+      localOn: jevOn && isCurrentLocal,
+      localReady: activeLocalInstalled,
+      cloudConfigured,
       cloudModel,
-      activeText: jevOn
-        ? isCurrentLocal
-          ? activeLocalInstalled
-            ? `本地（${activeLocalLabel}）`
-            : `本地（${activeLocalLabel} · 未下载）`
-          : currentReady
-            ? `开启（${activeCloudLabel}）`
-            : `开启（${activeCloudLabel} · 未配密钥）`
-        : "关闭（仅本地 0ms 规则）",
-      selectValue: jevOn
-        ? isCurrentLocal
-          ? `local:${activeLocalId}`
-          : useProfileItems && activeJevPid
-            ? `jev_profile:${activeJevPid}`
-            : `jev:${cloudModel}`
-        : "off",
-      options,
+      activeText: !jevOn ? "关闭（仅本地规则）" : isCurrentLocal
+        ? `本地（${activeLocalLabel}${activeLocalInstalled ? "" : " · 未就绪"}）`
+        : cloudLabel,
+      selectValue: !jevOn ? "off" : isCurrentLocal ? `local:${activeLocalId}` : "cloud",
+      options: [
+        { value: "off", label: "关闭（仅本地规则）", installed: true },
+        { value: "cloud", label: cloudLabel, installed: cloudConfigured },
+        ...localOptions,
+      ],
       installedLocalModel,
       selectedLocalModel,
     };
   }
   const isVad = section === "vad";
-  const entry = !isVad ? status?.models?.[section] : null;
-  const hasProfiles = Array.isArray(entry?.profiles) && entry.profiles.length > 0;
-  const activeProfileId = hasProfiles ? entry.active_id || entry.profiles[0].id : "";
-  const activeProfile = hasProfiles
-    ? entry.profiles.find((p) => p.id === activeProfileId) || entry.profiles[0]
-    : null;
-  const cloudConfigured = Boolean(entry?.configured);
-  const cloudModel = entry?.model || "";
   const defaultValue = isVad ? "energy" : "cloud";
-  const defaultOptionLabel = isVad
-    ? "内置能量判停（免下载）"
-    : cloudConfigured
-      ? `云端（${entry?.kind === "doubao" ? `豆包 · ${cloudModel}` : entry?.kind === "dashscope" ? `千问 · ${cloudModel}` : entry?.kind === "edge" ? `微软 Edge · ${entry.voice || cloudModel}` : entry?.kind === "gpt_sovits" ? `自建克隆 · ${cloudModel}` : cloudModel}）`
-      : "云端（未配置）";
-  const cloudProfileOptions = hasProfiles
-    ? entry.profiles.map((p) => {
-        const isKeylessKind =
-          p.kind === "edge" ||
-          p.kind === "gpt_sovits" ||
-          /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(p.url || "").trim());
-        const needsKey = (section === "asr" || section === "tts") && !isKeylessKind && !p.key_set;
-        return {
-          value: `cloud:${p.id}`,
-          profileId: p.id,
-          installed: true,
-          needsKey,
-          label: `云端 · ${formatCloudProfileLabel(p, section)}${needsKey ? "（需配密钥）" : ""}`,
-        };
-      })
-    : [{ value: defaultValue, label: defaultOptionLabel, installed: true }];
-  const addNewCloudOption =
-    hasProfiles && entry.profiles.length < 16
-      ? [{ value: "cloud:__new__", isNewCloud: true, installed: true, label: "+ 新增云端供应商…" }]
-      : [];
+  const defaultOptionLabel = isVad ? "内置能量判停（免下载）" : cloudLabel;
+  const cloudOption = { value: "cloud", label: cloudLabel, installed: cloudConfigured };
   const colab = status?.local?.colab;
   const colabActive = Boolean(colab?.active);
   if (section === "llm") {
@@ -558,13 +444,9 @@ export function builtinSectionSourceView(section, status) {
       localReady: false,
       cloudConfigured,
       cloudModel,
-      activeText: hasProfiles && activeProfile
-        ? `云端（${formatCloudProfileLabel(activeProfile, "llm")}）`
-        : cloudConfigured
-          ? `云端（${cloudModel}）`
-          : "未配置",
-      selectValue: hasProfiles ? `cloud:${activeProfileId}` : "cloud",
-      options: [...cloudProfileOptions, ...addNewCloudOption],
+      activeText: cloudLabel,
+      selectValue: "cloud",
+      options: [cloudOption],
       installedLocalModel: null,
       selectedLocalModel: null,
     };
@@ -603,9 +485,7 @@ export function builtinSectionSourceView(section, status) {
     ? selectedLocalModel?.installed
       ? `本地（${selectedLocalModel.label}${selectedLocalModel.runtime_missing ? " · 缺少推理组件" : ""}）`
       : `本地（${selectedLocalModel?.label || "未下载"} · 未安装）`
-    : hasProfiles && activeProfile
-      ? `云端（${formatCloudProfileLabel(activeProfile, section)}）`
-      : defaultOptionLabel;
+    : defaultOptionLabel;
   const localOptions =
     kindModels.length > 0
       ? kindModels.map((item) => ({
@@ -629,9 +509,7 @@ export function builtinSectionSourceView(section, status) {
     ? selectedLocalModel
       ? `local:${selectedLocalModel.id}`
       : "local"
-    : hasProfiles
-      ? `cloud:${activeProfileId}`
-      : defaultValue;
+    : defaultValue;
   return {
     section,
     canUseLocal: true,
@@ -645,10 +523,23 @@ export function builtinSectionSourceView(section, status) {
     options: isVad
       ? [{ value: defaultValue, label: defaultOptionLabel, installed: true }, ...localOptions]
       : [...(managedIndex ? [{ value: "managed_index", installed: localReady, label: activeText }] : []),
-          ...cloudProfileOptions, ...localOptions, ...addNewCloudOption],
+          cloudOption, ...localOptions],
     installedLocalModel,
     selectedLocalModel,
   };
+}
+
+function jevSourceSwitchPatch(status, target) {
+  if (target === "off") return { jev_filter_enabled: false };
+  if (target?.startsWith("local:")) {
+    const localId = canonicalLocalJevModel(target.slice("local:".length));
+    return localId ? { jev_filter_enabled: true, jev_model: localId } : null;
+  }
+  const binding = status?.registry_bindings?.voice_jev;
+  if (target !== "cloud" || !voiceBindingReady(binding)) return null;
+  // 本机网关可以使用任意模型名，localSave 只接受 Jev 型号作为退出本地路由的标记。
+  const model = jevModelError(binding.model_id) ? DEFAULT_JEV_MODEL : binding.model_id;
+  return { jev_filter_enabled: true, jev_model: model };
 }
 
 /**
@@ -656,39 +547,8 @@ export function builtinSectionSourceView(section, status) {
  */
 export function builtinSourceSwitchPayload(status, section, targetSource) {
   if (section === "jev") {
-    let form = localSettingsForm(status?.local?.settings);
-    const target = String(targetSource || "");
-    if (target === "off") {
-      form = { ...form, jev_filter_enabled: false };
-    } else if (target.startsWith("local:")) {
-      const localId = canonicalLocalJevModel(target.slice("local:".length));
-      if (!localId) return null;
-      form = { ...form, jev_filter_enabled: true, jev_model: localId };
-    } else if (target.startsWith("jev_profile:")) {
-      const pid = target.slice("jev_profile:".length).trim();
-      if (!pid) return null;
-      const prof = jevCloudProfiles(status).find((p) => p.id === pid);
-      const defaultProfModel = isTypeSafeHttpsUrl(prof?.url) ? DEFAULT_TYPESAFE_JEV_MODEL : DEFAULT_JEV_MODEL;
-      form = {
-        ...form,
-        jev_filter_enabled: true,
-        jev_model: prof?.model || defaultProfModel,
-      };
-      const payload = localSettingsPayload(form);
-      return { ...payload, jev_active_profile: pid };
-    } else if (target.startsWith("jev:")) {
-      const rawId = target.slice("jev:".length).trim() || DEFAULT_JEV_MODEL;
-      const maybeLocal = canonicalLocalJevModel(rawId);
-      if (maybeLocal) {
-        form = { ...form, jev_filter_enabled: true, jev_model: maybeLocal };
-      } else {
-        if (jevModelError(rawId, status?.jev?.url || "")) return null;
-        form = { ...form, jev_filter_enabled: true, jev_model: rawId };
-      }
-    } else {
-      return null;
-    }
-    return localSettingsPayload(form);
+    const patch = jevSourceSwitchPatch(status, targetSource);
+    return patch && localSettingsPayload({ ...localSettingsForm(status?.local?.settings), ...patch });
   }
   if (section !== "asr" && section !== "tts" && section !== "vad") return null;
   const allLocal = Array.isArray(status?.local?.models) ? status.local.models : [];
@@ -706,15 +566,12 @@ export function builtinSourceSwitchPayload(status, section, targetSource) {
       form = selectLocalModel(form, allLocal, section, view.installedLocalModel.id);
     }
     form = { ...form, [section]: true };
-  } else {
+  } else if (target === (section === "vad" ? "energy" : "cloud")) {
     form = { ...form, [section]: false };
+  } else {
+    return null;
   }
-  const payload = localSettingsPayload(form);
-  if (target.startsWith("cloud:") && target !== "cloud:__new__" && (section === "asr" || section === "tts")) {
-    const pid = target.slice("cloud:".length).trim();
-    if (pid) payload[`${section}_active_profile`] = pid;
-  }
-  return payload;
+  return localSettingsPayload(form);
 }
 
 /**
@@ -722,42 +579,9 @@ export function builtinSourceSwitchPayload(status, section, targetSource) {
  */
 export function builtinSourceSwitchPatch(status, section, targetSource) {
   const target = String(targetSource || "");
-  if (section === "llm") {
-    if (target.startsWith("cloud:") && target !== "cloud:__new__") {
-      const pid = target.slice("cloud:".length).trim();
-      return pid ? { llm_active_profile: pid } : null;
-    }
-    return null;
-  }
-  if (section === "jev") {
-    if (target === "off") {
-      return { jev_filter_enabled: false };
-    }
-    if (target.startsWith("local:")) {
-      const localId = canonicalLocalJevModel(target.slice("local:".length));
-      if (!localId) return null;
-      return { jev_filter_enabled: true, jev_model: localId };
-    }
-    if (target.startsWith("jev_profile:")) {
-      const pid = target.slice("jev_profile:".length).trim();
-      return pid ? { jev_filter_enabled: true, jev_active_profile: pid } : null;
-    }
-    if (target.startsWith("jev:")) {
-      const rawId = target.slice("jev:".length).trim() || DEFAULT_JEV_MODEL;
-      const maybeLocal = canonicalLocalJevModel(rawId);
-      if (maybeLocal) {
-        return { jev_filter_enabled: true, jev_model: maybeLocal };
-      }
-      if (jevModelError(rawId, status?.jev?.url || "")) return null;
-      return { jev_filter_enabled: true, jev_model: rawId };
-    }
-    return null;
-  }
-  if ((section === "asr" || section === "tts") && target.startsWith("cloud:") && target !== "cloud:__new__") {
-    const pid = target.slice("cloud:".length).trim();
-    if (!pid) return null;
-    return { [section]: false, [`${section}_active_profile`]: pid };
-  }
+  if (section === "llm") return null;
+  if (section === "jev") return jevSourceSwitchPatch(status, target);
+  if (target === "cloud" && (section === "asr" || section === "tts")) return { [section]: false };
   const full = builtinSourceSwitchPayload(status, section, targetSource);
   if (!full) return null;
   const keys =

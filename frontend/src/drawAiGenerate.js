@@ -1,5 +1,6 @@
 // 创作画板「AI 生图」弹窗的纯逻辑（设计文档 docs/integration/draw-ai-design.md §2.1 / §2.2 / §2.6，DA-09）。
 
+import { READINESS_LABELS } from "./aiProviders.js";
 import { DRAW_AI_CANVAS_PX_PER_MM } from "./drawAiEdit.js";
 import { intervalScaleValue } from "./qualityPresets.js";
 import {
@@ -7,65 +8,6 @@ import {
   isLaserCanvasElement,
   SURFACE_CUT_DISABLED_REASON,
 } from "./drawLayers.js";
-
-/** 模型名只作占位提示，实际模型由用户选择。 */
-export const DRAW_AI_PROVIDERS = Object.freeze([
-  {
-    id: "openrouter",
-    label: "OpenRouter",
-    baseUrl: "https://openrouter.ai/api/v1",
-    imageModel: "google/gemini-2.5-flash-image",
-    editModel: "google/gemini-2.5-flash-image",
-    textModel: "openai/gpt-4o-mini",
-  },
-  {
-    id: "openai_compat",
-    label: "OpenAI 兼容中转",
-    baseUrl: "https://api.openai.com/v1",
-    imageModel: "gpt-image-2.6-flare",
-    editModel: "gpt-image-2.6-flare",
-    textModel: "gpt-4o-mini",
-  },
-  {
-    id: "dashscope",
-    label: "阿里云百炼 DashScope",
-    baseUrl: "https://dashscope.aliyuncs.com",
-    imageModel: "qwen-image-2.0-pro",
-    editModel: "qwen-image-2.0-pro",
-    textModel: "qwen-turbo",
-  },
-]);
-
-export function drawAiProvider(id) {
-  return DRAW_AI_PROVIDERS.find((p) => p.id === id) || DRAW_AI_PROVIDERS[0];
-}
-
-export function switchDrawAiProvider(draft, provider) {
-  const from = drawAiProvider(draft.provider);
-  const to = drawAiProvider(provider);
-  const url = draft.base_url?.trim().replace(/\/+$/, "");
-  const useDefault = !url || url === from.baseUrl;
-  const changed = from.id !== to.id;
-  return {
-    ...draft,
-    provider: to.id,
-    base_url: useDefault ? to.baseUrl : draft.base_url,
-    ...(changed ? { image_model: "", edit_model: "", svg_model: "" } : {}),
-  };
-}
-
-/** 服务或源站改变时，密钥不能带到新地址。地址输入期间可能不完整。 */
-export function drawAiServiceChanged(saved, draft) {
-  const from = drawAiProvider(saved.provider);
-  const to = drawAiProvider(draft.provider);
-  if (from.id !== to.id) return true;
-  if (saved.base_url === draft.base_url) return false;
-  try {
-    return new URL(saved.base_url ?? from.baseUrl).origin !== new URL(draft.base_url ?? to.baseUrl).origin;
-  } catch {
-    return true;
-  }
-}
 
 /** 六类工艺预设（与后端 `CraftStylePreset` 一一对应）。 */
 export const DRAW_AI_PRESETS = Object.freeze([
@@ -88,39 +30,21 @@ export function drawAiPreset(id) {
   return DRAW_AI_PRESETS.find((preset) => preset.id === id) || DRAW_AI_PRESETS[0];
 }
 
-/**
- * 能不能直接生成；不能时给出原因，以及是否该切到「模型设置」页。
- * 优先识别后端四态通道就绪度（`draw_image` / `draw_text`），缺失时兼容旧版状态字段。
- * @returns {{ ready: boolean, reason: string, openSettings: boolean }}
- */
+/** 几何标牌走文本通道，其余预设走生图通道。 */
 export function drawAiReadiness(status, presetId) {
   if (!status) return { ready: false, reason: "正在读取模型设置…", openSettings: false };
-  const settings = status.settings || {};
-  const canEdit = Boolean(status.can_edit);
-  const channel = presetId === "simple_svg" ? status.draw_text : status.draw_image;
-
-  const missing = (() => {
-    if (!settings.enabled) return "AI 生图还没开启";
-    if (channel && typeof channel === "object" && typeof channel.readiness === "string") {
-      if (channel.readiness === "ready") return "";
-      if (channel.readiness === "disabled") return channel.reason || "绑定的模型供应商已停用";
-      if (channel.readiness === "invalid") return channel.reason || "模型供应商配置异常";
-      if (channel.binding_mode === "registry_ref") {
-        return channel.reason || (presetId === "simple_svg" ? "还没选 SVG 文本模型" : "还没选生图模型");
-      }
-      if (!status.has_key) return "还没填 AI 生图密钥";
-      return presetId === "simple_svg" ? "还没选 SVG 文本模型" : "还没选生图模型";
-    }
-    if (!status.has_key) return "还没填 AI 生图密钥";
-    if (presetId === "simple_svg" && !String(settings.svg_model || "").trim()) return "还没选 SVG 文本模型";
-    if (presetId !== "simple_svg" && !String(settings.image_model || "").trim()) return "还没选生图模型";
-    return "";
-  })();
-  if (!missing) return { ready: true, reason: "", openSettings: false };
+  const svg = presetId === "simple_svg";
+  const channel = svg ? status.draw_text : status.draw_image;
+  if (channel?.binding_mode === "registry_ref" && channel.readiness === "ready") {
+    return { ready: true, reason: "", openSettings: false };
+  }
+  const missing = channel?.reason || (channel?.binding_mode === "unbound"
+    ? (svg ? "未绑定 SVG 文本模型" : "未绑定生图模型")
+    : READINESS_LABELS[channel?.readiness] || "模型不可用");
   return {
     ready: false,
-    reason: canEdit ? `${missing}，请先在「模型设置」里配好` : `${missing}，请在电脑端的创作画板里配置`,
-    openSettings: canEdit,
+    reason: status.can_edit ? `${missing}，请检查「模型设置」` : `${missing}，请在电脑端的创作画板里配置`,
+    openSettings: Boolean(status.can_edit),
   };
 }
 
@@ -128,6 +52,9 @@ export function drawAiReadiness(status, presetId) {
 export function drawAiErrorMessage(res) {
   const data = res?.data || {};
   if (typeof data.result === "string" && data.result) return data.result;
+  if (res?.status === 409 && data.detail?.error_code === "draw_ai_not_configured") {
+    return "未绑定模型，请在电脑端的「账号与模型」里绑定";
+  }
   return res?.status ? `HTTP ${res.status}` : "请求失败";
 }
 

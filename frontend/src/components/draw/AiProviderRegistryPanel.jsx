@@ -12,21 +12,17 @@ import {
   aiProviderErrorMessage,
   allowedImageDialectsForProtocol,
   cleanupLegacySecrets,
-  commitLegacyImport,
   createAiProvider,
   deleteAiProvider,
   deleteAiProviderModel,
   effectiveModelCapabilities,
   fetchAiProviders,
   formatScopeDisplay,
-  generateIdempotencyKey,
   isFallbackCloudEgress,
-  isImportSnapshotChanged,
   isProviderAllowedForSlot,
   isReasoningModelSelected,
   isRegistryConflict,
   localGatewayPresetInfo,
-  previewLegacyImport,
   protocolIsKeyless,
   protocolSupportsHttpTest,
   protocolUsesStaticModelPresets,
@@ -205,7 +201,7 @@ function slotDraftFromBinding(binding) {
     };
   }
   return {
-    mode: "legacy_standalone",
+    mode: "unbound",
     provider_id: "",
     model_id: "",
     edit_model_id: "",
@@ -275,9 +271,9 @@ function providerStatusView(provider) {
   return { tone: "ok", label: "免密可用" };
 }
 
-function slotSummaryView(binding, providers, slotId = "", drawMasterDisabled = false, catalog = null) {
+function slotSummaryView(binding, providers, slotId = "", catalog = null) {
   if (!binding || binding.mode !== "registry_ref") {
-    return { text: "沿用老设置", warn: false };
+    return { text: "不使用（未绑定）", warn: false };
   }
   const prov = selectProviderById(providers, binding.provider_id);
   const provName = prov?.name || binding.provider_id || "未知账号";
@@ -294,9 +290,6 @@ function slotSummaryView(binding, providers, slotId = "", drawMasterDisabled = f
   if (!prov.has_key && prov.key_requirement !== "optional") {
     return { text: `${provName}${modelText}（缺少密钥）`, warn: true };
   }
-  if (drawMasterDisabled && (slotId === "draw_image" || slotId === "draw_text")) {
-    return { text: `${provName}${modelText}${fbText} · 已绑定（待开启 AI 生图总开关）`, warn: true };
-  }
   return { text: `${provName}${modelText}${fbText}`, warn: false };
 }
 
@@ -304,8 +297,6 @@ function slotSummaryView(binding, providers, slotId = "", drawMasterDisabled = f
 export function AiProviderRegistryPanel({
   canEdit,
   onRegistryChanged,
-  drawAiStatus = null,
-  onEnableDrawAi = undefined,
   initialView = "accounts",
   initialFocusSlot = "",
   launchNonce = 0,
@@ -353,11 +344,6 @@ export function AiProviderRegistryPanel({
   const dirtySlotIdsRef = useRef(new Set());
   const [dirtySlotList, setDirtySlotList] = useState([]);
 
-  // 旧配置两步导入向导
-  const [importPreview, setImportPreview] = useState(null);
-  const [selectedCandidateIds, setSelectedCandidateIds] = useState([]);
-  const [importIdempotencyKey, setImportIdempotencyKey] = useState("");
-  const [importSnapshotDrifted, setImportSnapshotDrifted] = useState(false);
   const [voiceSyncTimedOut, setVoiceSyncTimedOut] = useState(false);
   const [voiceSyncPollEpoch, setVoiceSyncPollEpoch] = useState(0);
 
@@ -506,11 +492,6 @@ export function AiProviderRegistryPanel({
   const selectedVendorSpec = findCatalogVendor(effectiveCatalog, draft.vendor_id);
   const keyPlaceholder = resolveKeyPlaceholder(selectedVendorSpec, protoInfo, draft.region_id);
   const dashscopeSuggestion = editingId ? suggestDashscopeProtocolForDraft(draft) : null;
-  const drawMasterDisabled = Boolean(drawAiStatus?.settings != null && !drawAiStatus.settings.enabled);
-  const anyDrawSlotBound = Boolean(
-    snapshot?.slots?.draw_image?.mode === "registry_ref"
-    || snapshot?.slots?.draw_text?.mode === "registry_ref",
-  );
   const dirtySlotSet = new Set(dirtySlotList);
 
   const handleConflictOrError = async (res, prefix) => {
@@ -1221,7 +1202,7 @@ export function AiProviderRegistryPanel({
   };
 
   const saveSlot = (def) => run(`slot-${def.id}`, async () => {
-    const sd = slotDrafts[def.id] || { mode: "legacy_standalone" };
+    const sd = slotDrafts[def.id] || { mode: "unbound" };
     let binding;
     if (sd.mode === "registry_ref") {
       const target = selectProviderById(providers, sd.provider_id);
@@ -1323,7 +1304,7 @@ export function AiProviderRegistryPanel({
         ...(fallback ? { fallback } : {}),
       };
     } else {
-      binding = { mode: "legacy_standalone" };
+      binding = { mode: "unbound" };
     }
     const res = await setAiSlotBinding(def.id, binding, revision);
     if (!res.ok || !res.data?.success) {
@@ -1337,78 +1318,20 @@ export function AiProviderRegistryPanel({
     onRegistryChanged?.();
   });
 
-  const startLegacyImportPreview = () => run("import-preview", async () => {
-    setImportSnapshotDrifted(false);
-    const res = await previewLegacyImport();
-    if (!res.ok || !res.data?.success) {
-      setErrorMsg(`扫描旧配置失败：${aiProviderErrorMessage(res)}`);
-      return;
-    }
-    const preview = res.data.result;
-    setImportPreview(preview);
-    setImportIdempotencyKey(generateIdempotencyKey());
-    const defaults = (Array.isArray(preview?.candidates) ? preview.candidates : [])
-      .filter((c) => !c.already_imported)
-      .map((c) => c.candidate_id);
-    setSelectedCandidateIds(defaults);
-  });
-
-  const runLegacyImportCommit = () => run("import-commit", async () => {
-    if (!importPreview) return;
-    if (selectedCandidateIds.length === 0) {
-      setErrorMsg("请至少勾选 1 项待导入账号");
-      return;
-    }
-    const res = await commitLegacyImport({
-      previewToken: importPreview.preview_token,
-      idempotencyKey: importIdempotencyKey || generateIdempotencyKey(),
-      selectedCandidateIds,
-      expectedRegistryRevision: revision,
-    });
-    if (!res.ok || !res.data?.success) {
-      if (isImportSnapshotChanged(res)) {
-        setImportSnapshotDrifted(true);
-        setErrorMsg("旧配置在预览后发生了变更，请点击「重新预览」核对后再导入。");
-        return;
-      }
-      await handleConflictOrError(res, "提交旧配置导入失败");
-      return;
-    }
-    const result = res.data.result || {};
-    const createdCount = Number(result.created_count ?? 0);
-    const replayText = result.idempotent_replay ? "（幂等重放，未重复创建）" : "";
-    setImportPreview(null);
-    setImportSnapshotDrifted(false);
-    setMessage(
-      `导入完成：新增 ${createdCount} 项账号${replayText}。各功能仍保持原样，可切到「功能模型分配」按需启用。`,
-    );
-    await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
-    onRegistryChanged?.();
-  });
-
   const runCleanupLegacy = async () => {
     const ok = await showConfirm(
-      "只清理「已不再被任何旧配置功能使用」的画板 / Jev 旧密钥，不影响这里已保存的密钥。确定继续吗？",
+      "将永久删除画板、Jev 和语音的旧密钥。账本中的密钥不受影响。确认清理吗？",
       { title: "清理旧密钥", tone: "warning", confirmText: "确认清理", cancelText: "取消" },
     );
     if (!ok) return;
     await run("cleanup-legacy", async () => {
-      const res = await cleanupLegacySecrets({
-        secretNames: ["draw_ai_api_key", "jev_api_key"],
-        expectedRegistryRevision: revision,
-      });
+      const res = await cleanupLegacySecrets({ expectedRegistryRevision: revision });
       if (!res.ok || !res.data?.success) {
         await handleConflictOrError(res, "清理旧密钥失败");
         return;
       }
-      const data = res.data.result || {};
-      const deleted = Array.isArray(data.deleted_secret_names) ? data.deleted_secret_names : [];
-      const skipped = Array.isArray(data.skipped_referenced_names) ? data.skipped_referenced_names : [];
-      setMessage(
-        deleted.length
-          ? `已清理旧密钥：${deleted.join("、")}${skipped.length ? `（跳过仍在引用：${skipped.join("、")}）` : ""}`
-          : `没有可清理的旧密钥${skipped.length ? `（仍在引用：${skipped.join("、")}）` : ""}`,
-      );
+      const count = res.data.result.deleted_secret_names.length;
+      setMessage(count ? `已清理 ${count} 项旧密钥` : "没有可清理的旧密钥");
       await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
       onRegistryChanged?.();
     });
@@ -1533,82 +1456,18 @@ export function AiProviderRegistryPanel({
         {maintenanceOpen ? (
           <div className="ai-registry-maintenance-bar" id="ai-reg-maintenance-bar">
             <div className="draw-ai-actions">
-              <button type="button" id="ai-reg-import-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={startLegacyImportPreview}>
-                {busy === "import-preview" ? "扫描中…" : "从旧配置导入"}
-              </button>
-              <button type="button" id="ai-reg-cleanup-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={runCleanupLegacy}>
+              <button
+                type="button"
+                id="ai-reg-cleanup-btn"
+                className="btn btn-ghost"
+                disabled={snapshot?.lifecycle !== "registry_active" || Boolean(busy)}
+                onClick={runCleanupLegacy}
+              >
                 清理旧密钥
               </button>
             </div>
             <span className="draw-ai-muted">配置版本 #{revision}</span>
           </div>
-        ) : null}
-
-        {/* 两步旧配置导入向导 */}
-        {importPreview ? (
-          <section className="ai-registry-card" id="ai-reg-import-wizard" aria-label="旧配置导入预览">
-            <div className="ai-registry-card-head">
-              <strong>从旧配置导入（不会自动改动正在用的功能）</strong>
-              <button type="button" className="btn btn-ghost" onClick={() => setImportPreview(null)}>关闭</button>
-            </div>
-            <p className="draw-ai-muted" id="ai-reg-import-security-note" role="note">
-              安全说明：导入只会把旧密钥复制进统一账号，不会自动删除旧独立密钥；手工清理前，旧 Jev 密钥副本仍可能被读取；若后续降级回旧版本软件，旧版本仍会使用旧独立配置与旧密钥。
-            </p>
-            {Number(importPreview.exceeds_limit_count) > 0 ? (
-              <p className="wb-stale-notice" id="ai-reg-import-limit-warn" role="note">
-                超出账本 {importPreview.max_providers ?? 32} 条上限：有 {importPreview.exceeds_limit_count} 个候选项无法直接导入，请先精简或取消部分勾选。
-              </p>
-            ) : null}
-            {Array.isArray(importPreview.conflicts) && importPreview.conflicts.length > 0 ? (
-              <p className="draw-ai-muted">冲突提示：{importPreview.conflicts.join("；")}</p>
-            ) : null}
-            {Array.isArray(importPreview.candidates) && importPreview.candidates.length > 0 ? (
-              <div className="ai-registry-import-list">
-                {importPreview.candidates.map((c) => {
-                  const checked = selectedCandidateIds.includes(c.candidate_id);
-                  return (
-                    <label key={c.candidate_id} className="checkbox-row ai-registry-import-row">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={Boolean(c.already_imported)}
-                        onChange={(e) => {
-                          setSelectedCandidateIds((prev) => (
-                            e.target.checked
-                              ? [...new Set([...prev, c.candidate_id])]
-                              : prev.filter((id) => id !== c.candidate_id)
-                          ));
-                        }}
-                      />
-                      <span>
-                        <strong>{c.suggested_name}</strong>（{c.protocol} · {c.base_url}）
-                        {c.already_imported ? " · 已导入" : c.has_key ? " · 含密钥副本" : " · 无密钥"}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="draw-ai-muted">当前旧配置中没有可导入的新账号。</p>
-            )}
-            <div className="draw-ai-actions">
-              {importSnapshotDrifted ? (
-                <button type="button" id="ai-reg-import-repreview" className="primary-button" disabled={Boolean(busy)} onClick={startLegacyImportPreview}>
-                  重新预览
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  id="ai-reg-import-commit"
-                  className="primary-button"
-                  disabled={Boolean(busy) || selectedCandidateIds.length === 0}
-                  onClick={runLegacyImportCommit}
-                >
-                  {busy === "import-commit" ? "导入中…" : `确认导入（${selectedCandidateIds.length} 项）`}
-                </button>
-              )}
-            </div>
-          </section>
         ) : null}
 
         {/* 单项新建 / 编辑账号表单 */}
@@ -2036,7 +1895,7 @@ export function AiProviderRegistryPanel({
 
         {/* 账号清单（清爽两行 + 更多内联操作） */}
         {providers.length === 0 ? (
-          <p className="draw-ai-muted">还没有添加账号。点击上方「新增账号」，或在「维护」里从旧配置一键导入。</p>
+          <p className="draw-ai-muted">还没有账号，请点击「新增账号」。</p>
         ) : (
           <div className="ai-registry-list">
             {providers.map((provider) => {
@@ -2305,29 +2164,13 @@ export function AiProviderRegistryPanel({
           return (
             <div key={group.id} className="ai-registry-group" data-slot-group={group.id}>
               <h4 className="ai-registry-heading">{group.label}</h4>
-              {group.id === "draw" && drawMasterDisabled && anyDrawSlotBound ? (
-                <div className="wb-stale-notice" id="ai-reg-draw-master-off-notice" role="status">
-                  <span>已绑定统一账号，待开启「模型设置」里的 AI 生图总开关后生效。</span>{" "}
-                  {typeof onEnableDrawAi === "function" ? (
-                    <button
-                      type="button"
-                      id="ai-reg-enable-draw-ai-btn"
-                      className="btn btn-ghost"
-                      disabled={Boolean(busy)}
-                      onClick={() => run("enable-draw-ai", onEnableDrawAi)}
-                    >
-                      {busy === "enable-draw-ai" ? "开启中…" : "一键开启 AI 生图"}
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
               <div className="ai-registry-slot-list">
                 {groupDefs.map((def) => {
                   const sd = slotDrafts[def.id] || slotDraftFromBinding(null);
                   const isDirty = dirtySlotSet.has(def.id);
                   const isExpanded = expandedSlotId === def.id;
                   const supportsFallback = slotAllowsFallback(def.id, effectiveCatalog);
-                  const summary = slotSummaryView(snapshot?.slots?.[def.id], providers, def.id, drawMasterDisabled, effectiveCatalog);
+                  const summary = slotSummaryView(snapshot?.slots?.[def.id], providers, def.id, effectiveCatalog);
                   const eligibleProviders = providers.filter((p) => isProviderAllowedForSlot(def.id, p, effectiveCatalog));
                   const selectedProv = sd.mode === "registry_ref" ? selectProviderById(providers, sd.provider_id) : null;
                   const unknownSelectedProvider = sd.mode === "registry_ref" && Boolean(sd.provider_id) && !selectedProv;
@@ -2379,10 +2222,10 @@ export function AiProviderRegistryPanel({
                             id={`ai-slot-mode-${def.id}`}
                             aria-label={`${def.label}来源`}
                             value={sd.mode}
-                            disabled={Boolean(busy)}
+                            disabled={!snapshot || Boolean(busy)}
                             onChange={(e) => updateSlotDraft(def.id, { mode: e.target.value })}
                           >
-                            <option value="legacy_standalone">沿用老设置</option>
+                            <option value="unbound">不使用（未绑定）</option>
                             <option value="registry_ref">用我的账号</option>
                           </select>
                           {sd.mode === "registry_ref" ? (
@@ -2636,7 +2479,7 @@ export function AiProviderRegistryPanel({
                             type="button"
                             id={`ai-slot-save-${def.id}`}
                             className="primary-button"
-                            disabled={Boolean(busy) || unknownSelectedProvider || incompatibleSelectedProvider}
+                            disabled={!snapshot || Boolean(busy) || unknownSelectedProvider || incompatibleSelectedProvider}
                             onClick={() => saveSlot(def)}
                           >
                             {busy === `slot-${def.id}` ? "保存中…" : "保存"}
@@ -2666,52 +2509,33 @@ export function AiProviderRegistryPanel({
   );
 }
 
-/** 在「模型设置」页顶部展示当前画板生图/改图/文本槽位的统一账号就绪摘要（仅当任一槽位绑定到统一账号或异常时显示）。 */
-export function DrawAiRegistryChannelBanner({ status, onOpenRegistry, onEnableDrawAi }) {
-  const masterDisabled = Boolean(status?.settings != null && !status.settings.enabled);
+/** 在「模型设置」页顶部展示当前画板生图/改图/文本槽位的统一账号就绪摘要。 */
+export function DrawAiRegistryChannelBanner({ status, onOpenRegistry }) {
   const channels = [
-    { key: "draw_image", label: "生图", data: status?.draw_image },
-    { key: "draw_edit", label: "改图", data: status?.draw_edit },
-    { key: "draw_text", label: "文本与微调", data: status?.draw_text },
-  ].filter((item) => item.data && (item.data.binding_mode === "registry_ref" || item.data.readiness === "invalid"));
-
-  if (channels.length === 0) return null;
-
-  const formatReadiness = (data) => {
-    if (masterDisabled && data.readiness === "ready") {
-      return "已绑定（待开启下方 AI 生图总开关）";
-    }
-    return READINESS_LABELS[data.readiness] || data.readiness;
-  };
-
+    ["draw_image", "生图"],
+    ["draw_edit", "改图"],
+    ["draw_text", "文本与微调"],
+  ];
   return (
     <div className="ai-registry-banner" id="draw-ai-registry-banner" role="status">
       <div className="ai-registry-banner-rows">
-        {channels.map(({ key, label, data }) => (
-          <div key={key} className="ai-registry-banner-row" data-channel-key={key}>
-            <strong>{label}：</strong>
-            <span>
-              {data.provider_name || data.provider_id || "统一账号"}
-              {data.model ? ` · ${data.model}` : ""}
-              {` · ${formatReadiness(data)}`}
-              {data.reason ? `（${data.reason}）` : ""}
-            </span>
-          </div>
-        ))}
+        {channels.map(([key, label]) => {
+          const channel = status[key];
+          const summary = channel.binding_mode === "unbound"
+            ? "未绑定"
+            : [channel.provider_name || channel.provider_id, channel.model, READINESS_LABELS[channel.readiness]].filter(Boolean).join(" · ");
+          return (
+            <div key={key} className="ai-registry-banner-row" data-channel-key={key}>
+              <strong>{label}：</strong>
+              <span>{summary}{channel.reason ? `（${channel.reason}）` : ""}</span>
+            </div>
+          );
+        })}
       </div>
-      {(masterDisabled && onEnableDrawAi) || onOpenRegistry ? (
-        <div className="draw-ai-actions">
-          {masterDisabled && onEnableDrawAi ? (
-            <button type="button" id="draw-ai-banner-enable-btn" className="btn btn-ghost" onClick={onEnableDrawAi}>
-              立即开启总开关
-            </button>
-          ) : null}
-          {onOpenRegistry ? (
-            <button type="button" id="draw-ai-open-registry-btn" className="btn btn-ghost" onClick={onOpenRegistry}>
-              管理账号与模型
-            </button>
-          ) : null}
-        </div>
+      {status.can_edit && onOpenRegistry ? (
+        <button type="button" id="draw-ai-open-registry-btn" className="btn btn-ghost" onClick={onOpenRegistry}>
+          去账本绑定
+        </button>
       ) : null}
     </div>
   );

@@ -1,12 +1,18 @@
-// 云端模型分区（大模型 / 语音识别 / 语音合成）：表单、地址补全、模型列表与音色预设。
+// 语音中心可用性、账本绑定摘要与协议工具。
+import { aiProtocolInfo } from "../aiProviders.js";
+
+export function voiceBindingReady(binding) {
+  return binding?.binding_mode === "registry_ref" && binding.valid === true;
+}
+
+export function voiceBindingSummary(binding) {
+  if (binding?.binding_mode === "corrupted") return binding.reason || "账本绑定损坏";
+  if (binding?.binding_mode !== "registry_ref") return "未绑定";
+  const target = [binding.provider_name || binding.provider_id, binding.model_id, binding.voice].filter(Boolean).join(" · ");
+  return voiceBindingReady(binding) ? target : [target, binding.reason || "绑定不可用"].filter(Boolean).join(" · ");
+}
 
 export const VOICE_POLL_MS = 4000;
-
-export const SECTIONS = [
-  { key: "llm", label: "大模型", hint: "填写基础地址，如 https://<服务地址>/v1" },
-  { key: "asr", label: "语音识别", hint: "可填基础地址，自动补全为 …/audio/transcriptions" },
-  { key: "tts", label: "语音合成", hint: "可填基础地址，自动补全为 …/audio/speech" },
-];
 
 /** 只有 MOSS 桌面端（Tauri 窗口、本机后端、有桌面会话）才显示语音中心入口（A-69）。 */
 export function voiceCenterAvailable({ hasInvoke, desktopSession, remote }) {
@@ -400,9 +406,8 @@ export function isOpenRouterHttpsUrl(url) {
   return isOfficialHttpsHostUrl(url, "openrouter.ai");
 }
 
-/** 判断目标地址是否为官方 TypeSafe HTTPS 服务（严格对齐后端 `is_typesafe_https_url`：仅允许 `https://api.typesafe.ai:443`）。 */
 export function isTypeSafeHttpsUrl(url) {
-  return isOfficialHttpsHostUrl(url, "api.typesafe.ai");
+  return isOfficialHttpsHostUrl(url, new URL(aiProtocolInfo("typesafe").defaultBaseUrl).hostname);
 }
 
 /** 判断目标地址是否为受支持的官方云端 Jev 服务（OpenRouter 或 TypeSafe 官方直连）。 */
@@ -527,30 +532,14 @@ export function canCloneDashscopeModel(form) {
   return !isDashscopeMultimodalTtsModel(form?.model);
 }
 
-/**
- * 当前生效的大模型是否支持 `llm_fast_reply`（关闭思考参数，对齐 `openai.rs::thinking_off_params`）：
- * - Colab T4 接管期间固定走云端 vLLM，不传该参数 -> `false`；
- * - 未配置大模型时保留显示（方便预先开关）；
- * - 已配置大模型时仅对百炼/千问、硅基流动、火山方舟、智谱/Z.ai、OpenRouter 及 OpenAI `gpt-5*`（且非纯推理模型）返回 `true`。
- */
+
+// 状态不提供供应商地址。按账本协议和模型判断，具体请求参数由后端适配。
 export function isLlmFastReplySupported(status) {
   if (status?.local?.colab?.active) return false;
-  const llm = status?.models?.llm;
-  const rawUrl = cleanSchemeAndWhitespace(llm?.url);
-  if (!llm?.configured || !rawUrl) return true;
-  let host = "";
-  try {
-    host = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  const model = String(llm?.model || "").trim().toLowerCase();
-  if (/(?:^|\/)(?:deepseek-r1|qwq)(?:$|[-_.:])/i.test(model)) return false;
-  const on = (suffix) => host === suffix || host.endsWith(`.${suffix}`);
-  if (isAlibabaCompatHost(host) || on("siliconflow.cn") || on("siliconflow.com")) return true;
-  if (on("volces.com") || on("bigmodel.cn") || on("z.ai") || on("openrouter.ai")) return true;
-  if (on("api.openai.com") && model.startsWith("gpt-5")) return true;
-  return false;
+  const llm = status?.registry_bindings?.voice_llm;
+  if (!voiceBindingReady(llm)) return true;
+  if (/(?:^|\/)(?:deepseek-r1|qwq)(?:$|[-_.:])/i.test(llm.model_id)) return false;
+  return ["dashscope", "openrouter", "openai_compat"].includes(llm.protocol);
 }
 
 /** 根据当前语音合成表单（接口类型 + 模型名）返回推荐音色列表，仍支持手动填写任意音色。 */
@@ -1064,8 +1053,8 @@ export function chatOnlyGatewayName(url) {
     const path = (parsed.pathname || "").toLowerCase();
     if (host === "cline.bot" || host.endsWith(".cline.bot")) return "Cline (api.cline.bot)";
     if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) return "OpenRouter";
-    if (host === "api.typesafe.ai" || host === "typesafe.ai" || host.endsWith(".typesafe.ai")) return "TypeSafe";
-    if (host === "api.deepseek.com" || host.endsWith(".deepseek.com")) return "DeepSeek 官方 API";
+    if (host === "typesafe.ai" || host.endsWith(".typesafe.ai")) return "TypeSafe";
+    if (host.endsWith(".deepseek.com")) return "DeepSeek 官方 API";
     if (host === "api.anthropic.com" || host.endsWith(".anthropic.com")) return "Anthropic";
     if (host === "opencode.ai" || host.endsWith(".opencode.ai")) return "OpenCode Zen/Go";
     if (host === "api.kilo.ai" || host.endsWith(".kilo.ai")) return "Kilo Gateway";
@@ -1151,95 +1140,6 @@ export function modelsListUrl(url) {
   return base ? `${base}/models` : "";
 }
 
-/** 顶部下拉框点击“+ 新增云端供应商…”时通知目标卡片切到新建供应商模式。 */
-export const VOICE_START_NEW_PROFILE_EVENT = "moss:voice-new-profile";
-
-export function startNewCloudProfile(section) {
-  globalThis.dispatchEvent?.(new CustomEvent(VOICE_START_NEW_PROFILE_EVENT, { detail: { section } }));
-}
-
-export function generateProfileId(prefix = "p") {
-  const cleanPrefix = String(prefix || "p").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "p";
-  const stamp = Date.now().toString(36).slice(-5);
-  const rand = Math.random().toString(36).slice(2, 6);
-  return `${cleanPrefix}-${stamp}${rand}`;
-}
-
-/** 根据接口类型与服务地址提取简短厂商显示名（用于未填备注名时的下拉标签与卡片胶囊）。 */
-export function inferVendorShortName(kind, url) {
-  if (kind === "doubao") return "豆包流式";
-  if (kind === "dashscope") return "千问百炼";
-  if (kind === "edge") return "微软 Edge";
-  if (kind === "gpt_sovits") return "自建克隆";
-  const raw = cleanUrlInput(url);
-  if (!raw) return "";
-  try {
-    const parsed = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
-    const host = (parsed.hostname || "").toLowerCase();
-    const path = (parsed.pathname || "").toLowerCase();
-    const port = parsed.port || "";
-    if (host === "api.deepseek.com" || host.endsWith(".deepseek.com")) return "DeepSeek";
-    if (host.startsWith("token-plan.") && isAlibabaCompatHost(host)) return "百炼套餐";
-    if (isAlibabaCompatHost(host)) return "阿里百炼";
-    if (host === "volces.com" || host.endsWith(".volces.com")) {
-      return path.includes("/api/coding") || path.includes("/api/plan") ? "方舟套餐" : "火山方舟";
-    }
-    if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) return "OpenRouter";
-    if (host === "api.typesafe.ai" || host === "typesafe.ai" || host.endsWith(".typesafe.ai")) return "TypeSafe";
-    if (host === "api.moonshot.cn" || host === "api.moonshot.ai" || host === "api.kimi.com" || host === "api.kimi.ai") {
-      return "Kimi";
-    }
-    if (host === "open.bigmodel.cn" || host.endsWith(".bigmodel.cn") || host === "z.ai" || host.endsWith(".z.ai")) {
-      return "智谱 GLM";
-    }
-    if (host === "siliconflow.cn" || host.endsWith(".siliconflow.cn") || host === "siliconflow.com" || host.endsWith(".siliconflow.com")) {
-      return "硅基流动";
-    }
-    if (host === "api.groq.com" || host.endsWith(".groq.com")) return "Groq";
-    if (host === "api.openai.com") return "OpenAI";
-    if (host === "cline.bot" || host.endsWith(".cline.bot")) return "Cline";
-    if (isLoopbackHost(host)) {
-      if (port === "11434") return "Ollama";
-      if (port === "1234") return "LM Studio";
-      return "本机服务";
-    }
-    return host.replace(/^api\./, "");
-  } catch {
-    return "";
-  }
-}
-
-/** 生成单条云端供应商的展示名：优先用户自定义备注名，未填时按「厂商 · 模型/音色」自动拼装。 */
-export function formatCloudProfileLabel(profile, _section = "llm") {
-  const custom = String(profile?.name || "").trim();
-  const detail = profile?.kind === "edge" ? String(profile?.voice || "免费朗读").trim() : String(profile?.model || "").trim();
-  if (custom) {
-    return detail && !custom.includes(detail) ? `${custom} · ${detail}` : custom;
-  }
-  const vendor = inferVendorShortName(profile?.kind, profile?.url);
-  if (vendor && detail && vendor !== detail) return `${vendor} · ${detail}`;
-  return detail || vendor || "云端服务";
-}
-
-/** 归一化某分区的已存供应商列表（兼容仅含顶层字段的旧状态与单元测试桩）。 */
-export function sectionProfiles(entry) {
-  if (Array.isArray(entry?.profiles)) return entry.profiles;
-  if (!entry?.configured) return [];
-  return [
-    {
-      id: entry.active_id || "default",
-      name: entry.name || "",
-      kind: entry.kind || "openai",
-      url: entry.url || "",
-      model: entry.model || "",
-      voice: entry.voice || "",
-      prompt_text: entry.prompt_text || "",
-      speed: entry.speed ?? 1,
-      key_set: Boolean(entry.key_set),
-    },
-  ];
-}
-
 /** 对齐 Magpie / Cherry Studio 的常用云端厂商一键预设（覆盖全部 5 个带云端的模块）。 */
 export const CLOUD_VENDOR_PRESETS = Object.freeze({
   llm: [
@@ -1291,88 +1191,10 @@ export const CLOUD_VENDOR_PRESETS = Object.freeze({
   jev: [
     { id: "openrouter-114", label: "OpenRouter · 1.14（推荐）", name: "OpenRouter 1.14", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14" },
     { id: "openrouter-113", label: "OpenRouter · 1.13", name: "OpenRouter 1.13", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.13" },
-    { id: "typesafe-latest", label: "TypeSafe 官方直连 · jev-latest", name: "TypeSafe Jev", url: "https://api.typesafe.ai/v1/systemone", model: "jev-latest" },
+    { id: "typesafe-latest", label: "TypeSafe 官方直连 · jev-latest", name: "TypeSafe Jev", url: `${aiProtocolInfo("typesafe").defaultBaseUrl}/systemone`, model: "jev-latest" },
     { id: "custom", label: "自定义中转", name: "", url: "", model: "typesafe/jev-1.14" },
   ],
 });
-
-/**
- * 查找其他分区或本分区其他已存供应商的同源地址与密钥信息：
- * - `sameOrigin`: 当前填写的 `formUrl` 与任意已保存密钥条目同源，密钥留空可直接复用；
- * - `reusable`: 当前分区可一键填入的已配置服务商地址与本机密钥来源（优先大模型 `llm`；仅支持大模型的网关不会提供给语音识别/合成）。
- */
-export function findPeerCloudSource(section, status, formUrl = "", formKind = "openai", editingProfileId = "") {
-  if (formKind === "edge" || formKind === "gpt_sovits") return { sameOrigin: null, reusable: null };
-  const models = status?.models || {};
-  const collectPeers = () => {
-    const out = [];
-    for (const item of SECTIONS) {
-      const entry = models[item.key];
-      const list = sectionProfiles(entry);
-      for (const prof of list) {
-        if (item.key === section && (!editingProfileId || prof.id === editingProfileId)) continue;
-        out.push({ sectionItem: item, peer: prof });
-      }
-    }
-    return out;
-  };
-  const candidates = collectPeers();
-  if (formKind === "dashscope") {
-    if (section !== "tts") return { sameOrigin: null, reusable: null };
-    const targetUrl = dashscopeTtsUrl(formUrl);
-    let sameOrigin = null;
-    let reusable = null;
-    for (const { sectionItem, peer } of candidates) {
-      if (peer.kind === "doubao" || peer.kind === "edge" || peer.kind === "gpt_sovits") continue;
-      if (chatOnlyGatewayName(peer.url)) continue;
-      const peerApiBase = dashscopeApiBaseUrl(peer.url);
-      const info = {
-        section: sectionItem.key,
-        label: sectionItem.key === section ? formatCloudProfileLabel(peer, section) : sectionItem.label,
-        baseUrl: peerApiBase,
-        keySet: Boolean(peer.key_set),
-      };
-      if (sameCloudOriginKey(targetUrl, peer.url) && peer.key_set && !sameOrigin) {
-        sameOrigin = info;
-      }
-      const peerEligibleForDashscope = peer.kind === "dashscope" || isAlibabaPaygOrLoopbackUrl(peer.url);
-      if (!reusable && sectionItem.key !== section && peerEligibleForDashscope && !sameCloudOriginKey(targetUrl, peer.url)) {
-        reusable = info;
-      }
-    }
-    return { sameOrigin, reusable };
-  }
-  const currentListUrl = modelsListUrl(formUrl);
-  let sameOrigin = null;
-  let reusable = null;
-  for (const { sectionItem, peer } of candidates) {
-    if (peer.kind === "doubao" || peer.kind === "edge" || peer.kind === "gpt_sovits") continue;
-    if (section !== "llm" && (chatOnlyGatewayName(peer.url) || peer.kind === "dashscope" || isAlibabaHostUrl(peer.url))) {
-      continue;
-    }
-    const peerUrl = String(peer.url || "");
-    const peerBase = peer.kind === "dashscope" ? completeAlibabaBareRoot(peerUrl.replace(/\/api\/v1.*$/i, "")) : baseServiceUrl(peerUrl);
-    const peerListUrl = modelsListUrl(peerBase);
-    if (!peerBase || !peerListUrl) continue;
-    const info = {
-      section: sectionItem.key,
-      label: sectionItem.key === section ? formatCloudProfileLabel(peer, section) : sectionItem.label,
-      baseUrl: peerBase,
-      keySet: Boolean(peer.key_set),
-    };
-    const isSame =
-      peer.kind === "dashscope"
-        ? section === "llm" && Boolean(currentListUrl) && sameCloudOriginKey(currentListUrl, peerUrl)
-        : Boolean(currentListUrl) && peerListUrl === currentListUrl;
-    if (isSame && peer.key_set && !sameOrigin) {
-      sameOrigin = info;
-    }
-    if (!reusable && sectionItem.key !== section && (!currentListUrl || !isSame)) {
-      reusable = info;
-    }
-  }
-  return { sameOrigin, reusable };
-}
 
 /** 读取模型列表前的地址检查（不要求提前填写模型名与音色）。 */
 export function modelsListError(form, section = "") {
@@ -1387,13 +1209,10 @@ export function modelsListError(form, section = "") {
 }
 
 /** 是否满足自动读取模型列表的条件：OpenAI 兼容、地址有效，且已有密钥（含同源已存密钥或本机回环服务）。 */
-export function canAutoFetchModels(form, entry, status = null, section = "") {
+export function canAutoFetchModels(form, entry, _status = null, section = "") {
   if (isDoubao(form) || isDashscope(form) || isEdge(form) || isGptSovits(form) || modelsListError(form, section)) return false;
   const cleanedUrl = cleanUrlInput(form?.url);
   if (String(form?.api_key || "").trim() || ownKeyReusable(entry, form, section)) return true;
-  if (status && section && findPeerCloudSource(section, status, cleanedUrl, form?.kind || "openai", form?.profile_id || "").sameOrigin) {
-    return true;
-  }
   return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(cleanedUrl);
 }
 /** 当前表单对应的模型列表缓存键（地址、条目或密钥变动后重新读取，防止同服务商多账号串列表）。 */
@@ -1408,17 +1227,6 @@ export function modelsListKey(form, entry, peerKeySet = false, section = "") {
     modelsListUrl(form?.url),
     String(form?.api_key || "").trim(),
     Boolean(ownKeyReusable(entry, form, section) || peerKeySet),
-  ]);
-}
-/** 千问 / 百炼账号已克隆音色列表缓存键（随条目 ID、规范化地址、输入密钥、本机可用密钥标志与目标模型联动刷新，防止跨账号/模型串台）。 */
-export function dashscopeClonedVoicesKey(form, entry, peerKeySet = false) {
-  if (!isDashscope(form)) return "";
-  return JSON.stringify([
-    String(form?.profile_id || "").trim(),
-    dashscopeApiBaseUrl(form?.url),
-    String(form?.api_key || "").trim(),
-    Boolean(ownKeyReusable(entry, form, "tts") || peerKeySet),
-    String(form?.model || "").trim() || DASHSCOPE_DEFAULTS.tts.model,
   ]);
 }
 const SECTION_USAGE_LABEL = { llm: "大模型", asr: "语音识别", tts: "语音合成" };
@@ -1550,7 +1358,7 @@ export function isSectionBlank(form) {
   );
 }
 
-/** 提交给桌面端的分区内容（自动清理多行粘贴带入的空白，语速转为数字；带 `profile_id` / `name` 时一并附带）。 */
+/** 提交给桌面端的分区内容（自动清理多行粘贴带入的空白，语速转为数字；用于表单指纹）。 */
 export function sectionPayload(section, form) {
   const value = form || {};
   const payload = {
@@ -1566,15 +1374,6 @@ export function sectionPayload(section, form) {
         ? String(value.model || "").trim() || GPT_SOVITS_DEFAULTS.tts.model
         : String(value.model || "").trim(),
   };
-  if (typeof value.profile_id === "string" && value.profile_id.trim()) {
-    payload.profile_id = value.profile_id.trim();
-  }
-  if (typeof value.active_profile === "string" && value.active_profile.trim()) {
-    payload.active_profile = value.active_profile.trim();
-  }
-  if (typeof value.name === "string" && (value.name.trim() || value.profile_id)) {
-    payload.name = value.name.trim();
-  }
   if (isDoubao(value)) payload.kind = "doubao";
   else if (isDashscope(value)) payload.kind = "dashscope";
   else if (isEdge(value)) payload.kind = "edge";
@@ -1718,42 +1517,8 @@ export function canSaveSection(section, form, test, baseline = null, savedProfil
   return false;
 }
 
-/** 用已保存的内置模型设置（不含密钥）预填表单；传入 `targetProfileId` 时从对应已存条目构造草稿。 */
-export function builtinModelForm(section, entry, targetProfileId = "") {
+export function builtinModelForm(section, entry) {
   const form = emptyForm(section);
-  if (targetProfileId) {
-    const list = sectionProfiles(entry);
-    const chosen = list.find((p) => p.id === targetProfileId);
-    if (!chosen) {
-      form.profile_id = targetProfileId;
-      form.name = "";
-      return form;
-    }
-    form.profile_id = chosen.id;
-    form.name = chosen.name || "";
-    if (chosen.kind === "edge") {
-      form.kind = "edge";
-      form.url = chosen.url && chosen.url !== EDGE_DEFAULTS.tts.url ? chosen.url : "";
-      form.model = chosen.model || EDGE_DEFAULTS.tts.model;
-    } else if (chosen.kind === "gpt_sovits") {
-      form.kind = "gpt_sovits";
-      form.url = gptSovitsBaseUrl(chosen.url || "");
-      form.model = chosen.model || GPT_SOVITS_DEFAULTS.tts.model;
-    } else {
-      form.url = chosen.kind === "dashscope" ? dashscopeApiBaseUrl(chosen.url || "") : chosen.url || "";
-      form.model = chosen.model || "";
-      if (chosen.kind === "doubao") form.kind = "doubao";
-      else if (chosen.kind === "dashscope") form.kind = "dashscope";
-    }
-    if (section === "tts") {
-      form.voice = chosen.voice || "";
-      if (chosen.kind === "gpt_sovits") {
-        form.prompt_text = chosen.prompt_text || "";
-      }
-      form.speed = String(chosen.speed ?? 1);
-    }
-    return form;
-  }
   if (!entry?.configured) return form;
   if (entry.kind === "edge") {
     form.kind = "edge";
@@ -1788,18 +1553,10 @@ export function builtinKeyPlaceholder(entry, sameOriginPeer = null, form = null,
 
 /** 内置服务模型分组折叠时的一行摘要。 */
 export function builtinModelSummary(section, entry, localOn = false) {
-  const count = Array.isArray(entry?.profiles) ? entry.profiles.length : 0;
-  const multiSuffix = count > 1 ? `（已存 ${count} 套）` : "";
   if (localOn && section !== "llm") {
-    return entry?.configured ? `使用本地模型（云端设置作备用${multiSuffix}）` : "使用本地模型";
+    return entry?.configured ? `使用本地模型（云端设置作备用）` : "使用本地模型";
   }
   if (!entry?.configured) return "未配置";
-  const activeProfile = Array.isArray(entry?.profiles)
-    ? entry.profiles.find((p) => p.id === entry.active_id) || entry.profiles[0]
-    : null;
-  if (activeProfile && (activeProfile.name || count > 1)) {
-    return `已配置 · ${formatCloudProfileLabel(activeProfile, section)}${multiSuffix}`;
-  }
   if (entry.kind === "edge") {
     return ["已配置", "微软 Edge（免费）", entry.voice].filter(Boolean).join(" · ");
   }

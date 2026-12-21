@@ -3,7 +3,6 @@ import { Square, FlaskConical, Volume2, Sparkles, Mic, Check } from "lucide-reac
 import { voiceApi } from "../../voiceApi.js";
 import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
-  DEFAULT_JEV_DECISIONS_URL,
   MIX_SECTIONS,
   chainTestPipelineView,
   currentComboLatencyView,
@@ -15,14 +14,10 @@ import {
   builtinSourceSwitchPatch,
   isLocalJevModel,
   isLocalOneJevModel,
-  isOpenRouterHttpsUrl,
-  isTypeSafeHttpsUrl,
-  jevCloudProfiles,
   recommendationState,
-  startNewCloudProfile,
   voiceErrorText,
 } from "../../voiceState.js";
-import { JEV_GROUP_TITLE, restartEffect, focusLocalModel } from "./shared.js";
+import { restartEffect, focusLocalModel } from "./shared.js";
 import { BuiltinModelGroup } from "./BuiltinModelGroup.jsx";
 import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
 
@@ -191,7 +186,7 @@ export function BuiltinModelGroups({ builtin }) {
             try {
               result = await (step.kind === "managed_index"
                 ? voiceApi.managedClone({ action: "preview_active" })
-                : voiceApi.builtinModelsTest(step.kind === "jev" ? "jev" : step.section, step.input));
+                : voiceApi.builtinModelsTest(step.section, step.input));
             } catch (error) {
               failure = error;
             }
@@ -360,37 +355,11 @@ export function BuiltinModelGroups({ builtin }) {
     stopChainAudio();
     stopMicSession(true);
     setPipeline(null);
-    if (nextValue === "cloud:__new__" || nextValue === "jev:__new__") {
-      const targetGroup = section === "jev" ? "builtin-model-jev" : `builtin-model-${section}`;
-      focusConfigGroup(targetGroup, `voice-group-${targetGroup}`);
-      startNewCloudProfile(section);
-      return;
-    }
     const currentView = builtinSectionSourceView(section, status);
     const pickedOption = currentView.options.find((opt) => opt.value === nextValue);
-    if (section === "llm") {
-      if (!String(nextValue || "").startsWith("cloud:")) {
-        focusConfigGroup("builtin-model-llm", "voice-group-builtin-model-llm");
-        return;
-      }
-      const payload = builtinSourceSwitchPatch(status, "llm", nextValue);
-      if (!payload) return;
-      setMixBusy("llm");
-      builtin.setBusy("mix-switch-llm");
-      setMixNote(null);
-      try {
-        const next = await voiceApi.localSave(payload);
-        setStatus(next);
-        setMixNote({
-          ok: true,
-          text: `已切换为${pickedOption?.label || "云端大模型"} · ${restartEffect(next)}`,
-        });
-      } catch (error) {
-        setMixNote({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
-      } finally {
-        setMixBusy("");
-        builtin.setBusy("");
-      }
+    if (nextValue === "cloud" && !currentView.cloudConfigured) {
+      focusConfigGroup(`builtin-model-${section}`, `voice-group-builtin-model-${section}`);
+      setMixNote({ ok: false, text: "请先到账本绑定可用模型。" });
       return;
     }
     if (section === "jev") {
@@ -402,21 +371,6 @@ export function BuiltinModelGroups({ builtin }) {
             text: pickedOption.runtimeMissing
               ? "该模型缺少推理组件。请在已定位的模型行点击「准备推理组件」。"
               : `本地决策模型“${pickedOption.modelLabel || pickedOption.id}”尚未下载。请在已定位的模型行点击「下载」。`,
-          });
-        } else {
-          focusConfigGroup("builtin-model-jev", "voice-group-builtin-model-jev");
-          const targetProf = pickedOption.profileId
-            ? jevCloudProfiles(status).find((p) => p.id === pickedOption.profileId)
-            : null;
-          const targetUrl = targetProf?.url || status?.jev?.url || DEFAULT_JEV_DECISIONS_URL;
-          const keyKindLabel = isTypeSafeHttpsUrl(targetUrl)
-            ? "TypeSafe API Key"
-            : isOpenRouterHttpsUrl(targetUrl)
-              ? "OpenRouter API Key"
-              : "API Key";
-          setMixNote({
-            ok: false,
-            text: `尚未配置 ${keyKindLabel}：已为你展开下方“${JEV_GROUP_TITLE}”，填入密钥测试并保存后即可在此直接下拉切换。`,
           });
         }
         return;
@@ -446,9 +400,7 @@ export function BuiltinModelGroups({ builtin }) {
               ? `已关闭 Jev 语音筛选（密钥与模型配置已保留） · ${restartEffect(next)}`
               : payload.jev_model && isLocalJevModel(payload.jev_model)
                 ? `已切换为本地决策（${pickedOption?.modelLabel || payload.jev_model} · ${accelLabel} · 免密钥） · ${restartEffect(next)}`
-                : payload.jev_active_profile && pickedOption?.label
-                  ? `已切换为 Jev 决策（${pickedOption.label.replace(/^(?:云端|开启)\s*·\s*/, "")}） · ${restartEffect(next)}`
-                  : `已切换为 Jev 决策（${payload.jev_model || next?.jev?.model}） · ${restartEffect(next)}`,
+                : `已切换为账本模型（${currentView.cloudModel}） · ${restartEffect(next)}`,
         });
       } catch (error) {
         setMixNote({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
@@ -463,7 +415,7 @@ export function BuiltinModelGroups({ builtin }) {
       return;
     }
     const isCloudOrEnergy =
-      nextValue === "cloud" || nextValue === "energy" || String(nextValue || "").startsWith("cloud:");
+      nextValue === "cloud" || nextValue === "energy";
     const cleanLabel = label.replace(/^\d+\.\s*/, "");
     if (!isCloudOrEnergy && pickedOption && !pickedOption.installed) {
       focusLocalModel(pickedOption.id, `voice-local-group-${section}`);
@@ -483,22 +435,14 @@ export function BuiltinModelGroups({ builtin }) {
     try {
       const next = await voiceApi.localSave(payload);
       setStatus(next);
-      if (section === "asr" || section === "tts") {
-        if (!isCloudOrEnergy) {
-          setVoiceGroupOpen(`builtin-model-${section}`, false);
-        } else if (!next?.models?.[section]?.configured || pickedOption?.needsKey) {
-          focusConfigGroup(`builtin-model-${section}`, `voice-group-builtin-model-${section}`);
-        }
-      }
+      if (!isCloudOrEnergy && section !== "vad") setVoiceGroupOpen(`builtin-model-${section}`, false);
       const nextView = builtinSectionSourceView(section, next);
       setMixNote({
         ok: true,
         text: isCloudOrEnergy
           ? section === "vad"
             ? `已切换为内置能量判停 · ${restartEffect(next)}`
-            : String(nextValue || "").startsWith("cloud:") && pickedOption?.label
-              ? `已切换为云端${cleanLabel}（${pickedOption.label.replace(/^云端\s*·\s*/, "")}） · ${restartEffect(next)}`
-              : `已切换为云端${cleanLabel} · ${restartEffect(next)}`
+            : `已切换为账本模型（${nextView.cloudModel}） · ${restartEffect(next)}`
           : `已切换为本地${cleanLabel}（${nextView.selectedLocalModel?.label || "本地模型"}）${section === "vad" ? "" : "，云端配置与密钥已保留"} · ${restartEffect(next)}`,
       });
     } catch (error) {
@@ -516,7 +460,7 @@ export function BuiltinModelGroups({ builtin }) {
     const applied = [];
     const missing = [];
     for (const { key, label, view } of views) {
-      const rec = recommendationState(key, view.selectValue, status);
+      const rec = recommendationState(key, view.selectValue);
       if (!rec || rec.neutral || rec.chosen || !rec.value) continue;
       const cleanLabel = label.replace(/^\d+\.\s*/, "");
       const opt = view.options.find((item) => item.value === rec.value);
@@ -617,7 +561,7 @@ export function BuiltinModelGroups({ builtin }) {
               id="voice-builtin-test-all"
               onClick={runPipelineTest}
               disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
-              title="并发探测每个环节：云端模型独立请求一次，本地模型检查是否已下载就绪"
+              title="检查账本绑定与本地模型就绪状态。实际推理请用更多测试里的连贯试跑"
             >
               <FlaskConical size={13} /> {pipeline?.running && pipeline?.mode !== "chain" ? "测试中…" : "测试链路"}
             </button>
@@ -791,7 +735,7 @@ export function BuiltinModelGroups({ builtin }) {
           </div>
         )}
       </div>
-      <h3 className="voice-section-h">云端与自建服务（密钥只存本机）</h3>
+      <h3 className="voice-section-h">云端与自建服务</h3>
       <BuiltinModelGroup section="asr" builtin={builtin} />
       <BuiltinModelGroup section="llm" builtin={builtin} />
       <BuiltinModelGroup section="tts" builtin={builtin} />

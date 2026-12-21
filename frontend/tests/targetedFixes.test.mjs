@@ -1013,11 +1013,9 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
 
   // 2026-11-26 Jev 一节抽成 JevSettingsSection（偏好设置与语音中心官方链路共用）
   const settings = readFileSync(path.join(srcRoot, "components/JevSettingsSection.jsx"), "utf8");
-  assert.match(
-    settings,
-    /const savedOk = await saveJevSettings\(\{ silentSuccess: true \}\);\s*if \(!savedOk\) return;/,
-    "未保存新 Jev 密钥时必须先走保存且保存失败时立即中止，不得静默测旧密钥",
-  );
+  assert.match(settings, /postJson\("\/api\/settings", \{ jev_enabled: enabled \}\)/);
+  assert.match(settings, /slot: "laser_feedback"/);
+  assert.doesNotMatch(settings, /jev_api_key|jev_delete_api_key|jev_endpoint|\/api\/jev\/test/);
 
   const homeCard = readFileSync(path.join(srcRoot, "components/VoiceHomeCard.jsx"), "utf8");
   assert.match(homeCard, /media_text:\s*raw/, "家居媒体白名单须保留原始换行草稿，避免回车被实时吃掉");
@@ -1293,10 +1291,10 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   const { BuiltinModelGroups } = await ssrServer.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroups.jsx");
   const minimalBuiltinStatus = {
     running: true,
-    models: {
-      asr: { configured: true, kind: "openai", url: "https://example.invalid/v1", model: "asr-1", key_set: true },
-      llm: { configured: true, kind: "openai", url: "https://example.invalid/v1", model: "llm-1", key_set: true },
-      tts: { configured: true, kind: "openai", url: "https://example.invalid/v1", model: "tts-1", voice: "alloy", key_set: true },
+    registry_bindings: {
+      voice_llm: { binding_mode: "registry_ref", model_id: "llm-1", valid: true },
+      voice_asr: { binding_mode: "registry_ref", model_id: "asr-1", valid: true },
+      voice_tts: { binding_mode: "registry_ref", model_id: "tts-1", valid: true },
     },
     local: { settings: { vad: false, asr: false, tts: false, jev_filter_enabled: false }, models: [] },
   };
@@ -1559,7 +1557,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
         outcome: "done",
       },
     ],
-    models: { asr: {}, llm: {}, tts: {} },
+    registry_bindings: {},
     local: { settings: {}, models: [] },
   };
   const tracesTree = captureElementTree(LiveDebugTraces.type, { builtin: { status: traceStatus } });

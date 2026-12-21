@@ -61,22 +61,16 @@ export const HISTORICAL_VENDOR_HOST_ALLOWLIST = Object.freeze({
     hosts: Object.freeze(["api.typesafe.ai"]),
     reason: "画板账本面板 TypeSafe 源站提示文案",
   }),
-  // 语音中心 LegacyStandalone 模式下 Jev 端点常量与官方域名校验
-  "frontend/src/voiceState/jev.js": Object.freeze({
-    hosts: Object.freeze(["api.typesafe.ai"]),
-    reason: "语音中心 LegacyStandalone Jev 端点与主机校验",
-  }),
-  // 语音中心 LegacyStandalone 模式下历史云端预设与域名简称识别（后续统一收口至 catalog）
+  // 预设匹配与纯对话网关识别
   "frontend/src/voiceState/sections.js": Object.freeze({
     hosts: Object.freeze([
       "api.deepseek.com",
       "api.groq.com",
       "api.moonshot.ai",
       "api.moonshot.cn",
-      "api.typesafe.ai",
       "open.bigmodel.cn",
     ]),
-    reason: "语音中心 LegacyStandalone 历史云端预设与域名识别",
+    reason: "语音预设匹配与纯对话网关识别",
   }),
 });
 

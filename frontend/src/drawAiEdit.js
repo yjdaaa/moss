@@ -255,9 +255,6 @@ export function validateDrawAiActions(actions, element, surfaceOnlyMaterial) {
   }
 }
 
-/** 第一次把图片发给模型前的确认已做过（本机记住，§2.5）。 */
-export const AI_EDIT_CONSENT_KEY = "moss.draw.aiEditConsent.v1";
-
 /** 新图按宽高比放进原包围盒（居中、不超出），用于 AI 改图原位替换。 */
 export function fitInsideBox(box, widthPx, heightPx) {
   if (!(widthPx > 0) || !(heightPx > 0) || !(box.width > 0) || !(box.height > 0)) {
@@ -368,48 +365,27 @@ export function restoreFromAiEditUndo(undo, currentElements, nonce = () => Math.
  * - `draw_text` 为 `unconfigured` 时返回 `false`。
  */
 export function shouldParseWithDrawTextModel(status) {
-  const settings = status?.settings;
-  if (!settings?.enabled) return false;
-  const textCh = status?.draw_text;
-  if (textCh && typeof textCh === "object" && typeof textCh.readiness === "string") {
-    if (textCh.readiness === "disabled" || textCh.readiness === "invalid") {
-      throw new Error(textCh.reason || "画板文本解析模型已停用或配置失效，已中止请求，不会自动改走付费重绘");
-    }
-    return textCh.readiness === "ready";
-  }
-  return Boolean(settings.enabled && status?.has_key && settings.svg_model?.trim());
+  const channel = status?.draw_text;
+  if (channel?.readiness === "unconfigured") return false;
+  if (channel?.binding_mode === "registry_ref" && channel.readiness === "ready") return true;
+  throw new Error(channel?.reason || "画板文本解析模型不可用，已中止请求，不会自动改走付费重绘");
 }
 
-/**
- * 校验未命中本地动作（或文本模型返回 `semantic_edit`）后的选中图形与改图通道就绪度：
- * - 先校验 `settings.enabled` 总开关；
- * - 若选中元素不支持位图云端重绘（如矢量图形）且本次未走 `draw_text` 解析（`!shouldParse`），
- *   精准提示未配置「画板文本与微调」模型，避免张冠李戴报「AI 改图只能用在图片（位图）上」。
- */
 export function validatePostParseSelectionAndReadiness(selection, status, shouldParse) {
-  const settings = status?.settings;
-  if (!settings) throw new Error("读不到 AI 模型设置");
-  if (!settings.enabled) {
-    throw new Error("AI 生图还没开启，请在顶栏「AI 生图」弹窗的「模型设置」里配置");
-  }
   if (selection?.actions?.ai_edit) {
     if (!shouldParse) {
       throw new Error("未配置「画板文本与微调」模型，暂无法解析复杂指令（请先在模型设置里配置文本模型）");
     }
     throw new Error(selection.actions.ai_edit);
   }
-  const legacyEnabled = Boolean(settings.enabled && status?.has_key);
-  const editCh = status?.draw_edit;
-  if (editCh && typeof editCh === "object" && typeof editCh.readiness === "string") {
-    if (editCh.readiness === "disabled" || editCh.readiness === "invalid") {
-      throw new Error(editCh.reason || "改图模型已停用或配置失效，请在顶栏「AI 生图」弹窗检查");
-    }
-    if (editCh.readiness !== "ready") {
-      const missing = editCh.reason || (!status.has_key && editCh.binding_mode !== "registry_ref" ? "还没填 AI 生图密钥" : "还没选改图模型");
-      throw new Error(`${missing}，请在顶栏「AI 生图」弹窗的「模型设置」里配置`);
-    }
-  } else if (!legacyEnabled || !(settings.edit_model?.trim() || settings.image_model?.trim())) {
-    const missing = !status.has_key ? "还没填 AI 生图密钥" : "还没选改图模型";
-    throw new Error(`${missing}，请在顶栏「AI 生图」弹窗的「模型设置」里配置`);
+  validateDrawEditReadiness(status);
+}
+
+export function validateDrawEditReadiness(status) {
+  const channel = status?.draw_edit;
+  if (channel?.binding_mode !== "registry_ref" || channel.readiness !== "ready") {
+    throw new Error(channel?.reason || (channel?.binding_mode === "unbound"
+      ? "未绑定改图模型，请在电脑端的「账号与模型」里绑定"
+      : "改图模型不可用，请检查模型设置"));
   }
 }

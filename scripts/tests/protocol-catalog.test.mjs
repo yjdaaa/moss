@@ -222,6 +222,14 @@ test("跳过真源目录、契约层、测试目录/文件、注释与 Rust #[cf
   assert.equal(sneakHits[0].host, "api.x.ai");
 });
 
+test("语音 Jev 与模型分区均禁止重新硬编码 TypeSafe 官方域名", () => {
+  for (const file of ["jev", "sections"]) {
+    const path = `frontend/src/voiceState/${file}.js`;
+    const hits = scanFileForVendorHosts(path, 'const endpoint = "https://api.typesafe.ai/v1";');
+    assert.deepEqual(hits.map((hit) => hit.host), ["api.typesafe.ai"]);
+  }
+});
+
 test("checkProtocolCatalog 在临时工作区端到端拦截新增违规文件", () => {
   const tmpRoot = mkdtempSync(join(tmpdir(), "moss-protocol-catalog-"));
   try {

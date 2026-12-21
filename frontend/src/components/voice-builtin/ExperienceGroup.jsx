@@ -272,7 +272,7 @@ export function ExperienceGroup({ builtin }) {
           <div className="voice-wide voice-inline" id="voice-experience-jev-line">
             <span>
               Jev 粗筛：<b>{jevOn ? (isLocalJev ? "已开启（本地模型）" : "已开启（云端模型）") : "未开启"}</b>
-              <span className="voice-muted">（开关在顶部第 3 栏，细项和密钥在“{JEV_GROUP_TITLE}”）</span>
+              <span className="voice-muted">（开关在顶部第 3 栏，细项和账本绑定在“{JEV_GROUP_TITLE}”）</span>
             </span>
             <button type="button" className="voice-link-btn" onClick={() => focusVoiceGroup("builtin-model-jev", "voice-group-builtin-model-jev")} id="voice-experience-jev-goto">
               去 Jev 设置

@@ -456,10 +456,6 @@ export function isRegistryConflict(res) {
   return res?.status === 409 && aiProviderErrorCode(res) === "registry_revision_conflict";
 }
 
-export function isImportSnapshotChanged(res) {
-  return res?.status === 409 && aiProviderErrorCode(res) === "import_snapshot_changed";
-}
-
 export function isDrawAiTargetChanged(res) {
   return res?.status === 409 && aiProviderErrorCode(res) === "draw_ai_target_changed";
 }
@@ -668,28 +664,24 @@ export function buildRegistryEditConsentKey(channel) {
  */
 export function buildExpectedEditTarget(status) {
   const ch = status?.draw_edit;
-  if (!ch || ch.binding_mode !== "registry_ref" || !ch.provider_id || !ch.protocol || !ch.binding_scope) {
-    return null;
-  }
-  const rev = Number(status?.registry_revision);
-  if (!Number.isInteger(rev) || rev < 0) return null;
+  const scope = ch?.binding_scope;
+  const rev = status?.registry_revision;
+  if (ch?.binding_mode !== "registry_ref" || ch.readiness !== "ready") return null;
+  if (!Number.isSafeInteger(rev) || rev < 0) return null;
+  if (typeof ch.provider_id !== "string" || !ch.provider_id.trim()
+    || typeof ch.protocol !== "string" || !ch.protocol.trim() || scope?.protocol !== ch.protocol
+    || typeof scope.canonical_origin !== "string" || !scope.canonical_origin.trim()
+    || typeof scope.approved_service_path_prefix !== "string") return null;
   return {
     provider_id: ch.provider_id,
     protocol: ch.protocol,
     binding_scope: {
-      protocol: ch.binding_scope.protocol,
-      canonical_origin: ch.binding_scope.canonical_origin,
-      approved_service_path_prefix: ch.binding_scope.approved_service_path_prefix || "",
+      protocol: scope.protocol,
+      canonical_origin: scope.canonical_origin,
+      approved_service_path_prefix: scope.approved_service_path_prefix,
     },
     registry_revision: rev,
   };
-}
-
-export function generateIdempotencyKey() {
-  const rand = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  return `imp-${rand}`;
 }
 
 export function generateDrawAiRequestId() {
@@ -785,31 +777,10 @@ export function setAiSlotBinding(slotKind, binding, expectedRegistryRevision, op
   );
 }
 
-export function previewLegacyImport(options) {
-  return postJson("/api/ai/providers/import-legacy", { dry_run: true }, { timeoutMs: 15_000, ...options });
-}
-
-export function commitLegacyImport({ previewToken, idempotencyKey, selectedCandidateIds, expectedRegistryRevision }, options) {
-  return postJson(
-    "/api/ai/providers/import-legacy",
-    {
-      dry_run: false,
-      preview_token: previewToken,
-      import_idempotency_key: idempotencyKey,
-      selected_candidate_ids: selectedCandidateIds,
-      expected_registry_revision: expectedRegistryRevision,
-    },
-    { timeoutMs: 15_000, ...options },
-  );
-}
-
-export function cleanupLegacySecrets({ secretNames, expectedRegistryRevision }, options) {
+export function cleanupLegacySecrets({ expectedRegistryRevision }, options) {
   return postJson(
     "/api/ai/providers/cleanup-legacy",
-    {
-      secret_names: secretNames,
-      expected_registry_revision: expectedRegistryRevision,
-    },
+    { expected_registry_revision: expectedRegistryRevision },
     { timeoutMs: 15_000, ...options },
   );
 }

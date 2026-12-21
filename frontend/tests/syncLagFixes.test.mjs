@@ -183,11 +183,9 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
 
   let visionCalls = 0;
   let serverVision = {
-    settings: { enabled: true, url: "https://api.example.com/v1", model: "vision-v1", use_dialog_llm: false, keep_in_history: false, local_model: "", active_profile: "p1" },
-    profiles: [{ id: "p1", name: "主力视觉", url: "https://api.example.com/v1", model: "vision-v1", key_set: true }],
-    active_id: "p1",
+    settings: { enabled: true, source: "dedicated", use_dialog_llm: false, keep_in_history: false, local_model: "" },
+    registry_binding: { binding_mode: "registry_ref", provider_id: "p1", model_id: "vision-v1", valid: true },
     ready: false,
-    key_configured: true,
     dialog_llm: { configured: false, url: "", model: "" },
     colab_override: { active: false, url: "", model: "" },
     local_models: [{ id: "qwen2-vl", name: "Qwen2-VL", installed: false, size_bytes: 1024 }],
@@ -215,7 +213,7 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
     const host = createHookHost(VoiceVisionCard, { getSurfaceVisible: () => visible });
 
     const baseStatus = {
-      models: { llm: { active_id: "l1", url: "https://llm.example/v1", model: "gpt-a", configured: true, key_set: true } },
+      registry_bindings: { voice_llm: { binding_mode: "registry_ref", provider_id: "l1", model_id: "gpt-a", valid: true } },
       local: {
         colab: { active: false, enabled: false, url: "", llm_model: "" },
         models: [{ id: "qwen2-vl", kind: "vision", installed: false, state: "idle" }],
@@ -246,7 +244,7 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
     // 2. builtin 状态里的 LLM / Colab / 本地视觉模型安装态变化 -> 自动刷新
     const llmChanged = {
       ...baseStatus,
-      models: { llm: { active_id: "l2", url: "https://llm2.example/v1", model: "gpt-b", configured: true, key_set: true } },
+      registry_bindings: { voice_llm: { binding_mode: "registry_ref", provider_id: "l2", model_id: "gpt-b", valid: true } },
     };
     host.render({ status: llmChanged });
     await tick();
@@ -272,18 +270,12 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
     assert.equal(visionCalls, 5, "本地视觉模型安装态变化后应刷新视觉状态");
 
     // 3. 用户有未保存改动时：刷新只能更新只读状态（ready / dialog_llm / colab_override / local_models），不能冲掉用户输入
-    const modelInput = findElement(
-      host.tree(),
-      (el) => el.type === "input" && el.props?.value === "vision-v1" && typeof el.props?.onChange === "function",
-    );
-    assert.ok(modelInput, "应能定位到视觉模型名输入框");
-    modelInput.props.onChange({ target: { value: "my-unsaved-vision-model" } });
+    const source = findElement(host.tree(), (el) => el.props?.id === "voice-vision-source");
+    source.props.onChange({ target: { value: "dialog" } });
     await tick();
-
     serverVision = {
       ...serverVision,
-      settings: { ...serverVision.settings, model: "server-overwritten-model" },
-      profiles: [{ id: "p1", name: "主力视觉", url: "https://api.example.com/v1", model: "server-overwritten-model", key_set: true }],
+      registry_binding: { binding_mode: "corrupted", reason: "绑定损坏" },
       colab_override: { active: true, url: "https://colab.example", model: "colab-vl" },
       local_models: [{ id: "qwen2-vl", name: "Qwen2-VL", installed: true, size_bytes: 1024 }],
     };
@@ -295,11 +287,8 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
     await tick();
     assert.equal(visionCalls, 6, "有未保存草稿时重新显示仍应拉取只读状态");
 
-    const draftInputAfter = findElement(
-      host.tree(),
-      (el) => el.type === "input" && el.props?.value === "my-unsaved-vision-model",
-    );
-    assert.ok(draftInputAfter, "有未保存改动时刷新不能冲掉用户正在填写的模型名");
+    const draft = findElement(host.tree(), (el) => el.props?.id === "voice-vision-source");
+    assert.equal(draft.props.value, "dialog", "刷新不能覆盖尚未保存的看图来源");
     const colabNotice = findElement(
       host.tree(),
       (el) => el.props?.id === "voice-vision-colab-override",
@@ -943,128 +932,39 @@ test("D-3c: VoiceWakeWordCard 重新显示时立即拉一次；VoiceSpeakerCard 
   }
 });
 
-test("D-4a: REMOTE_MODELS_CACHE 在提交非空密钥或删除供应商时按 modelsUrl 清缓存（保留其他地址）", async () => {
+test("语音中心账本跳转携带实际槽位，当前页与延迟挂载均可接收", async () => {
   const server = await createViteSsr();
-  const prevWindow = globalThis.window;
-  const prevDocument = globalThis.document;
-
-  const baseStatus = {
-    running: false,
-    models: {
-      llm: {
-        active_id: "p1",
-        configured: true,
-        key_set: true,
-        url: "https://api.example.com/v1",
-        model: "old-model",
-        profiles: [
-          { id: "p1", name: "主力", kind: "openai", url: "https://api.example.com/v1", model: "old-model", key_set: true },
-        ],
-      },
-    },
-    local: { colab: { active: false }, settings: {} },
-  };
-  let currentStatus = structuredClone(baseStatus);
-  const mockWindow = createMockWindow({
-    invoke: async (cmd, args) => {
-      if (cmd === "voice_builtin_models_save") {
-        if (Array.isArray(args?.clear) && args.clear.includes("llm")) {
-          currentStatus = {
-            ...baseStatus,
-            models: { llm: { active_id: "default", configured: false, key_set: false, url: "", model: "", profiles: [] } },
-          };
-        }
-        return structuredClone(currentStatus);
-      }
-      if (cmd === "voice_builtin_models_list") {
-        return { models: ["fresh-model-after-key"], detail: "ok" };
-      }
-      return {};
-    },
-  });
-  const docTarget = new EventTarget();
-  docTarget.hidden = false;
-  docTarget.visibilityState = "visible";
-  globalThis.window = mockWindow;
-  globalThis.document = docTarget;
-
-  const cleanups = [];
+  const prev = globalThis.dispatchEvent;
+  const storage = new Map();
+  const prevSession = globalThis.sessionStorage;
+  const events = [];
   try {
-    const [cacheMod, { BuiltinModelGroup }, appDialog] = await Promise.all([
-      server.ssrLoadModule("/src/components/voice-builtin/remoteModelsCache.js"),
-      server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroup.jsx"),
-      server.ssrLoadModule("/src/appDialog.js"),
-    ]);
-    cleanups.push(appDialog.subscribe((req) => {
-      if (req) appDialog.resolveDialog(req.id, true);
-    }));
-    const { REMOTE_MODELS_CACHE, remoteCacheKey } = cacheMod;
-    REMOTE_MODELS_CACHE.clear();
-    cleanups.push(() => REMOTE_MODELS_CACHE.clear());
-
-    const sameUrlLlmKey = remoteCacheKey("llm", { profile_id: "p1", url: "https://api.example.com/v1", api_key: "" }, { key_set: true, url: "https://api.example.com/v1" }, false);
-    const sameUrlAsrKey = remoteCacheKey("asr", { profile_id: "a1", url: "https://api.example.com/v1/audio/transcriptions", api_key: "" }, { key_set: false, url: "https://api.example.com/v1/audio/transcriptions" }, true);
-    const otherUrlKey = remoteCacheKey("llm", { profile_id: "p2", url: "https://other.example.com/v1", api_key: "" }, { key_set: true, url: "https://other.example.com/v1" }, false);
-
-    REMOTE_MODELS_CACHE.set(sameUrlLlmKey, { items: ["stale-key-a-model"] });
-    REMOTE_MODELS_CACHE.set(sameUrlAsrKey, { items: ["stale-key-a-asr"] });
-    REMOTE_MODELS_CACHE.set(otherUrlKey, { items: ["keep-other-vendor"] });
-
-    // 1. 提交非空密钥保存 -> 按 modelsUrl 清掉同源全部缓存，保留其他供应商缓存
-    const host = createHookHost(BuiltinModelGroup);
-    cleanups.push(() => host.unmount());
-    const builtinProp = { status: currentStatus, setStatus: (next) => { currentStatus = next; }, busy: "", setBusy: () => {} };
-    host.render({ section: "llm", builtin: builtinProp });
-    await tick(30);
-
-    const keyInput = findElement(
-      host.tree(),
-      (el) => el.type === "input" && el.props?.type === "password" && typeof el.props?.onChange === "function",
-    );
-    assert.ok(keyInput, "应找到 API Key 输入框");
-    keyInput.props.onChange({ target: { value: "sk-new-key-b" } });
-    await tick(20);
-
-    const saveBar = findElement(host.tree(), (el) => typeof el.props?.onSave === "function");
-    assert.ok(saveBar, "应找到 SaveBar");
-    saveBar.props.onSave();
-    await tick(40);
-
-    assert.equal(REMOTE_MODELS_CACHE.has(sameUrlAsrKey), false, "提交非空密钥后同 modelsUrl 的跨分区缓存必须被清除");
-    assert.equal(REMOTE_MODELS_CACHE.get(sameUrlLlmKey)?.items?.[0] === "stale-key-a-model", false, "提交非空密钥后不得残留旧密钥模型列表");
-    assert.equal(REMOTE_MODELS_CACHE.has(otherUrlKey), true, "其他供应商 URL 的缓存不应被误清");
-
-    // 2. 删除供应商 -> 同样按 modelsUrl 清掉同源缓存（含跨分区）
-    REMOTE_MODELS_CACHE.set(sameUrlLlmKey, { items: ["stale-before-delete"] });
-    REMOTE_MODELS_CACHE.set(sameUrlAsrKey, { items: ["stale-asr-before-delete"] });
-    host.render({ section: "llm", builtin: { ...builtinProp, status: currentStatus } });
-    await tick(20);
-    const deleteBtn = findElement(
-      host.tree(),
-      (el) => el.type === "button" && String(el.props?.id || "").includes("model-clear"),
-    );
-    assert.ok(deleteBtn, "应找到删除供应商按钮");
-    deleteBtn.props.onClick();
-    await tick(40);
-
-    assert.equal(REMOTE_MODELS_CACHE.has(sameUrlLlmKey), false, "删除供应商后应清除本分区缓存");
-    assert.equal(REMOTE_MODELS_CACHE.has(sameUrlAsrKey), false, "删除供应商后应按 modelsUrl 清除同源跨分区缓存");
-    assert.equal(REMOTE_MODELS_CACHE.has(otherUrlKey), true, "删除供应商不应误清其他 URL 缓存");
+    globalThis.dispatchEvent = (event) => events.push(event);
+    globalThis.sessionStorage = { setItem: (key, value) => storage.set(key, value), getItem: (key) => storage.get(key), removeItem: (key) => storage.delete(key) };
+    const { VoiceBinding } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroup.jsx");
+    const { takeAiRegistryGoto } = await server.ssrLoadModule("/src/aiRegistryFocus.js");
+    for (const section of ["asr", "tts", "llm", "jev", "vision"]) {
+      const tree = VoiceBinding({ section, binding: { binding_mode: "unbound" } });
+      findElement(tree, (el) => el.type === "button").props.onClick();
+      const expected = { slot: `voice_${section}`, view: "slots" };
+      assert.deepEqual(events.at(-1).detail, expected);
+      assert.deepEqual(takeAiRegistryGoto(), expected);
+      assert.equal(takeAiRegistryGoto(), null);
+    }
   } finally {
-    for (const fn of cleanups.reverse()) fn();
-    globalThis.window = prevWindow;
-    globalThis.document = prevDocument;
+    globalThis.dispatchEvent = prev;
+    globalThis.sessionStorage = prevSession;
   }
 });
 
-test("D-4b: JevSettingsSection 重新显示时重拉 /api/jev/status，有未保存草稿时不冲掉输入", async () => {
+test("D-4b: JevSettingsSection 重新显示时重拉 /api/jev/status，跟随加工反馈独立绑定", async () => {
   const server = await createViteSsr();
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
   const prevFetch = globalThis.fetch;
 
   let statusCalls = 0;
-  let serverJev = { enabled: true, configured: true, masked_key: "sk-or-...1111", model: "typesafe/jev-1.14", source: "jev_api_key", reason: "" };
+  let serverJev = { enabled: true, configured: true, model: "typesafe/jev-1.14", source: "registry_openrouter", reason: "" };
   const mockWindow = createMockWindow({ invoke: async () => ({}) });
   const docTarget = new EventTarget();
   docTarget.hidden = false;
@@ -1086,303 +986,26 @@ test("D-4b: JevSettingsSection 重新显示时重拉 /api/jev/status，有未保
     const host = createHookHost(JevSettingsSection, { getSurfaceVisible: () => surfaceVisible });
     cleanups.push(() => host.unmount());
 
-    host.render({ frame: "voice", builtin: { status: { jev: { active_id: "p1", key_set: true, feedback_ready: true } } } });
+    host.render({ frame: "voice", builtin: { status: { jev: { feedback_ready: true } } } });
     await tick(30);
     assert.equal(statusCalls, 1, "首次挂载拉一次 /api/jev/status");
 
     surfaceVisible = false;
-    host.render({ frame: "voice", builtin: { status: { jev: { active_id: "p1", key_set: true, feedback_ready: true } } } });
+    host.render({ frame: "voice", builtin: { status: { jev: { feedback_ready: true } } } });
     await tick(20);
     assert.equal(statusCalls, 1, "隐藏期间不重拉");
-
-    serverJev = { ...serverJev, masked_key: "sk-or-...9999", model: "typesafe/jev-1.15" };
+    serverJev = { ...serverJev, source: "registry_typesafe", model: "jev-latest" };
     surfaceVisible = true;
-    host.render({ frame: "voice", builtin: { status: { jev: { active_id: "p1", key_set: true, feedback_ready: true } } } });
+    host.render({ frame: "voice", builtin: { status: { jev: { feedback_ready: true } } } });
     await tick(30);
-    assert.equal(statusCalls, 2, "重新显示时应立即重拉 /api/jev/status");
-    assert.match(JSON.stringify(host.tree()), /sk-or-\.\.\.9999/, "重拉后界面应更新新密钥掩码");
-
-    // 输入未保存的新密钥草稿，再次切换可见性 -> 刷新只读掩码但不清空用户刚输入的草稿
-    const keyInput = findElement(
-      host.tree(),
-      (el) => el.type === "input" && el.props?.type === "password" && typeof el.props?.onChange === "function",
-    );
-    assert.ok(keyInput, "应找到 Jev 密钥输入框");
-    keyInput.props.onChange({ target: { value: "sk-draft-unsaved" } });
-    await tick(20);
-
-    serverJev = { ...serverJev, enabled: false, masked_key: "sk-or-...7777" };
-    surfaceVisible = false;
-    host.render({ frame: "voice", builtin: { status: { jev: { active_id: "p1", key_set: true, feedback_ready: true } } } });
-    await tick(10);
-    surfaceVisible = true;
-    host.render({ frame: "voice", builtin: { status: { jev: { active_id: "p1", key_set: true, feedback_ready: true } } } });
+    assert.equal(statusCalls, 2);
+    assert.match(host.tree().props.summary, /TypeSafe.*jev-latest/);
+    assert.equal(findElement(host.tree(), (el) => el.props?.type === "password"), null);
+    serverJev = { enabled: false, source: "unconfigured", configured: false, reason: "未绑定加工反馈" };
+    docTarget.dispatchEvent(new Event("visibilitychange"));
     await tick(30);
-    assert.equal(statusCalls, 3, "草稿存在时重新显示仍应拉取只读状态");
-    const draftInputAfter = findElement(
-      host.tree(),
-      (el) => el.type === "input" && el.props?.value === "sk-draft-unsaved",
-    );
-    assert.ok(draftInputAfter, "重新显示刷新不能冲掉用户正在输入的 Jev 密钥草稿");
-  } finally {
-    for (const fn of cleanups.reverse()) fn();
-    globalThis.window = prevWindow;
-    globalThis.document = prevDocument;
-    globalThis.fetch = prevFetch;
-  }
-});
-
-test("F9: JevSettingsSection 复用大模型密钥时隐藏删除并提示“来自对话大模型配置”，且永不渲染明文回看按钮", async () => {
-  const server = await createViteSsr();
-  const prevWindow = globalThis.window;
-  const prevDocument = globalThis.document;
-  const prevFetch = globalThis.fetch;
-
-  let serverJev = {
-    enabled: true,
-    configured: true,
-    masked_key: "sk-or-...llm1",
-    model: "typesafe/jev-1.14",
-    source: "openrouter_llm_reuse",
-    key_owner: "llm_reuse",
-    reason: "",
-  };
-  const mockWindow = createMockWindow({ invoke: async () => ({}) });
-  const docTarget = new EventTarget();
-  docTarget.hidden = false;
-  docTarget.visibilityState = "visible";
-  globalThis.window = mockWindow;
-  globalThis.document = docTarget;
-  const settingsPayloads = [];
-  let nextSaveConflict = false;
-  globalThis.fetch = async (url, init = {}) => {
-    if (String(url).endsWith("/api/jev/status")) {
-      return new Response(JSON.stringify({ success: true, result: structuredClone(serverJev) }), { status: 200 });
-    }
-    if (String(url).endsWith("/api/settings") && (init.method || "GET").toUpperCase() === "POST") {
-      const body = JSON.parse(init.body || "{}");
-      settingsPayloads.push(body);
-      if (nextSaveConflict) {
-        nextSaveConflict = false;
-        return new Response(
-          JSON.stringify({
-            success: false,
-            result: "密钥目标已变化，请刷新后再保存或删除",
-            detail: { error_code: "jev_key_target_changed" },
-          }),
-          { status: 409 },
-        );
-      }
-      return new Response(JSON.stringify({ success: true, result: {} }), { status: 200 });
-    }
-    return new Response(JSON.stringify({ success: true, result: {} }), { status: 200 });
-  };
-
-  const cleanups = [];
-  try {
-    const { JevSettingsSection } = await server.ssrLoadModule("/src/components/JevSettingsSection.jsx");
-    const host = createHookHost(JevSettingsSection, { getSurfaceVisible: () => true });
-    cleanups.push(() => host.unmount());
-
-    host.render({ frame: "voice", builtin: { status: { jev: { active_id: "", key_set: false, feedback_ready: true } } } });
-    await tick(30);
-
-    const tree = host.tree();
-    const treeJson = JSON.stringify(tree);
-    assert.match(treeJson, /来自对话大模型配置/, "复用大模型密钥时应明示“来自对话大模型配置”");
-    const revealBtn = findElement(
-      tree,
-      (el) => el.type === "button" && /查看 Jev API Key|隐藏 Jev API Key/.test(String(el.props?.["aria-label"] || "")),
-    );
-    const deleteBtn = findElement(
-      tree,
-      (el) => el.type === "button" && el.props?.["aria-label"] === "删除 Jev API Key",
-    );
-    assert.equal(revealBtn, null, "复用大模型密钥时不存在查看按钮");
-    assert.equal(deleteBtn, null, "复用大模型密钥时必须隐藏删除按钮");
-
-    // 切回 Jev 自身密钥（jev / voice_profile）时恢复显示删除按钮与掩码重填框，但因 /api/jev/reveal 已下线绝不渲染明文查看/隐藏按钮
-    serverJev = {
-      ...serverJev,
-      source: "openrouter",
-      key_owner: "jev",
-      masked_key: "sk-or-...own9",
-    };
-    host.render({ frame: "voice", builtin: { status: { jev: { active_id: "default", key_set: true, feedback_ready: true } } } });
-    await tick(30);
-    const ownTree = host.tree();
-    assert.equal(
-      findElement(
-        ownTree,
-        (el) => el.type === "button" && /查看 Jev API Key|隐藏 Jev API Key/.test(String(el.props?.["aria-label"] || "")),
-      ),
-      null,
-      "自有 Jev 密钥时也不得渲染明文查看或隐藏按钮（/api/jev/reveal 已下线）",
-    );
-    assert.ok(
-      findElement(ownTree, (el) => el.type === "button" && el.props?.["aria-label"] === "删除 Jev API Key"),
-      "自有 Jev 密钥时应显示删除按钮",
-    );
-    assert.ok(
-      findElement(
-        ownTree,
-        (el) => el.type === "input" && el.props?.type === "password" && el.props?.placeholder === "sk-or-...own9",
-      ),
-      "自有 Jev 密钥时应保留掩码占位符与密码重填输入框",
-    );
-
-    // 先在 OpenRouter 态输入未保存密钥草稿，再切往 TypeSafe 官方直连：草稿密钥必须被清空，且绝不误标“来自对话大模型配置”
-    const orDraftInput = findElement(
-      ownTree,
-      (el) => el.type === "input" && el.props?.type === "password" && typeof el.props?.onChange === "function",
-    );
-    orDraftInput.props.onChange({ target: { value: "fake-draft-before-switch" } });
-    await tick(20);
-    assert.ok(
-      findElement(host.tree(), (el) => el.type === "input" && el.props?.value === "fake-draft-before-switch"),
-    );
-
-    serverJev = {
-      enabled: true,
-      configured: false,
-      endpoint: "https://api.typesafe.ai/v1/systemone",
-      masked_key: "",
-      model: "jev-latest",
-      source: "unconfigured",
-      key_owner: "none",
-      key_target: "typesafe",
-      reason: "未配置 TypeSafe API Key",
-    };
-    host.render({
-      frame: "voice",
-      builtin: {
-        status: {
-          jev: {
-            active_id: "ts-1",
-            key_set: false,
-            openrouter_llm_key_set: true,
-            feedback_ready: false,
-            profiles: [
-              { id: "or-1", name: "OpenRouter 1.14", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: true },
-              { id: "ts-1", name: "TypeSafe Jev", url: "https://api.typesafe.ai/v1/systemone", model: "jev-latest", key_set: false },
-            ],
-          },
-        },
-      },
-    });
-    await tick(30);
-    const tsTree = host.tree();
-    const tsJson = JSON.stringify(tsTree);
-    assert.match(tsJson, /TypeSafe · Jev 判断服务/, "key_target=typesafe 时标题应切换为 TypeSafe");
-    assert.match(tsJson, /TypeSafe 官方直连/, "key_target=typesafe 时说明应标识 TypeSafe 官方直连");
-    assert.doesNotMatch(tsJson, /来自对话大模型配置/, "key_target=typesafe 时绝不误标复用大模型 OpenRouter 密钥");
-    const tsKeyInput = findElement(
-      tsTree,
-      (el) => el.type === "input" && el.props?.type === "password" && el.props?.placeholder === "输入 TypeSafe API Key",
-    );
-    assert.ok(tsKeyInput, "key_target=typesafe 未填密钥时占位提示应为输入 TypeSafe API Key");
-    assert.equal(tsKeyInput.props.value, "", "key_target 切到 typesafe 后必须清空之前未保存的 OpenRouter 密钥草稿");
-    assert.match(tsJson, /TypeSafe Jev · jev-latest/, "已保存供应商切换栏应同时展示 TypeSafe 条目");
-
-    // 复现 1：source === "typesafe_fallback" 但 key_target === "openrouter"（激活 relay + 回退 TypeSafe）
-    // 必须严格按 key_target 渲染 OpenRouter 标签，保存时提交 jev_api_key_target: "openrouter"
-    serverJev = {
-      enabled: true,
-      configured: true,
-      endpoint: "https://api.typesafe.ai/v1/systemone",
-      masked_key: "",
-      model: "jev-latest",
-      source: "typesafe_fallback",
-      key_owner: "voice_profile",
-      key_target: "openrouter",
-      reason: "",
-    };
-    host.render({
-      frame: "voice",
-      builtin: { status: { jev: { active_id: "relay", key_set: true, feedback_ready: true } } },
-    });
-    await tick(30);
-    const fbOrTree = host.tree();
-    const fbOrJson = JSON.stringify(fbOrTree);
-    assert.match(fbOrJson, /OpenRouter · Jev 判断服务/, "source=typesafe_fallback 但 key_target=openrouter 时必须渲染 OpenRouter 标题");
-    assert.doesNotMatch(fbOrJson, /TypeSafe · Jev 判断服务/);
-    const fbOrInput = findElement(
-      fbOrTree,
-      (el) => el.type === "input" && el.props?.type === "password" && el.props?.placeholder === "输入 OpenRouter API Key",
-    );
-    assert.ok(fbOrInput, "key_target=openrouter 时占位必须为输入 OpenRouter API Key");
-    fbOrInput.props.onChange({ target: { value: "fake-openrouter-write-key" } });
-    await tick(20);
-    const saveBtnOr = findElement(
-      host.tree(),
-      (el) => el.type === "button" && String(el.props?.children || "").includes("保存 Jev 设置"),
-    );
-    assert.ok(saveBtnOr);
-    await saveBtnOr.props.onClick();
-    await tick(30);
-    assert.equal(settingsPayloads.at(-1)?.jev_api_key, "fake-openrouter-write-key");
-    assert.equal(settingsPayloads.at(-1)?.jev_api_key_target, "openrouter");
-
-    // 复现 2：source === "local_jev" 但 key_target === "typesafe"（本地 OneJev + 激活 TypeSafe 云端条目）
-    // 必须严格按 key_target 渲染 TypeSafe 标签，保存时提交 jev_api_key_target: "typesafe"
-    serverJev = {
-      enabled: true,
-      configured: true,
-      endpoint: "http://127.0.0.1:18090/v1/systemone",
-      masked_key: "",
-      model: "onejev_1_6_0_8b",
-      source: "local_jev",
-      key_owner: "none",
-      key_target: "typesafe",
-      reason: "",
-    };
-    host.render({
-      frame: "voice",
-      builtin: { status: { jev: { active_id: "ts-1", key_set: false, feedback_ready: true } } },
-    });
-    await tick(30);
-    const localTsTree = host.tree();
-    const localTsJson = JSON.stringify(localTsTree);
-    assert.match(localTsJson, /TypeSafe · Jev 判断服务/, "source=local_jev 但 key_target=typesafe 时必须渲染 TypeSafe 标题");
-    const localTsInput = findElement(
-      localTsTree,
-      (el) => el.type === "input" && el.props?.type === "password" && el.props?.placeholder === "输入 TypeSafe API Key",
-    );
-    assert.ok(localTsInput, "source=local_jev 但 key_target=typesafe 时占位必须为输入 TypeSafe API Key");
-    localTsInput.props.onChange({ target: { value: "fake-typesafe-write-key" } });
-    await tick(20);
-    const saveBtnTs = findElement(
-      host.tree(),
-      (el) => el.type === "button" && String(el.props?.children || "").includes("保存 Jev 设置"),
-    );
-    await saveBtnTs.props.onClick();
-    await tick(30);
-    assert.equal(settingsPayloads.at(-1)?.jev_api_key, "fake-typesafe-write-key");
-    assert.equal(settingsPayloads.at(-1)?.jev_api_key_target, "typesafe");
-
-    // 409 jev_key_target_changed：后端拒绝写入时清空草稿密钥并重拉 /api/jev/status 刷新为新 key_target
-    const localTsInput2 = findElement(
-      host.tree(),
-      (el) => el.type === "input" && el.props?.type === "password",
-    );
-    localTsInput2.props.onChange({ target: { value: "fake-stale-ts-key" } });
-    await tick(20);
-    nextSaveConflict = true;
-    serverJev = { ...serverJev, key_target: "openrouter" };
-    const saveBtnConflict = findElement(
-      host.tree(),
-      (el) => el.type === "button" && String(el.props?.children || "").includes("保存 Jev 设置"),
-    );
-    // showAlert 在无 AppDialogHost 时挂起等待确认，不阻塞状态刷新检查
-    void saveBtnConflict.props.onClick();
-    await tick(40);
-    assert.equal(settingsPayloads.at(-1)?.jev_api_key_target, "typesafe");
-    const refreshedInput = findElement(
-      host.tree(),
-      (el) => el.type === "input" && el.props?.type === "password",
-    );
-    assert.equal(refreshedInput.props.value, "", "409 jev_key_target_changed 时必须清空草稿密钥");
-    assert.equal(refreshedInput.props.placeholder, "输入 OpenRouter API Key", "409 后自动重拉状态切换为最新 key_target");
+    assert.match(JSON.stringify(host.tree()), /未绑定加工反馈/);
+    assert.equal(findElement(host.tree(), (el) => el.props?.type === "checkbox").props.checked, false);
   } finally {
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;
@@ -1520,7 +1143,7 @@ test("F14: VoiceHomeCard 保存白名单 / 令牌 / 控制授权 / 恢复备份�
   }
 });
 
-test("D-4c: VoicePluginsCard 状态签名纳入 llm.key_set 与 llm.configured，改密钥后立即重拉", async () => {
+test("D-4c: VoicePluginsCard 状态签名纳入 registry_bindings.voice_llm 的 has_key 与 valid，账本补钥后立即重拉", async () => {
   const server = await createViteSsr();
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
@@ -1552,7 +1175,17 @@ test("D-4c: VoicePluginsCard 状态签名纳入 llm.key_set 与 llm.configured�
     cleanups.push(() => host.unmount());
 
     const statusNoKey = {
-      models: { llm: { active_id: "p1", url: "https://api.example.com/v1", model: "gpt-4o", configured: false, key_set: false } },
+      registry_bindings: {
+        voice_llm: {
+          binding_mode: "registry_ref",
+          provider_id: "p1",
+          model_id: "gpt-4o",
+          protocol: "openai_compat",
+          enabled: true,
+          has_key: false,
+          valid: false,
+        },
+      },
       local: { colab: { active: false, enabled: false, llm_model: "" } },
       timings: [],
     };
@@ -1560,14 +1193,16 @@ test("D-4c: VoicePluginsCard 状态签名纳入 llm.key_set 与 llm.configured�
     await tick(30);
     assert.equal(pluginStatusCalls, 1, "首次挂载拉一次插件状态");
 
-    // 只改 llm.key_set 和 llm.configured（URL / model / active_id 均不变）-> 必须触发重拉
+    // 只改 voice_llm 的 has_key 和 valid（provider_id / model_id / protocol 均不变）-> 必须触发重拉
     const statusWithKey = {
       ...statusNoKey,
-      models: { llm: { ...statusNoKey.models.llm, configured: true, key_set: true } },
+      registry_bindings: {
+        voice_llm: { ...statusNoKey.registry_bindings.voice_llm, has_key: true, valid: true },
+      },
     };
     host.render({ active: true, status: statusWithKey });
     await tick(30);
-    assert.equal(pluginStatusCalls, 2, "仅 llm.key_set / llm.configured 变化时 VoicePluginsCard 应重拉状态");
+    assert.equal(pluginStatusCalls, 2, "仅 registry_bindings.voice_llm.has_key / valid 变化时 VoicePluginsCard 应重拉状态");
   } finally {
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;

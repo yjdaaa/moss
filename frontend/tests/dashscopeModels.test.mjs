@@ -165,41 +165,20 @@ test("dashscope TTS：qwen3-tts* / qwen-tts* 地址预览切至 multimodal-gener
   assert.equal(dashscopeTtsSpeedNote(audio31Form), "");
   assert.notEqual(sectionFingerprint("tts", qwen3Form), sectionFingerprint("tts", { ...qwen3Form, model: "qwen-audio-3.1-tts-flash" }));
 
-  // BuiltinModelGroup SSR：选 qwen3-tts-flash 时渲染 multimodal-generation 地址预览与固定语速提示、不渲染克隆按钮
   const server = await getViteSsrServer();
   const { BuiltinModelGroup } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroup.jsx");
-  const html = renderToStaticMarkup(
-    React.createElement(BuiltinModelGroup, {
-      section: "tts",
-      builtin: {
-        busy: "",
-        setStatus() {},
-        status: {
-          models: {
-            tts: {
-              configured: true,
-              active_id: "default",
-              profiles: [
-                {
-                  id: "default",
-                  name: "百炼合成",
-                  kind: "dashscope",
-                  url: "https://dashscope.aliyuncs.com/api/v1",
-                  model: "qwen3-tts-flash",
-                  voice: "Cherry",
-                  speed: 1,
-                  key_set: true,
-                },
-              ],
-            },
-          },
-          local: { settings: { tts: false } },
-        },
-      },
-    }),
-  );
-  assert.match(html, /\/api\/v1\/services\/aigc\/multimodal-generation\/generation/);
-  assert.match(html, /语速（当前模型固定语速）/);
-  assert.match(html, /id="voice-builtin-model-speed-note-tts"[^>]*>仅支持系统音色，语速调节不生效，且不支持声音克隆/);
-  assert.doesNotMatch(html, /id="voice-builtin-voice-clone-btn-tts"/);
+  const render = (protocol, model_id) => renderToStaticMarkup(React.createElement(BuiltinModelGroup, {
+    section: "tts",
+    builtin: { status: { registry_bindings: {
+      voice_tts: { binding_mode: "registry_ref", protocol, model_id, provider_id: "a", enabled: true, has_key: true, valid: true },
+    } } },
+  }));
+  const fixed = render("dashscope", "qwen3-tts-flash");
+  assert.match(fixed, /仅支持系统音色/);
+  assert.doesNotMatch(fixed, /type="file"/);
+  const clone = render("dashscope", "qwen-audio-3.1-tts-flash");
+  assert.match(clone, /上传录音复刻并绑定/);
+  assert.match(clone, /读取复刻音色/);
+  assert.doesNotMatch(clone, /type="password"/);
+  assert.doesNotMatch(render("openai_compat", "qwen-audio-3.1-tts-flash"), /voice-dashscope-clone/);
 });

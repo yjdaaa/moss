@@ -922,11 +922,6 @@ button.conn-pill:hover {
   flex-direction: column;
   gap: 10px;
 }
-.draw-ai-settings-summary {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 13px;
-}
 /* 统一账号与模型管理（2026-12-19 轻量化重排，无 backdrop-filter） */
 .ai-registry-panel {
   display: flex;

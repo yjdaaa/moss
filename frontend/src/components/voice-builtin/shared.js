@@ -2,7 +2,7 @@ import { focusVoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
 import { isFoldedLocalModel, restartEffect } from "../../voiceState.js";
 
 /** Jev 云端配置分组的标题：顶部混搭栏的提示与对话体验里的跳转文字都引用它，改名时只改这里。 */
-const JEV_GROUP_TITLE = "Jev 前置粗筛 · OpenRouter 云端（高级）";
+const JEV_GROUP_TITLE = "Jev 前置粗筛与加工反馈";
 
 /** 跳到“模型”标签顶部第 3 栏 Jev 下拉框：Jev 开关只在那里切换（n69 去重）。 */
 function focusJevSwitch() {

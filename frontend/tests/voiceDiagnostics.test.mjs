@@ -298,10 +298,10 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
           tools: [],
         },
       ],
-      models: {
-        asr: { configured: true, kind: "openai", url: "https://example.invalid/v1", model: "asr-1", key_set: true },
-        llm: { configured: true, kind: "openai", url: "https://example.invalid/v1", model: "llm-1", key_set: true },
-        tts: { configured: true, kind: "openai", url: "https://example.invalid/v1", model: "tts-1", voice: "alloy", key_set: true },
+      registry_bindings: {
+        voice_asr: { binding_mode: "registry_ref", valid: true, model_id: "asr-1" },
+        voice_llm: { binding_mode: "registry_ref", valid: true, model_id: "llm-1" },
+        voice_tts: { binding_mode: "registry_ref", valid: true, model_id: "tts-1", voice: "alloy" },
       },
       local: {
         settings: { vad: false, asr: false, tts: false, jev_filter_enabled: false },

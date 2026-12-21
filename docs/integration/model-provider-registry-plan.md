@@ -2,15 +2,17 @@
 
 > **状态**：架构规划文档（2026-12-16 基于工作区源码实盘梳理并结合架构安全复审定稿，指导 Phase 1 → Phase 4 分期增量施工；**Phase 1～4 已全部提交推送并经 P0～P4 只读复审封板**）。关联文档：[`docs/developer/architecture.md`](../developer/architecture.md) §2、[`docs/developer/safety.md`](../developer/safety.md) §4.11～§4.14、[`docs/developer/api-contracts.md`](../developer/api-contracts.md) §3.2b / §3.2c / NV12、[`docs/integration/draw-ai-design.md`](draw-ai-design.md)。
 
+> **2026-12-21 第 6B 批（n241 / r122）**。云端配置只走账本。§1.1 记录改造前的来源，§6 保留各阶段交付历史。现行存储、绑定和启动迁移规则见 §2。
+
 本文解决 MOSS 随着内置语音、小智看图、加工反馈 Jev 与创作画板 AI 陆续落地后出现的**多处重复配密钥、双域各自维护 HTTP 方言与 SSRF 下载逻辑、新模型能力与端点混淆、主流多模态/异步生图协议与连接隔离缺口**四类工程问题。整体吸收 Kettu、Cherry Studio、Magpie（`yetone/magpie`）与 LiteLLM 的成熟经验，在不打破激光域与语音域分层隔离、不削弱既有安全门禁、不破坏存量用户配置的前提下给出可直接分期落地的实施方案。
 
 ---
 
 ## 1. 现状痛点与分层架构定位
 
-### 1.1 当前分散的 5 处模型/密钥配置
+### 1.1 改造前分散的 5 处模型/密钥配置
 
-同一家云端服务商（例如用户只有一个 OpenRouter 或阿里云百炼按量付费账号），目前在 MOSS 内按功能模块拆成了 **5 套彼此孤立或靠特判桥接的配置结构与 `app_secrets` 密钥槽**：
+同一家云端服务商（例如用户只有一个 OpenRouter 或阿里云百炼按量付费账号），改造前在 MOSS 内按功能模块拆成了 **5 套彼此孤立或靠特判桥接的配置结构与 `app_secrets` 密钥槽**：
 
 | 序号 | 业务入口 | `settings.json` 落盘路径与核心符号 | SQLite `app_secrets` 键名与真实读写入口 | 现状痛点 |
 | --- | --- | --- | --- | --- |
@@ -56,7 +58,7 @@
 | 分层与 Crate | 严格允许的职责 | 明确禁止越界的职责 |
 | --- | --- | --- |
 | **Rank 0 `moss-ai-protocol`**（`LAYERS` 登记 `{ rank: 0 }`，不依赖工作区任何 crate） | 协议枚举与纯数据类型、URL 与 `CredentialBindingScope` 归一化、结构化 `UpstreamError`、方言适配与共享能力缓存、三级能力与端点模型、独立防 SSRF 媒体下载（仅返回受限原始字节 `Vec<u8>`）、Chat/Gemini/异步任务纯协议编解码与状态机 | **严禁**依赖 `laser-contracts`（同层违规）或 `laser-core`（向上违规）；**严禁**返回 `DrawAiError`、`GrayImage` 或调用 `craft_post::decode_limited` / 灰度清洗 / 画板 API DTO 映射（全部留在 `laser-api`） |
-| **Rank 1 `laser-runtime`** | SQLite 单一事务真源（供应商账本表 + 槽位绑定表 + 账本元信息表 + `app_secrets`）、统一锁顺序与乐观锁、三道防误带密钥门禁、旧配置只读导入投影 `LegacyVoiceProjection`（附与真实 `moss-voice` 结构体的跨层一致性测试，或由上层传入经校验的快照） | **严禁**向上依赖 Rank 2 `moss-voice` 业务类型 |
+| **Rank 1 `laser-runtime`** | SQLite 单一事务真源（供应商账本表 + 槽位绑定表 + 账本元信息表 + `app_secrets`）、统一锁顺序与乐观锁、三道防误带密钥门禁、启动迁移只读投影 `LegacyVoiceProjection`（附与真实 `moss-voice` 结构体的跨层一致性测试，或由上层传入经校验的快照） | **严禁**向上依赖 Rank 2 `moss-voice` 业务类型 |
 | **Rank 2 `laser-api`** | 桌面主窗口独占 `/api/ai/providers*` & `/api/ai/slots*` 管理路由、CLI/LAN 最小就绪态视图、画板图片解码/灰度/清洗（调 `laser-core::craft_post`）、慢 AI 独立有界许可与 HTTP 连接槽即时归还、可中断异步取消管理、`ProcessTrace` 全路径排除 | **严禁**跨域依赖 `moss-voice*` |
 | **Rank 3 `laser-host` / Rank 5 `apps/desktop`** | `laser-host` 只持有抽象的账本同步通知接口 `RegistrySyncNotifier`（零反向依赖 `moss-voice-host`）；`apps/desktop` 桌面壳负责把 `moss-voice-host` 的版本化热刷新实现注入 `ApiService` | `laser-host` **严禁**依赖 `moss-voice-host` |
 
@@ -229,16 +231,8 @@ pub struct ModelProviderRecord {
 
 #### 彻底消除跨文件事务撕裂与锁序死锁
 
-为根除 `RuntimeDb::apply_secret_changes`（SQLite 先提交）与 `settings_store::write`（JSON 独立原子替换）之间的崩溃窗口，以及“账本锁 → settings 锁 → DB 锁”与现有语音保存（`models.rs:1737` / `vision.rs:1720` 先 DB 后 settings）的反向死锁风险，**拍板采用 SQLite（`RuntimeDb`）作为账本与密钥的单一事务数据源**：
-
-1. **单一 SQLite 事务落盘**：在 `RuntimeDb` 新增受迁移管理的 `ai_registry_meta`（`schema_version`、`initialized`、`registry_revision`、`updated_at`）、`ai_providers`（含规范 `binding_scope` 与模型目录表/JSON 列）、`ai_slots`（显式槽位绑定与 `expected_binding_scope`），与现有 `app_secrets` 表同处一个 SQLite 库。任何新增/编辑供应商、换密/清密、改地址、绑定槽位或清理旧密钥，全部在**单次 SQLite `BEGIN IMMEDIATE ... COMMIT` 事务**内同步写入 `ai_providers`、`ai_slots`、`ai_registry_meta.registry_revision += 1` 与 `app_secrets`（`ai.provider.<id>.api_key` + `ai.provider.<id>.binding_scope`）。进程在任意时刻异常退出，SQLite 自动保证要么全部生效、要么全部回滚，不存在“新密钥配旧配置”或“旧配置丢密钥”的撕裂窗口。`settings.json` 不再重复保存权威 `ai_registry`，仅原地保留历史旧段供未迁移场景与只读导入使用（导入只读 `settings.json`、只写 SQLite；旧密钥清理只删 SQLite `app_secrets`，全程无跨文件写事务）。
-2. **全仓统一无环锁顺序（兼容既有画板与语音写入口）**：核对现行源码——`laser-api/src/draw_ai_cloud.rs:596,720` 先拿 `draw_ai_config_lock` 再拿 `RuntimeDb` 锁，而 `moss-voice-host/src/builtin/{models,vision}.rs` 先拿 `RuntimeDb` 锁再拿 `settings_store` 锁。为保证全仓严格全序零死锁且不破坏 Rank 1/Rank 2 分层，固定四级锁序如下：
-   **`draw_ai_config_lock`（Level 1，位于 `laser-api`，仅画板旧配置读写及与画板互斥的导入/清理路径获取） → `registry_write_lock`（Level 2，位于 `laser-runtime`） → `RuntimeDb` 锁（Level 3，SQLite） → `settings_store` 锁（Level 4）**
-   - 既有画板 `draw_ai_cloud.rs` 路径：`(1) → (3)` / `(1) → (2) → (3)`；
-   - 既有语音 `moss-voice-host` 路径：`(3) → (4)`（不碰 Level 1、2）；
-   - 纯账本写入 `laser-runtime::provider_registry`：`(2) → (3)`（Rank 1 无需感知 Rank 2 的 `draw_ai_config_lock`）；
-   - `laser-api` 跨源旧配置导入/清理：`(1) → (2) → (3) → (4)`。
-   所有路径严格单调递增，从结构上杜绝反向拿锁死锁。
+1. **单事务写入**。`ai_registry_meta`、`ai_providers`、`ai_slots` 和 `app_secrets` 的供应商凭据及范围在同一 SQLite `BEGIN IMMEDIATE` 事务中提交。`set_slot_binding(db, slot_kind, binding, expected_registry_revision, now_ms)` 删除两个旧布尔参数。
+2. **统一锁序**。锁序为 ① `registry_write_lock` → ② `RuntimeDb` → ③ `settings_store`。按需取锁，禁止反向获取。
 3. **整本乐观并发控制（`registry_revision`）**：`ai_registry_meta.registry_revision` 在每次写入时单调递增；所有账本与槽位写请求都必须携带 `expected_registry_revision`，不匹配直接返回 **HTTP 409 `registry_revision_conflict`**，防止两个桌面窗口并发编辑相互覆盖地址、模型清单或绑定关系。
 4. **锁外执行网络与热替换**：所有上游网络请求（测连、拉模型、Ollama `/api/show`、业务调用）与语音热同步通知**必须在释放全部存储锁之后执行**。
 
@@ -247,7 +241,7 @@ pub struct ModelProviderRecord {
 > [!IMPORTANT]
 > **密钥存储与归属铁律**：
 > 1. 供应商密钥**唯一**存于 SQLite `app_secrets`（键名 `ai.provider.<provider_id>.api_key`，同事务写入可信范围指纹 `ai.provider.<provider_id>.binding_scope`），**绝不**写入 `settings.json`、`app_log`、`diagnostics_bundle()` 或 `ProcessTrace`。
-> 2. 新增独立密钥归属枚举 `KeyOwnership::Registry`，实行**只进不出**：账本状态接口只返回 `has_key: bool` 与 `key_revision: u64`，不设明文回读路由；旧 `/api/jev/reveal`、旧掩码预览（`settings.rs:143–151` 前 5 后 4 掩码会直接暴露 9 位短密钥）、旧保存/删除/镜像（`routes/system.rs:566–580,672–675,1034–1171`）与 `find_reusable_openrouter_llm_key` 跨槽嗅探**一律禁止**触碰 `Registry` 归属密钥。
+> 2. 密钥只进不出。账本返回 `has_key` 与 `key_revision`，无明文回读、掩码或跨槽猜测密钥。
 
 1. **写入时绑定范围围栏（Write-Time Binding Scope Fence）**：
    - 后端从用户提交的 `base_url` 与 `protocol` 确定性算出 `next_scope: CredentialBindingScope`（含协议族、规范源站、经批准的服务/租户路径前缀；例如百炼 `dashscope.aliyuncs.com` 与 `token-plan.dashscope.aliyuncs.com`、火山方舟普通路径与 `/api/coding` / `/api/plan`、共用中转域名的 `/tenant-a` 与 `/tenant-b` 均产生不同 `binding_scope`）。
@@ -261,32 +255,32 @@ pub struct ModelProviderRecord {
      4. 免密请求（`has_key == false`）**仅允许** `protocol == LocalGateway`、`key_requirement == Optional` 且经解析确认的匿名本机回环目标。
    - **威胁模型声明**：账本配置、槽位绑定与密钥同驻 SQLite 事务受保护，本地进程外仅篡改 `settings.json` 无法改写有效目标或复活旧密钥；若攻击者已取得当前系统用户会话及 SQLite 数据库任意读写权限，则已超出本地单机进程信任边界。
 3. **画板外发图片确认的完整目标绑定（Mandatory UI-to-Backend Guard）**：
-   - 当 `draw_image` 处于 `RegistryRef` 模式时，`POST /api/draw/ai-edit` **强制要求**请求体携带非可选字段 `expected_target: { provider_id, protocol, binding_scope, registry_revision }`（保护粒度不低于旧版完整 `base_url`，同源换租户路径同样触发拦截）；前端确认缓存键升级为 `moss.draw.aiEditConsent.v2:<provider_id>:<protocol>:<binding_scope>`；
-   - 旧版确认字段（`expected_base_url` 等）仅在显式 `LegacyStandalone` 模式下继续接受；确认弹窗弹出后若发生模式切换、租户路径变更、协议变更或目标版本变化，后端立即返回 **HTTP 409 `draw_ai_target_changed`**，**外发图片上传 0 次**。
+   - `POST /api/draw/ai-edit` **强制要求**请求体携带非可选字段 `expected_target: { provider_id, protocol, binding_scope, registry_revision }`（保护粒度不低于旧版完整 `base_url`，同源换租户路径同样触发拦截）；前端确认缓存键升级为 `moss.draw.aiEditConsent.v2:<provider_id>:<protocol>:<canonical_origin>:<approved_service_path_prefix>`；
+   - 未绑定返回 `409 draw_ai_not_configured`。确认目标漂移返回 `409 draw_ai_target_changed`，拒绝上传并要求重新确认。
 
 ### 2.3 用途槽位划分与语音来源优先级矩阵
 
-将原 `jev_decision` 明确拆分为独立的 **`voice_jev`** 与 **`laser_feedback`**，共 8 个用途槽位（`ModelSlotKind`），两者允许同时指向账本中同一家官方 OpenRouter 供应商，但各自维持独立的源站/模型准入策略：
+将原 `jev_decision` 明确拆分为独立的 **`voice_jev`** 与 **`laser_feedback`**，共 8 个用途槽位（`ModelSlotKind`），两者允许同时指向账本中同一家官方 OpenRouter 或 TypeSafe 供应商，但各自维持独立的源站/模型准入策略：
 
-| 槽位枚举 (`ModelSlotKind`) | 对应业务功能 | 功能总开关（默认不变） | 生效阶段 | 协议/源站与安全准入约束 |
+| 槽位枚举 (`ModelSlotKind`) | 对应业务功能 | 生效条件 | 生效阶段 | 协议/源站与安全准入约束 |
 | --- | --- | --- | :---: | --- |
-| `draw_image` | 画板 AI 文生图与改图（含可选 `edit_model_id`） | `draw_ai.enabled`（默认 `false`） | **Phase 2** | 支持全部 5 类协议族；禁止配置自动超时切备 `fallback` |
-| `draw_text` | 画板 `simple_svg` 几何标牌与 `ai-parse-instruction` 一句话微调 | `draw_ai.enabled`（默认 `false`） | **Phase 2** | 支持全部 5 类协议族；已配置但失效/停用时**直接报错中止，严禁映射为空而落入付费改图** |
-| `laser_feedback` | 激光加工反馈 Jev 调参 | 顶层 `jev_enabled`（默认 `false`） | **Phase 2** | 云端继续强制校验官方 OpenRouter（`https://openrouter.ai:443` + `typesafe/jev-*`），保留本地 OneJev/Laya 通道，绝不借用自定义中转密钥 |
+| `draw_image` | 画板 AI 文生图与改图（含可选 `edit_model_id`） | 对应槽位就绪 | **Phase 2** | 支持全部 5 类协议族；禁止配置自动超时切备 `fallback` |
+| `draw_text` | 画板 `simple_svg` 几何标牌与 `ai-parse-instruction` 一句话微调 | 对应槽位就绪 | **Phase 2** | 支持全部 5 类协议族；已配置但失效/停用时**直接报错中止，严禁映射为空而落入付费改图** |
+| `laser_feedback` | 激光加工反馈 Jev 调参 | 顶层 `jev_enabled`（默认 `false`） | **Phase 2** | 云端支持官方 TypeSafe（`jev-*`）与 OpenRouter（`https://openrouter.ai:443` + `typesafe/jev-*`），保留本地 OneJev/Laya 通道，绝不借用自定义中转密钥 |
 | `voice_llm` | 内置语音对话大模型（兼供 NV19 长期记忆、后台模型与信息插件） | `voice.mode == "builtin"` | **Phase 4** | 支持流式对话与工具调用；保留 `models/http.rs:125–166` 对按量地址与 `sk-sp-` 套餐密钥混填的校验提示 |
 | `voice_vision` | 小智拍照看图（NV12） | `voice.builtin_vision.enabled`（默认 `false`） | **Phase 4** | 保留 `VisionSource::{Auto, Dedicated, DialogLlm}` 与独立字段 `builtin_vision.local_model` 语义，以及 `32×32` 真实合成图探针门禁 |
-| `voice_tts` | 云端语音合成（百炼原生 SSE 或 OpenAI `/audio/speech`） | `!local_tts_ready && !managed_clone` | **Phase 4** | 拦截纯对话网关（`chat_only_gateway_name`）并保留 `models/url.rs:249–267` 对 `token-plan.*` 与 `sk-sp-` 的拒绝；免费 Edge、豆包流式 WS、自建 `GptSovits` 留在 `LegacyStandalone` 独立通道，与 `RegistryRef` 互斥 |
-| `voice_asr` | 云端语音识别（OpenAI `/audio/transcriptions`） | `!local_asr_ready` | **Phase 4** | 同上，拦截无语音端点网关；豆包流式 WS 与本地识别保持原通道 |
-| `voice_jev` | 内置语音 Jev 路由与低价值筛选 | `voice.builtin_local.jev_filter_enabled`（默认 `false`） | **Phase 4** | 允许官方 OpenRouter、自定义兼容决策地址或本地 OneJev/Laya |
+| `voice_tts` | 云端语音合成（百炼原生 SSE 或 OpenAI `/audio/speech`） | `!local_tts_ready && !managed_clone` | **Phase 4** | 拦截纯对话网关（`chat_only_gateway_name`）并保留 `models/url.rs:249–267` 对 `token-plan.*` 与 `sk-sp-` 的拒绝；账本支持 `edge_tts`、`doubao_ws` 与 `gpt_sovits` |
+| `voice_asr` | 云端语音识别（OpenAI `/audio/transcriptions`） | `!local_asr_ready` | **Phase 4** | 同上，拦截无语音端点网关；豆包流式 WS 绑定 `doubao_ws`，本地识别保持原通道 |
+| `voice_jev` | 内置语音 Jev 路由与低价值筛选 | `voice.builtin_local.jev_filter_enabled`（默认 `false`） | **Phase 4** | 允许官方 OpenRouter、官方 TypeSafe、本机回环网关或本地 OneJev/Laya |
 
 ```rust
 /// 槽位绑定状态（含浮点语速字段，派生 PartialEq 而非 Eq）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", deny_unknown_fields)]
 pub enum SlotBinding {
-    /// 显式声明使用该模块旧独立配置与旧密钥（空结构体变体确保 serde 内部标签 deny_unknown_fields 生效）
-    #[serde(rename = "legacy_standalone")]
-    LegacyStandalone {},
+    /// 未绑定，不回读旧凭据。
+    #[serde(rename = "unbound")]
+    Unbound {},
     /// 显式引用统一账本中的某家供应商与具体模型
     #[serde(rename = "registry_ref")]
     RegistryRef {
@@ -309,40 +303,25 @@ pub enum SlotBinding {
 
 | 槽位 | 优先级 1（最高） | 优先级 2 | 优先级 3 | 优先级 4（兜底 / 异常） |
 | --- | --- | --- | --- | --- |
-| **`voice_llm`** | Colab T4 **临时接管**运行中（只接管当前会话，**不导入永久账本，且接管期间停用新 `fallback` 防止两级级联**；原主模型仍作 Colab 单层备用） | 本地推理开关开启且本地模型已就绪（本地未安装/未就绪时按 `conversation.rs` 现有规则显式报错或走已授权的云端回落） | `ai_slots[voice_llm]` 为 `RegistryRef` 时取账本主槽（可选单层 `fallback`） | 仅当处于状态 1（从未启用账本）或显式 `LegacyStandalone` 时走 `voice.builtin_models.llm`；损坏/失配时 fail-closed 报错 |
-| **`voice_vision`** | `builtin_vision.enabled == false` 禁用；开启且 Colab T4 临时接管运行中时优先走 Colab 视觉（对齐 `vision.rs:182–187`，不导入永久账本） | `VisionSource::Dedicated`：若 `builtin_vision.local_model` 非空则**严守该本地视觉**（未安装报 `local_not_installed`，绝不静默上云）；`local_model` 为空时走专用云端（`voice_vision` 账本槽 `RegistryRef`，或状态 1/2 旧 `builtin_vision`） | `VisionSource::DialogLlm`：严格跟随当前有效 `voice_llm` 目标（受 `DialogVisionProbeCache` 拒图缓存约束） | `VisionSource::Auto`：`local_model` 非空时严守指定本地视觉（未装同样报错不上云）→ 否则自动启用已安装本地视觉 → 否则专用云端 `voice_vision` 槽 → 否则继承当前 `voice_llm`；任一目标切换均推进 `vision_auth_generation` |
-| **`voice_tts`** | Colab T4 **临时接管**运行中（最高位，对齐 `conversation.rs:2367–2388` 与 `voice.rs:126–133`，高于声音克隆与本地 TTS；不导入永久账本） | 声音克隆（`managed_clone`）或本地 TTS 已就绪（本地开关开但权重未装齐时显式报错/提示，不静默切付费云） | `ai_slots[voice_tts]` 为 `RegistryRef`（校验非纯对话网关、按 `models/url.rs:249–267` 拒绝 `token-plan.*` 与 `sk-sp-`） | 状态 1/2（`Uninitialized` / `LegacyStandalone`）走 `voice.builtin_models.tts`（含免费 Edge / 豆包流式 WS / 自建 `GptSovits` / 旧独立云端，与 `RegistryRef` 互斥避免旧配置遮蔽账本）；首版**不开放**云端 TTS 自动切备；状态 4 fail-closed 报错 |
-| **`voice_asr`** | 本地 ASR 已就绪（本地开关开但模型未就绪时按现有规则提示，不静默切付费云） | `ai_slots[voice_asr]` 为 `RegistryRef`（校验非纯对话网关） | 状态 1/2（`Uninitialized` / `LegacyStandalone`）走 `voice.builtin_models.asr`（含豆包流式 WS / 旧独立云端，与 `RegistryRef` 互斥避免旧配置遮蔽账本）；首版**不开放**云端 ASR 自动切备 | 状态 4（损坏/悬空）fail-closed 报错 |
-| **`voice_jev` / `laser_feedback`** | 本地 OneJev / Laya（若启用且就绪） | `ai_slots[voice_jev]` 或 `ai_slots[laser_feedback]` 为 `RegistryRef`（`laser_feedback` 额外锁死官方 OpenRouter + `typesafe/jev-*`） | 状态 1/2 走各自旧配置（`voice.builtin_jev` / `jev_api_key`） | 账本已启用但槽位损坏/悬空时 fail-closed 拒绝，绝不跨槽嗅探 `voice.llm.*` |
+| **`voice_llm`** | Colab T4 **临时接管**运行中（只接管当前会话，**不导入永久账本，且接管期间停用新 `fallback` 防止两级级联**；原主模型仍作 Colab 单层备用） | 本地推理开关开启且本地模型已就绪（本地未安装/未就绪时按 `conversation.rs` 现有规则显式报错或走已授权的云端回落） | `ai_slots[voice_llm]` 为 `RegistryRef` 时取账本主槽（可选单层 `fallback`） | 未绑定或失配时不调用旧模型 |
+| **`voice_vision`** | `builtin_vision.enabled == false` 禁用；开启且 Colab T4 临时接管运行中时优先走 Colab 视觉（对齐 `vision.rs:182–187`，不导入永久账本） | `VisionSource::Dedicated`：若 `builtin_vision.local_model` 非空则**严守该本地视觉**（未安装报 `local_not_installed`，绝不静默上云）；`local_model` 为空时走专用云端（`voice_vision` 账本槽 `RegistryRef`） | `VisionSource::DialogLlm`：严格跟随当前有效 `voice_llm` 目标（受 `DialogVisionProbeCache` 拒图缓存约束） | `VisionSource::Auto`：`local_model` 非空时严守指定本地视觉（未装同样报错不上云）→ 否则自动启用已安装本地视觉 → 否则专用云端 `voice_vision` 槽 → 否则继承当前 `voice_llm`；任一目标切换均推进 `vision_auth_generation` |
+| **`voice_tts`** | Colab T4 **临时接管**运行中（最高位，对齐 `conversation.rs:2367–2388` 与 `voice.rs:126–133`，高于声音克隆与本地 TTS；不导入永久账本） | 声音克隆（`managed_clone`）或本地 TTS 已就绪（本地开关开但权重未装齐时显式报错/提示，不静默切付费云） | `ai_slots[voice_tts]` 为 `RegistryRef`（校验非纯对话网关、按 `models/url.rs:249–267` 拒绝 `token-plan.*` 与 `sk-sp-`） | 无云端自动切备，缺失或失配时阻断 |
+| **`voice_asr`** | 本地 ASR 已就绪（本地开关开但模型未就绪时按现有规则提示，不静默切付费云） | `ai_slots[voice_asr]` 为 `RegistryRef`（校验非纯对话网关） | 无云端自动切备 | 缺失或失配时阻断 |
+| **`voice_jev` / `laser_feedback`** | 本地 OneJev / Laya（若启用且就绪） | `ai_slots[voice_jev]` 或 `ai_slots[laser_feedback]` 为 `RegistryRef` | 未绑定时不使用旧密钥 | 账本已启用但槽位损坏/悬空时 fail-closed 拒绝，绝不跨槽嗅探 `voice.llm.*` |
 
-### 2.4 四态 Fail-Closed 生命周期、非破坏两步导入与降级边界
+### 2.4 三态生命周期与启动迁移
 
-#### 四态严格判定（消除缺失回退绕过）
+第 6B 批移除 `ExplicitLegacy`、`KeyOwnership`、`JevKeyOwner`、`SecretChanges` 和 `draw_ai_config_lock`。`RegistryLifecycleState` 描述整本账本，具体用途另看 `SlotBinding`。
 
-任何模型调用入口在解析凭据前，必须先读取 SQLite `ai_registry_meta`（严禁先按旧路径加载默认值再决定是否走账本），严格区分四态：
+- `Uninitialized` 表示尚未初始化且无残留账本数据，可尝试迁移。
+- `RegistryActive` 表示账本已启用且完整。8 个槽位各自为 `Unbound` 或 `RegistryRef`，解绑发送 `{"mode":"unbound"}`。
+- `CorruptedOrInconsistent` 表示损坏、记录缺失、引用悬空或存在孤儿密钥。阻断外发，禁止自动覆盖。
 
-1. **状态 1：`Uninitialized`（从未启用账本）**：`ai_registry_meta.initialized == false` → 老用户升级后默认态，允许全部模块原封不动走旧独立配置，零中断。
-2. **状态 2：`ExplicitLegacy`（账本已启用且该槽位显式选为独立模式）**：`ai_registry_meta.initialized == true` 且 `ai_slots[slot] == LegacyStandalone` → 仅允许该槽位走旧独立配置。
-3. **状态 3：`RegistryActive`（有效账本绑定）**：`ai_registry_meta.initialized == true` 且 `ai_slots[slot] == RegistryRef` 且通过启用态 + `CredentialBindingScope` + 密钥核验 → 走账本凭据。
-4. **状态 4：`CorruptedOrInconsistent`（曾经启用但当前损坏/缺失/引用悬空/版本高于当前程序）**：例如 SQLite 损坏打不开、账本表缺失、`schema_version` 不兼容、槽位指向不存在的 `provider_id`、`app_secrets` 已存在 `ai.provider.*` 密钥却丢失了 `ai_registry_meta.initialized == true` 标记，或读取相关功能开关/旧独立槽位时 `settings.json` 损坏 → **一律 fail-closed 阻断全部带密钥外发请求**（覆盖画板、语音与所有 Jev 测连/反馈入口 `settings.rs`、`routes/system.rs`、`jev_feedback.rs`、`feedback.rs`），**绝不退回默认地址或静默复活旧密钥**。
+SQLite `SCHEMA_VERSION = 28` 仅将精确字符串 `{"mode":"legacy_standalone"}` 改为 `{"mode":"unbound"}`，并执行 `DROP TABLE IF EXISTS ai_import_receipts`。账本内部 `AI_REGISTRY_SCHEMA_VERSION = 1` 不变。旧模式无反序列化别名。
 
-#### 两步非破坏导入（导入 ≠ 自动切槽）
+桌面、无桌面 `moss-host` 与 Android 统一在 `HostApplication::init_with_runtime_dir` 调用 `auto_migrate_legacy_to_registry`。仅 `Uninitialized` 且有可迁移配置时先原子备份 `settings.json.pre-registry-bak`（不覆盖已有备份），再单事务迁入供应商并绑定可用槽位，跳过 `local_*` 与 Colab。仅旧 `draw_ai.enabled == true` 时绑定画板槽，否则只迁供应商。迁移失败只记脱敏 warn，保持未初始化供下次启动重试。
 
-把「导入候选供应商」与「切换业务槽位绑定」拆成两个独立确认步骤：
-
-1. **步骤 1 — 只读预览（`POST /api/ai/providers/import-legacy` with `dry_run: true`）**：
-   - 在统一锁下扫描真实存量入口（`draw_ai`、`jev_api_key`、`voice.builtin_models` 全部 profile、`voice.builtin_vision`、`voice.builtin_jev`；**不默认导入临时接管的 `voice.builtin_colab`**）；
-   - 严格遵守 `moss-voice-host/src/builtin/settings.rs:55–101`：**仅当前激活的语音 profile 可回退读取 `.main`**，非激活 profile 绝不借用 `.main`；
-   - 按 `(protocol_family, canonical_binding_scope, key_owner_class, sha256(trimmed_api_key))` 聚类（保留租户路径、密钥归属与协议；**空密钥或无法确认归属的条目绝不自动合并**）；
-   - 向前端返回不含密钥与哈希的候选清单、已有供应商数量余量提示，以及绑定快照指纹的短期 `preview_token`（有效期 5 分钟）。若已有 + 候选超过 32 条上限，明确标出由用户勾选取舍，**严禁静默截断**。
-2. **步骤 2 — 幂等确认导入（`dry_run: false` + `preview_token` + `import_idempotency_key` + `selected_candidate_ids`）**：
-   - 持统一锁重新计算存量快照指纹；若预览之后任意旧密钥或旧配置已变更，返回 **HTTP 409 `import_snapshot_changed`** 且**数据库写入 0 条记录**；
-   - 相同 `import_idempotency_key` 重复提交直接幂等返回既有结果，不重复建供应商；
-   - 本步**只创建账本供应商记录，不自动篡改任何槽位绑定**；导入后由用户在各功能区显式点击绑定（Phase 2 仅开放 `draw_image`、`draw_text`、`laser_feedback` 绑定；语音 5 槽待 Phase 4 全部消费方接通后再开放绑定）。
-3. **旧密钥保留与降级诚实边界**：
-   - 导入后旧 `settings.json` 与旧 `app_secrets` 键默认原地保留，仅在用户显式点击「清理未被引用的旧独立密钥」并二次确认时按名删除未被任何 `LegacyStandalone` 槽位引用的旧键；
-   - **安全与降级透明提示**：① `POST /api/jev/reveal` 已于 2026-12-20 整体下线，新版中所有归属的密钥统一实行「只进不出」（不再提供任何明文回读接口；如需清理未被引用的旧 `jev_api_key` / `voice.jev.profile.*` 副本仍可显式清理）；② **软件版本降级属于有限兼容**：旧版本二进制不认识新的 SQLite 账本表，降级后仍可能读取未清理的旧密钥（且历史旧版本二进制仍可能包含旧回读路由），且新版上的“停用/换密/清密”无法约束降级后的旧二进制。
-
+移除手动导入向导及 `POST /api/ai/providers/import-legacy`。`POST /api/ai/providers/cleanup-legacy` 仅保留一版，请求体只含 `{ expected_registry_revision }`。后端自行枚举白名单（含精确名 `voice.tts.key_origin`），返回 `deleted_secret_names`、`registry_revision` 和 `voice_sync`，移除 `skipped_referenced_names`。6C 连同 `moss-voice` 旧设置类型和 `legacy_projection_parity` 一并删除。
 ---
 
 ## 3. 模型能力标签、端点支持与发现机制
@@ -558,7 +537,7 @@ sequenceDiagram
 1. **统一单调代次 `vision_auth_generation: u64`**：覆盖四维授权上下文——**对话目标（provider/model/binding_scope）、视觉来源与目标、密钥版本 `key_revision`、留图授权 `keep_in_history`**。四者任一变化即单调加 1（永不回退复用，即便用户从 `A → B → A` 切回，旧请求也不会重新获得授权）。
 2. **三点强制复核**：`32×32` 视觉能力探针、在途视觉处理、暂存 `VisionPhotos`、`pending_messages` 与个人历史图片提交全部携带 `vision_auth_generation`，在**写入前、消费提交前、发网前**三处逐一比对当前代次，不相等直接丢弃；视觉能力探针缓存（`Supports / TextOnly`）按 `(origin_kind, url, model, binding_scope, credential_fingerprint)` 隔离（同样采用实际密钥单向指纹），换账号/换密立即失效。
 3. **版本化热同步与撤销即阻断（取代无参 `Fn()`）**：`RegistrySyncNotifier` 返回结构化结果并维护 `saved_registry_revision` vs `applied_voice_registry_revision`。当用户停用、删除供应商或撤销/清除密钥时，**即使新语音管线构建失败，也必须立即将受影响槽位标记为已撤销/失效并拒绝新轮次继续使用旧内存凭据**（在途轮次不腰斩，下一轮立刻按最新安全态拒绝并向界面报告同步失败原因）。
-4. **旧 `voice_*` Tauri 命令绑定态行为明确化**：Phase 4 启用语音槽位绑定后，当某槽位处于 `RegistryRef` 时：① 读取接口返回显式 `binding_mode: "registry_ref"` 与只读摘要；② 旧保存命令不得暗中覆盖账本或激活配置（返回 `409 slot_bound_to_registry`）；③ 未保存草稿测连只测请求体传入的草稿，不修改已生效账本或旧库。
+4. **语音命令**。移除 `voice_builtin_models_save` 和通用云端测试、列表分区。云端模型通过槽位分配，`voice_local_save` 和 `voice_vision_save` 不再切换或写入云端档案。千问复刻与列音色传 DashScope 供应商的 `provider_id`。
 
 ### 5.3 明确非目标与六条不可削弱的安全基线
 
@@ -568,10 +547,10 @@ sequenceDiagram
 3. **绝不做跨设备密钥云同步或内置充值计费**：所有密钥严格驻留本机 SQLite `app_secrets`。
 
 #### 六条绝不削弱的安全基线
-1. **严格桌面主窗口独占（对齐 `camera/mod.rs`）**：全部账本管理路由（完整账本 `GET`、单项增删改、测连、模型刷新、槽位绑定、旧配置导入与旧密钥清理）统一采用 **`require_ai_provider_desktop_only`**（对齐 `laser-api/src/camera/mod.rs:286–303`，仅放行已认证 `CallerContext::Desktop`；局域网一律 `403 lan_read_only`，未启用桌面会话的独立 `moss-host serve` 回环/启动窗口/语音/MCP/网关一律 `403 desktop_session_required`）。CLI 与局域网仅提供不含地址/密钥/目录的最小就绪态摘要（如 `GET /api/ai/readiness`）；若未来确需 CLI 管理，另行设计专属 CLI 认证方案。**全部 `/api/ai/providers*`、`/api/ai/slots*`、`/api/draw/ai-cancel` 路径在 `routes.rs` 与 `process_trace.rs` 鉴权前即整条排除过程记录**（针对带动态路径参数的 `/api/ai/providers/{id}` 与 `/api/ai/slots/{slot}`，在 `process_trace.rs` 将静态 `UNTRACED_ROUTES.contains` 扩展为前缀匹配函数，覆盖鉴权失败、畸形请求、`key_action.value`、取消令牌与上游异常），并配日志与诊断包敏感值扫描测试。
-2. **各业务总开关独立且默认关闭**：账本填密钥或绑定槽位绝不自动开启 `draw_ai.enabled`、`voice.builtin_vision.enabled`、`llm_web_search`、`jev_filter_enabled` 或 `jev_enabled`。
-3. **画板按用途四态就绪与外发授权不降级**：`/api/draw/ai-settings` 返回 `draw_image`、`draw_edit`、`draw_text` 各自的 `unconfigured | ready | disabled | invalid` 状态（完整支持双供应商与免密本地网关，未知供应商不静默选第一项）；旧 `POST /api/draw/ai-settings` 仍可切换总开关 `draw_ai.enabled`，但独立模式供应商/模型/密钥字段仅作用于 `LegacyStandalone`，绝不静默覆盖处于 `RegistryRef` 的画板槽位；`draw_text` 已配置但 `disabled | invalid` 时直接报错中止，**绝不映射成空 `svg_model` 绕过文本解析进入付费改图**；`RegistryRef` 改图强制校验完整 `expected_target`（含协议与租户路径）。
-4. **严格反序列化与四态 Fail-Closed**：所有新 DTO 声明 `#[serde(deny_unknown_fields)]`；账本曾启用但损坏/缺失/悬空时一律阻断外发，绝不退回旧默认配置。
+1. **严格桌面主窗口独占（对齐 `camera/mod.rs`）**：全部账本管理路由（完整账本 `GET`、单项增删改、测连、模型刷新、槽位绑定、旧密钥清理（仅留一版））统一采用 **`require_ai_provider_desktop_only`**（对齐 `laser-api/src/camera/mod.rs:286–303`，仅放行已认证 `CallerContext::Desktop`；局域网一律 `403 lan_read_only`，未启用桌面会话的独立 `moss-host serve` 回环/启动窗口/语音/MCP/网关一律 `403 desktop_session_required`）。CLI 与局域网仅提供不含地址/密钥/目录的最小就绪态摘要（如 `GET /api/ai/readiness`）；若未来确需 CLI 管理，另行设计专属 CLI 认证方案。**全部 `/api/ai/providers*`、`/api/ai/slots*`、`/api/draw/ai-cancel` 路径在 `routes.rs` 与 `process_trace.rs` 鉴权前即整条排除过程记录**（针对带动态路径参数的 `/api/ai/providers/{id}` 与 `/api/ai/slots/{slot}`，在 `process_trace.rs` 将静态 `UNTRACED_ROUTES.contains` 扩展为前缀匹配函数，覆盖鉴权失败、畸形请求、`key_action.value`、取消令牌与上游异常），并配日志与诊断包敏感值扫描测试。
+2. **独立业务开关**：账本填密钥或绑定槽位绝不自动开启 `voice.builtin_vision.enabled`、`llm_web_search`、`jev_filter_enabled` 或 `jev_enabled`。
+3. **画板按用途判断**。`GET /api/draw/ai-settings` 仅返回 `{ can_edit, draw_image, draw_edit, draw_text, registry_revision }`。各用途就绪度为 `unconfigured | ready | disabled | invalid`。`draw_text` 停用或失效时禁止穿透到付费改图。改图必传 `expected_target`。
+4. **严格反序列化与三态 Fail-Closed**：所有新 DTO 声明 `#[serde(deny_unknown_fields)]`；账本曾启用但损坏/缺失/悬空时一律阻断外发，绝不退回旧默认配置。
 5. **语音抢跑闸门 `TurnGate` 不旁路**：主槽与备用槽的工具调用与原生联网搜索继续严格排在 `Turn::wait_release` 之后。
 6. **激光出光门禁、急停与 64 KiB 请求体约束**：模型账本不触碰 `laser-device`；慢 AI 立即归还普通 HTTP 连接许可；所有账本修改接口采用**单项/增量端点**且仅使用既有 CORS 白名单方法（`GET / POST / PUT / DELETE`，无需放宽 `http.rs::CORS_ALLOW_METHODS`）：`POST /api/ai/providers`、`PUT /api/ai/providers/{id}`、`DELETE /api/ai/providers/{id}`、`POST /api/ai/providers/{id}/models/refresh`、`PUT / DELETE /api/ai/providers/{id}/models/{model_id}`、`PUT /api/ai/slots/{slot}`，确保每次提交体量远低于 `api-contracts.md:196` 的 **64 KiB** 上限，绝不整包提交 1000 条模型目录。
 
@@ -586,9 +565,9 @@ sequenceDiagram
 | `PR-01` | Phase 1 | 登记并新建 Rank 0 `crates/moss-ai-protocol`（`default = []`）：纯协议类型（显式 `serde(rename)`）、URL 与 `CredentialBindingScope` 归一化（保留中转前缀）、结构化 `UpstreamError`、三级能力/端点纯函数；新增禁止 `laser-core/device/tools` 依赖该 crate 的机器检查，独立通过 4 种特征组合编译与纯函数单测 | `[x]` | `c049cefc`（复审收口 `3f991971`） |
 | `PR-02` | Phase 1 | 分三批切换调用方（① 画板 `draw_ai_cloud` & `feedback.rs` → ② 语音 `openai.rs` / `vision.rs` / `dashscope.rs` / `models/{gateway,listing,url,probe}.rs` / `builtin/models.rs` → ③ 无鉴权防 SSRF 媒体下载）；**保留各调用方既有重试次数与中转路径前缀语义**，显式修正 UA 大小写与 IPv6 白名单漂移，每批以报文/次数/超时/缓存一致性测试验证 | `[x]` | `566ae892`（复审收口 `3f991971`） |
 | `PR-03` | Phase 1 | `moss-host` 独立构建依赖树与 release 产物体积基线对比、双域 `DialectCapabilityCache` 键隔离与 4 类边缘响应缓存验证、同步 `architecture.md` / `CHANGELOG.md`、增量复审并 `--finish` 定锚 | `[x]` | `566ae892`（复审收口 `3f991971`） |
-| `PR-04` | Phase 2 | `laser-runtime::provider_registry` 落地 SQLite 单一事务真源（`ai_registry_meta` / `ai_providers` / `ai_slots` + `app_secrets`）、统一锁顺序（含 `draw_ai_config_lock`）、`registry_revision` 乐观锁、四态 fail-closed、基于最终有效 URL 的 `CredentialBindingScope` 核验、只读旧配置导入预览（含 `LegacyVoiceProjection` 与真实 `moss-voice` 一致性测试；**严禁提前切换语音槽**）与崩溃/并发回归测试 | `[x]` | `69a72b5e`（复审收口 `6c241718`） |
-| `PR-05` | Phase 2 | 接入严格桌面独占 `require_ai_provider_desktop_only` 的单项/增量 `/api/ai/providers*` & `/api/ai/slots*` 路由（整条排除 `ProcessTrace`）、CLI/LAN 最小 `/api/ai/readiness`、两步幂等导入确认、`local_gateway`（Magpie `kind=image` / Ollama `/api/show` / One-API + IPv6 `[::1]` + 动态自环口拦截 + 同源文件路径白名单）、画板双槽（`draw_image` / `draw_text`）与 `laser_feedback` 接入、独立 `KeyOwnership::Registry` 与真实认证/敏感值扫描测试 | `[x]` | `69a72b5e`（复审收口 `6c241718`） |
-| `PR-06` | Phase 2 | 前端供应商账本界面（单项编辑保 < 64 KiB）、画板四态就绪与双槽绑定（**语音槽仅展示“待接入/仍走旧独立配置”，绝不显示已生效**）、`useDrawSelectionAiEdit.js` 禁用/失效 `draw_text` 直接报错不落付费改图、`RegistryRef` 强制 `expected_target` 改图授权、两窗口 409 冲突/导入幂等/降级再升级浏览器回归、同步文档与 `--finish` 定锚 | `[x]` | `69a72b5e`（复审收口 `6c241718`） |
+| `PR-04` | Phase 2 | `laser-runtime::provider_registry` 落地 SQLite 单一事务真源（`ai_registry_meta` / `ai_providers` / `ai_slots` + `app_secrets`）、统一锁顺序、`registry_revision` 乐观锁、生命周期校验、基于最终有效 URL 的 `CredentialBindingScope` 核验、当时的旧配置导入预览（6B 已移除）（含 `LegacyVoiceProjection` 与真实 `moss-voice` 一致性测试；**严禁提前切换语音槽**）与崩溃/并发回归测试 | `[x]` | `69a72b5e`（复审收口 `6c241718`） |
+| `PR-05` | Phase 2 | 接入严格桌面独占 `require_ai_provider_desktop_only` 的单项/增量 `/api/ai/providers*` & `/api/ai/slots*` 路由（整条排除 `ProcessTrace`）、CLI/LAN 最小 `/api/ai/readiness`、当时的两步导入确认（6B 已移除）、`local_gateway`（Magpie `kind=image` / Ollama `/api/show` / One-API + IPv6 `[::1]` + 动态自环口拦截 + 同源文件路径白名单）、画板双槽（`draw_image` / `draw_text`）与 `laser_feedback` 接入、真实认证/敏感值扫描测试 | `[x]` | `69a72b5e`（复审收口 `6c241718`） |
+| `PR-06` | Phase 2 | 前端供应商账本界面（单项编辑保 < 64 KiB）、画板四态就绪与双槽绑定、`useDrawSelectionAiEdit.js` 禁用/失效 `draw_text` 直接报错不落付费改图、`RegistryRef` 强制 `expected_target` 改图授权、两窗口 409 冲突/导入幂等/降级再升级浏览器回归、同步文档与 `--finish` 定锚 | `[x]` | `69a72b5e`（复审收口 `6c241718`） |
 | `PR-07` | Phase 3 | 落地 Chat 多模态出图（保 OpenRouter 仅内联、Markdown 外链默认关闭）与 `gemini_native`（`x-goog-api-key` 头鉴权、URL 永不含密钥、安全终止状态、`thought: true` 过滤、Gemini 专用比例表、单参考图、MIME/魔数/超长边校验、禁用 `reqwest` 自动传输重试、禁止失败后跨协议重发），Chat 与 Gemini 分批独立验收 | `[x]` | `d756b81b`（复审收口 `93871a15`） |
 | `PR-08` | Phase 3 | 先落 `server.rs` 慢 AI 有界许可与 `ConnPermit` 即时归还 + 必选 `POST /api/draw/ai-cancel`（绑定 caller + `request_id` + `task_generation`）+ `tokio::select!` 可中断异步 I/O，再落按「确切模型版本 × 操作」建表的百炼异步协议（`wan2.6-t2i` vs `wan2.5-t2i-preview` vs 专用编辑模型、`task_id` 校验与回包核对、只查不重发）；**随 PR 交付真实 TCP 取消/断连/急停响应测试** | `[x]` | `d756b81b`（复审收口 `93871a15`） |
 | `PR-09` | Phase 3 | 真实 TCP 并发压测、异步任务异常矩阵（`CANCELED` / `UNKNOWN` / 过期 / 成功无图 / 区域不匹配）、跨平台构建校验、同步 `api-contracts.md` / `safety.md` / `draw-ai-design.md` / `CHANGELOG.md`、增量复审并 `--finish` 定锚（真厂商密钥联调单独标 `unverified`） | `[x]` | `d756b81b`（复审收口 `93871a15`） |
@@ -605,7 +584,7 @@ sequenceDiagram
 | `A01` | 仅篡改 `base_url`，保留原 `origin` / `binding_scope` 字段 | 外发 HTTP 请求 **0 次**（由最终有效 URL 重算拦死） | `PR-04` |
 | `A02` | `Optional` 免密模式本机网关实际存有旧密钥，但 `binding_scope` 失配 | 携带凭据请求 **0 次** | `PR-04` |
 | `A03` | 账本曾初始化启用，随后存储表损坏 / 槽位缺失 / 悬空引用 | 自动回退调用旧供应商请求 **0 次**（严格 fail-closed） | `PR-04` |
-| `A04` | 生成导入预览 `preview_token` 后，旧密钥或旧配置发生变化再提交确认 | 返回 409 拒绝旧预览，数据库新增供应商 **0 条** | `PR-05` |
+| `A04` | 启动迁移时备份失败，或已迁移后再次启动 | 失败时不写库，可重试。成功后不重复迁移、不覆盖备份 | 第 6B 批 |
 | `A05` | SQLite 事务提交中或提交后进程异常退出（注入崩溃/写失败） | 重启后无半提交状态、无旧配置配新密钥；不一致快照一律拒绝外发 | `PR-04` |
 | `A06` | 用户已确认画板改图，随后同源下修改租户路径或协议再提交 `ai-edit` | 图片上传请求 **0 次**（返回 409 要求重新确认） | `PR-05`/`PR-06` |
 | `A07` | 收到 HTTP 400 响应头后错误体读取卡死超时 | 备用模型请求 **0 次**（保持确定性拒绝，不误判首字超时） | `PR-01`/`PR-11` |
@@ -634,7 +613,7 @@ sequenceDiagram
   - 路由与画板：`crates/laser-contracts/src/draw_ai.rs`（`DrawAiChannelReadiness`、强制 `expected_target`、`[::1]` 回环对齐）、`crates/laser-api/src/{lib.rs,routes.rs,routes/system.rs,access.rs,process_trace.rs,draw_ai_cloud.rs}`；
   - 前端：`frontend/src/aiProviders.js`、供应商账本面板组件、`frontend/src/components/draw/{DrawAiSettingsPanel.jsx,useDrawSelectionAiEdit.js}`；
   - 文档同步：`docs/developer/{api-contracts.md,safety.md,frontend-behavior.md}`、`CHANGELOG.md`。
-- **对外契约影响**：新增桌面独占单项/增量管理路由（`GET / POST /api/ai/providers`、`PUT / DELETE /api/ai/providers/{id}`、`POST /api/ai/providers/test`、`POST /api/ai/providers/{id}/models/refresh`、`PUT / DELETE /api/ai/providers/{id}/models/{model_id}`、`PUT /api/ai/slots/{slot}`、`POST /api/ai/providers/import-legacy`）与最小非敏感 `GET /api/ai/readiness`；画板 `/api/draw/ai-settings` 扩展四态就绪字段；既有独立模式与 `/api/jev/*` 保持向前兼容（`Registry` 密钥绝不可被旧接口回读/掩码/镜像）。
+- **对外契约影响**：新增桌面独占单项/增量管理路由（`GET / POST /api/ai/providers`、`PUT / DELETE /api/ai/providers/{id}`、`POST /api/ai/providers/test`、`POST /api/ai/providers/{id}/models/refresh`、`PUT / DELETE /api/ai/providers/{id}/models/{model_id}`、`PUT /api/ai/slots/{slot}`）与最小非敏感 `GET /api/ai/readiness`。现行画板和 Jev 契约见开发者接口文档 §3.2b、§3.14。
 - **验收要点**：完成断言 `A01`～`A06`；真实认证矩阵（Desktop / LAN / 未启桌面回环 / 语音 / MCP）与 `ProcessTrace`/`app_log`/`diagnostics_bundle` 零密钥泄漏扫描通过；本机实连 Magpie / Ollama 核验标 `unverified` 待实测。
 
 #### Phase 3（`PR-07`～`PR-09`）：Chat 多模态、Gemini 原生、明确版本百炼异步与真实 TCP 连接隔离

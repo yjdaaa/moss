@@ -3,6 +3,8 @@
  * 严禁在输出中包含任何调试令牌、API 密钥、设备 token、IP 地址或本机绝对路径。
  */
 
+import { canonicalLocalJevModel } from "./jev.js";
+import { voiceBindingReady } from "./sections.js";
 import { debugInjectStateView } from "./devices.js";
 
 /** 与 `scripts/voice-bench/asr-bench.mjs` 的 `LOCAL_ASR_CATALOG` 对齐的本地识别模型 ID 清单（传给 `--models` 可只测已安装本地模型、跳过计费云端模型）。 */
@@ -436,10 +438,11 @@ function summarizeActiveVoiceChainForPrompt(status) {
     }
   }
 
+  const slots = status?.registry_bindings;
   const asrPart = local?.asr
     ? sanitizeShortToken(local.asr_model)
-    : status?.models?.asr?.configured
-      ? sanitizeShortToken(status.models.asr.model) || "云端"
+    : voiceBindingReady(slots?.voice_asr)
+      ? sanitizeShortToken(slots.voice_asr.model_id) || "云端"
       : "";
   if (asrPart) parts.push(`识别 ${asrPart}`);
 
@@ -447,14 +450,14 @@ function summarizeActiveVoiceChainForPrompt(status) {
     typeof local?.jev_filter_enabled === "boolean" || typeof status?.jev?.voice_enabled === "boolean";
   if (hasJevField) {
     const jevOn = Boolean(local?.jev_filter_enabled ?? status?.jev?.voice_enabled);
-    const jevModel = sanitizeShortToken(local?.jev_model || status?.jev?.model);
+    const jevModel = sanitizeShortToken(canonicalLocalJevModel(local?.jev_model || status?.jev?.model) || slots?.voice_jev?.model_id);
     parts.push(`Jev ${jevOn ? jevModel || "已开启" : "关闭"}`);
   }
 
   const llmPart = colabActive
     ? "Colab(qwen3-vl-8b)"
-    : status?.models?.llm?.configured
-      ? sanitizeShortToken(status.models.llm.model) || "云端"
+    : voiceBindingReady(slots?.voice_llm)
+      ? sanitizeShortToken(slots.voice_llm.model_id) || "云端"
       : "";
   if (llmPart) parts.push(`大模型 ${llmPart}`);
 
@@ -462,10 +465,10 @@ function summarizeActiveVoiceChainForPrompt(status) {
     ? "Colab"
     : local?.tts
       ? sanitizeShortToken(local.tts_model)
-      : status?.models?.tts?.configured
-        ? status.models.tts.kind === "edge"
-          ? `edge:${sanitizeShortToken(status.models.tts.voice) || "default"}`
-          : sanitizeShortToken(status.models.tts.model) || "云端"
+      : voiceBindingReady(slots?.voice_tts)
+        ? slots.voice_tts.protocol === "edge_tts"
+          ? `edge:${sanitizeShortToken(slots.voice_tts.voice) || "default"}`
+          : sanitizeShortToken(slots.voice_tts.model_id) || "云端"
         : "";
   if (ttsPart) parts.push(`合成 ${ttsPart}`);
 

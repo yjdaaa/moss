@@ -1,5 +1,4 @@
-// 云端供应商卡片的“简单 / 高级”分界（n213 ⑤）：选了常用厂商预设后只露出密钥（与必须自己填的项），
-// 其余字段收进“高级”；只要有字段偏离预设默认、出错或没选预设（自定义），高级就自动展开。
+// 仅保留预设匹配纯函数。语音中心的实际绑定与就绪状态来自账本。
 import { CLOUD_VENDOR_PRESETS } from "./sections.js";
 
 function normUrl(value) {
@@ -28,16 +27,7 @@ export function matchVendorPreset(section, form) {
       if (model && model === String(preset.model || "").toLowerCase()) return preset;
       continue;
     }
-    if (section === "jev") {
-      if (
-        normUrl(preset.url) &&
-        normUrl(preset.url) === normUrl(form?.url) &&
-        model === String(preset.model || "").trim().toLowerCase()
-      ) {
-        return preset;
-      }
-      continue;
-    }
+    if (section === "jev" && model !== preset.model.toLowerCase()) continue;
     if (normUrl(preset.url) && normUrl(preset.url) === normUrl(form?.url)) return preset;
   }
   return null;

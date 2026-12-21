@@ -4,7 +4,9 @@
 
 > 备注：本设计仅作用于画布素材生成与编辑，不触碰发送链路；任何出光与运动仍须经现有预览、材料安全检查与 `confirm_send` 门禁。
 >
-> **2026-12-16～12-18 统一供应商账本扩展（以 `api-contracts.md` §3.2c / `safety.md` §4.11～§4.14 与 [`model-provider-registry-plan.md`](model-provider-registry-plan.md) 为准）**：除下文保留的旧独立配置（3 协议 + `draw_ai_api_key` 回退）外，画板现已接入统一供应商账本（5 协议：`openrouter` / `openai_compat` / `local_gateway` / `gemini_native` / `dashscope`，密钥共享自 `ai.provider.<id>.api_key`，`draw_image` / `draw_text` 独立绑槽且仅 `draw_text` 支持单层备用槽）；慢 AI 通道改为有界并发（生图/改图 `image=1`、文本解析 `text=2`、测连/列模型 `probe=2`）并支持 `POST /api/draw/ai-cancel` 主动中断（后端释放 `ConnPermit` 后在独立 Tokio 运行时执行）。
+> **2026-12-21 第 6B 批统一供应商账本扩展（以 `api-contracts.md` §3.2c / `safety.md` §4.11～§4.14 与 [`model-provider-registry-plan.md`](model-provider-registry-plan.md) 为准）**：画板只使用统一供应商账本（5 协议：`openrouter` / `openai_compat` / `local_gateway` / `gemini_native` / `dashscope`，密钥共享自 `ai.provider.<id>.api_key`，`draw_image` / `draw_text` 独立绑槽且仅 `draw_text` 支持单层备用槽）；慢 AI 通道改为有界并发（生图/改图 `image=1`、文本解析 `text=2`、测连/列模型 `probe=2`）并支持 `POST /api/draw/ai-cancel` 主动中断（后端释放 `ConnPermit` 后在独立 Tokio 运行时执行）。
+
+> `GET /api/draw/ai-settings` 仅返回 `{ can_edit, draw_image, draw_edit, draw_text, registry_revision }`。取消画板总开关，移除 `POST /api/draw/ai-settings` 和 `POST /api/draw/ai-test`。旧开关仅供启动迁移判断是否绑定画板槽。§2.7 与 §3 保留当时决策和测试记录，旧表单、独立密钥及协议限制已由 r122 取代。
 
 进度以本文第 3 节为准，[融合实施 TODO](revisions/moss-fusion-implementation-todo.md) §3e 只放入口与阶段状态。
 
@@ -62,7 +64,7 @@
 | 位图抖动、中间调 | 预览链路已做（`dither` / `jarvis`、`midtone_gamma`），`craft_post` 不重复做 |
 | 落 SVG 到画布 | `useDrawBoardIO.js` 的 `handleImportSvgFile`：拆出 `insertSvgText(svgText, name)`，导入文件与 AI 生成共用 |
 | 落位图到画布 | `useDrawBoardIO.js` 参考图导入的 `addFiles` + 图片元素写法 |
-| 密钥输入与测试连接 | `JevSettingsSection.jsx`：只显示“已填写”、保存后可「测试连接」（同 `/api/jev/test` 的做法） |
+| 密钥输入与测试连接 | 统一供应商账本的账号编辑和测连功能 |
 | 外部 HTTP 调用 | `feedback.rs`：`redirect::Policy::none()`、HTTPS 校验、错误脱敏 |
 
 **GitHub / 社区做法（学习思路，按需移植，不直接加依赖）：**
@@ -89,7 +91,7 @@
 | --- | --- | --- |
 | **创作画板 `/draw` · 顶栏 `topbar-actions`** | 「AI 生图」按钮（紧邻「导入场景」「导入 SVG/DXF」） | 点击弹出居中模态框：选工艺预设 → 输提示词 → 生成（默认一次 1 张，可点「再来一张」并排比较，省钱也避开部分模型拒绝 `n > 1`）→ 点击落画布并按 §2.2 归入对应图层、按 §2.6 定物理尺寸 |
 | **创作画板 `/draw` · 画布底部浮条** | 选中元素上下文条（浮于 `draw-board-action-bar` 正上方） | **未选中时完全隐藏**；单选 1 个元素时亮起（快捷按钮 + 撤回本次修改；一句话输入框阶段 3 才加）；多选时仅提示“请单选 1 个图形再微调” |
-| **创作画板 `/draw` · 「AI 生图」弹窗内「模型设置」** | 开关与模型配置（2026-12-13 用户确认放在创作画板，r113；2026-12-15 r116 扩展协议选择） | 支持选择接口协议（OpenRouter / OpenAI 兼容中转 / 阿里云百炼 DashScope）：切换协议时自动切换默认地址并清空旧模型名，填密钥、选生图 / 改图 / SVG 文本模型、点「测试连接」或「读取可用模型」；自定义地址收在“高级”里（非默认协议自动展开）。所有环境都能看到是否已配置，修改权限见 §2.5。不放 AI 中心，用户在画板里就能配完直接用 |
+| **创作画板 `/draw` ·「账号与模型」** | 分配画板用途 | 桌面主窗口管理账号、测连、刷新模型和绑定槽位。生图与改图使用 `draw_image`，改图优先取 `extras.edit_model_id`。几何标牌和指令解析使用 `draw_text`。 |
 
 ### 2.2 六类工艺风格预设（`CraftStylePreset`）
 
@@ -121,10 +123,10 @@
      - `加切割外框（可选挂孔）`：前景按外扩距离膨胀后用 `trace_binary` 取最外层轮廓（§1.7），得到闭合路径放入 `cut` 层。
      - `移到雕刻层 / 移到切割层`：复用图层面板现有的“放入图层”逻辑与位图限制，不另写一套。
      - `居中幅面`：先确认画板现有对齐能力，已有就不在浮条重复做。
-   - **自然语言输入（阶段 3）**：先走本地关键词规则，未命中时可选由轻量文本 LLM 输出受限 JSON 枚举 `LocalEditAction`（如 `ScaleToMm`、`SetStrokeWidth`、`MorphDilatePx`、`AddOffsetCutFrame`、`DenoiseIslands`、`MoveToLayer`），仍未命中且选中的是位图时才进入 B 路。
+   - **自然语言输入（阶段 3）**：本地规则未命中时检查 `draw_text`。就绪时仅发文字与最小选区摘要，执行校验通过的确定性动作。只有显式返回 `semantic_edit` 或文本槽未配置时，才允许位图进入 B 路。停用、失效、请求报错或输出非法都直接中止。
    - **执行位置**：矢量属性改动直接在前端 `updateScene` 完成；位图加粗/变细、去杂点、外轮廓切割框调后端 `POST /api/draw/local-op` 由 `laser-core` 纯算法完成。
 2. **B 路：云端语义重绘（仅当选中对象为位图且指令涉及画面内容增删改）**
-   - 前端将选中图片的 PNG 字节、原包围盒与当前预设发给 `POST /api/draw/ai-edit`。
+   - 用户确认目标后，前端向 `POST /api/draw/ai-edit` 提交图片、指令、尺寸、可选预设和必填的 `expected_target: { provider_id, protocol, binding_scope, registry_revision }`。未绑定返回 `409 draw_ai_not_configured`，目标漂移返回 `409 draw_ai_target_changed`，均不上传至供应商。漂移后刷新状态并重新确认。
    - 后端拼装对应工艺约束 + 用户指令，按配置的协议调用图像编辑端点，返回图经过 `craft_post` 清理后，前端严格按原包围盒 `(x, y, w, h)` 原位替换，按 §1.6 写入撤销。
 
 ### 2.4 Crate 分层与模块落点
@@ -133,20 +135,20 @@
 
 | crate / 目录 | 模块（规划） | 职责 |
 | --- | --- | --- |
-| `crates/laser-contracts` | `src/draw_ai.rs`（在 `lib.rs` 导出） | `CraftStylePreset`、`LocalEditAction`、`DrawAiProviderKind`、`DrawAiSettings`（不含密钥）、`DrawAiGenerateRequest/Result`、`DrawAiEditRequest/Result`、`DrawLocalOpRequest/Result` |
+| `crates/laser-contracts` | `src/draw_ai.rs`（在 `lib.rs` 导出） | `CraftStylePreset`、`LocalEditAction`、`DrawAiSettingsStatus`、`DrawAiExpectedTarget`、`DrawAiGenerateRequest/Result`、`DrawAiEditRequest/Result`、`DrawLocalOpRequest/Result` |
 | `crates/laser-core` | `src/craft_post.rs` | 纯算法：白边自动裁切、Otsu 二值化、连通域小孤岛清理、镂空掉块统计、形态学膨胀 / 腐蚀 / 闭运算、外扩切割框、按目标尺寸重采样、（阶段 3）中心线骨架提取。尽量组合 §1.7 列出的现有函数与 `imageproc` |
 | `crates/laser-api` | `src/draw_ai.rs`、`src/ai_tasks.rs`、`src/draw_ai_cloud.rs` 与 `src/draw_ai_cloud/{async_upstream,text}.rs`；路由分发接在 `src/routes/workflow.rs` 与 `src/server.rs` | 支持 `openrouter`、`openai_compat`、`local_gateway`、`gemini_native` 与 `dashscope`（同步多模态 + 明确版本异步轮询）；支持 Images、Chat 多模态与 Gemini 原生生图/改图/文本；慢 AI 立即归还 HTTP `ConnPermit` 并由 Tokio `tokio::select!` 支持 `/api/draw/ai-cancel` 与 TCP 断连即时中断；无鉴权 SSRF 防护异步图片下载器 |
 | `crates/laser-api` 其他登记点 | `src/routes.rs`、`src/access.rs`、`src/process_trace.rs` | 见 §2.5「新路由登记清单」 |
-| `crates/laser-runtime` | `settings.json` + `app_secrets`（`db/secrets.rs`） | `settings.json` 新增 `draw_ai`（`enabled` 默认 `false`、`provider` 默认 `openrouter`、`base_url` 默认 `https://openrouter.ai/api/v1`、`image_model`、`edit_model`、`svg_model`）；密钥只存 `app_secrets`，键名 `draw_ai_api_key`（与现有 `jev_api_key` 同一命名风格），不进 `settings.json` |
-| `frontend/src` | `components/draw/AiGenerateModal.jsx`、`components/draw/DrawAiSettingsPanel.jsx`、`components/draw/DrawSelectionAiBar.jsx` | 接入 `DrawPage.jsx` 顶栏、弹窗内模型设置与底部选中浮条、撤销（§1.6）；落画布复用 `useDrawBoardIO.js`（拆出 `insertSvgText`） |
+| `crates/laser-runtime` | `provider_registry` 与 `app_secrets` | 账本管理槽位和凭据，解绑后不再使用旧密钥 |
+| `frontend/src` | `components/draw/AiGenerateModal.jsx`、`components/draw/AiProviderRegistryPanel.jsx`、`components/draw/DrawSelectionAiBar.jsx` | 接入 `DrawPage.jsx` 顶栏、账本与底部选中浮条、撤销（§1.6）；落画布复用 `useDrawBoardIO.js`（拆出 `insertSvgText`） |
 
 ### 2.5 安全、隐私、鉴权与失败回退约束
 - **只改画布，不出光**：三个新路由均属于素材编辑，不接触 `laser-device`、不创建发送任务；生成图落画布后走现有 `/api/draw/preview` → 材料安全校验 → 确认发送链。
-- **默认关闭与隐私**：AI 生图会把提示词、B 路还会把画布图片发给第三方服务，按 AGENTS.md「外部控制与隐私能力」处理——`draw_ai.enabled` 默认关闭；配置入口在创作画板（§2.7 ①），开启开关、修改接口地址与密钥按 AGENTS.md 只允许在经来源校验的桌面主窗口进行，网页 / 手机的画板只显示是否已配置；B 路第一次上传前弹确认，写明“会把选中图片发给 <服务名>”。
+- **外发与隐私**。未绑定时不外发。生图发送提示词，语义重绘还会发送选中位图，首次外发前确认供应商、协议、源站和租户路径，明示计费风险。设备上其他用途只有显式绑定同一账号才共用其凭据。
 - **SVG 安全清洗**：`simple_svg` 的结果走前端现有 `sanitizeSvgText`（已剥离脚本、事件属性、外链等，与用户导入 SVG 同一套）；后端只检查大小上限与根元素为 `<svg>`，不另写第二套清洗器。
-- **网络边界**：沿用 `feedback.rs` 规则——仅允许 `https://`（本地测试允许 `http://127.0.0.1` / `localhost`），禁止自动跟随 HTTP 重定向，报错信息不回显密钥、完整 URL 或上游原始错误正文。
-- **返回图片是 URL 时的下载策略（2026-12-15 r116 更新）**：OpenRouter 固定收 `b64_json`、不下载 URL；OpenAI 兼容中转（域名无法预置）与 DashScope 需下载上游临时图片链接时，改用**独立无鉴权 SSRF 防护下载器**（替代早期草案里的固定域名白名单）：仅允许 `https://`（本机回环测试桩除外）、不带 `Authorization` 头、`.no_proxy()`、不跟随跳转、有界超时 DNS 解析后检查全部 IP 排除全部 IANA 特殊/私网/回环/链路本地/映射地址并用 `resolve_to_addrs` 固定连接地址防 DNS 重绑定；与上游请求共用 90 秒总预算、下载体积上限 20 MiB、先读头部再解码（长边 ≤ 4096，PNG / JPEG / WebP），超限或报错直接拒绝且不回显签名链接。
-- **长请求与急停优先**：生图 / 改图常需 10～60 秒。设上游超时（建议 90 秒）；同一时刻只允许一个 AI 请求，第二个返回 409 `draw_ai_busy`；前端提供“取消”（只丢弃结果，上游可能已计费，文案写明）。实现前先确认 `laser-api` 的请求处理线程模型，**长请求不得占住急停、停止等路由的处理**；如有占用风险，AI 请求改到独立工作线程排队。
+- **网络边界**：云端要求 HTTPS，`local_gateway` 支持回环 HTTP，禁止自动跟随 HTTP 重定向，报错信息不回显密钥、完整 URL 或上游原始错误正文。
+- **返回图片是 URL 时的下载策略（2026-12-15 r116 更新）**：OpenRouter 固定收 `b64_json`、不下载 URL；OpenAI 兼容中转（域名无法预置）与 DashScope 需下载上游临时图片链接时，改用**独立无鉴权 SSRF 防护下载器**（替代早期草案里的固定域名白名单）：仅允许公网 HTTPS 或经同源静态路径前缀白名单验证的回环下载、不带 `Authorization` 头、`.no_proxy()`、不跟随跳转、有界超时 DNS 解析后检查全部 IP 排除全部 IANA 特殊/私网/回环/链路本地/映射地址并用 `resolve_to_addrs` 固定连接地址防 DNS 重绑定；与上游请求共用 90 秒总预算、下载体积上限 20 MiB、先读头部再解码（长边 ≤ 4096，PNG / JPEG / WebP），超限或报错直接拒绝且不回显签名链接。
+- **长请求与急停优先**。生图和改图共享一个许可，满额返回 `409 draw_ai_busy`。取消时中断后台等待，提示上游已受理的任务可能仍计费。慢请求不得占用急停连接。
 - **失败不破坏画布**：任何模型超时、额度不足或格式异常时保持原画布元素不变，给出简明中文提示，不写撤销快照。
 
 **新路由登记清单**（每个新路由都要逐项落实，DA-04 / DA-08 / DA-11 各自检查）：
@@ -155,7 +157,7 @@
 | --- | --- |
 | `src/routes/workflow.rs` | 在 `("POST", "/api/draw/preview")` 等分支旁加分发 |
 | `src/routes.rs` 的 `pre_parsed_limit` | `local-op` / `ai-edit` 要带 PNG，按 `/api/draw/preview` 的 20 MiB 档登记；`ai-generate` 按小 JSON 档 |
-| `src/access.rs` | 配置接口按写入处理（局域网只读模式下拒绝）；`ai-generate` / `ai-edit` / `local-op` 只产生画布素材、不改设置，局域网与配对手机都可调用（§2.7 ②），不加进写入名单 |
+| `src/access.rs` | 账本管理限桌面主窗口；`ai-generate` / `ai-edit` / `local-op` 只产生画布素材、不改设置，局域网与配对手机都可调用（§2.7 ②），不加进写入名单 |
 | `src/process_trace.rs` | 加中文路由标签；三个新路由进 `SUMMARY_ONLY_ROUTES`，不把提示词全文与 base64 图片写进过程记录；密钥字段走现有脱敏 |
 | [`docs/developer/api-contracts.md`](../developer/api-contracts.md) | 按 `standards.md` 先写契约：请求 / 响应字段、错误码（如 `draw_ai_disabled`、`draw_ai_busy`、`draw_ai_upstream_failed`） |
 
@@ -168,7 +170,7 @@
 - `simple_svg` 以 SVG 自带的 `mm` 宽高为准，同样受幅面上限约束。
 - **按落画布尺寸重采样**：画板本机保存的图片数据总量上限是 `MAX_FILES_CHARS = 3_000_000`（`frontend/src/drawScenePersist.js`），超了只存元素、刷新后图片丢失。模型返回的 1～2K 大图在后处理时按“落画布长边 mm × 当前行距对应的每毫米像素数”重采样（再留约 2 倍余量，长边封顶 2048 px）；二值预设存成黑白 PNG。保存的原图（§2.2）同样按此上限压缩，放不下时只保留处理后的图并提示“原图太大未保存，重调阈值需重新生成”。
 
-### 2.7 已确认的决定（2026-12-13，融合技术书 r113）
+### 2.7 最初确认的决定（2026-12-13，融合技术书 r113）
 
 用户对四项待定决定的答复（原话：“1.放到创作画板中最好 2.能  3.可以  4。不需要”），以及随后对协议顺序的决定：
 
@@ -181,7 +183,7 @@
 
 ---
 
-## 3. 实施 TODO 清单（按阶段小步定锚）
+## 3. 历史实施清单（按阶段小步定锚）
 
 标记：`[ ]` 未开始　`[~]` 进行中　`[x]` 完成　`[!]` 阻塞　`[-]` 不做。每一步都能单独验证；涉及新路由的步骤都要过 §2.5「新路由登记清单」。
 

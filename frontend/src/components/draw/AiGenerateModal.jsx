@@ -120,26 +120,14 @@ export function AiGenerateModal({
   if (!open) return null;
 
   const desktopSessionActive = hasDesktopSession();
+  const registryTab = tab === "registry" || tab === "bindings";
   const canOpenRegistry = Boolean(status?.can_edit) && desktopSessionActive;
   const readiness = drawAiReadiness(status, presetId);
   const preset = drawAiPreset(presetId);
 
-  const enableDrawAiFromRegistry = async () => {
-    const currentSettings = status?.settings || {};
-    const res = await postJson("/api/draw/ai-settings", {
-      settings: { ...currentSettings, enabled: true },
-    });
-    if (!res.ok || !res.data?.success) {
-      setMessage(`开启 AI 生图失败：${drawAiErrorMessage(res)}`);
-      return;
-    }
-    setStatus(res.data.result);
-    setMessage("已开启 AI 生图，可以回「生成」页开始了");
-  };
-
   const generate = async () => {
     if (!readiness.ready) {
-      setMessage(readiness.reason);
+      setMessage("");
       if (readiness.openSettings) setTab("settings");
       return;
     }
@@ -286,38 +274,32 @@ export function AiGenerateModal({
           <button type="button" role="tab" id="draw-ai-tab-generate" aria-selected={tab === "generate"} className={`btn btn-ghost${tab === "generate" ? " is-active" : ""}`} onClick={() => setTab("generate")}>
             生成
           </button>
-          <button type="button" role="tab" id="draw-ai-tab-settings" aria-selected={tab === "settings" || (tab === "registry" && !canOpenRegistry)} className={`btn btn-ghost${tab === "settings" || (tab === "registry" && !canOpenRegistry) ? " is-active" : ""}`} onClick={() => setTab("settings")}>
+          <button type="button" role="tab" id="draw-ai-tab-settings" aria-selected={tab === "settings" || (registryTab && !canOpenRegistry)} className={`btn btn-ghost${tab === "settings" || (registryTab && !canOpenRegistry) ? " is-active" : ""}`} onClick={() => setTab("settings")}>
             模型设置
           </button>
           {canOpenRegistry ? (
-            <button type="button" role="tab" id="draw-ai-tab-registry" aria-selected={tab === "registry"} className={`btn btn-ghost${tab === "registry" ? " is-active" : ""}`} onClick={() => setTab("registry")}>
+            <button type="button" role="tab" id="draw-ai-tab-registry" aria-selected={registryTab} className={`btn btn-ghost${registryTab ? " is-active" : ""}`} onClick={() => setTab("registry")}>
               账号与模型
             </button>
           ) : null}
         </div>
         <div className="send-confirm-body draw-ai-body">
-          {tab === "registry" && canOpenRegistry ? (
+          {registryTab && canOpenRegistry ? (
             <AiProviderRegistryPanel
               canEdit={canOpenRegistry}
-              drawAiStatus={status}
-              onEnableDrawAi={enableDrawAiFromRegistry}
-              initialView={initialRegistryView}
-              initialFocusSlot={initialFocusSlot}
+              initialView={tab === "bindings" ? "slots" : initialRegistryView}
+              initialFocusSlot={tab === "bindings" ? (presetId === "simple_svg" ? "draw_text" : "draw_image") : initialFocusSlot}
               launchNonce={registryLaunchNonce}
               onRegistryChanged={() => {
                 void loadStatus();
               }}
             />
-          ) : tab === "registry" && !status && desktopSessionActive ? (
+          ) : registryTab && !status && desktopSessionActive ? (
             <p className="draw-ai-muted">正在读取模型设置…</p>
-          ) : tab === "settings" || tab === "registry" ? (
+          ) : tab === "settings" || registryTab ? (
             <DrawAiSettingsPanel
               status={status}
-              onOpenRegistry={canOpenRegistry ? () => setTab("registry") : undefined}
-              onSaved={(next) => {
-                setStatus(next);
-                setMessage(drawAiReadiness(next, presetId).ready ? "模型已配好，可以回「生成」页开始了" : "");
-              }}
+              onOpenRegistry={canOpenRegistry ? () => setTab("bindings") : undefined}
             />
           ) : (
             <>
@@ -376,7 +358,9 @@ export function AiGenerateModal({
                   转成单线矢量（放矢量雕刻层，沿线条中间刻一遍，不会刻成双线）
                 </label>
               ) : null}
-              {!readiness.ready && status ? (
+              {readiness.ready ? (
+                <p className="draw-ai-muted">描述会发送给绑定的模型，可能产生费用。</p>
+              ) : status ? (
                 <p className="wb-stale-notice" id="draw-ai-not-ready" role="note">{readiness.reason}</p>
               ) : null}
               <div className="draw-ai-actions">

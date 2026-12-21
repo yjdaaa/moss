@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 【破坏性变更】第 6B 批统一画板、Jev 与语音云端配置，未绑定槽位停止外发
+
+- **现象**：旧表单和账本并存，解绑后仍可能使用旧凭据，无桌面宿主也可能错过迁移。
+- **根因与修复**：宿主启动时自动迁移，SQLite v28 将旧独立槽改为未绑定并删除导入回执表。移除手动导入及旧云端写入口，改图必传确认目标，旧密钥清理保留一版。
+- **验证**：6B-1（`28d75279`）全工作区 nextest **2,555/2,555**、E2E **41/41**、浏览器 **27/27**、clippy 0 警告，Opus R2 签收；6B-2 `verify.mjs --finish` 全绿（**123.9s**：分层/目录与单鉴权头/规范检查/脚本单测 **154/154**/ESLint 0 错/前端单测 **813/813**/浏览器 **27/27**（54.4s）/前端构建 2.5s/桌面快更 55.5s，`VoicePage` 445→375 kB，签后 `moss-desktop` SHA-256 `6731a868…`），Opus 终审签收（0 Critical/Important）。Windows/Android 平台分支及自动生成的 `windows`/`android`/`mobile-schema.json` 待 CI（`partial`）；真实云端与千问复刻未联网实测（`unverified`）。
+- **关联**：`HostApplication::init_with_runtime_dir`、`SlotBinding::Unbound`、`crates/laser-runtime/src/db/migrate.rs`、内置语音技术书 n241、融合技术书 r122。
+
 ### 第 6A 批：3 个语音协议接入统一账本、启动自动迁移老配置并锁死零自动付费探测与单鉴权头护栏
 
 - **现象**：`doubao`、`edge_tts`、`gpt_sovits` 尚未接入 SQLite 账本且缺少启动自动迁入；`async_upstream.rs` 重复匹配鉴权头，缺少针对双头并喷、多协议扇出与 TypeSafe 测连计费的显式护栏与门禁。

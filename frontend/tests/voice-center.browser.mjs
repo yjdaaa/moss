@@ -57,7 +57,15 @@ try {
       ota_url: "http://192.0.2.10:8003/xiaozhi/ota/",
       ota_ip_url: "http://192.0.2.10:8003/xiaozhi/ota/",
       ota_ip_urls: ["http://192.0.2.10:8003/xiaozhi/ota/", "http://192.0.2.20:8003/xiaozhi/ota/"],
-      models: {}, jev: { endpoint: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false, openrouter_llm_key_set: false, voice_enabled: false, feedback_enabled: false }, local: { settings: {}, jev_key_configured: false, onejev_env: { ready: true, installed: true, binary_found: true, accelerator: "metal", accelerator_label: "Apple Metal GPU 加速", summary: "OneJev 原生推理引擎已就绪（Apple Metal GPU 加速 · 免装 Python）" }, audiocpp_env: { ready: true, installed: true, binary_found: true, backend: "metal", accelerator_label: "Apple Metal 硬件加速", summary: "audio.cpp 原生克隆引擎已就绪（Apple Metal 硬件加速 · 免装 Python）" }, tts_clone_ref: { configured: false, file_name: "", sample_rate: 0, duration_secs: 0, transcript: "", mode: "none" }, jev_runtime: { model: "onejev_1_6_4b", state: "failed", accelerator: null, error: "OneJev 模型加载超时", notice: null }, laya_env: { ready: true, python_found: true, laya_serve_found: true, accelerator: "mps", cuda_found: false, mps_found: true, summary: "运行环境检测通过（Python + laya[serve] + Apple Metal MPS 加速已就绪），可直接下载并启用。" }, models: [{ id: "silero_vad", kind: "vad", label: "Silero VAD", installed: true }, { id: "ten_vad", kind: "vad", label: "TEN-VAD", installed: false }, { id: "kws_zipformer_zh", kind: "kws", label: "命令词抗噪", installed: false }, { id: "kokoro", kind: "tts", label: "Kokoro v1.0", installed: true, voices: { default: 50, max: 53, hint: "45-48" } }, { id: "qwen3_tts_1_7b_clone", kind: "tts", engine: "audio_cpp_tts", label: "Qwen3-TTS 1.7B 声音克隆（离线复刻）", size: 2695186240, note: "上传 5～20 秒清晰干声即可断网克隆任意人声。", speed_adjustable: false, installed: true }, { id: "onejev_1_6_0_8b", kind: "jev", label: "OneJev 1.6 0.8B（轻量极速，推荐）", size: 1369128576, note: "Qwen3.5-0.8B 全参微调", installed: true }, { id: "onejev_1_6_4b", kind: "jev", label: "OneJev 1.6 4B（均衡主力）", size: 3328881152, note: "Qwen3.5-4B 全参微调", installed: true }, { id: "onejev_1_6_9b", kind: "jev", label: "OneJev 1.6 9B（高阶旗舰）", size: 6599787584, note: "Qwen3.5-9B 全参微调", installed: false }, { id: "laya_multilingual", kind: "jev", label: "Laya 决策模型（322M 多语种）", size: 1291563689, note: "mDeBERTa + RL", installed: true }, { id: "xiaozhi_noto_v1_full", kind: "font", label: "小智屏幕全量补字库（noto-v1-full · 48,662 字）", size: 17411352, note: "官方三层字库第 3 层（简/繁/日/韩/泰/阿 7 分片 × 4 档字号）。", installed: true }], helper_found: true },
+      registry_bindings: {
+        voice_llm: { binding_mode: "unbound" },
+        voice_asr: { binding_mode: "unbound" },
+        voice_vision: { binding_mode: "unbound" },
+        voice_jev: { binding_mode: "registry_ref", protocol: "typesafe", provider_id: "ts", model_id: "jev-latest", valid: true },
+        voice_tts: { binding_mode: "registry_ref", protocol: "dashscope", provider_id: "ali", provider_name: "百炼", model_id: "qwen-audio-3.1-tts-flash", enabled: true, has_key: true, speed: 1.25, valid: true, registry_revision: 7 },
+      },
+      jev: { binding_mode: "registry_ref", model: "typesafe/jev-1.14", voice_enabled: false, feedback_enabled: false, feedback_model: "typesafe/jev-1.13", feedback_ready: true, feedback_source: "registry_openrouter" },
+      local: { settings: {}, onejev_env: { ready: true, installed: true, binary_found: true, accelerator: "metal", accelerator_label: "Apple Metal GPU 加速", summary: "OneJev 原生推理引擎已就绪（Apple Metal GPU 加速 · 免装 Python）" }, audiocpp_env: { ready: true, installed: true, binary_found: true, backend: "metal", accelerator_label: "Apple Metal 硬件加速", summary: "audio.cpp 原生克隆引擎已就绪（Apple Metal 硬件加速 · 免装 Python）" }, tts_clone_ref: { configured: false, file_name: "", sample_rate: 0, duration_secs: 0, transcript: "", mode: "none" }, jev_runtime: { model: "onejev_1_6_4b", state: "failed", accelerator: null, error: "OneJev 模型加载超时", notice: null }, laya_env: { ready: true, python_found: true, laya_serve_found: true, accelerator: "mps", cuda_found: false, mps_found: true, summary: "运行环境检测通过（Python + laya[serve] + Apple Metal MPS 加速已就绪），可直接下载并启用。" }, models: [{ id: "silero_vad", kind: "vad", label: "Silero VAD", installed: true }, { id: "ten_vad", kind: "vad", label: "TEN-VAD", installed: false }, { id: "kws_zipformer_zh", kind: "kws", label: "命令词抗噪", installed: false }, { id: "kokoro", kind: "tts", label: "Kokoro v1.0", installed: true, voices: { default: 50, max: 53, hint: "45-48" } }, { id: "qwen3_tts_1_7b_clone", kind: "tts", engine: "audio_cpp_tts", label: "Qwen3-TTS 1.7B 声音克隆（离线复刻）", size: 2695186240, note: "上传 5～20 秒清晰干声即可断网克隆任意人声。", speed_adjustable: false, installed: true }, { id: "onejev_1_6_0_8b", kind: "jev", label: "OneJev 1.6 0.8B（轻量极速，推荐）", size: 1369128576, note: "Qwen3.5-0.8B 全参微调", installed: true }, { id: "onejev_1_6_4b", kind: "jev", label: "OneJev 1.6 4B（均衡主力）", size: 3328881152, note: "Qwen3.5-4B 全参微调", installed: true }, { id: "onejev_1_6_9b", kind: "jev", label: "OneJev 1.6 9B（高阶旗舰）", size: 6599787584, note: "Qwen3.5-9B 全参微调", installed: false }, { id: "laya_multilingual", kind: "jev", label: "Laya 决策模型（322M 多语种）", size: 1291563689, note: "mDeBERTa + RL", installed: true }, { id: "xiaozhi_noto_v1_full", kind: "font", label: "小智屏幕全量补字库（noto-v1-full · 48,662 字）", size: 17411352, note: "官方三层字库第 3 层（简/繁/日/韩/泰/阿 7 分片 × 4 档字号）。", installed: true }], helper_found: true },
       debug_enabled: true,
       debug_inject: { enabled: false, active: false, host: "127.0.0.1", port: null, ttl_hours: 24, token_file_rel: "debug/voice-debug.token", bench_windows: [] },
       bench_recordings: { recordings_dir_rel: "voice-bench/recordings", corpus_count: 2, total_recordings: 0, speaker_count: 0, complete_speaker_count: 0, speakers: [] },
@@ -121,8 +129,8 @@ try {
     memoryState: { enabled: false, rows: [] },
     // n74：本地视觉模型（2B 未下载、4B 已下载）
     vision: {
-      settings: { enabled: false, url: "", model: "" },
-      key_configured: false,
+      settings: { enabled: false, source: "auto", local_model: "", use_dialog_llm: false, keep_in_history: false },
+      registry_binding: { binding_mode: "unbound" },
       ready: false,
       dialog_llm: { configured: false, url: "", model: "" },
       local_models: [
@@ -189,80 +197,16 @@ try {
       warning: "本地音乐目录当前不可用（换电脑或移动盘拔出时请重新选择音乐文件夹），本次启动已跳过本地音乐",
     }),
     voice_vision_status: () => structuredClone(state.vision),
-    // 看图测试支持可选草稿 input（先测内存草稿，通过后前端再调保存；不传 input 时测已存设置）
     voice_vision_test: (args = {}) => {
-      const draft = args?.input;
-      if (draft) {
-        const explicitActive = String(draft.active_profile || draft.settings?.active_profile || "").trim();
-        const explicitPid = String(draft.profile_id || "").trim();
-        if (explicitActive && explicitPid && explicitActive !== explicitPid) {
-          throw new Error("草稿测试的供应商编号与待启用供应商不一致");
-        }
-        if (draft.key?.action === "set" && draft.key.value === "sk-vl-bad") {
-          throw new Error("视觉模型连接或返回内容异常，请核对模型和密钥");
-        }
-      }
+      assert.deepEqual(args, {});
       return { ok: true, elapsed_ms: 120, preview: "一张程序生成的测试小图" };
     },
     voice_vision_save: ({ input }) => {
-      const profiles = Array.isArray(state.vision.profiles) ? structuredClone(state.vision.profiles) : [];
-      if (input.delete_profile_id) {
-        const remaining = profiles.filter((p) => p.id !== input.delete_profile_id);
-        const nextActive = remaining[0]?.id || "";
-        state.vision.profiles = remaining;
-        state.vision.active_id = nextActive || null;
-        state.vision.active_profile = nextActive || null;
-        if (remaining[0]) {
-          state.vision.settings = {
-            ...state.vision.settings,
-            active_profile: nextActive,
-            url: remaining[0].url,
-            model: remaining[0].model,
-          };
-          state.vision.key_configured = Boolean(remaining[0].key_set);
-        } else {
-          state.vision.settings = { ...state.vision.settings, enabled: false, active_profile: "", url: "", model: "" };
-          state.vision.key_configured = false;
-          state.vision.ready = false;
-        }
-        return structuredClone(state.vision);
-      }
-      const nextSettings = structuredClone(input.settings || {});
-      const nextSource = nextSettings.source || (nextSettings.use_dialog_llm ? "dialog_llm" : (nextSettings.local_model || nextSettings.url || nextSettings.model || profiles.length > 0 ? "dedicated" : "auto"));
-      nextSettings.source = nextSource;
-      const isCloud = nextSource === "dedicated" && !nextSettings.use_dialog_llm && !nextSettings.local_model;
-      if (isCloud && (input.profile_id || nextSettings.url || nextSettings.model || input.active_profile)) {
-        const hadProfilesBefore = profiles.length > 0;
-        const prevActive = state.vision.active_id || state.vision.active_profile || profiles[0]?.id || "";
-        const explicitActive = input.active_profile || nextSettings.active_profile || "";
-        const pid = input.profile_id || explicitActive || prevActive || "default";
-        const idx = profiles.findIndex((p) => p.id === pid);
-        if (nextSettings.url || nextSettings.model) {
-          const prevKey = idx >= 0 ? profiles[idx].key_set : false;
-          const keySet = input.key?.action === "set" ? Boolean(input.key.value) : input.key?.action === "clear" ? false : prevKey;
-          const entry = {
-            id: pid,
-            name: input.name ?? (idx >= 0 ? profiles[idx].name : ""),
-            url: nextSettings.url || "",
-            model: nextSettings.model || "",
-            key_set: keySet,
-          };
-          if (idx >= 0) profiles[idx] = entry;
-          else profiles.push(entry);
-        }
-        const nextActive = explicitActive ? explicitActive : !hadProfilesBefore ? pid : prevActive || pid;
-        const activeProf = profiles.find((p) => p.id === nextActive) || profiles[0] || null;
-        state.vision.profiles = profiles;
-        state.vision.active_id = nextActive;
-        state.vision.active_profile = nextActive;
-        state.vision.key_configured = Boolean(activeProf?.key_set);
-        nextSettings.active_profile = nextActive;
-        nextSettings.url = activeProf?.url || "";
-        nextSettings.model = activeProf?.model || "";
-      }
-      state.vision.settings = nextSettings;
-      state.vision.source = nextSource;
-      state.vision.ready = Boolean(nextSettings.enabled);
+      assert.deepEqual(Object.keys(input), ["settings"]);
+      assert.deepEqual(Object.keys(input.settings).sort(), ["enabled", "keep_in_history", "local_model", "source", "use_dialog_llm", "voice_cameras"]);
+      state.vision.settings = structuredClone(input.settings);
+      state.vision.source = input.settings.source;
+      state.vision.ready = input.settings.enabled;
       return structuredClone(state.vision);
     },
     voice_agent_status: () => ({ configured: state.agent.settings.enabled, strict_mode: state.agent.strict_mode, providers: state.agent.providers, runs: structuredClone(state.agent.runs), settings: structuredClone(state.agent.settings) }),
@@ -512,6 +456,7 @@ try {
       return state.cloneProgress ? { running: true, stage: state.cloneProgress } : { running: false };
     },
     voice_builtin_models_test: ({ section, input }) => {
+      assert.ok(["colab", "chain", "local_tts", "tts_clone", "local_tts_clone"].includes(section));
       if (section === "local_tts_clone") {
         if (input?.action === "upload") {
           const transcript = input?.transcript?.trim() || "让人类永远保持理智，确实是一种奢求。";
@@ -597,6 +542,8 @@ try {
         : section === "tts_clone"
           ? {
               ok: true,
+              preview_ok: true,
+              model: input.model,
               elapsed_ms: 420,
               voice_id: "qwen-tts-vc-mossclone-voice-001",
               detail: "音色克隆成功（qwen-tts-vc-mossclone-voice-001）",
@@ -606,31 +553,22 @@ try {
               ok: true,
               elapsed_ms: 180,
               detail: "合成测试响应",
-              ...(section === "tts" ? { audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=" } : {}),
             };
     },
     voice_builtin_models_list: async ({ section, input }) => {
-      if (section === "llm" && String(input?.url || "").includes("slow-list.example.test")) {
-        if (state.holdSlowList) {
-          state.holdSlowList = false;
-          await new Promise((resolve) => {
-            state.releaseSlowList = resolve;
-          });
-          state.releaseSlowList = null;
-        }
-      }
+      assert.ok(["local_tts", "tts_voices"].includes(section));
       if (section === "tts_voices") {
         return {
           ok: true,
           elapsed_ms: 40,
           voices: [
             { voice_id: "qwen-tts-vc-mossclone-voice-001", target_model: input?.model || "qwen-audio-3.1-tts-flash", status: "OK" },
+            { voice_id: "qwen-audio-3.1-tts-flash-pending", target_model: "", status: "TRAINING" },
             { voice_id: "qwen-audio-3.1-tts-plus-moss-pro1", target_model: "qwen-audio-3.1-tts-plus", status: "OK" },
           ],
         };
       }
-      return section === "local_tts"
-        ? {
+      return {
             model_id: input?.model_id || "kokoro",
             label: "Kokoro 合成 v1.0（中英，多音色）",
             note: "音质自然，8 个中文音色；体积大。",
@@ -647,177 +585,18 @@ try {
               { id: 45, code: "zf_xiaobei", name: "晓北", gender: "female", gender_label: "女声", lang: "zh", lang_label: "中文普通话（中英混读）", sample_text: "你好，我是 MOSS 语音助手。", recommended_for_zh: true, cached: true },
               { id: 3, code: "af_heart", name: "Heart", gender: "female", gender_label: "女声", lang: "en-US", lang_label: "美式英语 (en-US)", sample_text: "Hello, I am MOSS.", recommended_for_zh: false, cached: true },
             ],
-          }
-        : {
-            ok: true,
-            elapsed_ms: 85,
-            models: String(input?.url || "").includes("bare.example.test")
-              ? ["BareOnly/Model-7B"]
-              : ["Qwen/Qwen2.5-7B-Instruct", "FunAudioLLM/SenseVoiceSmall", "MOSS/TTS-1"],
-            detail: "已读取模型",
-            // 只填裸域名、后端靠 /v1/models 读到列表时会建议改用带 /v1 的地址
-            ...(input?.url === "https://bare.example.test" ? { suggested_url: "https://bare.example.test/v1" } : {}),
           };
-    },
-    voice_builtin_models_save: ({ input, clear }) => {
-      for (const sec of Array.isArray(clear) ? clear : []) {
-        if (sec === "jev") {
-          state.builtin.jev = {
-            ...state.builtin.jev,
-            key_set: false,
-            voice_enabled: false,
-            feedback_enabled: false,
-            model: "typesafe/jev-1.14",
-            active_id: null,
-            profiles: [],
-          };
-          state.builtin.local.jev_key_configured = false;
-          state.builtin.local.settings.jev_filter_enabled = false;
-        } else {
-          delete state.builtin.models[sec];
-        }
-      }
-      for (const [section, value] of Object.entries(input || {})) {
-        if (section === "jev") {
-          const prevProfiles = Array.isArray(state.builtin.jev?.profiles) ? structuredClone(state.builtin.jev.profiles) : [];
-          if (value.delete_profile_id) {
-            const rem = prevProfiles.filter((p) => p.id !== value.delete_profile_id);
-            const nextProf = rem[0] || null;
-            state.builtin.jev = {
-              ...state.builtin.jev,
-              active_id: nextProf?.id || null,
-              url: nextProf?.url || "https://openrouter.ai/api/alpha/decisions",
-              model: nextProf?.model || "typesafe/jev-1.14",
-              key_set: Boolean(nextProf?.key_set),
-              profiles: rem,
-            };
-            continue;
-          }
-          const hadProfilesBefore = prevProfiles.length > 0;
-          const prevActive = state.builtin.jev?.active_id || prevProfiles[0]?.id || "";
-          const pid = value.profile_id || value.active_profile || prevActive || "default";
-          const idx = prevProfiles.findIndex((p) => p.id === pid);
-          const typedKey = Boolean(String(value.api_key || "").trim());
-          const prevKeySet = idx >= 0 ? Boolean(prevProfiles[idx].key_set) : false;
-          const prof = {
-            id: pid,
-            name: value.name ?? (idx >= 0 ? prevProfiles[idx].name : ""),
-            url: value.url || (idx >= 0 ? prevProfiles[idx].url : "https://openrouter.ai/api/alpha/decisions"),
-            model: value.model,
-            key_set: typedKey ? true : prevKeySet,
-          };
-          if (idx >= 0) prevProfiles[idx] = prof;
-          else prevProfiles.push(prof);
-          const nextActive = value.active_profile ? value.active_profile : !hadProfilesBefore ? pid : prevActive || pid;
-          const activeProf = prevProfiles.find((p) => p.id === nextActive) || prof;
-          state.builtin.jev = {
-            ...state.builtin.jev,
-            endpoint: activeProf.url,
-            url: activeProf.url,
-            active_id: nextActive,
-            profiles: prevProfiles,
-            model: activeProf.model,
-            key_set: Boolean(activeProf.key_set),
-            voice_enabled: Boolean(value.voice_enabled),
-            feedback_enabled: Boolean(value.feedback_enabled),
-          };
-          state.builtin.local.jev_key_configured = Boolean(activeProf.key_set || state.builtin.jev.openrouter_llm_key_set);
-          state.builtin.local.settings.jev_model = activeProf.model;
-          state.builtin.local.settings.jev_filter_enabled = Boolean(value.voice_enabled);
-        } else {
-          const cur = state.builtin.models[section] || {};
-          const prevProfiles = Array.isArray(cur.profiles)
-            ? structuredClone(cur.profiles)
-            : cur.configured
-              ? [{ id: cur.active_id || "default", name: cur.name || "", kind: cur.kind || "openai", url: cur.url, model: cur.model, voice: cur.voice || "", speed: cur.speed ?? 1, key_set: Boolean(cur.key_set) }]
-              : [];
-          if (value.delete_profile_id) {
-            const rem = prevProfiles.filter((p) => p.id !== value.delete_profile_id);
-            const nextProf = rem[0] || null;
-            if (!nextProf) {
-              delete state.builtin.models[section];
-            } else {
-              state.builtin.models[section] = {
-                configured: true,
-                active_id: nextProf.id,
-                kind: nextProf.kind || "openai",
-                url: nextProf.url,
-                model: nextProf.model,
-                voice: nextProf.voice || "",
-                speed: nextProf.speed ?? 1,
-                key_set: Boolean(nextProf.key_set),
-                profiles: rem,
-              };
-            }
-            continue;
-          }
-          const hadProfilesBefore = prevProfiles.length > 0;
-          const prevActive = cur.active_id || prevProfiles[0]?.id || "";
-          const pid = value.profile_id || value.active_profile || prevActive || "default";
-          const idx = prevProfiles.findIndex((p) => p.id === pid);
-          const prof = {
-            id: pid,
-            name: value.name ?? (idx >= 0 ? prevProfiles[idx].name : ""),
-            kind: value.kind || "openai",
-            url: value.url,
-            model: value.model,
-            voice: value.voice || "",
-            speed: value.speed ?? 1,
-            key_set: value.kind !== "edge",
-          };
-          if (idx >= 0) prevProfiles[idx] = prof;
-          else prevProfiles.push(prof);
-          const nextActive = value.active_profile ? value.active_profile : !hadProfilesBefore ? pid : prevActive || pid;
-          const activeProf = prevProfiles.find((p) => p.id === nextActive) || prof;
-          state.builtin.models[section] = {
-            configured: true,
-            active_id: nextActive,
-            kind: activeProf.kind,
-            url: activeProf.url,
-            model: activeProf.model,
-            voice: activeProf.voice,
-            speed: activeProf.speed,
-            key_set: activeProf.key_set,
-            profiles: prevProfiles,
-          };
-        }
-      }
-      return { ...structuredClone(state.builtin), restarted: false };
     },
     voice_local_save: ({ settings }) => {
       if (settings?.colab_cli) return { ...structuredClone(state.builtin), restarted: false, hot_applied: true };
       state.builtin.local.settings = { ...state.builtin.local.settings, ...structuredClone(settings) };
-      for (const sec of ["llm", "asr", "tts"]) {
-        const targetPid = settings?.[`${sec}_active_profile`];
-        const entry = state.builtin.models?.[sec];
-        if (targetPid && Array.isArray(entry?.profiles)) {
-          const chosen = entry.profiles.find((p) => p.id === targetPid);
-          if (chosen) {
-            Object.assign(entry, {
-              active_id: chosen.id,
-              kind: chosen.kind,
-              url: chosen.url,
-              model: chosen.model,
-              voice: chosen.voice || "",
-              speed: chosen.speed ?? 1,
-              key_set: chosen.key_set,
-            });
-          }
-        }
-      }
+      assert.equal(Object.keys(settings).some((key) => key.endsWith("_active_profile")), false);
+      if (Object.hasOwn(settings, "jev_feedback_enabled")) state.builtin.jev.feedback_enabled = settings.jev_feedback_enabled;
       if (state.builtin.jev) {
         if (Object.prototype.hasOwnProperty.call(settings, "jev_filter_enabled")) {
           state.builtin.jev.voice_enabled = Boolean(settings.jev_filter_enabled);
         }
-        if (settings.jev_active_profile && Array.isArray(state.builtin.jev.profiles)) {
-          const chosen = state.builtin.jev.profiles.find((p) => p.id === settings.jev_active_profile);
-          if (chosen) {
-            state.builtin.jev.active_id = chosen.id;
-            state.builtin.jev.url = chosen.url;
-            state.builtin.jev.model = chosen.model;
-            state.builtin.local.settings.jev_model = chosen.model;
-          }
-        } else if (settings.jev_model) {
+        if (settings.jev_model) {
           state.builtin.jev.model = settings.jev_model;
         }
       }
@@ -1092,6 +871,23 @@ try {
         body: JSON.stringify({ success: true, result: { connected: true, network_connected: true, serial_connected: true, summary: "Idle ($32=1)" } }),
       });
     }
+    if (target.pathname === "/api/ai/providers" && route.request().method() === "GET") {
+      const tts = state.builtin.registry_bindings.voice_tts;
+      return route.fulfill({ json: { success: true, result: {
+        registry_revision: tts.registry_revision + (state.staleRegistry ? 1 : 0),
+        providers: [{ id: "ali", protocol: "dashscope", binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" } }],
+        slots: { voice_tts: { mode: "registry_ref", provider_id: tts.provider_id, model_id: tts.model_id, extras: { speed: tts.speed, voice: tts.voice } } },
+      } } });
+    }
+    if (target.pathname === "/api/ai/slots/voice_tts" && route.request().method() === "PUT") {
+      state.ttsWrites ??= [];
+      const body = route.request().postDataJSON();
+      state.ttsWrites.push(body);
+      const tts = state.builtin.registry_bindings.voice_tts;
+      tts.voice = body.binding.extras.voice;
+      tts.registry_revision++;
+      return route.fulfill({ json: { success: true, result: {} } });
+    }
     if (target.hostname === "127.0.0.1" && target.port === "9666" && target.pathname === "/api/jev/status" && route.request().method() === "GET") {
       return route.fulfill({
         status: 200,
@@ -1103,8 +899,7 @@ try {
             endpoint: "https://openrouter.ai/api/alpha/decisions",
             model: "typesafe/jev-1.13",
             provider: "OpenRouter",
-            configured: Boolean(state.jevHttpKey),
-            masked_key: state.jevHttpKey ? "sk-o...9999" : "",
+            configured: true, source: "registry_openrouter", reason: "",
           },
         }),
       });
@@ -1122,22 +917,6 @@ try {
       }
       if (typeof body.jev_enabled === "boolean" && state.builtin.jev) {
         state.builtin.jev.feedback_enabled = body.jev_enabled;
-      }
-      if (typeof body.jev_api_key === "string" && body.jev_api_key.trim()) {
-        state.jevHttpKey = body.jev_api_key.trim();
-        if (Array.isArray(state.builtin.jev?.profiles)) {
-          const orProf = state.builtin.jev.profiles.find((p) => (p.url || "").startsWith("https://openrouter.ai"));
-          if (orProf) orProf.key_set = true;
-        }
-        if (state.builtin.jev) state.builtin.jev.key_set = true;
-      }
-      if (body.jev_delete_api_key === true) {
-        state.jevHttpKey = "";
-        if (Array.isArray(state.builtin.jev?.profiles)) {
-          const orProf = state.builtin.jev.profiles.find((p) => (p.url || "").startsWith("https://openrouter.ai"));
-          if (orProf) orProf.key_set = false;
-        }
-        if (state.builtin.jev) state.builtin.jev.key_set = false;
       }
       if (typeof body.dry_run_max_feed_mm_min === "number") dryRunState.max_feed_mm_min = body.dry_run_max_feed_mm_min;
       if (typeof body.laser_dry_run_enabled === "boolean") dryRunState.enabled = body.laser_dry_run_enabled;
@@ -1187,14 +966,6 @@ try {
     await dialog.waitFor();
     const id = await dialog.getAttribute("aria-labelledby");
     await dialog.getByRole("button", { name: button, exact: true }).click();
-    await page.locator(`[aria-labelledby="${id}"]`).waitFor({ state: "detached" });
-  };
-  const cancelDiscardDialog = async () => {
-    const dialog = page.getByRole("alertdialog");
-    await dialog.waitFor();
-    assert.match(await dialog.innerText(), /有未保存的改动，切换后会丢弃，继续吗？/);
-    const id = await dialog.getAttribute("aria-labelledby");
-    await dialog.locator('[data-dialog-action="cancel"]').click();
     await page.locator(`[aria-labelledby="${id}"]`).waitFor({ state: "detached" });
   };
   const tab = (name) => page.getByRole("tab", { name: new RegExp(`^${name}`) });
@@ -1429,123 +1200,52 @@ try {
   assert.equal(await page.locator("#voice-setup-step-models").getAttribute("data-done"), "false", "未配模型时第 2 步未勾选");
   assert.equal(await page.locator("#voice-setup-step-device").getAttribute("data-done"), "true", "假数据里已有一台允许的设备（立创实战派小智），第 3 步应打勾（未允许设备不打勾由 voiceState 单测覆盖）");
 
-  // 5. 内置大模型：先测试、后保存，只提交这一项；同时验证千问折行地址清理、预设模型立即可见与 sk-sp- 套餐地址一键切换
+  // 5. 语音中心按账本显示状态，录音只交给绑定的百炼账号。
   await tab("模型").click();
   assert.equal(await page.locator("#voice-group-builtin-model-llm > .voice-group-h").getAttribute("aria-expanded"), "true", "未配置大模型时云端大模型卡默认展开");
   assert.equal(await page.locator("#voice-group-builtin-model-asr > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端识别卡默认收起");
   assert.equal(await page.locator("#voice-group-builtin-model-tts > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端合成卡默认收起");
   await openGroup("builtin-model-llm");
-  const llmSave = page.locator("#voice-builtin-model-save-llm");
-  await page.locator("#voice-builtin-model-url-llm").fill("https://maas.qianwenaiapi.com/compatible-mo\n  de/v1");
-  assert.equal(
-    await page.locator("#voice-builtin-model-url-llm").inputValue(),
-    "https://maas.qianwenaiapi.com/compatible-mode/v1",
-    "多行折行粘贴的地址自动清理空白",
-  );
-  await page.locator("#voice-builtin-model-name-llm").click();
-  await page.locator("#voice-builtin-model-options-llm").getByRole("option", { name: /qwen3\.8-flash/ }).waitFor();
-  await page.locator("#voice-builtin-model-key-llm").fill("sk-sp-fake");
-  await page.locator("#voice-builtin-endpoint-mismatch-llm").waitFor();
-  await page.locator("#voice-builtin-fix-endpoint-llm").click();
-  assert.equal(
-    await page.locator("#voice-builtin-model-url-llm").inputValue(),
-    "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
-    "一键切换为千问 Token Plan 套餐专属地址",
-  );
-  // 只填裸域名：列表在 /v1 下读到时提示一键改用带 /v1 的地址（停手 1 秒后自动读取）
-  await page.locator("#voice-builtin-model-url-llm").fill("https://bare.example.test");
-  await page.locator("#voice-builtin-model-key-llm").fill("fake-llm-key");
-  await page.clock.fastForward(1_050);
-  await page.locator("#voice-builtin-use-v1-llm").click();
-  assert.equal(
-    await page.locator("#voice-builtin-model-url-llm").inputValue(),
-    "https://bare.example.test/v1",
-    "一键改用带 /v1 的地址",
-  );
-  await page.locator("#voice-builtin-v1-suggestion-llm").waitFor({ state: "detached" });
-  // 在慢速 `/models` 请求尚未返回期间完成测试与保存，读取按钮不得永久卡在 loading 禁用态
-  await page.locator("#voice-builtin-model-url-llm").fill("https://slow-list.example.test/v1");
-  await page.locator("#voice-builtin-model-key-llm").fill("fake-llm-key");
-  await page.locator("#voice-builtin-model-name-llm").fill("fake-model");
-  state.holdSlowList = true;
-  await page.locator("#voice-builtin-model-fetch-llm").click();
-  await waitUntil(() => Boolean(state.releaseSlowList));
-  // n213：改过的表单只给「测试并使用」，单独的「测试连接」要等内容没改时才出现
-  assert.equal(await page.locator("#voice-builtin-model-test-llm").count(), 0, "表单改过时不并排摆单独的测试按钮");
-  await page.locator("#voice-builtin-model-test-and-use-llm").click();
-  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
-  state.releaseSlowList?.();
-  await flushUi();
-  await page.locator("#voice-builtin-model-test-llm").waitFor();
-  assert.equal(
-    await page.locator("#voice-builtin-model-fetch-llm").isDisabled(),
-    false,
-    "在途 /models 请求被保存打断后不得残留孤立 loading 禁用态",
-  );
-  await page.locator("#voice-builtin-model-url-llm").fill("https://llm.example.test/v1");
-  await page.locator("#voice-builtin-model-key-llm").fill("fake-llm-key");
-  await page.locator("#voice-builtin-model-name-llm").fill("fake-model");
-  assert.equal(await llmSave.count(), 0, "需测云端接口未测试前合并主按钮，不并排摆置灰保存按钮");
-  assert.equal(await page.locator("#voice-builtin-model-test-and-use-llm").isDisabled(), false, "主按钮直接展示可点击的测试并使用");
-  assert.equal(await page.locator("#voice-builtin-model-test-and-use-llm").innerText(), "测试并使用", "主按钮就叫「测试并使用」");
-  // n213：改过的表单只给「测试并使用」，单独的「测试连接」要等内容没改时才出现
-  assert.equal(await page.locator("#voice-builtin-model-test-llm").count(), 0, "表单改过时不并排摆单独的测试按钮");
-  await page.locator("#voice-builtin-model-test-and-use-llm").click();
-  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
-  await page.locator("#voice-builtin-model-test-llm").waitFor();
-  assert.deepEqual(Object.keys(last("voice_builtin_models_save").args.input), ["llm"]);
-  assert.equal(await page.locator("#voice-builtin-model-key-llm").inputValue(), "", "保存后清空密钥");
-  await page.locator("#voice-builtin-model-name-llm").click();
-  assert.equal(
-    await page.locator("#voice-builtin-model-options-llm").getByRole("option", { name: /BareOnly\/Model-7B/ }).count(),
-    0,
-    "切换端点保存后不得把旧端点的模型列表串进新端点缓存",
-  );
-
-  // 5b. 内置语音识别：一键复用大模型地址与密钥，自动读取并筛选出可用于语音识别的模型
-  await openGroup("builtin-model-asr");
-  await page.locator("#voice-builtin-reuse-peer-asr").click();
-  assert.equal(await page.locator("#voice-builtin-model-url-asr").inputValue(), "https://llm.example.test/v1", "一键填入大模型基础地址");
-  await page.locator("#voice-builtin-model-options-asr").getByRole("option").first().waitFor();
-  assert.equal(await page.locator("#voice-builtin-model-options-asr").getByRole("option").count(), 1, "展开时自动筛选出可用于语音识别的 1 个模型");
-  await page.locator("#voice-builtin-model-scope-toggle-asr").click();
-  assert.equal(await page.locator("#voice-builtin-model-options-asr").getByRole("option").count(), 3, "点显示全部可查看服务商返回的全部 3 个模型");
-  await page.locator("#voice-builtin-model-name-asr").fill("sense");
-  assert.equal(await page.locator("#voice-builtin-model-options-asr").getByRole("option").count(), 1, "输入关键词实时筛出目标语音识别模型");
-  await page.locator("#voice-builtin-model-options-asr").getByRole("option", { name: /SenseVoiceSmall/ }).click();
-  assert.equal(await page.locator("#voice-builtin-model-name-asr").inputValue(), "FunAudioLLM/SenseVoiceSmall");
-  // 5b-2. 内置语音合成：一键复用地址、点选模型自动填入默认音色、测试通过后显示“试听语音”按钮；
-  // 误填千问大模型地址时提示一键切换千问 / 百炼原生流式合成，并支持上传本机录音克隆音色自动填入 voice_id
+  assert.match(await page.locator("#voice-registry-banner-llm").innerText(), /未绑定/);
+  assert.equal(await page.locator("#voice-group-builtin-model-llm input").count(), 0);
+  state.builtin.registry_bindings.voice_llm = {
+    binding_mode: "registry_ref", provider_name: "本机", provider_id: "gw", protocol: "local_gateway", model_id: "fake-model", valid: true,
+  };
+  await page.clock.fastForward(4100);
+  await page.locator("#voice-registry-banner-llm").filter({ hasText: "fake-model" }).waitFor();
   await openGroup("builtin-model-tts");
-  await page.locator("#voice-builtin-reuse-peer-tts").click();
-  await page.locator("#voice-builtin-model-options-tts").getByRole("option", { name: /MOSS\/TTS-1/ }).click();
-  assert.equal(await page.locator("#voice-builtin-model-voice-tts").inputValue(), "alloy", "选定合成模型后自动填入默认音色");
-  await page.locator("#voice-builtin-model-test-tts").click(); // 合成要先听再决定存不存：改过表单也保留「测试试听」
-  await page.locator("#voice-builtin-model-play-tts").waitFor();
-  await page.locator("#voice-builtin-model-url-tts").fill("https://maas.qianwenaiapi.com/compatible-mode/v1");
-  await page.locator("#voice-builtin-alibaba-tts-hint-tts").waitFor();
-  await page.locator("#voice-builtin-use-dashscope-tts").click();
-  assert.equal(await page.locator("#voice-builtin-model-kind-tts").inputValue(), "dashscope", "一键切换为千问 / 百炼原生流式接口");
-  assert.equal(await page.locator("#voice-builtin-model-name-tts").inputValue(), "qwen-audio-3.1-tts-flash");
-  assert.equal(await page.locator("#voice-builtin-model-voice-tts").inputValue(), "longanhuan_v3.1");
-  // 切到千问后与预设默认一致，“高级”随之收起；接口地址说明与克隆上传都在里面
-  await openFold("voice-builtin-advanced-tts");
-  assert.match(await page.locator("#voice-group-builtin-model-tts .voice-final").innerText(), /SpeechSynthesizer/);
-  await page.locator("#voice-builtin-model-key-tts").fill("sk-test-dashscope");
+  const clone = page.locator("#voice-dashscope-clone");
+  await clone.getByText("读取复刻音色").click();
+  const voices = clone.getByLabel("绑定复刻音色");
+  await voices.waitFor();
+  const target = { provider_id: "ali", model: "qwen-audio-3.1-tts-flash" };
+  assert.deepEqual(last("voice_builtin_models_list").args, { section: "tts_voices", input: target });
+  assert.equal(await voices.locator("option").count(), 3, "只列出与当前模型匹配的音色");
+  assert.equal(await voices.locator("option").nth(2).isDisabled(), true, "训练中音色不能绑定");
+  state.staleRegistry = true;
+  await voices.selectOption({ index: 1 });
+  await clone.getByRole("alert").filter({ hasText: "账本绑定已变化" }).waitFor();
+  assert.equal(state.ttsWrites, undefined);
+  state.staleRegistry = false;
   await page.locator("#voice-builtin-voice-clone-input-tts").setInputFiles({
     name: "moss-sample.wav",
     mimeType: "audio/wav",
     buffer: Buffer.from("UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=", "base64"),
   });
-  await page.locator("#voice-builtin-model-result-tts").filter({ hasText: "音色克隆成功" }).waitFor();
-  assert.equal(last("voice_builtin_models_test").args.section, "tts_clone");
-  assert.equal(await page.locator("#voice-builtin-model-voice-tts").inputValue(), "qwen-tts-vc-mossclone-voice-001", "克隆完成后自动回填专属音色 ID");
-  assert.equal(await page.locator("#voice-builtin-model-save-tts").isDisabled(), false, "克隆并合成试听通过后可直接保存");
-  await page.locator("#voice-builtin-voice-toggle-tts").click();
-  await page.locator("#voice-builtin-voice-options-tts").getByRole("option", { name: /qwen-tts-vc-mossclone-voice-001/ }).waitFor();
-  await page.locator("#voice-builtin-voice-options-tts").getByRole("option", { name: /qwen-audio-3\.1-tts-plus-moss-pro1/ }).click();
-  assert.equal(await page.locator("#voice-builtin-model-voice-tts").inputValue(), "qwen-audio-3.1-tts-plus-moss-pro1");
-  assert.equal(await page.locator("#voice-builtin-model-name-tts").inputValue(), "qwen-audio-3.1-tts-plus", "点选已有克隆音色时自动同步切换其绑定的目标模型");
+  await clone.getByRole("status").filter({ hasText: "写入账本" }).waitFor();
+  const upload = last("voice_builtin_models_test").args;
+  assert.equal(upload.section, "tts_clone");
+  assert.match(upload.input.audio_base64, /^data:audio\/wav;base64,/);
+  assert.deepEqual(upload.input, { ...target, file_name: "moss-sample.wav", audio_base64: upload.input.audio_base64, speed: 1.25 });
+  assert.deepEqual(state.ttsWrites, [{
+    expected_registry_revision: 7,
+    binding: {
+      mode: "registry_ref", provider_id: "ali", model_id: target.model,
+      expected_binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" },
+      extras: { voice: "qwen-tts-vc-mossclone-voice-001", speed: 1.25 },
+    },
+  }]);
+  await page.locator("#voice-registry-banner-tts").filter({ hasText: "mossclone" }).waitFor();
   // 5c. 顶部四栏自由混搭下拉框（大模型 + 语音识别 + 语音合成 + 拾音判停）：直接在顶部下拉框选本地合成与本地判停，下方卡片仅用于配置模型或下载
   await page.locator("#voice-builtin-mix-select-tts").selectOption("local:kokoro");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为本地语音合成" }).waitFor();
@@ -1561,7 +1261,7 @@ try {
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为内置能量判停" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.vad, false, "可随时切回内置能量判停");
   await page.locator("#voice-builtin-mix-select-tts").selectOption("cloud");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为云端语音合成" }).waitFor();
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为账本模型" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.tts, false, "可随时在顶部下拉框切回云端语音合成");
   // 5d. 顶部五栏按真实语音执行链路排序（拾音判停 -> 语音识别 -> Jev 前置粗筛 -> 大模型 -> 语音合成），且右上角偏好设置不再重复渲染 Jev
   const mixOrder = await page.locator("#voice-builtin-mix-bar .voice-mix-field").evaluateAll((els) => els.map((el) => el.id));
@@ -1595,20 +1295,17 @@ try {
   assert.equal(await page.locator("#voice-builtin-more-tests").evaluate((el) => el.open), false, "连贯试跑完成后自动收起浮层，不遮挡下方结果");
   assert.deepEqual(mixOrder, ["voice-builtin-mix-vad", "voice-builtin-mix-asr", "voice-builtin-mix-jev", "voice-builtin-mix-llm", "voice-builtin-mix-tts"]);
   // 5d-1. 链路栏右上角“测试全部环节”（2026-11-08）：按当前选用逐个测，不通的环节在对应下拉框下方报错。
-  // 此时只保存了大模型：判停为内置能量判停（无需测试）、Jev 关闭（跳过）、识别与合成未配置（报错）、大模型真实请求一次
+  assert.equal(last("voice_builtin_models_test").args.section, "chain");
   const testsBefore = calls.filter((call) => call.command === "voice_builtin_models_test").length;
   await page.locator("#voice-builtin-test-all").click();
-  await page.locator("#voice-builtin-test-summary").filter({ hasText: "2 个环节不通：语音识别、语音合成" }).waitFor();
+  await page.locator("#voice-builtin-test-summary").filter({ hasText: "1 个环节未就绪：语音识别" }).waitFor();
   assert.match(await page.locator("#voice-builtin-test-vad").innerText(), /✓ 内置能量判停，无需测试/);
-  assert.match(await page.locator("#voice-builtin-test-asr").innerText(), /✗ 云端语音识别还没配置/);
+  assert.match(await page.locator("#voice-builtin-test-asr").innerText(), /✗ 语音识别.*未绑定/);
   assert.match(await page.locator("#voice-builtin-test-jev").innerText(), /已关闭，跳过/);
-  assert.match(await page.locator("#voice-builtin-test-llm").innerText(), /✓ .*（180 ms）/);
-  assert.match(await page.locator("#voice-builtin-test-tts").innerText(), /✗ 云端语音合成还没配置/);
+  assert.match(await page.locator("#voice-builtin-test-llm").innerText(), /✓ .*fake-model.*未试跑/);
+  assert.match(await page.locator("#voice-builtin-test-tts").innerText(), /✓ .*百炼.*未试跑/);
   assert.equal(await page.locator("#voice-builtin-test-asr").getAttribute("role"), "alert", "不通的环节作为警示播报");
-  const pipelineCalls = calls.filter((call) => call.command === "voice_builtin_models_test").slice(testsBefore);
-  assert.deepEqual(pipelineCalls.map((call) => call.args.section), ["llm"], "只对已配置的云端环节发起真实测试");
-  assert.equal(pipelineCalls[0].args.input.api_key, "", "密钥留空，由桌面端沿用已保存的密钥");
-  assert.equal(pipelineCalls[0].args.input.model, "fake-model");
+  assert.equal(calls.filter((call) => call.command === "voice_builtin_models_test").length, testsBefore);
   const infoGetsBeforeModal = systemInfoGets;
   await page.getByTitle("系统偏好设置").click();
   await page.locator(".settings-modal").waitFor();
@@ -1616,27 +1313,15 @@ try {
   await flushUi(); // 等偏好设置读完当前系统信息与链路再断言，避免只测到“未读到前不显示”
   assert.equal(await page.locator("#settings-jev").count(), 0, "内置链路下 Jev 由“模型 → Jev”统一管理，右上角偏好设置不重复显示");
   await page.locator(".settings-modal .mat-modal-close").click();
-  await page.locator("#voice-builtin-mix-select-jev").selectOption("jev:typesafe/jev-1.14");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "尚未配置 OpenRouter API Key" }).waitFor();
-  assert.equal(await page.locator("#voice-builtin-jev-voice-enabled").count(), 0, "n69：Jev 语音开关只在顶部第 3 栏，Jev 卡片不再重复一个勾选框");
-  assert.match(await page.locator("#voice-builtin-jev-voice-state").innerText(), /未开启/);
-  assert.match(await page.locator("#voice-group-builtin-model-jev > .voice-group-h").innerText(), /Jev 前置粗筛 · OpenRouter 云端（高级）/);
-  await page.locator("#voice-builtin-apikey-jev").fill("sk-or-test-jev");
+  await openGroup("builtin-model-jev");
   await page.locator("#voice-builtin-jev-feedback-enabled").check();
-  // n213 ⑤：改了密钥时 Jev 也只有一个主按钮「测试并保存」，没改密钥 / 模型时才单独给「测试连接」
-  assert.equal(await page.locator("#voice-builtin-model-test-jev").count(), 0, "改了密钥时不并排摆单独的测试按钮");
-  assert.equal(await page.locator("#voice-builtin-model-test-and-save-jev").innerText(), "测试并保存", "Jev 主按钮叫「测试并保存」");
-  assert.equal(await page.locator("#voice-builtin-model-save-jev").count(), 0, "测试前不并排摆置灰的保存按钮");
-  await page.locator("#voice-builtin-model-test-and-save-jev").click();
-  await page.locator("#voice-group-builtin-model-jev [role=status]").filter({ hasText: "已保存Jev 决策模型" }).waitFor();
-  assert.equal(last("voice_builtin_models_test").args.section, "jev", "测试并保存先真实测试");
-  assert.equal(last("voice_builtin_models_save").args.input.jev.feedback_enabled, true, "测试通过后保存带上加工反馈判断");
-  assert.equal(await page.locator("#voice-builtin-jev-advanced").evaluate((el) => el.open), false, "默认官方地址与内置预设模型时，Jev 的“高级”默认收起");
-  await page.locator("#voice-builtin-mix-select-jev").selectOption("jev:typesafe/jev-1.13");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为 Jev 决策（typesafe/jev-1.13）" }).waitFor();
-  assert.equal(last("voice_local_save").args.settings.jev_filter_enabled, true);
-  assert.equal(last("voice_local_save").args.settings.jev_model, "typesafe/jev-1.13");
+  await page.locator("#voice-jev-detail-result").waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { jev_feedback_enabled: true });
+  await page.locator("#voice-builtin-jev-filter-enabled").check();
+  await page.waitForFunction(() => document.querySelector("#voice-builtin-mix-select-jev")?.value === "cloud");
+  assert.deepEqual(last("voice_local_save").args.settings, { jev_filter_enabled: true });
   // 5d-2. 本地 OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 自由混搭：未下载项引导到下载区，已安装项可在顶部下拉或行内一键选用并展示硬件加速提示
+  await page.locator("#voice-builtin-mix-select-jev").focus();
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:onejev_1_6_9b");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "尚未下载" }).waitFor();
   // 2026-11-25：直接跳到这个模型那一行、聚焦它的“下载”按钮并高亮，不只是展开整个分组
@@ -1653,14 +1338,14 @@ try {
   // n213 ④：Jev 模型包表只管下载，选用只在顶部第 3 栏；表里只留一个去 Jev 设置的跳转
   assert.equal(await page.locator("#voice-local-pick-onejev_1_6_0_8b").count(), 0, "Jev 模型包表不再有“去顶部选用”按钮");
   await page.locator("#voice-local-jev-goto").click();
-  await page.locator("#voice-builtin-jev-source").waitFor();
+  await page.locator("#voice-registry-banner-jev").waitFor();
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:onejev_1_6_0_8b");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "OneJev 1.6 0.8B" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.jev_model, "onejev_1_6_0_8b");
   assert.equal(await page.locator("#voice-builtin-mix-select-jev").inputValue(), "local:onejev_1_6_0_8b");
   assert.equal(await page.locator("#voice-group-builtin-model-jev > .voice-group-h").getAttribute("aria-expanded"), "false", "切到本地 Jev 后自动收起无未保存改动的云端 Jev 卡");
   await openGroup("builtin-model-jev");
-  assert.match(await page.locator("#voice-builtin-jev-voice-state").innerText(), /已开启（用本地模型）/, "Jev 卡片只读显示顶部开关的状态");
+  assert.equal(await page.locator("#voice-builtin-jev-filter-enabled").isChecked(), true);
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:onejev_1_6_4b");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "OneJev 1.6 4B" }).filter({ hasText: "Apple Metal GPU 加速" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.jev_model, "onejev_1_6_4b");
@@ -1705,7 +1390,7 @@ try {
   const modelHeadings = await page.locator("#voice-builtin-models-panel > .voice-section-h").allInnerTexts();
   assert.deepEqual(
     modelHeadings,
-    ["云端与自建服务（密钥只存本机）", "本地模型与声音克隆（断网 / 本机推理）", "对话体验"],
+    ["云端与自建服务", "本地模型与声音克隆（断网 / 本机推理）", "对话体验"],
     "模型标签三段小节标题齐全",
   );
   assert.equal(await page.locator("#voice-panel-features #voice-group-vision").count(), 0, "视觉理解从扩展移到模型标签");
@@ -1822,8 +1507,8 @@ try {
     assert.equal(await page.locator(hidden).isVisible(), false, `${hidden} 收在“更多设置”里，首屏不出现`);
   }
   assert.equal(await page.locator("#voice-experience-accuracy").getAttribute("open"), null, "识别准确度默认收起");
-  assert.equal(await page.locator("#voice-llm-fast-reply").count(), 0, "当前已保存的非兼容测试域名不显示快速回答开关");
-  state.builtin.models.llm.url = "https://openrouter.ai/api/v1";
+  assert.equal(await page.locator("#voice-llm-fast-reply").count(), 0, "当前已保存的本机网关不显示快速回答开关");
+  state.builtin.registry_bindings.voice_llm.protocol = "openrouter";
   await openFold("voice-local-advanced");
   await page.locator("#voice-local-colab-bridge > summary").click();
   await page.locator("#voice-colab-cli-refresh").click();
@@ -1882,18 +1567,18 @@ try {
   assert.equal(state.builtin.local.settings.tts_speed ?? 1, 1, "本地模型的未保存改动没有被一起提交");
   assert.ok(await page.locator("#voice-group-local-models .voice-dirty").isVisible(), "本地模型仍显示未保存");
   // 6b. 顶部切换开启 Jev 后再修改并保存语音体验其他字段，绝不把 Jev 开关覆盖回旧值 false
-  await page.locator("#voice-builtin-mix-select-jev").selectOption("jev:typesafe/jev-1.14");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为 Jev 决策（typesafe/jev-1.14）" }).waitFor();
+  await page.locator("#voice-builtin-mix-select-jev").selectOption("cloud");
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为账本模型（jev-latest）" }).waitFor();
   assert.match(await page.locator("#voice-experience-jev-line").innerText(), /Jev 粗筛：已开启（云端模型）/);
   // n213 ④ + B3：Jev 细项在 Jev 组里勾选即生效，只提交这一项，不带对话体验里未保存的改动
   await openGroup("builtin-model-jev");
   await openFold("voice-builtin-jev-details");
   await page.locator("#voice-jev-suboptions").waitFor();
   await page.locator("#voice-jev-tool-prune").uncheck();
-  await page.locator("#voice-jev-detail-result").filter({ hasText: "已保存Jev 细项" }).waitFor();
+  await page.locator("#voice-jev-detail-result").filter({ hasText: "已保存Jev 设置" }).waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { jev_tool_prune: false }, "Jev 细项勾选即存，只提交这一项");
   await page.locator("#voice-jev-tool-prune").check();
-  await page.locator("#voice-jev-detail-result").filter({ hasText: "已保存Jev 细项" }).waitFor();
+  await page.locator("#voice-jev-detail-result").filter({ hasText: "已保存Jev 设置" }).waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { jev_tool_prune: true });
   await page.locator("#voice-barge-in-mode").selectOption("auto");
   await page.locator("#voice-barge-in-ms").waitFor();
@@ -1941,13 +1626,13 @@ try {
   await page.locator("#voice-experience-save").click();
   await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已立即生效，无需重启" }).waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { persona_risk_notes: false });
-  // 6f. n74 / n229 P1：视觉理解默认 auto（优先专用本地/云端，未配继承对话大模型）；切云端显示地址与密钥，切本地隐藏并校验下载态
+  // 视觉只保存本地设置，测试只针对已生效目标。
   await openGroup("vision");
   assert.equal(await page.locator("#voice-vision-source").inputValue(), "auto", "未配置视觉时默认显示为自动模式（总开关仍关闭）");
   await page.locator("#voice-vision-auto-resolved").filter({ hasText: /优先使用已下载的本地视觉模型.*Qwen3-VL · 4B/ }).waitFor();
   await page.locator("#voice-vision-source").selectOption("cloud");
-  assert.equal(await page.locator("#voice-vision-key-input").count(), 1, "云端视觉显示密钥输入框");
-  assert.equal(await page.locator("#voice-vision-url").count(), 1, "云端视觉显示地址输入框");
+  assert.equal(await page.locator("#voice-vision-key-input, #voice-vision-url").count(), 0);
+  await page.locator("#voice-registry-goto-vision").waitFor();
   await page.locator("#voice-vision-source").selectOption("local");
   assert.equal(await page.locator("#voice-vision-local-model").inputValue(), "qwen3_vl_4b", "切到本地时优先选已下载的模型");
   assert.equal(await page.locator("#voice-vision-key-input").count(), 0, "本地视觉不显示云端密钥输入框");
@@ -1957,22 +1642,18 @@ try {
   await page.locator("#voice-vision-local-model").selectOption("qwen3_vl_4b");
   assert.equal(await page.locator("#voice-vision-local-missing").count(), 0);
   await page.locator("#voice-vision-enabled").check();
-  // 对齐识别 / 大模型 / 合成 / Jev：改过内容且启用时主按钮为「测试并使用」（先测内存草稿，通过后才保存）
-  assert.equal(await page.locator("#voice-vision-save").innerText(), "测试并使用", "视觉的主按钮对齐为测试并使用");
-  const visionCallsBefore = calls.length;
+  const beforeVision = calls.length;
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
-  await page.locator("#voice-group-vision").getByText(/测试通过（120 ms）/).waitFor();
-  const visionSeqCalls = calls
-    .slice(visionCallsBefore)
-    .filter((call) => call.command === "voice_vision_test" || call.command === "voice_vision_save");
-  assert.equal(visionSeqCalls[0]?.command, "voice_vision_test", "先拿草稿发起看图测试");
-  assert.equal(visionSeqCalls[0]?.args?.input?.settings?.local_model, "qwen3_vl_4b", "测试请求携带当前未保存的草稿");
-  assert.equal(visionSeqCalls[1]?.command, "voice_vision_save", "草稿测试通过后再落盘保存");
+  await page.locator("#voice-vision-test").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "测试通过" }).waitFor();
+  assert.deepEqual(calls.slice(beforeVision).filter((c) => ["voice_vision_test", "voice_vision_save"].includes(c.command)).map((c) => c.command),
+    ["voice_vision_save", "voice_vision_test"]);
+  assert.deepEqual(last("voice_vision_test").args, {});
   const visionSaved = last("voice_vision_save").args.input;
   assert.equal(visionSaved.settings.local_model, "qwen3_vl_4b");
   assert.equal(visionSaved.settings.use_dialog_llm, false);
-  assert.equal(visionSaved.key.action, "keep", "本地视觉不改密钥");
+  assert.deepEqual(Object.keys(visionSaved), ["settings"]);
   assert.match(await page.locator("#voice-group-vision > .voice-group-h").innerText(), /本地 Qwen3-VL · 4B/);
   await page.locator("#voice-vision-source").selectOption("dialog");
   assert.equal(await page.locator("#voice-vision-local-model").count(), 0, "切到对话大模型后不再显示本地模型");
@@ -1996,7 +1677,7 @@ try {
   // 且后端返回 resolved_target 时，自动模式提示优先以后端 resolved_target 为准
   state.vision.resolved_target = { kind: "cloud", model: "qwen3-vl-plus", label: "百炼专用视觉", reason: null };
   await page.locator("#voice-vision-source").selectOption("auto");
-  await page.locator("#voice-vision-save-only").click();
+  await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
   assert.equal(
     last("voice_vision_save").args.input.settings.keep_in_history,
@@ -2007,7 +1688,7 @@ try {
   state.vision.dialog_llm = prevDialogLlm;
   state.vision.resolved_target = prevResolvedTarget;
   await page.locator("#voice-vision-source").selectOption("local");
-  await page.locator("#voice-vision-save-only").click();
+  await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
 
   // 6g. 点击合成模型包名称弹出语言包与本机缓存音色试听弹窗，支持筛选、播放缓存试听、一键选用音色且不误带未保存的 tts_speed 草稿，按 Escape 关闭
@@ -2082,41 +1763,23 @@ try {
   await page.locator("#voice-local-clone-summary").filter({ hasText: "还没上传" }).waitFor();
   await page.locator("#voice-builtin-mix-select-tts").selectOption("local:kokoro");
 
-  // 6i. 自建 IndexTTS / GPT-SoVITS 指向本机时给出一键改用本机声音克隆；检测没列出的引擎要说明原因并给出下一步
+  // 本机声音克隆引擎的检测、重检与选用。
   const qwenOnly = { engine: "qwen", backend: "cuda", reason: "显存足够，可尝试 CUDA 加速" };
   const indexCandidate = { engine: "index_tts", backend: "cuda", reason: "显存足够，可尝试 CUDA 加速" };
   await page.evaluate(() => {
-    window.__copiedStartCommand = "";
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async (txt) => { window.__copiedStartCommand = String(txt); } },
-    });
     window.__MOSS_MANAGED_CLONE_RESCAN_MS = 200;
   });
-  await openGroup("builtin-model-tts");
-  await page.locator("#voice-builtin-preset-tts-indextts-tts").click();
-  await confirmDialog("继续"); // 上面的千问草稿还没保存，切换预设要先确认丢弃
-  assert.equal(await page.locator("#voice-builtin-model-url-tts").inputValue(), "http://127.0.0.1:9881", "IndexTTS 预设仍默认本机 9881");
-  const loopbackHint = page.locator("#voice-builtin-loopback-hint-tts");
-  await loopbackHint.waitFor();
-  assert.match(await loopbackHint.innerText(), /这台电脑就能跑 IndexTTS，不用手动起服务/);
-  assert.equal(await page.locator("#voice-builtin-model-save-tts").isDisabled(), false, "提示不阻止保存");
-  assert.equal(await page.locator("#voice-builtin-model-test-tts").isDisabled(), false, "提示不阻止测试");
-  // 检测列出 IndexTTS 时，点按钮展开本机声音克隆并预选 IndexTTS
   state.cloneDetect = { candidates: [qwenOnly, indexCandidate], index_fix: null, index_note: "", qwen_note: "" };
   if ((await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded")) === "true") {
     await page.locator("#voice-group-managed-clone > .voice-group-h").click();
   }
   assert.equal(await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded"), "false");
-  await page.locator("#voice-builtin-use-managed-clone-tts").click();
+  await openGroup("managed-clone");
+  await cloneSetup.getByLabel("本机引擎").selectOption("index_tts");
   assert.equal(await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded"), "true", "点按钮后展开本机声音克隆");
   await cloneSetup.getByLabel("本机引擎").waitFor();
   await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "index_tts");
   assert.equal(await cloneSetup.getByText(/未列出/).count(), 0, "两个引擎都在候选里时不提示未列出");
-  // 已展开状态下再次请求，选择也随之切换（事件路径）
-  await cloneSetup.getByLabel("本机引擎").selectOption("qwen");
-  await page.locator("#voice-builtin-use-managed-clone-tts").click();
-  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "index_tts");
   // 只剩 Qwen 且显卡空闲显存不足：说明原因、自动重检，条件好转后 IndexTTS 自己出现，已选引擎不被打断
   state.cloneDetect = {
     candidates: [qwenOnly],
@@ -2159,17 +1822,6 @@ try {
   await cloneSetup.getByText("IndexTTS 未列出：IndexTTS 只支持 Windows").waitFor();
   await cloneSetup.getByText("Qwen3-TTS 未列出：空闲内存不足").waitFor();
   state.cloneDetect = null;
-  // GPT-SoVITS 预设：给出启动命令（端口取自地址）、可复制，同样能改用本机声音克隆（不指定引擎）
-  await page.locator("#voice-builtin-preset-tts-gpt-sovits-tts").click();
-  assert.equal(await page.locator("#voice-builtin-model-url-tts").inputValue(), "http://127.0.0.1:9880", "GPT-SoVITS 预设仍默认本机 9880");
-  await loopbackHint.getByText("这台电脑可以一键准备 GPT-SoVITS，不用手动安装").waitFor();
-  assert.equal(await page.locator("#voice-builtin-loopback-command-tts").innerText(), "python api_v2.py -a 127.0.0.1 -p 9880");
-  await page.locator("#voice-builtin-copy-start-command-tts").click();
-  await page.locator("#voice-builtin-copy-start-command-tts").filter({ hasText: "已复制" }).waitFor();
-  assert.equal(await page.evaluate(() => window.__copiedStartCommand), "python api_v2.py -a 127.0.0.1 -p 9880");
-  await loopbackHint.getByText("已自己装好 GPT-SoVITS？在它的目录运行：").waitFor();
-  assert.equal((await page.locator("#voice-builtin-use-managed-clone-tts").innerText()).trim(), "改用本机 GPT-SoVITS");
-  // 一键改用：展开本机声音克隆并预选 GPT-SoVITS v2ProPlus（有 NVIDIA 驱动偏旧，只能用 CPU；v5 需要原话）
   const gptV2 = { engine: "gpt_sovits", backend: "cpu", reason: "没有可用显卡，用 CPU 合成" };
   const gptV5 = { engine: "gpt_sovits_v5", backend: "cpu", reason: "没有可用显卡，用 CPU 合成" };
   state.cloneDetect = {
@@ -2184,7 +1836,8 @@ try {
   };
   await page.locator("#voice-group-managed-clone > .voice-group-h").click();
   assert.equal(await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded"), "false");
-  await page.locator("#voice-builtin-use-managed-clone-tts").click();
+  await openGroup("managed-clone");
+  await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits");
   assert.equal(await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded"), "true");
   await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits");
   const engineOptions = await cloneSetup.locator("select option").allInnerTexts();
@@ -2305,9 +1958,6 @@ try {
   assert.equal(await cloneSetup.locator("#voice-managed-clone-upload input[type=file]").count(), 1, "检测失败时仍显示参考录音上传");
   state.cloneDetectError = null;
   state.cloneDetect = null;
-  await page.locator("#voice-builtin-model-url-tts").fill("http://192.168.1.50:9880");
-  await page.waitForFunction(() => !document.querySelector("#voice-builtin-loopback-hint-tts"));
-  assert.equal(await page.locator("#voice-builtin-clone-guide-tts").count(), 1, "指向局域网其他机器时保留原有说明");
 
   // 6j. 跨路由状态恢复与后台加载提示：离开 /voice 再回来保留试听启用条、默认选已启用引擎，加载中提示在就绪后消失
   const leaveAndReturnToVoiceClone = async () => {
@@ -3580,7 +3230,7 @@ try {
   assert.equal(last("voice_builtin_models_test").args.section, "chain");
   assert.equal(last("voice_builtin_models_test").args.input.local_override.asr_model, "sense_voice");
   // n231：真机对话轮次到达后自动顶掉试跑估算，取最近轮次中位数作主显示（悬停看最慢与估算）；再点测一下也不冲掉真机实测
-  const activeLlmModel = state.builtin.models.llm.model;
+  const activeLlmModel = state.builtin.registry_bindings.voice_llm.model_id;
   const echokitComboKey = `silero_vad_v6|-|sense_voice|kokoro@${activeLlmModel}`;
   state.builtin.current_combo_key = echokitComboKey;
   state.builtin.scheme_latencies = {
@@ -3627,355 +3277,36 @@ try {
   await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 1.9 秒开口（最近 2 轮中位数）" }).waitFor();
   assert.equal(await page.locator("#voice-builtin-mix-select-asr").inputValue(), "local:sense_voice", "套用方案后顶部链路栏同步显示所选识别模型");
 
-  // 8b. n189：云端多供应商保存、厂商预设一键填入与最上方下拉框直接切换（不覆盖原有供应商）
-  await openGroup("builtin-model-llm");
-  assert.equal(state.builtin.models.llm.profiles.length, 1, "原有单条大模型配置保留为第 1 条");
-  await page.locator("#voice-builtin-preset-llm-ark").click();
-  await page.locator("#voice-builtin-profile-new-tag-llm").waitFor();
-  // n213 ⑤：选了厂商预设只要填密钥，地址 / 模型 / 备注名收在“高级”里（与预设一致时默认收起）
-  assert.equal(await page.locator("#voice-builtin-advanced-llm").evaluate((el) => el.open), false, "选了预设且没改默认，“高级”默认收起");
-  assert.equal(await page.locator("#voice-builtin-model-key-llm").isVisible(), true, "密钥在首屏");
-  assert.equal(await page.locator("#voice-builtin-model-url-llm").isVisible(), false, "地址收在“高级”里");
-  assert.equal(await page.locator("#voice-builtin-model-name-llm").isVisible(), false, "模型收在“高级”里");
-  await openFold("voice-builtin-advanced-llm");
-  assert.equal(await page.locator("#voice-builtin-model-url-llm").inputValue(), "https://ark.cn-beijing.volces.com/api/v3", "点火山方舟预设自动启动新建供应商并填入地址");
-  assert.equal(await page.locator("#voice-builtin-model-name-llm").inputValue(), "doubao-seed-2-0-mini-260215", "自动填入推荐模型");
-  await page.locator("#voice-builtin-model-key-llm").fill("sk-ark-second-key");
-  // n213 ⑤：「测试并使用」= 测试 → 保存 → 设为当前使用（这个显式按钮是用户的选择；普通保存仍只存不切换，n211）
-  await page.locator("#voice-builtin-model-test-and-use-llm").click();
-  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已设为当前使用" }).waitFor();
-  assert.equal(state.builtin.models.llm.profiles.length, 2, "保存后并存两套云端大模型配置");
-  const arkProfileId = state.builtin.models.llm.profiles.find((p) => p.id !== "default").id;
-  assert.equal("active_profile" in last("voice_builtin_models_save").args.input.llm, false, "n211：保存请求本身仍不带 active_profile，切换走单独的设为当前使用");
-  assert.deepEqual(last("voice_local_save").args.settings, { llm_active_profile: arkProfileId }, "「测试并使用」保存后把它设为当前使用");
-  assert.equal(state.builtin.models.llm.active_id, arkProfileId, "测试并使用后当前用火山方舟");
-  assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), `cloud:${arkProfileId}`, "顶部下拉同步选中火山方舟");
-  // 切回第 1 家后，单独的「设为当前使用」仍可把备用供应商切回来
-  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:default");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为云端" }).waitFor();
-  await page.locator(`#voice-builtin-profile-item-llm-${arkProfileId}`).click();
-  await page.locator("#voice-builtin-profile-activate-llm").click();
-  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已切换当前使用" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { llm_active_profile: arkProfileId }, "点「设为当前使用」切到火山方舟");
-  assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), `cloud:${arkProfileId}`, "顶部第 4 栏下拉框同步选中火山方舟");
-  const llmMixOptions = await page.locator("#voice-builtin-mix-select-llm option").allInnerTexts();
-  assert.equal(llmMixOptions.length, 3, `顶部大模型下拉列出 2 条已存供应商 + 新增入口：${llmMixOptions.join(" | ")}`);
-  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:default");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为云端" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { llm_active_profile: "default" }, "顶部下拉一键切回第 1 家供应商");
-  assert.equal(state.builtin.models.llm.model, "fake-model", "激活模型立即切回第 1 家且第 2 家仍保留");
-  assert.equal(state.builtin.models.llm.profiles.length, 2);
-
-  // n190：编辑备用供应商不切走正在使用的 default、保存后停在备用胶囊；有未保存改动时切胶囊/预设/新增弹确认；点同源预设也新建不覆盖
-  await page.locator(`#voice-builtin-profile-item-llm-${arkProfileId}`).click();
-  await openFold("voice-builtin-advanced-llm");
-  await page.locator("#voice-builtin-profile-label-llm").fill("火山备用已改名");
-  await page.locator("#voice-builtin-profile-item-llm-default").click();
-  await cancelDiscardDialog();
-  assert.equal(await page.locator("#voice-builtin-profile-label-llm").inputValue(), "火山备用已改名", "取消丢弃确认后保持备用草稿不变");
-  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:__new__");
-  await cancelDiscardDialog();
-  assert.equal(await page.locator("#voice-builtin-profile-label-llm").inputValue(), "火山备用已改名", "顶部新增取消后不丢弃草稿");
-  await page.locator("#voice-builtin-preset-llm-ark").click();
-  await cancelDiscardDialog();
-  assert.equal(await page.locator("#voice-builtin-profile-label-llm").inputValue(), "火山备用已改名", "预设取消后不覆盖草稿");
-  assert.equal(await page.locator("#voice-builtin-model-save-llm").innerText(), "只保存", "只改备注名时可以「只保存」");
-  await page.locator("#voice-builtin-model-save-llm").click();
-  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
-  assert.equal("active_profile" in last("voice_builtin_models_save").args.input.llm, false, "编辑备用供应商保存不带 active_profile");
-  assert.equal(state.builtin.models.llm.active_id, "default", "修改备用名字不切走正在用的 default");
-  assert.equal(await page.locator(`#voice-builtin-profile-item-llm-${arkProfileId}`).getAttribute("aria-selected"), "true", "保存后停在刚编辑的备用供应商胶囊");
-  await page.locator("#voice-builtin-preset-llm-ark").click();
-  await page.locator("#voice-builtin-profile-new-tag-llm").waitFor();
-  await page.locator("#voice-builtin-profile-cancel-new-llm").click();
-
-  // 点选固定地址厂商预设 → 展开高级 → 在地址框连续逐字输入：输入框留在高级原位不卸载重挂、焦点不丢、输入值完整、高亮回退自定义
-  if (await page.locator("#voice-builtin-advanced-llm").evaluate((el) => el.open)) {
-    await page.locator("#voice-builtin-advanced-llm > summary").click();
-    await page.waitForFunction(() => document.getElementById("voice-builtin-advanced-llm")?.open === false);
-  }
-  await page.locator("#voice-builtin-preset-llm-deepseek").click();
-  await page.locator("#voice-builtin-profile-new-tag-llm").waitFor();
-  assert.match(await page.locator("#voice-builtin-preset-llm-deepseek").getAttribute("class"), /is-active/);
-  assert.equal(await page.locator("#voice-builtin-advanced-llm").evaluate((el) => el.open), false);
-  await openFold("voice-builtin-advanced-llm");
-  const llmUrlInput = page.locator("#voice-builtin-model-url-llm");
-  assert.equal(
-    await llmUrlInput.evaluate((el) => Boolean(el.closest("#voice-builtin-advanced-llm"))),
-    true,
-    "选定厂商预设后地址框位于高级折叠内",
-  );
-  await llmUrlInput.selectText();
-  await page.keyboard.type("https://gw.example.test/v1");
-  assert.equal(
-    await page.evaluate(() => document.activeElement?.id),
-    "voice-builtin-model-url-llm",
-    "连续输入多字符期间地址框保持焦点不丢失",
-  );
-  assert.equal(
-    await llmUrlInput.evaluate((el) => Boolean(el.closest("#voice-builtin-advanced-llm"))),
-    true,
-    "地址偏离预设后输入框仍留在高级折叠原位，不跳到主区",
-  );
-  assert.equal(await llmUrlInput.inputValue(), "https://gw.example.test/v1", "连续按键输入的全部字符完整保留");
-  assert.match(await page.locator("#voice-builtin-preset-llm-custom").getAttribute("class"), /is-active/, "地址偏离后预设胶囊回退高亮自定义");
-  assert.doesNotMatch(await page.locator("#voice-builtin-preset-llm-deepseek").getAttribute("class"), /is-active/);
-  await page.locator("#voice-builtin-profile-cancel-new-llm").click();
-
-  // 满 16 个供应商时：预设按钮禁用并提示“最多 16 个，先删一个”，顶部下拉隐藏“+ 新增云端供应商…”
-  const savedTwoLlm = structuredClone(state.builtin.models.llm.profiles);
-  state.builtin.models.llm.profiles = Array.from({ length: 16 }, (_, i) => ({
-    id: i === 0 ? "default" : `llm_p${i + 1}`,
-    name: `厂商${i + 1}`,
-    kind: "openai",
-    url: "https://api.deepseek.com/v1",
-    model: "fake-model",
-    key_set: true,
-  }));
-  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:default");
-  await page.locator("#voice-builtin-vendor-presets-llm").filter({ hasText: "最多 16 个，先删一个" }).waitFor();
-  assert.equal(await page.locator("#voice-builtin-preset-llm-ark").isDisabled(), true, "满 16 个时预设按钮禁用");
-  assert.equal(
-    await page.locator("#voice-builtin-preset-llm-ark").getAttribute("title"),
-    "最多 16 个，先删一个",
-  );
-  assert.equal(
-    await page.locator('#voice-builtin-mix-select-llm option[value="cloud:__new__"]').count(),
-    0,
-    "满 16 个时顶部下拉隐藏新增入口",
-  );
-  state.builtin.models.llm.profiles = savedTwoLlm;
-  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:default");
-
-  // 视觉理解多云端供应商：一键预设保存两家并在看图来源下拉框切换；点胶囊不标脏、预设一律新建
-  await openGroup("vision");
-  await page.locator("#voice-vision-source").selectOption("cloud");
-  await page.locator("#voice-vision-preset-custom").click();
-  assert.match(await page.locator("#voice-vision-preset-custom").getAttribute("class"), /is-active/, "点视觉「自定义」空地址也高亮");
-  await page.locator("#voice-vision-source").selectOption("local");
-  assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 0, "空预设未填任何内容时切回本地来源不误弹丢弃确认");
-  await page.locator("#voice-vision-source").selectOption("cloud");
-  await page.locator("#voice-vision-preset-bailian-vl").click();
-  assert.match(await page.locator("#voice-vision-preset-bailian-vl").getAttribute("class"), /is-active/, "点百炼视觉高亮预设胶囊");
-  await page.locator("#voice-vision-key-input").fill("sk-vl-bailian");
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
-  await page.locator("#voice-vision-key-clear-toggle").click();
-  assert.match(await page.locator("#voice-vision-key-clear-toggle").innerText(), /保留原密钥/);
-  await page.locator("#voice-vision-preset-ark-vl").click();
-  await confirmDialog("继续");
-  await page.locator("#voice-vision-profile-new-tag").waitFor();
-  assert.equal(await page.locator("#voice-vision-key-clear-toggle").count(), 0, "切换新建预设后不残留清除密钥状态");
-  // 草稿填错密钥时「测试并使用」只报错、不调用保存，已存的百炼主力保持完好
-  const savesBeforeBadDraft = calls.filter((call) => call.command === "voice_vision_save").length;
-  await page.locator("#voice-vision-key-input").fill("sk-vl-bad");
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=alert]").filter({ hasText: "请核对模型和密钥" }).waitFor();
-  assert.equal(
-    calls.filter((call) => call.command === "voice_vision_save").length,
-    savesBeforeBadDraft,
-    "视觉草稿测试失败绝不调用保存覆盖旧配置",
-  );
-  assert.equal(state.vision.profiles.length, 1, "草稿测试失败后原供应商仍完好保留");
-  assert.equal(state.vision.active_id, "default");
-  await page.locator("#voice-vision-key-input").fill("sk-vl-ark");
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
-  assert.equal(state.vision.profiles.length, 2, "视觉理解并存两家云端供应商");
-  await page.locator("#voice-vision-profile-item-default").click();
-  assert.equal(await page.locator("#voice-vision-save").isDisabled(), true, "点视觉胶囊只切换编辑对象、不算有未保存改动");
-  await page.locator("#voice-group-vision").getByRole("button", { name: "测试模型" }).click();
-  assert.equal(last("voice_vision_test").args?.input?.profile_id, "default", "点选非激活胶囊后点「测试模型」测当前展示胶囊");
-  assert.equal("active_profile" in (last("voice_vision_test").args?.input?.settings || {}), false, "测试非激活胶囊时剥离 settings.active_profile 避免编号冲突");
-  await page.locator("#voice-vision-preset-bailian-vl").click();
-  await page.locator("#voice-vision-profile-new-tag").waitFor();
-  await page.locator("#voice-vision-cancel-new").click();
-  await page.locator("#voice-vision-source").selectOption("cloud:default");
-  assert.equal(await page.locator("#voice-vision-model").inputValue(), "qwen3-vl-plus", "下拉框切回百炼视觉自动带出对应模型");
-  // 下拉切换来源后顺手点另一枚胶囊仅查看、未改胶囊字段：点「测试并使用」仍以来源下拉选定的 default 为准
-  const arkVisionPid = state.vision.profiles.find((p) => p.id !== "default").id;
-  await page.locator(`#voice-vision-profile-item-${arkVisionPid}`).click();
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
-  assert.equal(state.vision.active_id, "default", "点选其他胶囊查看不覆盖来源下拉选定的供应商");
-
-  // V1：启用状态下编辑备用供应商（即使备用暂时不通），点次按钮「只保存」不发测试、不改当前激活供应商
-  await page.locator(`#voice-vision-profile-item-${arkVisionPid}`).click();
-  await page.locator("#voice-vision-key-input").fill("sk-vl-bad");
-  await page.locator("#voice-vision-save-only").waitFor();
-  await page.locator("#voice-vision-backup-save-hint").waitFor();
-  const visionTestsBeforeSaveOnly = calls.filter((call) => call.command === "voice_vision_test").length;
-  await page.locator("#voice-vision-save-only").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "当前使用不变" }).waitFor();
-  assert.equal(
-    calls.filter((call) => call.command === "voice_vision_test").length,
-    visionTestsBeforeSaveOnly,
-    "点「只保存」跳过连接测试直接落盘",
-  );
-  assert.equal(last("voice_vision_save").args?.input?.profile_id, arkVisionPid, "「只保存」写入正在编辑的备用供应商");
-  assert.equal("active_profile" in (last("voice_vision_save").args?.input || {}), false, "「只保存」不携带 active_profile");
-  assert.equal(state.vision.active_id, "default", "编辑备用供应商点「只保存」后当前供应商保持不变");
-
-  // V4：表单修改立即清除旧测试结果；测试期间表单被改时跳过保存并明确提示未保存（不误显“测试通过”）
-  await page.locator("#voice-vision-key-input").fill("sk-vl-bad");
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=alert]").filter({ hasText: "请核对模型和密钥" }).waitFor();
-  await page.locator("#voice-vision-model").fill("doubao-1-5-vision-pro-32k");
-  assert.equal(
-    await page.locator("#voice-group-vision [role=alert]").filter({ hasText: "请核对模型和密钥" }).count(),
-    0,
-    "修改表单字段立即清除旧的测试结果提示",
-  );
-  await page.locator("#voice-vision-key-input").fill("sk-vl-ark-renewed");
-  await page.locator("#voice-vision-profile-label").fill("并发改表触发");
-  await page.evaluate(() => {
-    const origInvoke = window.__TAURI__.core.invoke;
-    window.__TAURI__.core.invoke = (command, args) => {
-      const pending = origInvoke(command, args);
-      if (command === "voice_vision_test" && args?.input?.name === "并发改表触发") {
-        window.__TAURI__.core.invoke = origInvoke;
-        const labelInput = document.getElementById("voice-vision-profile-label");
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-        setter?.call(labelInput, "并发改表已变");
-        labelInput?.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-      return pending;
-    };
-  });
-  const savesBeforeRace = calls.filter((call) => call.command === "voice_vision_save").length;
-  await page.locator("#voice-vision-save").click();
-  await page
-    .locator("#voice-group-vision [role=alert]")
-    .filter({ hasText: "测试期间表单已修改，未保存，请再点一次" })
-    .waitFor();
-  assert.equal(
-    await page.locator("#voice-group-vision").getByText(/测试通过/).count(),
-    0,
-    "测试期间表单变更时不得误显示测试通过",
-  );
-  assert.equal(
-    calls.filter((call) => call.command === "voice_vision_save").length,
-    savesBeforeRace,
-    "测试期间表单变更时跳过落盘保存",
-  );
-  await page.locator("#voice-vision-profile-label").fill("火山方舟");
-  await page.locator("#voice-vision-save-only").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "当前使用不变" }).waitFor();
-  assert.equal(state.vision.active_id, "default");
-
-  // V5：视觉关闭时新建第二个及以上供应商保存，不会悄悄把当前激活供应商切走
-  await page.locator("#voice-vision-enabled").uncheck();
-  assert.equal(
-    await page.locator("#voice-group-vision").getByRole("button", { name: "测试模型" }).count(),
-    0,
-    "视觉关闭时隐藏「测试模型」按钮",
-  );
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
-  assert.equal(state.vision.settings.enabled, false);
-  assert.equal(state.vision.active_id, "default");
-  await page.locator("#voice-vision-profile-add").click();
-  await page.locator("#voice-vision-url").fill("https://third-vl.example.test/v1");
-  await page.locator("#voice-vision-model").fill("vl-third");
-  await page.locator("#voice-vision-profile-label").fill("第三家备用");
-  await page.locator("#voice-vision-key-input").fill("sk-vl-third");
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "当前使用不变" }).waitFor();
-  assert.equal(state.vision.profiles.length, 3, "关闭状态下成功新增第 3 套供应商");
-  assert.equal(state.vision.active_id, "default", "关闭状态下新增非首个供应商不悄悄切换当前供应商");
-  await page.locator("#voice-vision-profile-delete").click();
-  await confirmDialog("删除");
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已删除视觉供应商" }).waitFor();
-  await page.locator("#voice-vision-enabled").check();
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
-  assert.equal(state.vision.active_id, "default");
-
-  // n190 Jev 安全与官方链路边界：① 复用大模型密钥无独立 key 时仍显示删除此项；② B 填密钥未存 -> 顶部切 C -> 表单不把密钥带给 C；③ 官方 Jev 只管密钥，不切走本地 Jev、不删条目
-  state.builtin.jev = {
-    endpoint: "https://openrouter.ai/api/alpha/decisions",
-    url: "https://openrouter.ai/api/alpha/decisions",
-    active_id: "default",
-    model: "typesafe/jev-1.14",
-    key_set: false,
-    openrouter_llm_key_set: true,
-    local_installed: true,
-    voice_enabled: true,
-    feedback_enabled: false,
-    profiles: [
-      { id: "default", name: "复用主号", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false },
-      { id: "jev-b", name: "中转 B", url: "https://jev-b.example.test/v1/decisions", model: "typesafe/jev-1.14", key_set: true },
-      { id: "jev-c", name: "中转 C", url: "https://jev-c.example.test/v1/decisions", model: "typesafe/jev-1.13", key_set: true },
-    ],
-  };
-  state.builtin.local.settings.jev_filter_enabled = true;
-  state.builtin.local.settings.jev_model = "typesafe/jev-1.14";
-  await openGroup("builtin-model-jev");
-  await page.locator("#voice-builtin-mix-select-jev").selectOption("jev_profile:default");
-  assert.equal(await page.locator("#voice-builtin-model-clear-jev").isVisible(), true, "无独立密钥（复用大模型密钥）的 Jev 供应商仍显示删除此项");
-  await page.locator("#voice-builtin-profile-item-jev-jev-b").click();
-  await page.locator("#voice-builtin-apikey-jev").fill("fake-b-unsaved-secret");
-  await page.locator("#voice-builtin-mix-select-jev").selectOption("jev_profile:jev-c");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为 Jev 决策" }).waitFor();
-  assert.equal(await page.locator("#voice-builtin-profile-item-jev-jev-b").getAttribute("aria-selected"), "true", "B 有未保存密钥时顶部切 C 不强切卡片编辑对象");
-  await page.locator("#voice-builtin-profile-item-jev-jev-c").click();
-  await confirmDialog("继续");
-  assert.equal(await page.locator("#voice-builtin-apikey-jev").inputValue(), "", "切换到供应商 C 后密钥框必须为空，绝不残留 B 的密钥");
-
-  // 切到本地 Jev 后进入官方链路 Jev 卡片保存与删除密钥：不调用 builtinModelsSave、不把本地 Jev 切回云端、不删供应商条目
+  // 官方链路只保存加工反馈开关，保留语音端的本地模型。
   state.builtin.local.settings.jev_model = "onejev_1_6_0_8b";
   state.builtin.jev.model = "onejev_1_6_0_8b";
-  const saveCountBeforeOfficial = calls.filter((c) => c.command === "voice_builtin_models_save").length;
   await page.locator("#voice-mode-official").click();
   await confirmDialog("确认切换");
   await page.locator("#voice-moss-twin[data-mode=official]").waitFor();
   assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "切回已连通的官方链路后顶部自动收成单行状态条");
   await tab("服务").click();
   await openGroup("official-jev");
-  await page.getByLabel("Jev API Key", { exact: true }).fill("fake-official-or-key");
-  await page.getByRole("button", { name: "保存 Jev 设置" }).click();
-  await page.locator("#voice-group-official-jev").filter({ hasText: "已保存" }).waitFor();
-  assert.equal(calls.filter((c) => c.command === "voice_builtin_models_save").length, saveCountBeforeOfficial, "官方 Jev 保存只改密钥，不调 builtinModelsSave 覆写模型");
-  assert.equal(state.builtin.local.settings.jev_model, "onejev_1_6_0_8b", "官方 Jev 保存绝不把内置本地 Jev 切成云端");
-  await page.getByRole("button", { name: "删除 Jev API Key" }).click();
-  const delJevDialog = page.getByRole("alertdialog");
-  await delJevDialog.waitFor();
-  assert.match(await delJevDialog.innerText(), /只删除 Jev 密钥/, "官方 Jev 删除提示写清只删除密钥");
-  await confirmDialog("删除密钥");
-  await page.locator("#voice-group-official-jev").filter({ hasText: "密钥已删除" }).waitFor();
-  assert.equal(state.builtin.jev.profiles.length, 3, "官方 Jev 删除密钥不删供应商条目");
+  const feedbackSwitch = page.locator("#voice-official-jev-enabled");
+  await feedbackSwitch.uncheck();
+  await waitUntil(() => state.httpSettingsCalls?.at(-1)?.jev_enabled === false);
+  assert.deepEqual(state.httpSettingsCalls.at(-1), { jev_enabled: false });
+  assert.equal(state.builtin.local.settings.jev_model, "onejev_1_6_0_8b");
+  assert.equal(await page.locator("#voice-group-official-jev input[type=password]").count(), 0);
   await page.locator("#voice-mode-toggle").click();
   await page.locator("#voice-mode-builtin").click();
   await confirmDialog("确认切换");
   await page.locator("#voice-mode-builtin[aria-checked=true]").waitFor();
 
   // n191 首屏减负验收：内置服务已配齐并运行中时，重进页面顶部自动收成单行状态条；已存云端卡片忽略历史展开记忆全部默认收起，点“修改”才展开
-  const prevAsr = structuredClone(state.builtin.models.asr);
-  const prevTts = structuredClone(state.builtin.models.tts);
+  const prevAsr = structuredClone(state.builtin.registry_bindings.voice_asr);
+  const prevTts = structuredClone(state.builtin.registry_bindings.voice_tts);
   const prevLocalAsr = state.builtin.local.settings.asr;
   const prevLocalTts = state.builtin.local.settings.tts;
   state.builtin.running = true;
   state.builtin.local.settings.asr = false;
   state.builtin.local.settings.tts = false;
-  state.builtin.models.asr = {
-    configured: true,
-    active_id: "default",
-    kind: "openai",
-    url: "https://api.siliconflow.cn/v1",
-    model: "FunAudioLLM/SenseVoiceSmall",
-    key_set: true,
-    profiles: [{ id: "default", name: "硅基流动", kind: "openai", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall", key_set: true }],
-  };
-  state.builtin.models.tts = {
-    configured: true,
-    active_id: "default",
-    kind: "edge",
-    url: "",
-    model: "edge-tts",
-    voice: "zh-CN-XiaoxiaoNeural",
-    key_set: false,
-    profiles: [{ id: "default", name: "微软 Edge", kind: "edge", url: "", model: "edge-tts", voice: "zh-CN-XiaoxiaoNeural", key_set: false }],
-  };
+  state.builtin.registry_bindings.voice_asr = { binding_mode: "registry_ref", protocol: "openai_compat", model_id: "FunAudioLLM/SenseVoiceSmall", valid: true };
+  state.builtin.registry_bindings.voice_tts = { binding_mode: "registry_ref", protocol: "edge_tts", model_id: "edge-tts", voice: "zh-CN-XiaoxiaoNeural", valid: true };
   await page.evaluate(() => localStorage.setItem("moss_ui_fold_voice-builtin-model-llm", "open"));
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#voice-mode-card").waitFor();
@@ -3993,13 +3324,13 @@ try {
       `已存云端卡 ${gid} 进入模型页默认收成单行摘要`,
     );
   }
-  assert.match(await page.locator("#voice-group-builtin-model-llm .voice-group-action").innerText(), /新增 \/ 修改/);
+  assert.match(await page.locator("#voice-group-builtin-model-llm > .voice-group-h").innerText(), /fake-model/);
   assert.equal((await page.locator("#voice-builtin-mix-config-asr").innerText()).trim(), "修改");
   await page.locator("#voice-builtin-mix-config-asr").click();
   assert.equal(await page.locator("#voice-group-builtin-model-asr > .voice-group-h").getAttribute("aria-expanded"), "true", "点顶部识别栏“修改”展开对应云端配置卡");
   state.builtin.running = false;
-  state.builtin.models.asr = prevAsr;
-  state.builtin.models.tts = prevTts;
+  state.builtin.registry_bindings.voice_asr = prevAsr;
+  state.builtin.registry_bindings.voice_tts = prevTts;
   state.builtin.local.settings.asr = prevLocalAsr;
   state.builtin.local.settings.tts = prevLocalTts;
   await page.evaluate(() => localStorage.removeItem("moss_ui_fold_voice-builtin-model-llm"));

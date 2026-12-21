@@ -327,9 +327,9 @@ export function isAsrHotwordsSupported(localSettings, status = null) {
     if (model.startsWith("x_asr")) return s.asr_beam_search !== false;
     return true;
   }
-  const cloudAsr = status?.models?.asr;
-  if (cloudAsr?.configured && cloudAsr.kind !== "doubao") {
-    const cloudModel = String(cloudAsr.model || "").trim();
+  const cloudAsr = status?.registry_bindings?.voice_asr;
+  if (cloudAsr?.binding_mode === "registry_ref" && cloudAsr.valid && cloudAsr.protocol !== "doubao_ws") {
+    const cloudModel = String(cloudAsr.model_id || "").trim();
     if (/sensevoice|telespeech/i.test(cloudModel)) return false;
   }
   return true;
@@ -473,36 +473,17 @@ export function localSettingsPayload(form) {
  * 视觉理解的看图来源（n74 / n229 P1）：
  * - `auto`（新配置打开总开关后的默认）：优先专用视觉模型（本地 → 云端），均未配时继承当前对话大模型；
  * - `local`：专用本地视觉模型；
- * - `cloud` / `cloud:<id>`：专用云端视觉模型；
+ * - `cloud`：账本中的专用云端视觉模型；
  * - `dialog`：明确使用当前对话大模型。
  */
-export function visionSource(config, profiles = null, creatingNew = false) {
-  if (creatingNew) return "cloud:__new__";
-  const explicit = String(config?.source || "").trim();
-  if (explicit === "auto") return "auto";
-  if (explicit === "dialog_llm") return "dialog";
-  if (explicit === "dedicated") {
-    if (config?.local_model) return "local";
-    if (Array.isArray(profiles) && profiles.length > 0) {
-      const aid = config?.active_profile || profiles[0]?.id;
-      return aid ? `cloud:${aid}` : "cloud";
-    }
-    return "cloud";
-  }
-  if (config?.use_dialog_llm) return "dialog";
-  if (config?.local_model) return "local";
-  if (Array.isArray(profiles) && profiles.length > 0) {
-    const aid = config?.active_profile || profiles[0]?.id;
-    return aid ? `cloud:${aid}` : "cloud";
-  }
-  if (String(config?.url || "").trim() || String(config?.model || "").trim()) {
-    return "cloud";
-  }
-  return "auto";
+export function visionSource(config) {
+  if (config?.source === "auto") return "auto";
+  if (config?.source === "dialog_llm") return "dialog";
+  if (config?.source === "dedicated") return config.local_model ? "local" : "cloud";
+  return config?.use_dialog_llm ? "dialog" : config?.local_model ? "local" : "auto";
 }
 
-/** 切换看图来源时要改的字段；切到本地时优先选已下载的模型，切到已保存云端供应商时同步地址与模型名。 */
-export function visionSourcePatch(source, config, localModels = [], profiles = []) {
+export function visionSourcePatch(source, config, localModels = []) {
   if (source === "auto") {
     return { source: "auto", use_dialog_llm: false, local_model: "" };
   }
@@ -514,25 +495,6 @@ export function visionSourcePatch(source, config, localModels = [], profiles = [
     const keep = list.find((item) => item.id === config?.local_model);
     const pick = keep || list.find((item) => item.installed) || list[0];
     return { source: "dedicated", use_dialog_llm: false, local_model: pick?.id || "" };
-  }
-  const s = String(source || "");
-  if (s === "cloud:__new__") {
-    return { source: "dedicated", use_dialog_llm: false, local_model: "", url: "", model: "" };
-  }
-  if (s.startsWith("cloud:")) {
-    const pid = s.slice("cloud:".length).trim();
-    const chosen = (Array.isArray(profiles) ? profiles : []).find((item) => item.id === pid);
-    if (chosen) {
-      return {
-        source: "dedicated",
-        use_dialog_llm: false,
-        local_model: "",
-        active_profile: chosen.id,
-        url: chosen.url || "",
-        model: chosen.model || "",
-      };
-    }
-    return { source: "dedicated", use_dialog_llm: false, local_model: "", active_profile: pid };
   }
   return { source: "dedicated", use_dialog_llm: false, local_model: "" };
 }

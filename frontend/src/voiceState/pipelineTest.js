@@ -1,22 +1,13 @@
 // 一键测试全部环节与连贯测试：测试计划、结果汇总与录音 WAV 打包。
 
-import { builtinModelForm, isOpenRouterHttpsUrl, isTypeSafeHttpsUrl, sectionInputError, sectionPayload } from "./sections.js";
+import { voiceBindingReady, voiceBindingSummary } from "./sections.js";
 import { MIX_SECTIONS, builtinSectionSourceView } from "./modelSources.js";
-import { DEFAULT_JEV_DECISIONS_URL, jevCloudProfiles } from "./jev.js";
 import { isAudioCppTtsModel, isSpeechTtsModel } from "./localModels.js";
 import { formatVoiceSeconds } from "./diagnostics.js";
 
 /** 全链路试跑“首音频”估算的鼠标悬停提示。 */
 export const CHAIN_FIRST_AUDIO_HINT = "识别 + 想出第一句 + 合成第一段 的大概用时";
-
-/**
- * “测试全部环节”（2026-11-08 用户要求：链路栏右上角一键测试，哪个环节不通就在哪里报错）。
- * 按每个环节**当前选用**的来源决定怎么测，只用已保存的配置（密钥留空由桌面端沿用已保存的）：
- * - `static`：无需请求，直接给出结论（内置能量判停、Jev 已关闭、本地模型就绪 / 未下载、云端未配置等）；
- * - `section`：调用 `voice_builtin_models_test(section, payload)` 真实请求一次云端识别 / 大模型 / 合成；
- * - `jev`：调用 `voice_builtin_models_test("jev", {model})`，云端用已保存密钥、本地会先确认推理进程已启动。
- * 本地识别 / 合成 / 判停没有推理测试接口，只检查模型是否已下载、本地模型程序是否存在，文案如实说明。
- */
+// 云端环节只报告账本就绪性，实际推理留给整链试跑。
 export function pipelineTestPlan(status) {
   const helperFound = status?.local?.helper_found !== false;
   const localStep = (key, label, view) => {
@@ -77,37 +68,18 @@ export function pipelineTestPlan(status) {
         if (!model?.installed) {
           return { key, kind: "static", ok: false, detail: `本地决策模型“${model?.label || "未选择"}”还没下载：到下方“本地模型”下载，或在上方关闭 Jev` };
         }
-        return { key, kind: "jev", input: { model: model.id } };
+        return { key, kind: "static", ok: true, detail: `本地 ${model.label} 已下载（未试跑）` };
       }
-      if (!view.cloudConfigured) {
-        const profiles = jevCloudProfiles(status);
-        const activeProf = profiles.find((p) => p.id === status?.jev?.active_id) || profiles[0] || null;
-        const activeUrl = activeProf?.url || status?.jev?.url || DEFAULT_JEV_DECISIONS_URL;
-        const keyKind = isTypeSafeHttpsUrl(activeUrl)
-          ? "TypeSafe API Key"
-          : isOpenRouterHttpsUrl(activeUrl)
-            ? "OpenRouter API Key"
-            : "Jev API Key";
-        return { key, kind: "static", ok: false, detail: `还没配置 ${keyKind}：到下方 Jev 卡片填写，或在上方关闭 Jev` };
-      }
-      const jevPayload = { api_key: "", model: view.cloudModel };
-      if (status?.jev?.active_id) jevPayload.profile_id = status.jev.active_id;
-      if (status?.jev?.url) jevPayload.url = status.jev.url;
-      return { key, kind: "jev", input: jevPayload };
     }
     if (view.source === "managed_index") return { key, kind: "managed_index" };
     if (view.source === "local") return localStep(key, cleanLabel, view);
     if (view.source === "colab") {
       return { key, kind: "section", section: "colab", input: { target: key } };
     }
-    const entry = status?.models?.[key];
-    if (!entry?.configured) {
-      return { key, kind: "static", ok: false, detail: `云端${cleanLabel}还没配置：到下方“${cleanLabel}”卡片填写并保存${key === "llm" ? "" : "，或在上方改用本地模型"}` };
-    }
-    const form = builtinModelForm(key, entry);
-    const inputError = sectionInputError(key, form);
-    if (inputError) return { key, kind: "static", ok: false, detail: `已保存的配置不完整：${inputError}` };
-    return { key, kind: "section", section: key, input: sectionPayload(key, form) };
+    const binding = status?.registry_bindings?.[`voice_${key}`];
+    const ok = voiceBindingReady(binding);
+    const detail = `${cleanLabel} · ${voiceBindingSummary(binding)}${ok ? "（账本已就绪，未试跑）" : "，请到账号与模型检查绑定"}`;
+    return { key, kind: "static", ok, detail };
   });
 }
 
@@ -123,12 +95,12 @@ export function pipelineTestOutcome(result, error, errorText = (e) => String(e?.
   return { ok, detail: `${detail}${ok && !hasTiming ? timing : ""}` };
 }
 
-/** 汇总一句话：全部通过 / 哪几个环节不通。`results` 为 `{key: {ok, skipped}}`。 */
+/** 汇总一句话：全部通过 / 哪几个环节未就绪。`results` 为 `{key: {ok, skipped}}`。 */
 export function pipelineTestSummary(results) {
   const failed = MIX_SECTIONS.filter(({ key }) => results?.[key] && results[key].ok === false).map(({ label }) => label.replace(/^\d+\.\s*/, ""));
   const passed = MIX_SECTIONS.filter(({ key }) => results?.[key]?.ok && !results[key].skipped).length;
-  if (failed.length === 0) return { ok: true, text: `全部环节测试通过（${passed} 项正常${passed < MIX_SECTIONS.length ? "，其余已关闭跳过" : ""}）` };
-  return { ok: false, text: `${failed.length} 个环节不通：${failed.join("、")}。原因见对应下拉框下方` };
+  if (failed.length === 0) return { ok: true, text: `各环节就绪（${passed} 项正常${passed < MIX_SECTIONS.length ? "，其余已关闭跳过" : ""}）` };
+  return { ok: false, text: `${failed.length} 个环节未就绪：${failed.join("、")}。原因见对应下拉框下方` };
 }
 
 /**

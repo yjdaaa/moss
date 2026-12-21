@@ -4,6 +4,11 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { getViteSsrServer } from "./_viteSsr.mjs";
 
+
+function bound(model_id, protocol = "openai_compat", extra = {}) {
+  return { binding_mode: "registry_ref", valid: true, protocol, model_id, ...extra };
+}
+
 test("NV8a 热词规范化、Unicode 长度、数量和字节上限", () => {
   const form = localSettingsForm({ custom_hotwords: ["椴木", "亚克力"] });
   assert.equal(form.custom_hotwords, "椴木\n亚克力");
@@ -129,10 +134,7 @@ import {
   savedNoteText,
   dirtyTabs,
   builtinModelSummary,
-  builtinJevForm,
-  builtinJevSavePayload,
   preferencesShowJev,
-  jevSettingsSummary,
   restartEffect,
 } from "../src/voiceState.js";
 
@@ -484,7 +486,7 @@ test("本地模型可选：分组、改选合成模型换默认音色、按模�
   assert.match(localModelDeleteText({ id: "qwen3_tts_0_6b", label: "Qwen3-TTS" }, models, {}), /speech/);
 
   const testSteps = pipelineTestPlan({
-    models: { asr: { configured: true }, llm: { configured: true }, tts: { configured: true } },
+    registry_bindings: { voice_llm: bound("chat"), voice_asr: bound("asr"), voice_tts: bound("tts") },
     local: {
       helper_found: false,
       settings: { vad: false, asr: false, tts: true, tts_model: "qwen3_tts_0_6b" },
@@ -792,10 +794,10 @@ test("内置云端模型：全量模型列表地址推导、自动拉取条件�
 test("内置模型自由混搭视图与一键切换云端/本地载荷（云端配置保留备用）", async () => {
   const { builtinSectionSourceView, builtinSourceSwitchPayload, recommendationState } = await import("../src/voiceState.js");
   const status = {
-    models: {
-      llm: { configured: true, url: "https://llm.test/v1", model: "qwen-max", key_set: true },
-      asr: { configured: true, url: "https://asr.test/v1/audio/transcriptions", model: "FunAudioLLM/SenseVoiceSmall", key_set: true },
-      tts: { configured: true, url: "https://tts.test/v1/audio/speech", model: "MOSS/TTS-1", voice: "alloy", speed: 1, key_set: true },
+    registry_bindings: {
+      voice_llm: bound("qwen-max"),
+      voice_asr: bound("FunAudioLLM/SenseVoiceSmall"),
+      voice_tts: bound("MOSS/TTS-1"),
     },
     local: {
       settings: { asr: false, tts: false, vad: false, asr_model: "sense_voice", tts_model: "kokoro", tts_speaker: 50, tts_speed: 1 },
@@ -810,8 +812,8 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
     },
   };
   // 默认三项均走云端、判停走内置能量判停；tts 虽然当前选中的 kokoro 未安装，但同类别 kokoro_v11 已安装
-  assert.equal(builtinSectionSourceView("llm", status).activeText, "云端（qwen-max）");
-  assert.equal(builtinSectionSourceView("asr", status).activeText, "云端（FunAudioLLM/SenseVoiceSmall）");
+  assert.equal(builtinSectionSourceView("llm", status).activeText, "账本 · qwen-max");
+  assert.equal(builtinSectionSourceView("asr", status).activeText, "账本 · FunAudioLLM/SenseVoiceSmall");
   const vadEnergyView = builtinSectionSourceView("vad", status);
   assert.equal(vadEnergyView.source, "energy");
   assert.equal(vadEnergyView.selectValue, "energy");
@@ -847,8 +849,8 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
   assert.equal(toLocalVad.vad_model, "silero_vad");
   const backToEnergyVad = builtinSourceSwitchPayload({ ...status, local: { ...status.local, settings: toLocalVad } }, "vad", "energy");
   assert.equal(backToEnergyVad.vad, false);
-  assert.equal(builtinSectionSourceView("llm", status).activeText, "云端（qwen-max）");
-  assert.equal(builtinSectionSourceView("asr", status).activeText, "云端（FunAudioLLM/SenseVoiceSmall）");
+  assert.equal(builtinSectionSourceView("llm", status).activeText, "账本 · qwen-max");
+  assert.equal(builtinSectionSourceView("asr", status).activeText, "账本 · FunAudioLLM/SenseVoiceSmall");
   const ttsCloudView = builtinSectionSourceView("tts", status);
   assert.equal(ttsCloudView.source, "cloud");
   assert.equal(ttsCloudView.selectValue, "cloud");
@@ -856,7 +858,7 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
   assert.deepEqual(
     ttsCloudView.options.map((opt) => [opt.value, opt.label, opt.installed]),
     [
-      ["cloud", "云端（MOSS/TTS-1）", true],
+      ["cloud", "账本 · MOSS/TTS-1", true],
       ["local:kokoro", "本地 · Kokoro v1.0（未下载）", false],
       ["local:kokoro_v11", "本地 · Kokoro v1.1", true],
     ],
@@ -887,24 +889,21 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
   assert.equal(backToCloud.tts_model, "kokoro_v11");
 
   // 按真实语音执行链路排序：拾音判停(vad) -> 语音识别(asr) -> Jev 前置粗筛(jev) -> 大模型(llm) -> 语音合成(tts)
-  const { MIX_SECTIONS, builtinJevSummary, jevModelError } = await import("../src/voiceState.js");
+  const { MIX_SECTIONS, jevModelError } = await import("../src/voiceState.js");
   assert.deepEqual(MIX_SECTIONS.map((s) => s.key), ["vad", "asr", "jev", "llm", "tts"]);
   const jevUnconfigured = builtinSectionSourceView("jev", status);
   assert.equal(jevUnconfigured.selectValue, "off");
   assert.equal(jevUnconfigured.options[1].installed, false);
-  assert.match(jevUnconfigured.options[1].label, /需配密钥/);
+  assert.match(jevUnconfigured.options[1].label, /未绑定/);
   const readyJevStatus = {
     ...status,
-    jev: { key_set: true, model: "typesafe/jev-1.14", voice_enabled: false, feedback_enabled: true },
-    local: { ...status.local, jev_key_configured: true },
+    registry_bindings: { ...status.registry_bindings, voice_jev: bound("jev-latest", "typesafe") },
   };
-  assert.equal(builtinJevSummary(readyJevStatus), "加工反馈开（typesafe/jev-1.14） · 语音待用 typesafe/jev-1.14");
-  const switchTo113 = builtinSourceSwitchPayload(readyJevStatus, "jev", "jev:typesafe/jev-1.13");
-  assert.equal(switchTo113.jev_filter_enabled, true);
-  assert.equal(switchTo113.jev_model, "typesafe/jev-1.13");
-  const switchOff = builtinSourceSwitchPayload({ ...readyJevStatus, local: { ...readyJevStatus.local, settings: switchTo113 } }, "jev", "off");
-  assert.equal(switchOff.jev_filter_enabled, false);
-  assert.equal(switchOff.jev_model, "typesafe/jev-1.13", "关闭 Jev 筛选时保留已选模型版本作备用");
+  const cloud = builtinSourceSwitchPayload(readyJevStatus, "jev", "cloud");
+  assert.equal(cloud.jev_filter_enabled, true);
+  assert.equal(cloud.jev_model, "jev-latest");
+  assert.equal(builtinSectionSourceView("jev", readyJevStatus).cloudModel, "jev-latest");
+  assert.equal(builtinSourceSwitchPayload(readyJevStatus, "jev", "off").jev_filter_enabled, false);
   assert.equal(jevModelError("typesafe/jev-1.14"), "");
   assert.match(jevModelError("laya_multilingual"), /typesafe\/jev-/);
   assert.match(jevModelError("gpt-4o"), /typesafe\/jev-/);
@@ -913,54 +912,23 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
   assert.equal(switchToLocalLaya.jev_model, "laya_multilingual");
   const localLayaReadyStatus = {
     ...status,
-    jev: { key_set: false, local_installed: true, model: "laya_multilingual", voice_enabled: true, feedback_enabled: false },
+    jev: { local_installed: true, model: "laya_multilingual", voice_enabled: true, feedback_enabled: false },
     local: {
       ...status.local,
       jev_key_configured: true,
       settings: { ...status.local.settings, jev_filter_enabled: true, jev_model: "laya_multilingual" },
     },
   };
-  assert.equal(builtinJevSummary(localLayaReadyStatus), "使用本地模型");
   assert.equal(builtinSectionSourceView("jev", localLayaReadyStatus).selectValue, "local:laya_multilingual");
 });
-test("同源服务商地址/密钥复用、服务端 model_sections 融合与 TTS 常用音色预设", async () => {
+test("服务端 model_sections 融合与 TTS 常用音色预设", async () => {
   const {
     applyDefaultTtsVoice,
-    canAutoFetchModels,
-    chatOnlyGatewayName,
     filterModelOptions,
     finalUrl,
-    findPeerCloudSource,
     sectionInputError,
     ttsVoiceOptionsFor,
   } = await import("../src/voiceState.js");
-  const status = {
-    models: {
-      llm: { configured: true, url: "https://api.siliconflow.cn/v1", model: "Qwen/Qwen2.5-7B-Instruct", key_set: true },
-    },
-  };
-  // 未填地址时可一键复用大模型地址与密钥；填入同一基础地址后识别为同源并可免重填密钥自动拉取
-  const emptyPeer = findPeerCloudSource("asr", status, "");
-  assert.equal(emptyPeer.reusable?.baseUrl, "https://api.siliconflow.cn/v1");
-  assert.equal(emptyPeer.reusable?.keySet, true);
-  assert.equal(emptyPeer.sameOrigin, null);
-
-  const samePeer = findPeerCloudSource("asr", status, "https://api.siliconflow.cn/v1/audio/transcriptions");
-  assert.equal(samePeer.sameOrigin?.section, "llm");
-  assert.equal(
-    canAutoFetchModels({ url: "https://api.siliconflow.cn/v1", api_key: "" }, { key_set: false }, status, "asr"),
-    true,
-    "同源地址直接复用已配置分区的密钥自动拉取模型列表",
-  );
-  // Cline / OpenRouter / DeepSeek 等仅对话网关：不对语音识别/合成暴露“一键复用”，手动填入时报错且不拼凑 /audio/transcriptions
-  const clineStatus = {
-    models: {
-      llm: { configured: true, url: "https://api.cline.bot/api/v1", model: "cline-pass/deepseek-v4.1-flash", key_set: true },
-    },
-  };
-  assert.equal(chatOnlyGatewayName("https://api.cline.bot/api/v1"), "Cline (api.cline.bot)");
-  assert.equal(findPeerCloudSource("asr", clineStatus, "").reusable, null, "Cline 仅支持大模型，不在 ASR 提供复用按钮");
-  assert.equal(findPeerCloudSource("tts", clineStatus, "").reusable, null, "Cline 仅支持大模型，不在 TTS 提供复用按钮");
   assert.equal(finalUrl("asr", "https://api.cline.bot/api/v1", "openai"), "", "仅对话网关在 ASR 不拼凑虚假 /audio/transcriptions");
   assert.match(
     sectionInputError("asr", { url: "https://api.cline.bot/api/v1", api_key: "", model: "whisper-1" }),
@@ -1060,17 +1028,15 @@ test("schema 14 设备信息快照：缺字段显示破折号，AEC 只认设备
 test("顶部切换 Jev 开关后编辑并保存语音体验，不会把未手改的 Jev 开关覆盖回旧值", async () => {
   const {
     EXPERIENCE_KEYS,
-    builtinJevForm,
     builtinSourceSwitchPatch,
     localGroupPatch,
     localSettingsForm,
-    syncJevDraft,
     syncLocalDraft,
   } = await import("../src/voiceState.js");
   const initialBaseline = localSettingsForm({ jev_filter_enabled: false, barge_in_ms: 400 });
   // 顶部切换仅生成最小增量补丁，不携带无关字段
   assert.deepEqual(
-    builtinSourceSwitchPatch({ local: { settings: initialBaseline } }, "jev", "jev:typesafe/jev-1.14"),
+    builtinSourceSwitchPatch({ registry_bindings: { voice_jev: bound("typesafe/jev-1.14", "openrouter") }, local: { settings: initialBaseline } }, "jev", "cloud"),
     { jev_filter_enabled: true, jev_model: "typesafe/jev-1.14" },
   );
   assert.deepEqual(
@@ -1096,16 +1062,6 @@ test("顶部切换 Jev 开关后编辑并保存语音体验，不会把未手改
   assert.equal(syncedAfterClose.barge_in_ms, "520", "用户已手改的插话时长继续保留");
   assert.deepEqual(localGroupPatch(closedBaseline, syncedAfterClose, EXPERIENCE_KEYS), { barge_in_ms: 520 });
 
-  // Jev 卡片在用户手填备用密钥或勾选反馈开关未保存时，顶部切换语音开关不会冲掉未保存草稿
-  const jevPrev = builtinJevForm({ jev: { model: "typesafe/jev-1.14", voice_enabled: false, feedback_enabled: false } });
-  const jevEdited = { ...jevPrev, api_key: "sk-or-draft", feedback_enabled: true };
-  const jevNext = builtinJevForm({ jev: { model: "typesafe/jev-1.13", voice_enabled: true, feedback_enabled: false } });
-  assert.deepEqual(syncJevDraft(jevPrev, jevNext, jevEdited), {
-    api_key: "sk-or-draft",
-    model: "typesafe/jev-1.13",
-    voice_enabled: true,
-    feedback_enabled: true,
-  });
 });
 
 test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪造音频振幅或泄漏密钥", async () => {
@@ -1367,7 +1323,7 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   const unready = builtinSetupChecklist("builtin", {
     running: false,
     mode: "echo",
-    models: {},
+    registry_bindings: {},
     local: { settings: {}, models: [] },
     devices: [],
   });
@@ -1382,7 +1338,7 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   const pendingDev = builtinSetupChecklist("builtin", {
     running: true,
     mode: "chat",
-    models: { llm: { configured: true } },
+    registry_bindings: { voice_llm: bound("chat") },
     local: {
       settings: { asr: true, asr_model: "sense_voice", tts: true, tts_model: "kokoro" },
       models: [
@@ -1399,7 +1355,7 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   const allReady = builtinSetupChecklist("builtin", {
     running: true,
     mode: "chat",
-    models: { llm: { configured: true }, asr: { configured: true }, tts: { configured: true } },
+    registry_bindings: { voice_llm: bound("chat"), voice_asr: bound("asr"), voice_tts: bound("tts") },
     local: { settings: {}, models: [] },
     devices: [{ device_id: "aa:bb", status: "allowed" }],
   });
@@ -1407,60 +1363,8 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   assert.equal(allReady.visible, false, "三步全部完成后清单自动隐藏");
 });
 
-test("本地 Laya 激活时保存 Jev 卡片开关或备用密钥，不会把本地路由覆写成云端模型", () => {
-  const localStatus = {
-    jev: {
-      model: "laya_multilingual",
-      key_set: true,
-      local_installed: true,
-      voice_enabled: true,
-      feedback_enabled: false,
-    },
-    local: {
-      settings: { jev_model: "laya_multilingual", jev_filter_enabled: true },
-      models: [{ id: "laya_multilingual", kind: "jev", installed: true }],
-    },
-  };
-  const baseline = builtinJevForm(localStatus);
-  assert.equal(baseline.model, "typesafe/jev-1.14", "表单云端输入框显示默认备用模型");
-
-  // 仅打开加工反馈开关或录入备用 OpenRouter 密钥：保持 laya_multilingual
-  const toggledFeedback = builtinJevSavePayload(localStatus, { ...baseline, feedback_enabled: true }, baseline);
-  assert.equal(toggledFeedback.model, "laya_multilingual");
-  assert.equal(toggledFeedback.feedback_enabled, true);
-
-  const backupKey = builtinJevSavePayload(localStatus, { ...baseline, api_key: "sk-or-v1-backup" }, baseline);
-  assert.equal(backupKey.model, "laya_multilingual");
-  assert.equal(backupKey.api_key, "sk-or-v1-backup");
-
-  // 用户在表单中显式改选了其他云端模型：按用户所选模型提交
-  const switchedCloud = builtinJevSavePayload(localStatus, { ...baseline, model: "typesafe/jev-1.13" }, baseline);
-  assert.equal(switchedCloud.model, "typesafe/jev-1.13");
-
-  // 若本地 Laya 权重已被删除但路由仍设为 laya_multilingual（且本机存有旧备用云密钥），仅改开关仍保持 laya_multilingual 而不静默切回云端外发
-  const uninstalledStatus = {
-    ...localStatus,
-    jev: { ...localStatus.jev, local_installed: false },
-    local: { ...localStatus.local, models: [{ id: "laya_multilingual", kind: "jev", installed: false }] },
-  };
-  const stillLocal = builtinJevSavePayload(uninstalledStatus, { ...baseline, feedback_enabled: true }, baseline);
-  assert.equal(stillLocal.model, "laya_multilingual");
-
-  // 若本地权重已卸载且用户显式手填了新的云端 API Key，则按表单所选云端模型提交，避免被已删除的本地模型卡死
-  const switchDeletedToCloud = builtinJevSavePayload(
-    uninstalledStatus,
-    { ...baseline, api_key: "sk-or-v1-new-cloud" },
-    baseline,
-  );
-  assert.equal(switchDeletedToCloud.model, "typesafe/jev-1.14");
-  assert.equal(switchDeletedToCloud.api_key, "sk-or-v1-new-cloud");
-});
-
 test("OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 本地决策模型共存：规范化、按模型独立检查安装态、顶部下拉与备用密钥互不覆盖", async () => {
   const {
-    builtinJevForm,
-    builtinJevSavePayload,
-    builtinJevSummary,
     builtinSectionSourceView,
     builtinSourceSwitchPatch,
     builtinSourceSwitchPayload,
@@ -1496,7 +1400,6 @@ test("OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 本地决策模型共存：规范化�
   const baseStatus = {
     jev: {
       model: "onejev_1_6_4b",
-      key_set: true,
       local_installed: true,
       voice_enabled: true,
       feedback_enabled: false,
@@ -1528,7 +1431,6 @@ test("OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 本地决策模型共存：规范化�
       ["local:laya_multilingual", true],
     ],
   );
-  assert.equal(builtinJevSummary(baseStatus), "使用本地模型（云端设置作备用）");
 
   // 顶部下拉在 OneJev 0.8B / 4B / 9B 与 Laya 之间自由切换
   for (const id of ["onejev_1_6_0_8b", "onejev_1_6_4b", "onejev_1_6_9b", "laya_multilingual"]) {
@@ -1541,16 +1443,6 @@ test("OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 本地决策模型共存：规范化�
     assert.equal(full.jev_model, id);
   }
 
-  // OneJev 4B 激活时在云端 Jev 卡片打开加工反馈或保存备用密钥，保持 onejev_1_6_4b 不被覆写为云端模型
-  const baseline = builtinJevForm(baseStatus);
-  assert.equal(baseline.model, "typesafe/jev-1.14");
-  const savedFeedback = builtinJevSavePayload(baseStatus, { ...baseline, feedback_enabled: true }, baseline);
-  assert.equal(savedFeedback.model, "onejev_1_6_4b");
-  assert.equal(savedFeedback.feedback_enabled, true);
-  const savedBackupKey = builtinJevSavePayload(baseStatus, { ...baseline, api_key: "sk-or-v1-backup" }, baseline);
-  assert.equal(savedBackupKey.model, "onejev_1_6_4b");
-
-  // 若当前路由选在未下载的 9B（哪怕 Laya 已装），localReady 为 false；此时手填云端密钥可顺利切回云端
   const uninstalled9bStatus = {
     ...baseStatus,
     jev: { ...baseStatus.jev, model: "onejev_1_6_9b", local_installed: false },
@@ -1558,13 +1450,8 @@ test("OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 本地决策模型共存：规范化�
   };
   const view9b = builtinSectionSourceView("jev", uninstalled9bStatus);
   assert.equal(view9b.localReady, false);
-  assert.match(view9b.activeText, /未下载/);
-  const switchedFromUninstalled9b = builtinJevSavePayload(
-    uninstalled9bStatus,
-    { ...baseline, api_key: "sk-or-v1-cloud" },
-    baseline,
-  );
-  assert.equal(switchedFromUninstalled9b.model, "typesafe/jev-1.14");
+  assert.match(view9b.activeText, /未就绪/);
+  assert.deepEqual(builtinSourceSwitchPatch(baseStatus, "jev", "off"), { jev_filter_enabled: false });
 });
 
 test("n59：内置 MOSS 角色、自建角色的校验与保存载荷", () => {
@@ -1739,12 +1626,12 @@ test("本地 Jev 运行状态：失败带原因、加载中说明会跳过、9B 
 test("测试全部环节：按每个环节当前选用的来源决定怎么测，不通的给出下一步（2026-11-08）", async () => {
   const { pipelineTestPlan, pipelineTestOutcome, pipelineTestSummary } = await import("../src/voiceState.js");
   const base = {
-    models: {
-      llm: { configured: true, url: "https://llm.test/v1", model: "qwen-max", key_set: true },
-      asr: { configured: true, url: "https://asr.test/v1/audio/transcriptions", model: "SenseVoiceSmall", key_set: true },
-      tts: { configured: true, url: "https://tts.test/v1/audio/speech", model: "MOSS/TTS-1", voice: "alloy", speed: 1, key_set: true },
+    registry_bindings: {
+      voice_llm: bound("qwen-max"),
+      voice_asr: bound("SenseVoiceSmall"),
+      voice_tts: bound("MOSS/TTS-1"),
+      voice_jev: { binding_mode: "unbound" },
     },
-    jev: { key_set: false, model: "typesafe/jev-1.14" },
     local: {
       helper_found: true,
       settings: { vad: false, asr: false, tts: false, vad_model: "silero_vad", asr_model: "sense_voice", tts_model: "kokoro", jev_filter_enabled: false },
@@ -1757,16 +1644,18 @@ test("测试全部环节：按每个环节当前选用的来源决定怎么测�
     },
   };
   const byKey = (plan) => Object.fromEntries(plan.map((step) => [step.key, step]));
-
-  // 全部云端 + 能量判停 + Jev 关闭：三个云端环节真实请求，载荷来自已保存配置且密钥留空
+  // 云端环节只检查绑定，不生成请求载荷。
   let plan = byKey(pipelineTestPlan(base));
   assert.deepEqual(Object.keys(plan), ["vad", "asr", "jev", "llm", "tts"], "顺序与链路栏一致");
   assert.equal(plan.vad.kind, "static");
   assert.equal(plan.vad.ok, true);
+  for (const step of [plan.llm, plan.tts, plan.asr]) {
+    assert.equal(step.kind, "static");
+    assert.equal(step.ok, true);
+    assert.match(step.detail, /账本已就绪，未试跑/);
+    assert.equal("input" in step, false);
+  }
   assert.equal(plan.jev.skipped, true);
-  assert.equal(plan.llm.kind, "section");
-  assert.deepEqual(plan.llm.input, { url: "https://llm.test/v1", api_key: "", model: "qwen-max" });
-  assert.equal(plan.tts.input.voice, "alloy");
 
   // 本地识别已下载 → 就绪；本地合成未下载 → 报错并给出下一步；本地判停已下载 → 就绪
   const local = structuredClone(base);
@@ -1782,41 +1671,39 @@ test("测试全部环节：按每个环节当前选用的来源决定怎么测�
   assert.equal(plan.asr.ok, false);
   assert.match(plan.asr.detail, /moss-voice-local/);
 
-  // Jev：云端未配密钥 → 报错；配了密钥 → 用已保存密钥测已选模型；本地已下载 → 测本地模型
   const jevCloud = structuredClone(base);
   jevCloud.local.settings.jev_filter_enabled = true;
   jevCloud.local.settings.jev_model = "typesafe/jev-1.13";
   plan = byKey(pipelineTestPlan(jevCloud));
   assert.equal(plan.jev.ok, false);
-  assert.match(plan.jev.detail, /OpenRouter API Key/);
-  jevCloud.jev.key_set = true;
+  assert.match(plan.jev.detail, /未绑定/);
+  jevCloud.registry_bindings.voice_jev = bound("jev-latest", "typesafe");
   plan = byKey(pipelineTestPlan(jevCloud));
-  assert.deepEqual(plan.jev, { key: "jev", kind: "jev", input: { api_key: "", model: "typesafe/jev-1.13" } });
+  assert.equal(plan.jev.kind, "static");
+  assert.match(plan.jev.detail, /jev-latest.*未试跑/);
   jevCloud.local.settings.jev_model = "onejev_1_6_0_8b";
   plan = byKey(pipelineTestPlan(jevCloud));
-  assert.deepEqual(plan.jev.input, { model: "onejev_1_6_0_8b" });
-
-  // 云端未配置或已保存配置缺字段：不发请求，直接报错
+  assert.equal(plan.jev.kind, "static");
+  assert.match(plan.jev.detail, /OneJev/);
   const missing = structuredClone(base);
-  delete missing.models.asr;
-  missing.models.llm.model = "";
+  missing.registry_bindings.voice_asr = { binding_mode: "unbound" };
+  missing.registry_bindings.voice_llm = { binding_mode: "corrupted", reason: "绑定记录损坏" };
   plan = byKey(pipelineTestPlan(missing));
   assert.equal(plan.asr.ok, false);
-  assert.match(plan.asr.detail, /云端语音识别还没配置.*或在上方改用本地模型/);
-  assert.equal(plan.llm.kind, "static");
-  assert.match(plan.llm.detail, /已保存的配置不完整：请填写模型名/);
-
+  assert.match(plan.asr.detail, /未绑定/);
+  assert.equal(plan.llm.ok, false);
+  assert.match(plan.llm.detail, /绑定记录损坏/);
   // 结论：通过带耗时，失败保留服务方原因，调用异常走错误文案；汇总点名不通的环节
   assert.deepEqual(pipelineTestOutcome({ ok: true, elapsed_ms: 320, detail: "回复正常" }), { ok: true, detail: "回复正常（320 ms）" });
   assert.deepEqual(pipelineTestOutcome({ ok: false, elapsed_ms: 90, detail: "HTTP 401 密钥无效" }), { ok: false, detail: "HTTP 401 密钥无效" });
   assert.deepEqual(pipelineTestOutcome(null, new Error("网络不通"), (e) => `出错：${e.message}`), { ok: false, detail: "出错：网络不通" });
   assert.deepEqual(
     pipelineTestSummary({ vad: { ok: true }, asr: { ok: false }, jev: { ok: true, skipped: true }, llm: { ok: true }, tts: { ok: false } }),
-    { ok: false, text: "2 个环节不通：语音识别、语音合成。原因见对应下拉框下方" },
+    { ok: false, text: "2 个环节未就绪：语音识别、语音合成。原因见对应下拉框下方" },
   );
   assert.deepEqual(
     pipelineTestSummary({ vad: { ok: true }, asr: { ok: true }, jev: { ok: true, skipped: true }, llm: { ok: true }, tts: { ok: true } }),
-    { ok: true, text: "全部环节测试通过（4 项正常，其余已关闭跳过）" },
+    { ok: true, text: "各环节就绪（4 项正常，其余已关闭跳过）" },
   );
 });
 
@@ -1922,9 +1809,7 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
             status: {
               running: true,
               mode: "chat",
-              models: {
-                llm: { configured: true, kind: "openai", url: "https://openrouter.ai/api/v1", model: "qwen-plus", key_set: true },
-              },
+              registry_bindings: { voice_llm: bound("qwen-plus", "openrouter") },
               local: {
                 settings,
                 models: [],
@@ -1973,7 +1858,7 @@ test("视觉理解看图来源：未配默认 auto，支持显式 dedicated / di
   const { visionSource, visionSourcePatch, visionRuntimeText } = await import("../src/voiceState.js");
   assert.equal(visionSource({}), "auto");
   assert.equal(visionSource({ source: "auto", local_model: "qwen3_vl_2b" }), "auto");
-  assert.equal(visionSource({ url: "https://vision.example.test/v1", model: "vl-1" }), "cloud");
+  assert.equal(visionSource({ source: "dedicated", local_model: "" }), "cloud");
   assert.equal(visionSource({ local_model: "qwen3_vl_2b" }), "local");
   assert.equal(visionSource({ local_model: "qwen3_vl_2b", use_dialog_llm: true }), "dialog");
   assert.equal(visionSource({ source: "dialog_llm" }), "dialog");
@@ -2293,10 +2178,6 @@ test("按场景推荐的整套模型：一次保存、缺什么提示什么、�
 test("偏好设置里的 Jev 加工反馈判断：只在没有语音中心的环境显示（2026-11-26 入口收口到语音中心）", () => {
   assert.equal(preferencesShowJev({ hasVoiceCenter: false }), true, "网页 / 手机环境没有语音中心，只能在偏好设置里配");
   assert.equal(preferencesShowJev({ hasVoiceCenter: true }), false, "桌面端统一在语音中心配置，偏好设置不重复");
-  assert.equal(jevSettingsSummary({ enabled: false, maskedKey: "" }), "未启用");
-  assert.equal(jevSettingsSummary({ enabled: false, maskedKey: "sk-…1234" }), "未启用（已存密钥）");
-  assert.equal(jevSettingsSummary({ enabled: true, maskedKey: "sk-…1234" }), "已启用 · sk-…1234");
-  assert.equal(jevSettingsSummary({ enabled: true, maskedKey: "" }), "已启用 · 未配密钥");
 });
 
 test("voice_local_save 生效提示以后端 hot_applied 与 restarted 为准，不再靠前端猜测清单", () => {
@@ -2368,13 +2249,10 @@ test("千问 / 百炼原生流式语音合成与声音克隆表单状态（n123�
   const {
     alibabaOpenaiTtsMismatch,
     applyDefaultTtsVoice,
-    builtinKeyPlaceholder,
     builtinModelForm,
     builtinModelSummary,
-    dashscopeClonedVoicesKey,
     dashscopeTtsUrl,
     finalUrl,
-    findPeerCloudSource,
     ownKeyReusable,
     sectionInputError,
     sectionPayload,
@@ -2401,40 +2279,6 @@ test("千问 / 百炼原生流式语音合成与声音克隆表单状态（n123�
   assert.equal(dashscopeTtsUrl("https://dashscope.aliyuncs.com"), "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer");
   assert.ok(ttsVoiceOptionsFor(switched).some((v) => v.id === "qiaoxiaojiao_v3.1"));
 
-  // 3. 大模型已保存同域名 maas.qianwenaiapi.com 密钥时，dashscope 语音合成直接识别同源复用；非千问服务商与纯对话网关不误推荐跨接口复用
-  const peer = findPeerCloudSource(
-    "tts",
-    {
-      models: {
-        llm: { configured: true, kind: "openai", url: "https://maas.qianwenaiapi.com/compatible-mode/v1", key_set: true },
-      },
-    },
-    switched.url,
-    "dashscope",
-  );
-  assert.equal(peer.sameOrigin?.section, "llm");
-  assert.equal(peer.sameOrigin?.keySet, true);
-  assert.equal(
-    findPeerCloudSource(
-      "tts",
-      { models: { llm: { configured: true, kind: "openai", url: "https://api.siliconflow.cn/v1", key_set: true } } },
-      switched.url,
-      "dashscope",
-    ).reusable,
-    null,
-    "dashscope 接口下不得把 SiliconFlow 等非千问服务商推荐为可复用地址",
-  );
-  assert.equal(
-    findPeerCloudSource(
-      "asr",
-      { models: { llm: { configured: true, kind: "openai", url: "https://maas.qianwenaiapi.com/compatible-mode/v1", key_set: true } } },
-      "",
-      "openai",
-    ).reusable,
-    null,
-    "OpenAI 语音识别/合成不得把无 /audio/* 端点的千问 compatible-mode 地址推荐为可复用",
-  );
-
   // 4. 拦截 sk-sp- 套餐密钥、公网明文 HTTP、带查询参数 URL、异模型克隆音色混用与语速越界；同模型克隆音色保留，切异模型或切回 OpenAI 时自动清理
   assert.match(sectionInputError("tts", { ...switched, api_key: "sk-sp-demo" }), /sk-sp-/);
   assert.match(sectionInputError("tts", { ...switched, url: "http://maas.qianwenaiapi.com/api/v1" }), /https:\/\//);
@@ -2451,12 +2295,6 @@ test("千问 / 百炼原生流式语音合成与声音克隆表单状态（n123�
   );
   const oldSiliconEntry = { configured: true, kind: "openai", url: "https://api.siliconflow.cn/v1/audio/speech", key_set: true };
   assert.equal(ownKeyReusable(oldSiliconEntry, switched, "tts"), false, "切换服务商后不得把旧服务商已存密钥当作当前服务商可用密钥");
-  assert.match(builtinKeyPlaceholder(oldSiliconEntry, peer.sameOrigin, switched, "tts"), /自动复用“大模型”/);
-  assert.notEqual(
-    dashscopeClonedVoicesKey({ ...switched, api_key: "sk-a" }, oldSiliconEntry, false),
-    dashscopeClonedVoicesKey({ ...switched, api_key: "sk-b" }, oldSiliconEntry, false),
-    "切换密钥或目标模型时刷新克隆音色缓存键防跨账号串台",
-  );
   const sameModelClone = applyDefaultTtsVoice(
     { ...switched, voice: "qwen-audio-3.1-tts-flash-moss-1234" },
     "qwen-audio-3.1-tts-flash",
@@ -2577,10 +2415,7 @@ test("本地离线声音克隆模型（qwen3_tts_1_7b_clone）：运行时区分
 
   // 一键测试全部环节：未上传参考 WAV 时报错，上传后即使无 moss-voice-local 仍静态就绪
   const baseStatus = {
-    models: {
-      llm: { configured: true, kind: "openai", url: "https://api.example.com/v1/chat/completions", model: "gpt-4o-mini", key_set: true },
-      asr: { configured: true, kind: "openai", url: "https://api.example.com/v1/audio/transcriptions", model: "whisper-1", key_set: true },
-    },
+    registry_bindings: { voice_llm: bound("gpt-4o-mini"), voice_asr: bound("whisper-1") },
     local: {
       helper_found: false,
       audiocpp_env: { ready: true, summary: "就绪" },
@@ -2631,24 +2466,24 @@ test("n132 全站语音能力门禁：千问克隆/系统音色、快速回答�
   assert.deepEqual(ttsVoiceOptionsFor({ kind: "dashscope", model: "cosyvoice-v3.5-flash" }), []);
 
   // 2. 快速回答门禁对齐 openai.rs::thinking_off_params
-  assert.equal(isLlmFastReplySupported({ models: { llm: { configured: false } } }), true, "未配置时保留供预填");
-  assert.equal(isLlmFastReplySupported({ local: { colab: { active: true } }, models: { llm: { configured: true, url: "https://openrouter.ai/api/v1", model: "qwen/qwen3-32b" } } }), false, "Colab 接管时不显示");
-  assert.equal(isLlmFastReplySupported({ models: { llm: { configured: true, url: "https://openrouter.ai/api/v1", model: "qwen/qwen3-32b" } } }), true);
-  assert.equal(isLlmFastReplySupported({ models: { llm: { configured: true, url: "https://api.openai.com/v1", model: "gpt-5-mini" } } }), true);
-  assert.equal(isLlmFastReplySupported({ models: { llm: { configured: true, url: "https://api.openai.com/v1", model: "gpt-4o" } } }), false);
-  assert.equal(isLlmFastReplySupported({ models: { llm: { configured: true, url: "https://api.siliconflow.cn/v1", model: "deepseek-ai/DeepSeek-R1" } } }), false, "纯推理模型不支持关闭思考");
-  assert.equal(isLlmFastReplySupported({ models: { llm: { configured: true, url: "http://127.0.0.1:11434/v1", model: "qwen3" } } }), false);
+  const withLlm = (protocol, model) => ({ registry_bindings: { voice_llm: bound(model, protocol) } });
+  assert.equal(isLlmFastReplySupported({}), true);
+  assert.equal(isLlmFastReplySupported({ ...withLlm("dashscope", "qwen"), local: { colab: { active: true } } }), false);
+  assert.equal(isLlmFastReplySupported(withLlm("openrouter", "qwen")), true);
+  assert.equal(isLlmFastReplySupported(withLlm("openai_compat", "gpt-5")), true);
+  assert.equal(isLlmFastReplySupported(withLlm("dashscope", "qwq-32b")), false);
+  assert.equal(isLlmFastReplySupported(withLlm("local_gateway", "qwen")), false);
 
   // 3. 热词门禁覆盖本地 X-ASR 束搜索关闭与云端 SenseVoice / TeleSpeech
   assert.equal(isAsrHotwordsSupported({ asr: true, asr_model: "x_asr_int8", asr_beam_search: true }, null), true);
   assert.equal(isAsrHotwordsSupported({ asr: true, asr_model: "x_asr_int8", asr_beam_search: false }, null), false);
   assert.equal(isAsrHotwordsSupported({ asr: true, asr_model: "sense_voice" }, null), false);
   assert.equal(
-    isAsrHotwordsSupported({ asr: false }, { models: { asr: { configured: true, kind: "openai", model: "FunAudioLLM/SenseVoiceSmall" } } }),
+    isAsrHotwordsSupported({ asr: false }, { registry_bindings: { voice_asr: bound("FunAudioLLM/SenseVoiceSmall") } }),
     false,
   );
   assert.equal(
-    isAsrHotwordsSupported({ asr: false }, { models: { asr: { configured: true, kind: "doubao", model: "volc.bigasr.sauc.duration" } } }),
+    isAsrHotwordsSupported({ asr: false }, { registry_bindings: { voice_asr: bound("volc.bigasr", "doubao_ws") } }),
     true,
   );
 
@@ -3029,8 +2864,9 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
     {
       ...readyStatus,
       extra: fakeSecret,
-      models: {
-        llm: { configured: true, model: "deepseek-v4.1-flash-1017" },
+      registry_bindings: {
+        voice_llm: bound("deepseek-v4.1-flash-1017"),
+        voice_jev: bound("typesafe/jev-1.14", "openrouter"),
       },
       local: {
         settings: {
@@ -3634,22 +3470,7 @@ test("n166 云端大模型预设同步与小智测速报告首字参考小字（
     const makeStatus = (llmModel) => ({
       running: false,
       mode: "chat",
-      models: {
-        llm: {
-          configured: true,
-          kind: "openai",
-          url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-          model: llmModel,
-          key_set: true,
-        },
-        asr: {
-          configured: true,
-          kind: "openai",
-          url: "https://example.invalid/v1/audio/transcriptions",
-          model: "qwen3-8b",
-          key_set: true,
-        },
-      },
+      registry_bindings: { voice_llm: bound(llmModel, "dashscope"), voice_asr: bound("qwen3-8b") },
       local: { settings: { vad: false, asr: false, tts: false }, models: [] },
     });
 
@@ -3659,11 +3480,9 @@ test("n166 云端大模型预设同步与小智测速报告首字参考小字（
         builtin: { status: makeStatus("qwen-flash-2025-07-28"), busy: false, setBusy() {}, setStatus() {} },
       }),
     );
-    assert.match(
-      hitHtml,
-      /<small class="voice-muted" id="voice-builtin-model-bench-hint-llm">参考：小智测速报告首字约 0\.67 秒（广州联通 · 长提示词 · 非本机）<\/small>/,
-    );
-
+    assert.match(hitHtml, /qwen-flash-2025-07-28/);
+    assert.match(hitHtml, /voice-registry-goto-llm/);
+    assert.doesNotMatch(hitHtml, /type="password"|voice-builtin-model-url/);
     const missHtml = renderToStaticMarkup(
       React.createElement(BuiltinModelGroup, {
         section: "llm",
@@ -3780,7 +3599,7 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
     const edgeStatus = {
       running: false,
       mode: "chat",
-      models: { tts: savedEntry },
+      registry_bindings: { voice_tts: bound("edge-tts", "edge_tts", { voice: savedEntry.voice, has_key: false }) },
       local: { settings: { vad: false, asr: false, tts: false }, models: [] },
     };
     const html = renderToStaticMarkup(
@@ -3789,31 +3608,11 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
         builtin: { status: edgeStatus, busy: false, setBusy() {}, setStatus() {} },
       }),
     );
-    assert.match(
-      html,
-      /<option value="edge"[^>]*>微软 Edge（免费 · 非官方接口，可能随时失效）<\/option>/,
-    );
+    assert.match(html, /edge-tts.*zh-CN-YunxiNeural/);
+    assert.match(html, /voice-registry-goto-tts/);
     assert.doesNotMatch(html, /voice-builtin-model-key-tts|type="password"/, "选中 Edge 后隐藏密钥输入框");
     assert.doesNotMatch(html, /voice-builtin-model-url-tts/, "选中 Edge 后隐藏地址输入框");
     assert.doesNotMatch(html, /voice-builtin-model-name-tts/, "选中 Edge 后隐藏模型输入框");
-    assert.match(
-      html,
-      /<select class="text-input" id="voice-builtin-model-voice-tts">/,
-      "选中 Edge 后显示音色下拉框",
-    );
-    assert.match(
-      html,
-      /<option value="zh-CN-YunxiNeural" selected="">/,
-      "音色下拉框正确选中当前音色",
-    );
-    for (const voiceId of [
-      "zh-CN-XiaoxiaoNeural",
-      "zh-CN-YunxiNeural",
-      "zh-CN-XiaoyiNeural",
-      "zh-CN-YunjianNeural",
-    ]) {
-      assert.match(html, new RegExp(`value="${voiceId}"`), `音色下拉包含 ${voiceId}`);
-    }
   } finally {
     globalThis.window = prevWindow;
   }
@@ -3915,7 +3714,7 @@ test("n185 本地模型附加插件区只剩命令词抗噪，不再出现前端
           status: {
             running: false,
             mode: "chat",
-            models: {},
+            registry_bindings: {},
             local: {
               settings: { vad: true, vad_model: "silero_vad_v6", kws: false },
               models: [
@@ -3935,328 +3734,23 @@ test("n185 本地模型附加插件区只剩命令词抗噪，不再出现前端
   }
 });
 
-test("n189 五模块云端多供应商：厂商预设、自动命名、顶部下拉逐项直选、同源复用与改备注免重测", async () => {
-  const {
-    CLOUD_VENDOR_PRESETS,
-    builtinJevForm,
-    builtinJevSavePayload,
-    builtinJevSummary,
-    builtinModelForm,
-    builtinModelSummary,
-    builtinSectionSourceView,
-    builtinSourceSwitchPatch,
-    canSaveSection,
-    findPeerCloudSource,
-    formatCloudProfileLabel,
-    inferVendorShortName,
-    recommendationState,
-    sectionFingerprint,
-    visionSource,
-    visionSourcePatch,
-  } = await import("../src/voiceState.js");
-
-  for (const key of ["llm", "asr", "tts", "vision", "jev"]) {
-    assert.ok(Array.isArray(CLOUD_VENDOR_PRESETS[key]) && CLOUD_VENDOR_PRESETS[key].length >= 3, `${key} 应有常用预设`);
+test("账本绑定只读展示并按 valid 判断就绪，切换来源不再传档案编号", async () => {
+  const { builtinSectionSourceView, builtinSourceSwitchPatch, voiceBindingSummary } = await import("../src/voiceState.js");
+  const status = { registry_bindings: {
+    voice_llm: bound("m", "local_gateway", { provider_name: "本机", has_key: false }),
+    voice_tts: bound("edge-tts", "edge_tts", { has_key: false }),
+    voice_asr: bound("whisper", "openai_compat", { valid: false, reason: "账号已停用" }),
+  } };
+  assert.equal(builtinSectionSourceView("llm", status).cloudConfigured, true);
+  assert.equal(builtinSectionSourceView("tts", status).cloudConfigured, true);
+  assert.equal(builtinSectionSourceView("asr", status).cloudConfigured, false);
+  assert.match(voiceBindingSummary(status.registry_bindings.voice_asr), /账号已停用/);
+  assert.equal(builtinSourceSwitchPatch(status, "llm", "cloud"), null);
+  assert.deepEqual(builtinSourceSwitchPatch(status, "tts", "cloud"), { tts: false });
+  assert.deepEqual(builtinSourceSwitchPatch(status, "asr", "cloud"), { asr: false });
+  for (const key of ["llm", "tts", "asr", "jev"]) {
+    assert.equal(builtinSourceSwitchPatch(status, key, "cloud:obsolete"), null);
   }
-  assert.equal(inferVendorShortName("openai", "https://api.deepseek.com/v1"), "DeepSeek");
-  assert.equal(inferVendorShortName("openai", "https://dashscope.aliyuncs.com/compatible-mode/v1"), "阿里百炼");
-  assert.equal(inferVendorShortName("openai", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"), "百炼套餐");
-  assert.equal(inferVendorShortName("doubao", "wss://openspeech.bytedance.com/api/v3/tts/bidirection"), "豆包流式");
-  assert.equal(inferVendorShortName("edge", ""), "微软 Edge");
-  assert.equal(
-    formatCloudProfileLabel({ id: "p1", name: "", kind: "openai", url: "https://api.deepseek.com/v1", model: "deepseek-v4.1-flash" }, "llm"),
-    "DeepSeek · deepseek-v4.1-flash",
-  );
-  assert.equal(
-    formatCloudProfileLabel({ id: "p2", name: "主力千问", kind: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3.6-flash" }, "llm"),
-    "主力千问 · qwen3.6-flash",
-  );
-
-  const multiStatus = {
-    models: {
-      llm: {
-        configured: true,
-        active_id: "bailian",
-        kind: "openai",
-        url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        model: "qwen3.6-flash",
-        key_set: true,
-        profiles: [
-          { id: "default", name: "", kind: "openai", url: "https://api.deepseek.com/v1", model: "deepseek-v4.1-flash", key_set: true },
-          { id: "bailian", name: "主力千问", kind: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3.6-flash", key_set: true },
-        ],
-      },
-      tts: {
-        configured: true,
-        active_id: "doubao",
-        kind: "doubao",
-        url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
-        model: "seed-tts-2.0",
-        voice: "zh_female_vv_uranus_bigtts",
-        speed: 1,
-        key_set: true,
-        profiles: [
-          { id: "doubao", name: "", kind: "doubao", url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection", model: "seed-tts-2.0", voice: "zh_female_vv_uranus_bigtts", speed: 1, key_set: true },
-          { id: "edge-free", name: "", kind: "edge", url: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1", model: "edge-tts", voice: "zh-CN-XiaoxiaoNeural", speed: 1, key_set: false },
-        ],
-      },
-    },
-    jev: {
-      active_id: "jev-b",
-      url: "https://jev-relay.example.test/api/alpha/decisions",
-      model: "typesafe/jev-1.13",
-      key_set: true,
-      voice_enabled: true,
-      feedback_enabled: false,
-      profiles: [
-        { id: "default", name: "主号", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: true },
-        { id: "jev-b", name: "备用中转", url: "https://jev-relay.example.test/api/alpha/decisions", model: "typesafe/jev-1.13", key_set: true },
-      ],
-    },
-    local: {
-      settings: { tts: false, jev_filter_enabled: true, jev_model: "typesafe/jev-1.13" },
-      models: [{ id: "kokoro", kind: "tts", label: "Kokoro v1.0", installed: true }],
-    },
-  };
-
-  const llmView = builtinSectionSourceView("llm", multiStatus);
-  assert.equal(llmView.selectValue, "cloud:bailian");
-  assert.deepEqual(
-    llmView.options.map((o) => [o.value, o.label]),
-    [
-      ["cloud:default", "云端 · DeepSeek · deepseek-v4.1-flash"],
-      ["cloud:bailian", "云端 · 主力千问 · qwen3.6-flash"],
-      ["cloud:__new__", "+ 新增云端供应商…"],
-    ],
-  );
-  assert.equal(recommendationState("llm", llmView.selectValue, multiStatus).chosen, true);
-  assert.deepEqual(builtinSourceSwitchPatch(multiStatus, "llm", "cloud:default"), { llm_active_profile: "default" });
-  assert.match(builtinModelSummary("llm", multiStatus.models.llm, false), /已存 2 套/);
-
-  const ttsView = builtinSectionSourceView("tts", multiStatus);
-  assert.equal(ttsView.selectValue, "cloud:doubao");
-  assert.deepEqual(
-    ttsView.options.map((o) => o.value),
-    ["cloud:doubao", "cloud:edge-free", "local:kokoro", "cloud:__new__"],
-  );
-  assert.deepEqual(builtinSourceSwitchPatch(multiStatus, "tts", "cloud:edge-free"), {
-    tts: false,
-    tts_active_profile: "edge-free",
-  });
-
-  const jevView = builtinSectionSourceView("jev", multiStatus);
-  assert.equal(jevView.selectValue, "jev_profile:jev-b");
-  assert.deepEqual(builtinSourceSwitchPatch(multiStatus, "jev", "jev_profile:default"), {
-    jev_filter_enabled: true,
-    jev_active_profile: "default",
-  });
-  assert.match(builtinJevSummary(multiStatus), /已存 2 套/);
-  const jevFormDefault = builtinJevForm(multiStatus, "default");
-  assert.equal(jevFormDefault.name, "主号");
-  assert.equal(builtinJevSavePayload(multiStatus, { ...jevFormDefault, name: "新主号" }, jevFormDefault).profile_id, "default");
-
-  const peerForDashscopeTts = findPeerCloudSource("tts", multiStatus, "https://dashscope.aliyuncs.com/api/v1", "dashscope", "new-tts");
-  assert.equal(peerForDashscopeTts.sameOrigin?.keySet, true, "即使百炼只是大模型多条目之一也能自动复用同源按量密钥");
-  const llmBase = builtinModelForm("llm", multiStatus.models.llm, "bailian");
-  const renamed = { ...llmBase, name: "百炼快答" };
-  assert.equal(
-    canSaveSection("llm", renamed, null, llmBase, multiStatus.models.llm.profiles[1]),
-    true,
-    "已存密钥且只改备注名时允许直接保存免重测",
-  );
-  assert.equal(
-    canSaveSection("llm", { ...renamed, model: "qwen3.8-max" }, null, llmBase, multiStatus.models.llm.profiles[1]),
-    false,
-    "改了模型名仍须先通过连接测试",
-  );
-  assert.notEqual(sectionFingerprint("llm", llmBase), sectionFingerprint("llm", { ...llmBase, model: "qwen3.8-max" }));
-
-  const visionProfiles = [
-    { id: "default", name: "百炼视觉", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3-vl-plus", key_set: true },
-    { id: "ark-vl", name: "方舟视觉", url: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-seed-2-0-mini-260215", key_set: true },
-  ];
-  assert.equal(visionSource({ active_profile: "ark-vl" }, visionProfiles, false), "cloud:ark-vl");
-  assert.equal(visionSource({ active_profile: "ark-vl" }, visionProfiles, true), "cloud:__new__");
-  assert.deepEqual(visionSourcePatch("cloud:default", { active_profile: "ark-vl" }, [], visionProfiles), {
-    source: "dedicated",
-    use_dialog_llm: false,
-    local_model: "",
-    active_profile: "default",
-    url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    model: "qwen3-vl-plus",
-  });
-
-  const { dashscopeClonedVoicesKey, isOpenRouterHttpsUrl, modelsListKey } = await import("../src/voiceState.js");
-  assert.equal(isOpenRouterHttpsUrl("https://openrouter.ai/api/alpha/decisions"), true);
-  assert.equal(isOpenRouterHttpsUrl("https://sub.openrouter.ai/api/alpha/decisions"), false);
-  assert.equal(isOpenRouterHttpsUrl("https://openrouter.ai:8443/api/alpha/decisions"), false);
-  const relayNoKeyView = builtinSectionSourceView("jev", {
-    ...multiStatus,
-    jev: {
-      ...multiStatus.jev,
-      openrouter_llm_key_set: true,
-      profiles: [
-        { id: "default", name: "主号", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false },
-        { id: "relay", name: "未配中转", url: "https://jev-relay.example.test/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false },
-      ],
-    },
-  });
-  assert.equal(relayNoKeyView.options.find((o) => o.value === "jev_profile:default")?.installed, true, "官方 OpenRouter 可复用大模型 OpenRouter 密钥");
-  assert.equal(relayNoKeyView.options.find((o) => o.value === "jev_profile:relay")?.installed, false, "非 OpenRouter 自定义中转绝不误判已配密钥");
-  assert.notEqual(
-    modelsListKey({ profile_id: "a", url: "https://api.deepseek.com/v1", api_key: "" }, { key_set: true, url: "https://api.deepseek.com/v1" }, false, "llm"),
-    modelsListKey({ profile_id: "b", url: "https://api.deepseek.com/v1", api_key: "" }, { key_set: true, url: "https://api.deepseek.com/v1" }, false, "llm"),
-    "同服务商多账号缓存键按 profile_id 隔离",
-  );
-  assert.notEqual(
-    dashscopeClonedVoicesKey({ profile_id: "a", kind: "dashscope", url: "https://maas.qianwenaiapi.com/api/v1", api_key: "", model: "qwen-audio-3.1-tts-flash" }, { kind: "dashscope", key_set: true, url: "https://maas.qianwenaiapi.com/api/v1" }),
-    dashscopeClonedVoicesKey({ profile_id: "b", kind: "dashscope", url: "https://maas.qianwenaiapi.com/api/v1", api_key: "", model: "qwen-audio-3.1-tts-flash" }, { kind: "dashscope", key_set: true, url: "https://maas.qianwenaiapi.com/api/v1" }),
-    "千问克隆音色缓存键按 profile_id 隔离",
-  );
-});
-
-test("n190 多供应商前端修复：Jev 跨供应商清空未存密钥、新建显式传 active_profile、满 16 隐藏新增与识别/合成需配密钥提示", async () => {
-  const {
-    builtinJevForm,
-    builtinJevSavePayload,
-    builtinSectionSourceView,
-    sectionPayload,
-    syncJevDraft,
-  } = await import("../src/voiceState.js");
-
-  // 1) 【安全】Jev 供应商 B 填了密钥未保存 -> 切换到供应商 C 时清空 api_key，绝不带进 C 的提交载荷；同一供应商刷新仍保留未存密钥
-  const jevStatus = {
-    jev: {
-      active_id: "jev-b",
-      url: "https://jev-b.example.test/v1/decisions",
-      model: "typesafe/jev-1.14",
-      key_set: true,
-      voice_enabled: true,
-      feedback_enabled: false,
-      profiles: [
-        { id: "jev-b", name: "中转 B", url: "https://jev-b.example.test/v1/decisions", model: "typesafe/jev-1.14", key_set: true },
-        { id: "jev-c", name: "中转 C", url: "https://jev-c.example.test/v1/decisions", model: "typesafe/jev-1.13", key_set: true },
-      ],
-    },
-    local: { settings: { jev_filter_enabled: true, jev_model: "typesafe/jev-1.14" }, models: [] },
-  };
-  const baseB = builtinJevForm(jevStatus, "jev-b");
-  const dirtyFormB = { ...baseB, api_key: "fake-unsaved-key-for-b", name: "B 改名未存" };
-  const refreshedSameB = syncJevDraft(baseB, { ...baseB, feedback_enabled: true }, dirtyFormB);
-  assert.equal(refreshedSameB.api_key, "fake-unsaved-key-for-b", "同一供应商后台状态刷新时保留正在输入的密钥");
-  assert.equal(refreshedSameB.name, "B 改名未存");
-
-  const baseC = builtinJevForm({ ...jevStatus, jev: { ...jevStatus.jev, active_id: "jev-c" } }, "jev-c");
-  const switchedToC = syncJevDraft(baseB, baseC, dirtyFormB);
-  assert.equal(switchedToC.profile_id, "jev-c");
-  assert.equal(switchedToC.api_key, "", "切换到不同供应商 C 时必须清空 api_key");
-  assert.equal(switchedToC.name, "中转 C");
-  assert.equal(switchedToC.url, "https://jev-c.example.test/v1/decisions");
-  assert.equal(switchedToC.model, "typesafe/jev-1.13");
-  const payloadC = builtinJevSavePayload(jevStatus, switchedToC, baseC);
-  assert.equal(payloadC.api_key, "", "提交给 C 的保存载荷绝不携带 B 的未保存密钥");
-
-  // 2) 显式给 active_profile 时原样提交（只有首个供应商会这样），编辑/改名备用供应商不带 active_profile
-  const llmNewPayload = sectionPayload("llm", {
-    profile_id: "llm_new",
-    active_profile: "llm_new",
-    name: "新建百炼",
-    url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    api_key: "fake-key",
-    model: "qwen3.6-flash",
-  });
-  assert.equal(llmNewPayload.active_profile, "llm_new");
-  const llmEditBackupPayload = sectionPayload("llm", {
-    profile_id: "llm_backup",
-    name: "备用百炼改名",
-    url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    api_key: "",
-    model: "qwen3.6-flash",
-  });
-  assert.equal("active_profile" in llmEditBackupPayload, false, "编辑备用大模型供应商时不传 active_profile");
-
-  const jevNewPayload = builtinJevSavePayload(
-    jevStatus,
-    { ...baseC, profile_id: "jev_new", is_creating_new: true, api_key: "fake-new" },
-    baseC,
-  );
-  assert.equal(jevNewPayload.active_profile, "jev_new", "新建 Jev 供应商显式携带 active_profile");
-  const jevEditBackupPayload = builtinJevSavePayload(
-    jevStatus,
-    { ...baseC, name: "中转 C 改名" },
-    baseC,
-  );
-  assert.equal("active_profile" in jevEditBackupPayload, false, "编辑备用 Jev 供应商不携带 active_profile");
-
-  // 3) 顶部下拉：没配密钥的识别 / 合成云端供应商显示“（需配密钥）”，免密钥 Edge 与本地回环不显示；满 16 个隐藏新增项
-  const sixteenLlm = Array.from({ length: 16 }, (_, i) => ({
-    id: `p${i + 1}`,
-    name: `厂商${i + 1}`,
-    kind: "openai",
-    url: "https://api.deepseek.com/v1",
-    model: "deepseek-chat",
-    key_set: true,
-  }));
-  const sixteenJev = Array.from({ length: 16 }, (_, i) => ({
-    id: `j${i + 1}`,
-    name: `Jev${i + 1}`,
-    url: "https://openrouter.ai/api/alpha/decisions",
-    model: "typesafe/jev-1.14",
-    key_set: true,
-  }));
-  const status16AndNoKey = {
-    models: {
-      llm: { configured: true, active_id: "p1", kind: "openai", url: "https://api.deepseek.com/v1", model: "deepseek-chat", key_set: true, profiles: sixteenLlm },
-      asr: {
-        configured: true,
-        active_id: "asr-no-key",
-        kind: "openai",
-        url: "https://api.siliconflow.cn/v1",
-        model: "FunAudioLLM/SenseVoiceSmall",
-        key_set: false,
-        profiles: [
-          { id: "asr-no-key", name: "", kind: "openai", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall", key_set: false },
-          { id: "asr-local-http", name: "本机 Whisper", kind: "openai", url: "http://127.0.0.1:8080/v1", model: "whisper-1", key_set: false },
-        ],
-      },
-      tts: {
-        configured: true,
-        active_id: "tts-no-key",
-        kind: "doubao",
-        url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
-        model: "seed-tts-2.0",
-        voice: "zh_female_vv_uranus_bigtts",
-        key_set: false,
-        profiles: [
-          { id: "tts-no-key", name: "", kind: "doubao", url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection", model: "seed-tts-2.0", voice: "zh_female_vv_uranus_bigtts", key_set: false },
-          { id: "tts-edge", name: "", kind: "edge", url: "", model: "edge-tts", voice: "zh-CN-XiaoxiaoNeural", key_set: false },
-        ],
-      },
-    },
-    jev: {
-      active_id: "j1",
-      url: "https://openrouter.ai/api/alpha/decisions",
-      model: "typesafe/jev-1.14",
-      key_set: true,
-      voice_enabled: true,
-      feedback_enabled: false,
-      profiles: sixteenJev,
-    },
-    local: { settings: { asr: false, tts: false, jev_filter_enabled: true, jev_model: "typesafe/jev-1.14" }, models: [] },
-  };
-
-  const llm16View = builtinSectionSourceView("llm", status16AndNoKey);
-  assert.equal(llm16View.options.some((o) => o.value === "cloud:__new__"), false, "满 16 个大模型供应商时顶部下拉隐藏新增入口");
-  const jev16View = builtinSectionSourceView("jev", status16AndNoKey);
-  assert.equal(jev16View.options.some((o) => o.value === "jev:__new__"), false, "满 16 个 Jev 供应商时顶部下拉隐藏新增入口");
-
-  const asrView = builtinSectionSourceView("asr", status16AndNoKey);
-  assert.match(asrView.options.find((o) => o.value === "cloud:asr-no-key")?.label || "", /（需配密钥）$/);
-  assert.doesNotMatch(asrView.options.find((o) => o.value === "cloud:asr-local-http")?.label || "", /需配密钥/);
-
-  const ttsView = builtinSectionSourceView("tts", status16AndNoKey);
-  assert.match(ttsView.options.find((o) => o.value === "cloud:tts-no-key")?.label || "", /（需配密钥）$/);
-  assert.doesNotMatch(ttsView.options.find((o) => o.value === "cloud:tts-edge")?.label || "", /需配密钥/);
 });
 
 test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默认收起（忽略历史 localStorage 展开记忆）", async () => {
@@ -4270,11 +3764,7 @@ test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默
   // 2) builtin：运行中且识别 / 大模型 / 合成三项齐备才收起
   const readyBuiltin = {
     running: true,
-    models: {
-      llm: { configured: true, url: "https://api.deepseek.com/v1", model: "deepseek-chat", key_set: true },
-      asr: { configured: true, url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall", key_set: true },
-      tts: { configured: true, kind: "edge", url: "", model: "edge-tts", voice: "zh-CN-XiaoxiaoNeural", key_set: false },
-    },
+    registry_bindings: { voice_llm: bound("deepseek-chat"), voice_asr: bound("whisper"), voice_tts: bound("edge-tts", "edge_tts") },
     local: { settings: { asr: false, tts: false }, models: [] },
   };
   assert.equal(isVoiceLinkReady("builtin", null, readyBuiltin), true);
@@ -4282,7 +3772,7 @@ test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默
   assert.equal(
     isVoiceLinkReady("builtin", null, {
       ...readyBuiltin,
-      models: { ...readyBuiltin.models, llm: { configured: false, url: "", model: "", key_set: false } },
+      registry_bindings: { ...readyBuiltin.registry_bindings, voice_llm: { binding_mode: "unbound" } },
     }),
     false,
     "缺任一关键模型时保持展开",
@@ -4416,43 +3906,10 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
     "",
   );
 
-  // 状态回填与顶部混搭栏免密识别（局域网 N 卡免密不标“需配密钥”）
-  const savedStatus = {
-    models: {
-      tts: {
-        configured: true,
-        key_set: false,
-        active_id: "ncard",
-        kind: "gpt_sovits",
-        url: "http://192.168.0.2:9880/tts",
-        model: "indextts",
-        voice: "default",
-        prompt_text: "参考原话",
-        speed: 1,
-        profiles: [
-          {
-            id: "ncard",
-            name: "N卡 IndexTTS",
-            kind: "gpt_sovits",
-            url: "http://192.168.0.2:9880/tts",
-            model: "indextts",
-            voice: "default",
-            prompt_text: "参考原话",
-            speed: 1,
-            key_set: false,
-          },
-        ],
-      },
-    },
-    local: { tts: false, models: [] },
-  };
-  const hydrated = mod.builtinModelForm("tts", savedStatus.models.tts, "ncard");
-  assert.equal(hydrated.url, "http://192.168.0.2:9880");
-  assert.equal(hydrated.prompt_text, "参考原话");
-  const srcView = mod.builtinSectionSourceView("tts", savedStatus);
-  const opt = srcView.options.find((o) => o.value === "cloud:ncard");
-  assert.ok(opt);
-  assert.equal(opt.needsKey, false, "局域网自建克隆默认免密，不应提示需配密钥");
+  const savedStatus = { registry_bindings: { voice_tts: bound("gpt-sovits", "gpt_sovits", { has_key: false, prompt_text: "参考原话" }) } };
+  const view = mod.builtinSectionSourceView("tts", savedStatus);
+  assert.equal(view.cloudConfigured, true);
+  assert.equal(view.selectValue, "cloud");
 });
 
 test("推屏与副屏试看回执按固件能力区分设备已确认、已发送与对话中暂存", async () => {
@@ -4800,63 +4257,14 @@ test("设备标签提前 USB 一键配网：只在状态已读到且没有任何
   assert.equal(shouldPromoteUsbProvision({ error: "读取失败" }), false, "读取出错时不当作没连过");
 });
 
-test("C2-1：Jev 加工反馈文案显示实际模型名，自定义中转无官方 OpenRouter 密钥时不显示就绪", async () => {
-  const { readFileSync } = await import("node:fs");
-  const path = await import("node:path");
-  const { builtinJevSummary, jevFeedbackView } = await import("../src/voiceState.js");
-
-  assert.equal(typeof jevFeedbackView, "function", "须提供统一的加工反馈视图解析函数");
-
-  // 1) 官方 OpenRouter + typesafe/jev-1.14：显示实际模型名，不得写死“固定 1.13”
-  const or114 = {
-    jev: {
-      url: "https://openrouter.ai/api/alpha/decisions",
-      model: "typesafe/jev-1.14",
-      key_set: true,
-      openrouter_llm_key_set: false,
-      voice_enabled: false,
-      feedback_enabled: true,
-      feedback_ready: true,
-      feedback_model: "typesafe/jev-1.14",
-      feedback_source: "openrouter",
-      feedback_reason: null,
-    },
-    local: { settings: { jev_model: "typesafe/jev-1.14", jev_filter_enabled: false }, jev_key_configured: true },
-  };
-  const orSummary = builtinJevSummary(or114);
-  assert.doesNotMatch(orSummary, /固定\s*1\.13/, `不得写死 1.13：${orSummary}`);
-  assert.match(orSummary, /typesafe\/jev-1\.14/, `须显示实际模型名：${orSummary}`);
-
-  // 2) 仅配自定义中转且无官方 OpenRouter 密钥：开启加工反馈时不得显示就绪，须明确提示只支持官方 OpenRouter / 本地 Jev
-  const relayOnly = {
-    jev: {
-      active_id: "relay",
-      url: "https://jev-relay.example.test/v1/decisions",
-      model: "typesafe/jev-1.14",
-      key_set: true,
-      openrouter_llm_key_set: false,
-      voice_enabled: true,
-      feedback_enabled: true,
-      feedback_ready: false,
-      feedback_model: "typesafe/jev-1.14",
-      feedback_source: "unconfigured",
-      feedback_reason: "加工反馈只支持官方 OpenRouter / 本地 Jev",
-      profiles: [
-        { id: "relay", name: "自建中转", url: "https://jev-relay.example.test/v1/decisions", model: "typesafe/jev-1.14", key_set: true },
-      ],
-    },
-    local: { settings: { jev_model: "typesafe/jev-1.14", jev_filter_enabled: true }, jev_key_configured: true },
-  };
-  const relaySummary = builtinJevSummary(relayOnly);
-  assert.match(relaySummary, /只支持官方 OpenRouter(?: \/ TypeSafe)? \/ 本地 Jev/, `自定义中转必须明确提示不支持加工反馈：${relaySummary}`);
-  assert.doesNotMatch(relaySummary, /加工反馈开/, `自定义中转不可用时不得报“加工反馈开”：${relaySummary}`);
-
-  // 3) 源码护栏：BuiltinJevGroup 与 JevSettingsSection 不得写死“固定 1.13”或硬编码初始 1.13
-  const dir = path.dirname(fileURLToPath(import.meta.url));
-  const jevGroupSrc = readFileSync(path.join(dir, "../src/components/voice-builtin/BuiltinJevGroup.jsx"), "utf8");
-  const jevSectionSrc = readFileSync(path.join(dir, "../src/components/JevSettingsSection.jsx"), "utf8");
-  assert.match(jevGroupSrc, /只支持官方 OpenRouter/, "BuiltinJevGroup 须明确提示自定义中转不支持加工反馈");
-  assert.doesNotMatch(jevSectionSrc, /useState\("typesafe\/jev-1\.13"\)/, "JevSettingsSection 不得写死初始 1.13 模型");
+test("加工反馈独立显示 laser_feedback 的实际就绪状态，不借用语音 Jev 绑定", async () => {
+  const { jevFeedbackView } = await import("../src/voiceState.js");
+  const status = { registry_bindings: { voice_jev: bound("jev-latest", "typesafe") },
+    jev: { feedback_model: "typesafe/jev-1.13", feedback_source: "registry_openrouter", feedback_ready: true } };
+  assert.deepEqual(jevFeedbackView(status), { ready: true, model: "typesafe/jev-1.13", source: "registry_openrouter", reason: "" });
+  status.jev = { feedback_ready: false, feedback_reason: "未绑定加工反馈" };
+  assert.equal(jevFeedbackView(status).ready, false);
+  assert.equal(jevFeedbackView(status).reason, "未绑定加工反馈");
 });
 
 test("n235 多源语音看图：工具开关、BuiltinVoiceCameras 字段对齐、仅外置 USB 过滤与最近抓拍文案", async () => {
@@ -5012,16 +4420,10 @@ test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格�
     DEFAULT_JEV_DECISIONS_URL,
     DEFAULT_TYPESAFE_JEV_MODEL,
     TYPESAFE_SYSTEMONE_URL,
-    applyJevFormFieldUpdate,
-    builtinJevKeyPlaceholder,
-    builtinJevSummary,
     builtinSectionSourceView,
-    builtinSourceSwitchPayload,
-    inferVendorShortName,
     isOfficialCloudJevUrl,
     isOpenRouterHttpsUrl,
     isTypeSafeHttpsUrl,
-    jevFeedbackView,
     jevModelError,
     jevPresetModelsForUrl,
     jevUrlError,
@@ -5030,7 +4432,6 @@ test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格�
 
   assert.equal(TYPESAFE_SYSTEMONE_URL, "https://api.typesafe.ai/v1/systemone");
   assert.equal(DEFAULT_TYPESAFE_JEV_MODEL, "jev-latest");
-  assert.equal(inferVendorShortName("openai", TYPESAFE_SYSTEMONE_URL), "TypeSafe");
 
   // 1) URL 校验：仅允许 https://api.typesafe.ai:443，拒绝 http、自定义端口、子域/裸域/伪域名与内嵌账号密码
   assert.equal(isTypeSafeHttpsUrl("https://api.typesafe.ai/v1/systemone"), true);
@@ -5075,107 +4476,10 @@ test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格�
   assert.deepEqual(jevPresetModelsForUrl(DEFAULT_JEV_DECISIONS_URL).map((m) => m.id), ["typesafe/jev-1.14", "typesafe/jev-1.13"]);
   assert.ok(CLOUD_VENDOR_PRESETS.jev.some((p) => p.id === "typesafe-latest" && p.url === TYPESAFE_SYSTEMONE_URL && p.model === "jev-latest"));
 
-  // 3) 源站密钥隔离：已有大模型 OpenRouter 密钥时，切到 TypeSafe 官方直连绝不误标“复用大模型密钥”或误判已配密钥
-  const unkeyedTypeSafeStatus = {
-    jev: {
-      active_id: "ts-main",
-      url: TYPESAFE_SYSTEMONE_URL,
-      model: "jev-latest",
-      key_set: false,
-      openrouter_llm_key_set: true,
-      voice_enabled: true,
-      feedback_enabled: true,
-      profiles: [
-        { id: "or-main", name: "OpenRouter 1.14", url: DEFAULT_JEV_DECISIONS_URL, model: "typesafe/jev-1.14", key_set: false },
-        { id: "ts-main", name: "TypeSafe Jev", url: TYPESAFE_SYSTEMONE_URL, model: "jev-latest", key_set: false },
-      ],
-    },
-    local: {
-      helper_found: true,
-      jev_key_configured: true,
-      settings: { jev_filter_enabled: true, jev_model: "jev-latest" },
-      models: [],
-    },
-  };
-
-  assert.equal(
-    builtinJevKeyPlaceholder(unkeyedTypeSafeStatus, unkeyedTypeSafeStatus.jev.profiles[1], TYPESAFE_SYSTEMONE_URL),
-    "未设置（请输入 TypeSafe API Key）",
-    "TypeSafe 未设自有密钥时绝不提示复用 OpenRouter 大模型密钥",
-  );
-  assert.match(
-    builtinJevKeyPlaceholder(unkeyedTypeSafeStatus, unkeyedTypeSafeStatus.jev.profiles[0], DEFAULT_JEV_DECISIONS_URL),
-    /复用“大模型”已保存的 OpenRouter 密钥/,
-  );
-  // 同一条目原本已存 OpenRouter 密钥，但草稿把地址改成 TypeSafe 时也不得提示“沿用已保存的密钥”
-  assert.equal(
-    builtinJevKeyPlaceholder(
-      unkeyedTypeSafeStatus,
-      { id: "or-saved", url: DEFAULT_JEV_DECISIONS_URL, key_set: true },
-      TYPESAFE_SYSTEMONE_URL,
-    ),
-    "未设置（请输入 TypeSafe API Key）",
-  );
-
-  const mixView = builtinSectionSourceView("jev", unkeyedTypeSafeStatus);
-  assert.equal(mixView.cloudConfigured, false, "TypeSafe 缺自有密钥时不可借用 OpenRouter 密钥算就绪");
-  assert.equal(mixView.options.find((o) => o.value === "jev_profile:or-main")?.installed, true);
-  assert.equal(mixView.options.find((o) => o.value === "jev_profile:ts-main")?.installed, false);
-  assert.match(mixView.options.find((o) => o.value === "jev_profile:ts-main")?.label || "", /（需配密钥）$/);
-
-  const jevPlanStep = pipelineTestPlan(unkeyedTypeSafeStatus).find((s) => s.key === "jev");
-  assert.equal(jevPlanStep?.ok, false);
-  assert.match(jevPlanStep?.detail || "", /TypeSafe API Key/);
-
-  const unkeyedFb = jevFeedbackView(unkeyedTypeSafeStatus);
-  assert.equal(unkeyedFb.ready, false);
-  assert.equal(unkeyedFb.isOfficialTs, true);
-  assert.equal(unkeyedFb.isOfficialCloud, true);
-  assert.match(unkeyedFb.reason, /TypeSafe API Key/);
-
-  // 配好 TypeSafe 自有密钥后：语音与加工反馈均就绪，顶部切换携带 jev-latest
-  const keyedTypeSafeStatus = {
-    ...unkeyedTypeSafeStatus,
-    jev: {
-      ...unkeyedTypeSafeStatus.jev,
-      key_set: true,
-      profiles: [
-        unkeyedTypeSafeStatus.jev.profiles[0],
-        { ...unkeyedTypeSafeStatus.jev.profiles[1], key_set: true },
-      ],
-    },
-  };
-  const keyedFb = jevFeedbackView(keyedTypeSafeStatus);
-  assert.equal(keyedFb.ready, true);
-  assert.equal(keyedFb.source, "typesafe");
-  assert.equal(keyedFb.model, "jev-latest");
-  assert.match(builtinJevSummary(keyedTypeSafeStatus), /语音筛选开 \+ 加工反馈开（jev-latest） · TypeSafe Jev · jev-latest/);
-  const switchedPayload = builtinSourceSwitchPayload(keyedTypeSafeStatus, "jev", "jev_profile:ts-main");
-  assert.equal(switchedPayload.jev_model, "jev-latest");
-  assert.equal(switchedPayload.jev_active_profile, "ts-main");
-
-  // 4) Nit #3：草稿 url 为空（默认 OpenRouter）时先输入 OpenRouter Key，再粘贴 TypeSafe 地址（或从 TypeSafe 清空回默认 OpenRouter），必须立即清空未保存草稿密钥
-  const emptyUrlWithOrKey = {
-    url: "",
-    api_key: "fake-or-draft",
-    model: "typesafe/jev-1.14",
-  };
-  const pastedTypeSafe = applyJevFormFieldUpdate(emptyUrlWithOrKey, "url", TYPESAFE_SYSTEMONE_URL);
-  assert.equal(pastedTypeSafe.api_key, "", "默认空地址切往 TypeSafe 时必须清空未保存的 OpenRouter 草稿密钥");
-  assert.equal(pastedTypeSafe.model, "jev-latest", "切往 TypeSafe 时默认模型自动对齐为 jev-latest");
-
-  const clearedBackToDefaultOr = applyJevFormFieldUpdate(
-    { ...pastedTypeSafe, api_key: "fake-ts-draft" },
-    "url",
-    "",
-  );
-  assert.equal(clearedBackToDefaultOr.api_key, "", "从 TypeSafe 清空地址回退默认 OpenRouter 时必须清空未保存的 TypeSafe 草稿密钥");
-  assert.equal(clearedBackToDefaultOr.model, "typesafe/jev-1.14");
-
-  const sameOriginOrPathEdit = applyJevFormFieldUpdate(
-    emptyUrlWithOrKey,
-    "url",
-    "https://openrouter.ai/api/alpha/decisions",
-  );
-  assert.equal(sameOriginOrPathEdit.api_key, "fake-or-draft", "同为官方 OpenRouter 源站时保留正在输入的草稿密钥");
+  const status = { registry_bindings: {
+    voice_llm: bound("chat", "openrouter"),
+    voice_jev: bound("jev-latest", "typesafe", { valid: false, reason: "缺少凭据" }),
+  }, jev: { voice_enabled: true } };
+  assert.equal(builtinSectionSourceView("jev", status).cloudConfigured, false);
+  assert.match(pipelineTestPlan(status).find((step) => step.key === "jev").detail, /缺少凭据/);
 });

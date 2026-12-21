@@ -44,7 +44,6 @@ const LIFECYCLE_COMMANDS = new Set([
   "voice_set_mode",
   "voice_save_settings",
   "voice_local_save",
-  "voice_builtin_models_save",
 ]);
 
 let liteStatusInFlight = null;
@@ -199,7 +198,7 @@ export const voiceApi = {
   agentSave: (input) => invokeVoice("voice_agent_save", { input }),
   visionStatus: () => invokeVoice("voice_vision_status"),
   visionSave: (input) => invokeVoice("voice_vision_save", { input }),
-  visionTest: (input) => invokeVoice("voice_vision_test", input === undefined ? undefined : { input }),
+  visionTest: () => invokeVoice("voice_vision_test"),
   // n235 多源语音看图（仅桌面主窗口，voice-vision.json）：枚举仅外置 USB 摄像头、显式请求权限与本机试拍
   voiceCameraDevices: () => invokeVoice("voice_camera_devices"),
   voiceCameraRequestPermission: () => invokeVoice("voice_camera_request_permission"),
@@ -228,10 +227,8 @@ export const voiceApi = {
   /** 直接向一台在线设备发即时请求（`refresh_info` / `reboot` / `set_volume` / `set_brightness` / `set_theme` / `push_preview` / `capture_photo` / `camera_frame` / `clear_camera_frame`）。 */
   deviceRequest: (deviceId, request, value = undefined) =>
     invokeVoice("voice_device_request", value === undefined ? { deviceId, request } : { deviceId, request, value }),
-  // 内置语音服务的模型配置（NV5）：密钥留空表示沿用已保存的密钥；clear 中的分区删除设置与密钥
+  /** @param {"colab" | "chain"} section */
   builtinModelsTest: (section, input) => invokeVoice("voice_builtin_models_test", { section, input }),
-  builtinModelsList: (section, input) => invokeVoice("voice_builtin_models_list", { section, input }),
-  builtinModelsSave: (input, clear = []) => invokeVoice("voice_builtin_models_save", { input, clear }),
   // 本地模型（NV6）：下载进度在 builtinStatus().local.models 中
   // 准备并试听要跑很久（下载、安装、生成试听音频）：最终结果告诉全局提示，用户离开语音中心也能知道；用户自己取消不算失败
   managedClone: async (input) => {

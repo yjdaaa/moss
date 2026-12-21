@@ -73,6 +73,20 @@ const INITIAL_SCENE = JSON.stringify({
 const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 960 } });
 try {
   const localOps = [];
+  const channel = {
+    binding_mode: "registry_ref",
+    readiness: "ready",
+    provider_id: "p_router",
+    provider_name: "OpenRouter",
+    protocol: "openrouter",
+    model: "vendor/img",
+    binding_scope: {
+      protocol: "openrouter",
+      canonical_origin: "https://openrouter.ai:443",
+      approved_service_path_prefix: "/api/v1",
+    },
+  };
+  let editChannel = channel;
   const aiEdits = [];
   const aiParses = [];
   let drawStateGetHits = 0;
@@ -115,14 +129,14 @@ try {
       });
     }
     if (url.pathname === "/api/draw/ai-settings") {
-      return json({
-        success: true,
-        result: {
-          settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "vendor/img", edit_model: "", svg_model: "vendor/text" },
-          has_key: true,
-          can_edit: true,
-        },
-      });
+      assert.equal(req.method(), "GET");
+      return json({ success: true, result: {
+        can_edit: true,
+        registry_revision: 8,
+        draw_image: channel,
+        draw_edit: editChannel,
+        draw_text: { ...channel, model: "vendor/text" },
+      } });
     }
     if (url.pathname === "/api/draw/ai-parse-instruction") {
       const body = JSON.parse(req.postData() || "{}");
@@ -150,6 +164,9 @@ try {
     if (url.pathname === "/api/draw/ai-edit") {
       const body = JSON.parse(req.postData() || "{}");
       aiEdits.push(body);
+      if (body.instruction === "模拟解绑") {
+        return json({ success: false, detail: { error_code: "draw_ai_not_configured" } }, 409);
+      }
       return json({
         success: true,
         result: {
@@ -330,6 +347,18 @@ try {
 
   const lastOps = localOps.length;
   await clickAt(640, 200);
+  for (const [state, reason] of [
+    [{ binding_mode: "unbound", readiness: "unconfigured" }, "未绑定改图模型"],
+    [{ ...channel, binding_scope: null }, "无法确认改图服务"],
+  ]) {
+    editChannel = state;
+    await page.locator("#draw-ai-bar-input").fill("给它戴顶帽子");
+    await page.locator("#draw-ai-bar-run").click();
+    await page.locator(".draw-status-pill").filter({ hasText: reason }).waitFor({ state: "visible" });
+    assert.equal(aiEdits.length, 0, "目标不明确时不得上传图片");
+    assert.equal(await page.getByRole("button", { name: "发送并修改" }).count(), 0);
+  }
+  editChannel = channel;
   await page.locator("#draw-ai-bar-input").fill("给它戴顶帽子");
   await page.locator("#draw-ai-bar-run").click();
   const confirmBtn = page.getByRole("button", { name: "发送并修改" });
@@ -340,8 +369,13 @@ try {
   await page.waitForFunction(() => /已走云端语义重绘/.test(document.body.innerText));
   assert.equal(aiEdits.length, 1);
   assert.equal(aiEdits[0].instruction, "给它戴顶帽子");
-  assert.equal(aiEdits[0].expected_provider, "openrouter");
-  assert.equal(aiEdits[0].expected_base_url, "https://openrouter.ai/api/v1");
+  assert.deepEqual(aiEdits[0].expected_target, {
+    registry_revision: 8,
+    provider_id: "p_router",
+    protocol: "openrouter",
+    binding_scope: channel.binding_scope,
+  });
+  assert.deepEqual(Object.keys(aiEdits[0]).sort(), ["expected_target", "image_data_url", "instruction", "request_id", "size"]);
   assert.deepEqual(aiEdits[0].size, { width_mm: 20, height_mm: 20 });
   assert.match(aiEdits[0].image_data_url, /^data:image\/png;base64,/);
   assert.equal(localOps.length, lastOps, "AI 改图不经本地微调");
@@ -368,6 +402,12 @@ try {
   await page.locator("#draw-ai-bar-run").click();
   await page.waitForFunction(() => /模型没有返回有效的微调指令，未发起重绘/.test(document.body.innerText));
   assert.equal(aiEdits.length, 2, "解析返回非法 route 绝不静默发图重绘");
+
+  await page.locator("#draw-ai-bar-input").fill("模拟解绑");
+  await page.locator("#draw-ai-bar-run").click();
+  await page.locator(".draw-status-pill").filter({ hasText: "未绑定模型" }).waitFor({ state: "visible" });
+  assert.equal(aiEdits.length, 3, "409 未配置时不得重试上传");
+  for (const edit of aiEdits) assert.deepEqual(edit.expected_target, aiEdits[0].expected_target);
 
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-bar browser test passed");

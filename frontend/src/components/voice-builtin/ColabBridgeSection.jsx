@@ -270,7 +270,7 @@ function ColabBridgeSection({ builtin }) {
       <div className="voice-local-group">
         <div className="voice-field-head voice-colab-lead-row">
           <p className="voice-muted">
-            借助免费 Google Colab T4 临时接管「大模型 + 摄像头看图 + 自定义克隆声」，不改动现有配置，关闭即恢复。
+            Colab T4 临时接管对话、看图和语音合成。关闭后恢复账本绑定和本地模型设置。
           </p>
           <button
             type="button"
@@ -510,7 +510,7 @@ function ColabBridgeSection({ builtin }) {
           />
         </label>
         <label>
-          <span>API 密钥（{keyConfigured ? "已保存，留空沿用" : "未设置"}）</span>
+          <span>Colab 隧道密钥（{keyConfigured ? "已保存，留空沿用" : "未设置"}）</span>
           <input
             className="text-input mono"
             type="password"

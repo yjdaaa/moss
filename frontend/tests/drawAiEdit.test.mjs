@@ -273,21 +273,20 @@ test("选中矢量图形输入复杂指令且未配 draw_text 时，精准提示
   const bmpElement = bitmap("bmp-1");
   const bmpSelection = resolveDrawAiSelection([bmpElement], ["bmp-1"]);
 
-  // 1) 总开关未开：无论矢量还是位图，统一先报“AI 生图还没开启”
-  const offStatus = { settings: { enabled: false } };
+  const unbound = { binding_mode: "unbound", readiness: "unconfigured" };
+  const offStatus = { can_edit: true, registry_revision: 0, draw_image: unbound, draw_edit: unbound, draw_text: unbound };
   assert.equal(shouldParseWithDrawTextModel(offStatus), false);
-  assert.throws(
-    () => validatePostParseSelectionAndReadiness(vecSelection, offStatus, false),
-    /AI 生图还没开启/,
-  );
+  assert.throws(() => validatePostParseSelectionAndReadiness(vecSelection, offStatus, false), /画板文本与微调/);
+  assert.throws(() => validatePostParseSelectionAndReadiness(bmpSelection, offStatus, false), /未绑定改图模型/);
+  assert.throws(() => shouldParseWithDrawTextModel({}), /中止请求/);
 
   // 2) 只配 draw_image、未配 draw_text 时选中矢量输复杂指令：提示未配置「画板文本与微调」模型，绝不误报位图重绘
   const imageOnlyStatus = {
-    settings: { enabled: true, provider: "dashscope", base_url: "https://dashscope.aliyuncs.com" },
-    has_key: false,
+    can_edit: true,
+    registry_revision: 2,
     draw_image: { binding_mode: "registry_ref", readiness: "ready", model: "qwen-image-3.0-pro" },
     draw_edit: { binding_mode: "registry_ref", readiness: "ready", model: "qwen-image-3.0-pro" },
-    draw_text: { binding_mode: "legacy_standalone", readiness: "unconfigured" },
+    draw_text: unbound,
   };
   const shouldParseUnconfigured = shouldParseWithDrawTextModel(imageOnlyStatus);
   assert.equal(shouldParseUnconfigured, false);
@@ -312,6 +311,14 @@ test("选中矢量图形输入复杂指令且未配 draw_text 时，精准提示
       }),
     /文本模型已停用/,
   );
+
+  for (const readiness of ["disabled", "invalid"]) {
+    const unavailable = { binding_mode: "registry_ref", readiness, reason: "通道不可用" };
+    assert.throws(() => shouldParseWithDrawTextModel({ ...imageOnlyStatus, draw_text: unavailable }), /通道不可用/);
+    assert.throws(() => validatePostParseSelectionAndReadiness(bmpSelection, {
+      ...imageOnlyStatus, draw_edit: unavailable,
+    }, false), /通道不可用/);
+  }
 
   // 5) 已配置 draw_text 且已跑完解析判定为 semantic_edit 时，对矢量图形仍如实说明只能对位图云端重绘
   const fullStatus = {

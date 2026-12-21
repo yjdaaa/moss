@@ -1,7 +1,7 @@
 // 统一模型供应商账本（PR-06）与断言 A06 真实浏览器实测（mock 严格按 Rust 真实序列化 DTO 与 deny_unknown_fields 校验）：
 // 1. 扁平 RegistryProviderView 渲染、新增本机匿名网关、草稿测连、刷新模型、严格 UpsertProviderModelInput 补录与数组型能力覆写；
-// 2. 编辑已有密钥云端供应商可选择清空密钥（KeyAction::Clear）；清理旧密钥发送真实键名 draw_ai_api_key / jev_api_key；
-// 3. 两步旧配置非破坏导入（含 409 import_snapshot_changed 重预览恢复、max_providers=32 上限提示、created_count 展示，绝不改动槽位）；
+// 2. 编辑已有密钥云端供应商可选择清空密钥（KeyAction::Clear），清理旧密钥只提交版本。
+// 3. 创建账号和清理旧密钥均不得自动绑定槽位。
 // 4. 双窗口乐观并发冲突（409 registry_revision_conflict 自动刷新最新账本并提示）；
 // 5. 画板 draw_text 处于 disabled 时，底部一句话微调必须报错中止，0 次穿透调用 /api/draw/ai-edit；
 // 6. 断言 A06：RegistryRef 改图发送完整 expected_target，遇 409 draw_ai_target_changed 时刷新配置并重弹新目标确认框。
@@ -15,7 +15,6 @@ const PNG_8 =
 
 const VALID_GATEWAY_PRESETS = new Set(["ollama", "magpie", "one_api", "custom_loopback"]);
 const VALID_CAPS = new Set(["chat", "tool_use", "vision", "image_gen", "image_edit", "reasoning", "tts", "asr"]);
-const VALID_LEGACY_SECRETS = new Set(["draw_ai_api_key", "jev_api_key"]);
 
 const INITIAL_SCENE = JSON.stringify({
   version: 1,
@@ -61,28 +60,23 @@ try {
   // 严格按 Rust RegistrySnapshot + #[serde(flatten)] RegistryProviderView 扁平结构
   let registry = {
     schema_version: 1,
-    initialized: true,
-    registry_revision: 1,
+    initialized: false,
+    lifecycle: "uninitialized",
+    registry_revision: 0,
     providers: [],
     slots: {
-      draw_image: { mode: "legacy_standalone" },
-      draw_text: { mode: "legacy_standalone" },
-      laser_feedback: { mode: "legacy_standalone" },
+      draw_image: { mode: "unbound" },
+      draw_text: { mode: "unbound" },
+      laser_feedback: { mode: "unbound" },
     },
   };
   let drawStatus = {
-    settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "", edit_model: "", svg_model: "" },
-    has_key: false,
     can_edit: true,
-    registry_revision: 1,
-    draw_image: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
-    draw_edit: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
-    draw_text: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+    registry_revision: 0,
+    draw_image: { readiness: "unconfigured", binding_mode: "unbound" },
+    draw_edit: { readiness: "unconfigured", binding_mode: "unbound" },
+    draw_text: { readiness: "unconfigured", binding_mode: "unbound" },
   };
-  let importPreviewCalls = 0;
-  let importDriftedOnce = false;
-  let simulateNextImportLostResponse = false;
-  let importIdemReceipts = new Map();
   let simulateNextSlotConflict = false;
   let simulateNextEditDrift = false;
   let simulateNextEditDriftToDisabledText = false;
@@ -100,7 +94,6 @@ try {
   const draftTestPayloads = [];
   const createProviderPayloads = [];
   const updateProviderPayloads = [];
-  const importCommitPayloads = [];
   const upsertModelPayloads = [];
   const cleanupPayloads = [];
   let catalogHits = 0;
@@ -183,6 +176,8 @@ try {
             return json({ success: false, result: `未知 region_id: ${b.region_id}` }, 400);
           }
         }
+        registry.initialized = true;
+        registry.lifecycle = "registry_active";
         registry.registry_revision += 1;
         const id = `p_${registry.providers.length + 1}`;
         const parsedUrl = new URL(b.base_url);
@@ -190,7 +185,7 @@ try {
         const scope = {
           protocol: b.protocol,
           canonical_origin: `${parsedUrl.protocol}//${parsedUrl.hostname}:${port}`,
-          approved_service_path_prefix: "",
+          approved_service_path_prefix: parsedUrl.pathname === "/tenant-a/compatible-mode/v1" ? "/tenant-a" : "",
         };
         const flatItem = {
           id,
@@ -206,7 +201,6 @@ try {
           key_revision: b.api_key ? 1 : 0,
           models: [],
           has_key: Boolean(b.api_key),
-          key_ownership: "registry",
         };
         registry.providers.push(flatItem);
         return json({ success: true, result: { registry_revision: registry.registry_revision, data: flatItem } });
@@ -261,18 +255,16 @@ try {
     }
     if (url.pathname === "/api/ai/providers/cleanup-legacy") {
       const b = body();
-      for (const name of b.secret_names || []) {
-        if (!VALID_LEGACY_SECRETS.has(name)) {
-          return json({ success: false, result: `非法旧密钥键名: ${name}` }, 400);
-        }
-      }
       cleanupPayloads.push(b);
+      assert.equal(req.method(), "POST");
+      assert.deepEqual(b, { expected_registry_revision: registry.registry_revision });
+      registry.registry_revision += 1;
       return json({
         success: true,
         result: {
           registry_revision: registry.registry_revision,
-          deleted_secret_names: ["draw_ai_api_key"],
-          skipped_referenced_names: ["jev_api_key"],
+          deleted_secret_names: ["draw_ai_api_key", "jev_api_key", "voice.tts.main"],
+          voice_sync: { applied_mode: "echo_mode", saved_registry_revision: registry.registry_revision },
         },
       });
     }
@@ -340,79 +332,12 @@ try {
         return json({ success: true, result: { registry_revision: registry.registry_revision, data: found } });
       }
     }
-    if (url.pathname === "/api/ai/providers/import-legacy") {
-      const b = body();
-      if (b.dry_run) {
-        importPreviewCalls += 1;
-        return json({
-          success: true,
-          result: {
-            preview_token: `tok-${importPreviewCalls}`,
-            registry_revision: registry.registry_revision,
-            max_providers: 32,
-            exceeds_limit_count: 1,
-            conflicts: [],
-            candidates: [
-              {
-                candidate_id: "cand-draw",
-                suggested_name: "旧画板百炼",
-                protocol: "dashscope",
-                base_url: "https://relay.example/tenant-a/compatible-mode/v1",
-                has_key: true,
-                already_imported: false,
-              },
-            ],
-          },
-        });
-      }
-      importCommitPayloads.push(b);
-      if (importIdemReceipts.has(b.import_idempotency_key)) {
-        const saved = importIdemReceipts.get(b.import_idempotency_key);
-        return json({ success: true, result: { ...saved, idempotent_replay: true } });
-      }
-      if (!importDriftedOnce) {
-        importDriftedOnce = true;
-        return json({
-          success: false,
-          result: "旧配置在预览后已变化，请重新预览",
-          detail: { error_code: "import_snapshot_changed" },
-        }, 409);
-      }
-      registry.registry_revision += 1;
-      registry.providers.push({
-        id: "p_imported_ds",
-        name: "旧画板百炼",
-        protocol: "dashscope",
-        gateway_preset: null,
-        enabled: true,
-        base_url: "https://relay.example/tenant-a/compatible-mode/v1",
-        binding_scope: {
-          protocol: "dashscope",
-          canonical_origin: "https://relay.example:443",
-          approved_service_path_prefix: "/tenant-a",
-        },
-        key_requirement: "required",
-        key_revision: 1,
-        models: [{ id: "qwen-image-edit", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null }],
-        has_key: true,
-        key_ownership: "registry",
-      });
-      const receipt = {
-        registry_revision: registry.registry_revision,
-        created_provider_ids: ["p_imported_ds"],
-        created_count: 1,
-        idempotent_replay: false,
-      };
-      importIdemReceipts.set(b.import_idempotency_key, receipt);
-      if (simulateNextImportLostResponse) {
-        simulateNextImportLostResponse = false;
-        return route.abort("failed");
-      }
-      return json({ success: true, result: receipt });
-    }
     if (url.pathname.startsWith("/api/ai/slots/")) {
       const slot = url.pathname.split("/").pop();
       const b = body();
+      assert.equal(req.method(), "PUT");
+      assert.ok(["unbound", "registry_ref"].includes(b.binding.mode));
+      if (b.binding.mode === "unbound") assert.deepEqual(b.binding, { mode: "unbound" });
       if (simulateNextSlotConflict) {
         simulateNextSlotConflict = false;
         registry.registry_revision += 5;
@@ -440,13 +365,14 @@ try {
           drawStatus = {
             ...drawStatus,
             registry_revision: registry.registry_revision,
-            draw_image: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+            draw_image: { readiness: "unconfigured", binding_mode: "unbound" },
           };
         }
       }
       return json({ success: true, result: { registry_revision: registry.registry_revision } });
     }
     if (url.pathname === "/api/draw/ai-settings") {
+      assert.equal(req.method(), "GET");
       if (holdNextSettingsRequest) {
         holdNextSettingsRequest = false;
         settingsSlowHits += 1;
@@ -615,6 +541,9 @@ try {
   assert.equal(await page.locator("#ai-reg-accounts-pane").isVisible(), true, "默认应显示「我的账号」分区");
   assert.equal(await page.locator("#ai-reg-slots").isVisible(), false, "默认应隐藏「功能模型分配」分区");
 
+  await page.locator("#ai-reg-maintenance-toggle").click();
+  assert.equal(await page.locator("#ai-reg-cleanup-btn").isDisabled(), true, "账本未初始化时不得清理旧密钥");
+  await page.locator("#ai-reg-maintenance-toggle").click();
   await page.locator("#ai-reg-add-btn").click();
   await page.locator("#ai-reg-name").fill("本机 Magpie");
   await page.locator("#ai-reg-protocol").selectOption("local_gateway");
@@ -648,37 +577,24 @@ try {
   assert.deepEqual(upsertModelPayloads[0].body.capability_overrides, ["chat"]);
   assert.equal("detected_capabilities" in upsertModelPayloads[0].body, false);
 
-  // 2) 两步旧配置导入：先展开「维护 ▾」；校验旧副本安全边界说明（I14）、遇 409 重预览恢复、以及真实 UI 重试同幂等键返回 idempotent_replay=true 不重复建项
+  // 2) 从账本新建云端账号，确认不会自动绑定画板，维护区只提供清理。
   await page.locator("#ai-reg-maintenance-toggle").click();
-  await page.locator("#ai-reg-import-btn").click();
-  await page.locator("#ai-reg-import-wizard").waitFor({ state: "visible" });
-  const secNote = await page.locator("#ai-reg-import-security-note").textContent();
-  assert.match(secNote, /旧 Jev 密钥副本/);
-  assert.match(secNote, /降级/);
-  assert.match(await page.locator("#ai-reg-import-limit-warn").textContent(), /32 条上限/);
-  await page.locator("#ai-reg-import-commit").click();
-  await page.locator("#ai-reg-import-repreview").waitFor({ state: "visible" });
-  await page.locator("#ai-reg-import-repreview").click();
-  await page.locator("#ai-reg-import-commit").waitFor({ state: "visible" });
-  // I14：模拟服务端已提交并记录幂等回执但响应在网络上丢失，用户直接在界面再次点击「确认导入」重发同一幂等键
-  simulateNextImportLostResponse = true;
-  await page.locator("#ai-reg-import-commit").click();
-  await page.locator("#ai-reg-error").waitFor({ state: "visible" });
-  await page.locator("#ai-reg-import-commit").click();
-  await page.locator('[data-provider-id="p_imported_ds"]').waitFor({ state: "visible" });
-  assert.match(await page.locator("#ai-reg-message").textContent(), /新增 1 项.*幂等重放/);
-  assert.equal(importCommitPayloads.length, 3);
-  assert.equal(
-    importCommitPayloads[1].import_idempotency_key,
-    importCommitPayloads[2].import_idempotency_key,
-    "I14: UI 响应丢失后重试必须携带完全相同的 import_idempotency_key",
-  );
-  assert.equal(registry.providers.length, 2, "相同幂等键重试不得重复创建供应商");
-  assert.equal(registry.slots.draw_image.mode, "legacy_standalone", "旧配置导入绝不得自动切换槽位");
+  assert.equal(await page.locator("#ai-reg-maintenance-bar button").count(), 1);
+  assert.equal(await page.locator("#ai-reg-cleanup-btn").isVisible(), true);
+  await page.locator("#ai-reg-add-btn").click();
+  await page.locator("#ai-reg-protocol").selectOption("dashscope");
+  await page.locator("#ai-reg-name").fill("画板百炼");
+  await page.locator("#ai-reg-base-url").fill("https://relay.example/tenant-a/compatible-mode/v1");
+  await page.locator("#ai-reg-api-key").fill("mock-cloud-key");
+  await page.locator("#ai-reg-save-btn").click();
+  await page.locator('[data-provider-id="p_2"]').waitFor({ state: "visible" });
+  assert.equal(registry.providers.length, 2);
+  assert.equal(registry.providers[1].has_key, true);
+  assert.deepEqual(registry.slots.draw_image, { mode: "unbound" });
 
   // B2 + I4：编辑已有密钥的云端百炼供应商 → 填新密钥再切回 keep/clear 与改地址时，绝不得把隐藏密钥落盘或外发；
   // 且打开编辑表单后若后台仅其他内容推进版本（目标未变）：首次保存仍携带旧版本触发 409，随后同步版本并允许二次点击保存成功
-  await page.locator('[data-provider-id="p_imported_ds"] button', { hasText: "编辑" }).click();
+  await page.locator('[data-provider-id="p_2"] button', { hasText: "编辑" }).click();
   await page.locator("#ai-reg-key-action").waitFor({ state: "visible" });
   const keyActionOpts = await page.locator("#ai-reg-key-action option").evaluateAll((els) => els.map((e) => e.value));
   assert.ok(keyActionOpts.includes("clear"), "编辑已有密钥的云端供应商必须允许选择清空密钥");
@@ -691,7 +607,7 @@ try {
   assert.deepEqual(updateProviderPayloads[0].body.key_action, { action: "keep" }, "B2: 切回 keep 后绝不得把残留草稿密钥当成 set 保存");
 
   // B2 测连分支 + I4 冲突后可正常重试：先改 clear + 改址测草稿（api_key 必须为 null），再切回合法地址并在后台推进版本
-  await page.locator('[data-provider-id="p_imported_ds"] button', { hasText: "编辑" }).click();
+  await page.locator('[data-provider-id="p_2"] button', { hasText: "编辑" }).click();
   const baseRevWhenOpened = registry.registry_revision;
   await page.locator("#ai-reg-key-action").selectOption("set");
   await page.locator("#ai-reg-api-key").fill("hidden-secret-for-test-draft");
@@ -704,7 +620,7 @@ try {
   // 切回原地址+保留原密钥，仅修改名称；模拟另一窗口修改了其他槽位使账本版本 +3（当前目标指纹未变）
   await page.locator("#ai-reg-base-url").fill("https://relay.example/tenant-a/compatible-mode/v1");
   await page.locator("#ai-reg-key-action").selectOption("keep");
-  await page.locator("#ai-reg-name").fill("旧画板百炼（改名）");
+  await page.locator("#ai-reg-name").fill("画板百炼（改名）");
   registry.registry_revision += 3;
   const bumpedRev = registry.registry_revision;
   await page.locator("#ai-reg-save-btn").click();
@@ -723,13 +639,22 @@ try {
     "I4: 目标未变化时冲突刷新后再次保存应携带最新修订号成功提交",
   );
 
-  // 清理未引用旧密钥 → 发送真实键名 draw_ai_api_key / jev_api_key 并正确展示结果
+  // 清理须明确确认，由服务端选择旧密钥，客户端只发送版本。
+  const cleanupRevision = registry.registry_revision;
   await page.locator("#ai-reg-cleanup-btn").click();
   const confirmCleanup = page.locator('[role="alertdialog"], [role="dialog"]').last();
   await confirmCleanup.waitFor({ state: "visible" });
+  assert.match(await confirmCleanup.textContent(), /画板、Jev 和语音/);
+  assert.equal(cleanupPayloads.length, 0);
+  await confirmCleanup.locator("button", { hasText: "取消" }).click();
+  assert.equal(cleanupPayloads.length, 0);
+  await page.locator("#ai-reg-cleanup-btn").click();
   await confirmCleanup.locator("button", { hasText: "确认清理" }).click();
-  await page.locator("#ai-reg-message", { hasText: "draw_ai_api_key" }).waitFor({ state: "visible" });
-  assert.deepEqual(cleanupPayloads[0].secret_names, ["draw_ai_api_key", "jev_api_key"]);
+  await page.locator("#ai-reg-message", { hasText: "已清理 3 项旧密钥" }).waitFor({ state: "visible" });
+  assert.deepEqual(cleanupPayloads, [{ expected_registry_revision: cleanupRevision }]);
+  assert.equal(registry.providers[1].has_key, true);
+  assert.deepEqual(registry.slots.draw_image, { mode: "unbound" });
+  await page.locator("#ai-reg-maintenance-bar").filter({ hasText: `配置版本 #${cleanupRevision + 1}` }).waitFor();
 
   // 3) 双窗口乐观并发冲突：模拟 409 registry_revision_conflict → 界面提示并自动拉取最新 revision
   simulateNextSlotConflict = true;
@@ -776,8 +701,8 @@ try {
     draw_edit: {
       readiness: "ready",
       binding_mode: "registry_ref",
-      provider_id: "p_imported_ds",
-      provider_name: "旧画板百炼",
+      provider_id: "p_2",
+      provider_name: "画板百炼",
       protocol: "dashscope",
       model: "qwen-image-edit",
       binding_scope: {
@@ -795,7 +720,7 @@ try {
   // 5) 断言 A06：draw_text=unconfigured、draw_edit=registry_ref(tenant-a) → 遇 409 draw_ai_target_changed 刷新并重弹 /tenant-b 确认框
   drawStatus = {
     ...drawStatus,
-    draw_text: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+    draw_text: { readiness: "unconfigured", binding_mode: "unbound" },
   };
   simulateNextEditDrift = true;
   await page.locator(".draw-ai-bar-input").fill("给它戴顶草帽");
@@ -827,32 +752,22 @@ try {
   await assertDrawTextDisabled();
   assert.equal(aiEditPayloads.length, 3, "I11: 409 刷新发现 draw_text 停用后绝不得再次发起 ai-edit 上传");
 
-  // 7) I14：模拟降级回旧版本（/api/draw/ai-settings 不含 draw_image/draw_text 四态字段）再升回新版，核对槽位绑定与四态就绪度完整恢复
-  const savedV2Status = structuredClone(drawStatus);
+  // 7) 解绑后重新打开弹窗，三通道均不可用，原账号仍保留。
+  const unbound = { readiness: "unconfigured", binding_mode: "unbound" };
   drawStatus = {
-    settings: {
-      enabled: true,
-      provider: "openrouter",
-      base_url: "https://openrouter.ai/api/v1",
-      image_model: "openai/gpt-image-1",
-      edit_model: "",
-      svg_model: "",
-    },
-    has_key: true,
     can_edit: true,
+    registry_revision: registry.registry_revision,
+    draw_image: unbound,
+    draw_edit: unbound,
+    draw_text: unbound,
   };
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
-  await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
-  await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
-
-  // 恢复新版四态响应并再次打开弹窗与账本面板，核对原供应商与通道状态完整保留
-  drawStatus = savedV2Status;
-  await page.locator("#draw-ai-generate-btn").click();
-  await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-settings").waitFor({ state: "visible" });
+  assert.equal(await page.locator("[data-channel-key]").filter({ hasText: "未绑定" }).count(), 3);
   await page.locator("#draw-ai-tab-registry").click();
-  await page.locator('[data-provider-id="p_imported_ds"]').waitFor({ state: "visible" });
-  assert.equal(await page.locator("#ai-slot-mode-draw_image").inputValue(), "legacy_standalone");
+  await page.locator('[data-provider-id="p_2"]').waitFor({ state: "visible" });
+  assert.equal(await page.locator("#ai-slot-mode-draw_image").inputValue(), "unbound");
 
   // 8) Phase 3：为 draw_image 槽位选择 chat_multimodal 生图方言并持久化到 extras.image_dialect
   await page.locator("#ai-reg-view-slots").click();
@@ -886,12 +801,12 @@ try {
   // 10) Phase 3 选中浮条取消闭环：在慢 /api/draw/ai-edit 期间点击 #draw-ai-bar-cancel 必须发送同一 request_id 的 /api/draw/ai-cancel
   drawStatus = {
     ...drawStatus,
-    draw_text: { readiness: "unconfigured", binding_mode: "legacy_standalone" },
+    draw_text: { readiness: "unconfigured", binding_mode: "unbound" },
     draw_edit: {
       readiness: "ready",
       binding_mode: "registry_ref",
-      provider_id: "p_imported_ds",
-      provider_name: "旧画板百炼",
+      provider_id: "p_2",
+      provider_name: "画板百炼",
       protocol: "dashscope",
       model: "qwen-image-edit",
       binding_scope: {
@@ -1000,7 +915,7 @@ try {
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
   await page.locator("#draw-ai-tab-registry").click();
-  await page.locator('[data-provider-id="p_imported_ds"]').waitFor({ state: "visible" });
+  await page.locator('[data-provider-id="p_2"]').waitFor({ state: "visible" });
   await page.locator("#ai-reg-view-slots").click();
   await page.locator("#ai-slot-toggle-voice_llm").click();
   await page.locator("#ai-slot-mode-voice_llm").waitFor({ state: "visible" });
@@ -1008,12 +923,12 @@ try {
   assert.equal(await page.locator("#ai-slot-fallback-provider-voice_vision").count(), 0, "voice_vision 不应提供备用控件");
   assert.equal(await page.locator("#ai-slot-fallback-provider-voice_tts").count(), 0, "voice_tts 不应提供备用控件");
 
-  // 绑定 voice_llm：主槽本机网关 p_1 + 备用云端 p_imported_ds；未勾选出网确认时必须拦截
+  // 绑定 voice_llm：主槽本机网关 p_1 + 备用云端 p_2；未勾选出网确认时必须拦截
   await page.locator("#ai-slot-mode-voice_llm").selectOption("registry_ref");
   await page.locator("#ai-slot-provider-voice_llm").selectOption("p_1");
   await page.locator("#ai-slot-model-voice_llm").fill("qwen2.5:7b");
   await page.locator("#ai-slot-card-voice_llm .ai-registry-fallback-fold > summary").click();
-  await page.locator("#ai-slot-fallback-provider-voice_llm").selectOption("p_imported_ds");
+  await page.locator("#ai-slot-fallback-provider-voice_llm").selectOption("p_2");
   await page.locator("#ai-slot-fallback-model-voice_llm").fill("qwen-plus");
   await page.locator("#ai-slot-fallback-egress-voice_llm").waitFor({ state: "visible" });
   await page.locator("#ai-slot-save-voice_llm").click();
@@ -1025,14 +940,14 @@ try {
   await page.locator("#ai-slot-save-voice_llm").click();
   await page.locator("#ai-reg-message").waitFor({ state: "visible" });
   assert.equal(registry.slots.voice_llm?.mode, "registry_ref");
-  assert.equal(registry.slots.voice_llm?.fallback?.provider_id, "p_imported_ds");
+  assert.equal(registry.slots.voice_llm?.fallback?.provider_id, "p_2");
   assert.equal(registry.slots.voice_llm?.fallback?.model_id, "qwen-plus");
   assert.equal(registry.slots.voice_llm?.fallback?.cloud_egress_confirmed, true);
 
   // 绑定 voice_tts：校验支持调语速模型的音色与语速 extras 透传，以及 qwen3-tts-flash 固定语速禁用态与提示
   await page.locator("#ai-slot-toggle-voice_tts").click();
   await page.locator("#ai-slot-mode-voice_tts").selectOption("registry_ref");
-  await page.locator("#ai-slot-provider-voice_tts").selectOption("p_imported_ds");
+  await page.locator("#ai-slot-provider-voice_tts").selectOption("p_2");
   await page.locator("#ai-slot-model-voice_tts").fill("qwen-audio-3.1-tts-flash");
   await page.locator("#ai-slot-voice-voice_tts").fill("longanhuan_v3.1");
   await page.locator("#ai-slot-speed-voice_tts").fill("1.2");
@@ -1379,7 +1294,7 @@ try {
   assert.equal(registry.slots.voice_tts?.extras?.prompt_text, "这是一句参考录音里的原话。");
 
   // 切换同一 voice_tts 槽位回百炼供应商：prompt_text 输入框立即隐藏，且保存后的 extras 不含 prompt_text
-  await page.locator("#ai-slot-provider-voice_tts").selectOption("p_imported_ds");
+  await page.locator("#ai-slot-provider-voice_tts").selectOption("p_2");
   assert.equal(await page.locator("#ai-slot-prompt-text-voice_tts").count(), 0, "非 gpt_sovits 协议不应显示 prompt_text 输入框");
   await page.locator("#ai-slot-model-voice_tts").fill("qwen-audio-3.1-tts-flash");
   await page.locator("#ai-slot-voice-voice_tts").fill("Cherry");

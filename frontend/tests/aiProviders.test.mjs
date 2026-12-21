@@ -20,7 +20,8 @@ import {
   generateDrawAiRequestId,
   isDrawAiTargetChanged,
   isFallbackCloudEgress,
-  isImportSnapshotChanged,
+  cleanupLegacySecrets,
+  setAiSlotBinding,
   isProviderAllowedForSlot,
   isReasoningModelSelected,
   isRegistryConflict,
@@ -72,7 +73,7 @@ test("RegistryRef 改图授权缓存键隔离同源不同租户路径与协议�
     keyA,
     "moss.draw.aiEditConsent.v2:p_ds:dashscope:https://relay.example:443:/tenant-a",
   );
-  assert.equal(buildRegistryEditConsentKey({ binding_mode: "legacy_standalone" }), "");
+  assert.equal(buildRegistryEditConsentKey({ binding_mode: "unbound" }), "");
 
   const target = buildExpectedEditTarget({ draw_edit: chA, registry_revision: 7 });
   assert.deepEqual(target, {
@@ -85,7 +86,17 @@ test("RegistryRef 改图授权缓存键隔离同源不同租户路径与协议�
     },
     registry_revision: 7,
   });
-  assert.equal(buildExpectedEditTarget({ draw_edit: { binding_mode: "legacy_standalone" }, registry_revision: 7 }), null);
+  for (const registry_revision of [undefined, null, "7", -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(buildExpectedEditTarget({ draw_edit: chA, registry_revision }), null);
+  }
+  for (const change of [
+    { readiness: "invalid" }, { provider_id: "" }, { provider_id: 42 }, { binding_scope: null },
+    { protocol: "openrouter" }, { binding_scope: { ...chA.binding_scope, canonical_origin: "" } },
+    { binding_scope: { ...chA.binding_scope, approved_service_path_prefix: undefined } },
+  ]) {
+    assert.equal(buildExpectedEditTarget({ draw_edit: { ...chA, ...change }, registry_revision: 7 }), null);
+  }
+  assert.equal(buildExpectedEditTarget({ draw_edit: { binding_mode: "unbound" }, registry_revision: 7 }), null);
 });
 
 test("扁平 RegistryProviderView 查找、8 项能力数组覆写、4 项本机预设与槽位排序严格对齐后端契约", () => {
@@ -158,7 +169,6 @@ test("扁平 RegistryProviderView 查找、8 项能力数组覆写、4 项本机
   assert.equal(isReasoningModelSelected(dsProv, "qwen-turbo"), false);
 
   assert.equal(isRegistryConflict({ status: 409, data: { detail: { error_code: "registry_revision_conflict" } } }), true);
-  assert.equal(isImportSnapshotChanged({ status: 409, data: { detail: { error_code: "import_snapshot_changed" } } }), true);
   assert.equal(isDrawAiTargetChanged({ status: 409, data: { detail: { error_code: "draw_ai_target_changed" } } }), true);
   assert.equal(
     providerScopeMayHaveChanged(
@@ -171,8 +181,8 @@ test("扁平 RegistryProviderView 查找、8 项能力数组覆写、4 项本机
 
 test("drawAiReadiness 支持四态通道与匿名本机网关，停用或失效时明确拦截", () => {
   const anonStatus = {
-    settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1", image_model: "", edit_model: "", svg_model: "" },
-    has_key: false,
+    registry_revision: 1,
+    draw_edit: { readiness: "unconfigured", binding_mode: "unbound" },
     can_edit: true,
     draw_image: { readiness: "ready", binding_mode: "registry_ref", provider_id: "p_local", model: "flux-local" },
     draw_text: { readiness: "disabled", binding_mode: "registry_ref", provider_id: "p_ol", reason: "供应商「本机 Ollama」已停用" },
@@ -319,9 +329,14 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
       assert.match(editorHtml, new RegExp(`ai-slot-mode-${id}`));
     }
 
+    assert.match(editorHtml, /value="unbound"[^>]*>不使用（未绑定）/);
+    assert.doesNotMatch(editorHtml, /从旧配置导入|沿用老设置/);
     const bannerHtml = renderToStaticMarkup(
       React.createElement(DrawAiRegistryChannelBanner, {
         status: {
+          registry_revision: 1,
+          can_edit: true,
+          draw_edit: { binding_mode: "unbound", readiness: "unconfigured" },
           draw_image: { binding_mode: "registry_ref", provider_name: "本机 Magpie", model: "flux", readiness: "ready" },
           draw_text: { binding_mode: "registry_ref", provider_name: "本机 Ollama", model: "qwen2.5", readiness: "disabled", reason: "已停用" },
         },
@@ -335,44 +350,28 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
     const { DrawAiSettingsPanel } = await server.ssrLoadModule(
       "/src/components/draw/DrawAiSettingsPanel.jsx",
     );
-    const bothBoundHtml = renderToStaticMarkup(
-      React.createElement(DrawAiSettingsPanel, {
-        status: {
-          can_edit: true,
-          has_key: false,
-          settings: { enabled: false, provider: "openrouter", base_url: "https://openrouter.ai/api/v1" },
-          draw_image: { binding_mode: "registry_ref", provider_name: "本机 Magpie", model: "flux", readiness: "ready" },
-          draw_text: { binding_mode: "registry_ref", provider_name: "本机 Ollama", model: "qwen2.5", readiness: "ready" },
-        },
-      }),
+    const status = {
+      registry_revision: 2,
+      can_edit: true,
+      draw_image: { binding_mode: "registry_ref", provider_name: "本机 Magpie", model: "flux", readiness: "ready" },
+      draw_edit: { binding_mode: "registry_ref", provider_name: "本机 Magpie", model: "flux-edit", readiness: "ready" },
+      draw_text: { binding_mode: "registry_ref", provider_name: "本机 Ollama", model: "qwen2.5", readiness: "ready" },
+    };
+    const render = (snapshot) => renderToStaticMarkup(
+      React.createElement(DrawAiSettingsPanel, { status: snapshot, onOpenRegistry() {} }),
     );
-    const enabledIdx = bothBoundHtml.indexOf("draw-ai-enabled");
-    const saveMatches = bothBoundHtml.match(/id="draw-ai-settings-save"/g) || [];
-    const saveIdx = bothBoundHtml.indexOf('id="draw-ai-settings-save"');
-    const foldIdx = bothBoundHtml.indexOf("draw-ai-legacy-fold");
-    assert.ok(enabledIdx > -1 && foldIdx > enabledIdx, "总开关必须在折叠区之外");
-    assert.equal(saveMatches.length, 1, "全接管时 #draw-ai-settings-save 只能渲染一次，不得重复 id");
-    assert.ok(saveIdx > -1 && saveIdx < foldIdx, "全接管时独立保存按钮必须位于折叠区之前");
-
-    const oneBoundHtml = renderToStaticMarkup(
-      React.createElement(DrawAiSettingsPanel, {
-        status: {
-          can_edit: true,
-          has_key: true,
-          settings: { enabled: true, provider: "openrouter", base_url: "https://openrouter.ai/api/v1" },
-          draw_image: { binding_mode: "registry_ref", provider_name: "本机 Magpie", model: "flux", readiness: "ready" },
-          draw_text: { binding_mode: "legacy_standalone", readiness: "ready" },
-        },
-      }),
-    );
-    assert.doesNotMatch(oneBoundHtml, /draw-ai-legacy-fold/, "仅一项接管时不得折叠另一项仍在使用的旧配置");
-    assert.match(oneBoundHtml, /文本与微调.*仍在使用下方旧独立配置/);
-    assert.match(oneBoundHtml, /id="draw-ai-image-model"[^>]*disabled=""/, "已被统一账号接管的生图旧输入框应禁用");
-    assert.match(oneBoundHtml, /id="draw-ai-edit-model"[^>]*disabled=""/, "已被统一账号接管的改图旧输入框应禁用");
-    assert.doesNotMatch(oneBoundHtml, /id="draw-ai-svg-model"[^>]*disabled=""/, "未接管的 SVG 文本模型输入框保持可编辑");
+    const bound = render(status);
+    assert.equal(bound.match(/已就绪/g).length, 3);
+    assert.equal(bound.match(/去账本绑定/g).length, 1);
+    assert.match(bound, /flux-edit/);
+    assert.doesNotMatch(bound, /<input|<select|总开关|测试连接|保存/);
+    const partial = render({ ...status, draw_text: { binding_mode: "unbound", readiness: "unconfigured" } });
+    assert.match(partial, /文本与微调.*未绑定/);
+    assert.equal(partial.match(/已就绪/g).length, 2);
+    assert.doesNotMatch(partial, /<input|<select|qwen2.5/);
 });
 
-test("百炼新增生图预设、远端刷新能力防冲掉、openai_compat 百炼域名切换引导与 !enabled 非假就绪状态", async () => {
+test("百炼新增生图预设、远端刷新能力防冲掉、openai_compat 百炼域名切换引导与改图独立就绪状态", async () => {
   const presetMap = new Map(DASHSCOPE_BUILTIN_IMAGE_MODELS.map((m) => [m.id, m.detected_capabilities]));
   for (const id of [
     "qwen-image-2.0-pro",
@@ -440,7 +439,7 @@ test("百炼新增生图预设、远端刷新能力防冲掉、openai_compat 百
     null,
   );
 
-  // DrawAiRegistryChannelBanner：呈现 draw_edit 状态，且 !enabled 时不显示“已就绪”
+  // DrawAiRegistryChannelBanner：呈现 draw_edit 状态，不借用生图就绪状态
   const server = await getViteSsrServer();
   const { DrawAiRegistryChannelBanner } = await server.ssrLoadModule(
     "/src/components/draw/AiProviderRegistryPanel.jsx",
@@ -449,7 +448,8 @@ test("百炼新增生图预设、远端刷新能力防冲掉、openai_compat 百
   const zImageEnabledHtml = renderToStaticMarkup(
     React.createElement(DrawAiRegistryChannelBanner, {
       status: {
-        settings: { enabled: true },
+        registry_revision: 3,
+        can_edit: false,
         draw_image: { binding_mode: "registry_ref", provider_name: "阿里云百炼", model: "z-image-turbo", readiness: "ready" },
         draw_edit: {
           binding_mode: "registry_ref",
@@ -458,26 +458,15 @@ test("百炼新增生图预设、远端刷新能力防冲掉、openai_compat 百
           readiness: "invalid",
           reason: "z-image-turbo 仅支持文生图，不支持参考改图",
         },
-        draw_text: { binding_mode: "legacy_standalone", readiness: "unconfigured" },
+        draw_text: { binding_mode: "unbound", readiness: "unconfigured" },
       },
     }),
   );
   assert.match(zImageEnabledHtml, /生图：[\s\S]*?z-image-turbo · 已就绪/);
   assert.match(zImageEnabledHtml, /改图：[\s\S]*?配置失效（z-image-turbo 仅支持文生图，不支持参考改图）/, "必须清晰呈现 draw_edit 不支持的原因");
 
-  const masterOffHtml = renderToStaticMarkup(
-    React.createElement(DrawAiRegistryChannelBanner, {
-      status: {
-        settings: { enabled: false },
-        draw_image: { binding_mode: "registry_ref", provider_name: "阿里云百炼", model: "qwen-image-3.0-pro", readiness: "ready" },
-        draw_edit: { binding_mode: "registry_ref", provider_name: "阿里云百炼", model: "qwen-image-3.0-pro", readiness: "ready" },
-      },
-      onEnableDrawAi() {},
-    }),
-  );
-  assert.doesNotMatch(masterOffHtml, /已就绪/, "总开关关闭时严禁显示令人误解的「已就绪」");
-  assert.match(masterOffHtml, /已绑定（待开启下方 AI 生图总开关）/);
-  assert.match(masterOffHtml, /id="draw-ai-banner-enable-btn"/);
+  assert.match(zImageEnabledHtml, /文本与微调.*未绑定/);
+  assert.doesNotMatch(zImageEnabledHtml, /去账本绑定|总开关/);
 });
 
 test("Phase 3 生图协议方言过滤与 request_id 生成严格对齐后端契约", () => {
@@ -521,7 +510,7 @@ test("aiRegistryFocus 跨页直达提示读取一次即清空并归一化非法�
   assert.equal(takeAiRegistryGoto(fakeStorage), null, "跳转意图读取一次后必须清空");
 });
 
-test("第 5 批：allowedProtocolsForSlot / slotAllowsFallback 优先采用服务端目录并向后兼容静态回退，create/update 透传 vendor_id/region_id", async () => {
+test("第 5 批：allowedProtocolsForSlot / slotAllowsFallback 优先采用服务端目录并向后兼容静态回退，create/update 透传 vendor_id/region_id，清理与解绑严格限制请求字段", async () => {
   // 不传 catalog 时完全沿用静态回退表
   assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway", "doubao_ws"]);
   assert.equal(slotAllowsFallback("draw_text"), true);
@@ -595,6 +584,15 @@ test("第 5 批：allowedProtocolsForSlot / slotAllowsFallback 优先采用服�
     });
     assert.equal("vendor_id" in captured[1].body, false, "空 vendor_id 应省略以触发后端自动推导");
     assert.equal("region_id" in captured[1].body, false, "无 vendor_id 时严禁单独发送孤立 region_id");
+
+    await cleanupLegacySecrets({ expectedRegistryRevision: 3 });
+    assert.match(captured[2].url, /[/]api[/]ai[/]providers[/]cleanup-legacy$/);
+    assert.equal(captured[2].method, "POST");
+    assert.deepEqual(captured[2].body, { expected_registry_revision: 3 });
+    await setAiSlotBinding("draw_image", { mode: "unbound" }, 4);
+    assert.match(captured[3].url, /[/]api[/]ai[/]slots[/]draw_image$/);
+    assert.equal(captured[3].method, "PUT");
+    assert.deepEqual(captured[3].body, { binding: { mode: "unbound" }, expected_registry_revision: 4 });
   } finally {
     globalThis.fetch = prevFetch;
   }
