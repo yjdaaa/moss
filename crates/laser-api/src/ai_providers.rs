@@ -1,8 +1,8 @@
 //! 统一模型供应商账本（Provider Registry）桌面主窗口独占管理路由、最小就绪态与三级模型发现（PR-05）。
 //!
 //! 安全基线：
-//! - 全部 `/api/ai/providers*` 与 `/api/ai/slots*` 路由严格要求 `CallerContext::Desktop`（`require_ai_provider_desktop_only`），
-//!   并已在 `process_trace.rs` 鉴权前按前缀整条排除过程记录；
+//! - 全部 `/api/ai/providers*`、`/api/ai/slots*` 与只读静态目录 `/api/ai-providers/catalog` 路由严格要求
+//!   `CallerContext::Desktop`（`require_ai_provider_desktop_only`），并已在 `process_trace.rs` 鉴权前整条排除过程记录；
 //! - `GET /api/ai/readiness` 面向 CLI / 局域网仅返回不含地址、密钥与模型目录的最小就绪态摘要；
 //! - 全部修改接口均为单项/增量 `GET / POST / PUT / DELETE`（体量远低于 64 KiB，不放宽 CORS 白名单）；
 //! - 全部网络请求在释放所有存储锁之后执行；遇 `localhost` 强制先 DNS 解析核验全回环并锁定 `.resolve_to_addrs` + `.no_proxy()`；
@@ -399,6 +399,17 @@ impl ApiService {
             });
         }
 
+        if route == "/api/ai-providers/catalog" {
+            if let Some(denied) = self.require_ai_provider_desktop_only(ctx) {
+                return Some(denied);
+            }
+            return Some(if method == "GET" {
+                self.handle_ai_providers_catalog()
+            } else {
+                http_json(405, failure("仅支持 GET 请求", None))
+            });
+        }
+
         if route == "/api/ai/providers" {
             if let Some(denied) = self.require_ai_provider_desktop_only(ctx) {
                 return Some(denied);
@@ -551,6 +562,15 @@ impl ApiService {
                 })),
             ),
             Err(err) => registry_error_json(&err),
+        }
+    }
+
+    /// 静态厂商 / 槽位 / 协议线型目录快照（零敏感字段、零网络、零数据库读写）。
+    fn handle_ai_providers_catalog(&self) -> Vec<u8> {
+        let snapshot = moss_ai_protocol::catalog::catalog_snapshot();
+        match serde_json::to_value(snapshot) {
+            Ok(val) => http_json(200, success(val)),
+            Err(_) => http_json(500, failure("序列化厂商目录失败", None)),
         }
     }
 

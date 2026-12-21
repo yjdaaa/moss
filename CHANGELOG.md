@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增终局协议架构第 1 步：黄金基线快照、`catalog` 纯数据目录与 `GET /api/ai-providers/catalog`（零行为变更）
+
+- **现象**：厂商与协议混杂在 `ProviderProtocolFamily` 中，默认地址/槽位矩阵分散多处且存在冲突（如 DashScope 三套默认地址、`voice_jev` 前后端准入漂移），缺少重构安全网与单一目录真源。
+- **根因与修复**：新增两份基线快照测试（6 协议 × 8 槽位 = 48 格准入矩阵、`57×2` URL 范围表、10 种 `JevFeedbackSource` 与隔离断言，已标出 `voice_jev` 两格已知漂移待第 3 批收口）；在 `moss-ai-protocol/src/catalog.rs` 建纯数据 `WireKind`（13 项）/`VendorSpec`（17 厂商与内置引擎）/`SlotSpec`（8 槽位）目录及离线 `suggest_vendors_by_key_prefix`/`match_vendor_by_url`/`catalog_snapshot`；新增只读 `GET /api/ai-providers/catalog`（桌面独占、非 GET 405、列入 `UNTRACED_ROUTES` 零留痕）并同步 `api-contracts.md`。既有路由、账本与前端行为零改动。
+- **验证**：`verify.mjs --finish` 全绿（**242.1s**：分层/规范/脚本 146/146/`rustfmt`/全工作区 `clippy -D warnings` 15.3s/nextest **2,537/2,537**（89.9s）/ESLint 0 错/前端单测 **813/813**/浏览器 **27/27**（74.1s）/构建 2.5s/`moss-host` 15.2s/E2E **41/41**（17.7s）/桌面快更 41.1s、`--skip-host-build` 零 C 库重编、`moss-desktop` 签后 SHA-256 `de83a344…`）；Opus R1 审稿 0 Critical（1 处漂移注释 Important 及 3 处注释 Nit 已补齐，且 `rustfmt` 通过）。
+- **关联**：`crates/moss-ai-protocol/{src/{catalog,lib}.rs,tests/protocol_baseline.rs}`、`crates/laser-runtime/tests/protocol_baseline.rs`、`crates/laser-api/{src/{ai_providers,process_trace}.rs,tests/catalog_route.rs}`、`docs/developer/api-contracts.md`。
+
 ### 收敛 TypeSafe/OpenRouter 云端 Jev 强类型校验并将域名不变量前移至账本边界
 
 - **现象**：13 个文件散落重复的 `is_typesafe_https_url` / `is_valid_typesafe_jev_model`（及成对 `openrouter`）字符串复核与模型回退梯子，且 `provider_registry` 写入边界未拦截非官方 `TypeSafe` 域名，迫使下游反复重查。

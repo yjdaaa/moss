@@ -214,8 +214,9 @@ const UNTRACED_ROUTES: &[&str] = &[
     "/api/camera/mjpeg/session",
     "/api/camera/mjpeg/stop",
     "/api/camera/mjpeg/stream",
-    // 统一供应商账本与取消令牌（PR-05 / PR-08）：整条路由排除过程记录
+    // 统一供应商账本、静态厂商目录与取消令牌（PR-05 / PR-08）：整条路由排除过程记录
     "/api/draw/ai-cancel",
+    "/api/ai-providers/catalog",
 ];
 
 /// 判断路径是否必须整条排除过程记录（含带动态路径参数的 `/api/ai/providers/*` 与 `/api/ai/slots/*`）。

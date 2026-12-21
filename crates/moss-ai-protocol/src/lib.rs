@@ -6,6 +6,7 @@
 //! - `default = []` 为零网络依赖纯核心，供 `laser-runtime` 与纯测试直接使用；网络客户端通过可选 `blocking` / `async` 特性启用，两者可同时开启。
 
 pub mod capability;
+pub mod catalog;
 pub mod dialect;
 pub mod error;
 pub mod image_async_task;
