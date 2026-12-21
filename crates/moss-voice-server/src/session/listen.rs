@@ -578,14 +578,13 @@ impl<'a> Session<'a> {
             listening.hold_deadline = Some(deadline);
             listening.finalize_after_vad_seq = None;
             self.set_level(0);
-            self.trace_record(
-                "jev_hold",
-                serde_json::json!({
-                    "decision": "extend",
-                    "waited_ms": paused_at.elapsed().as_millis() as u64,
-                    "window_ms": UNFINISHED_HOLD_WINDOW.as_millis() as u64,
-                }),
-            );
+            let mut data = serde_json::json!({
+                "decision": "extend",
+                "waited_ms": paused_at.elapsed().as_millis() as u64,
+                "window_ms": UNFINISHED_HOLD_WINDOW.as_millis() as u64,
+            });
+            attach_jev_hold_trace(&mut data, &outcome);
+            self.trace_record("jev_hold", data);
             self.event("检测到语句尚未说完，延长拾音等待续说");
             return Ok(());
         }
@@ -596,15 +595,14 @@ impl<'a> Session<'a> {
         } else {
             "finished"
         };
-        self.trace_record(
-            "jev_hold",
-            serde_json::json!({
-                "decision": decision,
-                "applied": outcome.applied,
-                "held": held,
-                "waited_ms": paused_at.elapsed().as_millis() as u64,
-            }),
-        );
+        let mut data = serde_json::json!({
+            "decision": decision,
+            "applied": outcome.applied,
+            "held": held,
+            "waited_ms": paused_at.elapsed().as_millis() as u64,
+        });
+        attach_jev_hold_trace(&mut data, &outcome);
+        self.trace_record("jev_hold", data);
         self.finalize_held_utterance(socket).await
     }
 
@@ -993,6 +991,25 @@ impl<'a> Session<'a> {
             _ => false,
         }
     }
+}
+
+fn attach_jev_hold_trace(data: &mut serde_json::Value, outcome: &crate::jev::JevHoldOutcome) {
+    let Some(obj) = data.as_object_mut() else {
+        return;
+    };
+    if let Some(p) = outcome.unfinished_p {
+        obj.insert("unfinished_p".into(), serde_json::json!(p));
+    }
+    if let Some(ms) = outcome.latency_ms {
+        obj.insert("latency_ms".into(), serde_json::json!(ms));
+    }
+    if let Some(version) = outcome.prompt_version {
+        obj.insert("prompt_version".into(), serde_json::json!(version));
+    }
+    if let Some(model) = &outcome.model {
+        obj.insert("model".into(), serde_json::json!(model));
+    }
+    obj.insert("cached".into(), serde_json::json!(outcome.cached));
 }
 
 fn keyword_label(kind: moss_voice_providers::local::CommandKeyword) -> &'static str {

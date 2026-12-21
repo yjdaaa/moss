@@ -580,21 +580,23 @@ impl Turn {
             }
             if self.trace_on() {
                 let kept = decision.filter_tools(&tools, &text, &history);
-                self.emit_trace(
-                    "jev",
-                    serde_json::json!({
-                        "applied": decision.applied,
-                        "cached": decision.cached,
-                        "unfinished": decision.unfinished,
-                        "fast_read": decision.fast_read.as_ref().map(|intent| format!("{intent:?}")),
-                        "allowed_groups": decision.allowed_groups.as_ref().map(|groups| {
-                            groups.iter().map(|g| format!("{g:?}")).collect::<Vec<_>>()
-                        }),
-                        "keep_memories": decision.keep_memories,
-                        "tools_before": tools.len(),
-                        "tools_after": kept.len(),
+                let mut trace = serde_json::json!({
+                    "applied": decision.applied,
+                    "cached": decision.cached,
+                    "unfinished": decision.unfinished,
+                    "fast_read": decision.fast_read.as_ref().map(|intent| format!("{intent:?}")),
+                    "allowed_groups": decision.allowed_groups.as_ref().map(|groups| {
+                        groups.iter().map(|g| format!("{g:?}")).collect::<Vec<_>>()
                     }),
-                );
+                    "keep_memories": decision.keep_memories,
+                    "tools_before": tools.len(),
+                    "tools_after": kept.len(),
+                });
+                if let (Some(obj), Some(raw)) = (trace.as_object_mut(), decision.raw_trace.as_ref())
+                {
+                    raw.write_trace_fields(obj);
+                }
+                self.emit_trace("jev", trace);
             }
             if settings.read_only_shortcuts
                 && let Some(intent) = decision.fast_read

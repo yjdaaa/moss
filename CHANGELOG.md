@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增 Jev 原始概率落盘与 240 句中文激光判停离线题库评测（零行为变更）
+
+- **现象**：过程记录 `jev` / `jev_hold` 仅保存布尔/枚举结论，缺少原始概率、耗时与模型名，无法离线调阈值或校验判停效果；缺少针对中文激光口语与分段报参数的 Jev 离线题库基准。
+- **根因与修复**：`jev.rs` 新增 `JEV_PROMPT_VERSION = "moss-jev-v1"` 与 `JevRawTrace`（`DecisionClient::model_name` 仅透出模型名，不触及密钥/地址），`turn_answer.rs` 的 `"jev"` 与 `listen.rs` 的 `"jev_hold"` 透出 `unfinished_p`、`quick_read_probs`/`confidence`、`tool_group_probs`、`external_mcp_probs`、`memory_probs`、`latency_ms`、`prompt_version`、`model`、`cached`（不记原话、音频、记忆原文或 URL，阈值/提示词/控制流零改动）；新增 `tests/chat/jev_eval.rs`（`DEV_SET` 160 + `HELDOUT_SET` 80，含 52 条 `param_chunk` 分段报参数子组，测 `noul` vs `WHOLE`/`CUT_OFF` 两选项 `choice` × 单/双序 `__r` × 带/去标点，常规 CI 只跑纯函数单测，`real_jev_endpoint_eval` 标 `#[ignore]` 零付费调用）。
+- **验证**：`verify.mjs --finish` 全绿（152.5s：分层/规范/脚本 146/146/`rustfmt`/全工作区 `clippy -D warnings` 8.4s/nextest 全工作区 98.9s，含 `jev` 22/22、`trace` 27/27 与新增 `jev_eval` 2 条，以及桌面快更 39.3s、零 C 库重编、`moss-desktop` 签后 SHA-256 `14597d99…`）。真实 OneJev 0.8B/4B 与 OpenRouter Jev 1.14 端到端评测待实测（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{jev,conversation/turn_answer,session/listen,tests/chat,tests/chat/jev_eval}.rs`。
+
 ### 全链路 CI 与本地验证大幅提速（收尾 `448.5s → 134.7s`，27 项浏览器测试 `171.2s → 69.9s`）
 
 - **现象**：CI 中 `rust-lint`/`windows-desktop`/`android-build` 均干等 `frontend` 浏览器测试 ~14m26s 才起跑，且无并发取消与 `moss-voice-local` 缓存；本地 `verify.mjs --finish` 耗时达 448.5s（27 项测试各起独立 Vite/Chromium 且含多处 15s/30s 死等与吞超时、34 个单测裸调 47 次 `createServer` 报 `24678` 冲突、Excalidraw 生成 50 个 599B 语言分片、`moss-desktop` 冗余编译 `staticlib`、`laser-api` 无条件拉入原生摄像头绑定、且 `MACOSX_DEPLOYMENT_TARGET` 翻转导致 `ring`/`aws-lc-sys`/`libsqlite3-sys` 反复重编）。

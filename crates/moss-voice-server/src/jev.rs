@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use moss_voice_providers::{BoxFuture, ChatMessage, Role, ToolSpec};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
@@ -22,6 +23,8 @@ use crate::fast::ReadIntent;
 pub const DEFAULT_DECISIONS_ENDPOINT: &str = laser_runtime::jev_feedback::DEFAULT_JEV_ENDPOINT;
 pub const DEFAULT_LOCAL_LAYA_ENDPOINT: &str = laser_runtime::jev_feedback::LOCAL_JEV_ENDPOINT;
 pub const DEFAULT_JEV_VOICE_MODEL: &str = laser_runtime::jev_feedback::DEFAULT_JEV_MODEL;
+/// 当前 Jev 语音筛选题面版本标识（仅用于观测日志与离线对比，不参与决策或缓存键）。
+pub const JEV_PROMPT_VERSION: &str = "moss-jev-v1";
 const TURN_TIMEOUT: Duration = Duration::from_millis(750);
 const HOLD_TIMEOUT: Duration = Duration::from_millis(360);
 /// “没说完”判断的等待上限：必须明显短于会话续听窗口（`session.rs` 的 `UNFINISHED_HOLD_WINDOW`），
@@ -122,6 +125,11 @@ pub trait DecisionClient: Send + Sync {
         payload: &'a Value,
         timeout: Duration,
     ) -> BoxFuture<'a, Result<Value, DecisionError>>;
+
+    /// 当前客户端配置的模型名（仅用于脱敏观测日志，严禁返回 endpoint 或凭据）。
+    fn model_name(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// 动态读取 `app_secrets` 中的 `jev_api_key`，轮换或删除密钥立即生效，不在内存中长期复制明文。
@@ -234,6 +242,10 @@ fn shared_http_client(endpoint: &str) -> Result<reqwest::Client, DecisionError> 
 }
 
 impl DecisionClient for OpenRouterDecisionClient {
+    fn model_name(&self) -> Option<&str> {
+        Some(&self.model)
+    }
+
     fn decide<'a>(
         &'a self,
         payload: &'a Value,
@@ -599,6 +611,38 @@ pub enum ExternalMcpFilter {
     KeepServers(HashSet<String>),
 }
 
+/// 单次 Jev 上游决策的纯观测原始概率与耗时元数据（绝不参与判定、缓存键或动作授权，
+/// 严禁记录 endpoint、API key、用户原话或记忆原文）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JevRawTrace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unfinished_p: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_read_probs: Option<BTreeMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_read_confidence: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_group_probs: Option<BTreeMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_mcp_probs: Option<BTreeMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_probs: Option<Vec<Option<f64>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    pub prompt_version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl JevRawTrace {
+    /// 将非空观测字段合入既有 `emit_trace("jev", ...)` 对象，不覆盖任何既有决策字段。
+    pub fn write_trace_fields(&self, obj: &mut Map<String, Value>) {
+        if let Ok(Value::Object(fields)) = serde_json::to_value(self) {
+            obj.extend(fields);
+        }
+    }
+}
+
 /// 单轮 Jev 评估结果（纯筛选与只读分流，绝不携带动作授权）。
 #[derive(Debug, Clone)]
 pub struct JevTurnDecision {
@@ -620,6 +664,8 @@ pub struct JevTurnDecision {
     pub external_mcp: ExternalMcpFilter,
     /// 开关 D：每条候选记忆是否保留（长度与输入候选一致；为空表示全部保留）。
     pub keep_memories: Option<Vec<bool>>,
+    /// 纯观测原始概率与元数据（`passthrough()` / `local_bypass()` 为 `None`）。
+    pub raw_trace: Option<JevRawTrace>,
 }
 
 impl JevTurnDecision {
@@ -634,6 +680,7 @@ impl JevTurnDecision {
             allowed_groups: None,
             external_mcp: ExternalMcpFilter::KeepAll,
             keep_memories: None,
+            raw_trace: None,
         }
     }
 
@@ -890,10 +937,15 @@ fn recently_used_tools<'a>(text: &str, history: &'a [ChatMessage]) -> HashSet<&'
     keep
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct JevHoldOutcome {
     pub applied: bool,
     pub unfinished: bool,
+    pub cached: bool,
+    pub unfinished_p: Option<f64>,
+    pub latency_ms: Option<u64>,
+    pub prompt_version: Option<&'static str>,
+    pub model: Option<String>,
 }
 
 struct CacheEntry {
@@ -1062,9 +1114,15 @@ impl VoiceJevFilter {
         let decision = self
             .evaluate_internal(interim_text, history, tools, &[], true, self.hold_timeout)
             .await;
+        let raw = decision.raw_trace;
         JevHoldOutcome {
             applied: decision.applied,
             unfinished: decision.applied && decision.unfinished,
+            cached: decision.cached,
+            unfinished_p: raw.as_ref().and_then(|r| r.unfinished_p),
+            latency_ms: raw.as_ref().and_then(|r| r.latency_ms),
+            prompt_version: raw.as_ref().map(|r| r.prompt_version),
+            model: raw.and_then(|r| r.model),
         }
     }
 
@@ -1264,6 +1322,7 @@ impl VoiceJevFilter {
             "state": Value::Object(state),
             "questions": Value::Object(questions),
         });
+        let started = Instant::now();
         let response = match self.client.decide(&payload, timeout).await {
             Ok(resp) => {
                 self.record_outcome(None, include_unfinished);
@@ -1274,25 +1333,30 @@ impl VoiceJevFilter {
                 return JevTurnDecision::passthrough();
             }
         };
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         let Some(answers) = response.get("answers").and_then(Value::as_object) else {
             return JevTurnDecision::passthrough();
         };
 
-        let unfinished = if ask_unfinished {
-            parse_noul(answers.get("unfinished")).is_some_and(|p| p >= UNFINISHED_THRESHOLD)
-        } else {
-            false
-        };
-
-        let fast_read = if ask_fast_route {
-            parse_fast_route_choice(answers.get("quick_read"))
+        let unfinished_p = if ask_unfinished {
+            parse_noul(answers.get("unfinished"))
         } else {
             None
         };
+        let unfinished = unfinished_p.is_some_and(|p| p >= UNFINISHED_THRESHOLD);
 
-        let allowed_groups = if ask_tools {
+        let (fast_read, quick_read_probs, quick_read_confidence) = if ask_fast_route {
+            let answer = answers.get("quick_read");
+            let (probs, conf) = extract_quick_read_raw(answer);
+            (parse_fast_route_choice(answer), probs, conf)
+        } else {
+            (None, None, None)
+        };
+
+        let (allowed_groups, tool_group_probs) = if ask_tools {
             let mut keep = HashSet::new();
+            let mut probs = BTreeMap::new();
             let mut valid = true;
             for group in ToolGroup::ALL {
                 if !present_groups.contains(&group) {
@@ -1300,6 +1364,7 @@ impl VoiceJevFilter {
                 }
                 match parse_noul(answers.get(group.question_key())) {
                     Some(p) => {
+                        probs.insert(group.question_key().to_owned(), p);
                         if p >= TOOL_KEEP_THRESHOLD {
                             keep.insert(group);
                         }
@@ -1307,42 +1372,59 @@ impl VoiceJevFilter {
                     // 任一工具题缺失或格式异常时放弃裁剪，回退保留全量工具
                     None => {
                         valid = false;
-                        break;
                     }
                 }
             }
-            valid.then_some(keep)
+            (valid.then_some(keep), (!probs.is_empty()).then_some(probs))
         } else {
-            None
+            (None, None)
         };
 
-        let external_mcp = if ask_tools && !mcp_plan.summaries.is_empty() {
-            parse_external_mcp_answers(answers, &mcp_plan)
+        let (external_mcp, external_mcp_probs) = if ask_tools && !mcp_plan.summaries.is_empty() {
+            (
+                parse_external_mcp_answers(answers, &mcp_plan),
+                extract_external_mcp_probs(answers, &mcp_plan),
+            )
         } else {
-            ExternalMcpFilter::KeepAll
+            (ExternalMcpFilter::KeepAll, None)
         };
 
-        let keep_memories = if mem_count > 0 {
+        let (keep_memories, memory_probs) = if mem_count > 0 {
             let mut flags = Vec::with_capacity(memory_candidates.len());
+            let mut probs = Vec::with_capacity(memory_candidates.len());
             for (idx, candidate) in memory_candidates.iter().enumerate() {
                 if idx < mem_count {
+                    let raw_p = parse_noul(answers.get(&format!("mem_{idx}")));
+                    probs.push(raw_p);
                     let candidate_truncated =
                         candidate.chars().count() > MAX_MEMORY_CANDIDATE_CHARS;
                     // 解析失败或候选超长被截断（尾部信息分类器未看见）时保守保留该条记忆
                     let keep = if candidate_truncated {
                         true
                     } else {
-                        parse_noul(answers.get(&format!("mem_{idx}")))
-                            .is_none_or(|p| p >= MEMORY_KEEP_THRESHOLD)
+                        raw_p.is_none_or(|p| p >= MEMORY_KEEP_THRESHOLD)
                     };
                     flags.push(keep);
                 } else {
+                    probs.push(None);
                     flags.push(true);
                 }
             }
-            Some(flags)
+            (Some(flags), Some(probs))
         } else {
-            None
+            (None, None)
+        };
+
+        let raw_trace = JevRawTrace {
+            unfinished_p,
+            quick_read_probs,
+            quick_read_confidence,
+            tool_group_probs,
+            external_mcp_probs,
+            memory_probs,
+            latency_ms: Some(latency_ms),
+            prompt_version: JEV_PROMPT_VERSION,
+            model: self.client.model_name().map(str::to_owned),
         };
 
         let decision = JevTurnDecision {
@@ -1355,6 +1437,7 @@ impl VoiceJevFilter {
             allowed_groups,
             external_mcp,
             keep_memories,
+            raw_trace: Some(raw_trace),
         };
         self.put_cache(cache_key, decision.clone());
         // 抢跑时不带记忆候选且句式结构一致时，同步写入对应的正式轮次缓存键，供正轮直接 0ms 复用
@@ -1386,6 +1469,44 @@ pub fn parse_noul(answer: Option<&Value>) -> Option<f64> {
     obj.get("noul")?
         .as_f64()
         .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+}
+
+/// 纯观测提取 `quick_read` 的封闭枚举概率分布与 `confidence`（即便未过快答阈值或判为 `none` 也完整保留）。
+fn extract_quick_read_raw(answer: Option<&Value>) -> (Option<BTreeMap<String, f64>>, Option<f64>) {
+    let Some(obj) = answer.and_then(Value::as_object) else {
+        return (None, None);
+    };
+    if obj.get("type").and_then(Value::as_str) != Some("choice") {
+        return (None, None);
+    }
+    let confidence = obj
+        .get("x_jev_confidence")
+        .or_else(|| obj.get("confidence"))
+        .or_else(|| obj.get("answer_confidence"))
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite() && (0.0..=1.0).contains(n));
+    let probs = obj
+        .get("probabilities")
+        .and_then(Value::as_object)
+        .and_then(|map| {
+            let mut out = BTreeMap::new();
+            for (k, v) in map {
+                if !matches!(
+                    k.as_str(),
+                    "status" | "connection" | "progress" | "remaining" | "material" | "none"
+                ) {
+                    continue;
+                }
+                if let Some(p) = v
+                    .as_f64()
+                    .filter(|n| n.is_finite() && (0.0..=1.0).contains(n))
+                {
+                    out.insert(k.clone(), p);
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        });
+    (probs, confidence)
 }
 
 /// 解析 `choice` 快通道：联合要求 `confidence >= 0.85`、`top1 >= 0.70` 且冠亚军分差 `margin >= 0.20`。
@@ -1609,6 +1730,28 @@ fn parse_external_mcp_answers(
     }
 }
 
+fn extract_external_mcp_probs(
+    answers: &Map<String, Value>,
+    plan: &ExternalMcpPlan,
+) -> Option<BTreeMap<String, f64>> {
+    let mut probs = BTreeMap::new();
+    match &plan.server_keys {
+        None => {
+            if let Some(p) = parse_noul(answers.get("tool_mcp_0")) {
+                probs.insert("tool_mcp_0".to_owned(), p);
+            }
+        }
+        Some(servers) => {
+            for (idx, server) in servers.iter().enumerate() {
+                if let Some(p) = parse_noul(answers.get(&format!("tool_mcp_{idx}"))) {
+                    probs.insert(server.clone(), p);
+                }
+            }
+        }
+    }
+    (!probs.is_empty()).then_some(probs)
+}
+
 fn text_allows_single_intent(text: &str) -> bool {
     crate::fast::is_single_clause(text) && text.chars().count() <= MAX_UTTERANCE_CHARS
 }
@@ -1752,6 +1895,7 @@ mod tests {
         calls: AtomicUsize,
         seen_payloads: Mutex<Vec<Value>>,
         script: Mutex<VecDeque<Result<Value, DecisionError>>>,
+        model: Option<String>,
     }
 
     impl FakeDecisionClient {
@@ -1760,11 +1904,28 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 seen_payloads: Mutex::new(Vec::new()),
                 script: Mutex::new(responses.into_iter().collect()),
+                model: None,
+            })
+        }
+
+        fn with_model(
+            responses: impl IntoIterator<Item = Result<Value, DecisionError>>,
+            model: impl Into<String>,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                seen_payloads: Mutex::new(Vec::new()),
+                script: Mutex::new(responses.into_iter().collect()),
+                model: Some(model.into()),
             })
         }
     }
 
     impl DecisionClient for FakeDecisionClient {
+        fn model_name(&self) -> Option<&str> {
+            self.model.as_deref()
+        }
+
         fn decide<'a>(
             &'a self,
             payload: &'a Value,
@@ -2717,5 +2878,223 @@ mod tests {
         let recent = payloads[0]["state"]["recent_turns"].as_array().unwrap();
         assert_eq!(recent.len(), 2);
         assert!(recent[0]["text"].as_str().unwrap().contains("福气满满"));
+    }
+
+    #[tokio::test]
+    async fn raw_trace_and_hold_outcome_capture_raw_probabilities_without_leaking_sensitive_data() {
+        // 验证 OpenRouterDecisionClient 仅暴露模型名，不泄露 endpoint 与 API key
+        let secret_client = OpenRouterDecisionClient::with_endpoint(
+            "https://private-relay.example/v1/decisions",
+            Arc::new(|| Some("sk-secret-jev-token-987654".to_owned())),
+            "typesafe/jev-1.14",
+        );
+        assert_eq!(secret_client.model_name(), Some("typesafe/jev-1.14"));
+
+        let mut tools = sample_tools();
+        tools.push(ToolSpec {
+            name: "notes__read".into(),
+            description: "读取本地笔记".into(),
+            parameters: json!({"type": "object"}),
+        });
+
+        let fake = FakeDecisionClient::with_model(
+            [
+                // 第 1 次：check_unfinished_hold（同时预热同句路由缓存）
+                Ok(json!({
+                    "answers": {
+                        "unfinished": {"type": "noul", "noul": 0.84},
+                        "quick_read": {
+                            "type": "choice",
+                            "choice": "progress",
+                            "confidence": 0.81,
+                            "probabilities": {
+                                "progress": 0.72,
+                                "status": 0.20,
+                                "none": 0.08,
+                                "leaked_utterance_key": 0.99
+                            }
+                        },
+                        "tool_laser_query": {"type": "noul", "noul": 0.91},
+                        "tool_laser_generate": {"type": "noul", "noul": 0.04},
+                        "tool_laser_control": {"type": "noul", "noul": 0.03},
+                        "tool_info_plugin": {"type": "noul", "noul": 0.02},
+                        "tool_home_agent": {"type": "noul", "noul": 0.01},
+                        "tool_music_device": {"type": "noul", "noul": 0.05},
+                        "tool_mcp_0": {"type": "noul", "noul": 0.11}
+                    }
+                })),
+                // 第 2 次：带记忆候选的 evaluate_turn（独立缓存键）
+                Ok(json!({
+                    "answers": {
+                        "quick_read": {
+                            "type": "choice",
+                            "choice": "none",
+                            "confidence": 0.96,
+                            "probabilities": {"none": 0.97, "status": 0.03}
+                        },
+                        "tool_laser_query": {"type": "noul", "noul": 0.05},
+                        "tool_laser_generate": {"type": "noul", "noul": 0.03},
+                        "tool_laser_control": {"type": "noul", "noul": 0.04},
+                        "tool_info_plugin": {"type": "noul", "noul": 0.92},
+                        "tool_home_agent": {"type": "noul", "noul": 0.02},
+                        "tool_music_device": {"type": "noul", "noul": 0.01},
+                        "tool_mcp_0": {"type": "noul", "noul": 0.08},
+                        "mem_0": {"type": "noul", "noul": 0.14},
+                        "mem_1": {"type": "noul", "noul": 0.89}
+                    }
+                })),
+            ],
+            "typesafe/jev-1.14",
+        );
+        let filter = VoiceJevFilter::new(
+            fake.clone(),
+            JevFilterOptions {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+
+        let utterance_1 = "帮我看下当前雕刻";
+        let hold = filter.check_unfinished_hold(utterance_1, &[], &tools).await;
+        assert!(hold.applied && hold.unfinished && !hold.cached);
+        assert_eq!(hold.unfinished_p, Some(0.84));
+        assert!(hold.latency_ms.is_some());
+        assert_eq!(hold.prompt_version, Some(JEV_PROMPT_VERSION));
+        assert_eq!(hold.model.as_deref(), Some("typesafe/jev-1.14"));
+
+        // 命中预热缓存：原判定结果不变，raw_trace 完整保留原始概率与延迟且标 cached=true
+        let cached_turn = filter.evaluate_turn(utterance_1, &[], &tools, &[]).await;
+        assert!(cached_turn.applied && cached_turn.cached);
+        assert_eq!(
+            cached_turn.fast_read, None,
+            "confidence=0.81<0.85 且含未知键仍拒绝快答，不改判定"
+        );
+        let raw_1 = cached_turn.raw_trace.as_ref().expect("cached raw_trace");
+        assert_eq!(raw_1.unfinished_p, Some(0.84));
+        assert_eq!(raw_1.quick_read_confidence, Some(0.81));
+        let qr_probs = raw_1.quick_read_probs.as_ref().expect("quick_read_probs");
+        assert_eq!(qr_probs.get("progress"), Some(&0.72));
+        assert_eq!(qr_probs.get("status"), Some(&0.20));
+        assert_eq!(qr_probs.get("none"), Some(&0.08));
+        assert!(
+            !qr_probs.contains_key("leaked_utterance_key"),
+            "非封闭枚举键不得进入 quick_read_probs"
+        );
+        assert_eq!(
+            raw_1
+                .tool_group_probs
+                .as_ref()
+                .and_then(|m| m.get("tool_laser_query")),
+            Some(&0.91)
+        );
+        assert_eq!(
+            raw_1
+                .external_mcp_probs
+                .as_ref()
+                .and_then(|m| m.get("tool_mcp_0")),
+            Some(&0.11)
+        );
+        assert_eq!(raw_1.latency_ms, hold.latency_ms);
+        assert_eq!(raw_1.prompt_version, JEV_PROMPT_VERSION);
+        assert_eq!(raw_1.model.as_deref(), Some("typesafe/jev-1.14"));
+
+        // 带私密原话与记忆文本的正式轮次：仅记录概率数字，绝不泄露原文/URL/密钥
+        let secret_utterance = "今天北京天气怎么样秘密原话XYZ";
+        let secret_memories = vec![
+            "私密记忆甲_SECRET_MEM_A".to_owned(),
+            "私密记忆乙_SECRET_MEM_B".to_owned(),
+        ];
+        let turn = filter
+            .evaluate_turn(secret_utterance, &[], &tools, &secret_memories)
+            .await;
+        assert!(turn.applied && !turn.cached);
+        assert_eq!(turn.keep_memories, Some(vec![false, true]));
+        let raw_2 = turn.raw_trace.as_ref().expect("turn raw_trace");
+        assert_eq!(raw_2.unfinished_p, None);
+        assert_eq!(raw_2.memory_probs, Some(vec![Some(0.14), Some(0.89)]));
+        let serialized = serde_json::to_string(raw_2).unwrap();
+        assert!(!serialized.contains("秘密原话XYZ"));
+        assert!(!serialized.contains("SECRET_MEM_A"));
+        assert!(!serialized.contains("SECRET_MEM_B"));
+        assert!(!serialized.contains("unfinished_p"), "None 字段应自动省略");
+        assert!(!serialized.contains("sk-secret"));
+        assert!(!serialized.contains("https://"));
+
+        // 验证合入既有 trace JSON 时保留全部原有字段与类型并透出原始概率
+        let mut trace_obj = json!({
+            "applied": turn.applied,
+            "cached": turn.cached,
+            "tools_before": tools.len(),
+            "tools_after": 2,
+        });
+        raw_2.write_trace_fields(trace_obj.as_object_mut().unwrap());
+        assert_eq!(trace_obj["applied"], true);
+        assert_eq!(trace_obj["cached"], false);
+        assert_eq!(trace_obj["prompt_version"], JEV_PROMPT_VERSION);
+        assert_eq!(trace_obj["model"], "typesafe/jev-1.14");
+        assert_eq!(trace_obj["memory_probs"], json!([0.14, 0.89]));
+        assert!(trace_obj.get("unfinished_p").is_none());
+    }
+
+    #[tokio::test]
+    async fn raw_trace_and_hold_outcome_are_none_on_timeout_and_local_bypass() {
+        let tools = sample_tools();
+        let fake = FakeDecisionClient::with_model(
+            [
+                Err(DecisionError::Timeout),
+                Err(DecisionError::Timeout),
+                Ok(json!({"unexpected": true})),
+            ],
+            "typesafe/jev-1.14",
+        );
+
+        // 1. 总开关关闭 -> local_bypass，raw_trace 与 JevHoldOutcome 观测字段全为 None
+        let disabled = VoiceJevFilter::new(fake.clone(), JevFilterOptions::default());
+        let d_off = disabled
+            .evaluate_turn("今天天气怎么样", &[], &tools, &[])
+            .await;
+        assert!(d_off.local_bypass && !d_off.applied && d_off.raw_trace.is_none());
+        let h_off = disabled
+            .check_unfinished_hold("把功率调到", &[], &tools)
+            .await;
+        assert_eq!(h_off, JevHoldOutcome::default());
+
+        // 2. 停止词 -> local_bypass，零上游请求
+        let enabled = VoiceJevFilter::new(
+            fake.clone(),
+            JevFilterOptions {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let d_stop = enabled.evaluate_turn("停止", &[], &tools, &[]).await;
+        assert!(d_stop.local_bypass && !d_stop.applied && d_stop.raw_trace.is_none());
+        let h_stop = enabled.check_unfinished_hold("停止", &[], &tools).await;
+        assert_eq!(h_stop, JevHoldOutcome::default());
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
+
+        // 3. 上游超时 -> passthrough，raw_trace 与 hold 观测字段均为 None
+        let d_timeout = enabled
+            .evaluate_turn("查下今天天气", &[], &tools, &[])
+            .await;
+        assert!(!d_timeout.applied && !d_timeout.local_bypass && d_timeout.raw_trace.is_none());
+        let h_timeout = enabled
+            .check_unfinished_hold("帮我把功率调到", &[], &tools)
+            .await;
+        assert_eq!(h_timeout, JevHoldOutcome::default());
+        assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+
+        // 4. 上游响应缺少 answers -> passthrough，raw_trace 为 None
+        let malformed_filter = VoiceJevFilter::new(
+            FakeDecisionClient::with_model([Ok(json!({"unexpected": true}))], "typesafe/jev-1.14"),
+            JevFilterOptions {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        let d_bad = malformed_filter
+            .evaluate_turn("查下激光机状态", &[], &tools, &[])
+            .await;
+        assert!(!d_bad.applied && d_bad.raw_trace.is_none());
     }
 }

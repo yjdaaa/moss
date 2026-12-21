@@ -22,6 +22,7 @@ mod follow;
 mod guide;
 mod interrupt;
 mod jev;
+mod jev_eval;
 mod local;
 mod mqtt;
 mod music;
