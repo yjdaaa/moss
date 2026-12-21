@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增 `worktree-setup.mjs` CoW 缓存预热脚本，加固 `verify.mjs` 工作树隔离锁、快更保护与双时间点 SHA-256 验证回执
+
+- **现象**：新建 git linked worktree 冷编译落盘数十 GB 且缺少 `frontend/dist` 导致 `laser-api`（`RustEmbed`）单测直接失败；`verify.mjs --finish` 在 linked worktree 下会覆盖本机正式版桌面安装，且整机无差别扫描 `ps` 使多工作树构建互相误杀；缺少机器可验的防篡改验证回执。
+- **根因与修复**：新增跨平台非致命预热脚本 `scripts/worktree-setup.mjs`（实测同卷 CoW 后仅克隆 `target/debug` 并清理 `.cargo-lock`/`incremental`/`CMakeCache.txt`，按 lock 哈希克隆 `frontend/node_modules` 或回退 `npm ci`，保留时间戳同步或构建 `frontend/dist`）；`verify.mjs` 新增 `detectWorktreeInfo`（linked worktree 下 `--finish` 默认 `--build-only`/`-BuildOnly`，显式 `--update` 才覆盖安装）、硬链接原子发布并按 inode 回收的 `target/.verify.lock`、`filterProcessesForWorktree` 三规则进程归属，以及零 Git 对象污染的双时间点指纹与 `--check-receipt` 门禁（指纹只看磁盘现存文件，全量提交后仍有效；暂存区或 HEAD 树与验证内容不一致、未跑快更时拒绝）。
+- **验证**：`verify.mjs --finish` 与 `--check-receipt --finish` 通过（crate 分层与清单检查、AI 协议目录与受控域名检查、仓库静态规范检查、脚本单测 **180/180**，含 `verify.test.mjs` **41/41** 与 `worktree-setup.test.mjs` **10/10**）；同卷临时 linked worktree 实机 CoW 冒烟克隆 27.4 GB 逻辑缓存耗时 26.8s，`df -k` 物理占用仅增 45,280 KB，`laser-api` 热缓存单测 19.4s 零三方库重编即过并已彻底移除临时工作树。Windows 与 Linux 平台分支待 CI（`partial`）。
+- **关联**：`scripts/worktree-setup.mjs`、`scripts/verify.mjs`（`detectWorktreeInfo`、`resolveQuickUpdatePlan`、`filterProcessesForWorktree`、`acquireVerifyLock`、`computeWorktreeFingerprint`、`findUnverifiedTreeMismatch`、`diffSnapshotsForTaint`、`checkVerifyReceipt`）、`scripts/tests/{worktree-setup,verify}.test.mjs`、`AGENTS.md`。
+
 ### 【破坏性变更】第 6B 批统一画板、Jev 与语音云端配置，未绑定槽位停止外发
 
 - **现象**：旧表单和账本并存，解绑后仍可能使用旧凭据，无桌面宿主也可能错过迁移。

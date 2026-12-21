@@ -1,9 +1,47 @@
 // verify.mjs 计划生成与并发构建进程识别测试。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { join } from "node:path";
-import { LOCAL_RELEASE_ENV, REPO_ROOT, affectedCrates, buildSpawnSpec, dedupeFmtSteps, detectActiveBuildProcesses, groupStages, loadWorkspaceCrates, localReleaseEnv, planFinish, planVerification, platformBranchHints, platformsInLine, quickUpdateStep, readMacosMinimumSystemVersion, resolveStep, wantsNextest } from "../verify.mjs";
+import {
+  LOCAL_RELEASE_ENV,
+  LOCK_INIT_GRACE_MS,
+  LOCK_REL_PATH,
+  RECEIPT_REL_PATH,
+  REPO_ROOT,
+  acquireVerifyLock,
+  affectedCrates,
+  buildSpawnSpec,
+  checkVerifyReceipt,
+  computeWorktreeFingerprint,
+  dedupeFmtSteps,
+  detectActiveBuildProcesses,
+  detectWorktreeActiveBuilds,
+  detectWorktreeInfo,
+  diffSnapshotsForTaint,
+  filterProcessesForWorktree,
+  groupStages,
+  isPidAlive,
+  loadWorkspaceCrates,
+  localReleaseEnv,
+  parseArgs,
+  parseLsofCwdOutput,
+  planFinish,
+  planVerification,
+  platformBranchHints,
+  platformsInLine,
+  quickUpdateStep,
+  readMacosMinimumSystemVersion,
+  readProcessCwds,
+  findUnverifiedTreeMismatch,
+  resolveQuickUpdatePlan,
+  resolveStep,
+  resolveVerifyLevel,
+  wantsNextest,
+  writeReceiptAtomic,
+} from "../verify.mjs";
 
 test("仅改动前端时只跑静态门禁与前端检查测试构建", () => {
   const ids = planVerification(["frontend/src/pages/HomePage.jsx"]).map((s) => s.id);
@@ -361,4 +399,748 @@ test("跨平台提示：成对脚本只改一边、平台脚本、Tauri 平台 s
   assert.ok(schema.some((l) => l.includes("windows-schema.json 只在 Windows 上构建时重新生成")));
   const both = platformBranchHints(["apps/desktop/src-tauri/capabilities/default.json", "apps/desktop/src-tauri/gen/schemas/windows-schema.json"], opts);
   assert.deepEqual(both, []);
+});
+
+test("parseArgs 支持 --update 与 --check-receipt，拒绝 --update 与 --no-update 同时传入", () => {
+  const parsed = parseArgs(["--finish", "--update"]);
+  assert.equal(parsed.finish, true);
+  assert.equal(parsed.update, true);
+  assert.equal(parsed.noUpdate, false);
+
+  const check = parseArgs(["--check-receipt", "--full", "--e2e"]);
+  assert.equal(check.checkReceipt, true);
+  assert.equal(check.full, true);
+  assert.equal(check.e2e, true);
+
+  assert.throws(() => parseArgs(["--finish", "--update", "--no-update"]), /--update 与 --no-update 不能同时使用/);
+  assert.equal(resolveVerifyLevel({ full: true, quick: true }), "quick", "--full 与 --quick 同传时实际未跑测试，等级须为 quick");
+  assert.equal(resolveVerifyLevel({ full: true }), "full");
+  assert.equal(resolveVerifyLevel({ finish: true, quick: true }), "finish");
+  assert.equal(resolveVerifyLevel({ affected: true }), "affected");
+  assert.equal(resolveVerifyLevel({}), "default");
+});
+
+test("detectWorktreeInfo 区分主仓、linked worktree、Windows 大小写，并在 git 异常时 fail-closed", () => {
+  const main = detectWorktreeInfo("/repo/moss-rust", {
+    platform: "darwin",
+    execGit: () => ".git\n",
+    realpath: (p) => p,
+  });
+  assert.equal(main.isWorktree, false);
+  assert.equal(main.error, null);
+
+  const winMain = detectWorktreeInfo("D:\\Dev\\moss-rust", {
+    platform: "win32",
+    execGit: (args) => (args.includes("--git-dir") ? ".git" : "d:\\dev\\moss-rust\\.git"),
+    realpath: (p) => p,
+  });
+  assert.equal(winMain.isWorktree, false);
+
+  const linked = detectWorktreeInfo("/repo/moss-rust-worktrees/wt-1", {
+    platform: "darwin",
+    execGit: (args) => (args.includes("--git-dir") ? "/repo/moss-rust/.git/worktrees/wt-1" : "/repo/moss-rust/.git"),
+    realpath: (p) => p,
+  });
+  assert.equal(linked.isWorktree, true);
+  assert.equal(linked.mainRoot, "/repo/moss-rust");
+  assert.equal(linked.error, null);
+
+  const failed = detectWorktreeInfo("/repo/broken", {
+    execGit: () => {
+      throw new Error("not a git repository");
+    },
+  });
+  assert.equal(failed.isWorktree, true);
+  assert.match(failed.error, /not a git repository/);
+});
+
+test("linked worktree 下 --finish 默认降级为 buildOnly，仅主仓或显式 --update（无探测错误）才允许覆盖本机安装", () => {
+  const finish = { quickUpdate: true, withVoiceHelper: true, withHost: true };
+
+  const macBuildOnly = quickUpdateStep(finish, "darwin", { e2e: true, buildOnly: true });
+  assert.match(macBuildOnly.label, /不覆盖本机安装/);
+  assert.deepEqual(macBuildOnly.args, [
+    "scripts/quick-update-desktop.sh",
+    "--build-only",
+    "--with-voice-helper",
+    "--with-host",
+    "--skip-host-build",
+  ]);
+
+  const winBuildOnly = quickUpdateStep(finish, "win32", { e2e: false, buildOnly: true });
+  assert.match(winBuildOnly.label, /不覆盖本机安装/);
+  assert.deepEqual(winBuildOnly.args.slice(-4), [
+    "scripts/quick-update-desktop.ps1",
+    "-BuildOnly",
+    "-WithVoiceHelper",
+    "-WithHost",
+  ]);
+
+  // 主仓默认完整覆盖安装
+  const mainPlan = resolveQuickUpdatePlan(finish, {}, { isWorktree: false, error: null }, "darwin", false);
+  assert.equal(mainPlan.mode, "install");
+  assert.equal(mainPlan.buildOnly, false);
+
+  // linked worktree 默认 build-only
+  const wtPlan = resolveQuickUpdatePlan(finish, {}, { isWorktree: true, error: null }, "darwin", false);
+  assert.equal(wtPlan.mode, "build-only");
+  assert.equal(wtPlan.buildOnly, true);
+  assert.ok(wtPlan.step.args.includes("--build-only"));
+
+  // linked worktree 显式 --update 且无探测异常时允许 install
+  const wtForceInstall = resolveQuickUpdatePlan(finish, { update: true }, { isWorktree: true, error: null }, "darwin", false);
+  assert.equal(wtForceInstall.mode, "install");
+  assert.equal(wtForceInstall.buildOnly, false);
+
+  // git 探测异常 fail-closed 时，即便传了 --update 也保持 build-only 防误覆盖
+  const wtErrorPlan = resolveQuickUpdatePlan(finish, { update: true }, { isWorktree: true, error: "git rev-parse failed" }, "darwin", false);
+  assert.equal(wtErrorPlan.mode, "build-only");
+  assert.equal(wtErrorPlan.buildOnly, true);
+
+  assert.equal(resolveQuickUpdatePlan(finish, { noUpdate: true }, { isWorktree: false, error: null }, "darwin", false).mode, "skipped");
+  assert.equal(resolveQuickUpdatePlan({ ...finish, quickUpdate: false }, {}, { isWorktree: false, error: null }, "darwin", false).mode, "not-needed");
+  assert.equal(resolveQuickUpdatePlan(finish, {}, { isWorktree: false, error: null }, "linux", false).mode, "unsupported-platform");
+});
+
+test("filterProcessesForWorktree 严格遵守目录边界并执行三规则进程归属判定", () => {
+  const hits = [
+    // 1. 另一 worktree 下的裸 cargo test（cwd 在前缀相似的兄弟目录，严禁误命中）
+    { pid: 101, cmdline: "cargo test --workspace" },
+    // 2. 当前主仓子目录下的 cargo clippy（cwd 在本树内 -> 拦截）
+    { pid: 102, cmdline: "cargo clippy --workspace" },
+    // 3. 第三方依赖 rustc（cwd 在 ~/.cargo/registry，但 --out-dir 指向本树 target -> 规则 ① 拦截）
+    {
+      pid: 103,
+      cmdline: "rustc --crate-name ring /Users/alice/.cargo/registry/src/ring/src/lib.rs --out-dir /Users/alice/moss-rust/target/debug/deps -L dependency=/Users/alice/moss-rust/target/debug/deps",
+    },
+    // 4. 另一 worktree 的第三方依赖 rustc（cwd 在 ~/.cargo/registry，--out-dir 指向 moss-rust-dot-1 -> 放行）
+    {
+      pid: 104,
+      cmdline: "rustc --crate-name ring /Users/alice/.cargo/registry/src/ring/src/lib.rs --out-dir /Users/alice/moss-rust-dot-1/target/debug/deps",
+    },
+    // 5. 另一 worktree 的 E2E 脚本（命令行显式指向 moss-rust-worktrees）
+    { pid: 105, cmdline: "node /Users/alice/moss-rust-worktrees/wt-a/scripts/test_e2e.mjs" },
+    // 6. 本树的 E2E 脚本
+    { pid: 106, cmdline: "node /Users/alice/moss-rust/scripts/test_e2e.mjs" },
+  ];
+  const pidCwds = {
+    101: "/Users/alice/moss-rust-worktrees/wt-a",
+    102: "/Users/alice/moss-rust/crates/laser-core",
+    103: "/Users/alice/.cargo/registry/src/ring",
+    104: "/Users/alice/.cargo/registry/src/ring",
+    105: "/Users/alice/moss-rust-worktrees/wt-a",
+    106: "/tmp",
+  };
+  const matched = filterProcessesForWorktree(hits, {
+    repoRoot: "/Users/alice/moss-rust",
+    platform: "darwin",
+    pidCwds,
+    realpathFn: (p) => p,
+  });
+  assert.deepEqual(matched.map((h) => h.pid), [102, 103, 106]);
+});
+
+test("filterProcessesForWorktree 在 Windows 未知 cwd 场景排除显式外部目录进程并保守拦截裸构建进程", () => {
+  const winHits = [
+    { pid: 201, cmdline: '"D:\\toolchain\\.cargo\\bin\\cargo.exe" test --workspace' },
+    { pid: 202, cmdline: '"D:\\toolchain\\.cargo\\bin\\cargo.exe" test --manifest-path "D:\\Dev\\moss-rust-worktrees\\wt-1\\Cargo.toml"' },
+    { pid: 203, cmdline: '"D:\\toolchain\\.cargo\\bin\\rustc.exe" --crate-name serde --out-dir "d:\\dev\\moss-rust\\target\\debug\\deps"' },
+    { pid: 204, cmdline: '"D:\\toolchain\\.cargo\\bin\\rustc.exe" --crate-name serde --out-dir "D:\\Dev\\moss-rust-dot-2\\target\\debug\\deps"' },
+    { pid: 205, cmdline: 'C:\\Windows\\system32\\cmd.exe /d /s /c "D:\\Dev\\moss-rust-worktrees\\wt-1\\frontend\\node_modules\\.bin\\vite.cmd" build' },
+    { pid: 206, cmdline: "C:\\Windows\\system32\\cmd.exe /d /s /c vite build" },
+  ];
+  const matched = filterProcessesForWorktree(winHits, {
+    repoRoot: "D:\\Dev\\moss-rust",
+    platform: "win32",
+    pidCwds: {},
+  });
+  assert.deepEqual(matched.map((h) => h.pid), [201, 203, 206]);
+});
+
+test("parseLsofCwdOutput 与 readProcessCwds 支持 macOS lsof 批量解析及 Linux /proc 回退", () => {
+  const lsofText = ["p301", "fcwd", "n/repo/moss-rust", "p302", "n/repo/moss-rust-worktrees/wt-1"].join("\n");
+  const parsed = parseLsofCwdOutput(lsofText);
+  assert.equal(parsed.get(301), "/repo/moss-rust");
+  assert.equal(parsed.get(302), "/repo/moss-rust-worktrees/wt-1");
+
+  const linuxMap = readProcessCwds([401, 402], "linux", {
+    realpathFn: (p) => {
+      if (p === "/proc/401/cwd") return "/repo/from-proc";
+      throw new Error("EACCES");
+    },
+    spawnLsof: (pids) => {
+      assert.deepEqual(pids, [402]);
+      // 模拟 lsof 部分 PID 已退出返回 status=1 但 stdout 仍含存活 PID 结果
+      return { status: 1, stdout: "p402\nn/repo/from-lsof\n" };
+    },
+  });
+  assert.equal(linuxMap.get(401), "/repo/from-proc");
+  assert.equal(linuxMap.get(402), "/repo/from-lsof");
+});
+
+test("acquireVerifyLock 原子互斥、识别 EPERM/ESRCH 存活状态、自动清理死锁并仅释放自身持有的锁", (t) => {
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "moss-verify-lock-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+
+  assert.equal(
+    isPidAlive(999, () => {
+      const err = new Error("operation not permitted");
+      err.code = "EPERM";
+      throw err;
+    }),
+    true,
+  );
+  assert.equal(
+    isPidAlive(999, () => {
+      const err = new Error("no such process");
+      err.code = "ESRCH";
+      throw err;
+    }),
+    false,
+  );
+
+  // 1. 首次成功加锁
+  const lockA = acquireVerifyLock(tmpDir, { pid: 5001, argv: ["--finish"], killFn: () => true });
+  assert.equal(lockA.ok, true);
+  assert.equal(existsSync(join(tmpDir, LOCK_REL_PATH)), true);
+
+  // 2. 持锁 PID 存活时第二个进程立即被拒
+  const lockB = acquireVerifyLock(tmpDir, { pid: 5002, argv: ["--affected"], killFn: () => true });
+  assert.equal(lockB.ok, false);
+  assert.equal(lockB.holder.pid, 5001);
+
+  // 3. detectWorktreeActiveBuilds 能感知其他存活 PID 的 .verify.lock
+  const busyState = detectWorktreeActiveBuilds(tmpDir, {
+    selfPid: 5002,
+    killFn: () => true,
+    listProcesses: () => [],
+  });
+  assert.equal(busyState.busy, true);
+  assert.equal(busyState.lockHolder.pid, 5001);
+
+  // 4. 持锁 PID 已死（ESRCH）时自动清理陈旧锁并重试成功
+  const deadKill = (pid) => {
+    if (pid === 5001) {
+      const err = new Error("ESRCH");
+      err.code = "ESRCH";
+      throw err;
+    }
+    return true;
+  };
+  const lockC = acquireVerifyLock(tmpDir, { pid: 5003, argv: ["--quick"], killFn: deadKill });
+  assert.equal(lockC.ok, true);
+
+  // 5. 旧 lockA.release() 发现当前锁属于 5003，绝不误删 5003 的锁
+  lockA.release();
+  assert.equal(existsSync(join(tmpDir, LOCK_REL_PATH)), true);
+
+  // 6. 5003 自己释放后锁文件被删除
+  lockC.release();
+  assert.equal(existsSync(join(tmpDir, LOCK_REL_PATH)), false);
+});
+
+function initTempGitRepo(dir) {
+  execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.email", "alice@example.com"], { cwd: dir, stdio: "ignore" });
+  execFileSync("git", ["config", "user.name", "Alice"], { cwd: dir, stdio: "ignore" });
+  writeFileSync(join(dir, ".gitignore"), "/target/\n", "utf8");
+}
+
+function countGitLooseObjects(dir) {
+  const objRoot = join(dir, ".git", "objects");
+  if (!existsSync(objRoot)) return 0;
+  let total = 0;
+  for (const sub of readdirSync(objRoot)) {
+    if (sub === "info" || sub === "pack") continue;
+    total += readdirSync(join(objRoot, sub)).length;
+  }
+  return total;
+}
+
+test("computeWorktreeFingerprint 覆盖 UNBORN/修改/可执行位/未跟踪/删除/软链且零 Git 对象写入", (t) => {
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "moss-fp-test-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  initTempGitRepo(tmpDir);
+
+  writeFileSync(join(tmpDir, "hello.txt"), "v1\n", "utf8");
+  const unbornSnap = computeWorktreeFingerprint(tmpDir);
+  assert.equal(unbornSnap.headOid, "UNBORN");
+  assert.equal(countGitLooseObjects(tmpDir), 0, "严禁向 .git/objects 写入临时 blob/tree 对象");
+
+  execFileSync("git", ["add", ".gitignore", "hello.txt"], { cwd: tmpDir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "chore: 初始化测试仓库"], { cwd: tmpDir, stdio: "ignore" });
+  const objectsAfterCommit = countGitLooseObjects(tmpDir);
+
+  const baseSnap = computeWorktreeFingerprint(tmpDir);
+  assert.notEqual(baseSnap.headOid, "UNBORN");
+  assert.equal(baseSnap.fingerprint, computeWorktreeFingerprint(tmpDir).fingerprint, "相同状态指纹必须确定性一致");
+  assert.equal(countGitLooseObjects(tmpDir), objectsAfterCommit, "计算指纹后 .git/objects 数量不得增加");
+
+  // 1. 修改已跟踪文件内容
+  writeFileSync(join(tmpDir, "hello.txt"), "v2\n", "utf8");
+  const editedSnap = computeWorktreeFingerprint(tmpDir);
+  assert.notEqual(editedSnap.fingerprint, baseSnap.fingerprint);
+
+  // 2. POSIX 可执行位变化
+  if (process.platform !== "win32") {
+    chmodSync(join(tmpDir, "hello.txt"), 0o755);
+    const execSnap = computeWorktreeFingerprint(tmpDir);
+    assert.notEqual(execSnap.fingerprint, editedSnap.fingerprint);
+    assert.match(execSnap.entries["hello.txt"], /^F:755:/);
+  }
+
+  // 3. 新增未跟踪文件
+  writeFileSync(join(tmpDir, "untracked.rs"), "pub fn demo() {}\n", "utf8");
+  const untrackedSnap = computeWorktreeFingerprint(tmpDir);
+  assert.notEqual(untrackedSnap.fingerprint, editedSnap.fingerprint);
+  assert.ok(untrackedSnap.entries["untracked.rs"]);
+
+  // 4. 软链与软链目标变更
+  if (process.platform !== "win32") {
+    symlinkSync("hello.txt", join(tmpDir, "link.txt"));
+    const linkSnap1 = computeWorktreeFingerprint(tmpDir);
+    assert.match(linkSnap1.entries["link.txt"], /^L:/);
+    unlinkSync(join(tmpDir, "link.txt"));
+    symlinkSync("untracked.rs", join(tmpDir, "link.txt"));
+    const linkSnap2 = computeWorktreeFingerprint(tmpDir);
+    assert.notEqual(linkSnap2.fingerprint, linkSnap1.fingerprint);
+    unlinkSync(join(tmpDir, "link.txt"));
+  }
+
+  // 5. 删除已跟踪文件（含 git rm 从暂存区移除）仍被 git diff HEAD 捕获为 D
+  execFileSync("git", ["rm", "-f", "hello.txt"], { cwd: tmpDir, stdio: "ignore" });
+  const deletedSnap = computeWorktreeFingerprint(tmpDir);
+  assert.equal(deletedSnap.entries["hello.txt"], "D");
+  assert.equal(countGitLooseObjects(tmpDir), objectsAfterCommit);
+});
+
+test("diffSnapshotsForTaint 精确放行合法构建派生文件并拦截中途偷改文件", () => {
+  const preSnap = {
+    headOid: "aaaa1111",
+    entries: {
+      "Cargo.lock": "F:644:111",
+      "apps/moss-voice-local/Cargo.lock": "F:644:222",
+      "apps/desktop/src-tauri/gen/schemas/macOS-schema.json": "F:644:333",
+      "crates/laser-core/src/lib.rs": "F:644:444",
+    },
+  };
+
+  // 1. 合法派生：apps/desktop/src-tauri/ 与 Cargo.toml 有改动时，gen/** 与 Cargo.lock 更新不标脏
+  const postAllowed = {
+    headOid: "aaaa1111",
+    entries: {
+      ...preSnap.entries,
+      "Cargo.lock": "F:644:111-new",
+      "apps/moss-voice-local/Cargo.lock": "F:644:222-new",
+      "apps/desktop/src-tauri/gen/schemas/macOS-schema.json": "F:644:333-new",
+    },
+  };
+  const okDiff = diffSnapshotsForTaint(preSnap, postAllowed, [
+    "crates/laser-core/Cargo.toml",
+    "apps/desktop/src-tauri/capabilities/default.json",
+  ]);
+  assert.equal(okDiff.tainted, false);
+  assert.deepEqual(okDiff.taintedPaths, []);
+
+  // 2. 未改 Cargo.toml 或 src-tauri 时，Cargo.lock / gen/** 突变同样视为异常污染
+  const unprovokedDiff = diffSnapshotsForTaint(preSnap, postAllowed, ["crates/laser-core/src/lib.rs"]);
+  assert.equal(unprovokedDiff.tainted, true);
+  assert.deepEqual(unprovokedDiff.taintedPaths, [
+    "Cargo.lock",
+    "apps/desktop/src-tauri/gen/schemas/macOS-schema.json",
+    "apps/moss-voice-local/Cargo.lock",
+  ]);
+
+  // 3. 合法派生夹带业务源码中途偷改 -> 必须标脏并精准列出偷改文件
+  const postTampered = {
+    headOid: "aaaa1111",
+    entries: {
+      ...postAllowed.entries,
+      "crates/laser-core/src/lib.rs": "F:644:tampered",
+    },
+  };
+  const mixedDiff = diffSnapshotsForTaint(preSnap, postTampered, ["Cargo.toml", "apps/desktop/src-tauri/Cargo.toml"]);
+  assert.equal(mixedDiff.tainted, true);
+  assert.deepEqual(mixedDiff.taintedPaths, ["crates/laser-core/src/lib.rs"]);
+
+  // 4. 验证中途切换或提交了 HEAD -> 必须标脏
+  const headTampered = diffSnapshotsForTaint(preSnap, { ...preSnap, headOid: "bbbb2222" }, []);
+  assert.equal(headTampered.tainted, true);
+  assert.deepEqual(headTampered.taintedPaths, ["HEAD"]);
+});
+
+test("checkVerifyReceipt 校验缺失/损坏/未通过/等级/门禁策略/必跑步骤与实时 STALE 指纹", (t) => {
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "moss-receipt-test-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  initTempGitRepo(tmpDir);
+  mkdirSync(join(tmpDir, "crates", "laser-core", "src"), { recursive: true });
+  writeFileSync(join(tmpDir, "crates", "laser-core", "src", "lib.rs"), "pub fn ok() {}\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: tmpDir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "feat: 初始代码"], { cwd: tmpDir, stdio: "ignore" });
+
+  // 1. 缺失回执 -> exitCode 2
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).exitCode, 2);
+
+  // 2. 损坏 JSON -> exitCode 2
+  mkdirSync(join(tmpDir, "target", "verify-logs"), { recursive: true });
+  writeFileSync(join(tmpDir, RECEIPT_REL_PATH), "{not-json", "utf8");
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).exitCode, 2);
+
+  // 制造工作区改动（命中 E2E + quickUpdate）
+  writeFileSync(join(tmpDir, "crates", "laser-core", "src", "lib.rs"), "pub fn updated() {}\n", "utf8");
+  const snap = computeWorktreeFingerprint(tmpDir);
+
+  const makeBaseReceipt = (overrides = {}) => ({
+    schemaVersion: 1,
+    runId: "test-run-1",
+    status: "passed",
+    ok: true,
+    tainted: false,
+    taintedPaths: [],
+    level: "finish",
+    headOid: snap.headOid,
+    worktreePath: tmpDir,
+    isWorktree: true,
+    quickUpdateMode: "build-only",
+    noUpdate: false,
+    forceUsed: false,
+    e2eApiOnly: false,
+    browserIncluded: true,
+    e2eIncluded: true,
+    changedSource: "working-tree",
+    changedFiles: ["crates/laser-core/src/lib.rs"],
+    fingerprint: snap.fingerprint,
+    steps: [
+      { id: "root-clippy", status: "passed" },
+      { id: "root-test", status: "passed" },
+      { id: "frontend-browser", status: "passed" },
+      { id: "e2e", status: "passed" },
+      { id: "quick-update", status: "passed" },
+    ],
+    startedAt: "2026-12-21T00:00:00.000Z",
+    finishedAt: "2026-12-21T00:01:00.000Z",
+    ...overrides,
+  });
+
+  // 3. running / tainted / failed 回执 -> exitCode 1
+  writeReceiptAtomic(tmpDir, makeBaseReceipt({ status: "running", ok: false, fingerprint: null }));
+  assert.equal(checkVerifyReceipt(tmpDir, {}).exitCode, 1);
+  writeReceiptAtomic(tmpDir, makeBaseReceipt({ status: "tainted", ok: false, tainted: true, taintedPaths: ["a.rs"] }));
+  assert.equal(checkVerifyReceipt(tmpDir, {}).exitCode, 1);
+
+  // 4. 等级不足（affected < 默认要求的 finish）-> exitCode 1；显式要求 --affected 则通过
+  writeReceiptAtomic(tmpDir, makeBaseReceipt({ level: "affected" }));
+  assert.equal(checkVerifyReceipt(tmpDir, {}).exitCode, 1);
+  assert.equal(checkVerifyReceipt(tmpDir, { affected: true }).exitCode, 0);
+
+  // 5. finish 级拒绝 forceUsed、e2eApiOnly、缺少必跑 e2e 步骤、以及未授权的 noUpdate
+  writeReceiptAtomic(tmpDir, makeBaseReceipt({ forceUsed: true }));
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).exitCode, 1);
+
+  writeReceiptAtomic(tmpDir, makeBaseReceipt({ e2eApiOnly: true }));
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).exitCode, 1);
+
+  writeReceiptAtomic(tmpDir, makeBaseReceipt({ steps: [{ id: "root-test", status: "passed" }] }));
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).exitCode, 1);
+
+  writeReceiptAtomic(tmpDir, makeBaseReceipt({
+    noUpdate: true,
+    quickUpdateMode: "skipped",
+    steps: [
+      { id: "root-test", status: "passed" },
+      { id: "e2e", status: "passed" },
+    ],
+  }));
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).exitCode, 1);
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).status, "MISSING_QUICK_UPDATE");
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true, noUpdate: true }).exitCode, 0);
+
+  // 6. 完整合规的 finish 回执 -> PASS (exitCode 0)，但对 --full 仍等级不足 (exitCode 1)
+  writeReceiptAtomic(tmpDir, makeBaseReceipt());
+  const passRes = checkVerifyReceipt(tmpDir, {});
+  assert.equal(passRes.exitCode, 0);
+  assert.equal(passRes.status, "PASS");
+  assert.equal(checkVerifyReceipt(tmpDir, { full: true }).exitCode, 1);
+
+  // 7. full 回执既可满足 --full --e2e，也可向下满足 --finish
+  writeReceiptAtomic(tmpDir, makeBaseReceipt({ level: "full" }));
+  assert.equal(checkVerifyReceipt(tmpDir, { full: true, e2e: true }).exitCode, 0);
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).exitCode, 0);
+
+  // 8. 验证后工作区被改动 -> STALE (exitCode 1)；恢复原状后重新 PASS
+  writeFileSync(join(tmpDir, "crates", "laser-core", "src", "lib.rs"), "pub fn sneaky_edit() {}\n", "utf8");
+  const staleRes = checkVerifyReceipt(tmpDir, { finish: true });
+  assert.equal(staleRes.exitCode, 1);
+  assert.equal(staleRes.status, "STALE");
+  assert.match(staleRes.message, /STALE/);
+
+  writeFileSync(join(tmpDir, "crates", "laser-core", "src", "lib.rs"), "pub fn updated() {}\n", "utf8");
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).exitCode, 0);
+});
+
+test("verify.mjs 通过软链路径直接执行 CLI 时能正常触发 main()", (t) => {
+  if (process.platform === "win32") return;
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "moss-verify-cli-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  const linkScript = join(tmpDir, "verify-link.mjs");
+  symlinkSync(join(REPO_ROOT, "scripts", "verify.mjs"), linkScript);
+
+  const helpRes = spawnSync(process.execPath, [linkScript, "--help"], { encoding: "utf8" });
+  assert.equal(helpRes.status, 0);
+  assert.match(helpRes.stdout, /--check-receipt/);
+
+  const badArgRes = spawnSync(process.execPath, [linkScript, "--update", "--no-update"], { encoding: "utf8" });
+  assert.equal(badArgRes.status, 2);
+});
+
+function finishReceiptFor(dir, snap, overrides = {}) {
+  return {
+    schemaVersion: 1,
+    runId: "test-run-r1",
+    status: "passed",
+    ok: true,
+    tainted: false,
+    taintedPaths: [],
+    level: "finish",
+    headOid: snap.headOid,
+    worktreePath: dir,
+    isWorktree: false,
+    quickUpdateMode: "install",
+    noUpdate: false,
+    forceUsed: false,
+    e2eApiOnly: false,
+    browserIncluded: false,
+    e2eIncluded: true,
+    changedSource: "working-tree",
+    changedFiles: [],
+    fingerprint: snap.fingerprint,
+    steps: [
+      { id: "root-test", status: "passed" },
+      { id: "e2e", status: "passed" },
+      { id: "quick-update", status: "passed" },
+    ],
+    startedAt: "2026-12-21T00:00:00.000Z",
+    finishedAt: "2026-12-21T00:01:00.000Z",
+    ...overrides,
+  };
+}
+
+test("回执指纹只看磁盘现存条目：验证后本地 git commit 仍 PASS，删文件报 STALE，git add -p 部分暂存报 PARTIAL_STAGE", (t) => {
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "moss-receipt-commit-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  initTempGitRepo(tmpDir);
+  const src = join(tmpDir, "crates", "laser-core", "src");
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, "lib.rs"), "pub fn a() {}\n", "utf8");
+  writeFileSync(join(src, "old.rs"), "pub fn old() {}\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: tmpDir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "feat: 初始代码"], { cwd: tmpDir, stdio: "ignore" });
+
+  // 改动：修改、新增未跟踪、磁盘删除（都不暂存，避免混合态），均命中 E2E 与快更触发路径
+  writeFileSync(join(src, "lib.rs"), "pub fn b() {}\n", "utf8");
+  writeFileSync(join(src, "new.rs"), "pub fn new() {}\n", "utf8");
+  unlinkSync(join(src, "old.rs"));
+  const snap = computeWorktreeFingerprint(tmpDir);
+  assert.equal(snap.entries["crates/laser-core/src/old.rs"], "D", "entries 仍保留 D 供运行中途删文件检测");
+  writeReceiptAtomic(tmpDir, finishReceiptFor(tmpDir, snap));
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).status, "PASS");
+
+  // 1. 验证后本地提交：HEAD 推进、D 条目消失，但磁盘内容不变 -> 指纹恒等、仍 PASS
+  execFileSync("git", ["add", "-A"], { cwd: tmpDir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "feat: 提交已验证改动"], { cwd: tmpDir, stdio: "ignore" });
+  const afterCommit = computeWorktreeFingerprint(tmpDir);
+  assert.notEqual(afterCommit.headOid, snap.headOid);
+  assert.equal(afterCommit.fingerprint, snap.fingerprint);
+  const committedRes = checkVerifyReceipt(tmpDir, { finish: true });
+  assert.equal(committedRes.status, "PASS", committedRes.message);
+
+  // 2. 提交后再删文件 -> STALE
+  unlinkSync(join(src, "new.rs"));
+  const staleRes = checkVerifyReceipt(tmpDir, { finish: true });
+  assert.equal(staleRes.status, "STALE");
+  assert.equal(staleRes.exitCode, 1);
+  writeFileSync(join(src, "new.rs"), "pub fn new() {}\n", "utf8");
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).status, "PASS");
+
+  // 3. 部分暂存：同一文件既有已暂存又有未暂存改动；即便回执指纹与当前磁盘一致也必须拒绝
+  writeFileSync(join(src, "lib.rs"), "pub fn c() {}\n", "utf8");
+  execFileSync("git", ["add", "crates/laser-core/src/lib.rs"], { cwd: tmpDir, stdio: "ignore" });
+  writeFileSync(join(src, "lib.rs"), "pub fn d() {}\n", "utf8");
+  assert.match(findUnverifiedTreeMismatch(tmpDir, computeWorktreeFingerprint(tmpDir).headOid), /暂存区与工作区不一致/);
+  writeReceiptAtomic(tmpDir, finishReceiptFor(tmpDir, computeWorktreeFingerprint(tmpDir)));
+  const partialRes = checkVerifyReceipt(tmpDir, { finish: true });
+  assert.equal(partialRes.status, "PARTIAL_STAGE");
+  assert.equal(partialRes.exitCode, 1);
+
+  // 全量暂存后不再是混合态
+  execFileSync("git", ["add", "crates/laser-core/src/lib.rs"], { cwd: tmpDir, stdio: "ignore" });
+  assert.equal(findUnverifiedTreeMismatch(tmpDir, computeWorktreeFingerprint(tmpDir).headOid), null);
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).status, "PASS");
+});
+
+test("PARTIAL_STAGE 按整棵树判断：只暂存或只提交一部分文件、拆块提交、git rm --cached 均拒绝，全量暂存或全量提交仍 PASS", (t) => {
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "moss-receipt-tree-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  initTempGitRepo(tmpDir);
+  const git = (...args) => execFileSync("git", args, { cwd: tmpDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const src = join(tmpDir, "crates", "laser-core", "src");
+  const fRel = "crates/laser-core/src/f.rs";
+  const gRel = "crates/laser-core/src/g.rs";
+  const lines = (first, last) => [first, ...Array.from({ length: 8 }, (_, i) => `// line ${i + 2}`), last, ""].join("\n");
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(tmpDir, fRel), lines("// f1", "// f10"), "utf8");
+  writeFileSync(join(tmpDir, gRel), "pub fn g() {}\n", "utf8");
+  git("add", ".");
+  git("commit", "-m", "feat: 初始代码");
+  const base = git("rev-parse", "HEAD").trim();
+
+  // f 首尾两处改动（两个 hunk），g 也改；回执基于这份工作区
+  writeFileSync(join(tmpDir, fRel), lines("// F1 changed", "// F10 changed"), "utf8");
+  writeFileSync(join(tmpDir, gRel), "pub fn g_changed() {}\n", "utf8");
+  const snap = computeWorktreeFingerprint(tmpDir);
+  writeReceiptAtomic(tmpDir, finishReceiptFor(tmpDir, snap));
+  const check = () => checkVerifyReceipt(tmpDir, { finish: true });
+  // 回到「HEAD=base、无暂存、f/g 都改过」，磁盘内容始终不动
+  const resetToBase = () => git("reset", "-q", base);
+  assert.equal(check().status, "PASS");
+
+  // ① 只暂存 f，g 未暂存
+  git("add", fRel);
+  assert.equal(check().status, "PARTIAL_STAGE");
+  resetToBase();
+
+  // ② 提交 f，g 留在工作区：磁盘未变（不是 STALE），但 HEAD 树是 f 新 g 旧的未验证组合
+  git("add", fRel);
+  git("commit", "-m", "feat: 只提交 f");
+  const committedPart = check();
+  assert.equal(committedPart.status, "PARTIAL_STAGE");
+  assert.match(committedPart.message, /提交只覆盖了部分已验证改动，HEAD 树与验证内容不一致/);
+  assert.match(committedPart.message, /g\.rs/);
+  resetToBase();
+
+  // ③ 同一文件拆块提交：只把 f 的第一个 hunk 用 git apply --cached 放进暂存区并提交，g 也一起全量提交
+  const patch = git("diff", "-U0", "--", fRel);
+  const hunkStarts = patch.split("\n").flatMap((l, i) => (l.startsWith("@@") ? [i] : []));
+  assert.equal(hunkStarts.length, 2, "f 应有两个独立 hunk");
+  const firstHunk = `${patch.split("\n").slice(0, hunkStarts[1]).join("\n")}\n`;
+  writeFileSync(join(tmpDir, "target-first-hunk.patch"), firstHunk, "utf8");
+  execFileSync("git", ["apply", "--cached", "--unidiff-zero", "target-first-hunk.patch"], { cwd: tmpDir, stdio: "ignore" });
+  rmSync(join(tmpDir, "target-first-hunk.patch"));
+  git("add", gRel);
+  git("commit", "-m", "feat: 拆块提交");
+  const committedF = git("show", `HEAD:${fRel}`);
+  assert.match(committedF, /F1 changed/);
+  assert.doesNotMatch(committedF, /F10 changed/, "HEAD 里的 f 只含第一个 hunk");
+  assert.equal(check().status, "PARTIAL_STAGE");
+  resetToBase();
+
+  // ④ git rm --cached：g 从索引删除但仍在磁盘（变成未跟踪）
+  git("rm", "-q", "--cached", gRel);
+  assert.equal(check().status, "PARTIAL_STAGE");
+  resetToBase();
+
+  // ⑥ 全量 git add -A 但未提交：暂存区就是验证过的树
+  git("add", "-A");
+  assert.equal(check().status, "PASS");
+
+  // ⑤ 全量提交且工作区干净：HEAD 已推进但其树就是验证过的树
+  git("commit", "-m", "feat: 全量提交");
+  assert.equal(git("status", "--porcelain"), "");
+  assert.notEqual(git("rev-parse", "HEAD").trim(), base);
+  assert.equal(check().status, "PASS");
+});
+
+test("改桌面运行时代码后只跑 --full（未跑快更）的回执被 --check-receipt --finish 拒绝", (t) => {
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "moss-receipt-full-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  initTempGitRepo(tmpDir);
+  const src = join(tmpDir, "crates", "laser-core", "src");
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, "lib.rs"), "pub fn a() {}\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: tmpDir, stdio: "ignore" });
+  execFileSync("git", ["commit", "-m", "feat: 初始代码"], { cwd: tmpDir, stdio: "ignore" });
+  writeFileSync(join(src, "lib.rs"), "pub fn b() {}\n", "utf8");
+  const snap = computeWorktreeFingerprint(tmpDir);
+  const fullSteps = [
+    { id: "root-test", status: "passed" },
+    { id: "frontend-browser", status: "passed" },
+    { id: "e2e", status: "passed" },
+  ];
+
+  writeReceiptAtomic(tmpDir, finishReceiptFor(tmpDir, snap, { level: "full", noUpdate: false, quickUpdateMode: "not-needed", steps: fullSteps }));
+  const res = checkVerifyReceipt(tmpDir, { finish: true });
+  assert.equal(res.status, "MISSING_QUICK_UPDATE");
+  assert.equal(res.exitCode, 1);
+  assert.equal(checkVerifyReceipt(tmpDir, {}).status, "MISSING_QUICK_UPDATE", "默认要求 finish 时同样拒绝");
+  assert.equal(checkVerifyReceipt(tmpDir, { full: true, e2e: true }).status, "PASS", "--full 门禁本身不要求快更");
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true, noUpdate: true }).status, "PASS", "显式 --no-update 时跳过快更校验");
+
+  // 平台没有快更脚本时如实放行
+  writeReceiptAtomic(tmpDir, finishReceiptFor(tmpDir, snap, { level: "full", quickUpdateMode: "unsupported-platform", steps: fullSteps }));
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).status, "PASS");
+
+  // 快更步骤存在但失败不算
+  writeReceiptAtomic(tmpDir, finishReceiptFor(tmpDir, snap, { steps: [...fullSteps, { id: "quick-update", status: "failed" }] }));
+  assert.equal(checkVerifyReceipt(tmpDir, { finish: true }).status, "MISSING_QUICK_UPDATE");
+});
+
+test(".verify.lock 原子发布完整 JSON、不留临时文件，新近未就绪锁不被误删，超期损坏锁可回收，硬链接不可用时回退 wx", (t) => {
+  const tmpDir = mkdtempSync(join(os.tmpdir(), "moss-verify-lock-r1-"));
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }));
+  const lockPath = join(tmpDir, LOCK_REL_PATH);
+  const lockDir = join(tmpDir, "target");
+  const leftovers = () => readdirSync(lockDir).filter((n) => n.startsWith(".verify.lock."));
+
+  // 1. 正常发布：锁一出现就是完整 JSON，临时文件已删
+  const first = acquireVerifyLock(tmpDir, { pid: 6001, argv: ["--finish"], killFn: () => true });
+  assert.equal(first.ok, true);
+  assert.deepEqual(JSON.parse(readFileSync(lockPath, "utf8")).argv, ["--finish"]);
+  assert.deepEqual(leftovers(), []);
+  first.release();
+  assert.equal(existsSync(lockPath), false);
+
+  // 2. 空文件（对方刚 wx 建锁还没写完）且在宽限期内：拒绝，且绝不删除
+  writeFileSync(lockPath, "", "utf8");
+  const fresh = acquireVerifyLock(tmpDir, { pid: 6002, killFn: () => true });
+  assert.equal(fresh.ok, false);
+  assert.equal(fresh.initializing, true);
+  assert.equal(existsSync(lockPath), true);
+  assert.equal(readFileSync(lockPath, "utf8"), "");
+
+  // 3. 同一个空文件超过宽限期仍未写完：视为崩溃残留，回收后成功加锁
+  const old = new Date(Date.now() - LOCK_INIT_GRACE_MS - 1000);
+  utimesSync(lockPath, old, old);
+  const reclaimed = acquireVerifyLock(tmpDir, { pid: 6003, killFn: () => true });
+  assert.equal(reclaimed.ok, true);
+  assert.equal(JSON.parse(readFileSync(lockPath, "utf8")).pid, 6003);
+  assert.deepEqual(leftovers(), [], "回收用的 stale 临时文件也要删干净");
+  reclaimed.release();
+
+  // 4. 文件系统不支持硬链接（EXDEV）时回退 wx，仍写入完整 JSON 且不留临时文件
+  const exdev = () => {
+    const err = new Error("cross-device link");
+    err.code = "EXDEV";
+    throw err;
+  };
+  const fallback = acquireVerifyLock(tmpDir, { pid: 6004, argv: ["--quick"], killFn: () => true, linkFn: exdev });
+  assert.equal(fallback.ok, true);
+  assert.equal(JSON.parse(readFileSync(lockPath, "utf8")).pid, 6004);
+  assert.deepEqual(leftovers(), []);
+
+  // 5. 其他人替换了锁文件（inode 变化）后，旧持有者 release 不得删除新锁
+  rmSync(lockPath);
+  writeFileSync(lockPath, `${JSON.stringify({ pid: 6004, startedAt: "x", argv: [] })}\n`, "utf8");
+  fallback.release();
+  assert.equal(existsSync(lockPath), true, "inode 不一致时不删除");
+});
+
+test("planVerification 脚本单测占位清单与 resolveStep 实际展开一致，包含 worktree-setup.test.mjs", () => {
+  const planned = planVerification([]).find((s) => s.id === "scripts-tests");
+  assert.ok(planned.args.includes("scripts/tests/worktree-setup.test.mjs"));
+  const resolved = resolveStep(planned, REPO_ROOT);
+  for (const file of planned.args.slice(1)) {
+    assert.ok(resolved.args.includes(file), `${file} 必须真实存在于 scripts/tests/`);
+  }
+  assert.ok(existsSync(join(REPO_ROOT, "scripts", "tests", "worktree-setup.test.mjs")));
+  assert.ok(statSync(join(REPO_ROOT, "scripts", "tests", "worktree-setup.test.mjs")).isFile());
 });

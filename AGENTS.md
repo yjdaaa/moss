@@ -59,6 +59,7 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 - `verify.mjs` 先串行跑静态门禁，再让 Rust 线与前端线并行（输出在 `target/verify-logs/`），最后串行跑前端生产构建、E2E 与快更；排查并发问题时加 `--serial`。装有 `cargo-nextest` 时 Rust 测试默认走 nextest，设 `MOSS_VERIFY_NEXTEST=0` 退回 `cargo test`（2026-12-11 用户确认提速）。
 - 收尾某项失败、修好后，只重跑失败项（直接跑对应命令）和 `--affected`；修复本身改到了新的触发路径时再跑 `--finish`。
 - 只想验证不想更新本机程序时加 `--no-update`。`--debug` 构建只用于临时调试，不算验证证据。
+- 新建 linked worktree 先运行 `node scripts/worktree-setup.mjs` 同卷 CoW 预热构建缓存与 `frontend/dist`；linked worktree 下 `--finish` 默认加 `--build-only`（`-BuildOnly`）避免覆盖本机正式版安装，确需覆盖时显式传 `--update`。每个工作树独占 `target/.verify.lock` 并按工作树过滤并发构建进程；收尾验收用 `node scripts/verify.mjs --check-receipt` 核验 `target/verify-logs/last-verify.json` 的等级与实时工作区 SHA-256 指纹。
 
 ## 结果状态
 
