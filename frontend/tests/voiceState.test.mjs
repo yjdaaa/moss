@@ -4820,7 +4820,7 @@ test("C2-1：Jev 加工反馈文案显示实际模型名，自定义中转无官
     local: { settings: { jev_model: "typesafe/jev-1.14", jev_filter_enabled: true }, jev_key_configured: true },
   };
   const relaySummary = builtinJevSummary(relayOnly);
-  assert.match(relaySummary, /只支持官方 OpenRouter \/ 本地 Jev/, `自定义中转必须明确提示不支持加工反馈：${relaySummary}`);
+  assert.match(relaySummary, /只支持官方 OpenRouter(?: \/ TypeSafe)? \/ 本地 Jev/, `自定义中转必须明确提示不支持加工反馈：${relaySummary}`);
   assert.doesNotMatch(relaySummary, /加工反馈开/, `自定义中转不可用时不得报“加工反馈开”：${relaySummary}`);
 
   // 3) 源码护栏：BuiltinJevGroup 与 JevSettingsSection 不得写死“固定 1.13”或硬编码初始 1.13
@@ -4976,4 +4976,178 @@ test("n235 多源语音看图：工具开关、BuiltinVoiceCameras 字段对齐�
   assert.match(visionCardSrc, /toggleUsbEnabled[\s\S]*await showConfirm\(/, "开启外置 USB 摄像头必须先弹 showConfirm");
   assert.match(visionCardSrc, /externalUsbDevices\.map/, "外置 USB 下拉只能遍历 externalUsbDevices");
   assert.doesNotMatch(visionCardSrc, /usbDevices\.map/, "外置 USB 下拉严禁直接遍历未过滤的 usbDevices");
+});
+
+test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格式、预设并列呈现与严禁误复用 OpenRouter 密钥", async () => {
+  const {
+    CLOUD_VENDOR_PRESETS,
+    DEFAULT_JEV_DECISIONS_URL,
+    DEFAULT_TYPESAFE_JEV_MODEL,
+    TYPESAFE_SYSTEMONE_URL,
+    applyJevFormFieldUpdate,
+    builtinJevKeyPlaceholder,
+    builtinJevSummary,
+    builtinSectionSourceView,
+    builtinSourceSwitchPayload,
+    inferVendorShortName,
+    isOfficialCloudJevUrl,
+    isOpenRouterHttpsUrl,
+    isTypeSafeHttpsUrl,
+    jevFeedbackView,
+    jevModelError,
+    jevPresetModelsForUrl,
+    jevUrlError,
+    pipelineTestPlan,
+  } = await import("../src/voiceState.js");
+
+  assert.equal(TYPESAFE_SYSTEMONE_URL, "https://api.typesafe.ai/v1/systemone");
+  assert.equal(DEFAULT_TYPESAFE_JEV_MODEL, "jev-latest");
+  assert.equal(inferVendorShortName("openai", TYPESAFE_SYSTEMONE_URL), "TypeSafe");
+
+  // 1) URL 校验：仅允许 https://api.typesafe.ai:443，拒绝 http、自定义端口、子域/裸域/伪域名与内嵌账号密码
+  assert.equal(isTypeSafeHttpsUrl("https://api.typesafe.ai/v1/systemone"), true);
+  assert.equal(isTypeSafeHttpsUrl("https://api.typesafe.ai:443/v1/systemone"), true);
+  assert.equal(isTypeSafeHttpsUrl("https://API.TYPESAFE.AI/v1"), true);
+  assert.equal(isTypeSafeHttpsUrl("http://api.typesafe.ai/v1/systemone"), false);
+  assert.equal(isTypeSafeHttpsUrl("https://api.typesafe.ai:8443/v1/systemone"), false);
+  assert.equal(isTypeSafeHttpsUrl("https://typesafe.ai/v1/systemone"), false);
+  assert.equal(isTypeSafeHttpsUrl("https://sub.api.typesafe.ai/v1/systemone"), false);
+  assert.equal(isTypeSafeHttpsUrl("https://api.typesafe.ai.evil.test/v1/systemone"), false);
+  assert.equal(isTypeSafeHttpsUrl("https://fake-typesafe.ai/v1/systemone"), false);
+  assert.equal(isTypeSafeHttpsUrl("https://user:pass@api.typesafe.ai/v1/systemone"), false);
+  assert.equal(isOfficialCloudJevUrl(TYPESAFE_SYSTEMONE_URL), true);
+  assert.equal(isOfficialCloudJevUrl(DEFAULT_JEV_DECISIONS_URL), true);
+  assert.equal(isOfficialCloudJevUrl("https://jev-relay.example.test/v1/systemone"), false);
+  assert.equal(isOpenRouterHttpsUrl(TYPESAFE_SYSTEMONE_URL), false);
+
+  assert.equal(jevUrlError(TYPESAFE_SYSTEMONE_URL), "");
+  assert.match(jevUrlError("http://api.typesafe.ai/v1/systemone"), /https:\/\//);
+  assert.match(jevUrlError("https://api.typesafe.ai:8443/v1/systemone"), /443/);
+  assert.match(jevUrlError("https://typesafe.ai/v1/systemone"), /api\.typesafe\.ai/);
+  assert.match(jevUrlError("https://sub.api.typesafe.ai/v1/systemone"), /api\.typesafe\.ai/);
+  assert.match(jevUrlError("https://user:pass@api.typesafe.ai/v1/systemone"), /账号密码/);
+
+  // 2) 模型校验：按源站严格匹配（api.typesafe.ai 校验 jev-*，openrouter.ai 校验 typesafe/jev-*，留空/中转兼容两类格式）
+  assert.equal(jevModelError("jev-latest", TYPESAFE_SYSTEMONE_URL), "");
+  assert.equal(jevModelError("jev-1.14", TYPESAFE_SYSTEMONE_URL), "");
+  assert.match(jevModelError("typesafe/jev-1.14", TYPESAFE_SYSTEMONE_URL), /jev-/);
+  assert.match(jevModelError("jev-../x", TYPESAFE_SYSTEMONE_URL), /jev-/);
+  assert.match(jevModelError("", TYPESAFE_SYSTEMONE_URL), /jev-latest/);
+
+  assert.equal(jevModelError("typesafe/jev-1.14", DEFAULT_JEV_DECISIONS_URL), "");
+  assert.match(jevModelError("jev-latest", DEFAULT_JEV_DECISIONS_URL), /typesafe\/jev-/);
+  assert.match(jevModelError("", DEFAULT_JEV_DECISIONS_URL), /typesafe\/jev-1\.14/);
+
+  assert.equal(jevModelError("typesafe/jev-1.14", ""), "");
+  assert.equal(jevModelError("jev-latest", ""), "");
+  assert.equal(jevModelError("jev-latest", "https://jev-relay.example.test/v1/systemone"), "");
+  assert.match(jevModelError("gpt-4o", ""), /typesafe\/jev-.*jev-/);
+
+  assert.deepEqual(jevPresetModelsForUrl(TYPESAFE_SYSTEMONE_URL).map((m) => m.id), ["jev-latest"]);
+  assert.deepEqual(jevPresetModelsForUrl(DEFAULT_JEV_DECISIONS_URL).map((m) => m.id), ["typesafe/jev-1.14", "typesafe/jev-1.13"]);
+  assert.ok(CLOUD_VENDOR_PRESETS.jev.some((p) => p.id === "typesafe-latest" && p.url === TYPESAFE_SYSTEMONE_URL && p.model === "jev-latest"));
+
+  // 3) 源站密钥隔离：已有大模型 OpenRouter 密钥时，切到 TypeSafe 官方直连绝不误标“复用大模型密钥”或误判已配密钥
+  const unkeyedTypeSafeStatus = {
+    jev: {
+      active_id: "ts-main",
+      url: TYPESAFE_SYSTEMONE_URL,
+      model: "jev-latest",
+      key_set: false,
+      openrouter_llm_key_set: true,
+      voice_enabled: true,
+      feedback_enabled: true,
+      profiles: [
+        { id: "or-main", name: "OpenRouter 1.14", url: DEFAULT_JEV_DECISIONS_URL, model: "typesafe/jev-1.14", key_set: false },
+        { id: "ts-main", name: "TypeSafe Jev", url: TYPESAFE_SYSTEMONE_URL, model: "jev-latest", key_set: false },
+      ],
+    },
+    local: {
+      helper_found: true,
+      jev_key_configured: true,
+      settings: { jev_filter_enabled: true, jev_model: "jev-latest" },
+      models: [],
+    },
+  };
+
+  assert.equal(
+    builtinJevKeyPlaceholder(unkeyedTypeSafeStatus, unkeyedTypeSafeStatus.jev.profiles[1], TYPESAFE_SYSTEMONE_URL),
+    "未设置（请输入 TypeSafe API Key）",
+    "TypeSafe 未设自有密钥时绝不提示复用 OpenRouter 大模型密钥",
+  );
+  assert.match(
+    builtinJevKeyPlaceholder(unkeyedTypeSafeStatus, unkeyedTypeSafeStatus.jev.profiles[0], DEFAULT_JEV_DECISIONS_URL),
+    /复用“大模型”已保存的 OpenRouter 密钥/,
+  );
+  // 同一条目原本已存 OpenRouter 密钥，但草稿把地址改成 TypeSafe 时也不得提示“沿用已保存的密钥”
+  assert.equal(
+    builtinJevKeyPlaceholder(
+      unkeyedTypeSafeStatus,
+      { id: "or-saved", url: DEFAULT_JEV_DECISIONS_URL, key_set: true },
+      TYPESAFE_SYSTEMONE_URL,
+    ),
+    "未设置（请输入 TypeSafe API Key）",
+  );
+
+  const mixView = builtinSectionSourceView("jev", unkeyedTypeSafeStatus);
+  assert.equal(mixView.cloudConfigured, false, "TypeSafe 缺自有密钥时不可借用 OpenRouter 密钥算就绪");
+  assert.equal(mixView.options.find((o) => o.value === "jev_profile:or-main")?.installed, true);
+  assert.equal(mixView.options.find((o) => o.value === "jev_profile:ts-main")?.installed, false);
+  assert.match(mixView.options.find((o) => o.value === "jev_profile:ts-main")?.label || "", /（需配密钥）$/);
+
+  const jevPlanStep = pipelineTestPlan(unkeyedTypeSafeStatus).find((s) => s.key === "jev");
+  assert.equal(jevPlanStep?.ok, false);
+  assert.match(jevPlanStep?.detail || "", /TypeSafe API Key/);
+
+  const unkeyedFb = jevFeedbackView(unkeyedTypeSafeStatus);
+  assert.equal(unkeyedFb.ready, false);
+  assert.equal(unkeyedFb.isOfficialTs, true);
+  assert.equal(unkeyedFb.isOfficialCloud, true);
+  assert.match(unkeyedFb.reason, /TypeSafe API Key/);
+
+  // 配好 TypeSafe 自有密钥后：语音与加工反馈均就绪，顶部切换携带 jev-latest
+  const keyedTypeSafeStatus = {
+    ...unkeyedTypeSafeStatus,
+    jev: {
+      ...unkeyedTypeSafeStatus.jev,
+      key_set: true,
+      profiles: [
+        unkeyedTypeSafeStatus.jev.profiles[0],
+        { ...unkeyedTypeSafeStatus.jev.profiles[1], key_set: true },
+      ],
+    },
+  };
+  const keyedFb = jevFeedbackView(keyedTypeSafeStatus);
+  assert.equal(keyedFb.ready, true);
+  assert.equal(keyedFb.source, "typesafe");
+  assert.equal(keyedFb.model, "jev-latest");
+  assert.match(builtinJevSummary(keyedTypeSafeStatus), /语音筛选开 \+ 加工反馈开（jev-latest） · TypeSafe Jev · jev-latest/);
+  const switchedPayload = builtinSourceSwitchPayload(keyedTypeSafeStatus, "jev", "jev_profile:ts-main");
+  assert.equal(switchedPayload.jev_model, "jev-latest");
+  assert.equal(switchedPayload.jev_active_profile, "ts-main");
+
+  // 4) Nit #3：草稿 url 为空（默认 OpenRouter）时先输入 OpenRouter Key，再粘贴 TypeSafe 地址（或从 TypeSafe 清空回默认 OpenRouter），必须立即清空未保存草稿密钥
+  const emptyUrlWithOrKey = {
+    url: "",
+    api_key: "fake-or-draft",
+    model: "typesafe/jev-1.14",
+  };
+  const pastedTypeSafe = applyJevFormFieldUpdate(emptyUrlWithOrKey, "url", TYPESAFE_SYSTEMONE_URL);
+  assert.equal(pastedTypeSafe.api_key, "", "默认空地址切往 TypeSafe 时必须清空未保存的 OpenRouter 草稿密钥");
+  assert.equal(pastedTypeSafe.model, "jev-latest", "切往 TypeSafe 时默认模型自动对齐为 jev-latest");
+
+  const clearedBackToDefaultOr = applyJevFormFieldUpdate(
+    { ...pastedTypeSafe, api_key: "fake-ts-draft" },
+    "url",
+    "",
+  );
+  assert.equal(clearedBackToDefaultOr.api_key, "", "从 TypeSafe 清空地址回退默认 OpenRouter 时必须清空未保存的 TypeSafe 草稿密钥");
+  assert.equal(clearedBackToDefaultOr.model, "typesafe/jev-1.14");
+
+  const sameOriginOrPathEdit = applyJevFormFieldUpdate(
+    emptyUrlWithOrKey,
+    "url",
+    "https://openrouter.ai/api/alpha/decisions",
+  );
+  assert.equal(sameOriginOrPathEdit.api_key, "fake-or-draft", "同为官方 OpenRouter 源站时保留正在输入的草稿密钥");
 });

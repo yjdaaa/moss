@@ -1153,9 +1153,27 @@ test("F9: JevSettingsSection 复用大模型密钥时隐藏删除并提示“来
   docTarget.visibilityState = "visible";
   globalThis.window = mockWindow;
   globalThis.document = docTarget;
-  globalThis.fetch = async (url) => {
+  const settingsPayloads = [];
+  let nextSaveConflict = false;
+  globalThis.fetch = async (url, init = {}) => {
     if (String(url).endsWith("/api/jev/status")) {
       return new Response(JSON.stringify({ success: true, result: structuredClone(serverJev) }), { status: 200 });
+    }
+    if (String(url).endsWith("/api/settings") && (init.method || "GET").toUpperCase() === "POST") {
+      const body = JSON.parse(init.body || "{}");
+      settingsPayloads.push(body);
+      if (nextSaveConflict) {
+        nextSaveConflict = false;
+        return new Response(
+          JSON.stringify({
+            success: false,
+            result: "密钥目标已变化，请刷新后再保存或删除",
+            detail: { error_code: "jev_key_target_changed" },
+          }),
+          { status: 409 },
+        );
+      }
+      return new Response(JSON.stringify({ success: true, result: {} }), { status: 200 });
     }
     return new Response(JSON.stringify({ success: true, result: {} }), { status: 200 });
   };
@@ -1212,6 +1230,159 @@ test("F9: JevSettingsSection 复用大模型密钥时隐藏删除并提示“来
       ),
       "自有 Jev 密钥时应保留掩码占位符与密码重填输入框",
     );
+
+    // 先在 OpenRouter 态输入未保存密钥草稿，再切往 TypeSafe 官方直连：草稿密钥必须被清空，且绝不误标“来自对话大模型配置”
+    const orDraftInput = findElement(
+      ownTree,
+      (el) => el.type === "input" && el.props?.type === "password" && typeof el.props?.onChange === "function",
+    );
+    orDraftInput.props.onChange({ target: { value: "fake-draft-before-switch" } });
+    await tick(20);
+    assert.ok(
+      findElement(host.tree(), (el) => el.type === "input" && el.props?.value === "fake-draft-before-switch"),
+    );
+
+    serverJev = {
+      enabled: true,
+      configured: false,
+      endpoint: "https://api.typesafe.ai/v1/systemone",
+      masked_key: "",
+      model: "jev-latest",
+      source: "unconfigured",
+      key_owner: "none",
+      key_target: "typesafe",
+      reason: "未配置 TypeSafe API Key",
+    };
+    host.render({
+      frame: "voice",
+      builtin: {
+        status: {
+          jev: {
+            active_id: "ts-1",
+            key_set: false,
+            openrouter_llm_key_set: true,
+            feedback_ready: false,
+            profiles: [
+              { id: "or-1", name: "OpenRouter 1.14", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: true },
+              { id: "ts-1", name: "TypeSafe Jev", url: "https://api.typesafe.ai/v1/systemone", model: "jev-latest", key_set: false },
+            ],
+          },
+        },
+      },
+    });
+    await tick(30);
+    const tsTree = host.tree();
+    const tsJson = JSON.stringify(tsTree);
+    assert.match(tsJson, /TypeSafe · Jev 判断服务/, "key_target=typesafe 时标题应切换为 TypeSafe");
+    assert.match(tsJson, /TypeSafe 官方直连/, "key_target=typesafe 时说明应标识 TypeSafe 官方直连");
+    assert.doesNotMatch(tsJson, /来自对话大模型配置/, "key_target=typesafe 时绝不误标复用大模型 OpenRouter 密钥");
+    const tsKeyInput = findElement(
+      tsTree,
+      (el) => el.type === "input" && el.props?.type === "password" && el.props?.placeholder === "输入 TypeSafe API Key",
+    );
+    assert.ok(tsKeyInput, "key_target=typesafe 未填密钥时占位提示应为输入 TypeSafe API Key");
+    assert.equal(tsKeyInput.props.value, "", "key_target 切到 typesafe 后必须清空之前未保存的 OpenRouter 密钥草稿");
+    assert.match(tsJson, /TypeSafe Jev · jev-latest/, "已保存供应商切换栏应同时展示 TypeSafe 条目");
+
+    // 复现 1：source === "typesafe_fallback" 但 key_target === "openrouter"（激活 relay + 回退 TypeSafe）
+    // 必须严格按 key_target 渲染 OpenRouter 标签，保存时提交 jev_api_key_target: "openrouter"
+    serverJev = {
+      enabled: true,
+      configured: true,
+      endpoint: "https://api.typesafe.ai/v1/systemone",
+      masked_key: "",
+      model: "jev-latest",
+      source: "typesafe_fallback",
+      key_owner: "voice_profile",
+      key_target: "openrouter",
+      reason: "",
+    };
+    host.render({
+      frame: "voice",
+      builtin: { status: { jev: { active_id: "relay", key_set: true, feedback_ready: true } } },
+    });
+    await tick(30);
+    const fbOrTree = host.tree();
+    const fbOrJson = JSON.stringify(fbOrTree);
+    assert.match(fbOrJson, /OpenRouter · Jev 判断服务/, "source=typesafe_fallback 但 key_target=openrouter 时必须渲染 OpenRouter 标题");
+    assert.doesNotMatch(fbOrJson, /TypeSafe · Jev 判断服务/);
+    const fbOrInput = findElement(
+      fbOrTree,
+      (el) => el.type === "input" && el.props?.type === "password" && el.props?.placeholder === "输入 OpenRouter API Key",
+    );
+    assert.ok(fbOrInput, "key_target=openrouter 时占位必须为输入 OpenRouter API Key");
+    fbOrInput.props.onChange({ target: { value: "fake-openrouter-write-key" } });
+    await tick(20);
+    const saveBtnOr = findElement(
+      host.tree(),
+      (el) => el.type === "button" && String(el.props?.children || "").includes("保存 Jev 设置"),
+    );
+    assert.ok(saveBtnOr);
+    await saveBtnOr.props.onClick();
+    await tick(30);
+    assert.equal(settingsPayloads.at(-1)?.jev_api_key, "fake-openrouter-write-key");
+    assert.equal(settingsPayloads.at(-1)?.jev_api_key_target, "openrouter");
+
+    // 复现 2：source === "local_jev" 但 key_target === "typesafe"（本地 OneJev + 激活 TypeSafe 云端条目）
+    // 必须严格按 key_target 渲染 TypeSafe 标签，保存时提交 jev_api_key_target: "typesafe"
+    serverJev = {
+      enabled: true,
+      configured: true,
+      endpoint: "http://127.0.0.1:18090/v1/systemone",
+      masked_key: "",
+      model: "onejev_1_6_0_8b",
+      source: "local_jev",
+      key_owner: "none",
+      key_target: "typesafe",
+      reason: "",
+    };
+    host.render({
+      frame: "voice",
+      builtin: { status: { jev: { active_id: "ts-1", key_set: false, feedback_ready: true } } },
+    });
+    await tick(30);
+    const localTsTree = host.tree();
+    const localTsJson = JSON.stringify(localTsTree);
+    assert.match(localTsJson, /TypeSafe · Jev 判断服务/, "source=local_jev 但 key_target=typesafe 时必须渲染 TypeSafe 标题");
+    const localTsInput = findElement(
+      localTsTree,
+      (el) => el.type === "input" && el.props?.type === "password" && el.props?.placeholder === "输入 TypeSafe API Key",
+    );
+    assert.ok(localTsInput, "source=local_jev 但 key_target=typesafe 时占位必须为输入 TypeSafe API Key");
+    localTsInput.props.onChange({ target: { value: "fake-typesafe-write-key" } });
+    await tick(20);
+    const saveBtnTs = findElement(
+      host.tree(),
+      (el) => el.type === "button" && String(el.props?.children || "").includes("保存 Jev 设置"),
+    );
+    await saveBtnTs.props.onClick();
+    await tick(30);
+    assert.equal(settingsPayloads.at(-1)?.jev_api_key, "fake-typesafe-write-key");
+    assert.equal(settingsPayloads.at(-1)?.jev_api_key_target, "typesafe");
+
+    // 409 jev_key_target_changed：后端拒绝写入时清空草稿密钥并重拉 /api/jev/status 刷新为新 key_target
+    const localTsInput2 = findElement(
+      host.tree(),
+      (el) => el.type === "input" && el.props?.type === "password",
+    );
+    localTsInput2.props.onChange({ target: { value: "fake-stale-ts-key" } });
+    await tick(20);
+    nextSaveConflict = true;
+    serverJev = { ...serverJev, key_target: "openrouter" };
+    const saveBtnConflict = findElement(
+      host.tree(),
+      (el) => el.type === "button" && String(el.props?.children || "").includes("保存 Jev 设置"),
+    );
+    // showAlert 在无 AppDialogHost 时挂起等待确认，不阻塞状态刷新检查
+    void saveBtnConflict.props.onClick();
+    await tick(40);
+    assert.equal(settingsPayloads.at(-1)?.jev_api_key_target, "typesafe");
+    const refreshedInput = findElement(
+      host.tree(),
+      (el) => el.type === "input" && el.props?.type === "password",
+    );
+    assert.equal(refreshedInput.props.value, "", "409 jev_key_target_changed 时必须清空草稿密钥");
+    assert.equal(refreshedInput.props.placeholder, "输入 OpenRouter API Key", "409 后自动重拉状态切换为最新 key_target");
   } finally {
     for (const fn of cleanups.reverse()) fn();
     globalThis.window = prevWindow;

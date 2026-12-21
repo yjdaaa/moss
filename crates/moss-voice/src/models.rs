@@ -25,11 +25,13 @@ const MAX_MODELS_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_MODELS_COUNT: usize = 4000;
 const MAX_MODELS_PAGES: usize = 10;
 
-/// OpenRouter Decisions 固定端点与常用 Jev 模型预设。
+/// OpenRouter Decisions / TypeSafe SystemOne 固定端点与常用 Jev 模型预设。
 pub const DEFAULT_JEV_DECISIONS_URL: &str = laser_contracts::OPENROUTER_DECISIONS_URL;
+pub const DEFAULT_TYPESAFE_SYSTEMONE_URL: &str = laser_contracts::TYPESAFE_SYSTEMONE_URL;
 pub const DEFAULT_LOCAL_LAYA_DECISIONS_URL: &str = laser_contracts::LOCAL_JEV_ENDPOINT;
 pub const DEFAULT_OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
 pub const BUILTIN_JEV_MODELS: [&str; 2] = [laser_contracts::DEFAULT_JEV_MODEL, "typesafe/jev-1.13"];
+pub const BUILTIN_TYPESAFE_JEV_MODELS: [&str; 1] = [laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Section {

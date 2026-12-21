@@ -3,6 +3,7 @@ import { Square, FlaskConical, Volume2, Sparkles, Mic, Check } from "lucide-reac
 import { voiceApi } from "../../voiceApi.js";
 import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
+  DEFAULT_JEV_DECISIONS_URL,
   MIX_SECTIONS,
   chainTestPipelineView,
   currentComboLatencyView,
@@ -14,6 +15,9 @@ import {
   builtinSourceSwitchPatch,
   isLocalJevModel,
   isLocalOneJevModel,
+  isOpenRouterHttpsUrl,
+  isTypeSafeHttpsUrl,
+  jevCloudProfiles,
   recommendationState,
   startNewCloudProfile,
   voiceErrorText,
@@ -401,9 +405,18 @@ export function BuiltinModelGroups({ builtin }) {
           });
         } else {
           focusConfigGroup("builtin-model-jev", "voice-group-builtin-model-jev");
+          const targetProf = pickedOption.profileId
+            ? jevCloudProfiles(status).find((p) => p.id === pickedOption.profileId)
+            : null;
+          const targetUrl = targetProf?.url || status?.jev?.url || DEFAULT_JEV_DECISIONS_URL;
+          const keyKindLabel = isTypeSafeHttpsUrl(targetUrl)
+            ? "TypeSafe API Key"
+            : isOpenRouterHttpsUrl(targetUrl)
+              ? "OpenRouter API Key"
+              : "API Key";
           setMixNote({
             ok: false,
-            text: `尚未配置 OpenRouter API Key：已为你展开下方“${JEV_GROUP_TITLE}”，填入密钥测试并保存后即可在此直接下拉切换。`,
+            text: `尚未配置 ${keyKindLabel}：已为你展开下方“${JEV_GROUP_TITLE}”，填入密钥测试并保存后即可在此直接下拉切换。`,
           });
         }
         return;

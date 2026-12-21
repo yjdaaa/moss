@@ -19,7 +19,7 @@ use moss_ai_protocol::registry::{
     ProviderProtocolFamily, SlotBinding, validate_model_id,
 };
 use moss_ai_protocol::url::{
-    compute_binding_scope, is_alibaba_compat_host, is_openrouter_https_url,
+    compute_binding_scope, is_alibaba_compat_host, is_openrouter_https_url, is_typesafe_https_url,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -465,6 +465,9 @@ fn infer_protocol_for_voice_entry(
     if is_openrouter_https_url(&cleaned) {
         return Some((ProviderProtocolFamily::OpenRouter, None));
     }
+    if is_typesafe_https_url(&cleaned) {
+        return Some((ProviderProtocolFamily::TypeSafe, None));
+    }
     if let Ok(scope) = compute_binding_scope(ProviderProtocolFamily::LocalGateway, &cleaned)
         && is_loopback_canonical_origin(&scope.canonical_origin)
     {
@@ -576,6 +579,7 @@ fn display_name_for_candidate(
     }
     let label = match protocol {
         ProviderProtocolFamily::OpenRouter => "OpenRouter",
+        ProviderProtocolFamily::TypeSafe => "TypeSafe",
         ProviderProtocolFamily::DashScope => "阿里云百炼",
         ProviderProtocolFamily::GeminiNative => "Google Gemini",
         ProviderProtocolFamily::LocalGateway => "本机网关",
@@ -590,7 +594,7 @@ fn display_name_for_candidate(
     combined.chars().take(40).collect()
 }
 
-/// 将旧 Jev 配置中保存的完整决策操作端点（`/api/alpha/decisions`、`/decisions`、`/systemone`）
+/// 将旧 Jev 配置中保存的完整决策操作端点（`/api/alpha/decisions`、`/v1/systemone`、`/decisions`、`/systemone`）
 /// 转换为对应协议族的真实基础地址，避免单遍归一化下保存期与运行时绑定范围不一致（B1）。
 fn normalize_legacy_jev_base_url(protocol: ProviderProtocolFamily, raw_url: &str) -> String {
     let base = moss_ai_protocol::url::base_service_url(raw_url);
@@ -608,6 +612,22 @@ fn normalize_legacy_jev_base_url(protocol: ProviderProtocolFamily, raw_url: &str
                 }
             } else {
                 trimmed.to_owned()
+            }
+        }
+        ProviderProtocolFamily::TypeSafe => {
+            if let Some(prefix) = trimmed.strip_suffix("/v1/systemone") {
+                format!("{}/v1", prefix.trim_end_matches('/'))
+            } else if let Some(prefix) = trimmed.strip_suffix("/systemone") {
+                let p = prefix.trim_end_matches('/');
+                if p.ends_with("/v1") {
+                    p.to_owned()
+                } else {
+                    format!("{p}/v1")
+                }
+            } else if trimmed.ends_with("/v1") {
+                trimmed.to_owned()
+            } else {
+                format!("{trimmed}/v1")
             }
         }
         ProviderProtocolFamily::LocalGateway | ProviderProtocolFamily::OpenAiCompat => {
@@ -773,7 +793,8 @@ fn scan_legacy_items(
         });
     }
 
-    // 4. voice.builtin_jev + 独立 jev_api_key
+    // 4. voice.builtin_jev + 独立 jev_api_key（单一不变量：旧全局 jev_api_key 永远只归属 OpenRouter，
+    //    TypeSafe 条目只读各自的 voice.jev.profile.<id>）
     let mut saw_openrouter_jev_with_legacy_key = false;
     for p in &proj.jev_profiles {
         if p.url.trim().is_empty() {

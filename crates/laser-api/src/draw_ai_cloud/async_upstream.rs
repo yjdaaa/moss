@@ -336,6 +336,12 @@ pub(super) async fn post_json_async(
     max_bytes: usize,
     deadline: Instant,
 ) -> Result<Value, AsyncReadError> {
+    if target.protocol == ProviderProtocolFamily::TypeSafe {
+        return Err(AsyncReadError::Fatal(DrawAiError::new(
+            DrawAiErrorCode::InvalidSettings,
+            "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板文本或指令解析",
+        )));
+    }
     let client = build_target_client(target, url, deadline)
         .await
         .map_err(AsyncReadError::Fatal)?;
@@ -731,6 +737,12 @@ pub(crate) async fn execute_async_image(
 ) -> Result<GrayImage, DrawAiError> {
     let deadline = Instant::now() + Duration::from_secs(target.timeout_secs);
     let bytes = match target.protocol {
+        ProviderProtocolFamily::TypeSafe => {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板生图或改图",
+            ));
+        }
         ProviderProtocolFamily::GeminiNative => {
             execute_gemini_image(target, prompt, reference, size_hint, deadline).await?
         }

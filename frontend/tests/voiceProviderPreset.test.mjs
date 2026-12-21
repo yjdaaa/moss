@@ -176,6 +176,23 @@ test("n218 常用厂商预设胶囊高亮 activeVendorPresetId：覆盖自定义
     activeVendorPresetId("jev", { url: DEFAULT_JEV_DECISIONS_URL, model: "typesafe/jev-1.13" }, ""),
     "openrouter-113",
   );
+  const tsPreset = preset("jev", "typesafe-latest");
+  assert.deepEqual(tsPreset, {
+    id: "typesafe-latest",
+    label: "TypeSafe 官方直连 · jev-latest",
+    name: "TypeSafe Jev",
+    url: "https://api.typesafe.ai/v1/systemone",
+    model: "jev-latest",
+  });
+  assert.equal(
+    activeVendorPresetId("jev", { url: "https://api.typesafe.ai/v1/systemone", model: "jev-latest" }, ""),
+    "typesafe-latest",
+  );
+  assert.equal(
+    providerCardView("jev", { url: "https://api.typesafe.ai/v1/systemone", model: "jev-latest", name: "TypeSafe Jev" }, "typesafe-latest").advancedForced,
+    false,
+    "选了 TypeSafe 官方直连预设且未偏离默认时高级默认收起",
+  );
   assert.equal(activeVendorPresetId("jev", { url: "", model: "typesafe/jev-1.14" }, "custom"), "custom", "Jev 点「自定义中转」空地址高亮");
   assert.equal(
     activeVendorPresetId("jev", { url: "https://jev-b.example.test/v1/decisions", model: "typesafe/jev-1.14" }, ""),

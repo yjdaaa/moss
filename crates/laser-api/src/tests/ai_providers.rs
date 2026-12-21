@@ -2079,3 +2079,335 @@ fn b3_corrupted_legacy_jev_url_fails_closed_across_test_feedback_and_import_with
         }
     }
 }
+
+#[test]
+fn typesafe_provider_probe_refresh_slot_isolation_and_draw_rejection() {
+    let (_dir, service) = build_test_service();
+
+    // 1) 草稿测连严格拒收非 HTTPS、自定义端口、伪域名、免密与缺密钥（0 外网请求）
+    for bad_draft in [
+        json!({
+            "protocol": "typesafe",
+            "base_url": "http://api.typesafe.ai/v1",
+            "key_requirement": "required",
+            "api_key": "ts-test-key"
+        }),
+        json!({
+            "protocol": "typesafe",
+            "base_url": "https://api.typesafe.ai:8443/v1",
+            "key_requirement": "required",
+            "api_key": "ts-test-key"
+        }),
+        json!({
+            "protocol": "typesafe",
+            "base_url": "https://api.typesafe.ai.evil.example/v1",
+            "key_requirement": "required",
+            "api_key": "ts-test-key"
+        }),
+        json!({
+            "protocol": "typesafe",
+            "base_url": "https://api.typesafe.ai/v1",
+            "key_requirement": "optional",
+            "api_key": "ts-test-key"
+        }),
+        json!({
+            "protocol": "typesafe",
+            "base_url": "https://api.typesafe.ai/v1",
+            "key_requirement": "required"
+        }),
+    ] {
+        let (st, body) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers/test",
+            &json!({"draft": bad_draft}),
+            CallerContext::Desktop,
+        );
+        assert_eq!(st, 400, "非法 TypeSafe 草稿必须拒绝: {bad_draft} -> {body}");
+    }
+
+    // 2) 回环桩验证 probe_typesafe_systemone_async：POST /v1/systemone + Bearer + model=jev-latest + 禁重定向 + 报错脱敏 + 答案结构校验
+    let redirect_sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    let redirect_addr = redirect_sink.local_addr().unwrap();
+    redirect_sink.set_nonblocking(true).unwrap();
+
+    let probe_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let probe_addr = probe_listener.local_addr().unwrap();
+    let probe_server = std::thread::spawn(move || {
+        for step in 0..4 {
+            let (mut stream, _) = probe_listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let raw = read_http_request(&mut stream).unwrap();
+            let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+            assert!(
+                head.starts_with("post /v1/systemone http/1.1"),
+                "step {step} 必须 POST /v1/systemone，绝不猜 /key 或 /models: {head}"
+            );
+            assert!(
+                head.contains("authorization: bearer ts-probe-secret-999"),
+                "step {step} 必须携带 Bearer 密钥: {head}"
+            );
+            let req_json: Value = serde_json::from_slice(&raw[split..]).unwrap();
+            assert_eq!(
+                req_json["model"],
+                laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL
+            );
+            assert_eq!(req_json["questions"]["feedback_type"]["type"], "choice");
+            match step {
+                0 => {
+                    let body = json!({
+                        "model": "jev-latest",
+                        "answers": {
+                            "feedback_type": {
+                                "type": "choice",
+                                "choice": "acceptable",
+                                "confidence": 0.94
+                            }
+                        }
+                    })
+                    .to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+                1 => {
+                    write!(
+                        stream,
+                        "HTTP/1.1 302 Found\r\nLocation: http://{redirect_addr}/stolen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+                2 => {
+                    let body = "invalid key ts-probe-secret-999 raw upstream leak";
+                    write!(
+                        stream,
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+                _ => {
+                    let body = json!({"ok": true}).to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    });
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let probe_url = format!("http://{probe_addr}/v1/systemone");
+    rt.block_on(async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let client = crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
+            &probe_url, deadline, 5, true,
+        )
+        .await
+        .unwrap();
+
+        let (code, _) = crate::ai_providers::probe_typesafe_systemone_async(
+            &client,
+            &probe_url,
+            moss_ai_protocol::registry::AuthHeaderScheme::AuthorizationBearer,
+            Some("ts-probe-secret-999"),
+            laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL,
+            deadline,
+            5,
+        )
+        .await
+        .expect("合法 System One 响应应通过测连");
+        assert_eq!(code, 200);
+
+        let (redir_code, redir_msg) = crate::ai_providers::probe_typesafe_systemone_async(
+            &client,
+            &probe_url,
+            moss_ai_protocol::registry::AuthHeaderScheme::AuthorizationBearer,
+            Some("ts-probe-secret-999"),
+            laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL,
+            deadline,
+            5,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(redir_code, Some(302));
+        assert!(redir_msg.contains("重定向"), "{redir_msg}");
+        assert!(redirect_sink.accept().is_err(), "绝不可跟随重定向");
+
+        let (auth_code, auth_msg) = crate::ai_providers::probe_typesafe_systemone_async(
+            &client,
+            &probe_url,
+            moss_ai_protocol::registry::AuthHeaderScheme::AuthorizationBearer,
+            Some("ts-probe-secret-999"),
+            laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL,
+            deadline,
+            5,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(auth_code, Some(401));
+        assert!(!auth_msg.contains("ts-probe-secret-999"), "{auth_msg}");
+        assert!(!auth_msg.contains("raw upstream leak"), "{auth_msg}");
+
+        let (_, shape_msg) = crate::ai_providers::probe_typesafe_systemone_async(
+            &client,
+            &probe_url,
+            moss_ai_protocol::registry::AuthHeaderScheme::AuthorizationBearer,
+            Some("ts-probe-secret-999"),
+            laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL,
+            deadline,
+            5,
+        )
+        .await
+        .unwrap_err();
+        assert!(shape_msg.contains("答案"), "{shape_msg}");
+    });
+    probe_server.join().unwrap();
+
+    // 3) 创建 TypeSafe 供应商、刷新预设模型（不猜 /models）、绑定决策槽位并拒绝非决策槽位
+    let (st_create, created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "TypeSafe 官方直连",
+            "protocol": "typesafe",
+            "enabled": true,
+            "base_url": "https://api.typesafe.ai/v1",
+            "key_requirement": "required",
+            "api_key": "ts-registry-secret-1234",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_create, 200, "{created}");
+    let ts_id = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let ts_scope = created["result"]["data"]["binding_scope"].clone();
+    assert!(created["result"]["registry_revision"].as_u64().unwrap() >= 1);
+
+    let (st_ref, refreshed) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{ts_id}/models/refresh"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ref, 200, "{refreshed}");
+    assert_eq!(refreshed["result"]["discovered_count"], 1, "{refreshed}");
+    let models = refreshed["result"]["provider"]["models"]
+        .as_array()
+        .unwrap();
+    assert_eq!(models[0]["id"], laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL);
+    assert!(
+        models[0]
+            .get("detected_capabilities")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty),
+        "TypeSafe 模型不应被打上画板/对话/音频能力标签: {refreshed}"
+    );
+    let rev2 = refreshed["result"]["registry_revision"].as_u64().unwrap();
+
+    // 非决策槽位（含画板 2 槽与语音非 Jev 4 槽）全部显式拒绝 TypeSafe
+    for forbidden_slot in [
+        "draw_image",
+        "draw_text",
+        "voice_llm",
+        "voice_vision",
+        "voice_tts",
+        "voice_asr",
+    ] {
+        let (st_bad, body_bad) = service.dispatch_json(
+            "PUT",
+            &format!("/api/ai/slots/{forbidden_slot}"),
+            &json!({
+                "binding": {
+                    "mode": "registry_ref",
+                    "provider_id": ts_id,
+                    "model_id": "jev-latest",
+                    "expected_binding_scope": ts_scope
+                },
+                "expected_registry_revision": rev2
+            }),
+            CallerContext::Desktop,
+        );
+        assert_eq!(
+            st_bad, 400,
+            "非决策槽位 {forbidden_slot} 必须拒绝 TypeSafe: {body_bad}"
+        );
+    }
+
+    // 绑定 laser_feedback 成功，/api/jev/status 返回 registry_typesafe 且不暴露掩码
+    let (st_bind, bound) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/laser_feedback",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": ts_id,
+                "model_id": "jev-latest",
+                "expected_binding_scope": ts_scope
+            },
+            "expected_registry_revision": rev2
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_bind, 200, "{bound}");
+
+    let (st_jev, jev_st) = service.dispatch_json(
+        "GET",
+        "/api/jev/status",
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_jev, 200, "{jev_st}");
+    assert_eq!(jev_st["result"]["configured"], true);
+    assert_eq!(jev_st["result"]["source"], "registry_typesafe");
+    assert_eq!(jev_st["result"]["provider"], "TypeSafe");
+    assert_eq!(
+        jev_st["result"]["endpoint"],
+        laser_contracts::TYPESAFE_SYSTEMONE_URL
+    );
+    assert_eq!(
+        jev_st["result"]["model"],
+        laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL
+    );
+    assert_eq!(jev_st["result"]["key_owner"], "registry");
+    assert_eq!(jev_st["result"]["masked_key"], "");
+
+    // 4) draw_ai_cloud::async_upstream 对 TypeSafe 显式返回 InvalidSettings，0 外发
+    let ts_draw_target = crate::draw_ai_cloud::async_upstream::AsyncDrawTarget {
+        protocol: moss_ai_protocol::registry::ProviderProtocolFamily::TypeSafe,
+        base_url: "https://api.typesafe.ai/v1".into(),
+        api_key: Some("ts-registry-secret-1234".into()),
+        strict_local_gateway: false,
+        model: "jev-latest".into(),
+        image_dialect: moss_ai_protocol::registry::ImageApiDialect::Auto,
+        model_prefers_chat_image: false,
+        credential_fingerprint: 0,
+        verified_scope: None,
+        forbid_ports: Vec::new(),
+        timeout_secs: 5,
+        poll_interval_override_ms: None,
+    };
+    let draw_err = rt
+        .block_on(crate::draw_ai_cloud::async_upstream::execute_async_image(
+            &ts_draw_target,
+            "一只猫",
+            None,
+            None,
+        ))
+        .unwrap_err();
+    assert_eq!(
+        draw_err.code,
+        laser_contracts::draw_ai::DrawAiErrorCode::InvalidSettings
+    );
+}

@@ -32,8 +32,8 @@ pub fn validate_barge_in_ms(ms: u64) -> Result<u32, String> {
 }
 
 pub use laser_contracts::{
-    DEFAULT_JEV_MODEL, LOCAL_LAYA_JEV_MODEL, LOCAL_ONEJEV_0_8B_MODEL, LOCAL_ONEJEV_4B_MODEL,
-    LOCAL_ONEJEV_9B_MODEL, canonical_local_jev_model,
+    DEFAULT_JEV_MODEL, DEFAULT_TYPESAFE_JEV_MODEL, LOCAL_LAYA_JEV_MODEL, LOCAL_ONEJEV_0_8B_MODEL,
+    LOCAL_ONEJEV_4B_MODEL, LOCAL_ONEJEV_9B_MODEL, canonical_local_jev_model,
 };
 
 pub const LOCAL_JEV_MODEL_IDS: [&str; 4] = [
@@ -71,28 +71,28 @@ pub fn local_jev_upstream_model_name(raw: &str) -> &'static str {
     }
 }
 
-/// 校验 Jev 决策模型名：允许 OpenRouter Decisions 的 `typesafe/jev-*` 系列，或本地 `OneJev 1.6 (0.8B/4B/9B)` 与 `laya_multilingual`。
+/// 校验 Jev 决策模型名：允许 OpenRouter Decisions 的 `typesafe/jev-*`、TypeSafe 官方直连的 `jev-*`，
+/// 或本地 `OneJev 1.6 (0.8B/4B/9B)` 与 `laya_multilingual`。
 pub fn validate_jev_model(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if let Some(canonical) = canonical_local_jev_model(trimmed) {
         return Ok(canonical.to_owned());
     }
-    let Some(suffix) = trimmed.strip_prefix("typesafe/jev-") else {
-        return Err("Jev 模型须以 typesafe/jev- 开头，或选用本地 OneJev 1.6（0.8B/4B/9B）/ laya_multilingual".into());
-    };
-    if suffix.is_empty()
-        || trimmed.len() > 64
-        || suffix.contains("..")
-        || !suffix
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    if laser_runtime::jev_feedback::is_valid_openrouter_jev_model(trimmed)
+        || laser_runtime::jev_feedback::is_valid_typesafe_jev_model(trimmed)
     {
+        return Ok(trimmed.to_owned());
+    }
+    if trimmed.starts_with("typesafe/jev-") || trimmed.starts_with("jev-") {
         return Err(
-            "Jev 模型名称格式不正确（如 typesafe/jev-1.14、onejev_1_6_0_8b 或 laya_multilingual）"
+            "Jev 模型名称格式不正确（如 jev-latest、typesafe/jev-1.14、onejev_1_6_0_8b 或 laya_multilingual）"
                 .into(),
         );
     }
-    Ok(trimmed.to_owned())
+    Err(
+        "Jev 模型须以 jev- 或 typesafe/jev- 开头，或选用本地 OneJev 1.6（0.8B/4B/9B）/ laya_multilingual"
+            .into(),
+    )
 }
 pub fn normalize_hotwords(words: &[String]) -> Result<Vec<String>, String> {
     if words.len() > 64 {

@@ -345,21 +345,42 @@ export function dashscopeTtsUrl(url) {
   return base.endsWith("/api/v1") ? `${base}/services/audio/tts/SpeechSynthesizer` : base;
 }
 
-/** 判断目标地址是否为官方 OpenRouter HTTPS 服务（严格对齐后端 `is_openrouter_https_url`：仅允许 `https://openrouter.ai:443`）。 */
-export function isOpenRouterHttpsUrl(url) {
-  const cleaned = cleanSchemeAndWhitespace(url);
-  if (!cleaned) return false;
+function isOfficialHttpsHostUrl(url, expectedHost) {
+  const trimmed = String(url || "").trim();
+  if (!trimmed || /[<>\s\\]/.test(trimmed)) return false;
+  if (!/^https:\/\//i.test(trimmed)) return false;
+  const afterScheme = trimmed.slice(8);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authority = authorityEnd >= 0 ? afterScheme.slice(0, authorityEnd) : afterScheme;
+  if (!authority || authority.includes("@")) return false;
+  const colonIdx = authority.indexOf(":");
+  if (colonIdx >= 0 && authority.slice(colonIdx + 1) !== "443") return false;
   try {
-    const parsed = new URL(cleaned);
+    const parsed = new URL(trimmed);
     if (parsed.username || parsed.password) return false;
     return (
       parsed.protocol === "https:" &&
       (parsed.port || "443") === "443" &&
-      parsed.hostname.toLowerCase() === "openrouter.ai"
+      parsed.hostname.toLowerCase() === expectedHost
     );
   } catch {
     return false;
   }
+}
+
+/** 判断目标地址是否为官方 OpenRouter HTTPS 服务（严格对齐后端 `is_openrouter_https_url`：仅允许 `https://openrouter.ai:443`）。 */
+export function isOpenRouterHttpsUrl(url) {
+  return isOfficialHttpsHostUrl(url, "openrouter.ai");
+}
+
+/** 判断目标地址是否为官方 TypeSafe HTTPS 服务（严格对齐后端 `is_typesafe_https_url`：仅允许 `https://api.typesafe.ai:443`）。 */
+export function isTypeSafeHttpsUrl(url) {
+  return isOfficialHttpsHostUrl(url, "api.typesafe.ai");
+}
+
+/** 判断目标地址是否为受支持的官方云端 Jev 服务（OpenRouter 或 TypeSafe 官方直连）。 */
+export function isOfficialCloudJevUrl(url) {
+  return isOpenRouterHttpsUrl(url) || isTypeSafeHttpsUrl(url);
 }
 
 export function sameCloudOriginKey(urlA, urlB) {
@@ -1017,6 +1038,7 @@ export function chatOnlyGatewayName(url) {
     const path = (parsed.pathname || "").toLowerCase();
     if (host === "cline.bot" || host.endsWith(".cline.bot")) return "Cline (api.cline.bot)";
     if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) return "OpenRouter";
+    if (host === "api.typesafe.ai" || host === "typesafe.ai" || host.endsWith(".typesafe.ai")) return "TypeSafe";
     if (host === "api.deepseek.com" || host.endsWith(".deepseek.com")) return "DeepSeek 官方 API";
     if (host === "api.anthropic.com" || host.endsWith(".anthropic.com")) return "Anthropic";
     if (host === "opencode.ai" || host.endsWith(".opencode.ai")) return "OpenCode Zen/Go";
@@ -1137,6 +1159,7 @@ export function inferVendorShortName(kind, url) {
       return path.includes("/api/coding") || path.includes("/api/plan") ? "方舟套餐" : "火山方舟";
     }
     if (host === "openrouter.ai" || host.endsWith(".openrouter.ai")) return "OpenRouter";
+    if (host === "api.typesafe.ai" || host === "typesafe.ai" || host.endsWith(".typesafe.ai")) return "TypeSafe";
     if (host === "api.moonshot.cn" || host === "api.moonshot.ai" || host === "api.kimi.com" || host === "api.kimi.ai") {
       return "Kimi";
     }
@@ -1242,6 +1265,7 @@ export const CLOUD_VENDOR_PRESETS = Object.freeze({
   jev: [
     { id: "openrouter-114", label: "OpenRouter · 1.14（推荐）", name: "OpenRouter 1.14", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14" },
     { id: "openrouter-113", label: "OpenRouter · 1.13", name: "OpenRouter 1.13", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.13" },
+    { id: "typesafe-latest", label: "TypeSafe 官方直连 · jev-latest", name: "TypeSafe Jev", url: "https://api.typesafe.ai/v1/systemone", model: "jev-latest" },
     { id: "custom", label: "自定义中转", name: "", url: "", model: "typesafe/jev-1.14" },
   ],
 });
@@ -1379,7 +1403,7 @@ const ASR_MODEL_RE =
 const TTS_MODEL_RE =
   /(?:cosyvoice|fish-speech|fishaudio|indextts|index-tts|kokoro|matcha|f5-tts|spark-tts|chattts|melotts|vits|text-to-speech|text2speech|audio-speech|voice-clone|bark|seed-tts|volc\.service_type|(?:^|[/_-])tts(?:$|[/_-]|\d)|(?:^|[/_-])speech-(?:01|02|hd|turbo))/i;
 const NON_CHAT_VOICE_RE =
-  /(?:embed|bge-(?:large|base|small|m3|reranker)|rerank|bce-reranker|moderation|dall-e|flux[.\-_/]|stable-diffusion|sdxl|kolors|qwen-image|wanx|wan\d\.\d|happyhorse|cogview|cogvideo|seedream|imagen|hidream|sora|kling|vidu|hunyuanvideo|ltx-video|mochi-1|decision-model|gemini-decision|typesafe\/jev-(?!router))/i;
+  /(?:embed|bge-(?:large|base|small|m3|reranker)|rerank|bce-reranker|moderation|dall-e|flux[.\-_/]|stable-diffusion|sdxl|kolors|qwen-image|wanx|wan\d\.\d|happyhorse|cogview|cogvideo|seedream|imagen|hidream|sora|kling|vidu|hunyuanvideo|ltx-video|mochi-1|decision-model|gemini-decision|typesafe\/jev-(?!router)|^jev-(?:latest|\d))/i;
 
 /**
  * 识别模型 ID 可用于哪些分区（`["llm" | "asr" | "tts"]`）：

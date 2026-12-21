@@ -16,6 +16,8 @@ pub const MAX_TASK_ID_LEN: usize = 128;
 pub enum ProviderProtocolFamily {
     #[serde(rename = "openrouter")]
     OpenRouter,
+    #[serde(rename = "typesafe")]
+    TypeSafe,
     #[serde(rename = "openai_compat")]
     OpenAiCompat,
     #[serde(rename = "dashscope")]
@@ -30,6 +32,7 @@ impl ProviderProtocolFamily {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OpenRouter => "openrouter",
+            Self::TypeSafe => "typesafe",
             Self::OpenAiCompat => "openai_compat",
             Self::DashScope => "dashscope",
             Self::GeminiNative => "gemini_native",
@@ -41,9 +44,11 @@ impl ProviderProtocolFamily {
     pub const fn auth_header_scheme(self) -> AuthHeaderScheme {
         match self {
             Self::GeminiNative => AuthHeaderScheme::XGoogApiKey,
-            Self::OpenRouter | Self::OpenAiCompat | Self::DashScope | Self::LocalGateway => {
-                AuthHeaderScheme::AuthorizationBearer
-            }
+            Self::OpenRouter
+            | Self::TypeSafe
+            | Self::OpenAiCompat
+            | Self::DashScope
+            | Self::LocalGateway => AuthHeaderScheme::AuthorizationBearer,
         }
     }
 
@@ -54,6 +59,7 @@ impl ProviderProtocolFamily {
     pub const fn default_base_url(self) -> &'static str {
         match self {
             Self::OpenRouter => "https://openrouter.ai/api/v1",
+            Self::TypeSafe => "https://api.typesafe.ai/v1",
             Self::OpenAiCompat => "https://api.openai.com/v1",
             Self::DashScope => "https://dashscope.aliyuncs.com/compatible-mode/v1",
             Self::GeminiNative => "https://generativelanguage.googleapis.com",

@@ -212,6 +212,9 @@ fn compat_chat_base_url(
             "语音槽位暂不支持 Gemini 原生协议，请改用 OpenAI 兼容、阿里云百炼、OpenRouter 或本机网关"
                 .into(),
         )),
+        ProviderProtocolFamily::TypeSafe => Err(ProviderRegistryError::InvalidInput(
+            "TypeSafe 官方直连仅用于 Jev 决策槽位，不能用于对话、视觉、识别或合成".into(),
+        )),
         ProviderProtocolFamily::DashScope => {
             let api_base = dashscope_api_base_url(base_url);
             let prefix = api_base.strip_suffix("/api/v1").unwrap_or(base_url.trim());
@@ -239,13 +242,64 @@ fn voice_chat_effective_url(
     Ok(format!("{base}/chat/completions"))
 }
 
+fn voice_jev_effective_url(
+    provider: &ModelProviderRecord,
+    model_id: &str,
+) -> Result<String, ProviderRegistryError> {
+    match provider.protocol {
+        ProviderProtocolFamily::TypeSafe => {
+            if !moss_ai_protocol::url::is_typesafe_https_url(&provider.base_url) {
+                return Err(ProviderRegistryError::InvalidInput(
+                    "语音前置筛选（voice_jev）使用 TypeSafe 协议时仅允许官方 https://api.typesafe.ai 源站"
+                        .into(),
+                ));
+            }
+            if !laser_runtime::jev_feedback::is_valid_typesafe_jev_model(model_id) {
+                return Err(ProviderRegistryError::InvalidInput(
+                    "语音前置筛选（voice_jev）使用 TypeSafe 协议时模型必须为官方 jev-* 版本".into(),
+                ));
+            }
+            Ok(laser_contracts::TYPESAFE_SYSTEMONE_URL.to_owned())
+        }
+        ProviderProtocolFamily::OpenRouter => {
+            if moss_ai_protocol::url::is_openrouter_https_url(&provider.base_url) {
+                Ok(laser_contracts::OPENROUTER_DECISIONS_URL.to_owned())
+            } else {
+                let base = provider.base_url.trim().trim_end_matches('/');
+                if base.ends_with("/decisions") || base.ends_with("/systemone") {
+                    Ok(base.to_owned())
+                } else {
+                    Ok(format!("{base}/decisions"))
+                }
+            }
+        }
+        ProviderProtocolFamily::LocalGateway => {
+            let base = provider.base_url.trim().trim_end_matches('/');
+            if base.ends_with("/systemone") || base.ends_with("/decisions") {
+                Ok(base.to_owned())
+            } else {
+                Ok(format!("{base}/systemone"))
+            }
+        }
+        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::DashScope => {
+            voice_chat_effective_url(provider)
+        }
+        ProviderProtocolFamily::GeminiNative => Err(ProviderRegistryError::InvalidInput(
+            "语音前置筛选（voice_jev）暂不支持 Gemini 原生协议".into(),
+        )),
+    }
+}
+
 fn reject_chat_only_for_audio(
     provider: &ModelProviderRecord,
     slot_label: &str,
 ) -> Result<(), ProviderRegistryError> {
-    if provider.protocol == ProviderProtocolFamily::GeminiNative
-        || provider.protocol == ProviderProtocolFamily::OpenRouter
-    {
+    if matches!(
+        provider.protocol,
+        ProviderProtocolFamily::GeminiNative
+            | ProviderProtocolFamily::OpenRouter
+            | ProviderProtocolFamily::TypeSafe
+    ) {
         return Err(ProviderRegistryError::InvalidInput(format!(
             "{slot_label} 不支持当前协议（{}）",
             provider.protocol.as_str()
@@ -296,9 +350,11 @@ fn voice_asr_effective_url(
             }
             Ok(full)
         }
-        ProviderProtocolFamily::OpenRouter | ProviderProtocolFamily::GeminiNative => Err(
-            ProviderRegistryError::InvalidInput("语音识别不支持当前协议".into()),
-        ),
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::TypeSafe => Err(ProviderRegistryError::InvalidInput(
+            "语音识别不支持当前协议".into(),
+        )),
     }
 }
 
@@ -325,9 +381,11 @@ fn voice_tts_effective_url(
             }
             Ok(full)
         }
-        ProviderProtocolFamily::OpenRouter | ProviderProtocolFamily::GeminiNative => Err(
-            ProviderRegistryError::InvalidInput("语音合成不支持当前协议".into()),
-        ),
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::TypeSafe => Err(ProviderRegistryError::InvalidInput(
+            "语音合成不支持当前协议".into(),
+        )),
     }
 }
 
@@ -761,8 +819,8 @@ impl BuiltinVoice {
         let forbid_ports = self.registry_forbid_ports();
         let resolution = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-            resolve_slot_for_outbound(&db, ModelSlotKind::VoiceJev, &forbid_ports, |p, _, _| {
-                voice_chat_effective_url(p)
+            resolve_slot_for_outbound(&db, ModelSlotKind::VoiceJev, &forbid_ports, |p, m, _| {
+                voice_jev_effective_url(p, m)
             })
             .map_err(map_registry_err)?
         };
@@ -785,7 +843,7 @@ impl BuiltinVoice {
                         &guard,
                         ModelSlotKind::VoiceJev,
                         &live_ports,
-                        |p, _, _| voice_chat_effective_url(p),
+                        |p, m, _| voice_jev_effective_url(p, m),
                     ) {
                         Ok(SlotResolution::UseRegistry(live))
                             if live.outbound.provider_id == expected_provider_id
@@ -1198,9 +1256,14 @@ impl BuiltinVoice {
         let one = |slot: ModelSlotKind| -> VoiceSlotFingerprint {
             let insp = inspect_slot_binding(&db, slot);
             let outbound = match slot {
-                ModelSlotKind::VoiceLlm | ModelSlotKind::VoiceVision | ModelSlotKind::VoiceJev => {
+                ModelSlotKind::VoiceLlm | ModelSlotKind::VoiceVision => {
                     resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, _, _| {
                         voice_chat_effective_url(p)
+                    })
+                }
+                ModelSlotKind::VoiceJev => {
+                    resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, m, _| {
+                        voice_jev_effective_url(p, m)
                     })
                 }
                 ModelSlotKind::VoiceAsr => {

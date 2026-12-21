@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增 TypeSafe 官方直连协议（`typesafe`），决策槽位与本地 OneJev 全量对称
+
+- **现象**：全仓云端 Jev 仅放行 OpenRouter（`openrouter.ai` 与 `typesafe/jev-*`），不支持 TypeSafe 官方直连（`https://api.typesafe.ai/v1/systemone` 与 `jev-*`），且 `normalize_jev_decisions_url` 填裸域 `api.typesafe.ai` 会误拼 `/api/alpha/decisions`。
+- **根因与修复**：`moss-ai-protocol` 新增 `ProviderProtocolFamily::TypeSafe`（`"typesafe"`，共用 `is_official_https_host` 严锁 `https://api.typesafe.ai:443`）；`laser-contracts`/`laser-runtime`/`moss-voice` 补 `TYPESAFE_SYSTEMONE_URL`、`DEFAULT_TYPESAFE_JEV_MODEL`（`jev-latest`）、按源站校验模型与 URL 归一化；仅 `laser_feedback` 与 `voice_jev` 放行 `TypeSafe`（其余 6 槽与画板全链路拒绝），供应商测连走单题 `POST /v1/systemone` 探针，本地 OneJev 与云端 Jev 走同一套全量 `VoiceJevFilter`。定死单一不变量：旧全局 `jev_api_key` 仅归属 OpenRouter，TypeSafe 密钥只存 `voice.jev.profile.<id>` 或统一账本，`/api/settings` `jev_endpoint` 拒收 TypeSafe；前端补 TypeSafe 预设与跨源清草稿密钥；同步 `n238`。
+- **验证**：`verify.mjs --finish` 全绿（**192.6s**：分层/规范/脚本 146/146/`rustfmt`/全工作区 `clippy -D warnings` 8.8s/nextest **2,498/2,498**（编 21.3s+跑 87.6s）/ESLint 0 错/前端单测 **808/808**/浏览器 **27/27**（74.6s）/构建 2.6s/`moss-host` 12.8s/E2E **41/41**（17.7s）/桌面快更 32.8s、`--skip-host-build` 零 C 库重编、`moss-desktop` 签后 SHA-256 `83a0e65e…`）；Opus R3 终审签收（R1/R2 跨源发钥漏洞均闭合，0 Critical/Important）。真实 TypeSafe Key 线上测连与运行待实测（`unverified`），Win 分支（`laya_jev.rs`）待 CI（`partial`）。
+- **关联**：`crates/{laser-contracts,moss-ai-protocol,laser-runtime,moss-voice,laser-api,moss-voice-host}/`、`frontend/src/{aiProviders,feedbackView,voiceState/*,components/*}`、`docs/{developer/{safety,api-contracts},integration/revisions/native-voice-spec}.md`。
+
 ### 新增 Jev 原始概率落盘与 240 句中文激光判停离线题库评测（零行为变更）
 
 - **现象**：过程记录 `jev` / `jev_hold` 仅保存布尔/枚举结论，缺少原始概率、耗时与模型名，无法离线调阈值或校验判停效果；缺少针对中文激光口语与分段报参数的 Jev 离线题库基准。

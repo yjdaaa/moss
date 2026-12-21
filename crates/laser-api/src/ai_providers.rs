@@ -157,6 +157,15 @@ fn provider_test_endpoint(
     let trimmed = base_url.trim().trim_end_matches('/');
     match protocol {
         ProviderProtocolFamily::OpenRouter => format!("{trimmed}/key"),
+        ProviderProtocolFamily::TypeSafe => {
+            if trimmed.ends_with("/v1/systemone") || trimmed.ends_with("/systemone") {
+                trimmed.to_owned()
+            } else if trimmed.ends_with("/v1") {
+                format!("{trimmed}/systemone")
+            } else {
+                format!("{trimmed}/v1/systemone")
+            }
+        }
         ProviderProtocolFamily::DashScope => {
             let api_base = moss_ai_protocol::url::dashscope_api_base_url(trimmed);
             let prefix = api_base.strip_suffix("/api/v1").unwrap_or(trimmed);
@@ -200,6 +209,7 @@ fn provider_models_base(protocol: ProviderProtocolFamily, base_url: &str) -> Str
             .trim_end_matches('/')
             .to_owned(),
         ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::TypeSafe
         | ProviderProtocolFamily::OpenAiCompat
         | ProviderProtocolFamily::LocalGateway => trimmed.to_owned(),
     }
@@ -887,14 +897,14 @@ impl ApiService {
 
         let result: Result<Vec<u8>, Vec<u8>> = rt.block_on(async move {
             let _permit = permit;
-            let (protocol, effective_url, client, auth_scheme, api_key) =
+            let (protocol, effective_url, client, auth_scheme, api_key, probe_model) =
                 match (req.provider_id, req.draft) {
                     (Some(pid), None) => {
                         let Some(db_mutex) = self.runtime_db.as_ref() else {
                             return Err(http_json(503, failure("运行时数据库未启用", None)));
                         };
                         // 先持短锁读取目标 URL 并做预检，随即释放锁再做限时异步 DNS 解析与固定客户端（I7）
-                        let url = {
+                        let (url, probe_model) = {
                             let db = db_mutex
                                 .lock()
                                 .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
@@ -912,6 +922,17 @@ impl ApiService {
                                 record.gateway_preset,
                                 &record.base_url,
                             );
+                            if record.protocol == ProviderProtocolFamily::TypeSafe
+                                && !moss_ai_protocol::url::is_typesafe_https_url(&url)
+                            {
+                                return Err(http_json(
+                                    400,
+                                    failure(
+                                        "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 地址",
+                                        Some(json!({"error_code": "invalid_input"})),
+                                    ),
+                                ));
+                            }
                             if let Err(err) = verify_provider_outbound_target(
                                 &db,
                                 &pid,
@@ -921,7 +942,17 @@ impl ApiService {
                             ) {
                                 return Err(registry_error_json(&err));
                             }
-                            url
+                            let probe_model = record
+                                .models
+                                .iter()
+                                .find(|m| {
+                                    laser_runtime::jev_feedback::is_valid_typesafe_jev_model(&m.id)
+                                })
+                                .map(|m| m.id.clone())
+                                .unwrap_or_else(|| {
+                                    laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.to_owned()
+                                });
+                            (url, probe_model)
                         };
                         let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
                             cancel_rx.clone(),
@@ -953,12 +984,24 @@ impl ApiService {
                             verify_provider_outbound_target(&db, &pid, &url, &live_ports, true)
                                 .map_err(|err| registry_error_json(&err))?
                         };
+                        if target.protocol == ProviderProtocolFamily::TypeSafe
+                            && !moss_ai_protocol::url::is_typesafe_https_url(&target.effective_url)
+                        {
+                            return Err(http_json(
+                                400,
+                                failure(
+                                    "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 地址",
+                                    Some(json!({"error_code": "invalid_input"})),
+                                ),
+                            ));
+                        }
                         (
                             target.protocol,
                             target.effective_url.clone(),
                             client,
                             target.auth_header_scheme,
                             target.api_key().map(str::to_owned),
+                            probe_model,
                         )
                     }
                     (None, Some(draft)) => {
@@ -984,6 +1027,17 @@ impl ApiService {
                             draft.gateway_preset,
                             &draft.base_url,
                         );
+                        if draft.protocol == ProviderProtocolFamily::TypeSafe
+                            && !moss_ai_protocol::url::is_typesafe_https_url(&url)
+                        {
+                            return Err(http_json(
+                                400,
+                                failure(
+                                    "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 地址",
+                                    Some(json!({"error_code": "invalid_input"})),
+                                ),
+                            ));
+                        }
                         if let Err(err) =
                             verify_draft_outbound_url(draft.protocol, &url, &forbid_ports)
                         {
@@ -1045,6 +1099,7 @@ impl ApiService {
                             client,
                             draft.protocol.auth_header_scheme(),
                             cleaned_key,
+                            laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.to_owned(),
                         )
                     }
                     _ => {
@@ -1060,17 +1115,30 @@ impl ApiService {
                 disconnect_rx,
                 shutdown,
                 async move {
-                    crate::draw_ai_cloud::async_upstream::async_probe_get_with_client(
-                        &client,
-                        &effective_url,
-                        auth_scheme,
-                        api_key.as_deref(),
-                        deadline,
-                        timeout_secs,
-                        MAX_SMALL_PROBE_BYTES,
-                    )
-                    .await
-                    .map_err(|(_status, detail)| {
+                    let res = if protocol == ProviderProtocolFamily::TypeSafe {
+                        probe_typesafe_systemone_async(
+                            &client,
+                            &effective_url,
+                            auth_scheme,
+                            api_key.as_deref(),
+                            &probe_model,
+                            deadline,
+                            timeout_secs,
+                        )
+                        .await
+                    } else {
+                        crate::draw_ai_cloud::async_upstream::async_probe_get_with_client(
+                            &client,
+                            &effective_url,
+                            auth_scheme,
+                            api_key.as_deref(),
+                            deadline,
+                            timeout_secs,
+                            MAX_SMALL_PROBE_BYTES,
+                        )
+                        .await
+                    };
+                    res.map_err(|(_status, detail)| {
                         laser_contracts::draw_ai::DrawAiError::new(
                             laser_contracts::draw_ai::DrawAiErrorCode::DrawAiUpstreamFailed,
                             detail,
@@ -1179,6 +1247,9 @@ impl ApiService {
                 Err(err) => return registry_error_json(&err),
             };
             let probe_url = match record.protocol {
+                ProviderProtocolFamily::TypeSafe => {
+                    provider_test_endpoint(record.protocol, record.gateway_preset, &record.base_url)
+                }
                 ProviderProtocolFamily::GeminiNative => format!(
                     "{}/v1beta/models",
                     provider_models_base(record.protocol, &record.base_url)
@@ -1553,6 +1624,51 @@ fn parse_gemini_models_page(val: &Value) -> Vec<ProviderModelEntry> {
     out
 }
 
+/// TypeSafe System One 最小单题测连探针（与 `/api/jev/test` 同构：`POST .../v1/systemone`，
+/// 携带 `Authorization: Bearer <key>` 与 `model`，不盲猜 `/key` 或 `/models`；禁重定向、脱敏报错）。
+pub(crate) async fn probe_typesafe_systemone_async(
+    client: &reqwest::Client,
+    effective_url: &str,
+    auth_scheme: moss_ai_protocol::registry::AuthHeaderScheme,
+    api_key: Option<&str>,
+    model: &str,
+    deadline: Instant,
+    timeout_secs: u64,
+) -> Result<(u16, Value), (Option<u16>, String)> {
+    let payload = crate::feedback::jev_test_probe_payload(model);
+    let (status, val) = crate::draw_ai_cloud::async_upstream::async_probe_post_json_with_client(
+        client,
+        effective_url,
+        auth_scheme,
+        api_key,
+        &payload,
+        deadline,
+        timeout_secs,
+        MAX_SMALL_PROBE_BYTES,
+    )
+    .await?;
+    crate::feedback::validate_jev_test_probe_response(&val).map_err(|_| {
+        (
+            Some(status),
+            "TypeSafe System One 响应缺少有效的决策答案结构".to_owned(),
+        )
+    })?;
+    Ok((status, val))
+}
+
+/// TypeSafe 官方直连预设模型清单（仅用于 Jev 决策槽位，不盲猜 `/models`，不赋予画板/对话/音频能力标签）。
+fn typesafe_preset_model_entries() -> Vec<ProviderModelEntry> {
+    vec![ProviderModelEntry {
+        id: laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.to_owned(),
+        display_name: Some("TypeSafe System One（仅用于 Jev 决策槽位）".to_owned()),
+        source: moss_ai_protocol::capability::ProviderModelSource::Upstream,
+        detected_capabilities: Vec::new(),
+        supported_endpoints: Vec::new(),
+        provenance: moss_ai_protocol::capability::CapabilityProvenance::HeuristicRule,
+        capability_overrides: None,
+    }]
+}
+
 enum RefreshFetchError {
     Cancelled,
     Registry(ProviderRegistryError),
@@ -1587,6 +1703,18 @@ where
     };
 
     match protocol {
+        ProviderProtocolFamily::TypeSafe => {
+            let probe_url = provider_test_endpoint(protocol, gateway_preset, base_url);
+            if !moss_ai_protocol::url::is_typesafe_https_url(&probe_url) {
+                return Err(RefreshFetchError::Registry(
+                    ProviderRegistryError::InvalidInput(
+                        "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 地址".into(),
+                    ),
+                ));
+            }
+            let _ = verify_hop(&probe_url)?;
+            Ok((typesafe_preset_model_entries(), false))
+        }
         ProviderProtocolFamily::OpenRouter => {
             let or_deadline = (Instant::now() + OPENROUTER_REFRESH_BUDGET).min(total_deadline);
             let main_url = format!("{models_base}/models");

@@ -8,7 +8,7 @@ use moss_ai_protocol::url::{
     compute_effective_request_scope, dashscope_api_base_url, dashscope_image_gen_url,
     dashscope_multimodal_url, dashscope_task_url, dashscope_text2image_url, is_alibaba_compat_host,
     is_alibaba_llm_url, is_alibaba_token_plan_url, is_ark_llm_url, is_ark_plan_url,
-    is_openrouter_https_url, llm_base_url,
+    is_openrouter_https_url, is_typesafe_https_url, llm_base_url,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -64,10 +64,47 @@ fn alibaba_and_ark_and_openrouter_classifiers_match_real_endpoints() {
     assert!(!is_openrouter_https_url(
         "https://user:pass@openrouter.ai/api/v1"
     ));
+    assert!(!is_openrouter_https_url("https://@openrouter.ai/api/v1"));
+
+    assert!(is_typesafe_https_url("https://api.typesafe.ai"));
+    assert!(is_typesafe_https_url("https://api.typesafe.ai/v1"));
+    assert!(is_typesafe_https_url(
+        "https://api.typesafe.ai/v1/systemone"
+    ));
+    assert!(is_typesafe_https_url(
+        "https://API.TYPESAFE.AI:443/v1/systemone"
+    ));
+    for bad in [
+        "http://api.typesafe.ai/v1/systemone",
+        "https://typesafe.ai/v1/systemone",
+        "https://sub.api.typesafe.ai/v1/systemone",
+        "https://api.typesafe.ai:8443/v1/systemone",
+        "https://api.typesafe.ai.evil.example/v1/systemone",
+        "https://evil-api.typesafe.ai/v1/systemone",
+        "https://user:pass@api.typesafe.ai/v1/systemone",
+        "https://@api.typesafe.ai/v1/systemone",
+        "https://api.typesafe.ai@evil.example/v1/systemone",
+        r"https://api.typesafe.ai\@evil.example/v1",
+        "https://openrouter.ai/api/alpha/decisions",
+        "",
+    ] {
+        assert!(
+            !is_typesafe_https_url(bad),
+            "应拒绝非官方 TypeSafe 地址: {bad}"
+        );
+    }
 
     assert_eq!(
         chat_only_gateway_name("https://openrouter.ai/api/v1"),
         Some("OpenRouter")
+    );
+    assert_eq!(
+        chat_only_gateway_name("https://api.typesafe.ai/v1/systemone"),
+        Some("TypeSafe")
+    );
+    assert_eq!(
+        chat_only_gateway_name("https://typesafe.ai/v1"),
+        Some("TypeSafe")
     );
     assert_eq!(
         chat_only_gateway_name("https://api.deepseek.com/v1"),
@@ -602,5 +639,79 @@ fn openrouter_and_compat_and_local_gateway_jev_decision_endpoints_match_binding_
         )
         .unwrap(),
         local_saved
+    );
+
+    // 官方 TypeSafe 裸域、/v1、/v1/systemone、/systemone、/v1/models 归入同一绑定范围，且单遍剥离不吞入租户前缀
+    let ts_saved = compute_binding_scope(
+        ProviderProtocolFamily::TypeSafe,
+        "https://api.typesafe.ai/v1",
+    )
+    .unwrap();
+    assert_eq!(ts_saved.canonical_origin, "https://api.typesafe.ai:443");
+    assert_eq!(ts_saved.approved_service_path_prefix, "");
+    assert_ne!(ts_saved, or_saved);
+
+    assert_eq!(
+        compute_binding_scope(ProviderProtocolFamily::TypeSafe, "https://api.typesafe.ai").unwrap(),
+        ts_saved
+    );
+    assert_eq!(
+        compute_binding_scope(
+            ProviderProtocolFamily::TypeSafe,
+            "https://api.typesafe.ai/v1/systemone",
+        )
+        .unwrap(),
+        ts_saved
+    );
+
+    for req in [
+        "https://api.typesafe.ai",
+        "https://api.typesafe.ai/v1",
+        "https://api.typesafe.ai/v1/systemone",
+        "https://api.typesafe.ai/systemone",
+        "https://api.typesafe.ai/v1/models",
+        "https://api.typesafe.ai/models",
+    ] {
+        let actual =
+            compute_effective_request_scope(ProviderProtocolFamily::TypeSafe, req).unwrap();
+        assert_eq!(actual, ts_saved, "TypeSafe 合法子端点应匹配同范围: {req}");
+    }
+
+    // TypeSafe 多租户单遍路径隔离（租户名恰好叫 models / systemone 时不碰撞）
+    let ts_plain = compute_binding_scope(
+        ProviderProtocolFamily::TypeSafe,
+        "https://relay.example/tenant/v1",
+    )
+    .unwrap();
+    let ts_models = compute_binding_scope(
+        ProviderProtocolFamily::TypeSafe,
+        "https://relay.example/tenant/models/v1",
+    )
+    .unwrap();
+    let ts_sys = compute_binding_scope(
+        ProviderProtocolFamily::TypeSafe,
+        "https://relay.example/tenant/systemone/v1",
+    )
+    .unwrap();
+    assert_eq!(ts_plain.approved_service_path_prefix, "/tenant");
+    assert_eq!(ts_models.approved_service_path_prefix, "/tenant/models");
+    assert_eq!(ts_sys.approved_service_path_prefix, "/tenant/systemone");
+    assert_ne!(ts_plain, ts_models);
+    assert_ne!(ts_plain, ts_sys);
+    assert_eq!(
+        compute_effective_request_scope(
+            ProviderProtocolFamily::TypeSafe,
+            "https://relay.example/tenant/systemone/v1/systemone",
+        )
+        .unwrap(),
+        ts_sys
+    );
+    assert_eq!(
+        compute_effective_request_scope(
+            ProviderProtocolFamily::TypeSafe,
+            "https://relay.example/tenant/models/v1/models",
+        )
+        .unwrap(),
+        ts_models
     );
 }

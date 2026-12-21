@@ -9,11 +9,22 @@ import {
   DEFAULT_JEV_MODEL,
   canonicalLocalJevModel,
   formatCloudProfileLabel,
-  isOpenRouterHttpsUrl,
+  isOfficialCloudJevUrl,
   jevCloudProfiles,
   jevSettingsSummary,
 } from "../voiceState.js";
 import { voiceApi } from "../voiceApi.js";
+
+function normalizeJevKeyTarget(raw) {
+  return raw === "typesafe" ? "typesafe" : "openrouter";
+}
+
+function isJevKeyTargetConflict(res) {
+  if (res?.status === 409) return true;
+  const detail = res?.data?.detail;
+  const code = detail?.error_code || detail?.code || res?.data?.error_code || res?.data?.code || "";
+  return code === "jev_key_target_changed";
+}
 
 /** 子内容卸载时回调一次（用来在卡片收起时清掉未保存的草稿与密钥输入）。 */
 function ClearOnUnmount({ onUnmount, children }) {
@@ -24,7 +35,7 @@ function ClearOnUnmount({ onUnmount, children }) {
 }
 
 /**
- * OpenRouter · Jev 判断服务（加工反馈判断，`/api/jev`）的独立配置块。
+ * OpenRouter / TypeSafe · Jev 判断服务（加工反馈判断，`/api/jev`）的独立配置块。
  *
  * 入口规则（2026-11-26 用户决定，取代 r32 的“官方链路放偏好设置”）：
  * - 桌面端一律在「语音中心」配置：内置链路在“模型 → Jev”，官方链路在“服务”标签（`frame="voice"`）；
@@ -38,6 +49,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
   const [jevModel, setJevModel] = useState(DEFAULT_JEV_MODEL);
   const [jevSource, setJevSource] = useState("");
   const [jevKeyOwner, setJevKeyOwner] = useState("");
+  const [jevKeyTarget, setJevKeyTarget] = useState("openrouter");
   const [jevReason, setJevReason] = useState("");
   const [jevApiKeyInput, setJevApiKeyInput] = useState("");
   const [jevMaskedKey, setJevMaskedKey] = useState("");
@@ -45,9 +57,16 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
   const [testingJev, setTestingJev] = useState(false);
   const [jevSaveStatus, setJevSaveStatus] = useState("");
   const settingsFoldRef = useRef(null);
+  const lastKeyTargetRef = useRef("");
   const surfaceVisible = useVoiceSurfaceVisible();
 
   const applyJevStatus = useCallback((jev) => {
+    const nextKeyTarget = normalizeJevKeyTarget(jev?.key_target);
+    if (lastKeyTargetRef.current && lastKeyTargetRef.current !== nextKeyTarget) {
+      setJevApiKeyInput("");
+    }
+    lastKeyTargetRef.current = nextKeyTarget;
+    setJevKeyTarget(nextKeyTarget);
     setJevMaskedKey(jev.masked_key || "");
     if (typeof jev.model === "string" && jev.model.trim()) {
       setJevModel(jev.model.trim());
@@ -144,10 +163,25 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
   const savedProfiles =
     frame === "voice"
       ? jevCloudProfiles(builtin?.status).filter((p) =>
-          isOpenRouterHttpsUrl(p.url || DEFAULT_JEV_DECISIONS_URL),
+          isOfficialCloudJevUrl(p.url || DEFAULT_JEV_DECISIONS_URL),
         )
       : [];
   const activeJevId = builtin?.status?.jev?.active_id || savedProfiles[0]?.id || "";
+  const prevActiveJevIdRef = useRef(activeJevId);
+  useEffect(() => {
+    if (
+      prevActiveJevIdRef.current &&
+      activeJevId &&
+      prevActiveJevIdRef.current !== activeJevId
+    ) {
+      setJevApiKeyInput("");
+    }
+    prevActiveJevIdRef.current = activeJevId;
+  }, [activeJevId]);
+
+  const isTypeSafeTarget = jevKeyTarget === "typesafe";
+  const keyTargetValue = isTypeSafeTarget ? "typesafe" : "openrouter";
+  const keyTargetLabel = isTypeSafeTarget ? "TypeSafe" : "OpenRouter";
 
   const saveJevSettings = async ({ silentSuccess = false } = {}) => {
     setSavingJev(true);
@@ -156,11 +190,14 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
     const body = {
       jev_enabled: jevEnabled,
     };
-    if (trimmedKey) body.jev_api_key = trimmedKey;
+    if (trimmedKey) {
+      body.jev_api_key = trimmedKey;
+      body.jev_api_key_target = keyTargetValue;
+    }
     try {
       const res = await postJson("/api/settings", body);
       if (res.ok && res.data?.success) {
-        // n190：后端 /api/settings 已同事务同步当前生效 OpenRouter Jev 供应商密钥，前端只刷新内置状态，不覆写 model/本地 Jev
+        // n190：后端 /api/settings 已同事务同步当前目标 Jev 供应商密钥，前端只刷新内置状态，不覆写 model/本地 Jev
         if (frame === "voice" && builtin && trimmedKey) {
           try {
             const next = await voiceApi.builtinStatus();
@@ -178,6 +215,16 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
           setTimeout(() => setJevSaveStatus(""), 4000);
         }
         return true;
+      }
+      if (isJevKeyTargetConflict(res)) {
+        setJevApiKeyInput("");
+        const status = await getJson("/api/jev/status");
+        if (status.ok && status.data?.success) applyJevStatus(status.data.result || {});
+        await showAlert(
+          res.data?.result || "密钥目标已变化，请刷新后再保存或删除",
+          { title: "Jev 密钥目标已变化", tone: "warning" },
+        );
+        return false;
       }
       await showAlert(res.data?.result || "保存失败", { title: "Jev 设置保存失败", tone: "error" });
       return false;
@@ -198,16 +245,19 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
     setSavingJev(true);
     try {
       const confirmed = await showConfirm(
-        "只删除 Jev 密钥，不会清空其他 Jev 设置、也不会删除供应商条目；删除后需重新输入密钥才能使用判断服务。",
+        `只删除 Jev 密钥（当前目标：${keyTargetLabel}），不会清空其他 Jev 设置、也不会删除供应商条目；删除后需重新输入密钥才能使用判断服务。`,
         {
-          title: "只删除 Jev 密钥",
+          title: `只删除 ${keyTargetLabel} Jev 密钥`,
           tone: "warning",
           danger: true,
           confirmText: "删除密钥",
         },
       );
       if (!confirmed) return;
-      const res = await postJson("/api/settings", { jev_delete_api_key: true });
+      const res = await postJson("/api/settings", {
+        jev_delete_api_key: true,
+        jev_api_key_target: keyTargetValue,
+      });
       if (res.ok && res.data?.success) {
         if (frame === "voice" && builtin) {
           try {
@@ -222,8 +272,16 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
         const status = await getJson("/api/jev/status");
         if (status.ok && status.data?.success) applyJevStatus(status.data.result || {});
         setJevSaveStatus("密钥已删除");
+      } else if (isJevKeyTargetConflict(res)) {
+        setJevApiKeyInput("");
+        const status = await getJson("/api/jev/status");
+        if (status.ok && status.data?.success) applyJevStatus(status.data.result || {});
+        await showAlert(
+          res.data?.result || "密钥目标已变化，请刷新后再保存或删除",
+          { title: "Jev 密钥目标已变化", tone: "warning" },
+        );
       } else {
-        showAlert(res.data?.result || "删除失败", { title: "Jev API Key 删除失败", tone: "error" });
+        await showAlert(res.data?.result || "删除失败", { title: "Jev API Key 删除失败", tone: "error" });
       }
     } finally {
       setSavingJev(false);
@@ -279,15 +337,26 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
   }, [frame]);
 
   const isLlmReuseKey =
-    jevKeyOwner === "llm_reuse" || (!jevKeyOwner && jevSource === "openrouter_llm_reuse");
+    !isTypeSafeTarget &&
+    (jevKeyOwner === "llm_reuse" || (!jevKeyOwner && jevSource === "openrouter_llm_reuse"));
   const summary = jevSettingsSummary({
     enabled: jevEnabled,
-    maskedKey: jevMaskedKey || (jevSource === "local_jev" ? "本地模型" : ""),
+    maskedKey:
+      jevMaskedKey ||
+      (jevSource === "local_jev" || jevSource === "registry_local_gateway"
+        ? "本地模型"
+        : jevKeyOwner === "registry"
+          ? "统一账号"
+          : ""),
   });
+  const sectionTitle = isTypeSafeTarget ? "TypeSafe · Jev 判断服务" : "OpenRouter · Jev 判断服务";
   const prefix = frame === "voice" ? "voice-official-jev" : "settings-jev";
 
   const handleSwitchSavedJevProfile = async (profileId) => {
     if (!builtin || busy) return;
+    if (profileId !== activeJevId) {
+      setJevApiKeyInput("");
+    }
     setSavingJev(true);
     setJevSaveStatus("");
     try {
@@ -343,11 +412,13 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
       </label>
       <div className="settings-box-8">
         模型：{jevModel}
-        {jevSource === "local_jev"
+        {jevSource === "local_jev" || jevSource === "registry_local_gateway"
           ? "（本地 Jev）"
-          : isLlmReuseKey
-            ? "（来自对话大模型配置）"
-            : ""}
+          : isTypeSafeTarget
+            ? "（TypeSafe 官方直连）"
+            : isLlmReuseKey
+              ? "（来自对话大模型配置）"
+              : ""}
       </div>
       {jevEnabled && jevReason && <div className="voice-hint voice-hint--warn">{jevReason}</div>}
       {isLlmReuseKey && (
@@ -364,7 +435,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
           placeholder={
             isLlmReuseKey
               ? "来自对话大模型配置（留空沿用，或输入独立 Key）"
-              : (jevMaskedKey || "输入 OpenRouter API Key")
+              : jevMaskedKey || (isTypeSafeTarget ? "输入 TypeSafe API Key" : "输入 OpenRouter API Key")
           }
           spellCheck="false"
           autoComplete="new-password"
@@ -376,7 +447,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
             className="btn btn-ghost settings-btn-4"
             onClick={handleDeleteJevKey}
             disabled={busy}
-            title="删除 Jev API Key"
+            title={`删除 ${keyTargetLabel} Jev API Key`}
             aria-label="删除 Jev API Key"
           >
             <Trash2 size={15} />
@@ -389,6 +460,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
           className="btn btn-hud-primary settings-btn"
           onClick={handleSaveJev}
           disabled={savingJev || !jevDirty}
+          title={`保存开关与 ${keyTargetLabel} Jev 密钥`}
         >
           {savingJev ? "保存中..." : "保存 Jev 设置"}
         </button>
@@ -409,14 +481,14 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
   if (frame === "voice") {
     return (
       // lazy：收起即卸载内容，卸载时清掉未保存的密钥输入与草稿（同偏好设置“关闭即重置”）
-      <VoiceGroup id="official-jev" title="OpenRouter · Jev 判断服务" summary={summary} dirty={jevDirty} lazy unmountOnClose>
+      <VoiceGroup id="official-jev" title={sectionTitle} summary={summary} dirty={jevDirty} lazy unmountOnClose>
         <ClearOnUnmount onUnmount={resetDraft}>{body}</ClearOnUnmount>
       </VoiceGroup>
     );
   }
   return (
     <div ref={settingsFoldRef} className="ob-fold settings-box-3" id="settings-jev">
-      <FoldHeader variant="section" id="settings-jev" icon={Link2} title="OpenRouter · Jev 判断服务" summary={summary} defaultOpen={false} />
+      <FoldHeader variant="section" id="settings-jev" icon={Link2} title={sectionTitle} summary={summary} defaultOpen={false} />
       {body}
     </div>
   );

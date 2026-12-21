@@ -9,7 +9,9 @@ use moss_ai_protocol::registry::{
     ProviderProtocolFamily, RegistryLifecycleState, SlotBinding, validate_gemini_model_id,
     validate_model_id, validate_provider_id, validate_provider_name,
 };
-use moss_ai_protocol::url::{compute_binding_scope, is_openrouter_https_url};
+use moss_ai_protocol::url::{
+    compute_binding_scope, is_openrouter_https_url, is_typesafe_https_url,
+};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db::RuntimeDb;
@@ -1058,6 +1060,18 @@ pub fn set_slot_binding(
             validate_slot_extras(slot_kind, provider.protocol, &extras)?;
 
             // 槽位专属协议/源站门禁（§2.3）
+            if provider.protocol == ProviderProtocolFamily::TypeSafe
+                && !matches!(
+                    slot_kind,
+                    ModelSlotKind::LaserFeedback | ModelSlotKind::VoiceJev
+                )
+            {
+                return Err(ProviderRegistryError::InvalidInput(format!(
+                    "TypeSafe 直连协议仅支持 Jev 决策槽位（laser_feedback / voice_jev），不能绑定到 {}",
+                    slot_kind.as_str()
+                )));
+            }
+
             if slot_kind == ModelSlotKind::LaserFeedback {
                 match provider.protocol {
                     ProviderProtocolFamily::LocalGateway => {}
@@ -1074,9 +1088,23 @@ pub fn set_slot_binding(
                             ));
                         }
                     }
+                    ProviderProtocolFamily::TypeSafe => {
+                        if !is_typesafe_https_url(&provider.base_url) {
+                            return Err(ProviderRegistryError::InvalidInput(
+                                "加工反馈槽位（laser_feedback）TypeSafe 直连仅允许官方 https://api.typesafe.ai 源站"
+                                    .into(),
+                            ));
+                        }
+                        if !crate::jev_feedback::is_valid_typesafe_jev_model(&valid_model) {
+                            return Err(ProviderRegistryError::InvalidInput(
+                                "加工反馈 TypeSafe 直连模型必须为官方 jev-* 版本（如 jev-latest）"
+                                    .into(),
+                            ));
+                        }
+                    }
                     _ => {
                         return Err(ProviderRegistryError::InvalidInput(
-                            "加工反馈槽位（laser_feedback）仅允许官方 OpenRouter 或本机回环网关"
+                            "加工反馈槽位（laser_feedback）仅允许官方 TypeSafe、OpenRouter 或本机回环网关"
                                 .into(),
                         ));
                     }
@@ -1087,6 +1115,22 @@ pub fn set_slot_binding(
                         "当前语音槽位使用 OpenAI 兼容或百炼原生接口，暂不支持 Google Gemini 原生协议"
                             .into(),
                     ));
+                }
+                if slot_kind == ModelSlotKind::VoiceJev
+                    && provider.protocol == ProviderProtocolFamily::TypeSafe
+                {
+                    if !is_typesafe_https_url(&provider.base_url) {
+                        return Err(ProviderRegistryError::InvalidInput(
+                            "语音 Jev 槽位（voice_jev）TypeSafe 直连仅允许官方 https://api.typesafe.ai 源站"
+                                .into(),
+                        ));
+                    }
+                    if !crate::jev_feedback::is_valid_typesafe_jev_model(&valid_model) {
+                        return Err(ProviderRegistryError::InvalidInput(
+                            "语音 Jev TypeSafe 直连模型必须为官方 jev-* 版本（如 jev-latest）"
+                                .into(),
+                        ));
+                    }
                 }
                 if matches!(slot_kind, ModelSlotKind::VoiceTts | ModelSlotKind::VoiceAsr) {
                     if let Some(gateway) =
@@ -1143,6 +1187,11 @@ pub fn set_slot_binding(
                     .ok_or_else(|| {
                         ProviderRegistryError::ProviderNotFound(fb.provider_id.clone())
                     })?;
+                if fb_provider.protocol == ProviderProtocolFamily::TypeSafe {
+                    return Err(ProviderRegistryError::InvalidInput(
+                        "TypeSafe 直连协议仅支持 Jev 决策槽位，不能作为对话或绘图备用槽位".into(),
+                    ));
+                }
                 if slot_kind == ModelSlotKind::VoiceLlm
                     && fb_provider.protocol == ProviderProtocolFamily::GeminiNative
                 {

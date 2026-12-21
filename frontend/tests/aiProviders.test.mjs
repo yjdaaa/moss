@@ -6,8 +6,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { getViteSsrServer } from "./_viteSsr.mjs";
 import {
   AI_CAPABILITY_KEYS,
+  AI_PROVIDER_PROTOCOLS,
   AI_SLOT_DEFS,
   LOCAL_GATEWAY_PRESETS,
+  aiProtocolInfo,
   allowedImageDialectsForProtocol,
   allowedProtocolsForSlot,
   buildExpectedEditTarget,
@@ -189,6 +191,30 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
   );
   assert.deepEqual(allowedProtocolsForSlot("voice_tts"), ["dashscope", "openai_compat", "local_gateway"]);
   assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["dashscope", "openai_compat", "local_gateway"]);
+  assert.deepEqual(allowedProtocolsForSlot("laser_feedback"), ["openrouter", "typesafe", "local_gateway"]);
+  assert.deepEqual(allowedProtocolsForSlot("voice_jev"), ["openrouter", "typesafe", "local_gateway"]);
+  const tsProto = aiProtocolInfo("typesafe");
+  assert.ok(tsProto, "协议清单应包含 typesafe");
+  assert.equal(tsProto.label, "TypeSafe 官方直连");
+  assert.equal(tsProto.defaultBaseUrl, "https://api.typesafe.ai/v1");
+  assert.equal(tsProto.allowsOptionalKey, false);
+  assert.ok(AI_PROVIDER_PROTOCOLS.some((p) => p.id === "typesafe"));
+  for (const nonJevSlot of ["draw_image", "draw_text", "voice_llm", "voice_vision", "voice_tts", "voice_asr"]) {
+    assert.equal(
+      allowedProtocolsForSlot(nonJevSlot).includes("typesafe"),
+      false,
+      `${nonJevSlot} 严禁允许绑定 typesafe 协议`,
+    );
+    assert.equal(
+      isProviderAllowedForSlot(nonJevSlot, { protocol: "typesafe" }),
+      false,
+      `${nonJevSlot} 须拒绝 typesafe 供应商`,
+    );
+  }
+  assert.equal(isProviderAllowedForSlot("laser_feedback", { protocol: "typesafe" }), true);
+  assert.equal(isProviderAllowedForSlot("voice_jev", { protocol: "typesafe" }), true);
+  const tsRanked = rankSlotModelCandidates("voice_jev", { id: "p_ts", protocol: "typesafe", models: [] });
+  assert.equal(tsRanked[0]?.id, "jev-latest", "typesafe 决策槽位未拉取目录时内置 jev-latest 候选");
   assert.equal(isProviderAllowedForSlot("voice_llm", { protocol: "gemini_native" }), false);
   assert.equal(isProviderAllowedForSlot("voice_llm", { protocol: "dashscope" }), true);
   assert.equal(

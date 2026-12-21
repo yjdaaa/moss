@@ -1,8 +1,18 @@
 // 内置服务模型来源：混搭环节、推荐本地模型、模型搭配与来源切换。
 
 import { localModelView, localSettingsForm, localSettingsPayload, selectLocalModel } from "./localModels.js";
-import { DEFAULT_JEV_DECISIONS_URL, DEFAULT_JEV_MODEL, JEV_PRESET_MODELS, LOCAL_JEV_FALLBACK_MODELS, canonicalLocalJevModel, isSpecificLocalJevInstalled, jevCloudProfiles, jevModelError } from "./jev.js";
-import { formatCloudProfileLabel, isOpenRouterHttpsUrl } from "./sections.js";
+import {
+  DEFAULT_JEV_DECISIONS_URL,
+  DEFAULT_JEV_MODEL,
+  DEFAULT_TYPESAFE_JEV_MODEL,
+  JEV_PRESET_MODELS,
+  LOCAL_JEV_FALLBACK_MODELS,
+  canonicalLocalJevModel,
+  isSpecificLocalJevInstalled,
+  jevCloudProfiles,
+  jevModelError,
+} from "./jev.js";
+import { formatCloudProfileLabel, isOpenRouterHttpsUrl, isTypeSafeHttpsUrl } from "./sections.js";
 
 /**
  * 顶部自由混搭栏按真实语音处理链路排序（从收音到播报）：
@@ -356,10 +366,15 @@ export function comboActive(combo, settings) {
 export function builtinSectionSourceView(section, status) {
   if (section === "jev") {
     const jevOn = Boolean(status?.local?.settings?.jev_filter_enabled ?? status?.jev?.voice_enabled);
-    const rawJevModel = status?.local?.settings?.jev_model || status?.jev?.model || DEFAULT_JEV_MODEL;
+    const jevProfiles = jevCloudProfiles(status);
+    const activeJevPid = status?.jev?.active_id || jevProfiles[0]?.id || "";
+    const activeJevProf = jevProfiles.find((p) => p.id === activeJevPid) || jevProfiles[0] || null;
+    const activeJevUrl = activeJevProf?.url || status?.jev?.url || DEFAULT_JEV_DECISIONS_URL;
+    const defaultCloudModel = isTypeSafeHttpsUrl(activeJevUrl) ? DEFAULT_TYPESAFE_JEV_MODEL : DEFAULT_JEV_MODEL;
+    const rawJevModel = status?.local?.settings?.jev_model || status?.jev?.model || defaultCloudModel;
     const activeLocalId = canonicalLocalJevModel(rawJevModel);
     const isCurrentLocal = Boolean(activeLocalId);
-    const cloudModel = isCurrentLocal ? DEFAULT_JEV_MODEL : rawJevModel;
+    const cloudModel = isCurrentLocal ? defaultCloudModel : rawJevModel;
     const allLocal = Array.isArray(status?.local?.models) ? status.local.models : [];
     const catalogJevItems = allLocal.filter((m) => m && m.kind === "jev");
     const localSpecs = catalogJevItems.length > 0 ? catalogJevItems : LOCAL_JEV_FALLBACK_MODELS;
@@ -395,33 +410,38 @@ export function builtinSectionSourceView(section, status) {
           }
         : null);
     const activeLocalInstalled = Boolean(selectedLocalOption?.installed);
-    const activeJevUrl = status?.jev?.url || DEFAULT_JEV_DECISIONS_URL;
+    const voiceJevRegistryReady = Boolean(
+      status?.registry_bindings?.voice_jev?.binding_mode === "registry_ref" &&
+        status?.registry_bindings?.voice_jev?.valid,
+    );
+    const activeOwnKeySet = activeJevProf ? Boolean(activeJevProf.key_set) : Boolean(status?.jev?.key_set);
+    const isActiveOpenRouter = isOpenRouterHttpsUrl(activeJevUrl);
     const cloudKeyReady = Boolean(
-      status?.jev?.key_set ||
-        (isOpenRouterHttpsUrl(activeJevUrl) && status?.jev?.openrouter_llm_key_set) ||
-        (!isCurrentLocal && status?.local?.jev_key_configured)
+      voiceJevRegistryReady ||
+        activeOwnKeySet ||
+        (isActiveOpenRouter && status?.jev?.openrouter_llm_key_set) ||
+        (!isCurrentLocal && !activeJevProf && isActiveOpenRouter && status?.local?.jev_key_configured),
     );
     const currentReady = isCurrentLocal ? activeLocalInstalled : cloudKeyReady;
-    const jevProfiles = jevCloudProfiles(status);
     const useProfileItems =
       jevProfiles.length > 1 ||
       jevProfiles.some((p) => p.name || (p.url && p.url !== DEFAULT_JEV_DECISIONS_URL));
     const presets = JEV_PRESET_MODELS.some((item) => item.id === cloudModel)
       ? JEV_PRESET_MODELS
       : [{ id: cloudModel, hint: "当前选用" }, ...JEV_PRESET_MODELS];
-    const activeJevPid = status?.jev?.active_id || jevProfiles[0]?.id || "";
-    const activeJevProf = jevProfiles.find((p) => p.id === activeJevPid) || jevProfiles[0] || null;
     const cloudJevOptions = useProfileItems
       ? jevProfiles.map((p) => {
+          const pUrl = p.url || DEFAULT_JEV_DECISIONS_URL;
           const ready = Boolean(
             p.key_set ||
-              (isOpenRouterHttpsUrl(p.url || DEFAULT_JEV_DECISIONS_URL) && status?.jev?.openrouter_llm_key_set),
+              (isOpenRouterHttpsUrl(pUrl) && status?.jev?.openrouter_llm_key_set),
           );
+          const pDefaultModel = isTypeSafeHttpsUrl(pUrl) ? DEFAULT_TYPESAFE_JEV_MODEL : DEFAULT_JEV_MODEL;
           return {
             value: `jev_profile:${p.id}`,
             id: p.id,
             profileId: p.id,
-            modelLabel: p.model || DEFAULT_JEV_MODEL,
+            modelLabel: p.model || pDefaultModel,
             isLocal: false,
             installed: ready,
             label: `云端 · ${formatCloudProfileLabel(p, "jev")}${ready ? "" : "（需配密钥）"}`,
@@ -648,10 +668,11 @@ export function builtinSourceSwitchPayload(status, section, targetSource) {
       const pid = target.slice("jev_profile:".length).trim();
       if (!pid) return null;
       const prof = jevCloudProfiles(status).find((p) => p.id === pid);
+      const defaultProfModel = isTypeSafeHttpsUrl(prof?.url) ? DEFAULT_TYPESAFE_JEV_MODEL : DEFAULT_JEV_MODEL;
       form = {
         ...form,
         jev_filter_enabled: true,
-        jev_model: prof?.model || DEFAULT_JEV_MODEL,
+        jev_model: prof?.model || defaultProfModel,
       };
       const payload = localSettingsPayload(form);
       return { ...payload, jev_active_profile: pid };
@@ -661,7 +682,7 @@ export function builtinSourceSwitchPayload(status, section, targetSource) {
       if (maybeLocal) {
         form = { ...form, jev_filter_enabled: true, jev_model: maybeLocal };
       } else {
-        if (jevModelError(rawId)) return null;
+        if (jevModelError(rawId, status?.jev?.url || "")) return null;
         form = { ...form, jev_filter_enabled: true, jev_model: rawId };
       }
     } else {
@@ -727,7 +748,7 @@ export function builtinSourceSwitchPatch(status, section, targetSource) {
       if (maybeLocal) {
         return { jev_filter_enabled: true, jev_model: maybeLocal };
       }
-      if (jevModelError(rawId)) return null;
+      if (jevModelError(rawId, status?.jev?.url || "")) return null;
       return { jev_filter_enabled: true, jev_model: rawId };
     }
     return null;

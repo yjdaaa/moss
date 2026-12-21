@@ -1298,10 +1298,14 @@ mod caller_context_tests {
 
 /// OpenRouter Jev 决策接口默认地址：加工反馈（`laser-runtime` / `laser-api`）、语音中心（`moss-voice`）与内置语音服务（`moss-voice-server`）共用真源。
 pub const OPENROUTER_DECISIONS_URL: &str = "https://openrouter.ai/api/alpha/decisions";
+/// TypeSafe 官方直连 Jev（SystemOne）决策接口默认地址。
+pub const TYPESAFE_SYSTEMONE_URL: &str = "https://api.typesafe.ai/v1/systemone";
 /// 本机 Jev（OneJev 1.6 / Laya）决策网关默认地址。
 pub const LOCAL_JEV_ENDPOINT: &str = "http://127.0.0.1:18090/v1/systemone";
-/// 默认云端 Jev 决策模型。
+/// 默认云端 OpenRouter Jev 决策模型。
 pub const DEFAULT_JEV_MODEL: &str = "typesafe/jev-1.14";
+/// 默认 TypeSafe 官方直连 Jev 决策模型。
+pub const DEFAULT_TYPESAFE_JEV_MODEL: &str = "jev-latest";
 
 pub const LOCAL_LAYA_JEV_MODEL: &str = "laya_multilingual";
 pub const LOCAL_ONEJEV_0_8B_MODEL: &str = "onejev_1_6_0_8b";
@@ -1576,9 +1580,9 @@ mod mcp_endpoint_redaction_tests {
 #[cfg(test)]
 mod jev_contracts_tests {
     use super::{
-        DEFAULT_JEV_MODEL, LOCAL_JEV_ENDPOINT, LOCAL_LAYA_JEV_MODEL, LOCAL_ONEJEV_0_8B_MODEL,
-        LOCAL_ONEJEV_4B_MODEL, LOCAL_ONEJEV_9B_MODEL, OPENROUTER_DECISIONS_URL,
-        canonical_local_jev_model,
+        DEFAULT_JEV_MODEL, DEFAULT_TYPESAFE_JEV_MODEL, LOCAL_JEV_ENDPOINT, LOCAL_LAYA_JEV_MODEL,
+        LOCAL_ONEJEV_0_8B_MODEL, LOCAL_ONEJEV_4B_MODEL, LOCAL_ONEJEV_9B_MODEL,
+        OPENROUTER_DECISIONS_URL, TYPESAFE_SYSTEMONE_URL, canonical_local_jev_model,
     };
 
     #[test]
@@ -1587,8 +1591,13 @@ mod jev_contracts_tests {
             OPENROUTER_DECISIONS_URL,
             "https://openrouter.ai/api/alpha/decisions"
         );
+        assert_eq!(
+            TYPESAFE_SYSTEMONE_URL,
+            "https://api.typesafe.ai/v1/systemone"
+        );
         assert_eq!(LOCAL_JEV_ENDPOINT, "http://127.0.0.1:18090/v1/systemone");
         assert_eq!(DEFAULT_JEV_MODEL, "typesafe/jev-1.14");
+        assert_eq!(DEFAULT_TYPESAFE_JEV_MODEL, "jev-latest");
 
         for alias in [
             "laya_multilingual",
@@ -1641,7 +1650,15 @@ mod jev_contracts_tests {
                 "{alias}"
             );
         }
-        for non_local in ["", "   ", DEFAULT_JEV_MODEL, "typesafe/jev-1.13", "gpt-4o"] {
+        for non_local in [
+            "",
+            "   ",
+            DEFAULT_JEV_MODEL,
+            DEFAULT_TYPESAFE_JEV_MODEL,
+            "typesafe/jev-1.13",
+            "jev-1.14",
+            "gpt-4o",
+        ] {
             assert_eq!(canonical_local_jev_model(non_local), None, "{non_local}");
         }
     }

@@ -578,6 +578,10 @@ impl ApiService {
                 Err(error) => return http_json(500, failure(error, None)),
             },
         };
+        let (key_target, _) = match feedback::jev_key_write_target(&settings) {
+            Ok(pair) => pair,
+            Err(error) => return http_json(500, failure(format!("{error:?}"), None)),
+        };
         let show_masked = self.require_operator_settings_access(ctx).is_none()
             && resolved.key_owner != laser_runtime::jev_feedback::JevKeyOwner::Registry;
         http_json(
@@ -589,6 +593,7 @@ impl ApiService {
                 "provider": resolved.provider,
                 "source": resolved.source.as_str(),
                 "key_owner": resolved.key_owner.as_str(),
+                "key_target": key_target.as_str(),
                 "configured": resolved.configured,
                 "masked_key": if show_masked {
                     resolved.api_key().map(mask_secret).unwrap_or_default()
@@ -653,8 +658,10 @@ impl ApiService {
                 let message = match resolved.unavailable_reason {
                     Some(
                         laser_runtime::jev_feedback::JevFeedbackUnavailableReason::CustomRelayUnsupported,
-                    ) => "加工反馈只支持官方 OpenRouter / 本地 Jev，请先保存官方 OpenRouter API Key",
-                    _ => "请先保存 Jev API Key",
+                    ) => "加工反馈只支持官方 TypeSafe / OpenRouter / 本地 Jev，请先保存官方 API Key",
+                    _ => resolved
+                        .unavailable_message()
+                        .unwrap_or("请先保存 Jev API Key"),
                 };
                 return http_json(404, failure(message, None));
             };
@@ -663,8 +670,11 @@ impl ApiService {
                 .jev_endpoint_override
                 .as_deref()
                 .filter(|_| {
-                    resolved.source
-                        != laser_runtime::jev_feedback::JevFeedbackSource::RegistryOpenRouter
+                    !matches!(
+                        resolved.source,
+                        laser_runtime::jev_feedback::JevFeedbackSource::RegistryOpenRouter
+                            | laser_runtime::jev_feedback::JevFeedbackSource::RegistryTypeSafe
+                    )
                 })
                 .unwrap_or(resolved.endpoint.as_str());
             #[cfg(not(test))]
@@ -889,6 +899,55 @@ impl ApiService {
             .get("jev_delete_api_key")
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
+        let requested_jev_key_target: Option<&str> = match object.get("jev_api_key_target") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(raw)) => match raw.trim() {
+                "typesafe" => Some("typesafe"),
+                "openrouter" => Some("openrouter"),
+                _ => {
+                    return http_json(
+                        400,
+                        failure(
+                            "jev_api_key_target 只能是 \"typesafe\" 或 \"openrouter\"",
+                            None,
+                        ),
+                    );
+                }
+            },
+            Some(_) => {
+                return http_json(
+                    400,
+                    failure(
+                        "jev_api_key_target 必须是字符串（\"typesafe\" 或 \"openrouter\"）",
+                        None,
+                    ),
+                );
+            }
+        };
+        if let Some(expected_target) = requested_jev_key_target
+            && (jev_api_key_update.is_some() || jev_delete_api_key)
+        {
+            let pre_settings = match self.read_runtime_settings_strict() {
+                Ok(s) => s,
+                Err(error) => return http_json(500, failure(error, None)),
+            };
+            let (actual_target, _) = match feedback::jev_key_write_target(&pre_settings) {
+                Ok(pair) => pair,
+                Err(error) => return http_json(500, failure(format!("{error:?}"), None)),
+            };
+            if actual_target.as_str() != expected_target {
+                return http_json(
+                    409,
+                    failure(
+                        "密钥目标已变化，请刷新后再保存或删除",
+                        Some(serde_json::json!({
+                            "error_code": "jev_key_target_changed",
+                            "key_target": actual_target.as_str(),
+                        })),
+                    ),
+                );
+            }
+        }
         let has_mcp_setting = mcp_endpoint.is_some();
         if let Some(endpoint) = mcp_endpoint {
             file_changes.push(("mcp_endpoint", endpoint.map(serde_json::Value::String)));
@@ -1046,14 +1105,29 @@ impl ApiService {
                     return http_json(500, failure(error, None));
                 }
             };
-            let (jev_profiles, active_jev_id) =
-                match feedback::parsed_voice_jev_profiles_checked(&current_settings) {
+            let (write_target, jev_profiles) =
+                match feedback::jev_key_write_target(&current_settings) {
                     Ok(pair) => pair,
                     Err(error) => {
                         rollback_dry_run(&dry_run_savepoint);
                         return http_json(500, failure(format!("{error:?}"), None));
                     }
                 };
+            if let Some(expected_target) = requested_jev_key_target
+                && write_target.as_str() != expected_target
+            {
+                rollback_dry_run(&dry_run_savepoint);
+                return http_json(
+                    409,
+                    failure(
+                        "密钥目标已变化，请刷新后再保存或删除",
+                        Some(serde_json::json!({
+                            "error_code": "jev_key_target_changed",
+                            "key_target": write_target.as_str(),
+                        })),
+                    ),
+                );
+            }
             if let Err(error) = db
                 .lock()
                 .map_err(|_| "运行时数据库锁失败".to_owned())
@@ -1062,53 +1136,59 @@ impl ApiService {
                         .get_secret(JEV_API_KEY_SECRET)
                         .map_err(|error| format!("{error:?}"))?
                         .filter(|v| !v.trim().is_empty());
-                    let mut changes = vec![(JEV_API_KEY_SECRET.to_owned(), Some(api_key.clone()))];
-                    if jev_profiles.is_empty() {
-                        let default_prof_key = "voice.jev.profile.default".to_owned();
-                        if db
-                            .get_secret(&default_prof_key)
-                            .map_err(|error| format!("{error:?}"))?
-                            .is_some()
-                        {
-                            changes.push((default_prof_key, Some(api_key.clone())));
-                        }
-                    } else {
-                        let active_or = active_jev_id
-                            .as_deref()
-                            .and_then(|aid| jev_profiles.iter().find(|p| p.id == aid))
-                            .filter(|p| feedback::is_openrouter_https_url(&p.url))
-                            .map(|p| p.id.clone());
-                        let target_or = match active_or {
-                            Some(id) => Some(id),
-                            None => {
-                                let mut matched = None;
-                                if let Some(ref prev) = old_key {
-                                    for prof in &jev_profiles {
-                                        if feedback::is_openrouter_https_url(&prof.url)
-                                            && db
-                                                .get_secret(&format!(
-                                                    "voice.jev.profile.{}",
-                                                    prof.id
-                                                ))
-                                                .map_err(|error| format!("{error:?}"))?
-                                                .as_deref()
-                                                == Some(prev.as_str())
-                                        {
-                                            matched = Some(prof.id.clone());
-                                            break;
-                                        }
-                                    }
-                                }
-                                matched.or_else(|| {
-                                    jev_profiles
-                                        .iter()
-                                        .find(|p| feedback::is_openrouter_https_url(&p.url))
-                                        .map(|p| p.id.clone())
-                                })
-                            }
-                        };
-                        if let Some(pid) = target_or {
+                    let mut changes = Vec::new();
+                    match &write_target {
+                        feedback::JevKeyWriteTarget::TypeSafe(pid) => {
+                            // TypeSafe 密钥只存 voice.jev.profile.<id>，绝不写入 OpenRouter 专属的 jev_api_key
                             changes.push((format!("voice.jev.profile.{pid}"), Some(api_key)));
+                        }
+                        feedback::JevKeyWriteTarget::OpenRouter(active_or_id) => {
+                            // 单一不变量：jev_api_key 永远只属于 OpenRouter
+                            changes.push((JEV_API_KEY_SECRET.to_owned(), Some(api_key.clone())));
+                            if jev_profiles.is_empty() {
+                                let default_prof_key = "voice.jev.profile.default".to_owned();
+                                if db
+                                    .get_secret(&default_prof_key)
+                                    .map_err(|error| format!("{error:?}"))?
+                                    .is_some()
+                                {
+                                    changes.push((default_prof_key, Some(api_key.clone())));
+                                }
+                            } else {
+                                let target_or = match active_or_id {
+                                    Some(id) => Some(id.clone()),
+                                    None => {
+                                        let mut matched = None;
+                                        if let Some(ref prev) = old_key {
+                                            for prof in &jev_profiles {
+                                                if feedback::is_openrouter_https_url(&prof.url)
+                                                    && db
+                                                        .get_secret(&format!(
+                                                            "voice.jev.profile.{}",
+                                                            prof.id
+                                                        ))
+                                                        .map_err(|error| format!("{error:?}"))?
+                                                        .as_deref()
+                                                        == Some(prev.as_str())
+                                                {
+                                                    matched = Some(prof.id.clone());
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        matched.or_else(|| {
+                                            jev_profiles
+                                                .iter()
+                                                .find(|p| feedback::is_openrouter_https_url(&p.url))
+                                                .map(|p| p.id.clone())
+                                        })
+                                    }
+                                };
+                                if let Some(pid) = target_or {
+                                    changes
+                                        .push((format!("voice.jev.profile.{pid}"), Some(api_key)));
+                                }
+                            }
                         }
                     }
                     db.apply_secret_changes(&changes, now)
@@ -1132,14 +1212,29 @@ impl ApiService {
                     return http_json(500, failure(error, None));
                 }
             };
-            let (jev_profiles, active_jev_id) =
-                match feedback::parsed_voice_jev_profiles_checked(&current_settings) {
+            let (write_target, jev_profiles) =
+                match feedback::jev_key_write_target(&current_settings) {
                     Ok(pair) => pair,
                     Err(error) => {
                         rollback_dry_run(&dry_run_savepoint);
                         return http_json(500, failure(format!("{error:?}"), None));
                     }
                 };
+            if let Some(expected_target) = requested_jev_key_target
+                && write_target.as_str() != expected_target
+            {
+                rollback_dry_run(&dry_run_savepoint);
+                return http_json(
+                    409,
+                    failure(
+                        "密钥目标已变化，请刷新后再保存或删除",
+                        Some(serde_json::json!({
+                            "error_code": "jev_key_target_changed",
+                            "key_target": write_target.as_str(),
+                        })),
+                    ),
+                );
+            }
             let forbid_ports = self.self_forbid_loopback_ports();
             if let Err(error) = db
                 .lock()
@@ -1149,49 +1244,63 @@ impl ApiService {
                         .get_secret(JEV_API_KEY_SECRET)
                         .map_err(|error| format!("{error:?}"))?
                         .filter(|v| !v.trim().is_empty());
-                    let mut changes = vec![(JEV_API_KEY_SECRET.to_owned(), None)];
-                    if let Ok(resolved) =
-                        self.resolve_jev_feedback(&current_settings, Some(&db), &forbid_ports)
-                        && resolved.key_owner
-                            == laser_runtime::jev_feedback::JevKeyOwner::VoiceProfile
-                        && let Some(secret_name) = resolved.key_secret_name()
-                        && secret_name != JEV_API_KEY_SECRET
-                    {
-                        changes.push((secret_name.to_owned(), None));
-                    }
-                    if jev_profiles.is_empty() {
-                        changes.push(("voice.jev.profile.default".to_owned(), None));
-                    } else {
-                        let active_or = active_jev_id
-                            .as_deref()
-                            .and_then(|aid| jev_profiles.iter().find(|p| p.id == aid))
-                            .filter(|p| feedback::is_openrouter_https_url(&p.url))
-                            .map(|p| p.id.clone());
-                        if let Some(aid) = active_or {
-                            changes.push((format!("voice.jev.profile.{aid}"), None));
-                        } else {
-                            let mut matched_any = false;
-                            if let Some(ref prev) = old_key {
-                                for prof in &jev_profiles {
-                                    if feedback::is_openrouter_https_url(&prof.url)
-                                        && db
-                                            .get_secret(&format!("voice.jev.profile.{}", prof.id))
-                                            .map_err(|error| format!("{error:?}"))?
-                                            .as_deref()
-                                            == Some(prev.as_str())
-                                    {
-                                        changes
-                                            .push((format!("voice.jev.profile.{}", prof.id), None));
-                                        matched_any = true;
+                    let mut changes = Vec::new();
+                    match &write_target {
+                        feedback::JevKeyWriteTarget::TypeSafe(pid) => {
+                            // 仅删当前 TypeSafe 条目密钥，绝不动 OpenRouter 专属的 jev_api_key 与其他条目
+                            changes.push((format!("voice.jev.profile.{pid}"), None));
+                        }
+                        feedback::JevKeyWriteTarget::OpenRouter(active_or_id) => {
+                            if let Ok(resolved) = self.resolve_jev_feedback(
+                                &current_settings,
+                                Some(&db),
+                                &forbid_ports,
+                            ) && matches!(
+                                resolved.source,
+                                laser_runtime::jev_feedback::JevFeedbackSource::OpenRouterActive
+                                    | laser_runtime::jev_feedback::JevFeedbackSource::OpenRouterSavedFallback
+                            ) && resolved.key_owner
+                                == laser_runtime::jev_feedback::JevKeyOwner::VoiceProfile
+                                && let Some(secret_name) = resolved.key_secret_name()
+                                && secret_name != JEV_API_KEY_SECRET
+                            {
+                                changes.push((secret_name.to_owned(), None));
+                            }
+                            changes.push((JEV_API_KEY_SECRET.to_owned(), None));
+                            if jev_profiles.is_empty() {
+                                changes.push(("voice.jev.profile.default".to_owned(), None));
+                            } else if let Some(pid) = active_or_id {
+                                changes.push((format!("voice.jev.profile.{pid}"), None));
+                            } else {
+                                let mut matched_any = false;
+                                if let Some(ref prev) = old_key {
+                                    for prof in &jev_profiles {
+                                        if feedback::is_openrouter_https_url(&prof.url)
+                                            && db
+                                                .get_secret(&format!(
+                                                    "voice.jev.profile.{}",
+                                                    prof.id
+                                                ))
+                                                .map_err(|error| format!("{error:?}"))?
+                                                .as_deref()
+                                                == Some(prev.as_str())
+                                        {
+                                            changes.push((
+                                                format!("voice.jev.profile.{}", prof.id),
+                                                None,
+                                            ));
+                                            matched_any = true;
+                                        }
                                     }
                                 }
-                            }
-                            if !matched_any
-                                && let Some(first_or) = jev_profiles
-                                    .iter()
-                                    .find(|p| feedback::is_openrouter_https_url(&p.url))
-                            {
-                                changes.push((format!("voice.jev.profile.{}", first_or.id), None));
+                                if !matched_any
+                                    && let Some(first_or) = jev_profiles
+                                        .iter()
+                                        .find(|p| feedback::is_openrouter_https_url(&p.url))
+                                {
+                                    changes
+                                        .push((format!("voice.jev.profile.{}", first_or.id), None));
+                                }
                             }
                         }
                     }

@@ -500,6 +500,13 @@ pub(crate) fn normalize_manual_model_entry(
         moss_ai_protocol::registry::validate_gemini_model_id(model_id)
             .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
     }
+    if protocol == ProviderProtocolFamily::TypeSafe
+        && !crate::jev_feedback::is_valid_typesafe_jev_model(model_id)
+    {
+        return Err(ProviderRegistryError::InvalidInput(
+            "TypeSafe 直连仅支持官方 jev-* 决策模型（如 jev-latest）".into(),
+        ));
+    }
     let display_name = validate_provider_model_display_name(input.display_name.as_deref())?;
     let overrides = input.capability_overrides.clone().map(dedupe_capabilities);
     if let Some(prev) = existing {
@@ -584,6 +591,11 @@ pub(crate) fn validate_slot_extras(
                 return Err(ProviderRegistryError::InvalidInput(
                     "Google Gemini 原生协议固定使用 :generateContent，请将生图方言保持为「自动」"
                         .into(),
+                ));
+            }
+            (ProviderProtocolFamily::TypeSafe, _) => {
+                return Err(ProviderRegistryError::InvalidInput(
+                    "TypeSafe 直连协议仅支持 Jev 决策接口，不支持生图槽位".into(),
                 ));
             }
             (_, ImageApiDialect::AsyncTask) => {

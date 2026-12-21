@@ -14,6 +14,14 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
     keyPlaceholder: "sk-or-...",
   },
   {
+    id: "typesafe",
+    label: "TypeSafe 官方直连",
+    shortLabel: "TypeSafe",
+    defaultBaseUrl: "https://api.typesafe.ai/v1",
+    allowsOptionalKey: false,
+    keyPlaceholder: "输入 TypeSafe API Key",
+  },
+  {
     id: "dashscope",
     label: "阿里云百炼 DashScope",
     shortLabel: "阿里云百炼",
@@ -101,6 +109,11 @@ export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
   { id: "wanx2.1-imageedit", display_name: "万相 2.1 图像编辑（异步改图）", detected_capabilities: ["image_edit"], capability_overrides: null },
 ]);
 
+/** TypeSafe 官方直连默认模型内置候选（与后端刷新目录保持一致：仅用于决策槽位，不标对话/生图/音频能力）。 */
+export const TYPESAFE_BUILTIN_JEV_MODELS = Object.freeze([
+  { id: "jev-latest", display_name: "TypeSafe Jev（仅决策槽位）", detected_capabilities: [], capability_overrides: null },
+]);
+
 /** 功能分组（用于把 8 个分配项按用户场景清爽归类）。 */
 export const AI_SLOT_GROUPS = Object.freeze([
   { id: "draw", label: "画板" },
@@ -136,7 +149,7 @@ export const AI_SLOT_DEFS = Object.freeze([
     id: "laser_feedback",
     group: "laser",
     label: "激光反馈分析",
-    hint: "成品质量评估与调参建议（支持 OpenRouter 或本机网关）",
+    hint: "成品质量评估与调参建议（支持 OpenRouter、TypeSafe 直连或本机网关）",
     requiredCap: "chat",
     supportsEditModel: false,
     supportsFallback: false,
@@ -204,16 +217,16 @@ export const AI_SLOT_DEFS = Object.freeze([
 export function allowedProtocolsForSlot(slotId) {
   switch (slotId) {
     case "laser_feedback":
-      return ["openrouter", "local_gateway"];
+    case "voice_jev":
+      return ["openrouter", "typesafe", "local_gateway"];
     case "voice_tts":
     case "voice_asr":
       return ["dashscope", "openai_compat", "local_gateway"];
     case "voice_llm":
     case "voice_vision":
-    case "voice_jev":
       return ["openrouter", "dashscope", "openai_compat", "local_gateway"];
     default:
-      return AI_PROVIDER_PROTOCOLS.map((p) => p.id);
+      return AI_PROVIDER_PROTOCOLS.map((p) => p.id).filter((id) => id !== "typesafe");
   }
 }
 
@@ -302,6 +315,14 @@ export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = 
   }
   if (slotId === "draw_image" && provider?.protocol === "dashscope") {
     for (const preset of DASHSCOPE_BUILTIN_IMAGE_MODELS) {
+      if (!seen.has(preset.id)) {
+        seen.add(preset.id);
+        merged.push(preset);
+      }
+    }
+  }
+  if ((slotId === "laser_feedback" || slotId === "voice_jev") && provider?.protocol === "typesafe") {
+    for (const preset of TYPESAFE_BUILTIN_JEV_MODELS) {
       if (!seen.has(preset.id)) {
         seen.add(preset.id);
         merged.push(preset);

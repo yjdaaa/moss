@@ -493,3 +493,138 @@ fn n190_jev_decisions_and_models_list_urls_match_openrouter_and_custom_relays() 
         "http://127.0.0.1:18090/v1/models"
     );
 }
+
+#[test]
+fn typesafe_jev_url_normalization_models_listing_and_model_validation() {
+    assert!(is_typesafe_https_url("https://api.typesafe.ai"));
+    assert!(is_typesafe_https_url(
+        "https://api.typesafe.ai/v1/systemone"
+    ));
+    assert!(!is_typesafe_https_url(
+        "http://api.typesafe.ai/v1/systemone"
+    ));
+    assert!(!is_typesafe_https_url(
+        "https://api.typesafe.ai:8443/v1/systemone"
+    ));
+    assert!(!is_typesafe_https_url(
+        "https://openrouter.ai/api/alpha/decisions"
+    ));
+
+    // TypeSafe 官方地址必须补全为 /v1/systemone（绝不拼成 /api/alpha/decisions 或 /decisions）
+    for raw in [
+        "https://api.typesafe.ai",
+        "https://api.typesafe.ai/",
+        "https://api.typesafe.ai/v1",
+        "https://api.typesafe.ai/v1/",
+        "https://api.typesafe.ai/v1/systemone",
+        "https://api.typesafe.ai/v1/systemone/",
+        "https://api.typesafe.ai/systemone",
+        "https://api.typesafe.ai/v1/models",
+        "https://API.TYPESAFE.AI/v1",
+    ] {
+        assert_eq!(
+            normalize_jev_decisions_url(raw).unwrap(),
+            DEFAULT_TYPESAFE_SYSTEMONE_URL,
+            "raw={raw}"
+        );
+    }
+    assert!(normalize_jev_decisions_url("http://api.typesafe.ai/v1").is_err());
+
+    assert_eq!(
+        jev_models_list_url(DEFAULT_TYPESAFE_SYSTEMONE_URL),
+        "https://api.typesafe.ai/v1/models"
+    );
+    assert_eq!(
+        jev_models_list_url("https://api.typesafe.ai"),
+        "https://api.typesafe.ai/v1/models"
+    );
+    assert_eq!(
+        jev_models_list_url("https://api.typesafe.ai/v1"),
+        "https://api.typesafe.ai/v1/models"
+    );
+
+    // 未填密钥时：TypeSafe 返回 jev-latest，OpenRouter 返回 typesafe/jev-*
+    let ts_list = list_jev_models("https://api.typesafe.ai/v1/models", None);
+    assert_eq!(ts_list["ok"], true);
+    assert_eq!(
+        ts_list["models"],
+        serde_json::json!([crate::settings::DEFAULT_TYPESAFE_JEV_MODEL])
+    );
+
+    // TypeSafe 不应作为语音识别 / 语音合成网关放行
+    let ts_asr_err = resolve_builtin(
+        Section::Asr,
+        &input("https://api.typesafe.ai/v1", "ts-key", "jev-latest"),
+    )
+    .unwrap_err();
+    assert!(ts_asr_err.contains("TypeSafe"), "{ts_asr_err}");
+
+    // validate_jev_model 同时接受 jev-*、typesafe/jev-* 与本地模型，拒绝非法格式
+    assert_eq!(
+        crate::settings::validate_jev_model(" jev-latest ").unwrap(),
+        "jev-latest"
+    );
+    assert_eq!(
+        crate::settings::validate_jev_model("jev-1.14_rc1").unwrap(),
+        "jev-1.14_rc1"
+    );
+    assert_eq!(
+        crate::settings::validate_jev_model(&format!("jev-{}", "a".repeat(60))).unwrap(),
+        format!("jev-{}", "a".repeat(60))
+    );
+    assert_eq!(
+        crate::settings::validate_jev_model("typesafe/jev-1.14").unwrap(),
+        "typesafe/jev-1.14"
+    );
+    assert_eq!(
+        crate::settings::validate_jev_model("onejev_1_6_0_8b").unwrap(),
+        "onejev_1_6_0_8b"
+    );
+    for bad in [
+        "jev-",
+        "jev-../x",
+        "jev-a/b",
+        "jev-a..b",
+        &format!("jev-{}", "a".repeat(61)),
+        "JEV-latest",
+        "openai/gpt-4o",
+    ] {
+        assert!(
+            crate::settings::validate_jev_model(bad).is_err(),
+            "应拒绝非法 Jev 模型: {bad}"
+        );
+    }
+
+    // test_jev_decisions 在未发网前即拦截官方端点与模型前缀错配，以及缺密钥提示
+    let mismatch_ts = test_jev_decisions(
+        DEFAULT_TYPESAFE_SYSTEMONE_URL,
+        "ts-fake-key",
+        "typesafe/jev-1.14",
+    );
+    assert_eq!(mismatch_ts["ok"], false);
+    assert!(
+        mismatch_ts["detail"].as_str().unwrap().contains("TypeSafe"),
+        "{mismatch_ts}"
+    );
+    assert!(!mismatch_ts.to_string().contains("ts-fake-key"));
+
+    let mismatch_or = test_jev_decisions(DEFAULT_JEV_DECISIONS_URL, "or-fake-key", "jev-latest");
+    assert_eq!(mismatch_or["ok"], false);
+    assert!(
+        mismatch_or["detail"]
+            .as_str()
+            .unwrap()
+            .contains("OpenRouter"),
+        "{mismatch_or}"
+    );
+
+    let missing_ts_key = test_jev_decisions(DEFAULT_TYPESAFE_SYSTEMONE_URL, "", "jev-latest");
+    assert_eq!(missing_ts_key["ok"], false);
+    assert!(
+        missing_ts_key["detail"]
+            .as_str()
+            .unwrap()
+            .contains("TypeSafe"),
+        "{missing_ts_key}"
+    );
+}

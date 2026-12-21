@@ -1,7 +1,8 @@
 // 一键测试全部环节与连贯测试：测试计划、结果汇总与录音 WAV 打包。
 
-import { builtinModelForm, sectionInputError, sectionPayload } from "./sections.js";
+import { builtinModelForm, isOpenRouterHttpsUrl, isTypeSafeHttpsUrl, sectionInputError, sectionPayload } from "./sections.js";
 import { MIX_SECTIONS, builtinSectionSourceView } from "./modelSources.js";
+import { DEFAULT_JEV_DECISIONS_URL, jevCloudProfiles } from "./jev.js";
 import { isAudioCppTtsModel, isSpeechTtsModel } from "./localModels.js";
 import { formatVoiceSeconds } from "./diagnostics.js";
 
@@ -79,7 +80,15 @@ export function pipelineTestPlan(status) {
         return { key, kind: "jev", input: { model: model.id } };
       }
       if (!view.cloudConfigured) {
-        return { key, kind: "static", ok: false, detail: "还没配置 OpenRouter API Key：到下方 Jev 卡片填写，或在上方关闭 Jev" };
+        const profiles = jevCloudProfiles(status);
+        const activeProf = profiles.find((p) => p.id === status?.jev?.active_id) || profiles[0] || null;
+        const activeUrl = activeProf?.url || status?.jev?.url || DEFAULT_JEV_DECISIONS_URL;
+        const keyKind = isTypeSafeHttpsUrl(activeUrl)
+          ? "TypeSafe API Key"
+          : isOpenRouterHttpsUrl(activeUrl)
+            ? "OpenRouter API Key"
+            : "Jev API Key";
+        return { key, kind: "static", ok: false, detail: `还没配置 ${keyKind}：到下方 Jev 卡片填写，或在上方关闭 Jev` };
       }
       const jevPayload = { api_key: "", model: view.cloudModel };
       if (status?.jev?.active_id) jevPayload.profile_id = status.jev.active_id;

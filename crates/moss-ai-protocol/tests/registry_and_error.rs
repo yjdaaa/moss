@@ -10,6 +10,7 @@ use moss_ai_protocol::registry::{
 fn protocol_family_uses_explicit_wire_names_not_auto_snake_case() {
     let cases = [
         (ProviderProtocolFamily::OpenRouter, "\"openrouter\""),
+        (ProviderProtocolFamily::TypeSafe, "\"typesafe\""),
         (ProviderProtocolFamily::OpenAiCompat, "\"openai_compat\""),
         (ProviderProtocolFamily::DashScope, "\"dashscope\""),
         (ProviderProtocolFamily::GeminiNative, "\"gemini_native\""),
@@ -21,6 +22,11 @@ fn protocol_family_uses_explicit_wire_names_not_auto_snake_case() {
         let back: ProviderProtocolFamily = serde_json::from_str(&json).unwrap();
         assert_eq!(back, variant);
     }
+    assert_eq!(ProviderProtocolFamily::TypeSafe.as_str(), "typesafe");
+    assert_eq!(
+        ProviderProtocolFamily::TypeSafe.default_base_url(),
+        "https://api.typesafe.ai/v1"
+    );
 }
 
 #[test]
@@ -30,6 +36,11 @@ fn auth_header_scheme_decoupled_from_key_requirement() {
         AuthHeaderScheme::XGoogApiKey
     );
     assert!(!ProviderProtocolFamily::GeminiNative.allows_optional_key());
+    assert_eq!(
+        ProviderProtocolFamily::TypeSafe.auth_header_scheme(),
+        AuthHeaderScheme::AuthorizationBearer
+    );
+    assert!(!ProviderProtocolFamily::TypeSafe.allows_optional_key());
     assert_eq!(
         ProviderProtocolFamily::LocalGateway.auth_header_scheme(),
         AuthHeaderScheme::AuthorizationBearer

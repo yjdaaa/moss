@@ -315,6 +315,9 @@ fn validate_image_dialect_for_protocol(
     dialect: ImageApiDialect,
 ) -> Result<(), String> {
     match (protocol, dialect) {
+        (ProviderProtocolFamily::TypeSafe, _) => {
+            Err("TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板生图或改图".into())
+        }
         (_, ImageApiDialect::Auto) => Ok(()),
         (
             ProviderProtocolFamily::OpenRouter
@@ -594,6 +597,14 @@ impl ApiService {
                             DrawAiChannelReadiness::Invalid,
                             Some(format!("供应商「{}」缺少 API Key", prov.record.name)),
                         )
+                    } else if prov.record.protocol == ProviderProtocolFamily::TypeSafe {
+                        (
+                            DrawAiChannelReadiness::Invalid,
+                            Some(
+                                "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板生图、改图或文本解析"
+                                    .into(),
+                            ),
+                        )
                     } else if chosen_model.trim().is_empty() {
                         (
                             DrawAiChannelReadiness::Unconfigured,
@@ -825,6 +836,12 @@ impl ApiService {
                     )?;
                 }
                 match (p.protocol, channel) {
+                    (ProviderProtocolFamily::TypeSafe, _) => Err(
+                        laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
+                            "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板生图、改图或文本解析"
+                                .into(),
+                        ),
+                    ),
                     (ProviderProtocolFamily::DashScope, DrawAiChannel::ImageModel) => {
                         let route =
                             moss_ai_protocol::image_async_task::resolve_dashscope_image_route(
@@ -947,6 +964,12 @@ impl ApiService {
                         |fb_prov, fb_model| {
                             let base = fb_prov.base_url.trim().trim_end_matches('/');
                             match fb_prov.protocol {
+                                ProviderProtocolFamily::TypeSafe => Err(
+                                    laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
+                                        "TypeSafe 官方直连仅用于 Jev 决策槽位，不能作为画板文本备用槽"
+                                            .into(),
+                                    ),
+                                ),
                                 ProviderProtocolFamily::DashScope => {
                                     let api = moss_ai_protocol::url::dashscope_api_base_url(base);
                                     let prefix = api.strip_suffix("/api/v1").unwrap_or(base);

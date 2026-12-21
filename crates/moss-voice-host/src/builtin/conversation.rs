@@ -2073,17 +2073,46 @@ impl BuiltinVoice {
             }
             ResolvedCloudJev::Legacy => {
                 let jev_ready = self.jev_effective_secret()?.is_some();
-                let label = jev_ready.then(|| format!("Jev:{jev_model}"));
                 let db = self.host.db.clone();
                 let settings_file = self.settings_file();
-                let raw_jev_url = self
-                    .settings()
-                    .builtin_jev
-                    .active()
+                let active_profile = self.settings().builtin_jev.active().cloned();
+                let raw_jev_url = active_profile
+                    .as_ref()
                     .map(|p| p.url.clone())
                     .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
                 let active_jev_url = moss_voice::models::normalize_jev_decisions_url(&raw_jev_url)
                     .unwrap_or_else(|_| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
+                let effective_model =
+                    if moss_ai_protocol::url::is_typesafe_https_url(&active_jev_url) {
+                        if laser_runtime::jev_feedback::is_valid_typesafe_jev_model(&jev_model) {
+                            jev_model
+                        } else if let Some(m) = active_profile
+                            .as_ref()
+                            .map(|p| p.model.as_str())
+                            .filter(|m| laser_runtime::jev_feedback::is_valid_typesafe_jev_model(m))
+                        {
+                            m.to_owned()
+                        } else {
+                            laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.to_owned()
+                        }
+                    } else if moss_ai_protocol::url::is_openrouter_https_url(&active_jev_url) {
+                        if laser_runtime::jev_feedback::is_valid_openrouter_jev_model(&jev_model) {
+                            jev_model
+                        } else if let Some(m) = active_profile
+                            .as_ref()
+                            .map(|p| p.model.as_str())
+                            .filter(|m| {
+                                laser_runtime::jev_feedback::is_valid_openrouter_jev_model(m)
+                            })
+                        {
+                            m.to_owned()
+                        } else {
+                            moss_voice::settings::default_jev_model()
+                        }
+                    } else {
+                        jev_model
+                    };
+                let label = jev_ready.then(|| format!("Jev:{effective_model}"));
                 let expected_jev_url = active_jev_url.clone();
                 let reader = Arc::new(move || {
                     let guard = db.lock().ok()?;
@@ -2101,7 +2130,7 @@ impl BuiltinVoice {
                 let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
                     active_jev_url,
                     reader,
-                    jev_model,
+                    effective_model,
                 ));
                 let filter = VoiceJevFilter::new(client, jev_options);
                 Ok((Some(Arc::new(filter)), label))

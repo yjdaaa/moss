@@ -11,8 +11,11 @@ import {
   DEFAULT_JEV_DECISIONS_URL,
   DEFAULT_JEV_MODEL,
   JEV_PRESET_MODELS,
+  TYPESAFE_JEV_PRESET_MODELS,
+  TYPESAFE_SYSTEMONE_URL,
   VOICE_START_NEW_PROFILE_EVENT,
   activeVendorPresetId,
+  applyJevFormFieldUpdate,
   builtinJevForm,
   builtinJevKeyPlaceholder,
   builtinJevSavePayload,
@@ -23,12 +26,15 @@ import {
   formatCloudProfileLabel,
   generateProfileId,
   isJevUnfinishedHoldSupported,
+  isOfficialCloudJevUrl,
   isOpenRouterHttpsUrl,
   isSpecificLocalJevInstalled,
+  isTypeSafeHttpsUrl,
   jevCloudProfiles,
   jevFeedbackView,
   jevFingerprint,
   jevModelError,
+  jevPresetModelsForUrl,
   jevUrlError,
   localSettingsForm,
   sameCloudOriginKey,
@@ -120,14 +126,19 @@ function BuiltinJevGroup({ builtin }) {
   const isCurrentLocal = Boolean(activeLocalId);
   const localInstalled = activeLocalId ? isSpecificLocalJevInstalled(status, activeLocalId) : false;
   const hasUrlField = hasProfilesArray || creatingNew || "url" in form;
-  const rawUrlInput = hasUrlField ? String(form.url ?? "").trim() : DEFAULT_JEV_DECISIONS_URL;
+  const rawUrlInput = hasUrlField ? String(form.url ?? "").trim() : (status?.jev?.url || DEFAULT_JEV_DECISIONS_URL);
   const currentUrl = cleanUrlInput(rawUrlInput);
   const isOpenRouterOrigin = isOpenRouterHttpsUrl(currentUrl);
-  const ownProfileKeySet =
-    creatingNew || !selectedProfile
-      ? !creatingNew && !selectedProfile && Boolean(status?.jev?.key_set)
-      : Boolean(selectedProfile.key_set) &&
-        sameCloudOriginKey(currentUrl || DEFAULT_JEV_DECISIONS_URL, selectedProfile.url || DEFAULT_JEV_DECISIONS_URL);
+  const isTypeSafeOrigin = isTypeSafeHttpsUrl(currentUrl);
+  const isOfficialCloudOrigin = isOfficialCloudJevUrl(currentUrl);
+  const savedOriginUrl = selectedProfile?.url || status?.jev?.url || DEFAULT_JEV_DECISIONS_URL;
+  const ownProfileKeySet = creatingNew
+    ? false
+    : selectedProfile
+      ? Boolean(selectedProfile.key_set) &&
+        sameCloudOriginKey(currentUrl || DEFAULT_JEV_DECISIONS_URL, selectedProfile.url || DEFAULT_JEV_DECISIONS_URL)
+      : Boolean(status?.jev?.key_set) &&
+        sameCloudOriginKey(currentUrl || DEFAULT_JEV_DECISIONS_URL, savedOriginUrl);
   const keyReady = Boolean(
     ownProfileKeySet ||
       (isOpenRouterOrigin && status?.jev?.openrouter_llm_key_set) ||
@@ -176,16 +187,17 @@ function BuiltinJevGroup({ builtin }) {
   const cloudInputErr =
     (hasUrlField && !currentUrl ? "请填写 Jev 决策接口地址" : "") ||
     jevUrlError(rawUrlInput) ||
-    jevModelError(form.model) ||
-    (!keyReady && !typedKey ? "请填写 API Key" : "");
+    jevModelError(form.model, currentUrl) ||
+    (!keyReady && !typedKey ? (isTypeSafeOrigin ? "请填写 TypeSafe API Key" : "请填写 API Key") : "");
   const inputErr = preserveLocalWithoutCloudKey ? "" : cloudInputErr;
   const currentFp = jevFingerprint(form);
   const needsTest = preserveLocalWithoutCloudKey ? false : creatingNew || !keyReady || keyOrModelChanged;
   const saveEnabled = !inputErr && (!needsTest || Boolean(test?.ok && test.fingerprint === currentFp));
   const sectionBusy = Boolean(busy || localBusy);
+  const presetModelsForOrigin = jevPresetModelsForUrl(currentUrl);
   const mergedOptions = (() => {
     const map = new Map();
-    for (const item of JEV_PRESET_MODELS) map.set(item.id, item);
+    for (const item of presetModelsForOrigin) map.set(item.id, item);
     for (const id of remoteModels.models) {
       if (!map.has(id)) map.set(id, { id, hint: "在线可选模型" });
     }
@@ -196,7 +208,7 @@ function BuiltinJevGroup({ builtin }) {
     if (key === "url" && chosenPresetId && chosenPresetId !== "custom") {
       setChosenPresetId("");
     }
-    setForm((prev) => ({ ...prev, [key]: value }));
+    setForm((prev) => applyJevFormFieldUpdate(prev, key, value));
     setResult(null);
   };
 
@@ -449,10 +461,11 @@ function BuiltinJevGroup({ builtin }) {
   const clear = async () => {
     const deletingSingleFromMany = Boolean(selectedProfile && profiles.length > 1);
     const labelName = selectedProfile ? formatCloudProfileLabel(selectedProfile, "jev") : "Jev";
+    const keyKindLabel = isTypeSafeOrigin ? "TypeSafe API Key" : isOpenRouterOrigin ? "OpenRouter API Key" : "API Key";
     const ok = await showConfirm(
       deletingSingleFromMany
         ? `删除已保存的 Jev 供应商“${labelName}”及其本机密钥？其余 ${profiles.length - 1} 套配置会保留。`
-        : "将删除本机保存的 Jev OpenRouter API Key，并同时关闭语音 Jev 筛选与加工反馈判断。",
+        : `将删除本机保存的 Jev ${keyKindLabel}，并同时关闭语音 Jev 筛选与加工反馈判断。`,
       {
         title: deletingSingleFromMany ? "删除 Jev 供应商" : "删除 Jev 密钥与配置",
         danger: true,
@@ -495,11 +508,15 @@ function BuiltinJevGroup({ builtin }) {
     }
   };
 
-  // 默认（官方 OpenRouter 地址 + 内置预设模型 + 没写备注名）以外，或测试出错时，“高级”自动展开
+  // 默认（官方预设地址 + 对应内置预设模型 + 没写自定义备注名）以外，或测试出错时，“高级”自动展开
   const jevPresetNames = CLOUD_VENDOR_PRESETS.jev.map((item) => item.name).filter(Boolean);
+  const trimmedFormModel = String(form.model || "").trim();
+  const isDefaultPresetEndpointAndModel =
+    (currentUrl === DEFAULT_JEV_DECISIONS_URL && JEV_PRESET_MODELS.some((item) => item.id === trimmedFormModel)) ||
+    (currentUrl === TYPESAFE_SYSTEMONE_URL && TYPESAFE_JEV_PRESET_MODELS.some((item) => item.id === trimmedFormModel));
   const jevAdvancedAutoOpen =
-    (hasUrlField && currentUrl !== DEFAULT_JEV_DECISIONS_URL) ||
-    !JEV_PRESET_MODELS.some((item) => item.id === String(form.model || "").trim()) ||
+    chosenPresetId === "custom" ||
+    (hasUrlField ? !isDefaultPresetEndpointAndModel : !JEV_PRESET_MODELS.some((item) => item.id === trimmedFormModel)) ||
     (Boolean(String(form.name || "").trim()) && !jevPresetNames.includes(String(form.name || "").trim())) ||
     Boolean(test && !test.ok);
 
@@ -660,19 +677,19 @@ function BuiltinJevGroup({ builtin }) {
             id="voice-builtin-jev-feedback-enabled"
           />
           <span>
-            {!localOn && !isOpenRouterOrigin
-              ? "加工反馈判断（只支持官方 OpenRouter / 本地 Jev；自定义中转仅用于语音筛选）"
+            {!localOn && !isOfficialCloudOrigin
+              ? "加工反馈判断（只支持官方 OpenRouter / TypeSafe / 本地 Jev；自定义中转仅用于语音筛选）"
               : "加工反馈判断（用同把密钥与当前 Jev 模型判断“太焦、太浅、切不透”并给调参建议）"}
           </span>
         </label>
-        {!localOn && !isOpenRouterOrigin && form.feedback_enabled && (
+        {!localOn && !isOfficialCloudOrigin && form.feedback_enabled && (
           <div
             className={feedbackView.ready ? "voice-muted voice-wide" : "voice-hint voice-hint--warn voice-wide"}
             id="voice-builtin-jev-feedback-note"
           >
             {feedbackView.ready
-              ? `当前自定义中转仅用于语音筛选；加工反馈将使用已配置的官方 OpenRouter（${feedbackView.model}）。`
-              : "加工反馈只支持官方 OpenRouter / 本地 Jev，当前自定义中转不用于加工反馈，触发时将退回本地规则。"}
+              ? `当前自定义中转仅用于语音筛选；加工反馈将使用已配置的${feedbackView.source.includes("typesafe") ? "官方 TypeSafe" : "官方 OpenRouter"}（${feedbackView.model}）。`
+              : "加工反馈只支持官方 OpenRouter / TypeSafe / 本地 Jev，当前自定义中转不用于加工反馈，触发时将退回本地规则。"}
           </div>
         )}
       </div>
@@ -690,18 +707,18 @@ function BuiltinJevGroup({ builtin }) {
               <input
                 className="text-input"
                 value={form.name || ""}
-                placeholder="如：OpenRouter 主号"
+                placeholder={isTypeSafeOrigin ? "如：TypeSafe 官方" : "如：OpenRouter 主号"}
                 onChange={(e) => update("name", e.target.value)}
                 autoComplete="off"
                 id="voice-builtin-profile-label-jev"
               />
             </label>
             <label>
-              <span>决策接口地址（默认 OpenRouter，支持兼容中转）</span>
+              <span>决策接口地址（支持 OpenRouter、TypeSafe 直连或兼容中转）</span>
               <input
                 className="text-input mono"
                 value={form.url ?? DEFAULT_JEV_DECISIONS_URL}
-                placeholder={DEFAULT_JEV_DECISIONS_URL}
+                placeholder={isTypeSafeOrigin ? TYPESAFE_SYSTEMONE_URL : DEFAULT_JEV_DECISIONS_URL}
                 onChange={(e) => update("url", e.target.value)}
                 spellCheck="false"
                 autoComplete="off"
@@ -737,7 +754,7 @@ function BuiltinJevGroup({ builtin }) {
             <input
               className="text-input mono voice-combo-input"
               value={form.model}
-              placeholder="如 typesafe/jev-1.14"
+              placeholder={isTypeSafeOrigin ? "如 jev-latest" : "如 typesafe/jev-1.14"}
               onChange={(e) => update("model", e.target.value)}
               onFocus={() => setMenuOpen(true)}
               onKeyDown={(e) => {

@@ -1638,3 +1638,438 @@ fn b1_legacy_jev_full_endpoint_imports_binds_and_resolves_for_openrouter_and_loc
     );
     assert_eq!(resolved_local.api_key(), Some("tok-local-jev-imported"));
 }
+
+#[test]
+fn typesafe_provider_binds_decision_slots_rejects_other_slots_and_enforces_origin_and_secret_isolation()
+ {
+    use laser_runtime::jev_feedback::{
+        DEFAULT_TYPESAFE_JEV_MODEL, JevFeedbackSource, JevKeyOwner, TYPESAFE_SYSTEMONE_URL,
+        resolve_jev_feedback_config,
+    };
+    use moss_ai_protocol::registry::FallbackSlotRef;
+
+    let db = open_db();
+    let created = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "TypeSafe 官方直连".into(),
+            protocol: ProviderProtocolFamily::TypeSafe,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://api.typesafe.ai/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("ts-registry-secret".into()),
+            expected_registry_revision: 0,
+        },
+        30_000,
+    )
+    .unwrap();
+    let ts_id = created.data.record.id.clone();
+    let ts_scope = created.data.record.binding_scope.clone();
+    assert_eq!(ts_scope.protocol, ProviderProtocolFamily::TypeSafe);
+    assert_eq!(ts_scope.canonical_origin, "https://api.typesafe.ai:443");
+    assert_eq!(ts_scope.approved_service_path_prefix, "");
+
+    // 1) TypeSafe 手工模型仅允许 jev-*，拒绝 typesafe/jev-* 与非 Jev 模型
+    assert!(
+        upsert_provider_model(
+            &db,
+            &ts_id,
+            "typesafe/jev-1.14",
+            UpsertProviderModelInput {
+                display_name: None,
+                capability_overrides: None,
+                expected_registry_revision: created.registry_revision,
+            },
+            30_050,
+        )
+        .is_err()
+    );
+    let added_model = upsert_provider_model(
+        &db,
+        &ts_id,
+        DEFAULT_TYPESAFE_JEV_MODEL,
+        UpsertProviderModelInput {
+            display_name: Some("TypeSafe Jev Latest".into()),
+            capability_overrides: None,
+            expected_registry_revision: created.registry_revision,
+        },
+        30_100,
+    )
+    .unwrap();
+    let mut rev = added_model.registry_revision;
+
+    // 2) TypeSafe 绑定 laser_feedback 与 voice_jev 均成功
+    rev = set_slot_binding(
+        &db,
+        ModelSlotKind::LaserFeedback,
+        SlotBinding::RegistryRef {
+            provider_id: ts_id.clone(),
+            model_id: DEFAULT_TYPESAFE_JEV_MODEL.into(),
+            expected_binding_scope: ts_scope.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev,
+        true,
+        false,
+        30_200,
+    )
+    .unwrap()
+    .registry_revision;
+
+    rev = set_slot_binding(
+        &db,
+        ModelSlotKind::VoiceJev,
+        SlotBinding::RegistryRef {
+            provider_id: ts_id.clone(),
+            model_id: "jev-1.14".into(),
+            expected_binding_scope: ts_scope.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev,
+        true,
+        false,
+        30_300,
+    )
+    .unwrap()
+    .registry_revision;
+
+    // 解析加工反馈必须命中 RegistryTypeSafe，带出 TypeSafe 账本自有密钥，且无视旧 OpenRouter 密钥
+    db.set_secret("jev_api_key", "sk-or-legacy-ignored", 1.0)
+        .unwrap();
+    let settings = json!({ "jev_enabled": true }).as_object().unwrap().clone();
+    let resolved = resolve_jev_feedback_config(&settings, Some(&db)).unwrap();
+    assert!(resolved.configured);
+    assert_eq!(resolved.source, JevFeedbackSource::RegistryTypeSafe);
+    assert_eq!(resolved.endpoint, TYPESAFE_SYSTEMONE_URL);
+    assert_eq!(resolved.provider, "TypeSafe");
+    assert_eq!(resolved.model, DEFAULT_TYPESAFE_JEV_MODEL);
+    assert_eq!(resolved.upstream_model, DEFAULT_TYPESAFE_JEV_MODEL);
+    assert_eq!(resolved.api_key(), Some("ts-registry-secret"));
+    assert_eq!(resolved.key_owner, JevKeyOwner::Registry);
+    assert_eq!(resolved.key_secret_name(), None);
+
+    // 3) 所有非决策槽位（voice_llm / voice_vision / voice_tts / voice_asr / draw_image / draw_text）显式拒绝 TypeSafe
+    for forbidden_slot in [
+        ModelSlotKind::VoiceLlm,
+        ModelSlotKind::VoiceVision,
+        ModelSlotKind::VoiceTts,
+        ModelSlotKind::VoiceAsr,
+        ModelSlotKind::DrawImage,
+        ModelSlotKind::DrawText,
+    ] {
+        let err = set_slot_binding(
+            &db,
+            forbidden_slot,
+            SlotBinding::RegistryRef {
+                provider_id: ts_id.clone(),
+                model_id: DEFAULT_TYPESAFE_JEV_MODEL.into(),
+                expected_binding_scope: ts_scope.clone(),
+                extras: SlotExtras::default(),
+                fallback: None,
+            },
+            rev,
+            true,
+            true,
+            30_400,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.error_code(),
+            "invalid_input",
+            "槽位 {} 必须拒绝 TypeSafe",
+            forbidden_slot.as_str()
+        );
+    }
+
+    // TypeSafe 也绝不能作为 voice_llm / draw_text 的 fallback
+    let (or_id, rev_after_or) = {
+        let res = create_provider(
+            &db,
+            CreateProviderInput {
+                name: "OpenRouter 主账号".into(),
+                protocol: ProviderProtocolFamily::OpenRouter,
+                gateway_preset: None,
+                enabled: true,
+                base_url: "https://openrouter.ai/api/v1".into(),
+                key_requirement: KeyRequirement::Required,
+                api_key: Some("sk-or-registry-secret".into()),
+                expected_registry_revision: rev,
+            },
+            30_500,
+        )
+        .unwrap();
+        (res.data.record.id, res.registry_revision)
+    };
+    rev = rev_after_or;
+    let or_scope = read_provider_record(&db, &or_id)
+        .unwrap()
+        .unwrap()
+        .binding_scope;
+    for text_slot in [ModelSlotKind::VoiceLlm, ModelSlotKind::DrawText] {
+        let err = set_slot_binding(
+            &db,
+            text_slot,
+            SlotBinding::RegistryRef {
+                provider_id: or_id.clone(),
+                model_id: "openai/gpt-4o-mini".into(),
+                expected_binding_scope: or_scope.clone(),
+                extras: SlotExtras::default(),
+                fallback: Some(FallbackSlotRef {
+                    provider_id: ts_id.clone(),
+                    model_id: DEFAULT_TYPESAFE_JEV_MODEL.into(),
+                    expected_binding_scope: ts_scope.clone(),
+                    cloud_egress_confirmed: true,
+                }),
+            },
+            rev,
+            true,
+            true,
+            30_600,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.error_code(),
+            "invalid_input",
+            "槽位 {} fallback 必须拒绝 TypeSafe",
+            text_slot.as_str()
+        );
+    }
+
+    // 4) 错模型前缀（typesafe/jev-1.14、gpt-4o）在 laser_feedback 与 voice_jev 上均被拒绝
+    for bad_model in ["typesafe/jev-1.14", "gpt-4o", "jev-"] {
+        for slot in [ModelSlotKind::LaserFeedback, ModelSlotKind::VoiceJev] {
+            let err = set_slot_binding(
+                &db,
+                slot,
+                SlotBinding::RegistryRef {
+                    provider_id: ts_id.clone(),
+                    model_id: bad_model.into(),
+                    expected_binding_scope: ts_scope.clone(),
+                    extras: SlotExtras::default(),
+                    fallback: None,
+                },
+                rev,
+                true,
+                false,
+                30_700,
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.error_code(),
+                "invalid_input",
+                "槽位 {} 应拒绝错前缀模型 {bad_model}",
+                slot.as_str()
+            );
+        }
+    }
+
+    // 5) 非官方域名的 TypeSafe 供应商在绑定 laser_feedback 与 voice_jev 时被拒绝
+    let fake_ts = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "伪造 TypeSafe".into(),
+            protocol: ProviderProtocolFamily::TypeSafe,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://api.typesafe.ai.evil.example/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("ts-fake-host-key".into()),
+            expected_registry_revision: rev,
+        },
+        30_800,
+    )
+    .unwrap();
+    rev = fake_ts.registry_revision;
+    for slot in [ModelSlotKind::LaserFeedback, ModelSlotKind::VoiceJev] {
+        let err = set_slot_binding(
+            &db,
+            slot,
+            SlotBinding::RegistryRef {
+                provider_id: fake_ts.data.record.id.clone(),
+                model_id: DEFAULT_TYPESAFE_JEV_MODEL.into(),
+                expected_binding_scope: fake_ts.data.record.binding_scope.clone(),
+                extras: SlotExtras::default(),
+                fallback: None,
+            },
+            rev,
+            true,
+            false,
+            30_900,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.error_code(),
+            "invalid_input",
+            "槽位 {} 应拒绝非官方 TypeSafe 域名",
+            slot.as_str()
+        );
+    }
+
+    // 6) 源站级密钥隔离：把 TypeSafe 改址或改协议到 OpenRouter 并 Keep 旧密钥必须被围栏拦截；
+    //    发网前把有效 URL 篡改为 OpenRouter 也被实时重算拦截
+    let keep_err = update_provider(
+        &db,
+        &ts_id,
+        UpdateProviderInput {
+            name: "TypeSafe 篡改到 OR".into(),
+            protocol: ProviderProtocolFamily::OpenRouter,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://openrouter.ai/api/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Keep {},
+            expected_registry_revision: rev,
+        },
+        31_000,
+    )
+    .unwrap_err();
+    assert_eq!(
+        keep_err.error_code(),
+        "binding_scope_changed_requires_key_reset"
+    );
+
+    let cross_origin_err = verify_provider_outbound_target(
+        &db,
+        &ts_id,
+        "https://openrouter.ai/api/alpha/decisions",
+        &[],
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(
+        cross_origin_err.error_code(),
+        "effective_url_scope_mismatch"
+    );
+}
+
+#[test]
+fn legacy_import_detects_typesafe_strips_systemone_and_never_crosses_openrouter_jev_api_key() {
+    use laser_runtime::jev_feedback::{
+        DEFAULT_TYPESAFE_JEV_MODEL, JevFeedbackSource, TYPESAFE_SYSTEMONE_URL,
+        resolve_jev_feedback_config,
+    };
+
+    let db = open_db();
+    // 存在旧 OpenRouter jev_api_key，且语音中心新增了两条 TypeSafe 条目：一条有独立密钥、一条无密钥
+    db.set_secret("jev_api_key", "sk-or-legacy-only", 1.0)
+        .unwrap();
+    db.set_secret("voice.jev.profile.ts_with_key", "ts-imported-own-key", 1.0)
+        .unwrap();
+
+    let settings = json!({
+        "jev_enabled": true,
+        "jev_endpoint": TYPESAFE_SYSTEMONE_URL,
+        "voice": {
+            "builtin_jev": {
+                "active_profile": "ts_no_key",
+                "profiles": [
+                    {
+                        "id": "ts_no_key",
+                        "name": "",
+                        "url": "https://api.typesafe.ai/systemone",
+                        "model": "jev-latest"
+                    },
+                    {
+                        "id": "ts_with_key",
+                        "name": "TypeSafe 生产",
+                        "url": "https://api.typesafe.ai/v1/systemone",
+                        "model": "jev-1.14"
+                    }
+                ]
+            }
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+
+    let store = LegacyImportPreviewStore::new();
+    let preview = preview_legacy_import(&db, &settings, &store, 40_000).unwrap();
+
+    // 应包含 3 条候选：无密钥 TypeSafe（绝不偷用 OpenRouter jev_api_key）、有密钥 TypeSafe、独立 OpenRouter jev_api_key
+    let ts_no_key = preview
+        .candidates
+        .iter()
+        .find(|c| c.sources.contains(&"voice.jev.ts_no_key".to_owned()))
+        .unwrap();
+    assert_eq!(ts_no_key.protocol, ProviderProtocolFamily::TypeSafe);
+    assert_eq!(ts_no_key.base_url, "https://api.typesafe.ai/v1");
+    assert!(
+        ts_no_key.suggested_name.starts_with("TypeSafe"),
+        "{}",
+        ts_no_key.suggested_name
+    );
+    assert!(
+        !ts_no_key.has_key,
+        "激活的 TypeSafe 条目绝不能借用 OpenRouter 归属的 jev_api_key"
+    );
+
+    let ts_with_key = preview
+        .candidates
+        .iter()
+        .find(|c| c.sources.contains(&"voice.jev.ts_with_key".to_owned()))
+        .unwrap();
+    assert_eq!(ts_with_key.protocol, ProviderProtocolFamily::TypeSafe);
+    assert_eq!(ts_with_key.base_url, "https://api.typesafe.ai/v1");
+    assert!(ts_with_key.has_key);
+
+    let or_legacy = preview
+        .candidates
+        .iter()
+        .find(|c| c.sources.contains(&"jev_api_key".to_owned()))
+        .unwrap();
+    assert_eq!(or_legacy.protocol, ProviderProtocolFamily::OpenRouter);
+    assert!(or_legacy.has_key);
+
+    // 确认导入有密钥的 TypeSafe 候选并绑定到 laser_feedback，核对反序列化 "typesafe" 与运行态解析
+    let committed = commit_legacy_import(
+        &db,
+        &settings,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: preview.preview_token,
+            import_idempotency_key: "idem-ts-import-1".into(),
+            selected_candidate_ids: vec![ts_with_key.candidate_id.clone()],
+            expected_registry_revision: 0,
+        },
+        41_000,
+    )
+    .unwrap();
+    assert_eq!(committed.created_count, 1);
+
+    let snap = read_registry_snapshot(&db).unwrap();
+    assert_eq!(snap.providers.len(), 1);
+    let ts_prov = &snap.providers[0].record;
+    assert_eq!(ts_prov.protocol, ProviderProtocolFamily::TypeSafe);
+    assert_eq!(
+        serde_json::to_value(ts_prov.protocol).unwrap(),
+        json!("typesafe")
+    );
+    assert_eq!(ts_prov.base_url, "https://api.typesafe.ai/v1");
+
+    set_slot_binding(
+        &db,
+        ModelSlotKind::LaserFeedback,
+        SlotBinding::RegistryRef {
+            provider_id: ts_prov.id.clone(),
+            model_id: DEFAULT_TYPESAFE_JEV_MODEL.into(),
+            expected_binding_scope: ts_prov.binding_scope.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        committed.registry_revision,
+        false,
+        false,
+        42_000,
+    )
+    .unwrap();
+
+    let resolved = resolve_jev_feedback_config(&settings, Some(&db)).unwrap();
+    assert!(resolved.configured);
+    assert_eq!(resolved.source, JevFeedbackSource::RegistryTypeSafe);
+    assert_eq!(resolved.endpoint, TYPESAFE_SYSTEMONE_URL);
+    assert_eq!(resolved.api_key(), Some("ts-imported-own-key"));
+}

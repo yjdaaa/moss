@@ -1886,3 +1886,119 @@ fn r2_fix1_hot_swap_other_slot_does_not_swallow_concurrent_registry_revocation()
     stop_stub.store(true, Ordering::Relaxed);
     let _ = h_stub.join();
 }
+
+#[test]
+fn typesafe_voice_jev_slot_and_full_voice_jev_filter_with_non_decision_slot_rejection() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let (p_ts, scope_ts, rev) = create_provider(
+        &host,
+        "TypeSafe 官方直连",
+        "typesafe",
+        "https://api.typesafe.ai/v1",
+        Some("ts-voice-jev-secret"),
+        0,
+    );
+
+    // 1) voice_llm / voice_vision / voice_tts / voice_asr 显式拒绝 TypeSafe
+    for slot in ["voice_llm", "voice_vision", "voice_tts", "voice_asr"] {
+        let (st, body) = host.api_service.dispatch_json(
+            "PUT",
+            &format!("/api/ai/slots/{slot}"),
+            &json!({
+                "binding": {
+                    "mode": "registry_ref",
+                    "provider_id": p_ts,
+                    "model_id": "jev-latest",
+                    "expected_binding_scope": scope_ts,
+                    "extras": {}
+                },
+                "expected_registry_revision": rev
+            }),
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st, 400, "非决策语音槽位 {slot} 必须拒绝 TypeSafe: {body}");
+    }
+
+    // 2) voice_jev 允许 TypeSafe + jev-latest，effective_url 归一化为 https://api.typesafe.ai/v1/systemone
+    let _rev = bind_slot(
+        &host,
+        "voice_jev",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_ts,
+            "model_id": "jev-latest",
+            "expected_binding_scope": scope_ts,
+            "extras": {}
+        }),
+        rev,
+    );
+
+    let resolved = builtin
+        .resolve_cloud_voice_jev()
+        .expect("TypeSafe 绑定 voice_jev 应解析成功");
+    match resolved {
+        super::registry_bridge::ResolvedCloudJev::Registry {
+            endpoint,
+            model,
+            allow_anonymous_loopback,
+            secret_reader,
+        } => {
+            assert_eq!(endpoint, laser_contracts::TYPESAFE_SYSTEMONE_URL);
+            assert_eq!(model, laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL);
+            assert!(!allow_anonymous_loopback);
+            assert_eq!((secret_reader)().as_deref(), Some("ts-voice-jev-secret"));
+        }
+        super::registry_bridge::ResolvedCloudJev::Legacy => {
+            panic!("预期 ResolvedCloudJev::Registry");
+        }
+    }
+
+    // 3) 启用 TypeSafe 后与本地 OneJev / OpenRouter 走完全同一套全量 VoiceJevFilter 任务
+    let experience = moss_voice::settings::BuiltinLocal {
+        jev_filter_enabled: true,
+        jev_unfinished_hold: true,
+        read_only_shortcuts: true,
+        jev_fast_route: true,
+        jev_tool_prune: true,
+        jev_memory_filter: true,
+        jev_model: laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.into(),
+        ..Default::default()
+    };
+
+    let (filter_opt, label_opt) = builtin
+        .build_jev_filter_and_label(&experience)
+        .expect("TypeSafe 构造全量 VoiceJevFilter 不应报错");
+    assert!(
+        filter_opt.is_some(),
+        "TypeSafe 必须构造出全量 VoiceJevFilter"
+    );
+    assert_eq!(label_opt.as_deref(), Some("Jev:jev-latest"));
+
+    let st = builtin.status();
+    assert_eq!(st["jev"]["binding_mode"], "registry_ref");
+    assert_eq!(st["local"]["jev_key_configured"], true);
+
+    // 4) laya_jev 模型列表不猜 /models（零网络请求直接返预设 jev-latest），模型前缀错配直接 400 拦下
+    let list = builtin
+        .jev_models_list(&json!({"url": "https://api.typesafe.ai/v1/systemone"}))
+        .expect("TypeSafe 模型列表应返回预设清单");
+    assert_eq!(list["models"], json!(["jev-latest"]));
+
+    let wrong_prefix_err = builtin
+        .jev_test(&json!({
+            "url": "https://api.typesafe.ai/v1/systemone",
+            "model": "typesafe/jev-1.14",
+            "api_key": "ts-key"
+        }))
+        .unwrap_err();
+    assert_eq!(wrong_prefix_err.status, 400);
+    assert!(
+        wrong_prefix_err.message.contains("jev-"),
+        "{}",
+        wrong_prefix_err.message
+    );
+}

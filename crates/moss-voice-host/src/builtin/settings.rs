@@ -269,6 +269,10 @@ pub(super) fn resolve_jev_endpoint_and_secret_locked(
     {
         return Ok((target_url, Some(own), true));
     }
+    if moss_ai_protocol::url::is_typesafe_https_url(&target_url) {
+        // TypeSafe 官方直连严禁复用 OpenRouter jev_api_key 或任何大模型密钥
+        return Ok((target_url, None, false));
+    }
     let is_official_or = moss_voice::models::is_openrouter_https_url(&target_url);
     if is_official_or
         && active_jev.is_none()
@@ -459,5 +463,100 @@ mod commit_tests {
             None,
             "切换非 OpenRouter 大模型后绝不能把新服务商密钥暴露给 Jev"
         );
+    }
+
+    #[test]
+    fn typesafe_jev_never_reuses_openrouter_or_llm_keys_and_openrouter_never_reads_typesafe_key() {
+        use super::{builtin_secret_name, resolve_jev_endpoint_and_secret_locked};
+        use moss_voice::models::{ProviderKind, Section};
+        use moss_voice::settings::{BuiltinProvider, JevCloudProfile, VoiceSettings};
+
+        let dir = tempfile::tempdir().unwrap();
+        let settings_file = dir.path().join("settings.json");
+        let db = RuntimeDb::open_memory().unwrap();
+
+        let mut settings = VoiceSettings::default();
+        settings.builtin_models.llm = Some(BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://openrouter.ai/api/v1".into(),
+            model: "openai/gpt-4o-mini".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        settings.builtin_jev.profiles = vec![
+            JevCloudProfile {
+                id: "ts".into(),
+                name: "TypeSafe".into(),
+                url: laser_contracts::TYPESAFE_SYSTEMONE_URL.into(),
+                model: laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.into(),
+            },
+            JevCloudProfile {
+                id: "or".into(),
+                name: "OpenRouter".into(),
+                url: moss_voice::models::DEFAULT_JEV_DECISIONS_URL.into(),
+                model: "typesafe/jev-1.14".into(),
+            },
+        ];
+        settings.builtin_jev.active_profile = Some("ts".into());
+        commit_secrets_then_settings(
+            &db,
+            &[
+                (
+                    builtin_secret_name(Section::Llm).to_owned(),
+                    Some("sk-or-llm-secret".into()),
+                ),
+                ("jev_api_key".to_owned(), Some("sk-or-legacy-secret".into())),
+                (
+                    moss_voice::settings::jev_profile_secret_name("or"),
+                    Some("sk-or-jev-secret".into()),
+                ),
+            ],
+            || {
+                moss_voice::settings::save(&settings_file, &settings)
+                    .map_err(|m| CenterError::new("err", 500, m))
+            },
+        )
+        .unwrap();
+
+        // 1) TypeSafe 条目缺自有密钥时绝不读取 OpenRouter jev_api_key / or 条目 / OpenRouter LLM 密钥
+        let (url, secret, own) =
+            resolve_jev_endpoint_and_secret_locked(&db, &settings_file).unwrap();
+        assert_eq!(url, laser_contracts::TYPESAFE_SYSTEMONE_URL);
+        assert_eq!(secret, None);
+        assert!(!own);
+
+        // 2) 写入 TypeSafe 自有密钥后仅返回 TypeSafe 自有密钥
+        db.set_secret(
+            &moss_voice::settings::jev_profile_secret_name("ts"),
+            "ts-own-secret",
+            2.0,
+        )
+        .unwrap();
+        let (url2, secret2, own2) =
+            resolve_jev_endpoint_and_secret_locked(&db, &settings_file).unwrap();
+        assert_eq!(url2, laser_contracts::TYPESAFE_SYSTEMONE_URL);
+        assert_eq!(secret2.as_deref(), Some("ts-own-secret"));
+        assert!(own2);
+
+        // 3) 切回 OpenRouter 且清空 OpenRouter 全部密钥后，绝不偷读 TypeSafe 密钥
+        settings.builtin_jev.active_profile = Some("or".into());
+        commit_secrets_then_settings(
+            &db,
+            &[
+                (builtin_secret_name(Section::Llm).to_owned(), None),
+                ("jev_api_key".to_owned(), None),
+                (moss_voice::settings::jev_profile_secret_name("or"), None),
+            ],
+            || {
+                moss_voice::settings::save(&settings_file, &settings)
+                    .map_err(|m| CenterError::new("err", 500, m))
+            },
+        )
+        .unwrap();
+        let (url3, secret3, _) =
+            resolve_jev_endpoint_and_secret_locked(&db, &settings_file).unwrap();
+        assert_eq!(url3, moss_voice::models::DEFAULT_JEV_DECISIONS_URL);
+        assert_eq!(secret3, None);
     }
 }

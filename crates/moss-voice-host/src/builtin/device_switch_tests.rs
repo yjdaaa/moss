@@ -5473,7 +5473,7 @@ fn c2_1_jev_feedback_status_matches_laser_api_across_relay_edit_and_deepseek_swi
         st_relay["jev"]["feedback_reason"]
             .as_str()
             .unwrap_or("")
-            .contains("官方 OpenRouter"),
+            .contains("官方 TypeSafe / OpenRouter"),
         "{}",
         st_relay["jev"]
     );

@@ -259,9 +259,23 @@ pub fn is_cline_api_url(url: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 严格判断目标地址是否属于官方 `https://openrouter.ai:443` 源（拒绝 `http://`、自定义端口、userinfo、伪域名）。
-pub fn is_openrouter_https_url(url: &str) -> bool {
+/// 严格判断目标地址是否属于指定官方主机名的 `https://<expected_host>:443` 源（拒绝 `http://`、自定义端口、userinfo、反斜杠与伪域名）。
+fn is_official_https_host(url: &str, expected_host: &str) -> bool {
     let cleaned = clean_url_input(url);
+    if !cleaned
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        return false;
+    }
+    let after_scheme = &cleaned[8..];
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return false;
+    }
     let Ok(parsed) = Url::parse(&cleaned) else {
         return false;
     };
@@ -274,10 +288,20 @@ pub fn is_openrouter_https_url(url: &str) -> bool {
     }
     parsed
         .host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai"))
+        .is_some_and(|host| host.eq_ignore_ascii_case(expected_host))
 }
 
-/// 识别仅提供大模型对话接口、不提供 `/audio/transcriptions` 与 `/audio/speech` 的纯对话网关。
+/// 严格判断目标地址是否属于官方 `https://openrouter.ai:443` 源（拒绝 `http://`、自定义端口、userinfo、伪域名）。
+pub fn is_openrouter_https_url(url: &str) -> bool {
+    is_official_https_host(url, "openrouter.ai")
+}
+
+/// 严格判断目标地址是否属于官方 `https://api.typesafe.ai:443` 源（拒绝 `http://`、自定义端口、userinfo、伪域名）。
+pub fn is_typesafe_https_url(url: &str) -> bool {
+    is_official_https_host(url, "api.typesafe.ai")
+}
+
+/// 识别不提供 OpenAI `/audio/transcriptions` 与 `/audio/speech` 语音端点的纯对话或专用决策网关。
 pub fn chat_only_gateway_name(url: &str) -> Option<&'static str> {
     let cleaned = clean_url_input(url);
     let parsed = Url::parse(&cleaned).ok()?;
@@ -288,6 +312,9 @@ pub fn chat_only_gateway_name(url: &str) -> Option<&'static str> {
     }
     if host == "openrouter.ai" || host.ends_with(".openrouter.ai") {
         return Some("OpenRouter");
+    }
+    if host == "typesafe.ai" || host.ends_with(".typesafe.ai") {
+        return Some("TypeSafe");
     }
     if host == "api.deepseek.com" || host.ends_with(".deepseek.com") {
         return Some("DeepSeek 官方 API");
@@ -618,6 +645,22 @@ fn normalize_service_path_prefix(
                 }
             }
             if let Some(stripped) = path.strip_suffix("/api/v1") {
+                path = stripped.trim_end_matches('/');
+            }
+            path.to_owned()
+        }
+        ProviderProtocolFamily::TypeSafe => {
+            if let Some(stripped) = path.strip_suffix("/v1/systemone") {
+                return stripped.trim_end_matches('/').to_owned();
+            }
+            if strip_operation
+                && let Some(stripped) = ["/systemone", "/models"]
+                    .into_iter()
+                    .find_map(|suffix| path.strip_suffix(suffix))
+            {
+                path = stripped.trim_end_matches('/');
+            }
+            if let Some(stripped) = path.strip_suffix("/v1") {
                 path = stripped.trim_end_matches('/');
             }
             path.to_owned()

@@ -36,6 +36,14 @@ import {
   updateAiProvider,
   upsertAiProviderModel,
 } from "../../aiProviders.js";
+import {
+  DEFAULT_JEV_DECISIONS_URL,
+  DEFAULT_JEV_MODEL,
+  DEFAULT_TYPESAFE_JEV_MODEL,
+  TYPESAFE_SYSTEMONE_URL,
+  isTypeSafeHttpsUrl,
+  jevModelError,
+} from "../../voiceState.js";
 
 function emptyProviderDraft(protocol = "openrouter") {
   const info = aiProtocolInfo(protocol) || AI_PROVIDER_PROTOCOLS[0];
@@ -387,17 +395,22 @@ export function AiProviderRegistryPanel({
 
   const updateDraftProtocol = (nextProtocol) => {
     const info = aiProtocolInfo(nextProtocol) || AI_PROVIDER_PROTOCOLS[0];
-    setDraft((prev) => ({
-      ...prev,
-      protocol: info.id,
-      gateway_preset: info.id === "local_gateway" ? (prev.gateway_preset || "ollama") : "",
-      base_url: editingId === "new" ? info.defaultBaseUrl : prev.base_url,
-      key_requirement: info.allowsOptionalKey
-        ? (editingId === "new" ? "optional" : prev.key_requirement)
-        : "required",
-      api_key: "",
-      key_action: editingExisting?.has_key ? "set" : prev.key_action,
-    }));
+    setDraft((prev) => {
+      const prevInfo = aiProtocolInfo(prev.protocol);
+      const shouldReplaceDefaultUrl =
+        editingId === "new" || (prevInfo && prev.base_url.trim() === prevInfo.defaultBaseUrl);
+      return {
+        ...prev,
+        protocol: info.id,
+        gateway_preset: info.id === "local_gateway" ? (prev.gateway_preset || "ollama") : "",
+        base_url: shouldReplaceDefaultUrl ? info.defaultBaseUrl : prev.base_url,
+        key_requirement: info.allowsOptionalKey
+          ? (editingId === "new" ? "optional" : prev.key_requirement)
+          : "required",
+        api_key: "",
+        key_action: editingExisting?.has_key ? "set" : prev.key_action,
+      };
+    });
   };
 
   const updateGatewayPreset = (presetId) => {
@@ -439,6 +452,10 @@ export function AiProviderRegistryPanel({
     }
     if (!baseUrl) {
       setErrorMsg("请填写接口地址");
+      return;
+    }
+    if (draft.protocol === "typesafe" && !isTypeSafeHttpsUrl(baseUrl)) {
+      setErrorMsg("TypeSafe 官方直连地址须为 https://api.typesafe.ai/v1（仅支持官方 HTTPS 443 端口）");
       return;
     }
     const keyReq = protoInfo.allowsOptionalKey ? draft.key_requirement : "required";
@@ -518,6 +535,11 @@ export function AiProviderRegistryPanel({
   });
 
   const testDraftConnection = () => run("test-draft", async () => {
+    const baseUrl = draft.base_url.trim();
+    if (draft.protocol === "typesafe" && !isTypeSafeHttpsUrl(baseUrl)) {
+      setErrorMsg("TypeSafe 官方直连地址须为 https://api.typesafe.ai/v1（仅支持官方 HTTPS 443 端口）");
+      return;
+    }
     const keyReq = protoInfo.allowsOptionalKey ? draft.key_requirement : "required";
     // 编辑已有账号且未处于「填写新密钥」模式时，绝不携带隐藏的 draft.api_key 外发
     const draftKey = (editingId === "new" || draft.key_action === "set")
@@ -527,7 +549,7 @@ export function AiProviderRegistryPanel({
       draft: {
         protocol: draft.protocol,
         gateway_preset: draft.protocol === "local_gateway" ? (draft.gateway_preset || "custom_loopback") : null,
-        base_url: draft.base_url.trim(),
+        base_url: baseUrl,
         key_requirement: keyReq,
         api_key: draftKey,
       },
@@ -614,9 +636,19 @@ export function AiProviderRegistryPanel({
       setErrorMsg("请先填写模型 ID");
       return;
     }
+    if (provider.protocol === "typesafe") {
+      const modelErr = jevModelError(mid, TYPESAFE_SYSTEMONE_URL);
+      if (modelErr) {
+        setErrorMsg(modelErr);
+        return;
+      }
+    }
     const res = await upsertAiProviderModel(provider.id, mid, {
       display_name: null,
-      capability_overrides: manualModelCaps.length ? [...manualModelCaps] : ["chat"],
+      capability_overrides:
+        provider.protocol === "typesafe"
+          ? []
+          : (manualModelCaps.length ? [...manualModelCaps] : ["chat"]),
       expected_registry_revision: revision,
     });
     if (!res.ok || !res.data?.success) {
@@ -704,6 +736,21 @@ export function AiProviderRegistryPanel({
       if (!modelId) {
         setErrorMsg("请先填写或选择模型 ID");
         return;
+      }
+      if (def.id === "laser_feedback" || def.id === "voice_jev") {
+        if (target.protocol === "typesafe") {
+          const modelErr = jevModelError(modelId, TYPESAFE_SYSTEMONE_URL);
+          if (modelErr) {
+            setErrorMsg(modelErr);
+            return;
+          }
+        } else if (def.id === "laser_feedback" && target.protocol === "openrouter") {
+          const modelErr = jevModelError(modelId, DEFAULT_JEV_DECISIONS_URL);
+          if (modelErr) {
+            setErrorMsg(modelErr);
+            return;
+          }
+        }
       }
       const extras = {};
       if (def.supportsEditModel && String(sd.edit_model_id || "").trim()) {
@@ -1051,7 +1098,7 @@ export function AiProviderRegistryPanel({
                   type="text"
                   id="ai-reg-name"
                   value={draft.name}
-                  placeholder="例如 阿里云百炼 / 本机 Ollama"
+                  placeholder={draft.protocol === "typesafe" ? "例如 TypeSafe 官方" : "例如 阿里云百炼 / 本机 Ollama"}
                   onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
                 />
               </label>
@@ -1130,6 +1177,11 @@ export function AiProviderRegistryPanel({
                 />
                 未填密钥时允许本机匿名调用（已存密钥仍会随请求发送）
               </label>
+            ) : null}
+            {draft.protocol === "typesafe" ? (
+              <p className="draw-ai-muted" id="ai-reg-typesafe-note">
+                仅用于激光反馈分析与语音前置筛选（默认模型 jev-latest）；密钥只发往 api.typesafe.ai。
+              </p>
             ) : null}
             {requiresKeyResetOnScopeChange ? (
               <p className="wb-stale-notice" role="note">已修改服务类型或接口地址，旧密钥不能跨目标沿用，请改选“填写新密钥”或“清空密钥”。</p>
@@ -1257,21 +1309,23 @@ export function AiProviderRegistryPanel({
                 type="text"
                 id="ai-reg-manual-model-id"
                 value={manualModelId}
-                placeholder="手动添加模型 ID，例如 qwen-image-2.0-pro"
+                placeholder={catalogProvider.protocol === "typesafe" ? "手动添加模型 ID，例如 jev-latest" : "手动添加模型 ID，例如 qwen-image-2.0-pro"}
                 onChange={(e) => setManualModelId(e.target.value)}
               />
-              <select
-                className="select-input"
-                aria-label="手工模型默认用途"
-                value={manualModelCaps[0] || "chat"}
-                onChange={(e) => setManualModelCaps(e.target.value === "image_gen" ? ["image_gen", "image_edit"] : [e.target.value])}
-              >
-                <option value="chat">文本对话</option>
-                <option value="image_gen">生图 / 改图</option>
-                <option value="vision">视觉识图</option>
-                <option value="tts">语音合成</option>
-                <option value="asr">语音识别</option>
-              </select>
+              {catalogProvider.protocol === "typesafe" ? null : (
+                <select
+                  className="select-input"
+                  aria-label="手工模型默认用途"
+                  value={manualModelCaps[0] || "chat"}
+                  onChange={(e) => setManualModelCaps(e.target.value === "image_gen" ? ["image_gen", "image_edit"] : [e.target.value])}
+                >
+                  <option value="chat">文本对话</option>
+                  <option value="image_gen">生图 / 改图</option>
+                  <option value="vision">视觉识图</option>
+                  <option value="tts">语音合成</option>
+                  <option value="asr">语音识别</option>
+                </select>
+              )}
               <button type="button" id="ai-reg-add-model-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => addManualModel(catalogProvider)}>
                 添加模型
               </button>
@@ -1487,6 +1541,14 @@ export function AiProviderRegistryPanel({
                                       patch.image_dialect = "auto";
                                     }
                                   }
+                                  if ((def.id === "laser_feedback" || def.id === "voice_jev") && nextProv) {
+                                    const curModel = String(sd.model_id || "").trim();
+                                    if (nextProv.protocol === "typesafe" && (!curModel || curModel.startsWith("typesafe/"))) {
+                                      patch.model_id = DEFAULT_TYPESAFE_JEV_MODEL;
+                                    } else if (nextProv.protocol === "openrouter" && (!curModel || /^jev-/i.test(curModel))) {
+                                      patch.model_id = DEFAULT_JEV_MODEL;
+                                    }
+                                  }
                                   updateSlotDraft(def.id, patch);
                                 }}
                               >
@@ -1508,7 +1570,13 @@ export function AiProviderRegistryPanel({
                                 id={`ai-slot-model-${def.id}`}
                                 list={listId}
                                 value={sd.model_id || ""}
-                                placeholder="填写或选择模型 ID"
+                                placeholder={
+                                  (def.id === "laser_feedback" || def.id === "voice_jev") && selectedProv?.protocol === "typesafe"
+                                    ? "填写或选择模型 ID（如 jev-latest）"
+                                    : (def.id === "laser_feedback" || def.id === "voice_jev") && selectedProv?.protocol === "openrouter"
+                                      ? "填写或选择模型 ID（如 typesafe/jev-1.14）"
+                                      : "填写或选择模型 ID"
+                                }
                                 disabled={Boolean(busy)}
                                 onChange={(e) => updateSlotDraft(def.id, { model_id: e.target.value })}
                               />
