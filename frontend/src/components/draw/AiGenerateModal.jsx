@@ -124,6 +124,19 @@ export function AiGenerateModal({
   const readiness = drawAiReadiness(status, presetId);
   const preset = drawAiPreset(presetId);
 
+  const enableDrawAiFromRegistry = async () => {
+    const currentSettings = status?.settings || {};
+    const res = await postJson("/api/draw/ai-settings", {
+      settings: { ...currentSettings, enabled: true },
+    });
+    if (!res.ok || !res.data?.success) {
+      setMessage(`开启 AI 生图失败：${drawAiErrorMessage(res)}`);
+      return;
+    }
+    setStatus(res.data.result);
+    setMessage("已开启 AI 生图，可以回「生成」页开始了");
+  };
+
   const generate = async () => {
     if (!readiness.ready) {
       setMessage(readiness.reason);
@@ -286,6 +299,8 @@ export function AiGenerateModal({
           {tab === "registry" && canOpenRegistry ? (
             <AiProviderRegistryPanel
               canEdit={canOpenRegistry}
+              drawAiStatus={status}
+              onEnableDrawAi={enableDrawAiFromRegistry}
               initialView={initialRegistryView}
               initialFocusSlot={initialFocusSlot}
               launchNonce={registryLaunchNonce}

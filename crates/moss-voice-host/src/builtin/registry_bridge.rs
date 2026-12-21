@@ -17,8 +17,9 @@ use moss_ai_protocol::registry::{
     CredentialBindingScope, ModelProviderRecord, ModelSlotKind, ProviderProtocolFamily,
 };
 use moss_ai_protocol::url::{
-    asr_full_url, chat_only_gateway_name, dashscope_api_base_url, dashscope_tts_url,
-    is_alibaba_token_plan_url, llm_base_url, tts_full_url,
+    asr_full_url, chat_only_gateway_name, dashscope_api_base_url, dashscope_tts_url_for_model,
+    is_token_plan_host, llm_base_url, tts_full_url, validate_http_audio_model,
+    validate_whisper_endpoint,
 };
 use serde_json::{Value, json};
 
@@ -305,14 +306,14 @@ fn reject_chat_only_for_audio(
             provider.protocol.as_str()
         )));
     }
+    if is_token_plan_host(&provider.base_url) {
+        return Err(ProviderRegistryError::InvalidInput(format!(
+            "阿里云百炼 Token Plan 仅支持大模型对话，不能用于{slot_label}"
+        )));
+    }
     if let Some(gateway) = chat_only_gateway_name(&provider.base_url) {
         return Err(ProviderRegistryError::InvalidInput(format!(
             "{gateway} 为纯对话网关，不能用于{slot_label}"
-        )));
-    }
-    if is_alibaba_token_plan_url(&provider.base_url) {
-        return Err(ProviderRegistryError::InvalidInput(format!(
-            "阿里云百炼 Token Plan 仅支持大模型对话，不能用于{slot_label}"
         )));
     }
     Ok(())
@@ -334,13 +335,13 @@ fn reject_token_plan_key_for_audio(
 
 fn voice_asr_effective_url(
     provider: &ModelProviderRecord,
+    model_id: &str,
 ) -> Result<String, ProviderRegistryError> {
+    validate_whisper_endpoint(provider.protocol, &provider.base_url)
+        .and_then(|()| validate_http_audio_model(model_id))
+        .map_err(|reason| ProviderRegistryError::InvalidInput(reason.into()))?;
     reject_chat_only_for_audio(provider, "语音识别")?;
     match provider.protocol {
-        ProviderProtocolFamily::DashScope => {
-            let base = compat_chat_base_url(provider.protocol, &provider.base_url)?;
-            Ok(format!("{base}/audio/transcriptions"))
-        }
         ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
             let full = asr_full_url(&provider.base_url);
             if full.is_empty() {
@@ -350,7 +351,8 @@ fn voice_asr_effective_url(
             }
             Ok(full)
         }
-        ProviderProtocolFamily::OpenRouter
+        ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::OpenRouter
         | ProviderProtocolFamily::GeminiNative
         | ProviderProtocolFamily::TypeSafe => Err(ProviderRegistryError::InvalidInput(
             "语音识别不支持当前协议".into(),
@@ -360,11 +362,14 @@ fn voice_asr_effective_url(
 
 fn voice_tts_effective_url(
     provider: &ModelProviderRecord,
+    model_id: &str,
 ) -> Result<String, ProviderRegistryError> {
+    validate_http_audio_model(model_id)
+        .map_err(|reason| ProviderRegistryError::InvalidInput(reason.into()))?;
     reject_chat_only_for_audio(provider, "语音合成")?;
     match provider.protocol {
         ProviderProtocolFamily::DashScope => {
-            let full = dashscope_tts_url(&provider.base_url);
+            let full = dashscope_tts_url_for_model(&provider.base_url, model_id);
             if full.is_empty() {
                 return Err(ProviderRegistryError::InvalidInput(
                     "千问语音合成地址为空".into(),
@@ -581,8 +586,8 @@ impl BuiltinVoice {
         let forbid_ports = self.registry_forbid_ports();
         let resolution = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-            resolve_slot_for_outbound(&db, ModelSlotKind::VoiceAsr, &forbid_ports, |p, _, _| {
-                voice_asr_effective_url(p)
+            resolve_slot_for_outbound(&db, ModelSlotKind::VoiceAsr, &forbid_ports, |p, m, _| {
+                voice_asr_effective_url(p, m)
             })
             .map_err(map_registry_err)?
         };
@@ -659,8 +664,8 @@ impl BuiltinVoice {
         let forbid_ports = self.registry_forbid_ports();
         let resolution = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-            resolve_slot_for_outbound(&db, ModelSlotKind::VoiceTts, &forbid_ports, |p, _, _| {
-                voice_tts_effective_url(p)
+            resolve_slot_for_outbound(&db, ModelSlotKind::VoiceTts, &forbid_ports, |p, m, _| {
+                voice_tts_effective_url(p, m)
             })
             .map_err(map_registry_err)?
         };
@@ -692,7 +697,7 @@ impl BuiltinVoice {
                         .unwrap_or("Cherry")
                         .to_owned();
                     let tts = DashscopeTts::new(
-                        &target.outbound.base_url,
+                        &target.outbound.effective_url,
                         api_key,
                         &target.model_id,
                         &voice,
@@ -1267,13 +1272,13 @@ impl BuiltinVoice {
                     })
                 }
                 ModelSlotKind::VoiceAsr => {
-                    resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, _, _| {
-                        voice_asr_effective_url(p)
+                    resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, m, _| {
+                        voice_asr_effective_url(p, m)
                     })
                 }
                 ModelSlotKind::VoiceTts => {
-                    resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, _, _| {
-                        voice_tts_effective_url(p)
+                    resolve_slot_for_outbound(&db, slot, &forbid_ports, |p, m, _| {
+                        voice_tts_effective_url(p, m)
                     })
                 }
                 _ => Ok(SlotResolution::UseLegacyStandalone),

@@ -295,7 +295,7 @@ pub fn list_models(resolved: &ResolvedListRequest) -> ModelsListResult {
             None,
             presets,
             std::collections::BTreeMap::new(),
-            "已列出千问 / 百炼支持流式语音合成与声音克隆的模型，也可手动填写其他模型名".into(),
+            "已列出千问 / 百炼常用语音合成模型，qwen3-tts-flash 仅支持系统音色，也可手动填写其他模型名".into(),
         );
     }
     if resolved.kind == ProviderKind::Edge {

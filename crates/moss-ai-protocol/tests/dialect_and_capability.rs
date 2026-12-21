@@ -248,16 +248,8 @@ fn model_id_heuristics_cover_40_plus_models_and_never_guess_unknown_tool_use() {
             &[ModelCapability::Asr],
             &[ModelEndpointKind::AudioTranscriptions],
         ),
-        (
-            "fun-asr-realtime",
-            &[ModelCapability::Asr],
-            &[ModelEndpointKind::AudioTranscriptions],
-        ),
-        (
-            "paraformer-v2",
-            &[ModelCapability::Asr],
-            &[ModelEndpointKind::AudioTranscriptions],
-        ),
+        ("fun-asr-realtime", &[ModelCapability::Asr], &[]),
+        ("paraformer-v2", &[ModelCapability::Asr], &[]),
         (
             "qwen3-asr-flash",
             &[ModelCapability::Asr],
@@ -334,7 +326,7 @@ fn model_id_heuristics_cover_40_plus_models_and_never_guess_unknown_tool_use() {
         ),
         (
             "qwen-image-2.0-pro",
-            &[ModelCapability::ImageGen],
+            &[ModelCapability::ImageGen, ModelCapability::ImageEdit],
             &[ModelEndpointKind::DashscopeMultimodal],
         ),
         (
@@ -507,6 +499,11 @@ fn model_id_heuristics_cover_40_plus_models_and_never_guess_unknown_tool_use() {
             expected_caps.len(),
             "model={id} 能力集合不匹配: {:?}",
             p.capabilities
+        );
+        assert_eq!(
+            p.endpoints.len(),
+            expected_eps.len(),
+            "model={id} 端点集合不匹配"
         );
         for ep in expected_eps {
             assert!(
@@ -779,4 +776,100 @@ fn coarse_chat_metadata_enriches_known_families_and_o1_o4_claude4_are_recognized
     assert!(claude4.capabilities.contains(&ModelCapability::ToolUse));
     assert!(claude4.capabilities.contains(&ModelCapability::Vision));
     assert!(claude4.capabilities.contains(&ModelCapability::Reasoning));
+}
+
+#[test]
+fn dashscope_audio_vision_and_image_catalog_respects_protocol_limits() {
+    use ModelCapability::*;
+    for id in [
+        "qwen-image-2.0",
+        "qwen-image-2.1-pro",
+        "qwen-image-3.0",
+        "qwen-image-plus",
+        "wan2.7-image",
+        "wan2.7-image-pro",
+    ] {
+        assert_eq!(infer_from_model_id(id).capabilities, [ImageGen, ImageEdit]);
+        let entry = parse_compat_model_entry(&json!({"id": id, "type":"image"}), false).unwrap();
+        assert_eq!(entry.detected_capabilities, [ImageGen, ImageEdit]);
+    }
+    assert_eq!(
+        infer_from_model_id("z-image-turbo").capabilities,
+        [ImageGen]
+    );
+    assert!(
+        infer_from_model_id("qwen3.8-omni-flash")
+            .capabilities
+            .contains(&Vision)
+    );
+    for (id, kind) in [
+        ("fun-asr-flash-1", "asr"),
+        ("paraformer-v2", "asr"),
+        ("qwen3-asr-flash-realtime", "asr"),
+        ("qwen3-tts-flash-realtime", "tts"),
+        ("tts-1-filetrans", "tts"),
+        ("whisper-filetrans-v2", "asr"),
+    ] {
+        let profile = infer_from_model_id(id);
+        assert!(profile.endpoints.is_empty(), "{id}");
+        assert!(!profile.capabilities.contains(&Vision));
+        let entry = parse_compat_model_entry(&json!({"id": id,"type":kind}), false).unwrap();
+        assert!(entry.supported_endpoints.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn z_image_catalog_and_request_route_share_model_boundaries() {
+    use moss_ai_protocol::image_async_task::{DashScopeImageRoute, resolve_dashscope_image_route};
+
+    for id in ["z-image", "z-image-turbo", "vendor/Z-IMAGE"] {
+        assert_eq!(
+            infer_from_model_id(id).capabilities,
+            [ModelCapability::ImageGen]
+        );
+        let entry =
+            parse_compat_model_entry(&json!({"id":id,"type":"image-to-image"}), false).unwrap();
+        assert_eq!(entry.detected_capabilities, [ModelCapability::ImageGen]);
+        assert!(
+            !entry
+                .supported_endpoints
+                .contains(&ModelEndpointKind::ImagesEdits)
+        );
+        assert_eq!(
+            resolve_dashscope_image_route(id, false).unwrap(),
+            DashScopeImageRoute::SyncZImage
+        );
+        assert!(
+            resolve_dashscope_image_route(id, true)
+                .unwrap_err()
+                .contains("不支持参考改图")
+        );
+    }
+    let id = "z-imagery";
+    assert!(infer_from_model_id(id).capabilities.is_empty());
+    let entry = parse_compat_model_entry(&json!({"id":id,"type":"image-to-image"}), false).unwrap();
+    assert_eq!(entry.detected_capabilities, [ModelCapability::ImageEdit]);
+    assert_eq!(
+        resolve_dashscope_image_route(id, true).unwrap(),
+        DashScopeImageRoute::SyncMultimodal
+    );
+}
+
+#[test]
+fn realtime_omni_is_not_an_http_chat_or_vision_model() {
+    for id in [
+        "qwen3-omni-flash-realtime",
+        "vendor/Qwen2.5-Omni-Realtime-2026",
+        "qwen-omni-realtime",
+    ] {
+        let profile = infer_from_model_id(id);
+        assert!(profile.capabilities.is_empty(), "{id}: {profile:?}");
+        assert!(profile.endpoints.is_empty());
+        let entry = parse_compat_model_entry(&json!({"id": id, "type":"chat"}), false).unwrap();
+        assert!(entry.detected_capabilities.is_empty(), "{id}");
+        assert!(entry.supported_endpoints.is_empty());
+    }
+    let normal = infer_from_model_id("qwen3-omni-flash");
+    assert!(normal.capabilities.contains(&ModelCapability::Chat));
+    assert!(normal.capabilities.contains(&ModelCapability::Vision));
 }

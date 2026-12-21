@@ -285,6 +285,15 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
         rev,
     );
 
+    let (port, hits, bodies, stop, handle) = spawn_recording_openai_stub();
+    let (p_asr, scope_asr, rev) = create_provider(
+        &host,
+        "兼容 Whisper",
+        "openai_compat",
+        &format!("http://127.0.0.1:{port}/v1"),
+        Some("sk-test-whisper"),
+        rev,
+    );
     // 绑定全部语音 5 槽（voice_llm 带单层备用）
     let rev = bind_slot(
         &host,
@@ -333,9 +342,9 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
         "voice_asr",
         json!({
             "mode": "registry_ref",
-            "provider_id": p_ds,
-            "model_id": "qwen3-asr-flash",
-            "expected_binding_scope": scope_ds,
+            "provider_id": p_asr,
+            "model_id": "whisper-1",
+            "expected_binding_scope": scope_asr,
             "extras": {},
         }),
         rev,
@@ -353,6 +362,17 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
         rev,
     );
 
+    let asr = builtin
+        .resolve_cloud_voice_asr(&builtin.settings(), &[])
+        .unwrap()
+        .unwrap()
+        .0;
+    let text = crate::block_on(asr.transcribe(&[0; 320], 16000)).unwrap();
+    assert_eq!(text, "测试通过");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert!(bodies.lock().unwrap()[0].contains("whisper-1"));
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap();
     // 1) 状态视图与 chat_ready 全部按统一账本就绪
     let st = builtin.status();
     assert_eq!(st["mode"], "chat");
@@ -709,7 +729,23 @@ fn spawn_recording_openai_stub() -> (
                     if let Ok(mut list) = bodies_bg.lock() {
                         list.push(body);
                     }
-                    if first_line.contains("/chat/completions") {
+                    if first_line.starts_with("POST /v1/audio/transcriptions ") {
+                        let data = r#"{"text":"测试通过"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                            data.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if first_line.starts_with(
+                        "POST /tenant/api/v1/services/aigc/multimodal-generation/generation ",
+                    ) {
+                        let data = r#"{"output":{"audio":{"data":"AQACAA=="}}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                            data.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    } else if first_line.contains("/chat/completions") {
                         let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"收到\"}}]}\n\ndata: [DONE]\n\n";
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -2000,5 +2036,159 @@ fn typesafe_voice_jev_slot_and_full_voice_jev_filter_with_non_decision_slot_reje
         wrong_prefix_err.message.contains("jev-"),
         "{}",
         wrong_prefix_err.message
+    );
+}
+
+#[test]
+fn dashscope_asr_rejected_on_save_and_for_old_bindings_before_recording_upload() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let (port, hits, bodies, stop, handle) = spawn_recording_openai_stub();
+    let (pid, scope, rev) = create_provider(
+        &host,
+        "百炼识别",
+        "dashscope",
+        &format!("http://127.0.0.1:{port}"),
+        Some("sk-test"),
+        0,
+    );
+    let binding = json!({"mode":"registry_ref","provider_id":pid,"model_id":"qwen3-asr-flash","expected_binding_scope":scope,"extras":{}});
+    let (status, body) = api_json(
+        &host,
+        "PUT",
+        "/api/ai/slots/voice_asr",
+        Some(json!({"binding":binding, "expected_registry_revision":rev})),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("/audio/transcriptions"), "{body}");
+    // 模拟旧版已经落库的绑定，验证升级后未重新保存也不能发送。
+    host.db
+        .lock()
+        .unwrap()
+        .test_connection()
+        .execute(
+            "UPDATE ai_slots SET binding_json = ?1 WHERE slot_kind = 'voice_asr'",
+            [binding.to_string()],
+        )
+        .unwrap();
+    let result = builtin.resolve_cloud_voice_asr(&builtin.settings(), &[]);
+    let Err(err) = result else {
+        panic!("旧百炼识别槽必须拒绝解析");
+    };
+    assert_eq!(err.status, 400);
+    assert!(err.message.contains("/audio/transcriptions"));
+    assert!(
+        !builtin
+            .compute_voice_registry_fingerprint()
+            .voice_asr
+            .outbound_ok
+    );
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(bodies.lock().unwrap().is_empty());
+}
+
+#[test]
+fn dashscope_registry_tts_preserves_tenant_scope_through_synthesis() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let (port, hits, bodies, stop, handle) = spawn_recording_openai_stub();
+    let (pid, scope, rev) = create_provider(
+        &host,
+        "百炼合成",
+        "dashscope",
+        &format!("http://127.0.0.1:{port}/tenant/compatible-mode/v1"),
+        Some("sk-test"),
+        0,
+    );
+    bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": pid,
+            "model_id": "qwen3-tts-flash",
+            "expected_binding_scope": scope,
+            "extras": {"voice": "Cherry", "speed": 1.25}
+        }),
+        rev,
+    );
+    assert!(
+        builtin
+            .compute_voice_registry_fingerprint()
+            .voice_tts
+            .outbound_ok
+    );
+    let (tts, streaming, _, _, _) = builtin
+        .resolve_cloud_voice_tts(&builtin.settings())
+        .unwrap()
+        .unwrap();
+    assert!(streaming);
+    let pcm = crate::block_on(tts.synthesize("木板")).unwrap();
+    stop.store(true, Ordering::Release);
+    handle.join().unwrap();
+    assert_eq!(pcm.samples, [1, 2]);
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let body: Value = serde_json::from_str(&bodies.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        body,
+        json!({"model":"qwen3-tts-flash","input":{"voice":"Cherry","text":"木板"}})
+    );
+}
+
+#[test]
+fn token_plan_relay_tts_is_rejected_on_save_and_for_existing_bindings() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let (pid, scope, rev) = create_provider(
+        &host,
+        "套餐中转",
+        "dashscope",
+        "https://token-plan.relay.example",
+        Some("sk-test"),
+        0,
+    );
+    let binding = json!({
+        "mode": "registry_ref", "provider_id": pid, "model_id": "qwen3-tts-flash",
+        "expected_binding_scope": scope, "extras": {"voice": "Cherry"}
+    });
+    let (status, body) = api_json(
+        &host,
+        "PUT",
+        "/api/ai/slots/voice_tts",
+        Some(json!({"binding":binding, "expected_registry_revision":rev})),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body.to_string().contains("Token Plan"), "{body}");
+
+    // 模拟旧版本的绑定，运行时和指纹检查不能依赖保存入口。
+    let changed = host
+        .db
+        .lock()
+        .unwrap()
+        .test_connection()
+        .execute(
+            "UPDATE ai_slots SET binding_json = ?1 WHERE slot_kind = 'voice_tts'",
+            [binding.to_string()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let Err(err) = builtin.resolve_cloud_voice_tts(&builtin.settings()) else {
+        panic!("套餐中转不能用于语音合成");
+    };
+    assert_eq!(err.status, 400);
+    assert!(err.message.contains("Token Plan 仅支持"), "{}", err.message);
+    assert!(
+        !builtin
+            .compute_voice_registry_fingerprint()
+            .voice_tts
+            .outbound_ok
     );
 }

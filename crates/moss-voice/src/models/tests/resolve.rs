@@ -374,3 +374,68 @@ fn gpt_sovits_resolves_lan_url_prompt_text_and_rejects_public_http() {
             .contains("不支持填 default")
     );
 }
+
+#[test]
+fn dashscope_voice_model_selects_matching_endpoint_and_only_supported_modes() {
+    assert!(DASHSCOPE_TTS_MODELS.contains(&"qwen3-tts-flash"));
+    let mut config = SectionInput {
+        kind: ProviderKind::Dashscope,
+        voice: "Cherry".into(),
+        ..input(
+            "https://relay.example/tenant/compatible-mode/v1",
+            "sk-test",
+            "qwen3-tts-flash",
+        )
+    };
+    for model in [
+        "qwen3-tts-flash",
+        "qwen-tts-latest",
+        "qwen-audio-3.1-tts-flash",
+        "cosyvoice-v3.5-plus",
+    ] {
+        config.model = model.into();
+        let resolved = resolve_builtin(Section::Tts, &config).unwrap().unwrap();
+        let suffix = if model.starts_with("qwen3-") || model.starts_with("qwen-tts") {
+            "aigc/multimodal-generation/generation"
+        } else {
+            "audio/tts/SpeechSynthesizer"
+        };
+        assert_eq!(
+            resolved.url,
+            format!("https://relay.example/tenant/api/v1/services/{suffix}")
+        );
+        assert_eq!(
+            resolve_list_request(Section::Tts, &config).unwrap().url,
+            resolved.url
+        );
+    }
+    config.model = "qwen3-tts-flash-realtime".into();
+    assert!(resolve_builtin(Section::Tts, &config).is_err());
+    assert!(
+        resolve_builtin(
+            Section::Asr,
+            &input("https://dashscope.aliyuncs.com", "sk-test", "whisper-1")
+        )
+        .unwrap_err()
+        .contains("/audio/transcriptions")
+    );
+}
+
+#[test]
+fn dashscope_audio_rejects_third_party_token_plan_host() {
+    let err = validate_dashscope_gateway_and_key(
+        "https://token-plan.relay.example/tenant/v1",
+        "sk-test",
+        "qwen3-tts-flash",
+    )
+    .unwrap_err();
+    assert!(err.contains("Token Plan 套餐端点"), "{err}");
+    assert!(
+        validate_dashscope_gateway_and_key(
+            "https://relay.example/tenant/v1",
+            "sk-test",
+            "qwen3-tts-flash",
+        )
+        .is_ok()
+    );
+}

@@ -20,12 +20,42 @@ use crate::url::dashscope_api_base_url;
 pub enum DashScopeImageRoute {
     /// 既有同步通道：`qwen-image*` / `qwen-image-edit*` → `multimodal-generation/generation`
     SyncMultimodal,
+    /// Z-Image 同步文生图，只接受 size 和 prompt_extend。
+    SyncZImage,
+    /// 万相 2.7 文生图和单图编辑共用异步 messages 接口。
+    AsyncWan27,
     /// 万相 2.6 异步文生图（仅文生图）：`wan2.6-t2i*` → `image-generation/generation`（`input.messages`）
     AsyncWan26T2i,
     /// 万相 2.5 / 2.1 V2 异步文生图（仅文生图）：`wan2.5-t2i-preview` / `wanx2.1-t2i-*` → `text2image/image-synthesis`（`input.prompt`）
     AsyncWanV2T2i,
     /// 万相异步图像编辑（仅改图）：`wanx2.1-imageedit*` → `image2image/image-synthesis`
     AsyncWanImageEdit,
+}
+
+pub(crate) fn is_z_image(base: &str) -> bool {
+    base == "z-image" || base.starts_with("z-image-")
+}
+
+pub(crate) fn is_wan27_image(base: &str) -> bool {
+    let Some(suffix) = base.strip_prefix("wan2.7-image") else {
+        return false;
+    };
+    let suffix = suffix.strip_prefix("-pro").unwrap_or(suffix);
+    if suffix.is_empty() {
+        return true;
+    }
+    // 只接受日期快照，不能把同前缀的未知型号误当付费生图模型。
+    let Some(date) = suffix.strip_prefix('-') else {
+        return false;
+    };
+    match date.len() {
+        4 | 6 | 8 => date.bytes().all(|b| b.is_ascii_digit()),
+        10 => date.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b'-',
+            _ => byte.is_ascii_digit(),
+        }),
+        _ => false,
+    }
 }
 
 /// 按确切模型版本与操作类型（生成 vs 改图）决定百炼生图路线；未知 `wan*`/`flux*` 或操作错配立即拒绝。
@@ -39,9 +69,20 @@ pub fn resolve_dashscope_image_route(
     if base.starts_with("qwen-image") {
         return Ok(DashScopeImageRoute::SyncMultimodal);
     }
+    if is_wan27_image(base) {
+        return Ok(DashScopeImageRoute::AsyncWan27);
+    }
+    if is_z_image(base) {
+        if is_edit {
+            return Err(format!(
+                "模型 {raw_model} 仅支持文生图，不支持参考改图；请改选 qwen-image*、wan2.7-image* 或 wanx2.1-imageedit"
+            ));
+        }
+        return Ok(DashScopeImageRoute::SyncZImage);
+    }
     if base == "wan2.6-t2i" || base.starts_with("wan2.6-t2i-") {
         if is_edit {
-            return Err("模型 wan2.6-t2i 仅支持文生图，不支持参考改图；请改用 qwen-image-edit* 或 wanx2.1-imageedit".into());
+            return Err("模型 wan2.6-t2i 仅支持文生图，不支持参考改图；请改用 qwen-image-edit*、wan2.7-image* 或 wanx2.1-imageedit".into());
         }
         return Ok(DashScopeImageRoute::AsyncWan26T2i);
     }
@@ -51,7 +92,7 @@ pub fn resolve_dashscope_image_route(
     {
         if is_edit {
             return Err(format!(
-                "模型 {raw_model} 仅支持文生图，不支持参考改图；请改用 qwen-image-edit* 或 wanx2.1-imageedit"
+                "模型 {raw_model} 仅支持文生图，不支持参考改图；请改用 qwen-image-edit*、wan2.7-image* 或 wanx2.1-imageedit"
             ));
         }
         return Ok(DashScopeImageRoute::AsyncWanV2T2i);
@@ -66,7 +107,7 @@ pub fn resolve_dashscope_image_route(
     }
     if base.starts_with("wan") || base.starts_with("flux") {
         return Err(format!(
-            "尚未适配异步生图模型「{raw_model}」的协议端点，请选用已支持的 qwen-image*、wan2.6-t2i、wan2.5-t2i-preview、wanx2.1-t2i-* 或 wanx2.1-imageedit"
+            "尚未适配异步生图模型「{raw_model}」的协议端点，请选用已支持的 qwen-image*、wan2.7-image*、z-image-turbo、wan2.6-t2i、wan2.5-t2i-preview、wanx2.1-t2i-* 或 wanx2.1-imageedit"
         ));
     }
     // 其余未命名的自定义模型默认沿用既有同步通道（保持旧兼容，不猜测异步端点）
@@ -129,10 +170,10 @@ pub fn dashscope_async_submit_url(base_url: &str, route: DashScopeImageRoute) ->
     let api_base = dashscope_api_base_url(base_url);
     let trimmed = api_base.trim_end_matches('/');
     match route {
-        DashScopeImageRoute::SyncMultimodal => {
+        DashScopeImageRoute::SyncMultimodal | DashScopeImageRoute::SyncZImage => {
             format!("{trimmed}/services/aigc/multimodal-generation/generation")
         }
-        DashScopeImageRoute::AsyncWan26T2i => {
+        DashScopeImageRoute::AsyncWan26T2i | DashScopeImageRoute::AsyncWan27 => {
             format!("{trimmed}/services/aigc/image-generation/generation")
         }
         DashScopeImageRoute::AsyncWanV2T2i => {
@@ -164,6 +205,17 @@ pub fn build_dashscope_async_submit_body(
 ) -> Result<Value, String> {
     let (w, h) = size_hint.unwrap_or((1.0, 1.0));
     match route {
+        DashScopeImageRoute::AsyncWan27 => {
+            let (content, size) = match reference_png_data_url {
+                Some(image) => (json!([{"image": image}, {"text": prompt}]), "1K"),
+                None => (json!([{"text": prompt}]), "1024*1024"),
+            };
+            Ok(json!({
+                "model": model,
+                "input": {"messages": [{"role": "user", "content": content}]},
+                "parameters": {"n": 1, "size": size, "watermark": false}
+            }))
+        }
         DashScopeImageRoute::AsyncWan26T2i => Ok(json!({
             "model": model,
             "input": {
@@ -207,7 +259,9 @@ pub fn build_dashscope_async_submit_body(
                 }
             }))
         }
-        DashScopeImageRoute::SyncMultimodal => Err("同步多模态模型不走异步提交构造器".into()),
+        DashScopeImageRoute::SyncMultimodal | DashScopeImageRoute::SyncZImage => {
+            Err("同步多模态模型不走异步提交构造器".into())
+        }
     }
 }
 
@@ -304,14 +358,14 @@ pub fn parse_dashscope_poll_response(
         "RUNNING" => Ok(AsyncTaskPollStep::Running),
         "SUCCEEDED" => {
             let link = match route {
-                DashScopeImageRoute::AsyncWan26T2i => val
+                DashScopeImageRoute::AsyncWan26T2i | DashScopeImageRoute::AsyncWan27 => val
                     .pointer("/output/choices/0/message/content")
                     .and_then(Value::as_array)
                     .and_then(|items| items.iter().find_map(|item| item.get("image")?.as_str())),
                 DashScopeImageRoute::AsyncWanV2T2i | DashScopeImageRoute::AsyncWanImageEdit => {
                     val.pointer("/output/results/0/url").and_then(Value::as_str)
                 }
-                DashScopeImageRoute::SyncMultimodal => None,
+                DashScopeImageRoute::SyncMultimodal | DashScopeImageRoute::SyncZImage => None,
             };
             let Some(raw) = link.map(str::trim).filter(|s| !s.is_empty()) else {
                 return Err("百炼异步任务已完成但未返回图片链接".into());

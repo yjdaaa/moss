@@ -82,6 +82,22 @@ export function DrawAiSettingsPanel({ status, onSaved, onOpenRegistry }) {
       setMessage("已保存");
       onSaved?.(res.data.result);
     });
+  const enableMasterNow = () =>
+    run("save", async () => {
+      const nextSettings = { ...settings, ...draft, enabled: true };
+      const payload = { settings: nextSettings };
+      if (apiKey.trim()) payload.api_key = apiKey.trim();
+      const res = await postJson("/api/draw/ai-settings", payload);
+      if (!res.ok || !res.data?.success) {
+        setMessage(`开启失败：${drawAiErrorMessage(res)}`);
+        return;
+      }
+      if (apiKey.trim()) setModels([]);
+      setApiKey("");
+      setDraft((prev) => ({ ...prev, enabled: true }));
+      setMessage("已开启 AI 生图");
+      onSaved?.(res.data.result);
+    });
   const deleteKey = () =>
     run("delete", async () => {
       const payload = { delete_api_key: true };
@@ -220,12 +236,14 @@ export function DrawAiSettingsPanel({ status, onSaved, onOpenRegistry }) {
         <p className="wb-stale-notice" role="note">已切换服务，请重新填写密钥，或删除旧密钥后保存。</p>
       ) : null}
       <label className="draw-ai-field">
-        <span>生图模型</span>
+        <span>{imageBoundToRegistry ? `生图模型（已由统一账号接管：${status?.draw_image?.model || "—"}）` : "生图模型"}</span>
         <input
           type="text"
           id="draw-ai-image-model"
           list="draw-ai-image-models"
           value={draft.image_model || ""}
+          disabled={Boolean(busy) || imageBoundToRegistry}
+          title={imageBoundToRegistry ? "生图通道已由统一账号接管，请在「账号与模型」中修改" : undefined}
           placeholder={`例如 ${provider.imageModel}`}
           onChange={(e) => update("image_model", e.target.value)}
         />
@@ -236,22 +254,26 @@ export function DrawAiSettingsPanel({ status, onSaved, onOpenRegistry }) {
         </datalist>
       </label>
       <label className="draw-ai-field">
-        <span>改图模型（留空用生图模型）</span>
+        <span>{editBoundToRegistry ? `改图模型（已由统一账号接管：${status?.draw_edit?.model || status?.draw_image?.model || "—"}）` : "改图模型（留空用生图模型）"}</span>
         <input
           type="text"
           id="draw-ai-edit-model"
           list="draw-ai-image-models"
           value={draft.edit_model || ""}
+          disabled={Boolean(busy) || editBoundToRegistry}
+          title={editBoundToRegistry ? "改图通道已由统一账号接管，请在「账号与模型」中修改" : undefined}
           placeholder={`例如 ${provider.editModel}`}
           onChange={(e) => update("edit_model", e.target.value)}
         />
       </label>
       <label className="draw-ai-field">
-        <span>SVG 文本模型（几何标牌与一句话微调）</span>
+        <span>{textBoundToRegistry ? `SVG 文本模型（已由统一账号接管：${status?.draw_text?.model || "—"}）` : "SVG 文本模型（几何标牌与一句话微调）"}</span>
         <input
           type="text"
           id="draw-ai-svg-model"
           value={draft.svg_model || ""}
+          disabled={Boolean(busy) || textBoundToRegistry}
+          title={textBoundToRegistry ? "文本与微调通道已由统一账号接管，请在「账号与模型」中修改" : undefined}
           list={provider.id === "openrouter" ? undefined : "draw-ai-image-models"}
           placeholder={`例如 ${provider.textModel}`}
           onChange={(e) => update("svg_model", e.target.value)}
@@ -305,6 +327,7 @@ export function DrawAiSettingsPanel({ status, onSaved, onOpenRegistry }) {
       <DrawAiRegistryChannelBanner
         status={status}
         onOpenRegistry={canOpenRegistry && !showRegistryPrimaryGuide && !showLegacyMigrationNotice ? onOpenRegistry : undefined}
+        onEnableDrawAi={!settings.enabled && !needsNewKey && !busy ? enableMasterNow : undefined}
       />
       {showRegistryPrimaryGuide ? (
         <div className="ai-registry-banner" id="draw-ai-registry-guide" role="region" aria-label="账号与模型入口">

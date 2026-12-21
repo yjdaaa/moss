@@ -198,6 +198,14 @@ pub fn is_alibaba_llm_url(url: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub fn is_token_plan_host(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|parsed| {
+        parsed
+            .host_str()
+            .is_some_and(|host| host.starts_with("token-plan."))
+    })
+}
+
 /// 判断是否为千问 / 百炼 Token Plan 套餐端点。
 pub fn is_alibaba_token_plan_url(url: &str) -> bool {
     let cleaned = clean_url_input(url);
@@ -422,6 +430,51 @@ pub fn dashscope_api_base_url(input: &str) -> String {
     };
     let prefix = strip_dashscope_protocol_suffixes(parsed.path(), true);
     format!("{origin}{prefix}/api/v1")
+}
+
+/// 录音上传和 HTTP 合成均不能代替实时会话或文件转写协议。
+pub fn validate_http_audio_model(model: &str) -> Result<(), &'static str> {
+    let lower = model.to_ascii_lowercase();
+    if lower.contains("-realtime") || lower.contains("-filetrans") {
+        return Err(
+            "实时（-realtime）和文件转写（-filetrans）模型需要专用协议，当前语音识别和合成槽位不支持",
+        );
+    }
+    Ok(())
+}
+
+pub fn validate_whisper_endpoint(
+    protocol: ProviderProtocolFamily,
+    base_url: &str,
+) -> Result<(), &'static str> {
+    if protocol == ProviderProtocolFamily::DashScope
+        || Url::parse(base_url).is_ok_and(|url| {
+            url.host_str()
+                .is_some_and(|host| is_alibaba_compat_host(host.trim_end_matches('.')))
+        })
+    {
+        return Err(
+            "阿里云百炼不提供 OpenAI /audio/transcriptions 录音识别端点，暂不支持 qwen3-asr-flash-realtime、fun-asr-flash-* 等原生协议。请改用本地 Qwen3-ASR、支持 Whisper /audio/transcriptions 的服务商或豆包流式识别",
+        );
+    }
+    Ok(())
+}
+
+pub fn is_dashscope_multimodal_tts_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let base = lower.rsplit('/').next().unwrap_or_default();
+    (matches!(base, "qwen3-tts" | "qwen-tts")
+        || base.starts_with("qwen3-tts-")
+        || base.starts_with("qwen-tts-"))
+        && validate_http_audio_model(base).is_ok()
+}
+
+pub fn dashscope_tts_url_for_model(input: &str, model: &str) -> String {
+    if is_dashscope_multimodal_tts_model(model) {
+        dashscope_multimodal_url(input)
+    } else {
+        dashscope_tts_url(input)
+    }
 }
 
 pub fn dashscope_tts_url(input: &str) -> String {

@@ -977,17 +977,30 @@ try {
   assert.equal(registry.slots.voice_llm?.fallback?.model_id, "qwen-plus");
   assert.equal(registry.slots.voice_llm?.fallback?.cloud_egress_confirmed, true);
 
-  // 绑定 voice_tts：校验音色与语速 extras 透传
+  // 绑定 voice_tts：校验支持调语速模型的音色与语速 extras 透传，以及 qwen3-tts-flash 固定语速禁用态与提示
   await page.locator("#ai-slot-toggle-voice_tts").click();
   await page.locator("#ai-slot-mode-voice_tts").selectOption("registry_ref");
   await page.locator("#ai-slot-provider-voice_tts").selectOption("p_imported_ds");
-  await page.locator("#ai-slot-model-voice_tts").fill("qwen3-tts-flash");
-  await page.locator("#ai-slot-voice-voice_tts").fill("Cherry");
+  await page.locator("#ai-slot-model-voice_tts").fill("qwen-audio-3.1-tts-flash");
+  await page.locator("#ai-slot-voice-voice_tts").fill("longanhuan_v3.1");
   await page.locator("#ai-slot-speed-voice_tts").fill("1.2");
   await page.locator("#ai-slot-save-voice_tts").click();
   await page.locator("#ai-reg-message").waitFor({ state: "visible" });
-  assert.equal(registry.slots.voice_tts?.extras?.voice, "Cherry");
+  assert.equal(registry.slots.voice_tts?.extras?.voice, "longanhuan_v3.1");
   assert.equal(registry.slots.voice_tts?.extras?.speed, 1.2);
+
+  await page.locator("#ai-slot-model-voice_tts").fill("qwen3-tts-flash");
+  assert.equal(
+    await page.locator("#ai-slot-speed-voice_tts").isDisabled(),
+    true,
+    "百炼 qwen3-tts-flash 不支持语速调节，语速输入框须处于禁用态",
+  );
+  await page.locator("#ai-slot-tts-note-voice_tts").waitFor({ state: "visible" });
+  assert.match(
+    (await page.locator("#ai-slot-tts-note-voice_tts").textContent()) || "",
+    /语速调节不生效/,
+  );
+  await page.locator("#ai-slot-reset-voice_tts").click();
 
   // 12) P0 第 2/3 轮前端轮询回归：
   // 12a) pending 期间持续轮询（至少 2 次同修订号 pending → 第 3 次落地）且绝不覆盖用户正在其他槽位输入的未保存草稿；

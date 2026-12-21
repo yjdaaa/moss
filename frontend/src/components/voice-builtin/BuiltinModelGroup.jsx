@@ -26,6 +26,7 @@ import {
   canSaveSection,
   chatOnlyAudioGatewayError,
   dashscopeClonedVoicesKey,
+  dashscopeTtsSpeedNote,
   emptyForm,
   filterModelOptions,
   finalUrl,
@@ -190,9 +191,10 @@ function BuiltinModelGroup({ section, builtin }) {
       ? remoteModels.modelSections
       : cachedModels?.modelSections || null
     : null;
+  const filterKind = form.kind || "openai";
   const allOptions = useMemo(
-    () => filterModelOptions(rawOptions, "", false, { section, modelSections }),
-    [rawOptions, section, modelSections],
+    () => filterModelOptions(rawOptions, "", false, { section, modelSections, kind: filterKind, url: form.url }),
+    [rawOptions, section, modelSections, filterKind, form.url],
   );
   const matchedOptions = useMemo(
     () => allOptions.filter((item) => item.sections?.includes(section)),
@@ -205,8 +207,8 @@ function BuiltinModelGroup({ section, builtin }) {
   const onlyMatched = !presetKind && !showAllModels && anyClassified;
   const scopedOptions = onlyMatched ? matchedOptions : allOptions;
   const filteredOptions = useMemo(
-    () => filterModelOptions(rawOptions, form.model, filtering, { section, onlyMatched, modelSections }),
-    [rawOptions, form.model, filtering, section, onlyMatched, modelSections],
+    () => filterModelOptions(rawOptions, form.model, filtering, { section, onlyMatched, modelSections, kind: filterKind, url: form.url }),
+    [rawOptions, form.model, filtering, section, onlyMatched, modelSections, filterKind, form.url],
   );
   const baseVoiceOptions = section === "tts" ? ttsVoiceOptionsFor(form) : [];
   const canCloneVoice = section === "tts" && canCloneDashscopeModel(form);
@@ -1544,11 +1546,30 @@ function BuiltinModelGroup({ section, builtin }) {
         )}
       </div>
     ));
+  const fixedSpeedNote = section === "tts" ? dashscopeTtsSpeedNote(form) : "";
   const speedField =
     section === "tts" && (
       <label>
-        <span>{doubao || dashscope || edge || gptSovits ? "语速（0.5 ~ 2.0）" : "语速（0.25 ~ 4.0）"}</span>
-        <input className="text-input" disabled={cloning} inputMode="decimal" value={form.speed} onChange={(e) => update("speed", e.target.value)} />
+        <span>
+          {fixedSpeedNote
+            ? "语速（当前模型固定语速）"
+            : doubao || dashscope || edge || gptSovits
+              ? "语速（0.5 ~ 2.0）"
+              : "语速（0.25 ~ 4.0）"}
+        </span>
+        <input
+          className="text-input"
+          disabled={cloning || Boolean(fixedSpeedNote)}
+          title={fixedSpeedNote || undefined}
+          inputMode="decimal"
+          value={form.speed}
+          onChange={(e) => update("speed", e.target.value)}
+        />
+        {fixedSpeedNote ? (
+          <small className="voice-muted" id={n("model-speed-note")}>
+            {fixedSpeedNote}
+          </small>
+        ) : null}
       </label>
     );
   const promptField =
@@ -1708,7 +1729,7 @@ function BuiltinModelGroup({ section, builtin }) {
         </div>
         <div className="voice-final mono">
           {entry?.configured && !dirty ? "已保存接口地址：" : "将请求的接口地址："}
-          {gatewayAudioErr ? `—（当前服务商不支持${current.label}接口）` : finalUrl(section, form.url, form.kind) || "—"}
+          {gatewayAudioErr ? `—（当前服务商不支持${current.label}接口）` : finalUrl(section, form.url, form.kind, form.model) || "—"}
         </div>
       </AdvancedFold>
       {gatewayAudioErr && (

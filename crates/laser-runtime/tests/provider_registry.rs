@@ -2073,3 +2073,125 @@ fn legacy_import_detects_typesafe_strips_systemone_and_never_crosses_openrouter_
     assert_eq!(resolved.endpoint, TYPESAFE_SYSTEMONE_URL);
     assert_eq!(resolved.api_key(), Some("ts-imported-own-key"));
 }
+
+#[test]
+fn audio_and_dashscope_image_slot_guards_reject_invalid_bindings_atomically() {
+    use ModelSlotKind::{DrawImage, VoiceAsr, VoiceTts};
+    use ProviderProtocolFamily::{DashScope, OpenAiCompat};
+    for (protocol, url, key, slot, model, reason) in [
+        (
+            DashScope,
+            "https://token-plan.maas.qianwenaiapi.com",
+            "sk-test",
+            DrawImage,
+            "wan2.7-image",
+            "Token Plan",
+        ),
+        (
+            DashScope,
+            "https://token-plan.relay.example",
+            "sk-test",
+            DrawImage,
+            "qwen-image-plus",
+            "Token Plan",
+        ),
+        (
+            DashScope,
+            "https://relay.example",
+            "sk-sp-test",
+            DrawImage,
+            "z-image-turbo",
+            "sk-sp-",
+        ),
+        (
+            DashScope,
+            "https://relay.example",
+            "sk-test",
+            VoiceAsr,
+            "qwen3-asr-flash",
+            "/audio/transcriptions",
+        ),
+        (
+            OpenAiCompat,
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "sk-test",
+            VoiceAsr,
+            "whisper-1",
+            "/audio/transcriptions",
+        ),
+        (
+            OpenAiCompat,
+            "https://maas.qianwenaiapi.com",
+            "sk-test",
+            VoiceAsr,
+            "fun-asr-flash-1",
+            "/audio/transcriptions",
+        ),
+        (
+            OpenAiCompat,
+            "https://relay.example",
+            "sk-test",
+            VoiceAsr,
+            "qwen3-asr-flash-realtime",
+            "-realtime",
+        ),
+        (
+            OpenAiCompat,
+            "https://relay.example",
+            "sk-test",
+            VoiceAsr,
+            "paraformer-filetrans-v2",
+            "-filetrans",
+        ),
+        (
+            OpenAiCompat,
+            "https://relay.example",
+            "sk-test",
+            VoiceTts,
+            "tts-1-filetrans",
+            "-filetrans",
+        ),
+        (
+            DashScope,
+            "https://relay.example",
+            "sk-test",
+            VoiceTts,
+            "qwen3-tts-flash-realtime",
+            "-realtime",
+        ),
+        (
+            DashScope,
+            "https://relay.example",
+            "sk-sp-test",
+            VoiceTts,
+            "qwen3-tts-flash",
+            "sk-sp-",
+        ),
+        (
+            OpenAiCompat,
+            "https://relay.example",
+            "sk-sp-test",
+            VoiceAsr,
+            "whisper-1",
+            "sk-sp-",
+        ),
+    ] {
+        let db = open_db();
+        let mut input = sample_dashscope_input(0, url, key);
+        input.protocol = protocol;
+        let provider = create_provider(&db, input, 1).unwrap().data.record;
+        let binding = SlotBinding::RegistryRef {
+            provider_id: provider.id,
+            model_id: model.into(),
+            expected_binding_scope: provider.binding_scope,
+            extras: SlotExtras::default(),
+            fallback: None,
+        };
+        let err = set_slot_binding(&db, slot, binding, 1, true, true, 2).unwrap_err();
+        assert!(
+            matches!(&err,ProviderRegistryError::InvalidInput(msg) if msg.contains(reason)),
+            "{model}: {err:?}"
+        );
+        assert_eq!(read_registry_snapshot(&db).unwrap().registry_revision, 1);
+    }
+}

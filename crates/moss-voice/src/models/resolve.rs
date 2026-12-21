@@ -79,7 +79,7 @@ pub fn resolve_list_request(
                     section.label()
                 ));
             }
-            let url = validate_dashscope_gateway_and_key(&input.url, &input.api_key)?;
+            let url = validate_dashscope_gateway_and_key(&input.url, &input.api_key, &input.model)?;
             Ok(ResolvedListRequest {
                 section,
                 kind: ProviderKind::Dashscope,
@@ -367,7 +367,7 @@ pub(super) fn resolve_dashscope(
             section.label()
         ));
     }
-    let url = validate_dashscope_gateway_and_key(&input.url, &input.api_key)?;
+    let url = validate_dashscope_gateway_and_key(&input.url, &input.api_key, &input.model)?;
     let model = input.model.trim();
     let model = if model.is_empty() {
         DASHSCOPE_TTS_MODEL.to_owned()
@@ -375,10 +375,16 @@ pub(super) fn resolve_dashscope(
         model.to_owned()
     };
     let voice = input.voice.trim().to_owned();
+    let bound_model = infer_dashscope_voice_target_model(&voice);
+    if moss_ai_protocol::url::is_dashscope_multimodal_tts_model(&model)
+        && (voice.is_empty() || bound_model.is_some())
+    {
+        return Err("语音合成：该模型仅支持系统音色（如 Cherry），不支持克隆音色".into());
+    }
     if voice.is_empty() {
         return Err("语音合成：请选择系统音色，或点“上传录音克隆音色”生成专属音色".into());
     }
-    if let Some(bound_model) = infer_dashscope_voice_target_model(&voice)
+    if let Some(bound_model) = bound_model
         && !bound_model.eq_ignore_ascii_case(&model)
     {
         return Err(format!(
@@ -479,6 +485,15 @@ pub(super) fn resolve_openai(
     }
     validate_http_url(&url).map_err(|error| format!("{}：{error}", section.label()))?;
     reject_chat_only_audio_gateway(section, &url)?;
+    if section == Section::Asr {
+        moss_ai_protocol::url::validate_whisper_endpoint(
+            moss_ai_protocol::registry::ProviderProtocolFamily::OpenAiCompat,
+            &url,
+        )?;
+    }
+    if matches!(section, Section::Asr | Section::Tts) {
+        moss_ai_protocol::url::validate_http_audio_model(&input.model)?;
+    }
     let model = input.model.trim().to_owned();
     if model.is_empty() {
         return Err(format!("{}：请填写模型名", section.label()));

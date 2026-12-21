@@ -1368,6 +1368,7 @@ async fn guarded_explain(
 }
 
 struct VisionInferenceSuccess {
+    trusted_for_capability_probe: bool,
     clean_text: String,
     generation: u64,
     vision_ms: u64,
@@ -1429,6 +1430,7 @@ async fn run_guarded_vision_inference(
         Ok(Ok(reply)) if !reply.text.trim().is_empty() => {
             let clean_text: String = reply.text.chars().take(2000).collect();
             Ok(VisionInferenceSuccess {
+                trusted_for_capability_probe: reply.trusted_for_capability_probe,
                 clean_text,
                 generation,
                 vision_ms,
@@ -1558,10 +1560,10 @@ async fn commit_history_photo_or_probe(
                 let probe_ok = matches!(
                     tokio::time::timeout(
                         Duration::from_secs(6),
-                        probe_provider.explain("请仅用一句话描述此测试图像。", "image/png", &png),
+                        probe_provider.explain_with_meta("请仅用一句话描述此测试图像。", "image/png", &png),
                     )
                     .await,
-                    Ok(Ok(_))
+                    Ok(Ok(reply)) if reply.trusted_for_capability_probe
                 );
                 if !probe_ok || !auth.is_current().await {
                     return;
@@ -1961,7 +1963,7 @@ async fn explain(
                 permit.device.clone(),
                 captured_session_id.clone(),
                 history_draft,
-                session_still_matches,
+                session_still_matches && ok.trusted_for_capability_probe,
             )
             .await;
             if !permit.current().await {
@@ -2490,7 +2492,7 @@ impl HostLook {
                     context.device_id.clone(),
                     Some(context.session_id.clone()),
                     history_draft,
-                    true,
+                    ok.trusted_for_capability_probe,
                 )
                 .await;
                 if !auth.is_current().await {
@@ -3545,6 +3547,7 @@ mod http_tests {
             calls: Arc<AtomicUsize>,
             reply: &'static str,
             expected_mime: &'static str,
+            trusted: bool,
         }
         impl VisionProvider for ProbingFlagProvider {
             fn explain<'a>(
@@ -3561,11 +3564,26 @@ mod http_tests {
                     Ok(self.reply.into())
                 })
             }
+            fn explain_with_meta<'a>(
+                &'a self,
+                question: &'a str,
+                mime: &'a str,
+                data: &'a [u8],
+            ) -> BoxFuture<'a, Result<VisionReply, VisionFailure>> {
+                Box::pin(async move {
+                    Ok(VisionReply {
+                        text: self.explain(question, mime, data).await?,
+                        usage: None,
+                        trusted_for_capability_probe: self.trusted,
+                    })
+                })
+            }
         }
         struct LazyKeepFactory {
             vision_provider: Arc<dyn VisionProvider>,
             probe_provider: Option<Arc<dyn VisionProvider>>,
             keep_allowed: Arc<AtomicBool>,
+            probe_checks: AtomicUsize,
         }
         impl VisionFactory for LazyKeepFactory {
             fn ready(&self) -> bool {
@@ -3584,6 +3602,7 @@ mod http_tests {
                 self.keep_allowed.load(Ordering::Acquire)
             }
             fn dialog_history_probe(&self) -> Option<Arc<dyn VisionProvider>> {
+                self.probe_checks.fetch_add(1, Ordering::SeqCst);
                 if self.keep_allowed.load(Ordering::Acquire) {
                     None
                 } else {
@@ -3603,9 +3622,11 @@ mod http_tests {
                 flag: flag_a.clone(),
                 calls: calls_a.clone(),
                 reply: "冷启动首图描述",
+                trusted: true,
                 expected_mime: "image/jpeg",
             }),
             probe_provider: None,
+            probe_checks: AtomicUsize::new(0),
             keep_allowed: flag_a.clone(),
         });
         let server_a = VoiceServer::start(
@@ -3648,8 +3669,10 @@ mod http_tests {
                 flag: flag_b.clone(),
                 calls: probe_calls.clone(),
                 reply: "探针通过",
+                trusted: true,
                 expected_mime: "image/png",
             })),
+            probe_checks: AtomicUsize::new(0),
             keep_allowed: flag_b.clone(),
         });
         let server_b = VoiceServer::start(
@@ -3687,6 +3710,42 @@ mod http_tests {
         );
         assert_eq!(kept_b.text, "这是一张测试图片。");
         server_b.stop();
+
+        // 混合错误仍可返回可见回答，但绝不调度后台探针或借用已缓存的 Supports 留图。
+        for already_supported in [false, true] {
+            let factory = Arc::new(LazyKeepFactory {
+                vision_provider: Arc::new(ProbingFlagProvider {
+                    trusted: false,
+                    flag: Arc::new(AtomicBool::new(false)),
+                    calls: Arc::new(AtomicUsize::new(0)),
+                    reply: "混合响应的正文",
+                    expected_mime: "image/jpeg",
+                }),
+                probe_provider: None,
+                keep_allowed: Arc::new(AtomicBool::new(already_supported)),
+                probe_checks: AtomicUsize::new(0),
+            });
+            let server = VoiceServer::start(
+                ServerConfig {
+                    bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    ws_port: 0,
+                    http_port: 0,
+                    vision: Some(factory.clone()),
+                    ..ServerConfig::default()
+                },
+                Arc::new(TestRegistry::new()),
+            )
+            .unwrap();
+            let res = post(
+                server.http_port(),
+                Some(&token()),
+                multipart(&png(), "image/png", false),
+            );
+            assert_eq!(res.status().as_u16(), 200);
+            assert_eq!(factory.probe_checks.load(Ordering::SeqCst), 0);
+            assert!(server.shared.vision_photos.take(DEVICE).is_none());
+            server.stop();
+        }
     }
 
     #[test]
@@ -4360,6 +4419,7 @@ mod http_tests {
                         return Err(err);
                     }
                     Ok(VisionReply {
+                        trusted_for_capability_probe: true,
                         text: "台面有一块椴木板。".into(),
                         usage,
                     })

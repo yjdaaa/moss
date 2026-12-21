@@ -8,6 +8,7 @@ import {
   AI_CAPABILITY_KEYS,
   AI_PROVIDER_PROTOCOLS,
   AI_SLOT_DEFS,
+  DASHSCOPE_BUILTIN_IMAGE_MODELS,
   LOCAL_GATEWAY_PRESETS,
   aiProtocolInfo,
   allowedImageDialectsForProtocol,
@@ -22,9 +23,11 @@ import {
   isProviderAllowedForSlot,
   isReasoningModelSelected,
   isRegistryConflict,
+  normalizeDashscopeProviderBaseUrl,
   providerScopeMayHaveChanged,
   rankSlotModelCandidates,
   selectProviderById,
+  suggestDashscopeProtocolForDraft,
 } from "../src/aiProviders.js";
 import { buildDrawAiGenerateRequest, drawAiReadiness } from "../src/drawAiGenerate.js";
 
@@ -190,7 +193,8 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
     ["draw_text", "voice_llm"],
   );
   assert.deepEqual(allowedProtocolsForSlot("voice_tts"), ["dashscope", "openai_compat", "local_gateway"]);
-  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["dashscope", "openai_compat", "local_gateway"]);
+  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway"]);
+  assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "dashscope" }), false, "voice_asr 排除无 /audio/transcriptions 的百炼协议");
   assert.deepEqual(allowedProtocolsForSlot("laser_feedback"), ["openrouter", "typesafe", "local_gateway"]);
   assert.deepEqual(allowedProtocolsForSlot("voice_jev"), ["openrouter", "typesafe", "local_gateway"]);
   const tsProto = aiProtocolInfo("typesafe");
@@ -297,6 +301,117 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
     );
     assert.doesNotMatch(oneBoundHtml, /draw-ai-legacy-fold/, "仅一项接管时不得折叠另一项仍在使用的旧配置");
     assert.match(oneBoundHtml, /文本与微调.*仍在使用下方旧独立配置/);
+    assert.match(oneBoundHtml, /id="draw-ai-image-model"[^>]*disabled=""/, "已被统一账号接管的生图旧输入框应禁用");
+    assert.match(oneBoundHtml, /id="draw-ai-edit-model"[^>]*disabled=""/, "已被统一账号接管的改图旧输入框应禁用");
+    assert.doesNotMatch(oneBoundHtml, /id="draw-ai-svg-model"[^>]*disabled=""/, "未接管的 SVG 文本模型输入框保持可编辑");
+});
+
+test("百炼新增生图预设、远端刷新能力防冲掉、openai_compat 百炼域名切换引导与 !enabled 非假就绪状态", async () => {
+  const presetMap = new Map(DASHSCOPE_BUILTIN_IMAGE_MODELS.map((m) => [m.id, m.detected_capabilities]));
+  for (const id of [
+    "qwen-image-2.0-pro",
+    "qwen-image-3.0-pro",
+    "qwen-image-3.0",
+    "qwen-image-2.1-pro",
+    "qwen-image-plus",
+    "wan2.7-image-pro",
+    "wan2.7-image",
+  ]) {
+    assert.deepEqual(presetMap.get(id), ["image_gen", "image_edit"], `${id} 应标注生图+改图`);
+  }
+  assert.deepEqual(presetMap.get("z-image-turbo"), ["image_gen"], "z-image-turbo 仅支持生图，不得标注 image_edit");
+
+  // 远端刷新返回缺少 image_edit 或空 detected_capabilities 时，不得冲掉内置预设已标注的能力
+  const refreshedProv = {
+    id: "p_ds_refresh",
+    protocol: "dashscope",
+    models: [
+      { id: "qwen-image-2.0-pro", detected_capabilities: ["image_gen"], capability_overrides: null },
+      { id: "wan2.7-image-pro", detected_capabilities: ["image_gen"], capability_overrides: null },
+      { id: "z-image-turbo", detected_capabilities: [], capability_overrides: null },
+    ],
+  };
+  const rankedGen = rankSlotModelCandidates("draw_image", refreshedProv, { forEdit: false });
+  assert.match(rankedGen.find((m) => m.id === "qwen-image-2.0-pro")?.label || "", /可改图/, "刷新目录缺 image_edit 时不应冲掉内置改图标签");
+  assert.match(rankedGen.find((m) => m.id === "wan2.7-image-pro")?.label || "", /可改图/);
+  const zTurboGen = rankedGen.find((m) => m.id === "z-image-turbo");
+  assert.match(zTurboGen?.label || "", /（生图）/, "刷新目录空能力时 z-image-turbo 仍保留内置生图标签");
+  assert.doesNotMatch(zTurboGen?.label || "", /可改图/);
+
+  const rankedEdit = rankSlotModelCandidates("draw_image", refreshedProv, { forEdit: true });
+  const editIdxWan27 = rankedEdit.findIndex((m) => m.id === "wan2.7-image-pro");
+  const editIdxZTurbo = rankedEdit.findIndex((m) => m.id === "z-image-turbo");
+  assert.ok(editIdxWan27 >= 0 && editIdxZTurbo > editIdxWan27, "改图候选排序中 wan2.7-image-pro 必须排在仅文生图的 z-image-turbo 之前");
+
+  // 百炼按量域名在 openai_compat 下的非阻断协议切换引导（排除 token-plan.*）
+  for (const [raw, expectedBase] of [
+    ["https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com"],
+    ["https://dashscope-intl.aliyuncs.com/v1/", "https://dashscope-intl.aliyuncs.com"],
+    ["https://maas.qianwenaiapi.com/compatible-mode/v1/models", "https://maas.qianwenaiapi.com"],
+    ["https://ws-01.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", "https://ws-01.cn-beijing.maas.aliyuncs.com"],
+    ["https://ap-southeast-1.maas.qwencloudapi.com/v1", "https://ap-southeast-1.maas.qwencloudapi.com"],
+  ]) {
+    assert.equal(normalizeDashscopeProviderBaseUrl(raw), expectedBase);
+    const suggestion = suggestDashscopeProtocolForDraft({ protocol: "openai_compat", base_url: raw });
+    assert.ok(suggestion, `${raw} 应提示切换为百炼协议`);
+    assert.equal(suggestion.suggestedProtocol, "dashscope");
+    assert.equal(suggestion.suggestedBaseUrl, expectedBase);
+  }
+  assert.equal(
+    suggestDashscopeProtocolForDraft({
+      protocol: "openai_compat",
+      base_url: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    }),
+    null,
+    "Token Plan 套餐域名仅支持对话，不得引导切换为百炼生图/语音协议",
+  );
+  assert.equal(
+    suggestDashscopeProtocolForDraft({ protocol: "dashscope", base_url: "https://dashscope.aliyuncs.com" }),
+    null,
+  );
+  assert.equal(
+    suggestDashscopeProtocolForDraft({ protocol: "openai_compat", base_url: "https://api.openai.com/v1" }),
+    null,
+  );
+
+  // DrawAiRegistryChannelBanner：呈现 draw_edit 状态，且 !enabled 时不显示“已就绪”
+  const server = await getViteSsrServer();
+  const { DrawAiRegistryChannelBanner } = await server.ssrLoadModule(
+    "/src/components/draw/AiProviderRegistryPanel.jsx",
+  );
+
+  const zImageEnabledHtml = renderToStaticMarkup(
+    React.createElement(DrawAiRegistryChannelBanner, {
+      status: {
+        settings: { enabled: true },
+        draw_image: { binding_mode: "registry_ref", provider_name: "阿里云百炼", model: "z-image-turbo", readiness: "ready" },
+        draw_edit: {
+          binding_mode: "registry_ref",
+          provider_name: "阿里云百炼",
+          model: "z-image-turbo",
+          readiness: "invalid",
+          reason: "z-image-turbo 仅支持文生图，不支持参考改图",
+        },
+        draw_text: { binding_mode: "legacy_standalone", readiness: "unconfigured" },
+      },
+    }),
+  );
+  assert.match(zImageEnabledHtml, /生图：[\s\S]*?z-image-turbo · 已就绪/);
+  assert.match(zImageEnabledHtml, /改图：[\s\S]*?配置失效（z-image-turbo 仅支持文生图，不支持参考改图）/, "必须清晰呈现 draw_edit 不支持的原因");
+
+  const masterOffHtml = renderToStaticMarkup(
+    React.createElement(DrawAiRegistryChannelBanner, {
+      status: {
+        settings: { enabled: false },
+        draw_image: { binding_mode: "registry_ref", provider_name: "阿里云百炼", model: "qwen-image-3.0-pro", readiness: "ready" },
+        draw_edit: { binding_mode: "registry_ref", provider_name: "阿里云百炼", model: "qwen-image-3.0-pro", readiness: "ready" },
+      },
+      onEnableDrawAi() {},
+    }),
+  );
+  assert.doesNotMatch(masterOffHtml, /已就绪/, "总开关关闭时严禁显示令人误解的「已就绪」");
+  assert.match(masterOffHtml, /已绑定（待开启下方 AI 生图总开关）/);
+  assert.match(masterOffHtml, /id="draw-ai-banner-enable-btn"/);
 });
 
 test("Phase 3 生图协议方言过滤与 request_id 生成严格对齐后端契约", () => {

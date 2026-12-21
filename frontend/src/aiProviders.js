@@ -102,8 +102,14 @@ export const AI_CAPABILITY_KEYS = Object.freeze(Object.keys(AI_CAPABILITY_LABELS
 /** 百炼 `/compatible-mode/v1/models` 不返回原生图片模型时的内置置顶预设（规划 §3.2）。 */
 export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
   { id: "qwen-image-2.0-pro", display_name: "通义千问图像 2.0 Pro（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
+  { id: "qwen-image-3.0-pro", display_name: "通义千问图像 3.0 Pro（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
+  { id: "qwen-image-3.0", display_name: "通义千问图像 3.0（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
+  { id: "qwen-image-2.1-pro", display_name: "通义千问图像 2.1 Pro（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
   { id: "qwen-image-plus", display_name: "通义千问图像 Plus（同步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
   { id: "qwen-image-edit", display_name: "通义千问图像编辑（同步改图）", detected_capabilities: ["image_edit"], capability_overrides: null },
+  { id: "wan2.7-image-pro", display_name: "万相 2.7 Image Pro（异步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
+  { id: "wan2.7-image", display_name: "万相 2.7 Image（异步生图/改图）", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null },
+  { id: "z-image-turbo", display_name: "Z-Image Turbo（同步文生图）", detected_capabilities: ["image_gen"], capability_overrides: null },
   { id: "wan2.6-t2i", display_name: "万相 2.6 文生图（异步）", detected_capabilities: ["image_gen"], capability_overrides: null },
   { id: "wan2.5-t2i-preview", display_name: "万相 2.5 文生图（异步）", detected_capabilities: ["image_gen"], capability_overrides: null },
   { id: "wanx2.1-imageedit", display_name: "万相 2.1 图像编辑（异步改图）", detected_capabilities: ["image_edit"], capability_overrides: null },
@@ -193,7 +199,7 @@ export const AI_SLOT_DEFS = Object.freeze([
     id: "voice_asr",
     group: "voice",
     label: "语音识别 ASR",
-    hint: "云端语音转文字（百炼 / OpenAI 兼容 / 本机网关，本地优先）",
+    hint: "云端语音转文字（OpenAI 兼容 / 本机网关，本地优先）",
     requiredCap: "asr",
     supportsEditModel: false,
     supportsFallback: false,
@@ -220,13 +226,92 @@ export function allowedProtocolsForSlot(slotId) {
     case "voice_jev":
       return ["openrouter", "typesafe", "local_gateway"];
     case "voice_tts":
-    case "voice_asr":
       return ["dashscope", "openai_compat", "local_gateway"];
+    case "voice_asr":
+      return ["openai_compat", "local_gateway"];
     case "voice_llm":
     case "voice_vision":
       return ["openrouter", "dashscope", "openai_compat", "local_gateway"];
     default:
       return AI_PROVIDER_PROTOCOLS.map((p) => p.id).filter((id) => id !== "typesafe");
+  }
+}
+
+function isAlibabaPaygHostname(hostname) {
+  const lower = String(hostname || "").toLowerCase();
+  if (!lower || lower.startsWith("token-plan.")) return false;
+  return (
+    lower === "dashscope.aliyuncs.com"
+    || lower === "dashscope-intl.aliyuncs.com"
+    || lower === "qianwenaiapi.com"
+    || lower.endsWith(".qianwenaiapi.com")
+    || lower === "qwencloudapi.com"
+    || lower.endsWith(".qwencloudapi.com")
+    || lower === "maas.aliyuncs.com"
+    || lower.endsWith(".maas.aliyuncs.com")
+  );
+}
+
+/** 规范化阿里云百炼账号基础地址（剥离兼容层或单接口后缀，保留专属工作空间主机与自定义路径前缀）。 */
+export function normalizeDashscopeProviderBaseUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim().replace(/\/+$/, "");
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return "https://dashscope.aliyuncs.com";
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return trimmed;
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash || !parsed.hostname) {
+    return trimmed;
+  }
+  let path = parsed.pathname.replace(/\/+$/, "");
+  for (const opSuffix of [
+    "/services/audio/tts/SpeechSynthesizer",
+    "/services/audio/tts/speechsynthesizer",
+    "/services/audio/tts/customization",
+    "/services/aigc/multimodal-generation/generation",
+    "/services/aigc/image-generation/generation",
+    "/services/aigc/text2image/image-synthesis",
+    "/services/aigc/image2image/image-synthesis",
+    "/chat/completions",
+    "/audio/transcriptions",
+    "/audio/speech",
+    "/models",
+  ]) {
+    if (path.endsWith(opSuffix)) {
+      path = path.slice(0, -opSuffix.length).replace(/\/+$/, "");
+      break;
+    }
+  }
+  for (const verSuffix of ["/compatible-mode/v1", "/api/v1", "/v1"]) {
+    if (path.endsWith(verSuffix)) {
+      path = path.slice(0, -verSuffix.length).replace(/\/+$/, "");
+      break;
+    }
+  }
+  return `${parsed.origin}${path}`;
+}
+
+/**
+ * 当用户在账号草稿中选择 `openai_compat` 但输入了阿里云百炼按量域名（排除 `token-plan.*`）时，
+ * 返回非阻断引导文案与一键切换后的规范化 `dashscope` 地址。
+ */
+export function suggestDashscopeProtocolForDraft(draft) {
+  if (!draft || draft.protocol !== "openai_compat") return null;
+  const raw = String(draft.base_url || "").trim();
+  if (!raw || !/^https?:\/\//i.test(raw) || /[<>\s]/.test(raw)) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.username || parsed.password || !isAlibabaPaygHostname(parsed.hostname)) return null;
+    return {
+      suggestedProtocol: "dashscope",
+      suggestedBaseUrl: normalizeDashscopeProviderBaseUrl(raw),
+      message: "检测到阿里云百炼地址：当前选为「OpenAI 兼容中转」，画板生图/改图与百炼语音合成将无法使用。",
+      actionLabel: "切换为阿里云百炼协议",
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -306,14 +391,29 @@ export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = 
   const baseModels = Array.isArray(provider?.models) ? provider.models : [];
   const merged = [];
   const seen = new Set();
+  const dashscopeImagePresets = slotId === "draw_image" && provider?.protocol === "dashscope"
+    ? new Map(DASHSCOPE_BUILTIN_IMAGE_MODELS.map((p) => [p.id, p]))
+    : null;
 
   for (const m of baseModels) {
     if (m?.id && !seen.has(m.id)) {
       seen.add(m.id);
-      merged.push(m);
+      const preset = dashscopeImagePresets?.get(m.id);
+      // 远端列表未手工覆写能力时，补齐内置预设已标注的能力（如 image_edit / image_gen），保留手工 capability_overrides 优先
+      if (preset && !Array.isArray(m.capability_overrides)) {
+        const baseCaps = Array.isArray(m.detected_capabilities) ? m.detected_capabilities : [];
+        const mergedCaps = [...new Set([...baseCaps, ...preset.detected_capabilities])];
+        merged.push({
+          ...m,
+          display_name: m.display_name || preset.display_name,
+          detected_capabilities: mergedCaps,
+        });
+      } else {
+        merged.push(m);
+      }
     }
   }
-  if (slotId === "draw_image" && provider?.protocol === "dashscope") {
+  if (dashscopeImagePresets) {
     for (const preset of DASHSCOPE_BUILTIN_IMAGE_MODELS) {
       if (!seen.has(preset.id)) {
         seen.add(preset.id);

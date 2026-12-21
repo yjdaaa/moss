@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 适配百炼万相 2.7 / Z-Image 生图与 Omni 视觉流式，修复百炼 TTS/ASR 协议错配、探针留图门禁与前端账本非假就绪交互（n240）
+
+- **现象**：百炼 `wan2.7-image` / `wan2.7-image-pro` 被 `wan*` 白名单误拦，`z-image-turbo` 改图未拦截且误入语音 LLM；`OpenAiVision` 写死 `stream: false` 导致 Qwen Omni 看图/测试/探针失败，且混合错误响应可能误写 `Supports` 触发留图；`qwen3-tts-flash` 错发 `SpeechSynthesizer` 且回落音频下载未按目标分类校验 IP；百炼 `voice_asr` 拼出不存在的 `/compatible-mode/v1/audio/transcriptions`；画板账本在 `draw_ai.enabled=false` 时误显「已就绪」。
+- **根因与修复**：`moss-ai-protocol` 新增万相 2.7（异步 `image-generation/generation`，文生图/改图并前置尺寸校验）与 `SyncZImage`（仅文生图、改图 0 外发）路线，统一多模态 TTS 与 `token-plan` 判断，能力推断补齐 `qwen-image-2.*/3.*` 改图与非实时 `omni` 视觉并排除 `*-realtime*`/`*-filetrans*`/`fun-asr*`/`paraformer*`；`OpenAiVision` 支持 JSON+SSE 双解析（Omni 流式与 400/422 单次切流式）并阻断混合错误响应留图；`DashscopeTts` 对 `qwen3-tts*`/`qwen-tts*` 走多模态接口（≤600 字、防重播）并按目标源站加固下载 SSRF；`voice_asr` 保存与运行时 fail-closed 拒百炼（`draw_image` 同步拦截套餐凭据且不再吞读密错）；保留 `#draw-ai-enabled` 总开关，前端补 `draw_edit`、非假就绪引导、百炼协议一键切换与 `qwen3-tts*` 禁语速；同步 `docs/` 与 `n240`。
+- **验证**：`verify.mjs --finish` 全绿（**234.0s**：分层/规范/脚本 **146/146**/`rustfmt`/全工作区 `clippy -D warnings` 15.9s/nextest **2,519/2,519**（23 skipped，88.97s）/ESLint 0 错/前端单测 **813/813**/浏览器 **27/27**（74.1s）/构建 2.5s/`moss-host` 11.1s/E2E **41/41**（17.5s）/桌面快更 40.3s、`moss-desktop` 签后 SHA-256 `21ba92a3…`）；Opus 异构复审 3 轮，意见已全部闭合。真实百炼收费接口待实测（`unverified`），Win 分支（`moss-voice-host/src/builtin/vision.rs`）待 CI（`partial`）。
+- **关联**：`crates/{moss-ai-protocol,laser-runtime,laser-api,moss-voice,moss-voice-providers,moss-voice-host,moss-voice-server}/`、`frontend/src/{aiProviders,drawAiEdit,voiceState/sections}.js`、`frontend/src/components/{draw/*,voice-builtin/BuiltinModelGroup}.jsx`、`frontend/tests/{aiProviders,drawAiGenerate,drawAiEdit,dashscopeModels}.test.mjs`、`frontend/tests/ai-providers.browser.mjs`、`docs/`。
+
 ### 自然插话改“自动跟随 realtime / 关闭”（老配置 `barge_in: false` 迁为自动）并优化 Jev 截断与回指兜底（n239）
 
 - **现象**：自然插话默认关闭且老配置固化为 `barge_in: false`，全双工板子需手动打开；Jev 最近 2 条上下文里小智回复截开头易丢句尾追问，回指词表漏“之前”易误剪查询工具。

@@ -942,6 +942,12 @@ impl OpenAiAsr {
         language: Option<&str>,
     ) -> Result<Self, ProviderError> {
         let full = asr_full_url(url);
+        moss_ai_protocol::url::validate_whisper_endpoint(
+            moss_ai_protocol::registry::ProviderProtocolFamily::OpenAiCompat,
+            &full,
+        )
+        .and_then(|()| moss_ai_protocol::url::validate_http_audio_model(model))
+        .map_err(|reason| ProviderError::with_category(crate::DiagCategory::Config, reason))?;
         Ok(Self {
             prompt: None,
             client: client_for_url(&full)?,
@@ -1055,6 +1061,8 @@ impl OpenAiTts {
         speed: f32,
     ) -> Result<Self, ProviderError> {
         let full = tts_full_url(url);
+        moss_ai_protocol::url::validate_http_audio_model(model)
+            .map_err(|reason| ProviderError::with_category(crate::DiagCategory::Config, reason))?;
         Ok(Self {
             client: client_for_url(&full)?,
             url: full,

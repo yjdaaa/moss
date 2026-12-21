@@ -21,7 +21,9 @@ import {
   thinnerStrokeWidth,
   parseDrawAiInstruction,
   scaledElementGeometry,
+  shouldParseWithDrawTextModel,
   validateDrawAiActions,
+  validatePostParseSelectionAndReadiness,
   fitInsideBox,
   vectorExportScale,
   isTransformedBitmap,
@@ -263,4 +265,62 @@ test("G6：frontend/tests 所有 Vite root 必须用 fileURLToPath 转换，不�
     });
   }
   assert.deepEqual(bad, [], `发现未使用 fileURLToPath 的 Vite root（Windows / 含空格路径会取错）：\n${bad.join("\n")}`);
+});
+
+test("选中矢量图形输入复杂指令且未配 draw_text 时，精准提示配置文本模型而非误报位图重绘", () => {
+  const vecElement = rect("vec-1", { width: 120, height: 80 });
+  const vecSelection = resolveDrawAiSelection([vecElement], ["vec-1"]);
+  const bmpElement = bitmap("bmp-1");
+  const bmpSelection = resolveDrawAiSelection([bmpElement], ["bmp-1"]);
+
+  // 1) 总开关未开：无论矢量还是位图，统一先报“AI 生图还没开启”
+  const offStatus = { settings: { enabled: false } };
+  assert.equal(shouldParseWithDrawTextModel(offStatus), false);
+  assert.throws(
+    () => validatePostParseSelectionAndReadiness(vecSelection, offStatus, false),
+    /AI 生图还没开启/,
+  );
+
+  // 2) 只配 draw_image、未配 draw_text 时选中矢量输复杂指令：提示未配置「画板文本与微调」模型，绝不误报位图重绘
+  const imageOnlyStatus = {
+    settings: { enabled: true, provider: "dashscope", base_url: "https://dashscope.aliyuncs.com" },
+    has_key: false,
+    draw_image: { binding_mode: "registry_ref", readiness: "ready", model: "qwen-image-3.0-pro" },
+    draw_edit: { binding_mode: "registry_ref", readiness: "ready", model: "qwen-image-3.0-pro" },
+    draw_text: { binding_mode: "legacy_standalone", readiness: "unconfigured" },
+  };
+  const shouldParseUnconfigured = shouldParseWithDrawTextModel(imageOnlyStatus);
+  assert.equal(shouldParseUnconfigured, false);
+  assert.throws(
+    () => validatePostParseSelectionAndReadiness(vecSelection, imageOnlyStatus, shouldParseUnconfigured),
+    (err) => {
+      assert.match(err.message, /未配置「画板文本与微调」模型，暂无法解析复杂指令/);
+      assert.doesNotMatch(err.message, /位图|图片/);
+      return true;
+    },
+  );
+
+  // 3) 同一单配状态下选中位图：正常通过就绪校验走云端语义重绘（不报错）
+  assert.doesNotThrow(() => validatePostParseSelectionAndReadiness(bmpSelection, imageOnlyStatus, shouldParseUnconfigured));
+
+  // 4) draw_text 已配置但停用或失效：shouldParseWithDrawTextModel 立即报错中止，防静默穿透到付费重绘
+  assert.throws(
+    () =>
+      shouldParseWithDrawTextModel({
+        ...imageOnlyStatus,
+        draw_text: { binding_mode: "registry_ref", readiness: "disabled", reason: "文本模型已停用" },
+      }),
+    /文本模型已停用/,
+  );
+
+  // 5) 已配置 draw_text 且已跑完解析判定为 semantic_edit 时，对矢量图形仍如实说明只能对位图云端重绘
+  const fullStatus = {
+    ...imageOnlyStatus,
+    draw_text: { binding_mode: "registry_ref", readiness: "ready", model: "qwen3.8-flash" },
+  };
+  assert.equal(shouldParseWithDrawTextModel(fullStatus), true);
+  assert.throws(
+    () => validatePostParseSelectionAndReadiness(vecSelection, fullStatus, true),
+    /图片（位图）/,
+  );
 });

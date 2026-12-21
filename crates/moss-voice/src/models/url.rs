@@ -1,4 +1,5 @@
 use super::*;
+use moss_ai_protocol::url::is_token_plan_host;
 
 pub(super) fn validate_http_url(url: &str) -> Result<(), String> {
     if url.is_empty() {
@@ -100,8 +101,12 @@ pub fn infer_dashscope_voice_target_model(voice_id: &str) -> Option<&'static str
 }
 
 /// 统一校验千问 / 百炼语音合成与声音克隆的地址和密钥边界，拦截纯对话网关、Token Plan 套餐端点与 `sk-sp-` 密钥。
-pub fn validate_dashscope_gateway_and_key(raw_url: &str, api_key: &str) -> Result<String, String> {
-    if is_alibaba_token_plan_url(raw_url) || api_key.trim().starts_with("sk-sp-") {
+pub fn validate_dashscope_gateway_and_key(
+    raw_url: &str,
+    api_key: &str,
+    model: &str,
+) -> Result<String, String> {
+    if is_token_plan_host(raw_url) || api_key.trim().starts_with("sk-sp-") {
         return Err("语音合成：千问 / 百炼 Token Plan 套餐端点与 sk-sp- 密钥仅支持大模型对话，语音合成与声音克隆请填按量付费地址（如 https://maas.qianwenaiapi.com/api/v1）与 sk- 密钥".into());
     }
     if let Some(gateway) = chat_only_gateway_name(raw_url) {
@@ -109,8 +114,9 @@ pub fn validate_dashscope_gateway_and_key(raw_url: &str, api_key: &str) -> Resul
             "语音合成：{gateway} 仅提供大模型对话接口，不支持千问 / 百炼原生语音合成与声音克隆；请填千问或阿里云百炼按量付费地址（如 https://maas.qianwenaiapi.com/api/v1）"
         ));
     }
-    let url = dashscope_tts_url(raw_url);
-    if is_alibaba_token_plan_url(&url) || chat_only_gateway_name(&url).is_some() {
+    moss_ai_protocol::url::validate_http_audio_model(model)?;
+    let url = moss_ai_protocol::url::dashscope_tts_url_for_model(raw_url, model);
+    if is_token_plan_host(&url) || chat_only_gateway_name(&url).is_some() {
         return Err(
             "语音合成：该地址仅支持大模型对话，请填千问 / 百炼按量付费地址与 sk- 密钥".into(),
         );
@@ -197,7 +203,9 @@ pub fn saved_provider_matches_input(
                 .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb));
     }
     let target_url = match input.kind {
-        ProviderKind::Dashscope => dashscope_tts_url(&input.url),
+        ProviderKind::Dashscope => {
+            moss_ai_protocol::url::dashscope_tts_url_for_model(&input.url, &input.model)
+        }
         ProviderKind::Openai => models_list_url(&input.url),
         ProviderKind::Doubao | ProviderKind::Edge | ProviderKind::GptSovits => unreachable!(),
     };

@@ -97,6 +97,7 @@ export const DASHSCOPE_MODEL_OPTIONS = {
   tts: [
     { id: "qwen-audio-3.1-tts-flash", hint: "Qwen-Audio 3.1 Flash · 低延迟流式，支持声音克隆（推荐）" },
     { id: "qwen-audio-3.1-tts-plus", hint: "Qwen-Audio 3.1 Plus · 高表现力流式，支持声音克隆" },
+    { id: "qwen3-tts-flash", hint: "Qwen3-TTS Flash · 仅系统音色（如 Cherry），不支持克隆与调语速" },
     { id: "qwen-audio-3.0-tts-flash", hint: "Qwen-Audio 3.0 Flash · 支持声音克隆" },
     { id: "qwen-audio-3.0-tts-plus", hint: "Qwen-Audio 3.0 Plus · 支持声音克隆" },
     { id: "cosyvoice-v3.5-flash", hint: "CosyVoice v3.5 Flash · 支持声音克隆" },
@@ -340,9 +341,35 @@ export function dashscopeApiBaseUrl(url) {
   return `${parsed.origin}${path}/api/v1`;
 }
 
-export function dashscopeTtsUrl(url) {
+export function isDashscopeMultimodalTtsModel(model) {
+  const lower = String(model || "").trim().toLowerCase();
+  if (!lower) return false;
+  const slashIdx = lower.lastIndexOf("/");
+  const base = slashIdx >= 0 ? lower.slice(slashIdx + 1) : lower;
+  if (base.includes("realtime")) return false;
+  return (
+    base === "qwen3-tts"
+    || base.startsWith("qwen3-tts-")
+    || base === "qwen-tts"
+    || base.startsWith("qwen-tts-")
+  );
+}
+
+export function isDashscopeTtsSpeedFixed(form) {
+  return isDashscope(form) && isDashscopeMultimodalTtsModel(form?.model);
+}
+
+export function dashscopeTtsSpeedNote(form) {
+  if (!isDashscopeTtsSpeedFixed(form)) return "";
+  return "仅支持系统音色，语速调节不生效，且不支持声音克隆";
+}
+
+export function dashscopeTtsUrl(url, model = "") {
   const base = dashscopeApiBaseUrl(url);
-  return base.endsWith("/api/v1") ? `${base}/services/audio/tts/SpeechSynthesizer` : base;
+  if (!base.endsWith("/api/v1")) return base;
+  return isDashscopeMultimodalTtsModel(model)
+    ? `${base}/services/aigc/multimodal-generation/generation`
+    : `${base}/services/audio/tts/SpeechSynthesizer`;
 }
 
 function isOfficialHttpsHostUrl(url, expectedHost) {
@@ -432,7 +459,7 @@ export function ownKeyReusable(entry, form = null, section = "") {
       return false;
     }
   }
-  const targetUrl = formKind === "dashscope" ? dashscopeTtsUrl(form.url) : modelsListUrl(form.url);
+  const targetUrl = formKind === "dashscope" ? dashscopeTtsUrl(form.url, form.model) : modelsListUrl(form.url);
   if (!targetUrl) return false;
   if (savedKind === "openai" && formKind === "openai" && modelsListUrl(entry.url) === targetUrl) {
     return true;
@@ -494,11 +521,10 @@ const DOUBAO_V1_VOICE_PRESETS = [
   { id: "zh_female_wanwanxiaohe_moon_bigtts", hint: "湾湾小何 · 温柔女声" },
 ];
 
-/** 千问 / 百炼当前填写的合成模型是否支持 `voice-enrollment` 声音克隆（`qwen3-tts*` 仅支持系统音色）。 */
+/** 千问 / 百炼当前填写的合成模型是否支持 `voice-enrollment` 声音克隆（`qwen3-tts*` / `qwen-tts*` 仅支持系统音色）。 */
 export function canCloneDashscopeModel(form) {
   if (!isDashscope(form)) return false;
-  const model = String(form?.model || "").trim();
-  return !/^qwen3-tts/i.test(model);
+  return !isDashscopeMultimodalTtsModel(form?.model);
 }
 
 /**
@@ -538,7 +564,7 @@ export function ttsVoiceOptionsFor(form) {
   }
   if (isDashscope(form)) {
     if (!model || /^qwen-audio-3\.1-tts/i.test(model)) return DASHSCOPE_QWEN_VOICE_PRESETS;
-    if (/^qwen3-tts/i.test(model)) return DASHSCOPE_QWEN3_TTS_VOICE_PRESETS;
+    if (isDashscopeMultimodalTtsModel(model)) return DASHSCOPE_QWEN3_TTS_VOICE_PRESETS;
     return [];
   }
   if (isDoubao(form)) {
@@ -1090,10 +1116,10 @@ export function alibabaOpenaiTtsMismatch(section, form) {
 }
 
 /** 与桌面端一致的最终地址规则：大模型写基础地址，语音识别 / 合成写完整接口地址；豆包 / 千问百炼 / 微软 Edge 留空用默认地址；仅对话网关在语音分区不拼凑虚假音频路径。 */
-export function finalUrl(section, url, kind) {
+export function finalUrl(section, url, kind, model = "") {
   const cleaned = cleanSchemeAndWhitespace(url);
   if (kind === "doubao") return cleaned || DOUBAO_DEFAULTS[section]?.url || "";
-  if (kind === "dashscope") return dashscopeTtsUrl(cleaned);
+  if (kind === "dashscope") return dashscopeTtsUrl(cleaned, model);
   if (kind === "edge") return cleaned || EDGE_DEFAULTS.tts.url;
   if (kind === "gpt_sovits") return gptSovitsTtsUrl(cleaned);
   if (!cleaned) return "";
@@ -1396,28 +1422,41 @@ export function dashscopeClonedVoicesKey(form, entry, peerKeySet = false) {
   ]);
 }
 const SECTION_USAGE_LABEL = { llm: "大模型", asr: "语音识别", tts: "语音合成" };
-const OMNI_ALL_RE = /(?:qwen[\d.]*-omni|gpt-4o(?:-[a-z0-9]+)*-(?:audio|realtime)|gemini-[\d.]+-[a-z0-9-]*live|glm-4-voice|step-1o|minimax-omni)/i;
+const OMNI_ALL_RE = /(?:qwen[\d.]*-omni|gpt-4o(?:-[a-z0-9]+)*-audio|gemini-[\d.]+-[a-z0-9-]*live|glm-4-voice|step-1o|minimax-omni)/i;
 const OMNI_LLM_ASR_RE = /(?:qwen2-audio|qwen-audio-(?:turbo|chat)|ultravox|voxtral|salmonn|kimi-audio)/i;
+const NON_OPENAI_COMPAT_ASR_RE = /(?:^|\/)(?:fun-?asr|paraformer)(?:$|[-_.\d])/i;
+const DASHSCOPE_NATIVE_ONLY_TTS_RE =
+  /(?:(?:^|\/)qwen[\w.-]*-tts(?:$|[-_.\d])|(?:^|(?:alibaba|aliyun|dashscope|tongyi)\/)cosyvoice(?:$|[-_.\d]))/i;
 const ASR_MODEL_RE =
-  /(?:whisper|sensevoice|sense-voice|paraformer|funasr|teleasr|telespeech|fireredasr|zipformer|transcribe|speech-to-text|audio-to-text|canary-|dolphin-asr|wenet|conformer|(?:^|[/_-])(?:x-asr|asr|stt)(?:$|[/_-]|\d)|volc\.(?:bigasr|seedasr))/i;
+  /(?:whisper|sensevoice|sense-voice|teleasr|telespeech|fireredasr|zipformer|transcribe|speech-to-text|audio-to-text|canary-|dolphin-asr|wenet|conformer|(?:^|[/_-])(?:x-asr|asr|stt)(?:$|[/_-]|\d)|volc\.(?:bigasr|seedasr))/i;
 const TTS_MODEL_RE =
   /(?:cosyvoice|fish-speech|fishaudio|indextts|index-tts|kokoro|matcha|f5-tts|spark-tts|chattts|melotts|vits|text-to-speech|text2speech|audio-speech|voice-clone|bark|seed-tts|volc\.service_type|(?:^|[/_-])tts(?:$|[/_-]|\d)|(?:^|[/_-])speech-(?:01|02|hd|turbo))/i;
 const NON_CHAT_VOICE_RE =
-  /(?:embed|bge-(?:large|base|small|m3|reranker)|rerank|bce-reranker|moderation|dall-e|flux[.\-_/]|stable-diffusion|sdxl|kolors|qwen-image|wanx|wan\d\.\d|happyhorse|cogview|cogvideo|seedream|imagen|hidream|sora|kling|vidu|hunyuanvideo|ltx-video|mochi-1|decision-model|gemini-decision|typesafe\/jev-(?!router)|^jev-(?:latest|\d))/i;
+  /(?:embed|bge-(?:large|base|small|m3|reranker)|rerank|bce-reranker|moderation|dall-e|flux[.\-_/]|stable-diffusion|sdxl|kolors|qwen-image|z-image|wanx|wan\d\.\d|happyhorse|cogview|cogvideo|seedream|imagen|hidream|sora|kling|vidu|hunyuanvideo|ltx-video|mochi-1|decision-model|gemini-decision|typesafe\/jev-(?!router)|^jev-(?:latest|\d)|(?:^|[/_.-])(?:realtime|filetrans)(?:$|[/_.-]|\d))/i;
+
+function isDashscopeOnlyTtsModel(id, url = "") {
+  if (DASHSCOPE_NATIVE_ONLY_TTS_RE.test(id)) return true;
+  return Boolean(url && isAlibabaHostUrl(url) && /cosyvoice/i.test(id));
+}
 
 /**
  * 识别模型 ID 可用于哪些分区（`["llm" | "asr" | "tts"]`）：
  * - 全能/多模态语音模型（如 `Qwen2.5-Omni`、`gpt-4o-audio`、`Qwen2-Audio`）会同时返回 2 个或 3 个分区，在各对应分区均会显示；
- * - 向量、重排、生图、生视频等模型返回 `[]`，不混入默认推荐。
+ * - 向量、重排、生图（含 `z-image`）、生视频、纯 WebSocket `*-realtime*`、异步长音频 `*-filetrans*` 及百炼专有 `fun-asr*`/`paraformer*` 返回 `[]`，不混入默认推荐；
+ * - 显式传入 `{ kind: "openai" }`（非 `dashscope` 模式）时，不把 `qwen*-tts*` / 百炼 `cosyvoice*` 推荐给 `/audio/speech`。
  */
-export function classifyModelSections(modelId) {
+export function classifyModelSections(modelId, options = {}) {
   const id = String(modelId || "").trim();
-  if (!id || NON_CHAT_VOICE_RE.test(id)) return [];
+  if (!id || NON_CHAT_VOICE_RE.test(id) || NON_OPENAI_COMPAT_ASR_RE.test(id)) return [];
   if (OMNI_ALL_RE.test(id)) return ["llm", "asr", "tts"];
   if (OMNI_LLM_ASR_RE.test(id)) return ["llm", "asr"];
   if (/step-audio/i.test(id) && !/step-audio-(?:tts|asr)/i.test(id)) return ["asr", "tts"];
+  const isOpenaiOnly = options?.kind === "openai";
   const isAsr = ASR_MODEL_RE.test(id);
-  const isTts = !/sensevoice|sense-voice/i.test(id) && TTS_MODEL_RE.test(id);
+  const isTts =
+    !/sensevoice|sense-voice/i.test(id)
+    && TTS_MODEL_RE.test(id)
+    && !(isOpenaiOnly && isDashscopeOnlyTtsModel(id, options?.url));
   if (isAsr || isTts) {
     const out = [];
     if (/(?:chat|instruct)/i.test(id)) out.push("llm");
@@ -1425,6 +1464,7 @@ export function classifyModelSections(modelId) {
     if (isTts) out.push("tts");
     return out;
   }
+  if (isOpenaiOnly && isDashscopeOnlyTtsModel(id, options?.url)) return [];
   return ["llm"];
 }
 
@@ -1434,21 +1474,30 @@ export function modelUsageLabel(sections) {
   return list.map((s) => SECTION_USAGE_LABEL[s]).join(" · ");
 }
 
-/** 下拉模型列表过滤：支持按当前分区用途（`section` + `onlyMatched`）自动筛选，并支持多词子串查询。 */
 /** 下拉模型列表过滤：融合服务端 `modelSections` 元数据与模型名规则，支持按分区用途（`section` + `onlyMatched`）自动筛选及多词查询。 */
-export function filterModelOptions(options, query, filtering = false, { section = "", onlyMatched = false, modelSections = null } = {}) {
+export function filterModelOptions(
+  options,
+  query,
+  filtering = false,
+  { section = "", onlyMatched = false, modelSections = null, kind = "", url = "" } = {},
+) {
+  const isNonDashscope = kind !== "dashscope";
   const normalized = (Array.isArray(options) ? options : [])
     .map((item) => {
       if (typeof item === "string") {
         const id = item.trim();
-        const byName = classifyModelSections(id);
+        const blockedForVoice = NON_CHAT_VOICE_RE.test(id) || NON_OPENAI_COMPAT_ASR_RE.test(id);
+        const byName = classifyModelSections(id, { kind: isNonDashscope ? "openai" : kind, url });
         const byMeta = modelSections && Array.isArray(modelSections[id]) ? modelSections[id] : null;
-        const sections =
+        let sections =
           byMeta !== null
-            ? byMeta.length === 0
+            ? blockedForVoice || byMeta.length === 0
               ? []
               : [...new Set([...byMeta, ...byName.filter((s) => s !== "llm")])]
             : byName;
+        if (isNonDashscope && isDashscopeOnlyTtsModel(id, url)) {
+          sections = sections.filter((s) => s !== "tts");
+        }
         const usageHint = modelUsageLabel(sections);
         const hint = id.startsWith("cline-pass/")
           ? "ClinePass 订阅"
@@ -1552,7 +1601,7 @@ export function sectionPayload(section, form) {
 export function sectionFingerprint(section, form) {
   const payload = sectionPayload(section, form);
   const kind = payload.kind || "openai";
-  const base = [section, kind, finalUrl(section, payload.url, payload.kind), payload.api_key, payload.model, payload.voice || "", payload.speed ?? 1];
+  const base = [section, kind, finalUrl(section, payload.url, payload.kind, payload.model), payload.api_key, payload.model, payload.voice || "", payload.speed ?? 1];
   if (kind === "gpt_sovits") base.push(payload.prompt_text || "");
   return JSON.stringify(base);
 }

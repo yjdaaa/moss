@@ -1342,9 +1342,11 @@ impl BuiltinVoice {
             if section != Section::Tts {
                 return Ok(None);
             }
-            let Ok(target_url) =
-                moss_voice::models::validate_dashscope_gateway_and_key(&input.url, "")
-            else {
+            let Ok(target_url) = moss_voice::models::validate_dashscope_gateway_and_key(
+                &input.url,
+                "",
+                &input.model,
+            ) else {
                 return Ok(None);
             };
             for other in Section::ALL {
@@ -1563,9 +1565,10 @@ impl BuiltinVoice {
             .and_then(Value::as_str)
             .unwrap_or_default();
 
-        let final_url =
-            moss_voice::models::validate_dashscope_gateway_and_key(&raw_url, &typed_key)
-                .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
+        let final_url = moss_voice::models::validate_dashscope_gateway_and_key(
+            &raw_url, &typed_key, &raw_model,
+        )
+        .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
         let target_model = moss_voice_providers::dashscope::validate_clone_target_model(&raw_model)
             .map_err(|e| CenterError::new("model_input_invalid", 400, e.to_string()))?;
         let audio_uri =
@@ -1692,7 +1695,7 @@ impl BuiltinVoice {
             .trim()
             .to_owned();
         if let Err(detail) =
-            moss_voice::models::validate_dashscope_gateway_and_key(&raw_url, &typed_key)
+            moss_voice::models::validate_dashscope_gateway_and_key(&raw_url, &typed_key, &model)
         {
             return Ok(serde_json::json!({
                 "ok": false,

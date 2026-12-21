@@ -1074,15 +1074,34 @@ async fn execute_dashscope_image(
     size_hint: Option<(f64, f64)>,
     deadline: Instant,
 ) -> Result<Vec<u8>, DrawAiError> {
+    // 绑定后仍可能更换密钥，旧配置也必须在付费请求前拦截套餐凭据。
+    if moss_ai_protocol::url::is_token_plan_host(&target.base_url)
+        || target
+            .api_key
+            .as_deref()
+            .is_some_and(|key| key.trim().starts_with("sk-sp-"))
+    {
+        return Err(DrawAiError::new(
+            DrawAiErrorCode::InvalidSettings,
+            "百炼生图与改图不支持 Token Plan 套餐地址或 sk-sp- 密钥，请换用按量付费地址与密钥",
+        ));
+    }
     let route = resolve_dashscope_image_route(&target.model, reference.is_some())
         .map_err(|msg| DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg))?;
 
-    if route == DashScopeImageRoute::SyncMultimodal {
+    if matches!(
+        route,
+        DashScopeImageRoute::SyncMultimodal | DashScopeImageRoute::SyncZImage
+    ) {
         let url = dashscope_async_submit_url(&target.base_url, route);
         let (content, parameters) = match reference {
             Some((image, _)) => (
                 json!([{"image": encode_png(image)?}, {"text": prompt}]),
                 json!({"n": 1, "watermark": false}),
+            ),
+            None if route == DashScopeImageRoute::SyncZImage => (
+                json!([{"text": prompt}]),
+                json!({"size": "1024*1024", "prompt_extend": false}),
             ),
             None => (
                 json!([{"text": prompt}]),
@@ -1132,7 +1151,25 @@ async fn execute_dashscope_image(
     // 异步路径：严格只发 1 次付费 POST 提交（断言 A09），随后仅在共享总截止时间内 GET 轮询同一 task_id
     let submit_url = dashscope_async_submit_url(&target.base_url, route);
     let ref_data_url = match reference {
-        Some((image, _)) => Some(encode_png(image)?),
+        Some((image, _)) => {
+            if route == DashScopeImageRoute::AsyncWan27 {
+                // encode_png 原尺寸写入，不能用画布毫米数代替上传像素。
+                let (w, h) = image.dimensions();
+                if !(240..=8000).contains(&w)
+                    || !(240..=8000).contains(&h)
+                    || w > h * 8
+                    || h > w * 8
+                {
+                    return Err(DrawAiError::new(
+                        DrawAiErrorCode::InvalidRequest,
+                        format!(
+                            "万相 2.7 参考图宽高须在 240–8000 像素之间，宽高比须在 1:8 至 8:1 之间，当前为 {w}×{h} 像素"
+                        ),
+                    ));
+                }
+            }
+            Some(encode_png(image)?)
+        }
         None => None,
     };
     let effective_size = match reference {

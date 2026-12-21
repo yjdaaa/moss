@@ -175,7 +175,7 @@ pub fn strip_think_tags(raw: &str) -> (String, bool) {
 
 /// 检测响应是否包含隐藏思考字段或非零 `reasoning_tokens`。
 pub fn choice_has_reasoning(choice: Option<&Value>, root: &Value) -> bool {
-    if let Some(message) = choice.and_then(|c| c.get("message")) {
+    if let Some(message) = choice.and_then(|c| c.get("message").or_else(|| c.get("delta"))) {
         for key in [
             "reasoning_content",
             "reasoning",

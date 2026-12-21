@@ -219,14 +219,14 @@ impl moss_voice_providers::vision::VisionProvider for ProbingVisionProvider {
         Box::pin(async move {
             let res = self.inner.explain_with_meta(question, mime, image).await;
             match &res {
-                Ok(_) => self
+                Ok(reply) if reply.trusted_for_capability_probe => self
                     .probe_cache
                     .set_key(&self.probe_key, DialogVisionSupport::Supports),
                 Err(moss_voice_providers::vision::VisionFailure::UnsupportedImage) => {
                     self.probe_cache
                         .set_key(&self.probe_key, DialogVisionSupport::TextOnly);
                 }
-                Err(_) => {}
+                Ok(_) | Err(_) => {}
             }
             res
         })
@@ -3818,7 +3818,7 @@ mod vision_credentials_tests {
         assert_eq!(cache.get(&llm_v2), DialogVisionSupport::Unknown);
 
         // 5) 真实回环 HTTP 8x8 探针：400 拒图自动标 TextOnly，200 自动标 Supports，并管控 keep_in_history
-        let (bad_url, ok_url) = crate::block_on(async {
+        let (bad_url, ok_url, mixed_url) = crate::block_on(async {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let spawn_mock = |status: &'static str, body: &'static str| async move {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3846,8 +3846,40 @@ mod vision_credentials_tests {
                 r#"{"choices":[{"message":{"content":"这是一张纯黑小图"}}]}"#,
             )
             .await;
-            (bad, ok)
+            let mixed = spawn_mock(
+                "200 OK",
+                r#"{"error":{"message":"partial"},"choices":[{"message":{"content":"可见回答"}}]}"#,
+            )
+            .await;
+            (bad, ok, mixed)
         });
+        let mixed_provider = super::ProbingVisionProvider {
+            inner: moss_voice_providers::vision::OpenAiVision::new(
+                &mixed_url,
+                &llm_v2.model,
+                "sk-probe",
+            )
+            .unwrap(),
+            probe_key: super::DialogVisionProbeKey::from_legacy_llm(&llm_v2, "sk-probe"),
+            probe_cache: Arc::new(DialogVisionProbeCache::default()),
+        };
+        let reply = crate::block_on(
+            moss_voice_providers::vision::VisionProvider::explain_with_meta(
+                &mixed_provider,
+                "测试",
+                "image/png",
+                b"x",
+            ),
+        )
+        .unwrap();
+        assert_eq!(reply.text, "可见回答");
+        assert!(!reply.trusted_for_capability_probe);
+        assert_eq!(
+            mixed_provider
+                .probe_cache
+                .get_key(&mixed_provider.probe_key),
+            DialogVisionSupport::Unknown
+        );
 
         let temp = tempfile::tempdir().unwrap();
         let host = Arc::new(

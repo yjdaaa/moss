@@ -47,9 +47,11 @@ import {
   resolveDrawAiSelection,
   restoreFromAiEditUndo,
   scaledElementGeometry,
+  shouldParseWithDrawTextModel,
   thickerStrokeWidth,
   thinnerStrokeWidth,
   validateDrawAiActions,
+  validatePostParseSelectionAndReadiness,
   vectorExportScale,
 } from "../../drawAiEdit.js";
 
@@ -138,20 +140,7 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
   }
   const status = res.ok && res.data?.success ? res.data.result : null;
   const settings = status?.settings;
-  const legacyEnabled = Boolean(settings?.enabled && status.has_key);
-  const textCh = status?.draw_text;
-  let shouldParse = false;
-  if (settings?.enabled) {
-    if (textCh && typeof textCh === "object" && typeof textCh.readiness === "string") {
-      // 四态语义（PR-06）：draw_text 已配置但停用或失效时必须立即报错中止，严禁静默穿透到付费重绘 ai-edit
-      if (textCh.readiness === "disabled" || textCh.readiness === "invalid") {
-        throw new Error(textCh.reason || "画板文本解析模型已停用或配置失效，已中止请求，不会自动改走付费重绘");
-      }
-      shouldParse = textCh.readiness === "ready";
-    } else {
-      shouldParse = legacyEnabled && Boolean(settings.svg_model?.trim());
-    }
-  }
+  const shouldParse = shouldParseWithDrawTextModel(status);
   let result;
   if (shouldParse) {
     if (trackReq.isCancelled()) {
@@ -191,24 +180,7 @@ async function resolveInstruction(selection, element, instruction, surfaceOnlyMa
   if (trackReq.isCancelled()) {
     return { route: "cancelled" };
   }
-  if (selection.actions.ai_edit) throw new Error(selection.actions.ai_edit);
-  if (!settings) throw new Error("读不到 AI 模型设置");
-  if (!settings.enabled) {
-    throw new Error("AI 生图还没开启，请在顶栏「AI 生图」弹窗的「模型设置」里配置");
-  }
-  const editCh = status?.draw_edit;
-  if (editCh && typeof editCh === "object" && typeof editCh.readiness === "string") {
-    if (editCh.readiness === "disabled" || editCh.readiness === "invalid") {
-      throw new Error(editCh.reason || "改图模型已停用或配置失效，请在顶栏「AI 生图」弹窗检查");
-    }
-    if (editCh.readiness !== "ready") {
-      const missing = editCh.reason || (!status.has_key && editCh.binding_mode !== "registry_ref" ? "还没填 AI 生图密钥" : "还没选改图模型");
-      throw new Error(`${missing}，请在顶栏「AI 生图」弹窗的「模型设置」里配置`);
-    }
-  } else if (!legacyEnabled || !(settings.edit_model?.trim() || settings.image_model?.trim())) {
-    const missing = !status.has_key ? "还没填 AI 生图密钥" : "还没选改图模型";
-    throw new Error(`${missing}，请在顶栏「AI 生图」弹窗的「模型设置」里配置`);
-  }
+  validatePostParseSelectionAndReadiness(selection, status, shouldParse);
   return { route: "semantic_edit", settings, status };
 }
 

@@ -126,6 +126,16 @@ fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
     }
 }
 
+fn is_realtime_omni(base: &str) -> bool {
+    base.contains("omni") && base.contains("-realtime")
+}
+
+fn supports_transcriptions(base: &str) -> bool {
+    !base.starts_with("fun-asr")
+        && !base.starts_with("paraformer")
+        && crate::url::validate_http_audio_model(base).is_ok()
+}
+
 fn strip_tag_suffix(lower: &str) -> &str {
     for tag in [":free", ":online", ":latest", ":beta", ":extended"] {
         if let Some(stripped) = lower.strip_suffix(tag) {
@@ -164,6 +174,7 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
 
     // 2) 非生成 / 专用排除模型
     if base.starts_with("jev-")
+        || is_realtime_omni(base)
         || base.contains("embed")
         || base.starts_with("bge-")
         || base.contains("rerank")
@@ -188,7 +199,9 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
         || base.contains("transcribe")
     {
         push_unique(&mut caps, ModelCapability::Asr);
-        push_unique(&mut eps, ModelEndpointKind::AudioTranscriptions);
+        if supports_transcriptions(base) {
+            push_unique(&mut eps, ModelEndpointKind::AudioTranscriptions);
+        }
         return InferredModelProfile {
             capabilities: caps,
             endpoints: eps,
@@ -204,10 +217,12 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
         || base.starts_with("seed-tts")
     {
         push_unique(&mut caps, ModelCapability::Tts);
-        if base.starts_with("qwen") && base.contains("tts") {
-            push_unique(&mut eps, ModelEndpointKind::DashscopeSpeechSse);
-        } else {
-            push_unique(&mut eps, ModelEndpointKind::AudioSpeech);
+        if crate::url::validate_http_audio_model(base).is_ok() {
+            if base.starts_with("qwen") && base.contains("tts") {
+                push_unique(&mut eps, ModelEndpointKind::DashscopeSpeechSse);
+            } else {
+                push_unique(&mut eps, ModelEndpointKind::AudioSpeech);
+            }
         }
         return InferredModelProfile {
             capabilities: caps,
@@ -255,8 +270,14 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
             provenance: CapabilityProvenance::HeuristicRule,
         };
     }
-    if base.starts_with("qwen-image") {
+    if base.starts_with("qwen-image") || crate::image_async_task::is_z_image(base) {
         push_unique(&mut caps, ModelCapability::ImageGen);
+        if base.starts_with("qwen-image-2.")
+            || base.starts_with("qwen-image-3.")
+            || base.starts_with("qwen-image-plus")
+        {
+            push_unique(&mut caps, ModelCapability::ImageEdit);
+        }
         push_unique(&mut eps, ModelEndpointKind::DashscopeMultimodal);
         return InferredModelProfile {
             capabilities: caps,
@@ -264,8 +285,12 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
             provenance: CapabilityProvenance::HeuristicRule,
         };
     }
-    if base == "wan2.6-t2i" || base.starts_with("wan2.6-t2i-") {
+    let wan27 = crate::image_async_task::is_wan27_image(base);
+    if wan27 || base == "wan2.6-t2i" || base.starts_with("wan2.6-t2i-") {
         push_unique(&mut caps, ModelCapability::ImageGen);
+        if wan27 {
+            push_unique(&mut caps, ModelCapability::ImageEdit);
+        }
         push_unique(&mut eps, ModelEndpointKind::DashscopeImageGenAsync);
         return InferredModelProfile {
             capabilities: caps,
@@ -389,6 +414,7 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
 
     // 已知多模态视觉家族追加 `vision`
     let has_vision = base.contains("-vl")
+        || base.contains("omni")
         || base.contains("vision")
         || base.starts_with("gpt-4o")
         || base.starts_with("gpt-4.1")
@@ -769,6 +795,30 @@ pub fn parse_compat_model_entry(
         inferred.provenance
     };
 
+    // 粗粒度 chat / image / asr / tts 元数据不能覆盖已知的协议限制。
+    if has_upstream_metadata {
+        let lower = id.to_ascii_lowercase();
+        let base = lower.rsplit('/').next().unwrap_or_default();
+        if is_realtime_omni(base) {
+            caps.retain(|cap| !matches!(cap, ModelCapability::Chat | ModelCapability::Vision));
+            eps.retain(|ep| *ep != ModelEndpointKind::ChatCompletions);
+        }
+        if !supports_transcriptions(base) {
+            eps.retain(|ep| *ep != ModelEndpointKind::AudioTranscriptions);
+        }
+        if crate::url::validate_http_audio_model(base).is_err() {
+            eps.retain(|ep| *ep != ModelEndpointKind::AudioSpeech);
+        }
+        if crate::image_async_task::is_z_image(base) {
+            caps.retain(|cap| *cap != ModelCapability::ImageEdit);
+            eps.retain(|ep| *ep != ModelEndpointKind::ImagesEdits);
+            push_unique(&mut caps, ModelCapability::ImageGen);
+        } else if base.starts_with("qwen-image") || crate::image_async_task::is_wan27_image(base) {
+            for cap in infer_from_model_id(id).capabilities {
+                push_unique(&mut caps, cap);
+            }
+        }
+    }
     Some(ProviderModelEntry {
         id: id.to_owned(),
         display_name,

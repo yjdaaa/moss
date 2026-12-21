@@ -1,6 +1,10 @@
 //! NV12: isolated vision model. Images never enter the text-only LLM/history API.
 use crate::BoxFuture;
+use crate::openai::{SseDecoder, supports_stream_usage};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use moss_ai_protocol::dialect::{
+    EmbeddedErrorDecision, choice_has_reasoning, classify_embedded_upstream_error,
+};
 use reqwest::header::CONTENT_TYPE;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
@@ -94,6 +98,8 @@ pub struct VisionUsage {
 pub struct VisionReply {
     pub text: String,
     pub usage: Option<VisionUsage>,
+    /// 混合 error 与正文的回包只用于本次回答，不能作为模型能力或留图依据。
+    pub trusted_for_capability_probe: bool,
 }
 
 pub trait VisionProvider: Send + Sync {
@@ -114,7 +120,11 @@ pub trait VisionProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<VisionReply, VisionFailure>> {
         Box::pin(async move {
             let text = self.explain(question, mime, image).await?;
-            Ok(VisionReply { text, usage: None })
+            Ok(VisionReply {
+                text,
+                usage: None,
+                trusted_for_capability_probe: true,
+            })
         })
     }
 }
@@ -127,6 +137,8 @@ pub struct OpenAiVision {
     key: String,
     credential_revision: u64,
     allow_length_retry: bool,
+    stream_by_default: bool,
+    text_only_when_streaming: bool,
 }
 pub fn endpoint(base: &str) -> Result<Url, VisionFailure> {
     let raw = base.trim();
@@ -242,98 +254,234 @@ fn extract_embedded_error_text(value: &Value) -> Option<String> {
     }
 }
 
-/// 提取并清洗 `message.content`：先合并全部可见数组文本、再统一按大小写不敏感剥离 `<think>...</think>`，
-/// 最后截断至 `MAX_RESULT_CHARS`，防止跨分片思考泄露或长思考挤掉可见正文；
-/// 返回 `(Result<String, MalformedKind>, saw_inline_or_block_thinking)`。
-fn extract_content_text(content: &Value) -> (Result<String, MalformedKind>, bool) {
-    match content {
-        Value::String(text) => {
-            let saw_think = crate::text::contains_think_open(text);
-            let cleaned = crate::text::strip_think(text);
-            if cleaned.trim().is_empty() {
-                (Err(MalformedKind::EmptyContent), saw_think)
-            } else {
-                (
-                    Ok(cleaned.trim().chars().take(MAX_RESULT_CHARS).collect()),
-                    saw_think,
-                )
-            }
+struct VisionResponse {
+    content_type: VisionContentType,
+    raw: String,
+    usage: Option<VisionUsage>,
+    finish_reason: VisionFinishReason,
+    has_reasoning: bool,
+    trusted: bool,
+    empty_kind: MalformedKind,
+}
+
+impl VisionResponse {
+    fn new(content_type: VisionContentType) -> Self {
+        Self {
+            content_type,
+            raw: String::new(),
+            usage: None,
+            finish_reason: VisionFinishReason::Unknown,
+            has_reasoning: false,
+            trusted: true,
+            empty_kind: MalformedKind::MissingContent,
         }
-        Value::Array(items) => {
-            if items.is_empty() {
-                return (Err(MalformedKind::EmptyContent), false);
+    }
+
+    fn malformed(&self, kind: MalformedKind) -> VisionFailure {
+        VisionFailure::Malformed(MalformedDetail {
+            kind,
+            finish_reason: self.finish_reason,
+            has_reasoning: self.has_reasoning,
+            content_type: self.content_type,
+        })
+    }
+
+    fn append_content(&mut self, content: &Value) {
+        match content {
+            Value::String(text) => {
+                self.empty_kind = MalformedKind::EmptyContent;
+                self.raw.push_str(text);
             }
-            let mut raw = String::new();
-            let mut saw_text_slot = false;
-            let mut saw_think = false;
-            for item in items {
-                match item {
-                    Value::String(s) => {
-                        saw_text_slot = true;
-                        if !raw.is_empty() && !s.is_empty() {
-                            raw.push('\n');
-                        }
-                        raw.push_str(s);
-                    }
-                    Value::Object(map) => {
-                        let kind = map
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .map(|s| s.to_ascii_lowercase());
-                        if matches!(kind.as_deref(), Some("thinking" | "reasoning")) {
-                            saw_think = true;
-                            continue;
-                        }
-                        if matches!(kind.as_deref(), None | Some("text" | "output_text"))
-                            && let Some(text) = map.get("text").and_then(Value::as_str)
-                        {
-                            saw_text_slot = true;
-                            if !raw.is_empty() && !text.is_empty() {
-                                raw.push('\n');
-                            }
-                            raw.push_str(text);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if crate::text::contains_think_open(&raw) {
-                saw_think = true;
-            }
-            let cleaned = crate::text::strip_think(&raw);
-            let trimmed = cleaned.trim();
-            if trimmed.is_empty() {
-                let kind = if saw_text_slot || saw_think {
+            Value::Array(items) => {
+                self.empty_kind = if items.is_empty() {
                     MalformedKind::EmptyContent
                 } else {
                     MalformedKind::NonStringContent
                 };
-                (Err(kind), saw_think)
-            } else {
-                (
-                    Ok(trimmed.chars().take(MAX_RESULT_CHARS).collect()),
-                    saw_think,
-                )
+                for item in items {
+                    let kind = item
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .map(str::to_ascii_lowercase);
+                    let text = match kind.as_deref() {
+                        Some("thinking" | "reasoning" | "reasoning_content") => {
+                            self.has_reasoning = true;
+                            self.empty_kind = MalformedKind::EmptyContent;
+                            continue;
+                        }
+                        None | Some("text" | "output_text") => {
+                            item.as_str().or_else(|| item.get("text")?.as_str())
+                        }
+                        _ => None,
+                    };
+                    if let Some(text) = text {
+                        self.empty_kind = MalformedKind::EmptyContent;
+                        if self.content_type != VisionContentType::EventStream
+                            && !self.raw.is_empty()
+                            && !text.is_empty()
+                        {
+                            self.raw.push('\n');
+                        }
+                        self.raw.push_str(text);
+                    }
+                }
+            }
+            Value::Null => self.empty_kind = MalformedKind::EmptyContent,
+            _ => self.empty_kind = MalformedKind::NonStringContent,
+        }
+    }
+
+    fn parse_frame(&mut self, bytes: &[u8]) -> Result<(), VisionFailure> {
+        let value: Value = serde_json::from_slice(bytes)
+            .map_err(|_| self.malformed(MalformedKind::InvalidJson))?;
+        match classify_embedded_upstream_error(&value) {
+            EmbeddedErrorDecision::EmbeddedError => {
+                let err_text = extract_embedded_error_text(&value)
+                    .or_else(|| {
+                        value
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(|s| s.chars().take(1024).collect())
+                    })
+                    .unwrap_or_default();
+                return Err(
+                    if self.raw.is_empty() && looks_like_unsupported_image_error(&err_text) {
+                        VisionFailure::UnsupportedImage
+                    } else {
+                        VisionFailure::Upstream
+                    },
+                );
+            }
+            EmbeddedErrorDecision::AmbiguousErrorWithPayload => {
+                if !self.raw.is_empty() {
+                    return Err(VisionFailure::Upstream);
+                }
+                self.trusted = false;
+            }
+            EmbeddedErrorDecision::Ok => {}
+        }
+        self.usage = extract_vision_usage(&value).or(self.usage);
+        let choice = value
+            .pointer("/choices/0")
+            .or_else(|| value.pointer("/data/choices/0"));
+        self.has_reasoning |= choice_has_reasoning(choice, &value);
+        let Some(choice) = choice else {
+            // 流的 usage 尾帧没有 choice，不能覆盖上一帧的 finish_reason。
+            return Ok(());
+        };
+        if extract_embedded_error_text(choice).is_some() {
+            return Err(VisionFailure::Upstream);
+        }
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+            if reason.eq_ignore_ascii_case("error") {
+                return Err(VisionFailure::Upstream);
+            }
+            self.finish_reason = classify_finish_reason(Some(reason));
+        }
+        let message = if self.content_type == VisionContentType::EventStream {
+            choice.get("delta").or_else(|| choice.get("message"))
+        } else {
+            choice.get("message")
+        };
+        if let Some(message) = message {
+            if extract_embedded_error_text(message).is_some() {
+                return Err(VisionFailure::Upstream);
+            }
+            if let Some(content) = message.get("content") {
+                self.append_content(content);
+            } else if self.has_reasoning || self.finish_reason == VisionFinishReason::Length {
+                self.empty_kind = MalformedKind::EmptyContent;
             }
         }
-        Value::Null => (Err(MalformedKind::EmptyContent), false),
-        _ => (Err(MalformedKind::NonStringContent), false),
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<VisionReply, VisionFailure> {
+        // 先拼完整个回答再处理标签，避免分帧的 <think> 泄露正文或吞掉可见字数预算。
+        self.has_reasoning |= crate::text::contains_think_open(&self.raw);
+        let clean = crate::text::strip_think(&self.raw);
+        let text = clean.trim();
+        if text.is_empty() {
+            if !self.trusted {
+                return Err(VisionFailure::Upstream);
+            }
+            return Err(self.malformed(self.empty_kind));
+        }
+        Ok(VisionReply {
+            text: text.chars().take(MAX_RESULT_CHARS).collect(),
+            usage: self.usage,
+            trusted_for_capability_probe: self.trusted,
+        })
     }
 }
 
-async fn read_bounded_error_text(mut response: reqwest::Response, deadline: Instant) -> String {
+fn requires_streaming(error: &str) -> bool {
+    let value = serde_json::from_str::<Value>(error).ok();
+    let message = value.as_ref().and_then(|v| {
+        v.pointer("/error/message")
+            .or_else(|| v.get("message"))
+            .or_else(|| v.get("detail"))
+            .or_else(|| v.get("error"))
+            .unwrap_or(v)
+            .as_str()
+    });
+    // 回显被拒绝的 stream=true 参数不构成上传同一张照片的许可。
+    let normalized = message
+        .unwrap_or(error)
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['\'', '"', '`'], "")
+        .replace("stream = true", "stream=true");
+    normalized.trim_end_matches(['.', '。']) == "stream=true"
+        || [
+            "only support stream",
+            "only supports stream",
+            "stream must be true",
+            "set stream=true",
+            "use stream=true",
+            "requires stream=true",
+            "stream=true is required",
+            "stream must be set to true",
+            "仅支持流式",
+            "只支持流式",
+        ]
+        .iter()
+        .any(|phrase| normalized.contains(phrase))
+}
+
+async fn read_bounded_error_text(
+    mut response: reqwest::Response,
+    deadline: Instant,
+) -> Result<String, VisionFailure> {
     let mut err_bytes = Vec::new();
     while err_bytes.len() < 8192 {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        let Some(chunk) = read_vision_chunk(&mut response, deadline).await? else {
             break;
         };
-        let Ok(Ok(Some(chunk))) = tokio::time::timeout(remaining, response.chunk()).await else {
-            break;
-        };
+        let chunk = chunk.as_ref();
         let space = 8192 - err_bytes.len();
         err_bytes.extend_from_slice(&chunk[..chunk.len().min(space)]);
     }
-    String::from_utf8_lossy(&err_bytes).into_owned()
+    Ok(String::from_utf8_lossy(&err_bytes).into_owned())
+}
+
+async fn read_vision_chunk(
+    response: &mut reqwest::Response,
+    deadline: Instant,
+) -> Result<Option<impl AsRef<[u8]>>, VisionFailure> {
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .ok_or(VisionFailure::Timeout)?;
+    tokio::time::timeout(remaining, response.chunk())
+        .await
+        .map_err(|_| VisionFailure::Timeout)?
+        .map_err(|error| {
+            if error.is_timeout() {
+                VisionFailure::Timeout
+            } else {
+                VisionFailure::Upstream
+            }
+        })
 }
 
 impl OpenAiVision {
@@ -373,6 +521,11 @@ impl OpenAiVision {
         .build()
         .map_err(|_| VisionFailure::Configuration)?;
         let credential_revision = crate::openai::credential_fingerprint(key_trimmed);
+        let lower = model.trim().to_ascii_lowercase();
+        let model_name = lower.rsplit('/').next().unwrap_or_default();
+        let stream_by_default = ["qwen3.5-omni", "qwen3-omni", "qwen2.5-omni", "qwen-omni"]
+            .iter()
+            .any(|prefix| model_name.starts_with(prefix));
         Ok(Self {
             client,
             base_url: crate::openai::llm_base_url(base),
@@ -381,6 +534,8 @@ impl OpenAiVision {
             key: key_trimmed.into(),
             credential_revision,
             allow_length_retry: true,
+            stream_by_default,
+            text_only_when_streaming: stream_by_default || model_name.starts_with("qwen3.8-omni"),
         })
     }
 
@@ -398,11 +553,12 @@ impl OpenAiVision {
         extra: Option<&serde_json::Map<String, Value>>,
         use_max_completion_tokens: bool,
         max_tokens: u32,
+        stream: bool,
     ) -> Value {
         let data = data_url(mime, image);
         let mut body = json!({
             "model": self.model,
-            "stream": false,
+            "stream": stream,
             "messages": [
                 { "role": "system", "content": VISION_SYSTEM_PROMPT },
                 {
@@ -415,6 +571,14 @@ impl OpenAiVision {
             ]
         });
         if let Some(obj) = body.as_object_mut() {
+            if stream {
+                if self.text_only_when_streaming {
+                    obj.insert("modalities".into(), json!(["text"]));
+                }
+                if supports_stream_usage(&self.base_url) {
+                    obj.insert("stream_options".into(), json!({"include_usage": true}));
+                }
+            }
             let token_field = if use_max_completion_tokens {
                 "max_completion_tokens"
             } else {
@@ -431,7 +595,15 @@ impl OpenAiVision {
     }
     #[cfg(test)]
     fn body(&self, question: &str, mime: &str, image: &[u8]) -> Value {
-        self.body_with_options(question, mime, image, None, false, VISION_DEFAULT_TOKENS)
+        self.body_with_options(
+            question,
+            mime,
+            image,
+            None,
+            false,
+            VISION_DEFAULT_TOKENS,
+            self.stream_by_default,
+        )
     }
     async fn send_once(
         &self,
@@ -441,6 +613,7 @@ impl OpenAiVision {
         extra: Option<&serde_json::Map<String, Value>>,
         use_max_completion_tokens: bool,
         max_tokens: u32,
+        stream: bool,
         deadline: Instant,
     ) -> Result<reqwest::Response, VisionFailure> {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
@@ -469,6 +642,7 @@ impl OpenAiVision {
                 extra,
                 use_max_completion_tokens,
                 max_tokens,
+                stream,
             ))
             .send()
             .await
@@ -485,99 +659,52 @@ impl OpenAiVision {
         &self,
         mut response: reqwest::Response,
         deadline: Instant,
-    ) -> Result<(VisionReply, bool), VisionFailure> {
+    ) -> Result<VisionReply, VisionFailure> {
         let content_type = classify_content_type(response.headers().get(CONTENT_TYPE));
-        let malformed = |kind, finish_reason, has_reasoning| {
-            VisionFailure::Malformed(MalformedDetail {
-                kind,
-                finish_reason,
-                has_reasoning,
-                content_type,
-            })
-        };
+        let mut answer = VisionResponse::new(content_type);
         if response
             .content_length()
             .is_some_and(|v| v > MAX_REPLY_BYTES as u64)
         {
-            return Err(malformed(
-                MalformedKind::Oversize,
-                VisionFinishReason::Unknown,
-                false,
-            ));
+            return Err(answer.malformed(MalformedKind::Oversize));
         }
         let mut bytes = Vec::new();
+        let mut decoder = SseDecoder::default();
+        let mut total = 0;
         loop {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                return Err(VisionFailure::Timeout);
+            let Some(chunk) = read_vision_chunk(&mut response, deadline).await? else {
+                break;
             };
-            let next = tokio::time::timeout(remaining, response.chunk())
-                .await
-                .map_err(|_| VisionFailure::Timeout)?
-                .map_err(|error| {
-                    if error.is_timeout() {
-                        VisionFailure::Timeout
-                    } else {
-                        VisionFailure::Upstream
+            let chunk = chunk.as_ref();
+            total += chunk.len();
+            if total > MAX_REPLY_BYTES {
+                return Err(answer.malformed(MalformedKind::Oversize));
+            }
+            if content_type == VisionContentType::EventStream {
+                for event in decoder.push(chunk) {
+                    if event.trim() == "[DONE]" {
+                        return answer.finish();
                     }
-                })?;
-            let Some(chunk) = next else { break };
-            if bytes.len().saturating_add(chunk.len()) > MAX_REPLY_BYTES {
-                return Err(malformed(
-                    MalformedKind::Oversize,
-                    VisionFinishReason::Unknown,
-                    false,
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
-            malformed(
-                MalformedKind::InvalidJson,
-                VisionFinishReason::Unknown,
-                false,
-            )
-        })?;
-        let embedded = moss_ai_protocol::dialect::classify_embedded_upstream_error(&value);
-        if embedded == moss_ai_protocol::dialect::EmbeddedErrorDecision::EmbeddedError {
-            let err_text = extract_embedded_error_text(&value)
-                .or_else(|| {
-                    value
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .map(|s| s.chars().take(1024).collect())
-                })
-                .unwrap_or_default();
-            if looks_like_unsupported_image_error(&err_text) {
-                return Err(VisionFailure::UnsupportedImage);
-            }
-            return Err(VisionFailure::Upstream);
-        }
-        let allow_cache_write =
-            embedded != moss_ai_protocol::dialect::EmbeddedErrorDecision::AmbiguousErrorWithPayload;
-        let choice = value
-            .pointer("/choices/0")
-            .or_else(|| value.pointer("/data/choices/0"));
-        let finish_reason = classify_finish_reason(
-            choice
-                .and_then(|c| c.get("finish_reason"))
-                .and_then(Value::as_str),
-        );
-        let base_reasoning = moss_ai_protocol::dialect::choice_has_reasoning(choice, &value);
-        let Some(content) = choice.and_then(|c| c.pointer("/message/content")) else {
-            let kind = if choice.and_then(|c| c.get("message")).is_some()
-                && (base_reasoning || finish_reason == VisionFinishReason::Length)
-            {
-                MalformedKind::EmptyContent
+                    answer.parse_frame(event.as_bytes())?;
+                }
             } else {
-                MalformedKind::MissingContent
-            };
-            return Err(malformed(kind, finish_reason, base_reasoning));
-        };
-        let (extracted, saw_inline_think) = extract_content_text(content);
-        let usage = extract_vision_usage(&value);
-        extracted
-            .map(|text| (VisionReply { text, usage }, allow_cache_write))
-            .map_err(|kind| malformed(kind, finish_reason, base_reasoning || saw_inline_think))
+                bytes.extend_from_slice(chunk);
+            }
+        }
+        if content_type == VisionContentType::EventStream {
+            if let Some(event) = decoder.finish() {
+                if event.trim() == "[DONE]" {
+                    return answer.finish();
+                }
+                answer.parse_frame(event.as_bytes())?;
+            }
+            if answer.finish_reason == VisionFinishReason::Unknown {
+                return Err(VisionFailure::Upstream);
+            }
+        } else {
+            answer.parse_frame(&bytes)?;
+        }
+        answer.finish()
     }
 }
 
@@ -645,86 +772,69 @@ impl VisionProvider for OpenAiVision {
                 cache_mode,
                 self.credential_revision,
             );
-            let mut attempts: u8 = 1;
+            let mut stream = self.stream_by_default;
+            let mut max_tokens = VISION_DEFAULT_TOKENS;
             let mut mark_thinking_on_valid = false;
             let mut mark_max_completion_on_valid = false;
-
-            let mut response = self
-                .send_once(
-                    question,
-                    mime,
-                    image,
-                    extra.as_ref(),
-                    use_max_completion,
-                    VISION_DEFAULT_TOKENS,
-                    deadline,
-                )
-                .await?;
-            let status = response.status().as_u16();
-            if status == 401 || status == 403 {
-                return Err(VisionFailure::Auth);
-            }
-            if !response.status().is_success() {
-                if status == 400 || status == 422 {
-                    let err_text = read_bounded_error_text(response, deadline).await;
-                    // 先判拒图（命中直接返 UnsupportedImage，不白跑重试）
-                    if looks_like_unsupported_image_error(&err_text) {
-                        return Err(VisionFailure::UnsupportedImage);
-                    }
-                    let switch_max_completion =
-                        !use_max_completion && crate::openai::error_rejects_max_tokens(&err_text);
-                    // 保留既有去参重试语义（PR-02）：先判拒图短回路；若带上关思考参数遇 400/422 均去参重试一次，
-                    // 但仅当错误体明确拒绝关思考参数且重试拿到有效正文时才写缓存，防止无关 400 污染能力缓存。
-                    let explicit_thinking_reject =
-                        extra.is_some() && crate::openai::error_rejects_thinking_param(&err_text);
-                    let drop_thinking = extra.is_some();
-                    if switch_max_completion || drop_thinking {
-                        if switch_max_completion {
-                            use_max_completion = true;
-                            mark_max_completion_on_valid = true;
+            // 切流、方言兼容与放宽思考预算共享唯一一次重发机会。
+            for attempt in 0..2 {
+                let response = self
+                    .send_once(
+                        question,
+                        mime,
+                        image,
+                        extra.as_ref(),
+                        use_max_completion,
+                        max_tokens,
+                        stream,
+                        deadline,
+                    )
+                    .await?;
+                match response.status().as_u16() {
+                    401 | 403 => return Err(VisionFailure::Auth),
+                    400 | 422 => {
+                        let err_text = read_bounded_error_text(response, deadline).await?;
+                        if looks_like_unsupported_image_error(&err_text) {
+                            return Err(VisionFailure::UnsupportedImage);
                         }
-                        if drop_thinking {
-                            extra = None;
-                            mark_thinking_on_valid = explicit_thinking_reject;
-                        }
-                        attempts = 2;
-                        let retry = self
-                            .send_once(
-                                question,
-                                mime,
-                                image,
-                                extra.as_ref(),
-                                use_max_completion,
-                                VISION_DEFAULT_TOKENS,
-                                deadline,
-                            )
-                            .await?;
-                        let retry_status = retry.status().as_u16();
-                        if retry_status == 401 || retry_status == 403 {
-                            return Err(VisionFailure::Auth);
-                        }
-                        if !retry.status().is_success() {
-                            if retry_status == 400 || retry_status == 422 {
-                                let retry_err = read_bounded_error_text(retry, deadline).await;
-                                if looks_like_unsupported_image_error(&retry_err) {
-                                    return Err(VisionFailure::UnsupportedImage);
-                                }
-                            }
+                        if attempt != 0 {
                             return Err(VisionFailure::Upstream);
                         }
-                        response = retry;
-                    } else {
-                        return Err(VisionFailure::Upstream);
+                        let switch_stream = !stream && requires_streaming(&err_text);
+                        mark_max_completion_on_valid = !use_max_completion
+                            && crate::openai::error_rejects_max_tokens(&err_text);
+                        mark_thinking_on_valid = extra.is_some()
+                            && crate::openai::error_rejects_thinking_param(&err_text);
+                        if !switch_stream && !mark_max_completion_on_valid && extra.is_none() {
+                            return Err(VisionFailure::Upstream);
+                        }
+                        stream |= switch_stream;
+                        use_max_completion |= mark_max_completion_on_valid;
+                        if !switch_stream || mark_thinking_on_valid {
+                            extra = None;
+                        }
+                        continue;
                     }
-                } else {
-                    return Err(VisionFailure::Upstream);
+                    200..=299 => {}
+                    _ => return Err(VisionFailure::Upstream),
                 }
-            }
-
-            let parsed = self.parse_success_response(response, deadline).await;
-            // 仅在拿到有效成功正文且非混合 error+choices 脏响应时才写入 Vision 独立模式缓存
-            if let Ok((reply, allow_cache_write)) = parsed {
-                if allow_cache_write {
+                let reply = match self.parse_success_response(response, deadline).await {
+                    Err(VisionFailure::Malformed(MalformedDetail {
+                        kind: MalformedKind::EmptyContent,
+                        finish_reason: VisionFinishReason::Length,
+                        has_reasoning: true,
+                        ..
+                    })) if attempt == 0
+                        && self.allow_length_retry
+                        && deadline.saturating_duration_since(Instant::now())
+                            >= VISION_LENGTH_RETRY_MIN_REMAINING =>
+                    {
+                        max_tokens = VISION_LENGTH_RETRY_TOKENS;
+                        continue;
+                    }
+                    other => other?,
+                };
+                if reply.trusted_for_capability_probe {
                     if mark_thinking_on_valid {
                         crate::openai::mark_thinking_off_unsupported_for(
                             &self.base_url,
@@ -744,53 +854,7 @@ impl VisionProvider for OpenAiVision {
                 }
                 return Ok(reply);
             }
-            // 仅当明确思考耗尽 512 预算（EmptyContent + Length + has_reasoning）、尚未重试过、
-            // 允许重试且剩余截止时间 ≥ 6 秒时，放宽至 2048 兜底重试 1 次（单次 explain 总发送上限始终为 2 次）。
-            if self.allow_length_retry
-                && attempts == 1
-                && matches!(
-                    parsed,
-                    Err(VisionFailure::Malformed(MalformedDetail {
-                        kind: MalformedKind::EmptyContent,
-                        finish_reason: VisionFinishReason::Length,
-                        has_reasoning: true,
-                        ..
-                    }))
-                )
-                && deadline
-                    .checked_duration_since(Instant::now())
-                    .is_some_and(|rem| rem >= VISION_LENGTH_RETRY_MIN_REMAINING)
-            {
-                let retry = self
-                    .send_once(
-                        question,
-                        mime,
-                        image,
-                        extra.as_ref(),
-                        use_max_completion,
-                        VISION_LENGTH_RETRY_TOKENS,
-                        deadline,
-                    )
-                    .await?;
-                let retry_status = retry.status().as_u16();
-                if retry_status == 401 || retry_status == 403 {
-                    return Err(VisionFailure::Auth);
-                }
-                if !retry.status().is_success() {
-                    if retry_status == 400 || retry_status == 422 {
-                        let retry_err = read_bounded_error_text(retry, deadline).await;
-                        if looks_like_unsupported_image_error(&retry_err) {
-                            return Err(VisionFailure::UnsupportedImage);
-                        }
-                    }
-                    return Err(VisionFailure::Upstream);
-                }
-                return self
-                    .parse_success_response(retry, deadline)
-                    .await
-                    .map(|(reply, _)| reply);
-            }
-            parsed.map(|(reply, _)| reply)
+            Err(VisionFailure::Upstream)
         })
     }
 }
@@ -1789,6 +1853,7 @@ mod tests {
                 .await
                 .unwrap(),
             VisionReply {
+                trusted_for_capability_probe: true,
                 text: "松木板厚三毫米".into(),
                 usage: Some(VisionUsage {
                     prompt_tokens: Some(312),
@@ -1803,6 +1868,7 @@ mod tests {
                 .await
                 .unwrap(),
             VisionReply {
+                trusted_for_capability_probe: true,
                 text: "半张标签".into(),
                 usage: Some(VisionUsage {
                     prompt_tokens: Some(128),
@@ -1817,6 +1883,7 @@ mod tests {
                 .await
                 .unwrap(),
             VisionReply {
+                trusted_for_capability_probe: true,
                 text: "看不清小字".into(),
                 usage: None,
             }
@@ -1827,6 +1894,7 @@ mod tests {
                 .await
                 .unwrap(),
             VisionReply {
+                trusted_for_capability_probe: true,
                 text: "无统计返回".into(),
                 usage: None,
             }
@@ -1837,6 +1905,7 @@ mod tests {
                 .await
                 .unwrap(),
             VisionReply {
+                trusted_for_capability_probe: true,
                 text: "套壳用量".into(),
                 usage: Some(VisionUsage {
                     prompt_tokens: Some(90),
@@ -1851,6 +1920,7 @@ mod tests {
                 .await
                 .unwrap(),
             VisionReply {
+                trusted_for_capability_probe: true,
                 text: "扩预算后读出铭牌参数".into(),
                 usage: Some(VisionUsage {
                     prompt_tokens: Some(300),
@@ -1879,9 +1949,171 @@ mod tests {
                 .await
                 .unwrap(),
             VisionReply {
+                trusted_for_capability_probe: true,
                 text: "stub:默认实现".into(),
                 usage: None,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn omni_stream_combines_visible_deltas_and_reads_trailing_usage() {
+        const SSE: &str = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"思考\",\"content\":\"<thi\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"nk>不要泄漏</thi\"},{\"type\":\"audio\",\"text\":\"音频\"}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"nk>桌上\",\"tool_calls\":[{}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"reasoning\",\"text\":\"隐藏\"},{\"type\":\"output_text\",\"text\":\"有木板。\"}]},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":5,\"total_tokens\":12}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let mut decoder = SseDecoder::default();
+        let mut answer = VisionResponse::new(VisionContentType::EventStream);
+        for byte in SSE.as_bytes().chunks(1) {
+            for event in decoder.push(byte) {
+                if event != "[DONE]" {
+                    answer.parse_frame(event.as_bytes()).unwrap();
+                }
+            }
+        }
+        assert_eq!(answer.finish_reason, VisionFinishReason::Stop);
+        assert!(answer.has_reasoning);
+        let expected = answer.finish().unwrap();
+        assert_eq!(expected.text, "桌上有木板。");
+        assert_eq!(expected.usage.unwrap().total_tokens, Some(12));
+        assert!(expected.trusted_for_capability_probe);
+        for model in [
+            "qwen3.5-omni-flash",
+            "qwen3-omni-plus",
+            "qwen2.5-omni-7b",
+            "qwen-omni",
+        ] {
+            let (url, seen) =
+                fake_server_seq(vec![("200 OK", "text/event-stream; charset=utf-8", SSE)]).await;
+            let mut client = OpenAiVision::new(&url, model, "secret").unwrap();
+            client.base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1".into();
+            assert_eq!(
+                client
+                    .explain_with_meta("看图", "image/png", b"x")
+                    .await
+                    .unwrap(),
+                expected
+            );
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].1["stream"], true);
+            assert_eq!(calls[0].1["modalities"], json!(["text"]));
+            assert_eq!(calls[0].1["stream_options"], json!({"include_usage":true}));
+        }
+    }
+
+    #[tokio::test]
+    async fn vision_switches_to_stream_once_on_explicit_requirement_only() {
+        for error in [
+            "stream=true is not supported",
+            "unsupported parameter: stream=true",
+            "stream must be false",
+        ] {
+            let (url, seen) = fake_server_seq(vec![
+                ("400 Bad Request", "text/plain", error),
+                ("200 OK", "text/event-stream", "data: [DONE]"),
+            ])
+            .await;
+            let client = OpenAiVision::new(&url, "vision-local", "secret").unwrap();
+            assert_eq!(
+                client.explain("看图", "image/png", b"x").await,
+                Err(VisionFailure::Upstream)
+            );
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+        for (model, status, error) in [
+            (
+                "qwen3.8-omni-flash",
+                "400 Bad Request",
+                "only support stream",
+            ),
+            (
+                "vision-local",
+                "422 Unprocessable Entity",
+                "stream must be true",
+            ),
+            ("qwen3-vl-plus", "400 Bad Request", "stream=true"),
+            (
+                "vision-local",
+                "400 Bad Request",
+                r#"{"error":{"message":"Please set stream = true."}}"#,
+            ),
+        ] {
+            let (url, seen) = fake_server_seq(vec![
+                (status, "text/plain", error),
+                (
+                    "200 OK",
+                    "text/event-stream",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"看到了\"}}]}\n\ndata: [DONE]\n\n",
+                ),
+            ])
+            .await;
+            let client = OpenAiVision::new(&url, model, "secret").unwrap();
+            assert_eq!(
+                client.explain("看图", "image/png", b"x").await.unwrap(),
+                "看到了"
+            );
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0].1["stream"], false);
+            assert_eq!(calls[1].1["stream"], true);
+            assert!(calls[1].1.get("stream_options").is_none());
+            assert_eq!(
+                calls[1].1.get("modalities").is_some(),
+                model.contains("omni")
+            );
+            assert_eq!(calls[0].1["messages"], calls[1].1["messages"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_does_not_reupload_after_partial_response_or_third_attempt() {
+        const LENGTH: &str = "data: {\"choices\":[{\"delta\":{\"reasoning\":\"思考\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+        for body in [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"}}]}\n\ndata: {\"error\":{\"message\":\"失败\"}}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"一半\"}}]}\n\ndata: bad-json\n\ndata: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"x\"},\"tool_calls\":[{}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        ] {
+            let (url, seen) = fake_server_seq(vec![
+                ("200 OK", "text/event-stream", body),
+                ("200 OK", "text/event-stream", LENGTH),
+            ])
+            .await;
+            let client = OpenAiVision::new(&url, "qwen3-omni", "secret").unwrap();
+            assert!(client.explain("看图", "image/png", b"x").await.is_err());
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+        let (url, seen) = fake_server_seq(vec![
+            ("400 Bad Request", "text/plain", "stream=true"),
+            ("200 OK", "text/event-stream", LENGTH),
+            ("200 OK", "text/event-stream", LENGTH),
+        ])
+        .await;
+        let client = OpenAiVision::new(&url, "qwen3.8-omni-flash", "secret").unwrap();
+        assert!(client.explain("看图", "image/png", b"x").await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        let mixed = "data: {\"error\":\"warning\",\"choices\":[{\"delta\":{\"content\":\"正文\"},\"finish_reason\":\"stop\"}]}\n\n";
+        let (url, seen) = fake_server_seq(vec![
+            ("200 OK", "text/event-stream", LENGTH),
+            ("200 OK", "text/event-stream", mixed),
+        ])
+        .await;
+        let client = OpenAiVision::new(&url, "qwen3-omni", "secret").unwrap();
+        let reply = client
+            .explain_with_meta("看图", "image/png", b"x")
+            .await
+            .unwrap();
+        assert_eq!(reply.text, "正文");
+        assert!(!reply.trusted_for_capability_probe);
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].1["max_tokens"], 512);
+        assert_eq!(calls[1].1["max_tokens"], 2048);
+        assert_eq!(calls[1].1["stream"], true);
     }
 }

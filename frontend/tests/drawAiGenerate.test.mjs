@@ -921,3 +921,154 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
     globalThis.window = prevWindow;
   }
 });
+
+test("AiProviderRegistryPanel 交互：openai_compat 百炼域名一键切协议、历史百炼 voice_asr 温和提示与总开关未开提醒", async () => {
+  const React = (await import("react")).default;
+  const server = await getViteSsrServer();
+  const prevFetch = globalThis.fetch;
+  const snapshot = {
+    schema_version: 1,
+    initialized: true,
+    registry_revision: 3,
+    providers: [
+      {
+        id: "p_ds",
+        name: "我的百炼",
+        protocol: "dashscope",
+        enabled: true,
+        base_url: "https://dashscope.aliyuncs.com",
+        has_key: true,
+        key_requirement: "required",
+        key_revision: 1,
+        binding_scope: {
+          protocol: "dashscope",
+          canonical_origin: "https://dashscope.aliyuncs.com:443",
+          approved_service_path_prefix: "",
+        },
+        models: [],
+      },
+    ],
+    slots: {
+      draw_image: {
+        mode: "registry_ref",
+        provider_id: "p_ds",
+        model_id: "wan2.7-image-pro",
+        expected_binding_scope: {
+          protocol: "dashscope",
+          canonical_origin: "https://dashscope.aliyuncs.com:443",
+          approved_service_path_prefix: "",
+        },
+        extras: {},
+      },
+      draw_text: { mode: "legacy_standalone" },
+      laser_feedback: { mode: "legacy_standalone" },
+      voice_llm: { mode: "legacy_standalone" },
+      voice_vision: { mode: "legacy_standalone" },
+      voice_tts: {
+        mode: "registry_ref",
+        provider_id: "p_ds",
+        model_id: "qwen3-tts-flash",
+        expected_binding_scope: {
+          protocol: "dashscope",
+          canonical_origin: "https://dashscope.aliyuncs.com:443",
+          approved_service_path_prefix: "",
+        },
+        extras: {},
+      },
+      voice_asr: {
+        mode: "registry_ref",
+        provider_id: "p_ds",
+        model_id: "fun-asr-flash",
+        expected_binding_scope: {
+          protocol: "dashscope",
+          canonical_origin: "https://dashscope.aliyuncs.com:443",
+          approved_service_path_prefix: "",
+        },
+        extras: {},
+      },
+      voice_jev: { mode: "legacy_standalone" },
+    },
+  };
+  try {
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith("/api/ai/providers")) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({ success: true, result: snapshot }),
+          text: async () => JSON.stringify({ success: true, result: snapshot }),
+        };
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    };
+
+    const { AiProviderRegistryPanel } = await server.ssrLoadModule("/src/components/draw/AiProviderRegistryPanel.jsx");
+    let enableCalls = 0;
+    const props = {
+      canEdit: true,
+      drawAiStatus: { settings: { enabled: false } },
+      onEnableDrawAi: async () => {
+        enableCalls += 1;
+      },
+    };
+    const driver = createReactComponentDriver(React, AiProviderRegistryPanel);
+    try {
+      let tree = driver.render(props);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      tree = driver.render(props);
+
+      // 1) 新建账号：选 openai_compat 输入百炼按量域名 → 出现一键切换提示，点击后切 dashscope、规范化地址并保留刚填的 api_key
+      findElement(tree, (n) => n.props?.id === "ai-reg-add-btn").props.onClick();
+      tree = driver.render(props);
+      findElement(tree, (n) => n.props?.id === "ai-reg-protocol").props.onChange({ target: { value: "openai_compat" } });
+      tree = driver.render(props);
+      findElement(tree, (n) => n.props?.id === "ai-reg-base-url").props.onChange({
+        target: { value: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+      });
+      findElement(tree, (n) => n.props?.id === "ai-reg-api-key").props.onChange({ target: { value: "sk-bailian-demo" } });
+      tree = driver.render(props);
+
+      const compatHint = findElement(tree, (n) => n.props?.id === "ai-reg-dashscope-compat-hint");
+      assert.ok(compatHint, "应展示百炼协议切换提示");
+      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-save-btn").props.disabled, false, "提示为非阻断，保存按钮保持可点");
+
+      findElement(tree, (n) => n.props?.id === "ai-reg-switch-dashscope-btn").props.onClick();
+      tree = driver.render(props);
+      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-protocol").props.value, "dashscope");
+      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-base-url").props.value, "https://dashscope.aliyuncs.com");
+      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-api-key").props.value, "sk-bailian-demo", "新建草稿同源切协议保留已填密钥");
+      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-dashscope-compat-hint"), null);
+
+      // 2) 切到功能分配：画板未开总开关时展示非假就绪提醒与一键开启按钮；历史百炼 voice_asr 展示温和提示；qwen3-tts-flash 禁用语速
+      findElement(tree, (n) => n.props?.id === "ai-reg-view-slots").props.onClick();
+      tree = driver.render(props);
+      assert.ok(findElement(tree, (n) => n.props?.id === "ai-reg-draw-master-off-notice"), "画板未开总开关时应显示顶部提醒");
+      assert.match(textContent(findElement(tree, (n) => n.props?.id === "ai-slot-toggle-draw_image")), /待开启 AI 生图总开关/);
+
+      await findElement(tree, (n) => n.props?.id === "ai-reg-enable-draw-ai-btn").props.onClick();
+      assert.equal(enableCalls, 1, "点击一键开启按钮应触发 onEnableDrawAi");
+
+      assert.match(
+        textContent(findElement(tree, (n) => n.props?.id === "ai-slot-toggle-voice_asr")),
+        /无 \/audio\/transcriptions 接口/,
+        "历史已绑百炼 voice_asr 在摘要层温和提示切换",
+      );
+      findElement(tree, (n) => n.props?.id === "ai-slot-toggle-voice_asr").props.onClick();
+      tree = driver.render(props);
+      assert.match(
+        textContent(findElement(tree, (n) => n.props?.id === "ai-slot-incompatible-hint-voice_asr")),
+        /阿里云百炼不提供 \/audio\/transcriptions/,
+      );
+
+      findElement(tree, (n) => n.props?.id === "ai-slot-toggle-voice_tts").props.onClick();
+      tree = driver.render(props);
+      assert.equal(findElement(tree, (n) => n.props?.id === "ai-slot-speed-voice_tts").props.disabled, true);
+      assert.match(textContent(findElement(tree, (n) => n.props?.id === "ai-slot-tts-note-voice_tts")), /语速调节不生效/);
+    } finally {
+      driver.cleanupAll();
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

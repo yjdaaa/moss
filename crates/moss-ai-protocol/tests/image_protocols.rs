@@ -481,3 +481,73 @@ fn round1_review_regressions_base64_cap_sanitized_errors_and_binding_scope_align
         "/tenant-a/models"
     );
 }
+
+#[test]
+fn wan27_snapshots_and_polling_do_not_accept_other_models_or_tasks() {
+    use DashScopeImageRoute::*;
+    for model in [
+        "wan2.7-image",
+        "wan2.7-image-pro",
+        "wan2.7-image-2026-11-18",
+        "wan2.7-image-pro-20261118",
+    ] {
+        for reference in [None, Some("data:image/png;base64,AA==")] {
+            let route = resolve_dashscope_image_route(model, reference.is_some()).unwrap();
+            assert_eq!(route, AsyncWan27);
+            let body =
+                build_dashscope_async_submit_body(route, model, "荷花", reference, None).unwrap();
+            let (content, size) = match reference {
+                Some(image) => (json!([{"image":image},{"text":"荷花"}]), "1K"),
+                None => (json!([{"text":"荷花"}]), "1024*1024"),
+            };
+            assert_eq!(
+                body,
+                json!({"model":model,"input":{"messages":[{"role":"user","content":content}]},"parameters":{"n":1,"size":size,"watermark":false}})
+            );
+        }
+    }
+    for model in [
+        "wan2.7-image-unknown",
+        "wan2.7-imagery",
+        "wan2.7-image-pro-max",
+        "wan2.7-t2i",
+        "flux-2",
+    ] {
+        assert!(
+            resolve_dashscope_image_route(model, false)
+                .unwrap_err()
+                .contains("wan2.7-image*")
+        );
+    }
+    assert_eq!(
+        dashscope_async_submit_url("https://relay.example/tenant/v1", AsyncWan27),
+        "https://relay.example/tenant/api/v1/services/aigc/image-generation/generation"
+    );
+    assert_eq!(
+        resolve_dashscope_image_route("z-image-turbo", false).unwrap(),
+        SyncZImage
+    );
+    assert!(
+        resolve_dashscope_image_route("z-image-turbo", true)
+            .unwrap_err()
+            .contains("不支持参考改图")
+    );
+    for status in [
+        "PENDING",
+        "RUNNING",
+        "SUCCEEDED",
+        "FAILED",
+        "CANCELED",
+        "UNKNOWN",
+    ] {
+        let poll = json!({"output":{"task_id":"task-1", "task_status":status}});
+        assert!(parse_dashscope_poll_response("task-2", AsyncWan27, &poll).is_err());
+        let result = parse_dashscope_poll_response("task-1", AsyncWan27, &poll);
+        match status {
+            "PENDING" => assert_eq!(result.unwrap(), AsyncTaskPollStep::Pending),
+            "RUNNING" => assert_eq!(result.unwrap(), AsyncTaskPollStep::Running),
+            "SUCCEEDED" => assert!(result.is_err(), "无图不得成功"),
+            _ => assert!(matches!(result.unwrap(), AsyncTaskPollStep::Failed(_))),
+        }
+    }
+}

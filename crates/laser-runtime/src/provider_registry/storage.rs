@@ -1133,6 +1133,15 @@ pub fn set_slot_binding(
                     }
                 }
                 if matches!(slot_kind, ModelSlotKind::VoiceTts | ModelSlotKind::VoiceAsr) {
+                    if slot_kind == ModelSlotKind::VoiceAsr {
+                        moss_ai_protocol::url::validate_whisper_endpoint(
+                            provider.protocol,
+                            &provider.base_url,
+                        )
+                        .map_err(|reason| ProviderRegistryError::InvalidInput(reason.into()))?;
+                    }
+                    moss_ai_protocol::url::validate_http_audio_model(&valid_model)
+                        .map_err(|reason| ProviderRegistryError::InvalidInput(reason.into()))?;
                     if let Some(gateway) =
                         moss_ai_protocol::url::chat_only_gateway_name(&provider.base_url)
                     {
@@ -1141,21 +1150,27 @@ pub fn set_slot_binding(
                             slot_kind.as_str()
                         )));
                     }
-                    if moss_ai_protocol::url::is_alibaba_token_plan_url(&provider.base_url) {
-                        return Err(ProviderRegistryError::InvalidInput(format!(
-                            "槽位 {} 不支持阿里云 Token Plan 套餐地址（仅大模型对话可用），请换用按量付费地址与 sk- 密钥",
-                            slot_kind.as_str()
-                        )));
-                    }
-                    let secret_key_name = super::provider_api_key_secret_name(&provider.id);
-                    if let Ok(Some(stored_key)) = get_secret_conn(&tx, &secret_key_name)
-                        && stored_key.trim().starts_with("sk-sp-")
-                    {
-                        return Err(ProviderRegistryError::InvalidInput(format!(
-                            "槽位 {} 不支持 sk-sp- 套餐密钥（仅大模型对话可用），请换用按量付费 sk- 密钥",
-                            slot_kind.as_str()
-                        )));
-                    }
+                }
+            }
+
+            if matches!(slot_kind, ModelSlotKind::VoiceTts | ModelSlotKind::VoiceAsr)
+                || (slot_kind == ModelSlotKind::DrawImage
+                    && provider.protocol == ProviderProtocolFamily::DashScope)
+            {
+                if moss_ai_protocol::url::is_token_plan_host(&provider.base_url) {
+                    return Err(ProviderRegistryError::InvalidInput(format!(
+                        "槽位 {} 不支持阿里云 Token Plan 套餐地址（仅大模型对话可用），请换用按量付费地址与 sk- 密钥",
+                        slot_kind.as_str()
+                    )));
+                }
+                let secret_key_name = provider_api_key_secret_name(&provider.id);
+                if let Some(stored_key) = get_secret_conn(&tx, &secret_key_name)?
+                    && stored_key.trim().starts_with("sk-sp-")
+                {
+                    return Err(ProviderRegistryError::InvalidInput(format!(
+                        "槽位 {} 不支持 sk-sp- 套餐密钥（仅大模型对话可用），请换用按量付费 sk- 密钥",
+                        slot_kind.as_str()
+                    )));
                 }
             }
 

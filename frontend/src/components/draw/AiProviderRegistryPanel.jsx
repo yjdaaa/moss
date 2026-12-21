@@ -32,6 +32,7 @@ import {
   refreshAiProviderModels,
   selectProviderById,
   setAiSlotBinding,
+  suggestDashscopeProtocolForDraft,
   testAiProvider,
   updateAiProvider,
   upsertAiProviderModel,
@@ -41,6 +42,7 @@ import {
   DEFAULT_JEV_MODEL,
   DEFAULT_TYPESAFE_JEV_MODEL,
   TYPESAFE_SYSTEMONE_URL,
+  isDashscopeMultimodalTtsModel,
   isTypeSafeHttpsUrl,
   jevModelError,
 } from "../../voiceState.js";
@@ -127,7 +129,7 @@ function providerStatusView(provider) {
   return { tone: "ok", label: "免密可用" };
 }
 
-function slotSummaryView(binding, providers) {
+function slotSummaryView(binding, providers, slotId = "", drawMasterDisabled = false) {
   if (!binding || binding.mode !== "registry_ref") {
     return { text: "沿用老设置", warn: false };
   }
@@ -136,9 +138,18 @@ function slotSummaryView(binding, providers) {
   const modelText = binding.model_id ? ` · ${binding.model_id}` : "";
   const fbText = binding.fallback?.model_id ? ` · 备用 ${binding.fallback.model_id}` : "";
   if (!prov) return { text: `账号已删除（${binding.provider_id || "—"}）`, warn: true };
+  if (slotId && !isProviderAllowedForSlot(slotId, prov)) {
+    const reason = slotId === "voice_asr" && prov.protocol === "dashscope"
+      ? "百炼无 /audio/transcriptions 接口，请改用 OpenAI 兼容或本地识别"
+      : "不支持此协议，请重选";
+    return { text: `${provName}${modelText}（${reason}）`, warn: true };
+  }
   if (!prov.enabled) return { text: `${provName}${modelText}（账号已停用）`, warn: true };
   if (!prov.has_key && prov.key_requirement !== "optional") {
     return { text: `${provName}${modelText}（缺少密钥）`, warn: true };
+  }
+  if (drawMasterDisabled && (slotId === "draw_image" || slotId === "draw_text")) {
+    return { text: `${provName}${modelText}${fbText} · 已绑定（待开启 AI 生图总开关）`, warn: true };
   }
   return { text: `${provName}${modelText}${fbText}`, warn: false };
 }
@@ -147,6 +158,8 @@ function slotSummaryView(binding, providers) {
 export function AiProviderRegistryPanel({
   canEdit,
   onRegistryChanged,
+  drawAiStatus = null,
+  onEnableDrawAi = undefined,
   initialView = "accounts",
   initialFocusSlot = "",
   launchNonce = 0,
@@ -323,6 +336,12 @@ export function AiProviderRegistryPanel({
     editingExisting?.has_key && scopeChanged && draft.key_action === "keep",
   );
   const protoInfo = aiProtocolInfo(draft.protocol) || AI_PROVIDER_PROTOCOLS[0];
+  const dashscopeSuggestion = editingId ? suggestDashscopeProtocolForDraft(draft) : null;
+  const drawMasterDisabled = Boolean(drawAiStatus?.settings != null && !drawAiStatus.settings.enabled);
+  const anyDrawSlotBound = Boolean(
+    snapshot?.slots?.draw_image?.mode === "registry_ref"
+    || snapshot?.slots?.draw_text?.mode === "registry_ref",
+  );
   const dirtySlotSet = new Set(dirtySlotList);
 
   const handleConflictOrError = async (res, prefix) => {
@@ -1167,6 +1186,30 @@ export function AiProviderRegistryPanel({
                 </label>
               ) : null}
             </div>
+            {dashscopeSuggestion ? (
+              <div className="wb-stale-notice" id="ai-reg-dashscope-compat-hint" role="note">
+                <span>{dashscopeSuggestion.message}</span>{" "}
+                <button
+                  type="button"
+                  id="ai-reg-switch-dashscope-btn"
+                  className="btn btn-ghost"
+                  disabled={Boolean(busy)}
+                  onClick={() => {
+                    setDraft((prev) => ({
+                      ...prev,
+                      protocol: dashscopeSuggestion.suggestedProtocol,
+                      gateway_preset: "",
+                      base_url: dashscopeSuggestion.suggestedBaseUrl,
+                      key_requirement: "required",
+                      key_action: editingExisting?.has_key ? "set" : prev.key_action,
+                      api_key: editingExisting?.has_key ? "" : prev.api_key,
+                    }));
+                  }}
+                >
+                  {dashscopeSuggestion.actionLabel}
+                </button>
+              </div>
+            ) : null}
             {protoInfo.allowsOptionalKey ? (
               <label className="checkbox-row draw-label">
                 <input
@@ -1460,12 +1503,28 @@ export function AiProviderRegistryPanel({
           return (
             <div key={group.id} className="ai-registry-group" data-slot-group={group.id}>
               <h4 className="ai-registry-heading">{group.label}</h4>
+              {group.id === "draw" && drawMasterDisabled && anyDrawSlotBound ? (
+                <div className="wb-stale-notice" id="ai-reg-draw-master-off-notice" role="status">
+                  <span>已绑定统一账号，待开启「模型设置」里的 AI 生图总开关后生效。</span>{" "}
+                  {typeof onEnableDrawAi === "function" ? (
+                    <button
+                      type="button"
+                      id="ai-reg-enable-draw-ai-btn"
+                      className="btn btn-ghost"
+                      disabled={Boolean(busy)}
+                      onClick={() => run("enable-draw-ai", onEnableDrawAi)}
+                    >
+                      {busy === "enable-draw-ai" ? "开启中…" : "一键开启 AI 生图"}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="ai-registry-slot-list">
                 {groupDefs.map((def) => {
                   const sd = slotDrafts[def.id] || slotDraftFromBinding(null);
                   const isDirty = dirtySlotSet.has(def.id);
                   const isExpanded = expandedSlotId === def.id;
-                  const summary = slotSummaryView(snapshot?.slots?.[def.id], providers);
+                  const summary = slotSummaryView(snapshot?.slots?.[def.id], providers, def.id, drawMasterDisabled);
                   const eligibleProviders = providers.filter((p) => isProviderAllowedForSlot(def.id, p));
                   const selectedProv = sd.mode === "registry_ref" ? selectProviderById(providers, sd.provider_id) : null;
                   const unknownSelectedProvider = sd.mode === "registry_ref" && Boolean(sd.provider_id) && !selectedProv;
@@ -1618,29 +1677,43 @@ export function AiProviderRegistryPanel({
                           </div>
                         ) : null}
 
-                        {sd.mode === "registry_ref" && def.supportsVoiceExtras ? (
-                          <div className="ai-registry-slot-controls">
-                            <input
-                              type="text"
-                              id={`ai-slot-voice-${def.id}`}
-                              value={sd.voice || ""}
-                              placeholder={selectedProv?.protocol === "dashscope" ? "音色（默认 Cherry）" : "音色（默认 alloy）"}
-                              disabled={Boolean(busy)}
-                              onChange={(e) => updateSlotDraft(def.id, { voice: e.target.value })}
-                            />
-                            <input
-                              type="number"
-                              step="0.1"
-                              min="0.5"
-                              max="2.0"
-                              id={`ai-slot-speed-${def.id}`}
-                              value={sd.speed || ""}
-                              placeholder="语速（0.5~2.0）"
-                              disabled={Boolean(busy)}
-                              onChange={(e) => updateSlotDraft(def.id, { speed: e.target.value })}
-                            />
-                          </div>
-                        ) : null}
+                        {sd.mode === "registry_ref" && def.supportsVoiceExtras ? (() => {
+                          const ttsSpeedFixed = Boolean(
+                            selectedProv?.protocol === "dashscope"
+                            && isDashscopeMultimodalTtsModel(sd.model_id),
+                          );
+                          return (
+                            <>
+                              <div className="ai-registry-slot-controls">
+                                <input
+                                  type="text"
+                                  id={`ai-slot-voice-${def.id}`}
+                                  value={sd.voice || ""}
+                                  placeholder={selectedProv?.protocol === "dashscope" ? "音色（默认 Cherry）" : "音色（默认 alloy）"}
+                                  disabled={Boolean(busy)}
+                                  onChange={(e) => updateSlotDraft(def.id, { voice: e.target.value })}
+                                />
+                                <input
+                                  type="number"
+                                  step="0.1"
+                                  min="0.5"
+                                  max="2.0"
+                                  id={`ai-slot-speed-${def.id}`}
+                                  value={sd.speed || ""}
+                                  placeholder={ttsSpeedFixed ? "当前模型固定语速" : "语速（0.5~2.0）"}
+                                  title={ttsSpeedFixed ? "该模型仅支持系统音色，语速调节与声音克隆不生效" : undefined}
+                                  disabled={Boolean(busy) || ttsSpeedFixed}
+                                  onChange={(e) => updateSlotDraft(def.id, { speed: e.target.value })}
+                                />
+                              </div>
+                              {ttsSpeedFixed ? (
+                                <p className="draw-ai-muted" id={`ai-slot-tts-note-${def.id}`} role="note">
+                                  该模型仅支持系统音色，语速调节不生效，且不支持声音克隆。
+                                </p>
+                              ) : null}
+                            </>
+                          );
+                        })() : null}
 
                         {def.supportsFallback && sd.mode === "registry_ref" ? (
                           <details
@@ -1710,6 +1783,13 @@ export function AiProviderRegistryPanel({
                         {unknownSelectedProvider ? (
                           <p className="wb-stale-notice" role="note">原绑定账号已不存在，系统不会自动改指其他账号，请手动重选。</p>
                         ) : null}
+                        {incompatibleSelectedProvider ? (
+                          <p className="wb-stale-notice" id={`ai-slot-incompatible-hint-${def.id}`} role="note">
+                            {def.id === "voice_asr" && selectedProv?.protocol === "dashscope"
+                              ? "阿里云百炼不提供 /audio/transcriptions 识别接口；请改选支持该接口的 OpenAI 兼容服务商、本机网关，或在语音中心启用本地识别。"
+                              : `当前功能不支持「${selectedProv?.name || selectedProv?.protocol}」的接口协议，请改选其他账号。`}
+                          </p>
+                        ) : null}
 
                         <div className="draw-ai-actions">
                           <button
@@ -1746,34 +1826,52 @@ export function AiProviderRegistryPanel({
   );
 }
 
-/** 在「模型设置」页顶部展示当前画板生图/文本槽位的统一账号就绪摘要（仅当任一槽位绑定到统一账号或异常时显示）。 */
-export function DrawAiRegistryChannelBanner({ status, onOpenRegistry }) {
+/** 在「模型设置」页顶部展示当前画板生图/改图/文本槽位的统一账号就绪摘要（仅当任一槽位绑定到统一账号或异常时显示）。 */
+export function DrawAiRegistryChannelBanner({ status, onOpenRegistry, onEnableDrawAi }) {
+  const masterDisabled = Boolean(status?.settings != null && !status.settings.enabled);
   const channels = [
     { key: "draw_image", label: "生图", data: status?.draw_image },
+    { key: "draw_edit", label: "改图", data: status?.draw_edit },
     { key: "draw_text", label: "文本与微调", data: status?.draw_text },
   ].filter((item) => item.data && (item.data.binding_mode === "registry_ref" || item.data.readiness === "invalid"));
 
   if (channels.length === 0) return null;
 
+  const formatReadiness = (data) => {
+    if (masterDisabled && data.readiness === "ready") {
+      return "已绑定（待开启下方 AI 生图总开关）";
+    }
+    return READINESS_LABELS[data.readiness] || data.readiness;
+  };
+
   return (
     <div className="ai-registry-banner" id="draw-ai-registry-banner" role="status">
       <div className="ai-registry-banner-rows">
         {channels.map(({ key, label, data }) => (
-          <div key={key} className="ai-registry-banner-row">
+          <div key={key} className="ai-registry-banner-row" data-channel-key={key}>
             <strong>{label}：</strong>
             <span>
               {data.provider_name || data.provider_id || "统一账号"}
               {data.model ? ` · ${data.model}` : ""}
-              {` · ${READINESS_LABELS[data.readiness] || data.readiness}`}
+              {` · ${formatReadiness(data)}`}
               {data.reason ? `（${data.reason}）` : ""}
             </span>
           </div>
         ))}
       </div>
-      {onOpenRegistry ? (
-        <button type="button" id="draw-ai-open-registry-btn" className="btn btn-ghost" onClick={onOpenRegistry}>
-          管理账号与模型
-        </button>
+      {(masterDisabled && onEnableDrawAi) || onOpenRegistry ? (
+        <div className="draw-ai-actions">
+          {masterDisabled && onEnableDrawAi ? (
+            <button type="button" id="draw-ai-banner-enable-btn" className="btn btn-ghost" onClick={onEnableDrawAi}>
+              立即开启总开关
+            </button>
+          ) : null}
+          {onOpenRegistry ? (
+            <button type="button" id="draw-ai-open-registry-btn" className="btn btn-ghost" onClick={onOpenRegistry}>
+              管理账号与模型
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

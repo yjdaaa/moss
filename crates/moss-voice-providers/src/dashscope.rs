@@ -1,6 +1,6 @@
 //! 千问 AI / 阿里云百炼（DashScope）原生语音合成与声音克隆客户端（n123）。
 //!
-//! - 语音合成：`POST <origin>/api/v1/services/audio/tts/SpeechSynthesizer`，开启 `X-DashScope-SSE: enable`
+//! - 语音合成：按型号选择多模态接口或 SpeechSynthesizer，开启 `X-DashScope-SSE: enable`
 //!   流式接收 24 kHz 16-bit 单声道 PCM（`output.audio.data` Base64），首包到达即推送播放，同时兼容非流式 JSON 回退；
 //! - 声音克隆：`POST <origin>/api/v1/services/audio/tts/customization`（`model = "voice-enrollment"`），
 //!   支持上传本机 3～60 秒参考音频的 Base64 Data URI（无需额外公网 OSS），创建后轮询 `query_voice` 直至 `status == "OK"`；
@@ -9,6 +9,12 @@
 use std::time::Duration;
 
 use base64::Engine as _;
+use moss_ai_protocol::ssrf::{
+    MediaUrlKind, allowed_resolved_addresses, validate_media_download_url,
+};
+use moss_ai_protocol::url::{
+    dashscope_tts_url_for_model, is_dashscope_multimodal_tts_model, validate_http_audio_model,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -36,29 +42,6 @@ const MAX_SSE_STREAM_BYTES: usize = MAX_AUDIO_BYTES * 2;
 
 fn is_loopback_host(host: &str) -> bool {
     moss_ai_protocol::ssrf::is_loopback_host(host)
-}
-
-fn is_loopback_ip(ip: std::net::IpAddr) -> bool {
-    ip.is_loopback()
-}
-
-/// 统一复用 Rank 0 `moss-ai-protocol::ssrf::is_public_ip` 最严公网单播白名单（IPv6 仅认 `2000::/3` 普通单播）。
-fn is_private_or_internal_ip(ip: std::net::IpAddr) -> bool {
-    !moss_ai_protocol::ssrf::is_public_ip(ip)
-}
-
-fn is_private_or_internal_host(host: &str) -> bool {
-    let clean = host.trim_matches(['[', ']']);
-    if is_loopback_host(clean)
-        || clean.ends_with(".localhost")
-        || clean.ends_with(".local")
-        || clean.ends_with(".internal")
-    {
-        return true;
-    }
-    clean
-        .parse::<std::net::IpAddr>()
-        .is_ok_and(is_private_or_internal_ip)
 }
 
 fn sanitize_short_token(raw: &str, fallback: &str) -> String {
@@ -142,59 +125,41 @@ fn validate_endpoint_and_key(label: &str, url: &str, api_key: &str) -> Result<()
 fn validate_audio_download_url(
     tts_endpoint: &str,
     audio_url: &str,
-) -> Result<reqwest::Url, ProviderError> {
-    let parsed = reqwest::Url::parse(audio_url.trim()).map_err(|_| {
-        ProviderError::with_category(DiagCategory::Model, "千问语音合成返回的音频地址无效")
-    })?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(ProviderError::with_category(
-            DiagCategory::Model,
-            "千问语音合成返回的音频地址包含非法凭据",
-        ));
-    }
-    if parsed.fragment().is_some() {
-        return Err(ProviderError::with_category(
-            DiagCategory::Model,
-            "千问语音合成返回的音频地址包含非法片段",
-        ));
-    }
-    let Some(host) = parsed.host_str() else {
-        return Err(ProviderError::with_category(
-            DiagCategory::Model,
-            "千问语音合成返回的音频地址缺少主机名",
-        ));
-    };
-    let parsed_endpoint = reqwest::Url::parse(tts_endpoint).ok();
-    let endpoint_is_loopback = parsed_endpoint
-        .as_ref()
-        .and_then(|u| u.host_str().map(is_loopback_host))
-        .unwrap_or(false);
-    if endpoint_is_loopback && is_loopback_host(host) {
-        if parsed.scheme() != "https" && parsed.scheme() != "http" {
-            return Err(ProviderError::with_category(
+) -> Result<(reqwest::Url, MediaUrlKind), ProviderError> {
+    let (url, kind) =
+        validate_media_download_url(tts_endpoint, audio_url, true).map_err(|reason| {
+            ProviderError::with_category(
                 DiagCategory::Model,
-                "千问语音合成返回的音频地址协议不受信任",
-            ));
-        }
-        // 回环下载必须与原 TTS 端点完全同源（scheme + host + port），阻断本机跨端口 SSRF
-        if parsed_endpoint
-            .as_ref()
-            .is_none_or(|ep| ep.origin() != parsed.origin())
-        {
-            return Err(ProviderError::with_category(
-                DiagCategory::Model,
-                "千问语音合成返回的回环音频地址与服务端点不同源，已拦截",
-            ));
-        }
-        return Ok(parsed);
-    }
-    if parsed.scheme() != "https" || is_private_or_internal_host(host) {
+                format!("千问语音合成音频下载失败，{reason}"),
+            )
+        })?;
+    // 在 lookup_host 前拦截内网域名，避免向本机解析器发出 DNS 或 mDNS 查询。
+    if url
+        .host_str()
+        .is_some_and(|host| host.ends_with(".local") || host.ends_with(".internal"))
+    {
         return Err(ProviderError::with_category(
             DiagCategory::Model,
-            "千问语音合成返回的音频下载源不受信任（仅允许公网 HTTPS 地址）",
+            "千问语音合成音频地址禁止指向内网",
         ));
     }
-    Ok(parsed)
+    Ok((url, kind))
+}
+
+fn checked_audio_addresses(
+    kind: MediaUrlKind,
+    mut addresses: Vec<std::net::SocketAddr>,
+) -> Result<Vec<std::net::SocketAddr>, ProviderError> {
+    // 只按下载目标分类，不能让回环合成端点给外部域名的 DNS 结果授予回环权限。
+    if !allowed_resolved_addresses(&addresses, kind == MediaUrlKind::SameOriginLoopback) {
+        return Err(ProviderError::with_category(
+            DiagCategory::Model,
+            "千问语音合成音频下载地址解析到不允许的 IP，已拦截",
+        ));
+    }
+    addresses.truncate(16);
+
+    Ok(addresses)
 }
 
 async fn download_fallback_audio(
@@ -203,11 +168,7 @@ async fn download_fallback_audio(
     audio_url: &str,
     deadline: Instant,
 ) -> Result<Vec<u8>, ProviderError> {
-    let safe_url = validate_audio_download_url(tts_endpoint, audio_url)?;
-    let endpoint_is_loopback = reqwest::Url::parse(tts_endpoint)
-        .ok()
-        .and_then(|u| u.host_str().map(is_loopback_host))
-        .unwrap_or(false);
+    let (safe_url, kind) = validate_audio_download_url(tts_endpoint, audio_url)?;
     let raw_host = safe_url.host_str().ok_or_else(|| {
         ProviderError::with_category(DiagCategory::Model, "千问语音合成返回的音频地址缺少主机名")
     })?;
@@ -222,19 +183,10 @@ async fn download_fallback_audio(
             "千问语音合成总耗时超时",
         ));
     }
-    let ip_allowed = |ip: std::net::IpAddr| {
-        (endpoint_is_loopback && is_loopback_ip(ip)) || !is_private_or_internal_ip(ip)
-    };
     let (is_ip_literal, addresses) = if let Ok(ip) = clean_host.parse::<std::net::IpAddr>() {
-        if !ip_allowed(ip) {
-            return Err(ProviderError::with_category(
-                DiagCategory::Model,
-                "千问语音合成返回的音频下载源不受信任（禁止访问内网或本机地址）",
-            ));
-        }
         (true, vec![std::net::SocketAddr::new(ip, port)])
     } else {
-        let mut addrs: Vec<std::net::SocketAddr> =
+        let addrs: Vec<std::net::SocketAddr> =
             tokio::time::timeout(lookup_budget, tokio::net::lookup_host((clean_host, port)))
                 .await
                 .map_err(|_| {
@@ -256,16 +208,9 @@ async fn download_fallback_audio(
                 "千问语音合成音频地址未解析出可用 IP",
             ));
         }
-        // 先校验 DNS 返回的全部 IP 均满足公网单播/同源回环白名单，再截断上限供 resolve_to_addrs 绑定
-        if addrs.iter().any(|addr| !ip_allowed(addr.ip())) {
-            return Err(ProviderError::with_category(
-                DiagCategory::Model,
-                "千问语音合成返回的音频下载源解析到内网或本机地址，已拦截",
-            ));
-        }
-        addrs.truncate(16);
         (false, addrs)
     };
+    let addresses = checked_audio_addresses(kind, addresses)?;
 
     let req_budget = AUDIO_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
     if req_budget.is_zero() {
@@ -410,8 +355,6 @@ impl DashscopeTts {
         voice: &str,
         speed: f32,
     ) -> Result<Self, ProviderError> {
-        let tts_url = dashscope_tts_url(url);
-        validate_endpoint_and_key("千问语音合成", &tts_url, api_key)?;
         let voice = voice.trim().to_owned();
         if voice.is_empty() {
             return Err(ProviderError::with_category(
@@ -425,6 +368,10 @@ impl DashscopeTts {
         } else {
             model.to_owned()
         };
+        validate_http_audio_model(&model)
+            .map_err(|reason| ProviderError::with_category(DiagCategory::Config, reason))?;
+        let tts_url = dashscope_tts_url_for_model(url, &model);
+        validate_endpoint_and_key("千问语音合成", &tts_url, api_key)?;
         Ok(Self {
             client: client_for_url(&tts_url)?,
             tts_url,
@@ -441,16 +388,24 @@ impl DashscopeTts {
             return Ok(());
         }
         let deadline = Instant::now() + STREAM_TOTAL_TIMEOUT;
-        let body = json!({
-            "model": self.model,
-            "input": {
+        let input = if is_dashscope_multimodal_tts_model(&self.model) {
+            if text.chars().count() > 600 {
+                return Err(ProviderError::with_category(
+                    DiagCategory::Config,
+                    "千问多模态语音合成每次最多支持 600 个字符，请缩短文本",
+                ));
+            }
+            json!({"text": text, "voice": self.voice})
+        } else {
+            json!({
                 "text": text,
                 "voice": self.voice,
                 "format": "pcm",
                 "sample_rate": TTS_SAMPLE_RATE,
                 "rate": self.speed,
-            }
-        });
+            })
+        };
+        let body = json!({"model": self.model, "input": input});
         let send = self
             .client
             .post(&self.tts_url)
@@ -488,6 +443,7 @@ impl DashscopeTts {
         let mut first_audio = true;
         let mut carry: Option<u8> = None;
         let mut total_samples = 0usize;
+        let mut fallback_url = None;
 
         enum EventStep {
             Continue,
@@ -549,6 +505,15 @@ impl DashscopeTts {
                         return Ok(EventStep::ReceiverClosed);
                     }
                 }
+            }
+            if total_samples == 0
+                && let Some(url) = value
+                    .pointer("/output/audio/url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+            {
+                fallback_url = Some(url.to_owned());
             }
             let finished = value
                 .pointer("/output/finish_reason")
@@ -651,33 +616,30 @@ impl DashscopeTts {
                 ) {
                     return Ok(());
                 }
-                if total_samples == 0
-                    && let Some(audio_url) = value
-                        .pointer("/output/audio/url")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|u| !u.is_empty())
-                {
-                    let audio_bytes = tokio::select! {
-                        biased;
-                        _ = chunks.closed() => return Ok(()),
-                        res = download_fallback_audio(LABEL, &self.tts_url, audio_url, deadline) => res?,
-                    };
-                    let pcm = if audio_bytes.starts_with(b"RIFF") {
-                        decode_wav(&audio_bytes)?
-                    } else {
-                        let samples = pcm_samples_with_carry(&mut None, &audio_bytes);
-                        Pcm {
-                            samples,
-                            sample_rate: TTS_SAMPLE_RATE,
-                        }
-                    };
-                    if !pcm.samples.is_empty() {
-                        total_samples += pcm.samples.len();
-                        if chunks.send(pcm).is_err() {
-                            return Ok(());
-                        }
-                    }
+            }
+        }
+        // SSE 尾帧也可能只带下载地址，流式 PCM 一旦已播就不能再下载整段。
+        if total_samples == 0
+            && let Some(audio_url) = fallback_url.as_deref()
+        {
+            let audio_bytes = tokio::select! {
+                biased;
+                _ = chunks.closed() => return Ok(()),
+                res = download_fallback_audio(LABEL, &self.tts_url, audio_url, deadline) => res?,
+            };
+            let pcm = if audio_bytes.starts_with(b"RIFF") {
+                decode_wav(&audio_bytes)?
+            } else {
+                let samples = pcm_samples_with_carry(&mut None, &audio_bytes);
+                Pcm {
+                    samples,
+                    sample_rate: TTS_SAMPLE_RATE,
+                }
+            };
+            if !pcm.samples.is_empty() {
+                total_samples += pcm.samples.len();
+                if chunks.send(pcm).is_err() {
+                    return Ok(());
                 }
             }
         }
@@ -737,11 +699,12 @@ pub fn validate_clone_target_model(model: &str) -> Result<String, ProviderError>
     if trimmed.is_empty() {
         return Ok(DEFAULT_TTS_MODEL.to_owned());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("qwen3-tts") {
+    validate_http_audio_model(trimmed)
+        .map_err(|reason| ProviderError::with_category(DiagCategory::Config, reason))?;
+    if is_dashscope_multimodal_tts_model(trimmed) {
         return Err(ProviderError::with_category(
             DiagCategory::Config,
-            "qwen3-tts 系列仅支持系统音色，不支持声音克隆；请将模型选为 qwen-audio-3.1-tts-flash 或 qwen-audio-3.1-tts-plus",
+            "qwen3-tts / qwen-tts 系列仅支持系统音色，不支持声音克隆；请将模型选为 qwen-audio-3.1-tts-flash 或 qwen-audio-3.1-tts-plus",
         ));
     }
     Ok(trimmed.to_owned())
@@ -1292,37 +1255,37 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn sse_streaming_synthesis_and_voice_enrollment_round_trip() {
-        async fn read_http_request(sock: &mut tokio::net::TcpStream) -> String {
-            let mut raw = Vec::new();
-            let mut chunk = [0u8; 4096];
-            loop {
-                let n = sock.read(&mut chunk).await.unwrap();
-                if n == 0 {
+    async fn read_http_request(sock: &mut tokio::net::TcpStream) -> String {
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut chunk).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let body_start = pos + 4;
+                let head = String::from_utf8_lossy(&raw[..pos]);
+                let content_len = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                if raw.len() >= body_start + content_len {
                     break;
                 }
-                raw.extend_from_slice(&chunk[..n]);
-                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let body_start = pos + 4;
-                    let head = String::from_utf8_lossy(&raw[..pos]);
-                    let content_len = head
-                        .lines()
-                        .find_map(|line| {
-                            let (k, v) = line.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length")
-                                .then(|| v.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    if raw.len() >= body_start + content_len {
-                        break;
-                    }
-                }
             }
-            String::from_utf8_lossy(&raw).into_owned()
         }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
 
+    #[tokio::test]
+    async fn sse_streaming_synthesis_and_voice_enrollment_round_trip() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1443,12 +1406,21 @@ mod tests {
             validate_audio_download_url(prod_tts, "https://cdn.example.com/a.wav#frag").is_err()
         );
         assert!(validate_audio_download_url(prod_tts, "https://cdn.example.com/a.wav").is_ok());
+        for url in [
+            "https://speaker.local/a.wav",
+            "https://voice.internal/a.wav",
+        ] {
+            assert!(validate_audio_download_url(prod_tts, url).is_err(), "{url}");
+        }
 
         // 回环主端点下也严禁把下载链接指向局域网或链路本地内网地址，且解析到 127.0.0.1 的域名在公网端点下被 DNS 固定检查拦截
         let loop_tts = "http://127.0.0.1:18080/api/v1/services/audio/tts/SpeechSynthesizer";
         assert!(validate_audio_download_url(loop_tts, "https://192.168.1.10/a.wav").is_err());
         assert!(validate_audio_download_url(loop_tts, "https://169.254.169.254/latest").is_err());
-        assert!(validate_audio_download_url(loop_tts, "http://127.0.0.1:18080/a.wav").is_ok());
+        assert!(validate_audio_download_url(loop_tts, "http://127.0.0.1:18080/a.wav").is_err());
+        assert!(
+            validate_audio_download_url(loop_tts, "http://127.0.0.1:18080/files/a.wav").is_ok()
+        );
         assert!(
             download_fallback_audio(
                 "千问语音合成",
@@ -1471,7 +1443,7 @@ mod tests {
                 let _ = sock.read(&mut buf).await.unwrap();
                 if step == 0 {
                     let body = format!(
-                        r#"{{"output":{{"finish_reason":"stop","audio":{{"data":"","url":"http://{addr}/out.wav"}}}}}}"#
+                        r#"{{"output":{{"finish_reason":"stop","audio":{{"data":"","url":"http://{addr}/files/out.wav"}}}}}}"#
                     );
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1548,11 +1520,11 @@ mod tests {
             "fe80::1",
         ] {
             assert!(
-                is_private_or_internal_ip(blocked.parse().unwrap()),
+                !moss_ai_protocol::ssrf::is_public_ip(blocked.parse().unwrap()),
                 "应按 2000::/3 白名单拦截特殊 IPv6: {blocked}"
             );
         }
-        assert!(!is_private_or_internal_ip(
+        assert!(moss_ai_protocol::ssrf::is_public_ip(
             "2606:4700:4700::1111".parse().unwrap()
         ));
 
@@ -1569,7 +1541,7 @@ mod tests {
             req
         });
         let endpoint = format!("http://{addr}/api/v1/services/audio/tts/SpeechSynthesizer");
-        let audio_url = format!("http://{addr}/fallback.wav");
+        let audio_url = format!("http://{addr}/files/fallback.wav");
         let bytes = download_fallback_audio(
             "测试",
             &endpoint,
@@ -1594,22 +1566,143 @@ mod tests {
     #[test]
     fn loopback_audio_download_rejects_cross_port_ssrf() {
         let ep = "http://127.0.0.1:18080/api/v1/services/audio/tts/SpeechSynthesizer";
-        assert!(validate_audio_download_url(ep, "http://127.0.0.1:18080/audio.wav").is_ok());
+        assert!(validate_audio_download_url(ep, "http://127.0.0.1:18080/files/audio.wav").is_ok());
         assert!(
-            validate_audio_download_url(ep, "http://127.0.0.1:19999/internal").is_err(),
+            validate_audio_download_url(ep, "http://127.0.0.1:19999/files/audio.wav").is_err(),
             "跨端口回环音频地址必须拦截，防本机 SSRF"
         );
         assert!(
-            validate_audio_download_url(ep, "http://[::1]:18080/audio.wav").is_err(),
+            validate_audio_download_url(ep, "http://[::1]:18080/files/audio.wav").is_err(),
             "不同主机字面量的回环地址不同源，必须拦截"
         );
         assert!(
             validate_audio_download_url(
                 "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
-                "http://127.0.0.1:18080/audio.wav"
+                "http://127.0.0.1:18080/files/audio.wav"
             )
             .is_err(),
             "公网端点绝不允许下载回环地址"
         );
+    }
+
+    #[tokio::test]
+    async fn multimodal_tts_validates_length_and_does_not_replay_streamed_pcm() {
+        for model in ["qwen3-tts-flash", "qwen-tts-latest"] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://{addr}/tenant/compatible-mode/v1");
+            let tts = DashscopeTts::new(&base, "sk-test", model, "Cherry", 1.5).unwrap();
+            assert!(
+                DashscopeTts::new(
+                    &base,
+                    "sk-test",
+                    &format!("{model}-realtime"),
+                    "Cherry",
+                    1.0
+                )
+                .is_err()
+            );
+            assert!(validate_clone_target_model(model).is_err());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut socket).await;
+                let data = base64::engine::general_purpose::STANDARD.encode([1, 0, 2, 0]);
+                let events = format!(
+                    "data: {{\"output\":{{\"audio\":{{\"data\":\"{data}\"}}}}}}\n\ndata: {{\"output\":{{\"audio\":{{\"url\":\"http://{addr}/files/audio.wav\"}},\"finish_reason\":\"stop\"}}}}\n\n"
+                );
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",
+                    events.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                // 关闭监听后若发生二次下载，合成会失败。
+                req
+            });
+            let err = tts.synthesize(&"字".repeat(601)).await.err().unwrap();
+            assert!(err.to_string().contains("600"));
+            let text = "声".repeat(600);
+            let pcm = tts.synthesize(&text).await.unwrap();
+            assert_eq!(pcm.samples, [1, 2]);
+            let req = server.await.unwrap();
+            let (headers, body) = req.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with(
+                "POST /tenant/api/v1/services/aigc/multimodal-generation/generation "
+            ));
+            assert!(
+                headers
+                    .to_ascii_lowercase()
+                    .contains("x-dashscope-sse: enable")
+            );
+            let body: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(
+                body,
+                json!({"model":model,"input":{"text":text,"voice":"Cherry"}})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn multimodal_sse_url_only_downloads_once_without_bearer() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut post, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut post).await;
+            let events = format!(
+                "data: {{\"output\":{{\"audio\":{{\"url\":\"http://{addr}/files/out.wav\"}},\"finish_reason\":\"stop\"}}}}\n\n"
+            );
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",
+                events.len()
+            );
+            post.write_all(reply.as_bytes()).await.unwrap();
+            let (mut get, _) = listener.accept().await.unwrap();
+            let req = read_http_request(&mut get).await;
+            get.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\x03\x00\x04\x00").await.unwrap();
+            req
+        });
+        let tts = DashscopeTts::new(
+            &format!("http://{addr}"),
+            "sk-test",
+            "qwen3-tts-flash",
+            "Cherry",
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(tts.synthesize("测试").await.unwrap().samples, [3, 4]);
+        let req = server.await.unwrap();
+        assert!(req.starts_with("GET /files/out.wav "));
+        assert!(!req.to_ascii_lowercase().contains("authorization:"));
+    }
+
+    #[test]
+    fn local_synthesizer_does_not_authorize_external_hosts_resolving_to_loopback() {
+        let endpoint =
+            "http://127.0.0.1:18080/api/v1/services/aigc/multimodal-generation/generation";
+        let (_, kind) =
+            validate_audio_download_url(endpoint, "https://cdn.example.com/files/out.wav").unwrap();
+        assert_eq!(kind, MediaUrlKind::PublicHttps);
+        let local = "127.0.0.1:443".parse().unwrap();
+        let private = "192.168.1.10:443".parse().unwrap();
+        let public = "1.1.1.1:443".parse().unwrap();
+        let mut bad_tail = vec![public; 16];
+        bad_tail.push(local);
+        for addrs in [
+            bad_tail,
+            vec![local],
+            vec![private],
+            vec![public, local],
+            vec![public, private],
+        ] {
+            assert!(checked_audio_addresses(kind, addrs).is_err());
+        }
+        assert!(checked_audio_addresses(kind, vec![public]).is_ok());
+        assert!(
+            checked_audio_addresses(MediaUrlKind::SameOriginLoopback, vec![local, public]).is_err()
+        );
+        assert!(
+            validate_audio_download_url(endpoint, "http://127.0.0.1:18080/files/../admin").is_err()
+        );
+        assert!(validate_audio_download_url(endpoint, "http://127.0.0.1:18080/admin").is_err());
     }
 }

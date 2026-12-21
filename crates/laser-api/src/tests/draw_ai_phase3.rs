@@ -2341,3 +2341,128 @@ fn p4_draw_text_dialect_cache_isolates_same_url_different_keys_for_registry_and_
         "LegacyStandalone 换密钥后 draw_text 凭据指纹必须变化"
     );
 }
+
+#[test]
+fn dashscope_wan27_and_z_image_requests_obey_operation_and_pixel_limits() {
+    for model in ["wan2.7-image", "wan2.7-image-pro", "z-image-turbo"] {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service_with_db(&dir);
+        enable_draw_ai(&service);
+        let sync = model == "z-image-turbo";
+        let png = sample_png_data_url(64, 32);
+        let stub = StubHttpServer::start(move |req| {
+            let body = if !sync && req.method == "POST" {
+                json!({"output":{"task_id":"task27"}})
+            } else {
+                json!({"output":{"task_id":"task27","task_status":"SUCCEEDED","choices":[{"message":{"content":[{"image":png}]}}]}})
+            };
+            (
+                200,
+                "application/json".into(),
+                serde_json::to_vec(&body).unwrap(),
+                Duration::ZERO,
+            )
+        });
+        let (pid, scope, rev) = create_provider_and_bind(
+            &service,
+            "Dash",
+            "dashscope",
+            &stub.base_url,
+            "sk-test",
+            "draw_image",
+            model,
+            json!({}),
+        );
+        let edit = |image: String| {
+            service.dispatch_json(
+                "POST",
+                "/api/draw/ai-edit",
+                &json!({
+                    "image_data_url": image,
+                    "instruction": "加边框",
+                    "size": {"width_mm": 50, "height_mm": 50},
+                    "expected_target": {
+                        "provider_id": pid, "protocol": "dashscope",
+                        "binding_scope": scope, "registry_revision": rev
+                    }
+                }),
+                DESKTOP,
+            )
+        };
+        let (status, body) = edit(sample_png_data_url(if sync { 256 } else { 239 }, 20));
+        assert_eq!(status, 400, "{body}");
+        assert!(
+            body.to_string()
+                .contains(if sync { "不支持参考改图" } else { "240" }),
+            "{body}"
+        );
+        if !sync {
+            let wide = GrayImage::from_pixel(1921, 240, Luma([20]));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            wide.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            let (status, body) = edit(format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+            ));
+            assert_eq!(status, 400, "{body}");
+            assert!(body.to_string().contains("8:1"), "{body}");
+        }
+        assert!(stub.captured().is_empty());
+        let (status, body) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-generate",
+            &json!({"preset":"photo_engrave","prompt":"荷花"}),
+            DESKTOP,
+        );
+        assert_eq!(status, 200, "{model} {body}");
+        if !sync {
+            let (status, body) = edit(sample_png_data_url(240, 20));
+            assert_eq!(status, 200, "{model} {body}");
+        }
+        let captured = stub.captured();
+        assert_eq!(captured.len(), if sync { 1 } else { 4 });
+        for (i, pair) in captured.chunks(2).enumerate() {
+            let req = &pair[0];
+            assert_eq!(req.method, "POST");
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["model"], model);
+            let content = body["input"]["messages"][0]["content"].as_array().unwrap();
+            assert_eq!(content.len(), i + 1);
+            assert!(content[i]["text"].is_string());
+            if sync {
+                assert_eq!(
+                    req.path,
+                    "/api/v1/services/aigc/multimodal-generation/generation"
+                );
+                assert_eq!(req.header("x-dashscope-async"), None);
+                assert_eq!(
+                    body["parameters"],
+                    json!({"size":"1024*1024","prompt_extend":false})
+                );
+            } else {
+                assert_eq!(
+                    req.path,
+                    "/api/v1/services/aigc/image-generation/generation"
+                );
+                assert_eq!(req.header("x-dashscope-async"), Some("enable"));
+                let size = if i == 0 {
+                    "1024*1024"
+                } else {
+                    assert!(
+                        content[0]["image"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("data:image/png;base64,")
+                    );
+                    "1K"
+                };
+                assert_eq!(
+                    body["parameters"],
+                    json!({"size":size,"n":1,"watermark":false})
+                );
+                assert_eq!(pair[1].method, "GET");
+                assert_eq!(pair[1].path, "/api/v1/tasks/task27");
+            }
+        }
+    }
+}

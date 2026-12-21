@@ -715,3 +715,35 @@ fn openrouter_and_compat_and_local_gateway_jev_decision_endpoints_match_binding_
         ts_models
     );
 }
+
+#[test]
+fn multimodal_tts_route_requires_a_model_family_boundary() {
+    use moss_ai_protocol::url::{dashscope_tts_url_for_model, is_dashscope_multimodal_tts_model};
+
+    let base = "https://relay.example/tenant/api/v1";
+    for model in [
+        "qwen3-tts",
+        "qwen-tts",
+        "qwen3-tts-flash",
+        "vendor/Qwen-TTS-latest",
+    ] {
+        assert!(is_dashscope_multimodal_tts_model(model), "{model}");
+        assert_eq!(
+            dashscope_tts_url_for_model(base, model),
+            dashscope_multimodal_url(base)
+        );
+    }
+    for model in [
+        "qwen3-ttsx",
+        "qwen-tts2",
+        "qwen3-tts-flash-realtime",
+        "qwen-tts-realtime",
+        "qwen-tts-filetrans",
+    ] {
+        assert!(!is_dashscope_multimodal_tts_model(model), "{model}");
+    }
+    assert_eq!(
+        dashscope_tts_url_for_model(base, "qwen3-ttsx"),
+        format!("{base}/services/audio/tts/SpeechSynthesizer")
+    );
+}

@@ -25,13 +25,14 @@ pub const DASHSCOPE_TTS_URL: &str =
 pub const DASHSCOPE_CUSTOMIZATION_URL: &str =
     "https://maas.qianwenaiapi.com/api/v1/services/audio/tts/customization";
 pub const DASHSCOPE_TTS_MODEL: &str = "qwen-audio-3.1-tts-flash";
-pub const DASHSCOPE_TTS_MODELS: [&str; 6] = [
+pub const DASHSCOPE_TTS_MODELS: [&str; 7] = [
     DASHSCOPE_TTS_MODEL,
     "qwen-audio-3.1-tts-plus",
     "qwen-audio-3.0-tts-flash",
     "qwen-audio-3.0-tts-plus",
     "cosyvoice-v3.5-flash",
     "cosyvoice-v3.5-plus",
+    "qwen3-tts-flash",
 ];
 
 /// 豆包流式识别默认地址与资源 ID（与 `moss-voice-providers::doubao` 的默认值一致，桌面端测试核对）。
