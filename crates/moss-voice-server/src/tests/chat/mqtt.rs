@@ -1761,15 +1761,36 @@ fn powered_off_mqtt_device_fails_app_control_and_drops_stale_online_session() {
     );
 
     let responder = std::thread::spawn(move || {
-        let call = live_device.read_mcp();
+        let reply_ping = |dev: &mut MqttDevice, id: &serde_json::Value| {
+            dev.publish(&serde_json::json!({
+                "type": "mcp",
+                "payload": {"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not implemented"}}
+            }));
+        };
+        let call = loop {
+            let msg = live_device.read_mcp();
+            if msg["method"] == "ping" {
+                reply_ping(&mut live_device, &msg["id"]);
+                continue;
+            }
+            break msg;
+        };
+        assert_eq!(call["method"], "tools/call");
         assert_eq!(call["params"]["name"], "self.audio_speaker.set_volume");
         assert_eq!(call["params"]["arguments"]["volume"], 65);
         live_device.reply_mcp(
             &call["id"],
             serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
         );
-        // 排空紧随其后的状态快照请求，随后保持 TCP 半开静默（模拟拔掉电源）
-        let _status_req = live_device.read_mcp();
+        // 排空紧随其后的状态快照请求（兼容穿插的存活 ping），随后保持 TCP 半开静默（模拟拔掉电源）
+        loop {
+            let msg = live_device.read_mcp();
+            if msg["method"] == "ping" {
+                reply_ping(&mut live_device, &msg["id"]);
+                continue;
+            }
+            break;
+        }
         live_device
     });
     server

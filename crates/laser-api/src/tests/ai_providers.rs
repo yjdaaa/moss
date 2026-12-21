@@ -1528,6 +1528,7 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
     let legacy_server = std::thread::spawn(move || {
         while !legacy_stop_srv.load(Ordering::Acquire) {
             if let Ok((mut stream, _)) = legacy_listener.accept() {
+                let _ = stream.set_nonblocking(false);
                 legacy_hits_srv.fetch_add(1, Ordering::SeqCst);
                 let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             } else {
@@ -1864,6 +1865,7 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
     let probe_thread = std::thread::spawn(move || {
         while !stop_probe_srv.load(Ordering::SeqCst) {
             if let Ok((mut s, _)) = probe_listener.accept() {
+                let _ = s.set_nonblocking(false);
                 probe_hits_srv.fetch_add(1, Ordering::SeqCst);
                 let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
             } else {
@@ -1985,6 +1987,7 @@ fn b3_corrupted_legacy_jev_url_fails_closed_across_test_feedback_and_import_with
     let server = std::thread::spawn(move || {
         while !stop_srv.load(Ordering::SeqCst) {
             if let Ok((mut s, _)) = listener.accept() {
+                let _ = s.set_nonblocking(false);
                 hits_srv.fetch_add(1, Ordering::SeqCst);
                 let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
             } else {

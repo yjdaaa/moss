@@ -930,14 +930,28 @@ impl MockMjpegCamera {
                         let f1 = frame_a.clone();
                         let f2 = frame_b.clone();
                         std::thread::spawn(move || {
+                            let _ = sock.set_nonblocking(false);
                             let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
                             let _ = sock.set_write_timeout(Some(Duration::from_secs(2)));
+                            let mut raw = Vec::new();
                             let mut buf = [0u8; 4096];
-                            if let Ok(n) = sock.read(&mut buf) {
+                            while raw.len() < 4096 {
+                                match sock.read(&mut buf) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        raw.extend_from_slice(&buf[..n]);
+                                        if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            if !raw.is_empty() {
                                 headers_conn
                                     .lock()
                                     .unwrap()
-                                    .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                                    .push(String::from_utf8_lossy(&raw).to_string());
                             }
                             let head = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=mossframe\r\nConnection: close\r\n\r\n";
                             if sock.write_all(head.as_bytes()).is_err() {
