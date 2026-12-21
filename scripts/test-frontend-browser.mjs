@@ -48,6 +48,12 @@ export const EXCLUSIVE_BROWSER_TESTS = new Set([
   ...LOW_CONCURRENCY_EXCLUSIVE_BROWSER_TESTS,
 ]);
 
+// 使用 page.mouse 持续拖拽的测试：共享 Chromium 进程下并发上下文可能互相抢占指针焦点，导致拖拽事件丢失；
+// 仍复用共享 Vite dev server，仅独立启动浏览器进程（零墙钟劣化）。
+export const ISOLATED_BROWSER_PROCESS_TESTS = new Set([
+  "tests/workbench-layout.browser.mjs",
+]);
+
 /** 按并发数返回当前运行应彼此互斥的测试集合：低并发（jobs <= 2，如 2-vCPU CI）含 voice-center，高并发仅 WebGL 互斥。 */
 export function resolveExclusiveBrowserTests(jobs = DEFAULT_BROWSER_JOBS) {
   return jobs <= 2 ? EXCLUSIVE_BROWSER_TESTS : WEBGL_EXCLUSIVE_BROWSER_TESTS;
@@ -348,7 +354,11 @@ async function main() {
     await runPool(orderByDuration(files, durations), jobs, async (rel, _idx, lane) => {
       const t0 = Date.now();
       const timeoutMs = resolveBrowserTestTimeout(rel);
-      const res = await runBrowserTest(rel, { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) }, timeoutMs);
+      const testEnv = { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) };
+      if (ISOLATED_BROWSER_PROCESS_TESTS.has(rel)) {
+        delete testEnv.MOSS_TEST_BROWSER_WS;
+      }
+      const res = await runBrowserTest(rel, testEnv, timeoutMs);
       const elapsedMs = Date.now() - t0;
       durations[rel] = elapsedMs;
       if (!res.timedOut && !res.error) {
