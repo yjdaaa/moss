@@ -1080,11 +1080,45 @@ fn send_job_progress_trace_emits_deciles_from_lines_sent_and_stops_before_job_en
     )
     .expect("progress guard");
 
+    let read_progress_percents = || -> Vec<u64> {
+        trace.flush();
+        let Ok(mut entries) = std::fs::read_dir(trace.dir()) else {
+            return Vec::new();
+        };
+        let Some(Ok(day)) = entries.next() else {
+            return Vec::new();
+        };
+        let Ok(raw) = std::fs::read_to_string(
+            day.path()
+                .join(laser_runtime::process_trace::TIMELINE_JSONL),
+        ) else {
+            return Vec::new();
+        };
+        raw.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|l| l["kind"] == "job_progress")
+            .filter_map(|l| l["percent"].as_u64())
+            .collect()
+    };
+    let wait_for_percent = |target: u64| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if read_progress_percents().contains(&target) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!(
+            "2s 内未观测到 {target}% 进度记录，当前已记：{:?}",
+            read_progress_percents()
+        );
+    };
+
     std::thread::sleep(std::time::Duration::from_millis(40));
     progress.lines_sent.store(35, Ordering::Relaxed);
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    wait_for_percent(35);
     progress.lines_sent.store(62, Ordering::Relaxed);
-    std::thread::sleep(std::time::Duration::from_millis(50));
+    wait_for_percent(62);
     // 收尾立即回收进度线程，再写 job_end
     drop(guard);
     crate::process_trace::trace_job_step(

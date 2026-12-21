@@ -510,6 +510,7 @@ fn post_disable_hot_swap_revokes_voice_llm_immediately_with_zero_old_outbound() 
         while !stop_bg.load(Ordering::Relaxed) {
             match stub_listener.accept() {
                 Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
                     hits_bg.fetch_add(1, Ordering::SeqCst);
                     use std::io::Write as _;
                     let _ = stream.write_all(
@@ -691,7 +692,11 @@ fn spawn_recording_openai_stub() -> (
         while !stop_bg.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // Windows 下 accept 的 socket 会继承 listener 的 nonblocking 状态，必须显式切回阻塞模式，
+                    // 否则 stream.read 会立即返回 WouldBlock 导致未读完请求就提前写响应并关闭触发 RST。
+                    let _ = stream.set_nonblocking(false);
                     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
                     let mut raw = Vec::new();
                     let mut buf = [0u8; 4096];
                     let mut header_end = None;
@@ -758,6 +763,11 @@ fn spawn_recording_openai_stub() -> (
                             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
                         );
                     }
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+                    let mut drain = [0u8; 64];
+                    while matches!(stream.read(&mut drain), Ok(n) if n > 0) {}
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(std::time::Duration::from_millis(10));
