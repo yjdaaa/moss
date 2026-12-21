@@ -34,30 +34,11 @@ impl RetiringTtsResources {
     }
 }
 
-/// 标记本次设置保存是否修改了各环节对应密钥（即便配置结构体字段未变，换了密钥也须热替换）。
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) struct SecretChanges {
-    pub(super) asr: bool,
-    pub(super) llm: bool,
-    pub(super) tts: bool,
-    pub(super) jev: bool,
-}
-
-impl SecretChanges {
-    pub(super) fn merge(&mut self, other: Self) {
-        self.asr |= other.asr;
-        self.llm |= other.llm;
-        self.tts |= other.tts;
-        self.jev |= other.jev;
-    }
-}
-
-/// 当前运行中 `VoiceServer` 实际生效的设置快照与待生效密钥标记：
+/// 当前运行中 `VoiceServer` 实际生效的设置快照：
 /// 若一次热替换失败（磁盘已保存新配置但运行态保持旧组件），下次保存仍能以真实运行态为基线重新对齐，不静默漂移。
 #[derive(Clone)]
 pub(super) struct AppliedRuntimeBaseline {
     pub(super) settings: moss_voice::settings::VoiceSettings,
-    pub(super) pending_secrets: SecretChanges,
 }
 
 /// 本次保存后运行态实际采取的生效方式。
@@ -590,9 +571,6 @@ pub fn autostart(state: &BuiltinState) {
     let Some(builtin) = state.0.clone() else {
         return;
     };
-    // 在拉起任何内置语音或 Laya 后台线程前同步执行一次幂等的旧配置自动迁入账本；
-    // 挂在 autostart 而非 init 以避免 6B 清理前存量 LegacyStandalone 单测夹具在 init() 时被改写为 RegistryRef。
-    builtin.auto_migrate_legacy_on_startup();
     // 2026-11-09 自动保持全屏画风：开关默认关，开着时每 20 秒看一眼在线小智（只持弱引用，随 MOSS 退出）
     let weak = Arc::downgrade(&builtin);
     let _ = std::thread::Builder::new()
@@ -663,77 +641,6 @@ const RESTART_ACTIVE_TURN_WAIT_MAX: std::time::Duration = std::time::Duration::f
 const RESTART_ACTIVE_TURN_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl BuiltinVoice {
-    /// 启动期一次性将旧独立云端/外部模型配置自动迁入统一供应商账本（O(1) 幂等：仅 `Uninitialized` 且有可迁移旧配置时执行；
-    /// `local_*` 权重与 Colab 不入云端账本；失败仅记录脱敏警告并保持当前回退或 fail-closed 门禁状态）。
-    pub(super) fn auto_migrate_legacy_on_startup(&self) {
-        use laser_runtime::provider_registry::{
-            AutoMigrateOutcome, auto_migrate_legacy_to_registry, now_ms, registry_write_lock,
-        };
-
-        let outcome = {
-            let Ok(_reg_guard) = registry_write_lock().lock() else {
-                laser_runtime::app_log::warn("voice", "启动自动迁移跳过：供应商账本写锁异常");
-                return;
-            };
-            let Ok(db) = self.host.db.lock() else {
-                laser_runtime::app_log::warn("voice", "启动自动迁移跳过：运行时数据库锁异常");
-                return;
-            };
-            auto_migrate_legacy_to_registry(&db, &self.host.runtime_root.path, now_ms() as i64)
-        };
-
-        match outcome {
-            Ok(AutoMigrateOutcome::Migrated {
-                registry_revision,
-                created_providers,
-                bound_slots,
-                backup_created,
-            }) => {
-                let slots_text = if bound_slots.is_empty() {
-                    "无自动绑定槽位".to_owned()
-                } else {
-                    bound_slots
-                        .iter()
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join("、")
-                };
-                let msg = format!(
-                    "已将旧模型配置自动迁入统一供应商账本（修订号 #{registry_revision}，新建 {created_providers} 个供应商，绑定槽位：{slots_text}，备份文件：{}）",
-                    if backup_created {
-                        "已新建"
-                    } else {
-                        "沿用已有备份"
-                    }
-                );
-                laser_runtime::app_log::info("voice", &msg);
-                self.diagnostics.push_from(
-                    moss_voice_server::DiagSource::Moss,
-                    EventRecord::info(DiagCategory::Config, msg),
-                );
-            }
-            Ok(
-                AutoMigrateOutcome::SkippedAlreadyInitialized { .. }
-                | AutoMigrateOutcome::SkippedNoLegacyConfig,
-            ) => {}
-            Err(err) => {
-                let scrubbed = moss_voice_providers::scrub_diagnostic_text(&err.user_message());
-                laser_runtime::app_log::warn(
-                    "voice",
-                    format!("启动期旧配置自动迁移未执行，保持当前回退或门禁状态：{scrubbed}"),
-                );
-                self.diagnostics.push_from(
-                    moss_voice_server::DiagSource::Moss,
-                    EventRecord::warn(
-                        DiagCategory::Config,
-                        "启动时自动迁移旧模型配置未完成，暂保持当前读取状态",
-                    )
-                    .detail(scrubbed),
-                );
-            }
-        }
-    }
-
     pub(super) fn start_locked(&self) -> Result<(), CenterError> {
         self.start_locked_with_bind_retries(0)
     }
@@ -803,7 +710,7 @@ impl BuiltinVoice {
 
             let startup_voice_fp = self.compute_voice_registry_fingerprint();
             let fallback_speed = self.effective_fallback_tts_speed_with_registry(
-                &settings,
+                &settings.builtin_local,
                 colab.as_ref().map(|(c, _)| c),
             );
             let (mut local, helper_and_spec) =
@@ -826,7 +733,6 @@ impl BuiltinVoice {
             };
             let timers = Arc::new(moss_voice_server::TimerStore::new());
             let mut conversation = self.conversation(
-                &settings.builtin_models,
                 &mut local,
                 &settings.builtin_local,
                 colab.as_ref(),
@@ -973,7 +879,6 @@ impl BuiltinVoice {
             if let Ok(mut slot) = self.applied_runtime.lock() {
                 *slot = Some(AppliedRuntimeBaseline {
                     settings: settings.clone(),
-                    pending_secrets: SecretChanges::default(),
                 });
             }
             if let Ok(mut st) = self.registry_sync_state.lock() {
@@ -1386,14 +1291,7 @@ impl BuiltinVoice {
         }
         match self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceTts) {
             Some(true) => EffectiveTtsBackend::Cloud,
-            Some(false) => EffectiveTtsBackend::None,
-            None => {
-                if settings.builtin_models.tts.is_some() {
-                    EffectiveTtsBackend::Cloud
-                } else {
-                    EffectiveTtsBackend::None
-                }
-            }
+            Some(false) | None => EffectiveTtsBackend::None,
         }
     }
 
@@ -1408,13 +1306,12 @@ impl BuiltinVoice {
             .map(|spec| spec.id)
     }
 
-    /// 分类前后设置差异：能热替换的（TTS + 云端大模型 / 云端识别 / Jev）绝不重启服务不断连小智；
+    /// 分类前后设置差异：能热替换的（本地 TTS / 快答开关 / Jev 开关）绝不重启服务不断连小智；
     /// 涉及本地 ASR/VAD/KWS、端口/MQTT、重型 GPU TTS 互换、受管克隆或回声↔对话模式切换时回退 P0 护栏重启。
     pub(super) fn classify_settings_change(
         &self,
         prev: &moss_voice::settings::VoiceSettings,
         next: &moss_voice::settings::VoiceSettings,
-        secrets: SecretChanges,
         server_mode: ServerMode,
         has_active_turn: bool,
     ) -> SettingsApplyKind {
@@ -1460,34 +1357,19 @@ impl BuiltinVoice {
             self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr);
         let asr_changed = if prev_local_asr != next_local_asr {
             return SettingsApplyKind::FullRestart;
-        } else if next_local_asr.is_some() {
+        } else if next_local_asr.is_some() || asr_reg == Some(true) {
             false
         } else {
-            match asr_reg {
-                Some(true) => false,
-                Some(false) => return SettingsApplyKind::FullRestart,
-                None => {
-                    if next.builtin_models.asr.is_none() {
-                        return SettingsApplyKind::FullRestart;
-                    }
-                    prev.builtin_models.asr != next.builtin_models.asr || secrets.asr
-                }
-            }
+            return SettingsApplyKind::FullRestart;
         };
 
         // 2) LLM
         let llm_reg =
             self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceLlm);
-        let llm_available = match llm_reg {
-            Some(valid) => valid,
-            None => next.builtin_models.llm.is_some(),
-        };
-        if !llm_available {
+        if llm_reg != Some(true) {
             return SettingsApplyKind::FullRestart;
         }
-        let llm_changed = (llm_reg.is_none()
-            && (prev.builtin_models.llm != next.builtin_models.llm || secrets.llm))
-            || pl.llm_fast_reply != nl.llm_fast_reply;
+        let llm_changed = pl.llm_fast_reply != nl.llm_fast_reply;
 
         // 3) Jev
         let jev_changed = pl.jev_filter_enabled != nl.jev_filter_enabled
@@ -1495,11 +1377,7 @@ impl BuiltinVoice {
             || pl.jev_fast_route != nl.jev_fast_route
             || pl.jev_tool_prune != nl.jev_tool_prune
             || pl.jev_memory_filter != nl.jev_memory_filter
-            || pl.jev_model != nl.jev_model
-            || prev.builtin_jev.active_profile != next.builtin_jev.active_profile
-            || prev.builtin_jev.active().map(|p| (&p.url, &p.model))
-                != next.builtin_jev.active().map(|p| (&p.url, &p.model))
-            || secrets.jev;
+            || pl.jev_model != nl.jev_model;
 
         // 4) TTS
         let prev_tts = self.effective_tts_backend(prev);
@@ -1518,10 +1396,8 @@ impl BuiltinVoice {
         if matches!(next_tts, EffectiveTtsBackend::None) {
             return SettingsApplyKind::FullRestart;
         }
-        let prev_fb_speed =
-            super::conversation::effective_fallback_tts_speed(&prev.builtin_models, pl, None);
-        let next_fb_speed =
-            super::conversation::effective_fallback_tts_speed(&next.builtin_models, nl, None);
+        let prev_fb_speed = self.effective_fallback_tts_speed_with_registry(pl, None);
+        let next_fb_speed = self.effective_fallback_tts_speed_with_registry(nl, None);
         let fallback_sig =
             |local: &moss_voice::settings::BuiltinLocal| -> Vec<(&'static str, i32)> {
                 super::conversation::fallback_candidates_for_settings(local, false, |id| {
@@ -1532,16 +1408,11 @@ impl BuiltinVoice {
                 .collect()
             };
         let fallback_changed = fallback_sig(pl) != fallback_sig(nl);
-        let tts_reg =
-            self.voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceTts);
         let tts_changed = prev_tts != next_tts
             || fallback_changed
             || (prev_fb_speed - next_fb_speed).abs() > f32::EPSILON
             || match next_tts {
-                EffectiveTtsBackend::Cloud => {
-                    tts_reg.is_none()
-                        && (prev.builtin_models.tts != next.builtin_models.tts || secrets.tts)
-                }
+                EffectiveTtsBackend::Cloud => false,
                 EffectiveTtsBackend::Helper(_)
                 | EffectiveTtsBackend::SpeechCpp(_)
                 | EffectiveTtsBackend::AudioCpp(_) => {
@@ -1580,7 +1451,6 @@ impl BuiltinVoice {
     pub(super) fn apply_settings_change(
         &self,
         prev: &moss_voice::settings::VoiceSettings,
-        secrets: SecretChanges,
     ) -> Result<AppliedMode, CenterError> {
         if !self.running() {
             let _lifecycle = self
@@ -1610,32 +1480,25 @@ impl BuiltinVoice {
             };
             self.reap_retired_tts(false);
             let next = self.settings();
-            let (effective_prev, effective_secrets) = {
-                let mut slot = self
+            let effective_prev = {
+                let slot = self
                     .applied_runtime
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                match slot.as_mut() {
-                    Some(baseline) => {
-                        baseline.pending_secrets.merge(secrets);
-                        (baseline.settings.clone(), baseline.pending_secrets)
-                    }
-                    None => (prev.clone(), secrets),
+                match slot.as_ref() {
+                    Some(baseline) => baseline.settings.clone(),
+                    None => prev.clone(),
                 }
             };
             match self.classify_settings_change(
                 &effective_prev,
                 &next,
-                effective_secrets,
                 server_mode,
                 has_active_turn,
             ) {
                 SettingsApplyKind::None => {
                     if let Ok(mut slot) = self.applied_runtime.lock() {
-                        *slot = Some(AppliedRuntimeBaseline {
-                            settings: next,
-                            pending_secrets: SecretChanges::default(),
-                        });
+                        *slot = Some(AppliedRuntimeBaseline { settings: next });
                     }
                     return Ok(AppliedMode::HotSwapped);
                 }
@@ -1644,10 +1507,7 @@ impl BuiltinVoice {
                     match self.try_hot_swap_locked(&next, tts, asr, llm, jev, has_active_turn)? {
                         HotSwapOutcome::Applied => {
                             if let Ok(mut slot) = self.applied_runtime.lock() {
-                                *slot = Some(AppliedRuntimeBaseline {
-                                    settings: next,
-                                    pending_secrets: SecretChanges::default(),
-                                });
+                                *slot = Some(AppliedRuntimeBaseline { settings: next });
                             }
                             return Ok(AppliedMode::HotSwapped);
                         }
@@ -1696,7 +1556,7 @@ impl BuiltinVoice {
             if swap_asr {
                 let hotwords = self.hotwords(&next.builtin_local);
                 let Some((asr, streaming_asr, asr_label, _, _)) =
-                    self.resolve_cloud_voice_asr(next, &hotwords)?
+                    self.resolve_cloud_voice_asr(&hotwords)?
                 else {
                     return Ok(HotSwapOutcome::FallbackToRestart);
                 };
@@ -1706,7 +1566,7 @@ impl BuiltinVoice {
             }
             if swap_llm {
                 let colab = self.active_colab(next).ok().flatten();
-                let Some(resolved_llm) = self.resolve_voice_llm(next, colab.as_ref())? else {
+                let Some(resolved_llm) = self.resolve_voice_llm(colab.as_ref())? else {
                     return Ok(HotSwapOutcome::FallbackToRestart);
                 };
                 let (llm, background_llm, timeout) = self.build_llm_providers(
@@ -2381,21 +2241,9 @@ impl BuiltinVoice {
             let tts_needs_cloud = !(colab_active
                 || local.managed_clone_prepared(self.models.root())
                 || (local.tts && self.models.path_if_installed(&local.tts_model).is_some()));
-            let llm_reg_ok = !llm_needs_cloud
-                || self
-                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceLlm)
-                    .is_none()
-                || curr_fp.voice_llm.outbound_ok;
-            let asr_reg_ok = !asr_needs_cloud
-                || self
-                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr)
-                    .is_none()
-                || curr_fp.voice_asr.outbound_ok;
-            let tts_reg_ok = !tts_needs_cloud
-                || self
-                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceTts)
-                    .is_none()
-                || curr_fp.voice_tts.outbound_ok;
+            let llm_reg_ok = !llm_needs_cloud || curr_fp.voice_llm.outbound_ok;
+            let asr_reg_ok = !asr_needs_cloud || curr_fp.voice_asr.outbound_ok;
+            let tts_reg_ok = !tts_needs_cloud || curr_fp.voice_tts.outbound_ok;
             let ready_for_chat = self.all_voice_chat_sections_ready(&settings)
                 && llm_reg_ok
                 && asr_reg_ok
@@ -2404,28 +2252,13 @@ impl BuiltinVoice {
                 return RegistrySyncAction::NeedsBackgroundRestart { applied_revision };
             }
             let mut unready_slots = Vec::new();
-            if llm_needs_cloud
-                && (self
-                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceLlm)
-                    == Some(false)
-                    || !curr_fp.voice_llm.outbound_ok)
-            {
+            if llm_needs_cloud && !curr_fp.voice_llm.outbound_ok {
                 unready_slots.push("voice_llm".into());
             }
-            if asr_needs_cloud
-                && (self
-                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr)
-                    == Some(false)
-                    || !curr_fp.voice_asr.outbound_ok)
-            {
+            if asr_needs_cloud && !curr_fp.voice_asr.outbound_ok {
                 unready_slots.push("voice_asr".into());
             }
-            if tts_needs_cloud
-                && (self
-                    .voice_slot_registry_state(moss_ai_protocol::registry::ModelSlotKind::VoiceTts)
-                    == Some(false)
-                    || !curr_fp.voice_tts.outbound_ok)
-            {
+            if tts_needs_cloud && !curr_fp.voice_tts.outbound_ok {
                 unready_slots.push("voice_tts".into());
             }
             return RegistrySyncAction::Done(RegistrySyncOutcome {
@@ -2513,7 +2346,7 @@ impl BuiltinVoice {
 
         // 1) voice_llm（仅当 voice_llm 或其备用槽指纹变动时重建）
         if llm_changed && let Some(updated) = next_pipeline.as_mut() {
-            match self.resolve_voice_llm(&settings, colab.as_ref()) {
+            match self.resolve_voice_llm(colab.as_ref()) {
                 Ok(Some(resolved)) => {
                     match self.build_llm_providers(
                         &resolved.url,
@@ -2555,7 +2388,7 @@ impl BuiltinVoice {
                     }
                 }
                 Ok(None) => {
-                    let reason = "未配置语音大模型，请在统一模型供应商账本重新绑定或填写旧配置";
+                    let reason = "未配置语音大模型，请在统一模型供应商账本绑定「语音对话」槽位";
                     let revoked: Arc<dyn moss_voice_providers::Llm> =
                         Arc::new(moss_voice_server::RevokedLlm::new(reason));
                     updated.llm = revoked.clone();
@@ -2585,7 +2418,7 @@ impl BuiltinVoice {
             && let Some(updated) = next_pipeline.as_mut()
         {
             let hotwords = self.hotwords(local);
-            match self.resolve_cloud_voice_asr(&settings, &hotwords) {
+            match self.resolve_cloud_voice_asr(&hotwords) {
                 Ok(Some((asr, streaming, label, _, _))) => {
                     updated.asr = asr;
                     updated.streaming_asr = streaming;
@@ -2631,7 +2464,7 @@ impl BuiltinVoice {
         let next_tts_bundle: Option<moss_voice_server::TtsBundle> = if tts_changed
             && !local_tts_active
         {
-            match self.resolve_cloud_voice_tts(&settings) {
+            match self.resolve_cloud_voice_tts() {
                 Ok(Some((tts, streaming, label, _, _))) => {
                     let mut bundle = moss_voice_server::TtsBundle::new(tts);
                     bundle.fallback_tts = current_tts.as_ref().and_then(|t| t.fallback_tts.clone());

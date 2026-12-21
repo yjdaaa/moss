@@ -13,13 +13,12 @@ use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::time::{Duration, Instant};
 
 use laser_runtime::provider_registry::{
-    ALL_SLOT_KINDS, CreateProviderInput, KeyAction, LegacyImportCommitRequest,
-    ProviderRegistryError, RegistrySnapshot, SlotBindingInspection, UpdateProviderInput,
-    UpsertProviderModelInput, cleanup_unreferenced_legacy_secrets, commit_legacy_import,
-    create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
-    inspect_slot_binding, merge_provider_models, now_ms, parse_slot_kind, preview_legacy_import,
-    read_provider_record, read_registry_snapshot, registry_write_lock, set_slot_binding,
-    update_provider, upsert_provider_model, verify_draft_outbound_url,
+    ALL_SLOT_KINDS, CreateProviderInput, KeyAction, ProviderRegistryError, RegistrySnapshot,
+    SlotBindingInspection, UpdateProviderInput, UpsertProviderModelInput,
+    cleanup_legacy_model_secrets, create_provider, delete_provider, delete_provider_model,
+    evaluate_registry_lifecycle, inspect_slot_binding, merge_provider_models, now_ms,
+    parse_slot_kind, read_provider_record, read_registry_snapshot, registry_write_lock,
+    set_slot_binding, update_provider, upsert_provider_model, verify_draft_outbound_url,
     verify_provider_outbound_target,
 };
 use moss_ai_protocol::capability::{
@@ -47,10 +46,6 @@ const OPENROUTER_REFRESH_BUDGET: Duration = Duration::from_secs(8);
 const OLLAMA_SHOW_BUDGET: Duration = Duration::from_secs(3);
 const MAX_OLLAMA_SHOW_MODELS: usize = 24;
 const MAX_MODEL_PAGES: usize = 5;
-
-/// Phase 4（PR-10 / PR-11）：语音 5 槽消费方全部切换完成后开放绑定，单层备用槽仅开放 `voice_llm` 与 `draw_text`。
-pub(crate) const PHASE_ALLOW_VOICE_SLOTS: bool = true;
-pub(crate) const PHASE_ALLOW_FALLBACK: bool = true;
 
 fn registry_error_json(err: &ProviderRegistryError) -> Vec<u8> {
     let mut extra = serde_json::Map::new();
@@ -275,23 +270,8 @@ struct SetSlotBody {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ImportLegacyBody {
-    dry_run: bool,
-    #[serde(default)]
-    preview_token: Option<String>,
-    #[serde(default)]
-    import_idempotency_key: Option<String>,
-    #[serde(default)]
-    selected_candidate_ids: Vec<String>,
-    #[serde(default)]
-    expected_registry_revision: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CleanupLegacyBody {
     expected_registry_revision: u64,
-    secret_names: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -453,13 +433,6 @@ impl ApiService {
                     http_json(405, failure("仅支持 POST 请求", None))
                 });
             }
-            if rest == "import-legacy" {
-                return Some(if method == "POST" {
-                    self.handle_ai_providers_import_legacy(body)
-                } else {
-                    http_json(405, failure("仅支持 POST 请求", None))
-                });
-            }
             if rest == "cleanup-legacy" {
                 return Some(if method == "POST" {
                     self.handle_ai_providers_cleanup_legacy(body)
@@ -534,7 +507,7 @@ impl ApiService {
                 let mut slots = BTreeMap::new();
                 for kind in ALL_SLOT_KINDS {
                     let state = match snap.slots.get(kind.as_str()) {
-                        Some(SlotBinding::LegacyStandalone {}) | None => "legacy_standalone",
+                        Some(SlotBinding::Unbound {}) | None => "unbound",
                         Some(SlotBinding::RegistryRef { .. }) => {
                             match inspect_slot_binding(&db, kind) {
                                 Ok(SlotBindingInspection::RegistryRef {
@@ -629,7 +602,7 @@ impl ApiService {
             return http_json(503, failure("运行时数据库未启用", None));
         };
         let created = {
-            // 统一锁序：Level 2 (registry_write_lock) -> Level 3 (runtime_db)
+            // 全仓统一三级锁序：① registry_write_lock -> ② runtime_db -> ③ settings_store
             let _reg_guard = match registry_write_lock().lock() {
                 Ok(g) => g,
                 Err(_) => return http_json(500, failure("供应商账本锁异常", None)),
@@ -793,8 +766,6 @@ impl ApiService {
                 slot_kind,
                 parsed.binding,
                 parsed.expected_registry_revision,
-                PHASE_ALLOW_VOICE_SLOTS,
-                PHASE_ALLOW_FALLBACK,
                 now_ms(),
             )
         };
@@ -1300,8 +1271,18 @@ impl ApiService {
             };
             let probe_url = match record.protocol {
                 ProviderProtocolFamily::TypeSafe => {
-                    provider_test_endpoint(record.protocol, record.gateway_preset, &record.base_url)
-                        .unwrap_or_else(|_| record.base_url.clone())
+                    match provider_test_endpoint(
+                        record.protocol,
+                        record.gateway_preset,
+                        &record.base_url,
+                    ) {
+                        Ok(url) => url,
+                        Err(msg) => {
+                            return registry_error_json(&ProviderRegistryError::InvalidInput(
+                                msg.into(),
+                            ));
+                        }
+                    }
                 }
                 ProviderProtocolFamily::DoubaoWs
                 | ProviderProtocolFamily::EdgeTts
@@ -1465,123 +1446,7 @@ impl ApiService {
         }
     }
 
-    /// 两步非破坏旧配置导入（全仓统一锁序：(1) draw_ai_config_lock -> (2) registry_write_lock -> (3) runtime_db -> (4) settings_store 只读）。
-    fn handle_ai_providers_import_legacy(&self, body: &[u8]) -> Vec<u8> {
-        let obj = match parse_json_object(body, MAX_PROVIDER_BODY_BYTES) {
-            Ok(v) => v,
-            Err(err) => return http_json(400, failure(err, None)),
-        };
-        let parsed: ImportLegacyBody = match serde_json::from_value(Value::Object(obj)) {
-            Ok(v) => v,
-            Err(err) => return http_json(400, failure(format!("请求字段不合法：{err}"), None)),
-        };
-        let Some(db_mutex) = self.runtime_db.as_ref() else {
-            return http_json(503, failure("运行时数据库未启用", None));
-        };
-
-        let read_settings_root = || -> Result<serde_json::Map<String, Value>, Vec<u8>> {
-            match self.runtime_path.as_deref() {
-                Some(path) => {
-                    let file = laser_runtime::settings_store::settings_path(path);
-                    laser_runtime::settings_store::read_checked(&file).map_err(|_| {
-                        http_json(
-                            400,
-                            failure("settings.json 已损坏，拒绝扫描旧配置导入", None),
-                        )
-                    })
-                }
-                None => Ok(serde_json::Map::new()),
-            }
-        };
-
-        if parsed.dry_run {
-            // 严格按全仓四级锁序加锁：(1) draw_ai_config_lock -> (2) registry_write_lock -> (3) runtime_db -> (4) settings_store
-            let _draw_guard = match self.draw_ai_config_lock.lock() {
-                Ok(g) => g,
-                Err(_) => return http_json(500, failure("画板配置锁失败", None)),
-            };
-            let _reg_guard = match registry_write_lock().lock() {
-                Ok(g) => g,
-                Err(_) => return http_json(500, failure("供应商账本锁失败", None)),
-            };
-            let db = match db_mutex.lock() {
-                Ok(g) => g,
-                Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-            };
-            let settings_root = match read_settings_root() {
-                Ok(map) => map,
-                Err(resp) => return resp,
-            };
-            match preview_legacy_import(&db, &settings_root, &self.ai_import_previews, now_ms()) {
-                Ok(preview) => http_json(
-                    200,
-                    success(serde_json::to_value(preview).unwrap_or_default()),
-                ),
-                Err(err) => registry_error_json(&err),
-            }
-        } else {
-            let (Some(preview_token), Some(import_idempotency_key), Some(expected_rev)) = (
-                parsed.preview_token,
-                parsed.import_idempotency_key,
-                parsed.expected_registry_revision,
-            ) else {
-                return http_json(
-                    400,
-                    failure(
-                        "确认导入必须提供 preview_token、import_idempotency_key 与 expected_registry_revision",
-                        None,
-                    ),
-                );
-            };
-            let committed = {
-                // 严格按全仓四级锁序加锁并在锁外通知语音热同步
-                let _draw_guard = match self.draw_ai_config_lock.lock() {
-                    Ok(g) => g,
-                    Err(_) => return http_json(500, failure("画板配置锁失败", None)),
-                };
-                let _reg_guard = match registry_write_lock().lock() {
-                    Ok(g) => g,
-                    Err(_) => return http_json(500, failure("供应商账本锁失败", None)),
-                };
-                let db = match db_mutex.lock() {
-                    Ok(g) => g,
-                    Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
-                };
-                let settings_root = match read_settings_root() {
-                    Ok(map) => map,
-                    Err(resp) => return resp,
-                };
-                commit_legacy_import(
-                    &db,
-                    &settings_root,
-                    &self.ai_import_previews,
-                    LegacyImportCommitRequest {
-                        preview_token,
-                        import_idempotency_key,
-                        selected_candidate_ids: parsed.selected_candidate_ids,
-                        expected_registry_revision: expected_rev,
-                    },
-                    now_ms(),
-                )
-            };
-            match committed {
-                Ok(resp) => {
-                    let voice_sync = self.notify_registry_changed(resp.registry_revision);
-                    let mut val = serde_json::to_value(resp).unwrap_or_default();
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert(
-                            "voice_sync".into(),
-                            serde_json::to_value(voice_sync).unwrap_or_default(),
-                        );
-                    }
-                    http_json(200, success(val))
-                }
-                Err(err) => registry_error_json(&err),
-            }
-        }
-    }
-
-    /// 显式清理未被任何 `LegacyStandalone` 槽位引用的旧独立密钥（统一锁序：(1) -> (2) -> (3)）。
+    /// 显式清理旧独立模型密钥白名单（全仓统一三级锁序：① registry_write_lock -> ② runtime_db）。
     fn handle_ai_providers_cleanup_legacy(&self, body: &[u8]) -> Vec<u8> {
         let obj = match parse_json_object(body, MAX_PROVIDER_BODY_BYTES) {
             Ok(v) => v,
@@ -1595,10 +1460,6 @@ impl ApiService {
             return http_json(503, failure("运行时数据库未启用", None));
         };
         let cleaned = {
-            let _draw_guard = match self.draw_ai_config_lock.lock() {
-                Ok(g) => g,
-                Err(_) => return http_json(500, failure("画板配置锁失败", None)),
-            };
             let _reg_guard = match registry_write_lock().lock() {
                 Ok(g) => g,
                 Err(_) => return http_json(500, failure("供应商账本锁失败", None)),
@@ -1607,12 +1468,7 @@ impl ApiService {
                 Ok(g) => g,
                 Err(_) => return http_json(500, failure("运行时数据库锁失败", None)),
             };
-            cleanup_unreferenced_legacy_secrets(
-                &db,
-                parsed.expected_registry_revision,
-                &parsed.secret_names,
-                now_ms(),
-            )
+            cleanup_legacy_model_secrets(&db, parsed.expected_registry_revision, now_ms())
         };
         match cleaned {
             Ok(res) => {
@@ -1802,8 +1658,10 @@ where
 
     match protocol {
         ProviderProtocolFamily::TypeSafe => {
-            let probe_url = provider_test_endpoint(protocol, gateway_preset, base_url)
-                .unwrap_or_else(|_| base_url.to_owned());
+            let probe_url =
+                provider_test_endpoint(protocol, gateway_preset, base_url).map_err(|msg| {
+                    RefreshFetchError::Registry(ProviderRegistryError::InvalidInput(msg.into()))
+                })?;
             let _ = verify_hop(&probe_url)?;
             Ok((typesafe_preset_model_entries(), false))
         }

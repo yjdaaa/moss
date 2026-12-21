@@ -95,7 +95,6 @@ impl BuiltinVoice {
         let (effective_local, override_forces_local_tts) =
             apply_chain_test_local_override(&settings.builtin_local, input)?;
         let experience = &effective_local;
-        let models = &settings.builtin_models;
         let colab = self.active_colab(&settings)?;
         let colab_takes_tts = colab.is_some() && !override_forces_local_tts;
 
@@ -115,29 +114,8 @@ impl BuiltinVoice {
                 .unwrap_or_default()
         };
 
-        let fallback_speed = if colab.is_none() && !experience.tts {
-            self.effective_cloud_tts_speed_from_registry()
-                .map(|s| {
-                    if s.is_finite() {
-                        s.clamp(0.5, 2.0)
-                    } else {
-                        1.0
-                    }
-                })
-                .unwrap_or_else(|| {
-                    super::conversation::effective_fallback_tts_speed(
-                        models,
-                        experience,
-                        colab.as_ref().map(|(c, _)| c),
-                    )
-                })
-        } else {
-            super::conversation::effective_fallback_tts_speed(
-                models,
-                experience,
-                colab.as_ref().map(|(c, _)| c),
-            )
-        };
+        let fallback_speed = self
+            .effective_fallback_tts_speed_with_registry(experience, colab.as_ref().map(|(c, _)| c));
         // 内置服务已运行且加载了同款本地模型时直接复用，否则按需启动隔离的临时 LocalHelper（结束即自动回收）
         let (mut local_parts, _helper_guard) = match self.local_parts_for_chain_test(
             experience,
@@ -242,7 +220,7 @@ impl BuiltinVoice {
                 let diag_tag = (!tts_promoted_fallback).then(|| experience.tts_model.clone());
                 return Ok((t.clone(), format!("本地 {label}"), diag_tag));
             }
-            match self.resolve_cloud_voice_tts(&settings) {
+            match self.resolve_cloud_voice_tts() {
                 Ok(Some((tts, _, _, display, model_tag))) => Ok((
                     tts,
                     format!("{display}{}", fallback_note(&missing_tts)),
@@ -254,7 +232,7 @@ impl BuiltinVoice {
                             "本地语音合成模型“{label}”尚未下载，云端语音合成也未配置：请到下方“本地模型”下载，或在统一模型供应商账本绑定语音合成"
                         ));
                     }
-                    Err("云端语音合成尚未配置：请在统一模型供应商账本绑定或到下方“语音合成”卡片填写并保存，或在顶部切换为本地模型".into())
+                    Err("云端语音合成尚未配置：请在统一模型供应商账本绑定语音合成，或在顶部切换为本地模型".into())
                 }
                 Err(err) => Err(err.message),
             }
@@ -624,7 +602,7 @@ impl BuiltinVoice {
                 experience.asr_model.clone(),
             )
         } else {
-            match self.resolve_cloud_voice_asr(&settings, &hotwords) {
+            match self.resolve_cloud_voice_asr(&hotwords) {
                 Ok(Some((asr, cloud_streaming, _, display, model_tag))) => {
                     streaming_asr = cloud_streaming;
                     (
@@ -636,9 +614,9 @@ impl BuiltinVoice {
                 Ok(None) => {
                     let msg = match &missing_asr {
                         Some(label) => format!(
-                            "本地语音识别模型“{label}”尚未下载，云端语音识别也未配置：请到下方“本地模型”下载，或填写云端语音识别"
+                            "本地语音识别模型“{label}”尚未下载，云端语音识别也未配置：请到下方“本地模型”下载，或在统一模型供应商账本绑定语音识别"
                         ),
-                        None => "云端语音识别尚未配置：请在统一模型供应商账本绑定或到下方“语音识别”卡片填写并保存，或在顶部切换为本地模型".to_owned(),
+                        None => "云端语音识别尚未配置：请在统一模型供应商账本绑定语音识别，或在顶部切换为本地模型".to_owned(),
                     };
                     steps.insert(
                             "asr".into(),
@@ -847,36 +825,22 @@ impl BuiltinVoice {
                 }
             } else {
                 match self.resolve_cloud_voice_jev() {
-                    Ok(ResolvedCloudJev::Registry {
+                    Ok(Some(RegistryCloudJev {
                         endpoint,
                         model,
                         allow_anonymous_loopback,
                         secret_reader,
-                    }) => {
+                    })) => {
                         let client = Arc::new(
                             OpenRouterDecisionClient::with_endpoint(endpoint, secret_reader, model)
                                 .with_optional_loopback_auth(allow_anonymous_loopback),
                         );
                         Ok(VoiceJevFilter::new(client, jev_options))
                     }
-                    Ok(ResolvedCloudJev::Legacy) => match self
-                        .jev_effective_endpoint_and_secret()?
-                    {
-                        (_, None) => Err(
-                            "尚未配置 Jev API Key：请到下方 Jev 卡片填写或在顶部关闭 Jev".into(),
-                        ),
-                        (jev_url, _) if jev_url.is_empty() => {
-                            Err("Jev 云端决策接口地址格式无效".into())
-                        }
-                        (jev_url, Some(secret)) => {
-                            let reader: moss_voice_server::jev::SecretReader =
-                                Arc::new(move || Some(secret.clone()));
-                            let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
-                                jev_url, reader, &jev_model,
-                            ));
-                            Ok(VoiceJevFilter::new(client, jev_options))
-                        }
-                    },
+                    Ok(None) => Err(
+                        "尚未在统一模型供应商账本绑定语音 Jev 槽位：请前往统一模型供应商账本绑定，或在顶部关闭 Jev"
+                            .into(),
+                    ),
                     Err(err) => Err(err.message),
                 }
             };
@@ -1051,8 +1015,7 @@ impl BuiltinVoice {
 
         // ---------------- 第 4 棒：4. 大模型回复 (LLM) ----------------
         let llm_started = std::time::Instant::now();
-        let (llm_url, llm_key, llm_model, llm_label) = match self
-            .resolve_voice_llm(&settings, colab.as_ref())
+        let (llm_url, llm_key, llm_model, llm_label) = match self.resolve_voice_llm(colab.as_ref())
         {
             Ok(Some(resolved)) => (
                 resolved.url,
@@ -1061,9 +1024,7 @@ impl BuiltinVoice {
                 resolved.display_label,
             ),
             Ok(None) => {
-                let msg =
-                    "云端大模型尚未配置：请在统一模型供应商账本绑定或到下方“大模型”卡片填写并保存"
-                        .to_owned();
+                let msg = "云端大模型尚未配置：请在统一模型供应商账本绑定语音对话模型".to_owned();
                 steps.insert(
                         "llm".into(),
                         serde_json::json!({ "ok": false, "skipped": false, "elapsed_ms": 0, "detail": msg }),

@@ -1779,4 +1779,235 @@ mod tests {
         assert_eq!(reopened.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(count_legacy_objects(&reopened), 0);
     }
+
+    #[test]
+    fn schema_v28_upgrades_legacy_standalone_slots_to_unbound() {
+        use crate::provider_registry::{
+            ALL_SLOT_KINDS, CreateProviderInput, create_provider, evaluate_registry_lifecycle,
+            read_registry_snapshot, set_slot_binding,
+        };
+        use moss_ai_protocol::registry::{
+            KeyRequirement, ModelSlotKind, ProviderProtocolFamily, RegistryLifecycleState,
+            SlotBinding, SlotExtras,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("v27_to_v28_slots.sqlite");
+
+        // 构造 v27 库：1 个绑定中的 draw_image 槽，其余 7 个为 {"mode":"legacy_standalone"}
+        {
+            let db = RuntimeDb::open(&db_path).unwrap();
+            let created = create_provider(
+                &db,
+                CreateProviderInput {
+                    name: "v27 百炼".into(),
+                    protocol: ProviderProtocolFamily::DashScope,
+                    vendor_id: None,
+                    region_id: None,
+                    gateway_preset: None,
+                    enabled: true,
+                    base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+                    key_requirement: KeyRequirement::Required,
+                    api_key: Some("sk-v27-keep".into()),
+                    expected_registry_revision: 0,
+                },
+                1_000,
+            )
+            .unwrap();
+            let prov = created.data.record;
+            set_slot_binding(
+                &db,
+                ModelSlotKind::DrawImage,
+                SlotBinding::RegistryRef {
+                    provider_id: prov.id,
+                    model_id: "qwen-image-2.0-pro".into(),
+                    expected_binding_scope: prov.binding_scope,
+                    extras: SlotExtras::default(),
+                    fallback: None,
+                },
+                created.registry_revision,
+                2_000,
+            )
+            .unwrap();
+            db.connection
+                .execute_batch(
+                    "UPDATE ai_slots
+                     SET binding_json = '{\"mode\":\"legacy_standalone\"}'
+                     WHERE slot_kind != 'draw_image';
+                     DELETE FROM schema_version WHERE version >= 28;",
+                )
+                .unwrap();
+            assert_eq!(db.schema_version().unwrap(), 27);
+        }
+
+        // 重开触发 v27 -> v28 升级
+        let upgraded = RuntimeDb::open(&db_path).unwrap();
+        assert_eq!(upgraded.schema_version().unwrap(), 28);
+        assert_eq!(upgraded.schema_version().unwrap(), SCHEMA_VERSION);
+
+        let raw_draw_text: String = upgraded
+            .connection
+            .query_row(
+                "SELECT binding_json FROM ai_slots WHERE slot_kind = 'draw_text'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw_draw_text, r#"{"mode":"unbound"}"#);
+
+        let meta = evaluate_registry_lifecycle(&upgraded).unwrap();
+        assert_eq!(meta.lifecycle, RegistryLifecycleState::RegistryActive);
+        let snap = read_registry_snapshot(&upgraded).unwrap();
+        for kind in ALL_SLOT_KINDS {
+            if kind == ModelSlotKind::DrawImage {
+                assert!(matches!(
+                    snap.slots.get(kind.as_str()),
+                    Some(SlotBinding::RegistryRef { .. })
+                ));
+            } else {
+                assert_eq!(
+                    snap.slots.get(kind.as_str()),
+                    Some(&SlotBinding::Unbound {}),
+                    "v28 升级后槽位 {} 应精确替换为 Unbound",
+                    kind.as_str()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn schema_v28_keeps_malformed_legacy_slot_rows_untouched_and_registry_fails_closed() {
+        use crate::provider_registry::{
+            CreateProviderInput, ProviderRegistryError, create_provider,
+            evaluate_registry_lifecycle,
+        };
+        use moss_ai_protocol::registry::{KeyRequirement, ProviderProtocolFamily};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("v27_to_v28_malformed.sqlite");
+
+        // 构造 v27 库：含带空格的非精确旧 JSON 行与非法 JSON 坏行
+        {
+            let db = RuntimeDb::open(&db_path).unwrap();
+            create_provider(
+                &db,
+                CreateProviderInput {
+                    name: "v27 坏行库".into(),
+                    protocol: ProviderProtocolFamily::OpenRouter,
+                    vendor_id: None,
+                    region_id: None,
+                    gateway_preset: None,
+                    enabled: true,
+                    base_url: "https://openrouter.ai/api/v1".into(),
+                    key_requirement: KeyRequirement::Required,
+                    api_key: Some("sk-or-v27".into()),
+                    expected_registry_revision: 0,
+                },
+                1_000,
+            )
+            .unwrap();
+            db.connection
+                .execute_batch(
+                    "UPDATE ai_slots
+                     SET binding_json = '{ \"mode\": \"legacy_standalone\" }'
+                     WHERE slot_kind = 'draw_image';
+                     UPDATE ai_slots
+                     SET binding_json = '{not-valid-json'
+                     WHERE slot_kind = 'draw_text';
+                     UPDATE ai_slots
+                     SET binding_json = '{\"mode\":\"legacy_standalone\"}'
+                     WHERE slot_kind = 'voice_llm';
+                     DELETE FROM schema_version WHERE version >= 28;",
+                )
+                .unwrap();
+            assert_eq!(db.schema_version().unwrap(), 27);
+        }
+
+        // v28 升级不得因坏行而阻断启动（禁用 json_extract），精确匹配行升级，不规范旧行与坏行保持原样
+        let upgraded = RuntimeDb::open(&db_path).unwrap();
+        assert_eq!(upgraded.schema_version().unwrap(), 28);
+
+        let draw_image_raw: String = upgraded
+            .connection
+            .query_row(
+                "SELECT binding_json FROM ai_slots WHERE slot_kind = 'draw_image'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let draw_text_raw: String = upgraded
+            .connection
+            .query_row(
+                "SELECT binding_json FROM ai_slots WHERE slot_kind = 'draw_text'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let voice_llm_raw: String = upgraded
+            .connection
+            .query_row(
+                "SELECT binding_json FROM ai_slots WHERE slot_kind = 'voice_llm'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(draw_image_raw, r#"{ "mode": "legacy_standalone" }"#);
+        assert_eq!(draw_text_raw, "{not-valid-json");
+        assert_eq!(voice_llm_raw, r#"{"mode":"unbound"}"#);
+
+        // 账本生命周期校验必须严格判为 CorruptedOrInconsistent
+        let err = evaluate_registry_lifecycle(&upgraded).unwrap_err();
+        assert!(
+            matches!(err, ProviderRegistryError::CorruptedOrInconsistent(_)),
+            "不规范旧行与坏行必须导致账本 fail-closed: {err:?}"
+        );
+    }
+
+    #[test]
+    fn schema_v28_drops_ai_import_receipts_on_fresh_init_and_upgrade() {
+        let count_receipts_table = |db: &RuntimeDb| -> i64 {
+            db.connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ai_import_receipts'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+
+        // 1) 全新初始化即不存在 ai_import_receipts 表，重跑迁移亦不重建
+        let mem = RuntimeDb::open_memory().unwrap();
+        assert_eq!(mem.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(count_receipts_table(&mem), 0);
+        mem.migrate().unwrap();
+        assert_eq!(count_receipts_table(&mem), 0);
+
+        // 2) 从存在 ai_import_receipts 表及数据的 v27 文件库升级到 v28：表被彻底删除
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("v27_to_v28_receipts.sqlite");
+        {
+            let db = RuntimeDb::open(&db_path).unwrap();
+            db.connection
+                .execute_batch(
+                    "CREATE TABLE ai_import_receipts (
+                         idempotency_key TEXT PRIMARY KEY,
+                         snapshot_fingerprint TEXT NOT NULL,
+                         result_json TEXT NOT NULL,
+                         created_at_ms INTEGER NOT NULL
+                     );
+                     INSERT INTO ai_import_receipts(idempotency_key, snapshot_fingerprint, result_json, created_at_ms)
+                     VALUES('idem-v27', 'fp', '{}', 1000);
+                     DELETE FROM schema_version WHERE version >= 28;",
+                )
+                .unwrap();
+            assert_eq!(db.schema_version().unwrap(), 27);
+            assert_eq!(count_receipts_table(&db), 1);
+        }
+
+        let upgraded = RuntimeDb::open(&db_path).unwrap();
+        assert_eq!(upgraded.schema_version().unwrap(), 28);
+        assert_eq!(count_receipts_table(&upgraded), 0);
+        upgraded.migrate().unwrap();
+        assert_eq!(count_receipts_table(&upgraded), 0);
+    }
 }

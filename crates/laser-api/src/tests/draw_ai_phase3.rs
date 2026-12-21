@@ -32,16 +32,6 @@ fn service_with_db(dir: &tempfile::TempDir) -> ApiService {
     svc
 }
 
-fn enable_draw_ai(service: &ApiService) {
-    let (status, body) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &json!({"settings": {"enabled": true}}),
-        DESKTOP,
-    );
-    assert_eq!(status, 200, "enable draw_ai: {body}");
-}
-
 fn sample_png_bytes(size: u32, shade: u8) -> Vec<u8> {
     let mut img = GrayImage::from_pixel(size, size, Luma([255]));
     for y in (size / 4)..(size * 3 / 4) {
@@ -311,7 +301,6 @@ fn build_post_http(path: &str, body: &Value, desktop_session: Option<&str>) -> S
 fn chat_multimodal_openrouter_inline_only_and_compat_structured_url_no_cross_protocol_retry() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_with_db(&dir);
-    enable_draw_ai(&service);
 
     let png_data_url = sample_png_data_url(64, 24);
     let png_raw = sample_png_bytes(64, 40);
@@ -514,7 +503,6 @@ fn chat_multimodal_openrouter_inline_only_and_compat_structured_url_no_cross_pro
 fn gemini_native_image_gen_edit_svg_parse_auth_header_thought_filter_and_safety() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_with_db(&dir);
-    enable_draw_ai(&service);
 
     let thought_b64 = sample_png_b64(32, 200);
     let formal_b64 = sample_png_b64(64, 10);
@@ -747,7 +735,6 @@ fn dashscope_async_version_routing_and_assertion_a09_strict_single_submit() {
     let dir = tempfile::tempdir().unwrap();
     let mut service = service_with_db(&dir);
     service.draw_ai_timeout_override = Some(1);
-    enable_draw_ai(&service);
 
     let png_raw = sample_png_bytes(64, 20);
     let scenario = Arc::new(Mutex::new("wan26_ok".to_owned()));
@@ -1045,7 +1032,6 @@ fn dashscope_async_version_routing_and_assertion_a09_strict_single_submit() {
 fn dashscope_async_status_anomaly_matrix() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_with_db(&dir);
-    enable_draw_ai(&service);
 
     let poll_payload = Arc::new(Mutex::new(json!({})));
     let p_clone = Arc::clone(&poll_payload);
@@ -1138,7 +1124,6 @@ fn dashscope_async_status_anomaly_matrix() {
 fn assertion_a10_cancel_ownership_tombstone_idempotency_and_stale_generation() {
     let dir = tempfile::tempdir().unwrap();
     let service = Arc::new(service_with_db(&dir));
-    enable_draw_ai(&service);
 
     let png_b64 = sample_png_b64(64, 30);
     let hits = Arc::new(AtomicUsize::new(0));
@@ -1306,7 +1291,6 @@ fn assertion_a12_real_tcp_conn_permit_release_estop_latency_and_disconnect_abort
     let dir = tempfile::tempdir().unwrap();
     let service = service_with_db(&dir).with_transport_factory(super::fake_transport_factory(4));
     let desktop_token = service.enable_desktop_session().expect("desktop session");
-    enable_draw_ai(&service);
     let service = Arc::new(service);
 
     let png_b64 = sample_png_b64(64, 30);
@@ -1519,7 +1503,6 @@ fn round1_review_regressions_scope_dialect_async_refresh_and_preflight_trace() {
     let mut service = service_with_db(&dir);
     let desktop_token = service.enable_desktop_session().expect("desktop session");
     service.draw_ai_timeout_override = Some(5);
-    enable_draw_ai(&service);
 
     let png_b64 = base64::engine::general_purpose::STANDARD.encode(sample_png_bytes(64, 16));
     let slow_refresh = Arc::new(AtomicBool::new(false));
@@ -1797,7 +1780,6 @@ fn round1_review_regressions_scope_dialect_async_refresh_and_preflight_trace() {
 fn phase4_draw_text_single_layer_fallback_and_voice_slot_validation() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_with_db(&dir);
-    enable_draw_ai(&service);
 
     // 1. 两个本机 Stub：主槽模式切换（503 切备 / 401 确定性不切备 / 400 双试耗尽不切备），备用槽返回合法 SVG 与微调 JSON
     let primary_mode = Arc::new(std::sync::Mutex::new("503"));
@@ -2154,12 +2136,12 @@ fn phase4_draw_text_single_layer_fallback_and_voice_slot_validation() {
 
 /// P4 回归：画板 `draw_text` 方言缓存按实际密钥单向指纹隔离——
 /// 1) `DialectCapabilityCache` 下 `DrawText` 同协议/同地址/同模型不同密钥互不串用；
-/// 2) 账本双供应商 `key_revision` 同为 1 但密钥不同、以及旧独立配置切换 `draw_ai_api_key` 后，`credential_fingerprint` 均严格不同且非 0。
+/// 2) 账本双供应商 `key_revision` 同为 1 但密钥不同、轮换同一供应商密钥后，`credential_fingerprint` 均严格不同且非 0；
+/// 3) 槽位解绑为 `unbound` 后即使 `app_secrets` 残留旧 `draw_ai_api_key` 也返回 `DrawAiNotConfigured`。
 #[test]
-fn p4_draw_text_dialect_cache_isolates_same_url_different_keys_for_registry_and_legacy() {
+fn p4_draw_text_dialect_cache_isolates_same_url_different_keys_for_registry_and_unbound() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_with_db(&dir);
-    enable_draw_ai(&service);
 
     let dash_base = "https://relay.example.test/compatible-mode/v1";
     let model = "qwen3-draw-text-fp-iso-p4";
@@ -2206,7 +2188,7 @@ fn p4_draw_text_dialect_cache_isolates_same_url_different_keys_for_registry_and_
         "账号 B 同地址同模型不同密钥绝不得串用 A 缓存"
     );
 
-    // (2) 端到端校验 ResolvedDrawOutbound（RegistryRef key_revision 同为 1 & LegacyStandalone 换密钥）
+    // (2) 端到端校验 ResolvedDrawOutbound（RegistryRef key_revision 同为 1 & 轮换密钥 & Unbound）
     let (_, p_a) = service.dispatch_json(
         "POST",
         "/api/ai/providers",
@@ -2296,49 +2278,61 @@ fn p4_draw_text_dialect_cache_isolates_same_url_different_keys_for_registry_and_
         "两家账本供应商 key_revision 同为 1 时，draw_text 凭据指纹仍必须不同"
     );
 
-    // 切回 LegacyStandalone：换 draw_ai_api_key 后凭据指纹也必须变化（不得恒为 0）
+    // 轮换同一供应商密钥后，凭据指纹也必须变化且非 0
     let rev = body_b["result"]["registry_revision"].as_u64().unwrap();
-    let (st_leg, _) = service.dispatch_json(
+    let (st_rot, rot_body) = service.dispatch_json(
         "PUT",
-        "/api/ai/slots/draw_text",
+        &format!("/api/ai/providers/{id_b}"),
         &json!({
-            "binding": { "mode": "legacy_standalone" },
+            "name": "DS-B",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": dash_base,
+            "key_requirement": "required",
+            "key_action": {"action": "set", "value": "sk-draw-account-b-rotated"},
             "expected_registry_revision": rev,
         }),
         DESKTOP,
     );
-    assert_eq!(st_leg, 200);
-    let _ = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
+    assert_eq!(st_rot, 200, "{rot_body}");
+    let out_b_rot = service
+        .resolve_draw_outbound_target_for_test(
+            laser_contracts::draw_ai::DrawAiChannel::TextModel,
+            false,
+        )
+        .unwrap();
+    assert_ne!(out_b.credential_fingerprint, 0);
+    assert_ne!(
+        out_b.credential_fingerprint, out_b_rot.credential_fingerprint,
+        "同一账本供应商轮换密钥后 draw_text 凭据指纹必须变化"
+    );
+
+    // 切为 Unbound 且存在残留旧密钥 draw_ai_api_key：必须返回 DrawAiNotConfigured，绝不回读旧密钥
+    let rev = rot_body["result"]["registry_revision"].as_u64().unwrap();
+    {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.set_secret("draw_ai_api_key", "fake-legacy-should-never-read", 1.0)
+            .unwrap();
+    }
+    let (st_unb, unb_body) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
         &json!({
-            "settings": { "enabled": true, "provider": "dashscope", "base_url": dash_base, "svg_model": model },
-            "api_key": "sk-legacy-1"
+            "binding": { "mode": "unbound" },
+            "expected_registry_revision": rev,
         }),
         DESKTOP,
     );
-    let leg_1 = service
+    assert_eq!(st_unb, 200, "{unb_body}");
+    let unb_err = service
         .resolve_draw_outbound_target_for_test(
             laser_contracts::draw_ai::DrawAiChannel::TextModel,
             false,
         )
-        .unwrap();
-    let _ = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &json!({ "api_key": "sk-legacy-2" }),
-        DESKTOP,
-    );
-    let leg_2 = service
-        .resolve_draw_outbound_target_for_test(
-            laser_contracts::draw_ai::DrawAiChannel::TextModel,
-            false,
-        )
-        .unwrap();
-    assert_ne!(leg_1.credential_fingerprint, 0);
-    assert_ne!(
-        leg_1.credential_fingerprint, leg_2.credential_fingerprint,
-        "LegacyStandalone 换密钥后 draw_text 凭据指纹必须变化"
+        .unwrap_err();
+    assert_eq!(
+        unb_err.code,
+        laser_contracts::draw_ai::DrawAiErrorCode::DrawAiNotConfigured
     );
 }
 
@@ -2347,7 +2341,6 @@ fn dashscope_wan27_and_z_image_requests_obey_operation_and_pixel_limits() {
     for model in ["wan2.7-image", "wan2.7-image-pro", "z-image-turbo"] {
         let dir = tempfile::tempdir().unwrap();
         let service = service_with_db(&dir);
-        enable_draw_ai(&service);
         let sync = model == "z-image-turbo";
         let png = sample_png_data_url(64, 32);
         let stub = StubHttpServer::start(move |req| {

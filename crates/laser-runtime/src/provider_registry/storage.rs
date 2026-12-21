@@ -1,4 +1,4 @@
-//! SQLite 单一事务真源读写、四态 Fail-Closed 校验、写入时绑定范围围栏与模型目录原子合并。
+//! SQLite 单一事务真源读写、三态 Fail-Closed 校验、写入时绑定范围围栏与模型目录原子合并。
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -8,10 +8,10 @@ use moss_ai_protocol::catalog::{
     validate_vendor_region_for_provider,
 };
 use moss_ai_protocol::registry::{
-    CredentialBindingScope, KeyOwnership, KeyRequirement, LocalGatewayPreset,
-    MAX_MODELS_PER_PROVIDER, MAX_PROVIDERS, ModelProviderRecord, ModelSlotKind,
-    ProviderProtocolFamily, RegistryLifecycleState, SlotBinding, validate_model_id,
-    validate_provider_id, validate_provider_name,
+    CredentialBindingScope, KeyRequirement, LocalGatewayPreset, MAX_MODELS_PER_PROVIDER,
+    MAX_PROVIDERS, ModelProviderRecord, ModelSlotKind, ProviderProtocolFamily,
+    RegistryLifecycleState, SlotBinding, validate_model_id, validate_provider_id,
+    validate_provider_name,
 };
 use moss_ai_protocol::url::compute_binding_scope;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -23,7 +23,7 @@ use super::{
     AI_REGISTRY_SCHEMA_VERSION, ALL_SLOT_KINDS, CreateProviderInput, KeyAction,
     PROVIDER_SECRET_PREFIX, ProviderRegistryError, RegistryMetaState, RegistryMutationResult,
     RegistryProviderView, RegistrySnapshot, UpdateProviderInput, UpsertProviderModelInput,
-    generate_random_hex, is_voice_slot, normalize_manual_model_entry, parse_auth_header_scheme,
+    generate_random_hex, normalize_manual_model_entry, parse_auth_header_scheme,
     parse_gateway_preset, parse_key_requirement, parse_protocol, parse_slot_kind,
     provider_api_key_secret_name, provider_binding_scope_secret_name, serialize_enum_str,
     validate_and_normalize_slot_extras, validate_api_key,
@@ -262,9 +262,10 @@ fn delete_secret_tx(tx: &Transaction<'_>, name: &str) -> Result<(), ProviderRegi
     Ok(())
 }
 
-/// 严格四态 Fail-Closed 校验（A03 核心）：
+/// 严格三态 Fail-Closed 校验（A03 核心）：
 /// 1. 未初始化时若存在孤儿 `ai.provider.*` 密钥、供应商行或槽位行 → `CorruptedOrInconsistent`；
-/// 2. 已初始化时若缺少任一槽位行、JSON 损坏、悬空 `provider_id`、`ai.provider.*` 孤儿密钥或缺少对应绑定范围指纹 → `CorruptedOrInconsistent`。
+/// 2. 已初始化时若缺少任一槽位行、JSON 损坏、悬空 `provider_id`、`ai.provider.*` 孤儿密钥或缺少对应绑定范围指纹 → `CorruptedOrInconsistent`；
+/// 3. 已初始化且校验全部通过 → 一律返回 `RegistryActive`。
 pub fn evaluate_registry_lifecycle(
     db: &RuntimeDb,
 ) -> Result<RegistryMetaState, ProviderRegistryError> {
@@ -335,7 +336,6 @@ pub(crate) fn evaluate_registry_lifecycle_conn(
     }
 
     // 校验所有槽位引用不悬空
-    let mut any_registry_ref = false;
     for (slot_kind, binding) in &slots {
         if let SlotBinding::RegistryRef {
             provider_id,
@@ -343,7 +343,6 @@ pub(crate) fn evaluate_registry_lifecycle_conn(
             ..
         } = binding
         {
-            any_registry_ref = true;
             if !provider_ids.contains(provider_id.as_str()) {
                 return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
                     "槽位 {} 引用了不存在的供应商 {provider_id}",
@@ -443,17 +442,11 @@ pub(crate) fn evaluate_registry_lifecycle_conn(
         }
     }
 
-    let lifecycle = if any_registry_ref {
-        RegistryLifecycleState::RegistryActive
-    } else {
-        RegistryLifecycleState::ExplicitLegacy
-    };
-
     Ok(RegistryMetaState {
         schema_version,
         initialized: true,
         registry_revision,
-        lifecycle,
+        lifecycle: RegistryLifecycleState::RegistryActive,
     })
 }
 
@@ -461,12 +454,12 @@ pub(crate) fn ensure_initialized_slots_tx(
     tx: &Transaction<'_>,
     now_ms: u64,
 ) -> Result<(), ProviderRegistryError> {
-    let legacy_json = serde_json::to_string(&SlotBinding::LegacyStandalone {})
+    let unbound_json = serde_json::to_string(&SlotBinding::Unbound {})
         .map_err(|_| ProviderRegistryError::CorruptedOrInconsistent("序列化默认槽位失败".into()))?;
     for kind in ALL_SLOT_KINDS {
         tx.execute(
             "INSERT OR IGNORE INTO ai_slots(slot_kind, binding_json, updated_at_ms) VALUES(?1, ?2, ?3)",
-            params![kind.as_str(), legacy_json, now_ms as i64],
+            params![kind.as_str(), unbound_json, now_ms as i64],
         )?;
     }
     Ok(())
@@ -559,11 +552,7 @@ fn build_provider_view_conn(
 ) -> Result<RegistryProviderView, ProviderRegistryError> {
     let has_key = get_secret_conn(conn, &provider_api_key_secret_name(&record.id))?
         .is_some_and(|v| !v.trim().is_empty());
-    Ok(RegistryProviderView {
-        record,
-        has_key,
-        key_ownership: KeyOwnership::Registry,
-    })
+    Ok(RegistryProviderView { record, has_key })
 }
 
 /// 读取单条供应商记录（仅内部或只读校验使用）。
@@ -590,7 +579,7 @@ pub fn read_registry_snapshot(db: &RuntimeDb) -> Result<RegistrySnapshot, Provid
         let binding = slots_raw
             .get(&kind)
             .cloned()
-            .unwrap_or(SlotBinding::LegacyStandalone {});
+            .unwrap_or(SlotBinding::Unbound {});
         slots.insert(kind.as_str().to_owned(), binding);
     }
     Ok(RegistrySnapshot {
@@ -762,7 +751,6 @@ pub fn create_provider(
     let view = RegistryProviderView {
         record,
         has_key: cleaned_key.is_some(),
-        key_ownership: KeyOwnership::Registry,
     };
     tx.commit()?;
     Ok(RegistryMutationResult {
@@ -895,7 +883,6 @@ pub fn update_provider(
     let view = RegistryProviderView {
         record,
         has_key: next_has_key,
-        key_ownership: KeyOwnership::Registry,
     };
     tx.commit()?;
     Ok(RegistryMutationResult {
@@ -1135,29 +1122,20 @@ pub fn delete_provider_model(
     })
 }
 
-/// 绑定或切换单个用途槽位（Phase 2 保持 `allow_voice_slots = false` 与 `allow_fallback = false`）。
+/// 绑定或切换单个用途槽位（全 8 槽位直接受控于统一模型供应商账本，无状态文本槽 `voice_llm` / `draw_text` 支持单层备用槽）。
 pub fn set_slot_binding(
     db: &RuntimeDb,
     slot_kind: ModelSlotKind,
     binding: SlotBinding,
     expected_registry_revision: u64,
-    allow_voice_slots: bool,
-    allow_fallback: bool,
     now_ms: u64,
 ) -> Result<RegistryMutationResult<SlotBinding>, ProviderRegistryError> {
-    if !allow_voice_slots
-        && is_voice_slot(slot_kind)
-        && matches!(binding, SlotBinding::RegistryRef { .. })
-    {
-        return Err(ProviderRegistryError::VoiceSlotsNotEnabledYet);
-    }
-
     let tx = begin_immediate(db)?;
     let _ = evaluate_registry_lifecycle_conn(&tx)?;
     let providers = load_all_providers_conn(&tx)?;
 
     let normalized_binding = match binding {
-        SlotBinding::LegacyStandalone {} => SlotBinding::LegacyStandalone {},
+        SlotBinding::Unbound {} => SlotBinding::Unbound {},
         SlotBinding::RegistryRef {
             provider_id,
             model_id,
@@ -1201,13 +1179,8 @@ pub fn set_slot_binding(
                 }
             }
 
-            // 单层备用槽门禁（仅 Phase 4 后且仅 voice_llm / draw_text 开放）
+            // 单层备用槽门禁（仅无状态文本槽 voice_llm / draw_text 开放）
             if let Some(ref fb) = fallback {
-                if !allow_fallback {
-                    return Err(ProviderRegistryError::FallbackNotAllowed(
-                        "当前阶段尚未开放单层备用槽配置".into(),
-                    ));
-                }
                 if !slot_kind.allows_fallback() {
                     return Err(ProviderRegistryError::FallbackNotAllowed(format!(
                         "槽位 {} 不允许配置自动切备 fallback（仅无状态文本槽 voice_llm / draw_text 支持）",
@@ -1329,10 +1302,4 @@ pub(crate) fn read_provider_secret_and_scope(
         None => None,
     };
     Ok((api_key, scope))
-}
-
-pub(crate) fn load_all_slots_conn_pub(
-    conn: &rusqlite::Connection,
-) -> Result<BTreeMap<ModelSlotKind, SlotBinding>, ProviderRegistryError> {
-    load_all_slots_conn(conn)
 }

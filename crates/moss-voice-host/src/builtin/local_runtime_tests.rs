@@ -125,7 +125,8 @@ fn n59_role_settings_apply_without_restart_and_spoken_switch_is_saved() {
 }
 
 #[test]
-fn local_laya_device_selection_lifecycle_and_jev_save_preserve_local_routing() {
+fn local_laya_device_selection_lifecycle_and_local_save_preserve_local_routing() {
+    use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
     assert_eq!(
         BuiltinVoice::select_laya_device(true, false, None),
         "cuda:0"
@@ -196,20 +197,14 @@ fn local_laya_device_selection_lifecycle_and_jev_save_preserve_local_routing() {
     assert!(builtin.status()["local"]["onejev_env"]["accelerator_label"].is_string());
     assert!(builtin.status()["local"]["laya_env"]["accelerator"].is_string());
 
-    // 可在本地 OneJev 0.8B / 4B / 9B 与 Laya 之间自由切换（未安装的 9B 在启用时会给出明确下载提示）
+    // 可在本地 OneJev 0.8B / 4B 与 Laya 之间自由切换，非法 Jev 模型名被 local_save 拒绝
     assert!(
         builtin
-            .precheck_jev_save_input(
-                Some(&serde_json::json!({
-                    "model": "onejev_1_6_9b",
-                    "voice_enabled": true,
-                })),
-                false,
-                &ModelsInput::default(),
-                &[],
-            )
+            .local_save(&serde_json::json!({
+                "jev_model": "not-a-valid-jev-model",
+            }))
             .is_err(),
-        "未下载的 OneJev 9B 不允许直接作为启用态保存"
+        "非法 Jev 模型名必须被 local_save 拒绝"
     );
     let switched_onejev = builtin
         .local_save(&serde_json::json!({
@@ -269,27 +264,12 @@ fn local_laya_device_selection_lifecycle_and_jev_save_preserve_local_routing() {
         }))
         .unwrap();
 
-    // 省略 model 且无 OpenRouter API Key：保留 laya_multilingual，并允许单独开启加工反馈、关闭语音筛选
-    builtin
-        .precheck_jev_save_input(
-            Some(&serde_json::json!({
-                "voice_enabled": false,
-                "feedback_enabled": true,
-            })),
-            false,
-            &ModelsInput::default(),
-            &[],
-        )
-        .unwrap();
-
+    // 省略 model 且未绑定云端槽位：保留 laya_multilingual，并允许单独开启加工反馈、关闭语音筛选
     let saved_feedback_only = builtin
-        .jev_save(
-            Some(&serde_json::json!({
-                "voice_enabled": false,
-                "feedback_enabled": true,
-            })),
-            false,
-        )
+        .local_save(&serde_json::json!({
+            "jev_filter_enabled": false,
+            "jev_feedback_enabled": true,
+        }))
         .unwrap();
     assert_eq!(saved_feedback_only["jev"]["model"], "laya_multilingual");
     assert_eq!(saved_feedback_only["jev"]["voice_enabled"], false);
@@ -299,27 +279,23 @@ fn local_laya_device_selection_lifecycle_and_jev_save_preserve_local_routing() {
         "仅开启加工反馈且非内置语音模式时，应用启动也应拉起本地 Jev 服务"
     );
 
-    // 录入备用 OpenRouter 密钥但不传/不改本地模型：写入密钥且不覆盖本地路由
-    let saved_backup_key = builtin
-        .jev_save(
-            Some(&serde_json::json!({
-                "api_key": "sk-or-backup-only",
-                "model": "",
-            })),
-            false,
-        )
-        .unwrap();
-    assert_eq!(saved_backup_key["jev"]["model"], "laya_multilingual");
-    assert_eq!(saved_backup_key["jev"]["feedback_enabled"], true);
-    assert_eq!(
-        host.db
-            .lock()
-            .unwrap()
-            .get_secret("jev_api_key")
-            .unwrap()
-            .as_deref(),
-        Some("sk-or-backup-only")
+    // 绑定云端 voice_jev 备用槽位但不改本地 jev_model：不覆盖本地路由
+    test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceJev,
+        ProviderProtocolFamily::OpenRouter,
+        "https://openrouter.ai/api/v1",
+        Some("sk-or-backup-only"),
+        "typesafe/jev-1.14",
+        SlotExtras::default(),
     );
+    let status_with_cloud_slot = builtin.status();
+    assert_eq!(status_with_cloud_slot["jev"]["model"], "laya_multilingual");
+    assert_eq!(
+        status_with_cloud_slot["jev"]["endpoint"],
+        moss_voice::models::DEFAULT_LOCAL_LAYA_DECISIONS_URL
+    );
+    assert_eq!(status_with_cloud_slot["jev"]["feedback_enabled"], true);
 
     // 删除未激活的 onejev_1_6_0_8b 不递增当前运行代次；切换到 onejev_1_6_4b 后删除闲置 laya_multilingual 也不误停当前网关
     let gen_before = builtin.laya.lock().unwrap().generation;
@@ -357,14 +333,11 @@ fn local_laya_device_selection_lifecycle_and_jev_save_preserve_local_routing() {
     );
     // 当反馈关闭、仅语音筛选开启时：原地重启（keep_local_jev=true）不打断在途预热，完整停止（false）才回收
     builtin
-        .jev_save(
-            Some(&serde_json::json!({
-                "voice_enabled": true,
-                "feedback_enabled": false,
-                "model": "onejev_1_6_4b",
-            })),
-            false,
-        )
+        .local_save(&serde_json::json!({
+            "jev_filter_enabled": true,
+            "jev_feedback_enabled": false,
+            "jev_model": "onejev_1_6_4b",
+        }))
         .unwrap();
     let in_flight_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
@@ -492,25 +465,11 @@ fn local_laya_device_selection_lifecycle_and_jev_save_preserve_local_routing() {
     assert_eq!(saved_speed["local"]["settings"]["tts_speed"], 1.25);
     assert_eq!(saved_speed["hot_applied"], false);
 
-    builtin
-        .precheck_jev_save_input(
-            Some(&serde_json::json!({
-                "voice_enabled": false,
-                "feedback_enabled": false,
-            })),
-            false,
-            &ModelsInput::default(),
-            &[],
-        )
-        .unwrap();
     let turned_off = builtin
-        .jev_save(
-            Some(&serde_json::json!({
-                "voice_enabled": false,
-                "feedback_enabled": false,
-            })),
-            false,
-        )
+        .local_save(&serde_json::json!({
+            "jev_filter_enabled": false,
+            "jev_feedback_enabled": false,
+        }))
         .unwrap();
     assert_eq!(turned_off["jev"]["voice_enabled"], false);
     assert_eq!(turned_off["jev"]["feedback_enabled"], false);
@@ -763,17 +722,40 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
     });
 
     let base_url = format!("http://{addr}/v1");
-    builtin
-                .models_save(
-                    &serde_json::from_value(serde_json::json!({
-                        "asr": { "kind": "openai", "url": format!("{base_url}/audio/transcriptions"), "api_key": "test-key", "model": "whisper-1" },
-                        "llm": { "kind": "openai", "url": base_url, "api_key": "test-key", "model": "qwen-test" },
-                        "tts": { "kind": "openai", "url": format!("http://{addr}/v1/audio/speech"), "api_key": "test-key", "model": "tts-1", "voice": "alloy", "speed": 1.0 }
-                    }))
-                    .unwrap(),
-                    &[],
-                )
-                .unwrap();
+    {
+        use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+        test_bind_quick_slot(
+            &builtin.host,
+            ModelSlotKind::VoiceAsr,
+            ProviderProtocolFamily::LocalGateway,
+            &base_url,
+            Some("test-key"),
+            "whisper-1",
+            SlotExtras::default(),
+        );
+        test_bind_quick_slot(
+            &builtin.host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::LocalGateway,
+            &base_url,
+            Some("test-key"),
+            "qwen-test",
+            SlotExtras::default(),
+        );
+        test_bind_quick_slot(
+            &builtin.host,
+            ModelSlotKind::VoiceTts,
+            ProviderProtocolFamily::LocalGateway,
+            &base_url,
+            Some("test-key"),
+            "tts-1",
+            SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
+    }
 
     let out = builtin.chain_test(&serde_json::json!({})).unwrap();
     let _ = server_handle.join();
@@ -957,17 +939,40 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
             }
         });
         let stream_base = format!("http://{stream_addr}/v1");
-        builtin
-            .models_save(
-                &serde_json::from_value(serde_json::json!({
-                    "asr": { "kind": "openai", "url": format!("{stream_base}/audio/transcriptions"), "api_key": "test-key", "model": "whisper-1" },
-                    "llm": { "kind": "openai", "url": stream_base, "api_key": "test-key", "model": "qwen-test" },
-                    "tts": { "kind": "dashscope", "url": format!("http://{stream_addr}/compatible-mode/v1"), "api_key": "test-key", "model": "qwen-audio-3.1-tts-flash", "voice": "longanhuan_v3.1", "speed": 1.0 }
-                }))
-                .unwrap(),
-                &[],
-            )
-            .unwrap();
+        {
+            use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+            test_bind_quick_slot(
+                &builtin.host,
+                ModelSlotKind::VoiceAsr,
+                ProviderProtocolFamily::LocalGateway,
+                &stream_base,
+                Some("test-key"),
+                "whisper-1",
+                SlotExtras::default(),
+            );
+            test_bind_quick_slot(
+                &builtin.host,
+                ModelSlotKind::VoiceLlm,
+                ProviderProtocolFamily::LocalGateway,
+                &stream_base,
+                Some("test-key"),
+                "qwen-test",
+                SlotExtras::default(),
+            );
+            test_bind_quick_slot(
+                &builtin.host,
+                ModelSlotKind::VoiceTts,
+                ProviderProtocolFamily::DashScope,
+                &format!("http://{stream_addr}/compatible-mode/v1"),
+                Some("test-key"),
+                "qwen-audio-3.1-tts-flash",
+                SlotExtras {
+                    voice: Some("longanhuan_v3.1".into()),
+                    speed: Some(1.0),
+                    ..Default::default()
+                },
+            );
+        }
         let stream_out = builtin
             .chain_test(&serde_json::json!({ "audio_wav_base64": mic_b64 }))
             .unwrap();
@@ -1105,17 +1110,40 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
         });
 
         let base_url2 = format!("http://{addr2}/v1");
-        builtin
-            .models_save(
-                &serde_json::from_value(serde_json::json!({
-                    "asr": { "kind": "openai", "url": format!("{base_url2}/audio/transcriptions"), "api_key": "test-key", "model": "whisper-1" },
-                    "llm": { "kind": "openai", "url": base_url2, "api_key": "test-key", "model": "qwen-test" },
-                    "tts": { "kind": "openai", "url": format!("http://{addr2}/v1/audio/speech"), "api_key": "test-key", "model": "tts-1", "voice": "alloy", "speed": 1.0 }
-                }))
-                .unwrap(),
-                &[],
-            )
-            .unwrap();
+        {
+            use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+            test_bind_quick_slot(
+                &builtin.host,
+                ModelSlotKind::VoiceAsr,
+                ProviderProtocolFamily::LocalGateway,
+                &base_url2,
+                Some("test-key"),
+                "whisper-1",
+                SlotExtras::default(),
+            );
+            test_bind_quick_slot(
+                &builtin.host,
+                ModelSlotKind::VoiceLlm,
+                ProviderProtocolFamily::LocalGateway,
+                &base_url2,
+                Some("test-key"),
+                "qwen-test",
+                SlotExtras::default(),
+            );
+            test_bind_quick_slot(
+                &builtin.host,
+                ModelSlotKind::VoiceTts,
+                ProviderProtocolFamily::LocalGateway,
+                &base_url2,
+                Some("test-key"),
+                "tts-1",
+                SlotExtras {
+                    voice: Some("alloy".into()),
+                    speed: Some(1.0),
+                    ..Default::default()
+                },
+            );
+        }
         builtin
             .local_save(&serde_json::json!({
                 "jev_filter_enabled": true,
@@ -1494,6 +1522,8 @@ fn new_models_save_validate_and_persist() {
 
 #[test]
 fn saving_cloud_tts_keeps_managed_clone_as_current_source() {
+    use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -1504,29 +1534,30 @@ fn saving_cloud_tts_keeps_managed_clone_as_current_source() {
     })
     .unwrap();
 
-    // 保存（含「测试并保存」）云端合成供应商只存不切换：本机声音克隆仍是当前来源
-    let saved = builtin
-        .models_save(
-            &ModelsInput {
-                tts: Some(SectionInput {
-                    kind: ProviderKind::Edge,
-                    voice: "zh-CN-XiaoxiaoNeural".into(),
-                    speed: Some(1.0),
-                    ..SectionInput::default()
-                }),
-                ..ModelsInput::default()
-            },
-            &[],
-        )
-        .unwrap();
+    // 统一账本绑定或解绑云端合成槽位均不切走本机声音克隆
+    let (_, _, rev) = test_bind_quick_slot(
+        &builtin.host,
+        ModelSlotKind::VoiceTts,
+        ProviderProtocolFamily::EdgeTts,
+        ProviderProtocolFamily::EdgeTts.default_base_url(),
+        None,
+        "edge-tts",
+        SlotExtras {
+            voice: Some("zh-CN-XiaoxiaoNeural".into()),
+            speed: Some(1.0),
+            ..Default::default()
+        },
+    );
+    let _ = builtin.sync_provider_registry(rev);
+    let saved = builtin.status();
     assert_eq!(saved["local"]["settings"]["managed_indextts"], true);
     assert!(builtin.settings().builtin_local.managed_indextts);
-    builtin
-        .models_save(&ModelsInput::default(), &[Section::Tts])
-        .unwrap();
+
+    let rev = test_unbind_registry_slot(&builtin.host, ModelSlotKind::VoiceTts);
+    let _ = builtin.sync_provider_registry(rev);
     assert!(
         builtin.settings().builtin_local.managed_indextts,
-        "删除云端合成配置也不改当前来源"
+        "解绑云端合成槽位也不改当前来源"
     );
 
     // 「设为当前使用」才切走本机声音克隆
@@ -1538,6 +1569,8 @@ fn saving_cloud_tts_keeps_managed_clone_as_current_source() {
 
 #[test]
 fn managed_gpt_sovits_survives_cloud_tts_saves_and_is_replaced_by_set_current() {
+    use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -1548,20 +1581,21 @@ fn managed_gpt_sovits_survives_cloud_tts_saves_and_is_replaced_by_set_current() 
         Ok(())
     })
     .unwrap();
-    let saved = builtin
-        .models_save(
-            &ModelsInput {
-                tts: Some(SectionInput {
-                    kind: ProviderKind::Edge,
-                    voice: "zh-CN-XiaoxiaoNeural".into(),
-                    speed: Some(1.0),
-                    ..SectionInput::default()
-                }),
-                ..ModelsInput::default()
-            },
-            &[],
-        )
-        .unwrap();
+    let (_, _, rev) = test_bind_quick_slot(
+        &builtin.host,
+        ModelSlotKind::VoiceTts,
+        ProviderProtocolFamily::EdgeTts,
+        ProviderProtocolFamily::EdgeTts.default_base_url(),
+        None,
+        "edge-tts",
+        SlotExtras {
+            voice: Some("zh-CN-XiaoxiaoNeural".into()),
+            speed: Some(1.0),
+            ..Default::default()
+        },
+    );
+    let _ = builtin.sync_provider_registry(rev);
+    let saved = builtin.status();
     assert_eq!(
         saved["local"]["settings"]["managed_gpt_sovits"],
         "gpt_sovits_v5"
@@ -1968,38 +2002,36 @@ fn n156_local_primary_tts_start_failure_promotes_fallback_instead_of_blocking_vo
         err.message
     );
 
-    // 云端主合成构造失败（例如 Edge 配置异常）时，若有备用本地合成，同样降级顶上而不停服
-    let bad_models = moss_voice::settings::BuiltinModels {
-        llm: Some(moss_voice::settings::BuiltinProvider {
-            kind: moss_voice::models::ProviderKind::Openai,
-            url: "https://api.example.com/v1".into(),
-            model: "gpt-test".into(),
-            voice: String::new(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        }),
-        asr: Some(moss_voice::settings::BuiltinProvider {
-            kind: moss_voice::models::ProviderKind::Openai,
-            url: "https://api.example.com/v1".into(),
-            model: "whisper-1".into(),
-            voice: String::new(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        }),
-        tts: Some(moss_voice::settings::BuiltinProvider {
-            kind: moss_voice::models::ProviderKind::Edge,
-            url: "http://invalid-scheme.example".into(),
-            model: "edge-tts".into(),
-            voice: "zh-CN-XiaoxiaoNeural".into(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        }),
-        ..Default::default()
-    };
+    // 云端主合成构造失败（例如豆包 TTS 缺少必填音色）时，若有备用本地合成，同样降级顶上而不停服
     {
-        let db = builtin.host.db.lock().unwrap();
-        db.set_secret("voice.llm.main", "sk-test-llm", 1.0).unwrap();
-        db.set_secret("voice.asr.main", "sk-test-asr", 1.0).unwrap();
+        use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+        test_bind_quick_slot(
+            &builtin.host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.example.com/v1",
+            Some("sk-test-llm"),
+            "gpt-test",
+            SlotExtras::default(),
+        );
+        test_bind_quick_slot(
+            &builtin.host,
+            ModelSlotKind::VoiceAsr,
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.example.com/v1",
+            Some("sk-test-asr"),
+            "whisper-1",
+            SlotExtras::default(),
+        );
+        test_bind_quick_slot(
+            &builtin.host,
+            ModelSlotKind::VoiceTts,
+            ProviderProtocolFamily::DoubaoWs,
+            "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+            Some("sk-doubao-missing-voice"),
+            "seed-tts-2.0",
+            SlotExtras::default(),
+        );
     }
     let experience = moss_voice::settings::BuiltinLocal::default();
     let mut parts_with_fb = LocalParts {
@@ -2008,7 +2040,6 @@ fn n156_local_primary_tts_start_failure_promotes_fallback_instead_of_blocking_vo
     };
     let (conv, streaming) = builtin
         .conversation(
-            &bad_models,
             &mut parts_with_fb,
             &experience,
             None,
@@ -2033,7 +2064,6 @@ fn n156_local_primary_tts_start_failure_promotes_fallback_instead_of_blocking_vo
     let mut parts_empty = LocalParts::default();
     let err = builtin
         .conversation(
-            &bad_models,
             &mut parts_empty,
             &experience,
             None,
@@ -2087,47 +2117,45 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
     assert_eq!(on["hot_applied"], true);
     assert_eq!(on["restarted"], false);
 
-    // 配置云端 ASR + TTS + LLM 后，纯云端模式无第二大模型配置（fallback_llm 为 None）；
-    // 开启 Colab 接管后，自动将本机已保存的云端 LLM 挂为 fallback_llm
+    // 统一账本绑定云端 ASR + TTS + LLM 后，纯云端模式无第二大模型配置（fallback_llm 为 None）；
+    // 开启 Colab 接管后，自动将本机已绑定的云端 LLM 挂为 fallback_llm
     {
-        let guard = builtin.host.db.lock().unwrap();
-        for section in [Section::Llm, Section::Asr, Section::Tts] {
-            guard
-                .set_secret(builtin_secret_name(section), "sk-cloud-key", 1.0)
-                .unwrap();
-        }
+        use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+        test_bind_quick_slot(
+            &builtin.host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.openai.com/v1",
+            Some("sk-cloud-key"),
+            "gpt-4o-mini",
+            SlotExtras::default(),
+        );
+        test_bind_quick_slot(
+            &builtin.host,
+            ModelSlotKind::VoiceAsr,
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.openai.com/v1",
+            Some("sk-cloud-key"),
+            "whisper-1",
+            SlotExtras::default(),
+        );
+        test_bind_quick_slot(
+            &builtin.host,
+            ModelSlotKind::VoiceTts,
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.openai.com/v1",
+            Some("sk-cloud-key"),
+            "tts-1",
+            SlotExtras {
+                voice: Some("alloy".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
     }
-    let models = moss_voice::settings::BuiltinModels {
-        llm: Some(moss_voice::settings::BuiltinProvider {
-            kind: ProviderKind::Openai,
-            url: "https://api.openai.com/v1".into(),
-            model: "gpt-4o-mini".into(),
-            voice: String::new(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        }),
-        asr: Some(moss_voice::settings::BuiltinProvider {
-            kind: ProviderKind::Openai,
-            url: "https://api.openai.com/v1/audio/transcriptions".into(),
-            model: "whisper-1".into(),
-            voice: String::new(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        }),
-        tts: Some(moss_voice::settings::BuiltinProvider {
-            kind: ProviderKind::Openai,
-            url: "https://api.openai.com/v1/audio/speech".into(),
-            model: "tts-1".into(),
-            voice: "alloy".into(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        }),
-        ..moss_voice::settings::BuiltinModels::default()
-    };
     let exp = BuiltinLocal::default();
     let (conv_cloud_only, _) = builtin
         .conversation(
-            &models,
             &mut LocalParts::default(),
             &exp,
             None,
@@ -2150,7 +2178,6 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
     );
     let (conv_with_colab, _) = builtin
         .conversation(
-            &models,
             &mut LocalParts::default(),
             &exp,
             Some(&colab_cfg),
@@ -2171,124 +2198,129 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
 
 #[test]
 fn n167_edge_tts_keeps_existing_doubao_secret_across_switch_and_builds_conversation() {
+    use laser_runtime::provider_registry::provider_api_key_secret_name;
+    use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
-    let builtin = init(Some(host)).0.unwrap();
+    let builtin = init(Some(host.clone())).0.unwrap();
 
-    let listed = builtin
-        .models_list(
-            Section::Tts,
-            &SectionInput {
-                kind: ProviderKind::Edge,
-                ..SectionInput::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(listed["ok"], true);
-    assert!(
-        listed["models"]
-            .as_array()
+    // 1. 统一账本创建云端 LLM/ASR 与豆包/Edge 两个独立供应商，先将 voice_tts 绑到豆包
+    test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceLlm,
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://api.openai.com/v1",
+        Some("sk-llm-key"),
+        "gpt-4o-mini",
+        SlotExtras::default(),
+    );
+    test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceAsr,
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://api.openai.com/v1",
+        Some("sk-asr-key"),
+        "whisper-1",
+        SlotExtras::default(),
+    );
+    let (doubao_pid, doubao_scope, _) = test_create_registry_provider(
+        &host,
+        "Doubao-TTS",
+        ProviderProtocolFamily::DoubaoWs,
+        "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+        Some("doubao-tts-secret"),
+    );
+    let (edge_pid, edge_scope, _) = test_create_registry_provider(
+        &host,
+        "Edge-Free",
+        ProviderProtocolFamily::EdgeTts,
+        ProviderProtocolFamily::EdgeTts.default_base_url(),
+        None,
+    );
+    test_bind_registry_slot(
+        &host,
+        ModelSlotKind::VoiceTts,
+        &doubao_pid,
+        "seed-tts-2.0",
+        doubao_scope.clone(),
+        SlotExtras {
+            voice: Some("zh_female_vv_uranus_bigtts".into()),
+            speed: Some(1.0),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        builtin.status()["registry_bindings"]["voice_tts"]["protocol"],
+        "doubao_ws"
+    );
+    assert_eq!(
+        host.db
+            .lock()
             .unwrap()
-            .iter()
-            .any(|v| v.as_str() == Some("zh-CN-XiaoxiaoNeural"))
-    );
-
-    // 1. 先存豆包合成密钥
-    let saved_doubao = builtin
-        .models_save(
-            &ModelsInput {
-                llm: Some(SectionInput {
-                    url: "https://api.openai.com/v1".into(),
-                    api_key: "sk-llm-key".into(),
-                    model: "gpt-4o-mini".into(),
-                    ..SectionInput::default()
-                }),
-                asr: Some(SectionInput {
-                    url: "https://api.openai.com/v1/audio/transcriptions".into(),
-                    api_key: "sk-asr-key".into(),
-                    model: "whisper-1".into(),
-                    ..SectionInput::default()
-                }),
-                tts: Some(SectionInput {
-                    kind: ProviderKind::Doubao,
-                    api_key: "doubao-tts-secret".into(),
-                    voice: "zh_female_vv_uranus_bigtts".into(),
-                    speed: Some(1.0),
-                    ..SectionInput::default()
-                }),
-            },
-            &[],
-        )
-        .unwrap();
-    assert_eq!(saved_doubao["models"]["tts"]["kind"], "doubao");
-    assert_eq!(saved_doubao["models"]["tts"]["key_set"], true);
-    assert_eq!(
-        builtin.secret(Section::Tts).unwrap().as_deref(),
+            .get_secret(&provider_api_key_secret_name(&doubao_pid))
+            .unwrap()
+            .as_deref(),
         Some("doubao-tts-secret")
     );
 
-    // 2. 切到微软 Edge 保存（甚至再改一次 Edge 音色）：不读、不发、不删除已保存的豆包密钥
-    let saved_edge = builtin
-        .models_save(
-            &ModelsInput {
-                tts: Some(SectionInput {
-                    kind: ProviderKind::Edge,
-                    voice: "zh-CN-XiaoxiaoNeural".into(),
-                    speed: Some(1.1),
-                    ..SectionInput::default()
-                }),
-                ..ModelsInput::default()
-            },
-            &[],
-        )
-        .unwrap();
-    assert_eq!(saved_edge["models"]["tts"]["configured"], true);
-    assert_eq!(saved_edge["models"]["tts"]["kind"], "edge");
-    assert_eq!(saved_edge["models"]["tts"]["key_set"], true);
-    assert_eq!(
-        builtin.secret(Section::Tts).unwrap().as_deref(),
-        Some("doubao-tts-secret")
+    // 2. 切到微软 Edge 并切换音色：豆包供应商的密钥原样保留在账本中，Edge 供应商不持有任何密钥
+    test_bind_registry_slot(
+        &host,
+        ModelSlotKind::VoiceTts,
+        &edge_pid,
+        "edge-tts",
+        edge_scope.clone(),
+        SlotExtras {
+            voice: Some("zh-CN-XiaoxiaoNeural".into()),
+            speed: Some(1.1),
+            ..Default::default()
+        },
     );
-
-    let saved_edge_2 = builtin
-        .models_save(
-            &ModelsInput {
-                tts: Some(SectionInput {
-                    kind: ProviderKind::Edge,
-                    voice: "zh-CN-YunxiNeural".into(),
-                    speed: Some(1.15),
-                    ..SectionInput::default()
-                }),
-                ..ModelsInput::default()
-            },
-            &[],
-        )
-        .unwrap();
-    assert_eq!(saved_edge_2["models"]["tts"]["voice"], "zh-CN-YunxiNeural");
     assert_eq!(
-        builtin.secret(Section::Tts).unwrap().as_deref(),
-        Some("doubao-tts-secret")
+        builtin.status()["registry_bindings"]["voice_tts"]["protocol"],
+        "edge_tts"
     );
-
-    // Edge 对话流水线正常组装，且 Edge 探测不会读取密钥
     assert_eq!(
-        builtin
-            .secret_or_same_origin(
-                Section::Tts,
-                &SectionInput {
-                    kind: ProviderKind::Edge,
-                    voice: "zh-CN-YunxiNeural".into(),
-                    ..SectionInput::default()
-                },
-            )
+        host.db
+            .lock()
+            .unwrap()
+            .get_secret(&provider_api_key_secret_name(&edge_pid))
             .unwrap(),
         None
     );
+
+    test_bind_registry_slot(
+        &host,
+        ModelSlotKind::VoiceTts,
+        &edge_pid,
+        "edge-tts",
+        edge_scope,
+        SlotExtras {
+            voice: Some("zh-CN-YunxiNeural".into()),
+            speed: Some(1.15),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        builtin.status()["registry_bindings"]["voice_tts"]["voice"],
+        "zh-CN-YunxiNeural"
+    );
+    assert_eq!(
+        host.db
+            .lock()
+            .unwrap()
+            .get_secret(&provider_api_key_secret_name(&doubao_pid))
+            .unwrap()
+            .as_deref(),
+        Some("doubao-tts-secret")
+    );
+
+    // Edge 对话流水线正常组装，且流式开启
     let settings = builtin.settings();
     let (conv, streaming_tts) = builtin
         .conversation(
-            &settings.builtin_models,
             &mut LocalParts::default(),
             &settings.builtin_local,
             None,
@@ -2307,77 +2339,28 @@ fn n167_edge_tts_keeps_existing_doubao_secret_across_switch_and_builds_conversat
             .any(|l| l == "TTS:edge/zh-CN-YunxiNeural")
     );
 
-    // 异源第三方地址在切回前不能偷用保留的豆包密钥
+    // 3. 切回豆包槽位：原豆包密钥仍在账本且可直接解析构建
+    test_bind_registry_slot(
+        &host,
+        ModelSlotKind::VoiceTts,
+        &doubao_pid,
+        "seed-tts-2.0",
+        doubao_scope,
+        SlotExtras {
+            voice: Some("zh_female_vv_uranus_bigtts".into()),
+            speed: Some(1.0),
+            ..Default::default()
+        },
+    );
     assert_eq!(
-        builtin
-            .secret_or_same_origin(
-                Section::Tts,
-                &SectionInput {
-                    kind: ProviderKind::Openai,
-                    url: "https://other.example.com/v1".into(),
-                    model: "tts-1".into(),
-                    voice: "alloy".into(),
-                    ..SectionInput::default()
-                },
-            )
-            .unwrap(),
-        None
+        builtin.status()["registry_bindings"]["voice_tts"]["protocol"],
+        "doubao_ws"
     );
-
-    // 3. 切回豆包（密钥栏留空）：原有豆包密钥仍在且可直接复用
-    let doubao_blank_key = SectionInput {
-        kind: ProviderKind::Doubao,
-        api_key: String::new(),
-        voice: "zh_female_vv_uranus_bigtts".into(),
-        speed: Some(1.0),
-        ..SectionInput::default()
-    };
-    assert_eq!(
-        builtin
-            .secret_or_same_origin(Section::Tts, &doubao_blank_key)
-            .unwrap()
-            .as_deref(),
-        Some("doubao-tts-secret")
-    );
-    let restored_doubao = builtin
-        .models_save(
-            &ModelsInput {
-                tts: Some(doubao_blank_key),
-                ..ModelsInput::default()
-            },
-            &[],
-        )
-        .unwrap();
-    assert_eq!(restored_doubao["models"]["tts"]["kind"], "doubao");
-    assert_eq!(restored_doubao["models"]["tts"]["key_set"], true);
-    assert_eq!(
-        builtin.secret(Section::Tts).unwrap().as_deref(),
-        Some("doubao-tts-secret")
-    );
-
-    let dead_port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    let probe = builtin
-        .models_test(
-            Section::Tts,
-            &SectionInput {
-                kind: ProviderKind::Edge,
-                url: format!("ws://127.0.0.1:{dead_port}/edge/v1"),
-                voice: "zh-CN-XiaoxiaoNeural".into(),
-                speed: Some(1.0),
-                ..SectionInput::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(probe["ok"], false);
-    assert!(
-        probe["detail"]
-            .as_str()
-            .is_some_and(|d| d.contains("微软 Edge")),
-        "{probe}"
-    );
+    let (_, _, diag, _, _) = builtin
+        .resolve_cloud_voice_tts()
+        .unwrap()
+        .expect("切回豆包后应直接复用账本密钥解析成功");
+    assert_eq!(diag, "TTS:seed-tts-2.0");
 }
 
 #[test]
@@ -2556,49 +2539,50 @@ fn n239_barge_in_mode_migrates_legacy_false_and_validates_local_save() {
 
 #[test]
 fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
-    use super::lifecycle::{SecretChanges, SettingsApplyKind};
-    use moss_voice::models::{ModelsInput, ProviderKind, Section, SectionInput};
+    use super::lifecycle::SettingsApplyKind;
+    use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
     use moss_voice_server::ServerMode;
 
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
-    {
-        let db = host.db.lock().unwrap();
-        db.set_secret("voice.llm.main", "sk-test-llm", 1.0).unwrap();
-        db.set_secret("voice.asr.main", "sk-test-asr", 1.0).unwrap();
-        db.set_secret("voice.tts.main", "sk-test-tts", 1.0).unwrap();
-    }
+    test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceLlm,
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://api.openai.com/v1",
+        Some("sk-test-llm"),
+        "gpt-4o-mini",
+        SlotExtras::default(),
+    );
+    test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceAsr,
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://api.openai.com/v1",
+        Some("sk-test-asr"),
+        "whisper-1",
+        SlotExtras::default(),
+    );
+    test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceTts,
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://api.openai.com/v1",
+        Some("sk-test-tts"),
+        "tts-1",
+        SlotExtras {
+            voice: Some("alloy".into()),
+            speed: Some(1.0),
+            ..Default::default()
+        },
+    );
     moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
         s.builtin_ws_port = 0;
         s.builtin_http_port = 0;
         s.builtin_local.vad = false;
         s.builtin_local.asr = false;
         s.builtin_local.tts = false;
-        s.builtin_models.asr = Some(moss_voice::settings::BuiltinProvider {
-            kind: ProviderKind::Openai,
-            url: "https://api.openai.com/v1/audio/transcriptions".into(),
-            model: "whisper-1".into(),
-            voice: String::new(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        });
-        s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
-            kind: ProviderKind::Openai,
-            url: "https://api.openai.com/v1/chat/completions".into(),
-            model: "gpt-4o-mini".into(),
-            voice: String::new(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        });
-        s.builtin_models.tts = Some(moss_voice::settings::BuiltinProvider {
-            kind: ProviderKind::Openai,
-            url: "https://api.openai.com/v1/audio/speech".into(),
-            model: "tts-1".into(),
-            voice: "alloy".into(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        });
         Ok(())
     })
     .unwrap();
@@ -2608,23 +2592,22 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     let initial_ws_port = builtin.server.lock().unwrap().as_ref().unwrap().ws_port();
     assert!(initial_ws_port > 0);
 
-    // 1) 运行中从 OpenAI TTS 热切换到 Edge TTS：不重启服务（端口不变）、hot_applied=true、restarted=false
-    let tts_swapped = builtin
-        .models_save(
-            &ModelsInput {
-                tts: Some(SectionInput {
-                    kind: ProviderKind::Edge,
-                    voice: "zh-CN-XiaoxiaoNeural".into(),
-                    speed: Some(1.0),
-                    ..SectionInput::default()
-                }),
-                ..ModelsInput::default()
-            },
-            &[],
-        )
-        .unwrap();
-    assert_eq!(tts_swapped["hot_applied"], true);
-    assert_eq!(tts_swapped["restarted"], false);
+    // 1) 运行中从 OpenAI TTS 经统一账本热切换到 Edge TTS：不重启服务（端口不变）
+    let (_, _, rev) = test_bind_quick_slot(
+        &builtin.host,
+        ModelSlotKind::VoiceTts,
+        ProviderProtocolFamily::EdgeTts,
+        ProviderProtocolFamily::EdgeTts.default_base_url(),
+        None,
+        "edge-tts",
+        SlotExtras {
+            voice: Some("zh-CN-XiaoxiaoNeural".into()),
+            speed: Some(1.0),
+            ..Default::default()
+        },
+    );
+    let tts_sync = builtin.sync_provider_registry(rev);
+    assert_eq!(tts_sync.applied_mode, "hot_swapped");
     assert_eq!(
         builtin.server.lock().unwrap().as_ref().unwrap().ws_port(),
         initial_ws_port,
@@ -2644,24 +2627,18 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         Some("TTS:edge/zh-CN-XiaoxiaoNeural")
     );
 
-    // 2) 运行中热切换云端 LLM：不重启服务、PipelineBundle 同步更新
-    let llm_swapped = builtin
-        .models_save(
-            &ModelsInput {
-                llm: Some(SectionInput {
-                    kind: ProviderKind::Openai,
-                    url: "https://api.deepseek.com/v1/chat/completions".into(),
-                    model: "deepseek-chat".into(),
-                    api_key: "sk-deepseek".into(),
-                    ..SectionInput::default()
-                }),
-                ..ModelsInput::default()
-            },
-            &[],
-        )
-        .unwrap();
-    assert_eq!(llm_swapped["hot_applied"], true);
-    assert_eq!(llm_swapped["restarted"], false);
+    // 2) 运行中经统一账本热切换云端 LLM：不重启服务、PipelineBundle 同步更新
+    let (_, _, rev) = test_bind_quick_slot(
+        &builtin.host,
+        ModelSlotKind::VoiceLlm,
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://api.deepseek.com/v1",
+        Some("sk-deepseek"),
+        "deepseek-chat",
+        SlotExtras::default(),
+    );
+    let llm_sync = builtin.sync_provider_registry(rev);
+    assert_eq!(llm_sync.applied_mode, "hot_swapped");
     assert_eq!(
         builtin.server.lock().unwrap().as_ref().unwrap().ws_port(),
         initial_ws_port
@@ -2690,28 +2667,29 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     assert!(
         diag_events
             .iter()
-            .any(|e| e.text.contains("TTS:tts-1 → TTS:edge/zh-CN-XiaoxiaoNeural")),
-        "热替换日志必须记录 TTS 从旧模型切到新模型：{:?}",
-        diag_events.iter().map(|e| &e.text).collect::<Vec<_>>()
-    );
-    assert!(
-        diag_events
-            .iter()
-            .any(|e| e.text.contains("LLM:gpt-4o-mini → LLM:deepseek-chat")),
-        "热替换日志必须记录 LLM 从旧模型切到新模型：{:?}",
+            .filter(|e| e.text.contains("统一模型供应商账本已同步到运行中语音服务"))
+            .count()
+            >= 2,
+        "两次账本热同步（TTS 与 LLM）均应写入运行诊断日志：{:?}",
         diag_events.iter().map(|e| &e.text).collect::<Vec<_>>()
     );
 
-    // 3) 切换云端 Jev 开启与关闭均走热替换不重启，且诊断日志明确写出「→ 模型」与「模型 → 关闭」
+    // 3) 绑定 voice_jev 后通过 local_save 切换云端 Jev 开启与关闭均走热替换不重启，且诊断日志明确写出「→ 模型」与「模型 → 关闭」
+    let (_, _, rev) = test_bind_quick_slot(
+        &builtin.host,
+        ModelSlotKind::VoiceJev,
+        ProviderProtocolFamily::OpenRouter,
+        "https://openrouter.ai/api/v1",
+        Some("sk-or-test-jev"),
+        "typesafe/jev-1.5-mini",
+        SlotExtras::default(),
+    );
+    let _ = builtin.sync_provider_registry(rev);
     let jev_on = builtin
-        .jev_save(
-            Some(&serde_json::json!({
-                "voice_enabled": true,
-                "model": "typesafe/jev-1.5-mini",
-                "api_key": "sk-or-test-jev",
-            })),
-            false,
-        )
+        .local_save(&serde_json::json!({
+            "jev_filter_enabled": true,
+            "jev_model": "typesafe/jev-1.5-mini",
+        }))
         .unwrap();
     assert_eq!(jev_on["hot_applied"], true);
     assert_eq!(jev_on["restarted"], false);
@@ -2762,13 +2740,7 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         };
     barge_next.builtin_local.barge_in = barge_next.builtin_local.barge_in_mode.is_auto();
     assert_eq!(
-        builtin.classify_settings_change(
-            &base,
-            &barge_next,
-            SecretChanges::default(),
-            ServerMode::Chat,
-            false
-        ),
+        builtin.classify_settings_change(&base, &barge_next, ServerMode::Chat, false),
         SettingsApplyKind::FullRestart
     );
     // 安装两个假 Helper TTS 与两个重型 GPU TTS 目录验证分流边界
@@ -2816,24 +2788,12 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     let mut helper_b = helper_a.clone();
     helper_b.builtin_local.tts_model = "matcha_zh_en".into();
     assert_eq!(
-        builtin.classify_settings_change(
-            &helper_a,
-            &helper_b,
-            SecretChanges::default(),
-            ServerMode::Chat,
-            true
-        ),
+        builtin.classify_settings_change(&helper_a, &helper_b, ServerMode::Chat, true),
         SettingsApplyKind::FullRestart,
         "在途播报期间切换不同 Helper TTS 必须退回 P0 护栏重启"
     );
     assert_eq!(
-        builtin.classify_settings_change(
-            &helper_a,
-            &helper_b,
-            SecretChanges::default(),
-            ServerMode::Chat,
-            false
-        ),
+        builtin.classify_settings_change(&helper_a, &helper_b, ServerMode::Chat, false),
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
@@ -2847,24 +2807,12 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     let mut gpu_b = gpu_a.clone();
     gpu_b.builtin_local.tts_model = "qwen3_tts_1_7b".into();
     assert_eq!(
-        builtin.classify_settings_change(
-            &gpu_a,
-            &gpu_b,
-            SecretChanges::default(),
-            ServerMode::Chat,
-            false
-        ),
+        builtin.classify_settings_change(&gpu_a, &gpu_b, ServerMode::Chat, false),
         SettingsApplyKind::FullRestart,
         "不同重型 GPU TTS 互换必须走 P0 护栏重启，避免 8 GB 显存双份常驻"
     );
     assert_eq!(
-        builtin.classify_settings_change(
-            &gpu_a,
-            &base,
-            SecretChanges::default(),
-            ServerMode::Chat,
-            true
-        ),
+        builtin.classify_settings_change(&gpu_a, &base, ServerMode::Chat, true),
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
@@ -2882,13 +2830,7 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     let mut fb_next_model = fb_prev.clone();
     fb_next_model.builtin_local.tts_model = "matcha_zh_en".into();
     assert_eq!(
-        builtin.classify_settings_change(
-            &fb_prev,
-            &fb_next_model,
-            SecretChanges::default(),
-            ServerMode::Chat,
-            false
-        ),
+        builtin.classify_settings_change(&fb_prev, &fb_next_model, ServerMode::Chat, false),
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
@@ -2900,13 +2842,7 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     let mut fb_next_spk = fb_prev.clone();
     fb_next_spk.builtin_local.tts_speaker = 45;
     assert_eq!(
-        builtin.classify_settings_change(
-            &fb_prev,
-            &fb_next_spk,
-            SecretChanges::default(),
-            ServerMode::Chat,
-            false
-        ),
+        builtin.classify_settings_change(&fb_prev, &fb_next_spk, ServerMode::Chat, false),
         SettingsApplyKind::HotSwap {
             tts: true,
             asr: false,
@@ -2926,7 +2862,7 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
     );
 
     // 4b) 热替换构建失败（如缺少 Qwen3-TTS 推理引擎）时保留旧运行中 Edge TTS，绝不停服；
-    //     且 applied_runtime 基线停留在旧运行态，后续只改 LLM 时不会静默吞掉未生效的 TTS 差异
+    //     且 applied_runtime 基线停留在旧运行态，后续只改 LLM 开关时不会静默吞掉未生效的 TTS 差异
     let failed_gpu_swap = builtin.local_save(&serde_json::json!({
         "tts": true,
         "tts_model": "qwen3_tts_0_6b"
@@ -2947,54 +2883,32 @@ fn n229_p1_hot_swap_tts_llm_jev_and_classify_boundaries() {
         Some("TTS:edge/zh-CN-XiaoxiaoNeural"),
         "热替换构建失败时原运行中 Edge TTS 必须完整保留"
     );
-    let drift_check = builtin.models_save(
-        &ModelsInput {
-            llm: Some(SectionInput {
-                kind: ProviderKind::Openai,
-                url: "https://api.deepseek.com/v1/chat/completions".into(),
-                model: "deepseek-reasoner".into(),
-                api_key: "sk-deepseek".into(),
-                ..SectionInput::default()
-            }),
-            ..ModelsInput::default()
-        },
-        &[],
-    );
+    let drift_check = builtin.local_save(&serde_json::json!({ "llm_fast_reply": true }));
     assert!(
         drift_check.is_err(),
-        "上次 TTS 热替换失败后，下次仅改 LLM 仍须以运行态基线尝试对齐未生效的 TTS，避免运行态与 settings.json 静默漂移"
+        "上次 TTS 热替换失败后，下次仅改 LLM 开关仍须以运行态基线尝试对齐未生效的 TTS，避免运行态与 settings.json 静默漂移"
     );
-    // 恢复本地 tts=false 后，连带未生效的 LLM 改动一并热换成功且不断连
+    // 恢复本地 tts=false 后，连带未生效的 llm_fast_reply 改动一并热换成功且不断连
     let recovered = builtin
         .local_save(&serde_json::json!({ "tts": false }))
         .unwrap();
     assert_eq!(recovered["hot_applied"], true);
     assert_eq!(recovered["restarted"], false);
-    assert_eq!(
-        builtin
-            .server
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .snapshot_pipeline()
-            .unwrap()
-            .llm_label
-            .as_deref(),
-        Some("LLM:deepseek-reasoner"),
-        "恢复有效 TTS 后，先前未生效的 LLM 改动也应按运行态基线一并热同步"
-    );
+    assert_eq!(recovered["local"]["settings"]["llm_fast_reply"], true);
     assert!(
         !builtin.has_conflicting_heavy_gpu_tts(),
         "无重型 GPU 合成、无加载中重型兜底、无保活受管克隆时无显存冲突"
     );
 
-    // 5) 清理 TTS 退化为 Echo 模式必须走 FullRestart
-    let cleared_tts = builtin
-        .models_save(&ModelsInput::default(), &[Section::Tts])
-        .unwrap();
-    assert_eq!(cleared_tts["restarted"], true);
-    assert_eq!(cleared_tts["hot_applied"], false);
+    // 5) 解绑 voice_tts 触发即时吊销（hot_swapped_with_revoked），随后重启服务则退化为 Echo 模式
+    let unbind_rev = test_unbind_registry_slot(&builtin.host, ModelSlotKind::VoiceTts);
+    let revoked_sync = builtin.sync_provider_registry(unbind_rev);
+    assert_eq!(revoked_sync.applied_mode, "hot_swapped_with_revoked");
+    assert!(
+        revoked_sync.revoked_slots.iter().any(|s| s == "voice_tts"),
+        "{revoked_sync:?}"
+    );
+    builtin.restart_if_running().unwrap();
     assert_eq!(
         builtin.server.lock().unwrap().as_ref().unwrap().mode(),
         ServerMode::Echo

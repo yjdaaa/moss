@@ -1,16 +1,5 @@
 use super::*;
 
-#[test]
-fn jev_key_is_masked_without_leaking_the_middle() {
-    assert_eq!(mask_secret("sk-1234567890"), "sk-12••••••••7890");
-    assert_eq!(mask_secret("short"), "••••••••");
-    assert_eq!(
-        mask_secret("测试密钥一二三四五六七八九"),
-        "测试密钥一••••••••六七八九"
-    );
-    assert_eq!(mask_secret("中文短密钥"), "••••••••");
-}
-
 /// 设置写不进 settings.json 时返回错误，不显示“已保存”；能写时一次写入并保留其他键（2026-10-14）。
 #[test]
 fn settings_save_reports_write_failure_instead_of_success() {
@@ -793,7 +782,7 @@ fn desktop_session_guards_settings_and_jev_reveal_against_unauthenticated_loopba
     ));
     db.lock()
         .unwrap()
-        .set_secret(JEV_API_KEY_SECRET, "sk-test-desktop-only", 1.0)
+        .set_secret("jev_api_key", "sk-test-desktop-only", 1.0)
         .unwrap();
     let service = cors_test_service()
         .with_runtime_path(temp.path().to_path_buf())
@@ -1062,19 +1051,52 @@ fn laser_events_cover_job_outcomes_handshake_failure_and_estop() {
 }
 
 #[test]
-fn jev_test_requires_operator_session_and_status_redacts_masked_key() {
+fn jev_test_requires_operator_session_and_status_never_exposes_secret_fields() {
     let temp = tempfile::tempdir().unwrap();
     let db = std::sync::Arc::new(std::sync::Mutex::new(
         laser_runtime::RuntimeDb::open_memory().unwrap(),
     ));
-    db.lock()
-        .unwrap()
-        .set_secret(JEV_API_KEY_SECRET, "sk-or-v1-secret-9876", 1.0)
-        .unwrap();
     let service = cors_test_service()
         .with_runtime_path(temp.path().to_path_buf())
         .with_runtime_db(db);
     let session = service.enable_desktop_session().unwrap();
+
+    // 在统一账本创建 OpenRouter 供应商并绑定 laser_feedback
+    let (st_c, created) = desktop_request(
+        &service,
+        "POST",
+        "/api/ai/providers",
+        Some(&serde_json::json!({
+            "name": "OpenRouter Jev",
+            "protocol": "openrouter",
+            "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1",
+            "key_requirement": "required",
+            "api_key": "sk-or-v1-secret-9876",
+            "expected_registry_revision": 0
+        })),
+        Some(&session),
+    );
+    assert_eq!(st_c, 200, "{created}");
+    let pid = created["result"]["data"]["id"].as_str().unwrap();
+    let scope = created["result"]["data"]["binding_scope"].clone();
+    let rev = created["result"]["registry_revision"].as_u64().unwrap();
+    let (st_b, bound) = desktop_request(
+        &service,
+        "PUT",
+        "/api/ai/slots/laser_feedback",
+        Some(&serde_json::json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": pid,
+                "model_id": JEV_MODEL,
+                "expected_binding_scope": scope
+            },
+            "expected_registry_revision": rev
+        })),
+        Some(&session),
+    );
+    assert_eq!(st_b, 200, "{bound}");
 
     let (code, test_denied) = desktop_request(
         &service,
@@ -1098,21 +1120,20 @@ fn jev_test_requires_operator_session_and_status_redacts_masked_key() {
         "desktop_session_required"
     );
 
-    let (code, unauth_status) = desktop_request(&service, "GET", "/api/jev/status", None, None);
-    assert_eq!(code, 200, "{unauth_status}");
-    assert_eq!(unauth_status["result"]["masked_key"], "");
+    for sess in [None, Some(session.as_str())] {
+        let (code, status) = desktop_request(&service, "GET", "/api/jev/status", None, sess);
+        assert_eq!(code, 200, "{status}");
+        let res = status["result"].as_object().unwrap();
+        assert_eq!(res.len(), 7, "{status}");
+        assert!(res.get("masked_key").is_none());
+        assert!(res.get("key_owner").is_none());
+        assert!(res.get("key_target").is_none());
+        assert_eq!(res["configured"], true);
+        assert_eq!(res["source"], "registry_openrouter");
+        assert!(!status.to_string().contains("sk-or-v1-secret-9876"));
+    }
 
-    let (code, auth_status) =
-        desktop_request(&service, "GET", "/api/jev/status", None, Some(&session));
-    assert_eq!(code, 200, "{auth_status}");
-    assert!(
-        !auth_status["result"]["masked_key"]
-            .as_str()
-            .unwrap_or("")
-            .is_empty()
-    );
-
-    // 无桌面会话（独立 moss-host 模式）时，局域网配对会话读取 /api/jev/status 同样隐藏 masked_key，
+    // 无桌面会话（独立 moss-host 模式）时，局域网配对会话读取 /api/jev/status 同样不包含任何密钥字段，
     // 且 MCP 桥 / 语音调用方不得触发 /api/system/check-update 外联检查。
     let host_db = std::sync::Arc::new(std::sync::Mutex::new(
         laser_runtime::RuntimeDb::open_memory().unwrap(),
@@ -1120,7 +1141,7 @@ fn jev_test_requires_operator_session_and_status_redacts_masked_key() {
     host_db
         .lock()
         .unwrap()
-        .set_secret(JEV_API_KEY_SECRET, "sk-or-v1-secret-9876", 1.0)
+        .set_secret("jev_api_key", "sk-or-v1-secret-9876", 1.0)
         .unwrap();
     let host_service = cors_test_service()
         .with_runtime_path(temp.path().to_path_buf())
@@ -1131,7 +1152,13 @@ fn jev_test_requires_operator_session_and_status_redacts_masked_key() {
             pairing_id: "phone-1".into(),
         },
     ));
-    assert_eq!(lan_status["result"]["masked_key"], "", "{lan_status}");
+    assert_eq!(lan_status["result"]["configured"], false, "{lan_status}");
+    assert_eq!(
+        lan_status["result"]["source"], "unconfigured",
+        "{lan_status}"
+    );
+    assert!(lan_status["result"].get("masked_key").is_none());
+    assert!(!lan_status.to_string().contains("sk-or-v1-secret-9876"));
 
     let bridge_update = parse_json_response(&host_service.handle_http_with_ctx(
             b"POST /api/system/check-update HTTP/1.1\r\nHost: 127.0.0.1:9666\r\nContent-Length: 2\r\n\r\n{}",
@@ -1144,49 +1171,18 @@ fn jev_test_requires_operator_session_and_status_redacts_masked_key() {
 }
 
 #[test]
-fn n190_settings_jev_api_key_update_and_delete_sync_openrouter_voice_jev_profile_without_touching_relay()
- {
+fn d9_settings_ignores_legacy_jev_key_and_endpoint_fields_while_preserving_jev_enabled() {
     let temp = tempfile::tempdir().unwrap();
-    std::fs::write(
-        temp.path().join("settings.json"),
-        serde_json::json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_jev": {
-                    "active_profile": "default",
-                    "profiles": [
-                        {
-                            "id": "default",
-                            "name": "OpenRouter",
-                            "url": "https://openrouter.ai/api/alpha/decisions",
-                            "model": "typesafe/jev-1.14"
-                        },
-                        {
-                            "id": "relay",
-                            "name": "Relay",
-                            "url": "https://jev-relay.example.test/v1/decisions",
-                            "model": "typesafe/jev-1.14"
-                        }
-                    ]
-                }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
     let db = std::sync::Arc::new(std::sync::Mutex::new(
         laser_runtime::RuntimeDb::open_memory().unwrap(),
     ));
     {
         let guard = db.lock().unwrap();
         guard
-            .set_secret(JEV_API_KEY_SECRET, "sk-or-old", 1.0)
+            .set_secret("jev_api_key", "sk-or-legacy-untouched", 1.0)
             .unwrap();
         guard
-            .set_secret("voice.jev.profile.default", "sk-or-old", 1.0)
-            .unwrap();
-        guard
-            .set_secret("voice.jev.profile.relay", "sk-relay-keep", 1.0)
+            .set_secret("voice.jev.profile.default", "sk-or-legacy-prof", 1.0)
             .unwrap();
     }
     let service = cors_test_service()
@@ -1194,61 +1190,75 @@ fn n190_settings_jev_api_key_update_and_delete_sync_openrouter_voice_jev_profile
         .with_runtime_db(db.clone());
     let session = service.enable_desktop_session().unwrap();
 
+    // 旧字段 jev_api_key / jev_delete_api_key / jev_api_key_target / jev_endpoint 均不再读写删任何密钥或 settings.json 键；
+    // 保留 jev_enabled 开关与类型校验
     let (code, saved) = desktop_request(
         &service,
         "POST",
         "/api/settings",
-        Some(&serde_json::json!({ "jev_api_key": "sk-or-new" })),
+        Some(&serde_json::json!({
+            "jev_enabled": true,
+            "jev_api_key": "sk-or-should-not-write",
+            "jev_api_key_target": "typesafe",
+            "jev_endpoint": "https://evil.example/v1/systemone"
+        })),
         Some(&session),
     );
     assert_eq!(code, 200, "{saved}");
+    let settings_map = laser_runtime::settings_store::read(&temp.path().join("settings.json"));
+    assert_eq!(
+        settings_map.get("jev_enabled"),
+        Some(&serde_json::json!(true))
+    );
+    assert!(
+        settings_map.get("jev_endpoint").is_none(),
+        "jev_endpoint 不再落盘 settings.json: {settings_map:?}"
+    );
     {
         let guard = db.lock().unwrap();
         assert_eq!(
-            guard.get_secret(JEV_API_KEY_SECRET).unwrap().as_deref(),
-            Some("sk-or-new")
+            guard.get_secret("jev_api_key").unwrap().as_deref(),
+            Some("sk-or-legacy-untouched")
         );
         assert_eq!(
             guard
                 .get_secret("voice.jev.profile.default")
                 .unwrap()
                 .as_deref(),
-            Some("sk-or-new")
-        );
-        assert_eq!(
-            guard
-                .get_secret("voice.jev.profile.relay")
-                .unwrap()
-                .as_deref(),
-            Some("sk-relay-keep")
+            Some("sk-or-legacy-prof")
         );
     }
 
-    let (code, deleted) = desktop_request(
+    let (code_del, deleted) = desktop_request(
         &service,
         "POST",
         "/api/settings",
-        Some(&serde_json::json!({ "jev_delete_api_key": true })),
+        Some(&serde_json::json!({ "jev_delete_api_key": true, "jev_enabled": false })),
         Some(&session),
     );
-    assert_eq!(code, 200, "{deleted}");
+    assert_eq!(code_del, 200, "{deleted}");
     {
         let guard = db.lock().unwrap();
-        assert!(guard.get_secret(JEV_API_KEY_SECRET).unwrap().is_none());
-        assert!(
-            guard
-                .get_secret("voice.jev.profile.default")
-                .unwrap()
-                .is_none()
-        );
         assert_eq!(
-            guard
-                .get_secret("voice.jev.profile.relay")
-                .unwrap()
-                .as_deref(),
-            Some("sk-relay-keep")
+            guard.get_secret("jev_api_key").unwrap().as_deref(),
+            Some("sk-or-legacy-untouched")
         );
     }
+    let settings_map2 = laser_runtime::settings_store::read(&temp.path().join("settings.json"));
+    assert_eq!(
+        settings_map2.get("jev_enabled"),
+        Some(&serde_json::json!(false))
+    );
+
+    // jev_enabled 非布尔值仍 400 拒绝
+    let (code_bad, bad_body) = desktop_request(
+        &service,
+        "POST",
+        "/api/settings",
+        Some(&serde_json::json!({ "jev_enabled": "yes" })),
+        Some(&session),
+    );
+    assert_eq!(code_bad, 400, "{bad_body}");
 }
 
 #[test]
@@ -4317,15 +4327,15 @@ fn r81_dry_run_update_when_active_and_settings_atomicity() {
     );
     assert_eq!(service.framing_shape().as_str(), "box");
 
-    // 4. 组合请求里 jev_api_key 因无 runtime_db 返回 503 时，同样不得落盘机器档案/走边框或打开空跑
+    // 4. 组合请求里校验失败（非法 web_port 返回 400）时，同样不得落盘机器档案/走边框或打开空跑
     service.set_laser_connected_target("network:10.0.0.5:23".into());
-    let (st_503, body_503) = service.dispatch_json(
+    let (st_400, body_400) = service.dispatch_json(
         "POST",
         "/api/settings",
         &serde_json::json!({
             "laser_dry_run_enabled": true,
             "dry_run_max_feed_mm_min": 1400,
-            "jev_api_key": "sk-test-placeholder",
+            "web_port": 80,
             "machine_profile_patch": {
                 "target_key": "network:10.0.0.5:23",
                 "manual_travel": { "x_travel_mm": 360 }
@@ -4334,8 +4344,8 @@ fn r81_dry_run_update_when_active_and_settings_atomicity() {
         }),
         laser_contracts::CallerContext::Desktop,
     );
-    assert_eq!(st_503, 503, "{body_503}");
-    assert!(!service.is_dry_run_active(), "503 失败时不得开启空跑");
+    assert_eq!(st_400, 400, "{body_400}");
+    assert!(!service.is_dry_run_active(), "400 失败时不得开启空跑");
     assert_eq!(
         service.machine_profiles_json(),
         serde_json::json!({ "targets": {} })
@@ -8623,357 +8633,28 @@ fn connection_check_clears_machine_profile_on_verified_machine_swap_even_from_la
 }
 
 #[test]
-fn typesafe_settings_jev_endpoint_and_key_origin_isolation() {
+fn d9_jev_status_reflects_registry_sources_and_never_sniffs_legacy_profiles_or_secrets() {
     let temp = tempfile::tempdir().unwrap();
     std::fs::write(
         temp.path().join("settings.json"),
         serde_json::json!({
             "jev_enabled": true,
-            "voice": {
-                "builtin_jev": {
-                    "active_profile": "ts",
-                    "profiles": [
-                        {
-                            "id": "or",
-                            "name": "OpenRouter",
-                            "url": "https://openrouter.ai/api/alpha/decisions",
-                            "model": "typesafe/jev-1.14"
-                        },
-                        {
-                            "id": "ts",
-                            "name": "TypeSafe",
-                            "url": "https://api.typesafe.ai/v1/systemone",
-                            "model": "jev-latest"
-                        },
-                        {
-                            "id": "relay",
-                            "name": "Relay",
-                            "url": "https://jev-relay.example.test/v1/decisions",
-                            "model": "typesafe/jev-1.14"
-                        }
-                    ]
-                }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let db = std::sync::Arc::new(std::sync::Mutex::new(
-        laser_runtime::RuntimeDb::open_memory().unwrap(),
-    ));
-    {
-        let guard = db.lock().unwrap();
-        guard
-            .set_secret(JEV_API_KEY_SECRET, "sk-or-keep", 1.0)
-            .unwrap();
-        guard
-            .set_secret("voice.jev.profile.or", "sk-or-keep", 1.0)
-            .unwrap();
-        guard
-            .set_secret("voice.jev.profile.ts", "ts-old", 1.0)
-            .unwrap();
-        guard
-            .set_secret("voice.jev.profile.relay", "sk-relay-keep", 1.0)
-            .unwrap();
-    }
-    let service = cors_test_service()
-        .with_runtime_path(temp.path().to_path_buf())
-        .with_runtime_db(db.clone());
-    let session = service.enable_desktop_session().unwrap();
-
-    // 1) 激活 TypeSafe 时更新 jev_api_key：仅更新 voice.jev.profile.ts，绝不覆写 OpenRouter jev_api_key / or / relay
-    let (code, saved) = desktop_request(
-        &service,
-        "POST",
-        "/api/settings",
-        Some(&serde_json::json!({ "jev_api_key": "ts-new" })),
-        Some(&session),
-    );
-    assert_eq!(code, 200, "{saved}");
-    {
-        let guard = db.lock().unwrap();
-        assert_eq!(
-            guard.get_secret("voice.jev.profile.ts").unwrap().as_deref(),
-            Some("ts-new")
-        );
-        assert_eq!(
-            guard.get_secret(JEV_API_KEY_SECRET).unwrap().as_deref(),
-            Some("sk-or-keep")
-        );
-        assert_eq!(
-            guard.get_secret("voice.jev.profile.or").unwrap().as_deref(),
-            Some("sk-or-keep")
-        );
-        assert_eq!(
-            guard
-                .get_secret("voice.jev.profile.relay")
-                .unwrap()
-                .as_deref(),
-            Some("sk-relay-keep")
-        );
-    }
-
-    // 2) 激活 TypeSafe 时删除密钥：仅删 voice.jev.profile.ts，不动 OpenRouter / relay
-    let (code, deleted) = desktop_request(
-        &service,
-        "POST",
-        "/api/settings",
-        Some(&serde_json::json!({ "jev_delete_api_key": true })),
-        Some(&session),
-    );
-    assert_eq!(code, 200, "{deleted}");
-    {
-        let guard = db.lock().unwrap();
-        assert!(guard.get_secret("voice.jev.profile.ts").unwrap().is_none());
-        assert_eq!(
-            guard.get_secret(JEV_API_KEY_SECRET).unwrap().as_deref(),
-            Some("sk-or-keep")
-        );
-        assert_eq!(
-            guard.get_secret("voice.jev.profile.or").unwrap().as_deref(),
-            Some("sk-or-keep")
-        );
-        assert_eq!(
-            guard
-                .get_secret("voice.jev.profile.relay")
-                .unwrap()
-                .as_deref(),
-            Some("sk-relay-keep")
-        );
-    }
-
-    // 3) /api/settings 的 jev_endpoint 只接受空值或 OpenRouter 默认地址，显式拒绝 TYPESAFE_SYSTEMONE_URL（单一不变量：jev_api_key 永远只属于 OpenRouter）
-    for bad_ep in [
-        "https://evil.example/v1/systemone",
-        laser_contracts::TYPESAFE_SYSTEMONE_URL,
-    ] {
-        let (code_bad_ep, bad_body) = desktop_request(
-            &service,
-            "POST",
-            "/api/settings",
-            Some(&serde_json::json!({ "jev_endpoint": bad_ep })),
-            Some(&session),
-        );
-        assert_eq!(
-            code_bad_ep, 400,
-            "jev_endpoint={bad_ep} 必须被拒绝: {bad_body}"
-        );
-    }
-    let (code_ts_with_key, ts_with_key_body) = desktop_request(
-        &service,
-        "POST",
-        "/api/settings",
-        Some(&serde_json::json!({
             "jev_endpoint": laser_contracts::TYPESAFE_SYSTEMONE_URL,
-            "jev_api_key": "ts-must-not-enter-jev-api-key"
-        })),
-        Some(&session),
-    );
-    assert_eq!(
-        code_ts_with_key, 400,
-        "即便是同批传入新密钥，也不允许把 jev_endpoint 指向 TypeSafe 并混用 jev_api_key: {ts_with_key_body}"
-    );
-    let (code_or_ok, or_ok_body) = desktop_request(
-        &service,
-        "POST",
-        "/api/settings",
-        Some(&serde_json::json!({ "jev_endpoint": DEFAULT_JEV_ENDPOINT })),
-        Some(&session),
-    );
-    assert_eq!(code_or_ok, 200, "{or_ok_body}");
-}
-
-#[test]
-fn jev_key_target_single_source_covers_relay_fallback_local_jev_and_409_mismatch() {
-    let temp = tempfile::tempdir().unwrap();
-    let db = std::sync::Arc::new(std::sync::Mutex::new(
-        laser_runtime::RuntimeDb::open_memory().unwrap(),
-    ));
-    let service = cors_test_service()
-        .with_runtime_path(temp.path().to_path_buf())
-        .with_runtime_db(db.clone());
-    let session = service.enable_desktop_session().unwrap();
-
-    // 复现 1：激活自定义中转 relay + 回退到已存 TypeSafe 条目（source == "typesafe_fallback"）
-    // -> /api/jev/status 必须如实报告 key_target == "openrouter"；
-    // -> 传错 jev_api_key_target="typesafe" 返回 409 jev_key_target_changed 且 0 写入；
-    // -> 传对 jev_api_key_target="openrouter" 写/删仅操作 OpenRouter（不动 TypeSafe 条目密钥）
-    std::fs::write(
-        temp.path().join("settings.json"),
-        serde_json::json!({
-            "jev_enabled": true,
             "voice": {
-                "builtin_jev": {
-                    "active_profile": "relay",
-                    "profiles": [
-                        {
-                            "id": "relay",
-                            "name": "Relay",
-                            "url": "https://jev-relay.example.test/v1/decisions",
-                            "model": "typesafe/jev-1.14"
-                        },
-                        {
-                            "id": "ts",
-                            "name": "TypeSafe",
-                            "url": laser_contracts::TYPESAFE_SYSTEMONE_URL,
-                            "model": laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL
-                        },
-                        {
-                            "id": "or",
-                            "name": "OpenRouter",
-                            "url": DEFAULT_JEV_ENDPOINT,
-                            "model": "typesafe/jev-1.14"
-                        }
-                    ]
-                }
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    {
-        let guard = db.lock().unwrap();
-        guard
-            .set_secret("voice.jev.profile.ts", "ts-saved-keep", 1.0)
-            .unwrap();
-    }
-    let (st_code, st_repro1) =
-        desktop_request(&service, "GET", "/api/jev/status", None, Some(&session));
-    assert_eq!(st_code, 200, "{st_repro1}");
-    assert_eq!(
-        st_repro1["result"]["source"], "typesafe_fallback",
-        "{st_repro1}"
-    );
-    assert_eq!(
-        st_repro1["result"]["key_target"], "openrouter",
-        "{st_repro1}"
-    );
-
-    // 非法枚举值 -> 400
-    let (code_invalid_target, _) = desktop_request(
-        &service,
-        "POST",
-        "/api/settings",
-        Some(&serde_json::json!({
-            "jev_api_key": "sk-bad",
-            "jev_api_key_target": "custom"
-        })),
-        Some(&session),
-    );
-    assert_eq!(code_invalid_target, 400);
-
-    // 目标不匹配 -> 409 jev_key_target_changed，且 0 写入（settings.json 与 app_secrets 均不变）
-    let (code_mismatch, mismatch_body) = desktop_request(
-        &service,
-        "POST",
-        "/api/settings",
-        Some(&serde_json::json!({
-            "jev_enabled": false,
-            "jev_api_key": "ts-wrong-target",
-            "jev_api_key_target": "typesafe"
-        })),
-        Some(&session),
-    );
-    assert_eq!(code_mismatch, 409, "{mismatch_body}");
-    assert_eq!(
-        mismatch_body["detail"]["error_code"],
-        "jev_key_target_changed"
-    );
-    {
-        let guard = db.lock().unwrap();
-        assert!(guard.get_secret(JEV_API_KEY_SECRET).unwrap().is_none());
-        assert_eq!(
-            guard.get_secret("voice.jev.profile.ts").unwrap().as_deref(),
-            Some("ts-saved-keep")
-        );
-    }
-    let settings_after_409 =
-        laser_runtime::settings_store::read(&temp.path().join("settings.json"));
-    assert_eq!(
-        settings_after_409.get("jev_enabled"),
-        Some(&serde_json::json!(true)),
-        "409 拦截时 settings.json 同批字段亦必须 0 写入"
-    );
-
-    // 正确目标 openrouter 写入与删除 -> 仅落位 OpenRouter，绝不误改或误删 ts-saved-keep
-    let (code_or_write, _) = desktop_request(
-        &service,
-        "POST",
-        "/api/settings",
-        Some(&serde_json::json!({
-            "jev_api_key": "sk-or-repro1",
-            "jev_api_key_target": "openrouter"
-        })),
-        Some(&session),
-    );
-    assert_eq!(code_or_write, 200);
-    {
-        let guard = db.lock().unwrap();
-        assert_eq!(
-            guard.get_secret(JEV_API_KEY_SECRET).unwrap().as_deref(),
-            Some("sk-or-repro1")
-        );
-        assert_eq!(
-            guard.get_secret("voice.jev.profile.or").unwrap().as_deref(),
-            Some("sk-or-repro1")
-        );
-        assert_eq!(
-            guard.get_secret("voice.jev.profile.ts").unwrap().as_deref(),
-            Some("ts-saved-keep")
-        );
-    }
-    let (code_or_del, _) = desktop_request(
-        &service,
-        "POST",
-        "/api/settings",
-        Some(&serde_json::json!({
-            "jev_delete_api_key": true,
-            "jev_api_key_target": "openrouter"
-        })),
-        Some(&session),
-    );
-    assert_eq!(code_or_del, 200);
-    {
-        let guard = db.lock().unwrap();
-        assert!(guard.get_secret(JEV_API_KEY_SECRET).unwrap().is_none());
-        assert!(guard.get_secret("voice.jev.profile.or").unwrap().is_none());
-        assert_eq!(
-            guard.get_secret("voice.jev.profile.ts").unwrap().as_deref(),
-            Some("ts-saved-keep"),
-            "复现 1：删除 openrouter 目标密钥绝不得误删回退到的 TypeSafe 条目密钥"
-        );
-    }
-
-    // 复现 2：本地 OneJev（source == "local_jev"）+ 激活 TypeSafe 云端条目
-    // -> /api/jev/status 必须如实报告 key_target == "typesafe"；
-    // -> 传 jev_api_key_target="openrouter" 返回 409 且 0 写入；
-    // -> 传 jev_api_key_target="typesafe" 仅写/删 voice.jev.profile.ts，绝不动 OpenRouter jev_api_key
-    {
-        let guard = db.lock().unwrap();
-        guard
-            .set_secret(JEV_API_KEY_SECRET, "sk-or-keep-repro2", 2.0)
-            .unwrap();
-    }
-    std::fs::write(
-        temp.path().join("settings.json"),
-        serde_json::json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_local": {"jev_model": "onejev_1_6_4b"},
                 "builtin_jev": {
                     "active_profile": "ts",
                     "profiles": [
                         {
+                            "id": "or",
+                            "name": "OpenRouter",
+                            "url": laser_contracts::OPENROUTER_DECISIONS_URL,
+                            "model": "typesafe/jev-1.14"
+                        },
+                        {
                             "id": "ts",
                             "name": "TypeSafe",
                             "url": laser_contracts::TYPESAFE_SYSTEMONE_URL,
                             "model": laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL
-                        },
-                        {
-                            "id": "or",
-                            "name": "OpenRouter",
-                            "url": DEFAULT_JEV_ENDPOINT,
-                            "model": "typesafe/jev-1.14"
                         }
                     ]
                 }
@@ -8982,78 +8663,142 @@ fn jev_key_target_single_source_covers_relay_fallback_local_jev_and_409_mismatch
         .to_string(),
     )
     .unwrap();
-    let (st_code2, st_repro2) =
-        desktop_request(&service, "GET", "/api/jev/status", None, Some(&session));
-    assert_eq!(st_code2, 200, "{st_repro2}");
-    assert_eq!(st_repro2["result"]["source"], "local_jev", "{st_repro2}");
-    assert_eq!(st_repro2["result"]["key_target"], "typesafe", "{st_repro2}");
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open_memory().unwrap(),
+    ));
+    {
+        let guard = db.lock().unwrap();
+        guard
+            .set_secret("jev_api_key", "sk-or-legacy-keep", 1.0)
+            .unwrap();
+        guard
+            .set_secret("voice.jev.profile.or", "sk-or-legacy-prof", 1.0)
+            .unwrap();
+        guard
+            .set_secret("voice.jev.profile.ts", "ts-legacy-prof", 1.0)
+            .unwrap();
+    }
+    let service = cors_test_service()
+        .with_runtime_path(temp.path().to_path_buf())
+        .with_runtime_db(db);
+    let session = service.enable_desktop_session().unwrap();
 
-    let (code_mismatch2, mismatch_body2) = desktop_request(
+    // 1) 未绑定 laser_feedback 时：即使旧密钥与旧 settings.json 存在，/api/jev/status 必须报 unconfigured 且不含已删字段
+    let (st0, body0) = desktop_request(&service, "GET", "/api/jev/status", None, Some(&session));
+    assert_eq!(st0, 200, "{body0}");
+    assert_eq!(body0["result"]["configured"], false, "{body0}");
+    assert_eq!(body0["result"]["source"], "unconfigured", "{body0}");
+    assert!(body0["result"].get("key_owner").is_none());
+    assert!(body0["result"].get("key_target").is_none());
+    assert!(body0["result"].get("masked_key").is_none());
+
+    // 2) 绑定 TypeSafe 账本供应商 → source == "registry_typesafe", provider == "TypeSafe"
+    let (st_ts, ts_created) = desktop_request(
         &service,
         "POST",
-        "/api/settings",
+        "/api/ai/providers",
         Some(&serde_json::json!({
-            "jev_delete_api_key": true,
-            "jev_api_key_target": "openrouter"
+            "name": "TypeSafe 官方",
+            "protocol": "typesafe",
+            "enabled": true,
+            "base_url": "https://api.typesafe.ai/v1",
+            "key_requirement": "required",
+            "api_key": "ts-registry-key",
+            "expected_registry_revision": 0
         })),
         Some(&session),
     );
-    assert_eq!(code_mismatch2, 409, "{mismatch_body2}");
+    assert_eq!(st_ts, 200, "{ts_created}");
+    let ts_id = ts_created["result"]["data"]["id"].as_str().unwrap();
+    let ts_scope = ts_created["result"]["data"]["binding_scope"].clone();
+    let rev = ts_created["result"]["registry_revision"].as_u64().unwrap();
+    let (st_bt, bt) = desktop_request(
+        &service,
+        "PUT",
+        "/api/ai/slots/laser_feedback",
+        Some(&serde_json::json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": ts_id,
+                "model_id": laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL,
+                "expected_binding_scope": ts_scope
+            },
+            "expected_registry_revision": rev
+        })),
+        Some(&session),
+    );
+    assert_eq!(st_bt, 200, "{bt}");
+    let rev = bt["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st1, body1) = desktop_request(&service, "GET", "/api/jev/status", None, Some(&session));
+    assert_eq!(st1, 200, "{body1}");
+    assert_eq!(body1["result"]["configured"], true, "{body1}");
+    assert_eq!(body1["result"]["source"], "registry_typesafe", "{body1}");
+    assert_eq!(body1["result"]["provider"], "TypeSafe", "{body1}");
     assert_eq!(
-        mismatch_body2["detail"]["error_code"],
-        "jev_key_target_changed"
+        body1["result"]["endpoint"],
+        laser_contracts::TYPESAFE_SYSTEMONE_URL
     );
-    {
-        let guard = db.lock().unwrap();
-        assert_eq!(
-            guard.get_secret("voice.jev.profile.ts").unwrap().as_deref(),
-            Some("ts-saved-keep")
-        );
-        assert_eq!(
-            guard.get_secret(JEV_API_KEY_SECRET).unwrap().as_deref(),
-            Some("sk-or-keep-repro2")
-        );
-    }
+    assert!(!body1.to_string().contains("ts-registry-key"));
 
-    let (code_ts_write, _) = desktop_request(
+    // 3) 切换为本机网关 → source == "registry_local_gateway"；再解绑回 unbound → source == "unconfigured"
+    let (st_loc, loc_created) = desktop_request(
         &service,
         "POST",
-        "/api/settings",
+        "/api/ai/providers",
         Some(&serde_json::json!({
-            "jev_api_key": "ts-repro2-new",
-            "jev_api_key_target": "typesafe"
+            "name": "本机网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": true,
+            "base_url": "http://127.0.0.1:18090/v1",
+            "key_requirement": "optional",
+            "expected_registry_revision": rev
         })),
         Some(&session),
     );
-    assert_eq!(code_ts_write, 200);
-    {
-        let guard = db.lock().unwrap();
-        assert_eq!(
-            guard.get_secret("voice.jev.profile.ts").unwrap().as_deref(),
-            Some("ts-repro2-new")
-        );
-        assert_eq!(
-            guard.get_secret(JEV_API_KEY_SECRET).unwrap().as_deref(),
-            Some("sk-or-keep-repro2")
-        );
-    }
-    let (code_ts_del, _) = desktop_request(
+    assert_eq!(st_loc, 200, "{loc_created}");
+    let loc_id = loc_created["result"]["data"]["id"].as_str().unwrap();
+    let loc_scope = loc_created["result"]["data"]["binding_scope"].clone();
+    let rev = loc_created["result"]["registry_revision"].as_u64().unwrap();
+    let (st_bl, bl) = desktop_request(
         &service,
-        "POST",
-        "/api/settings",
+        "PUT",
+        "/api/ai/slots/laser_feedback",
         Some(&serde_json::json!({
-            "jev_delete_api_key": true,
-            "jev_api_key_target": "typesafe"
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": loc_id,
+                "model_id": "onejev_1_6_4b",
+                "expected_binding_scope": loc_scope
+            },
+            "expected_registry_revision": rev
         })),
         Some(&session),
     );
-    assert_eq!(code_ts_del, 200);
-    {
-        let guard = db.lock().unwrap();
-        assert!(guard.get_secret("voice.jev.profile.ts").unwrap().is_none());
-        assert_eq!(
-            guard.get_secret(JEV_API_KEY_SECRET).unwrap().as_deref(),
-            Some("sk-or-keep-repro2")
-        );
-    }
+    assert_eq!(st_bl, 200, "{bl}");
+    let rev = bl["result"]["registry_revision"].as_u64().unwrap();
+    let (st2, body2) = desktop_request(&service, "GET", "/api/jev/status", None, Some(&session));
+    assert_eq!(st2, 200, "{body2}");
+    assert_eq!(body2["result"]["configured"], true, "{body2}");
+    assert_eq!(
+        body2["result"]["source"], "registry_local_gateway",
+        "{body2}"
+    );
+
+    let (st_unb, _) = desktop_request(
+        &service,
+        "PUT",
+        "/api/ai/slots/laser_feedback",
+        Some(&serde_json::json!({
+            "binding": { "mode": "unbound" },
+            "expected_registry_revision": rev
+        })),
+        Some(&session),
+    );
+    assert_eq!(st_unb, 200);
+    let (st3, body3) = desktop_request(&service, "GET", "/api/jev/status", None, Some(&session));
+    assert_eq!(st3, 200, "{body3}");
+    assert_eq!(body3["result"]["configured"], false, "{body3}");
+    assert_eq!(body3["result"]["source"], "unconfigured", "{body3}");
 }

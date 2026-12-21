@@ -231,8 +231,6 @@ pub struct ApiService {
     ai_tasks: std::sync::Arc<ai_tasks::AiTaskRegistry>,
     /// 当前占用的普通 HTTP 连接并发槽计数（慢 AI 与 SSE/摄像头升级后立即归还，供断言 A12 观测）。
     active_http_conns: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    /// 创作画板 AI 生图配置与密钥读写短锁：确保保存换服务/换密钥与外发快照原子一致，杜绝并发错发旧密钥。
-    draw_ai_config_lock: std::sync::Arc<std::sync::Mutex<()>>,
     /// 同时进行的画板本地微调数（上限 `draw_ai::LOCAL_OP_MAX_INFLIGHT`，防止局域网并发把内存堆起来）。
     draw_local_op_inflight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// 局域网 MJPEG 摄像头配置与密钥短锁（与激光设备/作业锁完全隔离）。
@@ -241,8 +239,6 @@ pub struct ApiService {
     camera_mjpeg: std::sync::Arc<camera::stream::CameraMjpegHub>,
     /// 局域网 MJPEG 目标网络白名单策略（生产固定为本机直连 RFC1918 子网，测试可注入）。
     camera_network_policy: camera::endpoint::CameraNetworkPolicy,
-    /// 统一供应商账本旧配置导入短期预览令牌池（5 分钟 TTL，不落盘，不暴露密钥哈希）。
-    ai_import_previews: laser_runtime::provider_registry::LegacyImportPreviewStore,
     /// 当前内置语音服务动态监听端口集合（由桌面/语音宿主实时更新，防本机网关自环调用自身端口）。
     live_voice_ports: std::sync::RwLock<Vec<u16>>,
     /// Phase 4 / PR-10：账本写变更后的锁外语音热同步通知器（由 `moss-voice-host` 注入，保持零反向依赖）。

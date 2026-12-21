@@ -62,41 +62,7 @@ fn all_live_gpt_workers_are_tracked_reused_and_stopped_together() {
 #[test]
 fn warm_clone_worker_survives_preview_and_restarts_until_switched_or_stopped() {
     let temp = tempfile::tempdir().unwrap();
-    let free_port = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    };
-    let host =
-        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
-    {
-        let db = host.db.lock().unwrap();
-        db.set_secret("voice.llm.main", "sk-test-llm", 1.0).unwrap();
-        db.set_secret("voice.asr.main", "sk-test-asr", 1.0).unwrap();
-    }
-    let cloud = |url: &str, model: &str| moss_voice::settings::BuiltinProvider {
-        kind: ProviderKind::Openai,
-        url: url.into(),
-        model: model.into(),
-        voice: "alloy".into(),
-        prompt_text: String::new(),
-        speed: 1.0,
-    };
-    let mut initial = VoiceSettings {
-        builtin_ws_port: free_port(),
-        builtin_http_port: free_port(),
-        ..Default::default()
-    };
-    initial.builtin_models.llm = Some(cloud("https://llm.example.test/v1", "gpt-test"));
-    initial.builtin_models.asr = Some(cloud(
-        "https://asr.example.test/v1/audio/transcriptions",
-        "whisper-1",
-    ));
-    moss_voice::settings::save(&temp.path().join("settings.json"), &initial).unwrap();
-
-    let builtin = init(Some(host)).0.unwrap();
+    let builtin = init_chat_ready_builtin(temp.path());
     let spawn_index = |name: &str| {
         Arc::new(Mutex::new(runtime::IndexWorker::from_child_for_test(
             spawn_dummy_child(),

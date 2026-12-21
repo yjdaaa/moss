@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use moss_voice::local_models::{self, ModelKind, ModelSpec};
-use moss_voice::{ProviderKind, Section};
 use moss_voice_providers::audio_cpp::{AudioCppTts, AudioCppWorker};
 use moss_voice_providers::local::{LocalHelper, LocalTts};
 use moss_voice_providers::openai::OpenAiTts;
@@ -139,16 +138,6 @@ impl DesktopTtsBenchControl {
         }
     }
 
-    fn provider_slug(kind: ProviderKind) -> &'static str {
-        match kind {
-            ProviderKind::Doubao => "doubao",
-            ProviderKind::Dashscope => "dashscope",
-            ProviderKind::Edge => "edge",
-            ProviderKind::GptSovits => "gpt_sovits",
-            ProviderKind::Openai => "openai",
-        }
-    }
-
     fn resolve_active_fallback_id(
         builtin: &BuiltinVoice,
         local: &moss_voice::settings::BuiltinLocal,
@@ -211,7 +200,7 @@ impl DesktopTtsBenchControl {
                 speed,
             ));
         }
-        match builtin.resolve_cloud_voice_tts_with_speed(settings, speed_override) {
+        match builtin.resolve_cloud_voice_tts_with_speed(speed_override) {
             Ok(Some(resolved)) => Ok((
                 resolved.tts,
                 resolved.bench_label,
@@ -456,7 +445,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         let tts_registry =
             builtin.inspect_voice_slot_binding(moss_ai_protocol::registry::ModelSlotKind::VoiceTts);
         let fallback_speed = builtin
-            .effective_fallback_tts_speed_with_registry(&settings, colab.as_ref().map(|(c, _)| c));
+            .effective_fallback_tts_speed_with_registry(local, colab.as_ref().map(|(c, _)| c));
         let active_fallback_id = Self::resolve_active_fallback_id(&builtin, local, colab.is_some());
 
         let primary_local_id = if colab.is_none() && local.tts {
@@ -525,30 +514,8 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         speed_adjustable: true,
                     })
                 }
-                Ok(
-                    laser_runtime::provider_registry::SlotBindingInspection::Uninitialized
-                    | laser_runtime::provider_registry::SlotBindingInspection::LegacyStandalone {
-                        ..
-                    },
-                ) => settings
-                    .builtin_models
-                    .tts
-                    .as_ref()
-                    .map(|cloud| DebugTtsRoleInfo {
-                        id: "cloud".to_owned(),
-                        label: format!(
-                            "云端合成（{} / {}）",
-                            Self::provider_slug(cloud.kind),
-                            cloud.model
-                        ),
-                        kind: "cloud".to_owned(),
-                        provider: Self::provider_slug(cloud.kind).to_owned(),
-                        model: cloud.model.clone(),
-                        voice: cloud.voice.clone(),
-                        speed: cloud.speed.clamp(0.5, 2.0),
-                        speed_adjustable: true,
-                    }),
-                Err(_) => None,
+                Ok(laser_runtime::provider_registry::SlotBindingInspection::Unbound { .. })
+                | Err(_) => None,
             }
         };
 
@@ -668,7 +635,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                     let speed = extras.speed.unwrap_or(1.0).clamp(0.5, 2.0);
                     let outbound_err = if *valid {
                         builtin
-                            .resolve_cloud_voice_tts_with_speed(&settings, None)
+                            .resolve_cloud_voice_tts_with_speed(None)
                             .err()
                             .map(|e| e.message)
                     } else {
@@ -713,41 +680,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                         paid: true,
                     });
                 }
-                Ok(
-                    laser_runtime::provider_registry::SlotBindingInspection::Uninitialized
-                    | laser_runtime::provider_registry::SlotBindingInspection::LegacyStandalone {
-                        ..
-                    },
-                ) => {
-                    if let Some(cloud) = &settings.builtin_models.tts {
-                        let key_set = builtin
-                            .secret(Section::Tts)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|k| !k.trim().is_empty());
-                        let ready = key_set
-                            || matches!(cloud.kind, ProviderKind::Edge | ProviderKind::GptSovits);
-                        models.push(DebugTtsModelEntry {
-                            id: "cloud".to_owned(),
-                            label: format!(
-                                "云端合成（{} / {}）",
-                                Self::provider_slug(cloud.kind),
-                                cloud.model
-                            ),
-                            kind: "cloud".to_owned(),
-                            provider: Self::provider_slug(cloud.kind).to_owned(),
-                            installed: true,
-                            ready,
-                            reason: (!ready).then(|| "未填写云端合成密钥".to_owned()),
-                            voice: cloud.voice.clone(),
-                            speed: cloud.speed.clamp(0.5, 2.0),
-                            speed_adjustable: true,
-                            is_primary: !local.tts,
-                            is_fallback: false,
-                            paid: true,
-                        });
-                    }
-                }
+                Ok(laser_runtime::provider_registry::SlotBindingInspection::Unbound { .. }) => {}
             }
         }
 
@@ -767,7 +700,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         let local = &settings.builtin_local;
         let colab = builtin.active_colab(&settings).ok().flatten();
         let fallback_speed = builtin
-            .effective_fallback_tts_speed_with_registry(&settings, colab.as_ref().map(|(c, _)| c));
+            .effective_fallback_tts_speed_with_registry(local, colab.as_ref().map(|(c, _)| c));
 
         let resolved_id: String = match req.model_id.as_str() {
             "primary" => {
@@ -872,8 +805,7 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
 mod tests {
     use super::*;
     use crate::builtin::init;
-    use moss_voice::models::ProviderKind;
-    use moss_voice::settings::BuiltinProvider;
+    use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
 
     #[test]
     fn list_models_exposes_primary_fallback_and_never_leaks_secret_or_paths() {
@@ -881,32 +813,26 @@ mod tests {
         let host = Arc::new(
             laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
         );
-        let builtin = init(Some(host)).0.unwrap();
+        let builtin = init(Some(host.clone())).0.unwrap();
 
         let fake_secret = "dummy-cloud-tts-credential-n147";
         let settings_file = builtin.host.runtime_root.path.join("settings.json");
         let mut st = moss_voice::settings::load(&settings_file);
         st.builtin_local.tts = false;
-        st.builtin_models.tts = Some(BuiltinProvider {
-            kind: ProviderKind::Doubao,
-            url: "wss://openspeech.example.invalid/tts".into(),
-            model: "seed-tts-2.0".into(),
-            voice: "zh_female_test".into(),
-            prompt_text: String::new(),
-            speed: 1.3,
-        });
         moss_voice::settings::save(&settings_file, &st).unwrap();
-        builtin
-            .host
-            .db
-            .lock()
-            .unwrap()
-            .set_secret(
-                moss_voice::settings::builtin_secret_name(Section::Tts),
-                fake_secret,
-                1.0,
-            )
-            .unwrap();
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceTts,
+            ProviderProtocolFamily::DoubaoWs,
+            "wss://openspeech.example.invalid/api/v3/tts/bidirection",
+            Some(fake_secret),
+            "seed-tts-2.0",
+            SlotExtras {
+                voice: Some("zh_female_test".into()),
+                speed: Some(1.3),
+                ..Default::default()
+            },
+        );
 
         let ctrl = DesktopTtsBenchControl::new(Arc::downgrade(&builtin));
         let overview = ctrl.list_models().unwrap();
@@ -927,7 +853,7 @@ mod tests {
         let primary = overview.primary.expect("应返回云端主合成信息");
         assert_eq!(primary.id, "cloud");
         assert_eq!(primary.kind, "cloud");
-        assert_eq!(primary.provider, "doubao");
+        assert_eq!(primary.provider, "doubao_ws");
         assert!((primary.speed - 1.3).abs() < 1e-4);
         assert!(
             overview
@@ -951,20 +877,25 @@ mod tests {
         let host = Arc::new(
             laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
         );
-        let builtin = init(Some(host)).0.unwrap();
+        let builtin = init(Some(host.clone())).0.unwrap();
 
         let settings_file = builtin.host.runtime_root.path.join("settings.json");
         let mut st = moss_voice::settings::load(&settings_file);
         st.builtin_local.tts = false;
-        st.builtin_models.tts = Some(BuiltinProvider {
-            kind: ProviderKind::Doubao,
-            url: "wss://openspeech.example.invalid/tts".into(),
-            model: "seed-tts-2.0".into(),
-            voice: "zh_female_test".into(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        });
         moss_voice::settings::save(&settings_file, &st).unwrap();
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceTts,
+            ProviderProtocolFamily::DoubaoWs,
+            "wss://openspeech.example.invalid/api/v3/tts/bidirection",
+            Some("dummy-secret"),
+            "seed-tts-2.0",
+            SlotExtras {
+                voice: Some("zh_female_test".into()),
+                speed: Some(1.0),
+                ..Default::default()
+            },
+        );
 
         let ctrl = DesktopTtsBenchControl::new(Arc::downgrade(&builtin));
         let err = ctrl

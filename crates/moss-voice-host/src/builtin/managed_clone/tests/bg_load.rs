@@ -309,7 +309,6 @@ fn background_clone_synthesis_waits_for_ready_is_interruptible_skips_fallback_wh
     };
     let (chat, _) = builtin
         .conversation(
-            &settings.builtin_models,
             &mut parts,
             &settings.builtin_local,
             None,

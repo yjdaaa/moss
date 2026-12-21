@@ -180,18 +180,18 @@ pub(super) struct LocalFallbackCandidate {
     pub(super) default_speaker: i32,
 }
 
-/// n147 计算本地兜底合成语速：跟随当前主合成语速设置（Colab / 云端主合成 / 本地主合成），避免降级后语速突变。
+/// n147 计算本地兜底合成语速：跟随当前主合成语速设置（Colab / 云端账本主合成 / 本地主合成），避免降级后语速突变。
 pub(super) fn effective_fallback_tts_speed(
-    models: &moss_voice::settings::BuiltinModels,
     local: &BuiltinLocal,
     colab: Option<&moss_voice::colab::BuiltinColab>,
+    registry_cloud_speed: Option<f32>,
 ) -> f32 {
     let raw = if let Some(c) = colab {
         c.tts_speed
     } else if !local.tts
-        && let Some(cloud) = &models.tts
+        && let Some(speed) = registry_cloud_speed
     {
-        cloud.speed
+        speed
     } else {
         local.tts_speed
     };
@@ -1803,50 +1803,6 @@ impl BuiltinVoice {
         Ok((parts, guard))
     }
 
-    /// 构造云端识别提供方（`conversation()` 与 n229 P1 热替换共用同一套逻辑）。
-    pub(super) fn build_cloud_asr_provider(
-        &self,
-        cloud: &moss_voice::settings::BuiltinProvider,
-        hotwords: &[String],
-    ) -> Result<(Arc<dyn Asr>, Option<Arc<dyn StreamingAsr>>, String), CenterError> {
-        let secret = self.secret(Section::Asr)?.unwrap_or_default();
-        let invalid = |error: moss_voice_providers::ProviderError| {
-            CenterError::new("builtin_models_invalid", 400, error.to_string())
-        };
-        if cloud.kind == ProviderKind::Doubao {
-            let doubao = Arc::new(
-                DoubaoAsr::new(&cloud.url, &secret, &cloud.model)
-                    .map_err(invalid)?
-                    .with_hotwords(hotwords),
-            );
-            return Ok((doubao.clone(), Some(doubao), format!("ASR:{}", cloud.model)));
-        }
-        let asr = Arc::new(
-            OpenAiAsr::new(&cloud.url, &secret, &cloud.model, Some("zh"))
-                .map_err(invalid)?
-                .with_hotwords(hotwords),
-        );
-        Ok((asr, None, format!("ASR:{}", cloud.model)))
-    }
-
-    /// 云端 TTS 的诊断标签值（不含 `TTS:` 前缀），`conversation()`、`chain_test` 与 `status` 共用。
-    pub(super) fn cloud_tts_model_tag(cloud: &moss_voice::settings::BuiltinProvider) -> String {
-        match cloud.kind {
-            ProviderKind::Edge => {
-                let voice = cloud.voice.trim();
-                if voice.is_empty() {
-                    String::new()
-                } else {
-                    format!("edge/{voice}")
-                }
-            }
-            ProviderKind::Doubao
-            | ProviderKind::Dashscope
-            | ProviderKind::GptSovits
-            | ProviderKind::Openai => cloud.model.clone(),
-        }
-    }
-
     /// 受管 IndexTTS 诊断标签常量（`managed_clone_model_tag`、`prepare_managed_clone_for_service` 与 `managed_clone_tts` 共用）。
     pub(super) const MANAGED_INDEXTTS_LABEL: &'static str = "IndexTTS 2.5";
 
@@ -1868,7 +1824,6 @@ impl BuiltinVoice {
         colab_active: bool,
     ) -> Option<String> {
         let experience = &settings.builtin_local;
-        let models = &settings.builtin_models;
         let vad = if experience.vad
             && self
                 .models
@@ -1888,12 +1843,8 @@ impl BuiltinVoice {
         .then_some(experience.kws_model.as_str());
         let llm = if colab_active {
             format!("colab/{}", settings.builtin_colab.llm_model)
-        } else if let Some(reg_opt) =
-            self.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceLlm)
-        {
-            reg_opt?
         } else {
-            models.llm.as_ref()?.model.clone()
+            self.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceLlm)?
         };
         let asr = if experience.asr
             && self
@@ -1902,12 +1853,8 @@ impl BuiltinVoice {
                 .is_some()
         {
             experience.asr_model.clone()
-        } else if let Some(reg_opt) =
-            self.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr)
-        {
-            reg_opt?
         } else {
-            models.asr.as_ref()?.model.clone()
+            self.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceAsr)?
         };
         let tts = if colab_active {
             format!("colab/{}", settings.builtin_colab.tts_model)
@@ -1920,67 +1867,10 @@ impl BuiltinVoice {
                 .is_some()
         {
             experience.tts_model.clone()
-        } else if let Some(reg_opt) =
-            self.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceTts)
-        {
-            reg_opt?
         } else {
-            Self::cloud_tts_model_tag(models.tts.as_ref()?)
+            self.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceTts)?
         };
         super::scheme_latency::SchemeLatencyStore::combo_key(vad, kws, &asr, &tts, &llm)
-    }
-
-    /// 构造云端语音合成提供方（`conversation()` 与 n229 P1 热替换共用）。
-    /// 返回 `(provider, streaming_tts, label)`。
-    pub(super) fn build_cloud_tts_provider(
-        &self,
-        cloud: &moss_voice::settings::BuiltinProvider,
-    ) -> Result<(Arc<dyn Tts>, bool, String), CenterError> {
-        let key = || self.secret(Section::Tts).map(Option::unwrap_or_default);
-        let invalid = |error: moss_voice_providers::ProviderError| {
-            CenterError::new("builtin_models_invalid", 400, error.to_string())
-        };
-        let label = format!("TTS:{}", Self::cloud_tts_model_tag(cloud));
-        match cloud.kind {
-            ProviderKind::Doubao => {
-                let secret = key()?;
-                let doubao =
-                    DoubaoTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
-                        .map_err(invalid)?;
-                Ok((Arc::new(doubao), true, label))
-            }
-            ProviderKind::Dashscope => {
-                let secret = key()?;
-                let dashscope =
-                    DashscopeTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
-                        .map_err(invalid)?;
-                Ok((Arc::new(dashscope), true, label))
-            }
-            ProviderKind::Edge => {
-                let edge = EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed).map_err(invalid)?;
-                Ok((Arc::new(edge), true, label))
-            }
-            ProviderKind::GptSovits => {
-                let secret = key()?;
-                let gpt_sovits = GptSovitsTts::new(
-                    &cloud.url,
-                    &secret,
-                    &cloud.model,
-                    &cloud.voice,
-                    &cloud.prompt_text,
-                    cloud.speed,
-                )
-                .map_err(invalid)?;
-                Ok((Arc::new(gpt_sovits), true, label))
-            }
-            ProviderKind::Openai => {
-                let secret = key()?;
-                let openai =
-                    OpenAiTts::new(&cloud.url, &secret, &cloud.model, &cloud.voice, cloud.speed)
-                        .map_err(invalid)?;
-                Ok((Arc::new(openai), false, label))
-            }
-        }
     }
 
     /// 构造主大模型与后台无联网总结大模型（`conversation()` 与 n229 P1 热替换共用）。
@@ -2057,12 +1947,12 @@ impl BuiltinVoice {
             return Ok((Some(Arc::new(filter)), label));
         }
         match self.resolve_cloud_voice_jev()? {
-            ResolvedCloudJev::Registry {
+            Some(RegistryCloudJev {
                 endpoint,
                 model,
                 allow_anonymous_loopback,
                 secret_reader,
-            } => {
+            }) => {
                 let label = Some(format!("Jev:{model}"));
                 let client = Arc::new(
                     OpenRouterDecisionClient::with_endpoint(endpoint, secret_reader, model)
@@ -2071,52 +1961,7 @@ impl BuiltinVoice {
                 let filter = VoiceJevFilter::new(client, jev_options);
                 Ok((Some(Arc::new(filter)), label))
             }
-            ResolvedCloudJev::Legacy => {
-                let jev_ready = self.jev_effective_secret()?.is_some();
-                let db = self.host.db.clone();
-                let settings_file = self.settings_file();
-                let active_profile = self.settings().builtin_jev.active().cloned();
-                let raw_jev_url = active_profile
-                    .as_ref()
-                    .map(|p| p.url.clone())
-                    .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
-                let active_jev_url = moss_voice::models::normalize_jev_decisions_url(&raw_jev_url)
-                    .unwrap_or_else(|_| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
-                let effective_model =
-                    match laser_runtime::jev_feedback::OfficialCloudJevOrigin::from_url(
-                        &active_jev_url,
-                    ) {
-                        Some(origin) => origin
-                            .resolve_model_or_default(
-                                Some(&jev_model),
-                                active_profile.as_ref().map(|p| p.model.as_str()),
-                            )
-                            .into_string(),
-                        None => jev_model,
-                    };
-                let label = jev_ready.then(|| format!("Jev:{effective_model}"));
-                let expected_jev_url = active_jev_url.clone();
-                let reader = Arc::new(move || {
-                    let guard = db.lock().ok()?;
-                    let (current_url, secret, _) =
-                        super::settings::resolve_jev_endpoint_and_secret_locked(
-                            &guard,
-                            &settings_file,
-                        )
-                        .ok()?;
-                    if !moss_voice::models::same_cloud_origin_key(&current_url, &expected_jev_url) {
-                        return None;
-                    }
-                    secret
-                });
-                let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
-                    active_jev_url,
-                    reader,
-                    effective_model,
-                ));
-                let filter = VoiceJevFilter::new(client, jev_options);
-                Ok((Some(Arc::new(filter)), label))
-            }
+            None => Ok((None, None)),
         }
     }
 
@@ -2128,20 +1973,7 @@ impl BuiltinVoice {
         has_active_turn: bool,
     ) -> Result<HotSwapTtsBuild, CenterError> {
         let local = &settings.builtin_local;
-        let models = &settings.builtin_models;
-        let fallback_speed = if !local.tts {
-            self.effective_cloud_tts_speed_from_registry()
-                .map(|s| {
-                    if s.is_finite() {
-                        s.clamp(0.5, 2.0)
-                    } else {
-                        1.0
-                    }
-                })
-                .unwrap_or_else(|| effective_fallback_tts_speed(models, local, None))
-        } else {
-            effective_fallback_tts_speed(models, local, None)
-        };
+        let fallback_speed = self.effective_fallback_tts_speed_with_registry(local, None);
         let selected_local_tts = local.selected(ModelKind::Tts).and_then(|spec| {
             self.models
                 .path_if_installed(spec.id)
@@ -2339,9 +2171,7 @@ impl BuiltinVoice {
                     format!("TTS:{}", spec.id),
                 )
             }
-        } else if let Some((tts, streaming, label, _, _)) =
-            self.resolve_cloud_voice_tts_for_models(models)?
-        {
+        } else if let Some((tts, streaming, label, _, _)) = self.resolve_cloud_voice_tts()? {
             (tts, streaming, label)
         } else {
             return Ok(HotSwapTtsBuild::FallbackToRestart);
@@ -2374,7 +2204,6 @@ impl BuiltinVoice {
     /// 第二项为合成是否流式（豆包），用于缩短播放启动缓冲。
     pub(super) fn conversation(
         &self,
-        models: &moss_voice::settings::BuiltinModels,
         local: &mut LocalParts,
         experience: &BuiltinLocal,
         colab: Option<&(moss_voice::colab::BuiltinColab, String)>,
@@ -2383,7 +2212,7 @@ impl BuiltinVoice {
         let invalid = |error: moss_voice_providers::ProviderError| {
             CenterError::new("builtin_models_invalid", 400, error.to_string())
         };
-        let Some(resolved_llm) = self.resolve_voice_llm_for_models(models, colab)? else {
+        let Some(resolved_llm) = self.resolve_voice_llm(colab)? else {
             return Ok(None);
         };
         let hotwords = self.hotwords(experience);
@@ -2395,7 +2224,7 @@ impl BuiltinVoice {
                 asr_label = format!("ASR:{}", experience.asr_model.as_str());
                 Arc::new(local_asr)
             }
-            None => match self.resolve_cloud_voice_asr_for_models(models, &hotwords)? {
+            None => match self.resolve_cloud_voice_asr(&hotwords)? {
                 Some((cloud_asr, cloud_streaming, diag_label, _, _)) => {
                     streaming_asr = cloud_streaming;
                     asr_label = diag_label;
@@ -2436,7 +2265,7 @@ impl BuiltinVoice {
                     },
                 ))),
                 (None, None) => self
-                    .resolve_cloud_voice_tts_for_models(models)
+                    .resolve_cloud_voice_tts()
                     .map(|opt| opt.map(|(tts, streaming, label, _, _)| (tts, streaming, label))),
             };
         let (tts, streaming_tts, tts_label): (Arc<dyn Tts>, bool, String) = match primary_tts {
@@ -2743,8 +2572,7 @@ mod local_fallback_tests {
     #[test]
     fn n147_fallback_speed_follows_primary_cloud_and_colab_speed() {
         use super::effective_fallback_tts_speed;
-        use moss_voice::models::ProviderKind;
-        use moss_voice::settings::{BuiltinColab, BuiltinLocal, BuiltinModels, BuiltinProvider};
+        use moss_voice::settings::{BuiltinColab, BuiltinLocal};
 
         let mut local = BuiltinLocal {
             tts: false,
@@ -2752,20 +2580,13 @@ mod local_fallback_tests {
             ..BuiltinLocal::default()
         };
 
-        let cloud_models = BuiltinModels {
-            tts: Some(BuiltinProvider {
-                kind: ProviderKind::Doubao,
-                url: "wss://example.invalid/tts".into(),
-                model: "seed-tts-2.0".into(),
-                voice: "zh_female_test".into(),
-                prompt_text: String::new(),
-                speed: 1.35,
-            }),
-            ..BuiltinModels::default()
-        };
         assert!(
-            (effective_fallback_tts_speed(&cloud_models, &local, None) - 1.35).abs() < 1e-4,
-            "云端为主合成时，本地兜底语速应跟随云端语速 1.35 而非本地默认 0.85"
+            (effective_fallback_tts_speed(&local, None, Some(1.35)) - 1.35).abs() < 1e-4,
+            "云端为主合成时，本地兜底语速应跟随云端账本语速 1.35 而非本地默认 0.85"
+        );
+        assert!(
+            (effective_fallback_tts_speed(&local, None, None) - 0.85).abs() < 1e-4,
+            "云端账本未配置语速时回退本地语速 0.85"
         );
 
         let colab = BuiltinColab {
@@ -2775,13 +2596,13 @@ mod local_fallback_tests {
             ..BuiltinColab::default()
         };
         assert!(
-            (effective_fallback_tts_speed(&cloud_models, &local, Some(&colab)) - 1.25).abs() < 1e-4,
+            (effective_fallback_tts_speed(&local, Some(&colab), Some(1.35)) - 1.25).abs() < 1e-4,
             "Colab 接管合成时，本地兜底语速应跟随 Colab 语速 1.25"
         );
 
         local.tts = true;
         assert!(
-            (effective_fallback_tts_speed(&cloud_models, &local, None) - 0.85).abs() < 1e-4,
+            (effective_fallback_tts_speed(&local, None, Some(1.35)) - 0.85).abs() < 1e-4,
             "主合成本身就是本地模型时保持本地语速设置不变"
         );
     }

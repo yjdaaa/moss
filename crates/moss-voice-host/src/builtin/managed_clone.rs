@@ -213,8 +213,6 @@ fn tts_selection(settings: &VoiceSettings) -> Value {
         local.tts_model,
         local.tts_speed,
         local.tts_speaker,
-        settings.builtin_models.tts,
-        settings.builtin_models.active_id(Section::Tts),
         settings.builtin_colab,
     ])
 }

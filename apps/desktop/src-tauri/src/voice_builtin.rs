@@ -87,9 +87,7 @@ mod imp {
     use tauri::Manager;
 
     use super::CmdResult;
-    pub use moss_voice_host::{
-        BuiltinState, BuiltinVoice, autostart, init, parse_sections, record_moss_event,
-    };
+    pub use moss_voice_host::{BuiltinState, BuiltinVoice, autostart, init, record_moss_event};
 
     fn builtin(app: &tauri::AppHandle) -> Result<Arc<BuiltinVoice>, Value> {
         app.try_state::<BuiltinState>()
@@ -345,7 +343,7 @@ pub async fn voice_device_remove(
     result
 }
 
-/// 测试内置服务的一个模型分区（`llm` / `asr` / `tts` / `jev` / `colab`）；密钥留空时用已保存的密钥。
+/// 测试内置服务的本地 / Colab / 克隆相关能力（`colab` / `chain` / `local_tts` / `tts_clone` / `local_tts_clone`）。
 #[tauri::command]
 pub async fn voice_builtin_models_test(
     app: tauri::AppHandle,
@@ -356,30 +354,17 @@ pub async fn voice_builtin_models_test(
     #[cfg(desktop)]
     require_main_window(&window)?;
     #[cfg(desktop)]
-    let result = imp::run(app, move |builtin| {
-        if section.trim() == "jev" {
-            return builtin.jev_test(&input);
-        }
-        if section.trim() == "colab" {
-            return builtin.colab_test(&input);
-        }
-        if section.trim() == "chain" {
-            return builtin.chain_test(&input);
-        }
-        if section.trim() == "local_tts" {
-            return builtin.local_tts_preview(&input);
-        }
-        if section.trim() == "tts_clone" {
-            return builtin.tts_voice_clone(&input);
-        }
-        if section.trim() == "local_tts_clone" {
-            return builtin.local_tts_clone_manage(&input);
-        }
-        let section = imp::parse_sections(std::slice::from_ref(&section))?[0];
-        let input: moss_voice::SectionInput = serde_json::from_value(input).map_err(|_| {
-            moss_voice::CenterError::new("model_input_invalid", 400, "模型配置格式不正确")
-        })?;
-        builtin.models_test(section, &input)
+    let result = imp::run(app, move |builtin| match section.trim() {
+        "colab" => builtin.colab_test(&input),
+        "chain" => builtin.chain_test(&input),
+        "local_tts" => builtin.local_tts_preview(&input),
+        "tts_clone" => builtin.tts_voice_clone(&input),
+        "local_tts_clone" => builtin.local_tts_clone_manage(&input),
+        _ => Err(moss_voice::CenterError::new(
+            "model_input_invalid",
+            400,
+            "不支持的测试分区",
+        )),
     })
     .await;
     #[cfg(mobile)]
@@ -410,7 +395,7 @@ pub async fn voice_managed_clone(
     result
 }
 
-/// 读取内置服务一个模型分区（`llm` / `asr` / `tts` / `jev`）支持的模型列表；密钥留空时用已保存的密钥。
+/// 读取内置服务的本地合成音色或千问复刻音色列表（`local_tts` / `tts_voices`）。
 #[tauri::command]
 pub async fn voice_builtin_models_list(
     app: tauri::AppHandle,
@@ -421,78 +406,18 @@ pub async fn voice_builtin_models_list(
     #[cfg(desktop)]
     require_main_window(&window)?;
     #[cfg(desktop)]
-    let result = imp::run(app, move |builtin| {
-        if section.trim() == "jev" {
-            return builtin.jev_models_list(&input);
-        }
-        if section.trim() == "local_tts" {
-            return builtin.local_tts_voices_list(&input);
-        }
-        if section.trim() == "tts_voices" {
-            return builtin.tts_cloned_voices_list(&input);
-        }
-        let section = imp::parse_sections(std::slice::from_ref(&section))?[0];
-        let input: moss_voice::SectionInput = serde_json::from_value(input).map_err(|_| {
-            moss_voice::CenterError::new("model_input_invalid", 400, "模型配置格式不正确")
-        })?;
-        builtin.models_list(section, &input)
+    let result = imp::run(app, move |builtin| match section.trim() {
+        "local_tts" => builtin.local_tts_voices_list(&input),
+        "tts_voices" => builtin.tts_cloned_voices_list(&input),
+        _ => Err(moss_voice::CenterError::new(
+            "model_input_invalid",
+            400,
+            "不支持的列表分区",
+        )),
     })
     .await;
     #[cfg(mobile)]
     let result = desktop_only((app, window, section, input));
-    result
-}
-
-/// 保存内置服务的模型设置。`clear` 中的分区删除设置与密钥。
-#[tauri::command]
-pub async fn voice_builtin_models_save(
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-    input: Value,
-    clear: Option<Vec<String>>,
-) -> CmdResult {
-    #[cfg(desktop)]
-    require_main_window(&window)?;
-    #[cfg(desktop)]
-    let result = imp::run(app, move |builtin| {
-        let clear_list = clear.unwrap_or_default();
-        let clear_jev = clear_list.iter().any(|s| s.trim() == "jev");
-        let jev_input = input.get("jev");
-        if clear_jev && clear_list.len() == 1 && input.as_object().is_none_or(|o| o.is_empty()) {
-            return builtin.jev_save(None, true);
-        }
-        if !clear_jev
-            && clear_list.is_empty()
-            && jev_input.is_some()
-            && input.as_object().is_some_and(|o| o.len() == 1)
-        {
-            return builtin.jev_save(jev_input, false);
-        }
-        let non_jev_clear: Vec<String> = clear_list
-            .into_iter()
-            .filter(|s| s.trim() != "jev")
-            .collect();
-        let mut non_jev_input = input.clone();
-        if let Some(obj) = non_jev_input.as_object_mut() {
-            obj.remove("jev");
-        }
-        let parsed_input: moss_voice::ModelsInput =
-            serde_json::from_value(non_jev_input).map_err(|_| {
-                moss_voice::CenterError::new("model_input_invalid", 400, "模型配置格式不正确")
-            })?;
-        let parsed_clear = imp::parse_sections(&non_jev_clear)?;
-        if clear_jev || jev_input.is_some() {
-            builtin.precheck_jev_save_input(jev_input, clear_jev, &parsed_input, &parsed_clear)?;
-        }
-        let mut res = builtin.models_save(&parsed_input, &parsed_clear)?;
-        if clear_jev || jev_input.is_some() {
-            res = builtin.jev_save(jev_input, clear_jev)?;
-        }
-        Ok(res)
-    })
-    .await;
-    #[cfg(mobile)]
-    let result = desktop_only((app, window, input, clear));
     result
 }
 
@@ -1228,7 +1153,7 @@ pub async fn voice_bench_recordings_manage(
 
 /// 前端调用的内置语音命令（build.rs 登记与 capability 授权的测试会核对这张表）。
 #[cfg(test)]
-pub const COMMANDS: [&str; 52] = [
+pub const COMMANDS: [&str; 51] = [
     "voice_firmware_status",
     "voice_firmware_import",
     "voice_firmware_manage",
@@ -1271,7 +1196,6 @@ pub const COMMANDS: [&str; 52] = [
     "voice_builtin_models_test",
     "voice_managed_clone",
     "voice_builtin_models_list",
-    "voice_builtin_models_save",
     "voice_local_save",
     "voice_local_model_download",
     "voice_local_model_cancel",

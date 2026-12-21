@@ -718,6 +718,15 @@ impl RuntimeDb {
                 "INSERT INTO schema_version(version,applied_at) VALUES(27,unixepoch());",
             )?;
         }
+        if current.unwrap_or(0) < 28 {
+            // 2026-12-21（第 6B 批）：下线 LegacyStandalone 与两步旧配置导入回执表；
+            // 使用精确字符串替换（禁用 json_extract，防坏行阻断启动；不规范旧行保持原样交由账本判 CorruptedOrInconsistent）。
+            tx.execute_batch(
+                "UPDATE ai_slots SET binding_json='{\"mode\":\"unbound\"}' WHERE binding_json='{\"mode\":\"legacy_standalone\"}';
+                 DROP TABLE IF EXISTS ai_import_receipts;
+                 INSERT INTO schema_version(version,applied_at) VALUES(28,unixepoch());",
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

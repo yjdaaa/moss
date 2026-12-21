@@ -144,24 +144,110 @@ fn lan() -> laser_contracts::CallerContext {
     }
 }
 
-fn configure(service: &ApiService, base_url: &str) {
-    let (status, body) = service.dispatch_json(
+fn configure_provider(
+    service: &ApiService,
+    protocol: &str,
+    base_url: &str,
+    api_key: &str,
+    image_model: &str,
+    edit_model: Option<&str>,
+    svg_model: &str,
+) -> (String, serde_json::Value, u64) {
+    let (_, snap) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers",
+        &serde_json::Value::Null,
+        DESKTOP,
+    );
+    let rev = snap["result"]["registry_revision"].as_u64().unwrap_or(0);
+    let (status, created) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-settings",
+        "/api/ai/providers",
         &serde_json::json!({
-            "settings": {
-                "enabled": true,
-                "provider": "openrouter",
-                "base_url": base_url,
-                "image_model": "vendor/image-model",
-                "edit_model": "",
-                "svg_model": "vendor/text-model",
-            },
-            "api_key": "sk-or-test-draw-key",
+            "name": format!("Draw-{protocol}"),
+            "protocol": protocol,
+            "enabled": true,
+            "base_url": base_url,
+            "key_requirement": "required",
+            "api_key": api_key,
+            "expected_registry_revision": rev,
         }),
         DESKTOP,
     );
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 200, "create provider {protocol}: {created}");
+    let pid = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let scope = created["result"]["data"]["binding_scope"].clone();
+    let mut rev = created["result"]["registry_revision"].as_u64().unwrap();
+
+    if !image_model.is_empty() {
+        let extras = match edit_model {
+            Some(em) if !em.is_empty() => serde_json::json!({"edit_model_id": em}),
+            _ => serde_json::json!({}),
+        };
+        let (st, bound) = service.dispatch_json(
+            "PUT",
+            "/api/ai/slots/draw_image",
+            &serde_json::json!({
+                "binding": {
+                    "mode": "registry_ref",
+                    "provider_id": pid,
+                    "model_id": image_model,
+                    "expected_binding_scope": scope,
+                    "extras": extras,
+                },
+                "expected_registry_revision": rev,
+            }),
+            DESKTOP,
+        );
+        assert_eq!(st, 200, "bind draw_image: {bound}");
+        rev = bound["result"]["registry_revision"].as_u64().unwrap();
+    }
+    if !svg_model.is_empty() {
+        let (st, bound) = service.dispatch_json(
+            "PUT",
+            "/api/ai/slots/draw_text",
+            &serde_json::json!({
+                "binding": {
+                    "mode": "registry_ref",
+                    "provider_id": pid,
+                    "model_id": svg_model,
+                    "expected_binding_scope": scope,
+                    "extras": {},
+                },
+                "expected_registry_revision": rev,
+            }),
+            DESKTOP,
+        );
+        assert_eq!(st, 200, "bind draw_text: {bound}");
+        rev = bound["result"]["registry_revision"].as_u64().unwrap();
+    }
+    (pid, scope, rev)
+}
+
+fn configure(service: &ApiService, base_url: &str) -> (String, serde_json::Value, u64) {
+    configure_provider(
+        service,
+        "openrouter",
+        base_url,
+        "sk-or-test-draw-key",
+        "vendor/image-model",
+        None,
+        "vendor/text-model",
+    )
+}
+
+fn expected_target_json(
+    provider_id: &str,
+    protocol: &str,
+    scope: &serde_json::Value,
+    registry_revision: u64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "provider_id": provider_id,
+        "protocol": protocol,
+        "binding_scope": scope,
+        "registry_revision": registry_revision,
+    })
 }
 
 fn generate(
@@ -173,7 +259,7 @@ fn generate(
 }
 
 #[test]
-fn settings_default_off_persist_without_key_in_json_and_only_desktop_can_edit() {
+fn settings_status_defaults_unbound_reflects_registry_and_removed_post_routes_reject() {
     let temp = tempfile::tempdir().unwrap();
     let service = service_with_db(&temp);
     let (status, body) = service.dispatch_json(
@@ -182,14 +268,17 @@ fn settings_default_off_persist_without_key_in_json_and_only_desktop_can_edit() 
         &serde_json::Value::Null,
         DESKTOP,
     );
-    assert_eq!(status, 200);
-    assert_eq!(body["result"]["settings"]["enabled"], false, "默认关闭");
-    assert_eq!(
-        body["result"]["settings"]["base_url"],
-        "https://openrouter.ai/api/v1"
-    );
-    assert_eq!(body["result"]["has_key"], false);
-    assert_eq!(body["result"]["can_edit"], true);
+    assert_eq!(status, 200, "{body}");
+    let res = body["result"].as_object().unwrap();
+    assert_eq!(res.len(), 5, "{body}");
+    assert!(res.get("settings").is_none());
+    assert!(res.get("has_key").is_none());
+    assert_eq!(res["can_edit"], true);
+    assert_eq!(res["registry_revision"], 0);
+    for ch in ["draw_image", "draw_edit", "draw_text"] {
+        assert_eq!(res[ch]["binding_mode"], "unbound", "{ch}: {body}");
+        assert_eq!(res[ch]["readiness"], "unconfigured", "{ch}: {body}");
+    }
 
     let (_, body) = service.dispatch_json(
         "GET",
@@ -197,98 +286,145 @@ fn settings_default_off_persist_without_key_in_json_and_only_desktop_can_edit() 
         &serde_json::Value::Null,
         lan(),
     );
-    assert_eq!(body["result"]["can_edit"], false, "手机只能看是否已配置");
+    assert_eq!(body["result"]["can_edit"], false, "手机只能看只读就绪态");
 
-    configure(&service, "https://openrouter.ai/api/v1");
-    let json = std::fs::read_to_string(temp.path().join("settings.json")).unwrap();
-    assert!(json.contains("\"draw_ai\""));
-    assert!(json.contains("vendor/image-model"));
+    // 已下线 POST /api/draw/ai-settings 与 POST /api/draw/ai-test 统一返回非 2xx 且 0 写库、0 落盘
+    for (route, payload) in [
+        (
+            "/api/draw/ai-settings",
+            serde_json::json!({"settings": {"enabled": true}, "api_key": "sk-legacy-blocked"}),
+        ),
+        ("/api/draw/ai-test", serde_json::json!({"action": "test"})),
+    ] {
+        for caller in [DESKTOP, lan(), laser_contracts::CallerContext::McpBridge] {
+            let (st, resp) = service.dispatch_json("POST", route, &payload, caller);
+            assert!(
+                !(200..300).contains(&st),
+                "已下线路由 {route} 必须返回非 2xx: {st} {resp}"
+            );
+        }
+    }
+    assert!(!temp.path().join("settings.json").exists());
     assert!(
-        !json.contains("sk-or-test-draw-key"),
-        "密钥不进 settings.json"
+        service
+            .runtime_db
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .get_secret("draw_ai_api_key")
+            .unwrap()
+            .is_none()
     );
 
-    // 重启（新服务实例、同一运行目录与数据库）后仍在
+    // 经统一账本创建并绑定后，GET /api/draw/ai-settings 反映就绪态并跨重启保留且绝不回传密钥
+    let (_, _, rev) = configure(&service, "https://openrouter.ai/api/v1");
     drop(service);
     let restarted = service_with_db(&temp);
-    let (_, body) = restarted.dispatch_json(
+    let (status, body) = restarted.dispatch_json(
         "GET",
         "/api/draw/ai-settings",
         &serde_json::Value::Null,
         DESKTOP,
     );
-    assert_eq!(body["result"]["settings"]["enabled"], true);
-    assert_eq!(body["result"]["has_key"], true);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["registry_revision"], rev);
+    assert_eq!(body["result"]["draw_image"]["binding_mode"], "registry_ref");
+    assert_eq!(body["result"]["draw_image"]["readiness"], "ready");
+    assert_eq!(body["result"]["draw_edit"]["readiness"], "ready");
+    assert_eq!(body["result"]["draw_text"]["readiness"], "ready");
     assert!(
         !body.to_string().contains("sk-or-test-draw-key"),
-        "接口不回密钥"
+        "接口绝不回传密钥"
     );
-
-    // 局域网写入被只读门禁挡下；语音等调用方由本路由挡下
-    let (status, body) = restarted.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({"delete_api_key": true}),
-        lan(),
-    );
-    assert_eq!(status, 403);
-    assert_eq!(body["detail"]["error_code"], "lan_read_only");
-    let (status, body) = restarted.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({"delete_api_key": true}),
-        laser_contracts::CallerContext::McpBridge,
-    );
-    assert_eq!(status, 403);
-    assert_eq!(body["detail"]["error_code"], "settings_read_only");
-
-    let (status, body) = restarted.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({"delete_api_key": true}),
-        DESKTOP,
-    );
-    assert_eq!(status, 200);
-    assert_eq!(body["result"]["has_key"], false);
 }
 
 #[test]
-fn settings_validation_rejects_bad_address_unknown_fields_and_bad_keys() {
+fn removed_draw_settings_and_edit_missing_expected_target_reject_with_zero_outbound() {
     let temp = tempfile::tempdir().unwrap();
+    let mock = MockUpstream::start(|_| (200, images_reply(&ring_image()), 0));
     let service = service_with_db(&temp);
+    let _ = configure(&service, &mock.base_url);
+
+    // 缺少必填 expected_target 或携带已删除的旧字段 expected_provider / expected_base_url 必须 400 且 0 外发
+    let source = format!("data:image/png;base64,{}", png_b64(&ring_image()));
     for bad in [
-        serde_json::json!({"settings": {"base_url": "http://example.com/api/v1"}}),
-        serde_json::json!({"settings": {"base_url": "https://user:pw@openrouter.ai/api/v1"}}),
-        serde_json::json!({"settings": {"enabled": true, "surprise": 1}}),
-        serde_json::json!({"api_key": "has space"}),
-        serde_json::json!({"api_key": "sk", "delete_api_key": true}),
-        serde_json::json!({"whatever": true}),
+        serde_json::json!({
+            "image_data_url": source,
+            "instruction": "加一顶帽子",
+            "size": {"width_mm": 50.0, "height_mm": 50.0},
+        }),
+        serde_json::json!({
+            "image_data_url": source,
+            "instruction": "加一顶帽子",
+            "size": {"width_mm": 50.0, "height_mm": 50.0},
+            "expected_provider": "openrouter",
+            "expected_base_url": mock.base_url,
+        }),
     ] {
-        let (status, body) = service.dispatch_json("POST", "/api/draw/ai-settings", &bad, DESKTOP);
+        let (status, body) = service.dispatch_json("POST", "/api/draw/ai-edit", &bad, DESKTOP);
         assert_eq!(status, 400, "{bad} → {body}");
-        assert_eq!(body["detail"]["error_code"], "invalid_settings", "{bad}");
+        assert_eq!(body["detail"]["error_code"], "invalid_request");
     }
+    assert_eq!(mock.requests().len(), 0);
 }
 
 #[test]
-fn generate_requires_enabled_key_and_model_but_lan_may_call() {
+fn generate_requires_bound_enabled_slot_and_ignores_legacy_secret_while_lan_may_call() {
     let temp = tempfile::tempdir().unwrap();
+    let mock = MockUpstream::start(|_| (200, images_reply(&ring_image()), 0));
     let service = service_with_db(&temp);
+    // 即使残留旧 draw_ai_api_key 与 settings.json["draw_ai"]，未绑定槽位仍返 409 draw_ai_not_configured 且 0 外发
+    service
+        .runtime_db
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .set_secret("draw_ai_api_key", "sk-legacy-never-used", 1.0)
+        .unwrap();
+    std::fs::write(
+        temp.path().join("settings.json"),
+        serde_json::json!({
+            "draw_ai": {
+                "enabled": true,
+                "provider": "openrouter",
+                "base_url": mock.base_url,
+                "image_model": "vendor/image-model",
+                "svg_model": "vendor/text-model"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
     let request = serde_json::json!({"preset": "line_art", "prompt": "一只猫"});
     let (status, body) = generate(&service, request.clone(), lan());
     assert_eq!(status, 409, "局域网能调到路由本身：{body}");
-    assert_eq!(body["detail"]["error_code"], "draw_ai_disabled");
+    assert_eq!(body["detail"]["error_code"], "draw_ai_not_configured");
+    assert_eq!(mock.requests().len(), 0);
 
-    let (status, _) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({"settings": {"enabled": true}}),
+    // 绑定供应商后再停用该供应商 → 409 draw_ai_disabled 且 0 外发
+    let (pid, _, rev) = configure(&service, &mock.base_url);
+    let (st_dis, dis_body) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{pid}"),
+        &serde_json::json!({
+            "name": "Draw-openrouter",
+            "protocol": "openrouter",
+            "enabled": false,
+            "base_url": mock.base_url,
+            "key_requirement": "required",
+            "key_action": {"action": "keep"},
+            "expected_registry_revision": rev,
+        }),
         DESKTOP,
     );
-    assert_eq!(status, 200);
+    assert_eq!(st_dis, 200, "{dis_body}");
     let (status, body) = generate(&service, request, lan());
-    assert_eq!(status, 409);
-    assert_eq!(body["detail"]["error_code"], "draw_ai_not_configured");
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["detail"]["error_code"], "draw_ai_disabled");
+    assert_eq!(mock.requests().len(), 0);
 
     let (status, body) = generate(
         &service,
@@ -566,17 +702,25 @@ fn timeout_busy_and_other_routes_stay_responsive_during_generation() {
 }
 
 #[test]
-fn connection_test_and_model_list_are_desktop_only() {
+fn connection_test_and_model_refresh_use_unified_registry_desktop_only_and_legacy_route_is_gone() {
     let temp = tempfile::tempdir().unwrap();
     let mock = MockUpstream::start(|req| {
         match req.path.as_str() {
         "/api/v1/key" => (200, "{\"data\":{\"label\":\"sk-or-...\"}}".into(), 0),
+        "/api/v1/models" => (
+            200,
+            serde_json::json!({"data": [
+                {"id": "vendor/a", "name": "A"},
+                {"id": "vendor/b", "name": "B"}
+            ]})
+            .to_string(),
+            0,
+        ),
         "/api/v1/images/models" => (
             200,
             serde_json::json!({"data": [
                 {"id": "vendor/a", "name": "A", "supported_parameters": {"input_references": {"max": 14}}},
                 {"id": "vendor/b", "name": "B"},
-                {"name": "no id"},
             ]})
             .to_string(),
             0,
@@ -585,18 +729,21 @@ fn connection_test_and_model_list_are_desktop_only() {
     }
     });
     let service = service_with_db(&temp);
+    // 已下线 POST /api/draw/ai-test 返回非 2xx 且 0 外发
     let (status, body) = service.dispatch_json(
         "POST",
         "/api/draw/ai-test",
         &serde_json::json!({"action": "test"}),
         DESKTOP,
     );
-    assert_eq!(status, 409, "没有密钥：{body}");
-    configure(&service, &mock.base_url);
+    assert!(!(200..300).contains(&status), "{body}");
+    assert_eq!(mock.requests().len(), 0);
+
+    let (pid, _, _) = configure(&service, &mock.base_url);
     let (status, body) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-test",
-        &serde_json::json!({"action": "test"}),
+        "/api/ai/providers/test",
+        &serde_json::json!({"provider_id": pid}),
         DESKTOP,
     );
     assert_eq!(status, 200, "{body}");
@@ -615,22 +762,17 @@ fn connection_test_and_model_list_are_desktop_only() {
 
     let (status, body) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-test",
-        &serde_json::json!({"action": "models"}),
+        &format!("/api/ai/providers/{pid}/models/refresh"),
+        &serde_json::json!({}),
         DESKTOP,
     );
     assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        body["result"]["models"],
-        serde_json::json!([
-            {"id": "vendor/a", "name": "A", "supports_edit": true},
-            {"id": "vendor/b", "name": "B", "supports_edit": false},
-        ])
-    );
+    assert!(body["result"]["discovered_count"].as_u64().unwrap() >= 2);
+
     let (status, body) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-test",
-        &serde_json::json!({"action": "test"}),
+        "/api/ai/providers/test",
+        &serde_json::json!({"provider_id": pid}),
         lan(),
     );
     assert_eq!(status, 403);
@@ -751,22 +893,21 @@ fn edit_sends_selected_bitmap_as_reference_and_rejects_non_bitmap_presets() {
         }
     });
     let service = service_with_db(&temp);
-    configure(&service, &mock.base_url);
-    let (status, _) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({"settings": {
-            "enabled": true, "provider": "openrouter", "base_url": mock.base_url,
-            "image_model": "vendor/image-model", "edit_model": "vendor/edit-model", "svg_model": ""
-        }}),
-        DESKTOP,
+    let (pid, scope, rev) = configure_provider(
+        &service,
+        "openrouter",
+        &mock.base_url,
+        "sk-or-test-draw-key",
+        "vendor/image-model",
+        Some("vendor/edit-model"),
+        "",
     );
-    assert_eq!(status, 200);
     let source = format!("data:image/png;base64,{}", png_b64(&ring_image()));
     let request = |preset: Option<&str>| {
         let mut body = serde_json::json!({
             "image_data_url": source, "instruction": "加一顶帽子",
             "size": {"width_mm": 60.0, "height_mm": 40.0},
+            "expected_target": expected_target_json(&pid, "openrouter", &scope, rev),
         });
         if let Some(preset) = preset {
             body["preset"] = serde_json::json!(preset);
@@ -953,7 +1094,7 @@ fn openai_compat_supports_test_models_generate_b64_and_url_edit_multipart_and_sv
                 0,
             );
         }
-        if req.method == "GET" && req.path == "/img/out.png?sig=1" {
+        if req.method == "GET" && req.path == "/files/out.png?sig=1" {
             assert!(
                 !req.headers.contains("authorization:"),
                 "图片下载绝不能携带 API Key：{:?}",
@@ -972,7 +1113,7 @@ fn openai_compat_supports_test_models_generate_b64_and_url_edit_multipart_and_sv
                 return (
                     200,
                     "application/json",
-                    serde_json::json!({"data": [{"url": format!("{origin}/img/out.png?sig=1")}]})
+                    serde_json::json!({"data": [{"url": format!("{origin}/files/out.png?sig=1")}]})
                         .to_string()
                         .into_bytes(),
                     0,
@@ -1029,39 +1170,32 @@ fn openai_compat_supports_test_models_generate_b64_and_url_edit_multipart_and_sv
     *origin_holder.lock().unwrap() = origin;
 
     let service = service_with_db(&temp);
-    let (status, body) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({
-            "settings": {
-                "enabled": true,
-                "provider": "openai_compat",
-                "base_url": mock.base_url,
-                "image_model": "gpt-image-1",
-                "edit_model": "gpt-image-edit",
-                "svg_model": "gpt-4o-mini",
-            },
-            "api_key": "sk-compat-key",
-        }),
-        DESKTOP,
+    let (pid, scope, _initial_rev) = configure_provider(
+        &service,
+        "openai_compat",
+        &mock.base_url,
+        "sk-compat-key",
+        "gpt-image-1",
+        Some("gpt-image-edit"),
+        "gpt-4o-mini",
     );
-    assert_eq!(status, 200, "{body}");
 
     let (status, body) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-test",
-        &serde_json::json!({"action": "test"}),
+        "/api/ai/providers/test",
+        &serde_json::json!({"provider_id": pid}),
         DESKTOP,
     );
     assert_eq!(status, 200, "{body}");
     let (status, body) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-test",
-        &serde_json::json!({"action": "models"}),
+        &format!("/api/ai/providers/{pid}/models/refresh"),
+        &serde_json::json!({}),
         DESKTOP,
     );
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["result"]["models"].as_array().unwrap().len(), 2);
+    assert_eq!(body["result"]["discovered_count"], 2);
+    let rev = body["result"]["registry_revision"].as_u64().unwrap();
 
     // b64_json 生图
     let (status, body) = generate(
@@ -1091,8 +1225,7 @@ fn openai_compat_supports_test_models_generate_b64_and_url_edit_multipart_and_sv
             "image_data_url": source,
             "instruction": "加一顶帽子",
             "size": {"width_mm": 40.0, "height_mm": 40.0},
-            "expected_provider": "openai_compat",
-            "expected_base_url": mock.base_url,
+            "expected_target": expected_target_json(&pid, "openai_compat", &scope, rev),
         }),
         DESKTOP,
     );
@@ -1133,7 +1266,7 @@ fn dashscope_normalizes_origin_and_supports_multimodal_gen_edit_and_compatible_t
                 0,
             );
         }
-        if req.method == "GET" && req.path == "/oss/dash.png?Expires=1" {
+        if req.method == "GET" && req.path == "/files/dash.png?Expires=1" {
             assert!(!req.headers.contains("authorization:"));
             return (200, "image/png", (*png_ref).clone(), 0);
         }
@@ -1157,7 +1290,7 @@ fn dashscope_normalizes_origin_and_supports_multimodal_gen_edit_and_compatible_t
                     serde_json::json!({
                         "output": {
                             "choices": [{
-                                "message": {"content": [{"image": format!("{origin}/oss/dash.png?Expires=1")}]}
+                                "message": {"content": [{"image": format!("{origin}/files/dash.png?Expires=1")}]}
                             }]
                         }
                     })
@@ -1212,28 +1345,20 @@ fn dashscope_normalizes_origin_and_supports_multimodal_gen_edit_and_compatible_t
     let service = service_with_db(&temp);
     // 故意传入带 /compatible-mode/v1 后缀的 base_url，后端按源站自动规范化
     let base_with_suffix = format!("{origin}/compatible-mode/v1");
-    let (status, body) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({
-            "settings": {
-                "enabled": true,
-                "provider": "dashscope",
-                "base_url": base_with_suffix,
-                "image_model": "qwen-image-plus",
-                "edit_model": "qwen-image-edit-plus",
-                "svg_model": "qwen-turbo",
-            },
-            "api_key": "sk-dash-key",
-        }),
-        DESKTOP,
+    let (pid, scope, rev) = configure_provider(
+        &service,
+        "dashscope",
+        &base_with_suffix,
+        "sk-dash-key",
+        "qwen-image-plus",
+        Some("qwen-image-edit-plus"),
+        "qwen-turbo",
     );
-    assert_eq!(status, 200, "{body}");
 
     let (status, body) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-test",
-        &serde_json::json!({"action": "test"}),
+        "/api/ai/providers/test",
+        &serde_json::json!({"provider_id": pid}),
         DESKTOP,
     );
     assert_eq!(status, 200, "{body}");
@@ -1254,8 +1379,7 @@ fn dashscope_normalizes_origin_and_supports_multimodal_gen_edit_and_compatible_t
             "image_data_url": source,
             "instruction": "去掉多余背景",
             "size": {"width_mm": 50.0, "height_mm": 50.0},
-            "expected_provider": "dashscope",
-            "expected_base_url": base_with_suffix,
+            "expected_target": expected_target_json(&pid, "dashscope", &scope, rev),
         }),
         DESKTOP,
     );
@@ -1272,90 +1396,65 @@ fn dashscope_normalizes_origin_and_supports_multimodal_gen_edit_and_compatible_t
 }
 
 #[test]
-fn service_change_guards_old_key_and_edit_rejects_mismatched_expected_service() {
+fn service_change_guards_old_key_and_edit_rejects_mismatched_expected_target() {
     let temp = tempfile::tempdir().unwrap();
     let mock = MockUpstream::start(|_| (200, images_reply(&ring_image()), 0));
     let service = service_with_db(&temp);
-    configure(&service, &mock.base_url);
+    let (pid, scope, rev) = configure(&service, &mock.base_url);
 
-    // 已有密钥时直接切换协议不换密钥 / 不删旧密钥 → 400 拦截，防旧密钥发给新服务
+    // 已有密钥时直接切换协议或源站且 key_action=keep → 400 binding_scope_changed_requires_key_reset，防旧密钥发给新服务
     let (status, body) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
+        "PUT",
+        &format!("/api/ai/providers/{pid}"),
         &serde_json::json!({
-            "settings": {
-                "enabled": true,
-                "provider": "dashscope",
-                "base_url": "https://dashscope.aliyuncs.com",
-                "image_model": "qwen-image-plus",
-                "edit_model": "",
-                "svg_model": "qwen-turbo",
-            },
+            "name": "Draw-dashscope",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": "https://dashscope.aliyuncs.com",
+            "key_requirement": "required",
+            "key_action": {"action": "keep"},
+            "expected_registry_revision": rev,
         }),
         DESKTOP,
     );
     assert_eq!(status, 400, "{body}");
-    assert_eq!(body["detail"]["error_code"], "invalid_settings");
-
-    // 显式删除旧密钥并切换协议 → 成功且 has_key=false
-    let (status, body) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({
-            "settings": {
-                "enabled": true,
-                "provider": "openai_compat",
-                "base_url": mock.base_url,
-                "image_model": "gpt-image-1",
-                "edit_model": "",
-                "svg_model": "gpt-4o-mini",
-            },
-            "delete_api_key": true,
-        }),
-        DESKTOP,
+    assert_eq!(
+        body["detail"]["error_code"],
+        "binding_scope_changed_requires_key_reset"
     );
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["result"]["has_key"], false);
 
-    // 重新写密钥后，带错 expected_provider 或 expected_base_url 调 ai-edit → 400 且零上游请求
-    let (status, _) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({"api_key": "sk-new"}),
-        DESKTOP,
-    );
-    assert_eq!(status, 200);
+    // 带错 protocol、错 binding_scope 或旧 registry_revision 调 ai-edit → 409 draw_ai_target_changed 且零上游请求
     let source = format!("data:image/png;base64,{}", png_b64(&ring_image()));
     let before = mock.requests().len();
-    let (status, body) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-edit",
-        &serde_json::json!({
-            "image_data_url": source,
-            "instruction": "加顶帽子",
-            "size": {"width_mm": 40.0, "height_mm": 40.0},
-            "expected_provider": "openrouter",
-            "expected_base_url": mock.base_url,
+    for bad_target in [
+        expected_target_json(&pid, "openai_compat", &scope, rev),
+        serde_json::json!({
+            "provider_id": pid,
+            "protocol": "openrouter",
+            "binding_scope": {
+                "protocol": "openrouter",
+                "canonical_origin": "https://other.example.com:443",
+                "approved_service_path_prefix": "/v1",
+            },
+            "registry_revision": rev,
         }),
-        DESKTOP,
-    );
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(mock.requests().len(), before, "服务不匹配不得外发图片");
-
-    let (status, body) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-edit",
-        &serde_json::json!({
-            "image_data_url": source,
-            "instruction": "加顶帽子",
-            "size": {"width_mm": 40.0, "height_mm": 40.0},
-            "expected_provider": "openai_compat",
-            "expected_base_url": "https://other.example.com/v1",
-        }),
-        DESKTOP,
-    );
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(mock.requests().len(), before);
+        expected_target_json(&pid, "openrouter", &scope, rev + 99),
+    ] {
+        let (status, body) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-edit",
+            &serde_json::json!({
+                "image_data_url": source,
+                "instruction": "加顶帽子",
+                "size": {"width_mm": 40.0, "height_mm": 40.0},
+                "expected_target": bad_target,
+            }),
+            DESKTOP,
+        );
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["detail"]["error_code"], "draw_ai_target_changed");
+    }
+    assert_eq!(mock.requests().len(), before, "目标不匹配不得外发图片");
 }
 
 #[test]
@@ -1478,33 +1577,58 @@ fn ai_parse_instruction_parses_compound_actions_downgrades_invalid_and_redacts_t
 }
 
 #[test]
-fn corrupted_draw_ai_settings_refuses_outbound_requests_without_leaking_key() {
+fn corrupted_registry_and_unbound_slots_refuse_outbound_requests_without_leaking_key() {
     let temp = tempfile::tempdir().unwrap();
     let mock = MockUpstream::start(|_| (200, r#"{"data":[]}"#.to_owned(), 0));
     let service = service_with_db(&temp);
-    configure(&service, &mock.base_url);
 
-    // 破坏 settings.json 中的 draw_ai 段：不得静默回退默认 OpenRouter 并外发旧密钥
-    let settings_path = laser_runtime::settings_store::settings_path(temp.path());
+    // 1) 未绑定槽位且存在旧 draw_ai_api_key + settings.json["draw_ai"] → 409 draw_ai_not_configured 且 0 外发
+    service
+        .runtime_db
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .set_secret("draw_ai_api_key", "sk-legacy-never-send", 1.0)
+        .unwrap();
     std::fs::write(
-        &settings_path,
-        r#"{"draw_ai":{"provider":"corrupted_vendor"}}"#,
+        laser_runtime::settings_store::settings_path(temp.path()),
+        serde_json::json!({
+            "draw_ai": {
+                "enabled": true,
+                "provider": "openrouter",
+                "base_url": mock.base_url,
+                "image_model": "model-a",
+                "svg_model": "model-b"
+            }
+        })
+        .to_string(),
     )
     .unwrap();
-
-    let (status, body) = service.dispatch_json(
+    let (st_unb, body_unb) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-test",
-        &serde_json::json!({"action": "test"}),
+        "/api/draw/ai-parse-instruction",
+        &serde_json::json!({
+            "instruction": "宽改成 80mm",
+            "is_bitmap": false,
+            "surface_only_material": false,
+        }),
         DESKTOP,
     );
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(body["detail"]["error_code"], "invalid_settings");
-    assert_eq!(
-        mock.requests().len(),
-        0,
-        "配置损坏时严禁携带已有密钥向任何远端发请求"
-    );
+    assert_eq!(st_unb, 409, "{body_unb}");
+    assert_eq!(body_unb["detail"]["error_code"], "draw_ai_not_configured");
+    assert_eq!(mock.requests().len(), 0);
+
+    // 2) 绑定账本后破坏 SQLite 绑定范围 JSON → 全部出站请求 fail-closed 400 invalid_settings 且 0 外发
+    let (pid, _, _) = configure(&service, &mock.base_url);
+    service
+        .runtime_db
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .test_execute_batch("UPDATE ai_providers SET binding_scope_json = '{';")
+        .unwrap();
 
     let (status_parse, body_parse) = service.dispatch_json(
         "POST",
@@ -1518,56 +1642,22 @@ fn corrupted_draw_ai_settings_refuses_outbound_requests_without_leaking_key() {
     );
     assert_eq!(status_parse, 400, "{body_parse}");
     assert_eq!(body_parse["detail"]["error_code"], "invalid_settings");
-    assert_eq!(mock.requests().len(), 0);
-
-    // 原 draw_ai 段损坏且已有旧密钥时，直接保存默认 OpenRouter 而不换/不删密钥必须拒绝，杜绝旧密钥留给新服务
-    let (status_save_keep, body_save_keep) = service.dispatch_json(
+    let (status_test, body_test) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({
-            "settings": {
-                "enabled": true,
-                "provider": "openrouter",
-                "base_url": "https://openrouter.ai/api/v1",
-                "image_model": "model-a",
-                "edit_model": "",
-                "svg_model": "model-b",
-            }
-        }),
+        "/api/ai/providers/test",
+        &serde_json::json!({"provider_id": pid}),
         DESKTOP,
     );
-    assert_eq!(status_save_keep, 400, "{body_save_keep}");
-    assert_eq!(body_save_keep["detail"]["error_code"], "invalid_settings");
-
-    // 仅传新密钥而不修复损坏的 draw_ai 段也必须拒绝
-    let (status_key_only, body_key_only) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({"api_key": "sk-new-only"}),
-        DESKTOP,
+    assert_eq!(status_test, 500, "{body_test}");
+    assert_eq!(
+        body_test["detail"]["error_code"],
+        "registry_corrupted_or_inconsistent"
     );
-    assert_eq!(status_key_only, 400, "{body_key_only}");
-    assert_eq!(body_key_only["detail"]["error_code"], "invalid_settings");
-
-    // 同时传入有效新配置与新密钥（或显式 delete_api_key）允许安全恢复
-    let (status_recover, body_recover) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &serde_json::json!({
-            "settings": {
-                "enabled": true,
-                "provider": "openrouter",
-                "base_url": mock.base_url,
-                "image_model": "model-a",
-                "edit_model": "",
-                "svg_model": "model-b",
-            },
-            "api_key": "sk-fresh-recovered-key",
-        }),
-        DESKTOP,
+    assert_eq!(
+        mock.requests().len(),
+        0,
+        "账本损坏时严禁携带已有密钥向任何远端发请求"
     );
-    assert_eq!(status_recover, 200, "{body_recover}");
-    assert_eq!(body_recover["result"]["has_key"], true);
 }
 
 #[test]
@@ -1700,26 +1790,34 @@ fn draw_ai_text_and_images_handle_thinking_max_completion_gpt_image_and_http_200
     });
 
     let service = service_with_db(&temp);
-    let save_compat = |image_model: &str, svg_model: &str| {
+    let (pid, scope, mut rev) = configure_provider(
+        &service,
+        "openai_compat",
+        &mock.base_url,
+        "sk-test-compat-key",
+        "gpt-image-2.6-flare",
+        Some("gpt-image-2.6-flare"),
+        "think-model-unique-1",
+    );
+    let mut rebind_compat_image = |image_model: &str| {
         let (st, b) = service.dispatch_json(
-            "POST",
-            "/api/draw/ai-settings",
+            "PUT",
+            "/api/ai/slots/draw_image",
             &serde_json::json!({
-                "settings": {
-                    "enabled": true,
-                    "provider": "openai_compat",
-                    "base_url": mock.base_url,
-                    "image_model": image_model,
-                    "edit_model": image_model,
-                    "svg_model": svg_model,
+                "binding": {
+                    "mode": "registry_ref",
+                    "provider_id": pid,
+                    "model_id": image_model,
+                    "expected_binding_scope": scope,
+                    "extras": {"edit_model_id": image_model},
                 },
-                "api_key": "sk-test-compat-key",
+                "expected_registry_revision": rev,
             }),
             DESKTOP,
         );
         assert_eq!(st, 200, "{b}");
+        rev = b["result"]["registry_revision"].as_u64().unwrap();
     };
-    save_compat("gpt-image-2.6-flare", "think-model-unique-1");
 
     // 1) ai-parse-instruction：不带 temperature，512 起步，400 max_tokens 切 max_completion_tokens，
     //    并正确解析数组 content + 剥离 <think>
@@ -1768,17 +1866,17 @@ fn draw_ai_text_and_images_handle_thinking_max_completion_gpt_image_and_http_200
     let r_len = &reqs[before + 1].body;
     assert_eq!(r_len["max_completion_tokens"], 2048);
 
-    // 3) HTTP 200 内嵌 error：测试连接和指令解析均返回 502 draw_ai_upstream_failed（绝不误报可用或升级重绘）
+    // 3) HTTP 200 内嵌 error：测试连接和指令解析均返回 502（绝不误报可用或升级重绘）
     *mode.lock().unwrap() = "http_200_error".to_owned();
     call_idx.store(0, Ordering::SeqCst);
     let (st_test, body_test) = service.dispatch_json(
         "POST",
-        "/api/draw/ai-test",
-        &serde_json::json!({"action": "test"}),
+        "/api/ai/providers/test",
+        &serde_json::json!({"provider_id": pid}),
         DESKTOP,
     );
     assert_eq!(st_test, 502, "{body_test}");
-    assert_eq!(body_test["detail"]["error_code"], "draw_ai_upstream_failed");
+    assert_eq!(body_test["detail"]["error_code"], "provider_test_failed");
     let (st_parse, body_parse) = service.dispatch_json(
         "POST",
         "/api/draw/ai-parse-instruction",
@@ -1841,7 +1939,7 @@ fn draw_ai_text_and_images_handle_thinking_max_completion_gpt_image_and_http_200
     );
 
     // 6) 未知兼容生图模型遇 400 Unknown parameter response_format → 去参重试 1 次成功；500 绝不重试防重复计费
-    save_compat("custom-flux-proxy", "think-model-unique-1");
+    rebind_compat_image("custom-flux-proxy");
     *mode.lock().unwrap() = "compat_resp_fmt_retry".to_owned();
     call_idx.store(0, Ordering::SeqCst);
     let before = mock.requests().len();
@@ -1894,8 +1992,7 @@ fn draw_ai_text_and_images_handle_thinking_max_completion_gpt_image_and_http_200
             "image_data_url": draw_png_placeholder(),
             "instruction": "加一顶帽子",
             "size": {"width_mm": 40.0, "height_mm": 40.0},
-            "expected_provider": "openai_compat",
-            "expected_base_url": mock.base_url,
+            "expected_target": expected_target_json(&pid, "openai_compat", &scope, rev),
         }),
         DESKTOP,
     );
@@ -1911,8 +2008,8 @@ fn draw_ai_text_and_images_handle_thinking_max_completion_gpt_image_and_http_200
         *mode.lock().unwrap() = ok_mode.to_owned();
         let (st, b) = service.dispatch_json(
             "POST",
-            "/api/draw/ai-test",
-            &serde_json::json!({"action": "test"}),
+            "/api/ai/providers/test",
+            &serde_json::json!({"provider_id": pid}),
             DESKTOP,
         );
         assert_eq!(st, 200, "{ok_mode} 不应被误杀：{b}");
@@ -1925,12 +2022,12 @@ fn draw_ai_text_and_images_handle_thinking_max_completion_gpt_image_and_http_200
         *mode.lock().unwrap() = err_mode.to_owned();
         let (st, b) = service.dispatch_json(
             "POST",
-            "/api/draw/ai-test",
-            &serde_json::json!({"action": "test"}),
+            "/api/ai/providers/test",
+            &serde_json::json!({"provider_id": pid}),
             DESKTOP,
         );
         assert_eq!(st, 502, "{err_mode} 必须被拒收：{b}");
-        assert_eq!(b["detail"]["error_code"], "draw_ai_upstream_failed");
+        assert_eq!(b["detail"]["error_code"], "provider_test_failed");
     }
 
     // 9) summary_only 非 2xx 过程记录仅附白名单 error_code，不含提示词与上游原文

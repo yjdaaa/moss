@@ -1,5 +1,3 @@
-pub(crate) const JEV_API_KEY_SECRET: &str = laser_runtime::jev_feedback::JEV_API_KEY_SECRET;
-pub(crate) const DEFAULT_JEV_ENDPOINT: &str = laser_runtime::jev_feedback::DEFAULT_JEV_ENDPOINT;
 pub(crate) const JEV_MODEL: &str = laser_runtime::jev_feedback::DEFAULT_JEV_MODEL;
 
 pub(crate) fn normalize_mcp_endpoint(value: &str) -> Option<String> {
@@ -138,17 +136,6 @@ pub(crate) fn update_runtime_settings(
             Ok(())
         },
     )
-}
-
-pub(crate) fn mask_secret(value: &str) -> String {
-    let value = value.trim();
-    let char_count = value.chars().count();
-    if char_count <= 8 {
-        return "••••••••".to_owned();
-    }
-    let prefix: String = value.chars().take(5).collect();
-    let suffix: String = value.chars().skip(char_count - 4).collect();
-    format!("{prefix}••••••••{suffix}")
 }
 
 fn scrub_telemetry_str(text: &str, endpoints: &[&str]) -> String {

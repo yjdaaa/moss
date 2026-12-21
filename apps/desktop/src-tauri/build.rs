@@ -90,7 +90,6 @@ fn main() {
         "voice_builtin_models_test",
         "voice_managed_clone",
         "voice_builtin_models_list",
-        "voice_builtin_models_save",
         // 内置语音服务的本地模型（NV6）
         "voice_local_save",
         "voice_local_model_download",

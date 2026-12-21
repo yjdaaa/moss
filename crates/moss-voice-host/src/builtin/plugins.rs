@@ -107,7 +107,7 @@ impl BuiltinVoice {
             Some((c, _)) => {
                 // Colab 不带原生联网；8 秒无输出切到的备用大模型若自带联网，那一轮会联网（n211 / Phase 4 兼容统一账本）
                 let fallback = self
-                    .resolve_voice_llm(&full, Some(&(c.clone(), String::new())))
+                    .resolve_voice_llm(Some(&(c.clone(), String::new())))
                     .ok()
                     .flatten()
                     .and_then(|resolved| resolved.fallback)
@@ -129,7 +129,7 @@ impl BuiltinVoice {
                     "fallback_search": fallback,
                 })
             }
-            None => match self.resolve_voice_llm(&full, None).ok().flatten() {
+            None => match self.resolve_voice_llm(None).ok().flatten() {
                 Some(resolved) => {
                     let vendor = moss_voice_providers::openai::web_search_vendor_label(
                         &resolved.url,
@@ -343,8 +343,7 @@ impl BuiltinVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moss_voice::models::ProviderKind;
-    use moss_voice::settings::{BuiltinModels, BuiltinProvider};
+    use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -352,29 +351,41 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let settings_path = temp.path().join("settings.json");
         let secret_url = "https://dashscope.aliyuncs.com/compatible-mode/v1";
-        moss_voice::settings::save(
-            &settings_path,
-            &moss_voice::VoiceSettings {
-                builtin_models: BuiltinModels {
-                    llm: Some(BuiltinProvider {
-                        kind: ProviderKind::Openai,
-                        url: secret_url.into(),
-                        model: "qwen-plus".into(),
-                        voice: String::new(),
-                        prompt_text: String::new(),
-                        speed: 1.0,
-                    }),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        )
-        .unwrap();
 
         let host = Arc::new(
             laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
         );
-        let builtin = init(Some(host)).0.unwrap();
+        let (p_ds, scope_ds, _) = super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::DashScope,
+            secret_url,
+            Some("sk-ds-search"),
+            "qwen-plus",
+            SlotExtras::default(),
+        );
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceAsr,
+            ProviderProtocolFamily::LocalGateway,
+            "http://127.0.0.1:9/v1",
+            None,
+            "whisper-1",
+            SlotExtras::default(),
+        );
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceTts,
+            ProviderProtocolFamily::EdgeTts,
+            ProviderProtocolFamily::EdgeTts.default_base_url(),
+            None,
+            "edge-tts",
+            SlotExtras {
+                voice: Some("zh-CN-XiaoxiaoNeural".into()),
+                ..Default::default()
+            },
+        );
+        let builtin = init(Some(host.clone())).0.unwrap();
         assert!(!builtin.llm_web_search_enabled.load(Ordering::Acquire));
 
         let initial = builtin.plugins_status();
@@ -409,33 +420,6 @@ mod tests {
             .unwrap();
         assert_eq!(saved_off["settings"]["llm_web_search"], false);
         assert!(!builtin.llm_web_search_enabled.load(Ordering::Acquire));
-        let stale_models = BuiltinModels {
-            llm: Some(BuiltinProvider {
-                kind: ProviderKind::Openai,
-                url: secret_url.into(),
-                model: "qwen-plus".into(),
-                voice: String::new(),
-                prompt_text: String::new(),
-                speed: 1.0,
-            }),
-            asr: Some(BuiltinProvider {
-                kind: ProviderKind::Openai,
-                url: "http://127.0.0.1:9/v1".into(),
-                model: "whisper-1".into(),
-                voice: String::new(),
-                prompt_text: String::new(),
-                speed: 1.0,
-            }),
-            tts: Some(BuiltinProvider {
-                kind: ProviderKind::Edge,
-                url: String::new(),
-                model: "edge-tts".into(),
-                voice: "zh-CN-XiaoxiaoNeural".into(),
-                prompt_text: String::new(),
-                speed: 1.0,
-            }),
-            ..Default::default()
-        };
         moss_voice::settings::update_voice(&settings_path, |s| {
             s.builtin_plugins.llm_web_search = true;
             Ok(())
@@ -445,7 +429,6 @@ mod tests {
         let timers = Arc::new(moss_voice_server::TimerStore::new());
         let _ = builtin
             .conversation(
-                &stale_models,
                 &mut local,
                 &moss_voice::settings::BuiltinLocal::default(),
                 None,
@@ -458,15 +441,15 @@ mod tests {
         );
 
         // 切为不支持原生联网的 DeepSeek 官方 API 时，supported 置为 false
-        moss_voice::settings::update_voice(&settings_path, |s| {
-            s.builtin_models.llm_profiles.clear();
-            if let Some(llm) = s.builtin_models.llm.as_mut() {
-                llm.url = "https://api.deepseek.com/v1".into();
-                llm.model = "deepseek-chat".into();
-            }
-            Ok(())
-        })
-        .unwrap();
+        super::super::registry_bridge::test_bind_quick_slot(
+            &host,
+            ModelSlotKind::VoiceLlm,
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.deepseek.com/v1",
+            Some("sk-ds-deepseek"),
+            "deepseek-chat",
+            SlotExtras::default(),
+        );
         let deepseek_status = builtin.plugins_status();
         assert_eq!(deepseek_status["llm_native_search"]["configured"], true);
         assert_eq!(deepseek_status["llm_native_search"]["supported"], false);
@@ -476,13 +459,9 @@ mod tests {
             "deepseek-chat"
         );
 
-        // Colab 接管时如实说明：Colab 不联网，备用云端大模型自带联网才写 fallback_search（n211）
+        // Colab 接管时如实说明：Colab 不联网，备用云端大模型已绑定且自带联网才写 fallback_search（n211）
+        super::super::registry_bridge::test_unbind_registry_slot(&host, ModelSlotKind::VoiceLlm);
         moss_voice::settings::update_voice(&settings_path, |s| {
-            s.builtin_models.llm_profiles.clear();
-            if let Some(llm) = s.builtin_models.llm.as_mut() {
-                llm.url = secret_url.into();
-                llm.model = "qwen-plus".into();
-            }
             s.builtin_colab.enabled = true;
             s.builtin_colab.url = "https://colab-tunnel.example.com/v1".into();
             Ok(())
@@ -493,16 +472,20 @@ mod tests {
             db.set_secret(moss_voice::colab::COLAB_SECRET_NAME, "colab-key", 1.0)
                 .unwrap();
         }
-        let colab_no_key = builtin.plugins_status();
-        assert_eq!(colab_no_key["llm_native_search"]["supported"], false);
+        let colab_unbound = builtin.plugins_status();
+        assert_eq!(colab_unbound["llm_native_search"]["supported"], false);
         assert!(
-            colab_no_key["llm_native_search"]["fallback_search"].is_null(),
-            "备用云端没有密钥时不会接手"
+            colab_unbound["llm_native_search"]["fallback_search"].is_null(),
+            "备用云端槽位未绑定时不会接手"
         );
-        {
-            let db = builtin.host.db.lock().unwrap();
-            db.set_secret("voice.llm.main", "sk-cloud", 1.0).unwrap();
-        }
+        super::super::registry_bridge::test_bind_registry_slot(
+            &host,
+            ModelSlotKind::VoiceLlm,
+            &p_ds,
+            "qwen-plus",
+            scope_ds,
+            SlotExtras::default(),
+        );
         let colab = builtin.plugins_status();
         assert_eq!(colab["llm_native_search"]["supported"], false);
         assert_eq!(

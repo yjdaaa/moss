@@ -394,43 +394,6 @@ pub(crate) async fn post_json_async(
     send_and_read_json(req, max_bytes, deadline, target.timeout_secs, true).await
 }
 
-/// 异步 GET JSON 通用发送（供旧 `/api/draw/ai-test` 复用，保留精确 `DrawAiErrorCode` 且可随时取消）。
-pub(crate) async fn get_json_async(
-    url: &str,
-    protocol: ProviderProtocolFamily,
-    api_key: Option<&str>,
-    max_bytes: usize,
-    deadline: Instant,
-    timeout_secs: u64,
-) -> Result<Value, DrawAiError> {
-    match protocol {
-        ProviderProtocolFamily::TypeSafe => {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::InvalidSettings,
-                "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板旧接口探测",
-            ));
-        }
-        ProviderProtocolFamily::DoubaoWs
-        | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::InvalidSettings,
-                "专用语音协议不支持画板旧接口 HTTP 探测",
-            ));
-        }
-        ProviderProtocolFamily::OpenRouter
-        | ProviderProtocolFamily::OpenAiCompat
-        | ProviderProtocolFamily::DashScope
-        | ProviderProtocolFamily::GeminiNative
-        | ProviderProtocolFamily::LocalGateway => {}
-    }
-    let client = build_async_pinned_client(url, deadline, timeout_secs, true).await?;
-    let req = apply_protocol_auth(client.get(url), protocol, api_key)?;
-    send_and_read_json(req, max_bytes, deadline, timeout_secs, true)
-        .await
-        .map_err(AsyncReadError::into_draw_error)
-}
-
 /// 使用已锁定地址的异步客户端发起 GET JSON 探测（供 `/api/ai/providers/test` 在锁外发网并支持实时断连取消）。
 pub(crate) async fn async_probe_get_with_client(
     client: &reqwest::Client,

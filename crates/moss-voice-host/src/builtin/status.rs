@@ -128,37 +128,6 @@ impl BuiltinVoice {
                 .and_then(|db| db.get_secret(name).ok().flatten())
                 .is_some_and(|value| !value.is_empty())
         };
-        let jev_legacy_key = key_set("jev_api_key");
-        let (jev_profiles_list, jev_active_id) =
-            super::settings::effective_jev_cloud_profiles(&settings, jev_legacy_key);
-        let jev_profile_has_key = |pid: &str, url: &str| {
-            key_set(&moss_voice::settings::jev_profile_secret_name(pid))
-                || (jev_active_id.as_deref() == Some(pid)
-                    && laser_runtime::jev_feedback::CloudJevOrigin::classify(url)
-                        .allows_legacy_global_jev_key()
-                    && jev_legacy_key)
-        };
-        let active_jev_cloud = jev_active_id
-            .as_deref()
-            .and_then(|aid| jev_profiles_list.iter().find(|p| p.id == aid));
-        let jev_key_configured = active_jev_cloud
-            .map(|p| jev_profile_has_key(&p.id, &p.url))
-            .unwrap_or(jev_legacy_key);
-        let jev_cloud_url = active_jev_cloud
-            .map(|p| p.url.clone())
-            .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
-        let jev_profiles_json: Vec<Value> = jev_profiles_list
-            .iter()
-            .map(|p| {
-                serde_json::json!({
-                    "id": p.id,
-                    "name": p.name,
-                    "url": p.url,
-                    "model": p.model,
-                    "key_set": jev_profile_has_key(&p.id, &p.url),
-                })
-            })
-            .collect();
         let colab_key_configured = key_set(moss_voice::colab::COLAB_SECRET_NAME);
         let colab_active = settings.builtin_colab.active(colab_key_configured);
         let raw_settings = laser_runtime::settings_store::read(&self.settings_file());
@@ -168,10 +137,6 @@ impl BuiltinVoice {
             |id| self.models.path_if_installed(id).is_some(),
         )
         .ok();
-        let openrouter_llm_key_set = feedback_cfg
-            .as_ref()
-            .is_some_and(|cfg| cfg.reusable_openrouter_llm_key_available);
-        let models = builtin::status_view(&settings.builtin_models, key_set);
         drop(db);
         let (ws_port, http_port) = view
             .as_ref()
@@ -194,7 +159,7 @@ impl BuiltinVoice {
         let voice_jev_binding_mode = registry_bindings
             .get("voice_jev")
             .and_then(|v| v.get("binding_mode").and_then(Value::as_str))
-            .unwrap_or("legacy_standalone");
+            .unwrap_or("unbound");
         // 运行中显示实际模式；未运行时显示下次启动的模式
         let mode = match &view {
             Some(view) => serde_json::to_value(view.mode).unwrap_or_default(),
@@ -361,7 +326,6 @@ impl BuiltinVoice {
                 .into_iter()
                 .map(|ip| format!("http://{ip}:{http_port}/xiaozhi/ota/"))
                 .collect::<Vec<_>>(),
-            "models": models,
             "registry_bindings": registry_bindings,
             "voice_sync": self.host.api_service.voice_sync_snapshot(),
             "jev": {
@@ -369,14 +333,13 @@ impl BuiltinVoice {
                 "endpoint": if is_local_jev {
                     moss_voice::models::DEFAULT_LOCAL_LAYA_DECISIONS_URL.to_owned()
                 } else {
-                    jev_cloud_url.clone()
+                    self.resolve_cloud_voice_jev()
+                        .ok()
+                        .flatten()
+                        .map(|r| r.endpoint)
+                        .unwrap_or_default()
                 },
-                "url": jev_cloud_url,
                 "model": settings.builtin_local.jev_model,
-                "active_id": jev_active_id,
-                "profiles": jev_profiles_json,
-                "key_set": jev_key_configured,
-                "openrouter_llm_key_set": openrouter_llm_key_set,
                 "local_installed": local_jev_installed,
                 "voice_enabled": settings.builtin_local.jev_filter_enabled,
                 "feedback_enabled": jev_feedback_enabled,
@@ -399,7 +362,7 @@ impl BuiltinVoice {
                     "active": colab_active,
                     "cli": self.colab_cli_status(),
                 },
-                "jev_key_configured": voice_jev_registry_ready || jev_key_configured || (laser_runtime::jev_feedback::CloudJevOrigin::classify(&jev_cloud_url).is_openrouter() && openrouter_llm_key_set) || active_local_jev_installed,
+                "jev_key_configured": voice_jev_registry_ready || active_local_jev_installed,
                 "default_mirror": local_models::DEFAULT_BASE,
                 "models_dir": self.models.write_root_for(models_dir_ref).to_string_lossy(),
                 "onejev_env": onejev_env,
@@ -739,7 +702,6 @@ impl BuiltinVoice {
             "running": status["running"],
             "mode": status["mode"],
             "ports": { "ws": status["ws_port"], "http": status["http_port"] },
-            "models": status["models"],
             "jev": status["jev"],
             "local": {
                 "ready": status["local"]["ready"],

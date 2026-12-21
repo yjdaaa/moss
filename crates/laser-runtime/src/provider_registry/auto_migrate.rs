@@ -1,20 +1,21 @@
 //! 启动一次性先备份后事务的旧配置自动迁移（`Uninitialized` → 统一模型供应商账本）。
 //!
 //! 关键安全与原子性不变量：
-//! 1. **严格锁序**：遵循全仓四级锁序 `draw_ai_config_lock` (L1) → `registry_write_lock` (L2)
-//!    → `RuntimeDb` (L3) → `settings_store` (L4)。调用方须按 L2 → L3 先持有
-//!    [`super::registry_write_lock`] 再锁 `RuntimeDb` 传入 `&RuntimeDb`；本函数内部绝不二次加锁 L2，
-//!    仅按需在 L3 之内获取 L4（`settings_store::lock`）读取与原子备份 `settings.json`；
+//! 1. **严格锁序**：遵循全仓三级锁序：① `registry_write_lock` → ② `RuntimeDb` → ③ `settings_store`
+//!    （`draw_ai_config_lock` 已退役）。调用方须按 ① → ② 先持有 [`super::registry_write_lock`]
+//!    再锁 `RuntimeDb` 传入 `&RuntimeDb`；本函数内部绝不二次加锁 ①，仅按需在 ② 之内获取 ③
+//!    （`settings_store::lock`）读取与原子备份 `settings.json`；
 //! 2. **O(1) 幂等门禁**：仅在 `evaluate_registry_lifecycle(db)? == RegistryLifecycleState::Uninitialized`
-//!    且存在可迁移云端/外部旧配置时执行；`RegistryActive` / `ExplicitLegacy` 直接跳过（0 读盘、0 写库），
+//!    且存在可迁移云端/外部旧配置时执行；`RegistryActive` 直接跳过（0 读盘、0 写库），
 //!    `CorruptedOrInconsistent` 直接返回 `Err` fail-closed；
 //! 3. **先原子备份再写库**：若 `<settings_root>/settings.json` 存在，先原子备份到
 //!    `<settings_root>/settings.json.pre-registry-bak`（若原始备份已存在则绝不覆盖；
-//!    若创建/同步备份失败立即中止迁移并返回错误，绝不写库，保持 `Uninitialized` 可读回退）；
+//!    若创建/同步备份失败立即中止迁移并返回错误，绝不写库，保持 `Uninitialized`）；
 //! 4. **单一事务原子提交**：在单次 `BEGIN IMMEDIATE` SQLite 事务内写入 `ai_registry_meta`、
 //!    `ai_providers`、`ai_slots` 与 `app_secrets`，任意失败整笔回滚；
-//! 5. **范围边界**：复用于 `legacy_import.rs` 的解析与聚类助手（覆盖旧 HTTP + `doubao` + `edge` + `gpt_sovits`），
-//!    绝不将本地推理引擎 `local_*` 或临时接管 `builtin_colab` 写入云端账本；保留未就绪槽位为 `LegacyStandalone`。
+//! 5. **范围边界**：复用 `legacy_import.rs` 的解析与聚类助手（覆盖旧 HTTP + `doubao` + `edge` + `gpt_sovits`），
+//!    绝不将本地推理引擎 `local_*` 或临时接管 `builtin_colab` 写入云端账本；仅在旧设置 `draw_ai.enabled == true`
+//!    时绑定 `draw_image` / `draw_text` 槽（供应商记录照常创建）；未就绪槽位保持为 `Unbound`。
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -53,7 +54,7 @@ pub const LEGACY_SETTINGS_BACKUP_FILE_NAME: &str = "settings.json.pre-registry-b
 /// 启动一次性自动迁移的结构化返回结果（不含任何密钥或本机完整路径）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AutoMigrateOutcome {
-    /// 账本已处于 `RegistryActive` 或 `ExplicitLegacy`（O(1) 幂等跳过，未读盘、未改库）。
+    /// 账本已处于 `RegistryActive`（O(1) 幂等跳过，未读盘、未改库）。
     SkippedAlreadyInitialized {
         lifecycle: RegistryLifecycleState,
         registry_revision: u64,
@@ -126,8 +127,9 @@ fn plan_auto_migrate_slot_bindings(
 ) -> Vec<PlannedSlotBinding> {
     let mut planned = Vec::new();
 
-    // 1. draw_image & draw_text
+    // 1. draw_image & draw_text（仅当旧设置 draw_ai.enabled == true 时才绑定槽位；供应商记录照常创建）
     if let Some(ref draw) = proj.draw_ai
+        && draw.enabled
         && let Some(idx) = find_candidate_for_source(candidates, "draw_ai")
     {
         let cand = &candidates[idx];
@@ -424,15 +426,15 @@ fn ensure_atomic_settings_backup(
 
 /// 启动一次性、先原子备份后单一 SQLite 事务的旧配置自动迁移。
 ///
-/// 锁序归属（遵循全仓四级锁序 L2 → L3 → L4）：
-/// - 调用方须先获取 L2（[`super::registry_write_lock`]）再锁 L3（`Mutex<RuntimeDb>`）传入 `&RuntimeDb`；
-/// - 本函数内部不再二次加锁 L2，仅按需在锁内获取 L4（`settings_store::lock`）读取并原子备份 `settings.json`。
+/// 锁序归属（遵循全仓三级锁序：① `registry_write_lock` → ② `RuntimeDb` → ③ `settings_store`）：
+/// - 调用方须先获取 ①（[`super::registry_write_lock`]）再锁 ②（`Mutex<RuntimeDb>`）传入 `&RuntimeDb`；
+/// - 本函数内部不再二次加锁 ①，仅按需在锁内获取 ③（`settings_store::lock`）读取并原子备份 `settings.json`。
 pub fn auto_migrate_legacy_to_registry(
     db: &RuntimeDb,
     settings_root: &Path,
     now_ms: i64,
 ) -> Result<AutoMigrateOutcome, ProviderRegistryError> {
-    // 1. O(1) 生命周期门禁：损坏库 fail-closed；已初始化（RegistryActive / ExplicitLegacy）零读盘零写库跳过
+    // 1. O(1) 生命周期门禁：损坏库 fail-closed；已初始化（RegistryActive）零读盘零写库跳过
     let meta = evaluate_registry_lifecycle(db)?;
     if meta.lifecycle != RegistryLifecycleState::Uninitialized {
         return Ok(AutoMigrateOutcome::SkippedAlreadyInitialized {
@@ -444,7 +446,7 @@ pub fn auto_migrate_legacy_to_registry(
     let now_u64 = u64::try_from(now_ms).unwrap_or(0);
     let settings_file = settings_store::settings_path(settings_root);
 
-    // 2. 持有 L4 settings_store 锁：确保解析快照与备份字节严格一致，不与并发设置保存竞态
+    // 2. 持有 ③ settings_store 锁：确保解析快照与备份字节严格一致，不与并发设置保存竞态
     let _settings_guard = settings_store::lock(&settings_file);
     let (raw_settings_bytes, settings_map) = match std::fs::read(&settings_file) {
         Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => (Some(bytes), Map::new()),

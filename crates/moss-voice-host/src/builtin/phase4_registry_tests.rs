@@ -230,7 +230,6 @@ fn assertion_a11_vision_auth_tracker_a_b_a_monotonic_and_probe_cache_scope_isola
         origin_kind: "registry:openai_compat".into(),
         binding_scope: "openai_compat|https://relay.example.test:443|".into(),
         key_revision: 1,
-        is_registry: true,
     };
     let ep_acct_b = ResolvedVisionEndpoint {
         api_key: Some("sk-reg-b".into()),
@@ -252,9 +251,9 @@ fn assertion_a11_vision_auth_tracker_a_b_a_monotonic_and_probe_cache_scope_isola
     );
 }
 
-/// 验证语音 5 槽接入、来源优先级（Colab 接管/退出不叠两层备用）、所有消费方切换与旧写接口 `409 slot_bound_to_registry`。
+/// 验证语音 5 槽接入、来源优先级（Colab 接管/退出不叠两层备用）、所有消费方切换与视觉云端字段不可经旧入口改写。
 #[test]
-fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
+fn voice_five_slots_precedence_colab_takeover_exit_and_vision_cloud_field_guard() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
@@ -362,20 +361,22 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
         rev,
     );
 
-    let asr = builtin
-        .resolve_cloud_voice_asr(&builtin.settings(), &[])
-        .unwrap()
-        .unwrap()
-        .0;
+    let asr = builtin.resolve_cloud_voice_asr(&[]).unwrap().unwrap().0;
     let text = crate::block_on(asr.transcribe(&[0; 320], 16000)).unwrap();
     assert_eq!(text, "测试通过");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     assert!(bodies.lock().unwrap()[0].contains("whisper-1"));
     stop.store(true, Ordering::Release);
     handle.join().unwrap();
-    // 1) 状态视图与 chat_ready 全部按统一账本就绪
+    // 1) 状态视图与 chat_ready 全部按统一账本就绪，且旧 models 与 jev 云端密钥字段已彻底移除
     let st = builtin.status();
     assert_eq!(st["mode"], "chat");
+    assert!(st.get("models").is_none(), "status 不得再返回顶层 models");
+    assert!(st["jev"].get("url").is_none());
+    assert!(st["jev"].get("active_id").is_none());
+    assert!(st["jev"].get("profiles").is_none());
+    assert!(st["jev"].get("key_set").is_none());
+    assert!(st["jev"].get("openrouter_llm_key_set").is_none());
     assert_eq!(st["local"]["ready"]["llm"], true);
     assert_eq!(st["local"]["ready"]["asr"], true);
     assert_eq!(st["local"]["ready"]["tts"], true);
@@ -398,56 +399,43 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
     assert_eq!(pst["llm_native_search"]["model"], "qwen-plus");
     assert_eq!(pst["llm_native_search"]["supported"], true);
 
-    // 3) 旧接口写入已绑定槽位必须返回 409 slot_bound_to_registry
-    let llm_err = builtin
-        .models_save(&ModelsInput::default(), &[Section::Llm])
-        .unwrap_err();
-    assert_eq!(llm_err.status, 409);
-    assert_eq!(llm_err.code, "slot_bound_to_registry");
-
-    let asr_err = builtin
-        .models_save(&ModelsInput::default(), &[Section::Asr])
-        .unwrap_err();
-    assert_eq!(asr_err.status, 409);
-    assert_eq!(asr_err.code, "slot_bound_to_registry");
-
-    let tts_err = builtin
-        .models_save(&ModelsInput::default(), &[Section::Tts])
-        .unwrap_err();
-    assert_eq!(tts_err.status, 409);
-    assert_eq!(tts_err.code, "slot_bound_to_registry");
-
-    let vis_err = builtin
+    // 3) vision_save 仅允许保存开关/来源/本地模型等本地字段，云端字段一律覆回已保存旧值且不写旧密钥；
+    //    Jev 语音开关改走 local_save
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_vision.url = "https://preserved-vision.example/v1".into();
+        s.builtin_vision.model = "preserved-vl".into();
+        Ok(())
+    })
+    .unwrap();
+    builtin
         .vision_save(&json!({
-            "settings": { "enabled": true, "source": "dedicated", "url": "https://other.example/v1", "model": "vl", "local_model": "" },
+            "api_key": "sk-legacy-hijack",
+            "settings": { "enabled": true, "source": "dedicated", "url": "https://other.example/v1", "model": "vl-hijack", "local_model": "" },
             "key": { "action": "set", "value": "sk-legacy-hijack" },
         }))
-        .unwrap_err();
-    assert_eq!(vis_err.status, 409);
-    assert_eq!(vis_err.code, "slot_bound_to_registry");
+        .expect("vision_save 应保留有效视觉开关与来源并忽略云端字段");
+    let saved_vis = builtin.settings().builtin_vision;
+    assert!(saved_vis.enabled);
+    assert_eq!(saved_vis.url, "https://preserved-vision.example/v1");
+    assert_eq!(saved_vis.model, "preserved-vl");
+    assert!(
+        host.db
+            .lock()
+            .unwrap()
+            .get_secret("voice.vision.main")
+            .unwrap()
+            .is_none(),
+        "vision_save 绝不得写入旧视觉密钥"
+    );
 
-    let jev_clear_err = builtin.jev_save(None, true).unwrap_err();
-    assert_eq!(jev_clear_err.status, 409);
-    assert_eq!(jev_clear_err.code, "slot_bound_to_registry");
-
-    let jev_write_err = builtin
-        .jev_save(
-            Some(&json!({ "url": "https://openrouter.ai/api/v1/chat/completions", "api_key": "sk-or-old", "model": "typesafe/jev-3-mini-20260409" })),
-            false,
-        )
-        .unwrap_err();
-    assert_eq!(jev_write_err.status, 409);
-    assert_eq!(jev_write_err.code, "slot_bound_to_registry");
-
-    // 仅切 Jev 开关不改云端凭据 -> 允许通过
     builtin
-        .jev_save(Some(&json!({ "voice_enabled": true })), false)
-        .expect("仅切换 Jev 开关应放行");
+        .local_save(&json!({ "jev_filter_enabled": true }))
+        .expect("经 local_save 切换 Jev 语音筛选开关应放行");
 
     // 4) 来源优先级：Colab 接管时主模型为 Colab、单层备用为非 Colab 主槽（不叠两层），退出 Colab 后恢复账本主备
     let settings = builtin.settings();
     let normal_llm = builtin
-        .resolve_voice_llm(&settings, None)
+        .resolve_voice_llm(None)
         .unwrap()
         .expect("非 Colab 态应解析出统一账本 voice_llm");
     assert_eq!(normal_llm.model, "qwen-plus");
@@ -468,7 +456,7 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
         "sk-colab-token".to_owned(),
     );
     let colab_llm = builtin
-        .resolve_voice_llm(&settings, Some(&fake_colab))
+        .resolve_voice_llm(Some(&fake_colab))
         .unwrap()
         .expect("Colab 激活应接管主模型");
     assert_eq!(colab_llm.model, "qwen3-colab-32b");
@@ -482,7 +470,6 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_legacy_409_guards() {
     let mut local_parts = LocalParts::default();
     let built = builtin
         .conversation(
-            &settings.builtin_models,
             &mut local_parts,
             &settings.builtin_local,
             None,
@@ -896,14 +883,22 @@ fn fix1_auto_vision_invalid_registry_slot_fails_closed_without_dialog_fallback()
         save_err.message
     );
 
-    // 3) vision_test_draft Auto 模式同样拒绝回退到对话模型，且对话桩收到 0 次请求
+    // 3) vision_test 仅接受空输入，Auto 槽失效时同样拒绝回退到对话模型且对话桩收到 0 次请求；
+    //    非空草稿输入直接 400 拒绝
+    let test_err = builtin.vision_test(None).unwrap_err();
+    assert_eq!(test_err.status, 409);
+    assert!(
+        test_err.message.contains("统一供应商账本") || test_err.message.contains("已停用"),
+        "unexpected error: {}",
+        test_err.message
+    );
     let draft_err = builtin
         .vision_test(Some(&json!({
             "settings": { "enabled": true, "source": "auto", "url": "", "model": "", "local_model": "" },
-            "key": { "action": "keep" },
         })))
         .unwrap_err();
     assert_eq!(draft_err.status, 400);
+    assert_eq!(draft_err.code, "vision_invalid");
     assert_eq!(
         dialog_hits.load(Ordering::SeqCst),
         0,
@@ -1616,7 +1611,7 @@ fn fix7_and_fix8_real_e2e_a11_desktop_factory_running_server_and_reverse_leak() 
 
     // 预先把 A 与 B 标为支持看图，确保正向测试里 keep_in_history() 为 true
     let settings_a = builtin.settings();
-    let (_, ep_a) = BuiltinVoice::resolve_vision_registry_and_legacy_endpoints(&host, &settings_a);
+    let (_, ep_a) = BuiltinVoice::resolve_vision_slot_endpoints(&host, &settings_a);
     let probe_a = ep_a.as_ready().expect("A 态对话端点应有效").probe_key();
     builtin
         .vision_probe_cache
@@ -1659,7 +1654,7 @@ fn fix7_and_fix8_real_e2e_a11_desktop_factory_running_server_and_reverse_leak() 
         rev,
     );
     let settings_b = builtin.settings();
-    let (_, ep_b) = BuiltinVoice::resolve_vision_registry_and_legacy_endpoints(&host, &settings_b);
+    let (_, ep_b) = BuiltinVoice::resolve_vision_slot_endpoints(&host, &settings_b);
     let probe_b = ep_b.as_ready().expect("B 态对话端点应有效").probe_key();
     builtin
         .vision_probe_cache
@@ -1987,23 +1982,15 @@ fn typesafe_voice_jev_slot_and_full_voice_jev_filter_with_non_decision_slot_reje
 
     let resolved = builtin
         .resolve_cloud_voice_jev()
-        .expect("TypeSafe 绑定 voice_jev 应解析成功");
-    match resolved {
-        super::registry_bridge::ResolvedCloudJev::Registry {
-            endpoint,
-            model,
-            allow_anonymous_loopback,
-            secret_reader,
-        } => {
-            assert_eq!(endpoint, laser_contracts::TYPESAFE_SYSTEMONE_URL);
-            assert_eq!(model, laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL);
-            assert!(!allow_anonymous_loopback);
-            assert_eq!((secret_reader)().as_deref(), Some("ts-voice-jev-secret"));
-        }
-        super::registry_bridge::ResolvedCloudJev::Legacy => {
-            panic!("预期 ResolvedCloudJev::Registry");
-        }
-    }
+        .expect("TypeSafe 绑定 voice_jev 应解析成功")
+        .expect("预期解析出 RegistryCloudJev");
+    assert_eq!(resolved.endpoint, laser_contracts::TYPESAFE_SYSTEMONE_URL);
+    assert_eq!(resolved.model, laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL);
+    assert!(!resolved.allow_anonymous_loopback);
+    assert_eq!(
+        (resolved.secret_reader)().as_deref(),
+        Some("ts-voice-jev-secret")
+    );
 
     // 3) 启用 TypeSafe 后与本地 OneJev / OpenRouter 走完全同一套全量 VoiceJevFilter 任务
     let experience = moss_voice::settings::BuiltinLocal {
@@ -2029,26 +2016,6 @@ fn typesafe_voice_jev_slot_and_full_voice_jev_filter_with_non_decision_slot_reje
     let st = builtin.status();
     assert_eq!(st["jev"]["binding_mode"], "registry_ref");
     assert_eq!(st["local"]["jev_key_configured"], true);
-
-    // 4) laya_jev 模型列表不猜 /models（零网络请求直接返预设 jev-latest），模型前缀错配直接 400 拦下
-    let list = builtin
-        .jev_models_list(&json!({"url": "https://api.typesafe.ai/v1/systemone"}))
-        .expect("TypeSafe 模型列表应返回预设清单");
-    assert_eq!(list["models"], json!(["jev-latest"]));
-
-    let wrong_prefix_err = builtin
-        .jev_test(&json!({
-            "url": "https://api.typesafe.ai/v1/systemone",
-            "model": "typesafe/jev-1.14",
-            "api_key": "ts-key"
-        }))
-        .unwrap_err();
-    assert_eq!(wrong_prefix_err.status, 400);
-    assert!(
-        wrong_prefix_err.message.contains("jev-"),
-        "{}",
-        wrong_prefix_err.message
-    );
 }
 
 #[test]
@@ -2085,7 +2052,7 @@ fn dashscope_asr_rejected_on_save_and_for_old_bindings_before_recording_upload()
             [binding.to_string()],
         )
         .unwrap();
-    let result = builtin.resolve_cloud_voice_asr(&builtin.settings(), &[]);
+    let result = builtin.resolve_cloud_voice_asr(&[]);
     let Err(err) = result else {
         panic!("旧百炼识别槽必须拒绝解析");
     };
@@ -2136,10 +2103,7 @@ fn dashscope_registry_tts_preserves_tenant_scope_through_synthesis() {
             .voice_tts
             .outbound_ok
     );
-    let (tts, streaming, _, _, _) = builtin
-        .resolve_cloud_voice_tts(&builtin.settings())
-        .unwrap()
-        .unwrap();
+    let (tts, streaming, _, _, _) = builtin.resolve_cloud_voice_tts().unwrap().unwrap();
     assert!(streaming);
     let pcm = crate::block_on(tts.synthesize("木板")).unwrap();
     stop.store(true, Ordering::Release);
@@ -2192,7 +2156,7 @@ fn token_plan_relay_tts_is_rejected_on_save_and_for_existing_bindings() {
         )
         .unwrap();
     assert_eq!(changed, 1);
-    let Err(err) = builtin.resolve_cloud_voice_tts(&builtin.settings()) else {
+    let Err(err) = builtin.resolve_cloud_voice_tts() else {
         panic!("套餐中转不能用于语音合成");
     };
     assert_eq!(err.status, 400);
@@ -2292,13 +2256,13 @@ fn voice_jev_c4_c6_and_audio_c5_closed_via_catalog_single_source() {
             .unwrap();
         let fp = builtin.compute_voice_registry_fingerprint();
         if label == "tts" {
-            let Err(err) = builtin.resolve_cloud_voice_tts(&builtin.settings()) else {
+            let Err(err) = builtin.resolve_cloud_voice_tts() else {
                 panic!("OpenRouter 绑定 voice_tts 必须拒绝解析");
             };
             assert_eq!(err.status, 400);
             assert!(!fp.voice_tts.outbound_ok);
         } else {
-            let Err(err) = builtin.resolve_cloud_voice_asr(&builtin.settings(), &[]) else {
+            let Err(err) = builtin.resolve_cloud_voice_asr(&[]) else {
                 panic!("OpenRouter 绑定 voice_asr 必须拒绝解析");
             };
             assert_eq!(err.status, 400);
@@ -2340,22 +2304,12 @@ fn voice_jev_c4_c6_and_audio_c5_closed_via_catalog_single_source() {
             }),
             r1,
         );
-        match builtin
+        let resolved_local = builtin
             .resolve_cloud_voice_jev()
             .expect("local_gateway voice_jev 应解析成功")
-        {
-            super::registry_bridge::ResolvedCloudJev::Registry {
-                endpoint,
-                allow_anonymous_loopback,
-                ..
-            } => {
-                assert_eq!(endpoint, expected_endpoint);
-                assert!(allow_anonymous_loopback);
-            }
-            super::registry_bridge::ResolvedCloudJev::Legacy => {
-                panic!("预期 ResolvedCloudJev::Registry");
-            }
-        }
+            .expect("预期解析出 RegistryCloudJev");
+        assert_eq!(resolved_local.endpoint, expected_endpoint);
+        assert!(resolved_local.allow_anonymous_loopback);
         assert!(
             builtin
                 .compute_voice_registry_fingerprint()
@@ -2671,7 +2625,7 @@ fn slice4_doubao_ws_registry_asr_and_tts_single_box_exclusive_auth_and_fail_clos
         builtin.status()["registry_bindings"]["voice_tts"]["valid"],
         false
     );
-    let missing_voice_err = match builtin.resolve_cloud_voice_tts(&builtin.settings()) {
+    let missing_voice_err = match builtin.resolve_cloud_voice_tts() {
         Ok(_) => panic!("豆包 TTS 未填音色必须拒绝构造"),
         Err(err) => err,
     };
@@ -2699,7 +2653,7 @@ fn slice4_doubao_ws_registry_asr_and_tts_single_box_exclusive_auth_and_fail_clos
     assert_eq!(builtin.status()["local"]["ready"]["tts"], true);
 
     let (asr_v3, streaming_v3, asr_diag, _, _) = builtin
-        .resolve_cloud_voice_asr(&builtin.settings(), &["椴木".into()])
+        .resolve_cloud_voice_asr(&["椴木".into()])
         .unwrap()
         .expect("豆包 voice_asr 应解析出实例");
     assert!(
@@ -2709,7 +2663,7 @@ fn slice4_doubao_ws_registry_asr_and_tts_single_box_exclusive_auth_and_fail_clos
     assert_eq!(asr_diag, "ASR:volc.bigasr.sauc.duration");
 
     let (tts_v3, tts_streaming, tts_diag, _, _) = builtin
-        .resolve_cloud_voice_tts(&builtin.settings())
+        .resolve_cloud_voice_tts()
         .unwrap()
         .expect("豆包 voice_tts 应解析出实例");
     assert!(tts_streaming, "豆包 voice_tts 应启用流式播放缓冲");
@@ -2788,14 +2742,8 @@ fn slice4_doubao_ws_registry_asr_and_tts_single_box_exclusive_auth_and_fail_clos
         rev,
     );
 
-    let (asr_pair, _, _, _, _) = builtin
-        .resolve_cloud_voice_asr(&builtin.settings(), &[])
-        .unwrap()
-        .unwrap();
-    let (tts_pair, _, _, _, _) = builtin
-        .resolve_cloud_voice_tts(&builtin.settings())
-        .unwrap()
-        .unwrap();
+    let (asr_pair, _, _, _, _) = builtin.resolve_cloud_voice_asr(&[]).unwrap().unwrap();
+    let (tts_pair, _, _, _, _) = builtin.resolve_cloud_voice_tts().unwrap().unwrap();
     let _ = crate::block_on(asr_pair.transcribe(&[0i16; 320], 16_000));
     let _ = crate::block_on(tts_pair.synthesize("测试"));
     {
@@ -2869,7 +2817,7 @@ fn slice4_edge_tts_and_gpt_sovits_prompt_text_registry_tts_and_fail_closed() {
         rev,
     );
     let (edge_tts, edge_streaming, edge_diag, _, edge_tag) = builtin
-        .resolve_cloud_voice_tts(&builtin.settings())
+        .resolve_cloud_voice_tts()
         .unwrap()
         .expect("EdgeTts 应免密解析成功");
     assert!(edge_streaming);
@@ -2877,7 +2825,7 @@ fn slice4_edge_tts_and_gpt_sovits_prompt_text_registry_tts_and_fail_closed() {
     assert_eq!(edge_diag, "TTS:edge/zh-CN-XiaoxiaoNeural");
     assert_eq!(
         builtin.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceTts),
-        Some(Some("edge/zh-CN-XiaoxiaoNeural".into()))
+        Some("edge/zh-CN-XiaoxiaoNeural".into())
     );
 
     let bench = super::tts_bench::DesktopTtsBenchControl::new(Arc::downgrade(&builtin));
@@ -2939,7 +2887,7 @@ fn slice4_edge_tts_and_gpt_sovits_prompt_text_registry_tts_and_fail_closed() {
     assert!(fp_before.voice_tts.outbound_ok);
 
     let (sovits_tts, sovits_streaming, sovits_diag, _, _) = builtin
-        .resolve_cloud_voice_tts(&builtin.settings())
+        .resolve_cloud_voice_tts()
         .unwrap()
         .expect("GptSovits 应解析成功");
     assert!(sovits_streaming);
@@ -2993,10 +2941,7 @@ fn slice4_edge_tts_and_gpt_sovits_prompt_text_registry_tts_and_fail_closed() {
         fp_before.voice_tts, fp_after.voice_tts,
         "修改 extras.prompt_text 必须触发 voice_tts 热同步指纹变化"
     );
-    let (sovits_tts_v2, _, _, _, _) = builtin
-        .resolve_cloud_voice_tts(&builtin.settings())
-        .unwrap()
-        .unwrap();
+    let (sovits_tts_v2, _, _, _, _) = builtin.resolve_cloud_voice_tts().unwrap().unwrap();
     let _ = crate::block_on(sovits_tts_v2.synthesize("第二次合成")).unwrap();
     assert_eq!(
         sovits_reqs.lock().unwrap()[1].2["prompt_text"],
@@ -3020,7 +2965,7 @@ fn slice4_edge_tts_and_gpt_sovits_prompt_text_registry_tts_and_fail_closed() {
     );
     assert_eq!(disable_st, 200, "{disable_body}");
     let hits_before_fail = sovits_hits.load(Ordering::SeqCst);
-    let disabled_err = match builtin.resolve_cloud_voice_tts(&builtin.settings()) {
+    let disabled_err = match builtin.resolve_cloud_voice_tts() {
         Ok(_) => panic!("停用 GptSovits 供应商后必须 fail-closed"),
         Err(err) => err,
     };
@@ -3034,226 +2979,189 @@ fn slice4_edge_tts_and_gpt_sovits_prompt_text_registry_tts_and_fail_closed() {
     h_sovits.join().unwrap();
 }
 
-/// Slice 4：验证内置语音启动期 `auto_migrate_legacy_on_startup` 接线：
-/// 1) 存量旧配置（含 `doubao` ASR、`gpt_sovits` + `prompt_text` TTS、OpenAI LLM）一次性先备份后事务自动迁入账本并幂等，
-///    本地引擎 `local_*` 与 `builtin_colab` 绝不写入 SQLite 云端账本且运行期继续保持高优先级覆盖；
-/// 2) 备份失败时记录脱敏警告并保持 `Uninitialized` 可读回退（绝不泄露密钥）；
-/// 3) 账本损坏时记录脱敏警告且出站解析严格 `fail-closed`（绝不回退旧配置）。
+/// 6B-1b 负向核心回归：槽位处于 `Unbound`（含 `Uninitialized` 与 `RegistryActive`）且旧 `settings.json`
+/// `builtin_models`/`builtin_vision` 与旧 `app_secrets` 仍在场时，运行期绝不回退旧配置、状态全部不就绪、
+/// 0 次外发；账本损坏时严格 `fail-closed` 且依然 0 次外发。
 #[test]
-fn slice4_startup_auto_migrate_idempotent_skips_local_colab_and_preserves_fail_closed() {
-    use laser_runtime::provider_registry::{
-        LEGACY_SETTINGS_BACKUP_FILE_NAME, evaluate_registry_lifecycle, read_registry_snapshot,
-    };
-    use moss_ai_protocol::registry::RegistryLifecycleState;
+fn unbound_slots_with_legacy_config_and_secrets_present_are_not_ready_and_zero_outbound() {
+    use laser_runtime::provider_registry::evaluate_registry_lifecycle;
+    use moss_ai_protocol::registry::{ModelSlotKind, RegistryLifecycleState};
+    use moss_voice_server::{DebugTtsBenchControl as _, DebugTtsSynthRequest};
 
-    // 场景 1：正常旧配置 + 本地 local_* + Colab 混搭启动自动迁移
+    let (stub_port, stub_hits, _, stop_stub, h_stub) = spawn_recording_openai_stub();
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
-    {
-        let db = host.db.lock().unwrap();
-        db.set_secret("voice.llm.main", "sk-legacy-llm-auto", 1.0)
-            .unwrap();
-        db.set_secret("voice.asr.main", "889900:doubao-legacy-tok", 1.0)
-            .unwrap();
-        db.set_secret("voice.tts.main", "sovits-legacy-tok", 1.0)
-            .unwrap();
-        db.set_secret(moss_voice::colab::COLAB_SECRET_NAME, "sk-colab-live", 1.0)
-            .unwrap();
-    }
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 在初始化完成之后写入旧 settings.json 与旧密钥，指向实时记录桩，验证运行期彻底不读取旧配置/旧密钥
+    let stub_base = format!("http://127.0.0.1:{stub_port}/v1");
     moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
-        s.mode = VoiceMode::Official;
+        s.builtin_ws_port = 0;
+        s.builtin_http_port = 0;
+        s.builtin_mqtt_enabled = false;
+        s.builtin_local.asr = false;
+        s.builtin_local.tts = false;
+        s.builtin_local.jev_filter_enabled = true;
         s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
             kind: ProviderKind::Openai,
-            url: "https://api.deepseek.com/v1".into(),
-            model: "deepseek-chat".into(),
+            url: stub_base.clone(),
+            model: "legacy-llm".into(),
             voice: String::new(),
             prompt_text: String::new(),
             speed: 1.0,
         });
         s.builtin_models.asr = Some(moss_voice::settings::BuiltinProvider {
-            kind: ProviderKind::Doubao,
-            url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async".into(),
-            model: "volc.bigasr.sauc.duration".into(),
+            kind: ProviderKind::Openai,
+            url: format!("{stub_base}/audio/transcriptions"),
+            model: "legacy-whisper".into(),
             voice: String::new(),
             prompt_text: String::new(),
             speed: 1.0,
         });
         s.builtin_models.tts = Some(moss_voice::settings::BuiltinProvider {
-            kind: ProviderKind::GptSovits,
-            url: "http://192.168.1.50:9880/tts".into(),
-            model: "gpt-sovits".into(),
-            voice: "roles/xiao.wav".into(),
-            prompt_text: "旧配置里的参考原话".into(),
-            speed: 1.15,
-        });
-        // 同时开启本地权重引擎与 Colab 临时接管：这两者绝不可写入 SQLite 云端账本
-        s.builtin_local.asr = true;
-        s.builtin_local.asr_model = "qwen3_asr_0_6b".into();
-        s.builtin_local.tts = true;
-        s.builtin_local.tts_model = "kokoro".into();
-        s.builtin_colab = moss_voice::colab::BuiltinColab {
-            enabled: true,
-            url: "https://colab-tunnel.example.test/v1".into(),
-            llm_model: "qwen3-colab-32b".into(),
-            tts_model: "cosyvoice".into(),
-            tts_voice: "default".into(),
-            tts_speed: 1.0,
-        };
-        Ok(())
-    })
-    .unwrap();
-
-    let state = init(Some(host.clone()));
-    let builtin = state.0.clone().unwrap();
-    // 真实走启动入口 autostart（Official 模式下仅执行同步迁移与后台低频守卫，不拉起端口监听）
-    autostart(&state);
-
-    let backup_path = temp.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME);
-    assert!(backup_path.is_file(), "启动自动迁移应先生成原子备份文件");
-    let first_backup_bytes = std::fs::read(&backup_path).unwrap();
-
-    let snap1 = {
-        let db = host.db.lock().unwrap();
-        let meta = evaluate_registry_lifecycle(&db).unwrap();
-        assert_eq!(meta.lifecycle, RegistryLifecycleState::RegistryActive);
-        read_registry_snapshot(&db).unwrap()
-    };
-    assert_eq!(
-        snap1.providers.len(),
-        3,
-        "仅应迁入 3 个云端/自建外部供应商（不得迁入 local_* 或 Colab）: {:?}",
-        snap1.providers
-    );
-    assert!(
-        snap1.providers.iter().all(|p| {
-            !p.record.base_url.contains("colab-tunnel.example.test")
-                && !p.record.name.to_ascii_lowercase().contains("kokoro")
-                && !p.record.name.to_ascii_lowercase().contains("qwen3_asr")
-        }),
-        "local_* 与 Colab 绝不可写入 SQLite 供应商账本: {:?}",
-        snap1.providers
-    );
-
-    let st = builtin.status();
-    assert_eq!(
-        st["registry_bindings"]["voice_llm"]["binding_mode"],
-        "registry_ref"
-    );
-    assert_eq!(
-        st["registry_bindings"]["voice_asr"]["protocol"],
-        "doubao_ws"
-    );
-    assert_eq!(
-        st["registry_bindings"]["voice_tts"]["protocol"],
-        "gpt_sovits"
-    );
-    assert_eq!(
-        st["registry_bindings"]["voice_tts"]["prompt_text"],
-        "旧配置里的参考原话"
-    );
-
-    // Colab 运行期高优先级覆盖仍然有效，且单层备用自动指向刚迁入账本的 deepseek-chat
-    let settings = builtin.settings();
-    let colab_pair = builtin
-        .active_colab(&settings)
-        .unwrap()
-        .expect("Colab 应处于激活态");
-    let effective_llm = builtin
-        .resolve_voice_llm(&settings, Some(&colab_pair))
-        .unwrap()
-        .unwrap();
-    assert_eq!(effective_llm.model, "qwen3-colab-32b");
-    assert_eq!(
-        effective_llm.fallback.as_ref().map(|(_, _, m)| m.as_str()),
-        Some("deepseek-chat")
-    );
-
-    // 二次启动调用必须 O(1) 幂等：版本号不变，且绝不覆盖原始备份
-    std::fs::write(temp.path().join("settings.json"), b"{\"mutated\":true}").unwrap();
-    builtin.auto_migrate_legacy_on_startup();
-    let snap2 = read_registry_snapshot(&host.db.lock().unwrap()).unwrap();
-    assert_eq!(snap2.registry_revision, snap1.registry_revision);
-    assert_eq!(
-        std::fs::read(&backup_path).unwrap(),
-        first_backup_bytes,
-        "二次启动绝不可覆盖首次原始备份文件"
-    );
-
-    // 场景 2：备份失败时记录脱敏警告并保持 Uninitialized 可读回退（绝不泄露密钥）
-    let temp_bak_fail = tempfile::tempdir().unwrap();
-    let host_bak_fail = Arc::new(
-        laser_host::HostApplication::init_with_runtime_dir(Some(temp_bak_fail.path())).unwrap(),
-    );
-    let sensitive_key = "sk-test-bak-fail";
-    host_bak_fail
-        .db
-        .lock()
-        .unwrap()
-        .set_secret("voice.llm.main", sensitive_key, 1.0)
-        .unwrap();
-    moss_voice::settings::update_voice(&temp_bak_fail.path().join("settings.json"), |s| {
-        s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
             kind: ProviderKind::Openai,
-            url: "https://api.deepseek.com/v1".into(),
-            model: "deepseek-chat".into(),
-            voice: String::new(),
+            url: format!("{stub_base}/audio/speech"),
+            model: "legacy-tts".into(),
+            voice: "alloy".into(),
             prompt_text: String::new(),
             speed: 1.0,
         });
+        s.builtin_vision.enabled = true;
+        s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
+        s.builtin_vision.url = stub_base.clone();
+        s.builtin_vision.model = "legacy-vl".into();
         Ok(())
     })
     .unwrap();
-    // 预先把备份路径占为目录，触发原子备份失败
-    std::fs::create_dir_all(temp_bak_fail.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME)).unwrap();
-
-    let builtin_bak_fail = init(Some(host_bak_fail.clone())).0.unwrap();
-    builtin_bak_fail.auto_migrate_legacy_on_startup();
-
     {
-        let db = host_bak_fail.db.lock().unwrap();
-        assert_eq!(
-            evaluate_registry_lifecycle(&db).unwrap().lifecycle,
-            RegistryLifecycleState::Uninitialized,
-            "备份失败时绝不可写库，必须保持 Uninitialized"
-        );
+        let db = host.db.lock().unwrap();
+        db.set_secret("voice.llm.main", "sk-legacy-llm", 1.0)
+            .unwrap();
+        db.set_secret("voice.asr.main", "sk-legacy-asr", 1.0)
+            .unwrap();
+        db.set_secret("voice.tts.main", "sk-legacy-tts", 1.0)
+            .unwrap();
+        db.set_secret("voice.vision.main", "sk-legacy-vis", 1.0)
+            .unwrap();
+        db.set_secret("jev_api_key", "sk-legacy-jev", 1.0).unwrap();
     }
-    let fallback_llm = builtin_bak_fail
-        .resolve_voice_llm(&builtin_bak_fail.settings(), None)
-        .expect("备份失败保持 Uninitialized 时旧配置须可读回退")
-        .expect("应回退读到旧 LLM");
-    assert_eq!(fallback_llm.model, "deepseek-chat");
-    let diag_dump = serde_json::to_string(&builtin_bak_fail.status()).unwrap();
-    assert!(
-        !diag_dump.contains(sensitive_key),
-        "诊断警告绝不能泄露明文密钥"
-    );
 
-    // 场景 3：账本损坏时启动迁移不崩溃、记脱敏警告，且出站解析严格 fail-closed（绝不回退旧配置）
-    let temp_corrupt = tempfile::tempdir().unwrap();
-    let host_corrupt = Arc::new(
-        laser_host::HostApplication::init_with_runtime_dir(Some(temp_corrupt.path())).unwrap(),
+    let assert_all_unbound_zero_outbound = |label: &str| {
+        let st = builtin.status();
+        assert!(st.get("models").is_none(), "{label}: status 不得含 models");
+        assert!(
+            builtin.diagnostics_bundle().get("models").is_none(),
+            "{label}: diagnostics_bundle 不得含 models"
+        );
+        assert_eq!(st["mode"], "echo", "{label}: 未绑定槽位应处于回声模式");
+        assert_eq!(st["local"]["ready"]["llm"], false, "{label}");
+        assert_eq!(st["local"]["ready"]["asr"], false, "{label}");
+        assert_eq!(st["local"]["ready"]["tts"], false, "{label}");
+        assert_eq!(st["local"]["jev_key_configured"], false, "{label}");
+        assert_eq!(st["jev"]["binding_mode"], "unbound", "{label}");
+        for slot in [
+            "voice_llm",
+            "voice_asr",
+            "voice_tts",
+            "voice_vision",
+            "voice_jev",
+        ] {
+            assert_eq!(
+                st["registry_bindings"][slot]["binding_mode"], "unbound",
+                "{label}: {slot} 应为 unbound"
+            );
+        }
+
+        assert!(builtin.resolve_voice_llm(None).unwrap().is_none());
+        assert!(builtin.resolve_cloud_voice_asr(&[]).unwrap().is_none());
+        assert!(builtin.resolve_cloud_voice_tts().unwrap().is_none());
+        assert!(builtin.resolve_cloud_voice_jev().unwrap().is_none());
+        let (vis_ep, dialog_ep) =
+            BuiltinVoice::resolve_vision_slot_endpoints(&host, &builtin.settings());
+        assert!(matches!(vis_ep, VisionSlotEndpoint::Unbound));
+        assert!(matches!(dialog_ep, VisionSlotEndpoint::Unbound));
+
+        let vst = builtin.vision_status();
+        assert_eq!(vst["binding_mode"], "unbound", "{label}");
+        assert_eq!(vst["dialog_llm"]["configured"], false, "{label}");
+        assert!(!builtin.vision_factory().ready(), "{label}");
+        assert_eq!(builtin.vision_test(None).unwrap_err().status, 409);
+
+        let bench = super::tts_bench::DesktopTtsBenchControl::new(Arc::downgrade(&builtin));
+        let overview = bench.list_models().unwrap();
+        assert!(
+            overview.models.iter().all(|m| m.id != "cloud"),
+            "{label}: 未绑定 voice_tts 时 tts_bench 不得把旧配置列成云端模型"
+        );
+        assert_eq!(
+            bench
+                .synthesize(DebugTtsSynthRequest {
+                    model_id: "cloud".into(),
+                    text: "旧配置绝不得出站".into(),
+                    speaker: None,
+                    speed: None,
+                })
+                .unwrap_err()
+                .http_status,
+            404
+        );
+
+        let chain_out = builtin.chain_test(&json!({})).unwrap();
+        assert_eq!(
+            chain_out["ok"], false,
+            "{label}: 未绑定时 chain_test 须失败"
+        );
+        assert_eq!(
+            stub_hits.load(Ordering::SeqCst),
+            0,
+            "{label}: 负向硬断言失败——槽位 Unbound 时旧配置/旧密钥仍在场绝不得向外部桩发出任何请求"
+        );
+    };
+
+    // 阶段 1：全新库 Uninitialized（全部槽位隐式 Unbound）+ 旧配置/旧密钥仍在场
+    assert_eq!(
+        evaluate_registry_lifecycle(&host.db.lock().unwrap())
+            .unwrap()
+            .lifecycle,
+        RegistryLifecycleState::Uninitialized
     );
-    host_corrupt
-        .db
-        .lock()
-        .unwrap()
-        .set_secret("voice.llm.main", "sk-corrupt-legacy", 1.0)
-        .unwrap();
-    moss_voice::settings::update_voice(&temp_corrupt.path().join("settings.json"), |s| {
-        s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
-            kind: ProviderKind::Openai,
-            url: "https://api.deepseek.com/v1".into(),
-            model: "deepseek-chat".into(),
-            voice: String::new(),
-            prompt_text: String::new(),
-            speed: 1.0,
-        });
-        Ok(())
-    })
-    .unwrap();
-    host_corrupt
-        .db
+    assert_all_unbound_zero_outbound("Uninitialized");
+
+    // 真实启动服务：必须落入 echo 模式且 0 次外发
+    builtin.start().expect("未绑定槽位应以回声模式启动");
+    assert_eq!(builtin.status()["mode"], "echo");
+    builtin.stop();
+    assert_eq!(stub_hits.load(Ordering::SeqCst), 0);
+
+    // 阶段 2：推进至 RegistryActive 且 5 个语音槽位显式 Unbound + 旧配置/旧密钥仍在场
+    let (_, _, _) = create_provider(
+        &host,
+        "Unused-Provider",
+        "openai_compat",
+        "https://unused.example.test/v1",
+        Some("sk-unused"),
+        0,
+    );
+    for slot in [
+        ModelSlotKind::VoiceLlm,
+        ModelSlotKind::VoiceAsr,
+        ModelSlotKind::VoiceTts,
+        ModelSlotKind::VoiceVision,
+        ModelSlotKind::VoiceJev,
+    ] {
+        test_unbind_registry_slot(&host, slot);
+    }
+    assert_eq!(
+        evaluate_registry_lifecycle(&host.db.lock().unwrap())
+            .unwrap()
+            .lifecycle,
+        RegistryLifecycleState::RegistryActive
+    );
+    assert_all_unbound_zero_outbound("RegistryActive+Unbound");
+
+    // 阶段 3：账本损坏时全部解析器严格 fail-closed，status 报 corrupted，且依然 0 次外发
+    host.db
         .lock()
         .unwrap()
         .test_connection()
@@ -3262,13 +3170,39 @@ fn slice4_startup_auto_migrate_idempotent_skips_local_colab_and_preserves_fail_c
             [],
         )
         .unwrap();
+    let corrupt_llm_err = builtin
+        .resolve_voice_llm(None)
+        .err()
+        .expect("账本损坏时 resolve_voice_llm 须返回错误");
+    assert_eq!(corrupt_llm_err.status, 500);
+    assert_eq!(corrupt_llm_err.code, "registry_corrupted_or_inconsistent");
+    assert_eq!(
+        builtin.resolve_cloud_voice_asr(&[]).err().unwrap().status,
+        500
+    );
+    assert_eq!(builtin.resolve_cloud_voice_tts().err().unwrap().status, 500);
+    assert_eq!(builtin.resolve_cloud_voice_jev().err().unwrap().status, 500);
+    let (vis_corrupt, dialog_corrupt) =
+        BuiltinVoice::resolve_vision_slot_endpoints(&host, &builtin.settings());
+    assert!(matches!(
+        vis_corrupt,
+        VisionSlotEndpoint::RegistryInvalid { .. }
+    ));
+    assert!(matches!(
+        dialog_corrupt,
+        VisionSlotEndpoint::RegistryInvalid { .. }
+    ));
+    let corrupt_st = builtin.status();
+    assert_eq!(
+        corrupt_st["registry_bindings"]["voice_llm"]["binding_mode"],
+        "corrupted"
+    );
+    assert_eq!(
+        stub_hits.load(Ordering::SeqCst),
+        0,
+        "账本损坏时同样必须严格 0 外发"
+    );
 
-    let builtin_corrupt = init(Some(host_corrupt)).0.unwrap();
-    builtin_corrupt.auto_migrate_legacy_on_startup();
-    let corrupt_err = match builtin_corrupt.resolve_voice_llm(&builtin_corrupt.settings(), None) {
-        Ok(_) => panic!("账本损坏时必须 fail-closed 拒发，绝不可回退旧配置"),
-        Err(err) => err,
-    };
-    assert_eq!(corrupt_err.status, 500);
-    assert_eq!(corrupt_err.code, "registry_corrupted_or_inconsistent");
+    stop_stub.store(true, Ordering::Release);
+    let _ = h_stub.join();
 }

@@ -140,10 +140,7 @@ impl BuiltinVoice {
     fn chat_llm(&self) -> Option<Arc<dyn moss_voice_providers::Llm>> {
         let settings = self.settings();
         let colab = self.active_colab(&settings).ok().flatten();
-        let resolved = self
-            .resolve_voice_llm(&settings, colab.as_ref())
-            .ok()
-            .flatten()?;
+        let resolved = self.resolve_voice_llm(colab.as_ref()).ok().flatten()?;
         OpenAiLlm::new(&resolved.url, &resolved.api_key, &resolved.model)
             .ok()
             .map(|llm| llm.with_fast_reply(settings.builtin_local.llm_fast_reply))

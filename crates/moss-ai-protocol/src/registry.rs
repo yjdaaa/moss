@@ -141,33 +141,6 @@ pub enum AuthHeaderScheme {
     None,
 }
 
-/// 密钥归属分类：账本密钥实行只进不出，严禁被旧接口回读、掩码、删除或跨槽嗅探。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum KeyOwnership {
-    #[serde(rename = "legacy_voice_main")]
-    LegacyVoiceMain,
-    #[serde(rename = "legacy_voice_profile")]
-    LegacyVoiceProfile,
-    #[serde(rename = "legacy_vision")]
-    LegacyVision,
-    #[serde(rename = "legacy_draw_ai")]
-    LegacyDrawAi,
-    #[serde(rename = "legacy_jev")]
-    LegacyJev,
-    #[serde(rename = "legacy_colab")]
-    LegacyColab,
-    #[serde(rename = "registry")]
-    Registry,
-}
-
-impl KeyOwnership {
-    /// 历史兼容方法（`POST /api/jev/reveal` 已于 2026-12-20 下线，当前所有归属均实行只进不出；
-    /// 保留本方法仅作公开协议兼容，其中 `Registry` 永远返回 `false`）。
-    pub const fn allows_legacy_jev_reveal(self) -> bool {
-        matches!(self, Self::LegacyJev | Self::LegacyVoiceProfile)
-    }
-}
-
 /// 唯一凭据绑定范围（仅由后端从最终有效请求 URL 确定性计算，客户端不得提交派生字段）。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -307,8 +280,8 @@ impl SlotExtras {
 #[serde(tag = "mode", deny_unknown_fields)]
 pub enum SlotBinding {
     /// 使用空结构体变体以配合内部标签 `deny_unknown_fields` 拒绝多余未知字段。
-    #[serde(rename = "legacy_standalone")]
-    LegacyStandalone {},
+    #[serde(rename = "unbound")]
+    Unbound {},
     #[serde(rename = "registry_ref")]
     RegistryRef {
         provider_id: String,
@@ -321,13 +294,11 @@ pub enum SlotBinding {
     },
 }
 
-/// 四态 Fail-Closed 账本生命周期判定结果。
+/// 三态 Fail-Closed 账本生命周期判定结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RegistryLifecycleState {
     #[serde(rename = "uninitialized")]
     Uninitialized,
-    #[serde(rename = "explicit_legacy")]
-    ExplicitLegacy,
     #[serde(rename = "registry_active")]
     RegistryActive,
     #[serde(rename = "corrupted_or_inconsistent")]

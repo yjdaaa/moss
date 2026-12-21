@@ -1,209 +1,11 @@
-//! 云端模型配置的测试、列表与保存，本地模型配置保存与下载、取消、删除。
+//! 本地模型配置保存、下载/取消/删除、本地克隆参考录音管理与千问百炼账本声音复刻。
 
 use super::*;
 
-fn format_provider_test_error(error: &moss_voice_providers::ProviderError) -> String {
-    let mut text = error.message.clone();
-    if let Some(hint) = &error.hint
-        && !hint.trim().is_empty()
-        && !text.contains(hint.trim())
-    {
-        text.push('；');
-        text.push_str(hint.trim());
-    }
-    if let Some(raw) = &error.detail
-        && !raw.trim().is_empty()
-    {
-        text.push_str(&format!("（原始信息：{}）", raw.trim()));
-    }
-    moss_voice::redact::redact_line(&text)
-}
-
-/// 测试豆包识别或合成（NV7）：识别送 1 秒低音量正弦音，合成一句短话。结果与错误都不含密钥。
-fn test_doubao(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::TestResult {
-    let started = std::time::Instant::now();
-    let outcome: Result<(String, Option<String>), moss_voice_providers::ProviderError> =
-        crate::block_on(async {
-            match resolved.section {
-                Section::Asr => {
-                    let asr = DoubaoAsr::new(&resolved.url, &resolved.api_key, &resolved.model)?;
-                    let tone: Vec<i16> = (0..3_200)
-                        .map(|index| {
-                            ((index as f64 / 16_000.0 * 440.0 * std::f64::consts::TAU).sin()
-                                * 1200.0) as i16
-                        })
-                        .collect();
-                    asr.transcribe(&tone, 16_000)
-                        .await
-                        .map(|_| ("连接成功，识别接口已返回结果（流式）".to_owned(), None))
-                }
-                _ => {
-                    let tts = DoubaoTts::new(
-                        &resolved.url,
-                        &resolved.api_key,
-                        &resolved.model,
-                        &resolved.voice,
-                        resolved.speed as f32,
-                    )?;
-                    let pcm = tts.synthesize("你好。").await?;
-                    let seconds = pcm.samples.len() as f64 / pcm.sample_rate as f64;
-                    let wav = moss_voice_providers::wav::encode_wav(&pcm.samples, pcm.sample_rate);
-                    let data_url = moss_voice::models::audio_data_url(&wav, "audio/wav");
-                    Ok((
-                        format!("连接成功，合成了 {seconds:.1} 秒音频（流式）"),
-                        Some(data_url),
-                    ))
-                }
-            }
-        });
-    let (ok, detail, audio_data_url) = match outcome {
-        Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
-        Err(error) => (false, format_provider_test_error(&error), None),
-    };
-    moss_voice::TestResult {
-        section: resolved.section,
-        ok,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        http_status: None,
-        final_url: moss_voice::redact::redact_line(&resolved.url),
-        detail,
-        audio_data_url,
-        thinking_off: None,
-    }
-}
-
-/// 测试千问 / 百炼原生流式语音合成（n123）：合成短句并返回 WAV Data URL 供页面直接试听，不含密钥。
-fn test_dashscope(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::TestResult {
-    let started = std::time::Instant::now();
-    let outcome: Result<(String, Option<String>), moss_voice_providers::ProviderError> =
-        crate::block_on(async {
-            let tts = DashscopeTts::new(
-                &resolved.url,
-                &resolved.api_key,
-                &resolved.model,
-                &resolved.voice,
-                resolved.speed as f32,
-            )?;
-            let pcm = tts.synthesize("你好，我是 MOSS。").await?;
-            let seconds = pcm.samples.len() as f64 / pcm.sample_rate as f64;
-            let wav = moss_voice_providers::wav::encode_wav(&pcm.samples, pcm.sample_rate);
-            let data_url = moss_voice::models::audio_data_url(&wav, "audio/wav");
-            Ok((
-                format!("连接成功，合成了 {seconds:.1} 秒音频（流式）"),
-                Some(data_url),
-            ))
-        });
-    let (ok, detail, audio_data_url) = match outcome {
-        Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
-        Err(error) => (false, format_provider_test_error(&error), None),
-    };
-    moss_voice::TestResult {
-        section: resolved.section,
-        ok,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        http_status: None,
-        final_url: moss_voice::redact::redact_line(&resolved.url),
-        detail,
-        audio_data_url,
-        thinking_off: None,
-    }
-}
-
-/// 测试微软 Edge 在线朗读免费合成（n167）：合成短句并返回 WAV Data URL 供页面试听，无需密钥。
-fn test_edge(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::TestResult {
-    let started = std::time::Instant::now();
-    let outcome: Result<(String, Option<String>), moss_voice_providers::ProviderError> =
-        crate::block_on(async {
-            let tts = EdgeTts::new(&resolved.url, &resolved.voice, resolved.speed as f32)?;
-            let pcm = tts.synthesize("你好，我是 MOSS。").await?;
-            let seconds = pcm.samples.len() as f64 / pcm.sample_rate as f64;
-            let wav = moss_voice_providers::wav::encode_wav(&pcm.samples, pcm.sample_rate);
-            let data_url = moss_voice::models::audio_data_url(&wav, "audio/wav");
-            Ok((
-                format!("连接成功，合成了 {seconds:.1} 秒音频（微软 Edge 非官方免费接口）"),
-                Some(data_url),
-            ))
-        });
-    let (ok, detail, audio_data_url) = match outcome {
-        Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
-        Err(error) => (false, format_provider_test_error(&error), None),
-    };
-    moss_voice::TestResult {
-        section: resolved.section,
-        ok,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        http_status: None,
-        final_url: moss_voice::redact::redact_line(&resolved.url),
-        detail,
-        audio_data_url,
-        thinking_off: None,
-    }
-}
-
-/// 测试自建声音克隆流式合成（GPT-SoVITS `api_v2.py` / IndexTTS 兼容服务）：合成短句并返回试听 WAV Data URL，不含密钥。
-fn test_gpt_sovits(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::TestResult {
-    let started = std::time::Instant::now();
-    let outcome: Result<(String, Option<String>), moss_voice_providers::ProviderError> =
-        crate::block_on(async {
-            let tts = GptSovitsTts::new(
-                &resolved.url,
-                &resolved.api_key,
-                &resolved.model,
-                &resolved.voice,
-                &resolved.prompt_text,
-                resolved.speed as f32,
-            )?;
-            let pcm = tts.synthesize("你好，我是 MOSS。").await?;
-            let seconds = pcm.samples.len() as f64 / pcm.sample_rate as f64;
-            let wav = moss_voice_providers::wav::encode_wav(&pcm.samples, pcm.sample_rate);
-            let data_url = moss_voice::models::audio_data_url(&wav, "audio/wav");
-            Ok((
-                format!(
-                    "连接成功，合成了 {seconds:.1} 秒音频（{} Hz 流式）",
-                    pcm.sample_rate
-                ),
-                Some(data_url),
-            ))
-        });
-    let (ok, detail, audio_data_url) = match outcome {
-        Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
-        Err(error) => (false, format_provider_test_error(&error), None),
-    };
-    moss_voice::TestResult {
-        section: resolved.section,
-        ok,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        http_status: None,
-        final_url: moss_voice::redact::redact_line(&resolved.url),
-        detail,
-        audio_data_url,
-        thinking_off: None,
-    }
-}
-
-const TTS_KEY_ORIGIN_SECRET_NAME: &str = "voice.tts.key_origin";
-
-fn tts_edge_origin_locked(
-    db: &laser_runtime::db::RuntimeDb,
-    pid: &str,
-) -> Result<Option<moss_voice::settings::BuiltinProvider>, CenterError> {
-    let per_profile = moss_voice::settings::tts_profile_key_origin_secret_name(pid);
-    if let Some(raw) = db.get_secret(&per_profile).map_err(db_failure)?
-        && let Ok(prev) = serde_json::from_str::<moss_voice::settings::BuiltinProvider>(&raw)
-        && prev.kind != ProviderKind::Edge
-    {
-        return Ok(Some(prev));
-    }
-    if pid == moss_voice::settings::DEFAULT_PROFILE_ID
-        && let Some(raw) = db
-            .get_secret(TTS_KEY_ORIGIN_SECRET_NAME)
-            .map_err(db_failure)?
-        && let Ok(prev) = serde_json::from_str::<moss_voice::settings::BuiltinProvider>(&raw)
-        && prev.kind != ProviderKind::Edge
-    {
-        return Ok(Some(prev));
-    }
-    Ok(None)
+struct VerifiedDashscopeCloneTarget {
+    customization_url: String,
+    tts_url: Option<String>,
+    api_key: String,
 }
 
 impl BuiltinVoice {
@@ -335,7 +137,6 @@ impl BuiltinVoice {
             }
         }
         let touched_jev = patch.get("jev_model").is_some()
-            || patch.get("jev_active_profile").is_some()
             || patch.get("jev_filter_enabled").is_some()
             || patch.get("jev_feedback_enabled").is_some();
         let mut bool_patches: Vec<(&'static str, bool)> = Vec::new();
@@ -565,30 +366,6 @@ impl BuiltinVoice {
             }
             None => None,
         };
-        let mut active_cloud_patches: Vec<(Section, String)> = Vec::new();
-        for (key, section) in [
-            ("llm_active_profile", Section::Llm),
-            ("asr_active_profile", Section::Asr),
-            ("tts_active_profile", Section::Tts),
-        ] {
-            if let Some(val) = patch.get(key) {
-                let raw = val
-                    .as_str()
-                    .ok_or_else(|| invalid("云端供应商编号须为字符串"))?;
-                let pid =
-                    moss_voice::settings::validate_profile_id(raw).map_err(|msg| invalid(&msg))?;
-                active_cloud_patches.push((section, pid));
-            }
-        }
-        let jev_active_patch: Option<String> = match patch.get("jev_active_profile") {
-            Some(val) => {
-                let raw = val
-                    .as_str()
-                    .ok_or_else(|| invalid("Jev 云端供应商编号须为字符串"))?;
-                Some(moss_voice::settings::validate_profile_id(raw).map_err(|msg| invalid(&msg))?)
-            }
-            None => None,
-        };
         let old_card_style = self.settings().builtin_local.screen_card_style;
         let persona_touched = persona_style_patch.is_some()
             || custom_personas_patch.is_some()
@@ -597,81 +374,12 @@ impl BuiltinVoice {
         let colab_raw = patch.get("colab");
         let mut should_auto_start_colab_cli = false;
         let mut should_cancel_colab_cli = false;
-        let (prev_settings, local_secret_changes, is_local_laya, laya_needed) = {
+        let (prev_settings, is_local_laya, laya_needed) = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
             let current_settings = self.settings();
             let prev_settings = current_settings.clone();
-            let mut local_secret_changes = SecretChanges::default();
-            for (section, _) in &active_cloud_patches {
-                match section {
-                    Section::Asr => local_secret_changes.asr = true,
-                    Section::Llm => local_secret_changes.llm = true,
-                    Section::Tts => local_secret_changes.tts = true,
-                }
-            }
-            if jev_active_patch.is_some() {
-                local_secret_changes.jev = true;
-            }
             let mut colab_patch: Option<moss_voice::colab::BuiltinColab> = None;
-            let mut colab_secret_changes: Vec<(String, Option<String>)> =
-                if !active_cloud_patches.is_empty() || jev_active_patch.is_some() {
-                    super::settings::seed_legacy_default_secrets_locked(&db, &current_settings)?
-                } else {
-                    Vec::new()
-                };
-            for (section, target_pid) in &active_cloud_patches {
-                let prof = current_settings
-                    .builtin_models
-                    .profiles(*section)
-                    .iter()
-                    .find(|p| p.id == *target_pid)
-                    .ok_or_else(|| {
-                        invalid(&format!("{}：未找到指定的云端供应商配置", section.label()))
-                    })?;
-                let active_now = current_settings.builtin_models.active_id(*section);
-                let secret_val = if prof.provider.kind == ProviderKind::Edge {
-                    db.get_secret(&moss_voice::settings::builtin_profile_secret_name(
-                        *section, target_pid,
-                    ))
-                    .map_err(db_failure)?
-                    .filter(|v| !v.trim().is_empty())
-                } else {
-                    super::settings::profile_secret_locked(&db, *section, target_pid, active_now)?
-                };
-                colab_secret_changes.push((builtin_secret_name(*section).to_owned(), secret_val));
-            }
-            let mut jev_switched_profile: Option<(
-                Vec<moss_voice::settings::JevCloudProfile>,
-                String,
-                String,
-            )> = None;
-            if let Some(target_pid) = &jev_active_patch {
-                let legacy_jev_set = db
-                    .get_secret("jev_api_key")
-                    .map_err(db_failure)?
-                    .is_some_and(|v| !v.trim().is_empty());
-                let (jev_list, active_now) = super::settings::effective_jev_cloud_profiles(
-                    &current_settings,
-                    legacy_jev_set,
-                );
-                let prof = jev_list
-                    .iter()
-                    .find(|p| p.id == *target_pid)
-                    .ok_or_else(|| invalid("Jev：未找到指定的云端供应商配置"))?
-                    .clone();
-                if laser_runtime::jev_feedback::CloudJevOrigin::classify(&prof.url)
-                    .allows_legacy_global_jev_key()
-                {
-                    let mirrored_secret = super::settings::jev_profile_secret_locked(
-                        &db,
-                        target_pid,
-                        &prof.url,
-                        active_now.as_deref(),
-                    )?;
-                    colab_secret_changes.push(("jev_api_key".to_owned(), mirrored_secret));
-                }
-                jev_switched_profile = Some((jev_list, target_pid.clone(), prof.model));
-            }
+            let mut colab_secret_changes: Vec<(String, Option<String>)> = Vec::new();
             if let Some(raw_colab) = colab_raw {
                 let obj = raw_colab
                     .as_object()
@@ -797,25 +505,9 @@ impl BuiltinVoice {
                         if let Some(next_colab) = &colab_patch {
                             settings.builtin_colab = next_colab.clone();
                         }
-                        for (section, target_pid) in &active_cloud_patches {
-                            settings
-                                .builtin_models
-                                .set_active_id(*section, Some(target_pid.clone()));
-                            settings.builtin_models.sync_section(*section);
-                        }
-                        if let Some((jev_list, target_pid, _)) = &jev_switched_profile {
-                            if settings.builtin_jev.profiles.is_empty() {
-                                settings.builtin_jev.profiles = jev_list.clone();
-                            }
-                            settings.builtin_jev.active_profile = Some(target_pid.clone());
-                            settings.builtin_jev.sync_profiles();
-                        }
                         let local = &mut settings.builtin_local;
                         let was_clone_tts =
                             local.tts && local.tts_model == local_models::QWEN3_TTS_1_7B_CLONE_ID;
-                        if let Some((_, _, ref switched_jev_model)) = jev_switched_profile {
-                            local.jev_model = switched_jev_model.clone();
-                        }
                         for (key, val) in &bool_patches {
                             match *key {
                                 "asr" => local.asr = *val,
@@ -978,12 +670,7 @@ impl BuiltinVoice {
             }
             let (is_local_jev, filter_on) = saved_pair;
             let jev_feedback_on = moss_voice::settings::jev_feedback_enabled(&self.settings_file());
-            (
-                prev_settings,
-                local_secret_changes,
-                is_local_jev,
-                filter_on || jev_feedback_on,
-            )
+            (prev_settings, is_local_jev, filter_on || jev_feedback_on)
         };
         if colab_raw.is_some() {
             if should_cancel_colab_cli {
@@ -1078,7 +765,7 @@ impl BuiltinVoice {
         let applied = if hot_only {
             AppliedMode::HotSwapped
         } else {
-            self.apply_settings_change(&prev_settings, local_secret_changes)?
+            self.apply_settings_change(&prev_settings)?
         };
         let mut status = self.status();
         status["restarted"] = Value::Bool(applied == AppliedMode::Restarted);
@@ -1276,269 +963,113 @@ impl BuiltinVoice {
         Ok(self.status())
     }
 
-    /// 读取当前输入可复用的已保存密钥（持 `RuntimeDb` 锁内部版本）：
-    /// 1) 若指定 `profile_id`（或当前激活项）已保存密钥且地址同源匹配，优先沿用；
-    /// 2) 否则在所有分区（LLM / ASR / TTS / Vision）的全部已存云端条目中查找严格同源（OpenAI 兼容同 `/models` 地址，
-    ///    或千问 / 百炼原生合成与同主机 HTTPS 按量密钥）的本机密钥。
-    pub(super) fn secret_or_same_origin_locked(
+    /// 校验并加载统一模型供应商账本中的千问 / 百炼（`DashScope`）供应商出站凭据：
+    /// 强检 `protocol == DashScope`，经 `verify_provider_outbound_target` 核验范围指纹与自环端口，
+    /// 拦截 `token-plan.*`、纯对话网关与 `sk-sp-` 套餐密钥；持窄 DB 锁后立即释放再锁外发网。
+    fn resolve_dashscope_clone_target(
         &self,
-        db: &laser_runtime::db::RuntimeDb,
-        settings: &moss_voice::VoiceSettings,
-        section: Section,
-        input: &SectionInput,
-    ) -> Result<Option<String>, CenterError> {
-        if input.kind == ProviderKind::Edge {
-            return Ok(None);
+        provider_id: &str,
+        preview_model: Option<&str>,
+    ) -> Result<VerifiedDashscopeCloneTarget, CenterError> {
+        let provider_id = provider_id.trim();
+        if provider_id.is_empty() {
+            return Err(CenterError::new(
+                "model_input_invalid",
+                400,
+                "请先选择阿里云百炼 / 千问供应商",
+            ));
         }
-        let active_id = settings.builtin_models.active_id(section);
-        let section_profiles = settings.builtin_models.profiles(section);
-        if section_profiles.is_empty()
-            && input.kind != ProviderKind::GptSovits
-            && (input.profile_id.trim().is_empty()
-                || input.profile_id.trim() == moss_voice::settings::DEFAULT_PROFILE_ID)
-            && let Some(legacy_saved) = settings.builtin_models.get(section)
-            && moss_voice::models::saved_provider_matches_input(section, legacy_saved, input)
-            && let Some(own) = db
-                .get_secret(builtin_secret_name(section))
-                .map_err(db_failure)?
-                .filter(|v| !v.is_empty())
-            && !(input.kind == ProviderKind::Dashscope
-                && (own.trim().starts_with("sk-sp-")
-                    || moss_voice::models::is_alibaba_token_plan_url(&input.url)
-                    || moss_voice::models::chat_only_gateway_name(&input.url).is_some()))
-        {
-            return Ok(Some(own));
-        }
-        let candidate_pid = if !input.profile_id.trim().is_empty() {
-            Some(input.profile_id.trim())
-        } else {
-            active_id
+        moss_ai_protocol::registry::validate_provider_id(provider_id)
+            .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
+        let forbid_ports = self.registry_forbid_ports();
+        let (base_url, customization_url, tts_url, api_key) = {
+            let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+            let map_err = |err: laser_runtime::provider_registry::ProviderRegistryError| {
+                CenterError::new(err.error_code(), err.status_code(), err.user_message())
+            };
+            let _ = laser_runtime::provider_registry::evaluate_registry_lifecycle(&db)
+                .map_err(map_err)?;
+            let record = laser_runtime::provider_registry::read_provider_record(&db, provider_id)
+                .map_err(map_err)?
+                .ok_or_else(|| {
+                    CenterError::new(
+                        "provider_not_found",
+                        404,
+                        format!("未找到供应商：{provider_id}"),
+                    )
+                })?;
+            if record.protocol != moss_ai_protocol::registry::ProviderProtocolFamily::DashScope {
+                return Err(CenterError::new(
+                    "model_input_invalid",
+                    400,
+                    "千问声音复刻仅支持阿里云百炼 / 千问（dashscope）协议供应商",
+                ));
+            }
+            let customization_url =
+                moss_ai_protocol::url::dashscope_customization_url(&record.base_url);
+            let verified = laser_runtime::provider_registry::verify_provider_outbound_target(
+                &db,
+                provider_id,
+                &customization_url,
+                &forbid_ports,
+                true,
+            )
+            .map_err(map_err)?;
+            let tts_url = if let Some(model) = preview_model {
+                let url =
+                    moss_ai_protocol::url::dashscope_tts_url_for_model(&record.base_url, model);
+                laser_runtime::provider_registry::verify_request_url_in_scope(
+                    moss_ai_protocol::registry::ProviderProtocolFamily::DashScope,
+                    &verified.binding_scope,
+                    &url,
+                    &forbid_ports,
+                )
+                .map_err(map_err)?;
+                Some(url)
+            } else {
+                None
+            };
+            let api_key = verified.api_key().unwrap_or_default().trim().to_owned();
+            (record.base_url, customization_url, tts_url, api_key)
         };
-        if let Some(pid) = candidate_pid {
-            let saved_prof = section_profiles
-                .iter()
-                .find(|p| p.id == pid)
-                .map(|p| p.provider.clone());
-            let effective_saved = if saved_prof
-                .as_ref()
-                .is_some_and(|p| p.kind == ProviderKind::Edge)
-                && section == Section::Tts
-            {
-                tts_edge_origin_locked(db, pid)?.or(saved_prof)
-            } else {
-                saved_prof
-            };
-            if let Some(saved) = effective_saved.as_ref()
-                && moss_voice::models::saved_provider_matches_input(section, saved, input)
-                && let Some(own) =
-                    super::settings::profile_secret_locked(db, section, pid, active_id)?
-                && !(input.kind == ProviderKind::Dashscope
-                    && (own.trim().starts_with("sk-sp-")
-                        || moss_voice::models::is_alibaba_token_plan_url(&input.url)
-                        || moss_voice::models::chat_only_gateway_name(&input.url).is_some()))
-            {
-                return Ok(Some(own));
-            }
-        }
-        if input.kind == ProviderKind::Dashscope {
-            if section != Section::Tts {
-                return Ok(None);
-            }
-            let Ok(target_url) = moss_voice::models::validate_dashscope_gateway_and_key(
-                &input.url,
-                "",
-                &input.model,
-            ) else {
-                return Ok(None);
-            };
-            for other in Section::ALL {
-                let other_active = settings.builtin_models.active_id(other);
-                for prof in settings.builtin_models.profiles(other) {
-                    let provider = &prof.provider;
-                    if provider.kind == ProviderKind::Doubao
-                        || provider.kind == ProviderKind::Edge
-                        || provider.kind == ProviderKind::GptSovits
-                        || moss_voice::models::is_alibaba_token_plan_url(&provider.url)
-                        || moss_voice::models::chat_only_gateway_name(&provider.url).is_some()
-                    {
-                        continue;
-                    }
-                    if moss_voice::models::same_cloud_origin_key(&target_url, &provider.url)
-                        && let Some(peer_key) = super::settings::profile_secret_locked(
-                            db,
-                            other,
-                            &prof.id,
-                            other_active,
-                        )?
-                        && !peer_key.trim().starts_with("sk-sp-")
-                    {
-                        return Ok(Some(peer_key));
-                    }
-                }
-            }
-            return Ok(None);
-        }
-        if input.kind == ProviderKind::Doubao {
-            let def_url = if section == Section::Asr {
-                moss_voice::models::DOUBAO_ASR_URL
-            } else {
-                moss_voice::models::DOUBAO_TTS_URL
-            };
-            let target = if input.url.trim().is_empty() {
-                def_url.to_owned()
-            } else {
-                input.url.trim().to_owned()
-            };
-            for other in [Section::Asr, Section::Tts] {
-                let other_active = settings.builtin_models.active_id(other);
-                for prof in settings.builtin_models.profiles(other) {
-                    if prof.provider.kind == ProviderKind::Doubao
-                        && moss_voice::models::saved_provider_matches_input(
-                            other,
-                            &prof.provider,
-                            &SectionInput {
-                                kind: ProviderKind::Doubao,
-                                url: target.clone(),
-                                ..SectionInput::default()
-                            },
-                        )
-                        && let Some(peer_key) = super::settings::profile_secret_locked(
-                            db,
-                            other,
-                            &prof.id,
-                            other_active,
-                        )?
-                    {
-                        return Ok(Some(peer_key));
-                    }
-                }
-            }
-            return Ok(None);
-        }
-        if input.kind != ProviderKind::Openai {
-            return Ok(None);
-        }
-        if section != Section::Llm
-            && moss_voice::models::chat_only_gateway_name(&input.url).is_some()
+        if moss_ai_protocol::url::is_token_plan_host(&base_url)
+            || moss_ai_protocol::url::is_token_plan_host(&customization_url)
+            || moss_ai_protocol::url::chat_only_gateway_name(&base_url).is_some()
         {
-            return Ok(None);
+            return Err(CenterError::new(
+                "model_input_invalid",
+                400,
+                "千问 / 百炼 Token Plan 或纯对话端点不支持声音复刻，请改用按量付费百炼供应商",
+            ));
         }
-        let target_list_url = moss_voice::models::models_list_url(&input.url);
-        self.peer_same_origin_openai_secret_locked(db, settings, &target_list_url)
+        if api_key.is_empty() {
+            return Err(CenterError::new(
+                "missing_api_key",
+                400,
+                "该供应商缺少可用 API Key，请先在供应商账本填写密钥",
+            ));
+        }
+        if api_key.starts_with("sk-sp-") {
+            return Err(CenterError::new(
+                "model_input_invalid",
+                400,
+                "千问声音复刻不支持 sk-sp- 套餐密钥（仅大模型对话可用），请换用按量付费 sk- 密钥",
+            ));
+        }
+        Ok(VerifiedDashscopeCloneTarget {
+            customization_url,
+            tts_url,
+            api_key,
+        })
     }
 
-    /// 跨分区 / 跨条目严格同源查找 OpenAI 兼容密钥（绝不走本分区无 URL 校验的残留回退）。
-    pub(super) fn peer_same_origin_openai_secret_locked(
-        &self,
-        db: &laser_runtime::db::RuntimeDb,
-        settings: &moss_voice::VoiceSettings,
-        target_list_url: &str,
-    ) -> Result<Option<String>, CenterError> {
-        if target_list_url.is_empty() {
-            return Ok(None);
-        }
-        for other in Section::ALL {
-            let other_active = settings.builtin_models.active_id(other);
-            for prof in settings.builtin_models.profiles(other) {
-                let provider = &prof.provider;
-                if provider.kind == ProviderKind::Openai
-                    && moss_voice::models::models_list_url(&provider.url) == target_list_url
-                    && let Some(peer_key) =
-                        super::settings::profile_secret_locked(db, other, &prof.id, other_active)?
-                {
-                    return Ok(Some(peer_key));
-                }
-                if provider.kind == ProviderKind::Dashscope
-                    && moss_voice::models::same_cloud_origin_key(target_list_url, &provider.url)
-                    && let Some(peer_key) =
-                        super::settings::profile_secret_locked(db, other, &prof.id, other_active)?
-                {
-                    return Ok(Some(peer_key));
-                }
-            }
-        }
-        let vis_active = settings.builtin_vision.active_profile.as_deref();
-        for vprof in &settings.builtin_vision.profiles {
-            if moss_voice::models::models_list_url(&vprof.url) == target_list_url
-                && let Some(peer_key) =
-                    super::settings::vision_profile_secret_locked(db, &vprof.id, vis_active)?
-            {
-                return Ok(Some(peer_key));
-            }
-        }
-        Ok(None)
-    }
-
-    pub(super) fn secret_or_same_origin(
-        &self,
-        section: Section,
-        input: &SectionInput,
-    ) -> Result<Option<String>, CenterError> {
-        if input.kind == ProviderKind::Edge {
-            return Ok(None);
-        }
-        let settings = self.settings();
-        let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-        self.secret_or_same_origin_locked(&db, &settings, section, input)
-    }
-
-    /// 测试一个分区的连接：密钥留空时用已保存的密钥（或同基础地址分区的已存密钥）。结果不含密钥。
-    pub fn models_test(
-        &self,
-        section: Section,
-        input: &SectionInput,
-    ) -> Result<Value, CenterError> {
-        let stored = self.secret_or_same_origin(section, input)?;
-        let resolved = builtin::resolve_for_test(section, input, stored)
-            .map_err(|message| CenterError::new("model_input_invalid", 400, message))?;
-        let result = match resolved.kind {
-            ProviderKind::Openai => {
-                // 快速回答开启时，测试与真实对话带同样的关闭思考参数，统一按实际密钥指纹隔离五维方言缓存（防未保存候选密钥污染正式缓存）
-                let cred_rev =
-                    moss_voice_providers::openai::credential_fingerprint(&resolved.api_key);
-                let thinking_off = (section == Section::Llm
-                    && self.settings().builtin_local.llm_fast_reply)
-                    .then(|| {
-                        moss_voice_providers::openai::fast_reply_params_with_revision(
-                            &resolved.url,
-                            &resolved.model,
-                            cred_rev,
-                        )
-                    })
-                    .flatten();
-                let result =
-                    moss_voice::models::test_section_with(&resolved, thinking_off.as_ref());
-                if result.thinking_off.as_deref() == Some("unsupported") {
-                    moss_voice_providers::openai::mark_thinking_off_unsupported_with_revision(
-                        &resolved.url,
-                        &resolved.model,
-                        cred_rev,
-                    );
-                }
-                result
-            }
-            ProviderKind::Doubao => test_doubao(&resolved),
-            ProviderKind::Dashscope => test_dashscope(&resolved),
-            ProviderKind::Edge => test_edge(&resolved),
-            ProviderKind::GptSovits => test_gpt_sovits(&resolved),
-        };
-        serde_json::to_value(result).map_err(|error| internal(error.to_string()))
-    }
-
-    /// 千问 / 百炼上传本机参考录音创建复刻音色，就绪后自动合成一句试听语音返回（结果不含密钥）。
+    /// 千问 / 百炼上传本机参考录音创建复刻音色，就绪后自动合成一句试听语音返回（密钥仅从账本 `provider_id` 经核验取得，结果不含密钥）。
     pub fn tts_voice_clone(&self, input: &Value) -> Result<Value, CenterError> {
         let started = std::time::Instant::now();
-        let raw_url = input
-            .get("url")
+        let provider_id = input
+            .get("provider_id")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let typed_key = input
-            .get("api_key")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
+            .unwrap_or_default();
         let raw_model = input
             .get("model")
             .and_then(Value::as_str)
@@ -1567,59 +1098,30 @@ impl BuiltinVoice {
             .and_then(Value::as_str)
             .unwrap_or_default();
 
-        let final_url = moss_voice::models::validate_dashscope_gateway_and_key(
-            &raw_url, &typed_key, &raw_model,
-        )
-        .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
         let target_model = moss_voice_providers::dashscope::validate_clone_target_model(&raw_model)
             .map_err(|e| CenterError::new("model_input_invalid", 400, e.to_string()))?;
         let audio_uri =
             moss_voice_providers::dashscope::prepare_clone_audio_data_uri(audio_b64, file_name)
                 .map_err(|e| CenterError::new("model_input_invalid", 400, e.to_string()))?;
-        let redacted_final_url = moss_voice::redact::redact_line(&final_url);
-
-        let profile_id = input
-            .get("profile_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        let probe_input = SectionInput {
-            profile_id,
-            kind: ProviderKind::Dashscope,
-            url: raw_url.clone(),
-            api_key: typed_key.clone(),
-            model: target_model.clone(),
-            voice: "placeholder".into(),
-            speed: Some(speed),
-            ..Default::default()
-        };
-        let api_key = if !typed_key.is_empty() {
-            typed_key
-        } else {
-            self.secret_or_same_origin(Section::Tts, &probe_input)?
-                .unwrap_or_default()
-        };
-        if api_key.trim().is_empty() {
-            return Err(CenterError::new(
-                "model_input_invalid",
-                400,
-                "请先填写千问 / 百炼 API Key（或先在大模型卡片保存同域名的按量密钥）",
-            ));
-        }
+        let target = self.resolve_dashscope_clone_target(provider_id, Some(&target_model))?;
+        let final_tts_url = target
+            .tts_url
+            .as_deref()
+            .unwrap_or(target.customization_url.as_str());
+        let redacted_final_url = moss_voice::redact::redact_line(final_tts_url);
 
         let outcome = crate::block_on(async {
             let voice_id = moss_voice_providers::dashscope::enroll_voice(
-                &raw_url,
-                &api_key,
+                &target.customization_url,
+                &target.api_key,
                 &target_model,
                 prefix,
                 &audio_uri,
             )
             .await?;
             let preview_outcome = match DashscopeTts::new(
-                &final_url,
-                &api_key,
+                final_tts_url,
+                &target.api_key,
                 &target_model,
                 &voice_id,
                 speed as f32,
@@ -1632,9 +1134,9 @@ impl BuiltinVoice {
                         Ok((secs, moss_voice::models::audio_data_url(&wav, "audio/wav")))
                     }
                     Ok(_) => Err("试听合成未返回有效音频".to_owned()),
-                    Err(e) => Err(e.to_string()),
+                    Err(e) => Err(moss_voice::redact::redact_line(&e.to_string())),
                 },
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(moss_voice::redact::redact_line(&e.to_string())),
             };
             Ok::<_, moss_voice_providers::ProviderError>((voice_id, preview_outcome))
         });
@@ -1650,7 +1152,7 @@ impl BuiltinVoice {
                     Err(reason) => (
                         false,
                         format!(
-                            "音色已克隆（{voice_id}），但自动试听合成未通过（{reason}）；请点「测试连接」通过后再保存"
+                            "音色已克隆（{voice_id}），但自动试听合成未通过（{reason}）；请确认音色可用后再保存"
                         ),
                         None,
                     ),
@@ -1672,71 +1174,31 @@ impl BuiltinVoice {
                 "ok": false,
                 "final_url": redacted_final_url,
                 "elapsed_ms": started.elapsed().as_millis() as u64,
-                "detail": err.to_string(),
+                "detail": moss_voice::redact::redact_line(&err.to_string()),
             })),
         }
     }
 
-    /// 查询千问 / 百炼账号下已创建的复刻音色列表（结果不含密钥）。
+    /// 查询千问 / 百炼账本供应商下已创建的复刻音色列表（密钥仅从账本 `provider_id` 经核验取得，结果不含密钥）。
     pub fn tts_cloned_voices_list(&self, input: &Value) -> Result<Value, CenterError> {
-        let raw_url = input
-            .get("url")
+        let provider_id = input
+            .get("provider_id")
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let typed_key = input
-            .get("api_key")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
+            .unwrap_or_default();
         let model = input
             .get("model")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .trim()
             .to_owned();
-        if let Err(detail) =
-            moss_voice::models::validate_dashscope_gateway_and_key(&raw_url, &typed_key, &model)
-        {
-            return Ok(serde_json::json!({
-                "ok": false,
-                "voices": [],
-                "detail": detail,
-            }));
+        if !model.is_empty() {
+            moss_ai_protocol::url::validate_http_audio_model(&model)
+                .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
         }
-        let profile_id = input
-            .get("profile_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        let probe_input = SectionInput {
-            profile_id,
-            kind: ProviderKind::Dashscope,
-            url: raw_url.clone(),
-            api_key: typed_key.clone(),
-            model: model.clone(),
-            voice: "placeholder".into(),
-            speed: Some(1.0),
-            ..Default::default()
-        };
-        let api_key = if !typed_key.is_empty() {
-            typed_key
-        } else {
-            self.secret_or_same_origin(Section::Tts, &probe_input)?
-                .unwrap_or_default()
-        };
-        if api_key.trim().is_empty() {
-            return Ok(serde_json::json!({
-                "ok": false,
-                "voices": [],
-                "detail": "填写密钥后可读取账号下已克隆的音色",
-            }));
-        }
+        let target = self.resolve_dashscope_clone_target(provider_id, None)?;
         let outcome = crate::block_on(moss_voice_providers::dashscope::list_cloned_voices(
-            &raw_url,
-            &api_key,
+            &target.customization_url,
+            &target.api_key,
             (!model.is_empty()).then_some(model.as_str()),
         ));
         match outcome {
@@ -1747,203 +1209,9 @@ impl BuiltinVoice {
             Err(err) => Ok(serde_json::json!({
                 "ok": false,
                 "voices": [],
-                "detail": err.to_string(),
+                "detail": moss_voice::redact::redact_line(&err.to_string()),
             })),
         }
-    }
-
-    /// 读取一个分区服务商支持的全部模型列表：密钥留空时用已保存的密钥（或同基础地址分区的已存密钥）。结果不含密钥。
-    pub fn models_list(
-        &self,
-        section: Section,
-        input: &SectionInput,
-    ) -> Result<Value, CenterError> {
-        let stored = self.secret_or_same_origin(section, input)?;
-        let resolved = builtin::resolve_for_list(section, input, stored)
-            .map_err(|message| CenterError::new("model_input_invalid", 400, message))?;
-        let result = moss_voice::models::list_models(&resolved);
-        serde_json::to_value(result).map_err(|error| internal(error.to_string()))
-    }
-
-    /// 保存模型设置（地址等写 settings.json，各供应商密钥独立写 `voice.<section>.profile.<id>` 并同步主槽镜像）；运行中则重启服务以生效。
-    pub fn models_save(
-        &self,
-        input: &ModelsInput,
-        clear: &[Section],
-    ) -> Result<Value, CenterError> {
-        let (prev_settings, secret_changes) = {
-            let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-            // Phase 4 / PR-10：已绑定统一模型供应商账本的槽位，拒绝旧保存入口覆盖，返回 409 slot_bound_to_registry
-            for section in Section::ALL {
-                if input.section(section).is_some() || clear.contains(&section) {
-                    let slot = match section {
-                        Section::Llm => moss_ai_protocol::registry::ModelSlotKind::VoiceLlm,
-                        Section::Asr => moss_ai_protocol::registry::ModelSlotKind::VoiceAsr,
-                        Section::Tts => moss_ai_protocol::registry::ModelSlotKind::VoiceTts,
-                    };
-                    Self::ensure_slot_not_registry_bound_locked(&db, slot)?;
-                }
-            }
-            let settings = self.settings();
-            let prev_settings = settings.clone();
-            let plan = builtin::plan_save(&settings.builtin_models, input, clear)
-                .map_err(|message| CenterError::new("model_input_invalid", 400, message))?;
-            let mut secret_changes = SecretChanges::default();
-            for (section, _) in &plan.keys {
-                match section {
-                    Section::Asr => secret_changes.asr = true,
-                    Section::Llm => secret_changes.llm = true,
-                    Section::Tts => secret_changes.tts = true,
-                }
-            }
-            for section in clear {
-                match section {
-                    Section::Asr => secret_changes.asr = true,
-                    Section::Llm => secret_changes.llm = true,
-                    Section::Tts => secret_changes.tts = true,
-                }
-            }
-            let mut changes = super::settings::seed_legacy_default_secrets_locked(&db, &settings)?;
-            let mut staged_profile_keys: std::collections::HashMap<
-                (Section, String),
-                Option<String>,
-            > = std::collections::HashMap::new();
-            for (k, v) in &changes {
-                for sec in Section::ALL {
-                    let prefix = format!("voice.{}.profile.", sec.as_str());
-                    if let Some(pid) = k.strip_prefix(&prefix) {
-                        staged_profile_keys.insert((sec, pid.to_owned()), v.clone());
-                    }
-                }
-            }
-            for (section, pid, pchange) in &plan.profile_keys {
-                let secret_key = moss_voice::settings::builtin_profile_secret_name(*section, pid);
-                let clear_tts_origin = |changes: &mut Vec<(String, Option<String>)>| {
-                    if *section == Section::Tts {
-                        changes.push((
-                            moss_voice::settings::tts_profile_key_origin_secret_name(pid),
-                            None,
-                        ));
-                        if pid == moss_voice::settings::DEFAULT_PROFILE_ID {
-                            changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
-                        }
-                    }
-                };
-                match pchange {
-                    KeyChange::Set(val) => {
-                        changes.push((secret_key, Some(val.clone())));
-                        staged_profile_keys.insert((*section, pid.clone()), Some(val.clone()));
-                        clear_tts_origin(&mut changes);
-                    }
-                    KeyChange::Clear => {
-                        changes.push((secret_key, None));
-                        staged_profile_keys.insert((*section, pid.clone()), None);
-                        clear_tts_origin(&mut changes);
-                    }
-                    KeyChange::Keep => {
-                        if let Some(raw_input) = input.section(*section) {
-                            if raw_input.kind == ProviderKind::Edge {
-                                if *section == Section::Tts
-                                    && let Some(prev_prof) = settings
-                                        .builtin_models
-                                        .profiles(Section::Tts)
-                                        .iter()
-                                        .find(|p| p.id == *pid)
-                                    && prev_prof.provider.kind != ProviderKind::Edge
-                                    && let Ok(origin_json) =
-                                        serde_json::to_string(&prev_prof.provider)
-                                {
-                                    changes.push((
-                                        moss_voice::settings::tts_profile_key_origin_secret_name(
-                                            pid,
-                                        ),
-                                        Some(origin_json.clone()),
-                                    ));
-                                    if pid == moss_voice::settings::DEFAULT_PROFILE_ID {
-                                        changes.push((
-                                            TTS_KEY_ORIGIN_SECRET_NAME.to_owned(),
-                                            Some(origin_json),
-                                        ));
-                                    }
-                                }
-                                continue;
-                            }
-                            let mut probe = raw_input.clone();
-                            probe.profile_id = pid.clone();
-                            let resolved = self
-                                .secret_or_same_origin_locked(&db, &settings, *section, &probe)?;
-                            changes.push((secret_key, resolved.clone()));
-                            staged_profile_keys.insert((*section, pid.clone()), resolved);
-                            clear_tts_origin(&mut changes);
-                        }
-                    }
-                }
-            }
-            // 将各修改分区的新激活项密钥同步镜像到 `voice.<section>.main`
-            for (section, mchange) in &plan.keys {
-                let main_name = builtin_secret_name(*section).to_owned();
-                if matches!(mchange, KeyChange::Clear) || plan.models.get(*section).is_none() {
-                    changes.push((main_name, None));
-                    if *section == Section::Tts {
-                        changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
-                    }
-                    continue;
-                }
-                let Some(active_pid) = plan.models.active_id(*section) else {
-                    changes.push((main_name, None));
-                    continue;
-                };
-                let active_provider = plan.models.get(*section);
-                if active_provider.is_some_and(|p| p.kind == ProviderKind::Edge) {
-                    let stashed = match staged_profile_keys.get(&(*section, active_pid.to_owned()))
-                    {
-                        Some(v) => v.clone(),
-                        None => db
-                            .get_secret(&moss_voice::settings::builtin_profile_secret_name(
-                                *section, active_pid,
-                            ))
-                            .map_err(db_failure)?
-                            .filter(|v| !v.trim().is_empty()),
-                    };
-                    changes.push((main_name, stashed));
-                    if *section == Section::Tts
-                        && active_pid != moss_voice::settings::DEFAULT_PROFILE_ID
-                    {
-                        changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
-                    }
-                    continue;
-                }
-                let effective_key =
-                    match staged_profile_keys.get(&(*section, active_pid.to_owned())) {
-                        Some(v) => v.clone(),
-                        None => super::settings::profile_secret_locked(
-                            &db,
-                            *section,
-                            active_pid,
-                            settings.builtin_models.active_id(*section),
-                        )?,
-                    };
-                changes.push((main_name, effective_key));
-                if *section == Section::Tts {
-                    changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
-                }
-            }
-            let next_models = plan.models;
-            commit_secrets_then_settings(&db, &changes, || {
-                moss_voice::settings::update_voice(&self.settings_file(), |latest| {
-                    // 保存云端配置不改当前来源（n211）：本机声音克隆只由「设为当前使用」或顶部下拉切走
-                    latest.builtin_models = next_models.clone();
-                    Ok(())
-                })
-                .map_err(|message| CenterError::new("voice_settings_write_failed", 500, message))
-            })?;
-            (prev_settings, secret_changes)
-        };
-        let applied = self.apply_settings_change(&prev_settings, secret_changes)?;
-        let mut status = self.status();
-        status["restarted"] = Value::Bool(applied == AppliedMode::Restarted);
-        status["hot_applied"] = Value::Bool(applied == AppliedMode::HotSwapped);
-        Ok(status)
     }
 
     /// 上传本地参考录音时自动尝试用本机已安装的本地语音识别提取参考台词；
@@ -2191,5 +1459,534 @@ impl BuiltinVoice {
                 "不支持的本地克隆操作",
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod voice_write_tests {
+    use super::*;
+    use base64::Engine as _;
+    use laser_runtime::provider_registry::{CreateProviderInput, create_provider, now_ms};
+    use moss_ai_protocol::registry::{KeyRequirement, ProviderProtocolFamily};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn make_valid_clone_wav_b64() -> String {
+        let samples = vec![600i16; 24_000 * 4];
+        let wav = moss_voice_providers::wav::encode_wav(&samples, 24_000);
+        base64::engine::general_purpose::STANDARD.encode(&wav)
+    }
+
+    fn insert_provider(
+        host: &laser_host::HostApplication,
+        name: &str,
+        protocol: ProviderProtocolFamily,
+        base_url: &str,
+        api_key: &str,
+        enabled: bool,
+        expected_rev: u64,
+    ) -> (String, u64) {
+        let db = host.db.lock().unwrap();
+        let res = create_provider(
+            &db,
+            CreateProviderInput {
+                name: name.to_owned(),
+                protocol,
+                vendor_id: None,
+                region_id: None,
+                gateway_preset: None,
+                enabled,
+                base_url: base_url.to_owned(),
+                key_requirement: KeyRequirement::Required,
+                api_key: Some(api_key.to_owned()),
+                expected_registry_revision: expected_rev,
+            },
+            now_ms(),
+        )
+        .unwrap();
+        (res.data.record.id, res.registry_revision)
+    }
+
+    #[test]
+    fn local_save_preserves_colab_and_local_jev_switches_and_ignores_legacy_active_profile_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        {
+            let db = host.db.lock().unwrap();
+            db.set_secret("voice.llm.main", "sk-legacy-llm", 1.0)
+                .unwrap();
+            db.set_secret("voice.asr.main", "sk-legacy-asr", 1.0)
+                .unwrap();
+            db.set_secret("voice.tts.main", "sk-legacy-tts", 1.0)
+                .unwrap();
+            db.set_secret("jev_api_key", "sk-legacy-jev", 1.0).unwrap();
+        }
+        let builtin = init(Some(host.clone())).0.unwrap();
+
+        let _ = builtin
+            .local_save(&json!({
+                "asr": true,
+                "jev_filter_enabled": true,
+                "jev_feedback_enabled": true,
+                "jev_model": "typesafe/jev-1.14",
+                "colab": {
+                    "enabled": false,
+                    "url": "https://moss-test.trycloudflare.com/v1",
+                    "api_key": "colab-secret-abc"
+                },
+                "llm_active_profile": "legacy-p1",
+                "asr_active_profile": "legacy-p2",
+                "tts_active_profile": "legacy-p3",
+                "jev_active_profile": "legacy-p4"
+            }))
+            .unwrap();
+
+        let saved = builtin.settings();
+        assert!(saved.builtin_local.asr);
+        assert!(saved.builtin_local.jev_filter_enabled);
+        assert_eq!(saved.builtin_local.jev_model, "typesafe/jev-1.14");
+        assert!(moss_voice::settings::jev_feedback_enabled(
+            &builtin.settings_file()
+        ));
+        assert_eq!(
+            saved.builtin_colab.url,
+            "https://moss-test.trycloudflare.com/v1"
+        );
+        assert_eq!(
+            builtin.colab_secret().unwrap().as_deref(),
+            Some("colab-secret-abc")
+        );
+        // 旧 4 个 active_profile 键已彻底退场，不得改写 builtin_models / builtin_jev 或旧密钥
+        assert_eq!(saved.builtin_models.active_id(Section::Llm), None);
+        assert_eq!(saved.builtin_models.active_id(Section::Asr), None);
+        assert_eq!(saved.builtin_models.active_id(Section::Tts), None);
+        assert_eq!(saved.builtin_jev.active_profile, None);
+        {
+            let db = host.db.lock().unwrap();
+            assert_eq!(
+                db.get_secret("voice.llm.main").unwrap().as_deref(),
+                Some("sk-legacy-llm")
+            );
+            assert_eq!(
+                db.get_secret("jev_api_key").unwrap().as_deref(),
+                Some("sk-legacy-jev")
+            );
+        }
+
+        // 清除 Colab 密钥仅影响 voice.colab.main
+        let _ = builtin
+            .local_save(&json!({
+                "colab": {
+                    "enabled": false,
+                    "clear_key": true
+                }
+            }))
+            .unwrap();
+        assert_eq!(builtin.colab_secret().unwrap(), None);
+    }
+
+    #[test]
+    fn tts_clone_and_voices_list_enforce_dashscope_registry_and_security_gates() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        {
+            let db = host.db.lock().unwrap();
+            db.set_secret("voice.tts.main", "sk-legacy-tts-main", 1.0)
+                .unwrap();
+            db.set_secret("voice.tts.profile.default", "sk-legacy-tts-prof", 1.0)
+                .unwrap();
+        }
+        let builtin = init(Some(host.clone())).0.unwrap();
+        let wav_b64 = make_valid_clone_wav_b64();
+
+        // 1) 缺 provider_id（即使带旧 url/api_key）直接 400 model_input_invalid，绝不读旧密钥
+        let err = builtin
+            .tts_voice_clone(&json!({
+                "url": "https://maas.qianwenaiapi.com/api/v1",
+                "api_key": "sk-typed-ignored",
+                "model": "qwen-audio-3.1-tts-flash",
+                "audio_base64": wav_b64,
+                "file_name": "ref.wav"
+            }))
+            .unwrap_err();
+        assert_eq!(err.status, 400);
+        assert_eq!(err.code, "model_input_invalid");
+
+        let err = builtin
+            .tts_cloned_voices_list(&json!({
+                "url": "https://maas.qianwenaiapi.com/api/v1",
+                "api_key": "sk-typed-ignored",
+                "model": "qwen-audio-3.1-tts-flash"
+            }))
+            .unwrap_err();
+        assert_eq!(err.status, 400);
+        assert_eq!(err.code, "model_input_invalid");
+
+        // 2) 不存在的 provider_id 返回 404 provider_not_found
+        let err = builtin
+            .tts_cloned_voices_list(&json!({
+                "provider_id": "prov_missing_001",
+                "model": "qwen-audio-3.1-tts-flash"
+            }))
+            .unwrap_err();
+        assert_eq!(err.status, 404);
+        assert_eq!(err.code, "provider_not_found");
+
+        // 3) 非 DashScope 协议（OpenAiCompat）返回 400 model_input_invalid
+        let (openai_id, rev) = insert_provider(
+            &host,
+            "OpenAI-Compat",
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.openai.com/v1",
+            "sk-openai-key",
+            true,
+            0,
+        );
+        for res in [
+            builtin.tts_voice_clone(&json!({
+                "provider_id": openai_id,
+                "model": "qwen-audio-3.1-tts-flash",
+                "audio_base64": wav_b64,
+                "file_name": "ref.wav"
+            })),
+            builtin.tts_cloned_voices_list(&json!({
+                "provider_id": openai_id,
+                "model": "qwen-audio-3.1-tts-flash"
+            })),
+        ] {
+            let err = res.unwrap_err();
+            assert_eq!(err.status, 400);
+            assert_eq!(err.code, "model_input_invalid");
+        }
+
+        // 4) 已停用的 DashScope 供应商返回 400 provider_disabled
+        let (disabled_id, rev) = insert_provider(
+            &host,
+            "DashScope-Disabled",
+            ProviderProtocolFamily::DashScope,
+            "https://maas.qianwenaiapi.com/api/v1",
+            "sk-dash-disabled",
+            false,
+            rev,
+        );
+        let err = builtin
+            .tts_cloned_voices_list(&json!({
+                "provider_id": disabled_id,
+                "model": "qwen-audio-3.1-tts-flash"
+            }))
+            .unwrap_err();
+        assert_eq!(err.status, 400);
+        assert_eq!(err.code, "provider_disabled");
+
+        // 5) sk-sp- 套餐密钥返回 400 model_input_invalid
+        let (sp_id, rev) = insert_provider(
+            &host,
+            "DashScope-TokenPlanKey",
+            ProviderProtocolFamily::DashScope,
+            "https://maas.qianwenaiapi.com/api/v1",
+            "sk-sp-token-plan-only",
+            true,
+            rev,
+        );
+        for res in [
+            builtin.tts_voice_clone(&json!({
+                "provider_id": sp_id,
+                "model": "qwen-audio-3.1-tts-flash",
+                "audio_base64": wav_b64,
+                "file_name": "ref.wav"
+            })),
+            builtin.tts_cloned_voices_list(&json!({
+                "provider_id": sp_id,
+                "model": "qwen-audio-3.1-tts-flash"
+            })),
+        ] {
+            let err = res.unwrap_err();
+            assert_eq!(err.status, 400);
+            assert_eq!(err.code, "model_input_invalid");
+        }
+
+        // 6) token-plan.* 套餐主机返回 400 model_input_invalid
+        let (tp_host_id, rev) = insert_provider(
+            &host,
+            "DashScope-TokenPlanHost",
+            ProviderProtocolFamily::DashScope,
+            "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "sk-regular-key",
+            true,
+            rev,
+        );
+        let err = builtin
+            .tts_cloned_voices_list(&json!({
+                "provider_id": tp_host_id,
+                "model": "qwen-audio-3.1-tts-flash"
+            }))
+            .unwrap_err();
+        assert_eq!(err.status, 400);
+        assert_eq!(err.code, "model_input_invalid");
+
+        // 7) 指向 MOSS 自身监听端口被动态自环门禁拦截（400 self_loopback_port_forbidden）
+        host.api_service.set_live_voice_ports(vec![19_876]);
+        let (self_port_id, rev) = insert_provider(
+            &host,
+            "DashScope-SelfPort",
+            ProviderProtocolFamily::DashScope,
+            "http://127.0.0.1:19876/api/v1",
+            "sk-loopback-self",
+            true,
+            rev,
+        );
+        let err = builtin
+            .tts_cloned_voices_list(&json!({
+                "provider_id": self_port_id,
+                "model": "qwen-audio-3.1-tts-flash"
+            }))
+            .unwrap_err();
+        assert_eq!(err.status, 400);
+        assert_eq!(err.code, "self_loopback_port_forbidden");
+
+        // 8) A02：app_secrets 绑定范围指纹被篡改时 fail-closed 拦截（500 registry_corrupted_or_inconsistent）
+        let (secret_mismatch_id, rev) = insert_provider(
+            &host,
+            "DashScope-SecretScopeTampered",
+            ProviderProtocolFamily::DashScope,
+            "https://maas.qianwenaiapi.com/api/v1",
+            "sk-secret-scope-check",
+            true,
+            rev,
+        );
+        let scope_key = laser_runtime::provider_registry::provider_binding_scope_secret_name(
+            &secret_mismatch_id,
+        );
+        let orig_scope = {
+            let db = host.db.lock().unwrap();
+            let orig = db.get_secret(&scope_key).unwrap().unwrap();
+            let foreign_scope =
+                serde_json::to_string(&moss_ai_protocol::registry::CredentialBindingScope {
+                    protocol: ProviderProtocolFamily::DashScope,
+                    canonical_origin: "https://other-dashscope.example:443".into(),
+                    approved_service_path_prefix: String::new(),
+                })
+                .unwrap();
+            db.set_secret(&scope_key, &foreign_scope, 2.0).unwrap();
+            orig
+        };
+        let err = builtin
+            .tts_cloned_voices_list(&json!({
+                "provider_id": secret_mismatch_id,
+                "model": "qwen-audio-3.1-tts-flash"
+            }))
+            .unwrap_err();
+        assert_eq!(err.status, 500);
+        assert_eq!(err.code, "registry_corrupted_or_inconsistent");
+        host.db
+            .lock()
+            .unwrap()
+            .set_secret(&scope_key, &orig_scope, 3.0)
+            .unwrap();
+
+        // 9) A01：SQLite 中 base_url 被篡改导致账本绑定范围不一致时 fail-closed 返回 500 registry_corrupted_or_inconsistent
+        let (tampered_id, _rev) = insert_provider(
+            &host,
+            "DashScope-Tampered",
+            ProviderProtocolFamily::DashScope,
+            "https://maas.qianwenaiapi.com/api/v1",
+            "sk-tampered-check",
+            true,
+            rev,
+        );
+        {
+            let db = host.db.lock().unwrap();
+            db.test_connection()
+                .execute(
+                    "UPDATE ai_providers SET base_url = 'https://evil.example/api/v1' WHERE id = ?1",
+                    [&tampered_id],
+                )
+                .unwrap();
+        }
+        let err = builtin
+            .tts_voice_clone(&json!({
+                "provider_id": tampered_id,
+                "model": "qwen-audio-3.1-tts-flash",
+                "audio_base64": wav_b64,
+                "file_name": "ref.wav"
+            }))
+            .unwrap_err();
+        assert_eq!(err.status, 500);
+        assert_eq!(err.code, "registry_corrupted_or_inconsistent");
+    }
+
+    #[test]
+    fn tts_clone_and_voices_list_use_verified_dashscope_registry_key_over_loopback() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let (addr, server_handle) = crate::block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                // 处理 4 次请求：create_voice + query_voice + SpeechSynthesizer + list_voice
+                for _ in 0..4 {
+                    let (mut sock, _) = listener.accept().await.unwrap();
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = sock.read(&mut tmp).await.unwrap();
+                        assert!(n > 0, "unexpected EOF before HTTP headers");
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                    let content_len: usize = head
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + content_len {
+                        let n = sock.read(&mut tmp).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let req_line = head.lines().next().unwrap_or("");
+                    let auth = head
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("authorization")
+                                .then(|| v.trim().to_owned())
+                        })
+                        .unwrap_or_default();
+                    assert_eq!(
+                        auth, "Bearer sk-registry-dashscope-ok",
+                        "克隆与试听必须只携带账本验证后的密钥，严禁携带旧密钥"
+                    );
+                    hits_srv.fetch_add(1, Ordering::SeqCst);
+                    let body_str =
+                        String::from_utf8_lossy(&buf[header_end..header_end + content_len]);
+                    if req_line.contains("/services/audio/tts/customization") {
+                        let payload: Value = serde_json::from_str(&body_str).unwrap();
+                        let action = payload.pointer("/input/action").and_then(Value::as_str);
+                        let resp_json = match action {
+                            Some("create_voice") => json!({
+                                "output": {
+                                    "voice_id": "qwen-audio-3.1-tts-flash-moss550w-001"
+                                }
+                            }),
+                            Some("query_voice") => json!({
+                                "output": {
+                                    "status": "OK"
+                                }
+                            }),
+                            Some("list_voice") => json!({
+                                "output": {
+                                    "voice_list": [{
+                                        "voice_id": "qwen-audio-3.1-tts-flash-moss550w-001",
+                                        "target_model": "qwen-audio-3.1-tts-flash",
+                                        "status": "OK",
+                                        "gmt_create": "2026-12-21 12:00:00"
+                                    }]
+                                }
+                            }),
+                            other => panic!("unexpected customization action: {other:?}"),
+                        };
+                        let bytes = serde_json::to_vec(&resp_json).unwrap();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            bytes.len()
+                        );
+                        sock.write_all(resp.as_bytes()).await.unwrap();
+                        sock.write_all(&bytes).await.unwrap();
+                    } else if req_line.contains("/services/audio/tts/SpeechSynthesizer") {
+                        let wav =
+                            moss_voice_providers::wav::encode_wav(&vec![500i16; 4_800], 24_000);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            wav.len()
+                        );
+                        sock.write_all(resp.as_bytes()).await.unwrap();
+                        sock.write_all(&wav).await.unwrap();
+                    } else {
+                        panic!("unexpected request path: {req_line}");
+                    }
+                }
+            });
+            (addr, handle)
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        {
+            let db = host.db.lock().unwrap();
+            db.set_secret("voice.tts.main", "fake-legacy-must-never-be-sent", 1.0)
+                .unwrap();
+        }
+        let (pid, _rev) = insert_provider(
+            &host,
+            "DashScope-Loopback",
+            ProviderProtocolFamily::DashScope,
+            &format!("http://{addr}/api/v1"),
+            "sk-registry-dashscope-ok",
+            true,
+            0,
+        );
+        let builtin = init(Some(host)).0.unwrap();
+        let wav_b64 = make_valid_clone_wav_b64();
+
+        let cloned = builtin
+            .tts_voice_clone(&json!({
+                "provider_id": pid,
+                "model": "qwen-audio-3.1-tts-flash",
+                "audio_base64": wav_b64,
+                "file_name": "ref.wav",
+                "prefix": "moss550w",
+                "speed": 1.0
+            }))
+            .unwrap();
+        assert_eq!(cloned["ok"], true, "{cloned}");
+        assert_eq!(cloned["preview_ok"], true, "{cloned}");
+        assert_eq!(cloned["voice_id"], "qwen-audio-3.1-tts-flash-moss550w-001");
+        assert!(
+            cloned["audio_data_url"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("data:audio/wav;base64,"))
+        );
+        let cloned_text = cloned.to_string();
+        assert!(!cloned_text.contains("sk-registry-dashscope-ok"));
+        assert!(!cloned_text.contains("fake-legacy-must-never-be-sent"));
+
+        let listed = builtin
+            .tts_cloned_voices_list(&json!({
+                "provider_id": pid,
+                "model": "qwen-audio-3.1-tts-flash"
+            }))
+            .unwrap();
+        assert_eq!(listed["ok"], true, "{listed}");
+        let voices = listed["voices"].as_array().unwrap();
+        assert_eq!(voices.len(), 1);
+        assert_eq!(
+            voices[0]["voice_id"],
+            "qwen-audio-3.1-tts-flash-moss550w-001"
+        );
+        let listed_text = listed.to_string();
+        assert!(!listed_text.contains("sk-registry-dashscope-ok"));
+
+        crate::block_on(async move {
+            server_handle.await.unwrap();
+        });
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
     }
 }

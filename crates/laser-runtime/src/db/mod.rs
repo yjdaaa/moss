@@ -53,7 +53,8 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// v25（2026-12-16 PR-04）：新增统一模型供应商账本单一事务真源表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`。
 /// v26（2026-12-20）：删除历史遗留且生产零读写的 `text_tasks` 与 `jobs` 表。
 /// v27（2026-12-21）：`ai_providers` 增量新增可空 `vendor_id`、`region_id` 列并按目录规则幂等回填存量行。
-pub const SCHEMA_VERSION: i64 = 27;
+/// v28（2026-12-21）：`ai_slots` 精确替换 `{"mode":"legacy_standalone"}` → `{"mode":"unbound"}` 并删除 `ai_import_receipts` 表。
+pub const SCHEMA_VERSION: i64 = 28;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
 /// 单次分页查询对话记录的条数上限（只限一页大小，不限保存总量）。

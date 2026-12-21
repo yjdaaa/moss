@@ -1006,6 +1006,71 @@ pub fn validate_disabled_tools(names: &[String]) -> Result<Vec<String>, String> 
     Ok(accepted)
 }
 
+/// 启动期一次性将旧独立云端/外部模型配置自动迁入统一模型供应商账本（覆盖桌面、无桌面 `moss-host` 与 Android）：
+/// - 严格遵守全仓三级锁序：① `registry_write_lock` → ② `RuntimeDb`（此时 `db` 独占尚未装入 `Mutex`）→ ③ `settings_store`；
+/// - 仅在 `Uninitialized` 且存在可迁移旧配置时先原子备份再单一 SQLite 事务写入；`RegistryActive` O(1) 跳过；
+/// - 失败仅记录脱敏警告并继续启动（保持 `Uninitialized` 供下次重试，或损坏库 fail-closed）。
+fn migrate_legacy_model_config(db: &RuntimeDb, runtime_dir: &std::path::Path) {
+    use laser_runtime::provider_registry::{
+        AutoMigrateOutcome, auto_migrate_legacy_to_registry, now_ms, registry_write_lock,
+    };
+
+    let outcome = {
+        let Ok(_reg_guard) = registry_write_lock().lock() else {
+            laser_runtime::app_log::warn(
+                "laser-host",
+                "启动自动迁移旧模型配置跳过：供应商账本写锁异常",
+            );
+            return;
+        };
+        auto_migrate_legacy_to_registry(db, runtime_dir, now_ms() as i64)
+    };
+
+    match outcome {
+        Ok(AutoMigrateOutcome::Migrated {
+            registry_revision,
+            created_providers,
+            bound_slots,
+            backup_created,
+        }) => {
+            let slots_text = if bound_slots.is_empty() {
+                "无自动绑定槽位".to_owned()
+            } else {
+                bound_slots
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            };
+            laser_runtime::app_log::info(
+                "laser-host",
+                format!(
+                    "已将旧模型配置自动迁入统一供应商账本（修订号 #{registry_revision}，新建 {created_providers} 个供应商，绑定槽位：{slots_text}，备份文件：{}）",
+                    if backup_created {
+                        "已新建"
+                    } else {
+                        "沿用已有备份"
+                    }
+                ),
+            );
+        }
+        Ok(
+            AutoMigrateOutcome::SkippedAlreadyInitialized { .. }
+            | AutoMigrateOutcome::SkippedNoLegacyConfig,
+        ) => {}
+        Err(err) => {
+            laser_runtime::app_log::warn(
+                "laser-host",
+                format!(
+                    "启动自动迁移旧模型配置未完成，已继续启动（{}：{}）",
+                    err.error_code(),
+                    err.user_message()
+                ),
+            );
+        }
+    }
+}
+
 impl HostApplication {
     pub fn init() -> Result<Self, String> {
         Self::init_with_runtime_dir(None)
@@ -1058,6 +1123,7 @@ impl HostApplication {
             ],
             now_secs,
         );
+        migrate_legacy_model_config(&db, &runtime_root.path);
         let db_arc = Arc::new(Mutex::new(db));
 
         let coordinator = global_shutdown_coordinator();
@@ -2281,5 +2347,89 @@ mod tests {
             vec!["estop_0x18", "write_panic_log"],
             "崩溃钩子必须先执行 0x18 急停，再同步落盘崩溃日志"
         );
+    }
+
+    #[test]
+    fn d7_host_init_auto_migrates_legacy_config_idempotently_and_continues_on_error() {
+        use laser_runtime::provider_registry::{
+            LEGACY_SETTINGS_BACKUP_FILE_NAME, read_registry_snapshot,
+        };
+
+        // 1) 旧画板（enabled=true）+ 旧 jev_api_key 在 HostApplication::init_with_runtime_dir 启动时自动迁移
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("moss.sqlite");
+        {
+            let db = RuntimeDb::open(&db_path).unwrap();
+            db.set_secret("draw_ai_api_key", "sk-or-host-migrate-draw", 1.0)
+                .unwrap();
+            db.set_secret("jev_api_key", "sk-or-host-migrate-jev", 1.0)
+                .unwrap();
+        }
+        std::fs::write(
+            temp.path().join("settings.json"),
+            serde_json::json!({
+                "jev_enabled": true,
+                "draw_ai": {
+                    "enabled": true,
+                    "provider": "openrouter",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "image_model": "google/gemini-2.5-flash-image",
+                    "svg_model": "openai/gpt-4o-mini"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let host = HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap();
+        assert!(
+            temp.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME).is_file(),
+            "启动自动迁移必须先创建 settings.json.pre-registry-bak"
+        );
+        let rev_after_first = {
+            let db = host.db.lock().unwrap();
+            let snap = read_registry_snapshot(&db).unwrap();
+            assert!(snap.initialized);
+            assert!(snap.registry_revision >= 1);
+            assert!(!snap.providers.is_empty());
+            assert_eq!(
+                serde_json::to_value(snap.slots.get("draw_image").unwrap()).unwrap()["mode"],
+                "registry_ref"
+            );
+            assert_eq!(
+                serde_json::to_value(snap.slots.get("draw_text").unwrap()).unwrap()["mode"],
+                "registry_ref"
+            );
+            assert_eq!(
+                serde_json::to_value(snap.slots.get("laser_feedback").unwrap()).unwrap()["mode"],
+                "registry_ref"
+            );
+            snap.registry_revision
+        };
+        drop(host);
+
+        // 二次启动 O(1) 幂等：修订号不变
+        let host2 = HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap();
+        {
+            let db = host2.db.lock().unwrap();
+            let snap2 = read_registry_snapshot(&db).unwrap();
+            assert_eq!(snap2.registry_revision, rev_after_first);
+        }
+        drop(host2);
+
+        // 2) settings.json 损坏导致迁移失败时仅记脱敏 warn 并继续启动，保持 Uninitialized 供下次重试
+        let bad_temp = tempfile::tempdir().unwrap();
+        std::fs::write(bad_temp.path().join("settings.json"), "{broken json").unwrap();
+        let bad_host = HostApplication::init_with_runtime_dir(Some(bad_temp.path()))
+            .expect("迁移失败不应阻断宿主启动");
+        {
+            let db = bad_host.db.lock().unwrap();
+            let snap = read_registry_snapshot(&db).unwrap();
+            assert!(
+                !snap.initialized,
+                "迁移失败必须保持 Uninitialized 供下次重试"
+            );
+            assert_eq!(snap.registry_revision, 0);
+        }
     }
 }

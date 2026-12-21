@@ -1,9 +1,9 @@
-//! 统一模型供应商账本（Provider Registry）核心存储、防误带门禁与两步非破坏旧配置导入。
+//! 统一模型供应商账本（Provider Registry）核心存储、防误带门禁、一次性启动自动迁移与旧模型密钥清理。
 //!
-//! - SQLite 单一事务真源（`ai_registry_meta` / `ai_providers` / `ai_slots` / `ai_import_receipts` + `app_secrets`）；
-//! - 全仓统一四级锁序的第 2 级：`draw_ai_config_lock` (L1) → `registry_write_lock` (L2) → `RuntimeDb` (L3) → `settings_store` (L4)；
-//! - 严格四态 Fail-Closed（`Uninitialized` / `ExplicitLegacy` / `RegistryActive` / `CorruptedOrInconsistent`）；
-//! - 发网前基于最终有效 URL 实时重算 `CredentialBindingScope` 并校验 `app_secrets` 范围指纹（断言 A01 / A02 / A03 / A04 / A05）。
+//! - SQLite 单一事务真源（`ai_registry_meta` / `ai_providers` / `ai_slots` + `app_secrets`）；
+//! - 全仓统一三级锁序：① `registry_write_lock` → ② `RuntimeDb` → ③ `settings_store`（`draw_ai_config_lock` 已退役）；
+//! - 严格三态 Fail-Closed（`Uninitialized` / `RegistryActive` / `CorruptedOrInconsistent`）；
+//! - 发网前基于最终有效 URL 实时重算 `CredentialBindingScope` 并校验 `app_secrets` 范围指纹（断言 A01 / A02 / A03 / A05）。
 
 mod auto_migrate;
 mod legacy_import;
@@ -16,8 +16,8 @@ use std::sync::{Mutex, OnceLock};
 
 use moss_ai_protocol::capability::{CapabilityProvenance, ModelCapability, ProviderModelEntry};
 use moss_ai_protocol::registry::{
-    AuthHeaderScheme, KeyOwnership, KeyRequirement, LocalGatewayPreset, ModelProviderRecord,
-    ModelSlotKind, ProviderProtocolFamily, RegistryLifecycleState, SlotBinding, SlotExtras,
+    AuthHeaderScheme, KeyRequirement, LocalGatewayPreset, ModelProviderRecord, ModelSlotKind,
+    ProviderProtocolFamily, RegistryLifecycleState, SlotBinding, SlotExtras,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,12 +26,7 @@ use crate::db::SchemaError;
 pub use auto_migrate::{
     AutoMigrateOutcome, LEGACY_SETTINGS_BACKUP_FILE_NAME, auto_migrate_legacy_to_registry,
 };
-pub use legacy_import::{
-    LegacyCleanupResult, LegacyImportCandidateView, LegacyImportCommitRequest,
-    LegacyImportCommitResponse, LegacyImportPreviewResponse, LegacyImportPreviewStore,
-    LegacyVoiceProjection, cleanup_unreferenced_legacy_secrets, commit_legacy_import,
-    preview_legacy_import,
-};
+pub use legacy_import::{LegacyCleanupResult, LegacyVoiceProjection, cleanup_legacy_model_secrets};
 pub use storage::{
     create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
     merge_provider_models, read_provider_record, read_registry_snapshot, set_slot_binding,
@@ -106,7 +101,7 @@ pub const ALL_SLOT_KINDS: [ModelSlotKind; 8] = [
     ModelSlotKind::VoiceJev,
 ];
 
-/// 全仓统一锁序 Level 2（位于 `laser-api::draw_ai_config_lock` 之后、`RuntimeDb` 之前）。
+/// 全仓统一三级锁序第 1 级（① `registry_write_lock` → ② `RuntimeDb` → ③ `settings_store`）。
 pub fn registry_write_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -136,17 +131,6 @@ pub fn parse_slot_kind(raw: &str) -> Option<ModelSlotKind> {
         "voice_jev" => Some(ModelSlotKind::VoiceJev),
         _ => None,
     }
-}
-
-pub fn is_voice_slot(slot: ModelSlotKind) -> bool {
-    matches!(
-        slot,
-        ModelSlotKind::VoiceLlm
-            | ModelSlotKind::VoiceVision
-            | ModelSlotKind::VoiceTts
-            | ModelSlotKind::VoiceAsr
-            | ModelSlotKind::VoiceJev
-    )
 }
 
 pub fn now_ms() -> u64 {
@@ -196,10 +180,7 @@ pub enum ProviderRegistryError {
     ProviderNotFound(String),
     ProviderLimitReached,
     InvalidInput(String),
-    VoiceSlotsNotEnabledYet,
     FallbackNotAllowed(String),
-    ImportSnapshotChanged,
-    PreviewTokenInvalidOrExpired,
     CorruptedOrInconsistent(String),
     ProviderDisabled(String),
     SlotScopeMismatch,
@@ -228,16 +209,13 @@ impl ProviderRegistryError {
         match self {
             Self::RevisionConflict { .. }
             | Self::ProviderInUse { .. }
-            | Self::ImportSnapshotChanged
             | Self::SlotScopeMismatch => 409,
             Self::ProviderNotFound(_) => 404,
             Self::EffectiveUrlScopeMismatch | Self::SecretScopeMismatch => 403,
             Self::BindingScopeChangedRequiresKeyReset
             | Self::ProviderLimitReached
             | Self::InvalidInput(_)
-            | Self::VoiceSlotsNotEnabledYet
             | Self::FallbackNotAllowed(_)
-            | Self::PreviewTokenInvalidOrExpired
             | Self::ProviderDisabled(_)
             | Self::SelfLoopbackPortForbidden(_)
             | Self::MissingApiKey => 400,
@@ -253,10 +231,7 @@ impl ProviderRegistryError {
             Self::ProviderNotFound(_) => "provider_not_found",
             Self::ProviderLimitReached => "provider_limit_reached",
             Self::InvalidInput(_) => "invalid_input",
-            Self::VoiceSlotsNotEnabledYet => "voice_slots_not_enabled_yet",
             Self::FallbackNotAllowed(_) => "fallback_not_allowed",
-            Self::ImportSnapshotChanged => "import_snapshot_changed",
-            Self::PreviewTokenInvalidOrExpired => "preview_token_invalid",
             Self::CorruptedOrInconsistent(_) => "registry_corrupted_or_inconsistent",
             Self::ProviderDisabled(_) => "provider_disabled",
             Self::SlotScopeMismatch => "slot_binding_scope_mismatch",
@@ -288,16 +263,7 @@ impl ProviderRegistryError {
             Self::ProviderNotFound(id) => format!("未找到供应商：{id}"),
             Self::ProviderLimitReached => "供应商数量已达 32 条上限，请先删除不用的条目".into(),
             Self::InvalidInput(msg) => msg.clone(),
-            Self::VoiceSlotsNotEnabledYet => {
-                "语音槽位尚未切换至统一供应商账本，请继续在语音中心管理".into()
-            }
             Self::FallbackNotAllowed(msg) => msg.clone(),
-            Self::ImportSnapshotChanged => {
-                "预览期间旧配置或旧密钥已发生变化，请重新生成导入预览后再确认".into()
-            }
-            Self::PreviewTokenInvalidOrExpired => {
-                "导入预览令牌无效或已超过 5 分钟有效期，请重新预览".into()
-            }
             Self::CorruptedOrInconsistent(detail) => {
                 format!("供应商账本状态异常，已拒绝外发请求（{detail}）")
             }
@@ -451,7 +417,6 @@ pub struct RegistryProviderView {
     #[serde(flatten)]
     pub record: ModelProviderRecord,
     pub has_key: bool,
-    pub key_ownership: KeyOwnership,
 }
 
 /// 面向桌面主窗口的完整账本快照（无任何密钥）。

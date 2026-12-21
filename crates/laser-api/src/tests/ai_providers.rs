@@ -39,25 +39,6 @@ fn tiny_png_bytes() -> Vec<u8> {
     bytes.into_inner()
 }
 
-fn enable_draw_ai(service: &ApiService) {
-    let (st, body) = service.dispatch_json(
-        "POST",
-        "/api/draw/ai-settings",
-        &json!({
-            "settings": {
-                "enabled": true,
-                "provider": "openrouter",
-                "base_url": "https://openrouter.ai/api/v1",
-                "image_model": "",
-                "edit_model": "",
-                "svg_model": ""
-            }
-        }),
-        CallerContext::Desktop,
-    );
-    assert_eq!(st, 200, "{body}");
-}
-
 #[test]
 fn desktop_only_auth_matrix_and_minimal_readiness_for_lan_and_cli() {
     let (_dir, service) = build_test_service();
@@ -133,7 +114,7 @@ fn desktop_only_auth_matrix_and_minimal_readiness_for_lan_and_cli() {
         let (st_slot, body_slot) = service.dispatch_json(
             "PUT",
             "/api/ai/slots/draw_image",
-            &json!({"binding": {"mode": "legacy_standalone"}, "expected_registry_revision": 1}),
+            &json!({"binding": {"mode": "unbound"}, "expected_registry_revision": 1}),
             ctx.clone(),
         );
         assert_eq!(st_slot, 403, "slot for {ctx:?}: {body_slot}");
@@ -147,6 +128,7 @@ fn desktop_only_auth_matrix_and_minimal_readiness_for_lan_and_cli() {
         assert!(!raw_ready.contains("openrouter.ai"));
         assert!(!raw_ready.contains("sk-or-auth-matrix-secret"));
         assert_eq!(body_ready["result"]["initialized"], true);
+        assert_eq!(body_ready["result"]["slots"]["draw_image"], "unbound");
     }
 
     // 3) 真实 HTTP 报文头认证矩阵（I13：经 handle_http_from 实测 Bearer / Desktop Session 解析）
@@ -281,7 +263,7 @@ fn process_trace_excludes_all_ai_provider_and_slot_routes_before_auth_and_parsin
     let _ = service.dispatch_json(
         "PUT",
         "/api/ai/slots/draw_image",
-        &json!({"binding": {"mode": "legacy_standalone"}, "expected_registry_revision": 1}),
+        &json!({"binding": {"mode": "unbound"}, "expected_registry_revision": 1}),
         CallerContext::Lan {
             pairing_id: "lan-1".into(),
         },
@@ -415,34 +397,36 @@ impl OutboundFixture {
         };
         let legacy = start();
         let registry = start();
-        let (status, saved) = service.dispatch_json(
-            "POST",
-            "/api/draw/ai-settings",
-            &json!({
-                "settings": {
-                    "enabled": true, "provider": "openai_compat",
-                    "base_url": format!("{}/v1", legacy.base_url),
-                    "image_model": "gpt-image-1", "edit_model": "gpt-image-1", "svg_model": "gpt-4o-mini"
-                },
-                "api_key": "legacy-draw-key"
-            }),
-            CallerContext::Desktop,
-        );
-        assert_eq!(status, 200, "{saved}");
         service.jev_endpoint_override = Some(format!("{}/decisions", legacy.base_url));
         laser_runtime::settings_store::update(
             &laser_runtime::settings_store::settings_path(dir.path()),
             |settings| {
                 settings.insert("jev_enabled".into(), json!(true));
+                settings.insert(
+                    "draw_ai".into(),
+                    json!({
+                        "enabled": true,
+                        "provider": "openai_compat",
+                        "base_url": format!("{}/v1", legacy.base_url),
+                        "image_model": "gpt-image-1",
+                        "edit_model": "gpt-image-1",
+                        "svg_model": "gpt-4o-mini"
+                    }),
+                );
                 Ok(())
             },
         )
         .unwrap();
         let db = service.runtime_db.as_ref().unwrap();
-        db.lock()
-            .unwrap()
-            .set_secret("jev_api_key", "legacy-jev-key", 1.0)
-            .unwrap();
+        {
+            let guard = db.lock().unwrap();
+            guard
+                .set_secret("draw_ai_api_key", "legacy-draw-key", 1.0)
+                .unwrap();
+            guard
+                .set_secret("jev_api_key", "legacy-jev-key", 1.0)
+                .unwrap();
+        }
         laser_runtime::RuntimeStore::put(
             db.as_ref(),
             &laser_runtime::StoredRecord {
@@ -659,7 +643,6 @@ fn assertion_a03_http_corruption_matrix_blocks_registry_and_legacy_outbound() {
                 "instruction": "加粗", "is_bitmap": true,
                 "current_width_mm": 40.0, "current_height_mm": 40.0, "surface_only_material": false
             }), INVALID_DRAW_SETTINGS),
-            ("/api/draw/ai-test", json!({"action": "test"}), INVALID_DRAW_SETTINGS),
             ("/api/feedback", feedback_body(), CORRUPT_REGISTRY),
             ("/api/ai/providers/test", json!({"provider_id": id}), by_id),
             (refresh.as_str(), json!({}), by_id),
@@ -670,12 +653,30 @@ fn assertion_a03_http_corruption_matrix_blocks_registry_and_legacy_outbound() {
 }
 
 #[test]
-fn assertion_a04_http_legacy_import_rejects_drift_and_is_idempotent() {
+fn assertion_d5_d6_import_legacy_removed_and_cleanup_legacy_whitelisted_revision_gated() {
     let (dir, service) = build_test_service();
+    let legacy_names = [
+        "draw_ai_api_key",
+        "jev_api_key",
+        "voice.llm.main",
+        "voice.tts.key_origin",
+        "voice.jev.profile.custom",
+    ];
+    let preserved_names = [
+        "voice.colab.main",
+        "voice.plugin.weather",
+        "voice.homeassistant.token",
+        "voice.speaker.main",
+        "voice.builtin.device_token",
+    ];
     {
         let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
-        db.set_secret("draw_ai_api_key", "sk-legacy-before", 1.0)
-            .unwrap();
+        for name in legacy_names {
+            db.set_secret(name, "sk-legacy-secret", 1.0).unwrap();
+        }
+        for name in preserved_names {
+            db.set_secret(name, "keep-protected-secret", 1.0).unwrap();
+        }
     }
     let settings_file = laser_runtime::settings_store::settings_path(dir.path());
     laser_runtime::settings_store::update(&settings_file, |m| {
@@ -693,41 +694,16 @@ fn assertion_a04_http_legacy_import_rejects_drift_and_is_idempotent() {
     })
     .unwrap();
 
-    let (st1, prev) = service.dispatch_json(
+    // 1) 已下线 POST /api/ai/providers/import-legacy 返回非 2xx 且 0 写库
+    let (st_imp, imp_body) = service.dispatch_json(
         "POST",
         "/api/ai/providers/import-legacy",
         &json!({"dry_run": true}),
         CallerContext::Desktop,
     );
-    assert_eq!(st1, 200, "{prev}");
-    let token = prev["result"]["preview_token"].as_str().unwrap().to_owned();
-    let cand_id = prev["result"]["candidates"][0]["candidate_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    // 预览后篡改旧密钥 → A04 409 拒绝且写 0 条
-    {
-        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
-        db.set_secret("draw_ai_api_key", "sk-legacy-changed", 2.0)
-            .unwrap();
-    }
-    let (st_drift, drift_body) = service.dispatch_json(
-        "POST",
-        "/api/ai/providers/import-legacy",
-        &json!({
-            "dry_run": false,
-            "preview_token": token,
-            "import_idempotency_key": "http-idem-drift",
-            "selected_candidate_ids": [cand_id],
-            "expected_registry_revision": 0
-        }),
-        CallerContext::Desktop,
-    );
-    assert_eq!(st_drift, 409, "{drift_body}");
-    assert_eq!(
-        drift_body["detail"]["error_code"],
-        "import_snapshot_changed"
+    assert!(
+        !(200..300).contains(&st_imp),
+        "已下线 import-legacy 必须返回非 2xx: {st_imp} {imp_body}"
     );
     let (status, snapshot) = service.dispatch_json(
         "GET",
@@ -736,55 +712,132 @@ fn assertion_a04_http_legacy_import_rejects_drift_and_is_idempotent() {
         CallerContext::Desktop,
     );
     assert_eq!(status, 200, "{snapshot}");
+    assert_eq!(snapshot["result"]["initialized"], false);
     assert_eq!(snapshot["result"]["providers"], json!([]));
     assert_eq!(snapshot["result"]["registry_revision"], 0);
 
-    // 重新预览并提交
-    let (_, prev2) = service.dispatch_json(
+    // 2) 未初始化账本调用 cleanup-legacy 返回 400 invalid_input 且不删旧密钥
+    let (st_uninit, uninit_body) = service.dispatch_json(
         "POST",
-        "/api/ai/providers/import-legacy",
-        &json!({"dry_run": true}),
+        "/api/ai/providers/cleanup-legacy",
+        &json!({"expected_registry_revision": 0}),
         CallerContext::Desktop,
     );
-    let token2 = prev2["result"]["preview_token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let cand_id2 = prev2["result"]["candidates"][0]["candidate_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (st_ok, ok_body) = service.dispatch_json(
+    assert_eq!(st_uninit, 400, "{uninit_body}");
+    assert_eq!(uninit_body["detail"]["error_code"], "invalid_input");
+
+    // 3) 传入旧字段 secret_names 被 deny_unknown_fields 拒绝（400）
+    let (st_extra, extra_body) = service.dispatch_json(
         "POST",
-        "/api/ai/providers/import-legacy",
+        "/api/ai/providers/cleanup-legacy",
         &json!({
-            "dry_run": false,
-            "preview_token": token2,
-            "import_idempotency_key": "http-idem-ok",
-            "selected_candidate_ids": [cand_id2],
+            "expected_registry_revision": 0,
+            "secret_names": ["draw_ai_api_key"]
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_extra, 400, "{extra_body}");
+
+    // 4) 初始化账本并创建供应商（含 ai.provider.* 密钥），再测版本冲突与合法清理
+    let (st_create, created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "OpenRouter",
+            "protocol": "openrouter",
+            "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1",
+            "key_requirement": "required",
+            "api_key": "sk-or-active-registry-key",
             "expected_registry_revision": 0
         }),
         CallerContext::Desktop,
     );
-    assert_eq!(st_ok, 200, "{ok_body}");
-    assert_eq!(ok_body["result"]["created_count"], 1);
-    assert_eq!(ok_body["result"]["idempotent_replay"], false);
+    assert_eq!(st_create, 200, "{created}");
+    let pid = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let rev = created["result"]["registry_revision"].as_u64().unwrap();
+    assert_eq!(rev, 1);
 
-    // 幂等重放
-    let (st_rep, rep_body) = service.dispatch_json(
+    let (st_conflict, conflict_body) = service.dispatch_json(
         "POST",
-        "/api/ai/providers/import-legacy",
-        &json!({
-            "dry_run": false,
-            "preview_token": token2,
-            "import_idempotency_key": "http-idem-ok",
-            "selected_candidate_ids": [cand_id2],
-            "expected_registry_revision": 99
-        }),
+        "/api/ai/providers/cleanup-legacy",
+        &json!({"expected_registry_revision": 0}),
         CallerContext::Desktop,
     );
-    assert_eq!(st_rep, 200, "{rep_body}");
-    assert_eq!(rep_body["result"]["idempotent_replay"], true);
+    assert_eq!(st_conflict, 409, "{conflict_body}");
+    assert_eq!(
+        conflict_body["detail"]["error_code"],
+        "registry_revision_conflict"
+    );
+
+    let (st_clean, clean_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/cleanup-legacy",
+        &json!({"expected_registry_revision": rev}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_clean, 200, "{clean_body}");
+    assert_eq!(clean_body["result"]["registry_revision"], rev + 1);
+    assert!(
+        clean_body["result"]
+            .get("skipped_referenced_names")
+            .is_none(),
+        "cleanup-legacy 新响应不得再包含 skipped_referenced_names: {clean_body}"
+    );
+    assert!(clean_body["result"].get("voice_sync").is_some());
+    let deleted: Vec<String> = clean_body["result"]["deleted_secret_names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    for name in legacy_names {
+        assert!(
+            deleted.iter().any(|item| item == name),
+            "应删除旧模型密钥 {name}: {deleted:?}"
+        );
+    }
+
+    {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        for name in legacy_names {
+            assert!(
+                db.get_secret(name).unwrap().is_none(),
+                "旧密钥 {name} 应已被清除"
+            );
+        }
+        for name in preserved_names {
+            assert_eq!(
+                db.get_secret(name).unwrap().as_deref(),
+                Some("keep-protected-secret"),
+                "非模型密钥 {name} 必须原样保留"
+            );
+        }
+        assert_eq!(
+            db.get_secret(&format!("ai.provider.{pid}.api_key"))
+                .unwrap()
+                .as_deref(),
+            Some("sk-or-active-registry-key"),
+            "账本供应商密钥必须原样保留"
+        );
+        assert!(
+            db.get_secret(&format!("ai.provider.{pid}.binding_scope"))
+                .unwrap()
+                .is_some(),
+            "账本 binding_scope 必须原样保留"
+        );
+    }
+
+    // 5) 幂等二次清理返回空列表且不空增版本号
+    let (st_clean2, clean_body2) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/cleanup-legacy",
+        &json!({"expected_registry_revision": rev + 1}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_clean2, 200, "{clean_body2}");
+    assert_eq!(clean_body2["result"]["deleted_secret_names"], json!([]));
+    assert_eq!(clean_body2["result"]["registry_revision"], rev + 1);
 }
 
 #[test]
@@ -862,7 +915,6 @@ fn assertion_a06_registry_ref_edit_rejects_tenant_path_or_revision_drift_with_ze
     });
 
     let (_dir, service) = build_test_service();
-    enable_draw_ai(&service);
 
     // 1) 创建百炼中转 /tenant-a 供应商并绑定 draw_image
     let (_, p_res) = service.dispatch_json(
@@ -902,7 +954,7 @@ fn assertion_a06_registry_ref_edit_rejects_tenant_path_or_revision_drift_with_ze
 
     let img_url = tiny_png_data_url();
 
-    // 2) RegistryRef 模式缺少 expected_target → 409 draw_ai_target_changed，0 次上传
+    // 2) 缺少必填 expected_target → 400 invalid_request，0 次上传
     let (st_missing, body_missing) = service.dispatch_json(
         "POST",
         "/api/draw/ai-edit",
@@ -913,11 +965,8 @@ fn assertion_a06_registry_ref_edit_rejects_tenant_path_or_revision_drift_with_ze
         }),
         CallerContext::Desktop,
     );
-    assert_eq!(st_missing, 409, "{body_missing}");
-    assert_eq!(
-        body_missing["detail"]["error_code"],
-        "draw_ai_target_changed"
-    );
+    assert_eq!(st_missing, 400, "{body_missing}");
+    assert_eq!(body_missing["detail"]["error_code"], "invalid_request");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 
     // 3) 模拟用户刚确认 tenant-a，但后台同源切到了 tenant-b 且【尚未重绑槽位】（I10）→ 必须立即返 409 draw_ai_target_changed 且 0 次上传
@@ -1068,12 +1117,12 @@ fn assertion_a06_registry_ref_edit_rejects_tenant_path_or_revision_drift_with_ze
     assert_eq!(body_text_dis["detail"]["error_code"], "draw_ai_disabled");
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 
-    // 解绑 draw_text 回 LegacyStandalone 后恢复正常改图验证
+    // 解绑 draw_text 为 Unbound 后恢复正常改图验证
     let (_, unbind_text_res) = service.dispatch_json(
         "PUT",
         "/api/ai/slots/draw_text",
         &json!({
-            "binding": { "mode": "legacy_standalone" },
+            "binding": { "mode": "unbound" },
             "expected_registry_revision": rev6
         }),
         CallerContext::Desktop,
@@ -1180,7 +1229,6 @@ fn local_gateway_magpie_ollama_discovery_anonymous_draw_and_self_port_and_path_g
     });
 
     let (_dir, service) = build_test_service();
-    enable_draw_ai(&service);
 
     // 自环端口实时拦截验证
     service.set_live_voice_ports(vec![19876]);
@@ -1360,7 +1408,6 @@ fn ollama_show_discovery_and_dual_slot_disabled_readiness_and_jev_registry_no_re
     });
 
     let (_dir, service) = build_test_service();
-    enable_draw_ai(&service);
 
     // 1) Ollama /api/tags + /api/show 原生探测
     let (_, ol_res) = service.dispatch_json(
@@ -1454,7 +1501,7 @@ fn ollama_show_discovery_and_dual_slot_disabled_readiness_and_jev_registry_no_re
     );
     assert_eq!(st_parse_fail, 409);
 
-    // 3) 绑定 laser_feedback 至官方 OpenRouter 账本供应商 → key_owner == "registry"，禁 5+4 掩码，已下线的 /api/jev/reveal 统一返回 404
+    // 3) 绑定 laser_feedback 至官方 OpenRouter 账本供应商 → source == "registry_openrouter"，不含 key_owner/key_target/masked_key，已下线的 /api/jev/reveal 统一返回 404
     let (_, or_res) = service.dispatch_json(
         "POST",
         "/api/ai/providers",
@@ -1496,12 +1543,12 @@ fn ollama_show_discovery_and_dual_slot_disabled_readiness_and_jev_registry_no_re
         CallerContext::Desktop,
     );
     assert_eq!(st_jev_st, 200, "{jev_st}");
-    assert_eq!(jev_st["result"]["key_owner"], "registry");
+    assert_eq!(jev_st["result"]["source"], "registry_openrouter");
     assert_eq!(jev_st["result"]["configured"], true);
-    assert_eq!(
-        jev_st["result"]["masked_key"], "",
-        "Registry 归属密钥严禁经旧 5+4 掩码暴露短密钥片段"
-    );
+    assert!(jev_st["result"].get("key_owner").is_none(), "{jev_st}");
+    assert!(jev_st["result"].get("key_target").is_none(), "{jev_st}");
+    assert!(jev_st["result"].get("masked_key").is_none(), "{jev_st}");
+    assert!(!jev_st.to_string().contains("sk-or-short9"));
 
     let (st_rev, rev_body) = service.dispatch_json(
         "POST",
@@ -1517,7 +1564,7 @@ fn ollama_show_discovery_and_dual_slot_disabled_readiness_and_jev_registry_no_re
 fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corrupt_fail_closed() {
     let (dir, service) = build_test_service();
 
-    // 1) A06 双向跨模式防护：槽位从 RegistryRef 切回 LegacyStandalone 时，携带 expected_target 的改图必须 409 且 0 次上传
+    // 1) 旧画板配置与旧密钥在场且 draw_image 未绑定时：已下线路由非 2xx 且 0 外发，改图返回 409 draw_ai_not_configured 且 0 次上传
     let legacy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let legacy_addr = legacy_listener.local_addr().unwrap();
     let legacy_hits = Arc::new(AtomicUsize::new(0));
@@ -1537,6 +1584,31 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
         }
     });
 
+    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert(
+            "draw_ai".into(),
+            json!({
+                "enabled": true,
+                "provider": "openai_compat",
+                "base_url": format!("http://{legacy_addr}/v1"),
+                "image_model": "gpt-image-1",
+                "edit_model": "gpt-image-1",
+                "svg_model": "gpt-4o-mini"
+            }),
+        );
+        Ok(())
+    })
+    .unwrap();
+    service
+        .runtime_db
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .set_secret("draw_ai_api_key", "legacy-test-key", 1.0)
+        .unwrap();
+
     let (st_cfg, cfg_res) = service.dispatch_json(
         "POST",
         "/api/draw/ai-settings",
@@ -1553,7 +1625,10 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
         }),
         CallerContext::Desktop,
     );
-    assert_eq!(st_cfg, 200, "{cfg_res}");
+    assert!(
+        !(200..300).contains(&st_cfg),
+        "已下线 POST /api/draw/ai-settings 必须返回非 2xx: {st_cfg} {cfg_res}"
+    );
 
     let (_, created_local) = service.dispatch_json(
         "POST",
@@ -1595,14 +1670,13 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
         CallerContext::Desktop,
     );
     assert_eq!(st_cross, 409, "{cross_body}");
-    assert_eq!(cross_body["detail"]["error_code"], "draw_ai_target_changed");
+    assert_eq!(cross_body["detail"]["error_code"], "draw_ai_not_configured");
     assert_eq!(
         legacy_hits.load(Ordering::SeqCst),
         0,
-        "RegistryRef 切回 LegacyStandalone 时绝不得静默上传到旧云端"
+        "draw_image 未绑定且旧密钥在场时绝不得静默上传到旧云端"
     );
     // 2) settings.json["voice"] 真实键名（builtin_ws_port / builtin_http_port）须纳入自环端口拦截
-    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
     laser_runtime::settings_store::update(&settings_file, |m| {
         m.insert(
             "voice".into(),
@@ -1918,7 +1992,8 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
         "I7: 已停用供应商不得发网"
     );
 
-    // 账本损坏时：POST /api/draw/ai-test 与 POST /api/ai/providers/test (draft) 均必须 fail-closed 且 0 请求
+    // 账本损坏时：POST /api/draw/ai-generate 与 POST /api/ai/providers/test (draft) 均必须 fail-closed 且 0 请求，
+    // 已下线的 POST /api/draw/ai-test 返回非 2xx 且 0 请求
     {
         let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
         db.test_execute_batch("DELETE FROM ai_slots WHERE slot_kind = 'draw_image';")
@@ -1948,14 +2023,24 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
         0,
         "I6: 账本损坏时草稿测连必须 0 请求"
     );
+    let (st_gen_fail, gen_fail_res) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &json!({"prompt": "一只猫", "preset": "line_art"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_gen_fail, 400, "{gen_fail_res}");
+    assert_eq!(gen_fail_res["detail"]["error_code"], "invalid_settings");
     let (st_test_fail, test_fail_res) = service.dispatch_json(
         "POST",
         "/api/draw/ai-test",
         &json!({"action": "test"}),
         CallerContext::Desktop,
     );
-    assert_eq!(st_test_fail, 400, "{test_fail_res}");
-    assert_eq!(test_fail_res["detail"]["error_code"], "invalid_settings");
+    assert!(
+        !(200..300).contains(&st_test_fail),
+        "已下线 /api/draw/ai-test 必须返回非 2xx: {st_test_fail} {test_fail_res}"
+    );
     stop_probe.store(true, Ordering::SeqCst);
     probe_thread.join().unwrap();
     legacy_stop.store(true, Ordering::Release);
@@ -1975,7 +2060,7 @@ fn review_round1_regressions_cross_mode_a06_voice_ports_jev_local_auth_and_corru
 }
 
 #[test]
-fn b3_corrupted_legacy_jev_url_fails_closed_across_test_feedback_and_import_with_zero_outbound() {
+fn b3_legacy_jev_secrets_unbound_and_corrupt_settings_fail_closed_with_zero_outbound() {
     let (dir, mut service) = build_test_service();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2001,6 +2086,8 @@ fn b3_corrupted_legacy_jev_url_fails_closed_across_test_feedback_and_import_with
         let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
         db.set_secret("voice.jev.profile.relay", "tok-relay-must-not-leak", 1.0)
             .unwrap();
+        db.set_secret("jev_api_key", "tok-legacy-jev-must-not-leak", 1.0)
+            .unwrap();
     }
     let settings_file = laser_runtime::settings_store::settings_path(dir.path());
     laser_runtime::settings_store::update(&settings_file, |m| {
@@ -2011,7 +2098,7 @@ fn b3_corrupted_legacy_jev_url_fails_closed_across_test_feedback_and_import_with
                 "builtin_jev": {
                     "active_profile": "relay",
                     "profiles": [
-                        { "id": "relay", "name": "私有中转", "url": 12345, "model": "typesafe/jev-1.14" }
+                        { "id": "relay", "name": "私有中转", "url": format!("http://{addr}/decisions"), "model": "typesafe/jev-1.14" }
                     ]
                 }
             }),
@@ -2038,39 +2125,77 @@ fn b3_corrupted_legacy_jev_url_fails_closed_across_test_feedback_and_import_with
     )
     .unwrap();
 
-    // 1) POST /api/jev/test -> 500 且 0 次外发
+    // 1) 旧 Jev 密钥与配置在场但 laser_feedback 未绑定：/api/jev/status 报 unconfigured，/api/jev/test、/api/feedback、已下线 import-legacy 均 0 外发
+    let (st_status, status_body) = service.dispatch_json(
+        "GET",
+        "/api/jev/status",
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_status, 200, "{status_body}");
+    assert_eq!(status_body["result"]["configured"], false);
+    assert_eq!(status_body["result"]["source"], "unconfigured");
+
     let (st_test, _) =
         service.dispatch_json("POST", "/api/jev/test", &json!({}), CallerContext::Desktop);
-    assert_eq!(st_test, 500);
+    assert_eq!(st_test, 404);
 
-    // 2) POST /api/feedback -> 500 且 0 次外发
-    let (st_fb, _) = service.dispatch_json(
+    let (st_fb, fb_body) = service.dispatch_json(
         "POST",
         "/api/feedback",
         &json!({"workflow_id": wf_id, "feedback_text": "雕刻偏浅"}),
         CallerContext::Desktop,
     );
-    assert_eq!(st_fb, 500);
+    assert_eq!(st_fb, 200, "{fb_body}");
+    assert_eq!(
+        fb_body["result"]["source"], "local_rules",
+        "未绑定时加工反馈只能走离线规则，绝不外发旧中转: {fb_body}"
+    );
+    assert!(
+        fb_body["result"]["fallback_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("加工反馈"),
+        "{fb_body}"
+    );
 
-    // 3) POST /api/ai/providers/import-legacy (dry_run) -> 500 registry_corrupted_or_inconsistent
     let (st_imp, imp_body) = service.dispatch_json(
         "POST",
         "/api/ai/providers/import-legacy",
         &json!({"dry_run": true}),
         CallerContext::Desktop,
     );
-    assert_eq!(st_imp, 500, "{imp_body}");
-    assert_eq!(
-        imp_body["detail"]["error_code"],
-        "registry_corrupted_or_inconsistent"
+    assert!(
+        !(200..300).contains(&st_imp),
+        "已下线 import-legacy 必须返回非 2xx: {st_imp} {imp_body}"
     );
+
+    // 2) settings.json 损坏时：/api/jev/status、/api/jev/test、/api/feedback 均 fail-closed 返回 500 且 0 次外发
+    std::fs::write(&settings_file, "{broken settings json").unwrap();
+    let (st_status_500, _) = service.dispatch_json(
+        "GET",
+        "/api/jev/status",
+        &json!(null),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_status_500, 500);
+    let (st_test_500, _) =
+        service.dispatch_json("POST", "/api/jev/test", &json!({}), CallerContext::Desktop);
+    assert_eq!(st_test_500, 500);
+    let (st_fb_500, _) = service.dispatch_json(
+        "POST",
+        "/api/feedback",
+        &json!({"workflow_id": wf_id, "feedback_text": "雕刻偏浅"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_fb_500, 500);
 
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();
     assert_eq!(
         hits.load(Ordering::SeqCst),
         0,
-        "B3: 损坏旧配置绝不可外发中转密钥到官方源站"
+        "B3: 旧密钥在场未绑定或 settings.json 损坏时绝不可外发任何请求"
     );
 
     // 同步核验 app_log 文件（若存在）与 redact_line 脱敏规则不泄露任何密钥
@@ -2079,6 +2204,7 @@ fn b3_corrupted_legacy_jev_url_fails_closed_across_test_feedback_and_import_with
         for f in walk_files(&app_log_dir) {
             let text = std::fs::read_to_string(&f).unwrap_or_default();
             assert!(!text.contains("tok-relay-must-not-leak"));
+            assert!(!text.contains("tok-legacy-jev-must-not-leak"));
         }
     }
 }
@@ -2383,8 +2509,9 @@ fn typesafe_provider_probe_refresh_slot_isolation_and_draw_rejection() {
         jev_st["result"]["model"],
         laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL
     );
-    assert_eq!(jev_st["result"]["key_owner"], "registry");
-    assert_eq!(jev_st["result"]["masked_key"], "");
+    assert!(jev_st["result"].get("key_owner").is_none(), "{jev_st}");
+    assert!(jev_st["result"].get("key_target").is_none(), "{jev_st}");
+    assert!(jev_st["result"].get("masked_key").is_none(), "{jev_st}");
 
     // 4) draw_ai_cloud::async_upstream 对 TypeSafe 显式返回 InvalidSettings，0 外发
     let ts_draw_target = crate::draw_ai_cloud::async_upstream::AsyncDrawTarget {
@@ -2608,7 +2735,6 @@ fn provider_routes_expose_validate_and_propagate_vendor_and_region_id() {
 #[test]
 fn draw_image_dashscope_rotated_to_sk_sp_reports_not_ready_and_blocks_outbound() {
     let (_dir, service) = build_test_service();
-    enable_draw_ai(&service);
 
     let stub = StubHttpServer::start(|_| {
         (
@@ -3546,13 +3672,12 @@ fn zero_auto_paid_probe_and_no_multiprotocol_fanout_on_create_update_and_refresh
 #[test]
 fn voice_only_protocols_rejected_in_http_test_draw_slots_and_decision_slots() {
     use crate::draw_ai_cloud::async_upstream::{
-        AsyncDrawTarget, execute_async_image, get_json_async, post_json_async,
+        AsyncDrawTarget, execute_async_image, post_json_async,
     };
     use laser_contracts::draw_ai::DrawAiErrorCode;
     use moss_ai_protocol::registry::{ImageApiDialect, ProviderProtocolFamily};
 
     let (_dir, service) = build_test_service();
-    enable_draw_ai(&service);
 
     let silent_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let silent_addr = silent_listener.local_addr().unwrap();
@@ -3783,22 +3908,6 @@ fn voice_only_protocols_rejected_in_http_test_draw_slots_and_decision_slots() {
             DrawAiErrorCode::InvalidSettings,
             "{protocol:?}"
         );
-
-        let get_err = rt
-            .block_on(get_json_async(
-                &format!("http://{silent_addr}/v1/models"),
-                protocol,
-                Some("voice-secret"),
-                64 * 1024,
-                deadline,
-                5,
-            ))
-            .unwrap_err();
-        assert_eq!(
-            get_err.code,
-            DrawAiErrorCode::InvalidSettings,
-            "{protocol:?}"
-        );
     }
 
     // 篡改 SQLite 将 draw_image / draw_text / laser_feedback 强行指向 3 语音协议 -> 全部报 invalid / 拒绝且 0 触网
@@ -3878,7 +3987,9 @@ fn voice_only_protocols_rejected_in_http_test_draw_slots_and_decision_slots() {
             "laser_feedback 指向语音协议时 /api/jev/status 必须报未就绪: {jev_body}"
         );
         assert_eq!(jev_body["result"]["source"], "unconfigured", "{jev_body}");
-        assert_eq!(jev_body["result"]["key_owner"], "registry", "{jev_body}");
+        assert!(jev_body["result"].get("key_owner").is_none(), "{jev_body}");
+        assert!(jev_body["result"].get("key_target").is_none(), "{jev_body}");
+        assert!(jev_body["result"].get("masked_key").is_none(), "{jev_body}");
 
         let (st_jev_test, jev_test_body) =
             service.dispatch_json("POST", "/api/jev/test", &json!({}), CallerContext::Desktop);

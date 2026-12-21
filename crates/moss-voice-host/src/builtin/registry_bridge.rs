@@ -1,10 +1,9 @@
-//! 统一模型供应商账本（Provider Registry）与内置语音域的桥接层（Phase 4 / PR-10 & PR-11）。
+//! 统一模型供应商账本（Provider Registry）与内置语音域的桥接层。
 //!
 //! 职责边界：
-//! - 按规划 §2.3 来源优先级矩阵解析语音 5 槽（`voice_llm` / `voice_vision` / `voice_tts` / `voice_asr` / `voice_jev`）；
-//! - 严格执行四态 Fail-Closed：槽位处于 `RegistryRef` 但供应商停用、删键、范围失配或账本损坏时直接拒发，绝不静默回退旧独立配置；
+//! - 按来源优先级矩阵解析语音 5 槽（`voice_llm` / `voice_vision` / `voice_tts` / `voice_asr` / `voice_jev`）；
+//! - 严格执行三态 Fail-Closed：槽位未绑定（`Unbound`）即未配置（0 外发、绝不回读旧设置）；处于 `RegistryRef` 但供应商停用、删键、范围失配或账本损坏时直接拒发；
 //! - 为 `voice_llm` 提供单层备用槽（`fallback_llm`），与 Colab 临时接管互斥不叠两层；
-//! - 为旧命令（`models_save` / `vision_save` / `jev_save`）提供 `409 slot_bound_to_registry` 写保护与只读状态摘要；
 //! - 实现 `RegistrySyncNotifier` 回调，在账本变更后于锁外即时热换语音流水线或注入 `Revoked*` 立即止血。
 
 use std::sync::{Arc, Weak};
@@ -35,7 +34,7 @@ impl RegistrySyncNotifier for RegistrySyncCallback {
     }
 }
 
-/// 解析后的语音大模型目标（统一覆盖 Colab 临时接管 / RegistryRef / LegacyStandalone）。
+/// 解析后的语音大模型目标（覆盖 Colab 临时接管与统一账本 `RegistryRef`）。
 #[derive(Clone)]
 pub(super) struct ResolvedVoiceLlm {
     pub(super) url: String,
@@ -48,7 +47,7 @@ pub(super) struct ResolvedVoiceLlm {
     pub(super) fallback: Option<(String, String, String)>,
 }
 
-/// 面向视觉与对话看图继承的统一端点快照（覆盖 RegistryRef 与 LegacyStandalone，含范围与密钥代次）。
+/// 面向视觉与对话看图继承的统一端点快照（来自统一账本，含范围与密钥代次）。
 #[derive(Clone)]
 pub(super) struct ResolvedVisionEndpoint {
     pub(super) url: String,
@@ -58,7 +57,6 @@ pub(super) struct ResolvedVisionEndpoint {
     pub(super) origin_kind: String,
     pub(super) binding_scope: String,
     pub(super) key_revision: u64,
-    pub(super) is_registry: bool,
 }
 
 impl ResolvedVisionEndpoint {
@@ -89,13 +87,13 @@ impl ResolvedVisionEndpoint {
     }
 }
 
-/// 视觉/对话槽位解析三态（Phase 4 / A11 & §2.4 Fail-Closed）：
-/// 严禁把“账本已绑定但停用/删键/范围失配/损坏”的错误吞成 `None` 导致 Auto 模式照片静默回退给对话大模型。
+/// 视觉/对话槽位解析三态（Fail-Closed）：
+/// 严禁把“账本已绑定但停用/删键/范围失配/损坏”的错误吞成 `Unbound` 导致 Auto 模式照片静默回退给对话大模型。
 #[derive(Clone)]
 pub(super) enum VisionSlotEndpoint {
-    /// 未绑定统一账本（且旧独立配置未配置或未就绪）。
+    /// 未绑定统一账本（未配置，零外发）。
     Unbound,
-    /// 已解析出可用端点（来自有效统一账本或旧独立配置）。
+    /// 已解析出统一账本有效端点。
     Ready(ResolvedVisionEndpoint),
     /// 槽位已绑定统一账本（或账本损坏/数据库锁失败）且当前失效：必须 fail-closed 拒绝外发，绝不静默漂移。
     RegistryInvalid { reason: String },
@@ -183,14 +181,11 @@ pub(super) struct VoiceRegistryFingerprint {
     pub(super) voice_jev: VoiceSlotFingerprint,
 }
 
-pub(super) enum ResolvedCloudJev {
-    Legacy,
-    Registry {
-        endpoint: String,
-        model: String,
-        allow_anonymous_loopback: bool,
-        secret_reader: moss_voice_server::jev::SecretReader,
-    },
+pub(super) struct RegistryCloudJev {
+    pub(super) endpoint: String,
+    pub(super) model: String,
+    pub(super) allow_anonymous_loopback: bool,
+    pub(super) secret_reader: moss_voice_server::jev::SecretReader,
 }
 
 pub(super) fn scope_fingerprint_string(scope: &CredentialBindingScope) -> String {
@@ -305,44 +300,8 @@ impl BuiltinVoice {
         self.host.api_service.forbid_loopback_ports()
     }
 
-    /// 供旧保存接口（`models_save` / `vision_save` / `jev_save`）做写保护：
-    /// 槽位已绑定统一账本时返回 `409 slot_bound_to_registry`；账本损坏时 fail-closed 拒写。
-    pub(super) fn ensure_slot_not_registry_bound(
-        &self,
-        slot: ModelSlotKind,
-    ) -> Result<(), CenterError> {
-        let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-        Self::ensure_slot_not_registry_bound_locked(&db, slot)
-    }
-
-    pub(super) fn ensure_slot_not_registry_bound_locked(
-        db: &laser_runtime::RuntimeDb,
-        slot: ModelSlotKind,
-    ) -> Result<(), CenterError> {
-        match inspect_slot_binding(db, slot) {
-            Ok(SlotBindingInspection::Uninitialized)
-            | Ok(SlotBindingInspection::LegacyStandalone { .. }) => Ok(()),
-            Ok(SlotBindingInspection::RegistryRef {
-                provider_name,
-                model_id,
-                ..
-            }) => Err(CenterError::new(
-                "slot_bound_to_registry",
-                409,
-                format!(
-                    "当前用途槽（{}）已由统一模型供应商账本接管（{provider_name} / {model_id}），请前往「统一模型供应商账本」修改，或先切回旧独立配置",
-                    slot.as_str()
-                ),
-            )),
-            Err(err) => Err(map_registry_err(err)),
-        }
-    }
-
     /// 解析语音大模型非 Colab 基础源（供 `resolve_voice_llm` 与 Colab 备用槽共用）。
-    fn resolve_non_colab_voice_llm_for_models(
-        &self,
-        models: &moss_voice::settings::BuiltinModels,
-    ) -> Result<Option<ResolvedVoiceLlm>, CenterError> {
+    fn resolve_non_colab_voice_llm(&self) -> Result<Option<ResolvedVoiceLlm>, CenterError> {
         let forbid_ports = self.registry_forbid_ports();
         let resolution = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
@@ -379,59 +338,41 @@ impl BuiltinVoice {
                     };
                     Ok(Some((target, fb)))
                 }
-                Ok(SlotResolution::UseLegacyStandalone) => Ok(None),
+                Ok(SlotResolution::Unbound) => Ok(None),
                 Err(err) => Err(map_registry_err(err)),
             }
         }?;
 
-        if let Some((target, fallback)) = resolution {
-            let base_url = chat_base_url_from_effective(&target.outbound.effective_url);
-            let api_key = target.outbound.api_key().unwrap_or_default().to_owned();
-            let filtered_fallback = fallback.filter(|(fb_url, _, fb_model)| {
-                llm_base_url(fb_url) != llm_base_url(&base_url)
-                    || fb_model.trim() != target.model_id.trim()
-            });
-            return Ok(Some(ResolvedVoiceLlm {
-                url: base_url,
-                api_key,
-                model: target.model_id.clone(),
-                diag_label: format!("LLM:{}", target.model_id),
-                display_label: format!("{} {}", target.outbound.provider_name, target.model_id),
-                is_loopback: target.outbound.is_loopback(),
-                fallback: filtered_fallback,
-            }));
-        }
-
-        let Some(llm) = &models.llm else {
+        let Some((target, fallback)) = resolution else {
             return Ok(None);
         };
-        let api_key = self.secret(Section::Llm)?.unwrap_or_default();
-        let is_loopback = reqwest::Url::parse(&llm.url)
-            .ok()
-            .and_then(|u| u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host))
-            .unwrap_or(false);
+        let base_url = chat_base_url_from_effective(&target.outbound.effective_url);
+        let api_key = target.outbound.api_key().unwrap_or_default().to_owned();
+        let filtered_fallback = fallback.filter(|(fb_url, _, fb_model)| {
+            llm_base_url(fb_url) != llm_base_url(&base_url)
+                || fb_model.trim() != target.model_id.trim()
+        });
         Ok(Some(ResolvedVoiceLlm {
-            url: llm.url.clone(),
+            url: base_url,
             api_key,
-            model: llm.model.clone(),
-            diag_label: format!("LLM:{}", llm.model),
-            display_label: format!("云端 {}", llm.model),
-            is_loopback,
-            fallback: None,
+            model: target.model_id.clone(),
+            diag_label: format!("LLM:{}", target.model_id),
+            display_label: format!("{} {}", target.outbound.provider_name, target.model_id),
+            is_loopback: target.outbound.is_loopback(),
+            fallback: filtered_fallback,
         }))
     }
 
-    /// 按 §2.3 优先级矩阵解析当前生效语音大模型：
-    /// 1. Colab T4 激活时临时接管主槽，且单层复用非 Colab 主模型作 8s 备用（绝不叠两层备用）；
-    /// 2. 否则按 `ModelSlotKind::VoiceLlm`（`RegistryRef` 优先，异常 fail-closed，绝不回退旧配置）。
-    pub(super) fn resolve_voice_llm_for_models(
+    /// 按来源优先级矩阵解析当前生效语音大模型：
+    /// 1. Colab T4 激活时临时接管主槽，且单层复用非 Colab 账本主模型作 8s 备用（绝不叠两层备用）；
+    /// 2. 否则按 `ModelSlotKind::VoiceLlm`（未绑定返回 `Ok(None)`，异常 fail-closed）。
+    pub(super) fn resolve_voice_llm(
         &self,
-        models: &moss_voice::settings::BuiltinModels,
         colab: Option<&(moss_voice::colab::BuiltinColab, String)>,
     ) -> Result<Option<ResolvedVoiceLlm>, CenterError> {
         if let Some((c, c_key)) = colab {
             let colab_fallback = self
-                .resolve_non_colab_voice_llm_for_models(models)
+                .resolve_non_colab_voice_llm()
                 .ok()
                 .flatten()
                 .filter(|non_colab| {
@@ -452,22 +393,13 @@ impl BuiltinVoice {
                 fallback: colab_fallback,
             }));
         }
-        self.resolve_non_colab_voice_llm_for_models(models)
-    }
-
-    pub(super) fn resolve_voice_llm(
-        &self,
-        settings: &moss_voice::VoiceSettings,
-        colab: Option<&(moss_voice::colab::BuiltinColab, String)>,
-    ) -> Result<Option<ResolvedVoiceLlm>, CenterError> {
-        self.resolve_voice_llm_for_models(&settings.builtin_models, colab)
+        self.resolve_non_colab_voice_llm()
     }
 
     /// 解析云端语音识别提供方（仅在未启用已安装本地 ASR 时调用）。
     /// 返回 `(provider, streaming_asr, diag_label, display_label, model_tag)`。
-    pub(super) fn resolve_cloud_voice_asr_for_models(
+    pub(super) fn resolve_cloud_voice_asr(
         &self,
-        models: &moss_voice::settings::BuiltinModels,
         hotwords: &[String],
     ) -> Result<
         Option<(
@@ -550,49 +482,13 @@ impl BuiltinVoice {
                     )),
                 }
             }
-            SlotResolution::UseLegacyStandalone => {
-                let Some(cloud) = &models.asr else {
-                    return Ok(None);
-                };
-                let (asr, streaming, diag_label) =
-                    self.build_cloud_asr_provider(cloud, hotwords)?;
-                let display = if cloud.kind == ProviderKind::Doubao {
-                    format!("豆包 {}", cloud.model)
-                } else {
-                    format!("云端 {}", cloud.model)
-                };
-                Ok(Some((
-                    asr,
-                    streaming,
-                    diag_label,
-                    display,
-                    cloud.model.clone(),
-                )))
-            }
+            SlotResolution::Unbound => Ok(None),
         }
     }
 
-    pub(super) fn resolve_cloud_voice_asr(
-        &self,
-        settings: &moss_voice::VoiceSettings,
-        hotwords: &[String],
-    ) -> Result<
-        Option<(
-            Arc<dyn Asr>,
-            Option<Arc<dyn StreamingAsr>>,
-            String,
-            String,
-            String,
-        )>,
-        CenterError,
-    > {
-        self.resolve_cloud_voice_asr_for_models(&settings.builtin_models, hotwords)
-    }
-
     /// 解析云端语音合成提供方（仅在 Colab / 受管克隆 / 本地 TTS 均未激活时调用）；支持横评覆盖语速。
-    pub(super) fn resolve_cloud_voice_tts_for_models_with_speed(
+    pub(super) fn resolve_cloud_voice_tts_with_speed(
         &self,
-        models: &moss_voice::settings::BuiltinModels,
         speed_override: Option<f32>,
     ) -> Result<Option<ResolvedCloudVoiceTts>, CenterError> {
         let forbid_ports = self.registry_forbid_ports();
@@ -725,84 +621,30 @@ impl BuiltinVoice {
                     speed,
                 }))
             }
-            SlotResolution::UseLegacyStandalone => {
-                let Some(cloud) = &models.tts else {
-                    return Ok(None);
-                };
-                let effective_speed = speed_override.unwrap_or(cloud.speed).clamp(0.5, 2.0);
-                let mut effective_cloud = cloud.clone();
-                effective_cloud.speed = effective_speed;
-                let (tts, streaming, diag_label) =
-                    self.build_cloud_tts_provider(&effective_cloud)?;
-                let model_tag = Self::cloud_tts_model_tag(&effective_cloud);
-                let provider_slug = match effective_cloud.kind {
-                    ProviderKind::Doubao => "doubao",
-                    ProviderKind::Dashscope => "dashscope",
-                    ProviderKind::Edge => "edge",
-                    ProviderKind::GptSovits => "gpt_sovits",
-                    ProviderKind::Openai => "openai",
-                }
-                .to_owned();
-                let display_label = match effective_cloud.kind {
-                    ProviderKind::Doubao => format!("豆包 {}", effective_cloud.model),
-                    ProviderKind::Dashscope => format!("千问 {}", effective_cloud.model),
-                    ProviderKind::Edge => format!("微软 Edge {}", effective_cloud.voice),
-                    ProviderKind::GptSovits => format!("自建克隆 {}", effective_cloud.model),
-                    ProviderKind::Openai => format!("云端 {}", effective_cloud.model),
-                };
-                let bench_label =
-                    format!("云端合成（{provider_slug} / {}）", effective_cloud.model);
-                Ok(Some(ResolvedCloudVoiceTts {
-                    tts,
-                    streaming,
-                    diag_label,
-                    display_label,
-                    model_tag,
-                    bench_label,
-                    voice: effective_cloud.voice,
-                    speed: effective_speed,
-                }))
-            }
+            SlotResolution::Unbound => Ok(None),
         }
     }
 
     /// 解析云端语音合成提供方（仅在 Colab / 受管克隆 / 本地 TTS 均未激活时调用）。
     /// 返回 `(provider, streaming_tts, diag_label, display_label, model_tag)`。
-    pub(super) fn resolve_cloud_voice_tts_for_models(
-        &self,
-        models: &moss_voice::settings::BuiltinModels,
-    ) -> Result<Option<(Arc<dyn Tts>, bool, String, String, String)>, CenterError> {
-        self.resolve_cloud_voice_tts_for_models_with_speed(models, None)
-            .map(|opt| {
-                opt.map(|r| {
-                    (
-                        r.tts,
-                        r.streaming,
-                        r.diag_label,
-                        r.display_label,
-                        r.model_tag,
-                    )
-                })
-            })
-    }
-
     pub(super) fn resolve_cloud_voice_tts(
         &self,
-        settings: &moss_voice::VoiceSettings,
     ) -> Result<Option<(Arc<dyn Tts>, bool, String, String, String)>, CenterError> {
-        self.resolve_cloud_voice_tts_for_models(&settings.builtin_models)
-    }
-
-    pub(super) fn resolve_cloud_voice_tts_with_speed(
-        &self,
-        settings: &moss_voice::VoiceSettings,
-        speed_override: Option<f32>,
-    ) -> Result<Option<ResolvedCloudVoiceTts>, CenterError> {
-        self.resolve_cloud_voice_tts_for_models_with_speed(&settings.builtin_models, speed_override)
+        self.resolve_cloud_voice_tts_with_speed(None).map(|opt| {
+            opt.map(|r| {
+                (
+                    r.tts,
+                    r.streaming,
+                    r.diag_label,
+                    r.display_label,
+                    r.model_tag,
+                )
+            })
+        })
     }
 
     /// 解析云端 Jev 粗筛配置（仅当未启用本地 OneJev / Laya 时调用）。
-    pub(super) fn resolve_cloud_voice_jev(&self) -> Result<ResolvedCloudJev, CenterError> {
+    pub(super) fn resolve_cloud_voice_jev(&self) -> Result<Option<RegistryCloudJev>, CenterError> {
         let forbid_ports = self.registry_forbid_ports();
         let resolution = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
@@ -812,7 +654,7 @@ impl BuiltinVoice {
             .map_err(map_registry_err)?
         };
         match resolution {
-            SlotResolution::UseLegacyStandalone => Ok(ResolvedCloudJev::Legacy),
+            SlotResolution::Unbound => Ok(None),
             SlotResolution::UseRegistry(target) => {
                 let expected_provider_id = target.outbound.provider_id.clone();
                 let expected_scope = target.outbound.binding_scope.clone();
@@ -843,22 +685,22 @@ impl BuiltinVoice {
                         _ => None,
                     }
                 });
-                Ok(ResolvedCloudJev::Registry {
+                Ok(Some(RegistryCloudJev {
                     endpoint,
                     model,
                     allow_anonymous_loopback,
                     secret_reader,
-                })
+                }))
             }
         }
     }
 
-    /// 读取云端视觉专用槽与对话大模型槽的有效端点（供 `DesktopVisionFactory`、`vision_status`、`vision_save` 与 `vision_test_draft` 共享）。
-    /// 返回三态 `(dedicated_cloud_vision, dialog_llm)`：任一槽位在统一账本中停用/删键/范围失配/损坏时返回
-    /// `VisionSlotEndpoint::RegistryInvalid`，确保 Auto / Dedicated / DialogLlm 全路径 fail-closed，绝不静默回退到旧配置或对话模型。
-    pub(super) fn resolve_vision_registry_and_legacy_endpoints(
+    /// 读取云端视觉专用槽与对话大模型槽的有效端点（供 `DesktopVisionFactory`、`vision_status`、`vision_save` 与 `vision_test` 共享）。
+    /// 返回三态 `(dedicated_cloud_vision, dialog_llm)`：任一槽位在统一账本中停用/删键/范围失配/损坏或数据库锁失败时返回
+    /// `VisionSlotEndpoint::RegistryInvalid`，确保 Auto / Dedicated / DialogLlm 全路径 fail-closed，绝不静默回退到对话模型。
+    pub(super) fn resolve_vision_slot_endpoints(
         host: &laser_host::HostApplication,
-        settings: &moss_voice::settings::VoiceSettings,
+        _settings: &moss_voice::settings::VoiceSettings,
     ) -> (VisionSlotEndpoint, VisionSlotEndpoint) {
         let forbid_ports = host.api_service.forbid_loopback_ports();
         let Ok(db) = host.db.lock() else {
@@ -886,44 +728,9 @@ impl BuiltinVoice {
                     origin_kind: format!("registry:{}", target.outbound.protocol.as_str()),
                     binding_scope: scope_fingerprint_string(&target.outbound.binding_scope),
                     key_revision: target.outbound.key_revision,
-                    is_registry: true,
                 })
             }
-            Ok(SlotResolution::UseLegacyStandalone) => {
-                let setting = &settings.builtin_vision;
-                let active_vis = setting.active_profile.as_deref();
-                let vkey = match active_vis {
-                    Some(pid) => {
-                        super::settings::vision_profile_secret_locked(&db, pid, active_vis)
-                            .ok()
-                            .flatten()
-                    }
-                    None => db.get_secret("voice.vision.main").ok().flatten(),
-                }
-                .filter(|k| !k.trim().is_empty());
-                if !setting.model.trim().is_empty()
-                    && vkey.is_some()
-                    && moss_voice_providers::vision::endpoint(&setting.url).is_ok()
-                {
-                    VisionSlotEndpoint::Ready(ResolvedVisionEndpoint {
-                        url: setting.url.clone(),
-                        model: setting.model.clone(),
-                        api_key: vkey,
-                        is_loopback: reqwest::Url::parse(&setting.url)
-                            .ok()
-                            .and_then(|u| {
-                                u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host)
-                            })
-                            .unwrap_or(false),
-                        origin_kind: "legacy:vision".into(),
-                        binding_scope: "legacy".into(),
-                        key_revision: 0,
-                        is_registry: false,
-                    })
-                } else {
-                    VisionSlotEndpoint::Unbound
-                }
-            }
+            Ok(SlotResolution::Unbound) => VisionSlotEndpoint::Unbound,
             Err(err) => VisionSlotEndpoint::RegistryInvalid {
                 reason: err.user_message(),
             },
@@ -944,44 +751,9 @@ impl BuiltinVoice {
                     origin_kind: format!("registry:{}", target.outbound.protocol.as_str()),
                     binding_scope: scope_fingerprint_string(&target.outbound.binding_scope),
                     key_revision: target.outbound.key_revision,
-                    is_registry: true,
                 })
             }
-            Ok(SlotResolution::UseLegacyStandalone) => {
-                let active_llm = settings.builtin_models.active_id(Section::Llm);
-                let lkey = match active_llm {
-                    Some(pid) => {
-                        super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)
-                            .ok()
-                            .flatten()
-                    }
-                    None => db.get_secret("voice.llm.main").ok().flatten(),
-                }
-                .filter(|k| !k.trim().is_empty());
-                match settings.builtin_models.llm.as_ref().filter(|llm| {
-                    llm.kind.is_openai()
-                        && !llm.model.trim().is_empty()
-                        && moss_voice_providers::vision::endpoint(&llm.url).is_ok()
-                        && lkey.is_some()
-                }) {
-                    Some(llm) => VisionSlotEndpoint::Ready(ResolvedVisionEndpoint {
-                        url: llm.url.clone(),
-                        model: llm.model.clone(),
-                        api_key: lkey,
-                        is_loopback: reqwest::Url::parse(&llm.url)
-                            .ok()
-                            .and_then(|u| {
-                                u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host)
-                            })
-                            .unwrap_or(false),
-                        origin_kind: format!("legacy:{:?}", llm.kind),
-                        binding_scope: "legacy".into(),
-                        key_revision: 0,
-                        is_registry: false,
-                    }),
-                    None => VisionSlotEndpoint::Unbound,
-                }
-            }
+            Ok(SlotResolution::Unbound) => VisionSlotEndpoint::Unbound,
             Err(err) => VisionSlotEndpoint::RegistryInvalid {
                 reason: err.user_message(),
             },
@@ -990,7 +762,7 @@ impl BuiltinVoice {
         (vision_endpoint, dialog_endpoint)
     }
 
-    /// 按统一账本优先 + 本地/Colab 优先判断单个语音分区是否就绪（`status` 与 `chat_ready` 共用）。
+    /// 按统一账本 + 本地/Colab 优先判断单个语音分区是否就绪（`status` 与 `chat_ready` 共用）。
     pub(super) fn section_ready_with_registry(
         &self,
         section: Section,
@@ -1011,10 +783,13 @@ impl BuiltinVoice {
                 }
             }
             Section::Tts => {
-                if colab_active
-                    || local.managed_clone_prepared(self.models.root())
-                    || (local.tts && self.models.path_if_installed(&local.tts_model).is_some())
-                {
+                if colab_active {
+                    return true;
+                }
+                if local.managed_clone_active() {
+                    return local.managed_clone_prepared(self.models.root());
+                }
+                if local.tts && self.models.path_if_installed(&local.tts_model).is_some() {
                     return true;
                 }
             }
@@ -1039,27 +814,38 @@ impl BuiltinVoice {
                     && (slot != ModelSlotKind::VoiceTts
                         || registry_tts_extras_ready(protocol, &model_id, &extras).is_ok())
             }
-            Ok(SlotBindingInspection::Uninitialized)
-            | Ok(SlotBindingInspection::LegacyStandalone { .. }) => {
-                settings.builtin_section_ready_in(section, &self.models, colab_key_configured)
-            }
-            Err(_) => false,
+            Ok(SlotBindingInspection::Unbound { .. }) | Err(_) => false,
         }
+    }
+
+    fn db_lock_corrupted_slot_json() -> Value {
+        json!({
+            "binding_mode": "corrupted",
+            "valid": false,
+            "reason": "数据库锁失败",
+        })
     }
 
     /// 导出只读的 5 槽统一账本绑定摘要（绝不含任何明文密钥），供语音中心状态与视觉状态卡片展示。
     pub(super) fn inspect_voice_registry_bindings(&self) -> Value {
-        let Ok(db) = self.host.db.lock() else {
-            return json!({});
-        };
-        let mut out = serde_json::Map::new();
-        for slot in [
+        let slots = [
             ModelSlotKind::VoiceLlm,
             ModelSlotKind::VoiceVision,
             ModelSlotKind::VoiceTts,
             ModelSlotKind::VoiceAsr,
             ModelSlotKind::VoiceJev,
-        ] {
+        ];
+        let mut out = serde_json::Map::new();
+        let Ok(db) = self.host.db.lock() else {
+            for slot in slots {
+                out.insert(
+                    slot.as_str().to_owned(),
+                    Self::db_lock_corrupted_slot_json(),
+                );
+            }
+            return Value::Object(out);
+        };
+        for slot in slots {
             out.insert(
                 slot.as_str().to_owned(),
                 Self::inspect_one_slot_json(&db, slot),
@@ -1070,16 +856,15 @@ impl BuiltinVoice {
 
     pub(super) fn inspect_single_voice_slot_json(&self, slot: ModelSlotKind) -> Value {
         let Ok(db) = self.host.db.lock() else {
-            return json!({ "binding_mode": "legacy_standalone" });
+            return Self::db_lock_corrupted_slot_json();
         };
         Self::inspect_one_slot_json(&db, slot)
     }
 
     fn inspect_one_slot_json(db: &laser_runtime::RuntimeDb, slot: ModelSlotKind) -> Value {
         match inspect_slot_binding(db, slot) {
-            Ok(SlotBindingInspection::Uninitialized)
-            | Ok(SlotBindingInspection::LegacyStandalone { .. }) => json!({
-                "binding_mode": "legacy_standalone",
+            Ok(SlotBindingInspection::Unbound { .. }) => json!({
+                "binding_mode": "unbound",
             }),
             Ok(SlotBindingInspection::RegistryRef {
                 registry_revision,
@@ -1130,7 +915,7 @@ impl BuiltinVoice {
     }
 
     /// 供 `configured_combo_key` 读取统一账本已绑定的云端模型标签（不含密钥）。
-    pub(super) fn registry_slot_model_tag(&self, slot: ModelSlotKind) -> Option<Option<String>> {
+    pub(super) fn registry_slot_model_tag(&self, slot: ModelSlotKind) -> Option<String> {
         let db = self.host.db.lock().ok()?;
         match inspect_slot_binding(&db, slot) {
             Ok(SlotBindingInspection::RegistryRef {
@@ -1143,7 +928,7 @@ impl BuiltinVoice {
                 let ready = valid
                     && (slot != ModelSlotKind::VoiceTts
                         || registry_tts_extras_ready(protocol, &model_id, &extras).is_ok());
-                Some(ready.then(|| {
+                ready.then(|| {
                     if slot == ModelSlotKind::VoiceTts {
                         let voice = extras
                             .voice
@@ -1155,15 +940,13 @@ impl BuiltinVoice {
                     } else {
                         model_id
                     }
-                }))
+                })
             }
-            Ok(SlotBindingInspection::Uninitialized)
-            | Ok(SlotBindingInspection::LegacyStandalone { .. }) => None,
-            Err(_) => Some(None),
+            Ok(SlotBindingInspection::Unbound { .. }) | Err(_) => None,
         }
     }
 
-    /// 读取云端回退 TTS 语速时兼容 `voice_tts` 统一账本 `extras.speed`。
+    /// 读取云端回退 TTS 语速时读取 `voice_tts` 统一账本 `extras.speed`。
     pub(super) fn effective_cloud_tts_speed_from_registry(&self) -> Option<f32> {
         let db = self.host.db.lock().ok()?;
         match inspect_slot_binding(&db, ModelSlotKind::VoiceTts) {
@@ -1174,30 +957,21 @@ impl BuiltinVoice {
 
     pub(super) fn effective_fallback_tts_speed_with_registry(
         &self,
-        settings: &moss_voice::VoiceSettings,
+        local: &BuiltinLocal,
         colab: Option<&moss_voice::colab::BuiltinColab>,
     ) -> f32 {
-        if colab.is_none()
-            && !settings.builtin_local.tts
-            && let Some(speed) = self.effective_cloud_tts_speed_from_registry()
-        {
-            return if speed.is_finite() {
-                speed.clamp(0.5, 2.0)
-            } else {
-                1.0
-            };
-        }
-        super::conversation::effective_fallback_tts_speed(
-            &settings.builtin_models,
-            &settings.builtin_local,
-            colab,
-        )
+        let registry_speed = if colab.is_none() && !local.tts {
+            self.effective_cloud_tts_speed_from_registry()
+        } else {
+            None
+        };
+        super::conversation::effective_fallback_tts_speed(local, colab, registry_speed)
     }
 
-    /// 供 `classify_settings_change` / `effective_tts_backend` / `tts_bench` 判定语音槽账本绑定状态：
+    /// 供 `classify_settings_change` / `effective_tts_backend` 判定语音槽账本绑定状态：
     /// - `Some(true)`：已绑定统一账本且有效；
     /// - `Some(false)`：已绑定统一账本但失效，或账本损坏/数据库锁异常；
-    /// - `None`：未初始化或显式使用旧独立配置。
+    /// - `None`：未绑定统一账本。
     pub(super) fn voice_slot_registry_state(&self, slot: ModelSlotKind) -> Option<bool> {
         let Ok(db) = self.host.db.lock() else {
             return Some(false);
@@ -1214,8 +988,7 @@ impl BuiltinVoice {
                     && (slot != ModelSlotKind::VoiceTts
                         || registry_tts_extras_ready(protocol, &model_id, &extras).is_ok()),
             ),
-            Ok(SlotBindingInspection::Uninitialized)
-            | Ok(SlotBindingInspection::LegacyStandalone { .. }) => None,
+            Ok(SlotBindingInspection::Unbound { .. }) => None,
             Err(_) => Some(false),
         }
     }
@@ -1289,7 +1062,7 @@ impl BuiltinVoice {
             });
             let (outbound_ok, effective_url, error_tag, resolved_provider_meta, resolved_fallback) =
                 match outbound {
-                    Ok(SlotResolution::UseLegacyStandalone) => (true, None, None, None, None),
+                    Ok(SlotResolution::Unbound) => (false, None, None, None, None),
                     Ok(SlotResolution::UseRegistry(target)) => {
                         let tts_extra_err = (slot == ModelSlotKind::VoiceTts)
                             .then(|| {
@@ -1356,26 +1129,8 @@ impl BuiltinVoice {
                 };
 
             match insp {
-                Ok(SlotBindingInspection::Uninitialized) => VoiceSlotFingerprint {
-                    binding_mode: "uninitialized",
-                    provider_id: None,
-                    model_id: None,
-                    protocol: None,
-                    base_url: None,
-                    binding_scope: None,
-                    key_revision: 0,
-                    enabled: false,
-                    has_key: false,
-                    voice: None,
-                    prompt_text: None,
-                    speed_bits: None,
-                    fallback: None,
-                    outbound_ok,
-                    effective_url,
-                    error_tag,
-                },
-                Ok(SlotBindingInspection::LegacyStandalone { .. }) => VoiceSlotFingerprint {
-                    binding_mode: "legacy_standalone",
+                Ok(SlotBindingInspection::Unbound { .. }) => VoiceSlotFingerprint {
+                    binding_mode: "unbound",
                     provider_id: None,
                     model_id: None,
                     protocol: None,
@@ -1499,4 +1254,116 @@ impl BuiltinVoice {
             voice_jev: one(ModelSlotKind::VoiceJev),
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_create_registry_provider(
+    host: &laser_host::HostApplication,
+    name: &str,
+    protocol: ProviderProtocolFamily,
+    base_url: &str,
+    api_key: Option<&str>,
+) -> (String, CredentialBindingScope, u64) {
+    use laser_runtime::provider_registry::{
+        CreateProviderInput, create_provider, evaluate_registry_lifecycle, now_ms,
+    };
+    use moss_ai_protocol::registry::{KeyRequirement, LocalGatewayPreset};
+
+    let db = host.db.lock().unwrap();
+    let expected_rev = evaluate_registry_lifecycle(&db).unwrap().registry_revision;
+    let res = create_provider(
+        &db,
+        CreateProviderInput {
+            name: name.to_owned(),
+            protocol,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: (protocol == ProviderProtocolFamily::LocalGateway)
+                .then_some(LocalGatewayPreset::CustomLoopback),
+            enabled: true,
+            base_url: base_url.to_owned(),
+            key_requirement: if api_key.is_some() {
+                KeyRequirement::Required
+            } else {
+                KeyRequirement::Optional
+            },
+            api_key: api_key.map(str::to_owned),
+            expected_registry_revision: expected_rev,
+        },
+        now_ms(),
+    )
+    .expect("test_create_registry_provider failed");
+    (
+        res.data.record.id,
+        res.data.record.binding_scope,
+        res.registry_revision,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn test_bind_registry_slot(
+    host: &laser_host::HostApplication,
+    slot: ModelSlotKind,
+    provider_id: &str,
+    model_id: &str,
+    expected_binding_scope: CredentialBindingScope,
+    extras: SlotExtras,
+) -> u64 {
+    use laser_runtime::provider_registry::{evaluate_registry_lifecycle, now_ms, set_slot_binding};
+    use moss_ai_protocol::registry::SlotBinding;
+
+    let db = host.db.lock().unwrap();
+    let expected_rev = evaluate_registry_lifecycle(&db).unwrap().registry_revision;
+    set_slot_binding(
+        &db,
+        slot,
+        SlotBinding::RegistryRef {
+            provider_id: provider_id.to_owned(),
+            model_id: model_id.to_owned(),
+            expected_binding_scope,
+            extras,
+            fallback: None,
+        },
+        expected_rev,
+        now_ms(),
+    )
+    .expect("test_bind_registry_slot failed")
+    .registry_revision
+}
+
+#[cfg(test)]
+pub(super) fn test_bind_quick_slot(
+    host: &laser_host::HostApplication,
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    base_url: &str,
+    api_key: Option<&str>,
+    model_id: &str,
+    extras: SlotExtras,
+) -> (String, CredentialBindingScope, u64) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQ: AtomicUsize = AtomicUsize::new(1);
+    let name = format!(
+        "test-{}-{}",
+        slot.as_str(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let (pid, scope, _) = test_create_registry_provider(host, &name, protocol, base_url, api_key);
+    let rev = test_bind_registry_slot(host, slot, &pid, model_id, scope.clone(), extras);
+    (pid, scope, rev)
+}
+
+#[cfg(test)]
+pub(super) fn test_unbind_registry_slot(
+    host: &laser_host::HostApplication,
+    slot: ModelSlotKind,
+) -> u64 {
+    use laser_runtime::provider_registry::{evaluate_registry_lifecycle, now_ms, set_slot_binding};
+    use moss_ai_protocol::registry::SlotBinding;
+
+    let db = host.db.lock().unwrap();
+    let expected_rev = evaluate_registry_lifecycle(&db).unwrap().registry_revision;
+    set_slot_binding(&db, slot, SlotBinding::Unbound {}, expected_rev, now_ms())
+        .expect("test_unbind_registry_slot failed")
+        .registry_revision
 }

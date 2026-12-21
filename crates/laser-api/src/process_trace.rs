@@ -761,8 +761,6 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
         "/api/draw/ai-generate" => "创作画板 AI 生图（调用云端模型）".into(),
         "/api/draw/ai-parse-instruction" => "创作画板 AI 指令解析（文本模型）".into(),
         "/api/draw/ai-edit" => "创作画板 AI 改图（把选中图片发给云端模型）".into(),
-        "/api/draw/ai-settings" => "修改创作画板 AI 生图的模型设置".into(),
-        "/api/draw/ai-test" => "测试创作画板 AI 生图的模型连接".into(),
         "/api/device/pointer-fire" => "低功率点射".into(),
         "/api/device/link-check" => "测通信速度（不运动、不出光）".into(),
         "/api/machines" => match (method, action) {

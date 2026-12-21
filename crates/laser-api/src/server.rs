@@ -165,7 +165,6 @@ enum SlowAiAction {
     DrawGenerate(crate::draw_ai_cloud::PreparedDrawAiGenerate),
     DrawEdit(crate::draw_ai_cloud::PreparedDrawAiEdit),
     DrawParseInstruction(crate::draw_ai_cloud::PreparedDrawAiParseInstruction),
-    DrawTest(crate::draw_ai_cloud::PreparedDrawAiTest),
     ProviderTest(crate::ai_providers::PreparedAiProvidersTest),
     ProviderModelsRefresh(crate::ai_providers::PreparedAiModelsRefresh),
 }
@@ -427,7 +426,6 @@ impl ApiService {
             "/api/draw/ai-generate"
                 | "/api/draw/ai-edit"
                 | "/api/draw/ai-parse-instruction"
-                | "/api/draw/ai-test"
                 | "/api/ai/providers/test"
         ) || provider_refresh_id.is_some();
         if !is_slow_ai {
@@ -576,9 +574,6 @@ impl ApiService {
                 "/api/draw/ai-parse-instruction" => self
                     .prepare_draw_ai_parse_instruction(body, None, &ctx)
                     .map(SlowAiAction::DrawParseInstruction),
-                "/api/draw/ai-test" => self
-                    .prepare_draw_ai_test(body, &ctx)
-                    .map(SlowAiAction::DrawTest),
                 "/api/ai/providers/test" => self
                     .prepare_ai_providers_test(body, &ctx)
                     .map(SlowAiAction::ProviderTest),
@@ -658,9 +653,6 @@ impl ApiService {
             }
             SlowAiAction::DrawParseInstruction(prepared) => {
                 self.execute_draw_ai_parse_instruction(prepared, Some(disconnect_rx))
-            }
-            SlowAiAction::DrawTest(prepared) => {
-                self.execute_draw_ai_test(prepared, Some(disconnect_rx))
             }
             SlowAiAction::ProviderTest(prepared) => {
                 self.execute_ai_providers_test(prepared, Some(disconnect_rx))

@@ -417,8 +417,6 @@ impl ApiService {
                 &self.draw_local_op_inflight,
             )),
             ("GET", "/api/draw/ai-settings") => Some(self.handle_draw_ai_settings_get(ctx)),
-            ("POST", "/api/draw/ai-settings") => Some(self.handle_draw_ai_settings_post(body, ctx)),
-            ("POST", "/api/draw/ai-test") => Some(self.handle_draw_ai_test(body, ctx)),
             ("POST", "/api/draw/ai-cancel") => Some(self.handle_draw_ai_cancel(body, ctx)),
             ("POST", "/api/draw/ai-generate") => {
                 Some(self.handle_draw_ai_generate(body, pre_parsed_body, ctx))

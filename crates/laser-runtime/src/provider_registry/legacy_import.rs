@@ -1,22 +1,20 @@
-//! 两步非破坏旧配置导入（只读预览 + 幂等确认提交）与未引用旧密钥安全清理（断言 A04 核心）。
+//! 旧配置只读投影、扫描聚类助手（供一次性启动自动迁移 `auto_migrate.rs` 复用）与旧模型密钥白名单清理。
 //!
-//! 关键约束（§2.4）：
+//! 关键约束：
 //! 1. `LegacyVoiceProjection` 只读投影 `settings.json` 中的 `draw_ai`、`voice.builtin_models`、
 //!    `voice.builtin_vision`、`voice.builtin_jev` 与 `jev_api_key`，**绝不导入临时接管的 `voice.builtin_colab`**；
 //! 2. 严格遵守 `moss-voice-host/src/builtin/settings.rs:55-101`：仅当前激活 profile 允许回退读取 `.main` 密钥，
 //!    非激活 profile 绝不借用 `.main`；
 //! 3. 按 `(protocol, binding_scope, key_owner_class, sha256(trimmed_api_key))` 聚类去重，
 //!    空密钥或无法确认归属的条目绝不自动合并；
-//! 4. 预览令牌有效期 5 分钟，绑定全量存量快照指纹；提交时若任一旧配置或旧密钥变更，返回 409 `import_snapshot_changed` 且写 0 条；
-//! 5. 导入**只创建供应商记录，绝不自动切换任何业务槽位绑定**。
+//! 4. `cleanup_legacy_model_secrets` 由后端按严格白名单在同一事务内清理旧模型密钥，绝不触碰账本密钥、Colab、插件、家居、声纹或设备令牌。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, HashSet};
 
 use moss_ai_protocol::capability::{CapabilityProvenance, ProviderModelEntry, ProviderModelSource};
 use moss_ai_protocol::registry::{
-    CredentialBindingScope, KeyRequirement, LocalGatewayPreset, MAX_PROVIDERS,
-    ProviderProtocolFamily, SlotBinding, validate_model_id,
+    CredentialBindingScope, KeyRequirement, LocalGatewayPreset, ProviderProtocolFamily,
+    validate_model_id,
 };
 use moss_ai_protocol::url::{
     compute_binding_scope, is_alibaba_compat_host, is_openrouter_https_url, is_typesafe_https_url,
@@ -39,9 +37,6 @@ use super::{
     provider_api_key_secret_name, provider_binding_scope_secret_name, serialize_enum_str,
     validate_api_key,
 };
-
-const PREVIEW_TTL_MS: u64 = 5 * 60 * 1000;
-const MAX_PENDING_PREVIEWS: usize = 16;
 
 /// Rank 1 对 `settings.json` 语音旧配置段的只读投影（附跨 crate 与真实 `moss-voice` 结构的一致性单测）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -92,6 +87,7 @@ pub struct LegacyJevProfileEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LegacyDrawAiEntry {
+    pub enabled: bool,
     pub provider: String,
     pub base_url: String,
     pub image_model: String,
@@ -103,6 +99,20 @@ const LEGACY_STRICT_STR_REASON: &str = "已损坏，已终止导入以防错误�
 
 fn legacy_corrupt_err(detail: String) -> ProviderRegistryError {
     ProviderRegistryError::CorruptedOrInconsistent(format!("旧配置 {detail}"))
+}
+
+fn expect_opt_bool(
+    obj: &Map<String, Value>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<bool>, ProviderRegistryError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(legacy_corrupt_err(format!(
+            "{ctx}.{key} 字段类型损坏（期望布尔值）"
+        ))),
+    }
 }
 
 fn expect_opt_f32(
@@ -420,6 +430,7 @@ impl LegacyVoiceProjection {
 
         if let Some(draw_ai) = expect_opt_object(root, "draw_ai", "settings", legacy_corrupt_err)? {
             let dctx = "settings.draw_ai";
+            let enabled = expect_opt_bool(draw_ai, "enabled", dctx)?.unwrap_or(false);
             let provider = match expect_strict_str(
                 draw_ai,
                 "provider",
@@ -451,6 +462,7 @@ impl LegacyVoiceProjection {
             .unwrap_or(default_url)
             .to_owned();
             proj.draw_ai = Some(LegacyDrawAiEntry {
+                enabled,
                 provider,
                 base_url,
                 image_model: expect_opt_str(draw_ai, "image_model", dctx, legacy_corrupt_err)?
@@ -1022,88 +1034,22 @@ pub(crate) fn scan_legacy_items(
 
 #[derive(Debug, Clone)]
 pub(crate) struct CandidateBlueprint {
-    pub(crate) candidate_id: String,
     pub(crate) suggested_name: String,
     pub(crate) protocol: ProviderProtocolFamily,
     pub(crate) gateway_preset: Option<LocalGatewayPreset>,
     pub(crate) base_url: String,
     pub(crate) binding_scope: CredentialBindingScope,
     pub(crate) key_requirement: KeyRequirement,
-    pub(crate) has_key: bool,
     pub(crate) api_key: Option<String>,
     pub(crate) sources: Vec<String>,
     pub(crate) models: Vec<String>,
-}
-
-/// 不含任何密钥与哈希的前端预览候选项。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LegacyImportCandidateView {
-    pub candidate_id: String,
-    pub suggested_name: String,
-    pub protocol: ProviderProtocolFamily,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gateway_preset: Option<LocalGatewayPreset>,
-    pub base_url: String,
-    pub binding_scope: CredentialBindingScope,
-    pub key_requirement: KeyRequirement,
-    pub has_key: bool,
-    pub sources: Vec<String>,
-    pub models: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LegacyImportPreviewResponse {
-    pub preview_token: String,
-    pub expires_at_ms: u64,
-    pub existing_provider_count: usize,
-    pub max_providers: usize,
-    pub remaining_capacity: usize,
-    pub exceeds_limit_count: usize,
-    pub candidates: Vec<LegacyImportCandidateView>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LegacyImportCommitRequest {
-    pub preview_token: String,
-    pub import_idempotency_key: String,
-    pub selected_candidate_ids: Vec<String>,
-    pub expected_registry_revision: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LegacyImportCommitResponse {
-    pub idempotent_replay: bool,
-    pub registry_revision: u64,
-    pub created_provider_ids: Vec<String>,
-    pub created_count: usize,
-}
-
-#[derive(Debug, Clone)]
-struct PendingPreview {
-    snapshot_fingerprint: String,
-    expires_at_ms: u64,
-    candidates: Vec<CandidateBlueprint>,
-}
-
-/// 进程内短期预览令牌存储（有效期 5 分钟，上限 16 条，不落盘，不暴露密钥哈希）。
-#[derive(Default)]
-pub struct LegacyImportPreviewStore {
-    entries: Mutex<HashMap<String, PendingPreview>>,
-}
-
-impl LegacyImportPreviewStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
 }
 
 pub(crate) fn cluster_and_fingerprint(
     proj: &LegacyVoiceProjection,
     items: Vec<ScannedLegacyItem>,
 ) -> (String, Vec<CandidateBlueprint>) {
-    // 1. 快照指纹完整覆盖旧配置投影（含各段激活项与原始顺序）以及有序扫描项的候选配置与密钥摘要，
-    //    任意切换激活项、调整可合并条目顺序或修改名称/地址/密钥均改变指纹（A04 / I8）。
+    // 1. 快照指纹完整覆盖旧配置投影（含各段激活项与原始顺序）以及有序扫描项的候选配置与密钥摘要。
     let ordered_items: Vec<Value> = items
         .iter()
         .map(|it| {
@@ -1146,22 +1092,19 @@ pub(crate) fn cluster_and_fingerprint(
                 format!("unmerged|{unmerged_seq}|{}", item.source_tag)
             }
         };
-        let entry = grouped.entry(cluster_key.clone()).or_insert_with(|| {
-            let cid = format!("cand_{}", &sha256_hex(&cluster_key)[..12]);
-            CandidateBlueprint {
-                candidate_id: cid,
+        let entry = grouped
+            .entry(cluster_key)
+            .or_insert_with(|| CandidateBlueprint {
                 suggested_name: item.suggested_name.clone(),
                 protocol: item.protocol,
                 gateway_preset: item.gateway_preset,
                 base_url: item.base_url.clone(),
                 binding_scope: item.binding_scope.clone(),
                 key_requirement: item.key_requirement,
-                has_key: item.api_key.is_some(),
                 api_key: item.api_key.clone(),
                 sources: Vec::new(),
                 models: Vec::new(),
-            }
-        });
+            });
         if !entry.sources.contains(&item.source_tag) {
             entry.sources.push(item.source_tag);
         }
@@ -1176,76 +1119,7 @@ pub(crate) fn cluster_and_fingerprint(
     (snapshot_fingerprint, candidates)
 }
 
-/// 步骤 1：只读预览旧配置导入候选（生成短期 `preview_token`，不写入 SQLite、不修改槽位、不返回密钥与哈希）。
-pub fn preview_legacy_import(
-    db: &RuntimeDb,
-    settings_root: &Map<String, Value>,
-    store: &LegacyImportPreviewStore,
-    now_ms: u64,
-) -> Result<LegacyImportPreviewResponse, ProviderRegistryError> {
-    let _ = evaluate_registry_lifecycle_conn(&db.connection)?;
-    let existing_count: i64 =
-        db.connection
-            .query_row("SELECT COUNT(*) FROM ai_providers", [], |r| r.get(0))?;
-    let existing_provider_count = existing_count.max(0) as usize;
-
-    let (proj, scanned) = scan_legacy_items(&db.connection, settings_root)?;
-    let (snapshot_fingerprint, candidates) = cluster_and_fingerprint(&proj, scanned);
-
-    let remaining_capacity = MAX_PROVIDERS.saturating_sub(existing_provider_count);
-    let exceeds_limit_count = candidates.len().saturating_sub(remaining_capacity);
-
-    let token = format!("imp_{}", generate_random_hex(16)?);
-    let expires_at_ms = now_ms.saturating_add(PREVIEW_TTL_MS);
-
-    let views: Vec<LegacyImportCandidateView> = candidates
-        .iter()
-        .map(|c| LegacyImportCandidateView {
-            candidate_id: c.candidate_id.clone(),
-            suggested_name: c.suggested_name.clone(),
-            protocol: c.protocol,
-            gateway_preset: c.gateway_preset,
-            base_url: c.base_url.clone(),
-            binding_scope: c.binding_scope.clone(),
-            key_requirement: c.key_requirement,
-            has_key: c.has_key,
-            sources: c.sources.clone(),
-            models: c.models.clone(),
-        })
-        .collect();
-
-    if let Ok(mut map) = store.entries.lock() {
-        map.retain(|_, v| v.expires_at_ms > now_ms);
-        if map.len() >= MAX_PENDING_PREVIEWS
-            && let Some(oldest_key) = map
-                .iter()
-                .min_by_key(|(_, v)| v.expires_at_ms)
-                .map(|(k, _)| k.clone())
-        {
-            map.remove(&oldest_key);
-        }
-        map.insert(
-            token.clone(),
-            PendingPreview {
-                snapshot_fingerprint,
-                expires_at_ms,
-                candidates,
-            },
-        );
-    }
-
-    Ok(LegacyImportPreviewResponse {
-        preview_token: token,
-        expires_at_ms,
-        existing_provider_count,
-        max_providers: MAX_PROVIDERS,
-        remaining_capacity,
-        exceeds_limit_count,
-        candidates: views,
-    })
-}
-
-/// 在既有 SQLite 写事务内从单个聚类候选插入供应商记录及其绑定范围密钥指纹（供两步导入与启动自动迁移共用）。
+/// 在既有 SQLite 写事务内从单个聚类候选插入供应商记录及其绑定范围密钥指纹（供启动自动迁移使用）。
 pub(crate) fn insert_candidate_provider_tx(
     tx: &Transaction<'_>,
     cand: &CandidateBlueprint,
@@ -1335,183 +1209,47 @@ pub(crate) fn insert_candidate_provider_tx(
     Ok(id)
 }
 
-/// 步骤 2：幂等确认导入（只新建勾选的供应商记录，绝不自动切换任何槽位；快照变化返回 409 且写 0 条，断言 A04）。
-pub fn commit_legacy_import(
-    db: &RuntimeDb,
-    settings_root: &Map<String, Value>,
-    store: &LegacyImportPreviewStore,
-    req: LegacyImportCommitRequest,
-    now_ms: u64,
-) -> Result<LegacyImportCommitResponse, ProviderRegistryError> {
-    let idem_key = req.import_idempotency_key.trim();
-    if idem_key.is_empty()
-        || idem_key.len() > 96
-        || !idem_key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        return Err(ProviderRegistryError::InvalidInput(
-            "import_idempotency_key 无效".into(),
-        ));
-    }
-
-    let tx = Transaction::new_unchecked(&db.connection, TransactionBehavior::Immediate)?;
-    let _ = evaluate_registry_lifecycle_conn(&tx)?;
-
-    // 1) 在 BEGIN IMMEDIATE 事务内先查幂等回执：同一 idempotency_key 重复提交直接幂等返回既有结果，不重复建供应商
-    if let Some(saved_json) = tx
-        .query_row(
-            "SELECT result_json FROM ai_import_receipts WHERE idempotency_key = ?1",
-            [idem_key],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-    {
-        let mut resp: LegacyImportCommitResponse =
-            serde_json::from_str(&saved_json).map_err(|_| {
-                ProviderRegistryError::CorruptedOrInconsistent("导入幂等回执 JSON 损坏".into())
-            })?;
-        resp.idempotent_replay = true;
-        return Ok(resp);
-    }
-
-    if req.selected_candidate_ids.is_empty() {
-        return Err(ProviderRegistryError::InvalidInput(
-            "请至少勾选 1 条候选供应商后再确认导入".into(),
-        ));
-    }
-
-    let pending = {
-        let mut map = store
-            .entries
-            .lock()
-            .map_err(|_| ProviderRegistryError::CorruptedOrInconsistent("预览令牌锁异常".into()))?;
-        map.retain(|_, v| v.expires_at_ms > now_ms);
-        map.get(req.preview_token.trim()).cloned()
-    }
-    .ok_or(ProviderRegistryError::PreviewTokenInvalidOrExpired)?;
-
-    if pending.expires_at_ms <= now_ms {
-        return Err(ProviderRegistryError::PreviewTokenInvalidOrExpired);
-    }
-
-    // 2) 在事务内重新扫描当前存量配置与密钥并比对快照指纹（A04：预览后旧配置/旧密钥/激活项/顺序变更 → 409，写 0 条）
-    let (live_proj, live_items) = scan_legacy_items(&tx, settings_root)?;
-    let (live_fingerprint, _) = cluster_and_fingerprint(&live_proj, live_items);
-    if live_fingerprint != pending.snapshot_fingerprint {
-        return Err(ProviderRegistryError::ImportSnapshotChanged);
-    }
-
-    // 3) 解析用户勾选列表（禁静默截断，超 32 条上限直接报错让用户取舍）
-    let mut selected = Vec::new();
-    let mut seen_ids = HashSet::new();
-    for cid in &req.selected_candidate_ids {
-        if !seen_ids.insert(cid.as_str()) {
-            continue;
-        }
-        let cand = pending
-            .candidates
-            .iter()
-            .find(|c| c.candidate_id == *cid)
-            .ok_or_else(|| ProviderRegistryError::InvalidInput(format!("未找到候选项: {cid}")))?;
-        selected.push(cand.clone());
-    }
-
-    let existing_count: i64 =
-        tx.query_row("SELECT COUNT(*) FROM ai_providers", [], |r| r.get(0))?;
-    if existing_count as usize + selected.len() > MAX_PROVIDERS {
-        return Err(ProviderRegistryError::ProviderLimitReached);
-    }
-
-    let next_revision = bump_revision_tx(&tx, req.expected_registry_revision, now_ms)?;
-    let mut created_provider_ids = Vec::with_capacity(selected.len());
-
-    for cand in selected {
-        let id = insert_candidate_provider_tx(&tx, &cand, now_ms)?;
-        created_provider_ids.push(id);
-    }
-
-    let response = LegacyImportCommitResponse {
-        idempotent_replay: false,
-        registry_revision: next_revision,
-        created_count: created_provider_ids.len(),
-        created_provider_ids,
-    };
-    let receipt_json = serde_json::to_string(&response)
-        .map_err(|_| ProviderRegistryError::CorruptedOrInconsistent("导入回执序列化失败".into()))?;
-    tx.execute(
-        "INSERT INTO ai_import_receipts(idempotency_key, snapshot_fingerprint, result_json, created_at_ms)
-         VALUES(?1, ?2, ?3, ?4)",
-        params![idem_key, live_fingerprint, receipt_json, now_ms as i64],
-    )?;
-    tx.commit()?;
-
-    if let Ok(mut map) = store.entries.lock() {
-        map.remove(req.preview_token.trim());
-    }
-
-    Ok(response)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegacyCleanupResult {
     pub registry_revision: u64,
     pub deleted_secret_names: Vec<String>,
-    pub skipped_referenced_names: Vec<String>,
 }
 
-/// 仅允许清理明确属于旧模型配置、且当前未被任何 `LegacyStandalone` 槽位引用的旧密钥键。
-/// 绝不触碰 `ai.provider.*`、家居、插件或摄像头凭据。
-fn legacy_secret_owner_slots(
-    secret_name: &str,
-) -> Option<Vec<moss_ai_protocol::registry::ModelSlotKind>> {
-    use moss_ai_protocol::registry::ModelSlotKind;
-    if secret_name.starts_with(PROVIDER_SECRET_PREFIX) {
-        return None;
+/// 严格白名单：仅匹配旧独立模型配置密钥键名；
+/// 绝不触碰 `ai.provider.*`、`voice.colab.main`、`voice.plugin.*`、`voice.homeassistant.*`、`voice.speaker.*`、`voice.builtin.device_token`。
+fn is_legacy_model_secret_name(name: &str) -> bool {
+    if name.starts_with(PROVIDER_SECRET_PREFIX) {
+        return false;
     }
-    if secret_name == "draw_ai_api_key" {
-        return Some(vec![ModelSlotKind::DrawImage, ModelSlotKind::DrawText]);
-    }
-    if secret_name == "jev_api_key" {
-        return Some(vec![ModelSlotKind::LaserFeedback, ModelSlotKind::VoiceJev]);
-    }
-    if secret_name == "voice.llm.main" || secret_name.starts_with("voice.llm.profile.") {
-        // 旧版语音对话密钥可能被 DialogLlm 视觉或旧版加工反馈 OpenRouter 复用，三槽均迁离后才允许清理
-        return Some(vec![
-            ModelSlotKind::VoiceLlm,
-            ModelSlotKind::VoiceVision,
-            ModelSlotKind::LaserFeedback,
-        ]);
-    }
-    if secret_name == "voice.asr.main" || secret_name.starts_with("voice.asr.profile.") {
-        return Some(vec![ModelSlotKind::VoiceAsr]);
-    }
-    if secret_name == "voice.tts.main"
-        || secret_name.starts_with("voice.tts.profile.")
-        || secret_name.starts_with("voice.tts.key_origin.")
-    {
-        return Some(vec![ModelSlotKind::VoiceTts]);
-    }
-    if secret_name == "voice.vision.main" || secret_name.starts_with("voice.vision.profile.") {
-        return Some(vec![ModelSlotKind::VoiceVision]);
-    }
-    if secret_name.starts_with("voice.jev.profile.") {
-        return Some(vec![ModelSlotKind::VoiceJev, ModelSlotKind::LaserFeedback]);
-    }
-    None
+    matches!(
+        name,
+        "draw_ai_api_key"
+            | "jev_api_key"
+            | "voice.llm.main"
+            | "voice.asr.main"
+            | "voice.tts.main"
+            | "voice.vision.main"
+            | "voice.tts.key_origin"
+    ) || name.starts_with("voice.llm.profile.")
+        || name.starts_with("voice.asr.profile.")
+        || name.starts_with("voice.tts.profile.")
+        || name.starts_with("voice.vision.profile.")
+        || name.starts_with("voice.jev.profile.")
+        || name.starts_with("voice.tts.key_origin.")
 }
 
-pub fn cleanup_unreferenced_legacy_secrets(
+/// 在单一 SQLite `BEGIN IMMEDIATE` 事务内枚举并删除 `app_secrets` 中命中旧模型密钥白名单的全部键。
+/// 账本未初始化时拒绝（400 `invalid_input`）；版本号不匹配返回 409 `registry_revision_conflict`。
+pub fn cleanup_legacy_model_secrets(
     db: &RuntimeDb,
     expected_registry_revision: u64,
-    secret_names: &[String],
     now_ms: u64,
 ) -> Result<LegacyCleanupResult, ProviderRegistryError> {
     let tx = Transaction::new_unchecked(&db.connection, TransactionBehavior::Immediate)?;
     let meta = evaluate_registry_lifecycle_conn(&tx)?;
     if !meta.initialized {
         return Err(ProviderRegistryError::InvalidInput(
-            "账本尚未启用，不能清理旧独立密钥".into(),
+            "账本尚未初始化，不能清理旧独立密钥".into(),
         ));
     }
     if meta.registry_revision != expected_registry_revision {
@@ -1519,36 +1257,24 @@ pub fn cleanup_unreferenced_legacy_secrets(
             current_revision: meta.registry_revision,
         });
     }
-    let slots = super::storage::load_all_slots_conn_pub(&tx)?;
-    let mut to_delete = Vec::new();
-    let mut skipped = Vec::new();
-    for raw in secret_names {
-        let name = raw.trim();
-        let Some(owner_slots) = legacy_secret_owner_slots(name) else {
-            return Err(ProviderRegistryError::InvalidInput(format!(
-                "不允许通过旧密钥清理接口删除非旧模型密钥键名: {name}"
-            )));
-        };
-        let still_referenced = owner_slots.iter().any(|slot| {
-            matches!(
-                slots.get(slot),
-                None | Some(SlotBinding::LegacyStandalone {})
-            )
-        });
-        if still_referenced {
-            skipped.push(name.to_owned());
-        } else {
-            to_delete.push(name.to_owned());
-        }
-    }
+
+    let all_names: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT name FROM app_secrets ORDER BY name ASC")?;
+        stmt.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
 
     let mut deleted = Vec::new();
-    for name in to_delete {
+    for name in all_names {
+        if !is_legacy_model_secret_name(&name) {
+            continue;
+        }
         let rows = tx.execute("DELETE FROM app_secrets WHERE name = ?1", [&name])?;
         if rows > 0 {
             deleted.push(name);
         }
     }
+
     let final_revision = if !deleted.is_empty() {
         bump_revision_tx(&tx, expected_registry_revision, now_ms)?
     } else {
@@ -1558,6 +1284,5 @@ pub fn cleanup_unreferenced_legacy_secrets(
     Ok(LegacyCleanupResult {
         registry_revision: final_revision,
         deleted_secret_names: deleted,
-        skipped_referenced_names: skipped,
     })
 }

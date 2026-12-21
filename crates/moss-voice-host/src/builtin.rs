@@ -2,10 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use moss_voice::builtin::{self, KeyChange};
 use moss_voice::local_models::{self, Engine, ModelKind, ModelManager};
-use moss_voice::settings::{BuiltinLocal, builtin_secret_name};
-use moss_voice::{CenterError, ModelsInput, ProviderKind, Section, SectionInput, VoiceMode};
+use moss_voice::settings::BuiltinLocal;
+use moss_voice::{CenterError, ProviderKind, Section, VoiceMode};
 use moss_voice_providers::audio_cpp::{AudioCppTts, AudioCppVoiceRef, AudioCppWorker};
 use moss_voice_providers::dashscope::DashscopeTts;
 use moss_voice_providers::doubao::{DoubaoAsr, DoubaoTts};
@@ -378,17 +377,6 @@ impl BuiltinVoice {
         self.local_vision.stop_and_wait();
         self.stop_laya_and_wait();
     }
-}
-
-pub fn parse_sections(values: &[String]) -> Result<Vec<Section>, CenterError> {
-    values
-        .iter()
-        .map(|value| {
-            Section::parse(value).ok_or_else(|| {
-                CenterError::new("model_input_invalid", 400, "分区只能是 llm、asr 或 tts")
-            })
-        })
-        .collect()
 }
 
 /// 语音中心校验用的豆包默认值与模型提供方的默认值一致（两个 crate 各自定义，避免互相依赖）。

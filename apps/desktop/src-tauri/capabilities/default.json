@@ -45,7 +45,6 @@
     "allow-voice-device-request",
     "allow-voice-builtin-models-test",
     "allow-voice-builtin-models-list",
-    "allow-voice-builtin-models-save",
     "allow-voice-local-save",
     "allow-voice-local-model-download",
     "allow-voice-local-model-cancel",

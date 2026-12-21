@@ -9,16 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::Paths;
 
-/// OpenRouter 默认接口地址，兼容未指定协议的旧配置。
-pub const DRAW_AI_DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 /// 生图提示词最大字符数（按 Unicode 标量计）。
 pub const DRAW_AI_PROMPT_MAX_CHARS: usize = 500;
 /// 改图指令最大字符数。
 pub const DRAW_AI_INSTRUCTION_MAX_CHARS: usize = 200;
-/// 模型名最大字符数。
-pub const DRAW_AI_MODEL_MAX_CHARS: usize = 120;
-/// 接口地址最大字符数。
-pub const DRAW_AI_BASE_URL_MAX_CHARS: usize = 300;
 /// 单张输入图片解码前的最大字节数（与 `/api/draw/preview` 的 20 MiB 请求上限一致）。
 pub const DRAW_AI_MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 /// 输入或上游返回图片的最大长边像素，超过直接拒绝（先读头部再解码）。
@@ -134,162 +128,6 @@ impl CraftStylePreset {
     }
 }
 
-/// 画板专用的上游协议。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-pub enum DrawAiProviderKind {
-    #[default]
-    #[serde(rename = "openrouter")]
-    OpenRouter,
-    #[serde(rename = "openai_compat")]
-    OpenAiCompat,
-    #[serde(rename = "dashscope")]
-    DashScope,
-}
-
-impl DrawAiProviderKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::OpenRouter => "openrouter",
-            Self::OpenAiCompat => "openai_compat",
-            Self::DashScope => "dashscope",
-        }
-    }
-
-    pub fn default_base_url(self) -> &'static str {
-        match self {
-            Self::OpenRouter => DRAW_AI_DEFAULT_BASE_URL,
-            Self::OpenAiCompat => "https://api.openai.com/v1",
-            Self::DashScope => "https://dashscope.aliyuncs.com",
-        }
-    }
-}
-
-/// `settings.json` 的 `draw_ai` 段（不含密钥；密钥只存 `app_secrets` 的 `draw_ai_api_key`）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(from = "DrawAiSettingsInput")]
-#[schemars(default, deny_unknown_fields)]
-pub struct DrawAiSettings {
-    /// 默认关闭（AGENTS.md 外部能力规则）。
-    pub enabled: bool,
-    pub provider: DrawAiProviderKind,
-    pub base_url: String,
-    /// 生图模型；空表示尚未选择。
-    pub image_model: String,
-    /// 改图模型；空表示沿用 `image_model`。
-    pub edit_model: String,
-    /// 几何标牌和一句话解析共用的文本模型；空表示尚未选择。
-    pub svg_model: String,
-}
-
-// 缺省地址取决于同一对象的 provider，不能用固定的字段默认值。
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct DrawAiSettingsInput {
-    enabled: bool,
-    provider: DrawAiProviderKind,
-    base_url: Option<String>,
-    image_model: String,
-    edit_model: String,
-    svg_model: String,
-}
-
-impl From<DrawAiSettingsInput> for DrawAiSettings {
-    fn from(input: DrawAiSettingsInput) -> Self {
-        let provider = input.provider;
-        Self {
-            enabled: input.enabled,
-            provider,
-            base_url: input
-                .base_url
-                .unwrap_or_else(|| provider.default_base_url().to_owned()),
-            image_model: input.image_model,
-            edit_model: input.edit_model,
-            svg_model: input.svg_model,
-        }
-    }
-}
-
-impl Default for DrawAiSettings {
-    fn default() -> Self {
-        DrawAiSettingsInput::default().into()
-    }
-}
-
-impl DrawAiSettings {
-    /// 实际用于改图的模型名。
-    pub fn effective_edit_model(&self) -> &str {
-        if self.edit_model.trim().is_empty() {
-            self.image_model.trim()
-        } else {
-            self.edit_model.trim()
-        }
-    }
-
-    /// 某一通道是否已选模型。
-    pub fn has_model_for(&self, channel: DrawAiChannel) -> bool {
-        match channel {
-            DrawAiChannel::ImageModel => !self.image_model.trim().is_empty(),
-            DrawAiChannel::TextModel => !self.svg_model.trim().is_empty(),
-        }
-    }
-
-    /// 保存前校验：地址只接受 `https://`，本机测试另允许 `http://127.0.0.1` / `http://localhost`；
-    /// 地址不得带账号密码、查询串或片段；模型名限长且只含常见字符。
-    pub fn validate(&self) -> Result<(), DrawAiError> {
-        validate_base_url(&self.base_url)?;
-        for (field, value) in [
-            ("image_model", &self.image_model),
-            ("edit_model", &self.edit_model),
-            ("svg_model", &self.svg_model),
-        ] {
-            validate_model_name(field, value)?;
-        }
-        Ok(())
-    }
-}
-
-fn validate_base_url(raw: &str) -> Result<(), DrawAiError> {
-    let invalid = |detail: &str| DrawAiError::new(DrawAiErrorCode::InvalidSettings, detail);
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > DRAW_AI_BASE_URL_MAX_CHARS {
-        return Err(invalid("接口地址为空或过长"));
-    }
-    let parsed = url::Url::parse(trimmed).map_err(|_| invalid("接口地址格式不对"))?;
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(invalid("接口地址不能包含账号密码"));
-    }
-    if parsed.query().is_some() || parsed.fragment().is_some() {
-        return Err(invalid("接口地址不能带查询参数"));
-    }
-    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-    match parsed.scheme() {
-        "https" if !host.is_empty() => Ok(()),
-        "http" if host == "127.0.0.1" || host == "localhost" || host == "[::1]" => Ok(()),
-        _ => Err(invalid(
-            "接口地址只支持 https（本机测试可用 http://127.0.0.1 / localhost / [::1]）",
-        )),
-    }
-}
-
-fn validate_model_name(field: &str, value: &str) -> Result<(), DrawAiError> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    let ok_len = trimmed.chars().count() <= DRAW_AI_MODEL_MAX_CHARS;
-    let ok_chars = trimmed
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | ':' | '@'));
-    if ok_len && ok_chars {
-        Ok(())
-    } else {
-        Err(DrawAiError::new(
-            DrawAiErrorCode::InvalidSettings,
-            format!("{field} 模型名过长或含不支持的字符"),
-        ))
-    }
-}
-
 /// 画板按用途通道的四态就绪度（§5.3 #3）：显式区分未配置、就绪、已停用与失效，杜绝把停用/失效映射成未配置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -314,7 +152,7 @@ pub struct DrawAiTargetScope {
 #[serde(deny_unknown_fields)]
 pub struct DrawAiChannelStatus {
     pub readiness: DrawAiChannelReadiness,
-    /// `"legacy_standalone"` | `"registry_ref"`
+    /// `"unbound"` | `"registry_ref"`
     pub binding_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
@@ -330,7 +168,7 @@ pub struct DrawAiChannelStatus {
     pub reason: Option<String>,
 }
 
-/// `RegistryRef` 模式下 `POST /api/draw/ai-edit` 强制携带的完整外发目标确认快照（断言 A06）。
+/// `POST /api/draw/ai-edit` 强制携带的完整外发目标确认快照（断言 A06）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DrawAiExpectedTarget {
@@ -340,21 +178,16 @@ pub struct DrawAiExpectedTarget {
     pub registry_revision: u64,
 }
 
-/// `GET` 配置接口的响应：设置本身 + 是否已填密钥 + 当前调用方能否修改 + 按用途四态就绪视图。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// `GET /api/draw/ai-settings` 只读状态响应：当前调用方能否管理模型设置 + 三通道四态就绪视图 + 账本版本号。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DrawAiSettingsStatus {
-    pub settings: DrawAiSettings,
-    pub has_key: bool,
     /// 只有经来源校验的桌面主窗口为 `true`；网页 / 手机只读显示。
     pub can_edit: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub draw_image: Option<DrawAiChannelStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub draw_edit: Option<DrawAiChannelStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub draw_text: Option<DrawAiChannelStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registry_revision: Option<u64>,
+    pub draw_image: DrawAiChannelStatus,
+    pub draw_edit: DrawAiChannelStatus,
+    pub draw_text: DrawAiChannelStatus,
+    /// 账本版本号；未初始化时为 0。
+    pub registry_revision: u64,
 }
 
 /// 本地确定性微调动作（A 路，`POST /api/draw/local-op`，设计文档 §2.3）。
@@ -803,14 +636,8 @@ pub struct DrawAiEditRequest {
     /// 生成该图时用的预设，决定后处理；不传按 `photo_engrave`（只裁白边，不二值化）。
     #[serde(default)]
     pub preset: Option<CraftStylePreset>,
-    /// 确认时看到的服务，避免用户确认期间切换服务导致图片发错。旧客户端仅在 `LegacyStandalone` 模式下使用。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_provider: Option<DrawAiProviderKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_base_url: Option<String>,
-    /// `RegistryRef` 模式下强制校验的完整外发目标快照（provider_id + protocol + binding_scope + registry_revision）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_target: Option<DrawAiExpectedTarget>,
+    /// 强制校验的完整外发目标快照（provider_id + protocol + binding_scope + registry_revision，断言 A06）。
+    pub expected_target: DrawAiExpectedTarget,
     /// 可选客户端请求标识（供 `POST /api/draw/ai-cancel` 精确绑定取消）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -853,9 +680,9 @@ impl DrawAiCancelRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DrawAiErrorCode {
-    /// AI 生图未开启（默认关闭）。
+    /// 绑定供应商已停用。
     DrawAiDisabled,
-    /// 未填密钥或未选模型。
+    /// 画板槽位尚未在统一模型供应商账本绑定或未选模型。
     DrawAiNotConfigured,
     /// 已有一个 AI 请求在进行。
     DrawAiBusy,
@@ -867,10 +694,8 @@ pub enum DrawAiErrorCode {
     PromptTooLong,
     /// 图片体积或像素超限、格式不支持。
     ImageTooLarge,
-    /// 配置不合法（地址、模型名）。
+    /// 配置不合法（地址、模型名或账本异常）。
     InvalidSettings,
-    /// 当前调用方无权修改配置。
-    SettingsReadOnly,
     /// 上游超时。
     DrawAiUpstreamTimeout,
     /// 上游返回错误（额度、鉴权、内容策略等），正文已脱敏。
@@ -892,7 +717,6 @@ impl DrawAiErrorCode {
             Self::PromptTooLong => "prompt_too_long",
             Self::ImageTooLarge => "image_too_large",
             Self::InvalidSettings => "invalid_settings",
-            Self::SettingsReadOnly => "settings_read_only",
             Self::DrawAiUpstreamTimeout => "draw_ai_upstream_timeout",
             Self::DrawAiUpstreamFailed => "draw_ai_upstream_failed",
             Self::DrawAiInvalidOutput => "draw_ai_invalid_output",
@@ -904,7 +728,6 @@ impl DrawAiErrorCode {
     pub fn http_status(self) -> u16 {
         match self {
             Self::InvalidRequest | Self::PromptTooLong | Self::InvalidSettings => 400,
-            Self::SettingsReadOnly => 403,
             Self::DrawAiDisabled
             | Self::DrawAiNotConfigured
             | Self::DrawAiBusy
@@ -980,36 +803,35 @@ mod tests {
     }
 
     #[test]
-    fn settings_default_is_disabled_openrouter() {
-        let settings = DrawAiSettings::default();
-        assert!(!settings.enabled);
-        assert_eq!(settings.provider, DrawAiProviderKind::OpenRouter);
-        assert_eq!(settings.base_url, DRAW_AI_DEFAULT_BASE_URL);
-        assert!(settings.validate().is_ok());
-        let json = serde_json::to_value(&settings).unwrap();
-        assert_eq!(json["provider"], "openrouter");
-        // 旧配置缺字段时按默认值补齐
-        let partial: DrawAiSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
-        assert!(partial.enabled);
-        assert_eq!(partial.base_url, DRAW_AI_DEFAULT_BASE_URL);
-    }
-
-    #[test]
-    fn omitted_base_url_uses_selected_provider() {
-        for (provider, url) in [
-            ("openrouter", DRAW_AI_DEFAULT_BASE_URL),
-            ("openai_compat", "https://api.openai.com/v1"),
-            ("dashscope", "https://dashscope.aliyuncs.com"),
-        ] {
-            let settings: DrawAiSettings =
-                serde_json::from_value(serde_json::json!({"provider":provider})).unwrap();
-            assert_eq!(settings.provider.as_str(), provider);
-            assert_eq!(settings.base_url, url);
-            assert_eq!(
-                serde_json::to_value(settings).unwrap()["provider"],
-                provider
-            );
-        }
+    fn settings_status_serializes_channels_and_revision_without_legacy_fields() {
+        let unbound = DrawAiChannelStatus {
+            readiness: DrawAiChannelReadiness::Unconfigured,
+            binding_mode: "unbound".into(),
+            provider_id: None,
+            provider_name: None,
+            protocol: None,
+            model: None,
+            binding_scope: None,
+            reason: None,
+        };
+        let status = DrawAiSettingsStatus {
+            can_edit: true,
+            draw_image: unbound.clone(),
+            draw_edit: unbound.clone(),
+            draw_text: unbound,
+            registry_revision: 0,
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        let obj = json.as_object().unwrap();
+        assert_eq!(obj.len(), 5);
+        assert!(obj.get("settings").is_none());
+        assert!(obj.get("has_key").is_none());
+        assert_eq!(obj["can_edit"], true);
+        assert_eq!(obj["registry_revision"], 0);
+        assert_eq!(obj["draw_image"]["binding_mode"], "unbound");
+        assert_eq!(obj["draw_image"]["readiness"], "unconfigured");
+        let back: DrawAiSettingsStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(back, status);
     }
 
     #[test]
@@ -1065,53 +887,6 @@ mod tests {
                 serde_json::from_str::<serde_json::Value>(&output).unwrap()
             );
         }
-    }
-
-    #[test]
-    fn settings_reject_unknown_fields_so_keys_never_land_in_settings_json() {
-        let err = serde_json::from_str::<DrawAiSettings>(r#"{"api_key":"<token>"}"#);
-        assert!(err.is_err());
-    }
-
-    #[test]
-    fn settings_base_url_rules() {
-        let with = |url: &str| DrawAiSettings {
-            base_url: url.into(),
-            ..DrawAiSettings::default()
-        };
-        assert!(with("https://openrouter.ai/api/v1").validate().is_ok());
-        assert!(with("http://127.0.0.1:18090/v1").validate().is_ok());
-        assert!(with("http://localhost:8080").validate().is_ok());
-        for bad in [
-            "",
-            "http://openrouter.ai/api/v1",
-            "ftp://example.com",
-            "https://user:pass@openrouter.ai/api/v1",
-            "https://openrouter.ai/api/v1?key=x",
-            "not a url",
-        ] {
-            let err = with(bad).validate().unwrap_err();
-            assert_eq!(err.code, DrawAiErrorCode::InvalidSettings, "{bad}");
-        }
-    }
-
-    #[test]
-    fn settings_model_name_rules_and_edit_fallback() {
-        let mut settings = DrawAiSettings {
-            image_model: "vendor/image-model-1".into(),
-            ..DrawAiSettings::default()
-        };
-        assert!(settings.validate().is_ok());
-        assert_eq!(settings.effective_edit_model(), "vendor/image-model-1");
-        assert!(settings.has_model_for(DrawAiChannel::ImageModel));
-        assert!(!settings.has_model_for(DrawAiChannel::TextModel));
-        settings.edit_model = "vendor/edit:free".into();
-        assert_eq!(settings.effective_edit_model(), "vendor/edit:free");
-        settings.svg_model = "bad model; rm".into();
-        assert_eq!(
-            settings.validate().unwrap_err().code,
-            DrawAiErrorCode::InvalidSettings
-        );
     }
 
     #[test]
@@ -1314,6 +1089,16 @@ mod tests {
 
     #[test]
     fn edit_request_validation() {
+        let target = DrawAiExpectedTarget {
+            provider_id: "prov_1".into(),
+            protocol: "openrouter".into(),
+            binding_scope: DrawAiTargetScope {
+                protocol: "openrouter".into(),
+                canonical_origin: "https://openrouter.ai:443".into(),
+                approved_service_path_prefix: "/api/v1".into(),
+            },
+            registry_revision: 1,
+        };
         let req = DrawAiEditRequest {
             image_data_url: "data:image/png;base64,AA==".into(),
             instruction: "去掉背景里的树".into(),
@@ -1322,12 +1107,17 @@ mod tests {
                 height_mm: 50.0,
             },
             preset: None,
-            expected_provider: None,
-            expected_base_url: None,
-            expected_target: None,
+            expected_target: target,
             request_id: None,
         };
         assert!(req.validate().is_ok());
+        // 缺少 expected_target 或传入已删除的旧字段 expected_provider / expected_base_url 必须拒绝反序列化
+        assert!(
+            serde_json::from_str::<DrawAiEditRequest>(
+                r#"{"image_data_url":"data:image/png;base64,AA==","instruction":"改图","size":{"width_mm":50,"height_mm":50}}"#,
+            )
+            .is_err()
+        );
         let too_long = DrawAiEditRequest {
             instruction: "改".repeat(DRAW_AI_INSTRUCTION_MAX_CHARS + 1),
             ..req.clone()
@@ -1365,7 +1155,6 @@ mod tests {
             (DrawAiErrorCode::PromptTooLong, "prompt_too_long", 400),
             (DrawAiErrorCode::ImageTooLarge, "image_too_large", 413),
             (DrawAiErrorCode::InvalidSettings, "invalid_settings", 400),
-            (DrawAiErrorCode::SettingsReadOnly, "settings_read_only", 403),
             (
                 DrawAiErrorCode::DrawAiUpstreamTimeout,
                 "draw_ai_upstream_timeout",
@@ -1381,12 +1170,12 @@ mod tests {
                 "draw_ai_invalid_output",
                 502,
             ),
+            (DrawAiErrorCode::DrawAiCancelled, "draw_ai_cancelled", 409),
         ];
         for (code, text, status) in codes {
             assert_eq!(code.as_str(), text);
             assert_eq!(serde_json::to_value(code).unwrap(), text);
             assert_eq!(code.http_status(), status);
         }
-        assert!(validate_base_url("http://[::1]:11434/v1").is_ok());
     }
 }

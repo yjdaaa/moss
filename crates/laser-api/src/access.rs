@@ -129,9 +129,6 @@ pub fn is_reference_data_write(method: &str, route: &str, body: &[u8]) -> bool {
         | "/api/engrave-route"
         | "/api/text-origin"
         | "/api/draw/state"
-        // 创作画板 AI 生图的模型设置与测试连接（会带着密钥访问外网，r113 ①）；生成本身不在此列
-        | "/api/draw/ai-settings"
-        | "/api/draw/ai-test"
         // 局域网 MJPEG 摄像头配置与推流控制（r118）：仅桌面主窗口可写，局域网设备严禁修改
         | "/api/camera/mjpeg/settings"
         | "/api/camera/mjpeg/session"

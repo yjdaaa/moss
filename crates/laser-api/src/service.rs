@@ -284,12 +284,10 @@ impl ApiService {
             )),
             ai_tasks: std::sync::Arc::new(ai_tasks::AiTaskRegistry::default()),
             active_http_conns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            draw_ai_config_lock: std::sync::Arc::new(std::sync::Mutex::new(())),
             draw_local_op_inflight: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             camera_config_lock: std::sync::Mutex::new(()),
             camera_mjpeg: camera::new_camera_mjpeg_hub(),
             camera_network_policy: camera::default_camera_network_policy(),
-            ai_import_previews: laser_runtime::provider_registry::LegacyImportPreviewStore::new(),
             live_voice_ports: std::sync::RwLock::new(Vec::new()),
             registry_sync_notifier: std::sync::RwLock::new(None),
             voice_sync_state: std::sync::Mutex::new(

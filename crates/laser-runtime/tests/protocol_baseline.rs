@@ -3,24 +3,23 @@
 //! 锁定终局协议架构下的精确不变量：
 //! - 完整 **9 协议 × 8 槽位 = 72 格** `set_slot_binding` 准入矩阵（`voice_jev` 仅允许 `OpenRouter` / `TypeSafe` / `LocalGateway`，`voice_tts` / `voice_asr` 按协议族拒 `OpenRouter`，新增 `DoubaoWs` 仅 `VoiceAsr`/`VoiceTts`、`EdgeTts` 与 `GptSovits` 仅 `VoiceTts`）；
 //! - 协议/URL/密钥/模型/`prompt_text` 细粒度门禁（纯对话网关拒 TTS/ASR、百炼禁 ASR、Token Plan 与 `sk-sp-` 禁图/音频、
-//!   TypeSafe 与 OpenRouter 官方源站与模型前缀、语音槽位总开关、`prompt_text` 仅允许 `VoiceTts + GptSovits`）；
-//! - `resolve_jev_feedback_config_with_ports` 覆盖全部 10 种 `JevFeedbackSource` 变体、
-//!   `forbid_self_ports` 自环端口拦截与 **`jev_api_key` 仅属 OpenRouter** 的隔离断言。
+//!   TypeSafe 与 OpenRouter 官方源站与模型前缀、单层备用槽门禁、`prompt_text` 仅允许 `VoiceTts + GptSovits`）；
+//! - `resolve_jev_feedback_config_with_ports` 覆盖全部 5 种 `JevFeedbackSource` 变体、
+//!   `forbid_self_ports` 自环端口拦截与 **旧密钥存在 + 槽位 `Unbound` 永不嗅探旧密钥** 的隔离断言。
 
 use laser_runtime::db::RuntimeDb;
 use laser_runtime::jev_feedback::{
-    DEFAULT_JEV_ENDPOINT, DEFAULT_JEV_MODEL, DEFAULT_TYPESAFE_JEV_MODEL, JEV_API_KEY_SECRET,
-    JevFeedbackSource, JevFeedbackUnavailableReason, JevKeyOwner, LOCAL_JEV_ENDPOINT,
-    LOCAL_LAYA_JEV_MODEL, LOCAL_ONEJEV_4B_MODEL, OPENROUTER_DECISIONS_URL, TYPESAFE_SYSTEMONE_URL,
-    resolve_jev_feedback_config_with_ports,
+    DEFAULT_JEV_ENDPOINT, DEFAULT_JEV_MODEL, DEFAULT_TYPESAFE_JEV_MODEL, JevFeedbackSource,
+    JevFeedbackUnavailableReason, LOCAL_JEV_ENDPOINT, LOCAL_LAYA_JEV_MODEL, LOCAL_ONEJEV_4B_MODEL,
+    OPENROUTER_DECISIONS_URL, TYPESAFE_SYSTEMONE_URL, resolve_jev_feedback_config_with_ports,
 };
 use laser_runtime::provider_registry::{
     ALL_SLOT_KINDS, CreateProviderInput, KeyAction, ProviderRegistryError, UpdateProviderInput,
     create_provider, read_registry_snapshot, set_slot_binding, update_provider,
 };
 use moss_ai_protocol::registry::{
-    KeyRequirement, LocalGatewayPreset, ModelSlotKind, ProviderProtocolFamily, SlotBinding,
-    SlotExtras,
+    FallbackSlotRef, KeyRequirement, LocalGatewayPreset, ModelSlotKind, ProviderProtocolFamily,
+    SlotBinding, SlotExtras,
 };
 use serde_json::{Map, Value, json};
 
@@ -711,15 +710,7 @@ fn set_slot_binding_9x8_72_cell_admission_matrix_golden_snapshot() {
             extras: SlotExtras::default(),
             fallback: None,
         };
-        let result = set_slot_binding(
-            &db,
-            cell.slot,
-            binding,
-            created.registry_revision,
-            true,
-            false,
-            2_000,
-        );
+        let result = set_slot_binding(&db, cell.slot, binding, created.registry_revision, 2_000);
         match cell.expected {
             Allow => {
                 allowed_count += 1;
@@ -1098,15 +1089,7 @@ fn set_slot_binding_gateway_origin_plan_and_voice_gate_subrules_snapshot() {
             extras: SlotExtras::default(),
             fallback: None,
         };
-        let res = set_slot_binding(
-            &db,
-            case.slot,
-            binding,
-            created.registry_revision,
-            true,
-            false,
-            2_000,
-        );
+        let res = set_slot_binding(&db, case.slot, binding, created.registry_revision, 2_000);
         match case.expected {
             SlotAdmission::Allow => {
                 assert!(
@@ -1133,32 +1116,51 @@ fn set_slot_binding_gateway_origin_plan_and_voice_gate_subrules_snapshot() {
         }
     }
 
-    // allow_voice_slots = false 时，全部 5 个语音槽位必须返回 voice_slots_not_enabled_yet
+    // 单层备用槽门禁：无状态文本槽（voice_llm / draw_text）直接放行，非文本槽拒绝 fallback_not_allowed
     let db = RuntimeDb::open_memory().unwrap();
     let created = create_provider(&db, default_provider_input(OpenAiCompat, 0), 1_000).unwrap();
     let provider = created.data.record;
-    for voice_slot in [VoiceLlm, VoiceVision, VoiceTts, VoiceAsr, VoiceJev] {
-        let err = set_slot_binding(
+    let fallback_ref = FallbackSlotRef {
+        provider_id: provider.id.clone(),
+        model_id: "gpt-4o".into(),
+        expected_binding_scope: provider.binding_scope.clone(),
+        cloud_egress_confirmed: true,
+    };
+    let mut rev = created.registry_revision;
+    for text_slot in [VoiceLlm, DrawText] {
+        rev = set_slot_binding(
             &db,
-            voice_slot,
+            text_slot,
             SlotBinding::RegistryRef {
                 provider_id: provider.id.clone(),
                 model_id: "gpt-4o-mini".into(),
                 expected_binding_scope: provider.binding_scope.clone(),
                 extras: SlotExtras::default(),
-                fallback: None,
+                fallback: Some(fallback_ref.clone()),
             },
-            created.registry_revision,
-            false,
-            false,
+            rev,
             2_000,
         )
+        .unwrap()
+        .registry_revision;
+    }
+    for non_text_slot in [DrawImage, VoiceVision, VoiceTts, VoiceAsr] {
+        let err = set_slot_binding(
+            &db,
+            non_text_slot,
+            SlotBinding::RegistryRef {
+                provider_id: provider.id.clone(),
+                model_id: "gpt-4o-mini".into(),
+                expected_binding_scope: provider.binding_scope.clone(),
+                extras: SlotExtras::default(),
+                fallback: Some(fallback_ref.clone()),
+            },
+            rev,
+            2_100,
+        )
         .unwrap_err();
-        assert!(matches!(
-            err,
-            ProviderRegistryError::VoiceSlotsNotEnabledYet
-        ));
-        assert_eq!(err.error_code(), "voice_slots_not_enabled_yet");
+        assert!(matches!(err, ProviderRegistryError::FallbackNotAllowed(_)));
+        assert_eq!(err.error_code(), "fallback_not_allowed");
     }
 }
 
@@ -1169,53 +1171,32 @@ fn json_obj(val: Value) -> Map<String, Value> {
 #[test]
 fn jev_feedback_enum_wire_names_and_messages_golden_snapshot() {
     use JevFeedbackSource::{
-        LocalJev, OpenRouterActive, OpenRouterLlmReuse, OpenRouterSavedFallback,
-        RegistryLocalGateway, RegistryOpenRouter, RegistryTypeSafe, TypeSafeActive,
-        TypeSafeSavedFallback, Unconfigured,
+        LocalJev, RegistryLocalGateway, RegistryOpenRouter, RegistryTypeSafe, Unconfigured,
     };
 
-    const SOURCES: [(JevFeedbackSource, &str); 10] = [
+    const SOURCES: [(JevFeedbackSource, &str); 5] = [
         (LocalJev, "local_jev"),
         (RegistryOpenRouter, "registry_openrouter"),
         (RegistryTypeSafe, "registry_typesafe"),
         (RegistryLocalGateway, "registry_local_gateway"),
-        (OpenRouterActive, "openrouter"),
-        (OpenRouterSavedFallback, "openrouter_fallback"),
-        (OpenRouterLlmReuse, "openrouter_llm_reuse"),
-        (TypeSafeActive, "typesafe"),
-        (TypeSafeSavedFallback, "typesafe_fallback"),
         (Unconfigured, "unconfigured"),
     ];
     for (source, expected) in SOURCES {
         assert_eq!(source.as_str(), expected);
     }
 
-    const OWNERS: [(JevKeyOwner, &str); 5] = [
-        (JevKeyOwner::Registry, "registry"),
-        (JevKeyOwner::Jev, "jev"),
-        (JevKeyOwner::VoiceProfile, "voice_profile"),
-        (JevKeyOwner::LlmReuse, "llm_reuse"),
-        (JevKeyOwner::None, "none"),
-    ];
-    for (owner, expected) in OWNERS {
-        assert_eq!(owner.as_str(), expected);
-    }
-
     use JevFeedbackUnavailableReason::{
-        CustomRelayUnsupported, LocalModelNotInstalled, MissingOpenRouterKey, MissingTypeSafeKey,
-        RegistryProviderUnavailable,
+        LocalModelNotInstalled, RegistryProviderUnavailable, SlotUnbound,
     };
-    const REASONS: [(JevFeedbackUnavailableReason, &str); 5] = [
-        (
-            CustomRelayUnsupported,
-            "加工反馈只支持官方 TypeSafe / OpenRouter / 本地 Jev，当前自定义中转不用于加工反馈",
-        ),
-        (MissingOpenRouterKey, "未配置官方 OpenRouter API Key"),
-        (MissingTypeSafeKey, "未配置官方 TypeSafe API Key"),
+    const REASONS: [(JevFeedbackUnavailableReason, &str); 3] = [
         (LocalModelNotInstalled, "本地 Jev 模型尚未下载"),
         (
             RegistryProviderUnavailable,
             "统一供应商账本中的加工反馈槽位已停用、范围失配或缺少密钥，请前往供应商账本检查",
+        ),
+        (
+            SlotUnbound,
+            "加工反馈尚未在统一模型供应商账本绑定「加工反馈」槽位",
         ),
     ];
     for (reason, expected_msg) in REASONS {
@@ -1224,15 +1205,15 @@ fn jev_feedback_enum_wire_names_and_messages_golden_snapshot() {
 }
 
 #[test]
-fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolation() {
+fn resolve_jev_feedback_config_with_ports_covers_all_five_sources_and_never_sniffs_legacy_secrets()
+{
     use ModelSlotKind::LaserFeedback;
     use ProviderProtocolFamily::{LocalGateway, OpenRouter, TypeSafe};
 
-    // 1) LocalJev（已安装 + 未安装 + 优先级高于账本与云端）
+    // 1) LocalJev（已安装 + 未安装 + 优先级高于账本）
     {
         let db = RuntimeDb::open_memory().unwrap();
-        db.set_secret(JEV_API_KEY_SECRET, "sk-or-ignored", 1.0)
-            .unwrap();
+        db.set_secret("jev_api_key", "sk-or-ignored", 1.0).unwrap();
         let settings = json_obj(json!({
             "jev_enabled": true,
             "voice": {
@@ -1252,8 +1233,6 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
         assert_eq!(installed.model, LOCAL_ONEJEV_4B_MODEL);
         assert_eq!(installed.upstream_model, "jev-latest");
         assert_eq!(installed.api_key(), None);
-        assert_eq!(installed.key_owner, JevKeyOwner::None);
-        assert_eq!(installed.key_secret_name(), None);
         assert_eq!(installed.unavailable_reason, None);
 
         let settings_laya = json_obj(json!({
@@ -1275,11 +1254,10 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
         );
     }
 
-    // 2) RegistryOpenRouter（账本优先于旧配置，返回 Registry 归属且不暴露 secret_name）
+    // 2) RegistryOpenRouter（仅使用账本密钥，绝不读旧 jev_api_key）
     {
         let db = RuntimeDb::open_memory().unwrap();
-        db.set_secret(JEV_API_KEY_SECRET, "sk-legacy-or", 1.0)
-            .unwrap();
+        db.set_secret("jev_api_key", "sk-legacy-or", 1.0).unwrap();
         let created = create_provider(
             &db,
             CreateProviderInput {
@@ -1309,8 +1287,6 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
                 fallback: None,
             },
             created.registry_revision,
-            false,
-            false,
             2_000,
         )
         .unwrap();
@@ -1326,8 +1302,6 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
         assert_eq!(cfg.model, "typesafe/jev-1.14");
         assert_eq!(cfg.upstream_model, "typesafe/jev-1.14");
         assert_eq!(cfg.api_key(), Some("sk-reg-or"));
-        assert_eq!(cfg.key_owner, JevKeyOwner::Registry);
-        assert_eq!(cfg.key_secret_name(), None);
         assert_eq!(cfg.unavailable_reason, None);
     }
 
@@ -1363,8 +1337,6 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
                 fallback: None,
             },
             created.registry_revision,
-            false,
-            false,
             2_000,
         )
         .unwrap();
@@ -1380,15 +1352,13 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
         assert_eq!(cfg.model, DEFAULT_TYPESAFE_JEV_MODEL);
         assert_eq!(cfg.upstream_model, DEFAULT_TYPESAFE_JEV_MODEL);
         assert_eq!(cfg.api_key(), Some("ts-reg-key"));
-        assert_eq!(cfg.key_owner, JevKeyOwner::Registry);
-        assert_eq!(cfg.key_secret_name(), None);
         assert_eq!(cfg.unavailable_reason, None);
     }
 
-    // 4) RegistryLocalGateway（放行 + 自环端口拦截 fail-closed + 停用供应商 fail-closed 不嗅探旧密钥）
+    // 4) RegistryLocalGateway（放行 + 自环端口拦截 fail-closed + 停用供应商 fail-closed + 解绑槽位回退 Unbound，均绝不嗅探旧 jev_api_key）
     {
         let db = RuntimeDb::open_memory().unwrap();
-        db.set_secret(JEV_API_KEY_SECRET, "sk-legacy-never-sniff", 1.0)
+        db.set_secret("jev_api_key", "sk-legacy-never-sniff", 1.0)
             .unwrap();
         let created = create_provider(
             &db,
@@ -1419,8 +1389,6 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
                 fallback: None,
             },
             created.registry_revision,
-            false,
-            false,
             2_000,
         )
         .unwrap();
@@ -1436,7 +1404,6 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
         assert_eq!(ok.model, LOCAL_ONEJEV_4B_MODEL);
         assert_eq!(ok.upstream_model, "jev-latest");
         assert_eq!(ok.api_key(), None);
-        assert_eq!(ok.key_owner, JevKeyOwner::Registry);
         assert_eq!(ok.unavailable_reason, None);
 
         // 命中 MOSS 自身监听端口时 fail-closed，绝不回退旧 jev_api_key
@@ -1446,14 +1413,13 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
         assert!(!self_port_blocked.configured);
         assert_eq!(self_port_blocked.source, JevFeedbackSource::Unconfigured);
         assert_eq!(self_port_blocked.api_key(), None);
-        assert_eq!(self_port_blocked.key_owner, JevKeyOwner::Registry);
         assert_eq!(
             self_port_blocked.unavailable_reason,
             Some(JevFeedbackUnavailableReason::RegistryProviderUnavailable)
         );
 
         // 停用供应商同样 fail-closed，绝不回退旧 jev_api_key
-        update_provider(
+        let updated = update_provider(
             &db,
             &prov.id,
             UpdateProviderInput {
@@ -1480,345 +1446,164 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
             disabled.unavailable_reason,
             Some(JevFeedbackUnavailableReason::RegistryProviderUnavailable)
         );
-    }
 
-    // 5) OpenRouterActive（旧顶层 jev_api_key + 激活 OpenRouter profile 自有密钥优先）
-    {
-        let db = RuntimeDb::open_memory().unwrap();
-        db.set_secret(JEV_API_KEY_SECRET, "sk-or-top", 1.0).unwrap();
-        let standalone_settings = json_obj(json!({"jev_enabled": true}));
-        let cfg_top =
-            resolve_jev_feedback_config_with_ports(&standalone_settings, Some(&db), &[], |_| false)
-                .unwrap();
-        assert!(cfg_top.configured);
-        assert_eq!(cfg_top.source, JevFeedbackSource::OpenRouterActive);
-        assert_eq!(cfg_top.endpoint, DEFAULT_JEV_ENDPOINT);
-        assert_eq!(cfg_top.provider, "OpenRouter");
-        assert_eq!(cfg_top.model, DEFAULT_JEV_MODEL);
-        assert_eq!(cfg_top.api_key(), Some("sk-or-top"));
-        assert_eq!(cfg_top.key_owner, JevKeyOwner::Jev);
-        assert_eq!(cfg_top.key_secret_name(), Some(JEV_API_KEY_SECRET));
-
-        db.set_secret("voice.jev.profile.or_p", "sk-or-prof", 2.0)
-            .unwrap();
-        let prof_settings = json_obj(json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_jev": {
-                    "active_profile": "or_p",
-                    "profiles": [
-                        { "id": "or_p", "url": OPENROUTER_DECISIONS_URL, "model": "typesafe/jev-2.5" }
-                    ]
-                }
-            }
-        }));
-        let cfg_prof =
-            resolve_jev_feedback_config_with_ports(&prof_settings, Some(&db), &[], |_| false)
-                .unwrap();
-        assert_eq!(cfg_prof.source, JevFeedbackSource::OpenRouterActive);
-        assert_eq!(cfg_prof.model, "typesafe/jev-2.5");
-        assert_eq!(cfg_prof.api_key(), Some("sk-or-prof"));
-        assert_eq!(cfg_prof.key_owner, JevKeyOwner::VoiceProfile);
-        assert_eq!(cfg_prof.key_secret_name(), Some("voice.jev.profile.or_p"));
-    }
-
-    // 6) TypeSafeActive
-    {
-        let db = RuntimeDb::open_memory().unwrap();
-        db.set_secret("voice.jev.profile.ts_p", "ts-own-key", 1.0)
-            .unwrap();
-        let settings = json_obj(json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_jev": {
-                    "active_profile": "ts_p",
-                    "profiles": [
-                        { "id": "ts_p", "url": TYPESAFE_SYSTEMONE_URL, "model": "jev-1.14" }
-                    ]
-                }
-            }
-        }));
-        let cfg =
+        // 将 laser_feedback 显式解绑为 Unbound 后：旧 jev_api_key 依然存在，但必须返回 Unconfigured / SlotUnbound
+        set_slot_binding(
+            &db,
+            LaserFeedback,
+            SlotBinding::Unbound {},
+            updated.registry_revision,
+            4_000,
+        )
+        .unwrap();
+        let unbound_after_clear =
             resolve_jev_feedback_config_with_ports(&settings, Some(&db), &[], |_| false).unwrap();
-        assert!(cfg.configured);
-        assert_eq!(cfg.source, JevFeedbackSource::TypeSafeActive);
-        assert_eq!(cfg.endpoint, TYPESAFE_SYSTEMONE_URL);
-        assert_eq!(cfg.provider, "TypeSafe");
-        assert_eq!(cfg.model, "jev-1.14");
-        assert_eq!(cfg.upstream_model, "jev-1.14");
-        assert_eq!(cfg.api_key(), Some("ts-own-key"));
-        assert_eq!(cfg.key_owner, JevKeyOwner::VoiceProfile);
-        assert_eq!(cfg.key_secret_name(), Some("voice.jev.profile.ts_p"));
-        assert_eq!(cfg.unavailable_reason, None);
-    }
-
-    // 7) TypeSafeSavedFallback（激活自定义中转、无 jev_api_key、仅存官方 TypeSafe profile 密钥）
-    {
-        let db = RuntimeDb::open_memory().unwrap();
-        db.set_secret("voice.jev.profile.relay", "sk-relay-only", 1.0)
-            .unwrap();
-        db.set_secret("voice.jev.profile.ts_fb", "ts-fb-key", 1.0)
-            .unwrap();
-        let settings = json_obj(json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_jev": {
-                    "active_profile": "relay",
-                    "profiles": [
-                        { "id": "relay", "url": "https://relay.example.test/v1/decisions", "model": "custom/m" },
-                        { "id": "ts_fb", "url": TYPESAFE_SYSTEMONE_URL, "model": "jev-latest" }
-                    ]
-                }
-            }
-        }));
-        let cfg =
-            resolve_jev_feedback_config_with_ports(&settings, Some(&db), &[], |_| false).unwrap();
-        assert!(cfg.configured);
-        assert!(cfg.active_cloud_is_custom_relay);
-        assert_eq!(cfg.source, JevFeedbackSource::TypeSafeSavedFallback);
-        assert_eq!(cfg.endpoint, TYPESAFE_SYSTEMONE_URL);
-        assert_eq!(cfg.provider, "TypeSafe");
-        assert_eq!(cfg.model, "jev-latest");
-        assert_eq!(cfg.api_key(), Some("ts-fb-key"));
-        assert_eq!(cfg.key_owner, JevKeyOwner::VoiceProfile);
-        assert_eq!(cfg.key_secret_name(), Some("voice.jev.profile.ts_fb"));
-        assert_eq!(cfg.unavailable_reason, None);
-    }
-
-    // 8) OpenRouterSavedFallback（激活自定义中转，分别验证 jev_api_key 回退与 OpenRouter profile 回退）
-    {
-        let db_top = RuntimeDb::open_memory().unwrap();
-        db_top
-            .set_secret("voice.jev.profile.relay", "sk-relay-only", 1.0)
-            .unwrap();
-        db_top
-            .set_secret(JEV_API_KEY_SECRET, "sk-or-saved-top", 1.0)
-            .unwrap();
-        db_top
-            .set_secret("voice.jev.profile.ts_other", "ts-other-key", 1.0)
-            .unwrap();
-        let settings = json_obj(json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_jev": {
-                    "active_profile": "relay",
-                    "profiles": [
-                        { "id": "relay", "url": "https://relay.example.test/v1/decisions", "model": "custom/m" },
-                        { "id": "ts_other", "url": TYPESAFE_SYSTEMONE_URL, "model": "jev-latest" }
-                    ]
-                }
-            }
-        }));
-        let cfg_top =
-            resolve_jev_feedback_config_with_ports(&settings, Some(&db_top), &[], |_| false)
-                .unwrap();
-        assert!(cfg_top.configured);
-        assert!(cfg_top.active_cloud_is_custom_relay);
-        assert_eq!(cfg_top.source, JevFeedbackSource::OpenRouterSavedFallback);
-        assert_eq!(cfg_top.endpoint, OPENROUTER_DECISIONS_URL);
-        assert_eq!(cfg_top.provider, "OpenRouter");
-        assert_eq!(cfg_top.api_key(), Some("sk-or-saved-top"));
-        assert_eq!(cfg_top.key_owner, JevKeyOwner::Jev);
-        assert_eq!(cfg_top.key_secret_name(), Some(JEV_API_KEY_SECRET));
-
-        let db_prof = RuntimeDb::open_memory().unwrap();
-        db_prof
-            .set_secret("voice.jev.profile.relay", "sk-relay-only", 1.0)
-            .unwrap();
-        db_prof
-            .set_secret("voice.jev.profile.or_fb", "sk-or-fb-prof", 1.0)
-            .unwrap();
-        let settings_or_fb = json_obj(json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_jev": {
-                    "active_profile": "relay",
-                    "profiles": [
-                        { "id": "relay", "url": "https://relay.example.test/v1/decisions", "model": "custom/m" },
-                        { "id": "or_fb", "url": OPENROUTER_DECISIONS_URL, "model": "typesafe/jev-2.0" }
-                    ]
-                }
-            }
-        }));
-        let cfg_prof =
-            resolve_jev_feedback_config_with_ports(&settings_or_fb, Some(&db_prof), &[], |_| false)
-                .unwrap();
-        assert_eq!(cfg_prof.source, JevFeedbackSource::OpenRouterSavedFallback);
-        assert_eq!(cfg_prof.endpoint, OPENROUTER_DECISIONS_URL);
-        assert_eq!(cfg_prof.model, "typesafe/jev-2.0");
-        assert_eq!(cfg_prof.api_key(), Some("sk-or-fb-prof"));
-        assert_eq!(cfg_prof.key_owner, JevKeyOwner::VoiceProfile);
-        assert_eq!(cfg_prof.key_secret_name(), Some("voice.jev.profile.or_fb"));
-    }
-
-    // 9) OpenRouterLlmReuse
-    {
-        let db = RuntimeDb::open_memory().unwrap();
-        db.set_secret("voice.llm.profile.or_llm", "sk-or-llm", 1.0)
-            .unwrap();
-        let settings = json_obj(json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_models": {
-                    "llm_active": "or_llm",
-                    "llm_profiles": [
-                        { "id": "or_llm", "kind": "openai", "url": "https://openrouter.ai/api/v1" }
-                    ]
-                }
-            }
-        }));
-        let cfg =
-            resolve_jev_feedback_config_with_ports(&settings, Some(&db), &[], |_| false).unwrap();
-        assert!(cfg.configured);
-        assert_eq!(cfg.source, JevFeedbackSource::OpenRouterLlmReuse);
-        assert_eq!(cfg.endpoint, OPENROUTER_DECISIONS_URL);
-        assert_eq!(cfg.provider, "OpenRouter");
-        assert_eq!(cfg.model, DEFAULT_JEV_MODEL);
-        assert_eq!(cfg.api_key(), Some("sk-or-llm"));
-        assert_eq!(cfg.key_owner, JevKeyOwner::LlmReuse);
-        assert_eq!(cfg.key_secret_name(), None);
-        assert!(cfg.reusable_openrouter_llm_key_available);
-        assert_eq!(cfg.unavailable_reason, None);
-    }
-
-    // 10) Unconfigured（空白配置 + 仅自定义中转）
-    {
-        let db = RuntimeDb::open_memory().unwrap();
-        let empty = json_obj(json!({"jev_enabled": false}));
-        let cfg_empty =
-            resolve_jev_feedback_config_with_ports(&empty, Some(&db), &[], |_| false).unwrap();
-        assert!(!cfg_empty.enabled);
-        assert!(!cfg_empty.configured);
-        assert_eq!(cfg_empty.source, JevFeedbackSource::Unconfigured);
-        assert_eq!(cfg_empty.endpoint, DEFAULT_JEV_ENDPOINT);
-        assert_eq!(cfg_empty.provider, "OpenRouter");
-        assert_eq!(cfg_empty.api_key(), None);
-        assert_eq!(cfg_empty.key_owner, JevKeyOwner::None);
+        assert!(!unbound_after_clear.configured);
+        assert_eq!(unbound_after_clear.source, JevFeedbackSource::Unconfigured);
+        assert_eq!(unbound_after_clear.api_key(), None);
         assert_eq!(
-            cfg_empty.unavailable_reason,
-            Some(JevFeedbackUnavailableReason::MissingOpenRouterKey)
-        );
-
-        db.set_secret("voice.jev.profile.relay", "sk-relay-only", 1.0)
-            .unwrap();
-        let relay_only = json_obj(json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_jev": {
-                    "active_profile": "relay",
-                    "profiles": [
-                        { "id": "relay", "url": "https://relay.example.test/v1/decisions", "model": "custom/m" }
-                    ]
-                }
-            }
-        }));
-        let cfg_relay =
-            resolve_jev_feedback_config_with_ports(&relay_only, Some(&db), &[], |_| false).unwrap();
-        assert!(!cfg_relay.configured);
-        assert!(cfg_relay.active_cloud_is_custom_relay);
-        assert_eq!(cfg_relay.source, JevFeedbackSource::Unconfigured);
-        assert_eq!(cfg_relay.api_key(), None);
-        assert_eq!(
-            cfg_relay.unavailable_reason,
-            Some(JevFeedbackUnavailableReason::CustomRelayUnsupported)
+            unbound_after_clear.unavailable_reason,
+            Some(JevFeedbackUnavailableReason::SlotUnbound)
         );
     }
 
-    // 11) 单一不变量断言：`jev_api_key` 永远只属于 OpenRouter，绝不发往 TypeSafe；TypeSafe 密钥绝不发往 OpenRouter
+    // 5) Unconfigured / SlotUnbound：旧密钥全部存在 + 槽位 Unbound（未初始化与已初始化未绑双态）→ 绝不嗅探任何旧密钥
     {
         let db = RuntimeDb::open_memory().unwrap();
-        db.set_secret(JEV_API_KEY_SECRET, "sk-or-only-global", 1.0)
+        db.set_secret("jev_api_key", "sk-or-top-must-not-sniff", 1.0)
             .unwrap();
-        db.set_secret("voice.llm.profile.or_llm", "sk-or-llm-key", 1.0)
+        db.set_secret("voice.jev.profile.or_p", "sk-or-prof-must-not-sniff", 1.0)
             .unwrap();
-        db.set_secret("voice.jev.profile.or_p", "sk-or-profile-key", 1.0)
+        db.set_secret("voice.jev.profile.ts_p", "ts-prof-must-not-sniff", 1.0)
+            .unwrap();
+        db.set_secret("voice.jev.profile.relay", "sk-relay-must-not-sniff", 1.0)
+            .unwrap();
+        db.set_secret("voice.llm.main", "demo-or-llm-main-must-not-sniff", 1.0)
+            .unwrap();
+        db.set_secret("voice.llm.profile.or_llm", "sk-or-llm-must-not-sniff", 1.0)
             .unwrap();
 
-        // 11a) 顶层 jev_endpoint 指向 TypeSafe 时绝不携带 jev_api_key 或 OpenRouter LLM 密钥
-        let top_ts = json_obj(json!({
-            "jev_enabled": true,
-            "jev_endpoint": TYPESAFE_SYSTEMONE_URL,
-            "voice": {
-                "builtin_models": {
-                    "llm_active": "or_llm",
-                    "llm_profiles": [
-                        { "id": "or_llm", "kind": "openai", "url": "https://openrouter.ai/api/v1" }
-                    ]
+        let legacy_settings_cases = [
+            json_obj(json!({"jev_enabled": false})),
+            json_obj(json!({"jev_enabled": true})),
+            json_obj(json!({
+                "jev_enabled": true,
+                "jev_endpoint": TYPESAFE_SYSTEMONE_URL,
+                "voice": {
+                    "builtin_jev": {
+                        "active_profile": "or_p",
+                        "profiles": [
+                            { "id": "or_p", "url": OPENROUTER_DECISIONS_URL, "model": "typesafe/jev-2.5" },
+                            { "id": "ts_p", "url": TYPESAFE_SYSTEMONE_URL, "model": "jev-1.14" }
+                        ]
+                    }
                 }
-            }
-        }));
-        let cfg_top_ts =
-            resolve_jev_feedback_config_with_ports(&top_ts, Some(&db), &[], |_| false).unwrap();
-        assert!(!cfg_top_ts.configured);
-        assert_eq!(cfg_top_ts.source, JevFeedbackSource::Unconfigured);
-        assert_eq!(cfg_top_ts.endpoint, TYPESAFE_SYSTEMONE_URL);
-        assert_eq!(cfg_top_ts.provider, "TypeSafe");
-        assert_eq!(cfg_top_ts.model, DEFAULT_TYPESAFE_JEV_MODEL);
-        assert_eq!(cfg_top_ts.api_key(), None);
-        assert_eq!(cfg_top_ts.key_owner, JevKeyOwner::None);
+            })),
+            json_obj(json!({
+                "jev_enabled": true,
+                "voice": {
+                    "builtin_jev": {
+                        "active_profile": "ts_p",
+                        "profiles": [
+                            { "id": "ts_p", "url": TYPESAFE_SYSTEMONE_URL, "model": "jev-1.14" }
+                        ]
+                    }
+                }
+            })),
+            json_obj(json!({
+                "jev_enabled": true,
+                "voice": {
+                    "builtin_jev": {
+                        "active_profile": "relay",
+                        "profiles": [
+                            { "id": "relay", "url": "https://relay.example.test/v1/decisions", "model": "custom/m" },
+                            { "id": "ts_p", "url": TYPESAFE_SYSTEMONE_URL, "model": "jev-latest" }
+                        ]
+                    },
+                    "builtin_models": {
+                        "llm_active": "or_llm",
+                        "llm_profiles": [
+                            { "id": "or_llm", "kind": "openai", "url": "https://openrouter.ai/api/v1" }
+                        ]
+                    }
+                }
+            })),
+        ];
+
+        // 5a) 未初始化账本（Uninitialized）
+        for settings in &legacy_settings_cases {
+            let cfg = resolve_jev_feedback_config_with_ports(settings, Some(&db), &[], |_| false)
+                .unwrap();
+            assert!(!cfg.configured);
+            assert_eq!(cfg.source, JevFeedbackSource::Unconfigured);
+            assert_eq!(cfg.endpoint, DEFAULT_JEV_ENDPOINT);
+            assert_eq!(cfg.provider, "OpenRouter");
+            assert_eq!(cfg.model, DEFAULT_JEV_MODEL);
+            assert_eq!(cfg.api_key(), None);
+            assert_eq!(
+                cfg.unavailable_reason,
+                Some(JevFeedbackUnavailableReason::SlotUnbound)
+            );
+        }
+
+        // 5b) 已初始化账本（RegistryActive）但 laser_feedback 为 Unbound
+        create_provider(
+            &db,
+            CreateProviderInput {
+                name: "OpenRouter 未绑定".into(),
+                protocol: OpenRouter,
+                vendor_id: None,
+                region_id: None,
+                gateway_preset: None,
+                enabled: true,
+                base_url: "https://openrouter.ai/api/v1".into(),
+                key_requirement: KeyRequirement::Required,
+                api_key: Some("sk-or-reg-unbound".into()),
+                expected_registry_revision: 0,
+            },
+            1_000,
+        )
+        .unwrap();
+        for settings in &legacy_settings_cases {
+            let cfg = resolve_jev_feedback_config_with_ports(settings, Some(&db), &[], |_| false)
+                .unwrap();
+            assert!(!cfg.configured);
+            assert_eq!(cfg.source, JevFeedbackSource::Unconfigured);
+            assert_eq!(cfg.api_key(), None);
+            assert_eq!(
+                cfg.unavailable_reason,
+                Some(JevFeedbackUnavailableReason::SlotUnbound)
+            );
+        }
+
+        // 5c) 无数据库连接且无本地 Jev → 同样返回 Unconfigured / SlotUnbound
+        let no_db =
+            resolve_jev_feedback_config_with_ports(&legacy_settings_cases[1], None, &[], |_| false)
+                .unwrap();
+        assert!(!no_db.configured);
+        assert_eq!(no_db.source, JevFeedbackSource::Unconfigured);
+        assert_eq!(no_db.api_key(), None);
         assert_eq!(
-            cfg_top_ts.unavailable_reason,
-            Some(JevFeedbackUnavailableReason::MissingTypeSafeKey)
+            no_db.unavailable_reason,
+            Some(JevFeedbackUnavailableReason::SlotUnbound)
         );
 
-        // 11b) 激活无自有密钥的 TypeSafe profile 时，同样绝不回退读取 jev_api_key / OpenRouter profile / LLM 密钥
-        let active_ts_empty = json_obj(json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_models": {
-                    "llm_active": "or_llm",
-                    "llm_profiles": [
-                        { "id": "or_llm", "kind": "openai", "url": "https://openrouter.ai/api/v1" }
-                    ]
-                },
-                "builtin_jev": {
-                    "active_profile": "ts_empty",
-                    "profiles": [
-                        { "id": "ts_empty", "url": TYPESAFE_SYSTEMONE_URL, "model": "jev-latest" },
-                        { "id": "or_p", "url": OPENROUTER_DECISIONS_URL, "model": "typesafe/jev-1.14" }
-                    ]
-                }
-            }
-        }));
-        let cfg_ts_empty =
-            resolve_jev_feedback_config_with_ports(&active_ts_empty, Some(&db), &[], |_| false)
-                .unwrap();
-        assert!(!cfg_ts_empty.configured);
-        assert_eq!(cfg_ts_empty.source, JevFeedbackSource::Unconfigured);
-        assert_eq!(cfg_ts_empty.endpoint, TYPESAFE_SYSTEMONE_URL);
-        assert_eq!(cfg_ts_empty.api_key(), None);
-        assert_eq!(
-            cfg_ts_empty.unavailable_reason,
-            Some(JevFeedbackUnavailableReason::MissingTypeSafeKey)
-        );
-
-        // 11c) 反向隔离：激活无密钥的 OpenRouter profile（且无 jev_api_key / OpenRouter LLM 密钥）绝不读取 TypeSafe profile 密钥
-        let db_rev = RuntimeDb::open_memory().unwrap();
-        db_rev
-            .set_secret("voice.jev.profile.ts_only", "ts-private-key", 1.0)
+        // 5d) 损坏账本库（孤儿 ai.provider.* 密钥）+ 旧 jev_api_key 存在 → 严格 Err fail-closed，绝不降级
+        let db_corrupt = RuntimeDb::open_memory().unwrap();
+        db_corrupt
+            .set_secret("jev_api_key", "demo-or-must-not-rescue-corrupt-db", 1.0)
             .unwrap();
-        let active_or_empty = json_obj(json!({
-            "jev_enabled": true,
-            "voice": {
-                "builtin_jev": {
-                    "active_profile": "or_empty",
-                    "profiles": [
-                        { "id": "or_empty", "url": OPENROUTER_DECISIONS_URL, "model": "typesafe/jev-1.14" },
-                        { "id": "ts_only", "url": TYPESAFE_SYSTEMONE_URL, "model": "jev-latest" }
-                    ]
-                }
-            }
-        }));
-        let cfg_or_empty =
-            resolve_jev_feedback_config_with_ports(&active_or_empty, Some(&db_rev), &[], |_| false)
-                .unwrap();
-        assert!(!cfg_or_empty.configured);
-        assert_eq!(cfg_or_empty.source, JevFeedbackSource::Unconfigured);
-        assert_eq!(cfg_or_empty.endpoint, OPENROUTER_DECISIONS_URL);
-        assert_eq!(cfg_or_empty.api_key(), None);
-        assert_eq!(
-            cfg_or_empty.unavailable_reason,
-            Some(JevFeedbackUnavailableReason::MissingOpenRouterKey)
+        db_corrupt
+            .set_secret("ai.provider.prov_orphan.api_key", "sk-orphan", 1.0)
+            .unwrap();
+        assert!(
+            resolve_jev_feedback_config_with_ports(
+                &legacy_settings_cases[1],
+                Some(&db_corrupt),
+                &[],
+                |_| false,
+            )
+            .is_err()
         );
     }
 }

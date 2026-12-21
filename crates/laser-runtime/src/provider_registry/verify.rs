@@ -5,9 +5,9 @@ use std::net::IpAddr;
 
 use moss_ai_protocol::catalog::{requires_no_token_plan_for, validate_slot_admission};
 use moss_ai_protocol::registry::{
-    AuthHeaderScheme, CredentialBindingScope, FallbackSlotRef, KeyOwnership, KeyRequirement,
-    LocalGatewayPreset, ModelProviderRecord, ModelSlotKind, ProviderProtocolFamily,
-    RegistryLifecycleState, SlotBinding, SlotExtras, validate_provider_id,
+    AuthHeaderScheme, CredentialBindingScope, FallbackSlotRef, KeyRequirement, LocalGatewayPreset,
+    ModelProviderRecord, ModelSlotKind, ProviderProtocolFamily, RegistryLifecycleState,
+    SlotBinding, SlotExtras, validate_provider_id,
 };
 use moss_ai_protocol::ssrf::{is_loopback_host, is_public_ip};
 use moss_ai_protocol::url::{
@@ -205,7 +205,6 @@ pub struct VerifiedOutboundTarget {
     pub auth_header_scheme: AuthHeaderScheme,
     api_key: Option<String>,
     pub key_revision: u64,
-    pub key_ownership: KeyOwnership,
 }
 
 impl fmt::Debug for VerifiedOutboundTarget {
@@ -221,7 +220,6 @@ impl fmt::Debug for VerifiedOutboundTarget {
             .field("auth_header_scheme", &self.auth_header_scheme)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("key_revision", &self.key_revision)
-            .field("key_ownership", &self.key_ownership)
             .finish()
     }
 }
@@ -246,10 +244,10 @@ pub struct ResolvedSlotTarget {
     pub outbound: VerifiedOutboundTarget,
 }
 
-/// 业务入口解析槽位的唯一受控结果：仅状态 1 / 状态 2 可走旧独立配置；状态 4 直接返回 `Err` fail-closed。
+/// 业务入口解析槽位的唯一受控结果：未绑定即未配置（零外发、永不回读旧设置）；损坏态直接返回 `Err` fail-closed。
 #[derive(Debug, Clone, PartialEq)]
 pub enum SlotResolution {
-    UseLegacyStandalone,
+    Unbound,
     UseRegistry(ResolvedSlotTarget),
 }
 
@@ -336,14 +334,13 @@ pub fn verify_effective_url_and_load_secret(
         auth_header_scheme: provider.protocol.auth_header_scheme(),
         api_key,
         key_revision: provider.key_revision,
-        key_ownership: KeyOwnership::Registry,
     })
 }
 
-/// 槽位统一出站解析入口（严格四态 Fail-Closed + 实时有效 URL 校验）：
-/// - 状态 1（`Uninitialized`）与状态 2（`ExplicitLegacy`）：返回 `Ok(SlotResolution::UseLegacyStandalone)`；
-/// - 状态 3（`RegistryActive`）：按 `effective_url_builder` 拼出真实出站 URL 并经 `verify_effective_url_and_load_secret` 校验后返回；
-/// - 状态 4（`CorruptedOrInconsistent`）或任一校验失败：直接返回 `Err`（外发请求 0 次，绝不回退旧配置）。
+/// 槽位统一出站解析入口（严格三态 Fail-Closed + 实时有效 URL 校验）：
+/// - 状态 1（`Uninitialized`）或已初始化但槽位为 `SlotBinding::Unbound {}`：返回 `Ok(SlotResolution::Unbound)`（未绑定 = 未配置，零外发，永不回读老设置）；
+/// - 状态 2（`RegistryActive` 且槽位为 `RegistryRef`）：按 `effective_url_builder` 拼出真实出站 URL 并经 `verify_effective_url_and_load_secret` 校验后返回；
+/// - 状态 3（`CorruptedOrInconsistent`）或任一校验失败：直接返回 `Err`（外发请求 0 次）。
 pub fn resolve_slot_for_outbound<F>(
     db: &RuntimeDb,
     slot_kind: ModelSlotKind,
@@ -355,7 +352,7 @@ where
 {
     let (lifecycle, slot_opt, providers) = load_slot_and_provider_for_verify(db, slot_kind)?;
     if lifecycle == RegistryLifecycleState::Uninitialized {
-        return Ok(SlotResolution::UseLegacyStandalone);
+        return Ok(SlotResolution::Unbound);
     }
     let Some(slot) = slot_opt else {
         return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
@@ -364,7 +361,7 @@ where
         )));
     };
     match slot {
-        SlotBinding::LegacyStandalone {} => Ok(SlotResolution::UseLegacyStandalone),
+        SlotBinding::Unbound {} => Ok(SlotResolution::Unbound),
         SlotBinding::RegistryRef {
             provider_id,
             model_id,
@@ -444,8 +441,7 @@ where
 /// 面向语音与界面只读态的槽位绑定检查视图（绝不含明文密钥）。
 #[derive(Debug, Clone, PartialEq)]
 pub enum SlotBindingInspection {
-    Uninitialized,
-    LegacyStandalone {
+    Unbound {
         registry_revision: u64,
     },
     RegistryRef {
@@ -473,7 +469,9 @@ pub fn inspect_slot_binding(
 ) -> Result<SlotBindingInspection, ProviderRegistryError> {
     let meta = evaluate_registry_lifecycle(db)?;
     if meta.lifecycle == RegistryLifecycleState::Uninitialized {
-        return Ok(SlotBindingInspection::Uninitialized);
+        return Ok(SlotBindingInspection::Unbound {
+            registry_revision: 0,
+        });
     }
     let (_, slot_opt, providers) = load_slot_and_provider_for_verify(db, slot_kind)?;
     let Some(slot) = slot_opt else {
@@ -483,7 +481,7 @@ pub fn inspect_slot_binding(
         )));
     };
     match slot {
-        SlotBinding::LegacyStandalone {} => Ok(SlotBindingInspection::LegacyStandalone {
+        SlotBinding::Unbound {} => Ok(SlotBindingInspection::Unbound {
             registry_revision: meta.registry_revision,
         }),
         SlotBinding::RegistryRef {

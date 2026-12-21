@@ -1,8 +1,8 @@
 use moss_ai_protocol::error::{FailureStage, UpstreamError, UpstreamErrorKind};
 use moss_ai_protocol::registry::{
-    AuthHeaderScheme, CredentialBindingScope, ImageApiDialect, KeyOwnership, KeyRequirement,
-    LocalGatewayPreset, MAX_PROMPT_TEXT_CHARS, ModelSlotKind, ProviderProtocolFamily, SlotBinding,
-    SlotExtras, validate_gemini_model_id, validate_model_id, validate_provider_id,
+    AuthHeaderScheme, CredentialBindingScope, ImageApiDialect, KeyRequirement, LocalGatewayPreset,
+    MAX_PROMPT_TEXT_CHARS, ModelSlotKind, ProviderProtocolFamily, RegistryLifecycleState,
+    SlotBinding, SlotExtras, validate_gemini_model_id, validate_model_id, validate_provider_id,
     validate_provider_name, validate_slot_prompt_text, validate_task_id,
 };
 
@@ -158,13 +158,40 @@ fn slot_binding_supports_float_speed_and_rejects_unknown_fields() {
     let legacy_extras: SlotExtras = serde_json::from_str(legacy_extras_json).unwrap();
     assert_eq!(legacy_extras.prompt_text, None);
 
-    // 未知字段必须被 #[serde(deny_unknown_fields)] 拦截（涵盖 legacy_standalone 与 registry_ref）
+    // 未知字段必须被 #[serde(deny_unknown_fields)] 拦截（涵盖 unbound 与 registry_ref），
+    // 且严禁接受已下线的 legacy_standalone 别名
     assert_eq!(
-        serde_json::to_string(&SlotBinding::LegacyStandalone {}).unwrap(),
-        r#"{"mode":"legacy_standalone"}"#
+        serde_json::to_string(&SlotBinding::Unbound {}).unwrap(),
+        r#"{"mode":"unbound"}"#
     );
-    let bad_legacy = r#"{"mode":"legacy_standalone","extra":true}"#;
-    assert!(serde_json::from_str::<SlotBinding>(bad_legacy).is_err());
+    assert_eq!(
+        serde_json::from_str::<SlotBinding>(r#"{"mode":"unbound"}"#).unwrap(),
+        SlotBinding::Unbound {}
+    );
+    let bad_unbound = r#"{"mode":"unbound","extra":true}"#;
+    assert!(serde_json::from_str::<SlotBinding>(bad_unbound).is_err());
+    let removed_legacy = r#"{"mode":"legacy_standalone"}"#;
+    assert!(serde_json::from_str::<SlotBinding>(removed_legacy).is_err());
+
+    // 三态生命周期枚举序列化与已下线 explicit_legacy 拒绝
+    for (state, expected) in [
+        (RegistryLifecycleState::Uninitialized, "\"uninitialized\""),
+        (
+            RegistryLifecycleState::RegistryActive,
+            "\"registry_active\"",
+        ),
+        (
+            RegistryLifecycleState::CorruptedOrInconsistent,
+            "\"corrupted_or_inconsistent\"",
+        ),
+    ] {
+        assert_eq!(serde_json::to_string(&state).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_str::<RegistryLifecycleState>(expected).unwrap(),
+            state
+        );
+    }
+    assert!(serde_json::from_str::<RegistryLifecycleState>("\"explicit_legacy\"").is_err());
 
     let bad_ref = r#"{"mode":"registry_ref","provider_id":"prov_1","model_id":"m","expected_binding_scope":{"protocol":"openrouter","canonical_origin":"https://openrouter.ai:443","approved_service_path_prefix":""},"rogue":1}"#;
     assert!(serde_json::from_str::<SlotBinding>(bad_ref).is_err());
@@ -238,13 +265,8 @@ fn slot_prompt_text_validator_restricts_nonempty_values_to_voice_tts_gpt_sovits(
 }
 
 #[test]
-fn registry_key_ownership_blocks_legacy_jev_reveal_and_slot_fallback_scope() {
-    assert!(!KeyOwnership::Registry.allows_legacy_jev_reveal());
-    assert!(!KeyOwnership::LegacyDrawAi.allows_legacy_jev_reveal());
-    assert!(KeyOwnership::LegacyJev.allows_legacy_jev_reveal());
-    assert!(KeyOwnership::LegacyVoiceProfile.allows_legacy_jev_reveal());
-
-    // 首版仅允许无状态文本槽配置单层备用槽
+fn slot_fallback_scope_only_allows_stateless_text_slots() {
+    // 仅允许无状态文本槽配置单层备用槽
     assert!(ModelSlotKind::VoiceLlm.allows_fallback());
     assert!(ModelSlotKind::DrawText.allows_fallback());
     assert!(!ModelSlotKind::DrawImage.allows_fallback());

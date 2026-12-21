@@ -81,6 +81,8 @@ fn spawn_mock_wav_server(expected_requests: usize) -> (u16, std::thread::JoinHan
 }
 
 fn init_chat_ready_builtin(temp: &Path) -> Arc<BuiltinVoice> {
+    use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
+
     let free_port = || {
         std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -89,29 +91,29 @@ fn init_chat_ready_builtin(temp: &Path) -> Arc<BuiltinVoice> {
             .port()
     };
     let host = Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp)).unwrap());
-    {
-        let db = host.db.lock().unwrap();
-        db.set_secret("voice.llm.main", "sk-test-llm", 1.0).unwrap();
-        db.set_secret("voice.asr.main", "sk-test-asr", 1.0).unwrap();
-    }
-    let cloud = |url: &str, model: &str| moss_voice::settings::BuiltinProvider {
-        kind: ProviderKind::Openai,
-        url: url.into(),
-        model: model.into(),
-        voice: "alloy".into(),
-        prompt_text: String::new(),
-        speed: 1.0,
-    };
-    let mut initial = VoiceSettings {
+    test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceLlm,
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://llm.example.test/v1",
+        Some("sk-test-llm"),
+        "gpt-test",
+        SlotExtras::default(),
+    );
+    test_bind_quick_slot(
+        &host,
+        ModelSlotKind::VoiceAsr,
+        ProviderProtocolFamily::OpenAiCompat,
+        "https://asr.example.test/v1",
+        Some("sk-test-asr"),
+        "whisper-1",
+        SlotExtras::default(),
+    );
+    let initial = VoiceSettings {
         builtin_ws_port: free_port(),
         builtin_http_port: free_port(),
         ..Default::default()
     };
-    initial.builtin_models.llm = Some(cloud("https://llm.example.test/v1", "gpt-test"));
-    initial.builtin_models.asr = Some(cloud(
-        "https://asr.example.test/v1/audio/transcriptions",
-        "whisper-1",
-    ));
     moss_voice::settings::save(&temp.join("settings.json"), &initial).unwrap();
     init(Some(host)).0.unwrap()
 }
