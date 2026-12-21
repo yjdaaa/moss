@@ -1290,6 +1290,7 @@ fn post_reset_banner_wait_enforces_silent_deadline_min_hold_and_eof_connection_l
         let outcome = await_transport_post_reset_banner(&tcp, POST_RESET_BANNER_WAIT_BUDGET);
         let elapsed = started.elapsed();
         drop(tcp);
+        srv.join().expect("join stale");
         assert_eq!(outcome, PostResetBannerOutcome::Banner);
         assert!(
             elapsed >= POST_RESET_MIN_HOLD,
@@ -1299,7 +1300,6 @@ fn post_reset_banner_wait_enforces_silent_deadline_min_hold_and_eof_connection_l
             saw_estop.load(Ordering::Acquire),
             "最短保持 100ms 期间节流对端必须在关连接前读到 0x18"
         );
-        srv.join().expect("join stale");
     }
 
     // 3) 等待横幅期间对端断开（EOF）：返回 PostResetBannerOutcome::Eof 并置位 JobProgress::connection_lost

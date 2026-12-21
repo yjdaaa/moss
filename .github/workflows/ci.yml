@@ -104,10 +104,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/moss-voice-local/target/sherpa-onnx-prebuilt
-          key: ${{ runner.os }}-${{ runner.arch }}-sherpa-onnx-prebuilt-${{ hashFiles('apps/moss-voice-local/Cargo.lock') }}
-      - name: Ensure sherpa-onnx-sys rebuilds if prebuilt cache is absent
+          key: v2-${{ runner.os }}-${{ runner.arch }}-sherpa-onnx-prebuilt-${{ hashFiles('apps/moss-voice-local/Cargo.lock') }}
+      - name: Ensure sherpa-onnx-sys rebuilds if static lib is absent
         run: |
-          if [ ! -d apps/moss-voice-local/target/sherpa-onnx-prebuilt ]; then
+          if [ -z "$(find apps/moss-voice-local/target/sherpa-onnx-prebuilt -type f -name 'libsherpa-onnx-c-api.a' 2>/dev/null)" ]; then
+            echo "libsherpa-onnx-c-api.a absent; wiping stale sherpa-onnx-prebuilt & sherpa-onnx-sys cache"
+            rm -rf apps/moss-voice-local/target/sherpa-onnx-prebuilt
             rm -rf apps/moss-voice-local/target/*/build/sherpa-onnx-sys-* apps/moss-voice-local/target/*/.fingerprint/sherpa-onnx-sys-*
           fi
       - name: Install cargo-nextest
@@ -150,11 +152,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apps/moss-voice-local/target/sherpa-onnx-prebuilt
-          key: ${{ runner.os }}-${{ runner.arch }}-sherpa-onnx-prebuilt-${{ hashFiles('apps/moss-voice-local/Cargo.lock') }}
-      - name: Ensure sherpa-onnx-sys rebuilds if prebuilt cache is absent
+          key: v2-${{ runner.os }}-${{ runner.arch }}-sherpa-onnx-prebuilt-${{ hashFiles('apps/moss-voice-local/Cargo.lock') }}
+      - name: Ensure sherpa-onnx-sys rebuilds if static lib is absent
         run: |
-          if (-not (Test-Path apps/moss-voice-local/target/sherpa-onnx-prebuilt)) {
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue apps/moss-voice-local/target/*/build/sherpa-onnx-sys-*, apps/moss-voice-local/target/*/.fingerprint/sherpa-onnx-sys-*
+          $lib = Get-ChildItem -Path apps/moss-voice-local/target/sherpa-onnx-prebuilt -Recurse -File -Filter 'sherpa-onnx-c-api.lib' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $lib) {
+            Write-Host "sherpa-onnx-c-api.lib absent; wiping stale sherpa-onnx-prebuilt & sherpa-onnx-sys cache"
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue apps/moss-voice-local/target/sherpa-onnx-prebuilt
+            Get-ChildItem -Path apps/moss-voice-local/target -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+              Get-ChildItem -Path (Join-Path $_.FullName 'build') -Filter 'sherpa-onnx-sys-*' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+              Get-ChildItem -Path (Join-Path $_.FullName '.fingerprint') -Filter 'sherpa-onnx-sys-*' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            }
           }
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
