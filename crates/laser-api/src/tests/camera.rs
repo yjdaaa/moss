@@ -4113,7 +4113,7 @@ fn voice_snapshot_when_idle_burst_selects_sharpest_of_three_frames_and_disconnec
 fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_frames() {
     // 开口前的缓存旧帧（4px 细棋盘，锐度最高，绝不能被复用返回）
     let cached_before = make_checkerboard_jpeg(96, 72, 4, 0);
-    // 过密中间帧（距第 1 帧仅 55ms < 120ms BURST_MIN_INTERVAL，6px 无模糊细棋盘高分诱饵，验证最小采样间隔跳过）
+    // 过密中间帧（距第 1 帧仅 ~20ms < 120ms BURST_MIN_INTERVAL，6px 无模糊细棋盘高分诱饵，验证最小采样间隔跳过）
     let too_close_decoy = make_checkerboard_jpeg(96, 72, 6, 0);
     // 按 >= 120ms 间隔采到的 3 张候选帧：[模糊, 最清晰, 较模糊]
     let fresh_blurry = make_checkerboard_jpeg(96, 72, 8, 6);
@@ -4137,11 +4137,20 @@ fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let cam_port = listener.local_addr().unwrap().port();
+    let temp = tempfile::tempdir().unwrap();
+    let (service, desktop_token) = service_with_camera_env(
+        &temp,
+        CameraNetworkPolicy::TestLoopback {
+            allowed_ports: vec![cam_port],
+        },
+    );
+    let api_port = spawn_api_http_server(Arc::clone(&service));
     let connections = Arc::new(AtomicUsize::new(0));
     let release_burst = Arc::new(AtomicBool::new(false));
     let release_slow_single = Arc::new(AtomicBool::new(false));
     let stop_upstream = Arc::new(AtomicBool::new(false));
 
+    let hub_bg = Arc::clone(service.camera_mjpeg_hub());
     let conns_bg = Arc::clone(&connections);
     let release_bg = Arc::clone(&release_burst);
     let release_slow_bg = Arc::clone(&release_slow_single);
@@ -4171,6 +4180,19 @@ fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_
                     && s.write_all(b"\r\n").is_ok()
                     && s.flush().is_ok()
             };
+            let wait_published_seq = |target_seq: u64| -> bool {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline && !stop_bg.load(Ordering::Acquire) {
+                    if hub_bg
+                        .active_generation_and_seq()
+                        .is_some_and(|(_, seq)| seq >= target_seq)
+                    {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                false
+            };
 
             if !send_part(&mut sock, &f_old) {
                 return;
@@ -4178,11 +4200,17 @@ fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_
             while !release_bg.load(Ordering::Acquire) && !stop_bg.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            // t=0ms: 候选 #1(f1)；t=55ms: 过密帧(f_decoy < 120ms 应跳过)；
-            // t=135ms: 候选 #2(f2 最清晰)；t=270ms: 候选 #3(f3)
-            let schedule: &[(&Vec<u8>, u64)] = &[(&f1, 55), (&f_decoy, 80), (&f2, 135), (&f3, 0)];
-            for (frame, sleep_ms) in schedule {
-                if stop_bg.load(Ordering::Acquire) || !send_part(&mut sock, frame) {
+            // 每帧先确认上游已完成解码并发布到 hub，再按确定性间隔推下一帧：
+            // seq=2: 候选 #1(f1)；+20ms -> seq=3: 过密帧(f_decoy < 120ms 应跳过)；
+            // +155ms -> seq=4: 候选 #2(f2 最清晰，距 f1 >= 175ms)；
+            // +155ms -> seq=5: 候选 #3(f3，距 f2 >= 155ms 且总耗时 < 600ms 宽限窗)
+            let schedule: &[(&Vec<u8>, u64, u64)] =
+                &[(&f1, 2, 20), (&f_decoy, 3, 155), (&f2, 4, 155), (&f3, 5, 0)];
+            for (frame, target_seq, sleep_ms) in schedule {
+                if stop_bg.load(Ordering::Acquire)
+                    || !send_part(&mut sock, frame)
+                    || !wait_published_seq(*target_seq)
+                {
                     return;
                 }
                 if *sleep_ms > 0 {
@@ -4200,15 +4228,6 @@ fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_
             }
         }
     });
-
-    let temp = tempfile::tempdir().unwrap();
-    let (service, desktop_token) = service_with_camera_env(
-        &temp,
-        CameraNetworkPolicy::TestLoopback {
-            allowed_ports: vec![cam_port],
-        },
-    );
-    let api_port = spawn_api_http_server(Arc::clone(&service));
 
     let (st, save) = service.dispatch_json(
         "POST",
@@ -4254,14 +4273,17 @@ fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_
         .expect("desktop stream must be active");
     assert_eq!(seq_before, 1);
 
+    let (snap_started_tx, snap_started_rx) = std::sync::mpsc::sync_channel(1);
     let svc_snap = Arc::clone(&service);
     let snap_th = std::thread::spawn(move || {
+        let _ = snap_started_tx.send(());
         let cancel = AtomicBool::new(false);
         svc_snap.voice_camera_mjpeg_snapshot(Duration::from_secs(3), &cancel)
     });
 
-    // 确保语音抓拍线程已读取 baseline_seq == 1 并进入新帧等待后再连推流
-    std::thread::sleep(Duration::from_millis(45));
+    // 确保语音抓拍线程已启动并读取 baseline_seq == 1 进入新帧等待后再连推流
+    snap_started_rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(120));
     release_burst.store(true, Ordering::Release);
 
     let got = snap_th

@@ -3359,13 +3359,39 @@ fn uncertain_job_estop_waits_for_throttled_tcp_reset_before_acknowledge_stop_clo
         }
         if let Ok((mut second, _)) = listener.accept() {
             let _ = second.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-            let mut req = [0u8; 64];
-            if let Ok(n) = second.read(&mut req) {
-                let text = String::from_utf8_lossy(&req[..n]);
-                if reset_bg.load(Ordering::Acquire) && text.contains("$$") {
-                    let _ = second.write_all(b"$10=3\r\n$30=1000\r\n$32=1\r\nok\r\n");
-                    let _ = second.flush();
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 64];
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < deadline {
+                match second.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        req.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&req);
+                        if text.contains("$$\n") || text.contains("$$\r\n") {
+                            break;
+                        }
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
                 }
+            }
+            let text = String::from_utf8_lossy(&req);
+            if reset_bg.load(Ordering::Acquire) && text.contains("$$") {
+                let _ = second.write_all(b"$10=3\r\n$30=1000\r\n$32=1\r\nok\r\n");
+                let _ = second.flush();
+                // 等待客户端读完 `ok\r\n` 并主动关闭连接再丢弃 socket，避免 Windows 立即释放触发 RST 截断响应
+                let mut drain = [0u8; 16];
+                while matches!(second.read(&mut drain), Ok(n) if n > 0) {}
             }
         }
     });
