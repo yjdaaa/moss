@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 Windows/macOS CI helper 缓存丢失 `sherpa-onnx` 静态库并消除摄像头复用抓拍与工作台布局测试竞态
+
+- **现象**：Windows CI `Run Helper Tests` 在命中 `Swatinem/rust-cache` 后报找不到 `sherpa-onnx-c-api`；macOS 高负载下 `camera` 复用桌面流抓拍单测偶发被过密帧覆盖 `latest_frame`；Ubuntu `workbench-layout.browser.mjs` 切到图片处理后偶发双栏底边差 `48px`。
+- **根因与修复**：① `Swatinem/rust-cache` 保留 `sherpa-onnx-sys` 指纹却清掉 `apps/moss-voice-local/target/sherpa-onnx-prebuilt`，在 `ci.yml` 的 `rust-lint` 与 `windows-desktop` 中紧随 `rust-cache` 独立缓存 `sherpa-onnx-prebuilt` 并在缺失时清理 `sherpa-onnx-sys` 过期指纹触发重编。② `CameraMjpegHub` 仅在 `#[cfg(test)]` 记录 `ReuseDesktop` 已消费帧序号，测试按实际消费驱动推送，彻底消除单槽覆盖与间隔漂移。③ `workbench-layout.browser.mjs` 的 `waitDualAligned` 改为核验目标 `.hud-tool-card.active` 生效且连续 3 帧齐平。
+- **验证**：`cargo fmt --all -- --check`、`check-crate-layers.mjs`、`check-repo-hygiene.mjs --staged`、`ci.yml` YAML 解析、前端 `eslint`、`cargo clippy -p laser-api --all-targets -- -D warnings` 全部通过；`voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_frames` 连续 `5/5` 通过，`workbench-layout.browser.mjs` 连续 `3/3` 通过；云端 macOS/Ubuntu/Windows 全量 CI 待推送后验收（`partial`）。
+- **关联**：`.github/workflows/ci.yml`、`crates/laser-api/src/camera/stream.rs`、`crates/laser-api/src/tests/camera.rs`、`frontend/tests/workbench-layout.browser.mjs`。
+
 ### 上线协议唯一解析器 `resolve_slot_effective_url` 并收口 `voice_jev` 与音频槽位准入漂移（含破坏性变更）
 
 - **现象**：`storage.rs` 与 `registry_bridge.rs` 各自散落槽位准入与 4 套拼 URL 逻辑，导致 `voice_jev` 后端未拦截 `openai_compat`/`dashscope`/非官方 OpenRouter、`voice_tts`/`voice_asr` 拒绝 OpenRouter 层级不一，且 `local_gateway` 误填操作后缀易在出站时触发 `EffectiveUrlScopeMismatch`。

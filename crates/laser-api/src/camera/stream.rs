@@ -156,6 +156,9 @@ pub(crate) struct CameraMjpegHub {
     /// 测试可覆盖首帧与帧停滞超时以加速边界单测（仅 `#[cfg(test)]` 暴露修改入口）。
     #[cfg(test)]
     test_timeouts: Mutex<Option<(Duration, Duration)>>,
+    /// 测试观测 `ReuseDesktop` 抓拍已实际消费的帧序号（仅 `#[cfg(test)]` 编译，零生产开销）。
+    #[cfg(test)]
+    test_reuse_consumed_seq: std::sync::atomic::AtomicU64,
 }
 
 impl CameraMjpegHub {
@@ -208,6 +211,11 @@ impl CameraMjpegHub {
                 .filter(|a| a.phase == StreamPhase::Streaming && !a.worker_exited)
                 .map(|a| (a.generation, a.frame_seq))
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reuse_snapshot_consumed_seq(&self) -> u64 {
+        self.test_reuse_consumed_seq.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
@@ -1105,6 +1113,9 @@ impl CameraMjpegHub {
                 let total_deadline = start_at + wait_cap;
                 let burst_cap_deadline = start_at + wait_cap.saturating_sub(VOICE_BURST_HEADROOM);
                 let mut last_seq = baseline_seq;
+                #[cfg(test)]
+                self.test_reuse_consumed_seq
+                    .store(baseline_seq, Ordering::Release);
                 let mut burst_deadline: Option<Instant> = None;
                 let mut last_kept_at: Option<Instant> = None;
                 let mut pending_skipped: Option<VoiceCameraFrame> = None;
@@ -1155,11 +1166,17 @@ impl CameraMjpegHub {
                                             > BURST_MIN_INTERVAL
                                     {
                                         pending_skipped = Some(candidate);
+                                        #[cfg(test)]
+                                        self.test_reuse_consumed_seq
+                                            .store(last_seq, Ordering::Release);
                                         continue;
                                     }
                                     last_kept_at = Some(now);
                                     pending_skipped = None;
                                     frames.push(candidate);
+                                    #[cfg(test)]
+                                    self.test_reuse_consumed_seq
+                                        .store(last_seq, Ordering::Release);
                                     if now >= b_deadline {
                                         break;
                                     }

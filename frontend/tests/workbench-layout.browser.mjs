@@ -56,17 +56,31 @@ try {
   );
 
   // 切换左栏加工内容模式（矢量文字 -> 图片处理 -> 矢量文字）时，右栏监视舱高度自动跟随对齐
-  const waitDualAligned = () =>
-    page.waitForFunction(() => {
+  const waitDualAligned = (expectedLabel) =>
+    page.waitForFunction((label) => {
+      if (window.__wbAlignLabel !== label) {
+        window.__wbAlignLabel = label;
+        window.__wbAlignStable = 0;
+      }
+      const activeBtn = document.querySelector(".hud-tool-card.active");
+      if (!activeBtn || !activeBtn.textContent?.includes(label)) {
+        window.__wbAlignStable = 0;
+        return false;
+      }
       const m = document.querySelector('[data-wb-card="material"]')?.getBoundingClientRect();
       const f = document.querySelector('[data-wb-card="feedback"]')?.getBoundingClientRect();
-      if (!m || !f || Math.abs((m.y + m.height) - (f.y + f.height)) > 16) return false;
       const src = document.querySelector('[data-wb-card="source"]');
       const content = src?.querySelector(".wb-card-content");
-      return Boolean(src && content && src.clientHeight - (content.offsetHeight + 36) <= 24);
-    }, null, { timeout: 3_000 });
+      const aligned = Boolean(
+        m && f && src && content
+        && Math.abs((m.y + m.height) - (f.y + f.height)) <= 16
+        && src.clientHeight - (content.offsetHeight + 36) <= 24,
+      );
+      window.__wbAlignStable = aligned ? (window.__wbAlignStable || 0) + 1 : 0;
+      return window.__wbAlignStable >= 3;
+    }, expectedLabel, { timeout: 3_000 });
   await page.locator('.hud-tool-card:has-text("图片处理")').click();
-  await waitDualAligned();
+  await waitDualAligned("图片处理");
   const matBoxImg = await card("material").boundingBox();
   const fbBoxImg = await card("feedback").boundingBox();
   assert.ok(
@@ -74,7 +88,7 @@ try {
     `切换到图片处理后双栏左右底边仍应齐平，实际左底 ${matBoxImg.y + matBoxImg.height}px vs 右底 ${fbBoxImg.y + fbBoxImg.height}px`,
   );
   await page.locator('.hud-tool-card:has-text("矢量文字")').click();
-  await waitDualAligned();
+  await waitDualAligned("矢量文字");
 
   // 验证卡片高度紧贴内部内容，底部不留大片空白框
   for (const id of ["link", "source", "material", "feedback"]) {

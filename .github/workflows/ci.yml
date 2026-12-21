@@ -100,6 +100,16 @@ jobs:
             . -> target
             apps/moss-voice-local -> target
           cache-on-failure: true
+      - name: Cache sherpa-onnx prebuilt static libs
+        uses: actions/cache@v4
+        with:
+          path: apps/moss-voice-local/target/sherpa-onnx-prebuilt
+          key: ${{ runner.os }}-${{ runner.arch }}-sherpa-onnx-prebuilt-${{ hashFiles('apps/moss-voice-local/Cargo.lock') }}
+      - name: Ensure sherpa-onnx-sys rebuilds if prebuilt cache is absent
+        run: |
+          if [ ! -d apps/moss-voice-local/target/sherpa-onnx-prebuilt ]; then
+            rm -rf apps/moss-voice-local/target/*/build/sherpa-onnx-sys-* apps/moss-voice-local/target/*/.fingerprint/sherpa-onnx-sys-*
+          fi
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
         with:
@@ -136,6 +146,16 @@ jobs:
             . -> target
             apps/moss-voice-local -> target
           cache-on-failure: true
+      - name: Cache sherpa-onnx prebuilt static libs
+        uses: actions/cache@v4
+        with:
+          path: apps/moss-voice-local/target/sherpa-onnx-prebuilt
+          key: ${{ runner.os }}-${{ runner.arch }}-sherpa-onnx-prebuilt-${{ hashFiles('apps/moss-voice-local/Cargo.lock') }}
+      - name: Ensure sherpa-onnx-sys rebuilds if prebuilt cache is absent
+        run: |
+          if (-not (Test-Path apps/moss-voice-local/target/sherpa-onnx-prebuilt)) {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue apps/moss-voice-local/target/*/build/sherpa-onnx-sys-*, apps/moss-voice-local/target/*/.fingerprint/sherpa-onnx-sys-*
+          }
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
         with:
