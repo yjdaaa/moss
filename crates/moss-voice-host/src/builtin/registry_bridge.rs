@@ -14,7 +14,9 @@ use laser_runtime::provider_registry::{
     SlotResolution, inspect_slot_binding, resolve_fallback_for_outbound, resolve_slot_for_outbound,
 };
 use moss_ai_protocol::catalog::resolve_slot_effective_url;
-use moss_ai_protocol::registry::{CredentialBindingScope, ModelSlotKind, ProviderProtocolFamily};
+use moss_ai_protocol::registry::{
+    CredentialBindingScope, ModelSlotKind, ProviderProtocolFamily, SlotExtras,
+};
 use moss_ai_protocol::url::llm_base_url;
 use serde_json::{Value, json};
 
@@ -162,6 +164,7 @@ pub(super) struct VoiceSlotFingerprint {
     enabled: bool,
     has_key: bool,
     voice: Option<String>,
+    prompt_text: Option<String>,
     speed_bits: Option<u32>,
     fallback: Option<Box<FallbackSlotFingerprint>>,
     pub(super) outbound_ok: bool,
@@ -197,6 +200,83 @@ pub(super) fn scope_fingerprint_string(scope: &CredentialBindingScope) -> String
         scope.canonical_origin,
         scope.approved_service_path_prefix
     )
+}
+
+/// 各协议族在 `voice_tts` 槽位未显式填写 `extras.voice` 时的默认音色（需用户必填音色/参考音频的协议返回 `""`）。
+pub(super) fn default_registry_tts_voice(protocol: ProviderProtocolFamily) -> &'static str {
+    match protocol {
+        ProviderProtocolFamily::DashScope => "Cherry",
+        ProviderProtocolFamily::EdgeTts => moss_voice_providers::edge::DEFAULT_TTS_VOICE,
+        ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::GptSovits => "",
+        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => "alloy",
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::GeminiNative => "",
+    }
+}
+
+/// 校验 `voice_tts` 统一账本槽位的协议专属 `extras` 是否满足运行期构造条件（与具体 `Tts::new` 门禁保持同源）。
+fn registry_tts_extras_ready(
+    protocol: ProviderProtocolFamily,
+    model_id: &str,
+    extras: &SlotExtras,
+) -> Result<(), &'static str> {
+    let voice = extras.voice.as_deref().map(str::trim).unwrap_or_default();
+    match protocol {
+        ProviderProtocolFamily::DoubaoWs => {
+            if voice.is_empty() {
+                return Err("豆包合成需要填写音色");
+            }
+            Ok(())
+        }
+        ProviderProtocolFamily::EdgeTts => {
+            if !voice.is_empty()
+                && (voice.len() > 64
+                    || !voice
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            {
+                return Err("微软 Edge 音色名称格式不正确");
+            }
+            Ok(())
+        }
+        ProviderProtocolFamily::GptSovits => {
+            let is_indextts = model_id
+                .trim()
+                .eq_ignore_ascii_case(moss_voice_providers::gpt_sovits::INDEXTTS_MODEL);
+            if voice.is_empty() {
+                return Err(if is_indextts {
+                    "IndexTTS 需填写参考音频（或 default）"
+                } else {
+                    "GPT-SoVITS 需填写服务端参考 .wav 路径"
+                });
+            }
+            if !is_indextts && voice.eq_ignore_ascii_case("default") {
+                return Err("GPT-SoVITS 不支持填 default，请填写服务端上的真实参考 .wav 路径");
+            }
+            Ok(())
+        }
+        ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::LocalGateway
+        | ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::GeminiNative => Ok(()),
+    }
+}
+
+fn registry_tts_model_tag(protocol: ProviderProtocolFamily, model_id: &str, voice: &str) -> String {
+    if protocol == ProviderProtocolFamily::EdgeTts {
+        let trimmed = voice.trim();
+        let effective = if trimmed.is_empty() {
+            moss_voice_providers::edge::DEFAULT_TTS_VOICE
+        } else {
+            trimmed
+        };
+        format!("edge/{effective}")
+    } else {
+        model_id.to_owned()
+    }
 }
 
 fn slot_effective_url(
@@ -413,23 +493,62 @@ impl BuiltinVoice {
                 let invalid = |error: moss_voice_providers::ProviderError| {
                     CenterError::new("builtin_models_invalid", 400, error.to_string())
                 };
-                let asr = Arc::new(
-                    OpenAiAsr::new(
-                        &target.outbound.effective_url,
-                        api_key,
-                        &target.model_id,
-                        Some("zh"),
-                    )
-                    .map_err(invalid)?
-                    .with_hotwords(hotwords),
-                );
-                Ok(Some((
-                    asr,
-                    None,
-                    format!("ASR:{}", target.model_id),
-                    format!("{} {}", target.outbound.provider_name, target.model_id),
-                    target.model_id,
-                )))
+                let diag_label = format!("ASR:{}", target.model_id);
+                let display_label =
+                    format!("{} {}", target.outbound.provider_name, target.model_id);
+                match target.outbound.protocol {
+                    ProviderProtocolFamily::DoubaoWs => {
+                        let doubao = Arc::new(
+                            DoubaoAsr::new(
+                                &target.outbound.effective_url,
+                                api_key,
+                                &target.model_id,
+                            )
+                            .map_err(invalid)?
+                            .with_hotwords(hotwords),
+                        );
+                        let streaming: Arc<dyn StreamingAsr> = doubao.clone();
+                        Ok(Some((
+                            doubao,
+                            Some(streaming),
+                            diag_label,
+                            display_label,
+                            target.model_id,
+                        )))
+                    }
+                    ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
+                        let asr = Arc::new(
+                            OpenAiAsr::new(
+                                &target.outbound.effective_url,
+                                api_key,
+                                &target.model_id,
+                                Some("zh"),
+                            )
+                            .map_err(invalid)?
+                            .with_hotwords(hotwords),
+                        );
+                        Ok(Some((
+                            asr,
+                            None,
+                            diag_label,
+                            display_label,
+                            target.model_id,
+                        )))
+                    }
+                    ProviderProtocolFamily::OpenRouter
+                    | ProviderProtocolFamily::TypeSafe
+                    | ProviderProtocolFamily::DashScope
+                    | ProviderProtocolFamily::GeminiNative
+                    | ProviderProtocolFamily::EdgeTts
+                    | ProviderProtocolFamily::GptSovits => Err(CenterError::new(
+                        "builtin_models_invalid",
+                        400,
+                        format!(
+                            "语音识别槽位不支持协议 {}",
+                            target.outbound.protocol.as_str()
+                        ),
+                    )),
+                }
             }
             SlotResolution::UseLegacyStandalone => {
                 let Some(cloud) = &models.asr else {
@@ -493,69 +612,118 @@ impl BuiltinVoice {
                 let speed = speed_override
                     .unwrap_or_else(|| target.extras.speed.unwrap_or(1.0))
                     .clamp(0.5, 2.0);
-                let diag_label = format!("TTS:{}", target.model_id);
-                let display_label =
-                    format!("{} {}", target.outbound.provider_name, target.model_id);
+                let protocol = target.outbound.protocol;
+                let default_voice = default_registry_tts_voice(protocol);
+                let voice = target
+                    .extras
+                    .voice
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(default_voice)
+                    .to_owned();
+                let model_tag = registry_tts_model_tag(protocol, &target.model_id, &voice);
+                let diag_label = format!("TTS:{model_tag}");
+                let display_label = if protocol == ProviderProtocolFamily::EdgeTts {
+                    format!("{} {voice}", target.outbound.provider_name)
+                } else {
+                    format!("{} {}", target.outbound.provider_name, target.model_id)
+                };
                 let bench_label = format!(
                     "云端合成（{} / {}）",
                     target.outbound.provider_name, target.model_id
                 );
-                let model_tag = target.model_id.clone();
-                if target.outbound.protocol == ProviderProtocolFamily::DashScope {
-                    let voice = target
-                        .extras
-                        .voice
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or("Cherry")
-                        .to_owned();
-                    let tts = DashscopeTts::new(
-                        &target.outbound.effective_url,
-                        api_key,
-                        &target.model_id,
-                        &voice,
-                        speed,
-                    )
-                    .map_err(invalid)?;
-                    Ok(Some(ResolvedCloudVoiceTts {
-                        tts: Arc::new(tts),
-                        streaming: true,
-                        diag_label,
-                        display_label,
-                        model_tag,
-                        bench_label,
-                        voice,
-                        speed,
-                    }))
-                } else {
-                    let voice = target
-                        .extras
-                        .voice
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|v| !v.is_empty())
-                        .unwrap_or("alloy")
-                        .to_owned();
-                    let tts = OpenAiTts::new(
-                        &target.outbound.effective_url,
-                        api_key,
-                        &target.model_id,
-                        &voice,
-                        speed,
-                    )
-                    .map_err(invalid)?;
-                    Ok(Some(ResolvedCloudVoiceTts {
-                        tts: Arc::new(tts),
-                        streaming: false,
-                        diag_label,
-                        display_label,
-                        model_tag,
-                        bench_label,
-                        voice,
-                        speed,
-                    }))
-                }
+                let (tts, streaming): (Arc<dyn Tts>, bool) = match protocol {
+                    ProviderProtocolFamily::DashScope => (
+                        Arc::new(
+                            DashscopeTts::new(
+                                &target.outbound.effective_url,
+                                api_key,
+                                &target.model_id,
+                                &voice,
+                                speed,
+                            )
+                            .map_err(invalid)?,
+                        ),
+                        true,
+                    ),
+                    ProviderProtocolFamily::DoubaoWs => (
+                        Arc::new(
+                            DoubaoTts::new(
+                                &target.outbound.effective_url,
+                                api_key,
+                                &target.model_id,
+                                &voice,
+                                speed,
+                            )
+                            .map_err(invalid)?,
+                        ),
+                        true,
+                    ),
+                    ProviderProtocolFamily::EdgeTts => (
+                        Arc::new(
+                            EdgeTts::new(&target.outbound.effective_url, &voice, speed)
+                                .map_err(invalid)?,
+                        ),
+                        true,
+                    ),
+                    ProviderProtocolFamily::GptSovits => {
+                        let prompt_text = target
+                            .extras
+                            .prompt_text
+                            .as_deref()
+                            .map(str::trim)
+                            .unwrap_or_default();
+                        (
+                            Arc::new(
+                                GptSovitsTts::new(
+                                    &target.outbound.effective_url,
+                                    api_key,
+                                    &target.model_id,
+                                    &voice,
+                                    prompt_text,
+                                    speed,
+                                )
+                                .map_err(invalid)?,
+                            ),
+                            true,
+                        )
+                    }
+                    ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
+                        (
+                            Arc::new(
+                                OpenAiTts::new(
+                                    &target.outbound.effective_url,
+                                    api_key,
+                                    &target.model_id,
+                                    &voice,
+                                    speed,
+                                )
+                                .map_err(invalid)?,
+                            ),
+                            false,
+                        )
+                    }
+                    ProviderProtocolFamily::OpenRouter
+                    | ProviderProtocolFamily::TypeSafe
+                    | ProviderProtocolFamily::GeminiNative => {
+                        return Err(CenterError::new(
+                            "builtin_models_invalid",
+                            400,
+                            format!("语音合成槽位不支持协议 {}", protocol.as_str()),
+                        ));
+                    }
+                };
+                Ok(Some(ResolvedCloudVoiceTts {
+                    tts,
+                    streaming,
+                    diag_label,
+                    display_label,
+                    model_tag,
+                    bench_label,
+                    voice,
+                    speed,
+                }))
             }
             SlotResolution::UseLegacyStandalone => {
                 let Some(cloud) = &models.tts else {
@@ -860,7 +1028,17 @@ impl BuiltinVoice {
             return false;
         };
         match inspect_slot_binding(&db, slot) {
-            Ok(SlotBindingInspection::RegistryRef { valid, .. }) => valid,
+            Ok(SlotBindingInspection::RegistryRef {
+                protocol,
+                model_id,
+                extras,
+                valid,
+                ..
+            }) => {
+                valid
+                    && (slot != ModelSlotKind::VoiceTts
+                        || registry_tts_extras_ready(protocol, &model_id, &extras).is_ok())
+            }
             Ok(SlotBindingInspection::Uninitialized)
             | Ok(SlotBindingInspection::LegacyStandalone { .. }) => {
                 settings.builtin_section_ready_in(section, &self.models, colab_key_configured)
@@ -916,25 +1094,33 @@ impl BuiltinVoice {
                 valid,
                 reason,
                 ..
-            }) => json!({
-                "binding_mode": "registry_ref",
-                "registry_revision": registry_revision,
-                "provider_id": provider_id,
-                "provider_name": provider_name,
-                "protocol": protocol.as_str(),
-                "model_id": model_id,
-                "enabled": enabled,
-                "has_key": has_key,
-                "voice": extras.voice,
-                "speed": extras.speed,
-                "fallback": fallback.map(|fb| json!({
-                    "provider_id": fb.provider_id,
-                    "model_id": fb.model_id,
-                    "cloud_egress_confirmed": fb.cloud_egress_confirmed,
-                })),
-                "valid": valid,
-                "reason": reason,
-            }),
+            }) => {
+                let tts_extra_err = (slot == ModelSlotKind::VoiceTts)
+                    .then(|| registry_tts_extras_ready(protocol, &model_id, &extras).err())
+                    .flatten();
+                let effective_valid = valid && tts_extra_err.is_none();
+                let effective_reason = reason.or_else(|| tts_extra_err.map(str::to_owned));
+                json!({
+                    "binding_mode": "registry_ref",
+                    "registry_revision": registry_revision,
+                    "provider_id": provider_id,
+                    "provider_name": provider_name,
+                    "protocol": protocol.as_str(),
+                    "model_id": model_id,
+                    "enabled": enabled,
+                    "has_key": has_key,
+                    "voice": extras.voice,
+                    "prompt_text": extras.prompt_text,
+                    "speed": extras.speed,
+                    "fallback": fallback.map(|fb| json!({
+                        "provider_id": fb.provider_id,
+                        "model_id": fb.model_id,
+                        "cloud_egress_confirmed": fb.cloud_egress_confirmed,
+                    })),
+                    "valid": effective_valid,
+                    "reason": effective_reason,
+                })
+            }
             Err(err) => json!({
                 "binding_mode": "corrupted",
                 "valid": false,
@@ -948,8 +1134,29 @@ impl BuiltinVoice {
         let db = self.host.db.lock().ok()?;
         match inspect_slot_binding(&db, slot) {
             Ok(SlotBindingInspection::RegistryRef {
-                model_id, valid, ..
-            }) => Some(valid.then_some(model_id)),
+                protocol,
+                model_id,
+                extras,
+                valid,
+                ..
+            }) => {
+                let ready = valid
+                    && (slot != ModelSlotKind::VoiceTts
+                        || registry_tts_extras_ready(protocol, &model_id, &extras).is_ok());
+                Some(ready.then(|| {
+                    if slot == ModelSlotKind::VoiceTts {
+                        let voice = extras
+                            .voice
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                            .unwrap_or_else(|| default_registry_tts_voice(protocol));
+                        registry_tts_model_tag(protocol, &model_id, voice)
+                    } else {
+                        model_id
+                    }
+                }))
+            }
             Ok(SlotBindingInspection::Uninitialized)
             | Ok(SlotBindingInspection::LegacyStandalone { .. }) => None,
             Err(_) => Some(None),
@@ -996,7 +1203,17 @@ impl BuiltinVoice {
             return Some(false);
         };
         match inspect_slot_binding(&db, slot) {
-            Ok(SlotBindingInspection::RegistryRef { valid, .. }) => Some(valid),
+            Ok(SlotBindingInspection::RegistryRef {
+                protocol,
+                model_id,
+                extras,
+                valid,
+                ..
+            }) => Some(
+                valid
+                    && (slot != ModelSlotKind::VoiceTts
+                        || registry_tts_extras_ready(protocol, &model_id, &extras).is_ok()),
+            ),
             Ok(SlotBindingInspection::Uninitialized)
             | Ok(SlotBindingInspection::LegacyStandalone { .. }) => None,
             Err(_) => Some(false),
@@ -1049,6 +1266,7 @@ impl BuiltinVoice {
                 enabled: false,
                 has_key: false,
                 voice: None,
+                prompt_text: None,
                 speed_bits: None,
                 fallback: None,
                 outbound_ok: false,
@@ -1073,6 +1291,16 @@ impl BuiltinVoice {
                 match outbound {
                     Ok(SlotResolution::UseLegacyStandalone) => (true, None, None, None, None),
                     Ok(SlotResolution::UseRegistry(target)) => {
+                        let tts_extra_err = (slot == ModelSlotKind::VoiceTts)
+                            .then(|| {
+                                registry_tts_extras_ready(
+                                    target.outbound.protocol,
+                                    &target.model_id,
+                                    &target.extras,
+                                )
+                                .err()
+                            })
+                            .flatten();
                         let fb_fp = target.fallback.as_ref().map(|fb_ref| {
                             let fb_rec = laser_runtime::provider_registry::read_provider_record(
                                 &db,
@@ -1113,9 +1341,9 @@ impl BuiltinVoice {
                             })
                         });
                         (
-                            true,
+                            tts_extra_err.is_none(),
                             Some(target.outbound.effective_url),
-                            None,
+                            tts_extra_err.map(|_| "missing_or_invalid_tts_voice".to_owned()),
                             Some((
                                 target.outbound.base_url,
                                 scope_fingerprint_string(&target.outbound.binding_scope),
@@ -1139,6 +1367,7 @@ impl BuiltinVoice {
                     enabled: false,
                     has_key: false,
                     voice: None,
+                    prompt_text: None,
                     speed_bits: None,
                     fallback: None,
                     outbound_ok,
@@ -1156,6 +1385,7 @@ impl BuiltinVoice {
                     enabled: false,
                     has_key: false,
                     voice: None,
+                    prompt_text: None,
                     speed_bits: None,
                     fallback: None,
                     outbound_ok,
@@ -1232,6 +1462,7 @@ impl BuiltinVoice {
                         enabled,
                         has_key,
                         voice: extras.voice,
+                        prompt_text: extras.prompt_text,
                         speed_bits: extras.speed.map(f32::to_bits),
                         fallback: fb,
                         outbound_ok,
@@ -1250,6 +1481,7 @@ impl BuiltinVoice {
                     enabled: false,
                     has_key: false,
                     voice: None,
+                    prompt_text: None,
                     speed_bits: None,
                     fallback: None,
                     outbound_ok: false,

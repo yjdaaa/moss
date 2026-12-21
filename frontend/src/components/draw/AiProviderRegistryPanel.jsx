@@ -27,6 +27,9 @@ import {
   isRegistryConflict,
   localGatewayPresetInfo,
   previewLegacyImport,
+  protocolIsKeyless,
+  protocolSupportsHttpTest,
+  protocolUsesStaticModelPresets,
   providerScopeMayHaveChanged,
   rankSlotModelCandidates,
   refreshAiProviderModels,
@@ -65,6 +68,9 @@ const QUICK_VENDOR_PICKS = Object.freeze([
   { id: "gemini", label: "Gemini", defaultName: "Google Gemini" },
   { id: "openai", label: "OpenAI", defaultName: "OpenAI" },
   { id: "siliconflow", label: "硅基流动", defaultName: "硅基流动" },
+  { id: "doubao", label: "豆包语音", defaultName: "豆包语音" },
+  { id: "edge_tts", label: "Edge 朗读", defaultName: "Edge 在线朗读" },
+  { id: "gpt_sovits", label: "自建克隆", defaultName: "自建声音克隆" },
   { id: "magpie", label: "Magpie", defaultName: "本机 Magpie" },
   { id: "ollama", label: "Ollama", defaultName: "本机 Ollama" },
   { id: "one_api", label: "One API", defaultName: "本机 One API" },
@@ -106,6 +112,12 @@ function defaultVendorAndRegionForProtocol(protocol, gatewayPreset = "") {
       return { vendor_id: "dashscope", region_id: "cn_beijing" };
     case "gemini_native":
       return { vendor_id: "gemini", region_id: "default" };
+    case "doubao_ws":
+      return { vendor_id: "doubao", region_id: "default" };
+    case "edge_tts":
+      return { vendor_id: "edge_tts", region_id: "default" };
+    case "gpt_sovits":
+      return { vendor_id: "gpt_sovits", region_id: "loopback" };
     case "local_gateway": {
       const preset = gatewayPreset || "ollama";
       return { vendor_id: preset, region_id: "loopback" };
@@ -117,6 +129,15 @@ function defaultVendorAndRegionForProtocol(protocol, gatewayPreset = "") {
 }
 
 function resolveKeyPlaceholder(vendor, protoInfo, regionId = "") {
+  if (protoInfo?.id === "doubao_ws" || vendor?.id === "doubao") {
+    return "API Key 或旧版 APPID:Token";
+  }
+  if (protoInfo?.id === "edge_tts" || vendor?.id === "edge_tts") {
+    return "免密钥，无需填写";
+  }
+  if (protoInfo?.id === "gpt_sovits" || vendor?.id === "gpt_sovits") {
+    return "免密可留空；如服务端开启鉴权再填 Token";
+  }
   if (vendor?.id === "dashscope" && regionId === "token_plan") {
     return "sk-sp-...";
   }
@@ -177,6 +198,7 @@ function slotDraftFromBinding(binding) {
       image_dialect: binding.extras?.image_dialect || "auto",
       voice: binding.extras?.voice || "",
       speed: binding.extras?.speed != null ? String(binding.extras.speed) : "",
+      prompt_text: binding.extras?.prompt_text || "",
       fallback_provider_id: binding.fallback?.provider_id || "",
       fallback_model_id: binding.fallback?.model_id || "",
       fallback_cloud_egress_confirmed: Boolean(binding.fallback?.cloud_egress_confirmed),
@@ -190,10 +212,41 @@ function slotDraftFromBinding(binding) {
     image_dialect: "auto",
     voice: "",
     speed: "",
+    prompt_text: "",
     fallback_provider_id: "",
     fallback_model_id: "",
     fallback_cloud_egress_confirmed: false,
   };
+}
+
+function nextModelForVoiceProtocolSwitch(slotId, prevProtocol, nextProtocol, curModel) {
+  const trimmed = String(curModel || "").trim();
+  const voiceSpecial = new Set(["edge_tts", "doubao_ws", "gpt_sovits"]);
+  if (slotId === "voice_tts") {
+    if (nextProtocol === "edge_tts") {
+      return !trimmed || prevProtocol !== "edge_tts" ? "edge-tts" : null;
+    }
+    if (nextProtocol === "gpt_sovits") {
+      return !trimmed || (prevProtocol !== "gpt_sovits" && trimmed !== "gpt-sovits" && trimmed !== "indextts")
+        ? "gpt-sovits"
+        : null;
+    }
+    if (nextProtocol === "doubao_ws") {
+      return !trimmed || prevProtocol !== "doubao_ws" ? "seed-tts-2.0" : null;
+    }
+    if (voiceSpecial.has(prevProtocol)) {
+      return "";
+    }
+  }
+  if (slotId === "voice_asr") {
+    if (nextProtocol === "doubao_ws") {
+      return !trimmed || prevProtocol !== "doubao_ws" ? "volc.bigasr.sauc.duration" : null;
+    }
+    if (prevProtocol === "doubao_ws") {
+      return "";
+    }
+  }
+  return null;
 }
 
 const CATALOG_PAGE_SIZE = 50;
@@ -565,9 +618,12 @@ export function AiProviderRegistryPanel({
     const baseUrl = vendor
       ? pickVendorDefaultBaseUrl(vendor, regionId)
       : info.defaultBaseUrl;
-    const keyReq = info.allowsOptionalKey
-      ? (presetInfo ? presetInfo.defaultKeyRequirement : "optional")
-      : "required";
+    const isKeylessProto = protocolIsKeyless(info.id);
+    const keyReq = isKeylessProto
+      ? "optional"
+      : info.allowsOptionalKey
+        ? (presetInfo ? presetInfo.defaultKeyRequirement : "optional")
+        : "required";
 
     setDraft((prev) => {
       const shouldFillName = !prev.name.trim() || prev.name_auto;
@@ -582,7 +638,7 @@ export function AiProviderRegistryPanel({
         gateway_preset: gatewayPreset,
         base_url: baseUrl,
         key_requirement: keyReq,
-        api_key: preserveKey,
+        api_key: isKeylessProto ? "" : preserveKey,
       };
     });
     setErrorMsg("");
@@ -693,6 +749,7 @@ export function AiProviderRegistryPanel({
         : { vendor_id: "", region_id: "" };
       const nextVendor = vr.vendor_id ? findCatalogVendor(effectiveCatalog, vr.vendor_id) : null;
       const nextDefaultUrl = (nextVendor && pickVendorDefaultBaseUrl(nextVendor, vr.region_id)) || info.defaultBaseUrl;
+      const isKeylessProto = protocolIsKeyless(info.id);
       return {
         ...prev,
         vendor_id: vr.vendor_id,
@@ -700,11 +757,15 @@ export function AiProviderRegistryPanel({
         protocol: info.id,
         gateway_preset: nextGatewayPreset,
         base_url: shouldReplaceDefaultUrl ? nextDefaultUrl : prev.base_url,
-        key_requirement: info.allowsOptionalKey
-          ? (editingId === "new" ? "optional" : prev.key_requirement)
-          : "required",
+        key_requirement: isKeylessProto
+          ? "optional"
+          : info.allowsOptionalKey
+            ? (editingId === "new" ? "optional" : prev.key_requirement)
+            : "required",
         api_key: "",
-        key_action: editingExisting?.has_key ? "set" : prev.key_action,
+        key_action: editingExisting?.has_key
+          ? (isKeylessProto ? "clear" : "set")
+          : prev.key_action,
       };
     });
   };
@@ -775,7 +836,10 @@ export function AiProviderRegistryPanel({
       setErrorMsg("TypeSafe 官方直连地址须为 https://api.typesafe.ai/v1（仅支持官方 HTTPS 443 端口）");
       return;
     }
-    const keyReq = protoInfo.allowsOptionalKey ? draft.key_requirement : "required";
+    const isKeylessProto = protocolIsKeyless(draft.protocol);
+    const keyReq = isKeylessProto
+      ? "optional"
+      : (protoInfo.allowsOptionalKey ? draft.key_requirement : "required");
     const gatewayPreset = draft.protocol === "local_gateway" ? (draft.gateway_preset || "custom_loopback") : null;
     const validVendor = findCatalogVendor(effectiveCatalog, draft.vendor_id);
     const urlHit = matchVendorByUrl(effectiveCatalog, baseUrl);
@@ -796,7 +860,7 @@ export function AiProviderRegistryPanel({
     }
 
     if (editingId === "new") {
-      const apiKey = draft.api_key.trim();
+      const apiKey = isKeylessProto ? "" : draft.api_key.trim();
       if (keyReq === "required" && !apiKey) {
         setErrorMsg("请填写 API Key");
         return;
@@ -851,7 +915,9 @@ export function AiProviderRegistryPanel({
 
     // 严格按当前 key_action 构造请求，绝不依据残留 draft.api_key 推断覆盖用户选择
     let keyActionObj;
-    if (draft.key_action === "clear") {
+    if (isKeylessProto) {
+      keyActionObj = editingExisting?.has_key ? { action: "clear" } : { action: "keep" };
+    } else if (draft.key_action === "clear") {
       keyActionObj = { action: "clear" };
     } else if (draft.key_action === "set") {
       const apiKey = draft.api_key.trim();
@@ -911,14 +977,20 @@ export function AiProviderRegistryPanel({
   });
 
   const testDraftConnection = () => run("test-draft", async () => {
+    if (!protocolSupportsHttpTest(draft.protocol)) {
+      setErrorMsg("该协议不支持 HTTP 测试连接，保存后读取内置预设并绑定到语音功能即可试听验证");
+      return;
+    }
     const baseUrl = draft.base_url.trim();
     if (draft.protocol === "typesafe" && !isTypeSafeHttpsUrl(baseUrl)) {
       setErrorMsg("TypeSafe 官方直连地址须为 https://api.typesafe.ai/v1（仅支持官方 HTTPS 443 端口）");
       return;
     }
-    const keyReq = protoInfo.allowsOptionalKey ? draft.key_requirement : "required";
+    const keyReq = protocolIsKeyless(draft.protocol)
+      ? "optional"
+      : (protoInfo.allowsOptionalKey ? draft.key_requirement : "required");
     // 编辑已有账号且未处于「填写新密钥」模式时，绝不携带隐藏的 draft.api_key 外发
-    const draftKey = (editingId === "new" || draft.key_action === "set")
+    const draftKey = !protocolIsKeyless(draft.protocol) && (editingId === "new" || draft.key_action === "set")
       ? (draft.api_key.trim() || null)
       : null;
     const res = await testAiProvider({
@@ -939,6 +1011,10 @@ export function AiProviderRegistryPanel({
   });
 
   const testSavedProvider = (provider) => run(`test-${provider.id}`, async () => {
+    if (!protocolSupportsHttpTest(provider.protocol)) {
+      setErrorMsg(`「${provider.name}」不支持 HTTP 测试连接`);
+      return;
+    }
     const res = await testAiProvider({ provider_id: provider.id });
     if (!res.ok || !res.data?.success) {
       setErrorMsg(`测试「${provider.name}」失败：${aiProviderErrorMessage(res)}`);
@@ -1000,8 +1076,13 @@ export function AiProviderRegistryPanel({
     setCatalogProviderId(provider.id);
     setCatalogSearch("");
     setCatalogPage(1);
+    if (provider.protocol === "edge_tts" || provider.protocol === "gpt_sovits" || provider.protocol === "doubao_ws") {
+      setManualModelCaps(["tts"]);
+    }
     setMessage(
-      `「${provider.name}」已刷新 ${r.discovered_count ?? 0} 个模型${r.partial_refresh ? "（仅拉取到部分页面，原有模型已保留）" : ""}`,
+      protocolUsesStaticModelPresets(provider.protocol)
+        ? `「${provider.name}」已读取 ${r.discovered_count ?? 0} 个内置预设模型`
+        : `「${provider.name}」已刷新 ${r.discovered_count ?? 0} 个模型${r.partial_refresh ? "（仅拉取到部分页面，原有模型已保留）" : ""}`,
     );
     await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
   });
@@ -1111,6 +1192,16 @@ export function AiProviderRegistryPanel({
         patch.model_id = DEFAULT_JEV_MODEL;
       }
     }
+    const prevProv = curSlotDraft.provider_id ? selectProviderById(providers, curSlotDraft.provider_id) : null;
+    const nextVoiceModel = nextModelForVoiceProtocolSwitch(
+      slotId,
+      prevProv?.protocol || "",
+      protocol,
+      curSlotDraft.model_id,
+    );
+    if (nextVoiceModel !== null) {
+      patch.model_id = nextVoiceModel;
+    }
     updateSlotDraft(slotId, patch);
     setPostSaveGuide(null);
     setActiveView("slots");
@@ -1181,6 +1272,21 @@ export function AiProviderRegistryPanel({
             return;
           }
           extras.speed = parsedSpeed;
+        }
+        if (def.id === "voice_tts" && target.protocol === "gpt_sovits") {
+          const rawPromptText = String(sd.prompt_text || "");
+          const promptTextVal = rawPromptText.trim();
+          if (/[\u0000-\u001f\u007f-\u009f]/.test(rawPromptText)) {
+            setErrorMsg("参考原话不能包含控制字符");
+            return;
+          }
+          if ([...promptTextVal].length > 500) {
+            setErrorMsg("参考原话不能超过 500 个字符");
+            return;
+          }
+          if (promptTextVal) {
+            extras.prompt_text = promptTextVal;
+          }
         }
       }
       const supportsFallback = slotAllowsFallback(def.id, effectiveCatalog);
@@ -1622,7 +1728,7 @@ export function AiProviderRegistryPanel({
                   {!hasInnerSpace && trimmedKey.length >= 4 && suggested.length === 0 ? (
                     <div className="ai-registry-cap-row" id="ai-reg-key-manual-vendors">
                       <span className="draw-ai-muted">未匹配固定前缀，请点选目标厂商：</span>
-                      {vendorPicks.filter((item) => !["magpie", "ollama", "custom_loopback"].includes(item.id)).map((item) => (
+                      {vendorPicks.filter((item) => !["magpie", "ollama", "custom_loopback", "edge_tts"].includes(item.id)).map((item) => (
                         <button
                           key={item.id}
                           type="button"
@@ -1796,36 +1902,44 @@ export function AiProviderRegistryPanel({
                       onChange={(e) => updateDraftBaseUrl(e.target.value)}
                     />
                   </label>
-                  {editingExisting ? (
-                    <label className="draw-ai-field">
-                      <span>密钥处理方式</span>
-                      <select
-                        className="select-input"
-                        id="ai-reg-key-action"
-                        value={draft.key_action}
-                        onChange={(e) => updateDraftKeyAction(e.target.value)}
-                      >
-                        <option value="keep" disabled={Boolean(editingExisting.has_key && scopeChanged)}>保留原密钥（改地址或服务类型时不可用）</option>
-                        <option value="set">填写新密钥</option>
-                        {editingExisting.has_key || protoInfo.allowsOptionalKey ? (
-                          <option value="clear">{protoInfo.allowsOptionalKey ? "清空密钥（同时允许免密）" : "清空已存密钥"}</option>
-                        ) : null}
-                      </select>
-                    </label>
-                  ) : null}
-                  {editingId === "new" || draft.key_action === "set" ? (
-                    <label className={`draw-ai-field${editingExisting ? "" : " is-wide"}`}>
-                      <span>API Key</span>
-                      <input
-                        type="password"
-                        id="ai-reg-api-key"
-                        autoComplete="new-password"
-                        value={draft.api_key}
-                        placeholder={keyPlaceholder}
-                        onChange={(e) => setDraft((p) => ({ ...p, api_key: e.target.value }))}
-                      />
-                    </label>
-                  ) : null}
+                  {protocolIsKeyless(draft.protocol) ? (
+                    <p className="draw-ai-muted is-wide" id="ai-reg-keyless-note">
+                      微软 Edge 在线朗读免密钥，无需填写 API Key。
+                    </p>
+                  ) : (
+                    <>
+                      {editingExisting ? (
+                        <label className="draw-ai-field">
+                          <span>密钥处理方式</span>
+                          <select
+                            className="select-input"
+                            id="ai-reg-key-action"
+                            value={draft.key_action}
+                            onChange={(e) => updateDraftKeyAction(e.target.value)}
+                          >
+                            <option value="keep" disabled={Boolean(editingExisting.has_key && scopeChanged)}>保留原密钥（改地址或服务类型时不可用）</option>
+                            <option value="set">填写新密钥</option>
+                            {editingExisting.has_key || protoInfo.allowsOptionalKey ? (
+                              <option value="clear">{protoInfo.allowsOptionalKey ? "清空密钥（同时允许免密）" : "清空已存密钥"}</option>
+                            ) : null}
+                          </select>
+                        </label>
+                      ) : null}
+                      {editingId === "new" || draft.key_action === "set" ? (
+                        <label className={`draw-ai-field${editingExisting ? "" : " is-wide"}`}>
+                          <span>API Key</span>
+                          <input
+                            type="password"
+                            id="ai-reg-api-key"
+                            autoComplete="new-password"
+                            value={draft.api_key}
+                            placeholder={keyPlaceholder}
+                            onChange={(e) => setDraft((p) => ({ ...p, api_key: e.target.value }))}
+                          />
+                        </label>
+                      ) : null}
+                    </>
+                  )}
                 </div>
                 {dashscopeSuggestion ? (
                   <div className="wb-stale-notice" id="ai-reg-dashscope-compat-hint" role="note">
@@ -1854,7 +1968,7 @@ export function AiProviderRegistryPanel({
                     </button>
                   </div>
                 ) : null}
-                {protoInfo.allowsOptionalKey ? (
+                {protoInfo.allowsOptionalKey && !protocolIsKeyless(draft.protocol) ? (
                   <label className="checkbox-row draw-label">
                     <input
                       type="checkbox"
@@ -1862,7 +1976,9 @@ export function AiProviderRegistryPanel({
                       checked={draft.key_requirement === "optional"}
                       onChange={(e) => setDraft((p) => ({ ...p, key_requirement: e.target.checked ? "optional" : "required" }))}
                     />
-                    未填密钥时允许本机匿名调用（已存密钥仍会随请求发送）
+                    {draft.protocol === "gpt_sovits"
+                      ? "未填密钥时允许免密调用（已存密钥仍会随请求发送）"
+                      : "未填密钥时允许本机匿名调用（已存密钥仍会随请求发送）"}
                   </label>
                 ) : null}
                 {draft.protocol === "typesafe" ? (
@@ -1870,7 +1986,7 @@ export function AiProviderRegistryPanel({
                     仅用于激光反馈分析与语音前置筛选（默认模型 jev-latest）；密钥只发往 api.typesafe.ai。
                   </p>
                 ) : null}
-                {requiresKeyResetOnScopeChange ? (
+                {!protocolIsKeyless(draft.protocol) && requiresKeyResetOnScopeChange ? (
                   <p className="wb-stale-notice" role="note">已修改服务类型或接口地址，旧密钥不能跨目标沿用，请改选“填写新密钥”或“清空密钥”。</p>
                 ) : null}
                 <label className="checkbox-row draw-label">
@@ -1890,14 +2006,28 @@ export function AiProviderRegistryPanel({
                     type="button"
                     id="ai-reg-save-btn"
                     className="primary-button"
-                    disabled={Boolean(busy) || requiresKeyResetOnScopeChange}
+                    disabled={Boolean(busy) || (!protocolIsKeyless(draft.protocol) && requiresKeyResetOnScopeChange)}
                     onClick={saveProvider}
                   >
                     {busy === "save-provider" ? "保存中…" : "保存账号"}
                   </button>
-                  <button type="button" id="ai-reg-test-draft-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={testDraftConnection}>
+                  <button
+                    type="button"
+                    id="ai-reg-test-draft-btn"
+                    className="btn btn-ghost"
+                    disabled={Boolean(busy) || !protocolSupportsHttpTest(draft.protocol)}
+                    title={!protocolSupportsHttpTest(draft.protocol) ? "该协议不支持 HTTP 测试连接" : undefined}
+                    onClick={testDraftConnection}
+                  >
                     {busy === "test-draft" ? "测试中…" : "测试连接"}
                   </button>
+                  <span className="draw-ai-muted" id="ai-reg-draft-test-note">
+                    {draft.protocol === "typesafe"
+                      ? "会发 1 次最小决策请求（可能产生极少量费用）"
+                      : !protocolSupportsHttpTest(draft.protocol)
+                        ? "不支持 HTTP 探测（保存后读取内置预设即可绑定）"
+                        : "仅发 1 次免费只读请求"}
+                  </span>
                 </div>
               </>
             ) : null}
@@ -1932,8 +2062,25 @@ export function AiProviderRegistryPanel({
                       </span>
                     </div>
                     <div className="draw-ai-actions">
-                      <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => testSavedProvider(provider)}>
-                        测试
+                      {provider.protocol === "typesafe" ? (
+                        <span className="ai-registry-item-meta" data-provider-test-note={provider.id}>
+                          测试会发 1 次最小决策请求（可能产生极少量费用）
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={Boolean(busy) || !protocolSupportsHttpTest(provider.protocol)}
+                        title={
+                          !protocolSupportsHttpTest(provider.protocol)
+                            ? "该协议不支持 HTTP 测试连接"
+                            : provider.protocol === "typesafe"
+                              ? "会发 1 次最小决策请求（可能产生极少量费用）"
+                              : undefined
+                        }
+                        onClick={() => testSavedProvider(provider)}
+                      >
+                        {protocolSupportsHttpTest(provider.protocol) ? "测试" : "不支持 HTTP 探测"}
                       </button>
                       <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => openEditForm(provider)}>
                         编辑
@@ -1952,7 +2099,9 @@ export function AiProviderRegistryPanel({
                   {isMoreOpen ? (
                     <div className="ai-registry-item-more">
                       <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => refreshModels(provider)}>
-                        刷新模型 ({modelCount})
+                        {protocolUsesStaticModelPresets(provider.protocol)
+                          ? `刷新模型 · 读取内置预设 (${modelCount})`
+                          : `刷新模型 (${modelCount})`}
                       </button>
                       <button
                         type="button"
@@ -1963,6 +2112,9 @@ export function AiProviderRegistryPanel({
                           setCatalogSearch("");
                           setCatalogPage(1);
                           setExpandedModelCapsId("");
+                          if (provider.protocol === "edge_tts" || provider.protocol === "gpt_sovits" || provider.protocol === "doubao_ws") {
+                            setManualModelCaps(["tts"]);
+                          }
                         }}
                       >
                         {isOpen ? "收起模型" : "模型目录"}
@@ -2129,7 +2281,11 @@ export function AiProviderRegistryPanel({
                 </>
               );
             })() : (
-              <p className="draw-ai-muted">列表为空，点账号「更多 → 刷新模型」，或在上方手动添加模型 ID。</p>
+              <p className="draw-ai-muted">
+                {protocolUsesStaticModelPresets(catalogProvider.protocol)
+                  ? "列表为空，点账号「更多 → 刷新模型 · 读取内置预设」，或在上方手动添加模型 ID。"
+                  : "列表为空，点账号「更多 → 刷新模型」，或在上方手动添加模型 ID。"}
+              </p>
             )}
           </section>
         ) : null}
@@ -2255,6 +2411,17 @@ export function AiProviderRegistryPanel({
                                       patch.model_id = DEFAULT_JEV_MODEL;
                                     }
                                   }
+                                  if (nextProv) {
+                                    const nextVoiceModel = nextModelForVoiceProtocolSwitch(
+                                      def.id,
+                                      selectedProv?.protocol || "",
+                                      nextProv.protocol,
+                                      sd.model_id,
+                                    );
+                                    if (nextVoiceModel !== null) {
+                                      patch.model_id = nextVoiceModel;
+                                    }
+                                  }
                                   updateSlotDraft(def.id, patch);
                                 }}
                               >
@@ -2329,6 +2496,15 @@ export function AiProviderRegistryPanel({
                             selectedProv?.protocol === "dashscope"
                             && isDashscopeMultimodalTtsModel(sd.model_id),
                           );
+                          const voicePlaceholder = selectedProv?.protocol === "dashscope"
+                            ? "音色（默认 Cherry）"
+                            : selectedProv?.protocol === "doubao_ws"
+                              ? "音色（如 zh_female_vv_uranus_bigtts）"
+                              : selectedProv?.protocol === "edge_tts"
+                                ? "音色（如 zh-CN-XiaoxiaoNeural）"
+                                : selectedProv?.protocol === "gpt_sovits"
+                                  ? "服务端参考音频路径（IndexTTS 可填 default）"
+                                  : "音色（默认 alloy）";
                           return (
                             <>
                               <div className="ai-registry-slot-controls">
@@ -2336,7 +2512,7 @@ export function AiProviderRegistryPanel({
                                   type="text"
                                   id={`ai-slot-voice-${def.id}`}
                                   value={sd.voice || ""}
-                                  placeholder={selectedProv?.protocol === "dashscope" ? "音色（默认 Cherry）" : "音色（默认 alloy）"}
+                                  placeholder={voicePlaceholder}
                                   disabled={Boolean(busy)}
                                   onChange={(e) => updateSlotDraft(def.id, { voice: e.target.value })}
                                 />
@@ -2353,6 +2529,23 @@ export function AiProviderRegistryPanel({
                                   onChange={(e) => updateSlotDraft(def.id, { speed: e.target.value })}
                                 />
                               </div>
+                              {def.id === "voice_tts" && selectedProv?.protocol === "gpt_sovits" ? (
+                                <div className="ai-registry-slot-controls">
+                                  <input
+                                    type="text"
+                                    id={`ai-slot-prompt-text-${def.id}`}
+                                    aria-label="参考原话"
+                                    value={sd.prompt_text || ""}
+                                    placeholder={
+                                      String(sd.model_id || "").trim().toLowerCase() === "indextts"
+                                        ? "参考原话（可选，IndexTTS 可留空）"
+                                        : "参考原话（可选，填参考音频里说的那句话）"
+                                    }
+                                    disabled={Boolean(busy)}
+                                    onChange={(e) => updateSlotDraft(def.id, { prompt_text: e.target.value })}
+                                  />
+                                </div>
+                              ) : null}
                               {ttsSpeedFixed ? (
                                 <p className="draw-ai-muted" id={`ai-slot-tts-note-${def.id}`} role="note">
                                   该模型仅支持系统音色，语速调节不生效，且不支持声音克隆。

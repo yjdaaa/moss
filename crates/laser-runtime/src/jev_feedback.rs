@@ -1065,7 +1065,12 @@ where
                             reusable_openrouter_llm_key_available: false,
                         })
                     }
-                    _ => Ok(JevFeedbackConfig {
+                    ProviderProtocolFamily::OpenAiCompat
+                    | ProviderProtocolFamily::DashScope
+                    | ProviderProtocolFamily::GeminiNative
+                    | ProviderProtocolFamily::DoubaoWs
+                    | ProviderProtocolFamily::EdgeTts
+                    | ProviderProtocolFamily::GptSovits => Ok(JevFeedbackConfig {
                         enabled,
                         source: JevFeedbackSource::Unconfigured,
                         endpoint: DEFAULT_JEV_ENDPOINT.to_owned(),

@@ -33,7 +33,7 @@ use crate::jev_feedback::{
 };
 
 use super::storage::{bump_revision_tx, evaluate_registry_lifecycle_conn};
-use super::verify::is_loopback_canonical_origin;
+use super::verify::{is_loopback_canonical_origin, validate_protocol_origin_policy};
 use super::{
     PROVIDER_SECRET_PREFIX, ProviderRegistryError, generate_random_hex,
     provider_api_key_secret_name, provider_binding_scope_secret_name, serialize_enum_str,
@@ -44,7 +44,7 @@ const PREVIEW_TTL_MS: u64 = 5 * 60 * 1000;
 const MAX_PENDING_PREVIEWS: usize = 16;
 
 /// Rank 1 对 `settings.json` 语音旧配置段的只读投影（附跨 crate 与真实 `moss-voice` 结构的一致性单测）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct LegacyVoiceProjection {
     pub llm_profiles: Vec<LegacyProfileEntry>,
     pub llm_active: Option<String>,
@@ -59,13 +59,19 @@ pub struct LegacyVoiceProjection {
     pub draw_ai: Option<LegacyDrawAiEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LegacyProfileEntry {
     pub id: String,
     pub name: String,
     pub kind: String,
     pub url: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub voice: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -97,6 +103,23 @@ const LEGACY_STRICT_STR_REASON: &str = "已损坏，已终止导入以防错误�
 
 fn legacy_corrupt_err(detail: String) -> ProviderRegistryError {
     ProviderRegistryError::CorruptedOrInconsistent(format!("旧配置 {detail}"))
+}
+
+fn expect_opt_f32(
+    obj: &Map<String, Value>,
+    key: &str,
+    ctx: &str,
+) -> Result<Option<f32>, ProviderRegistryError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(v) if v.is_finite() => Ok(Some(v as f32)),
+            _ => Err(legacy_corrupt_err(format!("{ctx}.{key} 数值越界"))),
+        },
+        Some(_) => Err(legacy_corrupt_err(format!(
+            "{ctx}.{key} 字段类型损坏（期望数字）"
+        ))),
+    }
 }
 
 fn parse_voice_section_profiles_checked(
@@ -151,12 +174,23 @@ fn parse_voice_section_profiles_checked(
             let model = expect_opt_str(provider_obj, "model", &ctx, legacy_corrupt_err)?
                 .unwrap_or("")
                 .to_owned();
+            let voice = expect_opt_str(provider_obj, "voice", &ctx, legacy_corrupt_err)?
+                .unwrap_or("")
+                .to_owned();
+            let prompt_text =
+                expect_opt_str(provider_obj, "prompt_text", &ctx, legacy_corrupt_err)?
+                    .unwrap_or("")
+                    .to_owned();
+            let speed = expect_opt_f32(provider_obj, "speed", &ctx)?;
             profiles.push(LegacyProfileEntry {
                 id: id.to_owned(),
                 name,
                 kind,
                 url,
                 model,
+                voice,
+                prompt_text,
+                speed,
             });
         }
     }
@@ -188,12 +222,22 @@ fn parse_voice_section_profiles_checked(
         let model = expect_opt_str(single, "model", &ctx, legacy_corrupt_err)?
             .unwrap_or("")
             .to_owned();
+        let voice = expect_opt_str(single, "voice", &ctx, legacy_corrupt_err)?
+            .unwrap_or("")
+            .to_owned();
+        let prompt_text = expect_opt_str(single, "prompt_text", &ctx, legacy_corrupt_err)?
+            .unwrap_or("")
+            .to_owned();
+        let speed = expect_opt_f32(single, "speed", &ctx)?;
         profiles.push(LegacyProfileEntry {
             id: "default".to_owned(),
             name: String::new(),
             kind,
             url,
             model,
+            voice,
+            prompt_text,
+            speed,
         });
         return Ok((profiles, Some("default".to_owned())));
     }
@@ -431,18 +475,18 @@ impl LegacyVoiceProjection {
 }
 
 #[derive(Debug, Clone)]
-struct ScannedLegacyItem {
-    source_tag: String,
-    suggested_name: String,
-    protocol: ProviderProtocolFamily,
-    gateway_preset: Option<LocalGatewayPreset>,
-    base_url: String,
-    binding_scope: CredentialBindingScope,
-    key_requirement: KeyRequirement,
-    key_owner_class: &'static str,
-    api_key: Option<String>,
-    api_key_sha256: Option<String>,
-    models: Vec<String>,
+pub(crate) struct ScannedLegacyItem {
+    pub(crate) source_tag: String,
+    pub(crate) suggested_name: String,
+    pub(crate) protocol: ProviderProtocolFamily,
+    pub(crate) gateway_preset: Option<LocalGatewayPreset>,
+    pub(crate) base_url: String,
+    pub(crate) binding_scope: CredentialBindingScope,
+    pub(crate) key_requirement: KeyRequirement,
+    pub(crate) key_owner_class: &'static str,
+    pub(crate) api_key: Option<String>,
+    pub(crate) api_key_sha256: Option<String>,
+    pub(crate) models: Vec<String>,
 }
 
 fn sha256_hex(input: &str) -> String {
@@ -452,14 +496,34 @@ fn sha256_hex(input: &str) -> String {
 }
 
 fn infer_protocol_for_voice_entry(
+    section: &str,
     kind: &str,
     url: &str,
 ) -> Option<(ProviderProtocolFamily, Option<LocalGatewayPreset>)> {
+    if kind.starts_with("local_") || kind == "local" || kind == "colab" {
+        return None;
+    }
     match kind {
-        // 仅导入 HTTP 协议族；免费 Edge / 豆包流式 WS / 自建 GptSovits 保留在 LegacyStandalone
-        "edge" | "doubao" | "gpt_sovits" => return None,
-        "dashscope" => return Some((ProviderProtocolFamily::DashScope, None)),
+        "doubao" => {
+            return matches!(section, "asr" | "tts")
+                .then_some((ProviderProtocolFamily::DoubaoWs, None));
+        }
+        "edge" => {
+            return (section == "tts").then_some((ProviderProtocolFamily::EdgeTts, None));
+        }
+        "gpt_sovits" => {
+            return (section == "tts").then_some((ProviderProtocolFamily::GptSovits, None));
+        }
+        "dashscope" => {
+            if url.trim().is_empty() {
+                return None;
+            }
+            return Some((ProviderProtocolFamily::DashScope, None));
+        }
         _ => {}
+    }
+    if url.trim().is_empty() {
+        return None;
     }
     let cleaned = moss_ai_protocol::url::base_service_url(url);
     if is_openrouter_https_url(&cleaned) {
@@ -491,6 +555,72 @@ fn infer_protocol_for_voice_entry(
         return Some((ProviderProtocolFamily::DashScope, None));
     }
     Some((ProviderProtocolFamily::OpenAiCompat, None))
+}
+
+fn normalize_voice_entry_base_url(
+    section: &str,
+    protocol: ProviderProtocolFamily,
+    raw_url: &str,
+) -> String {
+    match protocol {
+        ProviderProtocolFamily::DoubaoWs => {
+            let cleaned = moss_ai_protocol::url::clean_scheme_and_whitespace(raw_url);
+            if cleaned.is_empty() {
+                if section == "tts" {
+                    "wss://openspeech.bytedance.com/api/v3/tts/bidirection".to_owned()
+                } else {
+                    ProviderProtocolFamily::DoubaoWs
+                        .default_base_url()
+                        .to_owned()
+                }
+            } else {
+                cleaned
+            }
+        }
+        ProviderProtocolFamily::EdgeTts => {
+            let cleaned = moss_ai_protocol::url::clean_scheme_and_whitespace(raw_url);
+            if cleaned.is_empty() {
+                ProviderProtocolFamily::EdgeTts
+                    .default_base_url()
+                    .to_owned()
+            } else {
+                cleaned
+            }
+        }
+        ProviderProtocolFamily::GptSovits => {
+            let cleaned = moss_ai_protocol::url::clean_scheme_and_whitespace(raw_url);
+            if cleaned.is_empty() {
+                ProviderProtocolFamily::GptSovits
+                    .default_base_url()
+                    .to_owned()
+            } else {
+                cleaned
+                    .strip_suffix("/tts")
+                    .unwrap_or(&cleaned)
+                    .trim_end_matches('/')
+                    .to_owned()
+            }
+        }
+        _ => moss_ai_protocol::url::base_service_url(raw_url),
+    }
+}
+
+pub(crate) fn effective_voice_entry_model<'a>(
+    section: &str,
+    protocol: ProviderProtocolFamily,
+    raw_model: &'a str,
+) -> &'a str {
+    let trimmed = raw_model.trim();
+    if !trimmed.is_empty() {
+        return trimmed;
+    }
+    match (section, protocol) {
+        ("asr", ProviderProtocolFamily::DoubaoWs) => "volc.bigasr.sauc.duration",
+        ("tts", ProviderProtocolFamily::DoubaoWs) => "seed-tts-2.0",
+        ("tts", ProviderProtocolFamily::EdgeTts) => "edge-tts",
+        ("tts", ProviderProtocolFamily::GptSovits) => "gpt-sovits",
+        _ => "",
+    }
 }
 
 fn get_secret_non_empty_conn(
@@ -584,6 +714,9 @@ fn display_name_for_candidate(
         ProviderProtocolFamily::GeminiNative => "Google Gemini",
         ProviderProtocolFamily::LocalGateway => "本机网关",
         ProviderProtocolFamily::OpenAiCompat => "OpenAI 兼容",
+        ProviderProtocolFamily::DoubaoWs => "豆包流式",
+        ProviderProtocolFamily::EdgeTts => "微软 Edge 朗读",
+        ProviderProtocolFamily::GptSovits => "自建声音克隆",
     };
     let host = scope
         .canonical_origin
@@ -591,7 +724,12 @@ fn display_name_for_candidate(
         .map(|(_, r)| r)
         .unwrap_or(fallback_tag);
     let combined = format!("{label} ({host})");
-    combined.chars().take(40).collect()
+    combined
+        .chars()
+        .take(40)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// 将旧 Jev 配置中保存的完整决策操作端点（`/api/alpha/decisions`、`/v1/systemone`、`/decisions`、`/systemone`）
@@ -644,7 +782,7 @@ fn normalize_legacy_jev_base_url(protocol: ProviderProtocolFamily, raw_url: &str
     }
 }
 
-fn scan_legacy_items(
+pub(crate) fn scan_legacy_items(
     conn: &rusqlite::Connection,
     root: &Map<String, Value>,
 ) -> Result<(LegacyVoiceProjection, Vec<ScannedLegacyItem>), ProviderRegistryError> {
@@ -710,29 +848,44 @@ fn scan_legacy_items(
         }
     }
 
-    // 2. voice.builtin_models (llm / asr / tts)
+    // 2. voice.builtin_models (llm / asr / tts，含 doubao / edge / gpt_sovits)
     for (section, profiles, active) in [
         ("llm", &proj.llm_profiles, proj.llm_active.as_deref()),
         ("asr", &proj.asr_profiles, proj.asr_active.as_deref()),
         ("tts", &proj.tts_profiles, proj.tts_active.as_deref()),
     ] {
         for p in profiles {
-            if p.url.trim().is_empty() {
-                continue;
-            }
-            let Some((protocol, gateway_preset)) = infer_protocol_for_voice_entry(&p.kind, &p.url)
+            let Some((protocol, gateway_preset)) =
+                infer_protocol_for_voice_entry(section, &p.kind, &p.url)
             else {
                 continue;
             };
-            let normalized_base = moss_ai_protocol::url::base_service_url(&p.url);
+            let normalized_base = normalize_voice_entry_base_url(section, protocol, &p.url);
+            if normalized_base.is_empty() {
+                continue;
+            }
             let Ok(scope) = compute_binding_scope(protocol, &normalized_base) else {
                 continue;
             };
-            let (key, owner_class) = read_voice_profile_secret(conn, section, &p.id, active)?;
-            let mut models = Vec::new();
-            if !p.model.is_empty() && validate_model_id(&p.model).is_ok() {
-                models.push(p.model.clone());
+            if validate_protocol_origin_policy(protocol, &scope, &normalized_base).is_err() {
+                continue;
             }
+            // Edge TTS 为免密协议，绝不借用可能残留于 voice.tts.main 的其他服务商旧密钥
+            let (key, owner_class) = if protocol == ProviderProtocolFamily::EdgeTts {
+                (None, "none")
+            } else {
+                read_voice_profile_secret(conn, section, &p.id, active)?
+            };
+            let effective_model = effective_voice_entry_model(section, protocol, &p.model);
+            let mut models = Vec::new();
+            if !effective_model.is_empty() && validate_model_id(effective_model).is_ok() {
+                models.push(effective_model.to_owned());
+            }
+            let key_requirement = if protocol.allows_optional_key() {
+                KeyRequirement::Optional
+            } else {
+                KeyRequirement::Required
+            };
             let key_hash = key.as_deref().map(sha256_hex);
             items.push(ScannedLegacyItem {
                 source_tag: format!("voice.{section}.{}", p.id),
@@ -741,11 +894,7 @@ fn scan_legacy_items(
                 gateway_preset,
                 base_url: normalized_base,
                 binding_scope: scope,
-                key_requirement: if protocol == ProviderProtocolFamily::LocalGateway {
-                    KeyRequirement::Optional
-                } else {
-                    KeyRequirement::Required
-                },
+                key_requirement,
                 key_owner_class: owner_class,
                 api_key: key,
                 api_key_sha256: key_hash,
@@ -759,7 +908,8 @@ fn scan_legacy_items(
         if p.url.trim().is_empty() {
             continue;
         }
-        let Some((protocol, gateway_preset)) = infer_protocol_for_voice_entry("openai", &p.url)
+        let Some((protocol, gateway_preset)) =
+            infer_protocol_for_voice_entry("vision", "openai", &p.url)
         else {
             continue;
         };
@@ -767,6 +917,9 @@ fn scan_legacy_items(
         let Ok(scope) = compute_binding_scope(protocol, &normalized_base) else {
             continue;
         };
+        if validate_protocol_origin_policy(protocol, &scope, &normalized_base).is_err() {
+            continue;
+        }
         let (key, owner_class) =
             read_vision_profile_secret(conn, &p.id, proj.vision_active.as_deref())?;
         let mut models = Vec::new();
@@ -800,7 +953,8 @@ fn scan_legacy_items(
         if p.url.trim().is_empty() {
             continue;
         }
-        let Some((protocol, gateway_preset)) = infer_protocol_for_voice_entry("openai", &p.url)
+        let Some((protocol, gateway_preset)) =
+            infer_protocol_for_voice_entry("jev", "openai", &p.url)
         else {
             continue;
         };
@@ -808,6 +962,9 @@ fn scan_legacy_items(
         let Ok(scope) = compute_binding_scope(protocol, &normalized_base) else {
             continue;
         };
+        if validate_protocol_origin_policy(protocol, &scope, &normalized_base).is_err() {
+            continue;
+        }
         let (key, owner_class) =
             read_jev_profile_secret(conn, &p.id, &p.url, proj.jev_active.as_deref())?;
         if owner_class == "legacy_jev" {
@@ -864,18 +1021,18 @@ fn scan_legacy_items(
 }
 
 #[derive(Debug, Clone)]
-struct CandidateBlueprint {
-    candidate_id: String,
-    suggested_name: String,
-    protocol: ProviderProtocolFamily,
-    gateway_preset: Option<LocalGatewayPreset>,
-    base_url: String,
-    binding_scope: CredentialBindingScope,
-    key_requirement: KeyRequirement,
-    has_key: bool,
-    api_key: Option<String>,
-    sources: Vec<String>,
-    models: Vec<String>,
+pub(crate) struct CandidateBlueprint {
+    pub(crate) candidate_id: String,
+    pub(crate) suggested_name: String,
+    pub(crate) protocol: ProviderProtocolFamily,
+    pub(crate) gateway_preset: Option<LocalGatewayPreset>,
+    pub(crate) base_url: String,
+    pub(crate) binding_scope: CredentialBindingScope,
+    pub(crate) key_requirement: KeyRequirement,
+    pub(crate) has_key: bool,
+    pub(crate) api_key: Option<String>,
+    pub(crate) sources: Vec<String>,
+    pub(crate) models: Vec<String>,
 }
 
 /// 不含任何密钥与哈希的前端预览候选项。
@@ -941,7 +1098,7 @@ impl LegacyImportPreviewStore {
     }
 }
 
-fn cluster_and_fingerprint(
+pub(crate) fn cluster_and_fingerprint(
     proj: &LegacyVoiceProjection,
     items: Vec<ScannedLegacyItem>,
 ) -> (String, Vec<CandidateBlueprint>) {
@@ -1088,6 +1245,96 @@ pub fn preview_legacy_import(
     })
 }
 
+/// 在既有 SQLite 写事务内从单个聚类候选插入供应商记录及其绑定范围密钥指纹（供两步导入与启动自动迁移共用）。
+pub(crate) fn insert_candidate_provider_tx(
+    tx: &Transaction<'_>,
+    cand: &CandidateBlueprint,
+    now_ms: u64,
+) -> Result<String, ProviderRegistryError> {
+    let id = format!("prov_{}", generate_random_hex(8)?);
+    let auth_scheme = cand.protocol.auth_header_scheme();
+    let cleaned_key = if cand.protocol == ProviderProtocolFamily::EdgeTts {
+        None
+    } else {
+        match cand.api_key.as_deref() {
+            Some(k) if !k.trim().is_empty() => Some(validate_api_key(k)?),
+            _ => None,
+        }
+    };
+    let key_revision = u64::from(cleaned_key.is_some());
+    let scope_json = serde_json::to_string(&cand.binding_scope)
+        .map_err(|_| ProviderRegistryError::CorruptedOrInconsistent("绑定范围序列化失败".into()))?;
+    let models: Vec<ProviderModelEntry> = cand
+        .models
+        .iter()
+        .map(|mid| {
+            let inferred = moss_ai_protocol::capability::infer_from_model_id(mid);
+            ProviderModelEntry {
+                id: mid.clone(),
+                display_name: None,
+                source: ProviderModelSource::Manual,
+                detected_capabilities: inferred.capabilities,
+                supported_endpoints: inferred.endpoints,
+                provenance: if inferred.provenance == CapabilityProvenance::Unknown {
+                    CapabilityProvenance::Unknown
+                } else {
+                    inferred.provenance
+                },
+                capability_overrides: None,
+            }
+        })
+        .collect();
+    let models_json = serde_json::to_string(&models)
+        .map_err(|_| ProviderRegistryError::CorruptedOrInconsistent("模型目录序列化失败".into()))?;
+
+    let (vendor_id, region_id) = moss_ai_protocol::catalog::infer_vendor_and_region(
+        cand.protocol,
+        cand.gateway_preset,
+        &cand.base_url,
+    );
+
+    tx.execute(
+        "INSERT INTO ai_providers(
+             id, name, protocol, vendor_id, region_id, gateway_preset, enabled, base_url,
+             binding_scope_json, key_requirement, auth_header_scheme, key_revision,
+             models_json, created_at_ms, updated_at_ms
+         ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+        params![
+            id,
+            cand.suggested_name,
+            serialize_enum_str(&cand.protocol)?,
+            vendor_id,
+            region_id,
+            cand.gateway_preset
+                .as_ref()
+                .map(serialize_enum_str)
+                .transpose()?,
+            cand.base_url,
+            scope_json,
+            serialize_enum_str(&cand.key_requirement)?,
+            serialize_enum_str(&auth_scheme)?,
+            key_revision as i64,
+            models_json,
+            now_ms as i64,
+        ],
+    )?;
+
+    if let Some(ref key) = cleaned_key {
+        let now_secs = now_ms as f64 / 1000.0;
+        tx.execute(
+            "INSERT INTO app_secrets(name, value, updated_at) VALUES(?1, ?2, ?3)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![provider_api_key_secret_name(&id), key, now_secs],
+        )?;
+        tx.execute(
+            "INSERT INTO app_secrets(name, value, updated_at) VALUES(?1, ?2, ?3)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![provider_binding_scope_secret_name(&id), scope_json, now_secs],
+        )?;
+    }
+    Ok(id)
+}
+
 /// 步骤 2：幂等确认导入（只新建勾选的供应商记录，绝不自动切换任何槽位；快照变化返回 409 且写 0 条，断言 A04）。
 pub fn commit_legacy_import(
     db: &RuntimeDb,
@@ -1177,88 +1424,10 @@ pub fn commit_legacy_import(
     }
 
     let next_revision = bump_revision_tx(&tx, req.expected_registry_revision, now_ms)?;
-    let now_secs = now_ms as f64 / 1000.0;
     let mut created_provider_ids = Vec::with_capacity(selected.len());
 
     for cand in selected {
-        let id = format!("prov_{}", generate_random_hex(8)?);
-        let auth_scheme = cand.protocol.auth_header_scheme();
-        let cleaned_key = match cand.api_key.as_deref() {
-            Some(k) if !k.trim().is_empty() => Some(validate_api_key(k)?),
-            _ => None,
-        };
-        let key_revision = u64::from(cleaned_key.is_some());
-        let scope_json = serde_json::to_string(&cand.binding_scope).map_err(|_| {
-            ProviderRegistryError::CorruptedOrInconsistent("绑定范围序列化失败".into())
-        })?;
-        let models: Vec<ProviderModelEntry> = cand
-            .models
-            .iter()
-            .map(|mid| {
-                let inferred = moss_ai_protocol::capability::infer_from_model_id(mid);
-                ProviderModelEntry {
-                    id: mid.clone(),
-                    display_name: None,
-                    source: ProviderModelSource::Manual,
-                    detected_capabilities: inferred.capabilities,
-                    supported_endpoints: inferred.endpoints,
-                    provenance: if inferred.provenance == CapabilityProvenance::Unknown {
-                        CapabilityProvenance::Unknown
-                    } else {
-                        inferred.provenance
-                    },
-                    capability_overrides: None,
-                }
-            })
-            .collect();
-        let models_json = serde_json::to_string(&models).map_err(|_| {
-            ProviderRegistryError::CorruptedOrInconsistent("模型目录序列化失败".into())
-        })?;
-
-        let (vendor_id, region_id) = moss_ai_protocol::catalog::infer_vendor_and_region(
-            cand.protocol,
-            cand.gateway_preset,
-            &cand.base_url,
-        );
-
-        tx.execute(
-            "INSERT INTO ai_providers(
-                 id, name, protocol, vendor_id, region_id, gateway_preset, enabled, base_url,
-                 binding_scope_json, key_requirement, auth_header_scheme, key_revision,
-                 models_json, created_at_ms, updated_at_ms
-             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
-            params![
-                id,
-                cand.suggested_name,
-                serialize_enum_str(&cand.protocol)?,
-                vendor_id,
-                region_id,
-                cand.gateway_preset
-                    .as_ref()
-                    .map(serialize_enum_str)
-                    .transpose()?,
-                cand.base_url,
-                scope_json,
-                serialize_enum_str(&cand.key_requirement)?,
-                serialize_enum_str(&auth_scheme)?,
-                key_revision as i64,
-                models_json,
-                now_ms as i64,
-            ],
-        )?;
-
-        if let Some(ref key) = cleaned_key {
-            tx.execute(
-                "INSERT INTO app_secrets(name, value, updated_at) VALUES(?1, ?2, ?3)
-                 ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                params![provider_api_key_secret_name(&id), key, now_secs],
-            )?;
-            tx.execute(
-                "INSERT INTO app_secrets(name, value, updated_at) VALUES(?1, ?2, ?3)
-                 ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                params![provider_binding_scope_secret_name(&id), scope_json, now_secs],
-            )?;
-        }
+        let id = insert_candidate_provider_tx(&tx, &cand, now_ms)?;
         created_provider_ids.push(id);
     }
 

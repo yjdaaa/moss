@@ -64,8 +64,8 @@ fn sample_png_data_url(size: u32, shade: u8) -> String {
 
 #[derive(Clone, Debug)]
 pub(super) struct CapturedReq {
-    method: String,
-    path: String,
+    pub(super) method: String,
+    pub(super) path: String,
     headers: Vec<(String, String)>,
     body: String,
 }

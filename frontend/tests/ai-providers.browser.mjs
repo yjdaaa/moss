@@ -104,7 +104,7 @@ try {
   const upsertModelPayloads = [];
   const cleanupPayloads = [];
   let catalogHits = 0;
-  let allApiRequestsCount = 0;
+  const aiOutboundHits = [];
   const VALID_VENDOR_REGIONS = new Map(
     FALLBACK_AI_CATALOG.vendors.map((v) => [v.id, new Set((v.regions || []).map((r) => r.id))]),
   );
@@ -135,8 +135,16 @@ try {
     const url = new URL(req.url());
     const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     const body = () => JSON.parse(req.postData() || "{}");
-    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {
-      allApiRequestsCount += 1;
+    const isLoopback = url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]";
+    if (
+      !isLoopback
+      || url.pathname.startsWith("/api/ai/")
+      || url.pathname.startsWith("/api/ai-providers/")
+      || url.pathname.startsWith("/api/draw/ai-")
+      || url.pathname.startsWith("/api/jev/")
+      || url.pathname.startsWith("/v1/")
+    ) {
+      aiOutboundHits.push(`${req.method()} ${url.href}`);
     }
 
     if (url.pathname === "/api/ai-providers/catalog") {
@@ -178,7 +186,7 @@ try {
         registry.registry_revision += 1;
         const id = `p_${registry.providers.length + 1}`;
         const parsedUrl = new URL(b.base_url);
-        const port = parsedUrl.port || (parsedUrl.protocol === "https:" ? "443" : "80");
+        const port = parsedUrl.port || (parsedUrl.protocol === "https:" || parsedUrl.protocol === "wss:" ? "443" : "80");
         const scope = {
           protocol: b.protocol,
           canonical_origin: `${parsedUrl.protocol}//${parsedUrl.hostname}:${port}`,
@@ -1235,11 +1243,11 @@ try {
   await page.locator("#ai-reg-entry-key").click();
   await page.locator("#ai-reg-key-only-input").waitFor({ state: "visible" });
   assert.equal(await page.locator("#ai-reg-save-btn").count(), 0, "只粘 Key 确认厂商前严禁暴露保存/发网按钮");
-  const reqCountBeforePasteKey = allApiRequestsCount;
+  const reqCountBeforePasteKey = aiOutboundHits.length;
   await page.locator("#ai-reg-key-only-input").fill("sk-or-demo-key");
   await page.locator("#ai-reg-key-confirm-openrouter").waitFor({ state: "visible" });
   await page.waitForTimeout(80);
-  assert.equal(allApiRequestsCount, reqCountBeforePasteKey, "只粘 Key 确认厂商前必须 0 次联网请求");
+  assert.deepEqual(aiOutboundHits.slice(reqCountBeforePasteKey), [], "只粘 Key 确认厂商前必须 0 次 AI 或外网请求");
   await page.locator("#ai-reg-key-confirm-openrouter").click();
   assert.equal(await page.locator("#ai-reg-entry-vendor").getAttribute("aria-selected"), "true");
   assert.equal(await page.locator("#ai-reg-protocol").inputValue(), "openrouter");
@@ -1280,17 +1288,24 @@ try {
   await page.locator("#ai-reg-url-match-status").waitFor({ state: "visible" });
   assert.match((await page.locator("#ai-reg-url-match-status").textContent()) || "", /OpenAI 兼容.*仅发免费 \/models 校验/);
 
-  const reqCountBeforePasteUrl = allApiRequestsCount;
+  const reqCountBeforePasteUrl = aiOutboundHits.length;
   await page.locator("#ai-reg-url-only-input").fill("https://api.typesafe.ai/v1/systemone");
   assert.match((await page.locator("#ai-reg-url-match-status").textContent()) || "", /TypeSafe 官方直连/);
-  assert.equal(allApiRequestsCount, reqCountBeforePasteUrl, "只粘地址识别阶段必须纯离线 0 请求");
+  assert.deepEqual(aiOutboundHits.slice(reqCountBeforePasteUrl), [], "只粘地址识别阶段必须纯离线 0 次 AI 或外网请求");
+  const testHitsBeforeTypeSafe = draftTestPayloads.length;
   await page.locator("#ai-reg-url-apply-btn").click();
   assert.equal(await page.locator("#ai-reg-protocol").inputValue(), "typesafe");
   assert.equal(await page.locator("#ai-reg-base-url").inputValue(), "https://api.typesafe.ai/v1");
+  assert.equal(
+    (await page.locator("#ai-reg-draft-test-note").textContent()) || "",
+    "会发 1 次最小决策请求（可能产生极少量费用）",
+    "TypeSafe 测试连接按钮旁必须直白标注计费提示",
+  );
   await page.locator("#ai-reg-name").fill("TypeSafe 直连");
   await page.locator("#ai-reg-api-key").fill("ts-live-key-demo");
   await page.locator("#ai-reg-save-btn").click();
   await page.locator("#ai-reg-post-save-slots").waitFor({ state: "visible" });
+  assert.equal(draftTestPayloads.length, testHitsBeforeTypeSafe, "粘贴与保存 TypeSafe 账号绝不得自动触发付费测试连接");
   const lastCreated = createProviderPayloads[createProviderPayloads.length - 1];
   assert.equal(lastCreated.vendor_id, "typesafe");
   assert.equal(lastCreated.region_id, "default");
@@ -1307,6 +1322,71 @@ try {
   await page.locator("#ai-reg-message", { hasText: "激光反馈分析" }).waitFor({ state: "visible" });
   assert.equal(registry.slots.laser_feedback?.mode, "registry_ref");
   assert.equal(registry.slots.laser_feedback?.model_id, "jev-latest");
+
+  // 15) 第 6A 批：3 语音协议（doubao_ws 单框密钥 + edge_tts 免密 + gpt_sovits 参考原话 prompt_text）与 HTTP 探测禁用 / 读取内置预设提示
+  await page.locator("#ai-reg-view-accounts").click();
+
+  // 15a) 豆包语音：单框密钥占位「API Key 或旧版 APPID:Token」、禁用 HTTP 测试连接、刷新按钮标注「读取内置预设」
+  await page.locator("#ai-reg-add-btn").click();
+  await page.locator("#ai-reg-vendor-doubao").click();
+  assert.equal(await page.locator("#ai-reg-protocol").inputValue(), "doubao_ws");
+  assert.equal(await page.locator("#ai-reg-api-key").getAttribute("placeholder"), "API Key 或旧版 APPID:Token");
+  assert.equal(await page.locator("#ai-reg-test-draft-btn").isDisabled(), true, "doubao_ws 草稿应禁用 HTTP 测试连接");
+  assert.match((await page.locator("#ai-reg-draft-test-note").textContent()) || "", /不支持 HTTP 探测/);
+  await page.locator("#ai-reg-api-key").fill("123456:legacy-token");
+  await page.locator("#ai-reg-save-btn").click();
+  await page.locator("#ai-reg-post-save-slots").waitFor({ state: "visible" });
+  const doubaoProvId = registry.providers[registry.providers.length - 1].id;
+  assert.equal(await page.locator("#ai-reg-bind-slot-voice_asr").isVisible(), true);
+  assert.equal(await page.locator("#ai-reg-bind-slot-voice_tts").isVisible(), true);
+  assert.equal(await page.locator("#ai-reg-bind-slot-draw_image").count(), 0);
+  assert.equal(
+    await page.locator(`[data-provider-id="${doubaoProvId}"] button`, { hasText: "不支持 HTTP 探测" }).isDisabled(),
+    true,
+  );
+  await page.locator(`[data-provider-more="${doubaoProvId}"]`).click();
+  assert.match(
+    (await page.locator(`[data-provider-id="${doubaoProvId}"] .ai-registry-item-more`).textContent()) || "",
+    /刷新模型 · 读取内置预设/,
+  );
+
+  // 15b) Edge 在线朗读：免密钥输入（不渲染 #ai-reg-api-key），一键保存为免密可用
+  await page.locator("#ai-reg-add-btn").click();
+  await page.locator("#ai-reg-vendor-edge_tts").click();
+  assert.equal(await page.locator("#ai-reg-protocol").inputValue(), "edge_tts");
+  assert.equal(await page.locator("#ai-reg-api-key").count(), 0, "edge_tts 免密钥模式不应显示 API Key 输入框");
+  await page.locator("#ai-reg-keyless-note").waitFor({ state: "visible" });
+  await page.locator("#ai-reg-save-btn").click();
+  const edgeCreated = createProviderPayloads[createProviderPayloads.length - 1];
+  assert.equal(edgeCreated.protocol, "edge_tts");
+  assert.equal(edgeCreated.key_requirement, "optional");
+  assert.equal(edgeCreated.api_key, null);
+
+  // 15c) GPT-SoVITS 自建克隆：绑定到 voice_tts 时显示可选参考原话 prompt_text，切回百炼时绝不把 prompt_text 外溢到非 gpt_sovits 槽位
+  await page.locator("#ai-reg-add-btn").click();
+  await page.locator("#ai-reg-vendor-gpt_sovits").click();
+  assert.equal(await page.locator("#ai-reg-protocol").inputValue(), "gpt_sovits");
+  assert.equal(await page.locator("#ai-reg-base-url").inputValue(), "http://127.0.0.1:9880");
+  await page.locator("#ai-reg-save-btn").click();
+  await page.locator("#ai-reg-bind-slot-voice_tts").waitFor({ state: "visible" });
+  await page.locator("#ai-reg-bind-slot-voice_tts").click();
+  await page.locator("#ai-slot-prompt-text-voice_tts").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#ai-slot-model-voice_tts").inputValue(), "gpt-sovits");
+  await page.locator("#ai-slot-voice-voice_tts").fill("voices/ref.wav");
+  await page.locator("#ai-slot-prompt-text-voice_tts").fill("这是一句参考录音里的原话。");
+  await page.locator("#ai-slot-save-voice_tts").click();
+  await page.locator("#ai-reg-message", { hasText: "语音合成 TTS" }).waitFor({ state: "visible" });
+  assert.equal(registry.slots.voice_tts?.extras?.prompt_text, "这是一句参考录音里的原话。");
+
+  // 切换同一 voice_tts 槽位回百炼供应商：prompt_text 输入框立即隐藏，且保存后的 extras 不含 prompt_text
+  await page.locator("#ai-slot-provider-voice_tts").selectOption("p_imported_ds");
+  assert.equal(await page.locator("#ai-slot-prompt-text-voice_tts").count(), 0, "非 gpt_sovits 协议不应显示 prompt_text 输入框");
+  await page.locator("#ai-slot-model-voice_tts").fill("qwen-audio-3.1-tts-flash");
+  await page.locator("#ai-slot-voice-voice_tts").fill("Cherry");
+  await page.locator("#ai-slot-save-voice_tts").click();
+  await page.locator("#ai-reg-message", { hasText: "语音合成 TTS" }).waitFor({ state: "visible" });
+  assert.equal("prompt_text" in (registry.slots.voice_tts?.extras || {}), false, "切回非 gpt_sovits 后保存绝不得残留 prompt_text");
+  assert.equal(draftTestPayloads.length, testHitsBeforeTypeSafe, "全程新增/刷新/绑定均不得自动发起测试连接请求");
 
   await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
   await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });

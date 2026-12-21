@@ -9,12 +9,18 @@ import {
   EXPECTED_SLOT_COUNT,
   FRONTEND_CATALOG_REL_PATH,
   HISTORICAL_VENDOR_HOST_ALLOWLIST,
+  PROTOCOL_TO_AUTH_SCHEME,
   REPO_ROOT,
   RUST_CATALOG_REL_PATH,
+  SINGLE_AUTH_MUTEX_ALLOWLIST,
+  checkCatalogAuthSchemeDeterminism,
   checkProtocolCatalog,
   checkSlotMatrixConsistency,
   parseFrontendFallbackSlots,
+  parseFrontendFallbackVendors,
   parseRustCatalogSlots,
+  parseRustCatalogVendors,
+  scanFileForDualAuthHeaders,
   scanFileForVendorHosts,
   shouldSkipDomainScan,
 } from "../check-protocol-catalog.mjs";
@@ -238,7 +244,186 @@ test("checkProtocolCatalog 在临时工作区端到端拦截新增违规文件",
     assert.equal(hits.length, 1);
     assert.equal(hits[0].file, rogueRel);
     assert.equal(hits[0].host, "api.siliconflow.com");
+
+    // 新增双头并喷请求构建文件同样在端到端门禁中被立即拦截
+    const dualAuthRel = "crates/laser-api/src/dual_auth_rogue.rs";
+    writeFileSync(
+      join(tmpRoot, dualAuthRel),
+      [
+        "pub fn spray(req: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder {",
+        '    req.bearer_auth(key).header("x-api-key", key)',
+        "}",
+      ].join("\n"),
+    );
+    const dualHits = checkProtocolCatalog({ root: tmpRoot });
+    assert.equal(dualHits.length, 2);
+    assert.ok(dualHits.some((h) => h.file === dualAuthRel && h.fnName === "spray"));
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("目录 auth_scheme 唯一确定性：校验 9 协议 1:1 鉴权头映射、拦截悬空/错配/内置引擎越权与前后端漂移", () => {
+  assert.deepEqual(Object.keys(PROTOCOL_TO_AUTH_SCHEME).sort(), [
+    "dashscope",
+    "doubao_ws",
+    "edge_tts",
+    "gemini_native",
+    "gpt_sovits",
+    "local_gateway",
+    "openai_compat",
+    "openrouter",
+    "typesafe",
+  ]);
+  const rustVendors = parseRustCatalogVendors(realRustCatalog);
+  const jsVendors = parseFrontendFallbackVendors(realFrontendCatalog);
+  assert.deepEqual(rustVendors.violations, []);
+  assert.deepEqual(jsVendors.violations, []);
+  assert.deepEqual(checkCatalogAuthSchemeDeterminism(realRustCatalog, realFrontendCatalog), []);
+
+  // 1) 后端 doubao_ws 厂商误填 AuthorizationBearer
+  const wrongDoubaoRust = realRustCatalog.replace(
+    /(id:\s*"doubao"[\s\S]*?auth_scheme:\s*)Some\(AuthHeaderScheme::DoubaoApiKeyOrPair\)/,
+    "$1Some(AuthHeaderScheme::AuthorizationBearer)",
+  );
+  const doubaoHits = checkCatalogAuthSchemeDeterminism(wrongDoubaoRust, realFrontendCatalog);
+  assert.ok(
+    doubaoHits.some((v) => v.reason.includes('"doubao"') && v.reason.includes('"doubao_api_key_or_pair"')),
+    `应拦截 doubao 鉴权方案漂移，实际：${JSON.stringify(doubaoHits)}`,
+  );
+
+  // 2) 后端 edge_tts 厂商把 Some(AuthHeaderScheme::None) 误写成 Option::None
+  const missingEdgeAuthRust = realRustCatalog.replace(
+    /(id:\s*"edge_tts"[\s\S]*?auth_scheme:\s*)Some\(AuthHeaderScheme::None\)/,
+    "$1None",
+  );
+  const edgeHits = checkCatalogAuthSchemeDeterminism(missingEdgeAuthRust, realFrontendCatalog);
+  assert.ok(
+    edgeHits.some((v) => v.reason.includes('"edge_tts"') && v.reason.includes('"none"')),
+    `应拦截 edge_tts 缺失显式 AuthHeaderScheme::None，实际：${JSON.stringify(edgeHits)}`,
+  );
+
+  // 3) 无协议内置引擎 local_onejev 被偷塞 auth_scheme
+  const rogueLocalRust = realRustCatalog.replace(
+    /(id:\s*"local_onejev"[\s\S]*?auth_scheme:\s*)None/,
+    "$1Some(AuthHeaderScheme::AuthorizationBearer)",
+  );
+  const localHits = checkCatalogAuthSchemeDeterminism(rogueLocalRust, realFrontendCatalog);
+  assert.ok(localHits.some((v) => v.reason.includes('"local_onejev"')));
+
+  // 4) 前端 FALLBACK_AI_CATALOG.vendors 中 gemini 的 auth_scheme 漂移为 authorization_bearer
+  const wrongGeminiJs = realFrontendCatalog.replace(
+    /(id:\s*"gemini"[\s\S]*?auth_scheme:\s*)"x_goog_api_key"/,
+    '$1"authorization_bearer"',
+  );
+  const geminiHits = checkCatalogAuthSchemeDeterminism(realRustCatalog, wrongGeminiJs);
+  assert.ok(
+    geminiHits.some((v) => v.reason.includes('"gemini"') && v.reason.includes('"x_goog_api_key"')),
+  );
+});
+
+test("单一鉴权头扫描：拦截同一请求构建函数内双头并喷，并对分函数/生命周期/注释测试/纯脱敏/白名单互斥分支零误报", () => {
+  // 1) 拦截 bearer_auth( 与 x-api-key / x-goog-api-key / x-api-access-key 同函数双喷
+  for (const customHeader of ["x-api-key", "x-goog-api-key", "x-api-access-key"]) {
+    const badRust = [
+      "pub fn build_bad_req(client: &reqwest::Client, url: &str, key: &str) -> reqwest::RequestBuilder {",
+      "    client",
+      "        .post(url)",
+      "        .bearer_auth(key)",
+      `        .header("${customHeader}", key)`,
+      "}",
+    ].join("\n");
+    const hits = scanFileForDualAuthHeaders("crates/laser-api/src/bad_client.rs", badRust);
+    assert.equal(hits.length, 1, `应拦截 bearer_auth + ${customHeader}`);
+    assert.equal(hits[0].line, 1);
+    assert.equal(hits[0].fnName, "build_bad_req");
+    assert.deepEqual(hits[0].schemes, ["bearer_auth", customHeader]);
+  }
+
+  // 2) 拦截手写 Authorization: Bearer 头与 x-api-key 双喷，以及前端 fetch 双头并喷
+  const manualAuthRust = [
+    "fn send_both(req: reqwest::RequestBuilder, k: &str) -> reqwest::RequestBuilder {",
+    '    req.header("Authorization", format!("Bearer {k}")).header("X-Api-Key", k)',
+    "}",
+  ].join("\n");
+  assert.equal(scanFileForDualAuthHeaders("crates/moss-voice/src/bad.rs", manualAuthRust).length, 1);
+
+  const badJs = [
+    "export function callUpstream(url, key) {",
+    "  return fetch(url, {",
+    "    headers: {",
+    '      "Authorization": `Bearer ${key}`,',
+    '      "x-api-key": key,',
+    "    },",
+    "  });",
+    "}",
+  ].join("\n");
+  const jsHits = scanFileForDualAuthHeaders("frontend/src/api/badUpstream.js", badJs);
+  assert.equal(jsHits.length, 1);
+  assert.equal(jsHits[0].fnName, "callUpstream");
+
+  // 3) 白名单显式互斥分支校验：真实 doubao.rs 与 async_upstream.rs 通过，一旦破坏互斥分支立即拦截
+  assert.ok("crates/moss-voice-providers/src/doubao.rs" in SINGLE_AUTH_MUTEX_ALLOWLIST);
+  const realDoubao = readFileSync(join(REPO_ROOT, "crates/moss-voice-providers/src/doubao.rs"), "utf8");
+  assert.deepEqual(
+    scanFileForDualAuthHeaders("crates/moss-voice-providers/src/doubao.rs", realDoubao),
+    [],
+  );
+
+  // 若破坏 doubao.rs 的互斥分支（在 match 外额外塞入 X-Api-Key 或混入 bearer_auth）立即报错
+  const brokenDoubao = [
+    "pub fn auth_headers(api_key: &str, resource_id: &str) -> Vec<(&'static str, String)> {",
+    '    vec![("X-Api-Key", api_key.to_owned()), ("X-Api-Access-Key", api_key.to_owned()), ("X-Api-Resource-Id", resource_id.to_owned())]',
+    "}",
+  ].join("\n");
+  const brokenDoubaoHits = scanFileForDualAuthHeaders(
+    "crates/moss-voice-providers/src/doubao.rs",
+    brokenDoubao,
+  );
+  assert.equal(brokenDoubaoHits.length, 1);
+  assert.match(brokenDoubaoHits[0].reason, /互斥分支/);
+
+  // 若在 async_upstream.rs 的单一分支或 match 外同时调 bearer_auth 与 x-goog-api-key 立即报错
+  const brokenUpstream = [
+    "fn apply_protocol_auth(builder: reqwest::RequestBuilder, protocol: ProviderProtocolFamily, key: &str) -> reqwest::RequestBuilder {",
+    "    let builder = builder.bearer_auth(key);",
+    "    match protocol.auth_header_scheme() {",
+    '        AuthHeaderScheme::XGoogApiKey => builder.header("x-goog-api-key", key),',
+    "        _ => builder,",
+    "    }",
+    "}",
+  ].join("\n");
+  const brokenUpstreamHits = scanFileForDualAuthHeaders(
+    "crates/laser-api/src/draw_ai_cloud/async_upstream.rs",
+    brokenUpstream,
+  );
+  assert.equal(brokenUpstreamHits.length, 1);
+  assert.equal(brokenUpstreamHits[0].fnName, "apply_protocol_auth");
+
+  // 4) 误报回归用例：同文件不同函数（含泛型生命周期 'a）、注释/cfg(test)、纯脱敏名称表均不误报
+  const cleanMultiFnRust = [
+    "//! 文档注释示例：req.bearer_auth(k).header(\"x-api-key\", k)",
+    "pub fn build_openai<'a>(req: reqwest::RequestBuilder, key: &'a str) -> reqwest::RequestBuilder {",
+    "    req.bearer_auth(key)",
+    "}",
+    "",
+    "pub fn build_gemini<'a>(req: reqwest::RequestBuilder, key: &'a str) -> reqwest::RequestBuilder {",
+    '    req.header("x-goog-api-key", key)',
+    "}",
+    "",
+    "pub fn is_sensitive_header_name(name: &str) -> bool {",
+    '    matches!(name, "x-api-key" | "x-goog-api-key" | "x-api-access-key")',
+    "}",
+    "",
+    "#[cfg(test)]",
+    "mod tests {",
+    "    fn synthetic_dual(req: reqwest::RequestBuilder, k: &str) -> reqwest::RequestBuilder {",
+    '        req.bearer_auth(k).header("x-api-key", k)',
+    "    }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    scanFileForDualAuthHeaders("crates/laser-api/src/clean_split.rs", cleanMultiFnRust),
+    [],
+  );
 });

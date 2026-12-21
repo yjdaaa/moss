@@ -155,23 +155,23 @@ fn provider_test_endpoint(
     protocol: ProviderProtocolFamily,
     gateway_preset: Option<LocalGatewayPreset>,
     base_url: &str,
-) -> String {
+) -> Result<String, &'static str> {
     let trimmed = base_url.trim().trim_end_matches('/');
     match protocol {
-        ProviderProtocolFamily::OpenRouter => format!("{trimmed}/key"),
-        ProviderProtocolFamily::TypeSafe => {
+        ProviderProtocolFamily::OpenRouter => Ok(format!("{trimmed}/key")),
+        ProviderProtocolFamily::TypeSafe => Ok(
             if trimmed.ends_with("/v1/systemone") || trimmed.ends_with("/systemone") {
                 trimmed.to_owned()
             } else if trimmed.ends_with("/v1") {
                 format!("{trimmed}/systemone")
             } else {
                 format!("{trimmed}/v1/systemone")
-            }
-        }
+            },
+        ),
         ProviderProtocolFamily::DashScope => {
             let api_base = moss_ai_protocol::url::dashscope_api_base_url(trimmed);
             let prefix = api_base.strip_suffix("/api/v1").unwrap_or(trimmed);
-            format!("{prefix}/compatible-mode/v1/models")
+            Ok(format!("{prefix}/compatible-mode/v1/models"))
         }
         ProviderProtocolFamily::GeminiNative => {
             let root = trimmed
@@ -179,7 +179,7 @@ fn provider_test_endpoint(
                 .or_else(|| trimmed.strip_suffix("/v1beta"))
                 .unwrap_or(trimmed)
                 .trim_end_matches('/');
-            format!("{root}/v1beta/models?pageSize=1")
+            Ok(format!("{root}/v1beta/models?pageSize=1"))
         }
         ProviderProtocolFamily::LocalGateway
             if gateway_preset == Some(LocalGatewayPreset::Ollama) =>
@@ -188,11 +188,20 @@ fn provider_test_endpoint(
                 .strip_suffix("/v1")
                 .unwrap_or(trimmed)
                 .trim_end_matches('/');
-            format!("{root}/api/tags")
+            Ok(format!("{root}/api/tags"))
         }
         ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
-            format!("{trimmed}/models")
+            Ok(format!("{trimmed}/models"))
         }
+        ProviderProtocolFamily::DoubaoWs => {
+            Err("豆包语音（WebSocket 流式）不支持通用 HTTP 测试连接，请在语音设置中试听或识别验证")
+        }
+        ProviderProtocolFamily::EdgeTts => Err(
+            "微软 Edge 在线朗读（WebSocket 免密）不支持通用 HTTP 测试连接，请在语音设置中试听验证",
+        ),
+        ProviderProtocolFamily::GptSovits => Err(
+            "自建克隆（GPT-SoVITS / IndexTTS）无免付费健康检查端点，不支持通用 HTTP 测试连接，请在语音设置中试听验证",
+        ),
     }
 }
 
@@ -213,7 +222,10 @@ fn provider_models_base(protocol: ProviderProtocolFamily, base_url: &str) -> Str
         ProviderProtocolFamily::OpenRouter
         | ProviderProtocolFamily::TypeSafe
         | ProviderProtocolFamily::OpenAiCompat
-        | ProviderProtocolFamily::LocalGateway => trimmed.to_owned(),
+        | ProviderProtocolFamily::LocalGateway
+        | ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => trimmed.to_owned(),
     }
 }
 
@@ -943,11 +955,34 @@ impl ApiService {
                                 }
                                 Err(err) => return Err(registry_error_json(&err)),
                             };
-                            let url = provider_test_endpoint(
+                            let url = match provider_test_endpoint(
                                 record.protocol,
                                 record.gateway_preset,
                                 &record.base_url,
-                            );
+                            ) {
+                                Ok(url) => url,
+                                Err(msg) => {
+                                    // 仍先核验账本完整性与绑定范围，确保 A01/A03 篡改或损坏优先 fail-closed（0 次发网）
+                                    if let Err(err) = verify_provider_outbound_target(
+                                        &db,
+                                        &pid,
+                                        &record.base_url,
+                                        &forbid_ports,
+                                        true,
+                                    ) {
+                                        return Err(registry_error_json(&err));
+                                    }
+                                    return Err(http_json(
+                                        400,
+                                        failure(
+                                            msg,
+                                            Some(json!({
+                                                "error_code": "provider_test_unsupported_protocol"
+                                            })),
+                                        ),
+                                    ));
+                                }
+                            };
                             if let Err(err) = verify_provider_outbound_target(
                                 &db,
                                 &pid,
@@ -1020,19 +1055,29 @@ impl ApiService {
                                 return Err(registry_error_json(&err));
                             }
                         }
-                        if draft.key_requirement == KeyRequirement::Optional
-                            && !draft.protocol.allows_optional_key()
-                        {
-                            return Err(http_json(
-                                400,
-                                failure("仅本机聚合网关允许免密测试", None),
-                            ));
-                        }
-                        let url = provider_test_endpoint(
+                        let url = match provider_test_endpoint(
                             draft.protocol,
                             draft.gateway_preset,
                             &draft.base_url,
-                        );
+                        ) {
+                            Ok(url) => url,
+                            Err(msg) => {
+                                return Err(http_json(
+                                    400,
+                                    failure(
+                                        msg,
+                                        Some(json!({
+                                            "error_code": "provider_test_unsupported_protocol"
+                                        })),
+                                    ),
+                                ));
+                            }
+                        };
+                        if draft.key_requirement == KeyRequirement::Optional
+                            && !draft.protocol.allows_optional_key()
+                        {
+                            return Err(http_json(400, failure("当前协议不支持免密测试", None)));
+                        }
                         if let Err(err) =
                             verify_draft_outbound_url(draft.protocol, &url, &forbid_ports)
                         {
@@ -1110,28 +1155,40 @@ impl ApiService {
                 disconnect_rx,
                 shutdown,
                 async move {
-                    let res = if protocol == ProviderProtocolFamily::TypeSafe {
-                        probe_typesafe_systemone_async(
-                            &client,
-                            &effective_url,
-                            auth_scheme,
-                            api_key.as_deref(),
-                            &probe_model,
-                            deadline,
-                            timeout_secs,
-                        )
-                        .await
-                    } else {
-                        crate::draw_ai_cloud::async_upstream::async_probe_get_with_client(
-                            &client,
-                            &effective_url,
-                            auth_scheme,
-                            api_key.as_deref(),
-                            deadline,
-                            timeout_secs,
-                            MAX_SMALL_PROBE_BYTES,
-                        )
-                        .await
+                    let res = match protocol {
+                        ProviderProtocolFamily::TypeSafe => {
+                            probe_typesafe_systemone_async(
+                                &client,
+                                &effective_url,
+                                auth_scheme,
+                                api_key.as_deref(),
+                                &probe_model,
+                                deadline,
+                                timeout_secs,
+                            )
+                            .await
+                        }
+                        ProviderProtocolFamily::DoubaoWs
+                        | ProviderProtocolFamily::EdgeTts
+                        | ProviderProtocolFamily::GptSovits => {
+                            Err((None, "当前协议不支持通用 HTTP 测试连接".to_owned()))
+                        }
+                        ProviderProtocolFamily::OpenRouter
+                        | ProviderProtocolFamily::OpenAiCompat
+                        | ProviderProtocolFamily::DashScope
+                        | ProviderProtocolFamily::GeminiNative
+                        | ProviderProtocolFamily::LocalGateway => {
+                            crate::draw_ai_cloud::async_upstream::async_probe_get_with_client(
+                                &client,
+                                &effective_url,
+                                auth_scheme,
+                                api_key.as_deref(),
+                                deadline,
+                                timeout_secs,
+                                MAX_SMALL_PROBE_BYTES,
+                            )
+                            .await
+                        }
                     };
                     res.map_err(|(_status, detail)| {
                         laser_contracts::draw_ai::DrawAiError::new(
@@ -1244,7 +1301,11 @@ impl ApiService {
             let probe_url = match record.protocol {
                 ProviderProtocolFamily::TypeSafe => {
                     provider_test_endpoint(record.protocol, record.gateway_preset, &record.base_url)
+                        .unwrap_or_else(|_| record.base_url.clone())
                 }
+                ProviderProtocolFamily::DoubaoWs
+                | ProviderProtocolFamily::EdgeTts
+                | ProviderProtocolFamily::GptSovits => record.base_url.clone(),
                 ProviderProtocolFamily::GeminiNative => format!(
                     "{}/v1beta/models",
                     provider_models_base(record.protocol, &record.base_url)
@@ -1259,7 +1320,10 @@ impl ApiService {
                         .trim_end_matches('/');
                     format!("{root}/api/tags")
                 }
-                _ => format!(
+                ProviderProtocolFamily::OpenRouter
+                | ProviderProtocolFamily::DashScope
+                | ProviderProtocolFamily::OpenAiCompat
+                | ProviderProtocolFamily::LocalGateway => format!(
                     "{}/models",
                     provider_models_base(record.protocol, &record.base_url)
                 ),
@@ -1651,6 +1715,45 @@ pub(crate) async fn probe_typesafe_systemone_async(
     Ok((status, val))
 }
 
+fn map_static_capability(cap: &str) -> Option<moss_ai_protocol::capability::ModelCapability> {
+    use moss_ai_protocol::capability::ModelCapability;
+    match cap {
+        "chat" => Some(ModelCapability::Chat),
+        "tool_use" => Some(ModelCapability::ToolUse),
+        "vision" => Some(ModelCapability::Vision),
+        "image_gen" => Some(ModelCapability::ImageGen),
+        "image_edit" => Some(ModelCapability::ImageEdit),
+        "reasoning" => Some(ModelCapability::Reasoning),
+        "tts" => Some(ModelCapability::Tts),
+        "asr" => Some(ModelCapability::Asr),
+        _ => None,
+    }
+}
+
+/// 从 Rank 0 静态目录读取离线预设模型清单（0 次发网，服务于无在线列表接口的专用语音协议）。
+fn catalog_static_model_entries(vendor_id: &str) -> Vec<ProviderModelEntry> {
+    let Some(vendor) = moss_ai_protocol::catalog::find_vendor(vendor_id) else {
+        return Vec::new();
+    };
+    vendor
+        .static_models
+        .iter()
+        .map(|spec| ProviderModelEntry {
+            id: spec.id.to_owned(),
+            display_name: Some(spec.label.to_owned()),
+            source: moss_ai_protocol::capability::ProviderModelSource::Upstream,
+            detected_capabilities: spec
+                .capabilities
+                .iter()
+                .filter_map(|cap| map_static_capability(cap))
+                .collect(),
+            supported_endpoints: Vec::new(),
+            provenance: moss_ai_protocol::capability::CapabilityProvenance::HeuristicRule,
+            capability_overrides: None,
+        })
+        .collect()
+}
+
 /// TypeSafe 官方直连预设模型清单（仅用于 Jev 决策槽位，不盲猜 `/models`，不赋予画板/对话/音频能力标签）。
 fn typesafe_preset_model_entries() -> Vec<ProviderModelEntry> {
     vec![ProviderModelEntry {
@@ -1699,9 +1802,22 @@ where
 
     match protocol {
         ProviderProtocolFamily::TypeSafe => {
-            let probe_url = provider_test_endpoint(protocol, gateway_preset, base_url);
+            let probe_url = provider_test_endpoint(protocol, gateway_preset, base_url)
+                .unwrap_or_else(|_| base_url.to_owned());
             let _ = verify_hop(&probe_url)?;
             Ok((typesafe_preset_model_entries(), false))
+        }
+        ProviderProtocolFamily::DoubaoWs => {
+            let _ = verify_hop(base_url)?;
+            Ok((catalog_static_model_entries("doubao"), false))
+        }
+        ProviderProtocolFamily::EdgeTts => {
+            let _ = verify_hop(base_url)?;
+            Ok((catalog_static_model_entries("edge_tts"), false))
+        }
+        ProviderProtocolFamily::GptSovits => {
+            let _ = verify_hop(base_url)?;
+            Ok((catalog_static_model_entries("gpt_sovits"), false))
         }
         ProviderProtocolFamily::OpenRouter => {
             let or_deadline = (Instant::now() + OPENROUTER_REFRESH_BUDGET).min(total_deadline);

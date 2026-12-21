@@ -5,6 +5,7 @@
 //! - 严格四态 Fail-Closed（`Uninitialized` / `ExplicitLegacy` / `RegistryActive` / `CorruptedOrInconsistent`）；
 //! - 发网前基于最终有效 URL 实时重算 `CredentialBindingScope` 并校验 `app_secrets` 范围指纹（断言 A01 / A02 / A03 / A04 / A05）。
 
+mod auto_migrate;
 mod legacy_import;
 mod storage;
 mod verify;
@@ -22,6 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::SchemaError;
 
+pub use auto_migrate::{
+    AutoMigrateOutcome, LEGACY_SETTINGS_BACKUP_FILE_NAME, auto_migrate_legacy_to_registry,
+};
 pub use legacy_import::{
     LegacyCleanupResult, LegacyImportCandidateView, LegacyImportCommitRequest,
     LegacyImportCommitResponse, LegacyImportPreviewResponse, LegacyImportPreviewStore,
@@ -203,6 +207,7 @@ pub enum ProviderRegistryError {
     SecretScopeMismatch,
     SelfLoopbackPortForbidden(u16),
     MissingApiKey,
+    MigrationBackupFailed(String),
     Db(SchemaError),
 }
 
@@ -236,7 +241,7 @@ impl ProviderRegistryError {
             | Self::ProviderDisabled(_)
             | Self::SelfLoopbackPortForbidden(_)
             | Self::MissingApiKey => 400,
-            Self::CorruptedOrInconsistent(_) | Self::Db(_) => 500,
+            Self::CorruptedOrInconsistent(_) | Self::MigrationBackupFailed(_) | Self::Db(_) => 500,
         }
     }
 
@@ -259,6 +264,7 @@ impl ProviderRegistryError {
             Self::SecretScopeMismatch => "secret_binding_scope_mismatch",
             Self::SelfLoopbackPortForbidden(_) => "self_loopback_port_forbidden",
             Self::MissingApiKey => "missing_api_key",
+            Self::MigrationBackupFailed(_) => "migration_backup_failed",
             Self::Db(_) => "registry_db_error",
         }
     }
@@ -309,6 +315,9 @@ impl ProviderRegistryError {
                 format!("禁止将模型服务地址指向 MOSS 自身监听端口（{port}）")
             }
             Self::MissingApiKey => "该供应商缺少可用 API Key，请先在供应商账本填写密钥".into(),
+            Self::MigrationBackupFailed(detail) => {
+                format!("创建 settings.json 迁移前备份失败，已中止自动迁移以保留旧配置（{detail}）")
+            }
             Self::Db(_) => "本机供应商账本数据库读写失败，请重启 MOSS 后重试".into(),
         }
     }
@@ -543,11 +552,11 @@ pub(crate) fn normalize_manual_model_entry(
     })
 }
 
-pub(crate) fn validate_slot_extras(
+pub(crate) fn validate_and_normalize_slot_extras(
     slot: ModelSlotKind,
     protocol: ProviderProtocolFamily,
-    extras: &SlotExtras,
-) -> Result<(), ProviderRegistryError> {
+    mut extras: SlotExtras,
+) -> Result<SlotExtras, ProviderRegistryError> {
     if let Some(speed) = extras.speed
         && (!speed.is_finite() || !(0.25..=4.0).contains(&speed))
     {
@@ -555,15 +564,28 @@ pub(crate) fn validate_slot_extras(
             "语速必须在 0.25 到 4.0 之间".into(),
         ));
     }
+    let max_voice_chars = if protocol == ProviderProtocolFamily::GptSovits {
+        512
+    } else {
+        120
+    };
     if let Some(voice) = extras.voice.as_deref()
         && (voice.trim().is_empty()
-            || voice.chars().count() > 120
+            || voice.chars().count() > max_voice_chars
             || voice.chars().any(char::is_control))
     {
         return Err(ProviderRegistryError::InvalidInput(
             "音色名称无效或过长".into(),
         ));
     }
+    let normalized_prompt = moss_ai_protocol::registry::validate_slot_prompt_text(
+        slot,
+        protocol,
+        extras.prompt_text.as_deref(),
+    )
+    .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?
+    .map(str::to_owned);
+    extras.prompt_text = normalized_prompt;
     if let Some(edit_id) = extras.edit_model_id.as_deref() {
         if slot != ModelSlotKind::DrawImage {
             return Err(ProviderRegistryError::InvalidInput(
@@ -608,6 +630,16 @@ pub(crate) fn validate_slot_extras(
                     "TypeSafe 直连协议仅支持 Jev 决策接口，不支持生图槽位".into(),
                 ));
             }
+            (
+                ProviderProtocolFamily::DoubaoWs
+                | ProviderProtocolFamily::EdgeTts
+                | ProviderProtocolFamily::GptSovits,
+                _,
+            ) => {
+                return Err(ProviderRegistryError::InvalidInput(
+                    "语音专用协议仅支持语音槽位，不支持生图槽位".into(),
+                ));
+            }
             (_, ImageApiDialect::AsyncTask) => {
                 return Err(ProviderRegistryError::InvalidInput(
                     "当前协议族不支持异步任务生图方言，请设为「自动」、标准生图或 Chat 多模态"
@@ -616,7 +648,15 @@ pub(crate) fn validate_slot_extras(
             }
         }
     }
-    Ok(())
+    Ok(extras)
+}
+
+pub(crate) fn validate_slot_extras(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    extras: &SlotExtras,
+) -> Result<(), ProviderRegistryError> {
+    validate_and_normalize_slot_extras(slot, protocol, extras.clone()).map(|_| ())
 }
 
 pub(crate) fn parse_protocol(raw: &str) -> Result<ProviderProtocolFamily, ProviderRegistryError> {

@@ -25,6 +25,9 @@ import {
   isReasoningModelSelected,
   isRegistryConflict,
   normalizeDashscopeProviderBaseUrl,
+  protocolIsKeyless,
+  protocolSupportsHttpTest,
+  protocolUsesStaticModelPresets,
   providerScopeMayHaveChanged,
   rankSlotModelCandidates,
   selectProviderById,
@@ -195,9 +198,69 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
     AI_SLOT_DEFS.filter((d) => d.supportsFallback).map((d) => d.id),
     ["draw_text", "voice_llm"],
   );
-  assert.deepEqual(allowedProtocolsForSlot("voice_tts"), ["dashscope", "openai_compat", "local_gateway"]);
-  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway"]);
+  assert.deepEqual(allowedProtocolsForSlot("voice_tts"), [
+    "dashscope",
+    "openai_compat",
+    "local_gateway",
+    "doubao_ws",
+    "edge_tts",
+    "gpt_sovits",
+  ]);
+  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), [
+    "openai_compat",
+    "local_gateway",
+    "doubao_ws",
+  ]);
   assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "dashscope" }), false, "voice_asr 排除无 /audio/transcriptions 的百炼协议");
+  assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "edge_tts" }), false);
+  assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "gpt_sovits" }), false);
+  assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "doubao_ws" }), true);
+  for (const nonVoiceAudioSlot of ["draw_image", "draw_text", "laser_feedback", "voice_llm", "voice_vision", "voice_jev"]) {
+    for (const voiceProto of ["doubao_ws", "edge_tts", "gpt_sovits"]) {
+      assert.equal(
+        isProviderAllowedForSlot(nonVoiceAudioSlot, { protocol: voiceProto }),
+        false,
+        `${nonVoiceAudioSlot} 严禁允许绑定语音专用协议 ${voiceProto}`,
+      );
+    }
+  }
+  assert.equal(protocolSupportsHttpTest("typesafe"), true);
+  assert.equal(protocolSupportsHttpTest("doubao_ws"), false);
+  assert.equal(protocolSupportsHttpTest("edge_tts"), false);
+  assert.equal(protocolSupportsHttpTest("gpt_sovits"), false);
+  assert.equal(protocolUsesStaticModelPresets("typesafe"), true);
+  assert.equal(protocolUsesStaticModelPresets("doubao_ws"), true);
+  assert.equal(protocolUsesStaticModelPresets("edge_tts"), true);
+  assert.equal(protocolUsesStaticModelPresets("gpt_sovits"), true);
+  assert.equal(protocolUsesStaticModelPresets("openrouter"), false);
+  assert.equal(protocolIsKeyless("edge_tts"), true);
+  assert.equal(protocolIsKeyless("doubao_ws"), false);
+  assert.equal(aiProtocolInfo("doubao_ws")?.keyPlaceholder, "API Key 或旧版 APPID:Token");
+  assert.deepEqual(
+    rankSlotModelCandidates("voice_asr", {
+      id: "p_db",
+      protocol: "doubao_ws",
+      models: [
+        { id: "volc.seedasr.sauc.duration", detected_capabilities: ["asr"], capability_overrides: null },
+        { id: "seed-tts-2.0", detected_capabilities: ["tts"], capability_overrides: null },
+      ],
+    }).map((m) => m.id),
+    [
+      "volc.seedasr.sauc.duration",
+      "volc.bigasr.sauc.duration",
+      "volc.bigasr.sauc.concurrent",
+      "volc.seedasr.sauc.concurrent",
+    ],
+    "豆包 voice_asr 候选列表应过滤仅 TTS 资源并补齐内置 ASR 资源预设",
+  );
+  assert.equal(
+    rankSlotModelCandidates("voice_tts", { id: "p_edge", protocol: "edge_tts", models: [] })[0]?.id,
+    "edge-tts",
+  );
+  assert.deepEqual(
+    rankSlotModelCandidates("voice_tts", { id: "p_sov", protocol: "gpt_sovits", models: [] }).map((m) => m.id),
+    ["gpt-sovits", "indextts"],
+  );
   assert.deepEqual(allowedProtocolsForSlot("laser_feedback"), ["openrouter", "typesafe", "local_gateway"]);
   assert.deepEqual(allowedProtocolsForSlot("voice_jev"), ["openrouter", "typesafe", "local_gateway"]);
   const tsProto = aiProtocolInfo("typesafe");
@@ -460,7 +523,7 @@ test("aiRegistryFocus 跨页直达提示读取一次即清空并归一化非法�
 
 test("第 5 批：allowedProtocolsForSlot / slotAllowsFallback 优先采用服务端目录并向后兼容静态回退，create/update 透传 vendor_id/region_id", async () => {
   // 不传 catalog 时完全沿用静态回退表
-  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway"]);
+  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway", "doubao_ws"]);
   assert.equal(slotAllowsFallback("draw_text"), true);
   assert.equal(slotAllowsFallback("voice_llm"), true);
   assert.equal(slotAllowsFallback("draw_image"), false);

@@ -6,7 +6,7 @@ use crate::registry::{
     CredentialBindingScope, MAX_BASE_URL_CHARS, ProviderProtocolFamily, validate_gemini_model_id,
     validate_task_id,
 };
-use crate::ssrf::is_loopback_host;
+use crate::ssrf::{is_loopback_host, is_private_or_loopback_host};
 use std::fmt;
 use url::Url;
 
@@ -48,6 +48,8 @@ pub enum UrlValidationError {
     ContainsDotSegment,
     MissingHost,
     NonLoopbackHttpNotAllowed,
+    NonLoopbackWsNotAllowed,
+    NonPrivateHttpNotAllowed,
     InvalidTaskId,
 }
 
@@ -56,7 +58,9 @@ impl fmt::Display for UrlValidationError {
         match self {
             Self::Empty => f.write_str("接口地址不能为空"),
             Self::TooLong => f.write_str("接口地址过长"),
-            Self::InvalidScheme => f.write_str("接口地址必须以 http:// 或 https:// 开头"),
+            Self::InvalidScheme => f.write_str(
+                "接口地址协议与所选协议族不匹配（HTTP 协议须以 http:// 或 https:// 开头，WebSocket 协议须以 ws:// 或 wss:// 开头）",
+            ),
             Self::InvalidSyntax => f.write_str("接口地址格式无效"),
             Self::ContainsWhitespaceOrPlaceholder => f.write_str("接口地址包含空白或占位符"),
             Self::ContainsUserinfo => f.write_str("接口地址不能包含账号或密码"),
@@ -70,6 +74,12 @@ impl fmt::Display for UrlValidationError {
             Self::MissingHost => f.write_str("接口地址缺少主机名"),
             Self::NonLoopbackHttpNotAllowed => f.write_str(
                 "非本机回环地址必须使用 https://（本机仅允许 127.0.0.1 / localhost / [::1]）",
+            ),
+            Self::NonLoopbackWsNotAllowed => f.write_str(
+                "非本机回环 WebSocket 地址必须使用 wss://（本机仅允许 127.0.0.1 / localhost / [::1]）",
+            ),
+            Self::NonPrivateHttpNotAllowed => f.write_str(
+                "自建克隆公网地址必须使用 https://（仅本机回环或局域网私网地址允许 http://）",
             ),
             Self::InvalidTaskId => f.write_str("异步任务 ID 不合法"),
         }
@@ -191,6 +201,19 @@ pub fn asr_full_url(input: &str) -> String {
 
 pub fn tts_full_url(input: &str) -> String {
     full_endpoint_url(input, "/audio/speech")
+}
+
+/// 规范化 GPT-SoVITS / IndexTTS 自建声音克隆端点：单遍剥尾 `/tts` 后统一补齐 `/tts`。
+pub fn gpt_sovits_tts_url(input: &str) -> String {
+    let cleaned = clean_scheme_and_whitespace(input);
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let base = cleaned
+        .strip_suffix("/tts")
+        .unwrap_or(&cleaned)
+        .trim_end_matches('/');
+    format!("{base}/tts")
 }
 
 /// 判断是否为千问 / 百炼按量付费端点（不含 `token-plan.*`）。
@@ -316,6 +339,44 @@ pub fn is_openrouter_https_url(url: &str) -> bool {
 /// 严格判断目标地址是否属于官方 `https://api.typesafe.ai:443` 源（拒绝 `http://`、自定义端口、userinfo、伪域名）。
 pub fn is_typesafe_https_url(url: &str) -> bool {
     is_official_https_host(url, "api.typesafe.ai")
+}
+
+/// 严格判断目标地址是否属于官方微软 Edge 朗读端点 `wss://speech.platform.bing.com:443`
+///（仅允许裸域或 `/consumer/speech/synthesize/readaloud/edge/v1`，拒绝 `ws://`、非 443 端口、userinfo、反斜杠与伪域名）。
+pub fn is_edge_tts_official_wss_url(url: &str) -> bool {
+    let cleaned = clean_scheme_and_whitespace(url);
+    if !cleaned
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wss://"))
+    {
+        return false;
+    }
+    let after_scheme = &cleaned[6..];
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(&cleaned) else {
+        return false;
+    };
+    if parsed.scheme() != "wss"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port_or_known_default() != Some(443)
+    {
+        return false;
+    }
+    if !parsed
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("speech.platform.bing.com"))
+    {
+        return false;
+    }
+    let path = parsed.path().trim_end_matches('/');
+    path.is_empty() || path == "/consumer/speech/synthesize/readaloud/edge/v1"
 }
 
 /// 识别不提供 OpenAI `/audio/transcriptions` 与 `/audio/speech` 语音端点的纯对话或专用决策网关。
@@ -546,7 +607,7 @@ pub fn dashscope_task_url(input: &str, task_id: &str) -> Result<String, UrlValid
 /// 提取规范化源站指纹：`<scheme>://<ascii-lowercase-host>:<effective-port>`（IPv6 保留方括号，如 `http://[::1]:11434`）。
 pub fn canonical_origin(parsed: &Url) -> Result<String, UrlValidationError> {
     let scheme = parsed.scheme();
-    if scheme != "http" && scheme != "https" {
+    if !matches!(scheme, "http" | "https" | "ws" | "wss") {
         return Err(UrlValidationError::InvalidScheme);
     }
     let host = parsed
@@ -560,7 +621,26 @@ pub fn canonical_origin(parsed: &Url) -> Result<String, UrlValidationError> {
     Ok(format!("{scheme}://{host}:{port}"))
 }
 
-/// 校验并拦截畸形特殊协议前缀、反斜杠路径分隔与原始 `.` / `..` / 编码穿越段（在 `Url::parse` 规整前执行）。
+fn reject_malformed_url_rest(
+    rest: &str,
+    forbid_encoded_slash: bool,
+) -> Result<(), UrlValidationError> {
+    let before_query = rest.split(['?', '#']).next().unwrap_or(rest);
+    if before_query.contains('\\') {
+        return Err(UrlValidationError::ContainsDotSegment);
+    }
+    let Some(slash_idx) = before_query.find('/') else {
+        return Ok(());
+    };
+    let raw_path = &before_query[slash_idx..];
+    if raw_path_has_traversal(raw_path, forbid_encoded_slash) {
+        return Err(UrlValidationError::ContainsDotSegment);
+    }
+    Ok(())
+}
+
+/// 校验并拦截畸形 HTTP(S) 协议前缀、反斜杠路径分隔与原始 `.` / `..` / 编码穿越段（在 `Url::parse` 规整前执行）。
+/// 严格只接受 `http://` / `https://`（同供 `ssrf::validate_media_download_url` 使用，绝不放行 `ws://` / `wss://`）。
 /// 使用 `.get(..N)` 避免对非 ASCII 多字节输入切片引发 UTF-8 字符边界 panic。
 pub(crate) fn reject_malformed_or_dot_url(
     raw: &str,
@@ -579,19 +659,28 @@ pub(crate) fn reject_malformed_or_dot_url(
     } else {
         return Err(UrlValidationError::InvalidScheme);
     };
-    let rest = &raw[prefix_len..];
-    let before_query = rest.split(['?', '#']).next().unwrap_or(rest);
-    if before_query.contains('\\') {
-        return Err(UrlValidationError::ContainsDotSegment);
-    }
-    let Some(slash_idx) = before_query.find('/') else {
-        return Ok(());
+    reject_malformed_url_rest(&raw[prefix_len..], forbid_encoded_slash)
+}
+
+/// 校验并拦截畸形 WebSocket 协议前缀、反斜杠路径分隔与原始 `.` / `..` / 编码穿越段（仅接受 `wss://` / `ws://`）。
+fn reject_malformed_or_dot_ws_url(
+    raw: &str,
+    forbid_encoded_slash: bool,
+) -> Result<(), UrlValidationError> {
+    let prefix_len = if raw
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case("wss://"))
+    {
+        6
+    } else if raw
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("ws://"))
+    {
+        5
+    } else {
+        return Err(UrlValidationError::InvalidScheme);
     };
-    let raw_path = &before_query[slash_idx..];
-    if raw_path_has_traversal(raw_path, forbid_encoded_slash) {
-        return Err(UrlValidationError::ContainsDotSegment);
-    }
-    Ok(())
+    reject_malformed_url_rest(&raw[prefix_len..], forbid_encoded_slash)
 }
 
 /// 检查原始 URL 路径是否包含 `.` / `..` 段、反斜杠或单/双重百分号编码穿越序列。
@@ -616,7 +705,11 @@ pub(crate) fn raw_path_has_traversal(raw_path: &str, forbid_encoded_slash: bool)
     forbid_encoded_slash && (lower.contains("%2f") || lower.contains("%252f"))
 }
 
-fn validate_common_url(raw: &str, allow_safe_query: bool) -> Result<Url, UrlValidationError> {
+fn validate_common_url(
+    protocol: ProviderProtocolFamily,
+    raw: &str,
+    allow_safe_query: bool,
+) -> Result<Url, UrlValidationError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(UrlValidationError::Empty);
@@ -630,10 +723,22 @@ fn validate_common_url(raw: &str, allow_safe_query: bool) -> Result<Url, UrlVali
     {
         return Err(UrlValidationError::ContainsWhitespaceOrPlaceholder);
     }
-    reject_malformed_or_dot_url(trimmed, true)?;
+    let is_ws_protocol = matches!(
+        protocol,
+        ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::EdgeTts
+    );
+    if is_ws_protocol {
+        reject_malformed_or_dot_ws_url(trimmed, true)?;
+    } else {
+        reject_malformed_or_dot_url(trimmed, true)?;
+    }
     let parsed = Url::parse(trimmed).map_err(|_| UrlValidationError::InvalidSyntax)?;
     let scheme = parsed.scheme();
-    if scheme != "http" && scheme != "https" {
+    if is_ws_protocol {
+        if scheme != "ws" && scheme != "wss" {
+            return Err(UrlValidationError::InvalidScheme);
+        }
+    } else if scheme != "http" && scheme != "https" {
         return Err(UrlValidationError::InvalidScheme);
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -654,18 +759,38 @@ fn validate_common_url(raw: &str, allow_safe_query: bool) -> Result<Url, UrlVali
         .host_str()
         .filter(|h| !h.is_empty())
         .ok_or(UrlValidationError::MissingHost)?;
-    if scheme == "http" && !is_loopback_host(host) {
-        return Err(UrlValidationError::NonLoopbackHttpNotAllowed);
+    match protocol {
+        ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::EdgeTts => {
+            if scheme == "ws" && !is_loopback_host(host) {
+                return Err(UrlValidationError::NonLoopbackWsNotAllowed);
+            }
+        }
+        ProviderProtocolFamily::GptSovits => {
+            if scheme == "http" && !is_private_or_loopback_host(host) {
+                return Err(UrlValidationError::NonPrivateHttpNotAllowed);
+            }
+        }
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::LocalGateway => {
+            if scheme == "http" && !is_loopback_host(host) {
+                return Err(UrlValidationError::NonLoopbackHttpNotAllowed);
+            }
+        }
     }
     Ok(parsed)
 }
 
-/// 严格校验要落盘保存的供应商 `base_url`（禁止查询参数、片段、账号密码、路径跳转与非回环明文 HTTP）。
+/// 严格校验要落盘保存的供应商 `base_url`（禁止查询参数、片段、账号密码、路径跳转；
+/// 仅 `GptSovits` 放行私网/回环 `http://`，`DoubaoWs`/`EdgeTts` 须用 `wss://` 或回环 `ws://`，其余 HTTP 协议仅回环允许 `http://`）。
 pub fn validate_provider_base_url(
-    _protocol: ProviderProtocolFamily,
+    protocol: ProviderProtocolFamily,
     raw: &str,
 ) -> Result<Url, UrlValidationError> {
-    validate_common_url(raw, false)
+    validate_common_url(protocol, raw, false)
 }
 
 /// 严格区分「待保存基础地址 (`strip_operation=false`)」与「发网前最终请求地址 (`strip_operation=true`)」的单遍两段归一化，
@@ -790,6 +915,39 @@ fn normalize_service_path_prefix(
             }
             path.to_owned()
         }
+        ProviderProtocolFamily::DoubaoWs => {
+            // 单遍剥离豆包 OpenSpeech v3 ASR/TTS 协议路径后缀，使同一豆包供应商可同时绑定 voice_asr 与 voice_tts
+            // 且通过 A01 绑定范围一致性复核，同时不循环吞入中转租户路径前缀。
+            if let Some(stripped) = [
+                "/api/v3/sauc/bigmodel_async",
+                "/api/v3/sauc/bigmodel_nostream",
+                "/api/v3/sauc/bigmodel",
+                "/api/v3/tts/bidirection",
+                "/api/v3/tts/unidirectional",
+                "/api/v3",
+            ]
+            .into_iter()
+            .find_map(|suffix| path.strip_suffix(suffix))
+            {
+                path = stripped.trim_end_matches('/');
+            }
+            path.to_owned()
+        }
+        ProviderProtocolFamily::EdgeTts => {
+            if let Some(stripped) =
+                path.strip_suffix("/consumer/speech/synthesize/readaloud/edge/v1")
+            {
+                path = stripped.trim_end_matches('/');
+            }
+            path.to_owned()
+        }
+        ProviderProtocolFamily::GptSovits => {
+            // 单遍剥尾 `/tts`，绝不循环吞入租户路径（保证 `/tenant/tts` 与 `/tenant` 隔离）。
+            if let Some(stripped) = path.strip_suffix("/tts") {
+                path = stripped.trim_end_matches('/');
+            }
+            path.to_owned()
+        }
     }
 }
 
@@ -809,13 +967,13 @@ pub fn compute_binding_scope(
     })
 }
 
-/// 在发网前从实际即将传给 HTTP 客户端的最终有效请求 URL 实时重算 `CredentialBindingScope`（断言 A01 / A02 核心）。
-/// 允许标准非敏感查询参数（如 Gemini `?pageToken=...`、Magpie `?kind=image`），严禁任何凭据查询参数。
+/// 在发网前从实际即将传给 HTTP / WebSocket 客户端的最终有效请求 URL 实时重算 `CredentialBindingScope`（断言 A01 / A02 核心）。
+/// 允许标准非敏感查询参数（如 Gemini `?pageToken=...`、Magpie `?kind=image`、Edge `?TrustedClientToken=...`），严禁任何凭据查询参数。
 pub fn compute_effective_request_scope(
     protocol: ProviderProtocolFamily,
     effective_request_url: &str,
 ) -> Result<CredentialBindingScope, UrlValidationError> {
-    let parsed = validate_common_url(effective_request_url, true)?;
+    let parsed = validate_common_url(protocol, effective_request_url, true)?;
     let canonical_origin = canonical_origin(&parsed)?;
     let approved_service_path_prefix = normalize_service_path_prefix(protocol, parsed.path(), true);
     Ok(CredentialBindingScope {

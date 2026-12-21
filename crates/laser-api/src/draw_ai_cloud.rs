@@ -318,6 +318,12 @@ fn validate_image_dialect_for_protocol(
         (ProviderProtocolFamily::TypeSafe, _) => {
             Err("TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板生图或改图".into())
         }
+        (
+            ProviderProtocolFamily::DoubaoWs
+            | ProviderProtocolFamily::EdgeTts
+            | ProviderProtocolFamily::GptSovits,
+            _,
+        ) => Err("专用语音协议仅用于内置语音识别或合成槽位，不支持画板生图或改图".into()),
         (_, ImageApiDialect::Auto) => Ok(()),
         (
             ProviderProtocolFamily::OpenRouter
@@ -888,6 +894,22 @@ impl ApiService {
                     )?;
                 }
                 match (p.protocol, channel) {
+                    (ProviderProtocolFamily::TypeSafe, _) => Err(
+                        laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
+                            "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板生图或文本解析".into(),
+                        ),
+                    ),
+                    (
+                        ProviderProtocolFamily::DoubaoWs
+                        | ProviderProtocolFamily::EdgeTts
+                        | ProviderProtocolFamily::GptSovits,
+                        _,
+                    ) => Err(
+                        laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
+                            "专用语音协议仅用于内置语音识别或合成槽位，不支持画板生图或文本解析"
+                                .into(),
+                        ),
+                    ),
                     (ProviderProtocolFamily::DashScope, DrawAiChannel::ImageModel) => {
                         let route =
                             moss_ai_protocol::image_async_task::resolve_dashscope_image_route(
@@ -922,7 +944,10 @@ impl ApiService {
                             Ok(format!("{base}/images"))
                         }
                     }
-                    (_, DrawAiChannel::ImageModel) => {
+                    (
+                        ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway,
+                        DrawAiChannel::ImageModel,
+                    ) => {
                         let use_chat = matches!(dialect, ImageApiDialect::ChatMultimodal)
                             || (matches!(dialect, ImageApiDialect::Auto) && prefers_chat);
                         if use_chat {
@@ -936,7 +961,12 @@ impl ApiService {
                             Ok(format!("{base}/{suffix}"))
                         }
                     }
-                    (_, DrawAiChannel::TextModel) => Ok(format!("{base}/chat/completions")),
+                    (
+                        ProviderProtocolFamily::OpenRouter
+                        | ProviderProtocolFamily::OpenAiCompat
+                        | ProviderProtocolFamily::LocalGateway,
+                        DrawAiChannel::TextModel,
+                    ) => Ok(format!("{base}/chat/completions")),
                 }
             })
             .map_err(|err| {
@@ -1019,6 +1049,18 @@ impl ApiService {
                             )?;
                             let base = fb_prov.base_url.trim().trim_end_matches('/');
                             match fb_prov.protocol {
+                                ProviderProtocolFamily::TypeSafe => Err(
+                                    laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
+                                        "TypeSafe 官方直连不支持画板文本备用槽位".into(),
+                                    ),
+                                ),
+                                ProviderProtocolFamily::DoubaoWs
+                                | ProviderProtocolFamily::EdgeTts
+                                | ProviderProtocolFamily::GptSovits => Err(
+                                    laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
+                                        "专用语音协议不支持画板文本备用槽位".into(),
+                                    ),
+                                ),
                                 ProviderProtocolFamily::DashScope => {
                                     Ok(async_upstream::text_chat_url(fb_prov.protocol, base))
                                 }
@@ -1030,7 +1072,11 @@ impl ApiService {
                                         laser_runtime::provider_registry::ProviderRegistryError::InvalidInput,
                                     )
                                 }
-                                _ => Ok(format!("{base}/chat/completions")),
+                                ProviderProtocolFamily::OpenRouter
+                                | ProviderProtocolFamily::OpenAiCompat
+                                | ProviderProtocolFamily::LocalGateway => {
+                                    Ok(format!("{base}/chat/completions"))
+                                }
                             }
                         },
                     )

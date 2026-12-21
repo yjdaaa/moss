@@ -1,9 +1,9 @@
 use moss_ai_protocol::error::{FailureStage, UpstreamError, UpstreamErrorKind};
 use moss_ai_protocol::registry::{
     AuthHeaderScheme, CredentialBindingScope, ImageApiDialect, KeyOwnership, KeyRequirement,
-    LocalGatewayPreset, ModelSlotKind, ProviderProtocolFamily, SlotBinding, SlotExtras,
-    validate_gemini_model_id, validate_model_id, validate_provider_id, validate_provider_name,
-    validate_task_id,
+    LocalGatewayPreset, MAX_PROMPT_TEXT_CHARS, ModelSlotKind, ProviderProtocolFamily, SlotBinding,
+    SlotExtras, validate_gemini_model_id, validate_model_id, validate_provider_id,
+    validate_provider_name, validate_slot_prompt_text, validate_task_id,
 };
 
 #[test]
@@ -15,6 +15,9 @@ fn protocol_family_uses_explicit_wire_names_not_auto_snake_case() {
         (ProviderProtocolFamily::DashScope, "\"dashscope\""),
         (ProviderProtocolFamily::GeminiNative, "\"gemini_native\""),
         (ProviderProtocolFamily::LocalGateway, "\"local_gateway\""),
+        (ProviderProtocolFamily::DoubaoWs, "\"doubao_ws\""),
+        (ProviderProtocolFamily::EdgeTts, "\"edge_tts\""),
+        (ProviderProtocolFamily::GptSovits, "\"gpt_sovits\""),
     ];
     for (variant, expected_json) in cases {
         let json = serde_json::to_string(&variant).unwrap();
@@ -22,10 +25,43 @@ fn protocol_family_uses_explicit_wire_names_not_auto_snake_case() {
         let back: ProviderProtocolFamily = serde_json::from_str(&json).unwrap();
         assert_eq!(back, variant);
     }
+    let auth_cases = [
+        (
+            AuthHeaderScheme::AuthorizationBearer,
+            "\"authorization_bearer\"",
+        ),
+        (AuthHeaderScheme::XGoogApiKey, "\"x_goog_api_key\""),
+        (
+            AuthHeaderScheme::DoubaoApiKeyOrPair,
+            "\"doubao_api_key_or_pair\"",
+        ),
+        (AuthHeaderScheme::None, "\"none\""),
+    ];
+    for (scheme, expected_json) in auth_cases {
+        let json = serde_json::to_string(&scheme).unwrap();
+        assert_eq!(json, expected_json);
+        let back: AuthHeaderScheme = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, scheme);
+    }
     assert_eq!(ProviderProtocolFamily::TypeSafe.as_str(), "typesafe");
     assert_eq!(
         ProviderProtocolFamily::TypeSafe.default_base_url(),
         "https://api.typesafe.ai/v1"
+    );
+    assert_eq!(ProviderProtocolFamily::DoubaoWs.as_str(), "doubao_ws");
+    assert_eq!(
+        ProviderProtocolFamily::DoubaoWs.default_base_url(),
+        "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
+    );
+    assert_eq!(ProviderProtocolFamily::EdgeTts.as_str(), "edge_tts");
+    assert_eq!(
+        ProviderProtocolFamily::EdgeTts.default_base_url(),
+        "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+    );
+    assert_eq!(ProviderProtocolFamily::GptSovits.as_str(), "gpt_sovits");
+    assert_eq!(
+        ProviderProtocolFamily::GptSovits.default_base_url(),
+        "http://127.0.0.1:9880"
     );
 }
 
@@ -46,6 +82,21 @@ fn auth_header_scheme_decoupled_from_key_requirement() {
         AuthHeaderScheme::AuthorizationBearer
     );
     assert!(ProviderProtocolFamily::LocalGateway.allows_optional_key());
+    assert_eq!(
+        ProviderProtocolFamily::DoubaoWs.auth_header_scheme(),
+        AuthHeaderScheme::DoubaoApiKeyOrPair
+    );
+    assert!(!ProviderProtocolFamily::DoubaoWs.allows_optional_key());
+    assert_eq!(
+        ProviderProtocolFamily::EdgeTts.auth_header_scheme(),
+        AuthHeaderScheme::None
+    );
+    assert!(ProviderProtocolFamily::EdgeTts.allows_optional_key());
+    assert_eq!(
+        ProviderProtocolFamily::GptSovits.auth_header_scheme(),
+        AuthHeaderScheme::AuthorizationBearer
+    );
+    assert!(ProviderProtocolFamily::GptSovits.allows_optional_key());
     assert_eq!(
         LocalGatewayPreset::Ollama.default_key_requirement(),
         KeyRequirement::Optional
@@ -71,12 +122,41 @@ fn slot_binding_supports_float_speed_and_rejects_unknown_fields() {
             speed: Some(1.15),
             edit_model_id: None,
             image_dialect: Some(ImageApiDialect::AsyncTask),
+            prompt_text: None,
         },
         fallback: None,
     };
     let encoded = serde_json::to_string(&binding).unwrap();
+    assert!(!encoded.contains("prompt_text"));
     let decoded: SlotBinding = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, binding);
+
+    // 含 prompt_text 的自建克隆 TTS 绑定可往返序列化，且 is_empty 感知 prompt_text
+    let sovits_extras = SlotExtras {
+        prompt_text: Some("让人类永远保持理智".to_owned()),
+        ..SlotExtras::default()
+    };
+    assert!(!sovits_extras.is_empty());
+    let sovits_binding = SlotBinding::RegistryRef {
+        provider_id: "prov_sovits".to_owned(),
+        model_id: "gpt-sovits".to_owned(),
+        expected_binding_scope: CredentialBindingScope {
+            protocol: ProviderProtocolFamily::GptSovits,
+            canonical_origin: "http://127.0.0.1:9880".to_owned(),
+            approved_service_path_prefix: String::new(),
+        },
+        extras: sovits_extras,
+        fallback: None,
+    };
+    let sovits_encoded = serde_json::to_string(&sovits_binding).unwrap();
+    assert!(sovits_encoded.contains("\"prompt_text\":\"让人类永远保持理智\""));
+    let sovits_decoded: SlotBinding = serde_json::from_str(&sovits_encoded).unwrap();
+    assert_eq!(sovits_decoded, sovits_binding);
+
+    // 旧 JSON 不含 prompt_text 时保持向后兼容，反序列化为 None
+    let legacy_extras_json = r#"{"voice":"Cherry","speed":1.0}"#;
+    let legacy_extras: SlotExtras = serde_json::from_str(legacy_extras_json).unwrap();
+    assert_eq!(legacy_extras.prompt_text, None);
 
     // 未知字段必须被 #[serde(deny_unknown_fields)] 拦截（涵盖 legacy_standalone 与 registry_ref）
     assert_eq!(
@@ -91,6 +171,70 @@ fn slot_binding_supports_float_speed_and_rejects_unknown_fields() {
 
     let bad_scope = r#"{"protocol":"openrouter","canonical_origin":"https://openrouter.ai:443","approved_service_path_prefix":"","rogue":1}"#;
     assert!(serde_json::from_str::<CredentialBindingScope>(bad_scope).is_err());
+}
+
+#[test]
+fn slot_prompt_text_validator_restricts_nonempty_values_to_voice_tts_gpt_sovits() {
+    use ModelSlotKind::{
+        DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
+    };
+    use ProviderProtocolFamily::{
+        DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+        OpenRouter, TypeSafe,
+    };
+
+    const ALL_SLOTS: [ModelSlotKind; 8] = [
+        DrawImage,
+        DrawText,
+        LaserFeedback,
+        VoiceLlm,
+        VoiceVision,
+        VoiceTts,
+        VoiceAsr,
+        VoiceJev,
+    ];
+    const ALL_PROTOCOLS: [ProviderProtocolFamily; 9] = [
+        OpenRouter,
+        TypeSafe,
+        OpenAiCompat,
+        DashScope,
+        GeminiNative,
+        LocalGateway,
+        DoubaoWs,
+        EdgeTts,
+        GptSovits,
+    ];
+
+    for slot in ALL_SLOTS {
+        for protocol in ALL_PROTOCOLS {
+            assert_eq!(validate_slot_prompt_text(slot, protocol, None), Ok(None));
+            assert_eq!(
+                validate_slot_prompt_text(slot, protocol, Some("   ")),
+                Ok(None)
+            );
+            assert!(validate_slot_prompt_text(slot, protocol, Some("\n")).is_err());
+
+            let res = validate_slot_prompt_text(slot, protocol, Some("  木板放好跟我说一声  "));
+            if slot == VoiceTts && protocol == GptSovits {
+                assert_eq!(res, Ok(Some("木板放好跟我说一声")));
+            } else {
+                assert!(
+                    res.is_err(),
+                    "非 VoiceTts + GptSovits 不允许携带非空 prompt_text: ({slot:?}, {protocol:?})"
+                );
+            }
+        }
+    }
+
+    let exact_limit = "字".repeat(MAX_PROMPT_TEXT_CHARS);
+    assert_eq!(
+        validate_slot_prompt_text(VoiceTts, GptSovits, Some(&exact_limit)),
+        Ok(Some(exact_limit.as_str()))
+    );
+    let over_limit = "字".repeat(MAX_PROMPT_TEXT_CHARS + 1);
+    assert!(validate_slot_prompt_text(VoiceTts, GptSovits, Some(&over_limit)).is_err());
+    assert!(validate_slot_prompt_text(VoiceTts, GptSovits, Some("第一行\n第二行")).is_err());
+    assert!(validate_slot_prompt_text(VoiceTts, GptSovits, Some("含空字节\0文本")).is_err());
 }
 
 #[test]

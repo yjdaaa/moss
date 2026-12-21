@@ -504,13 +504,8 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                     extras,
                     ..
                 }) => {
-                    let default_voice = if *protocol
-                        == moss_ai_protocol::registry::ProviderProtocolFamily::DashScope
-                    {
-                        "Cherry"
-                    } else {
-                        "alloy"
-                    };
+                    let default_voice =
+                        super::registry_bridge::default_registry_tts_voice(*protocol);
                     let voice = extras
                         .voice
                         .as_deref()
@@ -661,13 +656,8 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                     reason,
                     ..
                 }) => {
-                    let default_voice = if *protocol
-                        == moss_ai_protocol::registry::ProviderProtocolFamily::DashScope
-                    {
-                        "Cherry"
-                    } else {
-                        "alloy"
-                    };
+                    let default_voice =
+                        super::registry_bridge::default_registry_tts_voice(*protocol);
                     let voice = extras
                         .voice
                         .as_deref()

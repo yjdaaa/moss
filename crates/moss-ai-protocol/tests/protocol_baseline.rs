@@ -1,11 +1,11 @@
 //! AI 协议层黄金基线快照测试（基线提交 `548535a2`）。
 //!
 //! 锁定终局协议架构重构前的精确不变量：
-//! - 全部 6 个 `ProviderProtocolFamily` 元数据与线缆名；
+//! - 全部 9 个 `ProviderProtocolFamily` 元数据、单鉴权头不变量与线缆名；
 //! - 全部 4 个 `LocalGatewayPreset` 与全部 8 个 `ModelSlotKind` 规则；
-//! - 代表性 URL 在 `compute_binding_scope`、`compute_effective_request_scope`、
-//!   `chat_only_gateway_name`、`is_openrouter_https_url`、`is_typesafe_https_url`、
-//!   `is_alibaba_compat_host` 下的精确输出表；
+//! - 代表性 URL（含 `wss://`、仅回环 `ws://`、`gpt_sovits` 私网/回环 `http://` 与 `/tts` 剥尾）在 `compute_binding_scope`、
+//!   `compute_effective_request_scope`、`chat_only_gateway_name`、`is_openrouter_https_url`、`is_typesafe_https_url`、
+//!   `is_edge_tts_official_wss_url`、`is_alibaba_compat_host` 下的精确输出表；
 //! - `n240` 百炼万相 2.7 / Z-Image / Omni / TTS / ASR 协议分流与音频门禁基线。
 
 use moss_ai_protocol::capability::{
@@ -19,8 +19,9 @@ use moss_ai_protocol::registry::{
 use moss_ai_protocol::url::{
     UrlValidationError, chat_only_gateway_name, compute_binding_scope,
     compute_effective_request_scope, dashscope_api_base_url, dashscope_tts_url_for_model,
-    is_alibaba_compat_host, is_openrouter_https_url, is_token_plan_host, is_typesafe_https_url,
-    validate_http_audio_model, validate_whisper_endpoint,
+    gpt_sovits_tts_url, is_alibaba_compat_host, is_edge_tts_official_wss_url,
+    is_openrouter_https_url, is_token_plan_host, is_typesafe_https_url, validate_http_audio_model,
+    validate_whisper_endpoint,
 };
 
 struct ProtocolFamilySnapshot {
@@ -34,13 +35,16 @@ struct ProtocolFamilySnapshot {
 }
 
 #[test]
-fn protocol_family_golden_snapshot_covers_all_six_variants() {
-    use AuthHeaderScheme::{AuthorizationBearer, XGoogApiKey};
+fn protocol_family_golden_snapshot_covers_all_nine_variants() {
+    use AuthHeaderScheme::{
+        AuthorizationBearer, DoubaoApiKeyOrPair, None as NoAuthHeader, XGoogApiKey,
+    };
     use ProviderProtocolFamily::{
-        DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+        DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+        OpenRouter, TypeSafe,
     };
 
-    const TABLE: [ProtocolFamilySnapshot; 6] = [
+    const TABLE: [ProtocolFamilySnapshot; 9] = [
         ProtocolFamilySnapshot {
             family: OpenRouter,
             as_str: "openrouter",
@@ -95,20 +99,59 @@ fn protocol_family_golden_snapshot_covers_all_six_variants() {
             default_base_url: "http://127.0.0.1:3425/v1",
             serde_json: "\"local_gateway\"",
         },
+        ProtocolFamilySnapshot {
+            family: DoubaoWs,
+            as_str: "doubao_ws",
+            auth_header_scheme: DoubaoApiKeyOrPair,
+            auth_header_json: "\"doubao_api_key_or_pair\"",
+            allows_optional_key: false,
+            default_base_url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            serde_json: "\"doubao_ws\"",
+        },
+        ProtocolFamilySnapshot {
+            family: EdgeTts,
+            as_str: "edge_tts",
+            auth_header_scheme: NoAuthHeader,
+            auth_header_json: "\"none\"",
+            allows_optional_key: true,
+            default_base_url: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            serde_json: "\"edge_tts\"",
+        },
+        ProtocolFamilySnapshot {
+            family: GptSovits,
+            as_str: "gpt_sovits",
+            auth_header_scheme: AuthorizationBearer,
+            auth_header_json: "\"authorization_bearer\"",
+            allows_optional_key: true,
+            default_base_url: "http://127.0.0.1:9880",
+            serde_json: "\"gpt_sovits\"",
+        },
     ];
 
-    let mut seen_mask: u8 = 0;
+    let mut seen_mask: u16 = 0;
+    let mut seen_auth_mask: u8 = 0;
     for row in &TABLE {
-        let bit = match row.family {
+        let bit: u16 = match row.family {
             OpenRouter => 1 << 0,
             TypeSafe => 1 << 1,
             OpenAiCompat => 1 << 2,
             DashScope => 1 << 3,
             GeminiNative => 1 << 4,
             LocalGateway => 1 << 5,
+            DoubaoWs => 1 << 6,
+            EdgeTts => 1 << 7,
+            GptSovits => 1 << 8,
         };
         assert_eq!(seen_mask & bit, 0, "重复快照协议族: {:?}", row.family);
         seen_mask |= bit;
+
+        let auth_bit: u8 = match row.family.auth_header_scheme() {
+            AuthorizationBearer => 1 << 0,
+            XGoogApiKey => 1 << 1,
+            DoubaoApiKeyOrPair => 1 << 2,
+            NoAuthHeader => 1 << 3,
+        };
+        seen_auth_mask |= auth_bit;
 
         assert_eq!(row.family.as_str(), row.as_str);
         assert_eq!(row.family.auth_header_scheme(), row.auth_header_scheme);
@@ -125,7 +168,8 @@ fn protocol_family_golden_snapshot_covers_all_six_variants() {
         let decoded: ProviderProtocolFamily = serde_json::from_str(row.serde_json).unwrap();
         assert_eq!(decoded, row.family);
     }
-    assert_eq!(seen_mask, 0b11_1111, "必须穷举全部 6 个协议族");
+    assert_eq!(seen_mask, 0b1_1111_1111, "必须穷举全部 9 个协议族");
+    assert_eq!(seen_auth_mask, 0b1111, "必须覆盖全部 4 种单一鉴权头方案");
 }
 
 struct LocalGatewayPresetSnapshot {
@@ -257,7 +301,8 @@ struct ScopeSnapshotRow {
 #[test]
 fn url_binding_scope_and_effective_request_scope_golden_snapshot_table() {
     use ProviderProtocolFamily::{
-        DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+        DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+        OpenRouter, TypeSafe,
     };
 
     const CASES: &[ScopeSnapshotRow] = &[
@@ -666,6 +711,135 @@ fn url_binding_scope_and_effective_request_scope_golden_snapshot_table() {
             binding_prefix: "/tenant",
             effective_prefix: "/tenant",
         },
+        // DoubaoWs（官方 ASR/TTS/裸域、多租户中转、本机回环 ws:// 与自定义路径）
+        ScopeSnapshotRow {
+            protocol: DoubaoWs,
+            url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            expected_origin: "wss://openspeech.bytedance.com:443",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: DoubaoWs,
+            url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+            expected_origin: "wss://openspeech.bytedance.com:443",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: DoubaoWs,
+            url: "wss://openspeech.bytedance.com",
+            expected_origin: "wss://openspeech.bytedance.com:443",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: DoubaoWs,
+            url: "wss://relay.example/tenant-a/api/v3/sauc/bigmodel_async",
+            expected_origin: "wss://relay.example:443",
+            binding_prefix: "/tenant-a",
+            effective_prefix: "/tenant-a",
+        },
+        ScopeSnapshotRow {
+            protocol: DoubaoWs,
+            url: "wss://relay.example/tenant-a/api/v3/tts/bidirection",
+            expected_origin: "wss://relay.example:443",
+            binding_prefix: "/tenant-a",
+            effective_prefix: "/tenant-a",
+        },
+        ScopeSnapshotRow {
+            protocol: DoubaoWs,
+            url: "ws://127.0.0.1:9100/api/v3/sauc/bigmodel_async",
+            expected_origin: "ws://127.0.0.1:9100",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: DoubaoWs,
+            url: "ws://[::1]:9100/mock-asr",
+            expected_origin: "ws://[::1]:9100",
+            binding_prefix: "/mock-asr",
+            effective_prefix: "/mock-asr",
+        },
+        // EdgeTts（官方 wss://、裸域与回环 ws://）
+        ScopeSnapshotRow {
+            protocol: EdgeTts,
+            url: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            expected_origin: "wss://speech.platform.bing.com:443",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: EdgeTts,
+            url: "wss://speech.platform.bing.com",
+            expected_origin: "wss://speech.platform.bing.com:443",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: EdgeTts,
+            url: "ws://127.0.0.1:9200/edge-mock",
+            expected_origin: "ws://127.0.0.1:9200",
+            binding_prefix: "/edge-mock",
+            effective_prefix: "/edge-mock",
+        },
+        // GptSovits（本机回环、/tts 单遍剥尾、局域网/组网私网 http://、公网 https:// 与多租户隔离）
+        ScopeSnapshotRow {
+            protocol: GptSovits,
+            url: "http://127.0.0.1:9880",
+            expected_origin: "http://127.0.0.1:9880",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: GptSovits,
+            url: "http://127.0.0.1:9880/tts",
+            expected_origin: "http://127.0.0.1:9880",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: GptSovits,
+            url: "http://192.168.1.50:9880/tts",
+            expected_origin: "http://192.168.1.50:9880",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: GptSovits,
+            url: "http://10.0.0.8:9881/proxy/tts",
+            expected_origin: "http://10.0.0.8:9881",
+            binding_prefix: "/proxy",
+            effective_prefix: "/proxy",
+        },
+        ScopeSnapshotRow {
+            protocol: GptSovits,
+            url: "http://100.64.0.10:9880",
+            expected_origin: "http://100.64.0.10:9880",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: GptSovits,
+            url: "http://[fd00::1]:9880/tts",
+            expected_origin: "http://[fd00::1]:9880",
+            binding_prefix: "",
+            effective_prefix: "",
+        },
+        ScopeSnapshotRow {
+            protocol: GptSovits,
+            url: "https://clone.example.com/tenant-a/tts",
+            expected_origin: "https://clone.example.com:443",
+            binding_prefix: "/tenant-a",
+            effective_prefix: "/tenant-a",
+        },
+        ScopeSnapshotRow {
+            protocol: GptSovits,
+            url: "https://clone.example.com/tenant/tts/tts",
+            expected_origin: "https://clone.example.com:443",
+            binding_prefix: "/tenant/tts",
+            effective_prefix: "/tenant/tts",
+        },
     ];
 
     for row in CASES {
@@ -731,6 +905,41 @@ fn url_binding_scope_and_effective_request_scope_golden_snapshot_table() {
             approved_service_path_prefix: String::new(),
         })
     );
+    // Edge TTS 发网时附带非敏感 DRM 参数放行，但禁止在查询串里放凭据键名
+    assert_eq!(
+        compute_effective_request_scope(
+            EdgeTts,
+            "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=pub&ConnectionId=abc",
+        ),
+        Ok(CredentialBindingScope {
+            protocol: EdgeTts,
+            canonical_origin: "wss://speech.platform.bing.com:443".to_owned(),
+            approved_service_path_prefix: String::new(),
+        })
+    );
+    assert_eq!(
+        gpt_sovits_tts_url("http://192.168.1.50:9880/"),
+        "http://192.168.1.50:9880/tts"
+    );
+    assert_eq!(
+        gpt_sovits_tts_url("http://192.168.1.50:9880/tts/"),
+        "http://192.168.1.50:9880/tts"
+    );
+    assert!(is_edge_tts_official_wss_url(
+        "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+    ));
+    assert!(is_edge_tts_official_wss_url(
+        "wss://SPEECH.PLATFORM.BING.COM:443"
+    ));
+    assert!(!is_edge_tts_official_wss_url(
+        "ws://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+    ));
+    assert!(!is_edge_tts_official_wss_url(
+        "wss://speech.platform.bing.com/other"
+    ));
+    assert!(!is_edge_tts_official_wss_url(
+        "wss://speech.platform.bing.com.evil.example/consumer/speech/synthesize/readaloud/edge/v1"
+    ));
     for (protocol, url, binding_err, effective_err) in [
         (
             GeminiNative,
@@ -764,6 +973,18 @@ fn url_binding_scope_and_effective_request_scope_golden_snapshot_table() {
         ),
         (
             OpenAiCompat,
+            "http://192.168.1.50:8000/v1",
+            UrlValidationError::NonLoopbackHttpNotAllowed,
+            UrlValidationError::NonLoopbackHttpNotAllowed,
+        ),
+        (
+            OpenAiCompat,
+            "wss://api.openai.com/v1",
+            UrlValidationError::InvalidScheme,
+            UrlValidationError::InvalidScheme,
+        ),
+        (
+            OpenAiCompat,
             "https://relay.example.com/a/../b/v1",
             UrlValidationError::ContainsDotSegment,
             UrlValidationError::ContainsDotSegment,
@@ -773,6 +994,66 @@ fn url_binding_scope_and_effective_request_scope_golden_snapshot_table() {
             "https://user:pass@openrouter.ai/api/v1",
             UrlValidationError::ContainsUserinfo,
             UrlValidationError::ContainsUserinfo,
+        ),
+        (
+            DoubaoWs,
+            "ws://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            UrlValidationError::NonLoopbackWsNotAllowed,
+            UrlValidationError::NonLoopbackWsNotAllowed,
+        ),
+        (
+            DoubaoWs,
+            "https://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            UrlValidationError::InvalidScheme,
+            UrlValidationError::InvalidScheme,
+        ),
+        (
+            DoubaoWs,
+            "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async?token=leaked",
+            UrlValidationError::ContainsQueryOrFragment,
+            UrlValidationError::ContainsSecretQueryParam,
+        ),
+        (
+            EdgeTts,
+            "ws://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            UrlValidationError::NonLoopbackWsNotAllowed,
+            UrlValidationError::NonLoopbackWsNotAllowed,
+        ),
+        (
+            EdgeTts,
+            "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            UrlValidationError::InvalidScheme,
+            UrlValidationError::InvalidScheme,
+        ),
+        (
+            EdgeTts,
+            "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?api_key=leaked",
+            UrlValidationError::ContainsQueryOrFragment,
+            UrlValidationError::ContainsSecretQueryParam,
+        ),
+        (
+            GptSovits,
+            "http://clone.example.com/tts",
+            UrlValidationError::NonPrivateHttpNotAllowed,
+            UrlValidationError::NonPrivateHttpNotAllowed,
+        ),
+        (
+            GptSovits,
+            "http://8.8.8.8:9880/tts",
+            UrlValidationError::NonPrivateHttpNotAllowed,
+            UrlValidationError::NonPrivateHttpNotAllowed,
+        ),
+        (
+            GptSovits,
+            "wss://127.0.0.1:9880/tts",
+            UrlValidationError::InvalidScheme,
+            UrlValidationError::InvalidScheme,
+        ),
+        (
+            GptSovits,
+            "http://192.168.1.50:9880/tts?api_key=leaked",
+            UrlValidationError::ContainsQueryOrFragment,
+            UrlValidationError::ContainsSecretQueryParam,
         ),
     ] {
         assert_eq!(

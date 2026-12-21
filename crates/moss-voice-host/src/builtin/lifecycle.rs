@@ -590,6 +590,9 @@ pub fn autostart(state: &BuiltinState) {
     let Some(builtin) = state.0.clone() else {
         return;
     };
+    // 在拉起任何内置语音或 Laya 后台线程前同步执行一次幂等的旧配置自动迁入账本；
+    // 挂在 autostart 而非 init 以避免 6B 清理前存量 LegacyStandalone 单测夹具在 init() 时被改写为 RegistryRef。
+    builtin.auto_migrate_legacy_on_startup();
     // 2026-11-09 自动保持全屏画风：开关默认关，开着时每 20 秒看一眼在线小智（只持弱引用，随 MOSS 退出）
     let weak = Arc::downgrade(&builtin);
     let _ = std::thread::Builder::new()
@@ -660,6 +663,77 @@ const RESTART_ACTIVE_TURN_WAIT_MAX: std::time::Duration = std::time::Duration::f
 const RESTART_ACTIVE_TURN_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl BuiltinVoice {
+    /// 启动期一次性将旧独立云端/外部模型配置自动迁入统一供应商账本（O(1) 幂等：仅 `Uninitialized` 且有可迁移旧配置时执行；
+    /// `local_*` 权重与 Colab 不入云端账本；失败仅记录脱敏警告并保持当前回退或 fail-closed 门禁状态）。
+    pub(super) fn auto_migrate_legacy_on_startup(&self) {
+        use laser_runtime::provider_registry::{
+            AutoMigrateOutcome, auto_migrate_legacy_to_registry, now_ms, registry_write_lock,
+        };
+
+        let outcome = {
+            let Ok(_reg_guard) = registry_write_lock().lock() else {
+                laser_runtime::app_log::warn("voice", "启动自动迁移跳过：供应商账本写锁异常");
+                return;
+            };
+            let Ok(db) = self.host.db.lock() else {
+                laser_runtime::app_log::warn("voice", "启动自动迁移跳过：运行时数据库锁异常");
+                return;
+            };
+            auto_migrate_legacy_to_registry(&db, &self.host.runtime_root.path, now_ms() as i64)
+        };
+
+        match outcome {
+            Ok(AutoMigrateOutcome::Migrated {
+                registry_revision,
+                created_providers,
+                bound_slots,
+                backup_created,
+            }) => {
+                let slots_text = if bound_slots.is_empty() {
+                    "无自动绑定槽位".to_owned()
+                } else {
+                    bound_slots
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                };
+                let msg = format!(
+                    "已将旧模型配置自动迁入统一供应商账本（修订号 #{registry_revision}，新建 {created_providers} 个供应商，绑定槽位：{slots_text}，备份文件：{}）",
+                    if backup_created {
+                        "已新建"
+                    } else {
+                        "沿用已有备份"
+                    }
+                );
+                laser_runtime::app_log::info("voice", &msg);
+                self.diagnostics.push_from(
+                    moss_voice_server::DiagSource::Moss,
+                    EventRecord::info(DiagCategory::Config, msg),
+                );
+            }
+            Ok(
+                AutoMigrateOutcome::SkippedAlreadyInitialized { .. }
+                | AutoMigrateOutcome::SkippedNoLegacyConfig,
+            ) => {}
+            Err(err) => {
+                let scrubbed = moss_voice_providers::scrub_diagnostic_text(&err.user_message());
+                laser_runtime::app_log::warn(
+                    "voice",
+                    format!("启动期旧配置自动迁移未执行，保持当前回退或门禁状态：{scrubbed}"),
+                );
+                self.diagnostics.push_from(
+                    moss_voice_server::DiagSource::Moss,
+                    EventRecord::warn(
+                        DiagCategory::Config,
+                        "启动时自动迁移旧模型配置未完成，暂保持当前读取状态",
+                    )
+                    .detail(scrubbed),
+                );
+            }
+        }
+    }
+
     pub(super) fn start_locked(&self) -> Result<(), CenterError> {
         self.start_locked_with_bind_retries(0)
     }

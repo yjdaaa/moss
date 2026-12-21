@@ -98,7 +98,7 @@ pub(crate) async fn build_target_client(
 }
 
 #[derive(Debug)]
-pub(super) enum AsyncReadError {
+pub(crate) enum AsyncReadError {
     HttpStatus {
         status: u16,
         body: String,
@@ -109,7 +109,7 @@ pub(super) enum AsyncReadError {
 }
 
 impl AsyncReadError {
-    pub(super) fn into_draw_error(self) -> DrawAiError {
+    pub(crate) fn into_draw_error(self) -> DrawAiError {
         match self {
             Self::Fatal(err) | Self::TransportFailover(err) => err,
             Self::HttpStatus { status, .. } => DrawAiError::new(
@@ -138,7 +138,14 @@ pub(super) fn text_chat_url(protocol: ProviderProtocolFamily, base_url: &str) ->
             let prefix = api.strip_suffix("/api/v1").unwrap_or(trimmed);
             format!("{prefix}/compatible-mode/v1/chat/completions")
         }
-        _ => joined_url(trimmed, "chat/completions"),
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::LocalGateway
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => joined_url(trimmed, "chat/completions"),
     }
 }
 
@@ -222,18 +229,36 @@ pub(crate) async fn build_async_pinned_client(
         .map_err(|_| DrawAiError::new(DrawAiErrorCode::DrawAiUpstreamFailed, "无法创建网络客户端"))
 }
 
-fn apply_protocol_auth(
+/// 按协议族唯一确定的 `AuthHeaderScheme` 注入单个 HTTP 鉴权头（严禁任何分支同时附带两个鉴权头）。
+pub(crate) fn apply_auth_header_scheme(
+    builder: reqwest::RequestBuilder,
+    auth_scheme: moss_ai_protocol::registry::AuthHeaderScheme,
+    api_key: Option<&str>,
+) -> Result<reqwest::RequestBuilder, &'static str> {
+    use moss_ai_protocol::registry::AuthHeaderScheme;
+    let key = api_key.map(str::trim).filter(|k| !k.is_empty());
+    match auth_scheme {
+        AuthHeaderScheme::AuthorizationBearer => Ok(match key {
+            Some(k) => builder.bearer_auth(k),
+            None => builder,
+        }),
+        AuthHeaderScheme::XGoogApiKey => Ok(match key {
+            Some(k) => builder.header("x-goog-api-key", k),
+            None => builder,
+        }),
+        AuthHeaderScheme::None => Ok(builder),
+        AuthHeaderScheme::DoubaoApiKeyOrPair => Err("豆包语音 WebSocket 协议不走 HTTP 上游鉴权"),
+    }
+}
+
+/// 直接复用 `protocol.auth_header_scheme()` 注入单一 HTTP 鉴权头，杜绝双头并喷或跨协议误用。
+pub(crate) fn apply_protocol_auth(
     builder: reqwest::RequestBuilder,
     protocol: ProviderProtocolFamily,
     api_key: Option<&str>,
-) -> reqwest::RequestBuilder {
-    let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) else {
-        return builder;
-    };
-    match protocol {
-        ProviderProtocolFamily::GeminiNative => builder.header("x-goog-api-key", key),
-        _ => builder.bearer_auth(key),
-    }
+) -> Result<reqwest::RequestBuilder, DrawAiError> {
+    apply_auth_header_scheme(builder, protocol.auth_header_scheme(), api_key)
+        .map_err(|msg| DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg))
 }
 
 async fn send_and_read_json(
@@ -329,18 +354,33 @@ async fn send_and_read_json(
 }
 
 /// 异步 POST JSON 通用发送（供画板文本与指令解析复用，可随时被 `tokio::select!` 取消）。
-pub(super) async fn post_json_async(
+pub(crate) async fn post_json_async(
     target: &AsyncDrawTarget,
     url: &str,
     payload: &Value,
     max_bytes: usize,
     deadline: Instant,
 ) -> Result<Value, AsyncReadError> {
-    if target.protocol == ProviderProtocolFamily::TypeSafe {
-        return Err(AsyncReadError::Fatal(DrawAiError::new(
-            DrawAiErrorCode::InvalidSettings,
-            "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板文本或指令解析",
-        )));
+    match target.protocol {
+        ProviderProtocolFamily::TypeSafe => {
+            return Err(AsyncReadError::Fatal(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板文本或指令解析",
+            )));
+        }
+        ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => {
+            return Err(AsyncReadError::Fatal(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "专用语音协议仅用于内置语音识别或合成槽位，不支持画板文本或指令解析",
+            )));
+        }
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::LocalGateway => {}
     }
     let client = build_target_client(target, url, deadline)
         .await
@@ -349,12 +389,13 @@ pub(super) async fn post_json_async(
         client.post(url).json(payload),
         target.protocol,
         target.api_key.as_deref(),
-    );
+    )
+    .map_err(AsyncReadError::Fatal)?;
     send_and_read_json(req, max_bytes, deadline, target.timeout_secs, true).await
 }
 
 /// 异步 GET JSON 通用发送（供旧 `/api/draw/ai-test` 复用，保留精确 `DrawAiErrorCode` 且可随时取消）。
-pub(super) async fn get_json_async(
+pub(crate) async fn get_json_async(
     url: &str,
     protocol: ProviderProtocolFamily,
     api_key: Option<&str>,
@@ -362,8 +403,29 @@ pub(super) async fn get_json_async(
     deadline: Instant,
     timeout_secs: u64,
 ) -> Result<Value, DrawAiError> {
+    match protocol {
+        ProviderProtocolFamily::TypeSafe => {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板旧接口探测",
+            ));
+        }
+        ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "专用语音协议不支持画板旧接口 HTTP 探测",
+            ));
+        }
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::LocalGateway => {}
+    }
     let client = build_async_pinned_client(url, deadline, timeout_secs, true).await?;
-    let req = apply_protocol_auth(client.get(url), protocol, api_key);
+    let req = apply_protocol_auth(client.get(url), protocol, api_key)?;
     send_and_read_json(req, max_bytes, deadline, timeout_secs, true)
         .await
         .map_err(AsyncReadError::into_draw_error)
@@ -379,17 +441,12 @@ pub(crate) async fn async_probe_get_with_client(
     timeout_secs: u64,
     max_bytes: usize,
 ) -> Result<(u16, Value), (Option<u16>, String)> {
-    let mut req = client.get(url).header("Accept", "application/json");
-    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
-        req = match auth_scheme {
-            moss_ai_protocol::registry::AuthHeaderScheme::AuthorizationBearer => {
-                req.bearer_auth(key)
-            }
-            moss_ai_protocol::registry::AuthHeaderScheme::XGoogApiKey => {
-                req.header("x-goog-api-key", key)
-            }
-        };
-    }
+    let req = apply_auth_header_scheme(
+        client.get(url).header("Accept", "application/json"),
+        auth_scheme,
+        api_key,
+    )
+    .map_err(|msg| (None, msg.to_owned()))?;
     let rem = deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
@@ -455,20 +512,15 @@ pub(crate) async fn async_probe_post_json_with_client(
     timeout_secs: u64,
     max_bytes: usize,
 ) -> Result<(u16, Value), (Option<u16>, String)> {
-    let mut req = client
-        .post(url)
-        .header("Accept", "application/json")
-        .json(payload);
-    if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
-        req = match auth_scheme {
-            moss_ai_protocol::registry::AuthHeaderScheme::AuthorizationBearer => {
-                req.bearer_auth(key)
-            }
-            moss_ai_protocol::registry::AuthHeaderScheme::XGoogApiKey => {
-                req.header("x-goog-api-key", key)
-            }
-        };
-    }
+    let req = apply_auth_header_scheme(
+        client
+            .post(url)
+            .header("Accept", "application/json")
+            .json(payload),
+        auth_scheme,
+        api_key,
+    )
+    .map_err(|msg| (None, msg.to_owned()))?;
     let rem = deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
@@ -743,6 +795,14 @@ pub(crate) async fn execute_async_image(
                 "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板生图或改图",
             ));
         }
+        ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "专用语音协议仅用于内置语音识别或合成槽位，不支持画板生图或改图",
+            ));
+        }
         ProviderProtocolFamily::GeminiNative => {
             execute_gemini_image(target, prompt, reference, size_hint, deadline).await?
         }
@@ -800,7 +860,7 @@ async fn execute_openrouter_images_endpoint(
         client.post(&url).json(&body),
         target.protocol,
         target.api_key.as_deref(),
-    );
+    )?;
     let val = send_and_read_json(
         req,
         UPSTREAM_MAX_RESPONSE_BYTES,
@@ -839,7 +899,7 @@ async fn execute_chat_multimodal_image(
         client.post(&url).json(&body),
         target.protocol,
         target.api_key.as_deref(),
-    );
+    )?;
     let val = send_and_read_json(
         req,
         UPSTREAM_MAX_RESPONSE_BYTES,
@@ -926,7 +986,8 @@ async fn execute_compat_images_endpoint(
                         .body(body),
                     target.protocol,
                     target.api_key.as_deref(),
-                );
+                )
+                .map_err(AsyncReadError::Fatal)?;
                 send_and_read_json(
                     req,
                     UPSTREAM_MAX_RESPONSE_BYTES,
@@ -976,7 +1037,8 @@ async fn execute_compat_images_endpoint(
                         client.post(&url).json(&payload),
                         target.protocol,
                         target.api_key.as_deref(),
-                    );
+                    )
+                    .map_err(AsyncReadError::Fatal)?;
                     send_and_read_json(
                         req,
                         UPSTREAM_MAX_RESPONSE_BYTES,
@@ -1054,7 +1116,7 @@ async fn execute_gemini_image(
         client.post(&url).json(&body),
         ProviderProtocolFamily::GeminiNative,
         target.api_key.as_deref(),
-    );
+    )?;
     let val = send_and_read_json(
         req,
         UPSTREAM_MAX_RESPONSE_BYTES,
@@ -1118,7 +1180,7 @@ async fn execute_dashscope_image(
             client.post(&url).json(&body),
             target.protocol,
             target.api_key.as_deref(),
-        );
+        )?;
         let val = send_and_read_json(
             req,
             UPSTREAM_MAX_RESPONSE_BYTES,
@@ -1197,7 +1259,7 @@ async fn execute_dashscope_image(
             .json(&submit_body),
         target.protocol,
         target.api_key.as_deref(),
-    );
+    )?;
     let submit_val = send_and_read_json(
         submit_req,
         2 * 1024 * 1024,
@@ -1238,7 +1300,7 @@ async fn execute_dashscope_image(
             poll_client.get(&poll_url),
             target.protocol,
             target.api_key.as_deref(),
-        );
+        )?;
         match send_and_read_json(
             poll_req,
             4 * 1024 * 1024,
@@ -1313,11 +1375,14 @@ pub(crate) async fn execute_gemini_text_outcome(
         Ok(c) => c,
         Err(err) => return (Err(err), false),
     };
-    let req = apply_protocol_auth(
+    let req = match apply_protocol_auth(
         client.post(&url).json(&body),
         ProviderProtocolFamily::GeminiNative,
         target.api_key.as_deref(),
-    );
+    ) {
+        Ok(r) => r,
+        Err(err) => return (Err(err), false),
+    };
     let val = match send_and_read_json(
         req,
         UPSTREAM_MAX_RESPONSE_BYTES,

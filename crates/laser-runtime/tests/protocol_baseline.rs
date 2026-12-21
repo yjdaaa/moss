@@ -1,9 +1,9 @@
 //! 运行时协议准入与 Jev 解析黄金基线快照测试（已接入 `moss_ai_protocol::catalog` 唯一真源，收口 C4 / C5）。
 //!
 //! 锁定终局协议架构下的精确不变量：
-//! - 完整 **6 协议 × 8 槽位 = 48 格** `set_slot_binding` 准入矩阵（`voice_jev` 仅允许 `OpenRouter` / `TypeSafe` / `LocalGateway`，`voice_tts` / `voice_asr` 按协议族拒 `OpenRouter`）；
-//! - 协议/URL/密钥/模型细粒度门禁（纯对话网关拒 TTS/ASR、百炼禁 ASR、Token Plan 与 `sk-sp-` 禁图/音频、
-//!   TypeSafe 与 OpenRouter 官方源站与模型前缀、语音槽位总开关）；
+//! - 完整 **9 协议 × 8 槽位 = 72 格** `set_slot_binding` 准入矩阵（`voice_jev` 仅允许 `OpenRouter` / `TypeSafe` / `LocalGateway`，`voice_tts` / `voice_asr` 按协议族拒 `OpenRouter`，新增 `DoubaoWs` 仅 `VoiceAsr`/`VoiceTts`、`EdgeTts` 与 `GptSovits` 仅 `VoiceTts`）；
+//! - 协议/URL/密钥/模型/`prompt_text` 细粒度门禁（纯对话网关拒 TTS/ASR、百炼禁 ASR、Token Plan 与 `sk-sp-` 禁图/音频、
+//!   TypeSafe 与 OpenRouter 官方源站与模型前缀、语音槽位总开关、`prompt_text` 仅允许 `VoiceTts + GptSovits`）；
 //! - `resolve_jev_feedback_config_with_ports` 覆盖全部 10 种 `JevFeedbackSource` 变体、
 //!   `forbid_self_ports` 自环端口拦截与 **`jev_api_key` 仅属 OpenRouter** 的隔离断言。
 
@@ -57,6 +57,32 @@ fn default_provider_input(
             api_key: None,
             expected_registry_revision: expected_rev,
         },
+        ProviderProtocolFamily::EdgeTts | ProviderProtocolFamily::GptSovits => {
+            CreateProviderInput {
+                name: format!("基线-{}", protocol.as_str()),
+                protocol,
+                vendor_id: None,
+                region_id: None,
+                gateway_preset: None,
+                enabled: true,
+                base_url: protocol.default_base_url().into(),
+                key_requirement: KeyRequirement::Optional,
+                api_key: None,
+                expected_registry_revision: expected_rev,
+            }
+        }
+        ProviderProtocolFamily::DoubaoWs => CreateProviderInput {
+            name: "基线-doubao_ws".into(),
+            protocol,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: protocol.default_base_url().into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("12345678:doubao-base-token".into()),
+            expected_registry_revision: expected_rev,
+        },
         _ => CreateProviderInput {
             name: format!("基线-{}", protocol.as_str()),
             protocol,
@@ -73,25 +99,29 @@ fn default_provider_input(
 }
 
 #[test]
-fn set_slot_binding_6x8_48_cell_admission_matrix_golden_snapshot() {
+fn set_slot_binding_9x8_72_cell_admission_matrix_golden_snapshot() {
     use ModelSlotKind::{
         DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
     };
     use ProviderProtocolFamily::{
-        DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+        DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+        OpenRouter, TypeSafe,
     };
     use SlotAdmission::{Allow, Reject};
 
-    const ALL_PROTOCOLS: [ProviderProtocolFamily; 6] = [
+    const ALL_PROTOCOLS: [ProviderProtocolFamily; 9] = [
         OpenRouter,
         TypeSafe,
         OpenAiCompat,
         DashScope,
         GeminiNative,
         LocalGateway,
+        DoubaoWs,
+        EdgeTts,
+        GptSovits,
     ];
 
-    const MATRIX: [MatrixCell; 48] = [
+    const MATRIX: [MatrixCell; 72] = [
         // 1) OpenRouter（https://openrouter.ai/api/v1）
         MatrixCell {
             protocol: OpenRouter,
@@ -443,9 +473,216 @@ fn set_slot_binding_6x8_48_cell_admission_matrix_golden_snapshot() {
             model_id: LOCAL_ONEJEV_4B_MODEL,
             expected: Allow,
         },
+        // 7) DoubaoWs（wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async）—— 仅允许 voice_asr / voice_tts
+        MatrixCell {
+            protocol: DoubaoWs,
+            slot: DrawImage,
+            model_id: "seed-tts-2.0",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "豆包流式语音协议（doubao_ws）仅支持语音识别与合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: DoubaoWs,
+            slot: DrawText,
+            model_id: "seed-tts-2.0",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "豆包流式语音协议（doubao_ws）仅支持语音识别与合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: DoubaoWs,
+            slot: LaserFeedback,
+            model_id: "seed-tts-2.0",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "豆包流式语音协议（doubao_ws）仅支持语音识别与合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: DoubaoWs,
+            slot: VoiceLlm,
+            model_id: "seed-tts-2.0",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "豆包流式语音协议（doubao_ws）仅支持语音识别与合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: DoubaoWs,
+            slot: VoiceVision,
+            model_id: "seed-tts-2.0",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "豆包流式语音协议（doubao_ws）仅支持语音识别与合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: DoubaoWs,
+            slot: VoiceTts,
+            model_id: "seed-tts-2.0",
+            expected: Allow,
+        },
+        MatrixCell {
+            protocol: DoubaoWs,
+            slot: VoiceAsr,
+            model_id: "volc.bigasr.sauc.duration",
+            expected: Allow,
+        },
+        MatrixCell {
+            protocol: DoubaoWs,
+            slot: VoiceJev,
+            model_id: "seed-tts-2.0",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "豆包流式语音协议（doubao_ws）仅支持语音识别与合成槽位",
+            },
+        },
+        // 8) EdgeTts（wss://speech.platform.bing.com/...）—— 仅允许 voice_tts
+        MatrixCell {
+            protocol: EdgeTts,
+            slot: DrawImage,
+            model_id: "edge-tts",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "微软 Edge 在线朗读协议（edge_tts）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: EdgeTts,
+            slot: DrawText,
+            model_id: "edge-tts",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "微软 Edge 在线朗读协议（edge_tts）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: EdgeTts,
+            slot: LaserFeedback,
+            model_id: "edge-tts",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "微软 Edge 在线朗读协议（edge_tts）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: EdgeTts,
+            slot: VoiceLlm,
+            model_id: "edge-tts",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "微软 Edge 在线朗读协议（edge_tts）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: EdgeTts,
+            slot: VoiceVision,
+            model_id: "edge-tts",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "微软 Edge 在线朗读协议（edge_tts）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: EdgeTts,
+            slot: VoiceTts,
+            model_id: "edge-tts",
+            expected: Allow,
+        },
+        MatrixCell {
+            protocol: EdgeTts,
+            slot: VoiceAsr,
+            model_id: "edge-tts",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "微软 Edge 在线朗读协议（edge_tts）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: EdgeTts,
+            slot: VoiceJev,
+            model_id: "edge-tts",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "微软 Edge 在线朗读协议（edge_tts）仅支持语音合成槽位",
+            },
+        },
+        // 9) GptSovits（http://127.0.0.1:9880）—— 仅允许 voice_tts
+        MatrixCell {
+            protocol: GptSovits,
+            slot: DrawImage,
+            model_id: "gpt-sovits",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "自建声音克隆协议（gpt_sovits）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: GptSovits,
+            slot: DrawText,
+            model_id: "gpt-sovits",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "自建声音克隆协议（gpt_sovits）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: GptSovits,
+            slot: LaserFeedback,
+            model_id: "gpt-sovits",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "自建声音克隆协议（gpt_sovits）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: GptSovits,
+            slot: VoiceLlm,
+            model_id: "gpt-sovits",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "自建声音克隆协议（gpt_sovits）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: GptSovits,
+            slot: VoiceVision,
+            model_id: "gpt-sovits",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "自建声音克隆协议（gpt_sovits）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: GptSovits,
+            slot: VoiceTts,
+            model_id: "gpt-sovits",
+            expected: Allow,
+        },
+        MatrixCell {
+            protocol: GptSovits,
+            slot: VoiceAsr,
+            model_id: "gpt-sovits",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "自建声音克隆协议（gpt_sovits）仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: GptSovits,
+            slot: VoiceJev,
+            model_id: "gpt-sovits",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "自建声音克隆协议（gpt_sovits）仅支持语音合成槽位",
+            },
+        },
     ];
 
-    // 验证矩阵严格覆盖全部 6 × 8 = 48 格且无遗漏、无重复
+    // 验证矩阵严格覆盖全部 9 × 8 = 72 格且无遗漏、无重复
     for protocol in ALL_PROTOCOLS {
         for slot in ALL_SLOT_KINDS {
             let matches = MATRIX
@@ -454,7 +691,7 @@ fn set_slot_binding_6x8_48_cell_admission_matrix_golden_snapshot() {
                 .count();
             assert_eq!(
                 matches, 1,
-                "48 格矩阵中 ({protocol:?}, {slot:?}) 必须出现且仅出现 1 次"
+                "72 格矩阵中 ({protocol:?}, {slot:?}) 必须出现且仅出现 1 次"
             );
         }
     }
@@ -529,9 +766,9 @@ fn set_slot_binding_6x8_48_cell_admission_matrix_golden_snapshot() {
         }
     }
 
-    assert_eq!(allowed_count, 29);
-    assert_eq!(rejected_count, 19);
-    assert_eq!(allowed_count + rejected_count, 48);
+    assert_eq!(allowed_count, 33);
+    assert_eq!(rejected_count, 39);
+    assert_eq!(allowed_count + rejected_count, 72);
 }
 
 #[test]

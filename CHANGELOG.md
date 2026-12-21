@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 第 6A 批：3 个语音协议接入统一账本、启动自动迁移老配置并锁死零自动付费探测与单鉴权头护栏
+
+- **现象**：`doubao`、`edge_tts`、`gpt_sovits` 尚未接入 SQLite 账本且缺少启动自动迁入；`async_upstream.rs` 重复匹配鉴权头，缺少针对双头并喷、多协议扇出与 TypeSafe 测连计费的显式护栏与门禁。
+- **根因与修复**：不改表结构新增 `doubao_ws`（单框兼容 API Key 与旧版 `APPID:Token`）、`edge_tts`（免密官方 `wss://`）、`gpt_sovits`（仅私网/回环 `http://` 或公网 `https://`、剥尾 `/tts`）与 `SlotExtras.prompt_text`（≤500 字禁控制字符，仅 `voice_tts + gpt_sovits`）；新增幂等 `auto_migrate_legacy_to_registry`（仅 `Uninitialized` 触发、先原子备份 `settings.json.pre-registry-bak` 不覆写、单事务迁入并跳过 `local_*`/Colab、保留 `LegacyStandalone` 留待 6B 删除）；`apply_auth_header_scheme` 收口 HTTP 单鉴权头，`models/refresh` 对 4 协议 0 外发读预设、语音 3 协议测连返 `400 provider_test_unsupported_protocol`，TypeSafe 按钮旁明示计费提示，`check-protocol-catalog.mjs` 增单鉴权头与鉴权确定性扫描；收窄 `ai-providers.browser.mjs` 离线请求监听范围。
+- **验证**：分层/目录与单鉴权头/规范检查/脚本单测/`rustfmt`/全工作区 `clippy -D warnings` 23.8s/ESLint 0 错/前端单测 **818/818**/前端构建 2.33s/E2E **41/41**（16.5s）/桌面快更 44.46s（签后 `moss-desktop` SHA-256 `c5cebd7b…`）全绿；`nextest` 首轮因无关 `laser-device` `latch_followup_spin` 并发抖动 10.038ms 失败，重跑全工作区通过（2,567 用例规模）；浏览器首轮 26/27，修窄监听后 `ai-providers.browser.mjs` 1/1（15.0s）通过；Opus 复核 0 Critical/Important 签收。Windows 分支（`auto_migrate.rs`）待 CI（`partial`）；真实豆包/Edge/GPT-SoVITS/TypeSafe 联网未实测（`unverified`）。
+- **关联**：`crates/moss-ai-protocol/src/{registry,url,catalog}.rs`、`crates/laser-runtime/src/{jev_feedback,provider_registry/{mod,storage,verify,legacy_import,auto_migrate}}.rs`、`crates/laser-api/src/{ai_providers,draw_ai_cloud,draw_ai_cloud/{async_upstream,text}}.rs`、`crates/moss-voice-host/src/builtin/{registry_bridge,tts_bench,lifecycle}.rs`、`frontend/src/{aiCatalog,aiProviders}.js`、`frontend/src/components/draw/AiProviderRegistryPanel.jsx`、`scripts/check-protocol-catalog.mjs`、`docs/developer/{api-contracts,safety}.md`。
+
 ### 扩齐 7 家 magpie 主流厂商预设、修复 `infer_vendor_and_region` 自洽性并新增协议目录防漂移静态门禁
 
 - **现象**：目录缺少 DeepSeek / Kimi / 智谱 / MiniMax / 火山方舟 / xAI / Groq 及硅基流动国际区；协议与地址混搭时 `infer_vendor_and_region` 推导出的标签可能被 `validate_vendor_region_for_provider` 拒绝；前端厂商按钮仅渲染写死的 10 项；缺少前后端槽位矩阵与散落厂商域名的静态防漂移门禁。

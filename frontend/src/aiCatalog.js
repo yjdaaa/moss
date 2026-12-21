@@ -343,6 +343,91 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
       ],
       static_models: [],
     },
+    {
+      id: "doubao",
+      name: "豆包流式语音（火山引擎 OpenSpeech）",
+      legacy_protocol: "doubao_ws",
+      keys_url: null,
+      auth_scheme: "doubao_api_key_or_pair",
+      key_shape: "app_id_and_token",
+      key_prefix_hints: [],
+      discovery: "static_list",
+      official_only: false,
+      is_local: false,
+      gateway_preset: null,
+      regions: [
+        {
+          id: "default",
+          label: "火山引擎 OpenSpeech（openspeech.bytedance.com）",
+          endpoints: [
+            { wire: "doubao_asr_ws", base_url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async" },
+            { wire: "doubao_tts_ws", base_url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection" },
+          ],
+          extra_allowed_origins: [],
+        },
+      ],
+      static_models: [
+        { id: "volc.bigasr.sauc.duration", label: "豆包流式识别 1.0 · 小时版", capabilities: ["asr"] },
+        { id: "volc.bigasr.sauc.concurrent", label: "豆包流式识别 1.0 · 并发版", capabilities: ["asr"] },
+        { id: "volc.seedasr.sauc.duration", label: "豆包流式识别 2.0 · 小时版", capabilities: ["asr"] },
+        { id: "volc.seedasr.sauc.concurrent", label: "豆包流式识别 2.0 · 并发版", capabilities: ["asr"] },
+        { id: "seed-tts-2.0", label: "豆包语音合成 2.0", capabilities: ["tts"] },
+        { id: "seed-tts-1.0", label: "豆包语音合成 1.0", capabilities: ["tts"] },
+        { id: "volc.service_type.10029", label: "豆包大模型语音合成 · 并发版", capabilities: ["tts"] },
+      ],
+    },
+    {
+      id: "edge_tts",
+      name: "微软 Edge 在线朗读（免密钥）",
+      legacy_protocol: "edge_tts",
+      keys_url: null,
+      auth_scheme: "none",
+      key_shape: "none",
+      key_prefix_hints: [],
+      discovery: "static_list",
+      official_only: true,
+      is_local: false,
+      gateway_preset: null,
+      regions: [
+        {
+          id: "default",
+          label: "微软 Edge 在线朗读（speech.platform.bing.com）",
+          endpoints: [
+            {
+              wire: "edge_tts",
+              base_url: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            },
+          ],
+          extra_allowed_origins: [],
+        },
+      ],
+      static_models: [{ id: "edge-tts", label: "微软 Edge 在线朗读（免密钥）", capabilities: ["tts"] }],
+    },
+    {
+      id: "gpt_sovits",
+      name: "GPT-SoVITS / IndexTTS（自建流式声音克隆）",
+      legacy_protocol: "gpt_sovits",
+      keys_url: null,
+      auth_scheme: "authorization_bearer",
+      key_shape: "api_key",
+      key_prefix_hints: [],
+      discovery: "static_list",
+      official_only: false,
+      is_local: true,
+      gateway_preset: null,
+      regions: [
+        {
+          id: "loopback",
+          label: "本机自建克隆（127.0.0.1:9880；IndexTTS 127.0.0.1:9881）",
+          endpoints: [{ wire: "local_engine", base_url: "http://127.0.0.1:9880" }],
+          extra_allowed_origins: ["http://127.0.0.1:9881"],
+        },
+      ],
+      static_models: [
+        { id: "gpt-sovits", label: "GPT-SoVITS api_v2.py（自建流式克隆）", capabilities: ["tts"] },
+        { id: "indextts", label: "IndexTTS / IndexTTS2（自建流式克隆）", capabilities: ["tts"] },
+      ],
+    },
   ]),
   slots: Object.freeze([
     {
@@ -384,14 +469,14 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
       id: "voice_tts",
       label: "语音合成 TTS",
       accepted_wires: ["openai_speech", "dashscope_tts", "doubao_tts_ws", "edge_tts", "local_engine"],
-      accepted_legacy_protocols: ["dashscope", "openai_compat", "local_gateway"],
+      accepted_legacy_protocols: ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits"],
       policies: ["no_chat_only_gateway", "no_token_plan_credential", "no_fallback"],
     },
     {
       id: "voice_asr",
       label: "语音识别 ASR",
       accepted_wires: ["openai_transcribe", "dashscope_asr", "doubao_asr_ws", "local_engine"],
-      accepted_legacy_protocols: ["openai_compat", "local_gateway"],
+      accepted_legacy_protocols: ["openai_compat", "local_gateway", "doubao_ws"],
       policies: ["no_chat_only_gateway", "no_token_plan_credential", "no_fallback"],
     },
     {
@@ -627,6 +712,27 @@ function isLoopbackHostname(hostname) {
   return clean === "127.0.0.1" || clean === "localhost" || clean === "::1";
 }
 
+function isPrivateOrLoopbackHostname(hostname) {
+  const clean = String(hostname || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
+  if (isLoopbackHostname(clean)) return true;
+  const v4 = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const parts = v4.slice(1).map(Number);
+    if (parts.some((n) => n < 0 || n > 255)) return false;
+    const [a, b] = parts;
+    return (
+      a === 127
+      || a === 10
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 169 && b === 254)
+      || (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  if (!clean.includes(":")) return false;
+  return /^f[cd][0-9a-f]{2}:/.test(clean) || /^fe[89ab][0-9a-f]:/.test(clean);
+}
+
 function effectivePort(parsedUrl) {
   if (parsedUrl.port) return parsedUrl.port;
   switch (parsedUrl.protocol) {
@@ -827,11 +933,34 @@ function stripCommonEndpointSuffix(pathname) {
   return path;
 }
 
+function stripGptSovitsSuffix(pathname) {
+  const path = String(pathname || "").replace(/\/+$/, "");
+  if (path.endsWith("/tts")) {
+    return path.slice(0, -4).replace(/\/+$/, "");
+  }
+  return path;
+}
+
+function summarizeMatchedVendor(vendor, region) {
+  const regionText = region?.label ? ` · ${region.label}` : "";
+  if (vendor.legacy_protocol === "typesafe") {
+    return `已识别：${vendor.name}${regionText}（保存与刷新不自动发请求；手动测试连接会发 1 次最小决策请求）`;
+  }
+  if (
+    vendor.legacy_protocol === "doubao_ws"
+    || vendor.legacy_protocol === "edge_tts"
+    || vendor.legacy_protocol === "gpt_sovits"
+  ) {
+    return `已识别：${vendor.name}${regionText}（模型列表读取内置预设，不自动发网络请求）`;
+  }
+  return `已识别：${vendor.name}${regionText}（测连与刷新仅发免费只读校验）`;
+}
+
 /**
  * 供「只粘地址」模式使用的纯离线解析助手（零网络请求）：
  * - 命中目录厂商时返回对应厂商、区域与规范化 `base_url`；
- * - 未命中时按回环 / 公网 HTTPS 分别归为「本机回环网关」或「OpenAI 兼容」，并明确提示只发免费 `/models` 校验；
- * - 对明文 HTTP 降级、敏感查询参数、内嵌账号密码、片段或路径穿越给出直白拦截原因。
+ * - 未命中时按回环 / 公网 HTTPS / WebSocket 分别离线归类，明确说明探测与预设规则；
+ * - 对明文 HTTP / WS 降级、敏感查询参数、内嵌账号密码、片段或路径穿越给出直白拦截原因。
  */
 export function analyzePastedProviderUrl(catalog, rawUrl) {
   const raw = typeof rawUrl === "string" ? rawUrl.trim() : "";
@@ -845,7 +974,7 @@ export function analyzePastedProviderUrl(catalog, rawUrl) {
       fragment: "接口地址不能包含 # 片段。",
       traversal: "接口地址包含非法路径跳转片段。",
       whitespace_or_placeholder: "接口地址包含空白或未替换的占位符。",
-      scheme: "接口地址须以 https:// 或本机 http:// 开头。",
+      scheme: "接口地址须以 https://、wss:// 或本机 http:// / ws:// 开头。",
     };
     return {
       ok: false,
@@ -854,16 +983,27 @@ export function analyzePastedProviderUrl(catalog, rawUrl) {
     };
   }
 
-  if (parsed.protocol === "ws:" || parsed.protocol === "wss:") {
+  const loopback = isLoopbackHostname(parsed.hostname);
+  const isWsScheme = parsed.protocol === "ws:" || parsed.protocol === "wss:";
+  if (parsed.protocol === "ws:" && !loopback) {
     return {
       ok: false,
       empty: false,
-      error: "WebSocket 语音地址请在语音中心配置，此处仅支持 HTTP/HTTPS 模型接口。",
+      error: "非本机回环 WebSocket 地址须使用 wss://，已拦截明文 ws:// 地址。",
     };
   }
 
-  const loopback = isLoopbackHostname(parsed.hostname);
-  if (parsed.protocol === "http:" && !loopback) {
+  const isPrivateHttpGptSovitsCandidate =
+    parsed.protocol === "http:"
+    && !loopback
+    && isPrivateOrLoopbackHostname(parsed.hostname)
+    && (
+      parsed.port === "9880"
+      || parsed.port === "9881"
+      || parsed.pathname.replace(/\/+$/, "").endsWith("/tts")
+    );
+
+  if (parsed.protocol === "http:" && !loopback && !isPrivateHttpGptSovitsCandidate) {
     return {
       ok: false,
       empty: false,
@@ -875,7 +1015,7 @@ export function analyzePastedProviderUrl(catalog, rawUrl) {
   if (hit) {
     const { vendor, region } = hit;
     if (!vendor.legacy_protocol) {
-      if (vendor.is_local && loopback) {
+      if (vendor.is_local && loopback && !isWsScheme) {
         const cleanBase = `${parsed.origin}${stripCommonEndpointSuffix(parsed.pathname)}`;
         return {
           ok: true,
@@ -901,10 +1041,26 @@ export function analyzePastedProviderUrl(catalog, rawUrl) {
 
     const defaultUrl = pickVendorDefaultBaseUrl(vendor, region?.id);
     let normalizedUrl = defaultUrl;
-    if (defaultUrl) {
+    if (vendor.legacy_protocol === "doubao_ws") {
+      const cleanInPath = parsed.pathname.replace(/\/+$/, "");
+      const matchedEp = (region?.endpoints || []).find((ep) => {
+        try {
+          const epPath = new URL(ep.base_url).pathname.replace(/\/+$/, "");
+          return cleanInPath === epPath || cleanInPath.startsWith(`${epPath}/`);
+        } catch {
+          return false;
+        }
+      });
+      normalizedUrl = matchedEp ? matchedEp.base_url : (defaultUrl || `${parsed.origin}${cleanInPath}`);
+    } else if (vendor.legacy_protocol === "gpt_sovits") {
+      normalizedUrl = `${parsed.origin}${stripGptSovitsSuffix(parsed.pathname)}`;
+    } else if (defaultUrl) {
       try {
         const defParsed = new URL(defaultUrl);
-        if (parsed.hostname.toLowerCase() !== defParsed.hostname.toLowerCase()) {
+        if (
+          parsed.hostname.toLowerCase() !== defParsed.hostname.toLowerCase()
+          || effectivePort(parsed) !== effectivePort(defParsed)
+        ) {
           const cleanPath = stripCommonEndpointSuffix(parsed.pathname);
           normalizedUrl = `${parsed.origin}${cleanPath || defParsed.pathname.replace(/\/+$/, "")}`;
         }
@@ -916,6 +1072,10 @@ export function analyzePastedProviderUrl(catalog, rawUrl) {
     }
 
     const optionalPresets = new Set(["ollama", "magpie", "custom_loopback"]);
+    const allowsOptional =
+      vendor.legacy_protocol === "edge_tts"
+      || vendor.legacy_protocol === "gpt_sovits"
+      || (vendor.is_local && optionalPresets.has(vendor.gateway_preset || ""));
     return {
       ok: true,
       kind: "matched",
@@ -925,10 +1085,46 @@ export function analyzePastedProviderUrl(catalog, rawUrl) {
       region_id: region?.id || "",
       protocol: vendor.legacy_protocol,
       gateway_preset: vendor.gateway_preset || "",
-      key_requirement: vendor.is_local && optionalPresets.has(vendor.gateway_preset || "") ? "optional" : "required",
+      key_requirement: allowsOptional ? "optional" : "required",
       base_url: normalizedUrl,
       suggested_name: vendor.name,
-      summary: `已识别：${vendor.name}${region?.label ? ` · ${region.label}` : ""}（测连与刷新仅发免费只读校验）`,
+      summary: summarizeMatchedVendor(vendor, region),
+    };
+  }
+
+  if (isWsScheme) {
+    const cleanWsBase = `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+    return {
+      ok: true,
+      kind: "fallback_doubao_ws",
+      vendor: null,
+      region: null,
+      vendor_id: "",
+      region_id: "",
+      protocol: "doubao_ws",
+      gateway_preset: "",
+      key_requirement: "required",
+      base_url: cleanWsBase,
+      suggested_name: "豆包流式语音",
+      summary: "未命中内置厂商，归为「豆包流式语音」（模型列表读取内置预设，不自动发网络请求）",
+    };
+  }
+
+  if (isPrivateHttpGptSovitsCandidate) {
+    const cleanCloneBase = `${parsed.origin}${stripGptSovitsSuffix(parsed.pathname)}`;
+    return {
+      ok: true,
+      kind: "fallback_gpt_sovits",
+      vendor: null,
+      region: null,
+      vendor_id: "",
+      region_id: "",
+      protocol: "gpt_sovits",
+      gateway_preset: "",
+      key_requirement: "optional",
+      base_url: cleanCloneBase,
+      suggested_name: "自建声音克隆",
+      summary: "识别为局域网自建声音克隆地址，归为「GPT-SoVITS / IndexTTS」（不自动发网络请求）",
     };
   }
 

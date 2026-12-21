@@ -13,12 +13,12 @@ use moss_ai_protocol::registry::{
     ProviderProtocolFamily, RegistryLifecycleState, SlotBinding, validate_model_id,
     validate_provider_id, validate_provider_name,
 };
-use moss_ai_protocol::url::{compute_binding_scope, is_typesafe_https_url};
+use moss_ai_protocol::url::compute_binding_scope;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::db::RuntimeDb;
 
-use super::verify::is_loopback_canonical_origin;
+use super::verify::validate_protocol_origin_policy;
 use super::{
     AI_REGISTRY_SCHEMA_VERSION, ALL_SLOT_KINDS, CreateProviderInput, KeyAction,
     PROVIDER_SECRET_PREFIX, ProviderRegistryError, RegistryMetaState, RegistryMutationResult,
@@ -26,10 +26,10 @@ use super::{
     generate_random_hex, is_voice_slot, normalize_manual_model_entry, parse_auth_header_scheme,
     parse_gateway_preset, parse_key_requirement, parse_protocol, parse_slot_kind,
     provider_api_key_secret_name, provider_binding_scope_secret_name, serialize_enum_str,
-    validate_api_key, validate_slot_extras,
+    validate_and_normalize_slot_extras, validate_api_key,
 };
 
-fn begin_immediate(db: &RuntimeDb) -> Result<Transaction<'_>, ProviderRegistryError> {
+pub(crate) fn begin_immediate(db: &RuntimeDb) -> Result<Transaction<'_>, ProviderRegistryError> {
     Ok(Transaction::new_unchecked(
         &db.connection,
         TransactionBehavior::Immediate,
@@ -309,20 +309,23 @@ pub(crate) fn evaluate_registry_lifecycle_conn(
     }
 
     let provider_ids: HashSet<&str> = providers.iter().map(|p| p.id.as_str()).collect();
-    // 校验所有供应商基础地址派生出的 binding_scope 与落盘字段一致（防篡改单列）
+    // 校验所有供应商基础地址派生出的 binding_scope 与落盘字段一致，并复核源站策略（防篡改单列）
     for p in &providers {
-        if p.protocol == ProviderProtocolFamily::TypeSafe && !is_typesafe_https_url(&p.base_url) {
-            return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
-                "供应商 {}（TypeSafe）的 base_url 不是官方 https://api.typesafe.ai 源站",
-                p.id
-            )));
-        }
         let recomputed = compute_binding_scope(p.protocol, &p.base_url).map_err(|_| {
             ProviderRegistryError::CorruptedOrInconsistent(format!(
                 "供应商 {} 的 base_url 无法通过规范化校验",
                 p.id
             ))
         })?;
+        validate_protocol_origin_policy(p.protocol, &recomputed, &p.base_url).map_err(
+            |reason| {
+                ProviderRegistryError::CorruptedOrInconsistent(format!(
+                    "供应商 {}（{}）源站策略校验失败：{reason}",
+                    p.id,
+                    p.protocol.as_str()
+                ))
+            },
+        )?;
         if recomputed != p.binding_scope {
             return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
                 "供应商 {} 的 base_url 与落盘 binding_scope 不一致",
@@ -387,6 +390,15 @@ pub(crate) fn evaluate_registry_lifecycle_conn(
         }
     }
     for pid in &key_owners {
+        if providers
+            .iter()
+            .find(|p| p.id == *pid)
+            .is_some_and(|p| p.protocol == ProviderProtocolFamily::EdgeTts)
+        {
+            return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
+                "免密协议供应商 {pid}（edge_tts）不应存在存储密钥"
+            )));
+        }
         if !scope_owners.contains(pid) {
             return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
                 "供应商 {pid} 存在密钥但缺少绑定范围指纹"
@@ -502,31 +514,21 @@ fn validate_provider_fields(
     let trimmed_url = base_url.trim().trim_end_matches('/').to_owned();
     let scope = compute_binding_scope(protocol, &trimmed_url)
         .map_err(|e| ProviderRegistryError::InvalidInput(e.to_string()))?;
+    validate_protocol_origin_policy(protocol, &scope, &trimmed_url)
+        .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
 
     let effective_preset = match protocol {
         ProviderProtocolFamily::LocalGateway => {
-            if !is_loopback_canonical_origin(&scope.canonical_origin) {
-                return Err(ProviderRegistryError::InvalidInput(
-                    "本机聚合网关（local_gateway）仅允许本机回环地址（127.0.0.1 / localhost / [::1]）"
-                        .into(),
-                ));
-            }
             Some(gateway_preset.unwrap_or(LocalGatewayPreset::CustomLoopback))
         }
-        ProviderProtocolFamily::TypeSafe => {
-            if !is_typesafe_https_url(&trimmed_url) {
-                return Err(ProviderRegistryError::InvalidInput(
-                    "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 源站".into(),
-                ));
-            }
-            if gateway_preset.is_some() {
-                return Err(ProviderRegistryError::InvalidInput(
-                    "仅 local_gateway 协议族允许设置 gateway_preset".into(),
-                ));
-            }
-            None
-        }
-        _ => {
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => {
             if gateway_preset.is_some() {
                 return Err(ProviderRegistryError::InvalidInput(
                     "仅 local_gateway 协议族允许设置 gateway_preset".into(),
@@ -538,7 +540,13 @@ fn validate_provider_fields(
 
     if key_requirement == KeyRequirement::Optional && !protocol.allows_optional_key() {
         return Err(ProviderRegistryError::InvalidInput(
-            "仅本机回环聚合网关（local_gateway）允许免密模式（optional）".into(),
+            "当前协议族要求填写 API Key，仅本机网关（local_gateway）、微软 Edge（edge_tts）与自建声音克隆（gpt_sovits）允许免密模式（optional）"
+                .into(),
+        ));
+    }
+    if protocol == ProviderProtocolFamily::EdgeTts && key_requirement != KeyRequirement::Optional {
+        return Err(ProviderRegistryError::InvalidInput(
+            "微软 Edge 在线朗读为免密协议，key_requirement 必须为 optional".into(),
         ));
     }
 
@@ -673,6 +681,11 @@ pub fn create_provider(
         Some(raw) if !raw.trim().is_empty() => Some(validate_api_key(raw)?),
         _ => None,
     };
+    if input.protocol == ProviderProtocolFamily::EdgeTts && cleaned_key.is_some() {
+        return Err(ProviderRegistryError::InvalidInput(
+            "微软 Edge 在线朗读为免密协议，不支持保存 API Key".into(),
+        ));
+    }
 
     let tx = begin_immediate(db)?;
     let _ = evaluate_registry_lifecycle_conn(&tx)?;
@@ -803,6 +816,13 @@ pub fn update_provider(
         return Err(ProviderRegistryError::BindingScopeChangedRequiresKeyReset);
     }
 
+    if input.protocol == ProviderProtocolFamily::EdgeTts
+        && matches!(input.key_action, KeyAction::Set { .. })
+    {
+        return Err(ProviderRegistryError::InvalidInput(
+            "微软 Edge 在线朗读为免密协议，不支持保存 API Key".into(),
+        ));
+    }
     let next_scope_json = serde_json::to_string(&next_scope)
         .map_err(|_| ProviderRegistryError::CorruptedOrInconsistent("绑定范围序列化失败".into()))?;
     let auth_header_scheme = input.protocol.auth_header_scheme();
@@ -1157,7 +1177,8 @@ pub fn set_slot_binding(
             if expected_binding_scope != provider.binding_scope {
                 return Err(ProviderRegistryError::SlotScopeMismatch);
             }
-            validate_slot_extras(slot_kind, provider.protocol, &extras)?;
+            let normalized_extras =
+                validate_and_normalize_slot_extras(slot_kind, provider.protocol, extras)?;
 
             // 槽位协议/源站/纯对话网关/Token Plan 地址准入统一归口 catalog 唯一真源
             validate_slot_admission(
@@ -1233,7 +1254,7 @@ pub fn set_slot_binding(
                 provider_id,
                 model_id: valid_model,
                 expected_binding_scope,
-                extras,
+                extras: normalized_extras,
                 fallback,
             }
         }

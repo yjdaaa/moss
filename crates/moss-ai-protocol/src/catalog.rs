@@ -27,8 +27,9 @@ use crate::registry::{
 use crate::ssrf::is_loopback_host;
 use crate::url::{
     asr_full_url, chat_only_gateway_name, clean_scheme_and_whitespace, dashscope_api_base_url,
-    dashscope_tts_url_for_model, has_forbidden_secret_query, is_openrouter_https_url,
-    is_token_plan_host, is_typesafe_https_url, llm_base_url, raw_path_has_traversal, tts_full_url,
+    dashscope_tts_url_for_model, gpt_sovits_tts_url, has_forbidden_secret_query,
+    is_edge_tts_official_wss_url, is_openrouter_https_url, is_token_plan_host,
+    is_typesafe_https_url, llm_base_url, raw_path_has_traversal, tts_full_url,
     validate_http_audio_model, validate_provider_base_url, validate_whisper_endpoint,
 };
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,10 @@ const OPENROUTER_DECISIONS_URL: &str = "https://openrouter.ai/api/alpha/decision
 
 /// 官方 TypeSafe System One 决策端点（唯一真源常量）。
 const TYPESAFE_SYSTEMONE_URL: &str = "https://api.typesafe.ai/v1/systemone";
+
+/// 微软 Edge 在线朗读官方 WebSocket 端点（唯一真源常量）。
+const EDGE_TTS_OFFICIAL_URL: &str =
+    "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1";
 
 /// 离线密钥前缀提示的最小输入长度（短于此长度不给出猜测建议）。
 const MIN_KEY_PREFIX_INPUT_LEN: usize = 4;
@@ -1073,9 +1078,9 @@ pub const VENDORS: &[VendorSpec] = &[
     VendorSpec {
         id: "doubao",
         name: "豆包流式语音（火山引擎 OpenSpeech）",
-        legacy_protocol: None,
+        legacy_protocol: Some(ProviderProtocolFamily::DoubaoWs),
         keys_url: None,
-        auth_scheme: None,
+        auth_scheme: Some(AuthHeaderScheme::DoubaoApiKeyOrPair),
         key_shape: KeyShape::AppIdAndToken,
         key_prefix_hints: &[],
         discovery: ModelDiscoveryMode::StaticList,
@@ -1283,9 +1288,9 @@ pub const VENDORS: &[VendorSpec] = &[
     VendorSpec {
         id: "edge_tts",
         name: "微软 Edge 在线朗读（免密钥）",
-        legacy_protocol: None,
+        legacy_protocol: Some(ProviderProtocolFamily::EdgeTts),
         keys_url: None,
-        auth_scheme: None,
+        auth_scheme: Some(AuthHeaderScheme::None),
         key_shape: KeyShape::None,
         key_prefix_hints: &[],
         discovery: ModelDiscoveryMode::StaticList,
@@ -1344,10 +1349,10 @@ pub const VENDORS: &[VendorSpec] = &[
     VendorSpec {
         id: "gpt_sovits",
         name: "GPT-SoVITS / IndexTTS（自建流式声音克隆）",
-        legacy_protocol: None,
+        legacy_protocol: Some(ProviderProtocolFamily::GptSovits),
         keys_url: None,
-        auth_scheme: None,
-        key_shape: KeyShape::None,
+        auth_scheme: Some(AuthHeaderScheme::AuthorizationBearer),
+        key_shape: KeyShape::ApiKey,
         key_prefix_hints: &[],
         discovery: ModelDiscoveryMode::StaticList,
         official_only: false,
@@ -1450,6 +1455,9 @@ const SLOT_VOICE_TTS: SlotSpec = SlotSpec {
         ProviderProtocolFamily::DashScope,
         ProviderProtocolFamily::OpenAiCompat,
         ProviderProtocolFamily::LocalGateway,
+        ProviderProtocolFamily::DoubaoWs,
+        ProviderProtocolFamily::EdgeTts,
+        ProviderProtocolFamily::GptSovits,
     ],
     policies: &[
         SlotPolicy::NoChatOnlyGateway,
@@ -1471,6 +1479,7 @@ const SLOT_VOICE_ASR: SlotSpec = SlotSpec {
     accepted_legacy_protocols: &[
         ProviderProtocolFamily::OpenAiCompat,
         ProviderProtocolFamily::LocalGateway,
+        ProviderProtocolFamily::DoubaoWs,
     ],
     policies: &[
         SlotPolicy::NoChatOnlyGateway,
@@ -1607,11 +1616,36 @@ fn rejected_slot_protocol_message(
     protocol: ProviderProtocolFamily,
     base_url: &str,
 ) -> String {
-    if protocol == ProviderProtocolFamily::TypeSafe {
-        return format!(
-            "TypeSafe 直连协议仅支持 Jev 决策槽位（laser_feedback / voice_jev），不能绑定到 {}",
-            slot.as_str()
-        );
+    match protocol {
+        ProviderProtocolFamily::TypeSafe => {
+            return format!(
+                "TypeSafe 直连协议仅支持 Jev 决策槽位（laser_feedback / voice_jev），不能绑定到 {}",
+                slot.as_str()
+            );
+        }
+        ProviderProtocolFamily::DoubaoWs => {
+            return format!(
+                "豆包流式语音协议（doubao_ws）仅支持语音识别与合成槽位（voice_asr / voice_tts），不能绑定到 {}",
+                slot.as_str()
+            );
+        }
+        ProviderProtocolFamily::EdgeTts => {
+            return format!(
+                "微软 Edge 在线朗读协议（edge_tts）仅支持语音合成槽位（voice_tts），不能绑定到 {}",
+                slot.as_str()
+            );
+        }
+        ProviderProtocolFamily::GptSovits => {
+            return format!(
+                "自建声音克隆协议（gpt_sovits）仅支持语音合成槽位（voice_tts），不能绑定到 {}",
+                slot.as_str()
+            );
+        }
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::LocalGateway => {}
     }
     match slot {
         ModelSlotKind::LaserFeedback => {
@@ -1660,11 +1694,11 @@ fn rejected_slot_protocol_message(
 /// 纯协议与基础端点槽位准入校验（不依赖 `model_id`，适用于尚未选择模型时的就绪态检查与前置门禁）。
 ///
 /// 校验项目（编译期穷举全部 8 个 `ModelSlotKind`）：
-/// 1. 基础地址安全校验（`validate_provider_base_url`，`LocalGateway` 额外强制本机回环主机）；
+/// 1. 基础地址安全校验（`validate_provider_base_url`，`LocalGateway` 额外强制本机回环主机，`EdgeTts` 强制官方源站或回环测试地址）；
 /// 2. 协议族白名单（`slot_spec(slot).accepted_legacy_protocols`）；
 /// 3. `SlotPolicy::OfficialOrLoopbackOnly` 源站规则（`OpenRouter` 官方源站、`TypeSafe` 官方源站、
 ///    `LocalGateway` 拒绝操作后缀）；
-/// 4. `VoiceAsr` 端点白名单（`validate_whisper_endpoint`）；
+/// 4. `VoiceAsr` HTTP Whisper 端点白名单（`validate_whisper_endpoint`，`DoubaoWs` 走火山流式协议不适用）；
 /// 5. `SlotPolicy::NoChatOnlyGateway` 纯对话网关拦截；
 /// 6. `requires_no_token_plan_for(slot, protocol)` 对应的 `token-plan.*` 主机拦截。
 pub fn validate_slot_protocol(
@@ -1686,6 +1720,16 @@ pub fn validate_slot_protocol(
 
     if !spec.accepted_legacy_protocols.contains(&protocol) {
         return Err(rejected_slot_protocol_message(slot, protocol, base_url));
+    }
+
+    if protocol == ProviderProtocolFamily::EdgeTts
+        && !is_edge_tts_official_wss_url(base_url)
+        && !parsed.host_str().is_some_and(is_loopback_host)
+    {
+        return Err(
+            "微软 Edge 在线朗读仅允许官方 wss://speech.platform.bing.com 源站或本机回环测试地址"
+                .into(),
+        );
     }
 
     if spec.policies.contains(&SlotPolicy::OfficialOrLoopbackOnly) {
@@ -1722,7 +1766,10 @@ pub fn validate_slot_protocol(
             }
             ProviderProtocolFamily::OpenAiCompat
             | ProviderProtocolFamily::DashScope
-            | ProviderProtocolFamily::GeminiNative => {
+            | ProviderProtocolFamily::GeminiNative
+            | ProviderProtocolFamily::DoubaoWs
+            | ProviderProtocolFamily::EdgeTts
+            | ProviderProtocolFamily::GptSovits => {
                 return Err(format!(
                     "{slot_name}仅允许官方 TypeSafe、OpenRouter 或本机回环网关"
                 ));
@@ -1730,7 +1777,7 @@ pub fn validate_slot_protocol(
         }
     }
 
-    if slot == ModelSlotKind::VoiceAsr {
+    if slot == ModelSlotKind::VoiceAsr && protocol != ProviderProtocolFamily::DoubaoWs {
         validate_whisper_endpoint(protocol, base_url).map_err(str::to_owned)?;
     }
 
@@ -1760,7 +1807,7 @@ pub fn validate_slot_protocol(
 /// 2. 通用 `model_id` 安全校验（`validate_model_id`）；
 /// 3. `GeminiNative` 单段模型名校验（`validate_gemini_model_id`）；
 /// 4. `SlotPolicy::OfficialOrLoopbackOnly` 对应的官方决策模型前缀校验（`OpenRouter` `typesafe/jev-*`、`TypeSafe` `jev-*`）；
-/// 5. 语音 `VoiceAsr`/`VoiceTts` HTTP 音频模型门禁（`validate_http_audio_model`）。
+/// 5. 语音 `VoiceAsr`/`VoiceTts` 音频模型门禁（`validate_http_audio_model`）。
 pub fn validate_slot_admission(
     slot: ModelSlotKind,
     protocol: ProviderProtocolFamily,
@@ -1787,7 +1834,10 @@ pub fn validate_slot_admission(
             ProviderProtocolFamily::LocalGateway
             | ProviderProtocolFamily::OpenAiCompat
             | ProviderProtocolFamily::DashScope
-            | ProviderProtocolFamily::GeminiNative => {}
+            | ProviderProtocolFamily::GeminiNative
+            | ProviderProtocolFamily::DoubaoWs
+            | ProviderProtocolFamily::EdgeTts
+            | ProviderProtocolFamily::GptSovits => {}
         }
     }
 
@@ -1820,9 +1870,83 @@ fn compat_chat_completions_url(
             }
             Ok(format!("{base}/chat/completions"))
         }
-        ProviderProtocolFamily::TypeSafe | ProviderProtocolFamily::GeminiNative => Err(format!(
+        ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => Err(format!(
             "协议 {} 不支持 OpenAI 兼容 /chat/completions 端点",
             protocol.as_str()
+        )),
+    }
+}
+
+const DOUBAO_ASR_WS_SUFFIXES: &[&str] = &[
+    "/api/v3/sauc/bigmodel_async",
+    "/api/v3/sauc/bigmodel_nostream",
+    "/api/v3/sauc/bigmodel",
+];
+const DOUBAO_TTS_WS_SUFFIXES: &[&str] = &["/api/v3/tts/bidirection", "/api/v3/tts/unidirectional"];
+
+fn doubao_ws_effective_url(cleaned_base_url: &str, slot: ModelSlotKind) -> Result<String, String> {
+    let parsed = Url::parse(cleaned_base_url).map_err(|_| "豆包流式地址格式无效".to_owned())?;
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "豆包流式地址缺少主机名".to_owned())?;
+    let origin = match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    };
+    let raw_path = parsed.path().trim_end_matches('/');
+
+    match slot {
+        ModelSlotKind::VoiceAsr => {
+            if let Some((prefix, matched)) = DOUBAO_ASR_WS_SUFFIXES.iter().find_map(|&s| {
+                raw_path
+                    .strip_suffix(s)
+                    .map(|p| (p.trim_end_matches('/'), s))
+            }) {
+                return Ok(format!("{origin}{prefix}{matched}"));
+            }
+            if let Some(prefix) = DOUBAO_TTS_WS_SUFFIXES
+                .iter()
+                .chain(std::iter::once(&"/api/v3"))
+                .find_map(|&s| raw_path.strip_suffix(s))
+            {
+                let prefix = prefix.trim_end_matches('/');
+                return Ok(format!("{origin}{prefix}/api/v3/sauc/bigmodel_async"));
+            }
+            if raw_path.is_empty() {
+                return Ok(format!("{origin}/api/v3/sauc/bigmodel_async"));
+            }
+            Ok(cleaned_base_url.to_owned())
+        }
+        ModelSlotKind::VoiceTts => {
+            if let Some((prefix, matched)) = DOUBAO_TTS_WS_SUFFIXES.iter().find_map(|&s| {
+                raw_path
+                    .strip_suffix(s)
+                    .map(|p| (p.trim_end_matches('/'), s))
+            }) {
+                return Ok(format!("{origin}{prefix}{matched}"));
+            }
+            if let Some(prefix) = DOUBAO_ASR_WS_SUFFIXES
+                .iter()
+                .chain(std::iter::once(&"/api/v3"))
+                .find_map(|&s| raw_path.strip_suffix(s))
+            {
+                let prefix = prefix.trim_end_matches('/');
+                return Ok(format!("{origin}{prefix}/api/v3/tts/bidirection"));
+            }
+            if raw_path.is_empty() {
+                return Ok(format!("{origin}/api/v3/tts/bidirection"));
+            }
+            Ok(cleaned_base_url.to_owned())
+        }
+        _ => Err(format!(
+            "槽位 {} 不支持协议 {}",
+            slot.as_str(),
+            ProviderProtocolFamily::DoubaoWs.as_str()
         )),
     }
 }
@@ -1874,8 +1998,12 @@ fn idempotent_gemini_generate_content_url(
 /// - `VoiceJev` / `LaserFeedback`：`TypeSafe` 固定 `https://api.typesafe.ai/v1/systemone`，
 ///   `OpenRouter` 官方固定 `https://openrouter.ai/api/alpha/decisions`，
 ///   `LocalGateway` 须填基础地址（拒绝操作后缀以防与绑定范围指纹失配）后拼 `/systemone`；
-/// - `VoiceAsr`：`OpenAiCompat` / `LocalGateway` 复用 [`asr_full_url`]；
-/// - `VoiceTts`：`DashScope` 复用 [`dashscope_tts_url_for_model`]，`OpenAiCompat` / `LocalGateway` 复用 [`tts_full_url`]；
+/// - `VoiceAsr`：`OpenAiCompat` / `LocalGateway` 复用 [`asr_full_url`]，
+///   `DoubaoWs` 对默认/裸域/`/api/v3`/TTS 路径归一到 `<origin><prefix>/api/v3/sauc/bigmodel_async`（已有 SAUC 路径或自定义路径原样保留）；
+/// - `VoiceTts`：`DashScope` 复用 [`dashscope_tts_url_for_model`]，`OpenAiCompat` / `LocalGateway` 复用 [`tts_full_url`]，
+///   `DoubaoWs` 对默认/裸域/`/api/v3`/ASR 路径归一到 `<origin><prefix>/api/v3/tts/bidirection`（已有 TTS 路径或自定义路径原样保留），
+///   `EdgeTts` 官方源站归一到 `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1`（本机回环原样保留），
+///   `GptSovits` 复用 [`gpt_sovits_tts_url`] 剥单遍尾 `/tts` 并补齐 `/tts`；
 /// - `DrawText`：`DashScope` 走 `.../compatible-mode/v1/chat/completions`，`GeminiNative` 走 `:generateContent`，其余走 `.../chat/completions`；
 /// - `DrawImage`：`DashScope` 归一为 `.../api/v1` 基础端点、`GeminiNative` 走 `:generateContent`，其余返回清洗后基础端点，
 ///   最终异步生图 / 改图 / 多模态方言子路径交由 `draw_ai_cloud` 按 `(ImageApiDialect, is_edit, model)` 继续分派。
@@ -1902,7 +2030,10 @@ pub fn resolve_slot_effective_url(
             ProviderProtocolFamily::LocalGateway => Ok(local_gateway_decision_url(&cleaned)),
             ProviderProtocolFamily::OpenAiCompat
             | ProviderProtocolFamily::DashScope
-            | ProviderProtocolFamily::GeminiNative => Err(format!(
+            | ProviderProtocolFamily::GeminiNative
+            | ProviderProtocolFamily::DoubaoWs
+            | ProviderProtocolFamily::EdgeTts
+            | ProviderProtocolFamily::GptSovits => Err(format!(
                 "槽位 {} 不支持协议 {}",
                 slot.as_str(),
                 protocol.as_str()
@@ -1916,10 +2047,13 @@ pub fn resolve_slot_effective_url(
                 }
                 Ok(full)
             }
+            ProviderProtocolFamily::DoubaoWs => doubao_ws_effective_url(&cleaned, slot),
             ProviderProtocolFamily::OpenRouter
             | ProviderProtocolFamily::TypeSafe
             | ProviderProtocolFamily::DashScope
-            | ProviderProtocolFamily::GeminiNative => Err(format!(
+            | ProviderProtocolFamily::GeminiNative
+            | ProviderProtocolFamily::EdgeTts
+            | ProviderProtocolFamily::GptSovits => Err(format!(
                 "槽位 {} 不支持协议 {}",
                 slot.as_str(),
                 protocol.as_str()
@@ -1937,6 +2071,21 @@ pub fn resolve_slot_effective_url(
                 let full = tts_full_url(&cleaned);
                 if full.is_empty() {
                     return Err("语音合成地址为空".into());
+                }
+                Ok(full)
+            }
+            ProviderProtocolFamily::DoubaoWs => doubao_ws_effective_url(&cleaned, slot),
+            ProviderProtocolFamily::EdgeTts => {
+                if is_edge_tts_official_wss_url(&cleaned) {
+                    Ok(EDGE_TTS_OFFICIAL_URL.to_owned())
+                } else {
+                    Ok(cleaned)
+                }
+            }
+            ProviderProtocolFamily::GptSovits => {
+                let full = gpt_sovits_tts_url(&cleaned);
+                if full.is_empty() {
+                    return Err("自建声音克隆地址为空".into());
                 }
                 Ok(full)
             }
@@ -1958,7 +2107,10 @@ pub fn resolve_slot_effective_url(
             | ProviderProtocolFamily::LocalGateway => {
                 compat_chat_completions_url(protocol, &cleaned)
             }
-            ProviderProtocolFamily::TypeSafe => Err(format!(
+            ProviderProtocolFamily::TypeSafe
+            | ProviderProtocolFamily::DoubaoWs
+            | ProviderProtocolFamily::EdgeTts
+            | ProviderProtocolFamily::GptSovits => Err(format!(
                 "槽位 {} 不支持协议 {}",
                 slot.as_str(),
                 protocol.as_str()
@@ -1972,7 +2124,10 @@ pub fn resolve_slot_effective_url(
             ProviderProtocolFamily::OpenRouter
             | ProviderProtocolFamily::OpenAiCompat
             | ProviderProtocolFamily::LocalGateway => Ok(cleaned),
-            ProviderProtocolFamily::TypeSafe => Err(format!(
+            ProviderProtocolFamily::TypeSafe
+            | ProviderProtocolFamily::DoubaoWs
+            | ProviderProtocolFamily::EdgeTts
+            | ProviderProtocolFamily::GptSovits => Err(format!(
                 "槽位 {} 不支持协议 {}",
                 slot.as_str(),
                 protocol.as_str()
@@ -2186,6 +2341,9 @@ pub fn match_vendor_by_url(raw_url: &str) -> Option<(&'static VendorSpec, &'stat
 /// - `GeminiNative` → `(Some("gemini"), None)`（命中官方 `generativelanguage.googleapis.com` 时为 `(Some("gemini"), Some("default"))`）
 /// - `DashScope` → `(Some("dashscope"), None)`（命中百炼 / 千问已知区域时返回对应 `region_id`）
 /// - `OpenAiCompat` → `(Some("custom_openai_compat"), None)`（命中 OpenAI / 硅基流动 / DeepSeek / Kimi / 智谱 / MiniMax / 火山方舟 / xAI / Groq 时返回对应 `(vendor_id, region_id)`）
+/// - `DoubaoWs` → `(Some("doubao"), None)`（命中官方 `openspeech.bytedance.com` ASR/TTS 端点时为 `(Some("doubao"), Some("default"))`）
+/// - `EdgeTts` → `(Some("edge_tts"), None)`（命中官方 `speech.platform.bing.com` 端点时为 `(Some("edge_tts"), Some("default"))`）
+/// - `GptSovits` → `(Some("gpt_sovits"), None)`（命中回环 `:9880` / `:9881` 时为 `(Some("gpt_sovits"), Some("loopback"))`）
 /// - `LocalGateway` + `Magpie` → `(Some("magpie"), None)`（命中回环 `:3425` 时为 `(Some("magpie"), Some("loopback"))`）
 /// - `LocalGateway` + `Ollama` → `(Some("ollama"), None)`（命中回环 `:11434` 时为 `(Some("ollama"), Some("loopback"))`）
 /// - `LocalGateway` + `OneApi` → `(Some("one_api"), None)`（命中回环 `:3000` 时为 `(Some("one_api"), Some("loopback"))`）
@@ -2206,6 +2364,9 @@ pub fn infer_vendor_and_region(
         ProviderProtocolFamily::GeminiNative => (Some("gemini"), None),
         ProviderProtocolFamily::DashScope => (Some("dashscope"), None),
         ProviderProtocolFamily::OpenAiCompat => (Some("custom_openai_compat"), None),
+        ProviderProtocolFamily::DoubaoWs => (Some("doubao"), None),
+        ProviderProtocolFamily::EdgeTts => (Some("edge_tts"), None),
+        ProviderProtocolFamily::GptSovits => (Some("gpt_sovits"), None),
         ProviderProtocolFamily::LocalGateway => match gateway_preset {
             Some(LocalGatewayPreset::Magpie) => (Some("magpie"), None),
             Some(LocalGatewayPreset::Ollama) => (Some("ollama"), None),
@@ -2400,6 +2561,14 @@ mod tests {
                 "当前目录禁止配置外部 keys_url（避免死链或推广参数风险）: {}",
                 vendor.id
             );
+            assert_eq!(
+                vendor.auth_scheme,
+                vendor
+                    .legacy_protocol
+                    .map(ProviderProtocolFamily::auth_header_scheme),
+                "厂商 {} 的 auth_scheme 必须与 legacy_protocol 唯一确定的单鉴权头方案严格一致",
+                vendor.id
+            );
 
             for region in vendor.regions {
                 for ep in region.endpoints {
@@ -2473,7 +2642,8 @@ mod tests {
     #[test]
     fn eight_slots_match_catalog_and_contract_admission_matrix() {
         use ProviderProtocolFamily::{
-            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+            OpenRouter, TypeSafe,
         };
 
         let expected: &[(&str, ModelSlotKind, &[ProviderProtocolFamily], bool)] = &[
@@ -2522,13 +2692,20 @@ mod tests {
             (
                 "voice_tts",
                 ModelSlotKind::VoiceTts,
-                &[DashScope, OpenAiCompat, LocalGateway],
+                &[
+                    DashScope,
+                    OpenAiCompat,
+                    LocalGateway,
+                    DoubaoWs,
+                    EdgeTts,
+                    GptSovits,
+                ],
                 false,
             ),
             (
                 "voice_asr",
                 ModelSlotKind::VoiceAsr,
-                &[OpenAiCompat, LocalGateway],
+                &[OpenAiCompat, LocalGateway, DoubaoWs],
                 false,
             ),
             (
@@ -2566,15 +2743,30 @@ mod tests {
             }
         }
 
-        // TypeSafe 严格仅限 laser_feedback 与 voice_jev
+        // TypeSafe 仅限决策槽，DoubaoWs 仅限 voice_asr / voice_tts，EdgeTts / GptSovits 仅限 voice_tts
         for slot in slots() {
-            let allows_typesafe = slot
-                .accepted_legacy_protocols
-                .contains(&ProviderProtocolFamily::TypeSafe);
             assert_eq!(
-                allows_typesafe,
+                slot.accepted_legacy_protocols.contains(&TypeSafe),
                 matches!(slot.id, "laser_feedback" | "voice_jev"),
                 "TypeSafe 仅允许绑定到决策槽位，误放行槽位: {}",
+                slot.id
+            );
+            assert_eq!(
+                slot.accepted_legacy_protocols.contains(&DoubaoWs),
+                matches!(slot.id, "voice_asr" | "voice_tts"),
+                "DoubaoWs 仅允许绑定到语音识别与合成槽位，误放行槽位: {}",
+                slot.id
+            );
+            assert_eq!(
+                slot.accepted_legacy_protocols.contains(&EdgeTts),
+                slot.id == "voice_tts",
+                "EdgeTts 仅允许绑定到 voice_tts，误放行槽位: {}",
+                slot.id
+            );
+            assert_eq!(
+                slot.accepted_legacy_protocols.contains(&GptSovits),
+                slot.id == "voice_tts",
+                "GptSovits 仅允许绑定到 voice_tts，误放行槽位: {}",
                 slot.id
             );
         }
@@ -2877,7 +3069,34 @@ mod tests {
 
         let doubao = find_vendor("doubao").unwrap();
         assert_eq!(doubao.key_shape, KeyShape::AppIdAndToken);
-        assert_eq!(doubao.legacy_protocol, None);
+        assert_eq!(
+            doubao.legacy_protocol,
+            Some(ProviderProtocolFamily::DoubaoWs)
+        );
+        assert_eq!(
+            doubao.auth_scheme,
+            Some(AuthHeaderScheme::DoubaoApiKeyOrPair)
+        );
+
+        let edge_tts = find_vendor("edge_tts").unwrap();
+        assert_eq!(edge_tts.key_shape, KeyShape::None);
+        assert_eq!(
+            edge_tts.legacy_protocol,
+            Some(ProviderProtocolFamily::EdgeTts)
+        );
+        assert_eq!(edge_tts.auth_scheme, Some(AuthHeaderScheme::None));
+        assert!(edge_tts.official_only);
+
+        let gpt_sovits = find_vendor("gpt_sovits").unwrap();
+        assert_eq!(gpt_sovits.key_shape, KeyShape::ApiKey);
+        assert_eq!(
+            gpt_sovits.legacy_protocol,
+            Some(ProviderProtocolFamily::GptSovits)
+        );
+        assert_eq!(
+            gpt_sovits.auth_scheme,
+            Some(AuthHeaderScheme::AuthorizationBearer)
+        );
 
         let speech = find_vendor("local_speech").unwrap();
         assert!(speech.is_local);
@@ -2889,12 +3108,13 @@ mod tests {
     }
 
     #[test]
-    fn slot_spec_and_requires_no_token_plan_for_exhaust_all_eight_slots_and_six_protocols() {
+    fn slot_spec_and_requires_no_token_plan_for_exhaust_all_eight_slots_and_nine_protocols() {
         use ModelSlotKind::{
             DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
         };
         use ProviderProtocolFamily::{
-            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+            OpenRouter, TypeSafe,
         };
 
         const ALL_SLOTS: [ModelSlotKind; 8] = [
@@ -2907,13 +3127,16 @@ mod tests {
             VoiceAsr,
             VoiceJev,
         ];
-        const ALL_PROTOCOLS: [ProviderProtocolFamily; 6] = [
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 9] = [
             OpenRouter,
             TypeSafe,
             OpenAiCompat,
             DashScope,
             GeminiNative,
             LocalGateway,
+            DoubaoWs,
+            EdgeTts,
+            GptSovits,
         ];
 
         for (idx, slot) in ALL_SLOTS.iter().copied().enumerate() {
@@ -2935,12 +3158,13 @@ mod tests {
     }
 
     #[test]
-    fn validate_slot_admission_enforces_48_cell_matrix_and_c4_c5_token_plan_and_official_rules() {
+    fn validate_slot_admission_enforces_72_cell_matrix_and_c4_c5_token_plan_and_official_rules() {
         use ModelSlotKind::{
             DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
         };
         use ProviderProtocolFamily::{
-            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+            OpenRouter, TypeSafe,
         };
 
         const ALL_SLOTS: [ModelSlotKind; 8] = [
@@ -2953,13 +3177,16 @@ mod tests {
             VoiceAsr,
             VoiceJev,
         ];
-        const ALL_PROTOCOLS: [ProviderProtocolFamily; 6] = [
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 9] = [
             OpenRouter,
             TypeSafe,
             OpenAiCompat,
             DashScope,
             GeminiNative,
             LocalGateway,
+            DoubaoWs,
+            EdgeTts,
+            GptSovits,
         ];
 
         let sample_model =
@@ -2969,6 +3196,10 @@ mod tests {
                 (GeminiNative, DrawImage) => "gemini-2.5-flash-image",
                 (GeminiNative, _) => "gemini-2.5-flash",
                 (DashScope, VoiceTts) => "qwen3-tts-flash",
+                (DoubaoWs, VoiceAsr) => "volc.bigasr.sauc.duration",
+                (DoubaoWs, _) => "seed-tts-2.0",
+                (EdgeTts, _) => "edge-tts",
+                (GptSovits, _) => "gpt-sovits",
                 (_, VoiceTts) => "tts-1",
                 (_, VoiceAsr) => "whisper-1",
                 (DashScope, DrawImage) => "wan2.7-image",
@@ -2989,7 +3220,7 @@ mod tests {
                 assert_eq!(
                     res.is_ok(),
                     should_allow,
-                    "48 格准入矩阵失配 ({protocol:?} × {slot:?}, model={model}): {res:?}"
+                    "72 格准入矩阵失配 ({protocol:?} × {slot:?}, model={model}): {res:?}"
                 );
                 if should_allow {
                     allowed += 1;
@@ -2998,9 +3229,98 @@ mod tests {
                 }
             }
         }
-        // C4 收口 voice_jev 对 OpenAiCompat/DashScope 后：29 放行 + 19 拒绝 = 48 格
-        assert_eq!(allowed, 29);
-        assert_eq!(rejected, 19);
+        // 9 协议 × 8 槽位 = 72 格：既有 29 放行 + DoubaoWs(2) + EdgeTts(1) + GptSovits(1) = 33 放行 + 39 拒绝
+        assert_eq!(allowed, 33);
+        assert_eq!(rejected, 39);
+
+        // 3 个新增语音协议的协议、TLS、official_only 与私网 HTTP 边界
+        assert!(
+            validate_slot_admission(
+                VoiceAsr,
+                DoubaoWs,
+                "ws://127.0.0.1:9100/api/v3/sauc/bigmodel_async",
+                "volc.bigasr.sauc.duration",
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_slot_admission(
+                VoiceAsr,
+                DoubaoWs,
+                "ws://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                "volc.bigasr.sauc.duration",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_slot_admission(
+                VoiceAsr,
+                DoubaoWs,
+                "https://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                "volc.bigasr.sauc.duration",
+            )
+            .is_err()
+        );
+        assert!(
+            validate_slot_admission(VoiceTts, EdgeTts, "ws://127.0.0.1:9200/edge", "edge-tts")
+                .is_ok()
+        );
+        for bad_edge in [
+            "ws://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            "wss://relay.example.com/consumer/speech/synthesize/readaloud/edge/v1",
+            "wss://speech.platform.bing.com:8443/consumer/speech/synthesize/readaloud/edge/v1",
+            "wss://speech.platform.bing.com/other",
+            "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+        ] {
+            assert!(
+                validate_slot_admission(VoiceTts, EdgeTts, bad_edge, "edge-tts").is_err(),
+                "EdgeTts 必须拒绝非官方或非 wss 地址: {bad_edge}"
+            );
+        }
+        for ok_sovits in [
+            "http://127.0.0.1:9880",
+            "http://127.0.0.1:9880/tts",
+            "http://192.168.1.50:9880",
+            "http://10.0.0.8:9881/tts",
+            "http://100.64.0.10:9880",
+            "http://[fd00::1]:9880",
+            "https://clone.example.com/tenant-a",
+        ] {
+            assert!(
+                validate_slot_admission(VoiceTts, GptSovits, ok_sovits, "gpt-sovits").is_ok(),
+                "GptSovits 应放行回环/私网 http 与公网 https: {ok_sovits}"
+            );
+        }
+        for bad_sovits in [
+            "http://clone.example.com/tts",
+            "http://8.8.8.8:9880/tts",
+            "wss://127.0.0.1:9880/tts",
+            "ws://127.0.0.1:9880/tts",
+        ] {
+            assert!(
+                validate_slot_admission(VoiceTts, GptSovits, bad_sovits, "gpt-sovits").is_err(),
+                "GptSovits 必须拒绝公网 http 或 ws 地址: {bad_sovits}"
+            );
+        }
+        // 既有 HTTP 协议绝不放宽到局域网私网 http://
+        assert!(
+            validate_slot_admission(
+                VoiceTts,
+                OpenAiCompat,
+                "http://192.168.1.50:8000/v1",
+                "tts-1"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_slot_admission(
+                VoiceLlm,
+                LocalGateway,
+                "http://192.168.1.50:3425/v1",
+                "qwen2.5:7b"
+            )
+            .is_err()
+        );
 
         // C4：voice_jev 严格仅允许官方 TypeSafe / OpenRouter 或本机回环，拒绝 OpenAiCompat / DashScope / GeminiNative 及非官方源站 / 错模型前缀
         for (protocol, url, model, expect_contains) in [
@@ -3208,7 +3528,8 @@ mod tests {
             DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
         };
         use ProviderProtocolFamily::{
-            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+            OpenRouter, TypeSafe,
         };
 
         // 穷举全部 8 个槽位 × 代表性允许协议的精确有效 URL（同时验证幂等性与 CredentialBindingScope 闭环）
@@ -3336,7 +3657,49 @@ mod tests {
                 "whisper-large-v3",
                 "http://127.0.0.1:3425/v1/audio/transcriptions",
             ),
-            // 6) VoiceTts（DashScope 多模态 vs SpeechSynthesizer + OpenAiCompat / LocalGateway）
+            (
+                VoiceAsr,
+                DoubaoWs,
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                "volc.bigasr.sauc.duration",
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            ),
+            (
+                VoiceAsr,
+                DoubaoWs,
+                "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+                "volc.bigasr.sauc.duration",
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            ),
+            (
+                VoiceAsr,
+                DoubaoWs,
+                "wss://openspeech.bytedance.com",
+                "volc.bigasr.sauc.duration",
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            ),
+            (
+                VoiceAsr,
+                DoubaoWs,
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel",
+                "volc.bigasr.sauc.duration",
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel",
+            ),
+            (
+                VoiceAsr,
+                DoubaoWs,
+                "wss://relay.example/tenant-a/api/v3/tts/bidirection",
+                "volc.bigasr.sauc.duration",
+                "wss://relay.example/tenant-a/api/v3/sauc/bigmodel_async",
+            ),
+            (
+                VoiceAsr,
+                DoubaoWs,
+                "ws://127.0.0.1:9100/mock-asr",
+                "volc.bigasr.sauc.duration",
+                "ws://127.0.0.1:9100/mock-asr",
+            ),
+            // 6) VoiceTts（DashScope 多模态 vs SpeechSynthesizer + OpenAiCompat / LocalGateway + DoubaoWs / EdgeTts / GptSovits）
             (
                 VoiceTts,
                 DashScope,
@@ -3364,6 +3727,90 @@ mod tests {
                 "http://127.0.0.1:3425/v1",
                 "kokoro-v1",
                 "http://127.0.0.1:3425/v1/audio/speech",
+            ),
+            (
+                VoiceTts,
+                DoubaoWs,
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                "seed-tts-2.0",
+                "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+            ),
+            (
+                VoiceTts,
+                DoubaoWs,
+                "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+                "seed-tts-2.0",
+                "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+            ),
+            (
+                VoiceTts,
+                DoubaoWs,
+                "wss://openspeech.bytedance.com",
+                "seed-tts-2.0",
+                "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+            ),
+            (
+                VoiceTts,
+                DoubaoWs,
+                "wss://relay.example/tenant-a/api/v3/sauc/bigmodel_async",
+                "seed-tts-2.0",
+                "wss://relay.example/tenant-a/api/v3/tts/bidirection",
+            ),
+            (
+                VoiceTts,
+                DoubaoWs,
+                "ws://127.0.0.1:9100/mock-tts",
+                "seed-tts-2.0",
+                "ws://127.0.0.1:9100/mock-tts",
+            ),
+            (
+                VoiceTts,
+                EdgeTts,
+                "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+                "edge-tts",
+                "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            ),
+            (
+                VoiceTts,
+                EdgeTts,
+                "wss://speech.platform.bing.com",
+                "edge-tts",
+                "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            ),
+            (
+                VoiceTts,
+                EdgeTts,
+                "ws://127.0.0.1:9200/edge-mock",
+                "edge-tts",
+                "ws://127.0.0.1:9200/edge-mock",
+            ),
+            (
+                VoiceTts,
+                GptSovits,
+                "http://127.0.0.1:9880",
+                "gpt-sovits",
+                "http://127.0.0.1:9880/tts",
+            ),
+            (
+                VoiceTts,
+                GptSovits,
+                "http://127.0.0.1:9880/tts",
+                "gpt-sovits",
+                "http://127.0.0.1:9880/tts",
+            ),
+            (
+                VoiceTts,
+                GptSovits,
+                "http://192.168.1.50:9880/proxy",
+                "indextts",
+                "http://192.168.1.50:9880/proxy/tts",
+            ),
+            (
+                VoiceTts,
+                GptSovits,
+                "https://clone.example.com/tenant-a",
+                "gpt-sovits",
+                "https://clone.example.com/tenant-a/tts",
             ),
             // 7) DrawText
             (
@@ -3581,6 +4028,28 @@ mod tests {
             )
             .is_err()
         );
+        assert!(
+            resolve_slot_effective_url(
+                VoiceAsr,
+                EdgeTts,
+                "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+                "edge-tts"
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_slot_effective_url(VoiceAsr, GptSovits, "http://127.0.0.1:9880", "gpt-sovits")
+                .is_err()
+        );
+        assert!(
+            resolve_slot_effective_url(
+                VoiceLlm,
+                DoubaoWs,
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                "volc.bigasr.sauc.duration"
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -3627,12 +4096,13 @@ mod tests {
     }
 
     #[test]
-    fn validate_slot_protocol_covers_48_cells_and_endpoint_policies_without_model_placeholder() {
+    fn validate_slot_protocol_covers_72_cells_and_endpoint_policies_without_model_placeholder() {
         use ModelSlotKind::{
             DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
         };
         use ProviderProtocolFamily::{
-            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+            OpenRouter, TypeSafe,
         };
 
         const ALL_SLOTS: [ModelSlotKind; 8] = [
@@ -3645,13 +4115,16 @@ mod tests {
             VoiceAsr,
             VoiceJev,
         ];
-        const ALL_PROTOCOLS: [ProviderProtocolFamily; 6] = [
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 9] = [
             OpenRouter,
             TypeSafe,
             OpenAiCompat,
             DashScope,
             GeminiNative,
             LocalGateway,
+            DoubaoWs,
+            EdgeTts,
+            GptSovits,
         ];
 
         for protocol in ALL_PROTOCOLS {
@@ -3663,7 +4136,7 @@ mod tests {
                 assert_eq!(
                     res.is_ok(),
                     should_allow,
-                    "validate_slot_protocol 48 格失配 ({protocol:?} × {slot:?}): {res:?}"
+                    "validate_slot_protocol 72 格失配 ({protocol:?} × {slot:?}): {res:?}"
                 );
             }
         }
@@ -3786,10 +4259,11 @@ mod tests {
     }
 
     #[test]
-    fn infer_vendor_and_region_covers_url_priority_all_six_protocols_and_four_presets() {
+    fn infer_vendor_and_region_covers_url_priority_all_nine_protocols_and_four_presets() {
         use LocalGatewayPreset::{CustomLoopback, Magpie, Ollama, OneApi};
         use ProviderProtocolFamily::{
-            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+            OpenRouter, TypeSafe,
         };
 
         // 1) URL 优先识别：命中已知厂商源站时优先于 protocol / gateway_preset 回退
@@ -3889,6 +4363,48 @@ mod tests {
                 Some(Magpie),
                 "http://127.0.0.1:11434/v1",
                 ("ollama", "loopback"),
+            ),
+            (
+                DoubaoWs,
+                None,
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                ("doubao", "default"),
+            ),
+            (
+                DoubaoWs,
+                None,
+                "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+                ("doubao", "default"),
+            ),
+            (
+                DoubaoWs,
+                None,
+                "wss://openspeech.bytedance.com",
+                ("doubao", "default"),
+            ),
+            (
+                EdgeTts,
+                None,
+                "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+                ("edge_tts", "default"),
+            ),
+            (
+                GptSovits,
+                None,
+                "http://127.0.0.1:9880",
+                ("gpt_sovits", "loopback"),
+            ),
+            (
+                GptSovits,
+                None,
+                "http://127.0.0.1:9880/tts",
+                ("gpt_sovits", "loopback"),
+            ),
+            (
+                GptSovits,
+                None,
+                "http://127.0.0.1:9881",
+                ("gpt_sovits", "loopback"),
             ),
         ];
 
@@ -3992,6 +4508,36 @@ mod tests {
                 "http://127.0.0.1:18090/v1",
                 (Some("custom_loopback"), None),
             ),
+            (
+                DoubaoWs,
+                None,
+                "wss://relay.example.com/tenant-a/api/v3/sauc/bigmodel_async",
+                (Some("doubao"), None),
+            ),
+            (
+                DoubaoWs,
+                None,
+                "ws://127.0.0.1:9100/mock",
+                (Some("doubao"), None),
+            ),
+            (
+                EdgeTts,
+                None,
+                "ws://127.0.0.1:9200/edge",
+                (Some("edge_tts"), None),
+            ),
+            (
+                GptSovits,
+                None,
+                "http://192.168.1.50:9880",
+                (Some("gpt_sovits"), None),
+            ),
+            (
+                GptSovits,
+                None,
+                "https://clone.example.com/tts",
+                (Some("gpt_sovits"), None),
+            ),
             (OpenAiCompat, None, "", (Some("custom_openai_compat"), None)),
         ];
 
@@ -4014,16 +4560,20 @@ mod tests {
      {
         use LocalGatewayPreset::{CustomLoopback, Magpie, Ollama, OneApi};
         use ProviderProtocolFamily::{
-            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+            OpenRouter, TypeSafe,
         };
 
-        const ALL_PROTOCOLS: [ProviderProtocolFamily; 6] = [
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 9] = [
             OpenRouter,
             TypeSafe,
             OpenAiCompat,
             DashScope,
             GeminiNative,
             LocalGateway,
+            DoubaoWs,
+            EdgeTts,
+            GptSovits,
         ];
         const ALL_PRESETS: [Option<LocalGatewayPreset>; 5] = [
             None,
@@ -4484,7 +5034,8 @@ mod tests {
     #[test]
     fn validate_vendor_region_for_provider_enforces_protocol_and_region_origin_parity() {
         use ProviderProtocolFamily::{
-            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+            DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
+            OpenRouter, TypeSafe,
         };
 
         // 1) 目录内所有带 legacy_protocol 的厂商 × 区域 × 全部端点与 extra_allowed_origins 均应通过
@@ -4573,6 +5124,55 @@ mod tests {
                 "https://relay.example.com/compatible-mode/v1",
             ),
             ("magpie", None, LocalGateway, "http://127.0.0.1:19425/v1"),
+            (
+                "doubao",
+                Some("default"),
+                DoubaoWs,
+                "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            ),
+            (
+                "doubao",
+                Some("default"),
+                DoubaoWs,
+                "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+            ),
+            (
+                "doubao",
+                Some("default"),
+                DoubaoWs,
+                "wss://openspeech.bytedance.com",
+            ),
+            (
+                "doubao",
+                None,
+                DoubaoWs,
+                "wss://relay.example.com/api/v3/sauc/bigmodel_async",
+            ),
+            (
+                "edge_tts",
+                Some("default"),
+                EdgeTts,
+                "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            ),
+            ("edge_tts", None, EdgeTts, "ws://127.0.0.1:9200/edge"),
+            (
+                "gpt_sovits",
+                Some("loopback"),
+                GptSovits,
+                "http://127.0.0.1:9880/tts",
+            ),
+            (
+                "gpt_sovits",
+                Some("loopback"),
+                GptSovits,
+                "http://127.0.0.1:9881",
+            ),
+            (
+                "gpt_sovits",
+                None,
+                GptSovits,
+                "http://192.168.1.50:9880/tts",
+            ),
         ] {
             assert!(
                 validate_vendor_region_for_provider(vendor_id, region_id, protocol, url).is_ok(),
@@ -4607,10 +5207,22 @@ mod tests {
                 "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
             ),
             (
+                "doubao",
+                Some("default"),
+                EdgeTts,
+                "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+            ),
+            (
                 "edge_tts",
                 None,
                 OpenAiCompat,
                 "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            ),
+            (
+                "gpt_sovits",
+                Some("loopback"),
+                LocalGateway,
+                "http://127.0.0.1:9880",
             ),
             (
                 "openai",
@@ -4767,6 +5379,24 @@ mod tests {
                 Some("default"),
                 OpenAiCompat,
                 "https://api.openai.com/v1/../models",
+            ),
+            (
+                "doubao",
+                Some("default"),
+                DoubaoWs,
+                "wss://relay.example.com/api/v3/sauc/bigmodel_async",
+            ),
+            (
+                "edge_tts",
+                Some("default"),
+                EdgeTts,
+                "ws://127.0.0.1:9200/edge",
+            ),
+            (
+                "gpt_sovits",
+                Some("loopback"),
+                GptSovits,
+                "http://192.168.1.50:9880",
             ),
         ] {
             assert!(

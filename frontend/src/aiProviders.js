@@ -20,6 +20,8 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
     shortLabel: "TypeSafe",
     defaultBaseUrl: "https://api.typesafe.ai/v1",
     allowsOptionalKey: false,
+    supportsHttpTest: true,
+    usesStaticPresetModels: true,
     keyPlaceholder: "输入 TypeSafe API Key",
   },
   {
@@ -28,6 +30,8 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
     shortLabel: "阿里云百炼",
     defaultBaseUrl: "https://dashscope.aliyuncs.com",
     allowsOptionalKey: false,
+    supportsHttpTest: true,
+    usesStaticPresetModels: false,
     keyPlaceholder: "sk-...",
   },
   {
@@ -36,6 +40,8 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
     shortLabel: "OpenAI 兼容",
     defaultBaseUrl: "https://api.openai.com/v1",
     allowsOptionalKey: false,
+    supportsHttpTest: true,
+    usesStaticPresetModels: false,
     keyPlaceholder: "sk-...",
   },
   {
@@ -44,6 +50,8 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
     shortLabel: "本机网关",
     defaultBaseUrl: "http://127.0.0.1:11434/v1",
     allowsOptionalKey: true,
+    supportsHttpTest: true,
+    usesStaticPresetModels: false,
     keyPlaceholder: "本机免密可留空；如需 Token 再填",
   },
   {
@@ -52,9 +60,59 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
     shortLabel: "Gemini 原生",
     defaultBaseUrl: "https://generativelanguage.googleapis.com",
     allowsOptionalKey: false,
+    supportsHttpTest: true,
+    usesStaticPresetModels: false,
     keyPlaceholder: "AIza...",
   },
+  {
+    id: "doubao_ws",
+    label: "豆包流式语音（火山引擎 OpenSpeech）",
+    shortLabel: "豆包语音",
+    defaultBaseUrl: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+    allowsOptionalKey: false,
+    supportsHttpTest: false,
+    usesStaticPresetModels: true,
+    keyPlaceholder: "API Key 或旧版 APPID:Token",
+  },
+  {
+    id: "edge_tts",
+    label: "微软 Edge 在线朗读（免密钥）",
+    shortLabel: "Edge 朗读",
+    defaultBaseUrl: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+    allowsOptionalKey: true,
+    keyless: true,
+    supportsHttpTest: false,
+    usesStaticPresetModels: true,
+    keyPlaceholder: "免密钥，无需填写",
+  },
+  {
+    id: "gpt_sovits",
+    label: "GPT-SoVITS / IndexTTS（自建流式声音克隆）",
+    shortLabel: "自建克隆",
+    defaultBaseUrl: "http://127.0.0.1:9880",
+    allowsOptionalKey: true,
+    supportsHttpTest: false,
+    usesStaticPresetModels: true,
+    keyPlaceholder: "免密可留空；如服务端开启鉴权再填 Token",
+  },
 ]);
+
+export function protocolSupportsHttpTest(protocol) {
+  return protocol !== "doubao_ws" && protocol !== "edge_tts" && protocol !== "gpt_sovits";
+}
+
+export function protocolUsesStaticModelPresets(protocol) {
+  return (
+    protocol === "typesafe"
+    || protocol === "doubao_ws"
+    || protocol === "edge_tts"
+    || protocol === "gpt_sovits"
+  );
+}
+
+export function protocolIsKeyless(protocol) {
+  return protocol === "edge_tts";
+}
 
 /** 与后端 `moss_ai_protocol::registry::ImageApiDialect` 严格 1:1 对齐的生图方言选项。 */
 export const AI_IMAGE_DIALECT_OPTIONS = Object.freeze([
@@ -119,6 +177,29 @@ export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
 /** TypeSafe 官方直连默认模型内置候选（与后端刷新目录保持一致：仅用于决策槽位，不标对话/生图/音频能力）。 */
 export const TYPESAFE_BUILTIN_JEV_MODELS = Object.freeze([
   { id: "jev-latest", display_name: "TypeSafe Jev（仅决策槽位）", detected_capabilities: [], capability_overrides: null },
+]);
+
+/** 3 类语音专用协议内置静态模型预设（与 `catalog.rs` 保持一致，免发网即可直接挑选绑定）。 */
+export const DOUBAO_BUILTIN_ASR_MODELS = Object.freeze([
+  { id: "volc.bigasr.sauc.duration", display_name: "豆包流式识别 1.0 · 小时版", detected_capabilities: ["asr"], capability_overrides: null },
+  { id: "volc.bigasr.sauc.concurrent", display_name: "豆包流式识别 1.0 · 并发版", detected_capabilities: ["asr"], capability_overrides: null },
+  { id: "volc.seedasr.sauc.duration", display_name: "豆包流式识别 2.0 · 小时版", detected_capabilities: ["asr"], capability_overrides: null },
+  { id: "volc.seedasr.sauc.concurrent", display_name: "豆包流式识别 2.0 · 并发版", detected_capabilities: ["asr"], capability_overrides: null },
+]);
+
+export const DOUBAO_BUILTIN_TTS_MODELS = Object.freeze([
+  { id: "seed-tts-2.0", display_name: "豆包语音合成 2.0", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "seed-tts-1.0", display_name: "豆包语音合成 1.0", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "volc.service_type.10029", display_name: "豆包大模型语音合成 · 并发版", detected_capabilities: ["tts"], capability_overrides: null },
+]);
+
+export const EDGE_TTS_BUILTIN_MODELS = Object.freeze([
+  { id: "edge-tts", display_name: "微软 Edge 在线朗读（免密钥）", detected_capabilities: ["tts"], capability_overrides: null },
+]);
+
+export const GPT_SOVITS_BUILTIN_MODELS = Object.freeze([
+  { id: "gpt-sovits", display_name: "GPT-SoVITS api_v2.py（自建流式克隆）", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "indextts", display_name: "IndexTTS / IndexTTS2（自建流式克隆）", detected_capabilities: ["tts"], capability_overrides: null },
 ]);
 
 /** 功能分组（用于把 8 个分配项按用户场景清爽归类）。 */
@@ -189,7 +270,7 @@ export const AI_SLOT_DEFS = Object.freeze([
     id: "voice_tts",
     group: "voice",
     label: "语音合成 TTS",
-    hint: "云端语音播报（百炼 / OpenAI 兼容 / 本机网关，本地优先）",
+    hint: "语音播报（百炼 / 豆包 / Edge / 自建克隆 / OpenAI 兼容 / 本机网关，本地优先）",
     requiredCap: "tts",
     supportsEditModel: false,
     supportsFallback: false,
@@ -200,7 +281,7 @@ export const AI_SLOT_DEFS = Object.freeze([
     id: "voice_asr",
     group: "voice",
     label: "语音识别 ASR",
-    hint: "云端语音转文字（OpenAI 兼容 / 本机网关，本地优先）",
+    hint: "语音转文字（豆包 / OpenAI 兼容 / 本机网关，本地优先）",
     requiredCap: "asr",
     supportsEditModel: false,
     supportsFallback: false,
@@ -230,14 +311,17 @@ export function allowedProtocolsForSlot(slotId, catalog = null) {
     case "voice_jev":
       return ["openrouter", "typesafe", "local_gateway"];
     case "voice_tts":
-      return ["dashscope", "openai_compat", "local_gateway"];
+      return ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits"];
     case "voice_asr":
-      return ["openai_compat", "local_gateway"];
+      return ["openai_compat", "local_gateway", "doubao_ws"];
     case "voice_llm":
     case "voice_vision":
       return ["openrouter", "dashscope", "openai_compat", "local_gateway"];
+    case "draw_image":
+    case "draw_text":
+      return ["openrouter", "dashscope", "openai_compat", "gemini_native", "local_gateway"];
     default:
-      return AI_PROVIDER_PROTOCOLS.map((p) => p.id).filter((id) => id !== "typesafe");
+      return [];
   }
 }
 
@@ -442,6 +526,39 @@ export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = 
       }
     }
   }
+  if (slotId === "voice_asr" && provider?.protocol === "doubao_ws") {
+    for (const preset of DOUBAO_BUILTIN_ASR_MODELS) {
+      if (!seen.has(preset.id)) {
+        seen.add(preset.id);
+        merged.push(preset);
+      }
+    }
+  }
+  if (slotId === "voice_tts") {
+    const voicePresets =
+      provider?.protocol === "doubao_ws"
+        ? DOUBAO_BUILTIN_TTS_MODELS
+        : provider?.protocol === "edge_tts"
+          ? EDGE_TTS_BUILTIN_MODELS
+          : provider?.protocol === "gpt_sovits"
+            ? GPT_SOVITS_BUILTIN_MODELS
+            : [];
+    for (const preset of voicePresets) {
+      if (!seen.has(preset.id)) {
+        seen.add(preset.id);
+        merged.push(preset);
+      }
+    }
+  }
+
+  // 豆包同一账号同时涵盖 ASR 与 TTS 资源 ID，在对应槽位过滤掉仅声明另一方向的静态条目以免误选
+  const filteredMerged = provider?.protocol === "doubao_ws" && (slotId === "voice_asr" || slotId === "voice_tts")
+    ? merged.filter((m) => {
+      const caps = effectiveModelCapabilities(m);
+      if (caps.length === 0) return true;
+      return slotId === "voice_asr" ? caps.includes("asr") : caps.includes("tts");
+    })
+    : merged;
 
   const score = (model) => {
     const caps = new Set(effectiveModelCapabilities(model));
@@ -475,7 +592,7 @@ export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = 
     return 3;
   };
 
-  return merged
+  return filteredMerged
     .map((model, idx) => {
       const caps = new Set(effectiveModelCapabilities(model));
       const tags = [];

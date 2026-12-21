@@ -10,6 +10,7 @@ pub const MAX_PROVIDER_NAME_CHARS: usize = 40;
 pub const MAX_MODEL_ID_CHARS: usize = 120;
 pub const MAX_BASE_URL_CHARS: usize = 512;
 pub const MAX_TASK_ID_LEN: usize = 128;
+pub const MAX_PROMPT_TEXT_CHARS: usize = 500;
 
 /// 上游协议族（逐项显式命名，决定鉴权头、端点拼接、模型发现与报文格式）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -26,6 +27,12 @@ pub enum ProviderProtocolFamily {
     GeminiNative,
     #[serde(rename = "local_gateway")]
     LocalGateway,
+    #[serde(rename = "doubao_ws")]
+    DoubaoWs,
+    #[serde(rename = "edge_tts")]
+    EdgeTts,
+    #[serde(rename = "gpt_sovits")]
+    GptSovits,
 }
 
 impl ProviderProtocolFamily {
@@ -37,23 +44,29 @@ impl ProviderProtocolFamily {
             Self::DashScope => "dashscope",
             Self::GeminiNative => "gemini_native",
             Self::LocalGateway => "local_gateway",
+            Self::DoubaoWs => "doubao_ws",
+            Self::EdgeTts => "edge_tts",
+            Self::GptSovits => "gpt_sovits",
         }
     }
 
-    /// 鉴权请求头格式由协议族确定性决定，不允许客户端任意覆盖。
+    /// 鉴权请求头格式由协议族确定性决定，不允许客户端任意覆盖（严禁单次请求同时发出多种鉴权头）。
     pub const fn auth_header_scheme(self) -> AuthHeaderScheme {
         match self {
             Self::GeminiNative => AuthHeaderScheme::XGoogApiKey,
+            Self::DoubaoWs => AuthHeaderScheme::DoubaoApiKeyOrPair,
+            Self::EdgeTts => AuthHeaderScheme::None,
             Self::OpenRouter
             | Self::TypeSafe
             | Self::OpenAiCompat
             | Self::DashScope
-            | Self::LocalGateway => AuthHeaderScheme::AuthorizationBearer,
+            | Self::LocalGateway
+            | Self::GptSovits => AuthHeaderScheme::AuthorizationBearer,
         }
     }
 
     pub const fn allows_optional_key(self) -> bool {
-        matches!(self, Self::LocalGateway)
+        matches!(self, Self::LocalGateway | Self::EdgeTts | Self::GptSovits)
     }
 
     pub const fn default_base_url(self) -> &'static str {
@@ -64,6 +77,11 @@ impl ProviderProtocolFamily {
             Self::DashScope => "https://dashscope.aliyuncs.com/compatible-mode/v1",
             Self::GeminiNative => "https://generativelanguage.googleapis.com",
             Self::LocalGateway => "http://127.0.0.1:3425/v1",
+            Self::DoubaoWs => "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            Self::EdgeTts => {
+                "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+            }
+            Self::GptSovits => "http://127.0.0.1:9880",
         }
     }
 }
@@ -108,13 +126,19 @@ pub enum KeyRequirement {
     Optional,
 }
 
-/// 鉴权请求头格式。
+/// 鉴权请求头格式（每个协议族唯一对应一种鉴权头方案，严禁双头并喷密钥）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AuthHeaderScheme {
     #[serde(rename = "authorization_bearer")]
     AuthorizationBearer,
     #[serde(rename = "x_goog_api_key")]
     XGoogApiKey,
+    /// 豆包单框密钥方案：新版 API Key 走 `X-Api-Key`，旧版纯数字 `APPID:Token` 拆为互斥的 `X-Api-App-Key` + `X-Api-Access-Key`。
+    #[serde(rename = "doubao_api_key_or_pair")]
+    DoubaoApiKeyOrPair,
+    /// 免密钥协议（如 Edge TTS），绝不附加任何鉴权请求头。
+    #[serde(rename = "none")]
+    None,
 }
 
 /// 密钥归属分类：账本密钥实行只进不出，严禁被旧接口回读、掩码、删除或跨槽嗅探。
@@ -263,6 +287,9 @@ pub struct SlotExtras {
     pub edit_model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_dialect: Option<ImageApiDialect>,
+    /// 自建声音克隆参考音频原话（仅允许在 `VoiceTts + GptSovits` 携带非空值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_text: Option<String>,
 }
 
 impl SlotExtras {
@@ -271,6 +298,7 @@ impl SlotExtras {
             && self.speed.is_none()
             && self.edit_model_id.is_none()
             && self.image_dialect.is_none()
+            && self.prompt_text.is_none()
     }
 }
 
@@ -395,6 +423,37 @@ pub fn validate_task_id(task_id: &str) -> Result<&str, &'static str> {
         return Err("异步任务 ID 包含非法字符");
     }
     Ok(task_id)
+}
+
+/// 校验并规范化槽位附加参数 `prompt_text`（自建声音克隆参考音频原话）：
+/// - `None` 或仅含非控制空白字符归一化为 `Ok(None)`；
+/// - 非空值仅允许在 `(ModelSlotKind::VoiceTts, ProviderProtocolFamily::GptSovits)` 携带，
+///   且长度不超过 [`MAX_PROMPT_TEXT_CHARS`]（500 字符）、不含任何控制字符。
+pub fn validate_slot_prompt_text(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    prompt_text: Option<&str>,
+) -> Result<Option<&str>, &'static str> {
+    let Some(raw) = prompt_text else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        if raw.chars().any(char::is_control) {
+            return Err("参考音频原话不能包含控制字符");
+        }
+        return Ok(None);
+    }
+    if slot != ModelSlotKind::VoiceTts || protocol != ProviderProtocolFamily::GptSovits {
+        return Err("仅 voice_tts 槽位的 gpt_sovits 协议允许设置参考音频原话（prompt_text）");
+    }
+    if trimmed.chars().count() > MAX_PROMPT_TEXT_CHARS {
+        return Err("参考音频原话不能超过 500 个字符");
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("参考音频原话不能包含控制字符");
+    }
+    Ok(Some(trimmed))
 }
 
 #[cfg(test)]

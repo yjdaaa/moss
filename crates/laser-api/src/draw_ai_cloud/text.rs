@@ -401,38 +401,62 @@ async fn run_single_draw_text_target(
     truncated_message: &str,
     deadline: Instant,
 ) -> ChatTextAttemptOutcome {
-    if target.protocol == ProviderProtocolFamily::GeminiNative {
-        let (result, failover_eligible) = super::async_upstream::execute_gemini_text_outcome(
-            target,
-            Some(system_prompt),
-            user_prompt,
-            max_tokens,
-            deadline,
-        )
-        .await;
-        ChatTextAttemptOutcome {
-            result,
-            attempts_used: 1,
-            failover_eligible,
-        }
-    } else {
-        chat_text_attempt_async(
-            target,
-            ChatTextOptions {
-                model: &target.model,
-                messages: json!([
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ]),
+    match target.protocol {
+        ProviderProtocolFamily::GeminiNative => {
+            let (result, failover_eligible) = super::async_upstream::execute_gemini_text_outcome(
+                target,
+                Some(system_prompt),
+                user_prompt,
                 max_tokens,
-                allow_length_retry,
-                max_attempts,
-                empty_message,
-                truncated_message,
                 deadline,
-            },
-        )
-        .await
+            )
+            .await;
+            ChatTextAttemptOutcome {
+                result,
+                attempts_used: 1,
+                failover_eligible,
+            }
+        }
+        ProviderProtocolFamily::TypeSafe => ChatTextAttemptOutcome {
+            result: Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "TypeSafe 官方直连仅用于 Jev 决策槽位，不支持画板文本或指令解析",
+            )),
+            attempts_used: 0,
+            failover_eligible: false,
+        },
+        ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => ChatTextAttemptOutcome {
+            result: Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidSettings,
+                "专用语音协议仅用于内置语音识别或合成槽位，不支持画板文本或指令解析",
+            )),
+            attempts_used: 0,
+            failover_eligible: false,
+        },
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::LocalGateway => {
+            chat_text_attempt_async(
+                target,
+                ChatTextOptions {
+                    model: &target.model,
+                    messages: json!([
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ]),
+                    max_tokens,
+                    allow_length_retry,
+                    max_attempts,
+                    empty_message,
+                    truncated_message,
+                    deadline,
+                },
+            )
+            .await
+        }
     }
 }
 

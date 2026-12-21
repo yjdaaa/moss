@@ -38,61 +38,6 @@ function buildFullServerCatalogFixture() {
     vendors: [
       ...FALLBACK_AI_CATALOG.vendors,
       {
-        id: "doubao",
-        name: "豆包流式语音（火山引擎 OpenSpeech）",
-        legacy_protocol: null,
-        keys_url: null,
-        auth_scheme: null,
-        key_shape: "app_id_and_token",
-        key_prefix_hints: [],
-        discovery: "static_list",
-        official_only: false,
-        is_local: false,
-        gateway_preset: null,
-        regions: [
-          {
-            id: "default",
-            label: "火山引擎 OpenSpeech（openspeech.bytedance.com）",
-            endpoints: [
-              { wire: "doubao_asr_ws", base_url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async" },
-              { wire: "doubao_tts_ws", base_url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection" },
-            ],
-            extra_allowed_origins: [],
-          },
-        ],
-        static_models: [
-          { id: "volc.seedasr.sauc.duration", label: "豆包流式识别 2.0", capabilities: ["asr"] },
-          { id: "seed-tts-2.0", label: "豆包语音合成 2.0", capabilities: ["tts"] },
-        ],
-      },
-      {
-        id: "edge_tts",
-        name: "微软 Edge 在线朗读（免密钥）",
-        legacy_protocol: null,
-        keys_url: null,
-        auth_scheme: null,
-        key_shape: "none",
-        key_prefix_hints: [],
-        discovery: "static_list",
-        official_only: true,
-        is_local: false,
-        gateway_preset: null,
-        regions: [
-          {
-            id: "default",
-            label: "微软 Edge 在线朗读",
-            endpoints: [
-              {
-                wire: "edge_tts",
-                base_url: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
-              },
-            ],
-            extra_allowed_origins: [],
-          },
-        ],
-        static_models: [{ id: "edge-tts", label: "Edge TTS", capabilities: ["tts"] }],
-      },
-      {
         id: "local_onejev",
         name: "本机 OneJev 1.6（内置决策引擎）",
         legacy_protocol: null,
@@ -131,28 +76,6 @@ function buildFullServerCatalogFixture() {
           { id: "sense_voice", label: "SenseVoice", capabilities: ["asr"] },
           { id: "kokoro", label: "Kokoro", capabilities: ["tts"] },
         ],
-      },
-      {
-        id: "gpt_sovits",
-        name: "GPT-SoVITS / IndexTTS",
-        legacy_protocol: null,
-        keys_url: null,
-        auth_scheme: null,
-        key_shape: "none",
-        key_prefix_hints: [],
-        discovery: "static_list",
-        official_only: false,
-        is_local: true,
-        gateway_preset: null,
-        regions: [
-          {
-            id: "loopback",
-            label: "本机自建克隆（127.0.0.1:9880）",
-            endpoints: [{ wire: "local_engine", base_url: "http://127.0.0.1:9880" }],
-            extra_allowed_origins: ["http://127.0.0.1:9881"],
-          },
-        ],
-        static_models: [{ id: "gpt-sovits", label: "GPT-SoVITS", capabilities: ["tts"] }],
       },
     ],
     slots: FALLBACK_AI_CATALOG.slots,
@@ -352,6 +275,59 @@ test("matchVendorByUrl 与 analyzePastedProviderUrl：精确源站+段边界匹�
     assert.equal(httpDowngrade.ok, false);
     assert.match(httpDowngrade.error, /https:\/\//);
 
+    const wsDowngrade = analyzePastedProviderUrl(
+      catalog,
+      "ws://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+    );
+    assert.equal(wsDowngrade.ok, false);
+    assert.match(wsDowngrade.error, /wss:\/\//);
+
+    // 第 6A 批：识别 doubao_ws / edge_tts / gpt_sovits（含 IndexTTS 9881 端口保留、/tts 剥尾与私网 http 放行）
+    const hitDoubaoTts = analyzePastedProviderUrl(
+      catalog,
+      "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+    );
+    assert.equal(hitDoubaoTts.ok, true);
+    assert.equal(hitDoubaoTts.protocol, "doubao_ws");
+    assert.equal(hitDoubaoTts.vendor_id, "doubao");
+    assert.equal(hitDoubaoTts.key_requirement, "required");
+    assert.equal(hitDoubaoTts.base_url, "wss://openspeech.bytedance.com/api/v3/tts/bidirection");
+    assert.match(hitDoubaoTts.summary, /内置预设.*不自动发网络请求/);
+
+    const hitEdge = analyzePastedProviderUrl(
+      catalog,
+      "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+    );
+    assert.equal(hitEdge.ok, true);
+    assert.equal(hitEdge.protocol, "edge_tts");
+    assert.equal(hitEdge.vendor_id, "edge_tts");
+    assert.equal(hitEdge.key_requirement, "optional");
+
+    const hitSovits = analyzePastedProviderUrl(catalog, "http://127.0.0.1:9880/tts");
+    assert.equal(hitSovits.ok, true);
+    assert.equal(hitSovits.protocol, "gpt_sovits");
+    assert.equal(hitSovits.vendor_id, "gpt_sovits");
+    assert.equal(hitSovits.key_requirement, "optional");
+    assert.equal(hitSovits.base_url, "http://127.0.0.1:9880");
+
+    const hitIndexTts = analyzePastedProviderUrl(catalog, "http://127.0.0.1:9881/tts");
+    assert.equal(hitIndexTts.ok, true);
+    assert.equal(hitIndexTts.protocol, "gpt_sovits");
+    assert.equal(hitIndexTts.base_url, "http://127.0.0.1:9881", "命中 9881 extra_allowed_origins 时须保留 9881 端口并剥离 /tts");
+
+    const hitLanSovits = analyzePastedProviderUrl(catalog, "http://10.0.0.8:9880/tts");
+    assert.equal(hitLanSovits.ok, true);
+    assert.equal(hitLanSovits.protocol, "gpt_sovits");
+    assert.equal(hitLanSovits.base_url, "http://10.0.0.8:9880");
+
+    const blockedLanNonClone = analyzePastedProviderUrl(catalog, "http://10.0.0.8:11434/v1");
+    assert.equal(blockedLanNonClone.ok, false);
+    assert.match(blockedLanNonClone.error, /https:\/\//);
+
+    const hitTypeSafe = analyzePastedProviderUrl(catalog, "https://api.typesafe.ai/v1");
+    assert.equal(hitTypeSafe.ok, true);
+    assert.match(hitTypeSafe.summary, /不自动发请求.*最小决策请求/);
+
     const queryLeak = analyzePastedProviderUrl(catalog, "https://api.openai.com/v1?api-key=sk-1234");
     assert.equal(queryLeak.ok, false);
     assert.match(queryLeak.error, /查询参数不能携带密钥/);
@@ -363,8 +339,19 @@ test("matchVendorByUrl 与 analyzePastedProviderUrl：精确源站+段边界匹�
 test("槽位协议计算、单层备用判定、厂商反查槽位与默认地址挑选与后端 8 槽矩阵完全一致", () => {
   const catalog = buildFullServerCatalogFixture();
 
-  assert.deepEqual(allowedProtocolsFromCatalog(catalog, "voice_asr"), ["openai_compat", "local_gateway"]);
-  assert.deepEqual(allowedProtocolsFromCatalog(catalog, "voice_tts"), ["dashscope", "openai_compat", "local_gateway"]);
+  assert.deepEqual(allowedProtocolsFromCatalog(catalog, "voice_asr"), [
+    "openai_compat",
+    "local_gateway",
+    "doubao_ws",
+  ]);
+  assert.deepEqual(allowedProtocolsFromCatalog(catalog, "voice_tts"), [
+    "dashscope",
+    "openai_compat",
+    "local_gateway",
+    "doubao_ws",
+    "edge_tts",
+    "gpt_sovits",
+  ]);
   assert.deepEqual(allowedProtocolsFromCatalog(catalog, "laser_feedback"), ["openrouter", "typesafe", "local_gateway"]);
   assert.deepEqual(allowedProtocolsFromCatalog(catalog, "voice_jev"), ["openrouter", "typesafe", "local_gateway"]);
   assert.deepEqual(allowedProtocolsFromCatalog(catalog, "unknown_slot"), []);
@@ -426,6 +413,18 @@ test("槽位协议计算、单层备用判定、厂商反查槽位与默认地�
   assert.deepEqual(
     compatibleSlotsForVendor(catalog, "ollama", "local_gateway").map((s) => s.id),
     ["draw_image", "draw_text", "voice_llm", "voice_vision"],
+  );
+  assert.deepEqual(
+    compatibleSlotsForVendor(catalog, "doubao", "doubao_ws").map((s) => s.id),
+    ["voice_tts", "voice_asr"],
+  );
+  assert.deepEqual(
+    compatibleSlotsForVendor(catalog, "edge_tts", "edge_tts").map((s) => s.id),
+    ["voice_tts"],
+  );
+  assert.deepEqual(
+    compatibleSlotsForVendor(catalog, "gpt_sovits", "gpt_sovits").map((s) => s.id),
+    ["voice_tts"],
   );
 });
 

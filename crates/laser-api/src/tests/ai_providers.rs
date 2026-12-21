@@ -2867,3 +2867,1030 @@ fn draw_image_dashscope_rotated_to_sk_sp_reports_not_ready_and_blocks_outbound()
         "{cfg_nit3}"
     );
 }
+
+#[test]
+fn single_auth_header_invariant_across_all_protocols_and_probe_helpers() {
+    use crate::draw_ai_cloud::async_upstream::{
+        apply_auth_header_scheme, apply_protocol_auth, async_probe_get_with_client,
+        async_probe_post_json_with_client, build_async_pinned_client,
+    };
+    use moss_ai_protocol::registry::{AuthHeaderScheme, ProviderProtocolFamily};
+
+    const ALL_AUTH_HEADER_NAMES: &[&str] = &[
+        "authorization",
+        "x-goog-api-key",
+        "x-api-key",
+        "x-api-access-key",
+        "x-api-app-key",
+    ];
+
+    let client = reqwest::Client::new();
+    let sample_url = "http://127.0.0.1:9/probe";
+    let secret = "single-auth-secret-token";
+
+    // 1) 穷举全部 9 个协议族：apply_protocol_auth 严格复用 protocol.auth_header_scheme()，
+    //    绝不双头并喷；None 零鉴权头；DoubaoApiKeyOrPair 显式拒绝（无论有无密钥）。
+    let all_protocols = [
+        ProviderProtocolFamily::OpenRouter,
+        ProviderProtocolFamily::TypeSafe,
+        ProviderProtocolFamily::OpenAiCompat,
+        ProviderProtocolFamily::DashScope,
+        ProviderProtocolFamily::GeminiNative,
+        ProviderProtocolFamily::LocalGateway,
+        ProviderProtocolFamily::DoubaoWs,
+        ProviderProtocolFamily::EdgeTts,
+        ProviderProtocolFamily::GptSovits,
+    ];
+
+    for protocol in all_protocols {
+        let built = apply_protocol_auth(client.get(sample_url), protocol, Some(secret));
+        match protocol.auth_header_scheme() {
+            AuthHeaderScheme::AuthorizationBearer => {
+                let req = built.expect("Bearer 协议应成功构建请求").build().unwrap();
+                let headers = req.headers();
+                assert_eq!(
+                    headers.get("authorization").and_then(|v| v.to_str().ok()),
+                    Some("Bearer single-auth-secret-token"),
+                    "{protocol:?} 必须仅携带 Authorization: Bearer"
+                );
+                let present: Vec<&str> = ALL_AUTH_HEADER_NAMES
+                    .iter()
+                    .copied()
+                    .filter(|name| headers.contains_key(*name))
+                    .collect();
+                assert_eq!(
+                    present,
+                    vec!["authorization"],
+                    "{protocol:?} 不得同时附带第二个鉴权头: {present:?}"
+                );
+            }
+            AuthHeaderScheme::XGoogApiKey => {
+                let req = built
+                    .expect("XGoogApiKey 协议应成功构建请求")
+                    .build()
+                    .unwrap();
+                let headers = req.headers();
+                assert_eq!(
+                    headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()),
+                    Some(secret),
+                    "{protocol:?} 必须仅携带 x-goog-api-key"
+                );
+                let present: Vec<&str> = ALL_AUTH_HEADER_NAMES
+                    .iter()
+                    .copied()
+                    .filter(|name| headers.contains_key(*name))
+                    .collect();
+                assert_eq!(
+                    present,
+                    vec!["x-goog-api-key"],
+                    "{protocol:?} 不得同时附带第二个鉴权头: {present:?}"
+                );
+            }
+            AuthHeaderScheme::None => {
+                let req = built.expect("None 协议应成功构建无头请求").build().unwrap();
+                let headers = req.headers();
+                for name in ALL_AUTH_HEADER_NAMES {
+                    assert!(
+                        !headers.contains_key(*name),
+                        "{protocol:?}（AuthHeaderScheme::None）绝不得附带 {name}"
+                    );
+                }
+            }
+            AuthHeaderScheme::DoubaoApiKeyOrPair => {
+                let err = built.expect_err("DoubaoWs 不走 HTTP 上游鉴权，必须拒绝");
+                assert_eq!(
+                    err.code,
+                    laser_contracts::draw_ai::DrawAiErrorCode::InvalidSettings
+                );
+                let err_no_key = apply_protocol_auth(client.get(sample_url), protocol, None)
+                    .expect_err("DoubaoWs 即使无密钥也不得放行 HTTP 上游");
+                assert_eq!(
+                    err_no_key.code,
+                    laser_contracts::draw_ai::DrawAiErrorCode::InvalidSettings
+                );
+            }
+        }
+    }
+
+    // 显式核验 apply_auth_header_scheme 对无密钥 Bearer / XGoogApiKey 均不发任何鉴权头
+    for scheme in [
+        AuthHeaderScheme::AuthorizationBearer,
+        AuthHeaderScheme::XGoogApiKey,
+        AuthHeaderScheme::None,
+    ] {
+        let req = apply_auth_header_scheme(client.get(sample_url), scheme, Some("   "))
+            .unwrap()
+            .build()
+            .unwrap();
+        for name in ALL_AUTH_HEADER_NAMES {
+            assert!(!req.headers().contains_key(*name));
+        }
+    }
+
+    // 2) 本地回环真实 HTTP 报文线缆级断言：async_probe_get_with_client / async_probe_post_json_with_client
+    let stub = StubHttpServer::start(|_| {
+        (
+            200,
+            "application/json".into(),
+            b"{\"ok\":true}".to_vec(),
+            std::time::Duration::ZERO,
+        )
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let probe_url = format!("{}/probe", stub.base_url);
+    rt.block_on(async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let pinned = build_async_pinned_client(&probe_url, deadline, 5, true)
+            .await
+            .unwrap();
+
+        async_probe_get_with_client(
+            &pinned,
+            &probe_url,
+            AuthHeaderScheme::AuthorizationBearer,
+            Some("wire-bearer-key"),
+            deadline,
+            5,
+            64 * 1024,
+        )
+        .await
+        .expect("GET Bearer");
+
+        async_probe_get_with_client(
+            &pinned,
+            &probe_url,
+            AuthHeaderScheme::XGoogApiKey,
+            Some("wire-goog-key"),
+            deadline,
+            5,
+            64 * 1024,
+        )
+        .await
+        .expect("GET XGoogApiKey");
+
+        async_probe_get_with_client(
+            &pinned,
+            &probe_url,
+            AuthHeaderScheme::None,
+            Some("must-not-leak-on-none"),
+            deadline,
+            5,
+            64 * 1024,
+        )
+        .await
+        .expect("GET None");
+
+        let doubao_get_err = async_probe_get_with_client(
+            &pinned,
+            &probe_url,
+            AuthHeaderScheme::DoubaoApiKeyOrPair,
+            Some("appid:token"),
+            deadline,
+            5,
+            64 * 1024,
+        )
+        .await
+        .expect_err("GET DoubaoApiKeyOrPair 必须拒发");
+        assert_eq!(doubao_get_err.0, None);
+
+        async_probe_post_json_with_client(
+            &pinned,
+            &probe_url,
+            AuthHeaderScheme::AuthorizationBearer,
+            Some("wire-post-bearer"),
+            &json!({"ping": true}),
+            deadline,
+            5,
+            64 * 1024,
+        )
+        .await
+        .expect("POST Bearer");
+
+        async_probe_post_json_with_client(
+            &pinned,
+            &probe_url,
+            AuthHeaderScheme::XGoogApiKey,
+            Some("wire-post-goog"),
+            &json!({"ping": true}),
+            deadline,
+            5,
+            64 * 1024,
+        )
+        .await
+        .expect("POST XGoogApiKey");
+
+        async_probe_post_json_with_client(
+            &pinned,
+            &probe_url,
+            AuthHeaderScheme::None,
+            Some("must-not-leak-post"),
+            &json!({"ping": true}),
+            deadline,
+            5,
+            64 * 1024,
+        )
+        .await
+        .expect("POST None");
+
+        let doubao_post_err = async_probe_post_json_with_client(
+            &pinned,
+            &probe_url,
+            AuthHeaderScheme::DoubaoApiKeyOrPair,
+            Some("appid:token"),
+            &json!({"ping": true}),
+            deadline,
+            5,
+            64 * 1024,
+        )
+        .await
+        .expect_err("POST DoubaoApiKeyOrPair 必须拒发");
+        assert_eq!(doubao_post_err.0, None);
+    });
+
+    let captured = stub.captured();
+    assert_eq!(
+        captured.len(),
+        6,
+        "DoubaoApiKeyOrPair 的 GET/POST 均不得触网，应仅收到 6 次合法请求"
+    );
+    // 0: GET Bearer
+    assert_eq!(
+        captured[0].header("authorization"),
+        Some("Bearer wire-bearer-key")
+    );
+    assert!(captured[0].header("x-goog-api-key").is_none());
+    assert!(captured[0].header("x-api-key").is_none());
+    // 1: GET XGoogApiKey
+    assert_eq!(captured[1].header("x-goog-api-key"), Some("wire-goog-key"));
+    assert!(captured[1].header("authorization").is_none());
+    assert!(captured[1].header("x-api-key").is_none());
+    // 2: GET None
+    for name in ALL_AUTH_HEADER_NAMES {
+        assert!(captured[2].header(name).is_none());
+    }
+    // 3: POST Bearer
+    assert_eq!(
+        captured[3].header("authorization"),
+        Some("Bearer wire-post-bearer")
+    );
+    assert!(captured[3].header("x-goog-api-key").is_none());
+    // 4: POST XGoogApiKey
+    assert_eq!(captured[4].header("x-goog-api-key"), Some("wire-post-goog"));
+    assert!(captured[4].header("authorization").is_none());
+    // 5: POST None
+    for name in ALL_AUTH_HEADER_NAMES {
+        assert!(captured[5].header(name).is_none());
+    }
+
+    // 3) 通过真实 /api/ai/providers/test 端到端校验 GeminiNative 与 OpenAiCompat 仅发各自单一鉴权头
+    let (_dir, service) = build_test_service();
+    let e2e_stub = StubHttpServer::start(|req| {
+        if req.path.starts_with("/v1beta/models") {
+            (
+                200,
+                "application/json".into(),
+                b"{\"models\":[]}".to_vec(),
+                std::time::Duration::ZERO,
+            )
+        } else {
+            (
+                200,
+                "application/json".into(),
+                b"{\"data\":[]}".to_vec(),
+                std::time::Duration::ZERO,
+            )
+        }
+    });
+    let (st_gem, body_gem) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/test",
+        &json!({
+            "draft": {
+                "protocol": "gemini_native",
+                "base_url": e2e_stub.base_url,
+                "key_requirement": "required",
+                "api_key": "e2e-gemini-key"
+            }
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_gem, 200, "{body_gem}");
+
+    let (st_oai, body_oai) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/test",
+        &json!({
+            "draft": {
+                "protocol": "openai_compat",
+                "base_url": format!("{}/v1", e2e_stub.base_url),
+                "key_requirement": "required",
+                "api_key": "e2e-openai-key"
+            }
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_oai, 200, "{body_oai}");
+
+    let e2e_reqs = e2e_stub.captured();
+    assert_eq!(e2e_reqs.len(), 2);
+    assert_eq!(e2e_reqs[0].header("x-goog-api-key"), Some("e2e-gemini-key"));
+    assert!(e2e_reqs[0].header("authorization").is_none());
+    assert_eq!(
+        e2e_reqs[1].header("authorization"),
+        Some("Bearer e2e-openai-key")
+    );
+    assert!(e2e_reqs[1].header("x-goog-api-key").is_none());
+}
+
+#[test]
+fn zero_auto_paid_probe_and_no_multiprotocol_fanout_on_create_update_and_refresh() {
+    let (_dir, service) = build_test_service();
+
+    let stub = StubHttpServer::start(|req| {
+        if req.path == "/v1/models" {
+            (
+                200,
+                "application/json".into(),
+                b"{\"data\":[{\"id\":\"custom-chat-model\"}]}".to_vec(),
+                std::time::Duration::ZERO,
+            )
+        } else if req.path == "/api/tags" {
+            (
+                200,
+                "application/json".into(),
+                b"{\"models\":[]}".to_vec(),
+                std::time::Duration::ZERO,
+            )
+        } else {
+            (
+                404,
+                "application/json".into(),
+                b"{\"error\":\"unexpected endpoint\"}".to_vec(),
+                std::time::Duration::ZERO,
+            )
+        }
+    });
+
+    // 为 3 个语音协议准备非阻塞回环监听套接字，证明录入与 models/refresh 严格 0 次 TCP 建连
+    let silent_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_addr = silent_listener.local_addr().unwrap();
+    silent_listener.set_nonblocking(true).unwrap();
+
+    // 1) 自定义地址录入与修改：严禁自动发任何探测请求（0 触网）
+    let (st_oai, oai_created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "自定义 OpenAI 兼容",
+            "protocol": "openai_compat",
+            "enabled": true,
+            "base_url": format!("{}/v1", stub.base_url),
+            "key_requirement": "required",
+            "api_key": "sk-custom-no-auto-probe",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_oai, 200, "{oai_created}");
+    let oai_id = oai_created["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rev = oai_created["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_upd, oai_updated) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{oai_id}"),
+        &json!({
+            "name": "自定义 OpenAI 兼容（改名）",
+            "protocol": "openai_compat",
+            "enabled": true,
+            "base_url": format!("{}/v1", stub.base_url),
+            "key_requirement": "required",
+            "key_action": {"action": "keep"},
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_upd, 200, "{oai_updated}");
+    let rev = oai_updated["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_gw, gw_created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "自定义本机网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": true,
+            "base_url": format!("{}/v1", stub.base_url),
+            "key_requirement": "optional",
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_gw, 200, "{gw_created}");
+    let gw_id = gw_created["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rev = gw_created["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_ol, ol_created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "自定义 Ollama",
+            "protocol": "local_gateway",
+            "gateway_preset": "ollama",
+            "enabled": true,
+            "base_url": format!("{}/v1", stub.base_url),
+            "key_requirement": "optional",
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ol, 200, "{ol_created}");
+    let ol_id = ol_created["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rev = ol_created["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_ts, ts_created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "TypeSafe 决策",
+            "protocol": "typesafe",
+            "enabled": true,
+            "base_url": "https://api.typesafe.ai/v1",
+            "key_requirement": "required",
+            "api_key": "ts-no-auto-probe",
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ts, 200, "{ts_created}");
+    let ts_id = ts_created["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rev = ts_created["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_db, db_created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "豆包语音",
+            "protocol": "doubao_ws",
+            "enabled": true,
+            "base_url": format!("ws://{silent_addr}/api/v3/sauc/bigmodel_async"),
+            "key_requirement": "required",
+            "api_key": "appid123:token456",
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_db, 200, "{db_created}");
+    let db_id = db_created["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rev = db_created["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_edge, edge_created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "微软 Edge 朗读",
+            "protocol": "edge_tts",
+            "enabled": true,
+            "base_url": format!("ws://{silent_addr}/consumer/speech/synthesize/readaloud/edge/v1"),
+            "key_requirement": "optional",
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_edge, 200, "{edge_created}");
+    let edge_id = edge_created["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rev = edge_created["result"]["registry_revision"]
+        .as_u64()
+        .unwrap();
+
+    let (st_sovits, sovits_created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "自建声音克隆",
+            "protocol": "gpt_sovits",
+            "enabled": true,
+            "base_url": format!("http://{silent_addr}"),
+            "key_requirement": "optional",
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_sovits, 200, "{sovits_created}");
+    let sovits_id = sovits_created["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert_eq!(
+        stub.captured().len(),
+        0,
+        "创建和修改自定义供应商绝不得自动发任何探测请求"
+    );
+    assert!(
+        silent_listener.accept().is_err(),
+        "创建语音供应商绝不得自动建连"
+    );
+
+    // 2) models/refresh 对 TypeSafe / DoubaoWs / EdgeTts / GptSovits 全部离线返回静态预设，0 次发网
+    let (st_ts_ref, ts_ref) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{ts_id}/models/refresh"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ts_ref, 200, "{ts_ref}");
+    assert_eq!(ts_ref["result"]["discovered_count"], 1);
+    assert_eq!(
+        ts_ref["result"]["provider"]["models"][0]["id"],
+        laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL
+    );
+
+    let (st_db_ref, db_ref) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{db_id}/models/refresh"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_db_ref, 200, "{db_ref}");
+    let db_models = db_ref["result"]["provider"]["models"].as_array().unwrap();
+    assert!(
+        db_models
+            .iter()
+            .any(|m| m["id"] == "volc.bigasr.sauc.duration"
+                && m["detected_capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("asr"))),
+        "DoubaoWs 静态预设必须包含 ASR 资源 ID: {db_ref}"
+    );
+    assert!(
+        db_models.iter().any(|m| m["id"] == "seed-tts-2.0"
+            && m["detected_capabilities"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("tts"))),
+        "DoubaoWs 静态预设必须包含 TTS 资源 ID: {db_ref}"
+    );
+
+    let (st_edge_ref, edge_ref) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{edge_id}/models/refresh"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_edge_ref, 200, "{edge_ref}");
+    let edge_models = edge_ref["result"]["provider"]["models"].as_array().unwrap();
+    assert_eq!(edge_models.len(), 1);
+    assert_eq!(edge_models[0]["id"], "edge-tts");
+    assert!(
+        edge_models[0]["detected_capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("tts"))
+    );
+
+    let (st_sv_ref, sv_ref) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{sovits_id}/models/refresh"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_sv_ref, 200, "{sv_ref}");
+    let sv_models = sv_ref["result"]["provider"]["models"].as_array().unwrap();
+    assert!(sv_models.iter().any(|m| m["id"] == "gpt-sovits"));
+    assert!(sv_models.iter().any(|m| m["id"] == "indextts"));
+    assert!(
+        silent_listener.accept().is_err(),
+        "DoubaoWs / EdgeTts / GptSovits 刷新模型绝不得发网"
+    );
+
+    // 3) 自定义 OpenAiCompat / LocalGateway(custom_loopback) 刷新最多 1 次免费 GET /models，
+    //    Ollama 最多 1 次免费 GET /api/tags；绝不发付费推理 POST，绝不向多协议扇出探测
+    let (st_oai_ref, oai_ref) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{oai_id}/models/refresh"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_oai_ref, 200, "{oai_ref}");
+    let reqs_after_oai = stub.captured();
+    assert_eq!(
+        reqs_after_oai.len(),
+        1,
+        "自定义 OpenAiCompat models/refresh 必须最多发 1 次免费 GET /models，禁止多协议扇出"
+    );
+    assert_eq!(reqs_after_oai[0].method, "GET");
+    assert_eq!(reqs_after_oai[0].path, "/v1/models");
+    assert_eq!(
+        reqs_after_oai[0].header("authorization"),
+        Some("Bearer sk-custom-no-auto-probe")
+    );
+    assert!(reqs_after_oai[0].header("x-goog-api-key").is_none());
+
+    let (st_gw_ref, gw_ref) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{gw_id}/models/refresh"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_gw_ref, 200, "{gw_ref}");
+    let reqs_after_gw = stub.captured();
+    assert_eq!(
+        reqs_after_gw.len(),
+        2,
+        "自定义 LocalGateway models/refresh 必须最多新增 1 次免费 GET /models"
+    );
+    assert_eq!(reqs_after_gw[1].method, "GET");
+    assert_eq!(reqs_after_gw[1].path, "/v1/models");
+    assert!(reqs_after_gw[1].header("authorization").is_none());
+
+    let (st_ol_ref, ol_ref) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{ol_id}/models/refresh"),
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ol_ref, 200, "{ol_ref}");
+    let reqs_after_ol = stub.captured();
+    assert_eq!(
+        reqs_after_ol.len(),
+        3,
+        "Ollama 空列表刷新必须仅发 1 次免费 GET /api/tags"
+    );
+    assert_eq!(reqs_after_ol[2].method, "GET");
+    assert_eq!(reqs_after_ol[2].path, "/api/tags");
+}
+
+#[test]
+fn voice_only_protocols_rejected_in_http_test_draw_slots_and_decision_slots() {
+    use crate::draw_ai_cloud::async_upstream::{
+        AsyncDrawTarget, execute_async_image, get_json_async, post_json_async,
+    };
+    use laser_contracts::draw_ai::DrawAiErrorCode;
+    use moss_ai_protocol::registry::{ImageApiDialect, ProviderProtocolFamily};
+
+    let (_dir, service) = build_test_service();
+    enable_draw_ai(&service);
+
+    let silent_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent_addr = silent_listener.local_addr().unwrap();
+    silent_listener.set_nonblocking(true).unwrap();
+
+    // 1) 创建 3 个语音专用协议供应商（全部指向本地静默监听端口，断言全程 0 次建连）
+    let mut rev = 0u64;
+    let create_voice_provider = |service: &ApiService, body: Value| -> (String, Value, u64) {
+        let (st, res) =
+            service.dispatch_json("POST", "/api/ai/providers", &body, CallerContext::Desktop);
+        assert_eq!(st, 200, "{res}");
+        let id = res["result"]["data"]["id"].as_str().unwrap().to_owned();
+        let scope = res["result"]["data"]["binding_scope"].clone();
+        let next_rev = res["result"]["registry_revision"].as_u64().unwrap();
+        (id, scope, next_rev)
+    };
+
+    let (doubao_id, doubao_scope, next_rev) = create_voice_provider(
+        &service,
+        json!({
+            "name": "豆包流式",
+            "protocol": "doubao_ws",
+            "enabled": true,
+            "base_url": format!("ws://{silent_addr}/api/v3/sauc/bigmodel_async"),
+            "key_requirement": "required",
+            "api_key": "db-api-key-only",
+            "expected_registry_revision": rev
+        }),
+    );
+    rev = next_rev;
+
+    let (edge_id, edge_scope, next_rev) = create_voice_provider(
+        &service,
+        json!({
+            "name": "Edge 朗读",
+            "protocol": "edge_tts",
+            "enabled": true,
+            "base_url": format!("ws://{silent_addr}/consumer/speech/synthesize/readaloud/edge/v1"),
+            "key_requirement": "optional",
+            "expected_registry_revision": rev
+        }),
+    );
+    rev = next_rev;
+
+    let (sovits_id, sovits_scope, next_rev) = create_voice_provider(
+        &service,
+        json!({
+            "name": "GPT-SoVITS",
+            "protocol": "gpt_sovits",
+            "enabled": true,
+            "base_url": format!("http://{silent_addr}"),
+            "key_requirement": "optional",
+            "expected_registry_revision": rev
+        }),
+    );
+    rev = next_rev;
+
+    // 2) /api/ai/providers/test（provider_id 与 draft 两种模式）一律诚实返回 HTTP 400 provider_test_unsupported_protocol，0 次发网
+    for pid in [&doubao_id, &edge_id, &sovits_id] {
+        let (st, body) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers/test",
+            &json!({"provider_id": pid}),
+            CallerContext::Desktop,
+        );
+        assert_eq!(st, 400, "provider_id={pid} 必须返回 400: {body}");
+        assert_eq!(body["success"], false);
+        assert_eq!(
+            body["detail"]["error_code"], "provider_test_unsupported_protocol",
+            "{body}"
+        );
+    }
+    for draft in [
+        json!({
+            "protocol": "doubao_ws",
+            "base_url": format!("ws://{silent_addr}/api/v3/sauc/bigmodel_async"),
+            "key_requirement": "required",
+            "api_key": "db-draft-key"
+        }),
+        json!({
+            "protocol": "edge_tts",
+            "base_url": format!("ws://{silent_addr}/consumer/speech/synthesize/readaloud/edge/v1"),
+            "key_requirement": "optional"
+        }),
+        json!({
+            "protocol": "gpt_sovits",
+            "base_url": format!("http://{silent_addr}"),
+            "key_requirement": "optional"
+        }),
+    ] {
+        let (st, body) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers/test",
+            &json!({"draft": draft}),
+            CallerContext::Desktop,
+        );
+        assert_eq!(st, 400, "draft={draft} 必须返回 400: {body}");
+        assert_eq!(body["success"], false);
+        assert_eq!(
+            body["detail"]["error_code"], "provider_test_unsupported_protocol",
+            "{body}"
+        );
+    }
+
+    // 3) 槽位越界拦截：画板（draw_image/draw_text）、决策（laser_feedback/voice_jev）、对话/视觉均拒绝 3 个语音协议；
+    //    EdgeTts 与 GptSovits 也拒绝 voice_asr
+    let forbidden_matrix: &[(&str, &Value, &str, &[&str])] = &[
+        (
+            &doubao_id,
+            &doubao_scope,
+            "seed-tts-2.0",
+            &[
+                "draw_image",
+                "draw_text",
+                "laser_feedback",
+                "voice_llm",
+                "voice_vision",
+                "voice_jev",
+            ],
+        ),
+        (
+            &edge_id,
+            &edge_scope,
+            "edge-tts",
+            &[
+                "draw_image",
+                "draw_text",
+                "laser_feedback",
+                "voice_llm",
+                "voice_vision",
+                "voice_jev",
+                "voice_asr",
+            ],
+        ),
+        (
+            &sovits_id,
+            &sovits_scope,
+            "gpt-sovits",
+            &[
+                "draw_image",
+                "draw_text",
+                "laser_feedback",
+                "voice_llm",
+                "voice_vision",
+                "voice_jev",
+                "voice_asr",
+            ],
+        ),
+    ];
+    for &(pid, scope, model_id, slots) in forbidden_matrix {
+        for &slot in slots {
+            let (st, body) = service.dispatch_json(
+                "PUT",
+                &format!("/api/ai/slots/{slot}"),
+                &json!({
+                    "binding": {
+                        "mode": "registry_ref",
+                        "provider_id": pid,
+                        "model_id": model_id,
+                        "expected_binding_scope": scope
+                    },
+                    "expected_registry_revision": rev
+                }),
+                CallerContext::Desktop,
+            );
+            assert_eq!(st, 400, "槽位 {slot} 必须拒绝语音协议供应商 {pid}: {body}");
+        }
+    }
+
+    // 4) 纵深防御：即使底层被直接调用或 SQLite 槽位被篡改，draw_ai_cloud / async_upstream / jev 均显式拒绝且 0 触网
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (protocol, base_url, model) in [
+        (
+            ProviderProtocolFamily::DoubaoWs,
+            format!("ws://{silent_addr}/api/v3/sauc/bigmodel_async"),
+            "seed-tts-2.0",
+        ),
+        (
+            ProviderProtocolFamily::EdgeTts,
+            format!("ws://{silent_addr}/consumer/speech/synthesize/readaloud/edge/v1"),
+            "edge-tts",
+        ),
+        (
+            ProviderProtocolFamily::GptSovits,
+            format!("http://{silent_addr}"),
+            "gpt-sovits",
+        ),
+    ] {
+        let target = AsyncDrawTarget {
+            protocol,
+            base_url: base_url.clone(),
+            api_key: Some("voice-secret".into()),
+            strict_local_gateway: false,
+            model: model.into(),
+            image_dialect: ImageApiDialect::Auto,
+            model_prefers_chat_image: false,
+            credential_fingerprint: 0,
+            verified_scope: None,
+            forbid_ports: Vec::new(),
+            timeout_secs: 5,
+            poll_interval_override_ms: None,
+        };
+        let img_err = rt
+            .block_on(execute_async_image(&target, "一只猫", None, None))
+            .unwrap_err();
+        assert_eq!(
+            img_err.code,
+            DrawAiErrorCode::InvalidSettings,
+            "{protocol:?}"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let post_err = rt
+            .block_on(post_json_async(
+                &target,
+                &format!("http://{silent_addr}/v1/chat/completions"),
+                &json!({"model": model}),
+                64 * 1024,
+                deadline,
+            ))
+            .unwrap_err()
+            .into_draw_error();
+        assert_eq!(
+            post_err.code,
+            DrawAiErrorCode::InvalidSettings,
+            "{protocol:?}"
+        );
+
+        let get_err = rt
+            .block_on(get_json_async(
+                &format!("http://{silent_addr}/v1/models"),
+                protocol,
+                Some("voice-secret"),
+                64 * 1024,
+                deadline,
+                5,
+            ))
+            .unwrap_err();
+        assert_eq!(
+            get_err.code,
+            DrawAiErrorCode::InvalidSettings,
+            "{protocol:?}"
+        );
+    }
+
+    // 篡改 SQLite 将 draw_image / draw_text / laser_feedback 强行指向 3 语音协议 -> 全部报 invalid / 拒绝且 0 触网
+    for (pid, scope, model) in [
+        (&doubao_id, &doubao_scope, "seed-tts-2.0"),
+        (&edge_id, &edge_scope, "edge-tts"),
+        (&sovits_id, &sovits_scope, "gpt-sovits"),
+    ] {
+        let raw_binding = json!({
+            "mode": "registry_ref",
+            "provider_id": pid,
+            "model_id": model,
+            "expected_binding_scope": scope
+        })
+        .to_string();
+        let escaped = raw_binding.replace('\'', "''");
+        service
+            .runtime_db
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .test_execute_batch(&format!(
+                "UPDATE ai_slots SET binding_json = '{escaped}' WHERE slot_kind IN ('draw_image', 'draw_text', 'laser_feedback');"
+            ))
+            .unwrap();
+
+        let (st_cfg, cfg) = service.dispatch_json(
+            "GET",
+            "/api/draw/ai-settings",
+            &Value::Null,
+            CallerContext::Desktop,
+        );
+        assert_eq!(st_cfg, 200, "{cfg}");
+        assert_eq!(cfg["result"]["draw_image"]["readiness"], "invalid", "{cfg}");
+        assert_eq!(cfg["result"]["draw_text"]["readiness"], "invalid", "{cfg}");
+
+        let (st_gen, gen_body) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-generate",
+            &json!({"preset": "line_art", "prompt": "猫"}),
+            CallerContext::Desktop,
+        );
+        assert_eq!(st_gen, 400, "{gen_body}");
+
+        let (st_svg, svg_body) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-generate",
+            &json!({"preset": "simple_svg", "prompt": "门牌"}),
+            CallerContext::Desktop,
+        );
+        assert_eq!(st_svg, 400, "{svg_body}");
+
+        let (st_parse, parse_body) = service.dispatch_json(
+            "POST",
+            "/api/draw/ai-parse-instruction",
+            &json!({
+                "instruction": "加粗",
+                "is_bitmap": true,
+                "current_width_mm": 50.0,
+                "current_height_mm": 50.0,
+                "surface_only_material": false
+            }),
+            CallerContext::Desktop,
+        );
+        assert_eq!(st_parse, 400, "{parse_body}");
+
+        let (st_jev, jev_body) = service.dispatch_json(
+            "GET",
+            "/api/jev/status",
+            &Value::Null,
+            CallerContext::Desktop,
+        );
+        assert_eq!(st_jev, 200, "{jev_body}");
+        assert_eq!(
+            jev_body["result"]["configured"], false,
+            "laser_feedback 指向语音协议时 /api/jev/status 必须报未就绪: {jev_body}"
+        );
+        assert_eq!(jev_body["result"]["source"], "unconfigured", "{jev_body}");
+        assert_eq!(jev_body["result"]["key_owner"], "registry", "{jev_body}");
+
+        let (st_jev_test, jev_test_body) =
+            service.dispatch_json("POST", "/api/jev/test", &json!({}), CallerContext::Desktop);
+        assert_eq!(
+            st_jev_test, 404,
+            "laser_feedback 指向语音协议时 /api/jev/test 必须 404 拒绝且 0 触网: {jev_test_body}"
+        );
+        assert_eq!(jev_test_body["success"], false);
+    }
+
+    assert!(
+        silent_listener.accept().is_err(),
+        "3 个语音协议在全部越界与 HTTP 探测路径上必须严格 0 次触网"
+    );
+}

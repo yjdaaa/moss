@@ -2,21 +2,24 @@ use std::collections::BTreeMap;
 
 use laser_runtime::db::{RuntimeDb, SCHEMA_VERSION, SchemaError};
 use laser_runtime::provider_registry::{
-    ALL_SLOT_KINDS, CreateProviderInput, KeyAction, LegacyImportCommitRequest,
-    LegacyImportPreviewStore, ProviderRegistryError, SlotResolution, UpdateProviderInput,
-    UpsertProviderModelInput, cleanup_unreferenced_legacy_secrets, commit_legacy_import,
-    create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
-    merge_provider_models, preview_legacy_import, provider_api_key_secret_name,
-    provider_binding_scope_secret_name, read_provider_record, read_registry_snapshot,
-    resolve_slot_for_outbound, set_slot_binding, update_provider, upsert_provider_model,
-    verify_draft_outbound_url, verify_effective_url_and_load_secret,
-    verify_provider_outbound_target,
+    ALL_SLOT_KINDS, AutoMigrateOutcome, CreateProviderInput, KeyAction,
+    LEGACY_SETTINGS_BACKUP_FILE_NAME, LegacyImportCommitRequest, LegacyImportPreviewStore,
+    ProviderRegistryError, SlotBindingInspection, SlotResolution, UpdateProviderInput,
+    UpsertProviderModelInput, auto_migrate_legacy_to_registry, cleanup_unreferenced_legacy_secrets,
+    commit_legacy_import, create_provider, delete_provider, delete_provider_model,
+    evaluate_registry_lifecycle, inspect_slot_binding, merge_provider_models,
+    preview_legacy_import, provider_api_key_secret_name, provider_binding_scope_secret_name,
+    read_provider_record, read_registry_snapshot, resolve_slot_for_outbound, set_slot_binding,
+    update_provider, upsert_provider_model, verify_draft_outbound_url,
+    verify_effective_url_and_load_secret, verify_provider_outbound_target,
+    verify_request_url_in_scope,
 };
 use moss_ai_protocol::capability::{
     CapabilityProvenance, ModelCapability, ProviderModelEntry, ProviderModelSource,
 };
+use moss_ai_protocol::catalog::resolve_slot_effective_url;
 use moss_ai_protocol::registry::{
-    KeyRequirement, LocalGatewayPreset, ModelSlotKind, ProviderProtocolFamily,
+    AuthHeaderScheme, KeyRequirement, LocalGatewayPreset, ModelSlotKind, ProviderProtocolFamily,
     RegistryLifecycleState, SlotBinding, SlotExtras,
 };
 use moss_ai_protocol::url::compute_binding_scope;
@@ -3366,4 +3369,1365 @@ fn vendor_and_region_validation_inference_update_anti_drift_and_legacy_import() 
         .unwrap();
     assert_eq!(imp_ds.record.vendor_id.as_deref(), Some("dashscope"));
     assert_eq!(imp_ds.record.region_id.as_deref(), Some("cn_beijing"));
+}
+
+#[test]
+fn voice_protocols_crud_optional_key_ssrf_ws_and_cross_protocol_gates() {
+    use ModelSlotKind::{DrawImage, LaserFeedback, VoiceAsr, VoiceLlm, VoiceTts};
+    use ProviderProtocolFamily::{DoubaoWs, EdgeTts, GptSovits, OpenAiCompat};
+
+    let db = open_db();
+    let mut rev = 0;
+
+    // 1) DoubaoWs：单框兼容新版 API Key 与旧版 APPID:Token，拒绝 Optional、非回环 ws://、http(s)://、私网/元数据 wss:// 与自环端口
+    let doubao = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "豆包流式官方".into(),
+            protocol: DoubaoWs,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("12345678:legacy-access-token".into()),
+            expected_registry_revision: rev,
+        },
+        10_000,
+    )
+    .unwrap();
+    rev = doubao.registry_revision;
+    let doubao_rec = doubao.data.record;
+    assert_eq!(
+        doubao_rec.auth_header_scheme,
+        AuthHeaderScheme::DoubaoApiKeyOrPair
+    );
+    assert_eq!(doubao_rec.vendor_id.as_deref(), Some("doubao"));
+    assert_eq!(doubao_rec.region_id.as_deref(), Some("default"));
+    assert_eq!(doubao_rec.binding_scope.approved_service_path_prefix, "");
+
+    // 单一豆包供应商同时绑定 VoiceAsr 与 VoiceTts，均通过有效 URL 推导与 A01 范围校验
+    rev = set_slot_binding(
+        &db,
+        VoiceAsr,
+        SlotBinding::RegistryRef {
+            provider_id: doubao_rec.id.clone(),
+            model_id: "volc.bigasr.sauc.duration".into(),
+            expected_binding_scope: doubao_rec.binding_scope.clone(),
+            extras: SlotExtras::default(),
+            fallback: None,
+        },
+        rev,
+        true,
+        false,
+        10_100,
+    )
+    .unwrap()
+    .registry_revision;
+    rev = set_slot_binding(
+        &db,
+        VoiceTts,
+        SlotBinding::RegistryRef {
+            provider_id: doubao_rec.id.clone(),
+            model_id: "seed-tts-2.0".into(),
+            expected_binding_scope: doubao_rec.binding_scope.clone(),
+            extras: SlotExtras {
+                voice: Some("zh_female_cancan_mars_bigtts".into()),
+                speed: Some(1.1),
+                ..SlotExtras::default()
+            },
+            fallback: None,
+        },
+        rev,
+        true,
+        false,
+        10_200,
+    )
+    .unwrap()
+    .registry_revision;
+
+    for (slot, expected_suffix) in [
+        (VoiceAsr, "/api/v3/sauc/bigmodel_async"),
+        (VoiceTts, "/api/v3/tts/bidirection"),
+    ] {
+        let SlotResolution::UseRegistry(target) =
+            resolve_slot_for_outbound(&db, slot, &[18765], |p, m, _| {
+                resolve_slot_effective_url(slot, p.protocol, &p.base_url, m)
+                    .map_err(ProviderRegistryError::InvalidInput)
+            })
+            .unwrap()
+        else {
+            panic!("expected UseRegistry for {slot:?}");
+        };
+        assert!(target.outbound.effective_url.ends_with(expected_suffix));
+        assert_eq!(
+            target.outbound.api_key(),
+            Some("12345678:legacy-access-token")
+        );
+        assert_eq!(
+            target.outbound.auth_header_scheme,
+            AuthHeaderScheme::DoubaoApiKeyOrPair
+        );
+    }
+
+    // 豆包拒绝免密、非回环 ws://、http/https、私网/云元数据 wss:// 与 MOSS 自环端口
+    assert_eq!(
+        create_provider(
+            &db,
+            CreateProviderInput {
+                name: "豆包免密非法".into(),
+                protocol: DoubaoWs,
+                vendor_id: None,
+                region_id: None,
+                gateway_preset: None,
+                enabled: true,
+                base_url: DoubaoWs.default_base_url().into(),
+                key_requirement: KeyRequirement::Optional,
+                api_key: None,
+                expected_registry_revision: rev,
+            },
+            10_250,
+        )
+        .unwrap_err()
+        .error_code(),
+        "invalid_input"
+    );
+    for bad_doubao_url in [
+        "ws://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+        "ws://192.168.1.50:9100/api/v3/sauc/bigmodel_async",
+        "https://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+        "wss://169.254.169.254/api/v3/sauc/bigmodel_async",
+        "wss://192.168.1.50/api/v3/sauc/bigmodel_async",
+        "wss://10.0.0.1/api/v3/sauc/bigmodel_async",
+        "wss://0.0.0.0/api/v3/sauc/bigmodel_async",
+    ] {
+        assert_eq!(
+            verify_draft_outbound_url(DoubaoWs, bad_doubao_url, &[18765])
+                .unwrap_err()
+                .error_code(),
+            "invalid_input",
+            "DoubaoWs 必须拒绝 {bad_doubao_url}"
+        );
+    }
+    assert!(verify_draft_outbound_url(DoubaoWs, "ws://127.0.0.1:9100/mock", &[18765]).is_ok());
+    assert_eq!(
+        verify_draft_outbound_url(DoubaoWs, "ws://127.0.0.1:18765/mock", &[18765])
+            .unwrap_err()
+            .error_code(),
+        "self_loopback_port_forbidden"
+    );
+
+    // 豆包单框同时兼容新版控制台纯 API Key（无冒号）
+    let doubao_new_key = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "豆包新版 API Key".into(),
+            protocol: DoubaoWs,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("volc-plain-api-key-only".into()),
+            expected_registry_revision: rev,
+        },
+        10_260,
+    )
+    .unwrap();
+    rev = doubao_new_key.registry_revision;
+    assert_eq!(
+        verify_provider_outbound_target(
+            &db,
+            &doubao_new_key.data.record.id,
+            "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+            &[],
+            true,
+        )
+        .unwrap()
+        .api_key(),
+        Some("volc-plain-api-key-only")
+    );
+
+    // 2) EdgeTts：免密协议，仅允许官方 wss:// 或本机回环 ws://，拒绝 Required 与保存密钥，拒绝非官方外网
+    assert_eq!(
+        create_provider(
+            &db,
+            CreateProviderInput {
+                name: "Edge 必填密非法".into(),
+                protocol: EdgeTts,
+                vendor_id: None,
+                region_id: None,
+                gateway_preset: None,
+                enabled: true,
+                base_url: EdgeTts.default_base_url().into(),
+                key_requirement: KeyRequirement::Required,
+                api_key: None,
+                expected_registry_revision: rev,
+            },
+            10_300,
+        )
+        .unwrap_err()
+        .error_code(),
+        "invalid_input"
+    );
+    assert_eq!(
+        create_provider(
+            &db,
+            CreateProviderInput {
+                name: "Edge 带密钥非法".into(),
+                protocol: EdgeTts,
+                vendor_id: None,
+                region_id: None,
+                gateway_preset: None,
+                enabled: true,
+                base_url: EdgeTts.default_base_url().into(),
+                key_requirement: KeyRequirement::Optional,
+                api_key: Some("sk-should-reject".into()),
+                expected_registry_revision: rev,
+            },
+            10_310,
+        )
+        .unwrap_err()
+        .error_code(),
+        "invalid_input"
+    );
+    for bad_edge_url in [
+        "wss://evil.example.com/consumer/speech/synthesize/readaloud/edge/v1",
+        "ws://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+        "ws://192.168.1.50:9200/edge",
+        "https://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+    ] {
+        assert_eq!(
+            verify_draft_outbound_url(EdgeTts, bad_edge_url, &[18765])
+                .unwrap_err()
+                .error_code(),
+            "invalid_input",
+            "EdgeTts 必须拒绝 {bad_edge_url}"
+        );
+    }
+
+    let edge = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "微软 Edge 朗读".into(),
+            protocol: EdgeTts,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: EdgeTts.default_base_url().into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: None,
+            expected_registry_revision: rev,
+        },
+        10_320,
+    )
+    .unwrap();
+    rev = edge.registry_revision;
+    let edge_rec = edge.data.record;
+    assert_eq!(edge_rec.auth_header_scheme, AuthHeaderScheme::None);
+    assert!(!edge.data.has_key);
+
+    rev = set_slot_binding(
+        &db,
+        VoiceTts,
+        SlotBinding::RegistryRef {
+            provider_id: edge_rec.id.clone(),
+            model_id: "edge-tts".into(),
+            expected_binding_scope: edge_rec.binding_scope.clone(),
+            extras: SlotExtras {
+                voice: Some("zh-CN-XiaoxiaoNeural".into()),
+                speed: Some(1.0),
+                ..SlotExtras::default()
+            },
+            fallback: None,
+        },
+        rev,
+        true,
+        false,
+        10_350,
+    )
+    .unwrap()
+    .registry_revision;
+
+    match inspect_slot_binding(&db, VoiceTts).unwrap() {
+        SlotBindingInspection::RegistryRef {
+            valid,
+            has_key,
+            reason,
+            ..
+        } => {
+            assert!(valid, "免密 EdgeTts 绑定应健康有效: {reason:?}");
+            assert!(!has_key);
+        }
+        other => panic!("expected RegistryRef, got {other:?}"),
+    }
+    let SlotResolution::UseRegistry(edge_target) =
+        resolve_slot_for_outbound(&db, VoiceTts, &[18765], |p, m, _| {
+            resolve_slot_effective_url(VoiceTts, p.protocol, &p.base_url, m)
+                .map_err(ProviderRegistryError::InvalidInput)
+        })
+        .unwrap()
+    else {
+        panic!("expected UseRegistry");
+    };
+    assert_eq!(edge_target.outbound.api_key(), None);
+    assert_eq!(
+        edge_target.outbound.auth_header_scheme,
+        AuthHeaderScheme::None
+    );
+
+    // 3) GptSovits：私网/回环 http:// 与公网 https:// 放行，拒公网 http://、云元数据 169.254.169.254、fe80::1 与 ws://
+    for ok_sovits_url in [
+        "http://127.0.0.1:9880",
+        "http://localhost:9880/tts",
+        "http://192.168.1.50:9880/tts",
+        "http://10.0.0.8:9881/proxy/tts",
+        "http://100.64.0.10:9880",
+        "http://[fd00::1]:9880/tts",
+        "https://clone.example.com/tenant-a/tts",
+    ] {
+        assert!(
+            verify_draft_outbound_url(GptSovits, ok_sovits_url, &[18765]).is_ok(),
+            "GptSovits 应放行 {ok_sovits_url}"
+        );
+    }
+    for bad_sovits_url in [
+        "http://clone.example.com/tts",
+        "http://8.8.8.8:9880/tts",
+        "http://169.254.169.254:9880/tts",
+        "https://169.254.169.254/tts",
+        "http://[fe80::1]:9880/tts",
+        "https://0.0.0.0/tts",
+        "wss://127.0.0.1:9880/tts",
+    ] {
+        assert_eq!(
+            verify_draft_outbound_url(GptSovits, bad_sovits_url, &[18765])
+                .unwrap_err()
+                .error_code(),
+            "invalid_input",
+            "GptSovits 必须拒绝 {bad_sovits_url}"
+        );
+    }
+
+    // GptSovits 免密局域网实例：inspect 与 outbound 均健康通过
+    let sovits_anon = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "局域网 GPT-SoVITS".into(),
+            protocol: GptSovits,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "http://192.168.1.50:9880".into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: None,
+            expected_registry_revision: rev,
+        },
+        10_400,
+    )
+    .unwrap();
+    rev = sovits_anon.registry_revision;
+    let sovits_rec = sovits_anon.data.record;
+    assert_eq!(
+        sovits_rec.auth_header_scheme,
+        AuthHeaderScheme::AuthorizationBearer
+    );
+    rev = set_slot_binding(
+        &db,
+        VoiceTts,
+        SlotBinding::RegistryRef {
+            provider_id: sovits_rec.id.clone(),
+            model_id: "gpt-sovits".into(),
+            expected_binding_scope: sovits_rec.binding_scope.clone(),
+            extras: SlotExtras {
+                voice: Some("/srv/voices/ref.wav".into()),
+                speed: Some(1.0),
+                prompt_text: Some("你好，我是小智。".into()),
+                ..SlotExtras::default()
+            },
+            fallback: None,
+        },
+        rev,
+        true,
+        false,
+        10_420,
+    )
+    .unwrap()
+    .registry_revision;
+    match inspect_slot_binding(&db, VoiceTts).unwrap() {
+        SlotBindingInspection::RegistryRef {
+            valid,
+            has_key,
+            extras,
+            ..
+        } => {
+            assert!(valid);
+            assert!(!has_key);
+            assert_eq!(extras.prompt_text.as_deref(), Some("你好，我是小智。"));
+        }
+        other => panic!("expected RegistryRef, got {other:?}"),
+    }
+    let SlotResolution::UseRegistry(sovits_target) =
+        resolve_slot_for_outbound(&db, VoiceTts, &[18765], |p, m, _| {
+            resolve_slot_effective_url(VoiceTts, p.protocol, &p.base_url, m)
+                .map_err(ProviderRegistryError::InvalidInput)
+        })
+        .unwrap()
+    else {
+        panic!("expected UseRegistry");
+    };
+    assert_eq!(
+        sovits_target.outbound.effective_url,
+        "http://192.168.1.50:9880/tts"
+    );
+    assert_eq!(sovits_target.outbound.api_key(), None);
+
+    // 4) GptSovits 带可选 Bearer 密钥时仍严守 A02 范围指纹与跨协议拒绝
+    let sovits_keyed = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "公网反代 GPT-SoVITS".into(),
+            protocol: GptSovits,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://clone.example.com/tenant-a".into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: Some("tok-sovits-a".into()),
+            expected_registry_revision: rev,
+        },
+        10_450,
+    )
+    .unwrap();
+    rev = sovits_keyed.registry_revision;
+    let wrong_sovits_scope =
+        compute_binding_scope(GptSovits, "https://clone.example.com/tenant-b").unwrap();
+    let orig_sovits_scope_json =
+        serde_json::to_string(&sovits_keyed.data.record.binding_scope).unwrap();
+    db.set_secret(
+        &provider_binding_scope_secret_name(&sovits_keyed.data.record.id),
+        &serde_json::to_string(&wrong_sovits_scope).unwrap(),
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_effective_url_and_load_secret(
+            &db,
+            &sovits_keyed.data.record,
+            None,
+            "https://clone.example.com/tenant-a/tts",
+            &[],
+            true,
+        )
+        .unwrap_err()
+        .error_code(),
+        "secret_binding_scope_mismatch",
+        "Optional GptSovits 存在密钥时仍须严守 A02 范围指纹核验"
+    );
+    db.set_secret(
+        &provider_binding_scope_secret_name(&sovits_keyed.data.record.id),
+        &orig_sovits_scope_json,
+        2.5,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_request_url_in_scope(
+            OpenAiCompat,
+            &sovits_keyed.data.record.binding_scope,
+            "https://clone.example.com/tenant-a/tts",
+            &[]
+        )
+        .unwrap_err()
+        .error_code(),
+        "effective_url_scope_mismatch",
+        "跨协议请求核验必须被拦截"
+    );
+    // 跨协议 expected_binding_scope 绑定槽位必须 409 slot_binding_scope_mismatch
+    let mut cross_scope = sovits_keyed.data.record.binding_scope.clone();
+    cross_scope.protocol = OpenAiCompat;
+    assert_eq!(
+        set_slot_binding(
+            &db,
+            VoiceTts,
+            SlotBinding::RegistryRef {
+                provider_id: sovits_keyed.data.record.id.clone(),
+                model_id: "gpt-sovits".into(),
+                expected_binding_scope: cross_scope,
+                extras: SlotExtras::default(),
+                fallback: None,
+            },
+            rev,
+            true,
+            false,
+            10_460,
+        )
+        .unwrap_err()
+        .error_code(),
+        "slot_binding_scope_mismatch"
+    );
+
+    // 5) 3 个语音协议全部禁止绑定到非语音槽位（DrawImage / LaserFeedback / VoiceLlm 等）
+    for (prov, model) in [
+        (&doubao_rec, "seed-tts-2.0"),
+        (&edge_rec, "edge-tts"),
+        (&sovits_rec, "gpt-sovits"),
+    ] {
+        for forbidden_slot in [DrawImage, LaserFeedback, VoiceLlm] {
+            let err = set_slot_binding(
+                &db,
+                forbidden_slot,
+                SlotBinding::RegistryRef {
+                    provider_id: prov.id.clone(),
+                    model_id: model.into(),
+                    expected_binding_scope: prov.binding_scope.clone(),
+                    extras: SlotExtras::default(),
+                    fallback: None,
+                },
+                rev,
+                true,
+                false,
+                10_500,
+            )
+            .unwrap_err();
+            assert_eq!(err.error_code(), "invalid_input");
+        }
+    }
+
+    // 6) 篡改 EdgeTts 落盘注入密钥或非法外网地址：evaluate_registry_lifecycle 必须 fail-closed
+    let db_tamper = open_db();
+    let e = create_provider(
+        &db_tamper,
+        CreateProviderInput {
+            name: "Edge 篡改检验".into(),
+            protocol: EdgeTts,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: EdgeTts.default_base_url().into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: None,
+            expected_registry_revision: 0,
+        },
+        1_000,
+    )
+    .unwrap();
+    let e_scope_json = serde_json::to_string(&e.data.record.binding_scope).unwrap();
+    db_tamper
+        .set_secret(
+            &provider_api_key_secret_name(&e.data.record.id),
+            "sk-injected",
+            2.0,
+        )
+        .unwrap();
+    db_tamper
+        .set_secret(
+            &provider_binding_scope_secret_name(&e.data.record.id),
+            &e_scope_json,
+            2.0,
+        )
+        .unwrap();
+    assert_eq!(
+        evaluate_registry_lifecycle(&db_tamper)
+            .unwrap_err()
+            .error_code(),
+        "registry_corrupted_or_inconsistent"
+    );
+}
+
+#[test]
+fn slot_extras_prompt_text_validation_normalization_and_drift_fail_closed() {
+    use ModelSlotKind::{VoiceAsr, VoiceLlm, VoiceTts};
+    use ProviderProtocolFamily::{DashScope, DoubaoWs, EdgeTts, GptSovits, OpenAiCompat};
+
+    let db = open_db();
+    let sovits = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "自建克隆".into(),
+            protocol: GptSovits,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "http://127.0.0.1:9880".into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: None,
+            expected_registry_revision: 0,
+        },
+        1_000,
+    )
+    .unwrap();
+    let mut rev = sovits.registry_revision;
+
+    // 1) VoiceTts + GptSovits：去首尾空白归一化、放行 500 字上限、放行 >120 字节参考音频路径、纯空白归一为 None
+    let long_ref_path = format!(
+        "/srv/workshop/voices/{}/reference_audio.wav",
+        "a".repeat(160)
+    );
+    let exact_500 = "声".repeat(500);
+    let ok = set_slot_binding(
+        &db,
+        VoiceTts,
+        SlotBinding::RegistryRef {
+            provider_id: sovits.data.record.id.clone(),
+            model_id: "gpt-sovits".into(),
+            expected_binding_scope: sovits.data.record.binding_scope.clone(),
+            extras: SlotExtras {
+                voice: Some(long_ref_path.clone()),
+                speed: Some(1.0),
+                prompt_text: Some(format!("  {exact_500}  ")),
+                ..SlotExtras::default()
+            },
+            fallback: None,
+        },
+        rev,
+        true,
+        false,
+        1_100,
+    )
+    .unwrap();
+    rev = ok.registry_revision;
+    if let SlotBinding::RegistryRef { extras, .. } = ok.data {
+        assert_eq!(extras.prompt_text.as_deref(), Some(exact_500.as_str()));
+        assert_eq!(extras.voice.as_deref(), Some(long_ref_path.as_str()));
+    } else {
+        panic!("expected RegistryRef");
+    }
+
+    let blank_ok = set_slot_binding(
+        &db,
+        VoiceTts,
+        SlotBinding::RegistryRef {
+            provider_id: sovits.data.record.id.clone(),
+            model_id: "gpt-sovits".into(),
+            expected_binding_scope: sovits.data.record.binding_scope.clone(),
+            extras: SlotExtras {
+                prompt_text: Some("   ".into()),
+                ..SlotExtras::default()
+            },
+            fallback: None,
+        },
+        rev,
+        true,
+        false,
+        1_150,
+    )
+    .unwrap();
+    rev = blank_ok.registry_revision;
+    if let SlotBinding::RegistryRef { extras, .. } = blank_ok.data {
+        assert_eq!(
+            extras.prompt_text, None,
+            "纯空白 prompt_text 必须归一为 None"
+        );
+    }
+
+    // 2) 超 500 字或含控制字符拒绝
+    for bad_prompt in [
+        "声".repeat(501),
+        "第一行\n第二行".into(),
+        "\t".into(),
+        "含\0空字节".into(),
+    ] {
+        assert_eq!(
+            set_slot_binding(
+                &db,
+                VoiceTts,
+                SlotBinding::RegistryRef {
+                    provider_id: sovits.data.record.id.clone(),
+                    model_id: "gpt-sovits".into(),
+                    expected_binding_scope: sovits.data.record.binding_scope.clone(),
+                    extras: SlotExtras {
+                        prompt_text: Some(bad_prompt),
+                        ..SlotExtras::default()
+                    },
+                    fallback: None,
+                },
+                rev,
+                true,
+                false,
+                1_200,
+            )
+            .unwrap_err()
+            .error_code(),
+            "invalid_input"
+        );
+    }
+
+    // 3) 非 (VoiceTts + GptSovits) 携带非空 prompt_text 一律拒绝
+    let dash = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "百炼语音".into(),
+            protocol: DashScope,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: DashScope.default_base_url().into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("sk-dash-1".into()),
+            expected_registry_revision: rev,
+        },
+        1_250,
+    )
+    .unwrap();
+    rev = dash.registry_revision;
+
+    let doubao = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "豆包语音".into(),
+            protocol: DoubaoWs,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: DoubaoWs.default_base_url().into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("123456:tok".into()),
+            expected_registry_revision: rev,
+        },
+        1_260,
+    )
+    .unwrap();
+    rev = doubao.registry_revision;
+
+    let edge = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "Edge 语音".into(),
+            protocol: EdgeTts,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: EdgeTts.default_base_url().into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: None,
+            expected_registry_revision: rev,
+        },
+        1_270,
+    )
+    .unwrap();
+    rev = edge.registry_revision;
+
+    let oai = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "OpenAI 语音".into(),
+            protocol: OpenAiCompat,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: OpenAiCompat.default_base_url().into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("sk-oai-1".into()),
+            expected_registry_revision: rev,
+        },
+        1_280,
+    )
+    .unwrap();
+    rev = oai.registry_revision;
+
+    for (slot, rec, model) in [
+        (VoiceTts, &dash.data.record, "qwen3-tts-flash"),
+        (VoiceTts, &doubao.data.record, "seed-tts-2.0"),
+        (VoiceTts, &edge.data.record, "edge-tts"),
+        (VoiceTts, &oai.data.record, "tts-1"),
+        (VoiceAsr, &doubao.data.record, "volc.bigasr.sauc.duration"),
+        (VoiceLlm, &oai.data.record, "gpt-4o-mini"),
+    ] {
+        assert_eq!(
+            set_slot_binding(
+                &db,
+                slot,
+                SlotBinding::RegistryRef {
+                    provider_id: rec.id.clone(),
+                    model_id: model.into(),
+                    expected_binding_scope: rec.binding_scope.clone(),
+                    extras: SlotExtras {
+                        prompt_text: Some("禁止携带原话".into()),
+                        ..SlotExtras::default()
+                    },
+                    fallback: None,
+                },
+                rev,
+                true,
+                false,
+                1_300,
+            )
+            .unwrap_err()
+            .error_code(),
+            "invalid_input",
+            "({slot:?}, {:?}) 必须拒绝非空 prompt_text",
+            rec.protocol
+        );
+    }
+
+    // 4) 模拟库内漂移（DashScope voice_tts 被写入非空 prompt_text）：inspect 与 outbound 双双拦截
+    let drifted = SlotBinding::RegistryRef {
+        provider_id: dash.data.record.id.clone(),
+        model_id: "qwen3-tts-flash".into(),
+        expected_binding_scope: dash.data.record.binding_scope.clone(),
+        extras: SlotExtras {
+            prompt_text: Some("篡改残留原话".into()),
+            ..SlotExtras::default()
+        },
+        fallback: None,
+    };
+    let drifted_json = serde_json::to_string(&drifted).unwrap().replace('\'', "''");
+    db.test_execute_batch(&format!(
+        "UPDATE ai_slots SET binding_json = '{drifted_json}' WHERE slot_kind = 'voice_tts';"
+    ))
+    .unwrap();
+    match inspect_slot_binding(&db, VoiceTts).unwrap() {
+        SlotBindingInspection::RegistryRef { valid, reason, .. } => {
+            assert!(!valid);
+            assert!(
+                reason.as_deref().unwrap_or("").contains("prompt_text"),
+                "{reason:?}"
+            );
+        }
+        other => panic!("expected RegistryRef, got {other:?}"),
+    }
+    assert_eq!(
+        resolve_slot_for_outbound(&db, VoiceTts, &[], |p, m, _| {
+            resolve_slot_effective_url(VoiceTts, p.protocol, &p.base_url, m)
+                .map_err(ProviderRegistryError::InvalidInput)
+        })
+        .unwrap_err()
+        .error_code(),
+        "invalid_input"
+    );
+}
+
+#[test]
+fn legacy_import_supports_doubao_edge_and_gpt_sovits_and_clusters_doubao_asr_tts() {
+    let db = open_db();
+    db.set_secret("voice.asr.profile.db_asr", "10086:shared-doubao-tok", 1.0)
+        .unwrap();
+    db.set_secret("voice.tts.profile.db_tts", "10086:shared-doubao-tok", 1.0)
+        .unwrap();
+    // 模拟旧 voice.tts.main 残留其他供应商密钥：Edge TTS 绝不得借用该密钥
+    db.set_secret(
+        "voice.tts.main",
+        "tok-old-dashscope-must-not-leak-to-edge",
+        1.0,
+    )
+    .unwrap();
+
+    let settings: Map<String, Value> = serde_json::from_value(json!({
+        "voice": {
+            "builtin_models": {
+                "asr_active": "db_asr",
+                "asr_profiles": [{
+                    "id": "db_asr",
+                    "name": "豆包识别",
+                    "kind": "doubao",
+                    "url": "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                    "model": "volc.bigasr.sauc.duration"
+                }],
+                "tts_active": "edge_free",
+                "tts_profiles": [
+                    {
+                        "id": "db_tts",
+                        "name": "豆包合成",
+                        "kind": "doubao",
+                        "url": "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+                        "model": "seed-tts-2.0",
+                        "voice": "zh_female_cancan_mars_bigtts"
+                    },
+                    {
+                        "id": "edge_free",
+                        "name": "微软免费朗读",
+                        "kind": "edge",
+                        "url": "",
+                        "model": "",
+                        "voice": "zh-CN-XiaoxiaoNeural"
+                    },
+                    {
+                        "id": "clone_lan",
+                        "name": "客厅N卡克隆",
+                        "kind": "gpt_sovits",
+                        "url": "http://192.168.1.50:9880/tts",
+                        "model": "gpt-sovits",
+                        "voice": "/srv/ref.wav",
+                        "prompt_text": "参考原话"
+                    }
+                ]
+            }
+        }
+    }))
+    .unwrap();
+
+    let store = LegacyImportPreviewStore::new();
+    let preview = preview_legacy_import(&db, &settings, &store, 50_000).unwrap();
+    // 豆包 ASR + TTS 同源同归属同密钥合并为 1 条，另加 Edge + GptSovits 共 3 条候选
+    assert_eq!(preview.candidates.len(), 3);
+
+    let doubao = preview
+        .candidates
+        .iter()
+        .find(|c| c.protocol == ProviderProtocolFamily::DoubaoWs)
+        .unwrap();
+    assert!(doubao.has_key);
+    assert!(doubao.sources.contains(&"voice.asr.db_asr".to_owned()));
+    assert!(doubao.sources.contains(&"voice.tts.db_tts".to_owned()));
+    assert!(
+        doubao
+            .models
+            .contains(&"volc.bigasr.sauc.duration".to_owned())
+    );
+    assert!(doubao.models.contains(&"seed-tts-2.0".to_owned()));
+
+    let edge = preview
+        .candidates
+        .iter()
+        .find(|c| c.protocol == ProviderProtocolFamily::EdgeTts)
+        .unwrap();
+    assert!(!edge.has_key, "Edge TTS 绝不能借用 voice.tts.main 旧密钥");
+    assert_eq!(edge.key_requirement, KeyRequirement::Optional);
+    assert_eq!(
+        edge.base_url,
+        ProviderProtocolFamily::EdgeTts.default_base_url()
+    );
+
+    let sovits = preview
+        .candidates
+        .iter()
+        .find(|c| c.protocol == ProviderProtocolFamily::GptSovits)
+        .unwrap();
+    assert!(!sovits.has_key);
+    assert_eq!(sovits.key_requirement, KeyRequirement::Optional);
+    assert_eq!(sovits.base_url, "http://192.168.1.50:9880");
+
+    let all_ids: Vec<String> = preview
+        .candidates
+        .iter()
+        .map(|c| c.candidate_id.clone())
+        .collect();
+    let committed = commit_legacy_import(
+        &db,
+        &settings,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: preview.preview_token,
+            import_idempotency_key: "idem-voice-3proto".into(),
+            selected_candidate_ids: all_ids,
+            expected_registry_revision: 0,
+        },
+        51_000,
+    )
+    .unwrap();
+    assert_eq!(committed.created_count, 3);
+    assert_eq!(read_registry_snapshot(&db).unwrap().providers.len(), 3);
+}
+
+#[test]
+fn auto_migrate_legacy_to_registry_full_lifecycle_backup_idempotency_and_rollback() {
+    use ModelSlotKind::{
+        DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts,
+    };
+    use ProviderProtocolFamily::{DoubaoWs, EdgeTts, GptSovits, OpenRouter};
+
+    // 1) 完整迁移：旧 HTTP（draw_ai / llm / jev）+ doubao（ASR+TTS 合并单条）+ gpt_sovits（含 prompt_text），
+    //    同时存在 builtin_local（local_*）与 builtin_colab，验证先原子备份、单事务写库、跳过 local_* 与 Colab、二次调用 O(1) 幂等
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings_file = tmp.path().join("settings.json");
+        let backup_file = tmp.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME);
+        let original_json = serde_json::to_string_pretty(&json!({
+            "draw_ai": {
+                "enabled": true,
+                "provider": "openrouter",
+                "base_url": "https://openrouter.ai/api/v1",
+                "image_model": "openai/gpt-image-1",
+                "edit_model": "openai/gpt-image-1-edit",
+                "svg_model": "openai/gpt-4o-mini"
+            },
+            "voice": {
+                "builtin_local": {
+                    "asr": true,
+                    "asr_model": "qwen3_asr_0_6b",
+                    "tts": true,
+                    "tts_model": "qwen3_tts_1_7b",
+                    "jev_model": "onejev_1_6_4b"
+                },
+                "builtin_colab": {
+                    "enabled": true,
+                    "url": "https://colab-ephemeral.example.com/v1"
+                },
+                "builtin_models": {
+                    "llm_active": "or_llm",
+                    "llm_profiles": [
+                        {
+                            "id": "or_llm",
+                            "name": "对话 OpenRouter",
+                            "kind": "openai",
+                            "url": "https://openrouter.ai/api/v1",
+                            "model": "openai/gpt-4o-mini"
+                        },
+                        {
+                            "id": "ignored_local",
+                            "name": "非法本地条目",
+                            "kind": "local_whisper",
+                            "url": "http://127.0.0.1:18091",
+                            "model": "qwen3_asr_0_6b"
+                        }
+                    ],
+                    "asr_active": "db_asr",
+                    "asr_profiles": [{
+                        "id": "db_asr",
+                        "name": "豆包流式",
+                        "kind": "doubao",
+                        "url": "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                        "model": "volc.bigasr.sauc.duration"
+                    }],
+                    "tts_active": "lan_clone",
+                    "tts_profiles": [{
+                        "id": "lan_clone",
+                        "name": "N卡自建克隆",
+                        "kind": "gpt_sovits",
+                        "url": "http://192.168.1.50:9880/tts",
+                        "model": "gpt-sovits",
+                        "voice": "/srv/voices/speaker.wav",
+                        "prompt_text": "  让人类永远保持理智  ",
+                        "speed": 1.15
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        std::fs::write(&settings_file, &original_json).unwrap();
+
+        let db = open_db();
+        db.set_secret("draw_ai_api_key", "sk-or-draw-1", 1.0)
+            .unwrap();
+        db.set_secret("voice.llm.profile.or_llm", "sk-or-llm-1", 1.0)
+            .unwrap();
+        db.set_secret("voice.asr.profile.db_asr", "998877:doubao-tok", 1.0)
+            .unwrap();
+        db.set_secret("jev_api_key", "sk-or-jev-1", 1.0).unwrap();
+        db.set_secret("voice.colab.main", "sk-colab-never-migrate", 1.0)
+            .unwrap();
+
+        let outcome = auto_migrate_legacy_to_registry(&db, tmp.path(), 1_700_000_100_000).unwrap();
+        let AutoMigrateOutcome::Migrated {
+            registry_revision,
+            created_providers,
+            bound_slots,
+            backup_created,
+        } = outcome
+        else {
+            panic!("expected Migrated, got {outcome:?}");
+        };
+        assert_eq!(registry_revision, 1);
+        assert!(backup_created);
+        assert_eq!(created_providers, 5);
+        assert!(bound_slots.contains(&DrawImage));
+        assert!(bound_slots.contains(&DrawText));
+        assert!(bound_slots.contains(&VoiceLlm));
+        assert!(bound_slots.contains(&VoiceAsr));
+        assert!(bound_slots.contains(&VoiceTts));
+        assert!(bound_slots.contains(&LaserFeedback));
+        assert!(bound_slots.contains(&VoiceJev));
+
+        // 核对原子备份内容逐字节一致且无残留临时文件
+        assert_eq!(
+            std::fs::read_to_string(&backup_file).unwrap(),
+            original_json
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "不应残留临时备份文件: {leftovers:?}");
+
+        // 核对账本不含任何 Colab 或 local_* 引擎
+        let snap = read_registry_snapshot(&db).unwrap();
+        assert_eq!(snap.lifecycle, RegistryLifecycleState::RegistryActive);
+        assert!(
+            snap.providers
+                .iter()
+                .all(|p| !p.record.base_url.contains("colab-ephemeral")
+                    && !p.record.base_url.contains("18091")),
+            "Colab 与 local_* 绝不得进入云端账本"
+        );
+        assert!(snap.providers.iter().any(|p| p.record.protocol == DoubaoWs));
+        assert!(
+            snap.providers
+                .iter()
+                .any(|p| p.record.protocol == GptSovits)
+        );
+        assert!(
+            snap.providers
+                .iter()
+                .any(|p| p.record.protocol == OpenRouter)
+        );
+
+        // 核对 voice_tts 精确携带归一化后的 prompt_text / voice / speed，且出站解析通过
+        let SlotResolution::UseRegistry(tts_resolved) =
+            resolve_slot_for_outbound(&db, VoiceTts, &[], |p, m, _| {
+                resolve_slot_effective_url(VoiceTts, p.protocol, &p.base_url, m)
+                    .map_err(ProviderRegistryError::InvalidInput)
+            })
+            .unwrap()
+        else {
+            panic!("voice_tts 应已绑定至账本");
+        };
+        assert_eq!(tts_resolved.outbound.protocol, GptSovits);
+        assert_eq!(
+            tts_resolved.outbound.effective_url,
+            "http://192.168.1.50:9880/tts"
+        );
+        assert_eq!(
+            tts_resolved.extras.voice.as_deref(),
+            Some("/srv/voices/speaker.wav")
+        );
+        assert_eq!(
+            tts_resolved.extras.prompt_text.as_deref(),
+            Some("让人类永远保持理智")
+        );
+        assert_eq!(tts_resolved.extras.speed, Some(1.15));
+
+        // 核对 voice_asr 豆包单框 APPID:Token 解析通过
+        let SlotResolution::UseRegistry(asr_resolved) =
+            resolve_slot_for_outbound(&db, VoiceAsr, &[], |p, m, _| {
+                resolve_slot_effective_url(VoiceAsr, p.protocol, &p.base_url, m)
+                    .map_err(ProviderRegistryError::InvalidInput)
+            })
+            .unwrap()
+        else {
+            panic!("voice_asr 应已绑定至账本");
+        };
+        assert_eq!(asr_resolved.outbound.protocol, DoubaoWs);
+        assert_eq!(asr_resolved.outbound.api_key(), Some("998877:doubao-tok"));
+
+        // 二次调用 O(1) 幂等跳过，不改库也不动备份
+        let second = auto_migrate_legacy_to_registry(&db, tmp.path(), 1_700_000_200_000).unwrap();
+        assert_eq!(
+            second,
+            AutoMigrateOutcome::SkippedAlreadyInitialized {
+                lifecycle: RegistryLifecycleState::RegistryActive,
+                registry_revision: 1,
+            }
+        );
+    }
+
+    // 2) 免密 Edge TTS 迁移（不泄 voice.tts.main）+ 已有原始备份绝不覆盖
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings_file = tmp.path().join("settings.json");
+        let backup_file = tmp.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME);
+        std::fs::write(&backup_file, r#"{"sentinel":"original-backup-must-stay"}"#).unwrap();
+        std::fs::write(
+            &settings_file,
+            serde_json::to_string(&json!({
+                "voice": {
+                    "builtin_models": {
+                        "tts_active": "e1",
+                        "tts_profiles": [{
+                            "id": "e1",
+                            "name": "免费 Edge",
+                            "kind": "edge",
+                            "url": "",
+                            "model": "",
+                            "voice": "zh-CN-XiaoxiaoNeural",
+                            "speed": 1.0
+                        }]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let db = open_db();
+        db.set_secret("voice.tts.main", "sk-unrelated-old-key", 1.0)
+            .unwrap();
+
+        let outcome = auto_migrate_legacy_to_registry(&db, tmp.path(), 2_000).unwrap();
+        assert_eq!(
+            outcome,
+            AutoMigrateOutcome::Migrated {
+                registry_revision: 1,
+                created_providers: 1,
+                bound_slots: vec![VoiceTts],
+                backup_created: false,
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(&backup_file).unwrap(),
+            r#"{"sentinel":"original-backup-must-stay"}"#,
+            "绝不能覆盖已存在的原始备份文件"
+        );
+        let SlotResolution::UseRegistry(edge_res) =
+            resolve_slot_for_outbound(&db, VoiceTts, &[], |p, m, _| {
+                resolve_slot_effective_url(VoiceTts, p.protocol, &p.base_url, m)
+                    .map_err(ProviderRegistryError::InvalidInput)
+            })
+            .unwrap()
+        else {
+            panic!("expected EdgeTts RegistryRef");
+        };
+        assert_eq!(edge_res.outbound.protocol, EdgeTts);
+        assert_eq!(edge_res.outbound.api_key(), None);
+        assert_eq!(
+            edge_res.extras.voice.as_deref(),
+            Some("zh-CN-XiaoxiaoNeural")
+        );
+    }
+
+    // 3) 仅本地引擎（builtin_local）+ Colab（或无配置）→ SkippedNoLegacyConfig，不建备份、不改库
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("settings.json"),
+            serde_json::to_string(&json!({
+                "voice": {
+                    "builtin_local": {
+                        "asr": true,
+                        "asr_model": "qwen3_asr_0_6b",
+                        "tts": true,
+                        "tts_model": "qwen3_tts_1_7b",
+                        "managed_indextts": true,
+                        "jev_model": "onejev_1_6_4b"
+                    },
+                    "builtin_colab": {
+                        "enabled": true,
+                        "url": "https://colab.example.com/v1"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let db = open_db();
+        assert_eq!(
+            auto_migrate_legacy_to_registry(&db, tmp.path(), 3_000).unwrap(),
+            AutoMigrateOutcome::SkippedNoLegacyConfig
+        );
+        assert_eq!(
+            evaluate_registry_lifecycle(&db).unwrap().lifecycle,
+            RegistryLifecycleState::Uninitialized
+        );
+        assert!(!tmp.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME).exists());
+    }
+
+    // 4) ExplicitLegacy 与 CorruptedOrInconsistent 均跳过 / fail-closed，绝不创建备份
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_explicit = open_db();
+        let _ = create_sample_dashscope(
+            &db_explicit,
+            0,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "sk-explicit",
+        );
+        assert_eq!(
+            auto_migrate_legacy_to_registry(&db_explicit, tmp.path(), 4_000).unwrap(),
+            AutoMigrateOutcome::SkippedAlreadyInitialized {
+                lifecycle: RegistryLifecycleState::ExplicitLegacy,
+                registry_revision: 1,
+            }
+        );
+
+        let db_corrupt = open_db();
+        db_corrupt
+            .set_secret("ai.provider.prov_orphan.api_key", "sk-orphan", 1.0)
+            .unwrap();
+        assert_eq!(
+            auto_migrate_legacy_to_registry(&db_corrupt, tmp.path(), 4_100)
+                .unwrap_err()
+                .error_code(),
+            "registry_corrupted_or_inconsistent"
+        );
+    }
+
+    // 5) 备份创建失败（例如备份目标被目录占据）：立即中止迁移，保持 Uninitialized 可读回退，绝不改库
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("settings.json"),
+            serde_json::to_string(&json!({
+                "draw_ai": {
+                    "provider": "openrouter",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "image_model": "openai/gpt-image-1"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        // 用同名目录阻塞 settings.json.pre-registry-bak 创建
+        std::fs::create_dir(tmp.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME)).unwrap();
+
+        let db = open_db();
+        db.set_secret("draw_ai_api_key", "tok-secret-must-not-appear-in-err", 1.0)
+            .unwrap();
+        let err = auto_migrate_legacy_to_registry(&db, tmp.path(), 5_000).unwrap_err();
+        assert_eq!(err.error_code(), "migration_backup_failed");
+        let msg = err.user_message();
+        assert!(!msg.contains("tok-secret-must-not-appear-in-err"));
+        assert!(!msg.contains(&tmp.path().display().to_string()));
+        assert_eq!(
+            evaluate_registry_lifecycle(&db).unwrap().lifecycle,
+            RegistryLifecycleState::Uninitialized
+        );
+        assert_eq!(
+            resolve_slot_for_outbound(&db, DrawImage, &[], |_, _, _| unreachable!()).unwrap(),
+            SlotResolution::UseLegacyStandalone
+        );
+    }
+
+    // 6) SQLite 事务内最后写入失败：整笔回滚，0 供应商、0 槽位、0 账本密钥，保持 Uninitialized
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("settings.json"),
+            serde_json::to_string(&json!({
+                "draw_ai": {
+                    "provider": "openrouter",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "image_model": "openai/gpt-image-1",
+                    "svg_model": "openai/gpt-4o-mini"
+                },
+                "voice": {
+                    "builtin_models": {
+                        "tts_active": "e1",
+                        "tts_profiles": [{
+                            "id": "e1",
+                            "kind": "edge",
+                            "url": "",
+                            "model": "edge-tts",
+                            "voice": "zh-CN-XiaoxiaoNeural"
+                        }]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let db = open_db();
+        db.set_secret("draw_ai_api_key", "sk-rollback-draw", 1.0)
+            .unwrap();
+        assert_last_write_rolled_back(
+            &db,
+            "UPDATE ON ai_slots WHEN NEW.slot_kind = 'voice_tts'",
+            || auto_migrate_legacy_to_registry(&db, tmp.path(), 6_000),
+        );
+        assert_eq!(
+            evaluate_registry_lifecycle(&db).unwrap().lifecycle,
+            RegistryLifecycleState::Uninitialized
+        );
+        assert!(tmp.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME).exists());
+    }
 }

@@ -1,6 +1,7 @@
 //! 发网前基于最终有效 URL 实时重算 `CredentialBindingScope` 与动态自环端口核验（断言 A01 / A02 / A03 核心）。
 
 use std::fmt;
+use std::net::IpAddr;
 
 use moss_ai_protocol::catalog::{requires_no_token_plan_for, validate_slot_admission};
 use moss_ai_protocol::registry::{
@@ -8,16 +9,18 @@ use moss_ai_protocol::registry::{
     LocalGatewayPreset, ModelProviderRecord, ModelSlotKind, ProviderProtocolFamily,
     RegistryLifecycleState, SlotBinding, SlotExtras, validate_provider_id,
 };
-use moss_ai_protocol::ssrf::is_loopback_host;
-use moss_ai_protocol::url::{compute_effective_request_scope, is_typesafe_https_url};
+use moss_ai_protocol::ssrf::{is_loopback_host, is_public_ip};
+use moss_ai_protocol::url::{
+    compute_effective_request_scope, is_edge_tts_official_wss_url, is_typesafe_https_url,
+};
 
 use crate::db::RuntimeDb;
 
-use super::ProviderRegistryError;
 use super::storage::{
     evaluate_registry_lifecycle, load_slot_and_provider_for_verify, read_provider_record,
     read_provider_secret_and_scope,
 };
+use super::{ProviderRegistryError, validate_slot_extras};
 
 /// 判断规范源站 `<scheme>://<host>:<port>` 是否属于本机回环（支持 `127.0.0.1`、`localhost`、`[::1]`）。
 pub fn is_loopback_canonical_origin(origin: &str) -> bool {
@@ -36,6 +39,115 @@ pub fn is_loopback_canonical_origin(origin: &str) -> bool {
             .to_owned()
     };
     is_loopback_host(&host)
+}
+
+pub(crate) fn extract_origin_host(origin: &str) -> Option<&str> {
+    let (_, rest) = origin.split_once("://")?;
+    if let Some(after_bracket) = rest.strip_prefix('[') {
+        after_bracket.split_once(']').map(|(inner, _)| inner)
+    } else {
+        Some(rest.rsplit_once(':').map(|(h, _)| h).unwrap_or(rest))
+    }
+}
+
+fn is_gpt_sovits_allowed_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local(),
+    }
+}
+
+/// 统一校验协议族对应的源站安全策略（SSRF / 官方源站 / 本机回环 / 自建私网白名单）：
+/// - `LocalGateway`：仅本机回环；
+/// - `TypeSafe`：仅官方 `https://api.typesafe.ai`；
+/// - `EdgeTts`：仅官方 `wss://speech.platform.bing.com` 或本机回环测试地址；
+/// - `DoubaoWs`：`wss://` 禁止非回环私网/链路本地/云元数据/未指定 IP 字面量（回环 `ws://`/`wss://` 仅用于本机测试）；
+/// - `GptSovits`：`http://` 仅允许本机回环/局域网私网/CGNAT（`100.64.0.0/10`），公网须用 `https://`，一律禁止 `169.254.0.0/16` / `fe80::/10` / `0.0.0.0` 等链路本地与云元数据地址。
+pub(crate) fn validate_protocol_origin_policy(
+    protocol: ProviderProtocolFamily,
+    scope: &CredentialBindingScope,
+    raw_url: &str,
+) -> Result<(), &'static str> {
+    match protocol {
+        ProviderProtocolFamily::LocalGateway => {
+            if !is_loopback_canonical_origin(&scope.canonical_origin) {
+                return Err(
+                    "本机聚合网关（local_gateway）仅允许本机回环地址（127.0.0.1 / localhost / [::1]）",
+                );
+            }
+        }
+        ProviderProtocolFamily::TypeSafe => {
+            if !is_typesafe_https_url(raw_url) {
+                return Err("TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 源站");
+            }
+        }
+        ProviderProtocolFamily::EdgeTts => {
+            if !is_edge_tts_official_wss_url(raw_url)
+                && !is_loopback_canonical_origin(&scope.canonical_origin)
+            {
+                return Err(
+                    "微软 Edge 在线朗读仅允许官方 wss://speech.platform.bing.com 源站或本机回环测试地址",
+                );
+            }
+        }
+        ProviderProtocolFamily::DoubaoWs => {
+            if let Some(host) = extract_origin_host(&scope.canonical_origin)
+                && let Ok(ip) = host.parse::<IpAddr>()
+                && !ip.is_loopback()
+                && !is_public_ip(ip)
+            {
+                return Err("豆包流式地址禁止指向局域网私网、链路本地或保留 IP");
+            }
+        }
+        ProviderProtocolFamily::GptSovits => {
+            if let Some(host) = extract_origin_host(&scope.canonical_origin)
+                && let Ok(ip) = host.parse::<IpAddr>()
+                && !is_public_ip(ip)
+                && !is_gpt_sovits_allowed_private_ip(ip)
+            {
+                return Err("自建声音克隆地址禁止指向链路本地、云元数据或保留 IP");
+            }
+        }
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::GeminiNative => {}
+    }
+    Ok(())
+}
+
+/// 判断无密钥（匿名）访问是否被当前协议族与源站显式允许：
+/// - `LocalGateway`：仅 `Optional` 且本机回环源站；
+/// - `EdgeTts`：仅 `Optional` 且官方源站或本机回环测试地址；
+/// - `GptSovits`：仅 `Optional`（地址已通过私网/回环 `http://` 或公网 `https://` 校验）；
+/// - 其余协议（含 `DoubaoWs`）一律要求非空密钥。
+pub(crate) fn is_anonymous_access_allowed(
+    protocol: ProviderProtocolFamily,
+    key_requirement: KeyRequirement,
+    canonical_origin: &str,
+    url: &str,
+) -> bool {
+    if key_requirement != KeyRequirement::Optional {
+        return false;
+    }
+    match protocol {
+        ProviderProtocolFamily::LocalGateway => is_loopback_canonical_origin(canonical_origin),
+        ProviderProtocolFamily::EdgeTts => {
+            is_edge_tts_official_wss_url(url) || is_loopback_canonical_origin(canonical_origin)
+        }
+        ProviderProtocolFamily::GptSovits => true,
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::DoubaoWs => false,
+    }
 }
 
 pub(crate) fn extract_origin_port(origin: &str) -> Option<u16> {
@@ -70,6 +182,8 @@ pub fn verify_request_url_in_scope(
     forbid_self_ports: &[u16],
 ) -> Result<(), ProviderRegistryError> {
     let actual = compute_effective_request_scope(protocol, effective_request_url)
+        .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
+    validate_protocol_origin_policy(protocol, &actual, effective_request_url)
         .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
     check_not_self_loopback_port(&actual, forbid_self_ports)?;
     if actual != *verified_scope {
@@ -163,11 +277,8 @@ pub fn verify_effective_url_and_load_secret(
     let actual_scope = compute_effective_request_scope(provider.protocol, effective_request_url)
         .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
 
-    if provider.protocol == ProviderProtocolFamily::TypeSafe
-        && !is_typesafe_https_url(effective_request_url)
-    {
-        return Err(ProviderRegistryError::EffectiveUrlScopeMismatch);
-    }
+    validate_protocol_origin_policy(provider.protocol, &actual_scope, effective_request_url)
+        .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
 
     check_not_self_loopback_port(&actual_scope, forbid_self_ports)?;
 
@@ -182,6 +293,12 @@ pub fn verify_effective_url_and_load_secret(
 
     let (api_key, secret_scope) = read_provider_secret_and_scope(db, &provider.id)?;
     if let Some(ref _non_empty_key) = api_key {
+        if provider.protocol == ProviderProtocolFamily::EdgeTts {
+            return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
+                "免密协议供应商 {}（edge_tts）不应存在存储密钥",
+                provider.id
+            )));
+        }
         // 断言 A02：即便 key_requirement == Optional，只要实际存在密钥，必须核验 app_secrets 绑定范围指纹完全一致
         let Some(stored_scope) = secret_scope else {
             return Err(ProviderRegistryError::SecretScopeMismatch);
@@ -190,16 +307,19 @@ pub fn verify_effective_url_and_load_secret(
             return Err(ProviderRegistryError::SecretScopeMismatch);
         }
     } else {
-        // 仅当密钥与范围指纹记录同时不存在时，才允许进入本机回环免密分支（I5：孤儿范围指纹拒绝匿名放行）
+        // 仅当密钥与范围指纹记录同时不存在时，才允许进入显式免密分支（I5：孤儿范围指纹拒绝匿名放行）
         if secret_scope.is_some() {
             return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
                 "供应商 {} 存在孤儿绑定范围指纹但缺少对应密钥",
                 provider.id
             )));
         }
-        let anonymous_allowed = provider.protocol == ProviderProtocolFamily::LocalGateway
-            && provider.key_requirement == KeyRequirement::Optional
-            && is_loopback_canonical_origin(&actual_scope.canonical_origin);
+        let anonymous_allowed = is_anonymous_access_allowed(
+            provider.protocol,
+            provider.key_requirement,
+            &actual_scope.canonical_origin,
+            effective_request_url,
+        );
         if !anonymous_allowed {
             return Err(ProviderRegistryError::MissingApiKey);
         }
@@ -263,6 +383,7 @@ where
                 })?;
             validate_slot_admission(slot_kind, provider.protocol, &provider.base_url, &model_id)
                 .map_err(ProviderRegistryError::InvalidInput)?;
+            validate_slot_extras(slot_kind, provider.protocol, &extras)?;
             let effective_url = effective_url_builder(&provider, &model_id, &extras)?;
             let outbound = verify_effective_url_and_load_secret(
                 db,
@@ -393,8 +514,16 @@ pub fn inspect_slot_binding(
             {
                 valid = false;
                 reason = Some(admission_err);
+            } else if let Err(extras_err) =
+                validate_slot_extras(slot_kind, provider.protocol, &extras)
+            {
+                valid = false;
+                reason = Some(extras_err.user_message());
             } else if let Some(ref key) = api_key {
-                if secret_scope.as_ref() != Some(&provider.binding_scope) {
+                if provider.protocol == ProviderProtocolFamily::EdgeTts {
+                    valid = false;
+                    reason = Some("免密协议供应商不应存在存储密钥".into());
+                } else if secret_scope.as_ref() != Some(&provider.binding_scope) {
                     valid = false;
                     reason = Some("密钥绑定范围不一致，请重新填写密钥".into());
                 } else if requires_no_token_plan_for(slot_kind, provider.protocol)
@@ -409,10 +538,12 @@ pub fn inspect_slot_binding(
             } else if secret_scope.is_some() {
                 valid = false;
                 reason = Some("密钥存储状态不一致，请重新填写密钥".into());
-            } else if !(provider.protocol == ProviderProtocolFamily::LocalGateway
-                && provider.key_requirement == KeyRequirement::Optional
-                && is_loopback_canonical_origin(&provider.binding_scope.canonical_origin))
-            {
+            } else if !is_anonymous_access_allowed(
+                provider.protocol,
+                provider.key_requirement,
+                &provider.binding_scope.canonical_origin,
+                &provider.base_url,
+            ) {
                 valid = false;
                 reason = Some("缺少 API Key".into());
             }
@@ -466,19 +597,8 @@ pub fn verify_draft_outbound_url(
 ) -> Result<CredentialBindingScope, ProviderRegistryError> {
     let scope = compute_effective_request_scope(protocol, effective_request_url)
         .map_err(|e| ProviderRegistryError::InvalidInput(e.to_string()))?;
-    if protocol == ProviderProtocolFamily::LocalGateway
-        && !is_loopback_canonical_origin(&scope.canonical_origin)
-    {
-        return Err(ProviderRegistryError::InvalidInput(
-            "本机聚合网关（local_gateway）仅允许本机回环地址".into(),
-        ));
-    }
-    if protocol == ProviderProtocolFamily::TypeSafe && !is_typesafe_https_url(effective_request_url)
-    {
-        return Err(ProviderRegistryError::InvalidInput(
-            "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 源站".into(),
-        ));
-    }
+    validate_protocol_origin_policy(protocol, &scope, effective_request_url)
+        .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
     check_not_self_loopback_port(&scope, forbid_self_ports)?;
     Ok(scope)
 }

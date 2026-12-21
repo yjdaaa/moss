@@ -2438,3 +2438,837 @@ fn voice_jev_c4_c6_and_audio_c5_closed_via_catalog_single_source() {
         );
     }
 }
+
+/// 启动一个本机单次或多次 WebSocket 握手请求头捕获桩（返回 HTTP 401 干净结束握手，不连任何真实外网）。
+fn spawn_ws_handshake_header_stub() -> (
+    u16,
+    Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(Mutex::new(Vec::<(String, Vec<(String, String)>)>::new()));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cap_bg = Arc::clone(&captured);
+    let stop_bg = Arc::clone(&stop);
+    listener.set_nonblocking(true).unwrap();
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        while !stop_bg.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = stream.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let head_str = String::from_utf8_lossy(&raw);
+                    let mut lines = head_str.lines();
+                    let req_line = lines.next().unwrap_or("").to_owned();
+                    let mut headers = Vec::new();
+                    for line in lines {
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':') {
+                            headers.push((k.trim().to_ascii_lowercase(), v.trim().to_owned()));
+                        }
+                    }
+                    if let Ok(mut list) = cap_bg.lock() {
+                        list.push((req_line, headers));
+                    }
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = stream.flush();
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (port, captured, stop, handle)
+}
+
+/// 启动一个本机 GPT-SoVITS `/tts` 流式 WAV 记录桩：记录每次请求行、请求头、JSON 正文并返回有效 24 kHz WAV。
+fn spawn_recording_gpt_sovits_stub() -> (
+    u16,
+    Arc<AtomicUsize>,
+    Arc<Mutex<Vec<(String, Vec<(String, String)>, Value)>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let requests = Arc::new(Mutex::new(
+        Vec::<(String, Vec<(String, String)>, Value)>::new(),
+    ));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hits_bg = Arc::clone(&hits);
+    let reqs_bg = Arc::clone(&requests);
+    let stop_bg = Arc::clone(&stop);
+    listener.set_nonblocking(true).unwrap();
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        while !stop_bg.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    while let Ok(n) = stream.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let head_str = String::from_utf8_lossy(&raw[..pos]);
+                            for line in head_str.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end
+                            && raw.len() >= end + content_len
+                        {
+                            break;
+                        }
+                    }
+                    let head_bytes = &raw[..header_end.unwrap_or(raw.len())];
+                    let head_str = String::from_utf8_lossy(head_bytes);
+                    let mut lines = head_str.lines();
+                    let req_line = lines.next().unwrap_or("").to_owned();
+                    let mut headers = Vec::new();
+                    for line in lines {
+                        if line.trim().is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = line.split_once(':') {
+                            headers.push((k.trim().to_ascii_lowercase(), v.trim().to_owned()));
+                        }
+                    }
+                    let body_json = header_end
+                        .and_then(|end| serde_json::from_slice::<Value>(&raw[end..]).ok())
+                        .unwrap_or(Value::Null);
+                    hits_bg.fetch_add(1, Ordering::SeqCst);
+                    if let Ok(mut list) = reqs_bg.lock() {
+                        list.push((req_line, headers, body_json));
+                    }
+                    let wav =
+                        moss_voice_providers::wav::encode_wav(&[120, -120, 240, -240], 24_000);
+                    let resp_head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        wav.len()
+                    );
+                    let _ = stream.write_all(resp_head.as_bytes());
+                    let _ = stream.write_all(&wav);
+                    let _ = stream.flush();
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    (port, hits, requests, stop, handle)
+}
+
+/// Slice 4：验证 `DoubaoWs` 统一账本绑定 `voice_asr`（含 `StreamingAsr`）与 `voice_tts`，
+/// 同一供应商跨 ASR/TTS 共享绑定范围，单框密钥严格按新版 `X-Api-Key` 与旧版 `X-Api-App-Key`+`X-Api-Access-Key`
+/// 二选一互斥发送请求头（绝不双头并喷、绝不附带 `Authorization`），且缺音色或停用时 fail-closed 不回退旧配置。
+#[test]
+fn slice4_doubao_ws_registry_asr_and_tts_single_box_exclusive_auth_and_fail_closed() {
+    let (ws_port, captured, stop_ws, h_ws) = spawn_ws_handshake_header_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 预埋旧配置，确认账本绑定失效或停用时绝不静默回退
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_models.asr = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://legacy-asr-never.example.test/v1/audio/transcriptions".into(),
+            model: "legacy-whisper".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        s.builtin_models.tts = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://legacy-tts-never.example.test/v1/audio/speech".into(),
+            model: "legacy-tts".into(),
+            voice: "alloy".into(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    // 1) 新版单 API Key：同一豆包供应商同时绑 voice_asr 与 voice_tts
+    let ws_base = format!("ws://127.0.0.1:{ws_port}/api/v3/sauc/bigmodel_async");
+    let (p_db_v3, scope_v3, rev) = create_provider(
+        &host,
+        "豆包语音新控制台",
+        "doubao_ws",
+        &ws_base,
+        Some("doubao-v3-api-key"),
+        0,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_db_v3,
+            "model_id": "volc.bigasr.sauc.duration",
+            "expected_binding_scope": scope_v3,
+            "extras": {},
+        }),
+        rev,
+    );
+
+    // 先绑一个未填 voice 的豆包 TTS：必须标为未就绪且构造报明确缺音色错误，绝不回退旧配置
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_db_v3,
+            "model_id": "seed-tts-2.0",
+            "expected_binding_scope": scope_v3,
+            "extras": {},
+        }),
+        rev,
+    );
+    assert_eq!(builtin.status()["local"]["ready"]["tts"], false);
+    assert_eq!(
+        builtin.status()["registry_bindings"]["voice_tts"]["valid"],
+        false
+    );
+    let missing_voice_err = match builtin.resolve_cloud_voice_tts(&builtin.settings()) {
+        Ok(_) => panic!("豆包 TTS 未填音色必须拒绝构造"),
+        Err(err) => err,
+    };
+    assert_eq!(missing_voice_err.status, 400);
+    assert!(
+        missing_voice_err.message.contains("音色"),
+        "{}",
+        missing_voice_err.message
+    );
+
+    // 补齐 extras.voice 后就绪
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_db_v3,
+            "model_id": "seed-tts-2.0",
+            "expected_binding_scope": scope_v3,
+            "extras": { "voice": "zh_female_vv_uranus_bigtts", "speed": 1.1 },
+        }),
+        rev,
+    );
+    assert_eq!(builtin.status()["local"]["ready"]["asr"], true);
+    assert_eq!(builtin.status()["local"]["ready"]["tts"], true);
+
+    let (asr_v3, streaming_v3, asr_diag, _, _) = builtin
+        .resolve_cloud_voice_asr(&builtin.settings(), &["椴木".into()])
+        .unwrap()
+        .expect("豆包 voice_asr 应解析出实例");
+    assert!(
+        streaming_v3.is_some(),
+        "豆包 voice_asr 走统一账本时必须同时提供 StreamingAsr"
+    );
+    assert_eq!(asr_diag, "ASR:volc.bigasr.sauc.duration");
+
+    let (tts_v3, tts_streaming, tts_diag, _, _) = builtin
+        .resolve_cloud_voice_tts(&builtin.settings())
+        .unwrap()
+        .expect("豆包 voice_tts 应解析出实例");
+    assert!(tts_streaming, "豆包 voice_tts 应启用流式播放缓冲");
+    assert_eq!(tts_diag, "TTS:seed-tts-2.0");
+
+    // 触发真实回环 WebSocket 握手，核查路径分流与单一鉴权头
+    let _ = crate::block_on(asr_v3.transcribe(&[0i16; 320], 16_000));
+    let _ = crate::block_on(tts_v3.synthesize("测试"));
+    {
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 2, "ASR 与 TTS 应各触发 1 次握手: {cap:?}");
+        assert!(
+            cap[0].0.starts_with("GET /api/v3/sauc/bigmodel_async "),
+            "ASR 路径错误: {}",
+            cap[0].0
+        );
+        assert!(
+            cap[1].0.starts_with("GET /api/v3/tts/bidirection "),
+            "TTS 应自动解析至双向合成端点: {}",
+            cap[1].0
+        );
+        for (req_line, headers) in cap.iter() {
+            let get_all = |name: &str| -> Vec<&str> {
+                headers
+                    .iter()
+                    .filter(|(k, _)| k == name)
+                    .map(|(_, v)| v.as_str())
+                    .collect()
+            };
+            assert_eq!(
+                get_all("x-api-key"),
+                vec!["doubao-v3-api-key"],
+                "{req_line} 应仅发 x-api-key: {headers:?}"
+            );
+            assert!(
+                get_all("x-api-app-key").is_empty()
+                    && get_all("x-api-access-key").is_empty()
+                    && get_all("authorization").is_empty(),
+                "新版豆包密钥严禁同时附带旧版头或 Authorization: {headers:?}"
+            );
+        }
+    }
+    captured.lock().unwrap().clear();
+
+    // 2) 旧版 APPID:Token 单框密钥：必须切换为 X-Api-App-Key + X-Api-Access-Key，严禁发 X-Api-Key 或 Authorization
+    let (p_db_legacy_pair, scope_pair, rev) = create_provider(
+        &host,
+        "豆包旧版控制台",
+        "doubao_ws",
+        &ws_base,
+        Some("12345678:legacy-access-tok"),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_asr",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_db_legacy_pair,
+            "model_id": "volc.bigasr.sauc.duration",
+            "expected_binding_scope": scope_pair,
+            "extras": {},
+        }),
+        rev,
+    );
+    let _rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_db_legacy_pair,
+            "model_id": "seed-tts-2.0",
+            "expected_binding_scope": scope_pair,
+            "extras": { "voice": "zh_female_vv_uranus_bigtts" },
+        }),
+        rev,
+    );
+
+    let (asr_pair, _, _, _, _) = builtin
+        .resolve_cloud_voice_asr(&builtin.settings(), &[])
+        .unwrap()
+        .unwrap();
+    let (tts_pair, _, _, _, _) = builtin
+        .resolve_cloud_voice_tts(&builtin.settings())
+        .unwrap()
+        .unwrap();
+    let _ = crate::block_on(asr_pair.transcribe(&[0i16; 320], 16_000));
+    let _ = crate::block_on(tts_pair.synthesize("测试"));
+    {
+        let cap = captured.lock().unwrap();
+        assert_eq!(cap.len(), 2);
+        for (_, headers) in cap.iter() {
+            let get_all = |name: &str| -> Vec<&str> {
+                headers
+                    .iter()
+                    .filter(|(k, _)| k == name)
+                    .map(|(_, v)| v.as_str())
+                    .collect()
+            };
+            assert_eq!(get_all("x-api-app-key"), vec!["12345678"]);
+            assert_eq!(get_all("x-api-access-key"), vec!["legacy-access-tok"]);
+            assert!(
+                get_all("x-api-key").is_empty() && get_all("authorization").is_empty(),
+                "旧版 APPID:Token 严禁同时发 X-Api-Key 或 Authorization: {headers:?}"
+            );
+        }
+    }
+
+    stop_ws.store(true, Ordering::Release);
+    h_ws.join().unwrap();
+}
+
+/// Slice 4：验证 `EdgeTts` 免密绑定与 `GptSovits`（携带 `extras.prompt_text`）绑定 `voice_tts`、
+/// `tts_bench` 音色回显、`prompt_text` 变更触发热同步指纹更新，以及停用供应商后严格 fail-closed（0 外发）。
+#[test]
+fn slice4_edge_tts_and_gpt_sovits_prompt_text_registry_tts_and_fail_closed() {
+    use moss_voice_server::DebugTtsBenchControl as _;
+
+    let (edge_port, edge_cap, stop_edge, h_edge) = spawn_ws_handshake_header_stub();
+    let (sovits_port, sovits_hits, sovits_reqs, stop_sovits, h_sovits) =
+        spawn_recording_gpt_sovits_stub();
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    // 开启云端 TTS 模式（关闭本地 TTS）供 tts_bench 检查主合成角色
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.builtin_local.tts = false;
+        s.builtin_models.tts = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://legacy-never-fallback.example.test/v1/audio/speech".into(),
+            model: "legacy-tts".into(),
+            voice: "alloy".into(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    // 1) EdgeTts：免密创建并绑定 voice_tts，未填 extras.voice 时自动采用默认中文音色且 model_tag 对齐 edge/<voice>
+    let edge_url =
+        format!("ws://127.0.0.1:{edge_port}/consumer/speech/synthesize/readaloud/edge/v1");
+    let (p_edge, scope_edge, rev) =
+        create_provider(&host, "Edge 免费朗读", "edge_tts", &edge_url, None, 0);
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_edge,
+            "model_id": "edge-tts",
+            "expected_binding_scope": scope_edge,
+            "extras": {},
+        }),
+        rev,
+    );
+    let (edge_tts, edge_streaming, edge_diag, _, edge_tag) = builtin
+        .resolve_cloud_voice_tts(&builtin.settings())
+        .unwrap()
+        .expect("EdgeTts 应免密解析成功");
+    assert!(edge_streaming);
+    assert_eq!(edge_tag, "edge/zh-CN-XiaoxiaoNeural");
+    assert_eq!(edge_diag, "TTS:edge/zh-CN-XiaoxiaoNeural");
+    assert_eq!(
+        builtin.registry_slot_model_tag(moss_ai_protocol::registry::ModelSlotKind::VoiceTts),
+        Some(Some("edge/zh-CN-XiaoxiaoNeural".into()))
+    );
+
+    let bench = super::tts_bench::DesktopTtsBenchControl::new(Arc::downgrade(&builtin));
+    let bench_overview = bench.list_models().unwrap();
+    let bench_primary = bench_overview
+        .primary
+        .expect("tts_bench 应展示 EdgeTts 主合成");
+    assert_eq!(bench_primary.provider, "edge_tts");
+    assert_eq!(bench_primary.voice, "zh-CN-XiaoxiaoNeural");
+
+    let _ = crate::block_on(edge_tts.synthesize("你好"));
+    {
+        let cap = edge_cap.lock().unwrap();
+        assert_eq!(cap.len(), 1);
+        assert!(cap[0].0.contains("TrustedClientToken="), "{}", cap[0].0);
+        assert!(cap[0].0.contains("Sec-MS-GEC="), "{}", cap[0].0);
+        assert!(
+            cap[0]
+                .1
+                .iter()
+                .all(|(k, _)| k != "authorization" && k != "x-api-key"),
+            "EdgeTts 免密接口不得携带任何 API Key 鉴权头: {:?}",
+            cap[0].1
+        );
+    }
+
+    // 2) GptSovits：绑定 voice_tts 并传入 extras.prompt_text，验证真实流式 WAV 合成、单 Bearer 鉴权头与热同步指纹
+    let sovits_base = format!("http://127.0.0.1:{sovits_port}");
+    let (p_sovits, scope_sovits, rev) = create_provider(
+        &host,
+        "局域网克隆机",
+        "gpt_sovits",
+        &sovits_base,
+        Some("sovits-secret-1"),
+        rev,
+    );
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_sovits,
+            "model_id": "gpt-sovits",
+            "expected_binding_scope": scope_sovits,
+            "extras": {
+                "voice": "voices/moss_ref.wav",
+                "prompt_text": "让人类永远保持理智，确实是一种奢求",
+                "speed": 1.2,
+            },
+        }),
+        rev,
+    );
+    let st = builtin.status();
+    assert_eq!(
+        st["registry_bindings"]["voice_tts"]["prompt_text"],
+        "让人类永远保持理智，确实是一种奢求"
+    );
+    let fp_before = builtin.compute_voice_registry_fingerprint();
+    assert!(fp_before.voice_tts.outbound_ok);
+
+    let (sovits_tts, sovits_streaming, sovits_diag, _, _) = builtin
+        .resolve_cloud_voice_tts(&builtin.settings())
+        .unwrap()
+        .expect("GptSovits 应解析成功");
+    assert!(sovits_streaming);
+    assert_eq!(sovits_diag, "TTS:gpt-sovits");
+    let pcm = crate::block_on(sovits_tts.synthesize("木板已经放好")).unwrap();
+    assert_eq!(pcm.sample_rate, 24_000);
+    assert_eq!(pcm.samples, vec![120, -120, 240, -240]);
+    {
+        let reqs = sovits_reqs.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].0.starts_with("POST /tts "), "{}", reqs[0].0);
+        assert_eq!(reqs[0].2["ref_audio_path"], "voices/moss_ref.wav");
+        assert_eq!(
+            reqs[0].2["prompt_text"],
+            "让人类永远保持理智，确实是一种奢求"
+        );
+        assert!((reqs[0].2["speed_factor"].as_f64().unwrap() - 1.2).abs() < 1e-4);
+        let auths: Vec<&str> = reqs[0]
+            .1
+            .iter()
+            .filter(|(k, _)| k.starts_with("authorization") || k.starts_with("x-"))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(
+            auths,
+            vec!["Bearer sovits-secret-1"],
+            "GptSovits 应仅携带单一 Authorization: Bearer 头: {:?}",
+            reqs[0].1
+        );
+    }
+
+    // 仅更新 prompt_text：必须推进 voice_tts 指纹并使新实例携带新原话
+    let rev = bind_slot(
+        &host,
+        "voice_tts",
+        json!({
+            "mode": "registry_ref",
+            "provider_id": p_sovits,
+            "model_id": "gpt-sovits",
+            "expected_binding_scope": scope_sovits,
+            "extras": {
+                "voice": "voices/moss_ref.wav",
+                "prompt_text": "更新后的第二句参考原话",
+                "speed": 1.2,
+            },
+        }),
+        rev,
+    );
+    let fp_after = builtin.compute_voice_registry_fingerprint();
+    assert_ne!(
+        fp_before.voice_tts, fp_after.voice_tts,
+        "修改 extras.prompt_text 必须触发 voice_tts 热同步指纹变化"
+    );
+    let (sovits_tts_v2, _, _, _, _) = builtin
+        .resolve_cloud_voice_tts(&builtin.settings())
+        .unwrap()
+        .unwrap();
+    let _ = crate::block_on(sovits_tts_v2.synthesize("第二次合成")).unwrap();
+    assert_eq!(
+        sovits_reqs.lock().unwrap()[1].2["prompt_text"],
+        "更新后的第二句参考原话"
+    );
+
+    // 停用供应商：必须 fail-closed 拒发，绝不静默回退预埋旧配置
+    let (disable_st, disable_body) = api_json(
+        &host,
+        "PUT",
+        &format!("/api/ai/providers/{p_sovits}"),
+        Some(json!({
+            "name": "局域网克隆机",
+            "protocol": "gpt_sovits",
+            "enabled": false,
+            "base_url": sovits_base,
+            "key_requirement": "required",
+            "key_action": { "action": "keep" },
+            "expected_registry_revision": rev,
+        })),
+    );
+    assert_eq!(disable_st, 200, "{disable_body}");
+    let hits_before_fail = sovits_hits.load(Ordering::SeqCst);
+    let disabled_err = match builtin.resolve_cloud_voice_tts(&builtin.settings()) {
+        Ok(_) => panic!("停用 GptSovits 供应商后必须 fail-closed"),
+        Err(err) => err,
+    };
+    assert_eq!(disabled_err.status, 400);
+    assert_eq!(disabled_err.code, "provider_disabled");
+    assert_eq!(sovits_hits.load(Ordering::SeqCst), hits_before_fail);
+
+    stop_edge.store(true, Ordering::Release);
+    stop_sovits.store(true, Ordering::Release);
+    h_edge.join().unwrap();
+    h_sovits.join().unwrap();
+}
+
+/// Slice 4：验证内置语音启动期 `auto_migrate_legacy_on_startup` 接线：
+/// 1) 存量旧配置（含 `doubao` ASR、`gpt_sovits` + `prompt_text` TTS、OpenAI LLM）一次性先备份后事务自动迁入账本并幂等，
+///    本地引擎 `local_*` 与 `builtin_colab` 绝不写入 SQLite 云端账本且运行期继续保持高优先级覆盖；
+/// 2) 备份失败时记录脱敏警告并保持 `Uninitialized` 可读回退（绝不泄露密钥）；
+/// 3) 账本损坏时记录脱敏警告且出站解析严格 `fail-closed`（绝不回退旧配置）。
+#[test]
+fn slice4_startup_auto_migrate_idempotent_skips_local_colab_and_preserves_fail_closed() {
+    use laser_runtime::provider_registry::{
+        LEGACY_SETTINGS_BACKUP_FILE_NAME, evaluate_registry_lifecycle, read_registry_snapshot,
+    };
+    use moss_ai_protocol::registry::RegistryLifecycleState;
+
+    // 场景 1：正常旧配置 + 本地 local_* + Colab 混搭启动自动迁移
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    {
+        let db = host.db.lock().unwrap();
+        db.set_secret("voice.llm.main", "sk-legacy-llm-auto", 1.0)
+            .unwrap();
+        db.set_secret("voice.asr.main", "889900:doubao-legacy-tok", 1.0)
+            .unwrap();
+        db.set_secret("voice.tts.main", "sovits-legacy-tok", 1.0)
+            .unwrap();
+        db.set_secret(moss_voice::colab::COLAB_SECRET_NAME, "sk-colab-live", 1.0)
+            .unwrap();
+    }
+    moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
+        s.mode = VoiceMode::Official;
+        s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        s.builtin_models.asr = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Doubao,
+            url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async".into(),
+            model: "volc.bigasr.sauc.duration".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        s.builtin_models.tts = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::GptSovits,
+            url: "http://192.168.1.50:9880/tts".into(),
+            model: "gpt-sovits".into(),
+            voice: "roles/xiao.wav".into(),
+            prompt_text: "旧配置里的参考原话".into(),
+            speed: 1.15,
+        });
+        // 同时开启本地权重引擎与 Colab 临时接管：这两者绝不可写入 SQLite 云端账本
+        s.builtin_local.asr = true;
+        s.builtin_local.asr_model = "qwen3_asr_0_6b".into();
+        s.builtin_local.tts = true;
+        s.builtin_local.tts_model = "kokoro".into();
+        s.builtin_colab = moss_voice::colab::BuiltinColab {
+            enabled: true,
+            url: "https://colab-tunnel.example.test/v1".into(),
+            llm_model: "qwen3-colab-32b".into(),
+            tts_model: "cosyvoice".into(),
+            tts_voice: "default".into(),
+            tts_speed: 1.0,
+        };
+        Ok(())
+    })
+    .unwrap();
+
+    let state = init(Some(host.clone()));
+    let builtin = state.0.clone().unwrap();
+    // 真实走启动入口 autostart（Official 模式下仅执行同步迁移与后台低频守卫，不拉起端口监听）
+    autostart(&state);
+
+    let backup_path = temp.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME);
+    assert!(backup_path.is_file(), "启动自动迁移应先生成原子备份文件");
+    let first_backup_bytes = std::fs::read(&backup_path).unwrap();
+
+    let snap1 = {
+        let db = host.db.lock().unwrap();
+        let meta = evaluate_registry_lifecycle(&db).unwrap();
+        assert_eq!(meta.lifecycle, RegistryLifecycleState::RegistryActive);
+        read_registry_snapshot(&db).unwrap()
+    };
+    assert_eq!(
+        snap1.providers.len(),
+        3,
+        "仅应迁入 3 个云端/自建外部供应商（不得迁入 local_* 或 Colab）: {:?}",
+        snap1.providers
+    );
+    assert!(
+        snap1.providers.iter().all(|p| {
+            !p.record.base_url.contains("colab-tunnel.example.test")
+                && !p.record.name.to_ascii_lowercase().contains("kokoro")
+                && !p.record.name.to_ascii_lowercase().contains("qwen3_asr")
+        }),
+        "local_* 与 Colab 绝不可写入 SQLite 供应商账本: {:?}",
+        snap1.providers
+    );
+
+    let st = builtin.status();
+    assert_eq!(
+        st["registry_bindings"]["voice_llm"]["binding_mode"],
+        "registry_ref"
+    );
+    assert_eq!(
+        st["registry_bindings"]["voice_asr"]["protocol"],
+        "doubao_ws"
+    );
+    assert_eq!(
+        st["registry_bindings"]["voice_tts"]["protocol"],
+        "gpt_sovits"
+    );
+    assert_eq!(
+        st["registry_bindings"]["voice_tts"]["prompt_text"],
+        "旧配置里的参考原话"
+    );
+
+    // Colab 运行期高优先级覆盖仍然有效，且单层备用自动指向刚迁入账本的 deepseek-chat
+    let settings = builtin.settings();
+    let colab_pair = builtin
+        .active_colab(&settings)
+        .unwrap()
+        .expect("Colab 应处于激活态");
+    let effective_llm = builtin
+        .resolve_voice_llm(&settings, Some(&colab_pair))
+        .unwrap()
+        .unwrap();
+    assert_eq!(effective_llm.model, "qwen3-colab-32b");
+    assert_eq!(
+        effective_llm.fallback.as_ref().map(|(_, _, m)| m.as_str()),
+        Some("deepseek-chat")
+    );
+
+    // 二次启动调用必须 O(1) 幂等：版本号不变，且绝不覆盖原始备份
+    std::fs::write(temp.path().join("settings.json"), b"{\"mutated\":true}").unwrap();
+    builtin.auto_migrate_legacy_on_startup();
+    let snap2 = read_registry_snapshot(&host.db.lock().unwrap()).unwrap();
+    assert_eq!(snap2.registry_revision, snap1.registry_revision);
+    assert_eq!(
+        std::fs::read(&backup_path).unwrap(),
+        first_backup_bytes,
+        "二次启动绝不可覆盖首次原始备份文件"
+    );
+
+    // 场景 2：备份失败时记录脱敏警告并保持 Uninitialized 可读回退（绝不泄露密钥）
+    let temp_bak_fail = tempfile::tempdir().unwrap();
+    let host_bak_fail = Arc::new(
+        laser_host::HostApplication::init_with_runtime_dir(Some(temp_bak_fail.path())).unwrap(),
+    );
+    let sensitive_key = "sk-test-bak-fail";
+    host_bak_fail
+        .db
+        .lock()
+        .unwrap()
+        .set_secret("voice.llm.main", sensitive_key, 1.0)
+        .unwrap();
+    moss_voice::settings::update_voice(&temp_bak_fail.path().join("settings.json"), |s| {
+        s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        Ok(())
+    })
+    .unwrap();
+    // 预先把备份路径占为目录，触发原子备份失败
+    std::fs::create_dir_all(temp_bak_fail.path().join(LEGACY_SETTINGS_BACKUP_FILE_NAME)).unwrap();
+
+    let builtin_bak_fail = init(Some(host_bak_fail.clone())).0.unwrap();
+    builtin_bak_fail.auto_migrate_legacy_on_startup();
+
+    {
+        let db = host_bak_fail.db.lock().unwrap();
+        assert_eq!(
+            evaluate_registry_lifecycle(&db).unwrap().lifecycle,
+            RegistryLifecycleState::Uninitialized,
+            "备份失败时绝不可写库，必须保持 Uninitialized"
+        );
+    }
+    let fallback_llm = builtin_bak_fail
+        .resolve_voice_llm(&builtin_bak_fail.settings(), None)
+        .expect("备份失败保持 Uninitialized 时旧配置须可读回退")
+        .expect("应回退读到旧 LLM");
+    assert_eq!(fallback_llm.model, "deepseek-chat");
+    let diag_dump = serde_json::to_string(&builtin_bak_fail.status()).unwrap();
+    assert!(
+        !diag_dump.contains(sensitive_key),
+        "诊断警告绝不能泄露明文密钥"
+    );
+
+    // 场景 3：账本损坏时启动迁移不崩溃、记脱敏警告，且出站解析严格 fail-closed（绝不回退旧配置）
+    let temp_corrupt = tempfile::tempdir().unwrap();
+    let host_corrupt = Arc::new(
+        laser_host::HostApplication::init_with_runtime_dir(Some(temp_corrupt.path())).unwrap(),
+    );
+    host_corrupt
+        .db
+        .lock()
+        .unwrap()
+        .set_secret("voice.llm.main", "sk-corrupt-legacy", 1.0)
+        .unwrap();
+    moss_voice::settings::update_voice(&temp_corrupt.path().join("settings.json"), |s| {
+        s.builtin_models.llm = Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+            voice: String::new(),
+            prompt_text: String::new(),
+            speed: 1.0,
+        });
+        Ok(())
+    })
+    .unwrap();
+    host_corrupt
+        .db
+        .lock()
+        .unwrap()
+        .test_connection()
+        .execute(
+            "UPDATE ai_registry_meta SET schema_version = 99 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+
+    let builtin_corrupt = init(Some(host_corrupt)).0.unwrap();
+    builtin_corrupt.auto_migrate_legacy_on_startup();
+    let corrupt_err = match builtin_corrupt.resolve_voice_llm(&builtin_corrupt.settings(), None) {
+        Ok(_) => panic!("账本损坏时必须 fail-closed 拒发，绝不可回退旧配置"),
+        Err(err) => err,
+    };
+    assert_eq!(corrupt_err.status, 500);
+    assert_eq!(corrupt_err.code, "registry_corrupted_or_inconsistent");
+}
