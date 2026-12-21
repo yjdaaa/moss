@@ -249,22 +249,24 @@ fn voice_jev_effective_url(
 ) -> Result<String, ProviderRegistryError> {
     match provider.protocol {
         ProviderProtocolFamily::TypeSafe => {
-            if !moss_ai_protocol::url::is_typesafe_https_url(&provider.base_url) {
-                return Err(ProviderRegistryError::InvalidInput(
-                    "语音前置筛选（voice_jev）使用 TypeSafe 协议时仅允许官方 https://api.typesafe.ai 源站"
-                        .into(),
-                ));
-            }
-            if !laser_runtime::jev_feedback::is_valid_typesafe_jev_model(model_id) {
-                return Err(ProviderRegistryError::InvalidInput(
-                    "语音前置筛选（voice_jev）使用 TypeSafe 协议时模型必须为官方 jev-* 版本".into(),
-                ));
-            }
-            Ok(laser_contracts::TYPESAFE_SYSTEMONE_URL.to_owned())
+            laser_runtime::jev_feedback::OfficialCloudJevOrigin::TypeSafe
+                .validate_model(model_id)
+                .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
+            Ok(
+                laser_runtime::jev_feedback::OfficialCloudJevOrigin::TypeSafe
+                    .decisions_url()
+                    .to_owned(),
+            )
         }
         ProviderProtocolFamily::OpenRouter => {
-            if moss_ai_protocol::url::is_openrouter_https_url(&provider.base_url) {
-                Ok(laser_contracts::OPENROUTER_DECISIONS_URL.to_owned())
+            if laser_runtime::jev_feedback::OfficialCloudJevOrigin::from_url(&provider.base_url)
+                == Some(laser_runtime::jev_feedback::OfficialCloudJevOrigin::OpenRouter)
+            {
+                Ok(
+                    laser_runtime::jev_feedback::OfficialCloudJevOrigin::OpenRouter
+                        .decisions_url()
+                        .to_owned(),
+                )
             } else {
                 let base = provider.base_url.trim().trim_end_matches('/');
                 if base.ends_with("/decisions") || base.ends_with("/systemone") {

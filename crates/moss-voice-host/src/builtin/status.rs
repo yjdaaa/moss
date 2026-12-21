@@ -134,7 +134,8 @@ impl BuiltinVoice {
         let jev_profile_has_key = |pid: &str, url: &str| {
             key_set(&moss_voice::settings::jev_profile_secret_name(pid))
                 || (jev_active_id.as_deref() == Some(pid)
-                    && moss_voice::models::is_openrouter_https_url(url)
+                    && laser_runtime::jev_feedback::CloudJevOrigin::classify(url)
+                        .allows_legacy_global_jev_key()
                     && jev_legacy_key)
         };
         let active_jev_cloud = jev_active_id
@@ -398,7 +399,7 @@ impl BuiltinVoice {
                     "active": colab_active,
                     "cli": self.colab_cli_status(),
                 },
-                "jev_key_configured": voice_jev_registry_ready || jev_key_configured || (moss_voice::models::is_openrouter_https_url(&jev_cloud_url) && openrouter_llm_key_set) || active_local_jev_installed,
+                "jev_key_configured": voice_jev_registry_ready || jev_key_configured || (laser_runtime::jev_feedback::CloudJevOrigin::classify(&jev_cloud_url).is_openrouter() && openrouter_llm_key_set) || active_local_jev_installed,
                 "default_mirror": local_models::DEFAULT_BASE,
                 "models_dir": self.models.write_root_for(models_dir_ref).to_string_lossy(),
                 "onejev_env": onejev_env,

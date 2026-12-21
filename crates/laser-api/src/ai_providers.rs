@@ -922,17 +922,6 @@ impl ApiService {
                                 record.gateway_preset,
                                 &record.base_url,
                             );
-                            if record.protocol == ProviderProtocolFamily::TypeSafe
-                                && !moss_ai_protocol::url::is_typesafe_https_url(&url)
-                            {
-                                return Err(http_json(
-                                    400,
-                                    failure(
-                                        "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 地址",
-                                        Some(json!({"error_code": "invalid_input"})),
-                                    ),
-                                ));
-                            }
                             if let Err(err) = verify_provider_outbound_target(
                                 &db,
                                 &pid,
@@ -946,7 +935,9 @@ impl ApiService {
                                 .models
                                 .iter()
                                 .find(|m| {
-                                    laser_runtime::jev_feedback::is_valid_typesafe_jev_model(&m.id)
+                                    laser_runtime::jev_feedback::OfficialCloudJevOrigin::TypeSafe
+                                        .validate_model(&m.id)
+                                        .is_ok()
                                 })
                                 .map(|m| m.id.clone())
                                 .unwrap_or_else(|| {
@@ -984,17 +975,6 @@ impl ApiService {
                             verify_provider_outbound_target(&db, &pid, &url, &live_ports, true)
                                 .map_err(|err| registry_error_json(&err))?
                         };
-                        if target.protocol == ProviderProtocolFamily::TypeSafe
-                            && !moss_ai_protocol::url::is_typesafe_https_url(&target.effective_url)
-                        {
-                            return Err(http_json(
-                                400,
-                                failure(
-                                    "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 地址",
-                                    Some(json!({"error_code": "invalid_input"})),
-                                ),
-                            ));
-                        }
                         (
                             target.protocol,
                             target.effective_url.clone(),
@@ -1027,17 +1007,6 @@ impl ApiService {
                             draft.gateway_preset,
                             &draft.base_url,
                         );
-                        if draft.protocol == ProviderProtocolFamily::TypeSafe
-                            && !moss_ai_protocol::url::is_typesafe_https_url(&url)
-                        {
-                            return Err(http_json(
-                                400,
-                                failure(
-                                    "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 地址",
-                                    Some(json!({"error_code": "invalid_input"})),
-                                ),
-                            ));
-                        }
                         if let Err(err) =
                             verify_draft_outbound_url(draft.protocol, &url, &forbid_ports)
                         {
@@ -1705,13 +1674,6 @@ where
     match protocol {
         ProviderProtocolFamily::TypeSafe => {
             let probe_url = provider_test_endpoint(protocol, gateway_preset, base_url);
-            if !moss_ai_protocol::url::is_typesafe_https_url(&probe_url) {
-                return Err(RefreshFetchError::Registry(
-                    ProviderRegistryError::InvalidInput(
-                        "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 地址".into(),
-                    ),
-                ));
-            }
             let _ = verify_hop(&probe_url)?;
             Ok((typesafe_preset_model_entries(), false))
         }

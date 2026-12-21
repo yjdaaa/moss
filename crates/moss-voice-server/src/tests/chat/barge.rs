@@ -495,27 +495,64 @@ fn realtime_barge_thinking_continuation_merges_short_follow_up_and_gates_tools()
 /// 回答播到一半被插话：先暂停，此时还在生成的这一轮后面才要发起的工具调用必须停住——
 /// 插话确认是真打断就一次都不执行；只是附和就接着说完并照常执行一次。
 fn assert_paused_answer_tool_gate_after_barge(barge_text: &str, expected_calls: usize) {
+    struct GatedLlm {
+        release_tool_call: Arc<tokio::sync::Notify>,
+        tool_call_sent: Arc<std::sync::atomic::AtomicBool>,
+        round: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Llm for GatedLlm {
+        fn chat<'a>(
+            &'a self,
+            _messages: &'a [ChatMessage],
+            _tools: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            let round = self
+                .round
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let release = self.release_tool_call.clone();
+            let sent = self.tool_call_sent.clone();
+            Box::pin(async move {
+                if round == 0 {
+                    // 先吐出两句进入播放，再等会话确认“已暂停播放并关闭闸门”后才返回工具调用，
+                    // 避免依赖固定 wall-clock sleep 导致高负载 CI 上工具调用抢在暂停之前返回。
+                    let _ = deltas.send("第一句。".to_owned());
+                    let _ = deltas.send("第二句。".to_owned());
+                    release.notified().await;
+                    sent.store(true, std::sync::atomic::Ordering::Release);
+                    Ok(LlmReply {
+                        text: "第一句。第二句。".into(),
+                        tool_calls: vec![ToolCall::new("call-get_time", "get_time", "{}")],
+                        usage: None,
+                    })
+                } else {
+                    let _ = deltas.send("好。".to_owned());
+                    Ok(LlmReply {
+                        text: "好。".into(),
+                        tool_calls: Vec::new(),
+                        usage: None,
+                    })
+                }
+            })
+        }
+    }
+
     let asr = Arc::new(FakeAsr {
         replies: Mutex::new(VecDeque::from([Ok("讲故事".into()), Ok(barge_text.into())])),
         ..Default::default()
     });
-    let llm = Arc::new(FakeLlm {
-        rounds: Mutex::new(VecDeque::from([
-            // 三句话慢慢吐出，最后才要调工具：暂停发生在工具调用之前
-            Round::Reply {
-                deltas: vec!["第一句。", "第二句。", "第三句。"],
-                calls: vec![ToolCall::new("call-get_time", "get_time", "{}")],
-                delay_ms: 700,
-            },
-            say(&["好。"]),
-            say(&["好。"]),
-        ])),
-        ..Default::default()
+    let release_tool_call = Arc::new(tokio::sync::Notify::new());
+    let tool_call_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let llm = Arc::new(GatedLlm {
+        release_tool_call: release_tool_call.clone(),
+        tool_call_sent: tool_call_sent.clone(),
+        round: std::sync::atomic::AtomicUsize::new(0),
     });
     let tools = Arc::new(FakeTools::default());
     let conversation = Conversation::new(
         asr.clone(),
-        llm.clone(),
+        llm,
         Arc::new(LongTts),
         tools.clone(),
         ConversationSettings::default(),
@@ -535,19 +572,41 @@ fn assert_paused_answer_tool_gate_after_barge(barge_text: &str, expected_calls: 
         registry.clone(),
     )
     .unwrap();
+    // 提前编好人声与静音帧，避免调试构建下 Opus 编码耗时挤占时序窗口。
+    let barge_voice = uplink(&tone(UP, 500.0, 600, 8000.0));
+    let barge_silence = uplink(&silence(UP, 500));
+
     let mut device = chat_device(&server, &registry, 1);
     begin(&mut device, "realtime");
     first_frame(&mut device);
+    // 跳过开播后 300ms 的插话保护期。
     std::thread::sleep(Duration::from_millis(350));
-    // 插话说得长一些：约 0.4 秒时已暂停，约 1.6 秒后才判停识别——第一轮的工具调用（约 2.1 秒）
-    // 恰好落在“已暂停、还没决定”的窗口里
-    let mut barge = tone(UP, 500.0, 1200, 8000.0);
-    barge.extend(silence(UP, 500));
-    // 按真实时间逐帧上传（一次发完会让暂停与判定只隔几毫秒，测不到中间的窗口）
-    for frame in uplink(&barge) {
-        send_audio(&mut device, 1, std::slice::from_ref(&frame));
-        std::thread::sleep(Duration::from_millis(60));
-    }
+    send_audio(&mut device, 1, &barge_voice);
+    wait_until("插话触发暂停播放并关闭第一轮闸门", || {
+        server
+            .status()
+            .events
+            .iter()
+            .any(|event| event.text.starts_with("听到插话，先暂停播放"))
+    });
+    assert!(
+        tools.calls.lock().unwrap().is_empty(),
+        "插话“{barge_text}”刚暂停播放时不应已执行工具"
+    );
+
+    // 确认已处于“已暂停、还没决定”窗口后，再放行第一轮的工具调用并观察其必须被闸门拦住。
+    release_tool_call.notify_one();
+    wait_until("第一轮大模型已返回工具调用", || {
+        tool_call_sent.load(std::sync::atomic::Ordering::Acquire)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        tools.calls.lock().unwrap().is_empty(),
+        "插话“{barge_text}”尚未判定前，被暂停回答不应执行工具调用"
+    );
+
+    // 送入静音判停，完成插话识别与打断/附和判定。
+    send_audio(&mut device, 1, &barge_silence);
     let deadline = Instant::now() + Duration::from_secs(8);
     while asr.heard.lock().unwrap().len() < 2 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
@@ -560,9 +619,13 @@ fn assert_paused_answer_tool_gate_after_barge(barge_text: &str, expected_calls: 
         wait_until("附和插话恢复后执行原计划工具调用", || {
             tools.calls.lock().unwrap().len() >= expected_calls
         });
+    } else {
+        wait_until("打断插话判定完成并中止原回答", || {
+            interrupted(&server)
+        });
     }
-    // 保留完整 3000ms 负向观察窗：打断分支确认零执行，附和分支确认仅执行一次绝不重复执行。
-    std::thread::sleep(Duration::from_millis(3000));
+    // 保留负向观察窗：打断分支确认零执行，附和分支确认仅执行一次绝不重复执行。
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
         tools.calls.lock().unwrap().len(),
         expected_calls,

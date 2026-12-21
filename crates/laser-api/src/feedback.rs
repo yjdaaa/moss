@@ -288,10 +288,9 @@ fn call_jev_capture(
     let local = is_local_jev_endpoint(endpoint);
     let service = if local {
         "本机 Jev 服务"
-    } else if is_typesafe_https_url(endpoint) {
-        "TypeSafe"
     } else {
-        "OpenRouter"
+        OfficialCloudJevOrigin::from_url(endpoint)
+            .map_or("OpenRouter", OfficialCloudJevOrigin::provider_label)
     };
     let timeout_secs = if local { 12 } else { 5 };
     let timeout = std::time::Duration::from_secs(timeout_secs);
@@ -355,14 +354,12 @@ fn decision_source(used_local_jev: bool) -> &'static str {
     }
 }
 
+use laser_runtime::jev_feedback::OfficialCloudJevOrigin;
+pub(crate) use laser_runtime::jev_feedback::parsed_voice_jev_profiles_checked;
 #[cfg(test)]
 use laser_runtime::jev_feedback::{
-    has_reusable_openrouter_llm_profile as can_reuse_openrouter_llm_key,
-    is_valid_openrouter_jev_model, local_jev_upstream_model,
-};
-pub(crate) use laser_runtime::jev_feedback::{
-    is_official_cloud_jev_url, is_openrouter_https_url, is_typesafe_https_url,
-    parsed_voice_jev_profiles_checked,
+    has_reusable_openrouter_llm_profile as can_reuse_openrouter_llm_key, is_openrouter_https_url,
+    local_jev_upstream_model,
 };
 
 /// 唯一真源：`/api/jev/status` 展示与 `/api/settings` 写/删 `jev_api_key` 实际操作的目标源站与条目。
@@ -393,15 +390,17 @@ pub(crate) fn jev_key_write_target(
     laser_runtime::SchemaError,
 > {
     let (profiles, active_id) = parsed_voice_jev_profiles_checked(settings)?;
-    let active_official = active_id
+    let target = match active_id
         .as_deref()
         .and_then(|aid| profiles.iter().find(|p| p.id == aid))
-        .filter(|p| is_official_cloud_jev_url(&p.url));
-    let target = match active_official {
-        Some(prof) if is_typesafe_https_url(&prof.url) => {
+        .and_then(|p| p.origin.official().map(|origin| (p, origin)))
+    {
+        Some((prof, OfficialCloudJevOrigin::TypeSafe)) => {
             JevKeyWriteTarget::TypeSafe(prof.id.clone())
         }
-        Some(prof) => JevKeyWriteTarget::OpenRouter(Some(prof.id.clone())),
+        Some((prof, OfficialCloudJevOrigin::OpenRouter)) => {
+            JevKeyWriteTarget::OpenRouter(Some(prof.id.clone()))
+        }
         None => JevKeyWriteTarget::OpenRouter(None),
     };
     Ok((target, profiles))
@@ -444,14 +443,14 @@ fn openrouter_feedback_jev_model<'a>(
         Some(aid) => profiles
             .iter()
             .find(|p| p.id == aid)
-            .is_none_or(|p| is_openrouter_https_url(&p.url)),
+            .is_none_or(|p| p.origin.is_openrouter()),
         None => true,
     };
     if !active_cloud_is_openrouter {
         return JEV_MODEL;
     }
     match raw_jev_model {
-        Some(m) if is_valid_openrouter_jev_model(m) => m,
+        Some(m) if OfficialCloudJevOrigin::OpenRouter.validate_model(m).is_ok() => m,
         _ => JEV_MODEL,
     }
 }

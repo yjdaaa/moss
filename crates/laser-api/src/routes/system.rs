@@ -1161,7 +1161,7 @@ impl ApiService {
                                         let mut matched = None;
                                         if let Some(ref prev) = old_key {
                                             for prof in &jev_profiles {
-                                                if feedback::is_openrouter_https_url(&prof.url)
+                                                if prof.origin.allows_legacy_global_jev_key()
                                                     && db
                                                         .get_secret(&format!(
                                                             "voice.jev.profile.{}",
@@ -1179,7 +1179,7 @@ impl ApiService {
                                         matched.or_else(|| {
                                             jev_profiles
                                                 .iter()
-                                                .find(|p| feedback::is_openrouter_https_url(&p.url))
+                                                .find(|p| p.origin.allows_legacy_global_jev_key())
                                                 .map(|p| p.id.clone())
                                         })
                                     }
@@ -1275,7 +1275,7 @@ impl ApiService {
                                 let mut matched_any = false;
                                 if let Some(ref prev) = old_key {
                                     for prof in &jev_profiles {
-                                        if feedback::is_openrouter_https_url(&prof.url)
+                                        if prof.origin.allows_legacy_global_jev_key()
                                             && db
                                                 .get_secret(&format!(
                                                     "voice.jev.profile.{}",
@@ -1296,7 +1296,7 @@ impl ApiService {
                                 if !matched_any
                                     && let Some(first_or) = jev_profiles
                                         .iter()
-                                        .find(|p| feedback::is_openrouter_https_url(&p.url))
+                                        .find(|p| p.origin.allows_legacy_global_jev_key())
                                 {
                                     changes
                                         .push((format!("voice.jev.profile.{}", first_or.id), None));

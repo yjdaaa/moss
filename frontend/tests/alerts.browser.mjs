@@ -157,6 +157,7 @@ try {
     `精简顶栏下醒目横幅不得遮挡急停按钮（alertTop=${compactClearance.alertTop}, estopBottom=${compactClearance.estopBottom}）`,
   );
   await page.locator("#top-compact-toggle").click();
+  await page.locator(".ob-top:not(.ob-top--compact)").waitFor();
   // 窄屏（<= 900px 顶部静态导航行在 .ob-top 上方，<= 760px 顶栏状态胶囊折入第二行）：非紧凑、滚动为 0 时横幅在顶栏下方且绝不与 #nav-estop 相交
   for (const vp of [
     { width: 800, height: 900 },
@@ -164,7 +165,22 @@ try {
   ]) {
     await page.setViewportSize(vp);
     await page.evaluate(() => window.scrollTo(0, 0));
-    await flushUi();
+    // context.clock.install() 会把 window.requestAnimationFrame 换成假定时器，flushUi() 不等价于浏览器真实渲染帧；
+    // 用 Playwright waitForFunction 等待真实视口尺寸、顶栏过渡结束与 --ob-top-bottom 同步（与 Navbar.jsx 同一口径），再做断言。
+    await page.waitForFunction(
+      (expectedWidth) => {
+        const topEl = document.querySelector(".ob-top");
+        if (!topEl || window.innerWidth !== expectedWidth) return false;
+        const runningTransitions = topEl
+          .getAnimations()
+          .some((anim) => anim instanceof CSSTransition && anim.playState === "running");
+        if (runningTransitions) return false;
+        const expectedBottom = `${Math.max(0, Math.ceil(topEl.getBoundingClientRect().bottom))}px`;
+        return document.documentElement.style.getPropertyValue("--ob-top-bottom") === expectedBottom;
+      },
+      vp.width,
+      { timeout: 5_000 },
+    );
     const narrowCheck = await page.evaluate(() => {
       const topEl = document.querySelector(".ob-top");
       const alertRect = document.querySelector("#alert-stack .alert-card")?.getBoundingClientRect();

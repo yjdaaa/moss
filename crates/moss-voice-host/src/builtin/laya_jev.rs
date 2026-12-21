@@ -1038,32 +1038,15 @@ impl BuiltinVoice {
         Ok(())
     }
 
-    fn validate_cloud_jev_model_for_endpoint(
-        decisions_url: &str,
-        model: &str,
-    ) -> Result<(), String> {
-        if moss_ai_protocol::url::is_typesafe_https_url(decisions_url)
-            && !laser_runtime::jev_feedback::is_valid_typesafe_jev_model(model)
-        {
-            return Err("TypeSafe 官方直连模型名须以 jev- 开头（例如 jev-latest）".into());
-        }
-        if moss_ai_protocol::url::is_openrouter_https_url(decisions_url)
-            && !laser_runtime::jev_feedback::is_valid_openrouter_jev_model(model)
-        {
-            return Err(
-                "OpenRouter 官方地址模型名须以 typesafe/jev- 开头（例如 typesafe/jev-1.14）".into(),
-            );
-        }
-        Ok(())
-    }
-
     fn missing_cloud_jev_key_message(decisions_url: &str) -> &'static str {
-        if moss_ai_protocol::url::is_typesafe_https_url(decisions_url) {
-            "请填写 TypeSafe API Key"
-        } else if moss_ai_protocol::url::is_openrouter_https_url(decisions_url) {
-            "请填写 OpenRouter API Key"
-        } else {
-            "请填写 Jev API Key"
+        match laser_runtime::jev_feedback::OfficialCloudJevOrigin::from_url(decisions_url) {
+            Some(laser_runtime::jev_feedback::OfficialCloudJevOrigin::TypeSafe) => {
+                "请填写 TypeSafe API Key"
+            }
+            Some(laser_runtime::jev_feedback::OfficialCloudJevOrigin::OpenRouter) => {
+                "请填写 OpenRouter API Key"
+            }
+            None => "请填写 Jev API Key",
         }
     }
 
@@ -1074,17 +1057,18 @@ impl BuiltinVoice {
         candidate_pid: Option<&str>,
         decisions_url: &str,
     ) -> Result<Option<String>, CenterError> {
-        let is_official_ts = moss_ai_protocol::url::is_typesafe_https_url(decisions_url);
-        let is_official_or = moss_voice::models::is_openrouter_https_url(decisions_url);
+        use laser_runtime::jev_feedback::{CloudJevOrigin, OfficialCloudJevOrigin};
+        let target_origin = CloudJevOrigin::classify(decisions_url);
         let target_models_url = moss_voice::models::jev_models_list_url(decisions_url);
         let same_jev_origin = |url: &str| -> bool {
-            if is_official_ts {
-                moss_ai_protocol::url::is_typesafe_https_url(url)
-            } else if is_official_or {
-                moss_voice::models::is_openrouter_https_url(url)
-            } else {
-                !target_models_url.is_empty()
-                    && moss_voice::models::jev_models_list_url(url) == target_models_url
+            match target_origin {
+                CloudJevOrigin::Official(official) => {
+                    OfficialCloudJevOrigin::from_url(url) == Some(official)
+                }
+                CloudJevOrigin::CustomRelay => {
+                    !target_models_url.is_empty()
+                        && moss_voice::models::jev_models_list_url(url) == target_models_url
+                }
             }
         };
         let legacy_jev_set = db
@@ -1119,9 +1103,10 @@ impl BuiltinVoice {
             }
         }
         // TypeSafe 官方直连严禁回退 OpenRouter jev_api_key 或任何大模型密钥
-        if is_official_ts {
+        if target_origin.is_typesafe() {
             return Ok(None);
         }
+        let is_official_or = target_origin.is_openrouter();
         if is_official_or
             && jev_list.is_empty()
             && let Some(own) = db
@@ -1137,7 +1122,7 @@ impl BuiltinVoice {
                 continue;
             }
             let same_origin = if is_official_or {
-                moss_voice::models::is_openrouter_https_url(&prof.provider.url)
+                CloudJevOrigin::classify(&prof.provider.url).is_openrouter()
             } else {
                 !target_models_url.is_empty()
                     && moss_voice::models::models_list_url(&prof.provider.url) == target_models_url
@@ -1186,8 +1171,13 @@ impl BuiltinVoice {
                 .map(|p| p.url.clone())
                 .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned()),
         };
-        Self::validate_cloud_jev_model_for_endpoint(&decisions_url, &model)
-            .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
+        if let Some(origin) =
+            laser_runtime::jev_feedback::OfficialCloudJevOrigin::from_url(&decisions_url)
+        {
+            origin
+                .validate_model(&model)
+                .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
+        }
         let candidate_pid = input
             .get("profile_id")
             .and_then(Value::as_str)
@@ -1239,7 +1229,7 @@ impl BuiltinVoice {
                 .map(|p| p.url.clone())
                 .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned()),
         };
-        if moss_ai_protocol::url::is_typesafe_https_url(&decisions_url) {
+        if laser_runtime::jev_feedback::CloudJevOrigin::classify(&decisions_url).is_typesafe() {
             return Ok(serde_json::json!({
                 "section": "jev",
                 "ok": true,
@@ -1369,8 +1359,10 @@ impl BuiltinVoice {
             }
             return Ok(());
         }
-        Self::validate_cloud_jev_model_for_endpoint(&decisions_url, &model)
-            .map_err(|msg| invalid(&msg))?;
+        let target_origin = laser_runtime::jev_feedback::CloudJevOrigin::classify(&decisions_url);
+        if let Some(origin) = target_origin.official() {
+            origin.validate_model(&model).map_err(invalid)?;
+        }
         let typed_key = obj
             .get("api_key")
             .and_then(Value::as_str)
@@ -1395,7 +1387,7 @@ impl BuiltinVoice {
         {
             return Ok(());
         }
-        if moss_ai_protocol::url::is_typesafe_https_url(&decisions_url) {
+        if target_origin.is_typesafe() {
             return Err(invalid(Self::missing_cloud_jev_key_message(&decisions_url)));
         }
         let plan = builtin::plan_save(
@@ -1405,11 +1397,11 @@ impl BuiltinVoice {
         )
         .map_err(|message| invalid(&message))?;
         let target_models_url = moss_voice::models::jev_models_list_url(&decisions_url);
-        let is_official_or = moss_voice::models::is_openrouter_https_url(&decisions_url);
+        let is_official_or = target_origin.is_openrouter();
         let next_same_origin_llm = plan.models.llm.as_ref().is_some_and(|p| {
             p.kind == ProviderKind::Openai
                 && if is_official_or {
-                    moss_voice::models::is_openrouter_https_url(&p.url)
+                    laser_runtime::jev_feedback::CloudJevOrigin::classify(&p.url).is_openrouter()
                 } else {
                     !target_models_url.is_empty()
                         && moss_voice::models::models_list_url(&p.url) == target_models_url
@@ -1491,7 +1483,10 @@ impl BuiltinVoice {
                     let deleted_was_openrouter = jev_profiles
                         .iter()
                         .find(|p| p.id == del_id)
-                        .is_some_and(|p| moss_voice::models::is_openrouter_https_url(&p.url));
+                        .is_some_and(|p| {
+                            laser_runtime::jev_feedback::CloudJevOrigin::classify(&p.url)
+                                .allows_legacy_global_jev_key()
+                        });
                     let before_len = jev_profiles.len();
                     jev_profiles.retain(|p| p.id != del_id);
                     if jev_profiles.len() == before_len {
@@ -1506,7 +1501,9 @@ impl BuiltinVoice {
                     let was_local =
                         moss_voice::settings::is_local_jev_model(&snapshot.builtin_local.jev_model);
                     if let Some(next_active) = cloud.active() {
-                        if moss_voice::models::is_openrouter_https_url(&next_active.url) {
+                        if laser_runtime::jev_feedback::CloudJevOrigin::classify(&next_active.url)
+                            .allows_legacy_global_jev_key()
+                        {
                             let mirrored_secret = super::settings::jev_profile_secret_locked(
                                 &db,
                                 &next_active.id,
@@ -1515,11 +1512,10 @@ impl BuiltinVoice {
                             )?;
                             changes.push(("jev_api_key".into(), mirrored_secret));
                         } else if deleted_was_openrouter {
-                            let fallback_or_secret = match cloud
-                                .profiles
-                                .iter()
-                                .find(|p| moss_voice::models::is_openrouter_https_url(&p.url))
-                            {
+                            let fallback_or_secret = match cloud.profiles.iter().find(|p| {
+                                laser_runtime::jev_feedback::CloudJevOrigin::classify(&p.url)
+                                    .allows_legacy_global_jev_key()
+                            }) {
                                 Some(or_prof) => super::settings::jev_profile_secret_locked(
                                     &db,
                                     &or_prof.id,
@@ -1655,7 +1651,8 @@ impl BuiltinVoice {
                                 .iter()
                                 .find(|p| p.id == target_id)
                                 .is_none_or(|p| {
-                                    moss_voice::models::is_openrouter_https_url(&p.url)
+                                    laser_runtime::jev_feedback::CloudJevOrigin::classify(&p.url)
+                                        .allows_legacy_global_jev_key()
                                 });
                             changes.push((
                                 moss_voice::settings::jev_profile_secret_name(&target_id),
@@ -1741,8 +1738,13 @@ impl BuiltinVoice {
                                         moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned()
                                     }),
                             };
-                            Self::validate_cloud_jev_model_for_endpoint(&decisions_url, &model)
-                                .map_err(|msg| invalid(&msg))?;
+                            if let Some(origin) =
+                                laser_runtime::jev_feedback::OfficialCloudJevOrigin::from_url(
+                                    &decisions_url,
+                                )
+                            {
+                                origin.validate_model(&model).map_err(invalid)?;
+                            }
                             let final_key = if !typed_key.is_empty() {
                                 typed_key.to_owned()
                             } else {
@@ -1760,10 +1762,14 @@ impl BuiltinVoice {
                                 .iter()
                                 .find(|p| p.id == target_id)
                                 .is_some_and(|p| {
-                                    moss_voice::models::is_openrouter_https_url(&p.url)
+                                    laser_runtime::jev_feedback::CloudJevOrigin::classify(&p.url)
+                                        .allows_legacy_global_jev_key()
                                 });
                             let target_now_openrouter =
-                                moss_voice::models::is_openrouter_https_url(&decisions_url);
+                                laser_runtime::jev_feedback::CloudJevOrigin::classify(
+                                    &decisions_url,
+                                )
+                                .allows_legacy_global_jev_key();
                             if let Some(slot) = jev_profiles.iter_mut().find(|p| p.id == target_id)
                             {
                                 slot.name = name;
@@ -1803,7 +1809,9 @@ impl BuiltinVoice {
                                 .find(|p| p.id == chosen_active)
                                 .map(|p| p.url.clone())
                                 .unwrap_or_default();
-                            if moss_voice::models::is_openrouter_https_url(&chosen_url) {
+                            if laser_runtime::jev_feedback::CloudJevOrigin::classify(&chosen_url)
+                                .allows_legacy_global_jev_key()
+                            {
                                 let active_secret = if chosen_active == target_id {
                                     Some(final_key)
                                 } else {
@@ -1817,10 +1825,10 @@ impl BuiltinVoice {
                                 changes.push(("jev_api_key".into(), active_secret));
                             } else if target_was_openrouter && !target_now_openrouter {
                                 // 原官方 OpenRouter 条目被改址为自定义中转：改用剩余官方 OpenRouter 条目的密钥，或清空遗留的旧 jev_api_key
-                                let fallback_or_secret = match jev_profiles
-                                    .iter()
-                                    .find(|p| moss_voice::models::is_openrouter_https_url(&p.url))
-                                {
+                                let fallback_or_secret = match jev_profiles.iter().find(|p| {
+                                    laser_runtime::jev_feedback::CloudJevOrigin::classify(&p.url)
+                                        .allows_legacy_global_jev_key()
+                                }) {
                                     Some(or_prof) => super::settings::jev_profile_secret_locked(
                                         &db,
                                         &or_prof.id,

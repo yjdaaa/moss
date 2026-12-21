@@ -8,7 +8,7 @@ use moss_ai_protocol::registry::{
     RegistryLifecycleState, SlotBinding, SlotExtras, validate_provider_id,
 };
 use moss_ai_protocol::ssrf::is_loopback_host;
-use moss_ai_protocol::url::compute_effective_request_scope;
+use moss_ai_protocol::url::{compute_effective_request_scope, is_typesafe_https_url};
 
 use crate::db::RuntimeDb;
 
@@ -161,6 +161,12 @@ pub fn verify_effective_url_and_load_secret(
     }
     let actual_scope = compute_effective_request_scope(provider.protocol, effective_request_url)
         .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
+
+    if provider.protocol == ProviderProtocolFamily::TypeSafe
+        && !is_typesafe_https_url(effective_request_url)
+    {
+        return Err(ProviderRegistryError::EffectiveUrlScopeMismatch);
+    }
 
     check_not_self_loopback_port(&actual_scope, forbid_self_ports)?;
 
@@ -439,6 +445,12 @@ pub fn verify_draft_outbound_url(
     {
         return Err(ProviderRegistryError::InvalidInput(
             "本机聚合网关（local_gateway）仅允许本机回环地址".into(),
+        ));
+    }
+    if protocol == ProviderProtocolFamily::TypeSafe && !is_typesafe_https_url(effective_request_url)
+    {
+        return Err(ProviderRegistryError::InvalidInput(
+            "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 源站".into(),
         ));
     }
     check_not_self_loopback_port(&scope, forbid_self_ports)?;

@@ -365,6 +365,10 @@ impl laser_device::DeviceTransport for SharedRealtimeOnlyTransport {
     fn is_estop_latched(&self) -> bool {
         self.inner.is_estop_latched()
     }
+
+    fn is_peer_closed(&self) -> bool {
+        self.inner.is_peer_closed()
+    }
 }
 
 /// 网络目标 `try_lock` 未拿到 `target_open_mutex` 时另开回退急停通道的包装：
@@ -420,6 +424,10 @@ impl laser_device::DeviceTransport for FallbackEstopTransport {
 
     fn is_estop_latched(&self) -> bool {
         self.inner.is_estop_latched()
+    }
+
+    fn is_peer_closed(&self) -> bool {
+        self.inner.is_peer_closed()
     }
 }
 
@@ -494,6 +502,10 @@ impl laser_device::DeviceTransport for UncertainBannerTrackingTransport {
 
     fn is_estop_latched(&self) -> bool {
         self.inner.is_estop_latched()
+    }
+
+    fn is_peer_closed(&self) -> bool {
+        self.inner.is_peer_closed()
     }
 }
 

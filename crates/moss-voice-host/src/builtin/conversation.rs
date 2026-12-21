@@ -2083,34 +2083,16 @@ impl BuiltinVoice {
                 let active_jev_url = moss_voice::models::normalize_jev_decisions_url(&raw_jev_url)
                     .unwrap_or_else(|_| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
                 let effective_model =
-                    if moss_ai_protocol::url::is_typesafe_https_url(&active_jev_url) {
-                        if laser_runtime::jev_feedback::is_valid_typesafe_jev_model(&jev_model) {
-                            jev_model
-                        } else if let Some(m) = active_profile
-                            .as_ref()
-                            .map(|p| p.model.as_str())
-                            .filter(|m| laser_runtime::jev_feedback::is_valid_typesafe_jev_model(m))
-                        {
-                            m.to_owned()
-                        } else {
-                            laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.to_owned()
-                        }
-                    } else if moss_ai_protocol::url::is_openrouter_https_url(&active_jev_url) {
-                        if laser_runtime::jev_feedback::is_valid_openrouter_jev_model(&jev_model) {
-                            jev_model
-                        } else if let Some(m) = active_profile
-                            .as_ref()
-                            .map(|p| p.model.as_str())
-                            .filter(|m| {
-                                laser_runtime::jev_feedback::is_valid_openrouter_jev_model(m)
-                            })
-                        {
-                            m.to_owned()
-                        } else {
-                            moss_voice::settings::default_jev_model()
-                        }
-                    } else {
-                        jev_model
+                    match laser_runtime::jev_feedback::OfficialCloudJevOrigin::from_url(
+                        &active_jev_url,
+                    ) {
+                        Some(origin) => origin
+                            .resolve_model_or_default(
+                                Some(&jev_model),
+                                active_profile.as_ref().map(|p| p.model.as_str()),
+                            )
+                            .into_string(),
+                        None => jev_model,
                     };
                 let label = jev_ready.then(|| format!("Jev:{effective_model}"));
                 let expected_jev_url = active_jev_url.clone();

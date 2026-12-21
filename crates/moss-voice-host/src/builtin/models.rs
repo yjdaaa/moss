@@ -659,7 +659,9 @@ impl BuiltinVoice {
                     .find(|p| p.id == *target_pid)
                     .ok_or_else(|| invalid("Jev：未找到指定的云端供应商配置"))?
                     .clone();
-                if moss_voice::models::is_openrouter_https_url(&prof.url) {
+                if laser_runtime::jev_feedback::CloudJevOrigin::classify(&prof.url)
+                    .allows_legacy_global_jev_key()
+                {
                     let mirrored_secret = super::settings::jev_profile_secret_locked(
                         &db,
                         target_pid,

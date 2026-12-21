@@ -496,19 +496,27 @@ fn n190_jev_decisions_and_models_list_urls_match_openrouter_and_custom_relays() 
 
 #[test]
 fn typesafe_jev_url_normalization_models_listing_and_model_validation() {
-    assert!(is_typesafe_https_url("https://api.typesafe.ai"));
-    assert!(is_typesafe_https_url(
-        "https://api.typesafe.ai/v1/systemone"
-    ));
-    assert!(!is_typesafe_https_url(
-        "http://api.typesafe.ai/v1/systemone"
-    ));
-    assert!(!is_typesafe_https_url(
-        "https://api.typesafe.ai:8443/v1/systemone"
-    ));
-    assert!(!is_typesafe_https_url(
-        "https://openrouter.ai/api/alpha/decisions"
-    ));
+    use laser_runtime::jev_feedback::OfficialCloudJevOrigin;
+    assert_eq!(
+        OfficialCloudJevOrigin::from_url("https://api.typesafe.ai"),
+        Some(OfficialCloudJevOrigin::TypeSafe)
+    );
+    assert_eq!(
+        OfficialCloudJevOrigin::from_url("https://api.typesafe.ai/v1/systemone"),
+        Some(OfficialCloudJevOrigin::TypeSafe)
+    );
+    assert_ne!(
+        OfficialCloudJevOrigin::from_url("http://api.typesafe.ai/v1/systemone"),
+        Some(OfficialCloudJevOrigin::TypeSafe)
+    );
+    assert_ne!(
+        OfficialCloudJevOrigin::from_url("https://api.typesafe.ai:8443/v1/systemone"),
+        Some(OfficialCloudJevOrigin::TypeSafe)
+    );
+    assert_eq!(
+        OfficialCloudJevOrigin::from_url("https://openrouter.ai/api/alpha/decisions"),
+        Some(OfficialCloudJevOrigin::OpenRouter)
+    );
 
     // TypeSafe 官方地址必须补全为 /v1/systemone（绝不拼成 /api/alpha/decisions 或 /decisions）
     for raw in [

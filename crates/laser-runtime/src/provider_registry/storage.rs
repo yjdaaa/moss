@@ -303,6 +303,12 @@ pub(crate) fn evaluate_registry_lifecycle_conn(
     let provider_ids: HashSet<&str> = providers.iter().map(|p| p.id.as_str()).collect();
     // 校验所有供应商基础地址派生出的 binding_scope 与落盘字段一致（防篡改单列）
     for p in &providers {
+        if p.protocol == ProviderProtocolFamily::TypeSafe && !is_typesafe_https_url(&p.base_url) {
+            return Err(ProviderRegistryError::CorruptedOrInconsistent(format!(
+                "供应商 {}（TypeSafe）的 base_url 不是官方 https://api.typesafe.ai 源站",
+                p.id
+            )));
+        }
         let recomputed = compute_binding_scope(p.protocol, &p.base_url).map_err(|_| {
             ProviderRegistryError::CorruptedOrInconsistent(format!(
                 "供应商 {} 的 base_url 无法通过规范化校验",
@@ -498,6 +504,19 @@ fn validate_provider_fields(
                 ));
             }
             Some(gateway_preset.unwrap_or(LocalGatewayPreset::CustomLoopback))
+        }
+        ProviderProtocolFamily::TypeSafe => {
+            if !is_typesafe_https_url(&trimmed_url) {
+                return Err(ProviderRegistryError::InvalidInput(
+                    "TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 源站".into(),
+                ));
+            }
+            if gateway_preset.is_some() {
+                return Err(ProviderRegistryError::InvalidInput(
+                    "仅 local_gateway 协议族允许设置 gateway_preset".into(),
+                ));
+            }
+            None
         }
         _ => {
             if gateway_preset.is_some() {
@@ -1082,25 +1101,14 @@ pub fn set_slot_binding(
                                     .into(),
                             ));
                         }
-                        if !crate::jev_feedback::is_valid_openrouter_jev_model(&valid_model) {
-                            return Err(ProviderRegistryError::InvalidInput(
-                                "加工反馈云端模型必须为官方 typesafe/jev-* 版本".into(),
-                            ));
-                        }
+                        crate::jev_feedback::OfficialCloudJevOrigin::OpenRouter
+                            .validate_model(&valid_model)
+                            .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
                     }
                     ProviderProtocolFamily::TypeSafe => {
-                        if !is_typesafe_https_url(&provider.base_url) {
-                            return Err(ProviderRegistryError::InvalidInput(
-                                "加工反馈槽位（laser_feedback）TypeSafe 直连仅允许官方 https://api.typesafe.ai 源站"
-                                    .into(),
-                            ));
-                        }
-                        if !crate::jev_feedback::is_valid_typesafe_jev_model(&valid_model) {
-                            return Err(ProviderRegistryError::InvalidInput(
-                                "加工反馈 TypeSafe 直连模型必须为官方 jev-* 版本（如 jev-latest）"
-                                    .into(),
-                            ));
-                        }
+                        crate::jev_feedback::OfficialCloudJevOrigin::TypeSafe
+                            .validate_model(&valid_model)
+                            .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
                     }
                     _ => {
                         return Err(ProviderRegistryError::InvalidInput(
@@ -1119,18 +1127,9 @@ pub fn set_slot_binding(
                 if slot_kind == ModelSlotKind::VoiceJev
                     && provider.protocol == ProviderProtocolFamily::TypeSafe
                 {
-                    if !is_typesafe_https_url(&provider.base_url) {
-                        return Err(ProviderRegistryError::InvalidInput(
-                            "语音 Jev 槽位（voice_jev）TypeSafe 直连仅允许官方 https://api.typesafe.ai 源站"
-                                .into(),
-                        ));
-                    }
-                    if !crate::jev_feedback::is_valid_typesafe_jev_model(&valid_model) {
-                        return Err(ProviderRegistryError::InvalidInput(
-                            "语音 Jev TypeSafe 直连模型必须为官方 jev-* 版本（如 jev-latest）"
-                                .into(),
-                        ));
-                    }
+                    crate::jev_feedback::OfficialCloudJevOrigin::TypeSafe
+                        .validate_model(&valid_model)
+                        .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
                 }
                 if matches!(slot_kind, ModelSlotKind::VoiceTts | ModelSlotKind::VoiceAsr) {
                     if slot_kind == ModelSlotKind::VoiceAsr {

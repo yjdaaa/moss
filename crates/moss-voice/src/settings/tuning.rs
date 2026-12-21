@@ -78,8 +78,13 @@ pub fn validate_jev_model(raw: &str) -> Result<String, String> {
     if let Some(canonical) = canonical_local_jev_model(trimmed) {
         return Ok(canonical.to_owned());
     }
-    if laser_runtime::jev_feedback::is_valid_openrouter_jev_model(trimmed)
-        || laser_runtime::jev_feedback::is_valid_typesafe_jev_model(trimmed)
+    use laser_runtime::jev_feedback::OfficialCloudJevOrigin;
+    if OfficialCloudJevOrigin::OpenRouter
+        .validate_model(trimmed)
+        .is_ok()
+        || OfficialCloudJevOrigin::TypeSafe
+            .validate_model(trimmed)
+            .is_ok()
     {
         return Ok(trimmed.to_owned());
     }

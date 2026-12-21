@@ -29,10 +29,182 @@ pub const DEFAULT_JEV_ENDPOINT: &str = laser_contracts::OPENROUTER_DECISIONS_URL
 
 const MAX_PROFILES: usize = 16;
 
+/// 官方云端 Jev 源站枚举（单一真源：端点、模型规则与源站级密钥隔离策略）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfficialCloudJevOrigin {
+    OpenRouter,
+    TypeSafe,
+}
+
+/// 云端 Jev 源站分类（官方受控源站 vs 自定义中转）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudJevOrigin {
+    Official(OfficialCloudJevOrigin),
+    CustomRelay,
+}
+
+/// 经校验的非空官方云端 Jev 模型名（`typesafe/jev-*` 或 `jev-*`）。
+/// `id` 字段私有，只能通过 [`OfficialCloudJevOrigin::validate_model`] 或 `default_model` 构造。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedOfficialJevModel {
+    origin: OfficialCloudJevOrigin,
+    id: String,
+}
+
+impl ValidatedOfficialJevModel {
+    pub fn as_str(&self) -> &str {
+        &self.id
+    }
+
+    pub fn into_string(self) -> String {
+        self.id
+    }
+
+    pub const fn origin(&self) -> OfficialCloudJevOrigin {
+        self.origin
+    }
+}
+
+impl OfficialCloudJevOrigin {
+    pub fn from_url(url: &str) -> Option<Self> {
+        if is_typesafe_https_url(url) {
+            Some(Self::TypeSafe)
+        } else if is_openrouter_https_url(url) {
+            Some(Self::OpenRouter)
+        } else {
+            None
+        }
+    }
+
+    pub const fn provider_label(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "OpenRouter",
+            Self::TypeSafe => "TypeSafe",
+        }
+    }
+
+    pub const fn protocol_label(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "Decisions",
+            Self::TypeSafe => "SystemOne",
+        }
+    }
+
+    pub const fn decisions_url(self) -> &'static str {
+        match self {
+            Self::OpenRouter => OPENROUTER_DECISIONS_URL,
+            Self::TypeSafe => TYPESAFE_SYSTEMONE_URL,
+        }
+    }
+
+    pub const fn models_url(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "https://openrouter.ai/api/v1/models",
+            Self::TypeSafe => "https://api.typesafe.ai/v1/models",
+        }
+    }
+
+    pub fn default_model(self) -> ValidatedOfficialJevModel {
+        let id = match self {
+            Self::OpenRouter => DEFAULT_JEV_MODEL,
+            Self::TypeSafe => DEFAULT_TYPESAFE_JEV_MODEL,
+        };
+        ValidatedOfficialJevModel {
+            origin: self,
+            id: id.to_owned(),
+        }
+    }
+
+    pub fn validate_model(self, raw: &str) -> Result<ValidatedOfficialJevModel, &'static str> {
+        let trimmed = raw.trim();
+        let (prefix, err_msg) = match self {
+            Self::OpenRouter => (
+                "typesafe/jev-",
+                "OpenRouter 官方模型须以 typesafe/jev- 开头（如 typesafe/jev-1.14）",
+            ),
+            Self::TypeSafe => (
+                "jev-",
+                "TypeSafe 官方直连模型须以 jev- 开头（如 jev-latest，不带 typesafe/ 前缀）",
+            ),
+        };
+        let Some(suffix) = trimmed.strip_prefix(prefix) else {
+            return Err(err_msg);
+        };
+        if suffix.is_empty()
+            || trimmed.len() > 64
+            || suffix.contains("..")
+            || !suffix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err(err_msg);
+        }
+        Ok(ValidatedOfficialJevModel {
+            origin: self,
+            id: trimmed.to_owned(),
+        })
+    }
+
+    pub fn resolve_model_or_default(
+        self,
+        primary: Option<&str>,
+        secondary: Option<&str>,
+    ) -> ValidatedOfficialJevModel {
+        primary
+            .and_then(|raw| self.validate_model(raw).ok())
+            .or_else(|| secondary.and_then(|raw| self.validate_model(raw).ok()))
+            .unwrap_or_else(|| self.default_model())
+    }
+
+    pub const fn allows_legacy_global_jev_key(self) -> bool {
+        matches!(self, Self::OpenRouter)
+    }
+
+    pub const fn allows_openrouter_llm_key_reuse(self) -> bool {
+        matches!(self, Self::OpenRouter)
+    }
+}
+
+impl CloudJevOrigin {
+    pub fn classify(url: &str) -> Self {
+        match OfficialCloudJevOrigin::from_url(url) {
+            Some(origin) => Self::Official(origin),
+            None => Self::CustomRelay,
+        }
+    }
+
+    pub const fn official(self) -> Option<OfficialCloudJevOrigin> {
+        match self {
+            Self::Official(origin) => Some(origin),
+            Self::CustomRelay => None,
+        }
+    }
+
+    pub const fn is_official(self) -> bool {
+        matches!(self, Self::Official(_))
+    }
+
+    pub const fn is_openrouter(self) -> bool {
+        matches!(self, Self::Official(OfficialCloudJevOrigin::OpenRouter))
+    }
+
+    pub const fn is_typesafe(self) -> bool {
+        matches!(self, Self::Official(OfficialCloudJevOrigin::TypeSafe))
+    }
+
+    pub const fn allows_legacy_global_jev_key(self) -> bool {
+        match self {
+            Self::Official(origin) => origin.allows_legacy_global_jev_key(),
+            Self::CustomRelay => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedJevCloudProfile {
     pub id: String,
     pub url: String,
+    pub origin: CloudJevOrigin,
     pub model: String,
 }
 
@@ -194,46 +366,6 @@ impl JevFeedbackConfig {
     }
 }
 
-pub fn is_official_cloud_jev_url(raw: &str) -> bool {
-    is_openrouter_https_url(raw) || is_typesafe_https_url(raw)
-}
-
-pub fn is_valid_openrouter_jev_model(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    let Some(suffix) = trimmed.strip_prefix("typesafe/jev-") else {
-        return false;
-    };
-    !suffix.is_empty()
-        && trimmed.len() <= 64
-        && !suffix.contains("..")
-        && suffix
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-}
-
-pub fn is_valid_typesafe_jev_model(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    let Some(suffix) = trimmed.strip_prefix("jev-") else {
-        return false;
-    };
-    !suffix.is_empty()
-        && trimmed.len() <= 64
-        && !suffix.contains("..")
-        && suffix
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-}
-
-pub fn is_valid_cloud_jev_model_for_url(url: &str, model: &str) -> bool {
-    if is_typesafe_https_url(url) {
-        is_valid_typesafe_jev_model(model)
-    } else if is_openrouter_https_url(url) {
-        is_valid_openrouter_jev_model(model)
-    } else {
-        false
-    }
-}
-
 pub fn local_jev_upstream_model(raw: &str) -> Option<&'static str> {
     match canonical_local_jev_model(raw)? {
         LOCAL_LAYA_JEV_MODEL => Some("multilingual"),
@@ -374,9 +506,11 @@ pub fn parsed_voice_jev_profiles_checked(
             let model = expect_opt_str(obj, "model", &ctx, SchemaError::InvalidRecord)?
                 .unwrap_or("")
                 .to_owned();
+            let origin = CloudJevOrigin::classify(&url);
             profiles.push(ParsedJevCloudProfile {
                 id: id.to_owned(),
                 url,
+                origin,
                 model,
             });
         }
@@ -919,39 +1053,27 @@ where
                             reusable_openrouter_llm_key_available: false,
                         })
                     }
-                    ProviderProtocolFamily::OpenRouter => {
+                    ProviderProtocolFamily::OpenRouter | ProviderProtocolFamily::TypeSafe => {
+                        let origin = if target.outbound.protocol == ProviderProtocolFamily::TypeSafe
+                        {
+                            OfficialCloudJevOrigin::TypeSafe
+                        } else {
+                            OfficialCloudJevOrigin::OpenRouter
+                        };
+                        let source = match origin {
+                            OfficialCloudJevOrigin::TypeSafe => JevFeedbackSource::RegistryTypeSafe,
+                            OfficialCloudJevOrigin::OpenRouter => {
+                                JevFeedbackSource::RegistryOpenRouter
+                            }
+                        };
                         let key = target.outbound.api_key().map(str::to_owned);
-                        let valid_target = is_openrouter_https_url(&target.outbound.effective_url)
-                            && is_valid_openrouter_jev_model(&target.model_id)
-                            && key.is_some();
+                        let valid_target =
+                            origin.validate_model(&target.model_id).is_ok() && key.is_some();
                         Ok(JevFeedbackConfig {
                             enabled,
-                            source: JevFeedbackSource::RegistryOpenRouter,
+                            source,
                             endpoint: target.outbound.effective_url.clone(),
-                            provider: "OpenRouter",
-                            model: target.model_id.clone(),
-                            upstream_model: target.model_id,
-                            api_key: if valid_target { key } else { None },
-                            key_owner: JevKeyOwner::Registry,
-                            key_secret_name: None,
-                            configured: valid_target,
-                            unavailable_reason: (!valid_target).then_some(
-                                JevFeedbackUnavailableReason::RegistryProviderUnavailable,
-                            ),
-                            active_cloud_is_custom_relay: false,
-                            reusable_openrouter_llm_key_available: false,
-                        })
-                    }
-                    ProviderProtocolFamily::TypeSafe => {
-                        let key = target.outbound.api_key().map(str::to_owned);
-                        let valid_target = is_typesafe_https_url(&target.outbound.effective_url)
-                            && is_valid_typesafe_jev_model(&target.model_id)
-                            && key.is_some();
-                        Ok(JevFeedbackConfig {
-                            enabled,
-                            source: JevFeedbackSource::RegistryTypeSafe,
-                            endpoint: target.outbound.effective_url.clone(),
-                            provider: "TypeSafe",
+                            provider: origin.provider_label(),
                             model: target.model_id.clone(),
                             upstream_model: target.model_id,
                             api_key: if valid_target { key } else { None },
@@ -1032,10 +1154,14 @@ where
     let active_cloud = active_jev_id
         .as_deref()
         .and_then(|aid| jev_profiles.iter().find(|p| p.id == aid));
-    let active_cloud_is_custom_relay = match active_cloud {
-        Some(prof) => !is_official_cloud_jev_url(&prof.url),
-        None => top_endpoint_nonempty.is_some_and(|url| !is_official_cloud_jev_url(url)),
+    let active_origin = match active_cloud {
+        Some(prof) => prof.origin.official(),
+        None => match top_endpoint_nonempty {
+            Some(url) => OfficialCloudJevOrigin::from_url(url),
+            None => Some(OfficialCloudJevOrigin::OpenRouter),
+        },
     };
+    let active_cloud_is_custom_relay = active_origin.is_none();
 
     let (
         endpoint,
@@ -1046,176 +1172,100 @@ where
         key_owner,
         key_secret_name,
         missing_reason,
-    ) = match active_cloud {
-        Some(prof) if is_typesafe_https_url(&prof.url) => {
-            // 激活 TypeSafe 官方配置：走 api.typesafe.ai，只读 voice.jev.profile.<id> 自有密钥，
-            // 绝不回退读取 OpenRouter 专属的 jev_api_key 或对话大模型密钥
-            let model = if let Some(m) = raw_jev_model.filter(|m| is_valid_typesafe_jev_model(m)) {
-                m.to_owned()
-            } else if is_valid_typesafe_jev_model(&prof.model) {
-                prof.model.trim().to_owned()
-            } else {
-                DEFAULT_TYPESAFE_JEV_MODEL.to_owned()
-            };
+    ) = match active_origin {
+        Some(origin) => {
+            // 激活 TypeSafe 时仅读 voice.jev.profile.<id> 自有密钥；
+            // 激活 OpenRouter 时先读自有密钥，再回退 OpenRouter 专属 jev_api_key 或同源 OpenRouter LLM 密钥
+            let model = origin
+                .resolve_model_or_default(raw_jev_model, active_cloud.map(|p| p.model.as_str()))
+                .into_string();
             let direct = if let Some(db) = db {
-                let profile_secret = format!("voice.jev.profile.{}", prof.id);
-                read_nonempty_secret(db, &profile_secret)?
-                    .map(|val| (val, JevKeyOwner::VoiceProfile, profile_secret))
+                if let Some(prof) = active_cloud {
+                    let profile_secret = format!("voice.jev.profile.{}", prof.id);
+                    if let Some(val) = read_nonempty_secret(db, &profile_secret)? {
+                        Some((val, JevKeyOwner::VoiceProfile, profile_secret))
+                    } else if origin.allows_legacy_global_jev_key() {
+                        read_nonempty_secret(db, JEV_API_KEY_SECRET)?
+                            .map(|val| (val, JevKeyOwner::Jev, JEV_API_KEY_SECRET.to_owned()))
+                    } else {
+                        None
+                    }
+                } else if origin.allows_legacy_global_jev_key() {
+                    read_nonempty_secret(db, JEV_API_KEY_SECRET)?
+                        .map(|val| (val, JevKeyOwner::Jev, JEV_API_KEY_SECRET.to_owned()))
+                } else {
+                    None
+                }
             } else {
                 None
             };
+            let (active_source, missing_key_reason) = match origin {
+                OfficialCloudJevOrigin::TypeSafe => (
+                    JevFeedbackSource::TypeSafeActive,
+                    JevFeedbackUnavailableReason::MissingTypeSafeKey,
+                ),
+                OfficialCloudJevOrigin::OpenRouter => (
+                    JevFeedbackSource::OpenRouterActive,
+                    JevFeedbackUnavailableReason::MissingOpenRouterKey,
+                ),
+            };
             match direct {
                 Some((k, owner, secret_name)) => (
-                    TYPESAFE_SYSTEMONE_URL.to_owned(),
-                    "TypeSafe",
+                    origin.decisions_url().to_owned(),
+                    origin.provider_label(),
                     model,
-                    JevFeedbackSource::TypeSafeActive,
+                    active_source,
                     Some(k),
                     owner,
                     Some(secret_name),
-                    JevFeedbackUnavailableReason::MissingTypeSafeKey,
+                    missing_key_reason,
                 ),
+                None if origin.allows_openrouter_llm_key_reuse() => {
+                    match reusable_openrouter_llm_key {
+                        Some(k) => (
+                            origin.decisions_url().to_owned(),
+                            origin.provider_label(),
+                            model,
+                            JevFeedbackSource::OpenRouterLlmReuse,
+                            Some(k),
+                            JevKeyOwner::LlmReuse,
+                            None,
+                            missing_key_reason,
+                        ),
+                        None => (
+                            origin.decisions_url().to_owned(),
+                            origin.provider_label(),
+                            model,
+                            JevFeedbackSource::Unconfigured,
+                            None,
+                            JevKeyOwner::None,
+                            None,
+                            missing_key_reason,
+                        ),
+                    }
+                }
                 None => (
-                    TYPESAFE_SYSTEMONE_URL.to_owned(),
-                    "TypeSafe",
+                    origin.decisions_url().to_owned(),
+                    origin.provider_label(),
                     model,
                     JevFeedbackSource::Unconfigured,
                     None,
                     JevKeyOwner::None,
                     None,
-                    JevFeedbackUnavailableReason::MissingTypeSafeKey,
+                    missing_key_reason,
                 ),
             }
         }
-        Some(prof) if is_openrouter_https_url(&prof.url) => {
-            // 激活官方 OpenRouter Jev 配置：先读独立条目密钥，其次回退 OpenRouter 专属的 jev_api_key，
-            // 再回退同为官方 OpenRouter 的 LLM 密钥；绝不读取 TypeSafe 条目密钥
-            let model = if let Some(m) = raw_jev_model.filter(|m| is_valid_openrouter_jev_model(m))
-            {
-                m.to_owned()
-            } else if is_valid_openrouter_jev_model(&prof.model) {
-                prof.model.trim().to_owned()
-            } else {
-                DEFAULT_JEV_MODEL.to_owned()
-            };
-            let direct = if let Some(db) = db {
-                let profile_secret = format!("voice.jev.profile.{}", prof.id);
-                if let Some(val) = read_nonempty_secret(db, &profile_secret)? {
-                    Some((val, JevKeyOwner::VoiceProfile, profile_secret))
-                } else {
-                    read_nonempty_secret(db, JEV_API_KEY_SECRET)?
-                        .map(|val| (val, JevKeyOwner::Jev, JEV_API_KEY_SECRET.to_owned()))
-                }
-            } else {
-                None
-            };
-            match direct {
-                Some((k, owner, secret_name)) => (
-                    DEFAULT_JEV_ENDPOINT.to_owned(),
-                    "OpenRouter",
-                    model,
-                    JevFeedbackSource::OpenRouterActive,
-                    Some(k),
-                    owner,
-                    Some(secret_name),
-                    JevFeedbackUnavailableReason::MissingOpenRouterKey,
-                ),
-                None => match reusable_openrouter_llm_key {
-                    Some(k) => (
-                        DEFAULT_JEV_ENDPOINT.to_owned(),
-                        "OpenRouter",
-                        model,
-                        JevFeedbackSource::OpenRouterLlmReuse,
-                        Some(k),
-                        JevKeyOwner::LlmReuse,
-                        None,
-                        JevFeedbackUnavailableReason::MissingOpenRouterKey,
-                    ),
-                    None => (
-                        DEFAULT_JEV_ENDPOINT.to_owned(),
-                        "OpenRouter",
-                        model,
-                        JevFeedbackSource::Unconfigured,
-                        None,
-                        JevKeyOwner::None,
-                        None,
-                        JevFeedbackUnavailableReason::MissingOpenRouterKey,
-                    ),
-                },
-            }
-        }
-        None if top_endpoint_nonempty.is_some_and(is_typesafe_https_url) => {
-            // 顶层 jev_endpoint 若指向 TypeSafe：旧全局 jev_api_key 永远只属于 OpenRouter，
-            // 绝不能把 jev_api_key 或 OpenRouter LLM 密钥发往 TypeSafe，直接返回缺 TypeSafe 密钥
-            let model = raw_jev_model
-                .filter(|m| is_valid_typesafe_jev_model(m))
-                .unwrap_or(DEFAULT_TYPESAFE_JEV_MODEL)
-                .to_owned();
-            (
-                TYPESAFE_SYSTEMONE_URL.to_owned(),
-                "TypeSafe",
-                model,
-                JevFeedbackSource::Unconfigured,
-                None,
-                JevKeyOwner::None,
-                None,
-                JevFeedbackUnavailableReason::MissingTypeSafeKey,
-            )
-        }
-        None if top_endpoint_nonempty.is_none_or(is_openrouter_https_url) => {
-            // 未建云端供应商列表（旧配置 / 官方链路 / 独立宿主）：优先读 OpenRouter 专属 jev_api_key，再回退 OpenRouter LLM 密钥
-            let model = raw_jev_model
-                .filter(|m| is_valid_openrouter_jev_model(m))
-                .unwrap_or(DEFAULT_JEV_MODEL)
-                .to_owned();
-            let direct = match db {
-                Some(db) => read_nonempty_secret(db, JEV_API_KEY_SECRET)?,
-                None => None,
-            };
-            match direct {
-                Some(k) => (
-                    DEFAULT_JEV_ENDPOINT.to_owned(),
-                    "OpenRouter",
-                    model,
-                    JevFeedbackSource::OpenRouterActive,
-                    Some(k),
-                    JevKeyOwner::Jev,
-                    Some(JEV_API_KEY_SECRET.to_owned()),
-                    JevFeedbackUnavailableReason::MissingOpenRouterKey,
-                ),
-                None => match reusable_openrouter_llm_key {
-                    Some(k) => (
-                        DEFAULT_JEV_ENDPOINT.to_owned(),
-                        "OpenRouter",
-                        model,
-                        JevFeedbackSource::OpenRouterLlmReuse,
-                        Some(k),
-                        JevKeyOwner::LlmReuse,
-                        None,
-                        JevFeedbackUnavailableReason::MissingOpenRouterKey,
-                    ),
-                    None => (
-                        DEFAULT_JEV_ENDPOINT.to_owned(),
-                        "OpenRouter",
-                        model,
-                        JevFeedbackSource::Unconfigured,
-                        None,
-                        JevKeyOwner::None,
-                        None,
-                        JevFeedbackUnavailableReason::MissingOpenRouterKey,
-                    ),
-                },
-            }
-        }
-        _ => {
+        None => {
             // 当前激活自定义中转（或顶层 jev_endpoint 为不支持的自定义地址）：绝不读取该中转的密钥；
             // 仅回退已保存的官方源站密钥，且 jev_api_key 永远只绑定 OpenRouter
             let fallback_official = if let Some(db) = db {
                 if let Some(val) = read_nonempty_secret(db, JEV_API_KEY_SECRET)? {
+                    let origin = OfficialCloudJevOrigin::OpenRouter;
                     Some((
-                        DEFAULT_JEV_ENDPOINT.to_owned(),
-                        "OpenRouter",
-                        DEFAULT_JEV_MODEL.to_owned(),
+                        origin.decisions_url().to_owned(),
+                        origin.provider_label(),
+                        origin.default_model().into_string(),
                         JevFeedbackSource::OpenRouterSavedFallback,
                         val,
                         JevKeyOwner::Jev,
@@ -1224,39 +1274,26 @@ where
                 } else {
                     let mut found = None;
                     for prof in &jev_profiles {
+                        let Some(origin) = prof.origin.official() else {
+                            continue;
+                        };
                         let profile_secret = format!("voice.jev.profile.{}", prof.id);
-                        if is_typesafe_https_url(&prof.url)
-                            && let Some(val) = read_nonempty_secret(db, &profile_secret)?
-                        {
-                            let model = if is_valid_typesafe_jev_model(&prof.model) {
-                                prof.model.trim().to_owned()
-                            } else {
-                                DEFAULT_TYPESAFE_JEV_MODEL.to_owned()
+                        if let Some(val) = read_nonempty_secret(db, &profile_secret)? {
+                            let src = match origin {
+                                OfficialCloudJevOrigin::TypeSafe => {
+                                    JevFeedbackSource::TypeSafeSavedFallback
+                                }
+                                OfficialCloudJevOrigin::OpenRouter => {
+                                    JevFeedbackSource::OpenRouterSavedFallback
+                                }
                             };
                             found = Some((
-                                TYPESAFE_SYSTEMONE_URL.to_owned(),
-                                "TypeSafe",
-                                model,
-                                JevFeedbackSource::TypeSafeSavedFallback,
-                                val,
-                                JevKeyOwner::VoiceProfile,
-                                profile_secret,
-                            ));
-                            break;
-                        }
-                        if is_openrouter_https_url(&prof.url)
-                            && let Some(val) = read_nonempty_secret(db, &profile_secret)?
-                        {
-                            let model = if is_valid_openrouter_jev_model(&prof.model) {
-                                prof.model.trim().to_owned()
-                            } else {
-                                DEFAULT_JEV_MODEL.to_owned()
-                            };
-                            found = Some((
-                                DEFAULT_JEV_ENDPOINT.to_owned(),
-                                "OpenRouter",
-                                model,
-                                JevFeedbackSource::OpenRouterSavedFallback,
+                                origin.decisions_url().to_owned(),
+                                origin.provider_label(),
+                                origin
+                                    .resolve_model_or_default(Some(&prof.model), None)
+                                    .into_string(),
+                                src,
                                 val,
                                 JevKeyOwner::VoiceProfile,
                                 profile_secret,
@@ -1453,19 +1490,40 @@ mod tests {
 
     #[test]
     fn typesafe_model_and_url_validators_enforce_origin_and_prefix_isolation() {
-        assert!(is_typesafe_https_url(TYPESAFE_SYSTEMONE_URL));
-        assert!(is_official_cloud_jev_url(TYPESAFE_SYSTEMONE_URL));
-        assert!(is_official_cloud_jev_url(OPENROUTER_DECISIONS_URL));
-        assert!(!is_official_cloud_jev_url(
-            "https://relay.example.test/v1/systemone"
-        ));
+        assert_eq!(
+            OfficialCloudJevOrigin::from_url(TYPESAFE_SYSTEMONE_URL),
+            Some(OfficialCloudJevOrigin::TypeSafe)
+        );
+        assert_eq!(
+            OfficialCloudJevOrigin::from_url(OPENROUTER_DECISIONS_URL),
+            Some(OfficialCloudJevOrigin::OpenRouter)
+        );
+        assert_eq!(
+            CloudJevOrigin::classify("https://relay.example.test/v1/systemone"),
+            CloudJevOrigin::CustomRelay
+        );
+        assert!(OfficialCloudJevOrigin::OpenRouter.allows_legacy_global_jev_key());
+        assert!(OfficialCloudJevOrigin::OpenRouter.allows_openrouter_llm_key_reuse());
+        assert!(!OfficialCloudJevOrigin::TypeSafe.allows_legacy_global_jev_key());
+        assert!(!OfficialCloudJevOrigin::TypeSafe.allows_openrouter_llm_key_reuse());
 
-        assert!(is_valid_typesafe_jev_model(DEFAULT_TYPESAFE_JEV_MODEL));
-        assert!(is_valid_typesafe_jev_model(" jev-1.14_rc1 "));
-        assert!(is_valid_typesafe_jev_model(&format!(
-            "jev-{}",
-            "a".repeat(60)
-        )));
+        assert!(
+            OfficialCloudJevOrigin::TypeSafe
+                .validate_model(DEFAULT_TYPESAFE_JEV_MODEL)
+                .is_ok()
+        );
+        assert_eq!(
+            OfficialCloudJevOrigin::TypeSafe
+                .validate_model(" jev-1.14_rc1 ")
+                .unwrap()
+                .as_str(),
+            "jev-1.14_rc1"
+        );
+        assert!(
+            OfficialCloudJevOrigin::TypeSafe
+                .validate_model(&format!("jev-{}", "a".repeat(60)))
+                .is_ok()
+        );
         for bad in [
             "",
             "jev-",
@@ -1477,29 +1535,46 @@ mod tests {
             "onejev_1_6_0_8b",
             &format!("jev-{}", "a".repeat(61)),
         ] {
-            assert!(!is_valid_typesafe_jev_model(bad), "应拒绝: {bad}");
+            assert!(
+                OfficialCloudJevOrigin::TypeSafe
+                    .validate_model(bad)
+                    .is_err(),
+                "应拒绝: {bad}"
+            );
         }
 
-        assert!(is_valid_cloud_jev_model_for_url(
-            TYPESAFE_SYSTEMONE_URL,
-            "jev-latest"
-        ));
-        assert!(!is_valid_cloud_jev_model_for_url(
-            TYPESAFE_SYSTEMONE_URL,
-            "typesafe/jev-1.14"
-        ));
-        assert!(is_valid_cloud_jev_model_for_url(
-            OPENROUTER_DECISIONS_URL,
-            "typesafe/jev-1.14"
-        ));
-        assert!(!is_valid_cloud_jev_model_for_url(
-            OPENROUTER_DECISIONS_URL,
-            "jev-latest"
-        ));
-        assert!(!is_valid_cloud_jev_model_for_url(
-            "https://relay.example.test/v1/systemone",
-            "jev-latest"
-        ));
+        assert!(
+            OfficialCloudJevOrigin::TypeSafe
+                .validate_model("jev-latest")
+                .is_ok()
+        );
+        assert!(
+            OfficialCloudJevOrigin::TypeSafe
+                .validate_model("typesafe/jev-1.14")
+                .is_err()
+        );
+        assert!(
+            OfficialCloudJevOrigin::OpenRouter
+                .validate_model("typesafe/jev-1.14")
+                .is_ok()
+        );
+        assert!(
+            OfficialCloudJevOrigin::OpenRouter
+                .validate_model("jev-latest")
+                .is_err()
+        );
+        assert_eq!(
+            OfficialCloudJevOrigin::TypeSafe
+                .resolve_model_or_default(Some("typesafe/jev-1.14"), Some("jev-1.15"))
+                .as_str(),
+            "jev-1.15"
+        );
+        assert_eq!(
+            OfficialCloudJevOrigin::OpenRouter
+                .resolve_model_or_default(Some("jev-latest"), Some("bad"))
+                .as_str(),
+            DEFAULT_JEV_MODEL
+        );
     }
 
     #[test]

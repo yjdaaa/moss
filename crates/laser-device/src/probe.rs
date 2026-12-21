@@ -301,6 +301,11 @@ pub fn query_realtime_status_once(
     timeout: Duration,
 ) -> RealtimePollOutcome {
     if let Err(err) = transport.write_realtime(RealtimeCommand::StatusQuery) {
+        if transport.is_peer_closed() {
+            return RealtimePollOutcome::Eof {
+                before_grbl_output: true,
+            };
+        }
         return RealtimePollOutcome::WriteError(err);
     }
     let started = Instant::now();
@@ -1062,6 +1067,42 @@ mod tests {
             limit_out.report.summary
         );
         assert!(limit_out.reusable_transport.is_none());
+
+        // 2b) 真实回环 TCP：对端 accept 后未读任何字节直接丢弃连接（Windows 上发 `?` 后读端收到 WSAECONNRESET 10054），
+        // 必须同样识别为 controller_connection_limit，绝不能把 RST 当成读超时吞掉
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dropper = std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                drop(stream);
+            }
+        });
+        let tcp_spec = ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+        };
+        let tcp_transport =
+            crate::open_transport(&tcp_spec, Duration::from_secs(1)).expect("connect loopback");
+        let tcp_limit_out =
+            probe_opened_session_device(&tcp_spec, tcp_transport, Duration::from_millis(500));
+        let _ = dropper.join();
+        assert!(
+            !tcp_limit_out.report.connected,
+            "{}",
+            tcp_limit_out.report.summary
+        );
+        assert_eq!(
+            tcp_limit_out.error_code,
+            Some(CONTROLLER_CONNECTION_LIMIT_CODE),
+            "{}",
+            tcp_limit_out.report.summary
+        );
+        assert!(
+            tcp_limit_out.report.summary.contains("控制器连接数已满"),
+            "{}",
+            tcp_limit_out.report.summary
+        );
+        assert!(tcp_limit_out.reusable_transport.is_none());
 
         // 3) 首次 `?` 超时进入 `$$` 握手，握手收到 ALARM:1 + error:8（无终止 ok，信道变脏）且复查 `?` 为 Alarm：
         // 报告 connected=true 提示报警，但绝不把脏顺序信道作为 reusable_transport 交回长连接槽位

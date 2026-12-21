@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 收敛 TypeSafe/OpenRouter 云端 Jev 强类型校验并将域名不变量前移至账本边界
+
+- **现象**：13 个文件散落重复的 `is_typesafe_https_url` / `is_valid_typesafe_jev_model`（及成对 `openrouter`）字符串复核与模型回退梯子，且 `provider_registry` 写入边界未拦截非官方 `TypeSafe` 域名，迫使下游反复重查。
+- **根因与修复**：`laser-runtime/src/jev_feedback.rs` 新增 `OfficialCloudJevOrigin`、`CloudJevOrigin` 与私有字段 `ValidatedOfficialJevModel`（并在 `ParsedJevCloudProfile` 挂 `origin`），统一端点、模型校验/回退及密钥隔离策略，删除无调用的旧校验包装。`provider_registry/{storage,verify}.rs` 在写入、篡改自检与出站/草稿核验强制 `TypeSafe => is_typesafe_https_url(...)`，移除下游重复复核；契约与隔离不变量不变。
+- **验证**：`cargo fmt --all -- --check`、`check-crate-layers.mjs`、`cargo clippy --workspace --all-targets -- -D warnings` 零告警；`cargo test --no-fail-fast -p moss-ai-protocol -p laser-runtime -p laser-api -p moss-voice -p moss-voice-host` 共 `1,041` 通过、`1` 存量无关 Windows `\\?\` 路径断言失败（`process_trace.rs:1671`；其中 `laser-api` `533/533`、`provider_registry` `16/16`、`moss-voice-host` `156/156`、`moss-voice` `182/182`、`moss-ai-protocol` `29/29`）。未触碰真实设备与线上 TypeSafe Key（`partial`）。
+- **关联**：`crates/laser-runtime/src/{jev_feedback.rs,provider_registry/{mod,storage,verify}.rs}`、`crates/laser-runtime/tests/provider_registry.rs`、`crates/laser-api/src/{ai_providers,feedback,routes/system}.rs`、`crates/moss-voice/src/{models/jev,models/tests/listing,settings/tuning}.rs`、`crates/moss-voice-host/src/builtin/{conversation,laya_jev,models,registry_bridge,settings,status}.rs`。
+
+### 修复四端 CI 三个确定性红灯并补齐 Android Gradle 缓存
+
+- **现象**：`91cabf5f` 上 `frontend-browser`（`alerts.browser.mjs:193`）、`windows-desktop`（`system_routes.rs:6173` `controller_connection_limit`）、`rust-lint`（`barge.rs:566` 插话工具门禁）必挂，且 `android-build` 在 `1c1c62b5` 因无 Gradle 缓存撞 Maven Central `429`。
+- **根因与修复**：① Windows 上对端接受第 5 条 TCP 连接后直接丢弃触发 RST（`10054`），`LineReader` 与 `query_realtime_status_once` 未将其视作断连 EOF 导致误报超时；改为引入 `is_peer_closed_error` / `DeviceTransport::is_peer_closed()` 并经全部传输包装层透传（保留未刷完半行尾段）。② `alerts.browser.mjs` 在假时钟下未等 `ResizeObserver` 更新 `--ob-top-bottom` 即读取布局；改为显式等待 `.ob-top:not(.ob-top--compact)`、动画结束与 CSS 变量匹配。③ `barge.rs` 用固定 `700ms×3` 延时制造暂停窗口在 macOS 并发负载下偶发抢跑；改为 `GatedLlm` + `Notify` 精确同步并显式断言暂停期间零执行。④ `.github/workflows/ci.yml` 的 `android-build` 新增 `GRADLE_OPTS` 关 daemon 并缓存 `~/.gradle/{caches,wrapper}`（收尾清理锁文件）。
+- **验证**：`cargo test -p laser-device` `122/122`、`laser-api` `controller_connection_limit` 5/5、`moss-voice-server` `barge` 2×3 轮全绿、`cargo clippy -p laser-api -p laser-device -p moss-voice-server --all-targets -- -D warnings` 零告警；`alerts.browser.mjs` 1/1、ESLint 0 错、前端单测 `808/808`。macOS `rust-lint` 与 Ubuntu `frontend-browser`/`android-build` 待推送后以 CI 为准（`partial`）。
+- **关联**：`crates/laser-device/src/{transport,probe,dry_run}.rs`、`crates/laser-api/src/{jobs,safe_action,tests/system_routes}.rs`、`crates/moss-voice-server/src/tests/chat/barge.rs`、`frontend/tests/alerts.browser.mjs`、`.github/workflows/ci.yml`。
+
 ### 适配百炼万相 2.7 / Z-Image 生图与 Omni 视觉流式，修复百炼 TTS/ASR 协议错配、探针留图门禁与前端账本非假就绪交互（n240）
 
 - **现象**：百炼 `wan2.7-image` / `wan2.7-image-pro` 被 `wan*` 白名单误拦，`z-image-turbo` 改图未拦截且误入语音 LLM；`OpenAiVision` 写死 `stream: false` 导致 Qwen Omni 看图/测试/探针失败，且混合错误响应可能误写 `Supports` 触发留图；`qwen3-tts-flash` 错发 `SpeechSynthesizer` 且回落音频下载未按目标分类校验 IP；百炼 `voice_asr` 拼出不存在的 `/compatible-mode/v1/audio/transcriptions`；画板账本在 `draw_ai.enabled=false` 时误显「已就绪」。

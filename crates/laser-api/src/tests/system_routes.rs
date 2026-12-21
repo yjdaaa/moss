@@ -6172,7 +6172,8 @@ fn multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connec
     assert_eq!(limit_resp["result"]["connected"], false, "{limit_resp}");
     assert_eq!(
         limit_resp["result"]["error_code"],
-        laser_device::CONTROLLER_CONNECTION_LIMIT_CODE
+        laser_device::CONTROLLER_CONNECTION_LIMIT_CODE,
+        "{limit_resp}"
     );
     assert!(
         limit_resp["result"]["summary"]

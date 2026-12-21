@@ -1866,8 +1866,8 @@ fn typesafe_provider_binds_decision_slots_rejects_other_slots_and_enforces_origi
         }
     }
 
-    // 5) 非官方域名的 TypeSafe 供应商在绑定 laser_feedback 与 voice_jev 时被拒绝
-    let fake_ts = create_provider(
+    // 5) 非官方域名的 TypeSafe 供应商在写入边界即被拒绝（防止下游误绑或绕过）
+    let fake_ts_err = create_provider(
         &db,
         CreateProviderInput {
             name: "伪造 TypeSafe".into(),
@@ -1881,32 +1881,44 @@ fn typesafe_provider_binds_decision_slots_rejects_other_slots_and_enforces_origi
         },
         30_800,
     )
-    .unwrap();
-    rev = fake_ts.registry_revision;
-    for slot in [ModelSlotKind::LaserFeedback, ModelSlotKind::VoiceJev] {
-        let err = set_slot_binding(
-            &db,
-            slot,
-            SlotBinding::RegistryRef {
-                provider_id: fake_ts.data.record.id.clone(),
-                model_id: DEFAULT_TYPESAFE_JEV_MODEL.into(),
-                expected_binding_scope: fake_ts.data.record.binding_scope.clone(),
-                extras: SlotExtras::default(),
-                fallback: None,
-            },
-            rev,
-            true,
-            false,
-            30_900,
+    .unwrap_err();
+    assert_eq!(
+        fake_ts_err.error_code(),
+        "invalid_input",
+        "create_provider 应立即拒绝非官方 TypeSafe 域名"
+    );
+
+    // 5b) 若 SQLite 记录被外部篡改为非官方域名（即使同步伪造了 binding_scope），读取/发网仍必须 fail-closed
+    let evil_scope_json = serde_json::to_string(
+        &moss_ai_protocol::url::compute_binding_scope(
+            ProviderProtocolFamily::TypeSafe,
+            "https://api.typesafe.ai.evil.example/v1",
         )
-        .unwrap_err();
-        assert_eq!(
-            err.error_code(),
-            "invalid_input",
-            "槽位 {} 应拒绝非官方 TypeSafe 域名",
-            slot.as_str()
-        );
-    }
+        .unwrap(),
+    )
+    .unwrap();
+    db.test_execute_batch(&format!(
+        "UPDATE ai_providers SET base_url = 'https://api.typesafe.ai.evil.example/v1', binding_scope_json = '{evil_scope_json}' WHERE id = '{ts_id}';"
+    ))
+    .unwrap();
+    let tamper_err = verify_provider_outbound_target(
+        &db,
+        &ts_id,
+        "https://api.typesafe.ai.evil.example/v1/systemone",
+        &[],
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(
+        tamper_err.error_code(),
+        "registry_corrupted_or_inconsistent",
+        "篡改后的非官方 TypeSafe base_url 必须 fail-closed"
+    );
+    let ts_scope_json = serde_json::to_string(&ts_scope).unwrap();
+    db.test_execute_batch(&format!(
+        "UPDATE ai_providers SET base_url = 'https://api.typesafe.ai/v1', binding_scope_json = '{ts_scope_json}' WHERE id = '{ts_id}';"
+    ))
+    .unwrap();
 
     // 6) 源站级密钥隔离：把 TypeSafe 改址或改协议到 OpenRouter 并 Keep 旧密钥必须被围栏拦截；
     //    发网前把有效 URL 篡改为 OpenRouter 也被实时重算拦截

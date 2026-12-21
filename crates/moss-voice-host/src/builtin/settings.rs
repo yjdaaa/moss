@@ -114,7 +114,10 @@ pub(super) fn jev_profile_secret_locked(
     {
         return Ok(Some(val));
     }
-    if active_id == Some(profile_id) && moss_voice::models::is_openrouter_https_url(profile_url) {
+    if active_id == Some(profile_id)
+        && laser_runtime::jev_feedback::CloudJevOrigin::classify(profile_url)
+            .allows_legacy_global_jev_key()
+    {
         return Ok(db
             .get_secret("jev_api_key")
             .map_err(db_failure)?
@@ -197,7 +200,10 @@ pub(super) fn seed_legacy_default_secrets_locked(
             .profiles
             .iter()
             .find(|p| p.id == moss_voice::settings::DEFAULT_PROFILE_ID)
-            .is_none_or(|p| moss_voice::models::is_openrouter_https_url(&p.url));
+            .is_none_or(|p| {
+                laser_runtime::jev_feedback::CloudJevOrigin::classify(&p.url)
+                    .allows_legacy_global_jev_key()
+            });
     if !jev_has_own
         && jev_default_eligible
         && let Some(legacy) = db
@@ -269,11 +275,12 @@ pub(super) fn resolve_jev_endpoint_and_secret_locked(
     {
         return Ok((target_url, Some(own), true));
     }
-    if moss_ai_protocol::url::is_typesafe_https_url(&target_url) {
+    let target_origin = laser_runtime::jev_feedback::CloudJevOrigin::classify(&target_url);
+    if target_origin.is_typesafe() {
         // TypeSafe 官方直连严禁复用 OpenRouter jev_api_key 或任何大模型密钥
         return Ok((target_url, None, false));
     }
-    let is_official_or = moss_voice::models::is_openrouter_https_url(&target_url);
+    let is_official_or = target_origin.is_openrouter();
     if is_official_or
         && active_jev.is_none()
         && let Some(own) = db
@@ -290,7 +297,8 @@ pub(super) fn resolve_jev_endpoint_and_secret_locked(
             continue;
         }
         let origin_ok = if is_official_or {
-            moss_voice::models::is_openrouter_https_url(&prof.provider.url)
+            laser_runtime::jev_feedback::CloudJevOrigin::classify(&prof.provider.url)
+                .is_openrouter()
         } else {
             !target_models_url.is_empty()
                 && moss_voice::models::models_list_url(&prof.provider.url) == target_models_url

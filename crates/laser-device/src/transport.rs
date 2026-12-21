@@ -107,6 +107,10 @@ pub trait DeviceTransport: Send + Sync {
     fn is_estop_latched(&self) -> bool {
         false
     }
+    /// 底层 TCP 通道是否已观察到对端关闭/复位连接（如 Windows `WSAECONNRESET` 10054 / `WSAECONNABORTED` 10053 / Unix `ECONNRESET` / `EPIPE` / EOF）。
+    fn is_peer_closed(&self) -> bool {
+        false
+    }
 }
 
 /// 经典 GRBL 1.1 串口 RX 环形缓冲 `RX_BUFFER_SIZE = 128`，环形结构实际只能存 127 字节；
@@ -126,6 +130,19 @@ const MAX_PARTIAL_LINE_BYTES: usize = 64 * 1024;
 /// 限制连续拼接半行的时间；单次阻塞读取仍受传输层读超时约束。
 const LINE_READ_BUDGET: Duration = Duration::from_millis(500);
 
+/// 对端关闭、复位或中止连接时，底层 I/O 在 Windows / Unix 上会返回 `ConnectionReset`（如 Windows 10054）
+/// 或 `ConnectionAborted`（10053）等错误而非 `Ok(0)`；统一归类为对端已关链，避免上层把硬断连误当作读超时空转。
+fn is_peer_closed_error(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::NotConnected
+            | std::io::ErrorKind::UnexpectedEof
+    )
+}
+
 /// 跨读超时保留半行的行读取器（2026-11-05 修订）。
 ///
 /// `BufRead::read_line` 在读超时返回错误时，已从内部缓冲取出的字节只留在调用方传入的缓冲里；
@@ -135,6 +152,7 @@ pub struct LineReader<R> {
     inner: BufReader<R>,
     partial: Vec<u8>,
     dropping_oversized_line: bool,
+    eof: bool,
 }
 
 impl<R: Read> LineReader<R> {
@@ -143,6 +161,7 @@ impl<R: Read> LineReader<R> {
             inner: BufReader::new(inner),
             partial: Vec::new(),
             dropping_oversized_line: false,
+            eof: false,
         }
     }
 
@@ -159,6 +178,9 @@ impl<R: Read> LineReader<R> {
     }
 
     fn read_line_with_budget(&mut self, budget: Duration) -> Result<Option<String>, String> {
+        if self.eof {
+            return Ok(None);
+        }
         let started = Instant::now();
         loop {
             if started.elapsed() >= budget {
@@ -167,9 +189,14 @@ impl<R: Read> LineReader<R> {
             let chunk = match std::io::BufRead::fill_buf(&mut self.inner) {
                 Ok(buf) => buf,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if is_peer_closed_error(e.kind()) => {
+                    self.eof = true;
+                    &[]
+                }
                 Err(e) => return Err(e.to_string()),
             };
             if chunk.is_empty() {
+                self.eof = true;
                 if self.dropping_oversized_line {
                     self.dropping_oversized_line = false;
                     return Err(format!(
@@ -346,6 +373,7 @@ pub struct TcpGrbl {
     realtime_writer: Mutex<TcpStream>,
     raw_abort_stream: Option<Arc<TcpStream>>,
     estop_latch: Arc<SequentialEstopLatch>,
+    peer_closed: std::sync::atomic::AtomicBool,
 }
 
 /// `TcpGrbl::connect` 默认建连超时，防止目标离线/丢包时无期限阻塞建连锁。
@@ -413,7 +441,16 @@ impl TcpGrbl {
             realtime_writer: Mutex::new(realtime),
             raw_abort_stream: raw_abort,
             estop_latch: Arc::new(SequentialEstopLatch::default()),
+            peer_closed: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    fn record_io_err(&self, err: std::io::Error) -> String {
+        if is_peer_closed_error(err.kind()) {
+            self.peer_closed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        err.to_string()
     }
 
     fn write_estop_now(&self) -> Result<(), String> {
@@ -427,8 +464,10 @@ impl TcpGrbl {
             .realtime_writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        writer.write_all(&[0x18]).map_err(|e| e.to_string())?;
-        writer.flush().map_err(|e| e.to_string())
+        writer
+            .write_all(&[0x18])
+            .map_err(|e| self.record_io_err(e))?;
+        writer.flush().map_err(|e| self.record_io_err(e))
     }
 }
 
@@ -452,9 +491,9 @@ impl DeviceTransport for TcpGrbl {
         let res = (|| {
             writer
                 .write_all(line.as_bytes())
-                .map_err(|e| e.to_string())?;
-            writer.write_all(b"\n").map_err(|e| e.to_string())?;
-            writer.flush().map_err(|e| e.to_string())
+                .map_err(|e| self.record_io_err(e))?;
+            writer.write_all(b"\n").map_err(|e| self.record_io_err(e))?;
+            writer.flush().map_err(|e| self.record_io_err(e))
         })();
         self.estop_latch.after_write_under_lock(|| {
             let _ = writer.write_all(&[0x18]);
@@ -474,8 +513,8 @@ impl DeviceTransport for TcpGrbl {
             .map_err(|_| "TCP realtime writer lock poisoned".to_string())?;
         writer
             .write_all(&[command.byte()])
-            .map_err(|e| e.to_string())?;
-        writer.flush().map_err(|e| e.to_string())
+            .map_err(|e| self.record_io_err(e))?;
+        writer.flush().map_err(|e| self.record_io_err(e))
     }
 
     fn send_latched_emergency_stop(&self) -> Result<(), String> {
@@ -487,10 +526,16 @@ impl DeviceTransport for TcpGrbl {
     }
 
     fn read_line(&self) -> Result<Option<String>, String> {
-        self.reader
+        let res = self
+            .reader
             .lock()
             .map_err(|_| "TCP reader lock poisoned".to_string())?
-            .read_line()
+            .read_line();
+        if matches!(res, Ok(None)) {
+            self.peer_closed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        res
     }
 
     fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
@@ -502,6 +547,10 @@ impl DeviceTransport for TcpGrbl {
         let _ = guard.inner_mut().set_read_timeout(Some(effective));
         let res = guard.read_line_with_budget(effective);
         let _ = guard.inner_mut().set_read_timeout(Some(LINE_READ_BUDGET));
+        if matches!(res, Ok(None)) {
+            self.peer_closed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         res
     }
 
@@ -523,6 +572,10 @@ impl DeviceTransport for TcpGrbl {
 
     fn is_estop_latched(&self) -> bool {
         self.estop_latch.is_latched()
+    }
+
+    fn is_peer_closed(&self) -> bool {
+        self.peer_closed.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -557,6 +610,9 @@ impl DeviceTransport for Box<dyn DeviceTransport> {
     fn is_estop_latched(&self) -> bool {
         (**self).is_estop_latched()
     }
+    fn is_peer_closed(&self) -> bool {
+        (**self).is_peer_closed()
+    }
 }
 
 impl DeviceTransport for Arc<dyn DeviceTransport> {
@@ -589,6 +645,9 @@ impl DeviceTransport for Arc<dyn DeviceTransport> {
     }
     fn is_estop_latched(&self) -> bool {
         (**self).is_estop_latched()
+    }
+    fn is_peer_closed(&self) -> bool {
+        (**self).is_peer_closed()
     }
 }
 
@@ -1296,6 +1355,29 @@ mod tests {
         // EOF 前无换行的尾巴作为最后一行交出，随后报 EOF
         assert_eq!(reader.read_line().unwrap().as_deref(), Some("tail"));
         assert_eq!(reader.read_line().unwrap(), None);
+    }
+
+    #[test]
+    fn line_reader_treats_peer_reset_and_abort_as_eof_preserving_partial_tail() {
+        use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+
+        let mut reset_empty =
+            LineReader::new(ScriptedReader(VecDeque::from([Err(ConnectionReset)])));
+        assert_eq!(reset_empty.read_line().unwrap(), None);
+        assert_eq!(reset_empty.read_line().unwrap(), None);
+
+        let mut abort_with_tail = LineReader::new(ScriptedReader(VecDeque::from([
+            Ok(&b"last-chunk"[..]),
+            Err(ConnectionAborted),
+        ])));
+        assert_eq!(
+            abort_with_tail.read_line().unwrap().as_deref(),
+            Some("last-chunk")
+        );
+        assert_eq!(abort_with_tail.read_line().unwrap(), None);
+
+        let mut broken_pipe = LineReader::new(ScriptedReader(VecDeque::from([Err(BrokenPipe)])));
+        assert_eq!(broken_pipe.read_line().unwrap(), None);
     }
 
     #[test]

@@ -1,9 +1,5 @@
 use super::*;
-
-/// 严格判断目标地址是否属于官方 `https://api.typesafe.ai:443` 源（拒绝 `http://`、自定义端口、userinfo 与伪域名）。
-pub fn is_typesafe_https_url(url: &str) -> bool {
-    moss_ai_protocol::url::is_typesafe_https_url(url)
-}
+use laser_runtime::jev_feedback::OfficialCloudJevOrigin;
 
 /// 规范化 Jev 决策服务地址：
 /// - 留空使用 OpenRouter 官方 `/api/alpha/decisions`；
@@ -34,7 +30,7 @@ pub fn normalize_jev_decisions_url(raw: &str) -> Result<String, String> {
         );
     }
     let trimmed = cleaned.trim_end_matches('/');
-    if is_typesafe_https_url(trimmed) {
+    if OfficialCloudJevOrigin::from_url(trimmed) == Some(OfficialCloudJevOrigin::TypeSafe) {
         let path = parsed.path().trim_end_matches('/');
         if path.is_empty()
             || path == "/v1"
@@ -43,7 +39,7 @@ pub fn normalize_jev_decisions_url(raw: &str) -> Result<String, String> {
             || path == "/v1/models"
             || path == "/models"
         {
-            return Ok(DEFAULT_TYPESAFE_SYSTEMONE_URL.to_owned());
+            return Ok(OfficialCloudJevOrigin::TypeSafe.decisions_url().to_owned());
         }
     }
     if trimmed.ends_with("/decisions") || trimmed.ends_with("/systemone") {
@@ -66,14 +62,14 @@ pub fn jev_models_list_url(decisions_url: &str) -> String {
     if trimmed.is_empty() {
         return DEFAULT_OPENROUTER_MODELS_URL.to_owned();
     }
-    if is_typesafe_https_url(trimmed)
+    if OfficialCloudJevOrigin::from_url(trimmed) == Some(OfficialCloudJevOrigin::TypeSafe)
         && let Ok(parsed) = reqwest::Url::parse(trimmed)
         && matches!(
             parsed.path().trim_end_matches('/'),
             "" | "/v1" | "/v1/systemone" | "/systemone" | "/v1/models" | "/models"
         )
     {
-        return "https://api.typesafe.ai/v1/models".to_owned();
+        return OfficialCloudJevOrigin::TypeSafe.models_url().to_owned();
     }
     if let Some(base) = trimmed.strip_suffix("/api/alpha/decisions") {
         format!("{}/api/v1/models", base.trim_end_matches('/'))
@@ -115,32 +111,18 @@ pub fn test_jev_decisions(endpoint: &str, api_key: &str, model: &str) -> serde_j
         Err(err) => return finish(false, None, err),
     };
     let is_local = crate::settings::is_local_jev_model(&model);
-    let is_typesafe = is_typesafe_https_url(endpoint);
-    if !is_local && is_typesafe && !laser_runtime::jev_feedback::is_valid_typesafe_jev_model(&model)
-    {
-        return finish(
-            false,
-            None,
-            "TypeSafe 官方直连模型须以 jev- 开头（如 jev-latest，不带 typesafe/ 前缀）".into(),
-        );
-    }
-    if !is_local
-        && is_openrouter_https_url(endpoint)
-        && !laser_runtime::jev_feedback::is_valid_openrouter_jev_model(&model)
-    {
-        return finish(
-            false,
-            None,
-            "OpenRouter 官方模型须以 typesafe/jev- 开头（如 typesafe/jev-1.14）".into(),
-        );
-    }
-    if !is_local && api_key.is_empty() {
-        let provider_label = if is_typesafe {
-            "TypeSafe"
-        } else {
-            "OpenRouter"
-        };
-        return finish(false, None, format!("请先填写 {provider_label} API Key"));
+    let origin = OfficialCloudJevOrigin::from_url(endpoint);
+    if !is_local {
+        if let Some(official) = origin
+            && let Err(msg) = official.validate_model(&model)
+        {
+            return finish(false, None, msg.into());
+        }
+        if api_key.is_empty() {
+            let provider_label =
+                origin.map_or("OpenRouter", OfficialCloudJevOrigin::provider_label);
+            return finish(false, None, format!("请先填写 {provider_label} API Key"));
+        }
     }
     let client = match client_for_url(endpoint) {
         Ok(c) => c,
@@ -215,11 +197,7 @@ pub fn test_jev_decisions(endpoint: &str, api_key: &str, model: &str) -> serde_j
                     .is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n))
         });
     if noul_ok {
-        let label = if is_typesafe {
-            "SystemOne"
-        } else {
-            "Decisions"
-        };
+        let label = origin.map_or("Decisions", OfficialCloudJevOrigin::protocol_label);
         finish(
             true,
             Some(code),
@@ -237,7 +215,8 @@ pub fn test_jev_decisions(endpoint: &str, api_key: &str, model: &str) -> serde_j
 /// 返回可选 Jev 决策模型列表：TypeSafe 官方内置 `jev-latest`，OpenRouter 内置 `typesafe/jev-1.14` / `1.13`，若有密钥则顺手合并在线新发模型。
 pub fn list_jev_models(models_url: &str, api_key: Option<&str>) -> serde_json::Value {
     let started = Instant::now();
-    let is_typesafe = is_typesafe_https_url(models_url);
+    let origin = OfficialCloudJevOrigin::from_url(models_url);
+    let is_typesafe = origin == Some(OfficialCloudJevOrigin::TypeSafe);
     let builtin: &[&str] = if is_typesafe {
         &BUILTIN_TYPESAFE_JEV_MODELS
     } else {
@@ -275,14 +254,9 @@ pub fn list_jev_models(models_url: &str, api_key: Option<&str>) -> serde_json::V
         {
             let mut remote_jev: Vec<String> = remote
                 .into_iter()
-                .filter(|id| {
-                    if is_typesafe {
-                        laser_runtime::jev_feedback::is_valid_typesafe_jev_model(id)
-                    } else if is_openrouter_https_url(models_url) {
-                        laser_runtime::jev_feedback::is_valid_openrouter_jev_model(id)
-                    } else {
-                        crate::settings::validate_jev_model(id).is_ok()
-                    }
+                .filter(|id| match origin {
+                    Some(official) => official.validate_model(id).is_ok(),
+                    None => crate::settings::validate_jev_model(id).is_ok(),
                 })
                 .collect();
             remote_jev.sort_by(|a, b| b.cmp(a));
@@ -294,11 +268,8 @@ pub fn list_jev_models(models_url: &str, api_key: Option<&str>) -> serde_json::V
                 }
             }
             merged = next;
-            let provider_label = if is_typesafe {
-                "TypeSafe"
-            } else {
-                "OpenRouter"
-            };
+            let provider_label =
+                origin.map_or("OpenRouter", OfficialCloudJevOrigin::provider_label);
             detail = format!(
                 "已同步 {provider_label} 可用 Jev 模型（共 {} 个）",
                 merged.len()

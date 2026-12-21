@@ -487,6 +487,10 @@ impl<T: DeviceTransport> DeviceTransport for DryRunTransport<T> {
     fn is_estop_latched(&self) -> bool {
         self.inner.is_estop_latched()
     }
+
+    fn is_peer_closed(&self) -> bool {
+        self.inner.is_peer_closed()
+    }
 }
 
 /// 检测单行待发送 G-code（含文件预检场景）是否包含空跑模式禁止的指令：

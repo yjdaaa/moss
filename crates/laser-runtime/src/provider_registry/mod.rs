@@ -500,12 +500,10 @@ pub(crate) fn normalize_manual_model_entry(
         moss_ai_protocol::registry::validate_gemini_model_id(model_id)
             .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
     }
-    if protocol == ProviderProtocolFamily::TypeSafe
-        && !crate::jev_feedback::is_valid_typesafe_jev_model(model_id)
-    {
-        return Err(ProviderRegistryError::InvalidInput(
-            "TypeSafe 直连仅支持官方 jev-* 决策模型（如 jev-latest）".into(),
-        ));
+    if protocol == ProviderProtocolFamily::TypeSafe {
+        crate::jev_feedback::OfficialCloudJevOrigin::TypeSafe
+            .validate_model(model_id)
+            .map_err(|e| ProviderRegistryError::InvalidInput(e.into()))?;
     }
     let display_name = validate_provider_model_display_name(input.display_name.as_deref())?;
     let overrides = input.capability_overrides.clone().map(dedupe_capabilities);

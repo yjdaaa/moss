@@ -681,6 +681,9 @@ impl ApiService {
                                     fn is_estop_latched(&self) -> bool {
                                         self.0.is_estop_latched()
                                     }
+                                    fn is_peer_closed(&self) -> bool {
+                                        self.0.is_peer_closed()
+                                    }
                                 }
 
                                 let existing = session.raw_transport;
