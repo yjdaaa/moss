@@ -1873,6 +1873,8 @@ fn r2_fix1_hot_swap_other_slot_does_not_swallow_concurrent_registry_revocation()
                 base_url: stub_url.clone(),
                 key_requirement: KeyRequirement::Required,
                 key_action: KeyAction::Keep {},
+                vendor_id: None,
+                region_id: None,
                 expected_registry_revision: rev,
             },
             laser_runtime::provider_registry::now_ms(),

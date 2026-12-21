@@ -1663,9 +1663,8 @@ mod tests {
 
     #[test]
     fn schema_v26_drops_legacy_jobs_and_text_tasks_on_upgrade_and_fresh_init() {
-        // ① 全新初始化到 v26（内存库与文件库）：不存在 jobs / text_tasks 及其历史索引，重跑迁移亦不重建
+        // ① 全新初始化到当前版本（内存库与文件库）：不存在 jobs / text_tasks 及其历史索引，重跑迁移亦不重建
         let mem = RuntimeDb::open_memory().unwrap();
-        assert_eq!(mem.schema_version().unwrap(), 26);
         assert_eq!(mem.schema_version().unwrap(), SCHEMA_VERSION);
         let count_legacy_objects = |db: &RuntimeDb| -> i64 {
             db.connection

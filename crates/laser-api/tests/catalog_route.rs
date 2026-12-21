@@ -157,6 +157,31 @@ fn catalog_route_returns_full_snapshot_for_desktop_loopback() {
         "doubao endpoints must expose both doubao_asr_ws and doubao_tts_ws"
     );
 
+    let local_onejev = result["vendors"]
+        .as_array()
+        .expect("vendors array")
+        .iter()
+        .find(|v| v["id"] == "local_onejev")
+        .expect("local_onejev vendor");
+    let local_onejev_urls: Vec<&str> = local_onejev["regions"]
+        .as_array()
+        .expect("local_onejev regions")
+        .iter()
+        .flat_map(|r| r["endpoints"].as_array().expect("endpoints"))
+        .filter_map(|ep| ep["base_url"].as_str())
+        .collect();
+    assert_eq!(
+        local_onejev_urls,
+        vec!["http://127.0.0.1:18090/v1"],
+        "local_onejev base_url must omit /systemone suffix"
+    );
+    assert!(
+        local_onejev_urls
+            .iter()
+            .all(|url| !url.contains("/systemone")),
+        "local_onejev endpoints must not embed /systemone"
+    );
+
     let find_slot_json = |id: &str| -> &Value {
         result["slots"]
             .as_array()

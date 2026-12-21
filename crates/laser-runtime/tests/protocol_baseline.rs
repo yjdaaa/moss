@@ -48,6 +48,8 @@ fn default_provider_input(
         ProviderProtocolFamily::LocalGateway => CreateProviderInput {
             name: "本机网关".into(),
             protocol,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: Some(LocalGatewayPreset::Magpie),
             enabled: true,
             base_url: protocol.default_base_url().into(),
@@ -58,6 +60,8 @@ fn default_provider_input(
         _ => CreateProviderInput {
             name: format!("基线-{}", protocol.as_str()),
             protocol,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: None,
             enabled: true,
             base_url: protocol.default_base_url().into(),
@@ -818,6 +822,8 @@ fn set_slot_binding_gateway_origin_plan_and_voice_gate_subrules_snapshot() {
             CreateProviderInput {
                 name: "细粒度规则供应商".into(),
                 protocol: case.protocol,
+                vendor_id: None,
+                region_id: None,
                 gateway_preset: None,
                 enabled: true,
                 base_url: case.base_url.into(),
@@ -1042,6 +1048,8 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
             CreateProviderInput {
                 name: "OpenRouter 账本".into(),
                 protocol: OpenRouter,
+                vendor_id: None,
+                region_id: None,
                 gateway_preset: None,
                 enabled: true,
                 base_url: "https://openrouter.ai/api/v1".into(),
@@ -1094,6 +1102,8 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
             CreateProviderInput {
                 name: "TypeSafe 账本".into(),
                 protocol: TypeSafe,
+                vendor_id: None,
+                region_id: None,
                 gateway_preset: None,
                 enabled: true,
                 base_url: "https://api.typesafe.ai/v1".into(),
@@ -1148,6 +1158,8 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
             CreateProviderInput {
                 name: "本机 Magpie".into(),
                 protocol: LocalGateway,
+                vendor_id: None,
+                region_id: None,
                 gateway_preset: Some(LocalGatewayPreset::Magpie),
                 enabled: true,
                 base_url: "http://127.0.0.1:3425/v1".into(),
@@ -1210,6 +1222,8 @@ fn resolve_jev_feedback_config_with_ports_covers_all_ten_sources_and_key_isolati
             UpdateProviderInput {
                 name: "本机 Magpie".into(),
                 protocol: LocalGateway,
+                vendor_id: None,
+                region_id: None,
                 gateway_preset: Some(LocalGatewayPreset::Magpie),
                 enabled: false,
                 base_url: "http://127.0.0.1:3425/v1".into(),

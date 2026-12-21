@@ -1215,16 +1215,24 @@ pub fn commit_legacy_import(
             ProviderRegistryError::CorruptedOrInconsistent("模型目录序列化失败".into())
         })?;
 
+        let (vendor_id, region_id) = moss_ai_protocol::catalog::infer_vendor_and_region(
+            cand.protocol,
+            cand.gateway_preset,
+            &cand.base_url,
+        );
+
         tx.execute(
             "INSERT INTO ai_providers(
-                 id, name, protocol, gateway_preset, enabled, base_url, binding_scope_json,
-                 key_requirement, auth_header_scheme, key_revision, models_json,
-                 created_at_ms, updated_at_ms
-             ) VALUES(?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                 id, name, protocol, vendor_id, region_id, gateway_preset, enabled, base_url,
+                 binding_scope_json, key_requirement, auth_header_scheme, key_revision,
+                 models_json, created_at_ms, updated_at_ms
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
             params![
                 id,
                 cand.suggested_name,
                 serialize_enum_str(&cand.protocol)?,
+                vendor_id,
+                region_id,
                 cand.gateway_preset
                     .as_ref()
                     .map(serialize_enum_str)

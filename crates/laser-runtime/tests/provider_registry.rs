@@ -32,6 +32,8 @@ fn sample_dashscope_input(expected_rev: u64, url: &str, key: &str) -> CreateProv
     CreateProviderInput {
         name: "百炼主账号".into(),
         protocol: ProviderProtocolFamily::DashScope,
+        vendor_id: None,
+        region_id: None,
         gateway_preset: None,
         enabled: true,
         base_url: url.into(),
@@ -133,6 +135,8 @@ fn assertion_a02_optional_local_gateway_with_mismatched_secret_scope_blocks_cred
         CreateProviderInput {
             name: "本机 Magpie".into(),
             protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: Some(LocalGatewayPreset::Magpie),
             enabled: true,
             base_url: "http://127.0.0.1:3425/v1".into(),
@@ -220,6 +224,8 @@ fn assertion_a02_optional_local_gateway_with_mismatched_secret_scope_blocks_cred
         UpdateProviderInput {
             name: "本机 Magpie".into(),
             protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: Some(LocalGatewayPreset::Magpie),
             enabled: true,
             base_url: "http://127.0.0.1:3425/v1".into(),
@@ -612,6 +618,8 @@ fn assertion_a05_update_slot_and_delete_roll_back_on_last_write_failure() {
             UpdateProviderInput {
                 name: "百炼新租户".into(),
                 protocol: ProviderProtocolFamily::DashScope,
+                vendor_id: None,
+                region_id: None,
                 gateway_preset: None,
                 enabled: true,
                 base_url: "https://relay.example.com/tenant-b/compatible-mode/v1".into(),
@@ -723,6 +731,8 @@ fn assertion_a05_sqlite_crash_mid_and_post_commit_recovers_atomically_on_disk() 
                     UpdateProviderInput {
                         name: "百炼新租户".into(),
                         protocol: ProviderProtocolFamily::DashScope,
+                        vendor_id: None,
+                        region_id: None,
                         gateway_preset: None,
                         enabled: true,
                         base_url: "https://relay.example.com/tenant-b/compatible-mode/v1".into(),
@@ -853,6 +863,8 @@ fn assertion_a05_sqlite_crash_mid_and_post_commit_recovers_atomically_on_disk() 
             UpdateProviderInput {
                 name: "触发器回滚".into(),
                 protocol: ProviderProtocolFamily::DashScope,
+                vendor_id: None,
+                region_id: None,
                 gateway_preset: None,
                 enabled: true,
                 base_url: "https://relay.example.com/tenant-c/compatible-mode/v1".into(),
@@ -965,6 +977,8 @@ fn write_time_scope_fence_optimistic_lock_slot_guards_catalog_merge_and_legacy_c
         UpdateProviderInput {
             name: "百炼主账号".into(),
             protocol: ProviderProtocolFamily::DashScope,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: None,
             enabled: true,
             base_url: "https://relay.example.com/tenant-b/compatible-mode/v1".into(),
@@ -986,6 +1000,8 @@ fn write_time_scope_fence_optimistic_lock_slot_guards_catalog_merge_and_legacy_c
         CreateProviderInput {
             name: "冲突窗口".into(),
             protocol: ProviderProtocolFamily::OpenRouter,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: None,
             enabled: true,
             base_url: "https://openrouter.ai/api/v1".into(),
@@ -1220,6 +1236,8 @@ fn b1_openrouter_tenant_images_path_collision_refuses_key_reuse() {
         CreateProviderInput {
             name: "租户 A OpenRouter".into(),
             protocol: ProviderProtocolFamily::OpenRouter,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: None,
             enabled: true,
             base_url: "https://relay.example.com/tenant/images/api/v1".into(),
@@ -1245,6 +1263,8 @@ fn b1_openrouter_tenant_images_path_collision_refuses_key_reuse() {
         UpdateProviderInput {
             name: "租户 B OpenRouter".into(),
             protocol: ProviderProtocolFamily::OpenRouter,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: None,
             enabled: true,
             base_url: "https://relay.example.com/tenant/api/v1".into(),
@@ -1318,6 +1338,8 @@ fn i5_whitespace_corrupted_secret_blocks_optional_local_gateway_anonymous_fallba
         CreateProviderInput {
             name: "本机 Magpie".into(),
             protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: Some(LocalGatewayPreset::Magpie),
             enabled: true,
             base_url: "http://127.0.0.1:3425/v1".into(),
@@ -1654,6 +1676,8 @@ fn typesafe_provider_binds_decision_slots_rejects_other_slots_and_enforces_origi
         CreateProviderInput {
             name: "TypeSafe 官方直连".into(),
             protocol: ProviderProtocolFamily::TypeSafe,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: None,
             enabled: true,
             base_url: "https://api.typesafe.ai/v1".into(),
@@ -1791,6 +1815,8 @@ fn typesafe_provider_binds_decision_slots_rejects_other_slots_and_enforces_origi
             CreateProviderInput {
                 name: "OpenRouter 主账号".into(),
                 protocol: ProviderProtocolFamily::OpenRouter,
+                vendor_id: None,
+                region_id: None,
                 gateway_preset: None,
                 enabled: true,
                 base_url: "https://openrouter.ai/api/v1".into(),
@@ -1872,6 +1898,8 @@ fn typesafe_provider_binds_decision_slots_rejects_other_slots_and_enforces_origi
         CreateProviderInput {
             name: "伪造 TypeSafe".into(),
             protocol: ProviderProtocolFamily::TypeSafe,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: None,
             enabled: true,
             base_url: "https://api.typesafe.ai.evil.example/v1".into(),
@@ -1928,6 +1956,8 @@ fn typesafe_provider_binds_decision_slots_rejects_other_slots_and_enforces_origi
         UpdateProviderInput {
             name: "TypeSafe 篡改到 OR".into(),
             protocol: ProviderProtocolFamily::OpenRouter,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: None,
             enabled: true,
             base_url: "https://openrouter.ai/api/v1".into(),
@@ -2266,6 +2296,8 @@ fn c4_c5_verify_rechecks_drifted_voice_jev_audio_and_token_plan_bindings_fail_cl
             CreateProviderInput {
                 name: "历史漂移供应商".into(),
                 protocol: *protocol,
+                vendor_id: None,
+                region_id: None,
                 gateway_preset: None,
                 enabled: true,
                 base_url: (*base_url).into(),
@@ -2365,6 +2397,8 @@ fn c4_c5_verify_rechecks_drifted_voice_jev_audio_and_token_plan_bindings_fail_cl
         UpdateProviderInput {
             name: "百炼主账号".into(),
             protocol: ProviderProtocolFamily::DashScope,
+            vendor_id: None,
+            region_id: None,
             gateway_preset: None,
             enabled: true,
             base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
@@ -2395,4 +2429,867 @@ fn c4_c5_verify_rechecks_drifted_voice_jev_audio_and_token_plan_bindings_fail_cl
     .unwrap_err();
     assert_eq!(outbound_err.error_code(), "invalid_input");
     assert!(outbound_err.user_message().contains("sk-sp-"));
+}
+
+#[test]
+fn schema_v27_migrates_v26_ai_providers_idempotently_and_preserves_existing_data() {
+    use ProviderProtocolFamily::{
+        DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+    };
+
+    struct SeedRow<'a> {
+        id: &'static str,
+        name: &'static str,
+        protocol: ProviderProtocolFamily,
+        preset: Option<LocalGatewayPreset>,
+        base_url: &'static str,
+        key_req: KeyRequirement,
+        api_key: Option<&'static str>,
+        models_json: &'a str,
+        expected_vendor: &'static str,
+        expected_region: Option<&'static str>,
+    }
+
+    let ds_cn_models_json = serde_json::to_string(&vec![ProviderModelEntry {
+        id: "qwen-image-2.0-pro".into(),
+        display_name: Some("通义千问图像 2.0 Pro".into()),
+        source: ProviderModelSource::Manual,
+        detected_capabilities: vec![ModelCapability::ImageGen, ModelCapability::ImageEdit],
+        supported_endpoints: vec![],
+        provenance: CapabilityProvenance::UpstreamMetadata,
+        capability_overrides: None,
+    }])
+    .unwrap();
+
+    let seeds = [
+        SeedRow {
+            id: "prov_v26_or",
+            name: "旧 OpenRouter",
+            protocol: OpenRouter,
+            preset: None,
+            base_url: "https://openrouter.ai/api/v1",
+            key_req: KeyRequirement::Required,
+            api_key: Some("sk-or-v26-secret"),
+            models_json: "[]",
+            expected_vendor: "openrouter",
+            expected_region: Some("default"),
+        },
+        SeedRow {
+            id: "prov_v26_ts",
+            name: "旧 TypeSafe",
+            protocol: TypeSafe,
+            preset: None,
+            base_url: "https://api.typesafe.ai/v1",
+            key_req: KeyRequirement::Required,
+            api_key: Some("ts-v26-secret"),
+            models_json: "[]",
+            expected_vendor: "typesafe",
+            expected_region: Some("default"),
+        },
+        SeedRow {
+            id: "prov_v26_ds_cn",
+            name: "旧百炼国内",
+            protocol: DashScope,
+            preset: None,
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            key_req: KeyRequirement::Required,
+            api_key: Some("sk-v26-ds-cn"),
+            models_json: ds_cn_models_json.as_str(),
+            expected_vendor: "dashscope",
+            expected_region: Some("cn_beijing"),
+        },
+        SeedRow {
+            id: "prov_v26_ds_maas",
+            name: "旧千问 MaaS",
+            protocol: DashScope,
+            preset: None,
+            base_url: "https://maas.qianwenaiapi.com/compatible-mode/v1",
+            key_req: KeyRequirement::Required,
+            api_key: Some("sk-v26-ds-maas"),
+            models_json: "[]",
+            expected_vendor: "dashscope",
+            expected_region: Some("cn_qianwen_maas"),
+        },
+        SeedRow {
+            id: "prov_v26_ds_intl",
+            name: "旧百炼国际",
+            protocol: DashScope,
+            preset: None,
+            base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            key_req: KeyRequirement::Required,
+            api_key: Some("sk-v26-ds-intl"),
+            models_json: "[]",
+            expected_vendor: "dashscope",
+            expected_region: Some("intl_singapore"),
+        },
+        SeedRow {
+            id: "prov_v26_ds_tp",
+            name: "旧百炼套餐",
+            protocol: DashScope,
+            preset: None,
+            base_url: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            key_req: KeyRequirement::Required,
+            api_key: Some("sk-sp-v26-tp"),
+            models_json: "[]",
+            expected_vendor: "dashscope",
+            expected_region: Some("token_plan"),
+        },
+        SeedRow {
+            id: "prov_v26_ds_relay",
+            name: "旧百炼中转",
+            protocol: DashScope,
+            preset: None,
+            base_url: "https://relay.example.com/tenant-a/compatible-mode/v1",
+            key_req: KeyRequirement::Required,
+            api_key: Some("sk-v26-ds-relay"),
+            models_json: "[]",
+            expected_vendor: "dashscope",
+            expected_region: None,
+        },
+        SeedRow {
+            id: "prov_v26_gemini",
+            name: "旧 Gemini",
+            protocol: GeminiNative,
+            preset: None,
+            base_url: "https://generativelanguage.googleapis.com",
+            key_req: KeyRequirement::Required,
+            api_key: Some("AIzaSyV26Secret"),
+            models_json: "[]",
+            expected_vendor: "gemini",
+            expected_region: Some("default"),
+        },
+        SeedRow {
+            id: "prov_v26_magpie",
+            name: "旧本机 Magpie",
+            protocol: LocalGateway,
+            preset: Some(LocalGatewayPreset::Magpie),
+            base_url: "http://127.0.0.1:3425/v1",
+            key_req: KeyRequirement::Optional,
+            api_key: None,
+            models_json: "[]",
+            expected_vendor: "magpie",
+            expected_region: Some("loopback"),
+        },
+        SeedRow {
+            id: "prov_v26_ollama",
+            name: "旧本机 Ollama",
+            protocol: LocalGateway,
+            preset: Some(LocalGatewayPreset::Ollama),
+            base_url: "http://127.0.0.1:11434/v1",
+            key_req: KeyRequirement::Optional,
+            api_key: None,
+            models_json: "[]",
+            expected_vendor: "ollama",
+            expected_region: Some("loopback"),
+        },
+        SeedRow {
+            id: "prov_v26_custom_relay",
+            name: "旧自定义中转",
+            protocol: OpenAiCompat,
+            preset: None,
+            base_url: "https://custom-relay.example.com/v1",
+            key_req: KeyRequirement::Required,
+            api_key: Some("sk-v26-custom-relay"),
+            models_json: "[]",
+            expected_vendor: "custom_openai_compat",
+            expected_region: None,
+        },
+        SeedRow {
+            id: "prov_v26_sf",
+            name: "旧硅基流动",
+            protocol: OpenAiCompat,
+            preset: None,
+            base_url: "https://api.siliconflow.cn/v1",
+            key_req: KeyRequirement::Required,
+            api_key: Some("sk-v26-siliconflow"),
+            models_json: "[]",
+            expected_vendor: "siliconflow",
+            expected_region: Some("cn"),
+        },
+    ];
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("v26_to_v27_migration.sqlite");
+
+    // 1) 构造真实 v26 结构库（ai_providers 不含 vendor_id / region_id 列，schema_version = 26）
+    {
+        let db = RuntimeDb::open(&db_path).unwrap();
+        db.test_execute_batch(
+            "DROP TABLE ai_providers;
+             CREATE TABLE ai_providers (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 protocol TEXT NOT NULL,
+                 gateway_preset TEXT,
+                 enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+                 base_url TEXT NOT NULL,
+                 binding_scope_json TEXT NOT NULL,
+                 key_requirement TEXT NOT NULL,
+                 auth_header_scheme TEXT NOT NULL,
+                 key_revision INTEGER NOT NULL,
+                 models_json TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL
+             );
+             UPDATE ai_registry_meta SET initialized = 1, registry_revision = 9, updated_at_ms = 1000 WHERE id = 1;
+             DELETE FROM schema_version WHERE version >= 27;",
+        )
+        .unwrap();
+        assert_eq!(db.schema_version().unwrap(), 26);
+        let cols_v26 = db
+            .test_query_strings("SELECT name FROM pragma_table_info('ai_providers')")
+            .unwrap();
+        assert!(!cols_v26.iter().any(|c| c == "vendor_id"));
+        assert!(!cols_v26.iter().any(|c| c == "region_id"));
+
+        let conn = db.test_connection();
+        for (idx, row) in seeds.iter().enumerate() {
+            let scope = compute_binding_scope(row.protocol, row.base_url).unwrap();
+            let scope_json = serde_json::to_string(&scope).unwrap();
+            let preset_str = row.preset.map(|p| {
+                serde_json::to_value(p)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            });
+            let key_req_str = serde_json::to_value(row.key_req)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let auth_str = serde_json::to_value(row.protocol.auth_header_scheme())
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let key_rev = i64::from(row.api_key.is_some());
+            let ts = 1_700_000_000_000i64 + idx as i64;
+            conn.execute(
+                "INSERT INTO ai_providers(
+                     id, name, protocol, gateway_preset, enabled, base_url, binding_scope_json,
+                     key_requirement, auth_header_scheme, key_revision, models_json,
+                     created_at_ms, updated_at_ms
+                 ) VALUES(?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                rusqlite::params![
+                    row.id,
+                    row.name,
+                    row.protocol.as_str(),
+                    preset_str,
+                    row.base_url,
+                    scope_json,
+                    key_req_str,
+                    auth_str,
+                    key_rev,
+                    row.models_json,
+                    ts,
+                ],
+            )
+            .unwrap();
+            if let Some(secret) = row.api_key {
+                db.set_secret(&provider_api_key_secret_name(row.id), secret, 1.0)
+                    .unwrap();
+                db.set_secret(
+                    &provider_binding_scope_secret_name(row.id),
+                    &scope_json,
+                    1.0,
+                )
+                .unwrap();
+            }
+        }
+
+        // 初始化全部 8 个槽位，并绑定 draw_image（百炼国内）与 laser_feedback（TypeSafe）
+        let ds_cn_scope = compute_binding_scope(
+            DashScope,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        )
+        .unwrap();
+        let ts_scope = compute_binding_scope(TypeSafe, "https://api.typesafe.ai/v1").unwrap();
+        for kind in ALL_SLOT_KINDS {
+            let binding = match kind {
+                ModelSlotKind::DrawImage => SlotBinding::RegistryRef {
+                    provider_id: "prov_v26_ds_cn".into(),
+                    model_id: "qwen-image-2.0-pro".into(),
+                    expected_binding_scope: ds_cn_scope.clone(),
+                    extras: SlotExtras::default(),
+                    fallback: None,
+                },
+                ModelSlotKind::LaserFeedback => SlotBinding::RegistryRef {
+                    provider_id: "prov_v26_ts".into(),
+                    model_id: "jev-latest".into(),
+                    expected_binding_scope: ts_scope.clone(),
+                    extras: SlotExtras::default(),
+                    fallback: None,
+                },
+                _ => SlotBinding::LegacyStandalone {},
+            };
+            let binding_json = serde_json::to_string(&binding).unwrap();
+            conn.execute(
+                "INSERT INTO ai_slots(slot_kind, binding_json, updated_at_ms) VALUES(?1, ?2, 1000)",
+                rusqlite::params![kind.as_str(), binding_json],
+            )
+            .unwrap();
+        }
+    }
+
+    // 2) 打开磁盘库触发 v26 → v27 迁移，随后显式再调用一次 migrate() 检验幂等性
+    let migrated = RuntimeDb::open(&db_path).unwrap();
+    migrated.migrate().unwrap();
+    assert_eq!(migrated.schema_version().unwrap(), 27);
+    assert_eq!(migrated.schema_version().unwrap(), SCHEMA_VERSION);
+
+    let snap = read_registry_snapshot(&migrated).unwrap();
+    assert_eq!(snap.lifecycle, RegistryLifecycleState::RegistryActive);
+    assert_eq!(snap.registry_revision, 9);
+    assert_eq!(snap.providers.len(), seeds.len());
+    assert_eq!(snap.slots.len(), 8);
+
+    for seed in &seeds {
+        let view = snap
+            .providers
+            .iter()
+            .find(|p| p.record.id == seed.id)
+            .unwrap_or_else(|| panic!("迁移后缺失供应商 {}", seed.id));
+        let rec = &view.record;
+        assert_eq!(rec.name, seed.name);
+        assert_eq!(rec.protocol, seed.protocol);
+        assert_eq!(rec.gateway_preset, seed.preset);
+        assert_eq!(rec.base_url, seed.base_url);
+        assert_eq!(
+            rec.binding_scope,
+            compute_binding_scope(seed.protocol, seed.base_url).unwrap()
+        );
+        assert_eq!(view.has_key, seed.api_key.is_some());
+        assert_eq!(
+            rec.vendor_id.as_deref(),
+            Some(seed.expected_vendor),
+            "供应商 {} vendor_id 回填偏差",
+            seed.id
+        );
+        assert_eq!(
+            rec.region_id.as_deref(),
+            seed.expected_region,
+            "供应商 {} region_id 回填偏差",
+            seed.id
+        );
+    }
+
+    // 校验 models 与槽位绑定、出站密钥 100% 完好
+    let ds_cn = snap
+        .providers
+        .iter()
+        .find(|p| p.record.id == "prov_v26_ds_cn")
+        .unwrap();
+    assert_eq!(ds_cn.record.models.len(), 1);
+    assert_eq!(ds_cn.record.models[0].id, "qwen-image-2.0-pro");
+
+    match resolve_slot_for_outbound(&migrated, ModelSlotKind::DrawImage, &[], |p, _, _| {
+        Ok(moss_ai_protocol::url::dashscope_multimodal_url(&p.base_url))
+    })
+    .unwrap()
+    {
+        SlotResolution::UseRegistry(target) => {
+            assert_eq!(target.outbound.provider_id, "prov_v26_ds_cn");
+            assert_eq!(target.outbound.api_key(), Some("sk-v26-ds-cn"));
+        }
+        SlotResolution::UseLegacyStandalone => panic!("迁移后 draw_image 槽位不应丢失"),
+    }
+    match resolve_slot_for_outbound(&migrated, ModelSlotKind::LaserFeedback, &[], |_, _, _| {
+        Ok(laser_runtime::jev_feedback::TYPESAFE_SYSTEMONE_URL.into())
+    })
+    .unwrap()
+    {
+        SlotResolution::UseRegistry(target) => {
+            assert_eq!(target.outbound.provider_id, "prov_v26_ts");
+            assert_eq!(target.outbound.api_key(), Some("ts-v26-secret"));
+        }
+        SlotResolution::UseLegacyStandalone => panic!("迁移后 laser_feedback 槽位不应丢失"),
+    }
+
+    // 3) 模拟 v27 迁移步骤重入（删除 schema_version = 27 后重跑）：
+    //    不因列已存在报错，且已非空的 vendor_id 绝不被覆写
+    migrated
+        .test_execute_batch(
+            "UPDATE ai_providers
+             SET vendor_id = 'openai', region_id = 'default'
+             WHERE id = 'prov_v26_custom_relay';
+             DELETE FROM schema_version WHERE version >= 27;",
+        )
+        .unwrap();
+    migrated.migrate().unwrap();
+    assert_eq!(migrated.schema_version().unwrap(), 27);
+    let custom = read_provider_record(&migrated, "prov_v26_custom_relay")
+        .unwrap()
+        .unwrap();
+    assert_eq!(custom.vendor_id.as_deref(), Some("openai"));
+    assert_eq!(custom.region_id.as_deref(), Some("default"));
+}
+
+#[test]
+fn vendor_and_region_validation_inference_update_anti_drift_and_legacy_import() {
+    let db = open_db();
+
+    // 1) create_provider 显式合法 vendor_id / region_id 落库并可完整读回
+    let explicit = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "显式百炼国际".into(),
+            protocol: ProviderProtocolFamily::DashScope,
+            vendor_id: Some("dashscope".into()),
+            region_id: Some("intl_singapore".into()),
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("sk-intl-1".into()),
+            expected_registry_revision: 0,
+        },
+        10_000,
+    )
+    .unwrap();
+    assert_eq!(explicit.data.record.vendor_id.as_deref(), Some("dashscope"));
+    assert_eq!(
+        explicit.data.record.region_id.as_deref(),
+        Some("intl_singapore")
+    );
+    let reloaded = read_provider_record(&db, &explicit.data.record.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded.vendor_id.as_deref(), Some("dashscope"));
+    assert_eq!(reloaded.region_id.as_deref(), Some("intl_singapore"));
+    let mut rev = explicit.registry_revision;
+
+    // 2) create_provider 非法 vendor_id / region_id 或只传 region_id 不传 vendor_id 一律 400 InvalidInput
+    for (vid, rid) in [
+        (Some("unknown_vendor"), None),
+        (Some(""), None),
+        (Some("dashscope"), Some("mars_region")),
+        (Some("dashscope"), Some("")),
+        (Some("custom_openai_compat"), Some("default")),
+        (None, Some("cn_beijing")),
+    ] {
+        let err = create_provider(
+            &db,
+            CreateProviderInput {
+                name: "非法厂商参数".into(),
+                protocol: ProviderProtocolFamily::DashScope,
+                vendor_id: vid.map(str::to_owned),
+                region_id: rid.map(str::to_owned),
+                gateway_preset: None,
+                enabled: true,
+                base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+                key_requirement: KeyRequirement::Required,
+                api_key: Some("sk-bad".into()),
+                expected_registry_revision: rev,
+            },
+            10_100,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.error_code(),
+            "invalid_input",
+            "应拒绝 ({vid:?}, {rid:?})"
+        );
+        assert_eq!(err.status_code(), 400);
+    }
+    assert_eq!(read_registry_snapshot(&db).unwrap().registry_revision, rev);
+
+    // 2b) create_provider 显式 vendor_id/region_id 与 protocol 或 base_url 源站不匹配一律 400 InvalidInput
+    for (proto, url, vid, rid) in [
+        (
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://relay-a.example.com/v1",
+            Some("openai"),
+            Some("default"),
+        ),
+        (
+            ProviderProtocolFamily::OpenRouter,
+            "https://openrouter.ai/api/v1",
+            Some("local_onejev"),
+            Some("loopback"),
+        ),
+        (
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            Some("dashscope"),
+            None,
+        ),
+        (
+            ProviderProtocolFamily::DashScope,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            Some("dashscope"),
+            Some("intl_singapore"),
+        ),
+    ] {
+        let err = create_provider(
+            &db,
+            CreateProviderInput {
+                name: "协议或源站错配".into(),
+                protocol: proto,
+                vendor_id: vid.map(str::to_owned),
+                region_id: rid.map(str::to_owned),
+                gateway_preset: None,
+                enabled: true,
+                base_url: url.into(),
+                key_requirement: KeyRequirement::Required,
+                api_key: Some("sk-mismatch".into()),
+                expected_registry_revision: rev,
+            },
+            10_150,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.error_code(),
+            "invalid_input",
+            "应拒绝协议/源站错配 ({proto:?}, {url}, {vid:?}, {rid:?})"
+        );
+        assert_eq!(err.status_code(), 400);
+    }
+    assert_eq!(read_registry_snapshot(&db).unwrap().registry_revision, rev);
+
+    // 3) create_provider 不传 vendor_id/region_id 时自动推断并落库
+    let auto_or = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "自动推断 OR".into(),
+            protocol: ProviderProtocolFamily::OpenRouter,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://openrouter.ai/api/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("sk-or-auto".into()),
+            expected_registry_revision: rev,
+        },
+        10_200,
+    )
+    .unwrap();
+    assert_eq!(auto_or.data.record.vendor_id.as_deref(), Some("openrouter"));
+    assert_eq!(auto_or.data.record.region_id.as_deref(), Some("default"));
+    rev = auto_or.registry_revision;
+
+    // 4) update_provider：
+    //    4a) 仅改名称/启停（未改地址/协议/预设）且未传 vendor_id → 保留原显式 vendor_id/region_id
+    let relay_explicit = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "显式 OpenAI 协议中转".into(),
+            protocol: ProviderProtocolFamily::OpenAiCompat,
+            vendor_id: Some("openai".into()),
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://relay-a.example.com/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("sk-relay-a".into()),
+            expected_registry_revision: rev,
+        },
+        10_300,
+    )
+    .unwrap();
+    let relay_id = relay_explicit.data.record.id.clone();
+    rev = relay_explicit.registry_revision;
+
+    let renamed = update_provider(
+        &db,
+        &relay_id,
+        UpdateProviderInput {
+            name: "显式 OpenAI 协议中转（已改名）".into(),
+            protocol: ProviderProtocolFamily::OpenAiCompat,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: false,
+            base_url: "https://relay-a.example.com/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Keep {},
+            expected_registry_revision: rev,
+        },
+        10_400,
+    )
+    .unwrap();
+    assert_eq!(renamed.data.record.vendor_id.as_deref(), Some("openai"));
+    assert_eq!(renamed.data.record.region_id, None);
+    rev = renamed.registry_revision;
+
+    //    4a-2) PUT 改地址/协议但仍回传旧 vendor_id/region_id → 必须返回 400 InvalidInput（绝不静默放行漂移）
+    let stale_put_cases = [
+        (
+            ProviderProtocolFamily::DashScope,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            Some("dashscope"),
+            Some("intl_singapore"),
+        ),
+        (
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.siliconflow.cn/v1",
+            Some("openai"),
+            Some("default"),
+        ),
+        (
+            ProviderProtocolFamily::OpenAiCompat,
+            "https://api.openai.com/v1",
+            Some("dashscope"),
+            None,
+        ),
+    ];
+    for (proto, new_url, stale_vid, stale_rid) in stale_put_cases {
+        let err = update_provider(
+            &db,
+            &explicit.data.record.id,
+            UpdateProviderInput {
+                name: "回传旧厂商错配".into(),
+                protocol: proto,
+                vendor_id: stale_vid.map(str::to_owned),
+                region_id: stale_rid.map(str::to_owned),
+                gateway_preset: None,
+                enabled: true,
+                base_url: new_url.into(),
+                key_requirement: KeyRequirement::Required,
+                key_action: KeyAction::Set {
+                    value: "sk-stale-put".into(),
+                },
+                expected_registry_revision: rev,
+            },
+            10_450,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.error_code(),
+            "invalid_input",
+            "PUT 改地址/协议带旧 vendor/region 必须返 400 ({proto:?}, {new_url}, {stale_vid:?}, {stale_rid:?})"
+        );
+        assert_eq!(err.status_code(), 400);
+    }
+    assert_eq!(read_registry_snapshot(&db).unwrap().registry_revision, rev);
+
+    //    4b) 换 base_url 到硅基流动且未显式指定 vendor_id → 重新推导防漂移（openai → siliconflow / cn）
+    let moved_sf = update_provider(
+        &db,
+        &relay_id,
+        UpdateProviderInput {
+            name: "切换到硅基流动".into(),
+            protocol: ProviderProtocolFamily::OpenAiCompat,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://api.siliconflow.cn/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Set {
+                value: "sk-sf-new".into(),
+            },
+            expected_registry_revision: rev,
+        },
+        10_500,
+    )
+    .unwrap();
+    assert_eq!(
+        moved_sf.data.record.vendor_id.as_deref(),
+        Some("siliconflow")
+    );
+    assert_eq!(moved_sf.data.record.region_id.as_deref(), Some("cn"));
+    rev = moved_sf.registry_revision;
+
+    //    4c) 再换 base_url 到未知自定义中转且未显式指定 vendor_id → 重新推导并清空旧 region_id
+    let moved_custom = update_provider(
+        &db,
+        &relay_id,
+        UpdateProviderInput {
+            name: "切换到自建中转".into(),
+            protocol: ProviderProtocolFamily::OpenAiCompat,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://my-proxy.example.com/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Set {
+                value: "sk-proxy-new".into(),
+            },
+            expected_registry_revision: rev,
+        },
+        10_600,
+    )
+    .unwrap();
+    assert_eq!(
+        moved_custom.data.record.vendor_id.as_deref(),
+        Some("custom_openai_compat")
+    );
+    assert_eq!(moved_custom.data.record.region_id, None);
+    rev = moved_custom.registry_revision;
+
+    //    4d) 本机网关仅切换 gateway_preset（Magpie → Ollama，非标准端口）且未指定 vendor_id → 自动重推导防漂移
+    let local_gw = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "本机自定端口网关".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: Some(LocalGatewayPreset::Magpie),
+            enabled: true,
+            base_url: "http://127.0.0.1:19999/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: None,
+            expected_registry_revision: rev,
+        },
+        10_700,
+    )
+    .unwrap();
+    assert_eq!(local_gw.data.record.vendor_id.as_deref(), Some("magpie"));
+    assert_eq!(local_gw.data.record.region_id.as_deref(), Some("loopback"));
+    rev = local_gw.registry_revision;
+
+    let switched_ollama = update_provider(
+        &db,
+        &local_gw.data.record.id,
+        UpdateProviderInput {
+            name: "本机自定端口网关".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: Some(LocalGatewayPreset::Ollama),
+            enabled: true,
+            base_url: "http://127.0.0.1:19999/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            key_action: KeyAction::Keep {},
+            expected_registry_revision: rev,
+        },
+        10_800,
+    )
+    .unwrap();
+    assert_eq!(
+        switched_ollama.data.record.vendor_id.as_deref(),
+        Some("ollama")
+    );
+    assert_eq!(
+        switched_ollama.data.record.region_id.as_deref(),
+        Some("loopback")
+    );
+    rev = switched_ollama.registry_revision;
+
+    //    4e) update_provider 显式指定合法/非法 vendor_id & region_id
+    let explicit_upd = update_provider(
+        &db,
+        &explicit.data.record.id,
+        UpdateProviderInput {
+            name: "切换千问 MaaS".into(),
+            protocol: ProviderProtocolFamily::DashScope,
+            vendor_id: Some("dashscope".into()),
+            region_id: Some("cn_qianwen_maas".into()),
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://maas.qianwenaiapi.com/compatible-mode/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Set {
+                value: "sk-maas-1".into(),
+            },
+            expected_registry_revision: rev,
+        },
+        10_900,
+    )
+    .unwrap();
+    assert_eq!(
+        explicit_upd.data.record.vendor_id.as_deref(),
+        Some("dashscope")
+    );
+    assert_eq!(
+        explicit_upd.data.record.region_id.as_deref(),
+        Some("cn_qianwen_maas")
+    );
+    rev = explicit_upd.registry_revision;
+
+    for (vid, rid) in [
+        (Some("bogus_vendor"), None),
+        (Some("dashscope"), Some("bad_region")),
+        (None, Some("cn_beijing")),
+    ] {
+        let err = update_provider(
+            &db,
+            &explicit.data.record.id,
+            UpdateProviderInput {
+                name: "非法更新".into(),
+                protocol: ProviderProtocolFamily::DashScope,
+                vendor_id: vid.map(str::to_owned),
+                region_id: rid.map(str::to_owned),
+                gateway_preset: None,
+                enabled: true,
+                base_url: "https://maas.qianwenaiapi.com/compatible-mode/v1".into(),
+                key_requirement: KeyRequirement::Required,
+                key_action: KeyAction::Keep {},
+                expected_registry_revision: rev,
+            },
+            11_000,
+        )
+        .unwrap_err();
+        assert_eq!(err.error_code(), "invalid_input");
+        assert_eq!(err.status_code(), 400);
+    }
+    assert_eq!(read_registry_snapshot(&db).unwrap().registry_revision, rev);
+
+    // 5) commit_legacy_import 写入的供应商同样自动填充 vendor_id / region_id
+    let import_db = open_db();
+    import_db
+        .set_secret("draw_ai_api_key", "sk-or-legacy-imp", 1.0)
+        .unwrap();
+    import_db
+        .set_secret("voice.llm.main", "sk-ds-legacy-imp", 1.0)
+        .unwrap();
+    let settings: Map<String, Value> = serde_json::from_value(json!({
+        "draw_ai": {
+            "provider": "openrouter",
+            "base_url": "https://openrouter.ai/api/v1",
+            "image_model": "openai/gpt-image-1"
+        },
+        "voice": {
+            "builtin_models": {
+                "llm_active": "ds",
+                "llm_profiles": [{
+                    "id": "ds",
+                    "name": "主百炼",
+                    "kind": "openai",
+                    "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "model": "qwen-plus"
+                }]
+            }
+        }
+    }))
+    .unwrap();
+    let store = LegacyImportPreviewStore::new();
+    let preview = preview_legacy_import(&import_db, &settings, &store, 20_000).unwrap();
+    let cids: Vec<String> = preview
+        .candidates
+        .iter()
+        .map(|c| c.candidate_id.clone())
+        .collect();
+    commit_legacy_import(
+        &import_db,
+        &settings,
+        &store,
+        LegacyImportCommitRequest {
+            preview_token: preview.preview_token,
+            import_idempotency_key: "idem-v27-vendor-import".into(),
+            selected_candidate_ids: cids,
+            expected_registry_revision: 0,
+        },
+        21_000,
+    )
+    .unwrap();
+    let imported = read_registry_snapshot(&import_db).unwrap();
+    let imp_or = imported
+        .providers
+        .iter()
+        .find(|p| p.record.protocol == ProviderProtocolFamily::OpenRouter)
+        .unwrap();
+    assert_eq!(imp_or.record.vendor_id.as_deref(), Some("openrouter"));
+    assert_eq!(imp_or.record.region_id.as_deref(), Some("default"));
+    let imp_ds = imported
+        .providers
+        .iter()
+        .find(|p| p.record.protocol == ProviderProtocolFamily::DashScope)
+        .unwrap();
+    assert_eq!(imp_ds.record.vendor_id.as_deref(), Some("dashscope"));
+    assert_eq!(imp_ds.record.region_id.as_deref(), Some("cn_beijing"));
 }

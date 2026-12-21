@@ -2414,3 +2414,456 @@ fn typesafe_provider_probe_refresh_slot_isolation_and_draw_rejection() {
         laser_contracts::draw_ai::DrawAiErrorCode::InvalidSettings
     );
 }
+
+#[test]
+fn provider_routes_expose_validate_and_propagate_vendor_and_region_id() {
+    let (_dir, service) = build_test_service();
+
+    // 1) POST 显式传入合法 vendor_id + region_id，响应与 GET 快照均透出
+    let (st, created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "阿里云百炼（国际）",
+            "protocol": "dashscope",
+            "vendor_id": "dashscope",
+            "region_id": "intl_singapore",
+            "enabled": true,
+            "base_url": "https://dashscope-intl.aliyuncs.com",
+            "key_requirement": "required",
+            "api_key": "sk-dash-intl-valid",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{created}");
+    let pid = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["result"]["data"]["vendor_id"], "dashscope");
+    assert_eq!(created["result"]["data"]["region_id"], "intl_singapore");
+    let rev = created["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_get, listed) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_get, 200, "{listed}");
+    assert_eq!(listed["result"]["providers"][0]["vendor_id"], "dashscope");
+    assert_eq!(
+        listed["result"]["providers"][0]["region_id"],
+        "intl_singapore"
+    );
+
+    // 2) POST 不传 vendor_id / region_id 时自动推导并写回
+    let (st_auto, auto_created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "本机 Ollama",
+            "protocol": "local_gateway",
+            "gateway_preset": "ollama",
+            "enabled": true,
+            "base_url": "http://127.0.0.1:11434/v1",
+            "key_requirement": "optional",
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_auto, 200, "{auto_created}");
+    assert_eq!(auto_created["result"]["data"]["vendor_id"], "ollama");
+    assert_eq!(auto_created["result"]["data"]["region_id"], "loopback");
+    let rev = auto_created["result"]["registry_revision"]
+        .as_u64()
+        .unwrap();
+
+    // 3) PUT 仅修改名称且未传 vendor_id/region_id 时保留原有值；修改 base_url 且未传时自动重推导防漂移；显式传入合法值透传落库
+    let (st_keep, kept) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{pid}"),
+        &json!({
+            "name": "阿里云百炼（国际改名）",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": "https://dashscope-intl.aliyuncs.com",
+            "key_requirement": "required",
+            "key_action": {"action": "keep"},
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_keep, 200, "{kept}");
+    assert_eq!(kept["result"]["data"]["vendor_id"], "dashscope");
+    assert_eq!(kept["result"]["data"]["region_id"], "intl_singapore");
+    let rev = kept["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_drift, drifted) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{pid}"),
+        &json!({
+            "name": "阿里云百炼（切国内）",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": "https://dashscope.aliyuncs.com",
+            "key_requirement": "required",
+            "key_action": {"action": "set", "value": "sk-dash-cn-new"},
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_drift, 200, "{drifted}");
+    assert_eq!(drifted["result"]["data"]["vendor_id"], "dashscope");
+    assert_eq!(drifted["result"]["data"]["region_id"], "cn_beijing");
+    let rev = drifted["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_explicit, explicit) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{pid}"),
+        &json!({
+            "name": "阿里云百炼（显式千问开放平台区域）",
+            "protocol": "dashscope",
+            "vendor_id": "dashscope",
+            "region_id": "cn_qianwen_maas",
+            "enabled": true,
+            "base_url": "https://maas.qianwenaiapi.com",
+            "key_requirement": "required",
+            "key_action": {"action": "set", "value": "sk-dash-maas-new"},
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_explicit, 200, "{explicit}");
+    assert_eq!(explicit["result"]["data"]["vendor_id"], "dashscope");
+    assert_eq!(explicit["result"]["data"]["region_id"], "cn_qianwen_maas");
+    let rev = explicit["result"]["registry_revision"].as_u64().unwrap();
+
+    // 4) POST 与 PUT 遇到非法字符串（未知厂商/空串/未知区域/仅传 region_id/协议错配/区域源站错配）或非法类型（数字/布尔/数组）一律返回 400
+    let invalid_cases = [
+        json!({"vendor_id": "no_such_vendor"}),
+        json!({"vendor_id": ""}),
+        json!({"vendor_id": "dashscope", "region_id": "mars"}),
+        json!({"vendor_id": "dashscope", "region_id": ""}),
+        json!({"vendor_id": "dashscope", "region_id": "cn_qianwen_maas"}),
+        json!({"vendor_id": "openrouter", "region_id": "default"}),
+        json!({"vendor_id": "local_onejev", "region_id": "loopback"}),
+        json!({"region_id": "cn_beijing"}),
+        json!({"vendor_id": 123}),
+        json!({"vendor_id": "dashscope", "region_id": true}),
+        json!({"vendor_id": ["dashscope"]}),
+    ];
+
+    for extra in &invalid_cases {
+        let mut post_body = json!({
+            "name": "非法厂商测试",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": "https://dashscope.aliyuncs.com",
+            "key_requirement": "required",
+            "api_key": "sk-bad-case",
+            "expected_registry_revision": rev
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            post_body[k] = v.clone();
+        }
+        let (st_bad_post, body_bad_post) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers",
+            &post_body,
+            CallerContext::Desktop,
+        );
+        assert_eq!(
+            st_bad_post, 400,
+            "POST 非法 vendor_id/region_id 必须返回 400 ({extra}): {body_bad_post}"
+        );
+
+        let mut put_body = json!({
+            "name": "非法厂商更新测试",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": "https://dashscope.aliyuncs.com",
+            "key_requirement": "required",
+            "key_action": {"action": "set", "value": "sk-bad-put"},
+            "expected_registry_revision": rev
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            put_body[k] = v.clone();
+        }
+        let (st_bad_put, body_bad_put) = service.dispatch_json(
+            "PUT",
+            &format!("/api/ai/providers/{pid}"),
+            &put_body,
+            CallerContext::Desktop,
+        );
+        assert_eq!(
+            st_bad_put, 400,
+            "PUT 非法 vendor_id/region_id 必须返回 400 ({extra}): {body_bad_put}"
+        );
+        assert_ne!(
+            body_bad_put["detail"]["error_code"], "binding_scope_changed_requires_key_reset",
+            "PUT 必须因 vendor_id/region_id 校验失败返回 400 ({extra}): {body_bad_put}"
+        );
+    }
+}
+
+#[test]
+fn draw_image_dashscope_rotated_to_sk_sp_reports_not_ready_and_blocks_outbound() {
+    let (_dir, service) = build_test_service();
+    enable_draw_ai(&service);
+
+    let stub = StubHttpServer::start(|_| {
+        (
+            200,
+            "application/json".into(),
+            b"{}".to_vec(),
+            std::time::Duration::ZERO,
+        )
+    });
+
+    // 1) 创建百炼按量付费供应商，同时绑定 draw_image（支持生图与改图）与 draw_text
+    let (st_c, created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "百炼生图账号",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": stub.base_url,
+            "key_requirement": "required",
+            "api_key": "sk-payg-normal-key",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_c, 200, "{created}");
+    let pid = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let scope = created["result"]["data"]["binding_scope"].clone();
+    let rev = created["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_bi, bi) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_image",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": pid,
+                "model_id": "qwen-image-plus",
+                "expected_binding_scope": scope
+            },
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_bi, 200, "{bi}");
+    let rev = bi["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_bt, bt) = service.dispatch_json(
+        "PUT",
+        "/api/ai/slots/draw_text",
+        &json!({
+            "binding": {
+                "mode": "registry_ref",
+                "provider_id": pid,
+                "model_id": "qwen-plus",
+                "expected_binding_scope": scope
+            },
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_bt, 200, "{bt}");
+    let rev = bt["result"]["registry_revision"].as_u64().unwrap();
+
+    // 轮换前：draw_image、draw_edit、draw_text 与 /api/ai/readiness 全部为 ready
+    let (st_before, cfg_before) = service.dispatch_json(
+        "GET",
+        "/api/draw/ai-settings",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_before, 200, "{cfg_before}");
+    assert_eq!(cfg_before["result"]["draw_image"]["readiness"], "ready");
+    assert_eq!(cfg_before["result"]["draw_edit"]["readiness"], "ready");
+    assert_eq!(cfg_before["result"]["draw_text"]["readiness"], "ready");
+
+    let (st_r_before, r_before) = service.dispatch_json(
+        "GET",
+        "/api/ai/readiness",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_r_before, 200, "{r_before}");
+    assert_eq!(r_before["result"]["slots"]["draw_image"], "ready");
+    assert_eq!(r_before["result"]["slots"]["draw_text"], "ready");
+
+    // 2) 通过 PUT /api/ai/providers/{id} 将密钥轮换为 Token Plan 套餐密钥 sk-sp-...
+    let (st_rot, rotated) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{pid}"),
+        &json!({
+            "name": "百炼生图账号",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": stub.base_url,
+            "key_requirement": "required",
+            "key_action": {"action": "set", "value": "sk-sp-token-plan-rotated"},
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_rot, 200, "{rotated}");
+    let rev = rotated["result"]["registry_revision"].as_u64().unwrap();
+
+    // 轮换后：draw_image 与 draw_edit 必须报 invalid 且 reason 提示 sk-sp-，绝不误报 ready；draw_text 仍为 ready
+    let (st_after, cfg_after) = service.dispatch_json(
+        "GET",
+        "/api/draw/ai-settings",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_after, 200, "{cfg_after}");
+    assert_eq!(
+        cfg_after["result"]["draw_image"]["readiness"], "invalid",
+        "{cfg_after}"
+    );
+    assert!(
+        cfg_after["result"]["draw_image"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("sk-sp-"),
+        "{cfg_after}"
+    );
+    assert_eq!(
+        cfg_after["result"]["draw_edit"]["readiness"], "invalid",
+        "{cfg_after}"
+    );
+    assert!(
+        cfg_after["result"]["draw_edit"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("sk-sp-"),
+        "{cfg_after}"
+    );
+    assert_eq!(
+        cfg_after["result"]["draw_text"]["readiness"], "ready",
+        "draw_text 允许使用 sk-sp- 套餐密钥: {cfg_after}"
+    );
+
+    let (st_r_after, r_after) = service.dispatch_json(
+        "GET",
+        "/api/ai/readiness",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_r_after, 200, "{r_after}");
+    assert_eq!(r_after["result"]["slots"]["draw_image"], "invalid");
+    assert_eq!(r_after["result"]["slots"]["draw_text"], "ready");
+
+    // 实际发起生图与出站 verify.rs 保持一致：400 拒绝且 0 次发网
+    let (st_gen, gen_body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-generate",
+        &json!({"preset": "line_art", "prompt": "一只猫"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_gen, 400, "{gen_body}");
+    assert!(
+        gen_body["result"].as_str().unwrap_or("").contains("sk-sp-"),
+        "{gen_body}"
+    );
+    assert_eq!(stub.captured().len(), 0, "sk-sp- 拦截后必须严格 0 次发网");
+
+    // 3) 换回按量付费 sk- 密钥后恢复 ready
+    let (st_restore, restored) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{pid}"),
+        &json!({
+            "name": "百炼生图账号",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": stub.base_url,
+            "key_requirement": "required",
+            "key_action": {"action": "set", "value": "sk-payg-restored-key"},
+            "expected_registry_revision": rev
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_restore, 200, "{restored}");
+
+    let (_, cfg_restored) = service.dispatch_json(
+        "GET",
+        "/api/draw/ai-settings",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(cfg_restored["result"]["draw_image"]["readiness"], "ready");
+    assert_eq!(cfg_restored["result"]["draw_edit"]["readiness"], "ready");
+
+    let (_, r_restored) = service.dispatch_json(
+        "GET",
+        "/api/ai/readiness",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(r_restored["result"]["slots"]["draw_image"], "ready");
+
+    // 4) Nit #3 回归：历史库中 draw_image 指向不支持的协议（TypeSafe）且模型名为空时，
+    //    经 validate_slot_protocol 直接报 invalid（绝不误报 unconfigured，也无需占位模型名）
+    let rev_ts = restored["result"]["registry_revision"].as_u64().unwrap();
+    let (st_ts, ts_created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "TypeSafe 协议测试",
+            "protocol": "typesafe",
+            "enabled": true,
+            "base_url": "https://api.typesafe.ai/v1",
+            "key_requirement": "required",
+            "api_key": "ts-key-nit3",
+            "expected_registry_revision": rev_ts
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ts, 200, "{ts_created}");
+    let ts_id = ts_created["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ts_scope = ts_created["result"]["data"]["binding_scope"].clone();
+    let raw_binding = json!({
+        "mode": "registry_ref",
+        "provider_id": ts_id,
+        "model_id": "",
+        "expected_binding_scope": ts_scope
+    })
+    .to_string();
+    service
+        .runtime_db
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .test_execute_batch(&format!(
+            "UPDATE ai_slots SET binding_json = '{}' WHERE slot_kind = 'draw_image';",
+            raw_binding.replace('\'', "''")
+        ))
+        .unwrap();
+
+    let (st_nit3, cfg_nit3) = service.dispatch_json(
+        "GET",
+        "/api/draw/ai-settings",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_nit3, 200, "{cfg_nit3}");
+    assert_eq!(
+        cfg_nit3["result"]["draw_image"]["readiness"], "invalid",
+        "{cfg_nit3}"
+    );
+    assert!(
+        cfg_nit3["result"]["draw_image"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("TypeSafe"),
+        "{cfg_nit3}"
+    );
+}

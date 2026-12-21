@@ -116,32 +116,15 @@ impl OfficialCloudJevOrigin {
     }
 
     pub fn validate_model(self, raw: &str) -> Result<ValidatedOfficialJevModel, &'static str> {
-        let trimmed = raw.trim();
-        let (prefix, err_msg) = match self {
-            Self::OpenRouter => (
-                "typesafe/jev-",
-                "OpenRouter 官方模型须以 typesafe/jev- 开头（如 typesafe/jev-1.14）",
-            ),
-            Self::TypeSafe => (
-                "jev-",
-                "TypeSafe 官方直连模型须以 jev- 开头（如 jev-latest，不带 typesafe/ 前缀）",
-            ),
+        let normalized = match self {
+            Self::OpenRouter => {
+                moss_ai_protocol::catalog::validate_official_openrouter_jev_model(raw)?
+            }
+            Self::TypeSafe => moss_ai_protocol::catalog::validate_official_typesafe_jev_model(raw)?,
         };
-        let Some(suffix) = trimmed.strip_prefix(prefix) else {
-            return Err(err_msg);
-        };
-        if suffix.is_empty()
-            || trimmed.len() > 64
-            || suffix.contains("..")
-            || !suffix
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        {
-            return Err(err_msg);
-        }
         Ok(ValidatedOfficialJevModel {
             origin: self,
-            id: trimmed.to_owned(),
+            id: normalized.to_owned(),
         })
     }
 

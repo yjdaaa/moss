@@ -120,6 +120,11 @@ try {
 
   // 1. 往下拖「通信链路」，位置要变且写进 localStorage
   await drag("link", 0, 320);
+  await page.waitForFunction(
+    (prev) => document.querySelector('[data-wb-card="link"]')?.style.gridRow !== prev,
+    initialLinkRow,
+    { timeout: 3_000 },
+  ).catch(() => {});
   const movedRow = await gridOf("link");
   assert.notEqual(movedRow, initialLinkRow, `拖动后应换行，实际 ${movedRow}`);
   const stored = await page.evaluate(() => globalThis.localStorage.getItem("moss_wb_layout_v3"));

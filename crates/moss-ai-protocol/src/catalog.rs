@@ -702,7 +702,7 @@ const LOCAL_JEV_REGIONS: &[VendorRegion] = &[VendorRegion {
     label: "本机决策网关（127.0.0.1:18090）",
     endpoints: &[VendorEndpoint {
         wire: WireKind::DecideSystemOne,
-        base_url: "http://127.0.0.1:18090/v1/systemone",
+        base_url: "http://127.0.0.1:18090/v1",
     }],
     extra_allowed_origins: &[],
 }];
@@ -1300,11 +1300,11 @@ pub const fn requires_no_token_plan_for(
         )
 }
 
-fn validate_official_jev_model_with_prefix(
-    raw: &str,
+fn validate_official_jev_model_with_prefix<'a>(
+    raw: &'a str,
     prefix: &str,
     err_msg: &'static str,
-) -> Result<(), &'static str> {
+) -> Result<&'a str, &'static str> {
     let trimmed = raw.trim();
     let Some(suffix) = trimmed.strip_prefix(prefix) else {
         return Err(err_msg);
@@ -1318,20 +1318,22 @@ fn validate_official_jev_model_with_prefix(
     {
         return Err(err_msg);
     }
-    Ok(())
+    Ok(trimmed)
 }
 
-fn validate_official_openrouter_jev_model(model_id: &str) -> Result<(), &'static str> {
+/// 校验并规范化 OpenRouter 官方决策模型名（去首尾空白，须以 `typesafe/jev-` 开头、总长 `<= 64`、后缀仅含 `[A-Za-z0-9._-]` 且不含 `..`）。
+pub fn validate_official_openrouter_jev_model(raw: &str) -> Result<&str, &'static str> {
     validate_official_jev_model_with_prefix(
-        model_id,
+        raw,
         "typesafe/jev-",
         "OpenRouter 官方模型须以 typesafe/jev- 开头（如 typesafe/jev-1.14）",
     )
 }
 
-fn validate_official_typesafe_jev_model(model_id: &str) -> Result<(), &'static str> {
+/// 校验并规范化 TypeSafe 官方直连决策模型名（去首尾空白，须以 `jev-` 开头、总长 `<= 64`、后缀仅含 `[A-Za-z0-9._-]` 且不含 `..`）。
+pub fn validate_official_typesafe_jev_model(raw: &str) -> Result<&str, &'static str> {
     validate_official_jev_model_with_prefix(
-        model_id,
+        raw,
         "jev-",
         "TypeSafe 官方直连模型须以 jev- 开头（如 jev-latest，不带 typesafe/ 前缀）",
     )
@@ -1392,23 +1394,20 @@ fn rejected_slot_protocol_message(
     }
 }
 
-/// 唯一权威槽位准入门禁（编译期穷举全部 8 个 `ModelSlotKind`，纯离线、零网络、零数据库依赖）。
+/// 纯协议与基础端点槽位准入校验（不依赖 `model_id`，适用于尚未选择模型时的就绪态检查与前置门禁）。
 ///
-/// 统一收口写入侧（`storage.rs`）与运行侧（`registry_bridge.rs` / `jev_feedback.rs`）的槽位策略：
-/// 1. 基础地址安全校验（`validate_provider_base_url`，`LocalGateway` 额外强制本机回环主机）与通用 `model_id` 校验；
-/// 2. 协议族白名单（`slot_spec(slot).accepted_legacy_protocols`：闭合 `voice_jev` 禁 `openai_compat`/`dashscope`
-///    与 `voice_tts`/`voice_asr` 按协议族拒 `openrouter`）；
-/// 3. `GeminiNative` 单段模型名校验；
-/// 4. `SlotPolicy::OfficialOrLoopbackOnly`（`laser_feedback` 与 `voice_jev` 均强制 `OpenRouter` 官方源站 + `typesafe/jev-*`、
-///    `TypeSafe` 官方源站 + `jev-*` 或本机回环网关）；
-/// 5. 语音 `VoiceAsr`/`VoiceTts` 端点与模型门禁（`validate_whisper_endpoint`、`validate_http_audio_model`、
-///    `SlotPolicy::NoChatOnlyGateway`）；
-/// 6. `requires_no_token_plan_for(slot, protocol)` 对应的 `token-plan.*` 主机拦截（`sk-sp-` 密钥由调用方在读取密文后按同一函数拦截）。
-pub fn validate_slot_admission(
+/// 校验项目（编译期穷举全部 8 个 `ModelSlotKind`）：
+/// 1. 基础地址安全校验（`validate_provider_base_url`，`LocalGateway` 额外强制本机回环主机）；
+/// 2. 协议族白名单（`slot_spec(slot).accepted_legacy_protocols`）；
+/// 3. `SlotPolicy::OfficialOrLoopbackOnly` 源站规则（`OpenRouter` 官方源站、`TypeSafe` 官方源站、
+///    `LocalGateway` 拒绝操作后缀）；
+/// 4. `VoiceAsr` 端点白名单（`validate_whisper_endpoint`）；
+/// 5. `SlotPolicy::NoChatOnlyGateway` 纯对话网关拦截；
+/// 6. `requires_no_token_plan_for(slot, protocol)` 对应的 `token-plan.*` 主机拦截。
+pub fn validate_slot_protocol(
     slot: ModelSlotKind,
     protocol: ProviderProtocolFamily,
     base_url: &str,
-    model_id: &str,
 ) -> Result<(), String> {
     let parsed = validate_provider_base_url(protocol, base_url).map_err(|e| e.to_string())?;
     if protocol == ProviderProtocolFamily::LocalGateway
@@ -1420,15 +1419,10 @@ pub fn validate_slot_admission(
         );
     }
 
-    let valid_model = validate_model_id(model_id).map_err(str::to_owned)?;
     let spec = slot_spec(slot);
 
     if !spec.accepted_legacy_protocols.contains(&protocol) {
         return Err(rejected_slot_protocol_message(slot, protocol, base_url));
-    }
-
-    if protocol == ProviderProtocolFamily::GeminiNative {
-        validate_gemini_model_id(valid_model).map_err(str::to_owned)?;
     }
 
     if spec.policies.contains(&SlotPolicy::OfficialOrLoopbackOnly) {
@@ -1449,13 +1443,11 @@ pub fn validate_slot_admission(
                         "{slot_name}云端模式仅允许官方 https://openrouter.ai 源站"
                     ));
                 }
-                validate_official_openrouter_jev_model(valid_model).map_err(str::to_owned)?;
             }
             ProviderProtocolFamily::TypeSafe => {
                 if !is_typesafe_https_url(base_url) {
                     return Err("TypeSafe 官方直连仅允许官方 https://api.typesafe.ai 源站".into());
                 }
-                validate_official_typesafe_jev_model(valid_model).map_err(str::to_owned)?;
             }
             ProviderProtocolFamily::LocalGateway => {
                 if has_local_gateway_decision_operation_suffix(&parsed) {
@@ -1475,20 +1467,8 @@ pub fn validate_slot_admission(
         }
     }
 
-    match slot {
-        ModelSlotKind::VoiceAsr => {
-            validate_whisper_endpoint(protocol, base_url).map_err(str::to_owned)?;
-            validate_http_audio_model(valid_model).map_err(str::to_owned)?;
-        }
-        ModelSlotKind::VoiceTts => {
-            validate_http_audio_model(valid_model).map_err(str::to_owned)?;
-        }
-        ModelSlotKind::DrawImage
-        | ModelSlotKind::DrawText
-        | ModelSlotKind::LaserFeedback
-        | ModelSlotKind::VoiceLlm
-        | ModelSlotKind::VoiceVision
-        | ModelSlotKind::VoiceJev => {}
+    if slot == ModelSlotKind::VoiceAsr {
+        validate_whisper_endpoint(protocol, base_url).map_err(str::to_owned)?;
     }
 
     if spec.policies.contains(&SlotPolicy::NoChatOnlyGateway)
@@ -1505,6 +1485,51 @@ pub fn validate_slot_admission(
             "槽位 {} 不支持阿里云 Token Plan 套餐地址（仅大模型对话可用），请换用按量付费地址与 sk- 密钥",
             slot.as_str()
         ));
+    }
+
+    Ok(())
+}
+
+/// 唯一权威槽位准入门禁（编译期穷举全部 8 个 `ModelSlotKind`，纯离线、零网络、零数据库依赖）。
+///
+/// 统一收口写入侧（`storage.rs`）与运行侧（`registry_bridge.rs` / `jev_feedback.rs`）的槽位策略：
+/// 1. 复用 [`validate_slot_protocol`] 完成基础地址、协议族白名单、源站策略、纯对话网关与 Token Plan 主机门禁；
+/// 2. 通用 `model_id` 安全校验（`validate_model_id`）；
+/// 3. `GeminiNative` 单段模型名校验（`validate_gemini_model_id`）；
+/// 4. `SlotPolicy::OfficialOrLoopbackOnly` 对应的官方决策模型前缀校验（`OpenRouter` `typesafe/jev-*`、`TypeSafe` `jev-*`）；
+/// 5. 语音 `VoiceAsr`/`VoiceTts` HTTP 音频模型门禁（`validate_http_audio_model`）。
+pub fn validate_slot_admission(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    base_url: &str,
+    model_id: &str,
+) -> Result<(), String> {
+    validate_slot_protocol(slot, protocol, base_url)?;
+
+    let valid_model = validate_model_id(model_id).map_err(str::to_owned)?;
+    let spec = slot_spec(slot);
+
+    if protocol == ProviderProtocolFamily::GeminiNative {
+        validate_gemini_model_id(valid_model).map_err(str::to_owned)?;
+    }
+
+    if spec.policies.contains(&SlotPolicy::OfficialOrLoopbackOnly) {
+        match protocol {
+            ProviderProtocolFamily::OpenRouter => {
+                validate_official_openrouter_jev_model(valid_model).map_err(str::to_owned)?;
+            }
+            ProviderProtocolFamily::TypeSafe => {
+                validate_official_typesafe_jev_model(valid_model).map_err(str::to_owned)?;
+            }
+            ProviderProtocolFamily::LocalGateway
+            | ProviderProtocolFamily::OpenAiCompat
+            | ProviderProtocolFamily::DashScope
+            | ProviderProtocolFamily::GeminiNative => {}
+        }
+    }
+
+    if matches!(slot, ModelSlotKind::VoiceAsr | ModelSlotKind::VoiceTts) {
+        validate_http_audio_model(valid_model).map_err(str::to_owned)?;
     }
 
     Ok(())
@@ -1777,11 +1802,7 @@ fn path_matches_endpoint(in_path: &str, ep_path: &str) -> Option<(u8, usize)> {
     None
 }
 
-/// 纯离线按源站（协议 + 主机 + 有效端口）与路径前缀匹配目录中的 `(厂商, 区域)`。
-///
-/// 安全拦截：拒绝空白、占位符 `<`/`>`、账号密码 `userinfo`、`#` 片段、反斜杠或 `.`/`..` 路径穿越、
-/// 携带敏感查询参数（如 `?key=...`）以及协议/端口失配的输入。
-pub fn match_vendor_by_url(raw_url: &str) -> Option<(&'static VendorSpec, &'static VendorRegion)> {
+fn parse_catalog_url(raw_url: &str) -> Option<Url> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty()
         || trimmed
@@ -1823,6 +1844,29 @@ pub fn match_vendor_by_url(raw_url: &str) -> Option<(&'static VendorSpec, &'stat
     {
         return None;
     }
+    Some(parsed)
+}
+
+fn region_origin_matches(parsed: &Url, region: &VendorRegion, is_local: bool) -> bool {
+    region
+        .endpoints
+        .iter()
+        .filter_map(|ep| Url::parse(ep.base_url).ok())
+        .chain(
+            region
+                .extra_allowed_origins
+                .iter()
+                .filter_map(|extra| Url::parse(extra).ok()),
+        )
+        .any(|target| origin_matches(parsed, &target, is_local))
+}
+
+/// 纯离线按源站（协议 + 主机 + 有效端口）与路径前缀匹配目录中的 `(厂商, 区域)`。
+///
+/// 安全拦截：拒绝空白、占位符 `<`/`>`、账号密码 `userinfo`、`#` 片段、反斜杠或 `.`/`..` 路径穿越、
+/// 携带敏感查询参数（如 `?key=...`）以及协议/端口失配的输入。
+pub fn match_vendor_by_url(raw_url: &str) -> Option<(&'static VendorSpec, &'static VendorRegion)> {
+    let parsed = parse_catalog_url(raw_url)?;
 
     let in_path = parsed.path().trim_end_matches('/');
     let mut best: Option<((u8, usize), &'static VendorSpec, &'static VendorRegion)> = None;
@@ -1859,6 +1903,122 @@ pub fn match_vendor_by_url(raw_url: &str) -> Option<(&'static VendorSpec, &'stat
     }
 
     best.map(|(_, vendor, region)| (vendor, region))
+}
+
+/// 纯离线推导账本记录的 `(vendor_id, region_id)`（零网络、零 I/O）。
+///
+/// 优先按 [`match_vendor_by_url`] 识别已知源站与区域；未命中时按 `(protocol, gateway_preset)` 回退到对应默认厂商与区域：
+/// - `OpenRouter` → `(Some("openrouter"), Some("default"))`
+/// - `TypeSafe` → `(Some("typesafe"), Some("default"))`
+/// - `GeminiNative` → `(Some("gemini"), Some("default"))`
+/// - `DashScope` → `(Some("dashscope"), None)`
+/// - `OpenAiCompat` → `(Some("custom_openai_compat"), None)`
+/// - `LocalGateway` + `Magpie` → `(Some("magpie"), Some("loopback"))`
+/// - `LocalGateway` + `Ollama` → `(Some("ollama"), Some("loopback"))`
+/// - `LocalGateway` + `OneApi` → `(Some("one_api"), Some("loopback"))`
+/// - `LocalGateway` + `CustomLoopback` / `None` → `(Some("custom_loopback"), Some("loopback"))`
+pub fn infer_vendor_and_region(
+    protocol: ProviderProtocolFamily,
+    gateway_preset: Option<LocalGatewayPreset>,
+    base_url: &str,
+) -> (Option<&'static str>, Option<&'static str>) {
+    if let Some((vendor, region)) = match_vendor_by_url(base_url) {
+        return (Some(vendor.id), Some(region.id));
+    }
+    match protocol {
+        ProviderProtocolFamily::OpenRouter => (Some("openrouter"), Some("default")),
+        ProviderProtocolFamily::TypeSafe => (Some("typesafe"), Some("default")),
+        ProviderProtocolFamily::GeminiNative => (Some("gemini"), Some("default")),
+        ProviderProtocolFamily::DashScope => (Some("dashscope"), None),
+        ProviderProtocolFamily::OpenAiCompat => (Some("custom_openai_compat"), None),
+        ProviderProtocolFamily::LocalGateway => match gateway_preset {
+            Some(LocalGatewayPreset::Magpie) => (Some("magpie"), Some("loopback")),
+            Some(LocalGatewayPreset::Ollama) => (Some("ollama"), Some("loopback")),
+            Some(LocalGatewayPreset::OneApi) => (Some("one_api"), Some("loopback")),
+            Some(LocalGatewayPreset::CustomLoopback) | None => {
+                (Some("custom_loopback"), Some("loopback"))
+            }
+        },
+    }
+}
+
+/// 严格校验 `(vendor_id, region_id)` 是否合法：
+/// - `vendor_id` 必须精确匹配目录 [`VENDORS`] 中已登记的厂商 ID（不允许空串或多余空白）；
+/// - 若填写了 `region_id`，则该厂商必须声明区域表且 `region_id` 精确属于该表。
+pub fn validate_vendor_and_region(vendor_id: &str, region_id: Option<&str>) -> Result<(), String> {
+    if vendor_id.is_empty() {
+        return Err("供应商厂商标识（vendor_id）不能为空".into());
+    }
+    let Some(vendor) = VENDORS.iter().find(|v| v.id == vendor_id) else {
+        return Err(format!("未知的 AI 供应商厂商标识：{vendor_id}"));
+    };
+    if let Some(region_id) = region_id {
+        if region_id.is_empty() {
+            return Err("供应商区域标识（region_id）不能为空".into());
+        }
+        if vendor.regions.is_empty() {
+            return Err(format!(
+                "厂商 {} 不声明固定区域，不能设置 region_id（收到：{region_id}）",
+                vendor.id
+            ));
+        }
+        if !vendor.regions.iter().any(|r| r.id == region_id) {
+            return Err(format!("厂商 {} 不支持区域标识：{region_id}", vendor.id));
+        }
+    }
+    Ok(())
+}
+
+/// 对照供应商的 `protocol` 与 `base_url` 严格校验显式指定的 `(vendor_id, region_id)`：
+/// 1. 先执行 [`validate_vendor_and_region`]（确认厂商存在、若填 `region_id` 则必属该厂商区域表且无区域厂商必为 `None`）；
+/// 2. 要求 `vendor.legacy_protocol == Some(protocol)`（禁止跨协议或非账本内置引擎厂商误绑）；
+/// 3. 若传入 `Some(rid)`，要求 `base_url` 经安全解析后的归一化源站命中该 `region` 的任意端点或 `extra_allowed_origins`。
+pub fn validate_vendor_region_for_provider(
+    vendor_id: &str,
+    region_id: Option<&str>,
+    protocol: ProviderProtocolFamily,
+    base_url: &str,
+) -> Result<(), String> {
+    validate_vendor_and_region(vendor_id, region_id)?;
+    let vendor = VENDORS
+        .iter()
+        .find(|v| v.id == vendor_id)
+        .expect("validate_vendor_and_region 已保证厂商存在");
+    if vendor.legacy_protocol != Some(protocol) {
+        return match vendor.legacy_protocol {
+            Some(expected) => Err(format!(
+                "厂商 {} 仅支持协议 {}，与当前协议 {} 不匹配",
+                vendor.id,
+                expected.as_str(),
+                protocol.as_str()
+            )),
+            None => Err(format!(
+                "厂商 {} 不支持作为 {} 协议账本供应商",
+                vendor.id,
+                protocol.as_str()
+            )),
+        };
+    }
+    if let Some(rid) = region_id {
+        let region = vendor
+            .regions
+            .iter()
+            .find(|r| r.id == rid)
+            .expect("validate_vendor_and_region 已保证区域存在");
+        let parsed = parse_catalog_url(base_url).ok_or_else(|| {
+            format!(
+                "供应商地址无法解析或包含不安全成分，不能匹配厂商 {} 区域 {rid}",
+                vendor.id
+            )
+        })?;
+        if !region_origin_matches(&parsed, region, vendor.is_local) {
+            return Err(format!(
+                "供应商地址源站与厂商 {} 区域 {rid} 允许的源站不匹配",
+                vendor.id
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 返回版本化的只读目录快照（零分配、零 I/O）。
@@ -2311,6 +2471,10 @@ mod tests {
         assert_eq!(
             hit("http://127.0.0.1:1234/v1"),
             Some(("custom_loopback", "loopback"))
+        );
+        assert_eq!(
+            hit("http://127.0.0.1:18090/v1"),
+            Some(("local_onejev", "loopback"))
         );
         assert_eq!(
             hit("http://127.0.0.1:18090/v1/systemone"),
@@ -3137,5 +3301,760 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn local_jev_regions_base_url_passes_slot_admission_and_matches_catalog() {
+        for vendor_id in ["local_onejev", "local_laya"] {
+            let vendor = find_vendor(vendor_id).expect("本地 Jev 厂商必须存在");
+            assert_eq!(vendor.regions.len(), 1);
+            assert_eq!(vendor.regions[0].id, "loopback");
+            assert_eq!(vendor.regions[0].endpoints.len(), 1);
+            let base_url = vendor.regions[0].endpoints[0].base_url;
+            assert_eq!(base_url, "http://127.0.0.1:18090/v1");
+
+            let matched = match_vendor_by_url(base_url).expect("基础地址必须命中目录");
+            assert_eq!((matched.0.id, matched.1.id), ("local_onejev", "loopback"));
+
+            for slot in [ModelSlotKind::VoiceJev, ModelSlotKind::LaserFeedback] {
+                assert!(
+                    validate_slot_protocol(slot, ProviderProtocolFamily::LocalGateway, base_url)
+                        .is_ok(),
+                    "{vendor_id} base_url 应通过 {slot:?} 协议校验"
+                );
+                assert!(
+                    validate_slot_admission(
+                        slot,
+                        ProviderProtocolFamily::LocalGateway,
+                        base_url,
+                        vendor.static_models[0].id
+                    )
+                    .is_ok(),
+                    "{vendor_id} base_url 应通过 {slot:?} 准入校验"
+                );
+                assert_eq!(
+                    resolve_slot_effective_url(
+                        slot,
+                        ProviderProtocolFamily::LocalGateway,
+                        base_url,
+                        vendor.static_models[0].id
+                    )
+                    .unwrap(),
+                    "http://127.0.0.1:18090/v1/systemone"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validate_slot_protocol_covers_48_cells_and_endpoint_policies_without_model_placeholder() {
+        use ModelSlotKind::{
+            DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
+        };
+        use ProviderProtocolFamily::{
+            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+        };
+
+        const ALL_SLOTS: [ModelSlotKind; 8] = [
+            DrawImage,
+            DrawText,
+            LaserFeedback,
+            VoiceLlm,
+            VoiceVision,
+            VoiceTts,
+            VoiceAsr,
+            VoiceJev,
+        ];
+        const ALL_PROTOCOLS: [ProviderProtocolFamily; 6] = [
+            OpenRouter,
+            TypeSafe,
+            OpenAiCompat,
+            DashScope,
+            GeminiNative,
+            LocalGateway,
+        ];
+
+        for protocol in ALL_PROTOCOLS {
+            for slot in ALL_SLOTS {
+                let res = validate_slot_protocol(slot, protocol, protocol.default_base_url());
+                let should_allow = slot_spec(slot)
+                    .accepted_legacy_protocols
+                    .contains(&protocol);
+                assert_eq!(
+                    res.is_ok(),
+                    should_allow,
+                    "validate_slot_protocol 48 格失配 ({protocol:?} × {slot:?}): {res:?}"
+                );
+            }
+        }
+
+        // 不传模型名也能拦截非官方源站、LocalGateway 操作后缀、纯对话网关、百炼 ASR 与 Token Plan 主机
+        assert!(
+            validate_slot_protocol(VoiceJev, OpenRouter, "https://relay.example.com/api/v1")
+                .unwrap_err()
+                .contains("仅允许官方 https://openrouter.ai 源站")
+        );
+        assert!(
+            validate_slot_protocol(LaserFeedback, TypeSafe, "https://relay.example.com/v1")
+                .unwrap_err()
+                .contains("仅允许官方 https://api.typesafe.ai 源站")
+        );
+        assert!(
+            validate_slot_protocol(
+                VoiceJev,
+                LocalGateway,
+                "http://127.0.0.1:18090/v1/systemone"
+            )
+            .unwrap_err()
+            .contains("不要包含操作后缀")
+        );
+        assert!(
+            validate_slot_protocol(VoiceJev, LocalGateway, "https://evil.example.com/v1")
+                .unwrap_err()
+                .contains("仅允许本机回环地址")
+        );
+        assert!(
+            validate_slot_protocol(
+                VoiceAsr,
+                OpenAiCompat,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+            )
+            .unwrap_err()
+            .contains("/audio/transcriptions")
+        );
+        assert!(
+            validate_slot_protocol(VoiceTts, OpenAiCompat, "https://api.deepseek.com/v1")
+                .unwrap_err()
+                .contains("纯对话网关 DeepSeek 官方 API")
+        );
+        assert!(
+            validate_slot_protocol(
+                DrawImage,
+                DashScope,
+                "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+            )
+            .unwrap_err()
+            .contains("Token Plan")
+        );
+        assert!(validate_slot_protocol(DrawText, TypeSafe, "https://api.typesafe.ai/v1").is_err());
+        assert!(validate_slot_protocol(DrawImage, OpenAiCompat, "").is_err());
+    }
+
+    #[test]
+    fn validate_official_jev_model_helpers_trim_and_enforce_prefixes_and_bounds() {
+        assert_eq!(
+            validate_official_openrouter_jev_model("typesafe/jev-1.14"),
+            Ok("typesafe/jev-1.14")
+        );
+        assert_eq!(
+            validate_official_openrouter_jev_model("  typesafe/jev-1.13_beta-2  "),
+            Ok("typesafe/jev-1.13_beta-2")
+        );
+        let max_or = format!("typesafe/jev-{}", "a".repeat(64 - "typesafe/jev-".len()));
+        assert_eq!(max_or.len(), 64);
+        assert_eq!(
+            validate_official_openrouter_jev_model(&max_or),
+            Ok(max_or.as_str())
+        );
+        let too_long_or = format!("{max_or}a");
+        for bad in [
+            "",
+            "typesafe/jev-",
+            "jev-latest",
+            "google/gemini-2.5-flash",
+            "typesafe/jev-1..2",
+            "typesafe/jev-1/2",
+            "typesafe/jev-1 2",
+            too_long_or.as_str(),
+        ] {
+            assert!(
+                validate_official_openrouter_jev_model(bad).is_err(),
+                "OpenRouter 模型名应被拒绝: {bad:?}"
+            );
+        }
+
+        assert_eq!(
+            validate_official_typesafe_jev_model("jev-latest"),
+            Ok("jev-latest")
+        );
+        assert_eq!(
+            validate_official_typesafe_jev_model("  jev-1.14_rc.1  "),
+            Ok("jev-1.14_rc.1")
+        );
+        let max_ts = format!("jev-{}", "b".repeat(64 - "jev-".len()));
+        assert_eq!(max_ts.len(), 64);
+        assert_eq!(
+            validate_official_typesafe_jev_model(&max_ts),
+            Ok(max_ts.as_str())
+        );
+        let too_long_ts = format!("{max_ts}b");
+        for bad in [
+            "",
+            "jev-",
+            "typesafe/jev-1.14",
+            "gpt-4o",
+            "jev-1..2",
+            "jev-1/2",
+            "jev-1:free",
+            too_long_ts.as_str(),
+        ] {
+            assert!(
+                validate_official_typesafe_jev_model(bad).is_err(),
+                "TypeSafe 模型名应被拒绝: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn infer_vendor_and_region_covers_url_priority_all_six_protocols_and_four_presets() {
+        use LocalGatewayPreset::{CustomLoopback, Magpie, Ollama, OneApi};
+        use ProviderProtocolFamily::{
+            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+        };
+
+        // 1) URL 优先识别：命中已知厂商源站时优先于 protocol / gateway_preset 回退
+        let url_cases: &[(
+            ProviderProtocolFamily,
+            Option<LocalGatewayPreset>,
+            &str,
+            (&str, &str),
+        )] = &[
+            (
+                OpenRouter,
+                None,
+                "https://openrouter.ai/api/v1",
+                ("openrouter", "default"),
+            ),
+            (
+                TypeSafe,
+                None,
+                "https://api.typesafe.ai/v1",
+                ("typesafe", "default"),
+            ),
+            (
+                OpenAiCompat,
+                None,
+                "https://api.openai.com/v1",
+                ("openai", "default"),
+            ),
+            (
+                OpenAiCompat,
+                None,
+                "https://api.siliconflow.cn/v1",
+                ("siliconflow", "cn"),
+            ),
+            (
+                DashScope,
+                None,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                ("dashscope", "cn_beijing"),
+            ),
+            (
+                DashScope,
+                None,
+                "https://maas.qianwenaiapi.com/api/v1",
+                ("dashscope", "cn_qianwen_maas"),
+            ),
+            (
+                DashScope,
+                None,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                ("dashscope", "intl_singapore"),
+            ),
+            (
+                DashScope,
+                None,
+                "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+                ("dashscope", "token_plan"),
+            ),
+            (
+                GeminiNative,
+                None,
+                "https://generativelanguage.googleapis.com",
+                ("gemini", "default"),
+            ),
+            (
+                LocalGateway,
+                Some(Magpie),
+                "http://127.0.0.1:3425/v1",
+                ("magpie", "loopback"),
+            ),
+            (
+                LocalGateway,
+                Some(Ollama),
+                "http://127.0.0.1:11434/v1",
+                ("ollama", "loopback"),
+            ),
+            (
+                LocalGateway,
+                Some(OneApi),
+                "http://127.0.0.1:3000/v1",
+                ("one_api", "loopback"),
+            ),
+            (
+                LocalGateway,
+                Some(CustomLoopback),
+                "http://127.0.0.1:8080/v1",
+                ("custom_loopback", "loopback"),
+            ),
+            (
+                LocalGateway,
+                Some(CustomLoopback),
+                "http://127.0.0.1:1234/v1",
+                ("custom_loopback", "loopback"),
+            ),
+            (
+                LocalGateway,
+                Some(CustomLoopback),
+                "http://127.0.0.1:18090/v1",
+                ("local_onejev", "loopback"),
+            ),
+            // 协议与预设不同时仍以 URL 命中优先
+            (
+                OpenAiCompat,
+                None,
+                "https://openrouter.ai/api/v1",
+                ("openrouter", "default"),
+            ),
+            (
+                LocalGateway,
+                Some(Magpie),
+                "http://127.0.0.1:11434/v1",
+                ("ollama", "loopback"),
+            ),
+        ];
+
+        for &(protocol, preset, url, (expected_vendor, expected_region)) in url_cases {
+            let inferred = infer_vendor_and_region(protocol, preset, url);
+            assert_eq!(
+                inferred,
+                (Some(expected_vendor), Some(expected_region)),
+                "URL 优先推导失配: ({protocol:?}, {preset:?}, {url})"
+            );
+            assert!(
+                validate_vendor_and_region(inferred.0.unwrap(), inferred.1).is_ok(),
+                "推导结果必须通过 validate_vendor_and_region: {inferred:?}"
+            );
+        }
+
+        // 2) 未命中 URL 时按 6 协议 + 4 预设 + LocalGateway 无预设回退
+        let fallback_cases: &[(
+            ProviderProtocolFamily,
+            Option<LocalGatewayPreset>,
+            &str,
+            (Option<&str>, Option<&str>),
+        )] = &[
+            (
+                OpenRouter,
+                None,
+                "https://relay.example.com/api/v1",
+                (Some("openrouter"), Some("default")),
+            ),
+            (
+                TypeSafe,
+                None,
+                "https://relay.example.com/v1",
+                (Some("typesafe"), Some("default")),
+            ),
+            (
+                GeminiNative,
+                None,
+                "https://relay.example.com/gemini-proxy/v1beta",
+                (Some("gemini"), Some("default")),
+            ),
+            (
+                DashScope,
+                None,
+                "https://relay.example.com/compatible-mode/v1",
+                (Some("dashscope"), None),
+            ),
+            (
+                OpenAiCompat,
+                None,
+                "https://relay.example.com/v1",
+                (Some("custom_openai_compat"), None),
+            ),
+            (
+                LocalGateway,
+                Some(Magpie),
+                "http://127.0.0.1:19425/v1",
+                (Some("magpie"), Some("loopback")),
+            ),
+            (
+                LocalGateway,
+                Some(Ollama),
+                "http://127.0.0.1:19434/v1",
+                (Some("ollama"), Some("loopback")),
+            ),
+            (
+                LocalGateway,
+                Some(OneApi),
+                "http://127.0.0.1:19300/v1",
+                (Some("one_api"), Some("loopback")),
+            ),
+            (
+                LocalGateway,
+                Some(CustomLoopback),
+                "http://127.0.0.1:19080/v1",
+                (Some("custom_loopback"), Some("loopback")),
+            ),
+            (
+                LocalGateway,
+                None,
+                "http://127.0.0.1:19080/v1",
+                (Some("custom_loopback"), Some("loopback")),
+            ),
+            (OpenAiCompat, None, "", (Some("custom_openai_compat"), None)),
+        ];
+
+        for &(protocol, preset, url, expected) in fallback_cases {
+            let inferred = infer_vendor_and_region(protocol, preset, url);
+            assert_eq!(
+                inferred, expected,
+                "回退推导失配: ({protocol:?}, {preset:?}, {url})"
+            );
+            assert!(
+                validate_vendor_and_region(inferred.0.unwrap(), inferred.1).is_ok(),
+                "回退结果必须通过 validate_vendor_and_region: {inferred:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_vendor_and_region_accepts_catalog_pairs_and_rejects_invalid() {
+        for vendor in vendors() {
+            assert!(
+                validate_vendor_and_region(vendor.id, None).is_ok(),
+                "目录内厂商 {} 省略 region_id 应通过",
+                vendor.id
+            );
+            for region in vendor.regions {
+                assert!(
+                    validate_vendor_and_region(vendor.id, Some(region.id)).is_ok(),
+                    "目录内 ({}, {}) 应通过",
+                    vendor.id,
+                    region.id
+                );
+            }
+        }
+
+        for (vendor_id, region_id) in [
+            ("", None),
+            ("   ", None),
+            ("unknown_vendor", None),
+            ("OpenRouter", None),
+            (" openrouter ", None),
+            ("openrouter", Some("")),
+            ("openrouter", Some(" default ")),
+            ("openrouter", Some("cn_beijing")),
+            ("dashscope", Some("default")),
+            ("dashscope", Some("us_west")),
+            ("magpie", Some("default")),
+            ("ollama", Some("default")),
+            ("one_api", Some("default")),
+            ("custom_loopback", Some("default")),
+            ("custom_openai_compat", Some("default")),
+            ("local_speech", Some("loopback")),
+        ] {
+            assert!(
+                validate_vendor_and_region(vendor_id, region_id).is_err(),
+                "非法组合 ({vendor_id:?}, {region_id:?}) 必须被拒绝"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_vendor_region_for_provider_enforces_protocol_and_region_origin_parity() {
+        use ProviderProtocolFamily::{
+            DashScope, GeminiNative, LocalGateway, OpenAiCompat, OpenRouter, TypeSafe,
+        };
+
+        // 1) 目录内所有带 legacy_protocol 的厂商 × 区域 × 全部端点与 extra_allowed_origins 均应通过
+        for vendor in vendors() {
+            let Some(protocol) = vendor.legacy_protocol else {
+                continue;
+            };
+            for region in vendor.regions {
+                for ep in region.endpoints {
+                    assert!(
+                        validate_vendor_region_for_provider(
+                            vendor.id,
+                            Some(region.id),
+                            protocol,
+                            ep.base_url
+                        )
+                        .is_ok(),
+                        "目录合法组合应通过: ({}, {}, {:?}, {})",
+                        vendor.id,
+                        region.id,
+                        protocol,
+                        ep.base_url
+                    );
+                }
+                for &extra in region.extra_allowed_origins {
+                    assert!(
+                        validate_vendor_region_for_provider(
+                            vendor.id,
+                            Some(region.id),
+                            protocol,
+                            extra
+                        )
+                        .is_ok(),
+                        "extra_allowed_origins 合法组合应通过: ({}, {}, {:?}, {})",
+                        vendor.id,
+                        region.id,
+                        protocol,
+                        extra
+                    );
+                }
+            }
+        }
+
+        // 2) 合法边界：大小写/默认端口归一化、本机回环别名、无区域自定义中转
+        for (vendor_id, region_id, protocol, url) in [
+            (
+                "openai",
+                Some("default"),
+                OpenAiCompat,
+                "https://API.OPENAI.COM:443/v1",
+            ),
+            (
+                "dashscope",
+                Some("intl_singapore"),
+                DashScope,
+                "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1",
+            ),
+            (
+                "magpie",
+                Some("loopback"),
+                LocalGateway,
+                "http://localhost:3425/v1",
+            ),
+            (
+                "ollama",
+                Some("loopback"),
+                LocalGateway,
+                "http://[::1]:11434/v1",
+            ),
+            (
+                "custom_loopback",
+                Some("loopback"),
+                LocalGateway,
+                "http://127.0.0.1:1234/v1",
+            ),
+            (
+                "custom_openai_compat",
+                None,
+                OpenAiCompat,
+                "https://relay.example.com/v1",
+            ),
+            (
+                "dashscope",
+                None,
+                DashScope,
+                "https://relay.example.com/compatible-mode/v1",
+            ),
+            ("magpie", None, LocalGateway, "http://127.0.0.1:19425/v1"),
+        ] {
+            assert!(
+                validate_vendor_region_for_provider(vendor_id, region_id, protocol, url).is_ok(),
+                "预期合法: ({vendor_id}, {region_id:?}, {protocol:?}, {url})"
+            );
+        }
+
+        // 3) 协议错配（含无 legacy_protocol 的内置本地引擎/WebSocket 语音厂商）一律拒绝
+        for (vendor_id, region_id, protocol, url) in [
+            (
+                "local_onejev",
+                Some("loopback"),
+                OpenRouter,
+                "http://127.0.0.1:18090/v1",
+            ),
+            (
+                "local_onejev",
+                Some("loopback"),
+                LocalGateway,
+                "http://127.0.0.1:18090/v1",
+            ),
+            (
+                "local_laya",
+                None,
+                LocalGateway,
+                "http://127.0.0.1:18090/v1",
+            ),
+            (
+                "doubao",
+                Some("default"),
+                OpenAiCompat,
+                "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+            ),
+            (
+                "edge_tts",
+                None,
+                OpenAiCompat,
+                "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+            ),
+            (
+                "openai",
+                Some("default"),
+                DashScope,
+                "https://api.openai.com/v1",
+            ),
+            (
+                "openrouter",
+                Some("default"),
+                OpenAiCompat,
+                "https://openrouter.ai/api/v1",
+            ),
+            (
+                "dashscope",
+                Some("cn_beijing"),
+                OpenAiCompat,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "gemini",
+                Some("default"),
+                OpenAiCompat,
+                "https://generativelanguage.googleapis.com",
+            ),
+            (
+                "magpie",
+                Some("loopback"),
+                OpenAiCompat,
+                "http://127.0.0.1:3425/v1",
+            ),
+            (
+                "custom_openai_compat",
+                None,
+                DashScope,
+                "https://relay.example.com/v1",
+            ),
+        ] {
+            let err = validate_vendor_region_for_provider(vendor_id, region_id, protocol, url)
+                .unwrap_err();
+            assert!(
+                err.contains("协议"),
+                "协议错配应给出协议相关提示 ({vendor_id}, {protocol:?}): {err}"
+            );
+        }
+
+        // 4) 区域源站错配（如 openai/default 配 relay.example.com、跨区、降级、错端口、伪域名与无区域厂商带 region_id）一律拒绝
+        for (vendor_id, region_id, protocol, url) in [
+            (
+                "openai",
+                Some("default"),
+                OpenAiCompat,
+                "https://relay.example.com/v1",
+            ),
+            (
+                "openai",
+                Some("default"),
+                OpenAiCompat,
+                "http://api.openai.com/v1",
+            ),
+            (
+                "openai",
+                Some("default"),
+                OpenAiCompat,
+                "https://api.openai.com:8443/v1",
+            ),
+            (
+                "openai",
+                Some("default"),
+                OpenAiCompat,
+                "https://api.openai.com.evil.example/v1",
+            ),
+            (
+                "dashscope",
+                Some("cn_beijing"),
+                DashScope,
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "dashscope",
+                Some("intl_singapore"),
+                DashScope,
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ),
+            (
+                "dashscope",
+                Some("cn_beijing"),
+                DashScope,
+                "https://relay.example.com/compatible-mode/v1",
+            ),
+            (
+                "openrouter",
+                Some("default"),
+                OpenRouter,
+                "https://relay.example.com/api/v1",
+            ),
+            (
+                "typesafe",
+                Some("default"),
+                TypeSafe,
+                "https://relay.example.com/v1",
+            ),
+            (
+                "gemini",
+                Some("default"),
+                GeminiNative,
+                "https://relay.example.com/v1beta",
+            ),
+            (
+                "siliconflow",
+                Some("cn"),
+                OpenAiCompat,
+                "https://api.openai.com/v1",
+            ),
+            (
+                "magpie",
+                Some("loopback"),
+                LocalGateway,
+                "http://127.0.0.1:11434/v1",
+            ),
+            (
+                "ollama",
+                Some("loopback"),
+                LocalGateway,
+                "http://127.0.0.1:3425/v1",
+            ),
+            (
+                "custom_loopback",
+                Some("loopback"),
+                LocalGateway,
+                "http://127.0.0.1:9999/v1",
+            ),
+            (
+                "custom_openai_compat",
+                Some("default"),
+                OpenAiCompat,
+                "https://relay.example.com/v1",
+            ),
+            ("openai", Some("default"), OpenAiCompat, ""),
+            (
+                "openai",
+                Some("default"),
+                OpenAiCompat,
+                "https://user:pass@api.openai.com/v1",
+            ),
+            (
+                "openai",
+                Some("default"),
+                OpenAiCompat,
+                "https://api.openai.com/v1?api_key=secret",
+            ),
+            (
+                "openai",
+                Some("default"),
+                OpenAiCompat,
+                "https://api.openai.com/v1/../models",
+            ),
+        ] {
+            assert!(
+                validate_vendor_region_for_provider(vendor_id, region_id, protocol, url).is_err(),
+                "区域源站错配或非法地址必须被拒绝: ({vendor_id}, {region_id:?}, {protocol:?}, {url})"
+            );
+        }
     }
 }

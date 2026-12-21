@@ -1,5 +1,6 @@
 // 统一模型供应商账本（Provider Registry）前端协议元数据、纯逻辑校验与单项 API 客户端（PR-06）。
 import { deleteJson, getJson, postJson, putJson } from "./api/client.js";
+import { allowedProtocolsFromCatalog, slotAllowsFallbackFromCatalog } from "./aiCatalog.js";
 
 /** 画板云端改图（RegistryRef）的新版授权缓存前缀（含 provider_id / protocol / canonical_origin / path_prefix）。 */
 export const AI_EDIT_CONSENT_V2_PREFIX = "moss.draw.aiEditConsent.v2";
@@ -219,8 +220,11 @@ export const AI_SLOT_DEFS = Object.freeze([
   },
 ]);
 
-/** 与后端 `set_slot_binding` 严格对齐的槽位协议白名单。 */
-export function allowedProtocolsForSlot(slotId) {
+/** 与后端 `set_slot_binding` 严格对齐的槽位协议白名单（传入 `catalog` 时优先采用服务端目录，不传时沿用静态回退表）。 */
+export function allowedProtocolsForSlot(slotId, catalog = null) {
+  if (Array.isArray(catalog?.slots)) {
+    return allowedProtocolsFromCatalog(catalog, slotId);
+  }
   switch (slotId) {
     case "laser_feedback":
     case "voice_jev":
@@ -235,6 +239,15 @@ export function allowedProtocolsForSlot(slotId) {
     default:
       return AI_PROVIDER_PROTOCOLS.map((p) => p.id).filter((id) => id !== "typesafe");
   }
+}
+
+/** 判断指定槽位是否允许配置单层备用模型（传入 `catalog` 时优先采用服务端目录，不传时沿用静态回退表）。 */
+export function slotAllowsFallback(slotId, catalog = null) {
+  if (Array.isArray(catalog?.slots)) {
+    return slotAllowsFallbackFromCatalog(catalog, slotId);
+  }
+  const found = AI_SLOT_DEFS.find((d) => d.id === slotId);
+  return Boolean(found?.supportsFallback);
 }
 
 function isAlibabaPaygHostname(hostname) {
@@ -315,9 +328,9 @@ export function suggestDashscopeProtocolForDraft(draft) {
   }
 }
 
-export function isProviderAllowedForSlot(slotId, provider) {
+export function isProviderAllowedForSlot(slotId, provider, catalog = null) {
   if (!provider?.protocol) return false;
-  return allowedProtocolsForSlot(slotId).includes(provider.protocol);
+  return allowedProtocolsForSlot(slotId, catalog).includes(provider.protocol);
 }
 
 /** 主槽为本机网关而备用槽为云端协议时，须显式勾选出网确认（防本机隐私数据静默外泄）。 */
@@ -577,16 +590,42 @@ export function cancelDrawAiRequest(requestId, options) {
 
 // ── 单项 / 增量 API 客户端 ──────────────────────────────────────────────────
 
+function normalizeProviderMutationBody(body) {
+  if (!body || typeof body !== "object") return {};
+  const payload = { ...body };
+  if (Object.prototype.hasOwnProperty.call(payload, "vendor_id")) {
+    const vid = typeof payload.vendor_id === "string" ? payload.vendor_id.trim() : payload.vendor_id;
+    if (vid === "" || vid === undefined) {
+      delete payload.vendor_id;
+    } else {
+      payload.vendor_id = vid;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, "region_id")) {
+    const rid = typeof payload.region_id === "string" ? payload.region_id.trim() : payload.region_id;
+    if (!payload.vendor_id || rid === "" || rid === undefined) {
+      delete payload.region_id;
+    } else {
+      payload.region_id = rid;
+    }
+  }
+  return payload;
+}
+
 export function fetchAiProviders(options) {
   return getJson("/api/ai/providers", { timeoutMs: 15_000, ...options });
 }
 
 export function createAiProvider(body, options) {
-  return postJson("/api/ai/providers", body, { timeoutMs: 15_000, ...options });
+  return postJson("/api/ai/providers", normalizeProviderMutationBody(body), { timeoutMs: 15_000, ...options });
 }
 
 export function updateAiProvider(providerId, body, options) {
-  return putJson(`/api/ai/providers/${encodeURIComponent(providerId)}`, body, { timeoutMs: 15_000, ...options });
+  return putJson(
+    `/api/ai/providers/${encodeURIComponent(providerId)}`,
+    normalizeProviderMutationBody(body),
+    { timeoutMs: 15_000, ...options },
+  );
 }
 
 export function deleteAiProvider(providerId, expectedRegistryRevision, options) {

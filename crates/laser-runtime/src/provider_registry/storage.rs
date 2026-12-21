@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use moss_ai_protocol::capability::{ProviderModelEntry, merge_model_catalog};
-use moss_ai_protocol::catalog::{requires_no_token_plan_for, validate_slot_admission};
+use moss_ai_protocol::catalog::{
+    infer_vendor_and_region, requires_no_token_plan_for, validate_slot_admission,
+    validate_vendor_region_for_provider,
+};
 use moss_ai_protocol::registry::{
     CredentialBindingScope, KeyOwnership, KeyRequirement, LocalGatewayPreset,
     MAX_MODELS_PER_PROVIDER, MAX_PROVIDERS, ModelProviderRecord, ModelSlotKind,
@@ -71,9 +74,9 @@ fn load_all_providers_conn(
 ) -> Result<Vec<ModelProviderRecord>, ProviderRegistryError> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, name, protocol, gateway_preset, enabled, base_url, binding_scope_json,
-                    key_requirement, auth_header_scheme, key_revision, models_json,
-                    created_at_ms, updated_at_ms
+            "SELECT id, name, protocol, vendor_id, region_id, gateway_preset, enabled, base_url,
+                    binding_scope_json, key_requirement, auth_header_scheme, key_revision,
+                    models_json, created_at_ms, updated_at_ms
              FROM ai_providers
              ORDER BY created_at_ms ASC, id ASC",
         )
@@ -87,15 +90,17 @@ fn load_all_providers_conn(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<String>>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, i64>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
-                row.get::<_, i64>(9)?,
+                row.get::<_, String>(9)?,
                 row.get::<_, String>(10)?,
                 row.get::<_, i64>(11)?,
-                row.get::<_, i64>(12)?,
+                row.get::<_, String>(12)?,
+                row.get::<_, i64>(13)?,
+                row.get::<_, i64>(14)?,
             ))
         })
         .map_err(|e| {
@@ -108,6 +113,8 @@ fn load_all_providers_conn(
             id,
             name,
             protocol_raw,
+            vendor_id,
+            region_id,
             preset_raw,
             enabled_i,
             base_url,
@@ -148,6 +155,8 @@ fn load_all_providers_conn(
             id,
             name,
             protocol,
+            vendor_id,
+            region_id,
             gateway_preset,
             enabled: enabled_i == 1,
             base_url,
@@ -586,6 +595,60 @@ pub fn read_registry_snapshot(db: &RuntimeDb) -> Result<RegistrySnapshot, Provid
     })
 }
 
+fn resolve_vendor_and_region_for_create(
+    protocol: ProviderProtocolFamily,
+    gateway_preset: Option<LocalGatewayPreset>,
+    base_url: &str,
+    vendor_id: Option<String>,
+    region_id: Option<String>,
+) -> Result<(Option<String>, Option<String>), ProviderRegistryError> {
+    match (vendor_id, region_id) {
+        (Some(vid), rid) => {
+            validate_vendor_region_for_provider(&vid, rid.as_deref(), protocol, base_url)
+                .map_err(ProviderRegistryError::InvalidInput)?;
+            Ok((Some(vid), rid))
+        }
+        (None, Some(_)) => Err(ProviderRegistryError::InvalidInput(
+            "指定 region_id 时必须同时指定 vendor_id".into(),
+        )),
+        (None, None) => {
+            let (vid, rid) = infer_vendor_and_region(protocol, gateway_preset, base_url);
+            Ok((vid.map(str::to_owned), rid.map(str::to_owned)))
+        }
+    }
+}
+
+fn resolve_vendor_and_region_for_update(
+    prev: &ModelProviderRecord,
+    protocol: ProviderProtocolFamily,
+    gateway_preset: Option<LocalGatewayPreset>,
+    base_url: &str,
+    vendor_id: Option<String>,
+    region_id: Option<String>,
+) -> Result<(Option<String>, Option<String>), ProviderRegistryError> {
+    match (vendor_id, region_id) {
+        (Some(vid), rid) => {
+            validate_vendor_region_for_provider(&vid, rid.as_deref(), protocol, base_url)
+                .map_err(ProviderRegistryError::InvalidInput)?;
+            Ok((Some(vid), rid))
+        }
+        (None, Some(_)) => Err(ProviderRegistryError::InvalidInput(
+            "指定 region_id 时必须同时指定 vendor_id".into(),
+        )),
+        (None, None) => {
+            let endpoint_changed = base_url != prev.base_url
+                || protocol != prev.protocol
+                || gateway_preset != prev.gateway_preset;
+            if endpoint_changed || prev.vendor_id.is_none() {
+                let (vid, rid) = infer_vendor_and_region(protocol, gateway_preset, base_url);
+                Ok((vid.map(str::to_owned), rid.map(str::to_owned)))
+            } else {
+                Ok((prev.vendor_id.clone(), prev.region_id.clone()))
+            }
+        }
+    }
+}
+
 /// 在单次 SQLite `BEGIN IMMEDIATE` 事务内新建供应商并同步写入密钥与绑定范围指纹。
 pub fn create_provider(
     db: &RuntimeDb,
@@ -598,6 +661,13 @@ pub fn create_provider(
         input.gateway_preset,
         &input.base_url,
         input.key_requirement,
+    )?;
+    let (vendor_id, region_id) = resolve_vendor_and_region_for_create(
+        input.protocol,
+        gateway_preset,
+        &base_url,
+        input.vendor_id,
+        input.region_id,
     )?;
     let cleaned_key = match input.api_key.as_deref() {
         Some(raw) if !raw.trim().is_empty() => Some(validate_api_key(raw)?),
@@ -627,14 +697,16 @@ pub fn create_provider(
     let next_revision = bump_revision_tx(&tx, input.expected_registry_revision, now_ms)?;
     tx.execute(
         "INSERT INTO ai_providers(
-             id, name, protocol, gateway_preset, enabled, base_url, binding_scope_json,
-             key_requirement, auth_header_scheme, key_revision, models_json,
+             id, name, protocol, vendor_id, region_id, gateway_preset, enabled, base_url,
+             binding_scope_json, key_requirement, auth_header_scheme, key_revision, models_json,
              created_at_ms, updated_at_ms
-         ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, '[]', ?11, ?11)",
+         ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, '[]', ?13, ?13)",
         params![
             id,
             name,
             protocol_str,
+            vendor_id,
+            region_id,
             preset_str,
             i64::from(input.enabled),
             base_url,
@@ -661,6 +733,8 @@ pub fn create_provider(
         id,
         name,
         protocol: input.protocol,
+        vendor_id,
+        region_id,
         gateway_preset,
         enabled: input.enabled,
         base_url,
@@ -707,6 +781,14 @@ pub fn update_provider(
         .into_iter()
         .find(|p| p.id == provider_id)
         .ok_or_else(|| ProviderRegistryError::ProviderNotFound(provider_id.to_owned()))?;
+    let (vendor_id, region_id) = resolve_vendor_and_region_for_update(
+        &prev,
+        input.protocol,
+        gateway_preset,
+        &base_url,
+        input.vendor_id,
+        input.region_id,
+    )?;
 
     let key_secret_name = provider_api_key_secret_name(provider_id);
     let scope_secret_name = provider_binding_scope_secret_name(provider_id);
@@ -752,14 +834,16 @@ pub fn update_provider(
 
     tx.execute(
         "UPDATE ai_providers
-         SET name = ?2, protocol = ?3, gateway_preset = ?4, enabled = ?5,
-             base_url = ?6, binding_scope_json = ?7, key_requirement = ?8,
-             auth_header_scheme = ?9, key_revision = ?10, updated_at_ms = ?11
+         SET name = ?2, protocol = ?3, vendor_id = ?4, region_id = ?5, gateway_preset = ?6,
+             enabled = ?7, base_url = ?8, binding_scope_json = ?9, key_requirement = ?10,
+             auth_header_scheme = ?11, key_revision = ?12, updated_at_ms = ?13
          WHERE id = ?1",
         params![
             provider_id,
             name,
             protocol_str,
+            vendor_id,
+            region_id,
             preset_str,
             i64::from(input.enabled),
             base_url,
@@ -775,6 +859,8 @@ pub fn update_provider(
         id: provider_id.to_owned(),
         name,
         protocol: input.protocol,
+        vendor_id,
+        region_id,
         gateway_preset,
         enabled: input.enabled,
         base_url,

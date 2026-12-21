@@ -32,11 +32,22 @@ import {
   refreshAiProviderModels,
   selectProviderById,
   setAiSlotBinding,
+  slotAllowsFallback,
   suggestDashscopeProtocolForDraft,
   testAiProvider,
   updateAiProvider,
   upsertAiProviderModel,
 } from "../../aiProviders.js";
+import {
+  FALLBACK_AI_CATALOG,
+  analyzePastedProviderUrl,
+  compatibleSlotsForVendor,
+  fetchAiCatalog,
+  matchVendorByUrl,
+  peekAiCatalogCache,
+  pickVendorDefaultBaseUrl,
+  suggestVendorsByKeyPrefix,
+} from "../../aiCatalog.js";
 import {
   DEFAULT_JEV_DECISIONS_URL,
   DEFAULT_JEV_MODEL,
@@ -47,13 +58,71 @@ import {
   jevModelError,
 } from "../../voiceState.js";
 
+const QUICK_VENDOR_PICKS = Object.freeze([
+  { id: "openrouter", label: "OpenRouter", defaultName: "OpenRouter" },
+  { id: "typesafe", label: "TypeSafe", defaultName: "TypeSafe 官方" },
+  { id: "dashscope", label: "阿里云百炼", defaultName: "阿里云百炼" },
+  { id: "gemini", label: "Gemini", defaultName: "Google Gemini" },
+  { id: "openai", label: "OpenAI", defaultName: "OpenAI" },
+  { id: "siliconflow", label: "硅基流动", defaultName: "硅基流动" },
+  { id: "magpie", label: "Magpie", defaultName: "本机 Magpie" },
+  { id: "ollama", label: "Ollama", defaultName: "本机 Ollama" },
+  { id: "one_api", label: "One API", defaultName: "本机 One API" },
+  { id: "custom_openai_compat", label: "自定义", defaultName: "" },
+]);
+
+function findCatalogVendor(catalog, vendorId) {
+  const vid = String(vendorId || "").trim();
+  if (!vid || !Array.isArray(catalog?.vendors)) return null;
+  return catalog.vendors.find((v) => v && v.id === vid) || null;
+}
+
+function defaultVendorAndRegionForProtocol(protocol, gatewayPreset = "") {
+  switch (protocol) {
+    case "openrouter":
+      return { vendor_id: "openrouter", region_id: "default" };
+    case "typesafe":
+      return { vendor_id: "typesafe", region_id: "default" };
+    case "dashscope":
+      return { vendor_id: "dashscope", region_id: "cn_beijing" };
+    case "gemini_native":
+      return { vendor_id: "gemini", region_id: "default" };
+    case "local_gateway": {
+      const preset = gatewayPreset || "ollama";
+      return { vendor_id: preset, region_id: "loopback" };
+    }
+    case "openai_compat":
+    default:
+      return { vendor_id: "custom_openai_compat", region_id: "" };
+  }
+}
+
+function resolveKeyPlaceholder(vendor, protoInfo, regionId = "") {
+  if (vendor?.id === "dashscope" && regionId === "token_plan") {
+    return "sk-sp-...";
+  }
+  if (Array.isArray(vendor?.key_prefix_hints) && vendor.key_prefix_hints.length > 0) {
+    const primaryHint = vendor.key_prefix_hints.find((h) => h && h !== "sk-sp-") || vendor.key_prefix_hints[0];
+    if (primaryHint) return `${primaryHint}...`;
+  }
+  if (vendor?.id === "typesafe") return "输入 TypeSafe API Key";
+  if (vendor?.id === "one_api") return "输入本机 One API 令牌";
+  if (vendor?.is_local) return "本机免密可留空；如需 Token 再填";
+  return protoInfo?.keyPlaceholder || "sk-...";
+}
+
 function emptyProviderDraft(protocol = "openrouter") {
   const info = aiProtocolInfo(protocol) || AI_PROVIDER_PROTOCOLS[0];
+  const gatewayPreset = info.id === "local_gateway" ? "ollama" : "";
+  const vr = defaultVendorAndRegionForProtocol(info.id, gatewayPreset);
   return {
     id: "",
     name: "",
+    name_auto: false,
+    vendor_id: vr.vendor_id,
+    region_id: vr.region_id,
     protocol: info.id,
-    gateway_preset: info.id === "local_gateway" ? "ollama" : "",
+    gateway_preset: gatewayPreset,
     enabled: true,
     base_url: info.defaultBaseUrl,
     key_requirement: info.allowsOptionalKey ? "optional" : "required",
@@ -66,6 +135,9 @@ function draftFromProvider(provider) {
   return {
     id: provider.id,
     name: provider.name || "",
+    name_auto: false,
+    vendor_id: provider.vendor_id || "",
+    region_id: provider.region_id || "",
     protocol: provider.protocol || "openrouter",
     gateway_preset: provider.gateway_preset || (provider.protocol === "local_gateway" ? "custom_loopback" : ""),
     enabled: Boolean(provider.enabled),
@@ -111,6 +183,8 @@ function providerEditFingerprint(provider) {
   if (!provider) return "";
   return JSON.stringify({
     name: provider.name || "",
+    vendor_id: provider.vendor_id || null,
+    region_id: provider.region_id || null,
     protocol: provider.protocol || "",
     gateway_preset: provider.gateway_preset || "",
     enabled: Boolean(provider.enabled),
@@ -129,7 +203,7 @@ function providerStatusView(provider) {
   return { tone: "ok", label: "免密可用" };
 }
 
-function slotSummaryView(binding, providers, slotId = "", drawMasterDisabled = false) {
+function slotSummaryView(binding, providers, slotId = "", drawMasterDisabled = false, catalog = null) {
   if (!binding || binding.mode !== "registry_ref") {
     return { text: "沿用老设置", warn: false };
   }
@@ -138,7 +212,7 @@ function slotSummaryView(binding, providers, slotId = "", drawMasterDisabled = f
   const modelText = binding.model_id ? ` · ${binding.model_id}` : "";
   const fbText = binding.fallback?.model_id ? ` · 备用 ${binding.fallback.model_id}` : "";
   if (!prov) return { text: `账号已删除（${binding.provider_id || "—"}）`, warn: true };
-  if (slotId && !isProviderAllowedForSlot(slotId, prov)) {
+  if (slotId && !isProviderAllowedForSlot(slotId, prov, catalog)) {
     const reason = slotId === "voice_asr" && prov.protocol === "dashscope"
       ? "百炼无 /audio/transcriptions 接口，请改用 OpenAI 兼容或本地识别"
       : "不支持此协议，请重选";
@@ -165,6 +239,7 @@ export function AiProviderRegistryPanel({
   launchNonce = 0,
 }) {
   const [snapshot, setSnapshot] = useState(null);
+  const [catalog, setCatalog] = useState(() => peekAiCatalogCache());
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
@@ -176,6 +251,14 @@ export function AiProviderRegistryPanel({
   const [moreMenuProviderId, setMoreMenuProviderId] = useState("");
   const [maintenanceOpen, setMaintenanceOpen] = useState(false);
   const [expandedModelCapsId, setExpandedModelCapsId] = useState("");
+
+  // 新建供应商 3 入口状态（选厂商 / 只粘 Key / 只粘地址）与保存后兼容槽位一键跳转提示
+  const [entryMode, setEntryMode] = useState("vendor");
+  const [keyOnlyInput, setKeyOnlyInput] = useState("");
+  const [keyCustomUrlOpen, setKeyCustomUrlOpen] = useState(false);
+  const [keyInlineUrl, setKeyInlineUrl] = useState("");
+  const [urlOnlyInput, setUrlOnlyInput] = useState("");
+  const [postSaveGuide, setPostSaveGuide] = useState(null);
 
   // 供应商新建 / 编辑表单（I4：打开表单时固定基准修订号与目标指纹，防止借用新版本覆盖他人修改）
   const [editingId, setEditingId] = useState(null); // null=关闭, "new"=新建, "<id>"=编辑
@@ -272,7 +355,17 @@ export function AiProviderRegistryPanel({
   }, [canEdit, syncSlotDrafts]);
 
   useEffect(() => {
-    if (canEdit) void loadSnapshot();
+    if (!canEdit) return undefined;
+    void loadSnapshot();
+    let cancelled = false;
+    void fetchAiCatalog().then((loaded) => {
+      if (!cancelled && loaded) {
+        setCatalog(loaded);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [canEdit, loadSnapshot]);
 
   useEffect(() => {
@@ -328,6 +421,7 @@ export function AiProviderRegistryPanel({
     );
   }
 
+  const effectiveCatalog = catalog || FALLBACK_AI_CATALOG;
   const providers = Array.isArray(snapshot?.providers) ? snapshot.providers : [];
   const revision = Number.isInteger(snapshot?.registry_revision) ? snapshot.registry_revision : 0;
   const editingExisting = editingId && editingId !== "new" ? selectProviderById(providers, editingId) : null;
@@ -336,6 +430,8 @@ export function AiProviderRegistryPanel({
     editingExisting?.has_key && scopeChanged && draft.key_action === "keep",
   );
   const protoInfo = aiProtocolInfo(draft.protocol) || AI_PROVIDER_PROTOCOLS[0];
+  const selectedVendorSpec = findCatalogVendor(effectiveCatalog, draft.vendor_id);
+  const keyPlaceholder = resolveKeyPlaceholder(selectedVendorSpec, protoInfo, draft.region_id);
   const dashscopeSuggestion = editingId ? suggestDashscopeProtocolForDraft(draft) : null;
   const drawMasterDisabled = Boolean(drawAiStatus?.settings != null && !drawAiStatus.settings.enabled);
   const anyDrawSlotBound = Boolean(
@@ -379,9 +475,28 @@ export function AiProviderRegistryPanel({
     }
   };
 
+  const clearTransientEntryInputs = () => {
+    setKeyOnlyInput("");
+    setKeyCustomUrlOpen(false);
+    setKeyInlineUrl("");
+    setUrlOnlyInput("");
+  };
+
+  const closeProviderForm = () => {
+    clearTransientEntryInputs();
+    setEntryMode("vendor");
+    setEditingId(null);
+    setEditingStaleNotice(false);
+    setDraft(emptyProviderDraft("openrouter"));
+    setErrorMsg("");
+  };
+
   const openCreateForm = () => {
     setActiveView("accounts");
     setEditingId("new");
+    setEntryMode("vendor");
+    clearTransientEntryInputs();
+    setPostSaveGuide(null);
     setEditingBaseRevision(revision);
     setEditingTargetFingerprint("");
     setEditingStaleNotice(false);
@@ -394,6 +509,9 @@ export function AiProviderRegistryPanel({
   const openEditForm = (provider) => {
     setActiveView("accounts");
     setEditingId(provider.id);
+    setEntryMode("vendor");
+    clearTransientEntryInputs();
+    setPostSaveGuide(null);
     setEditingBaseRevision(revision);
     setEditingTargetFingerprint(providerEditFingerprint(provider));
     setEditingStaleNotice(false);
@@ -412,17 +530,156 @@ export function AiProviderRegistryPanel({
     openEditForm(editingExisting);
   };
 
+  const applyVendorSelection = (vendorId, { preserveKey = "", preferredRegionId = "" } = {}) => {
+    const vendor = findCatalogVendor(effectiveCatalog, vendorId);
+    const pickMeta = QUICK_VENDOR_PICKS.find((item) => item.id === vendorId);
+    const protocol = vendor?.legacy_protocol || "openai_compat";
+    const info = aiProtocolInfo(protocol) || AI_PROVIDER_PROTOCOLS[0];
+    const regions = Array.isArray(vendor?.regions) ? vendor.regions : [];
+    const targetRegion = (preferredRegionId && regions.find((r) => r.id === preferredRegionId)) || regions[0] || null;
+    const regionId = targetRegion?.id || "";
+    const gatewayPreset = protocol === "local_gateway"
+      ? (vendor?.gateway_preset || "custom_loopback")
+      : "";
+    const presetInfo = gatewayPreset ? localGatewayPresetInfo(gatewayPreset) : null;
+    const baseUrl = vendor
+      ? pickVendorDefaultBaseUrl(vendor, regionId)
+      : info.defaultBaseUrl;
+    const keyReq = info.allowsOptionalKey
+      ? (presetInfo ? presetInfo.defaultKeyRequirement : "optional")
+      : "required";
+
+    setDraft((prev) => {
+      const shouldFillName = !prev.name.trim() || prev.name_auto;
+      const nextAutoName = pickMeta ? pickMeta.defaultName : (vendor?.name || "");
+      return {
+        ...prev,
+        name: shouldFillName ? nextAutoName : prev.name,
+        name_auto: shouldFillName && Boolean(nextAutoName),
+        vendor_id: vendor ? vendor.id : "custom_openai_compat",
+        region_id: regionId,
+        protocol: info.id,
+        gateway_preset: gatewayPreset,
+        base_url: baseUrl,
+        key_requirement: keyReq,
+        api_key: preserveKey,
+      };
+    });
+    setErrorMsg("");
+  };
+
+  const updateDraftRegion = (nextRegionId) => {
+    const vendor = findCatalogVendor(effectiveCatalog, draft.vendor_id);
+    if (!vendor) return;
+    const nextUrl = pickVendorDefaultBaseUrl(vendor, nextRegionId);
+    setDraft((prev) => {
+      let sameOrigin = false;
+      if (nextUrl && prev.base_url.trim()) {
+        try {
+          sameOrigin = new URL(nextUrl).origin === new URL(prev.base_url.trim()).origin;
+        } catch {
+          sameOrigin = false;
+        }
+      }
+      return {
+        ...prev,
+        region_id: nextRegionId,
+        base_url: nextUrl || prev.base_url,
+        api_key: sameOrigin ? prev.api_key : "",
+      };
+    });
+  };
+
+  const confirmVendorFromKey = (vendorId) => {
+    const trimmedKey = keyOnlyInput.trim();
+    const preferredRegionId = vendorId === "dashscope" && trimmedKey.startsWith("sk-sp-")
+      ? "token_plan"
+      : "";
+    const vendor = findCatalogVendor(effectiveCatalog, vendorId);
+    const defaultUrl = vendor ? pickVendorDefaultBaseUrl(vendor, preferredRegionId) : "";
+    if (!defaultUrl) {
+      setKeyCustomUrlOpen(true);
+      setErrorMsg("");
+      return;
+    }
+    applyVendorSelection(vendorId, { preserveKey: trimmedKey, preferredRegionId });
+    clearTransientEntryInputs();
+    setEntryMode("vendor");
+  };
+
+  const confirmCustomUrlAndKey = () => {
+    const trimmedKey = keyOnlyInput.trim();
+    const analysis = analyzePastedProviderUrl(effectiveCatalog, keyInlineUrl);
+    if (!analysis.ok) return;
+    setDraft((prev) => {
+      const shouldFillName = !prev.name.trim() || prev.name_auto;
+      const pickMeta = QUICK_VENDOR_PICKS.find((item) => item.id === analysis.vendor_id);
+      const nextAutoName = pickMeta?.defaultName || analysis.suggested_name || "";
+      return {
+        ...prev,
+        name: shouldFillName ? nextAutoName : prev.name,
+        name_auto: shouldFillName && Boolean(nextAutoName),
+        vendor_id: analysis.vendor_id || "custom_openai_compat",
+        region_id: analysis.region_id || "",
+        protocol: analysis.protocol,
+        gateway_preset: analysis.gateway_preset || "",
+        base_url: analysis.base_url,
+        key_requirement: analysis.key_requirement || "required",
+        api_key: trimmedKey,
+      };
+    });
+    clearTransientEntryInputs();
+    setEntryMode("vendor");
+    setErrorMsg("");
+  };
+
+  const applyAnalyzedUrlToDraft = (analysis) => {
+    if (!analysis?.ok) return;
+    setDraft((prev) => {
+      const shouldFillName = !prev.name.trim() || prev.name_auto;
+      const pickMeta = QUICK_VENDOR_PICKS.find((item) => item.id === analysis.vendor_id);
+      const nextAutoName = pickMeta?.defaultName || analysis.suggested_name || "";
+      return {
+        ...prev,
+        name: shouldFillName ? nextAutoName : prev.name,
+        name_auto: shouldFillName && Boolean(nextAutoName),
+        vendor_id: analysis.vendor_id || "",
+        region_id: analysis.region_id || "",
+        protocol: analysis.protocol,
+        gateway_preset: analysis.gateway_preset || "",
+        base_url: analysis.base_url,
+        key_requirement: analysis.key_requirement || "required",
+        api_key: "",
+      };
+    });
+    setUrlOnlyInput("");
+    setEntryMode("vendor");
+    setErrorMsg("");
+  };
+
   const updateDraftProtocol = (nextProtocol) => {
     const info = aiProtocolInfo(nextProtocol) || AI_PROVIDER_PROTOCOLS[0];
     setDraft((prev) => {
       const prevInfo = aiProtocolInfo(prev.protocol);
+      const prevVendor = findCatalogVendor(effectiveCatalog, prev.vendor_id);
+      const prevVendorDefaultUrl = prevVendor ? pickVendorDefaultBaseUrl(prevVendor, prev.region_id) : "";
       const shouldReplaceDefaultUrl =
-        editingId === "new" || (prevInfo && prev.base_url.trim() === prevInfo.defaultBaseUrl);
+        editingId === "new"
+        || (prevInfo && prev.base_url.trim() === prevInfo.defaultBaseUrl)
+        || (prevVendorDefaultUrl && prev.base_url.trim() === prevVendorDefaultUrl);
+      const nextGatewayPreset = info.id === "local_gateway" ? (prev.gateway_preset || "ollama") : "";
+      const vr = editingId === "new"
+        ? defaultVendorAndRegionForProtocol(info.id, nextGatewayPreset)
+        : { vendor_id: "", region_id: "" };
+      const nextVendor = vr.vendor_id ? findCatalogVendor(effectiveCatalog, vr.vendor_id) : null;
+      const nextDefaultUrl = (nextVendor && pickVendorDefaultBaseUrl(nextVendor, vr.region_id)) || info.defaultBaseUrl;
       return {
         ...prev,
+        vendor_id: vr.vendor_id,
+        region_id: vr.region_id,
         protocol: info.id,
-        gateway_preset: info.id === "local_gateway" ? (prev.gateway_preset || "ollama") : "",
-        base_url: shouldReplaceDefaultUrl ? info.defaultBaseUrl : prev.base_url,
+        gateway_preset: nextGatewayPreset,
+        base_url: shouldReplaceDefaultUrl ? nextDefaultUrl : prev.base_url,
         key_requirement: info.allowsOptionalKey
           ? (editingId === "new" ? "optional" : prev.key_requirement)
           : "required",
@@ -436,6 +693,8 @@ export function AiProviderRegistryPanel({
     const preset = localGatewayPresetInfo(presetId);
     setDraft((prev) => ({
       ...prev,
+      vendor_id: editingId === "new" ? presetId : "",
+      region_id: editingId === "new" ? "loopback" : "",
       gateway_preset: presetId,
       base_url: editingId === "new" && preset ? preset.defaultBaseUrl : prev.base_url,
       key_requirement: editingId === "new" && preset ? preset.defaultKeyRequirement : prev.key_requirement,
@@ -444,11 +703,30 @@ export function AiProviderRegistryPanel({
   };
 
   const updateDraftBaseUrl = (nextUrl) => {
-    setDraft((prev) => ({
-      ...prev,
-      base_url: nextUrl,
-      api_key: "",
-    }));
+    setDraft((prev) => {
+      const hit = matchVendorByUrl(effectiveCatalog, nextUrl);
+      let nextVendorId = prev.vendor_id;
+      let nextRegionId = prev.region_id;
+      if (editingId !== "new") {
+        nextVendorId = "";
+        nextRegionId = "";
+      } else if (hit && hit.vendor.legacy_protocol === prev.protocol) {
+        nextVendorId = hit.vendor.id;
+        nextRegionId = hit.region?.id || "";
+      } else if (prev.protocol === "openai_compat") {
+        nextVendorId = "custom_openai_compat";
+        nextRegionId = "";
+      } else {
+        nextRegionId = "";
+      }
+      return {
+        ...prev,
+        vendor_id: nextVendorId,
+        region_id: nextRegionId,
+        base_url: nextUrl,
+        api_key: "",
+      };
+    });
   };
 
   const updateDraftKeyAction = (nextAction) => {
@@ -479,6 +757,23 @@ export function AiProviderRegistryPanel({
     }
     const keyReq = protoInfo.allowsOptionalKey ? draft.key_requirement : "required";
     const gatewayPreset = draft.protocol === "local_gateway" ? (draft.gateway_preset || "custom_loopback") : null;
+    const validVendor = findCatalogVendor(effectiveCatalog, draft.vendor_id);
+    const urlHit = matchVendorByUrl(effectiveCatalog, baseUrl);
+    let resolvedVendorId = "";
+    let resolvedRegionId = "";
+    if (validVendor && validVendor.legacy_protocol === draft.protocol && !(editingExisting && scopeChanged)) {
+      const vendorHasRegions = Array.isArray(validVendor.regions) && validVendor.regions.length > 0;
+      if (!vendorHasRegions) {
+        resolvedVendorId = validVendor.id;
+      } else if (urlHit && urlHit.vendor.id === validVendor.id) {
+        resolvedVendorId = validVendor.id;
+        resolvedRegionId = validVendor.regions.some((r) => r.id === draft.region_id) && urlHit.region?.id === draft.region_id
+          ? draft.region_id
+          : (urlHit.region?.id || "");
+      } else if (draft.protocol === "dashscope") {
+        resolvedVendorId = "dashscope";
+      }
+    }
 
     if (editingId === "new") {
       const apiKey = draft.api_key.trim();
@@ -494,15 +789,36 @@ export function AiProviderRegistryPanel({
         base_url: baseUrl,
         key_requirement: keyReq,
         api_key: apiKey || null,
+        ...(resolvedVendorId ? { vendor_id: resolvedVendorId } : {}),
+        ...(resolvedVendorId && resolvedRegionId ? { region_id: resolvedRegionId } : {}),
         expected_registry_revision: editingBaseRevision,
       });
       if (!res.ok || !res.data?.success) {
         await handleConflictOrError(res, "新增账号失败");
         return;
       }
+      const createdProv = res.data?.result?.data || null;
+      const compatSlots = draft.enabled
+        ? compatibleSlotsForVendor(
+          effectiveCatalog,
+          createdProv?.vendor_id || resolvedVendorId,
+          createdProv?.protocol || draft.protocol,
+        )
+        : [];
       setEditingId(null);
       setEditingStaleNotice(false);
+      clearTransientEntryInputs();
       setMessage(`已新增账号「${name}」`);
+      setPostSaveGuide(
+        createdProv?.id && compatSlots.length > 0
+          ? {
+            providerId: createdProv.id,
+            providerName: name,
+            protocol: createdProv.protocol || draft.protocol,
+            slots: compatSlots,
+          }
+          : null,
+      );
       await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
       onRegistryChanged?.();
       return;
@@ -540,15 +856,36 @@ export function AiProviderRegistryPanel({
       base_url: baseUrl,
       key_requirement: keyReq,
       key_action: keyActionObj,
+      ...(resolvedVendorId ? { vendor_id: resolvedVendorId } : {}),
+      ...(resolvedVendorId && resolvedRegionId ? { region_id: resolvedRegionId } : {}),
       expected_registry_revision: editingBaseRevision,
     });
     if (!res.ok || !res.data?.success) {
       await handleConflictOrError(res, "保存账号失败");
       return;
     }
+    const updatedProv = res.data?.result?.data || null;
+    const compatSlots = draft.enabled
+      ? compatibleSlotsForVendor(
+        effectiveCatalog,
+        updatedProv?.vendor_id || resolvedVendorId,
+        updatedProv?.protocol || draft.protocol,
+      )
+      : [];
     setEditingId(null);
     setEditingStaleNotice(false);
+    clearTransientEntryInputs();
     setMessage(`已保存账号「${name}」`);
+    setPostSaveGuide(
+      compatSlots.length > 0
+        ? {
+          providerId: updatedProv?.id || editingId,
+          providerName: name,
+          protocol: updatedProv?.protocol || draft.protocol,
+          slots: compatSlots,
+        }
+        : null,
+    );
     await loadSnapshot({ silent: true, syncDrafts: "preserveDirty" });
     onRegistryChanged?.();
   });
@@ -733,6 +1070,36 @@ export function AiProviderRegistryPanel({
     setSlotDrafts((prev) => ({ ...prev, [slotId]: { ...(prev[slotId] || {}), ...patch } }));
   };
 
+  const jumpToBindSlot = (slotId, providerId, protocol) => {
+    const curSlotDraft = slotDrafts[slotId] || slotDraftFromBinding(snapshot?.slots?.[slotId]);
+    const patch = {
+      mode: "registry_ref",
+      provider_id: providerId,
+      fallback_cloud_egress_confirmed: false,
+    };
+    if (slotId === "draw_image") {
+      const allowed = allowedImageDialectsForProtocol(protocol);
+      if (!allowed.some((o) => o.id === (curSlotDraft.image_dialect || "auto"))) {
+        patch.image_dialect = "auto";
+      }
+    }
+    if (slotId === "laser_feedback" || slotId === "voice_jev") {
+      const curModel = String(curSlotDraft.model_id || "").trim();
+      if (protocol === "typesafe" && (!curModel || curModel.startsWith("typesafe/"))) {
+        patch.model_id = DEFAULT_TYPESAFE_JEV_MODEL;
+      } else if (protocol === "openrouter" && (!curModel || /^jev-/i.test(curModel))) {
+        patch.model_id = DEFAULT_JEV_MODEL;
+      }
+    }
+    updateSlotDraft(slotId, patch);
+    setPostSaveGuide(null);
+    setActiveView("slots");
+    setExpandedSlotId(slotId);
+    window.setTimeout(() => {
+      document.getElementById(`ai-slot-card-${slotId}`)?.scrollIntoView?.({ block: "nearest" });
+    }, 60);
+  };
+
   const resetSlotDraft = (def) => {
     dirtySlotIdsRef.current.delete(def.id);
     syncDirtyState();
@@ -796,8 +1163,9 @@ export function AiProviderRegistryPanel({
           extras.speed = parsedSpeed;
         }
       }
+      const supportsFallback = slotAllowsFallback(def.id, effectiveCatalog);
       let fallback = null;
-      if (def.supportsFallback && String(sd.fallback_provider_id || "").trim()) {
+      if (supportsFallback && String(sd.fallback_provider_id || "").trim()) {
         const fbProv = selectProviderById(providers, sd.fallback_provider_id);
         if (!fbProv) {
           setErrorMsg("请先选择一个有效的备用账号");
@@ -955,6 +1323,28 @@ export function AiProviderRegistryPanel({
 
       {errorMsg ? <p className="wb-stale-notice" id="ai-reg-error" role="alert">{errorMsg}</p> : null}
       {message ? <p className="draw-ai-message" id="ai-reg-message" role="status">{message}</p> : null}
+      {postSaveGuide && Array.isArray(postSaveGuide.slots) && postSaveGuide.slots.length > 0 ? (
+        <div className="ai-registry-card" id="ai-reg-post-save-slots" role="region" aria-label="可绑定功能">
+          <div className="ai-registry-card-head">
+            <span className="draw-ai-muted">可将「{postSaveGuide.providerName}」绑定到以下功能：</span>
+            <button type="button" className="btn btn-ghost" onClick={() => setPostSaveGuide(null)}>关闭</button>
+          </div>
+          <div className="ai-registry-cap-row">
+            {postSaveGuide.slots.map((slot) => (
+              <button
+                key={slot.id}
+                type="button"
+                id={`ai-reg-bind-slot-${slot.id}`}
+                data-bind-slot={slot.id}
+                className="btn btn-ghost"
+                onClick={() => jumpToBindSlot(slot.id, postSaveGuide.providerId, postSaveGuide.protocol)}
+              >
+                {slot.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {snapshot?.voice_sync?.applied_mode === "pending" ? (
         <p className={voiceSyncTimedOut ? "wb-stale-notice" : "draw-ai-message"} id="ai-reg-voice-sync-pending" role="status">
           {voiceSyncTimedOut ? (
@@ -1100,7 +1490,7 @@ export function AiProviderRegistryPanel({
           <section className="ai-registry-card" id="ai-reg-provider-form" aria-label="账号表单">
             <div className="ai-registry-card-head">
               <strong>{editingId === "new" ? "新增账号" : `编辑账号：${editingExisting?.name || editingId}`}</strong>
-              <button type="button" className="btn btn-ghost" onClick={() => { setEditingId(null); setEditingStaleNotice(false); }}>取消</button>
+              <button type="button" id="ai-reg-cancel-btn" className="btn btn-ghost" onClick={closeProviderForm}>取消</button>
             </div>
             {editingStaleNotice ? (
               <div className="wb-stale-notice" id="ai-reg-edit-stale-notice" role="alert">
@@ -1110,151 +1500,387 @@ export function AiProviderRegistryPanel({
                 </button>
               </div>
             ) : null}
-            <div className="ai-registry-form-grid">
-              <label className="draw-ai-field">
-                <span>账号名称</span>
-                <input
-                  type="text"
-                  id="ai-reg-name"
-                  value={draft.name}
-                  placeholder={draft.protocol === "typesafe" ? "例如 TypeSafe 官方" : "例如 阿里云百炼 / 本机 Ollama"}
-                  onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value }))}
-                />
-              </label>
-              <label className="draw-ai-field">
-                <span>服务类型</span>
-                <select
-                  className="select-input"
-                  id="ai-reg-protocol"
-                  value={draft.protocol}
-                  onChange={(e) => updateDraftProtocol(e.target.value)}
-                >
-                  {AI_PROVIDER_PROTOCOLS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-                </select>
-              </label>
-              {draft.protocol === "local_gateway" ? (
-                <label className="draw-ai-field">
-                  <span>本机网关预设</span>
-                  <select
-                    className="select-input"
-                    id="ai-reg-gateway-preset"
-                    value={draft.gateway_preset || "custom_loopback"}
-                    onChange={(e) => updateGatewayPreset(e.target.value)}
-                  >
-                    {LOCAL_GATEWAY_PRESETS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
-                  </select>
-                </label>
-              ) : null}
-              <label className={`draw-ai-field${draft.protocol === "local_gateway" ? "" : " is-wide"}`}>
-                <span>接口地址</span>
-                <input
-                  type="text"
-                  id="ai-reg-base-url"
-                  value={draft.base_url}
-                  placeholder={protoInfo.defaultBaseUrl}
-                  onChange={(e) => updateDraftBaseUrl(e.target.value)}
-                />
-              </label>
-              {editingExisting ? (
-                <label className="draw-ai-field">
-                  <span>密钥处理方式</span>
-                  <select
-                    className="select-input"
-                    id="ai-reg-key-action"
-                    value={draft.key_action}
-                    onChange={(e) => updateDraftKeyAction(e.target.value)}
-                  >
-                    <option value="keep" disabled={Boolean(editingExisting.has_key && scopeChanged)}>保留原密钥（改地址或服务类型时不可用）</option>
-                    <option value="set">填写新密钥</option>
-                    {editingExisting.has_key || protoInfo.allowsOptionalKey ? (
-                      <option value="clear">{protoInfo.allowsOptionalKey ? "清空密钥（同时允许免密）" : "清空已存密钥"}</option>
-                    ) : null}
-                  </select>
-                </label>
-              ) : null}
-              {editingId === "new" || draft.key_action === "set" ? (
-                <label className={`draw-ai-field${editingExisting ? "" : " is-wide"}`}>
-                  <span>API Key</span>
-                  <input
-                    type="password"
-                    id="ai-reg-api-key"
-                    autoComplete="new-password"
-                    value={draft.api_key}
-                    placeholder={protoInfo.keyPlaceholder}
-                    onChange={(e) => setDraft((p) => ({ ...p, api_key: e.target.value }))}
-                  />
-                </label>
-              ) : null}
-            </div>
-            {dashscopeSuggestion ? (
-              <div className="wb-stale-notice" id="ai-reg-dashscope-compat-hint" role="note">
-                <span>{dashscopeSuggestion.message}</span>{" "}
+
+            {editingId === "new" ? (
+              <div className="ai-registry-subtabs" id="ai-reg-entry-modes" role="tablist" aria-label="添加方式">
                 <button
                   type="button"
-                  id="ai-reg-switch-dashscope-btn"
-                  className="btn btn-ghost"
-                  disabled={Boolean(busy)}
-                  onClick={() => {
-                    setDraft((prev) => ({
-                      ...prev,
-                      protocol: dashscopeSuggestion.suggestedProtocol,
-                      gateway_preset: "",
-                      base_url: dashscopeSuggestion.suggestedBaseUrl,
-                      key_requirement: "required",
-                      key_action: editingExisting?.has_key ? "set" : prev.key_action,
-                      api_key: editingExisting?.has_key ? "" : prev.api_key,
-                    }));
-                  }}
+                  role="tab"
+                  id="ai-reg-entry-vendor"
+                  aria-selected={entryMode === "vendor"}
+                  className={`ai-registry-subtab${entryMode === "vendor" ? " is-active" : ""}`}
+                  onClick={() => { setEntryMode("vendor"); setErrorMsg(""); }}
                 >
-                  {dashscopeSuggestion.actionLabel}
+                  选厂商
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="ai-reg-entry-key"
+                  aria-selected={entryMode === "key"}
+                  className={`ai-registry-subtab${entryMode === "key" ? " is-active" : ""}`}
+                  onClick={() => { setEntryMode("key"); setErrorMsg(""); }}
+                >
+                  只粘 Key
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  id="ai-reg-entry-url"
+                  aria-selected={entryMode === "url"}
+                  className={`ai-registry-subtab${entryMode === "url" ? " is-active" : ""}`}
+                  onClick={() => { setEntryMode("url"); setErrorMsg(""); }}
+                >
+                  只粘地址
                 </button>
               </div>
             ) : null}
-            {protoInfo.allowsOptionalKey ? (
-              <label className="checkbox-row draw-label">
-                <input
-                  type="checkbox"
-                  id="ai-reg-optional-key"
-                  checked={draft.key_requirement === "optional"}
-                  onChange={(e) => setDraft((p) => ({ ...p, key_requirement: e.target.checked ? "optional" : "required" }))}
-                />
-                未填密钥时允许本机匿名调用（已存密钥仍会随请求发送）
-              </label>
+
+            {editingId === "new" && entryMode === "key" ? (() => {
+              const trimmedKey = keyOnlyInput.trim();
+              const hasInnerSpace = Boolean(trimmedKey && /\s/.test(trimmedKey));
+              const suggested = suggestVendorsByKeyPrefix(effectiveCatalog, keyOnlyInput)
+                .filter((v) => v.legacy_protocol);
+              const suggestedIds = new Set(suggested.map((v) => v.id));
+              return (
+                <div className="ai-registry-section" id="ai-reg-entry-key-pane">
+                  <label className="draw-ai-field">
+                    <span>API Key</span>
+                    <input
+                      type="password"
+                      id="ai-reg-key-only-input"
+                      autoComplete="new-password"
+                      value={keyOnlyInput}
+                      placeholder="粘贴 API Key（如 sk-or-... / AIza... / sk-proj-... / sk-...）"
+                      onChange={(e) => {
+                        setKeyOnlyInput(e.target.value);
+                        if (!e.target.value.trim()) {
+                          setKeyCustomUrlOpen(false);
+                          setKeyInlineUrl("");
+                        }
+                      }}
+                    />
+                  </label>
+                  <p className="draw-ai-muted" id="ai-reg-key-offline-note">
+                    本地按前缀识别厂商，确认厂商前不会联网或发出密钥。
+                  </p>
+                  {hasInnerSpace ? (
+                    <p className="wb-stale-notice" id="ai-reg-key-space-warn" role="alert">
+                      密钥中含有空格或换行，请检查后再选择厂商。
+                    </p>
+                  ) : null}
+                  {!hasInnerSpace && suggested.length > 0 ? (
+                    <div className="ai-registry-cap-row" id="ai-reg-key-suggestions">
+                      {suggested.map((v) => {
+                        const shortLabel = QUICK_VENDOR_PICKS.find((item) => item.id === v.id)?.label || v.name;
+                        return (
+                          <button
+                            key={v.id}
+                            type="button"
+                            id={`ai-reg-key-confirm-${v.id}`}
+                            data-key-suggest-vendor={v.id}
+                            className="ai-cap-toggle is-active"
+                            onClick={() => confirmVendorFromKey(v.id)}
+                          >
+                            {suggested.length === 1 ? `确认：${shortLabel}` : shortLabel}
+                          </button>
+                        );
+                      })}
+                      {!suggestedIds.has("custom_openai_compat") ? (
+                        <button
+                          type="button"
+                          id="ai-reg-key-confirm-custom_openai_compat"
+                          data-key-suggest-vendor="custom_openai_compat"
+                          className={`ai-cap-toggle${keyCustomUrlOpen ? " is-active" : ""}`}
+                          onClick={() => confirmVendorFromKey("custom_openai_compat")}
+                        >
+                          其他 OpenAI 兼容地址
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {!hasInnerSpace && trimmedKey.length >= 4 && suggested.length === 0 ? (
+                    <div className="ai-registry-cap-row" id="ai-reg-key-manual-vendors">
+                      <span className="draw-ai-muted">未匹配固定前缀，请点选目标厂商：</span>
+                      {QUICK_VENDOR_PICKS.filter((item) => !["magpie", "ollama"].includes(item.id)).map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          id={`ai-reg-key-confirm-${item.id}`}
+                          data-key-suggest-vendor={item.id}
+                          className={`ai-cap-toggle${keyCustomUrlOpen && item.id === "custom_openai_compat" ? " is-active" : ""}`}
+                          onClick={() => confirmVendorFromKey(item.id)}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                  {!hasInnerSpace && trimmedKey.length >= 4 && keyCustomUrlOpen ? (() => {
+                    const inlineCheck = analyzePastedProviderUrl(effectiveCatalog, keyInlineUrl);
+                    return (
+                      <div className="ai-registry-section" id="ai-reg-key-inline-url-box">
+                        <label className="draw-ai-field">
+                          <span>自定义接口地址</span>
+                          <input
+                            type="text"
+                            id="ai-reg-key-inline-url"
+                            value={keyInlineUrl}
+                            placeholder="例如 https://relay.example.com/v1"
+                            onChange={(e) => setKeyInlineUrl(e.target.value)}
+                          />
+                        </label>
+                        {!inlineCheck.empty && !inlineCheck.ok ? (
+                          <p className="wb-stale-notice" id="ai-reg-key-inline-url-error" role="alert">{inlineCheck.error}</p>
+                        ) : null}
+                        {inlineCheck.ok ? (
+                          <p className="draw-ai-muted" id="ai-reg-key-inline-url-status" role="status">{inlineCheck.summary}</p>
+                        ) : null}
+                        <div className="draw-ai-actions">
+                          <button
+                            type="button"
+                            id="ai-reg-key-inline-confirm"
+                            className="primary-button"
+                            disabled={!inlineCheck.ok}
+                            onClick={confirmCustomUrlAndKey}
+                          >
+                            带入地址与密钥
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })() : null}
+                </div>
+              );
+            })() : null}
+
+            {editingId === "new" && entryMode === "url" ? (() => {
+              const analysis = analyzePastedProviderUrl(effectiveCatalog, urlOnlyInput);
+              return (
+                <div className="ai-registry-section" id="ai-reg-entry-url-pane">
+                  <label className="draw-ai-field">
+                    <span>接口地址</span>
+                    <input
+                      type="text"
+                      id="ai-reg-url-only-input"
+                      value={urlOnlyInput}
+                      placeholder="粘贴服务地址（如 https://api.siliconflow.cn/v1 或 http://127.0.0.1:3425/v1）"
+                      onChange={(e) => setUrlOnlyInput(e.target.value)}
+                    />
+                  </label>
+                  {analysis.empty ? (
+                    <p className="draw-ai-muted" id="ai-reg-url-offline-note">
+                      本地自动比对目录识别厂商与区域；未命中地址仅发免费 /models 校验。
+                    </p>
+                  ) : null}
+                  {!analysis.empty && !analysis.ok ? (
+                    <p className="wb-stale-notice" id="ai-reg-url-error" role="alert">{analysis.error}</p>
+                  ) : null}
+                  {analysis.ok ? (
+                    <p className="draw-ai-muted" id="ai-reg-url-match-status" role="status">{analysis.summary}</p>
+                  ) : null}
+                  <div className="draw-ai-actions">
+                    <button
+                      type="button"
+                      id="ai-reg-url-apply-btn"
+                      className="primary-button"
+                      disabled={!analysis.ok}
+                      onClick={() => applyAnalyzedUrlToDraft(analysis)}
+                    >
+                      填入账号表单
+                    </button>
+                  </div>
+                </div>
+              );
+            })() : null}
+
+            {editingId !== "new" || entryMode === "vendor" ? (
+              <>
+                {editingId === "new" ? (
+                  <div className="ai-registry-cap-row" id="ai-reg-vendor-chips" role="group" aria-label="常用厂商">
+                    {QUICK_VENDOR_PICKS.map((item) => {
+                      const active = draft.vendor_id === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          id={`ai-reg-vendor-${item.id}`}
+                          data-vendor-pick={item.id}
+                          aria-pressed={active}
+                          className={`ai-cap-toggle${active ? " is-active" : ""}`}
+                          onClick={() => applyVendorSelection(item.id)}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                <div className="ai-registry-form-grid">
+                  <label className="draw-ai-field">
+                    <span>账号名称</span>
+                    <input
+                      type="text"
+                      id="ai-reg-name"
+                      value={draft.name}
+                      placeholder={draft.protocol === "typesafe" ? "例如 TypeSafe 官方" : "例如 阿里云百炼 / 本机 Ollama"}
+                      onChange={(e) => setDraft((p) => ({ ...p, name: e.target.value, name_auto: false }))}
+                    />
+                  </label>
+                  <label className="draw-ai-field">
+                    <span>服务类型</span>
+                    <select
+                      className="select-input"
+                      id="ai-reg-protocol"
+                      value={draft.protocol}
+                      onChange={(e) => updateDraftProtocol(e.target.value)}
+                    >
+                      {AI_PROVIDER_PROTOCOLS.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                    </select>
+                  </label>
+                  {editingId === "new" && Array.isArray(selectedVendorSpec?.regions) && selectedVendorSpec.regions.length > 1 ? (
+                    <label className="draw-ai-field is-wide">
+                      <span>接入区域</span>
+                      <select
+                        className="select-input"
+                        id="ai-reg-region"
+                        value={draft.region_id || selectedVendorSpec.regions[0]?.id || ""}
+                        onChange={(e) => updateDraftRegion(e.target.value)}
+                      >
+                        {selectedVendorSpec.regions.map((r) => (
+                          <option key={r.id} value={r.id}>{r.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
+                  {draft.protocol === "local_gateway" ? (
+                    <label className="draw-ai-field">
+                      <span>本机网关预设</span>
+                      <select
+                        className="select-input"
+                        id="ai-reg-gateway-preset"
+                        value={draft.gateway_preset || "custom_loopback"}
+                        onChange={(e) => updateGatewayPreset(e.target.value)}
+                      >
+                        {LOCAL_GATEWAY_PRESETS.map((g) => <option key={g.id} value={g.id}>{g.label}</option>)}
+                      </select>
+                    </label>
+                  ) : null}
+                  <label className={`draw-ai-field${draft.protocol === "local_gateway" ? "" : " is-wide"}`}>
+                    <span>接口地址</span>
+                    <input
+                      type="text"
+                      id="ai-reg-base-url"
+                      value={draft.base_url}
+                      placeholder={selectedVendorSpec ? (pickVendorDefaultBaseUrl(selectedVendorSpec, draft.region_id) || protoInfo.defaultBaseUrl) : protoInfo.defaultBaseUrl}
+                      onChange={(e) => updateDraftBaseUrl(e.target.value)}
+                    />
+                  </label>
+                  {editingExisting ? (
+                    <label className="draw-ai-field">
+                      <span>密钥处理方式</span>
+                      <select
+                        className="select-input"
+                        id="ai-reg-key-action"
+                        value={draft.key_action}
+                        onChange={(e) => updateDraftKeyAction(e.target.value)}
+                      >
+                        <option value="keep" disabled={Boolean(editingExisting.has_key && scopeChanged)}>保留原密钥（改地址或服务类型时不可用）</option>
+                        <option value="set">填写新密钥</option>
+                        {editingExisting.has_key || protoInfo.allowsOptionalKey ? (
+                          <option value="clear">{protoInfo.allowsOptionalKey ? "清空密钥（同时允许免密）" : "清空已存密钥"}</option>
+                        ) : null}
+                      </select>
+                    </label>
+                  ) : null}
+                  {editingId === "new" || draft.key_action === "set" ? (
+                    <label className={`draw-ai-field${editingExisting ? "" : " is-wide"}`}>
+                      <span>API Key</span>
+                      <input
+                        type="password"
+                        id="ai-reg-api-key"
+                        autoComplete="new-password"
+                        value={draft.api_key}
+                        placeholder={keyPlaceholder}
+                        onChange={(e) => setDraft((p) => ({ ...p, api_key: e.target.value }))}
+                      />
+                    </label>
+                  ) : null}
+                </div>
+                {dashscopeSuggestion ? (
+                  <div className="wb-stale-notice" id="ai-reg-dashscope-compat-hint" role="note">
+                    <span>{dashscopeSuggestion.message}</span>{" "}
+                    <button
+                      type="button"
+                      id="ai-reg-switch-dashscope-btn"
+                      className="btn btn-ghost"
+                      disabled={Boolean(busy)}
+                      onClick={() => {
+                        const hit = matchVendorByUrl(effectiveCatalog, dashscopeSuggestion.suggestedBaseUrl);
+                        setDraft((prev) => ({
+                          ...prev,
+                          vendor_id: editingId === "new" ? "dashscope" : "",
+                          region_id: editingId === "new" ? (hit?.region?.id || "cn_beijing") : "",
+                          protocol: dashscopeSuggestion.suggestedProtocol,
+                          gateway_preset: "",
+                          base_url: dashscopeSuggestion.suggestedBaseUrl,
+                          key_requirement: "required",
+                          key_action: editingExisting?.has_key ? "set" : prev.key_action,
+                          api_key: editingExisting?.has_key ? "" : prev.api_key,
+                        }));
+                      }}
+                    >
+                      {dashscopeSuggestion.actionLabel}
+                    </button>
+                  </div>
+                ) : null}
+                {protoInfo.allowsOptionalKey ? (
+                  <label className="checkbox-row draw-label">
+                    <input
+                      type="checkbox"
+                      id="ai-reg-optional-key"
+                      checked={draft.key_requirement === "optional"}
+                      onChange={(e) => setDraft((p) => ({ ...p, key_requirement: e.target.checked ? "optional" : "required" }))}
+                    />
+                    未填密钥时允许本机匿名调用（已存密钥仍会随请求发送）
+                  </label>
+                ) : null}
+                {draft.protocol === "typesafe" ? (
+                  <p className="draw-ai-muted" id="ai-reg-typesafe-note">
+                    仅用于激光反馈分析与语音前置筛选（默认模型 jev-latest）；密钥只发往 api.typesafe.ai。
+                  </p>
+                ) : null}
+                {requiresKeyResetOnScopeChange ? (
+                  <p className="wb-stale-notice" role="note">已修改服务类型或接口地址，旧密钥不能跨目标沿用，请改选“填写新密钥”或“清空密钥”。</p>
+                ) : null}
+                <label className="checkbox-row draw-label">
+                  <input
+                    type="checkbox"
+                    id="ai-reg-enabled"
+                    checked={Boolean(draft.enabled)}
+                    onChange={(e) => setDraft((p) => ({ ...p, enabled: e.target.checked }))}
+                  />
+                  启用该账号
+                </label>
+                {editingExisting?.binding_scope ? (
+                  <p className="draw-ai-muted">当前绑定目标：{formatScopeDisplay(editingExisting.binding_scope)}</p>
+                ) : null}
+                <div className="draw-ai-actions">
+                  <button
+                    type="button"
+                    id="ai-reg-save-btn"
+                    className="primary-button"
+                    disabled={Boolean(busy) || requiresKeyResetOnScopeChange}
+                    onClick={saveProvider}
+                  >
+                    {busy === "save-provider" ? "保存中…" : "保存账号"}
+                  </button>
+                  <button type="button" id="ai-reg-test-draft-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={testDraftConnection}>
+                    {busy === "test-draft" ? "测试中…" : "测试连接"}
+                  </button>
+                </div>
+              </>
             ) : null}
-            {draft.protocol === "typesafe" ? (
-              <p className="draw-ai-muted" id="ai-reg-typesafe-note">
-                仅用于激光反馈分析与语音前置筛选（默认模型 jev-latest）；密钥只发往 api.typesafe.ai。
-              </p>
-            ) : null}
-            {requiresKeyResetOnScopeChange ? (
-              <p className="wb-stale-notice" role="note">已修改服务类型或接口地址，旧密钥不能跨目标沿用，请改选“填写新密钥”或“清空密钥”。</p>
-            ) : null}
-            <label className="checkbox-row draw-label">
-              <input
-                type="checkbox"
-                id="ai-reg-enabled"
-                checked={Boolean(draft.enabled)}
-                onChange={(e) => setDraft((p) => ({ ...p, enabled: e.target.checked }))}
-              />
-              启用该账号
-            </label>
-            {editingExisting?.binding_scope ? (
-              <p className="draw-ai-muted">当前绑定目标：{formatScopeDisplay(editingExisting.binding_scope)}</p>
-            ) : null}
-            <div className="draw-ai-actions">
-              <button
-                type="button"
-                id="ai-reg-save-btn"
-                className="primary-button"
-                disabled={Boolean(busy) || requiresKeyResetOnScopeChange}
-                onClick={saveProvider}
-              >
-                {busy === "save-provider" ? "保存中…" : "保存账号"}
-              </button>
-              <button type="button" id="ai-reg-test-draft-btn" className="btn btn-ghost" disabled={Boolean(busy)} onClick={testDraftConnection}>
-                {busy === "test-draft" ? "测试中…" : "测试连接"}
-              </button>
-            </div>
           </section>
         ) : null}
 
@@ -1524,21 +2150,22 @@ export function AiProviderRegistryPanel({
                   const sd = slotDrafts[def.id] || slotDraftFromBinding(null);
                   const isDirty = dirtySlotSet.has(def.id);
                   const isExpanded = expandedSlotId === def.id;
-                  const summary = slotSummaryView(snapshot?.slots?.[def.id], providers, def.id, drawMasterDisabled);
-                  const eligibleProviders = providers.filter((p) => isProviderAllowedForSlot(def.id, p));
+                  const supportsFallback = slotAllowsFallback(def.id, effectiveCatalog);
+                  const summary = slotSummaryView(snapshot?.slots?.[def.id], providers, def.id, drawMasterDisabled, effectiveCatalog);
+                  const eligibleProviders = providers.filter((p) => isProviderAllowedForSlot(def.id, p, effectiveCatalog));
                   const selectedProv = sd.mode === "registry_ref" ? selectProviderById(providers, sd.provider_id) : null;
                   const unknownSelectedProvider = sd.mode === "registry_ref" && Boolean(sd.provider_id) && !selectedProv;
-                  const incompatibleSelectedProvider = Boolean(selectedProv && !isProviderAllowedForSlot(def.id, selectedProv));
+                  const incompatibleSelectedProvider = Boolean(selectedProv && !isProviderAllowedForSlot(def.id, selectedProv, effectiveCatalog));
                   const primaryCandidates = selectedProv ? rankSlotModelCandidates(def.id, selectedProv, { forEdit: false }) : [];
                   const editCandidates = def.supportsEditModel && selectedProv
                     ? rankSlotModelCandidates(def.id, selectedProv, { forEdit: true })
                     : [];
-                  const fallbackProv = def.supportsFallback && sd.fallback_provider_id
+                  const fallbackProv = supportsFallback && sd.fallback_provider_id
                     ? selectProviderById(providers, sd.fallback_provider_id)
                     : null;
                   const fallbackCandidates = fallbackProv ? rankSlotModelCandidates(def.id, fallbackProv, { forEdit: false }) : [];
                   const needsCloudEgressConfirm = Boolean(
-                    def.supportsFallback && sd.mode === "registry_ref" && isFallbackCloudEgress(selectedProv, fallbackProv),
+                    supportsFallback && sd.mode === "registry_ref" && isFallbackCloudEgress(selectedProv, fallbackProv),
                   );
                   const listId = `ai-slot-models-${def.id}`;
                   const editListId = `ai-slot-edit-models-${def.id}`;
@@ -1715,7 +2342,7 @@ export function AiProviderRegistryPanel({
                           );
                         })() : null}
 
-                        {def.supportsFallback && sd.mode === "registry_ref" ? (
+                        {supportsFallback && sd.mode === "registry_ref" ? (
                           <details
                             className="ai-registry-fallback-fold"
                             open={Boolean(sd.fallback_provider_id)}

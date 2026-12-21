@@ -350,6 +350,10 @@ pub struct CreateProviderInput {
     pub name: String,
     pub protocol: ProviderProtocolFamily,
     #[serde(default)]
+    pub vendor_id: Option<String>,
+    #[serde(default)]
+    pub region_id: Option<String>,
+    #[serde(default)]
     pub gateway_preset: Option<LocalGatewayPreset>,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -365,6 +369,8 @@ impl fmt::Debug for CreateProviderInput {
         f.debug_struct("CreateProviderInput")
             .field("name", &self.name)
             .field("protocol", &self.protocol)
+            .field("vendor_id", &self.vendor_id)
+            .field("region_id", &self.region_id)
             .field("gateway_preset", &self.gateway_preset)
             .field("enabled", &self.enabled)
             .field("base_url", &self.base_url)
@@ -384,6 +390,10 @@ pub struct UpdateProviderInput {
     pub name: String,
     pub protocol: ProviderProtocolFamily,
     #[serde(default)]
+    pub vendor_id: Option<String>,
+    #[serde(default)]
+    pub region_id: Option<String>,
+    #[serde(default)]
     pub gateway_preset: Option<LocalGatewayPreset>,
     pub enabled: bool,
     pub base_url: String,
@@ -397,6 +407,8 @@ impl fmt::Debug for UpdateProviderInput {
         f.debug_struct("UpdateProviderInput")
             .field("name", &self.name)
             .field("protocol", &self.protocol)
+            .field("vendor_id", &self.vendor_id)
+            .field("region_id", &self.region_id)
             .field("gateway_preset", &self.gateway_preset)
             .field("enabled", &self.enabled)
             .field("base_url", &self.base_url)

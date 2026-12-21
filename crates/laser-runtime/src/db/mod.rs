@@ -52,7 +52,8 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// v24（2026-11-29 n173）：`voice_chat_logs` 增加可空 `audio_expected` 列，保存单轮是否本应向设备出声（1=是、0=否；旧记录为 NULL）。
 /// v25（2026-12-16 PR-04）：新增统一模型供应商账本单一事务真源表 `ai_registry_meta`、`ai_providers`、`ai_slots`、`ai_import_receipts`。
 /// v26（2026-12-20）：删除历史遗留且生产零读写的 `text_tasks` 与 `jobs` 表。
-pub const SCHEMA_VERSION: i64 = 26;
+/// v27（2026-12-21）：`ai_providers` 增量新增可空 `vendor_id`、`region_id` 列并按目录规则幂等回填存量行。
+pub const SCHEMA_VERSION: i64 = 27;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
 /// 单次分页查询对话记录的条数上限（只限一页大小，不限保存总量）。

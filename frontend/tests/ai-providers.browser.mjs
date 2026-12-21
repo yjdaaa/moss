@@ -8,6 +8,7 @@
 // Run: node scripts/test-frontend-browser.mjs tests/ai-providers.browser.mjs (from repo root)
 import assert from "node:assert/strict";
 import { openTestPage } from "./_harness.mjs";
+import { FALLBACK_AI_CATALOG } from "../src/aiCatalog.js";
 
 const PNG_8 =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
@@ -97,10 +98,16 @@ try {
   const aiGeneratePayloads = [];
   const aiCancelPayloads = [];
   const draftTestPayloads = [];
+  const createProviderPayloads = [];
   const updateProviderPayloads = [];
   const importCommitPayloads = [];
   const upsertModelPayloads = [];
   const cleanupPayloads = [];
+  let catalogHits = 0;
+  let allApiRequestsCount = 0;
+  const VALID_VENDOR_REGIONS = new Map(
+    FALLBACK_AI_CATALOG.vendors.map((v) => [v.id, new Set((v.regions || []).map((r) => r.id))]),
+  );
 
   const pageErrors = [];
   page.on("pageerror", (err) => pageErrors.push(err.message));
@@ -128,6 +135,17 @@ try {
     const url = new URL(req.url());
     const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     const body = () => JSON.parse(req.postData() || "{}");
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {
+      allApiRequestsCount += 1;
+    }
+
+    if (url.pathname === "/api/ai-providers/catalog") {
+      if (req.method() !== "GET") {
+        return json({ success: false, result: "仅支持 GET 请求" }, 405);
+      }
+      catalogHits += 1;
+      return json({ success: true, result: FALLBACK_AI_CATALOG });
+    }
 
     if (url.pathname === "/api/ai/providers") {
       if (req.method() === "GET") {
@@ -141,8 +159,21 @@ try {
       }
       if (req.method() === "POST") {
         const b = body();
+        createProviderPayloads.push(b);
         if (b.gateway_preset != null && !VALID_GATEWAY_PRESETS.has(b.gateway_preset)) {
           return json({ success: false, result: `未知 gateway_preset: ${b.gateway_preset}` }, 400);
+        }
+        if (b.region_id != null && !b.vendor_id) {
+          return json({ success: false, result: "传入 region_id 时必须同时指定 vendor_id" }, 400);
+        }
+        if (b.vendor_id != null) {
+          const validRegions = VALID_VENDOR_REGIONS.get(b.vendor_id);
+          if (!validRegions) {
+            return json({ success: false, result: `未知 vendor_id: ${b.vendor_id}` }, 400);
+          }
+          if (b.region_id != null && !validRegions.has(b.region_id)) {
+            return json({ success: false, result: `未知 region_id: ${b.region_id}` }, 400);
+          }
         }
         registry.registry_revision += 1;
         const id = `p_${registry.providers.length + 1}`;
@@ -156,6 +187,8 @@ try {
         const flatItem = {
           id,
           name: b.name,
+          vendor_id: b.vendor_id ?? null,
+          region_id: b.region_id ?? null,
           protocol: b.protocol,
           gateway_preset: b.gateway_preset || null,
           enabled: b.enabled,
@@ -188,7 +221,18 @@ try {
           detail: { error_code: "registry_revision_conflict", current_revision: registry.registry_revision },
         }, 409);
       }
+      if (b.region_id != null && !b.vendor_id) {
+        return json({ success: false, result: "传入 region_id 时必须同时指定 vendor_id" }, 400);
+      }
+      if (b.vendor_id != null) {
+        const validRegions = VALID_VENDOR_REGIONS.get(b.vendor_id);
+        if (!validRegions || (b.region_id != null && !validRegions.has(b.region_id))) {
+          return json({ success: false, result: "非法 vendor_id 或 region_id" }, 400);
+        }
+      }
       found.name = b.name;
+      if (b.vendor_id !== undefined) found.vendor_id = b.vendor_id;
+      if (b.region_id !== undefined) found.region_id = b.region_id;
       found.protocol = b.protocol;
       found.gateway_preset = b.gateway_preset ?? null;
       found.enabled = b.enabled;
@@ -1152,6 +1196,118 @@ try {
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
   assert.equal(await page.locator("#draw-ai-tab-generate").getAttribute("aria-selected"), "true");
+
+  // 14) 第 5 批：GET /api/ai-providers/catalog 驱动三入口（选厂商 / 只粘 Key / 只粘地址）+ 确认前零联网 + 保存后兼容槽位一键跳转
+  assert.ok(catalogHits >= 1, "打开账本面板后应拉取 GET /api/ai-providers/catalog");
+  assert.equal(createProviderPayloads[0]?.vendor_id, "magpie", "步骤 1 新增 Magpie 应携带 vendor_id=magpie");
+  assert.equal(createProviderPayloads[0]?.region_id, "loopback", "步骤 1 新增 Magpie 应携带 region_id=loopback");
+
+  await page.locator("#draw-ai-tab-registry").click();
+  await page.locator("#ai-reg-add-btn").click();
+  await page.locator("#ai-reg-entry-modes").waitFor({ state: "visible" });
+
+  // 14a) 入口 1「选厂商」：点选多区域百炼 → 切换不同源站区域自动联动地址、Key 占位符，并清空跨源站草稿 api_key
+  await page.locator("#ai-reg-vendor-dashscope").click();
+  await page.locator("#ai-reg-region").waitFor({ state: "visible" });
+  assert.equal(
+    await page.locator("#ai-reg-base-url").inputValue(),
+    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  );
+  await page.locator("#ai-reg-api-key").fill("sk-cn-temp");
+  await page.locator("#ai-reg-region").selectOption("intl_singapore");
+  assert.equal(
+    await page.locator("#ai-reg-base-url").inputValue(),
+    "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+  );
+  assert.equal(
+    await page.locator("#ai-reg-api-key").inputValue(),
+    "",
+    "Nit #6: 切换到不同源站区域时必须清空已填草稿密钥",
+  );
+  assert.equal(await page.locator("#ai-reg-api-key").getAttribute("placeholder"), "sk-...");
+  await page.locator("#ai-reg-region").selectOption("token_plan");
+  assert.equal(await page.locator("#ai-reg-api-key").getAttribute("placeholder"), "sk-sp-...");
+
+  // 14b) 入口 2「只粘 Key」：
+  // - 粘入 sk-or-* 离线高亮建议厂商，确认前 0 次 API 请求、确认后保留 Key 切入厂商表单；
+  // - 点取消清空 keyOnlyInput 明文状态；
+  // - 粘入自定义 OpenAI 兼容 Key 走面板内联地址确认，一次性同时带入 base_url 与 api_key 绝不丢 Key！
+  await page.locator("#ai-reg-entry-key").click();
+  await page.locator("#ai-reg-key-only-input").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#ai-reg-save-btn").count(), 0, "只粘 Key 确认厂商前严禁暴露保存/发网按钮");
+  const reqCountBeforePasteKey = allApiRequestsCount;
+  await page.locator("#ai-reg-key-only-input").fill("sk-or-demo-key");
+  await page.locator("#ai-reg-key-confirm-openrouter").waitFor({ state: "visible" });
+  await page.waitForTimeout(80);
+  assert.equal(allApiRequestsCount, reqCountBeforePasteKey, "只粘 Key 确认厂商前必须 0 次联网请求");
+  await page.locator("#ai-reg-key-confirm-openrouter").click();
+  assert.equal(await page.locator("#ai-reg-entry-vendor").getAttribute("aria-selected"), "true");
+  assert.equal(await page.locator("#ai-reg-protocol").inputValue(), "openrouter");
+  assert.equal(await page.locator("#ai-reg-base-url").inputValue(), "https://openrouter.ai/api/v1");
+  assert.equal(await page.locator("#ai-reg-api-key").inputValue(), "sk-or-demo-key", "确认厂商后必须保留已粘入的 Key");
+
+  // Nit #5：在只粘 Key 填入密钥后点「取消」，重开新增表单切到只粘 Key 必须为空（不残留明文 Key）
+  await page.locator("#ai-reg-entry-key").click();
+  await page.locator("#ai-reg-key-only-input").fill("sk-temp-cancel");
+  await page.locator("#ai-reg-cancel-btn").click();
+  await page.locator("#ai-reg-add-btn").click();
+  await page.locator("#ai-reg-entry-key").click();
+  assert.equal(await page.locator("#ai-reg-key-only-input").inputValue(), "", "Nit #5: 点击取消后必须清空 keyOnlyInput 明文状态");
+
+  // Important #2：只粘 Key 选择无默认地址的「其他 OpenAI 兼容地址」，就地填写自定义地址后一次性带入地址与密钥，绝不误清 Key
+  await page.locator("#ai-reg-key-only-input").fill("sk-relay-keep");
+  await page.locator("#ai-reg-key-confirm-custom_openai_compat").click();
+  await page.locator("#ai-reg-key-inline-url").waitFor({ state: "visible" });
+  await page.locator("#ai-reg-key-inline-url").fill("https://my-relay.example.com/v1/models");
+  assert.match((await page.locator("#ai-reg-key-inline-url-status").textContent()) || "", /仅发免费 \/models 校验/);
+  await page.locator("#ai-reg-key-inline-confirm").click();
+  assert.equal(await page.locator("#ai-reg-entry-vendor").getAttribute("aria-selected"), "true");
+  assert.equal(await page.locator("#ai-reg-protocol").inputValue(), "openai_compat");
+  assert.equal(await page.locator("#ai-reg-base-url").inputValue(), "https://my-relay.example.com/v1");
+  assert.equal(
+    await page.locator("#ai-reg-api-key").inputValue(),
+    "sk-relay-keep",
+    "Important #2: 自定义 OpenAI 兼容路径带入地址后必须完整保留刚粘入的 Key",
+  );
+
+  // 14c) 入口 3「只粘地址」：拦截敏感 query → 未命中标注仅发免费 /models 校验 → 命中 TypeSafe 保存并一键跳至兼容槽位绑定
+  await page.locator("#ai-reg-entry-url").click();
+  await page.locator("#ai-reg-url-only-input").fill("https://api.openai.com/v1?api-key=leak123");
+  await page.locator("#ai-reg-url-error").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#ai-reg-url-apply-btn").isDisabled(), true, "携带密钥 query 的地址必须禁止应用");
+
+  await page.locator("#ai-reg-url-only-input").fill("https://relay-unknown.example/v1/models");
+  await page.locator("#ai-reg-url-match-status").waitFor({ state: "visible" });
+  assert.match((await page.locator("#ai-reg-url-match-status").textContent()) || "", /OpenAI 兼容.*仅发免费 \/models 校验/);
+
+  const reqCountBeforePasteUrl = allApiRequestsCount;
+  await page.locator("#ai-reg-url-only-input").fill("https://api.typesafe.ai/v1/systemone");
+  assert.match((await page.locator("#ai-reg-url-match-status").textContent()) || "", /TypeSafe 官方直连/);
+  assert.equal(allApiRequestsCount, reqCountBeforePasteUrl, "只粘地址识别阶段必须纯离线 0 请求");
+  await page.locator("#ai-reg-url-apply-btn").click();
+  assert.equal(await page.locator("#ai-reg-protocol").inputValue(), "typesafe");
+  assert.equal(await page.locator("#ai-reg-base-url").inputValue(), "https://api.typesafe.ai/v1");
+  await page.locator("#ai-reg-name").fill("TypeSafe 直连");
+  await page.locator("#ai-reg-api-key").fill("ts-live-key-demo");
+  await page.locator("#ai-reg-save-btn").click();
+  await page.locator("#ai-reg-post-save-slots").waitFor({ state: "visible" });
+  const lastCreated = createProviderPayloads[createProviderPayloads.length - 1];
+  assert.equal(lastCreated.vendor_id, "typesafe");
+  assert.equal(lastCreated.region_id, "default");
+
+  // TypeSafe 仅支持决策槽位：可绑定列表只出现 laser_feedback 与 voice_jev，点击一键跳至 laser_feedback 并预填账号与默认模型
+  assert.equal(await page.locator("#ai-reg-bind-slot-laser_feedback").isVisible(), true);
+  assert.equal(await page.locator("#ai-reg-bind-slot-voice_jev").isVisible(), true);
+  assert.equal(await page.locator("#ai-reg-bind-slot-draw_image").count(), 0, "TypeSafe 保存后不应推荐不兼容的 draw_image 槽位");
+  await page.locator("#ai-reg-bind-slot-laser_feedback").click();
+  await page.locator("#ai-slot-editor-laser_feedback").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#ai-slot-mode-laser_feedback").inputValue(), "registry_ref");
+  assert.equal(await page.locator("#ai-slot-model-laser_feedback").inputValue(), "jev-latest");
+  await page.locator("#ai-slot-save-laser_feedback").click();
+  await page.locator("#ai-reg-message", { hasText: "激光反馈分析" }).waitFor({ state: "visible" });
+  assert.equal(registry.slots.laser_feedback?.mode, "registry_ref");
+  assert.equal(registry.slots.laser_feedback?.model_id, "jev-latest");
+
   await page.locator('#draw-ai-modal button[aria-label="关闭 AI 生图"]').click();
   await page.locator("#draw-ai-modal").waitFor({ state: "hidden" });
 

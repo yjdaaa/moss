@@ -163,6 +163,10 @@ pub struct ModelProviderRecord {
     pub name: String,
     pub protocol: ProviderProtocolFamily,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_preset: Option<LocalGatewayPreset>,
     pub enabled: bool,
     pub base_url: String,
@@ -391,4 +395,71 @@ pub fn validate_task_id(task_id: &str) -> Result<&str, &'static str> {
         return Err("异步任务 ID 包含非法字符");
     }
     Ok(task_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_provider_record_vendor_and_region_are_backward_compatible() {
+        let legacy_json = serde_json::json!({
+            "id": "prov_legacy",
+            "name": "旧版百炼",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "binding_scope": {
+                "protocol": "dashscope",
+                "canonical_origin": "https://dashscope.aliyuncs.com:443",
+                "approved_service_path_prefix": ""
+            },
+            "key_requirement": "required",
+            "auth_header_scheme": "authorization_bearer",
+            "key_revision": 1,
+            "created_at_ms": 1_700_000_000_000u64,
+            "updated_at_ms": 1_700_000_000_000u64
+        });
+
+        let decoded: ModelProviderRecord = serde_json::from_value(legacy_json)
+            .expect("旧版 JSON 不含 vendor_id/region_id 必须兼容");
+        assert_eq!(decoded.vendor_id, None);
+        assert_eq!(decoded.region_id, None);
+
+        let reencoded = serde_json::to_value(&decoded).expect("序列化成功");
+        let obj = reencoded.as_object().expect("JSON 对象");
+        assert!(!obj.contains_key("vendor_id"));
+        assert!(!obj.contains_key("region_id"));
+
+        let mut with_catalog = decoded;
+        with_catalog.vendor_id = Some("dashscope".to_owned());
+        with_catalog.region_id = Some("cn_beijing".to_owned());
+        let encoded_new = serde_json::to_value(&with_catalog).expect("序列化新字段成功");
+        assert_eq!(encoded_new["vendor_id"], "dashscope");
+        assert_eq!(encoded_new["region_id"], "cn_beijing");
+
+        let roundtrip: ModelProviderRecord =
+            serde_json::from_value(encoded_new).expect("含 vendor_id/region_id 反序列化成功");
+        assert_eq!(roundtrip, with_catalog);
+
+        // 仅设置 vendor_id 时省略 region_id
+        let mut vendor_only = with_catalog;
+        vendor_only.region_id = None;
+        let encoded_vendor_only = serde_json::to_value(&vendor_only).expect("序列化成功");
+        assert_eq!(encoded_vendor_only["vendor_id"], "dashscope");
+        assert!(
+            !encoded_vendor_only
+                .as_object()
+                .expect("JSON 对象")
+                .contains_key("region_id")
+        );
+
+        // deny_unknown_fields 仍严格拒绝未知字段
+        let mut bad_json = serde_json::to_value(&vendor_only).expect("序列化成功");
+        bad_json
+            .as_object_mut()
+            .expect("JSON 对象")
+            .insert("rogue_field".to_owned(), serde_json::json!(true));
+        assert!(serde_json::from_value::<ModelProviderRecord>(bad_json).is_err());
+    }
 }

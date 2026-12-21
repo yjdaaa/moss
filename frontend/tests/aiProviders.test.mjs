@@ -15,6 +15,7 @@ import {
   allowedProtocolsForSlot,
   buildExpectedEditTarget,
   buildRegistryEditConsentKey,
+  createAiProvider,
   effectiveModelCapabilities,
   generateDrawAiRequestId,
   isDrawAiTargetChanged,
@@ -27,7 +28,9 @@ import {
   providerScopeMayHaveChanged,
   rankSlotModelCandidates,
   selectProviderById,
+  slotAllowsFallback,
   suggestDashscopeProtocolForDraft,
+  updateAiProvider,
 } from "../src/aiProviders.js";
 import { buildDrawAiGenerateRequest, drawAiReadiness } from "../src/drawAiGenerate.js";
 
@@ -453,4 +456,83 @@ test("aiRegistryFocus 跨页直达提示读取一次即清空并归一化非法�
   requestAiRegistryGoto({ slot: "voice_tts", view: "invalid_view" }, fakeStorage);
   assert.deepEqual(takeAiRegistryGoto(fakeStorage), { slot: "voice_tts", view: "slots" });
   assert.equal(takeAiRegistryGoto(fakeStorage), null, "跳转意图读取一次后必须清空");
+});
+
+test("第 5 批：allowedProtocolsForSlot / slotAllowsFallback 优先采用服务端目录并向后兼容静态回退，create/update 透传 vendor_id/region_id", async () => {
+  // 不传 catalog 时完全沿用静态回退表
+  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway"]);
+  assert.equal(slotAllowsFallback("draw_text"), true);
+  assert.equal(slotAllowsFallback("voice_llm"), true);
+  assert.equal(slotAllowsFallback("draw_image"), false);
+
+  // 传入服务端 catalog 时优先走服务端声明
+  const mockCatalog = {
+    version: 1,
+    vendors: [],
+    slots: [
+      {
+        id: "voice_asr",
+        label: "语音识别 ASR",
+        accepted_wires: ["openai_transcribe"],
+        accepted_legacy_protocols: ["local_gateway"],
+        policies: ["supports_single_layer_fallback"],
+      },
+      {
+        id: "draw_text",
+        label: "画板文本与微调",
+        accepted_wires: ["openai_chat"],
+        accepted_legacy_protocols: ["openrouter"],
+        policies: ["no_fallback"],
+      },
+    ],
+  };
+  assert.deepEqual(allowedProtocolsForSlot("voice_asr", mockCatalog), ["local_gateway"]);
+  assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "openai_compat" }, mockCatalog), false);
+  assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "local_gateway" }, mockCatalog), true);
+  assert.equal(slotAllowsFallback("voice_asr", mockCatalog), true);
+  assert.equal(slotAllowsFallback("draw_text", mockCatalog), false);
+
+  // createAiProvider / updateAiProvider 透传可选 vendor_id/region_id，且剔除空串或孤立 region_id
+  const prevFetch = globalThis.fetch;
+  const captured = [];
+  try {
+    globalThis.fetch = async (url, init) => {
+      captured.push({ url: String(url), method: init?.method, body: JSON.parse(init?.body || "{}") });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        json: async () => ({ success: true, result: { registry_revision: 2 } }),
+      };
+    };
+
+    await createAiProvider({
+      name: "百炼国际",
+      protocol: "dashscope",
+      base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+      key_requirement: "required",
+      api_key: "sk-demo",
+      vendor_id: " dashscope ",
+      region_id: " intl_singapore ",
+      expected_registry_revision: 1,
+    });
+    assert.equal(captured[0].body.vendor_id, "dashscope");
+    assert.equal(captured[0].body.region_id, "intl_singapore");
+
+    await updateAiProvider("p_1", {
+      name: "自定义中转",
+      protocol: "openai_compat",
+      enabled: true,
+      base_url: "https://relay.example.com/v1",
+      key_requirement: "required",
+      key_action: { action: "keep" },
+      vendor_id: "",
+      region_id: "orphan_region",
+      expected_registry_revision: 2,
+    });
+    assert.equal("vendor_id" in captured[1].body, false, "空 vendor_id 应省略以触发后端自动推导");
+    assert.equal("region_id" in captured[1].body, false, "无 vendor_id 时严禁单独发送孤立 region_id");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
 });

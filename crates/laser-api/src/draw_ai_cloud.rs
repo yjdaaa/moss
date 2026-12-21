@@ -447,9 +447,10 @@ impl ApiService {
             .lock()
             .map_err(|_| invalid("AI 生图配置锁失败"))?;
         let settings = read_draw_ai_settings(&read_runtime_settings(self.runtime_path.as_deref()));
-        let has_key = self.draw_ai_api_key()?.is_some();
+        let legacy_key = self.draw_ai_api_key()?;
+        let has_key = legacy_key.is_some();
         let (draw_image, draw_edit, draw_text, registry_revision) =
-            self.compute_draw_channel_statuses(&settings, has_key);
+            self.compute_draw_channel_statuses(&settings, legacy_key.as_deref());
         Ok(DrawAiSettingsStatus {
             settings,
             has_key,
@@ -464,20 +465,34 @@ impl ApiService {
     fn compute_draw_channel_statuses(
         &self,
         settings: &DrawAiSettings,
-        legacy_has_key: bool,
+        legacy_key: Option<&str>,
     ) -> (
         DrawAiChannelStatus,
         DrawAiChannelStatus,
         DrawAiChannelStatus,
         Option<u64>,
     ) {
-        use laser_runtime::provider_registry::ProviderRegistryError;
+        use laser_runtime::provider_registry::{ProviderRegistryError, SlotBindingInspection};
         use moss_ai_protocol::registry::{KeyRequirement, ModelSlotKind, SlotBinding};
 
+        let legacy_has_key = legacy_key.is_some();
+        let legacy_is_token_plan_key = legacy_key.is_some_and(|k| k.trim().starts_with("sk-sp-"));
         let legacy_channel = |model: &str, check_image_edit: Option<bool>| -> DrawAiChannelStatus {
             let trimmed = model.trim();
             let (readiness, reason) = if !legacy_has_key || trimmed.is_empty() {
                 (DrawAiChannelReadiness::Unconfigured, None)
+            } else if settings.provider == DrawAiProviderKind::DashScope
+                && check_image_edit.is_some()
+                && (moss_ai_protocol::url::is_token_plan_host(&settings.base_url)
+                    || legacy_is_token_plan_key)
+            {
+                (
+                    DrawAiChannelReadiness::Invalid,
+                    Some(
+                        "百炼生图与改图不支持 Token Plan 套餐地址或 sk-sp- 密钥，请换用按量付费地址与密钥"
+                            .into(),
+                    ),
+                )
             } else if settings.provider == DrawAiProviderKind::DashScope
                 && let Some(is_edit) = check_image_edit
                 && let Err(err_reason) =
@@ -515,22 +530,33 @@ impl ApiService {
             (make(), make(), make(), None)
         };
 
-        let snap = match crate::ai_providers::read_registry_snapshot_for_draw(self) {
-            Ok(Some(snap)) => snap,
-            Ok(None) => {
-                return (
-                    legacy_channel(&settings.image_model, Some(false)),
-                    legacy_channel(settings.effective_edit_model(), Some(true)),
-                    legacy_channel(&settings.svg_model, None),
-                    Some(0),
-                );
-            }
-            Err(ProviderRegistryError::CorruptedOrInconsistent(detail)) => {
-                return invalid_all(format!("统一供应商账本状态异常：{detail}"));
-            }
-            Err(err) => {
-                return invalid_all(err.user_message());
-            }
+        let (snap, draw_image_inspection, draw_text_inspection) =
+            match crate::ai_providers::read_registry_snapshot_for_draw(self) {
+                Ok(Some(view)) => (
+                    view.snapshot,
+                    view.draw_image_inspection,
+                    view.draw_text_inspection,
+                ),
+                Ok(None) => {
+                    return (
+                        legacy_channel(&settings.image_model, Some(false)),
+                        legacy_channel(settings.effective_edit_model(), Some(true)),
+                        legacy_channel(&settings.svg_model, None),
+                        Some(0),
+                    );
+                }
+                Err(ProviderRegistryError::CorruptedOrInconsistent(detail)) => {
+                    return invalid_all(format!("统一供应商账本状态异常：{detail}"));
+                }
+                Err(err) => {
+                    return invalid_all(err.user_message());
+                }
+            };
+
+        let slot_inspection = |slot_kind: ModelSlotKind| match slot_kind {
+            ModelSlotKind::DrawImage => &draw_image_inspection,
+            ModelSlotKind::DrawText => &draw_text_inspection,
+            _ => unreachable!("compute_draw_channel_statuses only evaluates DrawImage / DrawText"),
         };
 
         let eval_slot = |slot_kind: ModelSlotKind,
@@ -597,28 +623,11 @@ impl ApiService {
                             DrawAiChannelReadiness::Invalid,
                             Some(format!("供应商「{}」缺少 API Key", prov.record.name)),
                         )
-                    } else if !moss_ai_protocol::catalog::slot_spec(slot_kind)
-                        .accepted_legacy_protocols
-                        .contains(&prov.record.protocol)
-                    {
-                        let reason = moss_ai_protocol::catalog::validate_slot_admission(
-                            slot_kind,
-                            prov.record.protocol,
-                            &prov.record.base_url,
-                            if chosen_model.trim().is_empty() {
-                                "placeholder"
-                            } else {
-                                chosen_model
-                            },
-                        )
-                        .err()
-                        .unwrap_or_else(|| {
-                            format!(
-                                "槽位 {} 不支持协议 {}",
-                                slot_kind.as_str(),
-                                prov.record.protocol.as_str()
-                            )
-                        });
+                    } else if let Err(reason) = moss_ai_protocol::catalog::validate_slot_protocol(
+                        slot_kind,
+                        prov.record.protocol,
+                        &prov.record.base_url,
+                    ) {
                         (DrawAiChannelReadiness::Invalid, Some(reason))
                     } else if chosen_model.trim().is_empty() {
                         (
@@ -632,6 +641,20 @@ impl ApiService {
                         chosen_model,
                     ) {
                         (DrawAiChannelReadiness::Invalid, Some(reason))
+                    } else if let Err(err) = slot_inspection(slot_kind) {
+                        (DrawAiChannelReadiness::Invalid, Some(err.user_message()))
+                    } else if let Ok(SlotBindingInspection::RegistryRef {
+                        valid: false,
+                        reason,
+                        ..
+                    }) = slot_inspection(slot_kind)
+                    {
+                        (
+                            DrawAiChannelReadiness::Invalid,
+                            reason
+                                .clone()
+                                .or_else(|| Some("槽位凭据或配置校验未通过".into())),
+                        )
                     } else if slot_kind == ModelSlotKind::DrawImage
                         && let Err(reason) = validate_image_dialect_for_protocol(
                             prov.record.protocol,

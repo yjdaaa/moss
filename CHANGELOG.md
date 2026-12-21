@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 账本升至 v27（增量 `vendor_id`/`region_id`），前端改由目录驱动并落地零盲发三入口
+
+- **现象**：`ai_providers` 缺少厂商/区域字段且 `catalog.rs` 本机 Jev 条目含 `/systemone` 后缀；`draw_ai_cloud` 用 `"placeholder"` 测协议且 `draw_image` 换 `sk-sp-` 误报 `ready`；前端账本仍硬编码协议表，缺少「选厂商 / 只粘 Key / 只粘地址」引导。
+- **根因与修复**：`SCHEMA_VERSION` 升至 `27`，事务内幂等增列可空 `vendor_id`/`region_id` 并按 `infer_vendor_and_region` 回填存量行（保留全部旧列兼容回退）；`catalog.rs` 本机 Jev 改 `.../v1`、补 `validate_slot_protocol`/`validate_vendor_region_for_provider`（强检协议与区域源站一致）并供 `jev_feedback.rs`/`storage.rs`/`draw_ai_cloud.rs` 复用（单槽位巡检报错互不牵连，`draw_image` 换 `sk-sp-` 准确报 `invalid`）；前端新增 `aiCatalog.js` 并在 `AiProviderRegistryPanel` 落地三入口（只粘 Key 确认前零外发、自定义厂商内联补地址不丢 Key、只粘地址拦截降级/敏感 query、取消清明文、兼容槽位一键跳转绑定）；同步 `api-contracts.md` 并修 `workbench-layout.browser.mjs` 拖拽等待。
+- **验证**：`verify.mjs --finish` 除并发下 `phase4_registry_tests.rs:370` 偶发回环连接抖动外全绿，单独重跑及全工作区 `nextest` **2,554/2,554** 均通过；分层/规范/脚本 **146/146**、`rustfmt`、全工作区 `clippy -D warnings`（10.1s）、ESLint 0 错、前端单测 **818/818**、浏览器 **27/27**（80.1s）、构建、E2E **41/41**（22.1s）与桌面快更（`--skip-host-build` 零 C 库重编，`moss-desktop` 签后 SHA-256 `312f7b43…`）全绿；Opus R2 终审签收（0 Critical/Important）。
+- **关联**：`crates/moss-ai-protocol/src/{registry,catalog}.rs`、`crates/laser-runtime/{src/{db/{mod,migrate},jev_feedback,lib,provider_registry/*},tests/*}.rs`、`crates/laser-api/{src/{ai_providers,draw_ai_cloud}.rs,tests/*}.rs`、`crates/moss-voice-host/src/builtin/phase4_registry_tests.rs`、`frontend/{src/{aiCatalog,aiProviders}.js,src/components/draw/AiProviderRegistryPanel.jsx,tests/{aiCatalog,aiProviders}.test.mjs,tests/{ai-providers,workbench-layout}.browser.mjs}`、`docs/developer/api-contracts.md`。
+
 ### 修复 Windows/macOS CI helper 缓存丢失 `sherpa-onnx` 静态库并消除摄像头复用抓拍与工作台布局测试竞态
 
 - **现象**：Windows CI `Run Helper Tests` 在命中 `Swatinem/rust-cache` 后报找不到 `sherpa-onnx-c-api`；macOS 高负载下 `camera` 复用桌面流抓拍单测偶发被过密帧覆盖 `latest_frame`；Ubuntu `workbench-layout.browser.mjs` 切到图片处理后偶发双栏底边差 `48px`。

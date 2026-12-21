@@ -3,6 +3,8 @@
 use rusqlite::params;
 
 use laser_contracts::builtin_material_library;
+use moss_ai_protocol::catalog::infer_vendor_and_region;
+use moss_ai_protocol::registry::{LocalGatewayPreset, ProviderProtocolFamily};
 
 use super::{RuntimeDb, SchemaError};
 
@@ -659,6 +661,61 @@ impl RuntimeDb {
                 "DROP TABLE IF EXISTS text_tasks;
                  DROP TABLE IF EXISTS jobs;
                  INSERT INTO schema_version(version,applied_at) VALUES(26,unixepoch());",
+            )?;
+        }
+        if current.unwrap_or(0) < 27 {
+            // 2026-12-21：ai_providers 无损增量新增可空 vendor_id / region_id 列，保留所有既有列不删；
+            // 先查 pragma_table_info 再加列，并仅对 vendor_id IS NULL 的存量行按 catalog 规则幂等回填。
+            let existing = {
+                let mut statement =
+                    tx.prepare("SELECT name FROM pragma_table_info('ai_providers')")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for column in ["vendor_id", "region_id"] {
+                if !existing.iter().any(|name| name == column) {
+                    tx.execute_batch(&format!(
+                        "ALTER TABLE ai_providers ADD COLUMN {column} TEXT;"
+                    ))?;
+                }
+            }
+            let pending_rows = {
+                let mut statement = tx.prepare(
+                    "SELECT id, protocol, gateway_preset, base_url
+                     FROM ai_providers
+                     WHERE vendor_id IS NULL",
+                )?;
+                statement
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            for (id, protocol_raw, preset_raw, base_url) in pending_rows {
+                let Ok(protocol) = serde_json::from_value::<ProviderProtocolFamily>(
+                    serde_json::Value::String(protocol_raw),
+                ) else {
+                    continue;
+                };
+                let gateway_preset = preset_raw.and_then(|raw| {
+                    serde_json::from_value::<LocalGatewayPreset>(serde_json::Value::String(raw))
+                        .ok()
+                });
+                let (vendor_id, region_id) =
+                    infer_vendor_and_region(protocol, gateway_preset, &base_url);
+                tx.execute(
+                    "UPDATE ai_providers SET vendor_id = ?2, region_id = ?3 WHERE id = ?1 AND vendor_id IS NULL",
+                    params![id, vendor_id, region_id],
+                )?;
+            }
+            tx.execute_batch(
+                "INSERT INTO schema_version(version,applied_at) VALUES(27,unixepoch());",
             )?;
         }
         tx.commit()?;

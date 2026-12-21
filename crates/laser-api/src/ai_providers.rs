@@ -14,12 +14,13 @@ use std::time::{Duration, Instant};
 
 use laser_runtime::provider_registry::{
     ALL_SLOT_KINDS, CreateProviderInput, KeyAction, LegacyImportCommitRequest,
-    ProviderRegistryError, RegistrySnapshot, UpdateProviderInput, UpsertProviderModelInput,
-    cleanup_unreferenced_legacy_secrets, commit_legacy_import, create_provider, delete_provider,
-    delete_provider_model, evaluate_registry_lifecycle, merge_provider_models, now_ms,
-    parse_slot_kind, preview_legacy_import, read_provider_record, read_registry_snapshot,
-    registry_write_lock, set_slot_binding, update_provider, upsert_provider_model,
-    verify_draft_outbound_url, verify_provider_outbound_target,
+    ProviderRegistryError, RegistrySnapshot, SlotBindingInspection, UpdateProviderInput,
+    UpsertProviderModelInput, cleanup_unreferenced_legacy_secrets, commit_legacy_import,
+    create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
+    inspect_slot_binding, merge_provider_models, now_ms, parse_slot_kind, preview_legacy_import,
+    read_provider_record, read_registry_snapshot, registry_write_lock, set_slot_binding,
+    update_provider, upsert_provider_model, verify_draft_outbound_url,
+    verify_provider_outbound_target,
 };
 use moss_ai_protocol::capability::{
     ProviderModelEntry, parse_compat_model_entry, parse_ollama_show_capabilities,
@@ -27,7 +28,8 @@ use moss_ai_protocol::capability::{
 };
 use moss_ai_protocol::http_client::{HttpClientOptions, blocking_client_builder};
 use moss_ai_protocol::registry::{
-    KeyRequirement, LocalGatewayPreset, ProviderProtocolFamily, RegistryLifecycleState, SlotBinding,
+    KeyRequirement, LocalGatewayPreset, ModelSlotKind, ProviderProtocolFamily,
+    RegistryLifecycleState, SlotBinding,
 };
 use moss_ai_protocol::ssrf::is_loopback_host;
 use serde::Deserialize;
@@ -286,6 +288,10 @@ struct PutProviderBody {
     name: String,
     protocol: ProviderProtocolFamily,
     #[serde(default)]
+    vendor_id: Option<String>,
+    #[serde(default)]
+    region_id: Option<String>,
+    #[serde(default)]
     gateway_preset: Option<LocalGatewayPreset>,
     enabled: bool,
     base_url: String,
@@ -517,24 +523,22 @@ impl ApiService {
                 for kind in ALL_SLOT_KINDS {
                     let state = match snap.slots.get(kind.as_str()) {
                         Some(SlotBinding::LegacyStandalone {}) | None => "legacy_standalone",
-                        Some(SlotBinding::RegistryRef {
-                            provider_id,
-                            expected_binding_scope,
-                            ..
-                        }) => match snap.providers.iter().find(|p| p.record.id == *provider_id) {
-                            None => "invalid",
-                            Some(p) if !p.record.enabled => "disabled",
-                            Some(p) if p.record.binding_scope != *expected_binding_scope => {
-                                "invalid"
+                        Some(SlotBinding::RegistryRef { .. }) => {
+                            match inspect_slot_binding(&db, kind) {
+                                Ok(SlotBindingInspection::RegistryRef {
+                                    enabled, valid, ..
+                                }) => {
+                                    if !enabled {
+                                        "disabled"
+                                    } else if !valid {
+                                        "invalid"
+                                    } else {
+                                        "ready"
+                                    }
+                                }
+                                _ => "invalid",
                             }
-                            Some(p)
-                                if p.record.key_requirement == KeyRequirement::Required
-                                    && !p.has_key =>
-                            {
-                                "invalid"
-                            }
-                            Some(_) => "ready",
-                        },
+                        }
                     };
                     slots.insert(kind.as_str(), state);
                 }
@@ -677,6 +681,8 @@ impl ApiService {
             let input = UpdateProviderInput {
                 name: parsed.name,
                 protocol: parsed.protocol,
+                vendor_id: parsed.vendor_id,
+                region_id: parsed.region_id,
                 gateway_preset: parsed.gateway_preset,
                 enabled: parsed.enabled,
                 base_url: parsed.base_url,
@@ -2071,10 +2077,18 @@ where
     }
 }
 
-/// 供 `draw_ai_cloud` 复用：按当前数据库状态只读加载账本快照。
+/// 供 `draw_ai_cloud` 复用：单次数据库锁下加载账本快照与画板双槽绑定巡检视图（不含明文密钥）。
+/// 单槽位巡检保留各自 `Result`，避免单个槽位巡检异常牵连另一个画板槽位，同时完整保留真实错误原因。
+pub(crate) struct DrawRegistryReadinessSnapshot {
+    pub snapshot: RegistrySnapshot,
+    pub draw_image_inspection: Result<SlotBindingInspection, ProviderRegistryError>,
+    pub draw_text_inspection: Result<SlotBindingInspection, ProviderRegistryError>,
+}
+
+/// 供 `draw_ai_cloud` 复用：按当前数据库状态只读加载账本快照及画板槽位凭据/准入巡检结果。
 pub(crate) fn read_registry_snapshot_for_draw(
     service: &ApiService,
-) -> Result<Option<RegistrySnapshot>, ProviderRegistryError> {
+) -> Result<Option<DrawRegistryReadinessSnapshot>, ProviderRegistryError> {
     let Some(db_mutex) = service.runtime_db.as_ref() else {
         return Ok(None);
     };
@@ -2085,5 +2099,12 @@ pub(crate) fn read_registry_snapshot_for_draw(
     if !meta.initialized {
         return Ok(None);
     }
-    read_registry_snapshot(&db).map(Some)
+    let snapshot = read_registry_snapshot(&db)?;
+    let draw_image_inspection = inspect_slot_binding(&db, ModelSlotKind::DrawImage);
+    let draw_text_inspection = inspect_slot_binding(&db, ModelSlotKind::DrawText);
+    Ok(Some(DrawRegistryReadinessSnapshot {
+        snapshot,
+        draw_image_inspection,
+        draw_text_inspection,
+    }))
 }
