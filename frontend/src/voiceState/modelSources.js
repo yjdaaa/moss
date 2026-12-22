@@ -351,7 +351,7 @@ export function builtinSectionSourceView(section, status) {
   const binding = status?.registry_bindings?.[`voice_${section}`];
   const cloudConfigured = voiceBindingReady(binding);
   const cloudModel = binding?.model_id || "";
-  const cloudLabel = `账本 · ${voiceBindingSummary(binding)}`;
+  const cloudLabel = `云端 · ${voiceBindingSummary(binding)}`;
   if (section === "jev") {
     const jevOn = Boolean(status?.local?.settings?.jev_filter_enabled ?? status?.jev?.voice_enabled);
     const activeLocalId = canonicalLocalJevModel(status?.local?.settings?.jev_model || status?.jev?.model);

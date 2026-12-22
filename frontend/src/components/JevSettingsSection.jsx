@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link2 } from "lucide-react";
-import { requestAiRegistryGoto } from "../aiRegistryFocus.js";
 import { getJson, postJson } from "../api/client.js";
+import { hasDesktopSession, isReadOnlyReferenceClient } from "../authSession.js";
+import { InlineSlotConfigurator } from "./ai/InlineSlotConfigurator.jsx";
 import { FoldHeader } from "./FoldHeader.jsx";
 import { VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 
@@ -19,8 +20,18 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, builtin }
   const busy = pending !== null;
   const [error, setError] = useState("");
   const [readFailed, setReadFailed] = useState(false);
+  const mountedRef = useRef(true);
   const visible = useVoiceSurfaceVisible();
   const signal = JSON.stringify(builtin?.status?.jev);
+  const canEditModels = hasDesktopSession() && !isReadOnlyReferenceClient();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (!visible || busy) return undefined;
     let current = true;
@@ -39,6 +50,14 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, builtin }
       globalThis.document?.removeEventListener("visibilitychange", onVisibility);
     };
   }, [visible, signal, busy]);
+
+  const refreshStatus = async () => {
+    const res = await getJson("/api/jev/status");
+    if (!mountedRef.current) return;
+    const success = res.ok && res.data?.success;
+    setReadFailed(!success);
+    if (success) setStatus(res.data.result);
+  };
 
   const toggle = async (enabled) => {
     setPending(enabled);
@@ -66,17 +85,29 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, builtin }
   const body = (
     <>
       <label className="settings-label">
-        <input id={`${prefix}-enabled`} type="checkbox" checked={pending ?? Boolean(status?.enabled)}
-          disabled={busy || !status} onChange={(event) => void toggle(event.target.checked)} />
+        <input
+          id={`${prefix}-enabled`}
+          type="checkbox"
+          checked={pending ?? Boolean(status?.enabled)}
+          disabled={busy || !status}
+          onChange={(event) => void toggle(event.target.checked)}
+        />
         启用 Jev 判断加工反馈
       </label>
       {status && <p className="settings-text">{status.configured ? "已就绪" : status.reason || "未配置"} {status.endpoint}</p>}
       {readFailed && <span role="alert">读取 Jev 状态失败</span>}
       {error && <span role="alert">{error}</span>}
-      <button type="button" className="voice-link-btn" id={`${prefix}-goto-registry`} disabled={busy}
-        onClick={() => requestAiRegistryGoto({ slot: "laser_feedback", view: "slots" })}>
-        去账本绑定加工反馈
-      </button>
+      <div style={{ marginTop: "10px" }}>
+        <InlineSlotConfigurator
+          slotId="laser_feedback"
+          compact
+          disabled={!canEditModels || busy}
+          onChanged={() => {
+            void refreshStatus();
+            void builtin?.refresh?.();
+          }}
+        />
+      </div>
     </>
   );
   if (frame === "voice") {

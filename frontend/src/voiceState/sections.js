@@ -1,4 +1,4 @@
-// 语音中心可用性、账本绑定摘要与协议工具。
+// 语音中心可用性、模型绑定摘要与协议工具。
 import { aiProtocolInfo } from "../aiProviders.js";
 
 export function voiceBindingReady(binding) {
@@ -6,7 +6,7 @@ export function voiceBindingReady(binding) {
 }
 
 export function voiceBindingSummary(binding) {
-  if (binding?.binding_mode === "corrupted") return binding.reason || "账本绑定损坏";
+  if (binding?.binding_mode === "corrupted") return binding.reason || "模型配置损坏";
   if (binding?.binding_mode !== "registry_ref") return "未绑定";
   const target = [binding.provider_name || binding.provider_id, binding.model_id, binding.voice].filter(Boolean).join(" · ");
   return voiceBindingReady(binding) ? target : [target, binding.reason || "绑定不可用"].filter(Boolean).join(" · ");
@@ -533,7 +533,7 @@ export function canCloneDashscopeModel(form) {
 }
 
 
-// 状态不提供供应商地址。按账本协议和模型判断，具体请求参数由后端适配。
+// 状态不提供供应商地址。按已绑定协议和模型判断，具体请求参数由后端适配。
 export function isLlmFastReplySupported(status) {
   if (status?.local?.colab?.active) return false;
   const llm = status?.registry_bindings?.voice_llm;

@@ -23,7 +23,7 @@ use super::{
     AI_REGISTRY_SCHEMA_VERSION, ALL_SLOT_KINDS, CreateProviderInput, KeyAction,
     PROVIDER_SECRET_PREFIX, ProviderRegistryError, RegistryMetaState, RegistryMutationResult,
     RegistryProviderView, RegistrySnapshot, UpdateProviderInput, UpsertProviderModelInput,
-    generate_random_hex, normalize_manual_model_entry, parse_auth_header_scheme,
+    compute_key_hint, generate_random_hex, normalize_manual_model_entry, parse_auth_header_scheme,
     parse_gateway_preset, parse_key_requirement, parse_protocol, parse_slot_kind,
     provider_api_key_secret_name, provider_binding_scope_secret_name, serialize_enum_str,
     validate_and_normalize_slot_extras, validate_api_key,
@@ -550,9 +550,16 @@ fn build_provider_view_conn(
     conn: &rusqlite::Connection,
     record: ModelProviderRecord,
 ) -> Result<RegistryProviderView, ProviderRegistryError> {
-    let has_key = get_secret_conn(conn, &provider_api_key_secret_name(&record.id))?
-        .is_some_and(|v| !v.trim().is_empty());
-    Ok(RegistryProviderView { record, has_key })
+    let key_hint = match get_secret_conn(conn, &provider_api_key_secret_name(&record.id))? {
+        Some(secret) => compute_key_hint(record.protocol, &secret),
+        None => None,
+    };
+    let has_key = key_hint.is_some();
+    Ok(RegistryProviderView {
+        record,
+        has_key,
+        key_hint,
+    })
 }
 
 /// 读取单条供应商记录（仅内部或只读校验使用）。
@@ -565,7 +572,7 @@ pub fn read_provider_record(
     Ok(all.into_iter().find(|p| p.id == provider_id))
 }
 
-/// 读取面向桌面主窗口的完整账本快照（零密钥明文或掩码）。
+/// 读取面向桌面主窗口的完整账本快照（零密钥明文，仅在已存密钥时附带只读头尾提示 `key_hint`）。
 pub fn read_registry_snapshot(db: &RuntimeDb) -> Result<RegistrySnapshot, ProviderRegistryError> {
     let meta = evaluate_registry_lifecycle(db)?;
     let providers_raw = load_all_providers_conn(&db.connection)?;
@@ -748,10 +755,7 @@ pub fn create_provider(
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
     };
-    let view = RegistryProviderView {
-        record,
-        has_key: cleaned_key.is_some(),
-    };
+    let view = build_provider_view_conn(&tx, record)?;
     tx.commit()?;
     Ok(RegistryMutationResult {
         registry_revision: next_revision,
@@ -816,18 +820,18 @@ pub fn update_provider(
     let auth_header_scheme = input.protocol.auth_header_scheme();
     let now_secs = secret_now(now_ms);
 
-    let (next_key_revision, next_has_key) = match &input.key_action {
-        KeyAction::Keep {} => (prev.key_revision, prev_has_key),
+    let next_key_revision = match &input.key_action {
+        KeyAction::Keep {} => prev.key_revision,
         KeyAction::Set { value } => {
             let clean = validate_api_key(value)?;
             upsert_secret_tx(&tx, &key_secret_name, &clean, now_secs)?;
             upsert_secret_tx(&tx, &scope_secret_name, &next_scope_json, now_secs)?;
-            (prev.key_revision.saturating_add(1), true)
+            prev.key_revision.saturating_add(1)
         }
         KeyAction::Clear {} => {
             delete_secret_tx(&tx, &key_secret_name)?;
             delete_secret_tx(&tx, &scope_secret_name)?;
-            (prev.key_revision.saturating_add(1), false)
+            prev.key_revision.saturating_add(1)
         }
     };
 
@@ -880,10 +884,7 @@ pub fn update_provider(
         created_at_ms: prev.created_at_ms,
         updated_at_ms: now_ms,
     };
-    let view = RegistryProviderView {
-        record,
-        has_key: next_has_key,
-    };
+    let view = build_provider_view_conn(&tx, record)?;
     tx.commit()?;
     Ok(RegistryMutationResult {
         registry_revision: next_revision,

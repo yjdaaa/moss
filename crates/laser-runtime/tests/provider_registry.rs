@@ -5,12 +5,13 @@ use laser_runtime::provider_registry::{
     ALL_SLOT_KINDS, AutoMigrateOutcome, CreateProviderInput, KeyAction,
     LEGACY_SETTINGS_BACKUP_FILE_NAME, ProviderRegistryError, SlotBindingInspection, SlotResolution,
     UpdateProviderInput, UpsertProviderModelInput, auto_migrate_legacy_to_registry,
-    cleanup_legacy_model_secrets, create_provider, delete_provider, delete_provider_model,
-    evaluate_registry_lifecycle, inspect_slot_binding, merge_provider_models,
-    provider_api_key_secret_name, provider_binding_scope_secret_name, read_provider_record,
-    read_registry_snapshot, resolve_slot_for_outbound, set_slot_binding, update_provider,
-    upsert_provider_model, verify_draft_outbound_url, verify_effective_url_and_load_secret,
-    verify_provider_outbound_target, verify_request_url_in_scope,
+    cleanup_legacy_model_secrets, compute_key_hint, create_provider, delete_provider,
+    delete_provider_model, evaluate_registry_lifecycle, inspect_slot_binding,
+    merge_provider_models, provider_api_key_secret_name, provider_binding_scope_secret_name,
+    read_provider_record, read_registry_snapshot, resolve_slot_for_outbound, set_slot_binding,
+    update_provider, upsert_provider_model, verify_draft_outbound_url,
+    verify_effective_url_and_load_secret, verify_provider_outbound_target,
+    verify_request_url_in_scope,
 };
 use moss_ai_protocol::capability::{
     CapabilityProvenance, ModelCapability, ProviderModelEntry, ProviderModelSource,
@@ -4508,4 +4509,388 @@ fn auto_migrate_legacy_to_registry_full_lifecycle_backup_idempotency_and_rollbac
             Some(&SlotBinding::Unbound {})
         );
     }
+}
+
+#[test]
+fn compute_key_hint_enforces_prefix_whitelist_half_length_cap_and_doubao_appid_redaction() {
+    use ProviderProtocolFamily::*;
+
+    // 1) 空串或纯空白返回 None
+    assert_eq!(compute_key_hint(OpenRouter, ""), None);
+    assert_eq!(compute_key_hint(OpenRouter, "   \t\r\n "), None);
+    assert_eq!(compute_key_hint(DoubaoWs, "  "), None);
+
+    // 2) 豆包旧格式 APPID:Token：左侧非空纯 ASCII 数字时绝不暴露 APPID
+    let doubao_long = compute_key_hint(DoubaoWs, "12345678:abcdefgh").unwrap();
+    assert_eq!(doubao_long, "••••efgh");
+    assert!(!doubao_long.contains("1234"));
+    assert_eq!(
+        compute_key_hint(DoubaoWs, "  99887766:legacy-access-token-xyz9  ").as_deref(),
+        Some("••••xyz9")
+    );
+    // 右侧 token < 8 字符时退化为纯掩码 ••••
+    assert_eq!(
+        compute_key_hint(DoubaoWs, "12345678:abcdefg").as_deref(),
+        Some("••••")
+    );
+    assert_eq!(
+        compute_key_hint(DoubaoWs, "12345678:").as_deref(),
+        Some("••••")
+    );
+    // 豆包新版纯 API Key（无数字 APPID: 前缀）走常规规则
+    assert_eq!(
+        compute_key_hint(DoubaoWs, "volc-plain-api-key-9f2c").as_deref(),
+        Some("volc••••9f2c")
+    );
+    // 非豆包协议遇到数字加冒号按常规协议处理
+    assert_eq!(
+        compute_key_hint(OpenAiCompat, "12345678:abcdefgh123456").as_deref(),
+        Some("1234••••3456")
+    );
+
+    // 3) 短密钥（len < 12）一律返回 ••••，绝不露头尾
+    for short in [
+        "a",
+        "sk-1234",
+        "sk-or-12345", // 11 chars
+        "AIza1234567", // 11 chars
+        "12345678901", // 11 chars
+    ] {
+        assert_eq!(
+            compute_key_hint(OpenRouter, short).as_deref(),
+            Some("••••"),
+            "short={short}"
+        );
+    }
+
+    // 4) 前缀白名单最长匹配（最长 <= 6 字符）与未命中默认前 4 字符
+    assert_eq!(
+        compute_key_hint(OpenRouter, "sk-or-v1-abcdef1234569f2c").as_deref(),
+        Some("sk-or-••••9f2c")
+    );
+    assert_eq!(
+        compute_key_hint(DashScope, concat!("sk-sp-", "plan-secret-123456abcd")).as_deref(),
+        Some("sk-sp-••••abcd")
+    );
+    assert_eq!(
+        compute_key_hint(OpenAiCompat, concat!("sk-proj-", "project-secret-1234xy78")).as_deref(),
+        Some("sk-pro••••xy78")
+    );
+    assert_eq!(
+        compute_key_hint(OpenAiCompat, "gsk_groq_secret_key_8899").as_deref(),
+        Some("gsk_••••8899")
+    );
+    assert_eq!(
+        compute_key_hint(OpenAiCompat, "xai-grok-secret-key-7766").as_deref(),
+        Some("xai-••••7766")
+    );
+    assert_eq!(
+        compute_key_hint(GeminiNative, "AIzaSyDemoSecretKey123456").as_deref(),
+        Some("AIza••••3456")
+    );
+    assert_eq!(
+        compute_key_hint(TypeSafe, "ts-systemone-secret-4321").as_deref(),
+        Some("ts-••••4321")
+    );
+    assert_eq!(
+        compute_key_hint(DashScope, "sk-ab1234567890cd9f2c").as_deref(),
+        Some("sk-••••9f2c")
+    );
+    assert_eq!(
+        compute_key_hint(LocalGateway, "customtoken_12345678_tail").as_deref(),
+        Some("cust••••tail")
+    );
+
+    // 5) 强制半长约束 head_len + 4 <= len / 2 边界（超半长退化只露 ••••<tail4>）
+    // head_len = 3 ("sk-"): len=12,13 -> 3+4=7 > 6 退化；len=14 -> 3+4=7 <= 7 露头尾
+    assert_eq!(
+        compute_key_hint(OpenAiCompat, "sk-123456789").as_deref(),
+        Some("••••6789")
+    );
+    assert_eq!(
+        compute_key_hint(OpenAiCompat, "sk-1234567890").as_deref(),
+        Some("••••7890")
+    );
+    assert_eq!(
+        compute_key_hint(OpenAiCompat, "sk-1234567890a").as_deref(),
+        Some("sk-••••890a")
+    );
+    // head_len = 4 ("AIza"): len=15 -> 4+4=8 > 7 退化；len=16 -> 4+4=8 <= 8 露头尾
+    assert_eq!(
+        compute_key_hint(GeminiNative, "AIza1234567890a").as_deref(),
+        Some("••••890a")
+    );
+    assert_eq!(
+        compute_key_hint(GeminiNative, "AIza1234567890ab").as_deref(),
+        Some("AIza••••90ab")
+    );
+    // head_len = 6 ("sk-or-"): len=19 -> 6+4=10 > 9 退化；len=20 -> 6+4=10 <= 10 露头尾
+    assert_eq!(
+        compute_key_hint(OpenRouter, "sk-or-1234567890abc").as_deref(),
+        Some("••••0abc")
+    );
+    assert_eq!(
+        compute_key_hint(OpenRouter, "sk-or-1234567890abcd").as_deref(),
+        Some("sk-or-••••abcd")
+    );
+
+    // 6) 多字节 UTF-8 字符零越界 panic 且遵守半长规则
+    assert_eq!(
+        compute_key_hint(OpenAiCompat, "密钥前缀一二三四五六七八九十甲乙").as_deref(),
+        Some("密钥前缀••••九十甲乙")
+    );
+}
+
+#[test]
+fn provider_view_key_hint_lifecycle_crud_rotate_clear_merge_and_fail_closed() {
+    let db = open_db();
+    let raw_or_key = concat!("sk-or-", "v1-middle-secret-payload-9f2c");
+    let rotated_or_key = concat!("sk-or-", "v1-rotated-secret-payload-7b1e");
+    let doubao_key = "88776655:doubao-secret-tok-4433";
+    let short_local_key = "short-key99"; // 11 chars -> ••••
+
+    // 1) create_provider：长密钥、豆包旧格式、短密钥、免密无密钥
+    let or_created = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "OpenRouter 主号".into(),
+            protocol: ProviderProtocolFamily::OpenRouter,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://openrouter.ai/api/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some(raw_or_key.into()),
+            expected_registry_revision: 0,
+        },
+        1_000,
+    )
+    .unwrap();
+    let or_id = or_created.data.record.id.clone();
+    assert!(or_created.data.has_key);
+    assert_eq!(or_created.data.key_hint.as_deref(), Some("sk-or-••••9f2c"));
+    let or_json = serde_json::to_string(&or_created).unwrap();
+    assert!(!or_json.contains(raw_or_key));
+    assert!(!or_json.contains("middle-secret"));
+
+    let db_created = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "豆包语音".into(),
+            protocol: ProviderProtocolFamily::DoubaoWs,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some(doubao_key.into()),
+            expected_registry_revision: or_created.registry_revision,
+        },
+        2_000,
+    )
+    .unwrap();
+    assert!(db_created.data.has_key);
+    assert_eq!(db_created.data.key_hint.as_deref(), Some("••••4433"));
+    assert!(
+        !serde_json::to_string(&db_created)
+            .unwrap()
+            .contains("88776655"),
+        "豆包旧格式 APPID 绝不可出现在序列化视图中"
+    );
+
+    let gw_created = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "本机网关".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: Some(LocalGatewayPreset::Ollama),
+            enabled: true,
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: Some(short_local_key.into()),
+            expected_registry_revision: db_created.registry_revision,
+        },
+        3_000,
+    )
+    .unwrap();
+    let gw_id = gw_created.data.record.id.clone();
+    assert!(gw_created.data.has_key);
+    assert_eq!(gw_created.data.key_hint.as_deref(), Some("••••"));
+
+    let edge_created = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "Edge 免密".into(),
+            protocol: ProviderProtocolFamily::EdgeTts,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+                .into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: None,
+            expected_registry_revision: gw_created.registry_revision,
+        },
+        4_000,
+    )
+    .unwrap();
+    assert!(!edge_created.data.has_key);
+    assert_eq!(edge_created.data.key_hint, None);
+    let edge_val = serde_json::to_value(&edge_created.data).unwrap();
+    assert!(
+        edge_val.get("key_hint").is_none(),
+        "无密钥时序列化 JSON 必须省略 key_hint: {edge_val}"
+    );
+
+    // 2) update_provider：Keep 保留 key_hint、Set 轮换更新 key_hint、Clear 清空后为 None 并省略序列化字段
+    let kept = update_provider(
+        &db,
+        &or_id,
+        UpdateProviderInput {
+            name: "OpenRouter 主号改名".into(),
+            protocol: ProviderProtocolFamily::OpenRouter,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://openrouter.ai/api/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Keep {},
+            expected_registry_revision: edge_created.registry_revision,
+        },
+        5_000,
+    )
+    .unwrap();
+    assert!(kept.data.has_key);
+    assert_eq!(kept.data.key_hint.as_deref(), Some("sk-or-••••9f2c"));
+
+    let rotated = update_provider(
+        &db,
+        &or_id,
+        UpdateProviderInput {
+            name: "OpenRouter 主号改名".into(),
+            protocol: ProviderProtocolFamily::OpenRouter,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://openrouter.ai/api/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Set {
+                value: rotated_or_key.into(),
+            },
+            expected_registry_revision: kept.registry_revision,
+        },
+        6_000,
+    )
+    .unwrap();
+    assert!(rotated.data.has_key);
+    assert_eq!(rotated.data.key_hint.as_deref(), Some("sk-or-••••7b1e"));
+    let rotated_str = serde_json::to_string(&rotated).unwrap();
+    assert!(!rotated_str.contains(rotated_or_key));
+    assert!(!rotated_str.contains("9f2c"));
+
+    let cleared = update_provider(
+        &db,
+        &gw_id,
+        UpdateProviderInput {
+            name: "本机网关".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: Some(LocalGatewayPreset::Ollama),
+            enabled: true,
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            key_action: KeyAction::Clear {},
+            expected_registry_revision: rotated.registry_revision,
+        },
+        7_000,
+    )
+    .unwrap();
+    assert!(!cleared.data.has_key);
+    assert_eq!(cleared.data.key_hint, None);
+    assert!(
+        serde_json::to_value(&cleared.data)
+            .unwrap()
+            .get("key_hint")
+            .is_none()
+    );
+
+    // 3) upsert_provider_model / delete_provider_model / merge_provider_models 后 key_hint 保持一致
+    let upserted = upsert_provider_model(
+        &db,
+        &or_id,
+        "openai/gpt-4o-mini",
+        UpsertProviderModelInput {
+            display_name: Some("GPT-4o mini".into()),
+            capability_overrides: Some(vec![ModelCapability::Chat]),
+            expected_registry_revision: cleared.registry_revision,
+        },
+        8_000,
+    )
+    .unwrap();
+    let deleted_model = delete_provider_model(
+        &db,
+        &or_id,
+        "openai/gpt-4o-mini",
+        upserted.registry_revision,
+        9_000,
+    )
+    .unwrap();
+    assert_eq!(deleted_model.data, "openai/gpt-4o-mini");
+
+    let or_record = read_provider_record(&db, &or_id).unwrap().unwrap();
+    let merged = merge_provider_models(
+        &db,
+        &or_id,
+        &or_record.binding_scope,
+        or_record.key_revision,
+        &[ProviderModelEntry {
+            id: "anthropic/claude-sonnet-4".into(),
+            display_name: Some("Claude Sonnet 4".into()),
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: vec![ModelCapability::Chat],
+            supported_endpoints: Vec::new(),
+            provenance: CapabilityProvenance::UpstreamMetadata,
+            capability_overrides: None,
+        }],
+        false,
+        10_000,
+    )
+    .unwrap();
+    assert!(merged.data.has_key);
+    assert_eq!(merged.data.key_hint.as_deref(), Some("sk-or-••••7b1e"));
+
+    let snap = read_registry_snapshot(&db).unwrap();
+    let snap_json = serde_json::to_string(&snap).unwrap();
+    assert!(!snap_json.contains(raw_or_key));
+    assert!(!snap_json.contains(rotated_or_key));
+    assert!(!snap_json.contains(doubao_key));
+    assert!(!snap_json.contains("88776655"));
+    assert!(!snap_json.contains(short_local_key));
+
+    let snap_or = snap
+        .providers
+        .iter()
+        .find(|p| p.record.id == or_id)
+        .unwrap();
+    assert_eq!(snap_or.key_hint.as_deref(), Some("sk-or-••••7b1e"));
+    let snap_gw = snap
+        .providers
+        .iter()
+        .find(|p| p.record.id == gw_id)
+        .unwrap();
+    assert!(!snap_gw.has_key);
+    assert_eq!(snap_gw.key_hint, None);
+
+    // 4) app_secrets 损坏或不可读时按既有 fail-closed 向上报错，绝不吞错伪造 key_hint: None
+    db.test_execute_batch("DROP TABLE app_secrets;").unwrap();
+    let err = read_registry_snapshot(&db).unwrap_err();
+    assert_eq!(err.error_code(), "registry_corrupted_or_inconsistent");
 }

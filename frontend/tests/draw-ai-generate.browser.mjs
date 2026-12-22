@@ -1,13 +1,14 @@
 // 创作画板「AI 生图」弹窗（DA-09）真实浏览器实测（后端全部 mock，不连真实模型）：
-// 1. 未配置时打开弹窗进入「模型设置」，通过账本绑定后生图。
+// 1. 无旧「模型设置 / 账号与模型」页签；未配置时顶部紧凑模型条自动展开原地 InlineSlotConfigurator 完成绑定，选完一键收起回到画图。
 // 2. 黑白线稿生成 → 结果卡片 → 拖阈值滑块只调 /api/draw/local-op（reprocess），不再调用生图接口。
 // 3. 「放到画布」：空画布上线稿位图照单一刻法放（不强行分层）、尺寸按后端建议（1 mm = 4 单位）；剪影 SVG 走导入清洗，
 //    切割必须分层：剪影进切割层，原有线稿自动进图片雕刻层（不变成“未归层、不雕刻”）。
 // 4. 「再来一张」并排保留两张；Ctrl/⌘+Z 原生撤销只撤掉刚放的剪影；再放一次后用浮条「撤回本次修改（AI 生图）」，图层还原。
-// 5. 账本切换服务不可复用旧密钥，解绑后不再发送生成请求。
+// 5. 原地替换密钥拦截跨厂商前缀且取消清空草稿（0 外发）；解绑后不再发送生成请求。
 // Run: node scripts/test-frontend-browser.mjs tests/draw-ai-generate.browser.mjs (from repo root)
 import assert from "node:assert/strict";
 import { openTestPage } from "./_harness.mjs";
+import { FALLBACK_AI_CATALOG } from "../src/aiCatalog.js";
 
 const PNG_8 =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
@@ -25,10 +26,10 @@ const EMPTY_SCENE = JSON.stringify({
 const { local, context, page, close } = await openTestPage({ viewport: { width: 1440, height: 960 } });
 try {
   const provider = {
-    id: "p_router", name: "OpenRouter", protocol: "openrouter", base_url: "https://openrouter.ai/api/v1",
-    enabled: true, has_key: true, key_requirement: "required", key_revision: 1,
+    id: "p_router", name: "OpenRouter", vendor_id: "openrouter", protocol: "openrouter", base_url: "https://openrouter.ai/api/v1",
+    enabled: true, has_key: true, key_hint: "sk-or••••1234", key_requirement: "required", key_revision: 1,
     binding_scope: { protocol: "openrouter", canonical_origin: "https://openrouter.ai:443", approved_service_path_prefix: "/api/v1" },
-    models: [{ id: "vendor/img", detected_capabilities: ["image_gen", "image_edit"] }],
+    models: [{ id: "vendor/img", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null, provenance: "upstream_metadata" }],
   };
   const unbound = { binding_mode: "unbound", readiness: "unconfigured" };
   let binding = { mode: "unbound" };
@@ -64,6 +65,9 @@ try {
     const url = new URL(req.url());
     const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     const body = () => JSON.parse(req.postData() || "{}");
+    if (url.pathname === "/api/ai-providers/catalog") {
+      return json({ success: true, result: FALLBACK_AI_CATALOG });
+    }
     if (url.pathname === "/api/draw/ai-settings") {
       assert.equal(req.method(), "GET");
       const image = binding.mode === "registry_ref" ? {
@@ -85,7 +89,7 @@ try {
       slotWrites.push(body());
       binding = body().binding;
       revision += 1;
-      return json({ success: true, result: { registry_revision: revision } });
+      return json({ success: true, result: { registry_revision: revision, data: { slot: "draw_image", binding } } });
     }
     if (url.pathname.startsWith("/api/ai/") && req.method() !== "GET") providerWrites.push(url.pathname);
     if (url.pathname === "/api/draw/ai-generate") {
@@ -143,21 +147,14 @@ try {
   };
   const live = (scene) => (scene.elements || []).filter((el) => !el.isDeleted);
 
-  // 1. 未绑定时直接进入模型设置，跳转到账本完成绑定。
+  // 1. 未绑定时打开弹窗：无多余页签，顶部模型条 3 路均为「未设置」，原地自动展开 draw_image 选型，点一下模型即绑定并可一键收起回到画图
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
-  await page.locator("#draw-ai-settings").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#draw-ai-tab-settings").getAttribute("aria-selected"), "true");
-  assert.equal(await page.locator("[data-channel-key]").filter({ hasText: "未绑定" }).count(), 3);
-  assert.equal(await page.locator("#draw-ai-settings input, #draw-ai-settings select").count(), 0);
-  await page.getByRole("button", { name: "去账本绑定" }).click();
-  await page.locator("#ai-slot-mode-draw_image").waitFor({ state: "visible" });
-  assert.equal(await page.locator("#ai-slot-mode-draw_image").inputValue(), "unbound");
-  await page.locator("#ai-slot-mode-draw_image").selectOption("registry_ref");
-  await page.locator("#ai-slot-provider-draw_image").selectOption("p_router");
-  await page.locator("#ai-slot-model-draw_image").fill("vendor/img");
-  await page.locator("#ai-slot-save-draw_image").click();
-  await page.locator("#ai-reg-message").waitFor({ state: "visible" });
+  assert.equal(await page.locator("#draw-ai-tab-settings, #draw-ai-tab-registry").count(), 0, "不再展示旧模型设置 / 账号与模型页签");
+  assert.equal(await page.locator("#draw-ai-model-bar [data-channel-key]").filter({ hasText: "未设置" }).count(), 3);
+  await page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]').waitFor({ state: "visible" });
+  await page.locator('#draw-ai-inline-config [data-model-id="vendor/img"] .ai-inline-model-pick').click();
+  await page.locator('#draw-ai-channel-draw_image[data-channel-ready="true"]').waitFor({ state: "visible" });
   assert.deepEqual(slotWrites, [{
     expected_registry_revision: 4,
     binding: {
@@ -165,13 +162,13 @@ try {
       expected_binding_scope: provider.binding_scope, extras: {},
     },
   }]);
-  await page.locator("#draw-ai-tab-settings").click();
-  await page.locator('[data-channel-key="draw_image"]').filter({ hasText: "vendor/img · 已就绪" }).waitFor();
-  assert.match(await page.locator('[data-channel-key="draw_edit"]').textContent(), /已就绪/);
-  assert.match(await page.locator('[data-channel-key="draw_text"]').textContent(), /未绑定/);
+  assert.match((await page.locator("#draw-ai-channel-draw_image").textContent()) || "", /OpenRouter · vendor\/img/);
+  assert.equal(await page.locator("#draw-ai-channel-draw_edit").getAttribute("data-channel-ready"), "true");
+  assert.equal(await page.locator("#draw-ai-channel-draw_text").getAttribute("data-channel-ready"), "false");
+  await page.locator("#draw-ai-config-collapse").click();
+  await page.locator("#draw-ai-inline-config").waitFor({ state: "detached" });
 
   // 2. 生成线稿 + 阈值滑块只走本地重调
-  await page.locator("#draw-ai-tab-generate").click();
   await page.locator("#draw-ai-preset-line_art").click();
   await page.locator("#draw-ai-prompt").fill("一只猫");
   await page.locator("#draw-ai-generate").click();
@@ -234,54 +231,34 @@ try {
   scene = await waitScene((s) => live(s).length === 1, "浮条撤回剪影");
   assert.deepEqual(scene.layers?.cut?.elementIds || [], []);
 
-  // 5. 账本中更换协议和地址时不可复用已存密钥或携带未保存密钥。
+  // 5. 原地替换密钥拦截跨厂商前缀（0 写入）+ 主动解除绑定后不再发送生成请求
   await page.locator("#draw-ai-generate-btn").click();
-  await page.locator("#draw-ai-tab-registry").click();
-  await page.locator('[data-provider-id="p_router"] button', { hasText: "编辑" }).click();
-  const protocol = page.locator("#ai-reg-protocol");
-  const base = page.locator("#ai-reg-base-url");
-  const key = page.locator("#ai-reg-api-key");
-  const keep = page.locator('#ai-reg-key-action option[value="keep"]');
-  assert.equal(await protocol.inputValue(), "openrouter");
-  await protocol.selectOption("openai_compat");
-  assert.equal(await base.inputValue(), "https://api.openai.com/v1");
-  assert.equal(await keep.evaluate((option) => option.disabled), true, "不能保留原密钥");
-  assert.equal(await page.locator("#ai-reg-key-action").inputValue(), "set");
-  assert.equal(await key.inputValue(), "");
-  await page.locator("#ai-reg-save-btn").click();
-  await page.locator("#ai-reg-error").waitFor({ state: "visible" });
-  assert.deepEqual(providerWrites, [], "未填写新密钥不得跨目标保存");
-  await key.fill("mock-compat-key");
-  await protocol.selectOption("dashscope");
-  assert.equal(await key.inputValue(), "");
-  assert.equal(await base.inputValue(), "https://dashscope.aliyuncs.com");
-  await key.fill("mock-dashscope-key");
-  await base.fill("https://relay.example/v1");
-  assert.equal(await key.inputValue(), "");
-  await protocol.selectOption("openai_compat");
-  assert.equal(await base.inputValue(), "https://relay.example/v1");
-  assert.equal(await keep.evaluate((option) => option.disabled), true, "不能保留原密钥");
-  assert.equal(await page.locator("#ai-reg-key-action").inputValue(), "set");
-  await page.locator("#ai-reg-cancel-btn").click();
-  assert.deepEqual(providerWrites, [], "切换协议和地址不得自动保存或外发密钥");
+  await page.locator("#draw-ai-channel-draw_image").click();
+  await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"]').waitFor({ state: "visible" });
+  assert.match((await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"]').textContent()) || "", /sk-or••••1234/);
+  await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"] button', { hasText: "替换密钥" }).click();
+  await page.locator("#draw-ai-inline-config .ai-inline-key-input").fill("AIzaSyD1234567890abcdef");
+  assert.equal(
+    await page.locator("#draw-ai-inline-config button", { hasText: "保存替换" }).isDisabled(),
+    true,
+    "跨厂商密钥前缀必须被离线拦截",
+  );
+  await page.locator("#draw-ai-inline-config button", { hasText: "取消" }).click();
+  assert.deepEqual(providerWrites, [], "取消替换不得外发或写入密钥");
 
-  // 主动解除绑定后，模型和密钥不应残留在请求中，生图与改图立即不可用。
-  await page.locator("#ai-reg-view-slots").click();
-  await page.locator("#ai-slot-toggle-draw_image").click();
-  await page.locator("#ai-slot-mode-draw_image").selectOption("unbound");
-  await page.locator("#ai-slot-save-draw_image").click();
-  await page.locator("#ai-reg-message").waitFor({ state: "visible" });
+  // 主动解除绑定后，三通道回到未设置，点击生成自动展开配置且不发送生成请求
+  await page.locator("#draw-ai-inline-config button", { hasText: "暂不使用" }).click();
+  await page.locator('#draw-ai-channel-draw_image[data-channel-ready="false"]').waitFor({ state: "visible" });
   assert.deepEqual(slotWrites[1], { binding: { mode: "unbound" }, expected_registry_revision: 5 });
-  await page.locator("#draw-ai-tab-settings").click();
-  await page.locator('[data-channel-key="draw_image"]').filter({ hasText: "未绑定" }).waitFor();
-  assert.equal(await page.locator("[data-channel-key]").filter({ hasText: "未绑定" }).count(), 3);
+  assert.equal(await page.locator("#draw-ai-model-bar [data-channel-key]").filter({ hasText: "未设置" }).count(), 3);
+  await page.locator("#draw-ai-config-collapse").click();
+  await page.locator("#draw-ai-inline-config").waitFor({ state: "detached" });
   const sent = generateRequests.length;
-  await page.locator("#draw-ai-tab-generate").click();
   await page.locator("#draw-ai-generate").click();
-  await page.locator("#draw-ai-settings").waitFor({ state: "visible" });
+  await page.locator("#draw-ai-inline-config").waitFor({ state: "visible" });
   assert.equal(generateRequests.length, sent, "未绑定时不得发送生成请求");
 
-  assert.deepEqual(unexpectedDrawWrites, [], "设置页不能向画板提交配置或测连");
+  assert.deepEqual(unexpectedDrawWrites, [], "不得向画板提交非法配置或测连");
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-generate browser test passed");
 } finally {

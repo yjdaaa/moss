@@ -7,7 +7,7 @@ import { formatVoiceSeconds } from "./diagnostics.js";
 
 /** 全链路试跑“首音频”估算的鼠标悬停提示。 */
 export const CHAIN_FIRST_AUDIO_HINT = "识别 + 想出第一句 + 合成第一段 的大概用时";
-// 云端环节只报告账本就绪性，实际推理留给整链试跑。
+// 云端环节只报告模型配置就绪性，实际推理留给整链试跑。
 export function pipelineTestPlan(status) {
   const helperFound = status?.local?.helper_found !== false;
   const localStep = (key, label, view) => {
@@ -78,7 +78,7 @@ export function pipelineTestPlan(status) {
     }
     const binding = status?.registry_bindings?.[`voice_${key}`];
     const ok = voiceBindingReady(binding);
-    const detail = `${cleanLabel} · ${voiceBindingSummary(binding)}${ok ? "（账本已就绪，未试跑）" : "，请到账号与模型检查绑定"}`;
+    const detail = `${cleanLabel} · ${voiceBindingSummary(binding)}${ok ? "（云端服务已就绪，未试跑）" : "，请在对应模型设置中检查"}`;
     return { key, kind: "static", ok, detail };
   });
 }

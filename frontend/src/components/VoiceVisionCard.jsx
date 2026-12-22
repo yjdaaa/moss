@@ -25,8 +25,11 @@ import {
   voiceCamerasForm,
   voiceCamerasPayload,
 } from "../voiceState.js";
+import { openKeyManagerDrawer } from "../aiRegistryStore.js";
+import { InlineSlotConfigurator } from "./ai/InlineSlotConfigurator.jsx";
 import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { VoiceBinding } from "./voice-builtin/BuiltinModelGroup.jsx";
+import { focusLocalModel } from "./voice-builtin/shared.js";
 
 const defaults = {
   enabled: false,
@@ -601,10 +604,20 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
           >
             <option value="auto">自动（优先专用视觉，未配时继承对话大模型）</option>
             <option value="local" disabled={!localModels.length}>本地视觉模型（断网可用，照片不出电脑）</option>
-            <option value="cloud">账本 · {cloudLabel}</option>
+            <option value="cloud">云端专用模型 · {cloudLabel}</option>
             <option value="dialog">当前对话大模型（需支持看图）</option>
           </select>
         </label>
+        {source === "cloud" && (
+          <div className="voice-wide voice-inline-slot-wrap" id="voice-vision-cloud-config">
+            <InlineSlotConfigurator
+              slotId="voice_vision"
+              compact
+              onChanged={() => void refreshSilent()}
+              onOpenKeyManager={() => openKeyManagerDrawer()}
+            />
+          </div>
+        )}
         {source === "auto" && (
           <div
             className={`voice-hint voice-wide voice-hint--${autoResolved.tone}`}
@@ -628,8 +641,8 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
             </label>
             {localPicked && !localPicked.installed ? (
               <div className="voice-hint voice-hint--bad voice-wide voice-inline" role="status" id="voice-vision-local-missing">
-                <span>{localPicked.label} 还没下载：先到“本地模型”的“视觉理解”里下载，再回来保存。</span>
-                <button type="button" className="voice-link-btn" onClick={() => focusVoiceGroup("local-models", "voice-local-group-vision")} id="voice-vision-local-goto">
+                <span>{localPicked.label} 还没下载：先到“本地模型与磁盘”里下载，再回来保存。</span>
+                <button type="button" className="voice-link-btn" onClick={() => focusLocalModel(localPicked.id, "voice-local-avail-fold")} id="voice-vision-local-goto">
                   去下载
                 </button>
               </div>

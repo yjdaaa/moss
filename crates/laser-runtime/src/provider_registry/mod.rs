@@ -411,15 +411,83 @@ fn default_true() -> bool {
     true
 }
 
-/// 面向前端的单条供应商视图（严格不含任何明文或掩码密钥，仅含 `has_key` 与 `key_revision`）。
+/// 面向前端的单条供应商视图（严格不含任何明文密钥，仅含 `has_key`、`key_revision` 与只读头尾提示 `key_hint`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistryProviderView {
     #[serde(flatten)]
     pub record: ModelProviderRecord,
     pub has_key: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_hint: Option<String>,
 }
 
-/// 面向桌面主窗口的完整账本快照（无任何密钥）。
+const KNOWN_KEY_HINT_PREFIXES: &[&str] = &[
+    "sk-or-", "sk-proj-", "sk-sp-", "gsk_", "xai-", "AIza", "ts-", "sk-",
+];
+
+fn take_head_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
+}
+
+fn take_tail_chars(s: &str, count: usize) -> &str {
+    if count == 0 {
+        return "";
+    }
+    match s.char_indices().rev().nth(count - 1) {
+        Some((idx, _)) => &s[idx..],
+        None => s,
+    }
+}
+
+/// 计算不可逆的只读密钥头尾提示（绝不返回明文、绝不暴露中间字符、豆包旧格式隐藏数字 APPID）。
+pub fn compute_key_hint(protocol: ProviderProtocolFamily, raw_key: &str) -> Option<String> {
+    let trimmed = raw_key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if protocol == ProviderProtocolFamily::DoubaoWs
+        && let Some((app_id, token)) = trimmed.split_once(':')
+        && !app_id.is_empty()
+        && app_id.bytes().all(|b| b.is_ascii_digit())
+    {
+        let token_trimmed = token.trim();
+        if token_trimmed.chars().count() >= 8 {
+            return Some(format!("••••{}", take_tail_chars(token_trimmed, 4)));
+        }
+        return Some("••••".to_owned());
+    }
+
+    let len = trimmed.chars().count();
+    if len < 12 {
+        return Some("••••".to_owned());
+    }
+
+    let head = match KNOWN_KEY_HINT_PREFIXES
+        .iter()
+        .copied()
+        .filter(|prefix| trimmed.starts_with(prefix))
+        .max_by_key(|prefix| prefix.len())
+    {
+        Some(matched) => take_head_chars(matched, 6),
+        None => take_head_chars(trimmed, 4),
+    };
+    let head_len = head.chars().count();
+    let tail4 = take_tail_chars(trimmed, 4);
+
+    if head_len + 4 <= len / 2 {
+        Some(format!("{head}••••{tail4}"))
+    } else if 4 <= len / 2 {
+        Some(format!("••••{tail4}"))
+    } else {
+        Some("••••".to_owned())
+    }
+}
+
+/// 面向桌面主窗口的完整账本快照（无任何明文密钥）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegistrySnapshot {
     pub schema_version: i64,

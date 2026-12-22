@@ -18,9 +18,9 @@ const unbound = { binding_mode: "unbound", readiness: "unconfigured" };
 const ready = {
   registry_revision: 4,
   can_edit: true,
-  draw_image: { readiness: "ready", binding_mode: "registry_ref", model: "vendor/img" },
-  draw_edit: { readiness: "ready", binding_mode: "registry_ref", model: "vendor/edit" },
-  draw_text: { readiness: "ready", binding_mode: "registry_ref", model: "vendor/txt" },
+  draw_image: { readiness: "ready", binding_mode: "registry_ref", provider_name: "OpenRouter", model: "vendor/img" },
+  draw_edit: { readiness: "ready", binding_mode: "registry_ref", provider_name: "OpenRouter", model: "vendor/edit" },
+  draw_text: { readiness: "ready", binding_mode: "registry_ref", provider_name: "本机 Ollama", model: "vendor/txt" },
 };
 
 test("模型账号跨协议、源站、端口和租户路径不可复用旧密钥", async () => {
@@ -53,7 +53,8 @@ test("readiness explains what is missing and only desktop is sent to settings", 
   assert.deepEqual(drawAiReadiness(ready, "line_art"), { ready: true, reason: "", openSettings: false });
   const off = drawAiReadiness({ ...ready, draw_image: unbound }, "line_art");
   assert.equal(off.openSettings, true);
-  assert.match(off.reason, /未绑定生图模型.*模型设置/);
+  assert.match(off.reason, /未绑定生图模型.*顶部模型条/);
+  assert.doesNotMatch(off.reason, /账号与模型|模型设置|账本/);
   assert.match(drawAiReadiness({ ...ready, draw_text: unbound }, "simple_svg").reason, /SVG 文本模型/);
   assert.equal(drawAiReadiness({ ...ready, draw_text: unbound }, "line_art").ready, true);
   assert.equal(drawAiReadiness({ ...ready, draw_image: unbound }, "simple_svg").ready, true);
@@ -108,38 +109,10 @@ test("placement helpers: size, origin and when to assign a layer", () => {
 test("error message prefers backend Chinese text", () => {
   assert.equal(drawAiErrorMessage({ status: 409, data: { success: false, result: "上一张还在生成" } }), "上一张还在生成");
   assert.equal(drawAiErrorMessage({ status: 502, data: {} }), "HTTP 502");
-  assert.match(drawAiErrorMessage({ status: 409, data: { detail: { error_code: "draw_ai_not_configured" } } }), /未绑定模型/);
+  const notConfiguredMsg = drawAiErrorMessage({ status: 409, data: { detail: { error_code: "draw_ai_not_configured" } } });
+  assert.match(notConfiguredMsg, /未绑定模型.*顶部模型条|模型与密钥/);
+  assert.doesNotMatch(notConfiguredMsg, /账号与模型|账本/);
   assert.equal(drawAiErrorMessage(null), "请求失败");
-});
-
-test("settings panel renders unconfigured, configured and read-only states", async () => {
-  const React = (await import("react")).default;
-  const { renderToStaticMarkup } = await import("react-dom/server");
-  const server = await getViteSsrServer();
-  const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
-  const render = (status, onOpenRegistry) => renderToStaticMarkup(
-    React.createElement(DrawAiSettingsPanel, { status, onOpenRegistry }),
-  );
-  const open = () => {};
-  const empty = render({ ...ready, draw_image: unbound, draw_edit: unbound, draw_text: unbound }, open);
-  assert.equal(empty.match(/未绑定/g).length, 3);
-  assert.equal(empty.match(/去账本绑定/g).length, 1);
-  const done = render(ready, open);
-  assert.equal(done.match(/已就绪/g).length, 3);
-  assert.match(done, /vendor[/]img.*vendor[/]edit.*vendor[/]txt/);
-  const partial = render({ ...ready, draw_edit: unbound }, open);
-  assert.match(partial, /改图：<[/]strong><span>未绑定/);
-  assert.doesNotMatch(partial, /vendor[/]edit/);
-  const phone = render({ ...ready, can_edit: false }, open);
-  const web = render(ready);
-  for (const html of [phone, web]) {
-    assert.match(html, /电脑端/);
-    assert.equal(html.match(/已就绪/g).length, 3);
-    assert.doesNotMatch(html, /<button|去账本绑定/);
-  }
-  for (const html of [empty, done, partial, phone, web]) {
-    assert.doesNotMatch(html, /<input|<select|<form|测试连接|读取可用模型|删除密钥|保存|总开关/);
-  }
 });
 
 test("G2：未分层画布遇路线“转图片”放矢量或放后位图与矢量混排时自动开启分层", async () => {
@@ -508,14 +481,13 @@ test("G5：按当前图片层有效线距算 rasterPxPerMm 传给弹窗，生图
   }
 });
 
-test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴露账本页，无桌面会话的回环页只读", async () => {
+test("AiGenerateModal 撤掉旧页签改顶部紧凑模型条 + 原地 InlineSlotConfigurator，且严格守门非桌面只读态", async () => {
   const React = (await import("react")).default;
-  const { renderToStaticMarkup } = await import("react-dom/server");
   const server = await getViteSsrServer();
   const prevFetch = globalThis.fetch;
   const prevDoc = globalThis.document;
   const prevWindow = globalThis.window;
-  const unconfiguredStatus = {
+  let currentSettings = {
     can_edit: true,
     draw_image: unbound,
     draw_edit: unbound,
@@ -539,8 +511,8 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
           ok: true,
           status: 200,
           headers: { get: () => "application/json" },
-          json: async () => ({ success: true, result: unconfiguredStatus }),
-          text: async () => JSON.stringify({ success: true, result: unconfiguredStatus }),
+          json: async () => ({ success: true, result: currentSettings }),
+          text: async () => JSON.stringify({ success: true, result: currentSettings }),
         };
       }
       throw new Error(`unexpected fetch: ${target}`);
@@ -548,10 +520,9 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
 
     authMod = await server.ssrLoadModule("/src/authSession.js");
     const { AiGenerateModal } = await server.ssrLoadModule("/src/components/draw/AiGenerateModal.jsx");
-    const { DrawAiSettingsPanel } = await server.ssrLoadModule("/src/components/draw/DrawAiSettingsPanel.jsx");
-    const { AiProviderRegistryPanel } = await server.ssrLoadModule("/src/components/draw/AiProviderRegistryPanel.jsx");
+    const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
 
-    // 1) 独立 moss-host serve 回环页：can_edit=true 但 hasDesktopSession()=false
+    // 1) 独立 moss-host serve 回环页：can_edit=true 但 hasDesktopSession()=false → 严格只读，不挂载 InlineSlotConfigurator
     authMod.clearDesktopSession();
     assert.equal(authMod.hasDesktopSession(), false);
     const loopbackProps = {
@@ -560,7 +531,8 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
       workArea: { width_mm: 300, height_mm: 200 },
       rasterPxPerMm: 10,
       onPlace: async () => "",
-      initialTab: "registry",
+      initialConfigSlot: "draw_image",
+      configSlotNonce: 1,
     };
     const loopbackDriver = createReactComponentDriver(React, AiGenerateModal);
     try {
@@ -568,16 +540,16 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
       await new Promise((resolve) => setTimeout(resolve, 0));
       tree = loopbackDriver.render(loopbackProps);
 
-      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-tab-registry"), null, "无桌面会话时不得渲染「账号与模型」标签");
-      assert.equal(findElement(tree, (n) => n.type === AiProviderRegistryPanel), null, "无桌面会话时即使传入 initialTab=registry 也不得挂载账本面板");
-      const settingsEl = findElement(tree, (n) => n.type === DrawAiSettingsPanel);
-      assert.ok(settingsEl, "无桌面会话时应回落渲染模型设置面板");
-      assert.equal(settingsEl.props.onOpenRegistry, undefined, "无桌面会话时不得向设置面板透传 onOpenRegistry");
-
-      const settingsHtml = renderToStaticMarkup(React.createElement(DrawAiSettingsPanel, settingsEl.props));
-      assert.doesNotMatch(settingsHtml, /<input|<select|<button|去账本绑定/);
-      assert.match(settingsHtml, /电脑端/);
-      assert.equal(settingsHtml.match(/未绑定/g).length, 3);
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-tab-settings"), null, "不得再渲染旧「模型设置」页签");
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-tab-registry"), null, "不得再渲染旧「账号与模型」页签");
+      assert.equal(findElement(tree, (n) => n.type === InlineSlotConfigurator), null, "无桌面会话时即使传入 initialConfigSlot 也不得挂载原地配置器");
+      const readonlyNote = findElement(tree, (n) => n.props?.id === "draw-ai-readonly-note");
+      assert.ok(readonlyNote, "无桌面会话时应展示只读提示");
+      assert.match(textContent(readonlyNote), /电脑端主窗口/);
+      const imgChip = findElement(tree, (n) => n.props?.id === "draw-ai-channel-draw_image");
+      assert.equal(imgChip.type, "span", "只读态顶部模型条不可点击编辑");
+      assert.match(textContent(imgChip), /未设置/);
+      assert.doesNotMatch(textContent(tree), /账本/, "界面严禁出现「账本」黑话");
     } finally {
       loopbackDriver.cleanupAll();
     }
@@ -604,32 +576,59 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
       await new Promise((resolve) => setTimeout(resolve, 0));
       tree = desktopDriver.render(desktopProps);
 
-      assert.ok(findElement(tree, (n) => n.props?.id === "draw-ai-tab-registry"), "桌面主窗口应渲染「账号与模型」标签");
-      const settingsEl = findElement(tree, (n) => n.type === DrawAiSettingsPanel);
-      assert.ok(settingsEl, "未配置时桌面主窗口自动切到模型设置面板");
-      assert.equal(typeof settingsEl.props.onOpenRegistry, "function", "桌面主窗口应透传 onOpenRegistry");
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-tab-settings"), null);
+      assert.equal(findElement(tree, (n) => n.props?.id === "draw-ai-tab-registry"), null);
+      const inlineCfg = findElement(tree, (n) => n.type === InlineSlotConfigurator);
+      assert.ok(inlineCfg, "未配置时桌面主窗口自动原地展开 InlineSlotConfigurator");
+      assert.equal(inlineCfg.props.slotId, "draw_image");
+      assert.equal(inlineCfg.props.disabled, false);
 
-      const settingsHtml = renderToStaticMarkup(React.createElement(DrawAiSettingsPanel, settingsEl.props));
-      assert.doesNotMatch(settingsHtml, /<input|<select|测试连接/);
-      assert.match(settingsHtml, /去账本绑定/);
+      // 一键收起回到画图
+      findElement(tree, (n) => n.props?.id === "draw-ai-config-collapse").props.onClick();
+      tree = desktopDriver.render(desktopProps);
+      assert.equal(findElement(tree, (n) => n.type === InlineSlotConfigurator), null, "点收起后应隐藏原地配置器");
 
-      // 点击 onOpenRegistry 切到账本页并挂载 AiProviderRegistryPanel
-      settingsEl.props.onOpenRegistry();
-      tree = desktopDriver.render(desktopProps);
-      const regPanel = findElement(tree, (n) => n.type === AiProviderRegistryPanel);
-      assert.ok(regPanel, "桌面主窗口点击入口后应挂载 AiProviderRegistryPanel");
-      assert.equal(regPanel.props.canEdit, true);
-      assert.equal(regPanel.props.initialView, "slots");
-      assert.equal(regPanel.props.initialFocusSlot, "draw_image");
-      findElement(tree, (n) => n.props?.id === "draw-ai-tab-generate").props.onClick();
-      tree = desktopDriver.render(desktopProps);
+      // 切到几何标牌并点生成 → 自动展开 draw_text 原地配置器而不发起生成
       findElement(tree, (n) => n.props?.id === "draw-ai-preset-simple_svg").props.onClick();
       tree = desktopDriver.render(desktopProps);
       await findElement(tree, (n) => n.props?.id === "draw-ai-generate").props.onClick();
       tree = desktopDriver.render(desktopProps);
-      findElement(tree, (n) => n.type === DrawAiSettingsPanel).props.onOpenRegistry();
-      tree = desktopDriver.render(desktopProps);
-      assert.equal(findElement(tree, (n) => n.type === AiProviderRegistryPanel).props.initialFocusSlot, "draw_text");
+      const textCfg = findElement(tree, (n) => n.type === InlineSlotConfigurator);
+      assert.ok(textCfg, "文字未配置时点击生成应原地展开 draw_text 配置器");
+      assert.equal(textCfg.props.slotId, "draw_text");
+
+      // 已就绪状态下改图不借用生图就绪状态
+      currentSettings = {
+        ...ready,
+        draw_edit: {
+          binding_mode: "registry_ref",
+          provider_name: "阿里云百炼",
+          model: "z-image-turbo",
+          readiness: "invalid",
+          reason: "z-image-turbo 仅支持文生图，不支持参考改图",
+        },
+        draw_text: unbound,
+      };
+      const partialDriver = createReactComponentDriver(React, AiGenerateModal);
+      try {
+        let pTree = partialDriver.render(desktopProps);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        pTree = partialDriver.render(desktopProps);
+        const editChip = findElement(pTree, (n) => n.props?.id === "draw-ai-channel-draw_edit");
+        assert.equal(editChip.props["data-channel-ready"], "false");
+        assert.match(textContent(editChip), /z-image-turbo · 配置失效/);
+        assert.equal(findElement(pTree, (n) => n.props?.id === "draw-ai-channel-draw_image").props["data-channel-ready"], "true");
+        assert.equal(findElement(pTree, (n) => n.type === InlineSlotConfigurator), null, "生图已就绪时默认收起配置器");
+        // 点「改图」原地展开 draw_image forEdit=true
+        editChip.props.onClick();
+        pTree = partialDriver.render(desktopProps);
+        const editCfg = findElement(pTree, (n) => n.type === InlineSlotConfigurator);
+        assert.ok(editCfg);
+        assert.equal(editCfg.props.slotId, "draw_image");
+        assert.equal(editCfg.props.forEdit, true);
+      } finally {
+        partialDriver.cleanupAll();
+      }
     } finally {
       desktopDriver.cleanupAll();
     }
@@ -641,151 +640,20 @@ test("AiGenerateModal 仅在 can_edit && hasDesktopSession() 同时成立时暴�
   }
 });
 
-test("AiProviderRegistryPanel 交互：openai_compat 百炼域名一键切协议、历史百炼 voice_asr 温和提示与未绑定状态", async () => {
+test("JevSettingsSection 与 SettingsModal 接入原地选型与「模型与密钥」抽屉入口（零账本黑话）", async () => {
   const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
   const server = await getViteSsrServer();
-  const prevFetch = globalThis.fetch;
-  const snapshot = {
-    schema_version: 1,
-    initialized: true,
-    lifecycle: "registry_active",
-    registry_revision: 3,
-    providers: [
-      {
-        id: "p_ds",
-        name: "我的百炼",
-        protocol: "dashscope",
-        enabled: true,
-        base_url: "https://dashscope.aliyuncs.com",
-        has_key: true,
-        key_requirement: "required",
-        key_revision: 1,
-        binding_scope: {
-          protocol: "dashscope",
-          canonical_origin: "https://dashscope.aliyuncs.com:443",
-          approved_service_path_prefix: "",
-        },
-        models: [],
-      },
-    ],
-    slots: {
-      draw_image: {
-        mode: "registry_ref",
-        provider_id: "p_ds",
-        model_id: "wan2.7-image-pro",
-        expected_binding_scope: {
-          protocol: "dashscope",
-          canonical_origin: "https://dashscope.aliyuncs.com:443",
-          approved_service_path_prefix: "",
-        },
-        extras: {},
-      },
-      draw_text: { mode: "unbound" },
-      laser_feedback: { mode: "unbound" },
-      voice_llm: { mode: "unbound" },
-      voice_vision: { mode: "unbound" },
-      voice_tts: {
-        mode: "registry_ref",
-        provider_id: "p_ds",
-        model_id: "qwen3-tts-flash",
-        expected_binding_scope: {
-          protocol: "dashscope",
-          canonical_origin: "https://dashscope.aliyuncs.com:443",
-          approved_service_path_prefix: "",
-        },
-        extras: {},
-      },
-      voice_asr: {
-        mode: "registry_ref",
-        provider_id: "p_ds",
-        model_id: "fun-asr-flash",
-        expected_binding_scope: {
-          protocol: "dashscope",
-          canonical_origin: "https://dashscope.aliyuncs.com:443",
-          approved_service_path_prefix: "",
-        },
-        extras: {},
-      },
-      voice_jev: { mode: "unbound" },
-    },
-  };
-  try {
-    globalThis.fetch = async (url) => {
-      if (String(url).endsWith("/api/ai/providers")) {
-        return {
-          ok: true,
-          status: 200,
-          headers: { get: () => "application/json" },
-          json: async () => ({ success: true, result: snapshot }),
-          text: async () => JSON.stringify({ success: true, result: snapshot }),
-        };
-      }
-      throw new Error(`unexpected fetch: ${url}`);
-    };
+  const { JevSettingsSection } = await server.ssrLoadModule("/src/components/JevSettingsSection.jsx");
+  const { SettingsModal } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
 
-    const { AiProviderRegistryPanel } = await server.ssrLoadModule("/src/components/draw/AiProviderRegistryPanel.jsx");
-    const props = { canEdit: true };
-    const driver = createReactComponentDriver(React, AiProviderRegistryPanel);
-    try {
-      let tree = driver.render(props);
-      for (const id of ["ai-slot-mode-draw_image", "ai-slot-save-draw_image"]) {
-        assert.equal(findElement(tree, (n) => n.props?.id === id).props.disabled, true, "读取账本前禁止覆盖绑定");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      tree = driver.render(props);
-      assert.equal(findElement(tree, (n) => n.props?.id === "ai-slot-mode-draw_image").props.disabled, false);
+  const jevHtml = renderToStaticMarkup(React.createElement(JevSettingsSection, { frame: "settings" }));
+  assert.match(jevHtml, /data-slot-configurator="laser_feedback"/, "JevSettingsSection 须原地嵌入 laser_feedback 配置器");
+  assert.doesNotMatch(jevHtml, /去账本绑定|账本/, "JevSettingsSection 不得残留「去账本绑定」旧按钮或「账本」黑话");
 
-      // 1) 新建账号：选 openai_compat 输入百炼按量域名 → 出现一键切换提示，点击后切 dashscope、规范化地址并保留刚填的 api_key
-      findElement(tree, (n) => n.props?.id === "ai-reg-add-btn").props.onClick();
-      tree = driver.render(props);
-      findElement(tree, (n) => n.props?.id === "ai-reg-protocol").props.onChange({ target: { value: "openai_compat" } });
-      tree = driver.render(props);
-      findElement(tree, (n) => n.props?.id === "ai-reg-base-url").props.onChange({
-        target: { value: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
-      });
-      findElement(tree, (n) => n.props?.id === "ai-reg-api-key").props.onChange({ target: { value: "sk-bailian-demo" } });
-      tree = driver.render(props);
-
-      const compatHint = findElement(tree, (n) => n.props?.id === "ai-reg-dashscope-compat-hint");
-      assert.ok(compatHint, "应展示百炼协议切换提示");
-      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-save-btn").props.disabled, false, "提示为非阻断，保存按钮保持可点");
-
-      findElement(tree, (n) => n.props?.id === "ai-reg-switch-dashscope-btn").props.onClick();
-      tree = driver.render(props);
-      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-protocol").props.value, "dashscope");
-      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-base-url").props.value, "https://dashscope.aliyuncs.com");
-      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-api-key").props.value, "sk-bailian-demo", "新建草稿同源切协议保留已填密钥");
-      assert.equal(findElement(tree, (n) => n.props?.id === "ai-reg-dashscope-compat-hint"), null);
-
-      // 2) 切到功能分配：检查画板的绑定摘要，历史百炼 voice_asr 展示温和提示；qwen3-tts-flash 禁用语速
-      findElement(tree, (n) => n.props?.id === "ai-reg-view-slots").props.onClick();
-      tree = driver.render(props);
-      assert.match(textContent(findElement(tree, (n) => n.props?.id === "ai-slot-toggle-draw_image")), /我的百炼.*wan2.7-image-pro/);
-      assert.match(textContent(findElement(tree, (n) => n.props?.id === "ai-slot-toggle-draw_text")), /不使用（未绑定）/);
-      const drawGroup = findElement(tree, (n) => n.props?.["data-slot-group"] === "draw");
-      assert.ok(drawGroup);
-      assert.doesNotMatch(textContent(drawGroup), /总开关|一键开启|沿用老设置/);
-
-      assert.match(
-        textContent(findElement(tree, (n) => n.props?.id === "ai-slot-toggle-voice_asr")),
-        /无 \/audio\/transcriptions 接口/,
-        "历史已绑百炼 voice_asr 在摘要层温和提示切换",
-      );
-      findElement(tree, (n) => n.props?.id === "ai-slot-toggle-voice_asr").props.onClick();
-      tree = driver.render(props);
-      assert.match(
-        textContent(findElement(tree, (n) => n.props?.id === "ai-slot-incompatible-hint-voice_asr")),
-        /阿里云百炼不提供 \/audio\/transcriptions/,
-      );
-
-      findElement(tree, (n) => n.props?.id === "ai-slot-toggle-voice_tts").props.onClick();
-      tree = driver.render(props);
-      assert.equal(findElement(tree, (n) => n.props?.id === "ai-slot-speed-voice_tts").props.disabled, true);
-      assert.match(textContent(findElement(tree, (n) => n.props?.id === "ai-slot-tts-note-voice_tts")), /语速调节不生效/);
-    } finally {
-      driver.cleanupAll();
-    }
-  } finally {
-    globalThis.fetch = prevFetch;
-  }
+  const settingsHtml = renderToStaticMarkup(React.createElement(SettingsModal, { visible: true, onClose() {} }));
+  assert.match(settingsHtml, /id="settings-ai-models-section"/, "偏好设置须包含「模型与密钥」入口区");
+  assert.match(settingsHtml, /id="settings-open-key-manager-btn"/, "偏好设置须提供呼出总管抽屉按钮");
+  assert.match(settingsHtml, /模型与密钥/);
+  assert.doesNotMatch(settingsHtml, /账本/, "偏好设置不得出现「账本」黑话");
 });

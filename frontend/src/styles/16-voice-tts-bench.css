@@ -20,10 +20,18 @@
 .voice-tools-tech > div { overflow-wrap: anywhere; font-size: 11.5px; }
 
 .voice-colab-fold {
-  margin-top: 0;
+  margin-top: 2px;
+  border-radius: 13px;
+  border-color: rgba(255, 255, 255, 0.095);
+  background: linear-gradient(180deg, rgba(22, 22, 35, 0.56), rgba(12, 12, 21, 0.64));
 }
 .voice-colab-fold > summary .voice-model-name {
   min-width: 0;
+}
+.voice-colab-runner-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .voice-colab-lead-row {
   align-items: flex-start;

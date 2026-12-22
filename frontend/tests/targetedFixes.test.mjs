@@ -1014,8 +1014,8 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   // 2026-11-26 Jev 一节抽成 JevSettingsSection（偏好设置与语音中心官方链路共用）
   const settings = readFileSync(path.join(srcRoot, "components/JevSettingsSection.jsx"), "utf8");
   assert.match(settings, /postJson\("\/api\/settings", \{ jev_enabled: enabled \}\)/);
-  assert.match(settings, /slot: "laser_feedback"/);
-  assert.doesNotMatch(settings, /jev_api_key|jev_delete_api_key|jev_endpoint|\/api\/jev\/test/);
+  assert.match(settings, /slotId="laser_feedback"/);
+  assert.doesNotMatch(settings, /jev_api_key|jev_delete_api_key|jev_endpoint|\/api\/jev\/test|requestAiRegistryGoto/);
 
   const homeCard = readFileSync(path.join(srcRoot, "components/VoiceHomeCard.jsx"), "utf8");
   assert.match(homeCard, /media_text:\s*raw/, "家居媒体白名单须保留原始换行草稿，避免回车被实时吃掉");

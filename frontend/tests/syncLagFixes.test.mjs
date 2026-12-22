@@ -932,28 +932,25 @@ test("D-3c: VoiceWakeWordCard 重新显示时立即拉一次；VoiceSpeakerCard 
   }
 });
 
-test("语音中心账本跳转携带实际槽位，当前页与延迟挂载均可接收", async () => {
+test("语音中心绑定条已改为原地打开密钥总管抽屉且零账本黑话", async () => {
   const server = await createViteSsr();
   const prev = globalThis.dispatchEvent;
-  const storage = new Map();
-  const prevSession = globalThis.sessionStorage;
   const events = [];
   try {
     globalThis.dispatchEvent = (event) => events.push(event);
-    globalThis.sessionStorage = { setItem: (key, value) => storage.set(key, value), getItem: (key) => storage.get(key), removeItem: (key) => storage.delete(key) };
     const { VoiceBinding } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroup.jsx");
-    const { takeAiRegistryGoto } = await server.ssrLoadModule("/src/aiRegistryFocus.js");
+    const { closeKeyManagerDrawer, getKeyManagerDrawerState } = await server.ssrLoadModule("/src/aiRegistryStore.js");
+    closeKeyManagerDrawer();
     for (const section of ["asr", "tts", "llm", "jev", "vision"]) {
       const tree = VoiceBinding({ section, binding: { binding_mode: "unbound" } });
+      assert.doesNotMatch(JSON.stringify(tree), /账本|去账本/, `${section} 绑定条不得出现“账本”黑话`);
       findElement(tree, (el) => el.type === "button").props.onClick();
-      const expected = { slot: `voice_${section}`, view: "slots" };
-      assert.deepEqual(events.at(-1).detail, expected);
-      assert.deepEqual(takeAiRegistryGoto(), expected);
-      assert.equal(takeAiRegistryGoto(), null);
+      assert.equal(getKeyManagerDrawerState().open, true, `${section} 点击管理全部密钥应打开全局抽屉`);
+      assert.equal(events.at(-1)?.type, "moss:key-manager-drawer");
+      closeKeyManagerDrawer();
     }
   } finally {
     globalThis.dispatchEvent = prev;
-    globalThis.sessionStorage = prevSession;
   }
 });
 

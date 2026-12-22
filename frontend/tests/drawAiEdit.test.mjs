@@ -276,8 +276,16 @@ test("选中矢量图形输入复杂指令且未配 draw_text 时，精准提示
   const unbound = { binding_mode: "unbound", readiness: "unconfigured" };
   const offStatus = { can_edit: true, registry_revision: 0, draw_image: unbound, draw_edit: unbound, draw_text: unbound };
   assert.equal(shouldParseWithDrawTextModel(offStatus), false);
-  assert.throws(() => validatePostParseSelectionAndReadiness(vecSelection, offStatus, false), /画板文本与微调/);
-  assert.throws(() => validatePostParseSelectionAndReadiness(bmpSelection, offStatus, false), /未绑定改图模型/);
+  assert.throws(() => validatePostParseSelectionAndReadiness(vecSelection, offStatus, false), (err) => {
+    assert.match(err.message, /画板文本与微调/);
+    assert.doesNotMatch(err.message, /账号与模型|模型设置|账本/);
+    return true;
+  });
+  assert.throws(() => validatePostParseSelectionAndReadiness(bmpSelection, offStatus, false), (err) => {
+    assert.match(err.message, /未绑定改图模型/);
+    assert.doesNotMatch(err.message, /账号与模型|模型设置|账本/);
+    return true;
+  });
   assert.throws(() => shouldParseWithDrawTextModel({}), /中止请求/);
 
   // 2) 只配 draw_image、未配 draw_text 时选中矢量输复杂指令：提示未配置「画板文本与微调」模型，绝不误报位图重绘

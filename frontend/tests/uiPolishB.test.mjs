@@ -494,7 +494,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(jevInitialHtml, /<span class="ob-fold-summary">[^<]+<\/span>/, "settings-jev 必须向 FoldHeader 传入当前值摘要");
     assert.doesNotMatch(jevInitialHtml, /type="password"|保存并测试|删除 Jev API Key/);
     assert.match(jevInitialHtml, /settings-jev-enabled/);
-    assert.match(jevInitialHtml, /去账本绑定加工反馈/);
+    assert.match(jevInitialHtml, /data-slot-configurator="laser_feedback"/, "加工反馈原地嵌入 InlineSlotConfigurator");
+    assert.doesNotMatch(jevInitialHtml, /去账本|账本/, "零账本黑话，不再跨页跳转");
     const configuredHtml = await renderJevAfterStatus(JevSettingsSection, { frame: "settings" }, {
       enabled: true, configured: true, model: "jev-latest", source: "registry_typesafe", provider: "TypeSafe", reason: "",
     });
@@ -1367,8 +1368,9 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     const broken = renderBinding({ binding_mode: "corrupted", reason: "绑定损坏" });
     assert.match(broken, /绑定损坏/);
     for (const html of [empty, active, broken]) {
-      assert.match(html, /voice-registry-goto-llm/);
-      assert.doesNotMatch(html, /type="password"|测试并使用|新增供应商/);
+      assert.match(html, /data-slot-configurator="voice_llm"/, "大模型卡片原地嵌入 InlineSlotConfigurator");
+      assert.match(html, /voice-key-manager-open-llm/, "保留管理全部密钥抽屉入口");
+      assert.doesNotMatch(html, /voice-registry-goto-llm|去账本|账本|type="password"|测试并使用|新增供应商/);
     }
 
     assert.match(twinPeripheralsHtml, /功率映射：<code>0=0% 500=30% 1000=100%<\/code>/, "固件 speed_map 标签改为直白中文「功率映射」");

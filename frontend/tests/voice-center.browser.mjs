@@ -875,7 +875,16 @@ try {
       const tts = state.builtin.registry_bindings.voice_tts;
       return route.fulfill({ json: { success: true, result: {
         registry_revision: tts.registry_revision + (state.staleRegistry ? 1 : 0),
-        providers: [{ id: "ali", protocol: "dashscope", binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" } }],
+        providers: [{
+          id: "ali",
+          name: "百炼",
+          protocol: "dashscope",
+          enabled: true,
+          has_key: true,
+          key_hint: "sk-ab••••9f2c",
+          models: [],
+          binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" },
+        }],
         slots: { voice_tts: { mode: "registry_ref", provider_id: tts.provider_id, model_id: tts.model_id, extras: { speed: tts.speed, voice: tts.voice } } },
       } } });
     }
@@ -1200,14 +1209,16 @@ try {
   assert.equal(await page.locator("#voice-setup-step-models").getAttribute("data-done"), "false", "未配模型时第 2 步未勾选");
   assert.equal(await page.locator("#voice-setup-step-device").getAttribute("data-done"), "true", "假数据里已有一台允许的设备（立创实战派小智），第 3 步应打勾（未允许设备不打勾由 voiceState 单测覆盖）");
 
-  // 5. 语音中心按账本显示状态，录音只交给绑定的百炼账号。
+  // 5. 语音中心原地配置模型状态（零“账本”黑话、不跳画板），录音只交给绑定的百炼账号。
   await tab("模型").click();
   assert.equal(await page.locator("#voice-group-builtin-model-llm > .voice-group-h").getAttribute("aria-expanded"), "true", "未配置大模型时云端大模型卡默认展开");
   assert.equal(await page.locator("#voice-group-builtin-model-asr > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端识别卡默认收起");
   assert.equal(await page.locator("#voice-group-builtin-model-tts > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端合成卡默认收起");
   await openGroup("builtin-model-llm");
   assert.match(await page.locator("#voice-registry-banner-llm").innerText(), /未绑定/);
-  assert.equal(await page.locator("#voice-group-builtin-model-llm input").count(), 0);
+  assert.doesNotMatch(await page.locator("#voice-registry-banner-llm").innerText(), /账本/, "零“账本”黑话");
+  assert.equal(await page.locator("#voice-registry-goto-llm").count(), 0, "不再跨页跳转去账本绑定");
+  assert.equal(await page.locator('#voice-group-builtin-model-llm [data-slot-configurator="voice_llm"]').count(), 1, "大模型卡原地嵌入 InlineSlotConfigurator");
   state.builtin.registry_bindings.voice_llm = {
     binding_mode: "registry_ref", provider_name: "本机", provider_id: "gw", protocol: "local_gateway", model_id: "fake-model", valid: true,
   };
@@ -1224,7 +1235,7 @@ try {
   assert.equal(await voices.locator("option").nth(2).isDisabled(), true, "训练中音色不能绑定");
   state.staleRegistry = true;
   await voices.selectOption({ index: 1 });
-  await clone.getByRole("alert").filter({ hasText: "账本绑定已变化" }).waitFor();
+  await clone.getByRole("alert").filter({ hasText: "模型配置已变化" }).waitFor();
   assert.equal(state.ttsWrites, undefined);
   state.staleRegistry = false;
   await page.locator("#voice-builtin-voice-clone-input-tts").setInputFiles({
@@ -1232,7 +1243,7 @@ try {
     mimeType: "audio/wav",
     buffer: Buffer.from("UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=", "base64"),
   });
-  await clone.getByRole("status").filter({ hasText: "写入账本" }).waitFor();
+  await clone.getByRole("status").filter({ hasText: "保存并绑定" }).waitFor();
   const upload = last("voice_builtin_models_test").args;
   assert.equal(upload.section, "tts_clone");
   assert.match(upload.input.audio_base64, /^data:audio\/wav;base64,/);
@@ -1246,7 +1257,7 @@ try {
     },
   }]);
   await page.locator("#voice-registry-banner-tts").filter({ hasText: "mossclone" }).waitFor();
-  // 5c. 顶部四栏自由混搭下拉框（大模型 + 语音识别 + 语音合成 + 拾音判停）：直接在顶部下拉框选本地合成与本地判停，下方卡片仅用于配置模型或下载
+  // 5c. 顶部四栏自由混搭下拉框（大模型 + 语音识别 + 语音合成 + 拾音判停）：直接在顶部下拉框选本地合成与本地判停，下方卡片原地配置模型或下载
   await page.locator("#voice-builtin-mix-select-tts").selectOption("local:kokoro");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为本地语音合成" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.tts, true, "语音合成切换为本地模型");
@@ -1261,7 +1272,7 @@ try {
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为内置能量判停" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.vad, false, "可随时切回内置能量判停");
   await page.locator("#voice-builtin-mix-select-tts").selectOption("cloud");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为账本模型" }).waitFor();
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为云端模型" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.tts, false, "可随时在顶部下拉框切回云端语音合成");
   // 5d. 顶部五栏按真实语音执行链路排序（拾音判停 -> 语音识别 -> Jev 前置粗筛 -> 大模型 -> 语音合成），且右上角偏好设置不再重复渲染 Jev
   const mixOrder = await page.locator("#voice-builtin-mix-bar .voice-mix-field").evaluateAll((els) => els.map((el) => el.id));
@@ -1300,10 +1311,12 @@ try {
   await page.locator("#voice-builtin-test-all").click();
   await page.locator("#voice-builtin-test-summary").filter({ hasText: "1 个环节未就绪：语音识别" }).waitFor();
   assert.match(await page.locator("#voice-builtin-test-vad").innerText(), /✓ 内置能量判停，无需测试/);
-  assert.match(await page.locator("#voice-builtin-test-asr").innerText(), /✗ 语音识别.*未绑定/);
+  const asrTestText = await page.locator("#voice-builtin-test-asr").innerText();
+  assert.match(asrTestText, /✗ 语音识别.*未绑定.*请在对应模型设置中检查/);
+  assert.doesNotMatch(asrTestText, /账本|账号与模型/, "测试链路提示不再出现已删的「账号与模型」或“账本”黑话");
   assert.match(await page.locator("#voice-builtin-test-jev").innerText(), /已关闭，跳过/);
-  assert.match(await page.locator("#voice-builtin-test-llm").innerText(), /✓ .*fake-model.*未试跑/);
-  assert.match(await page.locator("#voice-builtin-test-tts").innerText(), /✓ .*百炼.*未试跑/);
+  assert.match(await page.locator("#voice-builtin-test-llm").innerText(), /✓ .*fake-model.*云端服务已就绪，未试跑/);
+  assert.match(await page.locator("#voice-builtin-test-tts").innerText(), /✓ .*百炼.*云端服务已就绪，未试跑/);
   assert.equal(await page.locator("#voice-builtin-test-asr").getAttribute("role"), "alert", "不通的环节作为警示播报");
   assert.equal(calls.filter((call) => call.command === "voice_builtin_models_test").length, testsBefore);
   const infoGetsBeforeModal = systemInfoGets;
@@ -1320,25 +1333,23 @@ try {
   await page.locator("#voice-builtin-jev-filter-enabled").check();
   await page.waitForFunction(() => document.querySelector("#voice-builtin-mix-select-jev")?.value === "cloud");
   assert.deepEqual(last("voice_local_save").args.settings, { jev_filter_enabled: true });
-  // 5d-2. 本地 OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 自由混搭：未下载项引导到下载区，已安装项可在顶部下拉或行内一键选用并展示硬件加速提示
+  // 5d-2. 本地 OneJev 1.6 (0.8B / 4B / 9B) 与 Laya 自由混搭：未下载项自动展开「还可以下载的模型」并聚焦下载按钮
   await page.locator("#voice-builtin-mix-select-jev").focus();
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:onejev_1_6_9b");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "尚未下载" }).waitFor();
-  // 2026-11-25：直接跳到这个模型那一行、聚焦它的“下载”按钮并高亮，不只是展开整个分组
+  await page.waitForFunction(() => document.querySelector("#voice-local-avail-fold")?.open === true);
   await page.waitForFunction(() => document.activeElement?.id === "voice-local-download-onejev_1_6_9b");
   assert.match(await page.locator("#voice-local-row-onejev_1_6_9b").getAttribute("class"), /voice-local-row--flash/, "跳转后高亮目标行");
-  // 本地模型按顶部链路顺序排列：1 判停 → 2 识别 → 3 Jev → 4 大模型（Colab）→ 5 合成 → 视觉
-  const localOrder = await page.locator("#voice-local-models > [id^=voice-local-group-], #voice-local-models > #voice-local-colab-bridge").evaluateAll((els) => els.map((el) => el.id));
-  assert.deepEqual(localOrder, ["voice-local-group-vad", "voice-local-group-asr", "voice-local-group-jev", "voice-local-colab-bridge", "voice-local-group-tts", "voice-local-group-vision"]);
-  assert.match(await page.locator("#voice-local-group-tts .voice-field-head b").first().innerText(), /^语音合成模型包/);
+  // Neon 版「本地模型与磁盘」：5px 统一冷紫/靛蓝容量条 + 单行硬件加速 + 高对比分类胶囊 + 平铺模型表
+  const diskBarHeight = await page.locator("#voice-local-disk-bar .voice-disk-bar").evaluate((el) => el.getBoundingClientRect().height);
+  assert.ok(diskBarHeight > 0 && diskBarHeight <= 7, `容量条应为 5px 细轨，实际 ${diskBarHeight}px`);
+  assert.match(await page.locator("#voice-local-hw-note").innerText(), /Apple Metal/);
+  assert.match(await page.locator("#voice-local-group-tts .voice-field-head b").first().innerText(), /本地合成音色与语速/);
   assert.match(await page.locator("#voice-local-onejev-env-hint").innerText(), /Apple Metal GPU 加速/);
   assert.match(await page.locator("#voice-local-jev-runtime").innerText(), /本地 Jev 启动失败：OneJev 模型加载超时/);
-  // n69：已下载的本地 Jev 行不再有自己的“选用”按钮（它和顶部第 3 栏写的是同一个开关），改为跳到顶部下拉
-  assert.equal(await page.locator("#voice-local-use-onejev_1_6_0_8b").count(), 0, "本地 Jev 行不再重复一个“选用”开关");
-  // n213 ④：Jev 模型包表只管下载，选用只在顶部第 3 栏；表里只留一个去 Jev 设置的跳转
-  assert.equal(await page.locator("#voice-local-pick-onejev_1_6_0_8b").count(), 0, "Jev 模型包表不再有“去顶部选用”按钮");
   await page.locator("#voice-local-jev-goto").click();
   await page.locator("#voice-registry-banner-jev").waitFor();
+  assert.equal(await page.locator('#voice-group-builtin-model-jev [data-slot-configurator="voice_jev"]').count(), 1, "Jev 卡云端模式原地嵌入 voice_jev 配置器");
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:onejev_1_6_0_8b");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "OneJev 1.6 0.8B" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.jev_model, "onejev_1_6_0_8b");
@@ -1367,7 +1378,7 @@ try {
   assert.equal(await page.locator("#voice-local-download-onejev_1_6_9b").isDisabled(), true, "正在请求的模型按钮加锁");
   assert.equal(await page.locator("#voice-local-delete-onejev_1_6_4b").isDisabled(), false, "其他模型不受影响");
   state.releaseModelDownload?.();
-  await page.locator("#voice-local-group-jev").filter({ hasText: "等待推理引擎" }).waitFor();
+  await page.locator("#voice-local-row-onejev_1_6_9b").filter({ hasText: "等待推理引擎" }).waitFor();
   await page.locator("#voice-local-laya-setup").filter({ hasText: "尚未准备 Laya 运行环境" }).waitFor();
   await page.locator("#voice-local-download-laya_multilingual").click();
   await page.locator("#voice-local-laya-setup").filter({ hasText: "第 4/6 步" }).filter({ hasText: "已用时 1:05" }).waitFor();
@@ -1381,7 +1392,7 @@ try {
   delete state.builtin.local.models.find((item) => item.id === "onejev_1_6_9b").progress;
   state.builtin.local.laya_env = savedLayaEnv;
   state.builtin.local.laya_setup = { state: "idle" };
-  // 5e. 2026-12-06 模型标签分区整理：总控台 → 云端与自建服务（识别 → 大模型 → 合成 → 视觉理解 → Jev）→ 本地模型与声音克隆（本地模型与音色 → 本机声音克隆）→ 对话体验
+  // 5e. 2026-12-06 模型标签分区整理：总控台 → 云端与自建服务（识别 → 大模型 → 合成 → 视觉理解 → Jev）→ 本地模型与声音克隆（本地模型与磁盘 → 本机声音克隆）→ 对话体验
   const modelOrder = await page.locator("#voice-builtin-models-panel > .voice-group").evaluateAll((els) => els.map((el) => el.id));
   assert.deepEqual(modelOrder, [
     "voice-group-builtin-model-asr", "voice-group-builtin-model-llm", "voice-group-builtin-model-tts", "voice-group-vision",
@@ -1394,12 +1405,16 @@ try {
     "模型标签三段小节标题齐全",
   );
   assert.equal(await page.locator("#voice-panel-features #voice-group-vision").count(), 0, "视觉理解从扩展移到模型标签");
-  // 6. 本地模型与对话体验分开保存：首屏直接展示推荐包安装条与 4 张一键套用方案卡，单模型明细表在“高级”里
+  // 6. 本地模型与对话体验分开保存：Neon 平铺展示容量条、紧凑方案条、分类胶囊、平铺模型表与单行底栏
   await openGroup("local-models");
   assert.equal(await page.locator("#voice-local-recommended-status").isVisible(), true, "本地模型首屏有推荐方案状态");
-  assert.equal(await page.locator("#voice-scheme-cards").isVisible(), true, "本地模型首屏直接显示一键套用方案卡片");
+  assert.equal(await page.locator("#voice-scheme-cards").isVisible(), true, "本地模型首屏直接显示紧凑一键套用方案");
   assert.equal(await page.locator("#voice-local-summary").count(), 0, "不再重复渲染与顶部链路栏重叠的 5 行文字摘要");
-  await openFold("voice-local-advanced");
+  // 高对比分段分类胶囊可按用途筛选并切回全部
+  await page.locator("#voice-local-chip-tts").click();
+  assert.equal(await page.locator("#voice-local-chip-tts").getAttribute("aria-pressed"), "true");
+  await page.locator("#voice-local-chip-all").click();
+  assert.equal(await page.locator("#voice-local-chip-all").getAttribute("aria-pressed"), "true");
   // Colab T4 专属联动默认收起，标题栏保留状态胶囊；点击展开 / 收起，接管中点顶部“去配置”会自动展开
   assert.equal(await page.locator("#voice-local-colab-bridge").evaluate((el) => el.open), false, "Colab T4 专属联动默认收起");
   assert.match(await page.locator("#voice-colab-state-pill").innerText(), /未开启/);
@@ -1431,28 +1446,26 @@ try {
   await page.waitForFunction(() => document.querySelector("#voice-local-colab-bridge")?.open === false);
   assert.equal(await page.locator("#voice-colab-enabled").isVisible(), false, "再次点击收起 Colab 联动");
   // n111：补字库自动下载、下好即生效，不是可选模型——界面不列出
-  assert.equal(await page.locator("#voice-local-group-font").count(), 0, "补字库不在本地模型区显示");
-  // n109 / n185：主判停引擎（含备选折叠 #voice-local-vad-alt）与附加插件框（#voice-local-vad-addons 仅保留命令词抗噪直接显示）拆开，支持就地切换与勾选即存
-  const vadGroup = page.locator("#voice-local-group-vad");
-  await vadGroup.locator("#voice-local-vad-addons #voice-local-group-kws #voice-local-kws-toggle").waitFor();
+  assert.equal(await page.locator("#voice-local-row-xiaozhi_noto_v1_full").count(), 0, "补字库不在本地模型区显示");
+  // n185：判停附加插件框（#voice-local-vad-addons 仅保留命令词抗噪直接显示），支持勾选即存
+  await page.locator("#voice-local-vad-addons #voice-local-group-kws #voice-local-kws-toggle").waitFor();
   assert.equal(await page.locator("#voice-local-vad-more").count(), 0, "更多附加插件折叠框已删除");
   assert.equal(await page.locator("#voice-local-turn-toggle").count(), 0, "语义判停开关已删除");
-  const addonsText = await vadGroup.locator("#voice-local-vad-addons").innerText();
+  const addonsText = await page.locator("#voice-local-vad-addons").innerText();
   assert.match(addonsText, /命令词抗噪/, "附加插件区直接显示命令词抗噪");
   assert.doesNotMatch(addonsText, /前端降噪|语义判停/, "附加插件区只剩命令词抗噪，无前端降噪与语义判停");
-  assert.equal(await page.locator("#voice-local-models > #voice-local-group-kws").count(), 0, "kws 不再单独成顶级组");
-  assert.notEqual(await page.locator("#voice-local-vad-alt").getAttribute("open"), null, "上面在顶部用过备选区的老版 Silero，备选主判停折叠保持展开");
-  // 收起备选主判停后在顶部选未下载的 TEN-VAD：自动展开 #voice-local-vad-alt、聚焦下载按钮
-  await page.locator("#voice-local-vad-alt > summary").click();
-  await page.waitForFunction(() => document.querySelector("#voice-local-vad-alt")?.open === false);
+  // 收起「还可以下载的模型」后在顶部选未下载的 TEN-VAD：自动展开 #voice-local-avail-fold、聚焦下载按钮
+  await page.locator("#voice-local-avail-fold > summary").click();
+  await page.waitForFunction(() => document.querySelector("#voice-local-avail-fold")?.open === false);
   await page.locator("#voice-builtin-mix-select-vad").selectOption("local:ten_vad");
-  await page.waitForFunction(() => document.querySelector("#voice-local-vad-alt")?.open === true);
+  await page.waitForFunction(() => document.querySelector("#voice-local-avail-fold")?.open === true);
   await page.waitForFunction(() => document.activeElement?.id === "voice-local-download-ten_vad");
-  // 先填写同组未保存的镜像地址草稿，验证行内判停切换/插件勾选只局部提交，既不误提交也不冲掉草稿
-  const mirrorInput = page.getByLabel("模型下载地址（留空用官方地址，支持镜像，下载均校验 SHA-256）");
+  // 展开单行底栏「下载源 · 存放目录 [更改]」填写镜像草稿，验证局部判停/插件切换既不误提交也不冲掉草稿
+  await page.locator("#voice-local-footer-toggle").click();
+  const mirrorInput = page.locator("#voice-local-mirror-input");
   await mirrorInput.fill("https://mirror.example.test/models");
   assert.equal(await page.locator("#voice-group-local-models .voice-dirty").isVisible(), true, "填写镜像草稿后分组标未保存");
-  // n213：判停只在顶部链路栏第 1 栏选用，行内只给「去顶部选用」；顶部切换是局部补丁，不附带未保存的镜像草稿
+  // n213：判停行内「去顶部选用」聚焦顶部链路栏第 1 栏，顶部切换局部保存不附带未保存镜像草稿
   assert.equal(await page.locator("#voice-local-use-vad-silero_vad").innerText(), "去顶部选用");
   await page.locator("#voice-local-use-vad-silero_vad").click();
   await page.waitForFunction(() => document.activeElement?.id === "voice-builtin-mix-select-vad");
@@ -1462,20 +1475,11 @@ try {
   assert.equal(await mirrorInput.inputValue(), "https://mirror.example.test/models", "未保存的镜像草稿原样保留");
   assert.equal(await page.locator("#voice-group-local-models .voice-dirty").isVisible(), true, "镜像草稿未保存标记保持不变");
   assert.equal(await page.locator("#voice-builtin-mix-select-vad").inputValue(), "local:silero_vad");
-  assert.equal(await page.locator("#voice-local-vad-use-energy").innerText(), "去顶部改判停", "行内不再另设「改用内置能量判停」开关");
   await page.locator("#voice-builtin-mix-select-vad").selectOption("energy");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "内置能量判停" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.vad, false, "顶部切回内置能量判停");
   assert.equal(await page.locator("#voice-builtin-mix-select-vad").inputValue(), "energy");
   // 勾选「命令词抗噪」开关当场保存生效，未下载或缺本地判停前提时统一显示黄色告警条
-  assert.match(await page.locator("#voice-local-vad-legend").innerText(), /同时只用一个.*判停附加插件.*配合主判停一起工作/);
-  const roles = await page.locator("#voice-local-group-vad .voice-role-tag").evaluateAll((tags) =>
-    tags.map((tag) => [tag.closest("[id^=voice-local-group-]").id, tag.dataset.role]));
-  assert.deepEqual(roles, [
-    ["voice-local-group-vad", "replace"],
-    ["voice-local-group-vad-more", "replace"],
-    ["voice-local-group-kws", "addon"],
-  ]);
   assert.match(await page.locator("#voice-local-kws-note").innerText(), /要先启用本地主判停/);
   await page.locator("#voice-local-kws-toggle").check();
   await page.locator("#voice-local-vad-action-note").filter({ hasText: "已开启“命令词抗噪”开关" }).waitFor();
@@ -1487,8 +1491,7 @@ try {
   assert.deepEqual(last("voice_local_save").args.settings, { kws: false });
   await mirrorInput.fill("");
   assert.equal(await page.locator("#voice-group-local-models .voice-dirty").isVisible(), false, "清空测试镜像草稿后恢复干净态");
-  if (process.env.VOICE_QA_DIR) await page.locator("#voice-local-group-vad").screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-local-vad.png") });
-  // n174：旧版重复的“按场景推荐的整套模型”折叠条已清退，统一由顶部“一键套用方案”卡片组承载
+  // n174：旧版重复的“按场景推荐的整套模型”折叠条已清退，统一由顶部“一键套用方案”承载
   assert.equal(await page.locator("#voice-model-pairing-guide").count(), 0, "不再重复显示按场景选模型折叠条");
   assert.equal(await page.locator("#voice-scheme-cards").count(), 1, "顶部保留唯一的一键套用方案入口");
   await openGroup("experience");
@@ -1509,7 +1512,6 @@ try {
   assert.equal(await page.locator("#voice-experience-accuracy").getAttribute("open"), null, "识别准确度默认收起");
   assert.equal(await page.locator("#voice-llm-fast-reply").count(), 0, "当前已保存的本机网关不显示快速回答开关");
   state.builtin.registry_bindings.voice_llm.protocol = "openrouter";
-  await openFold("voice-local-advanced");
   await page.locator("#voice-local-colab-bridge > summary").click();
   await page.locator("#voice-colab-cli-refresh").click();
   await page.locator("#voice-local-colab-bridge > summary").click();
@@ -1568,7 +1570,7 @@ try {
   assert.ok(await page.locator("#voice-group-local-models .voice-dirty").isVisible(), "本地模型仍显示未保存");
   // 6b. 顶部切换开启 Jev 后再修改并保存语音体验其他字段，绝不把 Jev 开关覆盖回旧值 false
   await page.locator("#voice-builtin-mix-select-jev").selectOption("cloud");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为账本模型（jev-latest）" }).waitFor();
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为云端模型（jev-latest）" }).waitFor();
   assert.match(await page.locator("#voice-experience-jev-line").innerText(), /Jev 粗筛：已开启（云端模型）/);
   // n213 ④ + B3：Jev 细项在 Jev 组里勾选即生效，只提交这一项，不带对话体验里未保存的改动
   await openGroup("builtin-model-jev");
@@ -1632,7 +1634,8 @@ try {
   await page.locator("#voice-vision-auto-resolved").filter({ hasText: /优先使用已下载的本地视觉模型.*Qwen3-VL · 4B/ }).waitFor();
   await page.locator("#voice-vision-source").selectOption("cloud");
   assert.equal(await page.locator("#voice-vision-key-input, #voice-vision-url").count(), 0);
-  await page.locator("#voice-registry-goto-vision").waitFor();
+  await page.locator('#voice-vision-cloud-config [data-slot-configurator="voice_vision"]').waitFor();
+  assert.equal(await page.locator("#voice-registry-goto-vision").count(), 0, "视觉云端模式不再跳转账本，改为原地配置");
   await page.locator("#voice-vision-source").selectOption("local");
   assert.equal(await page.locator("#voice-vision-local-model").inputValue(), "qwen3_vl_4b", "切到本地时优先选已下载的模型");
   assert.equal(await page.locator("#voice-vision-key-input").count(), 0, "本地视觉不显示云端密钥输入框");
@@ -3187,10 +3190,43 @@ try {
     assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakeCardsBeforeHidden, "离开标签不可见时唤醒词卡暂停 5 秒轮询");
     assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwCardsBeforeHidden, "离开标签不可见时固件卡暂停 5 秒轮询");
   }
-  // 8f. n165 一键套用方案卡片：未下载先提示、点一键使用触发下载进度并在下完后自动保存套用、测一下缓存一位小数实测值
+  // 8f. 紧凑低高度版「一键套用方案」：3 条扁平快捷方案条（远小于 280px）+ 折叠的 4 套本地组合（一键下载进度、自动套用、测一下缓存与真机实测）
   await tab("模型").click();
   await page.locator("#voice-scheme-cards").waitFor();
-  assert.equal(await page.locator("#voice-scheme-cards .voice-scheme-card").count(), 4, "展示 4 张方案卡片");
+  assert.doesNotMatch(
+    await page.locator("#voice-builtin-models-panel").innerText(),
+    /账本|去账本/,
+    "语音中心模型页渲染文本零“账本”黑话",
+  );
+  // 点击「拾音判停」链路节点可原地展开/收起判停细项面板
+  await page.locator("#voice-builtin-mix-vad .voice-mix-node-btn").click();
+  await page.locator("#voice-builtin-mix-vad-panel").waitFor();
+  await page.locator("#voice-builtin-mix-vad .voice-mix-node-btn").click();
+  assert.equal(await page.locator("#voice-builtin-mix-vad-panel").count(), 0, "再次点击拾音判停节点收起原地配置面板");
+  // 点击顶部「管理全部密钥」原地打开全局抽屉，不离开 /voice
+  await page.locator("#voice-builtin-open-keys").click();
+  await page.locator('[data-testid="key-manager-drawer-root"]').waitFor();
+  assert.equal(await page.evaluate(() => window.location.pathname), "/voice", "打开密钥抽屉不跳转离开发音/语音页");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator('[data-testid="key-manager-drawer-root"]').count(), 0, "按 Escape 关闭密钥总管抽屉");
+  assert.equal(await page.locator("#voice-scheme-quick-strips .voice-scheme-strip").count(), 3, "展示 3 条紧凑快捷方案条");
+  const quickStripHeights = await page.locator("#voice-scheme-quick-strips .voice-scheme-strip").evaluateAll((els) =>
+    els.map((el) => Math.round(el.getBoundingClientRect().height)),
+  );
+  const schemeSectionHeight = await page.locator("#voice-scheme-cards").evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  assert.ok(
+    quickStripHeights.every((h) => h > 0 && h <= 110),
+    `快捷方案条必须保持低高度紧凑（<=110px），实际：${quickStripHeights.join(",")}px`,
+  );
+  assert.ok(
+    schemeSectionHeight > 0 && schemeSectionHeight <= 210,
+    `整块「一键套用方案」默认收起态须紧凑（<=210px，远小于旧版 280px 单卡），实际：${schemeSectionHeight}px`,
+  );
+  // 展开「只换本机的判停、识别和合成（4 套）」验证 4 套紧凑本地组合
+  assert.equal(await page.locator("#voice-scheme-local-fold").evaluate((el) => el.open), false, "4 套本地方案默认收起保持首屏紧凑");
+  await page.locator("#voice-scheme-local-fold > summary").click();
+  await page.waitForFunction(() => document.querySelector("#voice-scheme-local-fold")?.open === true);
+  assert.equal(await page.locator("#voice-scheme-cards .voice-scheme-card").count(), 4, "展开后展示 4 条本地组合方案");
   if (process.env.VOICE_QA_DIR) await page.locator("#voice-scheme-cards").screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-scheme-cards.png") });
   const segWrapStyles = await page.locator("#voice-scheme-card-pipecat .voice-scheme-seg").evaluateAll((els) =>
     els.map((el) => getComputedStyle(el).whiteSpace),

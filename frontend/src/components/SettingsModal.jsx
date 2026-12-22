@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Settings, X, ShieldAlert, Monitor, Network, Link2, CheckCircle2, AlertCircle, EyeOff, RefreshCw, Bell } from "lucide-react";
+import { Settings, X, ShieldAlert, Monitor, Network, Link2, CheckCircle2, AlertCircle, EyeOff, RefreshCw, Bell, KeyRound, ChevronRight } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
@@ -14,6 +14,7 @@ import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode } from "../a
 import { shouldShowExportSettings } from "../exportSettings.js";
 import { preferencesShowJev } from "../voiceState.js";
 import { JevSettingsSection } from "./JevSettingsSection.jsx";
+import { openKeyManagerDrawer, useAiRegistry } from "../aiRegistryStore.js";
 import { readHideTopPills, writeHideTopPills } from "../foldState.js";
 import { readDesktopNotify, writeDesktopNotify } from "../alertsState.js";
 import { trayActionCopy } from "../platform.js";
@@ -149,6 +150,14 @@ function SettingsModalBody({
     };
   }, [installBusy]);
 
+  const canEditOperatorSettings =
+    !isReadOnlyReferenceClient() && systemInfo?.can_edit_operator_settings !== false;
+  const canManageAiModels = hasDesktopSession() && canEditOperatorSettings;
+  const { snapshot: aiSnapshot, loading: aiRegistryLoading } = useAiRegistry({
+    enabled: canManageAiModels,
+    autoLoad: canManageAiModels,
+  });
+
   const showJevSettings = preferencesShowJev({ hasVoiceCenter: Boolean(onOpenVoice) });
   const activeUpdateProgress = appUpdateScopeProgress(installProgress, updateReport?.latest_version);
   const modalBusy =
@@ -190,6 +199,7 @@ function SettingsModalBody({
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         if (!isTopmostModalBackdrop(backdropRef.current)) return;
+        if (document.querySelector('[data-testid="key-manager-drawer-root"]')) return;
         e.preventDefault();
         if (modalBusy) return;
         void requestCloseRef.current?.();
@@ -336,9 +346,40 @@ function SettingsModalBody({
     }
   };
 
-  const canEditOperatorSettings =
-    !isReadOnlyReferenceClient() && systemInfo?.can_edit_operator_settings !== false;
   const showDesktopTraySettings = shouldShowExportSettings() && !isRemoteMode();
+  const aiProviders = Array.isArray(aiSnapshot?.providers) ? aiSnapshot.providers : [];
+  const aiProviderCount = aiProviders.length;
+  const aiKeyedCount = aiProviders.filter((p) => p.has_key).length;
+  const aiDisabledCount = aiProviders.filter((p) => !p.enabled).length;
+  const aiUsedProviderIds = new Set();
+  let aiBoundSlotCount = 0;
+  for (const binding of Object.values(aiSnapshot?.slots || {})) {
+    if (binding?.mode === "registry_ref" && binding.provider_id) {
+      aiBoundSlotCount += 1;
+      aiUsedProviderIds.add(binding.provider_id);
+      if (binding.fallback?.provider_id) aiUsedProviderIds.add(binding.fallback.provider_id);
+    }
+  }
+  const aiIdleKeyedCount = aiProviders.filter((p) => p.has_key && !aiUsedProviderIds.has(p.id)).length;
+  const aiModelsSummary = !canManageAiModels
+    ? "仅支持在电脑端主窗口修改模型与密钥"
+    : aiRegistryLoading && !aiSnapshot
+      ? "正在读取已接入服务商…"
+      : aiProviderCount === 0
+        ? "尚未接入服务商 · 添加密钥后全站共用"
+        : [
+            `已接入 ${aiProviderCount} 家服务商`,
+            `${aiKeyedCount} 家已存密钥`,
+            `${aiBoundSlotCount} 项功能在用`,
+            aiDisabledCount > 0 ? `${aiDisabledCount} 家已停用` : "",
+          ].filter(Boolean).join(" · ");
+  const aiModelsHint = !canManageAiModels
+    ? ""
+    : aiIdleKeyedCount > 0
+      ? `有 ${aiIdleKeyedCount} 家已存密钥暂未绑定功能，可在抽屉里管理或清理旧版本残留密钥`
+      : aiSnapshot?.lifecycle === "registry_active"
+        ? "统一管理密钥、模型能力，并可按需清理旧版本残留密钥"
+        : "语音中心、创作画板与加工反馈共用这里的服务商与密钥";
 
   const portSummary = systemInfo
     ? systemInfo.is_fallback
@@ -399,6 +440,34 @@ function SettingsModalBody({
         <div className="mat-modal-body">
           {/* 手机连接（电脑端：允许连接 / 配对码；手机端：连接电脑） */}
           <PhoneLinkSection canEdit={canEditOperatorSettings} onDraftChange={setPhonePinDirty} />
+
+          {/* 模型与密钥总管入口（滑出抽屉，不撑爆偏好设置弹窗） */}
+          <div className="settings-box-3" id="settings-ai-models-section">
+            <div className="settings-row" style={{ justifyContent: "space-between", alignItems: "center", marginBottom: aiModelsHint ? "6px" : 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: 1 }}>
+                <KeyRound size={16} className="settings-icon" aria-hidden="true" style={{ flex: "none" }} />
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="settings-box-9">模型与密钥</div>
+                  <div className="settings-box-10" id="settings-ai-models-summary">{aiModelsSummary}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                id="settings-open-key-manager-btn"
+                className="btn btn-ghost settings-btn"
+                style={{ display: "inline-flex", alignItems: "center", gap: "4px", flex: "none" }}
+                onClick={() => openKeyManagerDrawer()}
+              >
+                <span>{canManageAiModels ? "管理" : "查看"}</span>
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+            {aiModelsHint ? (
+              <div className="settings-box-4" id="settings-ai-models-hint" style={{ marginBottom: 0 }}>
+                {aiModelsHint}
+              </div>
+            ) : null}
+          </div>
 
           {/* 连接电脑或只读浏览器身份下系统级设置不可修改（后端同样 403 拒绝），直接隐藏 */}
           {canEditOperatorSettings && (<>

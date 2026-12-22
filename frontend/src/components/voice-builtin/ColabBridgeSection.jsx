@@ -270,7 +270,7 @@ function ColabBridgeSection({ builtin }) {
       <div className="voice-local-group">
         <div className="voice-field-head voice-colab-lead-row">
           <p className="voice-muted">
-            Colab T4 临时接管对话、看图和语音合成。关闭后恢复账本绑定和本地模型设置。
+            Colab T4 临时接管对话、看图和语音合成。关闭后恢复原有的云端与本地模型设置。
           </p>
           <button
             type="button"
@@ -473,7 +473,8 @@ function ColabBridgeSection({ builtin }) {
         </div>
         {cli.runner_step && (
           <div className="mono voice-colab-runner-step" id="voice-colab-cli-runner-step">
-            {runnerBusy ? "⏳ " : runnerState === "running" ? "✅ " : ""}
+            {runnerBusy ? <RefreshCw size={12} className="voice-spin" aria-hidden="true" /> : runnerState === "running" ? <Check size={12} aria-hidden="true" /> : null}
+            {" "}
             {cli.runner_step}
           </div>
         )}

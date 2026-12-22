@@ -374,7 +374,7 @@ export function shouldParseWithDrawTextModel(status) {
 export function validatePostParseSelectionAndReadiness(selection, status, shouldParse) {
   if (selection?.actions?.ai_edit) {
     if (!shouldParse) {
-      throw new Error("未配置「画板文本与微调」模型，暂无法解析复杂指令（请先在模型设置里配置文本模型）");
+      throw new Error("未配置「画板文本与微调」模型，暂无法解析复杂指令（请先在画板「AI 生图」顶部模型条里配置文字模型）");
     }
     throw new Error(selection.actions.ai_edit);
   }
@@ -385,7 +385,7 @@ export function validateDrawEditReadiness(status) {
   const channel = status?.draw_edit;
   if (channel?.binding_mode !== "registry_ref" || channel.readiness !== "ready") {
     throw new Error(channel?.reason || (channel?.binding_mode === "unbound"
-      ? "未绑定改图模型，请在电脑端的「账号与模型」里绑定"
-      : "改图模型不可用，请检查模型设置"));
+      ? "未绑定改图模型，请在画板「AI 生图」顶部模型条或「偏好设置 › 模型与密钥」里绑定"
+      : "改图模型不可用，请在画板「AI 生图」顶部模型条或「偏好设置 › 模型与密钥」里检查"));
   }
 }

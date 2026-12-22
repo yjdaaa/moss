@@ -1,6 +1,13 @@
 // 统一模型供应商账本（Provider Registry）前端协议元数据、纯逻辑校验与单项 API 客户端（PR-06）。
 import { deleteJson, getJson, postJson, putJson } from "./api/client.js";
-import { allowedProtocolsFromCatalog, slotAllowsFallbackFromCatalog } from "./aiCatalog.js";
+import {
+  FALLBACK_AI_CATALOG,
+  allowedProtocolsFromCatalog,
+  analyzePastedProviderUrl,
+  matchVendorByUrl,
+  slotAllowsFallbackFromCatalog,
+  suggestVendorsByKeyPrefix,
+} from "./aiCatalog.js";
 
 /** 画板云端改图（RegistryRef）的新版授权缓存前缀（含 provider_id / protocol / canonical_origin / path_prefix）。 */
 export const AI_EDIT_CONSENT_V2_PREFIX = "moss.draw.aiEditConsent.v2";
@@ -176,7 +183,24 @@ export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
 
 /** TypeSafe 官方直连默认模型内置候选（与后端刷新目录保持一致：仅用于决策槽位，不标对话/生图/音频能力）。 */
 export const TYPESAFE_BUILTIN_JEV_MODELS = Object.freeze([
-  { id: "jev-latest", display_name: "TypeSafe Jev（仅决策槽位）", detected_capabilities: [], capability_overrides: null },
+  { id: "jev-latest", display_name: "TypeSafe Jev（仅决策槽位）", detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule" },
+]);
+
+/** OpenRouter 决策槽位内置 Jev 模型候选（与 `catalog.rs` 保持一致）。 */
+export const OPENROUTER_BUILTIN_JEV_MODELS = Object.freeze([
+  { id: "typesafe/jev-1.14", display_name: "OpenRouter · Jev 1.14（决策槽位）", detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule" },
+  { id: "typesafe/jev-1.13", display_name: "OpenRouter · Jev 1.13（决策槽位）", detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule" },
+]);
+
+/** 百炼原生语音合成内置模型候选（`/compatible-mode/v1/models` 不返回原生 TTS 模型时的补齐预设，与 `catalog.rs` 保持一致）。 */
+export const DASHSCOPE_BUILTIN_TTS_MODELS = Object.freeze([
+  { id: "qwen-audio-3.1-tts-flash", display_name: "Qwen-Audio 3.1 TTS Flash（流式合成/声音克隆）", detected_capabilities: ["tts"], capability_overrides: null, provenance: "heuristic_rule" },
+  { id: "qwen-audio-3.1-tts-plus", display_name: "Qwen-Audio 3.1 TTS Plus（高表现力/声音克隆）", detected_capabilities: ["tts"], capability_overrides: null, provenance: "heuristic_rule" },
+  { id: "qwen-audio-3.0-tts-flash", display_name: "Qwen-Audio 3.0 TTS Flash（声音克隆）", detected_capabilities: ["tts"], capability_overrides: null, provenance: "heuristic_rule" },
+  { id: "qwen-audio-3.0-tts-plus", display_name: "Qwen-Audio 3.0 TTS Plus（声音克隆）", detected_capabilities: ["tts"], capability_overrides: null, provenance: "heuristic_rule" },
+  { id: "cosyvoice-v3.5-flash", display_name: "CosyVoice v3.5 Flash（声音克隆）", detected_capabilities: ["tts"], capability_overrides: null, provenance: "heuristic_rule" },
+  { id: "cosyvoice-v3.5-plus", display_name: "CosyVoice v3.5 Plus（声音克隆）", detected_capabilities: ["tts"], capability_overrides: null, provenance: "heuristic_rule" },
+  { id: "qwen3-tts-flash", display_name: "Qwen3-TTS Flash（系统音色）", detected_capabilities: ["tts"], capability_overrides: null, provenance: "heuristic_rule" },
 ]);
 
 /** 3 类语音专用协议内置静态模型预设（与 `catalog.rs` 保持一致，免发网即可直接挑选绑定）。 */
@@ -474,25 +498,102 @@ export function effectiveModelCapabilities(model) {
   return Array.isArray(model?.detected_capabilities) ? [...model.detected_capabilities] : [];
 }
 
+/** 判断模型 ID 是否属于 Jev 专用决策模型（含 `jev-latest`、`typesafe/jev-1.14` 等，永不被对话过滤误杀）。 */
+export function isJevModelId(modelId) {
+  return /(^|\/)jev[-_.]/i.test(String(modelId || "").trim());
+}
+
+/** 返回槽位对应的单项目标能力（Jev 决策槽位返回 `"jev"`；`draw_image` 在 `forEdit=true` 时返回 `"image_edit"`）。 */
+export function slotRequiredCapability(slotId, { forEdit = false } = {}) {
+  switch (slotId) {
+    case "draw_image":
+      return forEdit ? "image_edit" : "image_gen";
+    case "draw_edit":
+      return "image_edit";
+    case "draw_text":
+    case "voice_llm":
+      return "chat";
+    case "voice_vision":
+      return "vision";
+    case "voice_tts":
+      return "tts";
+    case "voice_asr":
+      return "asr";
+    case "voice_jev":
+    case "laser_feedback":
+      return "jev";
+    default:
+      return "";
+  }
+}
+
+/** 获取用途槽位对用户友好的中文名称。 */
+export function slotDisplayName(slotId) {
+  if (slotId === "draw_edit") return "画板改图";
+  const found = AI_SLOT_DEFS.find((d) => d.id === slotId);
+  return found ? found.label : String(slotId || "");
+}
+
 /**
- * 按槽位用途与有效能力对模型候选排序并标注提示（规划 §3.2）：
- * - `draw_image`（生图）：置顶 `image_gen`（兼含 `image_edit` 标「可改图」），百炼协议合并内置原生生图模型预设；
- * - `draw_image`（改图覆写 `forEdit=true`）：置顶 `image_edit`；
- * - `draw_text` / `laser_feedback`：置顶非 `reasoning` 的轻量 `chat` 模型，其次 `reasoning` 模型，其余靠后。
+ * 判定单条模型是否匹配目标用途槽位：返回 `"match" | "unknown" | "mismatch"`。
+ * - `voice_jev` / `laser_feedback`：ID 命中 `/(^|\/)jev[-_.]/i` 直接返 `"match"`（永不被 `chat` 过滤误杀）；
+ *   其余若未手工覆写且 `provenance === "unknown"` 且有效能力为空返 `"unknown"`，否则返 `"mismatch"`；
+ * - 其他槽位：用户手工 `capability_overrides` 数组严格优先；未覆写时以有效能力匹配，
+ *   若 `provenance === "unknown"` 且有效能力为空返 `"unknown"`，其余返 `"mismatch"`。
  */
-export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = {}) {
+export function slotModelMatch(slotId, model, { forEdit = false } = {}) {
+  if (!model || typeof model !== "object") return "mismatch";
+  const isJevSlot = slotId === "voice_jev" || slotId === "laser_feedback";
+  if (isJevSlot) {
+    if (isJevModelId(model.id)) return "match";
+    if (Array.isArray(model.capability_overrides)) return "mismatch";
+    const eff = effectiveModelCapabilities(model);
+    if (model.provenance === "unknown" && eff.length === 0) return "unknown";
+    return "mismatch";
+  }
+
+  const reqCap = slotRequiredCapability(slotId, { forEdit });
+  if (!reqCap) return "mismatch";
+
+  if (Array.isArray(model.capability_overrides)) {
+    return model.capability_overrides.includes(reqCap) ? "match" : "mismatch";
+  }
+  const eff = effectiveModelCapabilities(model);
+  if (eff.includes(reqCap)) return "match";
+  if (model.provenance === "unknown" && eff.length === 0) return "unknown";
+  return "mismatch";
+}
+
+function mergeSlotModelsForProvider(slotId, provider) {
   const baseModels = Array.isArray(provider?.models) ? provider.models : [];
   const merged = [];
   const seen = new Set();
-  const dashscopeImagePresets = slotId === "draw_image" && provider?.protocol === "dashscope"
-    ? new Map(DASHSCOPE_BUILTIN_IMAGE_MODELS.map((p) => [p.id, p]))
-    : null;
+
+  let enrichPresets = null;
+  let appendPresets = [];
+  if (slotId === "draw_image" && provider?.protocol === "dashscope") {
+    enrichPresets = new Map(DASHSCOPE_BUILTIN_IMAGE_MODELS.map((p) => [p.id, p]));
+    appendPresets = DASHSCOPE_BUILTIN_IMAGE_MODELS;
+  } else if (slotId === "voice_tts" && provider?.protocol === "dashscope") {
+    enrichPresets = new Map(DASHSCOPE_BUILTIN_TTS_MODELS.map((p) => [p.id, p]));
+    appendPresets = DASHSCOPE_BUILTIN_TTS_MODELS;
+  } else if ((slotId === "laser_feedback" || slotId === "voice_jev") && provider?.protocol === "typesafe") {
+    appendPresets = TYPESAFE_BUILTIN_JEV_MODELS;
+  } else if ((slotId === "laser_feedback" || slotId === "voice_jev") && provider?.protocol === "openrouter") {
+    appendPresets = OPENROUTER_BUILTIN_JEV_MODELS;
+  } else if (slotId === "voice_asr" && provider?.protocol === "doubao_ws") {
+    appendPresets = DOUBAO_BUILTIN_ASR_MODELS;
+  } else if (slotId === "voice_tts") {
+    if (provider?.protocol === "doubao_ws") appendPresets = DOUBAO_BUILTIN_TTS_MODELS;
+    else if (provider?.protocol === "edge_tts") appendPresets = EDGE_TTS_BUILTIN_MODELS;
+    else if (provider?.protocol === "gpt_sovits") appendPresets = GPT_SOVITS_BUILTIN_MODELS;
+  }
 
   for (const m of baseModels) {
     if (m?.id && !seen.has(m.id)) {
       seen.add(m.id);
-      const preset = dashscopeImagePresets?.get(m.id);
-      // 远端列表未手工覆写能力时，补齐内置预设已标注的能力（如 image_edit / image_gen），保留手工 capability_overrides 优先
+      const preset = enrichPresets?.get(m.id);
+      // 远端列表未手工覆写能力时，补齐内置预设已标注的能力（如 image_edit / image_gen / tts），保留手工 capability_overrides 优先
       if (preset && !Array.isArray(m.capability_overrides)) {
         const baseCaps = Array.isArray(m.detected_capabilities) ? m.detected_capabilities : [];
         const mergedCaps = [...new Set([...baseCaps, ...preset.detected_capabilities])];
@@ -506,87 +607,321 @@ export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = 
       }
     }
   }
-  if (dashscopeImagePresets) {
-    for (const preset of DASHSCOPE_BUILTIN_IMAGE_MODELS) {
-      if (!seen.has(preset.id)) {
-        seen.add(preset.id);
-        merged.push(preset);
-      }
-    }
-  }
-  if ((slotId === "laser_feedback" || slotId === "voice_jev") && provider?.protocol === "typesafe") {
-    for (const preset of TYPESAFE_BUILTIN_JEV_MODELS) {
-      if (!seen.has(preset.id)) {
-        seen.add(preset.id);
-        merged.push(preset);
-      }
-    }
-  }
-  if (slotId === "voice_asr" && provider?.protocol === "doubao_ws") {
-    for (const preset of DOUBAO_BUILTIN_ASR_MODELS) {
-      if (!seen.has(preset.id)) {
-        seen.add(preset.id);
-        merged.push(preset);
-      }
-    }
-  }
-  if (slotId === "voice_tts") {
-    const voicePresets =
-      provider?.protocol === "doubao_ws"
-        ? DOUBAO_BUILTIN_TTS_MODELS
-        : provider?.protocol === "edge_tts"
-          ? EDGE_TTS_BUILTIN_MODELS
-          : provider?.protocol === "gpt_sovits"
-            ? GPT_SOVITS_BUILTIN_MODELS
-            : [];
-    for (const preset of voicePresets) {
-      if (!seen.has(preset.id)) {
-        seen.add(preset.id);
-        merged.push(preset);
-      }
+  for (const preset of appendPresets) {
+    if (!seen.has(preset.id)) {
+      seen.add(preset.id);
+      merged.push(preset);
     }
   }
 
   // 豆包同一账号同时涵盖 ASR 与 TTS 资源 ID，在对应槽位过滤掉仅声明另一方向的静态条目以免误选
-  const filteredMerged = provider?.protocol === "doubao_ws" && (slotId === "voice_asr" || slotId === "voice_tts")
-    ? merged.filter((m) => {
+  if (provider?.protocol === "doubao_ws" && (slotId === "voice_asr" || slotId === "voice_tts")) {
+    return merged.filter((m) => {
       const caps = effectiveModelCapabilities(m);
       if (caps.length === 0) return true;
       return slotId === "voice_asr" ? caps.includes("asr") : caps.includes("tts");
-    })
-    : merged;
+    });
+  }
+  return merged;
+}
 
-  const score = (model) => {
-    const caps = new Set(effectiveModelCapabilities(model));
-    if (slotId === "draw_image") {
-      if (forEdit) {
-        if (caps.has("image_edit")) return 0;
-        if (caps.has("image_gen")) return 1;
-        return 2;
-      }
-      if (caps.has("image_gen") && caps.has("image_edit")) return 0;
+function slotModelSortScore(slotId, model, { forEdit = false } = {}) {
+  const caps = new Set(effectiveModelCapabilities(model));
+  if (slotId === "draw_image" || slotId === "draw_edit") {
+    if (forEdit || slotId === "draw_edit") {
+      if (caps.has("image_edit")) return 0;
       if (caps.has("image_gen")) return 1;
-      if (caps.has("image_edit")) return 2;
-      return 3;
-    }
-    if (slotId === "voice_vision") {
-      if (caps.has("vision")) return 0;
-      if (caps.has("chat")) return 1;
       return 2;
     }
-    if (slotId === "voice_tts") {
-      if (caps.has("tts")) return 0;
-      return 1;
-    }
-    if (slotId === "voice_asr") {
-      if (caps.has("asr")) return 0;
-      return 1;
-    }
-    if (caps.has("chat") && !caps.has("reasoning")) return 0;
-    if (caps.has("chat")) return 1;
-    if (caps.has("reasoning")) return 2;
+    if (caps.has("image_gen") && caps.has("image_edit")) return 0;
+    if (caps.has("image_gen")) return 1;
+    if (caps.has("image_edit")) return 2;
     return 3;
+  }
+  if (slotId === "voice_vision") {
+    if (caps.has("vision")) return 0;
+    if (caps.has("chat")) return 1;
+    return 2;
+  }
+  if (slotId === "voice_tts") {
+    if (caps.has("tts")) return 0;
+    return 1;
+  }
+  if (slotId === "voice_asr") {
+    if (caps.has("asr")) return 0;
+    return 1;
+  }
+  if (slotId === "voice_jev" || slotId === "laser_feedback") {
+    if (isJevModelId(model.id)) return 0;
+    if (caps.has("chat") && !caps.has("reasoning")) return 1;
+    if (caps.has("chat")) return 2;
+    return 3;
+  }
+  if (caps.has("chat") && !caps.has("reasoning")) return 0;
+  if (caps.has("chat")) return 1;
+  if (caps.has("reasoning")) return 2;
+  return 3;
+}
+
+/**
+ * 基于合并内置预设后的模型列表，按 `slotModelMatch` 与搜索词拆分为 `{ matched, unknown, hidden, total }`。
+ * 豆包自动隔离 ASR / TTS；`matched` 内按槽位偏好排序。
+ */
+export function partitionSlotModels(slotId, provider, { forEdit = false, query = "" } = {}) {
+  if (!provider || typeof provider !== "object") {
+    return { matched: [], unknown: [], hidden: [], total: 0 };
+  }
+  const merged = mergeSlotModelsForProvider(slotId, provider);
+  const needle = String(query || "").trim().toLowerCase();
+  const filtered = needle
+    ? merged.filter((m) => (
+      String(m.id || "").toLowerCase().includes(needle)
+      || String(m.display_name || "").toLowerCase().includes(needle)
+    ))
+    : merged;
+
+  const matchedIndexed = [];
+  const unknown = [];
+  const hidden = [];
+
+  for (let idx = 0; idx < filtered.length; idx += 1) {
+    const model = filtered[idx];
+    const verdict = slotModelMatch(slotId, model, { forEdit });
+    if (verdict === "match") {
+      matchedIndexed.push({ model, score: slotModelSortScore(slotId, model, { forEdit }), idx });
+    } else if (verdict === "unknown") {
+      unknown.push(model);
+    } else {
+      hidden.push(model);
+    }
+  }
+
+  matchedIndexed.sort((a, b) => (a.score - b.score) || (a.idx - b.idx));
+  const matched = matchedIndexed.map((item) => item.model);
+  return {
+    matched,
+    unknown,
+    hidden,
+    total: matched.length + unknown.length + hidden.length,
   };
+}
+
+const TOKEN_PLAN_CHAT_ONLY_SLOTS = new Set(["voice_llm", "draw_text"]);
+
+/** 判断是否为阿里云百炼 Token Plan 套餐密钥（`sk-sp-` 前缀，仅支持文本对话）。 */
+export function isDashscopeTokenPlanKey(rawKey) {
+  return typeof rawKey === "string" && /^sk-sp-/i.test(rawKey.trim());
+}
+
+/**
+ * 校验阿里云百炼 `sk-sp-` 套餐密钥是否与指定槽位集合冲突；
+ * 若包含任一非对话槽位（如生图、视觉、语音合成/识别、Jev），返回明确中文提示，否则返回空串。
+ */
+export function dashscopeTokenPlanKeyError(rawKey, slotOrSlots) {
+  if (!isDashscopeTokenPlanKey(rawKey)) return "";
+  const list = Array.isArray(slotOrSlots)
+    ? slotOrSlots
+    : (slotOrSlots ? [slotOrSlots] : []);
+  const blocked = [];
+  const seen = new Set();
+  for (const s of list) {
+    const id = String(s || "").trim();
+    if (!id || TOKEN_PLAN_CHAT_ONLY_SLOTS.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    blocked.push(slotDisplayName(id));
+  }
+  if (blocked.length === 0) return "";
+  return `这是阿里云百炼 Token Plan 套餐密钥（sk-sp-），仅支持文本对话，不能用于「${blocked.join(" / ")}」；请改用百炼按量计费 API Key。`;
+}
+
+function normalizeTargetVendorId(rawVendorId) {
+  const id = String(rawVendorId || "").trim();
+  if (!id) return "";
+  if (id === "gemini_native") return "gemini";
+  if (id === "doubao_ws") return "doubao";
+  return id;
+}
+
+/** 推导已保存供应商对应的目录厂商 ID（兼容历史未显式落库 `vendor_id` 的旧记录）。 */
+export function resolveProviderVendorId(provider, catalog = null) {
+  if (!provider || typeof provider !== "object") return "";
+  if (typeof provider.vendor_id === "string" && provider.vendor_id.trim()) {
+    return normalizeTargetVendorId(provider.vendor_id);
+  }
+  const effectiveCatalog = Array.isArray(catalog?.vendors) ? catalog : FALLBACK_AI_CATALOG;
+  const hit = provider.base_url ? matchVendorByUrl(effectiveCatalog, provider.base_url) : null;
+  if (hit?.vendor?.id) return hit.vendor.id;
+  switch (provider.protocol) {
+    case "openrouter":
+      return "openrouter";
+    case "typesafe":
+      return "typesafe";
+    case "dashscope":
+      return "dashscope";
+    case "gemini_native":
+      return "gemini";
+    case "doubao_ws":
+      return "doubao";
+    case "edge_tts":
+      return "edge_tts";
+    case "gpt_sovits":
+      return "gpt_sovits";
+    case "local_gateway":
+      return provider.gateway_preset || "custom_loopback";
+    case "openai_compat":
+    default:
+      return "custom_openai_compat";
+  }
+}
+
+/**
+ * 纯离线基于 `suggestVendorsByKeyPrefix` 检测跨厂商密钥前缀误贴（零联网、零日志）。
+ * - 当输入明显属于别家唯一前缀（如在百炼里贴 `sk-or-` / `AIza` / `sk-proj-`）时返回
+ *   `{ suggestedVendorId, suggestedVendorName }`；
+ * - 可选第 4 参数 `slotOrSlots`：当目标为百炼且粘贴了 `sk-sp-` 套餐密钥、同时涉及非对话槽位时，
+ *   返回 `{ suggestedVendorId: "dashscope", suggestedVendorName, tokenPlanBlocked: true, message }`；
+ * - 其余情况（匹配、通用 `sk-` 前缀、自定义中转或过短）返回 `null`。
+ */
+export function detectKeyVendorMismatch(rawKey, targetVendorId, catalog = null, slotOrSlots = null) {
+  const target = normalizeTargetVendorId(targetVendorId);
+  const effectiveCatalog = Array.isArray(catalog?.vendors) ? catalog : FALLBACK_AI_CATALOG;
+
+  if (target && target !== "custom_openai_compat") {
+    const suggested = suggestVendorsByKeyPrefix(effectiveCatalog, rawKey).filter((v) => v?.id);
+    if (suggested.length === 1 && suggested[0].id !== target) {
+      return {
+        suggestedVendorId: suggested[0].id,
+        suggestedVendorName: suggested[0].name || suggested[0].id,
+      };
+    }
+  }
+
+  if (slotOrSlots) {
+    const tokenPlanMsg = dashscopeTokenPlanKeyError(rawKey, slotOrSlots);
+    if (tokenPlanMsg) {
+      const dsVendor = effectiveCatalog.vendors.find((v) => v?.id === "dashscope");
+      return {
+        suggestedVendorId: "dashscope",
+        suggestedVendorName: dsVendor?.name || "阿里云百炼 DashScope",
+        tokenPlanBlocked: true,
+        message: tokenPlanMsg,
+      };
+    }
+  }
+
+  return null;
+}
+
+function isPrivateOrLoopbackHostForCustomHttps(hostname) {
+  const clean = String(hostname || "").trim().replace(/^\[|\]$/g, "").toLowerCase();
+  if (!clean) return true;
+  if (
+    clean === "localhost"
+    || clean === "127.0.0.1"
+    || clean === "::1"
+    || clean === "::"
+    || clean === "0.0.0.0"
+    || clean.endsWith(".localhost")
+    || clean.endsWith(".local")
+  ) {
+    return true;
+  }
+  const v4 = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const parts = v4.slice(1).map(Number);
+    if (parts.some((n) => n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    return (
+      a === 0
+      || a === 10
+      || a === 127
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 169 && b === 254)
+      || (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  if (clean.includes(":")) {
+    return /^f[cd][0-9a-f]{2}:/.test(clean) || /^fe[89ab][0-9a-f]:/.test(clean) || clean.startsWith("::ffff:127.") || clean.startsWith("::ffff:10.") || clean.startsWith("::ffff:192.168.");
+  }
+  return !clean.includes(".");
+}
+
+/**
+ * 校验「自定义 HTTPS 兼容地址」输入：严格拦截明文 HTTP、WS 及本机/内网 IP，并提示改走本机网关。
+ */
+export function validateCustomHttpsProviderUrl(rawUrl, catalog = null) {
+  const raw = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!raw) return { ok: false, empty: true, error: "", baseUrl: "", dashscopeSuggestion: null };
+  const effectiveCatalog = Array.isArray(catalog?.vendors) ? catalog : FALLBACK_AI_CATALOG;
+  const baseCheck = analyzePastedProviderUrl(effectiveCatalog, raw);
+  if (!baseCheck.ok) {
+    return {
+      ok: false,
+      empty: false,
+      error: baseCheck.error || "地址格式无效，请输入公网 https:// 地址。",
+      baseUrl: "",
+      dashscopeSuggestion: null,
+    };
+  }
+  let parsed;
+  try {
+    parsed = new URL(baseCheck.base_url);
+  } catch {
+    return { ok: false, empty: false, error: "地址格式无效，请检查后重试。", baseUrl: "", dashscopeSuggestion: null };
+  }
+  if (parsed.protocol !== "https:") {
+    return {
+      ok: false,
+      empty: false,
+      error: "自定义兼容地址只支持公网 https://；本机或局域网服务请改选「本机网关」。",
+      baseUrl: "",
+      dashscopeSuggestion: null,
+    };
+  }
+  if (isPrivateOrLoopbackHostForCustomHttps(parsed.hostname)) {
+    return {
+      ok: false,
+      empty: false,
+      error: "自定义兼容地址不允许指向本机或内网 IP；本机服务请改选「本机网关」。",
+      baseUrl: "",
+      dashscopeSuggestion: null,
+    };
+  }
+  return {
+    ok: true,
+    empty: false,
+    error: "",
+    baseUrl: baseCheck.base_url,
+    dashscopeSuggestion: suggestDashscopeProtocolForDraft({ protocol: "openai_compat", base_url: baseCheck.base_url }),
+  };
+}
+
+/** 返回某个供应商当前正在被哪些业务槽位（含单层备用）使用。 */
+export function providerUsedSlots(snapshot, providerId) {
+  if (!providerId || !snapshot?.slots || typeof snapshot.slots !== "object") return [];
+  const used = [];
+  for (const def of AI_SLOT_DEFS) {
+    const binding = snapshot.slots[def.id];
+    if (!binding || binding.mode !== "registry_ref") continue;
+    if (binding.provider_id === providerId) {
+      used.push({ slotId: def.id, label: def.label, isFallback: false });
+    }
+    if (binding.fallback?.provider_id === providerId) {
+      used.push({ slotId: def.id, label: `${def.label}（备用）`, isFallback: true });
+    }
+  }
+  return used;
+}
+
+/**
+ * 按槽位用途与有效能力对模型候选排序并标注提示（规划 §3.2）：
+ * - `draw_image`（生图）：置顶 `image_gen`（兼含 `image_edit` 标「可改图」），百炼协议合并内置原生生图模型预设；
+ * - `draw_image`（改图覆写 `forEdit=true`）：置顶 `image_edit`；
+ * - `draw_text` / `laser_feedback`：置顶非 `reasoning` 的轻量 `chat` 模型，其次 `reasoning` 模型，其余靠后。
+ */
+export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = {}) {
+  const filteredMerged = mergeSlotModelsForProvider(slotId, provider);
 
   return filteredMerged
     .map((model, idx) => {
@@ -608,7 +943,7 @@ export function rankSlotModelCandidates(slotId, provider, { forEdit = false } = 
       }
       const baseLabel = model.display_name || model.id;
       const label = tags.length ? `${baseLabel}（${tags.join(" / ")}）` : baseLabel;
-      return { id: model.id, label, score: score(model), idx };
+      return { id: model.id, label, score: slotModelSortScore(slotId, model, { forEdit }), idx };
     })
     .sort((a, b) => (a.score - b.score) || (a.idx - b.idx))
     .map(({ id, label }) => ({ id, label }));

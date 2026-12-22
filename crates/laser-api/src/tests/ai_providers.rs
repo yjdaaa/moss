@@ -4005,3 +4005,217 @@ fn voice_only_protocols_rejected_in_http_test_draw_slots_and_decision_slots() {
         "3 个语音协议在全部越界与 HTTP 探测路径上必须严格 0 次触网"
     );
 }
+
+#[test]
+fn http_ai_providers_expose_safe_key_hint_omit_when_cleared_and_remain_untraced() {
+    let (dir, service) = build_test_service();
+    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert("process_trace_enabled".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    if let Some(trace) = service.process_trace() {
+        trace.invalidate();
+    }
+
+    let raw_or_key = concat!("sk-or-", "v1-http-secret-payload-9f2c");
+    let rotated_or_key = concat!("sk-or-", "v1-http-rotated-secret-4a8d");
+    let raw_doubao_key = "66554433:doubao-http-secret-token-7788";
+    let raw_short_key = "tok-short11";
+
+    // 1) POST /api/ai/providers：长密钥返回安全头尾 key_hint，绝不含明文
+    let (st1, created_or) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "OpenRouter 主账号",
+            "protocol": "openrouter",
+            "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1",
+            "key_requirement": "required",
+            "api_key": raw_or_key,
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st1, 200, "{created_or}");
+    assert_eq!(created_or["result"]["data"]["has_key"], true);
+    assert_eq!(created_or["result"]["data"]["key_hint"], "sk-or-••••9f2c");
+    assert!(!created_or.to_string().contains(raw_or_key));
+    let or_id = created_or["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rev1 = created_or["result"]["registry_revision"].as_u64().unwrap();
+
+    // 2) POST /api/ai/providers：豆包旧版 APPID:Token 隐藏开头 APPID
+    let (st2, created_db) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "豆包语音",
+            "protocol": "doubao_ws",
+            "enabled": true,
+            "base_url": "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            "key_requirement": "required",
+            "api_key": raw_doubao_key,
+            "expected_registry_revision": rev1
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st2, 200, "{created_db}");
+    assert_eq!(created_db["result"]["data"]["has_key"], true);
+    assert_eq!(created_db["result"]["data"]["key_hint"], "••••7788");
+    let created_db_str = created_db.to_string();
+    assert!(!created_db_str.contains(raw_doubao_key));
+    assert!(!created_db_str.contains("66554433"));
+    let rev2 = created_db["result"]["registry_revision"].as_u64().unwrap();
+
+    // 3) POST /api/ai/providers：短密钥返回 ••••（后续用于测试清空密钥后省略 key_hint）
+    let (st3, created_gw) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "本机网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "ollama",
+            "enabled": true,
+            "base_url": "http://127.0.0.1:11434/v1",
+            "key_requirement": "optional",
+            "api_key": raw_short_key,
+            "expected_registry_revision": rev2
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st3, 200, "{created_gw}");
+    assert_eq!(created_gw["result"]["data"]["has_key"], true);
+    assert_eq!(created_gw["result"]["data"]["key_hint"], "••••");
+    assert!(!created_gw.to_string().contains(raw_short_key));
+    let gw_id = created_gw["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let rev3 = created_gw["result"]["registry_revision"].as_u64().unwrap();
+
+    // 4) PUT /api/ai/providers/{id}：轮换密钥更新 key_hint；清空密钥后省略 key_hint
+    let (st_rot, rot_body) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{or_id}"),
+        &json!({
+            "name": "OpenRouter 主账号",
+            "protocol": "openrouter",
+            "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1",
+            "key_requirement": "required",
+            "key_action": {"action": "set", "value": rotated_or_key},
+            "expected_registry_revision": rev3
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_rot, 200, "{rot_body}");
+    assert_eq!(rot_body["result"]["data"]["has_key"], true);
+    assert_eq!(rot_body["result"]["data"]["key_hint"], "sk-or-••••4a8d");
+    assert!(!rot_body.to_string().contains(rotated_or_key));
+    assert!(!rot_body.to_string().contains("9f2c"));
+    let rev4 = rot_body["result"]["registry_revision"].as_u64().unwrap();
+
+    let (st_clr, clr_body) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{gw_id}"),
+        &json!({
+            "name": "本机网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "ollama",
+            "enabled": true,
+            "base_url": "http://127.0.0.1:11434/v1",
+            "key_requirement": "optional",
+            "key_action": {"action": "clear"},
+            "expected_registry_revision": rev4
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_clr, 200, "{clr_body}");
+    assert_eq!(clr_body["result"]["data"]["has_key"], false);
+    assert!(
+        clr_body["result"]["data"].get("key_hint").is_none(),
+        "清空密钥后 PUT 响应必须省略 key_hint: {clr_body}"
+    );
+
+    // 5) GET /api/ai/providers 与 GET /api/ai/readiness 核验
+    let (st_get, snap_body) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_get, 200, "{snap_body}");
+    let snap_raw = snap_body.to_string();
+    for forbidden in [
+        raw_or_key,
+        rotated_or_key,
+        raw_doubao_key,
+        "66554433",
+        raw_short_key,
+    ] {
+        assert!(
+            !snap_raw.contains(forbidden),
+            "GET /api/ai/providers 泄露敏感片段 {forbidden}: {snap_raw}"
+        );
+    }
+    let providers = snap_body["result"]["providers"].as_array().unwrap();
+    let or_view = providers.iter().find(|p| p["id"] == or_id).unwrap();
+    assert_eq!(or_view["has_key"], true);
+    assert_eq!(or_view["key_hint"], "sk-or-••••4a8d");
+    let gw_view = providers.iter().find(|p| p["id"] == gw_id).unwrap();
+    assert_eq!(gw_view["has_key"], false);
+    assert!(
+        gw_view.get("key_hint").is_none(),
+        "GET /api/ai/providers 无密钥条目必须省略 key_hint: {gw_view}"
+    );
+
+    let (st_ready, ready_body) = service.dispatch_json(
+        "GET",
+        "/api/ai/readiness",
+        &Value::Null,
+        CallerContext::Loopback,
+    );
+    assert_eq!(st_ready, 200, "{ready_body}");
+    assert!(!ready_body.to_string().contains("key_hint"));
+    assert!(!ready_body.to_string().contains("4a8d"));
+
+    // 6) ProcessTrace 零留痕核验（对照请求证明落盘非空）
+    let (st_ctrl, _) = service.dispatch_json(
+        "POST",
+        "/api/text-origin",
+        &json!({"origin": "lower_left"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ctrl, 200);
+    if let Some(trace) = service.process_trace() {
+        trace.flush();
+    }
+    let trace_files = walk_files(&dir.path().join("logs").join("process-trace"));
+    assert!(!trace_files.is_empty());
+    let mut saw_ctrl = false;
+    for f in trace_files {
+        let text = std::fs::read_to_string(&f).unwrap_or_default();
+        if text.contains("/api/text-origin") {
+            saw_ctrl = true;
+        }
+        for forbidden in [
+            "/api/ai/providers",
+            raw_or_key,
+            rotated_or_key,
+            raw_doubao_key,
+            raw_short_key,
+            "sk-or-••••4a8d",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "ProcessTrace {f:?} 不应包含 {forbidden}"
+            );
+        }
+    }
+    assert!(saw_ctrl);
+}

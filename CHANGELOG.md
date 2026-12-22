@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 落地双层分工原地模型配置、按能力真筛选、`key_hint` 头尾掩码与紧凑 Neon 语音中心（n242 / r123）
+
+- **现象**：配语音或加工反馈模型需跨页跳去画板「AI 生图」弹窗操作 12 步；模型下拉仅排序不按勾选能力筛选；原地换密钥需进抽屉且无法辨识已存密钥；语音中心「一键套用方案」占位过高、「本地模型与磁盘」彩色进度条过亮与框套框失衡。
+- **根因与修复**：后端 `RegistryProviderView` 新增只读脱敏 `key_hint`（`<12` 字符返 `••••`、豆包旧格式隐藏 APPID、绝不返明文、`readiness` 不含）；前端删除旧画板「账号与模型」页签及 `aiRegistryFocus.js`/`DrawAiSettingsPanel.jsx`/`AiProviderRegistryPanel.jsx`，落地 `InlineSlotConfigurator`、`KeyManagerDrawer` 与 `aiRegistryStore`（语音 5 路、画板 AI 生图顶栏、加工反馈原地选厂商/一行换密/按能力真筛选与原地改 8 项能力，偏好设置增「模型与密钥」入口）；语音中心「一键套用方案」改紧凑条，`LocalModelsGroup` 改 5px 冷色细容量条与单行下载源；同步文档及 `n242`/`r123`。
+- **验证**：`verify.mjs --finish` 一次全绿（**215.0s**：分层/目录与单鉴权头/规范检查/脚本单测 **180/180**/`rustfmt`/全工作区 `clippy -D warnings` 17.8s/`nextest` **2,558/2,558**（85.9s）/ESLint 0 错/前端单测 **817/817**/浏览器 **27/27**（66.6s）/构建 2.5s/release `moss-host` 12.1s/E2E **41/41**（16.8s）/桌面快更 31.4s，签后 `moss-desktop` SHA-256 `8f759356…`）；Opus R2 终审签收（0 Critical/Important/Nit）。`SettingsModal.jsx` Android 分支待 CI（`partial`）；真实云端供应商未联网实测（`unverified`）。
+- **关联**：`crates/laser-runtime/src/provider_registry/{mod,storage}.rs`、`frontend/src/{aiProviders,aiRegistryStore,main,styles}.js`、`frontend/src/components/ai/{InlineSlotConfigurator,KeyManagerDrawer}.jsx`、`frontend/src/components/{SettingsModal,JevSettingsSection,VoiceBuiltinCard,VoiceVisionCard}.jsx`、`frontend/src/components/draw/AiGenerateModal.jsx`、`frontend/src/components/voice-builtin/{SchemeCardsSection,BuiltinModelGroups,BuiltinModelGroup,BuiltinJevGroup,LocalModelsGroup}.jsx`、`docs/developer/{safety,api-contracts,frontend-behavior}.md`。
+
 ### 新增 `worktree-setup.mjs` CoW 缓存预热脚本，加固 `verify.mjs` 工作树隔离锁、快更保护与双时间点 SHA-256 验证回执
 
 - **现象**：新建 git linked worktree 冷编译落盘数十 GB 且缺少 `frontend/dist` 导致 `laser-api`（`RustEmbed`）单测直接失败；`verify.mjs --finish` 在 linked worktree 下会覆盖本机正式版桌面安装，且整机无差别扫描 `ps` 使多工作树构建互相误杀；缺少机器可验的防篡改验证回执。

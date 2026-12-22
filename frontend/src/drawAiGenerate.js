@@ -43,7 +43,7 @@ export function drawAiReadiness(status, presetId) {
     : READINESS_LABELS[channel?.readiness] || "模型不可用");
   return {
     ready: false,
-    reason: status.can_edit ? `${missing}，请检查「模型设置」` : `${missing}，请在电脑端的创作画板里配置`,
+    reason: status.can_edit ? `${missing}，请在「AI 生图」顶部模型条里选型` : `${missing}，请在电脑端的创作画板里配置`,
     openSettings: Boolean(status.can_edit),
   };
 }
@@ -53,7 +53,7 @@ export function drawAiErrorMessage(res) {
   const data = res?.data || {};
   if (typeof data.result === "string" && data.result) return data.result;
   if (res?.status === 409 && data.detail?.error_code === "draw_ai_not_configured") {
-    return "未绑定模型，请在电脑端的「账号与模型」里绑定";
+    return "未绑定模型，请在画板「AI 生图」顶部模型条或「偏好设置 › 模型与密钥」里绑定";
   }
   return res?.status ? `HTTP ${res.status}` : "请求失败";
 }

@@ -60,7 +60,7 @@ import { installErrorReporter } from "./errorReport.js";
 import { isVoiceCenterAvailable } from "./voiceApi.js";
 import { cameraPageAvailable } from "./cameraState.js";
 import { requestVoiceGoto } from "./voiceFocus.js";
-import { AI_REGISTRY_GOTO_EVENT } from "./aiRegistryFocus.js";
+import { KeyManagerDrawer } from "./components/ai/KeyManagerDrawer.jsx";
 import { AlertStack } from "./components/AlertStack.jsx";
 import { dismissOnAction, visibleAlerts } from "./alertsState.js";
 import { useAlerts } from "./useAlerts.js";
@@ -174,6 +174,10 @@ function App() {
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showCloseModal, setShowCloseModal] = useState(false);
+  const [drawAiSlotJump, setDrawAiSlotJump] = useState(null);
+  const clearDrawAiSlotJump = useCallback(() => setDrawAiSlotJump(null), []);
+  const voiceStatusRef = useRef(voiceStatus);
+  voiceStatusRef.current = voiceStatus;
   const startupProbeRef = useRef({ done: false, cancelled: false, timer: null });
   const lastVerifiedCapsSigRef = useRef("");
   const connectionStatusRef = useRef(connectionStatus);
@@ -831,14 +835,51 @@ function App() {
       navigateToRef.current("/voice");
     }
   }, []);
-  useEffect(() => {
-    const onRegistryGoto = () => {
-      // 不在这里消费 sessionStorage，留给 DrawPage 挂载/监听时读取对应槽位并打开弹窗
+  const handleJumpToSlot = useCallback((slotId) => {
+    if (!slotId) return;
+    setShowSettingsModal(false);
+    if (slotId === "draw_image" || slotId === "draw_text") {
+      setDrawAiSlotJump({ slotId, nonce: Date.now() });
       navigateToRef.current("/draw");
-    };
-    window.addEventListener(AI_REGISTRY_GOTO_EVENT, onRegistryGoto);
-    return () => window.removeEventListener(AI_REGISTRY_GOTO_EVENT, onRegistryGoto);
-  }, []);
+      return;
+    }
+    if (slotId === "laser_feedback") {
+      if (voiceEnabled) {
+        const isOfficial = voiceStatusRef.current?.mode === "official";
+        requestVoiceGoto(
+          isOfficial
+            ? { tab: "service", group: "official-jev" }
+            : { tab: "models", group: "builtin-model-jev" },
+        );
+        navigateToRef.current("/voice");
+      } else {
+        writeFoldOpen("settings-jev", true);
+        setShowSettingsModal(true);
+        requestAnimationFrame(() => {
+          document.getElementById("settings-jev")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      }
+      return;
+    }
+    if (voiceEnabled) {
+      const voiceSlotGroupMap = {
+        voice_asr: "builtin-model-asr",
+        voice_llm: "builtin-model-llm",
+        voice_tts: "builtin-model-tts",
+        voice_vision: "vision",
+        voice_jev: "builtin-model-jev",
+      };
+      const group = voiceSlotGroupMap[slotId];
+      if (group) {
+        requestVoiceGoto({ tab: "models", group });
+        navigateToRef.current("/voice");
+      }
+    }
+  }, [voiceEnabled]);
+  const isDesktopWritable =
+    hasDesktopSession()
+    && !isReadOnlyReferenceClient()
+    && dryRunStatus?.can_edit_operator_settings !== false;
   const { stack: alertStack, dismiss: dismissAlertItem } = useAlerts({
     voiceEnabled,
     approvalSig: uiPollHints.pendingApprovalSig,
@@ -974,6 +1015,8 @@ function App() {
                 onOpenConnection={openConnectionModal}
                 activeJobs={activeJobs}
                 dryRunStatus={dryRunStatus}
+                aiSlotJump={drawAiSlotJump}
+                onAiSlotJumpHandled={clearDrawAiSlotJump}
               />
             </Suspense>
           </div>
@@ -1099,6 +1142,11 @@ function App() {
               }
             : null
         }
+      />
+
+      <KeyManagerDrawer
+        disabled={!isDesktopWritable}
+        onJumpToSlot={handleJumpToSlot}
       />
 
       <CloseConfirmModal

@@ -76,7 +76,6 @@ import { useDrawDrawer } from "../components/draw/useDrawDrawer.js";
 import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
 import { useDrawScenePersistence } from "../components/draw/useDrawScenePersistence.js";
 import { AiGenerateModal } from "../components/draw/AiGenerateModal.jsx";
-import { AI_REGISTRY_GOTO_EVENT, parseAiRegistryGoto, takeAiRegistryGoto } from "../aiRegistryFocus.js";
 import {
   canvasSizeFromMm,
   DRAW_AI_LAYER_LABELS,
@@ -141,6 +140,8 @@ export function DrawPage({
   onOpenConnection = null,
   activeJobs = [],
   dryRunStatus = null,
+  aiSlotJump = null,
+  onAiSlotJumpHandled = null,
 }) {
   // r49：关掉 MOSS 再打开也接着画——上次的画布（含插入的图片，超量时只存图形）从本机存储恢复
   const [initialScene] = useState(() => parseDrawScene(readStored(safeBrowserStorage(), DRAW_SCENE_KEY)));
@@ -357,20 +358,12 @@ export function DrawPage({
   const vectorRasterFallback = !hasAssignedLayers && drawMode === "vector" && hasSceneImages;
   const engraveLayerStyle = resolveEngraveLayerVectorStyle(form.vector_style);
   const [aiGenerateOpen, setAiGenerateOpen] = useState(false);
-  const [aiRegistryLaunch, setAiRegistryLaunch] = useState(null);
 
-  // 语音中心等页面的「去修改 ↗」跳转：打开 AI 生图弹窗并直达「账号与模型」对应功能行
+  // 全局「模型与密钥」抽屉点击画板槽位时打开 AI 生图并展开对应原地配置区
   useEffect(() => {
-    const consume = (event) => {
-      const target = takeAiRegistryGoto() || parseAiRegistryGoto(event?.detail);
-      if (!target) return;
-      setAiRegistryLaunch({ ...target, nonce: Date.now() });
-      setAiGenerateOpen(true);
-    };
-    consume();
-    window.addEventListener(AI_REGISTRY_GOTO_EVENT, consume);
-    return () => window.removeEventListener(AI_REGISTRY_GOTO_EVENT, consume);
-  }, []);
+    if (!aiSlotJump?.slotId) return;
+    setAiGenerateOpen(true);
+  }, [aiSlotJump?.slotId, aiSlotJump?.nonce]);
   const {
     materialLibrary,
     materialMode,
@@ -1911,7 +1904,7 @@ export function DrawPage({
         open={aiGenerateOpen}
         onClose={() => {
           setAiGenerateOpen(false);
-          setAiRegistryLaunch(null);
+          onAiSlotJumpHandled?.();
         }}
         workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
         rasterPxPerMm={effectiveDrawAiRasterPxPerMm({
@@ -1920,10 +1913,8 @@ export function DrawPage({
             : recPixelSizeMm,
           lineIntervalScale: form.line_interval_scale,
         })}
-        initialTab={aiRegistryLaunch ? "registry" : undefined}
-        initialRegistryView={aiRegistryLaunch?.view || "accounts"}
-        initialFocusSlot={aiRegistryLaunch?.slot || ""}
-        registryLaunchNonce={aiRegistryLaunch?.nonce || 0}
+        initialConfigSlot={aiSlotJump?.slotId || ""}
+        configSlotNonce={aiSlotJump?.nonce || 0}
         onPlace={placeAiResult}
       />
 

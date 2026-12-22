@@ -812,8 +812,8 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
     },
   };
   // 默认三项均走云端、判停走内置能量判停；tts 虽然当前选中的 kokoro 未安装，但同类别 kokoro_v11 已安装
-  assert.equal(builtinSectionSourceView("llm", status).activeText, "账本 · qwen-max");
-  assert.equal(builtinSectionSourceView("asr", status).activeText, "账本 · FunAudioLLM/SenseVoiceSmall");
+  assert.equal(builtinSectionSourceView("llm", status).activeText, "云端 · qwen-max");
+  assert.equal(builtinSectionSourceView("asr", status).activeText, "云端 · FunAudioLLM/SenseVoiceSmall");
   const vadEnergyView = builtinSectionSourceView("vad", status);
   assert.equal(vadEnergyView.source, "energy");
   assert.equal(vadEnergyView.selectValue, "energy");
@@ -849,8 +849,8 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
   assert.equal(toLocalVad.vad_model, "silero_vad");
   const backToEnergyVad = builtinSourceSwitchPayload({ ...status, local: { ...status.local, settings: toLocalVad } }, "vad", "energy");
   assert.equal(backToEnergyVad.vad, false);
-  assert.equal(builtinSectionSourceView("llm", status).activeText, "账本 · qwen-max");
-  assert.equal(builtinSectionSourceView("asr", status).activeText, "账本 · FunAudioLLM/SenseVoiceSmall");
+  assert.equal(builtinSectionSourceView("llm", status).activeText, "云端 · qwen-max");
+  assert.equal(builtinSectionSourceView("asr", status).activeText, "云端 · FunAudioLLM/SenseVoiceSmall");
   const ttsCloudView = builtinSectionSourceView("tts", status);
   assert.equal(ttsCloudView.source, "cloud");
   assert.equal(ttsCloudView.selectValue, "cloud");
@@ -858,7 +858,7 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
   assert.deepEqual(
     ttsCloudView.options.map((opt) => [opt.value, opt.label, opt.installed]),
     [
-      ["cloud", "账本 · MOSS/TTS-1", true],
+      ["cloud", "云端 · MOSS/TTS-1", true],
       ["local:kokoro", "本地 · Kokoro v1.0（未下载）", false],
       ["local:kokoro_v11", "本地 · Kokoro v1.1", true],
     ],
@@ -1652,9 +1652,19 @@ test("测试全部环节：按每个环节当前选用的来源决定怎么测�
   for (const step of [plan.llm, plan.tts, plan.asr]) {
     assert.equal(step.kind, "static");
     assert.equal(step.ok, true);
-    assert.match(step.detail, /账本已就绪，未试跑/);
+    assert.match(step.detail, /云端服务已就绪，未试跑/);
+    assert.doesNotMatch(step.detail, /账本|账号与模型/);
     assert.equal("input" in step, false);
   }
+  const unboundPlan = byKey(
+    pipelineTestPlan({
+      ...base,
+      registry_bindings: { ...base.registry_bindings, voice_asr: { binding_mode: "unbound" } },
+    }),
+  );
+  assert.equal(unboundPlan.asr.ok, false);
+  assert.match(unboundPlan.asr.detail, /请在对应模型设置中检查/);
+  assert.doesNotMatch(unboundPlan.asr.detail, /账本|账号与模型/);
   assert.equal(plan.jev.skipped, true);
 
   // 本地识别已下载 → 就绪；本地合成未下载 → 报错并给出下一步；本地判停已下载 → 就绪
@@ -3481,8 +3491,8 @@ test("n166 云端大模型预设同步与小智测速报告首字参考小字（
       }),
     );
     assert.match(hitHtml, /qwen-flash-2025-07-28/);
-    assert.match(hitHtml, /voice-registry-goto-llm/);
-    assert.doesNotMatch(hitHtml, /type="password"|voice-builtin-model-url/);
+    assert.match(hitHtml, /data-slot-configurator="voice_llm"/);
+    assert.doesNotMatch(hitHtml, /voice-registry-goto-llm|去账本|type="password"|voice-builtin-model-url/);
     const missHtml = renderToStaticMarkup(
       React.createElement(BuiltinModelGroup, {
         section: "llm",
@@ -3609,8 +3619,8 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
       }),
     );
     assert.match(html, /edge-tts.*zh-CN-YunxiNeural/);
-    assert.match(html, /voice-registry-goto-tts/);
-    assert.doesNotMatch(html, /voice-builtin-model-key-tts|type="password"/, "选中 Edge 后隐藏密钥输入框");
+    assert.match(html, /data-slot-configurator="voice_tts"/);
+    assert.doesNotMatch(html, /voice-registry-goto-tts|去账本|voice-builtin-model-key-tts|type="password"/, "选中 Edge 后隐藏密钥输入框且无跨页跳账本");
     assert.doesNotMatch(html, /voice-builtin-model-url-tts/, "选中 Edge 后隐藏地址输入框");
     assert.doesNotMatch(html, /voice-builtin-model-name-tts/, "选中 Edge 后隐藏模型输入框");
   } finally {
