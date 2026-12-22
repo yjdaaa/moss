@@ -76,14 +76,22 @@ pub fn audio_data_url(bytes: &[u8], content_type: &str) -> String {
 }
 
 fn build_blocking_client(no_proxy: bool) -> Result<reqwest::blocking::Client, String> {
+    blocking_client_with_timeout(no_proxy, CONNECT_TIMEOUT, TEST_TIMEOUT)
+}
+
+pub(super) fn blocking_client_with_timeout(
+    no_proxy: bool,
+    connect_timeout: Duration,
+    timeout: Duration,
+) -> Result<reqwest::blocking::Client, String> {
     moss_ai_protocol::http_client::blocking_client_builder(
         moss_ai_protocol::http_client::HttpClientOptions {
-            connect_timeout: CONNECT_TIMEOUT,
+            connect_timeout,
             no_proxy,
-            disable_retries: false,
+            disable_retries: true,
         },
     )
-    .timeout(TEST_TIMEOUT)
+    .timeout(timeout)
     .tcp_nodelay(true)
     .pool_max_idle_per_host(8)
     .build()
@@ -114,10 +122,15 @@ pub(super) fn client_for_url(url: &str) -> Result<&'static reqwest::blocking::Cl
 }
 
 pub(super) fn describe_send_error(error: &reqwest::Error) -> String {
-    if error.is_timeout() {
-        "请求超时（15 秒）".into()
-    } else if error.is_connect() {
+    describe_send_error_kind(error.is_connect(), error.is_timeout())
+}
+
+/// 建连失败优先于总超时。两边同时为真时说连不上，不报「请求超时」。
+pub fn describe_send_error_kind(is_connect: bool, is_timeout: bool) -> String {
+    if is_connect {
         "无法连接到该地址".into()
+    } else if is_timeout {
+        "请求超时".into()
     } else {
         "请求失败（网络或 TLS 错误）".into()
     }

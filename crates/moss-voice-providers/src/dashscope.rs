@@ -345,6 +345,7 @@ pub struct DashscopeTts {
     model: String,
     voice: String,
     speed: f32,
+    request_timeout: Duration,
 }
 
 impl DashscopeTts {
@@ -379,7 +380,23 @@ impl DashscopeTts {
             model,
             voice,
             speed: speed.clamp(0.5, 2.0),
+            request_timeout: AUDIO_TIMEOUT,
         })
+    }
+
+    /// 槽位真测：换成不自动重试的客户端，并把单次等待收成调用方预算。
+    pub fn for_slot_probe(
+        url: &str,
+        api_key: &str,
+        model: &str,
+        voice: &str,
+        speed: f32,
+        timeout: Duration,
+    ) -> Result<Self, ProviderError> {
+        let mut tts = Self::new(url, api_key, model, voice, speed)?;
+        tts.client = no_retry_client_for_url(&tts.tts_url)?;
+        tts.request_timeout = timeout;
+        Ok(tts)
     }
 
     async fn speak(&self, text: &str, chunks: &UnboundedSender<Pcm>) -> Result<(), ProviderError> {
@@ -416,7 +433,7 @@ impl DashscopeTts {
         let response = tokio::select! {
             biased;
             _ = chunks.closed() => return Ok(()),
-            res = tokio::time::timeout(AUDIO_TIMEOUT.min(deadline.saturating_duration_since(Instant::now())), send) => res,
+            res = tokio::time::timeout(self.request_timeout.min(deadline.saturating_duration_since(Instant::now())), send) => res,
         }
         .map_err(|_| {
             ProviderError::with_category(DiagCategory::Network, "千问语音合成请求超时")

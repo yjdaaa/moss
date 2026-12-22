@@ -1535,6 +1535,17 @@
   color: var(--ob-ink-3);
   overflow-wrap: anywhere;
 }
+.ai-inline-preview-btn {
+  flex: none;
+  gap: 4px;
+}
+.ai-inline-preview-hint {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ob-ink-3);
+}
 
 .ai-inline-manual-row {
   display: flex;

@@ -20,15 +20,15 @@ use laser_runtime::provider_registry::{
     ALL_SLOT_KINDS, CreateProviderInput, KeyAction, MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS,
     MODEL_CATALOG_MAX_DOWNLOAD_BYTES, MODEL_CATALOG_SYNC_URL, ModelCatalogSyncStatus,
     ProviderRegistryError, RegistrySnapshot, SlotBindingInspection, UpdateProviderInput,
-    UpsertProviderModelInput, active_public_model_catalog, cleanup_legacy_model_secrets,
-    create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
-    inspect_slot_binding, merge_provider_models, now_ms, parse_slot_kind,
-    provider_api_key_secret_name, read_cached_model_catalog, read_model_catalog_auto_sync,
-    read_model_catalog_sync_status, read_provider_record, read_registry_snapshot,
-    registry_write_lock, save_cached_model_catalog, set_slot_binding,
-    should_run_model_catalog_auto_sync, touch_model_catalog_last_checked, update_provider,
-    upsert_provider_model, verify_draft_outbound_url, verify_provider_outbound_target,
-    write_model_catalog_auto_sync,
+    UpsertProviderModelInput, VoiceSlotProbeError, VoiceSlotProbeRequest,
+    active_public_model_catalog, cleanup_legacy_model_secrets, create_provider, delete_provider,
+    delete_provider_model, evaluate_registry_lifecycle, inspect_slot_binding,
+    merge_provider_models, now_ms, parse_slot_kind, provider_api_key_secret_name,
+    read_cached_model_catalog, read_model_catalog_auto_sync, read_model_catalog_sync_status,
+    read_provider_record, read_registry_snapshot, registry_write_lock, save_cached_model_catalog,
+    set_slot_binding, should_run_model_catalog_auto_sync, touch_model_catalog_last_checked,
+    update_provider, upsert_provider_model, verify_draft_outbound_url,
+    verify_provider_outbound_target, write_model_catalog_auto_sync,
 };
 use moss_ai_protocol::capability::{
     ProviderModelEntry, parse_compat_model_entry, parse_ollama_show_capabilities,
@@ -39,7 +39,7 @@ use moss_ai_protocol::http_client::{
 };
 use moss_ai_protocol::registry::{
     KeyRequirement, LocalGatewayPreset, ModelSlotKind, ProviderProtocolFamily,
-    RegistryLifecycleState, SlotBinding,
+    RegistryLifecycleState, SlotBinding, SlotExtras,
 };
 use moss_ai_protocol::ssrf::{allowed_resolved_addresses, is_loopback_host, is_public_ip};
 use serde::Deserialize;
@@ -63,6 +63,9 @@ const OPENROUTER_REFRESH_BUDGET: Duration = Duration::from_secs(8);
 const OLLAMA_SHOW_BUDGET: Duration = Duration::from_secs(3);
 const MAX_OLLAMA_SHOW_MODELS: usize = 24;
 const MAX_MODEL_PAGES: usize = 5;
+const VOICE_PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// 试听 data URL 上限。超过则拒绝，不把超大响应塞进 JSON。
+const MAX_AUDIO_DATA_URL_BYTES: usize = 2 * 1024 * 1024;
 const IMAGE_PRESET_WARNING: &str =
     "该模型为内置官方预设（未出现在兼容列表接口中），可在画板直接生成验证";
 const IMAGE_CATALOG_UNCONFIRMED: &str = "无法确认模型是否在远端生图列表中，可在画板直接生成验证";
@@ -347,6 +350,7 @@ pub(crate) struct PreparedSlotTest {
     provider_id: String,
     model_id: String,
     for_edit: bool,
+    extras: SlotExtras,
     permit: crate::ai_tasks::SlowPermit,
 }
 
@@ -383,6 +387,13 @@ enum SlotProbeHit {
         in_builtin_preset: bool,
         /// 列表没查全。不能据此说模型不在远端列表里。
         list_incomplete: bool,
+    },
+    Voice {
+        protocol: ProviderProtocolFamily,
+        http_status: u16,
+        message: String,
+        warning: Option<String>,
+        audio_data_url: Option<String>,
     },
 }
 
@@ -1427,7 +1438,7 @@ impl ApiService {
         }
     }
 
-    /// 槽位测模型前置校验。语音 4 槽在抢占探测许可前直接返回，避免占满 2 路名额。
+    /// 槽位测模型前置校验。未挂载语音测试模块时，语音 4 槽在抢许可前返回，避免占满 2 路名额。
     pub(crate) fn prepare_ai_slot_test(
         &self,
         slot_raw: &str,
@@ -1447,21 +1458,6 @@ impl ApiService {
             .map_err(|err| http_json(400, failure(err, None)))?;
         let req: SlotTestRequest = serde_json::from_value(Value::Object(obj))
             .map_err(|err| http_json(400, failure(format!("请求字段不合法：{err}"), None)))?;
-        if matches!(
-            slot,
-            ModelSlotKind::VoiceLlm
-                | ModelSlotKind::VoiceVision
-                | ModelSlotKind::VoiceAsr
-                | ModelSlotKind::VoiceTts
-        ) {
-            return Err(http_json(
-                400,
-                failure(
-                    "语音对话、识图、识别和朗读的模型测试还没接上，这一步不会发网",
-                    Some(json!({"error_code": "slot_test_not_implemented_yet"})),
-                ),
-            ));
-        }
         if req.for_edit && slot != ModelSlotKind::DrawImage {
             return Err(http_json(
                 400,
@@ -1491,6 +1487,17 @@ impl ApiService {
                 ),
             ));
         }
+        // 准入、套餐密钥与出站地址在抢许可前核完。这一步不发网。
+        let loaded = self.load_slot_probe_target(&provider_id, slot, &model_id, req.for_edit)?;
+        let extras = if is_voice_model_slot(slot) {
+            let extras = parse_voice_probe_extras(slot, loaded.protocol, &model_id, req.extras)?;
+            if !self.voice_probe_runner_mounted() {
+                return Err(voice_probe_unavailable());
+            }
+            extras
+        } else {
+            SlotExtras::default()
+        };
         let Some(permit) = self.ai_probe_permits.try_acquire() else {
             return Err(http_json(
                 429,
@@ -1505,6 +1512,7 @@ impl ApiService {
             provider_id,
             model_id,
             for_edit: req.for_edit,
+            extras,
             permit,
         })
     }
@@ -1520,6 +1528,7 @@ impl ApiService {
             provider_id,
             model_id,
             for_edit,
+            extras,
             permit,
         } = prepared;
         let rt = match self.ai_runtime() {
@@ -1552,6 +1561,7 @@ impl ApiService {
                     &provider_id,
                     &model_id,
                     loaded,
+                    extras,
                     SlotProbeCtx {
                         deadline,
                         timeout_secs,
@@ -1724,6 +1734,7 @@ impl ApiService {
         provider_id: &str,
         model_id: &str,
         loaded: LoadedSlotProbe,
+        extras: SlotExtras,
         ctx: SlotProbeCtx,
     ) -> Result<SlotProbeHit, SlotProbeFailure> {
         let SlotProbeCtx {
@@ -1826,13 +1837,129 @@ impl ApiService {
             ModelSlotKind::VoiceLlm
             | ModelSlotKind::VoiceVision
             | ModelSlotKind::VoiceAsr
-            | ModelSlotKind::VoiceTts => Err(SlotProbeFailure::Probe(
-                laser_contracts::draw_ai::DrawAiError::new(
-                    laser_contracts::draw_ai::DrawAiErrorCode::InvalidRequest,
-                    "语音对话、识图、识别和朗读的模型测试还没接上，这一步不会发网",
-                ),
-            )),
+            | ModelSlotKind::VoiceTts => {
+                self.run_voice_slot_probe(
+                    slot,
+                    provider_id,
+                    model_id,
+                    &loaded,
+                    extras,
+                    timeout_secs,
+                    &cancel_rx,
+                    &disconnect_rx,
+                    &shutdown,
+                )
+                .await
+            }
         }
+    }
+
+    fn voice_probe_runner_mounted(&self) -> bool {
+        self.voice_slot_probe_runner
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|_| ()))
+            .is_some()
+    }
+
+    async fn run_voice_slot_probe(
+        &self,
+        slot: ModelSlotKind,
+        provider_id: &str,
+        model_id: &str,
+        loaded: &LoadedSlotProbe,
+        extras: SlotExtras,
+        timeout_secs: u64,
+        cancel_rx: &tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: &Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: &std::sync::Arc<AtomicBool>,
+    ) -> Result<SlotProbeHit, SlotProbeFailure> {
+        let fresh = self
+            .refresh_slot_probe_secret(provider_id, &loaded.official_url)
+            .map_err(SlotProbeFailure::Http)?;
+        let runner = self
+            .voice_slot_probe_runner
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone());
+        let Some(runner) = runner else {
+            return Err(SlotProbeFailure::Http(voice_probe_unavailable()));
+        };
+        let budget = Duration::from_secs(timeout_secs);
+        let request = VoiceSlotProbeRequest {
+            slot,
+            protocol: loaded.protocol,
+            gateway_preset: loaded.gateway_preset,
+            effective_url: loaded.official_url.clone(),
+            api_key: fresh.api_key.clone(),
+            model_id: model_id.to_owned(),
+            extras,
+            timeout: budget,
+            connect_timeout: VOICE_PROBE_CONNECT_TIMEOUT.min(budget),
+            is_loopback: loopback_base(&loaded.official_url),
+        };
+        let result = if slot == ModelSlotKind::VoiceLlm {
+            // 对话探针在阻塞线程里跑完才放行。断连也要等它结束，避免许可先还、请求还在飞。
+            let result = runner.run(request).await;
+            if voice_probe_cancelled(cancel_rx, disconnect_rx, shutdown) {
+                return Err(SlotProbeFailure::Probe(voice_probe_cancelled_error()));
+            }
+            result.map_err(voice_probe_error_to_failure)?
+        } else {
+            let cancel_rx = cancel_rx.clone();
+            let disconnect_rx = disconnect_rx.clone();
+            let shutdown = std::sync::Arc::clone(shutdown);
+            // run_cancellable 的错误类型固定是 DrawAiError，状态码从旁路带出来。
+            let upstream_status = std::sync::Arc::new(std::sync::Mutex::new(None::<u16>));
+            let status_slot = std::sync::Arc::clone(&upstream_status);
+            crate::draw_ai_cloud::async_upstream::run_cancellable(
+                cancel_rx,
+                disconnect_rx,
+                shutdown,
+                async move {
+                    runner.run(request).await.map_err(|err| {
+                        if err.cancelled {
+                            voice_probe_cancelled_error()
+                        } else {
+                            if let Ok(mut slot) = status_slot.lock() {
+                                *slot = err.http_status;
+                            }
+                            laser_contracts::draw_ai::DrawAiError::new(
+                                laser_contracts::draw_ai::DrawAiErrorCode::DrawAiUpstreamFailed,
+                                err.message,
+                            )
+                        }
+                    })
+                },
+            )
+            .await
+            .map_err(|err| {
+                if err.code == laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled {
+                    SlotProbeFailure::Probe(err)
+                } else {
+                    let status = upstream_status.lock().ok().and_then(|guard| *guard);
+                    SlotProbeFailure::Http(slot_test_failed_with_status(err.message, status))
+                }
+            })?
+        };
+        validate_probe_audio_url(slot, result.audio_data_url.as_deref()).map_err(|message| {
+            SlotProbeFailure::Probe(laser_contracts::draw_ai::DrawAiError::new(
+                laser_contracts::draw_ai::DrawAiErrorCode::DrawAiInvalidOutput,
+                message,
+            ))
+        })?;
+        let http_status = result.http_status.unwrap_or(200);
+        Ok(SlotProbeHit::Voice {
+            protocol: loaded.protocol,
+            http_status,
+            message: result.message,
+            warning: result.warning,
+            audio_data_url: if slot == ModelSlotKind::VoiceTts {
+                result.audio_data_url
+            } else {
+                None
+            },
+        })
     }
 
     async fn post_slot_probe_json(
@@ -2030,17 +2157,18 @@ impl ApiService {
         cancel_rx: &tokio::sync::watch::Receiver<bool>,
         disconnect_rx: &Option<tokio::sync::watch::Receiver<bool>>,
         shutdown: &std::sync::Arc<AtomicBool>,
-    ) -> Result<(u16, Vec<String>), SlotProbeFailure> {
+    ) -> Result<(u16, Vec<String>, bool), SlotProbeFailure> {
         let root = provider_models_base(ProviderProtocolFamily::GeminiNative, &loaded.base_url);
         let mut page_token: Option<String> = None;
         let mut status = 200u16;
         let mut ids = Vec::new();
-        for _page in 0..MAX_MODEL_PAGES {
+        let mut list_incomplete = false;
+        for page in 0..MAX_MODEL_PAGES {
             let official = match page_token.as_deref() {
                 Some(tok) => format!("{root}/v1beta/models?pageToken={tok}"),
                 None => format!("{root}/v1beta/models"),
             };
-            match self
+            let hop = match self
                 .catalog_hop(
                     provider_id,
                     &official,
@@ -2052,8 +2180,16 @@ impl ApiService {
                     std::sync::Arc::clone(shutdown),
                     true,
                 )
-                .await?
+                .await
             {
+                Ok(hop) => hop,
+                Err(err) if page > 0 && !is_probe_cancelled(&err) => {
+                    list_incomplete = true;
+                    break;
+                }
+                Err(err) => return Err(err),
+            };
+            match hop {
                 CatalogHop::Body(code, value) => {
                     status = code;
                     ids.extend(collect_remote_model_ids(&value));
@@ -2070,13 +2206,23 @@ impl ApiService {
                     if next.is_none() {
                         break;
                     }
+                    if page + 1 == MAX_MODEL_PAGES {
+                        list_incomplete = true;
+                        break;
+                    }
                     page_token = next;
                 }
-                CatalogHop::Missing => return Err(image_catalog_not_offered().into()),
-                CatalogHop::Failed(err) => return Err(err.into()),
+                CatalogHop::Missing if page == 0 => {
+                    return Err(image_catalog_not_offered().into());
+                }
+                CatalogHop::Failed(err) if page == 0 => return Err(err.into()),
+                CatalogHop::Missing | CatalogHop::Failed(_) => {
+                    list_incomplete = true;
+                    break;
+                }
             }
         }
-        Ok((status, ids))
+        Ok((status, ids, list_incomplete))
     }
 
     async fn require_catalog_page(
@@ -2306,20 +2452,18 @@ impl ApiService {
                     .await?;
                 (status, remote, false)
             } else if loaded.protocol == ProviderProtocolFamily::GeminiNative {
-                let (status, remote) = self
-                    .gemini_image_catalog(
-                        provider_id,
-                        loaded,
-                        model_id,
-                        deadline,
-                        timeout_secs,
-                        transport_override,
-                        &cancel_rx,
-                        &disconnect_rx,
-                        &shutdown,
-                    )
-                    .await?;
-                (status, remote, false)
+                self.gemini_image_catalog(
+                    provider_id,
+                    loaded,
+                    model_id,
+                    deadline,
+                    timeout_secs,
+                    transport_override,
+                    &cancel_rx,
+                    &disconnect_rx,
+                    &shutdown,
+                )
+                .await?
             } else if loaded.protocol == ProviderProtocolFamily::LocalGateway
                 && loaded.gateway_preset == Some(LocalGatewayPreset::Magpie)
             {
@@ -3422,10 +3566,153 @@ fn parse_gemini_models_page(val: &Value) -> Vec<ProviderModelEntry> {
     out
 }
 
+fn is_voice_model_slot(slot: ModelSlotKind) -> bool {
+    matches!(
+        slot,
+        ModelSlotKind::VoiceLlm
+            | ModelSlotKind::VoiceVision
+            | ModelSlotKind::VoiceAsr
+            | ModelSlotKind::VoiceTts
+    )
+}
+
+fn voice_probe_unavailable() -> Vec<u8> {
+    http_json(
+        503,
+        failure(
+            "当前运行模式未挂载语音测试模块",
+            Some(json!({"error_code": "voice_probe_unavailable"})),
+        ),
+    )
+}
+
+fn voice_probe_cancelled_error() -> laser_contracts::draw_ai::DrawAiError {
+    laser_contracts::draw_ai::DrawAiError::new(
+        laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled,
+        "模型测试已取消",
+    )
+}
+
+fn voice_probe_error_to_failure(err: VoiceSlotProbeError) -> SlotProbeFailure {
+    if err.cancelled {
+        SlotProbeFailure::Probe(voice_probe_cancelled_error())
+    } else {
+        SlotProbeFailure::Http(slot_test_failed_with_status(err.message, err.http_status))
+    }
+}
+
+fn voice_probe_cancelled(
+    cancel_rx: &tokio::sync::watch::Receiver<bool>,
+    disconnect_rx: &Option<tokio::sync::watch::Receiver<bool>>,
+    shutdown: &AtomicBool,
+) -> bool {
+    *cancel_rx.borrow()
+        || disconnect_rx.as_ref().is_some_and(|rx| *rx.borrow())
+        || shutdown.load(Ordering::Acquire)
+}
+
+fn is_probe_cancelled(err: &SlotProbeFailure) -> bool {
+    matches!(
+        err,
+        SlotProbeFailure::Probe(probe)
+            if probe.code == laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled
+    )
+}
+
+fn parse_voice_probe_extras(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    model_id: &str,
+    extras: Option<Value>,
+) -> Result<SlotExtras, Vec<u8>> {
+    let parsed = match extras {
+        None => SlotExtras::default(),
+        Some(value) => serde_json::from_value::<SlotExtras>(value).map_err(|err| {
+            http_json(
+                400,
+                failure(
+                    format!("extras 不合法：{err}"),
+                    Some(json!({"error_code": "invalid_input"})),
+                ),
+            )
+        })?,
+    };
+    if let Err(msg) = moss_ai_protocol::registry::validate_slot_prompt_text(
+        slot,
+        protocol,
+        parsed.prompt_text.as_deref(),
+    ) {
+        return Err(http_json(
+            400,
+            failure(msg, Some(json!({"error_code": "invalid_input"}))),
+        ));
+    }
+    if slot == ModelSlotKind::VoiceTts
+        && let Err(msg) = validate_voice_tts_probe_extras(protocol, model_id, &parsed)
+    {
+        return Err(http_json(
+            400,
+            failure(msg, Some(json!({"error_code": "invalid_input"}))),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn validate_voice_tts_probe_extras(
+    protocol: ProviderProtocolFamily,
+    model_id: &str,
+    extras: &SlotExtras,
+) -> Result<(), String> {
+    if let Some(speed) = extras.speed
+        && (!speed.is_finite() || !(0.5..=2.0).contains(&speed))
+    {
+        return Err("语速必须在 0.5 到 2.0 之间".into());
+    }
+    let voice = extras.voice.as_deref().map(str::trim).unwrap_or("");
+    let indextts = model_id.trim().eq_ignore_ascii_case("indextts");
+    match protocol {
+        ProviderProtocolFamily::DoubaoWs if voice.is_empty() => Err("豆包合成需要填写音色".into()),
+        ProviderProtocolFamily::GptSovits if voice.is_empty() => Err(if indextts {
+            "IndexTTS 需填写参考音频（或 default）".into()
+        } else {
+            "GPT-SoVITS 需填写服务端参考 .wav 路径".into()
+        }),
+        ProviderProtocolFamily::GptSovits if !indextts && voice.eq_ignore_ascii_case("default") => {
+            Err("GPT-SoVITS 不支持填 default，请填写服务端上的真实参考 .wav 路径".into())
+        }
+        ProviderProtocolFamily::EdgeTts
+            if !voice.is_empty()
+                && (voice.len() > 64
+                    || !voice
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))) =>
+        {
+            Err("微软 Edge 音色名称格式不正确".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_probe_audio_url(slot: ModelSlotKind, url: Option<&str>) -> Result<(), String> {
+    let Some(url) = url else {
+        return Ok(());
+    };
+    if slot != ModelSlotKind::VoiceTts {
+        return Err("只有朗读测试可以返回试听音频".into());
+    }
+    let payload = url.strip_prefix("data:audio/wav;base64,");
+    if payload.is_none_or(|payload| payload.is_empty()) || url.len() > MAX_AUDIO_DATA_URL_BYTES {
+        return Err("试听音频无效或超过 2 MiB".into());
+    }
+    Ok(())
+}
+
 fn slot_probe_budget(slot: ModelSlotKind, protocol: ProviderProtocolFamily) -> Duration {
     if slot == ModelSlotKind::DrawImage {
         Duration::from_secs(10)
-    } else if protocol == ProviderProtocolFamily::LocalGateway {
+    } else if protocol == ProviderProtocolFamily::LocalGateway
+        || (slot == ModelSlotKind::VoiceTts && protocol == ProviderProtocolFamily::GptSovits)
+    {
         Duration::from_secs(30)
     } else {
         Duration::from_secs(20)
@@ -3459,7 +3746,9 @@ fn slot_outbound_url(
         ModelSlotKind::VoiceLlm
         | ModelSlotKind::VoiceVision
         | ModelSlotKind::VoiceAsr
-        | ModelSlotKind::VoiceTts => Err("语音对话、识图、识别和朗读的模型测试还没接上".into()),
+        | ModelSlotKind::VoiceTts => moss_ai_protocol::catalog::resolve_slot_effective_url(
+            slot, protocol, base_url, model_id,
+        ),
     }
 }
 
@@ -3580,10 +3869,15 @@ fn image_catalog_not_offered() -> laser_contracts::draw_ai::DrawAiError {
 }
 
 fn slot_test_failed(message: impl Into<String>) -> Vec<u8> {
-    http_json(
-        502,
-        failure(message, Some(json!({"error_code": "slot_test_failed"}))),
-    )
+    slot_test_failed_with_status(message, None)
+}
+
+fn slot_test_failed_with_status(message: impl Into<String>, http_status: Option<u16>) -> Vec<u8> {
+    let mut detail = json!({"error_code": "slot_test_failed"});
+    if let Some(code) = http_status {
+        detail["http_status"] = json!(code);
+    }
+    http_json(502, failure(message, Some(detail)))
 }
 
 fn render_slot_probe(
@@ -3594,6 +3888,8 @@ fn render_slot_probe(
     elapsed_ms: u64,
 ) -> Vec<u8> {
     let mut builtin_preset = false;
+    let mut audio_data_url = None;
+    let mut voice_message: Option<String> = None;
     let (protocol, mode, http_status, message, warning, in_catalog) = match hit {
         SlotProbeHit::Text {
             protocol,
@@ -3668,6 +3964,28 @@ fn render_slot_probe(
                 Some(in_catalog),
             )
         }
+        SlotProbeHit::Voice {
+            protocol,
+            http_status,
+            message,
+            warning,
+            audio_data_url: audio,
+        } => {
+            audio_data_url = audio;
+            voice_message = Some(if message.trim().is_empty() {
+                "模型可用".to_owned()
+            } else {
+                message
+            });
+            (
+                protocol,
+                "model_probe",
+                http_status,
+                "模型可用",
+                warning,
+                None,
+            )
+        }
     };
     let mut body = json!({
         "ok": true,
@@ -3678,7 +3996,7 @@ fn render_slot_probe(
         "protocol": protocol.as_str(),
         "http_status": http_status,
         "elapsed_ms": elapsed_ms,
-        "message": message,
+        "message": voice_message.as_deref().unwrap_or(message),
         "warning": warning,
     });
     if let Some(flag) = in_catalog {
@@ -3686,6 +4004,9 @@ fn render_slot_probe(
     }
     if builtin_preset {
         body["in_builtin_preset"] = json!(true);
+    }
+    if let Some(url) = audio_data_url {
+        body["audio_data_url"] = json!(url);
     }
     http_json(200, success(body))
 }
@@ -4411,8 +4732,10 @@ mod tests {
 
     #[test]
     fn slot_probe_budgets_and_image_catalog_urls() {
-        use ModelSlotKind::{DrawImage, DrawText, LaserFeedback, VoiceJev};
-        use ProviderProtocolFamily::{DashScope, GeminiNative, LocalGateway, OpenRouter, TypeSafe};
+        use ModelSlotKind::{DrawImage, DrawText, LaserFeedback, VoiceJev, VoiceLlm, VoiceTts};
+        use ProviderProtocolFamily::{
+            DashScope, GeminiNative, GptSovits, LocalGateway, OpenRouter, TypeSafe,
+        };
 
         assert_eq!(
             slot_probe_budget(DrawImage, OpenRouter),
@@ -4433,6 +4756,26 @@ mod tests {
         assert_eq!(
             slot_probe_budget(LaserFeedback, LocalGateway),
             Duration::from_secs(30)
+        );
+        assert_eq!(
+            slot_probe_budget(VoiceLlm, LocalGateway),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            slot_probe_budget(VoiceTts, LocalGateway),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            slot_probe_budget(VoiceTts, GptSovits),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            slot_probe_budget(VoiceLlm, OpenRouter),
+            Duration::from_secs(20)
+        );
+        assert_eq!(
+            slot_probe_budget(VoiceTts, DashScope),
+            Duration::from_secs(20)
         );
         for protocol in [OpenRouter, DashScope, TypeSafe, GeminiNative] {
             assert_eq!(

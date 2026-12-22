@@ -293,6 +293,7 @@ impl ApiService {
             camera_network_policy: camera::default_camera_network_policy(),
             live_voice_ports: std::sync::RwLock::new(Vec::new()),
             registry_sync_notifier: std::sync::RwLock::new(None),
+            voice_slot_probe_runner: std::sync::RwLock::new(None),
             voice_sync_state: std::sync::Mutex::new(
                 laser_runtime::provider_registry::RegistrySyncOutcome::initial(),
             ),
@@ -318,6 +319,16 @@ impl ApiService {
     ) {
         if let Ok(mut slot) = self.registry_sync_notifier.write() {
             *slot = Some(notifier);
+        }
+    }
+
+    /// 注入语音四槽真测。无语音模式不调用，对应测试返回 `voice_probe_unavailable` 且不发网。
+    pub fn set_voice_slot_probe_runner(
+        &self,
+        runner: std::sync::Arc<dyn laser_runtime::provider_registry::VoiceSlotProbeRunner>,
+    ) {
+        if let Ok(mut slot) = self.voice_slot_probe_runner.write() {
+            *slot = Some(runner);
         }
     }
 

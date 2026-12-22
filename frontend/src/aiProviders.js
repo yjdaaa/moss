@@ -108,9 +108,18 @@ export function protocolSupportsHttpTest(protocol) {
   return protocol !== "doubao_ws" && protocol !== "edge_tts" && protocol !== "gpt_sovits";
 }
 
-const SLOT_MODEL_PROBE_IDS = new Set(["draw_text", "voice_jev", "laser_feedback", "draw_image"]);
+const SLOT_MODEL_PROBE_IDS = new Set([
+  "draw_image",
+  "draw_text",
+  "laser_feedback",
+  "voice_llm",
+  "voice_vision",
+  "voice_asr",
+  "voice_tts",
+  "voice_jev",
+]);
 
-/** 第 1 批会发槽位探针的功能。语音四槽仍走免费账号检查，第 2 批再开真推理。 */
+/** 全部 8 个槽位都走 `POST /api/ai/slots/{slot}/test`。生图槽仍只做免费账号检查，由界面文案区分。 */
 export function slotSupportsModelProbe(slotId) {
   return SLOT_MODEL_PROBE_IDS.has(slotId);
 }

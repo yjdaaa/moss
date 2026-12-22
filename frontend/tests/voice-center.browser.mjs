@@ -885,7 +885,10 @@ try {
           models: [],
           binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" },
         }],
-        slots: { voice_tts: { mode: "registry_ref", provider_id: tts.provider_id, model_id: tts.model_id, extras: { speed: tts.speed, voice: tts.voice } } },
+        slots: {
+          voice_tts: { mode: "registry_ref", provider_id: tts.provider_id, model_id: tts.model_id, extras: { speed: tts.speed, voice: tts.voice } },
+          voice_vision: { mode: "registry_ref", provider_id: "ali", model_id: "qwen-vl-max", extras: {} },
+        },
       } } });
     }
     if (target.pathname === "/api/ai/slots/voice_tts" && route.request().method() === "PUT") {
@@ -1670,6 +1673,20 @@ try {
   assert.deepEqual(calls.slice(beforeVision).filter((c) => ["voice_vision_test", "voice_vision_save"].includes(c.command)).map((c) => c.command),
     ["voice_vision_save", "voice_vision_test"]);
   assert.deepEqual(last("voice_vision_test").args, {});
+  assert.equal(await page.locator("#voice-vision-test").count(), 1, "本地视觉保留卡片上的测试当前模型");
+  await page.locator("#voice-vision-source").selectOption("cloud");
+  await page.locator('#voice-vision-cloud-config [data-slot-configurator="voice_vision"]').waitFor();
+  assert.equal(await page.locator("#voice-vision-test").count(), 0, "云端专用时隐藏卡片上的旧测试按钮");
+  const cloudVisionProbe = page.locator('#voice-vision-cloud-config [data-slot-test-btn="true"]');
+  await cloudVisionProbe.waitFor();
+  assert.match((await cloudVisionProbe.innerText()) || "", /测试这个模型/);
+  assert.equal(await cloudVisionProbe.getAttribute("title"), "手动发 1 张 32×32 小图验证当前视觉模型，不保存绑定");
+  await page.locator("#voice-vision-source").selectOption("auto");
+  assert.equal(await page.locator("#voice-vision-test").count(), 1, "自动模式恢复卡片测试按钮");
+  await page.locator("#voice-vision-source").selectOption("dialog");
+  assert.equal(await page.locator("#voice-vision-test").count(), 1, "对话模型模式保留卡片测试按钮");
+  await page.locator("#voice-vision-source").selectOption("local");
+  assert.equal(await page.locator("#voice-vision-test").count(), 1, "切回本地后卡片测试按钮仍在");
   const visionSaved = last("voice_vision_save").args.input;
   assert.equal(visionSaved.settings.local_model, "qwen3_vl_4b");
   assert.equal(visionSaved.settings.use_dialog_llm, false);

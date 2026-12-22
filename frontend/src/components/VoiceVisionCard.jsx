@@ -1139,7 +1139,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
         result={result}
         onSave={() => void save()}
         extra={
-          saved.enabled && (
+          saved.enabled && source !== "cloud" && (
             <button
               type="button"
               className="btn btn-ghost"

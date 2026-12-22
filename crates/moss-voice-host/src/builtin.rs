@@ -68,6 +68,7 @@ mod plugins;
 mod registry_bridge;
 mod scheme_latency;
 mod settings;
+mod slot_probe;
 mod speaker;
 mod status;
 mod tool_host;

@@ -95,6 +95,88 @@ pub trait RegistrySyncNotifier: Send + Sync {
     fn notify_registry_changed(&self, saved_revision: u64) -> RegistrySyncOutcome;
 }
 
+/// 语音四槽真测请求。字段已由 `laser-api` 校验完，实现方不得改绑定、不得走备用模型。
+///
+/// `api_key` 只在这一次请求里使用。`Debug` 不打印它。
+#[derive(Clone)]
+pub struct VoiceSlotProbeRequest {
+    pub slot: ModelSlotKind,
+    pub protocol: ProviderProtocolFamily,
+    pub gateway_preset: Option<LocalGatewayPreset>,
+    pub effective_url: String,
+    pub api_key: Option<String>,
+    pub model_id: String,
+    pub extras: SlotExtras,
+    pub timeout: std::time::Duration,
+    pub connect_timeout: std::time::Duration,
+    pub is_loopback: bool,
+}
+
+impl fmt::Debug for VoiceSlotProbeRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VoiceSlotProbeRequest")
+            .field("slot", &self.slot)
+            .field("protocol", &self.protocol)
+            .field("gateway_preset", &self.gateway_preset)
+            .field("effective_url", &self.effective_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "***"))
+            .field("model_id", &self.model_id)
+            .field("extras", &self.extras)
+            .field("timeout", &self.timeout)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("is_loopback", &self.is_loopback)
+            .finish()
+    }
+}
+
+/// 语音四槽真测成功结果。`audio_data_url` 仅 `voice_tts` 可能有值，且不得含密钥。
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceSlotProbeResult {
+    pub http_status: Option<u16>,
+    pub elapsed_ms: u64,
+    pub message: String,
+    pub warning: Option<String>,
+    pub audio_data_url: Option<String>,
+}
+
+/// 语音四槽真测失败。`cancelled` 为真时调用方按用户取消处理，不把文案当成上游故障。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceSlotProbeError {
+    pub http_status: Option<u16>,
+    pub message: String,
+    pub cancelled: bool,
+}
+
+impl VoiceSlotProbeError {
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self {
+            http_status: None,
+            message: message.into(),
+            cancelled: false,
+        }
+    }
+
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.http_status = Some(status);
+        self
+    }
+}
+
+/// 语音四槽真测（Rank 1 定义，`laser-api` 调用，`moss-voice-host` 实现并注入）。
+///
+/// 与 [`RegistrySyncNotifier`] 正交：未注入时语音槽测试不得发网。
+pub trait VoiceSlotProbeRunner: Send + Sync {
+    fn run(
+        &self,
+        request: VoiceSlotProbeRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<VoiceSlotProbeResult, VoiceSlotProbeError>>
+                + Send,
+        >,
+    >;
+}
+
 /// 当前账本元信息 schema 版本；若库中版本高于本值，强制 fail-closed（防降级误读新结构）。
 pub const AI_REGISTRY_SCHEMA_VERSION: i64 = 1;
 

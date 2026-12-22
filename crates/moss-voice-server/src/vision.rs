@@ -1468,6 +1468,7 @@ async fn run_guarded_vision_inference(
                         VisionFailure::Configuration => VisionFailKind::Configuration,
                         VisionFailure::Auth => VisionFailKind::Auth,
                         VisionFailure::Timeout => VisionFailKind::Timeout,
+                        VisionFailure::Connect => VisionFailKind::Upstream,
                         VisionFailure::UnsupportedImage => VisionFailKind::UnsupportedImage,
                         VisionFailure::Upstream => VisionFailKind::Upstream,
                         VisionFailure::Malformed(d) => VisionFailKind::Malformed(d),

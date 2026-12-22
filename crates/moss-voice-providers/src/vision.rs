@@ -64,6 +64,8 @@ pub enum VisionFailure {
     Configuration,
     Auth,
     Timeout,
+    /// 建连阶段失败（含建连超时）。不得当成「请求已发出后的读超时」。
+    Connect,
     /// 模型返回 400/422（或 HTTP 200 内嵌明确拒图错误）拒绝图片/多模态输入（例如纯文本大模型不支持 `image_url`）
     UnsupportedImage,
     Upstream,
@@ -75,6 +77,7 @@ impl VisionFailure {
             Self::Configuration => "vision_not_configured",
             Self::Auth => "vision_model_auth_failed",
             Self::Timeout => "vision_model_timeout",
+            Self::Connect => "vision_model_connect_failed",
             Self::UnsupportedImage => "vision_model_unsupported_image",
             Self::Upstream => "vision_model_error",
             Self::Malformed(_) => "vision_model_invalid_response",
@@ -139,6 +142,8 @@ pub struct OpenAiVision {
     allow_length_retry: bool,
     stream_by_default: bool,
     text_only_when_streaming: bool,
+    /// 槽位真测的总预算。日常看图为 `None`，仍走 26 秒。
+    probe_budget: Option<Duration>,
 }
 pub fn endpoint(base: &str) -> Result<Url, VisionFailure> {
     let raw = base.trim();
@@ -475,13 +480,18 @@ async fn read_vision_chunk(
     tokio::time::timeout(remaining, response.chunk())
         .await
         .map_err(|_| VisionFailure::Timeout)?
-        .map_err(|error| {
-            if error.is_timeout() {
-                VisionFailure::Timeout
-            } else {
-                VisionFailure::Upstream
-            }
-        })
+        .map_err(vision_send_failure)
+}
+
+/// 建连失败（含 `is_connect() && is_timeout()`）优先于读超时，避免把「连不上」说成请求超时。
+fn vision_send_failure(error: reqwest::Error) -> VisionFailure {
+    if error.is_connect() {
+        VisionFailure::Connect
+    } else if error.is_timeout() {
+        VisionFailure::Timeout
+    } else {
+        VisionFailure::Upstream
+    }
 }
 
 impl OpenAiVision {
@@ -536,7 +546,38 @@ impl OpenAiVision {
             allow_length_retry: true,
             stream_by_default,
             text_only_when_streaming: stream_by_default || model_name.starts_with("qwen3.8-omni"),
+            probe_budget: None,
         })
+    }
+
+    /// 槽位真测：建连与总超时按调用方预算，关闭 512→2048 放宽。
+    /// 保留构造时的流式与模态设置（Omni 首发即流式）。
+    pub fn for_slot_probe(
+        base: &str,
+        model: &str,
+        key: Option<&str>,
+        timeout: Duration,
+        connect_timeout: Duration,
+    ) -> Result<Self, VisionFailure> {
+        let mut vision = Self::new_optional_loopback_key(base, model, key)?;
+        let is_loopback = vision
+            .url
+            .host_str()
+            .is_some_and(moss_ai_protocol::ssrf::is_loopback_host);
+        let client = moss_ai_protocol::http_client::async_client_builder(
+            moss_ai_protocol::http_client::HttpClientOptions {
+                connect_timeout,
+                no_proxy: is_loopback,
+                disable_retries: true,
+            },
+        )
+        .timeout(timeout)
+        .build()
+        .map_err(|_| VisionFailure::Configuration)?;
+        vision.client = client;
+        vision.allow_length_retry = false;
+        vision.probe_budget = Some(timeout);
+        Ok(vision)
     }
 
     /// 供短预算后台探针（如 6 秒多模态探针）禁用思考截断后的 2048 放宽重试。
@@ -646,13 +687,7 @@ impl OpenAiVision {
             ))
             .send()
             .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    VisionFailure::Timeout
-                } else {
-                    VisionFailure::Upstream
-                }
-            })
+            .map_err(vision_send_failure)
     }
 
     async fn parse_success_response(
@@ -705,6 +740,169 @@ impl OpenAiVision {
             answer.parse_frame(&bytes)?;
         }
         answer.finish()
+    }
+
+    /// 槽位真测。超时、断连、429 和 5xx 不重发，也不把 512 放宽到 2048。
+    /// 首发沿用构造时的流式与模态，token 字段走 `prefers_max_completion_tokens_for`，并带上日常关思考参数。
+    /// 只有 400/422 明确要求流式、拒绝关思考参数或拒绝 `max_tokens` 时，才改参重发 1 次。
+    pub async fn probe_once(
+        &self,
+        question: &str,
+        mime: &str,
+        image: &[u8],
+    ) -> Result<VisionSlotProbe, VisionProbeFailure> {
+        let budget = self.probe_budget.unwrap_or(VISION_TOTAL_TIMEOUT);
+        let deadline = Instant::now() + budget;
+        let cache_mode = moss_ai_protocol::dialect::CacheRequestMode::Vision;
+        let mut extra = crate::openai::fast_reply_params_for(
+            &self.base_url,
+            &self.model,
+            cache_mode,
+            self.credential_revision,
+        );
+        let mut use_max_completion = crate::openai::prefers_max_completion_tokens_for(
+            &self.base_url,
+            &self.model,
+            cache_mode,
+            self.credential_revision,
+        );
+        let mut stream = self.stream_by_default;
+        let mut mark_thinking_on_valid = false;
+        let mut mark_max_completion_on_valid = false;
+        for attempt in 0..2 {
+            let response = self
+                .send_once(
+                    question,
+                    mime,
+                    image,
+                    extra.as_ref(),
+                    use_max_completion,
+                    VISION_DEFAULT_TOKENS,
+                    stream,
+                    deadline,
+                )
+                .await
+                .map_err(|failure| VisionProbeFailure {
+                    http_status: None,
+                    failure,
+                })?;
+            let status = response.status().as_u16();
+            if !(200..300).contains(&status) {
+                if matches!(status, 400 | 422) {
+                    let err_text = match read_bounded_error_text(response, deadline).await {
+                        Ok(text) => text,
+                        Err(failure) => {
+                            return Err(VisionProbeFailure {
+                                http_status: Some(status),
+                                failure,
+                            });
+                        }
+                    };
+                    if looks_like_unsupported_image_error(&err_text) {
+                        return Err(VisionProbeFailure {
+                            http_status: Some(status),
+                            failure: VisionFailure::UnsupportedImage,
+                        });
+                    }
+                    let switch_stream = !stream && requires_streaming(&err_text);
+                    let drop_thinking =
+                        extra.is_some() && crate::openai::error_rejects_thinking_param(&err_text);
+                    let switch_max =
+                        !use_max_completion && crate::openai::error_rejects_max_tokens(&err_text);
+                    if attempt == 0 && (switch_stream || drop_thinking || switch_max) {
+                        stream |= switch_stream;
+                        if drop_thinking {
+                            extra = None;
+                            mark_thinking_on_valid = true;
+                        }
+                        if switch_max {
+                            use_max_completion = true;
+                            mark_max_completion_on_valid = true;
+                        }
+                        continue;
+                    }
+                }
+                return Err(VisionProbeFailure {
+                    http_status: Some(status),
+                    failure: match status {
+                        401 | 403 => VisionFailure::Auth,
+                        _ => VisionFailure::Upstream,
+                    },
+                });
+            }
+            if classify_content_type(response.headers().get(CONTENT_TYPE))
+                == VisionContentType::Html
+            {
+                return Err(VisionProbeFailure {
+                    http_status: Some(status),
+                    failure: VisionFailure::Malformed(MalformedDetail {
+                        kind: MalformedKind::InvalidJson,
+                        finish_reason: VisionFinishReason::Unknown,
+                        has_reasoning: false,
+                        content_type: VisionContentType::Html,
+                    }),
+                });
+            }
+            let outcome = self.parse_success_response(response, deadline).await;
+            let remember = |trusted: bool| {
+                if !trusted {
+                    return;
+                }
+                if mark_thinking_on_valid {
+                    crate::openai::mark_thinking_off_unsupported_for(
+                        &self.base_url,
+                        &self.model,
+                        cache_mode,
+                        self.credential_revision,
+                    );
+                }
+                if mark_max_completion_on_valid {
+                    crate::openai::mark_max_completion_tokens_required_for(
+                        &self.base_url,
+                        &self.model,
+                        cache_mode,
+                        self.credential_revision,
+                    );
+                }
+            };
+            return match outcome {
+                Ok(reply) if !reply.text.trim().is_empty() => {
+                    remember(reply.trusted_for_capability_probe);
+                    Ok(VisionSlotProbe {
+                        text: reply.text,
+                        reasoning_only: false,
+                        http_status: status,
+                    })
+                }
+                Ok(_) => Err(VisionProbeFailure {
+                    http_status: Some(status),
+                    failure: VisionFailure::Malformed(MalformedDetail {
+                        kind: MalformedKind::EmptyContent,
+                        finish_reason: VisionFinishReason::Unknown,
+                        has_reasoning: false,
+                        content_type: VisionContentType::Json,
+                    }),
+                }),
+                Err(VisionFailure::Malformed(detail))
+                    if detail.kind == MalformedKind::EmptyContent && detail.has_reasoning =>
+                {
+                    remember(true);
+                    Ok(VisionSlotProbe {
+                        text: String::new(),
+                        reasoning_only: true,
+                        http_status: status,
+                    })
+                }
+                Err(failure) => Err(VisionProbeFailure {
+                    http_status: Some(status),
+                    failure,
+                }),
+            };
+        }
+        Err(VisionProbeFailure {
+            http_status: None,
+            failure: VisionFailure::Upstream,
+        })
     }
 }
 
@@ -858,6 +1056,73 @@ impl VisionProvider for OpenAiVision {
         })
     }
 }
+/// 槽位识图真测的成功结果。只有思考、没有正文时 `reasoning_only` 为真。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisionSlotProbe {
+    pub text: String,
+    pub reasoning_only: bool,
+    pub http_status: u16,
+}
+
+/// 槽位识图真测失败。带上上游状态码，方便欠费和鉴权失败原样上抛。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisionProbeFailure {
+    pub http_status: Option<u16>,
+    pub failure: VisionFailure,
+}
+
+/// 32×32 真彩 PNG。不用 1×1 或 8×8，避免上游把过小图片当成空图。
+pub fn slot_probe_png() -> Vec<u8> {
+    const WIDTH: u32 = 32;
+    const HEIGHT: u32 = 32;
+    let mut raw = Vec::with_capacity((1 + WIDTH as usize * 3) * HEIGHT as usize);
+    for y in 0..HEIGHT {
+        raw.push(0);
+        for x in 0..WIDTH {
+            let on = (x / 8 + y / 8) % 2 == 0;
+            raw.extend_from_slice(if on { &[210, 48, 36] } else { &[36, 96, 210] });
+        }
+    }
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut encoder, &raw).expect("压缩测试图");
+    let compressed = encoder.finish().expect("压缩测试图");
+    let mut png = Vec::with_capacity(compressed.len() + 64);
+    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&WIDTH.to_be_bytes());
+    ihdr.extend_from_slice(&HEIGHT.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &compressed);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut signed = Vec::with_capacity(4 + data.len());
+    signed.extend_from_slice(kind);
+    signed.extend_from_slice(data);
+    out.extend_from_slice(&png_crc32(&signed).to_be_bytes());
+}
+
+fn png_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            if crc & 1 == 1 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2115,5 +2380,326 @@ mod tests {
         assert_eq!(calls[0].1["max_tokens"], 512);
         assert_eq!(calls[1].1["max_tokens"], 2048);
         assert_eq!(calls[1].1["stream"], true);
+    }
+
+    #[test]
+    fn slot_probe_png_is_32_by_32() {
+        let png = slot_probe_png();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        assert_eq!(&png[12..16], b"IHDR");
+        assert_eq!(&png[16..20], &32u32.to_be_bytes());
+        assert_eq!(&png[20..24], &32u32.to_be_bytes());
+        assert_eq!(png[24], 8);
+        assert_eq!(png[25], 2);
+    }
+
+    #[tokio::test]
+    async fn slot_probe_sends_one_request_on_500_and_on_timeout() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn listen(reply: Option<&'static [u8]>) -> (String, Arc<AtomicUsize>) {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_task = Arc::clone(&hits);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    hits_task.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let n = socket.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break 0;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    if header_end > 0 {
+                        let head = String::from_utf8_lossy(&buf[..header_end]);
+                        let len = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        while buf.len() < header_end + len {
+                            let n = socket.read(&mut tmp).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                        }
+                    }
+                    let Some(body) = reply else {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        continue;
+                    };
+                    let header = format!(
+                        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(body).await;
+                }
+            });
+            (url, hits)
+        }
+
+        let png = slot_probe_png();
+        let (url, hits) = listen(Some(br#"{"error":"nope"}"#)).await;
+        let vision = OpenAiVision::for_slot_probe(
+            &url,
+            "vision-probe",
+            Some("sk-vision"),
+            Duration::from_secs(2),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let err = vision
+            .probe_once("什么颜色？", "image/png", &png)
+            .await
+            .unwrap_err();
+        assert_eq!(err.http_status, Some(500));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let (url, hits) = listen(None).await;
+        let vision = OpenAiVision::for_slot_probe(
+            &url,
+            "vision-probe",
+            Some("sk-vision"),
+            Duration::from_millis(300),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        let err = vision
+            .probe_once("什么颜色？", "image/png", &png)
+            .await
+            .unwrap_err();
+        assert!(matches!(err.failure, VisionFailure::Timeout));
+        assert!(err.http_status.is_none());
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn slot_probe_accepts_text_and_reasoning_only() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn serve(body: &'static str) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 8192];
+                let _ = socket.read(&mut buf).await;
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(body.as_bytes()).await;
+            });
+            url
+        }
+
+        let url = serve(
+            r#"{"choices":[{"message":{"role":"assistant","content":"红色"},"finish_reason":"stop"}]}"#,
+        )
+        .await;
+        let vision = OpenAiVision::for_slot_probe(
+            &url,
+            "vision-probe",
+            Some("sk-vision"),
+            Duration::from_secs(2),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let hit = vision
+            .probe_once("什么颜色？", "image/png", &slot_probe_png())
+            .await
+            .unwrap();
+        assert_eq!(hit.text, "红色");
+        assert!(!hit.reasoning_only);
+
+        let url = serve(
+            r#"{"choices":[{"message":{"role":"assistant","reasoning_content":"想了想"},"finish_reason":"length"}]}"#,
+        )
+        .await;
+        let vision = OpenAiVision::for_slot_probe(
+            &url,
+            "vision-probe",
+            Some("sk-vision"),
+            Duration::from_secs(2),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let hit = vision
+            .probe_once("什么颜色？", "image/png", &slot_probe_png())
+            .await
+            .unwrap();
+        assert!(hit.reasoning_only);
+        assert!(hit.text.is_empty());
+    }
+
+    #[test]
+    fn omni_and_gpt5_slot_probe_bodies_match_the_daily_dialect() {
+        for model in [
+            "qwen3.5-omni",
+            "qwen3-omni-flash",
+            "qwen2.5-omni",
+            "qwen-omni",
+        ] {
+            let vision = OpenAiVision::new(
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                model,
+                "sk-test",
+            )
+            .unwrap();
+            assert!(vision.stream_by_default, "{model}");
+            assert!(vision.text_only_when_streaming, "{model}");
+            let body = vision.body("什么颜色？", "image/png", b"x");
+            assert_eq!(body["stream"], true, "{model}");
+            assert_eq!(body["modalities"], json!(["text"]), "{model}");
+        }
+        let later = OpenAiVision::new(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen3.8-omni",
+            "sk-test",
+        )
+        .unwrap();
+        assert!(!later.stream_by_default);
+        assert!(later.text_only_when_streaming);
+        let plain = later.body("什么颜色？", "image/png", b"x");
+        assert_eq!(plain["stream"], false);
+        assert!(plain.get("modalities").is_none());
+
+        let gpt5 = OpenAiVision::for_slot_probe(
+            "https://api.openai.com/v1",
+            "gpt-5",
+            Some("sk-test"),
+            Duration::from_secs(2),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let cache_mode = moss_ai_protocol::dialect::CacheRequestMode::Vision;
+        let extra = crate::openai::fast_reply_params_for(
+            &gpt5.base_url,
+            &gpt5.model,
+            cache_mode,
+            gpt5.credential_revision,
+        );
+        let use_max = crate::openai::prefers_max_completion_tokens_for(
+            &gpt5.base_url,
+            &gpt5.model,
+            cache_mode,
+            gpt5.credential_revision,
+        );
+        assert!(use_max);
+        let body = gpt5.body_with_options(
+            "什么颜色？",
+            "image/png",
+            b"x",
+            extra.as_ref(),
+            use_max,
+            VISION_DEFAULT_TOKENS,
+            gpt5.stream_by_default,
+        );
+        assert!(body.get("max_tokens").is_none(), "{body}");
+        assert_eq!(body["max_completion_tokens"], VISION_DEFAULT_TOKENS);
+        assert_eq!(body["reasoning_effort"], "minimal");
+        assert_eq!(body["stream"], false);
+    }
+
+    #[tokio::test]
+    async fn slot_probe_streams_omni_first_and_retries_only_when_stream_is_required() {
+        let ok = r#"{"choices":[{"message":{"role":"assistant","content":"红色"},"finish_reason":"stop"}]}"#;
+        let (url, seen) = fake_server_seq(vec![("200 OK", "application/json", ok)]).await;
+        let vision = OpenAiVision::for_slot_probe(
+            &url,
+            "qwen3-omni-flash",
+            Some("sk-vision"),
+            Duration::from_secs(2),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let hit = vision
+            .probe_once("什么颜色？", "image/png", &slot_probe_png())
+            .await
+            .unwrap();
+        assert_eq!(hit.text, "红色");
+        {
+            let calls = seen.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].1["stream"], true);
+            assert_eq!(calls[0].1["modalities"], json!(["text"]));
+        }
+
+        let (url, seen) = fake_server_seq(vec![
+            (
+                "400 Bad Request",
+                "application/json",
+                r#"{"error":{"message":"only support stream"}}"#,
+            ),
+            ("200 OK", "application/json", ok),
+        ])
+        .await;
+        let vision = OpenAiVision::for_slot_probe(
+            &url,
+            "qwen3.8-omni",
+            Some("sk-vision"),
+            Duration::from_secs(2),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let hit = vision
+            .probe_once("什么颜色？", "image/png", &slot_probe_png())
+            .await
+            .unwrap();
+        assert_eq!(hit.text, "红色");
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].1["stream"], false);
+        assert!(calls[0].1.get("modalities").is_none());
+        assert_eq!(calls[1].1["stream"], true);
+        assert_eq!(calls[1].1["modalities"], json!(["text"]));
+    }
+
+    #[tokio::test]
+    async fn slot_probe_reports_plain_text_unsupported_image_without_retry() {
+        let (url, seen) = fake_server_seq(vec![(
+            "400 Bad Request",
+            "text/plain",
+            "this model does not support image input",
+        )])
+        .await;
+        let vision = OpenAiVision::for_slot_probe(
+            &url,
+            "text-only",
+            Some("sk-vision"),
+            Duration::from_secs(2),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let err = vision
+            .probe_once("什么颜色？", "image/png", &slot_probe_png())
+            .await
+            .unwrap_err();
+        assert_eq!(err.http_status, Some(400));
+        assert!(matches!(err.failure, VisionFailure::UnsupportedImage));
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

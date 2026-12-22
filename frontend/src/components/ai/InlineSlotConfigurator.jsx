@@ -1424,6 +1424,45 @@ function slotTestTargetKey(target) {
   ].join("::");
 }
 
+/** 只接受浏览器可直接播放的音频 data URL，拒绝 http(s) 与脚本地址。 */
+const PREVIEW_AUDIO_DATA_URL = /^data:audio\/[a-z0-9.+-]+;base64,/;
+
+function slotProbeTitle(slotId, protocol) {
+  if (slotId === "voice_tts") {
+    return protocol === "edge_tts"
+      ? "手动合成「你好」测试当前朗读音色（免费），不保存绑定"
+      : "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定";
+  }
+  if (slotId === "voice_asr") return "手动发 1 秒测试音频验证当前语音识别模型，不保存绑定";
+  if (slotId === "voice_vision") return "手动发 1 张 32×32 小图验证当前视觉模型，不保存绑定";
+  if (slotId === "voice_llm") return "手动发 1 次最小流式对话与工具测试，不保存绑定";
+  return "手动发 1 次最小推理验证当前模型（可能产生极少量费用），不保存绑定";
+}
+
+/** 从当前音色表单抽出合法 extras。非法语速、控制字符和超长参考原话直接丢掉，不拦测试。 */
+function buildVoiceTtsProbeExtras(provider, modelId, drafts) {
+  const extras = {};
+  if (!provider) return extras;
+  const voice = String(drafts?.voice || "").trim();
+  if (voice) extras.voice = voice;
+  const speedFixed = provider.protocol === "dashscope" && isDashscopeMultimodalTtsModel(modelId);
+  if (!speedFixed) {
+    const rawSpeed = String(drafts?.speed || "").trim();
+    if (rawSpeed) {
+      const parsed = Number(rawSpeed);
+      if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 2.0) extras.speed = parsed;
+    }
+  }
+  if (provider.protocol === "gpt_sovits") {
+    const prompt = String(drafts?.prompt || "");
+    if (!/[\u0000-\u001f\u007f-\u009f]/.test(prompt)) {
+      const trimmed = prompt.trim();
+      if (trimmed && [...trimmed].length <= 500) extras.prompt_text = trimmed;
+    }
+  }
+  return extras;
+}
+
 /**
  * 原地单槽位模型配置器（Neon 曜石质感）。
  * 支持两层收起、原地选厂商、原地一行换密钥、能力真筛选、原地改能力、贴底锚点条与先选中再确认闭环。
@@ -1478,6 +1517,8 @@ export function InlineSlotConfigurator({
   const [flashKeyProviderId, setFlashKeyProviderId] = useState("");
   const [testResult, setTestResult] = useState(null);
   const [testingTargetKey, setTestingTargetKey] = useState("");
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewHint, setPreviewHint] = useState("");
   const [lastUndoBinding, setLastUndoBinding] = useState(null);
 
   // 槽位专属本地草稿：voice_tts 音色 / 语速 / 参考原话、draw_image 手填改图模型
@@ -1496,6 +1537,20 @@ export function InlineSlotConfigurator({
   const prevDraftKeyRef = useRef("false||||");
   const testRequestGenRef = useRef(0);
   const testAbortRef = useRef(null);
+  const audioRef = useRef(null);
+
+  const releasePreviewAudio = useCallback(() => {
+    const audio = audioRef.current;
+    audioRef.current = null;
+    if (!audio) return;
+    audio.onended = null;
+    audio.onerror = null;
+    try {
+      audio.pause();
+    } catch {
+      // 媒体元素已被浏览器回收时，停播失败不必再抛。
+    }
+  }, []);
 
   useEffect(() => {
     onDraftChangeRef.current = onDraftChange;
@@ -1569,13 +1624,16 @@ export function InlineSlotConfigurator({
     setStatusMsg("");
     setErrorMsg("");
     setTestResult(null);
+    releasePreviewAudio();
+    setPreviewPlaying(false);
+    setPreviewHint("");
     setLastUndoBinding(null);
     setVendorPickerOpen(false);
     setPickerCollapsed(false);
     setRevealAnchorNonce(0);
     setPendingSelection(null);
     setSelectedProviderId("");
-  }, [slotId, effectiveForEdit, filterLocalGatewayOnly]);
+  }, [slotId, effectiveForEdit, filterLocalGatewayOnly, releasePreviewAudio]);
 
   // 同步推导当前展示的服务商（首帧即命中，避免闪现厂商选择面板）
   const effectiveSelectedProviderId = useMemo(() => {
@@ -1695,14 +1753,36 @@ export function InlineSlotConfigurator({
   // 目标、密钥或可测状态一变就丢掉上一次结果，并中止仍在飞的旧请求。
   useEffect(() => {
     setTestResult(null);
+    releasePreviewAudio();
+    setPreviewPlaying(false);
+    setPreviewHint("");
     return () => {
       testRequestGenRef.current += 1;
       const ctrl = testAbortRef.current;
       testAbortRef.current = null;
       ctrl?.abort();
       setTestingTargetKey("");
+      releasePreviewAudio();
     };
-  }, [testTargetKey]);
+  }, [testTargetKey, releasePreviewAudio]);
+
+  // 音色、语速或参考原话一改，旧试听就不能再代表当前表单。在途请求一并作废。
+  const ttsDraftKey = `${ttsVoiceDraft}\u0000${ttsSpeedDraft}\u0000${ttsPromptDraft}`;
+  const ttsDraftKeyRef = useRef(ttsDraftKey);
+  useEffect(() => {
+    if (ttsDraftKeyRef.current === ttsDraftKey) return;
+    ttsDraftKeyRef.current = ttsDraftKey;
+    if (slotId !== "voice_tts") return;
+    testRequestGenRef.current += 1;
+    const ctrl = testAbortRef.current;
+    testAbortRef.current = null;
+    ctrl?.abort();
+    setTestingTargetKey("");
+    releasePreviewAudio();
+    setPreviewPlaying(false);
+    setPreviewHint("");
+    setTestResult(null);
+  }, [ttsDraftKey, slotId, releasePreviewAudio]);
 
   const draftPayload = useMemo(() => {
     if (!pendingSelection || !pendingProvider) return EMPTY_DRAFT;
@@ -2371,8 +2451,66 @@ export function InlineSlotConfigurator({
     const ctrl = testAbortRef.current;
     testAbortRef.current = null;
     ctrl?.abort();
+    releasePreviewAudio();
+    setPreviewPlaying(false);
+    setPreviewHint("");
     setTestingTargetKey("");
     setTestResult({ tone: "warn", text: "已停止测试" });
+  };
+
+  const startPreview = (url) => {
+    if (!PREVIEW_AUDIO_DATA_URL.test(url)) {
+      setPreviewHint("这段试听地址无法播放");
+      setPreviewPlaying(false);
+      return;
+    }
+    releasePreviewAudio();
+    setPreviewHint("");
+    let audio;
+    try {
+      audio = new Audio(url);
+    } catch {
+      setPreviewPlaying(false);
+      setPreviewHint("浏览器无法播放这段试听");
+      return;
+    }
+    audioRef.current = audio;
+    audio.onended = () => {
+      if (audioRef.current !== audio) return;
+      audioRef.current = null;
+      setPreviewPlaying(false);
+    };
+    audio.onerror = () => {
+      if (audioRef.current !== audio) return;
+      audioRef.current = null;
+      setPreviewPlaying(false);
+      setPreviewHint("试听播放失败，请再点一次");
+    };
+    setPreviewPlaying(true);
+    try {
+      const pending = audio.play();
+      if (pending && typeof pending.then === "function") {
+        pending.then(() => {
+          if (audioRef.current !== audio) return;
+        }).catch((err) => {
+          if (audioRef.current !== audio) return;
+          // pause() 打断还没开始的 play() 会以 AbortError 拒绝，不是浏览器拦截自动播放。
+          if (err?.name === "AbortError") return;
+          audioRef.current = null;
+          try {
+            audio.pause();
+          } catch {
+            // 播放被拦截后元素可能已不可用。
+          }
+          setPreviewPlaying(false);
+          setPreviewHint("浏览器拦截了播放，请再点一次试听");
+        });
+      }
+    } catch {
+      audioRef.current = null;
+      setPreviewPlaying(false);
+      setPreviewHint("浏览器无法播放这段试听");
+    }
   };
 
   // ── 贴底锚点条测连：只打 testTarget，不保存、不切换绑定，也不占用全局 busyTag ──
@@ -2387,21 +2525,35 @@ export function InlineSlotConfigurator({
     testAbortRef.current = controller;
     const gen = ++testRequestGenRef.current;
     setTestingTargetKey(key);
+    releasePreviewAudio();
+    setPreviewPlaying(false);
+    setPreviewHint("");
     setTestResult(null);
     prevCtrl?.abort();
+    const sameProviderTts = !pendingSelection
+      || (isBound && currentBinding.provider_id === pendingSelection.providerId);
+    const payload = slotId === "draw_image"
+      ? {
+        provider_id: target.provider.id,
+        model_id: target.modelId,
+        for_edit: Boolean(target.forEdit),
+      }
+      : slotId === "voice_tts"
+        ? {
+          provider_id: target.provider.id,
+          model_id: target.modelId,
+          extras: sameProviderTts
+            ? buildVoiceTtsProbeExtras(target.provider, target.modelId, {
+              voice: ttsVoiceDraft,
+              speed: ttsSpeedDraft,
+              prompt: ttsPromptDraft,
+            })
+            : {},
+        }
+        : { provider_id: target.provider.id, model_id: target.modelId };
     try {
       const res = probe
-        ? await testAiSlotModel(
-          slotId,
-          slotId === "draw_image"
-            ? {
-              provider_id: target.provider.id,
-              model_id: target.modelId,
-              for_edit: Boolean(target.forEdit),
-            }
-            : { provider_id: target.provider.id, model_id: target.modelId },
-          { signal: controller.signal },
-        )
+        ? await testAiSlotModel(slotId, payload, { signal: controller.signal })
         : await testAiProvider(
           { provider_id: target.provider.id },
           { signal: controller.signal },
@@ -2413,13 +2565,17 @@ export function InlineSlotConfigurator({
       }
       const r = res.data.result || {};
       const warning = typeof r.warning === "string" ? r.warning.trim() : "";
+      const rawAudio = typeof r.audio_data_url === "string" ? r.audio_data_url : "";
+      const audioDataUrl = PREVIEW_AUDIO_DATA_URL.test(rawAudio) ? rawAudio : "";
       const fallback = probe && slotId !== "draw_image"
         ? "模型可用"
         : "账号检查通过，未测试具体模型";
       const base = `${r.message || fallback}（${r.elapsed_ms ?? 0} ms）`;
       setTestResult({
+        ok: true,
         tone: warning ? "warn" : "ok",
         text: warning ? `${base}· ${warning}` : base,
+        ...(audioDataUrl ? { audioDataUrl } : {}),
       });
     } finally {
       if (testAbortRef.current === controller) {
@@ -3083,7 +3239,7 @@ export function InlineSlotConfigurator({
       ? "仅发 1 次免费只读请求检查该服务商账号"
       : slotId === "draw_image"
         ? "免费检查账号与列表，不自动生成测试图（避免产生费用）"
-        : "手动发 1 次最小推理验证当前模型（可能产生极少量费用），不保存绑定";
+        : slotProbeTitle(slotId, testTarget.provider.protocol);
     return (
       <button
         type="button"
@@ -3363,6 +3519,30 @@ export function InlineSlotConfigurator({
                 </span>
               ) : null}
             </span>
+            {testResult.ok && testResult.audioDataUrl && PREVIEW_AUDIO_DATA_URL.test(testResult.audioDataUrl) ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm ai-inline-preview-btn"
+                data-slot-test-preview="true"
+                aria-pressed={previewPlaying}
+                title={previewPlaying ? "停止试听" : "试听刚才合成的「你好」"}
+                onClick={() => {
+                  if (previewPlaying) {
+                    releasePreviewAudio();
+                    setPreviewPlaying(false);
+                    setPreviewHint("");
+                    return;
+                  }
+                  startPreview(testResult.audioDataUrl);
+                }}
+              >
+                <Volume2 size={13} aria-hidden="true" />
+                <span>{previewPlaying ? "停止" : "试听"}</span>
+              </button>
+            ) : null}
+            {previewHint ? (
+              <span className="ai-inline-preview-hint" data-slot-test-preview-hint="true">{previewHint}</span>
+            ) : null}
           </div>
         ) : null}
       </div>

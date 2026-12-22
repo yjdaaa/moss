@@ -151,21 +151,11 @@ fn asr_sends_multipart_audio_and_tts_expects_audio() {
         .unwrap()
         .unwrap();
     let result = test_section(&resolved);
-    assert!(result.ok, "{result:?}");
-    let received = rx.recv().unwrap();
+    assert!(!result.ok, "{result:?}");
+    assert!(result.detail.contains("不再发请求"), "{result:?}");
     assert!(
-        received.head.starts_with("POST /audio/transcriptions"),
-        "{}",
-        received.head
-    );
-    assert!(received.head.contains("multipart/form-data; boundary="));
-    let text = String::from_utf8_lossy(&received.body);
-    assert!(
-        text.contains("name=\"model\"")
-            && text.contains("whisper-1")
-            && text.contains("name=\"language\"")
-            && text.contains("\r\n\r\nzh\r\n")
-            && text.contains("RIFF")
+        rx.recv_timeout(std::time::Duration::from_millis(200))
+            .is_err()
     );
 
     let (base, rx) = serve_once(

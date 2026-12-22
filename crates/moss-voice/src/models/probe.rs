@@ -28,6 +28,14 @@ pub fn llm_request_body(model: &str) -> serde_json::Value {
 }
 
 fn llm_request_body_with_tokens(model: &str, use_max_completion_tokens: bool) -> serde_json::Value {
+    llm_probe_body(model, use_max_completion_tokens, None)
+}
+
+pub(super) fn llm_probe_body(
+    model: &str,
+    use_max_completion_tokens: bool,
+    extra: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> serde_json::Value {
     let mut body = serde_json::json!({
         "model": model,
         "messages": [
@@ -52,8 +60,23 @@ fn llm_request_body_with_tokens(model: &str, use_max_completion_tokens: bool) ->
             "max_tokens"
         };
         obj.insert(key.into(), serde_json::json!(512));
+        if let Some(extra) = extra {
+            for (key, value) in extra {
+                obj.insert(key.clone(), value.clone());
+            }
+        }
     }
     body
+}
+
+fn note_choice_text(stats: &mut ProbeStats, value: &serde_json::Value, now: u64) {
+    let (reasoning, content) = chunk_texts(value);
+    let (visible, saw_think) = moss_ai_protocol::dialect::strip_think_tags(&content);
+    if reasoning || saw_think {
+        stats.first_reasoning_ms.get_or_insert(now);
+        stats.last_reasoning_ms = Some(now);
+    }
+    stats.answer_chars = visible.chars().filter(|ch| !ch.is_whitespace()).count();
 }
 
 /// 大模型探针的分段计时（毫秒，自发出请求起算；2026-11-08 n73）：分清慢在网络 / 排队还是模型思考。
@@ -240,9 +263,7 @@ pub(super) fn parse_sse_lines<R: BufRead>(
     } else if has_tool_call {
         Ok(LlmProbeOutcome::ToolCall)
     } else if saw_choice {
-        let (_, content) = chunk_texts(&value);
-        let (visible, _) = moss_ai_protocol::dialect::strip_think_tags(&content);
-        stats.answer_chars = visible.chars().filter(|c| !c.is_whitespace()).count();
+        note_choice_text(stats, &value, started.elapsed().as_millis() as u64);
         Ok(LlmProbeOutcome::MessageWithoutToolCall)
     } else {
         Ok(LlmProbeOutcome::InvalidFormat)
@@ -288,9 +309,7 @@ pub(super) fn probe_llm_response(
     } else if has_tool_call {
         Ok(LlmProbeOutcome::ToolCall)
     } else if saw_choice {
-        let (_, content) = chunk_texts(&value);
-        let (visible, _) = moss_ai_protocol::dialect::strip_think_tags(&content);
-        stats.answer_chars = visible.chars().filter(|c| !c.is_whitespace()).count();
+        note_choice_text(stats, &value, started.elapsed().as_millis() as u64);
         Ok(LlmProbeOutcome::MessageWithoutToolCall)
     } else {
         Ok(LlmProbeOutcome::InvalidFormat)
@@ -321,24 +340,6 @@ pub fn test_wav() -> Vec<u8> {
         wav.extend_from_slice(&value.to_le_bytes());
     }
     wav
-}
-
-pub(super) fn multipart_body(boundary: &str, model: &str, wav: &[u8]) -> Vec<u8> {
-    let mut body = Vec::with_capacity(wav.len() + 512);
-    body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"moss-test.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(wav);
-    body.extend_from_slice(
-        format!(
-            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nzh\r\n--{boundary}--\r\n"
-        )
-        .as_bytes(),
-    );
-    body
 }
 
 pub(super) fn with_auth(
@@ -471,19 +472,11 @@ pub fn test_section_with(
                 .json(&llm_body(thinking_off, use_max_completion))
         }
         Section::Asr => {
-            let boundary = format!(
-                "moss-voice-test-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|duration| duration.as_nanos())
-                    .unwrap_or(0)
+            return finish(
+                false,
+                None,
+                "语音识别测试已改走正式识别链路，这里不再发请求".into(),
             );
-            with_auth(client.post(&request_url), &resolved.api_key)
-                .header(
-                    "Content-Type",
-                    format!("multipart/form-data; boundary={boundary}"),
-                )
-                .body(multipart_body(&boundary, &resolved.model, &test_wav()))
         }
         Section::Tts => {
             with_auth(client.post(&request_url), &resolved.api_key).json(&serde_json::json!({
@@ -498,7 +491,11 @@ pub fn test_section_with(
     let deadline = started + TEST_TIMEOUT;
     let remaining_budget = || deadline.checked_duration_since(Instant::now());
     let Some(first_timeout) = remaining_budget() else {
-        return finish(false, None, "连接超时（15 秒内没有返回）".into());
+        return finish(
+            false,
+            None,
+            format!("连接超时（{} 秒内没有返回）", TEST_TIMEOUT.as_secs()),
+        );
     };
     let mut response = match request.timeout(first_timeout).send() {
         Ok(response) => response,
@@ -526,7 +523,11 @@ pub fn test_section_with(
                 thinking_off
             };
             let Some(retry_timeout) = remaining_budget() else {
-                return finish(false, None, "连接超时（15 秒内没有返回）".into());
+                return finish(
+                    false,
+                    None,
+                    format!("连接超时（{} 秒内没有返回）", TEST_TIMEOUT.as_secs()),
+                );
             };
             let retry =
                 with_openai_compat(client.post(&request_url), &request_url, &resolved.api_key)
@@ -647,19 +648,11 @@ pub fn test_section_with(
     };
     match section {
         Section::Llm => unreachable!(),
-        Section::Asr => {
-            let value: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
-            match value.as_ref().and_then(|value| value.get("text")) {
-                Some(serde_json::Value::String(_)) => {
-                    finish(true, Some(code), "连接成功，识别接口已返回结果".into())
-                }
-                _ => finish(
-                    false,
-                    Some(code),
-                    "返回中没有 text 字段（地址可能不是 /audio/transcriptions）".into(),
-                ),
-            }
-        }
+        Section::Asr => finish(
+            false,
+            Some(code),
+            "语音识别测试已改走正式识别链路，这里不再发请求".into(),
+        ),
         Section::Tts => {
             let looks_json = content_type.contains("json") || bytes.first() == Some(&b'{');
             if bytes.is_empty() || looks_json {
@@ -678,5 +671,186 @@ pub fn test_section_with(
                 res
             }
         }
+    }
+}
+
+/// 槽位真测的大模型结果。只回正文也算通过，并在 `warning` 里说明没调到工具。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmSlotProbeOutcome {
+    pub http_status: Option<u16>,
+    pub elapsed_ms: u64,
+    pub message: String,
+    pub warning: Option<String>,
+}
+
+const LLM_SLOT_NO_TOOL_WARNING: &str = "能聊天，但未触发工具调用，可能不支持或不稳定使用工具";
+const LLM_SLOT_REASONING_WARNING: &str = "通了，但思考占满输出（日常建议换轻量非思考模型）";
+
+/// 语音对话槽真测：流式对话加一个查时间工具，输出上限 512，并带上日常「关闭思考」参数。
+/// 超时、429 和 5xx 不重发。只有 400/422 明确拒绝 `max_tokens` 或关思考参数时，改参再发一次。
+pub fn probe_llm_slot(
+    url: &str,
+    api_key: &str,
+    model: &str,
+    timeout: Duration,
+    connect_timeout: Duration,
+) -> Result<LlmSlotProbeOutcome, (Option<u16>, String)> {
+    let started = Instant::now();
+    let scrub = |text: String| {
+        if api_key.is_empty() {
+            text
+        } else {
+            text.replace(api_key, "***")
+        }
+    };
+    let no_proxy = reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .host_str()
+                .map(moss_ai_protocol::ssrf::is_loopback_host)
+        })
+        .unwrap_or(false);
+    let client = blocking_client_with_timeout(no_proxy, connect_timeout, timeout)
+        .map_err(|detail| (None, scrub(detail)))?;
+    let deadline = started + timeout;
+    let send =
+        |body: &serde_json::Value| -> Result<reqwest::blocking::Response, (Option<u16>, String)> {
+            let Some(budget) = deadline.checked_duration_since(Instant::now()) else {
+                return Err((
+                    None,
+                    format!("连接超时（{} 秒内没有返回）", timeout.as_secs()),
+                ));
+            };
+            with_openai_compat(client.post(url), url, api_key)
+                .timeout(budget)
+                .json(body)
+                .send()
+                .map_err(|error| (None, scrub(describe_send_error(&error))))
+        };
+    let mut use_max_completion = probe_prefers_max_completion_tokens(url, model);
+    let mut thinking = moss_ai_protocol::dialect::thinking_off_params_pure(url, model);
+    let mut response = send(&llm_probe_body(
+        model,
+        use_max_completion,
+        thinking.as_ref(),
+    ))?;
+    if matches!(response.status().as_u16(), 400 | 422) {
+        let code = response.status().as_u16();
+        let err_bytes = read_limited(response).map_err(|detail| (Some(code), scrub(detail)))?;
+        let err_text = String::from_utf8_lossy(&err_bytes);
+        let switch_max = !use_max_completion && probe_error_rejects_max_tokens(&err_bytes);
+        let drop_thinking = thinking.is_some()
+            && moss_ai_protocol::dialect::error_rejects_thinking_param(&err_text);
+        if switch_max || drop_thinking {
+            use_max_completion |= switch_max;
+            if drop_thinking {
+                thinking = None;
+            }
+            response = send(&llm_probe_body(
+                model,
+                use_max_completion,
+                thinking.as_ref(),
+            ))?;
+            if matches!(response.status().as_u16(), 400 | 422) {
+                let code = response.status().as_u16();
+                let err_bytes =
+                    read_limited(response).map_err(|detail| (Some(code), scrub(detail)))?;
+                return Err((
+                    Some(code),
+                    scrub(http_error_detail_for_url(
+                        code,
+                        &err_bytes,
+                        Some(api_key),
+                        Some(url),
+                    )),
+                ));
+            }
+        } else {
+            return Err((
+                Some(code),
+                scrub(http_error_detail_for_url(
+                    code,
+                    &err_bytes,
+                    Some(api_key),
+                    Some(url),
+                )),
+            ));
+        }
+    }
+    let headers_ms = started.elapsed().as_millis() as u64;
+    let status = response.status();
+    let code = status.as_u16();
+    if status.is_redirection() {
+        return Err((
+            Some(code),
+            format!("服务器返回重定向（HTTP {code}），按规则不跟随，请填写最终地址"),
+        ));
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !status.is_success() {
+        let bytes = read_limited(response).map_err(|detail| (Some(code), scrub(detail)))?;
+        return Err((
+            Some(code),
+            scrub(http_error_detail_for_url(
+                code,
+                &bytes,
+                Some(api_key),
+                Some(url),
+            )),
+        ));
+    }
+    let mut stats = ProbeStats {
+        headers_ms: Some(headers_ms),
+        ..ProbeStats::default()
+    };
+    let outcome = probe_llm_response(
+        response,
+        &content_type,
+        Some(api_key).filter(|key| !key.is_empty()),
+        started,
+        &mut stats,
+    )
+    .map_err(|detail| (Some(code), scrub(detail)))?;
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    match outcome {
+        LlmProbeOutcome::ToolCall => Ok(LlmSlotProbeOutcome {
+            http_status: Some(code),
+            elapsed_ms,
+            message: "模型可用".into(),
+            warning: None,
+        }),
+        LlmProbeOutcome::MessageWithoutToolCall if stats.answer_chars > 0 => {
+            Ok(LlmSlotProbeOutcome {
+                http_status: Some(code),
+                elapsed_ms,
+                message: "模型可用".into(),
+                warning: Some(LLM_SLOT_NO_TOOL_WARNING.into()),
+            })
+        }
+        LlmProbeOutcome::MessageWithoutToolCall if stats.first_reasoning_ms.is_some() => {
+            Ok(LlmSlotProbeOutcome {
+                http_status: Some(code),
+                elapsed_ms,
+                message: "模型可用".into(),
+                warning: Some(LLM_SLOT_REASONING_WARNING.into()),
+            })
+        }
+        LlmProbeOutcome::MessageWithoutToolCall => {
+            Err((Some(code), "连接成功，但模型没有返回正文或工具调用".into()))
+        }
+        LlmProbeOutcome::StreamError(err) => {
+            Err((Some(code), scrub(format!("模型流式响应报错：{err}"))))
+        }
+        LlmProbeOutcome::InvalidFormat => Err((Some(code), "返回格式不是 chat/completions".into())),
+        LlmProbeOutcome::NotJson => Err((
+            Some(code),
+            "返回的不是 JSON（地址可能不是 OpenAI 兼容接口）".into(),
+        )),
     }
 }

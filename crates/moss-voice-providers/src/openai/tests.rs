@@ -391,6 +391,88 @@ async fn asr_uploads_wav_multipart() {
 }
 
 #[tokio::test]
+async fn asr_rejects_http_200_html_and_keeps_json_text() {
+    let html = b"<!DOCTYPE html><html><body>bad gateway sk-test-secret-123</body></html>";
+    let (url, _) = serve_once(vec![response("200 OK", "text/html; charset=utf-8", html)]).await;
+    let asr = OpenAiAsr::new(&url, KEY, "whisper-1", None).unwrap();
+    let err = asr.transcribe(&[1, 2, 3], 16_000).await.unwrap_err();
+    assert!(err.message.contains("网页"), "{err}");
+    assert!(
+        !err.message.contains(KEY) && !err.to_string().contains("<html"),
+        "{err}"
+    );
+
+    let (url, _) = serve_once(vec![response(
+        "200 OK",
+        "text/plain",
+        b"<html lang=\"zh\">not a transcript",
+    )])
+    .await;
+    let asr = OpenAiAsr::new(&url, KEY, "m", None).unwrap();
+    let err = asr.transcribe(&[1], 16_000).await.unwrap_err();
+    assert!(err.message.contains("网页"), "{err}");
+
+    let (url, _) = serve_once(vec![response(
+        "200 OK",
+        "application/json",
+        r#"{"text":"你好"}"#.as_bytes(),
+    )])
+    .await;
+    let asr = OpenAiAsr::new(&url, KEY, "whisper-1", None).unwrap();
+    assert_eq!(asr.transcribe(&[1, 2, 3], 16_000).await.unwrap(), "你好");
+
+    let (url, _) = serve_once(vec![response(
+        "200 OK",
+        "application/json",
+        br#"{"text":""}"#,
+    )])
+    .await;
+    let asr = OpenAiAsr::new(&url, KEY, "m", None).unwrap();
+    assert_eq!(asr.transcribe(&[1], 16_000).await.unwrap(), "");
+
+    let (url, _) = serve_once(vec![response(
+        "200 OK",
+        "text/html; charset=utf-8",
+        r#"{"text":"你好"}"#.as_bytes(),
+    )])
+    .await;
+    let asr = OpenAiAsr::new(&url, KEY, "whisper-1", None).unwrap();
+    assert_eq!(asr.transcribe(&[1, 2, 3], 16_000).await.unwrap(), "你好");
+}
+
+#[tokio::test]
+async fn asr_slot_probe_does_not_retry_a_hung_request() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_task = Arc::clone(&hits);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            hits_task.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+    let asr =
+        OpenAiAsr::for_slot_probe(&url, KEY, "whisper-1", Duration::from_millis(300)).unwrap();
+    let err = asr.transcribe(&[1, 2], 16_000).await.unwrap_err();
+    assert!(
+        err.message.contains("超时") || err.message.contains("无法连接"),
+        "{err}"
+    );
+    assert!(!err.message.contains(KEY), "{err}");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn tts_requests_wav_and_decodes_it() {
     let wav = crate::wav::encode_wav(&[1, 2, 3, 4], 22_050);
     let (url, recorded) = serve_once(vec![response("200 OK", "audio/wav", &wav)]).await;
@@ -431,6 +513,10 @@ fn transport_errors_are_split_into_distinguishable_plain_causes() {
         (
             classify("大模型", true, false, "operation timed out"),
             "请求超时",
+        ),
+        (
+            classify("大模型", true, true, "operation timed out"),
+            "建连超时",
         ),
         (
             classify(
@@ -490,6 +576,19 @@ fn transport_errors_are_split_into_distinguishable_plain_causes() {
         messages.insert(error.message.clone());
     }
     assert_eq!(messages.len(), cases.len(), "每种原因的说法互不相同");
+    let connect_timeout = classify("大模型", true, true, "operation timed out");
+    assert!(
+        connect_timeout.message.contains("建连超时")
+            && connect_timeout.message.contains("无法连接"),
+        "{connect_timeout:?}"
+    );
+    assert!(connect_timeout.is_connect_failed(), "{connect_timeout:?}");
+    assert_ne!(connect_timeout.message, "大模型无法连接到该地址");
+    let pure_timeout = classify("大模型", true, false, "operation timed out");
+    assert!(
+        pure_timeout.message.contains("请求超时") && !pure_timeout.is_connect_failed(),
+        "{pure_timeout:?}"
+    );
     let leak = classify(
         "识别",
         false,

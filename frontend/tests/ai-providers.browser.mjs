@@ -605,6 +605,23 @@ try {
       const slot = decodeURIComponent(slotTestMatch[1]);
       const b = body();
       slotTestPayloads.push({ slot, body: b });
+      const probeBase = {
+        ok: true,
+        slot,
+        provider_id: b.provider_id,
+        model_id: b.model_id,
+        mode: "model_probe",
+        protocol: "openai_compat",
+        http_status: 200,
+        elapsed_ms: 420,
+        message: "模型可用",
+        warning: null,
+      };
+      const slotWarnings = {
+        voice_llm: "能聊天但未调工具",
+        voice_asr: "能识别，但这段测试音频偏短",
+        voice_vision: "思考占满了输出",
+      };
       const result = slot === "draw_image"
         ? {
           ok: true,
@@ -620,29 +637,20 @@ try {
         }
         : slot === "voice_jev"
           ? {
-            ok: true,
-            slot,
-            provider_id: b.provider_id,
-            model_id: b.model_id,
-            mode: "model_probe",
+            ...probeBase,
             protocol: "typesafe",
-            http_status: 200,
             elapsed_ms: 910,
-            message: "模型可用",
             warning: "响应超过 0.75 秒，对话时可能觉得慢",
           }
-          : {
-            ok: true,
-            slot,
-            provider_id: b.provider_id,
-            model_id: b.model_id,
-            mode: "model_probe",
-            protocol: "openai_compat",
-            http_status: 200,
-            elapsed_ms: 420,
-            message: "模型可用",
-            warning: null,
-          };
+          : slot === "voice_tts"
+            ? {
+              ...probeBase,
+              elapsed_ms: 620,
+              audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=",
+            }
+            : slotWarnings[slot]
+              ? { ...probeBase, warning: slotWarnings[slot] }
+              : probeBase;
       if (holdNextSlotTest) {
         holdNextSlotTest = false;
         heldSlotTestHits += 1;
@@ -1760,7 +1768,7 @@ try {
   await page.locator(".settings-modal").waitFor({ state: "detached" });
 
   // 在同一有状态 mock 后端下实测 InlineSlotConfigurator(slotId="voice_tts") + BuiltinModelGroup 本地/Colab 接管态 + SettingsModal/JevSettingsSection 脏态联动：
-  // 1) doubao_ws / edge_tts / gpt_sovits 均禁用 HTTP 测连，edge_tts 不显示密钥输入框；不支持 voice_tts 的已存密钥服务商（TypeSafe）给出温和解释；
+  // 1) doubao_ws / edge_tts / gpt_sovits 在槽位锚点条走「测试这个模型」（抽屉仍无免费账号检查），edge_tts 不显示密钥输入框；不支持 voice_tts 的已存密钥服务商（TypeSafe）给出温和解释；
   // 2) -realtime / -filetrans 即使有手工 capability_overrides=["tts"] 也硬排除进隐藏区并标「需要专用接口」；
   // 3) gpt_sovits 确认绑定后保存 prompt_text 到 extras.prompt_text；切回阿里云百炼待确认期间锁定声音参数区并预告清空音色/原话，确认后零残留且语速禁用；
   // 4) 用例 6：BuiltinModelGroup 本地模型 / Colab 接管时不显假「正在用」，提供独立「切为云端使用」，待确认主按钮显「保存为云端模型」，切页签弹确认拦截；
@@ -1772,7 +1780,16 @@ try {
     capability_overrides: ["tts"],
     provenance: "heuristic_rule",
   });
+  registry.providers.find((p) => p.id === "p_2")?.models.push({
+    id: "qwen-vl-max",
+    display_name: "Qwen VL Max",
+    detected_capabilities: ["vision", "chat"],
+    capability_overrides: ["vision"],
+    provenance: "heuristic_rule",
+  });
   registry.slots.voice_llm = { mode: "registry_ref", provider_id: "p_2", model_id: "qwen-plus", extras: {} };
+  registry.slots.voice_asr = { mode: "registry_ref", provider_id: "p_4", model_id: "volc.seedasr.sauc.duration", extras: {} };
+  registry.slots.voice_vision = { mode: "registry_ref", provider_id: "p_2", model_id: "qwen-vl-max", extras: {} };
   registry.registry_revision += 1;
 
   const voiceTtsPage = await context.newPage();
@@ -1906,6 +1923,16 @@ try {
             }),
           ),
           React.createElement(
+            "div",
+            { id: "fixture-voice-asr-probe" },
+            React.createElement(InlineSlotConfigurator, { slotId: "voice_asr", disabled: false }),
+          ),
+          React.createElement(
+            "div",
+            { id: "fixture-voice-vision-probe" },
+            React.createElement(InlineSlotConfigurator, { slotId: "voice_vision", disabled: false }),
+          ),
+          React.createElement(
             "button",
             { id: "fixture-open-web-settings", type: "button", onClick: () => setSettingsOpen(true) },
             `打开无语音中心偏好设置(${closedHits})`,
@@ -1934,37 +1961,54 @@ try {
       /TypeSafe.*已存密钥，但 MOSS 的语音合成接不了/,
     );
 
-    // 豆包 / Edge / GPT-SoVITS 选定模型后不渲染死按钮，只给语音中心提示
+    // 豆包 / Edge / GPT-SoVITS 待确认时走「测试这个模型」。尚未绑定，extras 必须是空对象。
     const accountChecksBeforeVoiceProto = testProviderPayloads.length;
+    const slotTestsBeforeVoiceProto = slotTestPayloads.length;
     await ttsCfg.locator(".ai-inline-pill", { hasText: "豆包" }).click();
     await ttsCfg.locator('[data-model-id="seed-tts-2.0"] .ai-inline-model-pick').click();
     await ttsCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
-    assert.equal(await ttsCfg.locator('[data-slot-test-btn="true"]').count(), 0, "voice_tts 下 doubao_ws 不得渲染检查按钮");
-    assert.match(
-      (await ttsCfg.locator("[data-slot-test-unsupported]").textContent()) || "",
-      /该协议暂不支持免费检查，请在语音中心试说或试听验证/,
-    );
+    const doubaoProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
+    await doubaoProbe.waitFor({ state: "visible" });
+    assert.match((await doubaoProbe.textContent()) || "", /测试这个模型/);
+    assert.equal(await doubaoProbe.getAttribute("title"), "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定");
+    assert.equal(await doubaoProbe.getAttribute("data-test-provider-id"), "p_4");
+    assert.equal(await doubaoProbe.getAttribute("data-test-model-id"), "seed-tts-2.0");
+    await doubaoProbe.click();
+    await ttsCfg.locator('[data-slot-test-result="ok"]', { hasText: "模型可用（620 ms）" }).waitFor({ state: "visible" });
+    await ttsCfg.locator('[data-slot-test-preview="true"]', { hasText: "试听" }).waitFor({ state: "visible" });
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_tts",
+      body: { provider_id: "p_4", model_id: "seed-tts-2.0", extras: {} },
+    });
 
     await ttsCfg.locator(".ai-inline-pill", { hasText: "Edge" }).click();
     assert.equal(await ttsCfg.locator('input[type="password"], .ai-inline-key-input').count(), 0, "voice_tts 下 edge_tts 不得显示密钥输入框");
     await ttsCfg.locator('[data-model-id="edge-tts"] .ai-inline-model-pick').click();
     await ttsCfg.locator('[data-model-id="edge-tts"][data-model-state="pending"]').waitFor({ state: "visible" });
-    assert.equal(await ttsCfg.locator('[data-slot-test-btn="true"]').count(), 0, "voice_tts 下 edge_tts 不得渲染检查按钮");
-    assert.match(
-      (await ttsCfg.locator("[data-slot-test-unsupported]").textContent()) || "",
-      /该协议暂不支持免费检查/,
-    );
+    await ttsCfg.locator("[data-slot-test-result]").waitFor({ state: "detached" });
+    const edgeProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
+    assert.match((await edgeProbe.textContent()) || "", /测试这个模型/);
+    assert.equal(await edgeProbe.getAttribute("title"), "手动合成「你好」测试当前朗读音色（免费），不保存绑定");
+    assert.equal(await edgeProbe.getAttribute("data-test-model-id"), "edge-tts");
+    await edgeProbe.click();
+    await ttsCfg.locator('[data-slot-test-preview="true"]', { hasText: "试听" }).waitFor({ state: "visible" });
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_tts",
+      body: { provider_id: "p_5", model_id: "edge-tts", extras: {} },
+    });
 
     // 选 GPT-SoVITS → 点选并确认绑定 gpt-sovits → 显示参考原话 prompt_text 并保存
     await ttsCfg.locator(".ai-inline-pill", { hasText: "GPT-SoVITS" }).click();
     await ttsCfg.locator('[data-model-id="gpt-sovits"] .ai-inline-model-pick').click();
     await ttsCfg.locator('[data-model-id="gpt-sovits"][data-model-state="pending"]').waitFor({ state: "visible" });
-    assert.equal(await ttsCfg.locator('[data-slot-test-btn="true"]').count(), 0, "voice_tts 下 gpt_sovits 不得渲染检查按钮");
-    assert.match(
-      (await ttsCfg.locator("[data-slot-test-unsupported]").textContent()) || "",
-      /该协议暂不支持免费检查/,
+    const sovitsPendingProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
+    assert.match((await sovitsPendingProbe.textContent()) || "", /测试这个模型/);
+    assert.equal(
+      await sovitsPendingProbe.getAttribute("title"),
+      "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定",
     );
-    assert.equal(testProviderPayloads.length, accountChecksBeforeVoiceProto, "无免费检查的协议不得发账号检查");
+    assert.equal(testProviderPayloads.length, accountChecksBeforeVoiceProto, "语音槽位真推理不得发账号检查");
+    assert.equal(slotTestPayloads.length, slotTestsBeforeVoiceProto + 2);
     await ttsCfg.locator('[data-confirm-model-btn="true"]').click();
     const promptInput = ttsCfg.locator("label", { hasText: "参考原话" }).locator("input");
     await promptInput.waitFor({ state: "visible" });
@@ -1974,6 +2018,131 @@ try {
     await ttsCfg.locator('[role="status"]', { hasText: "声音设置已保存" }).waitFor({ state: "visible" });
     assert.equal(registry.slots.voice_tts?.extras?.voice, "voices/ref.wav");
     assert.equal(registry.slots.voice_tts?.extras?.prompt_text, "这是一句参考录音里的原话。");
+
+    // 已绑定且同服务商：测试带上表单里的音色与参考原话，并可原地试听；改音色后结果与播放一起清掉。
+    await voiceTtsPage.evaluate(() => {
+      window.__previewLog = [];
+      window.Audio = class {
+        constructor(url) {
+          this.src = String(url || "");
+          this.paused = true;
+          this.onended = null;
+          this.onerror = null;
+          window.__previewLog.push(["create", this.src.slice(0, 32)]);
+        }
+        play() {
+          this.paused = false;
+          window.__previewLog.push(["play"]);
+          return Promise.resolve();
+        }
+        pause() {
+          this.paused = true;
+          window.__previewLog.push(["pause"]);
+        }
+      };
+    });
+    const putsBeforeBoundProbe = slotPutPayloads.length;
+    const boundProbe = ttsCfg.locator('[data-anchor-bar="voice_tts"] [data-slot-test-btn="true"]');
+    await boundProbe.click();
+    await ttsCfg.locator('[data-slot-test-result="ok"]', { hasText: "模型可用（620 ms）" }).waitFor({ state: "visible" });
+    const previewBtn = ttsCfg.locator('[data-slot-test-preview="true"]');
+    await previewBtn.filter({ hasText: "试听" }).waitFor({ state: "visible" });
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_tts",
+      body: {
+        provider_id: "p_6",
+        model_id: "gpt-sovits",
+        extras: { voice: "voices/ref.wav", prompt_text: "这是一句参考录音里的原话。" },
+      },
+    });
+    assert.equal(slotPutPayloads.length, putsBeforeBoundProbe, "试听测试不得改绑定");
+    await previewBtn.click();
+    await previewBtn.filter({ hasText: "停止" }).waitFor({ state: "visible" });
+    assert.deepEqual(await voiceTtsPage.evaluate(() => window.__previewLog), [
+      ["create", "data:audio/wav;base64,UklGRiQAAA"],
+      ["play"],
+    ]);
+    await ttsCfg.locator("label", { hasText: "音色" }).locator("input").fill("voices/other.wav");
+    await ttsCfg.locator("[data-slot-test-result]").waitFor({ state: "detached" });
+    assert.equal(await ttsCfg.locator("[data-slot-test-preview]").count(), 0, "改音色后试听按钮必须消失");
+    assert.deepEqual(await voiceTtsPage.evaluate(() => window.__previewLog.at(-1)), ["pause"]);
+
+    // m3：play() 还挂着时立刻停止。pause() 让这次 play() 以 AbortError 拒绝，不得误报拦截，按钮回到「试听」。
+    await ttsCfg.locator('[data-anchor-bar="voice_tts"] [data-slot-test-btn="true"]').click();
+    const abortPreviewBtn = ttsCfg.locator('[data-slot-test-preview="true"]');
+    await abortPreviewBtn.filter({ hasText: "试听" }).waitFor({ state: "visible" });
+    await voiceTtsPage.evaluate(() => {
+      const proto = HTMLAudioElement.prototype;
+      const nativePlay = proto.play;
+      const nativePause = proto.pause;
+      window.__previewAudioRestore = { nativePlay, nativePause, Audio: window.Audio };
+      window.__previewAbortLog = [];
+      window.Audio = function Audio(src) {
+        const el = document.createElement("audio");
+        if (src != null) el.src = String(src);
+        return el;
+      };
+      proto.play = function play() {
+        window.__previewAbortLog.push("play");
+        return new Promise((resolve, reject) => {
+          this.__previewPlay = { resolve, reject };
+        });
+      };
+      proto.pause = function pause() {
+        window.__previewAbortLog.push("pause");
+        const pending = this.__previewPlay;
+        this.__previewPlay = null;
+        if (pending) {
+          pending.reject(new DOMException(
+            "The play() request was interrupted by a call to pause().",
+            "AbortError",
+          ));
+        }
+        try {
+          nativePause.call(this);
+        } catch {
+          // 还没加载完的媒体元素 pause 可能抛错；play() 仍要按中断拒绝。
+        }
+      };
+    });
+    await abortPreviewBtn.click();
+    await abortPreviewBtn.filter({ hasText: "停止" }).waitFor({ state: "visible" });
+    await abortPreviewBtn.click();
+    await voiceTtsPage.waitForTimeout(80);
+    assert.deepEqual(
+      await voiceTtsPage.evaluate(() => window.__previewAbortLog),
+      ["play", "pause"],
+      "停止必须打断尚未完成的 play()",
+    );
+    await abortPreviewBtn.filter({ hasText: "试听" }).waitFor({ state: "visible" });
+    assert.equal(await abortPreviewBtn.getAttribute("aria-pressed"), "false", "停止后试听按钮必须复位");
+    assert.equal(await ttsCfg.locator("[data-slot-test-preview-hint]").count(), 0, "AbortError 不得出现试听失败提示");
+    assert.doesNotMatch(
+      (await ttsCfg.locator("[data-slot-test-result]").textContent()) || "",
+      /浏览器拦截了播放|试听播放失败|浏览器无法播放/,
+    );
+    await voiceTtsPage.evaluate(() => {
+      const saved = window.__previewAudioRestore;
+      HTMLAudioElement.prototype.play = saved.nativePlay;
+      HTMLAudioElement.prototype.pause = saved.nativePause;
+      window.Audio = saved.Audio;
+      delete window.__previewAudioRestore;
+    });
+
+    await ttsCfg.locator('[data-toggle-picker-btn="true"]').click();
+    await ttsCfg.locator('[data-model-id="indextts"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+    await ttsCfg.locator('[data-slot-test-btn="true"]').click();
+    await ttsCfg.locator('[data-slot-test-preview="true"]').waitFor({ state: "visible" });
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_tts",
+      body: {
+        provider_id: "p_6",
+        model_id: "indextts",
+        extras: { voice: "voices/other.wav", prompt_text: "这是一句参考录音里的原话。" },
+      },
+    }, "同一服务商的待确认草稿要带上当前表单音色");
+    await ttsCfg.locator('[data-cancel-model-btn="true"]').click();
 
     // 切回阿里云百炼：验证 qwen-tts-realtime 被硬排除入隐藏区并标「需要专用接口」；
     // 点选 qwen3-tts-flash 待确认期间声音参数区锁定并预告清空音色/原话，确认后参考原话零残留且固定语速禁用
@@ -1986,6 +2155,12 @@ try {
     await ttsCfg.locator('[data-tts-extras-locked="true"]').waitFor({ state: "visible" });
     assert.match((await ttsCfg.locator('[data-anchor-warnings="true"]').textContent()) || "", /清空当前音色/);
     assert.match((await ttsCfg.locator('[data-anchor-warnings="true"]').textContent()) || "", /清空参考原话/);
+    await ttsCfg.locator('[data-slot-test-btn="true"]').click();
+    await ttsCfg.locator('[data-slot-test-result="ok"]').waitFor({ state: "visible" });
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_tts",
+      body: { provider_id: "p_2", model_id: "qwen3-tts-flash", extras: {} },
+    }, "跨服务商待确认不得把旧音色发给新厂商");
     await ttsCfg.locator('[data-confirm-model-btn="true"]').click();
     await ttsCfg.locator('[role="status"]', { hasText: "qwen3-tts-flash" }).waitFor({ state: "visible" });
     assert.equal(await ttsCfg.locator("label", { hasText: "参考原话" }).count(), 0, "非 gpt_sovits 协议绝不得显示参考原话输入框");
@@ -2039,26 +2214,30 @@ try {
     assert.equal(await switchBtn.isDisabled(), false, "M4: 云端绑定恢复就绪后「切为云端使用」应解除禁用");
     assert.match((await hostTtsCfg.locator('[data-anchor-bar="voice_tts"]').textContent()) || "", /云端已选.*当前实际用 本地模型（Qwen3-TTS 1\.7B）/);
 
-    // 本地接管态「检查账号」只打云端已绑定服务商，并注明测的不是正在跑的本地模型
+    // 本地接管态「测试这个模型」打云端已绑定的合成模型，并注明测的不是正在跑的本地模型
     const putsBeforeHostCheck = slotPutPayloads.length;
     const slotTestsBeforeHostCheck = slotTestPayloads.length;
+    const accountsBeforeHostCheck = testProviderPayloads.length;
     const hostCheckBtn = hostTtsCfg.locator('[data-anchor-bar="voice_tts"] [data-slot-test-btn="true"]');
     await hostCheckBtn.waitFor({ state: "visible" });
-    assert.match((await hostCheckBtn.textContent()) || "", /检查账号/);
-    assert.equal(await hostCheckBtn.getAttribute("title"), "仅发 1 次免费只读请求检查该服务商账号");
+    assert.match((await hostCheckBtn.textContent()) || "", /测试这个模型/);
+    assert.equal(await hostCheckBtn.getAttribute("title"), "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定");
     assert.equal(await hostCheckBtn.getAttribute("data-test-provider-id"), "p_2");
     assert.equal(await hostCheckBtn.getAttribute("data-test-model-id"), "qwen3-tts-flash");
     await hostCheckBtn.click();
-    await hostTtsCfg.locator('[data-slot-test-result="ok"]', { hasText: "账号检查通过，未测试具体模型（320 ms）" }).waitFor({ state: "visible" });
+    await hostTtsCfg.locator('[data-slot-test-result="ok"]', { hasText: "模型可用（620 ms）" }).waitFor({ state: "visible" });
+    await hostTtsCfg.locator('[data-slot-test-preview="true"]', { hasText: "试听" }).waitFor({ state: "visible" });
     assert.match(
       (await hostTtsCfg.locator("[data-slot-test-cloud-note]").textContent()) || "",
       /本次测的是云端已选模型/,
     );
-    assert.deepEqual(testProviderPayloads.at(-1), { provider_id: "p_2" });
-    manualAccountChecks += 1;
-    assert.equal(testProviderPayloads.length, testHitsBeforeTypeSafe + manualAccountChecks);
-    assert.equal(slotTestPayloads.length, slotTestsBeforeHostCheck, "语音合成检查账号不得走槽位真推理");
-    assert.equal(slotPutPayloads.length, putsBeforeHostCheck, "检查账号不得改绑定");
+    assert.equal(slotTestPayloads.length, slotTestsBeforeHostCheck + 1);
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_tts",
+      body: { provider_id: "p_2", model_id: "qwen3-tts-flash", extras: {} },
+    });
+    assert.equal(testProviderPayloads.length, accountsBeforeHostCheck, "语音合成真推理不得走服务商账号检查");
+    assert.equal(slotPutPayloads.length, putsBeforeHostCheck, "测试这个模型不得改绑定");
 
     // 在本地接管态下点选另一个云端模型：主按钮文案为「保存为云端模型」、分组标题显「未保存」徽标、切回「本地模型」页签弹确认拦截
     await hostTtsCfg.locator('[data-model-id="cosyvoice-v3.5-flash"] .ai-inline-model-pick').click();
@@ -2089,6 +2268,49 @@ try {
     assert.equal(await colabLlmCfg.locator(".ai-inline-inuse").count(), 0, "Colab 接管时绝不得显示假的「正在用」");
     assert.match((await colabLlmCfg.locator('[data-anchor-bar="voice_llm"]').textContent()) || "", /云端已选.*当前实际用 Colab 临时接管（qwen3-vl-8b）/);
     assert.equal(await colabLlmCfg.locator('[data-switch-to-cloud-btn="true"]').count(), 0, "Colab 接管不可一键切回云端");
+
+    const putsBeforeLlmProbe = slotPutPayloads.length;
+    const accountsBeforeLlmProbe = testProviderPayloads.length;
+    const llmProbeBtn = colabLlmCfg.locator('[data-slot-test-btn="true"]');
+    assert.match((await llmProbeBtn.textContent()) || "", /测试这个模型/);
+    assert.equal(await llmProbeBtn.getAttribute("title"), "手动发 1 次最小流式对话与工具测试，不保存绑定");
+    await llmProbeBtn.click();
+    const llmResult = colabLlmCfg.locator('[data-slot-test-result="warn"]');
+    await llmResult.waitFor({ state: "visible" });
+    assert.match((await llmResult.textContent()) || "", /模型可用（420 ms）/);
+    assert.match((await llmResult.textContent()) || "", /能聊天但未调工具/);
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_llm",
+      body: { provider_id: "p_2", model_id: "qwen-plus" },
+    });
+    assert.equal(slotPutPayloads.length, putsBeforeLlmProbe, "voice_llm 测试不得保存绑定");
+    assert.equal(testProviderPayloads.length, accountsBeforeLlmProbe, "voice_llm 真推理不得走账号检查");
+
+    const asrCfg = voiceTtsPage.locator('#fixture-voice-asr-probe [data-slot-configurator="voice_asr"]');
+    const asrBtn = asrCfg.locator('[data-slot-test-btn="true"]');
+    await asrBtn.waitFor({ state: "visible" });
+    assert.equal(await asrBtn.getAttribute("title"), "手动发 1 秒测试音频验证当前语音识别模型，不保存绑定");
+    await asrBtn.click();
+    const asrResult = asrCfg.locator('[data-slot-test-result="warn"]');
+    await asrResult.waitFor({ state: "visible" });
+    assert.match((await asrResult.textContent()) || "", /能识别，但这段测试音频偏短/);
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_asr",
+      body: { provider_id: "p_4", model_id: "volc.seedasr.sauc.duration" },
+    });
+
+    const visionCfg = voiceTtsPage.locator('#fixture-voice-vision-probe [data-slot-configurator="voice_vision"]');
+    const visionBtn = visionCfg.locator('[data-slot-test-btn="true"]');
+    await visionBtn.waitFor({ state: "visible" });
+    assert.equal(await visionBtn.getAttribute("title"), "手动发 1 张 32×32 小图验证当前视觉模型，不保存绑定");
+    await visionBtn.click();
+    const visionResult = visionCfg.locator('[data-slot-test-result="warn"]');
+    await visionResult.waitFor({ state: "visible" });
+    assert.match((await visionResult.textContent()) || "", /思考占满了输出/);
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_vision",
+      body: { provider_id: "p_2", model_id: "qwen-vl-max" },
+    });
 
     // voice_jev 待确认态真推理：携带 jev-preview、展示慢速预警与云端说明，不发 PUT，也不走账号检查
     const voiceJevCfg = voiceTtsPage.locator('#fixture-voice-jev-probe [data-slot-configurator="voice_jev"]');
@@ -2156,6 +2378,8 @@ try {
     assert.deepEqual(voiceTtsErrors, [], `voice_tts 与宿主联调夹具页不应抛错: ${voiceTtsErrors.join("; ")}`);
   } finally {
     registry.slots.voice_llm = { mode: "unbound" };
+    registry.slots.voice_asr = { mode: "unbound" };
+    registry.slots.voice_vision = { mode: "unbound" };
     registry.registry_revision += 1;
     await voiceTtsPage.close();
   }

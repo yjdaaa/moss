@@ -250,6 +250,10 @@ pub struct ApiService {
     registry_sync_notifier: std::sync::RwLock<
         Option<std::sync::Arc<dyn laser_runtime::provider_registry::RegistrySyncNotifier>>,
     >,
+    /// 语音四槽真测（由 `moss-voice-host` 注入）。未注入时语音槽测试不发网。
+    voice_slot_probe_runner: std::sync::RwLock<
+        Option<std::sync::Arc<dyn laser_runtime::provider_registry::VoiceSlotProbeRunner>>,
+    >,
     /// Phase 4 / PR-10：最近一次账本变更向内置语音同步的结构化版本结果（`saved` vs `applied` + `last_sync_error`）。
     voice_sync_state: std::sync::Mutex<laser_runtime::provider_registry::RegistrySyncOutcome>,
     #[cfg(test)]

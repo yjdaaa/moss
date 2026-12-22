@@ -224,9 +224,14 @@ pub(crate) fn classify_transport_error(
     use crate::DiagCategory::Network;
     let lower = chain.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
-    let error = if timeout {
-        ProviderError::with_category(Network, format!("{label}请求超时：对方服务器太久没有回应"))
-            .hint("检查电脑网络是否通畅；服务方繁忙时稍后再试，一直超时就换一个更近或更稳定的服务地址")
+    // 建连超时同时满足 is_connect 与 is_timeout，必须先于「请求已发出后的读超时」，
+    // 并标成建连失败，无状态切备才能把它当成连不上而不是空等。
+    let error = if connect && timeout {
+        ProviderError::with_category(Network, format!("{label}建连超时：无法连接到该地址"))
+            .hint("检查地址、端口和电脑网络；服务没开或端口填错时也会一直连不上")
+            .with_upstream_error(moss_ai_protocol::error::UpstreamError::connect_failed(
+                format!("{label}建连超时"),
+            ))
     } else if has(&[
         "dns",
         "failed to lookup",
@@ -267,6 +272,9 @@ pub(crate) fn classify_transport_error(
             .with_upstream_error(moss_ai_protocol::error::UpstreamError::connect_failed(
                 format!("{label}建连失败"),
             ))
+    } else if timeout {
+        ProviderError::with_category(Network, format!("{label}请求超时：对方服务器太久没有回应"))
+            .hint("检查电脑网络是否通畅；服务方繁忙时稍后再试，一直超时就换一个更近或更稳定的服务地址")
     } else if has(&["reset", "broken pipe", "closed", "eof", "incomplete"]) {
         ProviderError::with_category(
             Network,
@@ -932,6 +940,7 @@ pub struct OpenAiAsr {
     api_key: String,
     model: String,
     language: Option<String>,
+    request_timeout: Duration,
 }
 
 impl OpenAiAsr {
@@ -957,7 +966,21 @@ impl OpenAiAsr {
             language: language
                 .map(str::to_owned)
                 .filter(|language| !language.is_empty()),
+            request_timeout: AUDIO_TIMEOUT,
         })
+    }
+
+    /// 槽位真测：关闭 reqwest 自动重试，总超时用调用方传入的预算。
+    pub fn for_slot_probe(
+        url: &str,
+        api_key: &str,
+        model: &str,
+        timeout: Duration,
+    ) -> Result<Self, ProviderError> {
+        let mut asr = Self::new(url, api_key, model, None)?;
+        asr.client = no_retry_client_for_url(&asr.url)?;
+        asr.request_timeout = timeout;
+        Ok(asr)
     }
 
     pub fn with_hotwords(mut self, words: &[String]) -> Self {
@@ -1003,6 +1026,25 @@ impl OpenAiAsr {
     }
 }
 
+fn asr_content_type_is_html(content_type: &str) -> bool {
+    let lower = content_type.to_ascii_lowercase();
+    lower.contains("text/html") || lower.contains("application/xhtml+xml")
+}
+
+fn asr_body_is_html(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let head: String = text.trim_start().chars().take(24).collect();
+    let lower = head.to_ascii_lowercase();
+    lower.starts_with("<!doctype html") || lower.starts_with("<html")
+}
+
+fn asr_html_error() -> ProviderError {
+    ProviderError::with_category(
+        crate::DiagCategory::Config,
+        "语音识别返回了网页而不是识别结果",
+    )
+}
+
 impl Asr for OpenAiAsr {
     fn transcribe<'a>(
         &'a self,
@@ -1016,7 +1058,7 @@ impl Asr for OpenAiAsr {
             let request = self
                 .client
                 .post(&self.url)
-                .timeout(AUDIO_TIMEOUT)
+                .timeout(self.request_timeout)
                 .header(
                     "Content-Type",
                     format!("multipart/form-data; boundary={boundary}"),
@@ -1027,13 +1069,23 @@ impl Asr for OpenAiAsr {
                 .await
                 .map_err(|error| describe_send_error(LABEL, &error))?;
             let response = check_status(LABEL, response).await?;
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
             let bytes = read_body(LABEL, response, MAX_ERROR_BYTES).await?;
+            // 先认带 text 字段的 JSON。Flask 一类服务会给合法 JSON 标上 text/html，不能先按头拦截。
             match serde_json::from_slice::<Value>(&bytes) {
                 Ok(value) => value
                     .get("text")
                     .and_then(Value::as_str)
                     .map(|text| text.trim().to_owned())
                     .ok_or_else(|| ProviderError::new("语音识别返回的结果缺少 text 字段")),
+                Err(_) if asr_content_type_is_html(&content_type) || asr_body_is_html(&bytes) => {
+                    Err(asr_html_error())
+                }
                 // response_format=text 的服务直接返回文字
                 Err(_) => Ok(String::from_utf8_lossy(&bytes).trim().to_owned()),
             }
@@ -1050,6 +1102,7 @@ pub struct OpenAiTts {
     model: String,
     voice: String,
     speed: f32,
+    request_timeout: Duration,
 }
 
 impl OpenAiTts {
@@ -1070,7 +1123,23 @@ impl OpenAiTts {
             model: model.trim().to_owned(),
             voice: voice.trim().to_owned(),
             speed,
+            request_timeout: AUDIO_TIMEOUT,
         })
+    }
+
+    /// 槽位真测：关闭 reqwest 自动重试，总超时用调用方传入的预算。
+    pub fn for_slot_probe(
+        url: &str,
+        api_key: &str,
+        model: &str,
+        voice: &str,
+        speed: f32,
+        timeout: Duration,
+    ) -> Result<Self, ProviderError> {
+        let mut tts = Self::new(url, api_key, model, voice, speed)?;
+        tts.client = no_retry_client_for_url(&tts.url)?;
+        tts.request_timeout = timeout;
+        Ok(tts)
     }
 }
 
@@ -1088,7 +1157,7 @@ impl Tts for OpenAiTts {
             let request = self
                 .client
                 .post(&self.url)
-                .timeout(AUDIO_TIMEOUT)
+                .timeout(self.request_timeout)
                 .json(&body);
             let response = with_auth(request, &self.api_key)
                 .send()

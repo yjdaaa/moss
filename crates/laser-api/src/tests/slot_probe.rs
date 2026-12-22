@@ -5,7 +5,7 @@ use super::*;
 
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1342,12 +1342,9 @@ fn voice_slots_and_route_guards_do_not_send() {
             json!({"provider_id": pid, "model_id": "any-model", "for_edit": true}),
         );
         assert_eq!(status, 400, "{slot}: {body}");
-        assert_eq!(
-            body["detail"]["error_code"],
-            "slot_test_not_implemented_yet"
-        );
+        assert_eq!(body["detail"]["error_code"], "invalid_input");
         assert!(
-            body["result"].as_str().unwrap().contains("不会发网"),
+            body["result"].as_str().unwrap().contains("只有生图槽位"),
             "{body}"
         );
     }
@@ -1356,10 +1353,14 @@ fn voice_slots_and_route_guards_do_not_send() {
     let hold_a = service.ai_probe_permits.try_acquire().expect("permit");
     let hold_b = service.ai_probe_permits.try_acquire().expect("permit");
     let (status, body) = post_slot(&service, "voice_llm", probe_body(&pid, "any-model"));
-    assert_eq!(status, 400, "{body}");
-    assert_eq!(
-        body["detail"]["error_code"],
-        "slot_test_not_implemented_yet"
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["detail"]["error_code"], "voice_probe_unavailable");
+    assert!(
+        body["result"]
+            .as_str()
+            .unwrap()
+            .contains("未挂载语音测试模块"),
+        "{body}"
     );
     let (status, body) = post_slot(&service, "draw_text", probe_body(&pid, "any-model"));
     assert_eq!(status, 429, "{body}");
@@ -1408,6 +1409,258 @@ fn voice_slots_and_route_guards_do_not_send() {
         json!({"provider_id": pid, "model_id": "m", "unknown": 1}),
     );
     assert_eq!(status, 400, "{body}");
+    assert!(stub.captured().is_empty(), "{:?}", stub.captured());
+}
+
+struct RecordingVoiceProbe {
+    seen: Mutex<Vec<laser_runtime::provider_registry::VoiceSlotProbeRequest>>,
+    audio: Option<String>,
+}
+
+impl laser_runtime::provider_registry::VoiceSlotProbeRunner for RecordingVoiceProbe {
+    fn run(
+        &self,
+        request: laser_runtime::provider_registry::VoiceSlotProbeRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        laser_runtime::provider_registry::VoiceSlotProbeResult,
+                        laser_runtime::provider_registry::VoiceSlotProbeError,
+                    >,
+                > + Send,
+        >,
+    > {
+        let audio = self.audio.clone();
+        let slot = request.slot;
+        self.seen.lock().expect("seen").push(request);
+        Box::pin(async move {
+            Ok(laser_runtime::provider_registry::VoiceSlotProbeResult {
+                http_status: Some(200),
+                elapsed_ms: 4,
+                message: "模型可用".into(),
+                warning: None,
+                audio_data_url: if slot == moss_ai_protocol::registry::ModelSlotKind::VoiceTts {
+                    audio
+                } else {
+                    None
+                },
+            })
+        })
+    }
+}
+
+#[test]
+fn voice_slot_probe_runner_receives_checked_inputs_and_blocks_bad_requests() {
+    use moss_ai_protocol::registry::ModelSlotKind;
+
+    let stub = StubHttpServer::start(|_| {
+        (
+            500,
+            "text/plain".into(),
+            b"should not send".to_vec(),
+            Duration::ZERO,
+        )
+    });
+    let (_dir, service) = service();
+    let recorder = Arc::new(RecordingVoiceProbe {
+        seen: Mutex::new(Vec::new()),
+        audio: Some("data:audio/wav;base64,UklGRgAAAA==".into()),
+    });
+    service.set_voice_slot_probe_runner(recorder.clone());
+    let (local_id, _, _) = create_provider(
+        &service,
+        json!({
+            "name": "本机语音",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": true,
+            "base_url": format!("{}/v1", stub.base_url),
+            "key_requirement": "optional",
+        }),
+    );
+    let cases = [
+        ("voice_llm", "probe-llm", "/chat/completions"),
+        ("voice_vision", "probe-vision", "/chat/completions"),
+        ("voice_asr", "probe-asr", "/audio/transcriptions"),
+        ("voice_tts", "probe-tts", "/audio/speech"),
+    ];
+    for (slot, model, suffix) in cases {
+        let (status, body) = post_slot(&service, slot, probe_body(&local_id, model));
+        assert_eq!(status, 200, "{slot}: {body}");
+        assert_eq!(body["result"]["ok"], true, "{body}");
+        assert_eq!(body["result"]["mode"], "model_probe", "{body}");
+        assert_eq!(body["result"]["message"], "模型可用", "{body}");
+        assert!(body["result"]["warning"].is_null(), "{body}");
+        if slot == "voice_tts" {
+            assert_eq!(
+                body["result"]["audio_data_url"], "data:audio/wav;base64,UklGRgAAAA==",
+                "{body}"
+            );
+        } else {
+            assert!(body["result"].get("audio_data_url").is_none(), "{body}");
+        }
+        let seen = recorder.seen.lock().expect("seen");
+        let last = seen.last().expect(slot);
+        assert_eq!(last.model_id, model);
+        assert!(
+            last.effective_url.ends_with(suffix),
+            "{}",
+            last.effective_url
+        );
+        assert_eq!(last.timeout, Duration::from_secs(30));
+        assert_eq!(last.connect_timeout, Duration::from_secs(10));
+        assert!(last.is_loopback);
+        assert!(last.api_key.is_none(), "{slot}");
+    }
+    assert!(stub.captured().is_empty(), "{:?}", stub.captured());
+
+    let (or_id, _, _) = create_provider(
+        &service,
+        json!({
+            "name": "云端对话",
+            "protocol": "openrouter",
+            "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1",
+            "key_requirement": "required",
+            "api_key": "sk-or-voice-probe",
+        }),
+    );
+    let before = recorder.seen.lock().expect("seen").len();
+    let (status, body) = post_slot(
+        &service,
+        "voice_llm",
+        probe_body(&or_id, "openai/gpt-4o-mini"),
+    );
+    assert_eq!(status, 200, "{body}");
+    let seen = recorder.seen.lock().expect("seen");
+    assert_eq!(seen.len(), before + 1);
+    let last = seen.last().unwrap();
+    assert_eq!(last.slot, ModelSlotKind::VoiceLlm);
+    assert_eq!(last.timeout, Duration::from_secs(20));
+    assert_eq!(last.connect_timeout, Duration::from_secs(10));
+    assert!(!last.is_loopback);
+    assert_eq!(last.api_key.as_deref(), Some("sk-or-voice-probe"));
+    drop(seen);
+
+    let (dash_id, _, _) = create_provider(
+        &service,
+        json!({
+            "name": "百炼朗读",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": "https://dashscope.aliyuncs.com",
+            "key_requirement": "required",
+            "api_key": "sk-dash-voice-probe",
+        }),
+    );
+    let (status, body) = post_slot(
+        &service,
+        "voice_tts",
+        probe_body(&dash_id, "qwen3-tts-flash"),
+    );
+    assert_eq!(status, 200, "{body}");
+    let seen = recorder.seen.lock().expect("seen");
+    let last = seen.last().unwrap();
+    assert_eq!(last.slot, ModelSlotKind::VoiceTts);
+    assert_eq!(last.timeout, Duration::from_secs(20));
+    assert!(!last.is_loopback);
+    drop(seen);
+
+    let (clone_id, _, _) = create_provider(
+        &service,
+        json!({
+            "name": "克隆",
+            "protocol": "gpt_sovits",
+            "enabled": true,
+            "base_url": stub.base_url,
+            "key_requirement": "optional",
+        }),
+    );
+    let (status, body) = post_slot(
+        &service,
+        "voice_tts",
+        json!({
+            "provider_id": clone_id,
+            "model_id": "gpt-sovits",
+            "extras": {"voice": "speaker.wav", "speed": 1.25, "prompt_text": "原话"}
+        }),
+    );
+    assert_eq!(status, 200, "{body}");
+    let seen = recorder.seen.lock().expect("seen");
+    let last = seen.last().unwrap();
+    assert_eq!(last.timeout, Duration::from_secs(30));
+    assert_eq!(last.extras.voice.as_deref(), Some("speaker.wav"));
+    assert_eq!(last.extras.speed, Some(1.25));
+    assert_eq!(last.extras.prompt_text.as_deref(), Some("原话"));
+    let blocked_at = seen.len();
+    drop(seen);
+
+    let (plan_id, _, _) = create_provider(
+        &service,
+        json!({
+            "name": "套餐密钥",
+            "protocol": "dashscope",
+            "enabled": true,
+            "base_url": stub.base_url,
+            "key_requirement": "required",
+            "api_key": "sk-sp-plan-must-not-leak",
+        }),
+    );
+    let (status, body) = post_slot(
+        &service,
+        "voice_tts",
+        probe_body(&plan_id, "qwen3-tts-flash"),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["detail"]["error_code"], "invalid_input");
+    assert!(
+        body["result"].as_str().unwrap().contains("套餐密钥"),
+        "{body}"
+    );
+    assert!(
+        !body["result"]
+            .as_str()
+            .unwrap()
+            .contains("sk-sp-plan-must-not-leak")
+    );
+
+    let (cloud_id, _, _) = create_provider(
+        &service,
+        json!({
+            "name": "官方兼容",
+            "protocol": "openai_compat",
+            "enabled": true,
+            "base_url": "https://api.openai.com/v1",
+            "key_requirement": "required",
+            "api_key": "sk-openai-voice",
+        }),
+    );
+    for model in ["qwen3-asr-flash-realtime", "paraformer-filetrans-v2"] {
+        let (status, body) = post_slot(&service, "voice_asr", probe_body(&cloud_id, model));
+        assert_eq!(status, 400, "{model}: {body}");
+        assert_eq!(body["detail"]["error_code"], "invalid_input");
+    }
+    let (status, body) = post_slot(
+        &service,
+        "voice_tts",
+        json!({
+            "provider_id": local_id,
+            "model_id": "probe-tts",
+            "extras": {"speed": 3.0}
+        }),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body["result"].as_str().unwrap().contains("语速"), "{body}");
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/ai/slots/voice_llm/test",
+        &probe_body(&local_id, "probe-llm"),
+        CallerContext::Loopback,
+    );
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["detail"]["error_code"], "desktop_session_required");
+    assert_eq!(recorder.seen.lock().expect("seen").len(), blocked_at);
     assert!(stub.captured().is_empty(), "{:?}", stub.captured());
 }
 
@@ -1811,6 +2064,62 @@ fn gemini_image_probe_follows_next_page_token() {
 }
 
 #[test]
+fn gemini_image_probe_second_page_failure_stays_unconfirmed() {
+    let fail_page_two = Arc::new(AtomicU16::new(0));
+    let fail_flag = Arc::clone(&fail_page_two);
+    let stub = StubHttpServer::start(move |req| {
+        if req.path.contains("pageToken=page-2") && fail_flag.load(Ordering::SeqCst) == 1 {
+            return (
+                500,
+                "application/json".into(),
+                b"{}".to_vec(),
+                Duration::ZERO,
+            );
+        }
+        let body = if req.path.contains("pageToken=page-2") {
+            json!({"models": [{"name": "models/gemini-page-2-image"}]})
+        } else {
+            json!({
+                "models": [{"name": "models/gemini-other"}],
+                "nextPageToken": "page-2"
+            })
+        };
+        (
+            200,
+            "application/json".into(),
+            body.to_string().into_bytes(),
+            Duration::ZERO,
+        )
+    });
+    let (_dir, service) = service();
+    let (pid, _, _) = create_provider(
+        &service,
+        json!({
+            "name": "Gemini 第二页失败",
+            "protocol": "gemini_native",
+            "enabled": true,
+            "base_url": stub.base_url,
+            "key_requirement": "required",
+            "api_key": "gem-page-key",
+        }),
+    );
+    fail_page_two.store(1, Ordering::SeqCst);
+    let (status, body) = post_slot(
+        &service,
+        "draw_image",
+        probe_body(&pid, "gemini-page-2-image"),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["result"]["ok"], true, "{body}");
+    assert_eq!(body["result"]["in_catalog"], false, "{body}");
+    assert_eq!(
+        body["result"]["warning"],
+        "无法确认模型是否在远端生图列表中，可在画板直接生成验证"
+    );
+    assert_no_image_api(&stub);
+}
+
+#[test]
 fn gemini_text_probe_treats_thoughts_without_parts_as_ok() {
     let stub = StubHttpServer::start(|req| {
         assert!(req.path.contains(":generateContent"), "{}", req.path);
@@ -2165,6 +2474,175 @@ fn draw_text_tcp_disconnect_releases_probe_permit() {
         assert!(
             wait_release.elapsed() < Duration::from_millis(800),
             "TCP 断连后未释放 ai_probe_permits"
+        );
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    service.request_shutdown();
+}
+
+struct StatusVoiceProbe {
+    code: AtomicU16,
+}
+
+impl laser_runtime::provider_registry::VoiceSlotProbeRunner for StatusVoiceProbe {
+    fn run(
+        &self,
+        _request: laser_runtime::provider_registry::VoiceSlotProbeRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        laser_runtime::provider_registry::VoiceSlotProbeResult,
+                        laser_runtime::provider_registry::VoiceSlotProbeError,
+                    >,
+                > + Send,
+        >,
+    > {
+        let code = self.code.load(Ordering::SeqCst);
+        Box::pin(async move {
+            Err(
+                laser_runtime::provider_registry::VoiceSlotProbeError::failed(format!(
+                    "上游拒绝 {code}"
+                ))
+                .with_status(code),
+            )
+        })
+    }
+}
+
+#[test]
+fn voice_slot_failures_keep_http_status_in_detail() {
+    let (_dir, service) = service();
+    let status_probe = Arc::new(StatusVoiceProbe {
+        code: AtomicU16::new(402),
+    });
+    service.set_voice_slot_probe_runner(status_probe.clone());
+    let (pid, _, _) = create_provider(
+        &service,
+        json!({
+            "name": "语音失败状态",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": true,
+            "base_url": "http://127.0.0.1:9/v1",
+            "key_requirement": "optional",
+        }),
+    );
+    for code in [402_u16, 404] {
+        status_probe.code.store(code, Ordering::SeqCst);
+        for slot in ["voice_llm", "voice_vision", "voice_asr", "voice_tts"] {
+            let (status, body) = post_slot(&service, slot, probe_body(&pid, "probe-model"));
+            assert_eq!(status, 502, "{slot} {code}: {body}");
+            assert_eq!(body["detail"]["error_code"], "slot_test_failed", "{body}");
+            assert_eq!(body["detail"]["http_status"], code, "{slot}: {body}");
+            assert!(
+                body["result"].as_str().unwrap().contains("上游拒绝"),
+                "{body}"
+            );
+        }
+    }
+}
+
+struct BlockingVoiceProbe {
+    release: Arc<AtomicBool>,
+}
+
+impl laser_runtime::provider_registry::VoiceSlotProbeRunner for BlockingVoiceProbe {
+    fn run(
+        &self,
+        _request: laser_runtime::provider_registry::VoiceSlotProbeRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        laser_runtime::provider_registry::VoiceSlotProbeResult,
+                        laser_runtime::provider_registry::VoiceSlotProbeError,
+                    >,
+                > + Send,
+        >,
+    > {
+        let release = Arc::clone(&self.release);
+        Box::pin(async move {
+            // 睡在阻塞线程上，异步轮询线程保持可调度。若对话探针被改回
+            // run_cancellable，断连信号才能被轮询到，本测试才会失败。
+            tokio::task::spawn_blocking(move || {
+                let started = Instant::now();
+                while !release.load(Ordering::SeqCst) {
+                    if started.elapsed() > Duration::from_secs(5) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+            .await
+            .expect("阻塞语音探针任务异常结束");
+            Ok(laser_runtime::provider_registry::VoiceSlotProbeResult {
+                http_status: Some(200),
+                elapsed_ms: 1,
+                message: "模型可用".into(),
+                warning: None,
+                audio_data_url: None,
+            })
+        })
+    }
+}
+
+#[test]
+fn voice_llm_tcp_disconnect_holds_probe_permit_until_the_probe_ends() {
+    let (_dir, service) = service();
+    let token = service.enable_desktop_session().expect("desktop session");
+    let release = Arc::new(AtomicBool::new(false));
+    service.set_voice_slot_probe_runner(Arc::new(BlockingVoiceProbe {
+        release: Arc::clone(&release),
+    }));
+    let (pid, _, _) = create_provider(
+        &service,
+        json!({
+            "name": "语音断连占额",
+            "protocol": "local_gateway",
+            "gateway_preset": "custom_loopback",
+            "enabled": true,
+            "base_url": "http://127.0.0.1:9/v1",
+            "key_requirement": "optional",
+        }),
+    );
+    let service = Arc::new(service);
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port();
+    let svc_serve = Arc::clone(&service);
+    std::thread::spawn(move || {
+        let _ = ApiService::serve(listener, svc_serve);
+    });
+
+    let payload = serde_json::to_string(&probe_body(&pid, "blocking-llm")).unwrap();
+    let req = format!(
+        "POST /api/ai/slots/voice_llm/test HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nX-Moss-Desktop-Session: {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    let mut raw = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    raw.write_all(req.as_bytes()).unwrap();
+    raw.flush().unwrap();
+    let wait_enter = Instant::now();
+    while service.ai_probe_permits.active_count() < 1 {
+        assert!(
+            wait_enter.elapsed() < Duration::from_secs(2),
+            "voice_llm 测试未进入探测许可"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(raw);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        service.ai_probe_permits.active_count(),
+        1,
+        "断连后语音对话探针还在跑，名额不能提前还"
+    );
+    release.store(true, Ordering::SeqCst);
+    let wait_release = Instant::now();
+    while service.ai_probe_permits.active_count() != 0 {
+        assert!(
+            wait_release.elapsed() < Duration::from_secs(2),
+            "语音探针结束后未释放 ai_probe_permits"
         );
         std::thread::sleep(Duration::from_millis(15));
     }

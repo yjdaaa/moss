@@ -36,6 +36,26 @@ const MAX_WAV_HEADER_BYTES: usize = 8 * 1024;
 /// 自回归克隆模型在过短半句上易跳调，首句逗号切分放宽到 12 字以兼顾首响与稳定度。
 pub const CLONE_FIRST_PAUSE_MIN_CHARS: usize = 12;
 
+fn probe_client() -> Result<reqwest::Client, ProviderError> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            moss_ai_protocol::http_client::async_client_builder(
+                moss_ai_protocol::http_client::HttpClientOptions {
+                    connect_timeout: CONNECT_TIMEOUT,
+                    no_proxy: true,
+                    disable_retries: true,
+                },
+            )
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(4)
+            .build()
+            .map_err(|_| "无法创建自建克隆网络客户端".to_owned())
+        })
+        .clone()
+        .map_err(ProviderError::new)
+}
+
 fn client() -> Result<reqwest::Client, ProviderError> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
@@ -572,6 +592,22 @@ impl GptSovitsTts {
             managed: false,
             synthesized_once: None,
         })
+    }
+
+    /// 槽位真测：另建不自动重试的客户端，首包等待用调用方预算。日常 15 秒常量不动。
+    pub fn for_slot_probe(
+        url: &str,
+        api_key: &str,
+        model: &str,
+        ref_audio_path: &str,
+        prompt_text: &str,
+        speed: f32,
+        timeout: Duration,
+    ) -> Result<Self, ProviderError> {
+        let mut tts = Self::new(url, api_key, model, ref_audio_path, prompt_text, speed)?;
+        tts.client = probe_client()?;
+        tts.first_audio_timeout = timeout;
+        Ok(tts)
     }
 
     /// 调整等待首块音频的上限。自建服务沿用默认的 15 秒；MOSS 自己启动的本机实例在 CPU 上首句要更久，由调用方放宽。

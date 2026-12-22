@@ -198,7 +198,7 @@ pub(super) fn scope_fingerprint_string(scope: &CredentialBindingScope) -> String
 }
 
 /// 各协议族在 `voice_tts` 槽位未显式填写 `extras.voice` 时的默认音色（需用户必填音色/参考音频的协议返回 `""`）。
-pub(super) fn default_registry_tts_voice(protocol: ProviderProtocolFamily) -> &'static str {
+pub(crate) fn default_registry_tts_voice(protocol: ProviderProtocolFamily) -> &'static str {
     match protocol {
         ProviderProtocolFamily::DashScope => "Cherry",
         ProviderProtocolFamily::EdgeTts => moss_voice_providers::edge::DEFAULT_TTS_VOICE,

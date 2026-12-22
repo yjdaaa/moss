@@ -544,6 +544,10 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                     voice: weak_for_registry_sync,
                 }));
             builtin
+                .host
+                .api_service
+                .set_voice_slot_probe_runner(Arc::new(super::slot_probe::HostVoiceSlotProbe));
+            builtin
         }))
 }
 

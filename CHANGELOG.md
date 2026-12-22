@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 第 2 批全厂商模型真测收官：接通语音 4 槽真测与 TTS 试听、清理旧探针自动重试并去重视觉测试按钮（n245 / r129）
+
+- **现象**：第 1 批语音 4 槽仍停在账号检查，豆包/Edge/GPT-SoVITS 无法一键真测；旧语音探针未关底层自动重试、合成探针格式与正式 WAV 不一致；`OpenAiAsr` 会把中转站返回的 HTML 网页当成识别文字通过；云端专用视觉卡片出现上下两个重复测试按钮。
+- **根因与修复**：① 在 `laser-runtime` 新增 `VoiceSlotProbeRunner` 桥接 trait 并由 `moss-voice-host` 在 `init()` 注入 `laser-api`（零反向依赖，未挂载返 `503 voice_probe_unavailable`），`POST /api/ai/slots/{slot}/test` 开放 `voice_llm`（流式+查时间工具+关闭思考，思考占满/无工具/>8s 预警）、`voice_vision`（32×32 PNG+Omni 流式/`max_completion_tokens`+关闭思考，明确拒图/欠费报错，400/422 拒参最多共 2 次）、`voice_asr`（1 秒正弦音 WAV，`OpenAiAsr` 先认 JSON 再拦网页）与 `voice_tts`（正式 WAV 合成「你好」返 ≤2 MiB `audio_data_url` 试听），4 槽失败 `detail` 透出 `http_status`；② 统一 20s/30s 与 10s 建连优先报错、关旧探针重试、清旧 ASR 分支并统一 Gemini 翻页提示；③ 全 8 槽开放测试、TTS 原地试听防 `AbortError` 误报，`VoiceVisionCard` 云端专用去重；同步 n245/r129。
+- **验证**：`verify.mjs --finish` 一次全绿（**243.1s**：分层/目录/规范/脚本 **186/186**/`rustfmt`/clippy 0 警告/nextest **2,623/2,623**/ESLint 0 错/前端单测 **824/824**（渲染预算 10/10）/浏览器 **27/27**（66.9s）/构建 2.5s/release `moss-host` 12.9s/E2E **41/41**（17.4s）/快更 47.1s，签后 `moss-desktop` SHA-256 `5b2cabaf…`）；Opus R2 签收（0 Blocker/0 Major）。`laser-api/src/lib.rs` Android 分支与 `slot_probe.rs` Windows 分支待 CI（`partial`）；真实云端/豆包/Edge 待实测（`unverified`）。
+- **关联**：`crates/laser-runtime/src/provider_registry/mod.rs`、`crates/laser-api/src/{ai_providers,lib,service,tests/slot_probe}.rs`、`crates/moss-voice-host/src/builtin/{slot_probe,lifecycle,registry_bridge}.rs`、`crates/moss-voice-providers/src/{openai,vision,dashscope,gpt_sovits}.rs`、`crates/moss-voice/src/models/{http,probe}.rs`、`frontend/src/{aiProviders.js,components/{VoiceVisionCard,ai/InlineSlotConfigurator}.jsx}`、n245/r129。
+
 ### 第 1 批落地两档模型测试：抽屉免费「检查账号」与配置区「测试这个模型」（r128）
 
 - **现象**：除 TypeSafe 外，其余厂商点「测试连接」仅查免费列表，无法发现欠费或模型权限错误；配置区按钮测的是当前浏览服务商而非已选/待确认模型；同步建连超时 5 秒偏短且建连与请求超时文案混淆。

@@ -587,3 +587,323 @@ fn llm_probe_empty_delta_and_unrelated_400_do_not_mark_thinking_off_unsupported(
     assert!(bad_rx.recv().unwrap().contains("enable_thinking"));
     assert!(!bad_rx.recv().unwrap().contains("enable_thinking"));
 }
+
+#[test]
+fn send_error_prefers_connect_failure_over_timeout_and_drops_the_old_15s_text() {
+    assert_eq!(describe_send_error_kind(true, true), "无法连接到该地址");
+    assert_eq!(describe_send_error_kind(false, true), "请求超时");
+    assert!(!describe_send_error_kind(false, true).contains("15 秒"));
+}
+
+#[test]
+fn probe_llm_slot_accepts_a_tool_call_and_warns_when_only_text_comes_back() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn once(body: &'static [u8]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        });
+        format!("http://127.0.0.1:{port}/v1/chat/completions")
+    }
+
+    let tool = once(
+        b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"\"}}]}}]}\n\n",
+    );
+    let hit = probe_llm_slot(
+        &tool,
+        "sk-probe",
+        "m",
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+    )
+    .expect("tool");
+    assert_eq!(hit.message, "模型可用");
+    assert!(hit.warning.is_none(), "{hit:?}");
+    assert!(!format!("{hit:?}").contains("sk-probe"));
+
+    let text = once(b"data: {\"choices\":[{\"delta\":{\"content\":\"\xe4\xbd\xa0\xe5\xa5\xbd\"}}]}\n\ndata: [DONE]\n\n");
+    let hit = probe_llm_slot(
+        &text,
+        "",
+        "m",
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+    )
+    .expect("text");
+    assert_eq!(hit.message, "模型可用");
+    assert!(
+        hit.warning
+            .as_deref()
+            .is_some_and(|warning| warning.contains("未触发工具调用")),
+        "{hit:?}"
+    );
+}
+
+#[test]
+fn probe_llm_slot_timeout_sends_one_request_and_does_not_say_15_seconds() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_thread = Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for _ in 0..4 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            hits_thread.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    let err = probe_llm_slot(
+        &url,
+        "sk-probe",
+        "m",
+        Duration::from_millis(300),
+        Duration::from_millis(200),
+    )
+    .expect_err("timeout");
+    let message = err.1;
+    assert!(
+        message.contains("请求超时") || message.contains("连接超时"),
+        "{message}"
+    );
+    assert!(!message.contains("15 秒"), "{message}");
+    assert!(!message.contains("sk-probe"), "{message}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "超时不得重发");
+}
+
+#[test]
+fn llm_probe_body_matches_daily_thinking_off_and_gpt5_token_field() {
+    let dash = llm_probe_body(
+        "qwen-plus",
+        false,
+        moss_ai_protocol::dialect::thinking_off_params_pure(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+            "qwen-plus",
+        )
+        .as_ref(),
+    );
+    assert_eq!(dash["enable_thinking"], false);
+    assert_eq!(dash["max_tokens"], 512);
+    assert!(dash.get("max_completion_tokens").is_none());
+
+    let openai = "https://api.openai.com/v1/chat/completions";
+    let gpt = llm_probe_body(
+        "gpt-5",
+        moss_ai_protocol::dialect::prefers_max_completion_tokens_pure(openai, "gpt-5"),
+        moss_ai_protocol::dialect::thinking_off_params_pure(openai, "gpt-5").as_ref(),
+    );
+    assert_eq!(gpt["max_completion_tokens"], 512);
+    assert!(gpt.get("max_tokens").is_none());
+    assert_eq!(gpt["reasoning_effort"], "minimal");
+    assert_eq!(gpt["stream"], true);
+}
+
+#[test]
+fn probe_llm_slot_passes_reasoning_only_and_rejects_an_empty_reply() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn once(body: &'static [u8]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        });
+        format!("http://127.0.0.1:{port}/v1/chat/completions")
+    }
+
+    let reasoning = once(
+        b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\\u60f3\\u4e86\\u60f3\"}}]}\n\ndata: [DONE]\n\n",
+    );
+    let hit = probe_llm_slot(
+        &reasoning,
+        "sk-probe",
+        "m",
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+    )
+    .expect("reasoning");
+    assert_eq!(hit.message, "模型可用");
+    assert_eq!(
+        hit.warning.as_deref(),
+        Some("通了，但思考占满输出（日常建议换轻量非思考模型）")
+    );
+
+    let empty = once(b"data: {\"choices\":[{\"delta\":{}}]}\n\ndata: [DONE]\n\n");
+    let err = probe_llm_slot(
+        &empty,
+        "",
+        "m",
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+    )
+    .expect_err("empty");
+    assert!(err.1.contains("没有返回正文"), "{}", err.1);
+}
+
+#[test]
+fn probe_llm_slot_retries_max_tokens_once_and_never_retries_status_or_loopback_thinking() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    fn serve(replies: Vec<(u16, &'static str)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for (status, body) in replies {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break 0;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                if header_end > 0 {
+                    let head = String::from_utf8_lossy(&buf[..header_end]);
+                    let len = head
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + len {
+                        let n = stream.read(&mut tmp).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    if buf.len() >= header_end + len {
+                        seen_thread.lock().unwrap().push(
+                            String::from_utf8_lossy(&buf[header_end..header_end + len])
+                                .into_owned(),
+                        );
+                    }
+                }
+                let reason = match status {
+                    200 => "OK",
+                    400 => "Bad Request",
+                    429 => "Too Many Requests",
+                    _ => "Internal Server Error",
+                };
+                let content_type = if status == 200 {
+                    "text/event-stream"
+                } else {
+                    "application/json"
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+        (format!("http://127.0.0.1:{port}/v1/chat/completions"), seen)
+    }
+
+    let tool = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_time\",\"arguments\":\"\"}}]}}]}\n\n";
+    let (url, seen) = serve(vec![
+        (
+            400,
+            r#"{"error":{"message":"max_tokens is not supported, use max_completion_tokens"}}"#,
+        ),
+        (200, tool),
+    ]);
+    let hit = probe_llm_slot(
+        &url,
+        "sk-probe",
+        "m",
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+    )
+    .expect("retry");
+    assert_eq!(hit.message, "模型可用");
+    let bodies = seen.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].contains("\"max_tokens\""));
+    assert!(bodies[1].contains("\"max_completion_tokens\""));
+    assert!(!bodies[1].contains("\"max_tokens\""));
+    drop(bodies);
+
+    let (url, seen) = serve(vec![(
+        400,
+        r#"{"error":{"message":"enable_thinking is unsupported"}}"#,
+    )]);
+    let err = probe_llm_slot(
+        &url,
+        "",
+        "m",
+        Duration::from_secs(3),
+        Duration::from_secs(1),
+    )
+    .expect_err("thinking");
+    assert_eq!(err.0, Some(400));
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "回环没有关思考参数，不得重发"
+    );
+
+    for status in [429u16, 500] {
+        let (url, seen) = serve(vec![(status, r#"{"error":{"message":"later"}}"#)]);
+        let err = probe_llm_slot(
+            &url,
+            "sk-probe",
+            "m",
+            Duration::from_secs(3),
+            Duration::from_secs(1),
+        )
+        .expect_err("status");
+        assert_eq!(err.0, Some(status));
+        assert!(!err.1.contains("sk-probe"), "{}", err.1);
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(seen.lock().unwrap().len(), 1, "{status} 不得重发");
+    }
+}

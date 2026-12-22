@@ -2635,11 +2635,10 @@ test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlo
 });
 
 test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案", async () => {
-  assert.equal(slotSupportsModelProbe("draw_text"), true);
-  assert.equal(slotSupportsModelProbe("voice_jev"), true);
-  assert.equal(slotSupportsModelProbe("laser_feedback"), true);
-  assert.equal(slotSupportsModelProbe("draw_image"), true);
-  for (const id of ["voice_llm", "voice_vision", "voice_asr", "voice_tts", "", "nope"]) {
+  for (const id of ["draw_image", "draw_text", "laser_feedback", "voice_llm", "voice_vision", "voice_asr", "voice_tts", "voice_jev"]) {
+    assert.equal(slotSupportsModelProbe(id), true, id);
+  }
+  for (const id of ["", "nope", "draw_edit"]) {
     assert.equal(slotSupportsModelProbe(id), false, id);
   }
 
@@ -2839,20 +2838,56 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
       React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false }),
     );
     const voiceLlmBtn = voiceLlmHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
-    assert.match(voiceLlmHtml, /检查账号/);
-    assert.match(voiceLlmBtn, /仅发 1 次免费只读请求检查该服务商账号/);
-    assert.doesNotMatch(voiceLlmHtml, /测试这个模型/);
+    assert.match(voiceLlmHtml, /测试这个模型/);
+    assert.match(voiceLlmBtn, /手动发 1 次最小流式对话与工具测试，不保存绑定/);
+    assert.doesNotMatch(voiceLlmBtn, /disabled/);
+    assert.doesNotMatch(voiceLlmHtml, /检查账号|data-slot-test-unsupported/);
 
     await ssrStore.applyAiRegistryMutationResult(
-      slotView(40, "voice_tts", { mode: "registry_ref", provider_id: "p_db", model_id: "seed-tts-2.0", extras: {} }),
+      slotView(40, "voice_vision", { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-plus", extras: {} }),
       { sync: false },
     );
-    const doubaoTtsHtml = renderToStaticMarkup(
-      React.createElement(InlineSlotConfigurator, { slotId: "voice_tts", disabled: false }),
+    const voiceVisionHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_vision", disabled: false }),
     );
-    assert.match(doubaoTtsHtml, /data-slot-test-unsupported="true"/);
-    assert.match(doubaoTtsHtml, /该协议暂不支持免费检查，请在语音中心试说或试听验证/);
-    assert.equal(doubaoTtsHtml.includes('data-slot-test-btn="true"'), false);
+    const voiceVisionBtn = voiceVisionHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
+    assert.match(voiceVisionHtml, /测试这个模型/);
+    assert.match(voiceVisionBtn, /手动发 1 张 32×32 小图验证当前视觉模型，不保存绑定/);
+    assert.doesNotMatch(voiceVisionBtn, /disabled/);
+    assert.doesNotMatch(voiceVisionHtml, /检查账号|data-slot-test-unsupported/);
+
+    await ssrStore.applyAiRegistryMutationResult(
+      slotView(41, "voice_asr", { mode: "registry_ref", provider_id: "p_db", model_id: "volc.seedasr.sauc.duration", extras: {} }),
+      { sync: false },
+    );
+    const voiceAsrHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_asr", disabled: false }),
+    );
+    const voiceAsrBtn = voiceAsrHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
+    assert.match(voiceAsrHtml, /测试这个模型/);
+    assert.match(voiceAsrBtn, /手动发 1 秒测试音频验证当前语音识别模型，不保存绑定/);
+    assert.doesNotMatch(voiceAsrBtn, /disabled/);
+    assert.doesNotMatch(voiceAsrHtml, /检查账号|data-slot-test-unsupported/);
+
+    const ttsProbeCases = [
+      [42, "p_db", "seed-tts-2.0", "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定"],
+      [43, "p_edge", "edge_tts", "手动合成「你好」测试当前朗读音色（免费），不保存绑定"],
+      [44, "p_sv", "gpt_sovits", "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定"],
+    ];
+    for (const [revision, providerId, modelId, title] of ttsProbeCases) {
+      await ssrStore.applyAiRegistryMutationResult(
+        slotView(revision, "voice_tts", { mode: "registry_ref", provider_id: providerId, model_id: modelId, extras: {} }),
+        { sync: false },
+      );
+      const html = renderToStaticMarkup(
+        React.createElement(InlineSlotConfigurator, { slotId: "voice_tts", disabled: false }),
+      );
+      const btn = html.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
+      assert.match(html, /测试这个模型/, modelId);
+      assert.match(btn, new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), modelId);
+      assert.doesNotMatch(btn, /disabled/, modelId);
+      assert.doesNotMatch(html, /检查账号|data-slot-test-unsupported/, modelId);
+    }
 
     ssrStore.openKeyManagerDrawer({ openAdd: false });
     const drawerHtml = renderToStaticMarkup(React.createElement(KeyManagerDrawer, { disabled: false }));
