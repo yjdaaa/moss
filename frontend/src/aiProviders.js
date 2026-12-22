@@ -503,6 +503,312 @@ export function isJevModelId(modelId) {
   return /(^|\/)jev[-_.]/i.test(String(modelId || "").trim());
 }
 
+/**
+ * 判断模型 ID 是否为实时会话（`-realtime`）或文件转写（`-filetrans`）等需要专用接口的音频模型。
+ * 与后端 `moss_ai_protocol::url::validate_http_audio_model` 严格对齐。
+ */
+export function isDedicatedAudioProtocolModel(modelId) {
+  const lower = String(modelId || "").trim().toLowerCase();
+  return lower.includes("-realtime") || lower.includes("-filetrans");
+}
+
+function isDashscopeMultimodalTtsModelId(modelId) {
+  const lower = String(modelId || "").trim().toLowerCase();
+  if (!lower) return false;
+  const slashIdx = lower.lastIndexOf("/");
+  const base = slashIdx >= 0 ? lower.slice(slashIdx + 1) : lower;
+  if (isDedicatedAudioProtocolModel(base)) return false;
+  return (
+    base === "qwen3-tts"
+    || base.startsWith("qwen3-tts-")
+    || base === "qwen-tts"
+    || base.startsWith("qwen-tts-")
+  );
+}
+
+function validateOfficialJevModelForProtocol(protocol, modelId) {
+  const model = String(modelId || "").trim();
+  if (protocol === "typesafe") {
+    if (!model) return "请选择或填写 Jev 模型名称（如 jev-latest）";
+    if (model.length > 64 || model.includes("..") || !/^jev-[A-Za-z0-9._-]+$/.test(model)) {
+      return "TypeSafe 官方直连模型须以 jev- 开头（如 jev-latest）";
+    }
+    return "";
+  }
+  if (protocol === "openrouter") {
+    if (!model) return "请选择或填写 Jev 模型名称（如 typesafe/jev-1.14）";
+    if (model.length > 64 || model.includes("..") || !/^typesafe\/jev-[A-Za-z0-9._-]+$/.test(model)) {
+      return "OpenRouter 的 Jev 模型须以 typesafe/jev- 开头（如 typesafe/jev-1.14 或 typesafe/jev-1.13）";
+    }
+    return "";
+  }
+  return "";
+}
+
+/**
+ * 为紧凑模型胶囊生成最多 2 个核心区分短标（单行展示、不堆砌彩色方框）：
+ * - 槽位内：按目标用途提炼关键区分项；
+ * - 抽屉内（`inDrawer: true`）：优先专用能力，纯对话标「对话」，Jev 标「Jev」，无能力标「未标注」。
+ */
+export function compactModelCapTags(model, { slotId = "", forEdit = false, inDrawer = false } = {}) {
+  if (!model || typeof model !== "object") return [];
+  const caps = new Set(effectiveModelCapabilities(model));
+
+  if (inDrawer) {
+    const tags = [];
+    const priority = [
+      ["asr", "识别"],
+      ["tts", "合成"],
+      ["image_gen", "生图"],
+      ["image_edit", "改图"],
+      ["vision", "看图"],
+      ["reasoning", "思考"],
+    ];
+    for (const [cap, label] of priority) {
+      if (caps.has(cap)) {
+        tags.push(label);
+        if (tags.length >= 2) return tags;
+      }
+    }
+    if (tags.length > 0) return tags;
+    if (caps.has("chat") || caps.has("tool_use")) return ["对话"];
+    if (isJevModelId(model.id)) return ["Jev"];
+    return ["未标注"];
+  }
+
+  switch (slotId) {
+    case "voice_asr":
+      return caps.has("asr") ? ["识别"] : [];
+    case "voice_tts":
+      return caps.has("tts") ? ["合成"] : [];
+    case "voice_llm": {
+      const tags = [];
+      if (caps.has("vision")) tags.push("看图");
+      if (caps.has("reasoning")) tags.push("思考");
+      return tags.slice(0, 2);
+    }
+    case "draw_text":
+    case "voice_vision":
+      return caps.has("reasoning") ? ["思考"] : [];
+    case "draw_image":
+      if (forEdit) return [];
+      return caps.has("image_edit") ? ["可改图"] : [];
+    case "draw_edit":
+    case "voice_jev":
+    case "laser_feedback":
+    default:
+      return [];
+  }
+}
+
+/** 生成模型悬停提示与无障碍描述（含完整模型 ID、全量能力与上下文窗口）。 */
+export function modelFullCapSummary(model) {
+  if (!model || typeof model !== "object") return "";
+  const id = String(model.id || "").trim();
+  const caps = effectiveModelCapabilities(model);
+  let capText = "";
+  if (caps.length > 0) {
+    capText = caps.map((c) => AI_CAPABILITY_LABELS[c] || c).join("、");
+  } else if (isJevModelId(id)) {
+    capText = "Jev 决策";
+  } else {
+    capText = "未标注能力";
+  }
+  const ctx = formatContextWindow(model.context_window);
+  return [id, capText, ctx].filter(Boolean).join(" · ");
+}
+
+/** 右侧密钥总管抽屉模型能力单选筛选项定义。 */
+export const DRAWER_CAP_FILTERS = Object.freeze([
+  { id: "all", label: "全部" },
+  { id: "chat", label: "对话" },
+  { id: "vision", label: "看图" },
+  { id: "image", label: "生图/改图" },
+  { id: "asr", label: "识别" },
+  { id: "tts", label: "合成" },
+  { id: "jev", label: "Jev" },
+  { id: "unlabeled", label: "未标注" },
+]);
+
+/** 判断单条模型是否命中右侧抽屉指定的能力筛选胶囊。 */
+export function modelMatchesDrawerCapFilter(model, filterId) {
+  if (!filterId || filterId === "all") return true;
+  if (!model || typeof model !== "object") return false;
+  const caps = effectiveModelCapabilities(model);
+  switch (filterId) {
+    case "chat":
+      return caps.includes("chat");
+    case "vision":
+      return caps.includes("vision");
+    case "image":
+      return caps.includes("image_gen") || caps.includes("image_edit");
+    case "asr":
+      return caps.includes("asr");
+    case "tts":
+      return caps.includes("tts");
+    case "jev":
+      return isJevModelId(model.id);
+    case "unlabeled":
+      return caps.length === 0 && !isJevModelId(model.id);
+    default:
+      return true;
+  }
+}
+
+/**
+ * 统一的槽位绑定构造与副作用预览纯函数（底部待确认条预告、点击确认保存与手填模型共用同一套真相）：
+ * 返回 `{ binding, warnings, error }`；`warnings` 提前列出跨服务商清空音色、清空改图模型、
+ * 清空不兼容出图方言、清空原云端备用等提醒，彻底避免手填模型静默丢失备用模型。
+ */
+export function buildSlotBindingPlan({
+  slotId,
+  provider,
+  modelId,
+  currentBinding = null,
+  providers = [],
+  catalog = null,
+  forEdit = false,
+} = {}) {
+  const effectiveForEdit = Boolean(forEdit && slotId === "draw_image");
+  const trimmedModelId = String(modelId || "").trim();
+  const isBound = currentBinding?.mode === "registry_ref" && Boolean(currentBinding.provider_id);
+  const boundProvider = isBound ? selectProviderById(providers, currentBinding.provider_id) : null;
+
+  if (effectiveForEdit) {
+    if (!isBound || !boundProvider) {
+      return { binding: null, warnings: [], error: "请先选定生图服务商与模型" };
+    }
+    if (provider?.id && boundProvider?.id && provider.id !== boundProvider.id) {
+      return { binding: null, warnings: [], error: "生图服务商已变更，请重新选择改图模型" };
+    }
+    const prevExtras = { ...(currentBinding.extras || {}) };
+    if (!trimmedModelId || trimmedModelId === currentBinding.model_id) {
+      delete prevExtras.edit_model_id;
+    } else {
+      prevExtras.edit_model_id = trimmedModelId;
+    }
+    return {
+      binding: {
+        mode: "registry_ref",
+        provider_id: boundProvider.id,
+        model_id: currentBinding.model_id,
+        expected_binding_scope: boundProvider.binding_scope,
+        extras: prevExtras,
+      },
+      warnings: [],
+      error: "",
+    };
+  }
+
+  if (!provider || !provider.id) {
+    return { binding: null, warnings: [], error: "请先选择服务商" };
+  }
+  if (!trimmedModelId) {
+    return { binding: null, warnings: [], error: "请先填写模型 ID" };
+  }
+
+  if ((slotId === "voice_asr" || slotId === "voice_tts") && isDedicatedAudioProtocolModel(trimmedModelId)) {
+    return {
+      binding: null,
+      warnings: [],
+      error: "实时（-realtime）和文件转写（-filetrans）模型需要专用接口，当前语音识别和合成槽位不支持",
+    };
+  }
+
+  if (slotId === "laser_feedback" || slotId === "voice_jev") {
+    const jevErr = validateOfficialJevModelForProtocol(provider.protocol, trimmedModelId);
+    if (jevErr) {
+      return { binding: null, warnings: [], error: jevErr };
+    }
+  }
+
+  const warnings = [];
+  const sameProvider = Boolean(isBound && currentBinding.provider_id === provider.id);
+  const prevExtras = sameProvider && currentBinding.extras ? { ...currentBinding.extras } : {};
+
+  if (slotId === "draw_image") {
+    const prevDialect = isBound ? currentBinding.extras?.image_dialect : "";
+    const allowedDialects = allowedImageDialectsForProtocol(provider.protocol);
+    if (prevDialect && prevDialect !== "auto") {
+      if (allowedDialects.some((d) => d.id === prevDialect)) {
+        prevExtras.image_dialect = prevDialect;
+      } else {
+        delete prevExtras.image_dialect;
+        warnings.push("新服务商不支持当前出图方式，切换后会恢复为自动识别");
+      }
+    }
+    if (!sameProvider) {
+      delete prevExtras.edit_model_id;
+      if (isBound && currentBinding.extras?.edit_model_id) {
+        warnings.push(`跨服务商切换会清空当前改图模型（${currentBinding.extras.edit_model_id}）`);
+      }
+    }
+  }
+
+  if (slotId === "voice_tts") {
+    if (!sameProvider) {
+      delete prevExtras.voice;
+      delete prevExtras.prompt_text;
+      delete prevExtras.speed;
+      if (isBound && currentBinding.extras?.voice) {
+        warnings.push(`跨服务商切换会清空当前音色（${currentBinding.extras.voice}）`);
+      }
+      if (isBound && currentBinding.extras?.prompt_text) {
+        warnings.push("跨服务商切换会清空参考原话");
+      }
+    } else {
+      if (provider.protocol !== "gpt_sovits") {
+        delete prevExtras.prompt_text;
+      }
+      if (provider.protocol === "dashscope" && isDashscopeMultimodalTtsModelId(trimmedModelId)) {
+        if (prevExtras.speed != null) {
+          warnings.push("该模型固定语速，切换后会清空原语速设置");
+        }
+        delete prevExtras.speed;
+      }
+    }
+  }
+
+  let nextFallback = null;
+  if (slotAllowsFallback(slotId, catalog) && currentBinding?.fallback?.provider_id) {
+    const fb = currentBinding.fallback;
+    const fbProv = selectProviderById(providers, fb.provider_id);
+    const isDuplicate = fb.provider_id === provider.id && fb.model_id === trimmedModelId;
+    const wouldLeakToCloud = Boolean(
+      fbProv
+        && isFallbackCloudEgress(provider, fbProv)
+        && !(boundProvider?.protocol === "local_gateway" && fb.cloud_egress_confirmed),
+    );
+    if (wouldLeakToCloud) {
+      warnings.push("切至本机主模型会清空原云端备用，避免本机内容静默出网");
+    } else if (isDuplicate) {
+      warnings.push("新主模型与原备用模型相同，切换后会清空原备用设置");
+    } else if (fbProv) {
+      nextFallback = {
+        provider_id: fb.provider_id,
+        model_id: fb.model_id,
+        expected_binding_scope: fbProv.binding_scope,
+        cloud_egress_confirmed: isFallbackCloudEgress(provider, fbProv)
+          ? Boolean(fb.cloud_egress_confirmed)
+          : false,
+      };
+    }
+  }
+
+  return {
+    binding: {
+      mode: "registry_ref",
+      provider_id: provider.id,
+      model_id: trimmedModelId,
+      expected_binding_scope: provider.binding_scope,
+      extras: prevExtras,
+      ...(nextFallback ? { fallback: nextFallback } : {}),
+    },
+    warnings,
+    error: "",
+  };
+}
+
 /** 返回槽位对应的单项目标能力（Jev 决策槽位返回 `"jev"`；`draw_image` 在 `forEdit=true` 时返回 `"image_edit"`）。 */
 export function slotRequiredCapability(slotId, { forEdit = false } = {}) {
   switch (slotId) {
@@ -897,6 +1203,7 @@ export function groupModelsByMaker(models) {
 
 /**
  * 判定单条模型是否匹配目标用途槽位：返回 `"match" | "unknown" | "mismatch"`。
+ * - `voice_asr` / `voice_tts`：严格排除 `-realtime` / `-filetrans` 专用接口模型（哪怕存在手工 `capability_overrides` 也一律返 `"mismatch"` 落入隐藏区）；
  * - `voice_jev` / `laser_feedback`：ID 命中 `/(^|\/)jev[-_.]/i` 直接返 `"match"`（永不被 `chat` 过滤误杀）；
  *   其余若未手工覆写且 `provenance === "unknown"` 且有效能力为空返 `"unknown"`，否则返 `"mismatch"`；
  * - 其他槽位：用户手工 `capability_overrides` 数组严格优先；未覆写时以有效能力匹配，
@@ -904,6 +1211,9 @@ export function groupModelsByMaker(models) {
  */
 export function slotModelMatch(slotId, model, { forEdit = false } = {}) {
   if (!model || typeof model !== "object") return "mismatch";
+  if ((slotId === "voice_asr" || slotId === "voice_tts") && isDedicatedAudioProtocolModel(model.id)) {
+    return "mismatch";
+  }
   const isJevSlot = slotId === "voice_jev" || slotId === "laser_feedback";
   if (isJevSlot) {
     if (isJevModelId(model.id)) return "match";

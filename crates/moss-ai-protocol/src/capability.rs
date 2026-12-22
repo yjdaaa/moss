@@ -364,6 +364,9 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
 
     // 3) 专用语音识别与合成模型
     if base.starts_with("whisper")
+        || base.starts_with("distil-whisper-")
+        || full.starts_with("distil-whisper/")
+        || matches_token_prefix(base, "telespeechasr")
         || base.starts_with("sensevoice")
         || base.starts_with("fun-asr")
         || base.starts_with("paraformer")
@@ -386,6 +389,10 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
     if base.starts_with("tts-")
         || base.ends_with("-tts")
         || base.contains("-tts-")
+        || matches_token_prefix(base, "indextts")
+        || matches_token_prefix(base, "indextts2")
+        || base == "moss-ttsd"
+        || base.starts_with("moss-ttsd-")
         || base.starts_with("cosyvoice")
         || base.starts_with("fish-speech")
         || base.starts_with("kokoro")
@@ -650,6 +657,7 @@ fn string_array_lower(value: Option<&Value>) -> Vec<String> {
             arr.iter()
                 .filter_map(Value::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
                 .collect()
         })
         .unwrap_or_default()
@@ -688,24 +696,29 @@ pub fn parse_openrouter_models(
 
             let mut ins = string_array_lower(item.pointer("/architecture/input_modalities"));
             let mut outs = string_array_lower(item.pointer("/architecture/output_modalities"));
-            if ins.is_empty()
-                && outs.is_empty()
+            if (ins.is_empty() || outs.is_empty())
                 && let Some(modality) = item
                     .pointer("/architecture/modality")
                     .and_then(Value::as_str)
                 && let Some((left, right)) = modality.split_once("->")
             {
-                ins = left
-                    .split('+')
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                outs = right
-                    .split('+')
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .filter(|s| !s.is_empty())
-                    .collect();
+                if ins.is_empty() {
+                    ins = left
+                        .split('+')
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                if outs.is_empty() {
+                    outs = right
+                        .split('+')
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
             }
+            let has_in_mods = !ins.is_empty();
+            let has_out_mods = !outs.is_empty();
             let params = string_array_lower(item.get("supported_parameters"));
 
             let mut caps = Vec::new();
@@ -713,39 +726,71 @@ pub fn parse_openrouter_models(
             let has_in = |k: &str| ins.iter().any(|m| m == k);
             let has_out = |k: &str| outs.iter().any(|m| m == k);
 
-            if has_in("text") && has_out("text") {
-                push_unique(&mut caps, ModelCapability::Chat);
-                push_unique(&mut eps, ModelEndpointKind::ChatCompletions);
-            }
-            if params.iter().any(|p| p == "tools") {
-                push_unique(&mut caps, ModelCapability::ToolUse);
-            }
-            if params
-                .iter()
-                .any(|p| p == "reasoning" || p == "include_reasoning")
-            {
-                push_unique(&mut caps, ModelCapability::Reasoning);
-            }
-            if has_in("image") {
-                push_unique(&mut caps, ModelCapability::Vision);
-            }
-            if has_out("image") {
-                push_unique(&mut caps, ModelCapability::ImageGen);
-                push_unique(&mut eps, ModelEndpointKind::ChatCompletions);
-                if has_in("image") {
-                    push_unique(&mut caps, ModelCapability::ImageEdit);
-                }
-            }
             // 注意：OpenRouter 对话模型的 audio 输入/输出模态仅记录概念能力或忽略端点，
             // 绝不误标为 `/audio/transcriptions` 或 `/audio/speech` 语音端点。
-
-            let provenance = if !ins.is_empty() || !outs.is_empty() || !params.is_empty() {
+            let provenance = if has_out_mods {
+                if has_in("text") && has_out("text") {
+                    push_unique(&mut caps, ModelCapability::Chat);
+                    push_unique(&mut eps, ModelEndpointKind::ChatCompletions);
+                }
+                if params.iter().any(|p| p == "tools") {
+                    push_unique(&mut caps, ModelCapability::ToolUse);
+                }
+                if params
+                    .iter()
+                    .any(|p| p == "reasoning" || p == "include_reasoning")
+                {
+                    push_unique(&mut caps, ModelCapability::Reasoning);
+                }
+                // 视觉识图（Vision）必须同时满足输入含 image 且输出含 text；纯图进图出/文+图进图出仅标生图/改图。
+                if has_in("image") && has_out("text") {
+                    push_unique(&mut caps, ModelCapability::Vision);
+                    push_unique(&mut eps, ModelEndpointKind::ChatCompletions);
+                }
+                if has_out("image") {
+                    push_unique(&mut caps, ModelCapability::ImageGen);
+                    push_unique(&mut eps, ModelEndpointKind::ChatCompletions);
+                    if has_in("image") {
+                        push_unique(&mut caps, ModelCapability::ImageEdit);
+                    }
+                }
                 CapabilityProvenance::UpstreamMetadata
             } else {
+                // 上游完全未提供 output_modalities（且无 modality `a->b`）时回退结合 ID 规则与已知输入模态/参数，
+                // 避免输出模态缺失时把纯改图/未知模型盲标为 Vision，或把已知对话模型漏成空能力。
                 let fallback = infer_from_model_id(id);
+                let is_excluded = fallback.provenance == CapabilityProvenance::HeuristicRule
+                    && fallback.capabilities.is_empty();
                 caps = fallback.capabilities;
                 eps = fallback.endpoints;
-                fallback.provenance
+                if has_in_mods {
+                    if !has_in("text") {
+                        caps.retain(|c| *c != ModelCapability::Chat);
+                    }
+                    if !has_in("image") {
+                        caps.retain(|c| {
+                            !matches!(c, ModelCapability::Vision | ModelCapability::ImageEdit)
+                        });
+                    } else if caps.contains(&ModelCapability::Chat) {
+                        push_unique(&mut caps, ModelCapability::Vision);
+                    }
+                }
+                if !is_excluded {
+                    if params.iter().any(|p| p == "tools") {
+                        push_unique(&mut caps, ModelCapability::ToolUse);
+                    }
+                    if params
+                        .iter()
+                        .any(|p| p == "reasoning" || p == "include_reasoning")
+                    {
+                        push_unique(&mut caps, ModelCapability::Reasoning);
+                    }
+                }
+                if (has_in_mods || !params.is_empty()) && !caps.is_empty() {
+                    CapabilityProvenance::UpstreamMetadata
+                } else {
+                    fallback.provenance
+                }
             };
 
             if !map.contains_key(id) {
@@ -989,10 +1034,26 @@ pub fn parse_compat_model_entry(
     // 粗粒度 chat / image / asr / tts 元数据不能覆盖已知的协议限制。
     if has_upstream_metadata {
         let lower = id.to_ascii_lowercase();
-        let base = lower.rsplit('/').next().unwrap_or_default();
+        let full = strip_tag_suffix(&lower);
+        let base = full.rsplit('/').next().unwrap_or(full);
         if is_realtime_omni(base) {
-            caps.retain(|cap| !matches!(cap, ModelCapability::Chat | ModelCapability::Vision));
-            eps.retain(|ep| *ep != ModelEndpointKind::ChatCompletions);
+            caps.retain(|cap| {
+                !matches!(
+                    cap,
+                    ModelCapability::Chat
+                        | ModelCapability::Vision
+                        | ModelCapability::Asr
+                        | ModelCapability::Tts
+                )
+            });
+            eps.retain(|ep| {
+                !matches!(
+                    ep,
+                    ModelEndpointKind::ChatCompletions
+                        | ModelEndpointKind::AudioTranscriptions
+                        | ModelEndpointKind::AudioSpeech
+                )
+            });
         }
         if !supports_transcriptions(base) {
             eps.retain(|ep| *ep != ModelEndpointKind::AudioTranscriptions);

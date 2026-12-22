@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link2 } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../authSession.js";
@@ -14,21 +14,31 @@ const sources = {
   unconfigured: "未配置",
 };
 
-export function JevSettingsSection({ frame = "settings", onBusyChange, builtin }) {
+export function JevSettingsSection({ frame = "settings", onBusyChange, onDraftChange, builtin }) {
   const [status, setStatus] = useState(null);
   const [pending, setPending] = useState(null);
+  const [slotDraftDirty, setSlotDraftDirty] = useState(false);
   const busy = pending !== null;
   const [error, setError] = useState("");
   const [readFailed, setReadFailed] = useState(false);
   const mountedRef = useRef(true);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
   const visible = useVoiceSurfaceVisible();
   const signal = JSON.stringify(builtin?.status?.jev);
   const canEditModels = hasDesktopSession() && !isReadOnlyReferenceClient();
+
+  const handleSlotDraftChange = useCallback((draft) => {
+    const dirty = Boolean(draft?.dirty);
+    setSlotDraftDirty(dirty);
+    onDraftChangeRef.current?.(dirty);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      onDraftChangeRef.current?.(false);
     };
   }, []);
 
@@ -102,6 +112,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, builtin }
           slotId="laser_feedback"
           compact
           disabled={!canEditModels || busy}
+          onDraftChange={handleSlotDraftChange}
           onChanged={() => {
             void refreshStatus();
             void builtin?.refresh?.();
@@ -111,11 +122,12 @@ export function JevSettingsSection({ frame = "settings", onBusyChange, builtin }
     </>
   );
   if (frame === "voice") {
-    return <VoiceGroup id="official-jev" title={title} summary={summary}>{body}</VoiceGroup>;
+    return <VoiceGroup id="official-jev" title={title} summary={summary} dirty={slotDraftDirty}>{body}</VoiceGroup>;
   }
+  const foldSummary = slotDraftDirty ? `${summary} · 未保存` : summary;
   return (
     <div className="ob-fold settings-box-3" id="settings-jev">
-      <FoldHeader variant="section" id="settings-jev" icon={Link2} title={title} summary={summary} defaultOpen={false} />
+      <FoldHeader variant="section" id="settings-jev" icon={Link2} title={title} summary={foldSummary} defaultOpen={false} />
       {body}
     </div>
   );

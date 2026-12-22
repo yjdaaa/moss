@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Cloud, Cpu, Download, SlidersHorizontal } from "lucide-react";
-import { showAlert } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../appDialog.js";
 import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
 import { voiceApi } from "../../voiceApi.js";
 import {
@@ -9,7 +9,6 @@ import {
   canonicalLocalJevModel,
   formatBytes,
   isJevUnfinishedHoldSupported,
-  isLocalJevModel,
   jevFeedbackView,
   localModelView,
   localSettingsForm,
@@ -36,6 +35,81 @@ export function BuiltinJevGroup({ builtin }) {
   const [feedbackConfigOpen, setFeedbackConfigOpen] = useState(
     () => Boolean(status.jev?.feedback_enabled && !feedback.ready),
   );
+  const [jevDraftDirty, setJevDraftDirty] = useState(false);
+  const [feedbackDraftDirty, setFeedbackDraftDirty] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (jevTab !== "cloud") setJevDraftDirty(false);
+  }, [jevTab]);
+
+  useEffect(() => {
+    if (!feedbackConfigOpen) setFeedbackDraftDirty(false);
+  }, [feedbackConfigOpen]);
+
+  const handleJevDraftChange = useCallback((draft) => {
+    setJevDraftDirty(Boolean(draft?.dirty));
+  }, []);
+
+  const handleFeedbackDraftChange = useCallback((draft) => {
+    setFeedbackDraftDirty(Boolean(draft?.dirty));
+  }, []);
+
+  const requestJevTabSwitch = (nextTab) => {
+    if (nextTab === jevTab) return;
+    if (!(jevTab === "cloud" && jevDraftDirty)) {
+      setJevTab(nextTab);
+      return;
+    }
+    void (async () => {
+      const ok = await showConfirm(
+        "有尚未确认的云端 Jev 模型切换，切换页签会放弃该选择，确定继续吗？",
+        {
+          title: "放弃未确认的选择",
+          tone: "warning",
+          confirmText: "放弃并切换",
+          cancelText: "留在这里",
+          defaultFocus: "cancel",
+        },
+      );
+      if (!ok || !mountedRef.current) return;
+      setJevDraftDirty(false);
+      setJevTab(nextTab);
+    })();
+  };
+
+  const requestToggleFeedbackConfig = () => {
+    if (!feedbackConfigOpen) {
+      setFeedbackConfigOpen(true);
+      return;
+    }
+    if (!feedbackDraftDirty) {
+      setFeedbackConfigOpen(false);
+      return;
+    }
+    void (async () => {
+      const ok = await showConfirm(
+        "加工反馈模型有尚未确认的选择，收起配置区会放弃该选择，确定继续吗？",
+        {
+          title: "放弃未确认的选择",
+          tone: "warning",
+          confirmText: "放弃并收起",
+          cancelText: "留在这里",
+          defaultFocus: "cancel",
+        },
+      );
+      if (!ok || !mountedRef.current) return;
+      setFeedbackDraftDirty(false);
+      setFeedbackConfigOpen(false);
+    })();
+  };
 
   const detailSettings = { ...localSettingsForm(status?.local?.settings), ...detailPending };
   const unfinishedHoldSupported = isJevUnfinishedHoldSupported(detailSettings, status);
@@ -119,9 +193,40 @@ export function BuiltinJevGroup({ builtin }) {
 
   const activeLocalId = canonicalLocalJevModel(detailSettings.jev_model || status?.jev?.model);
   const cleanSummary = `语音 ${view.activeText} · 加工反馈${status.jev?.feedback_enabled ? "开" : "关"}`;
+  const anyDraftDirty = jevDraftDirty || feedbackDraftDirty;
+  const jevBinding = status.registry_bindings?.voice_jev;
+  const switchingToCloud = builtin.busy === "local-save-jev-cloud";
+  const cloudSwitchDisabledReason = cloudReady
+    ? ""
+    : jevBinding?.binding_mode === "registry_ref" && jevBinding.reason
+      ? `云端 Jev 暂不可用（${jevBinding.reason}），请先在下方修复后再切换`
+      : "请先在下方选好并确认可用的云端 Jev 模型与密钥";
+  const jevRuntimeOverride = useMemo(() => {
+    if (!isLocalActive) return null;
+    return {
+      active: true,
+      label: "本地决策模型",
+      detail: view.selectedLocalModel?.label || "",
+      canSwitchToCloud: true,
+      switchDisabled: !cloudReady || (sectionBusy && !switchingToCloud),
+      switchDisabledReason: !cloudReady
+        ? cloudSwitchDisabledReason
+        : sectionBusy && !switchingToCloud
+          ? "请等待当前操作完成后再切换"
+          : "",
+      switching: switchingToCloud,
+    };
+  }, [
+    isLocalActive,
+    view.selectedLocalModel?.label,
+    cloudReady,
+    cloudSwitchDisabledReason,
+    sectionBusy,
+    switchingToCloud,
+  ]);
 
   return (
-    <VoiceGroup id="builtin-model-jev" title="Jev 前置粗筛与加工反馈" persistFold={false} summary={cleanSummary}>
+    <VoiceGroup id="builtin-model-jev" title="Jev 前置粗筛与加工反馈" persistFold={false} summary={cleanSummary} dirty={anyDraftDirty}>
       {/* 分区 1：语音前置粗筛（本地 OneJev/Laya ↔ 云端 voice_jev） */}
       <div className="voice-jev-block" id="voice-builtin-jev-voice-block">
         <div className="voice-inline" id="voice-builtin-jev-voice-state">
@@ -147,7 +252,7 @@ export function BuiltinJevGroup({ builtin }) {
             aria-selected={jevTab === "local"}
             className={`voice-seg-tab${jevTab === "local" ? " is-active" : ""}`}
             id="voice-jev-tab-local"
-            onClick={() => setJevTab("local")}
+            onClick={() => requestJevTabSwitch("local")}
           >
             <Cpu size={13} aria-hidden="true" />
             <span>本地 OneJev / Laya</span>
@@ -159,7 +264,7 @@ export function BuiltinJevGroup({ builtin }) {
             aria-selected={jevTab === "cloud"}
             className={`voice-seg-tab${jevTab === "cloud" ? " is-active" : ""}`}
             id="voice-jev-tab-cloud"
-            onClick={() => setJevTab("cloud")}
+            onClick={() => requestJevTabSwitch("cloud")}
           >
             <Cloud size={13} aria-hidden="true" />
             <span>云端服务商</span>
@@ -243,17 +348,9 @@ export function BuiltinJevGroup({ builtin }) {
           </div>
         ) : (
           <div className="voice-stack" id="voice-jev-cloud-pane">
-            {enabled && isLocalJevModel(detailSettings.jev_model || status?.jev?.model) && (
+            {isLocalActive && !cloudReady && (
               <div className="voice-hint voice-inline" role="status">
-                <span>当前语音粗筛正在使用本地模型。配好下方云端 Jev 后，可一键切到云端运行。</span>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={sectionBusy || !cloudReady}
-                  onClick={() => void switchCloudJev()}
-                >
-                  切为云端使用
-                </button>
+                <span>当前语音粗筛正在使用本地模型。在下方选好并保存云端 Jev 后，可一键切到云端运行。</span>
               </div>
             )}
             <VoiceBinding section="jev" binding={status.registry_bindings?.voice_jev} />
@@ -263,6 +360,9 @@ export function BuiltinJevGroup({ builtin }) {
                 compact
                 onChanged={() => void refresh?.()}
                 onOpenKeyManager={() => openKeyManagerDrawer()}
+                onDraftChange={handleJevDraftChange}
+                runtimeOverride={jevRuntimeOverride}
+                onSwitchToCloud={isLocalActive ? switchCloudJev : undefined}
               />
             </div>
           </div>
@@ -290,7 +390,7 @@ export function BuiltinJevGroup({ builtin }) {
             className="voice-link-btn voice-push"
             id="voice-jev-feedback-config-toggle"
             aria-expanded={feedbackConfigOpen}
-            onClick={() => setFeedbackConfigOpen((prev) => !prev)}
+            onClick={requestToggleFeedbackConfig}
           >
             <SlidersHorizontal size={12} aria-hidden="true" />
             {feedbackConfigOpen ? "收起模型配置" : "配置加工反馈模型"}
@@ -303,6 +403,7 @@ export function BuiltinJevGroup({ builtin }) {
               compact
               onChanged={() => void refresh?.()}
               onOpenKeyManager={() => openKeyManagerDrawer()}
+              onDraftChange={handleFeedbackDraftChange}
             />
           </div>
         )}

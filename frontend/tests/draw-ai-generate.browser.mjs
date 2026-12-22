@@ -1,5 +1,6 @@
 // 创作画板「AI 生图」弹窗（DA-09）真实浏览器实测（后端全部 mock，不连真实模型）：
-// 1. 无旧「模型设置 / 账号与模型」页签；未配置时顶部紧凑模型条自动展开原地 InlineSlotConfigurator 完成绑定，选完一键收起回到画图。
+// 1. 无旧「模型设置 / 账号与模型」页签；未配置时顶部紧凑模型条自动展开原地 InlineSlotConfigurator，点选模型不直接发 PUT，
+//    有未确认草稿时按 Esc 仅清草稿不关弹窗、点「生成」被拦截并脉冲提醒、点「收起」弹确认拦截，点「确认使用」只发 1 次 PUT 后允许生成。
 // 2. 黑白线稿生成 → 结果卡片 → 拖阈值滑块只调 /api/draw/local-op（reprocess），不再调用生图接口。
 // 3. 「放到画布」：空画布上线稿位图照单一刻法放（不强行分层）、尺寸按后端建议（1 mm = 4 单位）；剪影 SVG 走导入清洗，
 //    切割必须分层：剪影进切割层，原有线稿自动进图片雕刻层（不变成“未归层、不雕刻”）。
@@ -147,13 +148,64 @@ try {
   };
   const live = (scene) => (scene.elements || []).filter((el) => !el.isDeleted);
 
-  // 1. 未绑定时打开弹窗：无多余页签，顶部模型条 3 路均为「未设置」，原地自动展开 draw_image 选型，点一下模型即绑定并可一键收起回到画图
+  // 1. 未绑定时打开弹窗：无多余页签，顶部模型条 3 路均为「未设置」，原地自动展开 draw_image 选型；
+  //    验证先选后确认闭环：点选模型 0 次 PUT、Esc 只清草稿不关弹窗、有待确认草稿时点「生成」被拦截提醒、收起弹二次确认、点「确认使用」发 1 次 PUT 后才允许生成
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
+  const inlineCfg = page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]');
+  await inlineCfg.waitFor({ state: "visible" });
   assert.equal(await page.locator("#draw-ai-tab-settings, #draw-ai-tab-registry").count(), 0, "不再展示旧模型设置 / 账号与模型页签");
   assert.equal(await page.locator("#draw-ai-model-bar [data-channel-key]").filter({ hasText: "未设置" }).count(), 3);
-  await page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]').waitFor({ state: "visible" });
-  await page.locator('#draw-ai-inline-config [data-model-id="vendor/img"] .ai-inline-model-pick').click();
+
+  // 1a) 点选模型仅写入待确认草稿（0 次 PUT），按 Esc 仅取消草稿而不关闭外层 AI 生图弹窗
+  await inlineCfg.locator('[data-model-id="vendor/img"] .ai-inline-model-pick').click();
+  await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+  assert.equal(slotWrites.length, 0, "点选模型不得直接发送 PUT 请求");
+  await page.keyboard.press("Escape");
+  assert.equal(await inlineCfg.getAttribute("data-slot-dirty"), "false", "Esc 应取消待确认模型草稿");
+  assert.equal(await page.locator("#draw-ai-modal").isVisible(), true, "存在待确认草稿时按 Esc 不得顺带关闭外层 AI 生图弹窗");
+  assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 0);
+
+  // 1a-M3) 未绑定生图槽时在「生图」点选模型未确认 → 切「改图」选「放弃并切换」→ 子组件彻底重建清零草稿，切回「生图」无残留草稿
+  await inlineCfg.locator('[data-model-id="vendor/img"] .ai-inline-model-pick').click();
+  await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+  await page.locator("#draw-ai-channel-draw_edit").click();
+  const switchDiscardDialog = page.locator('[data-testid="app-dialog"]');
+  await switchDiscardDialog.waitFor({ state: "visible" });
+  await switchDiscardDialog.locator("button", { hasText: "放弃并切换" }).click();
+  await switchDiscardDialog.waitFor({ state: "detached" });
+  assert.equal(await inlineCfg.getAttribute("data-slot-dirty"), "false", "M3: 放弃并切换后子组件必须彻底清零未确认草稿");
+  assert.equal(await inlineCfg.locator('[data-anchor-state="pending"]').count(), 0);
+  await page.locator("#draw-ai-channel-draw_image").click();
+  assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 0, "M3: 无残留草稿时切回生图不应误弹确认框");
+  assert.equal(await inlineCfg.getAttribute("data-slot-dirty"), "false");
+  assert.equal(slotWrites.length, 0);
+
+  // 1b) 再次点选模型形成待确认草稿 → 填好描述点「生成」必须立即拦截（0 生图请求）并提示先确认 + 脉冲提醒确认条
+  await inlineCfg.locator('[data-model-id="vendor/img"] .ai-inline-model-pick').click();
+  await inlineCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+  await page.locator("#draw-ai-preset-line_art").click();
+  await page.locator("#draw-ai-prompt").fill("一只猫");
+  await page.locator("#draw-ai-generate").click();
+  assert.equal(generateRequests.length, 0, "有待确认模型时点「生成」必须被拦截，绝不得按旧配置或未绑定发起请求");
+  assert.match(
+    (await page.locator("#draw-ai-message").textContent()) || "",
+    /你选了新模型但还没点「确认使用」，请先确认或取消后再生成/,
+  );
+  await inlineCfg.locator('[data-anchor-bar="draw_image"].is-nudged').waitFor({ state: "visible" });
+
+  // 1c) 有待确认草稿时点击「收起，回到画图」触发 showConfirm 二次确认，选「留在这里」保留草稿
+  await page.locator("#draw-ai-config-collapse").click();
+  const discardDialog = page.locator('[data-testid="app-dialog"]');
+  await discardDialog.waitFor({ state: "visible" });
+  assert.match((await discardDialog.textContent()) || "", /放弃未确认的模型选择/);
+  await discardDialog.locator("button", { hasText: "留在这里" }).click();
+  await discardDialog.waitFor({ state: "detached" });
+  assert.equal(await inlineCfg.getAttribute("data-slot-dirty"), "true", "取消放弃后待确认草稿必须完整保留");
+  assert.equal(slotWrites.length, 0);
+
+  // 1d) 点击「确认使用」仅发 1 次 PUT 请求，成功后外层模型区自动收起且拦截提示自动清除
+  await inlineCfg.locator('[data-confirm-model-btn="true"]').click();
   await page.locator('#draw-ai-channel-draw_image[data-channel-ready="true"]').waitFor({ state: "visible" });
   assert.deepEqual(slotWrites, [{
     expected_registry_revision: 4,
@@ -162,15 +214,14 @@ try {
       expected_binding_scope: provider.binding_scope, extras: {},
     },
   }]);
+  assert.equal(await inlineCfg.getAttribute("data-picker-collapsed"), "true", "无警告时确认保存后应自动收起模型列表");
   assert.match((await page.locator("#draw-ai-channel-draw_image").textContent()) || "", /OpenRouter · vendor\/img/);
   assert.equal(await page.locator("#draw-ai-channel-draw_edit").getAttribute("data-channel-ready"), "true");
   assert.equal(await page.locator("#draw-ai-channel-draw_text").getAttribute("data-channel-ready"), "false");
   await page.locator("#draw-ai-config-collapse").click();
   await page.locator("#draw-ai-inline-config").waitFor({ state: "detached" });
 
-  // 2. 生成线稿 + 阈值滑块只走本地重调
-  await page.locator("#draw-ai-preset-line_art").click();
-  await page.locator("#draw-ai-prompt").fill("一只猫");
+  // 2. 确认后点「生成」正常请求生图 + 阈值滑块只走本地重调
   await page.locator("#draw-ai-generate").click();
   await page.locator(".draw-ai-result").first().waitFor({ state: "visible" });
   assert.equal(generateRequests.length, 1);

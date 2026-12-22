@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 落地模型选型两层收起、能力直白短标与抽屉筛选、贴底「当前模型条」先选后确认闭环及本地/Colab 运行时接管真相（n244 / r125）
+
+- **现象**：聚合服务商模型多时出品方分组无法单独或批量收起，外层模型区占高不可收起；紧凑胶囊看不出核心区分能力，右侧抽屉缺按能力筛选；点模型即刻落盘易误触、手填模型会静默丢掉已设云端备用，且语音使用本地模型或 Colab 接管时云端列表仍显示假的「正在用」；后端漏标 `distil-whisper-*` / `TeleSpeechASR` / `indextts*` / `moss-ttsd-*` 且 OpenRouter 纯图进图出易误标 `Vision`。
+- **根因与修复**：① `capability.rs` 补齐 `distil-whisper-*` / `TeleSpeechASR` / `indextts*` / `moss-ttsd-*` 窄规则（保持音频反例零放行，`-realtime`/`-filetrans` 零普通 HTTP 音频端点），OpenRouter `Vision` 要求输入含 `image` 且输出含 `text`；② 新增共享 `ModelMakerGroups`（单出品方无组头、`>12` 仅展锚点或首组、单组与全收/全展、搜索强制展开）与外层模型区收起/换模型展开，补齐直白能力计数、不适用厂商提示、胶囊核心短标、`voice_asr`/`voice_tts` 硬排除 `-realtime`/`-filetrans` 及抽屉单选能力筛选；③ 落地不透明曜石贴底锚点条（0 新增 `backdrop-filter`）「先选草稿 → 确认使用」闭环（点选 0 请求、409 保草稿不自动重试、`Esc` 清草稿不关弹窗、手填统一走 `buildSlotBindingPlan` 保备用），5 个宿主接入未确认防丢、画板生成拦截及 `runtimeOverride` 本地/Colab 接管真相与独立「切为云端使用」；同步文档及 `n244`/`r125`。
+- **验证**：`verify.mjs --finish` 一次全绿（**146.9s**：分层/目录/规范/脚本单测 **185/185**/`rustfmt`/clippy 0 警告/nextest **2,576/2,576**/ESLint 0 错/前端单测 **822/822**/浏览器 **27/27**（64.4s，覆盖 0→1 次 PUT、409 保草稿、跨商双锚点、两层收起与搜选防弹关、手填保备用、WebKit 焦点与快捷键隔离、本地/Colab `runtimeOverride` 与门禁、画板切通道与生成拦截、抽屉筛选）/构建 2.5s/快更 28.7s，签后 `moss-desktop` SHA-256 `dc73cd14…`）；Opus R3 签收（0/0/0）。`SettingsModal.jsx` Android 分支待 CI（`partial`）；真实云端与 macOS `⌘+Enter` 实机待验（`unverified`）。
+- **关联**：`crates/moss-ai-protocol/{src/capability.rs,tests/dialect_and_capability.rs}`、`frontend/src/aiProviders.js`、`frontend/src/components/ai/{ModelMakerGroups,InlineSlotConfigurator,KeyManagerDrawer}.jsx`、`frontend/src/components/{SettingsModal,VoiceVisionCard,JevSettingsSection,draw/AiGenerateModal}.jsx`、`frontend/src/components/voice-builtin/{BuiltinModelGroup,BuiltinJevGroup}.jsx`、`frontend/src/styles/{15-workbench-draw-lab,18-ai-inline-models}.css`、`docs/developer/frontend-behavior.md`、`docs/integration/revisions/{native-voice-spec,fusion-technical-spec}.md`。
+
 ### 接入 `models.dev` 公开模型能力目录与 24 小时 ETag 自动同步，落地两层分组胶囊、默认「每系最新」并精修右侧抽屉与滚动条（n243 / r124）
 
 - **现象**：上游 `/models` 不返能力导致大量模型落入「未标注」、百炼/Kimi 漏标识图且聚合网关上百模型竖排杂乱；缺少自动同步公开模型目录；右侧滑出抽屉与滚动条质感不足。

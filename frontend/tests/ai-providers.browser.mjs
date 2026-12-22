@@ -112,6 +112,7 @@ try {
   const updateProviderPayloads = [];
   const upsertModelPayloads = [];
   const cleanupPayloads = [];
+  const slotPutPayloads = [];
   let modelCatalogState = {
     auto_sync_enabled: true,
     source: "models.dev",
@@ -577,6 +578,7 @@ try {
       const slot = url.pathname.split("/").pop();
       const b = body();
       assert.equal(req.method(), "PUT");
+      slotPutPayloads.push({ slot, body: b });
       assert.ok(["unbound", "registry_ref"].includes(b.binding.mode));
       if (b.binding.mode === "unbound") assert.deepEqual(b.binding, { mode: "unbound" });
       if (simulateNextSlotConflict) {
@@ -967,9 +969,13 @@ try {
   const imgCfg = page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]');
   await imgCfg.waitFor({ state: "visible" });
 
-  // 选中 Magpie：验证能力真筛选（主列表仅有 flux-local，qwen2.5-local/qwen2.5-custom 归入隐藏区，mystery-unlabeled 归入未标注区）
-  await imgCfg.locator(".ai-inline-pill", { hasText: "Magpie" }).click();
+  // 默认首家可用服务商 Magpie 已激活并展开：验证能力真筛选（主列表仅有 flux-local，qwen2.5-local/qwen2.5-custom 归入隐藏区，mystery-unlabeled 归入未标注区）及单出品方无组头
+  await imgCfg.locator(".ai-inline-pill.is-on", { hasText: "Magpie" }).waitFor({ state: "visible" });
+  assert.equal(await imgCfg.getAttribute("data-picker-collapsed"), "false", "首次进入应默认展开模型区");
   await imgCfg.locator('[data-model-id="flux-local"]').waitFor({ state: "visible" });
+  assert.equal(await imgCfg.locator(".ai-inline-maker-group.is-single-maker").count(), 1, "单出品方应直接展示模型");
+  assert.equal(await imgCfg.locator("[data-maker-group-toggle]").count(), 0, "单出品方不得显示折叠组头");
+  assert.equal(await imgCfg.locator("[data-maker-batch-toggle]").count(), 0, "单出品方不得显示全收/全展按钮");
   assert.equal(await imgCfg.locator('[data-model-id="qwen2.5-local"]').count(), 0, "纯对话模型不应出现在生图主列表");
   await imgCfg.locator(".ai-inline-fold", { hasText: "已隐藏" }).waitFor({ state: "visible" });
 
@@ -980,12 +986,41 @@ try {
   assert.equal(await imgCfg.locator(".ai-inline-fold", { hasText: "没标能力" }).count(), 0);
   await imgCfg.locator('[data-model-id="mystery-unlabeled"]').waitFor({ state: "visible" });
 
-  // 模拟 409 槽位冲突 → 自动刷新最新 revision 并提示；再次点击模型绑定成功
+  // 先选后确认 + Esc 取消草稿不关外层弹窗 + 409 冲突刷新保留待确认选择不自动重试 + 确认只发 1 次 PUT 并自动收起 + 外层收起/换模型展开
+  const slotPutsBeforeImg = slotPutPayloads.length;
+  await imgCfg.locator('[data-model-id="flux-local"] .ai-inline-model-pick').click();
+  await imgCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+  assert.equal(slotPutPayloads.length, slotPutsBeforeImg, "点选模型不得发送 PUT 请求");
+  await page.keyboard.press("Escape");
+  assert.equal(await imgCfg.getAttribute("data-slot-dirty"), "false", "Esc 应清空待确认模型草稿");
+  assert.equal(await page.locator("#draw-ai-modal").isVisible(), true, "待确认草稿态按 Esc 不得关闭外层画板生图弹窗");
+
   simulateNextSlotConflict = true;
   await imgCfg.locator('[data-model-id="flux-local"] .ai-inline-model-pick').click();
+  await imgCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+  assert.equal(slotPutPayloads.length, slotPutsBeforeImg, "重新点选模型仍不得发送 PUT 请求");
+  await imgCfg.locator('[data-confirm-model-btn="true"]').click();
   await imgCfg.locator('[role="alert"]', { hasText: "配置已在其他位置更新" }).waitFor({ state: "visible" });
-  await imgCfg.locator('[data-model-id="flux-local"] .ai-inline-model-pick').click();
+  await page.waitForTimeout(80);
+  assert.equal(slotPutPayloads.length, slotPutsBeforeImg + 1, "409 冲突刷新后绝不得自动重发 PUT 请求");
+  assert.equal(await imgCfg.getAttribute("data-picker-collapsed"), "false", "409 失败时模型区不得收起");
+  assert.equal(await imgCfg.locator('[data-anchor-state="pending"]').count(), 1, "409 刷新后必须保留贴底条待确认状态");
+  assert.equal(await imgCfg.locator('[data-model-id="flux-local"][data-model-state="pending"]').count(), 1, "409 刷新后必须保留原模型待确认高亮");
+
+  await imgCfg.locator('[data-confirm-model-btn="true"]').click();
   await page.locator('#draw-ai-channel-draw_image[data-channel-ready="true"]').waitFor({ state: "visible" });
+  assert.equal(slotPutPayloads.length, slotPutsBeforeImg + 2, "点击「确认使用」必须只发 1 次 PUT 请求");
+  assert.equal(await imgCfg.getAttribute("data-picker-collapsed"), "true", "无警告确认成功后外层服务商模型区应自动收起");
+  assert.equal(await imgCfg.locator(".ai-inline-model-list").count(), 0);
+
+  // 点击贴底条「换模型」展开外层模型区；再次点击当前已选服务商胶囊可收起/展开
+  await imgCfg.locator('[data-toggle-picker-btn="true"]').click();
+  assert.equal(await imgCfg.getAttribute("data-picker-collapsed"), "false");
+  await imgCfg.locator('[data-model-id="flux-local"][data-model-state="active"]').waitFor({ state: "visible" });
+  await imgCfg.locator(".ai-inline-pill.is-on", { hasText: "Magpie" }).click();
+  assert.equal(await imgCfg.getAttribute("data-picker-collapsed"), "true", "再次点击已激活服务商胶囊应收起模型区");
+  await imgCfg.locator(".ai-inline-pill.is-on", { hasText: "Magpie" }).click();
+  assert.equal(await imgCfg.getAttribute("data-picker-collapsed"), "false", "收起态点击服务商胶囊应重新展开模型区");
 
   // 原地改 8 项能力实时同步且不静默解绑：点「改能力」→ 核对 8 个能力芯片 → 取消「生图」后置顶标黄提醒而不解绑 → 再勾回「生图」
   await imgCfg.locator('[data-model-id="flux-local"] button', { hasText: "改能力" }).click();
@@ -1003,13 +1038,37 @@ try {
   assert.equal(registry.slots.draw_image?.extras?.image_dialect, "chat_multimodal");
   assert.equal(await imgCfg.locator('select[aria-label="单层备用大模型"]').count(), 0, "draw_image 不应提供单层备用控件");
 
-  // ── 5) draw_text 本地→云端单层备用强制 showConfirm 出网二次确认 + 取消生图携带同一 request_id ──
+  // ── 5) draw_text 本地→云端单层备用出网确认 + 跨服务商浏览保留双锚点 + 手填模型走统一确认流不丢备用 + 取消生图携带同一 request_id ──
   await page.locator("#draw-ai-channel-draw_text").click();
   const txtCfg = page.locator('#draw-ai-inline-config [data-slot-configurator="draw_text"]');
   await txtCfg.waitFor({ state: "visible" });
-  await txtCfg.locator(".ai-inline-pill", { hasText: "Magpie" }).click();
-  await txtCfg.locator('[data-model-id="qwen2.5-local"] .ai-inline-model-pick').click();
+  await txtCfg.locator(".ai-inline-pill.is-on", { hasText: "Magpie" }).waitFor({ state: "visible" });
+
+  // R2-1：模拟 macOS WebKit 点击按钮不获焦，在 React 处理点选前让焦点落回 body。
+  const slotPutsBeforeTxt = slotPutPayloads.length;
+  const textModelPick = txtCfg.locator('[data-model-id="qwen2.5-local"] .ai-inline-model-pick');
+  await textModelPick.evaluate((button) => {
+    button.addEventListener("click", () => document.activeElement?.blur(), { once: true });
+  });
+  await textModelPick.click();
+  const pendingBar = txtCfg.locator('[data-anchor-state="pending"]');
+  await pendingBar.waitFor({ state: "visible" });
+  assert.equal(slotPutPayloads.length, slotPutsBeforeTxt, "draw_text 点选模型不得发 PUT");
+  assert.equal(await txtCfg.evaluate((root) => document.activeElement === root), true, "按钮未获焦时应由配置器根节点接收快捷键");
+  await page.keyboard.press("Enter");
+  assert.equal(slotPutPayloads.length, slotPutsBeforeTxt, "单按 Enter 不得确认模型");
+
+  await page.evaluate(() => document.activeElement?.blur());
+  assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+  await page.keyboard.press("ControlOrMeta+Enter");
+  assert.equal(await txtCfg.getAttribute("data-slot-dirty"), "true");
+  assert.equal(slotPutPayloads.length, slotPutsBeforeTxt, "焦点在配置器外时不得确认模型");
+  await pendingBar.click({ position: { x: 6, y: 6 } });
+  assert.equal(await txtCfg.evaluate((root) => document.activeElement === root), true, "点回确认条空白处应恢复配置器焦点");
+  await page.keyboard.press("ControlOrMeta+Enter");
   await page.locator('#draw-ai-channel-draw_text[data-channel-ready="true"]').waitFor({ state: "visible" });
+  assert.equal(slotPutPayloads.length, slotPutsBeforeTxt + 1, "⌘/Ctrl+Enter 确认使用应仅发 1 次 PUT");
+  assert.equal(registry.slots.draw_text?.model_id, "qwen2.5-local");
 
   const fbSelect = txtCfg.locator('select[aria-label="单层备用大模型"]');
   await fbSelect.selectOption("p_2|qwen-plus");
@@ -1027,6 +1086,75 @@ try {
   assert.equal(registry.slots.draw_text?.fallback?.provider_id, "p_2");
   assert.equal(registry.slots.draw_text?.fallback?.model_id, "qwen-plus");
   assert.equal(registry.slots.draw_text?.fallback?.cloud_egress_confirmed, true);
+
+  // 用例 3 & 4：切到直连单出品方「阿里云百炼」无组头直见模型，点选 qwen-plus 为待确认后切回 Magpie 再切回百炼，原在用与待确认均可见不丢失
+  const slotPutsBeforeBrowse = slotPutPayloads.length;
+  await txtCfg.locator(".ai-inline-pill", { hasText: "阿里云百炼" }).click();
+  await txtCfg.locator('[data-single-maker="Qwen"] [data-model-id="qwen-plus"]').waitFor({ state: "visible" });
+  assert.equal(await txtCfg.locator("[data-maker-group-toggle]").count(), 0, "直连百炼单出品方不得渲染组头");
+  await txtCfg.locator('[data-model-id="qwen-plus"] .ai-inline-model-pick').click();
+  await txtCfg.locator('[data-model-id="qwen-plus"][data-model-state="pending"]').waitFor({ state: "visible" });
+  assert.equal(slotPutPayloads.length, slotPutsBeforeBrowse, "待确认选型期间 0 次 PUT");
+  assert.match((await txtCfg.locator('[data-anchor-bar="draw_text"]').textContent()) || "", /将换成 阿里云百炼 DashScope · qwen-plus/);
+  assert.match((await txtCfg.locator('[data-anchor-bar="draw_text"]').textContent()) || "", /当前：Magpie（本机聚合网关） · qwen2\.5-local/);
+  assert.match((await txtCfg.locator('[data-anchor-warnings="true"]').textContent()) || "", /原备用设置/, "主模型与原备用重合时贴底条提前预告");
+
+  await txtCfg.locator(".ai-inline-pill", { hasText: "Magpie" }).click();
+  await txtCfg.locator('[data-model-id="qwen2.5-local"][data-model-state="active"]').waitFor({ state: "visible" });
+  assert.match((await txtCfg.locator('[data-model-id="qwen2.5-local"]').textContent()) || "", /正在用/, "切回原服务商浏览时原在用模型标记不丢");
+  assert.equal(await txtCfg.locator(".ai-inline-pill.has-pending", { hasText: "阿里云百炼" }).count(), 1, "待确认服务商胶囊保留待确认指示点");
+  assert.match((await txtCfg.locator('[data-anchor-bar="draw_text"]').textContent()) || "", /将换成 阿里云百炼 DashScope · qwen-plus/, "切换服务商浏览绝不丢失待确认草稿");
+
+  await txtCfg.locator(".ai-inline-pill", { hasText: "阿里云百炼" }).click();
+  await txtCfg.locator('[data-model-id="qwen-plus"][data-model-state="pending"]').waitFor({ state: "visible" });
+
+  // Minor #1 回归：存在待确认草稿时点开「更多厂商」面板，贴底当前模型确认条仍保持常驻可见
+  await txtCfg.locator(".ai-inline-pill.is-more").click();
+  await txtCfg.locator(".ai-inline-vendor-picker").waitFor({ state: "visible" });
+  await txtCfg.locator('[data-anchor-bar="draw_text"][data-anchor-state="pending"]').waitFor({ state: "visible" });
+  assert.equal(await txtCfg.locator('[data-confirm-model-btn="true"]').isVisible(), true, "打开更多厂商面板时待确认条不得消失");
+  await txtCfg.locator(".ai-inline-pill.is-more").click();
+  await txtCfg.locator(".ai-inline-vendor-picker").waitFor({ state: "detached" });
+
+  // M2 回归（密钥框焦点隔离）：焦点在原地替换密钥输入框时按 ⌘/Ctrl+Enter 绝不误提交待确认模型（0 PUT），按 Esc 仅退出密钥编辑不丢模型草稿
+  await txtCfg.locator('[data-keybar-provider="p_2"] button', { hasText: "替换密钥" }).click();
+  const keyInput = txtCfg.locator('[data-keybar-provider="p_2"] .ai-inline-key-input');
+  await keyInput.waitFor({ state: "visible" });
+  await keyInput.focus();
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await page.waitForTimeout(60);
+  assert.equal(slotPutPayloads.length, slotPutsBeforeBrowse, "M2: 焦点在密钥输入框按 ⌘/Ctrl+Enter 不得误确认模型");
+  assert.equal(await txtCfg.getAttribute("data-slot-dirty"), "true");
+  await page.keyboard.press("Escape");
+  assert.equal(await keyInput.count(), 0, "密钥框内按 Esc 应先收起密钥输入");
+  assert.equal(await txtCfg.getAttribute("data-slot-dirty"), "true", "密钥框内按 Esc 不得顺带清掉模型待确认草稿");
+
+  await txtCfg.locator('[data-cancel-model-btn="true"]').click();
+  assert.equal(await txtCfg.getAttribute("data-slot-dirty"), "false");
+  assert.equal(slotPutPayloads.length, slotPutsBeforeBrowse, "取消待确认草稿 0 次 PUT");
+
+  // 用例 5：手填模型走统一「添加并选中 → 确认使用」闭环，绝不静默丢掉已设好的云端备用模型
+  await txtCfg.locator(".ai-inline-pill", { hasText: "Magpie" }).click();
+  await txtCfg.locator("button", { hasText: "手填模型 ID" }).click();
+  await txtCfg.locator(".ai-inline-manual-row input").fill("llama3.3-local-manual");
+  await txtCfg.locator(".ai-inline-manual-row button", { hasText: "添加并选中" }).click();
+  await txtCfg.locator('[data-model-id="llama3.3-local-manual"][data-model-state="pending"]').waitFor({ state: "visible" });
+  assert.equal(slotPutPayloads.length, slotPutsBeforeBrowse, "手填「添加并选中」仅入目录并置待确认，确认前不发槽位 PUT");
+  assert.equal(await txtCfg.locator('[data-anchor-warnings="true"]').count(), 0, "同网关切换主模型不应误报清空已确认备用");
+  assert.equal(await txtCfg.evaluate((root) => document.activeElement === root), true, "手填行移除后应由配置器根节点接收快捷键");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await txtCfg.locator('[role="status"]', { hasText: "已换成 Magpie（本机聚合网关） · llama3.3-local-manual" }).waitFor({ state: "visible" });
+  assert.equal(slotPutPayloads.length, slotPutsBeforeBrowse + 1);
+  assert.equal(registry.slots.draw_text?.model_id, "llama3.3-local-manual");
+  assert.deepEqual(
+    {
+      provider_id: registry.slots.draw_text?.fallback?.provider_id,
+      model_id: registry.slots.draw_text?.fallback?.model_id,
+      cloud_egress_confirmed: registry.slots.draw_text?.fallback?.cloud_egress_confirmed,
+    },
+    { provider_id: "p_2", model_id: "qwen-plus", cloud_egress_confirmed: true },
+    "手填模型确认使用后必须完整保留既有云端备用模型，不得静默丢失",
+  );
 
   // 一键收起配置器 → 发起生成并点取消 → 验证 POST /api/draw/ai-cancel 携带同一 request_id
   await page.locator("#draw-ai-config-collapse").click();
@@ -1272,29 +1400,171 @@ try {
   await page.locator(".settings-modal .mat-modal-close").click();
   await page.locator(".settings-modal").waitFor({ state: "detached" });
 
-  // 在同一有状态 mock 后端下实测 InlineSlotConfigurator(slotId="voice_tts")：
-  // 1) doubao_ws / edge_tts / gpt_sovits 均禁用 HTTP 测连，edge_tts 不显示密钥输入框；
-  // 2) gpt_sovits 保存 prompt_text 到 extras.prompt_text；
-  // 3) 切回阿里云百炼 qwen3-tts-flash 后 prompt_text 输入框隐藏、extras 不残留 prompt_text，且语速输入框禁用并提示「语速调节不生效」。
+  // 在同一有状态 mock 后端下实测 InlineSlotConfigurator(slotId="voice_tts") + BuiltinModelGroup 本地/Colab 接管态 + SettingsModal/JevSettingsSection 脏态联动：
+  // 1) doubao_ws / edge_tts / gpt_sovits 均禁用 HTTP 测连，edge_tts 不显示密钥输入框；不支持 voice_tts 的已存密钥服务商（TypeSafe）给出温和解释；
+  // 2) -realtime / -filetrans 即使有手工 capability_overrides=["tts"] 也硬排除进隐藏区并标「需要专用接口」；
+  // 3) gpt_sovits 确认绑定后保存 prompt_text 到 extras.prompt_text；切回阿里云百炼待确认期间锁定声音参数区并预告清空音色/原话，确认后零残留且语速禁用；
+  // 4) 用例 6：BuiltinModelGroup 本地模型 / Colab 接管时不显假「正在用」，提供独立「切为云端使用」，待确认主按钮显「保存为云端模型」，切页签弹确认拦截；
+  // 5) 跨片联调：SettingsModal 内 JevSettingsSection 有待确认草稿时标题显「· 未保存」，关闭偏好设置触发丢弃确认框。
+  registry.providers.find((p) => p.id === "p_2")?.models.push({
+    id: "qwen-tts-realtime",
+    display_name: "Qwen TTS Realtime",
+    detected_capabilities: ["tts"],
+    capability_overrides: ["tts"],
+    provenance: "heuristic_rule",
+  });
+  registry.slots.voice_llm = { mode: "registry_ref", provider_id: "p_2", model_id: "qwen-plus", extras: {} };
+  registry.registry_revision += 1;
+
   const voiceTtsPage = await context.newPage();
   const voiceTtsErrors = [];
+  const voiceLocalSaves = [];
+  let settingsClosedCount = 0;
   voiceTtsPage.on("pageerror", (err) => voiceTtsErrors.push(err.message));
   try {
+    await voiceTtsPage.addInitScript(() => {
+      window.__mossVoiceLocalSaves = [];
+      window.__TAURI__ = {
+        core: {
+          invoke: async (command, args) => {
+            if (command === "get_backend_origin") return window.location.origin;
+            if (command === "get_desktop_session") return "a".repeat(64);
+            if (command === "voice_local_save") {
+              window.__mossVoiceLocalSaves.push(args);
+              return { running: false, local: { settings: { tts: false, asr: false } } };
+            }
+            if (command === "get_export_settings") {
+              return { dir: null, effective_dir: "<downloads>", available: true, ask_each_time: false };
+            }
+            throw new Error(`Synthetic Tauri command unavailable: ${command}`);
+          },
+        },
+        event: { listen: async () => () => {} },
+      };
+    });
     await registerFixtureMount(voiceTtsPage, async ({ React, createRoot, rootEl }) => {
+      const { useState } = React;
+      const { refreshDesktopSession } = await import("/src/authSession.js");
+      await refreshDesktopSession();
       const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
+      const { BuiltinModelGroup } = await import("/src/components/voice-builtin/BuiltinModelGroup.jsx");
+      const { SettingsModal } = await import("/src/components/SettingsModal.jsx");
       const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
-      createRoot(rootEl).render(
-        React.createElement(
+
+      function HostHarness() {
+        const [settingsOpen, setSettingsOpen] = useState(false);
+        const [closedHits, setClosedHits] = useState(0);
+        const [rawTtsHidden, setRawTtsHidden] = useState(false);
+        const [ttsLocalOn, setTtsLocalOn] = useState(true);
+        const [ttsCloudReady, setTtsCloudReady] = useState(false);
+        const [busy, setBusy] = useState("");
+        const ttsStatus = {
+          running: true,
+          local: {
+            settings: { tts: ttsLocalOn, tts_model: "qwen3_tts_1_7b" },
+            models: [{ id: "qwen3_tts_1_7b", kind: "tts", label: "Qwen3-TTS 1.7B", size: 2_300_000_000, installed: true }],
+            colab: { active: false },
+          },
+          registry_bindings: {
+            voice_tts: {
+              binding_mode: "registry_ref",
+              provider_id: "p_2",
+              provider_name: "阿里云百炼",
+              protocol: "dashscope",
+              model_id: "qwen3-tts-flash",
+              valid: ttsCloudReady,
+              ...(ttsCloudReady ? {} : { reason: "服务商已停用或缺少密钥" }),
+            },
+          },
+        };
+        const llmColabStatus = {
+          running: true,
+          local: {
+            settings: {},
+            models: [],
+            colab: { active: true, enabled: true, llm_model: "qwen3-vl-8b" },
+          },
+          registry_bindings: {
+            voice_llm: {
+              binding_mode: "registry_ref",
+              provider_id: "p_2",
+              provider_name: "阿里云百炼",
+              protocol: "dashscope",
+              model_id: "qwen-plus",
+              valid: true,
+            },
+          },
+        };
+        return React.createElement(
           "main",
-          { style: { maxWidth: 760, padding: 16, margin: "0 auto" } },
-          React.createElement(InlineSlotConfigurator, { slotId: "voice_tts", disabled: false }),
+          { style: { maxWidth: 820, padding: 16, margin: "0 auto" } },
+          React.createElement(
+            "button",
+            { id: "fixture-toggle-hide-raw-tts", type: "button", onClick: () => setRawTtsHidden((v) => !v) },
+            "切换隐藏底层配置器",
+          ),
+          React.createElement(
+            "button",
+            { id: "fixture-toggle-tts-cloud-ready", type: "button", onClick: () => setTtsCloudReady((v) => !v) },
+            "切换云端合成就绪态",
+          ),
+          React.createElement(
+            "div",
+            { id: "fixture-raw-tts", hidden: rawTtsHidden },
+            React.createElement(InlineSlotConfigurator, { slotId: "voice_tts", disabled: false }),
+          ),
+          React.createElement(
+            "div",
+            { id: "fixture-builtin-tts" },
+            React.createElement(BuiltinModelGroup, {
+              section: "tts",
+              builtin: {
+                status: ttsStatus,
+                setStatus: (next) => {
+                  if (next?.local?.settings?.tts === false) setTtsLocalOn(false);
+                },
+                busy,
+                setBusy,
+                refresh: async () => {},
+              },
+            }),
+          ),
+          React.createElement(
+            "div",
+            { id: "fixture-builtin-llm-colab" },
+            React.createElement(BuiltinModelGroup, {
+              section: "llm",
+              builtin: { status: llmColabStatus, setStatus: () => {}, busy: "", setBusy: () => {}, refresh: async () => {} },
+            }),
+          ),
+          React.createElement(
+            "button",
+            { id: "fixture-open-web-settings", type: "button", onClick: () => setSettingsOpen(true) },
+            `打开无语音中心偏好设置(${closedHits})`,
+          ),
+          React.createElement(SettingsModal, {
+            visible: settingsOpen,
+            systemInfo: { version: "0.5.0", preferred_port: 9666, actual_port: 9666, can_edit_operator_settings: true, mcp: {} },
+            onClose: () => {
+              setSettingsOpen(false);
+              setClosedHits((n) => n + 1);
+            },
+          }),
           React.createElement(AppDialogHost),
-        ),
-      );
+        );
+      }
+
+      createRoot(rootEl).render(React.createElement(HostHarness));
     });
     await voiceTtsPage.goto(new URL(FIXTURE_SHELL_PATH, local).href, { waitUntil: "domcontentloaded" });
-    const ttsCfg = voiceTtsPage.locator('[data-slot-configurator="voice_tts"]');
+    const ttsCfg = voiceTtsPage.locator('#fixture-raw-tts [data-slot-configurator="voice_tts"]');
     await ttsCfg.waitFor({ state: "visible", timeout: 10_000 });
+
+    // TypeSafe 已存密钥但协议不支持 voice_tts → 显示解释提示
+    assert.match(
+      (await ttsCfg.locator('[data-unsupported-providers-hint="true"]').textContent()) || "",
+      /TypeSafe.*已存密钥，但 MOSS 的语音合成接不了/,
+    );
 
     // 豆包与 Edge 均禁用 HTTP 测连，Edge 免密钥无密码框
     await ttsCfg.locator(".ai-inline-pill", { hasText: "豆包" }).click();
@@ -1305,10 +1575,11 @@ try {
     assert.equal(await ttsCfg.locator('input[type="password"], .ai-inline-key-input').count(), 0, "voice_tts 下 edge_tts 不得显示密钥输入框");
     assert.equal(await ttsCfg.locator("button", { hasText: "测试连接" }).isDisabled(), true, "voice_tts 下 edge_tts 须禁用 HTTP 测连");
 
-    // 选 GPT-SoVITS 绑定 gpt-sovits → 显示参考原话 prompt_text 并保存
+    // 选 GPT-SoVITS → 点选并确认绑定 gpt-sovits → 显示参考原话 prompt_text 并保存
     await ttsCfg.locator(".ai-inline-pill", { hasText: "GPT-SoVITS" }).click();
     assert.equal(await ttsCfg.locator("button", { hasText: "测试连接" }).isDisabled(), true, "voice_tts 下 gpt_sovits 须禁用 HTTP 测连");
     await ttsCfg.locator('[data-model-id="gpt-sovits"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-confirm-model-btn="true"]').click();
     const promptInput = ttsCfg.locator("label", { hasText: "参考原话" }).locator("input");
     await promptInput.waitFor({ state: "visible" });
     await ttsCfg.locator("label", { hasText: "音色" }).locator("input").fill("voices/ref.wav");
@@ -1318,9 +1589,18 @@ try {
     assert.equal(registry.slots.voice_tts?.extras?.voice, "voices/ref.wav");
     assert.equal(registry.slots.voice_tts?.extras?.prompt_text, "这是一句参考录音里的原话。");
 
-    // 切回阿里云百炼 qwen3-tts-flash：参考原话隐藏且不外溢 prompt_text；固定语速输入框禁用并提示
+    // 切回阿里云百炼：验证 qwen-tts-realtime 被硬排除入隐藏区并标「需要专用接口」；
+    // 点选 qwen3-tts-flash 待确认期间声音参数区锁定并预告清空音色/原话，确认后参考原话零残留且固定语速禁用
     await ttsCfg.locator(".ai-inline-pill", { hasText: "阿里云百炼" }).click();
+    assert.equal(await ttsCfg.locator('.ai-inline-model-list > .ai-inline-maker-group [data-model-id="qwen-tts-realtime"]').count(), 0, "-realtime 模型即使手工标 tts 也不得进主列表");
+    await ttsCfg.locator(".ai-inline-fold", { hasText: "已隐藏" }).click();
+    await ttsCfg.locator('[data-model-id="qwen-tts-realtime"] [data-dedicated-protocol-tag="true"]').waitFor({ state: "visible" });
+
     await ttsCfg.locator('[data-model-id="qwen3-tts-flash"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-tts-extras-locked="true"]').waitFor({ state: "visible" });
+    assert.match((await ttsCfg.locator('[data-anchor-warnings="true"]').textContent()) || "", /清空当前音色/);
+    assert.match((await ttsCfg.locator('[data-anchor-warnings="true"]').textContent()) || "", /清空参考原话/);
+    await ttsCfg.locator('[data-confirm-model-btn="true"]').click();
     await ttsCfg.locator('[role="status"]', { hasText: "qwen3-tts-flash" }).waitFor({ state: "visible" });
     assert.equal(await ttsCfg.locator("label", { hasText: "参考原话" }).count(), 0, "非 gpt_sovits 协议绝不得显示参考原话输入框");
     assert.equal("prompt_text" in (registry.slots.voice_tts?.extras || {}), false, "切回非 gpt_sovits 后 extras 绝不得残留 prompt_text");
@@ -1330,8 +1610,108 @@ try {
       "百炼 qwen3-tts-flash 固定语速输入框须处于禁用态",
     );
     assert.match((await ttsCfg.textContent()) || "", /语速调节不生效/);
-    assert.deepEqual(voiceTtsErrors, [], `voice_tts 夹具页不应抛错: ${voiceTtsErrors.join("; ")}`);
+
+    // M2 回归（上层弹窗与隐藏容器快捷键作用域隔离）：
+    // ① 底层 ttsCfg 存在未确认草稿时，打开顶层 SettingsModal 按 Esc 仅关闭顶层设置窗，绝不先清掉底层草稿；
+    // ② 底层 ttsCfg 所在容器被 hidden 隐藏时，按 ⌘/Ctrl+Enter 与 Esc 绝不误触发隐藏草稿确认或清空（0 PUT）。
+    await ttsCfg.locator('[data-toggle-picker-btn="true"]').click();
+    await ttsCfg.locator('[data-model-id="cosyvoice-v3.5-flash"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+    const putsBeforeScopeGuard = slotPutPayloads.length;
+
+    await voiceTtsPage.locator("#fixture-open-web-settings").click();
+    const topSettings = voiceTtsPage.locator(".settings-modal");
+    await topSettings.waitFor({ state: "visible" });
+    await voiceTtsPage.keyboard.press("Escape");
+    await topSettings.waitFor({ state: "detached" });
+    assert.equal(await ttsCfg.getAttribute("data-slot-dirty"), "true", "M2: 顶层设置窗打开时按 Esc 必须只关设置窗，不得先清底层草稿");
+
+    await voiceTtsPage.locator("#fixture-toggle-hide-raw-tts").click();
+    await voiceTtsPage.keyboard.press("ControlOrMeta+Enter");
+    await voiceTtsPage.keyboard.press("Escape");
+    await voiceTtsPage.waitForTimeout(60);
+    assert.equal(slotPutPayloads.length, putsBeforeScopeGuard, "M2: 隐藏容器内的未确认草稿绝不得抢 ⌘/Ctrl+Enter 发 PUT");
+    await voiceTtsPage.locator("#fixture-toggle-hide-raw-tts").click();
+    assert.equal(await ttsCfg.getAttribute("data-slot-dirty"), "true", "M2: 隐藏容器内的草稿也不应被隐藏期的 Esc 清空");
+    await ttsCfg.locator('[data-cancel-model-btn="true"]').click();
+    assert.equal(await ttsCfg.getAttribute("data-slot-dirty"), "false");
+
+    // 用例 6 + M4 就绪门禁回归：BuiltinModelGroup 本地模型运行态（先测云端未就绪时「切为云端使用」禁用且 0 调用，就绪后启用）与 Colab 临时接管态
+    const builtinTts = voiceTtsPage.locator("#fixture-builtin-tts");
+    await builtinTts.locator("#voice-group-builtin-model-tts > .voice-group-h").click();
+    await builtinTts.locator("#voice-model-tab-tts-cloud").click();
+    const hostTtsCfg = builtinTts.locator('[data-slot-configurator="voice_tts"]');
+    await hostTtsCfg.waitFor({ state: "visible" });
+    assert.equal(await hostTtsCfg.locator(".ai-inline-inuse").count(), 0, "本地模型接管时云端列表绝不得显示假的「正在用」");
+    const switchBtn = hostTtsCfg.locator('[data-switch-to-cloud-btn="true"]');
+    await switchBtn.waitFor({ state: "visible" });
+    assert.equal(await switchBtn.isDisabled(), true, "M4: 云端绑定未就绪时「切为云端使用」必须禁用");
+    assert.match((await hostTtsCfg.locator('[data-anchor-bar="voice_tts"]').textContent()) || "", /服务商已停用或缺少密钥/);
+    assert.equal((await voiceTtsPage.evaluate(() => window.__mossVoiceLocalSaves)).length, 0);
+
+    await voiceTtsPage.locator("#fixture-toggle-tts-cloud-ready").click();
+    assert.equal(await switchBtn.isDisabled(), false, "M4: 云端绑定恢复就绪后「切为云端使用」应解除禁用");
+    assert.match((await hostTtsCfg.locator('[data-anchor-bar="voice_tts"]').textContent()) || "", /云端已选.*当前实际用 本地模型（Qwen3-TTS 1\.7B）/);
+
+    // 在本地接管态下点选另一个云端模型：主按钮文案为「保存为云端模型」、分组标题显「未保存」徽标、切回「本地模型」页签弹确认拦截
+    await hostTtsCfg.locator('[data-model-id="cosyvoice-v3.5-flash"] .ai-inline-model-pick').click();
+    assert.match((await hostTtsCfg.locator('[data-confirm-model-btn="true"]').textContent()) || "", /保存为云端模型/);
+    await builtinTts.locator(".voice-group-h .voice-dirty", { hasText: "未保存" }).waitFor({ state: "visible" });
+    await builtinTts.locator("#voice-model-tab-tts-local").click();
+    const tabDiscardDialog = voiceTtsPage.locator('[data-testid="app-dialog"]');
+    await tabDiscardDialog.waitFor({ state: "visible" });
+    assert.match((await tabDiscardDialog.textContent()) || "", /有尚未确认的模型切换，切换页签会放弃该选择/);
+    await tabDiscardDialog.locator("button", { hasText: "留在这里" }).click();
+    await tabDiscardDialog.waitFor({ state: "detached" });
+    assert.equal(await hostTtsCfg.getAttribute("data-slot-dirty"), "true", "取消切换页签后未确认云端模型草稿仍保留");
+    await hostTtsCfg.locator('[data-cancel-model-btn="true"]').click();
+
+    // 点击独立「切为云端使用」按钮：触发 voice_local_save({ tts: false })，切完后恢复「正在用」
+    await hostTtsCfg.locator('[data-switch-to-cloud-btn="true"]').click();
+    await hostTtsCfg.locator('[data-anchor-state="active"]').waitFor({ state: "visible" });
+    const savedCalls = await voiceTtsPage.evaluate(() => window.__mossVoiceLocalSaves);
+    voiceLocalSaves.push(...savedCalls);
+    assert.equal(voiceLocalSaves.length, 1);
+    assert.deepEqual(voiceLocalSaves[0], { settings: { tts: false } });
+
+    // Colab 临时接管（canSwitchToCloud=false）：显示「云端已选 · 当前实际用 Colab 临时接管」，无假「正在用」且无「切为云端使用」按钮
+    const builtinColab = voiceTtsPage.locator("#fixture-builtin-llm-colab");
+    await builtinColab.locator("#voice-group-builtin-model-llm > .voice-group-h").click();
+    const colabLlmCfg = builtinColab.locator('[data-slot-configurator="voice_llm"]');
+    await colabLlmCfg.waitFor({ state: "visible" });
+    assert.equal(await colabLlmCfg.locator(".ai-inline-inuse").count(), 0, "Colab 接管时绝不得显示假的「正在用」");
+    assert.match((await colabLlmCfg.locator('[data-anchor-bar="voice_llm"]').textContent()) || "", /云端已选.*当前实际用 Colab 临时接管（qwen3-vl-8b）/);
+    assert.equal(await colabLlmCfg.locator('[data-switch-to-cloud-btn="true"]').count(), 0, "Colab 接管不可一键切回云端");
+
+    // 跨片联调：无语音中心环境下的 SettingsModal 内嵌 JevSettingsSection 有待确认草稿时，外层感知 dirty 并在关闭时弹确认
+    await voiceTtsPage.locator("#fixture-open-web-settings").click();
+    const webSettings = voiceTtsPage.locator(".settings-modal");
+    await webSettings.waitFor({ state: "visible" });
+    await webSettings.locator("#settings-jev .ob-fold-toggle").click();
+    const jevCfg = webSettings.locator('#settings-jev [data-slot-configurator="laser_feedback"]');
+    await jevCfg.waitFor({ state: "visible" });
+    await jevCfg.locator(".ai-inline-pill", { hasText: "TypeSafe" }).click();
+    await jevCfg.locator('[data-model-id="jev-latest"] .ai-inline-model-pick').click();
+    await jevCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
+    await webSettings.locator("#settings-jev .ob-fold-summary", { hasText: "未保存" }).waitFor({ state: "visible" });
+    await webSettings.locator(".mat-modal-close").click();
+    const settingsDiscardDialog = voiceTtsPage.locator('[data-testid="app-dialog"]');
+    await settingsDiscardDialog.waitFor({ state: "visible" });
+    assert.match((await settingsDiscardDialog.textContent()) || "", /模型选择草稿/, "Minor #6: 偏好设置关闭确认框须明确点名模型选择草稿");
+    await settingsDiscardDialog.locator("button", { hasText: "取消" }).click();
+    await settingsDiscardDialog.waitFor({ state: "detached" });
+    assert.equal(await webSettings.isVisible(), true, "取消丢弃后偏好设置必须保持打开");
+    await webSettings.locator(".mat-modal-close").click();
+    await settingsDiscardDialog.waitFor({ state: "visible" });
+    await settingsDiscardDialog.locator("button", { hasText: "丢弃并关闭" }).click();
+    await webSettings.waitFor({ state: "detached" });
+    settingsClosedCount = Number(/\((.+)\)/.exec((await voiceTtsPage.locator("#fixture-open-web-settings").textContent()) || "")?.[1] || 0);
+    assert.equal(settingsClosedCount, 2);
+
+    assert.deepEqual(voiceTtsErrors, [], `voice_tts 与宿主联调夹具页不应抛错: ${voiceTtsErrors.join("; ")}`);
   } finally {
+    registry.slots.voice_llm = { mode: "unbound" };
+    registry.registry_revision += 1;
     await voiceTtsPage.close();
   }
 
@@ -1385,7 +1765,9 @@ try {
       { id: "meta-llama/llama-4-maverick", display_name: "Llama 4 Maverick", maker: "Llama", family: "llama-4", release_date: "2025-04-05", context_window: 1_048_576, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
       { id: "mistralai/mistral-large-2411", display_name: "Mistral Large", maker: "Mistral", family: "mistral-large", release_date: "2024-11-18", context_window: 128_000, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
       { id: "openai/gpt-4o-2024-01-01", display_name: "手加旧版 GPT-4o", maker: "OpenAI", family: "gpt-4o", release_date: "2024-01-01", source: "manual", detected_capabilities: ["chat"], capability_overrides: null, provenance: "heuristic_rule" },
+      { id: "openai/whisper-large-v3", display_name: "Whisper Large V3", maker: "OpenAI", detected_capabilities: ["asr"], capability_overrides: null, provenance: "public_catalog" },
       { id: "openai/gpt-5.6-fresh", display_name: "GPT-5.6 Fresh", detected_capabilities: [], capability_overrides: null, provenance: "unknown" },
+      { id: "custom/mystery-unlabeled", display_name: "Mystery Unlabeled", detected_capabilities: [], capability_overrides: null, provenance: "unknown" },
     ],
   });
   registry.registry_revision += 1;
@@ -1422,17 +1804,16 @@ try {
     const llmCfg = aggPage.locator('[data-slot-configurator="voice_llm"]');
     await llmCfg.waitFor({ state: "visible", timeout: 10_000 });
 
-    // 切到 OpenRouter 聚合账号：默认进入「每系最新」+ 横向紧凑胶囊 + 另有 5 个旧款
+    // 切到 OpenRouter 聚合账号：默认进入「每系最新」+ 横向紧凑胶囊 + 另有 5 个旧款，且 >12 模型无锚点时默认仅展开第一组 DeepSeek
     await llmCfg.locator(".ai-inline-pill", { hasText: "OpenRouter 聚合" }).click();
     const latestBtn = llmCfg.locator(".ai-inline-seg-btn", { hasText: "每系最新" });
     const allBtn = llmCfg.locator(".ai-inline-seg-btn", { hasText: "全部" });
     await latestBtn.waitFor({ state: "visible" });
     assert.equal(await latestBtn.getAttribute("aria-pressed"), "true", "超过 24 个模型时必须默认选中「每系最新」");
-    assert.match((await llmCfg.locator(".ai-inline-count").textContent()) || "", /另有 5 个旧款/);
-    assert.ok((await llmCfg.locator('[data-compact-pill="true"]').count()) > 12, "超过 12 个模型必须切横向紧凑胶囊");
+    assert.match((await llmCfg.locator(".ai-inline-count").textContent()) || "", /能做对话的模型 · 24 个 · 另有 5 个旧款/);
     assert.doesNotMatch((await llmCfg.textContent()) || "", /全选|全不选|仅所选|仅看用量/, "不得出现多选用量控件");
 
-    // 核对出品方分组顺序、重名补短 ID、上下文标签、手加旧模型永不折叠、普通旧快照已折叠
+    // 核对 13 个出品方分组顺序，默认仅第一组 DeepSeek 展开，其余组闭合且顶部显示「全部展开」
     const makerOrderRendered = await llmCfg
       .locator("[data-maker-group]")
       .evaluateAll((els) => els.map((e) => e.getAttribute("data-maker-group")));
@@ -1440,12 +1821,44 @@ try {
       makerOrderRendered,
       ["DeepSeek", "Qwen", "智谱", "MiniMax", "阶跃星辰", "Kimi", "豆包", "OpenAI", "Claude", "Gemini", "xAI", "Llama", "Mistral"],
     );
+    assert.equal(await llmCfg.locator('[data-maker-group="DeepSeek"]').getAttribute("data-maker-expanded"), "true", "无锚点时默认展开第一组 DeepSeek");
+    assert.equal(await llmCfg.locator('[data-maker-group="Kimi"]').getAttribute("data-maker-expanded"), "false", ">12 模型下非锚点组默认收起");
+
+    // R2-2：没有手动展开记录时，清空搜索应同时保留首组和新选中的模型组。
+    const searchInput = llmCfg.locator('input[aria-label="搜索模型"]');
+    const kimiGroup = llmCfg.locator('[data-maker-group="Kimi"]');
+    const kimiModel = llmCfg.locator('[data-model-id="moonshotai/kimi-k2.5"]');
+    await searchInput.fill("kimi");
+    await kimiModel.locator(".ai-inline-model-pick").click();
+    assert.equal(await kimiModel.getAttribute("data-model-state"), "pending");
+    await searchInput.fill("");
+    assert.equal(await kimiGroup.getAttribute("data-maker-expanded"), "true", "清空搜索后待确认的 Kimi 组应保持展开");
+    assert.equal(await kimiGroup.locator('[data-model-id="moonshotai/kimi-k2.5"][data-model-state="pending"]').isVisible(), true);
+    assert.equal(await llmCfg.locator('[data-maker-group="DeepSeek"]').getAttribute("data-maker-expanded"), "true", "新锚点不得挤掉首组 DeepSeek");
+    await llmCfg.locator('[data-cancel-model-btn="true"]').click();
+    assert.equal(await kimiGroup.getAttribute("data-maker-expanded"), "false", "取消草稿后应恢复原默认展开状态");
+
+    // Minor #5 回归：首次默认展开首组 DeepSeek 后，手动展开 Kimi 组并点选其中模型，首组 DeepSeek 必须保持展开不被弹关跳动
+    await llmCfg.locator('[data-maker-group-toggle="Kimi"]').click();
+    await llmCfg.locator('[data-model-id="moonshotai/kimi-k2.5"] .ai-inline-mpill-pick').click();
+    assert.equal(
+      await llmCfg.locator('[data-maker-group="DeepSeek"]').getAttribute("data-maker-expanded"),
+      "true",
+      "Minor #5: 手动展开其他出品方并点选模型时，原已展开的首组 DeepSeek 不得突然收起",
+    );
+    assert.equal(await llmCfg.locator('[data-maker-group="Kimi"]').getAttribute("data-maker-expanded"), "true");
+    await llmCfg.locator('[data-cancel-model-btn="true"]').click();
+
+    await llmCfg.locator('[data-maker-batch-toggle="expand"]').click();
+    await llmCfg.locator('[data-maker-batch-toggle="collapse"]').waitFor({ state: "visible" });
+    assert.ok((await llmCfg.locator('[data-compact-pill="true"]').count()) > 12, "全展后超过 12 个模型必须为横向紧凑胶囊");
     assert.equal(await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"]').count(), 0, "旧快照默认应折叠");
     assert.equal(await llmCfg.locator('[data-model-id="openai/gpt-4o-2024-01-01"]').count(), 1, "同词干 source=manual 旧版永不折叠");
     assert.equal(await llmCfg.locator('[data-model-id="minimax/minimax-m4"]').count(), 1, "minimax-m4 不得被 highspeed 变体藏掉");
     assert.equal(await llmCfg.locator('[data-model-id="minimax/minimax-m4-highspeed"]').count(), 1);
     assert.equal(await llmCfg.locator('[data-model-id="openai/gpt-6-luna"]').count(), 1, "gpt-6-luna 不得被 healthcare 变体藏掉");
     assert.equal(await llmCfg.locator('[data-model-id="openai/gpt-6-luna-healthcare"]').count(), 1);
+    assert.equal(await llmCfg.locator('[data-model-id="moonshotai/kimi-k2.5"] [data-compact-caps="看图"]').count(), 1, "紧凑胶囊应直标核心区分能力");
 
     // 重名 GLM-5.4 两条均保留并各自补显精简 ID 与上下文标签 128K
     const zhipuSection = llmCfg.locator('[data-maker-group="智谱"]');
@@ -1454,22 +1867,52 @@ try {
     assert.match((await zhipuSection.locator('[data-model-id="glm-5.4"]').textContent()) || "", /128K/);
     assert.match((await llmCfg.locator('[data-model-id="google/gemini-2.5-pro"]').textContent()) || "", /1M/);
 
+    // 用例 4：Kimi 组单独收起 → 搜索词强制展开已收起的命中组 → 清空搜索自动恢复收起态；并测「全部收起 / 全部展开」批量切换
+    await llmCfg.locator('[data-maker-group-toggle="Kimi"]').click();
+    assert.equal(await llmCfg.locator('[data-maker-group="Kimi"]').getAttribute("data-maker-expanded"), "false");
+    assert.equal(await llmCfg.locator('[data-model-id="moonshotai/kimi-k2.5"]').count(), 0);
+    assert.equal(await llmCfg.locator('[data-maker-batch-toggle="expand"]').count(), 1, "有任一组收起时批量按钮显示「全部展开」");
+
+    await searchInput.fill("2.5");
+    assert.equal(await llmCfg.locator('[data-maker-group="Kimi"]').getAttribute("data-maker-expanded"), "true", "多出品方搜索命中时必须强制展开已收起的 Kimi 组");
+    await llmCfg.locator('[data-model-id="moonshotai/kimi-k2.5"]').waitFor({ state: "visible" });
+    await searchInput.fill("kimi-k2.5");
+    await llmCfg.locator('[data-single-maker="Kimi"] [data-model-id="moonshotai/kimi-k2.5"]').waitFor({ state: "visible" });
+    await searchInput.fill("");
+    assert.equal(await llmCfg.locator('[data-maker-group="Kimi"]').getAttribute("data-maker-expanded"), "false", "清空搜索后应恢复用户手动收起态");
+
+    await llmCfg.locator('[data-maker-batch-toggle="expand"]').click();
+    await llmCfg.locator('[data-maker-batch-toggle="collapse"]').click();
+    assert.equal(await llmCfg.locator('[data-maker-group][data-maker-expanded="true"]').count(), 0, "全部收起后所有出品方组均闭合");
+    await llmCfg.locator('[data-maker-batch-toggle="expand"]').click();
+
     // 搜索框有输入时自动搜索全部模型，绝不漏搜旧款
-    const searchInput = llmCfg.locator('input[aria-label="搜索模型"]');
     await searchInput.fill("2024-12-26");
     await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"]').waitFor({ state: "visible" });
     await searchInput.fill("");
     assert.equal(await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"]').count(), 0);
 
-    // 切「全部」显示旧款，点旧款胶囊主体立即绑定；切回「每系最新」时正在用旧款永不折叠
+    // 切「全部」显示旧款，点旧款胶囊进待确认（收起组头显示待确认摘要），点「确认使用」落盘并自动收起，点「换模型」重开后切回「每系最新」在用旧款永不折叠
     await allBtn.click();
     assert.equal(await allBtn.getAttribute("aria-pressed"), "true");
+    const putsBeforeAggConfirm = slotPutPayloads.length;
     await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"] .ai-inline-mpill-pick').click();
+    assert.equal(slotPutPayloads.length, putsBeforeAggConfirm, "聚合胶囊点选仅置待确认，0 次 PUT");
+    await llmCfg.locator('[data-maker-group-toggle="DeepSeek"]').click();
+    await llmCfg.locator('[data-maker-group="DeepSeek"] [data-maker-summary="pending"]').waitFor({ state: "visible" });
+    await llmCfg.locator('[data-confirm-model-btn="true"]').click();
     await llmCfg.locator('[role="status"]', { hasText: "deepseek/deepseek-v3-2024-12-26" }).waitFor({ state: "visible" });
+    assert.equal(slotPutPayloads.length, putsBeforeAggConfirm + 1);
     assert.equal(registry.slots.voice_llm?.model_id, "deepseek/deepseek-v3-2024-12-26");
+    assert.equal(await llmCfg.getAttribute("data-picker-collapsed"), "true");
 
+    await llmCfg.locator('[data-toggle-picker-btn="true"]').click();
+    assert.equal(await llmCfg.getAttribute("data-picker-collapsed"), "false");
     await latestBtn.click();
     await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"].is-selected').waitFor({ state: "visible" });
+    await llmCfg.locator('[data-maker-group-toggle="DeepSeek"]').click();
+    await llmCfg.locator('[data-maker-group="DeepSeek"] [data-maker-summary="active"]').waitFor({ state: "visible" });
+    await llmCfg.locator('[data-maker-group-toggle="DeepSeek"]').click();
 
     // 点胶囊尾部按钮在对应出品方分组正下方展开 8 项能力编辑器并实时同步
     await zhipuSection.locator('[data-model-id="glm-5.4"] .ai-inline-mpill-cap-btn').click();
@@ -1490,7 +1933,7 @@ try {
     // 同步前 openai/gpt-5.6-fresh 仍为未标注模型，不在主胶囊列表中
     assert.equal(await llmCfg.locator('[data-model-id="openai/gpt-5.6-fresh"]').count(), 0, "在线同步前未标注新模型不应出现在匹配列表");
 
-    // 抽屉展开聚合账号「查看模型 / 改能力」：超过 12 个模型按出品方分组展示、支持搜索，并测试「立即更新」updated 后实时刷新全站模型能力
+    // 抽屉展开聚合账号「查看模型 / 改能力」：超过 12 个模型按出品方分组展示、支持单选能力胶囊筛选与搜索，并测试「立即更新」updated 后实时刷新全站模型能力
     await aggPage.locator("#fixture-open-km").click();
     const aggDrawer = aggPage.locator('[data-testid="key-manager-drawer-root"]');
     await aggDrawer.waitFor({ state: "visible" });
@@ -1509,7 +1952,8 @@ try {
 
     const aggCard = aggDrawer.locator(`[data-km-provider-id="${aggProviderId}"]`);
     await aggCard.locator("button", { hasText: "查看模型 / 改能力" }).click();
-    await aggCard.locator('[data-km-maker-group="DeepSeek"]').waitFor({ state: "visible" });
+    await aggCard.locator('[data-km-maker-group="DeepSeek"][data-maker-expanded="true"]').waitFor({ state: "visible" });
+    await aggCard.locator('[data-maker-batch-toggle="expand"]').click();
     await aggCard.locator('[data-km-maker-group="智谱"] [data-km-model-id="ZHIPU/GLM-5.4"]').waitFor({ state: "visible" });
     // 三段式抽屉布局防顶飞断言：展开长模型列表后，顶部头栏与底部模型目录栏仍完全贴在可视抽屉内且中间主区独立滚动
     const drawerLayout = await aggDrawer.evaluate((root) => {
@@ -1538,8 +1982,25 @@ try {
     assert.equal(drawerLayout.bodyScrollbarGutter, "stable");
     assert.equal(drawerLayout.bodyScrollbarColor, "auto", "Chromium 121+ / Windows WebView2 须保持 scrollbar-color: auto 以生效 6px ::-webkit-scrollbar");
     assert.equal(drawerLayout.bodyScrollbarWidth, "auto", "Chromium 121+ 须保持 scrollbar-width: auto 以避免系统 15px 粗滚动条覆盖");
+
+    // 用例 7 后半：抽屉 >12 模型按非零能力单选胶囊筛选（0 计数的 Jev/合成不渲染）+ 与搜索词叠加 + 不支持协议的「识别」提示
+    const capFilters = aggCard.locator(`[data-km-cap-filters="${aggProviderId}"]`);
+    await capFilters.waitFor({ state: "visible" });
+    assert.equal(await capFilters.locator('[data-km-cap-filter="jev"]').count(), 0, "数量为 0 的能力筛选项不得渲染");
+    assert.equal(await capFilters.locator('[data-km-cap-filter="tts"]').count(), 0);
+    await capFilters.locator('[data-km-cap-filter="asr"]').click();
+    await aggCard.locator('[data-km-cap-unsupported="voice_asr"]').waitFor({ state: "visible" });
+    await aggCard.locator('[data-km-model-id="openai/whisper-large-v3"]').waitFor({ state: "visible" });
+    assert.equal(await aggCard.locator('[data-km-model-id="deepseek/deepseek-r1"]').count(), 0);
+
+    await capFilters.locator('[data-km-cap-filter="unlabeled"]').click();
+    await aggCard.locator('[data-km-model-id="custom/mystery-unlabeled"]').waitFor({ state: "visible" });
+    assert.equal(await aggCard.locator('[data-km-cap-unsupported]').count(), 0);
+
+    await capFilters.locator('[data-km-cap-filter="vision"]').click();
     await aggCard.locator(".ai-km-models-toolbar input").fill("智谱");
     await aggCard.locator('[data-km-model-id="glm-5.4"]').waitFor({ state: "visible" });
+    assert.equal(await aggCard.locator('[data-km-model-id="ZHIPU/GLM-5.4"]').count(), 0, "看图筛选+智谱搜索只保留刚补标了 vision 的 glm-5.4");
     assert.equal(await aggCard.locator('[data-km-model-id="deepseek/deepseek-r1"]').count(), 0);
     await aggDrawer.locator('button[aria-label="关闭抽屉"]').click();
     await aggDrawer.waitFor({ state: "detached" });

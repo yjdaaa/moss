@@ -908,6 +908,18 @@ button.conn-pill:hover {
 .draw-ai-message {
   color: #fff;
 }
+.draw-ai-message.is-warn {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: var(--ob-amber, #fbbf24);
+  background: var(--ob-amber-bg, rgba(245, 158, 11, 0.12));
+  border: 1px solid var(--ob-amber-bd, rgba(245, 158, 11, 0.38));
+}
+.draw-ai-draft-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+}
 /* 底部唯一悬浮药丸安全区容器：z-index: 3 位于画布交互层之上、Excalidraw 菜单/属性栏/取色器之下；左让缩放/撤销（256px），右让帮助钮（64px） */
 .draw-bottom-dock-wrap {
   position: absolute;

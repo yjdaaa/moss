@@ -177,7 +177,7 @@ function SettingsModalBody({
   const handleRequestClose = async () => {
     if (modalBusy) return;
     if (hasUnsavedDraft) {
-      const ok = await showConfirm("有尚未点击保存的端口、配对码或网关地址草稿，关闭后将丢弃，确定关闭吗？", {
+      const ok = await showConfirm("有尚未点击保存的端口、配对码、网关地址或模型选择草稿，关闭后将丢弃，确定关闭吗？", {
         title: "丢弃未保存的设置？",
         tone: "warning",
         confirmText: "丢弃并关闭",

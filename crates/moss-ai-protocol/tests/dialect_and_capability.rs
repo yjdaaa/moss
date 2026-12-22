@@ -873,3 +873,397 @@ fn realtime_omni_is_not_an_http_chat_or_vision_model() {
     assert!(normal.capabilities.contains(&ModelCapability::Chat));
     assert!(normal.capabilities.contains(&ModelCapability::Vision));
 }
+
+#[test]
+fn narrow_asr_tts_rules_openrouter_vision_output_gate_and_audio_redlines() {
+    use moss_ai_protocol::catalog::validate_slot_admission;
+    use moss_ai_protocol::model_catalog::{
+        builtin_public_model_catalog, enrich_provider_model_for_view,
+    };
+    use moss_ai_protocol::registry::ModelSlotKind;
+
+    // 1) 正例：ASR 窄规则（distil-whisper-* 与 TeleSpeechASR 大小写不敏感）
+    for asr_id in [
+        "distil-whisper-large-v3",
+        "distil-whisper-large-v3-en",
+        "distil-whisper/distil-large-v3",
+        "TeleSpeechASR",
+        "telespeechasr",
+        "TeleAI/TeleSpeechASR",
+    ] {
+        let profile = infer_from_model_id(asr_id);
+        assert_eq!(
+            profile.provenance,
+            CapabilityProvenance::HeuristicRule,
+            "model={asr_id}"
+        );
+        assert_eq!(
+            profile.capabilities,
+            vec![ModelCapability::Asr],
+            "model={asr_id}"
+        );
+        assert_eq!(
+            profile.endpoints,
+            vec![ModelEndpointKind::AudioTranscriptions],
+            "model={asr_id}"
+        );
+    }
+
+    // 2) 正例：TTS 窄规则（indextts / indextts2 / indextts-* 与 moss-ttsd-*）
+    for tts_id in [
+        "indextts",
+        "indextts2",
+        "IndexTTS2",
+        "indextts-2",
+        "IndexTeam/IndexTTS-2",
+        "moss-ttsd-v0.5",
+        "fnlp/MOSS-TTSD-v0.5",
+    ] {
+        let profile = infer_from_model_id(tts_id);
+        assert_eq!(
+            profile.provenance,
+            CapabilityProvenance::HeuristicRule,
+            "model={tts_id}"
+        );
+        assert_eq!(
+            profile.capabilities,
+            vec![ModelCapability::Tts],
+            "model={tts_id}"
+        );
+        assert_eq!(
+            profile.endpoints,
+            vec![ModelEndpointKind::AudioSpeech],
+            "model={tts_id}"
+        );
+    }
+
+    // 3) 反例安全红线：多模态对话音频模型、实时 Omni、Voxtral、MiniMax speech-02-hd 绝不标 Asr/Tts
+    let catalog = builtin_public_model_catalog();
+    for non_http_audio_id in [
+        "gpt-audio",
+        "openai/gpt-audio",
+        "gpt-4o-audio-preview",
+        "openai/gpt-4o-audio-preview",
+        "qwen2.5-omni-realtime",
+        "Qwen/Qwen2.5-Omni-Realtime",
+        "voxtral-small",
+        "mistralai/voxtral-small-24b-2507",
+        "speech-02-hd",
+        "MiniMax/speech-02-hd",
+        "minimax-speech-02-hd",
+    ] {
+        let profile = infer_from_model_id(non_http_audio_id);
+        assert!(
+            !profile.capabilities.contains(&ModelCapability::Asr),
+            "{non_http_audio_id} 绝不能标 Asr: {:?}",
+            profile.capabilities
+        );
+        assert!(
+            !profile.capabilities.contains(&ModelCapability::Tts),
+            "{non_http_audio_id} 绝不能标 Tts: {:?}",
+            profile.capabilities
+        );
+        assert!(
+            !profile
+                .endpoints
+                .contains(&ModelEndpointKind::AudioTranscriptions),
+            "{non_http_audio_id} 绝不能获得 AudioTranscriptions"
+        );
+        assert!(
+            !profile.endpoints.contains(&ModelEndpointKind::AudioSpeech),
+            "{non_http_audio_id} 绝不能获得 AudioSpeech"
+        );
+
+        let compat_entry =
+            parse_compat_model_entry(&json!({"id": non_http_audio_id}), false).unwrap();
+        let view = enrich_provider_model_for_view(
+            &compat_entry,
+            ProviderProtocolFamily::OpenAiCompat,
+            None,
+            None,
+            catalog,
+        );
+        assert!(
+            !view.detected_capabilities.contains(&ModelCapability::Asr),
+            "{non_http_audio_id} 视图层绝不能标 Asr: {:?}",
+            view.detected_capabilities
+        );
+        assert!(
+            !view.detected_capabilities.contains(&ModelCapability::Tts),
+            "{non_http_audio_id} 视图层绝不能标 Tts: {:?}",
+            view.detected_capabilities
+        );
+    }
+
+    // 4) -realtime / -filetrans 专用协议模型：保留概念能力标签供界面说明，绝不赋予普通 HTTP 音频端点且准入门禁严格拦截
+    for (dedicated_id, expected_cap, slot) in [
+        (
+            "qwen-asr-realtime",
+            ModelCapability::Asr,
+            ModelSlotKind::VoiceAsr,
+        ),
+        (
+            "paraformer-filetrans",
+            ModelCapability::Asr,
+            ModelSlotKind::VoiceAsr,
+        ),
+        (
+            "distil-whisper-large-v3-realtime",
+            ModelCapability::Asr,
+            ModelSlotKind::VoiceAsr,
+        ),
+        (
+            "indextts-2-realtime",
+            ModelCapability::Tts,
+            ModelSlotKind::VoiceTts,
+        ),
+        (
+            "moss-ttsd-v0.5-filetrans",
+            ModelCapability::Tts,
+            ModelSlotKind::VoiceTts,
+        ),
+    ] {
+        let profile = infer_from_model_id(dedicated_id);
+        assert_eq!(
+            profile.capabilities,
+            vec![expected_cap],
+            "{dedicated_id} 应保留概念能力标签"
+        );
+        assert!(
+            profile.endpoints.is_empty(),
+            "{dedicated_id} 绝不能赋予普通 HTTP 音频端点: {:?}",
+            profile.endpoints
+        );
+
+        let rogue_compat = parse_compat_model_entry(
+            &json!({
+                "id": dedicated_id,
+                "supported_endpoints": ["/v1/audio/transcriptions", "/v1/audio/speech"]
+            }),
+            false,
+        )
+        .unwrap();
+        assert!(
+            rogue_compat.supported_endpoints.is_empty(),
+            "{dedicated_id} 即使网关声明音频端点也必须剥离: {:?}",
+            rogue_compat.supported_endpoints
+        );
+        assert!(
+            validate_slot_admission(
+                slot,
+                ProviderProtocolFamily::OpenAiCompat,
+                "https://api.openai.com/v1",
+                dedicated_id,
+            )
+            .is_err(),
+            "{dedicated_id} 必须被槽位准入门禁拒绝"
+        );
+    }
+
+    // 5) OpenRouter 上游元数据看图判定：必须同时满足输入含 image 且输出含 text；纯图进图出绝不标 Vision
+    let or_models = json!({
+        "data": [
+            {
+                "id": "qwen/qwen2.5-vl-72b-instruct",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text"]
+                },
+                "supported_parameters": ["tools"]
+            },
+            {
+                "id": "acme/ocr-image-to-text",
+                "architecture": {
+                    "input_modalities": ["image"],
+                    "output_modalities": ["text"]
+                }
+            },
+            {
+                "id": "legacy/vision-via-modality-str",
+                "architecture": {
+                    "modality": "text+image->text"
+                }
+            },
+            {
+                "id": "empty-out-array/chat-via-modality-str",
+                "architecture": {
+                    "input_modalities": ["text"],
+                    "output_modalities": [],
+                    "modality": "text->text"
+                }
+            },
+            {
+                "id": "empty-both-arrays/vision-via-modality-str",
+                "architecture": {
+                    "input_modalities": [],
+                    "output_modalities": [],
+                    "modality": "text+image->text"
+                }
+            },
+            {
+                "id": "empty-both-arrays/img2img-via-modality-str",
+                "architecture": {
+                    "input_modalities": [],
+                    "output_modalities": [],
+                    "modality": "text+image->image"
+                }
+            },
+            {
+                "id": "black-forest-labs/flux-kontext-pro",
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["image"]
+                }
+            },
+            {
+                "id": "acme/pure-img2img",
+                "architecture": {
+                    "input_modalities": ["image"],
+                    "output_modalities": ["image"]
+                }
+            },
+            {
+                "id": "legacy/img2img-via-modality-str",
+                "architecture": {
+                    "modality": "image->image"
+                }
+            },
+            {
+                "id": "openai/gpt-4o",
+                "architecture": {
+                    "input_modalities": ["text", "image"]
+                }
+            },
+            {
+                "id": "black-forest-labs/flux-kontext-max",
+                "architecture": {
+                    "input_modalities": ["text", "image"]
+                }
+            },
+            {
+                "id": "acme/unknown-missing-out",
+                "architecture": {
+                    "input_modalities": ["image"]
+                }
+            }
+        ]
+    });
+    let parsed_or = parse_openrouter_models(Some(&or_models), None);
+    let find_or = |id: &str| parsed_or.iter().find(|m| m.id == id).unwrap();
+
+    // 正例：图进文出（含数组模态与旧版 modality 字符串）均标 Vision
+    let vlm = find_or("qwen/qwen2.5-vl-72b-instruct");
+    assert!(vlm.detected_capabilities.contains(&ModelCapability::Chat));
+    assert!(vlm.detected_capabilities.contains(&ModelCapability::Vision));
+    assert!(
+        vlm.detected_capabilities
+            .contains(&ModelCapability::ToolUse)
+    );
+    assert_eq!(
+        vlm.supported_endpoints,
+        vec![ModelEndpointKind::ChatCompletions]
+    );
+
+    let ocr = find_or("acme/ocr-image-to-text");
+    assert_eq!(ocr.detected_capabilities, vec![ModelCapability::Vision]);
+    assert_eq!(
+        ocr.supported_endpoints,
+        vec![ModelEndpointKind::ChatCompletions]
+    );
+
+    let legacy_vlm = find_or("legacy/vision-via-modality-str");
+    assert!(
+        legacy_vlm
+            .detected_capabilities
+            .contains(&ModelCapability::Chat)
+    );
+    assert!(
+        legacy_vlm
+            .detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+
+    // 空模态数组不阻断 modality 字符串回退
+    let empty_out_chat = find_or("empty-out-array/chat-via-modality-str");
+    assert_eq!(
+        empty_out_chat.detected_capabilities,
+        vec![ModelCapability::Chat]
+    );
+    assert_eq!(
+        empty_out_chat.supported_endpoints,
+        vec![ModelEndpointKind::ChatCompletions]
+    );
+    assert_eq!(
+        empty_out_chat.provenance,
+        CapabilityProvenance::UpstreamMetadata
+    );
+
+    let empty_both_vlm = find_or("empty-both-arrays/vision-via-modality-str");
+    assert!(
+        empty_both_vlm
+            .detected_capabilities
+            .contains(&ModelCapability::Chat)
+    );
+    assert!(
+        empty_both_vlm
+            .detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+
+    // 反例：纯图进图出 / 文+图进图出绝不误标为 Vision（含空数组回退 modality 字符串）
+    for pure_img_id in [
+        "black-forest-labs/flux-kontext-pro",
+        "acme/pure-img2img",
+        "legacy/img2img-via-modality-str",
+        "empty-both-arrays/img2img-via-modality-str",
+    ] {
+        let m = find_or(pure_img_id);
+        assert!(
+            !m.detected_capabilities.contains(&ModelCapability::Vision),
+            "{pure_img_id} 纯图出模型绝不能误标 Vision: {:?}",
+            m.detected_capabilities
+        );
+        assert!(
+            !m.detected_capabilities.contains(&ModelCapability::Chat),
+            "{pure_img_id} 纯图出模型绝不能误标 Chat: {:?}",
+            m.detected_capabilities
+        );
+        assert_eq!(
+            m.detected_capabilities,
+            vec![ModelCapability::ImageGen, ModelCapability::ImageEdit],
+            "{pure_img_id}"
+        );
+    }
+
+    // 降级语义：上游完全未提供 output_modalities 时，已知对话识图模型保留 Vision，纯改图与未知单图入模型绝不盲标 Vision
+    let fallback_gpt4o = find_or("openai/gpt-4o");
+    assert!(
+        fallback_gpt4o
+            .detected_capabilities
+            .contains(&ModelCapability::Chat)
+    );
+    assert!(
+        fallback_gpt4o
+            .detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+
+    let fallback_flux = find_or("black-forest-labs/flux-kontext-max");
+    assert!(
+        !fallback_flux
+            .detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+    assert_eq!(
+        fallback_flux.detected_capabilities,
+        vec![ModelCapability::ImageGen, ModelCapability::ImageEdit]
+    );
+
+    let fallback_unknown = find_or("acme/unknown-missing-out");
+    assert!(
+        !fallback_unknown
+            .detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+    assert_eq!(fallback_unknown.provenance, CapabilityProvenance::Unknown);
+}

@@ -13,6 +13,7 @@ import {
   AI_SLOT_DEFS,
   DASHSCOPE_BUILTIN_IMAGE_MODELS,
   DASHSCOPE_BUILTIN_TTS_MODELS,
+  DRAWER_CAP_FILTERS,
   LOCAL_GATEWAY_PRESETS,
   MAKER_ORDER,
   OPENROUTER_BUILTIN_JEV_MODELS,
@@ -21,6 +22,8 @@ import {
   allowedProtocolsForSlot,
   buildExpectedEditTarget,
   buildRegistryEditConsentKey,
+  buildSlotBindingPlan,
+  compactModelCapTags,
   createAiProvider,
   dashscopeTokenPlanKeyError,
   detectKeyVendorMismatch,
@@ -31,6 +34,7 @@ import {
   getModelCatalogSyncStatus,
   groupModelsByMaker,
   inferModelMaker,
+  isDedicatedAudioProtocolModel,
   isDrawAiTargetChanged,
   isFallbackCloudEgress,
   isJevModelId,
@@ -40,6 +44,8 @@ import {
   isProviderAllowedForSlot,
   isReasoningModelSelected,
   isRegistryConflict,
+  modelFullCapSummary,
+  modelMatchesDrawerCapFilter,
   modelShortDisplayName,
   normalizeDashscopeProviderBaseUrl,
   partitionSlotModels,
@@ -1009,7 +1015,13 @@ test("aiRegistryStore 同步与 InlineSlotConfigurator / KeyManagerDrawer SSR �
     assert.match(cfgHtml, /阿里云百炼/);
     assert.match(cfgHtml, /sk-ab••••9f2c/);
     assert.match(cfgHtml, /替换密钥/);
+    assert.match(cfgHtml, /能做对话的模型 · 1 个/);
+    assert.match(cfgHtml, /data-single-maker="Qwen"/, "直连单出品方应直显模型，不渲染折叠组头");
+    assert.doesNotMatch(cfgHtml, /data-maker-group-toggle=/, "单出品方严禁渲染出品方折叠按钮");
     assert.match(cfgHtml, /qwen-plus/);
+    assert.match(cfgHtml, /data-anchor-bar="voice_llm"/);
+    assert.match(cfgHtml, /正在用/);
+    assert.match(cfgHtml, /收起模型/);
     assert.match(cfgHtml, /还有 1 个没标能力/);
     assert.match(cfgHtml, /已隐藏 1 个不能对话的/);
     assert.match(cfgHtml, /改能力/);
@@ -1678,16 +1690,45 @@ test("Batch 1C SSR：聚合多家族默认每系最新+横向紧凑胶囊+重名
     assert.match(cfgHtml, /每系最新/);
     assert.match(cfgHtml, /全部/);
     assert.match(cfgHtml, /另有 5 个旧款/);
+    assert.match(cfgHtml, /data-maker-batch-toggle="expand"/, ">12 模型且仅锚点组展开时应提供「全部展开」按钮");
     assert.match(cfgHtml, /data-compact-pill="true"/);
-    assert.match(cfgHtml, /data-maker-group="DeepSeek"/);
-    assert.match(cfgHtml, /data-maker-group="智谱"/);
+    assert.match(cfgHtml, /data-maker-expanded="false" data-maker-group="DeepSeek"/, "非锚点组在 >12 模型下默认收起");
+    assert.match(cfgHtml, /data-maker-expanded="true" data-maker-group="智谱"/, "包含正在用模型 glm-5.4 的智谱组默认自动展开");
     assert.match(cfgHtml, /data-disambig-id="glm-5\.4"/);
     assert.match(cfgHtml, /data-disambig-id="ZHIPU\/GLM-5\.4"/);
     assert.match(cfgHtml, />128K</);
-    assert.match(cfgHtml, />1M</);
-    assert.match(cfgHtml, /data-model-id="deepseek\/deepseek-v3-0324"/);
-    assert.doesNotMatch(cfgHtml, /data-model-id="deepseek\/deepseek-v3-2024-12-26"/, "默认每系最新应折叠旧快照");
+    assert.doesNotMatch(cfgHtml, /data-model-id="glm-5\.0"/, "默认每系最新应折叠已展开组内的旧代快照 glm-5.0");
     assert.doesNotMatch(cfgHtml, /全选|全不选|仅所选|仅看用量/, "单选配置器严禁出现多选用量按钮");
+
+    // 未绑定槽位（如 draw_text）渲染同一聚合服务商时：无在用锚点则兜底自动展开第一组 DeepSeek（绝不出现全闭合首屏），并验证旧快照折叠与全展开上下文标签
+    const unboundFirstOpenHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_text", disabled: false }),
+    );
+    assert.match(unboundFirstOpenHtml, /data-maker-expanded="true" data-maker-group="DeepSeek"/, "无锚点命中时必须默认展开第一组");
+    assert.match(unboundFirstOpenHtml, /data-model-id="deepseek\/deepseek-v3-0324"/);
+    assert.match(unboundFirstOpenHtml, /data-compact-caps="思考"/, "紧凑胶囊直标核心思考能力短标");
+    assert.doesNotMatch(unboundFirstOpenHtml, /data-model-id="deepseek\/deepseek-v3-2024-12-26"/, "默认每系最新应折叠旧快照");
+
+    const { ModelMakerGroups } = await server.ssrLoadModule("/src/components/ai/ModelMakerGroups.jsx");
+    const latestVisible = filterLatestPerFamily(partitionSlotModels("voice_llm", ssrStore.getAiRegistryState().snapshot.providers[0]).matched).visible;
+    const allOpenGroupsHtml = renderToStaticMarkup(
+      React.createElement(ModelMakerGroups, {
+        providerId: "p_or_agg",
+        groups: groupModelsByMaker(latestVisible),
+        totalCount: latestVisible.length,
+        useCompactPills: true,
+        manualByProvider: { p_or_agg: Object.fromEntries(MAKER_ORDER.map((m) => [m, true])) },
+        renderModel: (m) => React.createElement(
+          "div",
+          { key: m.id, "data-model-id": m.id },
+          formatContextWindow(m.context_window),
+        ),
+      }),
+    );
+    assert.match(allOpenGroupsHtml, /data-maker-batch-toggle="collapse"/, "全展开态应切换为「全部收起」");
+    assert.match(allOpenGroupsHtml, />1M</);
+    assert.match(allOpenGroupsHtml, /data-model-id="deepseek\/deepseek-v3-0324"/);
+    assert.doesNotMatch(allOpenGroupsHtml, /data-model-id="deepseek\/deepseek-v3-2024-12-26"/);
 
     ssrStore.openKeyManagerDrawer({ focusProviderId: "p_or_agg", openAdd: false });
     const drawerHtml = renderToStaticMarkup(
@@ -2129,5 +2170,448 @@ test("Batch 2C：model-catalog API 包装、aiRegistryStore 回退/开关/立即
   } finally {
     globalThis.fetch = prevFetch;
     resetAiRegistryStoreForTests();
+  }
+});
+
+test("两层收起与先选后确认纯逻辑：-realtime/-filetrans 硬排除、buildSlotBindingPlan 保备用与副作用预告、compactModelCapTags 与抽屉能力筛选", () => {
+  // 1) -realtime / -filetrans 在 voice_asr 与 voice_tts 下即使有手工 capability_overrides 也必须排除出 matched 归入 hidden
+  assert.equal(isDedicatedAudioProtocolModel("qwen-asr-realtime"), true);
+  assert.equal(isDedicatedAudioProtocolModel("paraformer-filetrans-v2"), true);
+  assert.equal(isDedicatedAudioProtocolModel("openai/gpt-4o-realtime-preview"), true);
+  assert.equal(isDedicatedAudioProtocolModel("distil-whisper-large-v3"), false);
+  assert.equal(isDedicatedAudioProtocolModel("indextts-2"), false);
+
+  for (const [slotId, cap] of [["voice_asr", "asr"], ["voice_tts", "tts"]]) {
+    for (const badId of ["qwen-asr-realtime", "paraformer-filetrans", "indextts-2-realtime"]) {
+      assert.equal(
+        slotModelMatch(slotId, {
+          id: badId,
+          detected_capabilities: [cap],
+          capability_overrides: [cap],
+          provenance: "heuristic_rule",
+        }),
+        "mismatch",
+        `${slotId} 必须硬排除专用流式/文件转写模型 ${badId}（即使手工覆写能力也不放行）`,
+      );
+      const plan = buildSlotBindingPlan({
+        slotId,
+        provider: { id: "p_1", name: "测试", protocol: "openai_compat", binding_scope: { protocol: "openai_compat", canonical_origin: "https://api.example.com:443", approved_service_path_prefix: "/v1" } },
+        modelId: badId,
+      });
+      assert.equal(plan.binding, null);
+      assert.match(plan.error, /专用接口/);
+    }
+  }
+
+  const audioProv = {
+    id: "p_oa",
+    protocol: "openai_compat",
+    models: [
+      { id: "distil-whisper-large-v3", detected_capabilities: ["asr"], capability_overrides: null, provenance: "heuristic_rule" },
+      { id: "qwen-asr-realtime", detected_capabilities: ["asr"], capability_overrides: ["asr"], provenance: "heuristic_rule" },
+      { id: "paraformer-filetrans", detected_capabilities: ["asr"], capability_overrides: null, provenance: "heuristic_rule" },
+    ],
+  };
+  const asrPart = partitionSlotModels("voice_asr", audioProv);
+  assert.deepEqual(asrPart.matched.map((m) => m.id), ["distil-whisper-large-v3"]);
+  assert.ok(asrPart.hidden.some((m) => m.id === "qwen-asr-realtime"));
+  assert.ok(asrPart.hidden.some((m) => m.id === "paraformer-filetrans"));
+
+  // 2) buildSlotBindingPlan：同协议切换或手填模型保留已确认的云端备用模型，跨服务商/切本机准确产出副作用 warnings
+  const localProv = {
+    id: "p_local",
+    name: "本机 Magpie",
+    protocol: "local_gateway",
+    binding_scope: { protocol: "local_gateway", canonical_origin: "http://127.0.0.1:3425", approved_service_path_prefix: "/v1" },
+  };
+  const dashProv = {
+    id: "p_dash",
+    name: "阿里云百炼",
+    protocol: "dashscope",
+    binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" },
+  };
+  const orProv = {
+    id: "p_or",
+    name: "OpenRouter",
+    protocol: "openrouter",
+    binding_scope: { protocol: "openrouter", canonical_origin: "https://openrouter.ai:443", approved_service_path_prefix: "/api/v1" },
+  };
+  const sovitsProv = {
+    id: "p_sov",
+    name: "GPT-SoVITS",
+    protocol: "gpt_sovits",
+    binding_scope: { protocol: "gpt_sovits", canonical_origin: "http://127.0.0.1:9880", approved_service_path_prefix: "" },
+  };
+  const providers = [localProv, dashProv, orProv, sovitsProv];
+
+  // (a) 本机主模型已确认云端备用 → 手填/切换另一个本机模型时完整保留 fallback，绝不静默丢失
+  const keepFallbackPlan = buildSlotBindingPlan({
+    slotId: "draw_text",
+    provider: localProv,
+    modelId: "llama3.3-manual",
+    currentBinding: {
+      mode: "registry_ref",
+      provider_id: "p_local",
+      model_id: "qwen2.5-local",
+      extras: {},
+      fallback: {
+        provider_id: "p_dash",
+        model_id: "qwen-plus",
+        expected_binding_scope: dashProv.binding_scope,
+        cloud_egress_confirmed: true,
+      },
+    },
+    providers,
+  });
+  assert.equal(keepFallbackPlan.error, "");
+  assert.deepEqual(keepFallbackPlan.warnings, []);
+  assert.equal(keepFallbackPlan.binding.model_id, "llama3.3-manual");
+  assert.deepEqual(keepFallbackPlan.binding.fallback, {
+    provider_id: "p_dash",
+    model_id: "qwen-plus",
+    expected_binding_scope: dashProv.binding_scope,
+    cloud_egress_confirmed: true,
+  });
+
+  // (b) 云端主模型 + 云端备用（未做本机出网确认）→ 切至本机主模型时必须自动清空原云端备用并给出预警，防止静默出网
+  const dropUnconfirmedCloudFallback = buildSlotBindingPlan({
+    slotId: "voice_llm",
+    provider: localProv,
+    modelId: "qwen2.5-local",
+    currentBinding: {
+      mode: "registry_ref",
+      provider_id: "p_or",
+      model_id: "openai/gpt-4o",
+      extras: {},
+      fallback: {
+        provider_id: "p_dash",
+        model_id: "qwen-plus",
+        expected_binding_scope: dashProv.binding_scope,
+        cloud_egress_confirmed: false,
+      },
+    },
+    providers,
+  });
+  assert.equal(dropUnconfirmedCloudFallback.binding.fallback, undefined);
+  assert.ok(dropUnconfirmedCloudFallback.warnings.some((w) => w.includes("清空原云端备用")));
+
+  // (c) 跨服务商切换 TTS 与生图：提前预告清空音色、参考原话、改图模型与不兼容出图方言
+  const crossTtsPlan = buildSlotBindingPlan({
+    slotId: "voice_tts",
+    provider: dashProv,
+    modelId: "qwen3-tts-flash",
+    currentBinding: {
+      mode: "registry_ref",
+      provider_id: "p_sov",
+      model_id: "gpt-sovits",
+      extras: { voice: "voices/ref.wav", prompt_text: "测试原话", speed: 1.2 },
+    },
+    providers,
+  });
+  assert.deepEqual(crossTtsPlan.binding.extras, {});
+  assert.ok(crossTtsPlan.warnings.some((w) => w.includes("清空当前音色")));
+  assert.ok(crossTtsPlan.warnings.some((w) => w.includes("清空参考原话")));
+
+  const crossImgPlan = buildSlotBindingPlan({
+    slotId: "draw_image",
+    provider: dashProv,
+    modelId: "qwen-image-2.0-pro",
+    currentBinding: {
+      mode: "registry_ref",
+      provider_id: "p_or",
+      model_id: "vendor/gen",
+      extras: { edit_model_id: "vendor/edit", image_dialect: "chat_multimodal" },
+    },
+    providers,
+  });
+  assert.deepEqual(crossImgPlan.binding.extras, {});
+  assert.ok(crossImgPlan.warnings.some((w) => w.includes("出图方式")));
+  assert.ok(crossImgPlan.warnings.some((w) => w.includes("改图模型")));
+
+  // (d) M1 回归：draw_image 改图专属分支（forEdit=true）同服务商放行、跟生图同模型清空 edit_model_id、跨服务商漂移必须硬拒绝防串写
+  const unboundEditPlan = buildSlotBindingPlan({
+    slotId: "draw_image",
+    provider: orProv,
+    modelId: "vendor/edit",
+    currentBinding: { mode: "unbound" },
+    providers,
+    forEdit: true,
+  });
+  assert.equal(unboundEditPlan.binding, null);
+  assert.match(unboundEditPlan.error, /请先选定生图服务商与模型/);
+
+  const sameProvEditPlan = buildSlotBindingPlan({
+    slotId: "draw_image",
+    provider: orProv,
+    modelId: "vendor/edit",
+    currentBinding: {
+      mode: "registry_ref",
+      provider_id: "p_or",
+      model_id: "vendor/gen",
+      extras: { image_dialect: "chat_multimodal" },
+    },
+    providers,
+    forEdit: true,
+  });
+  assert.equal(sameProvEditPlan.error, "");
+  assert.deepEqual(sameProvEditPlan.binding, {
+    mode: "registry_ref",
+    provider_id: "p_or",
+    model_id: "vendor/gen",
+    expected_binding_scope: orProv.binding_scope,
+    extras: { image_dialect: "chat_multimodal", edit_model_id: "vendor/edit" },
+  });
+
+  const followGenEditPlan = buildSlotBindingPlan({
+    slotId: "draw_image",
+    provider: orProv,
+    modelId: "",
+    currentBinding: {
+      mode: "registry_ref",
+      provider_id: "p_or",
+      model_id: "vendor/gen",
+      extras: { image_dialect: "chat_multimodal", edit_model_id: "vendor/edit" },
+    },
+    providers,
+    forEdit: true,
+  });
+  assert.equal(followGenEditPlan.error, "");
+  assert.deepEqual(followGenEditPlan.binding?.extras, { image_dialect: "chat_multimodal" });
+
+  const driftedEditPlan = buildSlotBindingPlan({
+    slotId: "draw_image",
+    provider: orProv,
+    modelId: "vendor/or-edit",
+    currentBinding: {
+      mode: "registry_ref",
+      provider_id: "p_dash",
+      model_id: "qwen-image-2.0-pro",
+      extras: {},
+    },
+    providers,
+    forEdit: true,
+  });
+  assert.equal(driftedEditPlan.binding, null, "M1: 生图服务商已变更为 B 家时绝不得把 A 家改图模型落到 B 家名下");
+  assert.equal(driftedEditPlan.error, "生图服务商已变更，请重新选择改图模型");
+
+  // 3) compactModelCapTags、modelFullCapSummary 与抽屉能力筛选函数
+  const richModel = {
+    id: "moonshotai/kimi-k2.5",
+    context_window: 262_144,
+    detected_capabilities: ["chat", "tool_use", "vision", "reasoning"],
+    capability_overrides: null,
+  };
+  assert.deepEqual(compactModelCapTags(richModel, { slotId: "voice_llm" }), ["看图", "思考"]);
+  assert.deepEqual(compactModelCapTags(richModel, { slotId: "voice_vision" }), ["思考"]);
+  assert.deepEqual(compactModelCapTags({ id: "qwen-image-2.0-pro", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null }, { slotId: "draw_image", forEdit: false }), ["可改图"]);
+  assert.deepEqual(compactModelCapTags({ id: "qwen-image-2.0-pro", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null }, { slotId: "draw_image", forEdit: true }), []);
+  assert.deepEqual(compactModelCapTags({ id: "qwen-plus", detected_capabilities: ["chat", "tool_use"], capability_overrides: null }, { inDrawer: true }), ["对话"]);
+  assert.deepEqual(compactModelCapTags({ id: "typesafe/jev-1.14", detected_capabilities: [], capability_overrides: null }, { inDrawer: true }), ["Jev"]);
+  assert.deepEqual(compactModelCapTags({ id: "mystery-v1", detected_capabilities: [], capability_overrides: null }, { inDrawer: true }), ["未标注"]);
+  assert.match(modelFullCapSummary(richModel), /moonshotai\/kimi-k2\.5 .* 256K/);
+
+  assert.deepEqual(DRAWER_CAP_FILTERS.map((f) => f.id), ["all", "chat", "vision", "image", "asr", "tts", "jev", "unlabeled"]);
+  assert.equal(modelMatchesDrawerCapFilter(richModel, "vision"), true);
+  assert.equal(modelMatchesDrawerCapFilter(richModel, "image"), false);
+  assert.equal(modelMatchesDrawerCapFilter({ id: "typesafe/jev-1.14", detected_capabilities: [], capability_overrides: null }, "jev"), true);
+  assert.equal(modelMatchesDrawerCapFilter({ id: "typesafe/jev-1.14", detected_capabilities: [], capability_overrides: null }, "unlabeled"), false);
+  assert.equal(modelMatchesDrawerCapFilter({ id: "mystery-v1", detected_capabilities: [], capability_overrides: null }, "unlabeled"), true);
+});
+
+test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlotConfigurator 本地/Colab runtimeOverride", async () => {
+  const server = await getViteSsrServer();
+  const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+  const { ModelMakerGroups } = await server.ssrLoadModule("/src/components/ai/ModelMakerGroups.jsx");
+  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
+
+  // 1) ModelMakerGroups：<=12 模型多出品方默认全展；手动收起含在用/待确认模型的组显摘要徽标；搜索强制展开
+  const twoGroups = groupModelsByMaker([
+    { id: "deepseek/deepseek-v3", display_name: "DeepSeek V3", maker: "DeepSeek" },
+    { id: "moonshotai/kimi-k2.5", display_name: "Kimi K2.5", maker: "Kimi" },
+  ]);
+  const smallOpenHtml = renderToStaticMarkup(
+    React.createElement(ModelMakerGroups, {
+      providerId: "p_test",
+      groups: twoGroups,
+      totalCount: 2,
+      renderModel: (m) => React.createElement("span", { key: m.id, "data-m": m.id }, m.id),
+    }),
+  );
+  assert.match(smallOpenHtml, /data-maker-batch-toggle="collapse"/, "<=12 模型默认全部展开");
+  assert.match(smallOpenHtml, /data-m="deepseek\/deepseek-v3"/);
+  assert.match(smallOpenHtml, /data-m="moonshotai\/kimi-k2\.5"/);
+
+  const collapsedSummaryHtml = renderToStaticMarkup(
+    React.createElement(ModelMakerGroups, {
+      providerId: "p_test",
+      groups: twoGroups,
+      totalCount: 2,
+      activeSummary: { modelId: "moonshotai/kimi-k2.5", label: "Kimi K2.5", badgeLabel: "正在用", isOverride: false },
+      pendingSummary: { modelId: "deepseek/deepseek-v3", label: "DeepSeek V3" },
+      manualByProvider: { p_test: { DeepSeek: false, Kimi: false } },
+      renderModel: (m) => React.createElement("span", { key: m.id, "data-m": m.id }, m.id),
+    }),
+  );
+  assert.match(collapsedSummaryHtml, /data-maker-batch-toggle="expand"/);
+  assert.match(collapsedSummaryHtml, /data-maker-summary="pending"[^>]*>待确认 · DeepSeek V3</);
+  assert.match(collapsedSummaryHtml, /data-maker-summary="active"[^>]*>正在用 · Kimi K2\.5</);
+  assert.doesNotMatch(collapsedSummaryHtml, /data-m=/);
+
+  const searchForcedOpenHtml = renderToStaticMarkup(
+    React.createElement(ModelMakerGroups, {
+      providerId: "p_test",
+      groups: twoGroups,
+      totalCount: 2,
+      hasSearchQuery: true,
+      manualByProvider: { p_test: { DeepSeek: false, Kimi: false } },
+      renderModel: (m) => React.createElement("span", { key: m.id, "data-m": m.id }, m.id),
+    }),
+  );
+  assert.match(searchForcedOpenHtml, /已自动展开/);
+  assert.match(searchForcedOpenHtml, /data-m="moonshotai\/kimi-k2\.5"/, "搜索词激活时必须强制展开手动收起的命中组");
+
+  // 2) InlineSlotConfigurator：已存密钥但不支持当前槽位提示 + 本地模型 / Colab 接管态绝不显示假「正在用」+ 抽屉按非零能力单选胶囊
+  ssrStore.resetAiRegistryStoreForTests();
+  try {
+    const drawerModels = Array.from({ length: 14 }, (_, idx) => ({
+      id: idx === 0
+        ? "moonshotai/kimi-k2.5"
+        : idx === 1
+          ? "openai/whisper-large-v3"
+          : idx === 2
+            ? "custom/unlabeled-x"
+            : `deepseek/deepseek-chat-${idx}`,
+      display_name: `Model ${idx}`,
+      maker: idx === 0 ? "Kimi" : idx === 1 ? "OpenAI" : idx === 2 ? "其他" : "DeepSeek",
+      detected_capabilities: idx === 0
+        ? ["chat", "vision"]
+        : idx === 1
+          ? ["asr"]
+          : idx === 2
+            ? []
+            : ["chat"],
+      capability_overrides: null,
+      provenance: idx === 2 ? "unknown" : "public_catalog",
+    }));
+
+    await ssrStore.applyAiRegistryMutationResult(
+      {
+        registry_revision: 12,
+        data: {
+          id: "p_dash_saved",
+          name: "阿里云百炼",
+          vendor_id: "dashscope",
+          protocol: "dashscope",
+          enabled: true,
+          base_url: "https://dashscope.aliyuncs.com",
+          key_requirement: "required",
+          has_key: true,
+          key_hint: "sk-ds••••1111",
+          models: [
+            { id: "qwen-plus", detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+            { id: "qwen3-tts-flash", detected_capabilities: ["tts"], capability_overrides: null, provenance: "heuristic_rule" },
+            { id: "qwen-tts-realtime", detected_capabilities: ["tts"], capability_overrides: ["tts"], provenance: "heuristic_rule" },
+          ],
+        },
+      },
+      { sync: false },
+    );
+    await ssrStore.applyAiRegistryMutationResult(
+      {
+        registry_revision: 13,
+        data: {
+          id: "p_or_14",
+          name: "OpenRouter",
+          vendor_id: "openrouter",
+          protocol: "openrouter",
+          enabled: true,
+          base_url: "https://openrouter.ai/api/v1",
+          key_requirement: "required",
+          has_key: true,
+          key_hint: "sk-or••••2222",
+          models: drawerModels,
+        },
+      },
+      { sync: false },
+    );
+    await ssrStore.applyAiRegistryMutationResult(
+      {
+        registry_revision: 14,
+        data: {
+          slot: "voice_tts",
+          binding: { mode: "registry_ref", provider_id: "p_dash_saved", model_id: "qwen3-tts-flash", extras: {} },
+        },
+      },
+      { sync: false },
+    );
+    await ssrStore.applyAiRegistryMutationResult(
+      {
+        registry_revision: 15,
+        data: {
+          slot: "voice_llm",
+          binding: { mode: "registry_ref", provider_id: "p_dash_saved", model_id: "qwen-plus", extras: {} },
+        },
+      },
+      { sync: false },
+    );
+
+    // voice_asr 下阿里云百炼与 OpenRouter 已存密钥但协议不支持 → 显示安静解释提示
+    const asrUnsupportedHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_asr", disabled: false }),
+    );
+    assert.match(asrUnsupportedHtml, /data-unsupported-providers-hint="true"/);
+    assert.match(asrUnsupportedHtml, /阿里云百炼、OpenRouter 已存密钥，但 MOSS 的语音识别接不了它们的接口/);
+
+    // voice_tts 本地模型运行态：显示「云端已选」与「当前实际用 本地模型」+ 独立「切为云端使用」，绝不显示假的「正在用」
+    const localOverrideHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, {
+        slotId: "voice_tts",
+        disabled: false,
+        runtimeOverride: { active: true, label: "本地模型", detail: "Qwen3-TTS 1.7B", canSwitchToCloud: true },
+        onSwitchToCloud() {},
+      }),
+    );
+    assert.match(localOverrideHtml, /data-anchor-state="override"/);
+    assert.match(localOverrideHtml, /云端已选/);
+    assert.match(localOverrideHtml, /当前实际用 本地模型（Qwen3-TTS 1\.7B）/);
+    assert.match(localOverrideHtml, /data-switch-to-cloud-btn="true"[^>]*>.*切为云端使用/);
+    assert.doesNotMatch(localOverrideHtml, /正在用/, "本地模型实际接管时云端配置器绝不得显示假的「正在用」");
+
+    // M4 SSR 回归：云端绑定未就绪（switchDisabled=true）时，「切为云端使用」按钮禁用并透出 switchDisabledReason
+    const disabledSwitchHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, {
+        slotId: "voice_tts",
+        disabled: false,
+        runtimeOverride: {
+          active: true,
+          label: "本地模型",
+          detail: "Qwen3-TTS 1.7B",
+          canSwitchToCloud: true,
+          switchDisabled: true,
+          switchDisabledReason: "请先在下方选好并确认可用的云端模型与密钥",
+        },
+        onSwitchToCloud() {},
+      }),
+    );
+    assert.match(disabledSwitchHtml, /data-switch-to-cloud-btn="true"[^>]*disabled=""/);
+    assert.match(disabledSwitchHtml, /title="请先在下方选好并确认可用的云端模型与密钥"/);
+    assert.match(disabledSwitchHtml, /当前实际用 本地模型（Qwen3-TTS 1\.7B） · 请先在下方选好并确认可用的云端模型与密钥/);
+
+    // voice_llm Colab 接管态：显示「云端已选」与「当前实际用 Colab 临时接管」，且 canSwitchToCloud=false 不渲染「切为云端使用」
+    const colabOverrideHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, {
+        slotId: "voice_llm",
+        disabled: false,
+        runtimeOverride: { active: true, label: "Colab 临时接管", detail: "qwen3-vl-8b", canSwitchToCloud: false },
+      }),
+    );
+    assert.match(colabOverrideHtml, /data-anchor-state="override"/);
+    assert.match(colabOverrideHtml, /云端已选/);
+    assert.match(colabOverrideHtml, /当前实际用 Colab 临时接管（qwen3-vl-8b）/);
+    assert.doesNotMatch(colabOverrideHtml, /data-switch-to-cloud-btn="true"/);
+    assert.doesNotMatch(colabOverrideHtml, /正在用/, "Colab 临时接管时绝不得显示假的「正在用」");
+  } finally {
+    ssrStore.closeKeyManagerDrawer();
+    ssrStore.resetAiRegistryStoreForTests();
   }
 });

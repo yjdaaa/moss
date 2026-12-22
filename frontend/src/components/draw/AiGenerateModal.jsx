@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, ChevronDown, ShieldAlert, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { getJson, postJson } from "../../api/client.js";
+import { showConfirm } from "../../appDialog.js";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../../authSession.js";
 import { cancelDrawAiRequest, generateDrawAiRequestId } from "../../aiProviders.js";
 import { AI_REGISTRY_CHANGED_EVENT } from "../../aiRegistryStore.js";
@@ -23,6 +24,16 @@ import { useModalFocusTrap } from "../useModalFocusTrap.js";
 import { InlineSlotConfigurator } from "../ai/InlineSlotConfigurator.jsx";
 
 let resultSeq = 0;
+
+const EMPTY_MODEL_DRAFT = Object.freeze({
+  dirty: false,
+  providerId: "",
+  providerName: "",
+  modelId: "",
+  label: "",
+});
+
+const PENDING_MODEL_BLOCK_MSG = "你选了新模型但还没点「确认使用」，请先确认或取消后再生成";
 
 const CHANNEL_ITEMS = Object.freeze([
   { key: "draw_image", label: "生图", panelTitle: "配置生图模型" },
@@ -75,6 +86,8 @@ export function AiGenerateModal({
 }) {
   const [status, setStatus] = useState(null);
   const [activeConfigSlot, setActiveConfigSlot] = useState("");
+  const [pendingModelDraft, setPendingModelDraft] = useState(EMPTY_MODEL_DRAFT);
+  const [confirmNudgeNonce, setConfirmNudgeNonce] = useState(0);
   const [presetId, setPresetId] = useState(DRAW_AI_PRESETS[0].id);
   const [prompt, setPrompt] = useState("");
   const [longSide, setLongSide] = useState(String(DRAW_AI_DEFAULT_LONG_SIDE_MM));
@@ -91,8 +104,26 @@ export function AiGenerateModal({
   const backdropRef = useRef(null);
   const dialogRef = useRef(null);
   const closeBtnRef = useRef(null);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef: closeBtnRef, enabled: open });
+
+  const handleModelDraftChange = useCallback((draft) => {
+    if (!draft?.dirty) {
+      setPendingModelDraft(EMPTY_MODEL_DRAFT);
+      setMessage((prev) => (prev === PENDING_MODEL_BLOCK_MSG ? "" : prev));
+      return;
+    }
+    setPendingModelDraft({
+      dirty: true,
+      providerId: String(draft.providerId || ""),
+      providerName: String(draft.providerName || ""),
+      modelId: String(draft.modelId || ""),
+      label: String(draft.label || ""),
+    });
+  }, []);
 
   const loadStatus = useCallback(async () => {
     const res = await getJson("/api/draw/ai-settings");
@@ -107,6 +138,8 @@ export function AiGenerateModal({
   useEffect(() => {
     if (!open) {
       setActiveConfigSlot("");
+      setPendingModelDraft(EMPTY_MODEL_DRAFT);
+      setConfirmNudgeNonce(0);
       return;
     }
     let cancelled = false;
@@ -148,14 +181,25 @@ export function AiGenerateModal({
     return () => window.removeEventListener(AI_REGISTRY_CHANGED_EVENT, onRegistryChanged);
   }, [open, loadStatus]);
 
-  useEffect(() => () => {
-    for (const timer of reprocessTimersRef.current.values()) clearTimeout(timer);
-    if (activeRequestIdRef.current) {
-      void cancelDrawAiRequest(activeRequestIdRef.current);
-      activeRequestIdRef.current = "";
+  useEffect(() => {
+    if (!open || !activeConfigSlot) {
+      setPendingModelDraft(EMPTY_MODEL_DRAFT);
     }
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
+  }, [open, activeConfigSlot]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const reprocessTimers = reprocessTimersRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of reprocessTimers.values()) clearTimeout(timer);
+      if (activeRequestIdRef.current) {
+        void cancelDrawAiRequest(activeRequestIdRef.current);
+        activeRequestIdRef.current = "";
+      }
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
   }, []);
 
   if (!open) return null;
@@ -183,12 +227,76 @@ export function AiGenerateModal({
   const editUsesDedicatedMode = activeConfigSlot === "draw_edit" && status?.draw_image?.binding_mode === "registry_ref";
   const configSlotId = activeConfigSlot === "draw_text" ? "draw_text" : "draw_image";
 
+  const confirmDiscardModelDraft = async (actionNote, confirmText) => {
+    const targetName = pendingModelDraft.label || pendingModelDraft.modelId;
+    const body = targetName
+      ? `放弃未确认的模型选择吗？你选中了「${targetName}」但还没点「确认使用」，${actionNote}。`
+      : `放弃未确认的模型选择吗？${actionNote}。`;
+    return showConfirm(body, {
+      title: "放弃未确认的模型选择",
+      tone: "warning",
+      confirmText,
+      cancelText: "留在这里",
+      defaultFocus: "cancel",
+    });
+  };
+
   const toggleChannelConfig = (key) => {
     if (!canEditModels || running) return;
-    setActiveConfigSlot((prev) => (prev === key ? "" : key));
+    const nextSlot = activeConfigSlot === key ? "" : key;
+    if (!pendingModelDraft.dirty) {
+      setActiveConfigSlot(nextSlot);
+      return;
+    }
+    const isCollapsing = nextSlot === "";
+    void (async () => {
+      const ok = await confirmDiscardModelDraft(
+        isCollapsing ? "收起配置区会放弃该选择" : "切换通道会放弃该选择",
+        isCollapsing ? "放弃并收起" : "放弃并切换",
+      );
+      if (!ok || !mountedRef.current || !openRef.current) return;
+      setPendingModelDraft(EMPTY_MODEL_DRAFT);
+      setMessage((prev) => (prev === PENDING_MODEL_BLOCK_MSG ? "" : prev));
+      setActiveConfigSlot(nextSlot);
+    })();
+  };
+
+  const collapseChannelConfig = () => {
+    if (running) return;
+    if (!pendingModelDraft.dirty) {
+      setActiveConfigSlot("");
+      return;
+    }
+    void (async () => {
+      const ok = await confirmDiscardModelDraft("收起配置区会放弃该选择", "放弃并收起");
+      if (!ok || !mountedRef.current || !openRef.current) return;
+      setPendingModelDraft(EMPTY_MODEL_DRAFT);
+      setMessage((prev) => (prev === PENDING_MODEL_BLOCK_MSG ? "" : prev));
+      setActiveConfigSlot("");
+    })();
+  };
+
+  const requestClose = () => {
+    if (running) return;
+    if (!pendingModelDraft.dirty) {
+      onClose?.();
+      return;
+    }
+    void (async () => {
+      const ok = await confirmDiscardModelDraft("关闭窗口会放弃该选择", "放弃并关闭");
+      if (!ok || !mountedRef.current || !openRef.current) return;
+      setPendingModelDraft(EMPTY_MODEL_DRAFT);
+      setMessage((prev) => (prev === PENDING_MODEL_BLOCK_MSG ? "" : prev));
+      onClose?.();
+    })();
   };
 
   const generate = async () => {
+    if (pendingModelDraft.dirty) {
+      setMessage(PENDING_MODEL_BLOCK_MSG);
+      setConfirmNudgeNonce((n) => n + 1);
+      return;
+    }
     if (!readiness.ready) {
       setMessage("");
       if (canEditModels) setActiveConfigSlot(neededSlot);
@@ -311,7 +419,7 @@ export function AiGenerateModal({
       ref={backdropRef}
       className="modal-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !running) onClose();
+        if (e.target === e.currentTarget && !running) requestClose();
       }}
     >
       <div
@@ -323,12 +431,16 @@ export function AiGenerateModal({
         aria-labelledby="draw-ai-modal-title"
         onKeyDown={(e) => {
           if (
-            e.key === "Escape"
+            !e.defaultPrevented
+            && !e.isComposing
+            && e.keyCode !== 229
+            && e.key === "Escape"
             && isTopmostModalBackdrop(backdropRef.current)
             && !document.querySelector('[data-testid="key-manager-drawer-root"]')
             && !running
           ) {
-            onClose();
+            e.preventDefault();
+            requestClose();
           }
         }}
       >
@@ -336,7 +448,7 @@ export function AiGenerateModal({
           <h3 id="draw-ai-modal-title">
             <Sparkles size={16} aria-hidden="true" /> AI 生图
           </h3>
-          <button ref={closeBtnRef} type="button" className="icon-button" onClick={onClose} aria-label="关闭 AI 生图" disabled={running}>
+          <button ref={closeBtnRef} type="button" className="icon-button" onClick={requestClose} aria-label="关闭 AI 生图" disabled={running}>
             <X size={16} />
           </button>
         </div>
@@ -417,21 +529,27 @@ export function AiGenerateModal({
                 <strong style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
                   <SlidersHorizontal size={14} aria-hidden="true" />
                   <span>{activeChannelMeta.panelTitle}</span>
+                  {pendingModelDraft.dirty ? (
+                    <span className="ob-pill ob-pill--warn draw-ai-draft-pill">待确认</span>
+                  ) : null}
                 </strong>
                 <button
                   type="button"
                   id="draw-ai-config-collapse"
                   className="btn btn-ghost btn-sm"
-                  onClick={() => setActiveConfigSlot("")}
+                  onClick={collapseChannelConfig}
                 >
                   收起，回到画图
                 </button>
               </div>
               <InlineSlotConfigurator
+                key={activeConfigSlot}
                 slotId={configSlotId}
                 forEdit={editUsesDedicatedMode}
                 compact
                 disabled={!canEditModels}
+                onDraftChange={handleModelDraftChange}
+                confirmNudgeNonce={confirmNudgeNonce}
                 onChanged={() => {
                   void loadStatus();
                 }}
@@ -551,7 +669,15 @@ export function AiGenerateModal({
               })}
             </div>
           ) : null}
-          {message ? <p className="draw-ai-message" id="draw-ai-message" role="status">{message}</p> : null}
+          {message ? (
+            <p
+              className={`draw-ai-message${message === PENDING_MODEL_BLOCK_MSG ? " is-warn" : ""}`}
+              id="draw-ai-message"
+              role={message === PENDING_MODEL_BLOCK_MSG ? "alert" : "status"}
+            >
+              {message}
+            </p>
+          ) : null}
         </div>
       </div>
     </div>

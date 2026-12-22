@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Camera, FlaskConical, RefreshCw } from "lucide-react";
 import { showConfirm } from "../appDialog.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
@@ -113,16 +113,19 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   const [localModels, setLocalModels] = useState([]);
   const [runtime, setRuntime] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [switchingToCloud, setSwitchingToCloud] = useState(false);
   const [testing, setTesting] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [result, setResult] = useState(null);
   const [testResult, setTestResult] = useState(null);
+  const [slotDraftDirty, setSlotDraftDirty] = useState(false);
   const camerasModified = loaded && voiceCamerasDirty(savedCameras, cameras);
   const dirty = loaded && (formDirty(saved, config) || camerasModified);
+  const groupDirty = dirty || slotDraftDirty;
   const mountedRef = useRef(true);
   const loadedRef = useRef(false);
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
+  const dirtyRef = useRef(groupDirty);
+  dirtyRef.current = groupDirty;
   const busyRef = useRef(busy || testing);
   busyRef.current = busy || testing;
   const statusSignalRef = useRef(statusSignal);
@@ -130,6 +133,10 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   const lastSyncedSignalRef = useRef(statusSignal);
   const wasVisibleRef = useRef(surfaceVisible);
   const refreshInFlightRef = useRef(false);
+
+  const handleSlotDraftChange = useCallback((draft) => {
+    setSlotDraftDirty(Boolean(draft?.dirty));
+  }, []);
 
   const applyReadOnly = useCallback((state) => {
     setReady(!!state.ready);
@@ -276,6 +283,9 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   }, [runtime?.state]);
   const source = visionSource(config);
   const savedSource = visionSource(saved);
+  useEffect(() => {
+    if (source !== "cloud") setSlotDraftDirty(false);
+  }, [source]);
   const dialogSupport = dialog.vision_support || "unknown";
   const dialogTextOnly = dialogSupport === "text_only";
   const localPicked = localModels.find((item) => item.id === config.local_model);
@@ -395,9 +405,30 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   };
 
   const handleSourceSelectChange = (value) => {
-    setConfig((current) => ({ ...current, ...visionSourcePatch(value, current, localModels) }));
-    setResult(null);
-    setTestResult(null);
+    if (value === source) return;
+    if (!(source === "cloud" && value !== "cloud" && slotDraftDirty)) {
+      setConfig((current) => ({ ...current, ...visionSourcePatch(value, current, localModels) }));
+      setResult(null);
+      setTestResult(null);
+      return;
+    }
+    void (async () => {
+      const ok = await showConfirm(
+        "云端视觉模型有尚未确认的选择，切换视觉来源会放弃该选择，确定继续吗？",
+        {
+          title: "放弃未确认的选择",
+          tone: "warning",
+          confirmText: "放弃并切换",
+          cancelText: "留在这里",
+          defaultFocus: "cancel",
+        },
+      );
+      if (!ok || !mountedRef.current) return;
+      setSlotDraftDirty(false);
+      setConfig((current) => ({ ...current, ...visionSourcePatch(value, current, localModels) }));
+      setResult(null);
+      setTestResult(null);
+    })();
   };
 
   const usbMissingSelectedDevice = config.enabled && cameras.usb_enabled && !String(cameras.usb_device_id || "").trim();
@@ -542,6 +573,130 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     };
   })();
   const savedLocalLabel = localModels.find((item) => item.id === saved.local_model)?.label || saved.local_model;
+  const localAutoActive =
+    savedSource === "auto"
+    && (resolvedTarget?.kind === "local" || (!resolvedTarget?.kind && Boolean(autoLocalModel)));
+  const dialogAutoActive = savedSource === "auto" && resolvedTarget?.kind === "dialog_llm";
+  const cloudVisionSwitchDisabledReason = cloudReady
+    ? ""
+    : registryBinding?.binding_mode === "registry_ref" && registryBinding.reason
+      ? `云端视觉模型暂不可用（${registryBinding.reason}），请先在下方修复后再切换`
+      : "请先在下方选好并确认可用的云端视觉模型与密钥";
+
+  const visionRuntimeOverride = useMemo(() => {
+    if (colabOverride.active) {
+      return {
+        active: true,
+        label: "Colab 临时接管",
+        detail: colabOverride.model || "qwen3-vl-8b",
+        canSwitchToCloud: false,
+      };
+    }
+    if (!saved.enabled) return null;
+    const otherBusy = (busy || testing) && !switchingToCloud;
+    const switchDisabled = !cloudReady || otherBusy;
+    const switchDisabledReason = !cloudReady
+      ? cloudVisionSwitchDisabledReason
+      : otherBusy
+        ? "请等待当前操作完成后再切换"
+        : "";
+    if (savedSource === "local" || localAutoActive) {
+      return {
+        active: true,
+        label: "本地视觉模型",
+        detail:
+          savedSource === "local"
+            ? (savedLocalLabel || "")
+            : (resolvedTarget?.label || resolvedTarget?.model || autoLocalModel?.label || ""),
+        canSwitchToCloud: true,
+        switchDisabled,
+        switchDisabledReason,
+        switching: switchingToCloud,
+      };
+    }
+    if (savedSource === "dialog" || dialogAutoActive) {
+      return {
+        active: true,
+        label: "当前对话模型",
+        detail: resolvedTarget?.model || dialog.model || "",
+        canSwitchToCloud: true,
+        switchDisabled,
+        switchDisabledReason,
+        switching: switchingToCloud,
+      };
+    }
+    return null;
+  }, [
+    colabOverride.active,
+    colabOverride.model,
+    saved.enabled,
+    savedSource,
+    localAutoActive,
+    savedLocalLabel,
+    resolvedTarget?.label,
+    resolvedTarget?.model,
+    autoLocalModel?.label,
+    dialogAutoActive,
+    dialog.model,
+    cloudReady,
+    cloudVisionSwitchDisabledReason,
+    busy,
+    testing,
+    switchingToCloud,
+  ]);
+
+  const switchVisionToCloud = async () => {
+    if (busy || testing || !cloudReady) return;
+    const keepInHistoryDirty = config.keep_in_history !== saved.keep_in_history;
+    setBusy(true);
+    setSwitchingToCloud(true);
+    setTestResult(null);
+    setResult(null);
+    try {
+      const nextSettings = {
+        ...saved,
+        enabled: true,
+        ...visionSourcePatch("cloud", saved, localModels),
+        keep_in_history: !dialogTextOnly && saved.keep_in_history,
+        voice_cameras: voiceCamerasPayload(savedCameras),
+      };
+      const state = await voiceApi.visionSave({ settings: nextSettings });
+      if (!mountedRef.current) return;
+      const raw = state.settings || {};
+      const nextSaved = {
+        enabled: Boolean(raw.enabled),
+        source: state.source || raw.source || "auto",
+        use_dialog_llm: Boolean(raw.use_dialog_llm),
+        keep_in_history: Boolean(raw.keep_in_history),
+        local_model: raw.local_model || "",
+      };
+      const nextSavedCameras = voiceCamerasForm(extractVoiceCamerasConfig(state));
+      setSaved(nextSaved);
+      setSavedCameras(nextSavedCameras);
+      setConfig((current) => ({
+        ...current,
+        enabled: nextSaved.enabled,
+        source: nextSaved.source,
+        use_dialog_llm: nextSaved.use_dialog_llm,
+        local_model: nextSaved.local_model,
+        ...(keepInHistoryDirty ? {} : { keep_in_history: nextSaved.keep_in_history }),
+      }));
+      if (!camerasModified) {
+        setCameras(nextSavedCameras);
+      }
+      applyReadOnly(state);
+      loadedRef.current = true;
+      setLoaded(true);
+      setResult({ ok: true, text: savedNoteText("云端视觉路由", "设备下次连接时生效") });
+    } catch (e) {
+      if (mountedRef.current) setResult({ ok: false, text: `切换为云端视觉失败：${e.message}` });
+    } finally {
+      if (mountedRef.current) {
+        setSwitchingToCloud(false);
+        setBusy(false);
+      }
+    }
+  };
   const autoSummaryTail = (() => {
     if (resolvedTarget?.kind === "local") return `自动 · 本地 ${resolvedTarget.label || resolvedTarget.model}`;
     if (resolvedTarget?.kind === "cloud") return `自动 · ${resolvedTarget.label || resolvedTarget.model}`;
@@ -575,7 +730,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
       summary={summary}
       tone={colabOverride.active || saved.enabled ? "ok" : undefined}
       persistFold={false}
-      dirty={dirty}
+      dirty={groupDirty}
     >
       <p className="voice-muted">默认关闭。开启后允许小智拍照请模型解释，不会自动开摄像头，结果也不能控制机器；选云端或对话模型时会上传照片，选本地模型仅在本机处理。</p>
       <VoiceBinding section="vision" binding={registryBinding} />
@@ -615,6 +770,9 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
               compact
               onChanged={() => void refreshSilent()}
               onOpenKeyManager={() => openKeyManagerDrawer()}
+              onDraftChange={handleSlotDraftChange}
+              runtimeOverride={visionRuntimeOverride}
+              onSwitchToCloud={visionRuntimeOverride?.canSwitchToCloud ? switchVisionToCloud : undefined}
             />
           </div>
         )}
@@ -982,8 +1140,20 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
         onSave={() => void save()}
         extra={
           saved.enabled && (
-            <button type="button" className="btn btn-ghost" id="voice-vision-test" disabled={dirty || busy || testing || !ready}
-              onClick={test} title={dirty ? "请先保存视觉设置" : "只发送程序生成的小图，不调用摄像头"}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              id="voice-vision-test"
+              disabled={groupDirty || busy || testing || !ready}
+              onClick={test}
+              title={
+                dirty
+                  ? "请先保存视觉设置"
+                  : slotDraftDirty
+                    ? "请先确认或取消下方云端视觉模型选择"
+                    : "只发送程序生成的小图，不调用摄像头"
+              }
+            >
               <FlaskConical size={13} /> {testing ? "测试中…" : "测试当前模型"}
             </button>
           )

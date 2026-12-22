@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Cloud, Cpu, Download, KeyRound, Play, Square, UserRound, Volume2, X } from "lucide-react";
-import { showAlert } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../appDialog.js";
 import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
 import { voiceApi } from "../../voiceApi.js";
 import {
@@ -126,11 +126,62 @@ export function BuiltinModelGroup({ section, builtin }) {
 
   const initialMode = defaultModeForSection(section, view, binding);
   const [modeTab, setModeTab] = useState(initialMode);
+  const [slotDraftDirty, setSlotDraftDirty] = useState(false);
   const [actionBusy, setActionBusy] = useState("");
   const [actionNote, setActionNote] = useState(null);
   const [ttsPreviewState, setTtsPreviewState] = useState({ state: "idle", text: "" });
   const audioRef = useRef(null);
+  const mountedRef = useRef(true);
+  const modeTabRef = useRef(modeTab);
+  modeTabRef.current = modeTab;
+  const slotDraftDirtyRef = useRef(slotDraftDirty);
+  slotDraftDirtyRef.current = slotDraftDirty;
   const surfaceVisible = useVoiceSurfaceVisible();
+
+  const handleSlotDraftChange = useCallback((draft) => {
+    setSlotDraftDirty(Boolean(draft?.dirty));
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (modeTab !== "cloud" && modeTab !== "local_gateway") {
+      setSlotDraftDirty(false);
+    }
+  }, [modeTab]);
+
+  const requestModeTabSwitch = useCallback((targetMode, { clearActionNote = true } = {}) => {
+    if (!targetMode || targetMode === modeTabRef.current) {
+      if (clearActionNote) setActionNote(null);
+      return;
+    }
+    if (!slotDraftDirtyRef.current) {
+      setModeTab(targetMode);
+      if (clearActionNote) setActionNote(null);
+      return;
+    }
+    void (async () => {
+      const ok = await showConfirm(
+        "有尚未确认的模型切换，切换页签会放弃该选择，确定继续吗？",
+        {
+          title: "放弃未确认的选择",
+          tone: "warning",
+          confirmText: "放弃并切换",
+          cancelText: "留在这里",
+          defaultFocus: "cancel",
+        },
+      );
+      if (!ok || !mountedRef.current) return;
+      setSlotDraftDirty(false);
+      setModeTab(targetMode);
+      if (clearActionNote) setActionNote(null);
+    })();
+  }, []);
 
   const stopPreviewAudio = useCallback(() => {
     if (audioRef.current) {
@@ -157,12 +208,12 @@ export function BuiltinModelGroup({ section, builtin }) {
       if (event?.detail?.section !== section) return;
       const targetMode = event?.detail?.mode;
       if (targetMode && SECTION_TABS[section]?.some((t) => t.id === targetMode)) {
-        setModeTab(targetMode);
+        requestModeTabSwitch(targetMode, { clearActionNote: false });
       }
     };
     globalThis.addEventListener?.(MODEL_TAB_EVENT, onTabSwitch);
     return () => globalThis.removeEventListener?.(MODEL_TAB_EVENT, onTabSwitch);
-  }, [section]);
+  }, [section, requestModeTabSwitch]);
 
   const tabs = SECTION_TABS[section] || [];
   const inUseTab = activeModeForSection(section, view, binding);
@@ -191,25 +242,28 @@ export function BuiltinModelGroup({ section, builtin }) {
     }
   };
 
-  const switchToCloudRoute = async () => {
-    if (locked || (section !== "asr" && section !== "tts")) return;
+  const switchToCloudRoute = useCallback(async () => {
+    if (locked || !ready || (section !== "asr" && section !== "tts")) return;
     setActionBusy("to-cloud");
     setBusy?.(`inline-switch-cloud-${section}`);
     setActionNote(null);
     try {
       const next = await voiceApi.localSave({ [section]: false });
+      if (!mountedRef.current) return;
       if (next) setStatus?.(next);
       setActionNote({
         ok: true,
         text: `已切换为云端配置 · ${restartEffect(next)}`,
       });
     } catch (err) {
-      setActionNote({ ok: false, text: `切换失败：${voiceErrorText(err)}` });
+      if (mountedRef.current) {
+        setActionNote({ ok: false, text: `切换失败：${voiceErrorText(err)}` });
+      }
     } finally {
-      setActionBusy("");
+      if (mountedRef.current) setActionBusy("");
       setBusy?.("");
     }
-  };
+  }, [locked, ready, section, setBusy, setStatus]);
 
   const downloadLocalModel = async (modelId, label) => {
     if (locked) return;
@@ -277,6 +331,59 @@ export function BuiltinModelGroup({ section, builtin }) {
         null
       : null;
 
+  const switchingToCloud = actionBusy === "to-cloud" || busy === `inline-switch-cloud-${section}`;
+  const cloudSwitchDisabledReason = ready
+    ? ""
+    : binding?.binding_mode === "registry_ref" && binding.reason
+      ? `云端模型暂不可用（${binding.reason}），请先在下方修复后再切换`
+      : "请先在下方选好并确认可用的云端模型与密钥";
+
+  const runtimeOverride = useMemo(() => {
+    if (section === "llm") {
+      return colabActive
+        ? { active: true, label: "Colab 临时接管", detail: "qwen3-vl-8b", canSwitchToCloud: false }
+        : null;
+    }
+    if (section === "tts" && colabActive) {
+      return { active: true, label: "Colab 临时接管", detail: "550W 克隆声", canSwitchToCloud: false };
+    }
+    if (section === "tts" && view.source === "managed_index") {
+      return {
+        active: true,
+        label: "本机声音克隆",
+        detail: managedClone?.name || "",
+        canSwitchToCloud: false,
+      };
+    }
+    if ((section === "asr" || section === "tts") && view.localOn) {
+      return {
+        active: true,
+        label: "本地模型",
+        detail: view.selectedLocalModel?.label || "",
+        canSwitchToCloud: true,
+        switchDisabled: !ready || (locked && !switchingToCloud),
+        switchDisabledReason: !ready
+          ? cloudSwitchDisabledReason
+          : locked && !switchingToCloud
+            ? "请等待当前操作完成后再切换"
+            : "",
+        switching: switchingToCloud,
+      };
+    }
+    return null;
+  }, [
+    section,
+    colabActive,
+    view.source,
+    view.localOn,
+    view.selectedLocalModel?.label,
+    managedClone?.name,
+    ready,
+    locked,
+    switchingToCloud,
+    cloudSwitchDisabledReason,
+  ]);
+
   return (
     <VoiceGroup
       id={`builtin-model-${section}`}
@@ -285,6 +392,7 @@ export function BuiltinModelGroup({ section, builtin }) {
       tone={(active ? ready : view.localReady) ? "ok" : "warn"}
       defaultOpen={section === "llm" && active && !ready}
       persistFold={false}
+      dirty={slotDraftDirty}
     >
       {colabActive && (
         <div className="voice-hint voice-hint--ok voice-inline" role="status" id={`voice-colab-override-${section}`}>
@@ -318,10 +426,7 @@ export function BuiltinModelGroup({ section, builtin }) {
                   aria-selected={selected}
                   className={`voice-seg-tab${selected ? " is-active" : ""}`}
                   id={`voice-model-tab-${section}-${id}`}
-                  onClick={() => {
-                    setModeTab(id);
-                    setActionNote(null);
-                  }}
+                  onClick={() => requestModeTabSwitch(id)}
                 >
                   <Icon size={13} aria-hidden="true" />
                   <span>{label}</span>
@@ -450,20 +555,11 @@ export function BuiltinModelGroup({ section, builtin }) {
       {/* 2. 云端服务商 / 本机网关：原地 InlineSlotConfigurator */}
       {(modeTab === "cloud" || modeTab === "local_gateway") && (
         <div className="voice-stack voice-cloud-inline-pane" id={`voice-model-cloud-pane-${section}`}>
-          {(section === "asr" || section === "tts") && view.localOn && (
+          {(section === "asr" || section === "tts") && view.localOn && !colabActive && view.source !== "managed_index" && !ready && (
             <div className="voice-hint voice-inline" role="status">
               <span>
-                当前{sectionLabel}正在使用本地模型（{view.selectedLocalModel?.label || "本地模型"}）。选好下方云端模型后，可一键切为云端使用。
+                当前{sectionLabel}正在使用本地模型（{view.selectedLocalModel?.label || "本地模型"}）。在下方选好并保存云端模型后，可一键切为云端使用。
               </span>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={locked || !ready}
-                title={ready ? "立即切为使用下方云端模型" : "请先在下方选好可用的云端模型"}
-                onClick={() => void switchToCloudRoute()}
-              >
-                切为云端使用
-              </button>
             </div>
           )}
 
@@ -475,6 +571,9 @@ export function BuiltinModelGroup({ section, builtin }) {
               filterLocalGatewayOnly={section === "llm" ? modeTab === "local_gateway" : undefined}
               onChanged={() => void refresh?.()}
               onOpenKeyManager={() => openKeyManagerDrawer()}
+              onDraftChange={handleSlotDraftChange}
+              runtimeOverride={runtimeOverride}
+              onSwitchToCloud={runtimeOverride?.canSwitchToCloud ? switchToCloudRoute : undefined}
             />
           </div>
 
