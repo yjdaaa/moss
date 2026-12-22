@@ -12,6 +12,7 @@ pub mod error;
 pub mod image_async_task;
 pub mod image_chat;
 pub mod image_gemini;
+pub mod model_catalog;
 pub mod registry;
 pub mod ssrf;
 pub mod url;

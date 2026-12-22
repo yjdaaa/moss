@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   ChevronRight,
+  Layers,
   Plus,
   RefreshCw,
   Search,
@@ -27,9 +28,13 @@ import {
   deleteAiProvider,
   deleteAiProviderModel,
   effectiveModelCapabilities,
+  formatContextWindow,
+  groupModelsByMaker,
+  inferModelMaker,
   isJevModelId,
   isRegistryConflict,
   localGatewayPresetInfo,
+  modelShortDisplayName,
   protocolIsKeyless,
   protocolSupportsHttpTest,
   protocolUsesStaticModelPresets,
@@ -400,6 +405,19 @@ function KeyManagerDrawerBody({
   };
 
   const keyedCount = providers.filter((p) => p.has_key).length;
+  const catalogMetaSummary = useMemo(() => {
+    const meta = snapshot?.model_catalog_meta;
+    if (!meta || typeof meta !== "object") return "";
+    const parts = [meta.is_synced ? "已同步模型能力目录" : "内置模型能力目录"];
+    const rawDate = typeof meta.generated_at === "string" ? meta.generated_at.trim() : "";
+    if (rawDate) {
+      parts.push(/^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : rawDate);
+    }
+    if (typeof meta.model_count === "number" && Number.isFinite(meta.model_count) && meta.model_count >= 0) {
+      parts.push(`${meta.model_count} 个模型`);
+    }
+    return parts.join(" · ");
+  }, [snapshot?.model_catalog_meta]);
 
   return (
     <div className="ai-km-root" data-testid="key-manager-drawer-root">
@@ -528,12 +546,18 @@ function KeyManagerDrawerBody({
                   const testRes = testResults[provider.id] || null;
                   const canHttpTest = protocolSupportsHttpTest(provider.protocol);
                   const isStaticPresets = protocolUsesStaticModelPresets(provider.protocol);
-                  const filteredModels = isModelsOpen && modelSearch.trim()
-                    ? models.filter((m) => (
-                      String(m.id || "").toLowerCase().includes(modelSearch.trim().toLowerCase())
-                      || String(m.display_name || "").toLowerCase().includes(modelSearch.trim().toLowerCase())
-                    ))
+                  const needle = isModelsOpen ? modelSearch.trim().toLowerCase() : "";
+                  const filteredModels = needle
+                    ? models.filter((m) => {
+                      if (String(m.id || "").toLowerCase().includes(needle)) return true;
+                      if (String(m.display_name || "").toLowerCase().includes(needle)) return true;
+                      if (typeof m.family === "string" && m.family.toLowerCase().includes(needle)) return true;
+                      const maker = inferModelMaker(m);
+                      return maker !== "其他" && maker.toLowerCase().includes(needle);
+                    })
                     : models;
+                  const useGroupedPills = isModelsOpen && filteredModels.length > 12;
+                  const kmMakerGroups = useGroupedPills ? groupModelsByMaker(filteredModels) : [];
 
                   return (
                     <article
@@ -733,12 +757,128 @@ function KeyManagerDrawerBody({
                             <p className="ai-inline-note">
                               {models.length === 0 ? "暂无已收录模型，可点「刷新」或上方手填添加。" : "没有匹配的模型。"}
                             </p>
+                          ) : useGroupedPills ? (
+                            <div className="ai-inline-model-list ai-km-model-list is-pill-grid">
+                              {kmMakerGroups.map((group) => {
+                                const editingModel = !isReadonly
+                                  ? group.models.find((m) => editingCapKey === `${provider.id}::${m.id}`) || null
+                                  : null;
+                                const brokenSlots = editingModel
+                                  ? findBrokenSlotsForModel(snapshot, provider.id, editingModel)
+                                  : [];
+                                return (
+                                  <section
+                                    key={group.maker}
+                                    className="ai-inline-maker-group"
+                                    data-km-maker-group={group.maker}
+                                  >
+                                    <div className="ai-inline-maker-head">
+                                      <span className="ai-inline-maker-title">{group.maker}</span>
+                                      <span className="ai-inline-maker-count">{group.models.length}</span>
+                                    </div>
+                                    <div className="ai-inline-pill-grid">
+                                      {group.models.map((model) => {
+                                        const capKey = `${provider.id}::${model.id}`;
+                                        const capOpen = editingCapKey === capKey;
+                                        const shortName = modelShortDisplayName(model);
+                                        const isDuplicate = group.duplicateNames.has(shortName.toLowerCase());
+                                        const ctxLabel = formatContextWindow(model.context_window);
+                                        return (
+                                          <div
+                                            key={model.id}
+                                            className={`ai-inline-mpill${capOpen ? " is-editing" : ""}`}
+                                            data-km-model-id={model.id}
+                                            data-compact-pill="true"
+                                          >
+                                            <button
+                                              type="button"
+                                              className="ai-inline-mpill-pick"
+                                              title={model.id}
+                                              disabled={isReadonly || Boolean(busyTag)}
+                                              aria-expanded={capOpen}
+                                              onClick={() => setEditingCapKey(capOpen ? "" : capKey)}
+                                            >
+                                              <span className="ai-inline-mpill-name">{shortName}</span>
+                                              {isDuplicate && model.id !== shortName ? (
+                                                <span className="ai-inline-mpill-disambig mono" data-disambig-id={model.id}>
+                                                  {model.id}
+                                                </span>
+                                              ) : null}
+                                              {ctxLabel ? (
+                                                <span className="ai-inline-mpill-ctx mono">{ctxLabel}</span>
+                                              ) : null}
+                                            </button>
+                                            {!isReadonly ? (
+                                              <>
+                                                <button
+                                                  type="button"
+                                                  className={`ai-inline-mpill-cap-btn${capOpen ? " is-open" : ""}`}
+                                                  aria-expanded={capOpen}
+                                                  aria-label={`修改 ${model.id} 能力`}
+                                                  title={capOpen ? "收起能力编辑" : "改能力"}
+                                                  disabled={Boolean(busyTag)}
+                                                  onClick={() => setEditingCapKey(capOpen ? "" : capKey)}
+                                                >
+                                                  <SlidersHorizontal size={11} aria-hidden="true" />
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  className="ai-inline-mpill-cap-btn is-danger"
+                                                  aria-label={`移除 ${model.id}`}
+                                                  title={`移除 ${model.id}`}
+                                                  disabled={Boolean(busyTag)}
+                                                  onClick={() => void handleDeleteModel(provider, model)}
+                                                >
+                                                  <Trash2 size={11} aria-hidden="true" />
+                                                </button>
+                                              </>
+                                            ) : null}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                    {editingModel ? (
+                                      <div
+                                        className="ai-inline-maker-cap-panel"
+                                        data-editing-model-id={editingModel.id}
+                                      >
+                                        <div className="ai-inline-maker-cap-head">
+                                          <span className="mono">{editingModel.id}</span>
+                                          <button
+                                            type="button"
+                                            className="ai-inline-link-subtle"
+                                            onClick={() => setEditingCapKey("")}
+                                          >
+                                            完成
+                                          </button>
+                                        </div>
+                                        <ModelCapabilityEditor
+                                          model={editingModel}
+                                          affectedBrokenSlots={brokenSlots}
+                                          disabled={isReadonly}
+                                          busy={Boolean(busyTag)}
+                                          onToggleCap={(cap) => {
+                                            const nextSet = new Set(effectiveModelCapabilities(editingModel));
+                                            if (nextSet.has(cap)) nextSet.delete(cap);
+                                            else nextSet.add(cap);
+                                            const nextOverrides = AI_CAPABILITY_KEYS.filter((k) => nextSet.has(k));
+                                            void handleUpdateModelCaps(provider, editingModel, nextOverrides);
+                                          }}
+                                          onResetOverrides={() => void handleUpdateModelCaps(provider, editingModel, null)}
+                                        />
+                                      </div>
+                                    ) : null}
+                                  </section>
+                                );
+                              })}
+                            </div>
                           ) : (
                             <div className="ai-inline-model-list ai-km-model-list">
                               {filteredModels.map((model) => {
                                 const capKey = `${provider.id}::${model.id}`;
                                 const capOpen = editingCapKey === capKey;
                                 const effCaps = effectiveModelCapabilities(model);
+                                const ctxLabel = formatContextWindow(model.context_window);
                                 const brokenSlots = capOpen ? findBrokenSlotsForModel(snapshot, provider.id, model) : [];
                                 return (
                                   <div
@@ -750,6 +890,7 @@ function KeyManagerDrawerBody({
                                       <div className="ai-km-model-info">
                                         <span className="ai-inline-model-id mono">{model.id}</span>
                                         <span className="ai-inline-cap-badges">
+                                          {ctxLabel ? <span className="ai-inline-cap-pill mono">{ctxLabel}</span> : null}
                                           {effCaps.length > 0 ? (
                                             effCaps.map((c) => (
                                               <span key={c} className="ai-inline-cap-pill">
@@ -817,6 +958,15 @@ function KeyManagerDrawerBody({
             </>
           )}
         </div>
+
+        {!effectiveAddMode && catalogMetaSummary ? (
+          <div className="ai-km-catalog-bar" data-testid="ai-km-catalog-meta">
+            <span className="ai-km-catalog-meta" title={catalogMetaSummary}>
+              <Layers size={13} aria-hidden="true" />
+              <span>{catalogMetaSummary}</span>
+            </span>
+          </div>
+        ) : null}
 
         <footer className="ai-km-foot">
           <span className="ai-km-foot-summary">

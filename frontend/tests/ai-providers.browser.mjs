@@ -73,6 +73,12 @@ try {
     initialized: false,
     lifecycle: "uninitialized",
     registry_revision: 0,
+    model_catalog_meta: {
+      source: "models.dev",
+      generated_at: "2026-12-22",
+      model_count: 420,
+      is_synced: false,
+    },
     providers: [],
     slots: {
       draw_image: { mode: "unbound" },
@@ -457,12 +463,14 @@ try {
         }
         upsertModelPayloads.push({ pid, mid, body: b });
         const idx = found.models.findIndex((m) => m.id === mid);
+        const existing = idx >= 0 ? found.models[idx] : null;
         const entry = {
+          ...(existing || {}),
           id: mid,
-          display_name: b.display_name ?? (idx >= 0 ? found.models[idx].display_name : null),
-          detected_capabilities: idx >= 0 ? found.models[idx].detected_capabilities : [],
+          display_name: b.display_name ?? (existing ? existing.display_name : null),
+          detected_capabilities: existing ? existing.detected_capabilities : [],
           capability_overrides: b.capability_overrides ?? null,
-          provenance: idx >= 0 ? found.models[idx].provenance : "heuristic_rule",
+          provenance: existing ? existing.provenance : "heuristic_rule",
         };
         if (idx >= 0) found.models[idx] = entry;
         else found.models.push(entry);
@@ -685,6 +693,7 @@ try {
   await drawer.waitFor({ state: "visible" });
   assert.ok(catalogHits >= 1, "打开抽屉应拉取 GET /api/ai-providers/catalog");
   assert.doesNotMatch((await drawer.textContent()) || "", /账本|配置版本 #/, "抽屉界面严禁出现「账本」或「配置版本 #」");
+  assert.equal(await drawer.locator('[data-testid="ai-km-catalog-meta"]').textContent(), "内置模型能力目录 · 2026-12-22 · 420 个模型");
   assert.equal(
     await drawer.locator(".ai-km-foot button", { hasText: "清理旧密钥" }).isDisabled(),
     true,
@@ -1185,6 +1194,177 @@ try {
     assert.deepEqual(voiceTtsErrors, [], `voice_tts 夹具页不应抛错: ${voiceTtsErrors.join("; ")}`);
   } finally {
     await voiceTtsPage.close();
+  }
+
+  // ── 7g) 聚合账号端到端实测（>24 多家族模型默认每系最新 + 横向紧凑胶囊 + 重名补短 ID + 上下文标签 + 切全部与搜索旧款 + 原地改 8 项能力 + 抽屉分组） ──
+  const aggProviderId = "p_or_agg";
+  registry.providers.push({
+    id: aggProviderId,
+    name: "OpenRouter 聚合",
+    vendor_id: "openrouter",
+    region_id: "default",
+    protocol: "openrouter",
+    gateway_preset: null,
+    enabled: true,
+    base_url: "https://openrouter.ai/api/v1",
+    binding_scope: {
+      protocol: "openrouter",
+      canonical_origin: "https://openrouter.ai:443",
+      approved_service_path_prefix: "/api/v1",
+    },
+    key_requirement: "required",
+    key_revision: 1,
+    has_key: true,
+    key_hint: "sk-or••••9999",
+    models: [
+      { id: "deepseek/deepseek-v3-2024-12-26", display_name: "DeepSeek V3", maker: "DeepSeek", family: "deepseek-v3", release_date: "2024-12-26", context_window: 131_072, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "deepseek/deepseek-v3-0324", display_name: "DeepSeek V3", maker: "DeepSeek", family: "deepseek-v3", release_date: "2025-03-24", context_window: 131_072, detected_capabilities: ["chat", "tool_use"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "deepseek/deepseek-r1", display_name: "DeepSeek R1", maker: "DeepSeek", family: "deepseek-r1", release_date: "2025-05-28", context_window: 131_072, detected_capabilities: ["chat", "reasoning"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "qwen/qwen3-max-2025-01-01", display_name: "Qwen3 Max", maker: "Qwen", family: "qwen3-max", release_date: "2025-01-01", context_window: 131_072, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "qwen/qwen3-max", display_name: "Qwen3 Max", maker: "Qwen", family: "qwen3-max", release_date: "2025-09-01", context_window: 262_144, detected_capabilities: ["chat", "tool_use"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "qwen/qwen3-vl", display_name: "Qwen3 VL", maker: "Qwen", family: "qwen3-vl", release_date: "2025-09-10", context_window: 131_072, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "glm-5.4", display_name: "GLM-5.4", maker: "智谱", family: "glm-5", release_date: "2026-03-01", context_window: 131_072, detected_capabilities: ["chat", "tool_use"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "ZHIPU/GLM-5.4", display_name: "GLM-5.4", maker: "智谱", family: "glm-5", release_date: "2026-03-01", context_window: 131_072, detected_capabilities: ["chat", "tool_use"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "glm-5.0", display_name: "GLM-5.0", maker: "智谱", family: "glm-5", release_date: "2025-11-01", context_window: 131_072, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "minimax/minimax-m4", display_name: "MiniMax M4", maker: "MiniMax", family: "minimax-m", release_date: "2026-12-03", context_window: 1_000_000, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "minimax/minimax-m4-highspeed", display_name: "MiniMax M4 Highspeed", maker: "MiniMax", family: "minimax-m", release_date: "2026-12-14", context_window: 1_000_000, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "stepfun/step-3", display_name: "Step 3", maker: "阶跃星辰", family: "step-3", release_date: "2025-07-30", context_window: 128_000, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "moonshotai/kimi-k2.5", display_name: "Kimi K2.5", maker: "Kimi", family: "kimi-k2", release_date: "2026-01-20", context_window: 262_144, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "moonshotai/kimi-k2-2025-07-11", display_name: "Kimi K2", maker: "Kimi", family: "kimi-k2", release_date: "2025-07-11", context_window: 131_072, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "bytedance/doubao-seed-1.6", display_name: "Doubao Seed 1.6", maker: "豆包", family: "doubao-seed", release_date: "2025-06-15", context_window: 256_000, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "openai/gpt-6-luna", display_name: "GPT-6 Luna", maker: "OpenAI", family: "gpt-luna", release_date: "2026-09-22", context_window: 128_000, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "openai/gpt-6-luna-healthcare", display_name: "GPT-6 Luna Healthcare", maker: "OpenAI", family: "gpt-luna", release_date: "2026-12-11", context_window: 128_000, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "openai/gpt-4o-2024-05-13", display_name: "GPT-4o", maker: "OpenAI", family: "gpt-4o", release_date: "2024-05-13", context_window: 128_000, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "openai/gpt-4o", display_name: "GPT-4o", maker: "OpenAI", family: "gpt-4o", release_date: "2024-11-20", context_window: 128_000, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "openai/gpt-4.1", display_name: "GPT-4.1", maker: "OpenAI", family: "gpt-4.1", release_date: "2025-04-14", context_window: 1_048_576, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "openai/o4-mini", display_name: "o4-mini", maker: "OpenAI", family: "o4", release_date: "2025-04-16", context_window: 200_000, detected_capabilities: ["chat", "reasoning"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "anthropic/claude-sonnet-4", display_name: "Claude Sonnet 4", maker: "Claude", family: "claude-sonnet", release_date: "2025-05-22", context_window: 200_000, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "anthropic/claude-opus-4", display_name: "Claude Opus 4", maker: "Claude", family: "claude-opus", release_date: "2025-05-22", context_window: 200_000, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "google/gemini-2.5-pro", display_name: "Gemini 2.5 Pro", maker: "Gemini", family: "gemini-pro", release_date: "2025-06-17", context_window: 1_048_576, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "google/gemini-2.5-flash", display_name: "Gemini 2.5 Flash", maker: "Gemini", family: "gemini-flash", release_date: "2025-06-17", context_window: 1_048_576, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "x-ai/grok-4", display_name: "Grok 4", maker: "xAI", family: "grok", release_date: "2025-07-09", context_window: 256_000, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "meta-llama/llama-4-maverick", display_name: "Llama 4 Maverick", maker: "Llama", family: "llama-4", release_date: "2025-04-05", context_window: 1_048_576, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "mistralai/mistral-large-2411", display_name: "Mistral Large", maker: "Mistral", family: "mistral-large", release_date: "2024-11-18", context_window: 128_000, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+      { id: "openai/gpt-4o-2024-01-01", display_name: "手加旧版 GPT-4o", maker: "OpenAI", family: "gpt-4o", release_date: "2024-01-01", source: "manual", detected_capabilities: ["chat"], capability_overrides: null, provenance: "heuristic_rule" },
+    ],
+  });
+  registry.registry_revision += 1;
+
+  const aggPage = await context.newPage();
+  const aggErrors = [];
+  aggPage.on("pageerror", (err) => aggErrors.push(err.message));
+  try {
+    await registerFixtureMount(aggPage, async ({ React, createRoot, rootEl }) => {
+      const { InlineSlotConfigurator } = await import("/src/components/ai/InlineSlotConfigurator.jsx");
+      const { KeyManagerDrawer } = await import("/src/components/ai/KeyManagerDrawer.jsx");
+      const { openKeyManagerDrawer } = await import("/src/aiRegistryStore.js");
+      const { AppDialogHost } = await import("/src/components/AppDialog.jsx");
+      createRoot(rootEl).render(
+        React.createElement(
+          "main",
+          { style: { maxWidth: 820, padding: 16, margin: "0 auto" } },
+          React.createElement(
+            "button",
+            {
+              id: "fixture-open-km",
+              type: "button",
+              onClick: () => openKeyManagerDrawer({ focusProviderId: "p_or_agg" }),
+            },
+            "打开抽屉",
+          ),
+          React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false }),
+          React.createElement(KeyManagerDrawer, { disabled: false }),
+          React.createElement(AppDialogHost),
+        ),
+      );
+    });
+    await aggPage.goto(new URL(FIXTURE_SHELL_PATH, local).href, { waitUntil: "domcontentloaded" });
+    const llmCfg = aggPage.locator('[data-slot-configurator="voice_llm"]');
+    await llmCfg.waitFor({ state: "visible", timeout: 10_000 });
+
+    // 切到 OpenRouter 聚合账号：默认进入「每系最新」+ 横向紧凑胶囊 + 另有 5 个旧款
+    await llmCfg.locator(".ai-inline-pill", { hasText: "OpenRouter 聚合" }).click();
+    const latestBtn = llmCfg.locator(".ai-inline-seg-btn", { hasText: "每系最新" });
+    const allBtn = llmCfg.locator(".ai-inline-seg-btn", { hasText: "全部" });
+    await latestBtn.waitFor({ state: "visible" });
+    assert.equal(await latestBtn.getAttribute("aria-pressed"), "true", "超过 24 个模型时必须默认选中「每系最新」");
+    assert.match((await llmCfg.locator(".ai-inline-count").textContent()) || "", /另有 5 个旧款/);
+    assert.ok((await llmCfg.locator('[data-compact-pill="true"]').count()) > 12, "超过 12 个模型必须切横向紧凑胶囊");
+    assert.doesNotMatch((await llmCfg.textContent()) || "", /全选|全不选|仅所选|仅看用量/, "不得出现多选用量控件");
+
+    // 核对出品方分组顺序、重名补短 ID、上下文标签、手加旧模型永不折叠、普通旧快照已折叠
+    const makerOrderRendered = await llmCfg
+      .locator("[data-maker-group]")
+      .evaluateAll((els) => els.map((e) => e.getAttribute("data-maker-group")));
+    assert.deepEqual(
+      makerOrderRendered,
+      ["DeepSeek", "Qwen", "智谱", "MiniMax", "阶跃星辰", "Kimi", "豆包", "OpenAI", "Claude", "Gemini", "xAI", "Llama", "Mistral"],
+    );
+    assert.equal(await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"]').count(), 0, "旧快照默认应折叠");
+    assert.equal(await llmCfg.locator('[data-model-id="openai/gpt-4o-2024-01-01"]').count(), 1, "同词干 source=manual 旧版永不折叠");
+    assert.equal(await llmCfg.locator('[data-model-id="minimax/minimax-m4"]').count(), 1, "minimax-m4 不得被 highspeed 变体藏掉");
+    assert.equal(await llmCfg.locator('[data-model-id="minimax/minimax-m4-highspeed"]').count(), 1);
+    assert.equal(await llmCfg.locator('[data-model-id="openai/gpt-6-luna"]').count(), 1, "gpt-6-luna 不得被 healthcare 变体藏掉");
+    assert.equal(await llmCfg.locator('[data-model-id="openai/gpt-6-luna-healthcare"]').count(), 1);
+
+    // 重名 GLM-5.4 两条均保留并各自补显精简 ID 与上下文标签 128K
+    const zhipuSection = llmCfg.locator('[data-maker-group="智谱"]');
+    await zhipuSection.locator('[data-model-id="glm-5.4"] [data-disambig-id="glm-5.4"]').waitFor({ state: "visible" });
+    await zhipuSection.locator('[data-model-id="ZHIPU/GLM-5.4"] [data-disambig-id="ZHIPU/GLM-5.4"]').waitFor({ state: "visible" });
+    assert.match((await zhipuSection.locator('[data-model-id="glm-5.4"]').textContent()) || "", /128K/);
+    assert.match((await llmCfg.locator('[data-model-id="google/gemini-2.5-pro"]').textContent()) || "", /1M/);
+
+    // 搜索框有输入时自动搜索全部模型，绝不漏搜旧款
+    const searchInput = llmCfg.locator('input[aria-label="搜索模型"]');
+    await searchInput.fill("2024-12-26");
+    await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"]').waitFor({ state: "visible" });
+    await searchInput.fill("");
+    assert.equal(await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"]').count(), 0);
+
+    // 切「全部」显示旧款，点旧款胶囊主体立即绑定；切回「每系最新」时正在用旧款永不折叠
+    await allBtn.click();
+    assert.equal(await allBtn.getAttribute("aria-pressed"), "true");
+    await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"] .ai-inline-mpill-pick').click();
+    await llmCfg.locator('[role="status"]', { hasText: "deepseek/deepseek-v3-2024-12-26" }).waitFor({ state: "visible" });
+    assert.equal(registry.slots.voice_llm?.model_id, "deepseek/deepseek-v3-2024-12-26");
+
+    await latestBtn.click();
+    await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"].is-selected').waitFor({ state: "visible" });
+
+    // 点胶囊尾部按钮在对应出品方分组正下方展开 8 项能力编辑器并实时同步
+    await zhipuSection.locator('[data-model-id="glm-5.4"] .ai-inline-mpill-cap-btn').click();
+    const capPanel = zhipuSection.locator('.ai-inline-maker-cap-panel[data-editing-model-id="glm-5.4"]');
+    await capPanel.waitFor({ state: "visible" });
+    assert.equal(await capPanel.locator(".ai-inline-cap-toggle").count(), 8);
+    await capPanel.locator(".ai-inline-cap-toggle", { hasText: "视觉识图" }).click();
+    const syncDeadline = Date.now() + 5_000;
+    while (
+      !registry.providers.find((p) => p.id === aggProviderId)?.models.find((m) => m.id === "glm-5.4")?.capability_overrides?.includes("vision")
+      && Date.now() < syncDeadline
+    ) {
+      await aggPage.waitForTimeout(30);
+    }
+    const updatedGlm = registry.providers.find((p) => p.id === aggProviderId)?.models.find((m) => m.id === "glm-5.4");
+    assert.ok(updatedGlm?.capability_overrides?.includes("vision"), "胶囊尾部改能力必须同步落盘");
+
+    // 抽屉展开聚合账号「查看模型 / 改能力」：超过 12 个模型按出品方分组展示、支持搜索，并显示内置目录摘要
+    await aggPage.locator("#fixture-open-km").click();
+    const aggDrawer = aggPage.locator('[data-testid="key-manager-drawer-root"]');
+    await aggDrawer.waitFor({ state: "visible" });
+    assert.equal(await aggDrawer.locator('[data-testid="ai-km-catalog-meta"]').textContent(), "内置模型能力目录 · 2026-12-22 · 420 个模型");
+    const aggCard = aggDrawer.locator(`[data-km-provider-id="${aggProviderId}"]`);
+    await aggCard.locator("button", { hasText: "查看模型 / 改能力" }).click();
+    await aggCard.locator('[data-km-maker-group="DeepSeek"]').waitFor({ state: "visible" });
+    await aggCard.locator('[data-km-maker-group="智谱"] [data-km-model-id="ZHIPU/GLM-5.4"]').waitFor({ state: "visible" });
+    await aggCard.locator(".ai-km-models-toolbar input").fill("智谱");
+    await aggCard.locator('[data-km-model-id="glm-5.4"]').waitFor({ state: "visible" });
+    assert.equal(await aggCard.locator('[data-km-model-id="deepseek/deepseek-r1"]').count(), 0);
+    await aggDrawer.locator('button[aria-label="关闭抽屉"]').click();
+    await aggDrawer.waitFor({ state: "detached" });
+
+    assert.deepEqual(aggErrors, [], `聚合账号夹具页不应抛错: ${aggErrors.join("; ")}`);
+  } finally {
+    await aggPage.close();
   }
 
   assert.equal(testProviderPayloads.length, testHitsBeforeTypeSafe, "全程未点击测试按钮不得自动发起付费探测");

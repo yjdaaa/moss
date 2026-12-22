@@ -30,6 +30,7 @@ Geist 与 Geist Mono 来自官方 [vercel/geist-font](https://github.com/vercel/
 | univoice（Rust 版，`main-rs` 分支） | <https://github.com/shenjingnan/univoice> | `021113f` | MIT，Copyright (c) 2026 shenjingnan | 豆包流式识别与双向流式合成的二进制帧协议，已移植到 `crates/moss-voice-providers/src/doubao/{sauc.rs,bidirection.rs}`（NV7；按 crates.io 0.1.6 源码移植，与该提交对应） |
 | msedge-tts | <https://github.com/hs-CN/msedge-tts> | `79d6d83` | MIT，Copyright (c) 2024 shuai.huang | 微软 Edge 在线朗读 WebSocket 握手 `Sec-MS-GEC` v2 校验令牌计算与帧结构，已移植到 `crates/moss-voice-providers/src/edge/drm.rs`（n167；按 crates.io 0.4.1 源码移植，与该提交对应） |
 | OneJev | <https://github.com/OmniJev/OneJev> | `main`（1.6） | Apache-2.0，OmniJev | `qev-labels-v2` / `onejev-slot-v2` 结构化提示词格式与单 token 对数概率读出规则，已在 `crates/moss-voice/src/onejev.rs` 按协议用 Rust 重写 |
+| models.dev | <https://github.com/anomalyco/models.dev> | `dev`（`api.json`） | MIT，Copyright (c) 2025 models.dev | 公开模型能力、模态、发布日期与上下文窗口数据目录，经 `scripts/sync-model-catalog-snapshot.mjs` 精简生成内置快照 `crates/moss-ai-protocol/data/model_catalog_snapshot.json` 并由 `crates/moss-ai-protocol/src/model_catalog.rs` 解析 |
 
 ## 许可文本
 
@@ -59,4 +60,4 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-本文件中的许可正文已与上述 MIT 仓库的 `LICENSE` 文件逐行核对（2026-10-07；`msedge-tts` 于 2026-11-29 核对）。
+本文件中的许可正文已与上述 MIT 仓库的 `LICENSE` 文件逐行核对（2026-10-07；`msedge-tts` 于 2026-11-29 核对；`models.dev` 于 2026-12-22 核对）。

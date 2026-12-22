@@ -44,6 +44,9 @@ import {
   dashscopeTokenPlanKeyError,
   detectKeyVendorMismatch,
   effectiveModelCapabilities,
+  filterLatestPerFamily,
+  formatContextWindow,
+  groupModelsByMaker,
   isDashscopeTokenPlanKey,
   isFallbackCloudEgress,
   isJevModelId,
@@ -51,6 +54,7 @@ import {
   isReasoningModelSelected,
   isRegistryConflict,
   localGatewayPresetInfo,
+  modelShortDisplayName,
   partitionSlotModels,
   protocolIsKeyless,
   protocolSupportsHttpTest,
@@ -1326,6 +1330,7 @@ export function InlineSlotConfigurator({
   const [selectedProviderId, setSelectedProviderId] = useState("");
   const [vendorPickerOpen, setVendorPickerOpen] = useState(false);
   const [modelQuery, setModelQuery] = useState("");
+  const [showAllFamilies, setShowAllFamilies] = useState(false);
   const [unknownOpen, setUnknownOpen] = useState(false);
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [editingCapModelId, setEditingCapModelId] = useState("");
@@ -1384,6 +1389,7 @@ export function InlineSlotConfigurator({
   // 切换槽位时重置瞬态 UI 状态
   useEffect(() => {
     setModelQuery("");
+    setShowAllFamilies(false);
     setUnknownOpen(false);
     setHiddenOpen(false);
     setEditingCapModelId("");
@@ -2038,6 +2044,7 @@ export function InlineSlotConfigurator({
     const canPick = !isReadonly && provider.enabled && verdict === "match";
     const capOpen = editingCapModelId === model.id;
     const badges = buildCapabilityBadges(model, requiredCap);
+    const ctxLabel = formatContextWindow(model.context_window);
     const brokenSlots = capOpen ? findBrokenSlotsForModel(snapshot, provider.id, model) : [];
 
     return (
@@ -2065,6 +2072,7 @@ export function InlineSlotConfigurator({
               ) : null}
             </span>
             <span className="ai-inline-cap-badges">
+              {ctxLabel ? <span className="ai-inline-cap-pill mono">{ctxLabel}</span> : null}
               {badges.map((b) => (
                 <span key={b.key} className={`ai-inline-cap-pill${b.hit ? " is-hit" : ""}`}>
                   {b.label}
@@ -2388,12 +2396,90 @@ export function InlineSlotConfigurator({
   const showVendorPanel = !effectiveForEdit && (vendorPickerOpen || (!activeProvider && !loading));
   const totalModelsOnProvider = Array.isArray(activeProvider?.models) ? activeProvider.models.length : 0;
   const trimmedModelQuery = modelQuery.trim();
+  const showFamilyToggle = !trimmedModelQuery && partition.matched.length > 24;
+  const latestFilter = useMemo(() => {
+    if (!showFamilyToggle) {
+      return { visible: partition.matched, collapsedCount: 0 };
+    }
+    const pinnedIds = activeBoundModelId ? new Set([activeBoundModelId]) : new Set();
+    return filterLatestPerFamily(partition.matched, { pinnedIds });
+  }, [showFamilyToggle, partition.matched, activeBoundModelId]);
+  const displayedMatched = showFamilyToggle && !showAllFamilies
+    ? latestFilter.visible
+    : partition.matched;
+  const collapsedOldCount = showFamilyToggle && !showAllFamilies ? latestFilter.collapsedCount : 0;
+  const matchedMakerGroups = useMemo(
+    () => groupModelsByMaker(displayedMatched),
+    [displayedMatched],
+  );
+  const useCompactPills = displayedMatched.length > 12;
   const queryExistsExact = Boolean(
     trimmedModelQuery
       && [...partition.matched, ...partition.unknown, ...partition.hidden]
         .some((m) => m.id.toLowerCase() === trimmedModelQuery.toLowerCase()),
   );
   const effectiveUnknownOpen = Boolean(unknownOpen || trimmedModelQuery);
+
+  const renderCompactPill = (provider, model, duplicateNames) => {
+    const isSelected = Boolean(
+      isBound
+        && currentBinding.provider_id === provider.id
+        && (effectiveForEdit
+          ? currentBinding.extras?.edit_model_id === model.id
+          : currentBinding.model_id === model.id),
+    );
+    const verdict = slotModelMatch(slotId, model, { forEdit: effectiveForEdit });
+    const canPick = !isReadonly && provider.enabled && verdict === "match";
+    const capOpen = editingCapModelId === model.id;
+    const shortName = modelShortDisplayName(model);
+    const isDuplicate = duplicateNames.has(shortName.toLowerCase());
+    const ctxLabel = formatContextWindow(model.context_window);
+
+    return (
+      <div
+        key={model.id}
+        className={`ai-inline-mpill${isSelected ? " is-selected" : ""}${capOpen ? " is-editing" : ""}`}
+        data-model-id={model.id}
+        data-compact-pill="true"
+      >
+        <button
+          type="button"
+          className="ai-inline-mpill-pick"
+          role="radio"
+          aria-checked={isSelected}
+          title={model.id}
+          disabled={!canPick || Boolean(busyTag)}
+          onClick={() => void handleSelectModel(provider, model.id)}
+        >
+          {isSelected ? (
+            <span className="ai-inline-mpill-check" aria-hidden="true">
+              <Check size={10} strokeWidth={3.2} />
+            </span>
+          ) : null}
+          <span className="ai-inline-mpill-name">{shortName}</span>
+          {isDuplicate && model.id !== shortName ? (
+            <span className="ai-inline-mpill-disambig mono" data-disambig-id={model.id}>
+              {model.id}
+            </span>
+          ) : null}
+          {ctxLabel ? <span className="ai-inline-mpill-ctx mono">{ctxLabel}</span> : null}
+        </button>
+        {!isReadonly ? (
+          <button
+            type="button"
+            className={`ai-inline-mpill-cap-btn${capOpen ? " is-open" : ""}`}
+            aria-expanded={capOpen}
+            aria-label={`修改 ${model.id} 能力`}
+            title={capOpen ? "收起能力编辑" : "修改能力"}
+            disabled={Boolean(busyTag)}
+            onClick={() => setEditingCapModelId(capOpen ? "" : model.id)}
+          >
+            <SlidersHorizontal size={11} aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -2471,6 +2557,7 @@ export function InlineSlotConfigurator({
                   setSelectedProviderId(prov.id);
                   setVendorPickerOpen(false);
                   setModelQuery("");
+                  setShowAllFamilies(false);
                   setEditingCapModelId("");
                   setTestResult(null);
                   setErrorMsg("");
@@ -2564,7 +2651,7 @@ export function InlineSlotConfigurator({
             onClearKey={handleClearKey}
           />
 
-          {/* 搜索、统计与免费刷新 */}
+          {/* 搜索、每系最新/全部切换、统计与免费刷新 */}
           <div className="ai-inline-tools">
             <div className="ai-inline-search-wrap">
               <Search size={14} className="ai-inline-search-ico" aria-hidden="true" />
@@ -2588,8 +2675,29 @@ export function InlineSlotConfigurator({
                 </button>
               ) : null}
             </div>
+            {showFamilyToggle ? (
+              <div className="ai-inline-family-seg" role="group" aria-label="模型版本筛选">
+                <button
+                  type="button"
+                  className={`ai-inline-seg-btn${!showAllFamilies ? " is-on" : ""}`}
+                  aria-pressed={!showAllFamilies}
+                  onClick={() => setShowAllFamilies(false)}
+                >
+                  每系最新
+                </button>
+                <button
+                  type="button"
+                  className={`ai-inline-seg-btn${showAllFamilies ? " is-on" : ""}`}
+                  aria-pressed={showAllFamilies}
+                  onClick={() => setShowAllFamilies(true)}
+                >
+                  全部
+                </button>
+              </div>
+            ) : null}
             <span className="ai-inline-count">
-              可用 {partition.matched.length} 个
+              可用 {displayedMatched.length} 个
+              {collapsedOldCount > 0 ? ` · 另有 ${collapsedOldCount} 个旧款` : ""}
               {partition.hidden.length > 0 ? ` · 已隐藏 ${partition.hidden.length} 个` : ""}
             </span>
             {!isReadonly ? (
@@ -2627,8 +2735,12 @@ export function InlineSlotConfigurator({
             </div>
           ) : null}
 
-          {/* 主列表：仅展示 matched */}
-          <div className="ai-inline-model-list" role="radiogroup" aria-label="可用模型列表">
+          {/* 主列表：>12 按出品方渲染横向紧凑胶囊，<=12 保持清爽竖排列表 */}
+          <div
+            className={`ai-inline-model-list${useCompactPills ? " is-pill-grid" : ""}`}
+            role="radiogroup"
+            aria-label="可用模型列表"
+          >
             {effectiveForEdit && isBound ? (
               <div className={`ai-inline-model-row${!currentBinding.extras?.edit_model_id ? " is-selected" : ""}`}>
                 <div className="ai-inline-model-main">
@@ -2655,7 +2767,84 @@ export function InlineSlotConfigurator({
               </div>
             ) : null}
 
-            {partition.matched.map((model) => renderModelRow(activeProvider, model, { mode: "matched" }))}
+            {useCompactPills
+              ? matchedMakerGroups.map((group) => {
+                const editingModel = !isReadonly
+                  ? group.models.find((m) => m.id === editingCapModelId) || null
+                  : null;
+                const brokenSlots = editingModel
+                  ? findBrokenSlotsForModel(snapshot, activeProvider.id, editingModel)
+                  : [];
+                return (
+                  <section
+                    key={group.maker}
+                    className="ai-inline-maker-group"
+                    data-maker-group={group.maker}
+                  >
+                    <div className="ai-inline-maker-head">
+                      <span className="ai-inline-maker-title">{group.maker}</span>
+                      <span className="ai-inline-maker-count">{group.models.length}</span>
+                    </div>
+                    <div className="ai-inline-pill-grid">
+                      {group.models.map((model) => renderCompactPill(activeProvider, model, group.duplicateNames))}
+                    </div>
+                    {editingModel ? (
+                      <div
+                        className="ai-inline-maker-cap-panel"
+                        data-editing-model-id={editingModel.id}
+                      >
+                        <div className="ai-inline-maker-cap-head">
+                          <span className="mono">{editingModel.id}</span>
+                          <button
+                            type="button"
+                            className="ai-inline-link-subtle"
+                            onClick={() => setEditingCapModelId("")}
+                          >
+                            完成
+                          </button>
+                        </div>
+                        <ModelCapabilityEditor
+                          model={editingModel}
+                          requiredCap={requiredCap}
+                          affectedBrokenSlots={brokenSlots}
+                          disabled={isReadonly}
+                          busy={Boolean(busyTag)}
+                          onToggleCap={(cap) => {
+                            const nextSet = new Set(effectiveModelCapabilities(editingModel));
+                            if (nextSet.has(cap)) nextSet.delete(cap);
+                            else nextSet.add(cap);
+                            const nextOverrides = AI_CAPABILITY_KEYS.filter((k) => nextSet.has(k));
+                            void handleUpdateModelCaps(activeProvider, editingModel, nextOverrides, "");
+                          }}
+                          onResetOverrides={() => {
+                            void handleUpdateModelCaps(
+                              activeProvider,
+                              editingModel,
+                              null,
+                              `已恢复 ${editingModel.id} 自动识别能力`,
+                            );
+                          }}
+                        />
+                      </div>
+                    ) : null}
+                  </section>
+                );
+              })
+              : matchedMakerGroups.length >= 2
+                ? matchedMakerGroups.map((group) => (
+                  <section
+                    key={group.maker}
+                    className="ai-inline-maker-group"
+                    data-maker-group={group.maker}
+                  >
+                    <div className="ai-inline-maker-head is-subtle">
+                      <span className="ai-inline-maker-title">{group.maker}</span>
+                      <span className="ai-inline-maker-count">{group.models.length}</span>
+                    </div>
+                    {group.models.map((model) => renderModelRow(activeProvider, model, { mode: "matched" }))}
+                  </section>
+                ))
+                : displayedMatched.map((model) => renderModelRow(activeProvider, model, { mode: "matched" }))}
 
             {partition.matched.length === 0 && !pinnedMismatchBoundModel ? (
               <div className="ai-inline-empty">

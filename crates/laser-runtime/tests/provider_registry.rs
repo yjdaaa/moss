@@ -1162,7 +1162,6 @@ fn write_time_scope_fence_optimistic_lock_slot_guards_catalog_merge_and_legacy_c
     assert!(
         merged
             .data
-            .record
             .models
             .iter()
             .any(|m| m.id == "custom/my-model" && m.capability_overrides.is_some()),
@@ -2545,8 +2544,8 @@ fn schema_v27_migrates_v26_ai_providers_idempotently_and_preserves_existing_data
         .iter()
         .find(|p| p.record.id == "prov_v26_ds_cn")
         .unwrap();
-    assert_eq!(ds_cn.record.models.len(), 1);
-    assert_eq!(ds_cn.record.models[0].id, "qwen-image-2.0-pro");
+    assert_eq!(ds_cn.models.len(), 1);
+    assert_eq!(ds_cn.models[0].id, "qwen-image-2.0-pro");
 
     match resolve_slot_for_outbound(&migrated, ModelSlotKind::DrawImage, &[], |p, _, _| {
         Ok(moss_ai_protocol::url::dashscope_multimodal_url(&p.base_url))
@@ -4022,12 +4021,11 @@ fn auto_migrate_supports_doubao_edge_and_gpt_sovits_and_clusters_doubao_asr_tts(
     assert!(doubao.has_key);
     assert!(
         doubao
-            .record
             .models
             .iter()
             .any(|m| m.id == "volc.bigasr.sauc.duration")
     );
-    assert!(doubao.record.models.iter().any(|m| m.id == "seed-tts-2.0"));
+    assert!(doubao.models.iter().any(|m| m.id == "seed-tts-2.0"));
 
     let edge = snap
         .providers
@@ -4893,4 +4891,666 @@ fn provider_view_key_hint_lifecycle_crud_rotate_clear_merge_and_fail_closed() {
     db.test_execute_batch("DROP TABLE app_secrets;").unwrap();
     let err = read_registry_snapshot(&db).unwrap_err();
     assert_eq!(err.error_code(), "registry_corrupted_or_inconsistent");
+}
+
+#[test]
+fn public_model_catalog_overlay_preserves_sqlite_bytes_and_respects_overrides_endpoints_and_sync_hook()
+ {
+    use laser_runtime::provider_registry::{
+        RegistrySnapshot, active_public_model_catalog, set_synced_public_model_catalog,
+    };
+    use moss_ai_protocol::capability::ModelEndpointKind;
+    use moss_ai_protocol::model_catalog::{
+        CatalogModelRecord, ModelViewProvenance, PublicModelCatalog, PublicModelCatalogSnapshot,
+        builtin_public_model_catalog,
+    };
+
+    struct ResetSyncedCatalogGuard;
+    impl Drop for ResetSyncedCatalogGuard {
+        fn drop(&mut self) {
+            set_synced_public_model_catalog(None);
+        }
+    }
+    let _reset_guard = ResetSyncedCatalogGuard;
+    set_synced_public_model_catalog(None);
+
+    let db = open_db();
+    let (ds_id, rev1) = create_sample_dashscope(
+        &db,
+        0,
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "sk-ds-1",
+    );
+    let compat_created = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "聚合 OpenAI 兼容网关".into(),
+            protocol: ProviderProtocolFamily::OpenAiCompat,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://relay.example.com/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("sk-compat-1".into()),
+            expected_registry_revision: rev1,
+        },
+        1_700_000_001_000,
+    )
+    .unwrap();
+    let compat_id = compat_created.data.record.id.clone();
+
+    // ① 直接向 SQLite 写入无能力 Unknown 的原始 ProviderModelEntry JSON（含显式端点条目校验零篡改）
+    let raw_ds_entries = vec![
+        ProviderModelEntry {
+            id: "qwen-vl-max".into(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: Vec::new(),
+            supported_endpoints: Vec::new(),
+            provenance: CapabilityProvenance::Unknown,
+            capability_overrides: None,
+        },
+        ProviderModelEntry {
+            id: "qwen3.5-plus".into(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: Vec::new(),
+            supported_endpoints: vec![ModelEndpointKind::ChatCompletions],
+            provenance: CapabilityProvenance::Unknown,
+            capability_overrides: None,
+        },
+    ];
+    let raw_compat_entries = vec![
+        ProviderModelEntry {
+            id: "kimi-k2.5".into(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: Vec::new(),
+            supported_endpoints: vec![ModelEndpointKind::ChatCompletions],
+            provenance: CapabilityProvenance::Unknown,
+            capability_overrides: None,
+        },
+        ProviderModelEntry {
+            id: "deepseek-v4".into(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: Vec::new(),
+            supported_endpoints: Vec::new(),
+            provenance: CapabilityProvenance::Unknown,
+            capability_overrides: None,
+        },
+        ProviderModelEntry {
+            id: "glm-5".into(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: Vec::new(),
+            supported_endpoints: Vec::new(),
+            provenance: CapabilityProvenance::Unknown,
+            capability_overrides: None,
+        },
+        ProviderModelEntry {
+            id: "minimax-m4".into(),
+            display_name: None,
+            source: ProviderModelSource::Upstream,
+            detected_capabilities: Vec::new(),
+            supported_endpoints: Vec::new(),
+            provenance: CapabilityProvenance::Unknown,
+            capability_overrides: None,
+        },
+    ];
+    let ds_models_json_before = serde_json::to_string(&raw_ds_entries).unwrap();
+    let compat_models_json_before = serde_json::to_string(&raw_compat_entries).unwrap();
+    assert!(!ds_models_json_before.contains("public_catalog"));
+    assert!(!compat_models_json_before.contains("public_catalog"));
+
+    db.test_connection()
+        .execute(
+            "UPDATE ai_providers SET models_json = ?2 WHERE id = ?1",
+            rusqlite::params![ds_id, ds_models_json_before],
+        )
+        .unwrap();
+    db.test_connection()
+        .execute(
+            "UPDATE ai_providers SET models_json = ?2 WHERE id = ?1",
+            rusqlite::params![compat_id, compat_models_json_before],
+        )
+        .unwrap();
+
+    let query_models_json = |pid: &str| -> String {
+        db.test_connection()
+            .query_row(
+                "SELECT models_json FROM ai_providers WHERE id = ?1",
+                [pid],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+
+    // 读取快照：验证内置目录元信息、模型能力叠加与 JSON 无重复字段往返
+    let snap = read_registry_snapshot(&db).unwrap();
+    let builtin = builtin_public_model_catalog();
+    assert_eq!(snap.model_catalog_meta, builtin.meta());
+    assert_eq!(snap.model_catalog_meta.source, "models.dev");
+    assert!(!snap.model_catalog_meta.is_synced);
+    assert!(snap.model_catalog_meta.model_count >= 200);
+
+    let snap_encoded = serde_json::to_string(&snap).unwrap();
+    let snap_decoded: RegistrySnapshot =
+        serde_json::from_str(&snap_encoded).expect("RegistrySnapshot 序列化不得产生重复 models 键");
+    assert_eq!(snap_decoded, snap);
+
+    let ds_view = snap
+        .providers
+        .iter()
+        .find(|p| p.record.id == ds_id)
+        .unwrap();
+    let qwen_vl_max = ds_view
+        .models
+        .iter()
+        .find(|m| m.id == "qwen-vl-max")
+        .unwrap();
+    assert!(matches!(
+        qwen_vl_max.provenance,
+        ModelViewProvenance::PublicCatalog | ModelViewProvenance::HeuristicRule
+    ));
+    assert!(
+        qwen_vl_max
+            .detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+    assert!(
+        qwen_vl_max
+            .detected_capabilities
+            .contains(&ModelCapability::Chat)
+    );
+    assert_eq!(qwen_vl_max.maker.as_deref(), Some("Qwen"));
+    assert!(qwen_vl_max.supported_endpoints.is_empty());
+
+    let qwen35 = ds_view
+        .models
+        .iter()
+        .find(|m| m.id == "qwen3.5-plus")
+        .unwrap();
+    assert_eq!(qwen35.provenance, ModelViewProvenance::PublicCatalog);
+    assert!(
+        qwen35
+            .detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+    assert!(
+        qwen35
+            .detected_capabilities
+            .contains(&ModelCapability::ToolUse)
+    );
+    assert_eq!(qwen35.maker.as_deref(), Some("Qwen"));
+    assert!(qwen35.family.is_some());
+    assert!(qwen35.release_date.is_some());
+    // ③ supported_endpoints 绝不被公开目录篡改
+    assert_eq!(
+        qwen35.supported_endpoints,
+        vec![ModelEndpointKind::ChatCompletions]
+    );
+
+    let compat_view = snap
+        .providers
+        .iter()
+        .find(|p| p.record.id == compat_id)
+        .unwrap();
+
+    let kimi = compat_view
+        .models
+        .iter()
+        .find(|m| m.id == "kimi-k2.5")
+        .unwrap();
+    assert_eq!(kimi.provenance, ModelViewProvenance::PublicCatalog);
+    assert!(
+        kimi.detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+    assert_eq!(kimi.maker.as_deref(), Some("Kimi"));
+    assert!(kimi.family.is_some());
+    assert!(kimi.release_date.is_some());
+    assert_eq!(
+        kimi.supported_endpoints,
+        vec![ModelEndpointKind::ChatCompletions]
+    );
+
+    let dsv4 = compat_view
+        .models
+        .iter()
+        .find(|m| m.id == "deepseek-v4")
+        .unwrap();
+    assert!(matches!(
+        dsv4.provenance,
+        ModelViewProvenance::PublicCatalog | ModelViewProvenance::HeuristicRule
+    ));
+    assert!(dsv4.detected_capabilities.contains(&ModelCapability::Chat));
+    assert_eq!(dsv4.maker.as_deref(), Some("DeepSeek"));
+    assert!(dsv4.supported_endpoints.is_empty());
+
+    let glm5 = compat_view.models.iter().find(|m| m.id == "glm-5").unwrap();
+    assert_eq!(glm5.provenance, ModelViewProvenance::PublicCatalog);
+    assert!(glm5.detected_capabilities.contains(&ModelCapability::Chat));
+    assert!(
+        glm5.detected_capabilities
+            .contains(&ModelCapability::ToolUse)
+    );
+    assert_eq!(glm5.maker.as_deref(), Some("智谱"));
+    assert!(glm5.family.is_some());
+    assert!(glm5.release_date.is_some());
+    assert!(glm5.supported_endpoints.is_empty());
+
+    let mm4 = compat_view
+        .models
+        .iter()
+        .find(|m| m.id == "minimax-m4")
+        .unwrap();
+    assert_eq!(mm4.provenance, ModelViewProvenance::PublicCatalog);
+    assert!(mm4.detected_capabilities.contains(&ModelCapability::Vision));
+    assert_eq!(mm4.maker.as_deref(), Some("MiniMax"));
+    assert!(mm4.family.is_some());
+    assert!(mm4.release_date.is_some());
+    assert!(mm4.supported_endpoints.is_empty());
+
+    // 铁证：读取快照（及 update_provider）后 SQLite ai_providers.models_json 逐字节未变！
+    assert_eq!(query_models_json(&ds_id), ds_models_json_before);
+    assert_eq!(query_models_json(&compat_id), compat_models_json_before);
+
+    let upd_ds = update_provider(
+        &db,
+        &ds_id,
+        UpdateProviderInput {
+            name: "百炼主账号（改名）".into(),
+            protocol: ProviderProtocolFamily::DashScope,
+            vendor_id: Some("dashscope".into()),
+            region_id: Some("cn_beijing".into()),
+            gateway_preset: None,
+            enabled: true,
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            key_action: KeyAction::Keep {},
+            expected_registry_revision: snap.registry_revision,
+        },
+        1_700_000_002_000,
+    )
+    .unwrap();
+    assert_eq!(
+        upd_ds
+            .data
+            .models
+            .iter()
+            .find(|m| m.id == "qwen3.5-plus")
+            .unwrap()
+            .provenance,
+        ModelViewProvenance::PublicCatalog
+    );
+    assert_eq!(
+        query_models_json(&ds_id),
+        ds_models_json_before,
+        "update_provider 绝不能把叠加后的视图回写进 SQLite models_json"
+    );
+
+    // ② 用户手工设置 capability_overrides 时始终最高优先，且 SQLite 仍只存合法 ProviderModelEntry
+    let ov_res = upsert_provider_model(
+        &db,
+        &compat_id,
+        "kimi-k2.5",
+        UpsertProviderModelInput {
+            display_name: Some("手改纯文本 Kimi".into()),
+            capability_overrides: Some(vec![ModelCapability::Chat]),
+            expected_registry_revision: upd_ds.registry_revision,
+        },
+        1_700_000_003_000,
+    )
+    .unwrap();
+    assert_eq!(
+        ov_res.data.capability_overrides,
+        Some(vec![ModelCapability::Chat])
+    );
+    let snap_after_ov = read_registry_snapshot(&db).unwrap();
+    let kimi_ov = snap_after_ov
+        .providers
+        .iter()
+        .find(|p| p.record.id == compat_id)
+        .unwrap()
+        .models
+        .iter()
+        .find(|m| m.id == "kimi-k2.5")
+        .unwrap();
+    assert_eq!(kimi_ov.provenance, ModelViewProvenance::UserOverride);
+    assert_eq!(kimi_ov.effective_capabilities(), &[ModelCapability::Chat]);
+    assert_eq!(
+        kimi_ov.capability_overrides,
+        Some(vec![ModelCapability::Chat])
+    );
+    assert_eq!(kimi_ov.display_name.as_deref(), Some("手改纯文本 Kimi"));
+    assert_eq!(
+        kimi_ov.supported_endpoints,
+        vec![ModelEndpointKind::ChatCompletions]
+    );
+    let stored_after_ov = query_models_json(&compat_id);
+    assert!(!stored_after_ov.contains("public_catalog"));
+    assert!(!stored_after_ov.contains("\"maker\""));
+    assert!(!stored_after_ov.contains("\"family\""));
+    let parsed_entries: Vec<ProviderModelEntry> = serde_json::from_str(&stored_after_ov)
+        .expect("models_json 必须始终兼容旧版 ProviderModelEntry");
+    assert_eq!(parsed_entries.len(), 4);
+
+    // merge_provider_models 写库路径同样只存原始 ProviderModelEntry，返回视图动态叠加
+    let compat_rec = read_provider_record(&db, &compat_id).unwrap().unwrap();
+    let merged = merge_provider_models(
+        &db,
+        &compat_id,
+        &compat_rec.binding_scope,
+        compat_rec.key_revision,
+        &raw_compat_entries,
+        false,
+        1_700_000_004_000,
+    )
+    .unwrap();
+    assert_eq!(
+        merged
+            .data
+            .models
+            .iter()
+            .find(|m| m.id == "glm-5")
+            .unwrap()
+            .provenance,
+        ModelViewProvenance::PublicCatalog
+    );
+    let stored_after_merge = query_models_json(&compat_id);
+    assert!(!stored_after_merge.contains("public_catalog"));
+    assert!(!stored_after_merge.contains("\"maker\""));
+    let _: Vec<ProviderModelEntry> = serde_json::from_str(&stored_after_merge).unwrap();
+
+    // ④ 活跃目录替换钩子：旧日期 / 同日期 / 非法日期均回退较新的内置快照；严格更新日期才生效
+    let make_synced = |generated_at: &str| {
+        let mut custom_models = BTreeMap::new();
+        custom_models.insert(
+            "deepseek-v4".to_owned(),
+            CatalogModelRecord {
+                n: Some("DeepSeek V4 Synced".to_owned()),
+                f: Some("deepseek-v4".to_owned()),
+                r: Some("2027-01-10".to_owned()),
+                c: vec![
+                    ModelCapability::Chat,
+                    ModelCapability::ToolUse,
+                    ModelCapability::Vision,
+                ],
+                ctx: Some(262_144),
+                p: BTreeMap::new(),
+            },
+        );
+        PublicModelCatalog::from_snapshot(
+            PublicModelCatalogSnapshot {
+                source: "models.dev".to_owned(),
+                generated_at: generated_at.to_owned(),
+                models: custom_models,
+            },
+            true,
+        )
+    };
+
+    for non_newer in ["2020-01-01", builtin.generated_at(), "invalid-date"] {
+        set_synced_public_model_catalog(Some(make_synced(non_newer)));
+        let active = active_public_model_catalog();
+        assert!(
+            !active.is_synced(),
+            "generated_at={non_newer} 不新于内置快照，必须保留内置快照"
+        );
+        assert_eq!(active.generated_at(), builtin.generated_at());
+    }
+
+    set_synced_public_model_catalog(Some(make_synced("2099-01-01")));
+    let active_newer = active_public_model_catalog();
+    assert!(active_newer.is_synced());
+    assert_eq!(active_newer.generated_at(), "2099-01-01");
+
+    let snap_synced = read_registry_snapshot(&db).unwrap();
+    assert!(snap_synced.model_catalog_meta.is_synced);
+    assert_eq!(snap_synced.model_catalog_meta.generated_at, "2099-01-01");
+    let dsv4_synced = snap_synced
+        .providers
+        .iter()
+        .find(|p| p.record.id == compat_id)
+        .unwrap()
+        .models
+        .iter()
+        .find(|m| m.id == "deepseek-v4")
+        .unwrap();
+    assert_eq!(dsv4_synced.provenance, ModelViewProvenance::PublicCatalog);
+    assert!(
+        dsv4_synced
+            .detected_capabilities
+            .contains(&ModelCapability::Vision)
+    );
+    assert_eq!(dsv4_synced.context_window, Some(262_144));
+    assert_eq!(query_models_json(&compat_id), stored_after_merge);
+
+    set_synced_public_model_catalog(None);
+    assert!(!active_public_model_catalog().is_synced());
+}
+
+#[test]
+fn local_gateway_magpie_and_one_api_enrich_coarse_chat_with_vision_while_ollama_remains_authoritative()
+ {
+    use moss_ai_protocol::capability::{
+        ModelEndpointKind, parse_compat_model_entry, parse_ollama_show_capabilities,
+    };
+    use moss_ai_protocol::model_catalog::ModelViewProvenance;
+
+    let coarse_kimi =
+        parse_compat_model_entry(&json!({"id": "kimi-k2.6", "sub_type": "chat"}), false)
+            .expect("解析 kimi-k2.6 粗粒度 chat 成功");
+    let coarse_qwen35 =
+        parse_compat_model_entry(&json!({"id": "qwen3.5-plus", "sub_type": "chat"}), false)
+            .expect("解析 qwen3.5-plus 粗粒度 chat 成功");
+    for entry in [&coarse_kimi, &coarse_qwen35] {
+        assert_eq!(entry.provenance, CapabilityProvenance::UpstreamMetadata);
+        assert!(entry.detected_capabilities.contains(&ModelCapability::Chat));
+        assert!(
+            entry
+                .detected_capabilities
+                .contains(&ModelCapability::ToolUse),
+            "{} 启发式阶段已补 ToolUse（caps.len() > 1）",
+            entry.id
+        );
+        assert!(
+            !entry
+                .detected_capabilities
+                .contains(&ModelCapability::Vision),
+            "{} 原始粗粒度条目尚未含 Vision",
+            entry.id
+        );
+    }
+
+    let ollama_show_qwen35 = parse_ollama_show_capabilities(
+        "qwen3.5-plus",
+        &json!({"capabilities": ["completion", "tools"]}),
+    );
+    assert_eq!(
+        ollama_show_qwen35.provenance,
+        CapabilityProvenance::UpstreamMetadata
+    );
+    assert_eq!(
+        ollama_show_qwen35.detected_capabilities,
+        vec![ModelCapability::Chat, ModelCapability::ToolUse]
+    );
+
+    let db = open_db();
+    let magpie = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "本机 Magpie".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: Some(LocalGatewayPreset::Magpie),
+            enabled: true,
+            base_url: "http://127.0.0.1:3425/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: None,
+            expected_registry_revision: 0,
+        },
+        1_700_000_010_000,
+    )
+    .unwrap();
+    let one_api = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "本机 One-API".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: Some(LocalGatewayPreset::OneApi),
+            enabled: true,
+            base_url: "http://127.0.0.1:3000/v1".into(),
+            key_requirement: KeyRequirement::Required,
+            api_key: Some("sk-one-1".into()),
+            expected_registry_revision: magpie.registry_revision,
+        },
+        1_700_000_011_000,
+    )
+    .unwrap();
+    let ollama = create_provider(
+        &db,
+        CreateProviderInput {
+            name: "本机 Ollama".into(),
+            protocol: ProviderProtocolFamily::LocalGateway,
+            vendor_id: None,
+            region_id: None,
+            gateway_preset: Some(LocalGatewayPreset::Ollama),
+            enabled: true,
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            key_requirement: KeyRequirement::Optional,
+            api_key: None,
+            expected_registry_revision: one_api.registry_revision,
+        },
+        1_700_000_012_000,
+    )
+    .unwrap();
+
+    let magpie_id = magpie.data.record.id.clone();
+    let one_api_id = one_api.data.record.id.clone();
+    let ollama_id = ollama.data.record.id.clone();
+
+    let coarse_pair = [coarse_kimi, coarse_qwen35];
+    let magpie_merged = merge_provider_models(
+        &db,
+        &magpie_id,
+        &magpie.data.record.binding_scope,
+        magpie.data.record.key_revision,
+        &coarse_pair,
+        false,
+        1_700_000_013_000,
+    )
+    .unwrap();
+    let one_api_merged = merge_provider_models(
+        &db,
+        &one_api_id,
+        &one_api.data.record.binding_scope,
+        one_api.data.record.key_revision,
+        &coarse_pair,
+        false,
+        1_700_000_014_000,
+    )
+    .unwrap();
+    let ollama_merged = merge_provider_models(
+        &db,
+        &ollama_id,
+        &ollama.data.record.binding_scope,
+        ollama.data.record.key_revision,
+        &[ollama_show_qwen35],
+        false,
+        1_700_000_015_000,
+    )
+    .unwrap();
+
+    let snap = read_registry_snapshot(&db).unwrap();
+    for (label, view) in [
+        ("magpie_merge", &magpie_merged.data),
+        ("one_api_merge", &one_api_merged.data),
+        (
+            "magpie_snap",
+            snap.providers
+                .iter()
+                .find(|p| p.record.id == magpie_id)
+                .unwrap(),
+        ),
+        (
+            "one_api_snap",
+            snap.providers
+                .iter()
+                .find(|p| p.record.id == one_api_id)
+                .unwrap(),
+        ),
+    ] {
+        for model_id in ["kimi-k2.6", "qwen3.5-plus"] {
+            let m = view
+                .models
+                .iter()
+                .find(|item| item.id == model_id)
+                .unwrap_or_else(|| panic!("{label} missing {model_id}"));
+            assert_eq!(
+                m.provenance,
+                ModelViewProvenance::PublicCatalog,
+                "{label}/{model_id}"
+            );
+            assert!(
+                m.detected_capabilities.contains(&ModelCapability::Vision),
+                "{label}/{model_id} 应由公开目录补齐 Vision: {:?}",
+                m.detected_capabilities
+            );
+            assert!(
+                m.detected_capabilities.contains(&ModelCapability::ToolUse),
+                "{label}/{model_id}"
+            );
+            assert_eq!(
+                m.supported_endpoints,
+                vec![ModelEndpointKind::ChatCompletions],
+                "{label}/{model_id} 端点不得被篡改"
+            );
+        }
+    }
+
+    for (label, view) in [
+        ("ollama_merge", &ollama_merged.data),
+        (
+            "ollama_snap",
+            snap.providers
+                .iter()
+                .find(|p| p.record.id == ollama_id)
+                .unwrap(),
+        ),
+    ] {
+        let m = view
+            .models
+            .iter()
+            .find(|item| item.id == "qwen3.5-plus")
+            .unwrap();
+        assert_eq!(
+            m.provenance,
+            ModelViewProvenance::UpstreamMetadata,
+            "{label} Ollama /api/show 权威元数据不得被公开目录覆盖"
+        );
+        assert_eq!(
+            m.detected_capabilities,
+            vec![ModelCapability::Chat, ModelCapability::ToolUse],
+            "{label} Ollama 本地纯文本量化版不得被强加 Vision"
+        );
+    }
+
+    for pid in [&magpie_id, &one_api_id, &ollama_id] {
+        let raw_json: String = db
+            .test_connection()
+            .query_row(
+                "SELECT models_json FROM ai_providers WHERE id = ?1",
+                [pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!raw_json.contains("public_catalog"));
+        assert!(!raw_json.contains("\"vision\""));
+    }
 }

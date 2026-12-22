@@ -4219,3 +4219,199 @@ fn http_ai_providers_expose_safe_key_hint_omit_when_cleared_and_remain_untraced(
     }
     assert!(saw_ctrl);
 }
+
+#[test]
+fn http_get_ai_providers_exposes_model_catalog_meta_and_enriched_model_views_without_mutating_sqlite()
+ {
+    let stub = StubHttpServer::start(|_| {
+        let body = json!({
+            "object": "list",
+            "data": [
+                {"id": "qwen-vl-max"},
+                {"id": "kimi-k2.5"},
+                {"id": "deepseek-v4"},
+                {"id": "glm-5"},
+                {"id": "minimax-m4"}
+            ]
+        })
+        .to_string();
+        (
+            200,
+            "application/json".into(),
+            body.into_bytes(),
+            std::time::Duration::ZERO,
+        )
+    });
+    let (_dir, service) = build_test_service();
+
+    // 1) 未初始化快照同样包含内置公开能力目录元信息 model_catalog_meta
+    let (st_init, init_snap) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_init, 200, "{init_snap}");
+    let meta = &init_snap["result"]["model_catalog_meta"];
+    assert_eq!(meta["source"], "models.dev");
+    assert_eq!(meta["is_synced"], false);
+    assert!(meta["model_count"].as_u64().unwrap_or(0) >= 200);
+    assert!(meta["generated_at"].as_str().is_some_and(|s| s.len() >= 10));
+
+    // 2) 创建本机聚合网关并刷新无能力字段的 /v1/models 响应
+    let (st_create, created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "本机兼容聚合网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "one_api",
+            "enabled": true,
+            "base_url": format!("{}/v1", stub.base_url),
+            "key_requirement": "required",
+            "api_key": "local-test-token",
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_create, 200, "{created}");
+    let pid = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+
+    let (st_ref, refreshed) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{pid}/models/refresh"),
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ref, 200, "{refreshed}");
+    let rev_after_refresh = refreshed["result"]["registry_revision"].as_u64().unwrap();
+
+    // 3) GET /api/ai/providers 返回 model_catalog_meta 与叠加后的 models[].maker / provenance / 能力 / 发布日期
+    let (st_get, snap) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_get, 200, "{snap}");
+    assert_eq!(snap["result"]["model_catalog_meta"]["source"], "models.dev");
+    let models = snap["result"]["providers"][0]["models"]
+        .as_array()
+        .expect("models array");
+    assert_eq!(models.len(), 5);
+
+    let find_model = |id: &str| -> &Value {
+        models
+            .iter()
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("missing model {id}: {models:?}"))
+    };
+
+    let qwen_vl = find_model("qwen-vl-max");
+    assert_eq!(qwen_vl["maker"], "Qwen");
+    assert!(matches!(
+        qwen_vl["provenance"].as_str(),
+        Some("public_catalog" | "heuristic_rule")
+    ));
+    assert!(
+        qwen_vl["detected_capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("vision"))
+    );
+
+    let kimi = find_model("kimi-k2.5");
+    assert_eq!(kimi["maker"], "Kimi");
+    assert_eq!(kimi["provenance"], "public_catalog");
+    assert!(
+        kimi["detected_capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("vision"))
+    );
+    assert!(kimi["family"].as_str().is_some());
+    assert!(kimi["release_date"].as_str().is_some());
+
+    let dsv4 = find_model("deepseek-v4");
+    assert_eq!(dsv4["maker"], "DeepSeek");
+    assert!(matches!(
+        dsv4["provenance"].as_str(),
+        Some("public_catalog" | "heuristic_rule")
+    ));
+    assert!(
+        dsv4["detected_capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("chat"))
+    );
+
+    let glm5 = find_model("glm-5");
+    assert_eq!(glm5["maker"], "智谱");
+    assert_eq!(glm5["provenance"], "public_catalog");
+    assert!(glm5["family"].as_str().is_some());
+
+    let mm4 = find_model("minimax-m4");
+    assert_eq!(mm4["maker"], "MiniMax");
+    assert_eq!(mm4["provenance"], "public_catalog");
+    assert!(
+        mm4["detected_capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("vision"))
+    );
+
+    // 4) 用户手工覆写能力优先，且 SQLite models_json 绝不写入 public_catalog 或展示附加字段
+    let (st_ov, ov_body) = service.dispatch_json(
+        "PUT",
+        &format!("/api/ai/providers/{pid}/models/kimi-k2.5"),
+        &json!({
+            "capability_overrides": ["chat"],
+            "expected_registry_revision": rev_after_refresh
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ov, 200, "{ov_body}");
+
+    let (st_get2, snap2) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_get2, 200, "{snap2}");
+    let kimi_after = snap2["result"]["providers"][0]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "kimi-k2.5")
+        .unwrap();
+    assert_eq!(kimi_after["provenance"], "user_override");
+    assert_eq!(kimi_after["capability_overrides"], json!(["chat"]));
+    assert_eq!(kimi_after["maker"], "Kimi");
+
+    let raw_models_json: String = {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.test_query_strings(&format!(
+            "SELECT models_json FROM ai_providers WHERE id = '{pid}'"
+        ))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+    };
+    for forbidden in [
+        "public_catalog",
+        "\"maker\"",
+        "\"family\"",
+        "\"release_date\"",
+        "\"context_window\"",
+    ] {
+        assert!(
+            !raw_models_json.contains(forbidden),
+            "SQLite models_json 不得落盘视图附加字段 {forbidden}: {raw_models_json}"
+        );
+    }
+    let _: Vec<moss_ai_protocol::capability::ProviderModelEntry> =
+        serde_json::from_str(&raw_models_json)
+            .expect("SQLite models_json 必须始终保持原始 ProviderModelEntry 格式");
+}

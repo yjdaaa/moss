@@ -7,6 +7,7 @@ use moss_ai_protocol::catalog::{
     infer_vendor_and_region, requires_no_token_plan_for, validate_slot_admission,
     validate_vendor_region_for_provider,
 };
+use moss_ai_protocol::model_catalog::{PublicModelCatalog, enrich_provider_model_for_view};
 use moss_ai_protocol::registry::{
     CredentialBindingScope, KeyRequirement, LocalGatewayPreset, MAX_MODELS_PER_PROVIDER,
     MAX_PROVIDERS, ModelProviderRecord, ModelSlotKind, ProviderProtocolFamily,
@@ -23,10 +24,11 @@ use super::{
     AI_REGISTRY_SCHEMA_VERSION, ALL_SLOT_KINDS, CreateProviderInput, KeyAction,
     PROVIDER_SECRET_PREFIX, ProviderRegistryError, RegistryMetaState, RegistryMutationResult,
     RegistryProviderView, RegistrySnapshot, UpdateProviderInput, UpsertProviderModelInput,
-    compute_key_hint, generate_random_hex, normalize_manual_model_entry, parse_auth_header_scheme,
-    parse_gateway_preset, parse_key_requirement, parse_protocol, parse_slot_kind,
-    provider_api_key_secret_name, provider_binding_scope_secret_name, serialize_enum_str,
-    validate_and_normalize_slot_extras, validate_api_key,
+    active_public_model_catalog, compute_key_hint, generate_random_hex,
+    normalize_manual_model_entry, parse_auth_header_scheme, parse_gateway_preset,
+    parse_key_requirement, parse_protocol, parse_slot_kind, provider_api_key_secret_name,
+    provider_binding_scope_secret_name, serialize_enum_str, validate_and_normalize_slot_extras,
+    validate_api_key,
 };
 
 pub(crate) fn begin_immediate(db: &RuntimeDb) -> Result<Transaction<'_>, ProviderRegistryError> {
@@ -548,15 +550,30 @@ fn validate_provider_fields(
 
 fn build_provider_view_conn(
     conn: &rusqlite::Connection,
-    record: ModelProviderRecord,
+    mut record: ModelProviderRecord,
+    catalog: &PublicModelCatalog,
 ) -> Result<RegistryProviderView, ProviderRegistryError> {
     let key_hint = match get_secret_conn(conn, &provider_api_key_secret_name(&record.id))? {
         Some(secret) => compute_key_hint(record.protocol, &secret),
         None => None,
     };
     let has_key = key_hint.is_some();
+    let raw_models = std::mem::take(&mut record.models);
+    let models = raw_models
+        .iter()
+        .map(|entry| {
+            enrich_provider_model_for_view(
+                entry,
+                record.protocol,
+                record.gateway_preset,
+                record.vendor_id.as_deref(),
+                catalog,
+            )
+        })
+        .collect();
     Ok(RegistryProviderView {
         record,
+        models,
         has_key,
         key_hint,
     })
@@ -572,13 +589,14 @@ pub fn read_provider_record(
     Ok(all.into_iter().find(|p| p.id == provider_id))
 }
 
-/// 读取面向桌面主窗口的完整账本快照（零密钥明文，仅在已存密钥时附带只读头尾提示 `key_hint`）。
+/// 读取面向桌面主窗口的完整账本快照（零密钥明文，仅在已存密钥时附带只读头尾提示 `key_hint`，并在视图层动态叠加公开模型能力目录）。
 pub fn read_registry_snapshot(db: &RuntimeDb) -> Result<RegistrySnapshot, ProviderRegistryError> {
     let meta = evaluate_registry_lifecycle(db)?;
+    let catalog = active_public_model_catalog();
     let providers_raw = load_all_providers_conn(&db.connection)?;
     let mut providers = Vec::with_capacity(providers_raw.len());
     for record in providers_raw {
-        providers.push(build_provider_view_conn(&db.connection, record)?);
+        providers.push(build_provider_view_conn(&db.connection, record, &catalog)?);
     }
     let slots_raw = load_all_slots_conn(&db.connection)?;
     let mut slots = BTreeMap::new();
@@ -594,6 +612,7 @@ pub fn read_registry_snapshot(db: &RuntimeDb) -> Result<RegistrySnapshot, Provid
         initialized: meta.initialized,
         registry_revision: meta.registry_revision,
         lifecycle: meta.lifecycle,
+        model_catalog_meta: catalog.meta(),
         providers,
         slots,
     })
@@ -755,7 +774,8 @@ pub fn create_provider(
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
     };
-    let view = build_provider_view_conn(&tx, record)?;
+    let catalog = active_public_model_catalog();
+    let view = build_provider_view_conn(&tx, record, &catalog)?;
     tx.commit()?;
     Ok(RegistryMutationResult {
         registry_revision: next_revision,
@@ -884,7 +904,8 @@ pub fn update_provider(
         created_at_ms: prev.created_at_ms,
         updated_at_ms: now_ms,
     };
-    let view = build_provider_view_conn(&tx, record)?;
+    let catalog = active_public_model_catalog();
+    let view = build_provider_view_conn(&tx, record, &catalog)?;
     tx.commit()?;
     Ok(RegistryMutationResult {
         registry_revision: next_revision,
@@ -1023,7 +1044,8 @@ pub fn merge_provider_models(
     )?;
     record.models = merged;
     record.updated_at_ms = now_ms;
-    let view = build_provider_view_conn(&tx, record)?;
+    let catalog = active_public_model_catalog();
+    let view = build_provider_view_conn(&tx, record, &catalog)?;
     tx.commit()?;
     Ok(RegistryMutationResult {
         registry_revision: next_revision,

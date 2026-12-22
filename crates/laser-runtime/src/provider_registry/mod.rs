@@ -12,9 +12,12 @@ mod verify;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use moss_ai_protocol::capability::{CapabilityProvenance, ModelCapability, ProviderModelEntry};
+use moss_ai_protocol::model_catalog::{
+    ProviderModelView, PublicModelCatalog, PublicModelCatalogMeta, builtin_public_model_catalog,
+};
 use moss_ai_protocol::registry::{
     AuthHeaderScheme, KeyRequirement, LocalGatewayPreset, ModelProviderRecord, ModelSlotKind,
     ProviderProtocolFamily, RegistryLifecycleState, SlotBinding, SlotExtras,
@@ -411,11 +414,13 @@ fn default_true() -> bool {
     true
 }
 
-/// 面向前端的单条供应商视图（严格不含任何明文密钥，仅含 `has_key`、`key_revision` 与只读头尾提示 `key_hint`）。
+/// 面向前端的单条供应商视图（严格不含任何明文密钥，仅含 `has_key`、`key_revision`、只读头尾提示 `key_hint` 与叠加公开能力目录后的 `models`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistryProviderView {
     #[serde(flatten)]
     pub record: ModelProviderRecord,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ProviderModelView>,
     pub has_key: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_hint: Option<String>,
@@ -494,8 +499,79 @@ pub struct RegistrySnapshot {
     pub initialized: bool,
     pub registry_revision: u64,
     pub lifecycle: RegistryLifecycleState,
+    pub model_catalog_meta: PublicModelCatalogMeta,
     pub providers: Vec<RegistryProviderView>,
     pub slots: BTreeMap<String, SlotBinding>,
+}
+
+fn builtin_public_model_catalog_arc() -> &'static Arc<PublicModelCatalog> {
+    static BUILTIN_ARC: OnceLock<Arc<PublicModelCatalog>> = OnceLock::new();
+    BUILTIN_ARC.get_or_init(|| Arc::new(builtin_public_model_catalog().clone()))
+}
+
+fn synced_public_model_catalog_slot() -> &'static RwLock<Option<Arc<PublicModelCatalog>>> {
+    static SYNCED_SLOT: OnceLock<RwLock<Option<Arc<PublicModelCatalog>>>> = OnceLock::new();
+    SYNCED_SLOT.get_or_init(|| RwLock::new(None))
+}
+
+fn has_valid_iso_date_prefix(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    if b.len() < 10
+        || !b[0..4].iter().all(u8::is_ascii_digit)
+        || b[4] != b'-'
+        || !b[5..7].iter().all(u8::is_ascii_digit)
+        || b[7] != b'-'
+        || !b[8..10].iter().all(u8::is_ascii_digit)
+        || raw.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let month = (b[5] - b'0') * 10 + (b[6] - b'0');
+    let day = (b[8] - b'0') * 10 + (b[9] - b'0');
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return false;
+    }
+    if b.len() > 10 && !matches!(b[10], b'T' | b' ') {
+        return false;
+    }
+    true
+}
+
+fn is_generated_at_newer(candidate: &str, baseline: &str) -> bool {
+    let cand = candidate.trim();
+    let base = baseline.trim();
+    if !has_valid_iso_date_prefix(cand) || !has_valid_iso_date_prefix(base) {
+        return false;
+    }
+    cand > base
+}
+
+/// 返回当前全局活跃的公开模型能力目录（默认返回随二进制内置的 `builtin_public_model_catalog()` 快照）。
+pub fn active_public_model_catalog() -> Arc<PublicModelCatalog> {
+    let guard = synced_public_model_catalog_slot()
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(synced) = guard.as_ref() {
+        return Arc::clone(synced);
+    }
+    Arc::clone(builtin_public_model_catalog_arc())
+}
+
+/// 更新或清除在线同步的公开模型能力目录（供第 2 批在线同步直接复用）：
+/// 仅当同步版本 `generated_at` 新于内置快照时优先使用，否则继续用较新的内置快照。
+pub fn set_synced_public_model_catalog(catalog: Option<PublicModelCatalog>) {
+    let builtin_date = builtin_public_model_catalog().generated_at();
+    let next = catalog.and_then(|cat| {
+        if is_generated_at_newer(cat.generated_at(), builtin_date) {
+            Some(Arc::new(cat))
+        } else {
+            None
+        }
+    });
+    let mut guard = synced_public_model_catalog_slot()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = next;
 }
 
 /// 内部元信息状态（由 `evaluate_registry_lifecycle` 返回）。

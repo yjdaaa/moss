@@ -136,13 +136,191 @@ fn supports_transcriptions(base: &str) -> bool {
         && crate::url::validate_http_audio_model(base).is_ok()
 }
 
-fn strip_tag_suffix(lower: &str) -> &str {
+pub(crate) fn strip_tag_suffix(lower: &str) -> &str {
     for tag in [":free", ":online", ":latest", ":beta", ":extended"] {
         if let Some(stripped) = lower.strip_suffix(tag) {
             return stripped;
         }
     }
     lower
+}
+
+fn has_keyword_segment(base: &str, kw: &str) -> bool {
+    base.split(['-', '_', '.', '/']).any(|seg| seg == kw)
+}
+
+const NON_CHAT_SPECIALTY_SEGMENTS: &[&str] = &[
+    "image",
+    "video",
+    "t2v",
+    "i2v",
+    "kf2v",
+    "t2i",
+    "i2i",
+    "r2v",
+    "v2v",
+    "s2v",
+    "reel",
+    "canvas",
+    "hailuo",
+    "seedance",
+    "seedream",
+    "seededit",
+    "edit",
+    "audio",
+    "tts",
+    "asr",
+    "speech",
+    "transcribe",
+    "music",
+    "voice",
+    "embed",
+    "embedding",
+    "embeddings",
+    "rerank",
+    "reranker",
+    "moderation",
+    "guard",
+    "safeguard",
+];
+
+fn has_non_chat_specialty_segment(base: &str) -> bool {
+    base.split(['-', '_', '.', '/'])
+        .any(|seg| NON_CHAT_SPECIALTY_SEGMENTS.contains(&seg))
+        || base.contains("imageedit")
+        || base.contains("embed")
+        || base.contains("rerank")
+        || base.contains("moderation")
+        || base.contains("transcribe")
+}
+
+/// 判断裸模型 ID 是否属于视频或音乐生成模型（前置排除，防误判为对话/生图）。
+pub(crate) fn is_video_or_music_model(base: &str) -> bool {
+    let is_video = base == "sora"
+        || base.starts_with("sora-")
+        || base.starts_with("sora2")
+        || base == "veo"
+        || base.starts_with("veo-")
+        || base.starts_with("veo2")
+        || base.starts_with("veo3")
+        || base == "kling"
+        || base.starts_with("kling-")
+        || base.starts_with("kling_")
+        || has_keyword_segment(base, "t2v")
+        || has_keyword_segment(base, "i2v")
+        || has_keyword_segment(base, "kf2v")
+        || has_keyword_segment(base, "r2v")
+        || has_keyword_segment(base, "v2v")
+        || has_keyword_segment(base, "s2v")
+        || has_keyword_segment(base, "seedance")
+        || has_keyword_segment(base, "hailuo")
+        || has_keyword_segment(base, "reel")
+        || has_keyword_segment(base, "video")
+        || ((base.starts_with("wan") || base.starts_with("wanx")) && base.contains("video"))
+        || base.starts_with("grok-imagine-video")
+        || base.starts_with("doubao-seedance")
+        || base.starts_with("minimax-hailuo")
+        || base.starts_with("nova-reel")
+        || base.starts_with("seedance")
+        || base.starts_with("hailuo")
+        || base == "vidu"
+        || base.starts_with("vidu-")
+        || base.starts_with("runway-")
+        || base.starts_with("pika-")
+        || base.starts_with("luma-")
+        || base.starts_with("cogvideo")
+        || base.starts_with("hunyuan-video");
+    if is_video {
+        return true;
+    }
+
+    base == "suno"
+        || base.starts_with("suno-")
+        || base.starts_with("suno_")
+        || base == "udio"
+        || base.starts_with("udio-")
+        || base.starts_with("musicgen")
+        || base.starts_with("lyria")
+        || base.starts_with("minimax-music")
+        || base.starts_with("music-0")
+        || base.starts_with("music-1")
+        || base.starts_with("music-2")
+        || has_keyword_segment(base, "music")
+}
+
+/// 判断完整归一化 ID（`full`）或裸 ID（`base`）是否命中非生成/专用排除规则。
+pub(crate) fn is_excluded_non_generative_model_id(full: &str, base: &str) -> bool {
+    full.starts_with("typesafe/jev-")
+        || full == "typesafe/jev"
+        || base.starts_with("jev-")
+        || base == "jev"
+        || is_realtime_omni(base)
+        || base.contains("embed")
+        || base.starts_with("bge-")
+        || base.contains("rerank")
+        || base.contains("moderation")
+        || base.contains("safeguard")
+        || base.contains("prompt-guard")
+        || base.starts_with("llama-guard")
+        || base.starts_with("shieldgemma")
+        || is_video_or_music_model(base)
+}
+
+fn starts_with_prefix_digit(base: &str, prefix: &str) -> bool {
+    base.strip_prefix(prefix)
+        .and_then(|rest| rest.as_bytes().first())
+        .is_some_and(u8::is_ascii_digit)
+}
+
+fn matches_token_prefix(base: &str, token: &str) -> bool {
+    match base.strip_prefix(token) {
+        Some("") => true,
+        Some(rest) => rest.starts_with('-') || rest.starts_with('.') || rest.starts_with('_'),
+        None => false,
+    }
+}
+
+/// 版本无关的泛化已知对话家族兜底：仅对未知新版本补 `Chat`，绝不臆断 `ToolUse`/`Vision`/`Reasoning`。
+fn matches_generalized_chat_family(base: &str) -> bool {
+    if has_non_chat_specialty_segment(base) {
+        return false;
+    }
+    starts_with_prefix_digit(base, "gpt-")
+        || base.starts_with("claude-")
+        || starts_with_prefix_digit(base, "gemini-")
+        || starts_with_prefix_digit(base, "qwen")
+        || matches_token_prefix(base, "qwen-flash")
+        || matches_token_prefix(base, "qwen-long")
+        || matches_token_prefix(base, "qwen-coder")
+        || matches_token_prefix(base, "qwen-math")
+        || matches_token_prefix(base, "qwen-plus")
+        || matches_token_prefix(base, "qwen-turbo")
+        || matches_token_prefix(base, "qwen-max")
+        || base.starts_with("deepseek-")
+        || starts_with_prefix_digit(base, "glm-")
+        || base.starts_with("kimi-")
+        || base.starts_with("moonshot-")
+        || base.starts_with("minimax-")
+        || base.starts_with("abab")
+        || base.starts_with("doubao-")
+        || base.starts_with("grok-")
+        || base.starts_with("step-")
+        || base.starts_with("mimo-")
+        || base.starts_with("hunyuan-")
+        || base.starts_with("ernie-")
+        || starts_with_prefix_digit(base, "llama-")
+        || matches_token_prefix(base, "mistral")
+        || matches_token_prefix(base, "mixtral")
+        || matches_token_prefix(base, "codestral")
+        || matches_token_prefix(base, "pixtral")
+        || base.starts_with("yi-")
+        || base.starts_with("baichuan")
+        || base.starts_with("internlm")
+        || base.starts_with("gemma-")
+        || base.starts_with("phi-")
+        || base.starts_with("nova-")
+        || base.starts_with("command-")
+        || matches_token_prefix(base, "sonar")
 }
 
 /// 第 ② 级：纯函数模型 ID 特征规则。
@@ -172,14 +350,8 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
 
     let base = full.rsplit('/').next().unwrap_or(full);
 
-    // 2) 非生成 / 专用排除模型
-    if base.starts_with("jev-")
-        || is_realtime_omni(base)
-        || base.contains("embed")
-        || base.starts_with("bge-")
-        || base.contains("rerank")
-        || base.contains("moderation")
-    {
+    // 2) 非生成 / 专用排除模型（向量、重排、审核/护栏、实时流、视频、音乐）
+    if is_excluded_non_generative_model_id(full, base) {
         return InferredModelProfile {
             capabilities: Vec::new(),
             endpoints: Vec::new(),
@@ -195,7 +367,10 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
         || base.starts_with("sensevoice")
         || base.starts_with("fun-asr")
         || base.starts_with("paraformer")
+        || base.starts_with("step-asr")
         || (base.starts_with("qwen") && base.contains("asr"))
+        || base.ends_with("-asr")
+        || base.contains("-asr-")
         || base.contains("transcribe")
     {
         push_unique(&mut caps, ModelCapability::Asr);
@@ -307,7 +482,11 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
             provenance: CapabilityProvenance::HeuristicRule,
         };
     }
-    if (base.starts_with("wanx") && base.contains("imageedit")) || base.starts_with("seededit") {
+    if (base.starts_with("wanx") && base.contains("imageedit"))
+        || base.starts_with("seededit")
+        || base.starts_with("doubao-seededit")
+        || (base.starts_with("step-") && has_keyword_segment(base, "edit"))
+    {
         push_unique(&mut caps, ModelCapability::ImageEdit);
         return InferredModelProfile {
             capabilities: caps,
@@ -334,6 +513,10 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
         || base.starts_with("recraft")
         || base.starts_with("jimeng")
         || base.starts_with("seedream")
+        || base.starts_with("doubao-seedream")
+        || base.starts_with("hunyuan-image")
+        || base.starts_with("nova-canvas")
+        || (base.starts_with("grok-") && has_keyword_segment(base, "image"))
         || base.starts_with("wan2.")
         || base.starts_with("wanx")
     {
@@ -380,7 +563,8 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
         || base.starts_with("qwen3")
         || base.starts_with("glm-4.5")
         || base.starts_with("glm-z1")
-        || base.starts_with("doubao-seed")
+        || base == "doubao-seed"
+        || base.starts_with("doubao-seed-")
     {
         matched_known_chat = true;
         caps.extend([
@@ -433,6 +617,13 @@ pub fn infer_from_model_id(raw_id: &str) -> InferredModelProfile {
         matched_known_chat = true;
         push_unique(&mut caps, ModelCapability::Chat);
         push_unique(&mut caps, ModelCapability::Vision);
+        push_unique(&mut eps, ModelEndpointKind::ChatCompletions);
+    }
+
+    // 6) 版本无关泛化已知对话家族兜底：仅补 `Chat`，绝不臆断 `ToolUse`/`Vision`/`Reasoning`
+    if !matched_known_chat && matches_generalized_chat_family(base) {
+        matched_known_chat = true;
+        push_unique(&mut caps, ModelCapability::Chat);
         push_unique(&mut eps, ModelEndpointKind::ChatCompletions);
     }
 

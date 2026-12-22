@@ -1443,4 +1443,22 @@ fn n240_dashscope_image_tts_asr_and_omni_baseline_snapshot() {
         omni_realtime.provenance,
         CapabilityProvenance::HeuristicRule
     );
+
+    // 视频 / 音乐模型前置排除与泛化对话家族仅补 Chat 基线
+    for excluded in ["sora-2", "veo-3", "kling-v2", "suno-v4", "wan2.6-t2v"] {
+        let p = infer_from_model_id(excluded);
+        assert!(p.capabilities.is_empty(), "{excluded}");
+        assert!(p.endpoints.is_empty(), "{excluded}");
+        assert_eq!(p.provenance, CapabilityProvenance::HeuristicRule);
+    }
+    for gen_chat in ["deepseek-v4", "glm-5", "minimax-m4", "qwen4-max"] {
+        let p = infer_from_model_id(gen_chat);
+        assert_eq!(p.capabilities, vec![ModelCapability::Chat], "{gen_chat}");
+        assert_eq!(
+            p.endpoints,
+            vec![ModelEndpointKind::ChatCompletions],
+            "{gen_chat}"
+        );
+        assert_eq!(p.provenance, CapabilityProvenance::HeuristicRule);
+    }
 }
