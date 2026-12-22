@@ -15,6 +15,7 @@ mod preview;
 mod registration;
 mod send_gate;
 mod shapes;
+mod slot_probe;
 mod stop_and_resume;
 mod strict_mode;
 mod system_routes;

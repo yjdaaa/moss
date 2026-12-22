@@ -159,6 +159,9 @@ function KeyManagerDrawerBody({
   const closeBtnRef = useRef(null);
   const flashTimerRef = useRef(null);
   const mountedRef = useRef(true);
+  const providerTestGenRef = useRef(0);
+  const providerTestAbortRef = useRef(null);
+  const [testingProviderId, setTestingProviderId] = useState("");
 
   const isReadonly = Boolean(disabled || forbidden);
   const effectiveAddMode = Boolean(addMode && !isReadonly);
@@ -173,6 +176,10 @@ function KeyManagerDrawerBody({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      providerTestGenRef.current += 1;
+      const ctrl = providerTestAbortRef.current;
+      providerTestAbortRef.current = null;
+      ctrl?.abort();
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
     };
   }, []);
@@ -379,9 +386,33 @@ function KeyManagerDrawerBody({
   };
 
   const handleTestProvider = async (provider) => {
-    if (isReadonly || !protocolSupportsHttpTest(provider.protocol)) return;
-    await runAction(`test-${provider.id}`, async () => {
-      const res = await testAiProvider({ provider_id: provider.id });
+    if (isReadonly || !provider || !protocolSupportsHttpTest(provider.protocol)) return;
+    if (testingProviderId === provider.id) {
+      providerTestGenRef.current += 1;
+      const ctrl = providerTestAbortRef.current;
+      providerTestAbortRef.current = null;
+      ctrl?.abort();
+      setTestingProviderId("");
+      setTestResults((prev) => ({
+        ...prev,
+        [provider.id]: { ok: false, text: "已停止检查" },
+      }));
+      return;
+    }
+    if (!provider.enabled) return;
+    const prevCtrl = providerTestAbortRef.current;
+    const controller = new AbortController();
+    providerTestAbortRef.current = controller;
+    const gen = ++providerTestGenRef.current;
+    setTestingProviderId(provider.id);
+    setErrorMsg("");
+    prevCtrl?.abort();
+    try {
+      const res = await testAiProvider(
+        { provider_id: provider.id },
+        { signal: controller.signal },
+      );
+      if (!mountedRef.current || gen !== providerTestGenRef.current || controller.signal.aborted) return;
       if (!res.ok || !res.data?.success) {
         setTestResults((prev) => ({
           ...prev,
@@ -392,9 +423,17 @@ function KeyManagerDrawerBody({
       const r = res.data.result || {};
       setTestResults((prev) => ({
         ...prev,
-        [provider.id]: { ok: true, text: `${r.message || "连接正常"}（${r.elapsed_ms ?? 0} ms）` },
+        [provider.id]: {
+          ok: true,
+          text: `${r.message || "账号检查通过，未测试具体模型"}（${r.elapsed_ms ?? 0} ms）`,
+        },
       }));
-    });
+    } finally {
+      if (providerTestAbortRef.current === controller && mountedRef.current) {
+        providerTestAbortRef.current = null;
+        setTestingProviderId("");
+      }
+    }
   };
 
   const handleUpdateModelCaps = async (provider, model, nextOverrides) => {
@@ -873,25 +912,29 @@ function KeyManagerDrawerBody({
                           </button>
                         ) : null}
 
-                        {!isReadonly ? (
+                        {!isReadonly && canHttpTest ? (
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm ai-km-action-util"
-                            disabled={Boolean(busyTag) || !canHttpTest || !provider.enabled}
-                            title={
-                              !canHttpTest
-                                ? "该语音协议不支持 HTTP 测连，请在语音中心试听验证"
-                                : provider.protocol === "typesafe"
-                                  ? "会发 1 次最小决策请求（可能产生极少量费用）"
-                                  : "仅发 1 次免费只读校验"
-                            }
+                            disabled={testingProviderId === provider.id
+                              ? false
+                              : (Boolean(busyTag) || !provider.enabled)}
+                            title={testingProviderId === provider.id
+                              ? "停止这次检查"
+                              : "仅发 1 次免费只读请求检查账号与密钥，不测试具体模型"}
                             onClick={() => void handleTestProvider(provider)}
                           >
-                            {busyTag === `test-${provider.id}`
+                            {testingProviderId === provider.id
                               ? <span className="ai-inline-spin" aria-hidden="true" />
                               : <Wifi size={13} aria-hidden="true" />}
-                            <span>测试</span>
+                            <span>{testingProviderId === provider.id ? "停止检查" : "检查账号"}</span>
                           </button>
+                        ) : null}
+
+                        {!isReadonly && !canHttpTest ? (
+                          <span className="ai-km-no-probe-hint" data-km-no-probe="true">
+                            无免费账号检查，请在语音中心测试模型
+                          </span>
                         ) : null}
 
                         <span className="ai-inline-keybar-grow" />

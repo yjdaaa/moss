@@ -3,7 +3,9 @@
 //! `max_completion_tokens` 切换、五维防投毒能力缓存、`<think>` 剥离与隐藏推理统计；
 //! 画板侧仍独立坚守硬上限 2 次发送与共享截止时间。
 
-use super::async_upstream::{AsyncDrawTarget, AsyncReadError, post_json_async, text_chat_url};
+use super::async_upstream::{
+    AsyncDrawTarget, AsyncReadError, post_json_async, post_json_probe, text_chat_url,
+};
 use super::{DrawAiError, DrawAiErrorCode, UPSTREAM_MAX_RESPONSE_BYTES, upstream_status_message};
 use moss_ai_protocol::dialect::{
     CacheRequestMode, CacheResponseSignal, DialectCacheKey, DialectCapabilityCache,
@@ -515,4 +517,242 @@ pub(super) async fn execute_draw_text_with_fallback_async(
     .await
     .result
     .map(|text| (text, fb.model.clone()))
+}
+
+/// 槽位「测试这个模型」的文本探针结果。思考占满输出仍算接通，由调用方加预警。
+#[derive(Debug)]
+pub(crate) enum TextProbeClass {
+    Content,
+    ReasoningOnly,
+}
+
+const TEXT_PROBE_PROMPT: &str = "请只回复 OK";
+const TEXT_PROBE_MAX_TOKENS: u32 = 512;
+
+pub(crate) fn draw_text_probe_request_url(
+    protocol: ProviderProtocolFamily,
+    base_url: &str,
+    model: &str,
+) -> Result<String, String> {
+    match protocol {
+        ProviderProtocolFamily::GeminiNative => {
+            moss_ai_protocol::image_gemini::gemini_generate_content_url(base_url, model)
+        }
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::LocalGateway => Ok(text_chat_url(protocol, base_url)),
+        ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => Err("当前协议不支持画板文本测模型".into()),
+    }
+}
+
+fn classify_extracted(extracted: ExtractedText) -> Result<TextProbeClass, DrawAiError> {
+    match extracted {
+        ExtractedText::Ok(_) => Ok(TextProbeClass::Content),
+        ExtractedText::Empty {
+            has_reasoning: true,
+            ..
+        } => Ok(TextProbeClass::ReasoningOnly),
+        ExtractedText::Empty { .. } => Err(DrawAiError::new(
+            DrawAiErrorCode::DrawAiInvalidOutput,
+            "模型没有返回可用内容",
+        )),
+    }
+}
+
+fn gemini_probe_finish_reason(value: &Value) -> Option<&str> {
+    value
+        .pointer("/candidates/0/finishReason")
+        .or_else(|| value.pointer("/candidates/0/finish_reason"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+}
+
+fn gemini_visible_text(value: &Value) -> String {
+    let Some(parts) = value
+        .pointer("/candidates/0/content/parts")
+        .and_then(Value::as_array)
+    else {
+        return String::new();
+    };
+    let mut visible = String::new();
+    for part in parts {
+        if part.get("thought").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let chunk = part.get("text").and_then(Value::as_str).unwrap_or("");
+        if chunk.trim().is_empty() {
+            continue;
+        }
+        if !visible.is_empty() {
+            visible.push('\n');
+        }
+        visible.push_str(chunk);
+    }
+    visible
+}
+
+fn gemini_finish_blocks_probe(reason: &str) -> bool {
+    let upper = reason.trim().to_ascii_uppercase();
+    !matches!(
+        upper.as_str(),
+        "STOP" | "FINISH_REASON_UNSPECIFIED" | "MAX_TOKENS"
+    )
+}
+
+/// 安全/引用/禁止等内容拦截沿用生图与文本提取的终止原因文案，不能改写成「思考占满」。
+fn gemini_probe_termination_error(value: &Value) -> DrawAiError {
+    let message = match moss_ai_protocol::image_gemini::extract_gemini_text(value) {
+        Err(message) => message,
+        Ok(_) => "Gemini 未正常完成生成，请调整描述或稍后重试".to_owned(),
+    };
+    DrawAiError::new(DrawAiErrorCode::DrawAiUpstreamFailed, message)
+}
+
+fn classify_gemini_probe(value: &Value) -> Result<TextProbeClass, DrawAiError> {
+    if moss_ai_protocol::dialect::has_embedded_upstream_error(value) {
+        return Err(DrawAiError::new(
+            DrawAiErrorCode::DrawAiUpstreamFailed,
+            "模型服务返回了错误信息（请检查密钥、模型名或描述）",
+        ));
+    }
+    if let Some(block) = value
+        .pointer("/promptFeedback/blockReason")
+        .or_else(|| value.pointer("/prompt_feedback/block_reason"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("BLOCK_REASON_UNSPECIFIED"))
+    {
+        return Err(DrawAiError::new(
+            DrawAiErrorCode::DrawAiUpstreamFailed,
+            format!("Gemini 未正常完成生成（{block}）"),
+        ));
+    }
+    let thoughts = value
+        .pointer("/usageMetadata/thoughtsTokenCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let finish = gemini_probe_finish_reason(value);
+    let visible = gemini_visible_text(value);
+    let max_tokens = finish.is_some_and(|reason| reason.eq_ignore_ascii_case("MAX_TOKENS"));
+    // 只有输出被思考占满（MAX_TOKENS、无可见正文、thoughtsTokenCount > 0）才算接通。
+    if max_tokens && visible.trim().is_empty() && thoughts > 0 {
+        return Ok(TextProbeClass::ReasoningOnly);
+    }
+    if (max_tokens && visible.trim().is_empty()) || finish.is_some_and(gemini_finish_blocks_probe) {
+        return Err(gemini_probe_termination_error(value));
+    }
+    if !visible.trim().is_empty() {
+        return Ok(TextProbeClass::Content);
+    }
+    Err(DrawAiError::new(
+        DrawAiErrorCode::DrawAiInvalidOutput,
+        "模型没有返回可用内容",
+    ))
+}
+
+async fn post_probe_payload(
+    target: &AsyncDrawTarget,
+    url: &str,
+    payload: &Value,
+    deadline: Instant,
+) -> Result<Value, AsyncReadError> {
+    post_json_probe(target, url, payload, UPSTREAM_MAX_RESPONSE_BYTES, deadline).await
+}
+
+/// 画板文本真测：极简提示词、`max_tokens`/`max_completion_tokens = 512`。
+/// 只有 400/422 明确拒绝参数时才改参重发 1 次；超时、断连、429 与 5xx 不重发。
+pub(crate) async fn probe_draw_text_model(
+    target: &AsyncDrawTarget,
+    deadline: Instant,
+) -> Result<TextProbeClass, DrawAiError> {
+    match target.protocol {
+        ProviderProtocolFamily::GeminiNative => {
+            let url = draw_text_probe_request_url(target.protocol, &target.base_url, &target.model)
+                .map_err(|msg| DrawAiError::new(DrawAiErrorCode::InvalidSettings, msg))?;
+            let payload = moss_ai_protocol::image_gemini::build_gemini_text_request(
+                None,
+                TEXT_PROBE_PROMPT,
+                Some(TEXT_PROBE_MAX_TOKENS),
+            );
+            match post_probe_payload(target, &url, &payload, deadline).await {
+                Ok(value) => classify_gemini_probe(&value),
+                Err(err) => Err(err.into_draw_error()),
+            }
+        }
+        ProviderProtocolFamily::OpenRouter
+        | ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::LocalGateway => probe_chat_text(target, deadline).await,
+        ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => Err(DrawAiError::new(
+            DrawAiErrorCode::InvalidSettings,
+            "当前协议不支持画板文本测模型",
+        )),
+    }
+}
+
+async fn probe_chat_text(
+    target: &AsyncDrawTarget,
+    deadline: Instant,
+) -> Result<TextProbeClass, DrawAiError> {
+    let target_url = text_chat_url(target.protocol, &target.base_url);
+    let key = draw_cache_key(
+        target.protocol,
+        &target_url,
+        &target.model,
+        target.credential_fingerprint,
+    );
+    let mut extra = dialect_cache().thinking_off_params(&key, &target_url, &target.model);
+    let mut use_max_completion =
+        dialect_cache().prefers_max_completion_tokens(&key, &target_url, &target.model);
+    let messages = json!([{ "role": "user", "content": TEXT_PROBE_PROMPT }]);
+    let payload = build_chat_payload(
+        &target.model,
+        &messages,
+        extra.as_ref(),
+        Some(TEXT_PROBE_MAX_TOKENS),
+        use_max_completion,
+    );
+    let value = match post_probe_payload(target, &target_url, &payload, deadline).await {
+        Ok(value) => value,
+        Err(AsyncReadError::HttpStatus { status, body })
+            if (status == 400 || status == 422)
+                && (error_rejects_max_tokens(&body) || error_rejects_thinking_param(&body)) =>
+        {
+            let switch_max = !use_max_completion && error_rejects_max_tokens(&body);
+            let drop_thinking = extra.is_some() && error_rejects_thinking_param(&body);
+            if !switch_max && !drop_thinking {
+                return Err(DrawAiError::new(
+                    DrawAiErrorCode::DrawAiUpstreamFailed,
+                    upstream_status_message(status),
+                ));
+            }
+            if switch_max {
+                use_max_completion = true;
+            }
+            if drop_thinking {
+                extra = None;
+            }
+            let retry_payload = build_chat_payload(
+                &target.model,
+                &messages,
+                extra.as_ref(),
+                Some(TEXT_PROBE_MAX_TOKENS),
+                use_max_completion,
+            );
+            match post_probe_payload(target, &target_url, &retry_payload, deadline).await {
+                Ok(value) => value,
+                Err(err) => return Err(err.into_draw_error()),
+            }
+        }
+        Err(err) => return Err(err.into_draw_error()),
+    };
+    classify_extracted(extract_chat_text(&value))
 }

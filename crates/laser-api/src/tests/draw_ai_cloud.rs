@@ -747,12 +747,8 @@ fn connection_test_and_model_refresh_use_unified_registry_desktop_only_and_legac
         DESKTOP,
     );
     assert_eq!(status, 200, "{body}");
-    assert!(
-        body["result"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("连接正常")
-    );
+    assert_eq!(body["result"]["mode"], "account_only");
+    assert_eq!(body["result"]["message"], "账号检查通过，未测试具体模型");
     let key_req = mock
         .requests()
         .into_iter()

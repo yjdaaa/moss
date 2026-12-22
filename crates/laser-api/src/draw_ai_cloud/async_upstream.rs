@@ -156,6 +156,36 @@ fn timeout_error(timeout_secs: u64) -> DrawAiError {
     )
 }
 
+/// 建连上限。总预算不超过 10 秒时比外层 `tokio::time::timeout` 短 2 秒（至少 1 秒），
+/// 让连接黑洞先命中 reqwest 的 `connect_timeout`；20 秒 / 30 秒探针仍以 10 秒为建连上限。
+pub(crate) fn probe_connect_timeout(remaining: Duration) -> Duration {
+    if remaining <= Duration::from_secs(10) {
+        remaining
+            .saturating_sub(Duration::from_secs(2))
+            .max(Duration::from_secs(1))
+    } else {
+        Duration::from_secs(10)
+    }
+}
+
+/// 探针与反馈的传输错误文案。先看建连，再看总时限，避免建连超时被当成「请求已发出」。
+pub(crate) fn describe_probe_io(is_connect: bool, is_timeout: bool, timeout_secs: u64) -> String {
+    let connect_secs = probe_connect_timeout(Duration::from_secs(timeout_secs)).as_secs();
+    if is_connect && is_timeout {
+        format!("{connect_secs} 秒内连不上服务器（请检查网络、代理或端口）")
+    } else if is_connect {
+        "无法连接到目标地址（请检查服务是否启动、端口和网络）".to_owned()
+    } else if is_timeout {
+        format!("已发出请求，{timeout_secs} 秒内没有结果")
+    } else {
+        "请求失败（网络或 TLS 校验错误）".to_owned()
+    }
+}
+
+pub(crate) fn probe_io_error_message(err: &reqwest::Error, timeout_secs: u64) -> String {
+    describe_probe_io(err.is_connect(), err.is_timeout(), timeout_secs)
+}
+
 fn cancelled_error() -> DrawAiError {
     DrawAiError::new(
         DrawAiErrorCode::DrawAiCancelled,
@@ -213,8 +243,9 @@ pub(crate) async fn build_async_pinned_client(
     };
 
     let rem = remaining_until(deadline, timeout_secs)?;
+    // 建连上限严格短于本次剩余总时限（10 秒探针为 8 秒），外层 timeout 只负责「连上之后没结果」。
     let mut builder = async_client_builder(HttpClientOptions {
-        connect_timeout: rem.min(Duration::from_secs(10)),
+        connect_timeout: probe_connect_timeout(rem),
         no_proxy: loopback,
         disable_retries,
     })
@@ -267,26 +298,29 @@ async fn send_and_read_json(
     deadline: Instant,
     timeout_secs: u64,
     check_embedded_error: bool,
+    probe_copy: bool,
 ) -> Result<Value, AsyncReadError> {
-    let rem = remaining_until(deadline, timeout_secs).map_err(AsyncReadError::Fatal)?;
+    let budget_error = |secs| {
+        if probe_copy {
+            DrawAiError::new(
+                DrawAiErrorCode::DrawAiUpstreamTimeout,
+                describe_probe_io(false, true, secs),
+            )
+        } else {
+            timeout_error(secs)
+        }
+    };
+    let rem = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| AsyncReadError::Fatal(budget_error(timeout_secs)))?;
     let mut resp = tokio::time::timeout(rem, req.send())
         .await
-        .map_err(|_| AsyncReadError::TransportFailover(timeout_error(timeout_secs)))?
-        .map_err(|err| {
-            if err.is_timeout() {
-                AsyncReadError::TransportFailover(timeout_error(timeout_secs))
-            } else if err.is_connect() {
-                AsyncReadError::TransportFailover(DrawAiError::new(
-                    DrawAiErrorCode::DrawAiUpstreamFailed,
-                    "连接 AI 服务失败，请检查网络与接口地址",
-                ))
-            } else {
-                AsyncReadError::Fatal(DrawAiError::new(
-                    DrawAiErrorCode::DrawAiUpstreamFailed,
-                    "连接 AI 服务失败，请检查网络与接口地址",
-                ))
-            }
-        })?;
+        .map_err(|_| {
+            // 建连黑洞已由更短的 connect_timeout 返回；这里是连上之后的总时限。
+            AsyncReadError::TransportFailover(budget_error(timeout_secs))
+        })?
+        .map_err(|err| classify_send_error(&err, timeout_secs, probe_copy))?;
 
     let status = resp.status();
     if status.is_redirection() {
@@ -321,10 +355,13 @@ async fn send_and_read_json(
 
     let mut body = Vec::new();
     loop {
-        let rem_chunk = remaining_until(deadline, timeout_secs).map_err(AsyncReadError::Fatal)?;
+        let rem_chunk = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| AsyncReadError::Fatal(budget_error(timeout_secs)))?;
         let next = tokio::time::timeout(rem_chunk, resp.chunk())
             .await
-            .map_err(|_| AsyncReadError::Fatal(timeout_error(timeout_secs)))?
+            .map_err(|_| AsyncReadError::Fatal(budget_error(timeout_secs)))?
             .map_err(|_| {
                 AsyncReadError::Fatal(DrawAiError::new(
                     DrawAiErrorCode::DrawAiInvalidOutput,
@@ -361,6 +398,72 @@ pub(crate) async fn post_json_async(
     max_bytes: usize,
     deadline: Instant,
 ) -> Result<Value, AsyncReadError> {
+    post_json_inner(target, url, payload, max_bytes, deadline, false).await
+}
+
+/// 把 reqwest 发送错误分成建连、超时和其它。
+/// `is_timeout()`（含建连超时）一律是 `DrawAiUpstreamTimeout`。
+/// 探针文案只在 `probe_copy` 时使用；日常生图 / 文字仍是「AI 服务超过 N 秒没有返回结果，请重试」。
+fn classify_send_error(
+    err: &reqwest::Error,
+    timeout_secs: u64,
+    probe_copy: bool,
+) -> AsyncReadError {
+    if err.is_timeout() {
+        let draw = if probe_copy {
+            DrawAiError::new(
+                DrawAiErrorCode::DrawAiUpstreamTimeout,
+                probe_io_error_message(err, timeout_secs),
+            )
+        } else {
+            timeout_error(timeout_secs)
+        };
+        AsyncReadError::TransportFailover(draw)
+    } else if err.is_connect() {
+        let message = if probe_copy {
+            probe_io_error_message(err, timeout_secs)
+        } else {
+            "无法连接到目标地址（请检查服务是否启动、端口和网络）".to_owned()
+        };
+        AsyncReadError::TransportFailover(DrawAiError::new(
+            DrawAiErrorCode::DrawAiUpstreamFailed,
+            message,
+        ))
+    } else {
+        let message = if probe_copy {
+            probe_io_error_message(err, timeout_secs)
+        } else {
+            "请求失败（网络或 TLS 校验错误）".to_owned()
+        };
+        AsyncReadError::Fatal(DrawAiError::new(
+            DrawAiErrorCode::DrawAiUpstreamFailed,
+            message,
+        ))
+    }
+}
+
+/// 槽位文本探针专用发送。
+/// 建连超时文案是「N 秒内连不上服务器」，总时限文案是「已发出请求，N 秒内没有结果」。
+/// 错误码与日常路径相同：`is_timeout()` 为 `DrawAiUpstreamTimeout`。
+/// 日常 `post_json_async` 不走这里，超时句保持「AI 服务超过 N 秒没有返回结果，请重试」。
+pub(crate) async fn post_json_probe(
+    target: &AsyncDrawTarget,
+    url: &str,
+    payload: &Value,
+    max_bytes: usize,
+    deadline: Instant,
+) -> Result<Value, AsyncReadError> {
+    post_json_inner(target, url, payload, max_bytes, deadline, true).await
+}
+
+async fn post_json_inner(
+    target: &AsyncDrawTarget,
+    url: &str,
+    payload: &Value,
+    max_bytes: usize,
+    deadline: Instant,
+    probe_copy: bool,
+) -> Result<Value, AsyncReadError> {
     match target.protocol {
         ProviderProtocolFamily::TypeSafe => {
             return Err(AsyncReadError::Fatal(DrawAiError::new(
@@ -391,7 +494,15 @@ pub(crate) async fn post_json_async(
         target.api_key.as_deref(),
     )
     .map_err(AsyncReadError::Fatal)?;
-    send_and_read_json(req, max_bytes, deadline, target.timeout_secs, true).await
+    send_and_read_json(
+        req,
+        max_bytes,
+        deadline,
+        target.timeout_secs,
+        true,
+        probe_copy,
+    )
+    .await
 }
 
 /// 使用已锁定地址的异步客户端发起 GET JSON 探测（供 `/api/ai/providers/test` 在锁外发网并支持实时断连取消）。
@@ -413,20 +524,14 @@ pub(crate) async fn async_probe_get_with_client(
     let rem = deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
-        .ok_or_else(|| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?;
+        .ok_or_else(|| (None, describe_probe_io(false, true, timeout_secs)))?;
     let mut resp = tokio::time::timeout(rem, req.send())
         .await
-        .map_err(|_| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?
-        .map_err(|err| {
-            let msg = if err.is_timeout() {
-                format!("连接超时（{timeout_secs} 秒无响应）")
-            } else if err.is_connect() {
-                "无法连接到目标地址（请检查服务是否启动、端口和网络）".to_owned()
-            } else {
-                "请求失败（网络或 TLS 校验错误）".to_owned()
-            };
-            (None, msg)
-        })?;
+        .map_err(|_| {
+            // 连接黑洞由更短的 connect_timeout 先返回；外层到期表示请求已经发出。
+            (None, describe_probe_io(false, true, timeout_secs))
+        })?
+        .map_err(|err| (None, probe_io_error_message(&err, timeout_secs)))?;
     let status = resp.status();
     if status.is_redirection() {
         return Err((
@@ -443,10 +548,10 @@ pub(crate) async fn async_probe_get_with_client(
         let rem_chunk = deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
-            .ok_or_else(|| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?;
+            .ok_or_else(|| (None, describe_probe_io(false, true, timeout_secs)))?;
         let next = tokio::time::timeout(rem_chunk, resp.chunk())
             .await
-            .map_err(|_| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?
+            .map_err(|_| (None, describe_probe_io(false, true, timeout_secs)))?
             .map_err(|_| (Some(code), "读取响应体失败".to_owned()))?;
         let Some(chunk) = next else {
             break;
@@ -487,20 +592,14 @@ pub(crate) async fn async_probe_post_json_with_client(
     let rem = deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
-        .ok_or_else(|| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?;
+        .ok_or_else(|| (None, describe_probe_io(false, true, timeout_secs)))?;
     let mut resp = tokio::time::timeout(rem, req.send())
         .await
-        .map_err(|_| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?
-        .map_err(|err| {
-            let msg = if err.is_timeout() {
-                format!("连接超时（{timeout_secs} 秒无响应）")
-            } else if err.is_connect() {
-                "无法连接到目标地址（请检查服务是否启动、端口和网络）".to_owned()
-            } else {
-                "请求失败（网络或 TLS 校验错误）".to_owned()
-            };
-            (None, msg)
-        })?;
+        .map_err(|_| {
+            // 连接黑洞由更短的 connect_timeout 先返回；外层到期表示请求已经发出。
+            (None, describe_probe_io(false, true, timeout_secs))
+        })?
+        .map_err(|err| (None, probe_io_error_message(&err, timeout_secs)))?;
     let status = resp.status();
     if status.is_redirection() {
         return Err((
@@ -517,10 +616,10 @@ pub(crate) async fn async_probe_post_json_with_client(
         let rem_chunk = deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
-            .ok_or_else(|| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?;
+            .ok_or_else(|| (None, describe_probe_io(false, true, timeout_secs)))?;
         let next = tokio::time::timeout(rem_chunk, resp.chunk())
             .await
-            .map_err(|_| (None, format!("连接超时（{timeout_secs} 秒无响应）")))?
+            .map_err(|_| (None, describe_probe_io(false, true, timeout_secs)))?
             .map_err(|_| (Some(code), "读取响应体失败".to_owned()))?;
         let Some(chunk) = next else {
             break;
@@ -830,6 +929,7 @@ async fn execute_openrouter_images_endpoint(
         deadline,
         target.timeout_secs,
         true,
+        false,
     )
     .await
     .map_err(AsyncReadError::into_draw_error)?;
@@ -869,6 +969,7 @@ async fn execute_chat_multimodal_image(
         deadline,
         target.timeout_secs,
         true,
+        false,
     )
     .await
     .map_err(AsyncReadError::into_draw_error)?;
@@ -957,6 +1058,7 @@ async fn execute_compat_images_endpoint(
                     deadline,
                     target.timeout_secs,
                     true,
+                    false,
                 )
                 .await
             };
@@ -1008,6 +1110,7 @@ async fn execute_compat_images_endpoint(
                         deadline,
                         target.timeout_secs,
                         true,
+                        false,
                     )
                     .await
                 }
@@ -1086,6 +1189,7 @@ async fn execute_gemini_image(
         deadline,
         target.timeout_secs,
         true,
+        false,
     )
     .await
     .map_err(AsyncReadError::into_draw_error)?;
@@ -1150,6 +1254,7 @@ async fn execute_dashscope_image(
             deadline,
             target.timeout_secs,
             true,
+            false,
         )
         .await
         .map_err(AsyncReadError::into_draw_error)?;
@@ -1229,6 +1334,7 @@ async fn execute_dashscope_image(
         deadline,
         target.timeout_secs,
         true,
+        false,
     )
     .await
     .map_err(AsyncReadError::into_draw_error)?;
@@ -1269,6 +1375,7 @@ async fn execute_dashscope_image(
             4 * 1024 * 1024,
             deadline,
             target.timeout_secs,
+            false,
             false,
         )
         .await
@@ -1352,6 +1459,7 @@ pub(crate) async fn execute_gemini_text_outcome(
         deadline,
         target.timeout_secs,
         true,
+        false,
     )
     .await
     {

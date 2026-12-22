@@ -108,6 +108,13 @@ export function protocolSupportsHttpTest(protocol) {
   return protocol !== "doubao_ws" && protocol !== "edge_tts" && protocol !== "gpt_sovits";
 }
 
+const SLOT_MODEL_PROBE_IDS = new Set(["draw_text", "voice_jev", "laser_feedback", "draw_image"]);
+
+/** 第 1 批会发槽位探针的功能。语音四槽仍走免费账号检查，第 2 批再开真推理。 */
+export function slotSupportsModelProbe(slotId) {
+  return SLOT_MODEL_PROBE_IDS.has(slotId);
+}
+
 export function protocolUsesStaticModelPresets(protocol) {
   return (
     protocol === "doubao_ws"
@@ -1765,8 +1772,16 @@ export function deleteAiProvider(providerId, expectedRegistryRevision, options) 
 }
 
 export function testAiProvider(body, options) {
-  // TypeSafe 后端决策探针最多等 20 秒，留出错误回传时间。
-  return postJson("/api/ai/providers/test", body, { timeoutMs: 25_000, ...options });
+  // 全部协议现在只发免费只读 GET，15 秒足够。options.signal 交给 postJson，与超时合并成同一次 fetch 中止。
+  return postJson("/api/ai/providers/test", body, { timeoutMs: 15_000, ...options });
+}
+
+export function testAiSlotModel(slotId, payload, { timeoutMs = 35_000, signal } = {}) {
+  return postJson(
+    `/api/ai/slots/${encodeURIComponent(slotId)}/test`,
+    payload,
+    { timeoutMs, signal },
+  );
 }
 
 export function refreshAiProviderModels(providerId, options) {

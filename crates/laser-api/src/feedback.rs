@@ -254,7 +254,7 @@ fn parse_answer(value: &Value) -> Result<Value, String> {
     parse_answer_for(value, JEV_MODEL)
 }
 
-/// 供 `/api/ai/providers/test` 复用与 `/api/jev/test` 同构的最小单题 System One 探针。
+/// 激光反馈槽位测模型与 `/api/jev/test` 共用的 7 分类单题。账号检查不走这里。
 pub(crate) fn jev_test_probe_payload(model: &str) -> Value {
     request_payload_for(model, &json!({"feedback_text": "效果正常，无需调整"}))
 }
@@ -321,11 +321,7 @@ fn call_jev_capture(
         req.bearer_auth(api_key)
     };
     let response = req.send().map_err(|err| {
-        if err.is_timeout() {
-            format!("{service} 连接超时（{} 秒无响应）", timeout.as_secs())
-        } else {
-            format!("{service} 无法连接")
-        }
+        crate::draw_ai_cloud::async_upstream::probe_io_error_message(&err, timeout.as_secs())
     })?;
     if !response.status().is_success() {
         return Err(format!("{service} HTTP {}", response.status().as_u16()));

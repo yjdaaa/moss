@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 第 1 批落地两档模型测试：抽屉免费「检查账号」与配置区「测试这个模型」（r128）
+
+- **现象**：除 TypeSafe 外，其余厂商点「测试连接」仅查免费列表，无法发现欠费或模型权限错误；配置区按钮测的是当前浏览服务商而非已选/待确认模型；同步建连超时 5 秒偏短且建连与请求超时文案混淆。
+- **根因与修复**：① `POST /api/ai/providers/test` 全协议（含 TypeSafe）统一改为 10s/4 MiB 免费只读账号检查（`mode: "account_only"`，404 引导、路径非法返 `400 invalid_input`），抽屉改称「检查账号」并隐藏无免费检查协议的死按钮；② 新增慢通道 `POST /api/ai/slots/{slot}/test`（桌面独占、只测主模型、不改绑定、超时/429/5xx 禁重发），首批接通 `draw_text`（512 上限+Gemini 仅 `MAX_TOKENS` 判思考占满）、`voice_jev`（极简 `noul`+>0.75s 预警）、`laser_feedback`（7 分类）与 `draw_image`（0 出图、OpenRouter 先验 `/key` 再查 `/images/models`、Magpie 补查 `?kind=image`、兼容/百炼/Gemini 翻页、`in_catalog` 严格认远端、`sk-sp-` 发网前拦截），语音 4 槽暂返 `400 slot_test_not_implemented_yet`；③ 统一 20s/30s 与 10s/8s 建连超时并拆清报错；前端移入锚点条支持「停止测试」/换密清结果/防窄屏挤压；同步文档及 r128。
+- **验证**：`verify.mjs --finish` 一次全绿（**207.2s**：分层/目录/规范/脚本 **186/186**/`rustfmt`/clippy 0 警告/nextest **2,598/2,598**/ESLint 0 错/前端单测 **824/824**（含渲染预算 10/10）/浏览器 **27/27**（64.5s）/构建 2.5s/release `moss-host` 12.7s/E2E **41/41**（17.3s）/快更 34.6s，签后 `moss-desktop` SHA-256 `b9c210f8…`）；Opus R3 签收（0/0/0）。`server.rs`/`slot_probe.rs` Windows 分支待 CI（`partial`）；真实云端与 Magpie 待实测（`unverified`）。
+- **关联**：`crates/laser-api/src/{ai_providers,server,feedback,draw_ai_cloud/{async_upstream,text}}.rs`、`crates/laser-api/src/tests/slot_probe.rs`、`frontend/src/{aiProviders.js,components/ai/{InlineSlotConfigurator,KeyManagerDrawer}.jsx,styles/18-ai-inline-models.css}`、`docs/developer/{api-contracts,safety}.md`、融合技术书 r128。
+
 ### TypeSafe 手动测连超时延长至 20 秒，支持免费刷新 Jev 模型和 5 个离线预设
 
 - **现象**：代理链路下真实单题测连和云端加工反馈容易超时，刷新列表只显示 `jev-latest`。

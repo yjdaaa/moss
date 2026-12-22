@@ -11,7 +11,7 @@
 
 pub(crate) mod async_upstream;
 mod svg;
-mod text;
+pub(crate) mod text;
 
 use laser_contracts::draw_ai::{
     CraftPostStats, CraftStylePreset, DRAW_AI_DEFAULT_RASTER_PX_PER_MM,
@@ -271,7 +271,7 @@ fn validate_image_dialect_for_protocol(
     }
 }
 
-fn upstream_status_message(status: u16) -> String {
+pub(crate) fn upstream_status_message(status: u16) -> String {
     match status {
         300..=399 => "模型服务要求跳转，已拒绝跟随（请检查接口地址）".to_owned(),
         400 => "模型服务拒绝了这次请求（可能是模型不支持或描述不合规）".to_owned(),

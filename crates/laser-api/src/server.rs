@@ -168,6 +168,7 @@ enum SlowAiAction {
     ProviderTest(crate::ai_providers::PreparedAiProvidersTest),
     ProviderModelsRefresh(crate::ai_providers::PreparedAiModelsRefresh),
     ModelCatalogSync(crate::ai_providers::PreparedModelCatalogSync),
+    SlotTest(crate::ai_providers::PreparedSlotTest),
 }
 
 struct SlowAiPlan {
@@ -422,6 +423,10 @@ impl ApiService {
             .strip_prefix("/api/ai/providers/")
             .and_then(|rest| rest.strip_suffix("/models/refresh"))
             .filter(|id| !id.is_empty() && !id.contains('/'));
+        let slot_test = route
+            .strip_prefix("/api/ai/slots/")
+            .and_then(|rest| rest.strip_suffix("/test"))
+            .filter(|slot| !slot.is_empty() && !slot.contains('/'));
         let is_slow_ai = matches!(
             route,
             "/api/draw/ai-generate"
@@ -429,7 +434,8 @@ impl ApiService {
                 | "/api/draw/ai-parse-instruction"
                 | "/api/ai/providers/test"
                 | "/api/ai/providers/model-catalog/sync"
-        ) || provider_refresh_id.is_some();
+        ) || provider_refresh_id.is_some()
+            || slot_test.is_some();
         if !is_slow_ai {
             return None;
         }
@@ -565,6 +571,9 @@ impl ApiService {
         let prepared: Result<SlowAiAction, Vec<u8>> = if let Some(pid) = provider_refresh_id {
             self.prepare_ai_provider_models_refresh(pid, body, &ctx)
                 .map(SlowAiAction::ProviderModelsRefresh)
+        } else if let Some(slot) = slot_test {
+            self.prepare_ai_slot_test(slot, body, &ctx)
+                .map(SlowAiAction::SlotTest)
         } else {
             match route {
                 "/api/draw/ai-generate" => self
@@ -667,6 +676,9 @@ impl ApiService {
             }
             SlowAiAction::ModelCatalogSync(prepared) => {
                 self.execute_ai_model_catalog_sync(prepared, Some(disconnect_rx))
+            }
+            SlowAiAction::SlotTest(prepared) => {
+                self.execute_ai_slot_test(prepared, Some(disconnect_rx))
             }
         };
 

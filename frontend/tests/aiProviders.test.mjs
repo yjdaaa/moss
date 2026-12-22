@@ -53,6 +53,9 @@ import {
   protocolIsKeyless,
   protocolSupportsHttpTest,
   protocolUsesStaticModelPresets,
+  slotSupportsModelProbe,
+  testAiProvider,
+  testAiSlotModel,
   providerScopeMayHaveChanged,
   providerUsedSlots,
   rankSlotModelCandidates,
@@ -2628,5 +2631,293 @@ test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlo
   } finally {
     ssrStore.closeKeyManagerDrawer();
     ssrStore.resetAiRegistryStoreForTests();
+  }
+});
+
+test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案", async () => {
+  assert.equal(slotSupportsModelProbe("draw_text"), true);
+  assert.equal(slotSupportsModelProbe("voice_jev"), true);
+  assert.equal(slotSupportsModelProbe("laser_feedback"), true);
+  assert.equal(slotSupportsModelProbe("draw_image"), true);
+  for (const id of ["voice_llm", "voice_vision", "voice_asr", "voice_tts", "", "nope"]) {
+    assert.equal(slotSupportsModelProbe(id), false, id);
+  }
+
+  const calls = [];
+  const timeouts = [];
+  const prevFetch = globalThis.fetch;
+  const prevSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    const n = Number(ms);
+    if (n === 35_000 || n === 15_000 || n === 12_000 || n === 25_000) timeouts.push(n);
+    return prevSetTimeout(fn, ms, ...args);
+  };
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({
+      url: typeof url === "string" ? url : String(url?.url || url),
+      method: init.method,
+      body: init.body,
+    });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, result: {} }),
+    };
+  };
+  try {
+    await testAiSlotModel("draw_text", { provider_id: "p", model_id: "m" });
+    assert.ok(timeouts.includes(35_000), `槽位探针默认超时应为 35000，实际 ${timeouts.join(",")}`);
+    assert.equal(timeouts.includes(25_000), false);
+    assert.match(calls.at(-1).url, /\/api\/ai\/slots\/draw_text\/test$/);
+    assert.equal(calls.at(-1).method, "POST");
+    assert.deepEqual(JSON.parse(calls.at(-1).body), { provider_id: "p", model_id: "m" });
+
+    const beforeCustom = timeouts.length;
+    await testAiSlotModel("draw/text", { provider_id: "p" }, { timeoutMs: 12_000 });
+    assert.ok(timeouts.slice(beforeCustom).includes(12_000));
+    assert.match(calls.at(-1).url, /\/api\/ai\/slots\/draw%2Ftext\/test$/);
+
+    const beforeAccount = timeouts.length;
+    await testAiProvider({ provider_id: "p_3" });
+    const accountTimeouts = timeouts.slice(beforeAccount);
+    assert.ok(accountTimeouts.includes(15_000), `账号检查超时应为 15000，实际 ${accountTimeouts.join(",")}`);
+    assert.equal(accountTimeouts.includes(25_000), false);
+    assert.match(calls.at(-1).url, /\/api\/ai\/providers\/test$/);
+    assert.deepEqual(JSON.parse(calls.at(-1).body), { provider_id: "p_3" });
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.setTimeout = prevSetTimeout;
+  }
+
+  const server = await getViteSsrServer();
+  const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+  const { InlineSlotConfigurator } = await server.ssrLoadModule("/src/components/ai/InlineSlotConfigurator.jsx");
+  const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
+
+  const providerView = (view) => ({
+    ok: true,
+    status: 200,
+    data: { success: true, result: { registry_revision: view.revision, data: view.data } },
+  });
+  const slotView = (revision, slot, binding) => providerView({
+    revision,
+    data: { slot, binding },
+  });
+
+  ssrStore.resetAiRegistryStoreForTests();
+  try {
+    await ssrStore.applyAiRegistryMutationResult(providerView({
+      revision: 30,
+      data: {
+        id: "p_ds",
+        name: "阿里云百炼",
+        vendor_id: "dashscope",
+        protocol: "dashscope",
+        enabled: true,
+        base_url: "https://dashscope.aliyuncs.com",
+        key_requirement: "required",
+        has_key: true,
+        key_hint: "sk-ds••••1111",
+        models: [
+          { id: "qwen-plus", detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
+          { id: "qwen-image-2.0-pro", detected_capabilities: ["image_gen", "image_edit"], capability_overrides: null, provenance: "heuristic_rule" },
+          { id: "qwen-image-edit", detected_capabilities: ["image_edit"], capability_overrides: null, provenance: "heuristic_rule" },
+        ],
+      },
+    }), { sync: false });
+    await ssrStore.applyAiRegistryMutationResult(providerView({
+      revision: 31,
+      data: {
+        id: "p_ts",
+        name: "TypeSafe",
+        vendor_id: "typesafe",
+        protocol: "typesafe",
+        enabled: true,
+        base_url: "https://typesafe.example/v1",
+        key_requirement: "required",
+        has_key: true,
+        key_hint: "ts-••••1234",
+        models: [{ id: "jev-preview", detected_capabilities: [], capability_overrides: null, provenance: "upstream_metadata" }],
+      },
+    }), { sync: false });
+    for (const [revision, id, name, protocol] of [
+      [32, "p_db", "豆包语音", "doubao_ws"],
+      [33, "p_edge", "微软 Edge 朗读", "edge_tts"],
+      [34, "p_sv", "GPT-SoVITS", "gpt_sovits"],
+    ]) {
+      await ssrStore.applyAiRegistryMutationResult(providerView({
+        revision,
+        data: {
+          id,
+          name,
+          protocol,
+          enabled: true,
+          base_url: "http://127.0.0.1:9",
+          key_requirement: protocol === "edge_tts" ? "none" : "required",
+          has_key: protocol !== "edge_tts",
+          key_hint: null,
+          models: [{ id: protocol === "doubao_ws" ? "seed-tts-2.0" : protocol, detected_capabilities: ["tts"], capability_overrides: null, provenance: "heuristic_rule" }],
+        },
+      }), { sync: false });
+    }
+
+    const unboundHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_text", disabled: false }),
+    );
+    assert.equal(unboundHtml.includes('data-slot-test-btn="true"'), false, "未选模型不得渲染测连按钮");
+
+    await ssrStore.applyAiRegistryMutationResult(
+      slotView(35, "draw_text", { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-plus", extras: {} }),
+      { sync: false },
+    );
+    const drawTextHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_text", disabled: false }),
+    );
+    const drawTextBtn = drawTextHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
+    assert.match(drawTextBtn, /data-test-provider-id="p_ds"/);
+    assert.match(drawTextBtn, /data-test-model-id="qwen-plus"/);
+    assert.match(drawTextBtn, /data-test-for-edit="false"/);
+    assert.match(drawTextBtn, /手动发 1 次最小推理验证当前模型（可能产生极少量费用），不保存绑定/);
+    assert.match(drawTextHtml, /测试这个模型/);
+    const drawTextBottom = drawTextHtml.slice(
+      drawTextHtml.indexOf("ai-inline-bottom-bar"),
+      drawTextHtml.indexOf("ai-inline-anchor-bar"),
+    );
+    assert.doesNotMatch(drawTextBottom, /测试这个模型|检查账号|测试连接/);
+
+    await ssrStore.applyAiRegistryMutationResult(
+      slotView(36, "draw_image", { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-image-2.0-pro", extras: {} }),
+      { sync: false },
+    );
+    const genHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_image", disabled: false }),
+    );
+    const genBtn = genHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
+    assert.match(genHtml, /检查账号/);
+    assert.match(genBtn, /data-test-model-id="qwen-image-2\.0-pro"/);
+    assert.match(genBtn, /data-test-for-edit="false"/);
+    assert.match(genBtn, /免费检查账号与列表，不自动生成测试图（避免产生费用）/);
+    assert.doesNotMatch(genHtml, /测试这个模型/);
+
+    await ssrStore.applyAiRegistryMutationResult(
+      slotView(37, "draw_image", {
+        mode: "registry_ref",
+        provider_id: "p_ds",
+        model_id: "qwen-image-2.0-pro",
+        extras: { edit_model_id: "qwen-image-edit" },
+      }),
+      { sync: false },
+    );
+    const editHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_image", forEdit: true, disabled: false }),
+    );
+    const editBtn = editHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
+    assert.match(editBtn, /data-test-model-id="qwen-image-edit"/);
+    assert.match(editBtn, /data-test-for-edit="true"/);
+
+    await ssrStore.applyAiRegistryMutationResult(
+      slotView(38, "draw_image", {
+        mode: "registry_ref",
+        provider_id: "p_ds",
+        model_id: "qwen-image-2.0-pro",
+        extras: { edit_model_id: "" },
+      }),
+      { sync: false },
+    );
+    const followHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "draw_image", forEdit: true, disabled: false }),
+    );
+    const followBtn = followHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
+    assert.match(followBtn, /data-test-model-id="qwen-image-2\.0-pro"/);
+    assert.match(followBtn, /data-test-for-edit="true"/);
+
+    await ssrStore.applyAiRegistryMutationResult(
+      slotView(39, "voice_llm", { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-plus", extras: {} }),
+      { sync: false },
+    );
+    const voiceLlmHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_llm", disabled: false }),
+    );
+    const voiceLlmBtn = voiceLlmHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
+    assert.match(voiceLlmHtml, /检查账号/);
+    assert.match(voiceLlmBtn, /仅发 1 次免费只读请求检查该服务商账号/);
+    assert.doesNotMatch(voiceLlmHtml, /测试这个模型/);
+
+    await ssrStore.applyAiRegistryMutationResult(
+      slotView(40, "voice_tts", { mode: "registry_ref", provider_id: "p_db", model_id: "seed-tts-2.0", extras: {} }),
+      { sync: false },
+    );
+    const doubaoTtsHtml = renderToStaticMarkup(
+      React.createElement(InlineSlotConfigurator, { slotId: "voice_tts", disabled: false }),
+    );
+    assert.match(doubaoTtsHtml, /data-slot-test-unsupported="true"/);
+    assert.match(doubaoTtsHtml, /该协议暂不支持免费检查，请在语音中心试说或试听验证/);
+    assert.equal(doubaoTtsHtml.includes('data-slot-test-btn="true"'), false);
+
+    ssrStore.openKeyManagerDrawer({ openAdd: false });
+    const drawerHtml = renderToStaticMarkup(React.createElement(KeyManagerDrawer, { disabled: false }));
+    const card = (id) => {
+      const start = drawerHtml.indexOf(`data-km-provider-id="${id}"`);
+      assert.ok(start >= 0, `缺少服务商卡片 ${id}`);
+      const next = drawerHtml.indexOf('data-km-provider-id="', start + 10);
+      return drawerHtml.slice(start, next === -1 ? undefined : next);
+    };
+    const tsCard = card("p_ts");
+    assert.match(tsCard, /检查账号/);
+    assert.match(tsCard, /仅发 1 次免费只读请求检查账号与密钥，不测试具体模型/);
+    assert.doesNotMatch(tsCard, /最小决策|可能产生极少量费用/);
+    assert.doesNotMatch(drawerHtml, /最小决策|可能产生极少量费用/);
+    for (const id of ["p_db", "p_edge", "p_sv"]) {
+      const html = card(id);
+      assert.match(html, /data-km-no-probe="true"/);
+      assert.match(html, /无免费账号检查，请在语音中心测试模型/);
+      assert.doesNotMatch(html, /<button[^>]*>[\s\S]*检查账号/);
+    }
+  } finally {
+    ssrStore.closeKeyManagerDrawer();
+    ssrStore.resetAiRegistryStoreForTests();
+  }
+});
+
+test("testAiProvider / testAiSlotModel 把 signal 交给 fetch，调用方中止会打断请求且不算超时", async () => {
+  const seen = [];
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (url, init = {}) => new Promise((_, reject) => {
+    seen.push({ url: String(url), signal: init.signal });
+    if (init.signal?.aborted) {
+      reject(new DOMException("aborted", "AbortError"));
+      return;
+    }
+    init.signal?.addEventListener("abort", () => {
+      reject(new DOMException("aborted", "AbortError"));
+    }, { once: true });
+  });
+  try {
+    const slotCtl = new AbortController();
+    const slotPending = testAiSlotModel(
+      "draw_text",
+      { provider_id: "p", model_id: "m" },
+      { signal: slotCtl.signal },
+    );
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].url, /\/api\/ai\/slots\/draw_text\/test$/);
+    assert.equal(seen[0].signal.aborted, false);
+    slotCtl.abort();
+    const slotRes = await slotPending;
+    assert.equal(seen[0].signal.aborted, true);
+    assert.equal(slotRes.ok, false);
+    assert.equal(slotRes.timedOut, undefined);
+    assert.match(slotRes.data.result, /网络连接失败/);
+
+    const providerCtl = new AbortController();
+    const providerPending = testAiProvider({ provider_id: "p_3" }, { signal: providerCtl.signal });
+    assert.match(seen[1].url, /\/api\/ai\/providers\/test$/);
+    providerCtl.abort();
+    const providerRes = await providerPending;
+    assert.equal(seen[1].signal.aborted, true);
+    assert.equal(providerRes.ok, false);
+    assert.equal(providerRes.timedOut, undefined);
+  } finally {
+    globalThis.fetch = prevFetch;
   }
 });

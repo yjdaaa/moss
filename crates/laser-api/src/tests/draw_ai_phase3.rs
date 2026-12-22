@@ -67,6 +67,10 @@ impl CapturedReq {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
+
+    pub(super) fn body(&self) -> &str {
+        &self.body
+    }
 }
 
 pub(super) struct StubHttpServer {

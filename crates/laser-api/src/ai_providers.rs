@@ -23,11 +23,12 @@ use laser_runtime::provider_registry::{
     UpsertProviderModelInput, active_public_model_catalog, cleanup_legacy_model_secrets,
     create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
     inspect_slot_binding, merge_provider_models, now_ms, parse_slot_kind,
-    read_cached_model_catalog, read_model_catalog_auto_sync, read_model_catalog_sync_status,
-    read_provider_record, read_registry_snapshot, registry_write_lock, save_cached_model_catalog,
-    set_slot_binding, should_run_model_catalog_auto_sync, touch_model_catalog_last_checked,
-    update_provider, upsert_provider_model, verify_draft_outbound_url,
-    verify_provider_outbound_target, write_model_catalog_auto_sync,
+    provider_api_key_secret_name, read_cached_model_catalog, read_model_catalog_auto_sync,
+    read_model_catalog_sync_status, read_provider_record, read_registry_snapshot,
+    registry_write_lock, save_cached_model_catalog, set_slot_binding,
+    should_run_model_catalog_auto_sync, touch_model_catalog_last_checked, update_provider,
+    upsert_provider_model, verify_draft_outbound_url, verify_provider_outbound_target,
+    write_model_catalog_auto_sync,
 };
 use moss_ai_protocol::capability::{
     ProviderModelEntry, parse_compat_model_entry, parse_ollama_show_capabilities,
@@ -62,6 +63,11 @@ const OPENROUTER_REFRESH_BUDGET: Duration = Duration::from_secs(8);
 const OLLAMA_SHOW_BUDGET: Duration = Duration::from_secs(3);
 const MAX_OLLAMA_SHOW_MODELS: usize = 24;
 const MAX_MODEL_PAGES: usize = 5;
+const IMAGE_PRESET_WARNING: &str =
+    "该模型为内置官方预设（未出现在兼容列表接口中），可在画板直接生成验证";
+const IMAGE_CATALOG_UNCONFIRMED: &str = "无法确认模型是否在远端生图列表中，可在画板直接生成验证";
+const IMAGE_CATALOG_404: &str =
+    "该服务商不提供模型列表接口（HTTP 404），无法通过免费检查确认账号，请直接在画板生成验证";
 
 fn registry_error_json(err: &ProviderRegistryError) -> Vec<u8> {
     let mut extra = serde_json::Map::new();
@@ -149,7 +155,7 @@ pub(crate) fn build_pinned_blocking_client_for_url(
         .filter(|d| !d.is_zero())
         .ok_or_else(|| "连接超时".to_owned())?;
     let mut builder = blocking_client_builder(HttpClientOptions {
-        connect_timeout: remaining.min(Duration::from_secs(5)),
+        connect_timeout: remaining.min(Duration::from_secs(10)),
         no_proxy: loopback,
         disable_retries,
     })
@@ -162,30 +168,71 @@ pub(crate) fn build_pinned_blocking_client_for_url(
     builder.build().map_err(|_| "无法创建网络客户端".to_owned())
 }
 
-fn provider_probe_budget(protocol: ProviderProtocolFamily, started: Instant) -> (Instant, u64) {
-    let timeout = if protocol == ProviderProtocolFamily::TypeSafe {
-        TYPESAFE_PROBE_TIMEOUT
-    } else {
-        PROBE_TIMEOUT
-    };
-    (started + timeout, timeout.as_secs())
+fn provider_probe_budget(_protocol: ProviderProtocolFamily, started: Instant) -> (Instant, u64) {
+    (started + PROBE_TIMEOUT, PROBE_TIMEOUT.as_secs())
+}
+
+#[derive(Debug)]
+enum ProviderTestEndpointError {
+    Unsupported(&'static str),
+    InvalidInput(&'static str),
+}
+
+enum AccountProbe {
+    Passed { status_code: u16 },
+    NoModelList,
+}
+
+fn provider_test_reject(err: ProviderTestEndpointError) -> Vec<u8> {
+    match err {
+        ProviderTestEndpointError::Unsupported(msg) => http_json(
+            400,
+            failure(
+                msg,
+                Some(json!({"error_code": "provider_test_unsupported_protocol"})),
+            ),
+        ),
+        ProviderTestEndpointError::InvalidInput(msg) => http_json(
+            400,
+            failure(msg, Some(json!({"error_code": "invalid_input"}))),
+        ),
+    }
+}
+
+/// 测试桩把官方 HTTPS 换成回环源站，路径与查询保持不变。生产构建不改地址。
+fn probe_transport_url(official: &str, override_origin: Option<&str>) -> String {
+    #[cfg(test)]
+    if official.starts_with("https://")
+        && let Some(origin) = override_origin
+        && let Ok(mut dest) = reqwest::Url::parse(origin)
+        && dest.host_str() == Some("127.0.0.1")
+        && let Ok(src) = reqwest::Url::parse(official)
+    {
+        dest.set_path(src.path());
+        dest.set_query(src.query());
+        return dest.to_string();
+    }
+    let _ = override_origin;
+    official.to_owned()
 }
 
 fn provider_test_endpoint(
     protocol: ProviderProtocolFamily,
     gateway_preset: Option<LocalGatewayPreset>,
     base_url: &str,
-) -> Result<String, &'static str> {
+) -> Result<String, ProviderTestEndpointError> {
     let trimmed = base_url.trim().trim_end_matches('/');
     match protocol {
         ProviderProtocolFamily::OpenRouter => Ok(format!("{trimmed}/key")),
         ProviderProtocolFamily::TypeSafe => {
-            let url = format!("{}/systemone", provider_models_base(protocol, trimmed));
-            // 草稿没有已存密钥范围，也必须在发网前拒绝自定义路径与查询参数。
+            let url = format!("{}/models", provider_models_base(protocol, trimmed));
+            // 免费账号检查只允许官方模型列表，拒绝自定义路径与付费决策端点。
             if !moss_ai_protocol::url::validate_provider_base_url(protocol, &url)
-                .is_ok_and(|parsed| parsed.path() == "/v1/systemone")
+                .is_ok_and(|parsed| parsed.path() == "/v1/models")
             {
-                return Err("TypeSafe 测试连接仅允许官方 /v1/systemone 端点");
+                return Err(ProviderTestEndpointError::InvalidInput(
+                    "TypeSafe 账号检查仅允许官方 /v1/models 端点",
+                ));
             }
             Ok(url)
         }
@@ -214,15 +261,15 @@ fn provider_test_endpoint(
         ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
             Ok(format!("{trimmed}/models"))
         }
-        ProviderProtocolFamily::DoubaoWs => {
-            Err("豆包语音（WebSocket 流式）不支持通用 HTTP 测试连接，请在语音设置中试听或识别验证")
-        }
-        ProviderProtocolFamily::EdgeTts => Err(
+        ProviderProtocolFamily::DoubaoWs => Err(ProviderTestEndpointError::Unsupported(
+            "豆包语音（WebSocket 流式）不支持通用 HTTP 测试连接，请在语音设置中试听或识别验证",
+        )),
+        ProviderProtocolFamily::EdgeTts => Err(ProviderTestEndpointError::Unsupported(
             "微软 Edge 在线朗读（WebSocket 免密）不支持通用 HTTP 测试连接，请在语音设置中试听验证",
-        ),
-        ProviderProtocolFamily::GptSovits => Err(
+        )),
+        ProviderProtocolFamily::GptSovits => Err(ProviderTestEndpointError::Unsupported(
             "自建克隆（GPT-SoVITS / IndexTTS）无免付费健康检查端点，不支持通用 HTTP 测试连接，请在语音设置中试听验证",
-        ),
+        )),
     }
 }
 
@@ -282,6 +329,96 @@ struct ProviderTestRequest {
 pub(crate) struct PreparedAiProvidersTest {
     req: ProviderTestRequest,
     permit: crate::ai_tasks::SlowPermit,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SlotTestRequest {
+    provider_id: String,
+    model_id: String,
+    #[serde(default)]
+    for_edit: bool,
+    #[serde(default)]
+    extras: Option<Value>,
+}
+
+pub(crate) struct PreparedSlotTest {
+    slot: ModelSlotKind,
+    provider_id: String,
+    model_id: String,
+    for_edit: bool,
+    permit: crate::ai_tasks::SlowPermit,
+}
+
+struct LoadedSlotProbe {
+    protocol: ProviderProtocolFamily,
+    gateway_preset: Option<LocalGatewayPreset>,
+    base_url: String,
+    official_url: String,
+    vendor_id: Option<String>,
+    strict_local_gateway: bool,
+}
+
+struct RefreshedSlotSecret {
+    auth_scheme: moss_ai_protocol::registry::AuthHeaderScheme,
+    api_key: Option<String>,
+    binding_scope: moss_ai_protocol::registry::CredentialBindingScope,
+    forbid_ports: Vec<u16>,
+}
+
+enum SlotProbeHit {
+    Text {
+        protocol: ProviderProtocolFamily,
+        class: crate::draw_ai_cloud::text::TextProbeClass,
+    },
+    Decision {
+        protocol: ProviderProtocolFamily,
+        http_status: u16,
+        voice: bool,
+    },
+    Image {
+        protocol: ProviderProtocolFamily,
+        http_status: u16,
+        in_catalog: bool,
+        in_builtin_preset: bool,
+        /// 列表没查全。不能据此说模型不在远端列表里。
+        list_incomplete: bool,
+    },
+}
+
+enum CatalogHop {
+    Body(u16, Value),
+    Missing,
+    Failed(laser_contracts::draw_ai::DrawAiError),
+}
+
+struct ImageCatalogProbe {
+    status: u16,
+    in_catalog: bool,
+    in_builtin_preset: bool,
+    list_incomplete: bool,
+}
+
+enum SlotProbeFailure {
+    Http(Vec<u8>),
+    Probe(laser_contracts::draw_ai::DrawAiError),
+}
+
+impl From<laser_contracts::draw_ai::DrawAiError> for SlotProbeFailure {
+    fn from(err: laser_contracts::draw_ai::DrawAiError) -> Self {
+        Self::Probe(err)
+    }
+}
+
+struct SlotProbeCtx {
+    deadline: Instant,
+    timeout_secs: u64,
+    transport_override: Option<String>,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
+    disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    shutdown: std::sync::Arc<AtomicBool>,
+    #[cfg(test)]
+    poll_override: Option<u64>,
 }
 
 pub(crate) struct PreparedAiModelsRefresh {
@@ -570,6 +707,19 @@ impl ApiService {
         if let Some(slot_raw) = route.strip_prefix("/api/ai/slots/") {
             if let Some(denied) = self.require_ai_provider_desktop_only(ctx) {
                 return Some(denied);
+            }
+            if let Some(slot) = slot_raw.strip_suffix("/test") {
+                if slot.is_empty() || slot.contains('/') {
+                    return Some(http_json(404, failure("未找到槽位测试路由", None)));
+                }
+                return Some(if method == "POST" {
+                    match self.prepare_ai_slot_test(slot, body, ctx) {
+                        Ok(prepared) => self.execute_ai_slot_test(prepared, None),
+                        Err(reject) => reject,
+                    }
+                } else {
+                    http_json(405, failure("仅支持 POST /api/ai/slots/{slot}/test", None))
+                });
             }
             return Some(if method == "PUT" && !slot_raw.contains('/') {
                 self.handle_ai_slot_put(slot_raw, body)
@@ -997,18 +1147,22 @@ impl ApiService {
         let started = Instant::now();
         let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
         let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        #[cfg(test)]
+        let transport_override = self.jev_endpoint_override.clone();
+        #[cfg(not(test))]
+        let transport_override: Option<String> = None;
 
         let result: Result<Vec<u8>, Vec<u8>> = rt.block_on(async move {
             let _permit = permit;
             let (deadline, timeout_secs);
-            let (protocol, effective_url, client, auth_scheme, api_key, probe_model) =
+            let (protocol, effective_url, client, auth_scheme, api_key) =
                 match (req.provider_id, req.draft) {
                     (Some(pid), None) => {
                         let Some(db_mutex) = self.runtime_db.as_ref() else {
                             return Err(http_json(503, failure("运行时数据库未启用", None)));
                         };
                         // 先持短锁读取目标 URL 并做预检，随即释放锁再做限时异步 DNS 解析与固定客户端（I7）
-                        let (url, probe_model, protocol) = {
+                        let (url, protocol) = {
                             let db = db_mutex
                                 .lock()
                                 .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
@@ -1027,26 +1181,18 @@ impl ApiService {
                                 &record.base_url,
                             ) {
                                 Ok(url) => url,
-                                Err(msg) => {
+                                Err(err) => {
                                     // 仍先核验账本完整性与绑定范围，确保 A01/A03 篡改或损坏优先 fail-closed（0 次发网）
-                                    if let Err(err) = verify_provider_outbound_target(
+                                    if let Err(registry_err) = verify_provider_outbound_target(
                                         &db,
                                         &pid,
                                         &record.base_url,
                                         &forbid_ports,
                                         true,
                                     ) {
-                                        return Err(registry_error_json(&err));
+                                        return Err(registry_error_json(&registry_err));
                                     }
-                                    return Err(http_json(
-                                        400,
-                                        failure(
-                                            msg,
-                                            Some(json!({
-                                                "error_code": "provider_test_unsupported_protocol"
-                                            })),
-                                        ),
-                                    ));
+                                    return Err(provider_test_reject(err));
                                 }
                             };
                             if let Err(err) = verify_provider_outbound_target(
@@ -1058,27 +1204,16 @@ impl ApiService {
                             ) {
                                 return Err(registry_error_json(&err));
                             }
-                            let probe_model = record
-                                .models
-                                .iter()
-                                .find(|m| {
-                                    OfficialCloudJevOrigin::TypeSafe
-                                        .validate_model(&m.id)
-                                        .is_ok()
-                                })
-                                .map(|m| m.id.clone())
-                                .unwrap_or_else(|| {
-                                    laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.to_owned()
-                                });
-                            (url, probe_model, record.protocol)
+                            (url, record.protocol)
                         };
                         (deadline, timeout_secs) = provider_probe_budget(protocol, started);
+                        let send_url = probe_transport_url(&url, transport_override.as_deref());
                         let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
                             cancel_rx.clone(),
                             disconnect_rx.clone(),
                             std::sync::Arc::clone(&shutdown),
                             crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
-                                &url,
+                                &send_url,
                                 deadline,
                                 timeout_secs,
                                 true,
@@ -1105,11 +1240,10 @@ impl ApiService {
                         };
                         (
                             target.protocol,
-                            target.effective_url.clone(),
+                            send_url,
                             client,
                             target.auth_header_scheme,
                             target.api_key().map(str::to_owned),
-                            probe_model,
                         )
                     }
                     (None, Some(draft)) => {
@@ -1129,17 +1263,7 @@ impl ApiService {
                             &draft.base_url,
                         ) {
                             Ok(url) => url,
-                            Err(msg) => {
-                                return Err(http_json(
-                                    400,
-                                    failure(
-                                        msg,
-                                        Some(json!({
-                                            "error_code": "provider_test_unsupported_protocol"
-                                        })),
-                                    ),
-                                ));
-                            }
+                            Err(err) => return Err(provider_test_reject(err)),
                         };
                         if draft.key_requirement == KeyRequirement::Optional
                             && !draft.protocol.allows_optional_key()
@@ -1165,12 +1289,13 @@ impl ApiService {
                                 failure("请先填写 API Key 再测试连接", None),
                             ));
                         }
+                        let send_url = probe_transport_url(&url, transport_override.as_deref());
                         let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
                             cancel_rx.clone(),
                             disconnect_rx.clone(),
                             std::sync::Arc::clone(&shutdown),
                             crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
-                                &url,
+                                &send_url,
                                 deadline,
                                 timeout_secs,
                                 true,
@@ -1203,11 +1328,10 @@ impl ApiService {
                         }
                         (
                             draft.protocol,
-                            url,
+                            send_url,
                             client,
                             draft.protocol.auth_header_scheme(),
                             cleaned_key,
-                            laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.to_owned(),
                         )
                     }
                     _ => {
@@ -1224,24 +1348,13 @@ impl ApiService {
                 shutdown,
                 async move {
                     let res = match protocol {
-                        ProviderProtocolFamily::TypeSafe => {
-                            probe_typesafe_systemone_async(
-                                &client,
-                                &effective_url,
-                                auth_scheme,
-                                api_key.as_deref(),
-                                &probe_model,
-                                deadline,
-                                timeout_secs,
-                            )
-                            .await
-                        }
                         ProviderProtocolFamily::DoubaoWs
                         | ProviderProtocolFamily::EdgeTts
                         | ProviderProtocolFamily::GptSovits => {
                             Err((None, "当前协议不支持通用 HTTP 测试连接".to_owned()))
                         }
                         ProviderProtocolFamily::OpenRouter
+                        | ProviderProtocolFamily::TypeSafe
                         | ProviderProtocolFamily::OpenAiCompat
                         | ProviderProtocolFamily::DashScope
                         | ProviderProtocolFamily::GeminiNative
@@ -1253,31 +1366,41 @@ impl ApiService {
                                 api_key.as_deref(),
                                 deadline,
                                 timeout_secs,
-                                MAX_SMALL_PROBE_BYTES,
+                                MAX_REFRESH_RESPONSE_BYTES,
                             )
                             .await
                         }
                     };
-                    res.map_err(|(_status, detail)| {
-                        laser_contracts::draw_ai::DrawAiError::new(
+                    match res {
+                        Ok((status_code, _)) => Ok(AccountProbe::Passed { status_code }),
+                        Err((Some(404), _)) => Ok(AccountProbe::NoModelList),
+                        Err((_, detail)) => Err(laser_contracts::draw_ai::DrawAiError::new(
                             laser_contracts::draw_ai::DrawAiErrorCode::DrawAiUpstreamFailed,
                             detail,
-                        )
-                    })
+                        )),
+                    }
                 },
             )
             .await;
 
             match probe_res {
-                Ok((status_code, _)) => Ok(http_json(
+                Ok(AccountProbe::Passed { status_code }) => Ok(http_json(
                     200,
                     success(json!({
                         "ok": true,
+                        "mode": "account_only",
                         "protocol": protocol.as_str(),
                         "http_status": status_code,
                         "elapsed_ms": started.elapsed().as_millis() as u64,
-                        "message": "连接正常",
+                        "message": "账号检查通过，未测试具体模型",
                     })),
+                )),
+                Ok(AccountProbe::NoModelList) => Ok(http_json(
+                    502,
+                    failure(
+                        "这家不提供模型列表，请到具体功能里测试模型",
+                        Some(json!({"error_code": "provider_test_failed", "http_status": 404})),
+                    ),
                 )),
                 Err(err)
                     if err.code == laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled =>
@@ -1302,6 +1425,967 @@ impl ApiService {
         match result {
             Ok(resp) | Err(resp) => resp,
         }
+    }
+
+    /// 槽位测模型前置校验。语音 4 槽在抢占探测许可前直接返回，避免占满 2 路名额。
+    pub(crate) fn prepare_ai_slot_test(
+        &self,
+        slot_raw: &str,
+        body: &[u8],
+        ctx: &laser_contracts::CallerContext,
+    ) -> Result<PreparedSlotTest, Vec<u8>> {
+        if let Some(denied) = self.require_ai_provider_desktop_only(ctx) {
+            return Err(denied);
+        }
+        let Some(slot) = parse_slot_kind(slot_raw) else {
+            return Err(http_json(
+                400,
+                failure("未知槽位", Some(json!({"error_code": "invalid_input"}))),
+            ));
+        };
+        let obj = parse_json_object(body, MAX_PROVIDER_BODY_BYTES)
+            .map_err(|err| http_json(400, failure(err, None)))?;
+        let req: SlotTestRequest = serde_json::from_value(Value::Object(obj))
+            .map_err(|err| http_json(400, failure(format!("请求字段不合法：{err}"), None)))?;
+        if matches!(
+            slot,
+            ModelSlotKind::VoiceLlm
+                | ModelSlotKind::VoiceVision
+                | ModelSlotKind::VoiceAsr
+                | ModelSlotKind::VoiceTts
+        ) {
+            return Err(http_json(
+                400,
+                failure(
+                    "语音对话、识图、识别和朗读的模型测试还没接上，这一步不会发网",
+                    Some(json!({"error_code": "slot_test_not_implemented_yet"})),
+                ),
+            ));
+        }
+        if req.for_edit && slot != ModelSlotKind::DrawImage {
+            return Err(http_json(
+                400,
+                failure(
+                    "只有生图槽位可以指定改图测试",
+                    Some(json!({"error_code": "invalid_input"})),
+                ),
+            ));
+        }
+        if req.extras.as_ref().is_some_and(|v| !v.is_object()) {
+            return Err(http_json(
+                400,
+                failure(
+                    "extras 必须是对象",
+                    Some(json!({"error_code": "invalid_input"})),
+                ),
+            ));
+        }
+        let provider_id = req.provider_id.trim().to_owned();
+        let model_id = req.model_id.trim().to_owned();
+        if provider_id.is_empty() || model_id.is_empty() {
+            return Err(http_json(
+                400,
+                failure(
+                    "请填写供应商和要测试的模型",
+                    Some(json!({"error_code": "invalid_input"})),
+                ),
+            ));
+        }
+        let Some(permit) = self.ai_probe_permits.try_acquire() else {
+            return Err(http_json(
+                429,
+                failure(
+                    "当前已有过多测试连接或模型刷新在进行，请稍后再试",
+                    Some(json!({"error_code": "ai_probe_busy"})),
+                ),
+            ));
+        };
+        Ok(PreparedSlotTest {
+            slot,
+            provider_id,
+            model_id,
+            for_edit: req.for_edit,
+            permit,
+        })
+    }
+
+    /// 槽位测模型。只测请求里的主模型，不改绑定，不走备用模型。
+    pub(crate) fn execute_ai_slot_test(
+        &self,
+        prepared: PreparedSlotTest,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Vec<u8> {
+        let PreparedSlotTest {
+            slot,
+            provider_id,
+            model_id,
+            for_edit,
+            permit,
+        } = prepared;
+        let rt = match self.ai_runtime() {
+            Ok(rt) => rt,
+            Err(msg) => return http_json(500, failure(msg, None)),
+        };
+        let started = Instant::now();
+        let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        #[cfg(test)]
+        let transport_override = self.jev_endpoint_override.clone();
+        #[cfg(not(test))]
+        let transport_override: Option<String> = None;
+        #[cfg(test)]
+        let poll_override = self.draw_ai_poll_interval_override_ms;
+
+        let result: Result<Vec<u8>, Vec<u8>> = rt.block_on(async move {
+            let _permit = permit;
+            let loaded = match self.load_slot_probe_target(&provider_id, slot, &model_id, for_edit)
+            {
+                Ok(loaded) => loaded,
+                Err(reject) => return Err(reject),
+            };
+            let budget = slot_probe_budget(slot, loaded.protocol);
+            let timeout_secs = budget.as_secs();
+            let deadline = started + budget;
+            let probe = self
+                .run_slot_probe(
+                    slot,
+                    &provider_id,
+                    &model_id,
+                    loaded,
+                    SlotProbeCtx {
+                        deadline,
+                        timeout_secs,
+                        transport_override,
+                        cancel_rx,
+                        disconnect_rx,
+                        shutdown,
+                        #[cfg(test)]
+                        poll_override,
+                    },
+                )
+                .await;
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            match probe {
+                Ok(hit) => Ok(render_slot_probe(
+                    slot,
+                    &provider_id,
+                    &model_id,
+                    hit,
+                    elapsed_ms,
+                )),
+                Err(SlotProbeFailure::Http(body)) => Err(body),
+                Err(SlotProbeFailure::Probe(err))
+                    if err.code == laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled =>
+                {
+                    Ok(http_json(
+                        409,
+                        failure(
+                            "模型测试已取消",
+                            Some(json!({"error_code": "draw_ai_cancelled"})),
+                        ),
+                    ))
+                }
+                Err(SlotProbeFailure::Probe(err)) => Ok(slot_test_failed(err.message)),
+            }
+        });
+        match result {
+            Ok(resp) | Err(resp) => resp,
+        }
+    }
+
+    fn load_slot_probe_target(
+        &self,
+        provider_id: &str,
+        slot: ModelSlotKind,
+        model_id: &str,
+        for_edit: bool,
+    ) -> Result<LoadedSlotProbe, Vec<u8>> {
+        let Some(db_mutex) = self.runtime_db.as_ref() else {
+            return Err(http_json(503, failure("运行时数据库未启用", None)));
+        };
+        let db = db_mutex
+            .lock()
+            .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+        if let Err(err) = evaluate_registry_lifecycle(&db) {
+            return Err(registry_error_json(&err));
+        }
+        let record = match read_provider_record(&db, provider_id) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                return Err(registry_error_json(
+                    &ProviderRegistryError::ProviderNotFound(provider_id.to_owned()),
+                ));
+            }
+            Err(err) => return Err(registry_error_json(&err)),
+        };
+        if !record.enabled {
+            return Err(registry_error_json(
+                &ProviderRegistryError::ProviderDisabled(record.name),
+            ));
+        }
+        if let Err(msg) = moss_ai_protocol::catalog::validate_slot_admission(
+            slot,
+            record.protocol,
+            &record.base_url,
+            model_id,
+        ) {
+            return Err(http_json(
+                400,
+                failure(msg, Some(json!({"error_code": "invalid_input"}))),
+            ));
+        }
+        if slot == ModelSlotKind::DrawImage
+            && record.protocol == ProviderProtocolFamily::DashScope
+            && let Err(msg) = moss_ai_protocol::image_async_task::resolve_dashscope_image_route(
+                model_id, for_edit,
+            )
+        {
+            return Err(http_json(
+                400,
+                failure(msg, Some(json!({"error_code": "invalid_input"}))),
+            ));
+        }
+        // 与保存绑定时 `requires_no_token_plan_for` 同一判断：套餐密钥在发网前直接拒绝。
+        if moss_ai_protocol::catalog::requires_no_token_plan_for(slot, record.protocol) {
+            let secret_name = provider_api_key_secret_name(provider_id);
+            match db.get_secret(&secret_name) {
+                Ok(Some(stored)) if stored.trim().starts_with("sk-sp-") => {
+                    return Err(http_json(
+                        400,
+                        failure(
+                            format!(
+                                "槽位 {} 不支持 sk-sp- 套餐密钥（仅大模型对话可用），请换用按量付费 sk- 密钥",
+                                slot.as_str()
+                            ),
+                            Some(json!({"error_code": "invalid_input"})),
+                        ),
+                    ));
+                }
+                Ok(_) => {}
+                Err(_) => return Err(http_json(500, failure("读取供应商密钥失败", None))),
+            }
+        }
+        let official_url = match slot_outbound_url(
+            slot,
+            record.protocol,
+            record.gateway_preset,
+            &record.base_url,
+            model_id,
+        ) {
+            Ok(url) => url,
+            Err(msg) => {
+                return Err(http_json(
+                    400,
+                    failure(msg, Some(json!({"error_code": "invalid_input"}))),
+                ));
+            }
+        };
+        let strict_local_gateway = record.protocol == ProviderProtocolFamily::LocalGateway
+            || loopback_base(&record.base_url);
+        let forbid_ports = self.self_forbid_loopback_ports();
+        verify_provider_outbound_target(&db, provider_id, &official_url, &forbid_ports, true)
+            .map_err(|err| registry_error_json(&err))?;
+        Ok(LoadedSlotProbe {
+            protocol: record.protocol,
+            gateway_preset: record.gateway_preset,
+            base_url: record.base_url,
+            official_url,
+            vendor_id: record.vendor_id,
+            strict_local_gateway,
+        })
+    }
+
+    fn refresh_slot_probe_secret(
+        &self,
+        provider_id: &str,
+        official_url: &str,
+    ) -> Result<RefreshedSlotSecret, Vec<u8>> {
+        let Some(db_mutex) = self.runtime_db.as_ref() else {
+            return Err(http_json(503, failure("运行时数据库未启用", None)));
+        };
+        let db = db_mutex
+            .lock()
+            .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
+        let live_ports = self.self_forbid_loopback_ports();
+        let target =
+            verify_provider_outbound_target(&db, provider_id, official_url, &live_ports, true)
+                .map_err(|err| registry_error_json(&err))?;
+        Ok(RefreshedSlotSecret {
+            auth_scheme: target.auth_header_scheme,
+            api_key: target.api_key().map(str::to_owned),
+            binding_scope: target.binding_scope,
+            forbid_ports: live_ports,
+        })
+    }
+
+    async fn run_slot_probe(
+        &self,
+        slot: ModelSlotKind,
+        provider_id: &str,
+        model_id: &str,
+        loaded: LoadedSlotProbe,
+        ctx: SlotProbeCtx,
+    ) -> Result<SlotProbeHit, SlotProbeFailure> {
+        let SlotProbeCtx {
+            deadline,
+            timeout_secs,
+            transport_override,
+            cancel_rx,
+            disconnect_rx,
+            shutdown,
+            #[cfg(test)]
+            poll_override,
+        } = ctx;
+        match slot {
+            ModelSlotKind::DrawText => {
+                let fresh = self
+                    .refresh_slot_probe_secret(provider_id, &loaded.official_url)
+                    .map_err(SlotProbeFailure::Http)?;
+                let target = draw_text_probe_target(
+                    &loaded,
+                    model_id,
+                    fresh,
+                    timeout_secs,
+                    #[cfg(test)]
+                    poll_override,
+                );
+                let class = crate::draw_ai_cloud::async_upstream::run_cancellable(
+                    cancel_rx,
+                    disconnect_rx,
+                    shutdown,
+                    crate::draw_ai_cloud::text::probe_draw_text_model(&target, deadline),
+                )
+                .await?;
+                Ok(SlotProbeHit::Text {
+                    protocol: loaded.protocol,
+                    class,
+                })
+            }
+            ModelSlotKind::VoiceJev | ModelSlotKind::LaserFeedback => {
+                let payload = if slot == ModelSlotKind::VoiceJev {
+                    voice_jev_probe_payload(model_id)
+                } else {
+                    crate::feedback::jev_test_probe_payload(model_id)
+                };
+                let (status, value) = self
+                    .post_slot_probe_json(
+                        provider_id,
+                        &loaded,
+                        &payload,
+                        deadline,
+                        timeout_secs,
+                        transport_override.as_deref(),
+                        cancel_rx,
+                        disconnect_rx,
+                        shutdown,
+                    )
+                    .await?;
+                if slot == ModelSlotKind::VoiceJev {
+                    validate_voice_jev_probe(&value).map_err(|msg| {
+                        laser_contracts::draw_ai::DrawAiError::new(
+                            laser_contracts::draw_ai::DrawAiErrorCode::DrawAiInvalidOutput,
+                            msg,
+                        )
+                    })?;
+                } else {
+                    crate::feedback::validate_jev_test_probe_response(&value).map_err(|msg| {
+                        laser_contracts::draw_ai::DrawAiError::new(
+                            laser_contracts::draw_ai::DrawAiErrorCode::DrawAiInvalidOutput,
+                            msg,
+                        )
+                    })?;
+                }
+                Ok(SlotProbeHit::Decision {
+                    protocol: loaded.protocol,
+                    http_status: status,
+                    voice: slot == ModelSlotKind::VoiceJev,
+                })
+            }
+            ModelSlotKind::DrawImage => {
+                let catalog = self
+                    .get_image_catalog(
+                        provider_id,
+                        &loaded,
+                        model_id,
+                        deadline,
+                        timeout_secs,
+                        transport_override.as_deref(),
+                        cancel_rx,
+                        disconnect_rx,
+                        shutdown,
+                    )
+                    .await?;
+                Ok(SlotProbeHit::Image {
+                    protocol: loaded.protocol,
+                    http_status: catalog.status,
+                    in_catalog: catalog.in_catalog,
+                    in_builtin_preset: catalog.in_builtin_preset,
+                    list_incomplete: catalog.list_incomplete,
+                })
+            }
+            ModelSlotKind::VoiceLlm
+            | ModelSlotKind::VoiceVision
+            | ModelSlotKind::VoiceAsr
+            | ModelSlotKind::VoiceTts => Err(SlotProbeFailure::Probe(
+                laser_contracts::draw_ai::DrawAiError::new(
+                    laser_contracts::draw_ai::DrawAiErrorCode::InvalidRequest,
+                    "语音对话、识图、识别和朗读的模型测试还没接上，这一步不会发网",
+                ),
+            )),
+        }
+    }
+
+    async fn post_slot_probe_json(
+        &self,
+        provider_id: &str,
+        loaded: &LoadedSlotProbe,
+        payload: &Value,
+        deadline: Instant,
+        timeout_secs: u64,
+        transport_override: Option<&str>,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: std::sync::Arc<AtomicBool>,
+    ) -> Result<(u16, Value), SlotProbeFailure> {
+        let send_url = probe_transport_url(&loaded.official_url, transport_override);
+        let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
+            cancel_rx.clone(),
+            disconnect_rx.clone(),
+            std::sync::Arc::clone(&shutdown),
+            crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
+                &send_url,
+                deadline,
+                timeout_secs,
+                true,
+            ),
+        )
+        .await?;
+        let fresh = self
+            .refresh_slot_probe_secret(provider_id, &loaded.official_url)
+            .map_err(SlotProbeFailure::Http)?;
+        crate::draw_ai_cloud::async_upstream::run_cancellable(
+            cancel_rx,
+            disconnect_rx,
+            shutdown,
+            async move {
+                crate::draw_ai_cloud::async_upstream::async_probe_post_json_with_client(
+                    &client,
+                    &send_url,
+                    fresh.auth_scheme,
+                    fresh.api_key.as_deref(),
+                    payload,
+                    deadline,
+                    timeout_secs,
+                    MAX_SMALL_PROBE_BYTES,
+                )
+                .await
+                .map_err(|(status, detail)| slot_upstream_error(status, detail))
+            },
+        )
+        .await
+        .map_err(SlotProbeFailure::from)
+    }
+
+    async fn catalog_hop(
+        &self,
+        provider_id: &str,
+        official_url: &str,
+        transport_override: Option<&str>,
+        deadline: Instant,
+        timeout_secs: u64,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: std::sync::Arc<AtomicBool>,
+        missing_on_404: bool,
+    ) -> Result<CatalogHop, SlotProbeFailure> {
+        let send_url = probe_transport_url(official_url, transport_override);
+        let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
+            cancel_rx.clone(),
+            disconnect_rx.clone(),
+            std::sync::Arc::clone(&shutdown),
+            crate::draw_ai_cloud::async_upstream::build_async_pinned_client(
+                &send_url,
+                deadline,
+                timeout_secs,
+                true,
+            ),
+        )
+        .await?;
+        // 每次发网前按最终 URL 再核验启用态、绑定范围、密钥代次与自环端口（单鉴权头、禁重定向由客户端保证）。
+        let fresh = self
+            .refresh_slot_probe_secret(provider_id, official_url)
+            .map_err(SlotProbeFailure::Http)?;
+        let fetched: Result<(u16, Value), (Option<u16>, String)> =
+            crate::draw_ai_cloud::async_upstream::run_cancellable(
+                cancel_rx,
+                disconnect_rx,
+                shutdown,
+                async move {
+                    Ok(
+                        crate::draw_ai_cloud::async_upstream::async_probe_get_with_client(
+                            &client,
+                            &send_url,
+                            fresh.auth_scheme,
+                            fresh.api_key.as_deref(),
+                            deadline,
+                            timeout_secs,
+                            MAX_REFRESH_RESPONSE_BYTES,
+                        )
+                        .await,
+                    )
+                },
+            )
+            .await?;
+        Ok(match fetched {
+            Ok((status, value)) => CatalogHop::Body(status, value),
+            Err((Some(404), _)) if missing_on_404 => CatalogHop::Missing,
+            Err((status, detail)) => CatalogHop::Failed(slot_upstream_error(status, detail)),
+        })
+    }
+
+    async fn openrouter_image_catalog(
+        &self,
+        provider_id: &str,
+        loaded: &LoadedSlotProbe,
+        deadline: Instant,
+        timeout_secs: u64,
+        transport_override: Option<&str>,
+        cancel_rx: &tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: &Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: &std::sync::Arc<AtomicBool>,
+    ) -> Result<(u16, Vec<String>), SlotProbeFailure> {
+        let base = provider_models_base(ProviderProtocolFamily::OpenRouter, &loaded.base_url);
+        let key_url = format!("{base}/key");
+        match self
+            .catalog_hop(
+                provider_id,
+                &key_url,
+                transport_override,
+                deadline,
+                timeout_secs,
+                cancel_rx.clone(),
+                disconnect_rx.clone(),
+                std::sync::Arc::clone(shutdown),
+                false,
+            )
+            .await?
+        {
+            CatalogHop::Body(_, _) => {}
+            CatalogHop::Missing => {
+                return Err(slot_upstream_error(Some(404), "上游返回 HTTP 404".into()).into());
+            }
+            CatalogHop::Failed(err) => return Err(err.into()),
+        }
+        let images_url = format!("{base}/images/models");
+        match self
+            .catalog_hop(
+                provider_id,
+                &images_url,
+                transport_override,
+                deadline,
+                timeout_secs,
+                cancel_rx.clone(),
+                disconnect_rx.clone(),
+                std::sync::Arc::clone(shutdown),
+                true,
+            )
+            .await?
+        {
+            CatalogHop::Body(status, value) => Ok((status, collect_remote_model_ids(&value))),
+            // `/images/models` 失败或 404 才回退 `/models`。列表 200 但没有目标模型时不再看 `/models`。
+            CatalogHop::Missing | CatalogHop::Failed(_) => {
+                let models_url = format!("{base}/models");
+                match self
+                    .catalog_hop(
+                        provider_id,
+                        &models_url,
+                        transport_override,
+                        deadline,
+                        timeout_secs,
+                        cancel_rx.clone(),
+                        disconnect_rx.clone(),
+                        std::sync::Arc::clone(shutdown),
+                        true,
+                    )
+                    .await?
+                {
+                    CatalogHop::Body(status, value) => {
+                        Ok((status, collect_remote_model_ids(&value)))
+                    }
+                    CatalogHop::Missing => Err(image_catalog_not_offered().into()),
+                    CatalogHop::Failed(err) => Err(err.into()),
+                }
+            }
+        }
+    }
+
+    async fn gemini_image_catalog(
+        &self,
+        provider_id: &str,
+        loaded: &LoadedSlotProbe,
+        model_id: &str,
+        deadline: Instant,
+        timeout_secs: u64,
+        transport_override: Option<&str>,
+        cancel_rx: &tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: &Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: &std::sync::Arc<AtomicBool>,
+    ) -> Result<(u16, Vec<String>), SlotProbeFailure> {
+        let root = provider_models_base(ProviderProtocolFamily::GeminiNative, &loaded.base_url);
+        let mut page_token: Option<String> = None;
+        let mut status = 200u16;
+        let mut ids = Vec::new();
+        for _page in 0..MAX_MODEL_PAGES {
+            let official = match page_token.as_deref() {
+                Some(tok) => format!("{root}/v1beta/models?pageToken={tok}"),
+                None => format!("{root}/v1beta/models"),
+            };
+            match self
+                .catalog_hop(
+                    provider_id,
+                    &official,
+                    transport_override,
+                    deadline,
+                    timeout_secs,
+                    cancel_rx.clone(),
+                    disconnect_rx.clone(),
+                    std::sync::Arc::clone(shutdown),
+                    true,
+                )
+                .await?
+            {
+                CatalogHop::Body(code, value) => {
+                    status = code;
+                    ids.extend(collect_remote_model_ids(&value));
+                    if model_is_listed(model_id, ids.iter().map(String::as_str)) {
+                        break;
+                    }
+                    // 与模型刷新同一过滤：空 token 或带查询分隔符的 token 不再翻页。
+                    let next = value
+                        .get("nextPageToken")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|token| !token.is_empty() && !token.contains(['&', '?', '#', ' ']))
+                        .map(str::to_owned);
+                    if next.is_none() {
+                        break;
+                    }
+                    page_token = next;
+                }
+                CatalogHop::Missing => return Err(image_catalog_not_offered().into()),
+                CatalogHop::Failed(err) => return Err(err.into()),
+            }
+        }
+        Ok((status, ids))
+    }
+
+    async fn require_catalog_page(
+        &self,
+        provider_id: &str,
+        official_url: &str,
+        transport_override: Option<&str>,
+        deadline: Instant,
+        timeout_secs: u64,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: std::sync::Arc<AtomicBool>,
+    ) -> Result<(u16, Value), SlotProbeFailure> {
+        match self
+            .catalog_hop(
+                provider_id,
+                official_url,
+                transport_override,
+                deadline,
+                timeout_secs,
+                cancel_rx,
+                disconnect_rx,
+                shutdown,
+                true,
+            )
+            .await?
+        {
+            CatalogHop::Body(status, value) => Ok((status, value)),
+            CatalogHop::Missing => Err(image_catalog_not_offered().into()),
+            CatalogHop::Failed(err) => Err(err.into()),
+        }
+    }
+
+    /// 后续页或 Magpie 生图列表失败时返回 `None`：列表没查全，不能说模型不存在。
+    /// 发网前核验失败和用户取消仍原样上抛。
+    async fn followup_catalog_page(
+        &self,
+        provider_id: &str,
+        official_url: &str,
+        transport_override: Option<&str>,
+        deadline: Instant,
+        timeout_secs: u64,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: std::sync::Arc<AtomicBool>,
+    ) -> Result<Option<(u16, Value)>, SlotProbeFailure> {
+        match self
+            .catalog_hop(
+                provider_id,
+                official_url,
+                transport_override,
+                deadline,
+                timeout_secs,
+                cancel_rx,
+                disconnect_rx,
+                shutdown,
+                true,
+            )
+            .await
+        {
+            Ok(CatalogHop::Body(status, value)) => Ok(Some((status, value))),
+            Ok(CatalogHop::Missing) | Ok(CatalogHop::Failed(_)) => Ok(None),
+            Err(SlotProbeFailure::Probe(err))
+                if err.code == laser_contracts::draw_ai::DrawAiErrorCode::DrawAiCancelled =>
+            {
+                Err(SlotProbeFailure::Probe(err))
+            }
+            Err(SlotProbeFailure::Probe(_)) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn magpie_image_catalog(
+        &self,
+        provider_id: &str,
+        loaded: &LoadedSlotProbe,
+        model_id: &str,
+        deadline: Instant,
+        timeout_secs: u64,
+        transport_override: Option<&str>,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: std::sync::Arc<AtomicBool>,
+    ) -> Result<(u16, Vec<String>, bool), SlotProbeFailure> {
+        let (status, mut ids) = self
+            .require_catalog_page(
+                provider_id,
+                &loaded.official_url,
+                transport_override,
+                deadline,
+                timeout_secs,
+                cancel_rx.clone(),
+                disconnect_rx.clone(),
+                std::sync::Arc::clone(&shutdown),
+            )
+            .await
+            .map(|(status, value)| (status, collect_remote_model_ids(&value)))?;
+        if model_is_listed(model_id, ids.iter().map(String::as_str)) {
+            return Ok((status, ids, false));
+        }
+        let image_url = format!("{}?kind=image", loaded.official_url);
+        match self
+            .followup_catalog_page(
+                provider_id,
+                &image_url,
+                transport_override,
+                deadline,
+                timeout_secs,
+                cancel_rx,
+                disconnect_rx,
+                shutdown,
+            )
+            .await?
+        {
+            Some((_, value)) => {
+                ids.extend(collect_remote_model_ids(&value));
+                Ok((status, ids, false))
+            }
+            None => Ok((status, ids, true)),
+        }
+    }
+
+    async fn paged_compat_image_catalog(
+        &self,
+        provider_id: &str,
+        loaded: &LoadedSlotProbe,
+        model_id: &str,
+        deadline: Instant,
+        timeout_secs: u64,
+        transport_override: Option<&str>,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: std::sync::Arc<AtomicBool>,
+    ) -> Result<(u16, Vec<String>, bool), SlotProbeFailure> {
+        let mut after: Option<String> = None;
+        let mut status = 200u16;
+        let mut ids = Vec::new();
+        let mut list_incomplete = false;
+        for page in 0..MAX_MODEL_PAGES {
+            let url = match after.as_deref() {
+                Some(last) => format!("{}?after={last}", loaded.official_url),
+                None => loaded.official_url.clone(),
+            };
+            let page_body = if page == 0 {
+                Some(
+                    self.require_catalog_page(
+                        provider_id,
+                        &url,
+                        transport_override,
+                        deadline,
+                        timeout_secs,
+                        cancel_rx.clone(),
+                        disconnect_rx.clone(),
+                        std::sync::Arc::clone(&shutdown),
+                    )
+                    .await?,
+                )
+            } else {
+                self.followup_catalog_page(
+                    provider_id,
+                    &url,
+                    transport_override,
+                    deadline,
+                    timeout_secs,
+                    cancel_rx.clone(),
+                    disconnect_rx.clone(),
+                    std::sync::Arc::clone(&shutdown),
+                )
+                .await?
+            };
+            let Some((code, value)) = page_body else {
+                list_incomplete = true;
+                break;
+            };
+            status = code;
+            ids.extend(collect_remote_model_ids(&value));
+            if model_is_listed(model_id, ids.iter().map(String::as_str)) {
+                break;
+            }
+            // 与模型刷新同一翻页：`has_more` + `last_id`，共享本次 10 秒预算，最多 5 页。
+            let has_more = value
+                .get("has_more")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let last_id = value
+                .get("last_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|token| !token.is_empty() && !token.contains(['&', '?', '#', ' ']))
+                .map(str::to_owned);
+            if !has_more || last_id.is_none() {
+                break;
+            }
+            after = last_id;
+            if page + 1 == MAX_MODEL_PAGES {
+                list_incomplete = true;
+            }
+        }
+        Ok((status, ids, list_incomplete))
+    }
+
+    async fn get_image_catalog(
+        &self,
+        provider_id: &str,
+        loaded: &LoadedSlotProbe,
+        model_id: &str,
+        deadline: Instant,
+        timeout_secs: u64,
+        transport_override: Option<&str>,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+        disconnect_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        shutdown: std::sync::Arc<AtomicBool>,
+    ) -> Result<ImageCatalogProbe, SlotProbeFailure> {
+        let (status, remote, fetched_incomplete) =
+            if loaded.protocol == ProviderProtocolFamily::OpenRouter {
+                let (status, remote) = self
+                    .openrouter_image_catalog(
+                        provider_id,
+                        loaded,
+                        deadline,
+                        timeout_secs,
+                        transport_override,
+                        &cancel_rx,
+                        &disconnect_rx,
+                        &shutdown,
+                    )
+                    .await?;
+                (status, remote, false)
+            } else if loaded.protocol == ProviderProtocolFamily::GeminiNative {
+                let (status, remote) = self
+                    .gemini_image_catalog(
+                        provider_id,
+                        loaded,
+                        model_id,
+                        deadline,
+                        timeout_secs,
+                        transport_override,
+                        &cancel_rx,
+                        &disconnect_rx,
+                        &shutdown,
+                    )
+                    .await?;
+                (status, remote, false)
+            } else if loaded.protocol == ProviderProtocolFamily::LocalGateway
+                && loaded.gateway_preset == Some(LocalGatewayPreset::Magpie)
+            {
+                self.magpie_image_catalog(
+                    provider_id,
+                    loaded,
+                    model_id,
+                    deadline,
+                    timeout_secs,
+                    transport_override,
+                    cancel_rx,
+                    disconnect_rx,
+                    shutdown,
+                )
+                .await?
+            } else if matches!(
+                loaded.protocol,
+                ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::DashScope
+            ) {
+                self.paged_compat_image_catalog(
+                    provider_id,
+                    loaded,
+                    model_id,
+                    deadline,
+                    timeout_secs,
+                    transport_override,
+                    cancel_rx,
+                    disconnect_rx,
+                    shutdown,
+                )
+                .await?
+            } else {
+                match self
+                    .catalog_hop(
+                        provider_id,
+                        &loaded.official_url,
+                        transport_override,
+                        deadline,
+                        timeout_secs,
+                        cancel_rx,
+                        disconnect_rx,
+                        shutdown,
+                        true,
+                    )
+                    .await?
+                {
+                    CatalogHop::Body(status, value) => {
+                        (status, collect_remote_model_ids(&value), false)
+                    }
+                    CatalogHop::Missing => return Err(image_catalog_not_offered().into()),
+                    CatalogHop::Failed(err) => return Err(err.into()),
+                }
+            };
+        // `in_catalog` 只看本次远端列表。已保存模型和内置预设都不算命中。
+        // 列表没查全时也不能把内置预设当成「确认不在列表里」。
+        let in_catalog = model_is_listed(model_id, remote.iter().map(String::as_str));
+        let list_incomplete = fetched_incomplete && !in_catalog;
+        let in_builtin_preset = !in_catalog
+            && !list_incomplete
+            && model_is_listed(model_id, preset_model_ids(loaded.vendor_id.as_deref()));
+        Ok(ImageCatalogProbe {
+            status,
+            in_catalog,
+            in_builtin_preset,
+            list_incomplete,
+        })
     }
 
     /// 模型刷新前置鉴权、请求体上限校验与非阻塞慢探测许可抢占（`provider_admin_probe = 2`，满额立即 429）。
@@ -2338,8 +3422,325 @@ fn parse_gemini_models_page(val: &Value) -> Vec<ProviderModelEntry> {
     out
 }
 
-/// TypeSafe System One 最小单题测连探针（与 `/api/jev/test` 同构：`POST .../v1/systemone`，
-/// 携带 `Authorization: Bearer <key>` 与 `model`，不盲猜 `/key` 或 `/models`；禁重定向、脱敏报错）。
+fn slot_probe_budget(slot: ModelSlotKind, protocol: ProviderProtocolFamily) -> Duration {
+    if slot == ModelSlotKind::DrawImage {
+        Duration::from_secs(10)
+    } else if protocol == ProviderProtocolFamily::LocalGateway {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(20)
+    }
+}
+
+fn loopback_base(url: &str) -> bool {
+    reqwest::Url::parse(url.trim())
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(is_loopback_host))
+        .unwrap_or(false)
+}
+
+fn slot_outbound_url(
+    slot: ModelSlotKind,
+    protocol: ProviderProtocolFamily,
+    gateway_preset: Option<LocalGatewayPreset>,
+    base_url: &str,
+    model_id: &str,
+) -> Result<String, String> {
+    match slot {
+        ModelSlotKind::DrawText => {
+            crate::draw_ai_cloud::text::draw_text_probe_request_url(protocol, base_url, model_id)
+        }
+        ModelSlotKind::DrawImage => image_catalog_url(protocol, gateway_preset, base_url),
+        ModelSlotKind::VoiceJev | ModelSlotKind::LaserFeedback => {
+            moss_ai_protocol::catalog::resolve_slot_effective_url(
+                slot, protocol, base_url, model_id,
+            )
+        }
+        ModelSlotKind::VoiceLlm
+        | ModelSlotKind::VoiceVision
+        | ModelSlotKind::VoiceAsr
+        | ModelSlotKind::VoiceTts => Err("语音对话、识图、识别和朗读的模型测试还没接上".into()),
+    }
+}
+
+/// 生图测模型的主列表地址。Gemini 不带 `pageSize=1`（检查时另按 `nextPageToken` 翻页）。
+/// OpenRouter 主列表是 `/images/models`；密钥是否有效由检查流程先打 `/key`，不靠这份列表。
+fn image_catalog_url(
+    protocol: ProviderProtocolFamily,
+    gateway_preset: Option<LocalGatewayPreset>,
+    base_url: &str,
+) -> Result<String, String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    match protocol {
+        ProviderProtocolFamily::GeminiNative => {
+            let root = provider_models_base(protocol, trimmed);
+            Ok(format!("{root}/v1beta/models"))
+        }
+        ProviderProtocolFamily::LocalGateway
+            if gateway_preset == Some(LocalGatewayPreset::Ollama) =>
+        {
+            let root = trimmed
+                .strip_suffix("/v1")
+                .unwrap_or(trimmed)
+                .trim_end_matches('/');
+            Ok(format!("{root}/api/tags"))
+        }
+        ProviderProtocolFamily::OpenRouter => Ok(format!(
+            "{}/images/models",
+            provider_models_base(protocol, trimmed)
+        )),
+        ProviderProtocolFamily::OpenAiCompat
+        | ProviderProtocolFamily::DashScope
+        | ProviderProtocolFamily::LocalGateway => Ok(format!(
+            "{}/models",
+            provider_models_base(protocol, trimmed)
+        )),
+        ProviderProtocolFamily::TypeSafe
+        | ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::GptSovits => Err("当前协议不支持生图模型列表检查".into()),
+    }
+}
+
+fn draw_text_probe_target(
+    loaded: &LoadedSlotProbe,
+    model_id: &str,
+    fresh: RefreshedSlotSecret,
+    timeout_secs: u64,
+    #[cfg(test)] poll_override: Option<u64>,
+) -> crate::draw_ai_cloud::async_upstream::AsyncDrawTarget {
+    let fingerprint =
+        moss_ai_protocol::dialect::credential_fingerprint(fresh.api_key.as_deref().unwrap_or(""));
+    crate::draw_ai_cloud::async_upstream::AsyncDrawTarget {
+        protocol: loaded.protocol,
+        base_url: loaded.base_url.clone(),
+        api_key: fresh.api_key,
+        strict_local_gateway: loaded.strict_local_gateway,
+        model: model_id.to_owned(),
+        image_dialect: moss_ai_protocol::registry::ImageApiDialect::Auto,
+        model_prefers_chat_image: false,
+        credential_fingerprint: fingerprint,
+        verified_scope: Some(fresh.binding_scope),
+        forbid_ports: fresh.forbid_ports,
+        timeout_secs,
+        #[cfg(test)]
+        poll_interval_override_ms: poll_override,
+    }
+}
+
+fn voice_jev_probe_payload(model: &str) -> Value {
+    json!({
+        "model": model,
+        "state": {"text": "ping"},
+        "questions": {
+            "is_test": {
+                "type": "noul",
+                "instructions": "Is this a test?"
+            }
+        }
+    })
+}
+
+fn validate_voice_jev_probe(value: &Value) -> Result<(), String> {
+    if moss_ai_protocol::dialect::has_embedded_upstream_error(value) {
+        return Err("模型服务返回了错误信息".into());
+    }
+    let answer = &value["answers"]["is_test"];
+    if answer.get("type").and_then(Value::as_str) != Some("noul") {
+        return Err("语音筛选响应缺少有效的 noul 答案".into());
+    }
+    let noul = answer.get("noul").and_then(Value::as_f64);
+    if !noul.is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)) {
+        return Err("语音筛选响应的 noul 概率不在 0 到 1 之间".into());
+    }
+    Ok(())
+}
+
+fn slot_upstream_error(
+    status: Option<u16>,
+    detail: String,
+) -> laser_contracts::draw_ai::DrawAiError {
+    let message = match status {
+        // 2xx 上的「响应过大 / 不是 JSON」必须保留原文，不能改写成笼统的 HTTP 错误。
+        Some(code) if (200..=299).contains(&code) => detail,
+        Some(code) => crate::draw_ai_cloud::upstream_status_message(code),
+        None => detail,
+    };
+    laser_contracts::draw_ai::DrawAiError::new(
+        laser_contracts::draw_ai::DrawAiErrorCode::DrawAiUpstreamFailed,
+        message,
+    )
+}
+
+fn image_catalog_not_offered() -> laser_contracts::draw_ai::DrawAiError {
+    laser_contracts::draw_ai::DrawAiError::new(
+        laser_contracts::draw_ai::DrawAiErrorCode::DrawAiUpstreamFailed,
+        IMAGE_CATALOG_404,
+    )
+}
+
+fn slot_test_failed(message: impl Into<String>) -> Vec<u8> {
+    http_json(
+        502,
+        failure(message, Some(json!({"error_code": "slot_test_failed"}))),
+    )
+}
+
+fn render_slot_probe(
+    slot: ModelSlotKind,
+    provider_id: &str,
+    model_id: &str,
+    hit: SlotProbeHit,
+    elapsed_ms: u64,
+) -> Vec<u8> {
+    let mut builtin_preset = false;
+    let (protocol, mode, http_status, message, warning, in_catalog) = match hit {
+        SlotProbeHit::Text {
+            protocol,
+            class: crate::draw_ai_cloud::text::TextProbeClass::Content,
+        } => (protocol, "model_probe", 200, "模型可用", None, None),
+        SlotProbeHit::Text {
+            protocol,
+            class: crate::draw_ai_cloud::text::TextProbeClass::ReasoningOnly,
+        } => (
+            protocol,
+            "model_probe",
+            200,
+            "模型可用，但思考占满输出",
+            Some("通了，但思考占满输出（日常建议换轻量非思考模型）".to_owned()),
+            None,
+        ),
+        SlotProbeHit::Decision {
+            protocol,
+            http_status,
+            voice: false,
+        } => (protocol, "model_probe", http_status, "模型可用", None, None),
+        SlotProbeHit::Decision {
+            protocol,
+            http_status,
+            voice: true,
+        } => {
+            let warning = (elapsed_ms > 750).then(|| {
+                format!(
+                    "模型可用，但本次耗时 {:.2} 秒，语音筛选默认只等 0.75 秒，可能经常被跳过",
+                    elapsed_ms as f64 / 1000.0
+                )
+            });
+            (
+                protocol,
+                "model_probe",
+                http_status,
+                "模型可用",
+                warning,
+                None,
+            )
+        }
+        SlotProbeHit::Image {
+            protocol,
+            http_status,
+            in_catalog,
+            in_builtin_preset,
+            list_incomplete,
+        } => {
+            builtin_preset = in_builtin_preset;
+            let message = if in_catalog {
+                "账号检查通过，所选模型在可用列表中（生图不自动出测试图，避免产生费用）"
+            } else if in_builtin_preset {
+                "账号检查通过"
+            } else {
+                "账号检查通过（生图不自动出测试图，避免产生费用）"
+            };
+            let warning = if in_catalog {
+                None
+            } else if list_incomplete {
+                Some(IMAGE_CATALOG_UNCONFIRMED.to_owned())
+            } else if in_builtin_preset {
+                Some(IMAGE_PRESET_WARNING.to_owned())
+            } else {
+                Some("未在远端模型列表中找到该模型，可在画板直接生成验证".to_owned())
+            };
+            (
+                protocol,
+                "account_only",
+                http_status,
+                message,
+                warning,
+                Some(in_catalog),
+            )
+        }
+    };
+    let mut body = json!({
+        "ok": true,
+        "slot": slot.as_str(),
+        "provider_id": provider_id,
+        "model_id": model_id,
+        "mode": mode,
+        "protocol": protocol.as_str(),
+        "http_status": http_status,
+        "elapsed_ms": elapsed_ms,
+        "message": message,
+        "warning": warning,
+    });
+    if let Some(flag) = in_catalog {
+        body["in_catalog"] = json!(flag);
+    }
+    if builtin_preset {
+        body["in_builtin_preset"] = json!(true);
+    }
+    http_json(200, success(body))
+}
+
+fn collect_remote_model_ids(value: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_item = |item: &Value| {
+        if let Some(text) = item.as_str() {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_owned());
+            }
+            return;
+        }
+        for key in ["id", "name", "model"] {
+            if let Some(text) = item.get(key).and_then(Value::as_str) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_owned());
+                }
+            }
+        }
+    };
+    if let Some(items) = value.as_array() {
+        for item in items {
+            push_item(item);
+        }
+    }
+    for key in ["data", "models"] {
+        if let Some(items) = value.get(key).and_then(Value::as_array) {
+            for item in items {
+                push_item(item);
+            }
+        }
+    }
+    out
+}
+
+fn model_is_listed<'a>(model: &str, ids: impl IntoIterator<Item = &'a str>) -> bool {
+    let model = model.trim();
+    ids.into_iter().any(|candidate| {
+        let candidate = candidate.trim();
+        candidate == model || candidate.strip_prefix("models/") == Some(model)
+    })
+}
+
+fn preset_model_ids(vendor_id: Option<&str>) -> Vec<&str> {
+    vendor_id
+        .and_then(moss_ai_protocol::catalog::find_vendor)
+        .map(|vendor| vendor.static_models.iter().map(|spec| spec.id).collect())
+        .unwrap_or_default()
+}
+
+/// 直接单测用的 7 分类探针。`/api/jev/test` 与激光反馈槽位各自发同一份题，不经过这里。
+#[cfg(test)]
 pub(crate) async fn probe_typesafe_systemone_async(
     client: &reqwest::Client,
     effective_url: &str,
@@ -2977,13 +4378,13 @@ mod tests {
             );
             assert_eq!(
                 provider_test_endpoint(protocol, None, url).unwrap(),
-                official.decisions_url()
+                official.models_url()
             );
         }
         let start = Instant::now();
         assert_eq!(
             provider_probe_budget(protocol, start),
-            (start + Duration::from_secs(20), 20)
+            (start + PROBE_TIMEOUT, PROBE_TIMEOUT.as_secs())
         );
         assert_eq!(
             provider_probe_budget(ProviderProtocolFamily::OpenAiCompat, start),
@@ -3005,6 +4406,80 @@ mod tests {
                 secs,
             ))
             .unwrap_err();
-        assert_eq!(err, (None, "连接超时（20 秒无响应）".to_owned()));
+        assert_eq!(err, (None, format!("已发出请求，{secs} 秒内没有结果")));
+    }
+
+    #[test]
+    fn slot_probe_budgets_and_image_catalog_urls() {
+        use ModelSlotKind::{DrawImage, DrawText, LaserFeedback, VoiceJev};
+        use ProviderProtocolFamily::{DashScope, GeminiNative, LocalGateway, OpenRouter, TypeSafe};
+
+        assert_eq!(
+            slot_probe_budget(DrawImage, OpenRouter),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            slot_probe_budget(DrawImage, LocalGateway),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            slot_probe_budget(DrawText, LocalGateway),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            slot_probe_budget(VoiceJev, LocalGateway),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            slot_probe_budget(LaserFeedback, LocalGateway),
+            Duration::from_secs(30)
+        );
+        for protocol in [OpenRouter, DashScope, TypeSafe, GeminiNative] {
+            assert_eq!(
+                slot_probe_budget(DrawText, protocol),
+                Duration::from_secs(20),
+                "{protocol:?}"
+            );
+            assert_eq!(
+                slot_probe_budget(VoiceJev, protocol),
+                Duration::from_secs(20),
+                "{protocol:?}"
+            );
+            assert_eq!(
+                slot_probe_budget(LaserFeedback, protocol),
+                Duration::from_secs(20),
+                "{protocol:?}"
+            );
+        }
+
+        let gemini = image_catalog_url(
+            GeminiNative,
+            None,
+            "https://generativelanguage.googleapis.com",
+        )
+        .unwrap();
+        assert!(gemini.ends_with("/v1beta/models"), "{gemini}");
+        assert!(!gemini.contains("pageSize"), "{gemini}");
+
+        let openrouter =
+            image_catalog_url(OpenRouter, None, "https://openrouter.ai/api/v1").unwrap();
+        assert!(openrouter.ends_with("/images/models"), "{openrouter}");
+        assert!(!openrouter.contains("/key"), "{openrouter}");
+
+        let dashscope =
+            image_catalog_url(DashScope, None, "https://dashscope.aliyuncs.com/api/v1").unwrap();
+        assert!(
+            dashscope.contains("compatible-mode/v1/models"),
+            "{dashscope}"
+        );
+
+        let ollama = image_catalog_url(
+            LocalGateway,
+            Some(LocalGatewayPreset::Ollama),
+            "http://127.0.0.1:11434/v1",
+        )
+        .unwrap();
+        assert!(ollama.ends_with("/api/tags"), "{ollama}");
+        assert!(image_catalog_url(TypeSafe, None, "https://api.typesafe.ai/v1").is_err());
     }
 }

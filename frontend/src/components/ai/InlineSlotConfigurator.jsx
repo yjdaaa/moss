@@ -76,7 +76,9 @@ import {
   slotDisplayName,
   slotModelMatch,
   slotRequiredCapability,
+  slotSupportsModelProbe,
   testAiProvider,
+  testAiSlotModel,
   updateAiProvider,
   upsertAiProviderModel,
   validateCustomHttpsProviderUrl,
@@ -1403,6 +1405,25 @@ export function VendorConnectFlow({
   );
 }
 
+/** 测试结果的身份键：模型、改图模式、密钥与地址任一变化都要丢掉上一次结果。 */
+function slotTestTargetKey(target) {
+  if (!target) return "";
+  const provider = target.provider;
+  const forEdit = target.forEdit ? "1" : "0";
+  const reason = target.untestableReason || "";
+  if (!provider?.id) return `missing::${target.modelId || ""}::${forEdit}::${reason}`;
+  return [
+    provider.id,
+    target.modelId || "",
+    forEdit,
+    provider.has_key ? "1" : "0",
+    provider.key_hint || "",
+    provider.base_url || "",
+    provider.enabled ? "1" : "0",
+    reason,
+  ].join("::");
+}
+
 /**
  * 原地单槽位模型配置器（Neon 曜石质感）。
  * 支持两层收起、原地选厂商、原地一行换密钥、能力真筛选、原地改能力、贴底锚点条与先选中再确认闭环。
@@ -1456,6 +1477,7 @@ export function InlineSlotConfigurator({
   const [errorMsg, setErrorMsg] = useState("");
   const [flashKeyProviderId, setFlashKeyProviderId] = useState("");
   const [testResult, setTestResult] = useState(null);
+  const [testingTargetKey, setTestingTargetKey] = useState("");
   const [lastUndoBinding, setLastUndoBinding] = useState(null);
 
   // 槽位专属本地草稿：voice_tts 音色 / 语速 / 参考原话、draw_image 手填改图模型
@@ -1472,6 +1494,8 @@ export function InlineSlotConfigurator({
   const prevNudgeNonceRef = useRef(confirmNudgeNonce);
   const onDraftChangeRef = useRef(onDraftChange);
   const prevDraftKeyRef = useRef("false||||");
+  const testRequestGenRef = useRef(0);
+  const testAbortRef = useRef(null);
 
   useEffect(() => {
     onDraftChangeRef.current = onDraftChange;
@@ -1613,6 +1637,72 @@ export function InlineSlotConfigurator({
       forEdit: Boolean(pendingSelection.forEdit),
     });
   }, [pendingSelection, pendingProvider, slotId, currentBinding, providers, effectiveCatalog]);
+
+  // 有待确认目标时只测它（停用或方案报错也保持同一目标，只是标成不可测）。
+  // 没有待确认草稿时才测已绑定模型。浏览别家服务商不改变目标。
+  const testTarget = useMemo(() => {
+    if (pendingSelection) {
+      const forEdit = Boolean(pendingSelection.forEdit);
+      const modelId = forEdit && !pendingSelection.modelId
+        ? String(currentBinding?.model_id || "")
+        : String(pendingSelection.modelId || "");
+      let untestableReason = "";
+      if (!pendingProvider) {
+        untestableReason = "所选服务商已不可用，请取消后重选";
+      } else if (!pendingProvider.enabled) {
+        untestableReason = `服务商「${pendingProvider.name}」已停用，请先重新启用或取消`;
+      } else if (pendingPlan?.error) {
+        untestableReason = pendingPlan.error;
+      } else if (!modelId) {
+        untestableReason = "请先选择要测试的模型";
+      }
+      return {
+        provider: pendingProvider,
+        modelId,
+        forEdit,
+        untestable: Boolean(untestableReason),
+        untestableReason,
+      };
+    }
+    if (isBound && boundProvider?.enabled) {
+      const forEdit = effectiveForEdit;
+      const modelId = forEdit
+        ? String(currentBinding.extras?.edit_model_id || currentBinding.model_id || "")
+        : String(currentBinding.model_id || "");
+      if (modelId) {
+        return {
+          provider: boundProvider,
+          modelId,
+          forEdit,
+          untestable: false,
+          untestableReason: "",
+        };
+      }
+    }
+    return null;
+  }, [
+    pendingSelection,
+    pendingProvider,
+    pendingPlan,
+    currentBinding,
+    isBound,
+    boundProvider,
+    effectiveForEdit,
+  ]);
+
+  const testTargetKey = slotTestTargetKey(testTarget);
+
+  // 目标、密钥或可测状态一变就丢掉上一次结果，并中止仍在飞的旧请求。
+  useEffect(() => {
+    setTestResult(null);
+    return () => {
+      testRequestGenRef.current += 1;
+      const ctrl = testAbortRef.current;
+      testAbortRef.current = null;
+      ctrl?.abort();
+      setTestingTargetKey("");
+    };
+  }, [testTargetKey]);
 
   const draftPayload = useMemo(() => {
     if (!pendingSelection || !pendingProvider) return EMPTY_DRAFT;
@@ -2276,22 +2366,67 @@ export function InlineSlotConfigurator({
     );
   };
 
-  // ── 显式连接测试（仅用户亲手点击触发） ──
-  const handleTestProvider = async (provider) => {
-    if (isReadonly || !provider || !protocolSupportsHttpTest(provider.protocol)) return;
+  const stopSlotTest = () => {
+    testRequestGenRef.current += 1;
+    const ctrl = testAbortRef.current;
+    testAbortRef.current = null;
+    ctrl?.abort();
+    setTestingTargetKey("");
+    setTestResult({ tone: "warn", text: "已停止测试" });
+  };
+
+  // ── 贴底锚点条测连：只打 testTarget，不保存、不切换绑定，也不占用全局 busyTag ──
+  const handleTestTarget = async () => {
+    if (isReadonly || !showTestButton || !testTarget || testTarget.untestable || !testTarget.provider) return;
+    const target = testTarget;
+    const key = testTargetKey;
+    const probe = slotSupportsModelProbe(slotId);
+    if (!probe && !protocolSupportsHttpTest(target.provider.protocol)) return;
+    const prevCtrl = testAbortRef.current;
+    const controller = new AbortController();
+    testAbortRef.current = controller;
+    const gen = ++testRequestGenRef.current;
+    setTestingTargetKey(key);
     setTestResult(null);
-    await runAction(`test-${provider.id}`, async () => {
-      const res = await testAiProvider({ provider_id: provider.id });
+    prevCtrl?.abort();
+    try {
+      const res = probe
+        ? await testAiSlotModel(
+          slotId,
+          slotId === "draw_image"
+            ? {
+              provider_id: target.provider.id,
+              model_id: target.modelId,
+              for_edit: Boolean(target.forEdit),
+            }
+            : { provider_id: target.provider.id, model_id: target.modelId },
+          { signal: controller.signal },
+        )
+        : await testAiProvider(
+          { provider_id: target.provider.id },
+          { signal: controller.signal },
+        );
+      if (gen !== testRequestGenRef.current || controller.signal.aborted) return;
       if (!res.ok || !res.data?.success) {
-        setTestResult({ ok: false, text: aiProviderErrorMessage(res) });
+        setTestResult({ tone: "err", text: aiProviderErrorMessage(res) });
         return;
       }
       const r = res.data.result || {};
+      const warning = typeof r.warning === "string" ? r.warning.trim() : "";
+      const fallback = probe && slotId !== "draw_image"
+        ? "模型可用"
+        : "账号检查通过，未测试具体模型";
+      const base = `${r.message || fallback}（${r.elapsed_ms ?? 0} ms）`;
       setTestResult({
-        ok: true,
-        text: `${r.message || "连接正常"}（${r.elapsed_ms ?? 0} ms）`,
+        tone: warning ? "warn" : "ok",
+        text: warning ? `${base}· ${warning}` : base,
       });
-    });
+    } finally {
+      if (testAbortRef.current === controller) {
+        testAbortRef.current = null;
+        setTestingTargetKey((current) => (current === key ? "" : current));
+      }
+    }
   };
 
   const renderModelRow = (provider, model, { mode = "matched", isMismatchPinned = false } = {}) => {
@@ -2912,6 +3047,68 @@ export function InlineSlotConfigurator({
     );
   };
 
+  const renderSlotTestControl = () => {
+    if (!showTestButton || isReadonly || !testTarget) return null;
+    const probe = slotSupportsModelProbe(slotId);
+    const accountOnly = !probe || slotId === "draw_image";
+    const idleLabel = accountOnly ? "检查账号" : "测试这个模型";
+    const testingThisTarget = Boolean(testTargetKey && testingTargetKey === testTargetKey);
+    if (testTarget.untestable || !testTarget.provider) {
+      return (
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          data-slot-test-btn="true"
+          data-slot-test-blocked="true"
+          data-test-provider-id={testTarget.provider?.id || ""}
+          data-test-model-id={testTarget.modelId || ""}
+          data-test-for-edit={testTarget.forEdit ? "true" : "false"}
+          disabled
+          title={testTarget.untestableReason || "当前待确认目标暂不可测"}
+        >
+          <Wifi size={13} aria-hidden="true" />
+          <span>{idleLabel}</span>
+        </button>
+      );
+    }
+    const httpOk = protocolSupportsHttpTest(testTarget.provider.protocol);
+    if (!probe && !httpOk) {
+      return (
+        <span className="ai-inline-anchor-test-hint" data-slot-test-unsupported="true">
+          该协议暂不支持免费检查，请在语音中心试说或试听验证
+        </span>
+      );
+    }
+    const defaultTitle = !probe
+      ? "仅发 1 次免费只读请求检查该服务商账号"
+      : slotId === "draw_image"
+        ? "免费检查账号与列表，不自动生成测试图（避免产生费用）"
+        : "手动发 1 次最小推理验证当前模型（可能产生极少量费用），不保存绑定";
+    return (
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        data-slot-test-btn="true"
+        data-slot-test-running={testingThisTarget ? "true" : "false"}
+        data-test-provider-id={testTarget.provider.id}
+        data-test-model-id={testTarget.modelId}
+        data-test-for-edit={testTarget.forEdit ? "true" : "false"}
+        disabled={Boolean(busyTag) && !testingThisTarget}
+        title={testingThisTarget ? "停止这次测试" : (testHint || defaultTitle)}
+        onClick={() => {
+          if (testingThisTarget) {
+            stopSlotTest();
+            return;
+          }
+          void handleTestTarget();
+        }}
+      >
+        {testingThisTarget ? <span className="ai-inline-spin" aria-hidden="true" /> : <Wifi size={13} aria-hidden="true" />}
+        <span>{testingThisTarget ? "停止测试" : idleLabel}</span>
+      </button>
+    );
+  };
+
   const renderAnchorBar = () => {
     if (!showAnchorBar) return null;
     const isConfirming = busyTag === `bind-${slotId}`;
@@ -2970,6 +3167,7 @@ export function InlineSlotConfigurator({
                 <span className="ai-inline-anchor-sub">当前：{currentModelText}</span>
               </div>
               <div className="ai-inline-anchor-actions">
+                {renderSlotTestControl()}
                 <button
                   type="button"
                   className="btn btn-primary btn-sm ai-inline-confirm-btn"
@@ -3020,6 +3218,7 @@ export function InlineSlotConfigurator({
                 ) : null}
               </div>
               <div className="ai-inline-anchor-actions">
+                {renderSlotTestControl()}
                 {isRuntimeOverride && runtimeOverride.canSwitchToCloud && onSwitchToCloud && !isReadonly ? (
                   <button
                     type="button"
@@ -3062,6 +3261,7 @@ export function InlineSlotConfigurator({
                 ) : null}
               </div>
               <div className="ai-inline-anchor-actions">
+                {renderSlotTestControl()}
                 {isRuntimeOverride && runtimeOverride.canSwitchToCloud && onSwitchToCloud && !isReadonly ? (
                   <button
                     type="button"
@@ -3137,6 +3337,32 @@ export function InlineSlotConfigurator({
                 <span>语音服务正在同步最新模型配置…</span>
               </>
             )}
+          </div>
+        ) : null}
+
+        {testResult ? (
+          <div
+            className={
+              testResult.tone === "ok"
+                ? "ai-inline-anchor-status"
+                : testResult.tone === "warn"
+                  ? "ai-inline-anchor-warn"
+                  : "ai-inline-anchor-err"
+            }
+            role={testResult.tone === "err" ? "alert" : "status"}
+            data-slot-test-result={testResult.tone}
+          >
+            {testResult.tone === "ok"
+              ? <CheckCircle2 size={13} className="ai-inline-ico-ok" aria-hidden="true" />
+              : <AlertTriangle size={13} aria-hidden="true" />}
+            <span className="ai-inline-anchor-test-copy">
+              <span>{testResult.text}</span>
+              {isRuntimeOverride ? (
+                <span className="ai-inline-anchor-test-cloud" data-slot-test-cloud-note="true">
+                  （本次测的是云端已选模型，不是当前运行的本地模型）
+                </span>
+              ) : null}
+            </span>
           </div>
         ) : null}
       </div>
@@ -3240,7 +3466,6 @@ export function InlineSlotConfigurator({
                     setModelQuery("");
                     setShowAllFamilies(false);
                     setEditingCapModelId("");
-                    setTestResult(null);
                     setErrorMsg("");
                   }}
                 >
@@ -3628,7 +3853,7 @@ export function InlineSlotConfigurator({
             ) : null}
           </div>
 
-          {/* 底部轻操作栏：手填模型 ID 退路 + 显式测连 + 清空绑定 */}
+          {/* 底部轻操作栏：手填模型 ID 退路 + 清空绑定。测连在贴底锚点条。 */}
           <div className="ai-inline-bottom-bar">
             {!isReadonly ? (
               <button
@@ -3641,35 +3866,6 @@ export function InlineSlotConfigurator({
                 <span>手填模型 ID</span>
               </button>
             ) : null}
-
-            {showTestButton ? (() => {
-              const canHttpTest = protocolSupportsHttpTest(activeProvider.protocol);
-              const isTypesafe = activeProvider.protocol === "typesafe";
-              const note = testHint || (
-                !canHttpTest
-                  ? "该语音协议不支持 HTTP 测连，请在语音中心试听或试说验证"
-                  : isTypesafe
-                    ? "会发 1 次最小决策请求（可能产生极少量费用）"
-                    : "仅发 1 次免费只读校验"
-              );
-              return (
-                <div className="ai-inline-test-wrap">
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={isReadonly || Boolean(busyTag) || !canHttpTest || !activeProvider.enabled}
-                    title={note}
-                    onClick={() => void handleTestProvider(activeProvider)}
-                  >
-                    {busyTag === `test-${activeProvider.id}`
-                      ? <span className="ai-inline-spin" aria-hidden="true" />
-                      : <Wifi size={13} aria-hidden="true" />}
-                    <span>测试连接</span>
-                  </button>
-                  <span className={`ai-inline-test-hint${isTypesafe ? " is-warn" : ""}`}>{note}</span>
-                </div>
-              );
-            })() : null}
 
             <span className="ai-inline-keybar-grow" />
 
@@ -3716,12 +3912,6 @@ export function InlineSlotConfigurator({
                 添加并选中
               </button>
             </div>
-          ) : null}
-
-          {testResult ? (
-            <p className={`ai-inline-note${testResult.ok ? " is-ok" : " is-warn"}`} role="status">
-              {testResult.text}
-            </p>
           ) : null}
         </>
       ) : null}
