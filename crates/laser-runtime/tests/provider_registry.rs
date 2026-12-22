@@ -24,6 +24,8 @@ use moss_ai_protocol::registry::{
 use moss_ai_protocol::url::compute_binding_scope;
 use serde_json::json;
 
+static SYNCED_CATALOG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn open_db() -> RuntimeDb {
     let db = RuntimeDb::open_memory().unwrap();
     assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
@@ -4905,6 +4907,9 @@ fn public_model_catalog_overlay_preserves_sqlite_bytes_and_respects_overrides_en
         builtin_public_model_catalog,
     };
 
+    let _catalog_test_guard = SYNCED_CATALOG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     struct ResetSyncedCatalogGuard;
     impl Drop for ResetSyncedCatalogGuard {
         fn drop(&mut self) {
@@ -5553,4 +5558,438 @@ fn local_gateway_magpie_and_one_api_enrich_coarse_chat_with_vision_while_ollama_
         assert!(!raw_json.contains("public_catalog"));
         assert!(!raw_json.contains("\"vision\""));
     }
+}
+
+fn sample_valid_catalog_snapshot(
+    generated_at: &str,
+    entry_count: usize,
+) -> moss_ai_protocol::model_catalog::PublicModelCatalogSnapshot {
+    use moss_ai_protocol::model_catalog::{CatalogModelRecord, PublicModelCatalogSnapshot};
+
+    let mut models = BTreeMap::new();
+    for idx in 0..entry_count {
+        models.insert(
+            format!("test-model-{idx:03}"),
+            CatalogModelRecord {
+                n: Some(format!("Test Model {idx:03}")),
+                f: Some("test-model".to_owned()),
+                r: Some("2026-12-01".to_owned()),
+                c: vec![ModelCapability::Chat, ModelCapability::ToolUse],
+                ctx: Some(131_072),
+                p: BTreeMap::new(),
+            },
+        );
+    }
+    PublicModelCatalogSnapshot {
+        source: "models.dev".to_owned(),
+        generated_at: generated_at.to_owned(),
+        models,
+    }
+}
+
+#[test]
+fn model_catalog_auto_sync_setting_defaults_true_preserves_other_keys_and_fails_safe_on_bad_json() {
+    use laser_runtime::provider_registry::{
+        read_model_catalog_auto_sync, write_model_catalog_auto_sync,
+    };
+    use laser_runtime::settings_store;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let settings_file = settings_store::settings_path(root);
+
+    // 1) 无 settings.json → 默认 true
+    assert!(read_model_catalog_auto_sync(root));
+
+    // 2) 已有其他设置键但缺 model_catalog_auto_sync → 默认 true
+    std::fs::write(
+        &settings_file,
+        r#"{"voice":{"mode":"builtin","port":9880},"export":{"ask_each_time":true}}"#,
+    )
+    .unwrap();
+    assert!(read_model_catalog_auto_sync(root));
+
+    // 3) 写入 false / true → 原子写盘、完整保留其他键、无残留临时文件
+    write_model_catalog_auto_sync(root, false).unwrap();
+    assert!(!read_model_catalog_auto_sync(root));
+    let map_after_false = settings_store::read_checked(&settings_file).unwrap();
+    assert_eq!(map_after_false["model_catalog_auto_sync"], json!(false));
+    assert_eq!(map_after_false["voice"]["mode"], json!("builtin"));
+    assert_eq!(map_after_false["voice"]["port"], json!(9880));
+    assert_eq!(map_after_false["export"]["ask_each_time"], json!(true));
+
+    write_model_catalog_auto_sync(root, true).unwrap();
+    assert!(read_model_catalog_auto_sync(root));
+    let map_after_true = settings_store::read_checked(&settings_file).unwrap();
+    assert_eq!(map_after_true["model_catalog_auto_sync"], json!(true));
+    assert_eq!(map_after_true["voice"]["mode"], json!("builtin"));
+    assert_eq!(map_after_true["export"]["ask_each_time"], json!(true));
+
+    let entries: Vec<_> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(entries.len(), 1);
+
+    // 4) 显式非布尔值（字符串/数字/对象）→ 安全返回 false，避免坏配置误触发自动联网
+    for invalid in [
+        r#"{"model_catalog_auto_sync":"yes"}"#,
+        r#"{"model_catalog_auto_sync":1}"#,
+        r#"{"model_catalog_auto_sync":null}"#,
+        r#"{"model_catalog_auto_sync":{}}"#,
+    ] {
+        std::fs::write(&settings_file, invalid).unwrap();
+        assert!(
+            !read_model_catalog_auto_sync(root),
+            "非布尔配置 {invalid} 必须返回 false"
+        );
+    }
+
+    // 5) 损坏 JSON → 读取安全返回 false，写入拒绝覆盖损坏原文件
+    std::fs::write(&settings_file, "{corrupt-json").unwrap();
+    assert!(!read_model_catalog_auto_sync(root));
+    let err = write_model_catalog_auto_sync(root, true).unwrap_err();
+    assert_eq!(err, settings_store::CORRUPT_SETTINGS_ERROR);
+    assert_eq!(
+        std::fs::read_to_string(&settings_file).unwrap(),
+        "{corrupt-json"
+    );
+}
+
+#[test]
+fn model_catalog_cache_atomic_save_reload_rejects_invalid_and_handles_304_window_and_builtin_precedence()
+ {
+    use laser_runtime::provider_registry::{
+        CachedModelCatalogEnvelope, MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS,
+        MODEL_CATALOG_MAX_DOWNLOAD_BYTES, MODEL_CATALOG_MIN_VALID_ENTRIES, MODEL_CATALOG_SYNC_URL,
+        active_public_model_catalog, load_cached_model_catalog_on_startup,
+        model_catalog_cache_path, read_cached_model_catalog, read_model_catalog_sync_status,
+        save_cached_model_catalog, set_synced_public_model_catalog,
+        should_run_model_catalog_auto_sync, touch_model_catalog_last_checked,
+        write_model_catalog_auto_sync,
+    };
+    use moss_ai_protocol::model_catalog::builtin_public_model_catalog;
+
+    let _catalog_test_guard = SYNCED_CATALOG_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    struct ResetSyncedCatalogGuard;
+    impl Drop for ResetSyncedCatalogGuard {
+        fn drop(&mut self) {
+            set_synced_public_model_catalog(None);
+        }
+    }
+    let _reset_guard = ResetSyncedCatalogGuard;
+    set_synced_public_model_catalog(None);
+
+    assert_eq!(MODEL_CATALOG_SYNC_URL, "https://models.dev/api.json");
+    assert_eq!(MODEL_CATALOG_MAX_DOWNLOAD_BYTES, 16 * 1024 * 1024);
+    assert_eq!(MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS, 24 * 60 * 60 * 1000);
+    assert_eq!(MODEL_CATALOG_MIN_VALID_ENTRIES, 50);
+
+    let builtin = builtin_public_model_catalog();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache_path = model_catalog_cache_path(root);
+    assert_eq!(cache_path, root.join("cache").join("model_catalog.json"));
+
+    let t0: u64 = 1_700_000_000_000;
+
+    // 1) 无缓存初始态：状态回退内置快照，304 touch 不创建空文件，24h 自动同步判据为 true
+    assert_eq!(read_cached_model_catalog(root), None);
+    assert_eq!(load_cached_model_catalog_on_startup(root), None);
+    touch_model_catalog_last_checked(root, t0, Some("\"ignored\"".into())).unwrap();
+    assert!(!cache_path.exists(), "无现有缓存时 touch 不得写入空文件");
+
+    let initial_status = read_model_catalog_sync_status(root);
+    assert!(initial_status.auto_sync_enabled);
+    assert_eq!(initial_status.source, builtin.source());
+    assert_eq!(initial_status.generated_at, builtin.generated_at());
+    assert_eq!(initial_status.model_count, builtin.model_count());
+    assert!(!initial_status.is_synced);
+    assert_eq!(initial_status.last_checked_at_ms, None);
+    assert_eq!(initial_status.last_synced_at_ms, None);
+    assert!(!initial_status.has_etag);
+    assert!(should_run_model_catalog_auto_sync(root, t0));
+
+    // 2) 少于 50 条被拒绝，不落盘、不污染活跃目录
+    let too_small = sample_valid_catalog_snapshot("2099-01-01", 49);
+    assert!(save_cached_model_catalog(root, Some("\"etag-small\"".into()), t0, too_small).is_err());
+    assert!(!cache_path.exists());
+    assert!(!active_public_model_catalog().is_synced());
+
+    // 3) 原子保存较新目录（基于真实内置快照改新日期）并完整重读，无残留临时文件
+    let mut newer_snapshot = builtin.snapshot().clone();
+    newer_snapshot.generated_at = "2099-02-03".to_owned();
+    let applied = save_cached_model_catalog(
+        root,
+        Some("W/\"etag-v1\"".into()),
+        t0,
+        newer_snapshot.clone(),
+    )
+    .unwrap();
+    assert!(applied, "新于内置快照的目录应立即生效");
+    assert!(active_public_model_catalog().is_synced());
+    assert_eq!(active_public_model_catalog().generated_at(), "2099-02-03");
+
+    let cache_dir_files: Vec<_> = std::fs::read_dir(root.join("cache"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(cache_dir_files, vec!["model_catalog.json"]);
+
+    let loaded = read_cached_model_catalog(root).expect("应成功重读保存的缓存");
+    assert_eq!(
+        loaded,
+        CachedModelCatalogEnvelope {
+            envelope_version: 1,
+            etag: Some("W/\"etag-v1\"".into()),
+            last_checked_at_ms: t0,
+            last_synced_at_ms: t0,
+            snapshot: newer_snapshot.clone(),
+        }
+    );
+
+    let synced_status = read_model_catalog_sync_status(root);
+    assert!(synced_status.auto_sync_enabled);
+    assert!(synced_status.is_synced);
+    assert_eq!(synced_status.generated_at, "2099-02-03");
+    assert_eq!(synced_status.model_count, newer_snapshot.models.len());
+    assert_eq!(synced_status.last_checked_at_ms, Some(t0));
+    assert_eq!(synced_status.last_synced_at_ms, Some(t0));
+    assert!(synced_status.has_etag);
+
+    // 4) 尝试保存 <50 条或非法日期快照时，必须保留磁盘上的既有好缓存与内存活跃目录不被覆盖
+    let bad_date_snap = sample_valid_catalog_snapshot("2099-02-30", 60);
+    assert!(save_cached_model_catalog(root, None, t0 + 1000, bad_date_snap).is_err());
+    assert!(
+        save_cached_model_catalog(
+            root,
+            None,
+            t0 + 1000,
+            sample_valid_catalog_snapshot("2099-03-01", 12),
+        )
+        .is_err()
+    );
+    let still_good = read_cached_model_catalog(root).unwrap();
+    assert_eq!(still_good.snapshot.generated_at, "2099-02-03");
+    assert_eq!(still_good.last_synced_at_ms, t0);
+    assert_eq!(active_public_model_catalog().generated_at(), "2099-02-03");
+
+    // 5) 启动加载钩子：内存清空后调 load_cached_model_catalog_on_startup 自动恢复该同步目录
+    set_synced_public_model_catalog(None);
+    assert!(!active_public_model_catalog().is_synced());
+    let startup_env = load_cached_model_catalog_on_startup(root).unwrap();
+    assert_eq!(startup_env.snapshot.generated_at, "2099-02-03");
+    assert!(active_public_model_catalog().is_synced());
+    assert_eq!(active_public_model_catalog().generated_at(), "2099-02-03");
+
+    // 6) 24 小时边界、时钟回拨自愈与 304 touch_model_catalog_last_checked 推进窗口
+    assert!(!should_run_model_catalog_auto_sync(root, t0));
+    assert!(
+        should_run_model_catalog_auto_sync(root, t0.saturating_sub(5_000)),
+        "系统时间回拨（last_checked_at_ms > now_ms）应立即判到期自愈，避免卡死自动同步"
+    );
+    assert!(!should_run_model_catalog_auto_sync(
+        root,
+        t0 + MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS - 1
+    ));
+    assert!(should_run_model_catalog_auto_sync(
+        root,
+        t0 + MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS
+    ));
+
+    let t_304 = t0 + MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS + 500;
+    // 304 响应未重复带 ETag 时应保留原 ETag 与 last_synced_at_ms
+    touch_model_catalog_last_checked(root, t_304, None).unwrap();
+    let after_304 = read_cached_model_catalog(root).unwrap();
+    assert_eq!(after_304.last_synced_at_ms, t0);
+    assert_eq!(after_304.last_checked_at_ms, t_304);
+    assert_eq!(after_304.etag.as_deref(), Some("W/\"etag-v1\""));
+    assert_eq!(after_304.snapshot, newer_snapshot);
+    assert!(!should_run_model_catalog_auto_sync(root, t_304));
+    assert!(!should_run_model_catalog_auto_sync(
+        root,
+        t_304 + MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS - 1
+    ));
+    assert!(should_run_model_catalog_auto_sync(
+        root,
+        t_304 + MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS
+    ));
+
+    // 304 响应带新 ETag 时应原子更新 ETag
+    let t_304_new_etag = t_304 + MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS;
+    touch_model_catalog_last_checked(root, t_304_new_etag, Some("\"etag-v2\"".into())).unwrap();
+    let after_304_v2 = read_cached_model_catalog(root).unwrap();
+    assert_eq!(after_304_v2.last_synced_at_ms, t0);
+    assert_eq!(after_304_v2.last_checked_at_ms, t_304_new_etag);
+    assert_eq!(after_304_v2.etag.as_deref(), Some("\"etag-v2\""));
+
+    // 关闭自动同步开关后，即使已超 24 小时也绝不触发自动同步
+    let t_due = t_304_new_etag + MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS + 10_000;
+    assert!(should_run_model_catalog_auto_sync(root, t_due));
+    write_model_catalog_auto_sync(root, false).unwrap();
+    assert!(!should_run_model_catalog_auto_sync(root, t_due));
+    assert!(!read_model_catalog_sync_status(root).auto_sync_enabled);
+    write_model_catalog_auto_sync(root, true).unwrap();
+    assert!(should_run_model_catalog_auto_sync(root, t_due));
+
+    // 7) 较旧或同日期目录不覆盖较新的内置快照（save 返回 Ok(false)，startup 同样保持内置快照）
+    for non_newer_date in ["2020-01-01", builtin.generated_at()] {
+        let older_snap = sample_valid_catalog_snapshot(non_newer_date, 55);
+        let took_effect =
+            save_cached_model_catalog(root, Some("\"etag-old\"".into()), t_due, older_snap)
+                .unwrap();
+        assert!(
+            !took_effect,
+            "generated_at={non_newer_date} 不新于内置快照，save_cached_model_catalog 必须返回 false"
+        );
+        assert!(!active_public_model_catalog().is_synced());
+        assert_eq!(
+            active_public_model_catalog().generated_at(),
+            builtin.generated_at()
+        );
+
+        let startup_older = load_cached_model_catalog_on_startup(root).unwrap();
+        assert_eq!(startup_older.snapshot.generated_at, non_newer_date);
+        assert!(
+            !active_public_model_catalog().is_synced(),
+            "启动加载较旧缓存不得覆盖较新的内置快照"
+        );
+        assert_eq!(
+            active_public_model_catalog().generated_at(),
+            builtin.generated_at()
+        );
+    }
+}
+
+#[test]
+fn read_cached_model_catalog_silently_rejects_corrupt_oversized_bad_version_or_empty_records() {
+    use laser_runtime::provider_registry::{
+        MODEL_CATALOG_MAX_DOWNLOAD_BYTES, model_catalog_cache_path, read_cached_model_catalog,
+        should_run_model_catalog_auto_sync,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let cache_path = model_catalog_cache_path(root);
+    std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+
+    let valid_snap = sample_valid_catalog_snapshot("2099-05-01", 50);
+
+    // 1) 空文件 / 截断坏 JSON / 含未知字段 / envelope_version != 1
+    for bad_payload in [
+        String::new(),
+        "{broken".to_owned(),
+        json!({
+            "envelope_version": 2,
+            "last_checked_at_ms": 1,
+            "last_synced_at_ms": 1,
+            "snapshot": valid_snap,
+        })
+        .to_string(),
+        json!({
+            "envelope_version": 1,
+            "last_checked_at_ms": 1,
+            "last_synced_at_ms": 1,
+            "unexpected_field": true,
+            "snapshot": valid_snap,
+        })
+        .to_string(),
+        // ETag 含 CRLF 控制字符
+        json!({
+            "envelope_version": 1,
+            "etag": "\"bad\r\ninject\"",
+            "last_checked_at_ms": 1,
+            "last_synced_at_ms": 1,
+            "snapshot": valid_snap,
+        })
+        .to_string(),
+    ] {
+        std::fs::write(&cache_path, bad_payload).unwrap();
+        assert_eq!(read_cached_model_catalog(root), None);
+        assert!(should_run_model_catalog_auto_sync(root, 1_700_000_000_000));
+    }
+
+    // 2) 非法 generated_at（含多字节 UTF-8、不存在的日历日期）或条目少于 50 条
+    for bad_date in [
+        "not-a-date",
+        "2026-02-30",
+        "中文日期字符串超过十字节",
+        "2026-12-22 garbage",
+    ] {
+        let mut snap = valid_snap.clone();
+        snap.generated_at = bad_date.to_owned();
+        let raw = json!({
+            "envelope_version": 1,
+            "last_checked_at_ms": 1,
+            "last_synced_at_ms": 1,
+            "snapshot": snap,
+        })
+        .to_string();
+        std::fs::write(&cache_path, raw).unwrap();
+        assert_eq!(
+            read_cached_model_catalog(root),
+            None,
+            "非法日期 {bad_date} 必须被静默拒绝且不 panic"
+        );
+    }
+
+    let small_snap = sample_valid_catalog_snapshot("2099-05-01", 10);
+    std::fs::write(
+        &cache_path,
+        json!({
+            "envelope_version": 1,
+            "last_checked_at_ms": 1,
+            "last_synced_at_ms": 1,
+            "snapshot": small_snap,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(read_cached_model_catalog(root), None);
+
+    // 3) 空能力条目或非法模型发布日期
+    let mut empty_cap_snap = valid_snap.clone();
+    empty_cap_snap
+        .models
+        .get_mut("test-model-000")
+        .unwrap()
+        .c
+        .clear();
+    std::fs::write(
+        &cache_path,
+        json!({
+            "envelope_version": 1,
+            "last_checked_at_ms": 1,
+            "last_synced_at_ms": 1,
+            "snapshot": empty_cap_snap,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(read_cached_model_catalog(root), None);
+
+    let mut bad_release_snap = valid_snap;
+    bad_release_snap.models.get_mut("test-model-000").unwrap().r = Some("2026-99-01".to_owned());
+    std::fs::write(
+        &cache_path,
+        json!({
+            "envelope_version": 1,
+            "last_checked_at_ms": 1,
+            "last_synced_at_ms": 1,
+            "snapshot": bad_release_snap,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(read_cached_model_catalog(root), None);
+
+    // 4) 文件大小超过 16 MiB 上限 → 有界拦截返回 None
+    {
+        let f = std::fs::File::create(&cache_path).unwrap();
+        f.set_len((MODEL_CATALOG_MAX_DOWNLOAD_BYTES as u64) + 1)
+            .unwrap();
+    }
+    assert_eq!(read_cached_model_catalog(root), None);
 }

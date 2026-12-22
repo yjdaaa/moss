@@ -227,6 +227,11 @@ pub struct ApiService {
     ai_image_permits: std::sync::Arc<ai_tasks::SlowPermitPool>,
     ai_text_permits: std::sync::Arc<ai_tasks::SlowPermitPool>,
     ai_probe_permits: std::sync::Arc<ai_tasks::SlowPermitPool>,
+    /// 公开模型目录同步进程内单飞防重入锁（HTTP 手动同步与 24 小时后台自动同步共用）。
+    model_catalog_sync_permits: std::sync::Arc<ai_tasks::SlowPermitPool>,
+    /// 24 小时后台自动同步幂等启动标记与停机唤醒器。
+    model_catalog_auto_sync_started: std::sync::atomic::AtomicBool,
+    model_catalog_sync_wake: std::sync::Arc<guardian::GuardianWake>,
     /// 慢 AI 在途取消登记表（绑定 caller + request_id + task_generation）。
     ai_tasks: std::sync::Arc<ai_tasks::AiTaskRegistry>,
     /// 当前占用的普通 HTTP 连接并发槽计数（慢 AI 与 SSE/摄像头升级后立即归还，供断言 A12 观测）。
@@ -253,6 +258,12 @@ pub struct ApiService {
     pub(crate) draw_ai_timeout_override: Option<u64>,
     #[cfg(test)]
     pub(crate) draw_ai_poll_interval_override_ms: Option<u64>,
+    #[cfg(test)]
+    pub(crate) model_catalog_sync_url_override: Option<String>,
+    #[cfg(test)]
+    pub(crate) model_catalog_sync_date_override: Option<String>,
+    #[cfg(test)]
+    pub(crate) model_catalog_auto_sync_delay_override: Option<std::time::Duration>,
 }
 
 impl Drop for ApiService {
@@ -263,6 +274,7 @@ impl Drop for ApiService {
         self.camera_mjpeg.stop_all();
         self.guardian_wake.notify();
         self.twin_event_wake.notify();
+        self.model_catalog_sync_wake.notify();
         self.gcode_materializer.shutdown();
     }
 }

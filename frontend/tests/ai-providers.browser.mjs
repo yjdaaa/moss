@@ -112,6 +112,19 @@ try {
   const updateProviderPayloads = [];
   const upsertModelPayloads = [];
   const cleanupPayloads = [];
+  let modelCatalogState = {
+    auto_sync_enabled: true,
+    source: "models.dev",
+    generated_at: "2026-12-22",
+    model_count: 420,
+    is_synced: false,
+    has_etag: false,
+  };
+  let nextCatalogSyncMode = "not_modified";
+  let catalogStatusGetHits = 0;
+  let providersGetHits = 0;
+  const catalogSettingsPayloads = [];
+  const catalogSyncHits = [];
   let catalogHits = 0;
   const aiOutboundHits = [];
   const VALID_VENDOR_REGIONS = new Map(
@@ -225,6 +238,7 @@ try {
 
     if (url.pathname === "/api/ai/providers") {
       if (req.method() === "GET") {
+        providersGetHits += 1;
         return json({ success: true, result: registry });
       }
       if (req.method() === "POST") {
@@ -273,6 +287,86 @@ try {
         registry.providers.push(flatItem);
         return json({ success: true, result: { registry_revision: registry.registry_revision, data: flatItem } });
       }
+    }
+
+    if (url.pathname === "/api/ai/providers/model-catalog" && req.method() === "GET") {
+      catalogStatusGetHits += 1;
+      return json({ success: true, result: { ...modelCatalogState } });
+    }
+
+    if (url.pathname === "/api/ai/providers/model-catalog/settings" && req.method() === "PUT") {
+      const b = body();
+      const keys = Object.keys(b);
+      if (keys.length !== 1 || keys[0] !== "auto_sync_enabled" || typeof b.auto_sync_enabled !== "boolean") {
+        return json({ success: false, result: "请求体字段不合法" }, 400);
+      }
+      catalogSettingsPayloads.push(b);
+      modelCatalogState = { ...modelCatalogState, auto_sync_enabled: b.auto_sync_enabled };
+      return json({ success: true, result: { ...modelCatalogState } });
+    }
+
+    if (url.pathname === "/api/ai/providers/model-catalog/sync" && req.method() === "POST") {
+      const b = body();
+      if (Object.keys(b).length !== 0) {
+        return json({ success: false, result: "同步接口不接受额外字段" }, 400);
+      }
+      catalogSyncHits.push({ mode: nextCatalogSyncMode });
+      if (nextCatalogSyncMode === "error") {
+        return json({
+          success: false,
+          result: "更新模型目录失败：连接目录源超时",
+          detail: { error_code: "model_catalog_sync_failed" },
+        }, 502);
+      }
+      if (nextCatalogSyncMode === "not_modified") {
+        modelCatalogState = {
+          ...modelCatalogState,
+          last_checked_at_ms: Date.UTC(2026, 11, 22, 10, 30, 0),
+        };
+        return json({
+          success: true,
+          result: { outcome: "not_modified", status: { ...modelCatalogState } },
+        });
+      }
+      if (nextCatalogSyncMode === "kept_builtin_newer") {
+        modelCatalogState = {
+          ...modelCatalogState,
+          last_checked_at_ms: Date.UTC(2026, 11, 22, 10, 32, 0),
+        };
+        return json({
+          success: true,
+          result: { outcome: "kept_builtin_newer", status: { ...modelCatalogState } },
+        });
+      }
+      modelCatalogState = {
+        ...modelCatalogState,
+        generated_at: "2026-12-23",
+        model_count: 518,
+        is_synced: true,
+        last_checked_at_ms: Date.UTC(2026, 11, 22, 10, 35, 0),
+        last_synced_at_ms: Date.UTC(2026, 11, 22, 10, 35, 0),
+        has_etag: true,
+      };
+      registry.model_catalog_meta = {
+        source: modelCatalogState.source,
+        generated_at: modelCatalogState.generated_at,
+        model_count: modelCatalogState.model_count,
+        is_synced: true,
+      };
+      const aggProv = registry.providers.find((p) => p.id === "p_or_agg");
+      const freshModel = aggProv?.models?.find((m) => m.id === "openai/gpt-5.6-fresh");
+      if (freshModel) {
+        freshModel.detected_capabilities = ["chat", "vision"];
+        freshModel.provenance = "public_catalog";
+        freshModel.maker = "OpenAI";
+        freshModel.family = "gpt-5.6-fresh";
+        freshModel.release_date = "2026-12-23";
+        freshModel.context_window = 262_144;
+      }
+      return json({
+        success: true,
+        result: { outcome: "updated", status: { ...modelCatalogState } },
+      });
     }
 
     if (
@@ -693,7 +787,52 @@ try {
   await drawer.waitFor({ state: "visible" });
   assert.ok(catalogHits >= 1, "打开抽屉应拉取 GET /api/ai-providers/catalog");
   assert.doesNotMatch((await drawer.textContent()) || "", /账本|配置版本 #/, "抽屉界面严禁出现「账本」或「配置版本 #」");
-  assert.equal(await drawer.locator('[data-testid="ai-km-catalog-meta"]').textContent(), "内置模型能力目录 · 2026-12-22 · 420 个模型");
+  await drawer.locator("#ai-km-model-catalog").waitFor({ state: "visible" });
+  const catalogStatusDeadline = Date.now() + 5_000;
+  while (catalogStatusGetHits < 1 && Date.now() < catalogStatusDeadline) {
+    await page.waitForTimeout(25);
+  }
+  assert.ok(catalogStatusGetHits >= 1, "打开抽屉应拉取 GET /api/ai/providers/model-catalog");
+  assert.equal(await drawer.locator('[data-testid="ai-km-catalog-meta"]').textContent(), "模型能力目录 · 2026-12-22 · 420 个模型");
+  assert.equal(await drawer.locator('[data-testid="ai-km-catalog-badge"]').textContent(), "内置快照");
+  assert.match((await drawer.locator("#ai-km-model-catalog").textContent()) || "", /仅匿名拉取公开目录，不发密钥或模型名/);
+
+  // 默认勾选「自动更新（每 24 小时）」开关，切换时发送 PUT /api/ai/providers/model-catalog/settings
+  const autoSyncToggle = drawer.locator("#ai-km-catalog-auto-sync");
+  const syncCatalogBtn = drawer.locator("#ai-km-catalog-sync-btn");
+  assert.equal(await autoSyncToggle.isChecked(), true, "自动更新开关必须默认开启");
+  assert.equal(await autoSyncToggle.isDisabled(), false);
+  assert.equal(await syncCatalogBtn.isDisabled(), false);
+
+  await autoSyncToggle.click();
+  await drawer.locator('[data-testid="ai-km-catalog-feedback"]', { hasText: "已关闭自动更新" }).waitFor({ state: "visible" });
+  assert.deepEqual(catalogSettingsPayloads.at(-1), { auto_sync_enabled: false });
+  assert.equal(await autoSyncToggle.isChecked(), false);
+
+  await autoSyncToggle.click();
+  await drawer.locator('[data-testid="ai-km-catalog-feedback"]', { hasText: "已开启每 24 小时自动更新" }).waitFor({ state: "visible" });
+  assert.deepEqual(catalogSettingsPayloads.at(-1), { auto_sync_enabled: true });
+  assert.equal(await autoSyncToggle.isChecked(), true);
+
+  // 点击「立即更新」：覆盖 not_modified（显示上次检查时间）、kept_builtin_newer 与 502 失败回退本地目录
+  nextCatalogSyncMode = "not_modified";
+  await syncCatalogBtn.click();
+  await drawer.locator('[data-testid="ai-km-catalog-feedback"]', { hasText: "已是最新目录，无需重复下载" }).waitFor({ state: "visible" });
+  assert.equal(catalogSyncHits.length, 1);
+  await drawer.locator('[data-testid="ai-km-catalog-checked"]').waitFor({ state: "visible" });
+  assert.match((await drawer.locator('[data-testid="ai-km-catalog-checked"]').textContent()) || "", /上次检查/);
+
+  nextCatalogSyncMode = "kept_builtin_newer";
+  await syncCatalogBtn.click();
+  await drawer.locator('[data-testid="ai-km-catalog-feedback"]', { hasText: "当前内置目录已最新" }).waitFor({ state: "visible" });
+
+  nextCatalogSyncMode = "error";
+  await syncCatalogBtn.click();
+  const errFeedback = drawer.locator('[data-testid="ai-km-catalog-feedback"]');
+  await errFeedback.filter({ hasText: "继续沿用本地目录" }).waitFor({ state: "visible" });
+  assert.equal(await errFeedback.textContent(), "更新失败：连接目录源超时，继续沿用本地目录", "后端带「更新模型目录失败：」前缀时不得出现重复失败前缀");
+  assert.equal(await drawer.locator('[data-testid="ai-km-catalog-badge"]').textContent(), "内置快照");
+
   assert.equal(
     await drawer.locator(".ai-km-foot button", { hasText: "清理旧密钥" }).isDisabled(),
     true,
@@ -1246,6 +1385,7 @@ try {
       { id: "meta-llama/llama-4-maverick", display_name: "Llama 4 Maverick", maker: "Llama", family: "llama-4", release_date: "2025-04-05", context_window: 1_048_576, detected_capabilities: ["chat", "vision"], capability_overrides: null, provenance: "public_catalog" },
       { id: "mistralai/mistral-large-2411", display_name: "Mistral Large", maker: "Mistral", family: "mistral-large", release_date: "2024-11-18", context_window: 128_000, detected_capabilities: ["chat"], capability_overrides: null, provenance: "public_catalog" },
       { id: "openai/gpt-4o-2024-01-01", display_name: "手加旧版 GPT-4o", maker: "OpenAI", family: "gpt-4o", release_date: "2024-01-01", source: "manual", detected_capabilities: ["chat"], capability_overrides: null, provenance: "heuristic_rule" },
+      { id: "openai/gpt-5.6-fresh", display_name: "GPT-5.6 Fresh", detected_capabilities: [], capability_overrides: null, provenance: "unknown" },
     ],
   });
   registry.registry_revision += 1;
@@ -1347,20 +1487,67 @@ try {
     const updatedGlm = registry.providers.find((p) => p.id === aggProviderId)?.models.find((m) => m.id === "glm-5.4");
     assert.ok(updatedGlm?.capability_overrides?.includes("vision"), "胶囊尾部改能力必须同步落盘");
 
-    // 抽屉展开聚合账号「查看模型 / 改能力」：超过 12 个模型按出品方分组展示、支持搜索，并显示内置目录摘要
+    // 同步前 openai/gpt-5.6-fresh 仍为未标注模型，不在主胶囊列表中
+    assert.equal(await llmCfg.locator('[data-model-id="openai/gpt-5.6-fresh"]').count(), 0, "在线同步前未标注新模型不应出现在匹配列表");
+
+    // 抽屉展开聚合账号「查看模型 / 改能力」：超过 12 个模型按出品方分组展示、支持搜索，并测试「立即更新」updated 后实时刷新全站模型能力
     await aggPage.locator("#fixture-open-km").click();
     const aggDrawer = aggPage.locator('[data-testid="key-manager-drawer-root"]');
     await aggDrawer.waitFor({ state: "visible" });
-    assert.equal(await aggDrawer.locator('[data-testid="ai-km-catalog-meta"]').textContent(), "内置模型能力目录 · 2026-12-22 · 420 个模型");
+    assert.equal(await aggDrawer.locator('[data-testid="ai-km-catalog-meta"]').textContent(), "模型能力目录 · 2026-12-22 · 420 个模型");
+    assert.equal(await aggDrawer.locator('[data-testid="ai-km-catalog-badge"]').textContent(), "内置快照");
+
+    nextCatalogSyncMode = "updated";
+    const providersHitsBeforeSync = providersGetHits;
+    await aggDrawer.locator("#ai-km-catalog-sync-btn").click();
+    await aggDrawer.locator('[data-testid="ai-km-catalog-feedback"]', {
+      hasText: "已更新至最新目录（518 个模型），各页模型能力已自动刷新",
+    }).waitFor({ state: "visible" });
+    assert.equal(await aggDrawer.locator('[data-testid="ai-km-catalog-meta"]').textContent(), "模型能力目录 · 2026-12-23 · 518 个模型");
+    assert.equal(await aggDrawer.locator('[data-testid="ai-km-catalog-badge"]').textContent(), "已在线同步");
+    assert.ok(providersGetHits > providersHitsBeforeSync, "目录 updated 后必须自动重拉 GET /api/ai/providers");
+
     const aggCard = aggDrawer.locator(`[data-km-provider-id="${aggProviderId}"]`);
     await aggCard.locator("button", { hasText: "查看模型 / 改能力" }).click();
     await aggCard.locator('[data-km-maker-group="DeepSeek"]').waitFor({ state: "visible" });
     await aggCard.locator('[data-km-maker-group="智谱"] [data-km-model-id="ZHIPU/GLM-5.4"]').waitFor({ state: "visible" });
+    // 三段式抽屉布局防顶飞断言：展开长模型列表后，顶部头栏与底部模型目录栏仍完全贴在可视抽屉内且中间主区独立滚动
+    const drawerLayout = await aggDrawer.evaluate((root) => {
+      const aside = root.querySelector(".ai-km-drawer");
+      const head = root.querySelector(".ai-km-head");
+      const body = root.querySelector(".ai-km-body");
+      const foot = root.querySelector(".ai-km-foot");
+      const asideRect = aside.getBoundingClientRect();
+      const headRect = head.getBoundingClientRect();
+      const footRect = foot.getBoundingClientRect();
+      const bodyCs = getComputedStyle(body);
+      return {
+        headInView: headRect.top >= asideRect.top - 1 && headRect.bottom <= asideRect.bottom + 1,
+        footInView: footRect.top >= asideRect.top - 1 && footRect.bottom <= asideRect.bottom + 1,
+        bodyOverflowY: bodyCs.overflowY,
+        bodyMinHeight: bodyCs.minHeight,
+        bodyScrollbarGutter: bodyCs.scrollbarGutter,
+        bodyScrollbarColor: bodyCs.scrollbarColor,
+        bodyScrollbarWidth: bodyCs.scrollbarWidth,
+      };
+    });
+    assert.equal(drawerLayout.headInView, true, "展开长模型列表后顶部头栏不得被顶出可视区");
+    assert.equal(drawerLayout.footInView, true, "展开长模型列表后底部固定栏不得被顶出可视区");
+    assert.equal(drawerLayout.bodyOverflowY, "auto");
+    assert.equal(drawerLayout.bodyMinHeight, "0px");
+    assert.equal(drawerLayout.bodyScrollbarGutter, "stable");
+    assert.equal(drawerLayout.bodyScrollbarColor, "auto", "Chromium 121+ / Windows WebView2 须保持 scrollbar-color: auto 以生效 6px ::-webkit-scrollbar");
+    assert.equal(drawerLayout.bodyScrollbarWidth, "auto", "Chromium 121+ 须保持 scrollbar-width: auto 以避免系统 15px 粗滚动条覆盖");
     await aggCard.locator(".ai-km-models-toolbar input").fill("智谱");
     await aggCard.locator('[data-km-model-id="glm-5.4"]').waitFor({ state: "visible" });
     assert.equal(await aggCard.locator('[data-km-model-id="deepseek/deepseek-r1"]').count(), 0);
     await aggDrawer.locator('button[aria-label="关闭抽屉"]').click();
     await aggDrawer.waitFor({ state: "detached" });
+
+    // 无需刷新页面：原页已挂载的 InlineSlotConfigurator 立即拿到同步后的最新能力与 256K 上下文
+    const freshPill = llmCfg.locator('[data-maker-group="OpenAI"] [data-model-id="openai/gpt-5.6-fresh"]');
+    await freshPill.waitFor({ state: "visible" });
+    assert.match((await freshPill.textContent()) || "", /256K/);
 
     assert.deepEqual(aggErrors, [], `聚合账号夹具页不应抛错: ${aggErrors.join("; ")}`);
   } finally {
@@ -1436,6 +1623,9 @@ try {
     assert.match((await roDrawer.textContent()) || "", /仅支持在电脑端主窗口修改/);
     assert.equal(await roDrawer.locator("button", { hasText: "添加服务商" }).count(), 0);
     assert.equal(await roDrawer.locator("button", { hasText: "清理旧密钥" }).count(), 0);
+    await roDrawer.locator("#ai-km-model-catalog").waitFor({ state: "visible" });
+    assert.equal(await roDrawer.locator("#ai-km-catalog-auto-sync").isDisabled(), true, "只读态必须禁用自动更新开关");
+    assert.equal(await roDrawer.locator("#ai-km-catalog-sync-btn").isDisabled(), true, "只读态必须禁用立即更新按钮");
     await roDrawer.locator('button[aria-label="关闭抽屉"]').click();
     await roDrawer.waitFor({ state: "detached" });
     await roPage.locator(".settings-modal .mat-modal-close").click();

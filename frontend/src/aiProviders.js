@@ -1483,3 +1483,19 @@ export function cleanupLegacySecrets({ expectedRegistryRevision }, options) {
     { timeoutMs: 15_000, ...options },
   );
 }
+
+export function getModelCatalogSyncStatus(options) {
+  return getJson("/api/ai/providers/model-catalog", { timeoutMs: 15_000, ...options });
+}
+
+export function setModelCatalogAutoSync(enabled, options) {
+  return putJson(
+    "/api/ai/providers/model-catalog/settings",
+    { auto_sync_enabled: Boolean(enabled) },
+    { timeoutMs: 15_000, ...options },
+  );
+}
+
+export function syncModelCatalogNow(options) {
+  return postJson("/api/ai/providers/model-catalog/sync", {}, { timeoutMs: 25_000, ...options });
+}

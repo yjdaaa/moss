@@ -167,6 +167,7 @@ enum SlowAiAction {
     DrawParseInstruction(crate::draw_ai_cloud::PreparedDrawAiParseInstruction),
     ProviderTest(crate::ai_providers::PreparedAiProvidersTest),
     ProviderModelsRefresh(crate::ai_providers::PreparedAiModelsRefresh),
+    ModelCatalogSync(crate::ai_providers::PreparedModelCatalogSync),
 }
 
 struct SlowAiPlan {
@@ -427,6 +428,7 @@ impl ApiService {
                 | "/api/draw/ai-edit"
                 | "/api/draw/ai-parse-instruction"
                 | "/api/ai/providers/test"
+                | "/api/ai/providers/model-catalog/sync"
         ) || provider_refresh_id.is_some();
         if !is_slow_ai {
             return None;
@@ -577,6 +579,9 @@ impl ApiService {
                 "/api/ai/providers/test" => self
                     .prepare_ai_providers_test(body, &ctx)
                     .map(SlowAiAction::ProviderTest),
+                "/api/ai/providers/model-catalog/sync" => self
+                    .prepare_ai_model_catalog_sync(body, &ctx)
+                    .map(SlowAiAction::ModelCatalogSync),
                 _ => return None,
             }
         };
@@ -659,6 +664,9 @@ impl ApiService {
             }
             SlowAiAction::ProviderModelsRefresh(prepared) => {
                 self.execute_ai_provider_models_refresh(prepared, Some(disconnect_rx))
+            }
+            SlowAiAction::ModelCatalogSync(prepared) => {
+                self.execute_ai_model_catalog_sync(prepared, Some(disconnect_rx))
             }
         };
 

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 接入 `models.dev` 公开模型能力目录与 24 小时 ETag 自动同步，落地两层分组胶囊、默认「每系最新」并精修右侧抽屉与滚动条（n243 / r124）
+
+- **现象**：上游 `/models` 不返能力导致大量模型落入「未标注」、百炼/Kimi 漏标识图且聚合网关上百模型竖排杂乱；缺少自动同步公开模型目录；右侧滑出抽屉与滚动条质感不足。
+- **根因与修复**：第 1 批（`e7c6acee`）新增 `models.dev`（MIT）500 条内置精简快照与 `model_catalog.rs` 读取时叠加（零写 SQLite `models_json`、零 `ModelEndpointKind`、补齐百炼/Kimi/本机网关识图、泛化对话规则并排除视频/音乐/生图），前端按「接入账号 → 14 出品方」两层分组、>12 切横向胶囊、>24 默认「每系最新」（按去日期去版本词干分桶）；第 2 批新增 `<runtime_root>/cache/model_catalog.json` 原子缓存、桌面独占零留痕 `/api/ai/providers/model-catalog*`（固定公网 HTTPS、DNS 固定、禁重定向、边读边限流 ≤16 MiB、ETag 304、0 密钥/0 模型名）与 24 小时后台静默同步（最长每 30 分钟检查重试、开开关即时唤醒、`model_catalog_auto_sync` 默认开），「模型与密钥」抽屉升级为三段式布局并精修 6px 暗色滚动条（`@supports not selector(::-webkit-scrollbar)` 保 Windows 生效）；同步文档及 `n243`/`r124`。
+- **验证**：第 1 批（`e7c6acee`）nextest 2,566/2,566、浏览器 27/27、E2E 41/41、Opus R3 签收；第 2 批 `verify.mjs --finish` 一次全绿（**200.0s**：分层/目录/规范/脚本 **185/185**/`rustfmt`/clippy 0 警告/nextest **2,575/2,575**/ESLint 0 错/前端单测 **820/820**/浏览器 **27/27**（63.8s）/构建 2.5s/E2E **41/41**/快更 50.2s，签后 `moss-desktop` SHA-256 `9d7ec5e3…`），Opus R3 签收（0 Critical/Important）。Android/Windows 分支及 Windows WebView2 滚动条外观待 CI/实机（`partial`）；真实在线同步未在运行态联网实测（`unverified`）。
+- **关联**：`crates/moss-ai-protocol/src/{model_catalog,capability}.rs`、`crates/laser-runtime/src/provider_registry/{mod,storage,model_catalog_cache}.rs`、`crates/laser-api/src/{ai_providers,server}.rs`、`crates/laser-host/src/lib.rs`、`apps/{desktop/src-tauri/src/lib.rs,moss-host/src/main.rs}`、`frontend/src/{aiProviders,aiRegistryStore}.js`、`frontend/src/components/ai/{InlineSlotConfigurator,KeyManagerDrawer}.jsx`、`frontend/src/styles/{01-base,18-ai-inline-models}.css`、`scripts/sync-model-catalog-snapshot.mjs`、`docs/developer/{safety,api-contracts}.md`。
+
 ### 落地双层分工原地模型配置、按能力真筛选、`key_hint` 头尾掩码与紧凑 Neon 语音中心（n242 / r123）
 
 - **现象**：配语音或加工反馈模型需跨页跳去画板「AI 生图」弹窗操作 12 步；模型下拉仅排序不按勾选能力筛选；原地换密钥需进抽屉且无法辨识已存密钥；语音中心「一键套用方案」占位过高、「本地模型与磁盘」彩色进度条过亮与框套框失衡。

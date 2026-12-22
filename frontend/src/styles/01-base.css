@@ -31,6 +31,9 @@
   --ob-line: rgba(255, 255, 255, 0.08);
   --ob-line-2: rgba(255, 255, 255, 0.14);
   --ob-line-3: rgba(255, 255, 255, 0.22);
+  --ob-scroll-thumb: rgba(162, 156, 196, 0.24);
+  --ob-scroll-thumb-hover: rgba(167, 139, 250, 0.56);
+  --ob-scroll-thumb-active: rgba(183, 172, 255, 0.72);
   --ob-ink: #fafafa;
   --ob-ink-2: #b4b4bd;
   --ob-ink-3: #9494a0;
@@ -129,22 +132,32 @@ body {
   color: #ffffff;
 }
 
+@supports not selector(::-webkit-scrollbar) {
+  html {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ob-scroll-thumb) transparent;
+  }
+}
+
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
+  background: var(--ob-scroll-thumb);
+  border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(139, 123, 255, 0.45);
-  background-clip: padding-box;
+  background: var(--ob-scroll-thumb-hover);
+}
+::-webkit-scrollbar-thumb:active {
+  background: var(--ob-scroll-thumb-active);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 :focus-visible {

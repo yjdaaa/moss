@@ -379,6 +379,10 @@ fn start_backend(
                 }
                 // 小智 MCP 桥接（MCP_ENDPOINT 未配置时静默跳过）
                 let _mcp_bridge = host.spawn_mcp_bridge();
+                // 满 24 小时后台静默检查公开模型目录更新（由环境变量或设置开关可控，永不阻塞启动）
+                if origin.is_ok() {
+                    host.spawn_model_catalog_auto_sync();
+                }
                 (Some(host), origin)
             }
             Err(e) => {

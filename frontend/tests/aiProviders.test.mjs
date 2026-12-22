@@ -28,6 +28,7 @@ import {
   filterLatestPerFamily,
   formatContextWindow,
   generateDrawAiRequestId,
+  getModelCatalogSyncStatus,
   groupModelsByMaker,
   inferModelMaker,
   isDrawAiTargetChanged,
@@ -35,6 +36,7 @@ import {
   isJevModelId,
   cleanupLegacySecrets,
   setAiSlotBinding,
+  setModelCatalogAutoSync,
   isProviderAllowedForSlot,
   isReasoningModelSelected,
   isRegistryConflict,
@@ -52,6 +54,7 @@ import {
   slotAllowsFallback,
   slotModelMatch,
   suggestDashscopeProtocolForDraft,
+  syncModelCatalogNow,
   updateAiProvider,
   validateCustomHttpsProviderUrl,
 } from "../src/aiProviders.js";
@@ -62,9 +65,13 @@ import {
   getAiRegistryState,
   getKeyManagerDrawerState,
   openKeyManagerDrawer,
+  refreshAiRegistry,
+  refreshModelCatalogStatus,
   resetAiRegistryStoreForTests,
   retryAiRegistryVoiceSyncPoll,
   subscribeAiRegistry,
+  syncModelCatalogAndRefresh,
+  updateModelCatalogAutoSync,
 } from "../src/aiRegistryStore.js";
 import { buildDrawAiGenerateRequest, drawAiReadiness } from "../src/drawAiGenerate.js";
 
@@ -1686,11 +1693,441 @@ test("Batch 1C SSR：聚合多家族默认每系最新+横向紧凑胶囊+重名
     const drawerHtml = renderToStaticMarkup(
       React.createElement(KeyManagerDrawer, { disabled: false }),
     );
-    assert.match(drawerHtml, /内置模型能力目录 · 2026-12-22 · 420 个模型/);
+    assert.match(drawerHtml, /id="ai-km-model-catalog"/);
+    assert.match(drawerHtml, /模型能力目录 · 2026-12-22 · 420 个模型/);
+    assert.match(drawerHtml, /内置快照/);
+    assert.match(drawerHtml, /id="ai-km-catalog-auto-sync"/);
+    assert.match(drawerHtml, /id="ai-km-catalog-sync-btn"/);
+    assert.match(drawerHtml, /仅匿名拉取公开目录，不发密钥或模型名/);
     assert.doesNotMatch(drawerHtml, /账本|配置版本 #/);
     ssrStore.closeKeyManagerDrawer();
   } finally {
     globalThis.fetch = prevFetch;
     ssrStore.resetAiRegistryStoreForTests();
+  }
+});
+
+test("Batch 2C：model-catalog API 包装、aiRegistryStore 回退/开关/立即更新自动刷新快照与抽屉 SSR 契约", async () => {
+  const prevFetch = globalThis.fetch;
+  resetAiRegistryStoreForTests();
+  try {
+    // 1) 三个 API 包装函数的路径、方法与请求体严格对齐后端契约
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({
+        url: String(url),
+        method: init.method || "GET",
+        body: init.body ? JSON.parse(init.body) : null,
+      });
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        json: async () => ({
+          success: true,
+          result: {
+            auto_sync_enabled: true,
+            source: "models.dev",
+            generated_at: "2026-12-22",
+            model_count: 420,
+            is_synced: false,
+            has_etag: false,
+          },
+        }),
+      };
+    };
+
+    await getModelCatalogSyncStatus();
+    await setModelCatalogAutoSync(false);
+    await setModelCatalogAutoSync(1);
+    await syncModelCatalogNow();
+
+    assert.equal(calls.length, 4);
+    assert.match(calls[0].url, /[/]api[/]ai[/]providers[/]model-catalog$/);
+    assert.equal(calls[0].method, "GET");
+    assert.match(calls[1].url, /[/]api[/]ai[/]providers[/]model-catalog[/]settings$/);
+    assert.equal(calls[1].method, "PUT");
+    assert.deepEqual(calls[1].body, { auto_sync_enabled: false });
+    assert.deepEqual(calls[2].body, { auto_sync_enabled: true });
+    assert.match(calls[3].url, /[/]api[/]ai[/]providers[/]model-catalog[/]sync$/);
+    assert.equal(calls[3].method, "POST");
+    assert.deepEqual(calls[3].body, {});
+
+    // 2) 未 mock model-catalog 接口（404 或 catch-all 空结构）时优雅回退 snapshot.model_catalog_meta + 默认 auto_sync_enabled: true
+    resetAiRegistryStoreForTests();
+    let catalogRouteMode = "catchall";
+    let providersVersion = 1;
+    let providersFetches = 0;
+    let releaseSlowInitialProviders = null;
+
+    globalThis.fetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      const method = init.method || "GET";
+      if (urlStr.endsWith("/api/ai/providers") && method === "GET") {
+        providersFetches += 1;
+        const callVer = providersVersion;
+        if (releaseSlowInitialProviders) {
+          const waiter = releaseSlowInitialProviders;
+          releaseSlowInitialProviders = null;
+          await waiter.promise;
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            success: true,
+            result: {
+              schema_version: 1,
+              initialized: true,
+              lifecycle: "registry_active",
+              registry_revision: callVer,
+              model_catalog_meta: {
+                source: "models.dev",
+                generated_at: callVer >= 2 ? "2026-12-23" : "2026-12-22",
+                model_count: callVer >= 2 ? 512 : 420,
+                is_synced: callVer >= 2,
+              },
+              providers: [
+                {
+                  id: "p_or",
+                  name: "OpenRouter",
+                  protocol: "openrouter",
+                  enabled: true,
+                  base_url: "https://openrouter.ai/api/v1",
+                  key_requirement: "required",
+                  has_key: true,
+                  models: [
+                    {
+                      id: "openai/gpt-5.6-fresh",
+                      detected_capabilities: callVer >= 2 ? ["chat", "vision"] : [],
+                      capability_overrides: null,
+                      provenance: callVer >= 2 ? "public_catalog" : "unknown",
+                    },
+                  ],
+                },
+              ],
+              slots: {},
+            },
+          }),
+        };
+      }
+      if (urlStr.endsWith("/api/ai/providers/model-catalog") && method === "GET") {
+        if (catalogRouteMode === "catchall") {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => "application/json" },
+            json: async () => ({ success: true, result: { approvals: [], items: [] } }),
+          };
+        }
+        if (catalogRouteMode === "404") {
+          return {
+            ok: false,
+            status: 404,
+            headers: { get: () => "application/json" },
+            json: async () => ({ success: false, result: "Not Found" }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            success: true,
+            result: {
+              auto_sync_enabled: true,
+              source: "models.dev",
+              generated_at: "2026-12-22",
+              model_count: 420,
+              is_synced: false,
+              last_checked_at_ms: 1734861000000,
+              has_etag: false,
+            },
+          }),
+        };
+      }
+      if (urlStr.endsWith("/api/ai/providers/model-catalog/settings") && method === "PUT") {
+        const body = JSON.parse(init.body || "{}");
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            success: true,
+            result: {
+              auto_sync_enabled: Boolean(body.auto_sync_enabled),
+              source: "models.dev",
+              generated_at: "2026-12-22",
+              model_count: 420,
+              is_synced: false,
+              last_checked_at_ms: 1734861000000,
+              has_etag: false,
+            },
+          }),
+        };
+      }
+      if (urlStr.endsWith("/api/ai/providers/model-catalog/sync") && method === "POST") {
+        if (catalogRouteMode === "sync_busy") {
+          return {
+            ok: false,
+            status: 429,
+            headers: { get: () => "application/json" },
+            json: async () => ({
+              success: false,
+              result: "目录正在更新中，请稍候",
+              detail: { error_code: "model_catalog_sync_busy" },
+            }),
+          };
+        }
+        providersVersion = 2;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            success: true,
+            result: {
+              outcome: "updated",
+              status: {
+                auto_sync_enabled: false,
+                source: "models.dev",
+                generated_at: "2026-12-23",
+                model_count: 512,
+                is_synced: true,
+                last_checked_at_ms: 1734864600000,
+                last_synced_at_ms: 1734864600000,
+                has_etag: true,
+              },
+            },
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${method} ${urlStr}`);
+    };
+
+    await refreshAiRegistry({ silent: true, includeCatalog: false });
+    const fallbackCatchall = await refreshModelCatalogStatus({ force: true });
+    assert.equal(fallbackCatchall?.auto_sync_enabled, true);
+    assert.equal(fallbackCatchall?.generated_at, "2026-12-22");
+    assert.equal(fallbackCatchall?.model_count, 420);
+    assert.equal(fallbackCatchall?.is_synced, false);
+    assert.equal(getAiRegistryState().error, "");
+
+    catalogRouteMode = "404";
+    const fallback404 = await refreshModelCatalogStatus({ force: true });
+    assert.equal(fallback404?.auto_sync_enabled, true);
+    assert.equal(fallback404?.model_count, 420);
+
+    // 3) 真实状态拉取与自动更新开关切换
+    catalogRouteMode = "real";
+    const loadedStatus = await refreshModelCatalogStatus({ force: true });
+    assert.equal(loadedStatus?.last_checked_at_ms, 1734861000000);
+
+    const toggleOff = await updateModelCatalogAutoSync(false);
+    assert.equal(toggleOff.ok, true);
+    assert.equal(getAiRegistryState().modelCatalogStatus?.auto_sync_enabled, false);
+
+    // 4) 429 忙碌报错：保留原状态、不触发快照重拉、重置 syncing
+    catalogRouteMode = "sync_busy";
+    const fetchesBeforeBusy = providersFetches;
+    const busyRes = await syncModelCatalogAndRefresh();
+    assert.equal(busyRes.ok, false);
+    assert.equal(busyRes.errorCode, "model_catalog_sync_busy");
+    assert.equal(getAiRegistryState().modelCatalogSyncing, false);
+    assert.equal(providersFetches, fetchesBeforeBusy, "同步失败时不应额外重拉快照");
+    assert.equal(getAiRegistryState().modelCatalogStatus?.generated_at, "2026-12-22");
+
+    // 5) 立即更新成功：即使已有在途旧快照请求，仍强制重拉 /api/ai/providers 且旧响应不得回滚新能力
+    catalogRouteMode = "real";
+    let resolveSlow;
+    releaseSlowInitialProviders = { promise: new Promise((r) => { resolveSlow = r; }) };
+    const staleInflight = refreshAiRegistry({ silent: true, includeCatalog: false });
+
+    const syncRes = await syncModelCatalogAndRefresh();
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.outcome, "updated");
+    assert.equal(syncRes.status?.is_synced, true);
+    assert.equal(syncRes.status?.model_count, 512);
+    assert.equal(getAiRegistryState().modelCatalogSyncing, false);
+    assert.deepEqual(
+      getAiRegistryState().snapshot?.providers?.[0]?.models?.[0]?.detected_capabilities,
+      ["chat", "vision"],
+      "syncModelCatalogAndRefresh 成功后必须立刻刷新快照让新能力生效",
+    );
+
+    // 放行在途旧快照请求：不得用旧结果覆盖刚刷新好的最新能力
+    resolveSlow();
+    await staleInflight;
+    assert.deepEqual(
+      getAiRegistryState().snapshot?.providers?.[0]?.models?.[0]?.detected_capabilities,
+      ["chat", "vision"],
+      "先发起后返回的旧快照请求不得覆盖同步后拉回的新能力",
+    );
+    assert.equal(getAiRegistryState().modelCatalogStatus?.is_synced, true);
+    assert.equal(getAiRegistryState().modelCatalogStatus?.has_etag, true);
+
+    // 6) SSR 验证 KeyManagerDrawer 在在线已同步态与只读禁用态的精确渲染
+    const server = await getViteSsrServer();
+    const ssrStore = await server.ssrLoadModule("/src/aiRegistryStore.js");
+    const { KeyManagerDrawer } = await server.ssrLoadModule("/src/components/ai/KeyManagerDrawer.jsx");
+    ssrStore.resetAiRegistryStoreForTests();
+    try {
+      await ssrStore.refreshModelCatalogStatus({ force: true });
+      await ssrStore.syncModelCatalogAndRefresh();
+      ssrStore.openKeyManagerDrawer({});
+      const syncedHtml = renderToStaticMarkup(React.createElement(KeyManagerDrawer, { disabled: false }));
+      assert.match(syncedHtml, /id="ai-km-model-catalog"/);
+      assert.match(syncedHtml, /模型能力目录 · 2026-12-23 · 512 个模型/);
+      assert.match(syncedHtml, /已在线同步/);
+      assert.match(syncedHtml, /上次检查/);
+      assert.match(syncedHtml, /自动更新（每 24 小时）/);
+      assert.match(syncedHtml, /仅匿名拉取公开目录，不发密钥或模型名/);
+      assert.match(syncedHtml, /id="ai-km-catalog-sync-btn"[^>]*>.*立即更新/);
+      assert.doesNotMatch(syncedHtml, /id="ai-km-catalog-sync-btn"[^>]*disabled/);
+
+      const readonlyHtml = renderToStaticMarkup(React.createElement(KeyManagerDrawer, { disabled: true }));
+      assert.match(readonlyHtml, /id="ai-km-model-catalog"/);
+      assert.match(readonlyHtml, /id="ai-km-catalog-auto-sync"[^>]*disabled=""/);
+      assert.match(readonlyHtml, /id="ai-km-catalog-sync-btn"[^>]*disabled=""/);
+      ssrStore.closeKeyManagerDrawer();
+    } finally {
+      ssrStore.resetAiRegistryStoreForTests();
+    }
+
+    // 7) R1 Important #1 + Nit #3 回归：
+    //    (a) 旧快照 + 后台已同步出新目录状态 → refreshModelCatalogStatus 自动强制重拉 /api/ai/providers 使模型能力实时一致；
+    //    (b) 同步在途期间中途开关抽屉触发 refreshModelCatalogStatus 返回旧 last_checked_at_ms，sync 304 返回的新时间仍以最新单调序号生效。
+    resetAiRegistryStoreForTests();
+    let bgSynced = false;
+    let providersHitsR1 = 0;
+    let releasePending304 = null;
+    globalThis.fetch = async (url, init = {}) => {
+      const urlStr = String(url);
+      const method = init.method || "GET";
+      if (urlStr.endsWith("/api/ai/providers") && method === "GET") {
+        providersHitsR1 += 1;
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            success: true,
+            result: {
+              schema_version: 1,
+              initialized: true,
+              lifecycle: "registry_active",
+              registry_revision: 1,
+              model_catalog_meta: {
+                source: "models.dev",
+                generated_at: bgSynced ? "2026-12-24T08:00:00Z" : "2026-12-22",
+                model_count: bgSynced ? 530 : 420,
+                is_synced: bgSynced,
+              },
+              providers: [
+                {
+                  id: "p_bg",
+                  name: "OpenRouter",
+                  protocol: "openrouter",
+                  enabled: true,
+                  base_url: "https://openrouter.ai/api/v1",
+                  key_requirement: "required",
+                  has_key: true,
+                  models: [
+                    {
+                      id: "openai/gpt-bg-sync",
+                      detected_capabilities: bgSynced ? ["chat", "tool_use"] : [],
+                      capability_overrides: null,
+                      provenance: bgSynced ? "public_catalog" : "unknown",
+                    },
+                  ],
+                },
+              ],
+              slots: {},
+            },
+          }),
+        };
+      }
+      if (urlStr.endsWith("/api/ai/providers/model-catalog") && method === "GET") {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            success: true,
+            result: {
+              auto_sync_enabled: true,
+              source: "models.dev",
+              generated_at: bgSynced ? "2026-12-24T08:00:00Z" : "2026-12-22",
+              model_count: bgSynced ? 530 : 420,
+              is_synced: bgSynced,
+              last_checked_at_ms: 1734900000000,
+              has_etag: bgSynced,
+            },
+          }),
+        };
+      }
+      if (urlStr.endsWith("/api/ai/providers/model-catalog/sync") && method === "POST") {
+        if (releasePending304) {
+          const waiter = releasePending304;
+          releasePending304 = null;
+          await waiter.promise;
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          json: async () => ({
+            success: true,
+            result: {
+              outcome: "not_modified",
+              status: {
+                auto_sync_enabled: true,
+                source: "models.dev",
+                generated_at: "2026-12-24T08:00:00Z",
+                model_count: 530,
+                is_synced: true,
+                last_checked_at_ms: 1734999999000,
+                has_etag: true,
+              },
+            },
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${method} ${urlStr}`);
+    };
+
+    // (a) 先拿到旧快照，再模拟后台完成同步；此时打开抽屉调用 refreshModelCatalogStatus 必须自动重拉 /api/ai/providers
+    await refreshAiRegistry({ silent: true, includeCatalog: false });
+    assert.deepEqual(getAiRegistryState().snapshot?.providers?.[0]?.models?.[0]?.detected_capabilities, []);
+    bgSynced = true;
+    const hitsBeforeBgCheck = providersHitsR1;
+    await refreshModelCatalogStatus({ force: true });
+    assert.equal(providersHitsR1, hitsBeforeBgCheck + 1, "目录状态与现有快照 model_catalog_meta 不一致时必须自动重拉快照");
+    assert.deepEqual(
+      getAiRegistryState().snapshot?.providers?.[0]?.models?.[0]?.detected_capabilities,
+      ["chat", "tool_use"],
+      "自动重拉快照后全站共享快照必须立刻反映后台同步的新能力",
+    );
+    assert.equal(getAiRegistryState().modelCatalogStatus?.last_checked_at_ms, 1734900000000);
+
+    // (b) 同步在途期间开关抽屉重拉了旧 last_checked_at_ms，随后 304 返回的新时间仍必须生效
+    let resolve304;
+    releasePending304 = { promise: new Promise((r) => { resolve304 = r; }) };
+    const inflightSync = syncModelCatalogAndRefresh();
+    await refreshModelCatalogStatus({ force: true });
+    assert.equal(getAiRegistryState().modelCatalogStatus?.last_checked_at_ms, 1734900000000);
+    resolve304();
+    const res304 = await inflightSync;
+    assert.equal(res304.ok, true);
+    assert.equal(res304.outcome, "not_modified");
+    assert.equal(
+      getAiRegistryState().modelCatalogStatus?.last_checked_at_ms,
+      1734999999000,
+      "sync 途中开关抽屉后，304 返回的新 last_checked_at_ms 必须以最新单调序号写入",
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    resetAiRegistryStoreForTests();
   }
 });

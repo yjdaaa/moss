@@ -7,6 +7,7 @@
 
 mod auto_migrate;
 mod legacy_import;
+mod model_catalog_cache;
 mod storage;
 mod verify;
 
@@ -30,6 +31,14 @@ pub use auto_migrate::{
     AutoMigrateOutcome, LEGACY_SETTINGS_BACKUP_FILE_NAME, auto_migrate_legacy_to_registry,
 };
 pub use legacy_import::{LegacyCleanupResult, LegacyVoiceProjection, cleanup_legacy_model_secrets};
+pub use model_catalog_cache::{
+    CachedModelCatalogEnvelope, MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS,
+    MODEL_CATALOG_MAX_DOWNLOAD_BYTES, MODEL_CATALOG_MIN_VALID_ENTRIES, MODEL_CATALOG_SYNC_URL,
+    ModelCatalogSyncStatus, load_cached_model_catalog_on_startup, model_catalog_cache_path,
+    read_cached_model_catalog, read_model_catalog_auto_sync, read_model_catalog_sync_status,
+    save_cached_model_catalog, should_run_model_catalog_auto_sync,
+    touch_model_catalog_last_checked, write_model_catalog_auto_sync,
+};
 pub use storage::{
     create_provider, delete_provider, delete_provider_model, evaluate_registry_lifecycle,
     merge_provider_models, read_provider_record, read_registry_snapshot, set_slot_binding,

@@ -3,7 +3,14 @@
 // - 任意一处修改密钥、能力或槽位绑定后，调用 `applyMutationResult(res)` 即时同步全部已挂载页面；
 // - 统一托管全局「模型与密钥」总管抽屉开关与定位状态。
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { aiProviderErrorCode, aiProviderErrorMessage, fetchAiProviders } from "./aiProviders.js";
+import {
+  aiProviderErrorCode,
+  aiProviderErrorMessage,
+  fetchAiProviders,
+  getModelCatalogSyncStatus,
+  setModelCatalogAutoSync,
+  syncModelCatalogNow,
+} from "./aiProviders.js";
 import { FALLBACK_AI_CATALOG, fetchAiCatalog, peekAiCatalogCache } from "./aiCatalog.js";
 
 export const AI_REGISTRY_CHANGED_EVENT = "moss:ai-registry-changed";
@@ -22,6 +29,9 @@ function createInitialRegistryState() {
     snapshot: null,
     catalog: cached || FALLBACK_AI_CATALOG,
     catalogLoaded: Boolean(cached),
+    modelCatalogStatus: null,
+    modelCatalogLoading: false,
+    modelCatalogSyncing: false,
     loading: false,
     error: "",
     forbidden: false,
@@ -48,10 +58,95 @@ const drawerListeners = new Set();
 
 let inflightRefreshPromise = null;
 let inflightCatalogPromise = null;
+let inflightModelCatalogStatusPromise = null;
+let refreshRequestSeq = 0;
+let latestAppliedRefreshSeq = 0;
+let modelCatalogStatusSeq = 0;
+let latestAppliedModelCatalogStatusSeq = 0;
 let voiceSyncTimer = null;
 let voiceSyncStartedAt = 0;
 let voiceSyncTickInFlight = false;
 let voiceSyncPollEpoch = 0;
+
+function isValidModelCatalogStatus(raw) {
+  if (!raw || typeof raw !== "object") return false;
+  return (
+    typeof raw.auto_sync_enabled === "boolean"
+    && typeof raw.source === "string"
+    && typeof raw.generated_at === "string"
+    && typeof raw.model_count === "number"
+    && Number.isFinite(raw.model_count)
+    && raw.model_count >= 0
+    && typeof raw.is_synced === "boolean"
+  );
+}
+
+function normalizeModelCatalogStatus(raw) {
+  if (!isValidModelCatalogStatus(raw)) return null;
+  const normalized = {
+    auto_sync_enabled: raw.auto_sync_enabled,
+    source: raw.source,
+    generated_at: raw.generated_at,
+    model_count: raw.model_count,
+    is_synced: raw.is_synced,
+    has_etag: Boolean(raw.has_etag),
+  };
+  if (typeof raw.last_checked_at_ms === "number" && Number.isFinite(raw.last_checked_at_ms) && raw.last_checked_at_ms > 0) {
+    normalized.last_checked_at_ms = raw.last_checked_at_ms;
+  }
+  if (typeof raw.last_synced_at_ms === "number" && Number.isFinite(raw.last_synced_at_ms) && raw.last_synced_at_ms > 0) {
+    normalized.last_synced_at_ms = raw.last_synced_at_ms;
+  }
+  return normalized;
+}
+
+function fallbackModelCatalogStatusFromSnapshot(snap, prevStatus = null) {
+  const meta = snap?.model_catalog_meta;
+  if (!meta || typeof meta !== "object") return prevStatus || null;
+  const source = typeof meta.source === "string" ? meta.source.trim() : "";
+  const generatedAt = typeof meta.generated_at === "string" ? meta.generated_at.trim() : "";
+  const hasCount = typeof meta.model_count === "number" && Number.isFinite(meta.model_count) && meta.model_count >= 0;
+  if (!generatedAt && !hasCount) return prevStatus || null;
+  const next = {
+    auto_sync_enabled: typeof prevStatus?.auto_sync_enabled === "boolean" ? prevStatus.auto_sync_enabled : true,
+    source: source || prevStatus?.source || "models.dev",
+    generated_at: generatedAt || prevStatus?.generated_at || "",
+    model_count: hasCount ? meta.model_count : (prevStatus?.model_count ?? 0),
+    is_synced: Boolean(meta.is_synced),
+    has_etag: Boolean(prevStatus?.has_etag),
+  };
+  if (typeof prevStatus?.last_checked_at_ms === "number" && Number.isFinite(prevStatus.last_checked_at_ms) && prevStatus.last_checked_at_ms > 0) {
+    next.last_checked_at_ms = prevStatus.last_checked_at_ms;
+  }
+  if (typeof prevStatus?.last_synced_at_ms === "number" && Number.isFinite(prevStatus.last_synced_at_ms) && prevStatus.last_synced_at_ms > 0) {
+    next.last_synced_at_ms = prevStatus.last_synced_at_ms;
+  }
+  return next;
+}
+
+function hasCatalogMetaChanged(prevMeta, nextMeta) {
+  if (!nextMeta || typeof nextMeta !== "object") return false;
+  if (!prevMeta || typeof prevMeta !== "object") return true;
+  return (
+    prevMeta.source !== nextMeta.source
+    || prevMeta.generated_at !== nextMeta.generated_at
+    || prevMeta.model_count !== nextMeta.model_count
+    || Boolean(prevMeta.is_synced) !== Boolean(nextMeta.is_synced)
+  );
+}
+
+function catalogStatusDiffersFromSnapshot(snap, status) {
+  const snapMeta = snap?.model_catalog_meta;
+  if (!snapMeta || typeof snapMeta !== "object" || !status || typeof status !== "object") {
+    return false;
+  }
+  return (
+    snapMeta.source !== status.source
+    || snapMeta.generated_at !== status.generated_at
+    || snapMeta.model_count !== status.model_count
+    || Boolean(snapMeta.is_synced) !== Boolean(status.is_synced)
+  );
+}
 
 function emitRegistryChange() {
   for (const fn of registryListeners) {
@@ -182,20 +277,30 @@ async function ensureCatalogLoaded({ force = false } = {}) {
 }
 
 /** 刷新后端统一模型与供应商快照（自动去重并发请求，并按需同步目录）。 */
-export async function refreshAiRegistry({ silent = false, forceCatalog = false, includeCatalog = true } = {}) {
+export async function refreshAiRegistry({
+  silent = false,
+  force = false,
+  forceCatalog = false,
+  includeCatalog = true,
+} = {}) {
   if (includeCatalog && (!registryState.catalogLoaded || forceCatalog)) {
     void ensureCatalogLoaded({ force: forceCatalog });
   }
-  if (inflightRefreshPromise && !forceCatalog) {
+  if (inflightRefreshPromise && !force && !forceCatalog) {
     return inflightRefreshPromise;
   }
   if (!silent) {
     setRegistryState({ loading: true, error: "" });
   }
+  const seq = ++refreshRequestSeq;
   const task = (async () => {
     try {
       const res = await fetchAiProviders();
+      if (seq < latestAppliedRefreshSeq) {
+        return registryState.snapshot;
+      }
       if (!res?.ok || !res?.data?.success) {
+        latestAppliedRefreshSeq = seq;
         const code = aiProviderErrorCode(res);
         const forbidden = res?.status === 403 && (code === "desktop_session_required" || code === "lan_read_only");
         setRegistryState({
@@ -205,21 +310,32 @@ export async function refreshAiRegistry({ silent = false, forceCatalog = false, 
         });
         return null;
       }
+      latestAppliedRefreshSeq = seq;
       const snap = res.data.result || null;
+      const prevSnap = registryState.snapshot;
       const nextVoiceSync = snap?.voice_sync ?? registryState.voiceSync;
       const stillPending = nextVoiceSync?.applied_mode === "pending";
+      const metaChanged = hasCatalogMetaChanged(prevSnap?.model_catalog_meta, snap?.model_catalog_meta);
+      const nextModelCatalogStatus = (!registryState.modelCatalogStatus || metaChanged)
+        ? fallbackModelCatalogStatusFromSnapshot(snap, registryState.modelCatalogStatus)
+        : registryState.modelCatalogStatus;
       setRegistryState({
         snapshot: snap,
+        modelCatalogStatus: nextModelCatalogStatus,
         loading: false,
         error: "",
         forbidden: false,
         voiceSync: nextVoiceSync || null,
         voiceSyncTimedOut: stillPending ? registryState.voiceSyncTimedOut : false,
-        lastUpdatedAt: Date.now(),
+        lastUpdatedAt: nowFn(),
       });
       ensureVoiceSyncPolling();
       return snap;
     } catch (err) {
+      if (seq < latestAppliedRefreshSeq) {
+        return registryState.snapshot;
+      }
+      latestAppliedRefreshSeq = seq;
       setRegistryState({
         loading: false,
         error: err?.message || "读取服务商与模型配置失败",
@@ -235,6 +351,182 @@ export async function refreshAiRegistry({ silent = false, forceCatalog = false, 
     if (inflightRefreshPromise === task) {
       inflightRefreshPromise = null;
     }
+  }
+}
+
+/**
+ * 拉取当前模型能力目录同步状态（未实现或未 mock 该接口时优雅回退 `snapshot.model_catalog_meta` + 默认自动更新开启）。
+ * 若检测到后端目录元数据已变化（如后台 24h 自动同步已更新），立即强制刷新 `GET /api/ai/providers` 快照以让全站配置器实时一致。
+ */
+export async function refreshModelCatalogStatus({ force = false } = {}) {
+  if (inflightModelCatalogStatusPromise && !force) {
+    return inflightModelCatalogStatusPromise;
+  }
+  const seq = ++modelCatalogStatusSeq;
+  setRegistryState({ modelCatalogLoading: true });
+  const task = (async () => {
+    try {
+      const res = await getModelCatalogSyncStatus();
+      if (seq < latestAppliedModelCatalogStatusSeq) {
+        setRegistryState({ modelCatalogLoading: false });
+        return registryState.modelCatalogStatus;
+      }
+      if (res?.ok && res?.data?.success) {
+        const normalized = normalizeModelCatalogStatus(res.data.result);
+        if (normalized) {
+          latestAppliedModelCatalogStatusSeq = seq;
+          const snapshotDrifted = catalogStatusDiffersFromSnapshot(registryState.snapshot, normalized);
+          setRegistryState({
+            modelCatalogStatus: normalized,
+            modelCatalogLoading: false,
+          });
+          if (snapshotDrifted) {
+            const refreshedSnap = await refreshAiRegistry({
+              silent: true,
+              force: true,
+              includeCatalog: false,
+            });
+            if (seq >= latestAppliedModelCatalogStatusSeq) {
+              setRegistryState({ modelCatalogStatus: normalized });
+            }
+            if (refreshedSnap) {
+              dispatchRegistryChangedEvent({
+                registry_revision: refreshedSnap.registry_revision ?? null,
+                model_catalog_outcome: "background_synced",
+              });
+            }
+          }
+          return normalized;
+        }
+      }
+      const code = aiProviderErrorCode(res);
+      if (res?.status === 403 && (code === "desktop_session_required" || code === "lan_read_only")) {
+        setRegistryState({
+          modelCatalogLoading: false,
+          forbidden: true,
+        });
+        return registryState.modelCatalogStatus;
+      }
+      const fallback = fallbackModelCatalogStatusFromSnapshot(
+        registryState.snapshot,
+        registryState.modelCatalogStatus,
+      );
+      setRegistryState({
+        modelCatalogStatus: fallback,
+        modelCatalogLoading: false,
+      });
+      return fallback;
+    } catch {
+      const fallback = fallbackModelCatalogStatusFromSnapshot(
+        registryState.snapshot,
+        registryState.modelCatalogStatus,
+      );
+      setRegistryState({
+        modelCatalogStatus: fallback,
+        modelCatalogLoading: false,
+      });
+      return fallback;
+    }
+  })();
+
+  inflightModelCatalogStatusPromise = task;
+  try {
+    return await task;
+  } finally {
+    if (inflightModelCatalogStatusPromise === task) {
+      inflightModelCatalogStatusPromise = null;
+    }
+  }
+}
+
+/** 切换模型能力目录 24 小时自动更新开关，并同步更新共享状态。 */
+export async function updateModelCatalogAutoSync(enabled) {
+  const nextEnabled = Boolean(enabled);
+  const res = await setModelCatalogAutoSync(nextEnabled);
+  if (!res?.ok || !res?.data?.success) {
+    return {
+      ok: false,
+      status: registryState.modelCatalogStatus,
+      error: aiProviderErrorMessage(res),
+      errorCode: aiProviderErrorCode(res),
+      res,
+    };
+  }
+  const normalized = normalizeModelCatalogStatus(res.data.result);
+  const nextStatus = normalized || (
+    registryState.modelCatalogStatus
+      ? { ...registryState.modelCatalogStatus, auto_sync_enabled: nextEnabled }
+      : fallbackModelCatalogStatusFromSnapshot(registryState.snapshot, { auto_sync_enabled: nextEnabled })
+  );
+  const appliedSeq = ++modelCatalogStatusSeq;
+  latestAppliedModelCatalogStatusSeq = appliedSeq;
+  setRegistryState({ modelCatalogStatus: nextStatus });
+  return {
+    ok: true,
+    status: nextStatus,
+    res,
+  };
+}
+
+/**
+ * 立即从后端拉取最新模型能力目录，成功后立刻强制刷新 `GET /api/ai/providers` 快照
+ * 以让全站已挂载的 `InlineSlotConfigurator` 与总管抽屉实时拿到最新能力、出品方与日期。
+ */
+export async function syncModelCatalogAndRefresh() {
+  setRegistryState({ modelCatalogSyncing: true });
+  try {
+    const res = await syncModelCatalogNow();
+    if (!res?.ok || !res?.data?.success) {
+      setRegistryState({ modelCatalogSyncing: false });
+      return {
+        ok: false,
+        outcome: null,
+        status: registryState.modelCatalogStatus,
+        error: aiProviderErrorMessage(res),
+        errorCode: aiProviderErrorCode(res),
+        res,
+      };
+    }
+    const payload = res.data.result || {};
+    const outcome = typeof payload.outcome === "string" ? payload.outcome : "";
+    const normalized = normalizeModelCatalogStatus(payload.status);
+    let appliedSeq = null;
+    if (normalized) {
+      appliedSeq = ++modelCatalogStatusSeq;
+      latestAppliedModelCatalogStatusSeq = appliedSeq;
+      setRegistryState({ modelCatalogStatus: normalized });
+    }
+    const refreshedSnap = await refreshAiRegistry({
+      silent: true,
+      force: true,
+      includeCatalog: false,
+    });
+    if (normalized && appliedSeq != null && appliedSeq >= latestAppliedModelCatalogStatusSeq) {
+      setRegistryState({ modelCatalogStatus: normalized });
+    }
+    if (outcome === "updated" || refreshedSnap) {
+      dispatchRegistryChangedEvent({
+        registry_revision: refreshedSnap?.registry_revision ?? registryState.snapshot?.registry_revision ?? null,
+        model_catalog_outcome: outcome || null,
+      });
+    }
+    setRegistryState({ modelCatalogSyncing: false });
+    return {
+      ok: true,
+      outcome,
+      status: normalized || registryState.modelCatalogStatus,
+      res,
+    };
+  } catch (err) {
+    setRegistryState({ modelCatalogSyncing: false });
+    return {
+      ok: false,
+      outcome: null,
+      status: registryState.modelCatalogStatus,
+      error: err?.message || "更新模型目录失败",
+      errorCode: "",
+      res: null,
+    };
   }
 }
 
@@ -380,6 +672,21 @@ export function useAiRegistry({ enabled = true, autoLoad = true } = {}) {
     [],
   );
 
+  const refreshCatalogStatus = useCallback(
+    (opts = {}) => refreshModelCatalogStatus(opts),
+    [],
+  );
+
+  const setCatalogAutoSync = useCallback(
+    (nextEnabled) => updateModelCatalogAutoSync(nextEnabled),
+    [],
+  );
+
+  const syncCatalogNow = useCallback(
+    () => syncModelCatalogAndRefresh(),
+    [],
+  );
+
   const applyMutationResult = useCallback(
     (res, opts = {}) => applyAiRegistryMutationResult(res, opts),
     [],
@@ -394,12 +701,18 @@ export function useAiRegistry({ enabled = true, autoLoad = true } = {}) {
     snapshot: state.snapshot,
     catalog: state.catalog,
     catalogLoaded: state.catalogLoaded,
+    modelCatalogStatus: state.modelCatalogStatus,
+    modelCatalogLoading: state.modelCatalogLoading,
+    modelCatalogSyncing: state.modelCatalogSyncing,
     loading: state.loading,
     error: state.error,
     forbidden: state.forbidden,
     voiceSync: state.voiceSync,
     voiceSyncTimedOut: state.voiceSyncTimedOut,
     refresh,
+    refreshModelCatalogStatus: refreshCatalogStatus,
+    updateModelCatalogAutoSync: setCatalogAutoSync,
+    syncModelCatalogAndRefresh: syncCatalogNow,
     applyMutationResult,
     retryVoiceSyncPoll,
   };
@@ -473,6 +786,11 @@ export function resetAiRegistryStoreForTests({
   nowFn = now;
   inflightRefreshPromise = null;
   inflightCatalogPromise = null;
+  inflightModelCatalogStatusPromise = null;
+  refreshRequestSeq = 0;
+  latestAppliedRefreshSeq = 0;
+  modelCatalogStatusSeq = 0;
+  latestAppliedModelCatalogStatusSeq = 0;
   registryState = createInitialRegistryState();
   drawerState = createInitialDrawerState();
   emitRegistryChange();

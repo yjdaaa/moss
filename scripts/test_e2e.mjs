@@ -256,6 +256,7 @@ async function main() {
         HOME: testDir,
         XDG_DATA_HOME: path.join(testDir, ".local", "share"),
         MCP_ENDPOINT: "disabled-for-loopback-tests",
+        MOSS_DISABLE_MODEL_CATALOG_AUTO_SYNC: "1",
         LASER_WEB_HOST: "127.0.0.1",
         LASER_WEB_PORT: String(port),
         LASER_MATERIAL_PARAMS_FILE: path.join(testDir, "materials.json"),

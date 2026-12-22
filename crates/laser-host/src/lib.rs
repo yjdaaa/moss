@@ -1124,6 +1124,20 @@ impl HostApplication {
             now_secs,
         );
         migrate_legacy_model_config(&db, &runtime_root.path);
+        // 纯本地读盘加载已同步的公开模型能力目录缓存（0 外网请求，若内置快照更新则自动保留内置）
+        if let Some(cached) = laser_runtime::provider_registry::load_cached_model_catalog_on_startup(
+            &runtime_root.path,
+        ) && laser_runtime::provider_registry::active_public_model_catalog().is_synced()
+        {
+            laser_runtime::app_log::info(
+                "laser-host",
+                format!(
+                    "启动已加载本地公开模型目录缓存（日期 {}，{} 个模型）",
+                    cached.snapshot.generated_at,
+                    cached.snapshot.models.len()
+                ),
+            );
+        }
         let db_arc = Arc::new(Mutex::new(db));
 
         let coordinator = global_shutdown_coordinator();
@@ -1298,6 +1312,12 @@ impl HostApplication {
     /// 校验关闭的工具名单（语音中心保存 `mcp_disabled_tools` 前调用），见 [`validate_disabled_tools`]。
     pub fn validate_disabled_tools(&self, names: &[String]) -> Result<Vec<String>, String> {
         validate_disabled_tools(names)
+    }
+
+    /// 启动 24 小时公开模型目录后台静默自动同步（仅在真实应用入口调用，单元测试默认不开启；
+    /// 受 `MOSS_DISABLE_MODEL_CATALOG_AUTO_SYNC` 环境变量与 `settings.json::model_catalog_auto_sync` 开关双门禁控制）。
+    pub fn spawn_model_catalog_auto_sync(&self) {
+        ApiService::spawn_model_catalog_auto_sync(&self.api_service);
     }
 
     pub fn spawn_http_server(&self) -> Result<(std::thread::JoinHandle<()>, u16), String> {
@@ -2431,5 +2451,59 @@ mod tests {
             );
             assert_eq!(snap.registry_revision, 0);
         }
+    }
+
+    #[test]
+    fn host_init_loads_cached_model_catalog_on_startup_without_network() {
+        use laser_runtime::provider_registry::{
+            active_public_model_catalog, model_catalog_cache_path, set_synced_public_model_catalog,
+        };
+
+        struct ResetCatalog;
+        impl Drop for ResetCatalog {
+            fn drop(&mut self) {
+                set_synced_public_model_catalog(None);
+            }
+        }
+        let _reset = ResetCatalog;
+        set_synced_public_model_catalog(None);
+
+        let temp = tempfile::tempdir().unwrap();
+        let cache_path = model_catalog_cache_path(temp.path());
+        std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+        let mut models = serde_json::Map::new();
+        for i in 0..55 {
+            models.insert(
+                format!("host-cached-model-{i:02}"),
+                serde_json::json!({
+                    "n": format!("Host Cached Model {i:02}"),
+                    "f": "host-cached",
+                    "r": "2026-12-22",
+                    "c": ["chat", "vision"],
+                    "ctx": 262_144
+                }),
+            );
+        }
+        let envelope = serde_json::json!({
+            "envelope_version": 1,
+            "etag": "\"host-startup-etag\"",
+            "last_checked_at_ms": 1_797_933_000_000_u64,
+            "last_synced_at_ms": 1_797_933_000_000_u64,
+            "snapshot": {
+                "source": "models.dev",
+                "generated_at": "2099-01-01",
+                "models": models
+            }
+        });
+        std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+
+        assert!(!active_public_model_catalog().is_synced());
+
+        let _host = HostApplication::init_with_runtime_dir(Some(temp.path()))
+            .expect("host init should load local model catalog cache");
+        let active = active_public_model_catalog();
+        assert!(active.is_synced(), "启动时必须加载本地更新的模型目录缓存");
+        assert_eq!(active.generated_at(), "2099-01-01");
+        assert!(active.lookup("host-cached-model-00", None).is_some());
     }
 }

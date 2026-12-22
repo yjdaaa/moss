@@ -48,6 +48,7 @@ import {
 import { FALLBACK_AI_CATALOG } from "../../aiCatalog.js";
 import {
   closeKeyManagerDrawer,
+  getAiRegistryState,
   useAiRegistry,
   useKeyManagerDrawerState,
 } from "../../aiRegistryStore.js";
@@ -58,6 +59,28 @@ import {
   VendorMark,
   findBrokenSlotsForModel,
 } from "./InlineSlotConfigurator.jsx";
+
+function formatCatalogCheckedTime(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "";
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function formatCatalogSyncError(res) {
+  const code = res?.errorCode || "";
+  const raw = String(res?.error || "").trim();
+  if (code === "model_catalog_sync_busy") {
+    const base = raw || "目录正在更新中，请稍后再试";
+    return base.includes("继续沿用本地目录") ? base : `${base}，继续沿用本地目录`;
+  }
+  if (code === "draw_ai_cancelled") {
+    return "已取消更新，继续沿用本地目录";
+  }
+  const clean = raw.replace(/^(?:更新模型目录失败|更新失败)[：:]\s*/u, "").trim() || "暂时无法获取最新模型目录";
+  return clean.includes("继续沿用本地目录") ? clean : `更新失败：${clean}，继续沿用本地目录`;
+}
 
 function KeyManagerDrawerBody({
   disabled = false,
@@ -70,10 +93,15 @@ function KeyManagerDrawerBody({
   const {
     snapshot,
     catalog,
+    modelCatalogStatus,
+    modelCatalogSyncing,
     loading,
     error: storeError,
     forbidden,
     refresh,
+    refreshModelCatalogStatus,
+    updateModelCatalogAutoSync,
+    syncModelCatalogAndRefresh,
     applyMutationResult,
   } = useAiRegistry({ enabled: !disabled });
 
@@ -85,11 +113,14 @@ function KeyManagerDrawerBody({
   const [busyTag, setBusyTag] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+  const [catalogToggleBusy, setCatalogToggleBusy] = useState(false);
+  const [catalogFeedback, setCatalogFeedback] = useState(null);
   const [flashKeyProviderId, setFlashKeyProviderId] = useState("");
   const [testResults, setTestResults] = useState({});
   const drawerRef = useRef(null);
   const closeBtnRef = useRef(null);
   const flashTimerRef = useRef(null);
+  const mountedRef = useRef(true);
 
   const isReadonly = Boolean(disabled || forbidden);
   const effectiveAddMode = Boolean(addMode && !isReadonly);
@@ -100,9 +131,18 @@ function KeyManagerDrawerBody({
   );
   const revision = Number.isSafeInteger(snapshot?.registry_revision) ? snapshot.registry_revision : 0;
 
-  useEffect(() => () => {
-    if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    };
   }, []);
+
+  useEffect(() => {
+    if (isReadonly) return;
+    void refreshModelCatalogStatus();
+  }, [isReadonly, refreshModelCatalogStatus]);
 
   // 打开抽屉时设置初始焦点，并支持 Esc 键关闭（当 AppDialog 确认弹窗在顶层时把 Esc 让给确认弹窗）
   useEffect(() => {
@@ -405,19 +445,102 @@ function KeyManagerDrawerBody({
   };
 
   const keyedCount = providers.filter((p) => p.has_key).length;
-  const catalogMetaSummary = useMemo(() => {
+  const effectiveCatalogStatus = useMemo(() => {
+    if (modelCatalogStatus) return modelCatalogStatus;
     const meta = snapshot?.model_catalog_meta;
-    if (!meta || typeof meta !== "object") return "";
-    const parts = [meta.is_synced ? "已同步模型能力目录" : "内置模型能力目录"];
-    const rawDate = typeof meta.generated_at === "string" ? meta.generated_at.trim() : "";
+    if (!meta || typeof meta !== "object") return null;
+    const generatedAt = typeof meta.generated_at === "string" ? meta.generated_at.trim() : "";
+    const hasCount = typeof meta.model_count === "number" && Number.isFinite(meta.model_count) && meta.model_count >= 0;
+    if (!generatedAt && !hasCount) return null;
+    return {
+      auto_sync_enabled: true,
+      source: typeof meta.source === "string" && meta.source.trim() ? meta.source.trim() : "models.dev",
+      generated_at: generatedAt,
+      model_count: hasCount ? meta.model_count : 0,
+      is_synced: Boolean(meta.is_synced),
+      has_etag: false,
+    };
+  }, [modelCatalogStatus, snapshot?.model_catalog_meta]);
+
+  const catalogSummaryText = useMemo(() => {
+    const parts = ["模型能力目录"];
+    const rawDate = typeof effectiveCatalogStatus?.generated_at === "string"
+      ? effectiveCatalogStatus.generated_at.trim()
+      : "";
     if (rawDate) {
       parts.push(/^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : rawDate);
     }
-    if (typeof meta.model_count === "number" && Number.isFinite(meta.model_count) && meta.model_count >= 0) {
-      parts.push(`${meta.model_count} 个模型`);
+    if (
+      typeof effectiveCatalogStatus?.model_count === "number"
+      && Number.isFinite(effectiveCatalogStatus.model_count)
+      && effectiveCatalogStatus.model_count >= 0
+    ) {
+      parts.push(`${effectiveCatalogStatus.model_count} 个模型`);
     }
     return parts.join(" · ");
-  }, [snapshot?.model_catalog_meta]);
+  }, [effectiveCatalogStatus]);
+
+  const lastCheckedLabel = useMemo(
+    () => formatCatalogCheckedTime(effectiveCatalogStatus?.last_checked_at_ms),
+    [effectiveCatalogStatus?.last_checked_at_ms],
+  );
+
+  const autoSyncEnabled = effectiveCatalogStatus ? Boolean(effectiveCatalogStatus.auto_sync_enabled) : true;
+  const isCatalogSyncing = Boolean(modelCatalogSyncing);
+  const catalogControlsDisabled = Boolean(isReadonly || isCatalogSyncing || catalogToggleBusy);
+
+  const handleToggleCatalogAutoSync = async (nextEnabled) => {
+    if (catalogControlsDisabled) return;
+    setCatalogToggleBusy(true);
+    setCatalogFeedback(null);
+    try {
+      const res = await updateModelCatalogAutoSync(Boolean(nextEnabled));
+      if (!mountedRef.current) return;
+      if (!res?.ok) {
+        setCatalogFeedback({
+          tone: "warn",
+          text: `保存自动更新设置失败：${res?.error || "请稍后重试"}`,
+        });
+        return;
+      }
+      setCatalogFeedback({
+        tone: "ok",
+        text: nextEnabled
+          ? "已开启每 24 小时自动更新模型目录"
+          : "已关闭自动更新，仅在手动点击时更新",
+      });
+    } finally {
+      if (mountedRef.current) setCatalogToggleBusy(false);
+    }
+  };
+
+  const handleSyncCatalogNow = async () => {
+    if (catalogControlsDisabled) return;
+    setCatalogFeedback(null);
+    const res = await syncModelCatalogAndRefresh();
+    if (!mountedRef.current) return;
+    if (!res?.ok) {
+      setCatalogFeedback({
+        tone: "warn",
+        text: formatCatalogSyncError(res),
+      });
+      return;
+    }
+    if (res.outcome === "updated") {
+      const count = res.status?.model_count ?? effectiveCatalogStatus?.model_count;
+      const text = typeof count === "number" && Number.isFinite(count)
+        ? `已更新至最新目录（${count} 个模型），各页模型能力已自动刷新`
+        : "已更新至最新目录，各页模型能力已自动刷新";
+      setCatalogFeedback({ tone: "ok", text });
+      onChanged?.(getAiRegistryState().snapshot);
+    } else if (res.outcome === "not_modified") {
+      setCatalogFeedback({ tone: "ok", text: "已是最新目录，无需重复下载" });
+    } else if (res.outcome === "kept_builtin_newer") {
+      setCatalogFeedback({ tone: "ok", text: "当前内置目录已最新" });
+    } else {
+      setCatalogFeedback({ tone: "ok", text: "模型能力目录检查完成" });
+    }
+  };
 
   return (
     <div className="ai-km-root" data-testid="key-manager-drawer-root">
@@ -443,31 +566,42 @@ function KeyManagerDrawerBody({
               <ArrowLeft size={16} aria-hidden="true" />
             </button>
           ) : null}
-          <h2 className="ai-km-title">{effectiveAddMode ? "添加服务商" : "模型与密钥"}</h2>
-          {!effectiveAddMode && !isReadonly ? (
+          <div className="ai-km-head-title-wrap">
+            <h2 className="ai-km-title">{effectiveAddMode ? "添加服务商" : "模型与密钥"}</h2>
+            {!effectiveAddMode ? (
+              <span className="ai-km-head-summary">
+                {providers.length > 0
+                  ? `共 ${providers.length} 家服务商 · ${keyedCount} 家已存密钥`
+                  : "暂未接入服务商"}
+              </span>
+            ) : null}
+          </div>
+          <div className="ai-km-head-actions">
+            {!effectiveAddMode && !isReadonly ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={Boolean(busyTag)}
+                onClick={() => {
+                  setAddMode(true);
+                  setErrorMsg("");
+                  setStatusMsg("");
+                }}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>添加服务商</span>
+              </button>
+            ) : null}
             <button
+              ref={closeBtnRef}
               type="button"
-              className="btn btn-primary btn-sm"
-              disabled={Boolean(busyTag)}
-              onClick={() => {
-                setAddMode(true);
-                setErrorMsg("");
-                setStatusMsg("");
-              }}
+              className="ai-inline-icon-btn"
+              aria-label="关闭抽屉"
+              onClick={onClose}
             >
-              <Plus size={14} aria-hidden="true" />
-              <span>添加服务商</span>
+              <X size={16} aria-hidden="true" />
             </button>
-          ) : null}
-          <button
-            ref={closeBtnRef}
-            type="button"
-            className="ai-inline-icon-btn"
-            aria-label="关闭抽屉"
-            onClick={onClose}
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
+          </div>
         </header>
 
         <div className="ai-km-body">
@@ -558,6 +692,11 @@ function KeyManagerDrawerBody({
                     : models;
                   const useGroupedPills = isModelsOpen && filteredModels.length > 12;
                   const kmMakerGroups = useGroupedPills ? groupModelsByMaker(filteredModels) : [];
+                  const needsKey = provider.key_requirement === "required"
+                    && !provider.has_key
+                    && !protocolIsKeyless(provider.protocol);
+                  const statusDotTone = !provider.enabled ? "is-off" : needsKey ? "is-warn" : "is-on";
+                  const statusDotTitle = !provider.enabled ? "已停用" : needsKey ? "缺少密钥" : "已启用";
 
                   return (
                     <article
@@ -569,8 +708,13 @@ function KeyManagerDrawerBody({
                         <VendorMark vendorId={vid} size="lg" />
                         <div className="ai-km-card-meta">
                           <div className="ai-km-card-name-row">
+                            <span
+                              className={`ai-km-status-dot ${statusDotTone}`}
+                              title={statusDotTitle}
+                              aria-hidden="true"
+                            />
                             <strong>{provider.name}</strong>
-                            <span className="ai-inline-cap-pill">
+                            <span className="ai-km-proto-tag">
                               {protoInfo?.shortLabel || provider.protocol}
                               {presetInfo ? ` · ${presetInfo.label}` : ""}
                             </span>
@@ -635,7 +779,7 @@ function KeyManagerDrawerBody({
                       <div className="ai-km-card-actions">
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
+                          className={`btn btn-ghost btn-sm ai-km-action-models${isModelsOpen ? " is-open" : ""}`}
                           aria-expanded={isModelsOpen}
                           onClick={() => {
                             setExpandedModelsProviderId(isModelsOpen ? "" : provider.id);
@@ -649,7 +793,7 @@ function KeyManagerDrawerBody({
                         {!isReadonly ? (
                           <button
                             type="button"
-                            className="btn btn-ghost btn-sm"
+                            className="btn btn-ghost btn-sm ai-km-action-util"
                             disabled={Boolean(busyTag)}
                             title={isStaticPresets ? "读取内置预设模型，不发网络请求" : "发 1 次免费只读请求刷新目录"}
                             onClick={() => void handleRefreshModels(provider)}
@@ -664,7 +808,7 @@ function KeyManagerDrawerBody({
                         {!isReadonly ? (
                           <button
                             type="button"
-                            className="btn btn-ghost btn-sm"
+                            className="btn btn-ghost btn-sm ai-km-action-util"
                             disabled={Boolean(busyTag) || !canHttpTest || !provider.enabled}
                             title={
                               !canHttpTest
@@ -687,7 +831,7 @@ function KeyManagerDrawerBody({
                         {!isReadonly ? (
                           <button
                             type="button"
-                            className="btn btn-danger-ghost btn-sm"
+                            className="btn btn-danger-ghost btn-sm ai-km-action-delete"
                             disabled={Boolean(busyTag) || inUse}
                             title={inUse ? "仍有功能正在使用，请先切换掉再删除" : `删除 ${provider.name}`}
                             onClick={() => void handleDeleteProvider(provider)}
@@ -959,32 +1103,100 @@ function KeyManagerDrawerBody({
           )}
         </div>
 
-        {!effectiveAddMode && catalogMetaSummary ? (
-          <div className="ai-km-catalog-bar" data-testid="ai-km-catalog-meta">
-            <span className="ai-km-catalog-meta" title={catalogMetaSummary}>
-              <Layers size={13} aria-hidden="true" />
-              <span>{catalogMetaSummary}</span>
-            </span>
-          </div>
-        ) : null}
-
-        <footer className="ai-km-foot">
-          <span className="ai-km-foot-summary">
-            共 {providers.length} 家服务商 · {keyedCount} 家已存密钥
-          </span>
-          {!isReadonly ? (
-            <button
-              type="button"
-              className="btn btn-danger-ghost btn-sm"
-              disabled={Boolean(busyTag) || snapshot?.lifecycle !== "registry_active"}
-              title="删除历史版本残留的独立旧密钥，不影响当前已存服务商密钥"
-              onClick={() => void handleCleanupLegacy()}
+        {!effectiveAddMode ? (
+          <footer className="ai-km-foot">
+            <section
+              id="ai-km-model-catalog"
+              className="ai-km-catalog-bar"
+              aria-label="模型能力目录"
             >
-              <AlertTriangle size={13} aria-hidden="true" />
-              <span>清理旧密钥</span>
-            </button>
-          ) : null}
-        </footer>
+              <div className="ai-km-catalog-head">
+                <div className="ai-km-catalog-meta-wrap">
+                  <Layers size={13} className="ai-inline-ico-muted" aria-hidden="true" />
+                  <span
+                    className="ai-km-catalog-meta"
+                    data-testid="ai-km-catalog-meta"
+                    title={catalogSummaryText}
+                  >
+                    {catalogSummaryText}
+                  </span>
+                  {effectiveCatalogStatus ? (
+                    <span
+                      className={`ai-km-catalog-badge${effectiveCatalogStatus.is_synced ? " is-synced" : ""}`}
+                      data-testid="ai-km-catalog-badge"
+                    >
+                      {effectiveCatalogStatus.is_synced ? "已在线同步" : "内置快照"}
+                    </span>
+                  ) : null}
+                </div>
+                {lastCheckedLabel ? (
+                  <span className="ai-km-catalog-checked" data-testid="ai-km-catalog-checked">
+                    上次检查 {lastCheckedLabel}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="ai-km-catalog-controls">
+                <label
+                  className={`ai-km-catalog-toggle${catalogControlsDisabled ? " is-disabled" : ""}`}
+                  htmlFor="ai-km-catalog-auto-sync"
+                >
+                  <input
+                    id="ai-km-catalog-auto-sync"
+                    type="checkbox"
+                    role="switch"
+                    className="ai-km-catalog-switch"
+                    checked={autoSyncEnabled}
+                    disabled={catalogControlsDisabled}
+                    onChange={(e) => void handleToggleCatalogAutoSync(e.target.checked)}
+                  />
+                  <span>自动更新（每 24 小时）</span>
+                </label>
+
+                <button
+                  id="ai-km-catalog-sync-btn"
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={catalogControlsDisabled}
+                  onClick={() => void handleSyncCatalogNow()}
+                >
+                  {isCatalogSyncing
+                    ? <span className="ai-inline-spin" aria-hidden="true" />
+                    : <RefreshCw size={13} aria-hidden="true" />}
+                  <span>{isCatalogSyncing ? "更新中…" : "立即更新"}</span>
+                </button>
+              </div>
+
+              <div className="ai-km-catalog-foot-row">
+                <p className="ai-km-catalog-note">
+                  仅匿名拉取公开目录，不发密钥或模型名
+                </p>
+                {!isReadonly ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger-ghost btn-sm ai-km-cleanup-btn"
+                    disabled={Boolean(busyTag) || snapshot?.lifecycle !== "registry_active"}
+                    title="删除历史版本残留的独立旧密钥，不影响当前已存服务商密钥"
+                    onClick={() => void handleCleanupLegacy()}
+                  >
+                    <AlertTriangle size={12} aria-hidden="true" />
+                    <span>清理旧密钥</span>
+                  </button>
+                ) : null}
+              </div>
+
+              {catalogFeedback ? (
+                <p
+                  className={`ai-km-catalog-feedback${catalogFeedback.tone === "warn" ? " is-warn" : " is-ok"}`}
+                  data-testid="ai-km-catalog-feedback"
+                  role={catalogFeedback.tone === "warn" ? "alert" : "status"}
+                >
+                  {catalogFeedback.text}
+                </p>
+              ) : null}
+            </section>
+          </footer>
+        ) : null}
       </aside>
     </div>
   );

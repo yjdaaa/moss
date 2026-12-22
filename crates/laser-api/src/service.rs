@@ -282,6 +282,9 @@ impl ApiService {
             ai_probe_permits: std::sync::Arc::new(ai_tasks::SlowPermitPool::new(
                 ai_tasks::PROVIDER_ADMIN_PROBE_MAX,
             )),
+            model_catalog_sync_permits: std::sync::Arc::new(ai_tasks::SlowPermitPool::new(1)),
+            model_catalog_auto_sync_started: std::sync::atomic::AtomicBool::new(false),
+            model_catalog_sync_wake: std::sync::Arc::new(guardian::GuardianWake::new()),
             ai_tasks: std::sync::Arc::new(ai_tasks::AiTaskRegistry::default()),
             active_http_conns: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             draw_local_op_inflight: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -299,6 +302,12 @@ impl ApiService {
             draw_ai_timeout_override: None,
             #[cfg(test)]
             draw_ai_poll_interval_override_ms: None,
+            #[cfg(test)]
+            model_catalog_sync_url_override: None,
+            #[cfg(test)]
+            model_catalog_sync_date_override: None,
+            #[cfg(test)]
+            model_catalog_auto_sync_delay_override: None,
         }
     }
 

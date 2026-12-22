@@ -9,6 +9,7 @@ fn main() {
             "moss-host serving on {}:{}",
             host.settings.web_host, actual_port
         );
+        host.spawn_model_catalog_auto_sync();
         match host.spawn_mcp_bridge() {
             0 => println!("moss-host mcp bridge disabled (MCP_ENDPOINT 未配置)"),
             count => println!("moss-host mcp bridge connecting to {count} endpoint(s)"),

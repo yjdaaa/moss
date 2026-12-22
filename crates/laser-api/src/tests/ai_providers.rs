@@ -4223,6 +4223,7 @@ fn http_ai_providers_expose_safe_key_hint_omit_when_cleared_and_remain_untraced(
 #[test]
 fn http_get_ai_providers_exposes_model_catalog_meta_and_enriched_model_views_without_mutating_sqlite()
  {
+    let _guard = ModelCatalogResetGuard::lock_and_reset();
     let stub = StubHttpServer::start(|_| {
         let body = json!({
             "object": "list",
@@ -4414,4 +4415,1186 @@ fn http_get_ai_providers_exposes_model_catalog_meta_and_enriched_model_views_wit
     let _: Vec<moss_ai_protocol::capability::ProviderModelEntry> =
         serde_json::from_str(&raw_models_json)
             .expect("SQLite models_json 必须始终保持原始 ProviderModelEntry 格式");
+}
+
+/// 保护全局 `active_public_model_catalog()` 槽位的测试串行锁 + RAII 清理守卫，避免并行单测互相干扰。
+static MODEL_CATALOG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+struct ModelCatalogResetGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl ModelCatalogResetGuard {
+    fn lock_and_reset() -> Self {
+        let lock = MODEL_CATALOG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        laser_runtime::provider_registry::set_synced_public_model_catalog(None);
+        Self { _lock: lock }
+    }
+}
+
+impl Drop for ModelCatalogResetGuard {
+    fn drop(&mut self) {
+        laser_runtime::provider_registry::set_synced_public_model_catalog(None);
+    }
+}
+
+fn build_models_dev_payload(count: usize, special_model_id: Option<&str>) -> String {
+    let mut models = serde_json::Map::new();
+    for i in 0..count {
+        models.insert(
+            format!("sync-catalog-model-{i:03}"),
+            json!({
+                "name": format!("Sync Catalog Model {i:03}"),
+                "family": "sync-catalog",
+                "release_date": "2026-12-20",
+                "tool_call": true,
+                "reasoning": false,
+                "limit": { "context": 131_072 },
+                "modalities": { "input": ["text"], "output": ["text"] }
+            }),
+        );
+    }
+    if let Some(special) = special_model_id {
+        models.insert(
+            special.to_owned(),
+            json!({
+                "name": "Future Sync Vision 99",
+                "family": "future-sync",
+                "release_date": "2026-12-22",
+                "tool_call": true,
+                "reasoning": true,
+                "limit": { "context": 524_288 },
+                "modalities": { "input": ["text", "image"], "output": ["text"] }
+            }),
+        );
+    }
+    json!({
+        "openai": {
+            "models": models
+        }
+    })
+    .to_string()
+}
+
+#[derive(Clone, Debug)]
+struct CapturedCatalogReq {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+}
+
+impl CapturedCatalogReq {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+struct RawCatalogServer {
+    base_url: String,
+    requests: Arc<std::sync::Mutex<Vec<CapturedCatalogReq>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for RawCatalogServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+impl RawCatalogServer {
+    fn start<F>(handler: F) -> Self
+    where
+        F: Fn(&CapturedCatalogReq, &mut std::net::TcpStream) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind raw catalog stub");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reqs_clone = Arc::clone(&requests);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+        let handler = Arc::new(handler);
+
+        std::thread::spawn(move || {
+            while !stop_clone.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let reqs = Arc::clone(&reqs_clone);
+                        let h = Arc::clone(&handler);
+                        std::thread::spawn(move || {
+                            let _ = stream.set_nonblocking(false);
+                            let _ =
+                                stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                            let _ =
+                                stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
+                            let mut buf = Vec::new();
+                            let mut chunk = [0u8; 4096];
+                            let head_end = loop {
+                                let Ok(n) = stream.read(&mut chunk) else {
+                                    return;
+                                };
+                                if n == 0 {
+                                    return;
+                                }
+                                buf.extend_from_slice(&chunk[..n]);
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    break pos;
+                                }
+                            };
+                            let head = String::from_utf8_lossy(&buf[..head_end]);
+                            let mut lines = head.lines();
+                            let Some(first) = lines.next() else {
+                                return;
+                            };
+                            let mut parts = first.split_whitespace();
+                            let method = parts.next().unwrap_or("").to_owned();
+                            let path = parts.next().unwrap_or("").to_owned();
+                            let mut headers = Vec::new();
+                            for line in lines {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    headers.push((k.trim().to_owned(), v.trim().to_owned()));
+                                }
+                            }
+                            let req = CapturedCatalogReq {
+                                method,
+                                path,
+                                headers,
+                            };
+                            reqs.lock().unwrap().push(req.clone());
+                            h(&req, &mut stream);
+                        });
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            base_url: format!("http://127.0.0.1:{port}"),
+            requests,
+            stop,
+        }
+    }
+
+    fn captured(&self) -> Vec<CapturedCatalogReq> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn model_catalog_routes_enforce_desktop_only_and_persist_settings() {
+    let _guard = ModelCatalogResetGuard::lock_and_reset();
+    let (dir, service) = build_test_service();
+    {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.voice_device_seen("dev-cat", "client-cat", "", "", "", 0.0)
+            .unwrap();
+        db.set_voice_device_status("dev-cat", laser_runtime::VOICE_DEVICE_ALLOWED, 0.0)
+            .unwrap();
+    }
+    service
+        .register_voice_session("dev-cat", "client-cat", "sess-cat")
+        .unwrap();
+
+    // 预置一项无关设置，验证保存 model_catalog_auto_sync 时完整保留其他字段
+    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert("unrelated_keep_key".into(), json!("stay-intact"));
+        Ok(())
+    })
+    .unwrap();
+
+    // 1) 非 Desktop 调用方访问全部 3 条 model-catalog 路由均被 403 拦截
+    let non_desktop = [
+        (
+            CallerContext::Lan {
+                pairing_id: "lan-cat".into(),
+            },
+            "lan_read_only",
+        ),
+        (CallerContext::Loopback, "desktop_session_required"),
+        (
+            CallerContext::Voice {
+                device_id: "dev-cat".into(),
+                session_id: "sess-cat".into(),
+            },
+            "desktop_session_required",
+        ),
+        (CallerContext::McpBridge, "desktop_session_required"),
+        (
+            CallerContext::Gateway {
+                session_id: "gw-cat".into(),
+            },
+            "desktop_session_required",
+        ),
+    ];
+    for (ctx, expected_code) in &non_desktop {
+        let (st_get, body_get) = service.dispatch_json(
+            "GET",
+            "/api/ai/providers/model-catalog",
+            &Value::Null,
+            ctx.clone(),
+        );
+        assert_eq!(st_get, 403, "GET model-catalog {ctx:?}: {body_get}");
+        assert_eq!(body_get["detail"]["error_code"], *expected_code);
+
+        let (st_put, body_put) = service.dispatch_json(
+            "PUT",
+            "/api/ai/providers/model-catalog/settings",
+            &json!({"auto_sync_enabled": false}),
+            ctx.clone(),
+        );
+        assert_eq!(st_put, 403, "PUT settings {ctx:?}: {body_put}");
+        assert_eq!(body_put["detail"]["error_code"], *expected_code);
+
+        let (st_sync, body_sync) = service.dispatch_json(
+            "POST",
+            "/api/ai/providers/model-catalog/sync",
+            &json!({}),
+            ctx.clone(),
+        );
+        assert_eq!(st_sync, 403, "POST sync {ctx:?}: {body_sync}");
+        assert_eq!(body_sync["detail"]["error_code"], *expected_code);
+    }
+
+    // 2) Desktop GET 零外网返回内置快照默认状态
+    let (st_get, get_body) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers/model-catalog",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_get, 200, "{get_body}");
+    assert_eq!(get_body["result"]["auto_sync_enabled"], true);
+    assert_eq!(get_body["result"]["source"], "models.dev");
+    assert_eq!(get_body["result"]["is_synced"], false);
+    assert_eq!(get_body["result"]["has_etag"], false);
+    assert!(get_body["result"]["model_count"].as_u64().unwrap_or(0) >= 200);
+
+    // 3) PUT settings 拒绝未知字段（deny_unknown_fields），合法切换 false -> true 持久落盘且不破坏其他键
+    let (st_bad, bad_body) = service.dispatch_json(
+        "PUT",
+        "/api/ai/providers/model-catalog/settings",
+        &json!({"auto_sync_enabled": false, "extra": 1}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_bad, 400, "{bad_body}");
+
+    let (st_off, off_body) = service.dispatch_json(
+        "PUT",
+        "/api/ai/providers/model-catalog/settings",
+        &json!({"auto_sync_enabled": false}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_off, 200, "{off_body}");
+    assert_eq!(off_body["result"]["auto_sync_enabled"], false);
+
+    let (st_read_off, read_off) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers/model-catalog",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_read_off, 200, "{read_off}");
+    assert_eq!(read_off["result"]["auto_sync_enabled"], false);
+    let saved_settings = laser_runtime::settings_store::read(&settings_file);
+    assert_eq!(saved_settings["unrelated_keep_key"], json!("stay-intact"));
+    assert_eq!(saved_settings["model_catalog_auto_sync"], json!(false));
+
+    let (st_on, on_body) = service.dispatch_json(
+        "PUT",
+        "/api/ai/providers/model-catalog/settings",
+        &json!({"auto_sync_enabled": true}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_on, 200, "{on_body}");
+    assert_eq!(on_body["result"]["auto_sync_enabled"], true);
+
+    // 4) POST /api/ai/providers/model-catalog/sync 严禁客户端覆盖同步 URL
+    let (st_url_reject, url_reject) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({"url": "http://127.0.0.1:9999/api.json"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_url_reject, 400, "{url_reject}");
+
+    // 5) 生产流式同步器（allow_loopback = false）强制拒绝 HTTP、回环、私网与云元数据地址（0 真实外发）
+    let rt = service.ai_runtime().expect("ai runtime");
+    for blocked in [
+        "http://127.0.0.1:8080/api.json",
+        "https://127.0.0.1/api.json",
+        "https://localhost/api.json",
+        "https://192.168.1.10/api.json",
+        "https://169.254.169.254/latest/meta-data",
+        "http://models.dev/api.json",
+    ] {
+        let res = rt.block_on(crate::ai_providers::sync_public_model_catalog_from_url(
+            dir.path(),
+            blocked,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
+        ));
+        assert!(
+            res.is_err(),
+            "生产同步器必须拦截非法地址 {blocked}: {res:?}"
+        );
+    }
+
+    // 6) 真实 HTTP 线协议鉴权核验（无会话 403 / 局域网 Bearer 403 / 有效桌面会话 200）
+    let auth = Arc::new(crate::AuthManager::new());
+    let challenge = auth.issue_code(1_734_000_000).unwrap();
+    let (lan_token, _) = auth
+        .pair("192.0.2.88", &challenge.code, 1_734_000_001)
+        .unwrap();
+    let dir_http = tempfile::tempdir().unwrap();
+    let db_http = laser_runtime::RuntimeDb::open(dir_http.path().join("moss.sqlite")).unwrap();
+    let svc_http = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(dir_http.path().to_path_buf())
+    .with_runtime_db(Arc::new(std::sync::Mutex::new(db_http)))
+    .with_auth(auth);
+    let desktop_token = svc_http.enable_desktop_session().unwrap();
+
+    let raw_no_sess =
+        b"GET /api/ai/providers/model-catalog HTTP/1.1\r\nHost: 127.0.0.1:9666\r\n\r\n";
+    let resp_no_sess =
+        parse_json_response(&svc_http.handle_http_from(raw_no_sess, true, "127.0.0.1", None));
+    assert_eq!(
+        resp_no_sess["detail"]["error_code"],
+        "desktop_session_required"
+    );
+
+    let raw_lan = format!(
+        "PUT /api/ai/providers/model-catalog/settings HTTP/1.1\r\nHost: 192.0.2.10:9666\r\nAuthorization: Bearer {lan_token}\r\nContent-Type: application/json\r\nContent-Length: 27\r\n\r\n{{\"auto_sync_enabled\":false}}"
+    );
+    let resp_lan = parse_json_response(&svc_http.handle_http_from(
+        raw_lan.as_bytes(),
+        false,
+        "192.0.2.88",
+        None,
+    ));
+    assert_eq!(resp_lan["detail"]["error_code"], "lan_read_only");
+
+    let raw_ok = format!(
+        "GET /api/ai/providers/model-catalog HTTP/1.1\r\nHost: 127.0.0.1:9666\r\nX-Moss-Desktop-Session: {desktop_token}\r\n\r\n"
+    );
+    let resp_ok =
+        parse_json_response(&svc_http.handle_http_from(raw_ok.as_bytes(), true, "127.0.0.1", None));
+    assert_eq!(resp_ok["success"], true, "{resp_ok}");
+}
+
+#[test]
+fn model_catalog_sync_updates_overlay_sends_etag_handles_304_and_keeps_sqlite_unchanged() {
+    let _guard = ModelCatalogResetGuard::lock_and_reset();
+
+    // 模拟一个本机兼容网关，返回新模型 future-sync-vision-99（内置快照中不存在）
+    let models_stub = StubHttpServer::start(|_| {
+        let body = json!({
+            "object": "list",
+            "data": [
+                {"id": "future-sync-vision-99"}
+            ]
+        })
+        .to_string();
+        (
+            200,
+            "application/json".into(),
+            body.into_bytes(),
+            std::time::Duration::ZERO,
+        )
+    });
+
+    let catalog_payload = Arc::new(build_models_dev_payload(55, Some("future-sync-vision-99")));
+    let catalog_payload_srv = Arc::clone(&catalog_payload);
+    let catalog_stub = RawCatalogServer::start(move |req, stream| {
+        if req.header("if-none-match") == Some("\"etag-catalog-v1\"") {
+            let head = "HTTP/1.1 304 Not Modified\r\nETag: \"etag-catalog-v1\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.flush();
+            return;
+        }
+        let bytes = catalog_payload_srv.as_bytes();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"etag-catalog-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(bytes);
+        let _ = stream.flush();
+    });
+
+    let (_dir, mut service) = build_test_service();
+    service.model_catalog_sync_url_override = Some(format!("{}/api.json", catalog_stub.base_url));
+
+    let secret_key = "local-catalog-guard-token-999";
+    let (st_create, created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "本机网关",
+            "protocol": "local_gateway",
+            "gateway_preset": "one_api",
+            "enabled": true,
+            "base_url": format!("{}/v1", models_stub.base_url),
+            "key_requirement": "required",
+            "api_key": secret_key,
+            "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_create, 200, "{created}");
+    let pid = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+    let (st_ref, refreshed) = service.dispatch_json(
+        "POST",
+        &format!("/api/ai/providers/{pid}/models/refresh"),
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ref, 200, "{refreshed}");
+
+    let raw_models_before: String = {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.test_query_strings(&format!(
+            "SELECT models_json FROM ai_providers WHERE id = '{pid}'"
+        ))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+    };
+
+    // 同步前：future-sync-vision-99 不在内置快照中，不应带 public_catalog 或 vision
+    let (st_before, snap_before) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_before, 200, "{snap_before}");
+    assert_eq!(
+        snap_before["result"]["model_catalog_meta"]["is_synced"],
+        false
+    );
+    let model_before = &snap_before["result"]["providers"][0]["models"][0];
+    assert_ne!(model_before["provenance"], "public_catalog");
+
+    // 1) 首次同步 200 OK：立即更新目录并在 GET /api/ai/providers 叠加出新模型能力，且不改 SQLite models_json
+    let (st_sync1, sync1) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_sync1, 200, "{sync1}");
+    assert_eq!(sync1["result"]["outcome"], "updated");
+    assert_eq!(sync1["result"]["status"]["is_synced"], true);
+    assert_eq!(sync1["result"]["status"]["has_etag"], true);
+    assert_eq!(sync1["result"]["status"]["model_count"], 56);
+    let checked1 = sync1["result"]["status"]["last_checked_at_ms"]
+        .as_u64()
+        .expect("last_checked_at_ms");
+    let synced1 = sync1["result"]["status"]["last_synced_at_ms"]
+        .as_u64()
+        .expect("last_synced_at_ms");
+    assert!(checked1 > 0 && synced1 > 0);
+
+    let (st_after, snap_after) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_after, 200, "{snap_after}");
+    assert_eq!(
+        snap_after["result"]["model_catalog_meta"]["is_synced"],
+        true
+    );
+    assert_eq!(
+        snap_after["result"]["model_catalog_meta"]["model_count"],
+        56
+    );
+    let model_after = &snap_after["result"]["providers"][0]["models"][0];
+    assert_eq!(model_after["id"], "future-sync-vision-99");
+    assert_eq!(model_after["provenance"], "public_catalog");
+    assert_eq!(model_after["context_window"], 524_288);
+    assert_eq!(model_after["release_date"], "2026-12-22");
+    let caps = model_after["detected_capabilities"].as_array().unwrap();
+    for expected in ["chat", "tool_use", "vision", "reasoning"] {
+        assert!(
+            caps.contains(&json!(expected)),
+            "缺少能力 {expected}: {caps:?}"
+        );
+    }
+
+    let raw_models_after: String = {
+        let db = service.runtime_db.as_ref().unwrap().lock().unwrap();
+        db.test_query_strings(&format!(
+            "SELECT models_json FROM ai_providers WHERE id = '{pid}'"
+        ))
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+    };
+    assert_eq!(
+        raw_models_after, raw_models_before,
+        "在线目录同步绝不得篡改 SQLite 中原始 models_json"
+    );
+
+    // 2) 校验外发请求头：仅带 Accept / User-Agent，0 Authorization / 0 API Key / 0 Cookie / 0 模型名
+    let reqs1 = catalog_stub.captured();
+    assert_eq!(reqs1.len(), 1);
+    assert_eq!(reqs1[0].method, "GET");
+    assert_eq!(reqs1[0].path, "/api.json");
+    assert_eq!(reqs1[0].header("accept"), Some("application/json"));
+    assert!(
+        reqs1[0]
+            .header("user-agent")
+            .is_some_and(|ua| ua.starts_with("moss/")),
+        "User-Agent 必须为 moss/<ver>: {:?}",
+        reqs1[0].headers
+    );
+    for forbidden_hdr in ["authorization", "x-api-key", "x-goog-api-key", "cookie"] {
+        assert!(
+            reqs1[0].header(forbidden_hdr).is_none(),
+            "公开目录同步不得携带 {forbidden_hdr}: {:?}",
+            reqs1[0].headers
+        );
+    }
+    let headers_dump = format!("{:?}", reqs1[0].headers);
+    assert!(!headers_dump.contains(secret_key));
+    assert!(!headers_dump.contains("future-sync-vision-99"));
+
+    // 3) 二次同步：携带 If-None-Match 收到 304 Not Modified（0 响应体），仅推进 last_checked_at_ms，保留 last_synced_at_ms
+    std::thread::sleep(std::time::Duration::from_millis(10));
+    let (st_sync2, sync2) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_sync2, 200, "{sync2}");
+    assert_eq!(sync2["result"]["outcome"], "not_modified");
+    assert_eq!(sync2["result"]["status"]["is_synced"], true);
+    let checked2 = sync2["result"]["status"]["last_checked_at_ms"]
+        .as_u64()
+        .expect("last_checked_at_ms after 304");
+    let synced2 = sync2["result"]["status"]["last_synced_at_ms"]
+        .as_u64()
+        .expect("last_synced_at_ms after 304");
+    assert!(
+        checked2 > checked1,
+        "304 必须推进 last_checked_at_ms: before={checked1}, after={checked2}"
+    );
+    assert_eq!(synced2, synced1, "304 不应改写 last_synced_at_ms");
+
+    let reqs2 = catalog_stub.captured();
+    assert_eq!(reqs2.len(), 2);
+    assert_eq!(
+        reqs2[1].header("if-none-match"),
+        Some("\"etag-catalog-v1\""),
+        "二次同步必须携带缓存的 If-None-Match"
+    );
+    assert!(reqs2[1].header("authorization").is_none());
+
+    // 4) 若拉取结果日期不新于内置快照，返回 kept_builtin_newer 且保留内置快照
+    let (_dir_old, mut svc_old) = build_test_service();
+    svc_old.model_catalog_sync_url_override = Some(format!("{}/api.json", catalog_stub.base_url));
+    svc_old.model_catalog_sync_date_override = Some("2020-01-01".into());
+    let (st_old, old_body) = svc_old.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_old, 200, "{old_body}");
+    assert_eq!(old_body["result"]["outcome"], "kept_builtin_newer");
+    assert_eq!(old_body["result"]["status"]["is_synced"], false);
+}
+
+#[test]
+fn model_catalog_sync_rejects_oversize_stream_redirect_malformed_and_too_few_preserving_cache() {
+    let _guard = ModelCatalogResetGuard::lock_and_reset();
+    let (dir, mut service) = build_test_service();
+
+    // 先做一次合法同步，建立已知完好的本地缓存
+    let good_payload = Arc::new(build_models_dev_payload(55, Some("future-sync-keep-1")));
+    let good_srv_body = Arc::clone(&good_payload);
+    let good_server = RawCatalogServer::start(move |_req, stream| {
+        let bytes = good_srv_body.as_bytes();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"good-etag\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(bytes);
+        let _ = stream.flush();
+    });
+
+    service.model_catalog_sync_url_override = Some(format!("{}/api.json", good_server.base_url));
+    let (st_ok, ok_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ok, 200, "{ok_body}");
+    assert_eq!(ok_body["result"]["outcome"], "updated");
+
+    let cache_path = laser_runtime::provider_registry::model_catalog_cache_path(dir.path());
+    let baseline_cache_bytes = std::fs::read(&cache_path).expect("cache file must exist");
+
+    // 1) 流式超过 16 MiB（无 Content-Length，按 256 KiB 分片连续发送至 28 MiB）必须边读边中止并断开连接
+    let streamed_bytes = Arc::new(AtomicUsize::new(0));
+    let stream_aborted_by_peer = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let streamed_bytes_srv = Arc::clone(&streamed_bytes);
+    let stream_aborted_srv = Arc::clone(&stream_aborted_by_peer);
+    let oversize_stream_srv = RawCatalogServer::start(move |_req, stream| {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+        if stream.write_all(head.as_bytes()).is_err() {
+            return;
+        }
+        let chunk = vec![b' '; 256 * 1024];
+        for _ in 0..112 {
+            // 112 * 256 KiB = 28 MiB
+            if stream.write_all(&chunk).is_err() {
+                stream_aborted_srv.store(true, Ordering::Release);
+                break;
+            }
+            streamed_bytes_srv.fetch_add(chunk.len(), Ordering::AcqRel);
+        }
+        let _ = stream.flush();
+    });
+    service.model_catalog_sync_url_override =
+        Some(format!("{}/api.json", oversize_stream_srv.base_url));
+    let (st_over, over_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_over, 502, "{over_body}");
+    assert_eq!(
+        over_body["detail"]["error_code"],
+        "model_catalog_sync_failed"
+    );
+    assert!(
+        over_body["result"]
+            .as_str()
+            .unwrap_or("")
+            .contains("16 MiB"),
+        "超限错误应明确提示 16 MiB 上限: {over_body}"
+    );
+    assert!(
+        stream_aborted_by_peer.load(Ordering::Acquire)
+            || streamed_bytes.load(Ordering::Acquire) < 28 * 1024 * 1024,
+        "流式超 16 MiB 必须提前中止连接，不应把 28 MiB 全部读完: sent={}",
+        streamed_bytes.load(Ordering::Acquire)
+    );
+    assert_eq!(std::fs::read(&cache_path).unwrap(), baseline_cache_bytes);
+
+    // 2) Content-Length 声称 > 16 MiB 直接在读体前拒收
+    let cl_over_srv = RawCatalogServer::start(|_req, stream| {
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            laser_runtime::provider_registry::MODEL_CATALOG_MAX_DOWNLOAD_BYTES + 1
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.flush();
+    });
+    service.model_catalog_sync_url_override = Some(format!("{}/api.json", cl_over_srv.base_url));
+    let (st_cl, cl_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_cl, 502, "{cl_body}");
+    assert_eq!(cl_body["detail"]["error_code"], "model_catalog_sync_failed");
+    assert_eq!(std::fs::read(&cache_path).unwrap(), baseline_cache_bytes);
+
+    // 3) 302 重定向严禁跟随（重定向目标命中数必须为 0），且旧缓存不变
+    let redirect_target_hits = Arc::new(AtomicUsize::new(0));
+    let target_hits_srv = Arc::clone(&redirect_target_hits);
+    let redirect_target = RawCatalogServer::start(move |_req, stream| {
+        target_hits_srv.fetch_add(1, Ordering::AcqRel);
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+    });
+    let redirect_location = format!("{}/secret.json", redirect_target.base_url);
+    let redirect_srv = RawCatalogServer::start(move |_req, stream| {
+        let head = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {redirect_location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.flush();
+    });
+    service.model_catalog_sync_url_override = Some(format!("{}/api.json", redirect_srv.base_url));
+    let (st_redir, redir_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_redir, 502, "{redir_body}");
+    assert_eq!(
+        redir_body["detail"]["error_code"],
+        "model_catalog_sync_failed"
+    );
+    assert_eq!(
+        redirect_target_hits.load(Ordering::Acquire),
+        0,
+        "禁止跟随 302 重定向"
+    );
+    assert_eq!(std::fs::read(&cache_path).unwrap(), baseline_cache_bytes);
+
+    // 4) 畸形 JSON 拒收并保留旧缓存
+    let bad_json_srv = RawCatalogServer::start(|_req, stream| {
+        let body = b"{not valid json";
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body);
+    });
+    service.model_catalog_sync_url_override = Some(format!("{}/api.json", bad_json_srv.base_url));
+    let (st_mal, mal_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_mal, 502, "{mal_body}");
+    assert_eq!(
+        mal_body["detail"]["error_code"],
+        "model_catalog_sync_failed"
+    );
+    assert_eq!(std::fs::read(&cache_path).unwrap(), baseline_cache_bytes);
+
+    // 5) 少于 50 条有效模型拒收并保留旧缓存
+    let tiny_payload = Arc::new(build_models_dev_payload(12, None));
+    let tiny_srv_body = Arc::clone(&tiny_payload);
+    let tiny_srv = RawCatalogServer::start(move |_req, stream| {
+        let bytes = tiny_srv_body.as_bytes();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(bytes);
+    });
+    service.model_catalog_sync_url_override = Some(format!("{}/api.json", tiny_srv.base_url));
+    let (st_tiny, tiny_body) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_tiny, 502, "{tiny_body}");
+    assert_eq!(
+        tiny_body["detail"]["error_code"],
+        "model_catalog_sync_failed"
+    );
+    assert_eq!(std::fs::read(&cache_path).unwrap(), baseline_cache_bytes);
+    assert!(
+        laser_runtime::provider_registry::active_public_model_catalog()
+            .lookup("future-sync-keep-1", Some("openai"))
+            .is_some(),
+        "全部失败场景后内存活跃目录仍须保持原完好缓存"
+    );
+}
+
+#[test]
+fn model_catalog_sync_single_flight_busy_429_and_tcp_releases_http_conn_permit() {
+    let _guard = ModelCatalogResetGuard::lock_and_reset();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let entered_tx = Arc::new(std::sync::Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let payload = Arc::new(build_models_dev_payload(55, Some("future-sync-sf-1")));
+    let payload_srv = Arc::clone(&payload);
+
+    let slow_catalog = RawCatalogServer::start(move |_req, stream| {
+        if let Some(tx) = entered_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let _ = release_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5));
+        let bytes = payload_srv.as_bytes();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"sf-etag\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(bytes);
+        let _ = stream.flush();
+    });
+
+    let (_dir, mut service) = build_test_service();
+    service.model_catalog_sync_url_override = Some(format!("{}/api.json", slow_catalog.base_url));
+    let desktop_token = service.enable_desktop_session().unwrap();
+    let service = Arc::new(service);
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind http server");
+    let port = listener.local_addr().unwrap().port();
+    let srv_handle = Arc::clone(&service);
+    std::thread::spawn(move || {
+        let _ = ApiService::serve(listener, srv_handle);
+    });
+
+    let send_sync_req = |port: u16, token: String| -> (u16, Value) {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let req = format!(
+            "POST /api/ai/providers/model-catalog/sync HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Moss-Desktop-Session: {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut resp = Vec::new();
+        let _ = stream.read_to_end(&mut resp);
+        let head = String::from_utf8_lossy(&resp);
+        let code = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        (code, parse_json_response(&resp))
+    };
+
+    let t1_token = desktop_token.clone();
+    let t1 = std::thread::spawn(move || send_sync_req(port, t1_token));
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("首笔同步应进入模拟上游");
+
+    // 慢同步进行中，HTTP ConnPermit 必须已归还（active_http_conns == 0），不阻塞本机急停
+    assert_eq!(
+        service.active_http_conns_count(),
+        0,
+        "POST /api/ai/providers/model-catalog/sync 在慢 I/O 期间必须已归还 HTTP ConnPermit"
+    );
+
+    // 并发第二次请求必须命中单飞锁立即返回 429 model_catalog_sync_busy
+    let (st2, body2) = send_sync_req(port, desktop_token);
+    assert_eq!(st2, 429, "{body2}");
+    assert_eq!(body2["detail"]["error_code"], "model_catalog_sync_busy");
+
+    // 释放首笔同步，确认正常完结 200 updated
+    let _ = release_tx.send(());
+    let (st1, body1) = t1.join().expect("join t1");
+    assert_eq!(st1, 200, "{body1}");
+    assert_eq!(body1["result"]["outcome"], "updated");
+
+    // 取消路径：客户端断连（disconnect_rx 置位）必须立即中断并返回 409 draw_ai_cancelled
+    let (cancel_entered_tx, cancel_entered_rx) = std::sync::mpsc::channel::<()>();
+    let cancel_entered_tx = Arc::new(std::sync::Mutex::new(Some(cancel_entered_tx)));
+    let cancel_stub = RawCatalogServer::start(move |_req, stream| {
+        if let Some(tx) = cancel_entered_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(5) {
+            if crate::server::is_tcp_peer_closed(stream) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    let (_cancel_dir, mut cancel_svc) = build_test_service();
+    cancel_svc.model_catalog_sync_url_override = Some(format!("{}/api.json", cancel_stub.base_url));
+    let prepared = cancel_svc
+        .prepare_ai_model_catalog_sync(b"{}", &CallerContext::Desktop)
+        .expect("prepare sync");
+    let (disc_tx, disc_rx) = tokio::sync::watch::channel(false);
+    std::thread::spawn(move || {
+        let _ = cancel_entered_rx.recv_timeout(std::time::Duration::from_secs(3));
+        let _ = disc_tx.send(true);
+    });
+    let started_cancel = std::time::Instant::now();
+    let cancel_raw = cancel_svc.execute_ai_model_catalog_sync(prepared, Some(disc_rx));
+    let cancel_body = parse_json_response(&cancel_raw);
+    assert!(
+        cancel_raw.starts_with(b"HTTP/1.1 409 "),
+        "取消必须返回 409: {cancel_body}"
+    );
+    assert_eq!(cancel_body["detail"]["error_code"], "draw_ai_cancelled");
+    assert!(
+        started_cancel.elapsed() < std::time::Duration::from_secs(3),
+        "取消必须在短时间内中断而不等 20s 超时: {:?}",
+        started_cancel.elapsed()
+    );
+}
+
+#[test]
+fn model_catalog_routes_leave_zero_process_trace_and_auto_sync_works_offline_safely() {
+    let _guard = ModelCatalogResetGuard::lock_and_reset();
+
+    // 校验 UTC 时间戳格式化与禁用环境变量解析纯逻辑
+    assert_eq!(
+        crate::ai_providers::utc_iso_from_unix_secs(0),
+        "1970-01-01T00:00:00Z"
+    );
+    assert_eq!(
+        crate::ai_providers::utc_iso_from_unix_secs(951_827_696),
+        "2000-02-29T12:34:56Z"
+    );
+    assert_eq!(
+        crate::ai_providers::utc_iso_from_unix_secs(1_709_251_199),
+        "2024-02-29T23:59:59Z"
+    );
+    assert!(crate::ai_providers::is_model_catalog_auto_sync_disabled_value("1"));
+    assert!(crate::ai_providers::is_model_catalog_auto_sync_disabled_value("true"));
+    assert!(crate::ai_providers::is_model_catalog_auto_sync_disabled_value(" TRUE "));
+    assert!(!crate::ai_providers::is_model_catalog_auto_sync_disabled_value("0"));
+    assert!(!crate::ai_providers::is_model_catalog_auto_sync_disabled_value("false"));
+    assert!(!crate::ai_providers::is_model_catalog_auto_sync_disabled_value(""));
+
+    let payload = Arc::new(build_models_dev_payload(55, Some("future-sync-trace-1")));
+    let payload_srv = Arc::clone(&payload);
+    let stub = RawCatalogServer::start(move |_req, stream| {
+        let bytes = payload_srv.as_bytes();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"trace-etag\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(bytes);
+        let _ = stream.flush();
+    });
+
+    let (dir, mut service) = build_test_service();
+    service.model_catalog_sync_url_override = Some(format!("{}/api.json", stub.base_url));
+    let settings_file = laser_runtime::settings_store::settings_path(dir.path());
+    laser_runtime::settings_store::update(&settings_file, |m| {
+        m.insert("process_trace_enabled".into(), json!(true));
+        Ok(())
+    })
+    .unwrap();
+    if let Some(trace) = service.process_trace() {
+        trace.invalidate();
+    }
+
+    let (st_g, _) = service.dispatch_json(
+        "GET",
+        "/api/ai/providers/model-catalog",
+        &Value::Null,
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_g, 200);
+    let (st_p, _) = service.dispatch_json(
+        "PUT",
+        "/api/ai/providers/model-catalog/settings",
+        &json!({"auto_sync_enabled": false}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_p, 200);
+    let (st_s, _) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers/model-catalog/sync",
+        &json!({}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_s, 200);
+
+    // 对照请求确保 ProcessTrace 确实开启并写盘，防止空目录假绿
+    let (st_ctrl, _) = service.dispatch_json(
+        "POST",
+        "/api/text-origin",
+        &json!({"origin": "lower_left"}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_ctrl, 200);
+    if let Some(trace) = service.process_trace() {
+        trace.flush();
+    }
+
+    let trace_dir = dir.path().join("logs").join("process-trace");
+    let files = walk_files(&trace_dir);
+    assert!(!files.is_empty(), "ProcessTrace 对照记录必须真实落盘");
+    let mut saw_ctrl = false;
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap_or_default();
+        if text.contains("/api/text-origin") {
+            saw_ctrl = true;
+        }
+        assert!(
+            !text.contains("/api/ai/providers/model-catalog"),
+            "ProcessTrace 绝不得记录 model-catalog 路由: {f:?}"
+        );
+    }
+    assert!(saw_ctrl, "必须看到对照请求 /api/text-origin");
+
+    // 后台自动同步：开启开关且无缓存时经短延迟在回环模拟服务端静默拉取一次，销毁服务即退出
+    let (_auto_dir, mut auto_svc) = build_test_service();
+    let auto_payload = Arc::new(build_models_dev_payload(55, Some("future-sync-auto-1")));
+    let auto_srv_body = Arc::clone(&auto_payload);
+    let auto_stub = RawCatalogServer::start(move |_req, stream| {
+        let bytes = auto_srv_body.as_bytes();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"auto-etag\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(bytes);
+        let _ = stream.flush();
+    });
+    auto_svc.model_catalog_sync_url_override = Some(format!("{}/api.json", auto_stub.base_url));
+    auto_svc.model_catalog_auto_sync_delay_override = Some(std::time::Duration::from_millis(20));
+    let auto_svc = Arc::new(auto_svc);
+    ApiService::spawn_model_catalog_auto_sync(&auto_svc);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if !auto_stub.captured().is_empty()
+            && laser_runtime::provider_registry::active_public_model_catalog()
+                .lookup("future-sync-auto-1", Some("openai"))
+                .is_some()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(auto_stub.captured().len(), 1, "后台自动同步应静默拉取 1 次");
+    assert!(
+        laser_runtime::provider_registry::active_public_model_catalog()
+            .lookup("future-sync-auto-1", Some("openai"))
+            .is_some()
+    );
+    drop(auto_svc);
+
+    // 关闭开关后后台自动同步必须 0 请求；随后通过 PUT settings 开启开关必须立即唤醒（不等 30 分钟或 24 小时）
+    assert_eq!(
+        crate::ai_providers::MODEL_CATALOG_AUTO_SYNC_POLL_INTERVAL,
+        std::time::Duration::from_secs(30 * 60)
+    );
+    let (off_dir, mut off_svc) = build_test_service();
+    laser_runtime::provider_registry::write_model_catalog_auto_sync(off_dir.path(), false).unwrap();
+    let wake_payload = Arc::new(build_models_dev_payload(55, Some("future-sync-wake-1")));
+    let wake_srv_body = Arc::clone(&wake_payload);
+    let off_stub = RawCatalogServer::start(move |_req, stream| {
+        let bytes = wake_srv_body.as_bytes();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"wake-etag\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(bytes);
+        let _ = stream.flush();
+    });
+    off_svc.model_catalog_sync_url_override = Some(format!("{}/api.json", off_stub.base_url));
+    off_svc.model_catalog_auto_sync_delay_override = Some(std::time::Duration::from_millis(20));
+    let off_svc = Arc::new(off_svc);
+    // 使用生产级 30 分钟等待上限，确保后续唤醒确实来自 Condvar 而非短超时轮询
+    ApiService::spawn_model_catalog_auto_sync(&off_svc);
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert_eq!(
+        off_stub.captured().len(),
+        0,
+        "关闭自动同步开关后绝不得发起任何后台网络请求"
+    );
+
+    let (st_enable, enable_body) = off_svc.dispatch_json(
+        "PUT",
+        "/api/ai/providers/model-catalog/settings",
+        &json!({"auto_sync_enabled": true}),
+        CallerContext::Desktop,
+    );
+    assert_eq!(st_enable, 200, "{enable_body}");
+    let wake_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < wake_deadline {
+        if !off_stub.captured().is_empty()
+            && laser_runtime::provider_registry::active_public_model_catalog()
+                .lookup("future-sync-wake-1", Some("openai"))
+                .is_some()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        off_stub.captured().len(),
+        1,
+        "PUT settings 开启自动同步后应立即唤醒后台线程检查一次"
+    );
+    assert!(
+        laser_runtime::provider_registry::active_public_model_catalog()
+            .lookup("future-sync-wake-1", Some("openai"))
+            .is_some()
+    );
+    drop(off_svc);
+
+    // 失败后按短周期（生产 30 分钟、测试注入 60ms）自动重试，成功后在 24h 窗口内不再重复发网
+    let (_retry_dir, mut retry_svc) = build_test_service();
+    let retry_attempt = Arc::new(AtomicUsize::new(0));
+    let retry_attempt_srv = Arc::clone(&retry_attempt);
+    let retry_payload = Arc::new(build_models_dev_payload(55, Some("future-sync-retry-1")));
+    let retry_srv_body = Arc::clone(&retry_payload);
+    let retry_stub = RawCatalogServer::start(move |_req, stream| {
+        let n = retry_attempt_srv.fetch_add(1, Ordering::AcqRel);
+        if n == 0 {
+            let _ = stream.write_all(
+                b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let _ = stream.flush();
+            return;
+        }
+        let bytes = retry_srv_body.as_bytes();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nETag: \"retry-etag\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(bytes);
+        let _ = stream.flush();
+    });
+    retry_svc.model_catalog_sync_url_override = Some(format!("{}/api.json", retry_stub.base_url));
+    let retry_svc = Arc::new(retry_svc);
+    ApiService::spawn_model_catalog_auto_sync_with_intervals(
+        &retry_svc,
+        std::time::Duration::from_millis(15),
+        std::time::Duration::from_millis(60),
+    );
+    let retry_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < retry_deadline {
+        if retry_stub.captured().len() >= 2
+            && laser_runtime::provider_registry::active_public_model_catalog()
+                .lookup("future-sync-retry-1", Some("openai"))
+                .is_some()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        retry_stub.captured().len(),
+        2,
+        "首次同步失败后应在下一个短周期自动重试并成功"
+    );
+    assert!(
+        laser_runtime::provider_registry::active_public_model_catalog()
+            .lookup("future-sync-retry-1", Some("openai"))
+            .is_some()
+    );
+    // 再经历多个 poll 周期（> 3 * 60ms），已同步未满 24h 时必须 0 额外发网
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    assert_eq!(
+        retry_stub.captured().len(),
+        2,
+        "同步成功后在 24h 窗口内醒来应由 should_run 跳过，零额外发网"
+    );
 }
