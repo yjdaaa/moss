@@ -394,6 +394,7 @@ try {
   await page.locator("#draw-drawer-tab-craft").click();
   await page.locator("#draw-layers-summary").click();
   await page.evaluate(() => {
+    document.querySelector(".ob-main").scrollTo(0, 0);
     window.scrollTo(0, 0);
     window.dispatchEvent(new Event("resize"));
   });

@@ -82,6 +82,81 @@ try {
   assert.ok(activeBarGeometry.barLeft >= activeBarGeometry.sideLeft, `当前页指示条不应越过侧栏左边界被裁切 (${activeBarGeometry.barLeft} < ${activeBarGeometry.sideLeft})`);
   assert.ok(activeBarGeometry.maxMidHeight <= 48, `侧栏宽度过渡中段导航文字不应竖排折成多行，实测最大高度 ${activeBarGeometry.maxMidHeight}px`);
 
+  // 在断点两侧用同一张长工作台实滚，避免只检查 overflow 声明却漏掉根视口被撑开。
+  await page.locator(".ob-canvas").waitFor();
+  await page.setViewportSize({ width: 901, height: 540 });
+  await waitFrames();
+  const main = page.locator(".ob-main");
+  const mainTop = () => main.evaluate((el) => el.scrollTop);
+  const checkPageDown = async (label) => {
+    const before = await mainTop();
+    // 等键盘滚动动画结束再设置历史滚位，避免后续帧覆盖测试写入的 scrollTop。
+    const scrolled = page.evaluate(() => new Promise((resolve) => {
+      const el = document.querySelector(".ob-main");
+      const timeout = setTimeout(() => resolve(el.scrollTop), 5_000);
+      el.addEventListener("scrollend", () => {
+        clearTimeout(timeout);
+        resolve(el.scrollTop);
+      }, { once: true });
+    }));
+    await page.keyboard.press("PageDown");
+    const after = await scrolled;
+    assert.ok(after > before + 100, `${label}直接按 PageDown 应翻动主区（${before} → ${after}）`);
+  };
+  await checkPageDown("首屏工作台");
+  const desktop = await main.evaluate((el) => {
+    el.scrollTop = 100;
+    const style = getComputedStyle(el);
+    const thumb = getComputedStyle(el, "::-webkit-scrollbar-thumb");
+    return {
+      overflow: style.overflowY,
+      scrollTop: el.scrollTop,
+      rootOverflow: [document.documentElement, document.body].some((root) => root.scrollHeight > root.clientHeight),
+      backgroundRight: document.querySelector(".cyber-background-container").getBoundingClientRect().right,
+      top: el.querySelector(".ob-top").getBoundingClientRect().top,
+      padding: style.scrollPaddingTop,
+      expectedPadding: `${el.querySelector(".ob-top").offsetHeight + 12}px`,
+      hitWidth: getComputedStyle(el, "::-webkit-scrollbar").width,
+      border: thumb.borderWidth,
+      clip: thumb.backgroundClip,
+    };
+  });
+  assert.equal(desktop.overflow, "auto", "桌面主区独立纵向滚动");
+  assert.equal(desktop.scrollTop, 100);
+  assert.equal(desktop.rootOverflow, false, "html/body 不得出现纵向溢出");
+  assert.equal(desktop.backgroundRight, 901, "等离子背景须铺满窗口右缘");
+  assert.equal(desktop.top, 0, "主区滚动时顶栏吸顶");
+  assert.equal(desktop.padding, desktop.expectedPadding);
+  assert.equal(desktop.hitWidth, "10px");
+  assert.equal(desktop.border, "3px");
+  assert.equal(desktop.clip, "content-box");
+
+  await side.getByRole("button", { name: "材料实验室" }).click();
+  await page.locator(".material-lab-page").waitFor();
+  await waitFrames();
+  assert.equal(await mainTop(), 0, "侧栏打开新页面应回顶");
+  await checkPageDown("侧栏切到材料实验室后");
+  await main.evaluate((el) => { el.scrollTop = 315; });
+  await page.goBack();
+  await page.locator(".ob-canvas").waitFor();
+  await waitFrames();
+  assert.equal(await mainTop(), desktop.scrollTop, "后退恢复工作台滚位");
+  await page.goForward();
+  await page.locator(".material-lab-page").waitFor();
+  await waitFrames();
+  assert.equal(await mainTop(), 315, "前进恢复材料实验室滚位");
+  await page.goBack();
+  await page.locator(".ob-canvas").waitFor();
+
+  await page.setViewportSize({ width: 900, height: 540 });
+  await waitFrames();
+  await page.evaluate(() => window.scrollTo(0, 100));
+  assert.equal(await page.evaluate(() => window.scrollY), 100, "900px 窄屏仍由文档滚动");
+  assert.equal(await main.evaluate((el) => el.scrollTop), 0);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await waitFrames();
+
   // 工作台底部控制台抽屉：支持收起成单行并跨刷新记忆，点击任一 role="tab" 标签自动重新展开
   assert.equal(await page.locator("#bottomDrawer").getAttribute("data-collapsed"), "false");
   await page.locator("#drawer-fold-toggle").click();
@@ -118,6 +193,7 @@ try {
   }, null, { timeout: 5_000 });
   await waitTransitionsDone("header.ob-top");
   assert.equal(await top.getAttribute("data-compact"), "true");
+  assert.equal(await main.evaluate((el) => getComputedStyle(el).scrollPaddingTop), "56px", "精简顶栏保留滚动避让");
   assert.equal(await top.locator(".ob-title").isVisible(), false, "收起后隐藏左侧大标题，释放全宽顶栏");
   const topBox = await top.boundingBox();
   assert.ok(topBox.width < 420, `收起后化为右上角紧凑悬浮胶囊，实际宽度 ${topBox.width}`);
@@ -202,7 +278,7 @@ try {
   await page.waitForFunction(() => document.activeElement?.id === "draw-tab-craft-btn", null, { timeout: 5_000 });
   await page.locator('.ob-nav-item[title="雕刻工作台"], .ob-nav-item:has-text("雕刻工作台")').first().click();
   await page.locator(".ob-canvas").waitFor({ state: "visible", timeout: 10_000 });
-  await page.evaluate(() => window.scrollTo(0, 0));
+  await main.evaluate((el) => el.scrollTo(0, 0));
   await waitFrames();
 
   // 点击顶栏小智状态胶囊可直达语音中心，再点硬件状态胶囊打开统一设备连接面板（按 Escape 关闭）

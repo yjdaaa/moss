@@ -982,6 +982,21 @@ try {
     const header = page.locator(`#voice-group-${id} > .voice-group-h`);
     if ((await header.getAttribute("aria-expanded")) !== "true") await header.click();
   };
+  const checkStickyBar = async (selector, bottom) => {
+    const offsets = await page.locator(`.ob-main ${selector}`).evaluate((bar) => {
+      const main = bar.closest(".ob-main");
+      const previous = main.scrollTop;
+      // 让表单只露出开头一段，确认底栏能从下方滚出屏幕的表单中浮上来。
+      main.scrollTop += bar.parentElement.getBoundingClientRect().top + bar.offsetHeight + 32 - innerHeight;
+      const tabs = main.querySelector(".voice-pagetabs");
+      const tabGap = tabs.getBoundingClientRect().top - main.querySelector(".ob-top").getBoundingClientRect().bottom;
+      const bottomGap = innerHeight - bar.getBoundingClientRect().bottom;
+      main.scrollTop = previous;
+      return { tabGap, bottomGap };
+    });
+    assert.ok(Math.abs(offsets.tabGap) <= 1, `语音页签吸附顶栏下方，间距 ${offsets.tabGap}px`);
+    assert.ok(Math.abs(offsets.bottomGap - bottom) <= 1, `${selector} 贴底间距 ${offsets.bottomGap}px`);
+  };
   // n213 ⑤：次要字段收在“高级”折叠里（云端供应商 / 本地模型 / 对话体验 / Jev 共用 AdvancedFold）；测试里需要时先展开
   const openFold = async (id) => {
     const fold = page.locator(`#${id}`);
@@ -1225,6 +1240,7 @@ try {
   await page.clock.fastForward(4100);
   await page.locator("#voice-registry-banner-llm").filter({ hasText: "fake-model" }).waitFor();
   await openGroup("builtin-model-tts");
+  await checkStickyBar('[data-anchor-bar="voice_tts"]', 0);
   const clone = page.locator("#voice-dashscope-clone");
   await clone.getByText("读取复刻音色").click();
   const voices = clone.getByLabel("绑定复刻音色");
@@ -1558,6 +1574,7 @@ try {
   assert.deepEqual(last("voice_builtin_models_test").args, { section: "local_tts", input: { model_id: "kokoro", speaker: 45, speed: 1.5 } }, "试一句用未保存的音色和语速");
   await page.locator("#voice-barge-in-mode").selectOption("off");
   assert.equal(await page.locator("#voice-barge-in-ms").count(), 0, "插话关闭时不显示插话时长");
+  await checkStickyBar('#voice-group-experience .voice-savebar[data-dirty="true"]', 12);
   await page.locator("#voice-experience-save").click();
   await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已保存对话体验设置" }).waitFor();
   const localPayload = last("voice_local_save").args.settings;
@@ -2265,7 +2282,7 @@ try {
   assert.ok(await page.locator("#voice-ai-bench-copy-audit").isVisible(), "主区显示“检查最近语音（只读）”按钮");
   assert.ok(await page.locator("#voice-ai-bench-copy-replay").isVisible(), "主区显示“回放回归集”按钮");
   if (process.env.VOICE_QA_DIR) {
-    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.locator(".ob-main").evaluate((el) => el.scrollTo(0, 0));
     await page.locator("#voice-group-ai-bench-hub").screenshot({
       path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub.png"),
     });
@@ -2327,7 +2344,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === true);
   await page.locator("#voice-ai-bench-item-debug_inject #voice-debug-inject-meta").waitFor({ state: "visible" });
   if (process.env.VOICE_QA_DIR) {
-    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.locator(".ob-main").evaluate((el) => el.scrollTo(0, 0));
     await page.locator("#voice-group-ai-bench-hub").screenshot({
       path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub-switch-on.png"),
     });

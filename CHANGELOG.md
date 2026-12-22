@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 消除桌面右侧黑槽，统一主区和设置弹窗的细胶囊滚动条
+
+- **现象**：macOS 桌面长页面右缘出现黑色竖槽和常驻灰杠，设置弹窗的滚动条更粗。
+- **根因与修复**：根滚动条占宽，背景铺不到轨道下方。≥ 901px 改由 `.ob-main` 滚动，适配告警回顶和工作台首屏高度，窄屏仍滚动文档。恢复桌面键盘翻页和前进、后退滚位，文档与主区均校验横向溢出。设置弹窗与主区统一 10px 命中区，滑块平时 4px，悬停或拖动时 6px。
+- **验证**：`verify.mjs --finish` 一次全绿（**154.2s**：分层/目录/规范/脚本单测 **185/185**/ESLint 0 错/前端单测 **822/822**（含渲染预算 10/10）/浏览器 **27/27**（57.5s，含桌面 `PageDown` 键盘翻页、前进后退滚位恢复、主区横向溢出校验与 `shell-chrome`/`ai-providers` 回归）/构建 2.4s/快更 82.4s，签后 `moss-desktop` SHA-256 `f91cc6dc…`）；Opus R2 签收（0/0/0）。macOS WKWebView 1280px/901px 背景右缘缺口为 0；Windows WebView2 外观待实机（`unverified`）。
+- **关联**：`frontend/src/styles/{01-base,03-overlays,06-shell}.css`、`main.jsx` 的 `handleAlertAction`、`WorkbenchCanvas.jsx` 的 `computeBoardTargetRows`、融合技术书 r126。
+
 ### 落地模型选型两层收起、能力直白短标与抽屉筛选、贴底「当前模型条」先选后确认闭环及本地/Colab 运行时接管真相（n244 / r125）
 
 - **现象**：聚合服务商模型多时出品方分组无法单独或批量收起，外层模型区占高不可收起；紧凑胶囊看不出核心区分能力，右侧抽屉缺按能力筛选；点模型即刻落盘易误触、手填模型会静默丢掉已设云端备用，且语音使用本地模型或 Colab 接管时云端列表仍显示假的「正在用」；后端漏标 `distil-whisper-*` / `TeleSpeechASR` / `indextts*` / `moss-ttsd-*` 且 OpenRouter 纯图进图出易误标 `Vision`。

@@ -394,7 +394,13 @@ try {
   await waitUntil(() => notified.length > notifiedBeforeCancel);
   assert.equal(notified.length, notifiedBeforeCancel + 1, "转入状态未知时发一次系统通知");
   assert.deepEqual(notified.at(-1), { category: "job-abnormal", count: 1 });
+  const scrolled = await page.locator(".ob-main").evaluate((el) => {
+    el.scrollTop = 200;
+    return el.scrollTop;
+  });
+  assert.ok(scrolled > 0, "点击前工作台主区已滚离顶部");
   await abnormal.locator("button.alert-action").filter({ hasText: "去查看" }).click();
+  await page.waitForFunction(() => document.querySelector(".ob-main").scrollTop === 0, null, { timeout: 5_000 });
   await flushUi();
   assert.equal(await abnormal.count(), 1, "同页点击去查看只滚回顶部，不关闭粘滞红色安全提示（F1）");
 

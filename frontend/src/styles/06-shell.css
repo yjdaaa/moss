@@ -7,6 +7,29 @@
   flex-direction: initial !important;
   transition: grid-template-columns 0.28s var(--ob-ease);
 }
+/* WKWebView 的根滚动条会占用视口宽度。桌面只滚动主区，让固定背景铺到透明轨道下方。 */
+@media (min-width: 901px) {
+  html:has(.ob-shell),
+  body:has(.ob-shell),
+  #root:has(.ob-shell) {
+    height: 100%;
+    overflow: hidden;
+  }
+  .ob-shell {
+    height: 100vh;
+    overflow: hidden;
+  }
+  .ob-main {
+    height: 100%;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scroll-padding-top: calc(var(--ob-top-h, 64px) + 12px);
+  }
+  .ob-main:has(.ob-top--compact) {
+    scroll-padding-top: 56px;
+  }
+}
 /* 2026-12-14：创作画板激活时视口铺满全屏无外层滚动，保留 AlertStack 与顶栏弹性扣减 */
 .ob-shell:has(#draw-keepalive:not([aria-hidden="true"])) {
   height: 100vh;
@@ -30,6 +53,10 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+}
+.ob-main:focus,
+.ob-main:focus-visible {
+  outline: none;
 }
 .ob-main > .main-content-viewport {
   animation: obRise 0.5s var(--ob-ease);

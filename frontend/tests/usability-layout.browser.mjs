@@ -446,7 +446,7 @@ try {
   ]);
   assert.equal(regHit, true, "展开两点对位后生成对位预览按钮中心点必须命中自身而非被操作卡遮挡");
   await page.locator("#wb-registration > summary").click();
-  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.locator(".ob-main").evaluate((el) => el.scrollTo(0, 0));
 
   // 2026-11-26 多行文字 + 外框 / 铭牌：回车分行与外框参数随生成请求发出
   await page.locator("#wb-text-content").fill("张三\n2026.11.26");
@@ -563,6 +563,7 @@ try {
     true,
     "全屏极简画板不应出现外层页面纵向滚动",
   );
+  assert.equal(await page.locator(".ob-main").evaluate((el) => getComputedStyle(el).overflowY), "hidden", "画板锁定主区滚动");
 
   // 验证 Excalidraw 左下全部缩放/撤销/重做按钮及右下帮助钮在 1280×760 首屏均不被 #draw-board-action-bar 遮挡或拦截，且底栏本身无横向裁切
   const dockClipCheck = await page.locator("#draw-board-action-bar").evaluate((el) => ({
@@ -728,6 +729,7 @@ try {
   await page.locator("#draw-drawer.is-open").waitFor({ state: "visible", timeout: 5_000 });
   assert.equal(await page.locator("#draw-drawer-tab-craft").getAttribute("aria-selected"), "true", "点击底部材料胶囊应打开工艺与图层抽屉");
   assert.equal(await page.evaluate(() => window.scrollY), 0, "全屏画板打开抽屉不产生页面滚动");
+  assert.equal(await page.locator(".ob-main").evaluate((el) => el.scrollTop), 0, "打开画板抽屉不滚动主区");
   await page.locator("#draw-drawer-close").click();
 
   await page.locator("#draw-dock-send-btn").click();

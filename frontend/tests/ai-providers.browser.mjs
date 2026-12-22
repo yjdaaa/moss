@@ -784,6 +784,13 @@ try {
   await page.locator(".ob-side button", { hasText: "偏好设置" }).click();
   await page.locator("#settings-ai-models-section").waitFor({ state: "visible" });
   assert.doesNotMatch((await page.locator(".settings-modal").textContent()) || "", /账本/, "偏好设置不得出现「账本」黑话");
+  const settingsScroll = await page.locator(".settings-modal .mat-modal-body").evaluate((el) => {
+    const { scrollbarWidth, scrollbarColor } = getComputedStyle(el);
+    return { scrollbarWidth, scrollbarColor, hitWidth: getComputedStyle(el, "::-webkit-scrollbar").width };
+  });
+  assert.equal(settingsScroll.scrollbarWidth, "auto", "WebView2 设置弹窗不得覆盖全局滚动条宽度");
+  assert.equal(settingsScroll.scrollbarColor, "auto", "WebView2 设置弹窗不得覆盖全局滚动条颜色");
+  assert.equal(settingsScroll.hitWidth, "10px", "设置弹窗沿用全局滚动条命中区");
   await page.locator("#settings-open-key-manager-btn").click();
   const drawer = page.locator('[data-testid="key-manager-drawer-root"]');
   await drawer.waitFor({ state: "visible" });
@@ -1980,7 +1987,7 @@ try {
     assert.equal(drawerLayout.bodyOverflowY, "auto");
     assert.equal(drawerLayout.bodyMinHeight, "0px");
     assert.equal(drawerLayout.bodyScrollbarGutter, "stable");
-    assert.equal(drawerLayout.bodyScrollbarColor, "auto", "Chromium 121+ / Windows WebView2 须保持 scrollbar-color: auto 以生效 6px ::-webkit-scrollbar");
+    assert.equal(drawerLayout.bodyScrollbarColor, "auto", "Chromium 121+ / Windows WebView2 须保持 scrollbar-color: auto 以生效全局 ::-webkit-scrollbar");
     assert.equal(drawerLayout.bodyScrollbarWidth, "auto", "Chromium 121+ 须保持 scrollbar-width: auto 以避免系统 15px 粗滚动条覆盖");
 
     // 用例 7 后半：抽屉 >12 模型按非零能力单选胶囊筛选（0 计数的 Jev/合成不渲染）+ 与搜索词叠加 + 不支持协议的「识别」提示

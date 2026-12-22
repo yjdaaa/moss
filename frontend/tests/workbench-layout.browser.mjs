@@ -292,8 +292,16 @@ try {
     assert.ok(Math.abs(right.y - left.y) <= 2, `${label}：两栏顶部对齐`);
   };
   const noHorizontalOverflow = async (label) => {
-    const [sw, cw] = await page.evaluate(() => [document.scrollingElement.scrollWidth, document.documentElement.clientWidth]);
-    assert.ok(sw <= cw, `${label}：不应出现横向滚动（${sw} > ${cw}）`);
+    const widths = await page.evaluate(() => {
+      const main = document.querySelector(".ob-main");
+      const root = document.scrollingElement;
+      const result = [["文档", root.scrollWidth, root.clientWidth]];
+      if (main) result.push([".ob-main", main.scrollWidth, main.clientWidth]);
+      return result;
+    });
+    for (const [name, sw, cw] of widths) {
+      assert.ok(sw <= cw, `${label}：${name} 不应横向溢出（${sw} > ${cw}）`);
+    }
   };
   // 第 6 段把工作台锁定了（锁定时本来就没有把手），这里清掉工作台记忆回到未锁定的默认布局
   await page.evaluate(() => globalThis.localStorage.removeItem("moss_wb_layout_v3"));

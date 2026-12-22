@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useCallback, useRef } from "react";
+import React, { Suspense, lazy, useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { Navbar } from "./components/Navbar.jsx";
 import { SideNav } from "./components/SideNav.jsx";
@@ -153,7 +153,13 @@ function App() {
   // 桌面会话在首次渲染前已取得（见文件末尾），这里只需判断一次
   const voiceEnabled = isVoiceCenterAvailable();
   const cameraEnabled = detectCameraEnabled(voiceEnabled);
-  const [currentPath, setCurrentPath] = useState(() => pathToRoute(window.location.pathname, voiceEnabled, cameraEnabled));
+  const [route, setRoute] = useState(() => ({
+    path: pathToRoute(window.location.pathname, voiceEnabled, cameraEnabled),
+    index: window.history.state?.obIndex ?? 0,
+  }));
+  const currentPath = route.path;
+  const mainRef = useRef(null);
+  const scrollTops = useRef(new Map());
 
   const [connectionStatus, setConnectionStatus] = useState({
     connected: false,
@@ -411,17 +417,59 @@ function App() {
     }
   }, [executeDesktopAction]);
 
+  const changeRoute = useCallback((path, action) => {
+    void preloadRoute(path);
+    const positions = scrollTops.current;
+    positions.set(route.index, mainRef.current.scrollTop);
+    const savedIndex = action === "pop" ? window.history.state?.obIndex : null;
+    const index = savedIndex ?? route.index + 1;
+    if (action === "push") window.history.pushState({ obIndex: index }, "", path);
+    if (savedIndex == null) {
+      // 新导航覆盖前进分支，浏览器也可能淘汰最早的历史项。
+      const oldest = index - window.history.length + 1;
+      for (const key of positions.keys()) {
+        if (key < oldest || key >= index) positions.delete(key);
+      }
+    }
+    setRoute({ path, index });
+  }, [route.index]);
+
+  useLayoutEffect(() => {
+    // 首次打开和审批卡等自行 pushState 后派发的 popstate 没有序号。
+    if (window.history.state?.obIndex == null) {
+      window.history.replaceState({ ...window.history.state, obIndex: route.index }, "");
+    }
+    const main = mainRef.current;
+    if (getComputedStyle(main).overflowY !== "auto") return;
+    if (
+      !document.querySelector('[role="dialog"], [data-testid="app-dialog"], [data-testid="key-manager-drawer-root"]') &&
+      !document.activeElement?.closest("input, textarea, select, [contenteditable]")
+    ) {
+      main.focus({ preventScroll: true });
+    }
+    const top = scrollTops.current.get(route.index) ?? 0;
+    if (!top) {
+      main.scrollTop = 0;
+      return;
+    }
+    const frame = requestAnimationFrame(() => { main.scrollTop = top; });
+    return () => cancelAnimationFrame(frame);
+  }, [route]);
+
   useEffect(() => {
     const handlePopState = () => {
       const nextPath = pathToRoute(window.location.pathname, voiceEnabled, cameraEnabled);
-      void preloadRoute(nextPath);
-      setCurrentPath(nextPath);
+      changeRoute(nextPath, "pop");
     };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [changeRoute, voiceEnabled, cameraEnabled]);
+
+  useEffect(() => {
     const handleAuthRequired = () => {
       setShowAuthModal(true);
     };
 
-    window.addEventListener("popstate", handlePopState);
     window.addEventListener("laser-auth-required", handleAuthRequired);
     window.addEventListener("moss:close-requested", triggerCloseHandling);
 
@@ -443,12 +491,11 @@ function App() {
 
     return () => {
       disposed = true;
-      window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("laser-auth-required", handleAuthRequired);
       window.removeEventListener("moss:close-requested", triggerCloseHandling);
       if (unlistenTauri) unlistenTauri();
     };
-  }, [triggerCloseHandling, voiceEnabled, cameraEnabled]);
+  }, [triggerCloseHandling]);
 
   // 定期同步小智 MCP、语音遥测与激光机多设备实时状态（活跃语音 240ms，激光机非空闲 600ms，已连接空闲 1500ms，未连接 3000ms）
   const activeVoicePhase = voiceStatus?.phase === "listening" || voiceStatus?.phase === "thinking" || voiceStatus?.phase === "speaking";
@@ -804,11 +851,7 @@ function App() {
   const drawActive = currentPath === "/draw";
 
   const navigateTo = (path) => {
-    void preloadRoute(path);
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, "", path);
-      setCurrentPath(path);
-    }
+    if (window.location.pathname !== path) changeRoute(path, "push");
   };
 
   // 全局醒目提示（融合技术书 r89）：只展示与导航，按钮 / 系统通知只把用户带到现有界面，不替用户做任何决定
@@ -902,6 +945,7 @@ function App() {
         (currentPath === target.path || window.location.pathname === target.path);
       goToAlertTarget(target);
       if (alreadyAtPath) {
+        mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
         window.scrollTo?.({ top: 0, behavior: "smooth" });
       }
       if (item?.key && dismissOnAction(item)) {
@@ -930,7 +974,7 @@ function App() {
         collapsed={sideCollapsed}
         onToggleCollapsed={toggleSideCollapsed}
       />
-      <div className="ob-main">
+      <div className="ob-main" ref={mainRef} tabIndex={-1}>
         <Navbar
           currentPath={currentPath}
           onNavigate={navigateTo}

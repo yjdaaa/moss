@@ -215,6 +215,7 @@ try {
 
   const clickAt = async (x, y, modifiers = []) => {
     await page.evaluate(() => {
+      document.querySelector(".ob-main").scrollTo(0, 0);
       window.scrollTo(0, 0);
       window.dispatchEvent(new Event("resize"));
     });

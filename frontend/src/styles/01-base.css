@@ -31,9 +31,9 @@
   --ob-line: rgba(255, 255, 255, 0.08);
   --ob-line-2: rgba(255, 255, 255, 0.14);
   --ob-line-3: rgba(255, 255, 255, 0.22);
-  --ob-scroll-thumb: rgba(162, 156, 196, 0.24);
-  --ob-scroll-thumb-hover: rgba(167, 139, 250, 0.56);
-  --ob-scroll-thumb-active: rgba(183, 172, 255, 0.72);
+  --ob-scroll-thumb: rgba(183, 172, 255, 0.14);
+  --ob-scroll-thumb-hover: rgba(167, 139, 250, 0.50);
+  --ob-scroll-thumb-active: rgba(183, 172, 255, 0.78);
   --ob-ink: #fafafa;
   --ob-ink-2: #b4b4bd;
   --ob-ink-3: #9494a0;
@@ -139,9 +139,10 @@ body {
   }
 }
 
+/* 命中区保持 10px，透明边框将滑块可见宽度收至 4px，悬停和拖动时扩至 6px。 */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -149,12 +150,18 @@ body {
 ::-webkit-scrollbar-thumb {
   background: var(--ob-scroll-thumb);
   border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--ob-scroll-thumb-hover);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:active {
   background: var(--ob-scroll-thumb-active);
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-corner {
   background: transparent;

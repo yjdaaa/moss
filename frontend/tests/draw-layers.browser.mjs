@@ -334,6 +334,7 @@ try {
   // 3. 在真实画布上点选元素归层，验证位图禁入矢量/切割层与未归层元素提示
   const clickCanvasAt = async (sceneX, sceneY) => {
     await page.evaluate(() => {
+      document.querySelector(".ob-main").scrollTo(0, 0);
       window.scrollTo(0, 0);
       window.dispatchEvent(new Event("resize"));
     });

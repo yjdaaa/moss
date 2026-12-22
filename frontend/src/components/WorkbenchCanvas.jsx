@@ -163,7 +163,9 @@ export function WorkbenchCanvas({
     if (!defaultBoardH || !element || typeof window === "undefined") return defaultBoardH || 0;
     const rect = element.getBoundingClientRect();
     if (rect.width <= 0) return defaultBoardH;
-    const docTop = Math.max(0, rect.top + (window.scrollY || 0));
+    // 窄屏仍有 .ob-main，但滚动的是文档。
+    const scrollTop = element.closest(".ob-main")?.scrollTop || window.scrollY || 0;
+    const docTop = Math.max(0, rect.top + scrollTop);
     const availPx = (window.innerHeight || 900) - docTop - 14;
     const maxFitRows = Math.floor((availPx + ROW_GAP) / (ROW_UNIT + ROW_GAP));
     return clamp(maxFitRows, 36, defaultBoardH);
