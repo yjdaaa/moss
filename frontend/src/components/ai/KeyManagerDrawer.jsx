@@ -45,6 +45,7 @@ import {
   protocolIsKeyless,
   protocolSupportsHttpTest,
   protocolUsesStaticModelPresets,
+  providerModelRefreshSummary,
   providerUsedSlots,
   refreshAiProviderModels,
   resolveProviderVendorId,
@@ -373,12 +374,7 @@ function KeyManagerDrawerBody({
         return;
       }
       await syncMutation(res);
-      const count = res.data.result?.discovered_count ?? 0;
-      setStatusMsg(
-        protocolUsesStaticModelPresets(provider.protocol)
-          ? `「${provider.name}」已载入 ${count} 个内置预设模型`
-          : `「${provider.name}」已刷新 ${count} 个模型`,
-      );
+      setStatusMsg(`「${provider.name}」${providerModelRefreshSummary(provider.protocol, res.data.result)}`);
     });
   };
 
@@ -867,13 +863,13 @@ function KeyManagerDrawerBody({
                             type="button"
                             className="btn btn-ghost btn-sm ai-km-action-util"
                             disabled={Boolean(busyTag)}
-                            title={isStaticPresets ? "读取内置预设模型，不发网络请求" : "发 1 次免费只读请求刷新目录"}
+                            title={isStaticPresets ? "读取内置预设模型，不发网络请求" : "仅发 1 次免费只读请求获取模型列表"}
                             onClick={() => void handleRefreshModels(provider)}
                           >
                             {busyTag === `refresh-${provider.id}`
                               ? <span className="ai-inline-spin" aria-hidden="true" />
                               : <RefreshCw size={13} aria-hidden="true" />}
-                            <span>{isStaticPresets ? "载入预设" : "刷新"}</span>
+                            <span>{isStaticPresets ? "载入预设" : "刷新列表"}</span>
                           </button>
                         ) : null}
 

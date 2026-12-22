@@ -4482,7 +4482,9 @@ test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格�
   assert.equal(jevModelError("jev-latest", "https://jev-relay.example.test/v1/systemone"), "");
   assert.match(jevModelError("gpt-4o", ""), /typesafe\/jev-.*jev-/);
 
-  assert.deepEqual(jevPresetModelsForUrl(TYPESAFE_SYSTEMONE_URL).map((m) => m.id), ["jev-latest"]);
+  const typesafeIds = ["jev-latest", "jev-preview", "jev-1.16.0", "jev-1.14.0", "jev-1.13.0"];
+  assert.deepEqual(jevPresetModelsForUrl(TYPESAFE_SYSTEMONE_URL).map((m) => m.id), typesafeIds);
+  assert.deepEqual(CLOUD_VENDOR_PRESETS.jev.filter((p) => p.url === TYPESAFE_SYSTEMONE_URL).map((p) => p.model), typesafeIds);
   assert.deepEqual(jevPresetModelsForUrl(DEFAULT_JEV_DECISIONS_URL).map((m) => m.id), ["typesafe/jev-1.14", "typesafe/jev-1.13"]);
   assert.ok(CLOUD_VENDOR_PRESETS.jev.some((p) => p.id === "typesafe-latest" && p.url === TYPESAFE_SYSTEMONE_URL && p.model === "jev-latest"));
 

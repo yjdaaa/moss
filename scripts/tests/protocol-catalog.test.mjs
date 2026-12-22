@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { FALLBACK_AI_CATALOG } from "../../frontend/src/aiCatalog.js";
 import {
   CONTROLLED_VENDOR_HOSTS,
   EXPECTED_SLOT_COUNT,
@@ -39,6 +40,18 @@ test("当前真实仓库通过协议目录与受控厂商域名静态门禁", ()
   for (const host of CONTROLLED_VENDOR_HOSTS) {
     assert.ok(realRustCatalog.includes(host), `后端 catalog.rs 应已统一纳管受控主机名 ${host}`);
   }
+});
+
+test("TypeSafe 的 5 个离线决策预设与 Rust 目录逐项同序，在线发现仍走 /models", () => {
+  const vendor = FALLBACK_AI_CATALOG.vendors.find((item) => item.id === "typesafe");
+  assert.equal(vendor.discovery, "openai_models");
+  const presets = realRustCatalog.match(/const\s+TYPESAFE_STATIC_MODELS\b[^=]*=\s*&\[([\s\S]*?)\]\s*;/);
+  assert.ok(presets);
+  const entries = [...presets[1].matchAll(
+    /StaticModelSpec\s*\{\s*id:\s*"([^"]+)",\s*label:\s*"([^"]+)",\s*capabilities:\s*&\[\s*\]\s*,?\s*\}/g,
+  )];
+  assert.equal(entries.length, 5);
+  assert.deepEqual(vendor.static_models, entries.map(([, id, label]) => ({ id, label, capabilities: [] })));
 });
 
 test("拦截前后端 8 槽位增删、协议集合漂移与 SupportsSingleLayerFallback 标志漂移", () => {

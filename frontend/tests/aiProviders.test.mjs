@@ -17,6 +17,7 @@ import {
   LOCAL_GATEWAY_PRESETS,
   MAKER_ORDER,
   OPENROUTER_BUILTIN_JEV_MODELS,
+  TYPESAFE_BUILTIN_JEV_MODELS,
   aiProtocolInfo,
   allowedImageDialectsForProtocol,
   allowedProtocolsForSlot,
@@ -281,7 +282,7 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
   assert.equal(protocolSupportsHttpTest("doubao_ws"), false);
   assert.equal(protocolSupportsHttpTest("edge_tts"), false);
   assert.equal(protocolSupportsHttpTest("gpt_sovits"), false);
-  assert.equal(protocolUsesStaticModelPresets("typesafe"), true);
+  assert.equal(protocolUsesStaticModelPresets("typesafe"), false);
   assert.equal(protocolUsesStaticModelPresets("doubao_ws"), true);
   assert.equal(protocolUsesStaticModelPresets("edge_tts"), true);
   assert.equal(protocolUsesStaticModelPresets("gpt_sovits"), true);
@@ -337,7 +338,21 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
   assert.equal(isProviderAllowedForSlot("laser_feedback", { protocol: "typesafe" }), true);
   assert.equal(isProviderAllowedForSlot("voice_jev", { protocol: "typesafe" }), true);
   const tsRanked = rankSlotModelCandidates("voice_jev", { id: "p_ts", protocol: "typesafe", models: [] });
-  assert.equal(tsRanked[0]?.id, "jev-latest", "typesafe 决策槽位未拉取目录时内置 jev-latest 候选");
+  assert.equal(tsProto.usesStaticPresetModels, false);
+  const tsVendor = FALLBACK_AI_CATALOG.vendors.find((vendor) => vendor.id === "typesafe");
+  assert.equal(tsVendor.discovery, "openai_models");
+  assert.equal(tsVendor.official_only, true);
+  assert.equal(tsVendor.auth_scheme, "authorization_bearer");
+  const tsIds = ["jev-latest", "jev-preview", "jev-1.16.0", "jev-1.14.0", "jev-1.13.0"];
+  assert.deepEqual(tsRanked.map((model) => model.id), tsIds);
+  assert.deepEqual(TYPESAFE_BUILTIN_JEV_MODELS, tsVendor.static_models.map(({ id, label }) => ({
+    id, display_name: label, detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule",
+  })));
+  assert.ok(tsVendor.static_models.every((model) => model.capabilities.length === 0));
+  const online = { id: "jev-preview", display_name: "Preview", detected_capabilities: [], provenance: "upstream_metadata" };
+  const merged = rankSlotModelCandidates("laser_feedback", { protocol: "typesafe", models: [online] });
+  assert.equal(merged.length, 5);
+  assert.equal(merged.find((model) => model.id === online.id).label, "Preview");
   assert.equal(isProviderAllowedForSlot("voice_llm", { protocol: "gemini_native" }), false);
   assert.equal(isProviderAllowedForSlot("voice_llm", { protocol: "dashscope" }), true);
   assert.equal(

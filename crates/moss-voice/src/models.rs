@@ -12,6 +12,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use moss_ai_protocol::catalog::TYPESAFE_STATIC_MODELS;
 use serde::{Deserialize, Serialize};
 
 /// 测试请求的超时（技术书 §9.4.4）。
@@ -31,7 +32,17 @@ pub const DEFAULT_TYPESAFE_SYSTEMONE_URL: &str = laser_contracts::TYPESAFE_SYSTE
 pub const DEFAULT_LOCAL_LAYA_DECISIONS_URL: &str = laser_contracts::LOCAL_JEV_ENDPOINT;
 pub const DEFAULT_OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
 pub const BUILTIN_JEV_MODELS: [&str; 2] = [laser_contracts::DEFAULT_JEV_MODEL, "typesafe/jev-1.13"];
-pub const BUILTIN_TYPESAFE_JEV_MODELS: [&str; 1] = [laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL];
+// 保留语音设置公开的模型 ID 数组，版本与顺序由协议目录提供。
+pub const BUILTIN_TYPESAFE_JEV_MODELS: [&str; TYPESAFE_STATIC_MODELS.len()] = {
+    let mut ids = [""; TYPESAFE_STATIC_MODELS.len()];
+    let mut i = 0;
+    while i < ids.len() {
+        ids[i] = TYPESAFE_STATIC_MODELS[i].id;
+        i += 1;
+    }
+    ids
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Section {

@@ -1693,6 +1693,28 @@ fn typesafe_provider_binds_decision_slots_rejects_other_slots_and_enforces_origi
         "create_provider 应立即拒绝非官方 TypeSafe 域名"
     );
 
+    for path in ["/v1/models", "/v1/systemone"] {
+        let url = format!("https://api.typesafe.ai{path}");
+        assert!(verify_provider_outbound_target(&db, &ts_id, &url, &[], true).is_ok());
+    }
+    for path in [
+        "/models",
+        "/systemone",
+        "/v1",
+        "/v1/models?next=1",
+        "/tenant/v1/models",
+        "/v1/models/extra",
+    ] {
+        let url = format!("https://api.typesafe.ai{path}");
+        assert_eq!(
+            verify_provider_outbound_target(&db, &ts_id, &url, &[], true)
+                .unwrap_err()
+                .error_code(),
+            "effective_url_scope_mismatch",
+            "{path}"
+        );
+    }
+
     // 5b) 若 SQLite 记录被外部篡改为非官方域名（即使同步伪造了 binding_scope），读取/发网仍必须 fail-closed
     let evil_scope_json = serde_json::to_string(
         &moss_ai_protocol::url::compute_binding_scope(

@@ -212,7 +212,7 @@ pub fn test_jev_decisions(endpoint: &str, api_key: &str, model: &str) -> serde_j
     }
 }
 
-/// 返回可选 Jev 决策模型列表：TypeSafe 官方内置 `jev-latest`，OpenRouter 内置 `typesafe/jev-1.14` / `1.13`，若有密钥则顺手合并在线新发模型。
+/// 返回可选 Jev 决策模型列表：TypeSafe 使用协议目录的官方预设，OpenRouter 内置 `typesafe/jev-1.14` / `1.13`，若有密钥则顺手合并在线新发模型。
 pub fn list_jev_models(models_url: &str, api_key: Option<&str>) -> serde_json::Value {
     let started = Instant::now();
     let origin = OfficialCloudJevOrigin::from_url(models_url);

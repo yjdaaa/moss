@@ -28,7 +28,7 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
     defaultBaseUrl: "https://api.typesafe.ai/v1",
     allowsOptionalKey: false,
     supportsHttpTest: true,
-    usesStaticPresetModels: true,
+    usesStaticPresetModels: false,
     keyPlaceholder: "输入 TypeSafe API Key",
   },
   {
@@ -110,11 +110,19 @@ export function protocolSupportsHttpTest(protocol) {
 
 export function protocolUsesStaticModelPresets(protocol) {
   return (
-    protocol === "typesafe"
-    || protocol === "doubao_ws"
+    protocol === "doubao_ws"
     || protocol === "edge_tts"
     || protocol === "gpt_sovits"
   );
+}
+
+export function providerModelRefreshSummary(protocol, result) {
+  const count = result?.discovered_count ?? 0;
+  if (protocol === "typesafe" && result?.partial_refresh) {
+    return `未能获取在线列表，已回退到 ${count} 个内置预设模型`;
+  }
+  if (protocolUsesStaticModelPresets(protocol)) return `已载入 ${count} 个内置预设模型`;
+  return `已刷新 ${count} 个模型`;
 }
 
 export function protocolIsKeyless(protocol) {
@@ -182,9 +190,11 @@ export const DASHSCOPE_BUILTIN_IMAGE_MODELS = Object.freeze([
 ]);
 
 /** TypeSafe 官方直连默认模型内置候选（与后端刷新目录保持一致：仅用于决策槽位，不标对话/生图/音频能力）。 */
-export const TYPESAFE_BUILTIN_JEV_MODELS = Object.freeze([
-  { id: "jev-latest", display_name: "TypeSafe Jev（仅决策槽位）", detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule" },
-]);
+export const TYPESAFE_BUILTIN_JEV_MODELS = Object.freeze(
+  FALLBACK_AI_CATALOG.vendors.find((vendor) => vendor.id === "typesafe").static_models.map(({ id, label }) => ({
+    id, display_name: label, detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule",
+  })),
+);
 
 /** OpenRouter 决策槽位内置 Jev 模型候选（与 `catalog.rs` 保持一致）。 */
 export const OPENROUTER_BUILTIN_JEV_MODELS = Object.freeze([
@@ -1755,7 +1765,8 @@ export function deleteAiProvider(providerId, expectedRegistryRevision, options) 
 }
 
 export function testAiProvider(body, options) {
-  return postJson("/api/ai/providers/test", body, { timeoutMs: 20_000, ...options });
+  // TypeSafe 后端决策探针最多等 20 秒，留出错误回传时间。
+  return postJson("/api/ai/providers/test", body, { timeoutMs: 25_000, ...options });
 }
 
 export function refreshAiProviderModels(providerId, options) {

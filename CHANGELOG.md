@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### TypeSafe 手动测连超时延长至 20 秒，支持免费刷新 Jev 模型和 5 个离线预设
+
+- **现象**：代理链路下真实单题测连和云端加工反馈容易超时，刷新列表只显示 `jev-latest`。
+- **根因与修复**：TypeSafe 单题推理曾共用只读请求的 10 秒预算。两处手动测连改为 20 秒，云端加工反馈从 5 秒调到 12 秒，语音判停不变。保存后和刷新时各发一次免费 GET，鉴权失败显式报错，网络或列表不可用时提示回退到 5 个内置预设。保留官方源站、密钥范围和单鉴权头校验，仅允许两个精确路径。
+- **验证**：`verify.mjs --finish` 一次全绿（**179.0s**：分层/目录/规范/脚本 **186/186**/`rustfmt`/clippy 0 警告/nextest **2,579/2,579**/ESLint 0 错/前端单测 **822/822**/浏览器 **27/27**（63.7s）/构建 2.5s/release `moss-host` 10.3s/E2E **41/41**（17.1s）/快更 30.2s，签后 `moss-desktop` SHA-256 `01998ee0…`）；Opus R1 签收（0 Blocker/0 Major）。真实 TypeSafe 密钥与 Windows 代理链路待实机复测（`unverified`）。
+- **关联**：`ai_providers.rs`、`feedback.rs`、`provider_registry/verify.rs`、`catalog.rs`、`aiCatalog.js`、`aiProviders.js`、`InlineSlotConfigurator`、`KeyManagerDrawer`、融合技术书 r127。
+
 ### 消除桌面右侧黑槽，统一主区和设置弹窗的细胶囊滚动条
 
 - **现象**：macOS 桌面长页面右缘出现黑色竖槽和常驻灰杠，设置弹窗的滚动条更粗。

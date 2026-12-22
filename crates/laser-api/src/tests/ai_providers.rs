@@ -2210,11 +2210,118 @@ fn b3_legacy_jev_secrets_unbound_and_corrupt_settings_fail_closed_with_zero_outb
 }
 
 #[test]
+fn typesafe_refresh_reports_auth_and_redirect_errors_and_falls_back_on_unavailable_lists() {
+    use std::time::Duration;
+    let (_dir, mut service) = build_test_service();
+    let (status, created) = service.dispatch_json(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "TypeSafe", "protocol": "typesafe", "enabled": true,
+            "base_url": "https://api.typesafe.ai/v1/", "key_requirement": "required",
+            "api_key": "ts-refresh-test", "expected_registry_revision": 0
+        }),
+        CallerContext::Desktop,
+    );
+    assert_eq!(status, 200, "{created}");
+    let id = created["result"]["data"]["id"].as_str().unwrap();
+    let path = format!("/api/ai/providers/{id}/models/refresh");
+    let refresh =
+        |svc: &ApiService| svc.dispatch_json("POST", &path, &json!({}), CallerContext::Desktop);
+
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let redirect_addr = sink.local_addr().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    service.jev_endpoint_override = Some(format!("http://{}", listener.local_addr().unwrap()));
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let head = String::from_utf8(read_http_request(&mut stream).unwrap())
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(head.starts_with("get /v1/models http/1.1"));
+        assert_eq!(head.matches("authorization:").count(), 1);
+        assert!(head.contains("authorization: bearer ts-refresh-test"));
+        assert!(!head.contains("x-api-key:") && !head.contains("x-goog-api-key:"));
+        write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{redirect_addr}/stolen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    let (status, body) = refresh(&service);
+    assert_eq!(status, 502, "{body}");
+    assert!(body.to_string().contains("重定向"), "{body}");
+    server.join().unwrap();
+    assert!(sink.accept().is_err(), "刷新不得跟随重定向");
+
+    for code in [401, 403] {
+        let stub = StubHttpServer::start(move |_| {
+            (
+                code,
+                "text/plain".into(),
+                b"ts-refresh-test".to_vec(),
+                Duration::ZERO,
+            )
+        });
+        service.jev_endpoint_override = Some(stub.base_url.clone());
+        let (status, body) = refresh(&service);
+        assert_eq!(status, 502, "{body}");
+        assert_eq!(body["detail"]["error_code"], "provider_refresh_failed");
+        let message = body.to_string();
+        assert!(
+            message.contains(&format!("HTTP {code}")) && message.contains("API Key"),
+            "{message}"
+        );
+        assert!(!message.contains("ts-refresh-test"));
+        assert_eq!(stub.captured().len(), 1);
+    }
+
+    for (code, reply, delay) in [
+        (503, "unavailable", Duration::ZERO),
+        (200, "not json", Duration::ZERO),
+        (
+            200,
+            r#"{"data":[{"id":"chat"},{"id":"jev-.."}]}"#,
+            Duration::ZERO,
+        ),
+        (200, r#"[{"id":"jev-slow"}]"#, Duration::from_secs(30)),
+    ] {
+        let stub = StubHttpServer::start(move |_| {
+            (
+                code,
+                "application/json".into(),
+                reply.as_bytes().to_vec(),
+                delay,
+            )
+        });
+        service.jev_endpoint_override = Some(stub.base_url.clone());
+        let (status, body) = refresh(&service);
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["result"]["partial_refresh"], true, "{body}");
+        assert_eq!(body["result"]["discovered_count"], 5);
+        let models = body["result"]["provider"]["models"].as_array().unwrap();
+        let presets = moss_ai_protocol::catalog::find_vendor("typesafe")
+            .unwrap()
+            .static_models;
+        assert_eq!(models.len(), presets.len());
+        for (model, preset) in models.iter().zip(presets) {
+            assert_eq!(model["id"], preset.id);
+            assert_eq!(model["display_name"], preset.label);
+            assert_eq!(model["provenance"], "heuristic_rule");
+        }
+        assert_eq!(stub.captured().len(), 1);
+    }
+}
+
+#[test]
 fn typesafe_provider_probe_refresh_slot_isolation_and_draw_rejection() {
-    let (_dir, service) = build_test_service();
+    let (_dir, mut service) = build_test_service();
 
     // 1) 草稿测连严格拒收非 HTTPS、自定义端口、伪域名、免密与缺密钥（0 外网请求）
     for bad_draft in [
+        json!({
+            "protocol": "typesafe",
+            "base_url": "https://api.typesafe.ai/tenant/v1",
+            "key_requirement": "required",
+            "api_key": "ts-test-key"
+        }),
         json!({
             "protocol": "typesafe",
             "base_url": "http://api.typesafe.ai/v1",
@@ -2404,7 +2511,19 @@ fn typesafe_provider_probe_refresh_slot_isolation_and_draw_rejection() {
     });
     probe_server.join().unwrap();
 
-    // 3) 创建 TypeSafe 供应商、刷新预设模型（不猜 /models）、绑定决策槽位并拒绝非决策槽位
+    // 3) 官方范围核验通过后只向回环模拟服务读取列表，过滤模型与上游能力。
+    let stub = StubHttpServer::start(|_| {
+        (
+        200, "application/json".into(),
+        json!({"data":[
+            {"id":"other-chat"}, {"id":"typesafe/jev-1.14"}, {"id":"jev-../bad"}, {"id":"jev-"}, {"id":7},
+            {"id":" jev-preview ", "display_name":"Preview", "capabilities":["chat","tts"], "supported_endpoints":["openai_images"]},
+            {"id":"jev-latest", "name":"Latest"}, {"id":"jev-preview", "name":"duplicate"}
+        ], "has_more": true, "last_id":"jev-latest"}).to_string().into_bytes(),
+        std::time::Duration::ZERO,
+    )
+    });
+    service.jev_endpoint_override = Some(stub.base_url.clone());
     let (st_create, created) = service.dispatch_json(
         "POST",
         "/api/ai/providers",
@@ -2431,18 +2550,31 @@ fn typesafe_provider_probe_refresh_slot_isolation_and_draw_rejection() {
         CallerContext::Desktop,
     );
     assert_eq!(st_ref, 200, "{refreshed}");
-    assert_eq!(refreshed["result"]["discovered_count"], 1, "{refreshed}");
+    assert_eq!(refreshed["result"]["discovered_count"], 2, "{refreshed}");
+    assert_eq!(refreshed["result"]["partial_refresh"], false);
     let models = refreshed["result"]["provider"]["models"]
         .as_array()
         .unwrap();
-    assert_eq!(models[0]["id"], laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL);
-    assert!(
-        models[0]
-            .get("detected_capabilities")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty),
-        "TypeSafe 模型不应被打上画板/对话/音频能力标签: {refreshed}"
+    assert_eq!(models[0]["id"], "jev-preview");
+    assert_eq!(models[0]["display_name"], "Preview");
+    assert_eq!(models[1]["id"], laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL);
+    assert_eq!(models[1]["display_name"], "Latest");
+    for model in models {
+        assert_eq!(model["provenance"], "upstream_metadata");
+        for field in ["detected_capabilities", "supported_endpoints"] {
+            assert!(model.get(field).is_none_or(|v| v == &json!([])), "{model}");
+        }
+    }
+    let requests = stub.captured();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].path, "/v1/models");
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some("Bearer ts-registry-secret-1234")
     );
+    assert!(requests[0].header("x-goog-api-key").is_none());
+    assert!(requests[0].header("x-api-key").is_none());
     let rev2 = refreshed["result"]["registry_revision"].as_u64().unwrap();
 
     // 非决策槽位（含画板 2 槽与语音非 Jev 4 槽）全部显式拒绝 TypeSafe
@@ -3333,7 +3465,7 @@ fn single_auth_header_invariant_across_all_protocols_and_probe_helpers() {
 
 #[test]
 fn zero_auto_paid_probe_and_no_multiprotocol_fanout_on_create_update_and_refresh() {
-    let (_dir, service) = build_test_service();
+    let (_dir, mut service) = build_test_service();
 
     let stub = StubHttpServer::start(|req| {
         if req.path == "/v1/models" {
@@ -3539,7 +3671,16 @@ fn zero_auto_paid_probe_and_no_multiprotocol_fanout_on_create_update_and_refresh
         "创建语音供应商绝不得自动建连"
     );
 
-    // 2) models/refresh 对 TypeSafe / DoubaoWs / EdgeTts / GptSovits 全部离线返回静态预设，0 次发网
+    // 2) TypeSafe 仅一次免费 GET，另 3 种语音协议只读离线预设。
+    let ts_stub = StubHttpServer::start(|_| {
+        (
+            200,
+            "application/json".into(),
+            br#"[{"id":"jev-future"},{"id":"jev-preview"}]"#.to_vec(),
+            std::time::Duration::ZERO,
+        )
+    });
+    service.jev_endpoint_override = Some(ts_stub.base_url.clone());
     let (st_ts_ref, ts_ref) = service.dispatch_json(
         "POST",
         &format!("/api/ai/providers/{ts_id}/models/refresh"),
@@ -3547,11 +3688,16 @@ fn zero_auto_paid_probe_and_no_multiprotocol_fanout_on_create_update_and_refresh
         CallerContext::Desktop,
     );
     assert_eq!(st_ts_ref, 200, "{ts_ref}");
-    assert_eq!(ts_ref["result"]["discovered_count"], 1);
+    assert_eq!(ts_ref["result"]["discovered_count"], 2);
+    assert_eq!(ts_ref["result"]["partial_refresh"], false);
     assert_eq!(
         ts_ref["result"]["provider"]["models"][0]["id"],
-        laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL
+        "jev-future"
     );
+    let ts_requests = ts_stub.captured();
+    assert_eq!(ts_requests.len(), 1);
+    assert_eq!(ts_requests[0].method, "GET");
+    assert_eq!(ts_requests[0].path, "/v1/models");
 
     let (st_db_ref, db_ref) = service.dispatch_json(
         "POST",

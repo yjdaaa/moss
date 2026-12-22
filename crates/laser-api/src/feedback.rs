@@ -268,13 +268,30 @@ pub(super) fn call_jev(endpoint: &str, api_key: &str, state: &Value) -> Result<V
     call_jev_with_model(endpoint, api_key, JEV_MODEL, state)
 }
 
+const JEV_FEEDBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
+fn jev_test_timeout(endpoint: &str) -> std::time::Duration {
+    if OfficialCloudJevOrigin::from_url(endpoint) == Some(OfficialCloudJevOrigin::TypeSafe) {
+        crate::ai_providers::TYPESAFE_PROBE_TIMEOUT
+    } else {
+        JEV_FEEDBACK_TIMEOUT
+    }
+}
+
 pub(super) fn call_jev_with_model(
     endpoint: &str,
     api_key: &str,
     model: &str,
     state: &Value,
 ) -> Result<Value, String> {
-    call_jev_capture(endpoint, api_key, model, state, &mut None)
+    call_jev_capture(
+        endpoint,
+        api_key,
+        model,
+        state,
+        jev_test_timeout(endpoint),
+        &mut None,
+    )
 }
 
 /// 同 [`call_jev_with_model`]，另把模型原始返回放进 `raw`（完整过程记录用，n105）。
@@ -283,6 +300,7 @@ fn call_jev_capture(
     api_key: &str,
     model: &str,
     state: &Value,
+    timeout: std::time::Duration,
     raw: &mut Option<Value>,
 ) -> Result<Value, String> {
     let local = is_local_jev_endpoint(endpoint);
@@ -292,8 +310,6 @@ fn call_jev_capture(
         OfficialCloudJevOrigin::from_url(endpoint)
             .map_or("OpenRouter", OfficialCloudJevOrigin::provider_label)
     };
-    let timeout_secs = if local { 12 } else { 5 };
-    let timeout = std::time::Duration::from_secs(timeout_secs);
     let client =
         crate::ai_providers::build_pinned_blocking_client_for_url(endpoint, timeout, true)?;
     let req = client
@@ -304,9 +320,13 @@ fn call_jev_capture(
     } else {
         req.bearer_auth(api_key)
     };
-    let response = req
-        .send()
-        .map_err(|_| format!("{service} 超时或无法连接"))?;
+    let response = req.send().map_err(|err| {
+        if err.is_timeout() {
+            format!("{service} 连接超时（{} 秒无响应）", timeout.as_secs())
+        } else {
+            format!("{service} 无法连接")
+        }
+    })?;
     if !response.status().is_success() {
         return Err(format!("{service} HTTP {}", response.status().as_u16()));
     }
@@ -324,7 +344,7 @@ fn call_jev_capture(
     parse_answer_for(&value, model)
 }
 
-/// 本机回环上的 Jev 决策服务（OneJev 网关、Laya 或本机聚合网关）；用于放宽超时、跳过系统代理与在提示里写对服务名。
+/// 本机回环上的 Jev 决策服务（OneJev 网关、Laya 或本机聚合网关）；用于跳过系统代理与在提示里写对服务名。
 fn is_local_jev_endpoint(endpoint: &str) -> bool {
     reqwest::Url::parse(endpoint.trim()).ok().is_some_and(|u| {
         matches!(u.scheme(), "http" | "https")
@@ -747,6 +767,7 @@ impl ApiService {
                             local_key,
                             &resolved.upstream_model,
                             &state,
+                            JEV_FEEDBACK_TIMEOUT,
                             &mut raw_response,
                         )
                     }
@@ -766,6 +787,7 @@ impl ApiService {
                                 key,
                                 &resolved.upstream_model,
                                 &state,
+                                JEV_FEEDBACK_TIMEOUT,
                                 &mut raw_response,
                             )
                         }
@@ -2617,6 +2639,23 @@ mod tests {
     }
 
     #[test]
+    fn jev_feedback_and_explicit_probe_budgets() {
+        assert_eq!(JEV_FEEDBACK_TIMEOUT.as_secs(), 12);
+        assert_eq!(
+            jev_test_timeout(laser_contracts::TYPESAFE_SYSTEMONE_URL).as_secs(),
+            20
+        );
+        assert_eq!(
+            jev_test_timeout(OfficialCloudJevOrigin::OpenRouter.decisions_url()).as_secs(),
+            12
+        );
+        assert_eq!(
+            jev_test_timeout("http://127.0.0.1:18090/v1/systemone").as_secs(),
+            12
+        );
+    }
+
+    #[test]
     fn call_jev_capture_sends_unified_lowercase_moss_user_agent() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -2643,6 +2682,7 @@ mod tests {
             "sk-test",
             "typesafe/jev-2.5",
             &json!({"issue": "light"}),
+            JEV_FEEDBACK_TIMEOUT,
             &mut raw,
         );
         let req = handle.join().unwrap();

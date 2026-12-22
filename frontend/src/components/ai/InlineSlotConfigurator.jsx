@@ -66,6 +66,7 @@ import {
   protocolIsKeyless,
   protocolSupportsHttpTest,
   protocolUsesStaticModelPresets,
+  providerModelRefreshSummary,
   providerUsedSlots,
   refreshAiProviderModels,
   resolveProviderVendorId,
@@ -1012,10 +1013,7 @@ export function VendorConnectFlow({
         if (created?.id) {
           refreshRes = await refreshAiProviderModels(created.id);
           if (refreshRes?.ok && refreshRes?.data?.success) {
-            const count = refreshRes.data.result?.discovered_count ?? 0;
-            note = isStaticPresets
-              ? `已接入「${resolvedName}」，载入 ${count} 个内置预设模型`
-              : `已接入「${resolvedName}」，已拉取 ${count} 个模型`;
+            note = `已接入「${resolvedName}」，${providerModelRefreshSummary(protocol, refreshRes.data.result)}`;
           } else {
             note = `已接入「${resolvedName}」，但拉取模型列表失败（${aiProviderErrorMessage(refreshRes)}），可稍后点刷新或手填模型 ID`;
           }
@@ -1852,12 +1850,7 @@ export function InlineSlotConfigurator({
         return;
       }
       await notifyAfterMutation(res);
-      const count = res.data.result?.discovered_count ?? 0;
-      setStatusMsg(
-        protocolUsesStaticModelPresets(provider.protocol)
-          ? `已读取「${provider.name}」内置预设（${count} 个模型）`
-          : `已刷新「${provider.name}」目录（${count} 个模型）`,
-      );
+      setStatusMsg(`「${provider.name}」${providerModelRefreshSummary(provider.protocol, res.data.result)}`);
     });
   };
 

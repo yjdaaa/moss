@@ -1,5 +1,5 @@
 // 语音中心可用性、模型绑定摘要与协议工具。
-import { aiProtocolInfo } from "../aiProviders.js";
+import { TYPESAFE_BUILTIN_JEV_MODELS, aiProtocolInfo } from "../aiProviders.js";
 
 export function voiceBindingReady(binding) {
   return binding?.binding_mode === "registry_ref" && binding.valid === true;
@@ -1191,7 +1191,13 @@ export const CLOUD_VENDOR_PRESETS = Object.freeze({
   jev: [
     { id: "openrouter-114", label: "OpenRouter · 1.14（推荐）", name: "OpenRouter 1.14", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14" },
     { id: "openrouter-113", label: "OpenRouter · 1.13", name: "OpenRouter 1.13", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.13" },
-    { id: "typesafe-latest", label: "TypeSafe 官方直连 · jev-latest", name: "TypeSafe Jev", url: `${aiProtocolInfo("typesafe").defaultBaseUrl}/systemone`, model: "jev-latest" },
+    ...TYPESAFE_BUILTIN_JEV_MODELS.map(({ id: model }) => ({
+      id: model.replace(/^jev-/, "typesafe-"),
+      label: `TypeSafe 官方直连 · ${model}`,
+      name: "TypeSafe Jev",
+      url: `${aiProtocolInfo("typesafe").defaultBaseUrl}/systemone`,
+      model,
+    })),
     { id: "custom", label: "自定义中转", name: "", url: "", model: "typesafe/jev-1.14" },
   ],
 });

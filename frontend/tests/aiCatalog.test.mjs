@@ -326,7 +326,7 @@ test("matchVendorByUrl 与 analyzePastedProviderUrl：精确源站+段边界匹�
 
     const hitTypeSafe = analyzePastedProviderUrl(catalog, "https://api.typesafe.ai/v1");
     assert.equal(hitTypeSafe.ok, true);
-    assert.match(hitTypeSafe.summary, /不自动发请求.*最小决策请求/);
+    assert.match(hitTypeSafe.summary, /免费只读.*手动测试连接.*最小决策请求/);
 
     const queryLeak = analyzePastedProviderUrl(catalog, "https://api.openai.com/v1?api-key=sk-1234");
     assert.equal(queryLeak.ok, false);

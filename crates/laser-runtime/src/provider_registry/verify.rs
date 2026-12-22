@@ -173,6 +173,26 @@ fn check_not_self_loopback_port(
     Ok(())
 }
 
+// 范围归一化会剥离操作名，不能据此区分 /models 与 /v1/models。
+fn verified_request_scope(
+    protocol: ProviderProtocolFamily,
+    url: &str,
+    forbid_self_ports: &[u16],
+) -> Result<CredentialBindingScope, ProviderRegistryError> {
+    let scope = compute_effective_request_scope(protocol, url)
+        .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
+    validate_protocol_origin_policy(protocol, &scope, url)
+        .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
+    if protocol == ProviderProtocolFamily::TypeSafe
+        && !moss_ai_protocol::url::validate_provider_base_url(protocol, url)
+            .is_ok_and(|parsed| matches!(parsed.path(), "/v1/models" | "/v1/systemone"))
+    {
+        return Err(ProviderRegistryError::EffectiveUrlScopeMismatch);
+    }
+    check_not_self_loopback_port(&scope, forbid_self_ports)?;
+    Ok(scope)
+}
+
 /// 发送前最后一道门：`effective_request_url`（即将交给 HTTP 客户端的真实最终 URL，含异步任务轮询 URL）
 /// 重算出的范围必须与已核验目标的 `CredentialBindingScope` 完全一致，且不得指向 MOSS 自身监听端口。
 pub fn verify_request_url_in_scope(
@@ -181,11 +201,7 @@ pub fn verify_request_url_in_scope(
     effective_request_url: &str,
     forbid_self_ports: &[u16],
 ) -> Result<(), ProviderRegistryError> {
-    let actual = compute_effective_request_scope(protocol, effective_request_url)
-        .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
-    validate_protocol_origin_policy(protocol, &actual, effective_request_url)
-        .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
-    check_not_self_loopback_port(&actual, forbid_self_ports)?;
+    let actual = verified_request_scope(protocol, effective_request_url, forbid_self_ports)?;
     if actual != *verified_scope {
         return Err(ProviderRegistryError::EffectiveUrlScopeMismatch);
     }
@@ -272,13 +288,8 @@ pub fn verify_effective_url_and_load_secret(
             provider.name.clone(),
         ));
     }
-    let actual_scope = compute_effective_request_scope(provider.protocol, effective_request_url)
-        .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
-
-    validate_protocol_origin_policy(provider.protocol, &actual_scope, effective_request_url)
-        .map_err(|_| ProviderRegistryError::EffectiveUrlScopeMismatch)?;
-
-    check_not_self_loopback_port(&actual_scope, forbid_self_ports)?;
+    let actual_scope =
+        verified_request_scope(provider.protocol, effective_request_url, forbid_self_ports)?;
 
     if actual_scope != provider.binding_scope {
         return Err(ProviderRegistryError::EffectiveUrlScopeMismatch);

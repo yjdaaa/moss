@@ -282,11 +282,34 @@ const TYPESAFE_REGIONS: &[VendorRegion] = &[VendorRegion {
     extra_allowed_origins: &[],
 }];
 
-const TYPESAFE_STATIC_MODELS: &[StaticModelSpec] = &[StaticModelSpec {
-    id: "jev-latest",
-    label: "TypeSafe Jev（仅决策槽位）",
-    capabilities: &[],
-}];
+/// TypeSafe 决策预设，账本与语音设置共用同一版本顺序。
+pub const TYPESAFE_STATIC_MODELS: &[StaticModelSpec] = &[
+    StaticModelSpec {
+        id: "jev-latest",
+        label: "TypeSafe Jev 最新稳定版（仅决策槽位）",
+        capabilities: &[],
+    },
+    StaticModelSpec {
+        id: "jev-preview",
+        label: "TypeSafe Jev 预览版（仅决策槽位）",
+        capabilities: &[],
+    },
+    StaticModelSpec {
+        id: "jev-1.16.0",
+        label: "TypeSafe Jev 1.16.0 LTS（仅决策槽位）",
+        capabilities: &[],
+    },
+    StaticModelSpec {
+        id: "jev-1.14.0",
+        label: "TypeSafe Jev 1.14.0（仅决策槽位）",
+        capabilities: &[],
+    },
+    StaticModelSpec {
+        id: "jev-1.13.0",
+        label: "TypeSafe Jev 1.13.0（仅决策槽位）",
+        capabilities: &[],
+    },
+];
 
 const OPENAI_REGIONS: &[VendorRegion] = &[VendorRegion {
     id: "default",
@@ -1022,7 +1045,7 @@ pub const VENDORS: &[VendorSpec] = &[
         auth_scheme: Some(AuthHeaderScheme::AuthorizationBearer),
         key_shape: KeyShape::ApiKey,
         key_prefix_hints: &[],
-        discovery: ModelDiscoveryMode::StaticList,
+        discovery: ModelDiscoveryMode::OpenAiModels,
         official_only: true,
         is_local: false,
         gateway_preset: None,
@@ -3062,7 +3085,22 @@ mod tests {
         let ts = find_vendor("typesafe").unwrap();
         assert!(ts.official_only);
         assert_eq!(ts.legacy_protocol, Some(ProviderProtocolFamily::TypeSafe));
-        assert_eq!(ts.discovery, ModelDiscoveryMode::StaticList);
+        assert_eq!(ts.discovery, ModelDiscoveryMode::OpenAiModels);
+        assert_eq!(ts.auth_scheme, Some(AuthHeaderScheme::AuthorizationBearer));
+        assert_eq!(
+            ts.static_models.iter().map(|m| m.id).collect::<Vec<_>>(),
+            [
+                "jev-latest",
+                "jev-preview",
+                "jev-1.16.0",
+                "jev-1.14.0",
+                "jev-1.13.0"
+            ]
+        );
+        for model in ts.static_models {
+            assert!(model.capabilities.is_empty());
+            assert!(validate_official_typesafe_jev_model(model.id).is_ok());
+        }
 
         let gemini = find_vendor("gemini").unwrap();
         assert_eq!(gemini.auth_scheme, Some(AuthHeaderScheme::XGoogApiKey));

@@ -1,5 +1,5 @@
 // 本地 Jev 型号归一与账本模型校验。
-import { aiProtocolInfo } from "../aiProviders.js";
+import { TYPESAFE_BUILTIN_JEV_MODELS, aiProtocolInfo } from "../aiProviders.js";
 import {
   cleanUrlInput,
   isOfficialCloudJevUrl,
@@ -25,9 +25,9 @@ export const JEV_PRESET_MODELS = [
   { id: "typesafe/jev-1.14", hint: "推荐 · 语音筛选与决策" },
   { id: "typesafe/jev-1.13", hint: "经典版 · 加工反馈" },
 ];
-export const TYPESAFE_JEV_PRESET_MODELS = [
-  { id: DEFAULT_TYPESAFE_JEV_MODEL, hint: "官方直连默认 · 语音筛选与加工反馈" },
-];
+export const TYPESAFE_JEV_PRESET_MODELS = TYPESAFE_BUILTIN_JEV_MODELS.map(({ id, display_name }) => ({
+  id, hint: display_name,
+}));
 
 export function jevPresetModelsForUrl(rawUrl = "") {
   const cleaned = cleanUrlInput(rawUrl);

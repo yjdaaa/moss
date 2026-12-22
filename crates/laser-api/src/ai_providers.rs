@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use laser_runtime::jev_feedback::OfficialCloudJevOrigin;
 use laser_runtime::provider_registry::{
     ALL_SLOT_KINDS, CreateProviderInput, KeyAction, MODEL_CATALOG_AUTO_SYNC_INTERVAL_MS,
     MODEL_CATALOG_MAX_DOWNLOAD_BYTES, MODEL_CATALOG_SYNC_URL, ModelCatalogSyncStatus,
@@ -50,6 +51,7 @@ const MAX_PROVIDER_BODY_BYTES: usize = 64 * 1024;
 const MAX_REFRESH_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SMALL_PROBE_BYTES: usize = 512 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TYPESAFE_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const MODELS_REFRESH_TOTAL_TIMEOUT: Duration = Duration::from_secs(20);
 const MODEL_CATALOG_SYNC_TIMEOUT: Duration = Duration::from_secs(20);
 const MODEL_CATALOG_AUTO_SYNC_STARTUP_DELAY: Duration = Duration::from_secs(8);
@@ -160,6 +162,15 @@ pub(crate) fn build_pinned_blocking_client_for_url(
     builder.build().map_err(|_| "无法创建网络客户端".to_owned())
 }
 
+fn provider_probe_budget(protocol: ProviderProtocolFamily, started: Instant) -> (Instant, u64) {
+    let timeout = if protocol == ProviderProtocolFamily::TypeSafe {
+        TYPESAFE_PROBE_TIMEOUT
+    } else {
+        PROBE_TIMEOUT
+    };
+    (started + timeout, timeout.as_secs())
+}
+
 fn provider_test_endpoint(
     protocol: ProviderProtocolFamily,
     gateway_preset: Option<LocalGatewayPreset>,
@@ -168,15 +179,16 @@ fn provider_test_endpoint(
     let trimmed = base_url.trim().trim_end_matches('/');
     match protocol {
         ProviderProtocolFamily::OpenRouter => Ok(format!("{trimmed}/key")),
-        ProviderProtocolFamily::TypeSafe => Ok(
-            if trimmed.ends_with("/v1/systemone") || trimmed.ends_with("/systemone") {
-                trimmed.to_owned()
-            } else if trimmed.ends_with("/v1") {
-                format!("{trimmed}/systemone")
-            } else {
-                format!("{trimmed}/v1/systemone")
-            },
-        ),
+        ProviderProtocolFamily::TypeSafe => {
+            let url = format!("{}/systemone", provider_models_base(protocol, trimmed));
+            // 草稿没有已存密钥范围，也必须在发网前拒绝自定义路径与查询参数。
+            if !moss_ai_protocol::url::validate_provider_base_url(protocol, &url)
+                .is_ok_and(|parsed| parsed.path() == "/v1/systemone")
+            {
+                return Err("TypeSafe 测试连接仅允许官方 /v1/systemone 端点");
+            }
+            Ok(url)
+        }
         ProviderProtocolFamily::DashScope => {
             let api_base = moss_ai_protocol::url::dashscope_api_base_url(trimmed);
             let prefix = api_base.strip_suffix("/api/v1").unwrap_or(trimmed);
@@ -228,8 +240,16 @@ fn provider_models_base(protocol: ProviderProtocolFamily, base_url: &str) -> Str
             .unwrap_or(trimmed)
             .trim_end_matches('/')
             .to_owned(),
+        ProviderProtocolFamily::TypeSafe => {
+            if let Some(root) = trimmed.strip_suffix("/v1/systemone") {
+                format!("{root}/v1")
+            } else if trimmed.ends_with("/v1") {
+                trimmed.to_owned()
+            } else {
+                format!("{trimmed}/v1")
+            }
+        }
         ProviderProtocolFamily::OpenRouter
-        | ProviderProtocolFamily::TypeSafe
         | ProviderProtocolFamily::OpenAiCompat
         | ProviderProtocolFamily::LocalGateway
         | ProviderProtocolFamily::DoubaoWs
@@ -975,13 +995,12 @@ impl ApiService {
         let PreparedAiProvidersTest { req, permit } = prepared;
         let forbid_ports = self.self_forbid_loopback_ports();
         let started = Instant::now();
-        let deadline = started + PROBE_TIMEOUT;
-        let timeout_secs = PROBE_TIMEOUT.as_secs().max(1);
         let shutdown = std::sync::Arc::clone(&self.shutdown_requested);
         let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
 
         let result: Result<Vec<u8>, Vec<u8>> = rt.block_on(async move {
             let _permit = permit;
+            let (deadline, timeout_secs);
             let (protocol, effective_url, client, auth_scheme, api_key, probe_model) =
                 match (req.provider_id, req.draft) {
                     (Some(pid), None) => {
@@ -989,7 +1008,7 @@ impl ApiService {
                             return Err(http_json(503, failure("运行时数据库未启用", None)));
                         };
                         // 先持短锁读取目标 URL 并做预检，随即释放锁再做限时异步 DNS 解析与固定客户端（I7）
-                        let (url, probe_model) = {
+                        let (url, probe_model, protocol) = {
                             let db = db_mutex
                                 .lock()
                                 .map_err(|_| http_json(500, failure("运行时数据库锁失败", None)))?;
@@ -1043,7 +1062,7 @@ impl ApiService {
                                 .models
                                 .iter()
                                 .find(|m| {
-                                    laser_runtime::jev_feedback::OfficialCloudJevOrigin::TypeSafe
+                                    OfficialCloudJevOrigin::TypeSafe
                                         .validate_model(&m.id)
                                         .is_ok()
                                 })
@@ -1051,8 +1070,9 @@ impl ApiService {
                                 .unwrap_or_else(|| {
                                     laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.to_owned()
                                 });
-                            (url, probe_model)
+                            (url, probe_model, record.protocol)
                         };
+                        (deadline, timeout_secs) = provider_probe_budget(protocol, started);
                         let client = crate::draw_ai_cloud::async_upstream::run_cancellable(
                             cancel_rx.clone(),
                             disconnect_rx.clone(),
@@ -1102,6 +1122,7 @@ impl ApiService {
                                 return Err(registry_error_json(&err));
                             }
                         }
+                        (deadline, timeout_secs) = provider_probe_budget(draft.protocol, started);
                         let url = match provider_test_endpoint(
                             draft.protocol,
                             draft.gateway_preset,
@@ -1346,20 +1367,6 @@ impl ApiService {
                 Err(err) => return registry_error_json(&err),
             };
             let probe_url = match record.protocol {
-                ProviderProtocolFamily::TypeSafe => {
-                    match provider_test_endpoint(
-                        record.protocol,
-                        record.gateway_preset,
-                        &record.base_url,
-                    ) {
-                        Ok(url) => url,
-                        Err(msg) => {
-                            return registry_error_json(&ProviderRegistryError::InvalidInput(
-                                msg.into(),
-                            ));
-                        }
-                    }
-                }
                 ProviderProtocolFamily::DoubaoWs
                 | ProviderProtocolFamily::EdgeTts
                 | ProviderProtocolFamily::GptSovits => record.base_url.clone(),
@@ -1377,7 +1384,8 @@ impl ApiService {
                         .trim_end_matches('/');
                     format!("{root}/api/tags")
                 }
-                ProviderProtocolFamily::OpenRouter
+                ProviderProtocolFamily::TypeSafe
+                | ProviderProtocolFamily::OpenRouter
                 | ProviderProtocolFamily::DashScope
                 | ProviderProtocolFamily::OpenAiCompat
                 | ProviderProtocolFamily::LocalGateway => format!(
@@ -1449,6 +1457,8 @@ impl ApiService {
                         &initial_target.base_url,
                         total_deadline,
                         &verify_hop,
+                        #[cfg(test)]
+                        self.jev_endpoint_override.as_deref(),
                     )
                     .await)
                 },
@@ -2375,7 +2385,7 @@ fn map_static_capability(cap: &str) -> Option<moss_ai_protocol::capability::Mode
     }
 }
 
-/// 从 Rank 0 静态目录读取离线预设模型清单（0 次发网，服务于无在线列表接口的专用语音协议）。
+/// 从 Rank 0 静态目录读取离线预设，供专用语音协议和 TypeSafe 列表不可用时使用。
 fn catalog_static_model_entries(vendor_id: &str) -> Vec<ProviderModelEntry> {
     let Some(vendor) = moss_ai_protocol::catalog::find_vendor(vendor_id) else {
         return Vec::new();
@@ -2399,17 +2409,49 @@ fn catalog_static_model_entries(vendor_id: &str) -> Vec<ProviderModelEntry> {
         .collect()
 }
 
-/// TypeSafe 官方直连预设模型清单（仅用于 Jev 决策槽位，不盲猜 `/models`，不赋予画板/对话/音频能力标签）。
 fn typesafe_preset_model_entries() -> Vec<ProviderModelEntry> {
-    vec![ProviderModelEntry {
-        id: laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL.to_owned(),
-        display_name: Some("TypeSafe System One（仅用于 Jev 决策槽位）".to_owned()),
-        source: moss_ai_protocol::capability::ProviderModelSource::Upstream,
-        detected_capabilities: Vec::new(),
-        supported_endpoints: Vec::new(),
-        provenance: moss_ai_protocol::capability::CapabilityProvenance::HeuristicRule,
-        capability_overrides: None,
-    }]
+    catalog_static_model_entries("typesafe")
+}
+
+// Jev 只用于决策。即使上游声明了能力或端点，也不引入通用模型推断。
+fn parse_typesafe_models(value: &Value) -> Vec<ProviderModelEntry> {
+    use moss_ai_protocol::capability::{CapabilityProvenance, ProviderModelSource};
+
+    let Some(items) = value.get("data").unwrap_or(value).as_array() else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    items
+        .iter()
+        .filter_map(|item| {
+            let raw = item.get("id")?.as_str()?;
+            let id = OfficialCloudJevOrigin::TypeSafe
+                .validate_model(raw)
+                .ok()?
+                .into_string();
+            if !seen.insert(id.clone()) {
+                return None;
+            }
+            let display_name = ["display_name", "name"]
+                .into_iter()
+                .filter_map(|key| item.get(key)?.as_str().map(str::trim))
+                .find(|name| {
+                    !name.is_empty()
+                        && name.chars().count() <= 80
+                        && !name.chars().any(char::is_control)
+                })
+                .map(str::to_owned);
+            Some(ProviderModelEntry {
+                id,
+                display_name,
+                source: ProviderModelSource::Upstream,
+                detected_capabilities: Vec::new(),
+                supported_endpoints: Vec::new(),
+                provenance: CapabilityProvenance::UpstreamMetadata,
+                capability_overrides: None,
+            })
+        })
+        .collect()
 }
 
 enum RefreshFetchError {
@@ -2424,6 +2466,7 @@ async fn fetch_provider_models_async<F>(
     base_url: &str,
     total_deadline: Instant,
     verify_hop: &F,
+    #[cfg(test)] typesafe_test_origin: Option<&str>,
 ) -> Result<(Vec<ProviderModelEntry>, bool), RefreshFetchError>
 where
     F: Fn(
@@ -2447,12 +2490,58 @@ where
 
     match protocol {
         ProviderProtocolFamily::TypeSafe => {
-            let probe_url =
-                provider_test_endpoint(protocol, gateway_preset, base_url).map_err(|msg| {
-                    RefreshFetchError::Registry(ProviderRegistryError::InvalidInput(msg.into()))
-                })?;
-            let _ = verify_hop(&probe_url)?;
-            Ok((typesafe_preset_model_entries(), false))
+            let models_url = format!("{models_base}/models");
+            let fallback = || Ok((typesafe_preset_model_entries(), true));
+            let Some(deadline) = hop_deadline(PROBE_TIMEOUT) else {
+                return fallback();
+            };
+            // 测试只替换传输源站，账本两次核验始终使用真实官方 URL。
+            #[cfg(test)]
+            let transport_url = {
+                let origin = typesafe_test_origin.expect("TypeSafe 刷新测试必须提供回环服务");
+                let mut url = reqwest::Url::parse(origin).unwrap();
+                assert_eq!(url.host_str(), Some("127.0.0.1"));
+                url.set_path(reqwest::Url::parse(&models_url).unwrap().path());
+                url
+            };
+            #[cfg(not(test))]
+            let transport_url = &models_url;
+            let Ok(client) = build_async_pinned_client(
+                transport_url.as_str(),
+                deadline,
+                PROBE_TIMEOUT.as_secs(),
+                true,
+            )
+            .await
+            else {
+                return fallback();
+            };
+            let hop = verify_hop(&models_url)?;
+            match async_probe_get_with_client(
+                &client,
+                transport_url.as_str(),
+                hop.auth_header_scheme,
+                hop.api_key(),
+                deadline,
+                PROBE_TIMEOUT.as_secs(),
+                MAX_REFRESH_RESPONSE_BYTES,
+            )
+            .await
+            {
+                Ok((_, value)) => {
+                    let models = parse_typesafe_models(&value);
+                    if models.is_empty() {
+                        fallback()
+                    } else {
+                        Ok((models, false))
+                    }
+                }
+                Err((Some(401 | 403), detail)) => Err(RefreshFetchError::Upstream(format!(
+                    "{detail}，请检查 TypeSafe API Key 和访问权限"
+                ))),
+                Err((Some(300..=499), detail)) => Err(RefreshFetchError::Upstream(detail)),
+                Err(_) => fallback(),
+            }
         }
         ProviderProtocolFamily::DoubaoWs => {
             let _ = verify_hop(base_url)?;
@@ -2870,4 +2959,52 @@ pub(crate) fn read_registry_snapshot_for_draw(
         draw_image_inspection,
         draw_text_inspection,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typesafe_urls_and_probe_deadlines() {
+        let protocol = ProviderProtocolFamily::TypeSafe;
+        let official = OfficialCloudJevOrigin::TypeSafe;
+        let base = protocol.default_base_url();
+        for url in [base, &format!("{base}/"), official.decisions_url()] {
+            assert_eq!(
+                format!("{}/models", provider_models_base(protocol, url)),
+                official.models_url()
+            );
+            assert_eq!(
+                provider_test_endpoint(protocol, None, url).unwrap(),
+                official.decisions_url()
+            );
+        }
+        let start = Instant::now();
+        assert_eq!(
+            provider_probe_budget(protocol, start),
+            (start + Duration::from_secs(20), 20)
+        );
+        assert_eq!(
+            provider_probe_budget(ProviderProtocolFamily::OpenAiCompat, start),
+            (start + Duration::from_secs(10), 10)
+        );
+        let (deadline, secs) = provider_probe_budget(protocol, start - TYPESAFE_PROBE_TIMEOUT);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(probe_typesafe_systemone_async(
+                &reqwest::Client::new(),
+                "http://127.0.0.1/v1/systemone",
+                protocol.auth_header_scheme(),
+                Some("test-key"),
+                laser_contracts::DEFAULT_TYPESAFE_JEV_MODEL,
+                deadline,
+                secs,
+            ))
+            .unwrap_err();
+        assert_eq!(err, (None, "连接超时（20 秒无响应）".to_owned()));
+    }
 }

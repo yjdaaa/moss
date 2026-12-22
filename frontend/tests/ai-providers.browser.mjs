@@ -108,6 +108,8 @@ try {
   const aiGeneratePayloads = [];
   const aiCancelPayloads = [];
   const testProviderPayloads = [];
+  let typesafeRefreshes = 0;
+  let typesafeFallback = true;
   const createProviderPayloads = [];
   const updateProviderPayloads = [];
   const upsertModelPayloads = [];
@@ -472,15 +474,13 @@ try {
             },
           ];
         } else if (found.protocol === "typesafe") {
-          found.models = [
-            {
-              id: "jev-latest",
-              display_name: "Jev Latest",
-              detected_capabilities: [],
-              capability_overrides: null,
-              provenance: "heuristic_rule",
-            },
-          ];
+          typesafeRefreshes += 1;
+          const presets = FALLBACK_AI_CATALOG.vendors.find((vendor) => vendor.id === "typesafe").static_models;
+          found.models = typesafeFallback
+            ? presets.map(({ id, label }) => ({
+              id, display_name: label, detected_capabilities: [], capability_overrides: null, provenance: "heuristic_rule",
+            }))
+            : [{ id: "jev-preview", display_name: "Preview", detected_capabilities: [], provenance: "upstream_metadata" }];
         } else if (found.protocol === "doubao_ws") {
           found.models = [
             {
@@ -525,7 +525,7 @@ try {
         success: true,
         result: {
           registry_revision: registry.registry_revision,
-          partial_refresh: false,
+          partial_refresh: found?.protocol === "typesafe" && typesafeFallback,
           discovered_count: found?.models?.length || 0,
           provider: found,
         },
@@ -893,14 +893,26 @@ try {
   assert.match((await p2Card.textContent()) || "", /sk-ba••••9a8b/, "服务商卡片必须展示脱敏 key_hint");
   assert.doesNotMatch((await p2Card.textContent()) || "", /ilian9a8b/, "界面绝不得回显明文密钥");
 
-  // 新增 TypeSafe：读取内置预设、0 自动付费测试连接，且测试按钮明确标明计费提示
+  // 新增 TypeSafe：首次免费刷新失败时明确显示内置预设，手动刷新可恢复、0 自动付费测试连接，且测试按钮明确标明计费提示
   const testHitsBeforeTypeSafe = testProviderPayloads.length;
   await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
   await drawer.locator(".ai-inline-vcard", { hasText: "TypeSafe" }).click();
   const tsForm = drawer.locator('.ai-inline-connect-form[data-connect-vendor="typesafe"]');
   await tsForm.locator(".ai-inline-key-input").fill("ts-live-demo-1234");
-  await tsForm.locator("button", { hasText: "保存并载入预设" }).click();
-  await drawer.locator('[data-km-provider-id="p_3"]').waitFor({ state: "visible" });
+  await tsForm.locator("button", { hasText: "保存并拉取列表" }).click();
+  const tsCard = drawer.locator('[data-km-provider-id="p_3"]');
+  await tsCard.waitFor({ state: "visible" });
+  await drawer.locator('[role="status"]', { hasText: "已回退到 5 个内置预设模型" }).waitFor({ state: "visible" });
+  assert.equal(typesafeRefreshes, 1);
+  for (const id of ["jev-latest", "jev-preview", "jev-1.16.0", "jev-1.14.0", "jev-1.13.0"]) {
+    assert.ok((await tsCard.textContent()).includes(id), `应展示 ${id}`);
+  }
+  const tsRefresh = tsCard.getByRole("button", { name: "刷新列表", exact: true });
+  assert.equal(await tsRefresh.getAttribute("title"), "仅发 1 次免费只读请求获取模型列表");
+  typesafeFallback = false;
+  await tsRefresh.click();
+  await drawer.locator('[role="status"]', { hasText: "已刷新 1 个模型" }).waitFor({ state: "visible" });
+  assert.equal(typesafeRefreshes, 2);
   assert.equal(testProviderPayloads.length, testHitsBeforeTypeSafe, "新增 TypeSafe 绝不得自动触发付费测试连接");
   const tsTestBtnTitle = await drawer.locator('[data-km-provider-id="p_3"] button', { hasText: "测试" }).getAttribute("title");
   assert.equal(
@@ -1698,6 +1710,12 @@ try {
     const jevCfg = webSettings.locator('#settings-jev [data-slot-configurator="laser_feedback"]');
     await jevCfg.waitFor({ state: "visible" });
     await jevCfg.locator(".ai-inline-pill", { hasText: "TypeSafe" }).click();
+    const jevRefresh = jevCfg.getByRole("button", { name: "刷新列表", exact: true });
+    assert.equal(await jevRefresh.getAttribute("title"), "仅发 1 次免费只读请求获取模型列表");
+    typesafeFallback = true;
+    await jevRefresh.click();
+    await jevCfg.getByText(/已回退到 5 个内置预设模型/).waitFor({ state: "visible" });
+    assert.equal(typesafeRefreshes, 3);
     await jevCfg.locator('[data-model-id="jev-latest"] .ai-inline-model-pick').click();
     await jevCfg.locator('[data-anchor-state="pending"]').waitFor({ state: "visible" });
     await webSettings.locator("#settings-jev .ob-fold-summary", { hasText: "未保存" }).waitFor({ state: "visible" });

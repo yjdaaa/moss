@@ -76,7 +76,7 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
       auth_scheme: "authorization_bearer",
       key_shape: "api_key",
       key_prefix_hints: [],
-      discovery: "static_list",
+      discovery: "openai_models",
       official_only: true,
       is_local: false,
       gateway_preset: null,
@@ -88,7 +88,13 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
           extra_allowed_origins: [],
         },
       ],
-      static_models: [{ id: "jev-latest", label: "TypeSafe Jev（仅决策槽位）", capabilities: [] }],
+      static_models: [
+        { id: "jev-latest", label: "TypeSafe Jev 最新稳定版（仅决策槽位）", capabilities: [] },
+        { id: "jev-preview", label: "TypeSafe Jev 预览版（仅决策槽位）", capabilities: [] },
+        { id: "jev-1.16.0", label: "TypeSafe Jev 1.16.0 LTS（仅决策槽位）", capabilities: [] },
+        { id: "jev-1.14.0", label: "TypeSafe Jev 1.14.0（仅决策槽位）", capabilities: [] },
+        { id: "jev-1.13.0", label: "TypeSafe Jev 1.13.0（仅决策槽位）", capabilities: [] },
+      ],
     },
     {
       id: "openai",
@@ -944,7 +950,7 @@ function stripGptSovitsSuffix(pathname) {
 function summarizeMatchedVendor(vendor, region) {
   const regionText = region?.label ? ` · ${region.label}` : "";
   if (vendor.legacy_protocol === "typesafe") {
-    return `已识别：${vendor.name}${regionText}（保存与刷新不自动发请求；手动测试连接会发 1 次最小决策请求）`;
+    return `已识别：${vendor.name}${regionText}（保存后和刷新时各发 1 次免费只读请求，手动测试连接会发 1 次最小决策请求，可能产生极少量费用）`;
   }
   if (
     vendor.legacy_protocol === "doubao_ws"

@@ -551,12 +551,18 @@ fn typesafe_jev_url_normalization_models_listing_and_model_validation() {
         "https://api.typesafe.ai/v1/models"
     );
 
-    // 未填密钥时：TypeSafe 返回 jev-latest，OpenRouter 返回 typesafe/jev-*
+    // 未填密钥时，TypeSafe 返回完整的官方决策预设。
     let ts_list = list_jev_models("https://api.typesafe.ai/v1/models", None);
     assert_eq!(ts_list["ok"], true);
     assert_eq!(
         ts_list["models"],
-        serde_json::json!([crate::settings::DEFAULT_TYPESAFE_JEV_MODEL])
+        serde_json::json!([
+            "jev-latest",
+            "jev-preview",
+            "jev-1.16.0",
+            "jev-1.14.0",
+            "jev-1.13.0"
+        ])
     );
 
     // TypeSafe 不应作为语音识别 / 语音合成网关放行
