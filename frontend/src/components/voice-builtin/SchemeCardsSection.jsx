@@ -601,7 +601,7 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
             : isDownloading
               ? "下载中…"
               : isBusy
-                ? "套用中…"
+                ? "使用中…"
                 : info.missingSlots.length > 0
                   ? "补配置并使用"
                   : info.missingLocal.length > 0

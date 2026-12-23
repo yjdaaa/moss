@@ -393,7 +393,7 @@
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: var(--ob-radius-card);
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line);
   background: var(--ob-raise);
   color: var(--ob-ink);
@@ -1395,7 +1395,7 @@
   gap: 8px;
   width: 100%;
   padding: 9px 12px;
-  border-radius: var(--ob-radius-card);
+  border-radius: var(--ob-radius-control);
   border: 1px solid rgba(154, 140, 255, 0.34);
   background: linear-gradient(90deg, rgba(139, 123, 255, 0.12), rgba(139, 123, 255, 0.045));
   color: #eae7ff;

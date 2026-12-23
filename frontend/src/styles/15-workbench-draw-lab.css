@@ -361,7 +361,7 @@ button.conn-pill:hover {
   align-items: stretch;
   gap: 6px;
   padding: 10px 12px;
-  border-radius: var(--ob-radius-card);
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line);
   background: var(--ob-well);
   color: var(--ob-ink-2);

@@ -824,7 +824,7 @@ impl BuiltinVoice {
             CenterError::new(
                 "local_model_in_use",
                 409,
-                "全链路连贯试跑正在运行，请等待试跑结束再删除模型",
+                "正在试跑整个流程，请等待试跑结束再删除模型",
             )
         })?;
         // 锁序：chain_test_lock -> lifecycle，避免服务启动尚未写完 worker 槽位时并发删掉加载中的模型/引擎。

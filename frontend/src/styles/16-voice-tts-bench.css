@@ -205,7 +205,7 @@
   text-align: left;
   cursor: pointer;
   padding: 9px 11px;
-  border-radius: var(--ob-radius-card);
+  border-radius: var(--ob-radius-control);
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--ob-line-2, rgba(255, 255, 255, 0.1));
   color: inherit;
@@ -538,7 +538,7 @@
   overflow: hidden;
   padding: 11px 13px;
   gap: 6px;
-  border-radius: var(--ob-radius-card);
+  border-radius: var(--ob-radius-control);
   background: var(--ob-panel);
   transition: border-color 0.2s ease, background 0.2s ease;
 }

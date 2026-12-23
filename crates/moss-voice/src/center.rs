@@ -360,7 +360,7 @@ impl VoiceCenter {
             VoiceMode::Builtin => "MOSS 内置服务",
         };
         let mut changes = vec![format!(
-            "语音链路：{} → {}",
+            "运行方式：{} → {}",
             label(voice.mode),
             label(target)
         )];
@@ -597,7 +597,7 @@ mod tests {
         assert!(center.mode_changes(VoiceMode::Official).unwrap().is_empty());
         let changes = center.mode_changes(VoiceMode::Builtin).unwrap();
         assert!(
-            changes[0].contains("官方小智 → MOSS 内置服务"),
+            changes[0].contains("运行方式：官方小智 → MOSS 内置服务"),
             "{changes:?}"
         );
         assert!(
@@ -634,7 +634,7 @@ mod tests {
 
         let changes = center.mode_changes(VoiceMode::Official).unwrap();
         assert!(
-            changes[0].contains("MOSS 内置服务 → 官方小智"),
+            changes[0].contains("运行方式：MOSS 内置服务 → 官方小智"),
             "{changes:?}"
         );
         assert!(

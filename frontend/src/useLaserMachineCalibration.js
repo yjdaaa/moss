@@ -261,7 +261,7 @@ export function useLaserMachineCalibration(target) {
       }
       const ok = await showConfirm(
         `把当前${kindLabel}设置存进材料库「${materialLayer.label}」？\n以后选这个材料会自动带出；双向扫描偏移与机器加速度跟机器走，不随材料保存。`,
-        { title: "保存到材料库", confirmText: "保存", cancelText: "取消" },
+        { title: "保存到材料库", confirmText: "保存到材料库", cancelText: "取消" },
       );
       if (!ok) return false;
       const res = await postJson("/api/material-lab/manage", materialLayerSaveRequest(materialLayer, payload));

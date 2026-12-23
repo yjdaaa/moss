@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 切换运行方式与试跑提示改用现在的按钮名，卡内小格圆角统一为 8px（n247、r132）
+
+- **现象**：切换确认框仍写“语音链路”，试跑失败提示仍指向已改名的「录真话测」。部分选项和列表小格用 12px 圆角，比外层 8px 面板还圆。摄像头「保存」没写保存什么。
+- **根因与修复**：前两批只改了前端。现在后端提示直接写「运行方式」「试跑整个流程」「其他测试 → 用麦克风试跑」，前端的旧名替换删除。运行方式、对话流程、厂商、唤醒词等 18 处小格、选项与折叠按钮改用 `--ob-radius-control`。按钮改为「保存图片」「保存到材料库」「使用中…」。接口字段、错误码、安全门禁与审批未改，0 新增 `backdrop-filter`。
+- **验证**：`verify.mjs --finish` 一次全绿（**244.0s**：clippy/nextest **2,642/2,642**/脚本 **186/186**/ESLint 0 错/前端单测 **840/840**/浏览器 **27/27**（92.2s）/构建 2.5s/快更 28.3s，签后 `moss-desktop` SHA-256 `ea3d82be…`）。真实小智、摄像头与 Windows 界面未测（`unverified`）。
+- **关联**：`center.rs::mode_changes`、`chain_test.rs`、`builtin/models.rs`、`pipelineTest.js`、`SchemeCardsSection.jsx`、`CameraPage.jsx`、`useLaserMachineCalibration.js`、`frontend/src/styles/`。
+
 ### 全站说明、正文和圆角收成两套令牌（r132）
 
 - **现象**：说明文字从 10px 到 11.5px 不等，还夹着 12.5、13.5、14.5 半像素。卡片、弹窗、按钮和输入框的圆角从 5px 散到 22px，同一类控件对不齐。

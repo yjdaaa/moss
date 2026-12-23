@@ -1703,7 +1703,7 @@ export function CameraPage({
                 type="button"
                 className="camera-icon-btn camera-tool-chip"
                 id="camera-download-btn"
-                aria-label="保存当前照片"
+                aria-label="保存图片"
                 title={
                   !hasExportableFrame
                     ? (isUsbSource ? "请先开始预览" : isMjpegSource ? "请先连接视频流" : "请先抓拍一张画面")
@@ -1713,7 +1713,7 @@ export function CameraPage({
                 onClick={() => void handleDownloadFrame()}
               >
                 <Download size={14} aria-hidden="true" />
-                <span>保存</span>
+                <span>保存图片</span>
               </button>
               {onNavigate && (
                 <button

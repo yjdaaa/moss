@@ -17,7 +17,7 @@ impl BuiltinVoice {
             return Err(CenterError::new(
                 "chain_test_busy",
                 409,
-                "全链路连贯试跑正在进行中，请等待当前试跑完成",
+                "正在试跑整个流程，请等待当前试跑完成",
             ));
         };
 
@@ -328,7 +328,7 @@ impl BuiltinVoice {
                         None,
                         &steps,
                         format!(
-                            "无法生成免麦测试人声（{err_msg}）；请先配置好语音合成，或直接点旁边「录真话测」用麦克风测试前四步"
+                            "无法生成免麦测试人声（{err_msg}）；请先配置好语音合成，或直接点「其他测试 → 用麦克风试跑」测试前四步"
                         ),
                     ));
                 }
@@ -1408,7 +1408,7 @@ impl BuiltinVoice {
             Some(reply_text),
             Some(reply_audio_url),
             &steps,
-            format!("五步全链路连贯试跑通过（总耗时 {total_ms} ms），可点击下方按钮试听合成回复"),
+            format!("五步流程全部试跑通过（总耗时 {total_ms} ms），可点击下方按钮试听合成回复"),
         );
         if let Some(obj) = response.as_object_mut() {
             obj.insert("first_audio_ms".into(), serde_json::json!(first_audio_ms));

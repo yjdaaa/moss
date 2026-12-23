@@ -2056,7 +2056,7 @@ test("整链连贯测试视图与麦克风单声道 WAV 打包编码（2026-11-1
     recognized_text: "你好",
     reply_text: "我在待命。",
     reply_audio_data_url: "data:audio/wav;base64,BB==",
-    detail: "五步全链路连贯试跑通过（总耗时 1420 ms）",
+    detail: "五步流程全部试跑通过（总耗时 1420 ms）",
     steps: {
       vad: { ok: true, skipped: false, detail: "内置能量判停：检出语音 240→1200 ms" },
       asr: { ok: true, skipped: false, detail: "本地 SenseVoice → “你好”（180 ms）" },
@@ -4563,13 +4563,12 @@ test("换成推荐模型：先看能不能用再看是否已选，已生效 / �
   assert.equal(builtinSourceSwitchPatch(colab, "asr", "local:qwen3_asr_0_6b").asr, true);
 });
 
-test("试跑失败提示：保留后端原因，旧按钮「录真话测」换成现在的入口", async () => {
+test("试跑失败提示：后端原因原样展示", async () => {
   const { chainTestPipelineView } = await import("../src/voiceState.js");
-  const raw = "无法生成免麦测试人声（密钥无效）；请先配置好语音合成，或直接点旁边「录真话测」用麦克风测试前四步";
-  const expected = "无法生成免麦测试人声（密钥无效）；请先配置好语音合成，或直接点「其他测试 → 用麦克风试跑」测试前四步";
-  assert.equal(chainTestPipelineView({ ok: false, detail: raw, steps: { tts: { ok: false, detail: raw } } }).summary.text, expected);
-  assert.equal(chainTestPipelineView({ ok: false, steps: { tts: { ok: false, detail: raw } } }).results.tts.detail, expected);
-  assert.equal(chainTestPipelineView(null, new Error(raw)).summary.text, `整个流程试跑失败：${expected}`);
+  const raw = "无法生成免麦测试人声（密钥无效）；请先配置好语音合成，或直接点「其他测试 → 用麦克风试跑」测试前四步";
+  assert.equal(chainTestPipelineView({ ok: false, detail: raw, steps: { tts: { ok: false, detail: raw } } }).summary.text, raw);
+  assert.equal(chainTestPipelineView({ ok: false, steps: { tts: { ok: false, detail: raw } } }).results.tts.detail, raw);
+  assert.equal(chainTestPipelineView(null, new Error(raw)).summary.text, `整个流程试跑失败：${raw}`);
 });
 
 test("立即结束测试：成功后本地立刻摘掉目标设备的锁定标记，其他设备不动", async () => {

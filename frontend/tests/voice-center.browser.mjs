@@ -384,7 +384,7 @@ try {
       }
       return voiceStatus({ reconnected });
     },
-    voice_mode_changes: ({ mode }) => ({ changes: [`语音链路：${state.mode} → ${mode}`] }),
+    voice_mode_changes: ({ mode }) => ({ changes: [`运行方式：${state.mode} → ${mode}`] }),
     voice_set_mode: ({ mode }) => {
       state.mode = mode;
       state.builtin.link_mode = mode;
@@ -524,7 +524,7 @@ try {
             llm: { ok: true, skipped: false, elapsed_ms: 560, detail: "通过" },
             tts: { ok: true, skipped: false, elapsed_ms: 310, detail: "通过" },
           },
-          detail: "五步全链路连贯试跑通过",
+          detail: "五步流程全部试跑通过",
         };
       }
       return section === "local_tts"

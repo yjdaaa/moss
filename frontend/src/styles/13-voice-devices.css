@@ -514,7 +514,7 @@
 .wakeword-presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .wakeword-preset {
   display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding: 12px 14px;
-  border: 1px solid var(--ob-line-2); border-radius: var(--ob-radius-card); background: var(--ob-raise); color: var(--ob-ink);
+  border: 1px solid var(--ob-line-2); border-radius: var(--ob-radius-control); background: var(--ob-raise); color: var(--ob-ink);
   font: inherit; text-align: left; cursor: pointer; transition: border-color 0.15s, background 0.15s;
 }
 .wakeword-preset strong { font-size: var(--ob-text-body); }
@@ -539,11 +539,11 @@
 .wakeword-tip { padding: 10px 12px; border-left: 2px solid var(--ob-accent); border-radius: 0 var(--ob-radius-control) var(--ob-radius-control) 0; background: rgba(255, 255, 255, 0.02); }
 .wakeword-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .wakeword-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
-.wakeword-empty { padding: 14px; border: 1px dashed var(--ob-line-2); border-radius: var(--ob-radius-card); text-align: center; }
+.wakeword-empty { padding: 14px; border: 1px dashed var(--ob-line-2); border-radius: var(--ob-radius-control); text-align: center; }
 .wakeword-devices { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .wakeword-device {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
-  padding: 12px 14px; border: 1px solid var(--ob-line); border-radius: var(--ob-radius-card); background: var(--ob-raise);
+  padding: 12px 14px; border: 1px solid var(--ob-line); border-radius: var(--ob-radius-control); background: var(--ob-raise);
 }
 /* n70 推送时一并刷入全屏画风 */
 .wakeword-screen-pack { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0 10px; font-size: var(--ob-text-sub); color: var(--ob-ink); cursor: pointer; }
@@ -564,7 +564,7 @@
 .firmware-card ul { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .firmware-card li {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px;
-  border: 1px solid var(--ob-line); border-radius: var(--ob-radius-card); background: var(--ob-raise); font-size: var(--ob-text-sub); color: var(--ob-ink-2);
+  border: 1px solid var(--ob-line); border-radius: var(--ob-radius-control); background: var(--ob-raise); font-size: var(--ob-text-sub); color: var(--ob-ink-2);
 }
 .firmware-card li > .btn, .firmware-card li > select { margin-left: auto; }
 .firmware-card li > select + .btn { margin-left: 0; }
@@ -765,7 +765,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 10px 14px;
-  border-radius: var(--ob-radius-card);
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line);
   background: var(--ob-raise);
 }

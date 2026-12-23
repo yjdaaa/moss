@@ -145,17 +145,12 @@ export function encodeMonoWavDataUrl(floatSamples, sampleRate = 16000) {
   return `data:audio/wav;base64,${b64}`;
 }
 
-/** 后端失败原因里还写着旧按钮名「录真话测」，展示时换成现在的入口，其余原文保留。 */
-function currentTestEntry(text) {
-  return text.replace(/(?:旁边)?「录真话测」(?:用麦克风)?/g, "「其他测试 → 用麦克风试跑」");
-}
-
 /**
  * 把后端 `voice_builtin_models_test("chain", ...)` 的整链连贯测试返回转换为顶部 5 栏结果视图与接力摘要。
  */
 export function chainTestPipelineView(result, error, errorText = (e) => String(e?.message || e || "连贯测试失败")) {
   if (error) {
-    const msg = currentTestEntry(String(errorText(error)));
+    const msg = String(errorText(error));
     return {
       running: false,
       mode: "chain",
@@ -172,11 +167,11 @@ export function chainTestPipelineView(result, error, errorText = (e) => String(e
     results[key] = {
       ok: Boolean(s.ok),
       skipped: Boolean(s.skipped),
-      detail: currentTestEntry(String(s.detail || (s.ok ? "通过" : "未通过"))),
+      detail: String(s.detail || (s.ok ? "通过" : "未通过")),
     };
   }
   const ok = Boolean(result?.ok);
-  const summaryText = currentTestEntry(String(result?.detail || "").trim())
+  const summaryText = String(result?.detail || "").trim()
     || (ok ? "五步流程全部试跑通过" : "整个流程没有全部通过，请查看上方红叉环节");
   const rawFirstAudioMs = result?.first_audio_ms;
   const firstAudioMs =

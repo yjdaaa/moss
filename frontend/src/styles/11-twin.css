@@ -653,7 +653,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 8px 10px;
-  border-radius: var(--ob-radius-card);
+  border-radius: var(--ob-radius-control);
   background: rgba(12, 12, 20, 0.38);
   border: 1px solid var(--ob-line);
 }
