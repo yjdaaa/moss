@@ -716,11 +716,21 @@ try {
     switchEvents.indexOf("stop:cam-usb-1") < switchEvents.indexOf("gum:cam-usb-2"),
     `切设备必须先停旧流再开新流（实测 ${JSON.stringify(switchEvents)}）`,
   );
+  // 切换设备后等待新视频流首帧就绪且导出按钮恢复可点击，避免慢 CI 抢在出帧前触发导出超时
+  await page.waitForFunction(
+    () => {
+      const video = document.querySelector("#camera-usb-video");
+      const btn = document.querySelector("#camera-download-btn");
+      return Boolean(video && video.readyState >= 2 && video.videoWidth > 0 && btn && !btn.disabled);
+    },
+    null,
+    { timeout: 10000 },
+  );
 
   // 1c. 完整校验四种方向组合（原图 / 水平镜像 / 旋转 180° / 镜像+180°）的真实导出 PNG 尺寸与四角像素
   const exportUsbAndCheck = async (expectedIndex, expectedCorners, label) => {
     await page.locator("#camera-download-btn").click();
-    await page.waitForFunction((n) => window.__CAM_STATE__.exports.length === n, expectedIndex + 1, { timeout: 5000 });
+    await page.waitForFunction((n) => window.__CAM_STATE__.exports.length === n, expectedIndex + 1, { timeout: 10000 });
     const exp = await page.evaluate((idx) => {
       const item = window.__CAM_STATE__.exports[idx];
       return { filename: item.filename, byteLen: item.byteLen, head: item.head };

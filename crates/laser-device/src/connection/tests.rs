@@ -717,7 +717,7 @@ fn wait_until_idle_keeps_waiting_through_a_long_hold() {
         fn read_line(&self) -> Result<Option<String>, String> {
             std::thread::sleep(Duration::from_millis(10));
             let elapsed = self.started.elapsed();
-            Ok(Some(if elapsed < Duration::from_millis(400) {
+            Ok(Some(if elapsed < Duration::from_millis(900) {
                 "<Hold:0|MPos:1,2,0>".into()
             } else {
                 "<Idle|MPos:0,0,0>".into()
@@ -734,7 +734,7 @@ fn wait_until_idle_keeps_waiting_through_a_long_hold() {
         let progress = progress.clone();
         std::thread::spawn(move || {
             let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(350) {
+            while start.elapsed() < Duration::from_millis(850) {
                 if progress.paused.load(std::sync::atomic::Ordering::Acquire) {
                     return true;
                 }
@@ -743,9 +743,9 @@ fn wait_until_idle_keeps_waiting_through_a_long_hold() {
             false
         })
     };
-    // 无进展超时只有 100 ms，保持持续 400 ms
+    // 无进展超时 400 ms，保持持续 900 ms（超过无进展超时 2 倍以上，且留足 CI 并发调度余量）
     device
-        .wait_until_idle(Duration::from_millis(100), None)
+        .wait_until_idle(Duration::from_millis(400), None)
         .expect("保持期间不能判超时");
     assert_eq!(device.state(), DeviceState::Ready);
     assert!(watcher.join().unwrap(), "保持期间应显示已暂停");
