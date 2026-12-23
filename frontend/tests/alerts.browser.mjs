@@ -347,12 +347,24 @@ try {
     `延迟挂载的完成提示进度条应跳过已等待秒数（animationDelay=${lateMountDelaySec}s）`,
   );
   const lateShownClock = await page.evaluate(() => Date.now());
-  await advanceClock(3_000);
-  assert.equal(await doneAlert.count(), 1, "剩余时长未到点前延迟挂载提示仍在");
-  await advanceClock(2_500);
+  // 慢 CI 上等待挂载期间真实时钟也在走，按实际剩余时长切分到期前/到期后推进，避免在允许范围内误推过 expiresAt
+  const remainingMs = Math.max(1_000, Math.round((8 + lateMountDelaySec) * 1000));
+  const beforeExpireStepMs = Math.min(3_000, Math.max(400, remainingMs - 1_200));
+  await advanceClock(beforeExpireStepMs);
+  assert.equal(
+    await doneAlert.count(),
+    1,
+    `剩余时长未到点前延迟挂载提示仍在（animationDelay=${lateMountDelaySec}s, step=${beforeExpireStepMs}ms）`,
+  );
+  const elapsedBeforeDetach = (await page.evaluate(() => Date.now())) - lateShownClock;
+  const afterExpireStepMs = Math.max(400, remainingMs - elapsedBeforeDetach + 500);
+  await advanceClock(afterExpireStepMs);
   await doneAlert.waitFor({ state: "detached", timeout: 2_000 });
   const lateElapsedClock = (await page.evaluate(() => Date.now())) - lateShownClock;
-  assert.ok(lateElapsedClock < 6_800, "延迟挂载的完成提示按原 expiresAt 到点消失，不会再多留整 8 秒");
+  assert.ok(
+    lateElapsedClock < 6_800,
+    `延迟挂载的完成提示按原 expiresAt 到点消失，不会再多留整 8 秒（elapsed=${lateElapsedClock}ms）`,
+  );
 
   // 6. 雕刻异常停止：红色 role=alert、粘住；Esc 关掉后同一件事不再弹
   state.jobs = [{ job_id: "job-2", workflow_id: "wf-2", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 10, total_lines: 100, elapsed_ms: 5_000 }];

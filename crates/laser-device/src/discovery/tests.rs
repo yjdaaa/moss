@@ -222,11 +222,11 @@ fn wait_until_idle_extends_deadline_while_axes_actively_progress() {
         }
         fn read_line(&self) -> Result<Option<String>, String> {
             let idx = self.step.fetch_add(1, Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(35));
-            if idx < 6 {
+            std::thread::sleep(Duration::from_millis(70));
+            if idx < 7 {
                 Ok(Some(format!("<Run|MPos:{idx}.500,0.000,0.000>")))
             } else {
-                Ok(Some("<Idle|MPos:6.000,0.000,0.000>".into()))
+                Ok(Some("<Idle|MPos:7.000,0.000,0.000>".into()))
             }
         }
     }
@@ -234,11 +234,11 @@ fn wait_until_idle_extends_deadline_while_axes_actively_progress() {
         step: std::sync::atomic::AtomicUsize::new(0),
     });
     device.state = DeviceState::Ready;
-    // 单段无进展超时仅 90ms，但总耗时约 245ms：因 MPos 每帧都在前进，不应中途误超时
+    // 单段无进展超时 350ms，总耗时约 630ms（含首帧建基线余量）：因 MPos 每帧都在前进，不应中途误超时
     device
-        .wait_until_idle(Duration::from_millis(90), None)
+        .wait_until_idle(Duration::from_millis(350), None)
         .expect("轴坐标持续前进时不应在无进展时限处误判超时");
-    assert_eq!(device.last_mpos, Some((6.0, 0.0, 0.0)));
+    assert_eq!(device.last_mpos, Some((7.0, 0.0, 0.0)));
 }
 
 #[test]
