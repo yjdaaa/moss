@@ -24,6 +24,8 @@
     min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
+    /* 禁用滚动锚定：工作台卡片挂载后由 ResizeObserver 贴合行高，Chromium 默认锚定会静默漂移刚恢复的历史滚位。 */
+    overflow-anchor: none;
     scroll-padding-top: calc(var(--ob-top-h, 64px) + 12px);
   }
   .ob-main:has(.ob-top--compact) {

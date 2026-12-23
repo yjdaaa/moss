@@ -4213,20 +4213,37 @@ fn voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_
             }
             // 每帧先确认抓拍线程已实际消费（防止单槽 latest_frame 覆盖竞态），再按确定性间隔推下一帧：
             // seq=2: 候选 #1(f1) 消费完毕后立即推 seq=3 过密帧(f_decoy << 120ms 必被跳过)；
-            // seq=3 跳过后睡 160ms -> seq=4 候选 #2(f2 最清晰，距 f1 >= 160ms)；
-            // seq=4 消费后睡 160ms -> seq=5 候选 #3(f3，距 f2 >= 160ms 且总耗时 < 600ms 宽限窗)
-            let schedule: &[(&Vec<u8>, u64, u64)] =
-                &[(&f1, 2, 0), (&f_decoy, 3, 160), (&f2, 4, 160), (&f3, 5, 0)];
-            for (frame, target_seq, sleep_ms) in schedule {
-                if stop_bg.load(Ordering::Acquire)
-                    || !send_part(&mut sock, frame)
-                    || !wait_consumed_seq(*target_seq)
-                {
-                    return;
-                }
-                if *sleep_ms > 0 {
-                    std::thread::sleep(Duration::from_millis(*sleep_ms));
-                }
+            // seq=3 跳过后补齐至距 f1 消费满 130ms -> seq=4 候选 #2(f2 最清晰，距 f1 >= 130ms)；
+            // seq=4 消费后睡 130ms -> seq=5 候选 #3(f3，距 f2 >= 130ms，总耗时 ~270ms 留足 600ms 宽限窗余量)
+            if stop_bg.load(Ordering::Acquire)
+                || !send_part(&mut sock, &f1)
+                || !wait_consumed_seq(2)
+            {
+                return;
+            }
+            let f1_consumed_at = Instant::now();
+            if stop_bg.load(Ordering::Acquire)
+                || !send_part(&mut sock, &f_decoy)
+                || !wait_consumed_seq(3)
+            {
+                return;
+            }
+            let wait_for_f2 = Duration::from_millis(130).saturating_sub(f1_consumed_at.elapsed());
+            if !wait_for_f2.is_zero() {
+                std::thread::sleep(wait_for_f2);
+            }
+            if stop_bg.load(Ordering::Acquire)
+                || !send_part(&mut sock, &f2)
+                || !wait_consumed_seq(4)
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(130));
+            if stop_bg.load(Ordering::Acquire)
+                || !send_part(&mut sock, &f3)
+                || !wait_consumed_seq(5)
+            {
+                return;
             }
             while !release_slow_bg.load(Ordering::Acquire) && !stop_bg.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(5));

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 禁用桌面主区滚动锚定，修复 Chromium/Edge 后退工作台滚位漂移
+
+- **现象**：桌面端（≥ 901px）在 Chromium / Edge / WebView2 下从工作台切去子页再后退时，刚恢复的 `.ob-main` 滚位会被拉偏（例如 `100` 漂移到 `38`），同步触发 `shell-chrome.browser.mjs` 失败。
+- **根因与修复**：`WorkbenchPage` 重挂载后 `WorkbenchCanvas` 卡片经 `ResizeObserver` 贴合行高，Chromium 默认 `overflow-anchor: auto` 将重排位移反向叠加到已恢复的 `.ob-main.scrollTop`；在 `frontend/src/styles/06-shell.css` 给桌面 `.ob-main` 显式加 `overflow-anchor: none`（不改动子容器滚动逻辑），并放宽 `laser-api` 摄像头 3 帧采样测试在 600ms 窗口内的调度余量。
+- **验证**：`eslint` 0 错、前端单测 824/824、前端构建 15.01s、`shell-chrome.browser.mjs` 3/3 连续通过、`cargo clippy -p laser-api --all-targets -- -D warnings` 0 警告、`voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_frames` 1/1 通过；全量工作区与五端构建交 GitHub Actions 复验（本机桌面二进制未快更）。
+- **关联**：`frontend/src/styles/06-shell.css`（`.ob-main`）、`crates/laser-api/src/tests/camera.rs`（`voice_snapshot_reusing_desktop_stream_selects_sharpest_of_three_spaced_fresh_frames`）。
+
 ### 第 2 批全厂商模型真测收官：接通语音 4 槽真测与 TTS 试听、清理旧探针自动重试并去重视觉测试按钮（n245 / r129）
 
 - **现象**：第 1 批语音 4 槽仍停在账号检查，豆包/Edge/GPT-SoVITS 无法一键真测；旧语音探针未关底层自动重试、合成探针格式与正式 WAV 不一致；`OpenAiAsr` 会把中转站返回的 HTML 网页当成识别文字通过；云端专用视觉卡片出现上下两个重复测试按钮。
