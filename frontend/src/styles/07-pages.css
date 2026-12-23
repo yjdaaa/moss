@@ -42,18 +42,18 @@
   place-items: center;
   width: 22px;
   height: 22px;
-  border-radius: 7px;
+  border-radius: var(--ob-radius-control);
   background: var(--ob-grad);
   color: #fff;
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   box-shadow: 0 4px 14px -2px rgba(124, 108, 255, 0.7);
 }
 .ob-k {
   margin-left: auto;
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   letter-spacing: 2px;
   color: var(--ob-ink-3);
 }
@@ -109,7 +109,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  border-radius: 14px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid var(--ob-line) !important;
   background:
     radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px) 0 0 / 16px 16px,
@@ -122,7 +122,7 @@
   margin-top: auto;
   background: var(--ob-well);
   border: 1px solid var(--ob-line);
-  border-radius: 14px;
+  border-radius: var(--ob-radius-card);
   box-shadow: none;
 }
 .ob-rail .bottom-drawer {
@@ -146,9 +146,9 @@
   gap: 4px;
 }
 .ob-rail .drawer-tab {
-  border-radius: 7px;
+  border-radius: var(--ob-radius-control);
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .ob-rail .drawer-tab.active {
   background: var(--ob-raise-2);
@@ -177,10 +177,10 @@
 input:not([type]) {
   background: var(--ob-well) !important;
   border: 1px solid var(--ob-line-2) !important;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   color: var(--ob-ink) !important;
   padding: 8px 12px;
-  font-size: 13.5px;
+  font-size: var(--ob-text-body);
   line-height: 20px;
   outline: none;
 }
@@ -265,7 +265,7 @@ input:not([type]):focus {
 .ob-draw-page .control-panel label {
   margin-bottom: 0;
   color: var(--ob-ink-2);
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   font-weight: 500;
 }
 .ob-draw-page .control-panel label.checkbox-row {
@@ -275,7 +275,7 @@ input:not([type]):focus {
   gap: 8px;
   margin-top: 4px;
   padding: 6px 10px;
-  border-radius: 9px;
+  border-radius: var(--ob-radius-control);
   background: rgba(139, 123, 255, 0.06);
   border: 1px solid rgba(139, 123, 255, 0.18);
   cursor: pointer;
@@ -300,9 +300,9 @@ input:not([type]):focus {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-radius: 11px;
+  border-radius: var(--ob-radius-control);
   padding: 8px 15px;
-  font-size: 13.5px;
+  font-size: var(--ob-text-body);
   line-height: 20px;
   font-weight: 600;
   cursor: pointer;
@@ -329,7 +329,7 @@ input:not([type]):focus {
   gap: 10px 14px;
 }
 .ob-toolbar-info {
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   color: var(--ob-ink-3);
   min-width: 0;
   overflow-wrap: anywhere;
@@ -372,7 +372,7 @@ input:not([type]):focus {
 .ob-tbl {
   overflow: auto;
   border: 1px solid var(--ob-line);
-  border-radius: 14px;
+  border-radius: var(--ob-radius-card);
   background: var(--ob-well);
 }
 .ob-mtbl {
@@ -382,7 +382,7 @@ input:not([type]):focus {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
 }
 .ob-tbl thead th {
   position: sticky;
@@ -392,7 +392,7 @@ input:not([type]):focus {
   background: linear-gradient(180deg, rgba(22, 22, 32, 0.95), rgba(16, 16, 24, 0.93));
   color: #e9e9ef;
   text-align: left;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 700;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -432,7 +432,7 @@ input:not([type]):focus {
   font-weight: 600;
 }
 .ob-sub {
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3);
   margin-top: 2px;
 }
@@ -447,7 +447,7 @@ input:not([type]):focus {
   color: var(--ob-ink-2);
   border-radius: 999px;
   padding: 3px 10px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-family: var(--ob-mono);
   cursor: pointer;
   transition: border-color 0.2s, color 0.2s;

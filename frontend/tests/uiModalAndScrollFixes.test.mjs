@@ -561,8 +561,8 @@ test("全站基础控件等高对齐与「对话记录与排障」样式回归�
   assert.match(css, /\.btn\s*\{[^}]*line-height:\s*20px;[^}]*padding:\s*8px 15px;/s, "标准 .btn 应为 38px 盒高");
   assert.match(
     css,
-    /select,\s*select\.text-input,\s*\.select-input\s*\{[^}]*padding:\s*8px 34px 8px 12px;\s*font-size:\s*13\.5px;\s*font-weight:\s*500;\s*line-height:\s*20px;/s,
-    "标准 select 应与 .btn / input 同为 38px，且 padding 不加 !important 避免压死紧凑下拉框",
+    /select,\s*select\.text-input,\s*\.select-input\s*\{[^}]*padding:\s*8px 34px 8px 12px;\s*font-size:\s*var\(--ob-text-body\);\s*font-weight:\s*500;\s*line-height:\s*20px;/s,
+    "标准 select 应与 .btn / input 同为 38px，字号为正文 14px（--ob-text-body），且 padding 不加 !important 避免压死紧凑下拉框",
   );
   assert.match(css, /\.btn-icon\s*\{[^}]*width:\s*38px;[^}]*height:\s*38px;[^}]*padding:\s*0;/s, "纯图标按钮应使用低权重 .btn-icon");
   assert.match(css, /\.camera-banner\s*\{[^}]*flex-direction:\s*row;/s, ".camera-banner 须显式横排以免被 .ob-card 覆盖为纵排");

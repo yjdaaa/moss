@@ -275,3 +275,10 @@
 - **「AI 任务记录」分组（`#voice-group-ai-records`，默认收起，r109 二期）**：挂载只读卡片 `components/ai/AiTaskRecordsCard.jsx`（`#ai-task-records`，纯逻辑在 `src/aiCenterState.js`）：
   - 每次分组展开或页面重新可见（`useVoiceSurfaceVisible()`）时拉取 `POST /api/workflow {action:"recent"}`（经 `isAiOrigin` 过滤出 `voice` / `mcp_bridge` / `gateway` 等 AI 来源任务，排除手工工作台/画板任务），桌面会话下（`hasDesktopSession()`）同时拉取 `GET /v1/approvals?status=all`（最多最近 50 条，复用 `approvalHistoryStatus` / `approvalOutcomeReason` / `approvalListSummary`）；非桌面端跳过审批接口并说明“审批记录仅在电脑端桌面窗口可见”。
   - 提供类型切换（`#ai-records-tab-all` / `#ai-records-tab-workflows` / `#ai-records-tab-approvals`）、按 AI 来源筛选（`#ai-records-source`）与手动刷新（`#ai-records-refresh`），**严格只读**，不在此提供批准、拒绝或发送按钮（所有安全操作仍留在全局审批卡与原页面）。
+
+## 13. 全站字号阶梯与圆角令牌（2026-12-23，融合技术书 r132）
+
+- 令牌定义在 `src/styles/01-base.css` 的 `:root`：`--ob-text-caption` 12px（小说明、辅助标签、图注、次要提示），`--ob-text-sub` 13px（状态行、副标题、中等说明、紧凑按钮与列表），`--ob-text-body` 14px（正文、标准表单与说明）。大于 14px 的页面主标题、卡片大标题和指标数字不进这三档。
+- 圆角：`--ob-radius-card` 12px，用于卡片、弹窗、抽屉、面板和大容器；既有 `--ob-radius` 指向它。`--ob-radius-control` 8px，用于按钮、输入框、下拉框、卡内小格、提示条和模型行。胶囊（`999px` / `9999px`）、正圆与开关滑块（`50%`）、进度条细轨和小勾选框（`2px` / `3px` / `4px`）保持原样。
+- 标准按钮、输入框和下拉框使用正文 14px 与控件圆角 8px。下拉框内边距仍是 `8px 34px 8px 12px`、字重 500、行高 20px，框高保持 38px。画板状态条仍是 13px。内边距、高度和间距不随字号一起改。
+- 静态门禁 `tests/designTokens.test.mjs` 扫描 `src/styles/*.css` 与 JSX：CSS 看 `font-size`（含 `font:` 简写中的字号）和 `border-radius`，JSX 同时校验 `fontSize` 与 `borderRadius`。禁止 `10.5` / `11.5` / `12.5` / `13.5` / `14.5` 这类半像素，也禁止小于 12px 的可读文字（15px 及以上的标题和指标保留）。圆角只允许 `var(--ob-radius)`、`var(--ob-radius-card)`、`var(--ob-radius-control)`、`12px`、`8px`、`999px`、`9999px`、`50%`、`0` / `0px`、`inherit` 和 `2–4px`。

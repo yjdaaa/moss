@@ -61,7 +61,7 @@ export function WorkbenchTextTool({
           </label>
           <span
             id="wb-text-count"
-            style={{ fontSize: "11px", fontFamily: "var(--font-mono)", color: stats.chars > WORKBENCH_TEXT_MAX_CHARS - 8 ? "var(--gold)" : "var(--ink-dim)" }}
+            style={{ fontSize: "var(--ob-text-caption)", fontFamily: "var(--font-mono)", color: stats.chars > WORKBENCH_TEXT_MAX_CHARS - 8 ? "var(--gold)" : "var(--ink-dim)" }}
           >
             {stats.chars} / {WORKBENCH_TEXT_MAX_CHARS} 字 · {Math.max(stats.lines, 1)} / {WORKBENCH_TEXT_MAX_LINES} 行
           </span>

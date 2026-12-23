@@ -4,7 +4,7 @@
   min-width: 0; max-width: 100%;
   padding: 3px 4px 3px 12px; border-radius: 999px;
   border: 1px solid rgba(251, 191, 36, 0.4); background: rgba(251, 191, 36, 0.1);
-  font-size: 12px; color: var(--ob-ink); white-space: nowrap;
+  font-size: var(--ob-text-caption); color: var(--ob-ink); white-space: nowrap;
 }
 .app-update-banner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .app-update-banner-text strong { color: var(--gold); font-weight: 600; }
@@ -19,7 +19,7 @@
 .app-update-banner-dismiss:hover { background: rgba(255, 255, 255, 0.08); color: var(--ob-ink); }
 .app-update-install { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .app-update-install .settings-btn { align-self: flex-start; }
-.app-update-progress { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--ink-dim); }
+.app-update-progress { display: flex; flex-direction: column; gap: 6px; font-size: var(--ob-text-caption); color: var(--ink-dim); }
 .app-update-progress[data-phase="error"] { color: var(--danger); }
 .app-update-bar { position: relative; height: 6px; overflow: hidden; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
 .app-update-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--ob-grad); transition: width 0.3s ease; }
@@ -54,14 +54,14 @@
   align-items: center;
   gap: 5px;
   padding: 5px 11px !important;
-  font-size: 12px !important;
+  font-size: var(--ob-text-caption) !important;
 }
 .camera-jump-voice {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   padding: 5px 11px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .camera-banner {
   display: flex;
@@ -83,7 +83,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   color: var(--ob-ink);
 }
 .camera-grid {
@@ -106,7 +106,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line);
   background: var(--ob-well);
 }
@@ -121,11 +121,11 @@
   min-height: 32px;
   padding: 0 5px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--ob-radius-control);
   background: transparent;
   color: var(--ob-ink-2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -154,7 +154,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
 }
 .camera-usb-select {
@@ -185,7 +185,7 @@
   background: var(--ob-well);
   color: var(--ob-ink-2);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   cursor: pointer;
   transition: border-color 0.14s, color 0.14s, background 0.14s;
 }
@@ -203,13 +203,13 @@
   flex-direction: column;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-amber-bd);
   background: var(--ob-amber-bg);
 }
 .camera-usb-note {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   line-height: 1.55;
   color: var(--ob-ink-3);
 }
@@ -225,14 +225,14 @@
   width: 100%;
   min-height: 34px;
   font-family: var(--ob-mono);
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .camera-mjpeg-auth-box {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid var(--ob-line);
   background: var(--ob-well);
 }
@@ -247,7 +247,7 @@
   background: transparent;
   color: var(--ob-ink-2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   cursor: pointer;
 }
@@ -274,7 +274,7 @@
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--ob-line);
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   color: var(--ob-ink);
   cursor: pointer;
 }
@@ -291,7 +291,7 @@
 }
 .camera-section-head h2 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   font-weight: 600;
   color: var(--ob-ink-2);
 }
@@ -322,19 +322,19 @@
 }
 .camera-empty-devices {
   padding: 14px;
-  border-radius: 12px;
+  border-radius: var(--ob-radius-card);
   border: 1px dashed var(--ob-line-2);
   background: var(--ob-well);
 }
 .camera-empty-devices p {
   margin: 0 0 6px;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   font-weight: 500;
   color: var(--ob-ink);
 }
 .camera-empty-devices small {
   display: block;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   line-height: 1.5;
   color: var(--ob-ink-3);
 }
@@ -349,7 +349,7 @@
   gap: 6px;
   width: 100%;
   padding: 11px 13px;
-  border-radius: 12px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid var(--ob-line-2);
   background: var(--ob-raise);
   color: var(--ob-ink);
@@ -373,7 +373,7 @@
   gap: 8px;
 }
 .camera-device-row strong {
-  font-size: 13.5px;
+  font-size: var(--ob-text-sub);
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -383,7 +383,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-family: var(--ob-mono);
   color: var(--ob-ink-3);
 }
@@ -395,7 +395,7 @@
   gap: 7px;
   min-height: 36px;
   padding: 0 16px;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   font-weight: 600;
 }
 .camera-capture-btn {
@@ -417,7 +417,7 @@
   display: inline-flex;
   gap: 2px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   background: var(--ob-raise);
   border: 1px solid var(--ob-line);
 }
@@ -427,7 +427,7 @@
   display: grid;
   place-items: center;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--ob-radius-control);
   background: transparent;
   color: var(--ob-ink-2);
   cursor: pointer;
@@ -440,7 +440,7 @@
   align-items: center;
   gap: 5px;
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
 }
 .camera-icon-btn:hover:not(:disabled) {
@@ -463,8 +463,8 @@
 .camera-hint {
   margin: 0;
   padding: 8px 10px;
-  border-radius: 9px;
-  font-size: 12px;
+  border-radius: var(--ob-radius-control);
+  font-size: var(--ob-text-caption);
   line-height: 1.45;
 }
 .camera-hint--warn {
@@ -484,11 +484,11 @@
   min-height: 0;
 }
 .camera-meta-chip {
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-family: var(--ob-mono);
   color: var(--ob-ink-2);
   padding: 3px 8px;
-  border-radius: 6px;
+  border-radius: var(--ob-radius-control);
   background: rgba(10, 10, 14, 0.62);
   border: 1px solid rgba(255, 255, 255, 0.08);
   -webkit-backdrop-filter: blur(8px);
@@ -517,11 +517,11 @@
   justify-content: space-between;
   gap: 10px;
   padding: 9px 10px 9px 12px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid rgba(255, 59, 92, 0.38);
   background: var(--ob-red-bg);
   color: var(--ob-red-2);
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
 }
 .camera-error-body {
   display: flex;
@@ -536,7 +536,7 @@
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--ob-radius-control);
   background: transparent;
   color: var(--ob-red-2);
   cursor: pointer;
@@ -550,7 +550,7 @@
   display: grid;
   place-items: center;
   min-height: 360px;
-  border-radius: 14px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid var(--ob-line-2);
   background: radial-gradient(circle at 50% 35%, rgba(139, 123, 255, 0.07), rgba(9, 9, 11, 0.96) 72%);
   overflow: hidden;
@@ -588,7 +588,7 @@
   min-width: 46px;
   justify-content: center;
   font-family: var(--ob-mono);
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
 }
 .camera-frame-img {
   width: 100%;
@@ -596,7 +596,7 @@
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   transition: transform 0.18s var(--ob-ease);
 }
 .camera-usb-video {
@@ -640,12 +640,12 @@
   color: var(--ob-ink-3);
 }
 .camera-placeholder strong {
-  font-size: 14.5px;
+  font-size: var(--ob-text-body);
   font-weight: 600;
   color: var(--ob-ink);
 }
 .camera-placeholder span {
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   line-height: 1.55;
   color: var(--ob-ink-3);
 }
@@ -654,7 +654,7 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px;
-  border-radius: 12px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid var(--ob-line-2);
   background: var(--ob-raise);
 }
@@ -662,15 +662,15 @@
   display: flex;
   align-items: baseline;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
 }
 .camera-qa-label {
   flex: none;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   color: var(--ob-accent-2);
   padding: 2px 7px;
-  border-radius: 6px;
+  border-radius: var(--ob-radius-control);
   background: var(--ob-accent-bg);
 }
 .camera-qa-row p {

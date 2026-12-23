@@ -206,7 +206,7 @@ function ComputerHostPanel({ onDraftChange = null }) {
           </div>
 
           <div className="phone-link-box-2" style={{ marginTop: "10px" }}>
-            <div style={{ fontSize: "12px", fontWeight: 600, marginBottom: "6px" }}>
+            <div style={{ fontSize: "var(--ob-text-caption)", fontWeight: 600, marginBottom: "6px" }}>
               固定配对码（6 位数字，长期有效）：
               {info.static_pin_set && (
                 <span style={{ color: "var(--green)", marginLeft: "6px" }}>● 已设置生效</span>

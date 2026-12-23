@@ -50,7 +50,14 @@
   --ob-amber: #fbbf24;
   --ob-amber-bg: rgba(251, 191, 36, 0.12);
   --ob-amber-bd: rgba(251, 191, 36, 0.45);
-  --ob-radius: 16px;
+  /* 字号阶梯：说明 12 / 状态与紧凑控件 13 / 正文与标准表单 14。大于 14 的标题与指标数字不进阶梯。 */
+  --ob-text-caption: 12px;
+  --ob-text-sub: 13px;
+  --ob-text-body: 14px;
+  /* 圆角：卡片与弹窗 12，按钮与输入 8。胶囊 999、正圆 50%、细轨与小勾选框 2–4 不进这两档。 */
+  --ob-radius-card: 12px;
+  --ob-radius-control: 8px;
+  --ob-radius: var(--ob-radius-card);
   --ob-side-w: 224px;
   --ob-ease: cubic-bezier(0.22, 1, 0.36, 1);
   /* 字体随包自托管；中文字符由系统字体回退，不依赖外网。 */
@@ -120,7 +127,7 @@ body {
   background: var(--bg-0);
   color: var(--ink);
   font-family: var(--ob-font);
-  font-size: 14px;
+  font-size: var(--ob-text-body);
   line-height: 1.5;
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;

@@ -2,7 +2,7 @@
 
 /* ---- 监视舱生成 / 下发 / 孪生入口同一行（2026-11-07 用户反馈“布局还长了”，替代底部悬浮操作栏） ---- */
 /* 通信链路下方的一行说明（2026-11-09：串口握手探测提示） */
-.wb-hint { margin: 2px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--ob-ink-3, var(--ob-ink-2)); }
+.wb-hint { margin: 2px 0 0; font-size: var(--ob-text-caption); line-height: 1.5; color: var(--ob-ink-3, var(--ob-ink-2)); }
 .wb-dispatch-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) auto;
@@ -28,13 +28,13 @@
 
 /* n73 工作台“这次自定义功率和速度” */
 .wb-params { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--ob-line); }
-.wb-params-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 500; color: var(--ob-ink); cursor: pointer; user-select: none; }
+.wb-params-switch { display: inline-flex; align-items: center; gap: 8px; font-size: var(--ob-text-sub); font-weight: 500; color: var(--ob-ink); cursor: pointer; user-select: none; }
 .wb-params-switch input:disabled + span { color: var(--ob-ink-3); }
 .wb-params-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 
 /* 2026-11-16 r38 图片高级开关（反相 / 直通） */
 .wb-image-switches { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; }
-.wb-params-hint { font-size: 11.5px; color: var(--ob-ink-2); line-height: 1.5; padding: 7px 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.06); }
+.wb-params-hint { font-size: var(--ob-text-caption); color: var(--ob-ink-2); line-height: 1.5; padding: 7px 10px; border-radius: var(--ob-radius-control); background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.06); }
 
 /* 路由分包载入骨架与 Colab T4 联动栏样式统一（2026-11-10） */
 button.conn-pill {
@@ -54,7 +54,7 @@ button.conn-pill:hover {
   align-items: center;
   gap: 10px;
   padding: 14px 20px;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   color: var(--ob-ink-2);
 }
 .ob-route-spinner {
@@ -85,7 +85,7 @@ button.conn-pill:hover {
   height: 34px;
   flex: none;
   object-fit: cover;
-  border-radius: 6px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line-2);
   background: rgba(0, 0, 0, 0.35);
 }
@@ -107,8 +107,8 @@ button.conn-pill:hover {
 .wb-stale-notice {
   margin-bottom: 8px;
   padding: 7px 10px;
-  border-radius: 8px;
-  font-size: 12px;
+  border-radius: var(--ob-radius-control);
+  font-size: var(--ob-text-caption);
   line-height: 1.45;
   color: var(--ob-amber, #fbbf24);
   background: var(--ob-amber-bg, rgba(245, 158, 11, 0.12));
@@ -126,7 +126,7 @@ button.conn-pill:hover {
   justify-content: center;
   gap: 6px;
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .wb-secondary-actions .wb-sec-btn.is-warn {
   color: var(--ob-amber, #fbbf24);
@@ -141,7 +141,7 @@ button.conn-pill:hover {
 }
 
 /* 2026-11-16 填充与走刀设置（对齐 LightBurn）：工作台文字与画板矢量模式共用 */
-.fill-options { margin-top: 10px; border: 1px solid var(--ob-line, rgba(127, 127, 127, 0.25)); border-radius: 8px; padding: 6px 10px; transition: border-color 0.15s ease; }
+.fill-options { margin-top: 10px; border: 1px solid var(--ob-line, rgba(127, 127, 127, 0.25)); border-radius: var(--ob-radius-control); padding: 6px 10px; transition: border-color 0.15s ease; }
 .fill-options:hover { border-color: var(--ob-line-2, rgba(255, 255, 255, 0.2)); }
 .fill-options > summary {
   cursor: pointer;
@@ -150,7 +150,7 @@ button.conn-pill:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   color: var(--ob-ink-2);
   user-select: none;
@@ -172,7 +172,7 @@ button.conn-pill:hover {
 .fill-options > summary:hover { color: var(--ob-ink); }
 .fill-options > summary:hover::after { opacity: 1; }
 .fill-options[open] > summary::after { transform: rotate(180deg); }
-.fill-options-summary { font-weight: 400; font-size: 11px; opacity: 0.8; min-width: 0; overflow-wrap: anywhere; }
+.fill-options-summary { font-weight: 400; font-size: var(--ob-text-caption); opacity: 0.8; min-width: 0; overflow-wrap: anywhere; }
 #wb-image-advanced > .wb-params-grid,
 .wb-recent-body { margin-top: 8px; }
 /* 图片高级设置 · 中间调滑块（r107 / r111）：占满一行，数值跟在标题后，支持一键恢复机器实测值 */
@@ -191,18 +191,18 @@ button.conn-pill:hover {
   gap: 6px;
 }
 .wb-image-midtone-head > label {
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
 }
 .wb-image-midtone em { font-style: normal; font-family: var(--ob-mono); color: var(--ob-ink); margin-left: 6px; }
 .wb-image-midtone input[type="range"] { width: 100%; accent-color: var(--ob-accent); }
 .wb-midtone-reset-btn.wb-midtone-reset-btn {
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   line-height: 1.4;
 }
 .fill-options-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
-.fill-options-body label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--ob-ink-2); min-width: 0; }
+.fill-options-body label { display: flex; flex-direction: column; gap: 4px; font-size: var(--ob-text-caption); color: var(--ob-ink-2); min-width: 0; }
 .fill-options-body label.checkbox-row { flex-direction: row; align-items: center; gap: 6px; grid-column: 1 / -1; }
 .fill-options-body .fill-options-wide { grid-column: 1 / -1; }
 .fill-options-body input[type="number"], .fill-options-body select { width: 100%; min-width: 0; }
@@ -214,42 +214,42 @@ button.conn-pill:hover {
 .registration-panel .registration-jog select { width: auto; }
 .registration-panel .registration-result { margin: 0; padding-left: 18px; }
 /* 2026-11-16 切割设置分节与按速度的扫描偏移表 */
-.fill-options-body .fill-options-section { font-size: 11px; font-weight: 600; color: var(--ob-ink-2); }
-.fill-offset-table { display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--ob-ink-2); }
+.fill-options-body .fill-options-section { font-size: var(--ob-text-caption); font-weight: 600; color: var(--ob-ink-2); }
+.fill-offset-table { display: flex; flex-direction: column; gap: 6px; font-size: var(--ob-text-caption); color: var(--ob-ink-2); }
 .fill-offset-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; }
 .fill-offset-table > button { align-self: flex-start; }
 /* 2026-11-16（r41）质量预设“快速 / 均衡 / 精细”：复用 ob-chip，排在折叠的“高级设置”前 */
 .quality-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 10px; min-width: 0; }
-.quality-presets-label { font-size: 12px; font-weight: 600; color: var(--ob-ink-2); }
+.quality-presets-label { font-size: var(--ob-text-caption); font-weight: 600; color: var(--ob-ink-2); }
 .quality-presets .quality-preset-custom { cursor: default; }
 /* r40：随材料保存的填充 / 切割设置提示与“保存到材料库” */
-.fill-options-material { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--ob-ink-2); }
+.fill-options-material { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--ob-text-caption); color: var(--ob-ink-2); }
 .fill-options-material > span { min-width: 0; overflow-wrap: anywhere; }
 /* r40：材料实验室首次标定向导 */
 .lab-wizard { margin-bottom: 14px; padding: 10px 14px; }
 .lab-wizard > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; cursor: pointer; }
 .lab-wizard-title { font-weight: 600; }
-.lab-wizard-progress { font-size: 11px; color: var(--ink-dim); }
+.lab-wizard-progress { font-size: var(--ob-text-caption); color: var(--ink-dim); }
 .lab-wizard-steps { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .lab-wizard-step { border: 1px solid var(--ob-line, rgba(255, 255, 255, 0.1)); border-radius: 4px; }
 .lab-wizard-step.on { border-color: var(--ob-line-2, rgba(140, 175, 255, 0.55)); }
 .lab-wizard-step.done .lab-wizard-step-head span { color: var(--ob-green); }
 .lab-wizard-step-head { width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 6px 10px; background: none; border: 0; color: inherit; text-align: left; cursor: pointer; }
-.lab-wizard-step-head span { font-size: 11px; color: var(--ink-dim); }
+.lab-wizard-step-head span { font-size: var(--ob-text-caption); color: var(--ink-dim); }
 .lab-wizard-step-head span { display: inline-flex; align-items: center; gap: 4px; }
 .lab-wizard-chevron { flex: none; transition: transform 0.15s; }
 .lab-wizard-step-head[aria-expanded="true"] .lab-wizard-chevron { transform: rotate(180deg); }
 .lab-wizard-step-head:focus-visible { outline: 2px solid var(--ob-accent-2, #8b7bff); outline-offset: -2px; }
-.lab-wizard-body { padding: 0 10px 10px; font-size: 12px; line-height: 1.5; }
+.lab-wizard-body { padding: 0 10px 10px; font-size: var(--ob-text-caption); line-height: 1.5; }
 .lab-wizard-body p { margin: 6px 0; }
-.lab-wizard-status { font-size: 11px; color: var(--ink-dim); }
+.lab-wizard-status { font-size: var(--ob-text-caption); color: var(--ink-dim); }
 .lab-wizard-actions, .lab-wizard-measure { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-top: 6px; }
-.lab-wizard-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; min-width: 0; flex: 1 1 160px; }
+.lab-wizard-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--ob-text-caption); min-width: 0; flex: 1 1 160px; }
 /* 2026-11-17（r45）雕刻路线开关“矢量 / 转图片”：复用质量预设的 ob-chip 排法，工作台与创作画板各一处 */
 .engrave-route { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .engrave-route .quality-presets { margin-top: 6px; }
 .engrave-route .ob-chip:disabled { opacity: 0.55; cursor: not-allowed; }
-.engrave-route-hint { font-size: 11px; line-height: 1.5; color: var(--ob-ink-2); overflow-wrap: anywhere; }
+.engrave-route-hint { font-size: var(--ob-text-caption); line-height: 1.5; color: var(--ob-ink-2); overflow-wrap: anywhere; }
 /* 2026-11-17（r49）创作画板“预览与发送”重新布局：主操作并排、一条提示、深色底刀路预览、一行次要操作 */
 .draw-send-card .draw-send-primary { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .draw-send-card .draw-send-primary > button { justify-content: center; min-width: 0; }
@@ -258,7 +258,7 @@ button.conn-pill:hover {
   flex-direction: column;
   gap: 6px;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--ob-line);
 }
@@ -267,7 +267,7 @@ button.conn-pill:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
 }
 .draw-send-progress-head .mono {
@@ -291,17 +291,17 @@ button.conn-pill:hover {
 }
 .draw-send-status {
   padding: 6px 10px;
-  border-radius: 8px;
-  font-size: 12px;
+  border-radius: var(--ob-radius-control);
+  font-size: var(--ob-text-caption);
   line-height: 1.45;
   color: var(--ob-ink-2);
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--ob-line);
   overflow-wrap: anywhere;
 }
-.draw-send-notice { padding: 7px 10px; border-radius: 8px; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.draw-send-notice { padding: 7px 10px; border-radius: var(--ob-radius-control); font-size: var(--ob-text-caption); line-height: 1.45; overflow-wrap: anywhere; }
 .draw-send-notice.is-warn { color: var(--ob-amber, #fbbf24); background: var(--ob-amber-bg, rgba(245, 158, 11, 0.12)); border: 1px solid var(--ob-amber-bd, rgba(245, 158, 11, 0.38)); }
-.draw-send-origin { font-size: 12px; font-weight: 600; color: #fbbf24; line-height: 1.45; }
+.draw-send-origin { font-size: var(--ob-text-caption); font-weight: 600; color: #fbbf24; line-height: 1.45; }
 .draw-send-card .preview-box { margin-bottom: 0; }
 .preview-box--dark { background: #121212; padding: 8px; }
 /* 矢量 / 轮廓刀路图是透明底青色发光线：直接放在深色底上，原色显示 */
@@ -310,9 +310,9 @@ button.conn-pill:hover {
 .preview-box--dark.is-invert img { background: #ffffff; filter: invert(1); }
 .preview-box--dark .preview-empty { padding: 36px 8px; text-align: center; }
 .draw-send-secondary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.draw-send-secondary .wb-sec-btn { flex: 1 1 110px; justify-content: center; gap: 6px; padding: 6px 10px; font-size: 12px; }
+.draw-send-secondary .wb-sec-btn { flex: 1 1 110px; justify-content: center; gap: 6px; padding: 6px 10px; font-size: var(--ob-text-caption); }
 .draw-send-secondary .wb-sec-btn.is-warn { color: var(--ob-amber, #fbbf24); border-color: var(--ob-amber-bd, rgba(245, 158, 11, 0.35)); }
-.draw-send-secondary .wb-framing-shape { flex: 0 0 auto; font-size: 12px; }
+.draw-send-secondary .wb-framing-shape { flex: 0 0 auto; font-size: var(--ob-text-caption); }
 .ob-draw-page .control-panel .draw-send-secondary label.checkbox-row.wb-framing-shape {
   margin-top: 0;
   min-height: 32px;
@@ -348,11 +348,11 @@ button.conn-pill:hover {
 }
 .ai-preview-conn-btn {
   padding: 4px 10px !important;
-  font-size: 12px !important;
+  font-size: var(--ob-text-caption) !important;
   white-space: nowrap;
 }
 .device-conn-body { display: flex; flex-direction: column; gap: 14px; }
-.device-conn-lead { margin: 0; font-size: 12px; line-height: 1.5; color: var(--ob-ink-2); }
+.device-conn-lead { margin: 0; font-size: var(--ob-text-caption); line-height: 1.5; color: var(--ob-ink-2); }
 .device-conn-channels { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .device-conn-channels.is-dual { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .device-conn-channel-card {
@@ -361,7 +361,7 @@ button.conn-pill:hover {
   align-items: stretch;
   gap: 6px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid var(--ob-line);
   background: var(--ob-well);
   color: var(--ob-ink-2);
@@ -391,13 +391,13 @@ button.conn-pill:hover {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   font-weight: 600;
   color: var(--ob-ink);
   white-space: nowrap;
 }
 .device-conn-channel-pill {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   line-height: 1.2;
   padding: 2px 6px;
   border-radius: 999px;
@@ -417,7 +417,7 @@ button.conn-pill:hover {
   font-weight: 600;
 }
 .device-conn-channel-target {
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -440,8 +440,8 @@ button.conn-pill:hover {
   align-items: center;
   gap: 8px;
   padding: 9px 12px;
-  border-radius: 10px;
-  font-size: 12.5px;
+  border-radius: var(--ob-radius-control);
+  font-size: var(--ob-text-sub);
   line-height: 1.45;
   border: 1px solid var(--ob-line);
   background: rgba(255, 255, 255, 0.03);
@@ -458,12 +458,12 @@ button.conn-pill:hover {
   justify-content: space-between;
   gap: 8px 12px;
   padding: 9px 12px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line);
   background: rgba(255, 255, 255, 0.03);
 }
-.device-conn-checkup-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; font-size: 12px; color: var(--ob-ink-2); line-height: 1.45; }
-.device-conn-checkup-text strong { color: var(--ob-ink); font-size: 12.5px; font-weight: 600; }
+.device-conn-checkup-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; font-size: var(--ob-text-caption); color: var(--ob-ink-2); line-height: 1.45; }
+.device-conn-checkup-text strong { color: var(--ob-ink); font-size: var(--ob-text-sub); font-weight: 600; }
 
 /* 工作台与创作画板共用的紧凑连接摘要卡 */
 .conn-summary-card {
@@ -473,7 +473,7 @@ button.conn-pill:hover {
   justify-content: space-between;
   gap: 8px 10px;
   padding: 8px 11px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-card);
   background: var(--ob-well);
   border: 1px solid var(--ob-line);
   min-width: 0;
@@ -492,7 +492,7 @@ button.conn-pill:hover {
   gap: 5px 6px;
   min-width: 0;
   flex: 1 1 170px;
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   color: var(--ob-ink);
 }
 .conn-summary-dot {
@@ -508,14 +508,14 @@ button.conn-pill:hover {
 .conn-summary-sep { color: var(--ob-ink-3); }
 .conn-summary-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .conn-summary-target.is-empty { color: var(--ob-ink-3); font-family: inherit; }
-.conn-summary-status { font-size: 12px; color: var(--ob-ink-2); }
+.conn-summary-status { font-size: var(--ob-text-caption); color: var(--ob-ink-2); }
 .conn-summary-status.is-ok { color: var(--ob-green); font-weight: 600; }
 .conn-summary-status.is-bad { color: var(--ob-red-2); }
 .conn-summary-btn.wb-btn.wb-btn {
   width: auto;
   flex: 0 0 auto;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 
 /* 2. 雕刻工作台：空态弹性撑满消除中部空洞、矮屏自动压至 96px，监视舱主操作与急停条吸底常驻（展开两点对位时暂停吸底防遮挡） */
@@ -544,8 +544,8 @@ button.conn-pill:hover {
   height: 40px;
   margin-bottom: 6px;
 }
-.ob-monitor .chamber-viewport.is-empty .wb-box-10 { font-size: 13px; }
-.ob-monitor .chamber-viewport.is-empty .wb-box-11 { font-size: 11.5px; margin-top: 2px; }
+.ob-monitor .chamber-viewport.is-empty .wb-box-10 { font-size: var(--ob-text-sub); }
+.ob-monitor .chamber-viewport.is-empty .wb-box-11 { font-size: var(--ob-text-caption); margin-top: 2px; }
 @media (max-height: 820px) {
   /* 矮屏（如 1280×720）下吸底操作卡会上浮压住高空态视口下半部；用可归零弹性留白把提示居中在可见上半区，左栏收起时不撑高紧凑高度 */
   .ob-monitor .chamber-viewport.is-empty::before {
@@ -609,8 +609,8 @@ button.conn-pill:hover {
   height: 36px;
   box-sizing: border-box;
   padding: 0 12px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  border-radius: var(--ob-radius-control);
+  font-size: var(--ob-text-sub);
   line-height: 1;
   gap: 6px;
   color: #e9e4ff;
@@ -627,8 +627,8 @@ button.conn-pill:hover {
   height: 36px;
   box-sizing: border-box;
   padding: 0 10px;
-  border-radius: 9px;
-  font-size: 12px;
+  border-radius: var(--ob-radius-control);
+  font-size: var(--ob-text-caption);
   line-height: 1;
   gap: 5px;
   background: rgba(18, 18, 25, 0.94) !important;
@@ -642,7 +642,7 @@ button.conn-pill:hover {
   height: 36px;
   box-sizing: border-box;
   padding: 3px;
-  border-radius: 9px;
+  border-radius: var(--ob-radius-control);
   background: rgba(18, 18, 25, 0.94);
   border: 1px solid var(--ob-line-2);
   box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.65);
@@ -650,12 +650,12 @@ button.conn-pill:hover {
 .draw-top-tab {
   height: 28px;
   padding: 0 10px;
-  border-radius: 7px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ob-ink-2);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   line-height: 1;
   cursor: pointer;
@@ -677,7 +677,7 @@ button.conn-pill:hover {
 .draw-top-tab-count {
   padding: 1px 5px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   background: rgba(255, 255, 255, 0.1);
   color: var(--ob-accent-2);
 }
@@ -748,7 +748,7 @@ button.conn-pill:hover {
   background: rgba(14, 14, 21, 0.9);
   border: 1px solid var(--ob-line);
   color: var(--ob-ink-2);
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   line-height: 20px;
   white-space: nowrap;
 }
@@ -795,7 +795,7 @@ button.conn-pill:hover {
   border: 0;
 }
 .draw-ai-bar-hint {
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2, #b8b8c8);
   white-space: nowrap;
   padding: 0 4px;
@@ -807,9 +807,9 @@ button.conn-pill:hover {
   height: 30px;
   box-sizing: border-box;
   padding: 3px 24px 3px 9px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   line-height: 22px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   border-color: rgba(139, 123, 255, 0.42) !important;
   background-position: right 7px center, 0 0 !important;
   flex: none;
@@ -828,23 +828,23 @@ button.conn-pill:hover {
   height: 30px;
   box-sizing: border-box;
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   line-height: 20px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
 }
 .draw-ai-bar .draw-dock-chip {
   height: 30px;
   box-sizing: border-box;
   padding: 0 9px !important;
   line-height: 1;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
 }
 .draw-dock-close-sel {
   width: 28px;
   height: 28px;
   min-width: 28px;
   padding: 0 !important;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   flex: none;
 }
 /* 「AI 生图」弹窗（DA-09；2026-12-19 加宽以清爽容纳账号与模型管理） */
@@ -867,7 +867,7 @@ button.conn-pill:hover {
   align-items: flex-start;
   gap: 2px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid rgba(139, 123, 255, 0.25);
   background: rgba(255, 255, 255, 0.03);
   color: inherit;
@@ -875,12 +875,12 @@ button.conn-pill:hover {
   cursor: pointer;
 }
 .draw-ai-preset span {
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
 }
 .draw-ai-preset em,
 .draw-ai-field-inline em {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-style: normal;
   color: rgba(255, 196, 0, 0.85);
 }
@@ -892,7 +892,7 @@ button.conn-pill:hover {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
 }
 .draw-ai-field-inline {
   flex-direction: row;
@@ -925,7 +925,7 @@ button.conn-pill:hover {
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid rgba(139, 123, 255, 0.25);
 }
 .draw-ai-result img {
@@ -933,12 +933,12 @@ button.conn-pill:hover {
   aspect-ratio: 1 / 1;
   object-fit: contain;
   background: #fff;
-  border-radius: 6px;
+  border-radius: var(--ob-radius-control);
 }
 .draw-ai-result figcaption,
 .draw-ai-muted,
 .draw-ai-message {
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
 }
 .draw-ai-message {
@@ -947,13 +947,13 @@ button.conn-pill:hover {
 .draw-ai-message.is-warn {
   margin: 0;
   padding: 7px 10px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   color: var(--ob-amber, #fbbf24);
   background: var(--ob-amber-bg, rgba(245, 158, 11, 0.12));
   border: 1px solid var(--ob-amber-bd, rgba(245, 158, 11, 0.38));
 }
 .draw-ai-draft-pill {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   padding: 1px 7px;
 }
 /* 底部唯一悬浮药丸安全区容器：z-index: 3 位于画布交互层之上、Excalidraw 菜单/属性栏/取色器之下；左让缩放/撤销（256px），右让帮助钮（64px） */
@@ -992,13 +992,14 @@ button.conn-pill:hover {
   max-width: 100%;
   box-sizing: border-box;
   padding: 5px 8px;
-  border-radius: 20px;
+  /* 底栏会换行，用卡片圆角，避免两行时胶囊圆角压到按钮边缘 */
+  border-radius: var(--ob-radius-card);
   background: rgba(15, 15, 22, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 16px 38px -8px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 .draw-board-action-bar.is-selection {
-  border-radius: 14px;
+  border-radius: var(--ob-radius-card);
   border-color: rgba(139, 123, 255, 0.54);
 }
 .draw-dock-sep {
@@ -1013,7 +1014,7 @@ button.conn-pill:hover {
   box-sizing: border-box;
   min-width: 0;
   padding: 0 9px !important;
-  font-size: 12px !important;
+  font-size: var(--ob-text-caption) !important;
   line-height: 1;
   border-radius: 999px;
   gap: 5px !important;
@@ -1033,7 +1034,7 @@ button.conn-pill:hover {
   align-items: center;
   gap: 5px;
   padding: 0 3px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
   white-space: nowrap;
 }
@@ -1052,7 +1053,7 @@ button.conn-pill:hover {
   height: 30px;
   box-sizing: border-box;
   padding: 0 13px !important;
-  font-size: 12.5px !important;
+  font-size: var(--ob-text-sub) !important;
   line-height: 1;
   border-radius: 999px !important;
   gap: 6px !important;
@@ -1060,7 +1061,7 @@ button.conn-pill:hover {
 }
 .draw-dock-btn--compact {
   padding: 0 11px !important;
-  font-size: 12px !important;
+  font-size: var(--ob-text-caption) !important;
 }
 
 /* 右侧按需滑出双抽屉（默认收起零占位；支持图钉固定并排；不加 backdrop-filter 严守渲染预算） */
@@ -1074,7 +1075,7 @@ button.conn-pill:hover {
   max-width: calc(100% - 20px);
   display: flex;
   flex-direction: column;
-  border-radius: 16px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid var(--ob-line-2);
   background: rgba(15, 15, 22, 0.97);
   box-shadow: -16px 0 44px rgba(0, 0, 0, 0.72);
@@ -1121,7 +1122,7 @@ button.conn-pill:hover {
   border-bottom: 1px solid var(--ob-line);
   background: var(--ob-amber-bg);
   color: var(--ob-amber);
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   line-height: 20px;
   white-space: nowrap;
   overflow: hidden;
@@ -1133,18 +1134,18 @@ button.conn-pill:hover {
   grid-template-columns: 1fr 1fr;
   gap: 3px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--ob-line);
 }
 .draw-drawer-tab {
   height: 28px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--ob-radius-control);
   background: transparent;
   color: var(--ob-ink-2);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   cursor: pointer;
   transition: background 0.16s ease, color 0.16s ease;
@@ -1161,7 +1162,7 @@ button.conn-pill:hover {
   height: 30px;
   min-width: 30px;
   padding: 0 !important;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   flex: none;
 }
 .draw-drawer-icon-btn.is-active {
@@ -1219,9 +1220,9 @@ button.conn-pill:hover {
   height: 26px;
   box-sizing: border-box;
   padding: 0 9px !important;
-  font-size: 11.5px !important;
+  font-size: var(--ob-text-caption) !important;
   line-height: 1;
-  border-radius: 7px;
+  border-radius: var(--ob-radius-control);
   gap: 5px !important;
   background: rgba(12, 12, 18, 0.88) !important;
 }
@@ -1301,7 +1302,7 @@ button.conn-pill:hover {
 }
 .wb-layout-trigger {
   padding: 6px 11px !important;
-  font-size: 12.5px !important;
+  font-size: var(--ob-text-sub) !important;
   border-radius: 999px !important;
   gap: 6px !important;
   white-space: nowrap;
@@ -1322,14 +1323,14 @@ button.conn-pill:hover {
 }
 .wb-origin-note {
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   color: #fbbf24;
   line-height: 1.45;
 }
 .wb-meta-note {
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
   line-height: 1.45;
 }
@@ -1339,8 +1340,8 @@ button.conn-pill:hover {
   gap: 7px;
   margin-bottom: 8px;
   padding: 8px 10px;
-  border-radius: 8px;
-  font-size: 12px;
+  border-radius: var(--ob-radius-control);
+  font-size: var(--ob-text-caption);
   line-height: 1.45;
   color: var(--ob-red-2);
   background: var(--ob-red-bg);
@@ -1377,11 +1378,11 @@ button.conn-pill:hover {
 .lab-wizard-toggle:focus-visible {
   outline: 2px solid var(--ob-accent-2, #8b7bff);
   outline-offset: 2px;
-  border-radius: 6px;
+  border-radius: var(--ob-radius-control);
 }
 .lab-wizard-continue {
   margin-left: auto;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   color: var(--ob-accent-2, #a78bfa);
 }
@@ -1389,7 +1390,7 @@ button.conn-pill:hover {
   flex: 0 0 auto;
   margin-left: auto;
   padding: 3px 10px !important;
-  font-size: 11.5px !important;
+  font-size: var(--ob-text-caption) !important;
 }
 .lab-wizard-actions { align-items: center; }
 .lab-wizard-measure:not(:has(.lab-wizard-field)) { align-items: center; }
@@ -1412,7 +1413,7 @@ button.conn-pill:hover {
   margin-bottom: 8px;
 }
 .feedback-chip {
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   padding: 3px 10px;
 }
 
@@ -1478,7 +1479,7 @@ button.conn-pill:hover {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
   white-space: nowrap;
 }
@@ -1486,7 +1487,7 @@ button.conn-pill:hover {
   width: auto !important;
   min-width: 72px;
   padding: 4px 24px 4px 8px !important;
-  font-size: 12px !important;
+  font-size: var(--ob-text-caption) !important;
   line-height: 20px;
 }
 .wb-jog-dirs,
@@ -1527,11 +1528,11 @@ button.conn-pill:hover {
 }
 .wb-jog-btn {
   padding: 5px 9px !important;
-  font-size: 12px !important;
+  font-size: var(--ob-text-caption) !important;
 }
 .wb-jog-note {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   line-height: 1.4;
 }
 .wb-jog-note.is-disabled-reason {
@@ -1550,7 +1551,7 @@ button.conn-pill:hover {
   align-items: flex-start;
   gap: 10px;
   padding: 9px 12px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
   cursor: pointer;
@@ -1568,7 +1569,7 @@ button.conn-pill:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   padding: 6px 10px;
   border-radius: 4px;
   background: rgba(52, 211, 153, 0.08);
@@ -1583,10 +1584,10 @@ button.conn-pill:hover {
 .settings-update-card {
   margin-top: 10px;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: var(--ob-radius-control);
   background: rgba(251, 191, 36, 0.08);
   border: 1px solid rgba(251, 191, 36, 0.35);
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .settings-update-notes {
   margin-top: 4px;
@@ -1615,13 +1616,13 @@ button.conn-pill:hover {
 .twin-layout-fold-meta {
   margin-left: auto;
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3);
   font-weight: 500;
 }
 .twin-layout-note {
   margin: 8px 0 6px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   line-height: 1.45;
 }
 .twin-layout-group {
@@ -1688,10 +1689,10 @@ button.conn-pill:hover {
   align-items: center;
   justify-content: center;
   font-family: inherit;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   line-height: 1.18;
   cursor: pointer;
-  border-radius: 5px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid rgba(255, 255, 255, 0.12);
   transition: border-color 0.15s ease, background 0.15s ease;
 }
@@ -1759,7 +1760,7 @@ button.conn-pill:hover {
   flex-direction: column;
   justify-content: space-between;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-weight: 500;
   color: var(--ob-ink-2);
   min-width: 0;
@@ -1784,9 +1785,9 @@ button.conn-pill:hover {
   height: 34px;
   box-sizing: border-box;
   padding: 6px 10px !important;
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   line-height: 1.35;
-  border-radius: 9px;
+  border-radius: var(--ob-radius-control);
 }
 .wb-params-grid select,
 .wb-params-grid .wb-compact-select {
@@ -1801,7 +1802,7 @@ button.conn-pill:hover {
 .fill-options:not(.registration-panel) .fill-options-body > label:not(.checkbox-row) {
   justify-content: space-between;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   white-space: normal;
 }
 .fill-options-body input[type="number"],
@@ -1809,9 +1810,9 @@ button.conn-pill:hover {
   height: 34px;
   box-sizing: border-box;
   padding: 6px 10px !important;
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   line-height: 1.35;
-  border-radius: 9px;
+  border-radius: var(--ob-radius-control);
 }
 .fill-options-body select {
   padding-right: 28px !important;
@@ -1822,8 +1823,8 @@ button.conn-pill:hover {
   height: 32px;
   box-sizing: border-box;
   padding: 4px 10px;
-  font-size: 12px;
-  border-radius: 8px;
+  font-size: var(--ob-text-caption);
+  border-radius: var(--ob-radius-control);
 }
 .registration-panel .registration-custom {
   display: grid;
@@ -1873,7 +1874,7 @@ button.conn-pill:hover {
   align-items: center;
   min-height: 20px;
   margin-bottom: 0;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-weight: 500;
   color: var(--ob-ink-2);
 }
@@ -1883,9 +1884,9 @@ button.conn-pill:hover {
   height: 34px;
   box-sizing: border-box;
   padding: 6px 28px 6px 10px !important;
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   line-height: 1.35;
-  border-radius: 9px;
+  border-radius: var(--ob-radius-control);
 }
 .wb-jog-step-label select,
 .wb-jog-btn {
@@ -1900,11 +1901,11 @@ button.conn-pill:hover {
   border-top: 0;
 }
 .feedback-panel textarea {
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line-2) !important;
   background: var(--ob-well) !important;
   padding: 9px 12px;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
 }
 
 /* ---- 跨页选择框与并排表单网格统一对齐（创作画板 / 材料实验室 / 语音中心 / 数字孪生 / 连接与材料弹窗） ---- */
@@ -2040,7 +2041,7 @@ button.conn-pill:hover {
   gap: 6px;
   min-height: 34px;
   align-self: end;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink);
   cursor: pointer;
 }
@@ -2048,7 +2049,7 @@ button.conn-pill:hover {
 
 /* 2026-11-26 工作台「最近任务」：折叠行，展开后一行下拉 + 回填按钮 */
 .wb-recent-tasks > summary { display: flex; align-items: center; gap: 6px; }
-.wb-recent-tasks > summary small { margin-left: auto; color: var(--ink-dim); font-size: 11px; font-weight: 400; }
+.wb-recent-tasks > summary small { margin-left: auto; color: var(--ink-dim); font-size: var(--ob-text-caption); font-weight: 400; }
 .wb-recent-row { display: flex; gap: 8px; align-items: center; }
 .wb-recent-row .select-input { flex: 1 1 auto; min-width: 0; }
 
@@ -2061,7 +2062,7 @@ button.conn-pill:hover {
   justify-content: space-between;
   padding: 6px 10px;
   margin-bottom: 8px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   background: color-mix(in srgb, var(--ob-amber) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--ob-amber) 24%, var(--ob-line-2));
 }
@@ -2071,14 +2072,14 @@ button.conn-pill:hover {
   gap: 5px;
 }
 .wb-live-override-label {
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ink-dim);
   margin-right: 2px;
 }
 .wb-override-btn.wb-override-btn {
   height: 26px;
   padding: 0 8px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-family: var(--ob-mono);
 }
 .wb-live-override-status {
@@ -2089,8 +2090,8 @@ button.conn-pill:hover {
   gap: 6px;
   margin-top: 6px;
   padding: 4px 8px;
-  border-radius: 6px;
-  font-size: 11.5px;
+  border-radius: var(--ob-radius-control);
+  font-size: var(--ob-text-caption);
   font-family: var(--ob-mono);
   color: var(--ink-dim);
   background: var(--ob-well);
@@ -2102,7 +2103,7 @@ button.conn-pill:hover {
   border-color: color-mix(in srgb, var(--ob-amber) 38%, var(--ob-line-2));
 }
 .wb-live-override-badge {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
 }
 
@@ -2129,19 +2130,19 @@ button.conn-pill:hover {
 .draw-layer-assign-btn.draw-layer-assign-btn {
   height: 28px;
   padding: 0 9px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
 }
 .draw-layers-hint {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   line-height: 1.4;
   color: var(--ob-ink-3, var(--ink-dim));
 }
 .draw-layers-hint.is-warn,
 .draw-layers-unassigned {
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   line-height: 1.4;
   padding: 5px 8px;
-  border-radius: 6px;
+  border-radius: var(--ob-radius-control);
   color: var(--ob-amber, #fbbf24);
   background: var(--ob-amber-bg, rgba(245, 158, 11, 0.12));
   border: 1px solid var(--ob-amber-bd, rgba(245, 158, 11, 0.35));
@@ -2156,7 +2157,7 @@ button.conn-pill:hover {
   flex-direction: column;
   gap: 6px;
   padding: 8px 9px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--ob-line, var(--line));
 }
@@ -2184,31 +2185,31 @@ button.conn-pill:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .draw-layer-name {
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink, var(--ink));
 }
 .draw-layer-count {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   padding: 1px 6px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.06);
   color: var(--ob-ink-2, var(--ink-dim));
 }
 .draw-layer-mode {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3, var(--ink-dim));
 }
 .draw-layer-clear-btn.draw-layer-clear-btn {
   height: 22px;
   padding: 0 7px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
 }
 .draw-layer-manual-tag {
   padding: 2px 7px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   line-height: 16px;
 }
 .ob-draw-page .control-panel label.checkbox-row.draw-layer-air {
@@ -2220,7 +2221,7 @@ button.conn-pill:hover {
   border: 0;
   border-radius: 0;
   background: transparent;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-weight: 500;
   color: var(--ob-ink-2, var(--ink-dim));
 }
@@ -2235,20 +2236,20 @@ button.conn-pill:hover {
 .control-panel .draw-layer-row-params > label {
   margin-bottom: 0;
   gap: 4px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
 }
 .ob-draw-page .control-panel > .wb-card-body .draw-layer-row-params input.text-input {
   height: 30px;
   padding: 4px 7px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   line-height: 20px;
 }
 .draw-layer-error {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   color: var(--red, #f87171);
 }
 .draw-layers-air-note {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   line-height: 1.4;
   color: var(--ob-ink-3, var(--ink-dim));
 }
@@ -2263,7 +2264,7 @@ button.conn-pill:hover {
   margin-top: 8px;
   padding-top: 6px;
   border-top: 1px dashed var(--ob-line, rgba(255, 255, 255, 0.12));
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2, #b4b4bd);
 }
 .preview-legend-item {
@@ -2302,7 +2303,7 @@ button.conn-pill:hover {
   flex-direction: column;
   gap: 3px;
   padding: 7px 9px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line, rgba(255, 255, 255, 0.1));
   background: rgba(255, 255, 255, 0.03);
 }
@@ -2315,7 +2316,7 @@ button.conn-pill:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .layer-summary-order {
   color: var(--ob-ink-3, #7a7a85);
@@ -2331,18 +2332,18 @@ button.conn-pill:hover {
   align-items: center;
   padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 700;
   color: #fecaca;
   background: rgba(239, 68, 68, 0.25);
   border: 1px solid rgba(248, 113, 113, 0.5);
 }
 .layer-summary-craft {
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3, #9ca3af);
 }
 .layer-summary-params {
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   line-height: 1.4;
   color: var(--ob-ink-2, #d1d5db);
 }
@@ -2352,10 +2353,10 @@ button.conn-pill:hover {
   flex-direction: column;
   gap: 3px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid var(--ob-line-2, rgba(255, 255, 255, 0.14));
   background: rgba(139, 123, 255, 0.08);
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .twin-layer-status-box.is-cut {
   border-color: rgba(248, 113, 113, 0.5);
@@ -2365,8 +2366,8 @@ button.conn-pill:hover {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 11.5px;
+  border-radius: var(--ob-radius-control);
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   color: var(--ob-accent-2, #b7acff);
   background: rgba(139, 123, 255, 0.14);
@@ -2386,11 +2387,11 @@ button.conn-pill:hover {
   margin-bottom: 12px;
 }
 .lab-dual-notice {
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   line-height: 1.45;
   color: var(--ob-ink-2);
   padding: 6px 10px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--ob-line);
 }
@@ -2406,7 +2407,7 @@ button.conn-pill:hover {
   justify-content: space-between;
   gap: 6px 10px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   background: rgba(255, 255, 255, 0.025);
   border: 1px solid var(--ob-line);
 }
@@ -2428,32 +2429,32 @@ button.conn-pill:hover {
   gap: 6px;
 }
 .lab-dual-mode-name {
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   color: var(--ob-ink);
 }
 .lab-dual-source-pill,
 .wb-param-source-pill {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   padding: 1px 7px;
   line-height: 1.45;
 }
 .lab-dual-effective {
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   line-height: 1.45;
   color: var(--ob-ink);
   overflow-wrap: anywhere;
 }
 .lab-dual-fallback,
 .lab-dual-hint {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   line-height: 1.4;
   color: var(--ob-ink-3, #94a3b8);
   overflow-wrap: anywhere;
 }
 .lab-dual-clear-btn.lab-dual-clear-btn {
   padding: 4px 9px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   white-space: nowrap;
   flex: none;
 }
@@ -2466,7 +2467,7 @@ button.conn-pill:hover {
   gap: 8px;
 }
 .mat-save-target-legend {
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   color: var(--ob-ink-2);
   padding: 0;

@@ -129,7 +129,7 @@
   align-items: center;
   gap: 5px;
   font-family: var(--ob-font);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   letter-spacing: 0.4px;
   color: var(--ob-ink-2);
@@ -210,7 +210,7 @@
 }
 .ob-nav-label {
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   letter-spacing: 2.2px;
   color: var(--ob-ink-3);
   padding: 12px 10px 6px;
@@ -231,11 +231,11 @@
   width: 100%;
   text-align: left;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ob-ink-2);
-  font-size: 14px;
+  font-size: var(--ob-text-body);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -284,7 +284,7 @@
   padding: 0 5px;
   border-radius: 999px;
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 700;
   line-height: 1;
   color: var(--ob-amber);
@@ -297,9 +297,9 @@
 .ob-nav-tag {
   margin-left: auto;
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   padding: 1px 6px;
-  border-radius: 5px;
+  border-radius: var(--ob-radius-control);
   background: var(--ob-raise);
   border: 1px solid var(--ob-line);
   color: var(--ob-ink-3);
@@ -338,7 +338,7 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line);
   background: rgba(255, 255, 255, 0.03);
   color: var(--ob-ink-3);
@@ -474,7 +474,8 @@
     max-width: calc(100vw - 24px);
     padding: 5px 8px;
     gap: 8px;
-    border-radius: 22px;
+    /* 这一条会换行，用卡片圆角，避免两行时胶囊圆角压到首行急停 */
+    border-radius: var(--ob-radius-card);
     background: rgba(10, 10, 16, 0.48);
     border: 1px solid rgba(255, 255, 255, 0.12);
     box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
@@ -589,7 +590,7 @@
     min-width: 16px;
     height: 16px;
     padding: 0 4px;
-    font-size: 11px;
+    font-size: var(--ob-text-caption);
   }
   .ob-side.is-collapsed .ob-nav {
     margin-top: 10px;
@@ -615,7 +616,7 @@
 .ob-title small {
   margin-left: 12px;
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 400;
   letter-spacing: 2px;
   -webkit-text-fill-color: var(--ob-ink-3);
@@ -632,7 +633,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   font-weight: 500;
   line-height: 18px;
   font-family: inherit;
@@ -644,7 +645,7 @@
 }
 .ob-pill--sm {
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   line-height: 16px;
   gap: 5px;
 }
@@ -662,11 +663,11 @@ button.ob-pill {
   gap: 8px;
   font-family: inherit;
   font-weight: 800;
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   letter-spacing: 0.06em;
   color: #fff;
   padding: 9px 16px;
-  border-radius: 11px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid rgba(255, 140, 160, 0.5);
   background: linear-gradient(180deg, #ff4d6b, #d6123a);
   box-shadow: 0 8px 24px -6px rgba(255, 59, 92, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.35);
@@ -736,7 +737,7 @@ button.ob-pill {
     width: auto;
     padding: 7px 10px;
     gap: 7px;
-    font-size: 13px;
+    font-size: var(--ob-text-sub);
   }
   .ob-nav-item.on::before {
     display: none;

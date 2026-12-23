@@ -329,7 +329,7 @@ function LaserBenchPanel({
         />
         <span>允许 AI 真机空跑测试（不出光、限速）</span>
       </label>
-      <label className={embedded ? "ai-bench-laser-feed" : undefined} style={embedded ? undefined : { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px" }}>
+      <label className={embedded ? "ai-bench-laser-feed" : undefined} style={embedded ? undefined : { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "var(--ob-text-caption)" }}>
         <span>空跑限速</span>
         <input
           ref={feedInputRef}

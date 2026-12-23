@@ -476,7 +476,7 @@ export function AiGenerateModal({
                         <AlertTriangle size={13} className="ai-inline-ico-warn" aria-hidden="true" />
                       )}
                       <strong>{item.label}</strong>
-                      <span className="mono" style={{ fontSize: "12px", opacity: 0.9 }}>
+                      <span className="mono" style={{ fontSize: "var(--ob-text-caption)", opacity: 0.9 }}>
                         {status ? view.text : "读取中…"}
                       </span>
                     </span>
@@ -502,7 +502,7 @@ export function AiGenerateModal({
                       <AlertTriangle size={13} className="ai-inline-ico-warn" aria-hidden="true" />
                     )}
                     <strong>{item.label}</strong>
-                    <span className="mono" style={{ fontSize: "12px", opacity: 0.9 }}>
+                    <span className="mono" style={{ fontSize: "var(--ob-text-caption)", opacity: 0.9 }}>
                       {status ? view.text : "读取中…"}
                     </span>
                     <ChevronDown

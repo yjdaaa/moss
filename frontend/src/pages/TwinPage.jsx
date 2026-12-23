@@ -1187,7 +1187,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                         <>
                           <span
                             className={`ob-pill ob-pill--${effectiveTelemetry.tone || "off"}`}
-                            style={{ fontSize: "11.5px" }}
+                            style={{ fontSize: "var(--ob-text-caption)" }}
                             title={channelSync.canSampleTelemetry ? "实机遥测映射：显示控制器当前回报的物理位置" : channelSync.reason}
                           >
                             <span>
@@ -1214,7 +1214,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                       ) : driveMode === "job" ? (
                         <span
                           className={`ob-pill ${isJobRunning ? "ob-pill--ok" : "ob-pill--info"}`}
-                          style={{ fontFamily: "var(--ob-mono)", fontSize: "11.5px" }}
+                          style={{ fontFamily: "var(--ob-mono)", fontSize: "var(--ob-text-caption)" }}
                           title="跟踪工作台或创作画板正在下发的任务进度"
                         >
                           <span>
@@ -1226,7 +1226,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                       ) : (
                         <span
                           className="ob-pill ob-pill--info"
-                          style={{ fontFamily: "var(--ob-mono)", fontSize: "11.5px" }}
+                          style={{ fontFamily: "var(--ob-mono)", fontSize: "var(--ob-text-caption)" }}
                           title="按 G-code 每段进给速度与长度 1:1 实时推演"
                         >
                           <span>
@@ -1424,7 +1424,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                 <div className="twin-metric-box">
                   <span>G-code 推算总时长 (1:1)</span>
                   <b>{formatDurationSeconds(toolpath.estimatedSeconds)}</b>
-                  <small style={{ fontSize: "10.5px", color: "var(--ob-ink-3)" }}>
+                  <small style={{ fontSize: "var(--ob-text-caption)", color: "var(--ob-ink-3)" }}>
                     雕刻 {(toolpath.cutSeconds || 0).toFixed(1)}s + 空移 {(toolpath.rapidSeconds || 0).toFixed(1)}s
                   </small>
                 </div>

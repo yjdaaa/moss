@@ -3,10 +3,10 @@
    ============================================================ */
 .btn {
   font-family: inherit;
-  font-size: 13.5px;
+  font-size: var(--ob-text-body);
   font-weight: 600;
   line-height: 20px;
-  border-radius: 11px;
+  border-radius: var(--ob-radius-control);
   padding: 8px 15px;
   cursor: pointer;
   display: inline-flex;
@@ -32,9 +32,9 @@
 }
 .btn-sm {
   padding: 5px 11px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   line-height: 18px;
-  border-radius: 9px;
+  border-radius: var(--ob-radius-control);
   gap: 6px;
 }
 .btn:hover {
@@ -100,7 +100,7 @@
   content: "";
   position: absolute;
   inset: -3px;
-  border-radius: 14px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid rgba(110, 231, 183, 0.5);
   pointer-events: none;
   animation: obFireRing 2.4s var(--ob-ease) infinite;
@@ -150,10 +150,10 @@ textarea,
 .text-input:not(select) {
   background: var(--ob-well) !important;
   border: 1px solid var(--ob-line-2) !important;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   color: var(--ob-ink) !important;
   padding: 8px 12px;
-  font-size: 13.5px;
+  font-size: var(--ob-text-body);
   line-height: 20px;
   outline: none;
   transition: border-color 0.2s, box-shadow 0.2s;
@@ -178,10 +178,10 @@ select.text-input,
   background-position: right 11px center, 0 0 !important;
   background-size: 14px 14px, 100% 100% !important;
   border: 1px solid rgba(255, 255, 255, 0.14) !important;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   color: var(--ob-ink) !important;
   padding: 8px 34px 8px 12px;
-  font-size: 13.5px;
+  font-size: var(--ob-text-body);
   font-weight: 500;
   line-height: 20px;
   cursor: pointer;
@@ -293,7 +293,7 @@ input[type="radio"] {
   z-index: 9999;
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid rgba(139, 123, 255, 0.34);
   background: rgba(14, 14, 22, 0.68);
   backdrop-filter: blur(14px) saturate(140%);
@@ -318,7 +318,7 @@ input[type="radio"] {
 }
 .ob-select-group-label {
   padding: 6px 10px 3px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--ob-accent-2, #a78bfa);
@@ -338,11 +338,11 @@ input[type="radio"] {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   background: transparent;
   color: var(--ob-ink-2);
   font-family: var(--ob-font);
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
@@ -382,7 +382,7 @@ input[type="radio"] {
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 500;
   line-height: 1.4;
   background: rgba(255, 255, 255, 0.06);
@@ -431,7 +431,7 @@ input[type="radio"] {
   padding: 10px 8px;
   background: rgba(30, 30, 33, 0.65);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   cursor: pointer;
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   user-select: none;
@@ -454,7 +454,7 @@ input[type="radio"] {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 700;
   white-space: nowrap;
 }
@@ -479,7 +479,7 @@ input[type="radio"] {
   min-height: 380px;
   background: radial-gradient(circle at 50% 50%, rgba(28, 28, 31, 0.45) 0%, rgba(13, 13, 16, 0.65) 100%) !important;
   border: 1px solid rgba(139, 123, 255, 0.35);
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   overflow: hidden;
   display: flex;
   flex-direction: column;

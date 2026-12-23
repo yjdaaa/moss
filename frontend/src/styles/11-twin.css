@@ -36,7 +36,7 @@
   flex-wrap: wrap;
   gap: 2px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line);
   background: rgba(14, 14, 22, 0.56);
 }
@@ -46,7 +46,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 14px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ob-ink-2);
@@ -55,7 +55,7 @@
   transition: all 0.18s var(--ob-ease);
 }
 .twin-mode-tab b {
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   color: var(--ob-ink);
 }
 .twin-mode-tab:hover {
@@ -75,7 +75,7 @@
   align-items: center;
   gap: 10px;
 }
-.twin-header-meta .btn { padding: 6px 12px; font-size: 12px; }
+.twin-header-meta .btn { padding: 6px 12px; font-size: var(--ob-text-caption); }
 
 .twin-main-grid {
   display: grid;
@@ -200,7 +200,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 12px;
+  border-radius: var(--ob-radius-card);
   background: rgba(14, 16, 24, 0.62);
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
@@ -219,7 +219,7 @@
   align-items: baseline;
   gap: 5px;
   font-family: var(--ob-mono);
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
   font-variant-numeric: tabular-nums;
   color: var(--ob-ink);
 }
@@ -230,12 +230,12 @@
 }
 .twin-coord-axis {
   color: var(--ob-ink-3);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 700;
 }
 .twin-coord-chip small {
   color: var(--ob-ink-3);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
 }
 .twin-feed-chip b {
   min-width: 4ch;
@@ -247,7 +247,7 @@
   gap: 6px;
   padding: 3px 9px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   background: rgba(52, 211, 153, 0.12);
   border: 1px solid rgba(52, 211, 153, 0.32);
@@ -304,7 +304,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   border-radius: 999px;
   background: rgba(14, 16, 24, 0.62);
@@ -342,7 +342,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 4px;
-  border-radius: 12px;
+  border-radius: var(--ob-radius-card);
   background: rgba(14, 16, 24, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
@@ -358,17 +358,17 @@
   gap: 2px;
   padding: 4px 0;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   background: transparent;
   color: var(--ob-ink-2);
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   font-weight: 600;
   line-height: 1.1;
   cursor: pointer;
   transition: background 0.14s var(--ob-ease), color 0.14s var(--ob-ease), border-color 0.14s var(--ob-ease);
 }
 .twin-rail-icon span {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   font-weight: 500;
 }
 .twin-rail-btn:hover {
@@ -397,7 +397,7 @@
   justify-content: space-between;
   gap: 8px;
   pointer-events: none;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
 }
 
@@ -407,7 +407,7 @@
   align-items: center;
   gap: 12px;
   padding: 5px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   background: rgba(14, 16, 24, 0.55);
   border: 1px solid rgba(255, 255, 255, 0.06);
   -webkit-backdrop-filter: blur(10px);
@@ -435,7 +435,7 @@
   justify-content: flex-end;
   gap: 4px 10px;
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
 }
@@ -458,7 +458,7 @@
 }
 .twin-fallback-note {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3);
 }
 
@@ -485,7 +485,7 @@
   align-items: center;
   gap: 8px;
   font-family: var(--ob-mono);
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3);
 }
 .twin-timeline-collapse-btn {
@@ -494,7 +494,7 @@
   align-items: center;
   gap: 5px;
   padding: 5px 10px !important;
-  font-size: 11.5px !important;
+  font-size: var(--ob-text-caption) !important;
   border-radius: 999px !important;
 }
 
@@ -508,7 +508,7 @@
   height: 32px;
   box-sizing: border-box;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   line-height: 1;
 }
 .twin-timeline-controls .btn-icon {
@@ -528,7 +528,7 @@
 .twin-timeline-controls .twin-play-btn {
   min-width: 112px;
   padding: 0 14px;
-  font-size: 12.5px;
+  font-size: var(--ob-text-sub);
 }
 .twin-speed-group {
   display: inline-flex;
@@ -541,7 +541,7 @@
   box-sizing: border-box;
   padding: 0 10px;
   font-family: var(--ob-mono);
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   line-height: 1;
 }
 .twin-speed-btn.active {
@@ -571,7 +571,7 @@
   text-align: right;
   font-family: var(--ob-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   font-weight: 700;
   color: var(--ob-accent-2);
 }
@@ -582,15 +582,15 @@
   align-items: center;
   gap: 10px;
   padding: 7px 10px;
-  border-radius: 8px;
+  border-radius: var(--ob-radius-control);
   background: var(--ob-well);
   border: 1px solid var(--ob-line);
   font-family: var(--ob-mono);
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
 }
 .twin-gcode-line-badge {
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: var(--ob-radius-control);
   background: rgba(139, 123, 255, 0.16);
   color: var(--ob-accent-2);
   font-weight: 600;
@@ -618,12 +618,12 @@
 }
 .twin-field-label {
   display: block;
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3);
   margin-bottom: 3px;
 }
 .twin-source-value {
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   font-weight: 600;
   color: var(--ob-ink);
 }
@@ -653,7 +653,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-card);
   background: rgba(12, 12, 20, 0.38);
   border: 1px solid var(--ob-line);
 }
@@ -670,7 +670,7 @@ label.twin-metric-box {
 label.twin-metric-box > span {
   grid-column: 1 / -1;
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -681,7 +681,7 @@ label.twin-metric-box > input.text-input {
   min-width: 0;
   padding: 3px 6px !important;
   font-family: var(--ob-mono);
-  font-size: 11.5px;
+  font-size: var(--ob-text-caption);
   text-align: left;
   appearance: textfield;
   -moz-appearance: textfield;
@@ -705,25 +705,25 @@ label.twin-metric-box > input.twin-range-slider {
   margin: 0;
 }
 .twin-metric-box span {
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3);
 }
 .twin-metric-box b {
   font-family: var(--ob-mono);
-  font-size: 13px;
+  font-size: var(--ob-text-sub);
   color: var(--ob-ink);
 }
 
 .twin-job-sync-box {
   padding: 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-card);
   background: rgba(139, 123, 255, 0.08);
   border: 1px solid rgba(139, 123, 255, 0.3);
 }
 .twin-job-sync-head {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   margin-bottom: 6px;
 }
 
@@ -735,18 +735,18 @@ label.twin-metric-box > input.twin-range-slider {
 }
 .twin-telemetry-time {
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3);
 }
 
 .twin-pos-table {
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-card);
   border: 1px solid var(--ob-line);
   overflow: hidden;
   font-family: var(--ob-mono);
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .twin-pos-row {
   display: grid;
@@ -759,7 +759,7 @@ label.twin-metric-box > input.twin-range-slider {
   border-top: none;
   background: rgba(255, 255, 255, 0.03);
   font-family: var(--ob-font);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-3);
 }
 .twin-axis-tag {
@@ -769,7 +769,7 @@ label.twin-metric-box > input.twin-range-slider {
 
 .twin-pins-box {
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-card);
   background: rgba(12, 12, 20, 0.38);
   border: 1px solid var(--ob-line);
 }
@@ -783,17 +783,17 @@ label.twin-metric-box > input.twin-range-slider {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-green-2);
 }
 .twin-raw-status {
   display: block;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--ob-radius-control);
   background: var(--ob-well);
   border: 1px solid var(--ob-line);
   font-family: var(--ob-mono);
-  font-size: 11px;
+  font-size: var(--ob-text-caption);
   color: var(--ob-ink-2);
   word-break: break-all;
 }
@@ -803,22 +803,22 @@ label.twin-metric-box > input.twin-range-slider {
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   background: var(--ob-red-bg);
   border: 1px solid rgba(255, 59, 92, 0.45);
   color: var(--ob-red-2);
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 .twin-bounds-ok {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--ob-radius-control);
   background: var(--ob-green-bg);
   border: 1px solid rgba(52, 211, 153, 0.35);
   color: var(--ob-green-2);
-  font-size: 12px;
+  font-size: var(--ob-text-caption);
 }
 
 /* 窄窗口仍左右并排，只把右侧参数栏收窄；手机宽度才上下堆叠（2026-11-07 用户决定“没必要做竖排”） */
