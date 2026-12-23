@@ -2,6 +2,23 @@
 
 阶段收尾或交付时的构建证据：时间、大小、SHA-256 与核对说明。规则见 [`AGENTS.md`](../../AGENTS.md)。新回执追加在最前面；历史条目内嵌的 hash 仍保留在 `CHANGELOG.md` 原条目中。
 
+## GitHub 仓库 `v0.6.0` 三端正式发布（2026-12-23）
+
+从 `main` 的 `6a31d589` 推送附注标签 `v0.6.0`，触发 `.github/workflows/release.yml` [Run `51314001613`](https://github.com/yjdaaa/moss/actions/runs/51314001613)，Windows（22m 33s）、macOS Universal（37m 7s）、Android（12m 12s）与发布任务（17s）全部成功。Android 固定使用 Build Tools 36.0.0 完成正式证书校验，Windows 离线语音版按原生许可门禁跳过；更新说明读取自归档 `docs/changelog/0.6.md`（56 条）。[Release v0.6.0](https://github.com/yjdaaa/moss/releases/tag/v0.6.0) 于 `11:30:04 UTC` 公开并设为最新版本。
+
+| 产物 | 上传时间（UTC） | 字节 | SHA-256 |
+| --- | --- | ---: | --- |
+| `MOSS_0.6.0_android_aarch64.apk` | 11:30:01 | 51,995,666 | `6509f99c0ba145022e27eb402e0d7835fabe9e20306c9ae22803e9e2e4c39454` |
+| `MOSS_0.6.0_macos_universal.dmg` | 11:30:02 | 91,816,872 | `2516d9250d0a31163dee892825e2f16c4bdbfdb3377d621fc1108defb511af38` |
+| `MOSS_0.6.0_windows_x64_portable.exe` | 11:30:03 | 107,692,032 | `33da10526fe0139fe70baaccbd1605d72acf9c3c33af5ddfbe2bc32633cf2b3f` |
+| `MOSS_0.6.0_x64-lite-setup.exe` | 11:30:00 | 33,781,454 | `199927f4919f9a54fac53334af65509de6189429a89128a0c11730ddecf1a1d4` |
+| `SHA256SUMS.txt` | 11:29:59 | 470 | `b3b751a6289edc7f056978b7ba201f7b64f4595aac2f5b1d1ef375c7a19dccc0` |
+| `latest.json` | 11:30:00 | 1,298 | `4abe8e4a22968d19712dc77846ab360a2bb537100e53fefcf5e0e3aa95cfdd24` |
+
+核对：通过 `gh release view v0.6.0` 确认六个资产均为 `uploaded` 且公网直连拉取 `SHA256SUMS.txt` 与 `latest.json` 成功；四份安装包与 `latest.json` 的 GitHub 资产摘要与 `SHA256SUMS.txt` 逐项一致；`latest.json` 版本为 `0.6.0`，包含 `windows-x86_64-lite` 与 `android-aarch64` 的 `v0.6.0` 下载地址及带 `version:0.6.0` 的 minisign 签名。同日另于 Windows 开发机通过 `scripts/quick-update-desktop.ps1 -WithHost -WithVoiceHelper -Version 0.6.0` 完成本机快更：`target/release/moss-desktop.exe`（`121,774,592` 字节，SHA-256 `1f87b325b6da102c71c7b4e56373adce63a2c6e67f3cdb3cbf16d0006c44a631`）、`target/release/moss-host.exe`（`37,193,728` 字节，SHA-256 `fbad224f726d31c7d838ae433ce2631c0064a4404b0ed1b958faf5e7e2287725`）、`target/release/moss-voice-local.exe`（协议 12，`21,199,360` 字节，SHA-256 `cd48749bb95c6d7a17dd2acc5ecb7bcc607b93e9f758a721af2fc329f9eff971`）。
+
+**未验证（`unverified`）**：未下载云端大体积安装包到干净机器实装运行，未实测从 `v0.5.0` 经应用内更新升级到 `v0.6.0`；Windows 无 OV/EV 代码签名，macOS 采用 ad-hoc 签名且未公证；未连接真实激光雕刻机、真实 USB/局域网摄像头与小智硬件设备。
+
 ## GitHub 仓库 `v0.5.0` 三端正式发布（2026-12-16）
 
 从 `main` 的 `28981f5` 推送附注标签 `v0.5.0`，触发 `.github/workflows/release.yml` [Run `49791172298`](https://github.com/yjdaaa/moss/actions/runs/49791172298)，Windows、macOS、Android 与发布任务全部成功。Android 固定使用 Build Tools 36.0.0 完成正式证书校验，Windows 离线语音版按原生许可门禁跳过；归档自 `docs/changelog/0.5.md` 的更新说明正文共 90,926 字符，完整写入发布页。[Release v0.5.0](https://github.com/yjdaaa/moss/releases/tag/v0.5.0) 于 12:38:05 UTC 公开并设为最新版本。
