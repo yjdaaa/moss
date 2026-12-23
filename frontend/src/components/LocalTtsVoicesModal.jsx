@@ -378,7 +378,7 @@ function LocalTtsVoicesModalDialog({
 
               {installed && onApplyVoice && !currentTtsOn && (
                 <p className="voice-muted" id="voice-local-tts-not-active-note">
-                  顶部「语音合成」现在没用本机模型：这里选的音色会先存下，改用本机合成后生效（在上方链路栏第 5 栏选用）。
+                  顶部「语音合成」现在没用本机模型：这里选的音色会先存下，改用本机合成后生效（在上方「对话流程（5 步）」第 5 步选用）。
                 </p>
               )}
 
@@ -514,7 +514,7 @@ function LocalTtsVoicesModalDialog({
                               className={`btn ${isActiveInMix ? "btn-ghost" : "btn-hud-primary"} voice-inline-btn`}
                               disabled={!installed || modalBusy || isCurrent}
                               onClick={() => handleApply(sp)}
-                              title={installed ? "把这个音色存为本机合成的音色（顶部用哪个合成，在上方链路栏选）" : "请先下载该合成模型"}
+                              title={installed ? "把这个音色存为本机合成的音色（顶部用哪个合成，在上方「对话流程（5 步）」里选）" : "请先下载该合成模型"}
                               id={`voice-local-tts-apply-${sp.id}`}
                             >
                               {isApplyingThis ? (

@@ -73,7 +73,7 @@ function MemoryItemRow({ row, multiScope, busy, onEdit, onDelete, onDraftDirtyCh
                 disabled={busy || !draft.trim()}
                 onClick={() => onEdit(row, draft).then((ok) => ok && setDraft(null))}
               >
-                保存修改
+                保存这条记忆
               </button>
               <button type="button" className="btn btn-ghost voice-inline-btn" disabled={busy} onClick={() => setDraft(null)}>
                 取消
@@ -287,7 +287,7 @@ export default function VoiceContextCard({ active = true, status: builtinStatus 
   };
 
   const handleEdit = (row, text) =>
-    act(() => call("edit", { id: row.id, revision: row.revision, content: text }), "已保存修改");
+    act(() => call("edit", { id: row.id, revision: row.revision, content: text }), "已保存这条记忆");
 
   // 单条删除不弹窗：先隐藏并提示“已删除 · 撤销”，5 秒后才真正调用删除接口。
   const undoable = useUndoableDelete({ onError: (e) => setResult({ ok: false, text: e?.message || "删除失败" }) });

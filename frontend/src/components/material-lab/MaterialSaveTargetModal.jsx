@@ -4,6 +4,9 @@ import { Layers, X } from "lucide-react";
 import { isTopmostModalBackdrop } from "../AppDialog.jsx";
 import { useModalFocusTrap } from "../useModalFocusTrap.js";
 
+/** 主按钮写明这次存到哪里，选项变了跟着变。 */
+const CONFIRM_TEXT = { machine: "保存到这台机器", library: "保存到材料库", both: "两边都保存" };
+
 /**
  * 选定材料参数保存位置的单选弹窗（r111）：
  * - 手动修改：2 项（只改这台机器 / 改通用推荐），默认不预选，未选不能确认；
@@ -20,7 +23,6 @@ function MaterialSaveTargetDialog({
   subtitle = "",
   options = [],
   defaultChoice = "",
-  confirmText = "确认保存",
   onCancel,
   onConfirm,
 }) {
@@ -134,7 +136,7 @@ function MaterialSaveTargetDialog({
               if (canConfirm) onConfirm?.(choice);
             }}
           >
-            {confirmText}
+            {CONFIRM_TEXT[choice] || "请先选择保存位置"}
           </button>
         </div>
       </div>

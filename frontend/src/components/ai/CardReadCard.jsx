@@ -473,7 +473,7 @@ export function CardReadResultView({
         <div className="ai-card-read-save" id="ai-card-read-save">
           {readOnly ? (
             <div className="voice-hint" id="ai-card-read-readonly" role="note">
-              当前是只读连接，请在电脑上确认保存。
+              当前是只读连接，请在电脑上保存。
             </div>
           ) : !canSaveToMachine ? (
             <div className="ai-card-read-need-machine" id="ai-card-read-need-machine">
@@ -954,7 +954,7 @@ export function CardReadCard({
             const targetLabel = registeredMachine.display_name || machineLabel || linkTarget;
             const ok = await showConfirm(
               `这张卡是在「${cardMachineLabel}」上烧的，确定存到「${targetLabel}」？`,
-              { title: "测试卡机器不一致", tone: "warning", confirmText: "确定保存", cancelText: "取消" },
+              { title: "测试卡机器不一致", tone: "warning", confirmText: "保存到这台机器", cancelText: "取消" },
             );
             if (!mountedRef.current) return;
             if (!ok) {
@@ -976,7 +976,7 @@ export function CardReadCard({
             const ok = await showConfirm(promptMsg, {
               title: "测试卡机器不一致",
               tone: "warning",
-              confirmText: "确定保存",
+              confirmText: "保存到这台机器",
               cancelText: "取消",
             });
             if (!mountedRef.current) return;

@@ -434,12 +434,12 @@ test("DrawPage 统一复用 client.js postJson 契约，走边框成功不再误
   );
 });
 
-test("VoiceAgentCard 5 秒轮询保脏、VoicePage 链路提示、HomePage 预览不漏 Blob、MaterialModal 多厚度保存与整材删除", async () => {
+test("VoiceAgentCard 5 秒轮询保脏、VoicePage 运行方式提示、HomePage 预览不漏 Blob、MaterialModal 多厚度保存与整材删除", async () => {
   // 结构不变量：VoicePage 初始 status=null 需经挂载后 effect 拉取才展开标签面板，无纯 SSR 等价渲染
   const voicePageSource = readFileSync(path.join(srcRoot, "pages/VoicePage.jsx"), "utf8");
   assert.doesNotMatch(voicePageSource, /第三方工具（与链路无关）/);
-  assert.match(voicePageSource, /第三方扩展与本机代理（内置服务链路调用）/);
-  assert.match(voicePageSource, /第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”链路下对语音开放/);
+  assert.match(voicePageSource, /第三方扩展与本机代理（由 MOSS 内置服务调用）/);
+  assert.match(voicePageSource, /第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”下对语音开放/);
 
   // 行为测试：Agent 审批预览与未知态确认停稳载荷的纯状态契约
   const agentPreview = agentApprovalPreview({
@@ -1168,7 +1168,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   const editModalTree = captureElementTree(editInnerEl.type, editInnerEl.props);
   const saveEditBtn = findElement(
     editModalTree,
-    (el) => el.type === "button" && elementText(el).includes("保存修改"),
+    (el) => el.type === "button" && elementText(el).includes("保存材料"),
   );
   assert.ok(saveEditBtn?.props?.onClick);
 
@@ -1315,12 +1315,16 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.ok(busyLlmSelect && /\bdisabled(?:="")?/.test(busyLlmSelect[0]), "busy 期间必须禁用整栏模型切换下拉框");
   assert.ok(idleLlmSelect && !/\bdisabled(?:="")?/.test(idleLlmSelect[0]), "空闲时模型切换下拉框应可操作");
 
-  // 结构不变量：录真话测依赖浏览器 AudioContext / navigator.mediaDevices.getUserMedia 与内部录音态，无纯 Node 运行时等价
+  // 结构不变量：「用麦克风试跑」依赖浏览器 AudioContext / navigator.mediaDevices.getUserMedia 与内部录音态，无纯 Node 运行时等价
   const builtinCard = readFileSync(path.join(srcRoot, "components/voice-builtin/BuiltinModelGroups.jsx"), "utf8");
-  assert.match(builtinCard, /if \(micOpeningRef\.current\)/, "录真话测在系统授权弹窗期间须防双击重入");
+  assert.match(builtinCard, /if \(micOpeningRef\.current\)/, "「用麦克风试跑」在系统授权弹窗期间须防双击重入");
   assert.match(builtinCard, /ctx\.state === "suspended"[\s\S]{0,80}ctx\.resume\(\)/, "新建 AudioContext 处于挂起态时须调用 resume()");
   assert.match(builtinCard, /stopMicSession\(true\)/, "切换模型来源与卸载时须中止在途录音与麦克风授权");
-  assert.match(builtinCard, /disabled=\{Boolean\(busy \|\| mixBusy \|\| pipeline\?\.running \|\| recordingChain \|\| openingMic\)\}/, "试跑与录音期间须禁用整栏模型切换下拉框");
+  assert.match(builtinCard, /const testBlocked = Boolean\(busy \|\| mixBusy \|\| pipeline\?\.running \|\| recordingChain \|\| openingMic\);/);
+  assert.match(builtinCard, /value=\{view\.selectValue\}\s+disabled=\{testBlocked\}/, "试跑与录音期间须禁用整栏模型切换下拉框");
+  for (const id of ["voice-builtin-use-recommended", "voice-builtin-test-chain", "voice-builtin-test-all"]) {
+    assert.match(builtinCard, new RegExp(`id="${id}"[\\s\\S]{0,120}?disabled=\\{testBlocked\\}`), `${id} 在试跑与录音期间须禁用`);
+  }
 });
 
 test("前端安全与状态止血回归护栏（发送未知结果、拖拽不吞急停、局域网鉴权预览、弹窗层级与关闭重置）", async () => {
@@ -1508,7 +1512,7 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
     onSaved: () => {},
   });
   const createTree = captureElementTree(createInnerEl.type, createInnerEl.props);
-  assert.ok(findElement(createTree, (el) => el.type === "button" && elementText(el).includes("确认添加")));
+  assert.ok(findElement(createTree, (el) => el.type === "button" && elementText(el).includes("添加材料")));
   const createPayload = buildMaterialSavePayload({
     material: "新木板",
     thickList: [3],

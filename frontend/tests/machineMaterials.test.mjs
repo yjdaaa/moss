@@ -373,7 +373,7 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
     assert.match(connectedEditModal, /改通用推荐/);
     assert.doesNotMatch(connectedEditModal, /id="mat-modal-target-machine"[^>]*checked/);
     assert.doesNotMatch(connectedEditModal, /id="mat-modal-target-library"[^>]*checked/);
-    assert.match(connectedEditModal, /<button[^>]*disabled=""[^>]*>保存修改<\/button>/, "未选保存位置时保存按钮必须禁用");
+    assert.match(connectedEditModal, /<button[^>]*disabled=""[^>]*>保存材料<\/button>/, "未选保存位置时保存按钮必须禁用");
 
     const disconnectedEditModal = renderToStaticMarkup(
       React.createElement(MaterialModal, {
@@ -384,7 +384,7 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
       }),
     );
     assert.doesNotMatch(disconnectedEditModal, /id="mat-save-target-group"/);
-    assert.doesNotMatch(disconnectedEditModal, /<button[^>]*disabled=""[^>]*>保存修改<\/button>/);
+    assert.doesNotMatch(disconnectedEditModal, /<button[^>]*disabled=""[^>]*>保存材料<\/button>/);
 
     // 5) MaterialSaveTargetModal：默认空时禁用确认；综合测试卡默认 machine、普通矩阵默认 library；具备模态安全规范
     const blankTargetModal = renderToStaticMarkup(
@@ -400,7 +400,7 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
         onConfirm: () => {},
       }),
     );
-    assert.match(blankTargetModal, /id="mat-save-target-confirm"[^>]*disabled=""/);
+    assert.match(blankTargetModal, /id="mat-save-target-confirm"[^>]*disabled=""[^>]*>请先选择保存位置</);
 
     const cardTargetModal = renderToStaticMarkup(
       React.createElement(MaterialSaveTargetModal, {
@@ -418,6 +418,24 @@ test("组件 SSR 渲染（r111）：材料实验室两份列表、只读隐藏�
     );
     assert.match(cardTargetModal, /id="mat-save-target-machine"[^>]*checked=""/);
     assert.doesNotMatch(cardTargetModal, /id="mat-save-target-confirm"[^>]*disabled=""/);
+    // n247：主按钮直接写明存到哪里，跟着单选变
+    for (const [choice, text] of [["machine", "保存到这台机器"], ["library", "保存到材料库"], ["both", "两边都保存"]]) {
+      const html = renderToStaticMarkup(
+        React.createElement(MaterialSaveTargetModal, {
+          visible: true,
+          title: "选这一格存到哪里？",
+          defaultChoice: choice,
+          options: [
+            { value: "machine", title: "这台机器" },
+            { value: "library", title: "通用推荐" },
+            { value: "both", title: "两边都存" },
+          ],
+          onCancel: () => {},
+          onConfirm: () => {},
+        }),
+      );
+      assert.match(html, new RegExp(`id="mat-save-target-confirm"[^>]*>${text}<`));
+    }
 
     const targetModalSrc = readFileSync(
       path.join(FRONTEND_ROOT, "src/components/material-lab/MaterialSaveTargetModal.jsx"),

@@ -194,7 +194,7 @@ export function cameraDevicesView(builtinStatus) {
     );
     let disabledReason = "";
     if (linkMode === "official") {
-      disabledReason = "当前为官方小智链路，摄像头仅支持内置语音链路";
+      disabledReason = "当前运行方式是官方小智，小智抓拍要切到“MOSS 内置服务”才能用";
     } else if (!running) {
       disabledReason = "内置语音服务未运行";
     } else if (!online) {
@@ -275,7 +275,7 @@ export function cameraEffectiveCaptureState({ linkMode = "builtin", running = fa
       sessionStateLabel: "离线",
       hasCameraTool: null,
       canCapture: false,
-      disabledReason: "当前为官方小智链路，摄像头仅支持内置语音链路",
+      disabledReason: "当前运行方式是官方小智，小智抓拍要切到“MOSS 内置服务”才能用",
     };
   }
   if (!device) {
@@ -350,7 +350,7 @@ export function shouldAutoCaptureNext({
     return { allow: false, pausedReason: "" };
   }
   if (linkMode === "official") {
-    return { allow: false, pausedReason: "当前为官方小智链路，摄像头仅支持内置语音链路" };
+    return { allow: false, pausedReason: "当前运行方式是官方小智，小智抓拍要切到“MOSS 内置服务”才能用" };
   }
   if (!device) {
     return { allow: false, pausedReason: "未选择小智设备" };

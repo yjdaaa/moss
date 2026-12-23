@@ -11,7 +11,7 @@ export default function VoiceWakeWordSection({ mode, active = true }) {
   if (mode !== "builtin") {
     return (
       <div className="voice-hint" id="voice-wake-volume-mode-hint">
-        唤醒词、设备音量和屏幕都要通过 MOSS 内置语音服务下发到小智设备。请先在页面顶部“语音链路”卡片选择“MOSS 内置服务”。
+        唤醒词、设备音量和屏幕都要通过 MOSS 内置语音服务下发到小智设备。请先在页面顶部把“运行方式”切换到“MOSS 内置服务”。
       </div>
     );
   }

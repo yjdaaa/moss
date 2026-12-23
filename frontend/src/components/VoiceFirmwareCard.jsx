@@ -94,7 +94,7 @@ export default function VoiceFirmwareCard({ active = true, mode = "builtin" }) {
       <p className="voice-muted" id="voice-firmware-push-hint">
         {mode === "builtin"
           ? "推送在上面“已连接设备”每台的「推送…」里：导入后选一台设备、点「推送固件」，会单独确认这一台。"
-          : "要推送固件，先在页面顶部切到“MOSS 内置服务”链路，再到“已连接设备”每台的「推送…」里操作。"}
+          : "要推送固件，先在页面顶部把运行方式切到“MOSS 内置服务”，再到“已连接设备”每台的「推送…」里操作。"}
       </p>
       {error && <p role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}

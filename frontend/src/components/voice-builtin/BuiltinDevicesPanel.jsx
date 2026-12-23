@@ -8,6 +8,7 @@ import {
   AUTO_ALLOW_DEVICES_CONFIRM_TEXT,
   allowDeviceConfirmText,
   builtinDeviceControlsView,
+  deviceBenchBadge,
   builtinDeviceInfoView,
   builtinDeviceLivePhaseView,
   builtinDeviceView,
@@ -226,7 +227,7 @@ export function BuiltinDevicesPanel({ builtin }) {
     setDeviceAsking(device.device_id, true);
     try {
       await voiceApi.deviceRequest(device.device_id, "close_bench_window");
-      await builtin.refresh?.();
+      builtin.benchWindowEnded(device.device_id);
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "结束整体测试失败", tone: "error" });
     } finally {
@@ -239,7 +240,7 @@ export function BuiltinDevicesPanel({ builtin }) {
     const session = sessions.find((item) => item.device_id === device.device_id) || null;
     const online = Boolean(session);
     const livePhase = builtinDeviceLivePhaseView(session);
-    const benchWindowActive = Boolean(session?.bench_window?.active);
+    const benchBadge = deviceBenchBadge(session, status.poll_error);
     const details = builtinDeviceInfoView(device);
     const controls = builtinDeviceControlsView(device, session, status.device_prefs);
     const hasAnyControl =
@@ -315,13 +316,14 @@ export function BuiltinDevicesPanel({ builtin }) {
                     {livePhase.text}
                   </div>
                 )}
-                {benchWindowActive && (
+                {benchBadge && (
                   <div style={{ marginTop: 4 }}>
                     <span
                       className="ob-pill ob-pill--warn voice-tag"
                       id={`voice-device-bench-badge-${device.device_id}`}
+                      data-confirmed={benchBadge.confirmed ? "true" : "false"}
                     >
-                      整体测试中（物理动作已锁定）
+                      {benchBadge.text}
                     </span>
                   </div>
                 )}
@@ -338,7 +340,7 @@ export function BuiltinDevicesPanel({ builtin }) {
           </td>
           <td>
             <span className="voice-actions">
-              {benchWindowActive && (
+              {benchBadge && (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -453,7 +455,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                                 disabled={deviceBusy || !online || !controls.canVolume}
                                 onClick={() => sendDeviceControl(device, "set_volume", { volume: volVal }, `音量已设为 ${volVal}%`)}
                               >
-                                应用
+                                发送到小智
                               </button>
                             )}
                             <button
@@ -508,7 +510,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                                 disabled={deviceBusy || !online || !controls.canBrightness}
                                 onClick={() => sendDeviceControl(device, "set_brightness", { brightness: briVal }, `屏幕亮度已设为 ${briVal}%`)}
                               >
-                                应用
+                                发送到小智
                               </button>
                             )}
                           </div>

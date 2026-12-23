@@ -147,7 +147,7 @@ function CloseConfirmModalBody({ onClose, onConfirm }) {
             className={`btn ${selectedAction === "exit" ? "btn-danger" : "btn-primary"}`}
             onClick={handleConfirm}
           >
-            确定
+            {selectedAction === "exit" ? "退出程序" : trayCopy.title}
           </button>
         </div>
       </div>

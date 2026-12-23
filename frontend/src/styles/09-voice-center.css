@@ -6,8 +6,14 @@
 .voice-bad, .voice-err { color: var(--ob-red-2); font-size: 12px; }
 .voice-break { word-break: break-all; }
 .voice-push { margin-left: auto; }
-/* 语音链路两选一（2026-11-17 删除自建后两张卡平分一行；2026-12-19 特性并入说明并压紧内距） */
-.voice-mode-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+/* 运行方式两选一：挂在单行顶栏下方的面板，不透明底色、不加模糊 */
+.voice-mode-picker {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 1;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  width: min(720px, 100%); box-sizing: border-box; padding: 10px;
+  border-radius: 12px; border: 1px solid var(--ob-line-3);
+  background: #12121b; box-shadow: 0 20px 48px rgba(0, 0, 0, 0.7);
+}
 .voice-mode-option {
   display: flex; align-items: flex-start; gap: 11px; text-align: left; min-width: 0;
   padding: 10px 14px; border-radius: 12px; border: 1px solid var(--ob-line-2);
@@ -220,7 +226,7 @@
   background-color: rgba(139, 123, 255, 0.16) !important;
   border-color: var(--ob-accent) !important;
 }
-/* 测试全部环节（2026-11-08）：按钮在链路栏右上角，结果贴在各环节下拉框下方 */
+/* 逐项检查与试跑整个流程：按钮在对话流程栏右上角，结果贴在各环节下拉框下方 */
 .voice-mix-grid--tested { align-items: stretch; }
 .voice-mix-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
 .voice-mix-head b { color: var(--ob-ink); font-size: 14px; font-weight: 600; }
@@ -327,22 +333,25 @@
   font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all;
 }
 /* 语音中心分组与保存（UI-3，技术书 §9.5.1 r15） */
-.voice-statusline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.voice-mode-head { gap: 8px 12px; }
-.voice-mode-head .ob-pill { padding: 4px 10px; font-size: 12px; line-height: 16px; }
-/* 严格模式改为可点击开关（n27）：外观与状态胶囊一致，点击即切换并写入 .env */
-.voice-strict-toggle { cursor: pointer; }
-.voice-strict-toggle:hover:not(:disabled) { border-color: var(--ob-accent-2); }
-.voice-strict-toggle:disabled { cursor: default; opacity: 0.6; }
 .voice-page, .voice-page > .ob-card { min-width: 0; max-width: 100%; }
-.voice-page > #voice-mode-card { padding: 14px 18px; gap: 9px; }
-.voice-page > #voice-mode-card .moss-twin { margin-top: 0; }
-.voice-page > #voice-mode-card.voice-mode-card--compact { padding-top: 10px; padding-bottom: 10px; gap: 8px; }
-.voice-mode-compact-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
-.voice-mode-compact-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--ob-ink); white-space: nowrap; }
-.voice-mode-compact-label svg { color: var(--ob-accent); }
-.voice-mode-toggle { margin-left: auto; flex: none; }
-.voice-mode-compact-bar .voice-mode-toggle { height: 30px; padding: 0 11px; border-radius: 999px; line-height: 1; }
+/* 单行顶栏（n247）：任何状态、任何标签页都只占一行，放不下时先省略运行方式名称 */
+.voice-page > .voice-topbar { position: relative; z-index: 25; padding: 8px 18px; }
+.voice-topbar-row { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 30px; white-space: nowrap; }
+.voice-topbar-mode { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 13px; color: var(--ob-ink-2); }
+.voice-topbar-mode > svg { flex: none; color: var(--ob-accent); }
+.voice-topbar-mode > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ob-ink); }
+.voice-topbar-row .voice-mode-toggle { flex: none; padding: 4px 6px; margin-left: -6px; font-size: 13px; }
+.voice-topbar-end { flex: none; display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.voice-topbar-btn { padding: 4px 10px; font-size: 12px; line-height: 16px; cursor: pointer; }
+.voice-topbar-btn:hover:not(:disabled) { border-color: var(--ob-accent-2); }
+.voice-topbar-btn:focus-visible, .voice-mode-toggle:focus-visible { outline: 2px solid var(--ob-accent-2); outline-offset: 2px; }
+.voice-topbar-btn:disabled { cursor: default; opacity: 0.6; }
+@media (max-width: 560px) {
+  .voice-page > .voice-topbar { padding: 8px 12px; }
+  .voice-topbar-row { gap: 6px; }
+  .voice-topbar-mode > svg, .voice-topbar-mode-label { display: none; }
+  .voice-topbar-btn { padding: 4px 8px; }
+}
 /* 标签栏吸顶（2026-11-07 布局优化）：长设置页往下翻时仍能直接切换标签；提高不透明度并给组内锚点预留额外滚动间距防遮挡 */
 .voice-pagetabs {
   display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 18px;
@@ -444,7 +453,7 @@
 .voice-agent-run { padding: 6px 0; border-bottom: 1px solid var(--ob-line); }
 .voice-agent-providers { list-style: none; margin: 4px 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; }
 @media (max-width: 720px) {
-  .voice-mode-row { grid-template-columns: minmax(0, 1fr); }
+  .voice-mode-picker { grid-template-columns: minmax(0, 1fr); }
 }
 .voice-mcp-server-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .voice-mcp-cred-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px 14px; align-items: end; }
@@ -639,6 +648,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
 }
+.voice-hint.voice-binding-bar { border-color: transparent; border-radius: 8px; }
 .voice-binding-bar-text { min-width: 0; overflow-wrap: anywhere; }
 .voice-seg-row {
   display: flex;
@@ -681,13 +691,8 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .voice-seg-tab small { font-size: 11px; font-weight: 600; color: #6ee7b7; }
-.voice-inline-slot-wrap {
-  padding: 12px 14px;
-  border-radius: 13px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(8, 8, 16, 0.42);
-  min-width: 0;
-}
+/* 分组外框是唯一一层边框（n247）：嵌进来的配置器不再自带外框与底色，附属块只用浅底区分 */
+.voice-inline-slot-wrap { min-width: 0; }
 .voice-local-pick-list {
   display: flex;
   flex-direction: column;
@@ -752,8 +757,7 @@
 }
 .voice-companion-box {
   padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
   background: rgba(255, 255, 255, 0.025);
 }
 .voice-companion-ico { flex: none; color: #c4b5fd; }
@@ -768,8 +772,7 @@
 }
 .voice-dashscope-clone-card {
   padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
   background: rgba(255, 255, 255, 0.025);
 }
 .voice-dashscope-clone-head {

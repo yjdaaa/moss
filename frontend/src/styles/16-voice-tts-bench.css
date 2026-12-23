@@ -95,7 +95,7 @@
   color: var(--danger, #ff6b6b);
 }
 
-/* ---- 语音中心顶部“当前语音链路”：测试全部环节 / 连贯试跑 / 录真话测 与试听条（2026-11-11） ---- */
+/* ---- 模型页「对话流程（5 步）」：试跑整个流程 / 其他测试 与试听条 ---- */
 .voice-mix-actions {
   display: flex;
   align-items: center;
@@ -336,12 +336,7 @@
   gap: 6px;
 }
 
-/* 7. 语音中心顶部独立可关闭提示条 */
-.voice-hints-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
+/* 7. 「服务」页可关闭的设备地址提示 */
 .voice-hint--dismissible {
   display: flex;
   align-items: center;
@@ -355,12 +350,6 @@
 .voice-hint-text {
   flex: 1 1 auto;
   min-width: 0;
-}
-.voice-hint-action {
-  flex: none;
-  padding: 4px 10px !important;
-  font-size: 12px !important;
-  white-space: nowrap;
 }
 .voice-hint-close {
   appearance: none;
@@ -391,9 +380,8 @@
   gap: 6px 8px;
   margin-top: 0;
   padding: 6px 10px;
-  border-radius: 10px;
+  border-radius: 8px;
   background: rgba(139, 123, 255, 0.08);
-  border: 1px solid rgba(139, 123, 255, 0.26);
 }
 .voice-setup-arrow {
   color: var(--ob-ink-3);

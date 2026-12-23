@@ -462,7 +462,7 @@ export function BuiltinJevGroup({ builtin }) {
             </label>
           </div>
         ) : (
-          <p className="voice-muted" id="voice-jev-off-note">在本页顶部链路栏第 3 栏开启 Jev 后，这里会出现它的细项。</p>
+          <p className="voice-muted" id="voice-jev-off-note">在本页顶部「对话流程（5 步）」第 3 步开启 Jev 后，这里会出现它的细项。</p>
         )}
       </AdvancedFold>
     </VoiceGroup>

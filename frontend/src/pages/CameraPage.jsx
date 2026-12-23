@@ -853,7 +853,7 @@ export function CameraPage({
         <section className="camera-banner ob-card" role="status" id="camera-official-banner">
           <div className="camera-banner-text">
             <AlertTriangle size={16} aria-hidden="true" />
-            <span>当前处于「官方小智」链路，无法查看小智抓拍画面；切到「内置语音」后可用，本机 USB 摄像头不受影响。</span>
+            <span>当前运行方式是「官方小智」，无法查看小智抓拍画面；切到「MOSS 内置服务」后可用，本机 USB 摄像头不受影响。</span>
           </div>
           {onNavigate && (
             <button
@@ -1295,7 +1295,7 @@ export function CameraPage({
                         id="camera-mjpeg-save-btn"
                         disabled={mjpeg.savingSettings || !trimmedMjpegUrl || mjpegCorruptUnresolved}
                       >
-                        {mjpeg.savingSettings ? "保存中…" : "保存设置"}
+                        {mjpeg.savingSettings ? "保存中…" : "保存摄像头设置"}
                       </button>
                       {mjpegDirty && !mjpegCorruptUnresolved && (
                         <button
@@ -1461,7 +1461,7 @@ export function CameraPage({
                   <Radio size={12} aria-hidden="true" />
                   <span>
                     {xiaozhi.isOfficialMode
-                      ? "当前为官方链路"
+                      ? "当前运行方式是官方小智"
                       : xiaozhi.view.running
                         ? "内置语音运行中"
                         : "内置语音未启动"}
@@ -1541,7 +1541,7 @@ export function CameraPage({
                       : mjpeg.isStreaming
                         ? (mjpegCaps.canWatchShare ? "断开观看电脑分享画面" : "断开局域网视频并释放摄像头连接")
                         : !mjpegCanConnect
-                          ? (mjpegDirty ? "地址或凭据有未保存改动，请先点击左侧「保存设置」" : "请先在左侧填写并保存局域网视频地址")
+                          ? (mjpegDirty ? "地址或凭据有未保存改动，请先点击左侧「保存摄像头设置」" : "请先在左侧填写并保存局域网视频地址")
                           : mjpegCaps.canWatchShare
                             ? "观看电脑端当前分享的局域网视频流"
                             : "连接已保存的局域网 MJPEG 视频流"
@@ -1771,7 +1771,7 @@ export function CameraPage({
           )}
           {isMjpegSource && mjpegCaps.canConfigure && mjpegDirty && !displayError && (
             <p className="camera-hint camera-hint--warn" id="camera-mjpeg-dirty-hint">
-              局域网视频设置已修改，请先点击左侧「保存设置」后再连接。
+              局域网视频设置已修改，请先点击左侧「保存摄像头设置」后再连接。
             </p>
           )}
           {isXiaozhiSource && disabledHint && Boolean(xiaozhi.frame?.data_url) && !xiaozhi.isOfficialMode && xiaozhi.view.running && (

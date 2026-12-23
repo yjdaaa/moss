@@ -1,6 +1,7 @@
 // 原地模型与密钥配置器（Neon 曜石质感）：
 // 为语音中心、创作画板与偏好设置提供统一的原地选厂商、一行换密钥、能力真筛选、原地改能力与槽位专属配置能力。
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { OPEN_MENU_ATTR } from "../useMenuEscape.js";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -265,6 +266,9 @@ function isOnTopmostSurface(rootEl) {
   if (document.querySelector('[data-testid="app-dialog"], [data-testid="key-manager-drawer-root"]')) {
     return false;
   }
+  // 页面内浮层菜单开着时 Esc 先归菜单，不清底下的待确认草稿
+  const openMenus = Array.from(document.querySelectorAll(`[${OPEN_MENU_ATTR}]`));
+  if (openMenus.some((node) => isElementVisible(node) && !node.contains(rootEl))) return false;
   const surfaces = Array.from(
     document.querySelectorAll('.mat-modal-backdrop, .modal-backdrop, .send-overlay.show, [role="dialog"]'),
   ).filter((node) => isElementVisible(node));
@@ -363,7 +367,7 @@ function validateRawApiKey(rawKey, { vendorId, catalog, affectedSlots = [], opti
   if (trimmed.length > 8192) {
     return { ok: false, empty: false, level: "warn", message: "密钥长度超出上限，请核对后重试。" };
   }
-  return { ok: true, empty: false, level: "ok", message: "格式校验通过，确认保存后才会加密写入本机。" };
+  return { ok: true, empty: false, level: "ok", message: "格式校验通过，保存后才会加密写入本机。" };
 }
 
 function resolveKeyInputPlaceholder(vendor, protoInfo, regionId = "") {
@@ -500,7 +504,7 @@ export function InlineKeyReplaceRow({
             autoComplete="new-password"
             spellCheck={false}
             aria-label={`${provider.name} 的新密钥`}
-            placeholder="粘贴新密钥，回车替换…"
+            placeholder="粘贴新密钥，回车保存…"
             value={nextKey}
             disabled={busy}
             onChange={(e) => setNextKey(e.target.value)}
@@ -521,7 +525,7 @@ export function InlineKeyReplaceRow({
             onClick={() => void submitReplace()}
           >
             {busy ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
-            保存替换
+            保存新密钥
           </button>
           <button
             type="button"
@@ -1214,8 +1218,8 @@ export function VendorConnectFlow({
           ) : (
             <p className="ai-inline-note">
               {isStaticPresets
-                ? "确认保存后读取内置预设模型，不自动发网络请求。"
-                : "仅加密保存在本机；确认保存后发 1 次免费只读请求获取模型列表。"}
+                ? "保存后读取内置预设模型，不自动发网络请求。"
+                : "仅加密保存在本机；保存后发 1 次免费只读请求获取模型列表。"}
             </p>
           )}
           {submitError ? <p className="ai-inline-note is-warn" role="alert">{submitError}</p> : null}
@@ -1434,13 +1438,13 @@ const PREVIEW_AUDIO_DATA_URL = /^data:audio\/[a-z0-9.+-]+;base64,/;
 function slotProbeTitle(slotId, protocol) {
   if (slotId === "voice_tts") {
     return protocol === "edge_tts"
-      ? "手动合成「你好」测试当前朗读音色（免费），不保存绑定"
-      : "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定";
+      ? "手动合成「你好」测试当前朗读音色（免费），只测这一个，不保存"
+      : "手动发 1 次最小合成（「你好」）测试当前模型与音色，只测这一个，不保存";
   }
-  if (slotId === "voice_asr") return "手动发 1 秒测试音频验证当前语音识别模型，不保存绑定";
-  if (slotId === "voice_vision") return "手动发 1 张 32×32 小图验证当前视觉模型，不保存绑定";
-  if (slotId === "voice_llm") return "手动发 1 次最小流式对话与工具测试，不保存绑定";
-  return "手动发 1 次最小推理验证当前模型（可能产生极少量费用），不保存绑定";
+  if (slotId === "voice_asr") return "手动发 1 秒测试音频验证当前语音识别模型，只测这一个，不保存";
+  if (slotId === "voice_vision") return "手动发 1 张 32×32 小图验证当前视觉模型，只测这一个，不保存";
+  if (slotId === "voice_llm") return "手动发 1 次最小流式对话与工具测试，只测这一个，不保存";
+  return "手动发 1 次最小推理验证当前模型（可能产生极少量费用），只测这一个，不保存";
 }
 
 /** 从当前音色表单抽出合法 extras。非法语速、控制字符和超长参考原话直接丢掉，不拦测试。 */
@@ -2127,7 +2131,7 @@ export function InlineSlotConfigurator({
     });
   };
 
-  // ── 确认使用：真正提交 PUT /api/ai/slots/:slot ──
+  // ── 使用这个模型：真正提交 PUT /api/ai/slots/:slot ──
   const handleConfirmPending = async () => {
     if (isReadonly || Boolean(busyTag) || !pendingSelection || !pendingProvider) return;
     if (!pendingProvider.enabled) {
@@ -2158,7 +2162,7 @@ export function InlineSlotConfigurator({
 
     const updatedSnap = await commitSlotBinding(plan.binding, successText);
     if (!updatedSnap) {
-      // 保存失败或 409 冲突：保留待确认草稿，不收起，让用户可直接再次点击「确认使用」
+      // 保存失败或 409 冲突：保留待确认草稿，不收起，让用户可直接再次点击「使用这个模型」
       return;
     }
 
@@ -2787,7 +2791,7 @@ export function InlineSlotConfigurator({
                     disabled={Boolean(busyTag) || editModelInput.trim() === savedEditModel}
                     onClick={() => void handleSaveDrawEditModel(editModelInput)}
                   >
-                    应用
+                    使用这个改图模型
                   </button>
                 </div>
               ) : null}
@@ -2823,7 +2827,7 @@ export function InlineSlotConfigurator({
             <div className="ai-inline-extra-card is-pending-locked" data-tts-extras-locked="true">
               <div className="ai-inline-extra-head">
                 <strong>声音参数</strong>
-                <span className="ai-inline-pending-lock-hint">确认切换模型后可设置音色与语速</span>
+                <span className="ai-inline-pending-lock-hint">{isRuntimeOverride ? "保存后可设置音色与语速" : "确认切换模型后可设置音色与语速"}</span>
               </div>
             </div>
           </div>
@@ -3323,7 +3327,7 @@ export function InlineSlotConfigurator({
                 <div className="ai-inline-anchor-line">
                   <span className="ai-inline-anchor-badge is-pending">待确认</span>
                   <strong className="ai-inline-anchor-primary" title={pendingTargetText}>
-                    将换成 {pendingTargetText}
+                    {isRuntimeOverride ? "将保存为云端模型" : "将换成"} {pendingTargetText}
                   </strong>
                 </div>
                 <span className="ai-inline-anchor-sub">当前：{currentModelText}</span>
@@ -3341,10 +3345,11 @@ export function InlineSlotConfigurator({
                   {isConfirming ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
                   <span>
                     {isConfirming
-                      ? "正在切换…"
-                      : (isRuntimeOverride ? "保存为云端模型" : "确认使用")}
+                      ? (isRuntimeOverride ? "正在保存…" : "正在切换…")
+                      : (isRuntimeOverride ? "保存为云端模型" : "使用这个模型")}
                   </span>
                 </button>
+                {isRuntimeOverride ? <span className="ai-inline-anchor-sub" data-save-only-note="true">暂不切换</span> : null}
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
@@ -3393,7 +3398,7 @@ export function InlineSlotConfigurator({
                     }}
                   >
                     {runtimeOverride.switching ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
-                    <span>{runtimeOverride.switching ? "切换中…" : "切为云端使用"}</span>
+                    <span>{runtimeOverride.switching ? "切换中…" : "使用云端模型"}</span>
                   </button>
                 ) : null}
                 <button
@@ -3436,7 +3441,7 @@ export function InlineSlotConfigurator({
                     }}
                   >
                     {runtimeOverride.switching ? <span className="ai-inline-spin" aria-hidden="true" /> : null}
-                    <span>{runtimeOverride.switching ? "切换中…" : "切为云端使用"}</span>
+                    <span>{runtimeOverride.switching ? "切换中…" : "使用云端模型"}</span>
                   </button>
                 ) : null}
                 <button

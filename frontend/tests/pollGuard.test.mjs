@@ -282,3 +282,28 @@ test("ApprovalCenter / AiPreviewCenter 签名门控轮询：sig 为 null 照常�
       globalThis.window = prevWin;
     }
 });
+
+test("轮询守卫：request() 遇到在途请求不跳过，等它结束后只补拉一次；invalidate 取消补拉", async () => {
+  const releases = [];
+  const tick = createPollRunner(() => new Promise((resolve) => releases.push(resolve)));
+  const first = tick();
+  const a = tick.request();
+  const b = tick.request();
+  assert.equal(await tick(), false, "定时节拍仍然跳过");
+  assert.equal(releases.length, 1, "旧请求没结束前不并发");
+  releases[0]();
+  await first;
+  assert.equal(releases.length, 2, "旧请求一结束立即补拉");
+  releases[1]();
+  assert.deepEqual(await Promise.all([a, b]), [true, true]);
+  assert.equal(releases.length, 2, "多次 request 合并成一次");
+
+  const idle = tick.request();
+  assert.equal(releases.length, 3, "空闲时立即请求");
+  const cancelled = tick.request();
+  tick.invalidate();
+  releases[2]();
+  await idle;
+  assert.equal(await cancelled, false);
+  assert.equal(releases.length, 3, "卸载后不再补拉");
+});

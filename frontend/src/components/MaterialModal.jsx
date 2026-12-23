@@ -780,7 +780,7 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
             取消
           </button>
           <button type="button" className="btn btn-primary" onClick={handleSave} disabled={busy || !canSave}>
-            {busy ? "保存中..." : isEditing ? "保存修改" : "确认添加"}
+            {busy ? "保存中..." : isEditing ? "保存材料" : "添加材料"}
           </button>
         </div>
       </div>

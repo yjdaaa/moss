@@ -6,6 +6,7 @@ import { SaveBar, VoiceGroup, focusVoiceGroup, setVoiceGroupOpen } from "../Voic
 import { LocalTtsVoicesModal } from "../LocalTtsVoicesModal.jsx";
 import {
   LOCAL_MODEL_KEYS,
+  COLAB_TTS_LOCKED_TEXT,
   builtinSourceSwitchPatch,
   canonicalLocalJevModel,
   formDirty,
@@ -247,6 +248,10 @@ export function LocalModelsGroup({ builtin }) {
     }
     if (model.kind === "vision") {
       focusVoiceGroup("vision", "voice-group-vision");
+      return;
+    }
+    if (model.kind === "tts" && builtin.status?.local?.colab?.active) {
+      setResult({ ok: false, text: COLAB_TTS_LOCKED_TEXT });
       return;
     }
     const patch = builtinSourceSwitchPatch(builtin.status, model.kind, `local:${model.id}`);
@@ -498,7 +503,7 @@ export function LocalModelsGroup({ builtin }) {
                         type="button"
                         className="voice-link-btn"
                         onClick={() => focusMixSelect("vad")}
-                        title="拾音判停用哪个，在本页顶部「当前语音链路」第 1 栏下拉里选"
+                        title="拾音判停用哪个，在本页顶部「对话流程（5 步）」第 1 步的下拉框里选"
                         id={`voice-local-use-vad-${model.id}`}
                       >
                         去顶部选用
@@ -512,7 +517,7 @@ export function LocalModelsGroup({ builtin }) {
                         onClick={() => void activateLocalModel(model)}
                         id={`voice-local-activate-${model.id}`}
                       >
-                        设为在用
+                        使用这个模型
                       </button>
                     )}
                     {canSetFallback && (
@@ -674,7 +679,7 @@ export function LocalModelsGroup({ builtin }) {
             </button>
           )}
           <span className="voice-muted">
-            {recView.installed ? "在上方「使用推荐配置」或下方方案条一键启用。" : "也可直接在下方套用任意一套方案。"}
+            {recView.installed ? "在上方「换成推荐模型」或下方方案条一键启用。" : "也可直接在下方套用任意一套方案。"}
           </span>
           {recView.failedText && (
             <span className="voice-bad" role="alert" id="voice-local-recommended-error">

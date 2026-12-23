@@ -4,7 +4,7 @@ import { voiceApi } from "../../voiceApi.js";
 
 // 设备推送（唤醒词、全屏画风、固件）的共用逻辑（2026-12-04 n213 ④：推送入口收拢到“已连接设备”每台的操作里）。
 // 每台推送前仍弹出这一台自己的确认框（技术书 NV17 / safety.md §4：逐台确认，不批量静默推送）；
-// 唤醒词卡的“应用到设备”只是把设备一台一台排队，每台各问一次。
+// 唤醒词卡的“推送到小智”只是把设备一台一台排队，每台各问一次。
 
 const WITH_SCREEN_KEY = "moss_voice_wake_with_screen";
 const WITH_SCREEN_EVENT = "moss:voice-wake-with-screen";

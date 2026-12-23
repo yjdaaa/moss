@@ -689,7 +689,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
               onClick={confirmWrite}
               id="xiaozhi-usb-confirm-write"
             >
-              确认写入并重启
+              写入并重启小智
             </button>
             <button
               type="button"

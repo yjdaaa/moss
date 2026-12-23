@@ -467,6 +467,30 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(speakingHtml, /id="voice-moss-twin-wave"/);
     assert.match(speakingHtml, /id="voice-moss-twin-metrics"/);
     assert.match(speakingHtml, /内置语音/);
+    assert.equal((speakingHtml.match(/class="moss-twin-metric(?:"| )/g) || []).length, 4, "展开后四项指标齐全");
+
+    // n247：手动展开记在本机，重新打开语音中心仍展开；没记过或记为收起时默认单行
+    const renderIdleWithFold = (stored) => {
+      const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: { getItem: (k) => (k === "moss_ui_fold_voice-moss-twin" ? stored : null), setItem() {} },
+      });
+      try {
+        return renderToStaticMarkup(
+          React.createElement(MossVoiceTwin, {
+            mode: "builtin",
+            builtinStatus: { running: true, mode: "chat", sessions: [], events: [] },
+          }),
+        );
+      } finally {
+        if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
+        else delete globalThis.localStorage;
+      }
+    };
+    assert.match(renderIdleWithFold("open"), /data-expanded="true"/);
+    assert.match(renderIdleWithFold("closed"), /data-expanded="false"/);
+    assert.match(renderIdleWithFold(null), /data-expanded="false"/);
     });
 
     // ---------- B6 ----------

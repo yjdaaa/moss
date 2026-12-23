@@ -1,6 +1,6 @@
 // 创作画板「AI 生图」弹窗（DA-09）真实浏览器实测（后端全部 mock，不连真实模型）：
 // 1. 无旧「模型设置 / 账号与模型」页签；未配置时顶部紧凑模型条自动展开原地 InlineSlotConfigurator，点选模型不直接发 PUT，
-//    有未确认草稿时按 Esc 仅清草稿不关弹窗、点「生成」被拦截并脉冲提醒、点「收起」弹确认拦截，点「确认使用」只发 1 次 PUT 后允许生成。
+//    有未确认草稿时按 Esc 仅清草稿不关弹窗、点「生成」被拦截并脉冲提醒、点「收起」弹确认拦截，点「使用这个模型」只发 1 次 PUT 后允许生成。
 // 2. 黑白线稿生成 → 结果卡片 → 拖阈值滑块只调 /api/draw/local-op（reprocess），不再调用生图接口。
 // 3. 「放到画布」：空画布上线稿位图照单一刻法放（不强行分层）、尺寸按后端建议（1 mm = 4 单位）；剪影 SVG 走导入清洗，
 //    切割必须分层：剪影进切割层，原有线稿自动进图片雕刻层（不变成“未归层、不雕刻”）。
@@ -149,7 +149,7 @@ try {
   const live = (scene) => (scene.elements || []).filter((el) => !el.isDeleted);
 
   // 1. 未绑定时打开弹窗：无多余页签，顶部模型条 3 路均为「未设置」，原地自动展开 draw_image 选型；
-  //    验证先选后确认闭环：点选模型 0 次 PUT、Esc 只清草稿不关弹窗、有待确认草稿时点「生成」被拦截提醒、收起弹二次确认、点「确认使用」发 1 次 PUT 后才允许生成
+  //    验证先选后确认闭环：点选模型 0 次 PUT、Esc 只清草稿不关弹窗、有待确认草稿时点「生成」被拦截提醒、收起弹二次确认、点「使用这个模型」发 1 次 PUT 后才允许生成
   await page.locator("#draw-ai-generate-btn").click();
   await page.locator("#draw-ai-modal").waitFor({ state: "visible" });
   const inlineCfg = page.locator('#draw-ai-inline-config [data-slot-configurator="draw_image"]');
@@ -190,7 +190,7 @@ try {
   assert.equal(generateRequests.length, 0, "有待确认模型时点「生成」必须被拦截，绝不得按旧配置或未绑定发起请求");
   assert.match(
     (await page.locator("#draw-ai-message").textContent()) || "",
-    /你选了新模型但还没点「确认使用」，请先确认或取消后再生成/,
+    /你选了新模型但还没点「使用这个模型」，请先确认或取消后再生成/,
   );
   await inlineCfg.locator('[data-anchor-bar="draw_image"].is-nudged').waitFor({ state: "visible" });
 
@@ -204,7 +204,8 @@ try {
   assert.equal(await inlineCfg.getAttribute("data-slot-dirty"), "true", "取消放弃后待确认草稿必须完整保留");
   assert.equal(slotWrites.length, 0);
 
-  // 1d) 点击「确认使用」仅发 1 次 PUT 请求，成功后外层模型区自动收起且拦截提示自动清除
+  // 1d) 点击「使用这个模型」仅发 1 次 PUT 请求，成功后外层模型区自动收起且拦截提示自动清除
+  assert.equal((await inlineCfg.locator('[data-confirm-model-btn="true"]').innerText()).trim(), "使用这个模型", "按钮文字与拦截提示一致");
   await inlineCfg.locator('[data-confirm-model-btn="true"]').click();
   await page.locator('#draw-ai-channel-draw_image[data-channel-ready="true"]').waitFor({ state: "visible" });
   assert.deepEqual(slotWrites, [{
@@ -290,7 +291,7 @@ try {
   await page.locator('#draw-ai-inline-config [data-keybar-provider="p_router"] button', { hasText: "替换密钥" }).click();
   await page.locator("#draw-ai-inline-config .ai-inline-key-input").fill("AIzaSyD1234567890abcdef");
   assert.equal(
-    await page.locator("#draw-ai-inline-config button", { hasText: "保存替换" }).isDisabled(),
+    await page.locator("#draw-ai-inline-config button", { hasText: "保存新密钥" }).isDisabled(),
     true,
     "跨厂商密钥前缀必须被离线拦截",
   );

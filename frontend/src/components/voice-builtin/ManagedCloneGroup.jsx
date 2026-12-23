@@ -560,7 +560,7 @@ function ManagedCloneSetup({ builtin }) {
                   </span>
                 )}
                 <button type="button" className="btn btn-primary" disabled={Boolean(working || busy || colabActive)} onClick={() => void enable()}>
-                  <Check size={13} /> {working === "enable" ? "正在启用…" : "启用这个引擎"}
+                  <Check size={13} /> {working === "enable" ? "正在启用…" : "使用这个引擎"}
                 </button>
               </>
             )}

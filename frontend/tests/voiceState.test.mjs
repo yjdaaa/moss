@@ -2912,7 +2912,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.doesNotMatch(auditPromptDefault, /判停 true|识别 true|合成 true/);
   assert.match(
     auditPromptDefault,
-    /当前语音链路：判停 silero_vad_v6\+kws_zipformer_zh ｜ 识别 qwen3_asr_0_6b ｜ Jev typesafe\/jev-1\.14 ｜ 大模型 deepseek-v4\.1-flash-1017 ｜ 合成 qwen3_tts_1_7b。/,
+    /当前对话流程（5 步）：判停 silero_vad_v6\+kws_zipformer_zh ｜ 识别 qwen3_asr_0_6b ｜ Jev typesafe\/jev-1\.14 ｜ 大模型 deepseek-v4\.1-flash-1017 ｜ 合成 qwen3_tts_1_7b。/,
   );
   assert.ok(!auditPromptDefault.includes(fakeToken));
   assert.ok(!auditPromptDefault.includes(fakeSecret));
@@ -3075,7 +3075,8 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
     new URL("../src/components/voice-builtin/BuiltinDevicesPanel.jsx", import.meta.url),
     "utf8",
   );
-  assert.match(devicesPanelSrc, /整体测试中（物理动作已锁定）/);
+  assert.match(devicesPanelSrc, /deviceBenchBadge\(/, "设备行的测试标记走统一判断，到期或刷新失败时改说待确认");
+  assert.doesNotMatch(devicesPanelSrc, /物理动作已锁定/, "设备面板不得自己写死「已锁定」");
   assert.match(devicesPanelSrc, /立即结束测试/);
   assert.match(devicesPanelSrc, /voiceApi\.deviceRequest\(device\.device_id,\s*"close_bench_window"\)/);
 
@@ -3770,32 +3771,29 @@ test("账本绑定只读展示并按 valid 判断就绪，切换来源不再传�
   }
 });
 
-test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默认收起（忽略历史 localStorage 展开记忆）", async () => {
-  const { isVoiceLinkReady } = await import("../src/voiceState.js");
+test("n247：已连接设备的测试标记到期或刷新失败后不再说「物理动作已锁定」", async () => {
+  const { deviceBenchBadge } = await import("../src/voiceState.js");
+  const now = 1_900_000_000_000;
+  const session = { device_id: "d1", bench_window: { active: true, max_minutes: 30, expires_at: 1_900_000_060 } };
+  assert.deepEqual(deviceBenchBadge(session, "", now), { confirmed: true, text: "整体测试中（物理动作已锁定）" });
+  assert.equal(deviceBenchBadge(session, "", now + 59_999).confirmed, true, "到期前最后一刻仍锁定");
 
-  // 1) official：接入点与小智桥同时就绪才收起
-  assert.equal(isVoiceLinkReady("official", { bridge: { connected: true }, mcp_endpoint: "wss://api.example.test/mcp/***" }, null), true);
-  assert.equal(isVoiceLinkReady("official", { bridge: { connected: false }, mcp_endpoint: "wss://api.example.test/mcp/***" }, null), false);
-  assert.equal(isVoiceLinkReady("official", { bridge: { connected: true }, mcp_endpoint: "" }, null), false);
+  const expired = deviceBenchBadge(session, "", now + 60_000);
+  assert.equal(expired.confirmed, false);
+  assert.match(expired.text, /待确认/);
+  assert.doesNotMatch(expired.text, /已锁定/);
 
-  // 2) builtin：运行中且识别 / 大模型 / 合成三项齐备才收起
-  const readyBuiltin = {
-    running: true,
-    registry_bindings: { voice_llm: bound("deepseek-chat"), voice_asr: bound("whisper"), voice_tts: bound("edge-tts", "edge_tts") },
-    local: { settings: { asr: false, tts: false }, models: [] },
-  };
-  assert.equal(isVoiceLinkReady("builtin", null, readyBuiltin), true);
-  assert.equal(isVoiceLinkReady("builtin", null, { ...readyBuiltin, running: false }), false, "未启动内置服务时保持展开");
-  assert.equal(
-    isVoiceLinkReady("builtin", null, {
-      ...readyBuiltin,
-      registry_bindings: { ...readyBuiltin.registry_bindings, voice_llm: { binding_mode: "unbound" } },
-    }),
-    false,
-    "缺任一关键模型时保持展开",
-  );
+  const pollFailed = deviceBenchBadge(session, "读取内置服务状态失败", now);
+  assert.equal(pollFailed.confirmed, false, "刷新失败时即使还没到期也不能保证仍锁定");
+  assert.doesNotMatch(pollFailed.text, /已锁定/);
 
-  // 3) VoiceGroup persistFold={false} + actionLabel：即使 localStorage 残留 open，收起态仍默认折叠并渲染右侧操作提示
+  assert.equal(deviceBenchBadge({ device_id: "d1" }, "", now), null);
+  assert.equal(deviceBenchBadge({ device_id: "d1", bench_window: { active: false } }, "读取失败", now), null);
+  assert.equal(deviceBenchBadge(undefined, "读取失败", now), null);
+});
+
+test("n191 已存云端卡片默认收起（忽略历史 localStorage 展开记忆）", async () => {
+  // VoiceGroup persistFold={false} + actionLabel：即使 localStorage 残留 open，收起态仍默认折叠并渲染右侧操作提示
   const [{ default: React }, { renderToStaticMarkup }, server] = await Promise.all([
     import("react"),
     import("react-dom/server"),
@@ -4501,4 +4499,86 @@ test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格�
   }, jev: { voice_enabled: true } };
   assert.equal(builtinSectionSourceView("jev", status).cloudConfigured, false);
   assert.match(pipelineTestPlan(status).find((step) => step.key === "jev").detail, /缺少凭据/);
+});
+
+test("换成推荐模型：先看能不能用再看是否已选，已生效 / 待下载 / 缺推理组件 / 接管中四态分开，接管中绝不写入", async () => {
+  const { builtinSourceSwitchPatch, recommendedModelPlan, recommendedPlanTodoText } = await import("../src/voiceState.js");
+  const model = (kind, id, label, extra = {}) => ({ kind, id, label, installed: true, ...extra });
+  const build = ({ settings = {}, over = {}, local = {} } = {}) => ({
+    registry_bindings: { voice_llm: bound("qwen-max"), voice_asr: bound("asr-x"), voice_tts: bound("tts-x") },
+    local: {
+      settings,
+      models: [
+        model("vad", "silero_vad_v6", "Silero v6.2", over.vad),
+        model("asr", "qwen3_asr_0_6b", "Qwen3-ASR 0.6B", over.asr),
+        model("tts", "qwen3_tts_1_7b", "Qwen3-TTS 1.7B", over.tts),
+      ],
+      ...local,
+    },
+  });
+  const chosen = {
+    vad: true, vad_model: "silero_vad_v6", asr: true, asr_model: "qwen3_asr_0_6b", tts: true, tts_model: "qwen3_tts_1_7b",
+  };
+  const labels = (items) => items.map((item) => item.label);
+
+  // ① 已生效：什么都不用做
+  assert.deepEqual(recommendedModelPlan(build({ settings: chosen })), { patch: {}, applied: [], needDownload: [], needRuntime: [], takenOver: [] });
+
+  // ② 待下载：新安装默认就选中推荐型号但没下载，不能算“已是推荐”
+  const missing = { installed: false };
+  const fresh = recommendedModelPlan(build({ settings: chosen, over: { vad: missing, asr: missing, tts: { installed: false, runtime_missing: true } } }));
+  assert.deepEqual(labels(fresh.needDownload), ["拾音判停", "语音识别", "语音合成"], "没下载时先引导下载，不先说缺组件");
+  assert.deepEqual([fresh.applied, fresh.patch], [[], {}]);
+  assert.match(recommendedPlanTodoText(fresh), /还没下载.*已经选好，不用再换/);
+
+  // ③ 缺推理组件：模型已下载，不能说成没下载
+  const noRuntime = recommendedModelPlan(build({ settings: chosen, over: { tts: { runtime_missing: true } } }));
+  assert.deepEqual([labels(noRuntime.needRuntime), noRuntime.needDownload], [["语音合成"], []]);
+  assert.match(recommendedPlanTodoText(noRuntime), /已下载但缺推理组件.*准备推理组件/);
+  assert.doesNotMatch(recommendedPlanTodoText(noRuntime), /没下载/);
+
+  // 可以换：只写真正可用的环节
+  const ready = recommendedModelPlan(build({ over: { asr: missing } }));
+  assert.deepEqual(labels(ready.applied), ["拾音判停", "语音合成"]);
+  assert.deepEqual(labels(ready.needDownload), ["语音识别"]);
+  assert.equal("asr" in ready.patch || "asr_model" in ready.patch, false);
+  assert.match(recommendedPlanTodoText(ready), /再点一次「换成推荐模型」/);
+  // 清单里没有这个模型时也不写
+  const absent = build();
+  absent.local.models = [];
+  assert.deepEqual(recommendedModelPlan(absent).patch, {});
+
+  // ④ 接管中：Colab 与本机声音克隆都跳过，不带任何合成字段
+  const colab = build({ settings: { managed_gpt_sovits: "gpt_sovits_v5" }, local: { colab: { active: true } } });
+  const clone = build({ settings: { managed_gpt_sovits: "gpt_sovits_v5" } });
+  for (const [status, by] of [[colab, "Colab 临时接管"], [clone, "本机声音克隆"]]) {
+    const plan = recommendedModelPlan(status);
+    assert.deepEqual(plan.takenOver, [{ label: "语音合成", by }]);
+    assert.equal(Object.keys(plan.patch).some((key) => key.startsWith("tts")), false, `${by}：不得写入合成字段`);
+    assert.deepEqual(labels(plan.applied), ["拾音判停", "语音识别"]);
+  }
+  // 单模型启用入口走同一个补丁函数：Colab 接管时合成一律不出补丁，识别不受影响
+  assert.equal(builtinSourceSwitchPatch(colab, "tts", "local:qwen3_tts_1_7b"), null);
+  assert.equal(builtinSourceSwitchPatch(colab, "tts", "cloud"), null);
+  assert.equal(builtinSourceSwitchPatch(colab, "asr", "local:qwen3_asr_0_6b").asr, true);
+});
+
+test("试跑失败提示：保留后端原因，旧按钮「录真话测」换成现在的入口", async () => {
+  const { chainTestPipelineView } = await import("../src/voiceState.js");
+  const raw = "无法生成免麦测试人声（密钥无效）；请先配置好语音合成，或直接点旁边「录真话测」用麦克风测试前四步";
+  const expected = "无法生成免麦测试人声（密钥无效）；请先配置好语音合成，或直接点「其他测试 → 用麦克风试跑」测试前四步";
+  assert.equal(chainTestPipelineView({ ok: false, detail: raw, steps: { tts: { ok: false, detail: raw } } }).summary.text, expected);
+  assert.equal(chainTestPipelineView({ ok: false, steps: { tts: { ok: false, detail: raw } } }).results.tts.detail, expected);
+  assert.equal(chainTestPipelineView(null, new Error(raw)).summary.text, `整个流程试跑失败：${expected}`);
+});
+
+test("立即结束测试：成功后本地立刻摘掉目标设备的锁定标记，其他设备不动", async () => {
+  const { deviceBenchBadge, reportedBenchWindows, withBenchWindowEnded } = await import("../src/voiceState.js");
+  const active = { active: true, max_minutes: 30, expires_at: 1_900_000_060 };
+  const status = { running: true, sessions: [{ device_id: "d1", bench_window: active }, { device_id: "d2", bench_window: active }, { device_id: "d3" }] };
+  const next = withBenchWindowEnded(status, "d1");
+  assert.equal(deviceBenchBadge(next.sessions[0]), null);
+  assert.deepEqual(reportedBenchWindows(next).map((w) => w.device_id), ["d2"]);
+  assert.equal(reportedBenchWindows(status).length, 2, "不改原对象");
+  assert.equal(withBenchWindowEnded(null, "d1"), null);
 });

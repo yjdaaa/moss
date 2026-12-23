@@ -54,7 +54,7 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
   const credential = (index, key, value) => setForm((old) => ({ ...old, credentials: old.credentials.map((item, i) => i === index ? { ...item, [key]: value, ...(key === "key" ? { saved: false, reference: "" } : {}) } : item) }));
   const save = async () => {
     if (!form || mcpFormError(form)) return;
-    if (!(await showConfirm(mcpConfirmation(form), { title: "保存第三方 MCP？", tone: "warning", confirmText: "确认保存" }))) return;
+    if (!(await showConfirm(mcpConfirmation(form), { title: "保存第三方 MCP？", tone: "warning", confirmText: "保存此服务" }))) return;
     const payload = mcpSavePayload(form, editing.revision);
     if (await act(() => voiceApi.mcpSave(payload))) { setNote(savedNoteText(`服务 ${form.name}`, form.enabled ? "开始连接" : "未启用，不会启动")); setForm(null); setEditing(null); }
   };
@@ -69,7 +69,7 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
     const message = value === "allow"
       ? `把 ${tool.name} 设为免批准？仅在你确认服务可信且工具只读时使用；服务可能谎报能力。${effectNote}`
       : `把 ${tool.name} 设为“${MCP_POLICIES[value]}”？${effectNote}`;
-    if (!(await showConfirm(message, { title: "修改工具权限？", tone: "warning", confirmText: "确认修改" }))) return;
+    if (!(await showConfirm(message, { title: "修改工具权限？", tone: "warning", confirmText: "修改工具权限" }))) return;
     await act(() => voiceApi.mcpSave(mcpSavePayload(next, status.revision)));
   };
   const remove = async (record) => {

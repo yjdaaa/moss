@@ -985,6 +985,38 @@ try {
     const header = page.locator(`#voice-group-${id} > .voice-group-h`);
     if ((await header.getAttribute("aria-expanded")) !== "true") await header.click();
   };
+  // n247：逐个标签检查顶栏只有一行、没有整行黄条与重复胶囊，状态卡紧跟在下面；看完回到原来的标签
+  const assertTopbarSingleLine = async (label) => {
+    const startTab = await page.locator(".voice-pagetab[aria-selected=true]").getAttribute("id");
+    for (const id of await page.locator(".voice-pagetab").evaluateAll((els) => els.map((el) => el.id))) {
+      await page.locator(`#${id}`).click();
+      const bar = await page.locator("#voice-mode-card").evaluate((card) => {
+        const row = card.querySelector(".voice-topbar-row");
+        const items = [...row.querySelectorAll("b, button")].map((el) => el.getBoundingClientRect());
+        const outer = row.getBoundingClientRect();
+        const centers = items.map((r) => (r.top + r.bottom) / 2);
+        return {
+          children: card.children.length,
+          height: card.getBoundingClientRect().height,
+          centerSpread: Math.max(...centers) - Math.min(...centers),
+          inside: items.every((r) => r.width > 0 && r.left >= outer.left - 7 && r.right <= outer.right + 1),
+          overlap: items.some((r, i) => i > 0 && r.left < items[i - 1].right - 1),
+          next: card.nextElementSibling?.id,
+          pills: card.querySelectorAll("[id^=voice-status-], #voice-strict-hint").length,
+          strict: card.querySelector("#voice-strict-state")?.innerText.trim(),
+        };
+      });
+      const where = `${label} / ${id}`;
+      assert.equal(bar.children, 1, `${where}：顶栏只有一行内容`);
+      assert.ok(bar.height <= 52, `${where}：顶栏高 ${bar.height}px，不止一行`);
+      assert.ok(bar.centerSpread <= 1.5, `${where}：顶栏内容没有在同一行（${bar.centerSpread}px）`);
+      assert.ok(bar.inside && !bar.overlap, `${where}：顶栏内容溢出或重叠`);
+      assert.equal(bar.next, "voice-moss-twin", `${where}：MOSS 状态卡紧跟顶栏`);
+      assert.equal(bar.pills, 0, `${where}：没有整行严格模式警告与重复状态胶囊`);
+      assert.match(bar.strict, /^严格模式：(已|未)开启$/);
+    }
+    await page.locator(`#${startTab}`).click();
+  };
   const checkStickyBar = async (selector, bottom) => {
     const offsets = await page.locator(`.ob-main ${selector}`).evaluate((bar) => {
       const main = bar.closest(".ob-main");
@@ -1015,7 +1047,7 @@ try {
   assert.equal(await page.getByRole("tab", { name: /^唤醒词与音量/ }).count(), 0, "“唤醒词与音量”标签已并入“设备”");
   assert.equal(await page.locator("#voice-panel-records > *").count(), 0, "未访问过的记录与诊断标签首次进入前不挂载重型子树");
   await tab("设备").click();
-  assert.match(await page.locator("#voice-wake-volume-mode-hint").innerText(), /页面顶部“语音链路”/, "非内置链路提示到顶部语音链路卡片切换");
+  assert.match(await page.locator("#voice-wake-volume-mode-hint").innerText(), /页面顶部把“运行方式”切换到“MOSS 内置服务”/, "官方小智下提示到顶部那一行切换运行方式");
   assert.equal(await page.locator("#voice-group-wake-word").count(), 0, "非内置链路只提示切换，不渲染唤醒词入口");
   assert.equal(await page.locator("#voice-group-builtin-devices").count(), 0, "非内置链路不渲染内置设备列表");
   assert.equal(await page.locator("#voice-group-device-usb-provision").count(), 0, "非内置链路不渲染 USB 一键配网");
@@ -1140,8 +1172,28 @@ try {
   assert.match(await page.locator("#voice-moss-twin-source").innerText(), /官方小智/);
   await page.locator("#voice-moss-twin-toggle").click();
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "true", "点击单行状态条展开详情");
+  assert.equal(await page.locator("#voice-moss-twin-metrics .moss-twin-metric").count(), 4, "展开后四项指标齐全");
+  assert.deepEqual(
+    await page.locator("#voice-moss-twin").evaluate((el) => {
+      const css = (sel, prop) => getComputedStyle(sel ? el.querySelector(sel) : el)[prop];
+      return {
+        radius: css("", "borderTopLeftRadius"),
+        metricRadius: css(".moss-twin-metric", "borderTopLeftRadius"),
+        metricValue: css(".moss-twin-metric-v", "fontSize"),
+        metricLabel: css(".moss-twin-metric-k", "fontSize"),
+      };
+    }),
+    { radius: "12px", metricRadius: "8px", metricValue: "13px", metricLabel: "12px" },
+    "状态卡字号与圆角",
+  );
+  // n247：手动展开 / 收起记在本机，刷新后保持
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#voice-moss-twin[data-expanded=true]").waitFor();
   await page.locator("#voice-moss-twin-toggle").click();
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "false", "点击收起恢复单行状态条");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#voice-moss-twin").waitFor();
+  assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "false", "收起后刷新仍是单行");
   // 1. 服务：官方链路只显示接入点与地址；其他链路的面板不渲染（不是折叠）
   await tab("服务").click();
   // n213 ④：主接入点、附加接入点的增删与各接入点状态都在“服务”标签，设备标签不再有一份
@@ -1194,24 +1246,40 @@ try {
   assert.equal(await tab("服务").locator(".voice-tab-dot").count(), 0);
   assert.ok(!(await page.locator("body").innerText()).includes("fake-ui-token"), "令牌不回显");
 
-  // 3. 链路已配通并连通时默认收成薄薄一行状态条，点“切换链路”才展开两项（n191；2026-11-17 删除自建服务端链路）
-  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "官方链路已连通时顶部默认收成单行状态条");
-  assert.equal(await page.locator("#voice-mode-card [role=radio]").count(), 0, "收起态不展示两大块链路介绍卡");
-  assert.match(await page.locator("#voice-mode-toggle").innerText(), /切换链路/);
+  // 3. 顶栏任何状态、任何标签都只有一行；点「切换」才弹出两项选择（n247；2026-11-17 删除自建服务端链路）
+  await assertTopbarSingleLine("官方小智");
+  assert.equal(await page.locator("#voice-topbar-todo").count(), 0, "官方小智没有「还差 N 步」");
+  assert.equal(await page.locator("#voice-mode-card [role=radio]").count(), 0, "没点「切换」时不展示两个选项");
+  assert.equal((await page.locator("#voice-mode-toggle").innerText()).trim(), "切换");
+  const barHeight = () => page.locator("#voice-mode-card").evaluate((el) => el.getBoundingClientRect().height);
+  const closedBarHeight = await barHeight();
   await page.locator("#voice-mode-toggle").click();
-  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "false", "点切换链路后展开双列链路卡");
-  assert.equal(await page.locator("#voice-mode-card [role=radio]").count(), 2, "链路选择只列两项");
+  assert.equal(await page.getByRole("radiogroup", { name: "运行方式" }).getByRole("radio").count(), 2, "运行方式只列两项");
+  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-topbar-picker.png") });
+  assert.equal(await barHeight(), closedBarHeight, "弹出选项时顶栏仍是一行，不把下面的内容往下推");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#voice-mode-picker").count(), 0, "Escape 关闭选项");
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "voice-mode-toggle", "关闭后焦点回到「切换」");
+  await page.locator("#voice-mode-toggle").click();
+  await page.locator(".voice-panels").click({ position: { x: 4, y: 200 } });
+  assert.equal(await page.locator("#voice-mode-picker").count(), 0, "点外面关闭选项");
+  await page.locator("#voice-mode-toggle").click();
   assert.equal(await page.locator("#voice-mode-self_hosted").count(), 0, "没有自建服务端选项");
 
-  // 4. 切到内置：确认框 → 切换（内置尚未启动且未配齐模型，自动保持展开）
+  // 4. 切到内置：确认框 → 切换；内置尚未启动且未配齐模型时顶栏显示「还差 N 步」
   await page.locator("#voice-mode-builtin").click();
   // 等确认框真正弹出来再截图（基线要的是切换前的确认框）
   await page.getByRole("alertdialog").filter({ has: page.getByRole("button", { name: "确认切换", exact: true }) }).waitFor();
   // 确认框有入场动画：截图时让动画直接到结束状态
   await shot("voice-mode-confirm", { animations: "disabled" });
+  const modeDialog = page.getByRole("alertdialog").filter({ has: page.getByRole("button", { name: "确认切换", exact: true }) });
+  await modeDialog.locator('[data-dialog-action="cancel"]').click();
+  await modeDialog.waitFor({ state: "detached" });
+  assert.equal(calls.filter((call) => call.command === "voice_set_mode").length, 0, "取消确认不切换");
+  await page.locator("#voice-mode-builtin").click();
   await confirmDialog("确认切换");
-  await page.locator("#voice-mode-builtin[aria-checked=true]").waitFor();
-  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "false", "未启动的内置链路保持展开引导配置");
+  await page.locator("#voice-mode-current").filter({ hasText: "MOSS 内置服务" }).waitFor();
+  assert.equal(await page.locator("#voice-mode-picker").count(), 0, "切换成功后选项自动关闭");
   assert.equal(last("voice_set_mode").args.mode, "builtin");
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-mode"), "builtin", "切换内置链路后状态条同步为内置语音");
   assert.match(await page.locator("#voice-moss-twin-source").innerText(), /内置语音/);
@@ -1219,6 +1287,16 @@ try {
   assert.equal(await page.locator("#voice-setup-step-service").getAttribute("data-done"), "false", "未启动内置服务时第 1 步未勾选");
   assert.equal(await page.locator("#voice-setup-step-models").getAttribute("data-done"), "false", "未配模型时第 2 步未勾选");
   assert.equal(await page.locator("#voice-setup-step-device").getAttribute("data-done"), "true", "假数据里已有一台允许的设备（立创实战派小智），第 3 步应打勾（未允许设备不打勾由 voiceState 单测覆盖）");
+  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-service-setup.png") });
+  assert.ok(await page.locator("#voice-panel-service #voice-ota-hint").isVisible(), "没配通时服务页顶部给出设备地址说明");
+  const topbarTodo = page.locator("#voice-topbar-todo");
+  assert.equal((await topbarTodo.innerText()).trim(), "还差 2 步");
+
+  // 在别的标签点「还差 N 步」回到「服务」页的步骤处
+  await tab("模型").click();
+  await topbarTodo.click();
+  await page.locator("#voice-page-tab-service[aria-selected=true]").waitFor();
+  assert.ok(await page.locator("#voice-builtin-checklist").isVisible());
 
   // 5. 语音中心原地配置模型状态（零“账本”黑话、不跳画板），录音只交给绑定的百炼账号。
   await tab("模型").click();
@@ -1288,49 +1366,118 @@ try {
   assert.equal(last("voice_local_save").args.settings.tts, false, "可随时在顶部下拉框切回云端语音合成");
   // 5d. 顶部五栏按真实语音执行链路排序（拾音判停 -> 语音识别 -> Jev 前置粗筛 -> 大模型 -> 语音合成），且右上角偏好设置不再重复渲染 Jev
   const mixOrder = await page.locator("#voice-builtin-mix-bar .voice-mix-field").evaluateAll((els) => els.map((el) => el.id));
-  // “当前语音链路”五栏的下拉框必须在同一水平线上（推荐行只加在下拉框下方，不能把它顶歪）
+  // 「对话流程（5 步）」五栏的下拉框必须在同一水平线上（推荐行只加在下拉框下方，不能把它顶歪）
   const mixSelectTops = await page
     .locator("#voice-builtin-mix-bar .voice-mix-field select")
     .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
-  assert.equal(new Set(mixSelectTops).size, 1, `语音链路下拉框上下不齐：${mixSelectTops.join(",")}`);
-  // n213：各栏只留下拉框，推荐统一收成栏头一个「使用推荐配置」按钮；整链测试只有一个主按钮，连贯试跑与录真话测收进「更多测试」
+  assert.equal(new Set(mixSelectTops).size, 1, `对话流程下拉框上下不齐：${mixSelectTops.join(",")}`);
+  assert.match(await page.locator("#voice-builtin-mix-bar .voice-mix-title-wrap").innerText(), /对话流程（5 步）/);
+  // n247：各栏只留下拉框，推荐统一收成栏头一个「换成推荐模型」按钮；唯一主按钮是「试跑整个流程」，逐项检查与麦克风试跑收进「其他测试」
   assert.equal(await page.locator("#voice-builtin-mix-bar .voice-mix-recommend").count(), 0, "各栏不再各带一个推荐行");
   assert.equal(await page.locator("#voice-builtin-mix-bar .voice-mix-field button[id^=voice-builtin-recommend-]").count(), 0, "各栏没有单独的推荐按钮");
-  assert.equal(await page.locator("#voice-builtin-use-recommended").count(), 1, "栏头有「使用推荐配置」");
-  assert.equal(await page.locator("#voice-builtin-test-all").innerText(), "测试链路", "整链测试的主按钮叫「测试链路」");
-  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), false, "连贯试跑默认收在「更多测试」里");
-  assert.equal(await page.locator("#voice-builtin-record-chain").isVisible(), false, "录真话测默认收在「更多测试」里");
+  assert.equal(await page.locator("#voice-builtin-use-recommended").count(), 1, "栏头有「换成推荐模型」");
+  assert.deepEqual(
+    await page.locator("#voice-builtin-mix-bar .voice-mix-head .btn-primary").evaluateAll((els) => els.map((el) => [el.id, el.innerText.trim()])),
+    [["voice-builtin-test-chain", "试跑整个流程"]],
+    "栏头只有一个主按钮",
+  );
+  assert.equal((await page.locator("#voice-builtin-more-tests > summary").innerText()).trim(), "其他测试");
+  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), false, "「逐项检查」默认收在「其他测试」里");
+  assert.equal(await page.locator("#voice-builtin-record-chain").isVisible(), false, "「用麦克风试跑」默认收在「其他测试」里");
   if (process.env.VOICE_QA_DIR) await page.locator("#voice-builtin-mix-bar").screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-mix-bar.png") });
-  // 「更多测试」浮层：支持 Escape 关闭并归还焦点、点击外部关闭，连贯试跑结束后自动收起不遮挡第 4/5 栏
+  // 「其他测试」浮层：支持 Escape 关闭并归还焦点、点击外部关闭，选了一项就收起，不遮挡第 4/5 栏的结果
   await page.locator("#voice-builtin-more-tests > summary").click();
-  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), true, "点更多测试展开浮层");
-  await page.locator("#voice-builtin-test-chain").focus();
+  assert.deepEqual(
+    (await page.locator("#voice-builtin-more-tests .voice-mix-more-pop button").allInnerTexts()).map((text) => text.trim()),
+    ["逐项检查", "用麦克风试跑"],
+  );
+  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), true, "点「其他测试」展开浮层");
+  await page.locator("#voice-builtin-test-all").focus();
   await page.keyboard.press("Escape");
-  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), false, "Escape 收起更多测试浮层");
+  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), false, "Escape 收起「其他测试」浮层");
   assert.equal(await page.evaluate(() => document.activeElement?.parentElement?.id), "voice-builtin-more-tests", "Escape 关闭后焦点回到 summary");
   await page.locator("#voice-builtin-more-tests > summary").click();
-  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), true);
+  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), true);
   await page.locator("#voice-builtin-mix-bar b").first().click();
-  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), false, "点击浮层外部自动收起");
-  await page.locator("#voice-builtin-more-tests > summary").click();
+  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), false, "点击浮层外部自动收起");
   await page.locator("#voice-builtin-test-chain").click();
   await page.locator("#voice-builtin-test-summary").waitFor();
-  assert.equal(await page.locator("#voice-builtin-more-tests").evaluate((el) => el.open), false, "连贯试跑完成后自动收起浮层，不遮挡下方结果");
+  assert.equal(await page.locator("#voice-builtin-more-tests").evaluate((el) => el.open), false, "试跑整个流程不会弹出「其他测试」遮挡结果");
   assert.deepEqual(mixOrder, ["voice-builtin-mix-vad", "voice-builtin-mix-asr", "voice-builtin-mix-jev", "voice-builtin-mix-llm", "voice-builtin-mix-tts"]);
-  // 5d-1. 链路栏右上角“测试全部环节”（2026-11-08）：按当前选用逐个测，不通的环节在对应下拉框下方报错。
+  // 5d-1. 栏头「其他测试 › 逐项检查」：按当前选用逐个测，不通的环节在对应下拉框下方报错。
   assert.equal(last("voice_builtin_models_test").args.section, "chain");
   const testsBefore = calls.filter((call) => call.command === "voice_builtin_models_test").length;
+  await page.locator("#voice-builtin-more-tests > summary").click();
   await page.locator("#voice-builtin-test-all").click();
   await page.locator("#voice-builtin-test-summary").filter({ hasText: "1 个环节未就绪：语音识别" }).waitFor();
+  assert.equal(await page.locator("#voice-builtin-more-tests").evaluate((el) => el.open), false, "点「逐项检查」后浮层自动收起");
   assert.match(await page.locator("#voice-builtin-test-vad").innerText(), /✓ 内置能量判停，无需测试/);
   const asrTestText = await page.locator("#voice-builtin-test-asr").innerText();
   assert.match(asrTestText, /✗ 语音识别.*未绑定.*请在对应模型设置中检查/);
-  assert.doesNotMatch(asrTestText, /账本|账号与模型/, "测试链路提示不再出现已删的「账号与模型」或“账本”黑话");
+  assert.doesNotMatch(asrTestText, /账本|账号与模型/, "逐项检查提示不再出现已删的「账号与模型」或“账本”黑话");
   assert.match(await page.locator("#voice-builtin-test-jev").innerText(), /已关闭，跳过/);
   assert.match(await page.locator("#voice-builtin-test-llm").innerText(), /✓ .*fake-model.*云端服务已就绪，未试跑/);
   assert.match(await page.locator("#voice-builtin-test-tts").innerText(), /✓ .*百炼.*云端服务已就绪，未试跑/);
   assert.equal(await page.locator("#voice-builtin-test-asr").getAttribute("role"), "alert", "不通的环节作为警示播报");
   assert.equal(calls.filter((call) => call.command === "voice_builtin_models_test").length, testsBefore);
+  // 「换成推荐模型」：先列出要换的环节与模型，取消一律不写；确认后只发一次、只改列出的环节
+  const localBeforeRecommend = structuredClone(state.builtin.local.settings);
+  const localSaves = () => calls.filter((call) => call.command === "voice_local_save").length;
+  const savesBeforeRecommend = localSaves();
+  // 推荐的三个模型都在本机且可用时才会真正写入
+  const modelsBeforeRecommend = state.builtin.local.models;
+  state.builtin.local.models = [
+    ...modelsBeforeRecommend,
+    { id: "silero_vad_v6", kind: "vad", label: "Silero v6.2", installed: true },
+    { id: "qwen3_asr_0_6b", kind: "asr", label: "Qwen3-ASR", installed: true },
+    { id: "qwen3_tts_1_7b", kind: "tts", label: "Qwen3-TTS 1.7B", installed: true },
+  ];
+  await page.clock.fastForward(4_100);
+  await page.locator("#voice-builtin-use-recommended").filter({ hasText: "换成推荐模型" }).waitFor();
+  await page.locator("#voice-builtin-use-recommended").click();
+  const recommendDialog = page.getByRole("alertdialog").filter({ hasText: "换成推荐模型？" });
+  await recommendDialog.waitFor();
+  const recommendText = await recommendDialog.innerText();
+  assert.deepEqual(
+    recommendText.split("\n").map((line) => line.trim()).filter((line) => line.startsWith("•")),
+    [
+      "• 拾音判停：内置能量判停（免下载） → Silero v6.2",
+      "• 语音识别：云端 · 未绑定 → Qwen3-ASR",
+      "• 语音合成：云端 · 百炼 · qwen-audio-3.1-tts-flash · qwen-tts-vc-mossclone-voice-001 → Qwen3-TTS 1.7B",
+    ],
+    "确认框逐条列出要换的环节、现用模型与新模型",
+  );
+  assert.match(recommendText, /下面 3 个环节会立即换掉，其他环节不动/);
+  await recommendDialog.locator('[data-dialog-action="cancel"]').click();
+  await recommendDialog.waitFor({ state: "detached" });
+  assert.equal(localSaves(), savesBeforeRecommend, "取消时不写任何设置");
+  // 确认框开着时后台换了别的（如方案下载完自动套用）：旧清单作废不写入，按最新状态重新列出
+  await page.locator("#voice-builtin-use-recommended").click();
+  await recommendDialog.waitFor();
+  state.builtin.local.settings = { ...localBeforeRecommend, vad: true, vad_model: "silero_vad_v6" };
+  await page.clock.fastForward(4_100);
+  await page.waitForFunction(() => document.querySelector("#voice-builtin-mix-select-vad")?.value === "local:silero_vad_v6");
+  await recommendDialog.getByRole("button", { name: "换掉这 3 个环节", exact: true }).click();
+  await recommendDialog.filter({ hasText: "设置刚刚有变化" }).waitFor();
+  assert.doesNotMatch(await recommendDialog.innerText(), /拾音判停：/, "已经换好的环节不再列出");
+  assert.equal(localSaves(), savesBeforeRecommend, "旧清单不得写入");
+  await recommendDialog.locator('[data-dialog-action="cancel"]').click();
+  await recommendDialog.waitFor({ state: "detached" });
+  state.builtin.local.settings = localBeforeRecommend;
+  await page.clock.fastForward(4_100);
+  await page.waitForFunction(() => document.querySelector("#voice-builtin-mix-select-vad")?.value === "energy");
+  await page.locator("#voice-builtin-use-recommended").click();
+  await confirmDialog("换掉这 3 个环节");
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已换成推荐模型" }).waitFor();
+  assert.equal(localSaves(), savesBeforeRecommend + 1, "确认后只保存一次");
+  const recommendPatch = last("voice_local_save").args.settings;
+  assert.deepEqual([recommendPatch.vad, recommendPatch.asr, recommendPatch.tts], [true, true, true]);
+  assert.equal(Object.keys(recommendPatch).some((key) => /^(jev|llm)/.test(key)), false, "没列出的环节不改");
+  state.builtin.local.settings = localBeforeRecommend;
+  state.builtin.local.models = modelsBeforeRecommend;
+  await page.clock.fastForward(4_100);
+  await page.waitForFunction(() => document.querySelector("#voice-builtin-mix-select-tts")?.value === "cloud");
+  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-models.png") });
   const infoGetsBeforeModal = systemInfoGets;
   await page.getByTitle("系统偏好设置").click();
   await page.locator(".settings-modal").waitFor();
@@ -1673,7 +1820,7 @@ try {
   const cloudVisionProbe = page.locator('#voice-vision-cloud-config [data-slot-test-btn="true"]');
   await cloudVisionProbe.waitFor();
   assert.match((await cloudVisionProbe.innerText()) || "", /测试这个模型/);
-  assert.equal(await cloudVisionProbe.getAttribute("title"), "手动发 1 张 32×32 小图验证当前视觉模型，不保存绑定");
+  assert.equal(await cloudVisionProbe.getAttribute("title"), "手动发 1 张 32×32 小图验证当前视觉模型，只测这一个，不保存");
   await page.locator("#voice-vision-source").selectOption("auto");
   assert.equal(await page.locator("#voice-vision-test").count(), 1, "自动模式恢复卡片测试按钮");
   await page.locator("#voice-vision-source").selectOption("dialog");
@@ -1747,7 +1894,7 @@ try {
   await page.locator("#voice-builtin-mix-select-tts").selectOption("local:qwen3_tts_1_7b_clone");
   const cloneSetup = page.locator("#voice-group-managed-clone");
   const prepareClone = cloneSetup.getByRole("button", { name: "准备并试听" });
-  const enableClone = cloneSetup.getByRole("button", { name: "启用这个引擎" });
+  const enableClone = cloneSetup.getByRole("button", { name: "使用这个引擎" });
   await prepareClone.click();
   await cloneSetup.getByText("测试用合成失败").waitFor();
   assert.equal(await enableClone.count(), 0, "试听失败时不允许启用");
@@ -1916,7 +2063,7 @@ try {
   await cloneSetup.getByLabel("本机合成试听").waitFor();
   await cloneSetup.getByText("这次用CPU合成").waitFor();
   assert.equal(state.builtin.local.settings.managed_gpt_sovits, undefined, "试听成功仍需明确启用");
-  await cloneSetup.getByRole("button", { name: "启用这个引擎" }).click();
+  await cloneSetup.getByRole("button", { name: "使用这个引擎" }).click();
   await cloneSetup.getByText("已启用 GPT-SoVITS v2ProPlus").waitFor();
   assert.match(await page.locator("#voice-builtin-mix-select-tts option:checked").innerText(), /本机声音克隆（GPT-SoVITS v2ProPlus）/, "启用后顶部语音合成显示 GPT-SoVITS");
   // 没有 NVIDIA 显卡的电脑：只写说明，不给 NVIDIA 驱动下载页；驱动在但读不到显卡列表同样不给链接
@@ -2020,14 +2167,14 @@ try {
   await cloneSetup.locator("#voice-managed-clone-preview-meta").filter({
     hasText: "试听文字：你好，我是 MOSS。这段语音是在你的电脑上合成的。；音色来自：内置示例声音（晓晓）——上传你的录音后改用你的声音",
   }).waitFor();
-  assert.equal(await cloneSetup.getByRole("button", { name: "启用这个引擎" }).count(), 0, "试听当前不弹启用按钮");
+  assert.equal(await cloneSetup.getByRole("button", { name: "使用这个引擎" }).count(), 0, "试听当前不弹启用按钮");
   assert.deepEqual(cloneCalls().at(-1), { action: "preview_active" });
 
   // 切到 v5 准备并试听 → 离开 /voice 再回来：detect.tested 匹配时恢复启用条、重载秒数与试听来源说明；tested 为空时清除
   await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits_v5");
   assert.equal(await cloneSetup.locator("#voice-managed-clone-active-state").count(), 0, "切到未启用引擎时不显示已启用标记");
   await cloneSetup.getByRole("button", { name: "准备并试听" }).click();
-  await cloneSetup.getByRole("button", { name: "启用这个引擎" }).waitFor();
+  await cloneSetup.getByRole("button", { name: "使用这个引擎" }).waitFor();
   await cloneSetup.locator("#voice-managed-clone-preview-meta").filter({
     hasText: "试听文字：你好，我是 MOSS。这段语音是在你的电脑上合成的。；音色来自：内置示例声音（晓晓）——上传你的录音后改用你的声音",
   }).waitFor();
@@ -2037,7 +2184,7 @@ try {
   };
   await leaveAndReturnToVoiceClone();
   await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits_v5");
-  await cloneSetup.getByRole("button", { name: "启用这个引擎" }).waitFor();
+  await cloneSetup.getByRole("button", { name: "使用这个引擎" }).waitFor();
   await cloneSetup.locator("#voice-managed-clone-cold-hint").filter({ hasText: /启用时需重新加载约 \d+ 秒/ }).waitFor();
   await cloneSetup.locator("#voice-managed-clone-preview-meta").filter({
     hasText: "试听文字：你好，我是 MOSS。这段语音是在你的电脑上合成的。；音色来自：内置示例声音（晓晓）——上传你的录音后改用你的声音",
@@ -2046,7 +2193,7 @@ try {
   state.cloneDetect = { ...state.cloneDetect, tested: null };
   await leaveAndReturnToVoiceClone();
   await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits");
-  assert.equal(await cloneSetup.getByRole("button", { name: "启用这个引擎" }).count(), 0, "detect.tested 为空时不再提供启用");
+  assert.equal(await cloneSetup.getByRole("button", { name: "使用这个引擎" }).count(), 0, "detect.tested 为空时不再提供启用");
 
   // 上传用户参考录音后：示例音色提示消失；参考原话说明随引擎切换；试听显示“音色来自：你的参考录音”
   await cloneSetup.locator("input[type=file]").setInputFiles({
@@ -2099,11 +2246,26 @@ try {
   state.builtin.local.managed_clone_elapsed_secs = 9;
   state.builtin.local.managed_clone_error = null;
   await page.clock.fastForward(4_100);
-  await page.locator("#voice-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
   await cloneSetup.locator("#voice-managed-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
+  await tab("服务").click();
+  await page.locator("#voice-panel-service #voice-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
+  // 加载失败：顶栏在任何标签都给出错误入口，点了回到「服务」页的失败说明
+  state.builtin.local.managed_clone_state = "failed";
+  state.builtin.local.managed_clone_error = "显存不足";
+  await tab("模型").click();
+  await page.clock.fastForward(4_100);
+  await topbarTodo.filter({ hasText: "声音克隆加载失败" }).waitFor();
+  assert.match(await topbarTodo.getAttribute("title"), /显存不足/);
+  await assertTopbarSingleLine("声音克隆加载失败");
+  await topbarTodo.click();
+  await page.locator("#voice-page-tab-service[aria-selected=true]").waitFor();
+  await page.locator("#voice-clone-load-status").filter({ hasText: "显存不足" }).waitFor();
   state.builtin.local.managed_clone_state = "ready";
+  state.builtin.local.managed_clone_error = null;
   await page.clock.fastForward(4_100);
   await page.locator("#voice-clone-load-status").waitFor({ state: "detached" });
+  assert.equal(await topbarTodo.filter({ hasText: "声音克隆加载失败" }).count(), 0, "加载好后顶栏错误入口消失");
+  await tab("模型").click();
   assert.equal(await cloneSetup.locator("#voice-managed-clone-load-status").count(), 0, "就绪后克隆卡加载中提示消失");
   state.builtin.running = prevRunning;
   state.builtin.local.managed_clone_state = null;
@@ -2169,14 +2331,17 @@ try {
     assert.equal(await item.evaluate((el) => el.open), false, `${key} 默认收起`);
   }
   const alignEdges = await page.evaluate(() => {
-    const twin = document.querySelector("#voice-moss-twin").getBoundingClientRect();
+    const box = (sel) => {
+      const r = document.querySelector(sel).getBoundingClientRect();
+      return [Math.round(r.left), Math.round(r.right)];
+    };
     const firstTab = document.querySelector("#voice-page-tab-service").getBoundingClientRect();
     const memoryBox = document.querySelector("#voice-private-memory-item").getBoundingClientRect();
-    return { twinLeft: Math.round(twin.left), twinRight: Math.round(twin.right), tabLeft: Math.round(firstTab.left), memLeft: Math.round(memoryBox.left), memRight: Math.round(memoryBox.right) };
+    return { bar: box("#voice-mode-card"), twin: box("#voice-moss-twin"), tabs: box(".voice-pagetabs"), panel: box(".voice-panels"), tabLeft: Math.round(firstTab.left), memLeft: Math.round(memoryBox.left), memRight: Math.round(memoryBox.right) };
   });
-  assert.equal(alignEdges.tabLeft, alignEdges.twinLeft, "语音标签栏左边缘与上方孪生卡片严格对齐");
-  assert.equal(alignEdges.memLeft, alignEdges.twinLeft, "隐私与家居折叠项左边缘与上方卡片严格对齐");
-  assert.equal(alignEdges.memRight, alignEdges.twinRight, "隐私与家居折叠项右边缘与上方卡片严格对齐");
+  assert.deepEqual([alignEdges.twin, alignEdges.tabs, alignEdges.panel], [alignEdges.bar, alignEdges.bar, alignEdges.bar], "顶栏、状态卡、标签栏与内容卡左右边缘严格对齐");
+  assert.equal(alignEdges.memLeft, alignEdges.tabLeft, "隐私与家居折叠项左边缘与第一个标签严格对齐");
+  assert.equal(alignEdges.memLeft - alignEdges.panel[0], alignEdges.panel[1] - alignEdges.memRight, "隐私与家居折叠项左右留白相等");
   assert.equal(await page.locator(".voice-private-item-body .voice-card").count(), 0, "未展开时不挂载设置卡");
   assert.equal(await page.locator("#voice-firmware-card, .firmware-card").count(), 0, "固件不在隐私与家居");
   if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-privacy-tab.png") });
@@ -2364,6 +2529,29 @@ try {
     await page.clock.fastForward(4_100);
     await waitUntil(() => statusCalls() > before);
   };
+  // 「立即结束测试」前发出的旧轮询最后才返回时，不得把“已锁定”写回来，并在它结束后立即补拉一次
+  const assertStopDropsStalePoll = async ({ deviceId, stopButton, locked }) => {
+    const sessions = state.builtin.sessions;
+    const read = handlers.voice_builtin_status;
+    const expiresAt = Math.floor((await page.evaluate(() => Date.now())) / 1000) + 600;
+    state.builtin.sessions = sessions.map((s) => (s.device_id === deviceId ? { ...s, bench_window: { active: true, max_minutes: 30, expires_at: expiresAt } } : s));
+    await pollOnce();
+    await locked.filter({ hasText: "物理动作已锁定" }).waitFor();
+    const stale = read();
+    const held = [];
+    handlers.voice_builtin_status = () => new Promise((resolve) => held.push(resolve));
+    await pollOnce();
+    state.builtin.sessions = sessions;
+    await stopButton.click();
+    await locked.waitFor({ state: "detached" });
+    assert.equal(last("voice_device_request").args.request, "close_bench_window");
+    handlers.voice_builtin_status = read;
+    const before = statusCalls();
+    for (const resolve of held) resolve(stale);
+    await waitUntil(() => statusCalls() > before); // 时钟没动，这次请求只能是补拉
+    await flushUi();
+    assert.equal(await locked.count(), 0, "旧响应不得把锁定标记写回");
+  };
   const summaryColors = () => testingSummary.evaluate((el) => {
     const probe = document.createElement("i");
     el.parentElement.append(probe);
@@ -2425,6 +2613,11 @@ try {
   for (const resolve of pendingStatus) resolve(readStatus());
   await testingSummary.filter({ hasText: /小智语音联调/ }).waitFor();
   await testingHead.click();
+  await assertStopDropsStalePoll({
+    deviceId: idleSession.device_id,
+    stopButton: page.locator(`[id="voice-ai-bench-stop-${idleSession.device_id}"]`),
+    locked: page.locator("#voice-ai-bench-active-banner"),
+  });
 
   // 麦克风初始化（AudioContext.resume 未返回）时收起分组：立即停掉媒体流，resume 迟到也不得开始录音
   await page.evaluate(() => {
@@ -3009,7 +3202,7 @@ try {
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "set_volume", value: { volume: 0 } });
   await ctrlBox.getByLabel("设备音量").focus();
   await page.keyboard.press("ArrowRight");
-  await ctrlBox.getByRole("button", { name: "应用" }).first().click();
+  await ctrlBox.getByRole("button", { name: "发送到小智" }).first().click();
   await ctrlBox.getByText("音量已设为 5%", { exact: true }).waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "set_volume", value: { volume: 5 } }, "扬声器音量在快捷控制里调，仍走 set_volume");
   assert.equal(await page.locator('[id^="voice-volume-"]').count(), 0, "n69：不再另有一份“MOSS 说话音量”滑块");
@@ -3019,6 +3212,40 @@ try {
   await ctrlBox.getByRole("button", { name: /投送.*预览/ }).click();
   await ctrlBox.getByText(/已将.*预览.*推送到小智/).waitFor();
   assert.deepEqual(last("voice_device_request").args, { deviceId: "aa:bb:cc:11:22:33", request: "push_preview" });
+  // n247：整体测试标记到期或刷新失败后，设备行立刻改说待确认，绝不再说「已锁定」；结束按钮仍在
+  {
+    const deviceId = "aa:bb:cc:11:22:33";
+    const badge = page.locator(`[id="voice-device-bench-badge-${deviceId}"]`);
+    const plainSessions = state.builtin.sessions;
+    const readBuiltin = handlers.voice_builtin_status;
+    const benchEnd = Math.floor((await page.evaluate(() => Date.now())) / 1000) + 60;
+    state.builtin.sessions = plainSessions.map((s) => (s.device_id === deviceId ? { ...s, bench_window: { active: true, max_minutes: 30, expires_at: benchEnd } } : s));
+    await pollOnce();
+    await badge.filter({ hasText: LOCKED }).waitFor();
+    handlers.voice_builtin_status = () => { throw new Error("模拟刷新失败"); };
+    await pollOnce();
+    await badge.filter({ hasText: "测试状态待确认（物理动作可能已恢复）" }).waitFor();
+    assert.doesNotMatch(await badge.innerText(), /已锁定/, "刷新失败时不再宣称锁定");
+    assert.ok(await page.locator(`[id="voice-device-bench-stop-${deviceId}"]`).isVisible(), "待确认时仍可手动结束测试");
+    handlers.voice_builtin_status = readBuiltin;
+    await pollOnce();
+    await badge.filter({ hasText: LOCKED }).waitFor();
+    const held = [];
+    handlers.voice_builtin_status = () => new Promise((resolve) => held.push(resolve));
+    await pollOnce();
+    await page.clock.fastForward(60_000);
+    await badge.filter({ hasText: "测试状态待确认（物理动作可能已恢复）" }).waitFor();
+    assert.doesNotMatch(await badge.innerText(), /已锁定/, "到期后不再宣称锁定");
+    state.builtin.sessions = plainSessions;
+    handlers.voice_builtin_status = readBuiltin;
+    for (const resolve of held) resolve(readBuiltin());
+    await badge.waitFor({ state: "detached" });
+    await assertStopDropsStalePoll({
+      deviceId,
+      stopButton: page.locator(`[id="voice-device-bench-stop-${deviceId}"]`),
+      locked: badge,
+    });
+  }
   // 画风在设备 › 副屏预览里选（n73 起对话体验不再有只读画风行）
   await tab("设备").click();
   await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
@@ -3090,7 +3317,7 @@ try {
   await openGroup("wake-word");
   await wakeGroup.locator("#voice-wakeword-card").waitFor();
   assert.equal(await wakeGroup.locator(".wakeword-device, [data-quick-pack], #voice-wakeword-screen-pack").count(), 0, "唤醒词卡不再重复设备清单与全屏画风按钮");
-  assert.equal(await wakeGroup.locator("#voice-wakeword-save").count(), 0, "保存与推送合成一个「应用到设备」");
+  assert.equal(await wakeGroup.locator("#voice-wakeword-save").count(), 0, "保存与推送合成一个「推送到小智」");
   assert.equal(await wakeGroup.locator("#voice-wakeword-advanced").evaluate((el) => el.open), false, "显示文字、拼音、阈值默认收在“高级”里");
   await wakeGroup.locator("#voice-wakeword-screen-note").getByText(/会同时刷入 MOSS 全屏画风/).waitFor();
   await wakeGroup.locator("#voice-wakeword-advanced > summary").click();
@@ -3106,7 +3333,8 @@ try {
   assert.equal(await wakeCommand.inputValue(), "ni hao xiao yue", "手动改过的拼音不被覆盖");
   await wakeGroup.locator("#voice-wakeword-regenerate").click();
   assert.equal(await wakeCommand.inputValue(), "ni hao xiao le le");
-  // n213 ⑤：「应用到设备」先保存，再对每台在线设备逐台确认；每台各问一次，取消只跳过这一台。
+  assert.equal((await wakeGroup.locator("#voice-wakeword-apply").innerText()).trim(), "推送到小智");
+  // n213 ⑤：「推送到小智」先保存，再对每台在线设备逐台确认；每台各问一次，取消只跳过这一台。
   // n161：带摄像头的设备推自定义唤醒词，确认框先说清内存代价
   const wakeCallsBefore = calls.filter((c) => c.command === "voice_wakeword_manage").length;
   await wakeGroup.locator("#voice-wakeword-apply").click();
@@ -3443,10 +3671,10 @@ try {
   // 官方链路只保存加工反馈开关，保留语音端的本地模型。
   state.builtin.local.settings.jev_model = "onejev_1_6_0_8b";
   state.builtin.jev.model = "onejev_1_6_0_8b";
+  await page.locator("#voice-mode-toggle").click();
   await page.locator("#voice-mode-official").click();
   await confirmDialog("确认切换");
   await page.locator("#voice-moss-twin[data-mode=official]").waitFor();
-  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "切回已连通的官方链路后顶部自动收成单行状态条");
   await tab("服务").click();
   await openGroup("official-jev");
   const feedbackSwitch = page.locator("#voice-official-jev-enabled");
@@ -3458,9 +3686,9 @@ try {
   await page.locator("#voice-mode-toggle").click();
   await page.locator("#voice-mode-builtin").click();
   await confirmDialog("确认切换");
-  await page.locator("#voice-mode-builtin[aria-checked=true]").waitFor();
+  await page.locator("#voice-mode-current").filter({ hasText: "MOSS 内置服务" }).waitFor();
 
-  // n191 首屏减负验收：内置服务已配齐并运行中时，重进页面顶部自动收成单行状态条；已存云端卡片忽略历史展开记忆全部默认收起，点“修改”才展开
+  // n191 / n247：内置服务已配齐并运行中时，顶栏没有待办、服务页没有步骤与提示；已存云端卡片忽略历史展开记忆全部默认收起，点“修改”才展开
   const prevAsr = structuredClone(state.builtin.registry_bindings.voice_asr);
   const prevTts = structuredClone(state.builtin.registry_bindings.voice_tts);
   const prevLocalAsr = state.builtin.local.settings.asr;
@@ -3473,12 +3701,11 @@ try {
   await page.evaluate(() => localStorage.setItem("moss_ui_fold_voice-builtin-model-llm", "open"));
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#voice-mode-card").waitFor();
-  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "内置语音已配好运行中时顶部默认收成薄状态条");
-  assert.equal(await page.locator("#voice-mode-card [role=radio]").count(), 0, "收起态隐藏双列链路介绍卡");
-  await page.locator("#voice-mode-toggle").click();
-  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "false", "点切换链路展开双列卡片");
-  await page.locator("#voice-mode-toggle").click();
-  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "点收起恢复紧凑状态条");
+  await tab("服务").click();
+  await page.locator("#voice-group-builtin-service").waitFor();
+  assert.equal(await page.locator("#voice-topbar-todo").count(), 0, "都配好后顶栏没有「还差 N 步」");
+  assert.equal(await page.locator("#voice-builtin-checklist, #voice-ota-hint, #voice-clone-load-status").count(), 0, "都配好后服务页不再有步骤与提示");
+  await assertTopbarSingleLine("内置服务已配好");
   await tab("模型").click();
   for (const gid of ["builtin-model-llm", "builtin-model-asr", "builtin-model-tts", "vision", "builtin-model-jev"]) {
     assert.equal(
@@ -3499,6 +3726,17 @@ try {
   await page.evaluate(() => localStorage.removeItem("moss_ui_fold_voice-builtin-model-llm"));
 
   // 9. 窄屏无横向滚动
+  await page.setViewportSize({ width: 820, height: 1000 });
+  await pollOnce();
+  await topbarTodo.filter({ hasText: /^还差 \d 步$/ }).waitFor();
+  await assertTopbarSingleLine("内置服务未启动 · 820 宽");
+  await page.setViewportSize({ width: 375, height: 844 });
+  await assertTopbarSingleLine("内置服务未启动 · 375 宽");
+  await page.locator("#voice-mode-toggle").click();
+  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-topbar-narrow.png") });
+  const narrowPicker = await page.locator("#voice-mode-picker").boundingBox();
+  assert.ok(narrowPicker.x >= 0 && narrowPicker.x + narrowPicker.width <= 375, "窄屏运行方式选项不出屏");
+  await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 820, height: 1000 });
   await tab("设备").click();
   assert.equal(await page.locator("#voice-group-endpoints").count(), 0, "内置链路不渲染接入点状态");

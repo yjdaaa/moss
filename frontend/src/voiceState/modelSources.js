@@ -30,7 +30,7 @@ export const MIX_SECTIONS = [
  */
 export const RECOMMENDED_LOCAL_MODELS = { vad: "silero_vad_v6", asr: "qwen3_asr_0_6b", tts: "qwen3_tts_1_7b" };
 
-/** “当前语音链路”下拉框下方的一句推荐（短名 + 为什么），依据 n95 / n99 本机实测。 */
+/** “对话流程（5 步）”下拉框下方的一句推荐（短名 + 为什么），依据 n95 / n99 本机实测。 */
 export const RECOMMENDED_LOCAL_NOTES = {
   vad: { name: "Silero v6.2", why: "噪声下不误触发、听得最准" },
   asr: { name: "Qwen3-ASR", why: "整链实测最准，机器噪声下错字少一半" },
@@ -38,7 +38,7 @@ export const RECOMMENDED_LOCAL_NOTES = {
 };
 
 /**
- * “当前语音链路”每一栏下方的推荐（五栏都有，保证上下对齐）：
+ * “对话流程（5 步）”每一栏下方的推荐（五栏都有，保证上下对齐）：
  * - 判停 / 识别 / 合成：推荐的本地模型，没选时可点切换；
  * - 大模型：云端（本机没有可推荐的本地大模型）；
  * - Jev：可选功能，只给中性提示，不提供切换（未实测它对速度的影响）。
@@ -580,6 +580,8 @@ export function builtinSourceSwitchPayload(status, section, targetSource) {
 export function builtinSourceSwitchPatch(status, section, targetSource) {
   const target = String(targetSource || "");
   if (section === "llm") return null;
+  // Colab 接管期间语音合成的来源不在本机设置里，写了会覆盖被让位的原配置（含本机声音克隆）
+  if (section === "tts" && status?.local?.colab?.active) return null;
   if (section === "jev") return jevSourceSwitchPatch(status, target);
   if (target === "cloud" && (section === "asr" || section === "tts")) return { [section]: false };
   const full = builtinSourceSwitchPayload(status, section, targetSource);
@@ -589,4 +591,54 @@ export function builtinSourceSwitchPatch(status, section, targetSource) {
       ? ["tts", "tts_model", "tts_speaker"]
       : [section, `${section}_model`];
   return Object.fromEntries(keys.map((key) => [key, full[key]]));
+}
+
+/** Colab 接管时不能改语音合成来源，两处「使用这个模型」共用的说明。 */
+export const COLAB_TTS_LOCKED_TEXT = "Colab 临时接管中，语音合成暂时改不了；关闭接管后再选，原配置都还在";
+
+/**
+ * 「换成推荐模型」的完整计划。判停 / 识别 / 合成先看能不能用，再看是不是已经选上，每个环节只落进一类：
+ * - `takenOver`：Colab 或本机声音克隆接管中，跳过不写；
+ * - `needDownload`：推荐模型还没下载（`chosen` 为真表示已经选上、只差下载，新安装默认就是这样）；
+ * - `needRuntime`：模型已下载，缺推理组件；
+ * - `applied`：可以换，字段合并进 `patch`；都不在上面几类里的就是已生效。
+ */
+export function recommendedModelPlan(status) {
+  const models = Array.isArray(status?.local?.models) ? status.local.models : [];
+  const plan = { patch: {}, applied: [], needDownload: [], needRuntime: [], takenOver: [] };
+  for (const { key, label } of MIX_SECTIONS) {
+    const id = RECOMMENDED_LOCAL_MODELS[key];
+    if (!id) continue;
+    const view = builtinSectionSourceView(key, status);
+    if (view.source === "colab" || view.source === "managed_index") {
+      plan.takenOver.push({ label, by: view.source === "colab" ? "Colab 临时接管" : "本机声音克隆" });
+      continue;
+    }
+    const rec = recommendationState(key, view.selectValue);
+    const model = models.find((item) => item?.kind === key && item.id === id);
+    const item = { id, label, name: model?.label || rec.name, chosen: rec.chosen };
+    if (!model?.installed) {
+      plan.needDownload.push(item);
+    } else if (model.runtime_missing) {
+      plan.needRuntime.push(item);
+    } else if (!rec.chosen) {
+      Object.assign(plan.patch, builtinSourceSwitchPatch(status, key, rec.value));
+      plan.applied.push({
+        label,
+        from: view.options.find((opt) => opt.value === view.selectValue)?.label || "未设置",
+        to: rec.name,
+      });
+    }
+  }
+  return plan;
+}
+
+/** 计划里这次换不了、需要用户先处理的环节，写成一句话；没有时返回空串。 */
+export function recommendedPlanTodoText({ needDownload, needRuntime }) {
+  const names = (items) => items.map((item) => `${item.label}的 ${item.name}`).join("、");
+  const again = (items) => (items.every((item) => item.chosen) ? "已经选好，不用再换" : "再点一次「换成推荐模型」");
+  return [
+    needDownload.length ? `${names(needDownload)}还没下载，已定位到模型表，下载后${again(needDownload)}` : "",
+    needRuntime.length ? `${names(needRuntime)}已下载但缺推理组件，请在模型表该行点「准备推理组件」，装好后${again(needRuntime)}` : "",
+  ].filter(Boolean).join("；");
 }

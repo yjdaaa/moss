@@ -536,7 +536,7 @@
   .ob-main:has(> .ob-top--compact) .ob-canvas-tools,
   .ob-main:has(> .ob-top--compact) .ob-toolbar,
   .ob-main:has(> .ob-top--compact) .twin-header-bar,
-  .ob-main:has(> .ob-top--compact) #voice-mode-card > .ob-card-h,
+  .ob-main:has(> .ob-top--compact) .voice-topbar-row,
   .ob-main:has(> .ob-top--compact) .voice-pagetabs {
     padding-right: var(--ob-compact-top-w, 268px);
     transition: padding-right 0.2s var(--ob-ease);

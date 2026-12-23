@@ -17,7 +17,7 @@ import { TONE_CLASS } from "./shared.js";
 import { pushWakeWordToDevice, quickPackTarget, useWakeWithScreen, useWakewordStatus } from "./devicePush.js";
 
 /**
- * 全屏画风推送（n213 ④，2026-12-04 从唤醒词卡挪来）：“推送唤醒词时同时刷入全屏画风”开关（只存本机，唤醒词的「应用到设备」读它）
+ * 全屏画风推送（n213 ④，2026-12-04 从唤醒词卡挪来）：“推送唤醒词时同时刷入全屏画风”开关（只存本机，唤醒词的「推送到小智」读它）
  * 与每台彩屏小智的“一键刷入 / 重刷全屏画风”。每台仍单独确认，沿用这台上次推送的唤醒词（没推过按“你好小智”）。
  * 放在分组内容里，分组收起或标签切走时不再轮询唤醒词状态。
  */

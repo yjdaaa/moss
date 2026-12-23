@@ -553,7 +553,7 @@ export function formatConfidenceSummary(quality) {
   const label = level === "high" ? "可信度高" : level === "low" ? "可信度较低" : "可信度中等";
   const text = String(quality?.summary ?? "").trim()
     || (level === "high"
-      ? "读卡质量良好，可直接确认保存。"
+      ? "读卡质量良好，可直接保存。"
       : level === "low"
         ? "读卡可信度较低，建议留意警告或在均匀光线下重拍。"
         : "读卡可用，建议核对实物效果后保存。");

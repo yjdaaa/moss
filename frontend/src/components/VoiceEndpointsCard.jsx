@@ -132,7 +132,7 @@ export function VoiceToolsCard({ overview, mode = "official", strictEnabled = fa
   const disabled = visibleTools.filter((tool) => tool.enabled === false).length;
   const offered = visibleTools.filter((tool) => tool.enabled !== false).length;
   return (
-    <VoiceGroup id="tools" title="MOSS 内置工具（所有链路共用）" summary={`AI 可用 ${offered} 个${disabled ? ` · ${disabled} 个已关闭` : ""}`}>
+    <VoiceGroup id="tools" title="MOSS 内置工具（两种运行方式共用）" summary={`AI 可用 ${offered} 个${disabled ? ` · ${disabled} 个已关闭` : ""}`}>
       <p className="voice-muted">这些是 MOSS 自带的工具，官方小智和内置语音都用这一套。勾选立即生效；“停止与机器控制”不能关闭。</p>
       {groups.map((group) => (
         <section className="voice-tools-group" key={group.id} id={`voice-tools-group-${group.id}`}>

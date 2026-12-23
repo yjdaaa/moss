@@ -498,7 +498,7 @@ function KeyManagerDrawerBody({
         title: "清理旧密钥",
         tone: "warning",
         danger: true,
-        confirmText: "确认清理",
+        confirmText: "清理旧密钥",
         cancelText: "取消",
         defaultFocus: "cancel",
       },

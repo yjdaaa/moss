@@ -7,7 +7,7 @@ import { gotoVoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "./VoiceLa
 
 // n61 设备唤醒词（2026-11-06 用户决定：唤醒词改为 MOSS，并能在设置里修改）。
 // 唤醒词由小智设备自己识别；MOSS 生成资源包，逐台确认后让设备重启、自己下载写入资源分区。
-// n213 ④⑤（2026-12-04）：选词、保存、推送合成一步“应用到设备”（先保存，再逐台各确认一次）；显示文字 / 拼音 / 阈值收进“高级”；
+// n213 ④⑤（2026-12-04）：选词、保存、推送合成一步“推送到小智”（先保存，再逐台各确认一次）；显示文字 / 拼音 / 阈值收进“高级”；
 // 每台设备的单独推送与全屏画风在“已连接设备”每台的操作里，“同时刷入全屏画风”在“副屏预览”里设置，本卡只管唤醒词。
 export default function VoiceWakeWordCard() {
   const [data, setData] = useState(null);
@@ -147,7 +147,7 @@ export default function VoiceWakeWordCard() {
     if (skipped) parts.push(`${skipped} 台没确认，已跳过`);
     return [lead, ...parts].filter(Boolean).join("；");
   };
-  /** 「应用到设备」：先保存（有改动时），再对每台在线设备逐台确认推送。 */
+  /** 「推送到小智」：先保存（有改动时），再对每台在线设备逐台确认推送。 */
   const apply = async () => {
     setBusy(true); setError(""); setMessage("");
     try {
@@ -225,7 +225,7 @@ export default function VoiceWakeWordCard() {
   return (
     <section className="voice-card wakeword-card" id="voice-wakeword-card">
       <p className="wakeword-intro">
-        唤醒词由小智设备自己识别。选好唤醒词后点「应用到设备」：先保存，再逐台确认推送，设备会重启，开机后自己下载新的唤醒模型写入闪存。随时可以恢复“你好小智”。
+        唤醒词由小智设备自己识别。选好唤醒词后点「推送到小智」：先保存，再逐台确认推送，设备会重启，开机后自己下载新的唤醒模型写入闪存。随时可以恢复“你好小智”。
       </p>
       {error && <p className="wakeword-banner wakeword-banner--bad" role="alert">{error}</p>}
       {message && <p className="wakeword-banner" role="status">{message}</p>}
@@ -283,7 +283,7 @@ export default function VoiceWakeWordCard() {
             {draftError && <p className="wakeword-banner wakeword-banner--bad" role="alert">{draftError}</p>}
             <div className="wakeword-actions">
               <button className="btn btn-hud-primary" type="button" id="voice-wakeword-apply"
-                disabled={busy || Boolean(draftError) || (!dirty && pushable.length === 0)} onClick={apply}>应用到设备</button>
+                disabled={busy || Boolean(draftError) || (!dirty && pushable.length === 0)} onClick={apply}>推送到小智</button>
               <button className="btn btn-ghost" type="button" id="voice-wakeword-restore"
                 disabled={busy || pushable.length === 0} onClick={restoreDefault}>恢复“你好小智”</button>
               <span className="voice-muted" id="voice-wakeword-apply-hint">{applyHint}</span>

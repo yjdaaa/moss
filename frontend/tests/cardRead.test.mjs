@@ -628,7 +628,7 @@ test("AI 中心拍照读卡卡片、控制区与结果视图渲染及安全守�
         registeredMachine: { id: "m-1", display_name: "Studio-3020" },
       }),
     );
-    assert.match(readOnlyHtml, /id="ai-card-read-readonly"[\s\S]*?请在电脑上确认保存/);
+    assert.match(readOnlyHtml, /id="ai-card-read-readonly"[\s\S]*?请在电脑上保存/);
     assert.doesNotMatch(readOnlyHtml, /id="ai-card-read-save-btn"/);
 
     const disconnectedHtml = renderToStaticMarkup(

@@ -10,7 +10,7 @@ function isBuiltinModelSectionReady(section, builtinStatus) {
 }
 
 /**
- * 内置语音链路三步配通清单（2026-11-23 r59）：
+ * 内置语音三步配通清单（2026-11-23 r59）：
  * 只读现有 builtinStatus，不发额外请求；
  * ① 启动内置服务 → ② 配好识别/对话/合成模型 → ③ USB 配网并允许设备；
  * 三步全绿时返回 `{ visible: false, allDone: true, steps }` 自动隐藏。
@@ -67,52 +67,28 @@ export function builtinSetupChecklist(mode, builtinStatus) {
   };
 }
 
-/**
- * 当前语音链路是否已配好并处于正常运行态（n191）：
- * - builtin：内置服务运行中，且识别 / 大模型 / 合成三项均已配置就绪；
- * - official：已填写官方接入点且小智桥已连接。
- * 已就绪时顶部「语音链路」卡片默认收成单行紧凑状态条，点「切换链路」再展开双列大卡。
- */
-export function isVoiceLinkReady(mode, status, builtinStatus) {
-  if (mode === "builtin") {
-    if (!builtinStatus || builtinStatus.error || !builtinStatus.running) return false;
-    const hasModelSnapshot = Boolean(builtinStatus.registry_bindings || builtinStatus.local);
-    if (!hasModelSnapshot) return builtinStatus.mode === "chat";
-    return (
-      isBuiltinModelSectionReady("asr", builtinStatus)
-      && isBuiltinModelSectionReady("llm", builtinStatus)
-      && isBuiltinModelSectionReady("tts", builtinStatus)
-    );
-  }
-  if (mode === "official") {
-    const hasEndpoint = Boolean(status?.mcp_endpoint || status?.settings?.official_mcp_endpoint_set);
-    return Boolean(status?.bridge?.connected && hasEndpoint);
-  }
-  return false;
-}
-
 /** 设备连接与 OTA 提示（§9.4.2 规则 2：无法判断时显示“未知”，不猜）。2026-11-17 起只有官方与内置两条链路。 */
 export function deviceView(mode) {
   if (mode === "builtin") {
     return {
       text: "见内置服务",
       tone: "info",
-      hint: "内置链路：设备的 OTA 地址应指向本机；地址见“服务”标签，设备连接情况见“设备”标签。",
+      hint: "小智的 OTA 地址要指向这台电脑（地址就在下面）；设备连接情况见“设备”标签。",
     };
   }
   return {
     text: "未知",
     tone: "off",
-    hint: "官方链路下 MOSS 无法得知设备连接。若之前改过设备 OTA 地址，请改回官方服务器。",
+    hint: "使用官方小智时，MOSS 看不到设备是否连上。若之前改过设备 OTA 地址，请改回官方服务器。",
   };
 }
 
 export const VOICE_DISMISSED_HINTS_KEY = "moss_voice_dismissed_hints";
 
-/** 读取已单独关闭的语音中心顶部提示键列表（读写均 try/catch）。 */
-export function readDismissedVoiceHints(storage = globalThis.localStorage) {
+/** 读取已单独关闭的语音中心提示键列表（读写与取 `globalThis.localStorage` 都在 try 内：站点数据被禁用时取它就抛 SecurityError）。 */
+export function readDismissedVoiceHints(storage) {
   try {
-    const raw = storage?.getItem?.(VOICE_DISMISSED_HINTS_KEY);
+    const raw = (storage ?? globalThis.localStorage)?.getItem?.(VOICE_DISMISSED_HINTS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string" && item) : [];
@@ -121,25 +97,12 @@ export function readDismissedVoiceHints(storage = globalThis.localStorage) {
   }
 }
 
-/** 记住某条已关闭的顶部提示，返回去重后的新列表。 */
-export function dismissVoiceHint(currentKeys, key, storage = globalThis.localStorage) {
+/** 记住某条已关闭的提示，返回去重后的新列表。 */
+export function dismissVoiceHint(currentKeys, key, storage) {
   const base = Array.isArray(currentKeys) ? currentKeys.filter((item) => typeof item === "string" && item) : [];
   const next = base.includes(key) ? base : [...base, key];
   try {
-    storage?.setItem?.(VOICE_DISMISSED_HINTS_KEY, JSON.stringify(next));
-  } catch {
-    // 存储受限时仅当次会话生效
-  }
-  return next;
-}
-
-/** 从已关闭列表中移除某条提示键（例如开启严格模式后重置 strict_off，使之后再次关闭严格模式时重新弹出提示）。 */
-export function restoreVoiceHint(currentKeys, key, storage = globalThis.localStorage) {
-  const base = Array.isArray(currentKeys) ? currentKeys.filter((item) => typeof item === "string" && item) : [];
-  if (!base.includes(key)) return base;
-  const next = base.filter((item) => item !== key);
-  try {
-    storage?.setItem?.(VOICE_DISMISSED_HINTS_KEY, JSON.stringify(next));
+    (storage ?? globalThis.localStorage)?.setItem?.(VOICE_DISMISSED_HINTS_KEY, JSON.stringify(next));
   } catch {
     // 存储受限时仅当次会话生效
   }
@@ -147,33 +110,31 @@ export function restoreVoiceHint(currentKeys, key, storage = globalThis.localSto
 }
 
 /**
- * 语音中心顶部独立提示条列表（2026-11-23 r58）：
- * 设备连接说明与严格模式未开启提示拆成两条独立提示，每条可单独关闭，严格模式条在官方与内置两条链路均显示并保留开启入口。
+ * 「服务」页顶部的设备地址提示（n247 起从语音中心顶部移来）：
+ * 内置服务只在没配通时显示，三步完成后自动消失；官方小智无法自动判断是否配通，点 × 后记住不再显示。
  */
-export function visibleVoiceHints({ mode, strictEnabled, dismissed = [] }) {
-  const hidden = new Set(Array.isArray(dismissed) ? dismissed : []);
-  const device = deviceView(mode);
-  const items = [];
-  const otaKey = `ota_${mode === "builtin" ? "builtin" : "official"}`;
-  if (device.hint && !hidden.has(otaKey)) {
-    items.push({
-      key: otaKey,
-      id: "voice-ota-hint",
-      tone: device.tone,
-      text: device.hint,
-      actionLabel: "",
-    });
+export function voiceDeviceHint({ mode, checklist = null, dismissed = [] }) {
+  const { hint, tone } = deviceView(mode);
+  if (mode === "builtin") return checklist?.visible ? { tone, text: hint, dismissKey: "" } : null;
+  return dismissed.includes("ota_official") ? null : { tone, text: hint, dismissKey: "ota_official" };
+}
+
+/**
+ * 语音中心单行顶栏里的待办入口（n247）：声音克隆加载失败优先，其次是「还差 N 步」；没有待办时返回 null。
+ * 两者都跳到「服务」页对应的提示。
+ */
+export function voiceTopbarTodo({ checklist = null, cloneNotice = null }) {
+  if (cloneNotice?.state === "failed") {
+    return { tone: "bad", text: "声音克隆加载失败", title: cloneNotice.text, target: "voice-clone-load-status" };
   }
-  if (!strictEnabled && !hidden.has("strict_off")) {
-    items.push({
-      key: "strict_off",
-      id: "voice-strict-hint",
-      tone: "warn",
-      text: "严格模式未开启：大模型可以自行确认加工任务。",
-      actionLabel: "开启严格模式",
-    });
-  }
-  return items;
+  if (!checklist?.visible) return null;
+  const left = checklist.steps.filter((step) => !step.done);
+  return {
+    tone: "warn",
+    text: `还差 ${left.length} 步`,
+    title: `还没完成：${left.map((step) => step.label).join("、")}。点这里去「服务」页`,
+    target: "voice-builtin-checklist",
+  };
 }
 
 /**

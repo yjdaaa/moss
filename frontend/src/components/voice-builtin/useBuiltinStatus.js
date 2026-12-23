@@ -6,6 +6,7 @@ import {
   VOICE_POLL_MS,
   reportedBenchWindows,
   voiceErrorText,
+  withBenchWindowEnded,
 } from "../../voiceState.js";
 
 /** 内置服务状态：每 4 秒刷新（官方小智链路下暂停后台周期轮询，切回内置时立即刷新）；`busy` 在本服务的各部分之间共享，避免并发操作。 */
@@ -64,7 +65,15 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
       }
     });
   }
-  const refresh = useCallback(() => pollRef.current(), []);
+  // 定时节拍：有请求在途就跳过，不叠加
+  const pollTick = useCallback(() => pollRef.current(), []);
+  // 操作后主动刷新：有旧请求在途时等它结束再补拉一次，不静默跳过
+  const refresh = useCallback(() => pollRef.current.request(), []);
+  // 「立即结束测试」成功后两处入口都走这里：setStatus 递增版本号，点击前发出的旧轮询响应全部作废，不会再写回“已锁定”
+  const benchWindowEnded = useCallback((deviceId) => {
+    setStatus((prev) => withBenchWindowEnded(prev, deviceId));
+    void refresh();
+  }, [setStatus, refresh]);
 
   const activeTurn = Boolean(
     status?.running
@@ -126,7 +135,7 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
     prevPollEnabledRef.current = true;
     const intervalMs = activeTurn && pollEnabled ? 140 : VOICE_POLL_MS;
     const timer = setInterval(() => {
-      if (!document.hidden) void refresh();
+      if (!document.hidden) void pollTick();
     }, intervalMs);
     const onVisibility = () => {
       if (!document.hidden) void refresh();
@@ -136,7 +145,7 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTurn, pollEnabled, polling, refresh]);
+  }, [activeTurn, pollEnabled, polling, pollTick, refresh]);
   const act = useCallback(async (label, action) => {
     setBusy(label);
     try {
@@ -151,5 +160,5 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
     }
   }, [setStatus]);
 
-  return { status, setStatus, busy, setBusy, act, refresh };
+  return { status, setStatus, busy, setBusy, act, refresh, benchWindowEnded };
 }

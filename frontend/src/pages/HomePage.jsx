@@ -723,7 +723,7 @@ export function HomePage({
     if (currentWorkflow?.workflow_id && !previewStale) {
       const ok = await showConfirm("当前参数没有变化且已生成过加工轨迹，确认要重新计算并覆盖吗？", {
         title: "重新生成确认",
-        confirmText: "确认重新生成",
+        confirmText: "重新生成预览",
         cancelText: "保留当前结果",
       });
       if (!ok) {

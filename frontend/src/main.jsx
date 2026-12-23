@@ -1127,9 +1127,6 @@ function App() {
                 <VoicePage
                   mcpStatus={mcpStatus}
                   approvalCount={approvalCount}
-                  connectionStatus={connectionStatus}
-                  laserPillStatus={topbarConnectionStatus}
-                  onOpenConnection={openConnectionModal}
                 />
               </VoiceErrorBoundary>
             )}

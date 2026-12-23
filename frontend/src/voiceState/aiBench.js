@@ -292,11 +292,39 @@ export function reportedBenchWindows(status) {
     .filter((w) => w.device_id);
 }
 
+/** 后端已确认结束某台设备的测试时间窗：本地立刻摘掉它的标记，不再等下一次轮询。 */
+export function withBenchWindowEnded(status, deviceId) {
+  if (!Array.isArray(status?.sessions)) return status;
+  return {
+    ...status,
+    sessions: status.sessions.map((s) =>
+      s?.bench_window && (s.device_id === deviceId || sanitizeDeviceIdForPrompt(s.device_id) === deviceId)
+        ? { ...s, bench_window: { ...s.bench_window, active: false } }
+        : s,
+    ),
+  };
+}
+
+function benchWindowExpired(expiresAt, nowMs) {
+  return expiresAt > 0 && expiresAt * 1000 <= nowMs;
+}
+
 /** 有时间窗，但最近一次刷新失败或任一时间窗已到期：物理动作可能已恢复，不能再说“已锁定”。 */
 export function benchWindowsUnconfirmed(status, nowMs = Date.now()) {
   const windows = reportedBenchWindows(status);
   return windows.length > 0
-    && (Boolean(status.poll_error) || windows.some((w) => w.expires_at > 0 && w.expires_at * 1000 <= nowMs));
+    && (Boolean(status.poll_error) || windows.some((w) => benchWindowExpired(w.expires_at, nowMs)));
+}
+
+/** 「已连接设备」某一行的整体测试标记；没有时间窗时返回 null，到期或刷新失败后不再说“已锁定”。 */
+export function deviceBenchBadge(session, pollError = "", nowMs = Date.now()) {
+  const benchWindow = session?.bench_window;
+  if (benchWindow?.active !== true) return null;
+  const unconfirmed = Boolean(pollError) || benchWindowExpired(Number(benchWindow.expires_at) || 0, nowMs);
+  return {
+    confirmed: !unconfirmed,
+    text: unconfirmed ? "测试状态待确认（物理动作可能已恢复）" : "整体测试中（物理动作已锁定）",
+  };
 }
 
 /** 汇总本机联调就绪状态清单：主区聚焦 3 项必要状态（联调开关、小智在线、回归集条数与最近通过数），同时保留外放素材统计供高级分组使用。 */
@@ -486,7 +514,7 @@ function summarizeActiveVoiceChainForPrompt(status) {
         : "";
   if (ttsPart) parts.push(`合成 ${ttsPart}`);
 
-  return parts.length > 0 ? `当前语音链路：${parts.join(" ｜ ")}。` : "";
+  return parts.length > 0 ? `当前对话流程（5 步）：${parts.join(" ｜ ")}。` : "";
 }
 
 /** AI 联调与测试分组头的一行摘要与警告色（独立卡片与「AI 测试与验收」外层分组共用）。 */

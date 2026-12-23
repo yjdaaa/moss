@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
+import { readFoldOpen, writeFoldOpen } from "../foldState.js";
 import { isMossTwinConversing, mossEyeCorePalette, mossEyeTwinView } from "../voiceState.js";
 import { MossEye } from "./MossEye.jsx";
 
-function resolveStateBadgeLabel(visualState, mode) {
-  if (visualState === "offline") return mode === "builtin" ? "服务未启" : "未连接";
+const FOLD_ID = "voice-moss-twin";
+
+const BUILTIN_OFFLINE_LABEL = { loading: "检测中…", error: "读取状态失败", stopped: "服务未启" };
+
+function resolveStateBadgeLabel({ visualState, mode, serviceState }) {
+  if (visualState === "offline") return mode === "builtin" ? BUILTIN_OFFLINE_LABEL[serviceState] : "未连接";
   if (visualState === "waiting") return "待连小智";
   if (visualState === "idle") return mode === "builtin" ? "小智待命" : "云端已连";
   if (visualState === "listening") return "正在听";
@@ -16,7 +21,7 @@ function resolveStateBadgeLabel(visualState, mode) {
 }
 
 /**
- * 语音中心状态卡（非对话时压缩为单行状态条，点击或正在对话时展开完整声波与指标）：
+ * 语音中心状态卡（默认单行；点击或正在对话时展开完整声波与指标，手动展开 / 收起记在本机）：
  * - builtin：真实 PCM 振幅驱动机械眼光圈与对称声波 + 会话阶段/识别字数/已播句数；
  * - official：同步小智云端连接状态、指令帧数与最近调用。
  */
@@ -24,6 +29,7 @@ export function MossVoiceTwin({
   mode = "official",
   status = null,
   builtinStatus = null,
+  builtinError = "",
   mcpStatus = null,
   approvalCount = 0,
 }) {
@@ -31,10 +37,11 @@ export function MossVoiceTwin({
     mode,
     status,
     builtinStatus,
+    builtinError,
     mcpStatus,
     approvalCount,
   });
-  const stateBadgeLabel = resolveStateBadgeLabel(twin.visualState, twin.mode);
+  const stateBadgeLabel = resolveStateBadgeLabel(twin);
   const palette = mossEyeCorePalette(twin.visualState);
   const levelRatio = Math.max(0, Math.min(1, (Number(twin.level) || 0) / 100));
   const conversing = isMossTwinConversing(twin.visualState);
@@ -42,7 +49,11 @@ export function MossVoiceTwin({
   const rootRef = useRef(null);
   const gazeRafRef = useRef(0);
   const [focusPulse, setFocusPulse] = useState(false);
-  const [manualOpen, setManualOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState(() => readFoldOpen(FOLD_ID, false));
+  const setOpen = (open) => {
+    setManualOpen(open);
+    writeFoldOpen(FOLD_ID, open);
+  };
   const expanded = conversing || manualOpen;
 
   useEffect(() => () => {
@@ -106,7 +117,7 @@ export function MossVoiceTwin({
           className="moss-twin-compact-btn"
           id="voice-moss-twin-toggle"
           aria-expanded="false"
-          onClick={() => setManualOpen(true)}
+          onClick={() => setOpen(true)}
           title="点击展开语音状态详情"
         >
           <span className="moss-twin-compact-eye" aria-hidden="true">
@@ -116,7 +127,7 @@ export function MossVoiceTwin({
             <span className="moss-twin-dot" aria-hidden="true" />
             <b>{stateBadgeLabel}</b>
           </span>
-          <span className="moss-twin-compact-headline" id="voice-moss-twin-headline">
+          <span className="moss-twin-compact-headline" id="voice-moss-twin-headline" title={twin.headline}>
             {twin.headline}
           </span>
           <span className="moss-twin-source" id="voice-moss-twin-source">
@@ -200,7 +211,7 @@ export function MossVoiceTwin({
                 className="btn btn-ghost moss-twin-collapse-btn"
                 id="voice-moss-twin-toggle"
                 aria-expanded="true"
-                onClick={() => setManualOpen(false)}
+                onClick={() => setOpen(false)}
               >
                 <span>收起</span>
                 <ChevronUp size={13} aria-hidden="true" />

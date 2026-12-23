@@ -58,3 +58,28 @@ test("侧栏收起与顶栏精简：默认不收起，读写失败时退回默�
   assert.equal(readSideCollapsed(broken), false);
   assert.doesNotThrow(() => writeTopCompact(true, broken));
 });
+
+test("站点数据被禁用：读取 globalThis.localStorage 本身抛 SecurityError 时退回默认值，不让页面崩掉", async () => {
+  const { readSideCollapsed, writeSideCollapsed, readTopCompact, writeTopCompact } = await import("../src/foldState.js");
+  const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("denied", "SecurityError");
+    },
+  });
+  try {
+    assert.equal(readFoldOpen("x", true), true);
+    assert.equal(readFoldOpen("x", false), false);
+    assert.doesNotThrow(() => writeFoldOpen("x", true));
+    assert.equal(readHideTopPills(), false);
+    assert.doesNotThrow(() => writeHideTopPills(true));
+    assert.equal(readSideCollapsed(), false);
+    assert.doesNotThrow(() => writeSideCollapsed(true));
+    assert.equal(readTopCompact(), false);
+    assert.doesNotThrow(() => writeTopCompact(true));
+  } finally {
+    if (prev) Object.defineProperty(globalThis, "localStorage", prev);
+    else delete globalThis.localStorage;
+  }
+});

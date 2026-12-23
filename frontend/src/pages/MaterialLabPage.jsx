@@ -725,7 +725,6 @@ export function MaterialLabPage({
         title: "选择要修改哪一份参数",
         subtitle: `「${trimmedMat} · ${thickLabel} · ${modeLabel}」：功率 ${powerScaleToPercent(maxP)}% · 速度 ${Math.round(feedNum)} mm/min · ${passesNum} 遍`,
         defaultChoice: "",
-        confirmText: "确认保存",
         options: [
           {
             value: "machine",
@@ -939,7 +938,7 @@ export function MaterialLabPage({
               title: "确认替换整个材料库",
               tone: "warning",
               danger: true,
-              confirmText: "确认替换",
+              confirmText: "替换整个材料库",
               cancelText: "取消",
             },
           );
@@ -1253,7 +1252,6 @@ export function MaterialLabPage({
         title: "选这一格存到哪里？",
         subtitle: `单元格 #${cellNumber}（${targetMat} · ${thickLabel} · ${modeLabel}）${cellSummary ? `：${cellSummary}` : ""}`,
         defaultChoice: defaultSelectCellSaveTarget(matrixPreview),
-        confirmText: "确认保存",
         options: [
           {
             value: "machine",
@@ -1706,7 +1704,6 @@ export function MaterialLabPage({
         subtitle={saveTargetPrompt?.subtitle}
         options={saveTargetPrompt?.options || []}
         defaultChoice={saveTargetPrompt?.defaultChoice || ""}
-        confirmText={saveTargetPrompt?.confirmText || "确认保存"}
         onCancel={() => finishSaveTarget(null)}
         onConfirm={(choice) => finishSaveTarget(choice)}
       />

@@ -186,7 +186,7 @@ export function jevSettingsSummary({ enabled, maskedKey }) {
   return maskedKey ? `已启用 · ${maskedKey}` : "已启用 · 未配密钥";
 }
 
-/** 语音链路名称（2026-11-17 删除自建服务端链路，只剩这两条）。 */
+/** 运行方式名称（2026-11-17 删除自建服务端链路，只剩这两条）。 */
 export const VOICE_MODE_LABEL = { official: "官方小智", builtin: "MOSS 内置服务" };
 
 /**

@@ -12,14 +12,15 @@ import {
   formatEventTime,
   isVoiceTurnUnspoken,
   readDismissedVoiceHints,
-  restoreVoiceHint,
-  visibleVoiceHints,
   VOICE_TURN_LATENCY_HINT,
+  builtinSetupChecklist,
+  voiceDeviceHint,
   voiceErrorText,
   voiceEventDropNotices,
   voiceEventView,
   voiceLatencySummaryView,
   voiceOutcomeLabel,
+  voiceTopbarTodo,
   voiceTurnLatencyText,
 } from "../src/voiceState.js";
 
@@ -125,7 +126,7 @@ test("审批列表标题不把 50 条上限当总数；失败原因带错误码"
   assert.equal(approvalOutcomeReason({}), "");
 });
 
-test("语音中心顶部提示拆成独立可关闭条目，严格模式条保留开启入口且读写存储 try/catch", () => {
+test("n247：设备地址提示只在没配通时出现，官方提示可关并记住，读写存储受限不抛错", () => {
   const map = new Map();
   const storage = {
     getItem: (k) => (map.has(k) ? map.get(k) : null),
@@ -133,49 +134,20 @@ test("语音中心顶部提示拆成独立可关闭条目，严格模式条保�
   };
   assert.deepEqual(readDismissedVoiceHints(storage), []);
 
-  const initial = visibleVoiceHints({ mode: "official", strictEnabled: false, dismissed: [] });
-  assert.equal(initial.length, 2, "官方链路且严格模式未开时应拆成两条独立提示");
-  assert.equal(initial[0].id, "voice-ota-hint");
-  assert.equal(initial[1].id, "voice-strict-hint");
-  assert.equal(initial[1].actionLabel, "开启严格模式");
-
-  const afterCloseOta = dismissVoiceHint([], initial[0].key, storage);
+  // 官方小智：无法自动判断是否配通，默认显示，点 × 后记住
+  const official = voiceDeviceHint({ mode: "official", dismissed: [] });
+  assert.equal(official.dismissKey, "ota_official");
+  assert.ok(official.text.length > 0);
+  const dismissed = dismissVoiceHint([], official.dismissKey, storage);
   assert.deepEqual(readDismissedVoiceHints(storage), ["ota_official"]);
-  const remaining = visibleVoiceHints({ mode: "official", strictEnabled: false, dismissed: afterCloseOta });
-  assert.deepEqual(remaining.map((h) => h.id), ["voice-strict-hint"], "关掉设备说明后严格模式提示仍独立保留");
+  assert.equal(voiceDeviceHint({ mode: "official", dismissed }), null, "关掉后不再显示");
 
-  assert.deepEqual(
-    visibleVoiceHints({ mode: "official", strictEnabled: true, dismissed: afterCloseOta }),
-    [],
-    "严格模式开启后不再显示未开启警告",
-  );
-  assert.deepEqual(
-    visibleVoiceHints({ mode: "builtin", strictEnabled: false, dismissed: afterCloseOta }).map((h) => h.key),
-    ["ota_builtin", "strict_off"],
-    "切换到内置链路后同时独立显示内置 OTA 提示与严格模式未开启警告",
-  );
-
-  // 第 8 条：关闭严格模式提示后，开启严格模式并再次切回关闭时提示必须重新出现
-  const afterDismissStrict = dismissVoiceHint(afterCloseOta, "strict_off", storage);
-  assert.deepEqual(
-    visibleVoiceHints({ mode: "official", strictEnabled: false, dismissed: afterDismissStrict }),
-    [],
-    "当前关闭状态下手动关掉后暂时隐藏",
-  );
-  // 严格模式开启：自动从已关闭记录中清除 strict_off
-  const afterStrictTurnedOn = restoreVoiceHint(afterDismissStrict, "strict_off", storage);
-  assert.equal(readDismissedVoiceHints(storage).includes("strict_off"), false);
-  // 严格模式再次从开切回关：两条语音链路均重新显示警告
-  assert.deepEqual(
-    visibleVoiceHints({ mode: "official", strictEnabled: false, dismissed: afterStrictTurnedOn }).map((h) => h.id),
-    ["voice-strict-hint"],
-    "严格模式重新从开切回关后，官方链路再次弹出警告",
-  );
-  assert.deepEqual(
-    visibleVoiceHints({ mode: "builtin", strictEnabled: false, dismissed: afterStrictTurnedOn }).map((h) => h.id),
-    ["voice-ota-hint", "voice-strict-hint"],
-    "严格模式重新从开切回关后，内置链路同样显示警告",
-  );
+  // MOSS 内置服务：跟着三步配通清单走，没配通就一直在（没有 ×），全部完成自动消失；不受官方提示的关闭记录影响
+  const builtin = voiceDeviceHint({ mode: "builtin", checklist: { visible: true, steps: [] }, dismissed });
+  assert.equal(builtin.dismissKey, "", "没配通时不能关掉");
+  assert.notEqual(builtin.text, official.text);
+  assert.equal(voiceDeviceHint({ mode: "builtin", checklist: { visible: false, steps: [] }, dismissed: [] }), null, "配通后自动消失");
+  assert.equal(voiceDeviceHint({ mode: "builtin", checklist: null, dismissed: [] }), null, "状态还没读到时不抢先显示");
 
   const throwingStorage = {
     getItem() {
@@ -186,8 +158,38 @@ test("语音中心顶部提示拆成独立可关闭条目，严格模式条保�
     },
   };
   assert.deepEqual(readDismissedVoiceHints(throwingStorage), []);
-  assert.deepEqual(dismissVoiceHint([], "strict_off", throwingStorage), ["strict_off"]);
-  assert.deepEqual(restoreVoiceHint(["strict_off", "ota_official"], "strict_off", throwingStorage), ["ota_official"]);
+  assert.deepEqual(dismissVoiceHint([], "ota_official", throwingStorage), ["ota_official"]);
+});
+
+test("n247：顶栏待办只有一个，克隆加载失败优先于「还差 N 步」，都配好后为空", () => {
+  const unready = builtinSetupChecklist("builtin", {
+    running: false,
+    mode: "echo",
+    registry_bindings: {},
+    local: { settings: {}, models: [] },
+    devices: [],
+  });
+  const steps = voiceTopbarTodo({ checklist: unready });
+  assert.equal(steps.text, "还差 3 步");
+  assert.equal(steps.tone, "warn");
+  assert.equal(steps.target, "voice-builtin-checklist");
+  for (const step of unready.steps) assert.ok(steps.title.includes(step.label), `悬停说明列出「${step.label}」`);
+
+  const oneLeft = { visible: true, steps: unready.steps.map((step, i) => ({ ...step, done: i < 2 })) };
+  const last = voiceTopbarTodo({ checklist: oneLeft });
+  assert.equal(last.text, "还差 1 步");
+  assert.ok(!last.title.includes(unready.steps[0].label), "已完成的步骤不列进待办");
+
+  const failed = voiceTopbarTodo({ checklist: unready, cloneNotice: { state: "failed", text: "克隆模型加载失败：显存不足" } });
+  assert.deepEqual(failed, {
+    tone: "bad",
+    text: "声音克隆加载失败",
+    title: "克隆模型加载失败：显存不足",
+    target: "voice-clone-load-status",
+  });
+  assert.equal(voiceTopbarTodo({ checklist: oneLeft, cloneNotice: { state: "loading", text: "加载中" } }).text, "还差 1 步", "只是在加载不算失败");
+  assert.equal(voiceTopbarTodo({ checklist: { ...oneLeft, visible: false } }), null);
+  assert.equal(voiceTopbarTodo({}), null, "官方小智或状态未返回时没有待办");
 });
 
 test("n159 语音链路测速统一：大白话一位小数文案、服务摘要单处展示与禁统计术语", async () => {
@@ -330,7 +332,7 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
         builtin: { status, busy: false, setBusy() {}, setStatus() {} },
       }),
     );
-    assert.doesNotMatch(modelsHtml, /voice-builtin-latency-summary|小智开口约/, "当前语音链路旁不再重复显示汇总胶囊");
+    assert.doesNotMatch(modelsHtml, /voice-builtin-latency-summary|小智开口约/, "「对话流程」旁不再重复显示汇总胶囊");
 
     for (const html of [tracesHtml, serviceHtml, modelsHtml]) {
       assert.doesNotMatch(html, /中位|P90|首帧|VAD/, "界面不出现统计或协议术语");
@@ -520,5 +522,22 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
     );
   } finally {
     globalThis.window = prevWindow;
+  }
+});
+
+test("站点数据被禁用：取 localStorage 就抛 SecurityError 时，提示关闭记录退回空表且仍可关闭", () => {
+  const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("denied", "SecurityError");
+    },
+  });
+  try {
+    assert.deepEqual(readDismissedVoiceHints(), []);
+    assert.deepEqual(dismissVoiceHint([], "ota_official"), ["ota_official"]);
+  } finally {
+    if (prev) Object.defineProperty(globalThis, "localStorage", prev);
+    else delete globalThis.localStorage;
   }
 });

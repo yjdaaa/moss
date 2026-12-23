@@ -146,8 +146,8 @@ try {
   // Inline edit + cancelable delete + clear all.
   await page.locator(".voice-context-row").first().getByRole("button", { name: "编辑" }).click();
   await page.getByLabel("编辑记忆内容").fill("我常切 5mm 椴木板");
-  await page.getByRole("button", { name: "保存修改" }).click();
-  await status("已保存修改");
+  await page.getByRole("button", { name: "保存这条记忆" }).click();
+  await status("已保存这条记忆");
   assert.ok((await page.locator(".voice-context-row").first().innerText()).includes("5mm 椴木板"));
 
   // 单条删除不弹窗：立即隐藏并提示“已删除 · 撤销”，撤销不调接口，5 秒后才真正删除。

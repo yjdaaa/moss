@@ -3,9 +3,12 @@
  * - 上一次请求还没返回时跳过本节拍，不叠加并发请求；
  * - `task(isCurrent)` 收到 `isCurrent()`，在 `invalidate()`（卸载、切换间隔）之后返回的旧响应应丢弃。
  * `tick()` 返回 Promise<boolean>：true 表示本节拍真正发出了请求。
+ * - `tick.request()`：操作后要最新状态时用。空闲时等同 `tick()`；有请求在途时不跳过，等它结束后补拉一次
+ *   （多次调用合并成一次），返回的 Promise 在补拉完成后兑现。`invalidate()` 会取消还没开始的补拉。
  */
 export function createPollRunner(task) {
   let pending = false;
+  let rerun = null;
   let generation = 0;
   const tick = async () => {
     if (pending) return false;
@@ -17,11 +20,26 @@ export function createPollRunner(task) {
       // 由 task 自己处理错误；守卫只负责释放占用
     } finally {
       pending = false;
+      if (rerun) {
+        const { resolve } = rerun;
+        rerun = null;
+        resolve(tick());
+      }
     }
     return true;
   };
+  tick.request = () => {
+    if (!pending) return tick();
+    if (!rerun) {
+      rerun = {};
+      rerun.promise = new Promise((resolve) => { rerun.resolve = resolve; });
+    }
+    return rerun.promise;
+  };
   tick.invalidate = () => {
     generation += 1;
+    rerun?.resolve(false);
+    rerun = null;
   };
   tick.isPending = () => pending;
   return tick;

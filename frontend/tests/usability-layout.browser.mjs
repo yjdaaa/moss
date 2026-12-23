@@ -15,6 +15,7 @@ try {
     connectionCheck: 0,
     discover: 0,
     confirmSend: 0,
+    stopTargets: 0,
     drawPreview: 0,
     lastDrawPreviewBody: null,
     lastTextBody: null,
@@ -26,6 +27,7 @@ try {
   const mockVoice = {
     mode: "official",
     strict: false,
+    writes: [], // 会改设置的语音命令，急停测试用来确认被放弃的对话框没有写入
   };
   await page.exposeFunction("__usabilityInvoke", async (command, args = {}) => {
     if (command === "get_backend_origin") return "http://127.0.0.1:9666";
@@ -40,6 +42,7 @@ try {
       mcp: { endpoints: [], tools: [], max_extra_endpoints: 4 },
     });
     if (command === "voice_status") return buildVoiceStatus();
+    if (["voice_strict_set", "voice_set_mode", "voice_local_save"].includes(command)) mockVoice.writes.push(command);
     if (command === "voice_strict_set") {
       mockVoice.strict = Boolean(args.enabled);
       return { enabled: mockVoice.strict, applied: true, needs_restart: false, env_file: ".env" };
@@ -60,7 +63,15 @@ try {
         http_port: 8003,
         models: {},
         jev: { key_set: false, voice_enabled: false, feedback_enabled: false },
-        local: { settings: {}, models: [], helper_found: false },
+        local: {
+          settings: {},
+          models: [
+            { id: "silero_vad_v6", kind: "vad", label: "Silero v6.2", installed: true },
+            { id: "qwen3_asr_0_6b", kind: "asr", label: "Qwen3-ASR", installed: true },
+            { id: "qwen3_tts_1_7b", kind: "tts", label: "Qwen3-TTS 1.7B", installed: true },
+          ],
+          helper_found: false,
+        },
         sessions: [],
         events: [],
         devices: [],
@@ -103,6 +114,25 @@ try {
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({ success: true, result: { has_update: true, current_version: "0.6.0", latest_version: "0.6.1" } }),
+      });
+    }
+    if (target.pathname === "/api/jobs/stop-targets") apiCalls.stopTargets += 1;
+    if (target.pathname === "/api/ai/providers" && route.request().method() === "GET") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          result: {
+            registry_revision: 1,
+            providers: [{
+              id: "ali", name: "百炼", protocol: "dashscope", enabled: true, has_key: true, key_hint: "sk-ab••••9f2c",
+              models: [{ id: "qwen-plus", display_name: "Qwen Plus", detected_capabilities: ["chat", "tool_use"], capability_overrides: null, provenance: "heuristic_rule" }],
+              binding_scope: { protocol: "dashscope", canonical_origin: "https://dashscope.aliyuncs.com:443", approved_service_path_prefix: "" },
+            }],
+            slots: {},
+          },
+        }),
       });
     }
     if (target.pathname === "/api/connection/check") {
@@ -883,40 +913,169 @@ try {
   const afterSwitchProgress = await wizard.locator(".lab-wizard-progress").innerText();
   assert.equal(await wizard.getAttribute("data-open"), "true", `切换到未标定的新材料亚克力时向导仍应自动展开（progress=${afterSwitchProgress}）`);
 
-  // ========== 5. 语音中心：独立提示关闭记忆 + 严格模式重开再关恢复警告 + 内置链路同显警告 ==========
+  // ========== 5. 语音中心：官方提示关闭记忆 + 严格模式按钮标黄与二次确认 + 单行顶栏与急停可点 ==========
   await page.locator("nav.ob-nav button", { hasText: "语音中心" }).click();
   await page.locator("#voice-ota-hint").waitFor({ timeout: 15_000 });
-  await page.locator("#voice-strict-hint").waitFor({ timeout: 15_000 });
-  assert.ok(await page.locator("#voice-strict-hint-action").isVisible(), "严格模式提示保留开启开关操作");
+  // n247：严格模式只有右侧一个按钮；未开启时按钮自己标黄，不再有整行黄条
+  const strictBtn = page.locator("#voice-strict-state");
+  const assertStrictOff = async (label) => {
+    assert.equal((await strictBtn.innerText()).trim(), "严格模式：未开启", label);
+    assert.match(await strictBtn.getAttribute("class"), /ob-pill--warn/, `${label}：未开启时按钮标黄`);
+    assert.match(await strictBtn.getAttribute("title"), /AI 可自行确认加工/, `${label}：悬停说明后果`);
+    assert.equal(await page.locator("#voice-strict-hint").count(), 0, `${label}：没有整行黄条`);
+  };
+  await assertStrictOff("官方小智");
 
   await page.locator("#voice-ota-hint-close").click();
   assert.equal(await page.locator("#voice-ota-hint").count(), 0, "设备连接提示可单独关闭");
-  assert.equal(await page.locator("#voice-strict-hint").count(), 1, "另一条严格模式提示不受影响");
+  await assertStrictOff("关掉设备提示后");
 
-  // 关闭严格模式警告后，开启严格模式再切回关闭时，警告条必须重新出现；切到内置链路也显示该警告
-  await page.locator("#voice-strict-hint-close").click();
-  assert.equal(await page.locator("#voice-strict-hint").count(), 0, "严格模式警告点 × 后暂时关闭");
-  await page.locator("#voice-strict-state").click();
+  // 开启与关闭都要二次确认；取消不改变状态
+  await strictBtn.click();
+  await page.getByTestId("app-dialog").locator('[data-dialog-action="cancel"]').click();
+  await page.getByTestId("app-dialog").waitFor({ state: "detached" });
+  await assertStrictOff("取消开启后");
+  await strictBtn.click();
   await page.getByTestId("app-dialog").getByRole("button", { name: "开启", exact: true }).click();
   await page.getByTestId("app-dialog").getByRole("button", { name: "确定", exact: true }).click();
-  await page.locator("#voice-strict-state").filter({ hasText: "已开启" }).waitFor({ timeout: 5_000 });
+  await strictBtn.filter({ hasText: "已开启" }).waitFor({ timeout: 5_000 });
+  assert.doesNotMatch(await strictBtn.getAttribute("class"), /ob-pill--warn/, "开启后按钮不再标黄");
 
-  await page.locator("#voice-strict-state").click();
+  await strictBtn.click();
   await page.getByTestId("app-dialog").getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByTestId("app-dialog").getByRole("button", { name: "确定", exact: true }).click();
-  await page.locator("#voice-strict-hint").waitFor({ timeout: 5_000 });
+  await strictBtn.filter({ hasText: "未开启" }).waitFor({ timeout: 5_000 });
+  await assertStrictOff("重新关闭后");
   assert.equal(await page.locator("#voice-ota-hint").count(), 0, "已关闭的官方 OTA 提示仍保持关闭");
 
-  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "官方链路已连通时顶部默认收成单行紧凑状态条");
   await page.locator("#voice-mode-toggle").click();
+  await page.locator("#voice-mode-picker").waitFor();
+  // 三档视口下运行方式选项打开时，急停仍在最上层、点得到
+  const vpBeforePicker = page.viewportSize();
+  for (const size of [{ width: 1280, height: 760 }, { width: 820, height: 1000 }, { width: 375, height: 844 }]) {
+    await page.setViewportSize(size);
+    await page.waitForFunction(() => {
+      const r = document.querySelector("#nav-estop")?.getBoundingClientRect();
+      return Boolean(r && r.width > 40 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest("#nav-estop"));
+    }, null, { timeout: 3_000 }).catch(() => {
+      throw new Error(`${size.width} 宽：运行方式选项打开时急停被挡住`);
+    });
+    assert.equal(await page.locator("#voice-mode-picker").count(), 1);
+  }
+  await page.setViewportSize(vpBeforePicker);
   await page.locator("#voice-mode-builtin").click();
   await page.getByTestId("app-dialog").getByRole("button", { name: "确认切换", exact: true }).click();
   await page.locator("#voice-ota-hint").waitFor({ timeout: 5_000 });
-  assert.equal(await page.locator("#voice-strict-hint").count(), 1, "内置语音服务链路未开严格模式时同样必须显示警告");
+  await assertStrictOff("MOSS 内置服务");
   await page.locator("#voice-builtin-checklist").waitFor({ timeout: 5_000 });
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "false", "非对话时语音孪生压成单行状态条");
   await page.locator("#voice-setup-step-models").click();
   assert.equal(await page.locator("#voice-page-tab-models").getAttribute("aria-selected"), "true", "点击清单第 2 步跳转到模型标签");
+
+  // ---------- 5b. 375 宽状态舱仍是真单行：各子项同一水平线，标题省略但能看全文 ----------
+  const modelsVp = page.viewportSize();
+  for (const width of [375, 600]) {
+    await page.setViewportSize({ width, height: 844 });
+    await waitFrames();
+    const row = await page.locator("#voice-moss-twin-toggle").evaluate((btn) => {
+      const shown = [...btn.children].filter((el) => el.getClientRects().length);
+      const headline = btn.querySelector("#voice-moss-twin-headline");
+      return {
+        height: btn.getBoundingClientRect().height,
+        centers: shown.map((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; }),
+        right: Math.max(...shown.map((el) => el.getBoundingClientRect().right)) - btn.getBoundingClientRect().right,
+        headline: { w: headline.clientWidth, h: headline.clientHeight, line: Number.parseFloat(getComputedStyle(headline).fontSize), title: headline.title, text: headline.textContent },
+      };
+    });
+    assert.ok(row.height <= 48, `${width} 宽：状态舱必须是单行高度，实际 ${row.height}`);
+    assert.ok(row.centers.length >= 4 && Math.max(...row.centers) - Math.min(...row.centers) <= 2, `${width} 宽：各子项必须同一行（${row.centers}）`);
+    assert.ok(row.right <= 0, `${width} 宽：子项不得溢出`);
+    assert.ok(row.headline.w >= 60 && row.headline.h < row.headline.line * 2, `${width} 宽：标题单行可见（${JSON.stringify(row.headline)}）`);
+    assert.equal(row.headline.title, row.headline.text.trim(), "被省略的标题悬停可看全文");
+  }
+  await page.setViewportSize(modelsVp);
+
+  // ---------- 5c. 有待确认模型草稿时，Esc 先关打开的菜单，不清草稿 ----------
+  const llmCfg = page.locator('#voice-group-builtin-model-llm [data-slot-configurator="voice_llm"]');
+  await llmCfg.locator('[data-model-id="qwen-plus"] .ai-inline-model-pick').click();
+  const llmPending = llmCfg.locator('[data-anchor-state="pending"]');
+  await llmPending.waitFor();
+  const moreSummary = page.locator("#voice-builtin-more-tests > summary");
+  const menus = [
+    ["切换运行方式", page.locator("#voice-mode-toggle"), page.locator("#voice-mode-picker")],
+    ["其他测试", moreSummary, page.locator(".voice-mix-more-pop")],
+  ];
+  for (const [name, trigger, menu] of menus) {
+    for (const blurFirst of [false, true]) {
+      await trigger.click();
+      await menu.waitFor();
+      if (blurFirst) await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden", timeout: 3_000 });
+      assert.equal(await llmPending.count(), 1, `${name}：Esc 只关菜单，待确认草稿保留`);
+      assert.ok(await trigger.evaluate((el) => document.activeElement === el), `${name}：焦点回到触发按钮`);
+    }
+  }
+  await page.keyboard.press("Escape");
+  await llmPending.waitFor({ state: "detached", timeout: 3_000 });
+
+  // ---------- 5d. 两个菜单与各确认框打开时，三档视口下急停都能直接点到并触发，其余控件仍被隔离 ----------
+  const dialog = page.getByTestId("app-dialog");
+  const hitAt = (selector) => page.evaluate((sel) => {
+    const r = document.querySelector("#nav-estop").getBoundingClientRect();
+    const other = document.querySelector("#nav-hardware-status").getBoundingClientRect();
+    return {
+      estop: [[0.5, 0.5], [0.05, 0.5], [0.95, 0.5], [0.5, 0.15], [0.5, 0.85]].every(([fx, fy]) =>
+        document.elementFromPoint(r.x + r.width * fx, r.y + r.height * fy)?.closest(sel)),
+      center: [r.x + r.width / 2, r.y + r.height / 2],
+      moved: sel === "#nav-estop" ? 0 : Math.max(...["x", "y", "width", "height"].map((k) => Math.abs(document.querySelector(sel)?.getBoundingClientRect()[k] - r[k]))),
+      otherIsolated: !document.elementFromPoint(other.x + other.width / 2, other.y + other.height / 2)?.closest(".ob-top"),
+    };
+  }, selector);
+  const scenarios = [
+    { name: "切换运行方式", trigger: page.locator("#voice-mode-toggle"), menu: page.locator("#voice-mode-picker"), confirm: page.locator("#voice-mode-official"), title: /切换/ },
+    { name: "其他测试 → 换成推荐模型", trigger: moreSummary, menu: page.locator(".voice-mix-more-pop"), confirm: page.locator("#voice-builtin-use-recommended"), title: /换成推荐模型？/ },
+    { name: "严格模式", confirm: strictBtn, title: /严格模式/ },
+  ];
+  mockVoice.writes.length = 0;
+  for (const size of [{ width: 1280, height: 760 }, { width: 820, height: 1000 }, { width: 375, height: 844 }]) {
+    await page.setViewportSize(size);
+    await waitFrames();
+    for (const { name, trigger, menu, confirm, title } of scenarios) {
+      const label = `${size.width} 宽 ${name}`;
+      if (trigger) {
+        await trigger.click();
+        await menu.waitFor();
+        assert.ok((await hitAt("#nav-estop")).estop, `${label}：菜单打开时急停整块可点`);
+      }
+      await confirm.click();
+      await dialog.filter({ hasText: title }).waitFor();
+      await waitFrames();
+      const hit = await hitAt("#app-dialog-estop");
+      assert.ok(hit.estop, `${label}：确认框打开时急停整块可点`);
+      assert.ok(hit.moved <= 1, `${label}：急停不挪位（偏差 ${hit.moved}）`);
+      assert.ok(hit.otherIsolated, `${label}：顶栏其他控件仍被遮罩隔离`);
+      const before = apiCalls.stopTargets;
+      await page.mouse.click(...hit.center);
+      const result = dialog.filter({ hasText: /急停|停止/ });
+      await result.waitFor({ timeout: 5_000 });
+      assert.ok(apiCalls.stopTargets > before, `${label}：一次点击就触发急停`);
+      assert.doesNotMatch(await result.innerText(), title, `${label}：原确认框已放弃，急停结果直接可见`);
+      while (await dialog.count()) await page.keyboard.press("Escape");
+      if (trigger && (await menu.isVisible())) await page.keyboard.press("Escape");
+    }
+  }
+  assert.deepEqual(mockVoice.writes, [], "按急停放弃的确认框不得写入任何设置");
+  // 打开着对话框改窗口大小，急停跟着顶栏走
+  await strictBtn.click();
+  await dialog.waitFor();
+  await page.setViewportSize({ width: 820, height: 1000 });
+  await waitFrames();
+  const resized = await hitAt("#app-dialog-estop");
+  assert.ok(resized.estop && resized.moved <= 1, `改窗口大小后急停仍在原位可点（偏差 ${resized.moved}）`);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.setViewportSize(modelsVp);
 
   // ========== 6. 第 12 条：恢复启动时的单次静默握手（已有保存目标时启动 600ms 后静默握手一次，切页不重复） ==========
   await page.evaluate(() => {

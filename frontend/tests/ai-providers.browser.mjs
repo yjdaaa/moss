@@ -1,7 +1,7 @@
 // 统一模型与密钥双层配置端到端浏览器实测（mock 严格按 Rust 真实序列化 DTO 与 deny_unknown_fields 校验）：
 // 1. 「偏好设置 › 模型与密钥」唤出 KeyManagerDrawer（Esc 只关抽屉不关偏好设置）、未初始化禁用清理、离线前缀识别（0 外网/AI 请求）；
 // 2. 新增本机 Magpie、阿里云百炼与 TypeSafe（0 自动测连 + TypeSafe「检查账号」无付费提示 + 零「账本」黑话）；
-// 3. 原地一行换密钥（跨厂商前缀拦截 0 写入、保存替换后 key_hint 即时更新）、409 乐观并发冲突自动刷新重试、严格 UpsertProviderModelInput；
+// 3. 原地一行换密钥（跨厂商前缀拦截 0 写入、保存新密钥后 key_hint 即时更新）、409 乐观并发冲突自动刷新重试、严格 UpsertProviderModelInput；
 // 4. 清理旧密钥 showConfirm 二次确认（只发 expected_registry_revision，不影响现有服务商与槽位）；
 // 5. 画板「AI 生图」顶部紧凑模型条 + 原地 InlineSlotConfigurator：能力真筛选、未标注一键补标、原地改 8 项能力实时同步且不静默解绑、
 //    409 槽位冲突自动刷新、出图方言持久化、生成取消携带同一 request_id；
@@ -1039,12 +1039,12 @@ try {
   await p2Card.locator("button", { hasText: "替换密钥" }).click();
   await p2Card.locator(".ai-inline-key-input").fill("AIzaSy" + "DemoCrossVendor123");
   assert.equal(
-    await p2Card.locator("button", { hasText: "保存替换" }).isDisabled(),
+    await p2Card.locator("button", { hasText: "保存新密钥" }).isDisabled(),
     true,
     "跨厂商密钥前缀必须被离线拦截",
   );
   await p2Card.locator(".ai-inline-key-input").fill("sk-ne" + "wkey7c6d");
-  await p2Card.locator("button", { hasText: "保存替换" }).click();
+  await p2Card.locator("button", { hasText: "保存新密钥" }).click();
   await p2Card.locator("text=sk-ne••••7c6d").waitFor({ state: "visible" });
   assert.equal(updateProviderPayloads[0].body.key_action.action, "set");
 
@@ -1083,7 +1083,7 @@ try {
 
   await drawer.locator(".ai-km-foot button", { hasText: "清理旧密钥" }).click();
   await cleanupDialog.waitFor({ state: "visible" });
-  await cleanupDialog.locator("button", { hasText: "确认清理" }).click();
+  await cleanupDialog.locator("button", { hasText: "清理旧密钥" }).click();
   await drawer.locator('[role="status"]', { hasText: "已清理 3 项旧密钥" }).waitFor({ state: "visible" });
   assert.deepEqual(cleanupPayloads, [{ expected_registry_revision: cleanupRev }]);
   assert.equal(registry.providers[1].has_key, true, "清理旧密钥不得影响当前服务商密钥");
@@ -1140,9 +1140,10 @@ try {
   assert.equal(await imgCfg.locator('[data-anchor-state="pending"]').count(), 1, "409 刷新后必须保留贴底条待确认状态");
   assert.equal(await imgCfg.locator('[data-model-id="flux-local"][data-model-state="pending"]').count(), 1, "409 刷新后必须保留原模型待确认高亮");
 
+  assert.equal((await imgCfg.locator('[data-confirm-model-btn="true"]').innerText()).trim(), "使用这个模型");
   await imgCfg.locator('[data-confirm-model-btn="true"]').click();
   await page.locator('#draw-ai-channel-draw_image[data-channel-ready="true"]').waitFor({ state: "visible" });
-  assert.equal(slotPutPayloads.length, slotPutsBeforeImg + 2, "点击「确认使用」必须只发 1 次 PUT 请求");
+  assert.equal(slotPutPayloads.length, slotPutsBeforeImg + 2, "点击「使用这个模型」必须只发 1 次 PUT 请求");
   assert.equal(await imgCfg.getAttribute("data-picker-collapsed"), "true", "无警告确认成功后外层服务商模型区应自动收起");
   assert.equal(await imgCfg.locator(".ai-inline-model-list").count(), 0);
 
@@ -1245,7 +1246,7 @@ try {
   assert.equal(await txtCfg.evaluate((root) => document.activeElement === root), true, "点回确认条空白处应恢复配置器焦点");
   await page.keyboard.press("ControlOrMeta+Enter");
   await page.locator('#draw-ai-channel-draw_text[data-channel-ready="true"]').waitFor({ state: "visible" });
-  assert.equal(slotPutPayloads.length, slotPutsBeforeTxt + 1, "⌘/Ctrl+Enter 确认使用应仅发 1 次 PUT");
+  assert.equal(slotPutPayloads.length, slotPutsBeforeTxt + 1, "⌘/Ctrl+Enter 使用这个模型应仅发 1 次 PUT");
   assert.equal(registry.slots.draw_text?.model_id, "qwen2.5-local");
 
   const fbSelect = txtCfg.locator('select[aria-label="单层备用大模型"]');
@@ -1283,7 +1284,7 @@ try {
   const probeBtn = txtCfg.locator('[data-slot-test-btn="true"]');
   await probeBtn.waitFor({ state: "visible" });
   assert.match((await probeBtn.textContent()) || "", /测试这个模型/);
-  assert.equal(await probeBtn.getAttribute("title"), "手动发 1 次最小推理验证当前模型（可能产生极少量费用），不保存绑定");
+  assert.equal(await probeBtn.getAttribute("title"), "手动发 1 次最小推理验证当前模型（可能产生极少量费用），只测这一个，不保存");
   assert.equal(await probeBtn.getAttribute("data-test-provider-id"), "p_2");
   assert.equal(await probeBtn.getAttribute("data-test-model-id"), "qwen-plus");
   await probeBtn.click();
@@ -1306,7 +1307,7 @@ try {
   assert.equal(await txtCfg.locator('[data-slot-test-result="ok"]').count(), 1, "切回待确认服务商不得丢掉刚测出的结果");
   await txtCfg.locator('[data-keybar-provider="p_2"] button', { hasText: "替换密钥" }).click();
   await txtCfg.locator('[data-keybar-provider="p_2"] .ai-inline-key-input').fill("sk-ab" + "cslot9z8y");
-  await txtCfg.locator('[data-keybar-provider="p_2"] button', { hasText: "保存替换" }).click();
+  await txtCfg.locator('[data-keybar-provider="p_2"] button', { hasText: "保存新密钥" }).click();
   await txtCfg.locator('[data-slot-test-result]').waitFor({ state: "detached" });
   assert.equal(
     await txtCfg.locator('[data-slot-test-btn="true"]').getAttribute("data-test-model-id"),
@@ -1464,7 +1465,7 @@ try {
   await txtCfg.locator('[data-cancel-model-btn="true"]').click();
   assert.equal(await txtCfg.getAttribute("data-slot-dirty"), "false");
 
-  // 用例 5：手填模型走统一「添加并选中 → 确认使用」闭环，绝不静默丢掉已设好的云端备用模型
+  // 用例 5：手填模型走统一「添加并选中 → 使用这个模型」闭环，绝不静默丢掉已设好的云端备用模型
   // 百炼停用后列表已落回正在用的 Magpie。这时再点 Magpie 会收起列表，手填按钮就没了。
   const manualBtn = txtCfg.locator("button", { hasText: "手填模型 ID" });
   if (await manualBtn.count() === 0) {
@@ -1489,7 +1490,7 @@ try {
       cloud_egress_confirmed: registry.slots.draw_text?.fallback?.cloud_egress_confirmed,
     },
     { provider_id: "p_2", model_id: "qwen-plus", cloud_egress_confirmed: true },
-    "手填模型确认使用后必须完整保留既有云端备用模型，不得静默丢失",
+    "手填模型点「使用这个模型」后必须完整保留既有云端备用模型，不得静默丢失",
   );
 
   // m3：改图待确认模型遇到「生图服务商已变更」时，测试按钮禁用，绝不改去测新的生图模型
@@ -1799,7 +1800,7 @@ try {
   // 1) doubao_ws / edge_tts / gpt_sovits 在槽位锚点条走「测试这个模型」（抽屉仍无免费账号检查），edge_tts 不显示密钥输入框；不支持 voice_tts 的已存密钥服务商（TypeSafe）给出温和解释；
   // 2) -realtime / -filetrans 即使有手工 capability_overrides=["tts"] 也硬排除进隐藏区并标「需要专用接口」；
   // 3) gpt_sovits 确认绑定后保存 prompt_text 到 extras.prompt_text；切回阿里云百炼待确认期间锁定声音参数区并预告清空音色/原话，确认后零残留且语速禁用；
-  // 4) 用例 6：BuiltinModelGroup 本地模型 / Colab 接管时不显假「正在用」，提供独立「切为云端使用」，待确认主按钮显「保存为云端模型」，切页签弹确认拦截；
+  // 4) 用例 6：BuiltinModelGroup 本地模型 / Colab 接管时不显假「正在用」，提供独立「使用云端模型」，待确认主按钮显「保存为云端模型」，切页签弹确认拦截；
   // 5) 跨片联调：SettingsModal 内 JevSettingsSection 有待确认草稿时标题显「· 未保存」，关闭偏好设置触发丢弃确认框。
   registry.providers.find((p) => p.id === "p_2")?.models.push({
     id: "qwen-tts-realtime",
@@ -1998,7 +1999,7 @@ try {
     const doubaoProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
     await doubaoProbe.waitFor({ state: "visible" });
     assert.match((await doubaoProbe.textContent()) || "", /测试这个模型/);
-    assert.equal(await doubaoProbe.getAttribute("title"), "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定");
+    assert.equal(await doubaoProbe.getAttribute("title"), "手动发 1 次最小合成（「你好」）测试当前模型与音色，只测这一个，不保存");
     assert.equal(await doubaoProbe.getAttribute("data-test-provider-id"), "p_4");
     assert.equal(await doubaoProbe.getAttribute("data-test-model-id"), "seed-tts-2.0");
     await doubaoProbe.click();
@@ -2027,7 +2028,7 @@ try {
     await ttsCfg.locator("[data-slot-test-result]").waitFor({ state: "detached" });
     const edgeProbe = ttsCfg.locator('[data-slot-test-btn="true"]');
     assert.match((await edgeProbe.textContent()) || "", /测试这个模型/);
-    assert.equal(await edgeProbe.getAttribute("title"), "手动合成「你好」测试当前朗读音色（免费），不保存绑定");
+    assert.equal(await edgeProbe.getAttribute("title"), "手动合成「你好」测试当前朗读音色（免费），只测这一个，不保存");
     assert.equal(await edgeProbe.getAttribute("data-test-model-id"), "edge-tts");
     await edgeProbe.click();
     await ttsCfg.locator('[data-slot-test-preview="true"]', { hasText: "试听" }).waitFor({ state: "visible" });
@@ -2044,7 +2045,7 @@ try {
     assert.match((await sovitsPendingProbe.textContent()) || "", /测试这个模型/);
     assert.equal(
       await sovitsPendingProbe.getAttribute("title"),
-      "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定",
+      "手动发 1 次最小合成（「你好」）测试当前模型与音色，只测这一个，不保存",
     );
     assert.equal(testProviderPayloads.length, accountChecksBeforeVoiceProto, "语音槽位真推理不得发账号检查");
     assert.equal(slotTestPayloads.length, slotTestsBeforeVoiceProto + 3);
@@ -2236,7 +2237,7 @@ try {
     await ttsCfg.locator('[data-cancel-model-btn="true"]').click();
     assert.equal(await ttsCfg.getAttribute("data-slot-dirty"), "false");
 
-    // 用例 6 + M4 就绪门禁回归：BuiltinModelGroup 本地模型运行态（先测云端未就绪时「切为云端使用」禁用且 0 调用，就绪后启用）与 Colab 临时接管态
+    // 用例 6 + M4 就绪门禁回归：BuiltinModelGroup 本地模型运行态（先测云端未就绪时「使用云端模型」禁用且 0 调用，就绪后启用）与 Colab 临时接管态
     const builtinTts = voiceTtsPage.locator("#fixture-builtin-tts");
     await builtinTts.locator("#voice-group-builtin-model-tts > .voice-group-h").click();
     await builtinTts.locator("#voice-model-tab-tts-cloud").click();
@@ -2245,12 +2246,41 @@ try {
     assert.equal(await hostTtsCfg.locator(".ai-inline-inuse").count(), 0, "本地模型接管时云端列表绝不得显示假的「正在用」");
     const switchBtn = hostTtsCfg.locator('[data-switch-to-cloud-btn="true"]');
     await switchBtn.waitFor({ state: "visible" });
-    assert.equal(await switchBtn.isDisabled(), true, "M4: 云端绑定未就绪时「切为云端使用」必须禁用");
+    // n247：分组外框是唯一一层边框，嵌进来的配置器、密钥条、附加设置都不再套框；选模型的卡片与贴底确认条仍有边框
+    const frames = await hostTtsCfg.evaluate((cfg) => {
+      const seen = (el) => {
+        const css = getComputedStyle(el);
+        const visible = ["Top", "Right", "Bottom", "Left"].some(
+          (side) => parseFloat(css[`border${side}Width`]) > 0 && css[`border${side}Style`] !== "none" && !/^rgba\(.*, 0\)$|^transparent$/.test(css[`border${side}Color`]),
+        );
+        return visible || css.boxShadow.includes("inset");
+      };
+      const group = cfg.closest(".voice-group");
+      const framed = (sel) => [...cfg.querySelectorAll(sel)].filter(seen).map((el) => el.className);
+      return {
+        group: seen(group),
+        wrap: seen(cfg.closest(".voice-inline-slot-wrap")),
+        binding: [...group.querySelectorAll(".voice-binding-bar")].filter(seen).length,
+        cfg: seen(cfg),
+        inner: framed(".ai-inline-keybar:not(.is-warn), .ai-inline-extra-card, .ai-inline-advanced, .ai-inline-vendor-picker"),
+        keybars: cfg.querySelectorAll(".ai-inline-keybar").length,
+        items: framed("[data-model-id]").length,
+        bar: seen(cfg.querySelector("[data-anchor-bar]")),
+        blur: getComputedStyle(cfg.closest(".voice-inline-slot-wrap")).backdropFilter,
+      };
+    });
+    assert.ok(frames.keybars > 0 && frames.items > 0, `配置器已渲染密钥条与模型：${JSON.stringify(frames)}`);
+    assert.deepEqual(
+      { group: frames.group, wrap: frames.wrap, binding: frames.binding, cfg: frames.cfg, inner: frames.inner, bar: frames.bar, blur: frames.blur },
+      { group: true, wrap: false, binding: 0, cfg: false, inner: [], bar: true, blur: "none" },
+      "只留分组这一层外框",
+    );
+    assert.equal(await switchBtn.isDisabled(), true, "M4: 云端绑定未就绪时「使用云端模型」必须禁用");
     assert.match((await hostTtsCfg.locator('[data-anchor-bar="voice_tts"]').textContent()) || "", /服务商已停用或缺少密钥/);
     assert.equal((await voiceTtsPage.evaluate(() => window.__mossVoiceLocalSaves)).length, 0);
 
     await voiceTtsPage.locator("#fixture-toggle-tts-cloud-ready").click();
-    assert.equal(await switchBtn.isDisabled(), false, "M4: 云端绑定恢复就绪后「切为云端使用」应解除禁用");
+    assert.equal(await switchBtn.isDisabled(), false, "M4: 云端绑定恢复就绪后「使用云端模型」应解除禁用");
     assert.match((await hostTtsCfg.locator('[data-anchor-bar="voice_tts"]').textContent()) || "", /云端已选.*当前实际用 本地模型（Qwen3-TTS 1\.7B）/);
 
     // 本地接管态「测试这个模型」打云端已绑定的合成模型，并注明测的不是正在跑的本地模型
@@ -2260,7 +2290,7 @@ try {
     const hostCheckBtn = hostTtsCfg.locator('[data-anchor-bar="voice_tts"] [data-slot-test-btn="true"]');
     await hostCheckBtn.waitFor({ state: "visible" });
     assert.match((await hostCheckBtn.textContent()) || "", /测试这个模型/);
-    assert.equal(await hostCheckBtn.getAttribute("title"), "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定");
+    assert.equal(await hostCheckBtn.getAttribute("title"), "手动发 1 次最小合成（「你好」）测试当前模型与音色，只测这一个，不保存");
     assert.equal(await hostCheckBtn.getAttribute("data-test-provider-id"), "p_2");
     assert.equal(await hostCheckBtn.getAttribute("data-test-model-id"), "qwen3-tts-flash");
     await hostCheckBtn.click();
@@ -2281,6 +2311,11 @@ try {
     // 在本地接管态下点选另一个云端模型：主按钮文案为「保存为云端模型」、分组标题显「未保存」徽标、切回「本地模型」页签弹确认拦截
     await hostTtsCfg.locator('[data-model-id="cosyvoice-v3.5-flash"] .ai-inline-model-pick').click();
     assert.match((await hostTtsCfg.locator('[data-confirm-model-btn="true"]').textContent()) || "", /保存为云端模型/);
+    assert.equal((await hostTtsCfg.locator('[data-save-only-note="true"]').innerText()).trim(), "暂不切换", "只保存不切换时旁边说清楚");
+    const saveOnlyAnchor = (await hostTtsCfg.locator('[data-anchor-bar="voice_tts"]').textContent()) || "";
+    assert.match(saveOnlyAnchor, /将保存为云端模型/);
+    assert.doesNotMatch(saveOnlyAnchor, /将换成|正在切换/, "本地接管时不说会切换");
+    assert.equal((await hostTtsCfg.locator('[data-tts-extras-locked="true"] .ai-inline-pending-lock-hint').innerText()).trim(), "保存后可设置音色与语速");
     await builtinTts.locator(".voice-group-h .voice-dirty", { hasText: "未保存" }).waitFor({ state: "visible" });
     await builtinTts.locator("#voice-model-tab-tts-local").click();
     const tabDiscardDialog = voiceTtsPage.locator('[data-testid="app-dialog"]');
@@ -2291,7 +2326,7 @@ try {
     assert.equal(await hostTtsCfg.getAttribute("data-slot-dirty"), "true", "取消切换页签后未确认云端模型草稿仍保留");
     await hostTtsCfg.locator('[data-cancel-model-btn="true"]').click();
 
-    // 点击独立「切为云端使用」按钮：触发 voice_local_save({ tts: false })，切完后恢复「正在用」
+    // 点击独立「使用云端模型」按钮：触发 voice_local_save({ tts: false })，切完后恢复「正在用」
     await hostTtsCfg.locator('[data-switch-to-cloud-btn="true"]').click();
     await hostTtsCfg.locator('[data-anchor-state="active"]').waitFor({ state: "visible" });
     const savedCalls = await voiceTtsPage.evaluate(() => window.__mossVoiceLocalSaves);
@@ -2299,7 +2334,7 @@ try {
     assert.equal(voiceLocalSaves.length, 1);
     assert.deepEqual(voiceLocalSaves[0], { settings: { tts: false } });
 
-    // Colab 临时接管（canSwitchToCloud=false）：显示「云端已选 · 当前实际用 Colab 临时接管」，无假「正在用」且无「切为云端使用」按钮
+    // Colab 临时接管（canSwitchToCloud=false）：显示「云端已选 · 当前实际用 Colab 临时接管」，无假「正在用」且无「使用云端模型」按钮
     const builtinColab = voiceTtsPage.locator("#fixture-builtin-llm-colab");
     await builtinColab.locator("#voice-group-builtin-model-llm > .voice-group-h").click();
     const colabLlmCfg = builtinColab.locator('[data-slot-configurator="voice_llm"]');
@@ -2312,7 +2347,7 @@ try {
     const accountsBeforeLlmProbe = testProviderPayloads.length;
     const llmProbeBtn = colabLlmCfg.locator('[data-slot-test-btn="true"]');
     assert.match((await llmProbeBtn.textContent()) || "", /测试这个模型/);
-    assert.equal(await llmProbeBtn.getAttribute("title"), "手动发 1 次最小流式对话与工具测试，不保存绑定");
+    assert.equal(await llmProbeBtn.getAttribute("title"), "手动发 1 次最小流式对话与工具测试，只测这一个，不保存");
     await llmProbeBtn.click();
     const llmResult = colabLlmCfg.locator('[data-slot-test-result="warn"]');
     await llmResult.waitFor({ state: "visible" });
@@ -2328,7 +2363,7 @@ try {
     const asrCfg = voiceTtsPage.locator('#fixture-voice-asr-probe [data-slot-configurator="voice_asr"]');
     const asrBtn = asrCfg.locator('[data-slot-test-btn="true"]');
     await asrBtn.waitFor({ state: "visible" });
-    assert.equal(await asrBtn.getAttribute("title"), "手动发 1 秒测试音频验证当前语音识别模型，不保存绑定");
+    assert.equal(await asrBtn.getAttribute("title"), "手动发 1 秒测试音频验证当前语音识别模型，只测这一个，不保存");
     await asrBtn.click();
     const asrResult = asrCfg.locator('[data-slot-test-result="warn"]');
     await asrResult.waitFor({ state: "visible" });
@@ -2341,7 +2376,7 @@ try {
     const visionCfg = voiceTtsPage.locator('#fixture-voice-vision-probe [data-slot-configurator="voice_vision"]');
     const visionBtn = visionCfg.locator('[data-slot-test-btn="true"]');
     await visionBtn.waitFor({ state: "visible" });
-    assert.equal(await visionBtn.getAttribute("title"), "手动发 1 张 32×32 小图验证当前视觉模型，不保存绑定");
+    assert.equal(await visionBtn.getAttribute("title"), "手动发 1 张 32×32 小图验证当前视觉模型，只测这一个，不保存");
     await visionBtn.click();
     const visionResult = visionCfg.locator('[data-slot-test-result="warn"]');
     await visionResult.waitFor({ state: "visible" });
@@ -2363,7 +2398,7 @@ try {
     const jevBtn = voiceJevCfg.locator('[data-slot-test-btn="true"]');
     await jevBtn.waitFor({ state: "visible" });
     assert.match((await jevBtn.textContent()) || "", /测试这个模型/);
-    assert.equal(await jevBtn.getAttribute("title"), "手动发 1 次最小推理验证当前模型（可能产生极少量费用），不保存绑定");
+    assert.equal(await jevBtn.getAttribute("title"), "手动发 1 次最小推理验证当前模型（可能产生极少量费用），只测这一个，不保存");
     assert.equal(await jevBtn.getAttribute("data-test-provider-id"), "p_3");
     assert.equal(await jevBtn.getAttribute("data-test-model-id"), "jev-preview");
     await jevBtn.click();
@@ -2600,7 +2635,7 @@ try {
     await searchInput.fill("");
     assert.equal(await llmCfg.locator('[data-model-id="deepseek/deepseek-v3-2024-12-26"]').count(), 0);
 
-    // 切「全部」显示旧款，点旧款胶囊进待确认（收起组头显示待确认摘要），点「确认使用」落盘并自动收起，点「换模型」重开后切回「每系最新」在用旧款永不折叠
+    // 切「全部」显示旧款，点旧款胶囊进待确认（收起组头显示待确认摘要），点「使用这个模型」落盘并自动收起，点「换模型」重开后切回「每系最新」在用旧款永不折叠
     await allBtn.click();
     assert.equal(await allBtn.getAttribute("aria-pressed"), "true");
     const putsBeforeAggConfirm = slotPutPayloads.length;

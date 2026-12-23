@@ -784,7 +784,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
               disabled={!guide.canSave}
               onClick={() => void saveRecording()}
             >
-              <Save size={13} /> {saving ? "保存中…" : "保存"}
+              <Save size={13} /> {saving ? "保存中…" : "保存录音"}
             </button>
             <button
               type="button"

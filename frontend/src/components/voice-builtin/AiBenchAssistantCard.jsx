@@ -106,7 +106,7 @@ export function AiBenchAssistantCard({
     setStoppingId(deviceId);
     try {
       await voiceApi.deviceRequest(deviceId, "close_bench_window");
-      await builtin?.refresh?.();
+      builtin.benchWindowEnded(deviceId);
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "结束测试时间窗失败", tone: "error" });
     } finally {

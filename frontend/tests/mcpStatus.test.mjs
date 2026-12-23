@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mcpPillState, MCP_PILL_STATES, topVoicePills, voiceServicePillView } from "../src/state/mcpStatus.js";
+import { mcpPillState, MCP_PILL_STATES, topVoicePills } from "../src/state/mcpStatus.js";
 import { readFileSync } from "node:fs";
 
 test("A-73: 小智胶囊四种状态只按真实字段判定", () => {
@@ -77,21 +77,38 @@ test("r103: 顶栏语音胶囊在内置链路拆成「内置服务」与「小�
   assert.equal(officialOn[0].tone, "ok");
 });
 
-test("语音中心服务胶囊：状态未返回显示检测中、读取失败单独标出，不把未知说成未启动", () => {
-  assert.deepEqual(voiceServicePillView({ mode: "builtin", builtinStatus: null }), { text: "内置服务 · 检测中", tone: "off" });
-  assert.deepEqual(voiceServicePillView({ mode: "builtin", builtinStatus: null, builtinError: true }), { text: "内置服务 · 状态读取失败", tone: "bad" });
-  assert.deepEqual(voiceServicePillView({ mode: "builtin", builtinStatus: { running: false } }), { text: "内置服务 · 未启动", tone: "bad" });
-  assert.deepEqual(voiceServicePillView({ mode: "builtin", builtinStatus: { running: true } }), { text: "内置服务 · 运行中", tone: "ok" });
-  assert.equal(voiceServicePillView({ mode: "official", bridgeConnected: true }).text, "官方小智 · 已连接");
-  assert.equal(voiceServicePillView({ mode: "official", officialConfigured: true }).text, "官方小智 · 未连接");
-  assert.equal(voiceServicePillView({ mode: "official" }).text, "官方小智 · 未配置");
+test("n247：语音中心不再重复显示服务 / 小智 / 雕刻机胶囊，状态只看全局顶栏；顶栏小智胶囊提示按实际去向写", () => {
+  const main = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
+  assert.match(main, /mcpClickHint=\{voiceEnabled \? "点击打开语音中心" : "点击打开偏好设置"\}/);
+  const voicePageUse = main.match(/<VoicePage[\s\S]*?\/>/)?.[0] ?? "";
+  assert.ok(voicePageUse, "main.jsx 仍渲染 VoicePage");
+  assert.doesNotMatch(voicePageUse, /laserPillStatus|connectionStatus/, "不再把雕刻机状态传进语音中心重复显示");
+  const voicePage = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
+  assert.doesNotMatch(voicePage, /hardwarePillView|voice-status-|status-pill/);
 });
 
-test("语音中心雕刻机胶囊与顶栏用同一份状态，顶栏小智胶囊提示按实际去向写", () => {
-  const main = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
-  // 有在途或待确认停机任务时顶栏显示“状态未知”，语音中心不能仍显示“已连接”
-  assert.match(main, /<VoicePage[\s\S]*?laserPillStatus=\{topbarConnectionStatus\}/);
-  assert.match(main, /mcpClickHint=\{voiceEnabled \? "点击打开语音中心" : "点击打开偏好设置"\}/);
+test("语音中心状态舱：检测中、读取失败、已确认停止分开说，不把未知说成未启动", async () => {
+  const { mossEyeTwinView } = await import("../src/voiceState.js");
+  const { ssrLoadModule } = await import("./_viteSsr.mjs");
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { MossVoiceTwin } = await ssrLoadModule("/src/components/MossVoiceTwin.jsx");
+  const cases = [
+    ["检测中", { builtinStatus: null }, "loading", "检测中…", /正在检测内置服务状态/],
+    ["读取失败", { builtinStatus: null, builtinError: "IPC 超时" }, "error", "读取状态失败", /读取内置服务状态失败/],
+    ["停着时刷新失败", { builtinStatus: { running: false, poll_error: "IPC 超时" } }, "error", "读取状态失败", /读取内置服务状态失败/],
+    ["已确认停止", { builtinStatus: { running: false } }, "stopped", "服务未启", /内置服务未启动/],
+  ];
+  for (const [name, props, serviceState, badge, headline] of cases) {
+    const view = mossEyeTwinView({ mode: "builtin", ...props });
+    assert.equal(view.serviceState, serviceState, name);
+    assert.match(view.headline, headline, name);
+    const html = renderToStaticMarkup(createElement(MossVoiceTwin, { mode: "builtin", ...props }));
+    assert.match(html, new RegExp(`<b>${badge}</b>`), name);
+    if (serviceState !== "stopped") assert.doesNotMatch(html + JSON.stringify(view), /未启|未运行/, name);
+  }
+  assert.match(mossEyeTwinView({ mode: "builtin", builtinError: "IPC 超时" }).subline, /IPC 超时/, "失败时给出原因");
+  assert.equal(mossEyeTwinView({ mode: "builtin", builtinStatus: { running: true, poll_error: "x" } }).serviceState, "running");
   const voicePage = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
-  assert.match(voicePage, /hardwarePillView\(laserPillStatus \?\? connectionStatus\)/);
+  assert.match(voicePage, /<MossVoiceTwin[\s\S]*?builtinError=\{builtin\.status\?\.error \|\| ""\}/, "页面把读取失败传给状态舱");
 });

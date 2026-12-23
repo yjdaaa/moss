@@ -1,12 +1,43 @@
 import React from "react";
-import { Play, Square, Copy, Usb } from "lucide-react";
+import { Check, Play, Square, Copy, Usb } from "lucide-react";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
-import { builtinModeView, voiceLatencySummaryView } from "../../voiceState.js";
+import {
+  builtinModeView,
+  builtinSetupChecklist,
+  managedCloneLoadNotice,
+  voiceDeviceHint,
+  voiceLatencySummaryView,
+} from "../../voiceState.js";
 import { TONE_CLASS } from "./shared.js";
 
-/** 服务：运行状态、启停、设备要填的连接地址（n69 起设备表移到“设备 › 已连接设备”，副屏预览移到“设备 › 副屏预览”；VD6 起 AI 调试注入开关移到“记录与诊断 › AI 联调与测试”）。 */
+/** 没配通时的三步引导（n247 起从语音中心顶部移来）；点一步跳到对应设置。 */
+function SetupChecklist({ steps }) {
+  return (
+    <div className="voice-setup-checklist" id="voice-builtin-checklist" role="group" aria-label="内置语音配通步骤">
+      {steps.map((step, idx) => (
+        <React.Fragment key={step.key}>
+          {idx > 0 && <span className="voice-setup-arrow" aria-hidden="true">→</span>}
+          <button
+            type="button"
+            className={`voice-setup-step${step.done ? " is-done" : ""}`}
+            id={`voice-setup-step-${step.key}`}
+            data-done={step.done ? "true" : "false"}
+            onClick={() => gotoVoiceGroup(step.tab, step.group, step.target)}
+          >
+            <span className="voice-setup-badge" aria-hidden="true">
+              {step.done ? <Check size={12} /> : step.num}
+            </span>
+            <span>{step.label}</span>
+          </button>
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
+/** 服务：配通步骤、运行状态、启停、设备要填的连接地址（n69 起设备表移到“设备 › 已连接设备”，副屏预览移到“设备 › 副屏预览”；VD6 起 AI 调试注入开关移到“记录与诊断 › AI 联调与测试”）。 */
 export function BuiltinServicePanel({ builtin }) {
   const { status, busy, act } = builtin;
   if (!status) return <p className="voice-muted">正在读取内置服务状态…</p>;
@@ -15,6 +46,9 @@ export function BuiltinServicePanel({ builtin }) {
   const running = Boolean(status.running);
   const sessions = Array.isArray(status.sessions) ? status.sessions : [];
   const modeView = builtinModeView(status);
+  const checklist = builtinSetupChecklist("builtin", status);
+  const deviceHint = voiceDeviceHint({ mode: "builtin", checklist });
+  const cloneNotice = managedCloneLoadNotice(status);
   const latencySummary = voiceLatencySummaryView(status);
   const copyOta = async (url = status.ota_url, label = "设备 OTA 地址") => {
     if (!url) return;
@@ -54,6 +88,17 @@ export function BuiltinServicePanel({ builtin }) {
       tone={running ? "ok" : undefined}
       defaultOpen
     >
+      {checklist?.visible && <SetupChecklist steps={checklist.steps} />}
+      {deviceHint && <div className="voice-hint" id="voice-ota-hint">{deviceHint.text}</div>}
+      {cloneNotice && (
+        <div
+          className={`voice-hint voice-hint--${cloneNotice.state === "failed" ? "bad" : "warn"}`}
+          id="voice-clone-load-status"
+          role="status"
+        >
+          {cloneNotice.text}
+        </div>
+      )}
       <div className="voice-block" id="voice-builtin-card">
         <div className="voice-block-h">
           <h3>运行状态</h3>

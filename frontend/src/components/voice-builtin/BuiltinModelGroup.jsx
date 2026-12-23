@@ -6,6 +6,7 @@ import { voiceApi } from "../../voiceApi.js";
 import {
   MIX_SECTIONS,
   builtinSectionSourceView,
+  COLAB_TTS_LOCKED_TEXT,
   builtinSourceSwitchPatch,
   formatBytes,
   isAsrHotwordsSupported,
@@ -221,6 +222,10 @@ export function BuiltinModelGroup({ section, builtin }) {
 
   const switchToLocalModel = async (modelId) => {
     if (locked) return;
+    if (section === "tts" && colabActive) {
+      setActionNote({ ok: false, text: COLAB_TTS_LOCKED_TEXT });
+      return;
+    }
     const patch = builtinSourceSwitchPatch(status, section, `local:${modelId}`);
     if (!patch) return;
     setActionBusy(`local-${modelId}`);

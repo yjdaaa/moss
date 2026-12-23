@@ -307,7 +307,7 @@ function ColabBridgeSection({ builtin }) {
                     {
                       title: "确认安装外部 Colab CLI 工具",
                       tone: "warning",
-                      confirmText: "确认联网安装",
+                      confirmText: "联网安装",
                       cancelText: "取消",
                     },
                   );

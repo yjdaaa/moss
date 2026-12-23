@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
+import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
@@ -29,12 +30,14 @@ import {
   pipelineTestOutcome,
   pipelineTestPlan,
   pipelineTestSummary,
-  recommendationState,
+  recommendedModelPlan,
+  recommendedPlanTodoText,
   voiceErrorText,
 } from "../../voiceState.js";
 import { focusLocalModel, restartEffect } from "./shared.js";
 import { BuiltinModelGroup, focusBuiltinModelTab } from "./BuiltinModelGroup.jsx";
 import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
+import { useMenuEscape } from "../useMenuEscape.js";
 
 const NODE_ICONS = {
   vad: Activity,
@@ -57,7 +60,7 @@ function mixBusyLabel(section) {
     case "tts":
       return "正在切换语音合成，当前正在播的句子不受影响…";
     case "recommend":
-      return "正在应用推荐配置，若小智正在说话会等当前句播完再应用…";
+      return "正在换成推荐模型，若小智正在说话会等当前句播完再应用…";
     default:
       return "正在切换模型…";
   }
@@ -72,13 +75,13 @@ function mixSourceBadge(key, view) {
   return { text: view.cloudConfigured ? "云端" : "未配", tone: view.cloudConfigured ? "accent" : "warn" };
 }
 
-/** 内置服务顶部交互式「当前语音链路」节点条 + 原地各环节配置卡片。 */
+/** 内置服务顶部交互式「对话流程（5 步）」节点条 + 原地各环节配置卡片。 */
 export function BuiltinModelGroups({ builtin }) {
   const { status, setStatus, busy } = builtin;
   const [selectedNode, setSelectedNode] = useState("");
   const [mixBusy, setMixBusy] = useState("");
   const [mixNote, setMixNote] = useState(null);
-  // 测试全部环节 / 连贯试跑：{ running, mode?, results: {key: {ok, skipped, running, detail}}, summary, chainMeta? }
+  // 逐项检查 / 试跑整个流程：{ running, mode?, results: {key: {ok, skipped, running, detail}}, summary, chainMeta? }
   const [pipeline, setPipeline] = useState(null);
   const [recordingChain, setRecordingChain] = useState(false);
   const [openingMic, setOpeningMic] = useState(false);
@@ -91,8 +94,16 @@ export function BuiltinModelGroups({ builtin }) {
   const micOpeningRef = useRef(false);
   const micEpochRef = useRef(0);
   const mountedRef = useRef(true);
-  const forcedMoreTestOpen =
-    recordingChain || openingMic || Boolean(pipeline?.running && pipeline?.mode === "chain");
+  const forcedMoreTestOpen = recordingChain || openingMic;
+  // 确认框关闭后要按最新状态核对，不能用打开确认框那一刻的闭包
+  const latestRef = useRef(null);
+  useEffect(() => {
+    latestRef.current = { status, busy, mixBusy };
+  });
+  useMenuEscape(moreTestOpen && !forcedMoreTestOpen, () => {
+    setMoreTestOpen(false);
+    moreTestsSummaryRef.current?.focus();
+  });
 
   const stopChainAudio = useCallback(() => {
     if (chainAudioRef.current) {
@@ -219,6 +230,7 @@ export function BuiltinModelGroups({ builtin }) {
   };
 
   const runPipelineTest = async () => {
+    setMoreTestOpen(false);
     stopChainAudio();
     const plan = pipelineTestPlan(status);
     const results = Object.fromEntries(
@@ -261,7 +273,7 @@ export function BuiltinModelGroups({ builtin }) {
     }
   };
 
-  /** 整链连贯测试：测试录音 → 1.判停 → 2.语音识别（本地也真跑推理） → 3.Jev粗筛 → 4.大模型回复 → 5.语音合成。 */
+  /** 整链连贯测试：语音合成念出的测试话（或麦克风录音） → 1.判停 → 2.语音识别（本地也真跑推理） → 3.Jev粗筛 → 4.大模型回复 → 5.语音合成。 */
   const runChainTest = async (payload = {}) => {
     setMoreTestOpen(false);
     stopChainAudio();
@@ -302,7 +314,7 @@ export function BuiltinModelGroups({ builtin }) {
     }
     if (!globalThis.navigator?.mediaDevices?.getUserMedia) {
       setMoreTestOpen(false);
-      setMixNote({ ok: false, text: "当前环境不支持麦克风录音，可直接点击「连贯试跑」使用内置测试语音跑完全链路。" });
+      setMixNote({ ok: false, text: "当前环境不支持麦克风录音，可直接点「试跑整个流程」，用语音合成念一句测试话跑完 5 步。" });
       return;
     }
     setMoreTestOpen(false);
@@ -358,7 +370,7 @@ export function BuiltinModelGroups({ builtin }) {
         const totalLen = chunks.reduce((sum, arr) => sum + arr.length, 0);
         if (totalLen < sampleRate * 0.25) {
           if (mountedRef.current) {
-            setMixNote({ ok: false, text: "录音时间太短，请点击「录真话测」后清晰说一句 1～3 秒的话。" });
+            setMixNote({ ok: false, text: "录音时间太短，请点「用麦克风试跑」后清晰说一句 1～3 秒的话。" });
           }
           return;
         }
@@ -392,7 +404,7 @@ export function BuiltinModelGroups({ builtin }) {
         if (mountedRef.current) {
           setMixNote({
             ok: false,
-            text: `无法打开电脑麦克风（${error?.message || "未授予麦克风权限"}）；可直接点击「连贯试跑」使用内置测试人声测试全链。`,
+            text: `无法打开电脑麦克风（${error?.message || "未授予麦克风权限"}）；可直接点「试跑整个流程」，用语音合成念一句测试话跑完 5 步。`,
           });
         }
       }
@@ -531,48 +543,65 @@ export function BuiltinModelGroups({ builtin }) {
     }
   };
 
-  const recommendedPlan = () => {
-    const patch = {};
-    const applied = [];
-    const missing = [];
-    for (const { key, label, view } of views) {
-      const rec = recommendationState(key, view.selectValue);
-      if (!rec || rec.neutral || rec.chosen || !rec.value) continue;
-      const cleanLabel = label.replace(/^\d+\.\s*/, "");
-      const opt = view.options.find((item) => item.value === rec.value);
-      if (String(rec.value).startsWith("local:") && opt && !opt.installed) {
-        missing.push({ key, label: cleanLabel, opt, rec });
-        continue;
-      }
-      const part = builtinSourceSwitchPatch(status, key, rec.value);
-      if (!part) continue;
-      Object.assign(patch, part);
-      applied.push(`${cleanLabel}：${rec.name}`);
-    }
-    return { patch, applied, missing };
-  };
-  const recommendedState = recommendedPlan();
-  const hasRecommendation = recommendedState.applied.length > 0 || recommendedState.missing.length > 0;
+  const recommended = recommendedModelPlan(status);
+  const recommendedAction = recommended.applied.length
+    ? "换成推荐模型"
+    : recommended.needDownload.length
+      ? "下载推荐模型"
+      : recommended.needRuntime.length
+        ? "准备推理组件"
+        : "";
   const recommendedTitle = [
-    ...recommendedState.applied,
-    ...recommendedState.missing.map((item) => `${item.label}：${item.rec.name}（需先下载）`),
+    ...recommended.applied.map((item) => `${item.label}：${item.to}`),
+    ...recommended.needDownload.map((item) => `${item.label}：${item.name}（需先下载）`),
+    ...recommended.needRuntime.map((item) => `${item.label}：${item.name}（缺推理组件）`),
+    ...recommended.takenOver.map((item) => `${item.label}：接管中（跳过）`),
   ].join("；");
   const applyRecommended = async () => {
-    const { patch, applied, missing } = recommendedPlan();
+    let plan = recommended;
+    let changed = false;
+    while (plan.applied.length > 0) {
+      const section = (title, items, text) => (items.length ? [title, ...items.map((item) => `• ${item.label}：${text(item)}`)] : []);
+      const ok = await showConfirm(
+        [
+          ...(changed ? ["设置刚刚有变化，刚才那份没有写入，下面按最新设置重新列出。"] : []),
+          `下面 ${plan.applied.length} 个环节会立即换掉，其他环节不动：`,
+          ...plan.applied.map((item) => `• ${item.label}：${item.from} → ${item.to}`),
+          ...section("还没下载，这次不换：", plan.needDownload, (item) => item.name),
+          ...section("缺推理组件，这次不换：", plan.needRuntime, (item) => item.name),
+          ...section("接管中（跳过）：", plan.takenOver, (item) => item.by),
+        ].join("\n"),
+        { title: "换成推荐模型？", tone: "warning", confirmText: `换掉这 ${plan.applied.length} 个环节` },
+      );
+      if (!ok || !mountedRef.current) return;
+      // 确认框开着时，后台方案下载完会自动套用；写入前按最新状态重算，不一致就作废刚才那份
+      const latest = latestRef.current;
+      if (latest.busy || latest.mixBusy) {
+        setMixNote({ ok: false, text: "正在保存其他设置，这次没有换。等它完成后再点一次「换成推荐模型」。" });
+        return;
+      }
+      const fresh = recommendedModelPlan(latest.status);
+      if (JSON.stringify(fresh) === JSON.stringify(plan)) break;
+      plan = fresh;
+      changed = true;
+    }
+    const { patch, applied } = plan;
+    const todo = [...plan.needDownload, ...plan.needRuntime];
+    const todoText = recommendedPlanTodoText(plan);
+    const locateTodo = () => {
+      if (todo.length) focusLocalModel(todo[0].id, "voice-local-avail-fold");
+    };
+    if (applied.length === 0) {
+      setMixNote({
+        ok: !todo.length,
+        text: [changed ? "设置刚刚有变化，这次没有写入" : "", todoText || "现在没有需要换的环节"].filter(Boolean).join("；"),
+      });
+      locateTodo();
+      return;
+    }
     stopChainAudio();
     stopMicSession(true);
     setPipeline(null);
-    const missingText = missing.length
-      ? `${missing.map((item) => `${item.label}的 ${item.opt.modelLabel || item.rec.name}`).join("、")}还没下载，已定位到模型表，下载后再点一次「使用推荐配置」。`
-      : "";
-    const locateMissing = () => {
-      if (missing.length) focusLocalModel(missing[0].opt.id, "voice-local-avail-fold");
-    };
-    if (applied.length === 0) {
-      setMixNote({ ok: false, text: missingText || "当前已是推荐配置" });
-      locateMissing();
-      return;
-    }
     setMixBusy("recommend");
     builtin.setBusy("mix-switch-recommend");
     setMixNote(null);
@@ -580,8 +609,8 @@ export function BuiltinModelGroups({ builtin }) {
       const next = await voiceApi.localSave(patch);
       setStatus(next);
       setMixNote({
-        ok: !missing.length,
-        text: `已改为推荐配置（${applied.join("、")}） · ${restartEffect(next)}${missingText ? `；${missingText}` : ""}`,
+        ok: !todo.length,
+        text: `已换成推荐模型（${applied.map((item) => `${item.label}：${item.to}`).join("、")}） · ${restartEffect(next)}${todoText ? `；${todoText}` : ""}`,
       });
     } catch (error) {
       setMixNote({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
@@ -589,7 +618,7 @@ export function BuiltinModelGroups({ builtin }) {
       setMixBusy("");
       builtin.setBusy("");
     }
-    locateMissing();
+    locateTodo();
   };
 
   const comboLatency = currentComboLatencyView(status);
@@ -597,6 +626,7 @@ export function BuiltinModelGroups({ builtin }) {
     comboLatency.mixPillText && !(comboLatency.source === "estimate" && pipeline?.chainMeta?.firstAudioText),
   );
   const vadView = views.find((item) => item.key === "vad")?.view || null;
+  const testBlocked = Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic);
   const colabActive = Boolean(status?.local?.colab?.active);
 
   return (
@@ -604,8 +634,8 @@ export function BuiltinModelGroups({ builtin }) {
       <div className="voice-mix-bar" id="voice-builtin-mix-bar">
         <div className="voice-mix-head">
           <div className="voice-mix-title-wrap">
-            <b>当前语音链路</b>
-            <span className="voice-muted">点选节点展开配置，下拉切换立即生效</span>
+            <b>对话流程（5 步）</b>
+            <span className="voice-muted">点某一步展开设置，下拉框选了立即生效</span>
             {showComboLatencyPill && (
               <span
                 className={`ob-pill ob-pill--sm ${comboLatency.source === "real" ? "ob-pill--ok" : "ob-pill--info"}`}
@@ -627,45 +657,40 @@ export function BuiltinModelGroups({ builtin }) {
             >
               <KeyRound size={13} aria-hidden="true" /> 管理全部密钥
             </button>
-            {hasRecommendation ? (
+            {recommendedAction ? (
               <button
                 type="button"
                 className="btn btn-ghost"
                 id="voice-builtin-use-recommended"
                 onClick={() => void applyRecommended()}
-                disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
-                title={`一键改为推荐搭配：${recommendedTitle}`}
+                disabled={testBlocked}
+                title={`${recommended.applied.length ? "先列出要换的环节，确认后才换" : "定位到模型表对应的一行"}：${recommendedTitle}`}
               >
-                <Check size={13} aria-hidden="true" /> 使用推荐配置
+                <Check size={13} aria-hidden="true" /> {recommendedAction}
               </button>
             ) : (
-              <span className="voice-muted" id="voice-builtin-recommended-ok">
-                已是推荐配置
+              <span className="voice-muted" id="voice-builtin-recommended-ok" title={recommendedTitle || undefined}>
+                {recommended.takenOver.length
+                  ? `${recommended.takenOver.map((item) => item.label).join("、")}接管中（跳过），其余已是推荐模型`
+                  : "已是推荐模型"}
               </span>
             )}
             <button
               type="button"
               className="btn btn-primary"
-              id="voice-builtin-test-all"
-              onClick={runPipelineTest}
-              disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
-              title="检查云端绑定与本地模型就绪状态。实际推理请用更多测试里的连贯试跑"
+              id="voice-builtin-test-chain"
+              onClick={() => void runChainTest({})}
+              disabled={testBlocked}
+              title="先用当前语音合成（本地或云端）念一句测试话当录音，再把 5 步真实跑一遍：1.判停 → 2.语音识别 → 3.Jev 粗筛 → 4.大模型回复 → 5.语音合成，跑完可以试听"
             >
-              <FlaskConical size={13} aria-hidden="true" /> {pipeline?.running && pipeline?.mode !== "chain" ? "测试中…" : "测试链路"}
+              <Sparkles size={13} aria-hidden="true" /> {pipeline?.running && pipeline?.mode === "chain" ? "试跑中…" : "试跑整个流程"}
             </button>
             <details
               ref={moreTestsRef}
               className="voice-mix-more-tests"
               id="voice-builtin-more-tests"
               open={moreTestOpen || forcedMoreTestOpen}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && moreTestOpen && !forcedMoreTestOpen) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setMoreTestOpen(false);
-                  moreTestsSummaryRef.current?.focus();
-                }
-              }}
+              data-open-menu={moreTestOpen || forcedMoreTestOpen ? "" : undefined}
             >
               <summary
                 ref={moreTestsSummaryRef}
@@ -675,18 +700,18 @@ export function BuiltinModelGroups({ builtin }) {
                   if (!forcedMoreTestOpen) setMoreTestOpen((prev) => !prev);
                 }}
               >
-                更多测试
+                其他测试
               </summary>
               <div className="voice-mix-more-pop">
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  id="voice-builtin-test-chain"
-                  onClick={() => void runChainTest({})}
-                  disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
-                  title="整链连贯试跑：内置测试录音 → 1.判停 → 2.语音识别（本地模型也真实推理） → 3.Jev粗筛 → 4.大模型回复 → 5.语音合成并可试听"
+                  id="voice-builtin-test-all"
+                  onClick={runPipelineTest}
+                  disabled={testBlocked}
+                  title="逐个检查每一步有没有配好、本地模型是否就绪；想听真实效果用「试跑整个流程」"
                 >
-                  <Sparkles size={13} aria-hidden="true" /> {pipeline?.running && pipeline?.mode === "chain" ? "连贯试跑中…" : "连贯试跑"}
+                  <FlaskConical size={13} aria-hidden="true" /> 逐项检查
                 </button>
                 <button
                   type="button"
@@ -694,10 +719,10 @@ export function BuiltinModelGroups({ builtin }) {
                   id="voice-builtin-record-chain"
                   onClick={() => void toggleRecordChainTest()}
                   disabled={Boolean((busy && !recordingChain) || mixBusy || pipeline?.running || openingMic)}
-                  title="用电脑麦克风录一句真话（最长 3.5 秒，再点立即结束），从 1.判停 到 5.语音合成 真实跑通全链路"
+                  title="用电脑麦克风录一句真话（最长 3.5 秒，再点立即结束），从 1.判停 到 5.语音合成 真实跑一遍"
                 >
                   {recordingChain ? <Square size={12} aria-hidden="true" /> : <Mic size={13} aria-hidden="true" />}
-                  {recordingChain ? "说完点此送测…" : openingMic ? "请求麦克风…" : "录真话测"}
+                  {recordingChain ? "说完点此送测…" : openingMic ? "请求麦克风…" : "用麦克风试跑"}
                 </button>
               </div>
             </details>
@@ -755,7 +780,7 @@ export function BuiltinModelGroups({ builtin }) {
                 <select
                   className="text-input"
                   value={view.selectValue}
-                  disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
+                  disabled={testBlocked}
                   onChange={(e) => handleSelectSource(key, label, e.target.value)}
                   id={`voice-builtin-mix-select-${key}`}
                   aria-label={`${label}当前使用模型`}

@@ -1,4 +1,4 @@
-// 一键测试全部环节与连贯测试：测试计划、结果汇总与录音 WAV 打包。
+// 逐项检查与试跑整个流程：测试计划、结果汇总与录音 WAV 打包。
 
 import { voiceBindingReady, voiceBindingSummary } from "./sections.js";
 import { MIX_SECTIONS, builtinSectionSourceView } from "./modelSources.js";
@@ -105,7 +105,7 @@ export function pipelineTestSummary(results) {
 
 /**
  * 将单声道浮点音频样本（`-1..1`）在前端内存打包为标准 16-bit PCM WAV DataURL，
- * 供「录真话测」跨 WebView2 / WebKit 无编解码依赖直接发给后端 `chain_test`。
+ * 供「用麦克风试跑」跨 WebView2 / WebKit 无编解码依赖直接发给后端 `chain_test`。
  */
 export function encodeMonoWavDataUrl(floatSamples, sampleRate = 16000) {
   const rate = Math.max(8000, Math.min(96000, Math.trunc(Number(sampleRate) || 16000)));
@@ -145,17 +145,22 @@ export function encodeMonoWavDataUrl(floatSamples, sampleRate = 16000) {
   return `data:audio/wav;base64,${b64}`;
 }
 
+/** 后端失败原因里还写着旧按钮名「录真话测」，展示时换成现在的入口，其余原文保留。 */
+function currentTestEntry(text) {
+  return text.replace(/(?:旁边)?「录真话测」(?:用麦克风)?/g, "「其他测试 → 用麦克风试跑」");
+}
+
 /**
  * 把后端 `voice_builtin_models_test("chain", ...)` 的整链连贯测试返回转换为顶部 5 栏结果视图与接力摘要。
  */
 export function chainTestPipelineView(result, error, errorText = (e) => String(e?.message || e || "连贯测试失败")) {
   if (error) {
-    const msg = errorText(error);
+    const msg = currentTestEntry(String(errorText(error)));
     return {
       running: false,
       mode: "chain",
       results: {},
-      summary: { ok: false, text: `连贯试跑失败：${msg}` },
+      summary: { ok: false, text: `整个流程试跑失败：${msg}` },
       chainMeta: null,
     };
   }
@@ -167,12 +172,12 @@ export function chainTestPipelineView(result, error, errorText = (e) => String(e
     results[key] = {
       ok: Boolean(s.ok),
       skipped: Boolean(s.skipped),
-      detail: String(s.detail || (s.ok ? "通过" : "未通过")),
+      detail: currentTestEntry(String(s.detail || (s.ok ? "通过" : "未通过"))),
     };
   }
   const ok = Boolean(result?.ok);
-  const summaryText = String(result?.detail || "").trim()
-    || (ok ? "五步全链路连贯试跑通过" : "连贯试跑未全部通过，请查看上方红叉环节");
+  const summaryText = currentTestEntry(String(result?.detail || "").trim())
+    || (ok ? "五步流程全部试跑通过" : "整个流程没有全部通过，请查看上方红叉环节");
   const rawFirstAudioMs = result?.first_audio_ms;
   const firstAudioMs =
     ok && typeof rawFirstAudioMs === "number" && Number.isFinite(rawFirstAudioMs) && rawFirstAudioMs >= 0

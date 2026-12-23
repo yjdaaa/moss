@@ -33,7 +33,7 @@ const EMPTY_MODEL_DRAFT = Object.freeze({
   label: "",
 });
 
-const PENDING_MODEL_BLOCK_MSG = "你选了新模型但还没点「确认使用」，请先确认或取消后再生成";
+const PENDING_MODEL_BLOCK_MSG = "你选了新模型但还没点「使用这个模型」，请先确认或取消后再生成";
 
 const CHANNEL_ITEMS = Object.freeze([
   { key: "draw_image", label: "生图", panelTitle: "配置生图模型" },
@@ -230,7 +230,7 @@ export function AiGenerateModal({
   const confirmDiscardModelDraft = async (actionNote, confirmText) => {
     const targetName = pendingModelDraft.label || pendingModelDraft.modelId;
     const body = targetName
-      ? `放弃未确认的模型选择吗？你选中了「${targetName}」但还没点「确认使用」，${actionNote}。`
+      ? `放弃未确认的模型选择吗？你选中了「${targetName}」但还没点「使用这个模型」，${actionNote}。`
       : `放弃未确认的模型选择吗？${actionNote}。`;
     return showConfirm(body, {
       title: "放弃未确认的模型选择",

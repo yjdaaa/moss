@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
 import { enterKeyOutcome, resolveDialog, subscribe, trapTabTarget } from "../appDialog.js";
+import { DialogEstop } from "./DialogEstop.jsx";
 import { OriginBadge } from "./OriginBadge.jsx";
 
 const TONE_META = {
@@ -134,91 +135,95 @@ export function AppDialogHost() {
       : "btn btn-primary";
 
   const content = (
-    <div className="mat-modal-backdrop app-dialog-backdrop app-dialog-ext-box">
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className={`mat-modal app-dialog app-dialog--${dialog.tone}`}
-        role={isConfirm ? "alertdialog" : "dialog"}
-        aria-modal="true"
-        aria-labelledby={`app-dialog-title-${dialog.id}`}
-        data-testid="app-dialog"
-      >
-        <div className="mat-modal-head app-dialog-head">
-          <h3 id={`app-dialog-title-${dialog.id}`} className="app-dialog-title">
-            <span className="app-dialog-icon">
-              <Icon size={18} />
-            </span>
-            <span className="app-dialog-title-text">{dialog.title}</span>
-          </h3>
-          <button
-            type="button"
-            className="mat-modal-close"
-            data-dialog-action="dismiss"
-            onClick={() => resolveDialog(dialog.id, null)}
-            title={isConfirm ? "取消" : "关闭"}
-            aria-label={isConfirm ? "取消" : "关闭"}
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="mat-modal-body app-dialog-body">
-          {dialog.origin ? (
-            <div className="app-dialog-message">
-              {String(dialog.message || "").split("\n").map((line, idx) => {
-                const isOriginLine = line.startsWith("对刀起点：");
-                return (
-                  <div key={idx} className={isOriginLine ? "app-dialog-origin-line" : undefined}>
-                    {isOriginLine ? <OriginBadge origin={dialog.origin} /> : null}
-                    <span>{line}</span>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <p className="app-dialog-message">{dialog.message}</p>
-          )}
-          {isPrompt && (
-            <input
-              ref={inputRef}
-              type="text"
-              className="text-input mono"
-              value={promptText}
-              placeholder={dialog.placeholder || ""}
-              onChange={(e) => {
-                setPromptText(e.target.value);
-                promptTextRef.current = e.target.value;
-              }}
-              data-testid="app-dialog-input"
-            />
-          )}
-        </div>
-
-        <div className="mat-modal-foot app-dialog-foot">
-          {isConfirm && (
+    <>
+      <div className="mat-modal-backdrop app-dialog-backdrop app-dialog-ext-box">
+        <div
+          ref={dialogRef}
+          tabIndex={-1}
+          className={`mat-modal app-dialog app-dialog--${dialog.tone}`}
+          role={isConfirm ? "alertdialog" : "dialog"}
+          aria-modal="true"
+          aria-labelledby={`app-dialog-title-${dialog.id}`}
+          data-testid="app-dialog"
+        >
+          <div className="mat-modal-head app-dialog-head">
+            <h3 id={`app-dialog-title-${dialog.id}`} className="app-dialog-title">
+              <span className="app-dialog-icon">
+                <Icon size={18} />
+              </span>
+              <span className="app-dialog-title-text">{dialog.title}</span>
+            </h3>
             <button
-              ref={cancelRef}
               type="button"
-              className="btn btn-ghost"
-              data-dialog-action="cancel"
-              onClick={() => resolveDialog(dialog.id, isPrompt ? null : false)}
+              className="mat-modal-close"
+              data-dialog-action="dismiss"
+              onClick={() => resolveDialog(dialog.id, null)}
+              title={isConfirm ? "取消" : "关闭"}
+              aria-label={isConfirm ? "取消" : "关闭"}
             >
-              {dialog.cancelText}
+              <X size={16} />
             </button>
-          )}
-          <button
-            ref={confirmRef}
-            type="button"
-            className={confirmClass}
-            data-dialog-action="confirm"
-            onClick={() => resolveDialog(dialog.id, isPrompt ? promptText : true)}
-          >
-            {dialog.confirmText}
-          </button>
+          </div>
+
+          <div className="mat-modal-body app-dialog-body">
+            {dialog.origin ? (
+              <div className="app-dialog-message">
+                {String(dialog.message || "").split("\n").map((line, idx) => {
+                  const isOriginLine = line.startsWith("对刀起点：");
+                  return (
+                    <div key={idx} className={isOriginLine ? "app-dialog-origin-line" : undefined}>
+                      {isOriginLine ? <OriginBadge origin={dialog.origin} /> : null}
+                      <span>{line}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="app-dialog-message">{dialog.message}</p>
+            )}
+            {isPrompt && (
+              <input
+                ref={inputRef}
+                type="text"
+                className="text-input mono"
+                value={promptText}
+                placeholder={dialog.placeholder || ""}
+                onChange={(e) => {
+                  setPromptText(e.target.value);
+                  promptTextRef.current = e.target.value;
+                }}
+                data-testid="app-dialog-input"
+              />
+            )}
+          </div>
+
+          <div className="mat-modal-foot app-dialog-foot">
+            {isConfirm && (
+              <button
+                ref={cancelRef}
+                type="button"
+                className="btn btn-ghost"
+                data-dialog-action="cancel"
+                onClick={() => resolveDialog(dialog.id, isPrompt ? null : false)}
+              >
+                {dialog.cancelText}
+              </button>
+            )}
+            <button
+              ref={confirmRef}
+              type="button"
+              className={confirmClass}
+              data-dialog-action="confirm"
+              onClick={() => resolveDialog(dialog.id, isPrompt ? promptText : true)}
+            >
+              {dialog.confirmText}
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+      {/* 按下急停即放弃当前对话框（等同 Esc），急停结果提示才不会排在它后面看不见 */}
+      <DialogEstop onTriggered={() => resolveDialog(dialog.id, null)} />
+    </>
   );
   return typeof document !== "undefined" && document.body
     ? createPortal(content, document.body)

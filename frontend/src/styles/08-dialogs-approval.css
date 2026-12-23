@@ -11,6 +11,15 @@
 .app-dialog-backdrop {
   z-index: 150;
 }
+/* 对话框打开时原位补的急停，压在遮罩之上；位置与大小由 DialogEstop 按顶栏急停实测写入 */
+.app-dialog-estop {
+  position: fixed;
+  z-index: 151;
+  box-sizing: border-box;
+  justify-content: center;
+  padding: 0;
+  white-space: nowrap;
+}
 .mat-modal,
 .send-confirm-dialog,
 .app-dialog {

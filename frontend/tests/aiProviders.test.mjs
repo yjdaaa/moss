@@ -2582,7 +2582,7 @@ test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlo
     assert.match(asrUnsupportedHtml, /data-unsupported-providers-hint="true"/);
     assert.match(asrUnsupportedHtml, /阿里云百炼、OpenRouter 已存密钥，但 MOSS 的语音识别接不了它们的接口/);
 
-    // voice_tts 本地模型运行态：显示「云端已选」与「当前实际用 本地模型」+ 独立「切为云端使用」，绝不显示假的「正在用」
+    // voice_tts 本地模型运行态：显示「云端已选」与「当前实际用 本地模型」+ 独立「使用云端模型」，绝不显示假的「正在用」
     const localOverrideHtml = renderToStaticMarkup(
       React.createElement(InlineSlotConfigurator, {
         slotId: "voice_tts",
@@ -2594,10 +2594,10 @@ test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlo
     assert.match(localOverrideHtml, /data-anchor-state="override"/);
     assert.match(localOverrideHtml, /云端已选/);
     assert.match(localOverrideHtml, /当前实际用 本地模型（Qwen3-TTS 1\.7B）/);
-    assert.match(localOverrideHtml, /data-switch-to-cloud-btn="true"[^>]*>.*切为云端使用/);
+    assert.match(localOverrideHtml, /data-switch-to-cloud-btn="true"[^>]*>.*使用云端模型/);
     assert.doesNotMatch(localOverrideHtml, /正在用/, "本地模型实际接管时云端配置器绝不得显示假的「正在用」");
 
-    // M4 SSR 回归：云端绑定未就绪（switchDisabled=true）时，「切为云端使用」按钮禁用并透出 switchDisabledReason
+    // M4 SSR 回归：云端绑定未就绪（switchDisabled=true）时，「使用云端模型」按钮禁用并透出 switchDisabledReason
     const disabledSwitchHtml = renderToStaticMarkup(
       React.createElement(InlineSlotConfigurator, {
         slotId: "voice_tts",
@@ -2617,7 +2617,7 @@ test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlo
     assert.match(disabledSwitchHtml, /title="请先在下方选好并确认可用的云端模型与密钥"/);
     assert.match(disabledSwitchHtml, /当前实际用 本地模型（Qwen3-TTS 1\.7B） · 请先在下方选好并确认可用的云端模型与密钥/);
 
-    // voice_llm Colab 接管态：显示「云端已选」与「当前实际用 Colab 临时接管」，且 canSwitchToCloud=false 不渲染「切为云端使用」
+    // voice_llm Colab 接管态：显示「云端已选」与「当前实际用 Colab 临时接管」，且 canSwitchToCloud=false 不渲染「使用云端模型」
     const colabOverrideHtml = renderToStaticMarkup(
       React.createElement(InlineSlotConfigurator, {
         slotId: "voice_llm",
@@ -2778,7 +2778,7 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     assert.match(drawTextBtn, /data-test-provider-id="p_ds"/);
     assert.match(drawTextBtn, /data-test-model-id="qwen-plus"/);
     assert.match(drawTextBtn, /data-test-for-edit="false"/);
-    assert.match(drawTextBtn, /手动发 1 次最小推理验证当前模型（可能产生极少量费用），不保存绑定/);
+    assert.match(drawTextBtn, /手动发 1 次最小推理验证当前模型（可能产生极少量费用），只测这一个，不保存/);
     assert.match(drawTextHtml, /测试这个模型/);
     const drawTextBottom = drawTextHtml.slice(
       drawTextHtml.indexOf("ai-inline-bottom-bar"),
@@ -2841,7 +2841,7 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     );
     const voiceLlmBtn = voiceLlmHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
     assert.match(voiceLlmHtml, /测试这个模型/);
-    assert.match(voiceLlmBtn, /手动发 1 次最小流式对话与工具测试，不保存绑定/);
+    assert.match(voiceLlmBtn, /手动发 1 次最小流式对话与工具测试，只测这一个，不保存/);
     assert.doesNotMatch(voiceLlmBtn, /disabled/);
     assert.doesNotMatch(voiceLlmHtml, /检查账号|data-slot-test-unsupported/);
 
@@ -2854,7 +2854,7 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     );
     const voiceVisionBtn = voiceVisionHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
     assert.match(voiceVisionHtml, /测试这个模型/);
-    assert.match(voiceVisionBtn, /手动发 1 张 32×32 小图验证当前视觉模型，不保存绑定/);
+    assert.match(voiceVisionBtn, /手动发 1 张 32×32 小图验证当前视觉模型，只测这一个，不保存/);
     assert.doesNotMatch(voiceVisionBtn, /disabled/);
     assert.doesNotMatch(voiceVisionHtml, /检查账号|data-slot-test-unsupported/);
 
@@ -2867,14 +2867,14 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     );
     const voiceAsrBtn = voiceAsrHtml.match(/<button[^>]*data-slot-test-btn="true"[^>]*>/)?.[0] || "";
     assert.match(voiceAsrHtml, /测试这个模型/);
-    assert.match(voiceAsrBtn, /手动发 1 秒测试音频验证当前语音识别模型，不保存绑定/);
+    assert.match(voiceAsrBtn, /手动发 1 秒测试音频验证当前语音识别模型，只测这一个，不保存/);
     assert.doesNotMatch(voiceAsrBtn, /disabled/);
     assert.doesNotMatch(voiceAsrHtml, /检查账号|data-slot-test-unsupported/);
 
     const ttsProbeCases = [
-      [42, "p_db", "seed-tts-2.0", "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定"],
-      [43, "p_edge", "edge_tts", "手动合成「你好」测试当前朗读音色（免费），不保存绑定"],
-      [44, "p_sv", "gpt_sovits", "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定"],
+      [42, "p_db", "seed-tts-2.0", "手动发 1 次最小合成（「你好」）测试当前模型与音色，只测这一个，不保存"],
+      [43, "p_edge", "edge_tts", "手动合成「你好」测试当前朗读音色（免费），只测这一个，不保存"],
+      [44, "p_sv", "gpt_sovits", "手动发 1 次最小合成（「你好」）测试当前模型与音色，只测这一个，不保存"],
     ];
     for (const [revision, providerId, modelId, title] of ttsProbeCases) {
       await ssrStore.applyAiRegistryMutationResult(

@@ -152,11 +152,14 @@ export function isMossTwinConversing(visualState) {
  * - `builtin`：同步 60ms 真实 PCM 振幅 `level`、会话阶段、识别字数、已播句数与工具调用；
  * - `official`：同步官方云端 MCP 握手状态、累计 JSON-RPC 消息帧数与远端工具调用脉冲。
  * 其他取值（含 2026-11-17 删除的 `self_hosted`）按官方链路显示。
+ * 内置状态还没读到（检测中）或读取失败（`builtinError`，或停着时最近一次刷新失败）都不能说成“未启动”，
+ * 只有后端明确报告没在运行才算。
  */
 export function mossEyeTwinView({
   mode = "official",
   status = null,
   builtinStatus = null,
+  builtinError = "",
   mcpStatus = null,
   approvalCount = 0,
 } = {}) {
@@ -166,6 +169,13 @@ export function mossEyeTwinView({
 
   if (normalizedMode === "builtin") {
     const running = Boolean(builtinStatus?.running);
+    const serviceState = running
+      ? "running"
+      : builtinError || builtinStatus?.poll_error
+        ? "error"
+        : builtinStatus
+          ? "stopped"
+          : "loading";
     const sessions = Array.isArray(builtinStatus?.sessions) ? builtinStatus.sessions : [];
     const events = Array.isArray(builtinStatus?.events) ? builtinStatus.events : [];
     const primary = pickPrimarySession(sessions);
@@ -189,7 +199,11 @@ export function mossEyeTwinView({
       visualState = "alert";
     }
 
-    let headline = "内置服务未启动 · 小智未连接";
+    let headline = {
+      loading: "正在检测内置服务状态…",
+      error: "读取内置服务状态失败 · 是否在运行未知",
+      stopped: "内置服务未启动 · 小智未连接",
+    }[serviceState];
     if (running) {
       if (sessions.length === 0) {
         headline = "内置服务运行中 · 等待小智连接";
@@ -210,7 +224,11 @@ export function mossEyeTwinView({
     const subline = latestEvent
       || (running
         ? `当前模式：${builtinStatus?.mode === "chat" ? "AI 对话" : "回声测试"}`
-        : "启动内置语音服务后，这里显示小智当前的对话状态与音量");
+        : serviceState === "error"
+          ? sanitizeTwinLine(builtinError || builtinStatus?.poll_error)
+          : serviceState === "loading"
+            ? "读到状态后，这里显示小智当前的对话状态与音量"
+            : "启动内置语音服务后，这里显示小智当前的对话状态与音量");
 
     const progressValue = spokenSentences > 0
       ? `已播 ${spokenSentences} 句`
@@ -219,13 +237,14 @@ export function mossEyeTwinView({
         : emotion
           ? `情绪 ${emotion}`
           : !running
-            ? "未运行"
+            ? { loading: "检测中", error: "读取失败", stopped: "未运行" }[serviceState]
             : sessions.length === 0
               ? "等待连接"
               : "待命";
 
     return {
       mode: "builtin",
+      serviceState,
       visualState,
       sourceBadge: "内置语音",
       sourceLabel: "本机实时语音对话",
@@ -237,7 +256,7 @@ export function mossEyeTwinView({
       subline,
       bars: buildTwinWaveBars(visualState, level),
       metrics: [
-        { label: "在线小智", value: `${sessions.length} 台` },
+        { label: "在线小智", value: serviceState === "loading" || serviceState === "error" ? "—" : `${sessions.length} 台` },
         { label: "实时振幅", value: activeAudio ? `${level}%` : "0% (静音)" },
         { label: "本轮识别", value: utteranceChars > 0 ? `${utteranceChars} 字` : "—" },
         { label: "播报/路由", value: progressValue },

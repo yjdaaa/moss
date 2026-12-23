@@ -132,24 +132,3 @@ export function topVoicePills(mcp, voice) {
         },
   ];
 }
-
-/**
- * 语音中心状态条第一颗胶囊（内置服务 / 官方小智）：
- * 内置状态还没返回时显示“检测中”，读取出错显示“状态读取失败”，不能把未知说成“未启动”。
- */
-export function voiceServicePillView({ mode, builtinStatus, builtinError = false, bridgeConnected = false, officialConfigured = false }) {
-  if (mode === "builtin") {
-    if (!builtinStatus) {
-      return builtinError
-        ? { text: "内置服务 · 状态读取失败", tone: "bad" }
-        : { text: "内置服务 · 检测中", tone: "off" };
-    }
-    return builtinStatus.running
-      ? { text: "内置服务 · 运行中", tone: "ok" }
-      : { text: "内置服务 · 未启动", tone: "bad" };
-  }
-  if (bridgeConnected) return { text: "官方小智 · 已连接", tone: "ok" };
-  return officialConfigured
-    ? { text: "官方小智 · 未连接", tone: "bad" }
-    : { text: "官方小智 · 未配置", tone: "off" };
-}

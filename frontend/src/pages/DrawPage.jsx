@@ -884,7 +884,7 @@ export function DrawPage({
     if (workflowId && !previewStale) {
       const ok = await showConfirm("当前画布和参数没有变化且已生成过预览，确认要重新生成吗？", {
         title: "重新生成确认",
-        confirmText: "确认重新生成",
+        confirmText: "重新生成预览",
         cancelText: "保留当前预览",
       });
       if (!ok) return;

@@ -603,10 +603,10 @@ export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
               : isBusy
                 ? "套用中…"
                 : info.missingSlots.length > 0
-                  ? "补配置并套用"
+                  ? "补配置并使用"
                   : info.missingLocal.length > 0
                     ? `下载 ${formatBytes(info.missingBytes)}`
-                    : "套用";
+                    : "使用这套方案";
           return (
             <div
               key={preset.id}
