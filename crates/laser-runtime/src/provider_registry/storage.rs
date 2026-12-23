@@ -523,7 +523,9 @@ fn validate_provider_fields(
         | ProviderProtocolFamily::GeminiNative
         | ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => {
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => {
             if gateway_preset.is_some() {
                 return Err(ProviderRegistryError::InvalidInput(
                     "仅 local_gateway 协议族允许设置 gateway_preset".into(),

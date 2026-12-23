@@ -11,7 +11,8 @@ use moss_ai_protocol::registry::{
 };
 use moss_ai_protocol::ssrf::{is_loopback_host, is_public_ip};
 use moss_ai_protocol::url::{
-    compute_effective_request_scope, is_edge_tts_official_wss_url, is_typesafe_https_url,
+    compute_effective_request_scope, is_deepgram_official_wss_url, is_edge_tts_official_wss_url,
+    is_fish_audio_official_https_url, is_typesafe_https_url,
 };
 
 use crate::db::RuntimeDb;
@@ -66,6 +67,7 @@ fn is_gpt_sovits_allowed_private_ip(ip: IpAddr) -> bool {
 /// - `LocalGateway`：仅本机回环；
 /// - `TypeSafe`：仅官方 `https://api.typesafe.ai`；
 /// - `EdgeTts`：仅官方 `wss://speech.platform.bing.com` 或本机回环测试地址；
+/// - `Deepgram` / `FishAudio`：仅各自官方源站或本机回环测试地址；
 /// - `DoubaoWs`：`wss://` 禁止非回环私网/链路本地/云元数据/未指定 IP 字面量（回环 `ws://`/`wss://` 仅用于本机测试）；
 /// - `GptSovits`：`http://` 仅允许本机回环/局域网私网/CGNAT（`100.64.0.0/10`），公网须用 `https://`，一律禁止 `169.254.0.0/16` / `fe80::/10` / `0.0.0.0` 等链路本地与云元数据地址。
 pub(crate) fn validate_protocol_origin_policy(
@@ -113,6 +115,20 @@ pub(crate) fn validate_protocol_origin_policy(
                 return Err("自建声音克隆地址禁止指向链路本地、云元数据或保留 IP");
             }
         }
+        ProviderProtocolFamily::Deepgram => {
+            if !is_deepgram_official_wss_url(raw_url)
+                && !is_loopback_canonical_origin(&scope.canonical_origin)
+            {
+                return Err("Deepgram 仅允许官方 wss://api.deepgram.com 源站或本机回环测试地址");
+            }
+        }
+        ProviderProtocolFamily::FishAudio => {
+            if !is_fish_audio_official_https_url(raw_url)
+                && !is_loopback_canonical_origin(&scope.canonical_origin)
+            {
+                return Err("Fish Audio 仅允许官方 https://api.fish.audio 源站或本机回环测试地址");
+            }
+        }
         ProviderProtocolFamily::OpenRouter
         | ProviderProtocolFamily::OpenAiCompat
         | ProviderProtocolFamily::DashScope
@@ -146,7 +162,9 @@ pub(crate) fn is_anonymous_access_allowed(
         | ProviderProtocolFamily::OpenAiCompat
         | ProviderProtocolFamily::DashScope
         | ProviderProtocolFamily::GeminiNative
-        | ProviderProtocolFamily::DoubaoWs => false,
+        | ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => false,
     }
 }
 

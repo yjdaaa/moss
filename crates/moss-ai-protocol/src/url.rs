@@ -299,16 +299,15 @@ pub fn is_cline_api_url(url: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// 严格判断目标地址是否属于指定官方主机名的 `https://<expected_host>:443` 源（拒绝 `http://`、自定义端口、userinfo、反斜杠与伪域名）。
-fn is_official_https_host(url: &str, expected_host: &str) -> bool {
-    let cleaned = clean_url_input(url);
-    if !cleaned
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
-    {
+/// 严格判断目标地址是否属于指定官方主机名的 `<scheme>://<expected_host>:443` 源（拒绝其他协议头、自定义端口、userinfo、反斜杠与伪域名）。
+fn is_official_host(url: &str, scheme: &str, expected_host: &str) -> bool {
+    let cleaned = clean_scheme_and_whitespace(url);
+    let Some(after_scheme) = cleaned
+        .strip_prefix(scheme)
+        .and_then(|rest| rest.strip_prefix("://"))
+    else {
         return false;
-    }
-    let after_scheme = &cleaned[8..];
+    };
     let authority_end = after_scheme
         .find(['/', '?', '#'])
         .unwrap_or(after_scheme.len());
@@ -319,64 +318,67 @@ fn is_official_https_host(url: &str, expected_host: &str) -> bool {
     let Ok(parsed) = Url::parse(&cleaned) else {
         return false;
     };
-    if parsed.scheme() != "https"
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.port_or_known_default() != Some(443)
-    {
-        return false;
-    }
-    parsed
-        .host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case(expected_host))
+    parsed.scheme() == scheme
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port_or_known_default() == Some(443)
+        && parsed
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case(expected_host))
 }
 
 /// 严格判断目标地址是否属于官方 `https://openrouter.ai:443` 源（拒绝 `http://`、自定义端口、userinfo、伪域名）。
 pub fn is_openrouter_https_url(url: &str) -> bool {
-    is_official_https_host(url, "openrouter.ai")
+    is_official_host(url, "https", "openrouter.ai")
 }
 
 /// 严格判断目标地址是否属于官方 `https://api.typesafe.ai:443` 源（拒绝 `http://`、自定义端口、userinfo、伪域名）。
 pub fn is_typesafe_https_url(url: &str) -> bool {
-    is_official_https_host(url, "api.typesafe.ai")
+    is_official_host(url, "https", "api.typesafe.ai")
 }
 
 /// 严格判断目标地址是否属于官方微软 Edge 朗读端点 `wss://speech.platform.bing.com:443`
 ///（仅允许裸域或 `/consumer/speech/synthesize/readaloud/edge/v1`，拒绝 `ws://`、非 443 端口、userinfo、反斜杠与伪域名）。
 pub fn is_edge_tts_official_wss_url(url: &str) -> bool {
-    let cleaned = clean_scheme_and_whitespace(url);
-    if !cleaned
-        .get(..6)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wss://"))
-    {
+    if !is_official_host(url, "wss", "speech.platform.bing.com") {
         return false;
     }
-    let after_scheme = &cleaned[6..];
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    let authority = &after_scheme[..authority_end];
-    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
-        return false;
-    }
-    let Ok(parsed) = Url::parse(&cleaned) else {
+    let Ok(parsed) = Url::parse(&clean_scheme_and_whitespace(url)) else {
         return false;
     };
-    if parsed.scheme() != "wss"
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.port_or_known_default() != Some(443)
-    {
-        return false;
-    }
-    if !parsed
-        .host_str()
-        .is_some_and(|host| host.eq_ignore_ascii_case("speech.platform.bing.com"))
-    {
-        return false;
-    }
     let path = parsed.path().trim_end_matches('/');
     path.is_empty() || path == "/consumer/speech/synthesize/readaloud/edge/v1"
+}
+
+/// 严格判断目标地址是否属于官方 `wss://api.deepgram.com:443` 源。
+pub fn is_deepgram_official_wss_url(url: &str) -> bool {
+    is_official_host(url, "wss", "api.deepgram.com")
+}
+
+/// 严格判断目标地址是否属于官方 `https://api.fish.audio:443` 源。
+pub fn is_fish_audio_official_https_url(url: &str) -> bool {
+    is_official_host(url, "https", "api.fish.audio")
+}
+
+/// Fish Audio 官方模型枚举。未知模型名在 Fish 那边不报错，而是按付费的 `s3-pro` 扣费，必须在发网前拦下。
+const FISH_AUDIO_MODELS: &[&str] = &[
+    "s3-pro-free",
+    "s3-pro",
+    "s2.1-pro-free",
+    "s2.1-pro",
+    "s2-pro",
+    "s1",
+    "drama-3",
+];
+
+pub fn validate_fish_audio_model(model: &str) -> Result<(), String> {
+    if FISH_AUDIO_MODELS.contains(&model) {
+        return Ok(());
+    }
+    Err(format!(
+        "Fish Audio 没有这个模型，填错会被按付费的 s3-pro 扣费，已拦下。可用模型：{}",
+        FISH_AUDIO_MODELS.join("、")
+    ))
 }
 
 /// 识别不提供 OpenAI `/audio/transcriptions` 与 `/audio/speech` 语音端点的纯对话或专用决策网关。
@@ -725,7 +727,9 @@ fn validate_common_url(
     }
     let is_ws_protocol = matches!(
         protocol,
-        ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::EdgeTts
+        ProviderProtocolFamily::DoubaoWs
+            | ProviderProtocolFamily::EdgeTts
+            | ProviderProtocolFamily::Deepgram
     );
     if is_ws_protocol {
         reject_malformed_or_dot_ws_url(trimmed, true)?;
@@ -760,7 +764,9 @@ fn validate_common_url(
         .filter(|h| !h.is_empty())
         .ok_or(UrlValidationError::MissingHost)?;
     match protocol {
-        ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::EdgeTts => {
+        ProviderProtocolFamily::DoubaoWs
+        | ProviderProtocolFamily::EdgeTts
+        | ProviderProtocolFamily::Deepgram => {
             if scheme == "ws" && !is_loopback_host(host) {
                 return Err(UrlValidationError::NonLoopbackWsNotAllowed);
             }
@@ -775,7 +781,8 @@ fn validate_common_url(
         | ProviderProtocolFamily::OpenAiCompat
         | ProviderProtocolFamily::DashScope
         | ProviderProtocolFamily::GeminiNative
-        | ProviderProtocolFamily::LocalGateway => {
+        | ProviderProtocolFamily::LocalGateway
+        | ProviderProtocolFamily::FishAudio => {
             if scheme == "http" && !is_loopback_host(host) {
                 return Err(UrlValidationError::NonLoopbackHttpNotAllowed);
             }
@@ -785,7 +792,7 @@ fn validate_common_url(
 }
 
 /// 严格校验要落盘保存的供应商 `base_url`（禁止查询参数、片段、账号密码、路径跳转；
-/// 仅 `GptSovits` 放行私网/回环 `http://`，`DoubaoWs`/`EdgeTts` 须用 `wss://` 或回环 `ws://`，其余 HTTP 协议仅回环允许 `http://`）。
+/// 仅 `GptSovits` 放行私网/回环 `http://`，`DoubaoWs`/`EdgeTts`/`Deepgram` 须用 `wss://` 或回环 `ws://`，其余 HTTP 协议仅回环允许 `http://`）。
 pub fn validate_provider_base_url(
     protocol: ProviderProtocolFamily,
     raw: &str,
@@ -948,6 +955,18 @@ fn normalize_service_path_prefix(
             }
             path.to_owned()
         }
+        ProviderProtocolFamily::Deepgram => ["/v1/listen", "/v1"]
+            .into_iter()
+            .find_map(|suffix| path.strip_suffix(suffix))
+            .unwrap_or(path)
+            .trim_end_matches('/')
+            .to_owned(),
+        ProviderProtocolFamily::FishAudio => ["/v1/tts", "/v1"]
+            .into_iter()
+            .find_map(|suffix| path.strip_suffix(suffix))
+            .unwrap_or(path)
+            .trim_end_matches('/')
+            .to_owned(),
     }
 }
 

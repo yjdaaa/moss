@@ -40,8 +40,8 @@ use crate::audio::{
     supported_rate,
 };
 use crate::conversation::{
-    Conversation, DeviceCall, DeviceTools, ToolContext, TurnEvent, TurnGate, TurnInput,
-    append_history,
+    Conversation, DeviceCall, DeviceTools, TTS_FAILED_SPEECH, ToolContext, TurnEvent, TurnGate,
+    TurnInput, append_history,
 };
 use crate::music::playback::{MusicController, MusicProgress};
 use crate::state::{DiagCategory, EventLevel, EventRecord, SessionView};
@@ -497,6 +497,8 @@ struct ActiveTurn {
     stop_skipped_reason: Option<String>,
     /// VA3 本轮最后一次出错的摘要
     last_error: Option<String>,
+    /// 与 `last_error` 同一次出错的类别
+    last_error_category: DiagCategory,
     /// n147 本轮通过本地兜底合成的句数、模型名与失败类别
     tts_fallback_sentences: u32,
     tts_fallback_model: Option<String>,
@@ -1235,6 +1237,8 @@ struct Session<'a> {
     mqtt: bool,
     /// n71 常连模式下这一轮对话要结束（说完再见、用户说退出、空闲到期）：在会话循环里关语音通道
     pending_goodbye: Option<String>,
+    /// 回答没合成出来、正在念固定提示：念完后再发的屏幕提示。开始别的轮次即作废。
+    tts_failure_alert: Option<ServerMessage>,
     /// 完整过程记录开启时，由停止快路径入口暂存并移交给 `start_turn` 在派发急停后落盘的用户 PCM 与采样率
     pending_fast_stop_pcm: Option<(Vec<i16>, u32)>,
     /// VC2/VC3 最近 3 秒上行音量窗口与移交到 `start_turn` 的拾音墙钟时间/峰值音量

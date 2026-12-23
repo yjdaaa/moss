@@ -3146,7 +3146,7 @@ fn single_auth_header_invariant_across_all_protocols_and_probe_helpers() {
     let sample_url = "http://127.0.0.1:9/probe";
     let secret = "single-auth-secret-token";
 
-    // 1) 穷举全部 9 个协议族：apply_protocol_auth 严格复用 protocol.auth_header_scheme()，
+    // 1) 穷举全部 11 个协议族：apply_protocol_auth 严格复用 protocol.auth_header_scheme()，
     //    绝不双头并喷；None 零鉴权头；DoubaoApiKeyOrPair 显式拒绝（无论有无密钥）。
     let all_protocols = [
         ProviderProtocolFamily::OpenRouter,
@@ -3158,6 +3158,8 @@ fn single_auth_header_invariant_across_all_protocols_and_probe_helpers() {
         ProviderProtocolFamily::DoubaoWs,
         ProviderProtocolFamily::EdgeTts,
         ProviderProtocolFamily::GptSovits,
+        ProviderProtocolFamily::Deepgram,
+        ProviderProtocolFamily::FishAudio,
     ];
 
     for protocol in all_protocols {
@@ -3214,14 +3216,14 @@ fn single_auth_header_invariant_across_all_protocols_and_probe_helpers() {
                     );
                 }
             }
-            AuthHeaderScheme::DoubaoApiKeyOrPair => {
-                let err = built.expect_err("DoubaoWs 不走 HTTP 上游鉴权，必须拒绝");
+            AuthHeaderScheme::DoubaoApiKeyOrPair | AuthHeaderScheme::AuthorizationToken => {
+                let err = built.expect_err("语音 WebSocket 协议不走 HTTP 上游鉴权，必须拒绝");
                 assert_eq!(
                     err.code,
                     laser_contracts::draw_ai::DrawAiErrorCode::InvalidSettings
                 );
                 let err_no_key = apply_protocol_auth(client.get(sample_url), protocol, None)
-                    .expect_err("DoubaoWs 即使无密钥也不得放行 HTTP 上游");
+                    .expect_err("语音 WebSocket 协议即使无密钥也不得放行 HTTP 上游");
                 assert_eq!(
                     err_no_key.code,
                     laser_contracts::draw_ai::DrawAiErrorCode::InvalidSettings
@@ -5743,4 +5745,88 @@ fn model_catalog_routes_leave_zero_process_trace_and_auto_sync_works_offline_saf
         2,
         "同步成功后在 24h 窗口内醒来应由 should_run 跳过，零额外发网"
     );
+}
+
+/// Deepgram / Fish Audio：只填密钥即可建账号；刷新读内置预设、账号检查给出指引，两者都不发网；各限本槽位，Fish 未知模型拦在绑定前。
+#[test]
+fn deepgram_and_fish_audio_setup_is_offline_and_slot_scoped() {
+    let (_dir, service) = build_test_service();
+    let call = |method: &str, path: &str, body: serde_json::Value| {
+        service.dispatch_json(method, path, &body, CallerContext::Desktop)
+    };
+    let mut rev = 0;
+    for (protocol, base_url, slot, other_slot, model, count) in [
+        (
+            "deepgram",
+            "wss://api.deepgram.com/v1/listen",
+            "voice_asr",
+            "voice_tts",
+            "nova-2",
+            2,
+        ),
+        (
+            "fish_audio",
+            "https://api.fish.audio",
+            "voice_tts",
+            "voice_asr",
+            "s3-pro-free",
+            4,
+        ),
+    ] {
+        let (status, created) = call(
+            "POST",
+            "/api/ai/providers",
+            json!({
+                "name": protocol, "protocol": protocol, "enabled": true, "base_url": base_url,
+                "key_requirement": "required", "api_key": "secret-abcdef-123456",
+                "expected_registry_revision": rev
+            }),
+        );
+        assert_eq!(status, 200, "{created}");
+        let id = created["result"]["data"]["id"].as_str().unwrap().to_owned();
+        let scope = created["result"]["data"]["binding_scope"].clone();
+        assert_eq!(
+            created["result"]["data"]["vendor_id"], protocol,
+            "{created}"
+        );
+
+        let (status, refreshed) = call(
+            "POST",
+            &format!("/api/ai/providers/{id}/models/refresh"),
+            json!({}),
+        );
+        assert_eq!(status, 200, "{refreshed}");
+        let models = refreshed["result"]["provider"]["models"]
+            .as_array()
+            .unwrap();
+        assert_eq!(models.len(), count, "{refreshed}");
+
+        let (_, tested) = call("POST", "/api/ai/providers/test", json!({"provider_id": id}));
+        assert_eq!(
+            tested["detail"]["error_code"], "provider_test_unsupported_protocol",
+            "{tested}"
+        );
+        assert!(!tested.to_string().contains("secret-abcdef"), "{tested}");
+
+        rev = refreshed["result"]["registry_revision"].as_u64().unwrap();
+        let bind = |slot: &str, model: &str| {
+            call(
+                "PUT",
+                &format!("/api/ai/slots/{slot}"),
+                json!({
+                    "binding": {"mode": "registry_ref", "provider_id": id, "model_id": model, "expected_binding_scope": scope},
+                    "expected_registry_revision": rev
+                }),
+            )
+        };
+        assert_eq!(bind(other_slot, model).0, 400);
+        if protocol == "fish_audio" {
+            let (status, body) = bind(slot, "s3-pro-fre");
+            assert_eq!(status, 400);
+            assert!(body.to_string().contains("扣费"), "{body}");
+        }
+        let (status, bound) = bind(slot, model);
+        assert_eq!(status, 200, "{bound}");
+        rev = bound["result"]["registry_revision"].as_u64().unwrap();
+    }
 }

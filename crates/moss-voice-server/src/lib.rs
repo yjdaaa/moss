@@ -91,7 +91,7 @@ pub fn sanitize_turn_id(session_id: &str, turn: u64) -> String {
 }
 pub use conversation::{
     Conversation, ConversationSettings, NoTools, PhraseGroup, PhrasePicker, PipelineBundle,
-    RevokedAsr, RevokedLlm, RevokedTts, THINKING_WAIT_CUE, THINKING_WAIT_CUE_DELAY,
+    RevokedAsr, RevokedLlm, RevokedTts, SpeechStore, THINKING_WAIT_CUE, THINKING_WAIT_CUE_DELAY,
     THINKING_WAIT_CUE_GRACE, ToolContext, ToolExecutor, ToolOutcome, TtsBundle, TtsFailureCategory,
     WaitCueStyle, classify_tts_failure, generate_thinking_tone_pcm, is_thinking_wait_cue,
 };

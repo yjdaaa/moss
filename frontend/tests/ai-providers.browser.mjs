@@ -544,6 +544,11 @@ try {
               provenance: "heuristic_rule",
             },
           ];
+        } else if (found.protocol === "deepgram" || found.protocol === "fish_audio") {
+          const { static_models } = FALLBACK_AI_CATALOG.vendors.find((vendor) => vendor.id === found.protocol);
+          found.models = static_models.map(({ id, label, capabilities }) => ({
+            id, display_name: label, detected_capabilities: capabilities, capability_overrides: null, provenance: "heuristic_rule",
+          }));
         }
         registry.registry_revision += 1;
       }
@@ -1762,6 +1767,29 @@ try {
   assert.equal(await sovitsCard.locator("button", { hasText: "检查账号" }).count(), 0, "gpt_sovits 不得渲染死掉的检查账号按钮");
   assert.match((await sovitsCard.locator("[data-km-no-probe]").textContent()) || "", /无免费账号检查，请在语音中心测试模型/);
 
+  // Deepgram / Fish Audio：只填密钥即可保存，地址自动带出，密钥必填
+  for (const [vendorId, label, baseUrl] of [
+    ["deepgram", "Deepgram", "wss://api.deepgram.com/v1/listen"],
+    ["fish_audio", "Fish Audio", "https://api.fish.audio"],
+  ]) {
+    await drawer.locator(".ai-km-head button", { hasText: "添加服务商" }).click();
+    await drawer.locator(".ai-inline-vcard", { hasText: label }).click();
+    const form = drawer.locator(`.ai-inline-connect-form[data-connect-vendor="${vendorId}"]`);
+    await form.waitFor({ state: "visible" });
+    await form.locator(".ai-inline-key-input").fill("fixture-key-123456");
+    await form.locator("button", { hasText: "保存并载入预设" }).click();
+    await form.waitFor({ state: "detached" });
+    const created = createProviderPayloads.at(-1);
+    assert.equal(created.protocol, vendorId);
+    assert.equal(created.vendor_id, vendorId);
+    assert.equal(created.base_url, baseUrl);
+    assert.equal(created.key_requirement, "required");
+    const { id } = registry.providers.find((p) => p.protocol === vendorId);
+    const card = drawer.locator(`[data-km-provider-id="${id}"]`);
+    await card.waitFor({ state: "visible" });
+    assert.equal(await card.locator("button", { hasText: "检查账号" }).count(), 0, `${vendorId} 不得渲染死掉的检查账号按钮`);
+  }
+
   await drawer.locator('button[aria-label="关闭抽屉"]').click();
   await drawer.waitFor({ state: "detached" });
   await page.locator(".settings-modal .mat-modal-close").click();
@@ -1981,6 +2009,17 @@ try {
       body: { provider_id: "p_4", model_id: "seed-tts-2.0", extras: {} },
     });
 
+    assert.equal(await ttsCfg.locator(".ai-inline-pill", { hasText: "Deepgram" }).count(), 0, "Deepgram 只做识别，合成槽不得出现");
+    await ttsCfg.locator(".ai-inline-pill", { hasText: "Fish Audio" }).click();
+    await ttsCfg.locator('[data-model-id="s3-pro-free"] .ai-inline-model-pick').click();
+    await ttsCfg.locator('[data-model-id="s3-pro-free"][data-model-state="pending"]').waitFor({ state: "visible" });
+    await ttsCfg.locator('[data-slot-test-btn="true"]').click();
+    await ttsCfg.locator('[data-slot-test-preview="true"]', { hasText: "试听" }).waitFor({ state: "visible" });
+    assert.deepEqual(slotTestPayloads.at(-1), {
+      slot: "voice_tts",
+      body: { provider_id: registry.providers.find((p) => p.protocol === "fish_audio").id, model_id: "s3-pro-free", extras: {} },
+    });
+
     await ttsCfg.locator(".ai-inline-pill", { hasText: "Edge" }).click();
     assert.equal(await ttsCfg.locator('input[type="password"], .ai-inline-key-input').count(), 0, "voice_tts 下 edge_tts 不得显示密钥输入框");
     await ttsCfg.locator('[data-model-id="edge-tts"] .ai-inline-model-pick').click();
@@ -2008,7 +2047,7 @@ try {
       "手动发 1 次最小合成（「你好」）测试当前模型与音色，不保存绑定",
     );
     assert.equal(testProviderPayloads.length, accountChecksBeforeVoiceProto, "语音槽位真推理不得发账号检查");
-    assert.equal(slotTestPayloads.length, slotTestsBeforeVoiceProto + 2);
+    assert.equal(slotTestPayloads.length, slotTestsBeforeVoiceProto + 3);
     await ttsCfg.locator('[data-confirm-model-btn="true"]').click();
     const promptInput = ttsCfg.locator("label", { hasText: "参考原话" }).locator("input");
     await promptInput.waitFor({ state: "visible" });

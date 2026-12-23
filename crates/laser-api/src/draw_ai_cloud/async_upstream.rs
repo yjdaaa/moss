@@ -145,7 +145,9 @@ pub(super) fn text_chat_url(protocol: ProviderProtocolFamily, base_url: &str) ->
         | ProviderProtocolFamily::TypeSafe
         | ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => joined_url(trimmed, "chat/completions"),
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => joined_url(trimmed, "chat/completions"),
     }
 }
 
@@ -273,6 +275,9 @@ pub(crate) fn apply_auth_header_scheme(
             Some(k) => builder.bearer_auth(k),
             None => builder,
         }),
+        AuthHeaderScheme::AuthorizationToken => {
+            Err("Deepgram 走 WebSocket 语音协议，不走 HTTP 上游鉴权")
+        }
         AuthHeaderScheme::XGoogApiKey => Ok(match key {
             Some(k) => builder.header("x-goog-api-key", k),
             None => builder,
@@ -473,7 +478,9 @@ async fn post_json_inner(
         }
         ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => {
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => {
             return Err(AsyncReadError::Fatal(DrawAiError::new(
                 DrawAiErrorCode::InvalidSettings,
                 "专用语音协议仅用于内置语音识别或合成槽位，不支持画板文本或指令解析",
@@ -859,7 +866,9 @@ pub(crate) async fn execute_async_image(
         }
         ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => {
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => {
             return Err(DrawAiError::new(
                 DrawAiErrorCode::InvalidSettings,
                 "专用语音协议仅用于内置语音识别或合成槽位，不支持画板生图或改图",

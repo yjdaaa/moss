@@ -672,6 +672,10 @@ impl DashscopeTts {
 }
 
 impl Tts for DashscopeTts {
+    fn voice_identity(&self) -> Option<String> {
+        crate::cloud_voice_identity(&self.tts_url, &self.model, &self.voice, self.speed)
+    }
+
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
         Box::pin(async move {
             let (chunks_tx, mut chunks_rx) = unbounded_channel();

@@ -37,6 +37,8 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
     "doubao_asr_ws",
     "doubao_tts_ws",
     "edge_tts",
+    "deepgram_asr_ws",
+    "fish_tts",
     "local_engine",
     "decide_openrouter",
     "decide_systemone",
@@ -410,6 +412,58 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
       static_models: [{ id: "edge-tts", label: "微软 Edge 在线朗读（免密钥）", capabilities: ["tts"] }],
     },
     {
+      id: "deepgram",
+      name: "Deepgram 语音识别",
+      legacy_protocol: "deepgram",
+      keys_url: null,
+      auth_scheme: "authorization_token",
+      key_shape: "api_key",
+      key_prefix_hints: [],
+      discovery: "static_list",
+      official_only: true,
+      is_local: false,
+      gateway_preset: null,
+      regions: [
+        {
+          id: "default",
+          label: "官方（api.deepgram.com）",
+          endpoints: [{ wire: "deepgram_asr_ws", base_url: "wss://api.deepgram.com/v1/listen" }],
+          extra_allowed_origins: ["https://api.deepgram.com"],
+        },
+      ],
+      static_models: [
+        { id: "nova-2", label: "Nova-2（中文流式识别）", capabilities: ["asr"] },
+        { id: "nova-3", label: "Nova-3（中文流式识别，支持热词）", capabilities: ["asr"] },
+      ],
+    },
+    {
+      id: "fish_audio",
+      name: "Fish Audio 语音合成",
+      legacy_protocol: "fish_audio",
+      keys_url: null,
+      auth_scheme: "authorization_bearer",
+      key_shape: "api_key",
+      key_prefix_hints: [],
+      discovery: "static_list",
+      official_only: true,
+      is_local: false,
+      gateway_preset: null,
+      regions: [
+        {
+          id: "default",
+          label: "官方（api.fish.audio）",
+          endpoints: [{ wire: "fish_tts", base_url: "https://api.fish.audio" }],
+          extra_allowed_origins: [],
+        },
+      ],
+      static_models: [
+        { id: "s3-pro-free", label: "S3 Pro 免费版", capabilities: ["tts"] },
+        { id: "s3-pro", label: "S3 Pro（付费）", capabilities: ["tts"] },
+        { id: "s2.1-pro-free", label: "S2.1 Pro 免费版", capabilities: ["tts"] },
+        { id: "s2.1-pro", label: "S2.1 Pro（付费）", capabilities: ["tts"] },
+      ],
+    },
+    {
       id: "gpt_sovits",
       name: "GPT-SoVITS / IndexTTS（自建流式声音克隆）",
       legacy_protocol: "gpt_sovits",
@@ -474,15 +528,15 @@ export const FALLBACK_AI_CATALOG = Object.freeze({
     {
       id: "voice_tts",
       label: "语音合成 TTS",
-      accepted_wires: ["openai_speech", "dashscope_tts", "doubao_tts_ws", "edge_tts", "local_engine"],
-      accepted_legacy_protocols: ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits"],
+      accepted_wires: ["openai_speech", "dashscope_tts", "doubao_tts_ws", "edge_tts", "fish_tts", "local_engine"],
+      accepted_legacy_protocols: ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits", "fish_audio"],
       policies: ["no_chat_only_gateway", "no_token_plan_credential", "no_fallback"],
     },
     {
       id: "voice_asr",
       label: "语音识别 ASR",
-      accepted_wires: ["openai_transcribe", "dashscope_asr", "doubao_asr_ws", "local_engine"],
-      accepted_legacy_protocols: ["openai_compat", "local_gateway", "doubao_ws"],
+      accepted_wires: ["openai_transcribe", "dashscope_asr", "doubao_asr_ws", "deepgram_asr_ws", "local_engine"],
+      accepted_legacy_protocols: ["openai_compat", "local_gateway", "doubao_ws", "deepgram"],
       policies: ["no_chat_only_gateway", "no_token_plan_credential", "no_fallback"],
     },
     {
@@ -956,6 +1010,8 @@ function summarizeMatchedVendor(vendor, region) {
     vendor.legacy_protocol === "doubao_ws"
     || vendor.legacy_protocol === "edge_tts"
     || vendor.legacy_protocol === "gpt_sovits"
+    || vendor.legacy_protocol === "deepgram"
+    || vendor.legacy_protocol === "fish_audio"
   ) {
     return `已识别：${vendor.name}${regionText}（模型列表读取内置预设，不自动发网络请求）`;
   }

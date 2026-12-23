@@ -160,7 +160,7 @@ pub(crate) fn client() -> Result<reqwest::Client, ProviderError> {
         .map_err(ProviderError::new)
 }
 
-fn is_loopback_url(url: &str) -> bool {
+pub(crate) fn is_loopback_url(url: &str) -> bool {
     reqwest::Url::parse(url.trim())
         .ok()
         .and_then(|u| u.host_str().map(moss_ai_protocol::ssrf::is_loopback_host))
@@ -353,7 +353,7 @@ pub(crate) fn classify_http_status(
 }
 
 /// 从错误响应里取服务方原话（只取 `error.message` 一类字段并截断；不回显整个响应，含地址或疑似密钥时不保留）。
-fn error_upstream(bytes: &[u8]) -> Option<String> {
+pub(crate) fn error_upstream(bytes: &[u8]) -> Option<String> {
     let text = serde_json::from_slice::<Value>(bytes)
         .ok()
         .and_then(|value| {
@@ -362,6 +362,7 @@ fn error_upstream(bytes: &[u8]) -> Option<String> {
                 .or_else(|| value.pointer("/data/error/message"))
                 .or_else(|| value.get("message"))
                 .or_else(|| value.pointer("/data/message"))
+                .or_else(|| value.get("err_msg"))
                 .or_else(|| value.get("error"))
                 .and_then(Value::as_str)
                 .map(str::to_owned)
@@ -1144,6 +1145,10 @@ impl OpenAiTts {
 }
 
 impl Tts for OpenAiTts {
+    fn voice_identity(&self) -> Option<String> {
+        crate::cloud_voice_identity(&self.url, &self.model, &self.voice, self.speed)
+    }
+
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
         Box::pin(async move {
             const LABEL: &str = "语音合成";

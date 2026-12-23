@@ -269,8 +269,8 @@ pub struct ModelProviderRecord {
 | `laser_feedback` | 激光加工反馈 Jev 调参 | 顶层 `jev_enabled`（默认 `false`） | **Phase 2** | 云端支持官方 TypeSafe（`jev-*`）与 OpenRouter（`https://openrouter.ai:443` + `typesafe/jev-*`），保留本地 OneJev/Laya 通道，绝不借用自定义中转密钥 |
 | `voice_llm` | 内置语音对话大模型（兼供 NV19 长期记忆、后台模型与信息插件） | `voice.mode == "builtin"` | **Phase 4** | 支持流式对话与工具调用；保留 `models/http.rs:125–166` 对按量地址与 `sk-sp-` 套餐密钥混填的校验提示 |
 | `voice_vision` | 小智拍照看图（NV12） | `voice.builtin_vision.enabled`（默认 `false`） | **Phase 4** | 保留 `VisionSource::{Auto, Dedicated, DialogLlm}` 与独立字段 `builtin_vision.local_model` 语义，以及 `32×32` 真实合成图探针门禁 |
-| `voice_tts` | 云端语音合成（百炼原生 SSE 或 OpenAI `/audio/speech`） | `!local_tts_ready && !managed_clone` | **Phase 4** | 拦截纯对话网关（`chat_only_gateway_name`）并保留 `models/url.rs:249–267` 对 `token-plan.*` 与 `sk-sp-` 的拒绝；账本支持 `edge_tts`、`doubao_ws` 与 `gpt_sovits` |
-| `voice_asr` | 云端语音识别（OpenAI `/audio/transcriptions`） | `!local_asr_ready` | **Phase 4** | 同上，拦截无语音端点网关；豆包流式 WS 绑定 `doubao_ws`，本地识别保持原通道 |
+| `voice_tts` | 云端语音合成（百炼原生 SSE 或 OpenAI `/audio/speech`） | `!local_tts_ready && !managed_clone` | **Phase 4** | 拦截纯对话网关（`chat_only_gateway_name`）并保留 `models/url.rs:249–267` 对 `token-plan.*` 与 `sk-sp-` 的拒绝；账本支持 `edge_tts`、`doubao_ws`、`gpt_sovits` 与 `fish_audio` |
+| `voice_asr` | 云端语音识别（OpenAI `/audio/transcriptions`） | `!local_asr_ready` | **Phase 4** | 同上，拦截无语音端点网关；豆包流式 WS 绑定 `doubao_ws`，Deepgram 流式 WS 绑定 `deepgram`，本地识别保持原通道 |
 | `voice_jev` | 内置语音 Jev 路由与低价值筛选 | `voice.builtin_local.jev_filter_enabled`（默认 `false`） | **Phase 4** | 允许官方 OpenRouter、官方 TypeSafe、本机回环网关或本地 OneJev/Laya |
 
 ```rust

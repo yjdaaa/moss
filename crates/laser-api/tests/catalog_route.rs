@@ -315,14 +315,16 @@ fn catalog_route_returns_full_snapshot_for_desktop_loopback() {
         "doubao_asr_ws",
         "doubao_tts_ws",
         "edge_tts",
+        "deepgram_asr_ws",
+        "fish_tts",
         "local_engine",
         "decide_openrouter",
         "decide_systemone",
     ]
     .into_iter()
     .collect();
-    assert_eq!(wires.len(), 14, "must expose all 14 WireKind entries");
-    assert_eq!(wires, expected_wires, "wires set must match 14 WireKind");
+    assert_eq!(wires.len(), 16, "must expose all 16 WireKind entries");
+    assert_eq!(wires, expected_wires, "wires set must match 16 WireKind");
     assert!(
         !wires.contains("doubao_openspeech_ws"),
         "legacy merged doubao_openspeech_ws must be split into doubao_asr_ws and doubao_tts_ws"

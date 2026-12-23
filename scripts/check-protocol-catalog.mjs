@@ -84,6 +84,8 @@ export const RUST_PROTOCOL_TO_WIRE = Object.freeze({
   DoubaoWs: "doubao_ws",
   EdgeTts: "edge_tts",
   GptSovits: "gpt_sovits",
+  Deepgram: "deepgram",
+  FishAudio: "fish_audio",
 });
 
 /** 协议族 → 唯一合法鉴权头方案映射（严禁任一厂商条目偏离协议族唯一鉴权头或留空）。 */
@@ -97,10 +99,13 @@ export const PROTOCOL_TO_AUTH_SCHEME = Object.freeze({
   doubao_ws: "doubao_api_key_or_pair",
   edge_tts: "none",
   gpt_sovits: "authorization_bearer",
+  deepgram: "authorization_token",
+  fish_audio: "authorization_bearer",
 });
 
 const RUST_AUTH_SCHEME_TO_WIRE = Object.freeze({
   AuthorizationBearer: "authorization_bearer",
+  AuthorizationToken: "authorization_token",
   XGoogApiKey: "x_goog_api_key",
   DoubaoApiKeyOrPair: "doubao_api_key_or_pair",
   None: "none",

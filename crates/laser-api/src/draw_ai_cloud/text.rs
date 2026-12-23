@@ -429,7 +429,9 @@ async fn run_single_draw_text_target(
         },
         ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => ChatTextAttemptOutcome {
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => ChatTextAttemptOutcome {
             result: Err(DrawAiError::new(
                 DrawAiErrorCode::InvalidSettings,
                 "专用语音协议仅用于内置语音识别或合成槽位，不支持画板文本或指令解析",
@@ -545,7 +547,9 @@ pub(crate) fn draw_text_probe_request_url(
         ProviderProtocolFamily::TypeSafe
         | ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => Err("当前协议不支持画板文本测模型".into()),
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => Err("当前协议不支持画板文本测模型".into()),
     }
 }
 
@@ -691,7 +695,9 @@ pub(crate) async fn probe_draw_text_model(
         ProviderProtocolFamily::TypeSafe
         | ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => Err(DrawAiError::new(
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => Err(DrawAiError::new(
             DrawAiErrorCode::InvalidSettings,
             "当前协议不支持画板文本测模型",
         )),

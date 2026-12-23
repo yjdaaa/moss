@@ -1,7 +1,7 @@
 //! 运行时协议准入与 Jev 解析黄金基线快照测试（已接入 `moss_ai_protocol::catalog` 唯一真源，收口 C4 / C5）。
 //!
 //! 锁定终局协议架构下的精确不变量：
-//! - 完整 **9 协议 × 8 槽位 = 72 格** `set_slot_binding` 准入矩阵（`voice_jev` 仅允许 `OpenRouter` / `TypeSafe` / `LocalGateway`，`voice_tts` / `voice_asr` 按协议族拒 `OpenRouter`，新增 `DoubaoWs` 仅 `VoiceAsr`/`VoiceTts`、`EdgeTts` 与 `GptSovits` 仅 `VoiceTts`）；
+//! - 完整 **11 协议 × 8 槽位 = 88 格** `set_slot_binding` 准入矩阵（`voice_jev` 仅允许 `OpenRouter` / `TypeSafe` / `LocalGateway`，`voice_tts` / `voice_asr` 按协议族拒 `OpenRouter`，新增 `DoubaoWs` 仅 `VoiceAsr`/`VoiceTts`、`EdgeTts` / `GptSovits` / `FishAudio` 仅 `VoiceTts`、`Deepgram` 仅 `VoiceAsr`）；
 //! - 协议/URL/密钥/模型/`prompt_text` 细粒度门禁（纯对话网关拒 TTS/ASR、百炼禁 ASR、Token Plan 与 `sk-sp-` 禁图/音频、
 //!   TypeSafe 与 OpenRouter 官方源站与模型前缀、单层备用槽门禁、`prompt_text` 仅允许 `VoiceTts + GptSovits`）；
 //! - `resolve_jev_feedback_config_with_ports` 覆盖全部 5 种 `JevFeedbackSource` 变体、
@@ -98,17 +98,17 @@ fn default_provider_input(
 }
 
 #[test]
-fn set_slot_binding_9x8_72_cell_admission_matrix_golden_snapshot() {
+fn set_slot_binding_11x8_88_cell_admission_matrix_golden_snapshot() {
     use ModelSlotKind::{
         DrawImage, DrawText, LaserFeedback, VoiceAsr, VoiceJev, VoiceLlm, VoiceTts, VoiceVision,
     };
     use ProviderProtocolFamily::{
-        DashScope, DoubaoWs, EdgeTts, GeminiNative, GptSovits, LocalGateway, OpenAiCompat,
-        OpenRouter, TypeSafe,
+        DashScope, Deepgram, DoubaoWs, EdgeTts, FishAudio, GeminiNative, GptSovits, LocalGateway,
+        OpenAiCompat, OpenRouter, TypeSafe,
     };
     use SlotAdmission::{Allow, Reject};
 
-    const ALL_PROTOCOLS: [ProviderProtocolFamily; 9] = [
+    const ALL_PROTOCOLS: [ProviderProtocolFamily; 11] = [
         OpenRouter,
         TypeSafe,
         OpenAiCompat,
@@ -118,9 +118,11 @@ fn set_slot_binding_9x8_72_cell_admission_matrix_golden_snapshot() {
         DoubaoWs,
         EdgeTts,
         GptSovits,
+        Deepgram,
+        FishAudio,
     ];
 
-    const MATRIX: [MatrixCell; 72] = [
+    const MATRIX: [MatrixCell; 88] = [
         // 1) OpenRouter（https://openrouter.ai/api/v1）
         MatrixCell {
             protocol: OpenRouter,
@@ -679,9 +681,149 @@ fn set_slot_binding_9x8_72_cell_admission_matrix_golden_snapshot() {
                 msg_contains: "自建声音克隆协议（gpt_sovits）仅支持语音合成槽位",
             },
         },
+        // 10) Deepgram —— 仅允许 voice_asr
+        MatrixCell {
+            protocol: Deepgram,
+            slot: DrawImage,
+            model_id: "nova-2",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Deepgram 仅支持语音识别槽位",
+            },
+        },
+        MatrixCell {
+            protocol: Deepgram,
+            slot: DrawText,
+            model_id: "nova-2",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Deepgram 仅支持语音识别槽位",
+            },
+        },
+        MatrixCell {
+            protocol: Deepgram,
+            slot: LaserFeedback,
+            model_id: "nova-2",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Deepgram 仅支持语音识别槽位",
+            },
+        },
+        MatrixCell {
+            protocol: Deepgram,
+            slot: VoiceLlm,
+            model_id: "nova-2",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Deepgram 仅支持语音识别槽位",
+            },
+        },
+        MatrixCell {
+            protocol: Deepgram,
+            slot: VoiceVision,
+            model_id: "nova-2",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Deepgram 仅支持语音识别槽位",
+            },
+        },
+        MatrixCell {
+            protocol: Deepgram,
+            slot: VoiceTts,
+            model_id: "nova-2",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Deepgram 仅支持语音识别槽位",
+            },
+        },
+        MatrixCell {
+            protocol: Deepgram,
+            slot: VoiceAsr,
+            model_id: "nova-2",
+            expected: Allow,
+        },
+        MatrixCell {
+            protocol: Deepgram,
+            slot: VoiceJev,
+            model_id: "nova-2",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Deepgram 仅支持语音识别槽位",
+            },
+        },
+        // 11) FishAudio —— 仅允许 voice_tts
+        MatrixCell {
+            protocol: FishAudio,
+            slot: DrawImage,
+            model_id: "s3-pro-free",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Fish Audio 仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: FishAudio,
+            slot: DrawText,
+            model_id: "s3-pro-free",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Fish Audio 仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: FishAudio,
+            slot: LaserFeedback,
+            model_id: "s3-pro-free",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Fish Audio 仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: FishAudio,
+            slot: VoiceLlm,
+            model_id: "s3-pro-free",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Fish Audio 仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: FishAudio,
+            slot: VoiceVision,
+            model_id: "s3-pro-free",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Fish Audio 仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: FishAudio,
+            slot: VoiceTts,
+            model_id: "s3-pro-free",
+            expected: Allow,
+        },
+        MatrixCell {
+            protocol: FishAudio,
+            slot: VoiceAsr,
+            model_id: "s3-pro-free",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Fish Audio 仅支持语音合成槽位",
+            },
+        },
+        MatrixCell {
+            protocol: FishAudio,
+            slot: VoiceJev,
+            model_id: "s3-pro-free",
+            expected: Reject {
+                error_code: "invalid_input",
+                msg_contains: "Fish Audio 仅支持语音合成槽位",
+            },
+        },
     ];
 
-    // 验证矩阵严格覆盖全部 9 × 8 = 72 格且无遗漏、无重复
+    // 验证矩阵严格覆盖全部 11 × 8 = 88 格且无遗漏、无重复
     for protocol in ALL_PROTOCOLS {
         for slot in ALL_SLOT_KINDS {
             let matches = MATRIX
@@ -690,7 +832,7 @@ fn set_slot_binding_9x8_72_cell_admission_matrix_golden_snapshot() {
                 .count();
             assert_eq!(
                 matches, 1,
-                "72 格矩阵中 ({protocol:?}, {slot:?}) 必须出现且仅出现 1 次"
+                "88 格矩阵中 ({protocol:?}, {slot:?}) 必须出现且仅出现 1 次"
             );
         }
     }
@@ -757,9 +899,9 @@ fn set_slot_binding_9x8_72_cell_admission_matrix_golden_snapshot() {
         }
     }
 
-    assert_eq!(allowed_count, 33);
-    assert_eq!(rejected_count, 39);
-    assert_eq!(allowed_count + rejected_count, 72);
+    assert_eq!(allowed_count, 35);
+    assert_eq!(rejected_count, 53);
+    assert_eq!(allowed_count + rejected_count, 88);
 }
 
 #[test]

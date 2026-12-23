@@ -188,7 +188,7 @@ impl<'a> Session<'a> {
                         }
                         Ok(())
                     } else {
-                        self.end_turn(true).await
+                        self.end_turn(socket, true).await
                     };
                 }
             }

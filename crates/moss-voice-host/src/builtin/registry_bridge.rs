@@ -203,10 +203,13 @@ pub(crate) fn default_registry_tts_voice(protocol: ProviderProtocolFamily) -> &'
         ProviderProtocolFamily::DashScope => "Cherry",
         ProviderProtocolFamily::EdgeTts => moss_voice_providers::edge::DEFAULT_TTS_VOICE,
         ProviderProtocolFamily::DoubaoWs | ProviderProtocolFamily::GptSovits => "",
+        // 留空时用模型自带的默认音色
+        ProviderProtocolFamily::FishAudio => "",
         ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => "alloy",
         ProviderProtocolFamily::OpenRouter
         | ProviderProtocolFamily::TypeSafe
-        | ProviderProtocolFamily::GeminiNative => "",
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::Deepgram => "",
     }
 }
 
@@ -256,7 +259,9 @@ fn registry_tts_extras_ready(
         | ProviderProtocolFamily::LocalGateway
         | ProviderProtocolFamily::OpenRouter
         | ProviderProtocolFamily::TypeSafe
-        | ProviderProtocolFamily::GeminiNative => Ok(()),
+        | ProviderProtocolFamily::GeminiNative
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => Ok(()),
     }
 }
 
@@ -448,6 +453,25 @@ impl BuiltinVoice {
                             target.model_id,
                         )))
                     }
+                    ProviderProtocolFamily::Deepgram => {
+                        let deepgram = Arc::new(
+                            DeepgramAsr::new(
+                                &target.outbound.effective_url,
+                                api_key,
+                                &target.model_id,
+                                hotwords,
+                            )
+                            .map_err(invalid)?,
+                        );
+                        let streaming: Arc<dyn StreamingAsr> = deepgram.clone();
+                        Ok(Some((
+                            deepgram,
+                            Some(streaming),
+                            diag_label,
+                            display_label,
+                            target.model_id,
+                        )))
+                    }
                     ProviderProtocolFamily::OpenAiCompat | ProviderProtocolFamily::LocalGateway => {
                         let asr = Arc::new(
                             OpenAiAsr::new(
@@ -472,7 +496,8 @@ impl BuiltinVoice {
                     | ProviderProtocolFamily::DashScope
                     | ProviderProtocolFamily::GeminiNative
                     | ProviderProtocolFamily::EdgeTts
-                    | ProviderProtocolFamily::GptSovits => Err(CenterError::new(
+                    | ProviderProtocolFamily::GptSovits
+                    | ProviderProtocolFamily::FishAudio => Err(CenterError::new(
                         "builtin_models_invalid",
                         400,
                         format!(
@@ -556,6 +581,19 @@ impl BuiltinVoice {
                         ),
                         true,
                     ),
+                    ProviderProtocolFamily::FishAudio => (
+                        Arc::new(
+                            FishTts::new(
+                                &target.outbound.effective_url,
+                                api_key,
+                                &target.model_id,
+                                &voice,
+                                speed,
+                            )
+                            .map_err(invalid)?,
+                        ),
+                        true,
+                    ),
                     ProviderProtocolFamily::EdgeTts => (
                         Arc::new(
                             EdgeTts::new(&target.outbound.effective_url, &voice, speed)
@@ -602,7 +640,8 @@ impl BuiltinVoice {
                     }
                     ProviderProtocolFamily::OpenRouter
                     | ProviderProtocolFamily::TypeSafe
-                    | ProviderProtocolFamily::GeminiNative => {
+                    | ProviderProtocolFamily::GeminiNative
+                    | ProviderProtocolFamily::Deepgram => {
                         return Err(CenterError::new(
                             "builtin_models_invalid",
                             400,

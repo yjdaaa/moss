@@ -269,6 +269,7 @@ impl Conversation {
             persona: None,
             process_trace: None,
             cache: Mutex::new(Vec::new()),
+            speech_store: None,
             cache_epoch: std::sync::atomic::AtomicU64::new(0),
             wait_cue_style: std::sync::atomic::AtomicU8::new(initial_wait_style.to_u8()),
             downlink_sample_rate: std::sync::atomic::AtomicU32::new(24_000),
@@ -646,7 +647,21 @@ impl Conversation {
         // 备用合成出的音色和主合成不同，只用这一次、不进缓存（n114）：启动预热时云端还连不上，
         // 否则固定话术会一直是本地音色，直到重启
         let spoken = apply_tts_readings(text, &self.settings.tts_readings);
-        let (pcm, fallback_primary_err) = match bundle.tts.synthesize(&spoken).await {
+        // 只有固定话术清单里的句子落盘，对话内容绝不写入磁盘
+        let stored = self
+            .speech_store
+            .as_ref()
+            .zip(bundle.tts.voice_identity())
+            .filter(|_| self.fixed_phrases().iter().any(|phrase| phrase == text));
+        let from_disk = stored
+            .as_ref()
+            .and_then(|(store, voice)| store.load(voice, &spoken));
+        let saved = from_disk.is_some();
+        let synthesized = match from_disk {
+            Some(pcm) => Ok(pcm),
+            None => bundle.tts.synthesize(&spoken).await,
+        };
+        let (pcm, fallback_primary_err) = match synthesized {
             Ok(pcm) => (pcm, None),
             Err(primary_err) => {
                 if let Some(fallback) = &bundle.fallback_tts {
@@ -660,6 +675,15 @@ impl Conversation {
                 }
             }
         };
+        // 落盘的是合成原声，和刚合成的走同一套后处理
+        if let Some((store, voice)) = &stored
+            && !saved
+            && fallback_primary_err.is_none()
+            && let Err(error) = store.save(voice, &spoken, &pcm)
+        {
+            // 磁盘满或目录不可写：这次照常播放，下次启动会重新合成
+            laser_runtime::app_log::warn("moss-voice", format!("固定话术缓存写入失败：{error}"));
+        }
         let pcm = Self::postprocess_fixed_pcm(pcm);
         if fallback_primary_err.is_none()
             && is_current_generation()
@@ -707,6 +731,7 @@ impl Conversation {
         }
         push_unique(STOP_OK_SPEECH);
         push_unique(STOP_ERR_SPEECH);
+        push_unique(TTS_FAILED_SPEECH);
         push_unique(crate::tools::APPROVAL_SPEECH);
         push_unique(crate::tools::SUBMITTED_APPROVAL_SPEECH);
         for phrase in SLOW_QUERY_FILLER {

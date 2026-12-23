@@ -316,6 +316,8 @@ fn n158_all_tts_sentences_failing_marks_tts_failed_and_skips_history_and_memory(
         },
     );
 
+    // n246：没出声的一轮随后给出屏幕提示
+    assert_eq!(read_json(&mut device)["type"], "alert");
     speak_manual(&mut device, 1, 600);
     let third_items = texts(&collect_items(&mut device));
     assert_eq!(
@@ -3130,6 +3132,9 @@ fn n172_fast_repeat_replays_completed_or_interrupted_answer_without_llm_or_marke
             "tts:stop"
         ]
     );
+    let alert = read_json(&mut device);
+    assert_eq!(alert["type"], "alert");
+    assert_eq!(alert["message"], "这句合成失败。");
     assert_eq!(llm.seen.lock().unwrap().len(), 3);
 
     speak_manual(&mut device, 1, 600);

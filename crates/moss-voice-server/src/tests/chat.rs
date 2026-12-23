@@ -23,6 +23,7 @@ mod guide;
 mod interrupt;
 mod jev;
 mod jev_eval;
+mod live_cloud;
 mod local;
 mod mqtt;
 mod music;
@@ -36,6 +37,7 @@ mod shortcut;
 mod simulated_inject;
 mod streaming;
 mod trace;
+mod tts_failure;
 mod turns;
 
 #[derive(Default)]

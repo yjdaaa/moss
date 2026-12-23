@@ -729,6 +729,8 @@ fn display_name_for_candidate(
         ProviderProtocolFamily::DoubaoWs => "豆包流式",
         ProviderProtocolFamily::EdgeTts => "微软 Edge 朗读",
         ProviderProtocolFamily::GptSovits => "自建声音克隆",
+        ProviderProtocolFamily::Deepgram => "Deepgram",
+        ProviderProtocolFamily::FishAudio => "Fish Audio",
     };
     let host = scope
         .canonical_origin

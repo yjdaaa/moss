@@ -35,6 +35,7 @@ mod gate;
 mod phrases;
 mod prompt;
 mod service;
+mod speech_store;
 mod tool_api;
 mod trace;
 mod turn_answer;
@@ -52,6 +53,7 @@ pub use gate::*;
 pub use phrases::*;
 pub use prompt::*;
 pub use service::*;
+pub use speech_store::SpeechStore;
 pub use tool_api::*;
 pub(crate) use trace::*;
 pub use turn_spawn::*;
@@ -77,6 +79,8 @@ pub struct Conversation {
     pub process_trace: Option<laser_runtime::ProcessTrace>,
     /// 固定话术（唤醒回应、再见）的合成结果缓存
     cache: Mutex<Vec<(String, Pcm)>>,
+    /// 固定话术的落盘缓存；宿主不接入时为空，只用内存缓存
+    pub speech_store: Option<SpeechStore>,
     /// 缓存代次：热更换合成音色时递增，防止旧声线的在途预合成写回缓存
     cache_epoch: std::sync::atomic::AtomicU64,
     /// n162 / n178 等待提示方式热开关（`tone` / `voice` / `off`，立即生效，无需重启服务）

@@ -8,8 +8,10 @@ use laser_runtime::provider_registry::{
 };
 use moss_ai_protocol::registry::{ModelSlotKind, ProviderProtocolFamily, SlotExtras};
 use moss_voice_providers::dashscope::DashscopeTts;
+use moss_voice_providers::deepgram::DeepgramAsr;
 use moss_voice_providers::doubao::{DoubaoAsr, DoubaoTts};
 use moss_voice_providers::edge::EdgeTts;
+use moss_voice_providers::fish::FishTts;
 use moss_voice_providers::gpt_sovits::GptSovitsTts;
 use moss_voice_providers::openai::{OpenAiAsr, OpenAiTts};
 use moss_voice_providers::vision::{OpenAiVision, VisionFailure};
@@ -176,6 +178,17 @@ async fn probe_asr(
             )
             .await?;
         }
+        // Deepgram 走单次 WebSocket，没有 reqwest 自动重试。
+        ProviderProtocolFamily::Deepgram => {
+            let asr = DeepgramAsr::new(&request.effective_url, &api_key, &request.model_id, &[])
+                .map_err(|err| from_provider(err, &api_key))?;
+            within(
+                request.timeout,
+                &api_key,
+                asr.transcribe(&pcm.samples, pcm.sample_rate),
+            )
+            .await?;
+        }
         _ => return Err(VoiceSlotProbeError::failed("这个协议不能做语音识别测试")),
     }
     Ok(VoiceSlotProbeResult {
@@ -255,6 +268,17 @@ async fn probe_tts(
                 &prompt,
                 speed,
                 request.timeout,
+            )
+            .map_err(|err| from_provider(err, &api_key))?;
+            within(request.timeout, &api_key, tts.synthesize("你好")).await?
+        }
+        ProviderProtocolFamily::FishAudio => {
+            let tts = FishTts::new(
+                &request.effective_url,
+                &api_key,
+                &request.model_id,
+                &voice,
+                speed,
             )
             .map_err(|err| from_provider(err, &api_key))?;
             within(request.timeout, &api_key, tts.synthesize("你好")).await?
@@ -671,6 +695,34 @@ mod tests {
                 .starts_with("data:audio/wav;base64,")
         );
         assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn fish_audio_probe_returns_playable_audio_and_blocks_unknown_model_without_request() {
+        let (base, hits) = spawn_http("HTTP/1.1 200 OK", "audio/pcm", vec![1, 0, 2, 0]);
+        let mut fish = request(
+            ModelSlotKind::VoiceTts,
+            &format!("{base}/v1/tts"),
+            "s3-pro-free",
+        );
+        fish.protocol = ProviderProtocolFamily::FishAudio;
+        let hit = run(fish).expect("fish");
+        assert!(
+            hit.audio_data_url
+                .unwrap()
+                .starts_with("data:audio/wav;base64,")
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let (base, hits) = spawn_http("HTTP/1.1 200 OK", "audio/pcm", vec![1, 0]);
+        let mut fish = request(
+            ModelSlotKind::VoiceTts,
+            &format!("{base}/v1/tts"),
+            "s3-pro-fre",
+        );
+        fish.protocol = ProviderProtocolFamily::FishAudio;
+        assert!(run(fish).expect_err("未知模型").message.contains("扣费"));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
 
     #[test]

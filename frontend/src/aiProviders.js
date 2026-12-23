@@ -102,10 +102,30 @@ export const AI_PROVIDER_PROTOCOLS = Object.freeze([
     usesStaticPresetModels: true,
     keyPlaceholder: "免密可留空；如服务端开启鉴权再填 Token",
   },
+  {
+    id: "deepgram",
+    label: "Deepgram 语音识别",
+    shortLabel: "Deepgram",
+    defaultBaseUrl: "wss://api.deepgram.com/v1/listen",
+    allowsOptionalKey: false,
+    supportsHttpTest: false,
+    usesStaticPresetModels: true,
+    keyPlaceholder: "输入 Deepgram API Key",
+  },
+  {
+    id: "fish_audio",
+    label: "Fish Audio 语音合成",
+    shortLabel: "Fish Audio",
+    defaultBaseUrl: "https://api.fish.audio",
+    allowsOptionalKey: false,
+    supportsHttpTest: false,
+    usesStaticPresetModels: true,
+    keyPlaceholder: "输入 Fish Audio API Key",
+  },
 ]);
 
 export function protocolSupportsHttpTest(protocol) {
-  return protocol !== "doubao_ws" && protocol !== "edge_tts" && protocol !== "gpt_sovits";
+  return !protocolUsesStaticModelPresets(protocol);
 }
 
 const SLOT_MODEL_PROBE_IDS = new Set([
@@ -129,6 +149,8 @@ export function protocolUsesStaticModelPresets(protocol) {
     protocol === "doubao_ws"
     || protocol === "edge_tts"
     || protocol === "gpt_sovits"
+    || protocol === "deepgram"
+    || protocol === "fish_audio"
   );
 }
 
@@ -247,6 +269,18 @@ export const EDGE_TTS_BUILTIN_MODELS = Object.freeze([
   { id: "edge-tts", display_name: "微软 Edge 在线朗读（免密钥）", detected_capabilities: ["tts"], capability_overrides: null },
 ]);
 
+export const DEEPGRAM_BUILTIN_MODELS = Object.freeze([
+  { id: "nova-2", display_name: "Nova-2（中文流式识别）", detected_capabilities: ["asr"], capability_overrides: null },
+  { id: "nova-3", display_name: "Nova-3（中文流式识别，支持热词）", detected_capabilities: ["asr"], capability_overrides: null },
+]);
+
+export const FISH_AUDIO_BUILTIN_MODELS = Object.freeze([
+  { id: "s3-pro-free", display_name: "S3 Pro 免费版", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "s3-pro", display_name: "S3 Pro（付费）", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "s2.1-pro-free", display_name: "S2.1 Pro 免费版", detected_capabilities: ["tts"], capability_overrides: null },
+  { id: "s2.1-pro", display_name: "S2.1 Pro（付费）", detected_capabilities: ["tts"], capability_overrides: null },
+]);
+
 export const GPT_SOVITS_BUILTIN_MODELS = Object.freeze([
   { id: "gpt-sovits", display_name: "GPT-SoVITS api_v2.py（自建流式克隆）", detected_capabilities: ["tts"], capability_overrides: null },
   { id: "indextts", display_name: "IndexTTS / IndexTTS2（自建流式克隆）", detected_capabilities: ["tts"], capability_overrides: null },
@@ -361,9 +395,9 @@ export function allowedProtocolsForSlot(slotId, catalog = null) {
     case "voice_jev":
       return ["openrouter", "typesafe", "local_gateway"];
     case "voice_tts":
-      return ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits"];
+      return ["dashscope", "openai_compat", "local_gateway", "doubao_ws", "edge_tts", "gpt_sovits", "fish_audio"];
     case "voice_asr":
-      return ["openai_compat", "local_gateway", "doubao_ws"];
+      return ["openai_compat", "local_gateway", "doubao_ws", "deepgram"];
     case "voice_llm":
     case "voice_vision":
       return ["openrouter", "dashscope", "openai_compat", "local_gateway"];
@@ -1280,10 +1314,13 @@ function mergeSlotModelsForProvider(slotId, provider) {
     appendPresets = OPENROUTER_BUILTIN_JEV_MODELS;
   } else if (slotId === "voice_asr" && provider?.protocol === "doubao_ws") {
     appendPresets = DOUBAO_BUILTIN_ASR_MODELS;
+  } else if (slotId === "voice_asr" && provider?.protocol === "deepgram") {
+    appendPresets = DEEPGRAM_BUILTIN_MODELS;
   } else if (slotId === "voice_tts") {
     if (provider?.protocol === "doubao_ws") appendPresets = DOUBAO_BUILTIN_TTS_MODELS;
     else if (provider?.protocol === "edge_tts") appendPresets = EDGE_TTS_BUILTIN_MODELS;
     else if (provider?.protocol === "gpt_sovits") appendPresets = GPT_SOVITS_BUILTIN_MODELS;
+    else if (provider?.protocol === "fish_audio") appendPresets = FISH_AUDIO_BUILTIN_MODELS;
   }
 
   for (const m of baseModels) {
@@ -1466,6 +1503,10 @@ export function resolveProviderVendorId(provider, catalog = null) {
       return "edge_tts";
     case "gpt_sovits":
       return "gpt_sovits";
+    case "deepgram":
+      return "deepgram";
+    case "fish_audio":
+      return "fish_audio";
     case "local_gateway":
       return provider.gateway_preset || "custom_loopback";
     case "openai_compat":

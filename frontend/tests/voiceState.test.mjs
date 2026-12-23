@@ -2496,6 +2496,13 @@ test("n132 全站语音能力门禁：千问克隆/系统音色、快速回答�
     isAsrHotwordsSupported({ asr: false }, { registry_bindings: { voice_asr: bound("volc.bigasr", "doubao_ws") } }),
     true,
   );
+  for (const [model, supported] of [["nova-3", true], ["nova-2", false]]) {
+    assert.equal(
+      isAsrHotwordsSupported({ asr: false }, { registry_bindings: { voice_asr: bound(model, "deepgram") } }),
+      supported,
+      model,
+    );
+  }
 
   // 4. Jev 半截话不抢话门禁：9B 与 CPU 下的 4B 隐藏
   assert.equal(isJevUnfinishedHoldSupported({ jev_model: "typesafe/jev-1.14" }, {}), true);

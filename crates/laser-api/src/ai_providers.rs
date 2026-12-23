@@ -273,6 +273,12 @@ fn provider_test_endpoint(
         ProviderProtocolFamily::GptSovits => Err(ProviderTestEndpointError::Unsupported(
             "自建克隆（GPT-SoVITS / IndexTTS）无免付费健康检查端点，不支持通用 HTTP 测试连接，请在语音设置中试听验证",
         )),
+        ProviderProtocolFamily::Deepgram => Err(ProviderTestEndpointError::Unsupported(
+            "Deepgram 请在「语音识别」里点「测试模型」验证：会发 1 秒测试音频，费用极少",
+        )),
+        ProviderProtocolFamily::FishAudio => Err(ProviderTestEndpointError::Unsupported(
+            "Fish Audio 请在「语音合成」里点「测试模型」试听验证：会合成“你好”两个字",
+        )),
     }
 }
 
@@ -304,7 +310,9 @@ fn provider_models_base(protocol: ProviderProtocolFamily, base_url: &str) -> Str
         | ProviderProtocolFamily::LocalGateway
         | ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => trimmed.to_owned(),
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => trimmed.to_owned(),
     }
 }
 
@@ -1361,7 +1369,9 @@ impl ApiService {
                     let res = match protocol {
                         ProviderProtocolFamily::DoubaoWs
                         | ProviderProtocolFamily::EdgeTts
-                        | ProviderProtocolFamily::GptSovits => {
+                        | ProviderProtocolFamily::GptSovits
+                        | ProviderProtocolFamily::Deepgram
+                        | ProviderProtocolFamily::FishAudio => {
                             Err((None, "当前协议不支持通用 HTTP 测试连接".to_owned()))
                         }
                         ProviderProtocolFamily::OpenRouter
@@ -2597,7 +2607,9 @@ impl ApiService {
             let probe_url = match record.protocol {
                 ProviderProtocolFamily::DoubaoWs
                 | ProviderProtocolFamily::EdgeTts
-                | ProviderProtocolFamily::GptSovits => record.base_url.clone(),
+                | ProviderProtocolFamily::GptSovits
+                | ProviderProtocolFamily::Deepgram
+                | ProviderProtocolFamily::FishAudio => record.base_url.clone(),
                 ProviderProtocolFamily::GeminiNative => format!(
                     "{}/v1beta/models",
                     provider_models_base(record.protocol, &record.base_url)
@@ -3787,7 +3799,9 @@ fn image_catalog_url(
         ProviderProtocolFamily::TypeSafe
         | ProviderProtocolFamily::DoubaoWs
         | ProviderProtocolFamily::EdgeTts
-        | ProviderProtocolFamily::GptSovits => Err("当前协议不支持生图模型列表检查".into()),
+        | ProviderProtocolFamily::GptSovits
+        | ProviderProtocolFamily::Deepgram
+        | ProviderProtocolFamily::FishAudio => Err("当前协议不支持生图模型列表检查".into()),
     }
 }
 
@@ -4276,6 +4290,14 @@ where
         ProviderProtocolFamily::GptSovits => {
             let _ = verify_hop(base_url)?;
             Ok((catalog_static_model_entries("gpt_sovits"), false))
+        }
+        ProviderProtocolFamily::Deepgram => {
+            let _ = verify_hop(base_url)?;
+            Ok((catalog_static_model_entries("deepgram"), false))
+        }
+        ProviderProtocolFamily::FishAudio => {
+            let _ = verify_hop(base_url)?;
+            Ok((catalog_static_model_entries("fish_audio"), false))
         }
         ProviderProtocolFamily::OpenRouter => {
             let or_deadline = (Instant::now() + OPENROUTER_REFRESH_BUDGET).min(total_deadline);

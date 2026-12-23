@@ -7,14 +7,17 @@
 //! - [`wav`]：WAV 编解码（识别上传、合成结果解析）；
 //! - [`local`]：本地模型辅助程序 `moss-voice-local` 的客户端（NV6：Silero 判停、SenseVoice 识别、Kokoro 合成）；
 //! - [`doubao`]：豆包（火山引擎）流式识别与双向流式合成（NV7，协议移植自 univoice `021113f`，MIT）；
+//! - [`deepgram`]：Deepgram 流式识别；[`fish`]：Fish Audio 流式合成（官方 HTTP 接口）；
 //! - [`resample`]：线性插值重采样（会话与豆包识别共用）。
 //!
 //! 错误信息只描述原因，**不含地址与密钥**（不使用 reqwest 的原始错误描述，它会带上完整地址）。
 
 pub mod audio_cpp;
 pub mod dashscope;
+pub mod deepgram;
 pub mod doubao;
 pub mod edge;
+pub mod fish;
 pub mod gpt_sovits;
 mod history;
 pub mod local;
@@ -438,6 +441,12 @@ pub trait Tts: Send + Sync {
         None
     }
 
+    /// 音色身份：同一身份念同一句话，声音应当相同，固定话术可以落盘复用。只由**按量计费的云端合成**提供；
+    /// 本机与自建服务合成不花钱、同名音色又常被换掉，返回 `None` 表示不落盘（默认）。
+    fn voice_identity(&self) -> Option<String> {
+        None
+    }
+
     /// 首句在逗号等非句末停顿处切分的最小可读字数（默认 6 字保证云端与整句合成首响；
     /// 本地自回归流式大模型如 Qwen3-TTS 首帧仅约 30～80ms，放宽至 16 字避免半句硬切造成上下半句音调跳变）。
     fn first_pause_min_chars(&self) -> usize {
@@ -449,6 +458,16 @@ pub trait Tts: Send + Sync {
     fn supports_startup_prewarm(&self) -> bool {
         true
     }
+}
+
+/// 云端合成的音色身份（见 [`Tts::voice_identity`]）；本机回环地址不提供。地址里不含密钥。
+pub(crate) fn cloud_voice_identity(
+    url: &str,
+    model: &str,
+    voice: &str,
+    speed: f32,
+) -> Option<String> {
+    (!openai::is_loopback_url(url)).then(|| format!("{url}\0{model}\0{voice}\0{speed}"))
 }
 
 /// 服务端返回的错误说明：截断，含地址或疑似密钥时不回显（服务端可能把请求内容带回来）。

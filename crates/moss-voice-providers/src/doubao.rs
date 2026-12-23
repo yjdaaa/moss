@@ -59,7 +59,7 @@ const PACKET_SAMPLES: usize = 1_600;
 /// 单条 WebSocket 消息上限
 const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// 连接参数。`Debug` 不输出密钥。
 #[derive(Clone)]
@@ -172,7 +172,7 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, ProviderError> {
 }
 
 /// 不使用 tungstenite 的原始描述（可能带上地址）；底层原因脱敏后放进技术细节。
-fn describe_connect_error(label: &str, error: tungstenite::Error) -> ProviderError {
+pub(crate) fn describe_connect_error(label: &str, error: tungstenite::Error) -> ProviderError {
     use crate::DiagCategory::{Auth, Config, Network, Quota};
     match error {
         tungstenite::Error::Http(response) => {
@@ -239,7 +239,7 @@ fn describe_connect_error(label: &str, error: tungstenite::Error) -> ProviderErr
 }
 
 /// 连接已建立后中途断开（发送或接收失败）。
-fn network_drop(label: &str, error: &tungstenite::Error) -> ProviderError {
+pub(crate) fn network_drop(label: &str, error: &tungstenite::Error) -> ProviderError {
     ProviderError::with_category(
         crate::DiagCategory::Network,
         format!("{label}连接中断：数据传到一半网络断了"),
@@ -271,7 +271,16 @@ async fn connect(config: &DoubaoConfig, label: &str) -> Result<Ws, ProviderError
         })?;
         headers.insert(name, value);
     }
-    let connector = if config.url.starts_with("wss://") {
+    open_ws(request, label, describe_connect_error).await
+}
+
+/// 建立 WebSocket 连接（豆包与 Deepgram 共用）；`describe` 把握手失败翻译成对应服务方的说明。
+pub(crate) async fn open_ws(
+    request: tungstenite::handshake::client::Request,
+    label: &str,
+    describe: fn(&str, tungstenite::Error) -> ProviderError,
+) -> Result<Ws, ProviderError> {
+    let connector = if request.uri().scheme_str() == Some("wss") {
         Some(Connector::Rustls(tls_config()?))
     } else {
         None
@@ -283,7 +292,7 @@ async fn connect(config: &DoubaoConfig, label: &str) -> Result<Ws, ProviderError
         tokio_tungstenite::connect_async_tls_with_config(request, Some(ws_config), true, connector);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
         Ok(Ok((ws, _))) => Ok(ws),
-        Ok(Err(error)) => Err(describe_connect_error(label, error)),
+        Ok(Err(error)) => Err(describe(label, error)),
         Err(_) => Err(ProviderError::with_category(
             crate::DiagCategory::Network,
             format!("{label}连接超时：10 秒内没连上服务器"),
@@ -339,7 +348,11 @@ fn full_request_with_hotwords(hotwords: &[String]) -> sauc::FullRequest {
     }
 }
 
-async fn send_binary<S>(write: &mut S, bytes: Vec<u8>, label: &str) -> Result<(), ProviderError>
+pub(crate) async fn send_binary<S>(
+    write: &mut S,
+    bytes: Vec<u8>,
+    label: &str,
+) -> Result<(), ProviderError>
 where
     S: futures_util::Sink<WsMessage, Error = tungstenite::Error> + Unpin,
 {
@@ -777,6 +790,15 @@ async fn next_message(ws: &mut Ws) -> Result<Message, ProviderError> {
 }
 
 impl Tts for DoubaoTts {
+    fn voice_identity(&self) -> Option<String> {
+        crate::cloud_voice_identity(
+            &self.config.url,
+            &self.config.resource_id,
+            &self.speaker,
+            self.speech_rate as f32,
+        )
+    }
+
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
         Box::pin(async move {
             let (chunks_tx, mut chunks_rx) = unbounded_channel();

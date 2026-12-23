@@ -117,6 +117,8 @@ const VENDOR_VISUAL_META = Object.freeze({
   typesafe: { hue: 260, Icon: ShieldAlert },
   doubao: { hue: 186, Icon: Mic },
   edge_tts: { hue: 200, Icon: Volume2 },
+  deepgram: { hue: 158, Icon: Mic },
+  fish_audio: { hue: 212, Icon: Volume2 },
   gpt_sovits: { hue: 168, Icon: Volume2 },
   ollama: { hue: 152, Icon: Cpu },
   magpie: { hue: 46, Icon: Plug },
@@ -141,6 +143,8 @@ const VENDOR_SEARCH_ALIASES = Object.freeze({
   typesafe: "jev 决策 官方直连",
   doubao: "volc openspeech 火山 豆包 语音",
   edge_tts: "microsoft 微软 免费 朗读",
+  deepgram: "asr nova 海外 识别",
+  fish_audio: "fishaudio tts 海外 朗读 合成",
   gpt_sovits: "indextts 克隆 自建",
   ollama: "local 本机 本地",
   magpie: "local 本机 聚合 网关",
@@ -2834,6 +2838,8 @@ export function InlineSlotConfigurator({
             ? "如 zh-CN-XiaoxiaoNeural"
             : boundProvider.protocol === "gpt_sovits"
               ? "服务端参考音频路径（IndexTTS 可填 default）"
+              : boundProvider.protocol === "fish_audio"
+                ? "Fish 音色 ID，留空用默认音色"
               : "默认 alloy";
       return (
         <div className="ai-inline-extras">

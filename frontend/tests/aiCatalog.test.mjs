@@ -31,6 +31,8 @@ function buildFullServerCatalogFixture() {
       "doubao_asr_ws",
       "doubao_tts_ws",
       "edge_tts",
+      "deepgram_asr_ws",
+      "fish_tts",
       "local_engine",
       "decide_openrouter",
       "decide_systemone",
@@ -343,6 +345,7 @@ test("槽位协议计算、单层备用判定、厂商反查槽位与默认地�
     "openai_compat",
     "local_gateway",
     "doubao_ws",
+    "deepgram",
   ]);
   assert.deepEqual(allowedProtocolsFromCatalog(catalog, "voice_tts"), [
     "dashscope",
@@ -351,6 +354,7 @@ test("槽位协议计算、单层备用判定、厂商反查槽位与默认地�
     "doubao_ws",
     "edge_tts",
     "gpt_sovits",
+    "fish_audio",
   ]);
   assert.deepEqual(allowedProtocolsFromCatalog(catalog, "laser_feedback"), ["openrouter", "typesafe", "local_gateway"]);
   assert.deepEqual(allowedProtocolsFromCatalog(catalog, "voice_jev"), ["openrouter", "typesafe", "local_gateway"]);
@@ -388,6 +392,19 @@ test("槽位协议计算、单层备用判定、厂商反查槽位与默认地�
   assert.ok(ttsVendorIds.includes("edge_tts"));
   assert.ok(ttsVendorIds.includes("gpt_sovits"));
   assert.ok(!ttsVendorIds.includes("openrouter"));
+
+  // Deepgram 只做识别、Fish Audio 只做合成；粘官方文档里的地址就能认出来
+  assert.ok(asrVendorIds.includes("deepgram") && !ttsVendorIds.includes("deepgram"));
+  assert.ok(ttsVendorIds.includes("fish_audio") && !asrVendorIds.includes("fish_audio"));
+  for (const [url, vendorId, baseUrl] of [
+    ["wss://api.deepgram.com/v1/listen", "deepgram", "wss://api.deepgram.com/v1/listen"],
+    ["https://api.deepgram.com/v1/listen", "deepgram", "wss://api.deepgram.com/v1/listen"],
+    ["https://api.fish.audio/v1/tts", "fish_audio", "https://api.fish.audio"],
+  ]) {
+    const matched = analyzePastedProviderUrl(catalog, url);
+    assert.equal(matched.vendor_id, vendorId, url);
+    assert.equal(matched.base_url, baseUrl, url);
+  }
 
   // pickVendorDefaultBaseUrl：多区域挑选与空区域兜底
   const dashscope = catalog.vendors.find((v) => v.id === "dashscope");

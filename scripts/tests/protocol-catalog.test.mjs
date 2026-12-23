@@ -284,11 +284,13 @@ test("checkProtocolCatalog 在临时工作区端到端拦截新增违规文件",
   }
 });
 
-test("目录 auth_scheme 唯一确定性：校验 9 协议 1:1 鉴权头映射、拦截悬空/错配/内置引擎越权与前后端漂移", () => {
+test("目录 auth_scheme 唯一确定性：校验 11 协议 1:1 鉴权头映射、拦截悬空/错配/内置引擎越权与前后端漂移", () => {
   assert.deepEqual(Object.keys(PROTOCOL_TO_AUTH_SCHEME).sort(), [
     "dashscope",
+    "deepgram",
     "doubao_ws",
     "edge_tts",
+    "fish_audio",
     "gemini_native",
     "gpt_sovits",
     "local_gateway",

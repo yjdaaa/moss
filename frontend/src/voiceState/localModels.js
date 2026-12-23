@@ -330,6 +330,8 @@ export function isAsrHotwordsSupported(localSettings, status = null) {
   const cloudAsr = status?.registry_bindings?.voice_asr;
   if (cloudAsr?.binding_mode === "registry_ref" && cloudAsr.valid && cloudAsr.protocol !== "doubao_ws") {
     const cloudModel = String(cloudAsr.model_id || "").trim();
+    // Deepgram 的热词（keyterm）只有 Nova-3 支持
+    if (cloudAsr.protocol === "deepgram") return cloudModel.startsWith("nova-3");
     if (/sensevoice|telespeech/i.test(cloudModel)) return false;
   }
   return true;

@@ -4,6 +4,8 @@ use super::*;
 pub const STOP_OK_SPEECH: &str = "已发送停止请求，请确认设备状态。";
 /// 语音急停快通道失败后的固定反馈话术
 pub const STOP_ERR_SPEECH: &str = "停止请求发送失败，请使用设备急停按钮并检查连接。";
+/// 回答一句都没合成出来时念的提示；只在早已缓存好时播放，绝不为它再发合成请求
+pub const TTS_FAILED_SPEECH: &str = "语音合成出错了，回答在屏幕上。";
 /// 慢速外部信息查询工具（天气/新闻/联网搜索/RAGFlow 知识库）触发时的过渡垫音组（n186 随机挑一句，同会话连续不重复）
 pub const SLOW_QUERY_FILLER: &[&str] = &[
     "稍等，正在查询。",

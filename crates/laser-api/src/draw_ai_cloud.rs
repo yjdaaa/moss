@@ -249,7 +249,9 @@ fn validate_image_dialect_for_protocol(
         (
             ProviderProtocolFamily::DoubaoWs
             | ProviderProtocolFamily::EdgeTts
-            | ProviderProtocolFamily::GptSovits,
+            | ProviderProtocolFamily::GptSovits
+            | ProviderProtocolFamily::Deepgram
+            | ProviderProtocolFamily::FishAudio,
             _,
         ) => Err("专用语音协议仅用于内置语音识别或合成槽位，不支持画板生图或改图".into()),
         (_, ImageApiDialect::Auto) => Ok(()),
@@ -691,7 +693,9 @@ impl ApiService {
                 (
                     ProviderProtocolFamily::DoubaoWs
                     | ProviderProtocolFamily::EdgeTts
-                    | ProviderProtocolFamily::GptSovits,
+                    | ProviderProtocolFamily::GptSovits
+                    | ProviderProtocolFamily::Deepgram
+                    | ProviderProtocolFamily::FishAudio,
                     _,
                 ) => Err(
                     laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
@@ -840,7 +844,9 @@ impl ApiService {
                         ),
                         ProviderProtocolFamily::DoubaoWs
                         | ProviderProtocolFamily::EdgeTts
-                        | ProviderProtocolFamily::GptSovits => Err(
+                        | ProviderProtocolFamily::GptSovits
+                        | ProviderProtocolFamily::Deepgram
+                        | ProviderProtocolFamily::FishAudio => Err(
                             laser_runtime::provider_registry::ProviderRegistryError::InvalidInput(
                                 "专用语音协议不支持画板文本备用槽位".into(),
                             ),

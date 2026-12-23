@@ -262,11 +262,13 @@ test("Phase 4：全部 8 槽开放绑定，仅 draw_text 与 voice_llm 支持单
     "doubao_ws",
     "edge_tts",
     "gpt_sovits",
+    "fish_audio",
   ]);
   assert.deepEqual(allowedProtocolsForSlot("voice_asr"), [
     "openai_compat",
     "local_gateway",
     "doubao_ws",
+    "deepgram",
   ]);
   assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "dashscope" }), false, "voice_asr 排除无 /audio/transcriptions 的百炼协议");
   assert.equal(isProviderAllowedForSlot("voice_asr", { protocol: "edge_tts" }), false);
@@ -593,7 +595,7 @@ test("aiRegistryStore 总管抽屉全局控制支持跨页定位服务商、直�
 
 test("第 5 批：allowedProtocolsForSlot / slotAllowsFallback 优先采用服务端目录并向后兼容静态回退，create/update 透传 vendor_id/region_id，清理与解绑严格限制请求字段", async () => {
   // 不传 catalog 时完全沿用静态回退表
-  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway", "doubao_ws"]);
+  assert.deepEqual(allowedProtocolsForSlot("voice_asr"), ["openai_compat", "local_gateway", "doubao_ws", "deepgram"]);
   assert.equal(slotAllowsFallback("draw_text"), true);
   assert.equal(slotAllowsFallback("voice_llm"), true);
   assert.equal(slotAllowsFallback("draw_image"), false);

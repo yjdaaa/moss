@@ -33,6 +33,12 @@ pub enum ProviderProtocolFamily {
     EdgeTts,
     #[serde(rename = "gpt_sovits")]
     GptSovits,
+    /// Deepgram 流式语音识别（仅 `voice_asr`）。
+    #[serde(rename = "deepgram")]
+    Deepgram,
+    /// Fish Audio 语音合成（仅 `voice_tts`）。
+    #[serde(rename = "fish_audio")]
+    FishAudio,
 }
 
 impl ProviderProtocolFamily {
@@ -47,6 +53,8 @@ impl ProviderProtocolFamily {
             Self::DoubaoWs => "doubao_ws",
             Self::EdgeTts => "edge_tts",
             Self::GptSovits => "gpt_sovits",
+            Self::Deepgram => "deepgram",
+            Self::FishAudio => "fish_audio",
         }
     }
 
@@ -56,12 +64,14 @@ impl ProviderProtocolFamily {
             Self::GeminiNative => AuthHeaderScheme::XGoogApiKey,
             Self::DoubaoWs => AuthHeaderScheme::DoubaoApiKeyOrPair,
             Self::EdgeTts => AuthHeaderScheme::None,
+            Self::Deepgram => AuthHeaderScheme::AuthorizationToken,
             Self::OpenRouter
             | Self::TypeSafe
             | Self::OpenAiCompat
             | Self::DashScope
             | Self::LocalGateway
-            | Self::GptSovits => AuthHeaderScheme::AuthorizationBearer,
+            | Self::GptSovits
+            | Self::FishAudio => AuthHeaderScheme::AuthorizationBearer,
         }
     }
 
@@ -82,6 +92,8 @@ impl ProviderProtocolFamily {
                 "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
             }
             Self::GptSovits => "http://127.0.0.1:9880",
+            Self::Deepgram => "wss://api.deepgram.com/v1/listen",
+            Self::FishAudio => "https://api.fish.audio",
         }
     }
 }
@@ -131,6 +143,9 @@ pub enum KeyRequirement {
 pub enum AuthHeaderScheme {
     #[serde(rename = "authorization_bearer")]
     AuthorizationBearer,
+    /// Deepgram 专用：`Authorization: Token <key>`（用 Bearer 会被判为临时令牌而返回 401）。
+    #[serde(rename = "authorization_token")]
+    AuthorizationToken,
     #[serde(rename = "x_goog_api_key")]
     XGoogApiKey,
     /// 豆包单框密钥方案：新版 API Key 走 `X-Api-Key`，旧版纯数字 `APPID:Token` 拆为互斥的 `X-Api-App-Key` + `X-Api-Access-Key`。

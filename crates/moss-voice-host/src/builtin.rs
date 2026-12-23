@@ -7,8 +7,10 @@ use moss_voice::settings::BuiltinLocal;
 use moss_voice::{CenterError, ProviderKind, Section, VoiceMode};
 use moss_voice_providers::audio_cpp::{AudioCppTts, AudioCppVoiceRef, AudioCppWorker};
 use moss_voice_providers::dashscope::DashscopeTts;
+use moss_voice_providers::deepgram::DeepgramAsr;
 use moss_voice_providers::doubao::{DoubaoAsr, DoubaoTts};
 use moss_voice_providers::edge::EdgeTts;
+use moss_voice_providers::fish::FishTts;
 use moss_voice_providers::gpt_sovits::GptSovitsTts;
 use moss_voice_providers::local::{
     AsrEngine, HELPER_FILE, LocalAsr, LocalHelper, LocalStreamingAsr, LocalTts, TtsEngine,

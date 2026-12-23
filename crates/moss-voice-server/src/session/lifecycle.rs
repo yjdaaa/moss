@@ -335,6 +335,7 @@ impl<'a> Session<'a> {
             device_mcp: None,
             mqtt: false,
             pending_goodbye: None,
+            tts_failure_alert: None,
             pending_fast_stop_pcm: None,
             recent_uplink_levels: VecDeque::new(),
             pending_speech_began_at_ms: None,

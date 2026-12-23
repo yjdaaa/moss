@@ -833,7 +833,9 @@ pub(crate) fn validate_and_normalize_slot_extras(
             (
                 ProviderProtocolFamily::DoubaoWs
                 | ProviderProtocolFamily::EdgeTts
-                | ProviderProtocolFamily::GptSovits,
+                | ProviderProtocolFamily::GptSovits
+                | ProviderProtocolFamily::Deepgram
+                | ProviderProtocolFamily::FishAudio,
                 _,
             ) => {
                 return Err(ProviderRegistryError::InvalidInput(

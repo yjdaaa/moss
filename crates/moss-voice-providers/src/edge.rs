@@ -375,6 +375,10 @@ impl EdgeTts {
 }
 
 impl Tts for EdgeTts {
+    fn voice_identity(&self) -> Option<String> {
+        crate::cloud_voice_identity(&self.url, "edge-tts", &self.voice, self.speed)
+    }
+
     fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
         Box::pin(async move {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

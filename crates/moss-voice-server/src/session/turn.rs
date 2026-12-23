@@ -55,6 +55,7 @@ impl<'a> Session<'a> {
             return;
         };
         self.screen.turn_scene = None;
+        self.tts_failure_alert = None;
         let can_stash_preview_hold = kind == TurnKind::Answer
             && !self.listen.listen_manual
             && matches!(&input, TurnInput::Utterance { .. });
@@ -545,6 +546,7 @@ impl<'a> Session<'a> {
             playback_stall_ms: 0,
             stop_skipped_reason: None,
             last_error: None,
+            last_error_category: DiagCategory::General,
             tts_fallback_sentences: 0,
             tts_fallback_model: None,
             tts_fallback_reasons: Vec::new(),
@@ -1431,6 +1433,7 @@ impl<'a> Session<'a> {
             TurnEvent::Failed(error) => {
                 if let Some(turn) = self.turn.as_mut() {
                     turn.last_error = Some(error.to_string());
+                    turn.last_error_category = error.category;
                 }
                 self.event(EventRecord::from_provider(
                     EventLevel::Error,
@@ -1525,7 +1528,7 @@ impl<'a> Session<'a> {
                     if early_start {
                         self.tts(socket, TtsState::Stop, None).await?;
                     }
-                    self.end_turn(early_start).await?;
+                    self.end_turn(socket, early_start).await?;
                     if !early_start && !silent && self.pending_goodbye.is_none() {
                         self.restore_ambient_after_silent_turn(socket).await?;
                     }
@@ -1540,7 +1543,11 @@ impl<'a> Session<'a> {
     }
 
     /// 一轮对话结束（音频已播完或没有音频）。返回 `Err` 表示结束会话。
-    pub(super) async fn end_turn(&mut self, played: bool) -> Result<(), String> {
+    pub(super) async fn end_turn(
+        &mut self,
+        socket: &mut crate::link::Link,
+        played: bool,
+    ) -> Result<(), String> {
         let turn_failed = self.turn.as_ref().is_some_and(|turn| turn.turn_failed);
         let tts_all_failed = self.turn.as_ref().is_some_and(|turn| {
             !turn_failed
@@ -1561,11 +1568,26 @@ impl<'a> Session<'a> {
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
+        // 刚播完“合成出错”提示音的那一轮：现在把留着的屏幕提示发出去
+        let deferred_alert = self.tts_failure_alert.take();
+        let is_failure_notice = deferred_alert.is_some();
+        // 计时提醒还会自动重试时先不打扰，最后一次仍失败才提示
+        let timer_will_retry = turn.is_timer_reminder && turn.tts_started_at.is_none();
+        let failure_alert = deferred_alert.or_else(|| {
+            (tts_all_failed && !turn.close && !timer_will_retry).then(|| {
+                tts_failure_alert(turn.last_error_category, &turn.debug_text_reply.concat())
+            })
+        });
         if matches!(turn.kind, TurnKind::Answer | TurnKind::Notice) {
             if turn.kind == TurnKind::Answer && !turn_failed {
                 self.listen.last_silenced_utterance = None;
             }
-            if played && !turn_failed && !turn.device_silent && !turn.spoken.is_empty() {
+            if played
+                && !turn_failed
+                && !is_failure_notice
+                && !turn.device_silent
+                && !turn.spoken.is_empty()
+            {
                 let reply = self.heard_reply_for(&turn);
                 let scope = turn.person_scope.clone().filter(|_| turn.person_verified);
                 self.last_repeatable_reply = heard::repeat_text(&reply).map(|t| (scope, t));
@@ -1735,6 +1757,32 @@ impl<'a> Session<'a> {
                 return Ok(());
             }
             return Err(reason);
+        }
+        if let Some(alert) = failure_alert {
+            let permitted = self.permission.load(std::sync::atomic::Ordering::Acquire);
+            let can_say = !is_failure_notice
+                && permitted
+                && turn.listen_after.is_none()
+                && self.conversation.as_ref().is_some_and(|conversation| {
+                    conversation
+                        .cached_speech_if_ready(TTS_FAILED_SPEECH)
+                        .is_some()
+                });
+            if can_say {
+                self.start_turn(
+                    TurnInput::Say {
+                        text: TTS_FAILED_SPEECH.into(),
+                        close: false,
+                    },
+                    TurnKind::Notice,
+                );
+                // 念提示时屏幕会换成提示文字，等念完再发，让回答留在屏幕上
+                self.tts_failure_alert = Some(alert);
+                return Ok(());
+            }
+            if permitted && !send_json(socket, &alert).await {
+                return Err("发送失败".into());
+            }
         }
         if let Some(manual) = turn.listen_after {
             self.start_listening(manual);
@@ -2211,5 +2259,26 @@ impl<'a> Session<'a> {
             }
             _ => Ok(()),
         }
+    }
+}
+
+/// 整轮一句都没合成出来时的屏幕提示：状态栏写短原因，正文保留回答原文（固件的提示会盖住原来显示的文字）。
+fn tts_failure_alert(category: DiagCategory, answer: &str) -> ServerMessage {
+    let status = match category {
+        DiagCategory::Auth => "合成密钥无效",
+        DiagCategory::Quota => "合成额度不足",
+        DiagCategory::Network => "合成连不上",
+        DiagCategory::Config => "合成设置有误",
+        DiagCategory::General
+        | DiagCategory::Device
+        | DiagCategory::Firmware
+        | DiagCategory::Model
+        | DiagCategory::Audio
+        | DiagCategory::Internal => "语音合成出错",
+    };
+    ServerMessage::Alert {
+        status: status.into(),
+        message: answer.chars().take(300).collect(),
+        emotion: "sad".into(),
     }
 }
