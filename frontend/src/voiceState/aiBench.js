@@ -6,6 +6,7 @@
 import { canonicalLocalJevModel } from "./jev.js";
 import { voiceBindingReady } from "./sections.js";
 import { debugInjectStateView } from "./devices.js";
+import { formatDryRunFeedSummary, formatLaserBenchStatusLine } from "../laserBenchPrompt.js";
 
 /** 与 `scripts/voice-bench/asr-bench.mjs` 的 `LOCAL_ASR_CATALOG` 对齐的本地识别模型 ID 清单（传给 `--models` 可只测已安装本地模型、跳过计费云端模型）。 */
 export const LOCAL_ASR_BENCH_MODEL_IDS = [
@@ -278,14 +279,10 @@ export function voiceInputSourceView(trace) {
   return { key: "live_mic", ...VOICE_INPUT_SOURCE_LABELS.live_mic };
 }
 
-/** 汇总本机联调就绪状态清单：主区聚焦 3 项必要状态（联调开关、小智在线、回归集条数与最近通过数），同时保留外放素材统计供高级分组使用。 */
-export function aiBenchChecklistView(status) {
-  const debugInject = debugInjectStateView(status);
+/** 状态里仍标记为进行中的测试时间窗（可能已过期，能否当真看 `benchWindowsUnconfirmed`）。 */
+export function reportedBenchWindows(status) {
   const sessions = Array.isArray(status?.sessions) ? status.sessions : [];
-  const onlineDevices = sessions
-    .map((s) => sanitizeDeviceIdForPrompt(s?.device_id))
-    .filter(Boolean);
-  const activeBenchWindows = sessions
+  return sessions
     .filter((s) => s?.bench_window?.active === true)
     .map((s) => ({
       device_id: sanitizeDeviceIdForPrompt(s.device_id),
@@ -293,6 +290,23 @@ export function aiBenchChecklistView(status) {
       expires_at: Number(s.bench_window.expires_at) || 0,
     }))
     .filter((w) => w.device_id);
+}
+
+/** 有时间窗，但最近一次刷新失败或任一时间窗已到期：物理动作可能已恢复，不能再说“已锁定”。 */
+export function benchWindowsUnconfirmed(status, nowMs = Date.now()) {
+  const windows = reportedBenchWindows(status);
+  return windows.length > 0
+    && (Boolean(status.poll_error) || windows.some((w) => w.expires_at > 0 && w.expires_at * 1000 <= nowMs));
+}
+
+/** 汇总本机联调就绪状态清单：主区聚焦 3 项必要状态（联调开关、小智在线、回归集条数与最近通过数），同时保留外放素材统计供高级分组使用。 */
+export function aiBenchChecklistView(status) {
+  const debugInject = debugInjectStateView(status);
+  const sessions = Array.isArray(status?.sessions) ? status.sessions : [];
+  const onlineDevices = sessions
+    .map((s) => sanitizeDeviceIdForPrompt(s?.device_id))
+    .filter(Boolean);
+  const activeBenchWindows = reportedBenchWindows(status);
 
   const corpusEnabled = status?.process_trace_enabled === true;
   // 注意：`debug_traces` 只是最近 30 条的实时切片，下面三个数都只代表“最近”，不是全部历史；
@@ -473,6 +487,38 @@ function summarizeActiveVoiceChainForPrompt(status) {
   if (ttsPart) parts.push(`合成 ${ttsPart}`);
 
   return parts.length > 0 ? `当前语音链路：${parts.join(" ｜ ")}。` : "";
+}
+
+/** AI 联调与测试分组头的一行摘要与警告色（独立卡片与「AI 测试与验收」外层分组共用）。 */
+export function aiBenchSummaryView({ mode = "builtin", status = null, connectionStatus = null, dryRunStatus = null, nowMs = Date.now() } = {}) {
+  const isBuiltin = mode === "builtin";
+  const failed = Boolean(isBuiltin && status?.error);
+  const dryRun = Boolean(dryRunStatus?.enabled);
+  const laserLine = formatLaserBenchStatusLine({
+    connected: Boolean(connectionStatus?.connected),
+    dryRun: dryRunStatus,
+  });
+  let summary = `激光雕刻机测试 · ${laserLine}`;
+  let benchWindow = false;
+  if (failed) {
+    summary = `小智语音联调状态读取失败 · 激光雕刻机测试（${laserLine}）`;
+  } else if (isBuiltin && !status) {
+    summary = `小智语音联调（正在读取状态…） · 激光雕刻机测试（${laserLine}）`;
+  } else if (isBuiltin) {
+    const checklist = aiBenchChecklistView(status);
+    benchWindow = checklist.activeBenchWindows.length > 0;
+    summary = benchWindow
+      ? benchWindowsUnconfirmed(status, nowMs)
+        ? "测试状态待确认（请展开检查）"
+        : "整体测试中（物理动作已锁定）"
+      : dryRun
+        ? `小智语音联调 · 激光空跑开启（${formatDryRunFeedSummary(dryRunStatus)}）`
+        : checklist.regression.totalCases > 0
+          ? `小智语音联调 · ${checklist.regression.statusText}`
+          : "小智语音联调与激光雕刻机测试（空跑开关、一键复制提示词）";
+  }
+  const benchOrDryRunActive = benchWindow || dryRun;
+  return { summary, tone: benchOrDryRunActive || failed ? "warn" : undefined, benchOrDryRunActive };
 }
 
 /**

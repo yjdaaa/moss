@@ -1562,7 +1562,7 @@ try {
 
   async function assertDrawTextDisabled() {
     const dialogs = page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible');
-    const status = page.locator('.draw-status-pill[role="status"]');
+    const status = page.locator('.draw-status-text[role="status"]');
     await status.filter({ hasText: /已停用/ }).or(dialogs).first().waitFor({ state: "visible", timeout: 5_000 });
     assert.equal(await dialogs.count(), 0, "draw_text 停用时不应弹出上传确认框");
     assert.match(await status.innerText(), /已停用/);
@@ -1699,7 +1699,7 @@ try {
   await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(r), 80)));
   assert.equal(await page.locator("#draw-ai-bar-cancel").isVisible(), true, "旧流程收尾绝不得把新一轮的取消按钮清掉");
   assert.match(
-    await page.locator('.draw-status-pill[role="status"]').innerText(),
+    await page.locator('.draw-status-text[role="status"]').innerText(),
     /正在进行云端语义重绘/,
     "旧流程取消文案绝不得覆盖新一轮的进行中状态",
   );

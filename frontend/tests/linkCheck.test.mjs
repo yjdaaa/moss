@@ -239,7 +239,9 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
       webAiPageHtml.indexOf('id="ai-link-check"') < webAiPageHtml.indexOf('id="ai-test-card"'),
       "综合测试卡卡片必须排在机器体检卡下面（同一分组）",
     );
-    assert.match(webAiPageHtml, /id="voice-group-ai-bench-hub"/);
+    // 2026-12-23：联调内容直接平铺在「AI 测试与验收」内，不再套第二层分组框与重复标题；状态摘要显示在外层组头
+    assert.doesNotMatch(webAiPageHtml, /id="voice-group-ai-bench-hub"|AI 联调与测试/);
+    assert.match(webAiPageHtml, /id="voice-group-ai-testing"[\s\S]*?voice-group-summary">激光雕刻机测试 · 未连接 · 空跑关闭<[\s\S]*?id="voice-ai-bench-card"/);
     assert.match(webAiPageHtml, /id="voice-laser-bench-box"/);
     assert.doesNotMatch(webAiPageHtml, /voice-ai-bench-checklist|voice-debug-inject-switch/);
 

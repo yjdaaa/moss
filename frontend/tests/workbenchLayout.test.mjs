@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  COLS, DEFAULT_LAYOUT, DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY, MIN_ROWS, STORAGE_KEY,
+  COLS, DEFAULT_LAYOUT, DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY, LAYOUT_VERSION, MIN_ROWS, ROWS_COLLAPSED, STORAGE_KEY,
   TWO_COLUMN_MIN, clearLayout, collides, normalizeLayout, readLayout, reflowVertical, settle, stackTwoColumns,
   writeLayout,
 } from "../src/workbenchLayout.js";
@@ -91,9 +91,12 @@ test("读回的脏数据会被夹到合法栅格", () => {
 test("布局记忆能写能读，版本不对时按默认处理", () => {
   const storage = fakeStorage();
   const cards = { link: { x: 1, y: 2, w: 4, h: 30 } };
-  assert.equal(writeLayout(cards, true, storage), true);
+  assert.equal(writeLayout(cards, storage), true);
   const loaded = readLayout(storage);
-  assert.deepEqual(loaded, { cards, locked: true });
+  assert.deepEqual(loaded, { cards, manualHeights: {} });
+  // 旧版记录带 locked 字段：位置照旧恢复，锁定态不再恢复（每次进入都重新锁定）
+  storage.setItem(STORAGE_KEY, JSON.stringify({ version: LAYOUT_VERSION, cards, locked: false }));
+  assert.deepEqual(readLayout(storage), { cards, manualHeights: {} });
   // 版本升级后旧结构不再生效，页面回到默认布局
   storage.setItem(STORAGE_KEY, JSON.stringify({ version: 99, cards }));
   assert.equal(readLayout(storage), null);
@@ -103,11 +106,54 @@ test("布局记忆能写能读，版本不对时按默认处理", () => {
   clearLayout(storage);
   assert.equal(readLayout(storage), null);
   // 支持按自定义 storageKey（如创作画板）独立读写与清空
-  assert.equal(writeLayout(DRAW_DEFAULT_LAYOUT, false, storage, DRAW_STORAGE_KEY), true);
-  assert.deepEqual(readLayout(storage, DRAW_STORAGE_KEY), { cards: DRAW_DEFAULT_LAYOUT, locked: false });
+  assert.equal(writeLayout(DRAW_DEFAULT_LAYOUT, storage, DRAW_STORAGE_KEY), true);
+  assert.deepEqual(readLayout(storage, DRAW_STORAGE_KEY), { cards: DRAW_DEFAULT_LAYOUT, manualHeights: {} });
   assert.equal(readLayout(storage, STORAGE_KEY), null);
   clearLayout(storage, DRAW_STORAGE_KEY);
   assert.equal(readLayout(storage, DRAW_STORAGE_KEY), null);
+});
+
+test("手动调过的高度随布局落盘并恢复，收起时存盘也不丢，脏数据忽略", () => {
+  const storage = fakeStorage();
+  const tall = reflowVertical(DEFAULT_LAYOUT, "link", { ...DEFAULT_LAYOUT.link, h: 30 });
+  writeLayout(tall, storage, STORAGE_KEY, { link: 30 });
+  assert.deepEqual(readLayout(storage), { cards: tall, manualHeights: { link: 30 } });
+  // 收起状态下（标题条 8 行）因拖动别的卡片落盘：读回与存下的逐格一致，再展开仍是手动高度，下方卡片让开、不重叠
+  const collapsed = reflowVertical(tall, "link", { ...tall.link, h: 8 });
+  writeLayout(collapsed, storage, STORAGE_KEY, { link: 30 });
+  const loaded = readLayout(storage);
+  assert.deepEqual(loaded, { cards: collapsed, manualHeights: { link: 30 } });
+  const restored = reflowVertical(loaded.cards, "link", { ...loaded.cards.link, h: loaded.manualHeights.link });
+  assert.equal(restored.link.h, 30);
+  assert.ok(restored.source.y >= restored.link.y + 30, "下方卡片必须让开手动高度");
+  assert.equal(collides(restored.link, restored.source), false);
+  // 不存在的卡片、非法行数不恢复成手动高度
+  writeLayout(DEFAULT_LAYOUT, storage, STORAGE_KEY, { gone: 40, link: "30", source: 2, material: null });
+  assert.deepEqual(readLayout(storage), { cards: DEFAULT_LAYOUT, manualHeights: {} });
+});
+
+test("拉高通信链路 → 收起 → 下移材质卡片后，连续存盘与恢复零漂移", () => {
+  const storage = fakeStorage();
+  const tall = reflowVertical(DEFAULT_LAYOUT, "link", { ...DEFAULT_LAYOUT.link, h: 30 });
+  const collapsed = reflowVertical(tall, "link", { ...tall.link, h: ROWS_COLLAPSED });
+  const saved = settle({ ...collapsed, material: { ...collapsed.material, y: collapsed.material.y + 14 } }, "material");
+  let cards = saved;
+  let manualHeights = { link: 30 };
+  for (let round = 1; round <= 3; round += 1) {
+    writeLayout(cards, storage, STORAGE_KEY, manualHeights);
+    ({ cards, manualHeights } = readLayout(storage));
+    assert.equal(cards.material.y, saved.material.y, `第 ${round} 次恢复后材质卡片不得漂移`);
+    assert.equal(cards.link.h, ROWS_COLLAPSED, `第 ${round} 次恢复后通信链路仍是收起高度`);
+    assert.deepEqual(manualHeights, { link: 30 }, `第 ${round} 次恢复后手动高度不变`);
+    assert.deepEqual(cards, saved, `第 ${round} 次恢复后全部卡片坐标不变`);
+    // 展开再收起也严格回到原位
+    const opened = reflowVertical(cards, "link", { ...cards.link, h: manualHeights.link });
+    assert.equal(opened.material.y, saved.material.y + 30 - ROWS_COLLAPSED);
+    assert.deepEqual(reflowVertical(opened, "link", { ...opened.link, h: ROWS_COLLAPSED }), saved);
+  }
+  // 没有手动高度的收起卡片同样原样恢复
+  writeLayout(saved, storage);
+  assert.deepEqual(readLayout(storage), { cards: saved, manualHeights: {} });
 });
 
 test("存储不可用时读写都不抛异常", () => {

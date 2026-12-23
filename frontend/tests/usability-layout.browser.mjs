@@ -21,6 +21,8 @@ try {
     serveRecent: false,
     savedExports: [],
   };
+  // 第 7 节用：模拟内置语音四胶囊、空跑与新版本提示的顶栏
+  const topbarMock = { info: null };
   const mockVoice = {
     mode: "official",
     strict: false,
@@ -88,6 +90,20 @@ try {
     const target = new URL(route.request().url());
     if (target.origin === new URL(local).origin && !target.pathname.startsWith("/api/") && !target.pathname.startsWith("/v1/")) {
       return route.continue();
+    }
+    if (target.pathname === "/api/system/info" && topbarMock.info) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ success: true, result: topbarMock.info }),
+      });
+    }
+    if (target.pathname === "/api/system/check-update" && topbarMock.info) {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ success: true, result: { has_update: true, current_version: "0.6.0", latest_version: "0.6.1" } }),
+      });
     }
     if (target.pathname === "/api/connection/check") {
       apiCalls.connectionCheck += 1;
@@ -479,18 +495,45 @@ try {
   const originTruncated = await originSelect.evaluate((el) => el.scrollWidth > el.clientWidth + 2);
   assert.equal(originTruncated, false, "1280px 下对刀起点下拉不得横向截断文字");
 
-  // 右上角「布局」菜单按钮省去整行工具条，无违规 role="menu"，点击展开、Esc 关闭并将焦点还给触发按钮
+  // 布局锁定开关直接放在顶栏（不再藏进菜单）：默认锁定，解锁后变提示态并给出「还原默认布局」；解锁前后急停不挪位
   assert.equal(await page.locator(".home-page .ob-canvas-tools").count(), 0, "工作台不再占用整行布局工具条");
-  await page.locator("#wb-layout-menu-btn").click();
-  await page.locator("#wb-layout-menu").waitFor({ timeout: 5_000 });
-  assert.notEqual(await page.locator("#wb-layout-menu").getAttribute("role"), "menu", "布局浮层不得标无方向键实现的 role=menu");
-  assert.match(await page.locator("#wb-layout-menu").innerText(), /拖标题移动/);
-  await page.locator("#wb-layout-lock").focus();
-  await page.keyboard.press("Escape");
-  await page.locator("#wb-layout-menu").waitFor({ state: "detached", timeout: 5_000 });
-  assert.equal(await page.evaluate(() => document.activeElement?.id || ""), "wb-layout-menu-btn", "布局浮层内按 Escape 关闭后焦点须回到 #wb-layout-menu-btn");
+  assert.equal(await page.locator("#wb-layout-menu-btn, #wb-layout-menu").count(), 0, "原「布局」菜单已移除");
+  const layoutLock = page.locator("#wb-layout-lock");
+  const layoutReset = page.locator("#wb-layout-reset");
+  const assertLockToggleKeepsEstop = async (label, { iconOnly }) => {
+    // 统一在页顶量位置，排除前面用例残留的滚动
+    const estopAtTop = async () => {
+      await page.evaluate(() => {
+        window.scrollTo(0, 0);
+        document.querySelector(".ob-main").scrollTo(0, 0);
+      });
+      await waitTransitionsDone("header.ob-top");
+      return navEstop.boundingBox();
+    };
+    assert.equal(await layoutLock.getAttribute("aria-pressed"), "true", `${label}：默认锁定`);
+    assert.equal(await layoutLock.getAttribute("aria-label"), "布局已锁定");
+    assert.match(await layoutLock.getAttribute("title"), /点击解锁/);
+    assert.equal(await layoutLock.locator("span").isVisible(), !iconOnly, `${label}：按钮文字${iconOnly ? "应收成图标" : "应可见"}`);
+    await assertEstopHitSelf(`${label} 锁定`);
+    const before = await estopAtTop();
+    await layoutLock.click();
+    assert.equal(await layoutLock.getAttribute("aria-pressed"), "false");
+    assert.equal(await layoutLock.getAttribute("aria-label"), "调整布局中 · 完成锁定");
+    assert.ok(await layoutReset.isVisible(), `${label}：解锁后显示还原默认布局`);
+    await assertEstopHitSelf(`${label} 解锁`);
+    const after = await estopAtTop();
+    assert.ok(
+      Math.abs(before.x - after.x) <= 1 && Math.abs(before.y - after.y) <= 1 && Math.abs(before.width - after.width) <= 1,
+      `${label}：解锁前后急停不得挪位或被挤压（${JSON.stringify(before)} → ${JSON.stringify(after)}）`,
+    );
+    const title = await layoutLock.getAttribute("title");
+    await layoutLock.click();
+    assert.equal(await layoutReset.count(), 0, `${label}：完成锁定后收起还原默认布局`);
+    return title;
+  };
+  assert.match(await assertLockToggleKeepsEstop("1280×760", { iconOnly: false }), /拖标题移动/);
 
-  // 第 1 条 & 第 10 条：820×1000 精简顶栏与 375×844 打开布局菜单时，#nav-estop 中心点 elementFromPoint 均命中急停本身
+  // 第 1 条 & 第 10 条：820×1000 精简顶栏与 375×844 切换布局锁定时，#nav-estop 中心点 elementFromPoint 均命中急停本身
   await page.locator("#top-compact-toggle").click();
   await page.waitForFunction(() => {
     const top = document.querySelector("header.ob-top");
@@ -513,18 +556,16 @@ try {
   assert.equal(await page.locator("header.ob-top").getAttribute("data-compact"), "true");
   assert.equal(await page.locator("#top-compact-toggle").isVisible(), false, "820px 窄屏隐藏精简顶栏切换按钮");
   await assertEstopHitSelf("820×1000 精简顶栏");
+  await assertLockToggleKeepsEstop("820×1000", { iconOnly: true });
 
-  // 缩窄至 375×844 打开布局菜单：单列提示不谎称可拖拽、拖卡片头不空飘、且打开菜单时 #nav-estop 中心点命中急停本身
+  // 缩窄至 375×844：锁定按钮收成图标，提示如实说明单列、不谎称可拖拽，急停始终可点
   await page.setViewportSize({ width: 375, height: 844 });
   await page.waitForFunction(() => window.innerWidth === 375, null, { timeout: 5_000 });
   await waitFrames();
-  await page.locator("#wb-layout-menu-btn").click();
-  await page.locator("#wb-layout-menu").waitFor({ timeout: 5_000 });
-  assert.match(await page.locator("#wb-layout-menu").innerText(), /单列/, "375px 单列下菜单须如实说明单列状态");
-  assert.doesNotMatch(await page.locator("#wb-layout-menu").innerText(), /拖标题移动/, "375px 单列下不得提示无效拖拽");
-  await assertEstopHitSelf("375×844 打开布局菜单");
-  await page.keyboard.press("Escape");
-  await page.locator("#wb-layout-menu").waitFor({ state: "detached", timeout: 5_000 });
+  const narrowTitle = await assertLockToggleKeepsEstop("375×844", { iconOnly: true });
+  assert.match(narrowTitle, /单列/, "375px 单列下须如实说明单列状态");
+  assert.doesNotMatch(narrowTitle, /拖标题移动/, "375px 单列下不得提示无效拖拽");
+  await layoutLock.click();
 
   // 375×844 单列下拖动卡片头不得产生 transform 空飘
   const linkHeadBox = await page.locator('[data-wb-card="link"]').boundingBox();
@@ -534,6 +575,7 @@ try {
   const dragTransform = await page.locator('[data-wb-card="link"]').evaluate((el) => el.style.transform);
   assert.equal(dragTransform, "", "单列模式下拖动卡片头不得空飘");
   await page.mouse.up();
+  await layoutLock.click();
 
   // 恢复 1280×760 常规展开顶栏
   await page.setViewportSize({ width: 1280, height: 760 });
@@ -891,6 +933,126 @@ try {
   await page.locator("nav.ob-nav button", { hasText: "雕刻工作台" }).click();
   await page.waitForTimeout(750);
   assert.equal(apiCalls.connectionCheck, 1, "从其他页面切回工作台不得重复自动握手");
+
+  // ========== 7. 顶栏最挤的组合：内置语音四胶囊 × 空跑 × 新版本 × 侧栏展开/收起，急停始终钉在首行同一位置且整块可点 ==========
+  const measureTopbar = () => page.evaluate(() => {
+    window.scrollTo(0, 0);
+    document.querySelector(".ob-main").scrollTo(0, 0);
+    const rect = (el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom };
+    };
+    const header = document.querySelector("header.ob-top");
+    const estopEl = document.querySelector("#nav-estop");
+    const estop = rect(estopEl);
+    const shown = [...header.querySelectorAll("button, .ob-pill, .app-update-banner, .ob-title")].filter((el) => el.offsetParent);
+    const boxes = shown.map((el) => ({ name: el.id || el.className, el, ...rect(el) }));
+    const top = rect(header);
+    return {
+      estop,
+      header: top,
+      titleY: rect(header.querySelector(".ob-title")).y,
+      titleBottom: rect(header.querySelector(".ob-title")).bottom,
+      estopText: estopEl.scrollWidth <= estopEl.clientWidth + 1 && estopEl.getClientRects().length === 1,
+      hits: [[0.5, 0.5], [0.05, 0.5], [0.95, 0.5], [0.5, 0.15], [0.5, 0.85]].every(([fx, fy]) =>
+        document.elementFromPoint(estop.x + estop.w * fx, estop.y + estop.h * fy)?.closest("#nav-estop")),
+      outside: boxes.filter((b) => b.x < top.x - 1 || b.right > top.right + 1 || b.bottom > top.bottom + 1).map((b) => b.name),
+      overEstop: boxes.filter((b) => b.el !== estopEl
+        && b.x < estop.right - 1 && b.right > estop.x + 1 && b.y < estop.bottom - 1 && b.bottom > estop.y + 1).map((b) => b.name),
+      lockText: Boolean(document.querySelector("#wb-layout-lock > span").offsetParent),
+      resetText: Boolean(document.querySelector("#wb-layout-reset > span")?.offsetParent),
+      pills: header.querySelectorAll(".ob-top-status-cluster .ob-pill").length,
+    };
+  });
+  const estopHome = {}; // 每种宽度与侧栏状态下急停的位置，与提示组合无关
+  for (const [dryRun, update] of [[false, false], [true, false], [false, true], [true, true]]) {
+    topbarMock.info = {
+      mcp: {},
+      voice: { mode: "builtin", device_sessions: 1 },
+      laser_dry_run_enabled: dryRun,
+      dry_run_max_feed_mm_min: 2000,
+      laser_dry_run_effective_max_feed_mm_min: 1000,
+      laser_dry_run_remaining_seconds: dryRun ? 3600 : 0,
+      auto_check_update: update,
+    };
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator("#wb-layout-lock").waitFor();
+    await page.locator("#nav-builtin-service-status").waitFor();
+    if (dryRun) await page.locator("#nav-dry-run-badge").waitFor();
+    if (update) await page.locator("#app-update-banner").waitFor();
+    for (const width of [1100, 1200, 1280, 1600, 820, 375]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const side of width > 900 ? ["expanded", "collapsed"] : ["top"]) {
+        if (side !== "top") {
+          const isCollapsed = await page.locator(".ob-side").evaluate((el) => el.classList.contains("is-collapsed"));
+          if (isCollapsed !== (side === "collapsed")) await page.locator(".ob-side-toggle").click();
+        }
+        await waitFrames();
+        await waitTransitionsDone(".ob-shell");
+        await waitTransitionsDone("header.ob-top");
+        const label = `${width}px 侧栏 ${side}${dryRun ? " + 空跑" : ""}${update ? " + 新版本" : ""}`;
+        const lockedState = await measureTopbar();
+        await layoutLock.click();
+        await waitFrames();
+        const unlockedState = await measureTopbar();
+        await layoutLock.click();
+        assert.equal(lockedState.pills, 4, `${label}：雕刻机、内置服务、小智、审批四颗胶囊齐全`);
+        const home = (estopHome[`${width}-${side}`] ??= lockedState.estop);
+        for (const [state, r] of [["锁定", lockedState], ["解锁", unlockedState]]) {
+          assert.ok(r.hits, `${label} ${state}：急停整块必须可点`);
+          assert.ok(r.estopText, `${label} ${state}：急停文字不得折行或被裁`);
+          assert.ok(r.estop.y < r.titleBottom && r.estop.bottom > r.titleY, `${label} ${state}：急停必须与标题同在首行`);
+          for (const key of ["x", "y", "w", "h"]) {
+            assert.ok(Math.abs(r.estop[key] - home[key]) <= 1, `${label} ${state}：急停不得挪位（${JSON.stringify(home)} → ${JSON.stringify(r.estop)}）`);
+          }
+          assert.deepEqual(r.overEstop, [], `${label} ${state}：不得有控件压住急停`);
+          assert.deepEqual(r.outside, [], `${label} ${state}：顶栏控件不得溢出`);
+          assert.equal(r.lockText, width > 900, `${label} ${state}：常规桌面保留锁按钮文字，窄屏只留图标`);
+        }
+        assert.ok(Math.abs(lockedState.header.h - unlockedState.header.h) <= 1, `${label}：解锁前后顶栏高度不变（${lockedState.header.h} → ${unlockedState.header.h}）`);
+        if (width <= 1280) assert.equal(unlockedState.resetText, false, `${label}：空间紧张时先把还原默认布局收成图标`);
+      }
+    }
+
+    // 精简顶栏（右上悬浮胶囊）：急停与展开按钮钉在首行最右，提示再多也只在左侧那一段换行
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await page.locator("#top-compact-toggle").click();
+    for (const width of [901, 920, 950, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      for (const side of ["expanded", "collapsed"]) {
+        const isCollapsed = await page.locator(".ob-side").evaluate((el) => el.classList.contains("is-collapsed"));
+        if (isCollapsed !== (side === "collapsed")) await page.locator(".ob-side-toggle").click();
+        await waitFrames();
+        await waitTransitionsDone(".ob-shell");
+        await waitTransitionsDone("header.ob-top");
+        const label = `精简顶栏 ${width}px 侧栏 ${side}${dryRun ? " + 空跑" : ""}${update ? " + 新版本" : ""}`;
+        const lockedState = await measureTopbar();
+        await layoutLock.click();
+        await waitFrames();
+        assert.ok(await layoutReset.isVisible(), `${label}：解锁后显示还原默认布局`);
+        const unlockedState = await measureTopbar();
+        await layoutLock.click();
+        assert.equal(lockedState.pills, 4, `${label}：四颗状态胶囊齐全`);
+        const home = (estopHome[`compact-${width}`] ??= lockedState.estop);
+        for (const [state, r] of [["锁定", lockedState], ["解锁", unlockedState]]) {
+          assert.ok(r.hits, `${label} ${state}：急停整块必须可点`);
+          assert.ok(r.estopText, `${label} ${state}：急停文字不得折行或被裁`);
+          assert.ok(r.estop.y - r.header.y <= 8, `${label} ${state}：急停必须在首行（${r.estop.y} vs ${r.header.y}）`);
+          assert.ok(r.header.x >= 0 && r.header.right <= width, `${label} ${state}：顶栏不得超出窗口`);
+          for (const key of ["x", "y", "w", "h"]) {
+            assert.ok(Math.abs(r.estop[key] - home[key]) <= 1, `${label} ${state}：急停不得挪位（${JSON.stringify(home)} → ${JSON.stringify(r.estop)}）`);
+          }
+          assert.deepEqual(r.overEstop, [], `${label} ${state}：不得有控件压住急停`);
+          assert.deepEqual(r.outside, [], `${label} ${state}：顶栏控件不得溢出`);
+        }
+        for (const key of ["x", "w", "h"]) {
+          assert.ok(Math.abs(lockedState.header[key] - unlockedState.header[key]) <= 1, `${label}：解锁前后顶栏 ${key} 不变（${lockedState.header[key]} → ${unlockedState.header[key]}）`);
+        }
+      }
+    }
+    await page.locator("#top-compact-toggle").click();
+  }
 
   assert.deepEqual(errors, [], `页面不应有未捕获脚本错误: ${errors.join("; ")}`);
   console.log("USABILITY_LAYOUT_BROWSER_TEST=PASS");

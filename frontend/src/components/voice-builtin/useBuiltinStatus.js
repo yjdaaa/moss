@@ -4,6 +4,7 @@ import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../../voiceApi.js";
 import { createPollRunner } from "../../pollGuard.js";
 import {
   VOICE_POLL_MS,
+  reportedBenchWindows,
   voiceErrorText,
 } from "../../voiceState.js";
 
@@ -97,9 +98,25 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
     };
   }, [refresh, setStatus]);
 
-  const prevPollEnabledRef = useRef(pollEnabled);
+  // 测试时间窗进行中即使分组已收起也继续刷新：组头仍在显示“物理动作已锁定”，不能停在旧状态
+  const benchWindows = reportedBenchWindows(status);
+  const polling = pollEnabled || benchWindows.length > 0;
+  const nextBenchExpiryMs = Math.min(
+    ...benchWindows.map((w) => w.expires_at * 1000).filter((ms) => ms > Date.now()),
+  );
   useEffect(() => {
-    if (!pollEnabled) {
+    if (!Number.isFinite(nextBenchExpiryMs)) return undefined;
+    // 到期当刻换一个状态引用让摘要按新时间重算，不等下一次刷新返回；提前触发时会按剩余时间重新定时
+    const timer = setTimeout(() => {
+      rawSetStatus((prev) => (prev ? { ...prev } : prev));
+      void refresh();
+    }, nextBenchExpiryMs - Date.now());
+    return () => clearTimeout(timer);
+  }, [nextBenchExpiryMs, status, refresh]);
+
+  const prevPollEnabledRef = useRef(polling);
+  useEffect(() => {
+    if (!polling) {
       prevPollEnabledRef.current = false;
       return undefined;
     }
@@ -107,7 +124,7 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
       void refresh();
     }
     prevPollEnabledRef.current = true;
-    const intervalMs = activeTurn ? 140 : VOICE_POLL_MS;
+    const intervalMs = activeTurn && pollEnabled ? 140 : VOICE_POLL_MS;
     const timer = setInterval(() => {
       if (!document.hidden) void refresh();
     }, intervalMs);
@@ -119,7 +136,7 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTurn, pollEnabled, refresh]);
+  }, [activeTurn, pollEnabled, polling, refresh]);
   const act = useCallback(async (label, action) => {
     setBusy(label);
     try {

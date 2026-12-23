@@ -1781,6 +1781,7 @@ export function DrawPage({
           setDrawerTab={setDrawerTab}
           toggleDrawerPinned={toggleDrawerPinned}
           closeDrawer={closeDrawer}
+          drawSyncWarning={drawSyncWarning}
           materialCardProps={{
             form,
             updateForm,

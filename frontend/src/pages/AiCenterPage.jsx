@@ -10,6 +10,7 @@ import { linkCheckTarget, linkMachineName } from "../linkCheck.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 import { voiceApi } from "../voiceApi.js";
 import { requestVoiceGoto } from "../voiceFocus.js";
+import { aiBenchSummaryView } from "../voiceState.js";
 import {
   VOICE_GOTO_EVENT,
   VoiceDirtyProvider,
@@ -28,6 +29,7 @@ const NOOP_DIRTY_REPORT = () => {};
 
 /** 桌面端且为内置语音链路时才挂载并轮询内置语音状态，随页面与分组可见性启停。 */
 function BuiltinAiTestingPanel({
+  onStatusChange,
   connectionStatus,
   dryRunStatus,
   onDryRunChange,
@@ -46,8 +48,13 @@ function BuiltinAiTestingPanel({
     }
   }, [hasBenchWindow]);
 
+  useEffect(() => {
+    onStatusChange(builtin.status);
+  }, [onStatusChange, builtin.status]);
+
   return (
     <AiBenchAssistantCard
+      embedded
       mode="builtin"
       builtin={builtin}
       active={surfaceVisible}
@@ -56,6 +63,47 @@ function BuiltinAiTestingPanel({
       onDryRunChange={onDryRunChange}
       onOpenConnection={onOpenConnection}
     />
+  );
+}
+
+/** 「AI 测试与验收」分组：联调内容直接平铺在组内，状态摘要与警告色显示在组头。 */
+function AiTestingGroup({
+  isDesktopBuiltin,
+  connectionStatus,
+  dryRunStatus,
+  onDryRunChange,
+  onOpenConnection,
+}) {
+  const [builtinStatus, setBuiltinStatus] = useState(null);
+  const { summary, tone } = aiBenchSummaryView({
+    mode: isDesktopBuiltin ? "builtin" : "official",
+    status: builtinStatus,
+    connectionStatus,
+    dryRunStatus,
+  });
+
+  return (
+    <VoiceGroup id="ai-testing" title="AI 测试与验收" summary={summary} tone={tone} defaultOpen>
+      {isDesktopBuiltin ? (
+        <BuiltinAiTestingPanel
+          onStatusChange={setBuiltinStatus}
+          connectionStatus={connectionStatus}
+          dryRunStatus={dryRunStatus}
+          onDryRunChange={onDryRunChange}
+          onOpenConnection={onOpenConnection}
+        />
+      ) : (
+        <AiBenchAssistantCard
+          embedded
+          mode="official"
+          connectionStatus={connectionStatus}
+          dryRunStatus={dryRunStatus}
+          onDryRunChange={onDryRunChange}
+          onOpenConnection={onOpenConnection}
+        />
+      )}
+      <HardwareAcceptanceCard />
+    </VoiceGroup>
   );
 }
 
@@ -161,9 +209,6 @@ export function AiCenterPage({
     : "";
 
   const isDesktopBuiltin = Boolean(voiceEnabled && resolvedVoiceMode === "builtin");
-  const testingSummary = isDesktopBuiltin
-    ? "小智语音联调与激光雕刻机测试"
-    : "激光雕刻机测试（空跑开关与测试提示词）";
 
   return (
     <VoiceDirtyProvider report={NOOP_DIRTY_REPORT}>
@@ -217,32 +262,13 @@ export function AiCenterPage({
                 onLog={onLog}
               />
             </VoiceGroup>
-            <VoiceGroup
-              id="ai-testing"
-              title="AI 测试与验收"
-              summary={testingSummary}
-              defaultOpen
-            >
-              {isDesktopBuiltin ? (
-                <BuiltinAiTestingPanel
-                  connectionStatus={connectionStatus}
-                  dryRunStatus={dryRunStatus}
-                  onDryRunChange={onDryRunChange}
-                  onOpenConnection={onOpenConnection}
-                />
-              ) : (
-                <AiBenchAssistantCard
-                  mode="official"
-                  builtin={null}
-                  active
-                  connectionStatus={connectionStatus}
-                  dryRunStatus={dryRunStatus}
-                  onDryRunChange={onDryRunChange}
-                  onOpenConnection={onOpenConnection}
-                />
-              )}
-              <HardwareAcceptanceCard />
-            </VoiceGroup>
+            <AiTestingGroup
+              isDesktopBuiltin={isDesktopBuiltin}
+              connectionStatus={connectionStatus}
+              dryRunStatus={dryRunStatus}
+              onDryRunChange={onDryRunChange}
+              onOpenConnection={onOpenConnection}
+            />
             <VoiceGroup
               id="ai-records"
               title="AI 任务记录"

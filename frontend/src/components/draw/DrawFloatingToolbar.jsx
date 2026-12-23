@@ -1,6 +1,7 @@
-// 创作画板左上悬浮快捷入口（AI 生图 / 撤销清空 / 移除参考底图）与顶部非阻塞状态提示。
-import React from "react";
+// 创作画板左上悬浮快捷入口（AI 生图 / 撤销清空 / 移除参考底图）与画布上方单行状态条。
+import React, { useEffect, useState } from "react";
 import { ImageOff, Sparkles, Undo2 } from "lucide-react";
+import { DRAW_PAN_HINT, drawToolHint } from "../../drawToolHints.js";
 
 export function DrawFloatingToolbar({
   busy,
@@ -56,15 +57,35 @@ export function DrawFloatingToolbar({
         ) : null}
       </div>
 
-      {/* 顶部非阻塞状态提示（pointer-events: none，不拦截画布绘拖操作） */}
-      <div className="draw-status-stack" aria-live="polite">
+      <DrawStatusBar excalidrawAPI={excalidrawAPI} status={status} drawSyncWarning={drawSyncWarning} />
+    </>
+  );
+}
+
+/**
+ * 画布上方单行状态条：状态 │ 操作提示 │ 同步告警。
+ * 空间不够时先收起操作提示；状态与告警可悬停看全文，操作提示不拦截画布操作。
+ */
+function DrawStatusBar({ excalidrawAPI, status, drawSyncWarning }) {
+  const [hint, setHint] = useState(DRAW_PAN_HINT);
+
+  useEffect(() => {
+    if (!excalidrawAPI) return undefined;
+    setHint(drawToolHint(excalidrawAPI.getAppState(), excalidrawAPI.getSceneElements()));
+    return excalidrawAPI.onChange((elements, appState) => setHint(drawToolHint(appState, elements)));
+  }, [excalidrawAPI]);
+
+  return (
+    <div className="draw-status-stack">
+      <div className="draw-status-bar" id="draw-status-bar">
         {status ? (
-          <span className="draw-note draw-status-pill" title={status} role="status">{status}</span>
+          <span className="draw-status-text" title={status} role="status">{status}</span>
         ) : null}
+        <span className="draw-status-hint">{hint}</span>
         {drawSyncWarning ? (
-          <span className="draw-note draw-status-pill is-warn" role="alert">{drawSyncWarning}</span>
+          <span className="draw-status-warn" title={drawSyncWarning} role="alert">⚠ 暂未同步到本机服务</span>
         ) : null}
       </div>
-    </>
+    </div>
   );
 }

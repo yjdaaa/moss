@@ -372,6 +372,8 @@ test("画板同步失败或恢复时更新独立告警，保留撤销清空等�
   );
   assert.match(bothHtml, /role="status">画布已清空，点工具栏「撤销清空」可找回<\/span>/);
   assert.match(bothHtml, /role="alert">[^<]*暂未同步到本机服务[^<]*<\/span>/);
+  assert.ok(bothHtml.includes(`title="${currentWarning}" role="alert"`), "同步告警悬停须可见完整说明");
+  assert.match(bothHtml, /role="status">[^<]*<\/span><span class="draw-status-hint">[^<]*<\/span><span class="draw-status-warn"/, "状态、操作提示、告警须在同一行内依次排列");
   assert.match(bothHtml, /id="draw-undo-clear-chip"[^>]*>.*撤销清空/);
 
   const statusOnlyHtml = renderToStaticMarkup(
@@ -1395,7 +1397,8 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
 
   // C-2 结构不变量：WorkbenchCanvas 拖拽依赖浏览器 PointerEvent 坐标与 capture 阶段 document.addEventListener，无纯 Node 运行时等价
   const canvasSrc = readFileSync(path.join(srcRoot, "components/WorkbenchCanvas.jsx"), "utf8");
-  assert.match(canvasSrc, /window\.setTimeout\(\(\)\s*=>\s*\{\s*document\.removeEventListener\("click",\s*swallowClick/);
+  assert.match(canvasSrc, /document\.removeEventListener\("click",\s*swallowClick,\s*\{\s*capture:\s*true\s*\}\)/);
+  assert.match(canvasSrc, /window\.setTimeout\(stopSwallowing,\s*0\)/);
   assert.match(canvasSrc, /pointercancel/);
 
   // C-3 行为测试：PreviewImage 与 WorkbenchMonitorCard 在局域网配对（有 authToken）时走鉴权，绝不直链无鉴权 /preview

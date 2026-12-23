@@ -1,8 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { LayoutGrid, Lock, RotateCcw, Unlock } from "lucide-react";
+import { Lock, RotateCcw, Unlock } from "lucide-react";
 import {
-  COL_GAP, COLS, DEFAULT_LAYOUT, MIN_COLS, MIN_ROWS, ROW_GAP, ROW_UNIT, STORAGE_KEY,
+  COL_GAP, COLS, DEFAULT_LAYOUT, MIN_COLS, MIN_ROWS, ROW_GAP, ROW_UNIT, ROWS_COLLAPSED, STORAGE_KEY,
   clearLayout, clamp, readLayout, reflowVertical, settle, stackTwoColumns, writeLayout,
 } from "../workbenchLayout.js";
 
@@ -13,13 +13,13 @@ import {
  * - 拖动卡片顶部移动；卡片四周与四角的 8 个把手改大小（n/s/e/w + 四个角）。
  * - 与其它卡相交就把它往下推（不允许重叠）；松手写进 localStorage。
  * - 卡片折叠时高度收到标题条那么高，展开恢复用户拖过的行数。
- * - `locked` 打开后禁用拖动与缩放；「还原默认布局」清掉记忆回默认排布。
+ * - 每次进入默认锁定（2026-12-23 用户决定，防误拖；锁定态不持久化，位置与大小照旧记住），顶栏直接解锁；
+ *   解锁后才出现把手与「还原默认布局」（清掉记忆回默认排布）。
  * - 窄窗口（761–1200px）自动排成两栏（`stackTwoColumns`，只用于显示、不写回记忆，期间暂停拖动）；
  *   两栏时只能拖上下边框调高度；手机宽度（≤ 760px）由 CSS 退回单列堆叠（2026-11-07 用户决定“可以并排显示 2 个，没必要做竖排”）。
  * 纯逻辑（栅格、让位、读写记忆）在 `src/workbenchLayout.js`，单独有单元测试。
  */
 
-const ROWS_COLLAPSED = 8; // 折叠后只留标题条（8 行 ≈ 88px）
 const MIN_MONITOR_ROWS = 36; // 监视舱自动对齐左栏时的最小行数（未生成轨迹时空态更紧凑，首屏即可见主按钮）
 const HANDLES = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
 /**
@@ -27,10 +27,10 @@ const HANDLES = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
  * 若用户未手动拖拽过 monitor 高度且 monitor 未折叠，让 monitor 自动伸缩以对齐左右两栏底边，
  * 并以内部最小内容高度为下限，防止展开两点对位或生成多条提示时向下遮挡加工反馈卡。
  */
-function alignDualColumns(layout, manualHeightSet, monitorMinRows = MIN_MONITOR_ROWS) {
+function alignDualColumns(layout, manualHeights, monitorMinRows = MIN_MONITOR_ROWS) {
   const { link, source, material, monitor, feedback } = layout;
   if (!link || !source || !material || !monitor || !feedback) return layout;
-  if (manualHeightSet.has("monitor") || monitor.h <= ROWS_COLLAPSED) return layout;
+  if (manualHeights.has("monitor") || monitor.h <= ROWS_COLLAPSED) return layout;
   const floorRows = Math.max(MIN_MONITOR_ROWS, monitorMinRows || MIN_MONITOR_ROWS);
   if (link.x !== 0 || source.x !== 0 || material.x !== 0) {
     return monitor.h < floorRows ? reflowVertical(layout, "monitor", { ...monitor, h: floorRows }) : layout;
@@ -89,14 +89,14 @@ export function WorkbenchCanvas({
 }) {
   const stored = useMemo(() => readLayout(globalThis.localStorage, storageKey), [storageKey]);
   const [layout, setLayout] = useState(() => (stored?.cards ? { ...defaultLayout, ...stored.cards } : defaultLayout));
-  const [locked, setLocked] = useState(() => Boolean(stored?.locked));
+  const [locked, setLocked] = useState(true);
   const canvasRef = useRef(null);
   const metrics = useRef({ colStep: 100, rowStep: ROW_UNIT + ROW_GAP });
   const drag = useRef(null);
   const dragListenersRef = useRef(null);
   const cleanupDragRef = useRef(null);
   const expandedRows = useRef({}); // 折叠前记下的行数，展开时还原
-  const manualHeightIds = useRef(new Set()); // 用户在本轮显式上下拖拽过高度的卡片
+  const manualHeights = useRef(new Map(Object.entries(stored?.manualHeights || {}))); // 用户上下拖拽过高度的卡片 → 行数，随布局落盘
   const hasStoredBoardRef = useRef(Boolean(stored?.cards?.board));
   const monitorMinRowsRef = useRef(MIN_MONITOR_ROWS);
 
@@ -139,23 +139,25 @@ export function WorkbenchCanvas({
         expandedRows.current[id] = box.h;
         return alignDualColumns(
           reflowVertical(current, id, { ...box, h: ROWS_COLLAPSED }),
-          manualHeightIds.current,
+          manualHeights.current,
           monitorMinRowsRef.current,
         );
       }
-      // 没有折叠记录就什么都不做：挂载时 FoldHeader 也会触发一次 sync
-      const saved = expandedRows.current[id];
+      // 刷新前就已收起的卡片没有折叠记录：取手动高度，没有则取默认高度（随后由内容自适应贴合）。
+      // 本来就展开的卡片什么都不做：挂载时 FoldHeader 也会触发一次 sync
+      const saved = expandedRows.current[id]
+        ?? (box.h <= ROWS_COLLAPSED ? manualHeights.current.get(id) ?? defaultLayout[id]?.h : undefined);
       if (!saved) return current;
       delete expandedRows.current[id];
       const restore = Math.max(MIN_ROWS, saved);
       if (box.h === restore) return current;
       return alignDualColumns(
         reflowVertical(current, id, { ...box, h: restore }),
-        manualHeightIds.current,
+        manualHeights.current,
         monitorMinRowsRef.current,
       );
     });
-  }, []);
+  }, [defaultLayout]);
 
   const computeBoardTargetRows = useCallback(() => {
     const defaultBoardH = defaultLayout?.board?.h;
@@ -175,7 +177,7 @@ export function WorkbenchCanvas({
   useEffect(() => {
     if (!active || singleColumn || !defaultLayout?.board) return undefined;
     const syncBoardRows = () => {
-      if (hasStoredBoardRef.current || manualHeightIds.current.has("board") || drag.current) return;
+      if (hasStoredBoardRef.current || manualHeights.current.has("board") || drag.current) return;
       const targetRows = computeBoardTargetRows();
       if (!targetRows) return;
       setLayout((current) => {
@@ -206,26 +208,28 @@ export function WorkbenchCanvas({
       }
       return;
     }
-    if (!force && manualHeightIds.current.has(id)) return;
+    if (!force && manualHeights.current.has(id)) return;
     if (drag.current) return;
     const totalPx = Math.max(0, Number(contentHeightPx) || 0) + 38;
     const neededRows = Math.max(MIN_ROWS, Math.ceil((totalPx + ROW_GAP) / (ROW_UNIT + ROW_GAP)));
     if (id === "monitor") {
       monitorMinRowsRef.current = Math.max(MIN_MONITOR_ROWS, neededRows);
-      setLayout((current) => alignDualColumns(current, manualHeightIds.current, monitorMinRowsRef.current));
+      setLayout((current) => alignDualColumns(current, manualHeights.current, monitorMinRowsRef.current));
       return;
     }
     setLayout((current) => {
       const box = current[id];
       if (!box || box.h <= ROWS_COLLAPSED) return current;
       const next = box.h === neededRows ? current : reflowVertical(current, id, { ...box, h: neededRows });
-      return alignDualColumns(next, manualHeightIds.current, monitorMinRowsRef.current);
+      return alignDualColumns(next, manualHeights.current, monitorMinRowsRef.current);
     });
   }, [computeBoardTargetRows]);
 
   const clearManualHeight = useCallback((id) => {
-    manualHeightIds.current.delete(id);
-  }, []);
+    if (!manualHeights.current.delete(id)) return;
+    const saved = readLayout(globalThis.localStorage, storageKey);
+    if (saved) writeLayout(saved.cards, globalThis.localStorage, storageKey, Object.fromEntries(manualHeights.current));
+  }, [storageKey]);
 
   /** 拖动过程按像素跟手并钳制在画布合法边界与最小尺寸内，消除松手突兀回弹。 */
   const previewDrag = (state, dx, dy) => {
@@ -292,7 +296,7 @@ export function WorkbenchCanvas({
 
   const onDragMove = (event) => {
     const state = drag.current;
-    if (!state) return;
+    if (!state || event.pointerId !== state.pointerId) return;
     const dx = event.clientX - state.startX;
     const dy = event.clientY - state.startY;
     // 只有真的移动了才进入拖动，避免抢掉折叠头/按钮的点击
@@ -303,31 +307,71 @@ export function WorkbenchCanvas({
     previewDrag(state, dx, dy);
   };
 
-  const onDragEnd = () => {
+  /** 结束拖拽手势：撤掉全局监听、临时样式与位移，返回刚结束的拖拽（没有则 null）。 */
+  const releaseDrag = () => {
     const state = drag.current;
     dragListenersRef.current?.();
     dragListenersRef.current = null;
     drag.current = null;
     document.querySelectorAll(".wb-dragging").forEach((item) => item.classList.remove("wb-dragging"));
-    if (!state) return;
     clearPreview(state);
-    if (!state.armed) return;
-    // 拖完不要顺手把卡片折叠/展开：仅在本次 pointerup 紧随的事件循环内吞掉合成 click，
-    // 下一宏任务自动撤除，绝不残留全局拦截器吞掉后续点击（如顶栏急停按钮 #nav-estop）。
+    return state;
+  };
+
+  /** 拖完不要顺手把卡片折叠/展开：只忽略落在原卡片标题条里的那一次松手 click，其他元素（尤其是顶栏急停）
+      和其他指针的点击一律放行；命中一次或到下一宏任务即撤除。 */
+  const swallowReleaseClick = ({ header, pointerId }) => {
     cleanupDragRef.current?.();
+    const stopSwallowing = () => {
+      window.clearTimeout(swallowTimer);
+      document.removeEventListener("click", swallowClick, { capture: true });
+      cleanupDragRef.current = null;
+    };
     const swallowClick = (event) => {
+      if (!header?.contains(event.target)) return;
+      // 部分浏览器的 click 不带有效 pointerId（缺失或 -1），此时只能按标题条判断
+      if (typeof event.pointerId === "number" && event.pointerId >= 0 && event.pointerId !== pointerId) return;
+      stopSwallowing();
       event.stopPropagation();
       event.preventDefault();
     };
-    document.addEventListener("click", swallowClick, { capture: true, once: true });
-    const swallowTimer = window.setTimeout(() => {
-      document.removeEventListener("click", swallowClick, { capture: true });
-      cleanupDragRef.current = null;
-    }, 0);
-    cleanupDragRef.current = () => {
-      window.clearTimeout(swallowTimer);
-      document.removeEventListener("click", swallowClick, { capture: true });
+    document.addEventListener("click", swallowClick, { capture: true });
+    const swallowTimer = window.setTimeout(stopSwallowing, 0);
+    cleanupDragRef.current = stopSwallowing;
+  };
+
+  /** 拖到一半重新锁定（键盘操作锁定按钮）：放弃这次拖拽，不改布局也不落盘；原指针随后松手也不触发折叠。
+      只等发起拖拽的那个指针，期间别的指针（如另一根手指点急停）完全不受影响；窗口失焦即不再等待。 */
+  const cancelDrag = () => {
+    const state = releaseDrag();
+    if (!state?.armed) return;
+    const stopWaiting = () => {
+      window.removeEventListener("pointerup", onRelease);
+      window.removeEventListener("pointercancel", onRelease);
+      window.removeEventListener("blur", stopWaiting);
+      dragListenersRef.current = null;
     };
+    const onRelease = (event) => {
+      if (event.pointerId !== state.pointerId) return;
+      stopWaiting();
+      if (event.type === "pointerup") swallowReleaseClick(state);
+    };
+    dragListenersRef.current = stopWaiting;
+    window.addEventListener("pointerup", onRelease);
+    window.addEventListener("pointercancel", onRelease);
+    window.addEventListener("blur", stopWaiting);
+  };
+
+  const toggleLocked = () => {
+    if (!locked) cancelDrag();
+    setLocked(!locked);
+  };
+
+  const onDragEnd = (event) => {
+    if (event.pointerId !== drag.current?.pointerId) return;
+    const state = releaseDrag();
+    if (!state?.armed) return;
+    if (event.type === "pointerup") swallowReleaseClick(state);
     const { colStep, rowStep } = metrics.current;
     const cols = Math.round(state.dx / colStep);
     const rows = Math.round(state.dy / rowStep);
@@ -365,7 +409,7 @@ export function WorkbenchCanvas({
         y = nextY;
       }
       if ((dir.includes("n") || dir.includes("s")) && h !== origin.h) {
-        manualHeightIds.current.add(state.id);
+        manualHeights.current.set(state.id, h);
         if (state.id === "board") hasStoredBoardRef.current = true;
       }
       box = { x, y, w, h };
@@ -374,7 +418,7 @@ export function WorkbenchCanvas({
       ? reflowVertical(state.layout, state.id, box)
       : settle({ ...state.layout, [state.id]: box }, state.id);
     setLayout(settled);
-    writeLayout(settled, locked, globalThis.localStorage, storageKey);
+    writeLayout(settled, globalThis.localStorage, storageKey, Object.fromEntries(manualHeights.current));
     if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
       window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
     }
@@ -403,33 +447,31 @@ export function WorkbenchCanvas({
     if (isCollapsed && (mode.includes("n") || mode.includes("s"))) return;
     if (handle) event.preventDefault();
     drag.current = {
-      id, mode, isCollapsed, armed: false, startX: event.clientX, startY: event.clientY,
+      id, mode, isCollapsed, pointerId: event.pointerId, header: headerEl, armed: false, startX: event.clientX, startY: event.clientY,
       origin: { ...box }, layout, element: cardElement, twoColumn,
       size: { width: cardElement.offsetWidth, height: cardElement.offsetHeight },
       dx: 0, dy: 0,
     };
     cardElement.classList.add("wb-dragging");
+    dragListenersRef.current?.();
     const moveListener = onDragMove;
     const endListener = onDragEnd;
     dragListenersRef.current = () => {
       window.removeEventListener("pointermove", moveListener);
       window.removeEventListener("pointerup", endListener);
       window.removeEventListener("pointercancel", endListener);
+      window.removeEventListener("blur", releaseDrag);
     };
     window.addEventListener("pointermove", moveListener);
-    window.addEventListener("pointerup", endListener, { once: true });
-    window.addEventListener("pointercancel", endListener, { once: true });
-  };
-
-  const toggleLock = () => {
-    const next = !locked;
-    setLocked(next);
-    writeLayout(layout, next, globalThis.localStorage, storageKey);
+    window.addEventListener("pointerup", endListener);
+    window.addEventListener("pointercancel", endListener);
+    // 失焦后可能收不到松手事件：直接放弃这次拖拽，不落盘
+    window.addEventListener("blur", releaseDrag);
   };
 
   const resetLayout = () => {
     expandedRows.current = {};
-    manualHeightIds.current.clear();
+    manualHeights.current.clear();
     hasStoredBoardRef.current = false;
     monitorMinRowsRef.current = MIN_MONITOR_ROWS;
     let next = { ...defaultLayout };
@@ -467,7 +509,7 @@ export function WorkbenchCanvas({
           next = reflowVertical(next, id, { ...next[id], h: neededRows });
         }
       });
-      next = alignDualColumns(next, manualHeightIds.current, monitorMinRowsRef.current);
+      next = alignDualColumns(next, manualHeights.current, monitorMinRowsRef.current);
     }
     setLayout(next);
     clearLayout(globalThis.localStorage, storageKey);
@@ -493,109 +535,59 @@ export function WorkbenchCanvas({
     [cardProps, setCollapsed, fitCardRows, clearManualHeight, locked, twoColumn, singleColumn],
   );
 
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuWrapRef = useRef(null);
-  const menuTriggerRef = useRef(null);
   const [portalTarget, setPortalTarget] = useState(null);
 
   useEffect(() => {
     if (!active || typeof document === "undefined") {
       setPortalTarget(null);
-      setMenuOpen(false);
       return;
     }
     setPortalTarget(document.getElementById("ob-top-page-actions"));
   }, [active]);
 
-  useEffect(() => {
-    if (!menuOpen || typeof document === "undefined") return undefined;
-    const onPointerDown = (event) => {
-      if (!menuWrapRef.current?.contains(event.target)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        setMenuOpen(false);
-        menuTriggerRef.current?.focus?.();
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [menuOpen]);
-
-  const hintText = singleColumn
-    ? "当前窄屏已自动排成单列；拉宽窗口可自由拖动与缩放卡片"
+  const unlockedHint = singleColumn
+    ? "当前窄屏已自动排成单列，拉宽窗口后才能拖动与缩放卡片"
     : twoColumn
-      ? "窗口较窄已自动排成两栏；可拖上下边框调高度，拉宽窗口可自由移动卡片"
-      : locked
-        ? "当前已锁定卡片位置；解锁后可拖标题移动、拖边框缩放"
-        : "拖标题移动 · 拖边框缩放";
+      ? "窗口较窄已自动排成两栏：可拖上下边框调高度，拉宽窗口可自由移动卡片"
+      : "拖标题移动 · 拖边框缩放";
 
-  const layoutMenuNode = (
-    <div className="wb-layout-menu-wrap" ref={menuWrapRef}>
-      <button
-        ref={menuTriggerRef}
-        type="button"
-        className={`btn btn-ghost wb-layout-trigger${locked ? " is-locked" : ""}`}
-        id="wb-layout-menu-btn"
-        aria-expanded={menuOpen}
-        aria-controls="wb-layout-menu"
-        title="布局：锁定/解锁卡片拖动、还原默认排布"
-        onClick={() => setMenuOpen((open) => !open)}
-      >
-        {locked ? <Lock size={13} aria-hidden="true" /> : <LayoutGrid size={13} aria-hidden="true" />}
-        <span>布局</span>
-      </button>
-      {menuOpen && (
-        <div className="wb-layout-popover" id="wb-layout-menu" role="group" aria-label="页面布局选项">
-          <p className="wb-layout-popover-hint">
-            <LayoutGrid size={13} aria-hidden="true" />
-            <span>{hintText}</span>
-          </p>
-          {!singleColumn && (
-            <button
-              type="button"
-              className="btn btn-ghost wb-layout-popover-btn"
-              onClick={toggleLock}
-              id="wb-layout-lock"
-              title={locked ? "解锁后可以拖动卡片" : "锁定后不会误拖"}
-            >
-              {locked ? <Lock size={13} /> : <Unlock size={13} />}
-              <span>{locked ? "布局已锁定（点击解锁）" : "锁定布局"}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-ghost wb-layout-popover-btn"
-            onClick={() => {
-              resetLayout();
-              setMenuOpen(false);
-            }}
-            id="wb-layout-reset"
-            title="清掉记下的位置与大小，回到默认排布"
-          >
-            <RotateCcw size={13} />
-            <span>还原默认布局</span>
-          </button>
-        </div>
+  const layoutActionsNode = (
+    <div className="wb-layout-actions" role="group" aria-label="工作台布局">
+      {!locked && (
+        <button
+          type="button"
+          className="btn btn-ghost wb-layout-trigger wb-layout-trigger--reset"
+          onClick={resetLayout}
+          id="wb-layout-reset"
+          aria-label="还原默认布局"
+          title="还原默认布局：清掉记下的位置与大小"
+        >
+          <RotateCcw size={13} aria-hidden="true" />
+          <span>还原默认布局</span>
+        </button>
       )}
+      <button
+        type="button"
+        className={`btn btn-ghost wb-layout-trigger${locked ? "" : " is-editing"}`}
+        onClick={toggleLocked}
+        id="wb-layout-lock"
+        aria-pressed={locked}
+        aria-label={locked ? "布局已锁定" : "调整布局中 · 完成锁定"}
+        title={locked ? "布局已锁定，不会误拖；点击解锁后可调整卡片" : `${unlockedHint}；点击完成并锁定`}
+      >
+        {locked ? <Lock size={13} aria-hidden="true" /> : <Unlock size={13} aria-hidden="true" />}
+        <span>{locked ? "布局已锁定" : <><span className="wb-layout-editing">调整布局中 · </span>完成锁定</>}</span>
+      </button>
     </div>
   );
 
   return (
     <WbContext.Provider value={context}>
-      {active && portalTarget ? createPortal(layoutMenuNode, portalTarget) : null}
+      {active && portalTarget ? createPortal(layoutActionsNode, portalTarget) : null}
       {(toolbarStart || (!portalTarget && active)) && (
         <div className="ob-canvas-tools">
           {toolbarStart && <div className="ob-canvas-tools-start">{toolbarStart}</div>}
-          {!portalTarget && active ? layoutMenuNode : null}
+          {!portalTarget && active ? layoutActionsNode : null}
         </div>
       )}
       <div

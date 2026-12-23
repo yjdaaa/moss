@@ -1,5 +1,5 @@
 // 工作台自由画布浏览器测试：真 React 页面 + 隔离 Vite 回环 + 假桌面端。
-// 覆盖：五张卡按栅格定位、拖动后落盘、刷新后保持、还原默认布局、锁定后不能再拖。
+// 覆盖：五张卡按栅格定位、每次进入默认锁定、解锁后拖动落盘、刷新后位置保持且重新锁定、还原默认布局。
 // Run: node tests/workbench-layout.browser.mjs   (from frontend/; needs Playwright + Edge)
 import assert from "node:assert/strict";
 import { openTestPage } from "./_harness.mjs";
@@ -118,6 +118,30 @@ try {
     await page.mouse.up();
   };
 
+  // 0. 每次进入默认锁定：没有任何把手、没有抓取光标、拖不动，也不显示「还原默认布局」
+  const lockButton = page.locator("#wb-layout-lock");
+  const assertLocked = async (label) => {
+    assert.equal(await lockButton.getAttribute("aria-pressed"), "true", `${label}：应为锁定态`);
+    assert.equal((await lockButton.innerText()).trim(), "布局已锁定");
+    assert.equal(await page.locator("[data-wb-resize]").count(), 0, `${label}：锁定时不得有拖拽或缩放把手`);
+    assert.equal(await page.locator("#wb-layout-reset").count(), 0, `${label}：锁定时不显示还原默认布局`);
+    const cursors = await page.locator("[data-wb-card] .ob-card-h, [data-wb-card] .ob-fold-toggle")
+      .evaluateAll((els) => els.map((el) => getComputedStyle(el).cursor));
+    assert.ok(cursors.length > 0 && cursors.every((c) => !c.includes("grab") && !c.includes("resize")), `${label}：锁定时不得出现抓取光标 ${cursors}`);
+  };
+  const unlockLayout = async () => {
+    await lockButton.click();
+    assert.equal(await lockButton.getAttribute("aria-pressed"), "false", "点击后应进入调整布局");
+  };
+  await assertLocked("首次进入");
+  await drag("link", 0, 320);
+  assert.equal(await gridOf("link"), initialLinkRow, "默认锁定时拖动不应改变布局");
+  assert.equal(await page.evaluate(() => globalThis.localStorage.getItem("moss_wb_layout_v3")), null, "锁定时拖动不应写记忆");
+  await unlockLayout();
+  assert.equal((await lockButton.innerText()).trim(), "调整布局中 · 完成锁定");
+  assert.ok(await page.locator("#wb-layout-reset").isVisible(), "解锁后显示还原默认布局");
+  assert.ok(await page.locator("[data-wb-resize]").count() > 0, "解锁后出现缩放把手");
+
   // 1. 往下拖「通信链路」，位置要变且写进 localStorage
   await drag("link", 0, 320);
   await page.waitForFunction(
@@ -134,6 +158,26 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator(".ob-canvas").waitFor();
   assert.equal(await gridOf("link"), movedRow, "刷新后应保持用户拖过的高度");
+  await assertLocked("刷新后");
+  // 切到别的页面再回来同样重新锁定，位置仍保持
+  await unlockLayout();
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "AI 中心" }).click();
+  await page.locator("#ai-center-page").waitFor();
+  assert.equal(await lockButton.count(), 0, "离开工作台后顶栏不留锁定按钮");
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "工作台" }).click();
+  await page.locator(".ob-canvas").waitFor();
+  assert.equal(await gridOf("link"), movedRow, "切页返回后位置保持");
+  await assertLocked("切页返回");
+  // 旧版本存下的「未锁定」记录：位置照用，仍以锁定态进入
+  await page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem("moss_wb_layout_v3"));
+    localStorage.setItem("moss_wb_layout_v3", JSON.stringify({ ...saved, locked: false }));
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator(".ob-canvas").waitFor();
+  assert.equal(await gridOf("link"), movedRow, "旧记录的位置照旧恢复");
+  await assertLocked("旧版未锁定记录");
+  await unlockLayout();
 
   // 3. 折叠只留标题条，内容隐藏且移除纵向缩放把手，展开恢复原来的高度
   const foldButton = page.locator('[data-wb-card="link"] .ob-card-h button');
@@ -161,19 +205,290 @@ try {
   await page.mouse.down();
   await page.mouse.move(handleBox.x + 220, handleBox.y + handleBox.height / 2, { steps: 8 });
   await page.mouse.up();
-  assert.notEqual(await colOf("material"), beforeCols, "拖右边框应改变宽度");
+  const widenedCols = await colOf("material");
+  assert.notEqual(widenedCols, beforeCols, "拖右边框应改变宽度");
+  // 刷新与切页返回后宽度照旧恢复
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator(".ob-canvas").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await colOf("material"), widenedCols, "刷新后保持手动宽度");
+  await assertLocked("手动改宽后刷新");
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "AI 中心" }).click();
+  await page.locator("#ai-center-page").waitFor();
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "工作台" }).click();
+  await page.locator(".ob-canvas").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await colOf("material"), widenedCols, "切页返回后保持手动宽度");
+  await assertLocked("手动改宽后切页返回");
+  await unlockLayout();
 
-  // 5. 还原默认布局（从右上角「布局」菜单触发）
-  await page.locator("#wb-layout-menu-btn").click();
+  // 5. 还原默认布局（解锁后顶栏直接触发，仍停在调整态）
   await page.locator("#wb-layout-reset").click();
   assert.equal(await gridOf("link"), initialLinkRow, "还原后回到默认位置");
   assert.equal(await page.evaluate(() => globalThis.localStorage.getItem("moss_wb_layout_v3")), null, "还原应清掉记忆");
+  assert.equal(await lockButton.getAttribute("aria-pressed"), "false", "还原后仍可继续调整");
 
-  // 6. 锁定后拖不动
-  await page.locator("#wb-layout-menu-btn").click();
-  await page.locator("#wb-layout-lock").click();
-  assert.equal(await page.locator("#wb-layout-lock").getAttribute("title"), "解锁后可以拖动卡片");
-  await page.keyboard.press("Escape");
+  // 5a. 拖拽 / 缩放进行中用键盘重新锁定：立即放弃这次操作，继续移动与松手都不改布局、不落盘、不触发折叠
+  const storedLayout = () => page.evaluate(() => globalThis.localStorage.getItem("moss_wb_layout_v3"));
+  const inlineStyle = () => card("link").evaluate((el) => [el.style.transform, el.style.width, el.style.height, el.classList.contains("wb-dragging")]);
+  const waitTwoFrames = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const scrollTop = () => page.locator(".ob-main").evaluate((el) => el.scrollTo(0, 0));
+  for (const [label, selector, dx, dy] of [
+    ["拖动", '[data-wb-card="link"] .ob-card-h', 120, 240],
+    ["改宽", '[data-wb-card="link"] [data-wb-resize="e"]', 220, 0],
+    ["改高", '[data-wb-card="link"] [data-wb-resize="s"]', 0, 160],
+    ["按住折叠标题小幅拖动", '[data-wb-card="link"] .ob-card-h button', 6, 0],
+  ]) {
+    const before = [await gridOf("link"), await colOf("link"), await storedLayout()];
+    await scrollTop();
+    const box = await page.locator(selector).boundingBox();
+    const [x, y] = [box.x + Math.min(60, box.width / 2), box.y + box.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 6 });
+    assert.equal((await inlineStyle())[3], true, `${label}：应已进入拖拽`);
+    await lockButton.focus();
+    await page.keyboard.press("Enter");
+    await assertLocked(`${label}中途锁定`);
+    assert.deepEqual(await inlineStyle(), ["", "", "", false], `${label}：锁定后立即撤掉临时位移与尺寸`);
+    await page.mouse.move(x + dx + 5, y + dy, { steps: 3 });
+    assert.deepEqual(await inlineStyle(), ["", "", "", false], `${label}：锁定后继续移动不得再跟手`);
+    await page.mouse.up();
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.deepEqual([await gridOf("link"), await colOf("link"), await storedLayout()], before, `${label}：松手后布局与记忆都不变`);
+    assert.notEqual(await card("link").getAttribute("data-wb-collapsed"), "true", `${label}：松手不得触发折叠`);
+    await unlockLayout();
+  }
+
+  // 5a-1. 解锁拖拽途中窗口失焦：立即放弃这次拖拽、不落盘，之后移动与松手无效，重新拖拽正常
+  {
+    const before = [await gridOf("link"), await colOf("link"), await storedLayout()];
+    await scrollTop();
+    const box = await card("link").boundingBox();
+    const [x, y] = [box.x + 60, box.y + 20];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 120, y + 240, { steps: 6 });
+    const dragging = await inlineStyle();
+    assert.ok(dragging[0] && dragging[3], "失焦前应已进入拖拽并有临时位移");
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    assert.deepEqual(await inlineStyle(), ["", "", "", false], "失焦后立即撤掉临时位移与尺寸");
+    await page.mouse.move(x + 140, y + 260, { steps: 3 });
+    assert.deepEqual(await inlineStyle(), ["", "", "", false], "失焦后继续移动不得再跟手");
+    await page.mouse.up();
+    await waitTwoFrames();
+    assert.deepEqual([await gridOf("link"), await colOf("link"), await storedLayout()], before, "失焦后卡片回到原位且不落盘");
+    assert.equal(await lockButton.getAttribute("aria-pressed"), "false", "失焦不改变解锁状态");
+    await drag("link", 0, 320);
+    await waitTwoFrames();
+    assert.notEqual(await gridOf("link"), before[0], "失焦后重新拖拽应正常移动");
+    assert.ok(await storedLayout(), "失焦后重新拖拽应正常落盘");
+    await page.locator("#wb-layout-reset").click();
+  }
+
+  // 5a-2. 拖拽未松手时另一指针点急停：无论是否已重新锁定、是否正赶上原指针松手，急停都必须真实触发；
+  //       只有落回原卡片折叠标题的那一次松手点击被忽略。
+  await page.evaluate(() => {
+    window.__estopRequests = 0;
+    window.addEventListener("moss:estop-request", () => { window.__estopRequests += 1; });
+  });
+  const estopRequests = () => page.evaluate(() => window.__estopRequests);
+  const isFolded = async () => (await card("link").getAttribute("data-wb-collapsed")) === "true";
+  const cdp = await context.newCDPSession(page);
+  const tapEstopByTouch = async () => {
+    const box = await page.locator("#nav-estop").boundingBox();
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 7 };
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+  // 另一指针松手与点击落在同一任务里（最容易被误吞的时序）
+  const tapEstopSameTask = () => page.evaluate(() => {
+    const button = document.querySelector("#nav-estop");
+    for (const type of ["pointerdown", "pointerup"]) {
+      button.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 99, pointerType: "touch" }));
+    }
+    button.click();
+  });
+  // 原指针松手的同一任务里点击指定按钮
+  const clickOnRelease = (selector) => page.evaluate((sel) => {
+    window.addEventListener("pointerup", () => document.querySelector(sel).click(), { once: true });
+  }, selector);
+  const grabFoldTitle = async () => {
+    await scrollTop();
+    const box = await foldButton.boundingBox();
+    const [x, y] = [box.x + 60, box.y + box.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 6, y, { steps: 3 });
+    assert.equal((await inlineStyle())[3], true, "应已进入拖拽");
+  };
+  const relockByKeyboard = async () => {
+    await lockButton.focus();
+    await page.keyboard.press("Enter");
+    await assertLocked("拖拽中途锁定");
+  };
+  const expectEstop = async (label, action) => {
+    const before = await estopRequests();
+    await action();
+    await page.waitForFunction((n) => window.__estopRequests > n, before, { timeout: 3_000 })
+      .catch(() => assert.fail(`${label}：急停点击被吞，没有触发急停`));
+    assert.equal(await estopRequests(), before + 1, `${label}：急停应恰好触发一次`);
+    // 没有连接设备时急停会弹提示框，关掉再继续
+    const dialog = page.getByTestId("app-dialog");
+    await dialog.waitFor({ timeout: 5_000 });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden", timeout: 5_000 });
+  };
+  for (const [name, tap] of [["真实触摸", tapEstopByTouch], ["同任务点击", tapEstopSameTask]]) {
+    await grabFoldTitle();
+    await expectEstop(`拖拽中（未锁定）${name}`, tap);
+    assert.equal((await inlineStyle())[3], true, `${name}：另一指针松手不得结束原拖拽`);
+    await relockByKeyboard();
+    await expectEstop(`重新锁定后原指针未松手 ${name}`, tap);
+    await page.mouse.up();
+    await waitTwoFrames();
+    assert.equal(await isFolded(), false, `${name}：点过急停后原指针松手仍不得触发折叠`);
+    await unlockLayout();
+  }
+  await grabFoldTitle();
+  await relockByKeyboard();
+  await clickOnRelease("#nav-estop");
+  await expectEstop("重新锁定后原指针松手的同一刻", () => page.mouse.up());
+  await waitTwoFrames();
+  assert.equal(await isFolded(), false, "松手同一刻点急停：折叠仍不得被触发");
+  await unlockLayout();
+  await grabFoldTitle();
+  await clickOnRelease("#nav-estop");
+  await expectEstop("正常拖完松手的同一刻", () => page.mouse.up());
+  await waitTwoFrames();
+  assert.equal(await isFolded(), false, "正常拖完松手不得触发折叠");
+  // 窗口失焦或原指针被系统取消后，不再残留任何点击拦截
+  for (const [label, abort] of [
+    ["窗口失焦", () => window.dispatchEvent(new Event("blur"))],
+    ["指针取消", () => window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: window.__dragPointerId }))],
+  ]) {
+    await page.evaluate(() => window.addEventListener("pointerdown", (e) => { window.__dragPointerId = e.pointerId; }, { once: true, capture: true }));
+    await grabFoldTitle();
+    await relockByKeyboard();
+    await page.evaluate(abort);
+    await page.mouse.move(700, 5);
+    await clickOnRelease('[data-wb-card="link"] .ob-fold-toggle');
+    await page.mouse.up();
+    await waitTwoFrames();
+    assert.equal(await isFolded(), true, `${label}后折叠标题的点击应照常生效`);
+    await foldButton.click();
+    assert.equal(await isFolded(), false);
+    await unlockLayout();
+  }
+  // 松手点击只忽略原指针的那一次：别的指针点原标题条、或同一刻的第二次点击都照常生效
+  for (const [label, clickTitle] of [
+    ["另一指针点原标题条", (el) => el.dispatchEvent(new PointerEvent("click", { bubbles: true, cancelable: true, pointerId: 99, pointerType: "touch" }))],
+    ["第二次点原标题条", (el) => { el.click(); el.click(); }],
+  ]) {
+    await grabFoldTitle();
+    await foldButton.evaluate((el, source) => {
+      const run = new Function(`return (${source})`)();
+      window.addEventListener("pointerup", () => run(el), { once: true });
+    }, clickTitle.toString());
+    await page.mouse.move(700, 5); // 松手点移出标题条，排除真实 click 的干扰
+    await page.mouse.up();
+    await waitTwoFrames();
+    assert.equal(await isFolded(), true, `${label}应照常折叠`);
+    await foldButton.click();
+    assert.equal(await isFolded(), false);
+    await page.locator("#wb-layout-reset").click();
+  }
+  await cdp.detach();
+  await page.locator("#wb-layout-reset").click();
+
+  // 5b. 手动拉高的高度：刷新、切页、收起后再存盘都保持；双击把手或还原默认布局才回到自动高度
+  const settleFit = () => page.waitForTimeout(300); // 等挂载后的内容自适应跑完，确认它没有覆写手动高度
+  const spanOf = async (id) => Number((await gridOf(id)).match(/span (\d+)$/)[1]);
+  const autoSpan = await spanOf("link");
+  const southHandle = page.locator('[data-wb-card="link"] [data-wb-resize="s"]');
+  const pullTaller = async () => {
+    await scrollTop();
+    const box = await southHandle.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 180, { steps: 8 });
+    await page.mouse.up();
+  };
+  const reloadHome = async () => {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".ob-canvas").waitFor();
+    await settleFit();
+  };
+  await pullTaller();
+  const manualSpan = await spanOf("link");
+  assert.ok(manualSpan >= autoSpan + 10, `拖下边框应拉高（${autoSpan} → ${manualSpan}）`);
+  await reloadHome();
+  assert.equal(await spanOf("link"), manualSpan, "刷新后保持手动高度");
+  await assertLocked("手动改高后刷新");
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "AI 中心" }).click();
+  await page.locator("#ai-center-page").waitFor();
+  await page.locator(".ob-nav .nav-tab").filter({ hasText: "工作台" }).click();
+  await page.locator(".ob-canvas").waitFor();
+  await settleFit();
+  assert.equal(await spanOf("link"), manualSpan, "切页返回后保持手动高度");
+  await assertLocked("手动改高后切页返回");
+  // 收起这张卡后再拖别的卡片落盘，刷新后展开仍是手动高度
+  await unlockLayout();
+  await foldButton.click();
+  assert.equal(await spanOf("link"), 8);
+  await drag("material", 0, 160);
+  const materialSpot = async () => [await gridOf("material"), await colOf("material")];
+  const savedMaterial = await materialSpot();
+  for (let round = 1; round <= 3; round += 1) {
+    await reloadHome();
+    assert.equal(await spanOf("link"), 8, "刷新后仍是收起状态");
+    assert.deepEqual(await materialSpot(), savedMaterial, `第 ${round} 次存盘刷新后材质卡片不得漂移`);
+    // 原地小幅拖动：位置不变但会再存一次盘
+    await unlockLayout();
+    await scrollTop();
+    await drag("material", 6, 0);
+    assert.deepEqual(await materialSpot(), savedMaterial, `第 ${round} 次原地存盘不改位置`);
+  }
+  await reloadHome();
+  await foldButton.click();
+  await settleFit();
+  assert.equal(await spanOf("link"), manualSpan, "收起时存过盘，展开仍回到手动高度");
+  await foldButton.click();
+  assert.deepEqual(await materialSpot(), savedMaterial, "展开再收起后材质卡片回到原位");
+  await foldButton.click();
+  await settleFit();
+  // 没有手动高度的卡片收起时存盘，刷新后展开仍能恢复到内容高度
+  const sourceFold = page.locator('[data-wb-card="source"] .ob-fold-toggle');
+  const sourceAuto = await spanOf("source");
+  await unlockLayout();
+  await sourceFold.click();
+  await scrollTop();
+  await drag("source", 6, 0);
+  await reloadHome();
+  assert.equal(await spanOf("source"), 8, "自动高度卡片刷新后仍是收起状态");
+  await sourceFold.click();
+  await settleFit();
+  assert.equal(await spanOf("source"), sourceAuto, "自动高度卡片展开后贴合内容");
+  // 双击下边框恢复自动高度，刷新后不再回到手动高度
+  await unlockLayout();
+  await southHandle.dblclick();
+  assert.equal(await spanOf("link"), autoSpan, "双击把手恢复自动高度");
+  await reloadHome();
+  assert.equal(await spanOf("link"), autoSpan, "双击恢复后刷新不再套用旧的手动高度");
+  // 还原默认布局同样清掉手动高度
+  await unlockLayout();
+  await pullTaller();
+  assert.ok(await spanOf("link") >= autoSpan + 10);
+  await page.locator("#wb-layout-reset").click();
+  assert.equal(await gridOf("link"), initialLinkRow, "还原后回到默认高度");
+  await reloadHome();
+  assert.equal(await gridOf("link"), initialLinkRow, "还原后刷新仍是默认高度");
+  assert.equal(await storedLayout(), null);
+  await unlockLayout();
+
+  // 6. 点「完成锁定」后收起把手并拖不动
+  await lockButton.click();
+  await assertLocked("完成锁定后");
   await drag("link", 0, 320);
   assert.equal(await gridOf("link"), initialLinkRow, "锁定时拖动不应改变布局");
 
@@ -303,7 +618,7 @@ try {
       assert.ok(sw <= cw, `${label}：${name} 不应横向溢出（${sw} > ${cw}）`);
     }
   };
-  // 第 6 段把工作台锁定了（锁定时本来就没有把手），这里清掉工作台记忆回到未锁定的默认布局
+  // 清掉工作台记忆回到默认布局；每次进入都是锁定态，检查把手前先解锁
   await page.evaluate(() => globalThis.localStorage.removeItem("moss_wb_layout_v3"));
   for (const width of [1180, 960]) {
     await page.setViewportSize({ width, height: 760 });
@@ -313,6 +628,8 @@ try {
     const source = await card("source").boundingBox();
     const link = await card("link").boundingBox();
     assert.ok(source.y > link.y && Math.abs(source.x - link.x) <= 2, `工作台 ${width}px：左栏上下堆叠`);
+    assert.equal(await page.locator("[data-wb-resize]").count(), 0, `工作台 ${width}px：默认锁定时没有把手`);
+    await unlockLayout();
     // 两栏模式只保留上下边框把手：不能移动、不能改宽，但能调高度
     assert.equal(await page.locator(".wb-handle--e, .wb-handle--w, .wb-handle--se").count(), 0, "两栏模式没有左右与角把手");
     // 无刀路时“加工反馈”默认收起成标题条（2026-11-23 B7），收起的卡本来就没有纵向把手；其余每张展开的卡都要有下边框把手

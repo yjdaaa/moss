@@ -697,52 +697,88 @@ button.conn-pill:hover {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.8); }
 }
-/* 顶部非阻塞状态胶囊（位于 Excalidraw 顶部工具栏与操作提示下方，z-index: 3 不压菜单，pointer-events: none 不挡画布） */
+/* 操作提示由下方单行状态条统一显示，隐藏 Excalidraw 自带的提示行 */
+.ob-draw-page .excalidraw .HintViewer {
+  display: none;
+}
+/* 画布上方单行状态条（2026-12-23）：状态 │ 操作提示 │ 同步告警；绝对定位不占文档高度，z-index: 3 不压 Excalidraw 菜单。
+   两侧各让出 228px（Excalidraw 左侧属性面板右缘 216px + 间距），选中图形时状态文字不被面板盖住 */
 .draw-status-stack {
   position: absolute;
-  top: 90px;
+  top: 70px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 3;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  max-width: min(580px, calc(100% - 140px));
+  justify-content: center;
+  width: min(720px, calc(100% - 456px));
+  container-type: inline-size;
   pointer-events: none;
-  transition: left 0.22s var(--ob-ease), max-width 0.22s var(--ob-ease);
 }
+/* 抽屉悬浮时夹在属性面板与 392px 抽屉之间；固定并排时画布已让宽，只避属性面板 */
 .ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-status-stack {
-  left: calc(50% - 196px);
-  max-width: min(520px, calc(100% - 440px));
+  left: 228px;
+  right: 412px;
+  width: auto;
+  transform: none;
 }
-@media (min-width: 1121px) {
-  .ob-draw-stage-shell.is-drawer-pinned .draw-status-stack {
-    left: 50%;
-    max-width: min(580px, calc(100% - 140px));
+.ob-draw-stage-shell:has(> .draw-drawer.is-open) .ob-board-stage:has(.excalidraw--mobile) .draw-status-stack {
+  left: 12px;
+}
+/* 中窄屏抽屉与属性面板之间放不下整条：靠右贴抽屉排，保证告警始终露出 */
+@media (max-width: 1120px) {
+  .ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-status-stack {
+    left: 12px;
+    justify-content: flex-end;
   }
 }
-.draw-status-pill {
-  display: inline-block;
+@media (min-width: 1121px) {
+  .ob-draw-stage-shell.is-drawer-pinned:has(> .draw-drawer.is-open) .draw-status-stack {
+    right: 12px;
+  }
+}
+.draw-status-bar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   max-width: 100%;
-  padding: 3px 11px;
+  box-sizing: border-box;
+  padding: 3px 12px;
   border-radius: 999px;
-  background: rgba(14, 14, 21, 0.88);
+  background: rgba(14, 14, 21, 0.9);
   border: 1px solid var(--ob-line);
   color: var(--ob-ink-2);
-  font-size: 11.5px;
-  line-height: 1.45;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 13px;
+  line-height: 20px;
   white-space: nowrap;
 }
-.draw-status-pill.is-warn {
-  color: var(--ob-amber, #fbbf24);
-  background: rgba(28, 22, 10, 0.92);
-  border-color: var(--ob-amber-bd, rgba(245, 158, 11, 0.42));
-  border-radius: 10px;
-  white-space: normal;
-  text-align: center;
+.draw-status-bar > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.draw-status-bar > span + span::before {
+  content: "│";
+  margin: 0 8px;
+  color: var(--ob-ink-3);
+}
+.draw-status-text,
+.draw-status-warn {
+  pointer-events: auto;
+}
+/* 收缩系数悬殊：空间不够时先把操作提示缩到 0，状态文字最后才省略，告警始终完整 */
+.draw-status-hint {
+  flex: 0 999999 auto;
+  color: var(--ob-ink-3);
+}
+.draw-status-bar > .draw-status-warn {
+  flex: none;
+  color: var(--ob-amber);
+}
+@container (max-width: 360px) {
+  .draw-status-hint:has(+ .draw-status-warn) {
+    display: none;
+  }
 }
 /* 选中图形快捷修改（原地融入底部悬浮药丸，零双层边框与零画布跳动） */
 .draw-ai-bar {
@@ -1078,6 +1114,19 @@ button.conn-pill:hover {
   align-items: center;
   gap: 6px;
 }
+.draw-drawer-sync-warn {
+  display: none;
+  flex: none;
+  padding: 5px 14px;
+  border-bottom: 1px solid var(--ob-line);
+  background: var(--ob-amber-bg);
+  color: var(--ob-amber);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .draw-drawer-tabs {
   flex: 1;
   display: grid;
@@ -1196,7 +1245,7 @@ button.conn-pill:hover {
 }
 .ob-board-stage:has(.excalidraw--mobile) .draw-status-stack {
   top: 108px;
-  max-width: calc(100% - 24px);
+  width: calc(100% - 24px);
 }
 .ob-board-stage:has(.excalidraw--mobile) .draw-bottom-dock-wrap {
   left: 10px;
@@ -1235,61 +1284,33 @@ button.conn-pill:hover {
     max-width: 100%;
     border-radius: 0;
   }
+  .draw-drawer-sync-warn {
+    display: block;
+  }
+  /* 被全宽抽屉盖住的状态条同时退出无障碍树，避免同一条告警播报两次 */
+  .ob-draw-stage-shell:has(> .draw-drawer.is-open) .draw-status-stack {
+    display: none;
+  }
 }
 
-/* 4. 右上角紧凑“布局”下拉菜单（省去工作台与画板原本占满整行的布局提示条） */
-.wb-layout-menu-wrap {
-  position: relative;
+/* 4. 顶栏布局锁定开关（2026-12-23）：默认锁定；解锁后变醒目提示态并在旁边显示「还原默认布局」 */
+.wb-layout-actions {
   display: inline-flex;
   align-items: center;
+  gap: 8px;
 }
 .wb-layout-trigger {
   padding: 6px 11px !important;
   font-size: 12.5px !important;
   border-radius: 999px !important;
   gap: 6px !important;
+  white-space: nowrap;
 }
-.wb-layout-trigger.is-locked {
-  border-color: rgba(139, 123, 255, 0.4) !important;
-  color: var(--ob-accent-2, #a78bfa) !important;
-}
-.wb-layout-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  z-index: 95;
-  width: 248px;
-  max-width: calc(100vw - 32px);
-  box-sizing: border-box;
-  padding: 10px;
-  border-radius: 12px;
-  background: rgba(15, 15, 23, 0.96);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
-  border: 1px solid var(--ob-line-2, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 20px 44px -12px rgba(0, 0, 0, 0.8);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.wb-layout-popover-hint {
-  margin: 0 0 2px;
-  padding: 4px 6px 8px;
-  border-bottom: 1px solid var(--ob-line);
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: var(--ob-ink-3);
-}
-.wb-layout-popover-hint svg { flex: none; margin-top: 2px; }
-.wb-layout-popover-btn {
-  width: 100%;
-  justify-content: flex-start !important;
-  gap: 8px !important;
-  padding: 7px 10px !important;
-  font-size: 12.5px !important;
+.wb-layout-trigger > svg { flex: none; }
+.wb-layout-trigger.is-editing {
+  color: var(--ob-amber) !important;
+  border-color: var(--ob-amber-bd) !important;
+  background: var(--ob-amber-bg) !important;
 }
 
 /* 5. 矢量文字三列参数列宽微调：1280px 宽度下“对刀起点 · 木牌中心”不截断关键字 */

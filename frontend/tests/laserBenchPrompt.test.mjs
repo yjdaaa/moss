@@ -261,7 +261,53 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
     assert.match(builtinErrorHtml, /id="voice-ai-bench-retry"/);
     assert.match(builtinErrorHtml, /小智语音联调状态读取失败/);
 
-    // 7) AI 中心挂载 ai-bench-hub（桌面内置与非内置两种分支），语音中心记录与诊断改为搬迁提示
+    // embedded：只输出内容，不带内层分组框与标题；摘要与警告色由外层组头用同一纯函数显示
+    const embeddedHtml = renderToStaticMarkup(
+      React.createElement(AiBenchAssistantCard, {
+        embedded: true,
+        mode: "official",
+        connectionStatus: { connected: true },
+        dryRunStatus: { enabled: true, max_feed_mm_min: 2000, remaining_seconds: 600 },
+      }),
+    );
+    assert.match(embeddedHtml, /^<div class="voice-stack" id="voice-ai-bench-card">/);
+    assert.match(embeddedHtml, /id="voice-laser-bench-box"/);
+    assert.doesNotMatch(embeddedHtml, /class="voice-group|AI 联调与测试/);
+    const { aiBenchSummaryView } = await server.ssrLoadModule("/src/voiceState.js");
+    assert.deepEqual(
+      aiBenchSummaryView({ mode: "official", connectionStatus: { connected: false }, dryRunStatus: { enabled: false } }),
+      { summary: "激光雕刻机测试 · 未连接 · 空跑关闭", tone: undefined, benchOrDryRunActive: false },
+    );
+    assert.equal(aiBenchSummaryView({ mode: "official", dryRunStatus: { enabled: true, max_feed_mm_min: 2000 } }).tone, "warn");
+    const failedView = aiBenchSummaryView({ mode: "builtin", status: { error: "IPC" } });
+    assert.match(failedView.summary, /状态读取失败/);
+    assert.deepEqual([failedView.tone, failedView.benchOrDryRunActive], ["warn", false]);
+    const benchView = aiBenchSummaryView({
+      mode: "builtin",
+      status: { sessions: [{ device_id: "d1", bench_window: { active: true } }] },
+    });
+    assert.deepEqual(benchView, { summary: "整体测试中（物理动作已锁定）", tone: "warn", benchOrDryRunActive: true });
+    // 时间窗到期或刷新失败后不得再宣称已锁定，保持警告色；多台里有一台到期也按待确认处理
+    const nowMs = 1_790_000_000_000;
+    const windowAt = (id, seconds) => ({ device_id: id, bench_window: { active: true, expires_at: nowMs / 1000 + seconds } });
+    const summaryOf = (status) => aiBenchSummaryView({ mode: "builtin", status, nowMs });
+    const unconfirmed = { summary: "测试状态待确认（请展开检查）", tone: "warn", benchOrDryRunActive: true };
+    assert.equal(summaryOf({ sessions: [windowAt("d1", 1)] }).summary, "整体测试中（物理动作已锁定）");
+    assert.deepEqual(summaryOf({ sessions: [windowAt("d1", 0)] }), unconfirmed, "到期当刻即失效");
+    assert.deepEqual(summaryOf({ sessions: [windowAt("d1", 600), windowAt("d2", -1)] }), unconfirmed);
+    assert.deepEqual(summaryOf({ poll_error: "IPC", sessions: [windowAt("d1", 600)] }), unconfirmed);
+    assert.doesNotMatch(summaryOf({ poll_error: "IPC", sessions: [{ device_id: "d1" }] }).summary, /待确认|已锁定/, "没有时间窗时不误报");
+    // 展开后的横幅同步改口，仍保留「立即结束测试」
+    const bannerHtml = renderToStaticMarkup(React.createElement(AiBenchAssistantCard, {
+      embedded: true,
+      mode: "builtin",
+      builtin: { status: { poll_error: "IPC 超时", sessions: [{ device_id: "d1", bench_window: { active: true } }] } },
+    }));
+    assert.match(bannerHtml, /测试状态待确认<\/b>：状态刷新失败（IPC 超时）/);
+    assert.doesNotMatch(bannerHtml, /整体测试中（物理动作已锁定）/);
+    assert.match(bannerHtml, /id="voice-ai-bench-stop-d1"/);
+
+    // 7) AI 中心平铺挂载联调内容（桌面内置与非内置两种分支），语音中心记录与诊断改为搬迁提示
     const aiCenterSrc = readFileSync(path.join(FRONTEND_ROOT, "src/pages/AiCenterPage.jsx"), "utf8");
     assert.match(aiCenterSrc, /id="ai-testing"/);
     assert.match(aiCenterSrc, /<AiBenchAssistantCard/);

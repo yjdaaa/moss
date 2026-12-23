@@ -409,6 +409,7 @@
 .voice-group-title { flex: none; font-size: 14.5px; font-weight: 700; color: #ffffff; }
 .voice-group-summary { flex: 1; min-width: 0; margin-left: auto; text-align: right; font-size: 12px; color: var(--ob-ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .voice-group-summary.voice-ok { font-weight: 500; }
+.voice-group-summary.voice-warn { color: var(--ob-amber); }
 .voice-group-action { flex: none; font-size: 11.5px; color: var(--ob-accent); white-space: nowrap; }
 .voice-group-h:hover .voice-group-action { text-decoration: underline; }
 .voice-dirty { flex: none; font-size: 11px; padding: 1px 8px; }
@@ -452,7 +453,8 @@
 @media (max-width: 720px) {
   .voice-form-grid { grid-template-columns: minmax(0, 1fr); }
   .voice-mcp-cred-row { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
-  .voice-group-summary, .voice-private-item > summary small { display: none; }
+  .voice-group-summary:not(.voice-warn), .voice-private-item > summary small { display: none; }
+  .voice-group-summary.voice-warn { white-space: normal; }
 }
 
 /* 紧凑低高度版「一键套用方案」：3 条扁平低高度快捷条 + 折叠的 4 套本地紧凑条（零 backdrop-filter） */

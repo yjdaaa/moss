@@ -361,9 +361,110 @@
 .ob-top-page-actions:empty {
   display: none;
 }
+/* 标题、急停、收起按钮钉在首行，只有中间的提示与状态胶囊在自己那一段里换行：
+   空跑 / 新版本 / 四颗胶囊叠在一起时急停也不会被挤到下一行。悬浮胶囊同理，手机宽度退回平铺。 */
+.ob-top-flow {
+  display: contents;
+}
+#nav-dry-run-badge {
+  min-width: 0;
+  max-width: 100%;
+}
+#nav-dry-run-badge > svg {
+  flex: none;
+}
+#nav-dry-run-badge > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (min-width: 761px) {
+  .ob-top {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+  }
+  .ob-top > .ob-title {
+    flex: none;
+    line-height: 36px;
+  }
+  .ob-top > .ob-top-spacer {
+    display: none;
+  }
+  .ob-top > .ob-estop {
+    flex: none;
+    height: 36px;
+    padding-block: 0;
+    white-space: nowrap;
+  }
+  .ob-top > .ob-top-toggle {
+    flex: none;
+    margin-top: 5px;
+  }
+  .ob-top-flow {
+    display: flex;
+    flex: 1 1 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 6px 12px;
+    min-width: 0;
+    min-height: 36px;
+    container: ob-top-flow / inline-size;
+  }
+  .ob-top-flow > .ob-top-status-cluster {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 6px;
+  }
+}
+/* 工作台布局锁定按钮分三档：窄屏与悬浮胶囊只留图标；常规桌面保留锁按钮文字、「还原默认布局」收成图标；
+   足够宽且没有空跑 / 新版本提示时全部显示。各档 min-width 按解锁后的总宽预留，解锁前后换行一致。 */
+.ob-top .wb-layout-actions {
+  min-width: 76px;
+  justify-content: flex-end;
+}
+.ob-top .wb-layout-trigger {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 !important;
+}
+.ob-top .wb-layout-trigger > span {
+  display: none;
+}
+@media (min-width: 901px) {
+  .ob-top:not(.ob-top--compact) .wb-layout-actions {
+    min-width: 136px;
+  }
+  .ob-top:not(.ob-top--compact) #wb-layout-lock {
+    padding: 0 11px !important;
+  }
+  .ob-top:not(.ob-top--compact) #wb-layout-lock > span {
+    display: inline;
+  }
+  .ob-top:not(.ob-top--compact) .wb-layout-editing {
+    display: none;
+  }
+}
+@container ob-top-flow (min-width: 860px) {
+  .ob-top-flow:not(:has(#nav-dry-run-badge, .app-update-banner)) .wb-layout-actions {
+    min-width: 320px;
+  }
+  .ob-top-flow:not(:has(#nav-dry-run-badge, .app-update-banner)) .wb-layout-trigger {
+    padding: 0 11px !important;
+  }
+  .ob-top-flow:not(:has(#nav-dry-run-badge, .app-update-banner)) .wb-layout-trigger span {
+    display: inline;
+  }
+}
 /* 宽屏（> 900px）收起顶栏：化为右上角半透明悬浮岛，释放顶部全宽高度；状态图标合并进紧凑底座，急停按钮保持完整。
    ≤ 900px 窄屏自动退回常规顶栏，防止悬浮顶栏与顶部横排导航重叠遮挡急停按钮。 */
 @media (min-width: 901px) {
+  /* 胶囊宽度由内容撑开，所以这一段不能是尺寸容器；放不下时同样只在这一段里换行，急停与展开按钮钉在首行 */
+  .ob-top.ob-top--compact .ob-top-flow {
+    container: none;
+    flex: 0 1 auto;
+    gap: 6px 8px;
+    min-height: 32px;
+  }
   .ob-top.ob-top--compact {
     position: fixed;
     top: 10px;
@@ -373,7 +474,7 @@
     max-width: calc(100vw - 24px);
     padding: 5px 8px;
     gap: 8px;
-    border-radius: 999px;
+    border-radius: 22px;
     background: rgba(10, 10, 16, 0.48);
     border: 1px solid rgba(255, 255, 255, 0.12);
     box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
@@ -395,8 +496,13 @@
     height: 26px;
     border-radius: 999px;
   }
-  .ob-top.ob-top--compact .wb-layout-trigger > span {
-    display: none;
+  /* 按解锁后的两颗图标按钮预留宽度，解锁前后胶囊大小与换行一致 */
+  .ob-top.ob-top--compact .wb-layout-trigger {
+    width: 29px;
+  }
+  .ob-top.ob-top--compact .wb-layout-actions {
+    min-width: 62px;
+    gap: 4px;
   }
   .ob-top.ob-top--compact .ob-pill {
     padding: 5px 7px;
@@ -409,10 +515,12 @@
     display: none;
   }
   .ob-top.ob-top--compact .ob-estop {
-    padding: 6px 12px;
+    height: 32px;
+    padding: 0 12px;
     border-radius: 999px;
   }
   .ob-top.ob-top--compact .ob-top-toggle {
+    margin-top: 3px;
     border-radius: 999px;
   }
   /* 顶栏收起为右上角悬浮胶囊时，按实测胶囊宽度（--ob-compact-top-w）给各页首行右侧控件与语音吸顶标签栏让位，防止遮挡 */
@@ -650,9 +758,10 @@ button.ob-pill {
   .ob-top > .ob-title { order: 1; }
   .ob-top > .ob-top-spacer { order: 2; }
   .ob-top > .ob-estop { order: 3; }
-  .ob-top > .app-update-banner { order: 4; flex-basis: 100%; }
-  .ob-top > .ob-top-status-cluster { order: 5; flex-wrap: wrap; }
-  .ob-top > .ob-top-page-actions { order: 6; margin-left: auto; }
+  .ob-top-flow > .app-update-banner { order: 4; flex-basis: 100%; }
+  .ob-top-flow > #nav-dry-run-badge { order: 4; }
+  .ob-top-flow > .ob-top-status-cluster { order: 5; flex-wrap: wrap; }
+  .ob-top-flow > .ob-top-page-actions { order: 6; margin-left: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {

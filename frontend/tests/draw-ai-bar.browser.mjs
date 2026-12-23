@@ -355,7 +355,7 @@ try {
     editChannel = state;
     await page.locator("#draw-ai-bar-input").fill("给它戴顶帽子");
     await page.locator("#draw-ai-bar-run").click();
-    await page.locator(".draw-status-pill").filter({ hasText: reason }).waitFor({ state: "visible" });
+    await page.locator(".draw-status-text").filter({ hasText: reason }).waitFor({ state: "visible" });
     assert.equal(aiEdits.length, 0, "目标不明确时不得上传图片");
     assert.equal(await page.getByRole("button", { name: "发送并修改" }).count(), 0);
   }
@@ -406,9 +406,119 @@ try {
 
   await page.locator("#draw-ai-bar-input").fill("模拟解绑");
   await page.locator("#draw-ai-bar-run").click();
-  await page.locator(".draw-status-pill").filter({ hasText: "未绑定模型" }).waitFor({ state: "visible" });
+  await page.locator(".draw-status-text").filter({ hasText: "未绑定模型" }).waitFor({ state: "visible" });
   assert.equal(aiEdits.length, 3, "409 未配置时不得重试上传");
   for (const edit of aiEdits) assert.deepEqual(edit.expected_target, aiEdits[0].expected_target);
+
+  // 画布上方只有一条 13px 单行状态条：同步正常无告警段，工具提示随工具切换，Excalidraw 自带提示不重复出现
+  await clickAt(1000, 500); // 点空白处取消选中
+  const statusBar = page.locator("#draw-status-bar");
+  const barReport = () => statusBar.evaluate((bar) => {
+    const main = document.querySelector(".ob-main");
+    const root = document.scrollingElement;
+    const tops = [...bar.children].filter((el) => el.offsetParent !== null).map((el) => Math.round(el.getBoundingClientRect().top));
+    const stage = document.querySelector(".ob-board-stage");
+    const nativeHint = [...document.querySelectorAll(".excalidraw .HintViewer")].filter((el) => el.offsetParent !== null).length;
+    return {
+      fontSizes: [...bar.children].map((el) => getComputedStyle(el).fontSize),
+      sameLine: new Set(tops).size === 1,
+      height: bar.getBoundingClientRect().height,
+      backdrop: getComputedStyle(bar).backdropFilter,
+      nativeHint,
+      nativeText: stage.innerText.includes("要移动画布"),
+      overflow: [main.scrollHeight - main.clientHeight, main.scrollWidth - main.clientWidth,
+        root.scrollHeight - root.clientHeight, root.scrollWidth - root.clientWidth],
+    };
+  });
+  const assertBar = async (label) => {
+    const r = await barReport();
+    assert.ok(r.fontSizes.every((size) => size === "13px"), `${label}：状态条统一 13px（${r.fontSizes}）`);
+    assert.ok(r.sameLine && r.height <= 32, `${label}：状态条必须单行（高 ${r.height}）`);
+    assert.equal(r.backdrop, "none", `${label}：状态条不得用 backdrop-filter`);
+    assert.ok(r.nativeHint === 0 && !r.nativeText, `${label}：Excalidraw 自带提示不得重复出现`);
+    assert.ok(r.overflow.every((px) => px <= 0), `${label}：画板不得出现滚动或横向溢出（${r.overflow}）`);
+  };
+  const pickTool = (name) => page.locator(`.excalidraw [data-testid="toolbar-${name}"]`).click({ force: true });
+  await page.locator(".draw-status-hint").filter({ hasText: "移动画布：按住滚轮或空格拖动" }).waitFor({ state: "visible", timeout: 5_000 });
+  assert.equal(await page.locator(".draw-status-warn").count(), 0, "同步正常时不渲染告警段");
+  await assertBar("同步正常");
+  await pickTool("rectangle");
+  await page.locator(".draw-status-hint").filter({ hasText: "拖动画矩形" }).waitFor({ state: "visible" });
+  await pickTool("eraser");
+  await page.locator(".draw-status-hint").filter({ hasText: "擦除" }).waitFor({ state: "visible" });
+
+  // 同步失败：同一行末尾出现告警段，悬停可看完整说明；空间不够先收操作提示，状态与告警保留
+  const syncRoute = (route) => (route.request().method() === "POST" ? route.abort() : route.fallback());
+  await context.route("**/api/draw/state", syncRoute);
+  const canvasRect = await canvas.boundingBox();
+  await pickTool("rectangle");
+  await page.mouse.move(canvasRect.x + 480, canvasRect.y + 420);
+  await page.mouse.down();
+  await page.mouse.move(canvasRect.x + 560, canvasRect.y + 470, { steps: 4 });
+  await page.mouse.up();
+  const syncWarn = page.locator('.draw-status-warn[role="alert"]');
+  await syncWarn.waitFor({ state: "visible" });
+  assert.equal(await syncWarn.innerText(), "⚠ 暂未同步到本机服务");
+  assert.match(await syncWarn.getAttribute("title"), /画布已保存在本地浏览器，但暂未同步到本机服务/);
+  await syncWarn.hover();
+  await assertBar("暂未同步");
+  const originalViewport = page.viewportSize();
+  for (const [width, height] of [[820, 1000], [375, 844]]) {
+    await page.setViewportSize({ width, height });
+    await waitTwoFrames();
+    await assertBar(`暂未同步 ${width}px`);
+    const warnFits = await syncWarn.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth && r.left >= 0 && r.right <= innerWidth;
+    });
+    assert.ok(warnFits, `${width}px：告警段必须完整可见`);
+    assert.ok(await page.locator(".draw-status-text").isVisible(), `${width}px：状态段必须保留`);
+  }
+  assert.equal(await page.locator(".draw-status-hint").isVisible(), false, "375px 有告警时先收起操作提示");
+
+  // 375px 抽屉占满画板：同步告警改在抽屉顶部单行显示且真能看到，关闭后回到画布上方状态条
+  const drawerWarn = page.locator(".draw-drawer-sync-warn");
+  assert.equal(await drawerWarn.isVisible(), false, "抽屉收起时不显示抽屉内告警");
+  const assertDrawerWarn = async (label) => {
+    await page.waitForFunction(() => document.querySelector("#draw-drawer").getAnimations().length === 0);
+    const r = await drawerWarn.evaluate((el) => {
+      const b = el.getBoundingClientRect();
+      const hit = (x) => document.elementFromPoint(x, b.top + b.height / 2) === el;
+      const drawer = document.querySelector("#draw-drawer").getBoundingClientRect();
+      return {
+        inView: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight,
+        nearTop: b.top - drawer.top <= 70,
+        oneLine: b.height <= 32 && el.scrollWidth <= el.clientWidth,
+        hit: hit(b.left + 20) && hit(b.left + b.width / 2) && hit(b.right - 20),
+      };
+    });
+    assert.deepEqual(r, { inView: true, nearTop: true, oneLine: true, hit: true }, label);
+    assert.equal(await drawerWarn.innerText(), "⚠ 暂未同步到本机服务");
+    assert.match(await drawerWarn.getAttribute("title"), /画布已保存在本地浏览器，但暂未同步到本机服务/);
+    assert.equal(await syncWarn.isVisible(), false, `${label}：被盖住的状态条不重复播报`);
+  };
+  await page.locator("#draw-tab-craft-btn").click();
+  await assertDrawerWarn("375px 工艺与图层抽屉");
+  await page.locator("#draw-drawer-tab-send").click();
+  await assertDrawerWarn("375px 刀路与发送抽屉");
+  await page.locator("#draw-drawer-close").click();
+  await syncWarn.waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.querySelector("#draw-drawer").getAnimations().length === 0);
+  assert.ok(await syncWarn.evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    return document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) === el;
+  }), "关闭抽屉后画布上方告警重新可见");
+  await page.setViewportSize(originalViewport);
+  // 宽屏抽屉不盖状态条：告警只在画布上方显示一处
+  await page.locator("#draw-tab-craft-btn").click();
+  assert.equal(await drawerWarn.isVisible(), false, "宽屏抽屉内不重复显示告警");
+  assert.ok(await syncWarn.isVisible());
+  await page.locator("#draw-drawer-close").click();
+
+  // 恢复同步后告警段消失
+  await context.unroute("**/api/draw/state", syncRoute);
+  await page.keyboard.press("Delete");
+  await syncWarn.waitFor({ state: "detached" });
 
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-bar browser test passed");

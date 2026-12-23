@@ -14,6 +14,7 @@ export const ROW_UNIT = 4;
 export const ROW_GAP = 8;
 export const COL_GAP = 16;
 export const MIN_ROWS = 10; // 10 行 ≈ 112px（适配单行提示卡如未生成轨迹时的加工反馈）
+export const ROWS_COLLAPSED = 8; // 收起后只留标题条（8 行 ≈ 88px），是唯一允许低于 MIN_ROWS 的高度
 
 /** 每张卡允许的最小列宽，避免被拖成一条缝。 */
 export const MIN_COLS = {
@@ -147,13 +148,22 @@ export function normalizeLayout(cards) {
     const x = clamp(Math.round(Number(box.x) || 0), 0, COLS - 1);
     const y = Math.max(0, Math.round(Number(box.y) || 0));
     const w = clamp(Math.round(Number(box.w) || 6), 1, COLS - x);
-    const h = Math.max(MIN_ROWS, Math.round(Number(box.h) || MIN_ROWS));
+    const rows = Math.round(Number(box.h) || MIN_ROWS);
+    const h = rows === ROWS_COLLAPSED ? ROWS_COLLAPSED : Math.max(MIN_ROWS, rows);
     result[id] = { x, y, w, h };
   }
   return Object.keys(result).length ? result : null;
 }
 
-/** 读本地记忆；结构不对或存储不可用时返回 null（页面按默认布局渲染）。 */
+/** 手动调过高度的卡片 {id: 行数}：丢掉不存在的卡片与非法行数。 */
+function normalizeManualHeights(raw, cards) {
+  return Object.fromEntries(
+    Object.entries(raw && typeof raw === "object" ? raw : {})
+      .filter(([id, rows]) => cards[id] && Number.isInteger(rows) && rows >= MIN_ROWS),
+  );
+}
+
+/** 读本地记忆（位置、大小与手动调过的高度 `manualHeights`，旧记录没有该字段按空处理；旧记录里的 locked 字段忽略，每次进入都重新锁定）；结构不对或存储不可用时返回 null（页面按默认布局渲染）。 */
 export function readLayout(storage = globalThis.localStorage, key = STORAGE_KEY) {
   try {
     const raw = storage?.getItem(key);
@@ -161,16 +171,18 @@ export function readLayout(storage = globalThis.localStorage, key = STORAGE_KEY)
     const parsed = JSON.parse(raw);
     if (!parsed || parsed.version !== LAYOUT_VERSION) return null;
     const cards = normalizeLayout(parsed.cards);
-    return cards ? { cards, locked: Boolean(parsed.locked) } : null;
+    if (!cards) return null;
+    // 收起的卡片原样保留标题条高度，不在读取时展开重排（否则每次刷新下方卡片都会漂移）；展开时才取手动高度
+    return { cards, manualHeights: normalizeManualHeights(parsed.manualHeights, cards) };
   } catch (_error) {
     return null;
   }
 }
 
 /** 写本地记忆；失败只影响下次打开的布局，不影响当前使用。 */
-export function writeLayout(cards, locked, storage = globalThis.localStorage, key = STORAGE_KEY) {
+export function writeLayout(cards, storage = globalThis.localStorage, key = STORAGE_KEY, manualHeights = {}) {
   try {
-    storage?.setItem(key, JSON.stringify({ version: LAYOUT_VERSION, cards, locked }));
+    storage?.setItem(key, JSON.stringify({ version: LAYOUT_VERSION, cards, manualHeights }));
     return true;
   } catch (_error) {
     return false;

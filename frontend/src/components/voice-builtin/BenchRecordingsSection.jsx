@@ -51,7 +51,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
   const [feedback, setFeedback] = useState(null); // { tone, text }
 
   const mountedRef = useRef(true);
-  const micSessionRef = useRef(null);
+  const micSessionRef = useRef(null); // 从拿到媒体流起就登记（含仍在初始化的），收起 / 卸载时统一释放
   const micEpochRef = useRef(0);
   const previewEpochRef = useRef(0);
   const audioElRef = useRef(null);
@@ -204,8 +204,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
 
     const epoch = ++micEpochRef.current;
     setOpeningMic(true);
-    let pendingStream = null;
-    let pendingCtx = null;
+    let session = null;
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -216,26 +215,29 @@ export function BenchRecordingsSection({ builtin, active = true }) {
           autoGainControl: false,
         },
       });
-      pendingStream = stream;
       if (!mountedRef.current || micEpochRef.current !== epoch) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
+      session = {
+        stream,
+        ctx: null,
+        source: null,
+        processor: null,
+        tickTimer: null,
+        maxTimer: null,
+        aborted: false,
+        finish: null,
+      };
+      micSessionRef.current = session;
       const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
       const ctx = new AudioCtx();
-      pendingCtx = ctx;
+      session.ctx = ctx;
       if (ctx.state === "suspended" && typeof ctx.resume === "function") {
         await ctx.resume();
       }
-      if (!mountedRef.current || micEpochRef.current !== epoch) {
-        stream.getTracks().forEach((t) => t.stop());
-        try {
-          void ctx.close?.();
-        } catch {
-          // ignore
-        }
-        return;
-      }
+      // 等待期间已收起 / 卸载：stopMicHardware 已停掉媒体流并关闭 ctx
+      if (micSessionRef.current !== session) return;
 
       const inputRate = ctx.sampleRate || 48000;
       const source = ctx.createMediaStreamSource(stream);
@@ -259,19 +261,11 @@ export function BenchRecordingsSection({ builtin, active = true }) {
       source.connect(processor);
       processor.connect(ctx.destination);
 
-      const sessionObj = {
-        stream,
-        ctx,
-        source,
-        processor,
-        tickTimer: null,
-        maxTimer: null,
-        aborted: false,
-        finish: null,
-      };
+      session.source = source;
+      session.processor = processor;
 
       const finish = () => {
-        if (finished || sessionObj.aborted) return;
+        if (finished || session.aborted) return;
         finished = true;
         stopMicHardware();
         const totalSamples = chunks.reduce((sum, a) => sum + a.length, 0);
@@ -296,29 +290,21 @@ export function BenchRecordingsSection({ builtin, active = true }) {
         }
       };
 
-      sessionObj.finish = finish;
-      sessionObj.tickTimer = setInterval(() => {
+      session.finish = finish;
+      session.tickTimer = setInterval(() => {
         if (mountedRef.current) {
           setElapsedMs(Date.now() - startedAt);
           setLivePeak(latestChunkPeak);
         }
       }, 100);
       // 超过 15 秒上限自动停止
-      sessionObj.maxTimer = setTimeout(() => {
+      session.maxTimer = setTimeout(() => {
         finish();
       }, BENCH_REC_MAX_DURATION_MS + 100);
 
-      micSessionRef.current = sessionObj;
-      pendingStream = null;
-      pendingCtx = null;
       setRecording(true);
     } catch (error) {
-      pendingStream?.getTracks?.().forEach((t) => t.stop());
-      try {
-        void pendingCtx?.close?.();
-      } catch {
-        // ignore
-      }
+      if (session && micSessionRef.current === session) stopMicHardware();
       if (mountedRef.current && micEpochRef.current === epoch) {
         setFeedback({ tone: "bad", text: micPermissionErrorHint(error) });
       }

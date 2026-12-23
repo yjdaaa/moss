@@ -12,6 +12,7 @@ export function DrawDrawer({
   setDrawerTab,
   toggleDrawerPinned,
   closeDrawer,
+  drawSyncWarning,
   materialCardProps,
   sendCardProps,
 }) {
@@ -75,6 +76,11 @@ export function DrawDrawer({
           <X size={15} aria-hidden="true" />
         </button>
       </div>
+
+      {/* 窄屏抽屉占满画板、会盖住画布上方状态条，同步告警改在抽屉里显示（宽屏由 CSS 隐藏） */}
+      {drawSyncWarning ? (
+        <div className="draw-drawer-sync-warn" title={drawSyncWarning} role="alert">⚠ 暂未同步到本机服务</div>
+      ) : null}
 
       <div className="draw-drawer-pane-host" hidden={drawerTab !== "craft"}>
         <DrawMaterialCard {...materialCardProps} />
