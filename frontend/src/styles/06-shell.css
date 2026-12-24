@@ -662,6 +662,19 @@ button.ob-pill {
 .ob-pill--warn { color: var(--ob-amber); background: var(--ob-amber-bg); border-color: rgba(251, 191, 36, 0.25); }
 .ob-pill--info { color: var(--ob-accent-2); background: var(--ob-accent-bg); border-color: rgba(139, 123, 255, 0.28); }
 .ob-pill--off { color: var(--ob-ink-2); background: var(--ob-raise); border-color: var(--ob-line); }
+/* 安卓长按会变成选中文字并取消这次触摸，急停就按空了；手指稍微滑动也不当成滚动 */
+.ob-estop,
+.job-dock-estop-bar .btn,
+.job-dock-pill-estop {
+  touch-action: none;
+}
+.ob-estop,
+.btn-estop-large,
+.job-dock-estop-bar .btn,
+.job-dock-pill-estop {
+  -webkit-user-select: none;
+  user-select: none;
+}
 .ob-estop {
   display: inline-flex;
   align-items: center;

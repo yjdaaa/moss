@@ -313,7 +313,7 @@ export function JobProgressDock({
     }
     const ok = await showConfirm(
       "急停会立刻向设备发实时软复位（0x18）：立即停止，但可能丢步，之后需要重新回零再加工。",
-      { title: "急停？", danger: true, confirmText: "急停" },
+      { title: "急停？", danger: true, confirmsEstop: true, confirmText: "急停" },
     );
     if (!ok) return;
     // 急停不进入 busy：取消 / 确认停稳等请求挂起时也必须能立即再发 0x18
@@ -399,7 +399,7 @@ export function JobProgressDock({
     }
     const ok = await showConfirm(
       "急停会立刻向当前连接的激光机发送实时软复位（0x18）：立即停止，但可能丢步，之后需要重新回零再加工。",
-      { title: "急停？", danger: true, confirmText: "急停" },
+      { title: "急停？", danger: true, confirmsEstop: true, confirmText: "急停" },
     );
     if (!ok) return;
     setNote("");

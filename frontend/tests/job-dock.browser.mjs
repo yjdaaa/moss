@@ -95,6 +95,7 @@ try {
   // 4. 新任务出现时改走急停：必须带 confirmed 与原 job_id
   state.jobs = [{ job_id: "job-10", workflow_id: "wf-10", state: "running", phase: "awaiting_completion", mode: "serial", target: "COM3", lines_sent: 100, total_lines: 100, elapsed_ms: 90_000 }];
   await page.locator("#job-progress-estop-0").click({ timeout: 15_000 });
+  assert.equal(await page.locator('[data-dialog-action="confirm"][data-estop]').count(), 1, "急停确认键触屏也抬手就触发");
   await confirmDialog("急停");
   await page.locator("#job-progress-note").filter({ hasText: "已发出急停指令" }).waitFor();
   const estop = posts.find((item) => item.path === "/api/safe-action");

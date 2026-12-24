@@ -324,6 +324,8 @@ async function topbarEstopByTouch() {
     await page.waitForTimeout(1_200);
     await touch("touchEnd", [finger]);
     assert.equal(await presses(), 1, "按得久也触发");
+    // 桌面 Chromium 的模拟触摸不会长按选字，安卓会，并因此取消触摸；这里只能核对样式
+    assert.equal(await page.locator("#nav-estop").evaluate((el) => getComputedStyle(el).userSelect), "none", "长按急停不选中文字");
 
     await page.touchscreen.tap(finger.x, finger.y);
     assert.equal(await presses(), 1, "普通轻点只触发一次");
@@ -443,9 +445,12 @@ async function estopResultsSurviveAnotherPress() {
     const waiting = dialog(page).filter({ hasText: "还没有返回" });
     await waiting.waitFor();
     assert.match(await waiting.innerText(), /实体急停/);
+    const beforeRelease = st.posts.filter(isEstop).length;
     release();
     await failure.waitFor();
     assert.equal(await waiting.count(), 0, "真正的结果顶替等待提示");
+    await page.waitForTimeout(700);
+    assert.ok(st.posts.filter(isEstop).length > beforeRelease, "等返回期间又按过，返回后自动再发一次急停");
     // 新的结果顶替旧的
     await page.waitForTimeout(300);
     reply = async () => null;

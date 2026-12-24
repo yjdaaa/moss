@@ -782,11 +782,8 @@ function App() {
   // 2026-12-11：实际已连接设备（后端 target_key）只要没被页面认领、也不是后端刚停下的 running 任务设备，顶栏就直接补发 0x18；
   // 页面表单选中的通道可能不是实际连接的通道，查询失败、停止失败时也同样补发，不只弹提示。
   const estopBusy = useRef(false);
-  const handleGlobalEmergencyStop = useCallback(async () => {
-    // 先让所有等待确认的操作作废，再走停机；上一次急停请求还没返回时也照样作废
-    announceEstopPressed();
-    warnIfEstopUnanswered();
-    if (estopBusy.current) return;
+  const estopPressedAgain = useRef(false);
+  const runTopbarEstop = useCallback(async () => {
     estopBusy.current = true;
     const run = beginEstopRun();
     let outcome;
@@ -805,6 +802,11 @@ function App() {
     } finally {
       // 请求结束即释放，提示框打开期间再次按急停也能立即重发
       estopBusy.current = false;
+      // 等返回期间又按过：替用户再发一轮，不能只提示“还没有返回”就没了下文
+      if (estopPressedAgain.current) {
+        estopPressedAgain.current = false;
+        void runTopbarEstop();
+      }
     }
     if (outcome.untargeted) {
       // 一台都没停到：先提示用实体急停，补发的结果回来再顶替
@@ -854,6 +856,13 @@ function App() {
       await showEstopResult(`${prefix}${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { run, title: "已发送急停", tone: "warning" });
     }
   }, []);
+  const handleGlobalEmergencyStop = useCallback(() => {
+    // 先让所有等待确认的操作作废，再走停机；上一次急停请求还没返回时也照样作废
+    announceEstopPressed();
+    warnIfEstopUnanswered();
+    if (estopBusy.current) estopPressedAgain.current = true;
+    else void runTopbarEstop();
+  }, [runTopbarEstop]);
 
   // 创作画板常驻（2026-11-17 r49 用户要求“切到主工作台再回去不要刷新掉”）：第一次打开后一直挂着，
   // 切页只隐藏画板并保留界面状态。隐藏时只为在途作业认领急停目标，当前可见页面仍可处理自己的设备。

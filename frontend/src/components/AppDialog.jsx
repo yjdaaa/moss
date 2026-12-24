@@ -216,6 +216,7 @@ export function AppDialogHost() {
             type="button"
             className={confirmClass}
             data-dialog-action="confirm"
+            data-estop={dialog.confirmsEstop || undefined}
             onClick={() => resolveDialog(dialog.id, isPrompt ? promptText : true)}
           >
             {dialog.confirmText}
