@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useState, useEffect, useLayoutEffect, useCallbac
 import { createRoot } from "react-dom/client";
 import { Navbar } from "./components/Navbar.jsx";
 import { SideNav } from "./components/SideNav.jsx";
-import { requestEmergencyStop } from "./estopBus.js";
+import { announceEstopPressed, requestEmergencyStop } from "./estopBus.js";
 import {
   ESTOP_LOOKUP_TIMEOUT_MS,
   ESTOP_SEND_TIMEOUT_MS,
@@ -44,6 +44,8 @@ import { syncTextOriginFromSystemInfo } from "./useTextOrigin.js";
 import { useDeviceConnection } from "./useDeviceConnection.js";
 import { CyberBackground } from "./components/CyberBackground.jsx";
 import { AppDialogHost } from "./components/AppDialog.jsx";
+import { DialogEstop } from "./components/DialogEstop.jsx";
+import { installKeyboardWatch, usePhoneLayout } from "./phoneLayout.js";
 import { ObsidianSelectHost } from "./components/ObsidianSelectHost.jsx";
 import { showAlert, showConfirm } from "./appDialog.js";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, getJson, postJson } from "./api/client.js";
@@ -148,6 +150,11 @@ function pathToRoute(pathname, voiceEnabled, cameraEnabled = voiceEnabled) {
   return "/";
 }
 
+/** 桌面宽度滚动主区，窄屏滚动整页。 */
+function pageScroller(main) {
+  return getComputedStyle(main).overflowY === "auto" ? main : document.scrollingElement;
+}
+
 function App() {
   // 桌面会话在首次渲染前已取得（见文件末尾），这里只需判断一次
   const voiceEnabled = isVoiceCenterAvailable();
@@ -158,6 +165,7 @@ function App() {
   }));
   const currentPath = route.path;
   const mainRef = useRef(null);
+  const phone = usePhoneLayout();
   const scrollTops = useRef(new Map());
 
   const [connectionStatus, setConnectionStatus] = useState({
@@ -413,7 +421,7 @@ function App() {
   const changeRoute = useCallback((path, action) => {
     void preloadRoute(path);
     const positions = scrollTops.current;
-    positions.set(route.index, mainRef.current.scrollTop);
+    positions.set(route.index, pageScroller(mainRef.current).scrollTop);
     const savedIndex = action === "pop" ? window.history.state?.obIndex : null;
     const index = savedIndex ?? route.index + 1;
     if (action === "push") window.history.pushState({ obIndex: index }, "", path);
@@ -433,8 +441,9 @@ function App() {
       window.history.replaceState({ ...window.history.state, obIndex: route.index }, "");
     }
     const main = mainRef.current;
-    if (getComputedStyle(main).overflowY !== "auto") return;
+    const scroller = pageScroller(main);
     if (
+      scroller === main &&
       !document.querySelector('[role="dialog"], [data-testid="app-dialog"], [data-testid="key-manager-drawer-root"]') &&
       !document.activeElement?.closest("input, textarea, select, [contenteditable]")
     ) {
@@ -442,10 +451,10 @@ function App() {
     }
     const top = scrollTops.current.get(route.index) ?? 0;
     if (!top) {
-      main.scrollTop = 0;
+      scroller.scrollTop = 0;
       return;
     }
-    const frame = requestAnimationFrame(() => { main.scrollTop = top; });
+    const frame = requestAnimationFrame(() => { scroller.scrollTop = top; });
     return () => cancelAnimationFrame(frame);
   }, [route]);
 
@@ -736,6 +745,7 @@ function App() {
   }, [activeVoicePhase, activeLaserLive, connectedIdle]);
 
   useEffect(() => installCardSpotlight(), []);
+  useEffect(() => installKeyboardWatch(), []);
 
   // 设备空闲掉线巡检由后端独立守护线程 `moss-bg-guardian` 在后台周期执行并通过 `/api/system/info` 同步，前端不再另起网页轮询定时器；
   // 任务进行中或存在待确认停止任务时，顶栏硬件胶囊显式展示“状态未知”而非假装仍在线（A3）
@@ -773,6 +783,8 @@ function App() {
   // 页面表单选中的通道可能不是实际连接的通道，查询失败、停止失败时也同样补发，不只弹提示。
   const estopBusy = useRef(false);
   const handleGlobalEmergencyStop = useCallback(async () => {
+    // 先让所有等待确认的操作作废，再走停机；上一次急停请求还没返回时也照样作废
+    announceEstopPressed();
     if (estopBusy.current) return;
     estopBusy.current = true;
     let outcome;
@@ -950,10 +962,11 @@ function App() {
 
   return (
     <HostPageContext.Provider value={currentPath}>
-    <div className={`laser-app-root ob-shell boot-box${sideCollapsed ? " ob-shell--side-collapsed" : ""}`}>
+    <div className={`laser-app-root ob-shell boot-box${sideCollapsed && !phone ? " ob-shell--side-collapsed" : ""}`}>
       <CyberBackground />
       <SideNav
         currentPath={currentPath}
+        phone={phone}
         onNavigate={navigateTo}
         onPreload={preloadRoute}
         onAuthClick={() => setShowAuthModal(true)}
@@ -986,7 +999,15 @@ function App() {
           onDryRunClick={() => {
             navigateTo("/ai");
           }}
-          compact={topCompact}
+          compact={topCompact && !phone}
+          phoneActions={
+            phone
+              ? {
+                  onSettingsClick: () => setShowSettingsModal(true),
+                  onAuthClick: voiceEnabled ? null : () => setShowAuthModal(true),
+                }
+              : null
+          }
           onToggleCompact={toggleTopCompact}
           updateNotice={
             startupUpdate?.has_update && !isRemoteMode() && dismissedUpdateVersion !== startupUpdate.latest_version ? (
@@ -1212,6 +1233,8 @@ function App() {
         voiceStatus={voiceStatus}
         currentPath={currentPath}
       />
+
+      <DialogEstop />
 
       {/* 右下角浮层堆叠：小智雕刻同步小窗在上，雕刻任务浮层在下，互不遮挡 */}
       <div className="float-dock-stack">

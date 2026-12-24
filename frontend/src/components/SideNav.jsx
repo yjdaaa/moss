@@ -1,20 +1,21 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import { Cpu, Layers, PenTool, Settings, KeyRound, ShieldCheck, AudioLines, Box, Camera, Sparkles, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { readAuthToken } from "../api/client.js";
+import { useHasAuthToken } from "../useHasAuthToken.js";
 import { globalEyeSensorView } from "../voiceState.js";
 import { MossEye } from "./MossEye.jsx";
-// 左侧竖向导航（技术书 §9.5.5 B）。窄屏（≤900px）由 CSS 折叠为顶部横排。
+// 左侧竖向导航（技术书 §9.5.5 B）。窄窗口（≤900px）由 CSS 折叠为顶部横排；手机上固定在底部，只放页面入口。
+// `short` 是手机底部导航用的短标签。
 // 语音中心与摄像头只在 MOSS 桌面端显示（技术书 §9.4.7 / §9.5.1，A-69）。
 export const NAV_ITEMS = [
-  { path: "/", label: "雕刻工作台", icon: Cpu },
-  { path: "/draw", label: "创作画板", icon: PenTool },
-  { path: "/material-lab", label: "材料实验室", icon: Layers },
-  { path: "/twin", label: "数字孪生", icon: Box },
-  { path: "/ai", label: "AI 中心", icon: Sparkles },
+  { path: "/", label: "雕刻工作台", short: "工作台", icon: Cpu },
+  { path: "/draw", label: "创作画板", short: "画板", icon: PenTool },
+  { path: "/material-lab", label: "材料实验室", short: "材料", icon: Layers },
+  { path: "/twin", label: "数字孪生", short: "孪生", icon: Box },
+  { path: "/ai", label: "AI 中心", short: "AI", icon: Sparkles },
   // 摄像头支持本机 USB 实时预览、局域网 MJPEG 流（桌面端配置/推流 + 已配对远程端观看分享）与小智抓拍；
   // 桌面端全链路、已配对远程端与满足 USB 采集条件的本机安全浏览器可见，独立 Android 隐藏（2026-12-16 Phase 1/2）
   { path: "/camera", label: "摄像头", icon: Camera, cameraOnly: true },
-  { path: "/voice", label: "语音中心", icon: AudioLines, desktopOnly: true },
+  { path: "/voice", label: "语音中心", short: "语音", icon: AudioLines, desktopOnly: true },
 ];
 
 /** 当前环境可见的导航项；`showCamera` 默认跟随桌面端 `showVoice`。 */
@@ -24,8 +25,12 @@ export function visibleNavItems(showVoice, _voiceMode = null, showCamera = showV
   );
 }
 
+/** 手机底部一排最多放 6 个；放不下的是语音中心，它在顶栏语音胶囊里还有入口。 */
+const PHONE_NAV_MAX = 6;
+
 export function SideNav({
   currentPath,
+  phone = false,
   onNavigate,
   onPreload,
   onAuthClick,
@@ -40,7 +45,7 @@ export function SideNav({
   collapsed = false,
   onToggleCollapsed,
 }) {
-  const [hasToken, setHasToken] = useState(Boolean(readAuthToken()));
+  const hasToken = useHasAuthToken();
   const eye = globalEyeSensorView({
     mcpStatus,
     voiceStatus,
@@ -49,16 +54,6 @@ export function SideNav({
     activeJobs,
   });
   const eyeRef = useRef(null);
-
-  useEffect(() => {
-    const handleAuthChange = () => setHasToken(Boolean(readAuthToken()));
-    window.addEventListener("laser-auth-required", handleAuthChange);
-    window.addEventListener("laser-auth-changed", handleAuthChange);
-    return () => {
-      window.removeEventListener("laser-auth-required", handleAuthChange);
-      window.removeEventListener("laser-auth-changed", handleAuthChange);
-    };
-  }, []);
 
   useEffect(() => {
     const el = eyeRef.current;
@@ -117,7 +112,34 @@ export function SideNav({
       window.removeEventListener("resize", handleResize);
       window.removeEventListener("blur", handlePointerLeave);
     };
-  }, [collapsed]);
+  }, [collapsed, phone]);
+
+  const items = visibleNavItems(showVoice, voiceStatus?.mode ?? null, showCamera);
+
+  if (phone) {
+    return (
+      <nav className="ob-side ob-phone-nav ob-nav" aria-label="主导航">
+        {items.slice(0, PHONE_NAV_MAX).map((item) => {
+          const Icon = item.icon;
+          const active = currentPath === item.path;
+          return (
+            <button
+              key={item.path}
+              type="button"
+              onClick={() => onNavigate(item.path)}
+              onPointerDown={() => onPreload?.(item.path)}
+              className={`ob-nav-item nav-tab${active ? " on active" : ""}`}
+              aria-current={active ? "page" : undefined}
+              aria-label={item.label}
+            >
+              <Icon size={20} aria-hidden="true" />
+              <span>{item.short || item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+    );
+  }
 
   return (
     <aside className={`ob-side${collapsed ? " is-collapsed" : ""}`} aria-label="主导航" data-collapsed={collapsed ? "true" : "false"}>
@@ -146,7 +168,7 @@ export function SideNav({
       </button>
       <div className="ob-nav-label">工作区</div>
       <nav className="ob-nav">
-        {visibleNavItems(showVoice, voiceStatus?.mode ?? null, showCamera).map((item) => {
+        {items.map((item) => {
           const Icon = item.icon;
           const active = currentPath === item.path;
           const voiceApprovals = item.path === "/voice" && approvalCount > 0 ? approvalCount : 0;

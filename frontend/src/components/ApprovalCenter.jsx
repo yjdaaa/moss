@@ -9,7 +9,7 @@ import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { onEmergencyStop } from "../estopBus.js";
 import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
-import { sendEstopRequest } from "../usePageEstop.js";
+import { sendEstopRequest, useEstopAbandon } from "../usePageEstop.js";
 import { extractWorkflowInfo, TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import {
   APPROVAL_POLL_MS,
@@ -396,6 +396,12 @@ export function ApprovalCenter({
       }, globalThis.window, { byTarget: true }),
     [handleEmergencyStop],
   );
+
+  // 急停后这张卡视为放弃：收起并清掉现场确认勾选，请求仍留在顶栏“审批”里，要继续必须重新核对
+  useEstopAbandon(() => {
+    setChecked(false);
+    onOpenChange?.(false);
+  });
 
   const approvalOpen = enabled && Boolean(open && shown);
   useModalFocusTrap({ backdropRef, dialogRef, enabled: approvalOpen, preserveInputFocus: true });

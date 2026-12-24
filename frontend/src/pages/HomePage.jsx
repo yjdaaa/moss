@@ -47,6 +47,7 @@ import { exportFile } from "../saveFile.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { estopTargetArgs, visibleEstopContext, withConnectedEstopTarget } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
+import { estopPressCount } from "../estopBus.js";
 import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
 import { FoldHeader } from "../components/FoldHeader.jsx";
@@ -1060,6 +1061,13 @@ export function HomePage({
     }
   };
 
+  // 点了开始之后还要等刀路落盘 / 自动握手；期间按过急停就放弃，绝不接着发送
+  const abandonedByEstop = (pressCount, action) => {
+    if (estopPressCount() === pressCount) return false;
+    addLog("GATE", `已按急停，${action}已放弃`, "warn");
+    return true;
+  };
+
   // Confirm Send：等刀路落盘与等确认框期间连点按钮只跑一条流程（runExclusive 防重入）
   const confirmSendFlowRef = useRef(false);
   const handleConfirmSend = () => {
@@ -1079,6 +1087,7 @@ export function HomePage({
       return;
     }
 
+    const pressCount = estopPressCount();
     const expectedWorkflowId = currentWorkflow.workflow_id;
     let workflowForPrompt = currentWorkflow;
     if (
@@ -1132,6 +1141,7 @@ export function HomePage({
       }
     }
 
+    if (abandonedByEstop(pressCount, "本次发送")) return;
     if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) return;
     if (isExternalMachineBusy(connectionStatusRef.current, false)) {
       const reason = externalMachineBusyReason(connectionStatusRef.current);
@@ -1199,6 +1209,10 @@ export function HomePage({
       if (!isConnected) {
         addLog("GATE", "检测到硬件尚未握手，正在自动执行快速握手校验...", "info");
         isConnected = await verifyConnectionBeforeSend();
+        if (abandonedByEstop(pressCount, "本次发送")) {
+          setOverlayStatus(prevOverlayStatus);
+          return;
+        }
         if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== currentWorkflow.workflow_id) {
           setOverlayStatus(prevOverlayStatus);
           addLog("GATE", "自动握手期间参数或预览已变更，已拦截旧刀路发送", "warn");
@@ -1321,6 +1335,7 @@ export function HomePage({
       );
       return;
     }
+    const pressCount = estopPressCount();
     if (!canResumeJob(sendProgress, overlayStatus, dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined)) return;
 
     if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) return;
@@ -1388,6 +1403,10 @@ export function HomePage({
       if (!isConnected) {
         addLog("GATE", "正在自动执行快速握手校验...", "info");
         isConnected = await verifyConnectionBeforeSend();
+        if (abandonedByEstop(pressCount, "断点续雕")) {
+          setOverlayStatus(prevOverlayStatus);
+          return;
+        }
         if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== currentWorkflow.workflow_id) {
           setOverlayStatus(prevOverlayStatus);
           addLog("GATE", "自动握手期间参数已改动，已拦截旧刀路续雕", "warn");

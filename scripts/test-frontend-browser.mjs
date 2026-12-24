@@ -30,12 +30,13 @@ const DURATIONS_FILE = join(REPO_ROOT, "target", "verify-logs", "browser-duratio
 // 共享模式下所有子测试复用 target/vite-cache/shared；未迁移或独立启 Vite 的测试仍按 lane 隔离缓存，互不改写。
 const VITE_CACHE_ROOT = join(REPO_ROOT, "target", "vite-cache");
 const SHARED_VITE_CACHE_DIR = join(VITE_CACHE_ROOT, "shared");
-// 打开 /twin（Three.js PBR + 2048² 软阴影 + 等离子背景 WebGL）的三个测试始终彼此互斥，
+// 打开 /twin（Three.js PBR + 2048² 软阴影 + 等离子背景 WebGL）的测试始终彼此互斥，
 // 避免无头软件 WebGL（SwiftShader）并发争抢渲染线程导致掉帧或急停计时抖动。
 export const WEBGL_EXCLUSIVE_BROWSER_TESTS = new Set([
   "tests/twin-render.browser.mjs",
   "tests/layered-s4.browser.mjs",
   "tests/twin-estop.browser.mjs",
+  "tests/phone-twin.browser.mjs",
 ]);
 // voice-center.browser.mjs 不使用 WebGL，但在 2-vCPU CI（jobs <= 2）下会与 WebGL 争抢 CPU；
 // 高并发本机（jobs >= 4）下允许它与 WebGL/普通测试并行，消除阻塞队尾造成的空等。

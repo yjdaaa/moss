@@ -6,6 +6,7 @@ import { readUnifiedConnection, resolveSoftLimitSendWarning } from "../../device
 import { controllerOverrideWarning, readControllerOverride } from "../../workbenchParams.js";
 import { OriginBadge, inferOriginKind } from "../OriginBadge.jsx";
 import { useModalFocusTrap } from "../useModalFocusTrap.js";
+import { useEstopAbandon } from "../../usePageEstop.js";
 import { extractUploadedAirAssistNotice } from "../../jobSummaryView.js";
 import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
 import { JobSummaryCard } from "./JobSummaryCard.jsx";
@@ -59,6 +60,7 @@ export function SendConfirmDialog({
   ].join("；");
 
   useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef: cancelBtnRef });
+  useEstopAbandon(onCancel);
 
   useEffect(() => {
     const onKey = (e) => {

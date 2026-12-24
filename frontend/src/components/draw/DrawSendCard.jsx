@@ -119,6 +119,8 @@ export function DrawSendCard({
   framingNote = "",
   connectionStatus = null,
   dryRunEnabled = undefined,
+  connectionView = null,
+  onOpenConnection = null,
 }) {
   const status = result?.result?.status;
   const jobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
@@ -192,6 +194,23 @@ export function DrawSendCard({
             </button>
           ) : null}
         </div>
+
+        {/* 手机底栏放不下连接与起点，收到这里；电脑上底栏已有，样式里隐藏 */}
+        {connectionView ? (
+          <div className="draw-send-setup">
+            <button type="button" id="draw-send-connection" className="btn btn-ghost" onClick={onOpenConnection}>
+              <span className={`conn-summary-dot is-${connectionView.statusTone}`} aria-hidden="true" />
+              <span>{connectionView.modeLabel} · {connectionView.targetText} · {connectionView.statusText}</span>
+              <b>修改</b>
+            </button>
+            {canActOnWorkflow && !previewStale ? null : (
+              <span className="wb-origin-inline">
+                <OriginBadge origin="lower_left" />
+                <span>对刀起点：左下角</span>
+              </span>
+            )}
+          </div>
+        ) : null}
 
         {/* 统一状态 / 告警 / 实时进度与倍率槽 */}
         {notice ? (

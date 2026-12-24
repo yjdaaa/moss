@@ -1,0 +1,91 @@
+// 数字孪生触屏（2026-12-24，融合技术书 r135）：单指旋转、双指缩放只作用于 3D 画面，不带动整页；画面以外仍能滚动页面。
+// Run: node tests/phone-twin.browser.mjs   (from frontend/; needs Playwright + Edge/Chrome)
+import assert from "node:assert/strict";
+import { PHONES, openApp, openAppEnv } from "./_appFixture.mjs";
+
+const env = await openAppEnv({ webgl: true });
+try {
+  for (const vp of ["small", "portrait", "landscape"]) {
+    const { page, st, context, open } = await openApp(env, { viewport: PHONES[vp] });
+    await open("/twin");
+    await page.locator(".twin-webgl-canvas canvas").waitFor({ timeout: 20_000 });
+    await page.waitForTimeout(800);
+    // 停掉推演，画面只随手势变化
+    await page.locator(".twin-play-btn").filter({ hasText: "暂停" }).dispatchEvent("click");
+    await page.waitForTimeout(500);
+    assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= PHONES[vp].width, `${vp}：页面不比屏幕宽`);
+
+    const tabs = await page.locator(".twin-mode-tab").evaluateAll((els) => els.map((el) => [el.getBoundingClientRect().top, el.scrollWidth <= el.clientWidth + 1]));
+    assert.ok(tabs.every(([top, fits]) => top === tabs[0][0] && fits), `${vp}：三个模式一行放得下 ${JSON.stringify(tabs)}`);
+
+    const wrap = await page.locator(".twin-stage-wrap").boundingBox();
+    const nav = await page.locator(".ob-phone-nav").boundingBox();
+    const top = await page.locator(".ob-top").boundingBox();
+    assert.ok(wrap.height <= nav.y - (top.y + top.height) - 40, `${vp}：画面之外留有可滚动的位置`);
+    const rail = await page.locator(".twin-view-rail").evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return [...el.querySelectorAll("button")].every((b) => { const x = b.getBoundingClientRect(); return x.top >= r.top - 1 && x.bottom <= r.bottom + 1; });
+    });
+    assert.ok(rail, `${vp}：右侧按钮栏全部露出`);
+
+    const cdp = await context.newCDPSession(page);
+    const send = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+    const canvas = page.locator(".twin-webgl-canvas canvas");
+    const cx = wrap.x + 100;
+    const cy = wrap.y + Math.min(150, wrap.height / 2);
+    const still = await canvas.screenshot();
+    await send("touchStart", [[cx, cy]]);
+    for (let i = 1; i <= 8; i += 1) await send("touchMove", [[cx + i * 3, cy - i * 9]]);
+    await send("touchEnd", []);
+    await page.waitForTimeout(250);
+    const rotated = await canvas.screenshot();
+    assert.notDeepEqual(rotated, still, `${vp}：单指旋转了画面`);
+    assert.equal(await page.evaluate(() => scrollY), 0, `${vp}：单指没有带动整页`);
+
+    await send("touchStart", [[cx, cy], [cx + 40, cy]]);
+    for (let i = 1; i <= 8; i += 1) await send("touchMove", [[cx - i * 4, cy], [cx + 40 + i * 4, cy]]);
+    await send("touchEnd", []);
+    await page.waitForTimeout(250);
+    assert.notDeepEqual(await canvas.screenshot(), rotated, `${vp}：双指缩放了画面`);
+    assert.deepEqual(await page.evaluate(() => [scrollY, visualViewport.scale]), [0, 1], `${vp}：双指没有滚动或放大整页`);
+
+    // 画面旁边的留白照样滚动页面
+    const edge = wrap.x + wrap.width / 2;
+    const from = top.y + top.height + 14;
+    const start = vp === "landscape" ? [edge, from + 6] : [edge, Math.min(wrap.y + wrap.height + 40, nav.y - 12)];
+    await send("touchStart", [start]);
+    for (let i = 1; i <= 8; i += 1) await send("touchMove", [[start[0], start[1] - i * 15]]);
+    await send("touchEnd", []);
+    await page.waitForTimeout(400);
+    assert.ok((await page.evaluate(() => scrollY)) > 20, `${vp}：画面以外能滚动页面`);
+    assert.deepEqual(st.errors, []);
+    await context.close();
+  }
+
+  // 鼠标操作不变：拖动旋转、滚轮缩放
+  const { page, open } = await openApp(env, { kind: "desktop", viewport: { width: 1280, height: 760 } });
+  await open("/twin");
+  await page.locator(".twin-webgl-canvas canvas").waitFor({ timeout: 20_000 });
+  await page.waitForTimeout(800);
+  await page.locator(".twin-play-btn").filter({ hasText: "暂停" }).dispatchEvent("click");
+  await page.waitForTimeout(500);
+  const canvas = page.locator(".twin-webgl-canvas canvas");
+  const r = await canvas.boundingBox();
+  const a = await canvas.screenshot();
+  await page.mouse.move(r.x + 150, r.y + 150);
+  await page.mouse.down();
+  await page.mouse.move(r.x + 230, r.y + 190, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  const b = await canvas.screenshot();
+  assert.notDeepEqual(b, a, "鼠标拖动旋转");
+  await page.mouse.move(r.x + 300, r.y + 100);
+  await page.waitForTimeout(200);
+  assert.deepEqual(await canvas.screenshot(), b, "松开后移动鼠标不再旋转");
+  await page.mouse.wheel(0, 300);
+  await page.waitForTimeout(250);
+  assert.notDeepEqual(await canvas.screenshot(), b, "滚轮缩放");
+  console.log("PHONE_TWIN_BROWSER_TEST=PASS");
+} finally {
+  await env.close();
+}

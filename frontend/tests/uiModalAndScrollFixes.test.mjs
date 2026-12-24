@@ -40,8 +40,8 @@ test("吸顶栏滚动避让与通用模态框视口限高样式契约", () => {
   );
   assert.match(
     css,
-    /\.mat-modal,\s*\.send-confirm-dialog\s*\{[^}]*max-height:\s*calc\(100vh\s*-\s*40px\)[^}]*display:\s*flex[^}]*flex-direction:\s*column/s,
-    "所有 .mat-modal 弹窗须统一限制视口最大高度并启用纵向弹性布局，防止矮窗口裁切右上角关闭与底部按钮",
+    /\.mat-modal,\s*\.send-confirm-dialog\s*\{[^}]*max-height:\s*calc\(100dvh\s*-\s*max\(20px,\s*var\(--estop-safe-top,\s*20px\)\)\s*-\s*20px\)[^}]*display:\s*flex[^}]*flex-direction:\s*column/s,
+    "所有 .mat-modal 弹窗须统一限制视口最大高度（顶部让开急停）并启用纵向弹性布局，防止矮窗口裁切右上角关闭与底部按钮",
   );
   assert.match(
     css,

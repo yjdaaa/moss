@@ -1,8 +1,9 @@
 import React, { useLayoutEffect, useRef } from "react";
-import { Zap, Cpu, Radio, OctagonAlert, ShieldCheck, ChevronsUp, ChevronsDown, FlaskConical } from "lucide-react";
+import { Zap, Cpu, Radio, OctagonAlert, ShieldCheck, ChevronsUp, ChevronsDown, FlaskConical, KeyRound, Settings } from "lucide-react";
 import { topVoicePills } from "../state/mcpStatus.js";
 import { hardwarePillView } from "../state/hardwareStatus.js";
 import { formatDryRunBannerText } from "../laserBenchPrompt.js";
+import { useHasAuthToken } from "../useHasAuthToken.js";
 
 // 顶栏（技术书 §9.5.5 B）：页面标题 + 硬件状态 + 小智四态 + 审批（仅桌面端）+ 常驻急停。
 
@@ -24,6 +25,29 @@ const PILL_TONE_CLASS = {
   off: "ob-pill--off",
 };
 
+/** 手机上底部导航只放页面，偏好设置与配对放到顶栏急停左边的小图标。 */
+function PhoneTopActions({ onSettingsClick, onAuthClick }) {
+  const hasToken = useHasAuthToken();
+  return (
+    <div className="ob-top-phone-actions">
+      <button type="button" className="ob-top-icon" id="nav-settings" onClick={onSettingsClick} aria-label="偏好设置">
+        <Settings size={18} aria-hidden="true" />
+      </button>
+      {onAuthClick ? (
+        <button
+          type="button"
+          className={`ob-top-icon${hasToken ? " is-ok" : ""}`}
+          id="nav-auth"
+          onClick={onAuthClick}
+          aria-label={hasToken ? "授权已通" : "配对认证"}
+        >
+          {hasToken ? <ShieldCheck size={18} aria-hidden="true" /> : <KeyRound size={18} aria-hidden="true" />}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function Navbar({
   currentPath,
   onNavigate,
@@ -42,6 +66,7 @@ export function Navbar({
   onDryRunClick = null,
   compact = false,
   onToggleCompact,
+  phoneActions = null,
 }) {
   const pageTitle = PAGE_TITLES[currentPath] || PAGE_TITLES["/"];
   const voicePills = topVoicePills(mcpStatus, voiceStatus);
@@ -97,6 +122,7 @@ export function Navbar({
     }
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
     observer?.observe(element);
+    // 侧栏换行或在手机 / 电脑布局间切换都会挪动顶栏
     const sideNav = typeof document !== "undefined" ? document.querySelector(".ob-side") : null;
     if (sideNav) observer?.observe(sideNav);
     return () => {
@@ -216,6 +242,8 @@ export function Navbar({
           )}
         </div>
       </div>
+
+      {phoneActions ? <PhoneTopActions {...phoneActions} /> : null}
 
       <button
         type="button"

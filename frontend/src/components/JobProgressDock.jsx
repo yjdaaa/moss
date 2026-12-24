@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, JOB_WAKEUP_EVENT, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
+import { announceEstopPressed } from "../estopBus.js";
+import { usePhoneShort } from "../phoneLayout.js";
 import { ESTOP_SEND_TIMEOUT_MS, resolveLiveFirstEstopTarget } from "../globalEstop.js";
 import { exportFile, savedMessage } from "../saveFile.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
@@ -71,7 +73,11 @@ export function JobProgressDock({
   const [views, setViews] = useState([]);
   const [airAlerts, setAirAlerts] = useState([]);
   const [error, setError] = useState("");
-  const [minimized, setMinimized] = useState(readMinimized);
+  const [savedMinimized, setSavedMinimized] = useState(readMinimized);
+  // 手机横放时展开的浮层会盖住大半个页面：默认收成胶囊，展开只管这一次，不改记住的偏好
+  const short = usePhoneShort();
+  const [shortExpanded, setShortExpanded] = useState(false);
+  const minimized = short ? !shortExpanded : savedMinimized;
   const [note, setNote] = useState("");
   const [lingering, setLingering] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -225,11 +231,15 @@ export function JobProgressDock({
   }, [airAlerts, onAirAlertsChange]);
 
   const toggleMinimized = useCallback(() => {
-    setMinimized((value) => {
+    if (short) {
+      setShortExpanded((value) => !value);
+      return;
+    }
+    setSavedMinimized((value) => {
       writeMinimized(!value);
       return !value;
     });
-  }, []);
+  }, [short]);
 
   const cancel = useCallback(async (view) => {
     if (!view.canCancel) {
@@ -292,6 +302,7 @@ export function JobProgressDock({
     if (!ok) return;
     // 急停不进入 busy：取消 / 确认停稳等请求挂起时也必须能立即再发 0x18
     setNote("");
+    announceEstopPressed();
     const res = await postJson("/api/safe-action", estopPayload(view));
     // 请求成功只证明实时指令已写出，不证明物理停机
     setNote(res?.ok && res?.data?.success ? "已发出急停指令，请到设备旁确认已停" : `急停失败：${res?.data?.result || "请用实体急停"}`);
@@ -375,6 +386,7 @@ export function JobProgressDock({
     );
     if (!ok) return;
     setNote("");
+    announceEstopPressed();
     const res = await postJson(
       "/api/safe-action",
       { action: "emergency_stop", confirmed: true, ...targetArgs },
@@ -406,6 +418,17 @@ export function JobProgressDock({
           <span className="job-dock-pill-dot" aria-hidden="true" />
           <span className="job-dock-pill-text" id="job-progress-pill-text">{pillText}</span>
         </button>
+        {short && single && (single.framing ? single.canControlFraming : single.canCancel) ? (
+          <button
+            type="button"
+            className="job-dock-pill-cancel"
+            disabled={busy}
+            onClick={() => (single.framing ? controlFraming(single, "stop_framing") : cancel(single))}
+            id="job-progress-pill-cancel"
+          >
+            {single.framing ? "停止" : "取消"}
+          </button>
+        ) : null}
         {single && single.canEstop ? (
           <button
             type="button"

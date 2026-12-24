@@ -1232,11 +1232,11 @@
 }
 @media (max-width: 440px) {
   .voice-device-allow-backdrop {
-    padding: 10px;
+    padding: max(10px, var(--estop-safe-top, 10px)) 10px 10px;
   }
   .voice-device-allow-modal {
     width: calc(100vw - 20px);
-    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - max(10px, var(--estop-safe-top, 10px)) - 10px);
   }
   .voice-device-allow-head {
     grid-template-columns: minmax(0, 1fr) auto;

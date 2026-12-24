@@ -69,6 +69,7 @@ import { isDrawJobActive } from "../components/draw/DrawSendCard.jsx";
 import { DrawBoardCanvas } from "../components/draw/DrawBoardCanvas.jsx";
 import { DrawFloatingToolbar } from "../components/draw/DrawFloatingToolbar.jsx";
 import { DrawBottomDock } from "../components/draw/DrawBottomDock.jsx";
+import { DrawDrawerEntries } from "../components/draw/DrawDrawerEntries.jsx";
 import { DrawDrawer } from "../components/draw/DrawDrawer.jsx";
 import { SendConfirmDialog } from "../components/draw/SendConfirmDialog.jsx";
 import { blobToDataUrl, useDrawBoardIO } from "../components/draw/useDrawBoardIO.js";
@@ -1748,6 +1749,13 @@ export function DrawPage({
           />
 
           <DrawBottomDock
+            drawerEntries={
+              <DrawDrawerEntries
+                onOpen={openDrawer}
+                materialText={dockMaterialText}
+                sendText={canActOnWorkflow ? dockSummaryText : ""}
+              />
+            }
             hasSelection={hasSelection}
             selectionAi={selectionAi}
             layerAssignButtons={layerAssignButtons}
@@ -1872,6 +1880,8 @@ export function DrawPage({
             },
           }}
           sendCardProps={{
+            connectionView: dockConn,
+            onOpenConnection,
             form,
             busy,
             framingBusy,

@@ -36,9 +36,11 @@ export function DrawBottomDock({
   openSendConfirmation,
   canConfirmSend,
   summaryAllowsSend,
+  drawerEntries = null,
 }) {
   return (
     <div className="draw-bottom-dock-wrap">
+      {drawerEntries}
       <div
         className={`draw-board-action-bar${hasSelection ? " is-selection" : ""}`}
         id="draw-board-action-bar"

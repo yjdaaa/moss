@@ -8,7 +8,7 @@ import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { onEmergencyStop } from "../estopBus.js";
 import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
-import { sendEstopRequest } from "../usePageEstop.js";
+import { sendEstopRequest, useEstopAbandon } from "../usePageEstop.js";
 import { extractWorkflowInfo, TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import { SITE_CHECK_TEXT, approvalPendingMessage, isApprovalRequiredResponse, workflowDetails } from "../approvalState.js";
 import {
@@ -605,6 +605,12 @@ export function AiPreviewCenter({
   useEffect(() => {
     if (reopenNonce > 0) setHidden(false);
   }, [reopenNonce]);
+
+  // 急停后这份预览视为放弃：收到后台并清掉现场确认勾选，要开刻必须重新打开核对
+  useEstopAbandon(() => {
+    setChecked(false);
+    setHidden(true);
+  });
 
   const visible = enabled && Boolean(shown) && !hidden && !job;
   useModalFocusTrap({ backdropRef, dialogRef, enabled: visible, preserveInputFocus: true });

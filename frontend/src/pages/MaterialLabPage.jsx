@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../api/client.js";
 import { isReadOnlyReferenceClient } from "../authSession.js";
+import { usePhoneLayout } from "../phoneLayout.js";
 import { MaterialModal } from "../components/MaterialModal.jsx";
 import { showAlert, showChoice, showConfirm } from "../appDialog.js";
 import { exportFile, savedMessage } from "../saveFile.js";
@@ -107,6 +108,9 @@ export function MaterialLabPage({
 
   // Modal State
   const [showMaterialModal, setShowMaterialModal] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  // 手机上先看材料与参数，标定向导排在最后且默认收起
+  const phone = usePhoneLayout();
   const [materialModalData, setMaterialModalData] = useState(null);
   const [machinesStatus, setMachinesStatus] = useState(null);
   const [loadError, setLoadError] = useState("");
@@ -1442,17 +1446,28 @@ export function MaterialLabPage({
               套用最近
             </button>
           )}
-          <button type="button" className="btn btn-ghost" onClick={handleExport} title="导出材料库 JSON">
-            <Download size={13} className="lab-icon" />
-            导出库
+          {/* 手机上只留常用两个，导出 / 导入收进“更多”；电脑上四个平铺 */}
+          <button
+            type="button"
+            className="btn btn-ghost lab-more-toggle"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((value) => !value)}
+          >
+            更多
           </button>
-          {!readOnly && (
-            <label className="btn btn-ghost lab-label" title="导入外部材料库（支持合并或整库替换）">
-              <Upload size={13} className="lab-icon" />
-              导入
-              <input type="file" accept=".json,application/json" onChange={handleImportFile} className="lab-field" />
-            </label>
-          )}
+          <div className={`lab-more${moreOpen ? " is-open" : ""}`}>
+            <button type="button" className="btn btn-ghost" onClick={handleExport} title="导出材料库 JSON">
+              <Download size={13} className="lab-icon" />
+              导出库
+            </button>
+            {!readOnly && (
+              <label className="btn btn-ghost lab-label" title="导入外部材料库（支持合并或整库替换）">
+                <Upload size={13} className="lab-icon" />
+                导入
+                <input type="file" accept=".json,application/json" onChange={handleImportFile} className="lab-field" />
+              </label>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1470,6 +1485,7 @@ export function MaterialLabPage({
         running={isMatrixRunning}
         onSend={handleSendMatrix}
         connectionForm={labConnectionForm}
+        startCollapsed={phone}
       />
 
       {/* 三栏：材料库表格、材料参数、校准矩阵（技术书 §9.5.5 B） */}

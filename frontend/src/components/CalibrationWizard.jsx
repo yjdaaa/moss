@@ -58,6 +58,7 @@ export function CalibrationWizard({
   running = false,
   onSend,
   connectionForm = null,
+  startCollapsed = false,
 }) {
   const materialKey = wizardMaterialKey(material, thickness);
   const visibleSteps = wizardStepsForThickness(thickness);
@@ -71,10 +72,10 @@ export function CalibrationWizard({
   const syncKey = `${materialKey}::${allDone}`;
   const [prevSyncKey, setPrevSyncKey] = useState(syncKey);
   const [prevMaterialKey, setPrevMaterialKey] = useState(materialKey);
-  const [expanded, setExpanded] = useState(() => resolveWizardExpanded(wizard, materialKey));
+  const [expanded, setExpanded] = useState(() => !startCollapsed && resolveWizardExpanded(wizard, materialKey));
   if (prevSyncKey !== syncKey) {
     setPrevSyncKey(syncKey);
-    setExpanded(resolveWizardExpanded(wizard, materialKey));
+    if (!startCollapsed) setExpanded(resolveWizardExpanded(wizard, materialKey));
   }
   const rawActive = resolveOpenWizardStep(openStep, current);
   const active = rawActive && !visibleSteps.some((s) => s.id === rawActive) ? (current || "time") : rawActive;

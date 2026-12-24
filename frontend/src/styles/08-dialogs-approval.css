@@ -11,10 +11,18 @@
 .app-dialog-backdrop {
   z-index: 150;
 }
-/* 对话框打开时原位补的急停，压在遮罩之上；位置与大小由 DialogEstop 按顶栏急停实测写入 */
+/* 画板自带弹窗（帮助等）在手机上铺满全屏，同样从急停下面开始 */
+.excalidraw.excalidraw-modal-container .Modal {
+  padding-top: max(20px, var(--estop-safe-top, 20px));
+}
+.excalidraw.excalidraw-modal-container .Dialog--fullscreen .Modal__content {
+  top: var(--estop-safe-top, 0px);
+  height: auto;
+}
+/* 顶栏急停被盖住时原位补的急停，压在所有弹窗、下拉与画板自带弹窗之上；位置与大小由 DialogEstop 按顶栏急停实测写入 */
 .app-dialog-estop {
   position: fixed;
-  z-index: 151;
+  z-index: 2147483000;
   box-sizing: border-box;
   justify-content: center;
   padding: 0;
@@ -35,6 +43,13 @@
   padding: 18px 22px;
   border-bottom: 1px solid var(--ob-line);
   background: transparent;
+}
+/* 确认框整体滚动：标题和关闭按钮留在顶部 */
+.send-confirm-dialog .confirm-heading {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: rgb(18, 18, 26);
 }
 .mat-modal-head h3,
 .mat-modal-head h2,
@@ -200,7 +215,7 @@
    ============================================================ */
 .approval-card {
   width: min(640px, 100%);
-  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - max(20px, var(--estop-safe-top, 20px)) - 20px);
   display: flex;
   flex-direction: column;
 }

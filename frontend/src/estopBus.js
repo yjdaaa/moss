@@ -31,6 +31,30 @@ export function requestEmergencyStop(targetOrOptions = globalThis.window, maybeO
   return detail.handled || claimedTargets.size > 0;
 }
 
+/**
+ * “急停被按下”广播（2026-12-24）：只通知界面放弃还没发出去的操作，不参与停机，也不认领设备。
+ * - 等待确认的弹窗用 onEstopPressed 关掉自己；
+ * - 点确认后还要等落盘 / 握手才发请求的流程，用 estopPressCount 前后对比，变了就不再发送。
+ */
+export const ESTOP_PRESSED_EVENT = "moss:estop-pressed";
+
+let pressCount = 0;
+
+export function announceEstopPressed(target = globalThis.window) {
+  pressCount += 1;
+  target?.dispatchEvent?.(new Event(ESTOP_PRESSED_EVENT));
+}
+
+export function estopPressCount() {
+  return pressCount;
+}
+
+export function onEstopPressed(handler, target = globalThis.window) {
+  if (!target?.addEventListener) return () => {};
+  target.addEventListener(ESTOP_PRESSED_EVENT, handler);
+  return () => target.removeEventListener(ESTOP_PRESSED_EVENT, handler);
+}
+
 export function onEmergencyStop(handler, target = globalThis.window, { byTarget = false } = {}) {
   if (!target?.addEventListener) return () => {};
   const listener = (event) => {

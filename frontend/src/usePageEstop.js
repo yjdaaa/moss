@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { postJson } from "./api/client.js";
-import { onEmergencyStop } from "./estopBus.js";
+import { announceEstopPressed, onEmergencyStop, onEstopPressed } from "./estopBus.js";
 import {
   createPageEstopResponder,
   ESTOP_SEND_TIMEOUT_MS,
@@ -11,6 +11,13 @@ import {
 /** 急停写出请求：只走 `/api/safe-action`，带短时限，挂起时也能尽快轮到下一条通道（2026-11-05）。 */
 export function sendEstopRequest(path, body) {
   return postJson(path, body, { timeoutMs: ESTOP_SEND_TIMEOUT_MS });
+}
+
+/** 急停按下时放弃本弹窗里还没发出去的操作；`handler` 只收起界面，不发任何请求。 */
+export function useEstopAbandon(handler) {
+  const latest = useRef(handler);
+  latest.current = handler;
+  useEffect(() => onEstopPressed(() => latest.current?.()), []);
 }
 
 /**
@@ -38,6 +45,7 @@ export function usePageEmergencyStop(getContext, report) {
 
   // 按钮 onClick 会传入事件对象，这里忽略参数、每次读取最新的页面目标
   return useCallback(async () => {
+    announceEstopPressed();
     const contexts = [latest.current.getContext?.() || {}]
       .flat()
       .filter((context) => context && ((typeof context.jobId === "string" && context.jobId.trim()) || context.target));

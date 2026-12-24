@@ -183,7 +183,7 @@ export function resolveDialog(id, value) {
   return true;
 }
 
-/** 测试与热重载用：清空所有挂起对话框（全部按取消处理）。 */
+/** 清空所有挂起对话框，全部按取消处理（按下急停、测试与热重载用）。 */
 export function resetDialogs() {
   while (queue.length) {
     const dialog = queue.shift();

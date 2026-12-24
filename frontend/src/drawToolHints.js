@@ -3,6 +3,7 @@
  * 纯函数，不依赖 React；`appState` / `elements` 为 Excalidraw onChange 给出的原始对象。
  */
 export const DRAW_PAN_HINT = "移动画布：按住滚轮或空格拖动";
+export const DRAW_PAN_HINT_TOUCH = "移动画布：双指拖动；双指捏合缩放";
 
 const TOOL_HINTS = {
   hand: "拖动平移画布；Ctrl / ⌘ + 滚轮缩放",
@@ -20,12 +21,41 @@ const TOOL_HINTS = {
   laser: "按住拖动演示指示，不会留在画布上",
 };
 
+/** 触屏没有滚轮、空格和修饰键，换成手指说法；没列出的与电脑相同。 */
+const TOUCH_TOOL_HINTS = {
+  hand: "拖动平移画布；双指捏合缩放",
+  rectangle: "拖动画矩形",
+  diamond: "拖动画菱形",
+  ellipse: "拖动画椭圆",
+  line: "拖动画直线；逐点轻点画折线",
+  arrow: "拖动画箭头；逐点轻点画折线箭头",
+  text: "轻点画布输入文字",
+  image: "轻点放置图片，或拖动设定大小",
+  eraser: "拖过图形即可擦除",
+};
+
 function singleSelected(elements, appState) {
   const ids = Object.keys(appState.selectedElementIds || {}).filter((id) => appState.selectedElementIds[id]);
   return ids.length === 1 ? (elements || []).find((el) => el.id === ids[0] && !el.isDeleted) || null : null;
 }
 
-export function drawToolHint(appState, elements = []) {
+function touchToolHint(appState, elements) {
+  if (!appState) return DRAW_PAN_HINT_TOUCH;
+  if (appState.multiElement) return "轻点继续加点；点左下角的对勾完成";
+  if (appState.editingTextElement) return "点画布空白处完成文字";
+  if (appState.croppingElementId) return "拖动边框裁剪；点画布空白处完成";
+  if (appState.isRotating) return "拖动旋转";
+  const tool = appState.activeTool?.type;
+  if (TOUCH_TOOL_HINTS[tool] || TOOL_HINTS[tool]) return TOUCH_TOOL_HINTS[tool] || TOOL_HINTS[tool];
+  const selected = singleSelected(elements, appState);
+  if (appState.isResizing && selected) return "拖动调整大小";
+  if (selected?.type === "text") return "双击编辑文字";
+  if (selected?.type === "image") return "双击图片可裁剪";
+  return DRAW_PAN_HINT_TOUCH;
+}
+
+export function drawToolHint(appState, elements = [], { touch = false } = {}) {
+  if (touch) return touchToolHint(appState, elements);
   if (!appState) return DRAW_PAN_HINT;
   if (appState.multiElement) return "单击继续加点；按 Esc 或回车完成";
   if (appState.editingTextElement) return "按 Esc 或 Ctrl / ⌘ + 回车完成文字";

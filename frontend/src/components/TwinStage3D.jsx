@@ -72,6 +72,16 @@ function updatePackedCometLine(cometLine, packed, activeLimit, pose, surfaceY, l
   cometLine.geometry.setDrawRange(0, ptr / 3);
 }
 
+function zoomOrbit(orb, factor) {
+  orb.distance = Math.min(1800, Math.max(30, orb.distance * factor));
+}
+
+/** 前两个触点之间的距离。 */
+function pointerSpread(pointers) {
+  const [a, b] = pointers.values();
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
 /**
  * 大鱼 DIY 翼宿 V1.0 (Yisu V1.0) 真实三维数字孪生视口
  * 严格依据《翼宿 V1.0 图纸包》全套 STEP 打印件与 DXF 亚克力图纸建模：
@@ -256,6 +266,8 @@ export function TwinStage3D({
     // 视角切换的目标；动画循环每帧向目标插值，拖拽时清空
     goal: null,
     dragging: false,
+    // 按下的触点（指针编号 → 位置）；两个触点时按间距缩放
+    pointers: new Map(),
     panMode: false,
     lastX: 0,
     lastY: 0,
@@ -661,8 +673,7 @@ export function TwinStage3D({
       e.preventDefault();
       const orb = orbitRef.current;
       orb.goal = null;
-      const factor = e.deltaY > 0 ? 1.09 : 0.91;
-      orb.distance = Math.min(1800, Math.max(30, orb.distance * factor));
+      zoomOrbit(orb, e.deltaY > 0 ? 1.09 : 0.91);
       applyCameraOrbit();
     };
     const resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(handleResize) : null;
@@ -1078,12 +1089,12 @@ export function TwinStage3D({
     ctx.requestRender?.();
   }, [pose, toolpath, xMax, yMax, matWidth, matHeight, matThick, matName, offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, followHead, applyPoseToScene]);
 
-  // 鼠标拖拽旋转 / 平移（用 Pointer Capture 防止掠过浮层或离开视口边缘时断触）
+  // 拖拽旋转 / 平移，双指缩放（用 Pointer Capture 防止掠过浮层或离开视口边缘时断触）
   const handlePointerDown = (e) => {
     const orb = orbitRef.current;
     orb.goal = null;
+    orb.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     orb.dragging = true;
-    orb.pointerId = e.pointerId;
     orb.panMode = e.button === 2 || e.shiftKey;
     orb.lastX = e.clientX;
     orb.lastY = e.clientY;
@@ -1096,7 +1107,17 @@ export function TwinStage3D({
 
   const handlePointerMove = (e) => {
     const orb = orbitRef.current;
-    if (!orb.dragging) return;
+    const touch = orb.pointers.get(e.pointerId);
+    if (!orb.dragging || !touch) return;
+    if (orb.pointers.size > 1) {
+      const before = pointerSpread(orb.pointers);
+      touch.x = e.clientX;
+      touch.y = e.clientY;
+      const after = pointerSpread(orb.pointers);
+      if (before > 0 && after > 0) zoomOrbit(orb, before / after);
+      applyCameraOrbit();
+      return;
+    }
     const dx = e.clientX - orb.lastX;
     const dy = e.clientY - orb.lastY;
     orb.lastX = e.clientX;
@@ -1115,14 +1136,18 @@ export function TwinStage3D({
 
   const handlePointerUp = (e) => {
     const orb = orbitRef.current;
-    orb.dragging = false;
-    if (orb.pointerId != null) {
-      try {
-        e?.currentTarget?.releasePointerCapture?.(orb.pointerId);
-      } catch {
-        // ignore already released capture
-      }
-      orb.pointerId = null;
+    if (!orb.pointers.delete(e.pointerId)) return;
+    try {
+      e.currentTarget?.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // ignore already released capture
+    }
+    // 双指松开一指后，从剩下那根手指的位置接着旋转，画面不跳
+    const [rest] = orb.pointers.values();
+    orb.dragging = Boolean(rest);
+    if (rest) {
+      orb.lastX = rest.x;
+      orb.lastY = rest.y;
     }
   };
 

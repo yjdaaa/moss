@@ -361,7 +361,8 @@ input:not([type]):focus {
   }
 }
 @media (max-width: 820px) {
-  .ob-lab {
+  .ob-lab,
+  .ob-shell:not(.ob-shell--side-collapsed) .ob-lab {
     grid-template-columns: minmax(0, 1fr);
   }
 }
