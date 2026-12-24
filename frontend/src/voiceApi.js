@@ -268,8 +268,12 @@ export const voiceApi = {
     }
   },
   localSave: (settings) => invokeVoice("voice_local_save", { settings }),
-  localDownload: async (id) => {
-    const result = await invokeVoice("voice_local_model_download", { id });
+  // `enable`：下完自动启用（n254），`speaker` 只对合成模型有意义；不传就只下载
+  localDownload: async (id, { enable = false, speaker } = {}) => {
+    const result = await invokeVoice("voice_local_model_download", {
+      id,
+      ...(enable ? { enable: true, ...(speaker === undefined ? {} : { speaker }) } : {}),
+    });
     signalAlertEvent({ type: "watch", what: "models" });
     return result;
   },

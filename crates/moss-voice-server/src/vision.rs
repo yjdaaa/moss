@@ -2236,10 +2236,9 @@ impl HostLook {
         } else if !policy.usb_enabled {
             Some("外置 USB 摄像头未开启".to_owned())
         } else if !has_selected_usb {
-            Some(
-                "尚未在电脑 MOSS 的摄像头页面选定外置 USB 摄像头（不会调用电脑内置摄像头）"
-                    .to_owned(),
-            )
+            host.usb_reason.or_else(|| {
+                Some("还没插上或还没确认，请插好后到电脑 MOSS 的摄像头页面确认（不会调用电脑内置摄像头）".to_owned())
+            })
         } else {
             host.usb_reason.or_else(|| {
                 Some("选定的外置 USB 摄像头当前不可用（不会调用电脑内置摄像头）".to_owned())

@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Check, Cpu, FlaskConical, MessageSquare, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check, Cpu, Download, FlaskConical, MessageSquare, Sparkles } from "lucide-react";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
 import {
   VOICE_CAMERA_SOURCE_LABELS,
   extractVoiceCamerasConfig,
   formDirty,
   formatBytes,
+  localModelView,
   voiceBindingReady,
   voiceBindingSummary,
   savedNoteText,
@@ -13,11 +14,13 @@ import {
   visionSourcePatch,
   visionRuntimeText,
   voiceCamerasForm,
+  voiceUsbBound,
 } from "../voiceState.js";
 import { AI_REGISTRY_CHANGED_EVENT, openKeyManagerDrawer } from "../aiRegistryStore.js";
 import { InlineSlotConfigurator } from "./ai/InlineSlotConfigurator.jsx";
 import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
-import { focusLocalModel, voiceIdleReason } from "./voice-builtin/shared.js";
+import { DownloadProgress, EnableStoppedNote, downloadAndEnable, liveModel, waitingEnable } from "./voice-builtin/enableAfterDownload.jsx";
+import { voiceIdleReason } from "./voice-builtin/shared.js";
 import { bindingChangedText } from "./voice-builtin/sourceSwitch.js";
 
 const defaults = {
@@ -44,10 +47,12 @@ export function visionBuiltinSignal(builtinStatus) {
     vision: slots?.voice_vision,
     colab: [Boolean(colab.active), Boolean(colab.enabled), colab.url || "", colab.llm_model || ""],
     localModels,
+    // 下完自动启用是后端改的来源，等待结束就要重读
+    enabling: builtinStatus.local?.enable_after_download?.vision,
   });
 }
 
-export default function VoiceVisionCard({ status: builtinStatus = null, onNavigate = null } = {}) {
+export default function VoiceVisionCard({ status: builtinStatus = null, onNavigate = null, onStatus = null } = {}) {
   const surfaceVisible = useVoiceSurfaceVisible();
   const [eventBuiltinStatus, setEventBuiltinStatus] = useState(null);
   useEffect(() => {
@@ -59,6 +64,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
     return () => window.removeEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
   }, [builtinStatus]);
   const effectiveBuiltinStatus = builtinStatus || eventBuiltinStatus;
+  const onBuiltinStatus = onStatus || setEventBuiltinStatus;
   const statusSignal = visionBuiltinSignal(effectiveBuiltinStatus);
   const [saved, setSaved] = useState(defaults);
   const [config, setConfig] = useState(defaults);
@@ -534,8 +540,14 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
   const renderLocalVision = ({ applySource, busy: applying, stateLabel }) => (
     <div className="voice-stack" id="voice-vision-local-pane">
       <div className="voice-local-pick-list" role="radiogroup" aria-label="本地视觉模型">
-        {localModels.map((item) => {
+        {localModels.map((model) => {
+          const item = { ...model, ...liveModel(effectiveBuiltinStatus, model.id) };
           const chosen = savedSource === "local" && saved.local_model === item.id;
+          const usable = item.installed && !item.runtime_missing;
+          const downloading = localModelView(item).canCancel;
+          const waiting = waitingEnable(effectiveBuiltinStatus, "vision")?.model_id === item.id;
+          const locked = applying || colabOverride.active;
+          const enableLater = () => void downloadAndEnable({ model: item, setStatus: onBuiltinStatus });
           return (
             <div key={item.id} className={`voice-local-pick-row${chosen ? " is-selected" : ""}`} data-local-vision={item.id}>
               <button
@@ -543,9 +555,10 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
                 role="radio"
                 aria-checked={chosen}
                 className="voice-local-pick-btn"
-                disabled={!item.installed || applying || colabOverride.active}
+                disabled={locked || (!usable && waiting)}
                 onClick={() => {
-                  if (!chosen) void applySource(() => switchToLocal("local", `本地视觉模型「${item.label}」`, item.id));
+                  if (!usable) enableLater();
+                  else if (!chosen) void applySource(() => switchToLocal("local", `本地视觉模型「${item.label}」`, item.id));
                 }}
               >
                 <span className="voice-local-pick-radio" aria-hidden="true"><Check size={10} strokeWidth={3} /></span>
@@ -554,16 +567,19 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
               <span className="mono voice-local-pick-size">{formatBytes(item.size)}</span>
               <span className="voice-local-pick-ops">
                 {chosen ? <span className="voice-inuse-pill">{stateLabel}</span> : null}
-                {item.installed ? (
+                {downloading ? (
+                  <DownloadProgress status={effectiveBuiltinStatus} model={item} setStatus={onBuiltinStatus} />
+                ) : usable ? (
                   chosen ? null : <span className="voice-muted">已安装</span>
                 ) : (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    data-local-vision-goto={item.id}
-                    onClick={() => focusLocalModel(item.id, "voice-local-avail-fold")}
+                    data-local-vision-enable={item.id}
+                    disabled={locked}
+                    onClick={enableLater}
                   >
-                    去下载
+                    <Download size={12} aria-hidden="true" /> 下载并启用
                   </button>
                 )}
               </span>
@@ -669,6 +685,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
       )}
       {loadError && <div className="voice-hint voice-hint--bad" role="alert">{loadError}</div>}
       {unavailable && <div className="voice-hint voice-hint--warn" role="status" id="voice-vision-unavailable">{unavailable}</div>}
+      <EnableStoppedNote status={effectiveBuiltinStatus} kind="vision" />
       <div className="voice-form-grid">
         <div className="voice-wide voice-inline-slot-wrap">
           <InlineSlotConfigurator
@@ -707,7 +724,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null, onNaviga
       </div>
       {cameras && (
         <p className="voice-muted" id="voice-vision-cameras">
-          小智可用的摄像头：{["xiaozhi", ...["lan", "usb"].filter((key) => cameras[`${key}_enabled`])].map((key) => VOICE_CAMERA_SOURCE_LABELS[key]).join("、")}
+          小智可用的摄像头：{["xiaozhi", ...(cameras.lan_enabled ? ["lan"] : []), ...(voiceUsbBound(cameras) ? ["usb"] : [])].map((key) => VOICE_CAMERA_SOURCE_LABELS[key]).join("、")}
           {onNavigate && (
             <button type="button" className="voice-link-btn" id="voice-vision-goto-camera" onClick={() => onNavigate("/camera")}>
               去摄像头页设置 <ArrowUpRight size={12} aria-hidden="true" />

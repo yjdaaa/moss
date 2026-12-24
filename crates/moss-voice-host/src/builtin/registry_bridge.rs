@@ -35,6 +35,8 @@ impl RegistrySyncNotifier for RegistrySyncCallback {
         let Some(voice) = self.voice.upgrade() else {
             return RegistrySyncOutcome::not_running(saved_revision);
         };
+        // 改了云端绑定也算改选：当场核对，改过去又改回来也不会被下载完成抢回
+        voice.refresh_enable_after_download();
         voice.sync_provider_registry(saved_revision)
     }
 }

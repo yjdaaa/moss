@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Cpu, Download, Play, Square, UserRound, Volume2, X } from "lucide-react";
+import { Check, Cpu, Download, Play, Square, UserRound, Volume2 } from "lucide-react";
 import { showAlert } from "../../appDialog.js";
 import { openKeyManagerDrawer } from "../../aiRegistryStore.js";
 import { voiceApi } from "../../voiceApi.js";
@@ -21,6 +21,7 @@ import {
 import { InlineSlotConfigurator } from "../ai/InlineSlotConfigurator.jsx";
 import { VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import { DashscopeCloneCard } from "./DashscopeCloneCard.jsx";
+import { DownloadProgress, EnableStoppedNote, canEnableAfterDownload, downloadAndEnable, waitingEnable } from "./enableAfterDownload.jsx";
 import { voiceIdleReason } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";
 
@@ -97,18 +98,6 @@ export function BuiltinModelGroup({ section, builtin }) {
       if (next) setStatus?.(next);
     } catch (err) {
       await showAlert(voiceErrorText(err), { title: `下载 ${label} 失败`, tone: "error" });
-    } finally {
-      setActionBusy("");
-    }
-  };
-
-  const cancelLocalDownload = async (modelId) => {
-    setActionBusy(`cancel-${modelId}`);
-    try {
-      const next = await voiceApi.localCancel(modelId);
-      if (next) setStatus?.(next);
-    } catch (err) {
-      await showAlert(voiceErrorText(err), { title: "取消下载失败", tone: "error" });
     } finally {
       setActionBusy("");
     }
@@ -192,7 +181,11 @@ export function BuiltinModelGroup({ section, builtin }) {
           {sectionLocalModels.map((model) => {
             const mv = localModelView(model);
             const chosen = Boolean(view.localKind === "model" && localSettings[`${section}_model`] === model.id);
-            const canPick = Boolean(model.installed && !model.runtime_missing && !applying);
+            const usable = Boolean(model.installed && !model.runtime_missing);
+            // 合成模型没下载也能点：确认后下载，下完自动启用
+            const enableLater = !usable && canEnableAfterDownload(model);
+            const waiting = enableLater && waitingEnable(status, section)?.model_id === model.id;
+            const canPick = !applying && (usable || (enableLater && !waiting && !locked && !colabActive));
             return (
               <div
                 key={model.id}
@@ -205,7 +198,9 @@ export function BuiltinModelGroup({ section, builtin }) {
                   aria-checked={chosen}
                   className="voice-local-pick-btn"
                   disabled={!canPick}
-                  onClick={() => void applySource(() => switchToLocalModel(model.id))}
+                  onClick={() => void (enableLater
+                    ? downloadAndEnable({ model, setStatus })
+                    : applySource(() => switchToLocalModel(model.id)))}
                 >
                   <span className="voice-local-pick-radio" aria-hidden="true">
                     <Check size={10} strokeWidth={3} />
@@ -225,27 +220,20 @@ export function BuiltinModelGroup({ section, builtin }) {
                 <span className="voice-local-pick-ops">
                   {chosen ? (
                     <span className="voice-inuse-pill">{stateLabel}</span>
-                  ) : model.installed && !model.runtime_missing ? (
+                  ) : usable ? (
                     <span className="voice-muted">已安装</span>
                   ) : mv.canCancel ? (
-                    <span className="voice-inline">
-                      <span className="voice-muted">{mv.text}</span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => void cancelLocalDownload(model.id)}
-                      >
-                        <X size={12} aria-hidden="true" /> 取消
-                      </button>
-                    </span>
+                    <DownloadProgress status={status} model={model} setStatus={setStatus} />
                   ) : (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={locked}
-                      onClick={() => void downloadLocalModel(model.id, model.label)}
+                      disabled={enableLater ? !canPick : locked}
+                      onClick={() => void (enableLater
+                        ? downloadAndEnable({ model, setStatus })
+                        : downloadLocalModel(model.id, model.label))}
                     >
-                      <Download size={12} aria-hidden="true" /> 下载
+                      <Download size={12} aria-hidden="true" /> {enableLater ? "下载并启用" : "下载"}
                     </button>
                   )}
                 </span>
@@ -388,6 +376,7 @@ export function BuiltinModelGroup({ section, builtin }) {
         </div>
       )}
 
+      {section === "tts" && <EnableStoppedNote status={status} kind="tts" />}
       <div className="voice-inline-slot-wrap">
         <InlineSlotConfigurator
           slotId={`voice_${section}`}

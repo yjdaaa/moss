@@ -477,6 +477,39 @@ export function matchVoiceUsbCamera(devices, label) {
   return { device: null, reason: "unsure" };
 }
 
+/** 小智真的能用的 USB 摄像头：打开了，并且确认过是哪一台。 */
+export function voiceUsbBound(cameras) {
+  return Boolean(cameras?.usb_enabled && cameras.usb_device_id);
+}
+
+/**
+ * USB 开关已打开时还差哪一步（n254）；一切就绪或没打开时返回 `null`。
+ * `result` 是 `voice_camera_devices` 的返回；`candidate` 是可以主动问一次的那台，多台或已拒绝过时为 `null`。
+ * 只认系统编号：换了 USB 口编号变了、名字没变的，也要用户再确认一次。
+ */
+export function voiceUsbPending(cameras, result, declined = []) {
+  if (!cameras?.usb_enabled || !result) return null;
+  const { guide } = voiceCameraPermissionView(result.permission);
+  if (guide && result.permission !== "not_determined") return { state: "blocked", text: guide, external: [], candidate: null };
+  if (result.error) return { state: "error", text: result.error, external: [], candidate: null };
+  const { external } = partitionExternalUsbDevices(result.devices);
+  const ask = (list, text) => ({
+    state: "choose",
+    text,
+    external: list,
+    candidate: list.length === 1 && !declined.includes(list[0].id) ? list[0] : null,
+  });
+  if (cameras.usb_device_id) {
+    if (external.some((item) => item.id === cameras.usb_device_id)) return null;
+    const name = cameras.usb_device_name || "已选定的 USB 摄像头";
+    const renumbered = external.filter((item) => sameCameraName(item.name, name));
+    if (renumbered.length > 0) return ask(renumbered, `「${name}」可能换了 USB 口，请重新确认一次。`);
+    return { state: "unplugged", text: `「${name}」没插着，插回就能用。`, external: [], candidate: null };
+  }
+  if (external.length === 0) return { state: "waiting", text: "已打开，等待插入 USB 摄像头", external: [], candidate: null };
+  return ask(external, external.length === 1 ? `「${external[0].name}」已插上，还没给小智用。` : "插了多台外置 USB 摄像头，请选给小智用的那台。");
+}
+
 /** 系统摄像头权限状态的中文提示与引导。 */
 export function voiceCameraPermissionView(permission) {
   switch (String(permission || "").trim()) {

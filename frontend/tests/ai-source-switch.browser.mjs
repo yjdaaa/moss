@@ -372,11 +372,11 @@ await scenario("视觉：自动、本地、对话模型与供应商同在一张�
     assert.equal("enabled" in saved, false, "视觉总开关已取消，不再提交");
   }
   assert.deepEqual(state.vision.settings.voice_cameras, { lan_enabled: true });
-  // 没下载的本地视觉模型给下载入口，不能选
+  // 没下载的本地视觉模型可以直接下载并启用
   await cfg.locator('[data-open-source="local:local"]').click();
   const missing = cfg.locator('[data-local-vision="qwen3_vl_2b"]');
-  assert.equal(await missing.locator('button[role="radio"]').isDisabled(), true);
-  assert.equal(await missing.getByRole("button", { name: "去下载" }).count(), 1);
+  assert.equal(await missing.locator('button[role="radio"]').isDisabled(), false);
+  assert.equal(await missing.getByRole("button", { name: "下载并启用" }).count(), 1);
 });
 
 await scenario("视觉：切换失败后别处改了留图和摄像头，旧重试不写入，不覆盖别处的改动", (state) => {

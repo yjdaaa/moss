@@ -4,6 +4,7 @@ import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup, focusVoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
 import { LocalTtsVoicesModal } from "../LocalTtsVoicesModal.jsx";
+import { canEnableAfterDownload, downloadAndEnable, liveModel } from "./enableAfterDownload.jsx";
 import {
   LOCAL_MODEL_KEYS,
   COLAB_TTS_LOCKED_TEXT,
@@ -957,12 +958,23 @@ export function LocalModelsGroup({ builtin }) {
       <LocalTtsVoicesModal
         visible={Boolean(ttsVoicesModalModel)}
         modelId={ttsVoicesModalModel?.id || ""}
+        model={liveModel(builtin.status, ttsVoicesModalModel?.id)}
+        status={builtin.status}
+        setStatus={builtin.setStatus}
         modelLabel={ttsVoicesModalModel?.label || ""}
         currentTtsOn={Boolean(baseline.tts)}
         currentModelId={baseline.tts_model || ""}
         currentSpeaker={baseline.tts_speaker ?? null}
         onApplyVoice={applyVoiceFromModal}
         onDownloadModel={(targetId) => modelAct(targetId, "下载模型", () => voiceApi.localDownload(targetId))}
+        onDownloadAndEnable={canEnableAfterDownload(ttsVoicesModalModel) && !colabActive
+          ? (sp) => downloadAndEnable({
+            model: liveModel(builtin.status, ttsVoicesModalModel.id),
+            speaker: sp.id,
+            speakerName: `#${sp.id} ${sp.name}`,
+            setStatus: builtin.setStatus,
+          })
+          : null}
         onClose={() => setTtsVoicesModalModel(null)}
       />
     </VoiceGroup>

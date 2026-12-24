@@ -1,5 +1,5 @@
 // 摄像头页「允许小智用这个摄像头」与语音中心那一行说明的浏览器实测（真实页面组件 + 假后端，不碰真摄像头）。
-// 验证：默认关；打开只弹一个确认框；内置摄像头拒绝；认不准时让用户选；系统没授权不保存；
+// 验证：默认关；没插也能先打开，插上后问一次、拒绝后不反复问；换口要重新确认；打开只弹一个确认框；内置摄像头拒绝；认不准时让用户选；系统没授权不保存；
 // 看不了图时说明原因；保存只带改动的字段；迟到的旧读取不能把刚关掉的开关改回去；
 // 默认项与名单；手机和远程页看不到开关。
 // Run: node tests/voice-camera-access.browser.mjs (from frontend/)；MOSS_TEST_ONLY=<名称片段> 只跑一部分，MOSS_TEST_SHOTS=<目录> 另存截图。
@@ -201,9 +201,120 @@ scenario("USB：两台同名时让用户选，选完才确认并保存", { sysDe
   assert.equal(await page.locator("#camera-usb-voice-choice").count(), 0);
 });
 
-scenario("USB：没插外置摄像头时说清楚", { sysDevices: [FACETIME], webDevices: [] }, async ({ page, saves, note }) => {
+const pendingLine = "#camera-usb-voice-pending";
+const ON = { voice_cameras: { usb_enabled: true } };
+const BOUND = { voice_cameras: { usb_enabled: true, usb_device_id: "sys-c920", usb_device_name: "Logitech C920" } };
+
+scenario("USB：没插也能先打开，插上后问一次，允许才绑定", { sysDevices: [FACETIME], webDevices: [web("w-ft", "FaceTime HD Camera")] }, async ({ page, backend, saves, dialog, answer, note, shot }) => {
   await page.locator(usbSwitch).click();
-  await note("warn").filter({ hasText: "没找到外置 USB 摄像头" }).waitFor();
+  await page.locator(pendingLine).filter({ hasText: "已打开，等待插入 USB 摄像头" }).waitFor();
+  assert.equal(await dialog.count(), 0);
+  assert.deepEqual(saves(), [ON]);
+  assert.equal(await page.locator(usbSwitch).isChecked(), true);
+  assert.equal(await page.locator("#camera-usb-voice-device").count(), 0, "没选定时不说小智用的是哪台");
+  assert.equal(await page.locator("#camera-voice-preferences").count(), 0, "还用不了时不显示默认项");
+  await shot("usb-waiting");
+  await page.locator("#camera-source-xiaozhi").click();
+  backend.sysDevices = [FACETIME, C920];
+  await dialog.waitFor();
+  await shot("usb-detected");
+  assert.match(await answer("允许"), /检测到「Logitech C920」，给小智用吗？/);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="app-dialog"]'));
+  await page.locator("#camera-voice-preferences").waitFor();
+  assert.deepEqual(saves(), [ON, BOUND]);
+  await page.locator("#camera-source-usb").click();
+  await page.locator("#camera-usb-voice-device").filter({ hasText: "Logitech C920" }).waitFor();
+  assert.equal(await page.locator(pendingLine).count(), 0);
+  assert.equal(await note("bad").count(), 0);
+});
+
+scenario("USB：拒绝后不绑定，重插和重进页面都不再问，仍能手动选", { cameras: { usb_enabled: true } }, async ({ page, backend, saves, count, dialog, answer, shot }) => {
+  const readAgain = async () => {
+    const before = count("voice_camera_devices");
+    const deadline = Date.now() + 9_000;
+    while (count("voice_camera_devices") < before + 2) {
+      assert.ok(Date.now() < deadline, "没有继续看有没有插上");
+      await page.waitForTimeout(50);
+    }
+  };
+  assert.match(await answer("取消"), /检测到「Logitech C920」/);
+  await page.locator(pendingLine).filter({ hasText: "还没给小智用" }).waitFor();
+  backend.sysDevices = [FACETIME];
+  await page.locator(pendingLine).filter({ hasText: "等待插入" }).waitFor();
+  backend.sysDevices = [FACETIME, C920];
+  await page.locator(pendingLine).filter({ hasText: "还没给小智用" }).waitFor();
+  await readAgain();
+  assert.equal(await dialog.count(), 0, "同一台重插不再问");
+  await page.evaluate(() => window.__GOTO__("/voice"));
+  await page.locator("#voice-group-vision > .voice-group-h").click();
+  assert.doesNotMatch(await page.locator("#voice-vision-cameras").innerText(), /USB/, "没确认的不算小智可用");
+  await page.evaluate(() => window.__GOTO__("/camera"));
+  await page.locator("#camera-usb-voice-choice").waitFor();
+  await page.waitForTimeout(200);
+  assert.equal(await dialog.count(), 0, "重进页面不再问");
+  assert.deepEqual(saves(), []);
+  await shot("usb-declined");
+  await page.locator("#camera-usb-voice-choice").selectOption("sys-c920");
+  await answer("允许");
+  await page.locator("#camera-usb-voice-device").waitFor();
+  assert.deepEqual(saves(), [BOUND]);
+});
+
+scenario("USB：等待时插了多台，让用户选，不猜", { cameras: { usb_enabled: true }, sysDevices: [FACETIME, C920, DESK] }, async ({ page, saves, dialog, answer }) => {
+  await page.locator(pendingLine).filter({ hasText: "插了多台" }).waitFor();
+  assert.equal(await dialog.count(), 0);
+  const options = await page.locator("#camera-usb-voice-choice option").allInnerTexts();
+  assert.deepEqual(options, ["请选择", "Logitech C920", "台面摄像头"]);
+  await page.locator("#camera-usb-voice-choice").selectOption("sys-desk");
+  await answer("允许");
+  await page.locator("#camera-usb-voice-device").filter({ hasText: "台面摄像头" }).waitFor();
+  assert.equal(saves().at(-1).voice_cameras.usb_device_id, "sys-desk");
+});
+
+scenario("USB：以前选过的没插着也能重新打开，插回即恢复，不再问", {
+  cameras: { usb_device_id: "sys-c920", usb_device_name: "Logitech C920" }, sysDevices: [FACETIME], webDevices: [],
+}, async ({ page, backend, saves, dialog }) => {
+  await page.locator(usbSwitch).click();
+  await page.locator(pendingLine).filter({ hasText: "「Logitech C920」没插着，插回就能用" }).waitFor();
+  assert.deepEqual(saves(), [ON], "沿用保存的那台，不改编号");
+  backend.sysDevices = [FACETIME, C920];
+  await page.locator(pendingLine).waitFor({ state: "detached" });
+  assert.match(await page.locator("#camera-usb-voice-device").innerText(), /Logitech C920/);
+  assert.equal(await dialog.count(), 0);
+  assert.equal(saves().length, 1);
+});
+
+scenario("USB：换口后编号变了、名字没变，要确认一次才改绑", {
+  cameras: { usb_enabled: true, usb_device_id: "sys-old-port", usb_device_name: "Logitech C920" },
+}, async ({ page, saves, dialog, answer }) => {
+  await dialog.waitFor();
+  assert.deepEqual(saves(), [], "不按名字自动绑定");
+  assert.match(await answer("允许"), /检测到「Logitech C920」/);
+  await page.locator(pendingLine).waitFor({ state: "detached" });
+  assert.deepEqual(saves(), [BOUND]);
+});
+
+for (const [permission, text] of [["denied", "系统隐私设置"], ["restricted", "系统策略"], ["unsupported", "仅 macOS 与 Windows"]]) {
+  scenario(`USB：系统权限是 ${permission} 时不能打开，已打开的也不说等待插入`, { permission, sysDevices: [FACETIME], webDevices: [] }, async ({ page, backend, saves, count, dialog, note }) => {
+    await page.locator(usbSwitch).click();
+    await note("bad").filter({ hasText: text }).waitFor();
+    assert.deepEqual(saves(), []);
+    assert.equal(await page.locator(usbSwitch).isChecked(), false);
+    backend.vision.settings.voice_cameras.usb_enabled = true;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await page.locator(pendingLine).filter({ hasText: text }).waitFor();
+    assert.equal(await dialog.count(), 0);
+    assert.equal(count("voice_camera_request_permission"), 0);
+  });
+}
+
+scenario("USB：插上后点了允许但系统没授权，不绑定也不连着弹", { cameras: { usb_enabled: true }, permission: "not_determined", grant: "denied" }, async ({ page, saves, count, dialog, answer, note }) => {
+  await dialog.waitFor();
+  assert.equal(count("voice_camera_request_permission"), 0, "用户点允许之前不能弹系统授权");
+  assert.match(await answer("允许"), /接下来系统会问/);
+  await note("bad").waitFor();
+  await page.locator(pendingLine).filter({ hasText: "系统隐私设置" }).waitFor();
+  assert.equal(await dialog.count(), 0);
   assert.deepEqual(saves(), []);
 });
 

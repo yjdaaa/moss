@@ -25,7 +25,7 @@ export function shouldSyncAgentFormOnPoll({
   return !formDirty(saved, config);
 }
 
-export default function VoiceAgentCard({ active = true, strictEnabled = undefined } = {}) {
+export default function VoiceAgentCard({ active = true, strictEnabled = undefined, onEnableStrict } = {}) {
   const [saved, setSaved] = useState(EMPTY);
   const [config, setConfig] = useState(EMPTY);
   const [info, setInfo] = useState({});
@@ -236,8 +236,11 @@ export default function VoiceAgentCard({ active = true, strictEnabled = undefine
       </div>
       {loadError && <div className="voice-hint voice-hint--bad" role="alert">{loadError}</div>}
       {loaded && saved.enabled && !effectiveStrict && (
-        <div className="voice-hint voice-hint--warn" role="alert">
-          严格模式当前未开启，Agent 不会运行：请先打开页面顶部的「严格模式」开关。
+        <div className="voice-hint voice-hint--warn voice-inline" role="alert">
+          <span>严格模式当前未开启，Agent 不会运行。</span>
+          <button type="button" className="voice-link-btn" id="voice-agent-enable-strict" onClick={onEnableStrict}>
+            去开启严格模式
+          </button>
         </div>
       )}
       <div className="voice-form-grid">

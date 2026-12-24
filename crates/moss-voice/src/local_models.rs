@@ -1152,7 +1152,8 @@ struct Task {
     generation: u64,
 }
 
-type InstallHook = Arc<dyn Fn(&'static str) + Send + Sync>;
+/// 参数：模型 id 与这次下载的任务号（[`ModelManager::download_tracked`] 返回的那个）。
+type InstallHook = Arc<dyn Fn(&'static str, u64) + Send + Sync>;
 
 pub struct ModelManager {
     root: PathBuf,
@@ -1180,7 +1181,7 @@ impl ModelManager {
         }
     }
 
-    pub fn set_on_installed(&self, hook: impl Fn(&'static str) + Send + Sync + 'static) {
+    pub fn set_on_installed(&self, hook: impl Fn(&'static str, u64) + Send + Sync + 'static) {
         if let Ok(mut slot) = self.on_installed.lock() {
             *slot = Some(Arc::new(hook));
         }
@@ -1308,7 +1309,18 @@ impl ModelManager {
             .collect()
     }
 
-    fn busy(progress: &Progress) -> bool {
+    /// 这个模型最近一次下载的任务号与进度；没有任务（没下过或已装好）时为 `None`。
+    pub fn download_state(&self, id: &str) -> Option<(u64, Progress)> {
+        let tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tasks
+            .get(id)
+            .map(|task| (task.generation, task.progress.clone()))
+    }
+
+    pub fn busy(progress: &Progress) -> bool {
         matches!(
             progress,
             Progress::Downloading { .. }
@@ -1410,7 +1422,7 @@ impl ModelManager {
         self.start_download(spec, base, self.write_root_for(id).to_path_buf(), false)
     }
 
-    pub fn repair_runtime(&self, id: &str, base: &str) -> Result<(), String> {
+    pub fn repair_runtime(&self, id: &str, base: &str) -> Result<u64, String> {
         let spec = *spec(id).ok_or_else(|| format!("未知模型：{id}"))?;
         if !(spec.engine.uses_llama_runtime()
             || spec.engine.uses_speech_runtime()
@@ -1420,7 +1432,6 @@ impl ModelManager {
         }
         let root = self.installed_root_for_spec(&spec).ok_or("请先下载模型")?;
         self.start_download(spec, base, root.to_path_buf(), true)
-            .map(|_| ())
     }
 
     /// 与 [`download`](Self::download) 相同，但使用给定的清单项（测试用）。
@@ -1531,7 +1542,7 @@ impl ModelManager {
                     && let Ok(slot) = on_installed.lock()
                     && let Some(hook) = slot.clone()
                 {
-                    hook(spec.id);
+                    hook(spec.id, generation);
                 }
             })
             .map_err(|error| {

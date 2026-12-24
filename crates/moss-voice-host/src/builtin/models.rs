@@ -841,6 +841,7 @@ impl BuiltinVoice {
         if id == local_models::XIAOZHI_NOTO_V1_FULL_ID {
             self.sync_running_full_font_dir();
         }
+        self.cancel_enable_after_download(id);
         self.models.cancel(id);
         self.status()
     }

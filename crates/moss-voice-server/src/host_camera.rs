@@ -147,7 +147,7 @@ impl HostCameraError {
                         .to_owned()
                 }
                 HostCameraKind::Usb => {
-                    "还没有选定外置 USB 摄像头，请先在电脑 MOSS 的摄像头页面选一台并允许小智使用（不会调用电脑内置摄像头）。"
+                    "外置 USB 摄像头还没插上或还没确认，请插好后到电脑 MOSS 的摄像头页面确认（不会调用电脑内置摄像头）。"
                         .to_owned()
                 }
             },

@@ -493,6 +493,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 jev_start_lock: Arc::new(Mutex::new(())),
                 local_vision: Arc::new(LocalVision::default()),
                 camera_runtime: Arc::new(HostCameraRuntime::new()),
+                enable_after_download: Mutex::default(),
                 vision_probe_cache: Arc::new(DialogVisionProbeCache::default()),
                 vision_auth_tracker: Arc::new(VisionAuthTracker::new()),
                 registry_sync_state: Mutex::new(RegistrySyncRuntime::default()),
@@ -519,8 +520,9 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 usb_provision_lock: Mutex::new(()),
             });
             let weak_for_tts_cache = Arc::downgrade(&builtin);
-            builtin.models.set_on_installed(move |installed_id| {
+            builtin.models.set_on_installed(move |installed_id, generation| {
                 if let Some(target) = weak_for_tts_cache.upgrade() {
+                    target.finish_enable_after_download(installed_id, generation);
                     if installed_id == local_models::XIAOZHI_NOTO_V1_FULL_ID {
                         target.sync_running_full_font_dir();
                         target.diagnostics.push_from(

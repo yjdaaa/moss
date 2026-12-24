@@ -1629,6 +1629,7 @@ impl BuiltinVoice {
         let next_gen = self.vision_auth_tracker.bump();
         self.invalidate_running_vision_generation(next_gen);
         self.sync_local_vision(true);
+        self.refresh_enable_after_download();
         Ok(self.vision_status())
     }
 

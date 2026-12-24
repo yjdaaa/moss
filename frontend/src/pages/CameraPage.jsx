@@ -41,6 +41,7 @@ import {
 import { useUsbCamera } from "../useUsbCamera.js";
 import { useMjpegCamera } from "../useMjpegCamera.js";
 import { useVoiceCameraAccess } from "../useVoiceCameraAccess.js";
+import { useVoiceUsbWatch } from "../useVoiceUsbWatch.js";
 import { useXiaozhiCapture } from "../useXiaozhiCapture.js";
 import { VoiceCameraPreferences, VoiceCameraSwitch } from "../components/VoiceCameraAccess.jsx";
 import {
@@ -310,6 +311,8 @@ export function CameraPage({
   }, []);
 
   const voiceAccess = useVoiceCameraAccess({ enabled: effectiveDesktop, lanRevision: mjpeg.settings?.revision });
+  // 放在页面这一层：切到别的摄像头标签时插上 USB 也会问
+  const voiceUsb = useVoiceUsbWatch(voiceAccess);
   // 系统还没给出真名时（占位名「本机摄像头 1」）不拿来比对
   const usbCurrentLabel = usb.activeDeviceLabel
     || usb.devices.find((dev) => dev.deviceId === usb.selectedDeviceId)?.label
@@ -1002,7 +1005,7 @@ export function CameraPage({
                     : usb.support.reason}
                 </p>
                 {voiceAccess && (
-                  <VoiceCameraSwitch source="usb" access={voiceAccess} usbLabel={usbVoiceLabel} onNavigate={onNavigate} />
+                  <VoiceCameraSwitch source="usb" access={voiceAccess} usbWatch={voiceUsb} usbLabel={usbVoiceLabel} onNavigate={onNavigate} />
                 )}
               </div>
             </div>

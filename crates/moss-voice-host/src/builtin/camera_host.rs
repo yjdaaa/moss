@@ -328,7 +328,7 @@ pub(super) fn voice_cameras_fingerprint_text(
 /// - `priority_order` 去重并校验；
 /// - `allowed_devices` 去重、去空、长度限制、上限 32；
 /// - `usb_device_id` / `usb_device_name` 长度与控制字符检查；
-/// - 当 `usb_enabled == true` 时，`usb_device_id` 必须非空；且若本机实时枚举中命中该 ID，必须满足 `is_external_usb()`（绝不允许保存内置/虚拟镜头开启 USB 授权！）；
+/// - `usb_enabled == true` 且 `usb_device_id` 为空表示“先打开、等用户插上并确认”（n254），允许保存，运行时恒不可用；`usb_device_id` 非空时若本机实时枚举中命中该 ID，必须满足 `is_external_usb()`（绝不允许保存内置/虚拟镜头开启 USB 授权！）；
 /// - `lan_enabled == true` 允许保存（即使暂未配置局域网地址，运行时由 `availability` 如实标不可用并引导）。
 pub(super) fn validate_and_normalize_voice_cameras(
     raw: BuiltinVoiceCameras,
@@ -367,12 +367,10 @@ pub(super) fn validate_and_normalize_voice_cameras(
     }
 
     if raw.usb_enabled {
+        // 还没选定时也能先打开（n254）：等用户插上并在主窗口确认，之前一直不可用
         if usb_device_id.is_empty() {
-            return Err(invalid(
-                "开启外置 USB 摄像头语音看图前，请先选择一台外置 USB 摄像头（不会调用电脑内置摄像头）",
-            ));
-        }
-        if let Ok(devices) = list_devices_fn()
+            usb_device_name.clear();
+        } else if let Ok(devices) = list_devices_fn()
             && let Some(matched) = find_device_by_id(&devices, &usb_device_id)
         {
             if !matched.kind.is_external_usb() {
@@ -689,16 +687,28 @@ impl HostCameraSource for DesktopCameraHost {
         // 2. 外置 USB 摄像头可用性（硬红线：必须已选 ID、已授权、命中 2s 缓存列表且 is_external_usb()；绝不弹权限框）
         let (usb_available, usb_reason) = if !policy.usb_enabled {
             (false, Some("外置 USB 摄像头未开启".to_owned()))
-        } else if policy.usb_device_id.trim().is_empty() {
-            (
-                false,
-                Some(
-                    "尚未在电脑 MOSS 的摄像头页面选定外置 USB 摄像头（不会调用电脑内置摄像头）"
-                        .to_owned(),
-                ),
-            )
         } else {
             match (self.usb_backend.permission_status)() {
+                CameraPermission::Unsupported => (
+                    false,
+                    Some("当前系统不支持原生外置 USB 摄像头采集".to_owned()),
+                ),
+                CameraPermission::Denied | CameraPermission::Restricted => (
+                    false,
+                    Some("系统摄像头权限被拒绝或受限，请在系统隐私设置允许 MOSS 访问后重试".to_owned()),
+                ),
+                // 已打开但还没绑定：只说明差哪一步，绝不替用户挑一台
+                _ if policy.usb_device_id.trim().is_empty() => {
+                    let plugged = self
+                        .list_devices_cached()
+                        .is_ok_and(|devices| devices.iter().any(|d| d.kind.is_external_usb()));
+                    let reason = if plugged {
+                        "已经插上了，但还没确认给小智用哪一台，请到电脑 MOSS 的摄像头页面确认（不会调用电脑内置摄像头）"
+                    } else {
+                        "还没插上，请插好后到电脑 MOSS 的摄像头页面确认（不会调用电脑内置摄像头）"
+                    };
+                    (false, Some(reason.to_owned()))
+                }
                 CameraPermission::Authorized => match self.list_devices_cached() {
                     Ok(devices) => match find_device_by_id(&devices, policy.usb_device_id.trim()) {
                         Some(dev) if dev.kind.is_external_usb() => (true, None),
@@ -724,17 +734,9 @@ impl HostCameraSource for DesktopCameraHost {
                         Some("读取本机外置 USB 摄像头列表失败，请稍后重试".to_owned()),
                     ),
                 },
-                CameraPermission::Unsupported => (
-                    false,
-                    Some("当前系统不支持原生外置 USB 摄像头采集".to_owned()),
-                ),
                 CameraPermission::NotDetermined => (
                     false,
                     Some("系统尚未授予 MOSS 外置 USB 摄像头权限，请在电脑主窗口点击测试拍一张完成授权".to_owned()),
-                ),
-                CameraPermission::Denied | CameraPermission::Restricted => (
-                    false,
-                    Some("系统摄像头权限被拒绝或受限，请在系统隐私设置允许 MOSS 访问后重试".to_owned()),
                 ),
             }
         };
@@ -1254,6 +1256,29 @@ mod camera_host_tests {
         };
         let avail_missing = cam.availability(&missing_policy);
         assert!(!avail_missing.usb_available);
+
+        // 5. 已打开但还没绑定：插着外置的也不可用，只说还没确认；没授权时说权限，不说“等插上”
+        let unbound = VoiceCamerasPolicy {
+            usb_enabled: true,
+            ..VoiceCamerasPolicy::default()
+        };
+        let reason_of = |policy: &VoiceCamerasPolicy| {
+            let avail = cam.availability(policy);
+            assert!(!avail.usb_available);
+            avail.usb_reason.unwrap()
+        };
+        assert!(reason_of(&unbound).contains("还没确认"));
+        *perm_state.lock().unwrap() = CameraPermission::Denied;
+        assert!(reason_of(&unbound).contains("权限被拒绝"));
+        *perm_state.lock().unwrap() = CameraPermission::Unsupported;
+        assert!(reason_of(&unbound).contains("不支持"));
+        // 没插任何外置：说还没插上
+        *perm_state.lock().unwrap() = CameraPermission::Authorized;
+        *cam.runtime.device_cache.lock().unwrap() = Some(CachedDeviceList {
+            captured_at: Instant::now(),
+            devices: Vec::new(),
+        });
+        assert!(reason_of(&unbound).contains("还没插上"));
     }
 
     #[test]
@@ -1444,35 +1469,44 @@ mod camera_host_tests {
         );
         assert_eq!(after.voice_cameras.allowed_devices, vec!["dev-a"]);
 
-        // 夹带别的字段，或开启没选设备的 USB，一律不写
+        // 夹带别的字段一律不写
         let before = std::fs::read(builtin.settings_file()).unwrap();
         for bad in [
             json!({"voice_cameras": {}, "keep_in_history": true}),
             json!({"voice_cameras": {"url": "x"}}),
             json!({"voice_cameras": null}),
-            json!({"voice_cameras": {"usb_enabled": true}}),
         ] {
             let err = builtin.vision_save(&bad).unwrap_err();
             assert_eq!(err.code, "vision_invalid", "{bad}");
         }
         assert_eq!(std::fs::read(builtin.settings_file()).unwrap(), before);
+
+        // 还没插 USB 摄像头也能先打开，一直算不可用，别的摄像头设置不动
+        builtin
+            .vision_save(&json!({"voice_cameras": {"usb_enabled": true}}))
+            .expect("没选设备也能先打开");
+        let waiting = builtin.settings().builtin_vision.voice_cameras;
+        assert!(waiting.usb_enabled && waiting.usb_device_id.is_empty());
+        assert_eq!(waiting.allowed_devices, vec!["dev-a"]);
     }
 
     #[test]
     fn voice_cameras_save_validation_and_tool_disabled_linkage() {
         let (_temp, host, builtin) = test_host_and_builtin();
 
-        // 1. usb_enabled=true 但未选设备 -> 拒绝
-        let err = validate_and_normalize_voice_cameras(
+        // 1. usb_enabled=true 但未选设备 -> 能保存（等插上后确认），不留没有编号的名字
+        let waiting = validate_and_normalize_voice_cameras(
             BuiltinVoiceCameras {
                 usb_enabled: true,
                 usb_device_id: "   ".into(),
+                usb_device_name: "旧名字".into(),
                 ..BuiltinVoiceCameras::default()
             },
             || Ok(Vec::new()),
         )
-        .unwrap_err();
-        assert_eq!(err.code, "vision_invalid");
+        .unwrap();
+        assert!(waiting.usb_enabled && waiting.usb_device_id.is_empty());
+        assert_eq!(waiting.usb_device_name, "");
 
         // 2. usb_enabled=true 且指向内置镜头 -> 拒绝
         let err_builtin = validate_and_normalize_voice_cameras(

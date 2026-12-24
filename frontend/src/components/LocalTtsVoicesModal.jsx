@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import { Volume2, Play, Square, Check, X, Download, Sparkles } from "lucide-react";
 import { voiceApi } from "../voiceApi.js";
-import { voiceErrorText } from "../voiceState.js";
+import { localModelView, voiceErrorText } from "../voiceState.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
+import { DownloadProgress, EnableStoppedNote, waitingEnable } from "./voice-builtin/enableAfterDownload.jsx";
 
 export function LocalTtsVoicesModal({ visible, ...props }) {
   return visible ? <LocalTtsVoicesModalDialog {...props} /> : null;
@@ -18,6 +19,10 @@ function LocalTtsVoicesModalDialog({
   currentSpeaker = null,
   onApplyVoice = null,
   onDownloadModel = null,
+  model = null,
+  status = null,
+  onDownloadAndEnable = null,
+  setStatus,
   onClose,
 }) {
   const [data, setData] = useState(null);
@@ -102,6 +107,13 @@ function LocalTtsVoicesModalDialog({
     setActionNotice(null);
     fetchCatalog(false);
   }, [modelId, fetchCatalog, stopAudio]);
+
+  // 弹窗开着时模型下完了：重读一次，试听与选用随即可用
+  const modelInstalled = Boolean(model?.installed && !model.runtime_missing);
+  const catalogInstalled = data?.installed;
+  useEffect(() => {
+    if (modelInstalled && catalogInstalled === false) void fetchCatalog(true);
+  }, [modelInstalled, catalogInstalled, fetchCatalog]);
 
   // 模型已安装但本机试听尚未全部缓存完成时，轻量轮询刷新缓存进度，满额即停
   useEffect(() => {
@@ -250,6 +262,8 @@ function LocalTtsVoicesModalDialog({
   const cachedCount = data?.cached_count ?? 0;
   const allCached = installed && totalCount > 0 && cachedCount >= totalCount;
   const cachePercent = totalCount > 0 ? Math.round((cachedCount / totalCount) * 100) : 0;
+  const downloading = !installed && localModelView(model).canCancel;
+  const waiting = installed ? null : waitingEnable(status, "tts");
   const titleText = data?.label || modelLabel || "语音合成模型音色与语言包";
 
   const content = (
@@ -329,8 +343,10 @@ function LocalTtsVoicesModalDialog({
                   )
                 ) : (
                   <div className="tts-cache-row">
-                    <span>该模型尚未下载，下载后会自动缓存全部试听语音。</span>
-                    {onDownloadModel && (
+                    <span>{downloading ? "正在下载，下完会自动缓存全部试听语音。" : "该模型尚未下载，下载后会自动缓存全部试听语音。"}</span>
+                    {downloading ? (
+                      <DownloadProgress status={status} model={model} setStatus={setStatus} />
+                    ) : onDownloadModel && (
                       <button
                         type="button"
                         className="btn btn-ghost voice-inline-btn"
@@ -382,6 +398,7 @@ function LocalTtsVoicesModalDialog({
                 </p>
               )}
 
+              {!installed && <EnableStoppedNote status={status} kind="tts" />}
               {actionNotice && (
                 <div className={`voice-hint ${actionNotice.ok ? "voice-hint--ok" : "voice-hint--bad"}`} id="voice-local-tts-action-notice">
                   {actionNotice.text}
@@ -452,6 +469,7 @@ function LocalTtsVoicesModalDialog({
                     const isPlaying = playingSpeaker === sp.id;
                     const isLoadingThis = loadingSpeaker === sp.id;
                     const isApplyingThis = applyingSpeaker === sp.id;
+                    const isWaitingThis = waiting?.model_id === modelId && waiting.speaker === sp.id;
                     return (
                       <div
                         key={sp.id}
@@ -508,7 +526,17 @@ function LocalTtsVoicesModalDialog({
                             )}
                           </button>
 
-                          {onApplyVoice && (
+                          {!installed && onDownloadAndEnable ? (
+                            <button
+                              type="button"
+                              className="btn btn-hud-primary voice-inline-btn"
+                              disabled={isWaitingThis}
+                              onClick={() => onDownloadAndEnable(sp)}
+                              id={`voice-local-tts-enable-${sp.id}`}
+                            >
+                              {isWaitingThis ? "下载完自动启用" : "下载并启用"}
+                            </button>
+                          ) : onApplyVoice && (
                             <button
                               type="button"
                               className={`btn ${isActiveInMix ? "btn-ghost" : "btn-hud-primary"} voice-inline-btn`}

@@ -4410,6 +4410,35 @@ test("摄像头页选的那台与后台 USB 摄像头按名字对应：唯一对
   assert.deepEqual(match(undefined, ""), [null, "unsure"]);
 });
 
+test("voiceUsbPending：先打开的 USB 还差哪一步，权限问题不说成等待插入", async () => {
+  const { voiceUsbBound, voiceUsbPending } = await import("../src/voiceState.js");
+  const usb = (id, name) => ({ id, name, is_external_usb: true });
+  const builtin = { id: "facetime", name: "FaceTime HD Camera", is_external_usb: false };
+  const c920 = usb("logi", "Logitech C920");
+  const on = { usb_enabled: true, usb_device_id: "", usb_device_name: "" };
+  const bound = { usb_enabled: true, usb_device_id: "logi", usb_device_name: "Logitech C920" };
+  const view = (cameras, devices, { permission = "authorized", error = null, declined = [] } = {}) => {
+    const pending = voiceUsbPending(cameras, { permission, devices, error }, declined);
+    return pending && [pending.state, pending.candidate?.id ?? null];
+  };
+  assert.equal(voiceUsbBound(on), false, "打开了但没确认的不算可用");
+  assert.equal(voiceUsbBound(bound), true);
+  assert.equal(view({ ...bound, usb_enabled: false }, []), null);
+  assert.deepEqual(view(on, [builtin]), ["waiting", null], "只有内置摄像头仍是等待插入");
+  assert.deepEqual(view(on, [builtin, c920]), ["choose", "logi"]);
+  assert.deepEqual(view(on, [c920], { permission: "not_determined" }), ["choose", "logi"], "还没授权也能先问，用户允许后才申请");
+  assert.deepEqual(view(on, [c920], { declined: ["logi"] }), ["choose", null], "拒绝过的只留手动选");
+  assert.deepEqual(view(on, [c920, usb("desk", "桌面摄像头")]), ["choose", null], "多台不猜");
+  assert.equal(view(bound, [c920]), null);
+  assert.deepEqual(view(bound, [builtin]), ["unplugged", null]);
+  assert.deepEqual(view(bound, [usb("other", "别的摄像头")]), ["unplugged", null], "插了别的不顶替");
+  assert.deepEqual(view(bound, [usb("logi-port-2", "Logitech C920")]), ["choose", "logi-port-2"], "换口后要重新确认");
+  for (const permission of ["denied", "restricted", "unsupported"]) {
+    assert.deepEqual(view(on, [], { permission }), ["blocked", null]);
+  }
+  assert.deepEqual(view(on, [], { error: "读取失败" }), ["error", null]);
+});
+
 test("TypeSafe 官方直连 Jev：源站 URL 门禁、按源站校验模型格式、预设并列呈现与严禁误复用 OpenRouter 密钥", async () => {
   const {
     CLOUD_VENDOR_PRESETS,

@@ -1834,10 +1834,10 @@ try {
   await page.locator("#voice-vision-auto-resolved").filter({ hasText: /优先使用已下载的本地视觉模型.*Qwen3-VL · 4B/ }).waitFor();
   await backToSources();
   assert.equal(await page.locator("#voice-vision-key-input, #voice-vision-url, #voice-registry-goto-vision").count(), 0);
-  // 本地视觉：没下载的不能选，点选用时取已下载的那个；切换来源只写来源，不动摄像头
+  // 本地视觉：没下载的点了先确认下载，点选用时取已下载的那个；切换来源只写来源，不动摄像头
   await visionCfg.locator('[data-open-source="local:local"]').click();
-  assert.equal(await visionCfg.locator('[data-local-vision="qwen3_vl_2b"] button[role="radio"]').isDisabled(), true);
-  assert.equal(await visionCfg.locator('[data-local-vision-goto="qwen3_vl_2b"]').count(), 1);
+  assert.equal(await visionCfg.locator('[data-local-vision="qwen3_vl_2b"] button[role="radio"]').isDisabled(), false);
+  assert.equal(await visionCfg.locator('[data-local-vision-enable="qwen3_vl_2b"]').count(), 1);
   await backToSources();
   await pickVision("local:local");
   assert.deepEqual(last("voice_vision_save").args.input, {
@@ -2330,6 +2330,18 @@ try {
   assert.ok(await agentGroup.getByText("严格模式当前未开启，Agent 不会运行").isVisible(), "严格模式没开时给出原因");
   assert.match(await agentGroup.locator(".voice-group-summary").innerText(), /需要严格模式/);
   await shot("voice-agent");
+  // 旁边的按钮走顶部同一套流程：先确认，取消就什么都不改
+  const strictCalls = () => calls.filter((c) => c.command === "voice_strict_set");
+  const strictBefore = strictCalls().length;
+  await page.locator("#voice-agent-enable-strict").click();
+  const strictDialog = page.getByRole("alertdialog").filter({ hasText: "开启严格模式？" });
+  await strictDialog.locator('[data-dialog-action="cancel"]').click();
+  await strictDialog.waitFor({ state: "detached" });
+  assert.equal(strictCalls().length, strictBefore, "没确认不能开启");
+  await page.locator("#voice-agent-enable-strict").click();
+  await confirmDialog("开启");
+  await page.locator('[data-testid="app-dialog"]').filter({ hasText: "严格模式已开启" }).locator(".app-dialog-foot button").click();
+  assert.deepEqual(strictCalls().slice(strictBefore).map((c) => c.args.enabled), [true]);
   // 小智发起并经桌面批准后：桌面能停止运行中的任务，停止后记为已停止
   state.agent.strict_mode = true;
   state.agent.runs = [{ id: "agentrun-1", approval_id: "a1", provider: "codex", workspace_name: "agent-workspace", status: "running", stoppable: true, output: "正在读 README", error_code: null }];

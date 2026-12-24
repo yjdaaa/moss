@@ -438,18 +438,28 @@ pub async fn voice_local_save(
 }
 
 /// 开始下载本地模型（id 见 `local_models::CATALOG`）；进度在状态的 `local.models` 中。
+/// `enable` 为真时下载并装好后自动选用它（仅看图模型与预置音色合成模型），`speaker` 是要用的音色编号。
 #[tauri::command]
 pub async fn voice_local_model_download(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     id: String,
+    enable: Option<bool>,
+    speaker: Option<i32>,
 ) -> CmdResult {
     #[cfg(desktop)]
     require_main_window(&window)?;
     #[cfg(desktop)]
-    let result = imp::run(app, move |builtin| builtin.model_download(&id)).await;
+    let result = imp::run(app, move |builtin| {
+        if enable == Some(true) {
+            builtin.model_download_and_enable(&id, speaker)
+        } else {
+            builtin.model_download(&id)
+        }
+    })
+    .await;
     #[cfg(mobile)]
-    let result = desktop_only((app, window, id));
+    let result = desktop_only((app, window, id, enable, speaker));
     result
 }
 

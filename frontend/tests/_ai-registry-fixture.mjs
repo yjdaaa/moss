@@ -110,6 +110,13 @@ export function createFixtureState() {
       // 覆盖状态里的 `ready` / `resolved_target` / `unavailable_reason`
       status: null,
     },
+    // 本地模型的安装与下载状态，以及后端记着的「下完自动启用」
+    localModels: structuredClone([...LOCAL_MODELS, ...VISION_MODELS.map((m) => ({ kind: "vision", ...m }))]),
+    enableAfterDownload: { vision: null, tts: null },
+    downloads: [],
+    downloadFails: "",
+    // 额外挂上「本地模型与磁盘」分组
+    mountLocalModels: false,
     visionSaves: [],
     builtinStatusCalls: 0,
     visionStatusCalls: 0,
@@ -198,7 +205,8 @@ export function voiceStatus(state) {
     sessions: [],
     local: {
       settings: { managed_indextts: false, managed_gpt_sovits: "", jev_filter_enabled: false, jev_model: "jev-latest", ...state.local },
-      models: LOCAL_MODELS,
+      models: structuredClone(state.localModels),
+      enable_after_download: structuredClone(state.enableAfterDownload),
       colab: { active: state.colab, enabled: state.colab },
     },
     jev: {
@@ -217,7 +225,8 @@ export function visionStatus(state) {
   const { settings } = state.vision;
   const binding = bindingView(state, "voice_vision");
   const llm = bindingView(state, "voice_llm");
-  const local = VISION_MODELS.find((m) => m.id === settings.local_model);
+  const visionModels = state.localModels.filter((m) => m.kind === "vision").map(({ id, label, size, installed }) => ({ id, label, size, installed }));
+  const local = visionModels.find((m) => m.id === settings.local_model);
   const target = settings.source === "dialog_llm"
     ? { kind: "dialog_llm", model: llm.model_id, label: llm.model_id, vision_support: "supports" }
     : local
@@ -234,13 +243,54 @@ export function visionStatus(state) {
     resolved_target: target,
     dialog_llm: { configured: true, url: "https://relay.example.com/v1", model: llm.model_id, vision_support: "supports" },
     colab_override: { active: state.colab, url: "", model: state.colab ? "qwen3-vl-8b" : "" },
-    local_models: VISION_MODELS,
+    local_models: visionModels,
     local_runtime: local ? { state: "ready", accelerator: "Metal" } : null,
     ...state.vision.status,
   };
 }
 
+/** 后端下载完成并校验通过：装好，还等着启用就换过去。 */
+export function finishDownload(state, id) {
+  const model = state.localModels.find((m) => m.id === id);
+  model.installed = true;
+  delete model.progress;
+  const task = state.enableAfterDownload[model.kind];
+  if (task?.model_id !== id || task.state !== "waiting") return;
+  state.enableAfterDownload[model.kind] = null;
+  if (model.kind === "vision") Object.assign(state.vision.settings, { source: "dedicated", use_dialog_llm: false, local_model: id });
+  else Object.assign(state.local, { tts: true, tts_model: id, tts_speaker: task.speaker });
+}
+
+/** 后端没能自动启用：下载失败或用户改选了别的。 */
+export function stopEnable(state, kind, message) {
+  Object.assign(state.enableAfterDownload[kind], { state: "stopped", message });
+}
+
 async function voiceInvoke(state, command, args) {
+  if (command === "voice_local_model_download") {
+    state.downloads.push(structuredClone(args));
+    if (state.downloadFails) return { error: { code: "local_model_download_failed", message: state.downloadFails, status: 409 } };
+    const model = state.localModels.find((m) => m.id === args.id);
+    model.progress ??= { state: "downloading", done: model.size * 0.35, total: model.size };
+    if (args.enable) state.enableAfterDownload[model.kind] = { model_id: args.id, speaker: args.speaker ?? 0, state: "waiting", message: null };
+    return { value: voiceStatus(state) };
+  }
+  if (command === "voice_local_model_cancel") {
+    const model = state.localModels.find((m) => m.id === args.id);
+    model.progress = { state: "cancelled" };
+    if (state.enableAfterDownload[model.kind]?.model_id === args.id) stopEnable(state, model.kind, "下载已取消");
+    return { value: voiceStatus(state) };
+  }
+  if (command === "voice_builtin_models_list") {
+    const model = state.localModels.find((m) => m.id === args.input.model_id);
+    return { value: {
+      model_id: model.id, label: model.label, installed: model.installed, caching: false, cached_count: 0, total_count: 0, default_speaker: 0,
+      languages: [{ code: "zh", label: "中文普通话", count: 2, sample_text: "你好，我是 MOSS 语音助手。", recommended: true }],
+      speakers: [[0, "晓北"], [1, "云希"]].map(([id, name]) => ({
+        id, name, code: `zf_${id}`, gender: "female", gender_label: "女声", lang: "zh", lang_label: "中文普通话", sample_text: "你好，我是 MOSS 语音助手。", recommended_for_zh: true, cached: false,
+      })),
+    } };
+  }
   if (command === "voice_vision_status") {
     state.visionStatusCalls += 1;
     const value = visionStatus(state);
@@ -481,11 +531,12 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
       },
     };
   });
-  await registerFixtureMount(page, async ({ React, createRoot, rootEl }) => {
+  await registerFixtureMount(page, async ({ React, createRoot, rootEl }, { mountLocalModels }) => {
     const { refreshDesktopSession } = await import("/src/authSession.js");
     await refreshDesktopSession();
     const h = React.createElement;
     const { BuiltinModelGroups } = await import("/src/components/voice-builtin/BuiltinModelGroups.jsx");
+    const { LocalModelsGroup } = await import("/src/components/voice-builtin/LocalModelsGroup.jsx");
     const { BuiltinJevGroup } = await import("/src/components/voice-builtin/BuiltinJevGroup.jsx");
     const { SchemeCardsSection } = await import("/src/components/voice-builtin/SchemeCardsSection.jsx");
     const { useBuiltinStatus } = await import("/src/components/voice-builtin/useBuiltinStatus.js");
@@ -499,7 +550,8 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
       if (!builtin.status) return null;
       return h("main", { style: { maxWidth: 880, margin: "0 auto", padding: 16, display: "grid", gap: 12 } },
         h(BuiltinModelGroups, { builtin }),
-        h(VoiceVisionCard, { status: builtin.status }),
+        h(VoiceVisionCard, { status: builtin.status, onStatus: builtin.setStatus }),
+        mountLocalModels && h(LocalModelsGroup, { builtin }),
         h(VoiceGroup, { id: "fixture-draw", title: "画板生图", persistFold: false },
           h(InlineSlotConfigurator, { slotId: "draw_image" })),
         h(VoiceGroup, { id: "fixture-draw-edit", title: "画板改图", persistFold: false },
@@ -510,7 +562,7 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
         h(AppDialogHost));
     }
     createRoot(rootEl).render(h(Harness));
-  });
+  }, { mountLocalModels: state.mountLocalModels });
   await page.goto(fixtureUrl, { waitUntil: "domcontentloaded" });
   await page.locator("#voice-group-builtin-model-asr").waitFor({ state: "visible" });
   return { ...env, state, pageErrors };

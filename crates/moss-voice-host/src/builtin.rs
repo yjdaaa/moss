@@ -58,6 +58,7 @@ mod colab_runner;
 mod conversation;
 mod debug_inject;
 mod devices;
+mod enable_after_download;
 mod firmware;
 mod home;
 mod laya_jev;
@@ -87,6 +88,8 @@ mod binding_switch_tests;
 #[cfg(test)]
 mod device_switch_tests;
 #[cfg(test)]
+mod enable_after_download_tests;
+#[cfg(test)]
 mod local_runtime_tests;
 #[cfg(test)]
 mod local_vision_tests;
@@ -98,6 +101,7 @@ use self::colab::*;
 use self::conversation::*;
 use self::debug_inject::*;
 use self::devices::*;
+use self::enable_after_download::EnableAfterDownload;
 use self::firmware::*;
 use self::home::*;
 use self::laya_jev::*;
@@ -194,6 +198,8 @@ pub struct BuiltinVoice {
     local_vision: Arc<LocalVision>,
     /// n235 宿主侧多源语音看图运行态（停服取消信号、USB 单飞互斥锁、设备列表短缓存与最近抓拍无图摘要）
     camera_runtime: Arc<HostCameraRuntime>,
+    /// 「下载并启用」的意图（n254）：只在内存里，与下载任务同生命周期
+    enable_after_download: Mutex<EnableAfterDownload>,
     /// n229 P1 / Phase 4：对话大模型是否支持看图的内存探测缓存（按 `(origin_kind, url, model, binding_scope, credential_fingerprint)` 分键）
     vision_probe_cache: Arc<DialogVisionProbeCache>,
     /// Phase 4 / A11：严格单调递增的视觉授权代次跟踪器（任意维度切换即递增，防 `A → B → A` 撞回旧代次）

@@ -35,6 +35,7 @@ import {
   recommendedPlanTodoText,
   voiceErrorText,
 } from "../../voiceState.js";
+import { EnableWaitingLines, downloadAndEnable } from "./enableAfterDownload.jsx";
 import { focusLocalModel, restartEffect } from "./shared.js";
 import { applyBuiltinSources } from "./sourceSwitch.js";
 import { BuiltinModelGroup, focusBuiltinModelGroup } from "./BuiltinModelGroup.jsx";
@@ -507,6 +508,11 @@ export function BuiltinModelGroups({ builtin }) {
     }
     const isCloudOrEnergy = nextValue === "cloud" || nextValue === "energy";
     const cleanLabel = label.replace(/^\d+\.\s*/, "");
+    if (section === "tts" && nextValue.startsWith("local:") && pickedOption && !pickedOption.installed) {
+      setMixNote(null);
+      await downloadAndEnable({ model: status.local.models.find((item) => item.id === pickedOption.id), setStatus });
+      return;
+    }
     if (!isCloudOrEnergy && pickedOption && !pickedOption.installed) {
       focusLocalModel(pickedOption.id, "voice-local-avail-fold");
       setMixNote({
@@ -916,6 +922,7 @@ export function BuiltinModelGroups({ builtin }) {
             )}
           </div>
         )}
+        <EnableWaitingLines status={status} setStatus={setStatus} />
         {mixBusy && (
           <div className="voice-hint" role="status" aria-live="polite" id="voice-builtin-mix-busy">
             {mixBusyLabel(mixBusy)}

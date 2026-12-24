@@ -312,6 +312,7 @@ impl BuiltinVoice {
                 && moss_voice::colab::normalize_colab_url(&settings.builtin_colab.url).is_ok();
             self.configured_combo_key(&settings, colab_ready)
         };
+        let enable_after_download = self.enable_after_download_status();
         let mut root = serde_json::json!({
             "running": view.is_some(),
             "mode": mode,
@@ -385,6 +386,7 @@ impl BuiltinVoice {
                 "helper_found": helper_found,
                 "helper_running": self.helper.lock().ok().and_then(|helper| helper.as_ref().map(LocalHelper::is_alive)).unwrap_or(false),
                 "models": self.models.status(),
+                "enable_after_download": enable_after_download,
                 "ready": {
                     "llm": llm_ready,
                     "asr": asr_ready,

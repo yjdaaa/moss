@@ -13,6 +13,7 @@ import {
   sameCameraName,
   voiceCameraLastFrameText,
   voiceCameraPermissionView,
+  voiceUsbBound,
   voiceErrorText,
 } from "../voiceState.js";
 
@@ -30,8 +31,9 @@ function Note({ note }) {
 /**
  * 「允许小智用这个摄像头」：`source` 为 `usb` 或 `lan`。
  * USB 沿用本页选中的那台（`usbLabel`），对不上时让用户选，绝不猜，也绝不选电脑内置摄像头。
+ * 没插 USB 也能先打开；插上后的确认由页面层的 `usbWatch`（`useVoiceUsbWatch`）负责。
  */
-export function VoiceCameraSwitch({ source, access, usbLabel = "", lanConfigured = false, onNavigate }) {
+export function VoiceCameraSwitch({ source, access, usbWatch = null, usbLabel = "", lanConfigured = false, onNavigate }) {
   const [note, setNote] = useState(null);
   const [choices, setChoices] = useState(null);
   const mountedRef = useRef(true);
@@ -50,7 +52,8 @@ export function VoiceCameraSwitch({ source, access, usbLabel = "", lanConfigured
   const allowed = cameras[field];
   // 页面上换成了另一台外置 USB 时才给「改用」；只读一次设备列表，不亮灯也不弹授权
   const [canReplace, setCanReplace] = useState(false);
-  const maybeOther = source === "usb" && allowed && Boolean(usbLabel) && !sameCameraName(usbLabel, cameras.usb_device_name);
+  const bound = source === "usb" && voiceUsbBound(cameras);
+  const maybeOther = bound && Boolean(usbLabel) && !sameCameraName(usbLabel, cameras.usb_device_name);
   useEffect(() => {
     setCanReplace(false);
     if (!maybeOther) return undefined;
@@ -89,13 +92,26 @@ export function VoiceCameraSwitch({ source, access, usbLabel = "", lanConfigured
 
   const allowUsb = async (pickedId = "") => {
     setNote(null);
-    const result = await voiceApi.voiceCameraDevices().catch((error) => ({ error: voiceErrorText(error) }));
+    usbWatch.clearNote();
+    const result = await usbWatch.check();
     if (!mountedRef.current) return;
-    if (result.permission === "unsupported" || result.permission === "restricted") {
-      say("bad", voiceCameraPermissionView(result.permission).guide);
+    if (["unsupported", "restricted", "denied"].includes(result.permission)) {
+      say("bad", `没有打开：${voiceCameraPermissionView(result.permission).guide}`);
+      return;
+    }
+    if (result.error) {
+      say("bad", `没有打开：${result.error}`);
       return;
     }
     const { external } = partitionExternalUsbDevices(result.devices);
+    if (!allowed && !pickedId) {
+      const savedId = cameras.usb_device_id;
+      const reopen = savedId ? !external.some((item) => item.id === savedId) : external.length === 0;
+      if (reopen) {
+        await openWithoutDevice(savedId ? usbName : "", result.permission);
+        return;
+      }
+    }
     const match = pickedId
       ? { device: external.find((item) => item.id === pickedId) || null, reason: "gone" }
       : matchVoiceUsbCamera(result.devices, usbLabel);
@@ -106,30 +122,34 @@ export function VoiceCameraSwitch({ source, access, usbLabel = "", lanConfigured
         setChoices(external);
         say("warn", "认不准是哪一台，请在下面选给小智用的摄像头。");
       } else {
-        say("warn", result.error || "没找到外置 USB 摄像头，插好后再打开。");
+        say("warn", "这台已经拔掉了，插好后再选。");
       }
       return;
     }
-    const { id, name } = match.device;
-    const needsPermission = result.permission !== "authorized";
-    const ok = await showConfirm(
-      `你让小智看东西时，它会用「${name}」拍一张，交给当前的看图模型；MOSS 收进托盘时也可以，拍完马上关灯。照片只在内存里，不存盘。电脑内置摄像头始终不会用。${needsPermission ? "\n\n接下来系统会问是否允许 MOSS 使用摄像头。" : ""}`,
-      { title: "允许小智用这个 USB 摄像头？", tone: "warning", confirmText: "允许" },
-    );
-    if (!ok || !mountedRef.current) return;
-    if (needsPermission) {
-      const { permission } = await voiceApi.voiceCameraRequestPermission().catch(() => ({}));
-      if (permission !== "authorized") {
-        say("bad", `没有打开：${voiceCameraPermissionView(permission).guide || "还没有拿到系统的摄像头权限。"}`);
-        return;
-      }
+    if (await usbWatch.bind(match.device, result.permission, "允许小智用这个 USB 摄像头？") && mountedRef.current) setChoices(null);
+  };
+
+  /** 摄像头没插着时先打开：以前选过的沿用那台，从没选过的等插上再问。 */
+  const openWithoutDevice = async (savedName, permission) => {
+    if (savedName && permission !== "authorized") {
+      const ok = await showConfirm(
+        `「${savedName}」插回后就给小智用。\n\n接下来系统会问是否允许 MOSS 使用摄像头。`,
+        { title: "允许小智用这个 USB 摄像头？", tone: "warning", confirmText: "允许" },
+      );
+      if (!ok || !mountedRef.current) return;
+      if (!(await usbWatch.requestPermission())) return;
     }
-    if (mountedRef.current) setChoices(null);
-    await commit({ usb_enabled: true, usb_device_id: id, usb_device_name: name });
+    usbWatch.forgetDeclined();
+    try {
+      await access.save({ usb_enabled: true });
+    } catch (error) {
+      say("bad", `没有打开：${voiceErrorText(error)}`);
+    }
   };
 
   const revoke = async () => {
     setChoices(null);
+    usbWatch?.clearNote();
     try {
       await access.save({ [field]: false });
       say("ok", "已关闭，小智不会再用这个摄像头");
@@ -139,6 +159,8 @@ export function VoiceCameraSwitch({ source, access, usbLabel = "", lanConfigured
   };
 
   const allow = source === "usb" ? allowUsb : allowLan;
+  const pending = usbWatch?.pending || null;
+  const selectable = choices || pending?.external || [];
   const lanMissing = source === "lan" && !lanConfigured;
   const usbName = cameras.usb_device_name || "已选定的 USB 摄像头";
   const lastFrame = access.lastHostFrame?.source_tag === FRAME_TAG[source] ? voiceCameraLastFrameText(access.lastHostFrame) : "";
@@ -159,7 +181,7 @@ export function VoiceCameraSwitch({ source, access, usbLabel = "", lanConfigured
         <span>允许小智用这个摄像头</span>
       </label>
       {!allowed && lanMissing && <p className="camera-usb-note">先在上面填写并保存视频地址，再打开。</p>}
-      {source === "usb" && allowed && (
+      {bound && (
         <p className="camera-usb-note" id="camera-usb-voice-device">
           小智用的是「{usbName}」
           {canReplace && (
@@ -169,7 +191,8 @@ export function VoiceCameraSwitch({ source, access, usbLabel = "", lanConfigured
           )}
         </p>
       )}
-      {choices && (
+      {pending && <p className="camera-usb-note" id="camera-usb-voice-pending" role="status">{pending.text}</p>}
+      {selectable.length > 0 && (
         <label className="camera-usb-field">
           <span>给小智用哪一台</span>
           <select
@@ -183,7 +206,7 @@ export function VoiceCameraSwitch({ source, access, usbLabel = "", lanConfigured
             }}
           >
             <option value="" disabled>请选择</option>
-            {choices.map((item) => (
+            {selectable.map((item) => (
               <option key={item.id} value={item.id}>{item.name}</option>
             ))}
           </select>
@@ -200,7 +223,7 @@ export function VoiceCameraSwitch({ source, access, usbLabel = "", lanConfigured
       {source === "lan" && allowed && lanConfigured && access.lanStatus?.ready === false && access.lanStatus.reason && (
         <p className="camera-usb-note" id="camera-mjpeg-voice-reason">{access.lanStatus.reason}</p>
       )}
-      <Note note={note} />
+      <Note note={note || usbWatch?.note} />
       {lastFrame && <p className="camera-usb-note" id={`${idPrefix}-last-frame`}>{lastFrame}</p>}
     </div>
   );
@@ -212,7 +235,7 @@ export function VoiceCameraPreferences({ access }) {
   const [open, setOpen] = useState(false);
   const [devices, setDevices] = useState(null);
   const [error, setError] = useState("");
-  const hasHostCamera = cameras.usb_enabled || cameras.lan_enabled;
+  const hasHostCamera = voiceUsbBound(cameras) || cameras.lan_enabled;
 
   // 展开时才读一次小智列表；平时不为它发请求
   useEffect(() => {
@@ -235,7 +258,7 @@ export function VoiceCameraPreferences({ access }) {
       setError(`没有保存：${voiceErrorText(err)}`);
     }
   });
-  const usable = (value) => value === "ask" || value === "xiaozhi" || cameras[`${value}_enabled`];
+  const usable = (value) => value === "ask" || value === "xiaozhi" || (value === "usb" ? voiceUsbBound(cameras) : cameras[`${value}_enabled`]);
   const known = devices || [];
   // 名单里已经不在列表的设备也要列出来，否则没法取消
   const rows = [

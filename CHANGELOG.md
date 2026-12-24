@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### USB 摄像头没插也能先打开，本地看图模型和音色点一下就“下载并启用”
+
+- **现象**：没插 USB 摄像头时，「允许小智用这个摄像头」打不开；没下载的本地看图模型和音色点不动，下完还要回来再选一次；Agent 卡片只说严格模式没开，要自己去页面顶部找开关。
+- **根因与修复**：USB 开关允许先打开，插上后在摄像头页问一次，允许才绑定；拒绝后同一台不再问，多台让用户选，以前选过的插回即恢复，换口后编号变了要重新确认，内置与虚拟摄像头仍一律拒绝，系统权限被拒时不能打开。`voice_local_model_download` 新增可选 `enable` / `speaker`，省略时只下载；下完由后端核对用户没改选过再切换，离开页面也有效，取消、失败、改选或 Colab 接管都保持原选择并说明原因；MOSS 重启后下载不续传，自动启用一起作废。Agent 卡片加「去开启严格模式」，走顶部同一个确认流程。
+- **验证**：后端 `enable_after_download_tests` 6 项与摄像头单测、`voice-camera-access.browser.mjs`、新增 `enable-after-download.browser.mjs`、语音中心浏览器测试；`verify.mjs --finish --no-update` 通过。真实插拔、系统授权弹窗、真实模型下载与 Windows 未测（`unverified`）。
+- **关联**：`crates/moss-voice-host/src/builtin/{enable_after_download,camera_host}.rs`、`crates/moss-voice/src/local_models.rs`、`frontend/src/useVoiceUsbWatch.js`、`frontend/src/components/voice-builtin/enableAfterDownload.jsx`、`frontend/src/components/{VoiceCameraAccess,VoiceVisionCard,LocalTtsVoicesModal,VoiceAgentCard}.jsx`、内置语音技术书 n254。
+
 ### 看图不用再开总开关：小智自己判断要不要看，看不了就说原因
 
 - **现象**：看图要先勾「启用视觉理解」；没勾或没配模型时，问小智“看看这是什么”它不知道能看，也说不出原因。保留看图工具还靠一张固定词表，换个说法就可能用不上。
