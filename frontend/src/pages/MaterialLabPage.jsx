@@ -1692,6 +1692,7 @@ export function MaterialLabPage({
               <button
                 type="button"
                 className="btn btn-danger"
+                data-estop
                 onClick={handleStopMatrix}
               >
                 <Square size={13} className="lab-icon" />

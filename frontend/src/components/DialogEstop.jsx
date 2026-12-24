@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { OctagonAlert } from "lucide-react";
+import { installEstopTouch } from "../estopTouch.js";
 
 const PROXY_ID = "app-dialog-estop";
 const EDGE_INSET = 8;
@@ -57,8 +58,6 @@ export function DialogEstop() {
     // 只认按下补位按钮的那根手指，另一根手指碰哪里都不影响它
     let held = null;
     let releaseTimer = 0;
-    // 触屏同时按着两根手指时浏览器不派发 click：手指在按钮内抬起就触发，随后若有 click 不再算一次
-    let fired = false;
     const update = () => {
       frame = 0;
       if (held !== null) return;
@@ -83,11 +82,10 @@ export function DialogEstop() {
       clearTimeout(releaseTimer);
       releaseTimer = 0;
       held = null;
-      fired = false;
       schedule();
     };
     clickRef.current = () => {
-      if (!fired) document.getElementById("nav-estop").click();
+      document.getElementById("nav-estop").click();
       release();
     };
     const press = (event) => {
@@ -95,7 +93,6 @@ export function DialogEstop() {
       if (onProxy && (held === null || releaseTimer)) {
         clearTimeout(releaseTimer);
         releaseTimer = 0;
-        fired = false;
         held = event.pointerId;
       } else if (!onProxy && (held === null || held === event.pointerId)) {
         release();
@@ -105,15 +102,12 @@ export function DialogEstop() {
       if (event.pointerId !== held) return;
       clearTimeout(releaseTimer);
       releaseTimer = setTimeout(release, CLICK_GRACE_MS);
-      if (event.pointerType === "mouse") return;
-      if (!document.elementFromPoint(event.clientX, event.clientY)?.closest(`#${PROXY_ID}`)) return;
-      fired = true;
-      document.getElementById("nav-estop").click();
     };
     const cancel = (event) => {
       if (event.pointerId === held) release();
     };
     // 捕获阶段最先登记：必须赶在“按下即关闭”的浮层收起之前钉住
+    const uninstallTouch = installEstopTouch();
     window.addEventListener("pointerdown", press, true);
     window.addEventListener("pointerup", lift, true);
     window.addEventListener("pointercancel", cancel, true);
@@ -142,6 +136,7 @@ export function DialogEstop() {
       cancelAnimationFrame(frame);
       clearTimeout(styleTimer);
       clearTimeout(releaseTimer);
+      uninstallTouch();
       window.removeEventListener("pointerdown", press, true);
       window.removeEventListener("pointerup", lift, true);
       window.removeEventListener("pointercancel", cancel, true);

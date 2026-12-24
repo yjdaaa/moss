@@ -291,6 +291,53 @@ async function secondFingerDoesNotCancel() {
   }
 }
 
+/** 没有弹窗时按顶栏急停：另有手指按着屏幕、按得久都算数，普通轻点只算一次，滑出按钮再松手不算。 */
+async function topbarEstopByTouch() {
+  const { page, st, context, open } = await openApp(env, { viewport: PHONES.portrait });
+  try {
+    await open("/");
+    await page.evaluate(() => {
+      window.presses = 0;
+      window.addEventListener("moss:estop-pressed", () => { window.presses += 1; });
+    });
+    const box = await page.locator("#nav-estop").boundingBox();
+    const thumb = { x: 6, y: 500, id: 1 };
+    const finger = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 2 };
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+    const presses = async () => {
+      await page.waitForTimeout(500);
+      const count = await page.evaluate(() => { const n = window.presses; window.presses = 0; return n; });
+      await page.keyboard.press("Escape");
+      await dialog(page).waitFor({ state: "detached" });
+      return count;
+    };
+
+    await touch("touchStart", [thumb]);
+    await touch("touchStart", [thumb, finger]);
+    await touch("touchEnd", [finger]);
+    await touch("touchEnd", [thumb]);
+    assert.equal(await presses(), 1, "拇指搭着屏幕时，按急停照样触发");
+    assert.ok(st.posts.some(isEstop));
+
+    await touch("touchStart", [finger]);
+    await page.waitForTimeout(1_200);
+    await touch("touchEnd", [finger]);
+    assert.equal(await presses(), 1, "按得久也触发");
+
+    await page.touchscreen.tap(finger.x, finger.y);
+    assert.equal(await presses(), 1, "普通轻点只触发一次");
+
+    await touch("touchStart", [finger]);
+    await touch("touchMove", [{ ...finger, y: finger.y + 300 }]);
+    await touch("touchEnd", [{ ...finger, y: finger.y + 300 }]);
+    assert.equal(await presses(), 0, "滑出按钮再松手不触发");
+    assert.deepEqual(st.errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
 /** 界面不知道该停哪台：先立刻提示用实体急停，补发的结果回来再顶替，并说明失败原因。 */
 async function unknownTargetWarnsImmediately() {
   let release;
@@ -528,7 +575,7 @@ try {
   if (only?.includes("presses")) {
     const results = await Promise.allSettled([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
     results.push(...await Promise.allSettled([resumeHandshake(), styleOnlyOverlay()]));
-    results.push(...await Promise.allSettled([secondFingerDoesNotCancel(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]));
+    results.push(...await Promise.allSettled([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]));
     const failed = results.filter((item) => item.status === "rejected").map((item) => item.reason.message.split("\n").slice(0, 5).join(" | "));
     assert.deepEqual(failed, []);
   }
@@ -602,7 +649,7 @@ try {
 
     await Promise.all([dropdownCoversEstop("mouse"), dropdownCoversEstop("touch"), estopResultsSurviveAnotherPress()]);
     await Promise.all([resumeHandshake(), styleOnlyOverlay()]);
-    await Promise.all([secondFingerDoesNotCancel(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]);
+    await Promise.all([secondFingerDoesNotCancel(), topbarEstopByTouch(), unknownTargetWarnsImmediately(), noStaleWaitingNotice()]);
   }
   console.log(`DIALOG_ESTOP_BROWSER_TEST=PASS scenes=${total}`);
 } finally {

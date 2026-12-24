@@ -7,9 +7,9 @@
 ### 按下急停后，之前没发到机器的运动和出光请求全部作废
 
 - **现象**：下拉菜单盖住急停时第一次按没反应；连按两次会清掉“急停失败，请用实体急停”；屏幕上另有手指时按不动。会话失效重试、等刀路落盘或审批摘要期间按急停，原来的发送仍会继续。
-- **根因与修复**：后端走到启动那步才读急停计数，等待期间的漏掉。现在从收到请求（语音从开始说这句话）算起，急停在后就拒绝，只带任务编号的急停只算那台设备，新错误码 `estop_pressed`（409），重新确认即可执行；审批保持待处理。发送、续雕、走边框、点动、回零、点射、标定、小智和语音都适用。界面上补位急停按住不消失，急停结果只被新结果顶替，不知道停哪台时立刻提示用实体急停，急停后不再补发运动请求。`0x18` 路径与发送门禁不变。
+- **根因与修复**：后端走到启动那步才读急停计数，等待期间的漏掉。现在从收到请求（语音从开始说这句话）算起，急停在后就拒绝，只带任务编号的急停只算那台设备，新错误码 `estop_pressed`（409），重新确认即可执行；审批保持待处理。发送、续雕、走边框、点动、回零、点射、标定、小智和语音都适用。界面上补位急停按住不消失，所有急停按钮触屏抬手就触发（拇指搭着屏幕、按得久都算数），急停结果只被新结果顶替，不知道停哪台时立刻提示用实体急停，急停后不再补发运动请求。`0x18` 路径与发送门禁不变。
 - **验证**：新增后端 `estop_waits`（含两台设备）、接入点排队与语音时刻测试，前端会话重试、弹窗与 `dialog-estop` 场景，修前失败、修后通过；`verify.mjs --affected`、相关浏览器测试与 E2E 通过。未接真实激光机、小智与安卓真机（`unverified`）。
-- **关联**：`crates/laser-contracts/src/request_scope.rs`、`crates/laser-api/src/jobs.rs`（`launch_estop_epoch`）、`frontend/src/components/DialogEstop.jsx`、`frontend/src/appDialog.js`、`frontend/src/authSession.js`、融合技术书 r137。
+- **关联**：`crates/laser-contracts/src/request_scope.rs`、`crates/laser-api/src/jobs.rs`（`launch_estop_epoch`）、`frontend/src/components/DialogEstop.jsx`、`frontend/src/{estopTouch,appDialog,authSession}.js`、融合技术书 r137。
 
 ### 任何弹窗打开时都能直接按急停，手机端按小屏重新排布
 
