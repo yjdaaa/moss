@@ -90,15 +90,15 @@ fn vision_save_accepts_installed_local_model_without_key() {
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
     let builtin = init(Some(host)).0.unwrap();
-    let save = |model: &str, enabled: bool| {
+    let save = |model: &str| {
         builtin.vision_save(&serde_json::json!({
-            "settings": {"enabled": enabled, "url": "", "model": "", "local_model": model},
+            "settings": {"url": "", "model": "", "local_model": model},
             "key": {"action": "keep"},
         }))
     };
-    let unknown = save("qwen3_vl_99b", true).unwrap_err();
+    let unknown = save("qwen3_vl_99b").unwrap_err();
     assert_eq!(unknown.code, "vision_invalid");
-    let missing = save("qwen3_vl_2b", true).unwrap_err();
+    let missing = save("qwen3_vl_2b").unwrap_err();
     assert!(
         missing.message.contains("先在“本地模型”里下载"),
         "{}",
@@ -113,7 +113,7 @@ fn vision_save_accepts_installed_local_model_without_key() {
     assert_eq!(status["local_models"][0]["installed"], false);
 
     fake_install(&builtin, "qwen3_vl_2b");
-    let status = save("qwen3_vl_2b", true).expect("已下载的本地视觉模型不需要地址与密钥");
+    let status = save("qwen3_vl_2b").expect("已下载的本地视觉模型不需要地址与密钥");
     assert_eq!(status["settings"]["local_model"], "qwen3_vl_2b");
     assert_eq!(
         status["ready"], true,
@@ -129,17 +129,18 @@ fn vision_save_accepts_installed_local_model_without_key() {
         Some("qwen3_vl_2b".to_owned())
     );
 
-    // 改回云端（未填地址、没有密钥）且关闭：不再保留本地启动方式
+    // 改回「自动」：优先用已下载的本地模型，删掉模型后才不再保留启动方式
     builtin
         .vision_save(&serde_json::json!({
-            "settings": {"enabled": false, "url": "", "model": ""},
+            "settings": {"url": "", "model": ""},
             "key": {"action": "keep"},
         }))
         .unwrap();
-    assert!(builtin.local_vision.launch().is_none());
+    assert!(builtin.local_vision.launch().is_some());
     // 删除模型前先停掉（此处未运行，确认不会报错并能删掉）
     fake_install(&builtin, "qwen3_vl_2b");
     builtin.model_delete("qwen3_vl_2b").unwrap();
+    assert!(builtin.local_vision.launch().is_none());
     assert!(builtin.models.path_if_installed("qwen3_vl_2b").is_none());
 }
 
@@ -152,7 +153,7 @@ fn n80_colab_bridge_defaults_off_and_restores_on_disable() {
     fake_install(&builtin, "qwen3_vl_2b");
     builtin
         .vision_save(&serde_json::json!({
-            "settings": {"enabled": true, "url": "", "model": "", "local_model": "qwen3_vl_2b"},
+            "settings": { "url": "", "model": "", "local_model": "qwen3_vl_2b"},
             "key": {"action": "keep"},
         }))
         .unwrap();

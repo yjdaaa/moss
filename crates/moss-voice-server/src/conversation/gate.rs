@@ -131,6 +131,7 @@ impl Turn {
             let permission = self.permission.clone();
             set.spawn(async move {
                 let began = Instant::now();
+                let mut call = call;
                 let device_target = device
                     .as_ref()
                     .filter(|_| call.function.name != "play_music")
@@ -141,6 +142,11 @@ impl Turn {
                     });
                 let effective_simulated =
                     simulated || live_bench_window.as_ref().is_some_and(|check| check());
+                let is_camera_look =
+                    call.function.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME;
+                if effective_simulated && is_camera_look {
+                    crate::sim_guard::pin_simulated_camera_source(&mut call.function.arguments);
+                }
                 let blocked_reason = if effective_simulated {
                     let trusted_ro = tools.trusted_read_only(&call.function.name);
                     crate::sim_guard::check_simulated_tool(
@@ -153,30 +159,33 @@ impl Turn {
                 } else {
                     None
                 };
-                let is_camera_look =
-                    call.function.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME;
-                let is_legacy_device_camera = call.function.name == DEVICE_CAMERA_TOOL;
-                let host_camera_enabled = if blocked_reason.is_none()
-                    && (is_camera_look || is_legacy_device_camera)
-                    && let Some(hl) = host_look.clone()
+                // 桌面端统一走 camera_look_tool；模型凭历史叫旧的设备拍照工具时也转到这里
+                let redirect_legacy_camera =
+                    call.function.name == DEVICE_CAMERA_TOOL && host_look.is_some();
+                let look_disabled = if blocked_reason.is_none()
+                    && (is_camera_look || redirect_legacy_camera)
                 {
-                    tokio::task::spawn_blocking(move || hl.any_host_camera_enabled())
-                        .await
-                        .unwrap_or(false)
+                    match host_look.clone() {
+                        Some(hl) => {
+                            tokio::task::spawn_blocking(move || hl.policy().tool_disabled)
+                                .await
+                                .unwrap_or(true)
+                        }
+                        None => true,
+                    }
                 } else {
                     false
                 };
-                let redirect_legacy_camera = is_legacy_device_camera && host_camera_enabled;
                 let mut simulated_preview_cancel_id: Option<String> = None;
                 let outcome = if let Some(ref reason) = blocked_reason {
                     ToolOutcome::Reply(crate::sim_guard::blocked_tool_reply(
                         &call.function.name,
                         reason,
                     ))
-                } else if is_camera_look && !host_camera_enabled {
-                    // 开关全关时模型若凭历史幻觉调用 camera_look_tool，直接拒绝且不进入选源或采集
+                } else if look_disabled {
+                    // 工具已关、模型凭历史还在叫：直接拒绝，不进入选源或采集
                     ToolOutcome::Reply(
-                        "多源摄像头功能未开启，请先在电脑 MOSS 语音中心开启对应摄像头开关。"
+                        "看摄像头的工具已关闭，需要时请在电脑 MOSS 语音中心的“MOSS 内置工具”里重新勾选。"
                             .to_owned(),
                     )
                 } else if (is_camera_look || redirect_legacy_camera)

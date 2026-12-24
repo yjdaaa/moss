@@ -234,11 +234,11 @@ pub fn resolve_camera_source(
     if avail_list.is_empty() {
         let message = match policy.default_source.as_source() {
             Some(def) => format!(
-                "默认{}当前不可用（{}），而且现在没有其他可用摄像头。请在电脑 MOSS 语音中心的视觉理解设置里开启局域网摄像头或选定外置 USB 摄像头（不调用电脑内置摄像头）。",
+                "默认{}当前不可用（{}），而且现在没有其他可用摄像头。请在电脑 MOSS 的摄像头页面，允许小智使用局域网摄像头或外置 USB 摄像头（不会用电脑内置摄像头）。",
                 def.label_zh(),
                 available.reason_for(def)
             ),
-            None => "当前没有可用的摄像头。小智需要带摄像头，或者请在电脑 MOSS 语音中心的视觉理解设置里开启局域网摄像头或选定外置 USB 摄像头（不调用电脑内置摄像头）。"
+            None => "当前没有可用的摄像头。这台小智没有带摄像头，请在电脑 MOSS 的摄像头页面，允许小智使用局域网摄像头或外置 USB 摄像头（不会用电脑内置摄像头）。"
                 .to_owned(),
         };
         return CameraRouteDecision::Speak {
@@ -504,7 +504,11 @@ mod tests {
             CameraRouteDecision::Speak { code, message } => {
                 assert_eq!(code, "camera_none_available");
                 assert!(message.contains("外置 USB 摄像头"));
-                assert!(message.contains("不调用电脑内置摄像头"));
+                assert!(message.contains("不会用电脑内置摄像头"));
+                assert!(
+                    message.contains("摄像头页面"),
+                    "要说清去哪里打开：{message}"
+                );
             }
             other => panic!("expected Speak, got {other:?}"),
         }

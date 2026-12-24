@@ -183,7 +183,7 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
 
   let visionCalls = 0;
   let serverVision = {
-    settings: { enabled: true, source: "dedicated", use_dialog_llm: false, keep_in_history: false, local_model: "" },
+    settings: { source: "dedicated", use_dialog_llm: false, keep_in_history: false, local_model: "" },
     registry_binding: { binding_mode: "registry_ref", provider_id: "p1", model_id: "vision-v1", valid: true },
     ready: false,
     dialog_llm: { configured: false, url: "", model: "" },
@@ -270,10 +270,10 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
     assert.equal(visionCalls, 5, "本地视觉模型安装态变化后应刷新视觉状态");
 
     // 3. 用户有未保存改动时：刷新只能更新只读状态（ready / dialog_llm / colab_override / local_models），以及点了就保存的来源，不能冲掉用户输入
-    const enabledBox = () => findElement(host.tree(), (el) => el.props?.id === "voice-vision-enabled");
+    const keepImageBox = () => findElement(host.tree(), (el) => el.props?.id === "voice-vision-keep-image");
     const sourceActive = (id) => findElement(host.tree(), (el) => el.props?.slotId === "voice_vision")
       .props.localSources.find((item) => item.id === id).active;
-    enabledBox().props.onChange({ target: { checked: false } });
+    keepImageBox().props.onChange({ target: { checked: true } });
     await tick();
     assert.equal(sourceActive("dialog"), false);
     serverVision = {
@@ -291,7 +291,7 @@ test("D-1: VoiceVisionCard 重新显示与 builtin 关键状态变化时静默�
     await tick();
     assert.equal(visionCalls, 6, "有未保存草稿时重新显示仍应拉取只读状态");
 
-    assert.equal(enabledBox().props.checked, false, "刷新不能覆盖尚未保存的开关");
+    assert.equal(keepImageBox().props.checked, true, "刷新不能覆盖尚未保存的留图勾选");
     assert.equal(sourceActive("dialog"), true, "看图来源点了就保存，始终跟随后端");
 
     serverVision = { ...serverVision, colab_override: { active: true, url: "https://colab.example", model: "colab-vl" } };

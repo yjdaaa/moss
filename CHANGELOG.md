@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 看图不用再开总开关：小智自己判断要不要看，看不了就说原因
+
+- **现象**：看图要先勾「启用视觉理解」；没勾或没配模型时，问小智“看看这是什么”它不知道能看，也说不出原因。保留看图工具还靠一张固定词表，换个说法就可能用不上。
+- **根因与修复**：删掉总开关（`settings.enabled` 不再返回，传入也忽略）。看图工具每轮都交给对话模型，由它按意思调用，去掉词表。工具先查看图模型再拍照，看不了时说清是对话模型不支持、本地模型没下载、供应商停用，还是没有摄像头，并告诉去哪设置；语音卡片和摄像头页显示同一句。彻底关闭改在「MOSS 内置工具」取消「多源语音看图」，设备自带拍照也一起停用。之前关着总开关却允许过 USB 或局域网摄像头的，升级后要重新打开。来源为自动且下载过本地视觉模型的，服务启动时会加载它。
+- **验证**：语音三个 crate 单测、语音中心与摄像头页浏览器测试、旧设置升级测试 `legacy_vision_switch_off_revokes_host_cameras_once_and_is_never_written_back`；`verify.mjs --finish` 通过。真实大模型是否按意思调用、真实小智与 Windows 未测（`unverified`）。
+- **关联**：`crates/moss-voice-host/src/builtin/vision.rs`、`crates/moss-voice-server/src/{vision,host_camera,jev}.rs`、`crates/moss-voice/src/settings/vision_jev.rs`、`frontend/src/components/VoiceVisionCard.jsx`、内置语音技术书 n252。
+
+### 给小智用哪个摄像头，统一在摄像头页一个开关搞定
+
+- **现象**：语音中心「视觉理解」里有一大块摄像头设置（扫描、试拍、白名单、优先级），摄像头页又只写「语音调用：已关闭 · 去设置」，两边来回跳。
+- **根因与修复**：摄像头页的「本机摄像头」「局域网视频」各加「允许小智用这个摄像头」，点了就存，打开前弹一个确认框；USB 用本页选中的那台，认不准让用户选，内置摄像头拒绝，系统没授权不保存。少用的选项收进「更多选项」，语音中心只留一行说明和跳转。`voice_vision_save` 新增只改摄像头的写法，只合并给出的字段；看图模型坏了也能关掉摄像头。默认仍全关，已保存的设置保留，手机与远程页看不到开关。顺带修了局域网说明里的长路径冲出左栏。
+- **验证**：新增 `voice-camera-access.browser.mjs`、`matchVoiceUsbCamera` 单测、后端 `camera_only_save_touches_nothing_else_and_can_always_revoke`；`verify.mjs --finish` 通过。真实摄像头、系统授权弹窗、真实小智与 Windows 未测（`unverified`）。
+- **关联**：`frontend/src/components/VoiceCameraAccess.jsx`、`frontend/src/useVoiceCameraAccess.js`、`frontend/src/pages/CameraPage.jsx`、`frontend/src/components/VoiceVisionCard.jsx`、`crates/moss-voice-host/src/builtin/vision.rs`、内置语音技术书 n251。
+
 ### 切到云端时，绑定被别人改掉就停在本地；账本一变，语音页马上刷新
 
 - **现象**：从本地换成云端时，页面先看一眼绑定，再另发一次保存把本地关掉。这两下之间若同一槽位被改成另一家，本地已经停了，用上的却不是刚选的那家。语音页还要等大约 4 秒才显示新绑定。槽位被清空、换成已停用的供应商、响应乱序、页面藏起后仍有排队补拉，或保存前一刻供应商被停用时，也会写错或显示旧状态。

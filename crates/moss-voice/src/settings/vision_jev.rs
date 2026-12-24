@@ -170,7 +170,9 @@ impl BuiltinVoiceCameras {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BuiltinVision {
-    pub enabled: bool,
+    /// 旧版的视觉总开关（n252 起看图一直可用）：只在读旧设置时用一次，不再写回，见 [`Self::sync_profiles`]。
+    #[serde(default, rename = "enabled", skip_serializing)]
+    pub legacy_enabled: Option<bool>,
     /// 看图来源模式；缺失（旧配置或全新默认）由 [`Self::resolved_source`] 兼容推导。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<VisionSource>,
@@ -220,6 +222,11 @@ impl BuiltinVision {
     }
 
     pub fn sync_profiles(&mut self) {
+        // 旧版关着视觉时，之前允许过的主机摄像头并没有在用；取消总开关不能让它们自己恢复，要用户重新打开
+        if self.legacy_enabled.take() == Some(false) {
+            self.voice_cameras.lan_enabled = false;
+            self.voice_cameras.usb_enabled = false;
+        }
         if let Some(source) = self.source {
             self.use_dialog_llm = source == VisionSource::DialogLlm;
         }

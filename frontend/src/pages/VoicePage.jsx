@@ -328,6 +328,7 @@ function DevicesTabContent({ mode, builtin, active }) {
 export function VoicePage({
   mcpStatus = null,
   approvalCount = 0,
+  onNavigate = null,
 }) {
   const [status, setStatus] = useState(null);
   const [loadError, setLoadError] = useState("");
@@ -815,7 +816,7 @@ export function VoicePage({
                     <div className="voice-stack" id="voice-builtin-models-panel">
                       {/* 1 个总控台 + 3 个分区：云端与自建服务 → 本地模型与声音克隆 → 对话体验 */}
                       <BuiltinModelGroups builtin={builtin} />
-                      <VoiceVisionCard status={builtinStatus} />
+                      <VoiceVisionCard status={builtinStatus} onNavigate={onNavigate} />
                       <BuiltinJevModelGroup builtin={builtin} />
                       {builtinStatus && (
                         <>

@@ -1,10 +1,10 @@
 //! 设备自带 MCP：视觉与相机能力、工具列举与转发、仅限用户的工具、唤醒词包推送。
 use super::*;
 
-/// NV12: advertise the actual 8003 HTTP port and a token only to allowed,
-/// MCP-capable devices when the configured provider is available.
+/// NV12: advertise the actual 8003 HTTP port and a token only to allowed, MCP-capable devices.
+/// It is sent even before a vision model is usable, so configuring one needs no reconnect (n252).
 #[test]
-fn vision_capability_is_conditional_and_uses_bound_http_port() {
+fn vision_capability_uses_bound_http_port_and_does_not_wait_for_a_model() {
     use crate::vision::{VisionFactory, VisionSession};
     use moss_voice_providers::vision::{VisionFailure, VisionProvider};
     use std::sync::atomic::AtomicBool;
@@ -63,7 +63,14 @@ fn vision_capability_is_conditional_and_uses_bound_http_port() {
     );
     let mut device_off = allowed_device_with(&disabled, &registered, 1, true);
     let init_off = read_mcp(&mut device_off);
-    assert!(init_off["params"]["capabilities"]["vision"].is_null());
+    assert_eq!(
+        init_off["params"]["capabilities"]["vision"]["url"],
+        format!(
+            "http://127.0.0.1:{}/mcp/vision/explain",
+            disabled.http_port()
+        ),
+        "没有看图模型时也先告诉设备地址，之后配好模型不用重连"
+    );
 }
 
 /// 桌面端「摄像头」标签页抓拍：即使未配置视觉大模型，点击抓拍时也会按需补发 `capabilities.vision`，

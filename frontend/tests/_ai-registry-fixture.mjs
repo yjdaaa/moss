@@ -105,8 +105,10 @@ export function createFixtureState() {
     modelRefreshes: [],
     registryGets: 0,
     vision: {
-      settings: { enabled: true, source: "dedicated", use_dialog_llm: false, keep_in_history: false, local_model: "qwen3_vl_4b", voice_cameras: { lan_enabled: true } },
+      settings: { source: "dedicated", use_dialog_llm: false, keep_in_history: false, local_model: "qwen3_vl_4b", voice_cameras: { lan_enabled: true } },
       saveFails: false,
+      // 覆盖状态里的 `ready` / `resolved_target` / `unavailable_reason`
+      status: null,
     },
     visionSaves: [],
     builtinStatusCalls: 0,
@@ -226,13 +228,15 @@ export function visionStatus(state) {
   return {
     settings: structuredClone(settings),
     source: settings.source,
-    ready: settings.enabled,
+    ready: true,
+    unavailable_reason: null,
     registry_binding: binding,
-    resolved_target: settings.enabled ? target : { kind: "disabled" },
+    resolved_target: target,
     dialog_llm: { configured: true, url: "https://relay.example.com/v1", model: llm.model_id, vision_support: "supports" },
     colab_override: { active: state.colab, url: "", model: state.colab ? "qwen3-vl-8b" : "" },
     local_models: VISION_MODELS,
-    local_runtime: settings.enabled && local ? { state: "ready", accelerator: "Metal" } : null,
+    local_runtime: local ? { state: "ready", accelerator: "Metal" } : null,
+    ...state.vision.status,
   };
 }
 
@@ -255,7 +259,7 @@ async function voiceInvoke(state, command, args) {
     }
     const next = args.input.settings;
     const cloud = next?.source === "dedicated" && !next?.local_model;
-    if (expected != null && next?.enabled && cloud) {
+    if (expected != null && cloud) {
       const reason = unusableReason(state, "voice_vision");
       if (reason) return { error: { code: "vision_invalid", message: reason, status: 400 } };
     }

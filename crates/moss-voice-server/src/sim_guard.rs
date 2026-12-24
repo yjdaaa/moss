@@ -48,6 +48,19 @@ fn arg_non_empty_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// 模拟轮次没点名摄像头时固定用小智自带的，绝不落到局域网或外置 USB；点名了的照样由
+/// [`check_simulated_tool`] 判断。
+pub(crate) fn pin_simulated_camera_source(arguments: &mut String) {
+    let Ok(mut args) = serde_json::from_str::<Value>(arguments) else {
+        return;
+    };
+    let unnamed = matches!(arg_non_empty_str(&args, "source"), None | Some("auto"));
+    if let Some(obj) = args.as_object_mut().filter(|_| unnamed) {
+        obj.insert("source".into(), "xiaozhi".into());
+        *arguments = args.to_string();
+    }
+}
+
 /// 校验模拟轮次中是否允许执行工具 `name`（若为设备端 MCP 工具，可传入其原始名 `device_original`）。
 /// 返回 `Ok(())` 表示允许执行；返回 `Err(reason)` 表示拒绝，调用方必须直接把原因回填大模型且不得触发审批。
 pub fn check_simulated_tool(

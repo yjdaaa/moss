@@ -90,22 +90,17 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         device.init_sent = true;
-        // Only an already-authorized session gets a currently configured vision capability.
+        // Only an already-authorized session gets the vision capability. It is sent even while no
+        // vision model is configured, so picking one later works without a reconnect; until then
+        // `/mcp/vision/explain` answers 403.
         // Host comes from the validated websocket Host header; port is the ACTUAL bound HTTP port.
-        let vision_ready = match &self.shared.config.vision {
-            Some(factory) if self.permission.load(std::sync::atomic::Ordering::Acquire) => {
-                let factory = factory.clone();
-                tokio::task::spawn_blocking(move || factory.ready())
-                    .await
-                    .unwrap_or(false)
-            }
-            _ => false,
-        };
+        let vision_allowed = self.shared.config.vision.is_some()
+            && self.permission.load(std::sync::atomic::Ordering::Acquire);
         let Some(device) = self.device_mcp.as_mut() else {
             return Ok(());
         };
         let capability = match (&self.vision_host, &self.vision_token) {
-            (Some(host), Some(token)) if vision_ready => {
+            (Some(host), Some(token)) if vision_allowed => {
                 device.vision_url_sent = true;
                 device.vision_token_issued_at = Some(Instant::now());
                 json!({"vision":{"url":format!("http://{host}:{}/mcp/vision/explain",self.shared.http_port),"token":token}})

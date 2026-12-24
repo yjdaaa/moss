@@ -338,10 +338,13 @@ fn bind_vision(
     (id, scope)
 }
 
+fn vision_on_cloud(voice: &BuiltinVoice) -> bool {
+    voice.settings().builtin_vision.source == Some(moss_voice::settings::VisionSource::Dedicated)
+}
+
 fn vision_switch(binding: Value) -> Value {
     json!({
         "settings": {
-            "enabled": true,
             "keep_in_history": false,
             "source": "dedicated",
             "use_dialog_llm": false,
@@ -368,13 +371,12 @@ fn vision_save_rejects_changed_binding_without_writing() {
     voice
         .vision_save(&vision_switch(binding_json(&provider_id, "vl-a", &scope)))
         .expect("视觉绑定一致时应切换成功");
-    assert!(voice.settings().builtin_vision.enabled);
+    assert!(vision_on_cloud(&voice));
     assert!(!voice.running());
 
     voice
         .vision_save(&json!({
             "settings": {
-                "enabled": false,
                 "keep_in_history": false,
                 "source": "auto",
                 "use_dialog_llm": false,
@@ -382,7 +384,7 @@ fn vision_save_rejects_changed_binding_without_writing() {
             },
         }))
         .expect("不带核对字段时仍可保存");
-    assert!(!voice.settings().builtin_vision.enabled);
+    assert!(!vision_on_cloud(&voice));
     let before = settings_bytes(&voice);
 
     test_bind_registry_slot(
@@ -398,7 +400,7 @@ fn vision_save_rejects_changed_binding_without_writing() {
     assert_eq!(err.code, "voice_binding_changed");
     assert_eq!(err.status, 409);
     assert_eq!(settings_bytes(&voice), before);
-    assert!(!voice.settings().builtin_vision.enabled);
+    assert!(!vision_on_cloud(&voice));
     assert!(!voice.running());
 
     // 只换模型。
@@ -451,12 +453,12 @@ fn vision_save_rejects_changed_binding_without_writing() {
     assert_eq!(err.code, "voice_binding_changed");
     assert_eq!(err.status, 409);
     assert_eq!(settings_bytes(&voice), before);
-    assert!(!voice.settings().builtin_vision.enabled);
+    assert!(!vision_on_cloud(&voice));
     assert!(!voice.running());
 
     let err = voice
         .vision_save(&json!({
-            "settings": {"enabled": true, "source": "dedicated", "local_model": ""},
+            "settings": { "source": "dedicated", "local_model": ""},
             "voice_cameras": {"lan_enabled": true},
             "expected_slot_binding": binding_json(&provider_id, "vl-a", &scope),
         }))
@@ -502,7 +504,7 @@ fn concurrent_rebind_cannot_enable_vision_onto_another_binding() {
         let err = reject_409(result);
         assert_eq!(err.code, "voice_binding_changed");
         assert_eq!(settings_bytes(&voice), before);
-        assert!(!voice.settings().builtin_vision.enabled);
+        assert!(!vision_on_cloud(&voice));
         assert!(!voice.running());
     }
 }
@@ -720,24 +722,7 @@ fn vision_save_rejects_unusable_cloud_binding_without_writing() {
     assert_eq!(err.code, "vision_invalid");
     assert!(err.message.contains("已停用"), "{}", err.message);
     assert_eq!(settings_bytes(&voice), before);
-    assert!(!voice.settings().builtin_vision.enabled);
-    assert!(!voice.running());
-
-    // 视觉没开：仍允许先把来源选成这家，即使供应商已经停用。
-    voice
-        .vision_save(&json!({
-            "settings": {
-                "enabled": false,
-                "keep_in_history": false,
-                "source": "dedicated",
-                "use_dialog_llm": false,
-                "local_model": "",
-            },
-            "expected_slot_binding": binding_json(&provider_id, "vl-a", &scope),
-        }))
-        .expect("没开启时可以先选定来源");
-    assert!(!voice.settings().builtin_vision.enabled);
-    assert_eq!(voice.settings().builtin_vision.local_model, "");
+    assert!(!vision_on_cloud(&voice));
     assert!(!voice.running());
 }
 
@@ -783,7 +768,7 @@ fn vision_save_rejects_provider_disabled_after_precheck() {
     assert_eq!(err.code, "vision_invalid");
     assert!(err.message.contains("已停用"), "{}", err.message);
     assert_eq!(settings_bytes(&voice), before);
-    assert!(!voice.settings().builtin_vision.enabled);
+    assert!(!vision_on_cloud(&voice));
     assert!(!voice.running());
 }
 
@@ -901,6 +886,6 @@ fn vision_save_rejects_provider_pointing_at_moss_port() {
     assert_eq!(err.code, "vision_invalid");
     assert!(err.message.contains("自身监听端口"), "{}", err.message);
     assert_eq!(settings_bytes(&voice), before, "指向自身端口不能写入设置");
-    assert!(!voice.settings().builtin_vision.enabled);
+    assert!(!vision_on_cloud(&voice));
     assert!(!voice.running());
 }

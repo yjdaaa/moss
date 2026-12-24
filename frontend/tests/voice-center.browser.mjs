@@ -129,9 +129,9 @@ try {
     memoryState: { enabled: false, rows: [] },
     // n74：本地视觉模型（2B 未下载、4B 已下载）
     vision: {
-      settings: { enabled: false, source: "auto", local_model: "", use_dialog_llm: false, keep_in_history: false },
+      settings: { source: "auto", local_model: "", use_dialog_llm: false, keep_in_history: false },
       registry_binding: { binding_mode: "unbound" },
-      ready: false,
+      ready: true,
       dialog_llm: { configured: false, url: "", model: "" },
       local_models: [
         { id: "qwen3_vl_2b", label: "Qwen3-VL · 2B 本地视觉（推荐）", size: 1552463168, installed: false },
@@ -203,11 +203,9 @@ try {
     },
     voice_vision_save: ({ input }) => {
       assert.deepEqual(Object.keys(input), ["settings"]);
-      assert.deepEqual(Object.keys(input.settings).sort(), ["enabled", "keep_in_history", "local_model", "source", "use_dialog_llm", ...(input.settings.voice_cameras ? ["voice_cameras"] : [])]);
-      // 与后端一致：不带 voice_cameras 时保留已保存的摄像头
+      assert.deepEqual(Object.keys(input.settings).sort(), ["keep_in_history", "local_model", "source", "use_dialog_llm"], "摄像头只在摄像头页设置，语音中心保存时不能带上");
       state.vision.settings = { ...state.vision.settings, ...structuredClone(input.settings) };
       state.vision.source = input.settings.source;
-      state.vision.ready = input.settings.enabled;
       return structuredClone(state.vision);
     },
     voice_agent_status: () => ({ configured: state.agent.settings.enabled, strict_mode: state.agent.strict_mode, providers: state.agent.providers, runs: structuredClone(state.agent.runs), settings: structuredClone(state.agent.settings) }),
@@ -1831,21 +1829,22 @@ try {
   };
   const backToSources = () => visionCfg.locator("[data-source-back]").click();
   const visionStatus = (text) => page.locator("#voice-group-vision [role=status]").filter({ hasText: text }).waitFor();
-  assert.equal(await visionRow("local:auto").getAttribute("aria-checked"), "true", "未配置视觉时默认是自动选择（总开关仍关闭）");
+  assert.equal(await visionRow("local:auto").getAttribute("aria-checked"), "true", "未配置视觉时默认是自动选择");
   await visionCfg.locator('[data-open-source="local:auto"]').click();
   await page.locator("#voice-vision-auto-resolved").filter({ hasText: /优先使用已下载的本地视觉模型.*Qwen3-VL · 4B/ }).waitFor();
   await backToSources();
   assert.equal(await page.locator("#voice-vision-key-input, #voice-vision-url, #voice-registry-goto-vision").count(), 0);
-  // 本地视觉：没下载的不能选，点选用时取已下载的那个；切换来源只写来源，不动开关与摄像头
+  // 本地视觉：没下载的不能选，点选用时取已下载的那个；切换来源只写来源，不动摄像头
   await visionCfg.locator('[data-open-source="local:local"]').click();
   assert.equal(await visionCfg.locator('[data-local-vision="qwen3_vl_2b"] button[role="radio"]').isDisabled(), true);
   assert.equal(await visionCfg.locator('[data-local-vision-goto="qwen3_vl_2b"]').count(), 1);
   await backToSources();
   await pickVision("local:local");
   assert.deepEqual(last("voice_vision_save").args.input, {
-    settings: { enabled: false, source: "dedicated", use_dialog_llm: false, keep_in_history: false, local_model: "qwen3_vl_4b" },
+    settings: { source: "dedicated", use_dialog_llm: false, keep_in_history: false, local_model: "qwen3_vl_4b" },
   });
-  await page.locator("#voice-vision-enabled").check();
+  assert.equal(await page.locator("#voice-vision-enabled").count(), 0, "视觉总开关已取消");
+  await page.locator("#voice-vision-keep-image").check();
   const beforeVision = calls.length;
   await page.locator("#voice-vision-save").click();
   await visionStatus("已保存视觉设置");
@@ -1876,9 +1875,6 @@ try {
   // n229 P1：曾勾过留图入上下文后，对话模型探针标为 text_only 时，测试后即时刷新提示不支持看图、禁用留图入上下文，
   // 且保存其他改动时强制提交 keep_in_history: false，绝不会把用户死锁在 400
   await pickVision("local:local");
-  await page.locator("#voice-vision-keep-image").check();
-  await page.locator("#voice-vision-save").click();
-  await visionStatus("已保存视觉设置");
   assert.equal(last("voice_vision_save").args.input.settings.keep_in_history, true, "前置状态应真实保存过 keep_in_history=true");
   const prevDialogLlm = structuredClone(state.vision.dialog_llm);
   const prevResolvedTarget = structuredClone(state.vision.resolved_target);

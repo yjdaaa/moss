@@ -16,7 +16,6 @@ pub(super) struct DialogVisionProbeKey {
 /// Phase 4 / A11：视觉授权与路由多维指纹（任意一维变化即递增单调代次，防止 `A → B → A` 撞回旧代次）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct VisionAuthFingerprint {
-    pub(super) enabled: bool,
     pub(super) keep_in_history: bool,
     pub(super) source_mode: &'static str,
     pub(super) active_kind: &'static str,
@@ -208,6 +207,7 @@ impl moss_voice_providers::vision::VisionProvider for ProbingVisionProvider {
 /// 绝不跨来源静默回退：明确配置了本地或云端专用视觉但不可用时直接返回 `Unconfigured`，不偷切到对话大模型或云端。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum EffectiveVisionTarget {
+    /// 用户在「MOSS 内置工具」里关掉了看图工具：设备自己上传的照片也不看。
     Disabled,
     Colab {
         url: String,
@@ -695,9 +695,6 @@ fn resolve_target_from_endpoints(
 ) -> EffectiveVisionTarget {
     use moss_voice::settings::VisionSource;
 
-    if !setting.enabled {
-        return EffectiveVisionTarget::Disabled;
-    }
     if let Some((url, model, key)) = colab {
         return EffectiveVisionTarget::Colab { url, model, key };
     }
@@ -824,7 +821,47 @@ fn resolve_target_from_endpoints(
     }
 }
 
+/// 语音里说给用户听的原因：为什么现在看不了图、去哪里处理。
+fn vision_unavailable_text(target: &EffectiveVisionTarget) -> String {
+    let detail = match target {
+        EffectiveVisionTarget::Disabled => {
+            "看摄像头的工具已关闭，需要时请在电脑 MOSS 语音中心的“MOSS 内置工具”里重新勾选。"
+        }
+        EffectiveVisionTarget::DialogTextOnly { model } => {
+            return format!(
+                "现在看不了图：当前对话模型 {model} 不支持看图，请在电脑 MOSS 语音中心换一个支持看图的对话模型，或者在视觉理解里选一个看图模型。"
+            );
+        }
+        EffectiveVisionTarget::Unconfigured { reason } => match *reason {
+            "local_not_installed" => {
+                "现在看不了图：选定的本地视觉模型还没下载，请在电脑 MOSS 语音中心的本地模型里下载，或者换一个看图模型。"
+            }
+            "registry_vision_invalid" => {
+                "现在看不了图：选定的看图模型用不了，供应商可能已停用或缺少密钥，请在电脑 MOSS 语音中心的视觉理解里检查。"
+            }
+            "registry_dialog_invalid" => {
+                "现在看不了图：对话模型的供应商用不了，可能已停用或缺少密钥，请在电脑 MOSS 语音中心的大模型里检查。"
+            }
+            _ => {
+                "现在看不了图：还没有可用的看图模型，请在电脑 MOSS 语音中心的视觉理解里选一个，或者把对话模型换成支持看图的。"
+            }
+        },
+        EffectiveVisionTarget::Colab { .. }
+        | EffectiveVisionTarget::Local { .. }
+        | EffectiveVisionTarget::Cloud { .. }
+        | EffectiveVisionTarget::DialogLlm { .. } => "看图模型还没准备好，请稍后再试。",
+    };
+    detail.to_owned()
+}
+
 impl DesktopVisionFactory {
+    /// 用户在「MOSS 内置工具」里关掉了看图：不看新照片，已留在对话里的照片也不再发给大模型。
+    fn tool_disabled(&self) -> bool {
+        self.host
+            .api_service
+            .tool_disabled(moss_voice_server::CAMERA_LOOK_TOOL_NAME)
+    }
+
     fn colab_credentials(
         &self,
         settings: &moss_voice::settings::VoiceSettings,
@@ -852,6 +889,23 @@ impl DesktopVisionFactory {
     }
 
     fn resolve_target_and_endpoints_with_cache(
+        &self,
+        settings: &moss_voice::settings::VoiceSettings,
+        probe_cache: &DialogVisionProbeCache,
+    ) -> (
+        EffectiveVisionTarget,
+        VisionSlotEndpoint,
+        VisionSlotEndpoint,
+    ) {
+        let (target, cloud_ep, dialog_ep) = self.resolve_model_with_cache(settings, probe_cache);
+        if self.tool_disabled() {
+            return (EffectiveVisionTarget::Disabled, cloud_ep, dialog_ep);
+        }
+        (target, cloud_ep, dialog_ep)
+    }
+
+    /// 只按设置算出用哪个看图模型，不管看图工具有没有被关掉。
+    fn resolve_model_with_cache(
         &self,
         settings: &moss_voice::settings::VoiceSettings,
         probe_cache: &DialogVisionProbeCache,
@@ -903,9 +957,7 @@ impl DesktopVisionFactory {
         let dialog_fp = dialog_ep.fingerprint_text();
         let voice_cameras_fp = voice_cameras_fingerprint_text(
             &settings.builtin_vision.voice_cameras,
-            self.host
-                .api_service
-                .tool_disabled(moss_voice_server::CAMERA_LOOK_TOOL_NAME),
+            self.tool_disabled(),
         );
 
         match target {
@@ -913,7 +965,6 @@ impl DesktopVisionFactory {
                 let generation = self
                     .auth_tracker
                     .current_generation_for(VisionAuthFingerprint {
-                        enabled: settings.builtin_vision.enabled,
                         keep_in_history: settings.builtin_vision.keep_in_history,
                         source_mode,
                         active_kind: "colab",
@@ -935,7 +986,6 @@ impl DesktopVisionFactory {
                 let generation = self
                     .auth_tracker
                     .current_generation_for(VisionAuthFingerprint {
-                        enabled: settings.builtin_vision.enabled,
                         keep_in_history: settings.builtin_vision.keep_in_history,
                         source_mode,
                         active_kind: "local",
@@ -953,7 +1003,6 @@ impl DesktopVisionFactory {
                 let generation = self
                     .auth_tracker
                     .current_generation_for(VisionAuthFingerprint {
-                        enabled: settings.builtin_vision.enabled,
                         keep_in_history: settings.builtin_vision.keep_in_history,
                         source_mode,
                         active_kind: "cloud",
@@ -983,7 +1032,6 @@ impl DesktopVisionFactory {
                 let generation = self
                     .auth_tracker
                     .current_generation_for(VisionAuthFingerprint {
-                        enabled: settings.builtin_vision.enabled,
                         keep_in_history: settings.builtin_vision.keep_in_history,
                         source_mode,
                         active_kind: "dialog",
@@ -1008,7 +1056,6 @@ impl DesktopVisionFactory {
                 let _ = self
                     .auth_tracker
                     .current_generation_for(VisionAuthFingerprint {
-                        enabled: settings.builtin_vision.enabled,
                         keep_in_history: settings.builtin_vision.keep_in_history,
                         source_mode,
                         active_kind: "inactive",
@@ -1024,6 +1071,14 @@ impl DesktopVisionFactory {
 impl moss_voice_server::vision::VisionFactory for DesktopVisionFactory {
     fn ready(&self) -> bool {
         self.profile_with(false).is_some()
+    }
+    fn unavailable_reason(&self) -> Option<String> {
+        if self.ready() {
+            return None;
+        }
+        let settings =
+            moss_voice::settings::load(&self.host.runtime_root.path.join("settings.json"));
+        Some(vision_unavailable_text(&self.resolve_target(&settings)))
     }
     fn open(&self) -> Option<moss_voice_server::vision::VisionSession> {
         match self.profile_with(false)? {
@@ -1081,7 +1136,7 @@ impl moss_voice_server::vision::VisionFactory for DesktopVisionFactory {
         let settings =
             moss_voice::settings::load(&self.host.runtime_root.path.join("settings.json"));
         let setting = &settings.builtin_vision;
-        if !setting.enabled || !setting.keep_in_history {
+        if !setting.keep_in_history || self.tool_disabled() {
             return false;
         }
         if self.colab_credentials(&settings).is_some() {
@@ -1098,7 +1153,7 @@ impl moss_voice_server::vision::VisionFactory for DesktopVisionFactory {
         let settings =
             moss_voice::settings::load(&self.host.runtime_root.path.join("settings.json"));
         let setting = &settings.builtin_vision;
-        if !setting.enabled || !setting.keep_in_history {
+        if !setting.keep_in_history || self.tool_disabled() {
             return None;
         }
         if self.colab_credentials(&settings).is_some() {
@@ -1209,7 +1264,7 @@ impl BuiltinVoice {
             EffectiveVisionTarget::Disabled => serde_json::json!({
                 "kind": "disabled",
                 "model": "",
-                "label": "未开启",
+                "label": "看图工具已关闭",
                 "reason": "disabled",
             }),
             EffectiveVisionTarget::Colab { model, .. } => serde_json::json!({
@@ -1259,7 +1314,8 @@ impl BuiltinVoice {
                 "reason": reason,
             }),
         };
-        let colab_active = vision.enabled && self.active_colab(&settings).ok().flatten().is_some();
+        let colab_active = resolved_target != EffectiveVisionTarget::Disabled
+            && self.active_colab(&settings).ok().flatten().is_some();
         let colab_override = serde_json::json!({
             "active": colab_active,
             "url": if colab_active { settings.builtin_colab.url.clone() } else { String::new() },
@@ -1302,6 +1358,8 @@ impl BuiltinVoice {
             "profiles": Vec::<Value>::new(),
             "key_configured": key_configured,
             "ready": ready,
+            // 看不了图时的原因，与小智说给用户听的是同一句
+            "unavailable_reason": factory.unavailable_reason(),
             "dialog_llm": dialog_llm,
             "colab_override": colab_override,
             "local_models": local_models,
@@ -1314,6 +1372,8 @@ impl BuiltinVoice {
         })
     }
 
+    /// 保存视觉设置。摄像头页只带 `voice_cameras`、不带 `settings`：
+    /// 只改给出的那几项，来源与留图保持已保存的值，不会被页面上的旧值盖掉。
     pub fn vision_save(&self, input: &Value) -> Result<Value, CenterError> {
         use moss_voice::settings::{BuiltinVision, VisionSource};
         let invalid = |reason: &str| CenterError::new("vision_invalid", 400, reason);
@@ -1335,7 +1395,7 @@ impl BuiltinVoice {
                 if settings.keys().any(|key| {
                     !matches!(
                         key.as_str(),
-                        "enabled" | "keep_in_history" | "source" | "use_dialog_llm" | "local_model"
+                        "keep_in_history" | "source" | "use_dialog_llm" | "local_model"
                     )
                 }) {
                     return Err(invalid("核对绑定只能和切换来源一起保存"));
@@ -1346,14 +1406,21 @@ impl BuiltinVoice {
         };
 
         let current_settings = self.settings();
+        let cameras_only = input.get("settings").is_none() && input.get("voice_cameras").is_some();
         let raw_settings_val = input.get("settings").cloned().unwrap_or(Value::Null);
         let has_explicit_voice_cameras = input.get("voice_cameras").is_some_and(|v| !v.is_null())
             || raw_settings_val
                 .get("voice_cameras")
                 .is_some_and(|v| !v.is_null());
-        let mut next: BuiltinVision =
-            serde_json::from_value(raw_settings_val).map_err(|_| invalid("视觉配置格式错误"))?;
-        if let Some(top_vc) = input.get("voice_cameras").filter(|v| !v.is_null()) {
+        let mut next: BuiltinVision = if cameras_only {
+            merge_camera_patch(&current_settings.builtin_vision, input).map_err(invalid)?
+        } else {
+            serde_json::from_value(raw_settings_val).map_err(|_| invalid("视觉配置格式错误"))?
+        };
+        if let Some(top_vc) = input
+            .get("voice_cameras")
+            .filter(|v| !cameras_only && !v.is_null())
+        {
             next.voice_cameras = serde_json::from_value(top_vc.clone())
                 .map_err(|_| invalid("语音摄像头配置格式错误"))?;
         } else if !has_explicit_voice_cameras {
@@ -1364,6 +1431,7 @@ impl BuiltinVoice {
             next.voice_cameras,
             moss_local_camera::list_devices,
         )?;
+        next.legacy_enabled = None;
         // D10 ③：云端字段一律用已保存旧值覆盖，不接受客户端改写云端地址/模型/条目列表，也不写旧密钥表
         next.url = current_settings.builtin_vision.url.clone();
         next.model = current_settings.builtin_vision.model.clone();
@@ -1392,11 +1460,12 @@ impl BuiltinVoice {
         next.source = Some(source_mode);
         next.use_dialog_llm = source_mode == VisionSource::DialogLlm;
 
+        // 只改摄像头时不查看图模型：模型临时不可用不能拦住用户关掉摄像头
+        let check_model = !cameras_only;
         let local =
-            next.enabled && source_mode == VisionSource::Dedicated && !next.local_model.is_empty();
+            check_model && source_mode == VisionSource::Dedicated && !next.local_model.is_empty();
         let is_cloud_mode = source_mode == VisionSource::Dedicated && next.local_model.is_empty();
         let is_dialog_mode = source_mode == VisionSource::DialogLlm;
-        let is_auto_mode = source_mode == VisionSource::Auto;
 
         let (cloud_ep, dialog_ep) =
             Self::resolve_vision_slot_endpoints(&self.host, &current_settings);
@@ -1415,7 +1484,7 @@ impl BuiltinVoice {
             }
         };
 
-        if next.enabled
+        if check_model
             && next.keep_in_history
             && dialog_ep.as_ready().is_some_and(|ep| {
                 self.vision_probe_cache.get_key(&ep.probe_key()) == DialogVisionSupport::TextOnly
@@ -1430,7 +1499,7 @@ impl BuiltinVoice {
             if self.models.path_if_installed(&next.local_model).is_none() {
                 return Err(invalid("请先在“本地模型”里下载这个视觉模型"));
             }
-        } else if next.enabled && is_dialog_mode {
+        } else if check_model && is_dialog_mode {
             match &dialog_ep {
                 VisionSlotEndpoint::Ready(ep) => {
                     if self.vision_probe_cache.get_key(&ep.probe_key())
@@ -1459,7 +1528,7 @@ impl BuiltinVoice {
                     )?;
                 }
             }
-        } else if next.enabled && is_cloud_mode {
+        } else if check_model && is_cloud_mode {
             match &cloud_ep {
                 VisionSlotEndpoint::Ready(_) => {}
                 VisionSlotEndpoint::RegistryInvalid { reason } => {
@@ -1481,82 +1550,21 @@ impl BuiltinVoice {
                     )?;
                 }
             }
-        } else if next.enabled && is_auto_mode {
-            let target = resolve_target_from_endpoints(
-                &next,
-                None,
-                |id| self.models.path_if_installed(id).is_some(),
-                self.first_installed_local_vision_id(),
-                &cloud_ep,
-                &dialog_ep,
-                &self.vision_probe_cache,
-            );
-            match target {
-                EffectiveVisionTarget::Local { .. }
-                | EffectiveVisionTarget::Cloud { .. }
-                | EffectiveVisionTarget::DialogLlm { .. }
-                | EffectiveVisionTarget::Colab { .. } => {}
-                EffectiveVisionTarget::DialogTextOnly { model } => {
-                    return Err(invalid(&format!(
-                        "当前对话模型（{model}）不支持看图，请在上方配置专用视觉模型（本地或云端）"
-                    )));
-                }
-                EffectiveVisionTarget::Unconfigured {
-                    reason: "local_not_installed",
-                } => {
-                    return Err(invalid("请先在“本地模型”里下载这个视觉模型"));
-                }
-                EffectiveVisionTarget::Unconfigured {
-                    reason: "registry_vision_invalid",
-                } => {
-                    let detail = cloud_ep
-                        .invalid_reason()
-                        .map(|r| format!("（{r}）"))
-                        .unwrap_or_default();
-                    defer_binding(
-                        invalid(&format!(
-                            "当前视觉槽已绑定统一供应商账本，但对应供应商已失效{detail}；已拒绝静默回退到对话模型，请先在统一账本修复"
-                        )),
-                        &mut binding_gate,
-                        expected_binding.is_some(),
-                    )?;
-                }
-                EffectiveVisionTarget::Unconfigured {
-                    reason: "registry_dialog_invalid",
-                } => {
-                    let detail = dialog_ep
-                        .invalid_reason()
-                        .map(|r| format!("（{r}）"))
-                        .unwrap_or_default();
-                    defer_binding(
-                        invalid(&format!(
-                            "当前对话大模型槽已绑定统一供应商账本，但对应供应商已失效{detail}，请先在统一账本修复"
-                        )),
-                        &mut binding_gate,
-                        expected_binding.is_some(),
-                    )?;
-                }
-                EffectiveVisionTarget::Disabled | EffectiveVisionTarget::Unconfigured { .. } => {
-                    return Err(invalid(
-                        "自动模式尚未找到可用的视觉模型：请先在统一模型供应商账本绑定支持看图的对话大模型或专用视觉槽，或安装本地视觉模型",
-                    ));
-                }
-            }
         }
+        // 「自动」是兜底选项，暂时没有可用模型也能选：页面显示未就绪，用户问到时由语音说明原因
 
         if let Some(expected) = &expected_binding {
             // ① 账本写锁 → ② 数据库 → ③ 设置。身份不符直接 409。
-            // 视觉开着且是云端时，锁内重新判断能不能用，不用拿锁前的旧结论。
+            // 云端来源在锁内重新判断能不能用，不用拿锁前的旧结论。
             // 锁外暂存的 400（含指向自身端口）在身份与可用性都通过后仍要返回，不能写进去。
             // 锁必须在同步本地视觉之前放开。
             let registry = lock_registry_for_binding_check()?;
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-            let check_ready = next.enabled && is_cloud_mode;
             ensure_expected_slot_binding(
                 &db,
                 moss_ai_protocol::registry::ModelSlotKind::VoiceVision,
                 expected,
-                check_ready,
+                is_cloud_mode,
             )?;
             if let Some(err) = binding_gate {
                 drop(db);
@@ -1572,22 +1580,26 @@ impl BuiltinVoice {
             saved.map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))?;
         } else {
             moss_voice::settings::update_voice(&self.settings_file(), |settings| {
+                if cameras_only {
+                    // 只写这一项，核对期间别处改的留图、来源不受影响
+                    settings.builtin_vision.voice_cameras = next.voice_cameras.clone();
+                    next = settings.builtin_vision.clone();
+                    return Ok(());
+                }
                 settings.builtin_vision = next.clone();
                 Ok(())
             })
             .map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))?;
         }
-        // 刷新内存策略缓存，并在任意视觉总开关或摄像头授权变更时推进 config_epoch、清除陈旧主机展示帧与摘要
+        // 刷新内存策略缓存，并在摄像头授权变更时推进 config_epoch、清除陈旧主机展示帧与摘要
         self.camera_runtime
             .refresh_policy_cache(&self.settings_file(), &next);
         let prev_vc = &current_settings.builtin_vision.voice_cameras;
-        let prev_enabled = current_settings.builtin_vision.enabled;
         let tool_disabled = self
             .host
             .api_service
             .tool_disabled(moss_voice_server::CAMERA_LOOK_TOOL_NAME);
-        let auth_changed = next.enabled != prev_enabled
-            || next.voice_cameras.lan_enabled != prev_vc.lan_enabled
+        let auth_changed = next.voice_cameras.lan_enabled != prev_vc.lan_enabled
             || next.voice_cameras.usb_enabled != prev_vc.usb_enabled
             || next.voice_cameras.usb_device_id != prev_vc.usb_device_id
             || next.voice_cameras.allowed_devices != prev_vc.allowed_devices;
@@ -1597,15 +1609,13 @@ impl BuiltinVoice {
         if let Ok(guard) = self.server.lock()
             && let Some(server) = guard.as_ref()
         {
-            if !next.enabled
-                || tool_disabled
+            if tool_disabled
                 || !next.voice_cameras.lan_enabled
                 || next.voice_cameras.allowed_devices != prev_vc.allowed_devices
             {
                 server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Lan);
             }
-            if !next.enabled
-                || tool_disabled
+            if tool_disabled
                 || !next.voice_cameras.usb_enabled
                 || next.voice_cameras.usb_device_id != prev_vc.usb_device_id
                 || next.voice_cameras.allowed_devices != prev_vc.allowed_devices
@@ -1613,7 +1623,7 @@ impl BuiltinVoice {
                 server.clear_host_camera_frame(moss_voice_server::HostCameraKind::Usb);
             }
         }
-        if !next.enabled || tool_disabled || auth_changed {
+        if tool_disabled || auth_changed {
             self.camera_runtime.clear_last_capture();
         }
         let next_gen = self.vision_auth_tracker.bump();
@@ -1624,10 +1634,12 @@ impl BuiltinVoice {
 
     /// 按当前设置配置本地视觉模型：选了已下载的本地模型（或自动模式命中本地视觉）就记下启动方式
     /// （`preload` 时后台加载），否则停掉推理进程。服务启动 / 停止、保存视觉设置、下载/删除模型后调用。
+    /// 看图工具关着时照样记下启动方式、只是不预加载：重新勾选后第一次看图就能自己启动。
     pub(super) fn sync_local_vision(&self, preload: bool) {
         let settings = self.settings();
         let factory = self.vision_factory();
-        let launch = match factory.resolve_target(&settings) {
+        let (target, ..) = factory.resolve_model_with_cache(&settings, &factory.probe_cache);
+        let launch = match target {
             EffectiveVisionTarget::Local { model } => {
                 self.models
                     .path_if_installed(&model)
@@ -1641,7 +1653,7 @@ impl BuiltinVoice {
             _ => None,
         };
         self.local_vision.configure(launch);
-        if preload && self.running() {
+        if preload && self.running() && !factory.tool_disabled() {
             self.local_vision.preload();
         }
     }
@@ -1686,15 +1698,18 @@ impl BuiltinVoice {
             EffectiveVisionTarget::Unconfigured {
                 reason: "registry_dialog_invalid",
             } => "当前对话大模型槽已绑定统一供应商账本，但对应供应商已失效，请先在统一账本修复",
+            EffectiveVisionTarget::Disabled => {
+                "看图工具已关闭，请先在「MOSS 内置工具」里重新勾选「多源语音看图」"
+            }
             _ => match settings.builtin_vision.resolved_source() {
                 moss_voice::settings::VisionSource::DialogLlm => {
-                    "请先启用视觉，并在统一模型供应商账本绑定支持看图的对话模型"
+                    "请先在统一模型供应商账本绑定支持看图的对话模型"
                 }
                 moss_voice::settings::VisionSource::Auto => {
-                    "请先启用视觉，并在统一模型供应商账本绑定专用视觉模型或支持看图的对话大模型，或安装本地视觉模型"
+                    "请先在统一模型供应商账本绑定专用视觉模型或支持看图的对话大模型，或安装本地视觉模型"
                 }
                 moss_voice::settings::VisionSource::Dedicated => {
-                    "请先启用视觉，并在统一模型供应商账本绑定「语音视觉」槽位或选择已下载的本地视觉模型"
+                    "请先在统一模型供应商账本绑定「语音视觉」槽位或选择已下载的本地视觉模型"
                 }
             },
         };
@@ -1715,8 +1730,7 @@ impl BuiltinVoice {
                 "测试中配置发生变化，请重试",
             ));
         }
-        if settings.builtin_vision.enabled
-            && settings.builtin_vision.keep_in_history
+        if settings.builtin_vision.keep_in_history
             && dialog_model_name.is_none()
             && !matches!(target, EffectiveVisionTarget::Colab { .. })
         {
@@ -1800,6 +1814,42 @@ impl BuiltinVoice {
     }
 }
 
+/// 把摄像头页给出的几项并到已保存的视觉设置上；没给的保持原值。
+fn merge_camera_patch(
+    saved: &moss_voice::settings::BuiltinVision,
+    input: &Value,
+) -> Result<moss_voice::settings::BuiltinVision, &'static str> {
+    const FORMAT: &str = "语音摄像头配置格式错误";
+    let obj = input.as_object().ok_or(FORMAT)?;
+    if obj.keys().any(|key| key != "voice_cameras") {
+        return Err(FORMAT);
+    }
+    let patch = obj
+        .get("voice_cameras")
+        .and_then(Value::as_object)
+        .ok_or(FORMAT)?;
+    if patch.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "lan_enabled"
+                | "usb_enabled"
+                | "usb_device_id"
+                | "usb_device_name"
+                | "default_source"
+                | "auto_fallback_unavailable"
+                | "priority_order"
+                | "allowed_devices"
+        )
+    }) {
+        return Err(FORMAT);
+    }
+    let mut merged = serde_json::to_value(&saved.voice_cameras).map_err(|_| FORMAT)?;
+    merged.as_object_mut().ok_or(FORMAT)?.extend(patch.clone());
+    let mut next = saved.clone();
+    next.voice_cameras = serde_json::from_value(merged).map_err(|_| FORMAT)?;
+    Ok(next)
+}
+
 fn synthetic_vision_error(
     error: moss_voice_providers::vision::VisionFailure,
     dialog_model_name: Option<&str>,
@@ -1867,7 +1917,6 @@ mod vision_credentials_tests {
     fn dedicated_vision_and_dialog_llm_resolve_from_registry_slots_and_fail_closed() {
         let cache = DialogVisionProbeCache::default();
         let dedicated = BuiltinVision {
-            enabled: true,
             source: Some(VisionSource::Dedicated),
             ..BuiltinVision::default()
         };
@@ -1916,8 +1965,7 @@ mod vision_credentials_tests {
             }
         );
 
-        let mut dialog_mode = BuiltinVision {
-            enabled: true,
+        let dialog_mode = BuiltinVision {
             source: Some(VisionSource::DialogLlm),
             ..BuiltinVision::default()
         };
@@ -1963,20 +2011,6 @@ mod vision_credentials_tests {
             EffectiveVisionTarget::Unconfigured {
                 reason: "registry_dialog_invalid",
             }
-        );
-        dialog_mode.enabled = false;
-        assert_eq!(
-            resolve_target_from_endpoints(
-                &dialog_mode,
-                None,
-                |_| false,
-                None,
-                &vision_ep,
-                &dialog_ep,
-                &cache,
-            ),
-            EffectiveVisionTarget::Disabled,
-            "总开关关闭时一律返回 Disabled"
         );
     }
 
@@ -2182,7 +2216,6 @@ mod vision_credentials_tests {
                 "name": "劫持条目",
                 "api_key": "sk-hijack-key",
                 "settings": {
-                    "enabled": true,
                     "source": "dedicated",
                     "use_dialog_llm": false,
                     "local_model": "",
@@ -2196,7 +2229,6 @@ mod vision_credentials_tests {
             }))
             .unwrap();
         let saved_vis = builtin.settings().builtin_vision;
-        assert!(saved_vis.enabled);
         assert_eq!(saved_vis.source, Some(VisionSource::Dedicated));
         assert_eq!(saved_vis.url, "https://preserved-old.example.test/v1");
         assert_eq!(saved_vis.model, "preserved-old-vl");
@@ -2226,7 +2258,6 @@ mod vision_credentials_tests {
         let draft_err = builtin
             .vision_test(Some(&serde_json::json!({
                 "settings": {
-                    "enabled": true,
                     "source": "dedicated",
                     "url": base_url,
                     "model": "vl-draft"
@@ -2516,7 +2547,6 @@ mod vision_credentials_tests {
         builtin
             .vision_save(&serde_json::json!({
                 "settings": {
-                    "enabled": true,
                     "source": "dedicated",
                     "local_model": "qwen3_vl_2b",
                     "keep_in_history": false
@@ -2525,6 +2555,15 @@ mod vision_credentials_tests {
             .unwrap();
         let ok_2b = builtin.vision_test(None).unwrap();
         assert_eq!(ok_2b["preview"], "本地视觉回复:qwen3_vl_2b");
+
+        // 1b. 看图工具关着时保存过设置，重新勾选后不用再动别的就能看图
+        use moss_voice_server::vision::VisionFactory;
+        host.api_service
+            .set_disabled_tools([moss_voice_server::CAMERA_LOOK_TOOL_NAME.to_owned()]);
+        builtin.sync_local_vision(true);
+        assert!(builtin.vision_factory().open().is_none());
+        host.api_service.set_disabled_tools([]);
+        assert!(builtin.vision_factory().open().is_some());
         assert_eq!(live_count.load(Ordering::SeqCst), 1);
         assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
 
@@ -2532,7 +2571,6 @@ mod vision_credentials_tests {
         let draft_err = builtin
             .vision_test(Some(&serde_json::json!({
                 "settings": {
-                    "enabled": true,
                     "source": "dedicated",
                     "local_model": "qwen3_vl_4b"
                 }
@@ -2545,7 +2583,6 @@ mod vision_credentials_tests {
         builtin
             .vision_save(&serde_json::json!({
                 "settings": {
-                    "enabled": true,
                     "source": "dedicated",
                     "local_model": "qwen3_vl_4b",
                     "keep_in_history": false
@@ -2562,7 +2599,6 @@ mod vision_credentials_tests {
         builtin
             .vision_save(&serde_json::json!({
                 "settings": {
-                    "enabled": true,
                     "source": "dedicated",
                     "local_model": "qwen3_vl_2b",
                     "keep_in_history": false
@@ -2591,7 +2627,6 @@ mod vision_credentials_tests {
         builtin
             .vision_save(&serde_json::json!({
                 "settings": {
-                    "enabled": true,
                     "source": "dedicated",
                     "local_model": "qwen3_vl_4b",
                     "keep_in_history": false
@@ -2626,9 +2661,8 @@ mod vision_credentials_tests {
         use moss_voice_server::vision::VisionFactory;
         use std::sync::Arc;
 
-        // 1) 新配置默认隐私总开关关闭；来源默认为 Auto
+        // 1) 新配置来源默认为 Auto
         let fresh = BuiltinVision::default();
-        assert!(!fresh.enabled, "隐私总开关默认必须关闭");
         assert_eq!(fresh.resolved_source(), VisionSource::Auto);
 
         // 2) Auto 优先级链：Colab > 已安装本地 > 统一账本专用视觉 > 非 text_only 账本对话大模型
@@ -2646,7 +2680,6 @@ mod vision_credentials_tests {
         );
         let cache = DialogVisionProbeCache::default();
         let auto_on = BuiltinVision {
-            enabled: true,
             source: Some(VisionSource::Auto),
             ..BuiltinVision::default()
         };
@@ -2692,7 +2725,6 @@ mod vision_credentials_tests {
 
         // 3) 严禁跨来源静默回退：显式 Dedicated（本地未下载或专用视觉槽无效）绝不偷切到对话大模型
         let dedicated_local = BuiltinVision {
-            enabled: true,
             source: Some(VisionSource::Dedicated),
             local_model: "qwen3_vl_2b".into(),
             ..BuiltinVision::default()
@@ -2822,7 +2854,6 @@ mod vision_credentials_tests {
         );
         moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
             s.builtin_vision = BuiltinVision {
-                enabled: true,
                 source: Some(VisionSource::Auto),
                 keep_in_history: true,
                 ..BuiltinVision::default()
@@ -2892,7 +2923,6 @@ mod vision_credentials_tests {
         );
         moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
             s.builtin_vision = BuiltinVision {
-                enabled: true,
                 source: Some(VisionSource::Dedicated),
                 keep_in_history: true,
                 ..BuiltinVision::default()
@@ -2987,36 +3017,10 @@ mod vision_credentials_tests {
     }
 
     #[test]
-    fn disabled_master_switch_beats_colab_and_still_current_preserves_400_after_text_only() {
+    fn disabled_look_tool_beats_colab_and_still_current_preserves_400_after_text_only() {
         use moss_voice_server::vision::VisionFactory;
 
-        // 1) 总开关关闭时，即使 Colab 生效也必须返回 Disabled
-        let disabled = BuiltinVision {
-            enabled: false,
-            source: Some(VisionSource::Auto),
-            ..BuiltinVision::default()
-        };
-        let cache = DialogVisionProbeCache::default();
-        let target = resolve_target_from_endpoints(
-            &disabled,
-            Some((
-                "https://colab.example.test/v1".into(),
-                "qwen3-vl".into(),
-                "sk-colab".into(),
-            )),
-            |_| true,
-            Some("qwen3_vl_4b".into()),
-            &VisionSlotEndpoint::Unbound,
-            &VisionSlotEndpoint::Unbound,
-            &cache,
-        );
-        assert_eq!(
-            target,
-            EffectiveVisionTarget::Disabled,
-            "视觉总开关关闭时 Colab 不得绕过总开关"
-        );
-
-        // 2) 在途请求发现对话模型拒图写入 TextOnly 后，still_current() 仍返回 true（保留 400 而非误盖成 403），
+        // 1) 在途请求发现对话模型拒图写入 TextOnly 后，still_current() 仍返回 true（保留 400 而非误盖成 403），
         //    同时 ready() 立即变为 false 拦截后续拍照请求。
         let temp = tempfile::tempdir().unwrap();
         let host = std::sync::Arc::new(
@@ -3032,7 +3036,6 @@ mod vision_credentials_tests {
             SlotExtras::default(),
         );
         moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
-            s.builtin_vision.enabled = true;
             s.builtin_vision.source = Some(VisionSource::DialogLlm);
             Ok(())
         })
@@ -3055,32 +3058,35 @@ mod vision_credentials_tests {
             factory.still_current(session.generation),
             "在途刚写入 TextOnly 时 still_current 须保持 true，避免把 400 拒图覆盖成 403 vision_disabled"
         );
-        // 一旦用户关闭总开关，still_current 立即返回 false；且即使 Colab 开启，vision_status 的 colab_override.active 也必须为 false
+        // 2) 一旦用户关掉看图工具，still_current 立即返回 false；且即使 Colab 开启，vision_status 的 colab_override.active 也必须为 false
         {
             let db = builtin.host.db.lock().unwrap();
             db.set_secret(moss_voice::colab::COLAB_SECRET_NAME, "sk-colab-secret", 1.0)
                 .unwrap();
         }
         moss_voice::settings::update_voice(&temp.path().join("settings.json"), |s| {
-            s.builtin_vision.enabled = false;
             s.builtin_colab.enabled = true;
             s.builtin_colab.url = "https://colab.example.test/v1".into();
             s.builtin_colab.llm_model = "qwen-vl-colab".into();
             Ok(())
         })
         .unwrap();
+        builtin
+            .host
+            .api_service
+            .set_disabled_tools([moss_voice_server::CAMERA_LOOK_TOOL_NAME.to_owned()]);
         assert!(
             !factory.still_current(session.generation),
-            "关闭视觉总开关后 still_current 必须立即失效"
+            "关掉看图工具后 still_current 必须立即失效"
         );
         let status = builtin.vision_status();
         assert_eq!(
             status["ready"], false,
-            "关闭视觉总开关时 ready 须为 false：{status}"
+            "关掉看图工具时 ready 须为 false：{status}"
         );
         assert_eq!(
             status["colab_override"]["active"], false,
-            "关闭视觉总开关时 colab_override.active 不得为 true 误导前端显示接管中：{status}"
+            "关掉看图工具时 colab_override.active 不得为 true 误导前端显示接管中：{status}"
         );
     }
 }

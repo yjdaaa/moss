@@ -455,10 +455,10 @@ impl Turn {
             .await;
         let tool_executor = self.conversation.tools.clone();
         let host_look_check = self.host_look.clone();
-        let (mut tools, host_camera_enabled) = tokio::task::spawn_blocking(move || {
+        let (mut tools, look_disabled) = tokio::task::spawn_blocking(move || {
             let tools = tool_executor.tools();
-            let enabled = host_look_check.is_some_and(|hl| hl.any_host_camera_enabled());
-            (tools, enabled)
+            let disabled = host_look_check.map(|hl| hl.policy().tool_disabled);
+            (tools, disabled)
         })
         .await
         .unwrap_or_default();
@@ -473,25 +473,22 @@ impl Turn {
                     .cloned(),
             );
         }
-        // n235 零回归开关：lan_enabled/usb_enabled 全关时逐字保留原 device__self_camera_take_photo 与 CAMERA_TOOL_GUIDE；
-        // 开启任一主机摄像头开关后统一暴露固定枚举 camera_look_tool 并隐藏 device__self_camera_take_photo。
-        let unified_camera_active = host_camera_enabled
-            || tools
-                .iter()
-                .any(|tool| tool.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME);
-        if unified_camera_active {
-            if !tools
-                .iter()
-                .any(|tool| tool.name == crate::host_camera::CAMERA_LOOK_TOOL_NAME)
-            {
+        // 看图统一用 camera_look_tool（n252）：不管现在能不能看都交给大模型，由它按意思决定调不调用，
+        // 没有摄像头或看图模型时由工具说明原因。设备自己的拍照工具不再单独列出；用户关掉工具则两个都不给。
+        if let Some(disabled) = look_disabled {
+            tools.retain(|tool| {
+                tool.name != DEVICE_CAMERA_TOOL
+                    && tool.name != crate::host_camera::CAMERA_LOOK_TOOL_NAME
+            });
+            if !disabled {
                 tools.push(crate::host_camera::camera_look_tool_spec());
             }
-            tools.retain(|tool| tool.name != DEVICE_CAMERA_TOOL);
         }
-        let has_laser_workflow_tool = tools.iter().any(|tool| tool.name == "laser_workflow_tool");
-        let camera_guide_mode = if unified_camera_active {
+        let has_tool = |name: &str| tools.iter().any(|tool| tool.name == name);
+        let has_laser_workflow_tool = has_tool("laser_workflow_tool");
+        let camera_guide_mode = if has_tool(crate::host_camera::CAMERA_LOOK_TOOL_NAME) {
             CameraGuideMode::Unified
-        } else if tools.iter().any(|tool| tool.name == DEVICE_CAMERA_TOOL) {
+        } else if has_tool(DEVICE_CAMERA_TOOL) {
             CameraGuideMode::LegacyDevice
         } else {
             CameraGuideMode::None

@@ -73,9 +73,9 @@ pub const ONGOING_DIALOGUE_GUIDE: &str = "对话连贯约束：历史里已经�
 pub enum CameraGuideMode {
     /// 不附带摄像头指南。
     None,
-    /// 默认零回归态（`lan_enabled == false && usb_enabled == false` 且设备上报了摄像头）：逐字保留原 `CAMERA_TOOL_GUIDE`。
+    /// 没有接入统一看图的宿主、但设备上报了摄像头：附带 `CAMERA_TOOL_GUIDE`。
     LegacyDevice,
-    /// 开启任一主机摄像头开关（局域网或外置 USB）：附带统一 `camera_look_tool` 指南。
+    /// 桌面端默认：附带统一 `camera_look_tool` 指南。
     Unified,
 }
 

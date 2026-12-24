@@ -7,7 +7,7 @@
 //! - 绝不调用电脑内置摄像头或虚拟摄像头，仅允许用户显式选定的外置 USB 摄像头；
 //! - 主机摄像头图像全程纯内存，绝不落盘、绝不进 `ProcessTrace` 附件；
 //! - `camera_look_tool` 的 `trusted_read_only` 恒为 `false`，绝不转后台；
-//! - 当 `lan_enabled == false && usb_enabled == false` 时不暴露 `camera_look_tool`，保持零回归现状。
+//! - `camera_look_tool` 默认一直给大模型（n252）：能不能看、用哪个摄像头由执行时判断并说明原因；用户在内置工具里关掉它才隐藏。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +20,7 @@ use crate::conversation::{
 };
 use crate::tools::ToolHostResult;
 
-/// 统一语音看图工具名（开启局域网或外置 USB 摄像头后暴露给模型，替代 `device__self_camera_take_photo`）。
+/// 统一语音看图工具名（统一替代 `device__self_camera_take_photo`）。
 pub const CAMERA_LOOK_TOOL_NAME: &str = "camera_look_tool";
 
 /// 外置 USB 摄像头抓拍超时预算（5 秒，n235）。
@@ -139,7 +139,7 @@ impl HostCameraError {
         let label = kind.label_zh();
         match self {
             Self::Disabled => {
-                format!("{label}当前未开启，请在电脑 MOSS 语音中心的视觉理解设置里打开后再试。")
+                format!("{label}当前未开启，请在电脑 MOSS 的摄像头页面打开“允许小智用这个摄像头”后再试。")
             }
             Self::NotConfigured => match kind {
                 HostCameraKind::Lan => {
@@ -147,7 +147,7 @@ impl HostCameraError {
                         .to_owned()
                 }
                 HostCameraKind::Usb => {
-                    "还没有在电脑 MOSS 语音中心选定外置 USB 摄像头，请先选定一台外置 USB 摄像头后再试（不会调用电脑内置摄像头）。"
+                    "还没有选定外置 USB 摄像头，请先在电脑 MOSS 的摄像头页面选一台并允许小智使用（不会调用电脑内置摄像头）。"
                         .to_owned()
                 }
             },
@@ -161,11 +161,11 @@ impl HostCameraError {
                 }
             },
             Self::BuiltInForbidden => {
-                "禁止调用电脑内置或虚拟摄像头，请在电脑 MOSS 语音中心重新选择一台外置 USB 摄像头。"
+                "禁止调用电脑内置或虚拟摄像头，请在电脑 MOSS 的摄像头页面换成一台外置 USB 摄像头。"
                     .to_owned()
             }
             Self::PermissionDenied => {
-                "系统还没有给 MOSS 授权外置 USB 摄像头权限，请先在电脑 MOSS 语音中心点击测试拍一张完成授权。"
+                "系统还没有给 MOSS 授权外置 USB 摄像头权限，请先在电脑 MOSS 的摄像头页面重新打开“允许小智用这个摄像头”，并在系统弹窗里允许。"
                     .to_owned()
             }
             Self::Busy => format!("{label}当前正忙，请稍后再试。"),
@@ -195,6 +195,8 @@ pub struct HostCameraAvailability {
 /// 语音多源摄像头运行策略（由宿主从 `moss_voice::settings::BuiltinVoiceCameras` 实时投影）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VoiceCamerasPolicy {
+    /// 用户在「MOSS 内置工具」里关掉了看图工具：不给大模型，也不执行。
+    pub tool_disabled: bool,
     pub lan_enabled: bool,
     pub usb_enabled: bool,
     /// 用户显式选定的外置 USB 摄像头标识（留空表示未选定）。
@@ -209,10 +211,6 @@ pub struct VoiceCamerasPolicy {
 }
 
 impl VoiceCamerasPolicy {
-    pub fn any_host_camera_enabled(&self) -> bool {
-        self.lan_enabled || self.usb_enabled
-    }
-
     pub fn allows_device(&self, device_id: &str) -> bool {
         let mut has_non_empty = false;
         let target = device_id.trim();
@@ -306,9 +304,9 @@ pub fn camera_look_tool_spec() -> ToolSpec {
     }
 }
 
-/// 在原有 [`ToolExecutor`] 之外按开关条件暴露 [`CAMERA_LOOK_TOOL_NAME`]。
+/// 在原有 [`ToolExecutor`] 之外暴露 [`CAMERA_LOOK_TOOL_NAME`]。
 ///
-/// - 当 `lan_enabled == false && usb_enabled == false` 时不暴露 `camera_look_tool`（零回归）；
+/// - 只有用户在内置工具里关掉它（`tool_disabled`）时才不暴露；
 /// - `trusted_read_only("camera_look_tool")` 恒为 `false`，绝不转后台查询；
 /// - 执行必须经 `conversation/gate.rs` 结合当前设备 MCP、`CameraTurnLatch`、`SessionCameraSticky` 与会话撤权标记统一完成，
 ///   禁止经 `CameraTools::call` / `call_raw` 绕过门禁直接触发采集。
@@ -331,7 +329,7 @@ impl ToolExecutor for CameraTools {
             .into_iter()
             .filter(|tool| tool.name != CAMERA_LOOK_TOOL_NAME)
             .collect();
-        if (self.policy)().any_host_camera_enabled() {
+        if !(self.policy)().tool_disabled {
             list.push(camera_look_tool_spec());
         }
         list
@@ -402,22 +400,20 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
-    fn camera_tools_zero_regression_when_host_cameras_disabled_and_never_trusted_read_only() {
-        let lan_on = Arc::new(AtomicBool::new(false));
-        let lan_flag = lan_on.clone();
+    fn camera_look_tool_is_always_offered_until_user_disables_it_and_never_trusted_read_only() {
+        let disabled = Arc::new(AtomicBool::new(true));
+        let flag = disabled.clone();
         let policy: VoiceCamerasPolicyProvider = Arc::new(move || VoiceCamerasPolicy {
-            lan_enabled: lan_flag.load(Ordering::Acquire),
+            tool_disabled: flag.load(Ordering::Acquire),
             ..VoiceCamerasPolicy::default()
         });
         let tools = CameraTools::new(Arc::new(NoTools), policy);
 
-        assert!(
-            tools.tools().is_empty(),
-            "默认开关全关时不暴露 camera_look_tool"
-        );
+        assert!(tools.tools().is_empty(), "用户关掉工具后不给大模型");
         assert!(!tools.trusted_read_only(CAMERA_LOOK_TOOL_NAME));
 
-        lan_on.store(true, Ordering::Release);
+        // 没允许任何主机摄像头也要给：由工具说明为什么看不了
+        disabled.store(false, Ordering::Release);
         let list = tools.tools();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, CAMERA_LOOK_TOOL_NAME);

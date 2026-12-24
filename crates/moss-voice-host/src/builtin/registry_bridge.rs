@@ -112,13 +112,6 @@ impl VisionSlotEndpoint {
         }
     }
 
-    pub(super) fn invalid_reason(&self) -> Option<&str> {
-        match self {
-            Self::RegistryInvalid { reason } => Some(reason.as_str()),
-            Self::Unbound | Self::Ready(_) => None,
-        }
-    }
-
     pub(super) fn fingerprint_text(&self) -> String {
         match self {
             Self::Unbound => "unbound".into(),

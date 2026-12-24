@@ -170,22 +170,23 @@ await scenario("托盘监听还没注册完就离开：注册完成后立即注�
   assert.equal(await count(), baseline + 1);
 });
 
-// ── 视觉隐私开关 ────────────────────────────────────────────────
+// ── 视觉留图开关 ────────────────────────────────────────────────
 
-await scenario("视觉：刷新的旧响应晚到，不能把刚关掉的视觉改回开启", null, async ({ page, state }) => {
+await scenario("视觉：刷新的旧响应晚到，不能把刚关掉的留图改回开启", null, async ({ page, state }) => {
   await openGroup(page, "vision");
-  await page.locator("#voice-vision-enabled:checked").waitFor();
+  await page.locator("#voice-vision-keep-image").check();
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
   const release = gate(state, "visionStatus");
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await settle(page);
-  await page.locator("#voice-vision-enabled").uncheck();
+  await page.locator("#voice-vision-keep-image").uncheck();
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
   release();
   await settle(page);
-  assert.equal(await page.locator("#voice-vision-enabled").isChecked(), false, "旧响应不能改回开启");
-  assert.match(await page.locator("#voice-group-vision > .voice-group-h").innerText(), /未开启/);
-  assert.equal(state.vision.settings.enabled, false);
+  assert.equal(await page.locator("#voice-vision-keep-image").isChecked(), false, "旧响应不能改回开启");
+  assert.equal(state.vision.settings.keep_in_history, false);
 });
 
 // ── 切换核对 ────────────────────────────────────────────────────

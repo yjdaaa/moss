@@ -352,7 +352,7 @@ await scenario("上次用的独立改图模型已删除：进详情重选，不�
 
 const useCloudVision = (state) => { state.registry.slots.voice_vision = bind(state.registry, "p_custom", "fake-vision"); };
 
-await scenario("视觉：自动、本地、对话模型与供应商同在一张列表，一次点击就换，不动摄像头与开关", useCloudVision, async ({ page, state }) => {
+await scenario("视觉：自动、本地、对话模型与供应商同在一张列表，一次点击就换，不动摄像头与留图", useCloudVision, async ({ page, state }) => {
   await openGroup(page, "vision");
   const cfg = cfgOf(page, "voice_vision");
   await cfg.locator("[data-provider-list]").waitFor();
@@ -368,7 +368,8 @@ await scenario("视觉：自动、本地、对话模型与供应商同在一张�
     await cfg.locator(`[data-use-source="${key}"][aria-checked="true"]`).waitFor();
     assert.equal(await cfg.locator('[data-use-source][aria-checked="true"]').count(), 1, "同一时刻只有一个来源在用");
     const saved = state.visionSaves.at(-1);
-    assert.deepEqual([saved.enabled, saved.source, saved.local_model], [true, source, localModel]);
+    assert.deepEqual([saved.keep_in_history, saved.source, saved.local_model], [false, source, localModel]);
+    assert.equal("enabled" in saved, false, "视觉总开关已取消，不再提交");
   }
   assert.deepEqual(state.vision.settings.voice_cameras, { lan_enabled: true });
   // 没下载的本地视觉模型给下载入口，不能选
@@ -378,7 +379,7 @@ await scenario("视觉：自动、本地、对话模型与供应商同在一张�
   assert.equal(await missing.getByRole("button", { name: "去下载" }).count(), 1);
 });
 
-await scenario("视觉：切换失败后关掉视觉理解，旧重试作废，绝不重新开启", (state) => {
+await scenario("视觉：切换失败后别处改了留图和摄像头，旧重试不写入，不覆盖别处的改动", (state) => {
   useCloudVision(state);
   state.vision.saveFails = true;
 }, async ({ page, state }) => {
@@ -388,32 +389,15 @@ await scenario("视觉：切换失败后关掉视觉理解，旧重试作废，�
   await cfg.locator('[data-confirm-model-btn="true"]').click();
   const retry = cfg.locator("[data-retry-switch-btn]");
   await retry.waitFor();
-  // 别的窗口关掉了视觉、改了摄像头；这个页面还没刷新到
+  // 别的窗口改了留图和摄像头；这个页面还没刷新到
   state.vision.saveFails = false;
-  state.vision.settings = { ...state.vision.settings, enabled: false, voice_cameras: { lan_enabled: false } };
+  state.vision.settings = { ...state.vision.settings, keep_in_history: true, voice_cameras: { lan_enabled: false } };
   const before = state.visionSaves.length;
   await retry.click();
   await settle(page);
-  assert.equal(state.vision.settings.enabled, false, "旧重试不能重新开启视觉理解");
+  assert.equal(state.vision.settings.keep_in_history, true, "旧重试不能把留图改回去");
   assert.deepEqual(state.vision.settings.voice_cameras, { lan_enabled: false }, "也不能用旧摄像头设置覆盖");
   assert.equal(state.visionSaves.length, before);
-});
-
-await scenario("视觉：在本页关掉视觉理解后，旧失败提示和重试一起消失", (state) => {
-  useCloudVision(state);
-  state.vision.saveFails = true;
-}, async ({ page, state }) => {
-  await openGroup(page, "vision");
-  const cfg = cfgOf(page, "voice_vision");
-  await cfg.locator('[data-open-source="p_custom"]').click();
-  await cfg.locator('[data-confirm-model-btn="true"]').click();
-  await cfg.locator("[data-retry-switch-btn]").waitFor();
-  state.vision.saveFails = false;
-  await page.locator("#voice-vision-enabled").uncheck();
-  await page.locator("#voice-vision-save").click();
-  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
-  assert.equal(await cfg.locator("[data-retry-switch-btn]").count(), 0);
-  assert.equal(state.vision.settings.enabled, false);
 });
 
 await scenario("视觉：在本页改了留图后，旧失败提示和重试一起消失", (state) => {
@@ -433,16 +417,22 @@ await scenario("视觉：在本页改了留图后，旧失败提示和重试一�
   assert.equal(state.vision.settings.keep_in_history, true);
 });
 
-await scenario("视觉：没开启时也能先选好来源，但不会顺带开启", (state) => {
+await scenario("视觉：没有看图模型时说明原因；看图工具被关掉时不说正在用", (state) => {
   useCloudVision(state);
-  state.vision.settings.enabled = false;
+  state.vision.status = { ready: false, resolved_target: { kind: "unconfigured", reason: "no_vision_profile" }, unavailable_reason: "现在看不了图：还没有可用的看图模型" };
 }, async ({ page, state }) => {
   await openGroup(page, "vision");
-  const cfg = cfgOf(page, "voice_vision");
-  await cfg.locator('[data-use-source="p_custom"]').click();
-  await cfg.locator('[data-use-source="p_custom"][aria-checked="true"]').waitFor();
-  assert.deepEqual([state.vision.settings.enabled, state.vision.settings.source, state.vision.settings.local_model], [false, "dedicated", ""]);
-  assert.doesNotMatch(await cfg.innerText(), /正在用/);
+  const reason = page.locator("#voice-vision-unavailable");
+  await reason.filter({ hasText: "还没有可用的看图模型" }).waitFor();
+  assert.equal(await page.locator("#voice-vision-enabled").count(), 0, "不再有视觉总开关");
+  state.vision.status = { ready: false, resolved_target: { kind: "disabled" }, unavailable_reason: "看摄像头的工具已关闭" };
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await reason.filter({ hasText: "看摄像头的工具已关闭" }).waitFor();
+  assert.match(await page.locator("#voice-group-vision > .voice-group-h").innerText(), /看图工具已关闭/);
+  assert.doesNotMatch(await cfgOf(page, "voice_vision").innerText(), /正在用/);
+  state.vision.status = null;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await reason.waitFor({ state: "detached" });
 });
 
 await scenario("账本一变就刷新语音来源，不等 4 秒；后到的旧状态不能盖住新的", null, async ({ page, state }) => {
@@ -582,7 +572,7 @@ await scenario("切云端却没带齐核对字段：直接说明，不写入", (
   assert.equal(state.local.asr, true);
 });
 
-await scenario("视觉：新状态先到，409 的旧读取后到，不能把已关的开关打开", (state) => {
+await scenario("视觉：新状态先到，409 的旧读取后到，不能把已改的留图盖回去", (state) => {
   useCloudVision(state);
 }, async ({ page, state }) => {
   await openGroup(page, "vision");
@@ -598,13 +588,13 @@ await scenario("视觉：新状态先到，409 的旧读取后到，不能把已
   };
   await cfg.locator('[data-use-source="p_custom"]').click();
   await waitUntil(page, () => state.visionStatusCalls >= baseline + 2 && release);
-  state.vision.settings.enabled = false;
+  state.vision.settings.keep_in_history = true;
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("moss:ai-registry-changed")));
-  await page.waitForFunction(() => !document.querySelector("#voice-vision-enabled")?.checked);
+  await page.locator("#voice-vision-keep-image:checked").waitFor();
   const callsBeforeLate = state.visionStatusCalls;
   release();
   await page.waitForTimeout(350);
-  assert.equal(await page.locator("#voice-vision-enabled").isChecked(), false, "晚到的旧响应不能把视觉开关打开");
+  assert.equal(await page.locator("#voice-vision-keep-image").isChecked(), true, "晚到的旧响应不能把留图盖回去");
   assert.equal(state.visionSaves.length, 0);
   assert.ok(state.visionStatusCalls >= callsBeforeLate);
 });
@@ -835,13 +825,13 @@ await scenario("视觉：开头那次读取被账本刷新追上，正常点一�
   if (await failed.count()) assert.fail(`不应误报没切换：${await failed.innerText()}`);
   assert.equal(state.visionSaves.length, 1, "账本刷新追上开头那次读取时，正常点一次仍应写入且只写一次");
   assert.deepEqual(
-    [state.visionSaves[0].enabled, state.visionSaves[0].source, state.visionSaves[0].local_model],
-    [true, "dedicated", ""],
+    [state.visionSaves[0].source, state.visionSaves[0].local_model],
+    ["dedicated", ""],
   );
   assert.equal(await checked(cfg, "p_custom"), "true");
 });
 
-await scenario("视觉：开头那次读取期间开关被关掉，不写且页面显示为关", useCloudVision, async ({ page, state }) => {
+await scenario("视觉：开头那次读取期间留图在别处被改，不写且页面显示新值", useCloudVision, async ({ page, state }) => {
   await openGroup(page, "vision");
   const cfg = cfgOf(page, "voice_vision");
   await cfg.locator('[data-use-source="local:local"][aria-checked="true"]').waitFor();
@@ -850,16 +840,16 @@ await scenario("视觉：开头那次读取期间开关被关掉，不写且页�
   state.gates.visionStatus = new Promise((resolve) => { release = resolve; });
   await cfg.locator('[data-use-source="p_custom"]').click();
   await waitUntil(page, () => state.visionStatusCalls >= baseline + 1);
-  state.vision.settings.enabled = false;
+  state.vision.settings.keep_in_history = true;
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("moss:ai-registry-changed")));
-  await page.waitForFunction(() => document.querySelector("#voice-vision-enabled") && !document.querySelector("#voice-vision-enabled").checked);
+  await page.locator("#voice-vision-keep-image:checked").waitFor();
   release();
   const failed = cfg.locator('[data-switch-result="failed"]');
   await failed.waitFor();
-  assert.match(await failed.innerText(), /视觉理解刚在别处关闭/);
-  assert.equal(state.visionSaves.length, 0, "视觉理解已经关掉，不能再写入");
+  assert.match(await failed.innerText(), /留图设置刚在别处改过/);
+  assert.equal(state.visionSaves.length, 0, "留图刚在别处改过，不能再写入");
   await page.waitForTimeout(350);
-  assert.equal(await page.locator("#voice-vision-enabled").isChecked(), false, "旧的读取不能把开关显示回开");
+  assert.equal(await page.locator("#voice-vision-keep-image").isChecked(), true, "旧的读取不能把留图显示回去");
 });
 
 await scenario("不可用分支的旧读取不能盖住更新的来源", (state) => {

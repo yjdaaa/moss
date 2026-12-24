@@ -64,7 +64,7 @@ impl VisionFailKind {
                 "照片已传到 MOSS，摄像头正常；当前已有另一张照片正在处理，请稍后再试，不要让用户重启小智。"
             }
             Self::Disabled => {
-                "照片已传到 MOSS，摄像头正常；但电脑端 MOSS 视觉看图未开启，或当前对话模型已被判定不支持看图，请引导用户在电脑 MOSS 语音中心检查视觉模型配置，不要让用户重启小智。"
+                "照片已传到 MOSS，摄像头正常；但电脑端 MOSS 还没有可用的看图模型，或当前对话模型不支持看图，请引导用户在电脑 MOSS 语音中心的视觉理解里选一个看图模型，不要让用户重启小智。"
             }
             Self::Configuration => {
                 "照片已传到 MOSS，摄像头正常；但视觉模型配置无效，请引导用户在电脑 MOSS 语音中心检查视觉模型地址、模型名与密钥，不要让用户重启小智。"
@@ -184,7 +184,7 @@ fn record_vision_disabled_trace(shared: &Shared, device_id: &str) {
         "voice",
         &flow,
         "vision",
-        "设备拍照请 MOSS 看图失败：vision_disabled（视觉看图未开启或当前模型已被判定不支持看图）",
+        "设备拍照请 MOSS 看图失败：vision_disabled（没有可用的看图模型、当前模型不支持看图，或看图工具已关闭）",
         data,
     );
 }
@@ -195,8 +195,14 @@ pub struct VisionSession {
     pub provider: Arc<dyn VisionProvider>,
     pub generation: u64,
 }
+/// 看不了图、又说不出更具体原因时的说法。
+const VISION_UNAVAILABLE_ZH: &str = "现在看不了图：还没有可用的看图模型，请在电脑 MOSS 语音中心的视觉理解里选一个，或者把对话模型换成支持看图的。";
 pub trait VisionFactory: Send + Sync {
     fn ready(&self) -> bool;
+    /// 现在看不了图时要对用户说的话（原因和去哪里处理）；能看时返回 `None`。
+    fn unavailable_reason(&self) -> Option<String> {
+        (!self.ready()).then(|| VISION_UNAVAILABLE_ZH.to_owned())
+    }
     fn open(&self) -> Option<VisionSession>;
     fn still_current(&self, generation: u64) -> bool;
     /// 是否把这张照片留进该设备的对话上下文（2026-10-16，默认否）。
@@ -2098,10 +2104,7 @@ impl HostExplainError {
         match self {
             Self::Busy => format!("{label}画面已拿到，但当前已有另一张照片正在识别，请稍后再试。"),
             Self::Revoked => "当前设备授权已撤销，无法完成看图。".to_owned(),
-            Self::Disabled => {
-                "电脑端 MOSS 视觉看图未开启，或当前模型不支持看图，请先在电脑 MOSS 语音中心的视觉理解设置里开启并配置多模态视觉模型。"
-                    .to_owned()
-            }
+            Self::Disabled => VISION_UNAVAILABLE_ZH.to_owned(),
             Self::InvalidImage => format!("{label}传回的图像格式或尺寸不符合要求，请稍后再试。"),
             Self::Timeout => format!("{label}画面已拍到，但视觉模型响应超时，请稍后再试。"),
             Self::UnsupportedImage => format!(
@@ -2117,7 +2120,9 @@ impl HostExplainError {
             Self::Malformed(detail)
                 if detail.finish_reason == VisionFinishReason::ContentFilter =>
             {
-                format!("{label}画面已拍到，但视觉模型因内容审核未返回描述，请换个角度或说明想看的具体物体。")
+                format!(
+                    "{label}画面已拍到，但视觉模型因内容审核未返回描述，请换个角度或说明想看的具体物体。"
+                )
             }
             Self::Malformed(_) => {
                 format!("{label}画面已拍到，但视觉模型未返回可用描述，请稍后再试。")
@@ -2176,18 +2181,14 @@ impl HostLook {
         (self.capture.policy)()
     }
 
-    pub fn any_host_camera_enabled(&self) -> bool {
-        self.policy().any_host_camera_enabled()
-    }
-
-    pub async fn vision_ready(&self) -> bool {
+    /// 现在看不了图时要对用户说的原因；能看时返回 `None`。
+    async fn vision_unavailable_reason(&self) -> Option<String> {
         let Some(factory) = self.vision.clone() else {
-            return false;
+            return Some(VISION_UNAVAILABLE_ZH.to_owned());
         };
-        matches!(
-            tokio::task::spawn_blocking(move || factory.ready()).await,
-            Ok(true)
-        )
+        tokio::task::spawn_blocking(move || factory.unavailable_reason())
+            .await
+            .unwrap_or_else(|_| Some(VISION_UNAVAILABLE_ZH.to_owned()))
     }
 
     fn compute_availability_sync(
@@ -2205,13 +2206,13 @@ impl HostLook {
                 usb: false,
                 xiaozhi_reason,
                 lan_reason: Some(if policy.lan_enabled {
-                    "当前这台小智设备未被允许调用局域网摄像头，请在电脑 MOSS 语音中心的摄像头设置中放行"
+                    "当前这台小智设备未被允许调用局域网摄像头，请在电脑 MOSS 的摄像头页面“更多选项”里勾选它"
                         .to_owned()
                 } else {
                     "局域网摄像头未开启".to_owned()
                 }),
                 usb_reason: Some(if policy.usb_enabled {
-                    "当前这台小智设备未被允许调用外置 USB 摄像头，请在电脑 MOSS 语音中心的摄像头设置中放行"
+                    "当前这台小智设备未被允许调用外置 USB 摄像头，请在电脑 MOSS 的摄像头页面“更多选项”里勾选它"
                         .to_owned()
                 } else {
                     "外置 USB 摄像头未开启".to_owned()
@@ -2235,7 +2236,10 @@ impl HostLook {
         } else if !policy.usb_enabled {
             Some("外置 USB 摄像头未开启".to_owned())
         } else if !has_selected_usb {
-            Some("尚未在电脑 MOSS 语音中心选定外置 USB 摄像头（不会调用电脑内置摄像头）".to_owned())
+            Some(
+                "尚未在电脑 MOSS 的摄像头页面选定外置 USB 摄像头（不会调用电脑内置摄像头）"
+                    .to_owned(),
+            )
         } else {
             host.usb_reason.or_else(|| {
                 Some("选定的外置 USB 摄像头当前不可用（不会调用电脑内置摄像头）".to_owned())
@@ -2603,8 +2607,8 @@ impl HostLook {
 
     /// 统一执行一次 `camera_look_tool`（及开启主机摄像头后转导过来的 `device__self_camera_take_photo`）：
     /// 1) 检查单轮原子闩锁 [`crate::conversation::CameraTurnLatch`]（同轮拦截返回 `Reply`，避免吞掉并行首路的识别结果）；
-    /// 2) 当刻重算可用源集合 `A` 并运行纯函数 [`crate::conversation::resolve_camera_source`]；
-    /// 3) 采集前检查 `vision_factory.ready()` 与 `allowed_devices`；
+    /// 2) 没有能看图的模型时直接说明原因，不进入选源；
+    /// 3) 当刻重算可用源集合 `A` 并运行纯函数 [`crate::conversation::resolve_camera_source`]，再检查 `allowed_devices`；
     /// 4) 原子消费 `CameraTurnLatch`（失败不恢复），执行所选源采集与识图（主机采集带 RAII `cancel` 取消守卫）；
     /// 5) 仅用户显式点名且 `allow_record_sticky == true` 成功时写会话 `sticky`；不可用/询问/失败一律返回 `ToolOutcome::Speak`，绝不换源重试。
     #[allow(clippy::too_many_arguments)]
@@ -2693,6 +2697,11 @@ impl HostLook {
             raw_question.chars().take(MAX_QUESTION_CHARS).collect()
         };
 
+        // 先看有没有能看图的模型：没有就直接说原因，不问用哪个摄像头，也绝不开镜头。
+        if let Some(reason) = self.vision_unavailable_reason().await {
+            return ToolOutcome::Speak(reason);
+        }
+
         let xiaozhi_tool_original = device
             .and_then(|dev| dev.original("device__self_camera_take_photo"))
             .map(str::to_owned);
@@ -2730,19 +2739,11 @@ impl HostLook {
             ),
         };
 
-        // 采集前先查 vision_factory.ready()，视觉未开启或 TextOnly 直接返回，绝不触发开镜头。
-        if !self.vision_ready().await {
-            return ToolOutcome::Speak(
-                "电脑端 MOSS 视觉看图未开启，或当前模型不支持看图，请先在电脑 MOSS 语音中心的视觉理解设置里开启并配置多模态视觉模型。"
-                    .to_owned(),
-            );
-        }
-
         if let Some(kind) = HostCameraKind::from_camera_source(source)
             && !policy.allows_device(&context.device_id)
         {
             return ToolOutcome::Speak(format!(
-                "当前这台小智设备没有调用{}的权限，请在电脑 MOSS 语音中心的摄像头设置里放行这台设备。",
+                "当前这台小智设备没有调用{}的权限，请在电脑 MOSS 的摄像头页面“更多选项”里勾选这台设备。",
                 kind.label_zh()
             ));
         }
@@ -4043,6 +4044,7 @@ mod http_tests {
             fail_with: None,
         });
         let policy = crate::host_camera::VoiceCamerasPolicy {
+            tool_disabled: false,
             lan_enabled: true,
             usb_enabled: true,
             usb_device_id: "usb-secret-hw-id-999".into(),
@@ -4231,7 +4233,7 @@ mod http_tests {
             None,
         );
 
-        // 1) 视觉未就绪（ready == false）：绝不开镜头
+        // 1) 没有能看图的模型（ready == false）：说明原因，绝不开镜头
         let ctx_ok = crate::conversation::ToolContext {
             device_id: "dev-allowed".into(),
             session_id: "s1".into(),
@@ -4249,7 +4251,8 @@ mod http_tests {
             None,
         ));
         assert!(
-            matches!(out, crate::conversation::ToolOutcome::Speak(ref s) if s.contains("视觉看图未开启"))
+            matches!(out, crate::conversation::ToolOutcome::Speak(ref s) if s.contains("还没有可用的看图模型")),
+            "要说出看不了的原因：{out:?}"
         );
         assert_eq!(
             cam.captures.load(Ordering::SeqCst),
@@ -4257,7 +4260,7 @@ mod http_tests {
             "视觉未就绪绝不得触发采集"
         );
 
-        // 2) 开启视觉但设备不在 allowed_devices 白名单：直接 Speak 拒绝，0 采集
+        // 2) 有模型但设备不在 allowed_devices 白名单：直接 Speak 拒绝，0 采集
         factory.ready.store(true, Ordering::Release);
         let ctx_denied = crate::conversation::ToolContext {
             device_id: "dev-stranger".into(),

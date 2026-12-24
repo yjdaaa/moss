@@ -1129,6 +1129,7 @@ function App() {
                 <VoicePage
                   mcpStatus={mcpStatus}
                   approvalCount={approvalCount}
+                  onNavigate={navigateTo}
                 />
               </VoiceErrorBoundary>
             )}

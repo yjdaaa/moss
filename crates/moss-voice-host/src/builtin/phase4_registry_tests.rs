@@ -131,10 +131,10 @@ fn assertion_a11_vision_auth_tracker_a_b_a_monotonic_and_probe_cache_scope_isola
     // 启用视觉总开关（不改动旧云端凭据，允许在 registry_ref 下开关总开关）
     builtin
         .vision_save(&json!({
-            "settings": { "enabled": true, "source": "dedicated", "url": "", "model": "", "local_model": "", "keep_in_history": true },
+            "settings": { "source": "dedicated", "url": "", "model": "", "local_model": "", "keep_in_history": true },
             "key": { "action": "keep" },
         }))
-        .expect("开启视觉总开关应放行");
+        .expect("保存看图来源应放行");
 
     let factory = builtin.vision_factory();
     let s_a1 = factory.open().expect("A 态应可打开视觉会话");
@@ -410,12 +410,15 @@ fn voice_five_slots_precedence_colab_takeover_exit_and_vision_cloud_field_guard(
     builtin
         .vision_save(&json!({
             "api_key": "sk-legacy-hijack",
-            "settings": { "enabled": true, "source": "dedicated", "url": "https://other.example/v1", "model": "vl-hijack", "local_model": "" },
+            "settings": { "source": "dedicated", "url": "https://other.example/v1", "model": "vl-hijack", "local_model": "" },
             "key": { "action": "set", "value": "sk-legacy-hijack" },
         }))
         .expect("vision_save 应保留有效视觉开关与来源并忽略云端字段");
     let saved_vis = builtin.settings().builtin_vision;
-    assert!(saved_vis.enabled);
+    assert_eq!(
+        saved_vis.source,
+        Some(moss_voice::settings::VisionSource::Dedicated)
+    );
     assert_eq!(saved_vis.url, "https://preserved-vision.example/v1");
     assert_eq!(saved_vis.model, "preserved-vl");
     assert!(
@@ -838,7 +841,6 @@ fn fix1_auto_vision_invalid_registry_slot_fails_closed_without_dialog_fallback()
             speed: 1.0,
             prompt_text: String::new(),
         });
-        s.builtin_vision.enabled = true;
         s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Auto);
         s.builtin_vision.local_model.clear();
         Ok(())
@@ -920,19 +922,21 @@ fn fix1_auto_vision_invalid_registry_slot_fails_closed_without_dialog_fallback()
     assert_eq!(vst["resolved_target"]["kind"], "unconfigured");
     assert_eq!(vst["resolved_target"]["reason"], "registry_vision_invalid");
 
-    // 2) vision_save 在 Auto 模式下也必须拒绝保存（不得回退对话模型通过校验）
-    let save_err = builtin
+    // 2) 「自动」随时能选，但专用视觉失效时仍不得改用对话模型，并说得出原因
+    let saved = builtin
         .vision_save(&json!({
-            "settings": { "enabled": true, "source": "auto", "url": "", "model": "", "local_model": "" },
+            "settings": { "source": "auto", "url": "", "model": "", "local_model": "" },
             "key": { "action": "keep" },
         }))
-        .unwrap_err();
-    assert_eq!(save_err.status, 400);
-    assert!(
-        save_err.message.contains("拒绝静默回退") || save_err.message.contains("已失效"),
-        "unexpected error: {}",
-        save_err.message
+        .unwrap();
+    assert_eq!(saved["ready"], false);
+    assert_eq!(
+        saved["resolved_target"]["reason"],
+        "registry_vision_invalid"
     );
+    let spoken = moss_voice_server::vision::VisionFactory::unavailable_reason(&factory)
+        .expect("看不了图时必须有能说给用户听的原因");
+    assert!(spoken.contains("供应商可能已停用"), "{spoken}");
 
     // 3) vision_test 仅接受空输入，Auto 槽失效时同样拒绝回退到对话模型且对话桩收到 0 次请求；
     //    非空草稿输入直接 400 拒绝
@@ -945,7 +949,7 @@ fn fix1_auto_vision_invalid_registry_slot_fails_closed_without_dialog_fallback()
     );
     let draft_err = builtin
         .vision_test(Some(&json!({
-            "settings": { "enabled": true, "source": "auto", "url": "", "model": "", "local_model": "" },
+            "settings": { "source": "auto", "url": "", "model": "", "local_model": "" },
         })))
         .unwrap_err();
     assert_eq!(draft_err.status, 400);
@@ -1431,7 +1435,6 @@ fn fix6_unrelated_slot_write_preserves_vision_photos_and_zero_tts_prewarm() {
         s.builtin_ws_port = 0;
         s.builtin_http_port = 0;
         s.builtin_mqtt_enabled = false;
-        s.builtin_vision.enabled = true;
         s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
         s.builtin_vision.keep_in_history = true;
         Ok(())
@@ -1622,7 +1625,6 @@ fn fix7_and_fix8_real_e2e_a11_desktop_factory_running_server_and_reverse_leak() 
         s.builtin_http_port = 0;
         s.builtin_mqtt_enabled = false;
         s.builtin_local.read_only_shortcuts = false;
-        s.builtin_vision.enabled = true;
         s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
         s.builtin_vision.keep_in_history = true;
         Ok(())
@@ -1684,6 +1686,13 @@ fn fix7_and_fix8_real_e2e_a11_desktop_factory_running_server_and_reverse_leak() 
     let factory = builtin.vision_factory();
     let g_a1 = factory.open().expect("A 态 open 应成功").generation;
     assert!(factory.keep_in_history());
+    host.api_service
+        .set_disabled_tools([moss_voice_server::CAMERA_LOOK_TOOL_NAME.to_owned()]);
+    assert!(
+        !factory.keep_in_history() && factory.dialog_history_probe().is_none(),
+        "关掉看图工具后，已留在对话里的照片也不能再发给大模型"
+    );
+    host.api_service.set_disabled_tools([]);
 
     // 在切换前先放入一张有效照片，验证 sync 会立刻清空运行中 VisionPhotos
     photos.put(
@@ -3078,7 +3087,6 @@ fn unbound_slots_with_legacy_config_and_secrets_present_are_not_ready_and_zero_o
             prompt_text: String::new(),
             speed: 1.0,
         });
-        s.builtin_vision.enabled = true;
         s.builtin_vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
         s.builtin_vision.url = stub_base.clone();
         s.builtin_vision.model = "legacy-vl".into();

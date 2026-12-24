@@ -212,6 +212,7 @@
   font-size: var(--ob-text-caption);
   line-height: 1.55;
   color: var(--ob-ink-3);
+  overflow-wrap: anywhere;
 }
 .camera-mjpeg-panel,
 .camera-mjpeg-inner,
@@ -283,6 +284,46 @@
   width: 15px;
   height: 15px;
   margin: 0;
+}
+.camera-voice-access {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ob-line);
+}
+.camera-voice-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--ob-text-sub);
+  color: var(--ob-ink);
+  cursor: pointer;
+}
+.camera-voice-toggle input[type="checkbox"] {
+  flex: none;
+  accent-color: var(--ob-accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+.camera-voice-order {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--ob-text-sub);
+  color: var(--ob-ink-2);
+}
+.camera-voice-order li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.camera-voice-order li > span {
+  flex: 1;
 }
 .camera-sidebar .camera-device-list,
 .camera-sidebar .camera-empty-devices {

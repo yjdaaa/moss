@@ -58,7 +58,6 @@ fn legacy_voice_projection_matches_real_moss_voice_settings_structs() {
     models.sync_all();
 
     let mut vision = BuiltinVision {
-        enabled: true,
         profiles: vec![VisionCloudProfile {
             id: "vis_1".into(),
             name: "视觉专线".into(),

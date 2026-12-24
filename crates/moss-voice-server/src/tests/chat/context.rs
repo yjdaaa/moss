@@ -1534,7 +1534,7 @@ async fn half_open_nv19_retrieval_does_not_burn_nv10_summary_llm_on_disconnect()
 }
 
 #[tokio::test]
-async fn n235_camera_zero_regression_unified_prefix_cache_latch_sticky_and_sim_guard() {
+async fn n235_n252_camera_always_offered_reason_spoken_latch_sticky_and_sim_guard() {
     use crate::conversation::{
         CAMERA_TOOL_GUIDE, CameraDefaultSource, CameraSource, DeviceTools, SessionCameraSticky,
         TurnEvent, TurnInput, UNIFIED_CAMERA_TOOL_GUIDE, spawn_turn_with_camera,
@@ -1793,46 +1793,80 @@ async fn n235_camera_zero_regression_unified_prefix_cache_latch_sticky_and_sim_g
         delay_ms: 0,
     };
 
-    // 1) 零回归：lan_enabled == false && usb_enabled == false 时仍暴露 device__self_camera_take_photo 与原 CAMERA_TOOL_GUIDE
-    let llm_legacy = Arc::new(CapturingLlm::default());
-    let (dev1, _) = make_device();
+    // 1) 没允许任何主机摄像头：照样给统一看图工具，没点名时直接用小智自带的
+    let llm_default = Arc::new(CapturingLlm {
+        rounds: Mutex::new(VecDeque::from([
+            call_round(vec![ToolCall::new(
+                "d1",
+                CAMERA_LOOK_TOOL_NAME,
+                r#"{"source":"auto","question":"这是什么牌子"}"#,
+            )]),
+            say(&["是一个杯子。"]),
+        ])),
+        ..CapturingLlm::default()
+    });
+    let (dev1, xz1) = make_device();
     run_turn(
-        make_conv(llm_legacy.clone()),
+        make_conv(llm_default.clone()),
         dev1,
-        "看看前面",
+        "我手里这个是啥牌子",
         false,
         Arc::new(SessionCameraSticky::new()),
     )
     .await;
+    assert_eq!(xz1.load(Ordering::SeqCst), 1);
     {
-        let seen = llm_legacy.seen.lock().unwrap();
+        let seen = llm_default.seen.lock().unwrap();
         let sys = seen[0].0[0].content.as_deref().unwrap();
-        assert!(sys.contains(CAMERA_TOOL_GUIDE));
-        assert!(!sys.contains(UNIFIED_CAMERA_TOOL_GUIDE));
-        assert!(
-            seen[0]
-                .1
-                .iter()
-                .any(|t| t == "device__self_camera_take_photo")
+        assert!(sys.contains(UNIFIED_CAMERA_TOOL_GUIDE));
+        assert!(!sys.contains(CAMERA_TOOL_GUIDE));
+        assert_eq!(
+            seen[0].1,
+            vec![CAMERA_LOOK_TOOL_NAME, "end_conversation"],
+            "只给一个看图工具，设备自己的拍照工具不重复列出"
         );
-        assert!(!seen[0].1.iter().any(|t| t == CAMERA_LOOK_TOOL_NAME));
     }
 
-    // 1b) 开关全关时模型若凭历史幻觉调用 camera_look_tool，gate 必须直接返回 Reply 拒绝且零采集
-    let llm_hallucinated = Arc::new(CapturingLlm {
-        rounds: Mutex::new(VecDeque::from([
-            call_round(vec![ToolCall::new(
-                "h1",
-                CAMERA_LOOK_TOOL_NAME,
-                r#"{"source":"usb","question":"看看木板"}"#,
-            )]),
-            say(&["好的，需要先开启多源摄像头开关。"]),
-        ])),
-        ..CapturingLlm::default()
-    });
+    // 1a) 没有看图模型：不拍照，直接把原因说给用户听
+    vision_factory.0.store(false, Ordering::Release);
+    let look_once = || {
+        Arc::new(CapturingLlm {
+            rounds: Mutex::new(VecDeque::from([
+                call_round(vec![ToolCall::new(
+                    "h1",
+                    CAMERA_LOOK_TOOL_NAME,
+                    r#"{"source":"usb","question":"看看木板"}"#,
+                )]),
+                say(&["看图工具关着呢。"]),
+            ])),
+            ..CapturingLlm::default()
+        })
+    };
+    let (dev_n, xz_n) = make_device();
+    let spoken_n = run_turn(
+        make_conv(look_once()),
+        dev_n,
+        "看看摄像头画面",
+        false,
+        Arc::new(SessionCameraSticky::new()),
+    )
+    .await;
+    assert_eq!(xz_n.load(Ordering::SeqCst), 0);
+    assert!(
+        spoken_n.iter().any(|s| s.contains("还没有可用的看图模型")),
+        "{spoken_n:?}"
+    );
+    vision_factory.0.store(true, Ordering::Release);
+
+    // 1b) 用户在内置工具里关掉看图：两个拍照工具都不给；模型凭历史还在叫也直接拒绝、零采集
+    *policy_slot.lock().unwrap() = VoiceCamerasPolicy {
+        tool_disabled: true,
+        ..VoiceCamerasPolicy::default()
+    };
+    let llm_off = look_once();
     let (dev_h, xz_h) = make_device();
-    let spoken_h = run_turn(
-        make_conv(llm_hallucinated.clone()),
+    run_turn(
+        make_conv(llm_off.clone()),
         dev_h,
         "看看木板",
         false,
@@ -1843,22 +1877,24 @@ async fn n235_camera_zero_regression_unified_prefix_cache_latch_sticky_and_sim_g
     assert_eq!(host_cam.lan_calls.load(Ordering::SeqCst), 0);
     assert_eq!(xz_h.load(Ordering::SeqCst), 0);
     {
-        let seen = llm_hallucinated.seen.lock().unwrap();
-        assert_eq!(seen.len(), 2, "开关关闭时拦截应返回 Reply 进入第二轮");
+        let seen = llm_off.seen.lock().unwrap();
+        assert_eq!(
+            seen[0].1,
+            vec!["end_conversation"],
+            "关掉后不给任何拍照工具"
+        );
+        let sys = seen[0].0[0].content.as_deref().unwrap();
+        assert!(!sys.contains(UNIFIED_CAMERA_TOOL_GUIDE) && !sys.contains(CAMERA_TOOL_GUIDE));
         assert!(
             seen[1].0.iter().any(|m| {
                 m.role == Role::Tool
                     && m.content
                         .as_deref()
-                        .is_some_and(|c| c.contains("多源摄像头功能未开启"))
+                        .is_some_and(|c| c.contains("看摄像头的工具已关闭"))
             }),
-            "工具结果应包含未开启拒绝文案"
+            "工具结果应说明已关闭"
         );
     }
-    assert!(
-        spoken_h.iter().any(|s| s.contains("开启多源摄像头开关")),
-        "{spoken_h:?}"
-    );
 
     // 2) 开启 USB + LAN：暴露固定枚举 camera_look_tool、过滤 device__self_camera_take_photo、固定静态前缀
     *policy_slot.lock().unwrap() = VoiceCamerasPolicy {
@@ -2095,7 +2131,7 @@ async fn n235_camera_zero_regression_unified_prefix_cache_latch_sticky_and_sim_g
     );
     host_cam.fail_usb.store(false, Ordering::Release);
 
-    // 5) 模拟轮次：拦 usb/lan/auto（0 采集），放行显式 source == "xiaozhi"
+    // 5) 模拟轮次：拦 usb/lan（0 采集）；没点名时固定用小智自带的，不落到主机摄像头
     let llm_sim = Arc::new(CapturingLlm {
         rounds: Mutex::new(VecDeque::from([
             call_round(vec![
@@ -2107,7 +2143,7 @@ async fn n235_camera_zero_regression_unified_prefix_cache_latch_sticky_and_sim_g
                 ToolCall::new(
                     "s2",
                     CAMERA_LOOK_TOOL_NAME,
-                    r#"{"source":"xiaozhi","question":"看前面"}"#,
+                    r#"{"source":"auto","question":"看前面"}"#,
                 ),
             ]),
             say(&["模拟轮只用了小智自带摄像头。"]),
@@ -2132,6 +2168,6 @@ async fn n235_camera_zero_regression_unified_prefix_cache_latch_sticky_and_sim_g
     assert_eq!(
         xz6.load(Ordering::SeqCst),
         1,
-        "模拟轮次显式 source == xiaozhi 必须放行"
+        "模拟轮次没点名时必须用小智自带摄像头"
     );
 }

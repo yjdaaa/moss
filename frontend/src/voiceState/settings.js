@@ -354,18 +354,6 @@ export const VOICE_CAMERA_DEFAULT_OPTIONS = Object.freeze([
 
 const VALID_VOICE_CAMERA_SOURCES = new Set(VOICE_CAMERA_SOURCES);
 const VALID_VOICE_CAMERA_DEFAULTS = new Set(["ask", ...VOICE_CAMERA_SOURCES]);
-export const MAX_VOICE_CAMERA_ALLOWED_DEVICES = 32;
-
-export const VOICE_CAMERA_DEFAULTS = Object.freeze({
-  lan_enabled: false,
-  usb_enabled: false,
-  usb_device_id: "",
-  usb_device_name: "",
-  default_source: "ask",
-  auto_fallback_unavailable: false,
-  priority_order: [...VOICE_CAMERA_SOURCES],
-  allowed_devices: "",
-});
 
 /** 归一化 `default_source` 枚举（对齐 Rust `VoiceCameraDefault`）。 */
 export function normalizeVoiceCameraDefault(raw) {
@@ -399,39 +387,6 @@ export function moveVoiceCameraPriority(order, index, delta) {
   return next;
 }
 
-/** 解析允许调用主机摄像头的小智设备白名单（支持数组或逗号/换行分隔文本；去空、去重，不静默截断，超限时由校验函数报错）。 */
-export function parseVoiceCameraAllowedDevices(raw) {
-  const tokens = Array.isArray(raw)
-    ? raw.map((item) => String(item ?? ""))
-    : String(raw ?? "").split(/[,，\r\n]+/);
-  const out = [];
-  const seen = new Set();
-  for (const item of tokens) {
-    const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-  }
-  return out;
-}
-
-/** 校验多源摄像头表单的设备白名单（超过上限 32 台或含控制字符时返回明确中文错误，不静默截断）。 */
-export function voiceCameraAllowedDevicesError(raw) {
-  const list = parseVoiceCameraAllowedDevices(raw);
-  if (list.length > MAX_VOICE_CAMERA_ALLOWED_DEVICES) {
-    return `允许调用摄像头的小智设备白名单最多填写 ${MAX_VOICE_CAMERA_ALLOWED_DEVICES} 台（当前已填 ${list.length} 台），请精简后再保存`;
-  }
-  for (const item of list) {
-    if (item.length > 128 || [...item].some((ch) => {
-      const code = ch.charCodeAt(0);
-      return code < 32 || code === 127;
-    })) {
-      return "允许调用摄像头的设备编号格式无效或过长";
-    }
-  }
-  return "";
-}
-
 /** 从 `vision_status` 响应中安全提取 `voice_cameras` 配置对象（缺省返回空对象）。 */
 export function extractVoiceCamerasConfig(visionStatus) {
   const fromSettings = visionStatus?.settings?.voice_cameras;
@@ -461,7 +416,6 @@ export function extractVoiceCameraStatus(visionStatus) {
 /** 将后端 `BuiltinVoiceCameras` 转为受控表单状态。 */
 export function voiceCamerasForm(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
-  const allowedList = parseVoiceCameraAllowedDevices(src.allowed_devices);
   return {
     lan_enabled: Boolean(src.lan_enabled),
     usb_enabled: Boolean(src.usb_enabled),
@@ -470,30 +424,8 @@ export function voiceCamerasForm(raw) {
     default_source: normalizeVoiceCameraDefault(src.default_source),
     auto_fallback_unavailable: Boolean(src.auto_fallback_unavailable),
     priority_order: normalizeVoiceCameraPriority(src.priority_order),
-    allowed_devices: typeof src.allowed_devices === "string" ? src.allowed_devices : allowedList.join(", "),
+    allowed_devices: Array.isArray(src.allowed_devices) ? src.allowed_devices : [],
   };
-}
-
-/** 将表单状态转为严格对齐 Rust `BuiltinVoiceCameras` 的保存载荷。 */
-export function voiceCamerasPayload(form) {
-  const src = form && typeof form === "object" ? form : {};
-  const autoFallback = Boolean(src.auto_fallback_unavailable);
-  return {
-    lan_enabled: Boolean(src.lan_enabled),
-    usb_enabled: Boolean(src.usb_enabled),
-    usb_device_id: String(src.usb_device_id || "").trim(),
-    usb_device_name: String(src.usb_device_name || "").trim(),
-    default_source: normalizeVoiceCameraDefault(src.default_source),
-    auto_fallback_unavailable: autoFallback,
-    priority_order: autoFallback ? normalizeVoiceCameraPriority(src.priority_order) : [],
-    allowed_devices: parseVoiceCameraAllowedDevices(src.allowed_devices),
-  };
-}
-
-/** 比较两份多源摄像头表单是否有实际保存差异。 */
-export function voiceCamerasDirty(savedForm, draftForm) {
-  if (!savedForm || !draftForm) return false;
-  return JSON.stringify(voiceCamerasPayload(savedForm)) !== JSON.stringify(voiceCamerasPayload(draftForm));
 }
 
 /**
@@ -524,6 +456,27 @@ export function partitionExternalUsbDevices(devices) {
   return { external, excluded };
 }
 
+/** 比较两处报的摄像头名字；Windows 网页侧会在末尾多带 `(厂商号:产品号)`。 */
+export function sameCameraName(a, b) {
+  const plain = (name) => String(name || "").replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)\s*$/i, "").trim().toLowerCase();
+  return plain(a) !== "" && plain(a) === plain(b);
+}
+
+/**
+ * 预览用的是网页侧的设备编号，后台抓拍用的是系统编号，两者只能按名字对应。
+ * 返回 `{ device, reason }`：只有唯一对得上（或名字未知但只插了一台外置 USB）才给 `device`；
+ * `builtin` 表示选的是内置 / 虚拟摄像头，`unsure` 表示要让用户自己选。
+ */
+export function matchVoiceUsbCamera(devices, label) {
+  const { external, excluded } = partitionExternalUsbDevices(devices);
+  const matched = external.filter((item) => sameCameraName(item.name, label));
+  const blocked = excluded.some((item) => sameCameraName(item.name, label));
+  if (matched.length === 1 && !blocked) return { device: matched[0], reason: "" };
+  if (matched.length === 0 && blocked) return { device: null, reason: "builtin" };
+  if (!label && external.length === 1) return { device: external[0], reason: "" };
+  return { device: null, reason: "unsure" };
+}
+
 /** 系统摄像头权限状态的中文提示与引导。 */
 export function voiceCameraPermissionView(permission) {
   switch (String(permission || "").trim()) {
@@ -533,13 +486,13 @@ export function voiceCameraPermissionView(permission) {
       return {
         tone: "warn",
         text: "尚未授予系统摄像头权限",
-        guide: "语音调用绝不主动弹系统授权框；请点「授权并测试拍一张」，在系统弹窗中允许访问。",
+        guide: "请在系统弹窗里允许 MOSS 使用摄像头。",
       };
     case "denied":
       return {
         tone: "bad",
         text: "系统摄像头权限已被拒绝",
-        guide: "请到系统隐私设置中允许 MOSS 访问摄像头（macOS：系统设置 › 隐私与安全性 › 摄像头；Windows：设置 › 隐私和安全性 › 摄像头），完成后再点刷新。",
+        guide: "请到系统隐私设置中允许 MOSS 访问摄像头（macOS：系统设置 › 隐私与安全性 › 摄像头；Windows：设置 › 隐私和安全性 › 摄像头），再重新打开开关。",
       };
     case "restricted":
       return {
@@ -556,28 +509,6 @@ export function voiceCameraPermissionView(permission) {
     default:
       return { tone: "off", text: "", guide: "" };
   }
-}
-
-/** 局域网 MJPEG 摄像头当前就绪状态展示。 */
-export function voiceCameraLanStatusView(lanStatus) {
-  if (!lanStatus || typeof lanStatus !== "object") {
-    return { tone: "off", text: "未读取状态", detail: "" };
-  }
-  if (!lanStatus.configured) {
-    return {
-      tone: "off",
-      text: "未配置",
-      detail: "请先在左侧「摄像头 → 局域网视频」填写并保存 MJPEG 视频流地址。",
-    };
-  }
-  if (lanStatus.ready) {
-    return { tone: "ok", text: "已就绪", detail: "" };
-  }
-  return {
-    tone: "warn",
-    text: "暂不可用",
-    detail: String(lanStatus.reason || "局域网摄像头当前不可用，请检查地址与局域网连接。"),
-  };
 }
 
 /** 将 `vision_status.last_host_frame` 格式化为直白单行回显文案；无合法来源时返回空串。 */

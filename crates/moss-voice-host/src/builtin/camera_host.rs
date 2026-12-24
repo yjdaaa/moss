@@ -47,7 +47,6 @@ struct CachedDeviceList {
 #[derive(Clone)]
 struct CachedVisionPolicy {
     file_stamp: Option<(Option<SystemTime>, u64)>,
-    vision_enabled: bool,
     voice_cameras: BuiltinVoiceCameras,
 }
 
@@ -92,9 +91,9 @@ pub(super) struct HostCameraRuntime {
     pub(super) shutdown_cancel: Arc<AtomicBool>,
     /// 外置 USB 摄像头单飞互斥锁（必须 `try_lock`，忙即刻返回 `Busy`）。
     pub(super) usb_capture_lock: Arc<Mutex<()>>,
-    /// 摄像头授权配置代次（每次 `vision_save` 变更 `enabled`/`voice_cameras` 递增，阻断抓拍途中改设置后的陈旧帧提交）。
+    /// 摄像头授权配置代次（每次 `vision_save` 变更 `voice_cameras` 递增，阻断抓拍途中改设置后的陈旧帧提交）。
     config_epoch: Arc<AtomicU64>,
-    /// 内存缓存的 `(vision_enabled, voice_cameras)` 快照（避免 `CameraTools::tools()` 在异步线程每轮同步读盘解析整份 `settings.json`）。
+    /// 内存缓存的 `voice_cameras` 快照（避免 `CameraTools::tools()` 在异步线程每轮同步读盘解析整份 `settings.json`）。
     policy_cache: Arc<Mutex<Option<CachedVisionPolicy>>>,
     /// `availability` 用的 2 秒只读设备列表缓存（`voice_camera_devices` / `capture` 不复用旧缓存）。
     device_cache: Arc<Mutex<Option<CachedDeviceList>>>,
@@ -142,33 +141,31 @@ impl HostCameraRuntime {
         if let Ok(mut slot) = self.policy_cache.lock() {
             *slot = Some(CachedVisionPolicy {
                 file_stamp: stamp,
-                vision_enabled: vision.enabled,
                 voice_cameras: vision.voice_cameras.clone(),
             });
         }
     }
 
-    /// 读取最新 `(vision_enabled, voice_cameras)`：优先命中内存缓存，仅在缓存未初始化或文件 `mtime/len` 变化时重载。
+    /// 读取最新 `voice_cameras`：优先命中内存缓存，仅在缓存未初始化或文件 `mtime/len` 变化时重载。
     pub(super) fn cached_vision_camera_settings(
         &self,
         settings_file: &std::path::Path,
-    ) -> (bool, BuiltinVoiceCameras) {
+    ) -> BuiltinVoiceCameras {
         let current_stamp = settings_file_stamp(settings_file);
         if let Ok(guard) = self.policy_cache.lock()
             && let Some(cached) = guard.as_ref()
             && cached.file_stamp == current_stamp
         {
-            return (cached.vision_enabled, cached.voice_cameras.clone());
+            return cached.voice_cameras.clone();
         }
         let vision = moss_voice::settings::load(settings_file).builtin_vision;
         if let Ok(mut guard) = self.policy_cache.lock() {
             *guard = Some(CachedVisionPolicy {
                 file_stamp: current_stamp,
-                vision_enabled: vision.enabled,
                 voice_cameras: vision.voice_cameras.clone(),
             });
         }
-        (vision.enabled, vision.voice_cameras)
+        vision.voice_cameras
     }
 
     pub(super) fn clear_last_capture(&self) {
@@ -257,15 +254,14 @@ pub(super) fn project_voice_camera_default(def: VoiceCameraDefault) -> CameraDef
 }
 
 /// 将持久化配置 `BuiltinVoiceCameras` 投影为 `moss-voice-server` 运行策略；
-/// 同时联动视觉总开关 `vision_enabled` 与 `mcp_disabled_tools` 中的 `camera_look_tool` 开关
-/// （任一关闭时均等效关闭主机摄像头暴露与调用，保证总开关关着时工具列表与提示词零变化）。
+/// `mcp_disabled_tools` 里关掉 `camera_look_tool` 时等效关闭全部看图（工具不暴露，主机摄像头也不可用）。
 pub(super) fn project_voice_cameras_policy(
     cfg: &BuiltinVoiceCameras,
-    vision_enabled: bool,
     camera_tool_disabled: bool,
 ) -> VoiceCamerasPolicy {
-    if !vision_enabled || camera_tool_disabled {
+    if camera_tool_disabled {
         return VoiceCamerasPolicy {
+            tool_disabled: true,
             lan_enabled: false,
             usb_enabled: false,
             usb_device_id: String::new(),
@@ -277,6 +273,7 @@ pub(super) fn project_voice_cameras_policy(
         };
     }
     VoiceCamerasPolicy {
+        tool_disabled: false,
         lan_enabled: cfg.lan_enabled,
         usb_enabled: cfg.usb_enabled,
         usb_device_id: cfg.usb_device_id.trim().to_owned(),
@@ -696,7 +693,7 @@ impl HostCameraSource for DesktopCameraHost {
             (
                 false,
                 Some(
-                    "尚未在电脑 MOSS 语音中心选定外置 USB 摄像头（不会调用电脑内置摄像头）"
+                    "尚未在电脑 MOSS 的摄像头页面选定外置 USB 摄像头（不会调用电脑内置摄像头）"
                         .to_owned(),
                 ),
             )
@@ -911,8 +908,8 @@ impl BuiltinVoice {
         let runtime = self.camera_runtime.clone();
         Arc::new(move || {
             let disabled = api.tool_disabled(CAMERA_LOOK_TOOL_NAME);
-            let (vision_enabled, cfg) = runtime.cached_vision_camera_settings(&settings_file);
-            project_voice_cameras_policy(&cfg, vision_enabled, disabled)
+            let cfg = runtime.cached_vision_camera_settings(&settings_file);
+            project_voice_cameras_policy(&cfg, disabled)
         })
     }
 
@@ -1419,6 +1416,48 @@ mod camera_host_tests {
         );
     }
 
+    /// 摄像头页只提交改动的那几项：留图、来源和其他摄像头设置都不动；
+    /// 看图模型不可用时也能开关摄像头，用户问到时由语音说明原因。
+    #[test]
+    fn camera_only_save_touches_nothing_else_and_can_always_revoke() {
+        let (_temp, _host, builtin) = test_host_and_builtin();
+        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+            let vision = &mut s.builtin_vision;
+            vision.source = Some(moss_voice::settings::VisionSource::Dedicated);
+            vision.keep_in_history = true;
+            vision.voice_cameras.lan_enabled = true;
+            vision.voice_cameras.allowed_devices = vec!["dev-a".into()];
+            Ok(())
+        })
+        .unwrap();
+
+        // 专用云端视觉没绑定供应商，看图模型不可用；关掉摄像头仍然要成功
+        builtin
+            .vision_save(&json!({"voice_cameras": {"lan_enabled": false}}))
+            .expect("模型不可用也要能关掉摄像头");
+        let after = builtin.settings().builtin_vision;
+        assert!(!after.voice_cameras.lan_enabled);
+        assert!(after.keep_in_history);
+        assert_eq!(
+            after.source,
+            Some(moss_voice::settings::VisionSource::Dedicated)
+        );
+        assert_eq!(after.voice_cameras.allowed_devices, vec!["dev-a"]);
+
+        // 夹带别的字段，或开启没选设备的 USB，一律不写
+        let before = std::fs::read(builtin.settings_file()).unwrap();
+        for bad in [
+            json!({"voice_cameras": {}, "keep_in_history": true}),
+            json!({"voice_cameras": {"url": "x"}}),
+            json!({"voice_cameras": null}),
+            json!({"voice_cameras": {"usb_enabled": true}}),
+        ] {
+            let err = builtin.vision_save(&bad).unwrap_err();
+            assert_eq!(err.code, "vision_invalid", "{bad}");
+        }
+        assert_eq!(std::fs::read(builtin.settings_file()).unwrap(), before);
+    }
+
     #[test]
     fn voice_cameras_save_validation_and_tool_disabled_linkage() {
         let (_temp, host, builtin) = test_host_and_builtin();
@@ -1498,31 +1537,11 @@ mod camera_host_tests {
         .unwrap_err();
         assert_eq!(err_many.code, "vision_invalid");
 
-        // 4. CameraTools 接入 base_tool_executor：视觉总开关关闭时零暴露；开启视觉与局域网后暴露；禁用工具后隐藏
+        // 4. CameraTools 接入 base_tool_executor：没有主机摄像头也一直给大模型；用户关掉工具后隐藏
         let exec = builtin.base_tool_executor().unwrap();
         assert!(
-            !exec.tools().iter().any(|t| t.name == CAMERA_LOOK_TOOL_NAME),
-            "默认开关关闭时不暴露 camera_look_tool"
-        );
-        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
-            s.builtin_vision.enabled = false;
-            s.builtin_vision.voice_cameras.lan_enabled = true;
-            Ok(())
-        })
-        .unwrap();
-        assert!(
-            !exec.tools().iter().any(|t| t.name == CAMERA_LOOK_TOOL_NAME),
-            "视觉总开关关闭时即使 lan_enabled=true 也绝不暴露 camera_look_tool"
-        );
-        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
-            s.builtin_vision.enabled = true;
-            s.builtin_vision.voice_cameras.lan_enabled = true;
-            Ok(())
-        })
-        .unwrap();
-        assert!(
             exec.tools().iter().any(|t| t.name == CAMERA_LOOK_TOOL_NAME),
-            "视觉总开关与局域网摄像头同时开启后应暴露 camera_look_tool"
+            "没允许任何主机摄像头时也要给看图工具，由它说明原因"
         );
         host.api_service
             .set_disabled_tools([CAMERA_LOOK_TOOL_NAME.to_owned()]);
@@ -1626,7 +1645,6 @@ mod camera_host_tests {
         builtin
             .vision_save(&json!({
                 "settings": {
-                    "enabled": false,
                     "source": "auto",
                     "url": "",
                     "model": "",
@@ -1652,7 +1670,6 @@ mod camera_host_tests {
         let preserved = builtin
             .vision_save(&json!({
                 "settings": {
-                    "enabled": false,
                     "source": "auto",
                     "url": "",
                     "model": "",
@@ -1695,7 +1712,6 @@ mod camera_host_tests {
         let after_disable = builtin
             .vision_save(&json!({
                 "settings": {
-                    "enabled": false,
                     "source": "auto",
                     "url": "",
                     "model": "",
@@ -1733,7 +1749,6 @@ mod camera_host_tests {
 
         let gen_before = builtin.vision_auth_tracker.current_generation_for(
             super::super::vision::VisionAuthFingerprint {
-                enabled: false,
                 keep_in_history: false,
                 source_mode: "auto",
                 active_kind: "inactive",
@@ -1749,7 +1764,6 @@ mod camera_host_tests {
         let saved = builtin
             .vision_save(&json!({
                 "settings": {
-                    "enabled": false,
                     "source": "auto",
                     "url": "",
                     "model": "",
@@ -1779,7 +1793,6 @@ mod camera_host_tests {
 
         let gen_after = builtin.vision_auth_tracker.current_generation_for(
             super::super::vision::VisionAuthFingerprint {
-                enabled: false,
                 keep_in_history: false,
                 source_mode: "auto",
                 active_kind: "inactive",

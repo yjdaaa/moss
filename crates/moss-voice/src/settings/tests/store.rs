@@ -469,3 +469,52 @@ fn update_voice_and_root_writes_serialize_concurrent_subsection_writes_and_rejec
     assert!(err_save.contains("voice 分区格式已损坏"), "{err_save}");
     assert_eq!(std::fs::read(&bad_voice).unwrap(), original);
 }
+
+/// n252：看图不再有总开关。以前关着时允许过的主机摄像头不能因为升级自己恢复；开着的原样保留。
+#[test]
+fn legacy_vision_switch_off_revokes_host_cameras_once_and_is_never_written_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let write = |enabled: bool| {
+        let root = serde_json::json!({ "voice": { "builtin_vision": {
+            "enabled": enabled,
+            "keep_in_history": true,
+            "voice_cameras": {
+                "lan_enabled": true, "usb_enabled": true,
+                "usb_device_id": "sys-1", "usb_device_name": "台面摄像头",
+            },
+        } } });
+        std::fs::write(&path, serde_json::to_vec(&root).unwrap()).unwrap();
+    };
+    let on_disk = || -> serde_json::Value {
+        let root: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        root["voice"]["builtin_vision"].clone()
+    };
+
+    write(true);
+    let cameras = load(&path).builtin_vision.voice_cameras;
+    assert!(
+        cameras.lan_enabled && cameras.usb_enabled,
+        "以前开着的照旧能用"
+    );
+
+    write(false);
+    let vision = load(&path).builtin_vision;
+    assert!(!vision.voice_cameras.lan_enabled && !vision.voice_cameras.usb_enabled);
+    assert_eq!(
+        vision.voice_cameras.usb_device_name, "台面摄像头",
+        "只关开关，不丢选过的设备"
+    );
+    assert!(vision.keep_in_history);
+
+    // 用户重新打开后写回：旧字段消失，下次读取不会又把它关掉
+    update_voice_with_jev_feedback(&path, |voice| {
+        voice.builtin_vision.voice_cameras.usb_enabled = true;
+        Ok(((), None))
+    })
+    .unwrap();
+    assert!(on_disk().get("enabled").is_none(), "{}", on_disk());
+    let cameras = load(&path).builtin_vision.voice_cameras;
+    assert!(cameras.usb_enabled && !cameras.lan_enabled);
+}
