@@ -226,6 +226,7 @@
 .voice-mix-more-tests { position: relative; margin: 0; font-size: var(--ob-text-caption); }
 .voice-mix-more-tests > summary { list-style: none; cursor: pointer; user-select: none; }
 .voice-mix-more-tests > summary::-webkit-details-marker { display: none; }
+.voice-mix-more-pop .btn { justify-content: flex-start; }
 .voice-mix-more-tests[open] > summary {
   background: rgba(139, 123, 255, 0.16) !important;
   border-color: rgba(139, 123, 255, 0.5) !important;
@@ -237,7 +238,8 @@
   right: 0;
   z-index: 30;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 6px;
   padding: 8px;
   border-radius: var(--ob-radius-card);
@@ -260,7 +262,7 @@
 }
 @media (max-width: 560px) {
   .voice-mix-grid { grid-template-columns: minmax(0, 1fr); }
-  .voice-mix-more-pop { position: static; margin-top: 6px; flex-wrap: wrap; }
+  .voice-mix-more-pop { position: static; margin-top: 6px; }
 }
 /* 本地模型（NV6） */
 .voice-local-group { display: flex; flex-direction: column; gap: 6px; }

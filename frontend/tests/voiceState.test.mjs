@@ -4552,7 +4552,7 @@ test("换成推荐模型：先看能不能用再看是否已选，已生效 / �
 
 test("试跑失败提示：后端原因原样展示", async () => {
   const { chainTestPipelineView } = await import("../src/voiceState.js");
-  const raw = "无法生成免麦测试人声（密钥无效）；请先配置好语音合成，或直接点「其他测试 → 用麦克风试跑」测试前四步";
+  const raw = "无法生成免麦测试人声（密钥无效）；请先配置好语音合成，或直接点「更多 → 用麦克风试跑」测试前四步";
   assert.equal(chainTestPipelineView({ ok: false, detail: raw, steps: { tts: { ok: false, detail: raw } } }).summary.text, raw);
   assert.equal(chainTestPipelineView({ ok: false, steps: { tts: { ok: false, detail: raw } } }).results.tts.detail, raw);
   assert.equal(chainTestPipelineView(null, new Error(raw)).summary.text, `整个流程试跑失败：${raw}`);

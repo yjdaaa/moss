@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Check,
+  ChevronRight,
   Cpu,
   FlaskConical,
   KeyRound,
@@ -24,6 +25,7 @@ import {
   chainTestPipelineView,
   currentComboLatencyView,
   encodeMonoWavDataUrl,
+  isBuiltinModelSectionReady,
   isLocalJevModel,
   isLocalOneJevModel,
   pipelineTestOutcome,
@@ -179,6 +181,12 @@ export function BuiltinModelGroups({ builtin }) {
   if (!status || status.error) return <p className="voice-muted">{status?.error || "正在读取内置服务状态…"}</p>;
   const views = MIX_SECTIONS.map((item) => ({ ...item, view: builtinSectionSourceView(item.key, status) }));
   const focusConfigGroup = focusVoiceGroup;
+
+  /** 先收起「更多」并把焦点还给它，随后打开的确认框或抽屉关掉后焦点不会丢。 */
+  const closeMoreMenu = () => {
+    setMoreTestOpen(false);
+    moreTestsSummaryRef.current?.focus();
+  };
 
   const openNodeConfig = (key, view) => {
     setSelectedNode(key);
@@ -566,6 +574,7 @@ export function BuiltinModelGroups({ builtin }) {
     ...recommended.takenOver.map((item) => `${item.label}：接管中（跳过）`),
   ].join("；");
   const applyRecommended = async () => {
+    closeMoreMenu();
     let plan = recommended;
     let changed = false;
     while (plan.applied.length > 0) {
@@ -657,33 +666,6 @@ export function BuiltinModelGroups({ builtin }) {
           <div className="voice-mix-actions">
             <button
               type="button"
-              className="btn btn-ghost"
-              id="voice-builtin-open-keys"
-              onClick={() => openKeyManagerDrawer()}
-              title="查看、替换或清理全部云端服务商与密钥"
-            >
-              <KeyRound size={13} aria-hidden="true" /> 管理全部密钥
-            </button>
-            {recommendedAction ? (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                id="voice-builtin-use-recommended"
-                onClick={() => void applyRecommended()}
-                disabled={testBlocked}
-                title={`${recommended.applied.length ? "先列出要换的环节，确认后才换" : "定位到模型表对应的一行"}：${recommendedTitle}`}
-              >
-                <Check size={13} aria-hidden="true" /> {recommendedAction}
-              </button>
-            ) : (
-              <span className="voice-muted" id="voice-builtin-recommended-ok" title={recommendedTitle || undefined}>
-                {recommended.takenOver.length
-                  ? `${recommended.takenOver.map((item) => item.label).join("、")}接管中（跳过），其余已是推荐模型`
-                  : "已是推荐模型"}
-              </span>
-            )}
-            <button
-              type="button"
               className="btn btn-primary"
               id="voice-builtin-test-chain"
               onClick={() => void runChainTest({})}
@@ -707,7 +689,7 @@ export function BuiltinModelGroups({ builtin }) {
                   if (!forcedMoreTestOpen) setMoreTestOpen((prev) => !prev);
                 }}
               >
-                其他测试
+                更多
               </summary>
               <div className="voice-mix-more-pop">
                 <button
@@ -730,6 +712,36 @@ export function BuiltinModelGroups({ builtin }) {
                 >
                   {recordingChain ? <Square size={12} aria-hidden="true" /> : <Mic size={13} aria-hidden="true" />}
                   {recordingChain ? "说完点此送测…" : openingMic ? "请求麦克风…" : "用麦克风试跑"}
+                </button>
+                {recommendedAction ? (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    id="voice-builtin-use-recommended"
+                    onClick={() => void applyRecommended()}
+                    disabled={testBlocked}
+                    title={`${recommended.applied.length ? "先列出要换的环节，确认后才换" : "定位到模型表对应的一行"}：${recommendedTitle}`}
+                  >
+                    <Check size={13} aria-hidden="true" /> {recommendedAction}
+                  </button>
+                ) : (
+                  <span className="voice-muted" id="voice-builtin-recommended-ok" title={recommendedTitle || undefined}>
+                    {recommended.takenOver.length
+                      ? `${recommended.takenOver.map((item) => item.label).join("、")}接管中（跳过），其余已是推荐模型`
+                      : "已是推荐模型"}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  id="voice-builtin-open-keys"
+                  onClick={() => {
+                    closeMoreMenu();
+                    openKeyManagerDrawer();
+                  }}
+                  title="查看、替换或清理全部云端服务商与密钥"
+                >
+                  <KeyRound size={13} aria-hidden="true" /> 管理全部密钥
                 </button>
               </div>
             </details>
@@ -771,16 +783,17 @@ export function BuiltinModelGroups({ builtin }) {
                       <NodeIcon size={13} className="voice-mix-node-ico" aria-hidden="true" />
                       <b>{label}</b>
                       <span className={`voice-mix-badge voice-mix-badge--${badge.tone}`}>{badge.text}</span>
+                      <ChevronRight size={12} className="voice-mix-node-ico" aria-hidden="true" />
                     </span>
                   </button>
-                  {key !== "vad" && (
+                  {view.source !== "off" && view.source !== "energy" && !isBuiltinModelSectionReady(key, status) && (
                     <button
                       type="button"
                       className="voice-link-btn"
                       id={`voice-builtin-mix-config-${key}`}
                       onClick={() => openNodeConfig(key, view)}
                     >
-                      {view.source !== "colab" && view.source !== "off" && !view.localOn && view.cloudConfigured ? "修改" : "去配置"}
+                      去配置
                     </button>
                   )}
                 </span>

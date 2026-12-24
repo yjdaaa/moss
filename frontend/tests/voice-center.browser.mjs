@@ -1402,29 +1402,35 @@ try {
     .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
   assert.equal(new Set(mixSelectTops).size, 1, `对话流程下拉框上下不齐：${mixSelectTops.join(",")}`);
   assert.match(await page.locator("#voice-builtin-mix-bar .voice-mix-title-wrap").innerText(), /对话流程（5 步）/);
-  // n247：各栏只留下拉框，推荐统一收成栏头一个「换成推荐模型」按钮；唯一主按钮是「试跑整个流程」，逐项检查与麦克风试跑收进「其他测试」
+  // n255：栏头只留「试跑整个流程」和「更多」；逐项检查、麦克风试跑、换推荐模型、管理密钥都在「更多」里
   assert.equal(await page.locator("#voice-builtin-mix-bar .voice-mix-recommend").count(), 0, "各栏不再各带一个推荐行");
   assert.equal(await page.locator("#voice-builtin-mix-bar .voice-mix-field button[id^=voice-builtin-recommend-]").count(), 0, "各栏没有单独的推荐按钮");
-  assert.equal(await page.locator("#voice-builtin-use-recommended").count(), 1, "栏头有「换成推荐模型」");
+  assert.equal(await page.locator("#voice-builtin-use-recommended").count(), 1, "「更多」里有「换成推荐模型」");
   assert.deepEqual(
     await page.locator("#voice-builtin-mix-bar .voice-mix-head .btn-primary").evaluateAll((els) => els.map((el) => [el.id, el.innerText.trim()])),
     [["voice-builtin-test-chain", "试跑整个流程"]],
     "栏头只有一个主按钮",
   );
-  assert.equal((await page.locator("#voice-builtin-more-tests > summary").innerText()).trim(), "其他测试");
-  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), false, "「逐项检查」默认收在「其他测试」里");
-  assert.equal(await page.locator("#voice-builtin-record-chain").isVisible(), false, "「用麦克风试跑」默认收在「其他测试」里");
+  assert.equal((await page.locator("#voice-builtin-more-tests > summary").innerText()).trim(), "更多");
+  assert.deepEqual(
+    await page.locator("#voice-builtin-mix-bar [id^=voice-builtin-mix-config-]").evaluateAll((els) => els.map((el) => [el.id, el.innerText.trim()])),
+    [["voice-builtin-mix-config-asr", "去配置"]],
+    "只有没配好的那一栏显示「去配置」",
+  );
+  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), false, "「逐项检查」默认收在「更多」里");
+  assert.equal(await page.locator("#voice-builtin-record-chain").isVisible(), false, "「用麦克风试跑」默认收在「更多」里");
   if (process.env.VOICE_QA_DIR) await page.locator("#voice-builtin-mix-bar").screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-mix-bar.png") });
-  // 「其他测试」浮层：支持 Escape 关闭并归还焦点、点击外部关闭，选了一项就收起，不遮挡第 4/5 栏的结果
+  // 「更多」浮层：支持 Escape 关闭并归还焦点、点击外部关闭，选了一项就收起，不遮挡第 4/5 栏的结果
   await page.locator("#voice-builtin-more-tests > summary").click();
   assert.deepEqual(
     (await page.locator("#voice-builtin-more-tests .voice-mix-more-pop button").allInnerTexts()).map((text) => text.trim()),
-    ["逐项检查", "用麦克风试跑"],
+    ["逐项检查", "用麦克风试跑", "下载推荐模型", "管理全部密钥"],
   );
-  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), true, "点「其他测试」展开浮层");
+  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), true, "点「更多」展开浮层");
+  if (process.env.VOICE_QA_DIR) await page.screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-mix-more.png") });
   await page.locator("#voice-builtin-test-all").focus();
   await page.keyboard.press("Escape");
-  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), false, "Escape 收起「其他测试」浮层");
+  assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), false, "Escape 收起「更多」浮层");
   assert.equal(await page.evaluate(() => document.activeElement?.parentElement?.id), "voice-builtin-more-tests", "Escape 关闭后焦点回到 summary");
   await page.locator("#voice-builtin-more-tests > summary").click();
   assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), true);
@@ -1432,9 +1438,9 @@ try {
   assert.equal(await page.locator("#voice-builtin-test-all").isVisible(), false, "点击浮层外部自动收起");
   await page.locator("#voice-builtin-test-chain").click();
   await page.locator("#voice-builtin-test-summary").waitFor();
-  assert.equal(await page.locator("#voice-builtin-more-tests").evaluate((el) => el.open), false, "试跑整个流程不会弹出「其他测试」遮挡结果");
+  assert.equal(await page.locator("#voice-builtin-more-tests").evaluate((el) => el.open), false, "试跑整个流程不会弹出「更多」遮挡结果");
   assert.deepEqual(mixOrder, ["voice-builtin-mix-vad", "voice-builtin-mix-asr", "voice-builtin-mix-jev", "voice-builtin-mix-llm", "voice-builtin-mix-tts"]);
-  // 5d-1. 栏头「其他测试 › 逐项检查」：按当前选用逐个测，不通的环节在对应下拉框下方报错。
+  // 5d-1. 栏头「更多 › 逐项检查」：按当前选用逐个测，不通的环节在对应下拉框下方报错。
   assert.equal(last("voice_builtin_models_test").args.section, "chain");
   const testsBefore = calls.filter((call) => call.command === "voice_builtin_models_test").length;
   await page.locator("#voice-builtin-more-tests > summary").click();
@@ -1463,7 +1469,8 @@ try {
     { id: "qwen3_tts_1_7b", kind: "tts", label: "Qwen3-TTS 1.7B", installed: true },
   ];
   await page.clock.fastForward(4_100);
-  await page.locator("#voice-builtin-use-recommended").filter({ hasText: "换成推荐模型" }).waitFor();
+  await page.locator("#voice-builtin-use-recommended").filter({ hasText: "换成推荐模型" }).waitFor({ state: "attached" });
+  await page.locator("#voice-builtin-more-tests > summary").click();
   await page.locator("#voice-builtin-use-recommended").click();
   const recommendDialog = page.getByRole("alertdialog").filter({ hasText: "换成推荐模型？" });
   await recommendDialog.waitFor();
@@ -1482,6 +1489,7 @@ try {
   await recommendDialog.waitFor({ state: "detached" });
   assert.equal(localSaves(), savesBeforeRecommend, "取消时不写任何设置");
   // 确认框开着时后台换了别的（如方案下载完自动套用）：旧清单作废不写入，按最新状态重新列出
+  await page.locator("#voice-builtin-more-tests > summary").click();
   await page.locator("#voice-builtin-use-recommended").click();
   await recommendDialog.waitFor();
   state.builtin.local.settings = { ...localBeforeRecommend, vad: true, vad_model: "silero_vad_v6" };
@@ -1496,6 +1504,7 @@ try {
   state.builtin.local.settings = localBeforeRecommend;
   await page.clock.fastForward(4_100);
   await page.waitForFunction(() => document.querySelector("#voice-builtin-mix-select-vad")?.value === "energy");
+  await page.locator("#voice-builtin-more-tests > summary").click();
   await page.locator("#voice-builtin-use-recommended").click();
   await confirmDialog("换掉这 3 个环节");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "已换成推荐模型" }).waitFor();
@@ -1638,7 +1647,7 @@ try {
   await page.locator("#voice-local-colab-bridge > summary").click();
   await page.waitForFunction(() => document.querySelector("#voice-local-colab-bridge")?.open === false);
   assert.equal(await page.locator("#voice-colab-enabled").isVisible(), false, "手动收起后隐藏 Colab 表单");
-  await page.locator("#voice-builtin-mix-llm .voice-link-btn").click();
+  await page.locator("#voice-builtin-mix-llm .voice-mix-node-btn").click();
   await page.waitForFunction(() => document.querySelector("#voice-local-colab-bridge")?.open === true);
   assert.equal(await page.locator("#voice-colab-enabled").isVisible(), true, "接管中点顶部“去配置”时自动展开 Colab 折叠栏");
   delete state.builtin.local.colab;
@@ -3581,7 +3590,8 @@ try {
   await page.locator("#voice-builtin-mix-vad .voice-mix-node-btn").click();
   await page.locator("#voice-local-kws-toggle").waitFor();
   assert.equal(await page.locator("#voice-builtin-mix-vad").locator("..").locator('input[type="checkbox"]').count(), 0);
-  // 点击顶部「管理全部密钥」原地打开全局抽屉，不离开 /voice
+  // 点击「更多 › 管理全部密钥」原地打开全局抽屉，不离开 /voice
+  await page.locator("#voice-builtin-more-tests > summary").click();
   await page.locator("#voice-builtin-open-keys").click();
   await page.locator('[data-testid="key-manager-drawer-root"]').waitFor();
   assert.equal(await page.evaluate(() => window.location.pathname), "/voice", "打开密钥抽屉不跳转离开发音/语音页");
@@ -3738,9 +3748,9 @@ try {
     );
   }
   assert.match(await page.locator("#voice-group-builtin-model-llm > .voice-group-h").innerText(), /fake-model/);
-  assert.equal((await page.locator("#voice-builtin-mix-config-asr").innerText()).trim(), "修改");
-  await page.locator("#voice-builtin-mix-config-asr").click();
-  assert.equal(await page.locator("#voice-group-builtin-model-asr > .voice-group-h").getAttribute("aria-expanded"), "true", "点顶部识别栏“修改”展开对应云端配置卡");
+  assert.equal(await page.locator("#voice-builtin-mix-bar [id^=voice-builtin-mix-config-]").count(), 0, "都配好后各栏不显示「去配置」");
+  await page.locator("#voice-builtin-mix-asr .voice-mix-node-btn").click();
+  assert.equal(await page.locator("#voice-group-builtin-model-asr > .voice-group-h").getAttribute("aria-expanded"), "true", "点顶部识别栏标题展开对应云端配置卡");
   state.builtin.running = false;
   state.builtin.registry_bindings.voice_asr = prevAsr;
   state.builtin.registry_bindings.voice_tts = prevTts;

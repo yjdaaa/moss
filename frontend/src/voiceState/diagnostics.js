@@ -2,7 +2,8 @@
 
 import { builtinSectionSourceView } from "./modelSources.js";
 
-function isBuiltinModelSectionReady(section, builtinStatus) {
+/** 这一步现在选用的来源能不能用。 */
+export function isBuiltinModelSectionReady(section, builtinStatus) {
   const view = builtinSectionSourceView(section, builtinStatus);
   if (view.source === "colab") return true;
   if (section === "llm") return Boolean(view.cloudConfigured);

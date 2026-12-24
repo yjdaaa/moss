@@ -1022,7 +1022,7 @@ try {
   const moreSummary = page.locator("#voice-builtin-more-tests > summary");
   const menus = [
     ["切换运行方式", page.locator("#voice-mode-toggle"), page.locator("#voice-mode-picker")],
-    ["其他测试", moreSummary, page.locator(".voice-mix-more-pop")],
+    ["更多", moreSummary, page.locator(".voice-mix-more-pop")],
   ];
   for (const [name, trigger, menu] of menus) {
     for (const blurFirst of [false, true]) {
@@ -1053,7 +1053,7 @@ try {
   }, selector);
   const scenarios = [
     { name: "切换运行方式", trigger: page.locator("#voice-mode-toggle"), menu: page.locator("#voice-mode-picker"), confirm: page.locator("#voice-mode-official"), title: /切换/ },
-    { name: "其他测试 → 换成推荐模型", trigger: moreSummary, menu: page.locator(".voice-mix-more-pop"), confirm: page.locator("#voice-builtin-use-recommended"), title: /换成推荐模型？/ },
+    { name: "更多 → 换成推荐模型", trigger: moreSummary, menu: page.locator(".voice-mix-more-pop"), confirm: page.locator("#voice-builtin-use-recommended"), title: /换成推荐模型？/ },
     { name: "严格模式", confirm: strictBtn, title: /严格模式/ },
   ];
   mockVoice.writes.length = 0;

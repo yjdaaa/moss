@@ -95,7 +95,7 @@
   color: var(--danger, #ff6b6b);
 }
 
-/* ---- 模型页「对话流程（5 步）」：试跑整个流程 / 其他测试 与试听条 ---- */
+/* ---- 模型页「对话流程（5 步）」：试跑整个流程 / 更多 与试听条 ---- */
 .voice-mix-actions {
   display: flex;
   align-items: center;

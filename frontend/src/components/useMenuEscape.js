@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { getTopmostModalContainer } from "./AppDialog.jsx";
 
 /**
- * 页面内浮层菜单（切换运行方式、其他测试）打开时带的属性。
+ * 页面内浮层菜单（切换运行方式、更多）打开时带的属性。
  * 模型配置器在 window 捕获阶段拦 Esc 清待确认草稿，看到带这个属性的菜单就让开，先关菜单。
  */
 export const OPEN_MENU_ATTR = "data-open-menu";
