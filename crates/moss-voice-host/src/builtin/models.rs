@@ -12,6 +12,20 @@ impl BuiltinVoice {
     /// 保存本地模型开关、音色、语速与镜像；运行中则重启服务以生效。
     pub fn local_save(&self, patch: &Value) -> Result<Value, CenterError> {
         let invalid = |message: &str| CenterError::new("voice_settings_invalid", 400, message);
+        // 核对字段只能和来源切换一起出现。格式不对或夹了别的字段时，后面的 Colab、保留时长、人设都还没跑。
+        let expected_bindings = match patch.get("expected_slot_bindings") {
+            Some(raw) => {
+                let obj = patch.as_object().ok_or_else(|| invalid("设置须为对象"))?;
+                if obj.keys().any(|key| !local_source_switch_key(key)) {
+                    return Err(invalid("核对绑定只能和切换来源一起保存"));
+                }
+                Some(
+                    parse_expected_slot_bindings(raw, LOCAL_SOURCE_SWITCH_SLOTS)
+                        .map_err(|message| invalid(&message))?,
+                )
+            }
+            None => None,
+        };
         if let Some(cli_action) = patch.get("colab_cli") {
             self.handle_colab_cli_action(cli_action)?;
             let only_cli = patch
@@ -374,8 +388,19 @@ impl BuiltinVoice {
         let colab_raw = patch.get("colab");
         let mut should_auto_start_colab_cli = false;
         let mut should_cancel_colab_cli = false;
+        // ① 账本写锁 → ② 数据库。只在带了核对字段时取 ①，避免和别的保存抢这把锁。
+        // 必须在 apply_settings_change 之前放开：热替换会再锁数据库，嵌套会卡死。
+        let registry_guard = match &expected_bindings {
+            Some(_) => Some(lock_registry_for_binding_check()?),
+            None => None,
+        };
         let (prev_settings, is_local_laya, laya_needed) = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+            if let Some(expected) = &expected_bindings {
+                for (slot, binding) in expected {
+                    ensure_expected_slot_binding(&db, *slot, binding, true)?;
+                }
+            }
             let current_settings = self.settings();
             let prev_settings = current_settings.clone();
             let mut colab_patch: Option<moss_voice::colab::BuiltinColab> = None;
@@ -672,6 +697,7 @@ impl BuiltinVoice {
             let jev_feedback_on = moss_voice::settings::jev_feedback_enabled(&self.settings_file());
             (prev_settings, is_local_jev, filter_on || jev_feedback_on)
         };
+        drop(registry_guard);
         if colab_raw.is_some() {
             if should_cancel_colab_cli {
                 self.cancel_colab_cli_runner(None);

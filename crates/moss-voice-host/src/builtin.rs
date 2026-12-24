@@ -83,6 +83,8 @@ mod vision;
 mod wakeword;
 
 #[cfg(test)]
+mod binding_switch_tests;
+#[cfg(test)]
 mod device_switch_tests;
 #[cfg(test)]
 mod local_runtime_tests;

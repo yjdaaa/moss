@@ -580,6 +580,25 @@ export function builtinSourceSwitchPayload(status, section, targetSource) {
 }
 
 /**
+ * 用户点「云端」时，页面上那一家的核对目标。
+ * 供应商、模型和地址范围只取这一次语音状态里的绑定；缺地址范围就返回 null，调用方不写。
+ * 不能在点击之后再读一次账本来当目标。
+ */
+export function displayedCloudTarget(section, status) {
+  const slot = `voice_${section}`;
+  const shown = status?.registry_bindings?.[slot];
+  if (shown?.binding_mode !== "registry_ref" || !shown.provider_id || !shown.model_id) return null;
+  const scope = shown.expected_binding_scope;
+  if (!scope || typeof scope !== "object") return null;
+  return {
+    provider_id: shown.provider_id,
+    model_id: shown.model_id,
+    expected_binding_scope: scope,
+    registry_revision: shown.registry_revision,
+  };
+}
+
+/**
  * 生成顶部混搭栏单分区切换的最小增量补丁（仅提交本次切换涉及的字段，避免覆盖其他分组在途或刚保存的改动）。
  */
 export function builtinSourceSwitchPatch(status, section, targetSource) {

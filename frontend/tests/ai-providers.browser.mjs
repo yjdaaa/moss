@@ -1822,7 +1822,9 @@ try {
   let settingsClosedCount = 0;
   voiceTtsPage.on("pageerror", (err) => voiceTtsErrors.push(err.message));
   try {
-    await voiceTtsPage.addInitScript(() => {
+    await voiceTtsPage.addInitScript((ttsScope) => {
+      // 真后端的语音状态带着槽位记下的地址范围
+      window.__ttsBindingScope = ttsScope;
       window.__mossVoiceLocalSaves = [];
       window.__TAURI__ = {
         core: {
@@ -1848,7 +1850,7 @@ try {
         },
         event: { listen: async () => () => {} },
       };
-    });
+    }, registry.providers.find((item) => item.id === "p_2").binding_scope);
     await registerFixtureMount(voiceTtsPage, async ({ React, createRoot, rootEl }) => {
       const { useState } = React;
       const { refreshDesktopSession } = await import("/src/authSession.js");
@@ -1879,6 +1881,7 @@ try {
               provider_name: "阿里云百炼",
               protocol: "dashscope",
               model_id: "qwen3-tts-flash",
+              expected_binding_scope: window.__ttsBindingScope,
               valid: ttsCloudReady,
               ...(ttsCloudReady ? {} : { reason: "服务商已停用或缺少密钥" }),
             },
@@ -2377,7 +2380,7 @@ try {
     await hostTtsCfg.locator('[data-cancel-model-btn="true"]').click();
     await openProvider(hostTtsCfg, "阿里云百炼");
 
-    // 已保存的云端模型一次点击切为实际使用：只写 voice_local_save({ tts: false })，不重复写绑定
+    // 已保存的云端模型一次点击切为实际使用：写 tts:false，并带上当时的供应商、模型和地址范围，不重复写绑定
     const putsBeforeSwitch = slotPutPayloads.length;
     await useBtn.click();
     await hostTtsCfg.locator('[data-anchor-state="active"]').waitFor({ state: "visible" });
@@ -2386,7 +2389,17 @@ try {
     const savedCalls = await voiceTtsPage.evaluate(() => window.__mossVoiceLocalSaves);
     voiceLocalSaves.push(...savedCalls);
     assert.equal(voiceLocalSaves.length, 1);
-    assert.deepEqual(voiceLocalSaves[0], { settings: { tts: false } });
+    const savedSettings = voiceLocalSaves[0].settings;
+    assert.deepEqual(savedSettings, {
+      tts: false,
+      expected_slot_bindings: {
+        voice_tts: {
+          provider_id: "p_2",
+          model_id: "qwen3-tts-flash",
+          expected_binding_scope: registry.providers.find((item) => item.id === "p_2").binding_scope,
+        },
+      },
+    });
 
     // Colab 临时接管（canSwitchToCloud=false）：显示「已保存 · 当前实际用 Colab 临时接管」和原因，无假「正在用」，也不给切换按钮
     const builtinColab = voiceTtsPage.locator("#fixture-builtin-llm-colab");

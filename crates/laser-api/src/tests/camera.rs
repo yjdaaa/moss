@@ -327,8 +327,36 @@ fn endpoint_ssrf_and_allowlist_matrix() {
     ));
 }
 
+/// 第一次 `SecPolicyCreateSSL` 会扫可执行文件所在目录。测试二进制在
+/// `target/debug/deps`，目录很大时这一次要好几秒，3 秒抓拍预算和 5 秒读超时
+/// 会被耗完，自签证书就被看成超时。安装后的应用是正常的 .app，这一步是瞬间的。
+/// 计时开始前先做完这一次，后面的断言仍然只接受「证书不受信任」。
+fn warm_macos_ssl_policy_bundle_lookup() {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFRelease(cf: *const std::ffi::c_void);
+        }
+        #[link(name = "Security", kind = "framework")]
+        unsafe extern "C" {
+            fn SecPolicyCreateSSL(
+                server: u8,
+                hostname: *const std::ffi::c_void,
+            ) -> *const std::ffi::c_void;
+        }
+        unsafe {
+            let policy = SecPolicyCreateSSL(1, std::ptr::null());
+            if !policy.is_null() {
+                CFRelease(policy);
+            }
+        }
+    }
+}
+
 #[test]
 fn https_self_signed_camera_returns_tls_untrusted_without_sending_credentials() {
+    warm_macos_ssl_policy_bundle_lookup();
     let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
     let cert_der = rustls::pki_types::CertificateDer::from(cert.cert.der().to_vec());
     let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(
@@ -3400,6 +3428,7 @@ fn voice_snapshot_cancellation_preserves_desktop_and_lan_and_desktop_preempts_id
 
 #[test]
 fn voice_snapshot_and_status_fail_closed_without_leaking_url_ip_or_credentials() {
+    warm_macos_ssl_policy_bundle_lookup();
     fn assert_no_sensitive_leak(text: &str) {
         for forbidden in [
             "127.0.0.1",

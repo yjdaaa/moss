@@ -6,6 +6,7 @@ import { voiceApi } from "../../voiceApi.js";
 import {
   builtinSectionSourceView,
   canonicalLocalJevModel,
+  displayedCloudTarget,
   formatBytes,
   isJevUnfinishedHoldSupported,
   jevFeedbackView,
@@ -95,6 +96,19 @@ export function BuiltinJevGroup({ builtin }) {
     setDetailResult(null);
     setDetailPending((prev) => ({ ...prev, [key]: value }));
     try {
+      const storedModel = localSettingsForm(status?.local?.settings).jev_model || status?.jev?.model;
+      if (key === "jev_filter_enabled" && value === true && !canonicalLocalJevModel(storedModel)) {
+        const target = displayedCloudTarget("jev", status);
+        if (!target) {
+          setDetailResult({ ok: false, text: "请在下方直接选择云端服务商与模型。" });
+          return;
+        }
+        const result = await applyBuiltinSources(builtin, [{ section: "jev", source: "cloud", target }]);
+        setDetailResult(result.ok
+          ? { ok: true, text: savedNoteText("Jev 设置", result.text) }
+          : { ok: false, text: result.changed ? result.text : `保存失败：${result.text}` });
+        return;
+      }
       const next = await voiceApi.localSave({ [key]: value });
       setStatus(next);
       setDetailResult({ ok: true, text: savedNoteText("Jev 设置", restartEffect(next)) });

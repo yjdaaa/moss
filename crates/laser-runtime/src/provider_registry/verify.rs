@@ -506,7 +506,10 @@ pub enum SlotBindingInspection {
         enabled: bool,
         has_key: bool,
         key_revision: u64,
+        /// 供应商当前的地址范围。
         binding_scope: CredentialBindingScope,
+        /// 槽位保存时记下的地址范围。供应商后来改了地址时，它和 `binding_scope` 会不一样。
+        expected_binding_scope: CredentialBindingScope,
         extras: SlotExtras,
         fallback: Option<FallbackSlotRef>,
         valid: bool,
@@ -608,6 +611,7 @@ pub fn inspect_slot_binding(
                 has_key,
                 key_revision: provider.key_revision,
                 binding_scope: provider.binding_scope,
+                expected_binding_scope,
                 extras,
                 fallback,
                 valid,

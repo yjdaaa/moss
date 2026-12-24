@@ -1317,6 +1317,33 @@ impl BuiltinVoice {
     pub fn vision_save(&self, input: &Value) -> Result<Value, CenterError> {
         use moss_voice::settings::{BuiltinVision, VisionSource};
         let invalid = |reason: &str| CenterError::new("vision_invalid", 400, reason);
+        let expected_binding = match input.get("expected_slot_binding") {
+            Some(raw) => {
+                let obj = input
+                    .as_object()
+                    .ok_or_else(|| invalid("视觉配置格式错误"))?;
+                if obj
+                    .keys()
+                    .any(|key| key != "expected_slot_binding" && key != "settings")
+                {
+                    return Err(invalid("核对绑定只能和切换来源一起保存"));
+                }
+                let settings = input
+                    .get("settings")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| invalid("视觉配置格式错误"))?;
+                if settings.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "enabled" | "keep_in_history" | "source" | "use_dialog_llm" | "local_model"
+                    )
+                }) {
+                    return Err(invalid("核对绑定只能和切换来源一起保存"));
+                }
+                Some(parse_expected_slot_binding(raw).map_err(|message| invalid(&message))?)
+            }
+            None => None,
+        };
 
         let current_settings = self.settings();
         let raw_settings_val = input.get("settings").cloned().unwrap_or(Value::Null);
@@ -1373,6 +1400,20 @@ impl BuiltinVoice {
 
         let (cloud_ep, dialog_ep) =
             Self::resolve_vision_slot_endpoints(&self.host, &current_settings);
+        // 带了核对字段时，槽位对不上要回 409，不能先被下面的“绑定无效”400 截走。
+        // 视觉开着且选的是云端时，能不能用要等拿锁后再算，不用这里的旧结论。
+        let mut binding_gate: Option<CenterError> = None;
+        let defer_binding = |err: CenterError,
+                             gate: &mut Option<CenterError>,
+                             checking: bool|
+         -> Result<(), CenterError> {
+            if checking {
+                *gate = Some(err);
+                Ok(())
+            } else {
+                Err(err)
+            }
+        };
 
         if next.enabled
             && next.keep_in_history
@@ -1390,37 +1431,54 @@ impl BuiltinVoice {
                 return Err(invalid("请先在“本地模型”里下载这个视觉模型"));
             }
         } else if next.enabled && is_dialog_mode {
-            let ep = match &dialog_ep {
-                VisionSlotEndpoint::Ready(ep) => ep,
+            match &dialog_ep {
+                VisionSlotEndpoint::Ready(ep) => {
+                    if self.vision_probe_cache.get_key(&ep.probe_key())
+                        == DialogVisionSupport::TextOnly
+                    {
+                        return Err(invalid(&format!(
+                            "当前对话模型（{}）不支持看图，请在上方配置专用视觉模型（本地或云端）",
+                            ep.model
+                        )));
+                    }
+                }
                 VisionSlotEndpoint::RegistryInvalid { reason } => {
-                    return Err(invalid(&format!(
-                        "当前对话大模型槽已绑定统一供应商账本，但对应供应商已失效：{reason}"
-                    )));
+                    defer_binding(
+                        invalid(&format!(
+                            "当前对话大模型槽已绑定统一供应商账本，但对应供应商已失效：{reason}"
+                        )),
+                        &mut binding_gate,
+                        expected_binding.is_some(),
+                    )?;
                 }
                 VisionSlotEndpoint::Unbound => {
-                    return Err(invalid(
-                        "请先在统一模型供应商账本绑定「语音对话」槽位，再用它看照片",
-                    ));
+                    defer_binding(
+                        invalid("请先在统一模型供应商账本绑定「语音对话」槽位，再用它看照片"),
+                        &mut binding_gate,
+                        expected_binding.is_some(),
+                    )?;
                 }
-            };
-            if self.vision_probe_cache.get_key(&ep.probe_key()) == DialogVisionSupport::TextOnly {
-                return Err(invalid(&format!(
-                    "当前对话模型（{}）不支持看图，请在上方配置专用视觉模型（本地或云端）",
-                    ep.model
-                )));
             }
         } else if next.enabled && is_cloud_mode {
             match &cloud_ep {
                 VisionSlotEndpoint::Ready(_) => {}
                 VisionSlotEndpoint::RegistryInvalid { reason } => {
-                    return Err(invalid(&format!(
-                        "当前视觉槽已绑定统一供应商账本，但对应供应商已停用、缺少密钥或范围失配（{reason}），请先在统一账本修复"
-                    )));
+                    defer_binding(
+                        invalid(&format!(
+                            "当前视觉槽已绑定统一供应商账本，但对应供应商已停用、缺少密钥或范围失配（{reason}），请先在统一账本修复"
+                        )),
+                        &mut binding_gate,
+                        expected_binding.is_some(),
+                    )?;
                 }
                 VisionSlotEndpoint::Unbound => {
-                    return Err(invalid(
-                        "请先在统一模型供应商账本绑定「语音视觉」槽位，或选择已下载的本地视觉模型",
-                    ));
+                    defer_binding(
+                        invalid(
+                            "请先在统一模型供应商账本绑定「语音视觉」槽位，或选择已下载的本地视觉模型",
+                        ),
+                        &mut binding_gate,
+                        expected_binding.is_some(),
+                    )?;
                 }
             }
         } else if next.enabled && is_auto_mode {
@@ -1455,9 +1513,13 @@ impl BuiltinVoice {
                         .invalid_reason()
                         .map(|r| format!("（{r}）"))
                         .unwrap_or_default();
-                    return Err(invalid(&format!(
-                        "当前视觉槽已绑定统一供应商账本，但对应供应商已失效{detail}；已拒绝静默回退到对话模型，请先在统一账本修复"
-                    )));
+                    defer_binding(
+                        invalid(&format!(
+                            "当前视觉槽已绑定统一供应商账本，但对应供应商已失效{detail}；已拒绝静默回退到对话模型，请先在统一账本修复"
+                        )),
+                        &mut binding_gate,
+                        expected_binding.is_some(),
+                    )?;
                 }
                 EffectiveVisionTarget::Unconfigured {
                     reason: "registry_dialog_invalid",
@@ -1466,9 +1528,13 @@ impl BuiltinVoice {
                         .invalid_reason()
                         .map(|r| format!("（{r}）"))
                         .unwrap_or_default();
-                    return Err(invalid(&format!(
-                        "当前对话大模型槽已绑定统一供应商账本，但对应供应商已失效{detail}，请先在统一账本修复"
-                    )));
+                    defer_binding(
+                        invalid(&format!(
+                            "当前对话大模型槽已绑定统一供应商账本，但对应供应商已失效{detail}，请先在统一账本修复"
+                        )),
+                        &mut binding_gate,
+                        expected_binding.is_some(),
+                    )?;
                 }
                 EffectiveVisionTarget::Disabled | EffectiveVisionTarget::Unconfigured { .. } => {
                     return Err(invalid(
@@ -1478,11 +1544,39 @@ impl BuiltinVoice {
             }
         }
 
-        moss_voice::settings::update_voice(&self.settings_file(), |settings| {
-            settings.builtin_vision = next.clone();
-            Ok(())
-        })
-        .map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))?;
+        if let Some(expected) = &expected_binding {
+            // ① 账本写锁 → ② 数据库 → ③ 设置。身份不符直接 409。
+            // 视觉开着且是云端时，锁内重新判断能不能用，不用拿锁前的旧结论。
+            // 锁外暂存的 400（含指向自身端口）在身份与可用性都通过后仍要返回，不能写进去。
+            // 锁必须在同步本地视觉之前放开。
+            let registry = lock_registry_for_binding_check()?;
+            let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+            let check_ready = next.enabled && is_cloud_mode;
+            ensure_expected_slot_binding(
+                &db,
+                moss_ai_protocol::registry::ModelSlotKind::VoiceVision,
+                expected,
+                check_ready,
+            )?;
+            if let Some(err) = binding_gate {
+                drop(db);
+                drop(registry);
+                return Err(err);
+            }
+            let saved = moss_voice::settings::update_voice(&self.settings_file(), |settings| {
+                settings.builtin_vision = next.clone();
+                Ok(())
+            });
+            drop(db);
+            drop(registry);
+            saved.map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))?;
+        } else {
+            moss_voice::settings::update_voice(&self.settings_file(), |settings| {
+                settings.builtin_vision = next.clone();
+                Ok(())
+            })
+            .map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))?;
+        }
         // 刷新内存策略缓存，并在任意视觉总开关或摄像头授权变更时推进 config_epoch、清除陈旧主机展示帧与摘要
         self.camera_runtime
             .refresh_policy_cache(&self.settings_file(), &next);

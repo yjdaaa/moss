@@ -86,7 +86,8 @@ export function createFixtureState() {
     local: { asr: true, asr_model: "qwen3_asr_0_6b", tts: false, tts_model: "kokoro" },
     running: true,
     colab: false,
-    // "ok" | "restart_fails"：真实后端先把来源写盘、再重启服务，重启失败时整个命令返回错误
+    // "ok" | "restart_fails"：服务还在跑时，来源写盘后重启失败，整次保存返回错误。
+    // 服务已经停着时保存成功并标明未运行，由单独的启动命令失败。
     localSaveMode: "ok",
     // 账本保存成功之后，刷新整份账本却失败
     refreshFails: false,
@@ -108,10 +109,15 @@ export function createFixtureState() {
       saveFails: false,
     },
     visionSaves: [],
+    builtinStatusCalls: 0,
+    visionStatusCalls: 0,
+    localSaveEntered: 0,
     slotPuts: [],
     providerPuts: [],
     reveals: [],
     localSaves: [],
+    // 每次 voice_local_save 的原始载荷，包含被 409 拦下、没有写入的那一次。
+    localSaveAttempts: [],
     starts: 0,
   };
 }
@@ -129,6 +135,32 @@ const LOCAL_MODELS = [
   { id: "qwen3_tts_1_7b", kind: "tts", label: "Qwen3-TTS 1.7B", size: 2_300_000_000, installed: false },
   { id: "qwen3_tts_1_7b_clone", kind: "tts", engine: "audio_cpp_tts", label: "Qwen3-TTS 1.7B 声音克隆", size: 2_600_000_000, installed: true },
 ];
+
+function sameScope(left, right) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** 身份已经对上，但供应商停用、缺密钥或豆包没填音色。返回后端会给的原因。 */
+function unusableReason(state, slot) {
+  const view = bindingView(state, slot);
+  if (view.binding_mode !== "registry_ref" || view.valid) return "";
+  return view.reason || "所选模型当前不可用";
+}
+
+/** 核对字段与当前槽位、供应商范围一致才允许写入。不一致时调用方什么都不能改。 */
+function expectedBindingMatches(state, slot, expected) {
+  const binding = state.registry.slots[slot];
+  const provider = state.registry.providers.find((item) => item.id === binding?.provider_id);
+  return Boolean(
+    expected
+    && binding?.mode === "registry_ref"
+    && provider
+    && binding.provider_id === expected.provider_id
+    && binding.model_id === expected.model_id
+    && sameScope(binding.expected_binding_scope, expected.expected_binding_scope)
+    && sameScope(provider.binding_scope, expected.expected_binding_scope),
+  );
+}
 
 function bindingView(state, slot) {
   const binding = state.registry.slots[slot];
@@ -149,6 +181,7 @@ function bindingView(state, slot) {
     enabled: p.enabled,
     has_key: p.has_key,
     fallback: binding.fallback || null,
+    expected_binding_scope: binding.expected_binding_scope,
     valid,
     ...(valid ? {} : { reason: stale ? "供应商地址或协议已变更，请重新保存槽位绑定" : missingVoice ? "豆包合成需要填写音色" : "服务商已停用或缺少密钥" }),
   };
@@ -162,7 +195,7 @@ export function voiceStatus(state) {
     devices: [],
     sessions: [],
     local: {
-      settings: { managed_indextts: false, managed_gpt_sovits: "", ...state.local, jev_filter_enabled: false, jev_model: "jev-latest" },
+      settings: { managed_indextts: false, managed_gpt_sovits: "", jev_filter_enabled: false, jev_model: "jev-latest", ...state.local },
       models: LOCAL_MODELS,
       colab: { active: state.colab, enabled: state.colab },
     },
@@ -205,32 +238,84 @@ export function visionStatus(state) {
 
 async function voiceInvoke(state, command, args) {
   if (command === "voice_vision_status") {
+    state.visionStatusCalls += 1;
     const value = visionStatus(state);
-    await state.gates.visionStatus;
+    const gate = state.gates.visionStatus;
+    if (gate) {
+      state.gates.visionStatus = null;
+      await gate;
+    }
     return { value };
   }
   if (command === "voice_vision_save") {
+    state.beforeVisionSave?.(state);
+    const expected = args.input?.expected_slot_binding;
+    if (expected != null && !expectedBindingMatches(state, "voice_vision", expected)) {
+      return { error: { code: "voice_binding_changed", message: "这里的模型刚在别处改过", status: 409 } };
+    }
     const next = args.input.settings;
+    const cloud = next?.source === "dedicated" && !next?.local_model;
+    if (expected != null && next?.enabled && cloud) {
+      const reason = unusableReason(state, "voice_vision");
+      if (reason) return { error: { code: "vision_invalid", message: reason, status: 400 } };
+    }
     state.visionSaves.push(structuredClone(next));
     if (state.vision.saveFails) return { error: { code: "vision_invalid", message: "视觉设置写入失败" } };
     // 与真实后端一致：没带 voice_cameras 时保留已保存的摄像头设置
     state.vision.settings = { ...next, voice_cameras: next.voice_cameras ?? state.vision.settings.voice_cameras };
     return { value: visionStatus(state) };
   }
-  if (command === "voice_builtin_status") return { value: voiceStatus(state) };
+  if (command === "voice_builtin_status") {
+    state.builtinStatusCalls += 1;
+    const snapshot = voiceStatus(state);
+    const gate = state.gates.builtinStatus;
+    if (gate) {
+      state.gates.builtinStatus = null;
+      await gate;
+    }
+    return { value: snapshot };
+  }
   if (command === "voice_local_save") {
+    state.localSaveEntered += 1;
+    state.localSaveAttempts.push(structuredClone(args.settings));
+    const hold = state.gates.localSave;
+    if (hold) {
+      state.gates.localSave = null;
+      await hold;
+    }
+    const expected = args.settings?.expected_slot_bindings;
+    if (expected != null) {
+      const slots = Object.entries(expected);
+      const matched = slots.length > 0 && slots.every(([slot, want]) => expectedBindingMatches(state, slot, want));
+      if (!matched) {
+        return { error: { code: "voice_binding_changed", message: "这里的模型刚在别处改过", status: 409 } };
+      }
+      for (const [slot] of slots) {
+        const reason = unusableReason(state, slot);
+        if (reason) return { error: { code: "voice_settings_invalid", message: reason, status: 400 } };
+      }
+    }
     const { beforeLocalSave } = state;
     state.beforeLocalSave = null;
     beforeLocalSave?.(state);
     state.localSaves.push(args.settings);
+    const applied = { ...args.settings };
+    delete applied.expected_slot_bindings;
     // 与真实后端一致：改合成来源会清掉受管克隆标记
-    if ("tts" in args.settings) Object.assign(state.local, { managed_indextts: false, managed_gpt_sovits: "" });
-    Object.assign(state.local, args.settings);
+    if ("tts" in applied) Object.assign(state.local, { managed_indextts: false, managed_gpt_sovits: "" });
+    Object.assign(state.local, applied);
     if (state.localSaveMode === "restart_fails") {
+      const wasRunning = state.running;
       state.running = false;
-      return { error: { code: "builtin_start_failed", message: "端口被占用，内置语音服务没有启动" } };
+      if (wasRunning) {
+        return { error: { code: "builtin_start_failed", message: "端口被占用，内置语音服务没有启动" } };
+      }
+      return { value: { ...voiceStatus(state), restarted: false, hot_applied: false } };
     }
-    state.running = true;
+    // 与真实后端一致：服务本来停着时，保存成功不会把它标成运行中。
+    if (!state.running) {
+      return { value: { ...voiceStatus(state), restarted: false, hot_applied: false } };
+    }
     return { value: { ...voiceStatus(state), restarted: true, hot_applied: false } };
   }
   if (command === "voice_builtin_start") {
@@ -396,7 +481,7 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
     const { refreshDesktopSession } = await import("/src/authSession.js");
     await refreshDesktopSession();
     const h = React.createElement;
-    const { BuiltinModelGroup } = await import("/src/components/voice-builtin/BuiltinModelGroup.jsx");
+    const { BuiltinModelGroups } = await import("/src/components/voice-builtin/BuiltinModelGroups.jsx");
     const { BuiltinJevGroup } = await import("/src/components/voice-builtin/BuiltinJevGroup.jsx");
     const { SchemeCardsSection } = await import("/src/components/voice-builtin/SchemeCardsSection.jsx");
     const { useBuiltinStatus } = await import("/src/components/voice-builtin/useBuiltinStatus.js");
@@ -409,9 +494,7 @@ export async function openRegistryFixture({ viewport = { width: 1280, height: 90
       const builtin = useBuiltinStatus();
       if (!builtin.status) return null;
       return h("main", { style: { maxWidth: 880, margin: "0 auto", padding: 16, display: "grid", gap: 12 } },
-        h(BuiltinModelGroup, { section: "asr", builtin }),
-        h(BuiltinModelGroup, { section: "llm", builtin }),
-        h(BuiltinModelGroup, { section: "tts", builtin }),
+        h(BuiltinModelGroups, { builtin }),
         h(VoiceVisionCard, { status: builtin.status }),
         h(VoiceGroup, { id: "fixture-draw", title: "画板生图", persistFold: false },
           h(InlineSlotConfigurator, { slotId: "draw_image" })),

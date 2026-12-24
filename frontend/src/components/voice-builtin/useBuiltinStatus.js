@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { showAlert } from "../../appDialog.js";
+import { AI_REGISTRY_CHANGED_EVENT } from "../../aiRegistryStore.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../../voiceApi.js";
 import { createPollRunner } from "../../pollGuard.js";
 import {
@@ -15,6 +16,9 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
   const [busy, setBusy] = useState("");
   const mounted = useRef(true);
   const versionRef = useRef(0);
+  // 这一轮是账本事件补拉，还是用户操作后的补拉。任务一开始就抄下来再清空。
+  const reasonRef = useRef({ registry: false, user: false });
+  const deliveredRef = useRef(null);
   const staticGifsRef = useRef({ goggle_bot_gifs: null, screen_style_gifs: null });
 
   const mergeStaticGifs = useCallback((next) => {
@@ -46,7 +50,14 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
   if (!pollRef.current) {
     pollRef.current = createPollRunner(async (isCurrent) => {
       const ver = versionRef.current;
+      const reason = reasonRef.current;
+      reasonRef.current = { registry: false, user: false };
       const fresh = () => mounted.current && isCurrent() && versionRef.current === ver;
+      // 账本补拉排到页面藏起来之后就不再发。用户操作触发的补拉照常发。
+      if (reason.registry && !reason.user && typeof document !== "undefined" && document.hidden) {
+        deliveredRef.current = null;
+        return;
+      }
       try {
         const useLite = Boolean(
           staticGifsRef.current.goggle_bot_gifs && staticGifsRef.current.screen_style_gifs,
@@ -56,8 +67,15 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
           if (next.goggle_bot_gifs) staticGifsRef.current.goggle_bot_gifs = next.goggle_bot_gifs;
           if (next.screen_style_gifs) staticGifsRef.current.screen_style_gifs = next.screen_style_gifs;
         }
-        if (fresh()) rawSetStatus(mergeStaticGifs(next));
+        const merged = mergeStaticGifs(next);
+        if (fresh()) {
+          rawSetStatus(merged);
+          deliveredRef.current = merged;
+        } else {
+          deliveredRef.current = null;
+        }
       } catch (error) {
+        deliveredRef.current = null;
         // 读过一次后保留上次状态，只标出刷新失败；不卸载各分组，避免丢失未保存的填写
         if (fresh()) {
           rawSetStatus((prev) => (prev && !prev.error ? { ...prev, poll_error: voiceErrorText(error) } : { error: voiceErrorText(error) }));
@@ -65,10 +83,19 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
       }
     });
   }
-  // 定时节拍：有请求在途就跳过，不叠加
+  // 定时节拍：有请求在途就跳过，不叠加。不标成用户操作，藏起后的账本补拉仍可取消。
   const pollTick = useCallback(() => pollRef.current(), []);
-  // 操作后主动刷新：有旧请求在途时等它结束再补拉一次，不静默跳过
-  const refresh = useCallback(() => pollRef.current.request(), []);
+  // 操作后主动刷新：有旧请求在途时等它结束再补拉一次，不静默跳过。页面藏着也要发。
+  const refresh = useCallback(() => {
+    reasonRef.current.user = true;
+    return pollRef.current.request();
+  }, []);
+  /** 等这一轮（含排队的补拉）落地，返回真正写上页面的状态；被更新的写入盖过时返回 null。 */
+  const refreshStatus = useCallback(async () => {
+    reasonRef.current.user = true;
+    await pollRef.current.request();
+    return deliveredRef.current;
+  }, []);
   // 「立即结束测试」成功后两处入口都走这里：setStatus 递增版本号，点击前发出的旧轮询响应全部作废，不会再写回“已锁定”
   const benchWindowEnded = useCallback((deviceId) => {
     setStatus((prev) => withBenchWindowEnded(prev, deviceId));
@@ -123,6 +150,21 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
     return () => clearTimeout(timer);
   }, [nextBenchExpiryMs, status, refresh]);
 
+  // 账本一变就补拉一次。页面藏着、分组收起或卡片卸掉时不发；短时间连改由 request() 合成一次。
+  useEffect(() => {
+    if (!polling) return undefined;
+    const onRegistry = () => {
+      if (!mounted.current || document.hidden) return;
+      reasonRef.current.registry = true;
+      void pollRef.current.request();
+    };
+    const canListen = typeof window !== "undefined" && typeof window.addEventListener === "function";
+    if (canListen) window.addEventListener(AI_REGISTRY_CHANGED_EVENT, onRegistry);
+    return () => {
+      if (canListen) window.removeEventListener(AI_REGISTRY_CHANGED_EVENT, onRegistry);
+    };
+  }, [polling]);
+
   const prevPollEnabledRef = useRef(polling);
   useEffect(() => {
     if (!polling) {
@@ -160,5 +202,5 @@ export function useBuiltinStatus({ pollEnabled = true } = {}) {
     }
   }, [setStatus]);
 
-  return { status, setStatus, busy, setBusy, act, refresh, benchWindowEnded };
+  return { status, setStatus, busy, setBusy, act, refresh, refreshStatus, benchWindowEnded };
 }

@@ -25,7 +25,7 @@ import {
   voiceCamerasForm,
   voiceCamerasPayload,
 } from "../voiceState.js";
-import { openKeyManagerDrawer } from "../aiRegistryStore.js";
+import { AI_REGISTRY_CHANGED_EVENT, openKeyManagerDrawer } from "../aiRegistryStore.js";
 import { InlineSlotConfigurator } from "./ai/InlineSlotConfigurator.jsx";
 import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { focusLocalModel, voiceIdleReason } from "./voice-builtin/shared.js";
@@ -134,6 +134,8 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   const wasVisibleRef = useRef(surfaceVisible);
   // 每次读取和写入都换一个号，回来时号已经变了的读取一律作废：隐私开关不能被旧响应改回去
   const statusEpochRef = useRef(0);
+  // 最近一次写上页面的开关、Colab 和留图。切换开头的读取不进这个代次，靠它判断前提是不是真的变了。
+  const appliedPremiseRef = useRef({ enabled: false, colab: false, keep_in_history: false });
 
   const handleSlotDraftChange = useCallback((draft) => {
     setSlotDraftDirty(Boolean(draft?.dirty));
@@ -168,6 +170,11 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
       local_model: raw.local_model || "",
     };
     const nextCameras = voiceCamerasForm(extractVoiceCamerasConfig(state));
+    appliedPremiseRef.current = {
+      enabled: Boolean(next.enabled),
+      colab: Boolean(state.colab_override?.active),
+      keep_in_history: Boolean(next.keep_in_history),
+    };
     const form = formRef.current;
     const keep = keepDrafts && loadedRef.current;
     const draftOf = (field) => (keep && form.config[field] !== form.saved[field] ? form.config[field] : next[field]);
@@ -213,11 +220,11 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
     const state = await voiceApi.visionStatus();
     return mountedRef.current && epoch === statusEpochRef.current ? state : null;
   }, []);
-  /** 保存视觉设置；开始和结束都作废在途的读取，写入途中读到的可能还是旧值。 */
-  const writeSettings = async (settings) => {
+  /** 保存视觉设置；开始和结束都作废在途的读取，写入途中读到的可能还是旧值。`extra` 与 settings 平级，只在切换来源时带核对字段。 */
+  const writeSettings = async (settings, extra = null) => {
     statusEpochRef.current += 1;
     try {
-      return await voiceApi.visionSave({ settings });
+      return await voiceApi.visionSave(extra ? { settings, ...extra } : { settings });
     } finally {
       statusEpochRef.current += 1;
     }
@@ -235,6 +242,32 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   }, [apply, readStatus]);
   const refreshSilentRef = useRef(refreshSilent);
   refreshSilentRef.current = refreshSilent;
+  const registryRefreshRef = useRef({ inflight: false, queued: false });
+  const refreshFromRegistry = useCallback(() => {
+    const gate = registryRefreshRef.current;
+    const run = () => {
+      if (!mountedRef.current || document.hidden) {
+        gate.inflight = false;
+        gate.queued = false;
+        return;
+      }
+      gate.inflight = true;
+      refreshSilentRef.current().finally(() => {
+        gate.inflight = false;
+        if (!gate.queued || !mountedRef.current || document.hidden) {
+          gate.queued = false;
+          return;
+        }
+        gate.queued = false;
+        run();
+      });
+    };
+    if (gate.inflight) {
+      gate.queued = true;
+      return;
+    }
+    run();
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -272,6 +305,18 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
       if (canListenDoc) document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [surfaceVisible, statusSignal]);
+  // 账本变更立刻重读视觉状态。隐藏、收起或卸掉时不发；连着来的变更合并成一次补拉。
+  useEffect(() => {
+    if (!surfaceVisible) return undefined;
+    const onRegistry = () => {
+      refreshFromRegistry();
+    };
+    const canListen = typeof window !== "undefined" && typeof window.addEventListener === "function";
+    if (canListen) window.addEventListener(AI_REGISTRY_CHANGED_EVENT, onRegistry);
+    return () => {
+      if (canListen) window.removeEventListener(AI_REGISTRY_CHANGED_EVENT, onRegistry);
+    };
+  }, [surfaceVisible, refreshFromRegistry]);
   // 本地视觉模型加载中时每 2 秒刷新一次运行状态（只更新状态，不覆盖正在编辑的表单；单飞 + 卸载清理 + 显式报错）
   useEffect(() => {
     if (runtime?.state !== "starting") return undefined;
@@ -566,38 +611,80 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
   })();
   /**
    * 切换看图来源，返回 `{ ok, text, changed? }`。以后端最新设置为准，只改来源，开关与摄像头设置原样保留；
-   * 视觉开关、Colab 接管或云端绑定和用户点击时看到的不一样，就不写入，让用户按新状态重选。
+   * 视觉开关、留图、Colab 接管或云端绑定和用户点击时看到的不一样，就不写入，让用户按新状态重选。
    */
   const switchSource = async (source, { localModel = "", target = null } = {}) => {
+    if (source === "cloud" && (!target?.provider_id || !target?.model_id || !target?.expected_binding_scope)) {
+      return { ok: false, changed: true, text: "没有切换：没带上要核对的供应商、模型或地址范围，请重新选择" };
+    }
     const movedText = async (state, prefix) => {
-      const text = target && await bindingChangedText("voice_vision", state.registry_binding, target);
+      const text = target && await bindingChangedText(state.registry_binding, target);
       return text ? `${prefix}${text}，请重新选择` : "";
     };
     setTestResult(null);
     setResult(null);
     try {
+      // 只用来组装要写的设置：不进页面代次，也不直接铺到页面上。自动刷新不会把这一次作废。
       const fresh = await voiceApi.visionStatus();
-      const enabled = Boolean(fresh.settings.enabled);
-      const changedText = enabled !== saved.enabled
-        ? `没有切换：视觉理解刚在别处${enabled ? "开启" : "关闭"}，请按现在的状态重新选择`
-        : Boolean(fresh.colab_override?.active) !== Boolean(colabOverride.active)
-          ? "没有切换：Colab 接管状态刚变了，请重新选择"
-          : await movedText(fresh, "没有切换：");
-      if (changedText) {
-        apply(fresh);
-        return { ok: false, changed: true, text: changedText };
+      if (!mountedRef.current) return { ok: false, changed: true, text: "没有切换：状态刚更新，请重新选择" };
+      const shownEnabled = Boolean(saved.enabled);
+      const shownColab = Boolean(colabOverride.active);
+      const shownKeep = Boolean(saved.keep_in_history);
+      const latest = appliedPremiseRef.current;
+      const readEnabled = Boolean(fresh?.settings?.enabled);
+      const readColab = Boolean(fresh?.colab_override?.active);
+      const readKeep = Boolean(fresh?.settings?.keep_in_history);
+      if (latest.enabled !== shownEnabled || latest.colab !== shownColab || latest.keep_in_history !== shownKeep || readEnabled !== shownEnabled || readColab !== shownColab || readKeep !== shownKeep) {
+        const state = await readStatus();
+        if (state) apply(state);
+        const enabledNow = state ? Boolean(state.settings?.enabled) : (latest.enabled !== shownEnabled ? latest.enabled : readEnabled);
+        const colabNow = state ? Boolean(state.colab_override?.active) : (latest.colab !== shownColab ? latest.colab : readColab);
+        const keepNow = state ? Boolean(state.settings?.keep_in_history) : (latest.keep_in_history !== shownKeep ? latest.keep_in_history : readKeep);
+        const text = enabledNow !== shownEnabled
+          ? `没有切换：视觉理解刚在别处${enabledNow ? "开启" : "关闭"}，请按现在的状态重新选择`
+          : colabNow !== shownColab
+            ? "没有切换：Colab 接管状态刚变了，请重新选择"
+            : keepNow !== shownKeep
+              ? "没有切换：留图设置刚在别处改过，请按现在的状态重新选择"
+              : "没有切换：状态刚更新，请重新选择";
+        return { ok: false, changed: true, text };
       }
+      const enabled = readEnabled;
+      const expected = source === "cloud"
+        ? {
+          provider_id: target.provider_id,
+          model_id: target.model_id,
+          expected_binding_scope: target.expected_binding_scope,
+        }
+        : null;
       const next = await writeSettings({
         enabled,
         keep_in_history: Boolean(fresh.settings.keep_in_history) && fresh.dialog_llm?.vision_support !== "text_only",
         ...visionSourcePatch(source, { local_model: localModel }, localModels),
-      });
+      }, expected ? { expected_slot_binding: expected } : null);
       apply(next);
       // 写入和返回之间别的入口也可能改过：以返回的真实状态为准
       const lateText = await movedText(next, "已切到云端，但");
       if (lateText) return { ok: false, changed: true, text: lateText };
       return { ok: true, text: enabled ? "设备下次连接时生效" : VISION_IDLE_TEXT };
     } catch (e) {
+      if (e?.code === "voice_binding_changed") {
+        let after = null;
+        try {
+          after = await readStatus();
+          if (after) apply(after);
+        } catch {
+          after = null;
+        }
+        const detail = after && target
+          ? await bindingChangedText(after.registry_binding, target)
+          : "";
+        return {
+          ok: false,
+          changed: true,
+          text: `没有切换：${detail || e.message || "这里的模型刚在别处改过"}，请重新选择`,
+        };
+      }
       void refreshSilent();
       return { ok: false, text: `没切换成功：${e.message}` };
     }
@@ -803,7 +890,7 @@ export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
             idleReason={visionIdleReason}
             runtimeBinding={registryBinding}
             runtimeSync={effectiveBuiltinStatus?.voice_sync}
-            switchEpoch={saved.enabled ? "on" : "off"}
+            switchEpoch={`${Boolean(saved.enabled)}:${Boolean(saved.keep_in_history)}`}
             externalBusy={busy || testing || !loaded}
             onBusyChange={setBusy}
           />

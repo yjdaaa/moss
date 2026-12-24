@@ -6,15 +6,20 @@
 //! - 为 `voice_llm` 提供单层备用槽（`fallback_llm`），与 Colab 临时接管互斥不叠两层；
 //! - 实现 `RegistrySyncNotifier` 回调，在账本变更后于锁外即时热换语音流水线或注入 `Revoked*` 立即止血。
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
+
+use serde::Deserialize;
 
 use laser_runtime::provider_registry::{
     ProviderRegistryError, RegistrySyncNotifier, RegistrySyncOutcome, SlotBindingInspection,
-    SlotResolution, inspect_slot_binding, resolve_fallback_for_outbound, resolve_slot_for_outbound,
+    SlotResolution, inspect_slot_binding, parse_slot_kind, registry_write_lock,
+    resolve_fallback_for_outbound, resolve_slot_for_outbound,
 };
 use moss_ai_protocol::catalog::resolve_slot_effective_url;
 use moss_ai_protocol::registry::{
-    CredentialBindingScope, ModelSlotKind, ProviderProtocolFamily, SlotExtras,
+    CredentialBindingScope, ModelSlotKind, ProviderProtocolFamily, SlotExtras, validate_model_id,
+    validate_provider_id,
 };
 use moss_ai_protocol::url::llm_base_url;
 use serde_json::{Value, json};
@@ -978,6 +983,7 @@ impl BuiltinVoice {
                 fallback,
                 valid,
                 reason,
+                expected_binding_scope,
                 ..
             }) => {
                 let tts_extra_err = (slot == ModelSlotKind::VoiceTts)
@@ -1004,6 +1010,9 @@ impl BuiltinVoice {
                     })),
                     "valid": effective_valid,
                     "reason": effective_reason,
+                    // 槽位记下的地址范围：协议、源站、路径前缀。不含密钥，源站没有账号和查询参数。
+                    // 跟这次状态一起给主窗口；诊断包不复制 registry_bindings。
+                    "expected_binding_scope": expected_binding_scope,
                 })
             }
             Err(err) => json!({
@@ -1353,6 +1362,140 @@ impl BuiltinVoice {
             voice_vision: one(ModelSlotKind::VoiceVision),
             voice_jev: one(ModelSlotKind::VoiceJev),
         }
+    }
+}
+
+/// 来源切换时前端带来的槽位快照。只比对这一路的供应商、模型和地址范围。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExpectedSlotBinding {
+    pub provider_id: String,
+    pub model_id: String,
+    pub expected_binding_scope: CredentialBindingScope,
+}
+
+pub(super) const LOCAL_SOURCE_SWITCH_SLOTS: &[ModelSlotKind] = &[
+    ModelSlotKind::VoiceLlm,
+    ModelSlotKind::VoiceAsr,
+    ModelSlotKind::VoiceTts,
+    ModelSlotKind::VoiceJev,
+];
+
+pub(super) fn local_source_switch_key(key: &str) -> bool {
+    matches!(
+        key,
+        "expected_slot_bindings"
+            | "asr"
+            | "asr_model"
+            | "tts"
+            | "tts_model"
+            | "tts_speaker"
+            | "vad"
+            | "vad_model"
+            | "jev_filter_enabled"
+            | "jev_model"
+    )
+}
+
+pub(super) fn parse_expected_slot_binding(raw: &Value) -> Result<ExpectedSlotBinding, String> {
+    let parsed: ExpectedSlotBinding =
+        serde_json::from_value(raw.clone()).map_err(|_| "核对绑定格式不正确".to_owned())?;
+    validate_provider_id(&parsed.provider_id).map_err(str::to_owned)?;
+    validate_model_id(&parsed.model_id).map_err(str::to_owned)?;
+    Ok(parsed)
+}
+
+pub(super) fn parse_expected_slot_bindings(
+    raw: &Value,
+    allowed: &[ModelSlotKind],
+) -> Result<BTreeMap<ModelSlotKind, ExpectedSlotBinding>, String> {
+    let obj = raw.as_object().ok_or("核对绑定格式不正确")?;
+    if obj.is_empty() {
+        return Err("核对绑定不能为空".to_owned());
+    }
+    let mut out = BTreeMap::new();
+    for (key, value) in obj {
+        let Some(slot) = parse_slot_kind(key) else {
+            return Err(format!("未知的槽位 {key}"));
+        };
+        if !allowed.contains(&slot) {
+            return Err(format!("这个保存口不能核对{key}"));
+        }
+        out.insert(slot, parse_expected_slot_binding(value)?);
+    }
+    Ok(out)
+}
+
+/// 账本写锁。调用方必须先拿到它，再拿数据库锁。
+pub(super) fn lock_registry_for_binding_check()
+-> Result<std::sync::MutexGuard<'static, ()>, CenterError> {
+    registry_write_lock()
+        .lock()
+        .map_err(|_| CenterError::new("voice_registry_lock_failed", 500, "供应商账本锁异常"))
+}
+
+/// 槽位上的供应商、模型、槽位记下的范围、供应商现在的范围，必须和用户点的那一家完全一致。
+/// `check_ready` 时，身份一致但已经不能用（停用、缺密钥、合成音色不满足）返回 400，不写设置。
+pub(super) fn ensure_expected_slot_binding(
+    db: &laser_runtime::RuntimeDb,
+    slot: ModelSlotKind,
+    expected: &ExpectedSlotBinding,
+    check_ready: bool,
+) -> Result<(), CenterError> {
+    let unavailable = |message: String| {
+        CenterError::new(
+            if slot == ModelSlotKind::VoiceVision {
+                "vision_invalid"
+            } else {
+                "voice_settings_invalid"
+            },
+            400,
+            message,
+        )
+    };
+    match inspect_slot_binding(db, slot) {
+        Ok(SlotBindingInspection::RegistryRef {
+            provider_id,
+            model_id,
+            binding_scope,
+            expected_binding_scope,
+            protocol,
+            extras,
+            valid,
+            reason,
+            ..
+        }) if provider_id == expected.provider_id
+            && model_id == expected.model_id
+            && binding_scope == expected.expected_binding_scope
+            && expected_binding_scope == expected.expected_binding_scope =>
+        {
+            if !check_ready {
+                return Ok(());
+            }
+            if !valid {
+                return Err(unavailable(
+                    reason.unwrap_or_else(|| "所选模型当前不可用".to_owned()),
+                ));
+            }
+            if slot == ModelSlotKind::VoiceTts
+                && let Err(message) = registry_tts_extras_ready(protocol, &model_id, &extras)
+            {
+                return Err(unavailable(message.to_owned()));
+            }
+            Ok(())
+        }
+        Ok(SlotBindingInspection::RegistryRef { .. } | SlotBindingInspection::Unbound { .. }) => {
+            Err(CenterError::new(
+                "voice_binding_changed",
+                409,
+                "这里的模型刚在别处改过",
+            ))
+        }
+        Err(err) => Err(CenterError::new(
+            "voice_registry_unavailable",
+            500,
+            err.user_message(),
+        )),
     }
 }
 

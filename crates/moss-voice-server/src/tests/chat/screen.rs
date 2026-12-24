@@ -1,6 +1,9 @@
 //! n70 小智全屏画风：假设备（不连真实小智），验证服务端按场景发表情名、开始雕刻才推刀路。
+use std::io::{Read, Write};
+
 use super::*;
 use moss_voice_providers::BoxFuture;
+use tungstenite::client::IntoClientRequest;
 
 struct ScreenTools {
     payload: Arc<Mutex<Value>>,
@@ -154,6 +157,114 @@ fn emotions_until_tts_stop(device: &mut Device) -> Vec<String> {
     }
 }
 
+enum PreviewFetch {
+    Image(image::DynamicImage),
+    /// 地址已经滚出 12 张缓存：404，可以改拉套接字里更新的一张。
+    NotFound,
+    /// 500、图片损坏、连不上。换地址掩盖不了，当场失败。
+    Failed(String),
+}
+
+/// 雕刻进度每拍换一张，缓存只留最近 12 张。整仓并行时这条测试可能晚半拍，
+/// 先看到的地址已经滚出缓存（404 空正文）。只在 404 时改拉套接字里还排着的最新一张。
+/// 重试读走的表情和字幕放进第二项，后面的断言还要看见它们。
+fn load_current_preview(device: &mut Device, url: &str) -> (image::DynamicImage, Vec<Value>) {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .no_proxy()
+        .build()
+        .unwrap();
+    let mut url = url.to_owned();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut carried = Vec::new();
+    loop {
+        match fetch_preview_png(&client, &url) {
+            PreviewFetch::Image(img) => {
+                device
+                    .get_mut()
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                return (img, carried);
+            }
+            PreviewFetch::Failed(err) => panic!("预览读取失败，不再换地址：{err}"),
+            PreviewFetch::NotFound => {}
+        }
+        assert!(
+            Instant::now() < deadline,
+            "预览地址一直是 404，套接字上也没有更新的图"
+        );
+        let (next_url, kept) = newest_queued_preview_url(device, deadline);
+        carried.extend(kept);
+        url = next_url;
+    }
+}
+
+fn fetch_preview_png(client: &reqwest::blocking::Client, url: &str) -> PreviewFetch {
+    let response = match client.get(url).send() {
+        Ok(response) => response,
+        Err(err) => return PreviewFetch::Failed(err.to_string()),
+    };
+    let status = response.status();
+    let bytes = match response.bytes() {
+        Ok(bytes) => bytes,
+        Err(err) => return PreviewFetch::Failed(err.to_string()),
+    };
+    match image::load_from_memory(&bytes) {
+        Ok(img) => PreviewFetch::Image(img),
+        Err(_) if status.as_u16() == 404 => PreviewFetch::NotFound,
+        Err(_) => PreviewFetch::Failed(format!("HTTP {status}，{} 字节", bytes.len())),
+    }
+}
+
+fn newest_queued_preview_url(device: &mut Device, deadline: Instant) -> (String, Vec<Value>) {
+    device
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(40)))
+        .unwrap();
+    let mut latest = None;
+    let mut kept = Vec::new();
+    while Instant::now() < deadline {
+        match device.read() {
+            Ok(Message::Text(text)) => {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "mcp" && value["payload"]["id"].is_number() {
+                    reply_mcp(
+                        device,
+                        &value["payload"]["id"],
+                        serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+                    );
+                }
+                if value["type"] == "mcp"
+                    && value["payload"]["params"]["name"] == "self.screen.preview_image"
+                    && let Some(found) = value["payload"]["params"]["arguments"]["url"].as_str()
+                {
+                    latest = Some(found.to_owned());
+                } else {
+                    kept.push(value);
+                }
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(err))
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                if latest.is_some() {
+                    break;
+                }
+            }
+            Err(err) => panic!("读更新的预览地址失败：{err}"),
+        }
+    }
+    device
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    (
+        latest.expect("缓存里的旧预览已经失效，套接字上也没有更新的预览地址"),
+        kept,
+    )
+}
+
 /// 读文本消息直到满足条件；途中的设备工具调用一律回成功（模拟固件拉图）。
 fn read_until(device: &mut Device, mut done: impl FnMut(&Value) -> bool) -> Vec<Value> {
     let mut seen = Vec::new();
@@ -232,13 +343,14 @@ fn screen_pack_device_switches_full_screen_scenes_for_conversation_and_engraving
         .as_str()
         .unwrap()
         .to_owned();
-    let png = reqwest::blocking::get(&url).unwrap().bytes().unwrap();
-    let img = image::load_from_memory(&png).unwrap();
+    let (img, carried) = load_current_preview(&mut device, &url);
     assert_eq!((img.width(), img.height()), (160, 120), "中央半屏 1:1");
-    // 下一拍：表情和字幕没变就不重发，只续推刀路卡
-    let next = read_until(&mut device, |v| {
+    // 下一拍：表情和字幕没变就不重发，只续推刀路卡。
+    // 重试时读走的消息放回去，断言才能看见它们。
+    let mut next = carried;
+    next.extend(read_until(&mut device, |v| {
         v["type"] == "mcp" && v["payload"]["params"]["name"] == "self.screen.preview_image"
-    });
+    }));
     assert!(
         next.iter()
             .all(|v| v["type"] != "llm" && v["type"] != "stt"),
@@ -1043,5 +1155,108 @@ fn orphan_paused_preview_hold_is_dropped_when_listening_restarts() {
     assert!(
         !shows_image(&after, &url_a),
         "拾音重新开始后孤儿暂停的预览必须作废，不得续期或弹回: {after:?}"
+    );
+}
+
+fn serve_once(status: u16, reason: &str, body: Vec<u8>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let reason = reason.to_owned();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf);
+        let header = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(header.as_bytes()).unwrap();
+        stream.write_all(&body).unwrap();
+    });
+    format!("http://127.0.0.1:{port}/preview.png")
+}
+
+fn socket_pair() -> (Device, Device) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let client_thread = std::thread::spawn(move || {
+        let stream = std::net::TcpStream::connect(addr).unwrap();
+        let request = format!("ws://127.0.0.1:{}/", addr.port())
+            .into_client_request()
+            .unwrap();
+        tungstenite::client(request, stream).unwrap().0
+    });
+    let (stream, _) = listener.accept().unwrap();
+    let server = tungstenite::accept(stream).unwrap();
+    (client_thread.join().unwrap(), server)
+}
+
+fn preview_frame(url: &str) -> String {
+    serde_json::json!({
+        "type": "mcp",
+        "payload": {
+            "params": {
+                "name": "self.screen.preview_image",
+                "arguments": { "url": url }
+            }
+        }
+    })
+    .to_string()
+}
+
+fn send_frames(peer: &mut Device, frames: &[String]) {
+    for frame in frames {
+        peer.send(Message::text(frame.clone())).unwrap();
+    }
+    peer.flush().unwrap();
+}
+
+/// 套接字里已经排着一张好图。500 和坏图必须当场失败，不能改去拉它。
+fn stop_on_bad_preview(bad_url: &str) {
+    let good = serve_once(200, "OK", png_bytes());
+    let (mut device, mut peer) = socket_pair();
+    send_frames(&mut peer, &[preview_frame(&good)]);
+    let _ = load_current_preview(&mut device, bad_url);
+}
+
+#[test]
+#[should_panic(expected = "预览读取失败，不再换地址：HTTP 500")]
+fn preview_http_500_does_not_fetch_a_newer_picture() {
+    let bad = serve_once(500, "Internal Server Error", b"nope".to_vec());
+    stop_on_bad_preview(&bad);
+}
+
+#[test]
+#[should_panic(expected = "预览读取失败，不再换地址：HTTP 200")]
+fn preview_corrupt_body_does_not_fetch_a_newer_picture() {
+    let bad = serve_once(200, "OK", b"not-a-png".to_vec());
+    stop_on_bad_preview(&bad);
+}
+
+#[test]
+fn preview_retry_hands_back_emotion_and_subtitle() {
+    let missing = serve_once(404, "Not Found", Vec::new());
+    let good = serve_once(200, "OK", png_bytes());
+    let (mut device, mut peer) = socket_pair();
+    send_frames(
+        &mut peer,
+        &[
+            r#"{"type":"llm","emotion":"hud_engrave"}"#.to_owned(),
+            r#"{"type":"stt","text":"[雕刻中] 50%"}"#.to_owned(),
+            preview_frame(&good),
+        ],
+    );
+    let (img, drained) = load_current_preview(&mut device, &missing);
+    drop(peer);
+    assert_eq!((img.width(), img.height()), (160, 120));
+    assert!(
+        drained
+            .iter()
+            .any(|v| v["type"] == "llm" && v["emotion"] == "hud_engrave"),
+        "重试读过的表情要交回去: {drained:?}"
+    );
+    assert!(
+        drained.iter().any(|v| v["type"] == "stt"),
+        "重试读过的字幕要交回去: {drained:?}"
     );
 }

@@ -3139,8 +3139,16 @@ mod http_tests {
         body
     }
     fn post(port: u16, token: Option<&str>, body: Vec<u8>) -> reqwest::blocking::Response {
+        post_timeout(port, token, body, Duration::from_secs(5))
+    }
+    fn post_timeout(
+        port: u16,
+        token: Option<&str>,
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> reqwest::blocking::Response {
         let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(5))
+            .timeout(timeout)
             .build()
             .unwrap();
         let mut request = client
@@ -3417,14 +3425,18 @@ mod http_tests {
 
     #[test]
     fn revocation_then_reallow_cannot_resurrect_inflight_response() {
-        // 模型调用要在撤销时仍在途：模型耗时留足 1 秒、等待调用开始最多 5 秒，满载并行跑测试时调度延迟
-        // 不会让请求还没进模型（或已经返回）就去撤销（2026-12-11 全量 nextest 下曾按 300 ms / 500 ms 失败）
+        // 模型调用要在撤销时仍在途：模型耗时留足 1 秒。满载并行时请求可能排几秒才进模型，
+        // 等待最多 15 秒；客户端超时 20 秒，避免还在排队就被 5 秒超时掐掉。
         let (server, registry, factory) = start_server(1000);
         let port = server.http_port();
         let t = token();
         let body = multipart(&png(), "image/png", false);
-        let worker = std::thread::spawn(move || post(port, Some(&t), body).status().as_u16());
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let worker = std::thread::spawn(move || {
+            post_timeout(port, Some(&t), body, Duration::from_secs(20))
+                .status()
+                .as_u16()
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while factory.provider.calls.load(Ordering::SeqCst) == 0
             && std::time::Instant::now() < deadline
         {

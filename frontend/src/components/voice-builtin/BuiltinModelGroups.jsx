@@ -21,6 +21,7 @@ import {
   MIX_SECTIONS,
   builtinSectionSourceView,
   builtinSourceSwitchPatch,
+  displayedCloudTarget,
   chainTestPipelineView,
   currentComboLatencyView,
   encodeMonoWavDataUrl,
@@ -35,6 +36,7 @@ import {
   voiceErrorText,
 } from "../../voiceState.js";
 import { focusLocalModel, restartEffect } from "./shared.js";
+import { applyBuiltinSources } from "./sourceSwitch.js";
 import { BuiltinModelGroup, focusBuiltinModelGroup } from "./BuiltinModelGroup.jsx";
 import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
 import { useMenuEscape } from "../useMenuEscape.js";
@@ -410,6 +412,30 @@ export function BuiltinModelGroups({ builtin }) {
     }
   };
 
+  const noteCloudSwitch = async (section, successText) => {
+    const target = displayedCloudTarget(section, status);
+    if (!target) {
+      setMixNote({ ok: false, text: "没有切换：页面上的供应商和模型对不上，请重新选择" });
+      return;
+    }
+    setMixBusy(section);
+    builtin.setBusy(`mix-switch-${section}`);
+    setMixNote(null);
+    try {
+      const result = await applyBuiltinSources(builtin, [{ section, source: "cloud", target }]);
+      if (!result.ok) {
+        setMixNote({ ok: false, text: result.changed ? result.text : `切换失败：${result.text}` });
+        return;
+      }
+      setMixNote({ ok: true, text: `${successText} · ${result.text}` });
+    } catch (error) {
+      setMixNote({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
+    } finally {
+      setMixBusy("");
+      builtin.setBusy("");
+    }
+  };
+
   const handleSelectSource = async (section, label, nextValue) => {
     stopChainAudio();
     stopMicSession(true);
@@ -438,6 +464,10 @@ export function BuiltinModelGroups({ builtin }) {
         }
         return;
       }
+      if (nextValue === "cloud") {
+        await noteCloudSwitch("jev", `已切换为云端模型（${currentView.cloudModel}）`);
+        return;
+      }
       const payload = builtinSourceSwitchPatch(status, "jev", nextValue);
       if (!payload) return;
       setMixBusy("jev");
@@ -461,9 +491,7 @@ export function BuiltinModelGroups({ builtin }) {
           text:
             nextValue === "off"
               ? `已关闭 Jev 语音筛选（密钥与模型配置已保留） · ${restartEffect(next)}`
-              : payload.jev_model && isLocalJevModel(payload.jev_model)
-                ? `已切换为本地决策（${pickedOption?.modelLabel || payload.jev_model} · ${accelLabel} · 免密钥） · ${restartEffect(next)}`
-                : `已切换为云端模型（${currentView.cloudModel}） · ${restartEffect(next)}`,
+              : `已切换为本地决策（${pickedOption?.modelLabel || payload.jev_model} · ${accelLabel} · 免密钥） · ${restartEffect(next)}`,
         });
       } catch (error) {
         setMixNote({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
@@ -489,6 +517,10 @@ export function BuiltinModelGroups({ builtin }) {
       });
       return;
     }
+    if (nextValue === "cloud") {
+      await noteCloudSwitch(section, `已切换为云端模型（${currentView.cloudModel}）`);
+      return;
+    }
     const payload = builtinSourceSwitchPatch(status, section, nextValue);
     if (!payload) return;
     setMixBusy(section);
@@ -497,14 +529,12 @@ export function BuiltinModelGroups({ builtin }) {
     try {
       const next = await voiceApi.localSave(payload);
       setStatus(next);
-      if (!isCloudOrEnergy && section !== "vad") setVoiceGroupOpen(`builtin-model-${section}`, false);
+      if (nextValue !== "energy" && section !== "vad") setVoiceGroupOpen(`builtin-model-${section}`, false);
       const nextView = builtinSectionSourceView(section, next);
       setMixNote({
         ok: true,
-        text: isCloudOrEnergy
-          ? section === "vad"
-            ? `已切换为内置能量判停 · ${restartEffect(next)}`
-            : `已切换为云端模型（${nextView.cloudModel}） · ${restartEffect(next)}`
+        text: nextValue === "energy"
+          ? `已切换为内置能量判停 · ${restartEffect(next)}`
           : `已切换为本地${cleanLabel}（${nextView.selectedLocalModel?.label || "本地模型"}）${section === "vad" ? "" : "，云端配置与密钥已保留"} · ${restartEffect(next)}`,
       });
     } catch (error) {
