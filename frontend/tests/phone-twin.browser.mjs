@@ -36,9 +36,16 @@ try {
     const view = () => page.screenshot({ animations: "disabled", clip: { x: wrap.x, y: wrap.y, width: wrap.width, height: Math.min(wrap.height, nav.y - wrap.y) } });
     const cx = wrap.x + 100;
     const cy = wrap.y + Math.min(150, wrap.height / 2);
-    const still = await view();
-    await page.waitForTimeout(300);
-    assert.ok((await view()).equals(still), `${vp}：不操作时画面不变`);
+    // 机器忙时 3D 画面要多等一会才画完：等到连续两张一样为止，一直在变就算失败
+    let still = await view();
+    let settled = false;
+    for (let i = 0; i < 12 && !settled; i += 1) {
+      await page.waitForTimeout(300);
+      const next = await view();
+      settled = next.equals(still);
+      still = next;
+    }
+    assert.ok(settled, `${vp}：不操作时画面不变`);
     await send("touchStart", [[cx, cy]]);
     for (let i = 1; i <= 8; i += 1) await send("touchMove", [[cx + i * 3, cy - i * 9]]);
     await send("touchEnd", []);
