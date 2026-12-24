@@ -5,6 +5,8 @@ export const PHONES = {
   small: { width: 360, height: 740 },
   portrait: { width: 390, height: 844 },
   landscape: { width: 844, height: 390 },
+  wide: { width: 915, height: 364 },
+  widest: { width: 960, height: 400 },
   tablet: { width: 820, height: 1180 },
 };
 const ANDROID_UA = "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";

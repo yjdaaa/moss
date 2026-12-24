@@ -457,6 +457,10 @@ input:not([type]):focus {
   border-color: var(--ob-line-3);
   color: #fff;
 }
+.ob-mtbl .ob-chip {
+  flex: none;
+  white-space: nowrap;
+}
 .ob-chip.on {
   background: var(--ob-grad);
   color: #fff;

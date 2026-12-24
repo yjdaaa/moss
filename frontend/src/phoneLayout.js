@@ -1,54 +1,89 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * 手机布局：触屏且窄屏，或触屏横放的矮屏。电脑窗口拉窄不算（指针是鼠标）。
- * 样式在 styles/19-phone.css，媒体条件必须与这里一致（phone-layout.test.mjs 会核对）。
+ * 「是不是手机布局」全站只在这里判断一次，写成 <html> 上的类名；样式（styles/19-phone.css、06-shell.css）只认类名，
+ * 不再各写一份媒体条件——横屏手机宽 850～960，正好跨过 900 断点，两边各判各的就会混用两套排版。
+ *
+ * - `is-phone`：触屏，且宽 ≤ 900px 或高 ≤ 500px（含竖放的平板）。电脑窗口拉窄不算，主指针是鼠标；
+ * - `is-handset`：其中的手机本身（宽 ≤ 760px，或横放），不含平板；
+ * - `is-phone-landscape`：手机横放。
  */
-export const PHONE_QUERY = "(pointer: coarse) and (max-width: 900px), (pointer: coarse) and (max-height: 500px)";
-/** 手机横放：高度不够同时放下展开的浮层和页面内容 */
-export const PHONE_SHORT_QUERY = "(pointer: coarse) and (max-height: 500px)";
+const TOUCH_QUERY = "(pointer: coarse)";
+const PHONE_MAX_WIDTH = 900;
+const HANDSET_MAX_WIDTH = 760;
+const SHORT_MAX_HEIGHT = 500;
+/** 竖屏弹出键盘后也很矮，靠宽度和横放区分 */
+const LANDSCAPE_MIN_WIDTH = 600;
 
-function useMediaQuery(query) {
-  return useSyncExternalStore(
+export function resolvePhoneLayout({ touch, width, height }) {
+  const short = height <= SHORT_MAX_HEIGHT;
+  const phone = touch && (width <= PHONE_MAX_WIDTH || short);
+  const landscape = phone && short && width >= LANDSCAPE_MIN_WIDTH;
+  return { phone, landscape, handset: phone && (landscape || width <= HANDSET_MAX_WIDTH) };
+}
+
+const DESKTOP = resolvePhoneLayout({ touch: false, width: 1280, height: 800 });
+let layout = DESKTOP;
+const listeners = new Set();
+
+function subscribe(listener) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+const useLayoutFlag = (key) => useSyncExternalStore(subscribe, () => layout[key], () => DESKTOP[key]);
+export const usePhoneLayout = () => useLayoutFlag("phone");
+export const usePhoneLandscape = () => useLayoutFlag("landscape");
+
+/** 主要用手指操作（含平板），与屏幕大小无关 */
+export const useTouchPointer = () =>
+  useSyncExternalStore(
     (onChange) => {
-      const list = window.matchMedia(query);
+      const list = window.matchMedia(TOUCH_QUERY);
       list.addEventListener("change", onChange);
       return () => list.removeEventListener("change", onChange);
     },
-    () => window.matchMedia(query).matches,
+    () => window.matchMedia(TOUCH_QUERY).matches,
     () => false,
   );
-}
-
-export const usePhoneLayout = () => useMediaQuery(PHONE_QUERY);
-/** 主要用手指操作（含平板），与屏幕大小无关 */
-export const useTouchPointer = () => useMediaQuery("(pointer: coarse)");
-export const usePhoneShort = () => useMediaQuery(PHONE_SHORT_QUERY);
 
 const TEXT_ENTRY = 'textarea, select, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="button"], [type="color"])';
 /** 软键盘至少占这么高；浏览器地址栏收放只有几十像素，不会误判 */
 const KEYBOARD_MIN_PX = 140;
 
 /**
- * 软键盘弹出时给 <html> 加 `is-keyboard-open`，底部导航随之收起，不会被键盘顶到输入框上。
- * 判据：正在输入，且可见高度比同一宽度下出现过的最大高度少了一个键盘。
+ * 首次渲染前调用一次，之后随窗口变化更新类名并通知组件。
+ * 软键盘弹出只让页面变矮：正在输入且宽度没变时保持原布局，否则横放的平板一打字就会跳成手机布局；
+ * 同时加 `is-keyboard-open` 收起底部导航，免得被键盘顶到输入框上。
  */
-export function installKeyboardWatch(win = window) {
+export function installPhoneLayout(win = window) {
   const root = win.document.documentElement;
+  const touch = win.matchMedia(TOUCH_QUERY);
   const fullHeights = new Map();
+  let lastWidth = -1;
   const update = () => {
+    const width = root.clientWidth;
+    const typing = Boolean(win.document.activeElement?.matches(TEXT_ENTRY));
     const viewport = win.visualViewport;
     const visible = viewport ? viewport.height * viewport.scale : win.innerHeight;
-    const full = Math.max(fullHeights.get(win.innerWidth) || 0, visible);
-    fullHeights.set(win.innerWidth, full);
-    const typing = Boolean(win.document.activeElement?.matches(TEXT_ENTRY));
+    const full = Math.max(fullHeights.get(width) || 0, visible);
+    fullHeights.set(width, full);
     root.classList.toggle("is-keyboard-open", typing && full - visible >= KEYBOARD_MIN_PX);
+
+    if (typing && width === lastWidth) return;
+    lastWidth = width;
+    const next = resolvePhoneLayout({ touch: touch.matches, width, height: root.clientHeight });
+    root.classList.toggle("is-phone", next.phone);
+    root.classList.toggle("is-handset", next.handset);
+    root.classList.toggle("is-phone-landscape", next.landscape);
+    if (Object.keys(next).every((key) => next[key] === layout[key])) return;
+    layout = next;
+    for (const listener of listeners) listener();
   };
   update();
-  const targets = [[win, "resize"], [win.visualViewport, "resize"], [win.document, "focusin"], [win.document, "focusout"]];
-  for (const [target, type] of targets) target?.addEventListener(type, update);
-  return () => {
-    for (const [target, type] of targets) target?.removeEventListener(type, update);
-    root.classList.remove("is-keyboard-open");
-  };
+  win.addEventListener("resize", update);
+  win.visualViewport?.addEventListener("resize", update);
+  win.document.addEventListener("focusin", update);
+  win.document.addEventListener("focusout", update);
+  touch.addEventListener("change", update);
 }

@@ -1,14 +1,29 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { PHONE_QUERY, PHONE_SHORT_QUERY } from "../src/phoneLayout.js";
+import { resolvePhoneLayout } from "../src/phoneLayout.js";
 import { DRAW_PAN_HINT_TOUCH, drawToolHint } from "../src/drawToolHints.js";
 import { announceEstopPressed, estopPressCount, onEstopPressed } from "../src/estopBus.js";
 
-test("手机布局的媒体条件在脚本与样式里一致", () => {
+test("手机布局只有一处判断：触屏加尺寸，横屏手机跨过 900 宽也算手机", () => {
+  const of = (touch, width, height) => {
+    const { phone, handset, landscape } = resolvePhoneLayout({ touch, width, height });
+    return [phone && "phone", handset && "handset", landscape && "landscape"].filter(Boolean).join("+");
+  };
+  assert.equal(of(true, 390, 844), "phone+handset");
+  for (const [w, h] of [[640, 360], [844, 390], [915, 364], [960, 400], [1010, 412]]) {
+    assert.equal(of(true, w, h), "phone+handset+landscape", `${w}×${h}`);
+  }
+  assert.equal(of(true, 411, 400), "phone+handset", "竖屏弹出键盘不算横放");
+  assert.equal(of(true, 820, 1180), "phone", "竖放平板用底部导航，但不按手机收窄");
+  assert.equal(of(true, 1180, 820), "", "横放平板用电脑布局");
+  assert.equal(of(false, 390, 844), "", "电脑窗口拉窄不算手机");
+  assert.equal(of(false, 1366, 480), "", "触屏笔记本主指针是鼠标");
+});
+
+test("样式不另写触屏加尺寸的条件", () => {
   const css = readFileSync(new URL("../src/styles/19-phone.css", import.meta.url), "utf8");
-  assert.ok(css.includes(`@media ${PHONE_QUERY} {`));
-  assert.ok(css.includes(`@media ${PHONE_SHORT_QUERY} {`));
+  assert.doesNotMatch(css, /@media[^{]*pointer: coarse[^{]*(width|height)/);
 });
 
 test("触屏画板提示不出现滚轮、空格和键盘按键", () => {

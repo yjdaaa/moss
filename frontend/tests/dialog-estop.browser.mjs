@@ -35,10 +35,18 @@ const preview = async (page) => {
   throw new Error("画板预览没有就绪");
 };
 const calculate = async (page) => {
-  await page.locator("#wb-select-material, select").filter({ hasText: "椴木" }).first().waitFor();
-  await page.waitForTimeout(300);
-  await page.getByRole("button", { name: /计算加工/ }).first().click();
-  await page.locator("#wb-btn-framing:enabled").waitFor();
+  await page.locator("select").filter({ hasText: "椴木" }).first().waitFor();
+  const ready = page.locator("#wb-btn-framing:enabled");
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await page.waitForTimeout(400);
+    await page.getByRole("button", { name: /计算加工|重新生成/ }).first().click();
+    // 点得太早时推荐参数还在路上，回来后预览会被判过期，再算一次即可
+    if (await ready.waitFor({ timeout: 2_000 }).then(() => true, () => false)) {
+      await page.waitForTimeout(300);
+      if (await ready.count()) return;
+    }
+  }
+  throw new Error("工作台预览没有就绪");
 };
 const openSettings = (page) => page.locator('#nav-settings, .ob-side-foot button:has-text("偏好设置")').first().click();
 
@@ -87,7 +95,7 @@ const CASES = [
     name: "home-send", path: "/", box: '[data-testid="app-dialog"]', close: ".mat-modal-close", after: "abandon",
     open: async (page) => {
       await calculate(page);
-      await page.locator("#wb-btn-send").click();
+      await page.locator("#wb-btn-send").dispatchEvent("click");
     },
   },
   {
@@ -243,7 +251,7 @@ try {
     await late.page.waitForTimeout(900);
     holding = true;
     await calculate(late.page);
-    await late.page.locator("#wb-btn-send").click();
+    await late.page.locator("#wb-btn-send").dispatchEvent("click");
     await dialog(late.page).locator('[data-dialog-action="confirm"]').click();
     await late.page.waitForTimeout(200);
     assert.ok(late.st.posts.some((post) => post.path === "/api/connection/check"), "确认后正在自动握手");

@@ -299,10 +299,12 @@
 
 ## 14. 手机布局（2026-12-24，融合技术书 r135）
 
-- **生效条件**：`phoneLayout.js::PHONE_QUERY`（触屏且宽 ≤ 900px，或触屏且高 ≤ 500px），与 `styles/19-phone.css` 的媒体条件一致（`phoneLayout.test.mjs` 核对）。电脑窗口拉窄不算，仍是顶部横排导航。手机不要求与电脑布局一致，但功能不能丢。
+- **生效条件**：只在 `phoneLayout.js::resolvePhoneLayout` 判断一次，写成 `<html>` 类名：`is-phone`（触屏且宽 ≤ 900px 或高 ≤ 500px，含竖放平板）、`is-handset`（其中的手机本身）、`is-phone-landscape`（手机横放）。组件用 `usePhoneLayout` / `usePhoneLandscape`，样式只认类名，**不要再写“触屏加尺寸”的媒体条件**：横屏手机宽 850～960px，会跨过 900 断点混进电脑排版。正在输入且宽度没变时不重新判断，软键盘把页面压矮不会切换布局。电脑窗口拉窄不算，仍是顶部横排导航。手机不要求与电脑布局一致，但功能不能丢。
+- **安卓返回键**：`MainActivity.kt` 接管返回，调用 `window.__mossHandleBack()`（`main.jsx`，关层逻辑在 `backNavigation.js`）。有弹窗、下拉、抽屉或画板菜单时只关最上层，走各弹窗自己的 Esc 逻辑，待确认的发送按取消处理；没有时回上一页；已在首页、最上层关不掉（正在发送或生成）或连着没有这个函数的旧版电脑时返回 `false`，外壳只把 App 退到后台，不结束进程。新弹窗要能用 Esc 关闭，并用现有遮罩类名。
 - **导航**：`SideNav` 在手机上渲染 `.ob-phone-nav`，底部固定一排、短标签、最多 6 个；放不下的「语音中心」从顶栏语音胶囊进。偏好设置 `#nav-settings` 与配对 `#nav-auth` 在顶栏急停左侧，各页位置相同。高度变量 `--ob-bottom-nav-h` 含 `safe-area-inset-bottom`，浮层与页面末尾都按它让位；软键盘弹出时 `<html>` 加 `is-keyboard-open` 并收起导航。切页回到顶部，前进后退恢复原滚动位置。
-- **画板**：触屏且画布宽 ≤ 860px 时隐藏右上抽屉开关，改用 `#draw-entry-craft` / `#draw-entry-send`；宽 ≤ 760px 时并进 Excalidraw 菜单栏，选中图形时回到上一行。连接与起点在「刀路与发送」抽屉的 `.draw-send-setup`。触屏提示用手指说法（`drawToolHint` 的 `touch`）。
-- **工作台 / 材料实验室**：连接卡收成一行；操作卡在宽 ≤ 760px 或高 ≤ 500px 时不吸底。材料页顺序为材料库、参数、矩阵、标定向导（默认收起），导出 / 导入在「更多」。
+- **画板**：触屏且画布宽 ≤ 860px 时隐藏右上抽屉开关，改用 `#draw-entry-craft` / `#draw-entry-send`；手机上并进 Excalidraw 菜单栏，选中图形时回到上一行。连接与起点在「刀路与发送」抽屉的 `.draw-send-setup`。触屏提示用手指说法（`drawToolHint` 的 `touch`）。
+- **画板横屏**：抽屉入口、生成、走边框、发送全部并进 Excalidraw 菜单栏；选中图形的微调条浮在上方，出现后 0.35 秒才可点，避免同一次点击误触。
+- **工作台 / 材料实验室**：连接卡收成一行；操作卡在宽 ≤ 760px 或手机横放时不吸底。手机横放时工作台两栏按内容高排，不沿用电脑画布的行高。材料页顺序为材料库、参数、矩阵、标定向导（默认收起），导出 / 导入在「更多」。
 - **数字孪生**：画布 `touch-action: none`，单指旋转、双指缩放；画面高度有上限，外面始终留出可滚动的位置。
 - **任务浮层**：手机横放时默认是胶囊，带取消与急停，展开只管当次，不改 `moss_job_dock_minimized`。
-- **测试**：`tests/phone-layout.browser.mjs`、`tests/phone-twin.browser.mjs`，共用假后端 `tests/_appFixture.mjs`。
+- **测试**：`tests/phone-layout.browser.mjs`、`tests/phone-twin.browser.mjs`，共用假后端 `tests/_appFixture.mjs`。比较截图或其他二进制一律用 `assert.ok(a.equals(b), 说明)`，不要用 `deepEqual` / `notDeepEqual`：断言失败时 Node 会逐字节生成差异文本，8 KB 数据就要约 2 GB 内存，整张截图会耗尽电脑内存。截图加 `animations: "disabled"`，避免状态灯闪烁被当成画面变化。

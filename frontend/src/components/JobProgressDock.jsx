@@ -3,7 +3,7 @@ import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-rea
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, JOB_WAKEUP_EVENT, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { announceEstopPressed } from "../estopBus.js";
-import { usePhoneShort } from "../phoneLayout.js";
+import { usePhoneLandscape } from "../phoneLayout.js";
 import { ESTOP_SEND_TIMEOUT_MS, resolveLiveFirstEstopTarget } from "../globalEstop.js";
 import { exportFile, savedMessage } from "../saveFile.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
@@ -75,7 +75,7 @@ export function JobProgressDock({
   const [error, setError] = useState("");
   const [savedMinimized, setSavedMinimized] = useState(readMinimized);
   // 手机横放时展开的浮层会盖住大半个页面：默认收成胶囊，展开只管这一次，不改记住的偏好
-  const short = usePhoneShort();
+  const short = usePhoneLandscape();
   const [shortExpanded, setShortExpanded] = useState(false);
   const minimized = short ? !shortExpanded : savedMinimized;
   const [note, setNote] = useState("");

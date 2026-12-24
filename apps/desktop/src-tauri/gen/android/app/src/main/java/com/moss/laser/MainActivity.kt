@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.Keep
@@ -17,6 +19,20 @@ import androidx.core.view.WindowInsetsCompat
 import java.io.File
 
 class MainActivity : TauriActivity() {
+  // 默认实现按网页历史后退，退无可退就结束 App，会中断本机正在下发的任务；改由下面的回调处理
+  override val handleBackNavigation: Boolean = false
+
+  override fun onWebViewCreate(webView: WebView) {
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() {
+        // 前端先关弹窗或回上一页；没处理（已在首页，或连着没有这个函数的旧版电脑）就退到后台，进程和任务继续
+        webView.evaluateJavascript(BACK_SCRIPT) { handled ->
+          if (handled != "true") moveTaskToBack(true)
+        }
+      }
+    })
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     // 界面固定深色，状态栏与手势条用浅色图标
     val bars = SystemBarStyle.dark(Color.TRANSPARENT)
@@ -37,6 +53,9 @@ class MainActivity : TauriActivity() {
     }
   }
 }
+
+private const val BACK_SCRIPT =
+  "typeof window.__mossHandleBack === 'function' && window.__mossHandleBack() === true"
 
 @Keep
 object ApkInstaller {

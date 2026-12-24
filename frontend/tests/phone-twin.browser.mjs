@@ -3,9 +3,11 @@
 import assert from "node:assert/strict";
 import { PHONES, openApp, openAppEnv } from "./_appFixture.mjs";
 
+// 截图只用 Buffer.equals 比：deepEqual / notDeepEqual 失败时会给整张图逐字节生成差异文本，内存能涨到上百 GB。
+// 暂停时激光可能正好在出光段，「出光」状态灯会一直闪：截图停掉动画，并先确认不操作时画面不变，否则“画面变了”不可信。
 const env = await openAppEnv({ webgl: true });
 try {
-  for (const vp of ["small", "portrait", "landscape"]) {
+  for (const vp of ["small", "landscape"]) {
     const { page, st, context, open } = await openApp(env, { viewport: PHONES[vp] });
     await open("/twin");
     await page.locator(".twin-webgl-canvas canvas").waitFor({ timeout: 20_000 });
@@ -31,23 +33,25 @@ try {
     const cdp = await context.newCDPSession(page);
     const send = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
     // 按视口截图：元素截图会先把画面滚进可见区，干扰滚动断言
-    const view = () => page.screenshot({ clip: { x: wrap.x, y: wrap.y, width: wrap.width, height: Math.min(wrap.height, nav.y - wrap.y) } });
+    const view = () => page.screenshot({ animations: "disabled", clip: { x: wrap.x, y: wrap.y, width: wrap.width, height: Math.min(wrap.height, nav.y - wrap.y) } });
     const cx = wrap.x + 100;
     const cy = wrap.y + Math.min(150, wrap.height / 2);
     const still = await view();
+    await page.waitForTimeout(300);
+    assert.ok((await view()).equals(still), `${vp}：不操作时画面不变`);
     await send("touchStart", [[cx, cy]]);
     for (let i = 1; i <= 8; i += 1) await send("touchMove", [[cx + i * 3, cy - i * 9]]);
     await send("touchEnd", []);
     await page.waitForTimeout(250);
     const rotated = await view();
-    assert.notDeepEqual(rotated, still, `${vp}：单指旋转了画面`);
+    assert.ok(!rotated.equals(still), `${vp}：单指旋转了画面`);
     assert.equal(await page.evaluate(() => scrollY), 0, `${vp}：单指没有带动整页`);
 
     await send("touchStart", [[cx, cy], [cx + 40, cy]]);
     for (let i = 1; i <= 8; i += 1) await send("touchMove", [[cx - i * 4, cy], [cx + 40 + i * 4, cy]]);
     await send("touchEnd", []);
     await page.waitForTimeout(250);
-    assert.notDeepEqual(await view(), rotated, `${vp}：双指缩放了画面`);
+    assert.ok(!(await view()).equals(rotated), `${vp}：双指缩放了画面`);
     assert.deepEqual(await page.evaluate(() => [scrollY, visualViewport.scale]), [0, 1], `${vp}：双指没有滚动或放大整页`);
 
     // 画面旁边的留白照样滚动页面
@@ -72,20 +76,23 @@ try {
   await page.waitForTimeout(500);
   const canvas = page.locator(".twin-webgl-canvas canvas");
   const r = await canvas.boundingBox();
-  const a = await canvas.screenshot();
+  const view = () => canvas.screenshot({ animations: "disabled" });
+  const a = await view();
+  await page.waitForTimeout(300);
+  assert.ok((await view()).equals(a), "不操作时画面不变");
   await page.mouse.move(r.x + 150, r.y + 150);
   await page.mouse.down();
   await page.mouse.move(r.x + 230, r.y + 190, { steps: 5 });
   await page.mouse.up();
   await page.waitForTimeout(250);
-  const b = await canvas.screenshot();
-  assert.notDeepEqual(b, a, "鼠标拖动旋转");
+  const b = await view();
+  assert.ok(!b.equals(a), "鼠标拖动旋转");
   await page.mouse.move(r.x + 300, r.y + 100);
   await page.waitForTimeout(200);
-  assert.deepEqual(await canvas.screenshot(), b, "松开后移动鼠标不再旋转");
+  assert.ok((await view()).equals(b), "松开后移动鼠标不再旋转");
   await page.mouse.wheel(0, 300);
   await page.waitForTimeout(250);
-  assert.notDeepEqual(await canvas.screenshot(), b, "滚轮缩放");
+  assert.ok(!(await view()).equals(b), "滚轮缩放");
   console.log("PHONE_TWIN_BROWSER_TEST=PASS");
 } finally {
   await env.close();

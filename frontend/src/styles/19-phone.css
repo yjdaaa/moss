@@ -1,6 +1,7 @@
 /* ============================================================
    窄屏与手机布局（融合技术书 r135，2026-12-24）。
-   不撑宽页面的修正按宽度生效，电脑窗口拉窄也一样；重排只在触屏上生效，电脑布局不变。手机媒体条件与 phoneLayout.js 的 PHONE_QUERY 一致。
+   不撑宽页面的修正按宽度生效，电脑窗口拉窄也一样；重排只认 phoneLayout.js 写在 <html> 上的类名
+   （is-phone 含竖放平板，is-handset 只有手机，is-phone-landscape 是手机横放），这里不再写触屏加尺寸的媒体条件。
    ============================================================ */
 
 /* ---- 按宽度生效：内容不撑宽页面 ---- */
@@ -40,18 +41,20 @@
     text-overflow: ellipsis;
   }
 }
-@media (pointer: coarse) and (max-width: 760px) {
-  /* 单列堆叠时没有布局可调 */
-  .ob-top-page-actions .wb-layout-actions {
-    display: none;
-  }
+/* 单列堆叠时没有布局可调 */
+.is-handset .ob-top-page-actions .wb-layout-actions {
+  display: none;
 }
 /* 单列或矮屏下，吸底操作卡会盖住刀路预览；急停在顶栏常驻 */
-@media (max-width: 760px), (max-height: 500px) {
+@media (max-width: 760px) {
   .ob-monitor .job-dispatch-card {
     position: static;
     box-shadow: none;
   }
+}
+.is-phone-landscape .ob-monitor .job-dispatch-card {
+  position: static;
+  box-shadow: none;
 }
 @media (max-width: 560px) {
   .draw-ai-presets {
@@ -71,6 +74,49 @@
 .lab-more {
   display: contents;
 }
+.draw-drawer-entries {
+  gap: 6px;
+  max-width: 100%;
+  pointer-events: auto;
+}
+.draw-drawer-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--ob-line-2);
+  border-radius: var(--ob-radius-control);
+  background: rgba(18, 18, 25, 0.94);
+  color: var(--ob-ink);
+  font: 600 var(--ob-text-caption) / 1 var(--ob-font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.draw-drawer-entry > :is(svg, span) {
+  flex: none;
+}
+.draw-drawer-entry > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ob-ink-2);
+  font-size: var(--ob-text-caption);
+  font-weight: 500;
+  line-height: 1.4;
+}
+.is-handset :is(.excalidraw .draw-top-right-tabs, #draw-dock-material, #draw-dock-preview-summary) {
+  display: none;
+}
+.is-handset .draw-drawer-entries {
+  display: flex;
+}
+.is-handset .draw-bottom-dock-wrap {
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+/* 平板按画布宽度判断，侧栏占去多少都算在内 */
 @media (pointer: coarse) {
   @container draw-stage (max-width: 860px) {
     .excalidraw .draw-top-right-tabs,
@@ -85,24 +131,6 @@
     }
     .draw-drawer-entries {
       display: flex;
-      gap: 6px;
-      max-width: 100%;
-      pointer-events: auto;
-    }
-    .draw-drawer-entry {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      min-width: 0;
-      height: 40px;
-      padding: 0 12px;
-      border: 1px solid var(--ob-line-2);
-      border-radius: var(--ob-radius-control);
-      background: rgba(18, 18, 25, 0.94);
-      color: var(--ob-ink);
-      font: 600 var(--ob-text-caption) / 1 var(--ob-font);
-      white-space: nowrap;
-      cursor: pointer;
     }
     /* 居中工具栏已占满顶行，「AI 生图」挪到它下方靠右，也不压左侧属性栏 */
     .draw-floating-top-left {
@@ -110,85 +138,98 @@
       left: auto;
       right: 16px;
     }
-    .draw-drawer-entry > :is(svg, span) {
-      flex: none;
-    }
-    .draw-drawer-entry > small {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      color: var(--ob-ink-2);
-      font-size: var(--ob-text-caption);
-      font-weight: 500;
-      line-height: 1.4;
-    }
   }
 }
 
 /* Excalidraw 手机版右侧有一列画笔锁 / 抓手按钮，状态条给它让位 */
-@media (pointer: coarse) and (max-width: 760px) {
-  .ob-board-stage:has(.excalidraw--mobile) .draw-status-stack {
-    left: 12px;
-    width: calc(100% - 68px);
-    justify-content: flex-start;
-    transform: none;
+.is-handset .ob-board-stage:has(.excalidraw--mobile) .draw-status-stack {
+  left: 12px;
+  width: calc(100% - 68px);
+  justify-content: flex-start;
+  transform: none;
+}
+/* 底部只留两行：生成 / 走边框 / 发送一行，抽屉入口并进 Excalidraw 菜单栏的空位。
+   连接与起点收进「刀路与发送」抽屉，连接状态顶栏也一直有。 */
+.is-handset .draw-dock-sep,
+.is-handset .draw-bottom-dock-wrap #draw-dock-origin,
+.is-handset .draw-bottom-dock-wrap #draw-dock-connection {
+  display: none;
+}
+.is-handset .draw-send-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--ob-text-caption);
+}
+.is-handset .draw-send-setup > .btn {
+  justify-content: flex-start;
+  min-height: 40px;
+  min-width: 0;
+}
+.is-handset .draw-send-setup > .btn > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.is-handset .draw-send-setup > .btn > b {
+  margin-left: auto;
+  color: var(--ob-accent-2);
+}
+.is-handset .ob-board-stage:has(.excalidraw--mobile) .draw-bottom-dock-wrap {
+  z-index: auto;
+  bottom: 70px;
+}
+.is-handset .draw-bottom-dock-wrap .draw-board-action-bar {
+  position: relative;
+  z-index: 3;
+}
+.is-handset .draw-bottom-dock-wrap .draw-dock-btn {
+  padding: 0 10px !important;
+  font-size: var(--ob-text-caption) !important;
+  gap: 4px !important;
+}
+.is-handset:not(.is-phone-landscape) .draw-bottom-dock-wrap .draw-drawer-entries {
+  position: relative;
+  z-index: 3;
+}
+/* 「滚动回到内容」原位在菜单栏上方，会压住操作栏；挪到状态条下面（画布区带 contain，fixed 相对画布区定位） */
+.is-phone .excalidraw.excalidraw--mobile .scroll-back-to-content {
+  position: fixed;
+  top: 144px;
+  bottom: auto;
+  z-index: 3;
+}
+.is-phone-landscape .excalidraw.excalidraw--mobile .scroll-back-to-content {
+  top: 100px;
+}
+/* 选中图形时菜单栏要放编辑 / 复制 / 删除，入口回到上一行 */
+.is-handset:not(.is-phone-landscape) .draw-bottom-dock-wrap:not(:has(.is-selection)) .draw-drawer-entries {
+  position: absolute;
+  left: 52px;
+  bottom: -49px;
+  z-index: 5;
+  gap: 4px;
+}
+.is-handset:not(.is-phone-landscape) .draw-bottom-dock-wrap:not(:has(.is-selection)) .draw-drawer-entry {
+  height: 38px;
+  padding: 0 7px;
+}
+.is-handset .draw-drawer-entry > :is(svg, small) {
+  display: none;
+}
+.is-handset .ob-board-stage:not(:has(.is-selection)) .App-toolbar-content > .ToolIcon_type_button--show {
+  margin: 0 4px 0 auto;
+}
+
+/* 手指点选图形时微调条当场冒出来，同一次点击会落到它的按钮上（误触「加粗线条」）：先隐藏片刻再可点 */
+@media (pointer: coarse) {
+  .draw-board-action-bar.is-selection {
+    animation: drawBarArm 0.35s step-end;
   }
-  /* 底部只留两行：生成 / 走边框 / 发送一行，抽屉入口并进 Excalidraw 菜单栏的空位。
-     连接与起点收进「刀路与发送」抽屉，连接状态顶栏也一直有。 */
-  .draw-dock-sep,
-  .draw-bottom-dock-wrap #draw-dock-origin,
-  .draw-bottom-dock-wrap #draw-dock-connection {
-    display: none;
-  }
-  .draw-send-setup {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    font-size: var(--ob-text-caption);
-  }
-  .draw-send-setup > .btn {
-    justify-content: flex-start;
-    min-height: 40px;
-    min-width: 0;
-  }
-  .draw-send-setup > .btn > span:nth-child(2) {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .draw-send-setup > .btn > b {
-    margin-left: auto;
-    color: var(--ob-accent-2);
-  }
-  .ob-board-stage:has(.excalidraw--mobile) .draw-bottom-dock-wrap {
-    z-index: auto;
-    bottom: 70px;
-  }
-  .draw-bottom-dock-wrap .draw-board-action-bar {
-    position: relative;
-    z-index: 3;
-  }
-  .draw-bottom-dock-wrap .draw-dock-btn {
-    padding: 0 10px !important;
-    font-size: var(--ob-text-caption) !important;
-    gap: 4px !important;
-  }
-  /* 选中图形时菜单栏要放编辑 / 复制 / 删除，入口回到上一行 */
-  .draw-bottom-dock-wrap:not(:has(.is-selection)) .draw-drawer-entries {
-    position: absolute;
-    left: 52px;
-    bottom: -49px;
-    z-index: 5;
-    gap: 4px;
-  }
-  .draw-bottom-dock-wrap:not(:has(.is-selection)) .draw-drawer-entry {
-    height: 38px;
-    padding: 0 7px;
-  }
-  .draw-drawer-entry > :is(svg, small) {
-    display: none;
-  }
-  .ob-board-stage:not(:has(.is-selection)) .App-toolbar-content > .ToolIcon_type_button--show {
-    margin: 0 4px 0 auto;
+}
+@keyframes drawBarArm {
+  from {
+    visibility: hidden;
   }
 }
 
@@ -199,411 +240,485 @@
 }
 
 /* ---- 手机布局 ---- */
-@media (pointer: coarse) and (max-width: 900px), (pointer: coarse) and (max-height: 500px) {
-  :root {
-    --phone-nav-h: 54px;
-    --ob-bottom-nav-h: calc(var(--phone-nav-h) + env(safe-area-inset-bottom, 0px));
-  }
-  :root.is-keyboard-open {
-    --ob-bottom-nav-h: 0px;
-  }
-  /* 滚到某个控件时不停在底部导航下面 */
-  html {
-    scroll-padding-bottom: calc(var(--ob-bottom-nav-h) + 12px);
-  }
-  :root.is-keyboard-open .ob-phone-nav {
-    display: none;
-  }
-
-  .ob-shell {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr);
-  }
-  .ob-main {
-    padding-bottom: var(--ob-bottom-nav-h);
-  }
-  .ob-shell:has(#draw-keepalive:not([aria-hidden="true"])) {
-    height: 100dvh;
-    min-height: 0;
-  }
-
-  /* 底部导航 */
-  .ob-phone-nav {
-    position: fixed;
-    inset: auto 0 0;
-    z-index: 40;
-    height: var(--ob-bottom-nav-h);
-    flex-direction: row;
-    align-items: stretch;
-    gap: 0;
-    overflow: hidden;
-    padding: 0 max(4px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(4px, env(safe-area-inset-left, 0px));
-    border: 0;
-    border-top: 1px solid var(--ob-line-2);
-    background: #0c0c12;
-    box-shadow: none;
-  }
-  .ob-phone-nav .ob-nav-item {
-    flex: 1 1 0;
-    min-width: 0;
-    flex-direction: column;
-    justify-content: center;
-    gap: 3px;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    font-size: var(--ob-text-caption);
-    line-height: 1.2;
-    touch-action: manipulation;
-  }
-  .ob-phone-nav .ob-nav-item.on {
-    background: rgba(139, 123, 255, 0.16);
-  }
-
-  /* 顶栏：标题、设置、配对、急停一行，状态胶囊下一行横向滑动 */
-  .ob-top {
-    gap: 8px 10px;
-    padding: 8px max(14px, env(safe-area-inset-right, 0px)) 8px max(14px, env(safe-area-inset-left, 0px));
-  }
-  .ob-top .ob-title {
-    font-size: 20px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .ob-top-phone-actions {
-    flex: none;
-    display: flex;
-    gap: 4px;
-  }
-  .ob-top-icon {
-    display: grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    padding: 0;
-    border: 1px solid var(--ob-line);
-    border-radius: var(--ob-radius-control);
-    background: var(--ob-raise);
-    color: var(--ob-ink-2);
-  }
-  .ob-top-icon.is-ok {
-    color: var(--ob-green);
-  }
-  .ob-top > .ob-estop {
-    flex: none;
-    height: 40px;
-    padding-block: 0;
-    white-space: nowrap;
-  }
-
-  /* 右下角浮层让开底部导航 */
-  .float-dock-stack {
-    bottom: calc(var(--ob-bottom-nav-h) + 8px);
-    max-height: calc(100dvh - var(--ob-top-bottom, 96px) - var(--ob-bottom-nav-h) - 16px);
-  }
-  /* 画板底部有操作栏和菜单栏，浮层停在它们上方 */
-  .ob-shell:has(#draw-keepalive:not([aria-hidden="true"])) .float-dock-stack {
-    bottom: calc(var(--ob-bottom-nav-h) + 134px);
-    max-height: calc(100dvh - var(--ob-top-bottom, 96px) - var(--ob-bottom-nav-h) - 142px);
-  }
-  .job-dock:not(.job-dock--pill) {
-    min-height: 0;
-  }
-  .job-dock-pill-main,
-  .job-dock-pill-estop,
-  .job-dock-pill-cancel {
-    min-height: 40px;
-  }
-  .job-dock-pill-estop {
-    padding-inline: 13px;
-  }
-  .job-dock-pill-cancel {
-    padding: 4px 12px;
-    border: 1px solid var(--ob-line-2);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--ob-ink);
-    font-size: var(--ob-text-caption);
-  }
-
-  /* 创作画板：不让画布区再占最小高度，浮层全在画布内 */
-  .ob-draw-page .ob-board-stage {
-    min-height: 0;
-  }
-  .draw-bottom-dock-wrap :is(.draw-dock-btn, .draw-dock-chip) {
-    height: 38px;
-  }
-
-  /* 数字孪生：画面最高只占页面可见区的一部分，下面留出能滑动整页的位置 */
-  .twin-stage-wrap {
-    max-height: calc(100dvh - var(--ob-top-h, 96px) - var(--ob-bottom-nav-h) - 110px);
-  }
-  .twin-view-rail {
-    top: 10px;
-    bottom: 14px;
-    gap: 4px;
-  }
-  .twin-view-rail .twin-rail-icon {
-    flex-direction: row;
-    width: 58px;
-    gap: 4px;
-  }
-  .twin-view-rail .twin-rail-btn {
-    width: 58px;
-  }
-  .twin-hud-bottom {
-    right: 90px;
-  }
-  /* 尺寸在下方参数卡里也有，手机上不压模型；图例排成一行 */
-  .twin-workspace-tag {
-    display: none;
-  }
-  .twin-legend {
-    flex-wrap: nowrap;
-    gap: 8px;
-    padding: 3px 8px;
-    white-space: nowrap;
-  }
-  .twin-legend-item {
-    gap: 4px;
-  }
-
-  /* 现场移头：手指按得准 */
-  .wb-jog-body :is(.wb-jog-btn, select),
-  .registration-jog-pad .btn {
-    min-width: 44px;
-    min-height: 44px;
-  }
-  .wb-jog-body .wb-jog-pad.wb-jog-pad,
-  .registration-jog-pad.wb-jog-pad,
-  .wb-jog-origin-actions {
-    gap: 8px;
-  }
-  .wb-jog-side-col {
-    gap: 10px;
-  }
-
-  /* AI 生图：生成按钮固定在弹窗底部，填表和看结果时都能按到 */
-  .draw-ai-body .draw-ai-actions {
-    order: 9;
-    position: sticky;
-    bottom: 0;
-    z-index: 1;
-    margin: 0 -22px;
-    padding: 10px 22px;
-    border-top: 1px solid var(--ob-line);
-    background: rgba(16, 16, 24, 0.98);
-  }
-  .draw-ai-body .draw-ai-actions .primary-button {
-    flex: 1;
-    min-height: 44px;
-  }
+.is-phone {
+  --phone-nav-h: 54px;
+  --ob-bottom-nav-h: calc(var(--phone-nav-h) + env(safe-area-inset-bottom, 0px));
+}
+.is-phone.is-keyboard-open {
+  --ob-bottom-nav-h: 0px;
+}
+/* 滚到某个控件时不停在底部导航下面 */
+.is-phone {
+  scroll-padding-bottom: calc(var(--ob-bottom-nav-h) + 12px);
+}
+.is-phone.is-keyboard-open .ob-phone-nav {
+  display: none;
 }
 
-@media (pointer: coarse) and (max-width: 400px) {
-  .ob-top {
+.is-phone .ob-shell {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.is-phone .ob-main {
+  padding-bottom: var(--ob-bottom-nav-h);
+}
+.is-phone .ob-shell:has(#draw-keepalive:not([aria-hidden="true"])) {
+  height: 100dvh;
+  min-height: 0;
+}
+
+/* 底部导航 */
+.is-phone .ob-phone-nav {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 40;
+  height: var(--ob-bottom-nav-h);
+  flex-direction: row;
+  align-items: stretch;
+  gap: 0;
+  overflow: hidden;
+  padding: 0 max(4px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(4px, env(safe-area-inset-left, 0px));
+  border: 0;
+  border-top: 1px solid var(--ob-line-2);
+  background: #0c0c12;
+  box-shadow: none;
+}
+.is-phone .ob-phone-nav .ob-nav-item {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  font-size: var(--ob-text-caption);
+  line-height: 1.2;
+  touch-action: manipulation;
+}
+.is-phone .ob-phone-nav .ob-nav-item.on::before {
+  display: none;
+}
+.is-phone .ob-phone-nav .ob-nav-item.on {
+  background: rgba(139, 123, 255, 0.16);
+}
+
+/* 顶栏：标题、设置、配对、急停一行，状态胶囊下一行横向滑动 */
+.is-phone .ob-top {
+  gap: 8px 10px;
+  padding: 8px max(14px, env(safe-area-inset-right, 0px)) 8px max(14px, env(safe-area-inset-left, 0px));
+}
+.is-phone .ob-top .ob-title {
+  font-size: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.is-phone .ob-top-phone-actions {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+.is-phone .ob-top-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--ob-line);
+  border-radius: var(--ob-radius-control);
+  background: var(--ob-raise);
+  color: var(--ob-ink-2);
+}
+.is-phone .ob-top-icon.is-ok {
+  color: var(--ob-green);
+}
+.is-phone .ob-top > .ob-estop {
+  flex: none;
+  height: 40px;
+  padding-block: 0;
+  white-space: nowrap;
+}
+
+/* 右下角浮层让开底部导航 */
+.is-phone .float-dock-stack {
+  bottom: calc(var(--ob-bottom-nav-h) + 8px);
+  max-height: calc(100dvh - var(--ob-top-bottom, 96px) - var(--ob-bottom-nav-h) - 16px);
+}
+/* 画板底部有操作栏和菜单栏，浮层停在它们上方 */
+.is-phone .ob-shell:has(#draw-keepalive:not([aria-hidden="true"])) .float-dock-stack {
+  bottom: calc(var(--ob-bottom-nav-h) + 134px);
+  max-height: calc(100dvh - var(--ob-top-bottom, 96px) - var(--ob-bottom-nav-h) - 142px);
+}
+.is-phone .job-dock:not(.job-dock--pill) {
+  min-height: 0;
+}
+.is-phone .job-dock-pill-main,
+.is-phone .job-dock-pill-estop,
+.is-phone .job-dock-pill-cancel {
+  min-height: 40px;
+}
+.is-phone .job-dock-pill-estop {
+  padding-inline: 13px;
+}
+.is-phone .job-dock-pill-cancel {
+  padding: 4px 12px;
+  border: 1px solid var(--ob-line-2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ob-ink);
+  font-size: var(--ob-text-caption);
+}
+
+/* 创作画板：不让画布区再占最小高度，浮层全在画布内 */
+.is-phone .ob-draw-page .ob-board-stage {
+  min-height: 0;
+}
+.is-phone .draw-bottom-dock-wrap :is(.draw-dock-btn, .draw-dock-chip) {
+  height: 38px;
+}
+
+/* 数字孪生：画面最高只占页面可见区的一部分，下面留出能滑动整页的位置 */
+.is-phone .twin-stage-wrap {
+  max-height: calc(100dvh - var(--ob-top-h, 96px) - var(--ob-bottom-nav-h) - 110px);
+}
+.is-phone .twin-view-rail {
+  top: 10px;
+  bottom: 14px;
+  gap: 4px;
+}
+.is-phone .twin-view-rail .twin-rail-icon {
+  flex-direction: row;
+  width: 58px;
+  gap: 4px;
+}
+.is-phone .twin-view-rail .twin-rail-btn {
+  width: 58px;
+}
+.is-phone .twin-hud-bottom {
+  right: 90px;
+}
+/* 尺寸在下方参数卡里也有，手机上不压模型；图例排成一行 */
+.is-phone .twin-workspace-tag {
+  display: none;
+}
+.is-phone .twin-legend {
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+.is-phone .twin-legend-item {
+  gap: 4px;
+}
+
+/* 现场移头：手指按得准 */
+.is-phone .wb-jog-body :is(.wb-jog-btn, select),
+.is-phone .registration-jog-pad .btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+.is-phone .wb-jog-body .wb-jog-pad.wb-jog-pad,
+.is-phone .registration-jog-pad.wb-jog-pad,
+.is-phone .wb-jog-origin-actions {
+  gap: 8px;
+}
+.is-phone .wb-jog-side-col {
+  gap: 10px;
+}
+
+/* AI 生图：生成按钮固定在弹窗底部，填表和看结果时都能按到 */
+.is-phone .draw-ai-body .draw-ai-actions {
+  order: 9;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 0 -22px;
+  padding: 10px 22px;
+  border-top: 1px solid var(--ob-line);
+  background: rgba(16, 16, 24, 0.98);
+}
+.is-phone .draw-ai-body .draw-ai-actions .primary-button {
+  flex: 1;
+  min-height: 44px;
+}
+
+@media (max-width: 400px) {
+  .is-phone .ob-top {
     column-gap: 6px;
     padding-inline: 12px;
   }
-  .ob-top .ob-title {
+  .is-phone .ob-top .ob-title {
     font-size: 18px;
   }
-  .ob-top > .ob-estop {
+  .is-phone .ob-top > .ob-estop {
     padding-inline: 11px;
     gap: 6px;
   }
 }
 
 /* ---- 手机上按手指和小屏重排：间距、按钮高度统一，次要内容后置或收起 ---- */
-@media (pointer: coarse) and (max-width: 900px), (pointer: coarse) and (max-height: 500px) {
-  .main-content-viewport:not(#draw-keepalive) {
-    padding: 12px 12px 20px;
-  }
-  .main-content-viewport :is(.ob-page, .ob-canvas, .ob-lab, .twin-main-grid, .twin-left-col, .twin-right-col) {
-    gap: 12px;
-  }
-  .ob-page .btn:not(.btn-icon, .wb-jog-btn),
-  .ob-page :is(.primary-button, .secondary-button, .text-input, .select-input, select) {
-    min-height: 40px;
-  }
-  .ob-page :is(.btn-hud-fire, .btn-hud-primary, .btn-primary, .primary-button, .btn-estop-large),
-  .ob-page .wb-dispatch-actions .btn,
-  .ob-page .draw-bottom-dock-wrap .btn.draw-dock-btn,
-  :is(.mat-modal-foot, .confirm-actions) button {
-    min-height: 44px;
-  }
-
-  /* 折叠栏标题一行：说明放不下就省略，箭头不换行 */
-  .fill-options > summary {
-    flex-wrap: nowrap;
-    min-height: 32px;
-    white-space: nowrap;
-  }
-  .fill-options > summary > small,
-  .fill-options > summary > .fill-options-summary {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .wb-dispatch-actions .btn:not(.twin-jump-btn) > svg {
-    display: none;
-  }
-  .job-dispatch-card .toolpath-capsule {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-  }
-
-  /* 材料实验室：选材料 → 看参数 → 矩阵，标定向导排最后 */
-  .material-lab-page > .lab-wizard {
-    order: 1;
-  }
-  .material-lab-page .ob-toolbar-info {
-    display: none;
-  }
-  .material-lab-page .ob-toolbar,
-  .material-lab-page .ob-toolbar .lab-row {
-    width: 100%;
-  }
-  .material-lab-page .ob-toolbar .lab-row > .btn {
-    flex: 1 1 0;
-    white-space: nowrap;
-  }
-  .material-lab-page .ob-toolbar .lab-row > .lab-more-toggle {
-    display: inline-flex;
-    flex: 0 0 64px;
-  }
-  .lab-more {
-    display: none;
-  }
-  .lab-more.is-open {
-    display: flex;
-    flex: 1 0 100%;
-    gap: 8px;
-  }
-  .lab-more > .btn {
-    flex: 1 1 0;
-    justify-content: center;
-  }
-  .ob-mtbl {
-    max-height: 260px;
-  }
-
-  /* 数字孪生：三个模式等宽一行 */
-  .twin-page .twin-mode-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    width: 100%;
-  }
-  .twin-mode-tab {
-    justify-content: center;
-    min-height: 40px;
-    padding: 0 4px;
-    white-space: nowrap;
-  }
-  .twin-mode-tab > svg {
-    display: none;
-  }
+.is-phone .main-content-viewport:not(#draw-keepalive) {
+  padding: 12px 12px 20px;
+}
+.is-phone .main-content-viewport :is(.ob-page, .ob-canvas, .ob-lab, .twin-main-grid, .twin-left-col, .twin-right-col) {
+  gap: 12px;
+}
+.is-phone .ob-page .btn:not(.btn-icon, .wb-jog-btn),
+.is-phone .ob-page :is(.primary-button, .secondary-button, .text-input, .select-input, select) {
+  min-height: 40px;
+}
+.is-phone .ob-page :is(.btn-hud-fire, .btn-hud-primary, .btn-primary, .primary-button, .btn-estop-large),
+.is-phone .ob-page .wb-dispatch-actions .btn,
+.is-phone .ob-page .draw-bottom-dock-wrap .btn.draw-dock-btn,
+.is-phone :is(.mat-modal-foot, .confirm-actions) button {
+  min-height: 44px;
 }
 
-@media (pointer: coarse) and (max-width: 760px) {
-  /* 工作台：连接卡收成一行，去掉标题；顶栏已显示连接状态 */
-  [data-wb-card="link"] .ob-card-h {
-    display: none;
-  }
-  [data-wb-card="link"] .conn-summary-card {
-    display: flex !important;
-    flex-wrap: nowrap;
-    align-items: center;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background: none;
-  }
-  [data-wb-card="link"] .conn-summary-info {
-    flex: 1 1 0;
-    flex-wrap: nowrap;
-    min-width: 0;
-  }
-  [data-wb-card="link"] :is(.conn-summary-mode, .conn-summary-mode + .conn-summary-sep, .conn-summary-btn > svg) {
-    display: none;
-  }
-  [data-wb-card="link"] .conn-summary-status {
-    flex: none;
-  }
-  [data-wb-card="link"] .conn-summary-actions {
-    flex: none;
-    flex-wrap: nowrap;
-    width: auto;
-  }
+/* 折叠栏标题一行：说明放不下就省略，箭头不换行 */
+.is-phone .fill-options > summary {
+  flex-wrap: nowrap;
+  min-height: 32px;
+  white-space: nowrap;
+}
+.is-phone .fill-options > summary > small,
+.is-phone .fill-options > summary > .fill-options-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.is-phone .wb-dispatch-actions .btn:not(.twin-jump-btn) > svg {
+  display: none;
+}
+.is-phone .job-dispatch-card .toolpath-capsule {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+/* 材料实验室：选材料 → 看参数 → 矩阵，标定向导排最后 */
+.is-phone .material-lab-page > .lab-wizard {
+  order: 1;
+}
+.is-phone .material-lab-page .ob-toolbar-info {
+  display: none;
+}
+.is-phone .material-lab-page .ob-toolbar,
+.is-phone .material-lab-page .ob-toolbar .lab-row {
+  width: 100%;
+}
+.is-phone .material-lab-page .ob-toolbar .lab-row > .btn {
+  flex: 1 1 0;
+  white-space: nowrap;
+}
+.is-phone .material-lab-page .ob-toolbar .lab-row > .lab-more-toggle {
+  display: inline-flex;
+  flex: 0 0 64px;
+}
+.is-phone .lab-more {
+  display: none;
+}
+.is-phone .lab-more.is-open {
+  display: flex;
+  flex: 1 0 100%;
+  gap: 8px;
+}
+.is-phone .lab-more > .btn {
+  flex: 1 1 0;
+  justify-content: center;
+}
+.is-phone .ob-mtbl {
+  max-height: 260px;
+}
+
+/* AI 中心外层只是分组容器，手机上不再占一圈边距，与其他页对齐 */
+.is-phone .ai-center-page > .ai-center-shell {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* 数字孪生：三个模式等宽一行 */
+.is-phone .twin-page .twin-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+.is-phone .twin-mode-tab {
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.is-phone .twin-mode-tab > svg {
+  display: none;
+}
+
+/* 工作台：连接卡收成一行，去掉标题；顶栏已显示连接状态 */
+.is-handset [data-wb-card="link"] .ob-card-h {
+  display: none;
+}
+.is-handset [data-wb-card="link"] .conn-summary-card {
+  display: flex !important;
+  flex-wrap: nowrap;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.is-handset [data-wb-card="link"] .conn-summary-info {
+  flex: 1 1 0;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.is-handset [data-wb-card="link"] :is(.conn-summary-mode, .conn-summary-mode + .conn-summary-sep, .conn-summary-btn > svg) {
+  display: none;
+}
+.is-handset [data-wb-card="link"] .conn-summary-status {
+  flex: none;
+}
+.is-handset [data-wb-card="link"] .conn-summary-actions {
+  flex: none;
+  flex-wrap: nowrap;
+  width: auto;
 }
 
 /* ---- 手机横放：先保高度 ---- */
-@media (pointer: coarse) and (max-height: 500px) {
-  :root {
-    --phone-nav-h: 40px;
-  }
-  .ob-phone-nav .ob-nav-item {
-    flex-direction: row;
-    gap: 6px;
-  }
-  .ob-top {
-    flex-wrap: nowrap;
-    align-items: center;
-    padding-block: 4px;
-  }
-  .ob-top .ob-title {
-    font-size: 17px;
-  }
-  .ob-top-icon,
-  .ob-top > .ob-estop {
-    height: 36px;
-  }
-  .ob-top-icon {
-    width: 36px;
-  }
-  /* 画板右缘有一列画笔锁 / 抓手按钮 */
-  .ob-shell:has(#draw-keepalive:not([aria-hidden="true"])) .float-dock-stack {
-    right: 52px;
-    bottom: calc(var(--ob-bottom-nav-h) + 116px);
-    max-height: calc(100dvh - var(--ob-top-bottom, 44px) - var(--ob-bottom-nav-h) - 124px);
-  }
-  .send-ring {
-    display: none;
-  }
-  .send-stage {
-    margin-top: 14px;
-  }
-  .twin-stage-wrap {
-    height: 320px;
-    min-height: 180px;
-    max-height: calc(100dvh - var(--ob-top-h, 44px) - var(--ob-bottom-nav-h) - 40px);
-  }
-  .twin-view-rail {
-    display: grid;
-    grid-template-columns: auto auto;
-    align-content: start;
-    gap: 6px;
-  }
-  .twin-view-rail > :first-child {
-    grid-area: 1 / 2 / span 2;
-    align-self: start;
-  }
-  .twin-hud-top {
-    right: 158px;
-  }
-  .twin-hud-bottom {
-    right: 158px;
-  }
+.is-phone-landscape {
+  --phone-nav-h: 40px;
+}
+.is-phone-landscape .ob-phone-nav .ob-nav-item {
+  flex-direction: row;
+  gap: 6px;
+}
+.is-phone-landscape .ob-top {
+  flex-wrap: nowrap;
+  align-items: center;
+  padding-block: 4px;
+}
+.is-phone-landscape .ob-top .ob-title {
+  font-size: 17px;
+}
+.is-phone-landscape .ob-top-icon,
+.is-phone-landscape .ob-top > .ob-estop {
+  height: 36px;
+}
+.is-phone-landscape .ob-top-icon {
+  width: 36px;
+}
+/* 画板右缘有一列画笔锁 / 抓手按钮 */
+.is-phone-landscape .ob-shell:has(#draw-keepalive:not([aria-hidden="true"])) .float-dock-stack {
+  right: 52px;
+  bottom: calc(var(--ob-bottom-nav-h) + 72px);
+  max-height: calc(100dvh - var(--ob-top-bottom, 44px) - var(--ob-bottom-nav-h) - 80px);
+}
+.is-phone-landscape .send-ring {
+  display: none;
+}
+.is-phone-landscape .send-stage {
+  margin-top: 14px;
+}
+.is-phone-landscape .twin-stage-wrap {
+  height: 320px;
+  min-height: 180px;
+  max-height: calc(100dvh - var(--ob-top-h, 44px) - var(--ob-bottom-nav-h) - 40px);
+}
+.is-phone-landscape .twin-view-rail {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-content: start;
+  gap: 6px;
+}
+.is-phone-landscape .twin-view-rail > :first-child {
+  grid-area: 1 / 2 / span 2;
+  align-self: start;
+}
+.is-phone-landscape .twin-hud-top {
+  right: 158px;
+}
+.is-phone-landscape .twin-hud-bottom {
+  right: 158px;
+}
 
-  /* 画板：抽屉入口与底栏并成一行，状态条与「AI 生图」同一行 */
-  .ob-board-stage .draw-bottom-dock-wrap {
-    flex-direction: row;
-    justify-content: center;
-  }
-  .ob-board-stage:has(.excalidraw--mobile) .draw-status-stack {
-    top: 70px;
-    width: calc(100% - 280px);
-  }
+/* 工作台两栏：卡片按内容高，不沿用电脑画布的固定行高；左边输入，右边监视，其余整行排在下面 */
+.is-phone-landscape .ob-canvas {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  grid-template-rows: auto auto 1fr;
+  grid-auto-rows: auto;
+  align-items: start;
+}
+.is-phone-landscape .ob-canvas > .hud-card {
+  grid-area: auto / 1 / auto / -1 !important;
+  height: auto !important;
+}
+.is-phone-landscape .ob-canvas > [data-wb-card="link"] {
+  grid-area: 1 / 1 !important;
+}
+.is-phone-landscape .ob-canvas > [data-wb-card="source"] {
+  grid-area: 2 / 1 !important;
+}
+.is-phone-landscape .ob-canvas > [data-wb-card="material"] {
+  grid-area: 3 / 1 !important;
+}
+.is-phone-landscape .ob-canvas > [data-wb-card="monitor"] {
+  grid-area: 1 / 2 / span 3 !important;
+}
+.is-phone-landscape .ob-canvas .wb-card-body {
+  height: auto;
+  overflow: visible;
+}
+
+/* 画板：抽屉入口与生成 / 发送全部并进 Excalidraw 菜单栏的空位，画布多出一整行 */
+.is-phone-landscape .draw-floating-top-left.draw-floating-top-left.draw-floating-top-left {
+  top: 16px;
+}
+.is-phone-landscape .ob-board-stage:has(.excalidraw--mobile) .draw-status-stack {
+  left: 50%;
+  top: 66px;
+  width: calc(100% - 280px);
+  justify-content: center;
+  transform: translateX(-50%);
+}
+.is-phone-landscape .ob-board-stage:has(.excalidraw--mobile) .draw-bottom-dock-wrap {
+  left: 62px;
+  right: 104px;
+  bottom: 18px;
+  flex-direction: row;
+  justify-content: center;
+  gap: 8px;
+}
+/* 菜单栏里出现编辑 / 复制 / 删除时，它们靠右排，给左边让位 */
+.is-phone-landscape .ob-board-stage:has(.App-toolbar-content > .ToolIcon_type_button--show) .draw-bottom-dock-wrap {
+  right: 142px;
+  justify-content: flex-start;
+}
+.is-phone-landscape .App-toolbar-content > .ToolIcon_type_button--show {
+  margin: 0 4px 0 0;
+}
+.is-phone-landscape .App-toolbar-content > .ToolIcon_type_button--show:not(.ToolIcon_type_button--show ~ *) {
+  margin-left: auto;
+}
+.is-phone-landscape .draw-bottom-dock-wrap > * {
+  position: relative;
+  z-index: 5;
+}
+.is-phone-landscape .draw-bottom-dock-wrap .draw-board-action-bar:not(.is-selection) {
+  flex-wrap: nowrap;
+  z-index: 5;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+/* 选中图形的微调条较长，浮在菜单栏上方 */
+.is-phone-landscape .draw-bottom-dock-wrap .draw-board-action-bar.is-selection {
+  position: absolute;
+  bottom: 52px;
+  left: -50px;
+  right: -130px;
+  width: fit-content;
+  max-width: none;
+  margin-inline: auto;
 }

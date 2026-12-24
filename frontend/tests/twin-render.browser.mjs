@@ -170,15 +170,34 @@ try {
   assert.equal(await bgState(), "running");
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   assert.equal(await bgState(), "paused", "窗口不在前台时背景应暂停");
-  const cssPaused = await page.evaluate(() => ({
-    flag: document.documentElement.dataset.appActive,
-    states: document.getAnimations().filter((a) => a instanceof CSSAnimation).map((a) => getComputedStyle(a.effect.target).animationPlayState),
-  }));
-  assert.equal(cssPaused.flag, "false");
-  assert.ok(cssPaused.states.length > 0, "页面上应有可检查的 CSS 循环动画（顶栏状态眼等）");
-  assert.ok(cssPaused.states.every((state) => state.split(",").every((s) => s.trim() === "paused")), `后台时 CSS 循环动画应暂停：${JSON.stringify(cssPaused.states)}`);
+  const loopStates = () => page.evaluate(() => document.getAnimations()
+    .filter((animation) => animation.effect.getTiming().iterations === Infinity)
+    .map((animation) => animation.playState));
+  assert.equal(await page.evaluate(() => document.documentElement.dataset.appActive), "false");
+  const paused = await loopStates();
+  assert.ok(paused.length > 0, "页面上应有可检查的循环动画（顶栏状态眼等）");
+  assert.ok(paused.every((state) => state === "paused"), `后台时循环动画应暂停：${paused}`);
+  // 入场动画停在第一帧就是全透明，后台时也必须播完
+  const entrance = await page.evaluate(async () => {
+    const probe = document.createElement("div");
+    probe.style.animation = "obRise 0.2s both";
+    document.body.append(probe);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const opacity = getComputedStyle(probe).opacity;
+    probe.remove();
+    return opacity;
+  });
+  assert.equal(entrance, "1", "入场动画不被暂停");
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   assert.equal(await bgState(), "running", "回到前台后背景继续");
+  assert.ok((await loopStates()).every((state) => state === "running"), "回到前台后循环动画继续");
+
+  // 6. 安卓刚打开时页面还没有焦点：主内容照样显示出来
+  await page.addInitScript(() => { document.hasFocus = () => false; });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator(".ob-main > .main-content-viewport").waitFor({ state: "attached", timeout: 20_000 });
+  assert.equal(await bgState(), "paused", "没有焦点时背景不播");
+  await page.waitForFunction(() => getComputedStyle(document.querySelector(".ob-main > .main-content-viewport")).opacity === "1", null, { timeout: 3_000 });
 
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log(`TWIN_RENDER_BROWSER_TEST=PASS idle_clears=${idle} contexts=${contexts} zoom_clears=${zoomed}`);

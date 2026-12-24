@@ -7,19 +7,20 @@
   flex-direction: initial !important;
   transition: grid-template-columns 0.28s var(--ob-ease);
 }
-/* WKWebView 的根滚动条会占用视口宽度。桌面只滚动主区，让固定背景铺到透明轨道下方。 */
+/* WKWebView 的根滚动条会占用视口宽度。桌面只滚动主区，让固定背景铺到透明轨道下方。
+   手机横放也会超过 900px 宽，但按手机布局滚动整页（phoneLayout.js）。 */
 @media (min-width: 901px) {
-  html:has(.ob-shell),
-  body:has(.ob-shell),
-  #root:has(.ob-shell) {
+  :where(html:not(.is-phone)):has(.ob-shell),
+  :where(html:not(.is-phone)) body:has(.ob-shell),
+  :where(html:not(.is-phone)) #root:has(.ob-shell) {
     height: 100%;
     overflow: hidden;
   }
-  .ob-shell {
+  :where(html:not(.is-phone)) .ob-shell {
     height: 100vh;
     overflow: hidden;
   }
-  .ob-main {
+  :where(html:not(.is-phone)) .ob-main {
     height: 100%;
     min-height: 0;
     overflow-x: hidden;
@@ -28,7 +29,7 @@
     overflow-anchor: none;
     scroll-padding-top: calc(var(--ob-top-h, 64px) + 12px);
   }
-  .ob-main:has(.ob-top--compact) {
+  :where(html:not(.is-phone)) .ob-main:has(.ob-top--compact) {
     scroll-padding-top: 56px;
   }
 }

@@ -81,14 +81,16 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
   // 双指平移画布确实有效
   const cdp = await page.context().newCDPSession(page);
   const y = Math.round(PHONES[vp].height * 0.5);
-  const sample = () => page.locator(".excalidraw canvas.static").screenshot();
+  const sample = () => page.locator(".excalidraw canvas.static").screenshot({ animations: "disabled" });
   const beforePan = await sample();
+  await page.waitForTimeout(300);
+  assert.ok((await sample()).equals(beforePan), `${vp}：不操作时画布不变`);
   const touch = (type, dx) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: dx == null ? [] : [{ x: 120 + dx, y, id: 0 }, { x: 200 + dx, y, id: 1 }] });
   await touch("touchStart", 0);
   for (let i = 1; i <= 8; i += 1) await touch("touchMove", i * 8);
   await touch("touchEnd");
   await page.waitForTimeout(250);
-  assert.notDeepEqual(await sample(), beforePan, `${vp}：双指拖动移动了画布`);
+  assert.ok(!(await sample()).equals(beforePan), `${vp}：双指拖动移动了画布`);
 
   // 生成预览与确认发送同一行；底部入口打开同一个抽屉的两页
   const [gen, send] = [await box(page, "#draw-dock-preview-btn"), await box(page, "#draw-dock-send-btn")];
@@ -113,6 +115,33 @@ const drawScene = (vp) => scene(`画板 ${vp}`, { viewport: PHONES[vp] }, async 
   await page.waitForTimeout(200);
   for (const id of ["#draw-entry-craft", "#draw-entry-send"]) assert.ok(await hit(page, id), `${vp}：绘图时 ${id} 可点`);
   if (width <= 760) assert.ok(await hit(page, ".App-toolbar-content > .ToolIcon_type_button--show"), `${vp}：样式按钮可点`);
+  // 图形移出屏幕后「滚动回到内容」不压任何操作；点回来再选中图形，入口仍可点
+  if (vp !== "tablet") {
+    for (let round = 0; round < 3; round += 1) {
+      await touch("touchStart", 0);
+      for (let i = 1; i <= 10; i += 1) await touch("touchMove", i * 50);
+      await touch("touchEnd");
+    }
+    const backTo = page.locator(".scroll-back-to-content");
+    await backTo.waitFor();
+    assert.ok(await hit(page, ".scroll-back-to-content"), `${vp}：回到内容可点`);
+    const r = await backTo.boundingBox();
+    for (const id of ["#draw-dock-preview-btn", "#draw-entry-craft", "#draw-ai-generate-btn", "#draw-status-bar"]) {
+      const o = await box(page, id);
+      assert.ok(r.y >= o.y + o.height || r.y + r.height <= o.y || r.x >= o.x + o.width || r.x + r.width <= o.x, `${vp}：回到内容不压 ${id}`);
+    }
+    await page.locator('[data-testid="toolbar-selection"]').first().evaluate((el) => el.click());
+    await backTo.click();
+    await backTo.waitFor({ state: "detached" });
+    await page.waitForTimeout(400);
+    const stage = await box(page, ".ob-board-stage");
+    await page.touchscreen.tap(stage.x + stage.width / 2, stage.y + stage.height / 2);
+    await page.locator(".draw-board-action-bar.is-selection").waitFor();
+    await page.waitForTimeout(500);
+    await shot(page, `draw-tapped-${vp}`);
+    for (const id of ["#draw-entry-craft", "#draw-entry-send"]) assert.ok(await hit(page, id), `${vp}：选中图形时 ${id} 可点`);
+    await page.locator('[data-testid="toolbar-rectangle"]').first().evaluate((el) => el.click());
+  }
   // 保活页面切走再回来，视图不重置
   await page.locator(".ob-phone-nav button", { hasText: "工作台" }).click();
   await page.locator(".ob-phone-nav button", { hasText: "画板" }).click();
@@ -188,19 +217,19 @@ const labScene = () => scene("材料实验室", { viewport: PHONES.small }, asyn
 const jobScene = (vp) => scene(`任务浮层 ${vp}`, { viewport: PHONES[vp], jobs: [JOB] }, async ({ page, st, open }) => {
   for (const url of ["/", "/draw"]) {
     await open(url);
-    const dock = page.locator(vp === "landscape" ? "#job-progress-pill" : "#job-progress-dock");
+    const dock = page.locator(vp !== "portrait" ? "#job-progress-pill" : "#job-progress-dock");
     await dock.waitFor();
     await page.waitForTimeout(700);
     const r = await dock.boundingBox();
     const nav = await box(page, ".ob-phone-nav");
     assert.ok(r.y + r.height <= nav.y, `${vp} ${url}：浮层不压导航`);
     await shot(page, `job-${vp}${url === "/" ? "-home" : "-draw"}`);
-    if (url === "/draw" && vp === "landscape") {
+    if (url === "/draw" && vp !== "portrait") {
       const send = await box(page, "#draw-dock-send-btn");
       assert.ok(r.y + r.height <= send.y || r.x >= send.x + send.width, "胶囊不压画板底栏");
     }
   }
-  if (vp === "landscape") {
+  if (vp !== "portrait") {
     assert.ok(await hit(page, "#job-progress-pill-estop"), "胶囊上能急停");
     await page.locator("#job-progress-pill-cancel").click();
     await page.locator('[data-dialog-action="confirm"]').click();
@@ -237,6 +266,121 @@ const sendOverlayScene = (vp) => scene(`发送进度 ${vp}`, {
   assert.ok(st.posts.some((post) => post.path === "/api/safe-action" && post.body.action === "emergency_stop"));
 });
 
+/** 横屏手机跨过 900px 断点后不得混进电脑排版。 */
+const landscapeScene = (vp) => scene(`横屏 ${vp}`, { viewport: PHONES[vp] }, async ({ page, open }) => {
+  await open("/");
+  await page.locator('[data-wb-card="feedback"], [data-wb-card="monitor"]').first().waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator("#wb-layout-lock:visible, .ob-top-toggle:visible, .ob-side-toggle:visible").count(), 0, "没有电脑端的布局锁与收起按钮");
+  assert.equal(await page.locator(".ob-phone-nav .on").evaluate((el) => getComputedStyle(el, "::before").display), "none", "导航当前项没有多余亮条");
+  const slack = await page.locator(".ob-canvas > [data-wb-card]").evaluateAll((cards) => cards.map((card) => {
+    const bottom = Math.max(...[...card.querySelectorAll("*")].filter((el) => el.checkVisibility() && !el.matches(".wb-card-body, .wb-card-content, .wb-handle")).map((el) => el.getBoundingClientRect().bottom));
+    return [card.dataset.wbCard, Math.round(card.getBoundingClientRect().bottom - bottom)];
+  }));
+  assert.ok(slack.every(([, gap]) => gap <= 40), `卡片下方没有大块空白 ${JSON.stringify(slack)}`);
+  const cols = await page.evaluate(() => ["link", "monitor"].map((id) => document.querySelector(`[data-wb-card="${id}"]`).getBoundingClientRect()).map((r) => [r.left, r.top]));
+  assert.ok(cols[1][0] > cols[0][0] && Math.abs(cols[0][1] - cols[1][1]) <= 1, "监视舱在右侧与连接卡齐头");
+  await shot(page, `home-${vp}`);
+  await open("/draw");
+  await page.waitForTimeout(800);
+  assert.equal(await page.locator(".draw-top-right-tabs:visible").count(), 0, "没有右上抽屉标签");
+  const [bar, gen, craft] = [await box(page, ".App-toolbar-content"), await box(page, "#draw-dock-preview-btn"), await box(page, "#draw-entry-craft")];
+  for (const item of [gen, craft]) assert.ok(item.y >= bar.y - 1 && item.y + item.height <= bar.y + bar.height + 1, "入口与生成按钮并进菜单栏");
+  await shot(page, `draw-${vp}`);
+  // 选中图形：微调条浮在菜单栏上方，不压菜单栏里的按钮
+  const stage = await box(page, ".ob-board-stage");
+  await page.touchscreen.tap(170, stage.y + 206);
+  await page.locator(".draw-board-action-bar.is-selection").waitFor();
+  await page.waitForTimeout(200);
+  assert.doesNotMatch(await page.locator("#draw-status-bar").innerText(), /加粗/, "点选图形的同一次点击不误触微调条");
+  const sel = await box(page, ".draw-board-action-bar.is-selection");
+  assert.ok(sel.y + sel.height <= bar.y + 2 && sel.x >= 0 && sel.x + sel.width <= PHONES[vp].width, `微调条完整露出 ${JSON.stringify(sel)}`);
+  for (const id of ["#draw-entry-craft", "#draw-entry-send", ".App-toolbar-content > .ToolIcon_type_button--show"]) assert.ok(await hit(page, id), `选中时 ${id} 可点`);
+  await shot(page, `draw-selected-${vp}`);
+});
+
+/** 横放平板打字时键盘把页面压矮，不能因此跳成手机布局。 */
+const tabletKeyboardScene = () => scene("平板键盘", { viewport: { width: 1180, height: 820 } }, async ({ page, open }) => {
+  await open("/");
+  assert.equal(await page.locator(".ob-phone-nav").count(), 0, "横放平板用电脑布局");
+  await page.locator(".home-page textarea").first().click();
+  await page.setViewportSize({ width: 1180, height: 420 });
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator(".ob-phone-nav").count(), 0, "弹出键盘仍是电脑布局");
+});
+
+/** 安卓返回键：外壳调用 __mossHandleBack，返回 false 时退到后台。 */
+const backScene = () => scene("返回键", { viewport: PHONES.portrait }, async ({ page, st, open }) => {
+  const back = async () => {
+    const handled = await page.evaluate(() => window.__mossHandleBack());
+    await page.waitForTimeout(250);
+    return handled;
+  };
+  const pathname = () => new URL(page.url()).pathname;
+  await open("/");
+  await page.waitForTimeout(300);
+  assert.equal(await back(), false, "首页没有东西开着：交给外壳退到后台");
+
+  // 叠加的弹窗一次只关最上层
+  await page.locator("#nav-settings").click();
+  await page.locator(".settings-modal").waitFor();
+  assert.equal(await back(), true);
+  assert.equal(await page.locator(".settings-modal").count(), 0, "偏好设置关掉");
+
+  // 待确认的发送按取消处理
+  await page.locator("select").filter({ hasText: "椴木" }).first().waitFor();
+  await page.waitForTimeout(300);
+  await page.getByRole("button", { name: /计算加工/ }).first().click();
+  await page.locator("#wb-btn-framing:enabled").waitFor();
+  await page.locator("#wb-btn-send").dispatchEvent("click");
+  await page.locator('[data-testid="app-dialog"]').waitFor();
+  assert.equal(await back(), true);
+  assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 0);
+  assert.equal(st.posts.some((post) => post.body.action === "confirm_send"), false, "返回键不会确认发送");
+
+  await page.locator(".ob-phone-nav button", { hasText: "画板" }).click();
+  await page.locator("#draw-entry-send").waitFor();
+  await page.waitForTimeout(700);
+  await page.locator("#draw-entry-send").click();
+  await page.locator(".draw-drawer.is-open").waitFor();
+  assert.equal(await back(), true);
+  assert.equal(await page.locator(".draw-drawer.is-open").count(), 0, "抽屉关掉");
+  await page.locator("#draw-ai-generate-btn").click();
+  await page.locator("#draw-ai-modal").waitFor();
+  assert.equal(await back(), true);
+  assert.equal(await page.locator("#draw-ai-modal").count(), 0, "AI 生图关掉");
+  await page.locator(".main-menu-trigger").first().click();
+  await page.locator(".excalidraw .dropdown-menu").waitFor();
+  assert.equal(await back(), true);
+  assert.equal(await page.locator(".excalidraw .dropdown-menu").count(), 0, "画板菜单关掉");
+  await page.locator(".main-menu-trigger").first().click();
+  await page.getByText("帮助", { exact: true }).last().click();
+  await page.locator(".excalidraw .Modal__content").waitFor();
+  assert.equal(await back(), true);
+  assert.equal(await page.locator(".excalidraw .Modal__content").count(), 0, "画板帮助关掉");
+  await page.locator('[data-testid="toolbar-rectangle"]').first().evaluate((el) => el.click());
+  await page.locator(".App-toolbar-content > .ToolIcon_type_button--show").first().click();
+  await page.locator(".excalidraw .App-mobile-menu").waitFor();
+  assert.equal(await back(), true);
+  assert.equal(await page.locator(".excalidraw .App-mobile-menu").count(), 0, "样式面板关掉");
+  assert.equal(pathname(), "/draw", "关弹窗不换页");
+
+  await page.locator(".ob-phone-nav button", { hasText: "材料" }).click();
+  await page.waitForTimeout(200);
+  assert.equal(await back(), true);
+  assert.equal(pathname(), "/draw", "回上一页");
+  assert.equal(await back(), true);
+  assert.equal(pathname(), "/", "再回首页");
+  assert.equal(await back(), false);
+
+  await open("/ai");
+  await page.evaluate(() => history.replaceState({ obIndex: 0 }, ""));
+  await page.reload();
+  await page.locator("#nav-estop").waitFor();
+  assert.equal(await back(), true);
+  assert.equal(pathname(), "/", "直接打开的页面没有上一页时先回首页");
+});
+
 const desktopScene = () => scene("电脑布局不变", { kind: "desktop", viewport: { width: 1440, height: 900 } }, async ({ page, open }) => {
   await open("/material-lab");
   await page.locator(".ob-mtbl").waitFor();
@@ -250,9 +394,10 @@ const desktopScene = () => scene("电脑布局不变", { kind: "desktop", viewpo
 
 try {
   const jobs = [
-    ...["small", "portrait", "landscape", "tablet"].flatMap((vp) => [() => layoutScene(vp), () => drawScene(vp)]),
-    aiScene, keyboardScene, homeScene, labScene, desktopScene,
-    ...["portrait", "landscape"].flatMap((vp) => [() => jobScene(vp), () => sendOverlayScene(vp)]),
+    ...["small", "portrait", "landscape", "wide", "widest", "tablet"].flatMap((vp) => [() => layoutScene(vp), () => drawScene(vp)]),
+    ...["landscape", "wide", "widest"].map((vp) => () => landscapeScene(vp)),
+    aiScene, keyboardScene, tabletKeyboardScene, backScene, homeScene, labScene, desktopScene,
+    ...["portrait", "landscape", "wide"].flatMap((vp) => [() => jobScene(vp), () => sendOverlayScene(vp)]),
   ];
   const total = jobs.length;
   await Promise.all(Array.from({ length: 3 }, async () => {

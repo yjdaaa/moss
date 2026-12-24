@@ -45,7 +45,8 @@ import { useDeviceConnection } from "./useDeviceConnection.js";
 import { CyberBackground } from "./components/CyberBackground.jsx";
 import { AppDialogHost } from "./components/AppDialog.jsx";
 import { DialogEstop } from "./components/DialogEstop.jsx";
-import { installKeyboardWatch, usePhoneLayout } from "./phoneLayout.js";
+import { closeTopLayer } from "./backNavigation.js";
+import { installPhoneLayout, usePhoneLayout } from "./phoneLayout.js";
 import { ObsidianSelectHost } from "./components/ObsidianSelectHost.jsx";
 import { showAlert, showConfirm } from "./appDialog.js";
 import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, getJson, postJson } from "./api/client.js";
@@ -745,7 +746,6 @@ function App() {
   }, [activeVoicePhase, activeLaserLive, connectedIdle]);
 
   useEffect(() => installCardSpotlight(), []);
-  useEffect(() => installKeyboardWatch(), []);
 
   // 设备空闲掉线巡检由后端独立守护线程 `moss-bg-guardian` 在后台周期执行并通过 `/api/system/info` 同步，前端不再另起网页轮询定时器；
   // 任务进行中或存在待确认停止任务时，顶栏硬件胶囊显式展示“状态未知”而非假装仍在线（A3）
@@ -858,6 +858,21 @@ function App() {
   const navigateTo = (path) => {
     if (window.location.pathname !== path) changeRoute(path, "push");
   };
+
+  // 安卓返回键（MainActivity.kt 调用）：先关最上层弹窗，再回上一页。返回 false 时由外壳把 App 退到后台，不结束进程
+  useEffect(() => {
+    window.__mossHandleBack = () => {
+      const layer = closeTopLayer();
+      if (layer !== "none") return layer === "closed";
+      if (currentPath === "/") return false;
+      if (route.index > 0) window.history.back();
+      else changeRoute("/", "push");
+      return true;
+    };
+    return () => {
+      delete window.__mossHandleBack;
+    };
+  }, [currentPath, route.index, changeRoute]);
 
   // 全局醒目提示（融合技术书 r89）：只展示与导航，按钮 / 系统通知只把用户带到现有界面，不替用户做任何决定
   const openApprovalsRef = useRef(openApprovals);
@@ -1008,7 +1023,7 @@ function App() {
                 }
               : null
           }
-          onToggleCompact={toggleTopCompact}
+          onToggleCompact={phone ? null : toggleTopCompact}
           updateNotice={
             startupUpdate?.has_update && !isRemoteMode() && dismissedUpdateVersion !== startupUpdate.latest_version ? (
               // 新版本提示收进顶栏一个小胶囊（2026-11-07 布局优化），不再单独占一整行
@@ -1272,6 +1287,7 @@ function App() {
 }
 
 installErrorReporter();
+installPhoneLayout();
 const root = createRoot(document.getElementById("root"));
 initializeBackendOrigin()
   // 桌面会话取不到（浏览器、Android、后端未开启会话）不影响启动
