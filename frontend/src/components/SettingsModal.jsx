@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Settings, X, ShieldAlert, Monitor, Network, Link2, CheckCircle2, AlertCircle, EyeOff, RefreshCw, Bell, KeyRound, ChevronRight } from "lucide-react";
+import { Settings, X, ShieldAlert, Monitor, Network, Link2, CheckCircle2, AlertCircle, RefreshCw, Bell, KeyRound, ChevronRight } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
@@ -15,7 +15,6 @@ import { shouldShowExportSettings } from "../exportSettings.js";
 import { preferencesShowJev } from "../voiceState.js";
 import { JevSettingsSection } from "./JevSettingsSection.jsx";
 import { openKeyManagerDrawer, useAiRegistry } from "../aiRegistryStore.js";
-import { readHideTopPills, writeHideTopPills } from "../foldState.js";
 import { readDesktopNotify, writeDesktopNotify } from "../alertsState.js";
 import { trayActionCopy } from "../platform.js";
 import { appUpdateActionLabel, appUpdateAvailable, appUpdateBusy, appUpdateInstall, appUpdateProgressView, appUpdateScopeProgress, appUpdateStatus } from "../appUpdate.js";
@@ -42,8 +41,6 @@ export function SettingsModal(props) {
 function SettingsModalBody({
   onClose,
   onOpenVoice = null,
-  hideTopPills: hideTopPillsProp,
-  onHideTopPillsChange = null,
   initialUpdateReport = null,
   focusUpdateSection = false,
   onUpdateReport = null,
@@ -51,9 +48,6 @@ function SettingsModalBody({
   const [closeAction, setCloseAction] = useState("ask");
   // 「桌面通知」开关（融合技术书 r89）：只管窗口不在前台时是否发系统通知，应用内提示不受影响
   const [desktopNotify, setDesktopNotify] = useState(() => readDesktopNotify());
-  const [hideTopPills, setHideTopPills] = useState(() =>
-    typeof hideTopPillsProp === "boolean" ? hideTopPillsProp : readHideTopPills()
-  );
   const [portInput, setPortInput] = useState("9666");
   const [savedPort, setSavedPort] = useState(9666);
   const [systemInfo, setSystemInfo] = useState(null);
@@ -98,7 +92,6 @@ function SettingsModalBody({
       // 存储不可用时退回默认“每次询问”
     }
     setCloseAction(saved);
-    setHideTopPills(typeof hideTopPillsProp === "boolean" ? hideTopPillsProp : readHideTopPills());
 
     // 查询系统实际运行端口、首选端口与更新设置
     getJson("/api/system/info").then((res) => {
@@ -114,7 +107,7 @@ function SettingsModalBody({
       }
     });
     return () => { alive = false; };
-  }, [hideTopPillsProp]);
+  }, []);
 
   useEffect(() => {
     if (!updateReport?.has_update || !appUpdateAvailable()) return;
@@ -215,15 +208,6 @@ function SettingsModalBody({
       globalThis.localStorage?.setItem("moss_close_action", action);
     } catch {
       // 存储不可用时仅当次会话生效
-    }
-  };
-
-  const handleHideTopPillsChange = (checked) => {
-    const next = Boolean(checked);
-    setHideTopPills(next);
-    writeHideTopPills(next);
-    if (onHideTopPillsChange) {
-      onHideTopPillsChange(next);
     }
   };
 
@@ -400,7 +384,6 @@ function SettingsModalBody({
       : closeAction === "tray"
         ? trayActionCopy().title
         : "每次询问";
-  const topPillsSummary = hideTopPills ? "已隐藏状态胶囊" : "显示状态胶囊";
   const desktopNotifySummary = desktopNotify ? "已开启" : "已关闭";
 
   const content = (
@@ -767,25 +750,6 @@ function SettingsModalBody({
               </div>
             </>
           )}
-
-            {/* 顶栏右上角状态显示 */}
-            {!isRemoteMode() && (
-              <div className="ob-fold settings-spacer" id="settings-top-pills-section">
-                <FoldHeader variant="section" id="settings-top-pills" icon={EyeOff} title="顶栏右上角状态显示" summary={topPillsSummary} defaultOpen={false} />
-                <label className="settings-label">
-                  <input
-                    type="checkbox"
-                    id="settings-hide-top-pills"
-                    checked={hideTopPills}
-                    onChange={(e) => handleHideTopPillsChange(e.target.checked)}
-                  />
-                  <span>{hasDesktopSession() ? "隐藏右上角状态胶囊（雕刻机 / 内置服务 / 小智 / 审批）" : "隐藏右上角状态胶囊（雕刻机 / 小智）"}</span>
-                </label>
-                <div className="settings-box-4" style={{ marginTop: "6px", marginBottom: 0 }}>
-                  {hasDesktopSession() ? "不影响常驻急停按钮与新审批弹窗。" : "不影响常驻急停按钮。"}
-                </div>
-              </div>
-            )}
 
             {/* 桌面通知：窗口不在前台时的系统通知开关，默认开启 */}
             {!isRemoteMode() && (

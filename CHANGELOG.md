@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 供应商能直接删除，模型配置不再杂乱，只有重要决定才留开关
+
+- **现象**：在用的供应商删不掉，只能保存；AI 生图的模型配置和画图表单挤在一起，底部状态条叠了好几层；Jev、对话体验等处有十几个多数人不会动的开关。
+- **根因与修复**：详情页和密钥抽屉都能删除供应商，在用时先写明影响，确认后同一事务解除绑定（`DELETE` 新增可选 `unbind_in_use`，不带时仍返回 409）。配置模型时只显示配置，状态条并成一行。**行为变更**：快速回答、快捷查询、加工结束播报、旁人说话不接话、同音纠偏、X-ASR 热词识别、雕刻同步和 Jev 四个细项固定开启，以前关过的也恢复开启，`voice_local_save` 不再认这 11 个字段。另去掉供应商启停、隐藏状态胶囊、重复的命令词抗噪和本地音乐开关。隐私、授权、计费、联网更新与激光安全开关不变。
+- **验证**：新增 `delete_provider_with_unbind_releases_every_slot_atomically`、`delete_in_use_provider_requires_explicit_unbind`、`removed_switches_in_old_settings_are_ignored_and_dropped_on_save` 与供应商详情页删除的浏览器测试；`verify.mjs --finish` 通过。真实小智、真实大模型与 Windows 未测（`unverified`）。
+- **关联**：`crates/laser-runtime/src/provider_registry/storage.rs`、`crates/moss-voice/src/settings/local.rs`、`frontend/src/components/ai/InlineSlotConfigurator.jsx`、`frontend/src/components/voice-builtin/{BuiltinJevGroup,ExperienceGroup}.jsx`、内置语音技术书 n253。
+
 ### 看图不用再开总开关：小智自己判断要不要看，看不了就说原因
 
 - **现象**：看图要先勾「启用视觉理解」；没勾或没配模型时，问小智“看看这是什么”它不知道能看，也说不出原因。保留看图工具还靠一张固定词表，换个说法就可能用不上。

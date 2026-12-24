@@ -1533,7 +1533,7 @@ impl OpenAiLlm {
         })
     }
 
-    /// 开启后对认识的服务商附带“关闭思考”参数（语音中心“对话体验 › 快速回答”，默认开）。
+    /// 开启后对认识的服务商附带“关闭思考”参数（语音对话固定开启）。
     pub fn with_fast_reply(mut self, enabled: bool) -> Self {
         self.thinking_off = if enabled {
             thinking_off_params(&self.base_url, &self.model)

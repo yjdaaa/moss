@@ -494,6 +494,9 @@ pub(crate) enum ModelCatalogSyncError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DeleteProviderBody {
+    /// 用户已确认：在用它的槽位一起改为未绑定；不带时在用就返回 409
+    #[serde(default)]
+    unbind_in_use: bool,
     expected_registry_revision: u64,
 }
 
@@ -1012,6 +1015,7 @@ impl ApiService {
             delete_provider(
                 &db,
                 provider_id,
+                parsed.unbind_in_use,
                 parsed.expected_registry_revision,
                 now_ms(),
             )

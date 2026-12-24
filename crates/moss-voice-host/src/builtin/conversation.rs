@@ -7,7 +7,7 @@ pub(super) struct RunningLocalSpec {
     vad: Option<(&'static str, std::path::PathBuf)>,
     /// 命令词检测模型目录（随本地判停运行，n101）
     kws: Option<(&'static str, std::path::PathBuf)>,
-    pub(super) asr: Option<(&'static str, std::path::PathBuf, bool, Vec<String>)>,
+    pub(super) asr: Option<(&'static str, std::path::PathBuf, Vec<String>)>,
     pub(super) tts: Option<(
         &'static str,
         std::path::PathBuf,
@@ -1442,12 +1442,12 @@ impl BuiltinVoice {
                     &dir,
                     engine,
                     moss_voice_providers::local::AsrDecodeOptions {
-                        beam_search: local.asr_beam_search,
+                        beam_search: true,
                         hotwords: hotwords.clone(),
                     },
                 )
                 .map_err(|error| start_error(format!("本地识别（{}）：{}", spec.label, error)))?;
-            running_spec.asr = Some((spec.id, dir, local.asr_beam_search, hotwords));
+            running_spec.asr = Some((spec.id, dir, hotwords));
             parts.asr = Some(LocalAsr {
                 helper: helper.clone(),
             });
@@ -1630,13 +1630,7 @@ impl BuiltinVoice {
                         .as_ref();
                 let asr_matches = match &asr {
                     Some((spec, dir)) => {
-                        running_spec.asr.as_ref()
-                            == Some(&(
-                                spec.id,
-                                dir.clone(),
-                                local.asr_beam_search,
-                                hotwords.clone(),
-                            ))
+                        running_spec.asr.as_ref() == Some(&(spec.id, dir.clone(), hotwords.clone()))
                     }
                     None => true,
                 };
@@ -1879,7 +1873,6 @@ impl BuiltinVoice {
         llm_url: &str,
         llm_key: &str,
         llm_model: &str,
-        fast_reply: bool,
     ) -> Result<
         (
             Arc<dyn moss_voice_providers::Llm>,
@@ -1893,11 +1886,11 @@ impl BuiltinVoice {
         };
         let llm = OpenAiLlm::new(llm_url, llm_key, llm_model)
             .map_err(invalid)?
-            .with_fast_reply(fast_reply)
+            .with_fast_reply(true)
             .with_web_search_gate(self.llm_web_search_enabled.clone());
         let background_llm = OpenAiLlm::new(llm_url, llm_key, llm_model)
             .map_err(invalid)?
-            .with_fast_reply(fast_reply);
+            .with_fast_reply(true);
         let first_timeout = moss_voice_providers::openai::llm_first_token_timeout_for(llm_url);
         Ok((Arc::new(llm), Arc::new(background_llm), first_timeout))
     }
@@ -1909,10 +1902,7 @@ impl BuiltinVoice {
     ) -> Result<(Option<Arc<VoiceJevFilter>>, Option<String>), CenterError> {
         let mut jev_options = JevFilterOptions {
             enabled: experience.jev_filter_enabled,
-            unfinished_hold: experience.jev_unfinished_hold,
-            fast_route: experience.read_only_shortcuts && experience.jev_fast_route,
-            tool_prune: experience.jev_tool_prune,
-            memory_filter: experience.jev_memory_filter,
+            ..JevFilterOptions::default()
         };
         let jev_model = moss_voice::settings::validate_jev_model(&experience.jev_model)
             .unwrap_or_else(|_| moss_voice::settings::default_jev_model());
@@ -2310,7 +2300,6 @@ impl BuiltinVoice {
             &resolved_llm.url,
             &resolved_llm.api_key,
             &resolved_llm.model,
-            experience.llm_fast_reply,
         )?;
         // n162 / Phase 4 PR-11：单层备用大模型（Colab 接管时复用非 Colab 主模型；非 Colab 时取 voice_llm 绑定备用槽，绝不叠两层）
         let fallback_llm: Option<Arc<dyn moss_voice_providers::Llm>> = resolved_llm
@@ -2319,7 +2308,7 @@ impl BuiltinVoice {
                 OpenAiLlm::new(&fb_url, &fb_key, &fb_model)
                     .ok()
                     .map(|fb| {
-                        fb.with_fast_reply(experience.llm_fast_reply)
+                        fb.with_fast_reply(true)
                             .with_web_search_gate(self.llm_web_search_enabled.clone())
                     })
                     .map(|fb| Arc::new(fb) as Arc<dyn moss_voice_providers::Llm>)
@@ -2328,10 +2317,8 @@ impl BuiltinVoice {
         self.persona.configure(persona_config(experience));
         let tools = self.base_tool_executor_with_timers(timers)?;
         let system_prompt = self.persona.system_prompt();
-        let asr_corrections = moss_voice::settings::effective_asr_corrections(
-            experience.asr_homophone_fix,
-            &experience.custom_asr_corrections,
-        );
+        let asr_corrections =
+            moss_voice::settings::effective_asr_corrections(&experience.custom_asr_corrections);
         let mut conversation = Conversation::new(
             asr,
             llm,
@@ -2343,11 +2330,7 @@ impl BuiltinVoice {
                 tts_readings: moss_voice::settings::effective_tts_readings(
                     &experience.custom_tts_readings,
                 ),
-                read_only_shortcuts: experience.read_only_shortcuts,
-                announce_job_done: experience.job_done_announce,
-                ignore_bystanders: experience.ignore_bystanders,
                 command_keywords: local.kws_active.is_some(),
-                screen_preview_sync: experience.screen_preview_sync,
                 wait_cue: moss_voice::settings::effective_wait_cue_style(experience) != "off",
                 wait_cue_style: moss_voice_server::WaitCueStyle::from_setting(
                     moss_voice::settings::effective_wait_cue_style(experience),

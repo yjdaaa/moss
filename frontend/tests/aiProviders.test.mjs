@@ -1056,7 +1056,8 @@ test("aiRegistryStore 同步与 InlineSlotConfigurator / KeyManagerDrawer SSR �
     assert.match(cfgHtml, /还有 1 个没标能力/);
     assert.match(cfgHtml, /已隐藏 1 个不能对话的/);
     assert.match(cfgHtml, /改能力/);
-    assert.match(cfgHtml, /单层备用大模型/);
+    assert.match(listHtml, /备用大模型/);
+    assert.doesNotMatch(cfgHtml, /备用大模型/, "备用大模型和某一家供应商无关，只在供应商列表那层出现");
     assert.doesNotMatch(cfgHtml, /账本|配置版本 #/, "原地配置器界面严禁出现“账本”或“配置版本 #N”工程黑话");
 
     const readonlyCfgHtml = renderToStaticMarkup(
@@ -2538,7 +2539,6 @@ test("SSR 契约：ModelMakerGroups 搜索强制展开/收起摘要与 InlineSlo
       renderModel: (m) => React.createElement("span", { key: m.id, "data-m": m.id }, m.id),
     }),
   );
-  assert.match(searchForcedOpenHtml, /已自动展开/);
   assert.match(searchForcedOpenHtml, /data-m="moonshotai\/kimi-k2\.5"/, "搜索词激活时必须强制展开手动收起的命中组");
 
   // 2) InlineSlotConfigurator：已存密钥但不支持当前槽位提示 + 本地模型 / Colab 接管态绝不显示假「正在用」+ 抽屉按非零能力单选胶囊
@@ -2804,11 +2804,8 @@ test("槽位真推理探针、免费账号检查超时与贴底测连 SSR 文案
     assert.match(drawTextBtn, /data-test-for-edit="false"/);
     assert.match(drawTextBtn, /手动发 1 次最小推理验证当前模型（可能产生极少量费用），只测这一个，不保存/);
     assert.match(drawTextHtml, /测试这个模型/);
-    const drawTextBottom = drawTextHtml.slice(
-      drawTextHtml.indexOf("ai-inline-bottom-bar"),
-      drawTextHtml.indexOf("ai-inline-anchor-bar"),
-    );
-    assert.doesNotMatch(drawTextBottom, /测试这个模型|检查账号|测试连接/);
+    assert.equal(drawTextHtml.split("测试这个模型").length - 1, 1, "测试入口只有底部状态条这一个");
+    assert.doesNotMatch(drawTextHtml, /检查账号|测试连接/);
 
     await ssrStore.applyAiRegistryMutationResult(
       slotView(36, { mode: "registry_ref", provider_id: "p_ds", model_id: "qwen-image-2.0-pro", extras: {} }),

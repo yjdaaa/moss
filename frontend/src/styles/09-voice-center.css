@@ -178,24 +178,6 @@
 .voice-mix-field-title { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; overflow: hidden; }
 .voice-mix-field-head b { color: var(--ob-ink); font-size: var(--ob-text-caption); font-weight: 600; letter-spacing: 0.01em; overflow: hidden; text-overflow: ellipsis; }
 .voice-mix-field.is-selected .voice-mix-field-head b { color: #ffffff; font-weight: 700; }
-.voice-mix-vad-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--ob-radius-card);
-  border: 1px solid rgba(154, 140, 255, 0.28);
-  background: rgba(14, 14, 24, 0.56);
-}
-.voice-mix-vad-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--ob-text-sub);
-  color: var(--ob-ink);
-}
-.voice-mix-vad-head > .voice-muted { margin-right: auto; }
 .voice-mix-badge {
   flex: none;
   padding: 1px 6px;

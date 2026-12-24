@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, CheckCircle2, ChevronDown, ShieldAlert, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ShieldAlert, Sparkles, X } from "lucide-react";
 import { getJson, postJson } from "../../api/client.js";
 import { showConfirm } from "../../appDialog.js";
 import { hasDesktopSession, isReadOnlyReferenceClient } from "../../authSession.js";
@@ -32,8 +32,6 @@ const EMPTY_MODEL_DRAFT = Object.freeze({
   modelId: "",
   label: "",
 });
-
-const PENDING_MODEL_BLOCK_MSG = "你选了新模型但还没点「使用这个模型」，请先确认或取消后再生成";
 
 const CHANNEL_ITEMS = Object.freeze([
   { key: "draw_image", label: "生图", panelTitle: "配置生图模型" },
@@ -88,7 +86,6 @@ export function AiGenerateModal({
   const [status, setStatus] = useState(null);
   const [activeConfigSlot, setActiveConfigSlot] = useState("");
   const [pendingModelDraft, setPendingModelDraft] = useState(EMPTY_MODEL_DRAFT);
-  const [confirmNudgeNonce, setConfirmNudgeNonce] = useState(0);
   const [presetId, setPresetId] = useState(DRAW_AI_PRESETS[0].id);
   const [prompt, setPrompt] = useState("");
   const [longSide, setLongSide] = useState(String(DRAW_AI_DEFAULT_LONG_SIDE_MM));
@@ -114,7 +111,6 @@ export function AiGenerateModal({
   const handleModelDraftChange = useCallback((draft) => {
     if (!draft?.dirty) {
       setPendingModelDraft(EMPTY_MODEL_DRAFT);
-      setMessage((prev) => (prev === PENDING_MODEL_BLOCK_MSG ? "" : prev));
       return;
     }
     setPendingModelDraft({
@@ -140,7 +136,6 @@ export function AiGenerateModal({
     if (!open) {
       setActiveConfigSlot("");
       setPendingModelDraft(EMPTY_MODEL_DRAFT);
-      setConfirmNudgeNonce(0);
       return;
     }
     let cancelled = false;
@@ -258,7 +253,6 @@ export function AiGenerateModal({
       );
       if (!ok || !mountedRef.current || !openRef.current) return;
       setPendingModelDraft(EMPTY_MODEL_DRAFT);
-      setMessage((prev) => (prev === PENDING_MODEL_BLOCK_MSG ? "" : prev));
       setActiveConfigSlot(nextSlot);
     })();
   };
@@ -273,7 +267,6 @@ export function AiGenerateModal({
       const ok = await confirmDiscardModelDraft("收起配置区会放弃该选择", "放弃并收起");
       if (!ok || !mountedRef.current || !openRef.current) return;
       setPendingModelDraft(EMPTY_MODEL_DRAFT);
-      setMessage((prev) => (prev === PENDING_MODEL_BLOCK_MSG ? "" : prev));
       setActiveConfigSlot("");
     })();
   };
@@ -288,17 +281,11 @@ export function AiGenerateModal({
       const ok = await confirmDiscardModelDraft("关闭窗口会放弃该选择", "放弃并关闭");
       if (!ok || !mountedRef.current || !openRef.current) return;
       setPendingModelDraft(EMPTY_MODEL_DRAFT);
-      setMessage((prev) => (prev === PENDING_MODEL_BLOCK_MSG ? "" : prev));
       onClose?.();
     })();
   };
 
   const generate = async () => {
-    if (pendingModelDraft.dirty) {
-      setMessage(PENDING_MODEL_BLOCK_MSG);
-      setConfirmNudgeNonce((n) => n + 1);
-      return;
-    }
     if (!readiness.ready) {
       setMessage("");
       if (canEditModels) setActiveConfigSlot(neededSlot);
@@ -516,6 +503,16 @@ export function AiGenerateModal({
                   </button>
                 );
               })}
+              {canEditModels && activeChannelMeta ? (
+                <button
+                  type="button"
+                  id="draw-ai-config-collapse"
+                  className="btn btn-ghost btn-sm"
+                  onClick={collapseChannelConfig}
+                >
+                  回到画图
+                </button>
+              ) : null}
             </div>
             {status && !canEditModels ? (
               <div className="ai-inline-readonly-banner" id="draw-ai-readonly-note" role="note" style={{ padding: "6px 10px" }}>
@@ -525,26 +522,9 @@ export function AiGenerateModal({
             ) : null}
           </div>
 
-          {/* 按需原地展开的模型配置器（选完一键收起回到画图） */}
+          {/* 配置模型时整块换成配置器，画图表单先收起；填好的内容都还在 */}
           {canEditModels && activeChannelMeta ? (
-            <section className="ai-inline-extra-card" id="draw-ai-inline-config" aria-label={activeChannelMeta.panelTitle}>
-              <div className="ai-inline-extra-head">
-                <strong style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                  <SlidersHorizontal size={14} aria-hidden="true" />
-                  <span>{activeChannelMeta.panelTitle}</span>
-                  {pendingModelDraft.dirty ? (
-                    <span className="ob-pill ob-pill--warn draw-ai-draft-pill">待确认</span>
-                  ) : null}
-                </strong>
-                <button
-                  type="button"
-                  id="draw-ai-config-collapse"
-                  className="btn btn-ghost btn-sm"
-                  onClick={collapseChannelConfig}
-                >
-                  收起，回到画图
-                </button>
-              </div>
+            <section id="draw-ai-inline-config" aria-label={activeChannelMeta.panelTitle}>
               <InlineSlotConfigurator
                 key={activeConfigSlot}
                 slotId={configSlotId}
@@ -552,7 +532,6 @@ export function AiGenerateModal({
                 compact
                 disabled={!canEditModels}
                 onDraftChange={handleModelDraftChange}
-                confirmNudgeNonce={confirmNudgeNonce}
                 runtimeBinding={configChannel?.binding_mode === "registry_ref" ? {
                   valid: configChannel.readiness === "ready",
                   reason: configChannel.reason,
@@ -565,8 +544,8 @@ export function AiGenerateModal({
                 }}
               />
             </section>
-          ) : null}
-
+          ) : (
+          <>
           <div className="draw-ai-presets" role="radiogroup" aria-label="工艺预设">
             {DRAW_AI_PRESETS.map((p) => (
               <button
@@ -681,13 +660,15 @@ export function AiGenerateModal({
           ) : null}
           {message ? (
             <p
-              className={`draw-ai-message${message === PENDING_MODEL_BLOCK_MSG ? " is-warn" : ""}`}
+              className="draw-ai-message"
               id="draw-ai-message"
-              role={message === PENDING_MODEL_BLOCK_MSG ? "alert" : "status"}
+              role="status"
             >
               {message}
             </p>
           ) : null}
+          </>
+          )}
         </div>
       </div>
     </div>

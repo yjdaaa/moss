@@ -113,9 +113,6 @@ function customPersonasError(raw) {
   return "";
 }
 
-export const BUILTIN_ASR_CORRECTION_PREVIEW =
-  "段木/端木→椴木 · 公率/攻率→功率 · 激光鸡→激光机 · 亚克立→亚克力 · 一宿→翼宿 · 牛皮指→牛皮纸 · 胶合版→胶合板 · 走边筐→走边框";
-
 const PROTECTED_STOP_WORDS = new Set([
   "停", "急停", "停止", "立刻停", "马上停", "快停", "取消", "停止加工", "暂停",
   "退出", "再见", "拜拜", "退下", "退一下", "关闭对话", "确认", "开始",

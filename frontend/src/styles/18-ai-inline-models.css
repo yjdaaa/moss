@@ -645,6 +645,28 @@
   color: var(--ob-ink);
 }
 
+.ai-src-head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+/* 地址与密钥是同一件事，放在一张卡里 */
+.ai-inline-conn {
+  border-radius: var(--ob-radius-control);
+  background: rgba(255, 255, 255, 0.03);
+  overflow: hidden;
+}
+.ai-inline-conn > .ai-inline-keybar {
+  border-width: 0;
+  border-radius: 0;
+}
+.ai-inline-conn > .ai-inline-keybar:not(.is-open, .is-warn, .is-done) {
+  background: transparent;
+}
+
 /* 4. 搜索工具条与模型列表 */
 .ai-inline-tools {
   display: flex;
@@ -731,23 +753,10 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 330px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  padding-right: 10px;
-}
-
-.ai-inline-cfg.is-compact .ai-inline-model-list {
-  max-height: 250px;
 }
 
 .ai-inline-model-list.is-pill-grid {
   gap: 12px;
-  max-height: 380px;
-}
-.ai-inline-cfg.is-compact .ai-inline-model-list.is-pill-grid {
-  max-height: 280px;
 }
 
 /* 出品方分组、折叠工具条与横向紧凑胶囊网格 */
@@ -763,13 +772,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 2px 4px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
-
-.ai-inline-maker-toolbar-meta {
-  font-size: var(--ob-text-caption);
-  color: var(--ob-ink-3);
+  min-height: 24px;
 }
 
 .ai-inline-maker-batch-btn {
@@ -903,16 +906,16 @@
 }
 
 .ai-inline-pill-grid {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 204px), 1fr));
   gap: 6px;
   min-width: 0;
 }
 
 .ai-inline-mpill {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  max-width: 100%;
+  min-width: 0;
   border-radius: var(--ob-radius-control);
   border: 1px solid var(--ob-line-2);
   background: rgba(255, 255, 255, 0.032);
@@ -946,13 +949,13 @@
 }
 
 .ai-inline-mpill-pick {
-  display: inline-flex;
+  display: flex;
+  flex: 1;
   align-items: center;
   flex-wrap: nowrap;
   gap: 6px;
   min-height: 30px;
   min-width: 0;
-  max-width: 100%;
   padding: 4px 8px 4px 9px;
   border: 0;
   background: transparent;
@@ -999,10 +1002,11 @@
 }
 
 .ai-inline-mpill-name {
+  flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 195px;
 }
 
 /* 紧凑胶囊内单行柔和灰字短能力标（不堆砌彩色小方框） */
@@ -1022,21 +1026,6 @@
 }
 .ai-inline-mpill.is-pending .ai-inline-mpill-caps {
   color: rgba(233, 226, 255, 0.88);
-}
-
-.ai-inline-mpill-tag {
-  font-size: var(--ob-text-caption);
-  font-weight: 650;
-  line-height: 15px;
-  padding: 0 5px;
-  border-radius: 999px;
-  white-space: nowrap;
-  flex: none;
-}
-.ai-inline-mpill-tag.is-pending {
-  color: #ffffff;
-  background: rgba(139, 123, 255, 0.5);
-  border: 1px solid rgba(196, 181, 253, 0.55);
 }
 
 .ai-inline-mpill-disambig {
@@ -1088,6 +1077,12 @@
   cursor: pointer;
   flex: none;
   transition: background 0.14s, color 0.14s;
+}
+/* 改能力是偶尔才用的操作：有鼠标时指到这一格再显示，触屏一直显示 */
+@media (hover: hover) {
+  .ai-inline-mpill:not(:hover, :focus-within, .is-editing) .ai-inline-mpill-cap-btn {
+    opacity: 0;
+  }
 }
 .ai-inline-mpill-cap-btn:hover:not(:disabled),
 .ai-inline-mpill-cap-btn.is-open {
@@ -1478,17 +1473,6 @@
 .ai-inline-fold.is-muted .ai-inline-fold-ico {
   color: var(--ob-ink-3);
 }
-.ai-inline-fold-count {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: var(--ob-text-caption);
-  font-family: var(--ob-mono);
-  color: #ddd6fe;
-  background: rgba(139, 123, 255, 0.24);
-  border: 1px solid rgba(167, 139, 250, 0.36);
-}
 .ai-inline-fold-hint {
   margin-left: auto;
   font-size: var(--ob-text-caption);
@@ -1546,16 +1530,6 @@
   border-color: rgba(183, 172, 255, 0.7);
 }
 
-/* 底部工具条：手填退路 + 清空绑定。测连按钮在贴底锚点条，不跟正在浏览的服务商走。 */
-.ai-inline-bottom-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-top: 8px;
-  border-top: 1px solid var(--ob-line);
-}
-
 .ai-inline-anchor-test-copy {
   display: flex;
   flex-direction: column;
@@ -1601,63 +1575,23 @@
   min-width: 0;
 }
 
-/* 5. 贴底当前模型锚点条（严格不透明曜石底色，零 backdrop-filter，唯一状态与确认入口） */
+/* 5. 贴底状态条：整页的页脚，只有一层底色；状态靠圆点和文字颜色区分，不再框套框 */
 .ai-inline-anchor-bar {
   position: sticky;
   bottom: 0;
   z-index: 6;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 4px;
   padding: 10px 12px;
   border-radius: var(--ob-radius-card);
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  background: #13131d;
-  box-shadow:
-    0 -10px 26px -14px rgba(0, 0, 0, 0.88),
-    0 6px 20px -10px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  transition: border-color 0.18s var(--ob-ease), background 0.18s var(--ob-ease), box-shadow 0.18s var(--ob-ease);
+  border: 1px solid var(--ob-line-2);
+  background: #15151f;
+  box-shadow: 0 -12px 20px -12px rgba(0, 0, 0, 0.8);
 }
-
-.ai-inline-anchor-bar.is-active {
-  background: linear-gradient(180deg, #131d1b 0%, #101618 100%);
-  border-color: rgba(52, 211, 153, 0.4);
-}
-
-.ai-inline-anchor-bar.is-override {
-  background: linear-gradient(180deg, #171722 0%, #12121b 100%);
-  border-color: rgba(255, 255, 255, 0.2);
-}
-
 .ai-inline-anchor-bar.is-pending {
-  background: linear-gradient(180deg, #1c182f 0%, #141222 100%);
-  border-color: rgba(176, 162, 255, 0.78);
-  box-shadow:
-    0 0 0 1px rgba(139, 123, 255, 0.24),
-    0 -10px 28px -12px rgba(0, 0, 0, 0.9),
-    0 8px 24px -10px rgba(124, 108, 255, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
-}
-
-.ai-inline-anchor-bar.is-nudged {
-  border-color: #d8cfff;
-  animation: aiInlineAnchorNudge 0.85s var(--ob-ease) 1;
-}
-
-@keyframes aiInlineAnchorNudge {
-  0% {
-    transform: translateY(0) scale(1);
-  }
-  25% {
-    transform: translateY(-2px) scale(1.012);
-  }
-  55% {
-    transform: translateY(0) scale(1.006);
-  }
-  100% {
-    transform: translateY(0) scale(1);
-  }
+  background: #1a1729;
+  border-color: rgba(176, 162, 255, 0.6);
 }
 
 .ai-inline-anchor-main {
@@ -1688,41 +1622,28 @@
 .ai-inline-anchor-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 1px 8px;
-  border-radius: 999px;
+  gap: 6px;
   font-size: var(--ob-text-caption);
   font-weight: 650;
-  line-height: 17px;
+  color: var(--ob-ink-3);
   white-space: nowrap;
   flex: none;
 }
+.ai-inline-anchor-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
 .ai-inline-anchor-badge.is-active {
   color: var(--ob-green-2);
-  background: rgba(16, 185, 129, 0.16);
-  border: 1px solid rgba(52, 211, 153, 0.4);
-}
-.ai-inline-anchor-badge.is-active::before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--ob-green);
 }
 .ai-inline-anchor-badge.is-override {
   color: var(--ob-ink-2);
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.2);
 }
 .ai-inline-anchor-badge.is-pending {
-  color: #ffffff;
-  background: rgba(139, 123, 255, 0.36);
-  border: 1px solid rgba(196, 181, 253, 0.72);
-}
-.ai-inline-anchor-badge.is-unbound {
-  color: var(--ob-ink-3);
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--ob-accent-2);
 }
 
 .ai-inline-anchor-primary {
@@ -1808,6 +1729,27 @@
   border-color: var(--ob-amber-bd);
   background: var(--ob-amber-bg);
   color: #fde68a;
+}
+
+/* 底部条里的结果只是一行小字，放得下就并排 */
+.ai-inline-anchor-notes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  min-width: 0;
+}
+.ai-inline-anchor-notes:empty {
+  display: none;
+}
+.ai-inline-anchor-notes > * {
+  flex: 0 1 auto;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.ai-inline-anchor-notes > .ai-inline-anchor-status {
+  color: var(--ob-ink-2);
 }
 
 /* 6. 槽位专属设置区 */
@@ -2205,12 +2147,6 @@
   opacity: 1;
 }
 
-.ai-km-inuse-hint {
-  margin: -4px 0 0;
-  font-size: var(--ob-text-caption);
-  color: var(--ob-ink-3);
-}
-
 .ai-km-no-probe-hint {
   flex: 1 1 160px;
   min-width: 0;
@@ -2300,6 +2236,10 @@
 
 .ai-km-model-list {
   max-height: 360px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding-right: 10px;
 }
 
 .ai-km-model-row-main {
@@ -2541,7 +2481,6 @@
   .ai-inline-connect-form,
   .ai-inline-cap-editor,
   .ai-inline-maker-cap-panel,
-  .ai-inline-anchor-bar.is-nudged,
   .ai-km-scrim,
   .ai-km-drawer {
     animation: none;

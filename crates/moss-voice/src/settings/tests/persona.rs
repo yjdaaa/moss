@@ -164,7 +164,7 @@ fn persona_and_asr_correction_rules_enforce_safety_bounds() {
     assert!(normalize_tts_readings(&["同=同".into()]).is_err());
     assert!(normalize_tts_readings(&vec!["a=b".to_owned(); 65]).is_err());
 
-    let merged = effective_asr_corrections(true, &rules);
+    let merged = effective_asr_corrections(&rules);
     assert_eq!(
         merged.iter().find(|(w, _)| w == "段木").unwrap().1,
         "东北椴木"

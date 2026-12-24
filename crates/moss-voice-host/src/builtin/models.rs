@@ -159,20 +159,9 @@ impl BuiltinVoice {
             "tts",
             "vad",
             "kws",
-            "read_only_shortcuts",
-            "asr_beam_search",
             "barge_in",
-            "job_done_announce",
-            "ignore_bystanders",
-            "llm_fast_reply",
             "wait_cue",
             "jev_filter_enabled",
-            "jev_unfinished_hold",
-            "jev_fast_route",
-            "jev_tool_prune",
-            "jev_memory_filter",
-            "asr_homophone_fix",
-            "screen_preview_sync",
             "persona_risk_notes",
             "screen_pack_auto_keep",
             "auto_allow_devices",
@@ -543,16 +532,11 @@ impl BuiltinVoice {
                                 }
                                 "vad" => local.vad = *val,
                                 "kws" => local.kws = *val,
-                                "read_only_shortcuts" => local.read_only_shortcuts = *val,
-                                "asr_beam_search" => local.asr_beam_search = *val,
                                 "barge_in" => {
                                     local.barge_in = *val;
                                     local.barge_in_mode =
                                         moss_voice::settings::BargeInMode::from_bool(*val);
                                 }
-                                "job_done_announce" => local.job_done_announce = *val,
-                                "ignore_bystanders" => local.ignore_bystanders = *val,
-                                "llm_fast_reply" => local.llm_fast_reply = *val,
                                 "wait_cue" => {
                                     local.wait_cue = *val;
                                     if !*val {
@@ -563,12 +547,6 @@ impl BuiltinVoice {
                                     }
                                 }
                                 "jev_filter_enabled" => local.jev_filter_enabled = *val,
-                                "jev_unfinished_hold" => local.jev_unfinished_hold = *val,
-                                "jev_fast_route" => local.jev_fast_route = *val,
-                                "jev_tool_prune" => local.jev_tool_prune = *val,
-                                "jev_memory_filter" => local.jev_memory_filter = *val,
-                                "asr_homophone_fix" => local.asr_homophone_fix = *val,
-                                "screen_preview_sync" => local.screen_preview_sync = *val,
                                 "persona_risk_notes" => local.persona_risk_notes = *val,
                                 "screen_pack_auto_keep" => local.screen_pack_auto_keep = *val,
                                 "auto_allow_devices" => local.auto_allow_devices = *val,
@@ -1358,7 +1336,7 @@ impl BuiltinVoice {
                 &dir,
                 super::conversation::helper_asr_engine(spec.engine),
                 moss_voice_providers::local::AsrDecodeOptions {
-                    beam_search: experience.asr_beam_search,
+                    beam_search: true,
                     hotwords,
                 },
             )

@@ -955,6 +955,60 @@ fn assertion_d5_d6_import_legacy_removed_and_cleanup_legacy_whitelisted_revision
     assert_eq!(clean_body2["result"]["registry_revision"], rev + 1);
 }
 
+/// 删除在用的供应商：不带确认返回 409 并列出槽位，带 `unbind_in_use` 一次删干净并通知语音侧。
+#[test]
+fn delete_in_use_provider_requires_explicit_unbind() {
+    let (_temp, service) = build_test_service();
+    let call = |method: &str, path: &str, body: &Value| {
+        service.dispatch_json(method, path, body, CallerContext::Desktop)
+    };
+    let (status, created) = call(
+        "POST",
+        "/api/ai/providers",
+        &json!({
+            "name": "OpenRouter", "protocol": "openrouter", "enabled": true,
+            "base_url": "https://openrouter.ai/api/v1", "key_requirement": "required",
+            "api_key": "sk-or-delete-me", "expected_registry_revision": 0
+        }),
+    );
+    assert_eq!(status, 200, "{created}");
+    let provider = &created["result"]["data"];
+    let path = format!("/api/ai/providers/{}", provider["id"].as_str().unwrap());
+    let (status, bound) = call(
+        "PUT",
+        "/api/ai/slots/voice_llm",
+        &json!({
+            "binding": {
+                "mode": "registry_ref", "provider_id": provider["id"], "model_id": "openai/gpt-5",
+                "expected_binding_scope": provider["binding_scope"], "extras": {}
+            },
+            "expected_registry_revision": created["result"]["registry_revision"]
+        }),
+    );
+    assert_eq!(status, 200, "{bound}");
+    let revision = bound["result"]["registry_revision"].as_u64().unwrap();
+
+    let (status, refused) = call(
+        "DELETE",
+        &path,
+        &json!({ "expected_registry_revision": revision }),
+    );
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["detail"]["error_code"], "provider_in_use");
+    assert_eq!(refused["detail"]["bound_slots"], json!(["voice_llm"]));
+
+    let (status, deleted) = call(
+        "DELETE",
+        &path,
+        &json!({ "expected_registry_revision": revision, "unbind_in_use": true }),
+    );
+    assert_eq!(status, 200, "{deleted}");
+    assert!(deleted["result"].get("voice_sync").is_some(), "{deleted}");
+    let (_, snapshot) = call("GET", "/api/ai/providers", &json!({}));
+    assert_eq!(snapshot["result"]["providers"], json!([]));
+    assert_eq!(snapshot["result"]["slots"]["voice_llm"]["mode"], "unbound");
+}
+
 #[test]
 fn assertion_a06_http_edit_rejects_stale_revision_alone_without_upload() {
     let fixture = OutboundFixture::new();

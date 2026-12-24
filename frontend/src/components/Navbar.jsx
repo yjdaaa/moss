@@ -37,7 +37,6 @@ export function Navbar({
   showApprovals = false,
   approvalCount = 0,
   onApprovalsClick,
-  hideStatusPills = false,
   updateNotice = null,
   dryRunStatus = null,
   onDryRunClick = null,
@@ -150,74 +149,72 @@ export function Navbar({
         {updateNotice}
         <div className="ob-top-page-actions" id="ob-top-page-actions" />
 
-        {!hideStatusPills && (
-          <div className="ob-top-status-cluster" role="group" aria-label="雕刻机、内置服务与小智状态">
+        <div className="ob-top-status-cluster" role="group" aria-label="雕刻机、内置服务与小智状态">
+          <button
+            type="button"
+            onClick={() => (onHardwareClick ? onHardwareClick() : onNavigate("/"))}
+            className={`ob-pill conn-pill ${hardwareToneClass}`}
+            title={hardware.title}
+            aria-haspopup={onHardwareClick ? "dialog" : undefined}
+            id="nav-hardware-status"
+          >
+            <Zap size={13} aria-hidden="true" />
+            <span>{hardware.text}</span>
+          </button>
+
+          {voicePills.map((pill) => {
+            const Icon = pill.kind === "service" ? Cpu : Radio;
+            const toneClass = PILL_TONE_CLASS[pill.tone] || "ob-pill--off";
+            const pillTitle = onMcpClick
+              ? pill.key === "unconfigured"
+                ? "点击配置官方小智与 MCP 接入点"
+                : `${pill.title}（${mcpClickHint}）`
+              : pill.key === "unconfigured"
+                ? "官方小智 MCP 接入点未配置（桌面端在语音中心填写，独立服务端在偏好设置填写）"
+                : pill.title;
+            return onMcpClick ? (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => onMcpClick(pill.kind)}
+                className={`ob-pill conn-pill mcp-pill--${pill.key} ${toneClass}`}
+                title={pillTitle}
+                id={pill.id}
+                data-state={pill.key}
+              >
+                <Icon size={13} aria-hidden="true" />
+                <span>{pill.text}</span>
+              </button>
+            ) : (
+              <div
+                key={pill.id}
+                className={`ob-pill conn-pill mcp-pill--${pill.key} ${toneClass}`}
+                title={pillTitle}
+                id={pill.id}
+                data-state={pill.key}
+              >
+                <Icon size={13} aria-hidden="true" />
+                <span>{pill.text}</span>
+              </div>
+            );
+          })}
+
+          {showApprovals && (
             <button
               type="button"
-              onClick={() => (onHardwareClick ? onHardwareClick() : onNavigate("/"))}
-              className={`ob-pill conn-pill ${hardwareToneClass}`}
-              title={hardware.title}
-              aria-haspopup={onHardwareClick ? "dialog" : undefined}
-              id="nav-hardware-status"
+              className={`ob-pill approval-pill ${approvalCount > 0 ? "ob-pill--bad" : "ob-pill--off"}`}
+              onClick={onApprovalsClick}
+              id="nav-approvals"
+              title={approvalCount > 0 ? `${approvalCount} 个加工请求等待在本机批准` : "当前没有待批准的请求"}
             >
-              <Zap size={13} aria-hidden="true" />
-              <span>{hardware.text}</span>
+              <ShieldCheck size={13} aria-hidden="true" />
+              <span>审批</span>
+              {approvalCount > 0 && (
+                <span className="approval-count" aria-label={`${approvalCount} 个待批准`}>{approvalCount}</span>
+              )}
             </button>
-
-            {voicePills.map((pill) => {
-              const Icon = pill.kind === "service" ? Cpu : Radio;
-              const toneClass = PILL_TONE_CLASS[pill.tone] || "ob-pill--off";
-              const pillTitle = onMcpClick
-                ? pill.key === "unconfigured"
-                  ? "点击配置官方小智与 MCP 接入点"
-                  : `${pill.title}（${mcpClickHint}）`
-                : pill.key === "unconfigured"
-                  ? "官方小智 MCP 接入点未配置（桌面端在语音中心填写，独立服务端在偏好设置填写）"
-                  : pill.title;
-              return onMcpClick ? (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => onMcpClick(pill.kind)}
-                  className={`ob-pill conn-pill mcp-pill--${pill.key} ${toneClass}`}
-                  title={pillTitle}
-                  id={pill.id}
-                  data-state={pill.key}
-                >
-                  <Icon size={13} aria-hidden="true" />
-                  <span>{pill.text}</span>
-                </button>
-              ) : (
-                <div
-                  key={pill.id}
-                  className={`ob-pill conn-pill mcp-pill--${pill.key} ${toneClass}`}
-                  title={pillTitle}
-                  id={pill.id}
-                  data-state={pill.key}
-                >
-                  <Icon size={13} aria-hidden="true" />
-                  <span>{pill.text}</span>
-                </div>
-              );
-            })}
-
-            {showApprovals && (
-              <button
-                type="button"
-                className={`ob-pill approval-pill ${approvalCount > 0 ? "ob-pill--bad" : "ob-pill--off"}`}
-                onClick={onApprovalsClick}
-                id="nav-approvals"
-                title={approvalCount > 0 ? `${approvalCount} 个加工请求等待在本机批准` : "当前没有待批准的请求"}
-              >
-                <ShieldCheck size={13} aria-hidden="true" />
-                <span>审批</span>
-                {approvalCount > 0 && (
-                  <span className="approval-count" aria-label={`${approvalCount} 个待批准`}>{approvalCount}</span>
-                )}
-              </button>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       <button

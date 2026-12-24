@@ -2,7 +2,7 @@
 // 假账本按真实后端核对版本号与地址范围；密钥全是假的，不发外部请求。
 // Run: node tests/ai-source-switch.browser.mjs   （在 frontend/ 下）
 import assert from "node:assert/strict";
-import { FAKE_KEYS, bind, createScenarios, moveProvider, openGroup, pickModel, refreshRegistry } from "./_ai-registry-fixture.mjs";
+import { FAKE_KEYS, bind, createScenarios, moveProvider, openGroup, pickModel, provider, refreshRegistry } from "./_ai-registry-fixture.mjs";
 
 const { scenario, finish } = createScenarios();
 
@@ -882,7 +882,6 @@ await scenario("不可用分支的旧读取不能盖住更新的来源", (state)
 
 // ── 供应商、模型和地址范围必须来自同一次语音状态 ────────────────
 
-const jevNote = (page) => page.locator("#voice-jev-detail-result");
 const ensureJevOpen = async (page) => {
   const header = page.locator("#voice-group-builtin-model-jev > .voice-group-h");
   if (await header.getAttribute("aria-expanded") !== "true") await header.click();
@@ -915,20 +914,6 @@ const expectCloudSwitch = async (page, state, section, want) => {
     throw new Error(`没切到云端，提示是「${note}」，发出 ${JSON.stringify(got ?? null)}`);
   }
 };
-const expectJevCheck = async (page, state, want) => {
-  await ensureJevOpen(page);
-  const beforeAttempts = state.localSaveAttempts.length;
-  const beforeNote = await readNote(jevNote(page));
-  await page.locator("#voice-builtin-jev-filter-enabled").click();
-  const note = await waitForOutcome(jevNote(page), beforeNote);
-  const sentNow = state.localSaveAttempts.length > beforeAttempts ? state.localSaveAttempts.at(-1) : null;
-  const got = sentNow?.expected_slot_bindings?.voice_jev;
-  const scopeOk = JSON.stringify(got?.expected_binding_scope) === JSON.stringify(want.scope);
-  const checked = await page.locator("#voice-builtin-jev-filter-enabled").isChecked();
-  if (!(note.includes("已保存") || note.includes("已切换为云端模型")) || state.localSaveAttempts.length === beforeAttempts || got?.provider_id !== want.providerId || got?.model_id !== want.modelId || !scopeOk || !checked) {
-    throw new Error(`勾选没切到云端，提示是「${note}」，发出 ${JSON.stringify(got ?? null)}`);
-  }
-};
 const eachSurface = async (page, state, spec) => {
   const problems = [];
   const run = async (name, fn) => {
@@ -937,11 +922,6 @@ const eachSurface = async (page, state, spec) => {
   await run("识别", () => expectCloudSwitch(page, state, "asr", spec.asr));
   await run("合成", () => expectCloudSwitch(page, state, "tts", spec.tts));
   await run("决策", () => expectCloudSwitch(page, state, "jev", spec.jev));
-  if (state.local.jev_filter_enabled) {
-    await page.locator("#voice-builtin-mix-select-jev").selectOption("off");
-    await mixStatus(page).filter({ hasText: "已关闭" }).waitFor();
-  }
-  await run("勾选", () => expectJevCheck(page, state, spec.jev));
   if (problems.length) throw new Error(problems.join("\n"));
 };
 const readyLocal = (state) => {
@@ -971,7 +951,7 @@ const conflictThenReselect = async (page, state, section, next) => {
   }
 };
 
-await scenario("轮询更新到新绑定后，混搭栏和决策勾选仍能切云端", readyLocal, async ({ page, state }) => {
+await scenario("轮询更新到新绑定后，混搭栏仍能切云端", readyLocal, async ({ page, state }) => {
   await page.locator("#voice-builtin-mix-select-asr").waitFor();
   await waitShownScope(page, "voice_asr");
   await waitShownScope(page, "voice_tts");
@@ -1005,27 +985,7 @@ await scenario("保存被拦下后按提示重选，混搭栏能切到新的一�
   if (problems.length) throw new Error(problems.join("\n"));
 });
 
-await scenario("决策勾选被拦下后按提示重选，能切到新的一家", readyLocal, async ({ page, state }) => {
-  await ensureJevOpen(page);
-  await waitShownScope(page, "voice_jev");
-  const hold = holdSave(state);
-  const saves = state.localSaves.length;
-  try {
-    await page.locator("#voice-builtin-jev-filter-enabled").click();
-    await hold.wait(page);
-    state.registry.slots.voice_jev = bind(state.registry, "p_deepgram", "jev-latest");
-    state.registry.registry_revision += 1;
-    hold.release();
-    await jevNote(page).filter({ hasText: "没有切换" }).waitFor();
-    assert.equal(state.localSaves.length, saves, "第一次被拦下不能写入");
-    assert.equal(await page.locator("#voice-builtin-jev-filter-enabled").isChecked(), false);
-    await expectJevCheck(page, state, cloudTarget(state, "jev", "p_deepgram", "jev-latest"));
-  } finally {
-    hold.release();
-  }
-});
-
-await scenario("首次读账本失败后，混搭栏和决策勾选仍能切云端", (state) => {
+await scenario("首次读账本失败后，混搭栏仍能切云端", (state) => {
   state.refreshFails = true;
   readyLocal(state);
 }, async ({ page, state }) => {
@@ -1042,7 +1002,7 @@ await scenario("首次读账本失败后，混搭栏和决策勾选仍能切云�
   });
 });
 
-await scenario("别处改地址并重新确认后，混搭栏和决策勾选按新范围切云端", readyLocal, async ({ page, state }) => {
+await scenario("别处改地址并重新确认后，混搭栏按新范围切云端", readyLocal, async ({ page, state }) => {
   await waitShownScope(page, "voice_asr");
   await waitShownScope(page, "voice_tts");
   await waitShownScope(page, "voice_jev");
@@ -1078,16 +1038,24 @@ await scenario("别处改地址并重新确认后，混搭栏和决策勾选按�
   });
 });
 
-await scenario("决策槽没配置时，勾选提示去下面选，并且不写入", (state) => {
-  state.registry.slots.voice_jev = { mode: "unbound" };
+await scenario("Jev 没开启时提示选一家就开启；开启后一键关闭只写这一项", (state) => {
+  readyLocal(state);
+  // 语音 Jev 只接 OpenRouter / TypeSafe / 本机网关协议
+  const model = structuredClone(state.registry.providers.find((item) => item.id === "p_custom").models[0]);
+  state.registry.providers.push(provider("p_typesafe", "TypeSafe", "typesafe", "typesafe", "https://api.typesafe.ai", [{ ...model, id: "jev-latest" }], { has_key: true }));
+  state.registry.slots.voice_jev = bind(state.registry, "p_typesafe", "jev-latest");
 }, async ({ page, state }) => {
   await ensureJevOpen(page);
-  const saves = state.localSaves.length;
-  await page.locator("#voice-builtin-jev-filter-enabled").click();
-  await jevNote(page).waitFor();
-  assert.equal(await jevNote(page).innerText(), "请在下方直接选择云端服务商与模型。");
-  assert.equal(state.localSaves.length, saves, "没配置就不能写入");
-  assert.equal(await page.locator("#voice-builtin-jev-filter-enabled").isChecked(), false);
+  await page.locator("#voice-builtin-jev-voice-block").getByText("没开启，选一家使用就会开启").waitFor();
+  assert.equal(await page.locator("#voice-builtin-jev-filter-off").count(), 0);
+  await waitShownScope(page, "voice_jev");
+  await cfgOf(page, "voice_jev").locator('[data-use-source="p_typesafe"]').click();
+  await page.locator("#voice-builtin-jev-filter-off").waitFor();
+  assert.equal(state.local.jev_filter_enabled, true, "选用一家云端供应商就同时开启粗筛");
+  await page.locator("#voice-builtin-jev-filter-off").click();
+  await page.locator("#voice-jev-save-result").filter({ hasText: "已保存" }).waitFor();
+  assert.deepEqual(state.localSaves.at(-1), { jev_filter_enabled: false });
+  assert.equal(state.registry.slots.voice_jev.provider_id, "p_typesafe", "关闭粗筛不清掉已选的模型");
 });
 
 await scenario("视觉：开头读取期间别处关掉留图，不写，重选后仍是关", (state) => {

@@ -6,6 +6,8 @@ import { SaveBar, VoiceGroup } from "./VoiceLayout.jsx";
 import { musicDirPlaceholder } from "../platform.js";
 
 const EMPTY = { enabled: false, directory: "" };
+// 选了目录就是启用、清空就是停用（n253）；以前停用却留着的目录按没选处理，不会自己变成启用
+const formOf = (settings) => (settings?.enabled ? { ...EMPTY, ...settings } : EMPTY);
 
 export default function VoiceMusicCard() {
   const [saved, setSaved] = useState(EMPTY);
@@ -23,7 +25,7 @@ export default function VoiceMusicCard() {
     let alive = true;
     voiceApi.musicStatus().then((state) => {
       if (!alive) return;
-      const next = { ...EMPTY, ...(state.settings || {}) };
+      const next = formOf(state.settings);
       setSaved(next);
       setConfig(next);
       setWarning(typeof state?.warning === "string" ? state.warning : "");
@@ -32,8 +34,8 @@ export default function VoiceMusicCard() {
     return () => { alive = false; };
   }, []);
 
-  const change = (key, value) => {
-    setConfig((current) => ({ ...current, [key]: value }));
+  const changeDirectory = (directory) => {
+    setConfig({ enabled: Boolean(directory.trim()), directory });
     setResult(null);
   };
 
@@ -41,7 +43,7 @@ export default function VoiceMusicCard() {
     setPicking(true);
     try {
       const selected = await voiceApi.musicPickDirectory();
-      if (selected?.directory) change("directory", selected.directory);
+      if (selected?.directory) changeDirectory(selected.directory);
     } catch (e) {
       setResult({ ok: false, text: e?.message || "选择音乐目录失败" });
     } finally {
@@ -53,7 +55,7 @@ export default function VoiceMusicCard() {
     setSaving(true);
     try {
       const response = await voiceApi.musicSave({ settings: config });
-      const next = { ...EMPTY, ...(response.settings || {}) };
+      const next = formOf(response.settings);
       setSaved(next);
       setConfig(next);
       setWarning(typeof response?.warning === "string" ? response.warning : "");
@@ -77,18 +79,14 @@ export default function VoiceMusicCard() {
         : "未开启";
   return (
     <VoiceGroup id="music" title="本地音乐" label="本地音乐" summary={summary} tone={saved.enabled && !warning ? "ok" : undefined} dirty={dirty}>
-      <p className="voice-muted">默认关闭。只扫描你指定的本机目录，歌曲不上传给模型。歌名重复时先询问，不随机猜。</p>
+      <p className="voice-muted">选好目录并保存就能让小智放歌，清空目录即停用。只扫描你指定的本机目录，歌曲不上传给模型。歌名重复时先询问，不随机猜。</p>
       {loadError && <div className="voice-hint voice-hint--bad" role="alert">{loadError}</div>}
       {warning && <div className="voice-hint voice-hint--warn" role="status">{warning}</div>}
       <div className="voice-form-grid">
-        <label className="voice-check voice-wide">
-          <input type="checkbox" checked={!!config.enabled} disabled={!loaded || busy} onChange={(event) => change("enabled", event.target.checked)} id="voice-music-enabled" />
-          <span>启用本地音乐播放（需要内置服务已配好对话模型）</span>
-        </label>
         <label className="voice-wide">
           <span>音乐目录（本机文件夹的完整路径，保存时才验证并建立索引）</span>
           <span className="voice-inline">
-            <input className="text-input mono" value={config.directory} disabled={!loaded || busy} placeholder={musicDirPlaceholder()} autoComplete="off" onChange={(event) => change("directory", event.target.value)} id="voice-music-dir" />
+            <input className="text-input mono" value={config.directory} disabled={!loaded || busy} placeholder={musicDirPlaceholder()} autoComplete="off" onChange={(event) => changeDirectory(event.target.value)} id="voice-music-dir" />
             <button type="button" className="btn btn-ghost" disabled={!loaded || busy} onClick={pick}>
               <FolderOpen size={13} /> 选择…
             </button>
@@ -101,7 +99,6 @@ export default function VoiceMusicCard() {
         dirty={dirty}
         busy={busy}
         saving={saving}
-        blocked={config.enabled && !config.directory.trim() ? "开启时需要填写音乐目录" : ""}
         result={result}
         onSave={save}
       />

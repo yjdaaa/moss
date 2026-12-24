@@ -507,7 +507,7 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
     assert.match(secHtml, /<span class="ob-fold-summary">端口 9666<\/span>/);
 
     const settingsSrc = readFileSync(path.join(srcRoot, "components/SettingsModal.jsx"), "utf8");
-    for (const id of ["settings-port", "settings-mcp", "settings-update", "settings-close", "settings-top-pills"]) {
+    for (const id of ["settings-port", "settings-mcp", "settings-update", "settings-close"]) {
       assert.match(settingsSrc, new RegExp(`id="${id}"[^>]*summary=`), `${id} 必须向 FoldHeader 传入当前值摘要`);
     }
     // Jev 一节抽成独立组件（2026-11-26），核对绑定状态与开关
@@ -1511,8 +1511,8 @@ test("B1–B8：界面组件 SSR 渲染与状态交互契约全覆盖", async (t
       );
       const closeFoldIdx = desktopSettingsHtml.indexOf("窗口关闭行为");
       const safetyNoteIdx = desktopSettingsHtml.indexOf('id="settings-close-safety-note"');
-      const topPillsIdx = desktopSettingsHtml.indexOf('id="settings-top-pills-section"');
-      assert.ok(closeFoldIdx > 0 && safetyNoteIdx > closeFoldIdx && topPillsIdx > safetyNoteIdx);
+      const notifyIdx = desktopSettingsHtml.indexOf('id="settings-desktop-notify-section"');
+      assert.ok(closeFoldIdx > 0 && safetyNoteIdx > closeFoldIdx && notifyIdx > safetyNoteIdx);
       const between = desktopSettingsHtml.slice(closeFoldIdx, safetyNoteIdx);
       const closeFoldCloseDivs = (between.match(/<\/div>/g) || []).length;
       const closeFoldOpenDivs = (between.match(/<div\b/g) || []).length;

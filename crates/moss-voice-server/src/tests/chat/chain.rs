@@ -364,7 +364,7 @@ fn run_combo(
         Arc::new(FakeTools::default()),
         ConversationSettings {
             // 与桌面端默认一致：开启内置同音纠错
-            asr_corrections: moss_voice::settings::effective_asr_corrections(true, &[]),
+            asr_corrections: moss_voice::settings::effective_asr_corrections(&[]),
             command_keywords: combo.kws.is_some(),
             ..ConversationSettings::default()
         },

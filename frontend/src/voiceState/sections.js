@@ -533,15 +533,6 @@ export function canCloneDashscopeModel(form) {
 }
 
 
-// 状态不提供供应商地址。按已绑定协议和模型判断，具体请求参数由后端适配。
-export function isLlmFastReplySupported(status) {
-  if (status?.local?.colab?.active) return false;
-  const llm = status?.registry_bindings?.voice_llm;
-  if (!voiceBindingReady(llm)) return true;
-  if (/(?:^|\/)(?:deepseek-r1|qwq)(?:$|[-_.:])/i.test(llm.model_id)) return false;
-  return ["dashscope", "openrouter", "openai_compat"].includes(llm.protocol);
-}
-
 /** 根据当前语音合成表单（接口类型 + 模型名）返回推荐音色列表，仍支持手动填写任意音色。 */
 export function ttsVoiceOptionsFor(form) {
   const model = String(form?.model || "").trim();

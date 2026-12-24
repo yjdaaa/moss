@@ -889,6 +889,15 @@ try {
             { id: "qwen-vl-max", detected_capabilities: ["chat", "vision"], capability_overrides: null },
           ],
           binding_scope: state.aliMoved ? { ...aliScope, canonical_origin: "https://moved.example:443" } : aliScope,
+        }, {
+          id: "ts",
+          name: "TypeSafe",
+          protocol: "typesafe",
+          enabled: true,
+          has_key: true,
+          key_hint: "ts-ab••••9f2c",
+          models: [{ id: "jev-latest", detected_capabilities: ["chat"], capability_overrides: null }],
+          binding_scope: { protocol: "typesafe", canonical_origin: "https://api.typesafe.ai:443", approved_service_path_prefix: "" },
         }],
         slots: {
           voice_tts: { mode: "registry_ref", provider_id: tts.provider_id, model_id: tts.model_id, expected_binding_scope: aliScope, extras: { speed: tts.speed, voice: tts.voice } },
@@ -1508,9 +1517,11 @@ try {
   await page.locator(".settings-modal .mat-modal-close").click();
   await openGroup("builtin-model-jev");
   await page.locator("#voice-builtin-jev-feedback-enabled").check();
-  await page.locator("#voice-jev-detail-result").waitFor();
+  await page.locator("#voice-jev-save-result").waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { jev_feedback_enabled: true });
-  await page.locator("#voice-builtin-jev-filter-enabled").check();
+  assert.equal(await page.locator('#voice-group-builtin-model-jev input[type="checkbox"]').count(), 1, "Jev 组只剩「加工反馈判断」一个开关");
+  assert.equal(await page.locator("#voice-builtin-jev-filter-off").count(), 0, "没开启时不显示关闭按钮");
+  await page.locator('#voice-group-builtin-model-jev [data-slot-configurator="voice_jev"] [data-use-source="ts"]').click();
   await page.waitForFunction(() => document.querySelector("#voice-builtin-mix-select-jev")?.value === "cloud");
   assert.deepEqual(last("voice_local_save").args.settings, {
     jev_filter_enabled: true,
@@ -1546,15 +1557,16 @@ try {
   assert.equal(await page.locator("#voice-builtin-mix-select-jev").inputValue(), "local:onejev_1_6_0_8b");
   assert.equal(await page.locator("#voice-group-builtin-model-jev > .voice-group-h").getAttribute("aria-expanded"), "false", "切到本地 Jev 后自动收起无未保存改动的云端 Jev 卡");
   await openGroup("builtin-model-jev");
-  assert.equal(await page.locator("#voice-builtin-jev-filter-enabled").isChecked(), true);
+  assert.equal(await page.locator("#voice-builtin-jev-filter-off").isVisible(), true);
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:onejev_1_6_4b");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "OneJev 1.6 4B" }).filter({ hasText: "Apple Metal GPU 加速" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.jev_model, "onejev_1_6_4b");
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:laya_multilingual");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "Laya 决策模型" }).filter({ hasText: "Apple Metal MPS" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.jev_model, "laya_multilingual");
-  await page.locator("#voice-builtin-mix-select-jev").selectOption("off");
-  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已关闭 Jev 语音筛选" }).waitFor();
+  await openGroup("builtin-model-jev"); // 切到本地后卡片会自动收起
+  await page.locator("#voice-builtin-jev-filter-off").click();
+  await page.waitForFunction(() => document.querySelector("#voice-builtin-mix-select-jev")?.value === "off");
   assert.equal(last("voice_local_save").args.settings.jev_filter_enabled, false);
   // 5d-3. 2026-11-07：多个模型可同时下载（点一个不锁其他行）；OneJev 排队显示“等待推理引擎”；Laya 运行环境自动准备、可取消
   const layaModel = state.builtin.local.models.find((item) => item.id === "laya_multilingual");
@@ -1696,36 +1708,22 @@ try {
   assert.equal(await page.locator("#voice-barge-in-mode").inputValue(), "auto", "自然插话默认自动（跟随实时模式）");
   assert.equal(await page.locator("#voice-barge-in-ms").isVisible(), true, "默认自动时首屏显示插话时长");
   assert.match(await page.locator("#voice-group-experience .voice-group-summary").innerText(), /自动（跟随实时）/);
-  for (const hidden of ["#voice-persona-prompt", "#voice-wait-cue", "#voice-job-announce", "#voice-ignore-bystanders", "#voice-persona-risk-notes", "#voice-custom-persona-add", "#voice-read-shortcuts"]) {
+  for (const hidden of ["#voice-persona-prompt", "#voice-wait-cue", "#voice-persona-risk-notes", "#voice-custom-persona-add"]) {
     assert.equal(await page.locator(hidden).isVisible(), false, `${hidden} 收在“更多设置”里，首屏不出现`);
   }
   assert.equal(await page.locator("#voice-experience-accuracy").getAttribute("open"), null, "识别准确度默认收起");
-  assert.equal(await page.locator("#voice-llm-fast-reply").count(), 0, "当前已保存的本机网关不显示快速回答开关");
-  state.builtin.registry_bindings.voice_llm.protocol = "openrouter";
-  await page.locator("#voice-local-colab-bridge > summary").click();
-  await page.locator("#voice-colab-cli-refresh").click();
-  await page.locator("#voice-local-colab-bridge > summary").click();
   await openFold("voice-experience-more");
-  await page.locator("#voice-llm-fast-reply").waitFor();
-  assert.equal(await page.locator("#voice-llm-fast-reply").isChecked(), true, "切到支持关闭思考的服务商后显示快速回答且默认开");
+  assert.equal(await page.locator('#voice-group-experience input[type="checkbox"]').count(), 1, "对话体验只留风险提示一个勾选，其余固定开启");
   assert.equal(await page.locator("#voice-barge-in-ms").count(), 1, "默认自动时显示插话时长");
-  // n213 ④：Jev 细项并进“模型”标签的 Jev 组；对话体验里只有一行状态和跳转
-  assert.equal(await page.locator("#voice-jev-suboptions").count(), 0, "Jev 未开启时不显示细项");
-  assert.match(await page.locator("#voice-experience-jev-line").innerText(), /Jev 粗筛：未开启/);
-  assert.equal(await page.locator("#voice-jev-unfinished, #voice-jev-fast-route, #voice-jev-tool-prune, #voice-jev-memory-filter").count(), 0, "对话体验里不再有 Jev 细项勾选");
-  await openGroup("builtin-model-jev");
-  await openFold("voice-builtin-jev-details");
-  await page.locator("#voice-jev-off-note").waitFor();
   await page.locator("#voice-experience-accuracy > summary").click();
   await page.locator("#voice-hotwords").waitFor();
-  assert.equal(await page.locator("#voice-asr-beam").count(), 0, "没用本地 X-ASR 时不显示 X-ASR 热词识别");
-  await page.locator("#voice-llm-fast-reply").uncheck();
-  // r99 ②：对话体验“等待提示”选了立即生效（不等点“保存对话体验设置”），且不顺带提交未保存的快速回答草稿
+  await page.locator("#voice-persona-prompt").fill("还没保存的草稿");
+  // r99 ②：对话体验“等待提示”选了立即生效（不等点“保存对话体验设置”），且不顺带提交未保存的背景说明草稿
   assert.match(await page.locator("#voice-experience-save-hint").innerText(), /等待提示选了就生效/, "显示等待提示即时生效说明");
   await page.locator("#voice-wait-cue").selectOption("voice");
   await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已保存等待提示设置" }).waitFor();
   assert.deepEqual(last("voice_local_save").args, { settings: { wait_cue_style: "voice" } }, "等待提示切换立即局部保存且不夹带同组未保存草稿");
-  assert.equal(state.builtin.local.settings.llm_fast_reply ?? true, true, "未点保存的快速回答草稿尚未落盘");
+  assert.equal(state.builtin.local.settings.persona_prompt || "", "", "未点保存的背景说明草稿尚未落盘");
   await page.locator("#voice-wait-cue").selectOption("tone");
   await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已保存等待提示设置" }).waitFor();
   assert.deepEqual(last("voice_local_save").args, { settings: { wait_cue_style: "tone" } });
@@ -1754,7 +1752,7 @@ try {
   const localPayload = last("voice_local_save").args.settings;
   assert.equal(localPayload.barge_in_mode, "off");
   assert.equal("barge_in" in localPayload, false, "只提交 barge_in_mode，不传冲突旧布尔");
-  assert.equal(localPayload.llm_fast_reply, false, "快速回答开关随对话体验一起保存");
+  assert.equal(localPayload.persona_prompt, "还没保存的草稿", "背景说明随对话体验一起保存");
   assert.match(await page.locator("#voice-group-experience .voice-group-summary").innerText(), /插话关/);
   assert.equal("tts_speed" in localPayload, false, "局部补丁不携带本地模型分组字段");
   assert.equal(state.builtin.local.settings.tts_speed ?? 1, 1, "本地模型的未保存改动没有被一起提交");
@@ -1762,17 +1760,6 @@ try {
   // 6b. 顶部切换开启 Jev 后再修改并保存语音体验其他字段，绝不把 Jev 开关覆盖回旧值 false
   await page.locator("#voice-builtin-mix-select-jev").selectOption("cloud");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为云端模型（jev-latest）" }).waitFor();
-  assert.match(await page.locator("#voice-experience-jev-line").innerText(), /Jev 粗筛：已开启（云端模型）/);
-  // n213 ④ + B3：Jev 细项在 Jev 组里勾选即生效，只提交这一项，不带对话体验里未保存的改动
-  await openGroup("builtin-model-jev");
-  await openFold("voice-builtin-jev-details");
-  await page.locator("#voice-jev-suboptions").waitFor();
-  await page.locator("#voice-jev-tool-prune").uncheck();
-  await page.locator("#voice-jev-detail-result").filter({ hasText: "已保存Jev 设置" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { jev_tool_prune: false }, "Jev 细项勾选即存，只提交这一项");
-  await page.locator("#voice-jev-tool-prune").check();
-  await page.locator("#voice-jev-detail-result").filter({ hasText: "已保存Jev 设置" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { jev_tool_prune: true });
   await page.locator("#voice-barge-in-mode").selectOption("auto");
   await page.locator("#voice-barge-in-ms").waitFor();
   await page.locator("#voice-barge-in-ms").fill("460");
@@ -3317,18 +3304,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#voice-screen-pack-auto-keep")?.checked === false);
   assert.deepEqual(last("voice_local_save").args, { settings: { screen_pack_auto_keep: false } }, "关闭不用确认");
   assert.equal(await botCard.locator("#voice-screen-full-font-tip").count(), 0, "n111：补字库自动加载，副屏预览也不再提示");
-  // n213 ④⑤：副屏预览收齐小智屏幕的设置：开始雕刻后同步（点一下就存；服务在线有设备时先确认会重启）
-  const syncBox = page.locator("#voice-screen-preview-sync");
-  assert.equal(await syncBox.isChecked(), true, "雕刻同步默认开");
-  assert.equal(await page.locator("#voice-screen-preview-sync").count(), 1, "雕刻同步只有副屏预览里这一处（对话体验里不再重复）");
-  await syncBox.click();
-  if (state.builtin.running && state.builtin.sessions.length > 0) await confirmDialog("切换并重启服务");
-  await page.waitForFunction(() => document.querySelector("#voice-screen-preview-sync")?.checked === false);
-  assert.deepEqual(last("voice_local_save").args, { settings: { screen_preview_sync: false } }, "只提交这一项，不带别的对话体验字段");
-  await syncBox.click();
-  if (state.builtin.running && state.builtin.sessions.length > 0) await confirmDialog("切换并重启服务");
-  await page.waitForFunction(() => document.querySelector("#voice-screen-preview-sync")?.checked === true);
-  assert.deepEqual(last("voice_local_save").args, { settings: { screen_preview_sync: true } });
+  assert.equal(await page.locator("#voice-screen-preview-sync").count(), 0, "雕刻同步固定开启，不再给开关");
   // 全屏画风：开关与逐台一键刷入都在副屏预览（原在唤醒词卡）；没刷的彩屏小智可一键刷入（仍逐台确认），已刷的不显示按钮
   const packBox = page.locator("#voice-screen-pack-push");
   assert.equal(await packBox.locator("#voice-screen-pack-with-wake").isChecked(), true, "推唤醒词时同时刷入全屏画风默认开");
@@ -3589,11 +3565,10 @@ try {
     /账本|去账本/,
     "语音中心模型页渲染文本零“账本”黑话",
   );
-  // 点击「拾音判停」链路节点可原地展开/收起判停细项面板
+  // 命令词抗噪只有本地模型那一处：点「拾音判停」节点直接跳过去，不再另开一个重复的面板
   await page.locator("#voice-builtin-mix-vad .voice-mix-node-btn").click();
-  await page.locator("#voice-builtin-mix-vad-panel").waitFor();
-  await page.locator("#voice-builtin-mix-vad .voice-mix-node-btn").click();
-  assert.equal(await page.locator("#voice-builtin-mix-vad-panel").count(), 0, "再次点击拾音判停节点收起原地配置面板");
+  await page.locator("#voice-local-kws-toggle").waitFor();
+  assert.equal(await page.locator("#voice-builtin-mix-vad").locator("..").locator('input[type="checkbox"]').count(), 0);
   // 点击顶部「管理全部密钥」原地打开全局抽屉，不离开 /voice
   await page.locator("#voice-builtin-open-keys").click();
   await page.locator('[data-testid="key-manager-drawer-root"]').waitFor();

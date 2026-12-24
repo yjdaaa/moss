@@ -857,6 +857,16 @@ button.conn-pill:hover {
   gap: 10px;
 }
 /* 弹窗自己会滚动，厂商列表不再套一层限高滚动，否则最后一行会被截掉半截 */
+/* 状态条贴齐弹窗底边，当弹窗自己的页脚 */
+.draw-ai-modal .ai-inline-anchor-bar {
+  margin: 0 -22px -18px;
+  padding: 11px 22px;
+  border-width: 1px 0 0;
+  border-radius: 0;
+}
+#draw-ai-config-collapse {
+  margin-left: auto;
+}
 .draw-ai-modal .ai-inline-vendor-picker {
   max-height: none;
   overflow: visible;
@@ -948,18 +958,6 @@ button.conn-pill:hover {
 }
 .draw-ai-message {
   color: #fff;
-}
-.draw-ai-message.is-warn {
-  margin: 0;
-  padding: 7px 10px;
-  border-radius: var(--ob-radius-control);
-  color: var(--ob-amber, #fbbf24);
-  background: var(--ob-amber-bg, rgba(245, 158, 11, 0.12));
-  border: 1px solid var(--ob-amber-bd, rgba(245, 158, 11, 0.38));
-}
-.draw-ai-draft-pill {
-  font-size: var(--ob-text-caption);
-  padding: 1px 7px;
 }
 /* 底部唯一悬浮药丸安全区容器：z-index: 3 位于画布交互层之上、Excalidraw 菜单/属性栏/取色器之下；左让缩放/撤销（256px），右让帮助钮（64px） */
 .draw-bottom-dock-wrap {

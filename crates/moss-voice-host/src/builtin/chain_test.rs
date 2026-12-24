@@ -694,10 +694,8 @@ impl BuiltinVoice {
             }
         };
         let asr_ms = asr_started.elapsed().as_millis() as u64;
-        let corrections = moss_voice::settings::effective_asr_corrections(
-            experience.asr_homophone_fix,
-            &experience.custom_asr_corrections,
-        );
+        let corrections =
+            moss_voice::settings::effective_asr_corrections(&experience.custom_asr_corrections);
         let mut recognized_text =
             moss_voice_server::conversation::apply_asr_corrections(raw_heard.trim(), &corrections);
         let mut kws_fused_note = "";
@@ -750,11 +748,8 @@ impl BuiltinVoice {
             .and_then(|id| moss_voice::onejev::local_jev_budget(id, self.onejev_uses_gpu(id)));
         let jev_options = JevFilterOptions {
             enabled: experience.jev_filter_enabled,
-            unfinished_hold: experience.jev_unfinished_hold
-                && !local_budget.is_some_and(|b| b.hold_ms.is_none()),
-            fast_route: experience.read_only_shortcuts && experience.jev_fast_route,
-            tool_prune: experience.jev_tool_prune,
-            memory_filter: experience.jev_memory_filter,
+            unfinished_hold: !local_budget.is_some_and(|b| b.hold_ms.is_none()),
+            ..JevFilterOptions::default()
         };
         if !jev_options.active() {
             steps.insert(
@@ -786,9 +781,7 @@ impl BuiltinVoice {
                     "detail": "命中退出短令，按真机快路径免 Jev 直通",
                 }),
             );
-        } else if experience.read_only_shortcuts
-            && moss_voice_server::fast::read_intent(&recognized_text).is_some()
-        {
+        } else if moss_voice_server::fast::read_intent(&recognized_text).is_some() {
             steps.insert(
                 "jev".into(),
                 serde_json::json!({
@@ -1064,7 +1057,7 @@ impl BuiltinVoice {
         };
         let llm_client = match OpenAiLlm::new(&llm_url, &llm_key, &llm_model) {
             Ok(c) => c
-                .with_fast_reply(experience.llm_fast_reply)
+                .with_fast_reply(true)
                 .with_web_search(settings.builtin_plugins.llm_web_search),
             Err(e) => {
                 let msg = e.to_string();

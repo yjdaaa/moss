@@ -4,7 +4,6 @@ import test from "node:test";
 import {
   CLOUD_VENDOR_PRESETS,
   EXPERIENCE_KEYS,
-  JEV_DETAIL_KEYS,
   RECOMMENDED_LOCAL_MODELS,
   emptyForm,
   localGroupPatch,
@@ -117,13 +116,10 @@ test("n213 ④⑤ 推荐方案安装状态：缺哪几个、下载中、已装�
   assert.equal(failed.failedText, "网络断了");
 });
 
-test("n213 ④ Jev 细项不再随对话体验保存（并入 Jev 组、勾选即生效）", () => {
-  assert.deepEqual(JEV_DETAIL_KEYS, ["jev_unfinished_hold", "jev_fast_route", "jev_tool_prune", "jev_memory_filter"]);
-  for (const key of JEV_DETAIL_KEYS) assert.equal(EXPERIENCE_KEYS.includes(key), false, `${key} 不属于对话体验组`);
-  assert.equal(EXPERIENCE_KEYS.includes("read_only_shortcuts"), true, "快捷查询仍在对话体验");
+test("对话体验保存不带 Jev 粗筛开关（只在“模型”标签切换）", () => {
   const saved = localSettingsForm({});
-  const patch = localGroupPatch(saved, { ...saved, jev_tool_prune: false, barge_in_mode: "off" }, EXPERIENCE_KEYS);
-  assert.deepEqual(patch, { barge_in_mode: "off" }, "对话体验保存不带 Jev 细项");
+  const patch = localGroupPatch(saved, { ...saved, jev_filter_enabled: true, barge_in_mode: "off" }, EXPERIENCE_KEYS);
+  assert.deepEqual(patch, { barge_in_mode: "off" });
 });
 
 test("高级折叠：表单自己的输入校验出错时也自动展开，空白表单不弹开", async () => {

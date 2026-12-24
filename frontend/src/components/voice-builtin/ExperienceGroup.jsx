@@ -1,27 +1,23 @@
 import React, { useEffect, useState } from "react";
 import { voiceApi } from "../../voiceApi.js";
-import { SaveBar, VoiceGroup, focusVoiceGroup } from "../VoiceLayout.jsx";
+import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
 import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
-  DEFAULT_JEV_MODEL,
   EXPERIENCE_KEYS,
-  BUILTIN_ASR_CORRECTION_PREVIEW,
   MAX_CUSTOM_PERSONAS,
   WAIT_CUE_STYLE_OPTIONS,
   newCustomPersonaId,
   normalizeWaitCueStyle,
   parseCustomPersonas,
   personaOptions,
-  canonicalLocalJevModel,
   experienceAccuracyError,
   experienceSettingsError,
   isAsrHotwordsSupported,
-  isLlmFastReplySupported,
   savedNoteText,
   voiceErrorText,
   waitCueStylePatch,
 } from "../../voiceState.js";
-import { JEV_GROUP_TITLE, restartEffect } from "./shared.js";
+import { restartEffect } from "./shared.js";
 import { useLocalGroup } from "./useLocalGroup.js";
 
 /** n59 自建角色：名字 + 人设，最多 6 个；表单里存 JSON 文字。 */
@@ -83,8 +79,8 @@ function CustomPersonaEditor({ value, onChange, onRemove }) {
 
 /**
  * 对话体验：首屏只有说话角色和插话，其余收进“更多设置”（n213 ⑤）。
- * n69：小智彩屏画风只在“设备 › 副屏预览”切换、Jev 开关只在顶部第 3 栏切换；
- * n213 ④：Jev 细项并进“模型”标签的 Jev 组，这里只留一行状态和跳转。
+ * n69：小智彩屏画风只在“设备 › 副屏预览”切换。
+ * n253：快速回答、快捷查询、播报、旁人说话不接话、同音纠偏固定开启，不再给开关。
  */
 export function ExperienceGroup({ builtin }) {
   const group = useLocalGroup(builtin, EXPERIENCE_KEYS, experienceSettingsError);
@@ -96,17 +92,10 @@ export function ExperienceGroup({ builtin }) {
   useEffect(() => {
     if (accuracyFailed) setAccuracyOpen(true);
   }, [accuracyFailed]);
-  const selectedJevModel = form.jev_model || baseline.jev_model || DEFAULT_JEV_MODEL;
-  const activeLocalJevId = canonicalLocalJevModel(selectedJevModel);
-  const isLocalJev = Boolean(activeLocalJevId);
-  const jevOn = Boolean(baseline.jev_filter_enabled);
   const styleLabel = personaOptions(baseline.custom_personas).find((opt) => opt.id === (baseline.persona_style || "workshop"))?.label?.replace(/（.*）$/, "") || "简明工坊助手";
   const corrCount = String(baseline.custom_asr_corrections || "").split(/\r?\n/).filter((w) => w.trim()).length;
-  // 热词：本地 SenseVoice 与 FireRedASR2-CTC 不支持；X-ASR 热词识别只对本地 X-ASR 有意义（2026-11-08 n73 只在用得上时显示）
-  const localAsrModel = baseline.asr ? String(baseline.asr_model || "") : "";
+  // 热词：本地 SenseVoice 与 FireRedASR2-CTC 不支持，只在用得上时显示
   const hotwordsSupported = isAsrHotwordsSupported(form, builtin.status);
-  const fastReplySupported = isLlmFastReplySupported(builtin.status);
-  const xAsrInUse = localAsrModel.startsWith("x_asr");
   const changeWaitCueStyle = async (rawStyle) => {
     const patch = waitCueStylePatch(rawStyle);
     const nextStyle = patch.wait_cue_style;
@@ -133,11 +122,10 @@ export function ExperienceGroup({ builtin }) {
         : "等待提示：轻提示音";
   const summary = [
     styleLabel,
-    ...(fastReplySupported ? [baseline.llm_fast_reply !== false ? "快速回答开" : "快速回答关"] : []),
     waitCueSummary,
     baseline.barge_in_mode === "off" ? "插话关" : "自动（跟随实时）",
-    baseline.asr_homophone_fix !== false ? `同音纠偏开${corrCount ? `(+${corrCount})` : ""}` : "同音纠偏关",
-  ].join(" · ");
+    corrCount ? `自定义纠偏 ${corrCount} 条` : "",
+  ].filter(Boolean).join(" · ");
   return (
     <VoiceGroup id="experience" title="对话体验" summary={summary} dirty={dirty}>
       <p className="voice-muted">停止词整句命中时立即请求急停，不能关闭；设备是否停下仍需确认。</p>
@@ -188,7 +176,7 @@ export function ExperienceGroup({ builtin }) {
       <AdvancedFold
         id="voice-experience-more"
         label="更多设置"
-        hint="背景说明、自建角色、快速回答、等待提示、播报、旁人说话、识别纠偏"
+        hint="风险提示、自建角色、背景说明、等待提示、热词与纠偏"
         autoOpen={Boolean(dirty && error) || accuracyFailed}
       >
         <div className="voice-form-grid">
@@ -223,14 +211,6 @@ export function ExperienceGroup({ builtin }) {
               id="voice-persona-prompt"
             />
           </label>
-          {fastReplySupported && (
-            <label className="voice-check voice-wide">
-              <input type="checkbox" checked={form.llm_fast_reply !== false} onChange={(e) => update("llm_fast_reply", e.target.checked)} id="voice-llm-fast-reply" />
-              <span title="对阿里云百炼、硅基流动、火山方舟、智谱、OpenRouter、OpenAI GPT-5 等请求关闭大模型思考，每轮少等几秒；服务不支持时自动按原样调用。复述确认、电脑审批与急停由程序把关，不受影响。">
-                快速回答（让大模型不先思考，回答更快；默认开）
-              </span>
-            </label>
-          )}
           <label className="voice-wide">
             <span>等待提示</span>
             <select
@@ -250,47 +230,10 @@ export function ExperienceGroup({ builtin }) {
               说完约 3 秒还没开口时提示一次
             </small>
           </label>
-          <label className="voice-check voice-wide">
-            <input type="checkbox" checked={form.job_done_announce} onChange={(e) => update("job_done_announce", e.target.checked)} id="voice-job-announce" />
-            <span title="只在设备在线且当前不在说话时播报；播报中被打断按插话机制处理。">加工结束后主动播报结果</span>
-          </label>
-          <label className="voice-check voice-wide">
-            <input
-              type="checkbox"
-              checked={form.ignore_bystanders !== false}
-              onChange={(e) => update("ignore_bystanders", e.target.checked)}
-              id="voice-ignore-bystanders"
-            />
-            <span title="自动 / 实时拾音时，大模型判断一句话明显不是对小智说的（跟旁人说话、打电话、电视声）就不回应；小智说着话被这种话打断时接着说完。按键说话不受影响。偶尔把对小智说的话当成旁人的，可以关掉。">
-              旁人说话不接话（默认开）
-            </span>
-          </label>
-        <label className="voice-check voice-wide">
-          <input type="checkbox" checked={form.read_only_shortcuts} onChange={(e) => update("read_only_shortcuts", e.target.checked)} id="voice-read-shortcuts" />
-          <span title="问状态、连接、进度、剩余时间与材料时直接回答，不经大模型。开启 Jev 后口语化的问法也能走这条快路。">快捷查询（状态、进度等直接回答，不经大模型）</span>
-        </label>
-          <div className="voice-wide voice-inline" id="voice-experience-jev-line">
-            <span>
-              Jev 粗筛：<b>{jevOn ? (isLocalJev ? "已开启（本地模型）" : "已开启（云端模型）") : "未开启"}</b>
-              <span className="voice-muted">（开关在顶部第 3 栏，细项和模型配置在“{JEV_GROUP_TITLE}”）</span>
-            </span>
-            <button type="button" className="voice-link-btn" onClick={() => focusVoiceGroup("builtin-model-jev", "voice-group-builtin-model-jev")} id="voice-experience-jev-goto">
-              去 Jev 设置
-            </button>
-          </div>
-          </div>
+        </div>
         <details className="voice-more" id="voice-experience-accuracy" open={accuracyOpen} onToggle={(event) => setAccuracyOpen(event.currentTarget.open)}>
           <summary>识别准确度：热词与同音纠偏</summary>
           <div className="voice-form-grid">
-            <label className="voice-check voice-wide">
-              <input
-                type="checkbox"
-                checked={form.asr_homophone_fix !== false}
-                onChange={(e) => update("asr_homophone_fix", e.target.checked)}
-                id="voice-asr-homophone-fix"
-              />
-              <span title={`云端和本地识别出的文字都会先过一遍内置纠偏表：${BUILTIN_ASR_CORRECTION_PREVIEW}`}>激光行业同音错词自动纠偏</span>
-            </label>
             <label className="voice-wide">
               <span title="不管识别模型是否支持热词都立即生效；急停等安全词受保护，不会被改写。">自己的同音纠偏（每行一条“错词=正词”，最多 64 条）</span>
               <textarea
@@ -313,12 +256,6 @@ export function ExperienceGroup({ builtin }) {
                 id="voice-tts-readings"
               />
             </label>
-            {xAsrInUse && (
-              <label className="voice-check voice-wide">
-                <input type="checkbox" checked={form.asr_beam_search} onChange={(e) => update("asr_beam_search", e.target.checked)} id="voice-asr-beam" />
-                <span>X-ASR 热词识别（识别较慢时可关闭）</span>
-              </label>
-            )}
             {hotwordsSupported && (
               <label className="voice-wide">
                 <span title="自动合并材料名称和行业词。X-ASR 暂不支持英文热词。">自定义热词（每行一条，最多 64 条）</span>

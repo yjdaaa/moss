@@ -1,7 +1,6 @@
 // 本地模型：下载状态、本地设置表单与载荷、视觉看图来源与 Colab T4 联动。
 
 import { canonicalPersonaStyle, experienceSettingsError, normalizeWaitCueStyle, parseAsrCorrectionLine, parseCustomPersonas, parseTtsReadingLine } from "./experience.js";
-import { canonicalLocalJevModel } from "./jev.js";
 
 /** 字节数显示为 MB（保留 1 位小数，小于 1 MB 显示 KB）。 */
 export function formatBytes(bytes) {
@@ -225,28 +224,17 @@ export function localSettingsForm(settings) {
     asr: Boolean(value.asr),
     barge_in_mode: value.barge_in_mode === "off" ? "off" : "auto",
     barge_in_ms: String(value.barge_in_ms ?? 400),
-    read_only_shortcuts: value.read_only_shortcuts !== false,
-    asr_beam_search: value.asr_beam_search !== false,
-    job_done_announce: value.job_done_announce !== false,
-    ignore_bystanders: value.ignore_bystanders !== false,
-    llm_fast_reply: value.llm_fast_reply !== false,
     wait_cue: waitCueStyle !== "off",
     wait_cue_style: waitCueStyle,
     jev_filter_enabled: Boolean(value.jev_filter_enabled),
     jev_model: value.jev_model || "typesafe/jev-1.14",
-    jev_unfinished_hold: value.jev_unfinished_hold !== false,
-    jev_fast_route: value.jev_fast_route !== false,
-    jev_tool_prune: value.jev_tool_prune !== false,
-    jev_memory_filter: value.jev_memory_filter !== false,
     custom_hotwords: (Array.isArray(value.custom_hotwords) ? value.custom_hotwords : []).join("\n"),
-    asr_homophone_fix: value.asr_homophone_fix !== false,
     custom_asr_corrections: (Array.isArray(value.custom_asr_corrections) ? value.custom_asr_corrections : []).join("\n"),
     custom_tts_readings: (Array.isArray(value.custom_tts_readings) ? value.custom_tts_readings : []).join("\n"),
     persona_style: canonicalPersonaStyle(value.persona_style || "workshop"),
     persona_risk_notes: value.persona_risk_notes === true,
     persona_prompt: value.persona_prompt || "",
     custom_personas: JSON.stringify(parseCustomPersonas(value.custom_personas)),
-    screen_preview_sync: value.screen_preview_sync !== false,
     screen_card_style: value.screen_card_style === "goggle_bot" ? "goggle_bot" : "moss_hud",
     tts: Boolean(value.tts),
     vad: Boolean(value.vad),
@@ -324,7 +312,6 @@ export function isAsrHotwordsSupported(localSettings, status = null) {
   if (s.asr) {
     const model = String(s.asr_model || "");
     if (model.startsWith("sense_voice") || model === "firered_asr2_ctc" || model === "paraformer_streaming") return false;
-    if (model.startsWith("x_asr")) return s.asr_beam_search !== false;
     return true;
   }
   const cloudAsr = status?.registry_bindings?.voice_asr;
@@ -333,23 +320,6 @@ export function isAsrHotwordsSupported(localSettings, status = null) {
     // Deepgram 的热词（keyterm）只有 Nova-3 支持
     if (cloudAsr.protocol === "deepgram") return cloudModel.startsWith("nova-3");
     if (/sensevoice|telespeech/i.test(cloudModel)) return false;
-  }
-  return true;
-}
-
-/** 当前选用的 Jev 决策模型是否支持“半截话不抢话”（`onejev_1_6_9b` 与无显卡加速的 `onejev_1_6_4b` 后端强制关闭）。 */
-export function isJevUnfinishedHoldSupported(form, status = null) {
-  const raw = form?.jev_model || status?.local?.settings?.jev_model || status?.jev?.model || "";
-  const localId = canonicalLocalJevModel(raw);
-  if (!localId) return true;
-  if (localId === "onejev_1_6_9b") return false;
-  if (localId === "onejev_1_6_4b") {
-    const runtimeAccel = status?.local?.jev_runtime?.model === "onejev_1_6_4b"
-      ? status?.local?.jev_runtime?.accelerator
-      : null;
-    const envAccel = status?.local?.onejev_env?.accelerator;
-    const accel = String(runtimeAccel || envAccel || "").toLowerCase();
-    if (accel && !["metal", "cuda", "vulkan"].includes(accel)) return false;
   }
   return true;
 }
@@ -415,21 +385,11 @@ export function localSettingsPayload(form) {
     asr: Boolean(form.asr),
     barge_in_mode: form.barge_in_mode === "off" ? "off" : "auto",
     barge_in_ms: Number(form.barge_in_ms ?? 400),
-    read_only_shortcuts: form.read_only_shortcuts !== false,
-    asr_beam_search: form.asr_beam_search !== false,
-    job_done_announce: form.job_done_announce !== false,
-    ignore_bystanders: form.ignore_bystanders !== false,
-    llm_fast_reply: form.llm_fast_reply !== false,
     wait_cue: waitCueStyle !== "off",
     wait_cue_style: waitCueStyle,
     jev_filter_enabled: Boolean(form.jev_filter_enabled),
     jev_model: String(form.jev_model || "typesafe/jev-1.14").trim() || "typesafe/jev-1.14",
-    jev_unfinished_hold: form.jev_unfinished_hold !== false,
-    jev_fast_route: form.jev_fast_route !== false,
-    jev_tool_prune: form.jev_tool_prune !== false,
-    jev_memory_filter: form.jev_memory_filter !== false,
     custom_hotwords: [...new Set(String(form.custom_hotwords || "").split(/\r?\n/).map((word) => word.trim()).filter(Boolean))],
-    asr_homophone_fix: form.asr_homophone_fix !== false,
     custom_asr_corrections: (() => {
       const map = new Map();
       for (const line of String(form.custom_asr_corrections || "").split(/\r?\n/)) {
@@ -454,7 +414,6 @@ export function localSettingsPayload(form) {
       name: role.name.trim(),
       prompt: role.prompt.replace(/\r\n?/g, "\n").trim(),
     })),
-    screen_preview_sync: form.screen_preview_sync !== false,
     screen_card_style: form.screen_card_style === "goggle_bot" ? "goggle_bot" : "moss_hud",
     tts: Boolean(form.tts),
     vad: Boolean(form.vad),

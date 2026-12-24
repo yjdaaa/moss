@@ -185,6 +185,40 @@ await withFixture("改地址不带旧密钥，换源站后要重新确认才算�
   assert.equal(state.registry.slots.draw_image.expected_binding_scope.canonical_origin, "https://relay-two.example.com:443");
 });
 
+await withFixture("供应商能在详情页直接删除；在用时先说清影响，取消不写入", {}, async ({ page, state }) => {
+  const group = await openGroup(page, "fixture-draw");
+  const cfg = group.locator('[data-slot-configurator="draw_image"]');
+  const dialog = page.locator('[data-testid="app-dialog"]');
+  assert.equal(state.registry.slots.draw_image.provider_id, "p_custom");
+  await cfg.locator('[data-open-source="p_custom"]').click();
+  await cfg.locator('[data-delete-provider-btn="true"]').click();
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /正在用它，删除后要重新选模型。删除后无法恢复/);
+  await dialog.locator('[data-dialog-action="cancel"]').click();
+  await dialog.waitFor({ state: "detached" });
+  assert.deepEqual(state.providerDeletes, [], "取消不能发删除请求");
+  const revision = state.registry.registry_revision;
+  await cfg.locator('[data-delete-provider-btn="true"]').click();
+  await dialog.getByRole("button", { name: "删除", exact: true }).click();
+  await cfg.locator('[role="status"]', { hasText: "已删除「自建中转」" }).waitFor();
+  assert.deepEqual(state.providerDeletes, [{ id: "p_custom", body: { expected_registry_revision: revision, unbind_in_use: true } }]);
+  assert.equal(await screenOf(cfg), "list", "删完回到供应商列表");
+  assert.equal(await cfg.locator('[data-source-row="p_custom"]').count(), 0);
+  assert.equal(state.registry.slots.draw_image.mode, "unbound");
+
+  // 没有功能在用的，不带解除标记，也不吓人
+  const unused = state.registry.providers.find((p) => !Object.values(state.registry.slots).some((slot) => slot.provider_id === p.id || slot.fallback?.provider_id === p.id)
+    && p.models.some((m) => m.capabilities?.image_gen));
+  if (unused) {
+    await cfg.locator(`[data-open-source="${unused.id}"]`).click();
+    await cfg.locator('[data-delete-provider-btn="true"]').click();
+    assert.doesNotMatch(await dialog.innerText(), /正在用它/);
+    await dialog.getByRole("button", { name: "删除", exact: true }).click();
+    await cfg.locator('[role="status"]', { hasText: "已删除" }).waitFor();
+    assert.equal("unbind_in_use" in state.providerDeletes.at(-1).body, false);
+  }
+});
+
 await withFixture("Colab 接管时只保存不切换，并讲清原因", {}, async ({ page, state }) => {
   state.colab = true;
   const group = await openGroup(page, "builtin-model-tts");
